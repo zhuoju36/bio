@@ -25,25 +25,26 @@ import { toLegacyResult } from './test-support.ts'
  * 2. **几何非线性 + 阶段**：两层柱（ADR §三 的模型，内核
  *    `tests/staged_nonlinear.rs` 的同几何）——下柱顶弯矩
  *    `线性 15000 < 逐阶段非线性 < 一次性非线性`，并证明"静定平衡式"这个
- *    代理值与一次性路径的内核端力一致（逐阶段端力当前拿不到，见下）；
+ *    代理值与一次性路径的内核端力一致；该多阶段序列含 u_act 单元，Bio 暂不
+ *    映射阶段端力（安装初始转动下内核阶段端力有已知偏差），因此仍用代理值；
  * 3. **出生无应力**：并联两柱 `150 / 50`（支座反力），而不是 `100 / 100`；
  *    第 2 阶段只加柱不加载时位移逐位不变、Newton **0 次迭代**、新柱支座反力 = 0；
  * 4. **拒绝路径**：壳 / Link / 弹簧 / 沉降 / 线性 frame3d / 端部释放 / 温度 /
  *    "给已建单元后期加分布荷载"一律显式失败，文案可操作。
  *
- * ## 为什么下柱顶弯矩要用"静定平衡式"对拍
+ * ## 为什么下柱顶弯矩还要用"静定平衡式"对拍
  *
- * 内核 Rust 侧有 `StagedNonlinearStageResult.element_forces`，但
- * `StagedNonlinearResultJs`（wasm 绑定）**尚未导出**它（femrs 侧修复中）。
- * 两层柱是**静定悬臂**，B 截面弯矩可由"B 以上部分的外力对 B 取矩"精确给出：
+ * 内核 Rust 侧的阶段端力现在由 wasm 导出；Bio 对单阶段 / 全悬链线索映射，但对
+ * 含 u_act 单元的多阶段序列暂不映射（安装初始转动下内核阶段端力与实际安装几何
+ * 有已知偏差）。两层柱是**静定悬臂**，B 截面弯矩仍可由"B 以上部分的外力对 B
+ * 取矩"独立写出：
  *
  * ```text
  *   M_B = H·(z_C − z_B) + |P|·(u_C − u_B)      （变形后构形；一阶刚体转动下）
  * ```
  *
- * 本文件先用**一次性路径**（它导出了端力）证明这个代理值与内核端力相差
- * < 1e-4，再用它给逐阶段的结论。等端力导出可用后应改成直接读内核端力
- * （见 `FemrsStagedResult.elementForces` 的说明）。
+ * 本文件用一次性路径先证明这个代理值与内核端力相差 < 1e-4，再用它给逐阶段
+ * 结论；阶段端力的映射边界见 `FemrsSolver.solveStaged` 的 `canMapStagedEndForces`。
  *
  * ## 找不到 WASM 产物时跳过
  *
@@ -226,6 +227,24 @@ test('阶段非线性 1：单阶段 = 一次性（位移 / 反力 to_bits 相同
       `反力[${index}] 不是逐位一致`,
     )
   }
+  // 单阶段端力 = 一次性：阶段端力从内核逐阶段 element_forces 映射而来。
+  assert.ok(stage.endForces !== undefined, '单阶段必须导出端力')
+  assert.ok(oneCase.globalEndForces !== undefined, '一次性非线性必须导出端力')
+  assert.deepEqual(
+    Array.from(stage.endForces.elementIds),
+    Array.from(oneCase.globalEndForces.elementIds),
+    '阶段端力与一次性端力的单元顺序一致',
+  )
+  assert.deepEqual(stage.endForces.bases, oneCase.globalEndForces.bases)
+  assert.deepEqual(stage.endForces.types, oneCase.globalEndForces.types)
+  assert.equal(stage.endForces.values.length, oneCase.globalEndForces.values.length)
+  for (let index = 0; index < stage.endForces.values.length; index++) {
+    assert.equal(
+      stage.endForces.values[index]?.toPrecision(17),
+      oneCase.globalEndForces.values[index]?.toPrecision(17),
+      `端力[${index}] 不是逐位一致`,
+    )
+  }
   assert.equal(stage.activated.length, 2, '本阶段新激活单元 = 全部 2 个')
   assert.deepEqual([...stage.activated], [1, 2])
   assert.equal(staged.converged, true)
@@ -363,7 +382,6 @@ test('阶段非线性 2：几何非线性 + 阶段——下柱顶弯矩 线性 <
     proxyError < 1e-4,
     `静定平衡式与内核端力不一致：代理 ${oneShotMoment} vs 内核 ${oneShotKernelMoment}（相对 ${proxyError}）`,
   )
-
   // ② 几何非线性放大二阶效应：逐阶段非线性 > 线性。
   assert.ok(
     stagedMoment > linearMoment,
@@ -586,22 +604,202 @@ async function rejection(promise: Promise<unknown>, pattern: RegExp): Promise<vo
   })
 }
 
-test('阶段非线性 5：拒绝路径——壳 / Link / 弹簧 / 沉降 / frame3d / 释放 / 温度', { skip: SKIP }, async () => {
+test('阶段非线性：线性 shell3 出生阶段承载压力 / 膜荷载 / 自重', { skip: SKIP }, async () => {
+  const q1 = 800
+  const q3 = -5_000
+  const thickness = 0.2
+  const density = 7850
+  const area = (4 * 3) / 2
+  const full: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [4, 0, 0] },
+      { id: 3, coords: [0, 3, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'shell3',
+        nodes: [1, 2, 3],
+        props: { E, nu: 0.3, thickness, density },
+      },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+    ],
+    cases: [{ name: '全套', type: 'nonlinear-static', spec: NONLINEAR_SPEC }],
+  }
+  const stageModel: AnalysisModel = {
+    ...full,
+    cases: [
+      {
+        name: '阶段 1',
+        type: 'nonlinear-static',
+        spec: NONLINEAR_SPEC,
+        elementLoads: [{ element: 1, components: [q1, 0, q3] }],
+        gravity: 1,
+      },
+    ],
+  }
+  const staged = await solver().solveStaged({
+    model: full,
+    stages: [{ name: '阶段 1', model: stageModel }],
+  })
+  assert.equal(staged.converged, true)
+  const stage = staged.stages[0]
+  assert.ok(stage?.reactions !== undefined)
+  const sumReaction = (component: number): number => {
+    let total = 0
+    for (let index = component; index < stage.reactions!.length; index += 6) {
+      total += stage.reactions![index] ?? 0
+    }
+    return total
+  }
+  const weight = density * thickness * area * 9.80665
+  close(sumReaction(0), -q1 * area, '阶段 shell3 ΣRx')
+  close(sumReaction(2), -(q3 * area - weight), '阶段 shell3 ΣRz（压力 + 自重）')
+})
+
+test('阶段非线性：线性 shell4 出生阶段承载压力 / 膜荷载', { skip: SKIP }, async () => {
+  const q1 = 600
+  const q2 = -200
+  const q3 = -5_000
+  const area = 4 * 3
+  const full: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [4, 0, 0] },
+      { id: 3, coords: [4, 3, 0] },
+      { id: 4, coords: [0, 3, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'shell4',
+        nodes: [1, 2, 3, 4],
+        props: { E, nu: 0.3, thickness: 0.2, density: 0 },
+      },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+    ],
+    cases: [{ name: '全套', type: 'nonlinear-static', spec: NONLINEAR_SPEC }],
+  }
+  const stageModel: AnalysisModel = {
+    ...full,
+    cases: [
+      {
+        name: '阶段 1',
+        type: 'nonlinear-static',
+        spec: NONLINEAR_SPEC,
+        elementLoads: [{ element: 1, components: [q1, q2, q3] }],
+      },
+    ],
+  }
+  const staged = await solver().solveStaged({
+    model: full,
+    stages: [{ name: '阶段 1', model: stageModel }],
+  })
+  assert.equal(staged.converged, true)
+  const stage = staged.stages[0]
+  assert.ok(stage?.reactions !== undefined)
+  const sumReaction = (component: number): number => {
+    let total = 0
+    for (let index = component; index < stage.reactions!.length; index += 6) {
+      total += stage.reactions![index] ?? 0
+    }
+    return total
+  }
+  close(sumReaction(0), -q1 * area, '阶段 shell4 ΣRx')
+  close(sumReaction(1), -q2 * area, '阶段 shell4 ΣRy')
+  close(sumReaction(2), -q3 * area, '阶段 shell4 ΣRz')
+})
+
+test('阶段非线性：后续阶段激活 shell3 按 u_act 出生无应力，膜荷载随阶段重放', { skip: SKIP }, async () => {
+  const shellProps = { E, nu: 0.3, thickness: 0.2, density: 0 }
+  const base: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [4, 0, 0] },
+      { id: 3, coords: [0, 3, 0] },
+      { id: 4, coords: [4, 3, 0] },
+    ],
+    elements: [
+      { id: 1, type: 'shell3', nodes: [1, 2, 3], props: shellProps },
+      { id: 2, type: 'shell3', nodes: [2, 4, 3], props: shellProps },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+    ],
+    cases: [{ name: '全套', type: 'nonlinear-static', spec: NONLINEAR_SPEC }],
+  }
+  const stage1: AnalysisModel = {
+    ...base,
+    nodes: base.nodes.filter((node) => node.id <= 3),
+    elements: base.elements.filter((element) => element.id === 1),
+    cases: [
+      {
+        name: '阶段 1',
+        type: 'nonlinear-static',
+        spec: NONLINEAR_SPEC,
+        elementLoads: [{ element: 1, components: [800, 0, -5_000] }],
+      },
+    ],
+  }
+  const stage2: AnalysisModel = {
+    ...base,
+    cases: [{ name: '阶段 2', type: 'nonlinear-static', spec: NONLINEAR_SPEC }],
+  }
+  const staged = await solver().solveStaged({
+    model: base,
+    stages: [
+      { name: '阶段 1', model: stage1 },
+      { name: '阶段 2', model: stage2 },
+    ],
+  })
+  assert.equal(staged.converged, true)
+  const first = staged.stages[0]
+  const second = staged.stages[1]
+  assert.ok(first?.displacements !== undefined && second?.displacements !== undefined)
+  assert.deepEqual([...second.activated], [2])
+  // 阶段 2 只新生壳单元（无新增外荷载）：旧结点位移不应变化；新单元带 u_act
+  // 出生无应力，所以第二单元的刚度虽已加入，残差仍为零。
+  for (let index = 0; index < 18; index += 1) {
+    const before = first.displacements[index] ?? 0
+    const after = second.displacements[index] ?? 0
+    assert.ok(
+      Math.abs(after - before) <= 1e-9 * Math.max(1, Math.abs(before)),
+      `阶段 2 旧结点位移分量 ${index} 应保持不变：${before} → ${after}`,
+    )
+  }
+  // 新结点 4 由阶段 1 的已建构形刚体延伸定位，不能是未求解的 NaN。
+  for (let component = 0; component < 6; component += 1) {
+    assert.ok(Number.isFinite(second.displacements[18 + component]))
+  }
+})
+
+test('阶段非线性 5：拒绝路径——共旋壳 / Link / 弹簧 / 沉降 / frame3d / 释放 / 温度', { skip: SKIP }, async () => {
   const femrs = solver()
 
-  // ① 壳
-  {
+  // ① 共旋壳：阶段求解器只支持线性 Shell3 / Shell4，不能悄悄降级。
+  for (const type of ['shell3-corotational', 'shell4-corotational'] as const) {
     const { full, stages } = baseStagedInput()
     const shell = {
       id: 9,
-      type: 'shell4',
-      nodes: [1, 2, 3, 1],
+      type,
+      nodes: type === 'shell3-corotational' ? [1, 2, 3] : [1, 2, 3, 1],
       props: { E, nu: 0.3, thickness: 0.2 },
     } as const
     const model = { ...stages[0]!.model, elements: [...stages[0]!.model.elements, shell] }
     await rejection(
       femrs.solveStaged({ model: full, stages: [{ name: '阶段 1', model }] }),
-      /壳.*不支持壳的阶段化|不支持壳的阶段化/s,
+      /共旋壳.*只支持\*\*线性\*\*壳/s,
     )
   }
 

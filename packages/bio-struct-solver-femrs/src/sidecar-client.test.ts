@@ -51,13 +51,19 @@ describe('resolveFemrsSidecarBinary', () => {
     const dir = mkdtempSync(join(tmpdir(), 'bio-femrs-bin-'))
     const bin = join(dir, 'femrs')
     try {
-      const missing = resolveFemrsSidecarBinary({ env: { [FEMRS_SIDECAR_BIN_ENV]: bin } })
+      const missing = resolveFemrsSidecarBinary({
+        env: { [FEMRS_SIDECAR_BIN_ENV]: bin },
+        homeDir: dir,
+      })
       assert.equal(missing.source, 'missing')
       assert.equal(missing.binaryPath, null)
 
       writeFileSync(bin, '#!/bin/sh\nexit 0\n', 'utf8')
       chmodSync(bin, 0o755)
-      const found = resolveFemrsSidecarBinary({ env: { [FEMRS_SIDECAR_BIN_ENV]: bin } })
+      const found = resolveFemrsSidecarBinary({
+        env: { [FEMRS_SIDECAR_BIN_ENV]: bin },
+        homeDir: dir,
+      })
       assert.equal(found.source, 'env')
       assert.equal(found.binaryPath, bin)
     } finally {

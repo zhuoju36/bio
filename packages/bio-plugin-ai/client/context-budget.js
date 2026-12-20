@@ -36,10 +36,32 @@ export const HISTORY_BUDGET = Object.freeze({
 })
 
 /**
+ * 按设置页的模型最大上下文（tokens）生成历史预算。
+ *
+ * 设置页的 `contextWindow` 是模型输入 + 输出合计上限；这里按同一换算
+ * （4 字符 ≈ 1 token）得到字符预算。显式设置时不再套用 24k 字符的旧默认，
+ * 否则输入框下方的占用上限会与设置页显示不一致。服务商返回实测 prompt_tokens
+ * 后，`budgetWithMeasuredUsage` 仍会按真实密度把字符预算收紧。
+ *
+ * @param {number} contextWindow 模型最大上下文（tokens）；非正数返回默认预算。
+ * @returns {{maxChars:number,minRecentTurns:number,maxPromptTokens:number|undefined}}
+ */
+export function budgetForContextWindow(contextWindow) {
+  if (!Number.isInteger(contextWindow) || contextWindow <= 0) {
+    return { ...HISTORY_BUDGET, maxPromptTokens: undefined }
+  }
+  return {
+    maxChars: contextWindow * CHARS_PER_TOKEN,
+    minRecentTurns: HISTORY_BUDGET.minRecentTurns,
+    maxPromptTokens: contextWindow,
+  }
+}
+
+/**
  * 上下文占用显示的变色阈值（P311）。
  *
  * 达到 80% 用琥珀色提示“接近预算”，达到/超过 100% 用错误色提示“已超预算”。
- * 口径与 P273 的裁剪预算一致：分母是 `HISTORY_BUDGET.maxChars`（字符），
+ * 口径与当前裁剪预算一致：分母是活动预算的 maxChars（字符；默认 `HISTORY_BUDGET.maxChars`），
  * 分子是“system 提示 + 历史”的字符数（历史是否已按 P273 裁剪由调用方决定）。
  */
 export const CONTEXT_USAGE_WARN_PERCENT = 80
@@ -302,7 +324,8 @@ export function isContextOverflowError(error) {
 }
 
 /**
- * 上下文占用（P311）：system 提示 + 历史的字符数，对 P273 的 24k 预算取占比，
+ * 上下文占用（P311）：system 提示 + 历史的字符数，对当前上下文预算（默认 24k 字符，
+ * 设置页显式 contextWindow 时按 token × 4 换算）取占比，
  * 若有上游实测 token / KV-Cache 命中数则一并附带。
  */
 export function contextUsageOf(usage = {}) {
@@ -345,6 +368,9 @@ export function contextUsageOf(usage = {}) {
     systemChars,
     historyChars,
     budgetChars,
+    ...(Number.isInteger(source.maxPromptTokens) && source.maxPromptTokens > 0
+      ? { budgetTokens: source.maxPromptTokens }
+      : {}),
     percent,
     level,
     recommendCompact,
@@ -404,7 +430,17 @@ export function budgetWithMeasuredUsage(baseBudget = HISTORY_BUDGET, measuredUsa
  */
 export function formatContextUsage(usage) {
   if (usage === null || typeof usage !== 'object' || usage.available !== true) return '—'
+  if (Number.isInteger(usage.budgetTokens) && usage.budgetTokens > 0) {
+    return `${formatExactCount(usage.tokens)} / ${formatExactCount(usage.budgetTokens)} tokens · ${usage.percent}%`
+  }
   return `${formatCharCount(usage.chars)} / ${formatCharCount(usage.budgetChars)} · ${usage.percent}%`
+}
+
+/** 精确数字（带千分位）：设置的是 1,048,576，输入框下方就显示同一个数。 */
+function formatExactCount(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '0'
+  const rounded = Math.round(value)
+  return String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
 /**

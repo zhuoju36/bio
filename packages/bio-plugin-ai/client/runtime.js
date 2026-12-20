@@ -44,8 +44,8 @@
 
 import { DEFAULT_SYSTEM_PROMPT, NO_TOOLS_TEXT, createAgent } from './agent.js'
 import {
-  HISTORY_BUDGET,
   TOOL_RESULT_BUDGET,
+  budgetForContextWindow,
   codePointLength,
   compactHistory,
   contextUsageOf,
@@ -162,6 +162,15 @@ export function createSessionRuntime(options = {}) {
       : DEFAULT_ROLE_MAX_STEPS
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
   const contextPlacement = options.contextPlacement === 'system' ? 'system' : 'tail'
+  /**
+   * 设置页的最大上下文（tokens）。0 = 未设置，沿用 P273 的 24k 字符预算。
+   * 运行时在每次组 prompt / 压缩 / 显示占用时现取，设置保存后无需重建 runtime。
+   */
+  let contextWindow =
+    Number.isInteger(options.contextWindow) && options.contextWindow > 0
+      ? options.contextWindow
+      : 0
+  const historyBudgetNow = () => budgetForContextWindow(contextWindow)
 
   const queue = createCommandQueue({
     onChange: (items) => {
@@ -589,16 +598,24 @@ export function createSessionRuntime(options = {}) {
           rules,
         ),
       )
+      const budget = historyBudgetNow()
       return contextUsageOf({
         systemChars,
         historyChars,
-        budgetChars: HISTORY_BUDGET.maxChars,
+        budgetChars: budget.maxChars,
+        ...(budget.maxPromptTokens === undefined
+          ? {}
+          : { maxPromptTokens: budget.maxPromptTokens }),
         ...(measured === undefined ? {} : { measured }),
       })
     } catch {
+      const budget = historyBudgetNow()
       return contextUsageOf({
         historyChars,
-        budgetChars: HISTORY_BUDGET.maxChars,
+        budgetChars: budget.maxChars,
+        ...(budget.maxPromptTokens === undefined
+          ? {}
+          : { maxPromptTokens: budget.maxPromptTokens }),
         available: false,
         ...(measured === undefined ? {} : { measured }),
       })
@@ -626,6 +643,7 @@ export function createSessionRuntime(options = {}) {
         rolePrompt: roleSystemPrompt(role, toolNamesHint()),
         turnRules,
       }),
+      historyBudget: historyBudgetNow(),
       maxSteps: roleMaxSteps,
     })
     emit({ type: 'role_started', role, label: ROLE_LABELS[role], labelText: ROLE_LABELS[role], taskId })
@@ -666,6 +684,7 @@ export function createSessionRuntime(options = {}) {
         basePrompt: DEFAULT_SYSTEM_PROMPT,
         turnRules,
       }),
+      historyBudget: historyBudgetNow(),
       maxSteps,
     })
     const turnId = `turn-${++state.turnSeq}`
@@ -1817,7 +1836,7 @@ export function createSessionRuntime(options = {}) {
    * 用户主动压缩上下文（P311 `/compact`）。
    *
    * 复用 P273 的同一组预算与算法（`compactHistory` → 工具结果 8192 头/尾、
-   * 历史 24k 字符、至少保留最近 2 轮），但由用户显式触发：
+   * 当前上下文预算、至少保留最近 2 轮），但由用户显式触发：
    *
    * - running 中拒绝（在途 turn 还会往历史里写，压缩会被冲掉）；
    * - 空历史 / 未超预算 / 压缩失败都给明确结果，**不改任何状态**；
@@ -1868,7 +1887,7 @@ export function createSessionRuntime(options = {}) {
     if (compactionLock !== null) return { status: 'busy', reason: 'compacting' }
     const result = compactHistory(state.history, {
       toolBudget: TOOL_RESULT_BUDGET,
-      historyBudget: HISTORY_BUDGET,
+      historyBudget: historyBudgetNow(),
     })
     if (result.status !== 'compacted') {
       return result
@@ -1905,7 +1924,7 @@ export function createSessionRuntime(options = {}) {
     try {
       const result = compactHistory(state.history, {
         toolBudget: TOOL_RESULT_BUDGET,
-        historyBudget: HISTORY_BUDGET,
+        historyBudget: historyBudgetNow(),
       })
       if (result.status !== 'compacted') return result
 
@@ -2079,6 +2098,16 @@ export function createSessionRuntime(options = {}) {
     undoLastTurn,
     /** P311：当前上下文占用估算（system + 保存中的历史，含可选实测 token/缓存命中）。 */
     contextUsage: contextUsageNow,
+    /**
+     * 设置页保存最大上下文后同步本地预算；0 = 回到默认 24k 字符。
+     * 不清空历史，只改变下一轮 prompt 裁剪与占用显示的分母。
+     */
+    setContextWindow(tokens) {
+      const next = Number.isInteger(tokens) && tokens > 0 ? tokens : 0
+      if (next === contextWindow) return
+      contextWindow = next
+      emit({ type: 'context_usage', ...contextUsageNow() })
+    },
     setPlanMode,
     requestPlan,
     revisePlan,

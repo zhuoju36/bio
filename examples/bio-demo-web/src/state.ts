@@ -144,7 +144,10 @@ export interface StateResponse {
    */
   readonly projectDocument: ProjectDocumentV8
   readonly dofs: number
-  readonly nodes: AnalysisModel['nodes']
+  readonly nodes: readonly (AnalysisModel['nodes'][number] & {
+    readonly isJoint: boolean
+    readonly index: number
+  })[]
   readonly members: readonly StateMember[]
   readonly restraints: AnalysisModel['restraints']
   readonly loadCases: readonly string[]
@@ -305,11 +308,21 @@ export function buildStateMembers(
 export function annotateJointNodes(
   nodes: readonly { readonly id: number; readonly coords: readonly [number, number, number] }[],
   document: { readonly joints: readonly { readonly id: number }[] },
-): readonly { readonly id: number; readonly coords: readonly [number, number, number]; readonly isJoint: boolean }[] {
+): readonly {
+  readonly id: number
+  readonly coords: readonly [number, number, number]
+  readonly isJoint: boolean
+  /**
+   * Result arrays are indexed by node order (`nodeIndex * dofs`), not by the
+   * document/joint id. Keep the order on the wire so the client never has to
+   * guess `id - 1` when v8 node ids are joint ids (e.g. 9000002).
+   */
+  readonly index: number
+}[] {
   const jointIds = new Set<number>()
   for (const joint of document.joints) jointIds.add(joint.id)
-  return nodes.map((node) =>
-    jointIds.has(node.id) ? { ...node, isJoint: true } : { ...node, isJoint: false },
+  return nodes.map((node, index) =>
+    jointIds.has(node.id) ? { ...node, isJoint: true, index } : { ...node, isJoint: false, index },
   )
 }
 

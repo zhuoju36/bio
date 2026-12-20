@@ -15,6 +15,7 @@
  * 不显示支座，保留网格与坐标轴。
  */
 import { isContourMode } from './deformation-contour.js'
+import { nodeOrderIndex } from './deformation.js'
 import {
   DEFAULT_FRAME_STRESS_COMPONENT,
   isFrameStressComponent,
@@ -220,7 +221,11 @@ export function resultViewNeedsSolution(view) {
 function clearViewExtrasState(target) {
   const hadHidden =
     (target.hiddenMemberIds instanceof Set ? target.hiddenMemberIds.size : 0) > 0 ||
-    (target.hiddenAxisIds instanceof Set ? target.hiddenAxisIds.size : 0) > 0
+    (target.hiddenJointIds instanceof Set ? target.hiddenJointIds.size : 0) > 0 ||
+    (target.hiddenAxisIds instanceof Set ? target.hiddenAxisIds.size : 0) > 0 ||
+    (target.lastHiddenMemberIds instanceof Set ? target.lastHiddenMemberIds.size : 0) > 0 ||
+    (target.lastHiddenJointIds instanceof Set ? target.lastHiddenJointIds.size : 0) > 0 ||
+    (target.lastHiddenAxisIds instanceof Set ? target.lastHiddenAxisIds.size : 0) > 0
   const changed =
     target.resultView !== 'none' ||
     target.resultColorProviderId !== null ||
@@ -249,7 +254,11 @@ function clearViewExtrasState(target) {
   target.resultStep = 1
   if (hadHidden) {
     target.hiddenMemberIds = new Set()
+    target.hiddenJointIds = new Set()
     target.hiddenAxisIds = new Set()
+    target.lastHiddenMemberIds = new Set()
+    target.lastHiddenJointIds = new Set()
+    target.lastHiddenAxisIds = new Set()
   }
   return changed
 }
@@ -310,11 +319,22 @@ export const store = {
    * **视图隐藏**的轴线 id（瞬态视图状态：不进文档、不进 undo、不持久化）。
    *
    * 与文档字段 `axes[].visible` 分开：逐轴 visible 是文档状态（PATCH 写，
-   * 占一条 undo），这里是「隐藏选中 / 显示选中 / 显示全部」三个视图命令的
+   * 占一条 undo），这里是「隐藏选中 / 显示上次隐藏 / 显示全部」三个视图命令的
    * 目标集合——与构件的 `hiddenMemberIds` 同一层、同一口径。两者取并集决定
    * 一条轴线画不画。
    */
   hiddenAxisIds: new Set(),
+  /**
+   * 最近一次「隐藏选中 / 隔离选中」实际隐藏的对象（构件含连接 / 节点 / 轴线）。
+   *
+   * P339 起隐藏对象会立刻移出选择，因此「显示选中」无法再从当前选择反推要
+   * 显示谁。三个集合只服务 `Shift+H` / `struct.view.show-selected`：恢复最近
+   * 一次隐藏或隔离的对象；再次隐藏/隔离会覆盖它，显示全部或恢复后清空。
+   * 同样是瞬态视图状态，不进文档 / 撤销 / localStorage。
+   */
+  lastHiddenMemberIds: new Set(),
+  lastHiddenJointIds: new Set(),
+  lastHiddenAxisIds: new Set(),
   // 支座没有独立选择（ADR-0057）：支座是结点属性，选中支座 = 选中结点。
   /**
    * 结果页/求解用的当前工况（`/api/solve` 的 `cases` / 时程键）。
@@ -567,7 +587,7 @@ export const store = {
   /** 施工阶段未激活的构件 id；空数组 = 全部激活。 */
   inactiveMemberIds: [],
   /**
-   * 「显示 / 隐藏选中构件」的**瞬态隐藏集合**（构件 id）。
+   * 「隐藏选中 / 显示上次隐藏」的**瞬态隐藏集合**（构件与连接 id）。
    *
    * 与 `inactiveMemberIds` 的区别：未激活是**施工阶段**的模型属性（求解也
    * 受影响，来自服务端）；隐藏纯粹是"看什么"的视图状态——
@@ -582,6 +602,14 @@ export const store = {
    * 的 `includes` 在 10 万构件下是整屏级别的开销。
    */
   hiddenMemberIds: new Set(),
+  /**
+   * 「隐藏选中 / 显示上次隐藏」的**瞬态隐藏节点集合**（joint id）。
+   *
+   * 与构件隐藏同一层：不进文档 / 撤销 / localStorage，隐藏后不可见也不可选；
+   * 结点整类开关是 `showNodes`，两者取与。刷新几何时按文档 joints 清理
+   * 已被删除的 id，换工作区清空。孤立结点（点画锚点）也用同一集合隐藏。
+   */
+  hiddenJointIds: new Set(),
   /**
    * 结构工作台的文档快照（`/api/struct/state` 的 `document`）。
    *
@@ -770,9 +798,13 @@ export const store = {
     this.clearFrameStress()
     this.geometry = null
     this.inactiveMemberIds = []
-    // 换工作区清空隐藏集合：构件 id 只在文档内唯一，沿用上一个模型的隐藏
-    // 集合会误隐藏新模型里同号的构件（那正是"打开新模型却少了两根"的来源）。
+    // 换工作区清空隐藏集合：构件 / 节点 id 只在文档内唯一，沿用上一个模型的
+    // 隐藏集合会误隐藏新模型里同号的构件或节点。
     this.hiddenMemberIds = new Set()
+    this.hiddenJointIds = new Set()
+    this.lastHiddenMemberIds = new Set()
+    this.lastHiddenJointIds = new Set()
+    this.lastHiddenAxisIds = new Set()
     this.setStatus('正在加载模型…')
     this.emit()
 
@@ -848,6 +880,15 @@ export const store = {
         this.axesGeometry = Array.isArray(snapshot?.axesGeometry)
           ? snapshot.axesGeometry
           : null
+        // 轴线被删除/替换后，视图隐藏集合只保留仍存在的 id；否则「显示全部」
+        // 会被一个已不存在的隐藏轴线永久点亮。
+        if (Array.isArray(this.axesGeometry)) {
+          this.hiddenAxisIds = pruneHiddenMembers(this.hiddenAxisIds, this.axesGeometry)
+          this.lastHiddenAxisIds = pruneHiddenMembers(
+            this.lastHiddenAxisIds,
+            this.axesGeometry,
+          )
+        }
         this.documentError =
           this.document === null
             ? (typeof snapshot?.documentError === 'string' && snapshot.documentError.length > 0
@@ -1076,6 +1117,15 @@ export const store = {
       // 隐藏集合按 id 跟着编辑走：改截面、加构件、刷新快照都保持隐藏；被删除
       // 的构件自动移出（否则 HUD 会报一个不存在的隐藏构件、"显示全部"永远可点）。
       this.hiddenMemberIds = pruneHiddenMembers(this.hiddenMemberIds, payload.members)
+      this.hiddenJointIds = pruneHiddenMembers(
+        this.hiddenJointIds,
+        this.document?.joints ?? [],
+      )
+      this.lastHiddenMemberIds = pruneHiddenMembers(this.lastHiddenMemberIds, payload.members)
+      this.lastHiddenJointIds = pruneHiddenMembers(
+        this.lastHiddenJointIds,
+        this.document?.joints ?? [],
+      )
       // 几何变了，按旧结点编号算出的结果一律不再展示。
       //
       // 状态文案区分两件事：**结果被这次编辑弄失效**（P73 解锁后清过结果，
@@ -2204,7 +2254,55 @@ export const store = {
   },
 
   /**
-   * 写隐藏集合（「显示/隐藏选中构件」的唯一写入口）。
+   * 记录最近一次隐藏/隔离的实际对象（`Shift+H` 恢复目标）。
+   *
+   * 只写视图历史、不 emit：隐藏集合本身的写入已经由调用方走 `setHidden*`
+   * 触发渲染/广播；这两个字段不参与绘制。
+   */
+  recordLastHidden({ members = [], nodes = [], axes = [] } = {}) {
+    const memberIds = normalizeMemberIds(members)
+    const nodeIds = normalizeMemberIds(nodes)
+    const axisIds = normalizeMemberIds(axes)
+    if (
+      sameMemberIds(this.lastHiddenMemberIds, memberIds) &&
+      sameMemberIds(this.lastHiddenJointIds, nodeIds) &&
+      sameMemberIds(this.lastHiddenAxisIds, axisIds)
+    ) {
+      return
+    }
+    this.lastHiddenMemberIds = memberIds
+    this.lastHiddenJointIds = nodeIds
+    this.lastHiddenAxisIds = axisIds
+    // 功能区「显示上次隐藏」的 enabled 读这份历史；不 emit 会停在禁用态。
+    this.emit()
+  },
+
+  /** 清掉上次隐藏记录（显示全部 / 恢复后）。 */
+  clearLastHidden() {
+    if (
+      this.lastHiddenMemberIds.size === 0 &&
+      this.lastHiddenJointIds.size === 0 &&
+      this.lastHiddenAxisIds.size === 0
+    ) {
+      return
+    }
+    this.lastHiddenMemberIds = new Set()
+    this.lastHiddenJointIds = new Set()
+    this.lastHiddenAxisIds = new Set()
+    this.emit()
+  },
+
+  /** 上次隐藏记录的只读引用（命令与视口快捷键共用）。 */
+  lastHiddenSnapshot() {
+    return {
+      members: this.lastHiddenMemberIds,
+      nodes: this.lastHiddenJointIds,
+      axes: this.lastHiddenAxisIds,
+    }
+  },
+
+  /**
+   * 写隐藏集合（「隐藏选中 / 显示上次隐藏」的唯一写入口）。
    *
    * 接受任意可迭代的 id（命令传 `hideMembers()` / `showMembers()` 算出的新
    * 集合，刷新几何传 `pruneHiddenMembers()` 的结果），由 `normalizeMemberIds`
@@ -2223,7 +2321,24 @@ export const store = {
   },
 
   /**
-   * 视图隐藏轴线集合（「隐藏选中 / 显示选中 / 显示全部」的写入口）。
+   * 写瞬时隐藏节点集合（joint id），与 `setHiddenMembers` 同一层、同一口径。
+   *
+   * 传入完整新集合；坏 id 由 `normalizeMemberIds` 丢弃。隐藏后节点从选择集
+   * 里移除，视口、框选、模型树/命令的选择都按同一可见性口径过滤。
+   *
+   * @param {unknown} ids
+   * @returns {boolean} 是否真的变了（变了才 emit）
+   */
+  setHiddenJoints(ids) {
+    const next = normalizeMemberIds(ids)
+    if (sameMemberIds(this.hiddenJointIds, next)) return false
+    this.hiddenJointIds = next
+    this.afterVisibilityChange()
+    return true
+  },
+
+  /**
+   * 视图隐藏轴线集合（「隐藏选中 / 显示上次隐藏 / 显示全部」的写入口）。
    *
    * 与 `setHiddenMembers` 同一层、同一口径：瞬态视图状态，不进文档 / undo /
    * localStorage。视图隐藏的轴线不画、也不可拾取；逐轴 `visible` 仍由 PATCH
@@ -2259,6 +2374,7 @@ export const store = {
   visibilitySnapshot() {
     return {
       hiddenMembers: [...this.hiddenMembersForView()],
+      hiddenNodes: [...normalizeMemberIds(this.hiddenJointIds)],
       // 视图隐藏的轴线（不含逐轴 `visible=false`：那是文档字段，工作台可读文档）。
       hiddenAxes: [...normalizeMemberIds(this.hiddenAxisIds)],
       showAxes: this.showAxes !== false,
@@ -2273,15 +2389,19 @@ export const store = {
    * 把已经不可见的对象**移出选择**（P339 用户裁决：隐藏后取消已选）。
    *
    * 只改选择集合，不 emit / 不广播（调用方 `afterVisibilityChange` 统一做一次，
-   * 避免隐藏一次触发两条选择事件）。连接 / 支座 / 孤立节点不是"画出来的
-   * 构件"，保持原样。
+   * 避免隐藏一次触发两条选择事件）。v7 连接也是 `members` 的一员，隐藏后同样
+   * 移出 `selectedLink`；支座 / 编组不是可隐藏对象，保持原样。
    *
    * @returns {boolean} 选择是否真的被裁剪
    */
   pruneSelectionForVisibility() {
     const hidden = this.hiddenMembersForView()
+    const hiddenNodes = normalizeMemberIds(this.hiddenJointIds)
     const members = this.selectedMembers.filter((id) => !hidden.has(id))
-    const nodes = this.showNodes === false ? [] : this.selectedNodes
+    const nodes =
+      this.showNodes === false
+        ? []
+        : this.selectedNodes.filter((id) => !hiddenNodes.has(id))
     // 轴线：视图隐藏集合 ∪ 文档逐轴 visible=false 都不可选；快照没到时不裁。
     const hiddenAxes = normalizeMemberIds(this.hiddenAxisIds)
     const visibleAxes = new Set()
@@ -2296,16 +2416,23 @@ export const store = {
     const axes = Array.isArray(this.axesGeometry)
       ? previousAxes.filter((id) => visibleAxes.has(id) && !hiddenAxes.has(id))
       : previousAxes
+    const previousLink = this.selectedLink
+    const link =
+      previousLink !== null && previousLink !== undefined && !hidden.has(previousLink)
+        ? previousLink
+        : null
     if (
       sameIdList(this.selectedMembers, members) &&
       sameIdList(this.selectedNodes, nodes) &&
-      sameIdList(previousAxes, axes)
+      sameIdList(previousAxes, axes) &&
+      previousLink === link
     ) {
       return false
     }
     this.selectedMembers = members
     this.selectedNodes = nodes
     this.selectedAxisIds = axes
+    this.selectedLink = link
     const primaryMember = members.at(-1)
     const primaryNode = nodes.at(-1)
     const primaryAxis = axes.at(-1)
@@ -2318,10 +2445,14 @@ export const store = {
     } else if (primaryAxis !== undefined) {
       this.selection = null
       this.selectionRef = { kind: 'axis', id: primaryAxis }
+    } else if (link !== null) {
+      this.selection = null
+      this.selectionRef = { kind: 'link', id: link }
     } else if (
       this.selectionRef?.kind === 'member' ||
       this.selectionRef?.kind === 'node' ||
-      this.selectionRef?.kind === 'axis'
+      this.selectionRef?.kind === 'axis' ||
+      this.selectionRef?.kind === 'link'
     ) {
       this.selection = null
       this.selectionRef = null
@@ -2442,7 +2573,7 @@ export const store = {
     let max = 0
     let nodeId = null
     for (const node of geometry.nodes) {
-      const offset = (node.id - 1) * dofs
+      const offset = nodeOrderIndex(node) * dofs
       const magnitude = Math.hypot(
         displacements[offset] ?? 0,
         displacements[offset + 1] ?? 0,
@@ -2623,8 +2754,11 @@ export function applySelectRequest(detail) {
     // P339：模型树/表格可能持有隐藏前的 id；视口只接受当前可见对象。
     const hidden = store.hiddenMembersForView()
     const members = normalizeSelectionIds(detail.members).filter((id) => !hidden.has(id))
+    const hiddenNodes = normalizeMemberIds(store.hiddenJointIds)
     const nodes =
-      store.showNodes === false ? [] : normalizeSelectionIds(detail.nodes)
+      store.showNodes === false
+        ? []
+        : normalizeSelectionIds(detail.nodes).filter((id) => !hiddenNodes.has(id))
     const id = Number(detail.id)
     const ordered =
       Number.isInteger(id) && members.includes(id)
@@ -2648,7 +2782,11 @@ export function applySelectRequest(detail) {
   if (
     isSelectionHidden(
       { kind, id },
-      { hiddenMembers: store.hiddenMembersForView(), showNodes: store.showNodes !== false },
+      {
+        hiddenMembers: store.hiddenMembersForView(),
+        hiddenNodes: store.hiddenJointIds,
+        showNodes: store.showNodes !== false,
+      },
     )
   ) {
     return false

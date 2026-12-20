@@ -1523,6 +1523,30 @@ test('布局（P311）：无 drawer head；输入行为前缀/输入框/发送�
   assert.equal(model.textContent, 'DeepSeek · deepseek-flash', '模型信息在上下文占用右侧')
 })
 
+test('P311 脚注上限：/api/ai/status 的 contextWindow 与设置页显示一致（tokens）', async () => {
+  const { container } = mountPanel({
+    getTools: () => null,
+    readStatus: async () => ({
+      configured: true,
+      provider: 'deepseek',
+      providerLabel: 'DeepSeek',
+      model: 'deepseek-flash',
+      contextWindow: 1048576,
+    }),
+    storage: createMemoryStorage(),
+  })
+  await flush()
+  const meter = findByClass(container, 'bio-ai-context-meter')[0]
+  assert.ok(meter, '上下文占用必须存在')
+  assert.match(
+    meter.textContent,
+    /^[\d,]+ \/ 1,048,576 tokens · \d+%$/,
+    `脚注应显示设置里的最大上下文：${meter.textContent}`,
+  )
+  assert.match(meter.title, /最大上下文 1048576 tokens/)
+  assert.match(meter.title, /4194304 字符预算/, 'token 上限与字符预算按同一 4 字符/token 换算')
+})
+
 test('P311 /compact：空历史明确提示；超预算后压缩并刷新占用百分比', async () => {
   const { container } = mountPanel({ getTools: () => null, storage: createMemoryStorage() })
   const form = findByTag(container, 'form')[0]

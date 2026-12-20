@@ -397,6 +397,42 @@ test('节点局部坐标系对话框：α = 45° → patch {csys} 写结点', as
   assert.ok(Math.abs(axes.x[1] - Math.SQRT1_2) < 1e-6)
 })
 
+test('节点局部坐标系对话框：多选批量写 = 一条 batch 请求，不是 N 条 PATCH', async () => {
+  const document = sampleDocument({
+    supports: [
+      { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+      { id: 9, target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'pinned' },
+    ],
+  })
+  const joints = supportedJoints(document)
+  assert.equal(joints.length, 2)
+  const { fetch, requests } = createFetch()
+  const { api, host, notices } = createApi(createStubDocument())
+  let changed = 0
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openJointCsysAssignDialog(api, {
+    view,
+    joints,
+    onChanged: () => (changed += 1),
+  })
+  typeInto(byClass(host.last().handle.root, 'assign-axes-alpha'), '45')
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, '/api/struct/joints/batch-update')
+  const updates = requests[0].body.updates
+  assert.deepEqual(
+    updates.map((update) => update.id),
+    joints.map((joint) => joint.id),
+  )
+  for (const update of updates) {
+    assert.ok(Math.abs(update.patch.csys.x[0] - Math.SQRT1_2) < 1e-6)
+    assert.ok(Math.abs(update.patch.csys.x[1] - Math.SQRT1_2) < 1e-6)
+  }
+  assert.equal(notices.length, 1, '整批只通知一次')
+  assert.equal(changed, 1, '整批只触发一次 onChanged')
+})
+
 test('节点支座对话框：选「铰接」→ patch {support:{preset:pinned}}', async () => {
   const document = supportDocument()
   const joints = supportedJoints(document)
@@ -409,6 +445,49 @@ test('节点支座对话框：选「铰接」→ patch {support:{preset:pinned}}
   await dialog
   assert.equal(requests[0].url, `/api/struct/joints/${String(joints[0].id)}`)
   assert.deepEqual(requests[0].body, { support: { preset: 'pinned' } })
+})
+
+test('节点支座对话框：多选批量写 = 一条 batch 请求，各结点弹簧保留', async () => {
+  const document = sampleDocument({
+    supports: [
+      {
+        id: 8,
+        target: { kind: 'member-end', member: 1, end: 'i' },
+        preset: 'custom',
+        fixed: 0,
+        springs: [0, 0, 0, 5e4, 0, 0],
+      },
+      { id: 9, target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'pinned' },
+    ],
+  })
+  const joints = supportedJoints(document)
+  assert.equal(joints.length, 2)
+  const { fetch, requests } = createFetch()
+  const { api, host, notices } = createApi(createStubDocument())
+  let changed = 0
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openJointSupportAssignDialog(api, {
+    view,
+    document,
+    joints,
+    onChanged: () => (changed += 1),
+  })
+  byClass(host.last().handle.root, 'assign-support-preset').value = 'pinned'
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, '/api/struct/joints/batch-update')
+  assert.deepEqual(requests[0].body, {
+    updates: [
+      {
+        id: joints[0].id,
+        patch: { support: { preset: 'pinned', springs: [0, 0, 0, 5e4, 0, 0] } },
+      },
+      { id: joints[1].id, patch: { support: { preset: 'pinned' } } },
+    ],
+  })
+  assert.equal(notices.length, 1, '整批只通知一次')
+  assert.equal(changed, 1, '整批只触发一次 onChanged')
 })
 
 test('节点弹簧对话框：读当前 6 个刚度；固定为 0 时不显示固定提示', async () => {
@@ -479,23 +558,34 @@ test('节点弹簧对话框：多选批量写——有支座的保留预设，�
   const fixedJoint = supportedJoints(document)[0]
   const freeJoint = document.joints.find((joint) => joint.support === undefined)
   const { fetch, requests } = createFetch()
-  const { api, host } = createApi(createStubDocument())
+  const { api, host, notices } = createApi(createStubDocument())
+  let changed = 0
   const view = viewOf(document, { fetchBox: { fetch } })
   const dialog = openJointSpringAssignDialog(api, {
     view,
     document,
     joints: [fixedJoint, freeJoint],
+    onChanged: () => (changed += 1),
   })
   typeInto(byClass(host.last().handle.root, 'assign-joint-spring-rx'), '500')
   await confirmDialog(host)
   await dialog
-  assert.equal(requests.length, 2, '两个节点各一条 PATCH joints/:id')
+  assert.equal(requests.length, 1, '两个节点合成一条批量请求，不是 N 条 PATCH')
+  assert.equal(requests[0].url, '/api/struct/joints/batch-update')
   assert.deepEqual(requests[0].body, {
-    support: { preset: 'pinned', springs: [0, 0, 0, 500, 0, 0] },
+    updates: [
+      {
+        id: fixedJoint.id,
+        patch: { support: { preset: 'pinned', springs: [0, 0, 0, 500, 0, 0] } },
+      },
+      {
+        id: freeJoint.id,
+        patch: { support: { preset: 'custom', fixed: 0, springs: [0, 0, 0, 500, 0, 0] } },
+      },
+    ],
   })
-  assert.deepEqual(requests[1].body, {
-    support: { preset: 'custom', fixed: 0, springs: [0, 0, 0, 500, 0, 0] },
-  })
+  assert.equal(notices.length, 1, '整批只通知一次')
+  assert.equal(changed, 1, '整批只触发一次 onChanged')
 })
 
 test('节点弹簧对话框：清空全部弹簧 → 只靠弹簧的自定义支座被移除（support:null）', async () => {

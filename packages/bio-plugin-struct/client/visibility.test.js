@@ -37,6 +37,7 @@ function resetStore() {
   store.selectedNodes = []
   store.selection = null
   store.hiddenMemberIds = new Set()
+  store.hiddenJointIds = new Set()
   store.displayMode = 'wire'
   store.surfaceDisplayMode = 'wire'
   store.solidDisplayMode = 'show'
@@ -125,6 +126,28 @@ test('store.setHiddenMembers：写集合、只认正整数、没变不 emit', ()
     assert.equal(events.length, 1)
     assert.equal(store.setHiddenMembers(new Set()), true)
     assert.equal(store.hiddenMemberIds.size, 0)
+    assert.equal(events.length, 2)
+  } finally {
+    off()
+  }
+})
+
+test('store.setHiddenJoints：写节点隐藏集合、裁剪节点选择、显示后恢复可选', () => {
+  resetStore()
+  store.selectedNodes = [7, 8]
+  store.selection = 8
+  store.selectionRef = { kind: 'node', id: 8 }
+  const events = []
+  const off = store.subscribe(() => events.push('emit'))
+  try {
+    assert.equal(store.setHiddenJoints([7, 7, '8', -1]), true)
+    assert.deepEqual([...store.hiddenJointIds], [7])
+    assert.deepEqual(store.selectedNodes, [8], '被隐藏节点移出选择，其它节点保留')
+    assert.equal(store.visibilitySnapshot().hiddenNodes.join(','), '7')
+    assert.equal(events.length, 1)
+    assert.equal(store.setHiddenJoints(new Set([7])), false, '同集合不 emit')
+    assert.equal(store.setHiddenJoints(new Set()), true)
+    assert.deepEqual([...store.hiddenJointIds], [])
     assert.equal(events.length, 2)
   } finally {
     off()

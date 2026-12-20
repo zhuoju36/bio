@@ -313,6 +313,13 @@ test('文件命令：12 条的 id / tab / 分组 / order 与任务表一致', ()
     assert.equal(typeof command.icon, 'string')
     assert.match(command.icon, /^<svg /)
   }
+
+  // 导入 / 导出是一对：导入箭头向下，导出箭头向上，不能共用同一张下载图标。
+  const importDxf = byId.get('struct.file.import-dxf')
+  const exportDxf = byId.get('struct.file.export-dxf')
+  assert.match(importDxf.icon, /M12 3v12M7 10l5 5 5-5/u)
+  assert.match(exportDxf.icon, /M12 15V3M7 8l5-5 5 5/u)
+  assert.notEqual(importDxf.icon, exportDxf.icon)
 })
 
 test('插件装配：apply 把文件页 12 条命令注册进功能区（tab=file）', () => {

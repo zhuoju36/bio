@@ -13,9 +13,11 @@
  *  - **单根选中**时仍走属性面板时代就有的 `submitMemberReleases` /
  *    `submitMemberOrientation` / `submitMemberSegments` /
  *    `submitMemberSurfaceBehavior` ——同一套端点与错误文本，不另写一份；
- *  - **支座**（局部轴 / 约束）与**面厚度**没有批量端点：逐个支座 / 截面定义
- *    发既有请求，共用一个 `historyGroup`（服务端把它合并成一步撤销）；客户端
- *    先校验，服务端拒绝时原文显示、不关窗。
+ *  - **节点属性**（局部坐标系 / 支座 / 弹簧）多选时走
+ *    `POST /api/struct/joints/batch-update`（一条事务 = 一步撤销）；单节点沿用
+ *    既有 `PATCH /api/struct/joints/:id`；
+ *  - **面厚度**没有批量端点：逐个截面定义发既有请求，共用一个 `historyGroup`
+ *    （服务端把它合并成一步撤销）；客户端先校验，服务端拒绝时原文显示、不关窗。
  *
  * ## 快照
  *
@@ -64,6 +66,7 @@ import {
   submitMemberSegments,
   submitMemberSurfaceBehavior,
   submitSectionThickness,
+  submitJointBatchUpdates,
   submitJointCsys,
   submitJointSupport,
   localAxesAlphaText,
@@ -2138,10 +2141,12 @@ export async function openJointCsysAssignDialog(api, options = {}) {
           if (!canEditModel(view, 'dialog-save')) {
             return { ok: false, message: blockedNotice('dialog-save') }
           }
-          const group = ids.length > 1 ? newHistoryGroup() : undefined
-          for (const id of ids) {
-            const result = await submitJointCsys(view, id, value.csys, {
-              ...(group === undefined ? {} : { historyGroup: group }),
+          if (ids.length > 1) {
+            const updates = ids.map((id) => ({ id, patch: { csys: value.csys } }))
+            const result = await submitJointBatchUpdates(view, updates)
+            if (result.ok !== true) return result
+          } else if (ids.length === 1) {
+            const result = await submitJointCsys(view, ids[0], value.csys, {
               historyLabel: t('workbench.assign.jointCsys.history', { count: ids.length }),
             })
             if (result.ok !== true) return result
@@ -2294,15 +2299,24 @@ export async function openJointSupportAssignDialog(api, options = {}) {
           if (!canEditModel(view, 'dialog-save')) {
             return { ok: false, message: blockedNotice('dialog-save') }
           }
-          const group = ids.length > 1 ? newHistoryGroup() : undefined
-          for (const [index, id] of ids.entries()) {
-            // 逐结点合并：每个结点自己的弹簧 / 沉降都要保留（多选时可能不同）。
+          if (ids.length > 1) {
+            const updates = []
+            for (const [index, id] of ids.entries()) {
+              // 逐结点合并：每个结点自己的弹簧 / 沉降都要保留（多选时可能不同）。
+              const support =
+                value.support === null
+                  ? null
+                  : supportWithConstraint(joints[index]?.support, value.support)
+              updates.push({ id, patch: { support } })
+            }
+            const result = await submitJointBatchUpdates(view, updates)
+            if (result.ok !== true) return result
+          } else if (ids.length === 1) {
             const support =
               value.support === null
                 ? null
-                : supportWithConstraint(joints[index]?.support, value.support)
-            const result = await submitJointSupport(view, id, support, {
-              ...(group === undefined ? {} : { historyGroup: group }),
+                : supportWithConstraint(joints[0]?.support, value.support)
+            const result = await submitJointSupport(view, ids[0], support, {
               historyLabel: t('workbench.assign.jointSupport.history', { count: ids.length }),
             })
             if (result.ok !== true) return result
@@ -2422,15 +2436,23 @@ export async function openJointSpringAssignDialog(api, options = {}) {
             api.notify?.(t('workbench.assign.jointSpring.noop'), 'info')
             return { ok: true, payload: {} }
           }
-          const group = ids.length > 1 ? newHistoryGroup() : undefined
+          const updates = []
           for (const [index, id] of ids.entries()) {
             const plan = plans[index]
             if (plan.support === undefined) continue
-            const result = await submitJointSupport(view, id, plan.support, {
-              ...(group === undefined ? {} : { historyGroup: group }),
-              historyLabel: t('workbench.assign.jointSpring.history', { count: ids.length }),
-            })
+            updates.push({ id, patch: { support: plan.support } })
+          }
+          if (ids.length > 1) {
+            const result = await submitJointBatchUpdates(view, updates)
             if (result.ok !== true) return result
+          } else if (ids.length === 1) {
+            const update = updates[0]
+            if (update !== undefined) {
+              const result = await submitJointSupport(view, update.id, update.patch.support, {
+                historyLabel: t('workbench.assign.jointSpring.history', { count: ids.length }),
+              })
+              if (result.ok !== true) return result
+            }
           }
           api.notify?.(t('workbench.assign.jointSpring.done', { count: ids.length }), 'info')
           options.onChanged?.()

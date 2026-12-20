@@ -8,14 +8,14 @@
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
-| [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 51 |
-| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 45 |
+| [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 53 |
+| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 49 |
 | [几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 / 镜像复制 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`，按平面反射副本用 `struct.mirror_copy`（都是新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 16 |
 | [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料（mat）与四族截面（frame / surface / solid / cable），也能建 frame 构件、面构件、体块（solid）与索（cable）构件；体块与索的几何也按 `joints` 表达。 | 22 |
 | [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。 | 27 |
 | [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | v7 里节点是持久实体：支座锚在 **joint id**、结点荷载锚 joint、Link / 刚性连接两端也按 joint id；三类边界条件与节点都有 AI 增改删工具，先查引用再写，一次调用一步 undo。 | 21 |
 | [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果；**求解由用户点击/命令触发（AI 不调用）**，结果按 inputHash 绑定，过期数值一律不得引用。 | 16 |
-| [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点 **joint id**）；施工阶段按组展开时只激活构件，含连接/节点成员的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 15 |
+| [编组与施工阶段：显式集合与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点 **joint id**）；施工阶段按组展开时只激活构件，含连接/节点成员的组会被拒绝。AI 能增改删编组与编辑阶段。 | 14 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 16 |
 | [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 标注 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 81 |
@@ -32,7 +32,7 @@
 | [建筑体块：楼层表、业态、窗墙比与 arch_mass.* 工具](arch-mass.md) | 体块插件（`bio-plugin-arch-mass`）面向"建筑方案"：把场景里的体块标注成建筑单体（业态/计容/窗墙比/是否逐层切片），维护项目层表与正交轴网，并用 M0 水平剖切内核给出**逐层面积**与**体形系数**。`arch_mass.*` 工具读写这些语义，指标插件的精确面积也来自这里；口径是 **mm、Z 向上**，逐层面积来自**三角网格切片**（不是 AABB 估算），体形系数 = 外表面积 / 体积（1/m，只对闭合体块有效）。 | 10 |
 | [BIM 查看：只读 IFC 查询、楼层隔离、按属性着色与测量（bim.* 工具）](bim-viewer.md) | BIM 查看器（`bim` profile / `bio-plugin-bim`）只做 IFC 的**渲染与查看**：真相是外部 IFC 文件，不是项目文档。`bim.*` 五条工具全部是只读查询/查看状态工具——不写 IFC、不做建模或求解、不派生分析模型；`isolate_storey` 与 `color_by_property` 只改视图配置（随项目文档持久化；当前选择仍是会话状态），不调用保存、不产生 undo。 | 5 |
 
-## 工具 → 主题（339 个）
+## 工具 → 主题（340 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -50,7 +50,7 @@
 | `struct.list_joints` | read | 列出文档级**节点（joint）**：每个节点的 **joint id** + 坐标 + 引用它的对象（构件 / 连接、刚性连接 master/slave、编组成员、节点荷载… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.list_loads` | read | 列出当前文档的全部荷载样式与每条荷载（patternId + loadIndex + 荷载内容） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.move_joint` | reversible | 移动一个**节点（joint）**：joint 是 v8 文档实体、有持久 id；移动它会让所有引用它的对象（构件节点 / 连接 Link、刚性连接、编组节点成员）**一起*… | [overview](overview.md)、[geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[errors-troubleshooting](errors-troubleshooting.md) |
-| `struct.translate_members` | reversible | 平移构件：**整体平移用这个**（例如"整个模型向上移动 1 m"） | [overview](overview.md)、[geometry-move](geometry-move.md) |
+| `struct.translate_members` | reversible | 平移构件：**整体平移用这个**（例如"整个模型向上移动 1 m"） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md) |
 | `struct.rotate_members` | reversible | 绕任意轴**旋转**构件（整根刚性旋转：长度不变、截面方位角 beta 不变） | [overview](overview.md)、[geometry-move](geometry-move.md) |
 | `struct.copy_members` | reversible | **复制**构件：生成新 id 的副本，**原件不动**（要移动原件请用 struct.translate_members） | [geometry-move](geometry-move.md) |
 | `struct.array_members` | reversible | **阵列**构件：按线性方向或圆形角度生成 count 份**新 id** 副本（原件不动） | [geometry-move](geometry-move.md) |
@@ -58,7 +58,7 @@
 | `struct.update_member` | reversible | 修改**单个构件**（补丁语义）：截面 / 材料 / 名称 / 方位角 / 端部释放 / 细分段数 / 面行为 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.update_members` | reversible | 把**同一个补丁**批量应用到多个构件（ids + 同一 member 补丁） | [overview](overview.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.update_surface_member` | reversible | 修改一个**面构件**（补丁语义）：面截面 / 材料 / 名称 / 角点 / 面刚度行为；只给要改的字段，缺键保持原值 | [members-sections-materials](members-sections-materials.md) |
-| `struct.delete_members` | reversible | 按 id 批量删除构件 | [overview](overview.md)、[members-sections-materials](members-sections-materials.md) |
+| `struct.delete_members` | reversible | 按 id 批量删除构件 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.add_member` | reversible | 新建一根**框架构件**：两个端点坐标 + 截面 id + 材料 id（可选名称 / beta / 释放 / 细分 / 面行为按 store 支持） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.add_surface_member` | reversible | 新建一个**面构件**：3 个角点（三角面）或 4 个角点（四角面）+ 面截面 id（可选名称 / 面刚度行为） | [modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.add_solid_member` | reversible | 新建一个**体块构件**：4 个 joint（tet4 四面体）或 8 个 joint（hex8 六面体）+ 体块截面 id（可选名称） | [modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
@@ -107,7 +107,6 @@
 | `struct.update_group` | reversible | **补丁式**修改一个显式编组：只给要改的键（name / kind / parentId / order / attributes / jointIds） | [groups-stages](groups-stages.md) |
 | `struct.delete_group` | reversible | 删除一个显式编组 | [groups-stages](groups-stages.md) |
 | `struct.assign_group` | reversible | 把构件 / 连接 / 节点引用加入（mode=add）或移出（mode=remove）一个**显式编组** | [groups-stages](groups-stages.md) |
-| `struct.batch_assign_group` | reversible | **按组批量赋值**：把同一个属性值一次应用到显式编组的全部**适用**构件 | [groups-stages](groups-stages.md) |
 | `struct.add_stage` | reversible | 在施工阶段序列末尾新增一个阶段（施工顺序 = 数组顺序） | [groups-stages](groups-stages.md) |
 | `struct.update_stage` | reversible | **补丁式**修改一个施工阶段：name / activates / deactivates / activateGroups / deactivateGroups / lo… | [groups-stages](groups-stages.md) |
 | `struct.delete_stage` | reversible | 按 stageName 删除一个施工阶段（一条命令 = 一步撤销） | [groups-stages](groups-stages.md) |
@@ -370,6 +369,8 @@
 | `struct.axis_create` | reversible | 向当前文档批量追加 1..N 条轴线（`POST /api/struct/axes`，**一条请求 = 一条 undo**） | [modeling-workflow](modeling-workflow.md) |
 | `struct.axis_update` | reversible | 按 id 修改一条轴线的 `name` / `curve` / `visible`（`PATCH /api/struct/axes/:id`，一条 undo） | [modeling-workflow](modeling-workflow.md) |
 | `struct.axis_delete` | reversible | 按 id 删除一条轴线（`DELETE /api/struct/axes/:id`，一条 undo，**不级联**构件 / 节点） | [modeling-workflow](modeling-workflow.md) |
+| `struct.query_selection` | read | 读取用户当前在结构视口中选中的对象：返回 `memberIds`（构件）、`jointIds`（节点）、`linkId`（连接）、`axisIds`（轴线）与 `summar… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md) |
+| `struct.select_objects` | reversible | 把指定对象设为当前选择（替换现有选择；只改会话选择，不改文档、不入 undo） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md) |
 | `bim.list_elements` | read | 只读查询项目里的 IFC 构件（跨链接）：可按 linkId / storeyId / storeyName / type / name / guid 过滤，按树顺序分页 | [bim-viewer](bim-viewer.md) |
 | `bim.get_element` | read | 只读读取一个 IFC 构件的属性集/属性（Pset → 属性名/值/可选单位） | [bim-viewer](bim-viewer.md) |
 | `bim.isolate_storey` | read | 按链接 + 楼层 id 隔离显示（楼层单选，复用 store 现有视图状态）：只显示该楼层的构件；或 clear=true 明确清除该链接的楼层隔离（恢复该链接原本的楼层可见… | [bim-viewer](bim-viewer.md) |

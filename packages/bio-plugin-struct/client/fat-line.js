@@ -34,6 +34,9 @@ export const FAT_LINE = Object.freeze({
   coreLineWidthPx: 5,
   glowLineWidthPx: 12,
   glowOpacity: 0.22,
+  // 当前选中反馈：单层实线、不加光晕。3 CSS px 足够与 1 设备像素的普通
+  // 构件区分，同时避免大选区上叠加宽光晕的填充开销。
+  selectedLineWidthPx: 3,
 })
 
 /** 绘制顺序：先光晕（宽）再核心（窄）。视口按此顺序设 renderOrder。 */
@@ -217,7 +220,10 @@ export function mergeFatLineSegments(chunks) {
 }
 
 /**
- * 选中发光层的**生命周期**：选择变化时整体重建，旧对象立即 `dispose()`。
+ * 选中粗线层的**生命周期**：选择变化时整体重建，旧对象立即 `dispose()`。
+ *
+ * 默认仍按 {@link FAT_LINE_LAYERS} 建光晕 + 核心两层（历史发光接口保留）；
+ * 当前视口只传 `layers: ['core']` 建单层实线，不添加 additive 光晕。
  *
  * 依赖注入三个动作（视口用 three 实现，测试用替身计数）：
  *  - `create(kind, positions)` → `{ object, dispose() } | null`；
@@ -230,6 +236,7 @@ export function mergeFatLineSegments(chunks) {
  *   create?: (kind:'glow'|'core', positions:Float32Array) => ({object:object, dispose:()=>void}|null),
  *   add?: (object:object) => void,
  *   remove?: (object:object) => void,
+ *   layers?: readonly ('glow'|'core')[],
  * }} [options]
  * @returns {{
  *   update: (positions:Float32Array|number[]|null|undefined) => number,
@@ -243,6 +250,8 @@ export function createFatLineLayer(options = {}) {
   const create = typeof source.create === 'function' ? source.create : () => null
   const add = typeof source.add === 'function' ? source.add : () => {}
   const remove = typeof source.remove === 'function' ? source.remove : () => {}
+  // `layers` 只影响对象创建；不传时沿用历史双层行为（测试/旧调用兼容）。
+  const layers = Array.isArray(source.layers) ? source.layers : FAT_LINE_LAYERS
   let entries = []
 
   const clear = () => {
@@ -262,7 +271,7 @@ export function createFatLineLayer(options = {}) {
       : 0
     // 至少一段（6 个数）才建对象：空选择不产生 geometry/material。
     if (length < 6) return 0
-    for (const kind of FAT_LINE_LAYERS) {
+    for (const kind of layers) {
       const built = create(kind, positions)
       if (built === null || built === undefined) continue
       entries.push(built)

@@ -60,7 +60,7 @@ const SLASH_COMMANDS = Object.freeze([
   { name: '/steer', label: '入队模式', description: '切换下一条入队指令的投递方式' },
   { name: '/stop', label: '停止', description: '停止当前 turn（已执行的写不回滚）' },
   { name: '/clear', label: '清空', description: '清空当前会话（对话与队列）' },
-  { name: '/compact', label: '压缩上下文', description: '按 P273 预算压缩上下文（24k 字符，保留最近 2 轮）' },
+  { name: '/compact', label: '压缩上下文', description: '按当前上下文预算压缩（保留最近 2 轮）' },
   { name: '/help', label: '帮助', description: '列出所有斜杠命令与键盘用法' },
 ])
 
@@ -915,10 +915,14 @@ export function createAssistantPanel(options = {}) {
                 : '') +
               (usage.recommendCompact === true ? '（建议输入 /compact 压缩）' : '')
             : ''
+        const budgetDetail =
+          typeof usage.budgetTokens === 'number' && usage.budgetTokens > 0
+            ? `最大上下文 ${usage.budgetTokens} tokens（按 4 字符 ≈ 1 token 估算为 ${usage.budgetChars} 字符预算）`
+            : `预算 ${usage.budgetChars} 字符`
         contextMeter.title = available
           ? `上下文占用 ${usage.chars} 字符（system ${usage.systemChars} + 历史 ${usage.historyChars}），` +
-            `预算 ${usage.budgetChars} 字符；约 ${usage.tokens} tokens（按 4 字符 ≈ 1 token 估算，不是 tokenizer）${measuredSuffix}。` +
-            '历史为保存中的未裁剪长度；发请求时按 P273 预算按轮裁剪，/compact 可主动压缩。'
+            `${budgetDetail}；约 ${usage.tokens} tokens（按 4 字符 ≈ 1 token 估算，不是 tokenizer）${measuredSuffix}。` +
+            '历史为保存中的未裁剪长度；发请求时按预算按轮裁剪，/compact 可主动压缩。'
           : '上下文占用暂不可用'
       }
 
@@ -1989,7 +1993,10 @@ export function createAssistantPanel(options = {}) {
           if (status === STATUS_PROBE_TIMEOUT || status === null || status === undefined) {
             return statusSnapshot
           }
-          if (typeof status === 'object') statusSnapshot = status
+          if (typeof status === 'object') {
+            statusSnapshot = status
+            syncContextWindow(statusSnapshot)
+          }
           return statusSnapshot
         } catch {
           return statusSnapshot
@@ -2665,6 +2672,20 @@ export function createAssistantPanel(options = {}) {
       }
 
       /**
+       * 把设置页的 `contextWindow` 同步到运行时：输入框下方的占用上限与
+       * 设置页的「最大上下文」保持同一口径。状态接口没有该字段（旧服务端）
+       * 时按 0 处理，退回 P273 默认的 24k 字符预算。
+       */
+      const syncContextWindow = (status) => {
+        const tokens =
+          status !== null && typeof status === 'object' && Number.isInteger(status.contextWindow)
+            ? status.contextWindow
+            : 0
+        runtime.setContextWindow(tokens)
+        refreshContextMeter()
+      }
+
+      /**
        * 把 `/api/ai/status` 结果画到输入框下方脚注行的模型标签。
        *
        * 同时缓存成 `statusSnapshot`：发送前的 `probeStatus` 在探测失败/超时时
@@ -2676,7 +2697,10 @@ export function createAssistantPanel(options = {}) {
           modelLabel.title = ''
           return
         }
-        if (typeof status === 'object') statusSnapshot = status
+        if (typeof status === 'object') {
+          statusSnapshot = status
+          syncContextWindow(status)
+        }
         if (status.configured === true) {
           // 服务商由服务端解析后下发；旧服务端没有该字段时退回「模型：…」。
           const provider = status.providerLabel ?? status.provider

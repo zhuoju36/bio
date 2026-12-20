@@ -24,6 +24,7 @@ import {
   PLATE4_COROTATIONAL_ELEMENT_TYPE,
   PLATE4_ELEMENT_TYPE,
   SHELL3_ELEMENT_TYPE,
+  SHELL3_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_LOAD_COMPONENTS,
@@ -59,7 +60,6 @@ import {
   isPlateElementType,
   isMembraneElementType,
   isPlateMembraneElementType,
-  isShell3ElementType,
   isInitialStrain2DElementType,
   isSurfaceElementType,
   isSolidElementType,
@@ -884,28 +884,6 @@ function triangleLoadOnlyUnsupported(member: StructMember): Error {
       '三角面没有对应规则。' +
       '三角面允许 shell / plate / membrane（分别派生 shell3 / plate3 / membrane3）。' +
       '请把该面补成 4 个角点（四边形），或把行为改成 shell / plate / membrane。',
-  )
-}
-
-/**
- * 三角壳（`shell3`）只支持**线性静力**。
- *
- * 内核 `addShell3` 只有线弹性刚度：没有共旋（非线性 / 弧长）、没有几何刚度
- * `K_g`（屈曲 / P-Δ）、不收密度（模态质量恒为 0）。派生在这里显式拒绝，
- * 而不是把模型交给求解器、让用户看到一条定位不到文档字段的错误。
- *
- * 与纯板 / 纯膜不同，**模态也不行**：它们的质量来自密度（`addPlate4` 收 density），
- * 而 `addShell3` 没有这个参数，三角壳的质量恒为 0 —— 模态结果会是一条"有频率
- * 但没有三角面质量"的假结果。
- */
-function shell3AnalysisUnsupported(member: StructMember, analysisType: AnalysisType): Error {
-  return new Error(
-    `surface-triangle-analysis-unsupported: 构件 ${member.id}（${member.kind}）是三角面，` +
-      `派生为 ${SHELL3_ELEMENT_TYPE.id}，但本次派生的分析类型是 ${analysisType}：` +
-      '内核 addShell3 只有线弹性刚度——没有共旋单元（非线性 / 弧长）、没有几何刚度 K_g' +
-      '（屈曲 / P-Δ）、没有密度参数（模态质量恒为 0，频率会偏高）。' +
-      '三角面只在 **linear** 分析下可用；需要其它分析路径时请把该面改成四边形（shell4 / 纯板 / 纯膜）。' +
-      '按线性单元凑合求解会得到看起来正常、物理错误的结果。',
   )
 }
 
@@ -2065,8 +2043,9 @@ function pointAtRatio(member: StructMember, at: number): Point3 {
 export const DEFAULT_RULES: DerivationRules = {
   elementTypeFor: (member, analysisType, nonlinearity = 'geometric') => {
     // 索：**永远**是 cable 单元（只受拉 + 几何非线性）。不按分析类型换型——
-    // 线性 / 模态等路径由 IR 校验报 `cable-requires-nonlinear`，不在派生层
-    // 静默退回 frame/truss（那会把"不追踪松弛"的结果伪装成索的结果）。
+    // 线性 / 模态等路径在悬链线预加载参考平衡上线性化（内核 solve_preload_equilibrium），
+    // 尚未接通的路径由 IR 校验报 `cable-requires-nonlinear`；派生层不静默退回
+    // frame/truss（那会把"不追踪松弛"的结果伪装成索的结果）。
     if (isCableKind(member.kind)) return CABLE_ELEMENT_TYPE.id
     if (isFrameKind(member.kind)) {
       // 大位移必须用共旋单元：线性 frame3d 的切线在零构形上取一次就固定，
@@ -2102,11 +2081,13 @@ export const DEFAULT_RULES: DerivationRules = {
       }
       switch (behavior) {
         case 'shell':
-          // 三角面（3 结点）→ shell3：内核 addShell3 只有线性刚度，所以只放行
-          // linear；其它分析类型在派生阶段就显式失败（见 shell3AnalysisUnsupported）。
+          // 三角面（3 结点）与四角面同一套分析类型选型：linear / modal / 屈曲 /
+          // P-Δ / 时程 / 反应谱用线性 shell3；nonlinear-static / arc-length 用
+          // 共旋 shell3-corotational。
           if (cornerCount === 3) {
-            if (analysisType !== 'linear') throw shell3AnalysisUnsupported(member, analysisType)
-            return SHELL3_ELEMENT_TYPE.id
+            return analysisType === 'nonlinear-static' || analysisType === 'arc-length'
+              ? SHELL3_COROTATIONAL_ELEMENT_TYPE.id
+              : SHELL3_ELEMENT_TYPE.id
           }
           // 与框架同一个立场：几何非线性分析里"只让框架大位移、面仍是小位移"
           // 会让"面大位移"名不副实。内核自 `addShell4Corotational` 起有了共旋
@@ -2429,7 +2410,14 @@ export const DEFAULT_RULES: DerivationRules = {
   //             `Iv/Iw/Ivw/IvStar/IwStar/Wv/Ww/WplV/WplW/Asv/Asw`；
   //             `frameAxes` / `areaAxes` 对齐 SAP2000 右手 `(u, v, w)`；
   //             线/面荷载与释放自由度对齐 `local-u/v/w`、`qu/qv/qw`、`du..rw`。
-  fingerprint: 'default/v32',
+  //  v32 → v33：**三角壳（shell3）荷载能力与 shell4 对齐**。内核 `addShell3`
+  //             接受 density / pressure，`setShellMembraneLoad` 也支持完整三角壳；
+  //             派生给 `shell3` props 写入 `density`（自重 / 质量），并保留三角面的
+  //             面荷载。只有含三角壳的文档 IR 与哈希改变。
+  //  v33 → v34：**三角壳（shell3）与 shell4 全能力对齐**。非线性的三角面派生
+  //             `shell3-corotational`（与 shell4-corotational 同口径），线性三角壳
+  //             放开模态 / 屈曲 / P-Δ / 时程 / 反应谱 / 温度 / 面内初应变。
+  fingerprint: 'default/v34',
 }
 
 /** 派生结果。 */
@@ -3578,46 +3566,6 @@ function assertSelfWeightMaterials(
   )
 }
 
-/**
- * 三角壳（`shell3`）不能承受自重（ADR-0038）。
- *
- * 内核 `addShell3` **没有 density 参数**（`addShell4` 有），所以三角壳的自重
- * 恒为 0。若静默接受一个带 gravity 的工况，模型的重量会整体偏小、结果看起来
- * 完全正常——正是仓库里反复强调的静默错误。
- *
- * 为什么不在"顺手把自重折算成结点力"：自重的体积力分配必须与内核
- * `self_weight` 同一套装配（ρ·t·A·g 的角点分配），在派生层重写一份必然漂移；
- * 与共旋单元 / P-Δ 的既有立场一致——**折算成等效结点力是调用方的显式工程判断**。
- */
-function assertShell3SelfWeight(
-  elements: readonly AnalysisElement[],
-  loadCases: readonly LoadCase[],
-  gravityPatternsByCase: ReadonlyMap<string, readonly string[]>,
-): void {
-  const triangles = elements.filter((element) => isShell3ElementType(element.type))
-  if (triangles.length === 0) return
-  const gravityCases = loadCases.filter((loadCase) => (loadCase.gravity ?? 0) !== 0)
-  if (gravityCases.length === 0) return
-  const caseNames = gravityCases
-    .map((loadCase) => {
-      const sources = gravityPatternsByCase.get(loadCase.name) ?? []
-      return sources.length > 0 ? `${loadCase.name}（自重来自 ${sources.join('、')}）` : loadCase.name
-    })
-    .join('、')
-  const sample = triangles
-    .slice(0, 5)
-    .map((element) => `${element.id}（${element.type}）`)
-    .join('、')
-  const more = triangles.length > 5 ? ` 等 ${triangles.length} 个` : ''
-  throw new Error(
-    `shell3-self-weight-unsupported: 工况 ${caseNames} 要算自重，但模型里有三角壳 ` +
-      `（${sample}${more}）：内核 addShell3 **没有 density 参数**，三角壳的自重恒为 0，` +
-      '接受它会让整块三角面的自重凭空消失、结果整体偏小且不报错。' +
-      '请把三角面的自重折算成等效结点力（按 ρ·t·A·g 均分到 3 个角点）写进该工况的 forces，' +
-      '或把该面补成 4 个角点（四边形 → shell4，内核按 ρ·t·A·g 自动装配）。',
-  )
-}
-
 /* ───────────────────────── 文档层锚点 → IR 结点 ───────────────────────── */
 
 /**
@@ -4342,6 +4290,8 @@ const BUILTIN_ELEMENT_TYPE_LOAD_COMPONENTS: ReadonlyMap<string, readonly number[
   [CABLE_ELEMENT_TYPE.id, CABLE_ELEMENT_TYPE.supportedLoadComponents],
   [SHELL4_ELEMENT_TYPE.id, SHELL4_ELEMENT_TYPE.supportedLoadComponents],
   [SHELL4_COROTATIONAL_ELEMENT_TYPE.id, SHELL4_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
+  [SHELL3_ELEMENT_TYPE.id, SHELL3_ELEMENT_TYPE.supportedLoadComponents],
+  [SHELL3_COROTATIONAL_ELEMENT_TYPE.id, SHELL3_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
   [TRUSS_COROTATIONAL_ELEMENT_TYPE.id, TRUSS_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
   [LINK_ELEMENT_TYPE.id, LINK_ELEMENT_TYPE.supportedLoadComponents],
 ])
@@ -4790,6 +4740,52 @@ function assertNoNodalConflicts(groups: NodalGroups, loadCaseName: string): void
   }
 }
 
+/**
+ * 悬链线索的参考弦线局部基（与内核 `CatenaryCable::local_axes` 逐条一致）。
+ *
+ * `e1` 沿节点 1→2 参考弦线；二维 `e2` 在 XY 内逆时针 90°；三维 `e2` 取 `+Z`
+ *（弦线几乎平行 `+Z` 时取 `+Y`）在垂直于 `e1` 平面内的投影，`e3=e1×e2`。
+ * 只用于把文档层的 local-u/v/w 线荷载解析成内核接受的全局向量；IR 的 cable
+ * `ElementLoad.components` 因此始终是全局分量（向后兼容）。
+ */
+function cableReferenceAxes(
+  p1: Point3,
+  p2: Point3,
+  dofs: number,
+): { readonly e1: Point3; readonly e2: Point3; readonly e3: Point3 } {
+  const dx = p2[0] - p1[0]
+  const dy = p2[1] - p1[1]
+  const dz = p2[2] - p1[2]
+  const length = Math.hypot(dx, dy, dz)
+  if (!Number.isFinite(length) || !(length > 0)) {
+    throw new Error(
+      'cable-line-load-axis-unsupported: 悬链线索两端坐标重合或非有限，无法确定参考局部基。',
+    )
+  }
+  const e1: Point3 = [dx / length, dy / length, dz / length]
+  if (dofs === 2) {
+    return { e1, e2: [-e1[1], e1[0], 0], e3: [0, 0, 1] }
+  }
+  const reference: Point3 = Math.abs(e1[2]) > 0.999999 ? [0, 1, 0] : [0, 0, 1]
+  const projection = reference[0] * e1[0] + reference[1] * e1[1] + reference[2] * e1[2]
+  const rawE2: Point3 = [
+    reference[0] - projection * e1[0],
+    reference[1] - projection * e1[1],
+    reference[2] - projection * e1[2],
+  ]
+  const e2Length = Math.hypot(rawE2[0], rawE2[1], rawE2[2])
+  if (!Number.isFinite(e2Length) || !(e2Length > 1e-12)) {
+    throw new Error('cable-line-load-axis-unsupported: 无法构造稳定的悬链线索参考局部基。')
+  }
+  const e2: Point3 = [rawE2[0] / e2Length, rawE2[1] / e2Length, rawE2[2] / e2Length]
+  const e3: Point3 = [
+    e1[1] * e2[2] - e1[2] * e2[1],
+    e1[2] * e2[0] - e1[0] * e2[2],
+    e1[0] * e2[1] - e1[1] * e2[0],
+  ]
+  return { e1, e2, e3 }
+}
+
 /** 线荷载 → `ElementLoad`（局部 `[qx,qy,qz,mx,my,mz]`，已乘样式系数）。 */
 function appendLineLoad(
   line: LineLoad,
@@ -4913,32 +4909,70 @@ function appendLineLoad(
     if (cableElements.length !== elements.length) {
       throw new Error(
         `cable-line-load-mixed-elements: ${label} 同时派生到了索与非索单元：` +
-          '同一条线荷载不能混用"全局悬链线均布向量"和"框架局部分量"两种语义。' +
+          '同一条线荷载不能混用"全局悬链线向量"和"框架局部分量"两种语义。' +
           '请把这根构件的分段 / 派生规则拆开，或给索单独建一条荷载。',
       )
     }
-    if (rawQ2 !== undefined) {
-      throw new Error(
-        `cable-line-load-uniform-only: ${label} 给出了 j 端集度 q2=${describeValue(rawQ2)}：` +
-          '悬链线索单元只接受沿无应力弧长的均布全局向量，内核没有两端不同的集度入口。' +
-          '请删除 q2（均布），或把非均布线荷载改为多个结点力 / 多个索单元后再试。',
-      )
+    const localAxisFor = (direction: string): 0 | 1 | 2 | undefined => {
+      if (direction === 'local-u') return 0
+      if (direction === 'local-v') return 1
+      if (direction === 'local-w') return 2
+      return undefined
     }
-    let vector: readonly [number, number, number]
-    if (direction === 'gravity') vector = [0, 0, -scaled]
-    else if (direction === 'global-X') vector = [scaled, 0, 0]
-    else if (direction === 'global-Y') vector = [0, scaled, 0]
-    else if (direction === 'global-Z') vector = [0, 0, scaled]
-    else {
+    const localAxis = localAxisFor(String(direction))
+    if (
+      localAxis === undefined &&
+      direction !== 'gravity' &&
+      direction !== 'global-X' &&
+      direction !== 'global-Y' &&
+      direction !== 'global-Z'
+    ) {
       throw new Error(
         `cable-line-load-direction-unsupported: ${label} 的方向 ${describeValue(direction)} ` +
-          '不受悬链线索支持：内核的线荷载是沿无应力弧长的全局向量，只接受 ' +
-          'gravity / global-X / global-Y / global-Z。' +
-          '局部方向（local-u / local-v / local-w）请改用全局方向，或改用结点荷载。',
+          '不受悬链线索支持：只接受 gravity / global-X / global-Y / global-Z / ' +
+          'local-u / local-v / local-w。局部方向按参考弦线局部基 [e1,e2,e3] 解析到全局。',
       )
     }
     for (const elementId of cableElements) {
-      elementLoads.push({ element: elementId, components: [...vector] })
+      const element = elementById.get(elementId)
+      const [node1, node2] = element?.nodes ?? []
+      const p1 = node1 === undefined ? undefined : coords.get(node1)
+      const p2 = node2 === undefined ? undefined : coords.get(node2)
+      if (element === undefined || p1 === undefined || p2 === undefined || element.nodes.length !== 2) {
+        throw new Error(
+          `cable-line-load-axis-unsupported: ${label} 派生到的悬链线单元 ${elementId} ` +
+            '缺少两端结点坐标，无法确定局部基 / 施加线荷载。',
+        )
+      }
+      let components: readonly [number, number, number]
+      let rampComponents: readonly [number, number, number] | undefined
+      if (localAxis !== undefined) {
+        const { e1, e2, e3 } = cableReferenceAxes(p1, p2, dofs)
+        const axis = localAxis === 0 ? e1 : localAxis === 1 ? e2 : e3
+        components = [scaled * axis[0], scaled * axis[1], scaled * axis[2]]
+        rampComponents = hasRamp
+          ? [scaled2 * axis[0], scaled2 * axis[1], scaled2 * axis[2]]
+          : undefined
+      } else {
+        if (direction === 'gravity') components = [0, 0, -scaled]
+        else if (direction === 'global-X') components = [scaled, 0, 0]
+        else if (direction === 'global-Y') components = [0, scaled, 0]
+        else components = [0, 0, scaled]
+        rampComponents = hasRamp
+          ? direction === 'gravity'
+            ? [0, 0, -scaled2]
+            : direction === 'global-X'
+              ? [scaled2, 0, 0]
+              : direction === 'global-Y'
+                ? [0, scaled2, 0]
+                : [0, 0, scaled2]
+          : undefined
+      }
+      elementLoads.push(
+        rampComponents === undefined
+          ? { element: elementId, components: [...components] }
+          : { element: elementId, components: [...components], ramp: [...rampComponents] },
+      )
     }
     return
   }
@@ -5354,20 +5388,6 @@ function appendSurfaceLoad(
     throw new Error(
       `${label}：派生内部不一致——构件 ${member.id} 映射到单元 ${elementId}，` +
         '但该单元不在派生结果中。请报告这个缺陷。',
-    )
-  }
-  if (isShell3ElementType(element.type)) {
-    // 三角壳没有面荷载入口：内核 `addShell3` 只有 `(id, nodes, E, ν, t)` 五个参数，
-    // 没有压力、也没有膜荷载（`setShellMembraneLoad` 对它走 trait 默认实现报
-    // NOT_IMPLEMENTED）。这里显式拒绝并给出两条可执行的替代路径，而不是把荷载
-    // 写进 IR 让求解器报一条定位不到文档字段的错。
-    throw new Error(
-      `surface-load-triangle-unsupported: ${label}：构件 ${member.id}（${member.kind}）是三角面，` +
-        `派生为 ${SHELL3_ELEMENT_TYPE.id}（CST 膜 + DKT 弯曲），但内核 addShell3 **没有面荷载入口**：` +
-        '它没有 pressure 参数，setShellMembraneLoad 对它也报 NOT_IMPLEMENTED。' +
-        '静默丢掉这条荷载会让整块三角面的荷载消失，而结果看起来完全正常。' +
-        '请二选一：① 把面荷载折算成等效结点力（均布压力 q 下每个角点 q·A/3，沿面法向）' +
-        '写进该工况的 forces；② 把该面补成 4 个角点（四边形 → shell4，压力与膜荷载都有内核入口）。',
     )
   }
   if (!isSurfaceElementType(element.type)) {
@@ -5886,19 +5906,6 @@ function appendTemperatureLoad(
     )
   }
 
-  // 索没有温度入口：先于 α / 温差检查报出，避免用户被引到"补 alpha"这个错误方向。
-  for (const elementId of elementIds) {
-    const element = elementById.get(elementId)
-    if (element !== undefined && isCableElementType(element.type)) {
-      throw new Error(
-        `cable-temperature-unsupported: ${label}：构件 ${member.id}（cable）派生为 cable 单元，` +
-          '内核的只受拉索没有温度荷载入口（没有 set_temperature / α）。' +
-          '温度是约束应变，不能折算成等效外荷载。' +
-          '若想表达"索的预张 / 预应变"，请在索构件上设置 prestrain（ε0，负 = 预张），' +
-          '而不是温度荷载；或从该工况删除作用于索的温度。',
-      )
-    }
-  }
   const material = materialByMember.get(member.id)
   if (material === undefined) {
     throw new Error(
@@ -6096,34 +6103,26 @@ function appendTemperatureLoad(
       continue
     }
 
-    if (isShell3ElementType(element.type)) {
-      // 三角壳没有温度入口（`setShellTemperature` 对它走 trait 默认实现、报
-      // NOT_IMPLEMENTED）。温度是约束应变，不能折算成等效外荷载，只能显式拒绝。
-      throw new Error(
-        `temperature-triangle-unsupported: ${label}：构件 ${member.id}（${member.kind}）派生为 ` +
-          `${SHELL3_ELEMENT_TYPE.id}（三角壳），但**三角壳不支持温度荷载**：` +
-          '内核 setShellTemperature / setElementTemperature 对 Shell3 走默认实现、报 NOT_IMPLEMENTED。' +
-          '温度是约束应变、没有等价外荷载可折算；请从该工况删除这条温度荷载，' +
-          '或把该面补成 4 个角点（四边形 → shell4，均匀升温与梯度都已接通）。',
-      )
-    }
-    if (element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id) {
+    if (
+      element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id ||
+      element.type === SHELL3_COROTATIONAL_ELEMENT_TYPE.id
+    ) {
       // 共旋壳**没有**温度入口（内核显式 NOT_IMPLEMENTED）。派生层在出 IR 之前
       // 就拒绝，而不是把温度写进 IR、等求解器报一条定位不到文档字段的错误。
       // 这不是"本期还没接"：共旋框架要把自由曲率/自由应变旋转到当前构形才客观，
       // 内核文档明确写了"温度自由曲率的客观性未实现"。
       throw new Error(
         `temperature-shell-corotational-unsupported: ${label}：构件 ${member.id}（${member.kind}）` +
-          `派生为共旋壳（${SHELL4_COROTATIONAL_ELEMENT_TYPE.id}），但**共旋壳不支持温度荷载**：` +
+          `派生为共旋壳（${element.type}），但**共旋壳不支持温度荷载**：` +
           '内核 setShellTemperature / setElementTemperature 对共旋框架显式报 NOT_IMPLEMENTED' +
           '（温度自由曲率在当前构形下的客观性未实现）。' +
-          '请改用 linear 分析施加温度（板 / 墙会派生线性 shell4），或从该工况删除温度荷载。' +
+          '请改用 linear 分析施加温度（板 / 墙会派生线性 shell4 / shell3），或从该工况删除温度荷载。' +
           '不会静默按"没有温度"算——那会让"加了温度"与"没加"结果完全一样。',
       )
     }
 
-    if (element.type === SHELL4_ELEMENT_TYPE.id) {
-      // 壳的梯度沿板厚：内核从 addShell4 的 thickness 取 h，不需要 sectionDepth。
+    if (element.type === SHELL4_ELEMENT_TYPE.id || element.type === SHELL3_ELEMENT_TYPE.id) {
+      // 壳的梯度沿板厚：内核从 addShell4 / addShell3 的 thickness 取 h，不需要 sectionDepth。
       temperatures.set(elementId, {
         element: elementId,
         dtUniform,
@@ -6148,6 +6147,25 @@ function appendTemperatureLoad(
           '或从该工况删除温度荷载。不会静默按"没有温度"算——那会让"加了温度"与' +
           '"没加"结果完全一样。',
       )
+    }
+
+    if (isCableElementType(element.type)) {
+      // 悬链线索：只支持**均匀温度变化**（自由热应变 ε_T=αΔT，等效无应力长度
+      // L_s(1+αΔT)）；没有沿截面高度的梯度定义。
+      if (dtGradient !== 0) {
+        throw new Error(
+          `temperature-cable-gradient-unsupported: ${label}：构件 ${member.id}（cable）` +
+            `给了温度梯度 dtGradient=${formatNumber(dtGradient)} K；悬链线索只支持均匀温度变化，` +
+            '请把梯度改成 0 或从该工况删除温度。',
+        )
+      }
+      temperatures.set(elementId, {
+        element: elementId,
+        dtUniform,
+        ...alphaFields,
+      })
+      temperatureOwners.set(elementId, patternName)
+      continue
     }
 
     if (isPlateElementType(element.type)) {
@@ -6198,7 +6216,7 @@ function appendTemperatureLoad(
       `temperature-element-unsupported: ${label}：构件 ${member.id} 派生为 ${element.type}，` +
         '内核只对 frame3d（梁 / 柱）、shell4（板 / 墙）、plate3 / plate4（纯板，仅梯度）与 ' +
         'membrane3 / membrane4（纯膜，仅均匀升温）实现温度荷载（共旋板 / 膜不支持温度）；' +
-        '共旋梁柱 / 共旋壳 / 三角壳 / 集中塑性铰 / Link / 桁架 / 实体都没有温度状态量。' +
+        '共旋梁柱 / 共旋壳 / 集中塑性铰 / Link / 桁架 / 实体都没有温度状态量。' +
         '请把温度荷载施加到梁 / 柱 / 板 / 墙，或从该工况里删除它。',
     )
   }
@@ -6350,7 +6368,7 @@ function appendFrameStrainLoad(
           '请报告这个缺陷。',
       )
     }
-    if (element.type !== FRAME3D_ELEMENT_TYPE.id) {
+    if (element.type !== FRAME3D_ELEMENT_TYPE.id && !isCableElementType(element.type)) {
       throw new Error(
         `strain-element-unsupported: ${label}：构件 ${member.id} 派生为 ${element.type}，` +
           '内核只对线性 frame3d（以及 frame2d / truss / cable）实现 setElementInitialStrain；' +
@@ -10004,7 +10022,16 @@ function expandStagedGroupReferences(
       }
       const nonTwoNode = groupMemberIds.filter((memberId) => {
         const member = memberById.get(memberId)
-        return member !== undefined && !isFrameKind(member.kind)
+        // 施工阶段可按编组激活 / 拆除的构件是 2 结点杆系：框架梁柱、索。
+        // 索（cable）同样只有两个端点；阶段化现在有内核 staged CatenaryCable。
+        // 线性壳（surface）现在也有内核阶段装配路径（Shell3 / Shell4），不能
+        // 再把编组里的面误判成壳 / 实体。
+        return (
+          member !== undefined &&
+          !isFrameKind(member.kind) &&
+          !isCableKind(member.kind) &&
+          !isSurfaceKind(member.kind)
+        )
       })
       if (nonTwoNode.length > 0) {
         const details = nonTwoNode
@@ -10012,11 +10039,11 @@ function expandStagedGroupReferences(
           .join('、')
         throw new Error(
           `stage-group-non-2node: ${stageLabel} 通过 ${groupLabelOf(value)} ` +
-            `${field === 'activateGroups' ? '激活' : '拆除'} ${details}，但施工阶段只支持 2 结点单元` +
-            '（框架 / 桁架 / 索）；壳 / 实体（面 / 体块构件）的阶段化属于 P5.2，当前内核与派生' +
-            '都没有它们的分阶段装配路径（staged_supported = false）。' +
-            '改法：① 把壳 / 实体从该编组移出，按组分步只覆盖杆件；' +
-            '② 改用一次成型（删掉施工阶段做一次性分析）；③ 等 P5.2 的壳 / 实体阶段化。',
+            `${field === 'activateGroups' ? '激活' : '拆除'} ${details}，但施工阶段只支持` +
+            '2 结点单元（框架 / 桁架 / 索）与线性壳（Shell3 / Shell4）；实体（体块构件）' +
+            '的阶段化仍没有内核装配路径（staged_supported = false）。' +
+            '改法：① 把实体从该编组移出，按组分步只覆盖杆件 / 壳；' +
+            '② 改用一次成型（删掉施工阶段做一次性分析）；③ 等实体的阶段化。',
         )
       }
       groupIds.push(value)
@@ -10302,6 +10329,22 @@ function stagedPlanSteps(
 }
 
 /**
+ * 阶段子模型的壳单元类型：阶段求解器只支持**线性** Shell3 / Shell4 的
+ * `u_act` 出生无应力；共旋壳（`shell3-corotational` / `shell4-corotational`）
+ * 没有阶段入口。完整模型为一次性 nonlinear-static 仍保留共旋壳；阶段子模型
+ * 显式降为同一套几何 / 属性的线性壳，并由调用处给出可追溯 warning（不是静默降级）。
+ */
+function stagedShellElementOf(element: AnalysisElement): AnalysisElement {
+  if (element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id) {
+    return { ...element, type: SHELL4_ELEMENT_TYPE.id }
+  }
+  if (element.type === SHELL3_COROTATIONAL_ELEMENT_TYPE.id) {
+    return { ...element, type: SHELL3_ELEMENT_TYPE.id }
+  }
+  return element
+}
+
+/**
  * 按施工顺序派生每阶段的**完整子 IR**（ADR-0022 §二/§三）。
  *
  * ## 全局稳定的 id 与自由度
@@ -10440,12 +10483,6 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
         throw new Error(
           `stage-member-duplicate: 构件 ${rawMemberId} 同时出现在第 ${owningStage} 个与第 ${position} 个施工阶段；` +
             '一个构件只能在一个阶段激活一次。',
-        )
-      }
-      if (position > 1 && isSurfaceKind(member.kind)) {
-        throw new Error(
-          `stage-shell-member: 构件 ${rawMemberId}（${member.kind}）是面（壳），却放在第 ${position} 个阶段；` +
-            'v1 不支持面的阶段化（无应力安装构形需要边界刚体拟合），面必须第 1 阶段激活。',
         )
       }
       stageMembers.push(rawMemberId)
@@ -10689,32 +10726,35 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
       newElementIds,
     })
 
-    // 阶段自重要走内核 `beginStage(gravity)`（按单元密度装配）：三角壳没有密度
-    // 参数，参与阶段自重就会静默少算。派生在生成子模型之前 fail-closed。
-    if (stageCase !== undefined && (stageCase.gravity ?? 0) !== 0) {
-      const triangleIds = ctx.analysis.elements
-        .filter((element) => newElementIds.includes(element.id) && isShell3ElementType(element.type))
-        .map((element) => element.id)
-      if (triangleIds.length > 0) {
-        throw new Error(
-          `施工阶段 ${stageName}（id ${stage.id}）要算自重（Σ 样式的 selfWeightMultiplier × 系数 ≠ 0），` +
-            '但本阶段新激活的单元里有三角壳（' +
-            `${triangleIds.slice(0, 5).map((id) => `${id}（${SHELL3_ELEMENT_TYPE.id}）`).join('、')}` +
-            `${triangleIds.length > 5 ? ` 等 ${triangleIds.length} 个` : ''}）：` +
-            '内核 addShell3 没有 density 参数，三角壳的自重恒为 0，阶段子模型会少算这部分重量。' +
-            '请把三角面的自重折算成等效结点力写进该阶段的荷载，或把该面补成 4 个角点（四边形 → shell4）。',
-        )
-      }
-    }
-
     // 阶段子模型只保留**本阶段活动结点**的局部轴：把完整模型的 nodeAxes 原样
     // 抄进去会让 IR 引用未激活结点（校验失败），也可能让本阶段多出一套轴。
     const stageNodeAxes =
       ctx.analysis.nodeAxes?.filter((entry) => activeNodes.has(entry.node)) ?? []
+    // 完整模型在非线性文档里把壳分为共旋壳；阶段求解器没有共旋壳入口，只支持
+    // 线性 Shell3 / Shell4（`staged_supported` 对纯壳为 false）。这里只在**阶段
+    // 子模型**里显式换成线性壳（同一 id / 节点 / props），完整模型保持不变，
+    // 并给出 warning 让调用方看到这个语义边界，而不是静默当共旋壳求解。
+    const stagedElements = ctx.analysis.elements
+      .filter((element) => activeElements.has(element.id))
+      .map((element) => {
+        const linearized = stagedShellElementOf(element)
+        const isNewlyActive = newElementIds.includes(element.id)
+        if (linearized !== element && isNewlyActive) {
+          ctx.warnings.push({
+            code: 'stage-shell-linearized',
+            message:
+              `施工阶段「${stageName}」的壳单元 ${element.id}（${element.type}）在阶段子模型中` +
+              `按线性壳 ${linearized.type} 求解：内核阶段求解器只支持线性 Shell3 / Shell4` +
+              '（共旋壳没有 `u_act` 阶段入口）。完整模型的一次性非线性仍保留共旋壳；' +
+              '阶段化壳按小位移壳计算，不包含大位移 / 大转动。',
+          })
+        }
+        return linearized
+      })
     const stageModel: AnalysisModel = {
       dofs: ctx.dofs,
       nodes: ctx.analysis.nodes.filter((node) => activeNodes.has(node.id)),
-      elements: ctx.analysis.elements.filter((element) => activeElements.has(element.id)),
+      elements: stagedElements,
       restraints: (ctx.analysis.restraints ?? []).filter((restraint) =>
         activeNodes.has(restraint.node),
       ),
@@ -10767,13 +10807,43 @@ function deriveStageLoadCase(
 ): AnalysisCase | undefined {
   const { stage, stageLabel } = args
   if (stage.loads.length === 0) return undefined
-  // 阶段增量工况按 `linear-static` 展开：它只是一条荷载载体，真正的求解路径
-  // （线性逐阶段 / 非线性 solveStaged）由编排层按工序决定。
-  const synthetic: DocumentLoadCase = {
-    name: stage.name,
-    type: 'linear-static',
-    loads: stage.loads,
-    spec: { type: 'linear-static' },
+  // 阶段增量工况的类型必须与完整模型的分析路径一致：
+  //  - 线性阶段：`linear-static`；
+  //  - 非线性阶段：`nonlinear-static`，并沿用完整模型那条 standard 非线性工况的
+  //    求解参数。否则阶段子模型里的共旋单元 / cable 会被 IR 校验判成"线性分析
+  //    里的非线性单元"，而且阶段哈希会漏掉非线性参数的变化。
+  let synthetic: DocumentLoadCase
+  if (ctx.analysisType === 'nonlinear-static') {
+    const nonlinearCase = ctx.analysis.cases?.find((loadCase) => {
+      try {
+        return caseAnalysisType(loadCase) === 'nonlinear-static'
+      } catch {
+        return false
+      }
+    })
+    if (nonlinearCase === undefined) {
+      throw new Error(
+        `stage-nonlinear-case-missing: 施工阶段「${stage.name}」需要 nonlinear-static 工况来选择` +
+          '非线性阶段求解路径，但完整模型里没有标准的 nonlinear-static 工况（arc-length / p-delta ' +
+          '不算）。请在文档里保留一条 standard nonlinear-static 工况。',
+      )
+    }
+    synthetic = {
+      name: stage.name,
+      type: 'nonlinear-static',
+      loads: stage.loads,
+      spec: {
+        ...(nonlinearCase.spec as unknown as Record<string, unknown>),
+        type: 'nonlinear-static',
+      },
+    } as unknown as DocumentLoadCase
+  } else {
+    synthetic = {
+      name: stage.name,
+      type: 'linear-static',
+      loads: stage.loads,
+      spec: { type: 'linear-static' },
+    }
   }
   // deriveLoadCases 会校验样式种类（prestress / moving → 显式失败）。
   const { cases, warnings: stageLoadWarnings } = deriveLoadCases(
@@ -11421,44 +11491,6 @@ function deriveInternal(
           '屈曲 / P-Δ 需要纯板膜的几何刚度 K_g（内核没有该装配路径；共旋版的几何刚度已含在' +
           '一致切线里，用增量加载代替线性屈曲）；时程 / 反应谱 / 施工阶段也没有板膜入口。' +
           '请改用上述路径，或把该面的行为改回 shell。',
-      )
-    }
-  }
-
-  // ── 三角面的分析路径门禁（P6.2 / P4.2b）──────────────────────────
-  // 只有**壳行为**的三角面派生 `shell3`，而 `shell3` 只支持**线性静力**：
-  // 内核 addShell3 没有共旋单元（非线性 / 弧长）、没有几何刚度 K_g（屈曲 / P-Δ）、
-  // 不收密度（模态质量恒为 0）、没有动力基准（时程 / 反应谱）、施工阶段要按阶段
-  // 施加自重。三角**板 / 膜**（plate3 / membrane3 与共旋版）另有自己的路径
-  // 门禁，见上面的纯板 / 纯膜分支——它们不得被这条壳门禁误杀。
-  //
-  // 与体块一样用**原始工况类型**而不是 `declaredAnalysisType`：后者把
-  // modal / 时程 / 反应谱 / 施工阶段一律收敛成 `linear`，元素选型那一层根本
-  // 看不到它们——而"模态里三角面质量恒为 0"正是**静默**错误（频率偏高、
-  // 振型正常，看不出少了什么）。
-  const triangleShellMembers = members.filter((member) => {
-    if (!isSurfaceKind(member.kind)) return false
-    if (surfaceCornerCount(member.corners) !== 3) return false
-    return memberSurfaceBehavior(member) === 'shell'
-  })
-  if (triangleShellMembers.length > 0) {
-    const unsupportedCases = declaredCaseEntries.filter((entry) => entry.type !== 'linear-static')
-    if (unsupportedCases.length > 0) {
-      const list = unsupportedCases
-        .slice(0, 5)
-        .map((entry) => `${describeValue(entry.name)}（${entry.type}）`)
-        .join('、')
-      const more = unsupportedCases.length > 5 ? ` 等 ${unsupportedCases.length} 条` : ''
-      throw new Error(
-        `surface-triangle-analysis-unsupported: 模型里有三角面（3 个角点，构件 ` +
-          `${triangleShellMembers.slice(0, 5).map((member) => member.id).join('、')}` +
-          `${triangleShellMembers.length > 5 ? ' 等' : ''}），但工况 ${list}${more} 的分析类型不是线性静力；` +
-          `内核 addShell3（${SHELL3_ELEMENT_TYPE.id}）只有线弹性刚度：没有共旋单元（非线性 / 弧长）、` +
-          '没有几何刚度 K_g（屈曲 / P-Δ）、**不收密度**（模态质量恒为 0、频率偏高）、' +
-          '没有动力基准（时程 / 反应谱），施工阶段还要按阶段施加自重。' +
-          '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
-          '请把这些工况改成 linear-static，把该面的行为改成 plate / membrane（三角板 / 膜支持 ' +
-          '模态与非线性，P4.2b），或把三角面补成 4 个角点（四边形 → shell4）。',
       )
     }
   }
@@ -12295,10 +12327,8 @@ function deriveInternal(
     materialByMember.set(member.id, material)
     // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
     const density = resolveDensity(material)
-    // 三角壳**不写 density**：内核 `addShell3` 没有这个参数，写进 props 会让人
-    // 以为"自重 / 质量已经施加"，而求解器根本读不到它。自重工况在下面显式拒绝
-    // （`assertShell3SelfWeight`），不靠"密度写了但没用上"这种静默降级。
-    const propDensity = isShell3ElementType(type) ? undefined : density
+    // 三角壳与四角壳同口径：密度写进 props，求解器传给 addShell3 供自重 / 质量装配。
+    const propDensity = density
     registerMaterialUse(materialUse, material, member.id)
     // 面单元结点按 corners 的周边顺序落结点；frame3d 仍是 points 的 i/j 两端。
     // v7 按 joint 身份落结点，v6 按坐标容差合并。
@@ -12701,7 +12731,6 @@ function deriveInternal(
   // 都从这里读，不存在"只写进 IR 却没人提醒"的静默路径。
   warnings.push(...derivedCases.warnings)
   assertSelfWeightMaterials(materialUse, derivedCases.cases, gravityPatternsByCase)
-  assertShell3SelfWeight(elements, derivedCases.cases, gravityPatternsByCase)
   let cases = derivedCases.cases
   let combinations = deriveCombinations(combinationsInput, cases)
 

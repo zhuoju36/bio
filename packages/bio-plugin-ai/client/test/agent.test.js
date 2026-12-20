@@ -168,7 +168,7 @@ test('安全边界：导出 / run_script / 会话态 / 非文档命名空间一�
   const declarations = [
     { name: 'cad.export_3dm', impact: 'reversible' },
     { name: 'cad.run_script', impact: 'reversible' },
-    { name: 'cad.select_objects', impact: 'reversible' },
+    { name: 'cad.sdf_select', impact: 'reversible' },
     { name: 'file.write', impact: 'reversible' },
     { name: 'cad.delete_objects', impact: 'irreversible' },
   ]
@@ -186,7 +186,7 @@ test('安全边界：导出 / run_script / 会话态 / 非文档命名空间一�
           message: {
             role: 'assistant',
             content: null,
-            tool_calls: ['cad_export_3dm', 'cad_run_script', 'cad_select_objects', 'file_write'].map(
+            tool_calls: ['cad_export_3dm', 'cad_run_script', 'cad_sdf_select', 'file_write'].map(
               (name, index) => ({
                 id: `c${index}`,
                 type: 'function',

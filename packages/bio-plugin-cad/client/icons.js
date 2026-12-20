@@ -126,8 +126,8 @@ export const ICONS = {
   /** 适应窗口：四向展开 */
   fit: svg('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>' +
     '<rect x="9" y="9" width="6" height="6"/>'),
-  /** 导出：向下箭头到托盘 */
-  export: svg('<path d="M12 3v10M8 9l4 4 4-4M4 17v3h16v-3"/>'),
+  /** 导出：向上箭头离开托盘 */
+  export: svg('<path d="M12 13V3M8 7l4-4 4 4M4 17v3h16v-3"/>'),
   /** 打开：文件夹 */
   open: svg('<path d="M3 7h7l2 2h9v10H3z"/><path d="M3 7V5h6l2 2"/>'),
   /** 保存：软盘 */

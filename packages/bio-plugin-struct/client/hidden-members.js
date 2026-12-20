@@ -97,11 +97,12 @@ export function combinedHiddenMemberIds(hidden, state = {}) {
 /**
  * 选择目标是否已被隐藏（模型树 / 命令选择用）。
  *
- * 结点没有逐结点隐藏集合：`showNodes === false` 时整类不可选。连接 / 支座 /
- * 编组不在这条口径里（它们不画"构件图元"）；返回 false 交给原有逻辑。
+ * 结点有逐结点隐藏集合 `hiddenNodes`（视口 `hiddenJointIds` 的镜像），
+ * 整类 `showNodes === false` 时也不可选。v7 连接与构件共用 `hiddenMembers`
+ * 的逐对象隐藏口径；支座 / 编组不在这条口径里。
  *
  * @param {{kind?: unknown, id?: unknown}|null|undefined} selection
- * @param {{hiddenMembers?: unknown, showNodes?: unknown}} visibility
+ * @param {{hiddenMembers?: unknown, hiddenNodes?: unknown, showNodes?: unknown}} visibility
  */
 export function selectionTargetHidden(selection, visibility = {}) {
   // 判定口径在内核（与点选/框选共用同一个 `isSelectionHidden`）。

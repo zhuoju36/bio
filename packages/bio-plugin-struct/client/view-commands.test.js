@@ -74,9 +74,15 @@ function createStore(initial = {}) {
     // 隐藏集合相关：选中集合 + 瞬态隐藏集合（命令的唯一写入口是 setHiddenMembers）
     selectedMembers: [],
     hiddenMemberIds: new Set(),
+    selectedNodes: [],
+    hiddenJointIds: new Set(),
     // ADR-0070 M1：轴线选择 / 视图隐藏 / 全局开关。
     selectedAxisIds: [],
     hiddenAxisIds: new Set(),
+    selectedLink: null,
+    lastHiddenMemberIds: new Set(),
+    lastHiddenJointIds: new Set(),
+    lastHiddenAxisIds: new Set(),
     ...initial,
   }
   const calls = []
@@ -135,8 +141,29 @@ function createStore(initial = {}) {
     get selectedMembers() {
       return values.selectedMembers
     },
+    get selectedLink() {
+      return values.selectedLink
+    },
+    get document() {
+      return values.document
+    },
+    get lastHiddenMemberIds() {
+      return values.lastHiddenMemberIds
+    },
+    get lastHiddenJointIds() {
+      return values.lastHiddenJointIds
+    },
+    get lastHiddenAxisIds() {
+      return values.lastHiddenAxisIds
+    },
     get hiddenMemberIds() {
       return values.hiddenMemberIds
+    },
+    get selectedNodes() {
+      return values.selectedNodes
+    },
+    get hiddenJointIds() {
+      return values.hiddenJointIds
     },
     get showAxes() {
       return values.showAxes
@@ -166,11 +193,26 @@ function createStore(initial = {}) {
     selectMembers(ids) {
       values.selectedMembers = [...ids]
     },
+    recordLastHidden({ members = [], nodes = [], axes = [] } = {}) {
+      values.lastHiddenMemberIds = new Set(members)
+      values.lastHiddenJointIds = new Set(nodes)
+      values.lastHiddenAxisIds = new Set(axes)
+    },
+    clearLastHidden() {
+      values.lastHiddenMemberIds = new Set()
+      values.lastHiddenJointIds = new Set()
+      values.lastHiddenAxisIds = new Set()
+    },
     /** 写隐藏集合：与真实 store 一样收敛成 `Set<number>`。 */
     setHiddenMembers(ids) {
       const next = new Set(ids)
       calls.push(`setHiddenMembers:${[...next].sort((a, b) => a - b).join(',')}`)
       values.hiddenMemberIds = next
+    },
+    setHiddenJoints(ids) {
+      const next = new Set(ids)
+      calls.push(`setHiddenJoints:${[...next].sort((a, b) => a - b).join(',')}`)
+      values.hiddenJointIds = next
     },
     toggleDisplayMode() {
       calls.push('toggleDisplayMode')
@@ -247,6 +289,7 @@ function createViewport({
   workplane = '世界 XZ（立面）',
   label = workplane,
   axis = 'xy',
+  groupHighlight = { links: [], jointIds: [] },
 } = {}) {
   const calls = []
   /** 当前平面名；测试可改写它模拟 W / 相机预设 / 换工作区。 */
@@ -289,6 +332,12 @@ function createViewport({
     },
     workplaneLabel() {
       return current
+    },
+    groupHighlight() {
+      return {
+        links: [...(groupHighlight.links ?? [])],
+        jointIds: [...(groupHighlight.jointIds ?? [])],
+      }
     },
     cycleWorkplane() {
       calls.push('cycleWorkplane')
@@ -710,6 +759,87 @@ test('hide-selected：把选中的构件加入隐藏集合，提示"已隐藏 N 
   assert.deepEqual([...store.hiddenMemberIds].sort((a, b) => a - b), [2, 5])
 })
 
+test('hide-selected：只选中节点时也隐藏节点，不误报“构件已全部隐藏”', () => {
+  const { store, reports, commands } = build({ selectedNodes: [7, 8, 8] })
+  const command = byId(commands, 'struct.view.hide-selected')
+  assert.equal(command.enabled(), true)
+  assert.equal(command.run(), zh('struct.view.hideSelectedNodes.done', { count: 2 }))
+  assert.deepEqual(store.calls, ['setHiddenJoints:7,8'])
+  assert.deepEqual([...store.hiddenJointIds].sort((a, b) => a - b), [7, 8])
+  assert.deepEqual(reports, ['已隐藏 2 个节点'])
+})
+
+test('hide-selected：构件与节点同时选中时两套隐藏集合都写', () => {
+  const { store, commands } = build({ selectedMembers: [2], selectedNodes: [7] })
+  const command = byId(commands, 'struct.view.hide-selected')
+  assert.equal(command.run(), '已隐藏 1 个构件；已隐藏 1 个节点')
+  assert.deepEqual(store.calls, ['setHiddenMembers:2', 'setHiddenJoints:7'])
+})
+
+test('show-selected：恢复上次隐藏的节点（P339 后不再读取当前选择）', () => {
+  const { store, commands } = build({
+    selectedNodes: [9],
+    hiddenJointIds: new Set([7, 8]),
+    lastHiddenJointIds: new Set([7, 8]),
+  })
+  const command = byId(commands, 'struct.view.show-selected')
+  assert.equal(command.enabled(), true)
+  assert.equal(command.run(), zh('struct.view.showSelected.done', { count: 2 }))
+  assert.deepEqual(store.calls, ['setHiddenJoints:'])
+  assert.equal(store.hiddenJointIds.size, 0)
+  assert.equal(store.lastHiddenJointIds.size, 0, '恢复后清空历史')
+})
+
+test('hide-selected：只选中连接时隐藏连接并记录上次隐藏', () => {
+  const { store, reports, commands } = build({
+    selectedLink: 70,
+    document: {
+      members: [
+        { id: 70, kind: 'link' },
+        { id: 1, kind: 'frame' },
+      ],
+    },
+  })
+  const command = byId(commands, 'struct.view.hide-selected')
+  assert.equal(command.enabled(), true)
+  assert.equal(command.run(), zh('struct.view.hideSelected.linksDone', { count: 1 }))
+  assert.deepEqual(store.calls, ['setHiddenMembers:70'])
+  assert.deepEqual([...store.hiddenMemberIds], [70])
+  assert.deepEqual([...store.lastHiddenMemberIds], [70])
+  assert.deepEqual(reports, ['已隐藏 1 个连接'])
+})
+
+test('hide-selected：编组高亮的连接/节点成员也随隐藏一起处理', () => {
+  const { store, commands } = build({
+    selectedMembers: [1],
+    document: {
+      members: [
+        { id: 1, kind: 'frame' },
+        { id: 70, kind: 'link' },
+      ],
+    },
+  }, { groupHighlight: { links: [70], jointIds: [9] } })
+  const command = byId(commands, 'struct.view.hide-selected')
+  assert.equal(command.run(), '已隐藏 1 个构件；已隐藏 1 个连接；已隐藏 1 个节点')
+  assert.deepEqual(store.calls, ['setHiddenMembers:1,70', 'setHiddenJoints:9'])
+  assert.deepEqual([...store.lastHiddenMemberIds].sort((a, b) => a - b), [1, 70])
+  assert.deepEqual([...store.lastHiddenJointIds], [9])
+})
+
+test('hide-selected：隐藏后记录历史，show-selected 可恢复上次隐藏', () => {
+  const { store, commands } = build({
+    selectedMembers: [2],
+    hiddenMemberIds: new Set([5]),
+  })
+  byId(commands, 'struct.view.hide-selected').run()
+  assert.deepEqual([...store.lastHiddenMemberIds], [2])
+  const show = byId(commands, 'struct.view.show-selected')
+  assert.equal(show.enabled(), true)
+  assert.equal(show.run(), zh('struct.view.showSelected.done', { count: 1 }))
+  assert.deepEqual([...store.hiddenMemberIds], [5], '只恢复上次隐藏的 2，先前隐藏的 5 不动')
+  assert.equal(store.lastHiddenMemberIds.size, 0)
+})
+
 test('hide-selected：没选中时禁用并给出"先选中构件"；选中项已全隐藏时也禁用', () => {
   const empty = build()
   const noSelection = byId(empty.commands, 'struct.view.hide-selected')
@@ -727,32 +857,36 @@ test('hide-selected：没选中时禁用并给出"先选中构件"；选中项�
   assert.deepEqual(already.store.calls, [])
 })
 
-test('show-selected：只把"选中且已隐藏"的构件移出隐藏集合', () => {
+test('show-selected：恢复上次隐藏的构件，其它隐藏项保持不动', () => {
   const { store, reports, commands } = build({
-    selectedMembers: [1, 2, 3],
+    selectedMembers: [4],
     hiddenMemberIds: new Set([1, 3, 9]),
+    lastHiddenMemberIds: new Set([1, 3]),
   })
   const command = byId(commands, 'struct.view.show-selected')
   assert.equal(titleOf(command), zh('struct.view.showSelected'))
   assert.equal(command.enabled(), true)
   assert.equal(command.run(), zh('struct.view.showSelected.done', { count: 2 }))
-  assert.deepEqual(store.calls, ['setHiddenMembers:9'], '2 号本来可见、9 号未被选中：都保持原状')
-  assert.deepEqual(reports, ['已显示 2 个构件'])
+  assert.deepEqual(store.calls, ['setHiddenMembers:9'], '只显示历史里的 1/3，9 号仍保持隐藏')
+  assert.deepEqual(reports, ['已显示上次隐藏的 2 个对象'])
 })
 
-test('show-selected：选中里没有隐藏构件时禁用并说明原因', () => {
-  const { store, commands } = build({ selectedMembers: [4], hiddenMemberIds: new Set([7]) })
+test('show-selected：没有上次隐藏记录时禁用并说明原因', () => {
+  const { store, commands } = build({
+    selectedMembers: [4],
+    hiddenMemberIds: new Set([7]),
+    lastHiddenMemberIds: new Set([7]),
+  })
   const command = byId(commands, 'struct.view.show-selected')
-  assert.equal(command.enabled(), false)
-  assert.equal(command.disabledReason(), zh('struct.view.showSelected.why'))
-  assert.equal(command.run(), '选中的构件没有被隐藏')
-  assert.deepEqual(store.calls, [])
+  // 历史里的 7 还在隐藏集合中：仍可用；演示“显示全部”清历史后才不可用。
+  assert.equal(command.enabled(), true)
 
-  const empty = build()
-  assert.equal(
-    byId(empty.commands, 'struct.view.show-selected').disabledReason(),
-    zh('struct.view.hideShow.no-selection'),
-  )
+  const empty = build({ hiddenMemberIds: new Set([7]) })
+  const none = byId(empty.commands, 'struct.view.show-selected')
+  assert.equal(none.enabled(), false)
+  assert.equal(none.disabledReason(), zh('struct.view.showSelected.why'))
+  assert.equal(none.run(), zh('struct.view.showSelected.why'))
+  assert.deepEqual(empty.store.calls, [])
 })
 
 test('show-all：清空隐藏集合；没有隐藏项时禁用并说明原因', () => {
@@ -773,6 +907,18 @@ test('show-all：清空隐藏集合；没有隐藏项时禁用并说明原因', 
   assert.deepEqual(none.store.calls, [])
 })
 
+test('show-all：只隐藏了节点时也启用并清空节点隐藏集合', () => {
+  const { store, commands } = build({ hiddenJointIds: new Set([7, 8]) })
+  const command = byId(commands, 'struct.view.show-all')
+  assert.equal(command.enabled(), true)
+  assert.equal(
+    command.run(),
+    zh('struct.view.showAll.nodesDone', { count: 2 }),
+  )
+  assert.deepEqual(store.calls, ['setHiddenJoints:'])
+  assert.equal(store.hiddenJointIds.size, 0)
+})
+
 test('轴线：hide/show-selected 走**视图状态**（hiddenAxisIds），不写文档 visible', () => {
   const hidden = build({ selectedAxisIds: [2, 5] })
   const hide = byId(hidden.commands, 'struct.view.hide-selected')
@@ -781,10 +927,14 @@ test('轴线：hide/show-selected 走**视图状态**（hiddenAxisIds），不�
   assert.deepEqual(hidden.store.calls, ['setHiddenAxes:2,5'], '不调 setHiddenMembers')
   assert.deepEqual([...hidden.store.hiddenAxisIds].sort((a, b) => a - b), [2, 5])
 
-  const shown = build({ selectedAxisIds: [1, 3], hiddenAxisIds: new Set([1]) })
+  const shown = build({
+    selectedAxisIds: [3],
+    hiddenAxisIds: new Set([1]),
+    lastHiddenAxisIds: new Set([1]),
+  })
   const show = byId(shown.commands, 'struct.view.show-selected')
   assert.equal(show.enabled(), true)
-  assert.equal(show.run(), zh('struct.view.showAxes.done', { count: 1 }))
+  assert.equal(show.run(), zh('struct.view.showSelected.done', { count: 1 }))
   assert.deepEqual(shown.store.calls, ['setHiddenAxes:'])
   assert.equal(shown.store.hiddenAxisIds.size, 0)
 
@@ -797,8 +947,8 @@ test('轴线：hide/show-selected 走**视图状态**（hiddenAxisIds），不�
   const none = build({ selectedAxisIds: [4] })
   const noneShow = byId(none.commands, 'struct.view.show-selected')
   assert.equal(noneShow.enabled(), false)
-  assert.equal(noneShow.disabledReason(), zh('struct.view.showAxes.why'))
-  assert.equal(noneShow.run(), zh('struct.view.showAxes.why'))
+  assert.equal(noneShow.disabledReason(), zh('struct.view.showSelected.why'))
+  assert.equal(noneShow.run(), zh('struct.view.showSelected.why'))
 })
 
 test('show-all：同时清构件与轴线的视图隐藏集合', () => {

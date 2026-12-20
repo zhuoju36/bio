@@ -15,6 +15,7 @@ import { SUPPORT_PRESET_FIXED } from '@building-in-one/bio-struct-analysis'
 import { t } from '../i18n.js'
 import {
   GLOBAL_AXES,
+  JOINT_BATCH_UPDATE_ENDPOINT,
   JOINT_EDIT_ENDPOINT,
   SUPPORT_PRESET_MASKS,
   buildProperties,
@@ -312,4 +313,52 @@ test('结点局部坐标系：保存 = PATCH /api/struct/joints/:id { csys }（�
     { url: `${JOINT_EDIT_ENDPOINT}/8`, method: 'PATCH', body: { csys: AXES_45 } },
     { url: `${JOINT_EDIT_ENDPOINT}/8`, method: 'PATCH', body: { csys: null } },
   ])
+})
+
+test('结点属性批量写：submitJointBatchUpdates = 一条 POST，锁定态零请求', async () => {
+  const { submitJointBatchUpdates } = await import('../properties.js')
+  const requests = []
+  const view = {
+    locked: false,
+    api: {
+      fetch: async (url, options) => {
+        requests.push({ url, method: options.method, body: JSON.parse(options.body) })
+        return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      },
+    },
+  }
+  const result = await submitJointBatchUpdates(view, [
+    { id: 8, patch: { csys: AXES_45 } },
+    { id: 9, patch: { support: { preset: 'pinned' } } },
+  ])
+  assert.equal(result.ok, true)
+  assert.deepEqual(requests, [
+    {
+      url: JOINT_BATCH_UPDATE_ENDPOINT,
+      method: 'POST',
+      body: {
+        updates: [
+          { id: 8, patch: { csys: AXES_45 } },
+          { id: 9, patch: { support: { preset: 'pinned' } } },
+        ],
+      },
+    },
+  ])
+
+  const lockedRequests = []
+  const locked = await submitJointBatchUpdates(
+    {
+      locked: true,
+      api: {
+        fetch: async (url) => {
+          lockedRequests.push(url)
+          return { ok: true, status: 200, json: async () => ({ ok: true }) }
+        },
+      },
+    },
+    [{ id: 8, patch: { csys: AXES_45 } }],
+  )
+  assert.equal(locked.ok, false)
+  assert.equal(locked.error.code, 'model-locked')
+  assert.equal(lockedRequests.length, 0)
 })

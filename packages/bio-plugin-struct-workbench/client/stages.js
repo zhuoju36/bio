@@ -173,7 +173,9 @@ function expandGroupIds(raw, field, document, index, problems) {
         (candidate) => isRecord(candidate) && candidate.id === memberId,
       )
       if (member === undefined) continue
-      if (member.kind !== 'frame') nonTwoNode.push({ memberId, kind: member.kind })
+      if (member.kind !== 'frame' && member.kind !== 'surface' && member.kind !== 'cable') {
+        nonTwoNode.push({ memberId, kind: member.kind })
+      }
     }
     if (nonTwoNode.length > 0) {
       problems.push({

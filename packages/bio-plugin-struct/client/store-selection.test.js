@@ -29,6 +29,7 @@ function reset() {
   store.selectedSupport = null
   store.selectedAxisIds = []
   store.hiddenAxisIds = new Set()
+  store.hiddenJointIds = new Set()
   store.axesGeometry = null
   store.selection = null
   store.selectionRef = null
@@ -305,6 +306,15 @@ test('applySelectRequest：支座不是视口选择，孤立结点按 node（joi
   // 再选构件时，结点选中被清掉。
   store.select({ kind: 'member', id: 2 })
   assert.deepEqual(store.selectionRef, { kind: 'member', id: 2 })
+})
+
+test('applySelectRequest：逐节点隐藏的 node 不能被选中', () => {
+  reset()
+  store.hiddenJointIds = new Set([7])
+  assert.equal(applySelectRequest({ kind: 'node', id: 7 }), false)
+  assert.equal(store.selectedNodes.length, 0)
+  assert.equal(applySelectRequest({ kind: 'node', id: 8 }), true)
+  assert.deepEqual(store.selectedNodes, [8])
 })
 
 test('广播结点：工作台据此更新主选中（支座没有独立广播）', () => {

@@ -134,6 +134,26 @@ test('状态机：没有结果时编辑不进入 stale；过期需要已有结�
   assert.equal(store.state.analysisStatus.phase, 'idle')
 })
 
+test('状态机：首屏补发 document-changed（invalidated: []）不把有效结果标成 stale', () => {
+  const store = createWorkbenchStore()
+  store.connect(
+    createFakeSource({
+      document: sampleDocument(),
+      documentIssues: sampleIssues(),
+      run: sampleRun(),
+      stale: false,
+    }),
+  )
+  assert.equal(store.state.stale, false)
+  assert.equal(store.state.analysisStatus.phase, 'done')
+
+  // 桥接层在首屏读取/切换工作区后会补发这一条；它不是文档编辑。
+  store.applyEvent(STRUCT_EVENTS.documentChanged, { invalidated: [] })
+  assert.equal(store.state.stale, false)
+  assert.equal(store.state.analysisStatus.phase, 'done')
+  assert.ok(store.state.run, '有效结果必须仍可用')
+})
+
 test('状态机：失败后换文档回 idle，求解中不被文档事件打断', () => {
   const store = connectedStore()
   store.failSolve('坏模型')

@@ -9,10 +9,12 @@
  *  - **两个界面入口（Delete 键、右键菜单「删除」）都静默级联**：不弹确认框；
  *    用户已明确表达删除意图，引用在同一事务里 `cascade: true` 级联删除
  *    （2026-12 用户裁决：右键菜单不再保留确认框）；
- *  - `skipConfirm` 仍是流程选项：目前两个入口都传 `true`；传 `false` 时才走
+ *  - `skipConfirm` 仍是流程选项：目前两个入口都传 `true`；传 `true` 时**不读
+ *    引用清单**、不弹确认框，直接一次批量删除并强制级联。传 `false` 时才走
  *    "先给清单、用户确认后才写"的旧分支，取消时一个字节都不写（连"无引用
  *    的那几根"也不能先删）；
- *  - 批量 → **只发一次**读引用 + **一次**删除请求，而不是每根一次；
+ *  - 确认路径 → **只发一次**读引用 + **一次**删除请求，而不是每根一次；
+ *  - 直接删除路径 → **跳过读引用**，只发一次删除请求（引用由服务端级联）；
  *  - 读引用**一次批量查**（`GET /api/struct/member-references?ids=…`），
  *    删除**一次批量写**（`POST /api/struct/members/batch-remove`）：
  *    服务端一条 `store.transaction` = 一步撤销，也只会发一次
@@ -247,7 +249,8 @@ export function removedCascadedTotal(removed) {
 }
 
 /**
- * 删除流程：**一次批量读引用 → 需要时确认 → 一次批量删除**。
+ * 删除流程：**确认路径：一次批量读引用 → 确认 → 一次批量删除**；
+ * **直接删除路径（skipConfirm）：不读引用 → 一次批量删除（强制级联）**。
  *
  * @param {{
  *   ids: readonly unknown[],
@@ -266,8 +269,9 @@ export function removedCascadedTotal(removed) {
  *   skipConfirm?: boolean,
  * }} options
  *   `skipConfirm: true` 是**两个界面删除入口**（Delete 键、右键菜单「删除」）
- *   的路径：不弹确认框、直接带 `cascade: true` 批量删除（引用在同一事务里
- *   级联删除，撤销仍是一步）。只有显式传 `false` 才走确认分支。
+ *   的路径：不弹确认框、**不读引用清单**，直接带 `cascade: true` 一次批量
+ *   删除（引用在同一事务里级联删除，撤销仍是一步）。只有显式传 `false`
+ *   才走"先读清单、有引用再确认"的分支。
  * @returns {Promise<{
  *   status: string,
  *   plan: ReturnType<typeof buildDeletePlan> | null,
@@ -287,88 +291,98 @@ export async function deleteMembersFlow({
     return { status: DELETE_FLOW_STATUS.empty, plan: null, removed: [], failed: [] }
   }
 
-  // ── 一次批量读引用 ──────────────────────────────────────────
-  //
-  // 读不到引用就不知道会级联删掉什么：整体不做任何写入，避免"猜着删"。
-  let payload
-  try {
-    payload = await readReferences(wanted)
-  } catch (error) {
-    return {
-      status: DELETE_FLOW_STATUS.blocked,
-      plan: null,
-      removed: [],
-      failed: wanted.map((id) => ({
-        id,
-        stage: 'references',
-        message: error instanceof Error ? error.message : textOf(error),
-      })),
+  // Delete 键 / 右键「删除」= 用户已明确表达删除意图：不读引用清单、不弹
+  // 确认框，直接把选中的 id 交给批量删除（服务端在同一事务里级联引用）。
+  // 读引用在这里纯属额外的一次网络往返 + 全量文档扫描，却不会改变结果。
+  const direct = skipConfirm === true
+
+  let entries = []
+  let plan = null
+  if (!direct) {
+    // ── 一次批量读引用 ──────────────────────────────────────────
+    //
+    // 读不到引用就不知道会级联删掉什么：整体不做任何写入，避免"猜着删"。
+    let payload
+    try {
+      payload = await readReferences(wanted)
+    } catch (error) {
+      return {
+        status: DELETE_FLOW_STATUS.blocked,
+        plan: null,
+        removed: [],
+        failed: wanted.map((id) => ({
+          id,
+          stage: 'references',
+          message: error instanceof Error ? error.message : textOf(error),
+        })),
+      }
     }
-  }
-  if (payload !== null && typeof payload === 'object' && payload.ok === false) {
-    const message = textOf(payload.message ?? issueTextOf(payload))
-    return {
-      status: DELETE_FLOW_STATUS.blocked,
-      plan: null,
-      removed: [],
-      failed: wanted.map((id) => ({ id, stage: 'references', message })),
+    if (payload !== null && typeof payload === 'object' && payload.ok === false) {
+      const message = textOf(payload.message ?? issueTextOf(payload))
+      return {
+        status: DELETE_FLOW_STATUS.blocked,
+        plan: null,
+        removed: [],
+        failed: wanted.map((id) => ({ id, stage: 'references', message })),
+      }
+    }
+
+    // 服务端可能把清单平铺在顶层（单条形态）或包在 `entries`（批量形态）里；
+    // 两种都接受，但**必须覆盖请求里的每一个 id**——少一条就整体不动，不能拿
+    // 不完整的清单去确认"会删掉什么"。
+    const rawEntries = Array.isArray(payload?.entries) ? payload.entries : []
+    const missing = []
+    const byId = new Map()
+    for (const candidate of rawEntries) {
+      if (candidate === null || typeof candidate !== 'object') continue
+      const id = positiveId(candidate.member?.id) ?? positiveId(candidate.memberId)
+      if (id === null) continue
+      byId.set(id, {
+        member: candidate.member ?? { id },
+        references: candidate.references ?? candidate,
+      })
+    }
+    for (const id of wanted) {
+      const entry = byId.get(id)
+      if (entry === undefined) {
+        missing.push(id)
+        continue
+      }
+      entries.push(entry)
+    }
+    if (missing.length > 0) {
+      return {
+        status: DELETE_FLOW_STATUS.blocked,
+        plan: null,
+        removed: [],
+        failed: missing.map((id) => ({
+          id,
+          stage: 'references',
+          message: `引用清单里缺少构件 #${id}（服务端返回不完整），为避免误删，本次不做任何写入。`,
+        })),
+      }
+    }
+
+    plan = buildDeletePlan(entries)
+    if (plan.needed) {
+      const approved = await confirm(plan)
+      if (approved !== true) {
+        return { status: DELETE_FLOW_STATUS.cancelled, plan, removed: [], failed: [] }
+      }
     }
   }
 
-  // 服务端可能把清单平铺在顶层（单条形态）或包在 `entries`（批量形态）里；
-  // 两种都接受，但**必须覆盖请求里的每一个 id**——少一条就整体不动，不能拿
-  // 不完整的清单去确认"会删掉什么"。
-  const rawEntries = Array.isArray(payload?.entries) ? payload.entries : []
-  const entries = []
-  const missing = []
-  const byId = new Map()
-  for (const candidate of rawEntries) {
-    if (candidate === null || typeof candidate !== 'object') continue
-    const id = positiveId(candidate.member?.id) ?? positiveId(candidate.memberId)
-    if (id === null) continue
-    byId.set(id, {
-      member: candidate.member ?? { id },
-      references: candidate.references ?? candidate,
-    })
-  }
-  for (const id of wanted) {
-    const entry = byId.get(id)
-    if (entry === undefined) {
-      missing.push(id)
-      continue
-    }
-    entries.push(entry)
-  }
-  if (missing.length > 0) {
-    return {
-      status: DELETE_FLOW_STATUS.blocked,
-      plan: null,
-      removed: [],
-      failed: missing.map((id) => ({
-        id,
-        stage: 'references',
-        message: `引用清单里缺少构件 #${id}（服务端返回不完整），为避免误删，本次不做任何写入。`,
-      })),
-    }
-  }
-
-  const plan = buildDeletePlan(entries)
-  // Delete 键（skipConfirm）不弹确认框：有引用也直接删，引用在同一事务里
-  // 级联——用户已经用"按 Delete"表达了删除意图，再弹一次框只会挡住批量操作。
-  if (plan.needed && skipConfirm !== true) {
-    const approved = await confirm(plan)
-    if (approved !== true) {
-      return { status: DELETE_FLOW_STATUS.cancelled, plan, removed: [], failed: [] }
-    }
-  }
+  const targetIds = direct
+    ? wanted
+    : entries.map((entry) => positiveId(entry.member?.id) ?? 0)
 
   // ── 一次批量删除（服务端一条事务：整批成功 / 整批回滚）──────────
   let result
   try {
     result = await remove(
-      entries.map((entry) => positiveId(entry.member?.id) ?? 0),
+      targetIds,
       // 跳过确认 = 强制级联：不能把"已确认删除"退化成服务端引用守卫的 400。
-      { cascade: skipConfirm === true || plan.needed },
+      { cascade: direct || plan.needed },
     )
   } catch (error) {
     result = { ok: false, message: error instanceof Error ? error.message : textOf(error) }
@@ -379,8 +393,8 @@ export async function deleteMembersFlow({
       status: DELETE_FLOW_STATUS.failed,
       plan,
       removed: [],
-      failed: entries.map((entry) => ({
-        id: positiveId(entry.member?.id) ?? 0,
+      failed: targetIds.map((id) => ({
+        id,
         stage: 'remove',
         message,
       })),
@@ -392,8 +406,8 @@ export async function deleteMembersFlow({
   return {
     status: DELETE_FLOW_STATUS.done,
     plan,
-    removed: entries.map((entry) => ({
-      id: positiveId(entry.member?.id) ?? 0,
+    removed: targetIds.map((id) => ({
+      id,
       cascaded,
     })),
     failed: [],

@@ -56,7 +56,7 @@ test('刚度输入：缺项 / 多一项 / 负数 / 非法数 / 全 0 都是可�
 
 test('buildDxfRules：默认 mm / 1 mm 吸附 / 16 段，容差换算成米', () => {
   const result = buildDxfRules({
-    layers: [{ name: '梁', target: 'frame', zOffset: '4', sectionId: '3', materialId: '2' }],
+    layers: [{ name: '梁', target: 'frame', zOffset: '4', sectionId: '3' }],
   })
   assert.equal(result.ok, true, result.ok ? '' : result.message)
   if (!result.ok) return
@@ -67,7 +67,28 @@ test('buildDxfRules：默认 mm / 1 mm 吸附 / 16 段，容差换算成米', ()
     target: 'frame',
     zOffset: 4,
     sectionId: 3,
-    materialId: 2,
+  })
+})
+
+test('buildDxfRules：v8 字符串截面 id（sec-N）原样下发；材料不进入图层规则', () => {
+  const result = buildDxfRules({
+    layers: [
+      {
+        name: '梁',
+        target: 'frame',
+        zOffset: '0',
+        sectionId: 'sec-4',
+        // 旧行可能残留的 materialId 不能把 v8 规则变成会被服务端拒绝的载荷。
+        materialId: 'mat-2',
+      },
+    ],
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.message)
+  if (!result.ok) return
+  assert.deepEqual(result.rules.layers['梁'], {
+    target: 'frame',
+    zOffset: 0,
+    sectionId: 'sec-4',
   })
 })
 
@@ -111,7 +132,7 @@ test('buildDxfRules：连接层带上刚度（SI，不平移）', () => {
   assert.deepEqual(result.rules.layers['弹簧'].stiffness, [0, 0, 1e6, 0, 0, 0])
 })
 
-test('reportLines：摘要 / 弦高 / 按层 / 跳过 / 说明都成为可读行', () => {
+test('reportLines：摘要 / 弦高 / 跳过 / 说明都成为可读行；不再输出按层统计', () => {
   const lines = reportLines({
     frames: 26,
     links: 1,
@@ -139,12 +160,12 @@ test('reportLines：摘要 / 弦高 / 按层 / 跳过 / 说明都成为可读行
   assert.match(lines.summary, /吸附 2 对/)
   assert.match(lines.chord, /弦高误差/)
   assert.match(lines.chord, /m/)
-  assert.ok(lines.layers.some((line) => line.includes('BEAM') && line.includes('框架 4')))
   assert.ok(lines.skipped[0].includes('layer-not-mapped'))
   assert.deepEqual(lines.notes, ['P6.1 不含真实 Z'])
+  assert.equal('layers' in lines, false, '结构设计套件没有按层统计的展示')
 })
 
-test('reportLines：面计数（三角 / 四角 / 三角化）进摘要与按层行', () => {
+test('reportLines：面计数（三角 / 四角 / 三角化）进摘要', () => {
   const lines = reportLines({
     frames: 0,
     links: 0,
@@ -164,15 +185,12 @@ test('reportLines：面计数（三角 / 四角 / 三角化）进摘要与按层
   assert.match(lines.summary, /三角 4/)
   assert.match(lines.summary, /四角 1/)
   assert.match(lines.summary, /三角化 4/)
-  assert.ok(
-    lines.layers.some((line) => line.includes('FILL') && line.includes('面 5') && line.includes('三角化 4')),
-    lines.layers.join(' | '),
-  )
+  assert.equal('layers' in lines, false)
 })
 
-test('buildDxfRules：目标类型可以是面（P6.2），面层同样带截面 / 材料 / 标高偏移', () => {
+test('buildDxfRules：目标类型可以是面（P6.2），面层同样带截面 / 标高偏移', () => {
   const result = buildDxfRules({
-    layers: [{ name: '填充', target: 'surface', zOffset: '3.5', sectionId: '7', materialId: '2' }],
+    layers: [{ name: '填充', target: 'surface', zOffset: '3.5', sectionId: '7' }],
   })
   assert.equal(result.ok, true, result.ok ? '' : result.message)
   if (!result.ok) return
@@ -180,7 +198,6 @@ test('buildDxfRules：目标类型可以是面（P6.2），面层同样带截面
     target: 'surface',
     zOffset: 3.5,
     sectionId: 7,
-    materialId: 2,
   })
 })
 
@@ -201,13 +218,25 @@ test('definitionOptions：只从文档已有定义生成候选，不猜', () => 
   ])
   assert.deepEqual(options.frameSections, options.sections)
   assert.deepEqual(options.surfaceSections, [])
-  assert.deepEqual(options.materials, [{ id: 2, label: 'C30（#2）' }])
   assert.deepEqual(definitionOptions(undefined), {
     sections: [],
     frameSections: [],
     surfaceSections: [],
-    materials: [],
   })
+})
+
+test('definitionOptions：v8 字符串 id（sec-N / mat-N）也能进入候选', () => {
+  const options = definitionOptions({
+    frameSections: [{ id: 'sec-4', name: '400x400' }],
+    surfaceSections: [{ id: 'sec-7', name: '板 150' }],
+    materials: [{ id: 'mat-2', name: 'C30' }],
+  })
+  assert.deepEqual(options.frameSections, [
+    { id: 'sec-4', category: 'frame', label: '400x400（#sec-4）' },
+  ])
+  assert.deepEqual(options.surfaceSections, [
+    { id: 'sec-7', category: 'surface', label: '板 150（#sec-7）' },
+  ])
 })
 
 test('base64FromBytes / readDxfFile：字节编码正确，DWG / 空文件被拒绝', async () => {
@@ -359,6 +388,7 @@ test('对话框：选文件 → 读出图层表 → 设置目标 → 预览 → 
   // 把 BEAM 设成框架、标高 4；截面选 400x400。
   const rows = collectElements(handle.body, (element) => element.tagName === 'TR' && element.dataset?.layer === 'BEAM')
   assert.equal(rows.length, 1)
+  assert.equal(byRole(handle.body, 'dxf-material').length, 0, 'v8 材料随截面，不再有材料下拉')
   const target = byRole(handle.body, 'dxf-target')[0]
   target.value = 'frame'
   target.dispatch('change')

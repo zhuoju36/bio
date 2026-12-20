@@ -27,6 +27,7 @@
 ## 3. 工具全景（按用途，真实名）
 
 - 手册：`help.list`、`help.get`。
+- 选择集：`struct.query_selection`（读当前选择集的构件 / 节点 / 连接 / 轴线 id）、`struct.select_objects`（替换会话选择；`clear:true` 清空；不改文档）。
 - 读文档/定位：`struct.get_document`（小文档摘要）、`struct.get_document_sample`（计数 + 前 N 个样本 + 字段特征）、`struct.get_document_stats`（分组/范围/异常）、`struct.query_document`（筛选/排序/分页）、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.query_result`、`struct.validate`（只读文档校验，返回 issues）。
 - 定义（材料/截面/样式/工况/组合）：`struct.add_material` / `struct.update_material` / `struct.delete_material`、`struct.add_section` / `struct.update_section` / `struct.delete_section`、`struct.add_load_pattern` / `struct.update_load_pattern` / `struct.delete_load_pattern`、`struct.add_load_case` / `struct.update_load_case` / `struct.delete_load_case`、`struct.add_combination` / `struct.update_combination` / `struct.delete_combination`。
 - 几何移动与旋转：`struct.translate_members`（整体或指定构件平移；可选 `mode` 联动/拆开）、`struct.move_joint`（移动一个节点 joint，所有引用一起动）、`struct.rotate_members`（绕任意轴旋转，角度用度）。
@@ -39,7 +40,7 @@
 
 ## 4. 读取顺序（先读后写，证据不足就停在只读阶段）
 
-1. `struct.query_result`：有没有结果、是否过期、能否分析。避免引用旧数值。
+1. `struct.query_result`：有没有结果、是否过期、能否分析。避免引用旧数值。用户说“选中的”时先 `struct.query_selection` 取真实 id，再用编辑工具；要改变选择用 `struct.select_objects`。
 2. **先看规模再读对象**：大文档先 `struct.get_document_sample` 看计数/前 N 个样本/字段特征，再用 `struct.get_document_stats` 看分组/范围/异常，最后用 `struct.query_document` 按特征筛选。小文档才用 `struct.get_document`：构件 id、工况/组合清单、各类计数；需要时用 `include` 附加节点/支座/荷载汇总。文档超过 **500 构件或 1000 条荷载**时 `struct.get_document` 会拒绝并提示这三个入口，不要循环分页绕过。
 3. 改完模型或打开一份坏文档后，用 `struct.validate` 看**现在**还有没有 error（返回 issues 与计数）；有 error 时不要求解（求解由用户触发）。
 4. 要改定义（材料/截面/样式/工况/组合）时先 `struct.list_definitions` 拿真实 id / 名字 / 参数，不要猜 id 或尺寸。
@@ -65,4 +66,4 @@
 
 ## 相关工具（真实名）
 
-`help.list`、`help.get`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.validate`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.check`、`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.delete_joint`、`struct.delete_joints`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.create_workspace`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.set_model_lock`、`struct.unlock_model`、`struct.capacity`
+`help.list`、`help.get`、`struct.query_selection`、`struct.select_objects`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.validate`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.check`、`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.delete_joint`、`struct.delete_joints`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.create_workspace`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.set_model_lock`、`struct.unlock_model`、`struct.capacity`

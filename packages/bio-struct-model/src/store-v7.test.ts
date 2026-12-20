@@ -190,7 +190,7 @@ test('v7：画新构件时端点吸附已有 joint、未命中才新建；构件
   assert.equal(store.derive().model.nodes.length, 3, '三结点：0 / 6 / (0,3,0)')
 })
 
-test('v7：删除构件不回收 joint——它变成无引用的孤立结点，撤销一次全部回来', () => {
+test('v7：删除构件时清理新产生的无约束孤立节点，撤销一次全部回来', () => {
   const store = StructModelStore.from(baseDocument())
   const jointsBefore = store.joints().map((joint) => joint.id).sort((left, right) => left - right)
   const memberId = addMemberFromCoords(store, {
@@ -205,12 +205,8 @@ test('v7：删除构件不回收 joint——它变成无引用的孤立结点，
 
   store.removeMember(memberId)
 
-  assert.equal(store.joints().length, jointCount, '删除构件后 joint 数量不变（身份不回收）')
-  assert.deepEqual(
-    isolatedJointCoords(store),
-    [[0, 3, 0]],
-    '没有构件引用的 joint 就是孤立结点',
-  )
+  assert.equal(store.joints().length, jointCount - 1, '新产生的无约束端点随构件清理')
+  assert.deepEqual(isolatedJointCoords(store), [], '清理后没有新孤立结点')
   assert.equal(store.getJoint(jointId(store, [0, 0, 0]))?.id, jointId(store, [0, 0, 0]))
   assert.equal(store.derive().model.nodes.length, 2, '孤立结点不进派生 IR')
 
@@ -636,14 +632,10 @@ test('v7：removeMembers 批量删除在 v7 下仍是"一次派生、一步撤�
   assert.equal(store.documentV8().members.length, 15)
   assert.equal(
     store.joints().length,
-    jointsBefore,
-    '批量删除同样不回收 joint（被删构件引用过的坐标保留为孤立结点）',
+    jointsBefore - 10,
+    '批量删除同样清理新产生的无约束孤立节点（五根构件各两个端点）',
   )
-  assert.deepEqual(
-    isolatedJointCoords(store),
-    [[0, 0, 0], [0, 3, 0], [1, 0, 0], [1, 3, 0], [2, 0, 0], [2, 3, 0], [3, 0, 0], [3, 3, 0], [4, 0, 0], [4, 3, 0]],
-    '五根构件各两个端点 → 十个无引用的孤立结点（按文档顺序）',
-  )
+  assert.deepEqual(isolatedJointCoords(store), [], '清理后没有新孤立结点')
 
   derivations.count = 0
   assert.equal(store.undo(), true)

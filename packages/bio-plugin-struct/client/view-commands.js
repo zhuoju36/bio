@@ -375,7 +375,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     write: (value) => store.setShowAxes?.(value),
   })
 
-  /* ── 显示/隐藏选中构件（视图状态，不是图层开关）────────────────────
+  /* ── 隐藏选中 / 显示上次隐藏（视图状态，不是图层开关）────────────────
    *
    * 与上面 4 个 `toggle` 的区别：
    *
@@ -396,13 +396,19 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const selected = () =>
     Array.isArray(store.selectedMembers) ? store.selectedMembers : []
 
+  /** 选中的节点（joint）id；与视口共享同一份选择集合。 */
+  const selectedNodes = () =>
+    Array.isArray(store.selectedNodes) ? store.selectedNodes : []
+
   /** 当前隐藏集合；坏值在 normalizeMemberIds 里被忽略。 */
   const hidden = () => normalizeMemberIds(store.hiddenMemberIds)
+  /** 当前隐藏节点（joint）集合。 */
+  const hiddenNodes = () => normalizeMemberIds(store.hiddenJointIds)
 
   /**
    * 轴线选择 / 隐藏集合（ADR-0070 M1）。
    *
-   * 三条「隐藏/显示选中」命令**沿用构件同一套视图状态口径**：轴线写
+   * 三条「隐藏选中 / 显示上次隐藏 / 显示全部」命令**沿用构件同一套视图状态口径**：轴线写
    * `store.hiddenAxisIds`（瞬态、不进文档 / undo / localStorage），**不**去
    * PATCH 文档的逐轴 `visible`。理由：现有三条命令本来就是视图状态命令
    * （构件写 `hiddenMemberIds`），把轴线那条分支改成文档变更会让同一个按钮
@@ -413,96 +419,175 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const hiddenAxes = () => normalizeMemberIds(store.hiddenAxisIds)
   const axisSelection = () => selectedAxes().length > 0
   const pendingHideAxes = () => selectedAxes().filter((id) => !hiddenAxes().has(id))
-  const pendingShowAxes = () => selectedAxes().filter((id) => hiddenAxes().has(id))
+
+  /** 隐藏/显示集合的局部别名：命令只负责选择对象，集合合并由 visibility.js 完成。 */
+  const applyHiddenMembers = (current, ids) => hideMembers(current, ids)
+  const applyHiddenAxes = (current, ids) => hideMembers(current, ids)
+  const applyShownMembers = (current, ids) => showMembers(current, ids)
+  const applyShownAxes = (current, ids) => showMembers(current, ids)
+
+  const selectedLink = () => {
+    const id = Number(store.selectedLink)
+    return Number.isInteger(id) && id > 0 ? id : null
+  }
 
   /**
-   * 「隐藏选中 / 显示选中」的公共壳子。
+   * 当前编组高亮里的连接/节点成员。
    *
-   * `candidates` = 当前选中里还没隐藏 / 已被隐藏的 id（纯函数算）；
-   * `apply` = 由当前隐藏集合算出**下一个**隐藏集合。命令只负责文案与写 store。
+   * 编组选中时构件成员走 `selectedMembers`；连接与节点成员只在视口的高亮
+   * 通道里（工作台 → 视口 `bio:struct-group-highlight`），隐藏选中也要一并
+   * 覆盖它们。没有视口时退回空集合（树/命令仍可工作）。
    */
-  const hideShowCommand = ({
-    id,
-    titleKey,
-    icon,
-    order,
-    shortcut,
-    candidates,
-    whyKey,
-    doneKey,
-    axisCandidates,
-    axisWhyKey,
-    axisDoneKey,
-    apply,
-  }) => ({
-    id,
-    title: () => t(titleKey),
+  const groupHighlight = () => {
+    const value = typeof viewport?.groupHighlight === 'function' ? viewport.groupHighlight() : null
+    return {
+      links: Array.isArray(value?.links) ? normalizeMemberIds(value.links) : [],
+      jointIds: Array.isArray(value?.jointIds) ? normalizeMemberIds(value.jointIds) : [],
+    }
+  }
+
+  const selectedLinkIds = () => {
+    const id = selectedLink()
+    return id === null ? [] : [id]
+  }
+
+  const hideMemberSources = () => [
+    ...selected(),
+    ...selectedLinkIds(),
+    ...groupHighlight().links,
+  ]
+
+  const hideNodeSources = () => [...selectedNodes(), ...groupHighlight().jointIds]
+
+  const pendingHideMembers = () => pendingHide(hideMemberSources(), hidden())
+  const pendingHideNodesNow = () => pendingHide(hideNodeSources(), hiddenNodes())
+
+  const linkIdsInDocument = () => {
+    const ids = new Set()
+    for (const member of Array.isArray(store.document?.members) ? store.document.members : []) {
+      if (member?.kind !== 'link') continue
+      const id = Number(member?.id)
+      if (Number.isInteger(id) && id > 0) ids.add(id)
+    }
+    return ids
+  }
+
+  const lastHidden = () => ({
+    members: normalizeMemberIds(store.lastHiddenMemberIds),
+    nodes: normalizeMemberIds(store.lastHiddenJointIds),
+    axes: normalizeMemberIds(store.lastHiddenAxisIds),
+  })
+
+  const hideSelected = {
+    id: 'struct.view.hide-selected',
+    title: () => t('struct.view.hideSelected'),
     tab: VIEW_TAB,
     group: 'display',
     groupLabel: () => t('struct.group.display'),
-    order,
+    order: 13,
     size: 'small',
-    icon,
-    shortcut,
-    enabled: () =>
-      axisSelection() ? axisCandidates().length > 0 : candidates().length > 0,
+    icon: ICONS.hide,
+    shortcut: 'H',
+    enabled: () => {
+      if (axisSelection()) return pendingHideAxes().length > 0
+      return pendingHideMembers().length > 0 || pendingHideNodesNow().length > 0
+    },
     disabledReason: () => {
-      // 没有选中与"选中了但都已在目标状态"要分开说：前者告诉用户先选，
-      // 后者告诉用户"已经这样了"，不然用户会以为按钮坏了。
-      if (axisSelection()) return t(axisWhyKey)
-      if (selected().length === 0) return t('struct.view.hideShow.no-selection')
-      return t(whyKey)
+      if (axisSelection()) return t('struct.view.hideAxes.why')
+      if (hideMemberSources().length > 0) return t('struct.view.hideSelected.why')
+      if (hideNodeSources().length > 0) return t('struct.view.hideSelectedNodes.why')
+      return t('struct.view.hideShow.no-selection')
     },
     run() {
       if (axisSelection()) {
-        const ids = axisCandidates()
-        if (ids.length === 0) return say(t(axisWhyKey), 'warn')
-        // 轴线走视图状态（hiddenAxisIds），与构件同一套；不写文档 visible。
-        store.setHiddenAxes?.(apply(hiddenAxes(), ids))
-        return say(t(axisDoneKey, { count: ids.length }))
+        const ids = pendingHideAxes()
+        if (ids.length === 0) return say(t('struct.view.hideAxes.why'), 'warn')
+        store.setHiddenAxes?.(applyHiddenAxes(hiddenAxes(), ids))
+        store.recordLastHidden?.({ members: [], nodes: [], axes: ids })
+        return say(t('struct.view.hideAxes.done', { count: ids.length }))
       }
-      const ids = candidates()
-      if (ids.length === 0) {
-        return say(
-          selected().length === 0 ? t('struct.view.hideShow.no-selection') : t(whyKey),
-          'warn',
-        )
+      const memberIds = pendingHideMembers()
+      const nodeIds = pendingHideNodesNow()
+      if (memberIds.length === 0 && nodeIds.length === 0) {
+        const why =
+          hideMemberSources().length > 0
+            ? t('struct.view.hideSelected.why')
+            : hideNodeSources().length > 0
+              ? t('struct.view.hideSelectedNodes.why')
+              : t('struct.view.hideShow.no-selection')
+        return say(why, 'warn')
       }
-      // 写出完整的新集合（不改入参），store 负责"没变就不 emit"。
-      store.setHiddenMembers?.(apply(hidden(), ids))
-      return say(t(doneKey, { count: ids.length }))
+      const linkIds = linkIdsInDocument()
+      const hiddenLinks = memberIds.filter((id) => linkIds.has(id))
+      const hiddenComponents = memberIds.filter((id) => !linkIds.has(id))
+      const messages = []
+      if (memberIds.length > 0) {
+        store.setHiddenMembers?.(applyHiddenMembers(hidden(), memberIds))
+        if (hiddenComponents.length > 0) {
+          messages.push(t('struct.view.hideSelected.done', { count: hiddenComponents.length }))
+        }
+        if (hiddenLinks.length > 0) {
+          messages.push(t('struct.view.hideSelected.linksDone', { count: hiddenLinks.length }))
+        }
+      }
+      if (nodeIds.length > 0) {
+        store.setHiddenJoints?.(applyHiddenMembers(hiddenNodes(), nodeIds))
+        messages.push(t('struct.view.hideSelectedNodes.done', { count: nodeIds.length }))
+      }
+      store.recordLastHidden?.({
+        members: memberIds,
+        nodes: nodeIds,
+        axes: [],
+      })
+      return say(messages.join('；'))
     },
-  })
+  }
 
-  const hideSelected = hideShowCommand({
-    id: 'struct.view.hide-selected',
-    titleKey: 'struct.view.hideSelected',
-    icon: ICONS.hide,
-    order: 13,
-    shortcut: 'H',
-    candidates: () => pendingHide(selected(), hidden()),
-    whyKey: 'struct.view.hideSelected.why',
-    doneKey: 'struct.view.hideSelected.done',
-    axisCandidates: () => pendingHideAxes(),
-    axisWhyKey: 'struct.view.hideAxes.why',
-    axisDoneKey: 'struct.view.hideAxes.done',
-    apply: hideMembers,
-  })
-
-  const showSelected = hideShowCommand({
+  const showSelected = {
     id: 'struct.view.show-selected',
-    titleKey: 'struct.view.showSelected',
-    icon: ICONS.show,
+    title: () => t('struct.view.showSelected'),
+    tab: VIEW_TAB,
+    group: 'display',
+    groupLabel: () => t('struct.group.display'),
     order: 14,
+    size: 'small',
+    icon: ICONS.show,
     shortcut: 'Shift+H',
-    candidates: () => pendingShow(selected(), hidden()),
-    whyKey: 'struct.view.showSelected.why',
-    doneKey: 'struct.view.showSelected.done',
-    axisCandidates: () => pendingShowAxes(),
-    axisWhyKey: 'struct.view.showAxes.why',
-    axisDoneKey: 'struct.view.showAxes.done',
-    apply: showMembers,
-  })
+    enabled: () => {
+      const history = lastHidden()
+      return (
+        pendingShow(history.members, hidden()).length > 0 ||
+        pendingShow(history.nodes, hiddenNodes()).length > 0 ||
+        pendingShow(history.axes, hiddenAxes()).length > 0
+      )
+    },
+    disabledReason: () => t('struct.view.showSelected.why'),
+    run() {
+      const history = lastHidden()
+      const memberIds = pendingShow(history.members, hidden())
+      const nodeIds = pendingShow(history.nodes, hiddenNodes())
+      const axisIds = pendingShow(history.axes, hiddenAxes())
+      if (memberIds.length === 0 && nodeIds.length === 0 && axisIds.length === 0) {
+        store.clearLastHidden?.()
+        return say(t('struct.view.showSelected.why'), 'warn')
+      }
+      if (memberIds.length > 0) {
+        store.setHiddenMembers?.(applyShownMembers(hidden(), memberIds))
+      }
+      if (nodeIds.length > 0) {
+        store.setHiddenJoints?.(applyShownMembers(hiddenNodes(), nodeIds))
+      }
+      if (axisIds.length > 0) {
+        store.setHiddenAxes?.(applyShownAxes(hiddenAxes(), axisIds))
+      }
+      store.clearLastHidden?.()
+      return say(
+        t('struct.view.showSelected.done', {
+          count: memberIds.length + nodeIds.length + axisIds.length,
+        }),
+      )
+    },
+  }
 
   const showAll = {
     id: 'struct.view.show-all',
@@ -517,12 +602,13 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     // 没有隐藏项时"显示全部"确实没事可做：禁用 + 原因，而不是点了一下
     // 什么都不发生（那会被当成功能坏了）。轴线与构件一起算"隐藏项"：
     // 这条命令的语义是"显示全部（所有对象）"，只清构件会把轴线留成隐藏。
-    enabled: () => hidden().size > 0 || hiddenAxes().size > 0,
+    enabled: () => hidden().size > 0 || hiddenNodes().size > 0 || hiddenAxes().size > 0,
     disabledReason: () => t('struct.view.showAll.why'),
     run() {
       const count = hidden().size
+      const nodeCount = hiddenNodes().size
       const axisCount = hiddenAxes().size
-      if (count === 0 && axisCount === 0) {
+      if (count === 0 && nodeCount === 0 && axisCount === 0) {
         return say(t('struct.view.showAll.why'), 'warn')
       }
       const messages = []
@@ -530,10 +616,15 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
         store.setHiddenMembers?.(new Set())
         messages.push(t('struct.view.showAll.done', { count }))
       }
+      if (nodeCount > 0) {
+        store.setHiddenJoints?.(new Set())
+        messages.push(t('struct.view.showAll.nodesDone', { count: nodeCount }))
+      }
       if (axisCount > 0) {
         store.setHiddenAxes?.(new Set())
         messages.push(t('struct.view.showAll.axesDone', { count: axisCount }))
       }
+      store.clearLastHidden?.()
       return say(messages.join('；'))
     },
   }
@@ -917,7 +1008,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     supports,
     grid,
     axes,
-    // 「显示」分组最后三条：显示/隐藏选中构件/轴线、显示全部（瞬态视图状态）。
+    // 「显示」分组最后三条：隐藏选中、显示上次隐藏、显示全部（瞬态视图状态）。
     hideSelected,
     showSelected,
     showAll,

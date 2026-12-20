@@ -743,6 +743,9 @@ export function formatLocalOffsets(local) {
  */
 export const JOINT_EDIT_ENDPOINT = '/api/struct/joints'
 
+/** 节点属性批量更新端点：`POST /api/struct/joints/batch-update`（一次事务 = 一步撤销）。 */
+export const JOINT_BATCH_UPDATE_ENDPOINT = '/api/struct/joints/batch-update'
+
 /**
  * 「模型几何变了」的跨插件窗口事件（工作台 → 结构视口）。
  *
@@ -1051,7 +1054,7 @@ export function buildSupportDofsEdit(support) {
  * @returns {Promise<{ ok: true, payload: object } |
  *   { ok: false, issues: readonly object[], error: { code: string, message: string } }>}
  */
-async function patchJointAttribute(view, jointId, body) {
+async function requestJointAttribute(view, method, url, body) {
   // 模型锁：写文档的入口统一走判定；锁定期间**连 fetch 都不发**。
   if (!canEditModel(view, 'property-apply')) {
     return {
@@ -1070,8 +1073,8 @@ async function patchJointAttribute(view, jointId, body) {
   }
   let response
   try {
-    response = await fetchImpl(`${JOINT_EDIT_ENDPOINT}/${String(jointId)}`, {
-      method: 'PATCH',
+    response = await fetchImpl(url, {
+      method,
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(body),
     })
@@ -1113,6 +1116,15 @@ async function patchJointAttribute(view, jointId, body) {
   return { ok: true, payload }
 }
 
+async function patchJointAttribute(view, jointId, body) {
+  return requestJointAttribute(
+    view,
+    'PATCH',
+    `${JOINT_EDIT_ENDPOINT}/${String(jointId)}`,
+    body,
+  )
+}
+
 /**
  * 写结点支座：`{ support }` / `{ support: null }`（清除 = 自由结点）。
  *
@@ -1130,6 +1142,43 @@ export async function submitJointSupport(view, jointId, support) {
  */
 export async function submitJointCsys(view, jointId, csys) {
   return patchJointAttribute(view, jointId, { csys })
+}
+
+/**
+ * 批量写节点属性：`POST /api/struct/joints/batch-update`
+ * （body = `{ updates:[{ id, patch }, …] }`，`patch` 字段同单条 PATCH）。
+ *
+ * 「指定」页多选保存时用它把 N 个节点合成**一次请求 / 一条事务 / 一步撤销**；
+ * 单节点仍走 {@link submitJointSupport} / {@link submitJointCsys} 的 PATCH。
+ * 错误折叠与单条完全一致，对话框消费同一个 `{ ok, payload }` / `{ ok:false,
+ * issues, error }` 形状；`historyGroup` / `historyLabel` 可选，随请求体透传。
+ *
+ * @param {object} view 面板视图（`view.api.fetch` 可注入测试替身）
+ * @param {readonly { id: number, patch: object }[]} updates
+ * @returns {Promise<{ ok: true, payload: object } |
+ *   { ok: false, issues: readonly object[], error: { code: string, message: string } }>}
+ */
+export async function submitJointBatchUpdates(view, updates, options) {
+  const list = (Array.isArray(updates) ? updates : []).filter(
+    (entry) =>
+      entry !== null &&
+      typeof entry === 'object' &&
+      Number.isInteger(entry.id) &&
+      entry.id > 0 &&
+      entry.patch !== null &&
+      typeof entry.patch === 'object',
+  )
+  if (list.length === 0) {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'empty', message: t('workbench.assign.empty-selection') },
+    }
+  }
+  return requestJointAttribute(view, 'POST', JOINT_BATCH_UPDATE_ENDPOINT, {
+    updates: list,
+    ...historyFieldsOf(options),
+  })
 }
 
 /**
@@ -3603,7 +3652,7 @@ function buildPropertiesCore(view) {
           row(t('workbench.group.color'), color === '' ? t('workbench.group.color-none') : color),
           ...(note === '' ? [] : [row(t('workbench.group.note'), note)]),
         ],
-        // 面板里的两个入口：选颜色 / 按组赋值（写文档仍走服务端 edit()）。
+        // 面板里的显示颜色入口（写文档仍走服务端 edit()）。
         groupActions: { group, memberCount: totalMembers },
       }
     }

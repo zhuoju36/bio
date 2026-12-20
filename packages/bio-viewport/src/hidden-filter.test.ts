@@ -122,11 +122,22 @@ test('isSelectionHidden：模型树/跨包选择请求的隐藏判定（与 stor
   assert.equal(isSelectionHidden({ kind: 'node', id: 1 }, { showNodes: false }), true)
   assert.equal(isSelectionHidden({ kind: 'node', id: 1 }, { showNodes: true }), false)
   assert.equal(
+    isSelectionHidden({ kind: 'node', id: 7 }, { hiddenNodes: [7] }),
+    true,
+    '逐结点隐藏也按同一口径不可选',
+  )
+  assert.equal(isSelectionHidden({ kind: 'node', id: 8 }, { hiddenNodes: [7] }), false)
+  assert.equal(
     isSelectionHidden({ kind: 'isolated-node', id: 0 }, { showNodes: false }),
     true,
   )
   // 连接/支座不在隐藏口径里。
   assert.equal(isSelectionHidden({ kind: 'link', id: 1 }, { showNodes: false }), false)
+  assert.equal(
+    isSelectionHidden({ kind: 'link', id: 5 }, { hiddenMembers: [5] }),
+    true,
+    '连接与构件共用逐对象隐藏集合',
+  )
   assert.equal(isSelectionHidden({ kind: 'support', id: 1 }, { showNodes: false }), false)
   // 坏输入 fail-open（不隐藏），交给下游自身校验。
   assert.equal(isSelectionHidden(null), false)

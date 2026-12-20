@@ -308,35 +308,20 @@ export function createPalette() {
       }),
     ),
     /**
-     * 选中构件的发光胖线（两种显示模式共用，几何每次选择变化重建）。
+     * 选中构件的**单层 3px 粗线**（线框模式；几何每次选择变化重建）。
      *
-     * `LineMaterial` 的 `linewidth` 单位是 **CSS px**，必须配合
-     * `resolution`（见 {@link palette.setLineResolution}）才能在不同窗口尺寸下
-     * 保持粗细；核心层 5px 的实色线盖住 1px 的普通线，光晕层 12px 的
-     * additive 透明线向外扩散 → 柔和外发光。
+     * WebGL 普通 `LineBasicMaterial` 的线宽只可靠支持 1px，所以选中集合使用
+     * `LineSegments2` + `LineMaterial`。`linewidth` 的单位是 **CSS px**，必须
+     * 配合 `resolution`（见 {@link palette.setLineResolution}）才能保持粗细。
      *
-     * `depthTest: true` 保留正确遮挡（被别的东西挡住时不该透出来）；实体模式
-     * 里胖线与盒子棱边共面，`polygonOffset` 负值把线片稍稍拉向相机，压住
-     * 棱边处的 z-fighting。`depthWrite: false` 让两层与普通构件互不写深度。
+     * 不加光晕/透明混合：只画一层实色 3px 线。普通构件仍走 1px 批次，粗线
+     * 只覆盖选中集合；`depthTest: true` 保留遮挡，`depthWrite: false` 不和
+     * 普通线抢深度，`polygonOffset` 压住与原线共面时的闪烁。
      */
-    selectionFat: make(
+    selectionLine: make(
       new LineMaterial({
         color: new THREE.Color().setRGB(...WIRE_STYLE.selected),
-        linewidth: FAT_LINE.coreLineWidthPx,
-        depthTest: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      }),
-    ),
-    selectionGlow: make(
-      new LineMaterial({
-        color: new THREE.Color().setRGB(...WIRE_STYLE.selected),
-        linewidth: FAT_LINE.glowLineWidthPx,
-        transparent: true,
-        opacity: FAT_LINE.glowOpacity,
-        blending: THREE.AdditiveBlending,
+        linewidth: FAT_LINE.selectedLineWidthPx,
         depthTest: true,
         depthWrite: false,
         polygonOffset: true,
@@ -399,18 +384,17 @@ export function createPalette() {
   palette.unitHead.userData.shared = true
 
   /**
-   * 同步胖线材质的视口分辨率（CSS px）。
+   * 同步选中粗线材质的视口分辨率（CSS px）。
    *
    * 窗口/面板尺寸变了必须调用：`LineMaterial` 用 `resolution` 把 linewidth
-   * 换算到裁剪空间，不更新的话缩放后发光粗细会按旧分辨率错乱。
+   * 换算到裁剪空间，不更新的话缩放后粗细会按旧分辨率错乱。
    * 像素比不参与：`linewidth` 的口径就是 CSS px（与 `setSize(width, height)`
    * 的 CSS 尺寸一致）。
    */
   palette.setLineResolution = (width, height) => {
     const w = Number.isFinite(width) && width > 0 ? width : 1
     const h = Number.isFinite(height) && height > 0 ? height : 1
-    palette.selectionFat.resolution.set(w, h)
-    palette.selectionGlow.resolution.set(w, h)
+    palette.selectionLine.resolution.set(w, h)
   }
   palette.setLineResolution(1, 1)
 
@@ -1531,11 +1515,11 @@ export function buildWireSelectionNodes(nodes, material) {
  *
  * 普通构件仍是一个 `LineSegments`（1px）批次；这里只为**选中集合**建对象：
  * 端点数组来自 `fat-line.js` 的纯函数（选择变化时重建一次，不是每帧）。
- * 线宽/混合模式在 palette 的 `selectionFat` / `selectionGlow` 材质里，本函数
- * 只负责把端点交给 `LineSegmentsGeometry`。
+ * 线宽/混合模式在 palette 的 `selectionLine` 材质里，本函数只负责把端点
+ * 交给 `LineSegmentsGeometry`。
  *
  * @param {Float32Array} positions 每段 2 个顶点、长度必须是 6 的倍数
- * @param {THREE.Material} material palette.selectionFat / selectionGlow
+ * @param {THREE.Material} material palette.selectionLine
  * @returns {LineSegments2|null} 非法/空端点返回 `null`（不建空几何）
  */
 export function buildFatLineSelection(positions, material) {

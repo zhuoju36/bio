@@ -33,6 +33,7 @@ const CACHE_FIELDS = Object.freeze([
   'document',
   'hiddenKey',
   'inactiveKey',
+  'hiddenNodesKey',
   'showNodes',
   'axesGeometry',
   'showAxes',

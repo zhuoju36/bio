@@ -1,5 +1,5 @@
 /**
- * 「批量修改 / 批量指定 / 按组赋值」三条路径改走 `updateMemberPatches` 后的契约测试。
+ * 「批量修改 / 批量指定」两条路径改走 `updateMemberPatches` 后的契约测试。
  *
  * 这三条端点原来在 `store.transaction` 里逐根 `updateMember(..., 'patch')`：每根都会
  * 对整份文档重新派生一次，十万级模型下"批量"比单根还慢。现在它们只调一次批量原语。
@@ -17,22 +17,13 @@ import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, documentV8FromCoordinates } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
-import {
-  groupBatchAssignRequest,
-  membersBatchPatchRequest,
-  membersBatchUpdateRequest,
-} from './struct-edit.ts'
+import { membersBatchPatchRequest, membersBatchUpdateRequest } from './struct-edit.ts'
 import { projectV6 } from './test-support.ts'
 import type { DocumentV8CoordinateSource } from '@building-in-one/bio-struct-analysis'
 import { materialOf, rectFrameSection } from './struct-v8.ts'
-import type {
-  GroupBatchAssignResult,
-  StructEditResult,
-  StructEditService,
-} from './struct-edit.ts'
+import type { StructEditResult, StructEditService } from './struct-edit.ts'
 
 const SECTION = rectFrameSection('sec-1', '300×600', 'mat-1', 0.3, 0.6)
 const SECTION_2 = rectFrameSection('sec-2', '400×800', 'mat-1', 0.4, 0.8)
@@ -124,10 +115,6 @@ function expectFailure(result: StructEditResult, code: string): void {
     result.issues.some((candidate) => candidate.code === code),
     `错误码应包含 ${code}，实际：${result.issues.map((candidate) => candidate.code).join(', ')}`,
   )
-}
-
-function memberOf(document: ProjectDocument | ProjectDocumentV8, id: number) {
-  return document.members.find((member) => member.id === id)
 }
 
 /* ─────────────────── 批量修改：同一补丁应用到 N 根 ─────────────────── */
@@ -236,27 +223,4 @@ test('membersBatchPatchRequest：任一根非法 → 整批拒绝、零写入；
   )
   assert.deepEqual(projectV6(store), before)
   assert.equal(store.commands.size, sizeBefore)
-})
-
-/* ─────────────────── 按组赋值 ─────────────────── */
-
-test('按组赋值：编组内 3 根一次写入、一步撤销（批量原语路径）', () => {
-  const { service, store } = createHarness()
-  const sizeBefore = store.commands.size
-
-  const result: GroupBatchAssignResult = groupBatchAssignRequest(service, {
-    groupId: 1,
-    field: 'sectionId',
-    value: SECTION_2.id,
-  })
-  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
-  if (!result.ok) return
-  assert.equal(result.updated, 3)
-  assert.equal(result.skipped.length, 0)
-  assert.ok(result.document !== undefined, '成功响应带最新文档')
-  for (const id of [1, 2, 3]) assert.equal(memberOf(result.document, id)?.sectionId, SECTION_2.id)
-  assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
-
-  assert.equal(store.undo(), true)
-  for (const id of [1, 2, 3]) assert.equal(store.memberV8(id)?.sectionId, SECTION.id)
 })

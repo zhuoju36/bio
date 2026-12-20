@@ -267,15 +267,11 @@ test('校验-编组：未知组 / resolved 组 / 空组都定位到阶段与字�
   assert.ok(empty?.message.includes('空组') || empty?.message.includes('没有成员'), empty?.message)
 })
 
-test('校验-编组展开后含壳：stage-group-non-2node（派生前置 fail-closed）', () => {
+test('校验-编组展开后含壳：允许进入阶段，不再报 stage-group-non-2node', () => {
   const document = fixtureDocument()
   const rows = [{ ...newStageRow(0), name: 'S1', activateGroups: [15] }]
   const result = validateStageRows(document, rows)
-  const issue = issueOf(result, 'stage-group-non-2node')
-  assert.equal(issue?.stageIndex, 0)
-  assert.equal(issue?.field, 'spec.stages.0.activateGroups')
-  assert.ok((issue?.message ?? '').includes('2 节点') || (issue?.message ?? '').includes('2 结点'), issue?.message)
-  assert.ok((issue?.message ?? '').includes('板组'), issue?.message)
+  assert.equal(issueOf(result, 'stage-group-non-2node'), undefined)
 })
 
 test('校验-集合：同阶段激活∩拆除 / 跨阶段重复 / 拆除未激活都报，且能定位', () => {

@@ -23,7 +23,7 @@ import type {
 import { deriveAnalysisModel } from './derive.ts'
 import type { DerivedStage } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
-import { materialOf, rectFrameSection } from './test-support.ts'
+import { materialOf, rectFrameSection, rectSurfaceSection } from './test-support.ts'
 
 const SECTION: FrameSection = rectFrameSection('sec-4', '400×400', 'mat-6', 0.4, 0.4)
 const MATERIAL: StructMaterial = materialOf({ id: 'mat-6', name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 })
@@ -182,7 +182,7 @@ function failDocument(
   return document(members, groupList, stages)
 }
 
-test('派生前置：壳 / 实体编组 fail-closed，点名组 / 构件 / 2 结点单元 / 替代方案', () => {
+test('派生前置：壳编组允许进入阶段（不再按 2 结点前置拒绝）', () => {
   const surfaceMember: StructMember = {
     id: 1,
     kind: 'surface',
@@ -192,20 +192,21 @@ test('派生前置：壳 / 实体编组 fail-closed，点名组 / 构件 / 2 结
     corners: [[0, 0, 0], [3, 0, 0], [3, 0, 4], [0, 0, 4]],
     groupIds: [9],
   }
-  const doc = failDocument(
-    [surfaceMember],
-    [explicitGroup(9, '板组')],
-    [{ name: '第 1 段', activateGroups: [9] }],
-  )
-  assert.throws(
-    () => deriveAnalysisModel(doc),
-    (error: Error) =>
-      /stage-group-non-2node/.test(error.message) &&
-      /板组/.test(error.message) &&
-      /构件 1/.test(error.message) &&
-      /2 结点单元/.test(error.message) &&
-      /一次成型/.test(error.message),
-  )
+  const doc: StructModel = {
+    ...failDocument(
+      [surfaceMember],
+      [explicitGroup(9, '板组')],
+      [{ name: '第 1 段', activateGroups: [9] }],
+    ),
+    frameSections: [],
+    surfaceSections: [rectSurfaceSection('sec-5', '板 t=150', 'mat-6', 0.15)],
+    supports: [],
+  }
+  const derived = deriveAnalysisModel(doc)
+  const stage = derived.stages?.[0]
+  assert.ok(stage !== undefined)
+  assert.equal(stage.model.elements[0]?.type, 'shell4')
+  assert.equal(stage.model.elements[0]?.nodes.length, 4)
 })
 
 test('派生兜底：未知组 / resolved 组 / 空组 / 同阶段激活拆除冲突都显式失败', () => {

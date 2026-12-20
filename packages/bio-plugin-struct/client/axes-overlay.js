@@ -11,7 +11,7 @@
  *
  *  1. **文档逐轴** `axes[].visible`（缺省 true；PATCH 写，占 undo）；
  *  2. **全局** `store.showAxes`（本地显示偏好，进 localStorage；不进文档 / undo）；
- *  3. **视图隐藏集合** `store.hiddenAxisIds`（「隐藏选中 / 显示选中 / 显示全部」
+ *  3. **视图隐藏集合** `store.hiddenAxisIds`（「隐藏选中 / 显示上次隐藏 / 显示全部」
  *     三个视图命令写；瞬态视图状态，不进文档 / undo / localStorage）。
  *
  * 任一层为"不可见"就不画、也不参与拾取。三层各管各的语义，不互相写回：

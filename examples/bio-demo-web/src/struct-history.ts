@@ -291,35 +291,6 @@ function groupsLabel(
 }
 
 /**
- * 「按组赋值」的一步标签：`按组赋值：编组「首段组」→ 截面`。
- *
- * 为什么把**字段名**也写进标签：撤销栈里连着几次按组赋值，如果都叫
- * "按组赋值：编组「首段组」"，用户无法判断该退哪一步。组名按操作前文档读
- * （组没有被删，名字来自当前文档）。
- */
-function groupBatchAssignLabel(
-  payload: Record<string, unknown> | undefined,
-  previous: ProjectDocumentV8 | undefined,
-): string {
-  const id = idOf(payload?.['groupId'])
-  const name = groupNameIn(previous, id)
-  const field = textOf(payload?.['field'])
-  const fieldLabel =
-    field === 'sectionId'
-      ? '截面'
-      : field === 'materialId'
-        ? '材料'
-        : field === 'releases'
-          ? '端部释放'
-          : field === 'surface'
-            ? '面行为'
-            : '属性'
-  const ref =
-    name === undefined ? (id === undefined ? '编组' : `编组 #${id}`) : `编组「${name}」`
-  return `按组赋值：${ref} → ${fieldLabel}`
-}
-
-/**
  * 施工阶段端点（stages）的一步标签。
  *
  * 阶段名优先从请求体读（改名时新名字才是用户刚做的事），改 / 删退回
@@ -578,6 +549,11 @@ export function describeOperation(
       const ids = Array.isArray(record?.['ids']) ? record['ids'] : []
       return ids.length === 0 ? '批量删除节点' : `批量删除 ${ids.length} 个节点`
     }
+    // 批量指定节点属性：一次请求 = 一条事务 = 一步撤销；标签写清改了几个节点。
+    case '/api/struct/joints/batch-update': {
+      const updates = Array.isArray(record?.['updates']) ? record['updates'] : []
+      return updates.length === 0 ? '批量指定节点属性' : `批量指定 ${updates.length} 个节点属性`
+    }
     case '/api/struct/nodes':
       return nodesLabel(action, record)
     // 节点端点：POST /joints 建点、PATCH /:id 改属性、DELETE /:id 删、
@@ -588,8 +564,6 @@ export function describeOperation(
       return linksLabel(action, record)
     case '/api/struct/groups':
       return groupsLabel(action, record, previous)
-    case '/api/struct/groups/batch-assign':
-      return groupBatchAssignLabel(record, previous)
     case '/api/struct/stages':
       return stagesLabel(action, record)
     case '/api/struct/transform':

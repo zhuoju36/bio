@@ -501,7 +501,8 @@ export interface FemrsModel {
    *
    * `unstressedLength` 是无应力原长 `L_s > 0`；`density` 只用于质量，
    * 不会自动产生自重；`wx/wy/wz` 是沿无应力弧长的全局比例均布荷载（N/m）。
-   * 只支持几何非线性静力，其它分析与施工阶段均显式 `NOT_IMPLEMENTED`。
+   * 当前内核支持非线性静力、施工阶段，以及在预加载参考平衡上线性化的
+   * linear / modal / buckling / p-delta / time-history / arc-length 路径。
    *
    * **可选**：0.3.0 之前的产物没有该入口；适配层做能力检测并给出升级提示。
    */
@@ -549,6 +550,42 @@ export interface FemrsModel {
     wz: number,
     proportional?: boolean | null,
   ): void
+  /** 清空悬链线索的梯形 / 局部线荷载（随后用 `addCatenaryLineLoad` 追加）。 */
+  clearCatenaryLineLoads?(id: number): void
+  /**
+   * 给悬链线索追加一条梯形 / 三角形线荷载：`start` 在 i 端、`end` 在 j 端
+   *（N/m，沿无应力弧长）。`local=true` 时分量沿参考弦线局部基 `[e1,e2,e3]`。
+   */
+  addCatenaryLineLoad?(
+    id: number,
+    local: boolean,
+    s0x: number,
+    s0y: number,
+    s0z: number,
+    s1x: number,
+    s1y: number,
+    s1z: number,
+    proportional?: boolean | null,
+  ): void
+  /** 清空悬链线索内集中荷载。 */
+  clearCatenaryPointLoads?(id: number): void
+  /**
+   * 给悬链线索追加一条索内集中荷载：`atFraction ∈ (0,1)` 为无应力弧长比例，
+   * `force` 为 N；`local=true` 时沿参考弦线局部基。
+   */
+  addCatenaryPointLoad?(
+    id: number,
+    atFraction: number,
+    local: boolean,
+    fx: number,
+    fy: number,
+    fz: number,
+    proportional?: boolean | null,
+  ): void
+  /** 设置悬链线索均匀温度变化 `deltaT` 与线膨胀系数 `alpha`。 */
+  setCatenaryTemperature?(id: number, deltaT: number, alpha: number): void
+  /** 设置悬链线索独立初始应变荷载（区别于构造 prestrain）。 */
+  setCatenaryInitialStrainLoad?(id: number, eps: number): void
   /**
    * 添加空间刚架单元（2 结点，每结点 6 自由度）。
    *
@@ -838,17 +875,19 @@ export interface FemrsModel {
   /**
    * 添加**三角壳单元 `shell3`**（CST 膜 + DKT 弯曲 + 钻孔，3 结点 × 6 自由度；P6.2）。
    *
-   * 内核入口 `addShell3(id, nodes[3], e, nu, thickness)`
+   * 内核入口 `addShell3(id, nodes[3], e, nu, thickness, density, pressure?)`
    * （femrs `crates/fem-wasm/src/lib.rs` → `Shell3::new`）。
    *
-   * ## 与 {@link addShell4} 的签名差异就是能力差异
+   * ## 荷载入口与 {@link addShell4} 对齐
    *
    * | 参数 | `addShell4` | `addShell3` |
    * |---|---|---|
-   * | `density` | ✅（自重 / 质量） | ❌ 没有该参数 ⇒ **自重与质量恒为 0** |
-   * | `pressure` | ✅（法向压力） | ❌ 没有该参数 ⇒ **面荷载无入口** |
-   * | `setShellMembraneLoad` | ✅ | ❌ trait 默认实现报 `NOT_IMPLEMENTED` |
-   * | 共旋 / 几何刚度 / 温度 | ✅ / ✅ / ✅ | ❌ 都没有实现 |
+   * | `density` | ✅（自重 / 质量） | ✅ |
+   * | `pressure` | ✅（法向压力） | ✅ |
+   * | `setShellMembraneLoad` | ✅ | ✅（面内牵引 q1/q2） |
+   * | 温度 / 面内初应变 | ✅ | ✅ |
+   * | 几何刚度（屈曲 / P-Δ） | ✅ | ✅（膜内力 + DKT 横向坡度） |
+   * | 几何非线性（大位移） | `addShell4Corotational` | `addShell3Corotational` |
    *
    * 结点按 1→2→3 顺序（与文档 `corners` 一致）；局部系由内核 `Shell3::local_frame`
    * 定，端力是**全局 18 分量**（3 结点 × 6，`local_end_forces` 默认实现）。
@@ -859,6 +898,27 @@ export interface FemrsModel {
     e: number,
     nu: number,
     thickness: number,
+    density: number,
+    pressure?: number | null,
+  ): void
+  /**
+   * 添加**共旋三角壳单元 `shell3-corotational`**（CST 膜 + DKT 弯曲 + 钻孔，
+   * 3 结点 × 6 自由度；几何非线性：大位移、大转动、小应变）。
+   *
+   * 内核入口 `addShell3Corotational(id, nodes[3], e, nu, thickness, density, pressure?)`
+   * （femrs `crates/fem-wasm/src/lib.rs` → `Shell3Corotational`）。
+   * 参数与 {@link addShell4Corotational} 同口径：`pressure` 是按初始构形计算的
+   * 死荷载，面内牵引走 {@link setShellMembraneLoad}（必须在单元加入之后调用）。
+   * 温度不支持（与共旋四边形壳一致，内核显式 `NOT_IMPLEMENTED`）。
+   */
+  addShell3Corotational(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+    pressure?: number | null,
   ): void
   /**
    * 加一个 4 节点壳单元（节点按 1→2→3→4 周边顺序）。
@@ -1295,11 +1355,14 @@ export interface FemrsModel {
    *
    * 4 节点双线性形函数下 `f_i = ∫ N_i·(q1·e1 + q2·e2) dA`；平面矩形退化为
    * `f_i = (A/4)(q1·e1 + q2·e2)`，一般四边形用 2×2 Gauss，翘曲单元用**投影
-   * 面积**。零荷载与不设逐位一致；`ΣR = −q·A`。
+   * 面积**；三角壳（`addShell3` / `addShell3Corotational`）退化为
+   * `f_i = (A/3)(q1·e1 + q2·e2)`。零荷载与不设逐位一致；`ΣR = −q·A`。
    *
-   * ⚠️ **必须在 `addShell4` 之后调用**（单元要先存在，否则内核报 `UNKNOWN_ELEMENT`）。
+   * ⚠️ **必须在对应 `addShell*` / `addMembrane*` 之后调用**（单元要先存在，
+   * 否则内核报 `UNKNOWN_ELEMENT`）。
    * 错误：参数非有限 → `INVALID_MODEL`；单元不存在 → `UNKNOWN_ELEMENT`；
-   * 单元不是 `shell4` → `NOT_IMPLEMENTED`（不静默忽略）。
+   * 单元不支持膜荷载（纯板 / 框架 / 实体等）→ `INVALID_MODEL` / `NOT_IMPLEMENTED`
+   * （不静默忽略）。
    */
   setShellMembraneLoad(id: number, q1: number, q2: number): void
   /**
@@ -1684,9 +1747,10 @@ export interface FemrsStagedResult {
  *    （旧单元也必须带）；但本阶段**增量荷载**只取**新增单元**的等效节点荷载；
  *  - `addLoad` 是**本阶段新增**的集中荷载（同 `(node, comp)` 累加）；
  *  - `beginStage(gravity)`：本阶段**新激活单元**的自重加速度（增量语义，不是整模型）。
- *    ⚠️ 当前 wasm 建模器的 `add*` 都不传 `density`，而 `Frame3D::self_weight` 在
- *    `density <= 0` 时返回零 → **本次构建的产物里 `gravity` 不产生任何荷载**
- *    （femrs 侧修复中：给各变体加 `density` 并在 `build()` 里 `with_density`）。
+ *    内核 wasm 的阶段 `add*` 已接受可选 `density`（旧产物缺省 = 0）；本适配层为
+ *    **悬链线索**传入密度，内核在出生阶段据 `beginStage(gravity)` 生成自重死荷载。
+ *    其它单元入口尚未在本接口里声明/传入 `density`，按 0 处理（共旋 / 塑性铰 +
+ *    `density > 0` 还会被内核显式拒绝）。
  *  - 每阶段模型 = "截至该阶段"的全部单元 + **全部结点**；结点 id 顺序必须全局一致
  *    （否则内核报 `DIMENSION_MISMATCH`）。
  */
@@ -1740,6 +1804,76 @@ export interface FemrsStagedModel {
   addTrussCorotational(id: number, n1: number, n2: number, e: number, a: number): void
   /** 只受拉索；`eps0` = 均匀初始应变（0 = 无预应力）。 */
   addCable(id: number, n1: number, n2: number, e: number, a: number, eps0: number): void
+  /**
+   * 施工阶段**线性三角壳 `Shell3`**（3 结点 × 6 自由度；CST 膜 + DKT 弯曲）。
+   *
+   * 阶段求解器只支持线性 Shell3；共旋三角壳没有阶段入口。`density` 用于
+   * 出生阶段自重，`pressure` 是法向均布压力（死荷载）。
+   */
+  addShell3?(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+    pressure?: number | null,
+  ): void
+  /**
+   * 施工阶段**线性四角壳 `Shell4`**（4 结点 × 6 自由度；Q4 膜 + MITC4 弯曲）。
+   *
+   * 阶段求解器只支持线性 Shell4；共旋四角壳没有阶段入口。
+   */
+  addShell4?(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+    pressure?: number | null,
+  ): void
+  /**
+   * 设置/覆盖施工阶段壳单元的**面内（膜）均布牵引** `(q1, q2)`（N/m²）。
+   * 必须在对应壳单元加入之后调用；随该单元在每个阶段模型中重建。
+   */
+  setShellMembraneLoad?(id: number, q1: number, q2: number): void
+  /**
+   * 施工阶段弹性悬链线索（`CatenaryCable`，fem-wasm 0.3.1+）。
+   *
+   * 可选：旧内核没有它。`density` 是 kg/m³；出生阶段内核按实际安装弦长重算
+   * 无应力原长，并把自重写成沿无应力弧长的恒定死荷载。
+   */
+  addCatenaryCableFromStrain?(
+    id: number,
+    n1: number,
+    n2: number,
+    e: number,
+    a: number,
+    eps0: number,
+    density?: number,
+  ): void
+  /** 直接按无应力原长 `unstressedLength` 添加施工阶段悬链线索（可选入口）。 */
+  addCatenaryCable?(
+    id: number,
+    n1: number,
+    n2: number,
+    e: number,
+    a: number,
+    unstressedLength: number,
+    density?: number,
+  ): void
+  /**
+   * 覆盖悬链线索的全局均布荷载 `[wx, wy, wz]`（N/m，沿无应力弧长）。
+   * `proportional = true` 随阶段内载荷因子缩放，`false` 为恒定死荷载。
+   */
+  setCatenaryDistributedLoad?(
+    id: number,
+    wx: number,
+    wy: number,
+    wz: number,
+    proportional?: boolean,
+  ): void
   /** 单元局部分布荷载（`comp`：1 = 局部 y、2 = 局部 z；覆盖同向旧值）。 */
   setFrameLoad(id: number, comp: number, q1: number, q2: number): void
   /** 本阶段新增集中荷载（同一 `(node, comp)` 累加）。 */

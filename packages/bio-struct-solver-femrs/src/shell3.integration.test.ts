@@ -10,7 +10,8 @@
  *  - **常应变 patch 对拍**：同样的均匀拉伸，用 2 个三角壳（CST）与 1 个四角壳
  *    （MITC4 膜）算出的位移一致——两者对常应变都是精确的，不一致就说明三角壳
  *    的局部系 / 刚度装反了；
- *  - 面荷载 / 自重 / 模态 **显式拒绝**（内核 addShell3 没有压力 / 密度入口）；
+ *  - 面荷载（压力 / 膜牵引）与自重的真实求解：反力之和与外荷载 / 自重平衡；
+ *  - 密度质量支持模态、温度 / 面内 2D 初应变、共旋三角壳非线性求解；
  *  - 端力口径是**全局 18 分量**（3 结点 × 6）。
  *
  * 没有 femrs 产物时**跳过**（与既有集成测试同一约定）；设了 `FEMRS_MODULE`
@@ -22,7 +23,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { staticResultOf } from '@building-in-one/bio-struct-analysis'
+import { modalOf, staticResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisElement,
@@ -230,9 +231,11 @@ test('真机 shell3：端力是全局 18 分量（bases = global），可与应�
   assert.ok(Math.abs(sumZ) <= 1e-6, `端力 z 分量应自平衡（之和为 0），实际 ${sumZ}`)
 })
 
-/* ───────────────────────── 能力边界（IR 校验拦） ───────────────────────── */
+/* ───────────────────────── 面荷载 / 自重（真机求解） ───────────────────────── */
 
-test('真机 shell3：面荷载被拒（内核没有压力入口，结果不会静默丢弃）', { skip: SKIP }, async () => {
+const TRIANGLE_AREA = 0.5 * 4 * 3
+
+test('真机 shell3：法向压力产生非零响应，反力之和 = q·A', { skip: SKIP }, async () => {
   const base = cantileverTriangleModel()
   const model: AnalysisModel = {
     ...base,
@@ -242,19 +245,52 @@ test('真机 shell3：面荷载被拒（内核没有压力入口，结果不会�
       }),
     ],
   }
-  await assert.rejects(
-    () => solver().solve(model),
-    /shell3-element-load-unsupported|面荷载/,
-  )
+  const result = await solver().solve(model)
+  const run = staticResultOf(result.cases['恒载'])
+  assert.ok(run !== undefined)
+  const w3 = run.displacements?.[2 * 6 + 2]
+  assert.ok(w3 !== undefined && Number.isFinite(w3) && w3 < 0, `结点 3 应有向下挠度，实际 ${String(w3)}`)
+  const rz = (run.reactions?.[0 * 6 + 2] ?? 0) + (run.reactions?.[1 * 6 + 2] ?? 0)
+  const expected = 5000 * TRIANGLE_AREA
+  assert.ok(Math.abs(rz - expected) <= 1e-6 * expected, `反力 z 之和应 = ${expected}，实际 ${rz}`)
 })
 
-test('真机 shell3：自重工况被拒（addShell3 没有 density）', { skip: SKIP }, async () => {
+test('真机 shell3：面内牵引产生非零响应，反力之和 = q·A', { skip: SKIP }, async () => {
+  const base = cantileverTriangleModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      linearCase({
+        elementLoads: [{ element: 1, components: [5000, 0, 0] }],
+      }),
+    ],
+  }
+  const result = await solver().solve(model)
+  const run = staticResultOf(result.cases['恒载'])
+  assert.ok(run !== undefined)
+  const ux3 = run.displacements?.[2 * 6]
+  assert.ok(ux3 !== undefined && Number.isFinite(ux3) && ux3 > 0, `结点 3 应有 +x 位移，实际 ${String(ux3)}`)
+  const rx = (run.reactions?.[0 * 6] ?? 0) + (run.reactions?.[1 * 6] ?? 0)
+  const expected = -5000 * TRIANGLE_AREA
+  assert.ok(Math.abs(rx - expected) <= 1e-6 * Math.abs(expected), `反力 x 之和应 = ${expected}，实际 ${rx}`)
+})
+
+test('真机 shell3：自重产生非零响应，反力之和 = ρ·t·A·g', { skip: SKIP }, async () => {
   const base = cantileverTriangleModel()
   const model: AnalysisModel = { ...base, cases: [linearCase({ gravity: 1 })] }
-  await assert.rejects(() => solver().solve(model), /shell3-gravity-unsupported/)
+  const result = await solver().solve(model)
+  const run = staticResultOf(result.cases['恒载'])
+  assert.ok(run !== undefined)
+  const w3 = run.displacements?.[2 * 6 + 2]
+  assert.ok(w3 !== undefined && Number.isFinite(w3) && w3 < 0, `结点 3 应有向下挠度，实际 ${String(w3)}`)
+  const rz = (run.reactions?.[0 * 6 + 2] ?? 0) + (run.reactions?.[1 * 6 + 2] ?? 0)
+  const expected = 7850 * 0.2 * TRIANGLE_AREA * 9.80665
+  assert.ok(Math.abs(rz - expected) <= 1e-6 * expected, `反力 z 之和应 = ${expected}，实际 ${rz}`)
 })
 
-test('真机 shell3：模态被拒（质量恒为 0，频率会偏高）', { skip: SKIP }, async () => {
+/* ───────────────────────── 模态 / 温度 / 初应变 / 共旋 ───────────────────────── */
+
+test('真机 shell3：密度质量支持模态（与 shell4 同口径）', { skip: SKIP }, async () => {
   const base = cantileverTriangleModel()
   const model: AnalysisModel = {
     ...base,
@@ -266,5 +302,266 @@ test('真机 shell3：模态被拒（质量恒为 0，频率会偏高）', { ski
       } as AnalysisCase,
     ],
   }
-  await assert.rejects(() => solver().solve(model), /shell3-case-type-unsupported/)
+  const result = await solver().solve(model)
+  const modal = modalOf(result, '模态')
+  assert.ok(modal !== undefined, 'shell3 模态必须产出结果')
+  assert.ok(modal.frequencies.length >= 1)
+  assert.ok(
+    modal.frequencies.every((frequency) => Number.isFinite(frequency) && frequency > 0),
+    `shell3 频率应为正有限值：${modal.frequencies.join(', ')}`,
+  )
+})
+
+test('真机 shell3：屈曲路径使用膜内力几何刚度求解', { skip: SKIP }, async () => {
+  const nLen = 4
+  const b = 0.2
+  const span = 10
+  const E = 200e9
+  const nu = 0.3
+  const thickness = 0.02
+  const nodes: AnalysisNode[] = []
+  const id = (i: number, j: number): number => i * 2 + j + 1
+  for (let i = 0; i <= nLen; i += 1) {
+    for (let j = 0; j <= 1; j += 1) {
+      nodes.push({ id: id(i, j), coords: [b * j, (span * i) / nLen, 0] })
+    }
+  }
+  const elements: AnalysisElement[] = []
+  let eid = 0
+  for (let i = 0; i < nLen; i += 1) {
+    for (const corners of [
+      [id(i, 0), id(i, 1), id(i + 1, 1)],
+      [id(i, 0), id(i + 1, 1), id(i + 1, 0)],
+    ]) {
+      eid += 1
+      elements.push({ id: eid, type: 'shell3', nodes: corners, props: { E, nu, thickness } })
+    }
+  }
+  const pRef = 1000
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints: [
+      { node: id(0, 0), fixed: 0b111111 },
+      { node: id(0, 1), fixed: 0b111111 },
+    ],
+    cases: [
+      linearCase({
+        name: '轴压',
+        forces: [
+          { node: id(nLen, 0), dof: 1, value: -pRef / 2 },
+          { node: id(nLen, 1), dof: 1, value: -pRef / 2 },
+          { node: id(nLen, 0), dof: 2, value: 0.5 },
+          { node: id(nLen, 1), dof: 2, value: 0.5 },
+        ],
+      }),
+      {
+        name: '屈曲',
+        type: 'buckling',
+        spec: { type: 'buckling', numModes: 1, referenceCase: '轴压' },
+      } as AnalysisCase,
+    ],
+  }
+  const result = await solver().solve(model)
+  const outcome = result.cases['屈曲']
+  assert.equal(outcome?.kind, 'buckling')
+  if (outcome?.kind !== 'buckling') return
+  assert.ok(outcome.buckling.factors.length >= 1)
+  assert.ok(outcome.buckling.factors.every((factor) => Number.isFinite(factor) && factor > 0))
+})
+
+test('真机 shell3：时程路径使用 density 质量求解', { skip: SKIP }, async () => {
+  const base = cantileverTriangleModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        name: '时程',
+        type: 'time-history',
+        timeSeries: [{ node: 3, dof: 2, kind: 'const', a: -1000 }],
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: 1e-5,
+          steps: 20,
+        },
+      } as AnalysisCase,
+    ],
+  }
+  const result = await solver().solve(model)
+  const outcome = result.cases['时程']
+  assert.equal(outcome?.kind, 'time-history')
+  if (outcome?.kind !== 'time-history') return
+  assert.equal(outcome.timeHistory.steps, 20)
+  assert.ok(
+    outcome.timeHistory.displacements.some((u) =>
+      Array.from(u).some((value) => Number.isFinite(value) && Math.abs(value) > 0),
+    ),
+    'shell3 时程应产生非零位移',
+  )
+})
+
+test('真机 shell3：模态 + 反应谱路径可求解', { skip: SKIP }, async () => {
+  const base = cantileverTriangleModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+      } as AnalysisCase,
+      {
+        name: '反应谱',
+        type: 'response-spectrum',
+        spec: {
+          type: 'response-spectrum',
+          modalCase: '模态',
+          combination: 'srss',
+          damping: 0.05,
+          spectrum: {
+            kind: 'inline',
+            valueKind: 'acceleration',
+            points: [
+              { period: 0.1, value: 2 },
+              { period: 2, value: 0.5 },
+            ],
+          },
+        },
+      } as AnalysisCase,
+    ],
+  }
+  const result = await solver().solve(model)
+  assert.equal(result.cases['模态']?.kind, 'modal')
+  assert.equal(result.cases['反应谱']?.kind, 'response-spectrum')
+})
+
+test('真机 shell3：温度荷载产生非零响应（均匀 + 梯度）', { skip: SKIP }, async () => {
+  const base = cantileverTriangleModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      linearCase({
+        temperatureLoads: [{ element: 1, dtUniform: 20, dtGradient: 10, alpha: 1.2e-5 }],
+      }),
+    ],
+  }
+  const result = await solver().solve(model)
+  const run = staticResultOf(result.cases['恒载'])
+  assert.ok(run?.displacements !== undefined)
+  assert.ok(
+    run.displacements.some((value) => Number.isFinite(value) && Math.abs(value) > 0),
+    'shell3 温度荷载应产生非零位移',
+  )
+})
+
+test('真机 shell3：面内 2D 初始应变产生非零响应', { skip: SKIP }, async () => {
+  const base = cantileverTriangleModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      linearCase({
+        initialStrain2DLoads: [{ element: 1, ex: 1e-3, ey: -5e-4, gxy: 2e-4 }],
+      }),
+    ],
+  }
+  const result = await solver().solve(model)
+  const run = staticResultOf(result.cases['恒载'])
+  assert.ok(run?.displacements !== undefined)
+  assert.ok(
+    run.displacements.some((value) => Number.isFinite(value) && Math.abs(value) > 0),
+    'shell3 面内初始应变应产生非零位移',
+  )
+})
+
+test('真机 shell3：P-Delta 路径使用几何刚度求解', { skip: SKIP }, async () => {
+  const base = cantileverTriangleModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        name: 'PΔ',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-8,
+          maxIterations: 50,
+          loadApplication: 'full',
+          solution: 'p-delta',
+        },
+        forces: [{ node: 3, dof: 2, value: -1000 }],
+      } as AnalysisCase,
+    ],
+  }
+  const result = await solver().solve(model)
+  const outcome = result.cases['PΔ']
+  const run = staticResultOf(outcome)
+  assert.ok(run?.displacements !== undefined)
+  const w3 = run.displacements[2 * 6 + 2]
+  assert.ok(w3 !== undefined && Number.isFinite(w3) && w3 < 0)
+  assert.equal(outcome?.kind, 'p-delta')
+  assert.equal(outcome.kind === 'p-delta' && outcome.pDelta.converged, true)
+})
+
+test('真机 shell3-corotational：弧长法路径可求解', { skip: SKIP }, async () => {
+  const base = cantileverTriangleModel()
+  const model: AnalysisModel = {
+    ...base,
+    elements: [{ id: 1, type: 'shell3-corotational', nodes: [1, 2, 3], props: DENSITY_PROPS }],
+    cases: [
+      {
+        name: '弧长',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 5,
+          maxIterations: 50,
+          tolerance: 1e-6,
+          loadApplication: 'full',
+          solution: 'arc-length',
+        },
+        elementLoads: [{ element: 1, components: [0, 0, -5000] }],
+      } as AnalysisCase,
+    ],
+  }
+  const result = await solver().solve(model)
+  const outcome = result.cases['弧长']
+  assert.equal(outcome?.kind, 'arc-length')
+  if (outcome?.kind !== 'arc-length') return
+  assert.ok(outcome.arcLength !== undefined)
+  assert.ok(
+    Array.from(outcome.result.displacements ?? []).some((value) => Number.isFinite(value) && value !== 0),
+    'shell3-corotational 弧长路径应产生非零位移',
+  )
+})
+
+test('真机 shell3-corotational：压力 / 膜荷载进入非线性装配并产生非零响应', { skip: SKIP }, async () => {
+  const base = cantileverTriangleModel()
+  const model: AnalysisModel = {
+    ...base,
+    elements: [{ id: 1, type: 'shell3-corotational', nodes: [1, 2, 3], props: DENSITY_PROPS }],
+    cases: [
+      {
+        name: '非线性',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 4,
+          maxIterations: 50,
+          tolerance: 1e-6,
+          loadApplication: 'full',
+          solution: 'standard',
+        },
+        elementLoads: [{ element: 1, components: [200, 0, -5000] }],
+      } as AnalysisCase,
+    ],
+  }
+  const result = await solver().solve(model)
+  const run = staticResultOf(result.cases['非线性'])
+  assert.ok(run?.displacements !== undefined)
+  const w3 = run.displacements[2 * 6 + 2]
+  assert.ok(w3 !== undefined && Number.isFinite(w3) && w3 < 0, `共旋三角壳应有向下挠度，实际 ${String(w3)}`)
 })

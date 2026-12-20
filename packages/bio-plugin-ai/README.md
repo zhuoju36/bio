@@ -111,13 +111,15 @@ Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'.
 
 ## 配置
 
-设置页由 `AI_CONFIG` 自动生成（`defineConfig`，ADR-0013），四个字段：
+设置页由 `AI_CONFIG` 自动生成（`defineConfig`，ADR-0013），六个字段：
 
 | 项 | 缺省 | 说明 |
 |---|---|---|
-| `provider` | `deepseek` | 服务商：`deepseek` / `kimi`。决定下面三项的默认值；显式填写则覆盖 |
-| `baseUrl` | 空（按服务商） | DeepSeek：`https://api.deepseek.com`；Kimi：`https://api.moonshot.cn/v1`。OpenAI 兼容根地址，路径自动补 `/chat/completions` |
-| `model` | 空（按服务商） | DeepSeek：`deepseek-flash`（可换 `deepseek-v4-pro`）；Kimi：`kimi-k3.1-pro`（可换 `kimi-k3.1-pro-highspeed` / `kimi-k3`） |
+| `provider` | `deepseek` | 服务商：`deepseek` / `kimi` / `custom`。`custom` 为自定义 OpenAI 兼容端点，接口地址与模型必须由用户填写；显式填写则覆盖预设 |
+| `baseUrl` | 空（按服务商） | DeepSeek：`https://api.deepseek.com`；Kimi：`https://api.moonshot.cn/v1`；`custom` 必须显式填写（如 `https://example.com/v1`）。OpenAI 兼容根地址，路径自动补 `/chat/completions` |
+| `model` | 空（按服务商） | DeepSeek：`deepseek-flash`（可换 `deepseek-v4-pro`）；Kimi：`kimi-k3.1-pro`（可换 `kimi-k3.1-pro-highspeed` / `kimi-k3`）；`custom` 手动填写模型 id |
+| `reasoningEffort` | 空（模型默认） | 顶层 `reasoning_effort`；可用档位由服务商 `/models` 元数据自动填入（DeepSeek `effort.supported_levels` / Kimi K3 的 low/high/max） |
+| `contextWindow` | `0`（未指定） | 模型最大上下文（tokens）；DeepSeek `context_window` / Kimi `context_length`，设置页读取模型目录后自动填入并保存 |
 | `apiKey` | 空 | 解析顺序：设置里的值 → 服务商环境变量（DeepSeek `DEEPSEEK_API_KEY`；Kimi `MOONSHOT_API_KEY`，也接受 `KIMI_API_KEY`）→ `BIO_AI_API_KEY` |
 
 未配置 key 时 `/api/ai/status` 报 `configured: false`，面板提示「未配置 API Key」；
@@ -156,8 +158,9 @@ export MOONSHOT_API_KEY="sk-..."          # 也接受 KIMI_API_KEY
   `MOONSHOT_API_KEY`。社区里流传的 `https://api.kimi.com/coding/v1` 编程端点
   未出现在当前 platform.kimi.com 的公开文档中；本轮**不把它做成第三预设**，
   需要时直接在「接口地址」里显式填写即可（显式值优先于服务商默认）。
-- DeepSeek 的 `thinking` / `reasoning_effort` 参数属于调用选项，插件目前
-  **不暴露**它们：这一层只负责转发 `messages` + `tools`，不替用户选推理强度。
+- `reasoning_effort` 已暴露为配置项；设置页选择服务商后会读取 `/api/ai/models`
+  （服务端 `GET /models`）填写可用模型、思考强度档位与最大上下文。没有 `/models`
+  元数据的自定义端点只能显示模型 id，档位保持"模型默认"。
 
 ## 测试
 

@@ -39,9 +39,9 @@ export const AI_CONFIG = defineConfig({
       kind: 'select',
       label: '服务商',
       default: 'deepseek',
-      values: ['deepseek', 'kimi'],
+      values: ['deepseek', 'kimi', 'custom'],
       description:
-        '决定下面接口地址 / 模型 / 密钥环境变量的默认值；显式填写下面三项则覆盖本项。',
+        '决定下面接口地址 / 模型 / 密钥环境变量的默认值；custom 为自定义 OpenAI 兼容服务，接口地址必须显式填写。显式填写下面字段则覆盖预设。',
     },
     baseUrl: {
       kind: 'string',
@@ -52,7 +52,7 @@ export const AI_CONFIG = defineConfig({
       pattern:
         '^(?:https://[^\\s]+|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?(?:/[^\\s]*)?)?$',
       description:
-        '留空 = 按服务商：DeepSeek https://api.deepseek.com；Kimi https://api.moonshot.cn/v1（OpenAI 兼容）。只接受 https://；默认拒绝私网 / 回环 / 元数据地址。本地开发用 http://127.0.0.1 时需 ' +
+        '留空 = 按服务商：DeepSeek https://api.deepseek.com；Kimi https://api.moonshot.cn/v1（OpenAI 兼容）。选择 custom 时必须填自定义根地址（如 https://example.com/v1）。只接受 https://；默认拒绝私网 / 回环 / 元数据地址。本地开发用 http://127.0.0.1 时需 ' +
         '由部署方启用本地地址访问。换成非预设主机时必须重新填写 API Key（不会继承旧配置）。路径会自动补 /chat/completions',
     },
     model: {
@@ -60,7 +60,23 @@ export const AI_CONFIG = defineConfig({
       label: '模型',
       default: '',
       description:
-        '留空 = 按服务商：DeepSeek deepseek-flash（可换 deepseek-v4-pro）；Kimi kimi-k3.1-pro（可换 kimi-k3.1-pro-highspeed / kimi-k3）',
+        '留空 = 按服务商：DeepSeek deepseek-flash（可换 deepseek-v4-pro）；Kimi kimi-k3.1-pro（可换 kimi-k3.1-pro-highspeed / kimi-k3）；custom 时必须填写自定义端点支持的模型 id。设置页会在选择服务商后从服务商 /models 读取可用模型，custom 也可手动填写模型。',
+    },
+    reasoningEffort: {
+      kind: 'string',
+      label: '思考强度',
+      default: '',
+      description:
+        '留空 = 使用模型默认档位；可用档位随模型元数据（/models 的 effort / reasoning 信息）自动填入，常见值 low / high / max。',
+    },
+    contextWindow: {
+      kind: 'number',
+      label: '最大上下文（tokens）',
+      default: 0,
+      min: 0,
+      step: 1,
+      description:
+        '0 = 未指定，由模型元数据自动填入；这是模型的最大上下文档位，不是单次输出长度。',
     },
     apiKey: {
       kind: 'string',
@@ -69,13 +85,13 @@ export const AI_CONFIG = defineConfig({
       // 敏感值：设置服务不回传明文（/api/settings 只给"已配置"），表单渲染密码框
       secret: true,
       description:
-        '留空则使用服务端已预先配置的 API Key；也可在此填写。',
+        '留空则使用服务端已预先配置的 API Key（DeepSeek / Kimi 可由环境变量提供；custom 不继承旧服务商的 key，必须在此填写）；也可在此填写。',
     },
   },
 })
 
-/** 当前支持的服务商。`fake` **只能**由环境变量开启（见 `resolveAiConnection`）。 */
-export type AiProvider = 'deepseek' | 'kimi' | 'fake'
+/** 当前支持的服务商。`custom` 是用户自填 URL / 模型的 OpenAI 兼容端点；`fake` 只能由环境变量开启。 */
+export type AiProvider = 'deepseek' | 'kimi' | 'custom' | 'fake'
 
 /** 一个服务商的默认连接参数（纯数据，便于设置页说明与单测）。 */
 export interface AiProviderPreset {
@@ -115,6 +131,14 @@ export const PROVIDER_PRESETS = {
     model: 'kimi-k3.1-pro',
     apiKeyEnv: ['MOONSHOT_API_KEY', 'KIMI_API_KEY'],
   },
+  // 用户自填 URL / 模型 / 密钥的 OpenAI 兼容端点。空 baseUrl 是刻意的：
+  // 没有"默认地址"可猜，必须在设置页填写。
+  custom: {
+    label: '自定义',
+    baseUrl: '',
+    model: '',
+    apiKeyEnv: [],
+  },
   // 仅测试 / 演示：`AI_PROVIDER=fake` 时启用脚本化回复。没有密钥、不发网络请求；
   // 配置里的 provider 下拉框不列出它（生产配置无法选中）。
   fake: {
@@ -130,6 +154,8 @@ export interface AiConnectionConfig {
   readonly provider?: string
   readonly baseUrl?: string
   readonly model?: string
+  readonly reasoningEffort?: string
+  readonly contextWindow?: number
   readonly apiKey?: string
 }
 
@@ -142,6 +168,8 @@ export interface ResolvedAiConnection {
   readonly providerLabel: string
   readonly baseUrl: string
   readonly model: string
+  readonly reasoningEffort: string
+  readonly contextWindow: number
   readonly apiKey: string | undefined
   /**
    * `baseUrl` 未通过安全校验时的可操作原因；`undefined` = 通过。
@@ -171,7 +199,7 @@ function trimTrailingSlashes(value: string): string {
  * 把插件配置 + 环境变量解析成实际连接参数。
  *
  * 规则（显式永远优先）：
- * 1. `provider` 只认 `kimi`，其余一律按 `deepseek`（未配置时保持旧行为）；
+ * 1. `provider` 支持 `deepseek` / `kimi` / `custom`；`custom` 的接口地址与模型都由用户填写；
  * 2. `baseUrl` / `model` 留空才用服务商预设；
  * 3. `apiKey` 显式值 → 服务商环境变量（按预设顺序）→ `BIO_AI_API_KEY`；
  * 4. **`baseUrl` 偏离预设主机时，不继承配置里旧 key 或环境变量 key**：显式
@@ -188,7 +216,13 @@ export function resolveAiConnection(
 ): ResolvedAiConnection {
   // 假 provider 只认环境变量：它绕过网络与密钥，绝不能由界面配置选中。
   const provider: AiProvider =
-    env['AI_PROVIDER'] === 'fake' ? 'fake' : config.provider === 'kimi' ? 'kimi' : 'deepseek'
+    env['AI_PROVIDER'] === 'fake'
+      ? 'fake'
+      : config.provider === 'kimi'
+        ? 'kimi'
+        : config.provider === 'custom'
+          ? 'custom'
+          : 'deepseek'
   const preset = PROVIDER_PRESETS[provider]
 
   const configuredBaseUrl = config.baseUrl?.trim() ?? ''
@@ -201,12 +235,14 @@ export function resolveAiConnection(
   const baseUrlError =
     provider === 'fake'
       ? undefined
-      : (() => {
-          const checked = checkAiBaseUrlSync(effectiveBaseUrl, {
-            allowLocalInsecure: allowsInsecureBaseUrl(env),
-          })
-          return checked.ok ? undefined : checked.reason
-        })()
+      : provider === 'custom' && effectiveBaseUrl === ''
+        ? '自定义服务商需要填写「接口地址」（OpenAI 兼容根地址，例如 https://example.com/v1）。'
+        : (() => {
+            const checked = checkAiBaseUrlSync(effectiveBaseUrl, {
+              allowLocalInsecure: allowsInsecureBaseUrl(env),
+            })
+            return checked.ok ? undefined : checked.reason
+          })()
 
   // 从预设 host 改到别的 host：旧/环境密钥不能跟着走。自定义地址是否可信
   // 由显式输入决定——用户重新填了 key，才认为他确实要用这个端点。
@@ -230,11 +266,19 @@ export function resolveAiConnection(
   // 坏地址永远不携带密钥：即便解析出 key，也不给任何发送路径使用。
   if (baseUrlError !== undefined) apiKey = undefined
 
+  const reasoningEffort =
+    typeof config.reasoningEffort === 'string' ? config.reasoningEffort.trim() : ''
+  const contextWindow =
+    typeof config.contextWindow === 'number' && Number.isFinite(config.contextWindow) && config.contextWindow > 0
+      ? Math.floor(config.contextWindow)
+      : 0
   return {
     provider,
     providerLabel: preset.label,
     baseUrl: effectiveBaseUrl,
     model: configuredModel !== '' ? configuredModel : preset.model,
+    reasoningEffort,
+    contextWindow,
     apiKey,
     baseUrlError,
   }
@@ -322,6 +366,19 @@ export interface ChatReply {
   readonly usage?: ProviderUsage
 }
 
+/** `GET /models` 的一条模型元数据。 */
+export interface AiModelOption {
+  readonly id: string
+  readonly name?: string
+  /** 模型最大上下文（tokens）。DeepSeek 用 context_window，Kimi 用 context_length。 */
+  readonly contextWindow?: number
+  readonly maxOutputTokens?: number
+  /** 开启思考模式时可用的推理强度档位（`reasoning_effort` 可接受的值）。 */
+  readonly reasoningEfforts?: readonly string[]
+  readonly defaultReasoningEffort?: string
+  readonly supportsReasoning?: boolean
+}
+
 /** 一次「测试连接」的结果（HTTP 层统一 200，成功与否看 `ok`）。 */
 export interface AiVerifyResult {
   readonly ok: boolean
@@ -329,6 +386,8 @@ export interface AiVerifyResult {
   readonly latencyMs: number
   /** 服务商返回的模型 id 列表（`GET /models`，OpenAI 兼容形状）。 */
   readonly models?: readonly string[]
+  /** 模型列表的完整元数据（模型名 / 上下文档位 / 思考强度）。 */
+  readonly modelOptions?: readonly AiModelOption[]
   /** 当前配置的模型是否在列表里；服务商没给列表时为 `undefined`。 */
   readonly modelFound?: boolean
   /** 失败原因（可操作：说清是 key、网络还是端点问题）。 */
@@ -369,6 +428,10 @@ export interface AiService {
   readonly providerLabel: string
   /** 实际使用的模型名。 */
   readonly model: string
+  /** 当前配置的思考强度；空串 = 服务商默认。 */
+  readonly reasoningEffort?: string
+  /** 当前模型的最大上下文（tokens）；0 = 未指定。 */
+  readonly contextWindow?: number
   /** 是否配了可用的密钥。 */
   readonly configured: boolean
   /**
@@ -460,6 +523,8 @@ export interface CompletionOptions {
   /** 未配置时为 `undefined`，函数会给出可操作的错误。 */
   readonly apiKey: string | undefined
   readonly model: string
+  /** 可选：顶层 `reasoning_effort`（思考强度）；缺省 = 不发送，由服务商默认。 */
+  readonly reasoningEffort?: string
   /** 缺 key 时用来给出对应服务商的环境变量名。缺省按 DeepSeek。 */
   readonly provider?: AiProvider
   readonly request: ChatRequest
@@ -525,6 +590,9 @@ export async function requestChatCompletion(options: CompletionOptions): Promise
   })
 
   const body: Record<string, unknown> = { model, messages: request.messages }
+  if (options.reasoningEffort !== undefined && options.reasoningEffort !== '') {
+    body['reasoning_effort'] = options.reasoningEffort
+  }
   if (request.tools !== undefined && request.tools.length > 0) {
     body['tools'] = request.tools
     body['tool_choice'] = 'auto'
@@ -582,18 +650,66 @@ export interface VerifyOptions {
   readonly lookup?: LookupLike
 }
 
-/** 从 `GET /models` 的返回体里取模型 id；形状不认识时返回 `undefined`（不猜）。 */
-function extractModelIds(payload: unknown): string[] | undefined {
+/** 正整数；缺失 / 非数 / 非正数都返回 undefined（不猜）。 */
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
+}
+
+/** Kimi 的 /models 只给 supports_reasoning；这些 K3 系列模型按官方文档支持 low/high/max。 */
+const KIMI_REASONING_MODELS = new Set([
+  'kimi-k3.1-pro',
+  'kimi-k3.1-pro-highspeed',
+  'kimi-k3',
+])
+
+/** 从 `GET /models` 的返回体里取模型元数据；形状不认识时返回 `undefined`（不猜）。 */
+function extractModelOptions(payload: unknown, provider?: AiProvider): AiModelOption[] | undefined {
   if (payload === null || typeof payload !== 'object') return undefined
   const data = (payload as { data?: unknown }).data
   if (!Array.isArray(data)) return undefined
-  const ids: string[] = []
+  const options: AiModelOption[] = []
   for (const item of data) {
     if (item === null || typeof item !== 'object') continue
-    const id = (item as { id?: unknown }).id
-    if (typeof id === 'string' && id !== '') ids.push(id)
+    const record = item as Record<string, unknown>
+    const id = record['id']
+    if (typeof id !== 'string' || id === '') continue
+    const name = typeof record['name'] === 'string' && record['name'] !== '' ? record['name'] : undefined
+    const contextWindow = positiveInteger(record['context_window'] ?? record['context_length'])
+    const maxOutputTokens = positiveInteger(record['max_output_tokens'])
+    const effort = record['effort']
+    const effortRecord = effort !== null && typeof effort === 'object' ? (effort as Record<string, unknown>) : null
+    const rawLevels = effortRecord?.['supported_levels']
+    const levels = Array.isArray(rawLevels)
+      ? rawLevels.filter((level): level is string => typeof level === 'string' && level !== '')
+      : undefined
+    const supportFlag = typeof record['supports_reasoning'] === 'boolean' ? record['supports_reasoning'] : undefined
+    // Kimi /models 没有 effort 档位字段，但 K3 系列的 supports_reasoning 足以确认
+    // 顶层 reasoning_effort 可用；具体档位按官方文档（low/high/max，默认 max）补齐。
+    const fallbackLevels =
+      provider === 'kimi' && KIMI_REASONING_MODELS.has(id) && supportFlag !== false
+        ? ['low', 'high', 'max']
+        : undefined
+    const reasoningEfforts =
+      levels !== undefined && levels.length > 0 ? levels : fallbackLevels
+    const defaultEffort =
+      typeof effortRecord?.['default_level'] === 'string'
+        ? effortRecord['default_level']
+        : fallbackLevels === undefined
+          ? undefined
+          : 'max'
+    const supportsReasoning =
+      supportFlag ?? (reasoningEfforts !== undefined && reasoningEfforts.length > 0)
+    options.push({
+      id,
+      ...(name === undefined ? {} : { name }),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+      ...(reasoningEfforts === undefined ? {} : { reasoningEfforts }),
+      ...(defaultEffort === undefined ? {} : { defaultReasoningEffort: defaultEffort }),
+      ...(supportsReasoning === undefined ? {} : { supportsReasoning }),
+    })
   }
-  return ids
+  return options
 }
 
 /** 超时与网络错误都要说清"下一步能改什么"。 */
@@ -688,11 +804,14 @@ export async function verifyAiConnection(options: VerifyOptions): Promise<AiVeri
       }
     }
 
-    const models = extractModelIds(await response.json().catch(() => undefined))
+    const payload = await response.json().catch(() => undefined)
+    const modelOptions = extractModelOptions(payload, options.provider)
+    const models = modelOptions === undefined ? undefined : modelOptions.map((entry) => entry.id)
     return {
       ok: true,
       latencyMs,
       ...(models === undefined ? {} : { models, modelFound: models.includes(model) }),
+      ...(modelOptions === undefined ? {} : { modelOptions }),
     }
   } catch (error) {
     const latencyMs = Date.now() - started
@@ -719,6 +838,8 @@ export default class AiPlugin extends Service implements AiService {
   readonly provider: AiProvider
   readonly providerLabel: string
   readonly model: string
+  readonly reasoningEffort: string
+  readonly contextWindow: number
   private readonly baseUrl: string
   private readonly apiKey: string | undefined
   /** baseUrl 安全校验失败的原因；非空时一律拒绝发请求（也下发到状态接口）。 */
@@ -739,6 +860,8 @@ export default class AiPlugin extends Service implements AiService {
     this.providerLabel = connection.providerLabel
     this.baseUrl = connection.baseUrl
     this.model = connection.model
+    this.reasoningEffort = connection.reasoningEffort
+    this.contextWindow = connection.contextWindow
     this.apiKey = connection.apiKey
     this.baseUrlError = connection.baseUrlError
     this.allowLocalInsecure = allowsInsecureBaseUrl(process.env)
@@ -769,6 +892,16 @@ export default class AiPlugin extends Service implements AiService {
     }
   }
 
+  /** 自定义服务商没有默认模型：空模型要给出可操作原因，而不是发一个空 id。 */
+  private assertUsableModel(): void {
+    if (this.model.trim() === '') {
+      throw new Error(
+        '未配置模型：当前服务商没有默认模型，请在 设置 → AI 助手 的「模型」中填写模型 id' +
+          '（可从模型的 /models 列表选择，或手动填写）。',
+      )
+    }
+  }
+
   async chat(request: ChatRequest, options: ChatOptions = {}): Promise<ChatReply> {
     if (this.provider === 'fake') {
       const provider = await this.fake()
@@ -778,10 +911,12 @@ export default class AiPlugin extends Service implements AiService {
       })
     }
     this.assertUsableBaseUrl()
+    this.assertUsableModel()
     return requestChatCompletion({
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
       model: this.model,
+      ...(this.reasoningEffort === '' ? {} : { reasoningEffort: this.reasoningEffort }),
       provider: this.provider,
       request,
       allowLocalInsecure: this.allowLocalInsecure,
@@ -798,10 +933,12 @@ export default class AiPlugin extends Service implements AiService {
       })
     }
     this.assertUsableBaseUrl()
+    this.assertUsableModel()
     return requestChatCompletionStream({
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
       model: this.model,
+      ...(this.reasoningEffort === '' ? {} : { reasoningEffort: this.reasoningEffort }),
       provider: this.provider,
       request,
       // planner / reviewer 的整段输出就是 JSON（计划 / verdict）：要求供应商

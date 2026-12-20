@@ -10,7 +10,10 @@ import { test } from 'node:test'
 
 import '@building-in-one/bio-plugin-ai/client/messages.js'
 
-import { createPluginSettingsSections } from '../public/settings-sections.js'
+import {
+  createPluginSettingsSections,
+  createPythonSandboxSection,
+} from '../public/settings-sections.js'
 import { createSettingsTestUi, TestElement } from './settings-test-ui.js'
 
 const json = (body: unknown, status = 200): Response =>
@@ -145,6 +148,239 @@ test('AI 分区：未配置 chip/禁用测试连接 → 填 Key 保存 → 测�
 
     unmount()
     assert.equal(container.children.length, 0, '卸载后 DOM 清空')
+  } finally {
+    globalThis.fetch = originalFetch
+    globals.document = originalDocument
+    globals.window = originalWindow
+  }
+})
+
+test('AI 分区：选服务商后自动读取模型 / 思考强度 / 最大上下文并自动填入', async () => {
+  const { doc, ui } = createSettingsTestUi()
+  const globals = globalThis as unknown as { document: unknown; window: unknown }
+  const originalDocument = globals.document
+  const originalWindow = globals.window
+  globals.document = doc
+  globals.window = { dispatchEvent: () => {} }
+  const originalFetch = globalThis.fetch
+  let provider = 'deepseek'
+  let revision = 1
+  const entry = {
+    ns: 'bio-plugin-ai',
+    label: 'AI 助手',
+    description: '用对话驱动图纸编辑。',
+    revision,
+    value: {
+      provider: 'deepseek',
+      baseUrl: '',
+      model: '',
+      reasoningEffort: '',
+      contextWindow: 0,
+      apiKey: '',
+    },
+    user: {},
+    secrets: { apiKey: true },
+    schema: {
+      label: 'AI 助手',
+      fields: [
+        { key: 'provider', field: { kind: 'select', label: '服务商', default: 'deepseek', values: ['deepseek', 'kimi', 'custom'] } },
+        { key: 'baseUrl', field: { kind: 'string', label: '接口地址', default: '' } },
+        { key: 'model', field: { kind: 'string', label: '模型', default: '' } },
+        { key: 'reasoningEffort', field: { kind: 'string', label: '思考强度', default: '' } },
+        { key: 'contextWindow', field: { kind: 'number', label: '最大上下文（tokens）', default: 0 } },
+        { key: 'apiKey', field: { kind: 'string', label: 'API Key', default: '', secret: true } },
+      ],
+    },
+  }
+  const catalog = {
+    deepseek: [
+      {
+        id: 'deepseek-flash',
+        name: 'DeepSeek Flash',
+        contextWindow: 1000000,
+        reasoningEfforts: ['high', 'max'],
+        defaultReasoningEffort: 'high',
+      },
+    ],
+    kimi: [
+      {
+        id: 'kimi-k3.1-pro',
+        name: 'Kimi K3.1 Pro',
+        contextWindow: 256000,
+        reasoningEfforts: ['low', 'high', 'max'],
+        defaultReasoningEffort: 'max',
+      },
+    ],
+  }
+  let modelFetches = 0
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    if (url === '/api/settings') return json({ ok: true, entries: [entry] })
+    if (url === '/api/ai/models') {
+      modelFetches += 1
+      if (provider === 'custom') {
+        return json({ ok: false, error: '自定义服务商需要填写接口地址' }, 400)
+      }
+      return json({
+        ok: true,
+        provider,
+        providerLabel: provider === 'deepseek' ? 'DeepSeek' : 'Kimi',
+        model: catalog[provider as keyof typeof catalog][0]!.id,
+        latencyMs: 1,
+        models: catalog[provider as keyof typeof catalog],
+      })
+    }
+    if (url === '/api/settings/update') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { patch?: Record<string, unknown> }
+      entry.value = { ...entry.value, ...(body.patch ?? {}) }
+      if (typeof body.patch?.provider === 'string') provider = body.patch.provider
+      revision += 1
+      entry.revision = revision
+      return json({ ok: true, entries: [entry] })
+    }
+    if (url === '/api/ai/status') {
+      return json({
+        configured: true,
+        provider,
+        providerLabel: provider === 'deepseek' ? 'DeepSeek' : 'Kimi',
+        model: catalog[provider as keyof typeof catalog][0]!.id,
+      })
+    }
+    throw new Error(`未预期的请求：${url}`)
+  }) as typeof fetch
+
+  try {
+    const sections = await createPluginSettingsSections().load()
+    const aiSection = sections.find((section) => section.id === 'plugin.bio-plugin-ai')
+    assert.ok(aiSection, '应有 AI 助手分区')
+    const container = doc.createElement('div')
+    const unmount = aiSection.render(container as never, { ui } as never)
+    const modelSelect = all(container).find(
+      (element) => data(element, 'role') === 'ai-model-select',
+    )
+    const effortSelect = all(container).find(
+      (element) => data(element, 'role') === 'ai-reasoning-select',
+    )
+    assert.ok(modelSelect, '应有模型下拉')
+    assert.ok(effortSelect, '应有思考强度下拉')
+    await waitFor(() => modelFetches >= 1, '首屏读取模型列表')
+    await waitFor(
+      () => all(modelSelect).some((element) => element.textContent?.includes('deepseek-flash')),
+      '模型下弹出服务商返回的模型',
+    )
+    assert.equal(
+      all(effortSelect).some((element) => element.textContent?.includes('high')),
+      true,
+      '思考强度下拉来自模型元数据',
+    )
+
+    const providerSelect = all(container).find(
+      (element) => data(element, 'key') === 'provider' && element.tagName === 'SELECT',
+    )
+    assert.ok(providerSelect, '应有服务商下拉')
+    providerSelect.value = 'kimi'
+    providerSelect.dispatch('change')
+    await waitFor(() => modelFetches >= 2, '切换服务商后重新读取模型列表')
+    await waitFor(
+      () => all(modelSelect).some((element) => element.textContent?.includes('kimi-k3.1-pro')),
+      '模型列表切换为 Kimi 的模型',
+    )
+    await waitFor(() => entry.value.model === 'kimi-k3.1-pro', '自动选中 Kimi 默认模型')
+    assert.equal(entry.value.contextWindow, 256000, '最大上下文自动填入模型元数据')
+    assert.equal(
+      all(effortSelect).some((element) => element.textContent?.includes('max')),
+      true,
+      '思考强度下拉切换为 Kimi 的档位',
+    )
+
+    providerSelect.value = 'custom'
+    providerSelect.dispatch('change')
+    await waitFor(() => provider === 'custom', '切换到自定义服务商')
+    await waitFor(
+      () => {
+        const field = all(container).find(
+          (element) => data(element, 'role') === 'ai-manual-model',
+        )
+        return field !== undefined && field.hidden === false
+      },
+      '自定义服务商提供手动模型入口',
+    )
+    const manual = all(container).find(
+      (element) => data(element, 'role') === 'ai-manual-model',
+    )
+    assert.ok(manual, '应有手动模型输入')
+    manual.value = 'my-openai-compatible-model'
+    manual.dispatch('change')
+    await waitFor(() => entry.value.model === 'my-openai-compatible-model', '手动模型写入配置')
+    unmount()
+    assert.equal(container.children.length, 0, '卸载后 DOM 清空')
+  } finally {
+    globalThis.fetch = originalFetch
+    globals.document = originalDocument
+    globals.window = originalWindow
+  }
+})
+
+test('Python 沙箱分区：首屏状态与下载按钮使用注入的 Button/StatusChip 句柄', async () => {
+  const { doc, ui } = createSettingsTestUi()
+  const globals = globalThis as unknown as { document: unknown; window: unknown }
+  const originalDocument = globals.document
+  const originalWindow = globals.window
+  globals.document = doc
+  globals.window = { dispatchEvent: () => {} }
+  const originalFetch = globalThis.fetch
+  let installs = 0
+  const status = {
+    ready: false,
+    version: '0.27.5',
+    source: 'missing',
+    runtimeDir: '/tmp/pyodide',
+    totalBytes: 0,
+    numpyAvailable: false,
+    actionableHint: '缺少核心资产',
+  }
+  const ready = {
+    ...status,
+    ready: true,
+    source: 'cache',
+    totalBytes: 1024,
+    numpyAvailable: true,
+    actionableHint: '',
+  }
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input)
+    if (url === '/api/python-sandbox/status') return json({ ok: true, status })
+    if (url === '/api/python-sandbox/install') {
+      installs += 1
+      return new Response(
+        `event: result\ndata: ${JSON.stringify({ ok: true, version: '0.27.5', status: ready })}\n\n`,
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      )
+    }
+    throw new Error(`未预期的请求：${url}`)
+  }) as typeof fetch
+
+  try {
+    const section = createPythonSandboxSection()
+    const container = doc.createElement('div')
+    const unmount = section.render(container as never, { ui } as never)
+    const statusChip = all(container).find(
+      (element) => data(element, 'role') === 'python-sandbox-status',
+    )
+    assert.ok(statusChip, '应有 Python 沙箱状态 chip')
+    await waitFor(() => statusChip.textContent.includes('运行时未就绪'), '首屏状态')
+
+    const install = all(container).find(
+      (element) => data(element, 'role') === 'python-sandbox-install',
+    )
+    assert.ok(install, '应有下载/校验运行时按钮')
+    install.dispatch('click')
+    await waitFor(() => installs === 1, '点击后发起下载请求')
+    await waitFor(
+      () => statusChip.textContent.includes('已下载并校验通过'),
+      'SSE result 写回状态',
+    )
+    unmount()
   } finally {
     globalThis.fetch = originalFetch
     globals.document = originalDocument

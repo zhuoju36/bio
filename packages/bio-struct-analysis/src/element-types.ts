@@ -715,21 +715,21 @@ export function isQuadSurfaceElementType(type: string): boolean {
 /**
  * femrs **三角壳 `shell3`**（CST 膜 + DKT 弯曲 + 钻孔，3 结点 6 自由度）的能力声明。
  *
- * 内核入口 `addShell3(id, nodes[3], e, nu, thickness)`
+ * 内核入口 `addShell3(id, nodes[3], e, nu, thickness, density, pressure?)`
  * （`femrs/crates/fem-wasm/src/lib.rs`，映射到 `fem_core::element::shell3::Shell3::new`），
  * 自 ADR-0025 起在内核里存在，**P6.2 才把它接进 BiO**（面导入需要三角面）。
  *
- * ## 签名反推：能做什么、不能做什么
+ * ## 与 `addShell4` 对齐的荷载能力
  *
- * 与 `addShell4`（`id, nodes[4], e, nu, t, density, pressure?`）对比，`addShell3`
- * 的签名**少了三个参数**，这不是"本期先省掉"，而是内核这一入口的当前事实：
+ * `addShell3` 与 `addShell4` 使用同一套荷载参数（`density`、`pressure` 与
+ * `setShellMembraneLoad`），三角面与四角面在荷载语义上一致：
  *
  * | 能力 | `addShell4` | `addShell3` | 后果 |
  * |---|---|---|---|
  * | 线性刚度（膜 + 弯曲） | ✅ | ✅ | 可求解 |
- * | 法向压力 `pressure` | ✅ 参数 | ❌ 无参数 | 面荷载**没有**传力路径 |
- * | 面内牵引 `setShellMembraneLoad` | ✅ | ❌ trait 默认实现报 `NOT_IMPLEMENTED` | 膜荷载**没有**入口 |
- * | 材料密度 `density` | ✅ 参数 | ❌ 无参数 | **自重 / 质量恒为 0** |
+ * | 法向压力 `pressure` | ✅ 参数 | ✅ 参数 | 一致节点力 |
+ * | 面内牵引 `setShellMembraneLoad` | ✅ | ✅ | 一致节点力 |
+ * | 材料密度 `density` | ✅ 参数 | ✅ 参数 | 自重 / 质量走同一口径 |
  * | 温度 `setShellTemperature` | ✅ | ❌ trait 默认实现报 `NOT_IMPLEMENTED` | 温度**没有**入口 |
  * | 几何刚度 `K_g`（屈曲 / P-Δ） | ✅ | ❌ trait 默认实现报 `NOT_IMPLEMENTED` | 屈曲 / P-Δ **不可用** |
  * | 共旋（大位移） | ✅ 另一入口 | ❌ | 非线性 / 弧长**不可用** |
@@ -737,42 +737,72 @@ export function isQuadSurfaceElementType(type: string): boolean {
  * 因此：
  *  - `nodeCount = 3`：结点按 1→2→3 沿周边顺序（与 `corners` 顺序一致）；
  *  - `requiredProps = ['E', 'nu', 'thickness']`：与壳同一套刚度参数；
- *  - `loadComponents = 3` / `supportedLoadComponents = []`：分量**语义**与
- *    `shell4` 完全相同（局部 `[qx,qy,qz]`，N/m²），但**一个都没有内核入口**。
- *    这样 IR 里的 `ElementLoad` 结构仍能被所有面单元复用，"支持哪些分量"由
- *    声明表达；非零分量会被校验器机械拒绝（派生层在此之前就给出更可操作的
- *    错误，见 `derive.ts` 的 `appendSurfaceLoad`）。
- *  - 密度**故意不进 `requiredProps`**：不是"缺省 0"，而是内核根本不收；
- *    自重 / 模态质量对 `shell3` 恒为 0，所以派生层在出 IR 之前就显式拒绝
- *    （不把 density 写进 props 冒充"已经施加"）。
+ *  - `loadComponents = 3` / `supportedLoadComponents = [0, 1, 2]`：分量**语义**
+ *    与 `shell4` 完全相同（局部 `[qx,qy,qz]`，N/m²），压力 / 面内牵引都有内核入口。
+ *  - 密度与 `shell4` 同口径：不是 `requiredProps`（缺省传 0），派生层按材料
+ *    写进 props，自重 / 模态质量由内核按 `ρ·t·A` 装配。
  *
- * ## 能力边界（ADR-0038）
+ * ## 能力边界
  *
  * | 能力 | shell3 | 处理 |
  * |---|---|---|
- * | 线性静力 `solveStatic` | ✅ | 唯一可用入口 |
+ * | 线性静力 `solveStatic` / 模态 / 屈曲 / P-Δ / 时程 / 反应谱 | ✅ | 与 `shell4` 同口径（密度质量 + 膜内力几何刚度 `K_g`） |
  * | 结点荷载（平动 / 转动各 6 分量） | ✅ | 由派生层折算成 IR `forces` |
- * | 面荷载（压力 / 膜荷载） | ❌ | 派生 / IR 校验 fail-closed，给出替代（四角面 shell4 / 折算结点力） |
- * | 自重 / 质量 | ❌ | 派生 fail-closed（投影到杆系 / 四角面，或折算结点力） |
- * | 温度 / 初应变 | ❌ | 内核 `NOT_IMPLEMENTED`，派生 / IR / 适配三层拒绝 |
- * | 模态 / 屈曲 / P-Δ / 非线性 / 弧长 / 时程 / 反应谱 / 施工阶段 | ❌ | 内核没有对应装配路径，逐层显式拒绝 |
+ * | 面荷载（压力 / 膜荷载） | ✅ | 与四角面同一套 `components` 语义 |
+ * | 自重 / 质量 | ✅ | 按材料 `density` 写进 props |
+ * | 温度 / 面内初应变 | ✅ | 与 `shell4` 同口径；均匀升温 + 梯度 |
+ * | 非线性 / 弧长 | ✅ | 派生为 `shell3-corotational`（见 {@link SHELL3_COROTATIONAL_ELEMENT_TYPE}） |
  * | 端力输出 | ✅ | 全局 18 分量（3 结点 × 6），`bases = 'global'`（与壳同口径） |
  */
 export const SHELL3_ELEMENT_TYPE: ElementTypeSpec = {
   id: 'shell3',
   nodeCount: 3,
   loadComponents: SHELL4_LOAD_COMPONENTS.length,
-  // 一个分量都没有内核入口（addShell3 没有压力参数、setShellMembraneLoad 不支持它）。
-  supportedLoadComponents: [],
+  supportedLoadComponents: [
+    SHELL4_MEMBRANE_Q1_COMPONENT,
+    SHELL4_MEMBRANE_Q2_COMPONENT,
+    SHELL4_PRESSURE_COMPONENT,
+  ],
   requiredProps: ['E', 'nu', 'thickness'],
   description:
     '3 结点三角壳（CST 膜 + DKT 弯曲 + 钻孔，每结点 6 自由度；' +
-    '仅线性静力 + 结点荷载；内核没有压力 / 膜荷载 / 密度 / 温度 / 几何刚度入口）',
+    '线性静力 / 模态 / 屈曲 / P-Δ / 时程 / 反应谱；支持压力 / 膜荷载 / ' +
+    '自重 / 温度 / 面内初应变（与 shell4 同口径）；非线性 / 弧长用 shell3-corotational）',
 }
 
-/** 是否是三角壳 `shell3`（P6.2 面导入的三角面单元）。 */
+/**
+ * femrs **共旋三角壳 `shell3-corotational`**（几何非线性：大位移 / 大转动、
+ * 小应变；CST 膜 + DKT 弯曲 + 钻孔，3 结点 6 自由度）的能力声明。
+ *
+ * 内核入口 `addShell3Corotational(id, nodes[3], e, nu, thickness, density,
+ * pressure?)`。参数、局部系、荷载三分量与线性 `shell3` 逐位一致；差别只有
+ * 几何非线性与**必须走 nonlinear-static / arc-length 入口**。与
+ * `shell4-corotational` 一样：温度与面内初应变不支持（共旋下温度自由应变的
+ * 客观性未实现，内核显式 `NOT_IMPLEMENTED`）。
+ */
+export const SHELL3_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'shell3-corotational',
+  nodeCount: 3,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  supportedLoadComponents: [
+    SHELL4_MEMBRANE_Q1_COMPONENT,
+    SHELL4_MEMBRANE_Q2_COMPONENT,
+    SHELL4_PRESSURE_COMPONENT,
+  ],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '共旋 DKT 三角壳（几何非线性：大位移/大转动、小应变；每节点 6 自由度，' +
+    '面荷载 = 面内牵引 qx/qy + 局部法向压力 qz；不支持温度，必须用非线性/弧长入口）',
+}
+
+/** 是否是三角壳（线性 `shell3` 或共旋 `shell3-corotational`）。 */
 export function isShell3ElementType(type: string): boolean {
-  return type === SHELL3_ELEMENT_TYPE.id
+  return type === SHELL3_ELEMENT_TYPE.id || type === SHELL3_COROTATIONAL_ELEMENT_TYPE.id
+}
+
+/** 是否是**共旋**三角壳 `shell3-corotational`。 */
+export function isShell3CorotationalElementType(type: string): boolean {
+  return type === SHELL3_COROTATIONAL_ELEMENT_TYPE.id
 }
 
 /**
@@ -1078,9 +1108,14 @@ export interface TemperatureCapability {
 
 export function temperatureCapabilityOf(type: string): TemperatureCapability | undefined {
   switch (type) {
+    case CABLE_ELEMENT_TYPE.id:
+      // 悬链线索：只有均匀温度（自由热应变 ε_T=αΔT），没有沿截面高度的梯度。
+      return { uniform: true, gradient: false }
     case FRAME3D_ELEMENT_TYPE.id:
       return { uniform: true, gradient: true }
     case SHELL4_ELEMENT_TYPE.id:
+      return { uniform: true, gradient: true }
+    case SHELL3_ELEMENT_TYPE.id:
       return { uniform: true, gradient: true }
     case PLATE4_ELEMENT_TYPE.id:
     case PLATE3_ELEMENT_TYPE.id:
@@ -1097,7 +1132,7 @@ export function temperatureCapabilityOf(type: string): TemperatureCapability | u
       // P4.2 共旋板 / 膜：**任何温度分量都不支持**。共旋框架要把自由曲率 /
       // 自由应变旋转到当前构形才客观，内核文档明确"温度自由曲率的客观性未实现"
       // （setElementTemperature 对共旋框架报 NOT_IMPLEMENTED）。
-      // 这里与"没有温度状态量"的单元（Link / 桁架 / shell3）走同一个 undefined，
+      // 这里与"没有温度状态量"的单元（Link / 桁架 / shell3-corotational）走同一个 undefined，
       // 但派生 / IR 校验会按 `isCorotationalPlateMembraneElementType` 给出
       // 点名"共旋版温度未实现"的可操作消息（不能只说"该类型没有温度"）。
       return undefined
@@ -1303,15 +1338,18 @@ export const LINK_ELEMENT_TYPE: ElementTypeSpec = {
  *  - `requiredProps = ['E', 'A']`：轴向刚度只需要弹性模量与面积；
  *    `prestrain`（ε0，无量纲，`L_s = L0·(1+ε0)`）与 `density`（kg/m³，只进质量）
  *    都可选；
- *  - `loadComponents = 3` / `supportedLoadComponents = [0, 1, 2]`：三个分量的
- *    语义**是全局 `[wx, wy, wz]`**，单位 N/m，沿无应力弧长均布，随非线性
- *    载荷因子 λ 缩放（`ElementLoad.components` 对 cable 与 frame 不同）。
- *    拉压/梯形 `ramp` 不支持；内核只接受常值全局向量。材料自重在适配层通过
- *    `setCatenaryDistributedLoad(..., false)` 作为**恒定 dead load** 单独施加；
- *    显式线荷载走比例荷载。密度本身不会自动产生自重。
- *  - **只能在 `nonlinear-static` 使用**：内核 CatenaryCable 对线性、模态、
- *    屈曲、P-Δ、时程、弧长与施工阶段均显式 `NOT_IMPLEMENTED`。IR 校验对
- *    其它分析类型报 `cable-requires-nonlinear`，适配层再挡一次。
+ *  - `loadComponents = 3` / `supportedLoadComponents = [0, 1, 2]`：IR 里仍用
+ *    全局 `[wx, wy, wz]`（N/m，沿无应力弧长）表达**已解析到全局的**线荷载；
+ *    文档层的 gravity / global-X/Y/Z / local-u/v/w 在派生时按悬链线参考局部基
+ *    解析到全局。支持 `ramp`（j 端集度，梯形 / 三角形），适配层通过
+ *    `setCatenaryLineLoads` 交给内核分段积分。材料自重由适配层以**恒定 dead load**
+ *    单独施加；显式线荷载走比例荷载。密度本身不会自动产生自重。
+ *  - 支持 `elementPointLoads`（索内集中荷载，按 atFraction）与 `temperatureLoads`
+ *    （仅均匀升温）/ `initialStrainLoads`（标量初应变荷载，区别于 prestrain）。
+ *  - **分析路径**：nonlinear-static、linear-static、modal、response-spectrum、
+ *    buckling、p-delta、time-history、arc-length 均在悬链线预加载平衡构形上
+ *    线性化（内核 `solve_preload_equilibrium`）；staged-construction 仍要求
+ *    同一模型存在 nonlinear-static 工况。更早版本的旧内核会显式拒绝。
  *  - 端力是悬链线单元的一致端力（全局节点分量）；沿程张力/松弛状态与真实
  *    索形由适配层通过 `catenaryResults` / `sampleCatenaryPoints` 恢复。
  */
@@ -1323,7 +1361,8 @@ export const CABLE_ELEMENT_TYPE: ElementTypeSpec = {
   requiredProps: ['E', 'A'],
   description:
     '弹性悬链线索单元（2 节点、平动自由度；几何非线性 + 均匀初始应变 ε0；' +
-    '全局均布线荷载沿无应力弧长；自重由适配层按 dead load 施加；只能 nonlinear-static）',
+    '沿无应力弧长的均布 / 梯形 / 局部线荷载与索内集中荷载；温度与独立初应变；' +
+    '非线性静力与在预加载平衡上的线性化路径）',
 }
 
 /** 是否是只受拉索单元（结果口径 / 路径门禁共用）。 */

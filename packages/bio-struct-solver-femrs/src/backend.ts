@@ -249,6 +249,12 @@ export const FEMRS_MODEL_OPS = [
   'addCatenaryCable',
   'addCatenaryCableFromStrain',
   'setCatenaryDistributedLoad',
+  'clearCatenaryLineLoads',
+  'addCatenaryLineLoad',
+  'clearCatenaryPointLoads',
+  'addCatenaryPointLoad',
+  'setCatenaryTemperature',
+  'setCatenaryInitialStrainLoad',
   'addFrame3D',
   'setFrameLoad',
   'setElementTemperature',
@@ -259,6 +265,7 @@ export const FEMRS_MODEL_OPS = [
   'addFrame3DCorotational',
   'addTrussCorotational',
   'addShell3',
+  'addShell3Corotational',
   'addShell4',
   'addHex8',
   'addHex8TL',
@@ -303,6 +310,12 @@ export const FEMRS_STAGED_OPS = [
   'addTruss',
   'addTrussCorotational',
   'addCable',
+  'addCatenaryCable',
+  'addCatenaryCableFromStrain',
+  'setCatenaryDistributedLoad',
+  'addShell3',
+  'addShell4',
+  'setShellMembraneLoad',
   'setFrameLoad',
   'addLoad',
 ] as const
@@ -630,9 +643,9 @@ export function deriveFemrsRequirements(
   if (hasCatenaryCable) {
     features.add('kernel-element.catenary-cable')
     features.add('query.catenary')
-    // 真实索形采样目前只有 WASM 提供（原生 sidecar 0.3.0 只有 query.catenary，
-    // 没有采样入口）。把它列为硬要求：auto 策略会整次回退到 WASM，native 强制
-    // 会显式失败，而不是悄悄给一个没有真实索形的结果。
+    // 真实索形采样由 `catenary-shape` 提供；把它列为硬要求：旧的原生 sidecar
+    // 没有该查询时，auto 策略会整次回退到 WASM，native 强制会显式失败，而不是
+    // 悄悄给一个没有真实索形的结果。
     features.add('query.catenary-shape')
   }
 

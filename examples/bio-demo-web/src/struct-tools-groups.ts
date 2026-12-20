@@ -1,5 +1,5 @@
 /**
- * **编组与施工阶段 AI 工具**（显式编组 CRUD / 成员三态 / 按组赋值 / 阶段 CRUD）。
+ * **编组与施工阶段 AI 工具**（显式编组 CRUD / 成员三态 / 阶段 CRUD）。
  *
  * ## 为什么这组工具在宿主
  *
@@ -7,7 +7,7 @@
  * 历史**（`DocumentSession`），而历史属于宿主。工具层只做四件事：
  *
  *  1. 把参数拼成**与 HTTP 端点同一条请求体**（`groupsRequest` /
- *     `groupBatchAssignRequest` / `stageRequest`）——成员语义、成环守卫、
+ *     `stageRequest`）——成员语义、成环守卫、
  *     删除保护、阶段候选文档校验都与界面 / HTTP 完全一致，不在这里重写第二套；
  *  2. 用 `runEdit` 记**恰好一步**历史（失败 / 无变化不记）；
  *  3. 返回带 id / 计数的可读摘要，模型不必再读一遍整份文档；
@@ -18,8 +18,7 @@
  *
  * 构件与连接成员存对象侧 `groupIds`（单一真相源），节点成员只能存组侧
  * `jointIds`（节点 id；v7 的节点是持久实体）。`add_group` / `assign_group` 一次
- * 调用可同时给三类；`batch_assign_group` **只作用于构件**——连接与节点逐项
- * 写进 `skipped`，不静默跳过。
+ * 调用可同时给三类。
  *
  * ## 施工阶段是一条工况的 `spec.stages`
  *
@@ -32,8 +31,8 @@
  * - 成环：`update_group` 改 `parentId` 由 store 的 `#assertNoCycle` 拒绝；
  * - 引用：删组若仍被施工阶段的 `activateGroups` / `deactivateGroups` 引用，
  *   端点拒绝（组引用悬空会让阶段静默少装构件）；
- * - 空组：`batch_assign_group` 对空组拒绝；阶段引用空组由文档校验器报
- *   `stage-group-empty`（阶段会静默少激活一批构件）。
+ * - 空组：阶段引用空组由文档校验器报 `stage-group-empty`（阶段会静默少激活
+ *   一批构件）。
  *
  * ## 影响面
  *
@@ -47,8 +46,8 @@ import type { ProjectDocumentV8, StagedConstructionStage } from '@building-in-on
 import type { StageMutation, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { DocumentSession } from './current-document.ts'
-import { groupBatchAssignRequest, groupsRequest } from './struct-edit.ts'
-import type { GroupBatchField, StructEditIssue } from './struct-edit.ts'
+import { groupsRequest } from './struct-edit.ts'
+import type { StructEditIssue } from './struct-edit.ts'
 import { ToolDomainError, resultStaleOf, runEdit } from './struct-tools-edit.ts'
 import type { StructEditToolDeps } from './struct-tools-edit.ts'
 
@@ -298,6 +297,8 @@ function listGroupsTool(deps: StructEditToolDeps): ToolDescriptor {
       '列出当前文档的**显式编组**（id / 名称 / membership / 父组 / 三类成员计数与节点成员 joint id）' +
       '与**施工阶段计划**（每条 staged-construction 工况的阶段名 / 激活 / 拆除 / 按组引用 / 荷载条数）。' +
       '写编组或阶段前先用它查 id 与阶段名；resolved（特化分组）的成员由规则派生，这里只报名字与计数。' +
+      '注意：文档 Group 不存 memberIds / memberCount；构件与连接成员在 members[].groupIds，节点在 group.jointIds，' +
+      '本工具返回的 memberCount 是反查对象侧后的权威计数。' +
       '只读，可安全重试。',
     parameters: {},
     output: {
@@ -779,155 +780,6 @@ function assignGroupTool(deps: StructEditToolDeps): ToolDescriptor {
   })
 }
 
-/** 「按组赋值」的字段 → 中文名（摘要与错误用）。 */
-function batchFieldLabel(field: string): string {
-  if (field === 'sectionId') return '截面'
-  if (field === 'releases') return '端部释放'
-  if (field === 'surface') return '面行为'
-  return field
-}
-
-function batchAssignGroupTool(deps: StructEditToolDeps): ToolDescriptor {
-  return defineTool({
-    name: 'struct.batch_assign_group',
-    impact: 'reversible',
-    description:
-      '**按组批量赋值**：把同一个属性值一次应用到显式编组的全部**适用**构件。' +
-      'field = sectionId / releases / surface，目标值用与 field 同名的参数给：' +
-      'sectionId 给 v8 字符串 id（如 sec-1）；releases 给 {i?: dof[], j?: dof[]}（空对象 = 清除两端释放）；' +
-      'surface 给 {behavior}。材料由截面 part 承载，不再支持按构件批量改材料。' +
-      '只作用于构件：连接与节点引用逐项写进 skipped（不静默跳过）；空组 / 全部不适用时拒绝且不写。' +
-      '一条命令 = 一步撤销，失败零写入。',
-    parameters: {
-      groupId: GROUP_ID_PARAM,
-      field: {
-        type: 'string',
-        required: true,
-        enum: ['sectionId', 'releases', 'surface'],
-        description: '要批量赋值的字段（只支持这四项单值属性）',
-      },
-      sectionId: { type: 'string', description: 'field=sectionId 时的目标截面 id（v8 字符串，如 sec-1）' },
-      releases: {
-        type: 'object',
-        properties: {
-          i: {
-            type: 'array',
-            items: { type: 'string', enum: ['du', 'dv', 'dw', 'ru', 'rv', 'rw'] },
-            description: 'i 端释放的自由度',
-          },
-          j: {
-            type: 'array',
-            items: { type: 'string', enum: ['du', 'dv', 'dw', 'ru', 'rv', 'rw'] },
-            description: 'j 端释放的自由度',
-          },
-        },
-        description: 'field=releases 时的目标值：{ i?: dof[], j?: dof[] }；空对象 = 清除两端释放',
-      },
-      surface: {
-        type: 'object',
-        properties: {
-          behavior: {
-            type: 'string',
-            enum: ['shell', 'plate', 'membrane', 'none'],
-            description: '面刚度行为',
-          },
-        },
-        description: 'field=surface 时的目标值：{ behavior }',
-      },
-    },
-    output: {
-      schema: {
-        type: 'object',
-        properties: {
-          groupId: { type: 'number', required: true, description: '被赋值的编组 id' },
-          field: { type: 'string', required: true, description: '本次赋值的字段' },
-          updated: { type: 'number', required: true, description: '实际写入的构件数' },
-          skipped: {
-            type: 'array',
-            required: true,
-            items: {
-              type: 'object',
-              properties: {
-                id: { type: 'number', required: true },
-                kind: { type: 'string', required: true },
-                target: { type: 'string', enum: ['member', 'link', 'node'] },
-                point: { type: 'array', items: { type: 'number' } },
-                reason: { type: 'string', required: true },
-              },
-            },
-            description: '不适用 / 不是构件的成员（逐项给出原因）',
-          },
-          ...WRITE_OUTPUT_PROPERTIES,
-        },
-      },
-      render: (args, value) => [
-        {
-          type: 'text',
-          text:
-            `已按组赋值：编组 #${value.groupId} → ${batchFieldLabel(value.field)}，` +
-            `写入 ${value.updated} 个构件` +
-            (value.skipped.length === 0 ? '' : `，跳过 ${value.skipped.length} 个成员对象`) +
-            `；${value.note}`,
-        },
-      ],
-    },
-    execute(args) {
-      let value: unknown
-      if (args.field === 'sectionId') {
-        if (args.sectionId === undefined) {
-          throw new ToolDomainError('field=sectionId 时必须给 sectionId（目标截面 id）。')
-        }
-        value = args.sectionId
-      } else if (args.field === 'releases') {
-        if (args.releases === undefined) {
-          throw new ToolDomainError(
-            'field=releases 时必须给 releases: { i?: dof[], j?: dof[] }（空对象 = 清除两端释放）。',
-          )
-        }
-        value = args.releases
-      } else {
-        if (args.surface === undefined) {
-          throw new ToolDomainError(
-            "field=surface 时必须给 surface: { behavior: 'shell' | 'plate' | 'membrane' | 'none' }。",
-          )
-        }
-        value = args.surface
-      }
-      const { value: result, recorded, session } = runEdit(
-        deps,
-        `按组赋值 编组 #${args.groupId}（${batchFieldLabel(args.field)}）`,
-        (analysis) =>
-          groupBatchAssignRequest(analysis, {
-            groupId: args.groupId,
-            field: args.field as GroupBatchField,
-            value,
-          }),
-        (outcome) => issuesText(outcome.ok ? [] : outcome.issues),
-      )
-      if (!result.ok) throw new ToolDomainError('按组赋值被拒绝。')
-      return {
-        groupId: result.groupId,
-        field: result.field,
-        updated: result.updated,
-        skipped: result.skipped.map((skip) => ({
-          id: skip.id,
-          kind: skip.kind,
-          ...(skip.target === undefined ? {} : { target: skip.target }),
-          ...(skip.point === undefined ? {} : { point: [skip.point[0], skip.point[1], skip.point[2]] }),
-          reason: skip.reason,
-        })),
-        ...writeSummary(
-          deps,
-          session,
-          recorded,
-          (result.notes ?? []).join('；') ||
-            `已对 ${result.updated} 个构件赋值 ${batchFieldLabel(result.field)}`,
-        ),
-      }
-    },
-  })
-}
-
 /* ────────────────────────────── 施工阶段写工具 ────────────────────────────── */
 
 /** 因为泛型失败翻译拿不到 `StageMutation` 的 error 字段，这里单独写一遍完整入口。 */
@@ -1126,7 +978,7 @@ function deleteStageTool(deps: StructEditToolDeps): ToolDescriptor {
 /**
  * 组装编组 / 施工阶段工具表。
  *
- * 顺序稳定：先只读清单，再编组（增 / 改 / 删 / 成员 / 按组赋值），最后施工阶段
+ * 顺序稳定：先只读清单，再编组（增 / 改 / 删 / 成员），最后施工阶段
  * （增 / 改 / 删）。工具定义顺序变化会让模型侧 KV 缓存从第一个变化的 schema
  * token 起失效（ADR-0016 §七），所以不做字母排序。
  */
@@ -1139,7 +991,6 @@ export function structGroupStageTools(
     updateGroupTool(deps),
     deleteGroupTool(deps),
     assignGroupTool(deps),
-    batchAssignGroupTool(deps),
     addStageTool(deps),
     updateStageTool(deps),
     deleteStageTool(deps),
@@ -1153,9 +1004,7 @@ export const STRUCT_GROUP_STAGE_TOOL_NAMES = [
   'struct.update_group',
   'struct.delete_group',
   'struct.assign_group',
-  'struct.batch_assign_group',
   'struct.add_stage',
   'struct.update_stage',
   'struct.delete_stage',
 ] as const
-

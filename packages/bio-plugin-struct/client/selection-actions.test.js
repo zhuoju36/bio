@@ -11,9 +11,13 @@ import {
   SELECTION_ACTIONS,
   contextMenuFor,
   deleteOperationsFor,
+  invertVisibleMembers,
+  isolateVisibleMembers,
+  isolateVisibleNodes,
   readSelection,
   shellCornersOf,
   summarizeSelection,
+  viewMenuFor,
 } from './selection-actions.js'
 
 const DOCUMENT = {
@@ -45,8 +49,8 @@ const empty = {
   linkId: null,
 }
 
-function summarize(overrides) {
-  return summarizeSelection({ ...empty, ...overrides }, DOCUMENT)
+function summarize(overrides, options) {
+  return summarizeSelection({ ...empty, ...overrides }, DOCUMENT, options)
 }
 
 test('readSelection：从视口 store 形状读取（结点 id 就是 joint id）', () => {
@@ -82,20 +86,27 @@ test('summarizeSelection：文档读不到时按杆件处理（不猜成板）',
   assert.deepEqual(summary.frameIds, [5])
 })
 
-test('contextMenuFor：选中板/墙只出现「删除板/墙」，不出现「删除构件」', () => {
+test('contextMenuFor：选中板/墙有端点选择与「删除板/墙」，不出现「删除构件」', () => {
   const actions = contextMenuFor(summarize({ memberIds: [5] })).map((item) => item.action)
-  assert.deepEqual(actions, [SELECTION_ACTIONS.deleteShells])
+  assert.deepEqual(actions, [
+    SELECTION_ACTIONS.selectMemberEndpoints,
+    SELECTION_ACTIONS.deleteShells,
+  ])
   assert.ok(!actions.includes(SELECTION_ACTIONS.deleteMembers))
 })
 
-test('contextMenuFor：选中杆件不出现「删除板/墙」', () => {
+test('contextMenuFor：选中杆件有端点选择，不出现「删除板/墙」', () => {
   const actions = contextMenuFor(summarize({ memberIds: [1] })).map((item) => item.action)
-  assert.deepEqual(actions, [SELECTION_ACTIONS.deleteMembers])
+  assert.deepEqual(actions, [
+    SELECTION_ACTIONS.selectMemberEndpoints,
+    SELECTION_ACTIONS.deleteMembers,
+  ])
 })
 
 test('contextMenuFor：混合选择两个动作都给（各自删各自子集）', () => {
   const actions = contextMenuFor(summarize({ memberIds: [1, 5] })).map((item) => item.action)
   assert.deepEqual(actions, [
+    SELECTION_ACTIONS.selectMemberEndpoints,
     SELECTION_ACTIONS.deleteMembers,
     SELECTION_ACTIONS.deleteShells,
   ])
@@ -139,10 +150,35 @@ test('deleteOperationsFor：Delete 键只删当前对象，不顺手释放支座
   ])
   assert.deepEqual(
     contextMenuFor(summarize({ memberIds: [1], nodeIds: [99] })).map((item) => item.action),
-    [SELECTION_ACTIONS.deleteMembers, SELECTION_ACTIONS.deleteIsolated],
+    [
+      SELECTION_ACTIONS.selectMemberEndpoints,
+      SELECTION_ACTIONS.deleteMembers,
+      SELECTION_ACTIONS.deleteIsolated,
+    ],
   )
   assert.deepEqual(deleteOperationsFor(summarize({})), [])
   assert.deepEqual(deleteOperationsFor(summarize({ nodeIds: [3] })), [])
+})
+
+test('summarizeSelection：构件端点只收未入选择集、可见的 joint，并保留已有选择', () => {
+  const summary = summarize({ memberIds: [1, 5], nodeIds: [1, 5] })
+  assert.deepEqual(summary.pendingEndpointIds, [2, 3, 4], '已选的 1/5 不重复，杆件端点与面角点都算')
+
+  const hidden = summarize({ memberIds: [1, 5], nodeIds: [1, 5] }, { hiddenNodes: new Set([2]) })
+  assert.deepEqual(hidden.pendingEndpointIds, [3, 4], '隐藏节点不可加入选择集')
+
+  const noNodes = summarize({ memberIds: [1, 5] }, { showNodes: false })
+  assert.deepEqual(noNodes.pendingEndpointIds, [], '结点整类隐藏时不产生端点候选')
+})
+
+test('contextMenuFor：所有端点已在选择集时“选择构件端点”仍可点（动作会提示无新增）', () => {
+  const items = contextMenuFor(
+    summarize({ memberIds: [1], nodeIds: [1, 2] }),
+  )
+  const item = items.find((candidate) => candidate.action === SELECTION_ACTIONS.selectMemberEndpoints)
+  assert.ok(item)
+  assert.equal(item.enabled, true)
+  assert.equal(item.labelKey, 'struct.viewport.menu.select-endpoints')
 })
 
 test('shellCornersOf：只返选中面的合法角点（支座不是构件引用）', () => {
@@ -183,4 +219,83 @@ test('axisIds：选中轴线给「删除轴线」菜单与删除操作', () => {
   assert.deepEqual(deleteOperationsFor(summary), [
     { action: SELECTION_ACTIONS.deleteAxes, ids: [10, 12] },
   ])
+})
+
+test('viewMenuFor：右键菜单固定带反选 / 隔离选中 / 隐藏选中 / 显示全部', () => {
+  assert.deepEqual(viewMenuFor(), [
+    { action: SELECTION_ACTIONS.invertSelection, labelKey: 'struct.view.invert', enabled: true },
+    { action: SELECTION_ACTIONS.isolateSelection, labelKey: 'struct.view.isolate', enabled: true },
+    { action: SELECTION_ACTIONS.hideSelected, labelKey: 'struct.view.hideSelected', enabled: true },
+    { action: SELECTION_ACTIONS.showAll, labelKey: 'struct.view.showAll', enabled: true },
+  ])
+})
+
+test('invertVisibleMembers：只反选可见非连接构件；隐藏与已选都排除', () => {
+  assert.deepEqual(
+    invertVisibleMembers(
+      {
+        members: [
+          { id: 1, kind: 'frame' },
+          { id: 2, kind: 'frame' },
+          { id: 3, kind: 'surface' },
+          { id: 4, kind: 'link' },
+          { id: 0, kind: 'frame' },
+        ],
+      },
+      [1],
+      new Set([2]),
+    ),
+    { next: [3], visibleCount: 2 },
+  )
+  // 空选择 = 选中全部可见构件；全部已选 = 反选为空但仍可清空选择。
+  assert.deepEqual(
+    invertVisibleMembers({ members: [{ id: 1 }, { id: 2 }] }, [], new Set()),
+    { next: [1, 2], visibleCount: 2 },
+  )
+  assert.deepEqual(
+    invertVisibleMembers({ members: [{ id: 1 }, { id: 2 }] }, [1, 2], new Set()),
+    { next: [], visibleCount: 2 },
+  )
+  assert.deepEqual(invertVisibleMembers(null, [1], new Set()), { next: [], visibleCount: 0 })
+})
+
+test('isolateVisibleMembers：只保留选中构件 / 连接，其余全部隐藏', () => {
+  const document = {
+    members: [
+      { id: 1, kind: 'frame' },
+      { id: 2, kind: 'surface' },
+      { id: 4, kind: 'link' },
+      { id: 0, kind: 'frame' },
+    ],
+  }
+  assert.deepEqual(isolateVisibleMembers(document, [1, 2], null), {
+    hidden: [4],
+    kept: 2,
+  })
+  assert.deepEqual(isolateVisibleMembers(document, [], 4), {
+    hidden: [1, 2],
+    kept: 1,
+  })
+  assert.deepEqual(isolateVisibleMembers(null, [1], null), { hidden: [], kept: 0 })
+})
+
+test('isolateVisibleNodes：保留选中节点，其余全部隐藏', () => {
+  const document = {
+    joints: [
+      { id: 1 },
+      { id: 2 },
+      { id: 3 },
+      { id: 0 },
+      { id: 99 },
+    ],
+  }
+  assert.deepEqual(isolateVisibleNodes(document, [2, 2]), {
+    hidden: [1, 3, 99],
+    kept: 1,
+  })
+  assert.deepEqual(isolateVisibleNodes(document, []), {
+    hidden: [1, 2, 3, 99],
+    kept: 0,
+  })
+  assert.deepEqual(isolateVisibleNodes(null, [1]), { hidden: [], kept: 0 })
 })

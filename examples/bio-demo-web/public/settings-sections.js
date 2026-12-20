@@ -30,6 +30,27 @@ registerCatalog('demo-settings-sections', {
   'zh-CN': {
     'demo.settings.connection': '连接',
     'demo.settings.actions': '操作',
+    'demo.settings.ai.models-title': '模型与推理',
+    'demo.settings.ai.model': '模型',
+    'demo.settings.ai.model-default': '按服务商默认（{model}）',
+    'demo.settings.ai.model-default-none': '按服务商默认',
+    'demo.settings.ai.model-current': '{model}（当前，不在列表）',
+    'demo.settings.ai.manual-model': '模型（手动填写）',
+    'demo.settings.ai.manual-model-hint': 'custom 服务商可直接填写模型 id；上方下拉来自 /models，填这里会覆盖。',
+    'demo.settings.ai.reasoning': '思考强度',
+    'demo.settings.ai.reasoning-default': '模型默认（{effort}）',
+    'demo.settings.ai.reasoning-default-none': '模型默认 / 未声明',
+    'demo.settings.ai.reasoning-current': '{effort}（当前）',
+    'demo.settings.ai.context': '最大上下文（tokens）',
+    'demo.settings.ai.context-auto': '模型元数据：{tokens} tokens；合计输入与输出，留空 = 未指定。',
+    'demo.settings.ai.context-unknown': '服务商未返回该模型的最大上下文；留空 = 未指定。',
+    'demo.settings.ai.context-invalid': '最大上下文必须是非负整数（tokens），实际是 {value}。',
+    'demo.settings.ai.refresh-models': '刷新模型列表',
+    'demo.settings.ai.models-loading': '正在读取可用模型…',
+    'demo.settings.ai.models-loaded': '已读取 {count} 个模型（{provider}）。',
+    'demo.settings.ai.models-failed': '模型列表读取失败：{message}',
+    'demo.settings.ai.models-idle': '选择服务商后自动读取模型、思考强度与最大上下文；也可点击「刷新模型列表」重读。',
+    'demo.settings.ai.save-failed': '保存模型设置失败：{message}',
     // ── 插件管理（宿主级分区，不是某个插件的配置） ──
     'demo.settings.plugins.title': '插件管理',
     'demo.settings.plugins.description':
@@ -293,6 +314,27 @@ registerCatalog('demo-settings-sections', {
   'en-US': {
     'demo.settings.connection': 'Connection',
     'demo.settings.actions': 'Actions',
+    'demo.settings.ai.models-title': 'Model & reasoning', // needs-review
+    'demo.settings.ai.model': 'Model', // needs-review
+    'demo.settings.ai.model-default': 'Provider default ({model})', // needs-review
+    'demo.settings.ai.model-default-none': 'Provider default', // needs-review
+    'demo.settings.ai.model-current': '{model} (current, not listed)', // needs-review
+    'demo.settings.ai.manual-model': 'Model (manual)', // needs-review
+    'demo.settings.ai.manual-model-hint': 'For a custom provider you can type a model id here; the select above comes from /models and this field overrides it.', // needs-review
+    'demo.settings.ai.reasoning': 'Reasoning effort', // needs-review
+    'demo.settings.ai.reasoning-default': 'Model default ({effort})', // needs-review
+    'demo.settings.ai.reasoning-default-none': 'Model default / not declared', // needs-review
+    'demo.settings.ai.reasoning-current': '{effort} (current)', // needs-review
+    'demo.settings.ai.context': 'Max context (tokens)', // needs-review
+    'demo.settings.ai.context-auto': 'Model metadata: {tokens} tokens (input + output); empty = unspecified.', // needs-review
+    'demo.settings.ai.context-unknown': 'The provider did not return a context window for this model; empty = unspecified.', // needs-review
+    'demo.settings.ai.context-invalid': 'Max context must be a non-negative integer (tokens), got {value}.', // needs-review
+    'demo.settings.ai.refresh-models': 'Refresh model list', // needs-review
+    'demo.settings.ai.models-loading': 'Loading available models…', // needs-review
+    'demo.settings.ai.models-loaded': 'Loaded {count} model(s) ({provider}).', // needs-review
+    'demo.settings.ai.models-failed': 'Failed to load models: {message}', // needs-review
+    'demo.settings.ai.models-idle': 'Choose a provider to load models, reasoning efforts and max context; or click Refresh model list.', // needs-review
+    'demo.settings.ai.save-failed': 'Failed to save model settings: {message}', // needs-review
     'demo.settings.plugins.title': 'Plugin manager',
     'demo.settings.plugins.description':
       'List the plugins of the current profile and enable/disable them; changes rebuild the runtime and reload the page.',
@@ -775,6 +817,366 @@ function createAiFeedback(ui) {
   }
 }
 
+/** 由 AI 模型卡片接管的字段；通用 schema 表单不再重复渲染它们。 */
+const AI_MODEL_FIELD_KEYS = new Set(['model', 'reasoningEffort', 'contextWindow'])
+
+function formatModelTokens(value) {
+  return Number.isFinite(value) && value > 0
+    ? Math.round(value).toLocaleString('en-US')
+    : ''
+}
+
+/**
+ * AI 模型与推理卡片：选择服务商后从 `/api/ai/models` 读取：
+ *  - 可用模型（`GET /models` 的 data[]）；
+ *  - 每个模型的 reasoning_effort 可用档位；
+ *  - 模型最大上下文窗口（DeepSeek context_window / Kimi context_length）。
+ *
+ * 模型 / 思考强度 / 上下文仍是 `AI_CONFIG` 的持久字段，保存仍走
+ * `/api/settings/update`；本卡片只负责动态候选项与自动回填。
+ */
+function createAiModelCard({ context, entry, savePatch }) {
+  const { Button, Card, Field, Select, StatusChip, TextInput } = context.ui
+  const card = Card({ title: t('demo.settings.ai.models-title') })
+  let models = []
+  let effectiveModel = ''
+  let busy = false
+  let disposed = false
+
+  const status = StatusChip({ text: t('demo.settings.ai.models-idle'), tone: 'muted' })
+  status.element.dataset.role = 'ai-model-status'
+  const modelSelect = Select({
+    options: [],
+    value: String(entry.value.model ?? ''),
+    onChange: (value) => void changeModel(value),
+  })
+  modelSelect.element.dataset.role = 'ai-model-select'
+  const effortSelect = Select({
+    options: [],
+    value: String(entry.value.reasoningEffort ?? ''),
+    onChange: (value) => void saveModelField({ reasoningEffort: value }),
+  })
+  effortSelect.element.dataset.role = 'ai-reasoning-select'
+  const contextInput = TextInput({
+    type: 'number',
+    value: '',
+    width: 180,
+    onChange: (value) => void changeContext(value),
+  })
+  contextInput.input.dataset.role = 'ai-context-input'
+  contextInput.input.min = '0'
+  contextInput.input.step = '1'
+  const manualModel = TextInput({
+    value: String(entry.value.model ?? ''),
+    onChange: (value) => void changeManualModel(value),
+  })
+  manualModel.input.dataset.role = 'ai-manual-model'
+
+  const modelField = Field({
+    label: t('demo.settings.ai.model'),
+    control: modelSelect.element,
+  })
+  const modelHint = globalThis.document.createElement('p')
+  modelHint.className = 'bio-muted'
+  modelHint.dataset.role = 'ai-models-hint'
+  modelHint.textContent = t('demo.settings.ai.models-idle')
+  const effortField = Field({
+    label: t('demo.settings.ai.reasoning'),
+    control: effortSelect.element,
+  })
+  const contextField = Field({
+    label: t('demo.settings.ai.context'),
+    control: contextInput.input,
+  })
+  const contextHint = globalThis.document.createElement('p')
+  contextHint.className = 'bio-muted'
+  contextHint.dataset.role = 'ai-context-hint'
+  contextHint.textContent = t('demo.settings.ai.context-unknown')
+  const manualModelField = Field({
+    label: t('demo.settings.ai.manual-model'),
+    control: manualModel.input,
+  })
+  const manualModelHint = globalThis.document.createElement('p')
+  manualModelHint.className = 'bio-muted'
+  manualModelHint.dataset.role = 'ai-manual-model-hint'
+  manualModelHint.textContent = t('demo.settings.ai.manual-model-hint')
+  manualModelField.element.append(manualModelHint)
+  const refresh = Button({
+    label: t('demo.settings.ai.refresh-models'),
+    variant: 'secondary',
+    size: 'sm',
+    onClick: () => void loadModels({ apply: false }),
+  })
+  refresh.element.dataset.role = 'ai-models-refresh'
+  const actions = globalThis.document.createElement('div')
+  actions.className = 'bio-settings-statusline'
+  actions.append(refresh.element, status.element)
+  card.body.append(
+    modelField.element,
+    modelHint,
+    effortField.element,
+    manualModelField.element,
+    contextField.element,
+    contextHint,
+    actions,
+  )
+
+  const modelLabel = (model) => {
+    const name = typeof model?.name === 'string' ? model.name.trim() : ''
+    return name !== '' && name !== model.id ? `${name}（${model.id}）` : String(model?.id ?? '')
+  }
+  const selectedModel = () => {
+    const wanted = String(entry.value.model ?? '')
+    return (
+      models.find((model) => model.id === wanted) ??
+      models.find((model) => model.id === effectiveModel)
+    )
+  }
+  const modelOptions = () => {
+    const current = String(entry.value.model ?? '')
+    const options = [
+      {
+        value: '',
+        label:
+          effectiveModel === ''
+            ? t('demo.settings.ai.model-default-none')
+            : t('demo.settings.ai.model-default', { model: effectiveModel }),
+      },
+      ...models.map((model) => ({ value: model.id, label: modelLabel(model) })),
+    ]
+    if (current !== '' && !models.some((model) => model.id === current)) {
+      options.push({ value: current, label: t('demo.settings.ai.model-current', { model: current }) })
+    }
+    return options
+  }
+  const effortOptions = (model) => {
+    const efforts = Array.isArray(model?.reasoningEfforts) ? model.reasoningEfforts : []
+    const defaults = model?.defaultReasoningEffort
+    const options = [
+      {
+        value: '',
+        label:
+          typeof defaults === 'string' && defaults !== ''
+            ? t('demo.settings.ai.reasoning-default', { effort: defaults })
+            : t('demo.settings.ai.reasoning-default-none'),
+      },
+      ...efforts.map((effort) => ({ value: effort, label: effort })),
+    ]
+    const current = String(entry.value.reasoningEffort ?? '')
+    if (current !== '' && !efforts.includes(current)) {
+      options.push({ value: current, label: t('demo.settings.ai.reasoning-current', { effort: current }) })
+    }
+    return options
+  }
+  const render = () => {
+    const model = selectedModel()
+    modelSelect.update({ options: modelOptions(), value: String(entry.value.model ?? '') })
+    const efforts = Array.isArray(model?.reasoningEfforts) ? model.reasoningEfforts : []
+    effortSelect.update({
+      options: effortOptions(model),
+      value: String(entry.value.reasoningEffort ?? ''),
+      disabled: efforts.length === 0,
+    })
+    const isCustom = String(entry.value.provider ?? '') === 'custom'
+    manualModelField.element.hidden = !isCustom
+    manualModel.input.hidden = !isCustom
+    manualModel.update({ value: String(entry.value.model ?? '') })
+    const currentContext = Number(entry.value.contextWindow ?? 0)
+    contextInput.update({
+      value: currentContext > 0 ? String(currentContext) : '',
+      placeholder:
+        Number.isFinite(model?.contextWindow) && model.contextWindow > 0
+          ? String(model.contextWindow)
+          : '',
+      disabled: busy,
+    })
+    contextHint.textContent = Number.isFinite(model?.contextWindow) && model.contextWindow > 0
+      ? t('demo.settings.ai.context-auto', { tokens: formatModelTokens(model.contextWindow) })
+      : t('demo.settings.ai.context-unknown')
+    modelHint.textContent =
+      models.length === 0
+        ? t('demo.settings.ai.models-idle')
+        : t('demo.settings.ai.models-loaded', {
+            count: models.length,
+            provider: effectiveModel === '' ? String(entry.value.provider ?? '') : effectiveModel,
+          })
+    refresh.update({ disabled: busy })
+  }
+  const setStatus = (text, tone) => status.update({ text, tone })
+
+  const applyModels = async () => {
+    const currentModel = String(entry.value.model ?? '')
+    const currentEffort = String(entry.value.reasoningEffort ?? '')
+    const currentContext = Number(entry.value.contextWindow ?? 0)
+    let nextModel = currentModel
+    if (!models.some((model) => model.id === nextModel)) {
+      if (effectiveModel !== '' && models.some((model) => model.id === effectiveModel)) {
+        nextModel = effectiveModel
+      } else if (currentModel === '' && models.length > 0) {
+        nextModel = models[0].id
+      }
+    }
+    const model =
+      models.find((candidate) => candidate.id === (currentModel || effectiveModel)) ??
+      models.find((candidate) => candidate.id === nextModel)
+    const efforts = Array.isArray(model?.reasoningEfforts) ? model.reasoningEfforts : []
+    let nextEffort = currentEffort
+    if (nextEffort !== '' && !efforts.includes(nextEffort)) {
+      nextEffort =
+        typeof model?.defaultReasoningEffort === 'string' ? model.defaultReasoningEffort : ''
+    }
+    const nextContext =
+      Number.isFinite(model?.contextWindow) && model.contextWindow > 0
+        ? model.contextWindow
+        : currentContext
+    const patch = {}
+    if (nextModel !== currentModel) patch.model = nextModel
+    if (nextEffort !== currentEffort) patch.reasoningEffort = nextEffort
+    if (nextContext !== currentContext) patch.contextWindow = nextContext
+    if (Object.keys(patch).length > 0) await savePatch(patch)
+    render()
+  }
+
+  const loadModels = async ({ apply = false } = {}) => {
+    if (busy || disposed) return
+    busy = true
+    setStatus(t('demo.settings.ai.models-loading'), 'muted')
+    render()
+    try {
+      const response = await fetch('/api/ai/models')
+      const payload = await response.json().catch(() => null)
+      if (disposed) return
+      if (!response.ok || payload?.ok !== true || !Array.isArray(payload.models)) {
+        throw new Error(payload?.error ?? `HTTP ${response.status}`)
+      }
+      const next = []
+      for (const candidate of payload.models) {
+        if (candidate === null || typeof candidate !== 'object') continue
+        const id = typeof candidate.id === 'string' ? candidate.id : ''
+        if (id === '') continue
+        next.push({
+          id,
+          ...(typeof candidate.name === 'string' && candidate.name !== '' ? { name: candidate.name } : {}),
+          ...(Number.isFinite(candidate.contextWindow) && candidate.contextWindow > 0
+            ? { contextWindow: candidate.contextWindow }
+            : {}),
+          ...(Array.isArray(candidate.reasoningEfforts)
+            ? {
+                reasoningEfforts: candidate.reasoningEfforts.filter(
+                  (level) => typeof level === 'string' && level !== '',
+                ),
+              }
+            : {}),
+          ...(typeof candidate.defaultReasoningEffort === 'string'
+            ? { defaultReasoningEffort: candidate.defaultReasoningEffort }
+            : {}),
+        })
+      }
+      models = next
+      effectiveModel = typeof payload.model === 'string' ? payload.model : ''
+      if (apply) await applyModels()
+      else render()
+      setStatus(
+        t('demo.settings.ai.models-loaded', {
+          count: models.length,
+          provider: typeof payload.providerLabel === 'string' ? payload.providerLabel : '',
+        }),
+        'ok',
+      )
+    } catch (error) {
+      if (!disposed) setStatus(t('demo.settings.ai.models-failed', { message: messageOf(error) }), 'warn')
+    } finally {
+      busy = false
+      if (!disposed) render()
+    }
+  }
+
+  async function saveModelField(patch) {
+    try {
+      await savePatch(patch)
+      render()
+      setStatus(t('demo.settings.ai.models-loaded', {
+        count: models.length,
+        provider: effectiveModel === '' ? '' : effectiveModel,
+      }), 'ok')
+    } catch (error) {
+      setStatus(t('demo.settings.ai.save-failed', { message: messageOf(error) }), 'warn')
+      render()
+    }
+  }
+
+  async function changeModel(value) {
+    const model = models.find((candidate) => candidate.id === (value === '' ? effectiveModel : value))
+    const patch = { model: value }
+    const currentEffort = String(entry.value.reasoningEffort ?? '')
+    const efforts = Array.isArray(model?.reasoningEfforts) ? model.reasoningEfforts : []
+    if (currentEffort !== '' && !efforts.includes(currentEffort)) {
+      patch.reasoningEffort =
+        typeof model?.defaultReasoningEffort === 'string' ? model.defaultReasoningEffort : ''
+    }
+    if (Number.isFinite(model?.contextWindow) && model.contextWindow > 0) {
+      patch.contextWindow = model.contextWindow
+    }
+    await saveModelField(patch)
+  }
+
+  async function changeManualModel(value) {
+    const model = models.find((candidate) => candidate.id === value.trim())
+    const patch = { model: value.trim() }
+    const currentEffort = String(entry.value.reasoningEffort ?? '')
+    const efforts = Array.isArray(model?.reasoningEfforts) ? model.reasoningEfforts : []
+    if (model === undefined) {
+      if (currentEffort !== '') patch.reasoningEffort = ''
+      if (Number(entry.value.contextWindow ?? 0) !== 0) patch.contextWindow = 0
+    } else {
+      if (currentEffort !== '' && !efforts.includes(currentEffort)) {
+        patch.reasoningEffort =
+          typeof model.defaultReasoningEffort === 'string' ? model.defaultReasoningEffort : ''
+      }
+      if (Number.isFinite(model.contextWindow) && model.contextWindow > 0) {
+        patch.contextWindow = model.contextWindow
+      }
+    }
+    await saveModelField(patch)
+  }
+
+  async function changeContext(value) {
+    const parsed = String(value).trim() === '' ? 0 : Number(value)
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+      setStatus(t('demo.settings.ai.context-invalid', { value: String(value) }), 'warn')
+      contextInput.update({ invalid: true })
+      return
+    }
+    contextInput.update({ invalid: false })
+    await saveModelField({ contextWindow: parsed })
+  }
+
+  return {
+    element: card.element,
+    loadModels: () => loadModels({ apply: true }),
+    refreshModels: () => loadModels({ apply: false }),
+    sync: () => render(),
+    dispose() {
+      disposed = true
+      modelField.destroy?.()
+      effortField.destroy?.()
+      contextField.destroy?.()
+      manualModelField.destroy?.()
+      modelSelect.destroy()
+      effortSelect.destroy()
+      contextInput.destroy()
+      manualModel.destroy()
+      refresh.destroy()
+      status.destroy()
+      actions.remove()
+      modelHint.remove()
+      contextHint.remove()
+      manualModelHint.remove()
+      card.destroy()
+    },
+  }
+}
+
 /**
  * 插件配置分区工厂。
  *
@@ -796,10 +1198,55 @@ export function createPluginSettingsSections() {
       render(container, context) {
         const { Button, Card, Spacer, Toolbar } = context.ui
         const overridden = new Set(Object.keys(entry.user ?? {}))
+        const useModelCards =
+          isAi && entry.schema.fields.some(({ key }) => AI_MODEL_FIELD_KEYS.has(key))
+        const formSchema = useModelCards
+          ? {
+              ...entry.schema,
+              fields: entry.schema.fields.filter(({ key }) => !AI_MODEL_FIELD_KEYS.has(key)),
+            }
+          : entry.schema
         // AI 分区底部要挂"服务端真实状态"，保存/恢复后由它重新求值。
         let feedback = null
+        let form = null
+        let modelCard = null
 
-        // AI 分成「连接」「操作」两张卡；其它插件配置一张卡即可。
+        // 统一保存入口：通用字段与动态模型卡片共用，保存后同时刷新表单、
+        // 模型卡片与服务端状态。失败向上抛，由当前控件显示可读原因。
+        const savePatch = async (patch) => {
+          form?.setStatus('保存中…')
+          try {
+            const response = await fetch('/api/settings/update', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                ns: entry.ns,
+                patch,
+                expectedRevision: entry.revision,
+              }),
+            })
+            const payload = await response.json()
+            if (!response.ok) throw new Error(payload.error ?? '保存失败')
+            const updated = payload.entries.find((candidate) => candidate.ns === entry.ns)
+            if (updated !== undefined) {
+              entry.value = updated.value
+              entry.revision = updated.revision
+              entry.user = updated.user
+              entry.secrets = updated.secrets
+              form?.update(updated.value, updated.secrets ?? {})
+              modelCard?.sync()
+            }
+            form?.setStatus('已生效', 'ok')
+            window.dispatchEvent(new CustomEvent('bio:settings-changed', { detail: updated }))
+            if (feedback !== null) await feedback.refresh({ saved: true })
+            return updated
+          } catch (error) {
+            form?.setStatus(error.message, 'error')
+            throw error
+          }
+        }
+
+        // AI 分成「连接」「模型与推理」「操作」三张卡；其它插件配置一张卡即可。
         const fieldsCard = Card({
           ...(isAi ? { title: t('demo.settings.connection') } : {}),
         })
@@ -807,44 +1254,38 @@ export function createPluginSettingsSections() {
         fieldsCard.body.append(formHost)
         container.append(fieldsCard.element)
 
-        const form = context.ui.renderConfigForm(formHost, entry.schema, {
+        form = context.ui.renderConfigForm(formHost, formSchema, {
           values: entry.value,
           overridden,
           secrets: entry.secrets ?? {},
           twoColumn: true,
           onChange: async (key, value) => {
-            form.setStatus('保存中…')
+            const patch =
+              useModelCards && key === 'provider'
+                ? { provider: value, model: '', reasoningEffort: '', contextWindow: 0 }
+                : { [key]: value }
             try {
-              const response = await fetch('/api/settings/update', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({
-                  ns: entry.ns,
-                  patch: { [key]: value },
-                  expectedRevision: entry.revision,
-                }),
-              })
-              const payload = await response.json()
-              if (!response.ok) throw new Error(payload.error ?? '保存失败')
-              const updated = payload.entries.find((candidate) => candidate.ns === entry.ns)
-              if (updated !== undefined) {
-                entry.value = updated.value
-                entry.revision = updated.revision
-                entry.user = updated.user
-                entry.secrets = updated.secrets
-                form.update(updated.value, updated.secrets ?? {})
+              await savePatch(patch)
+              if (
+                useModelCards &&
+                (key === 'provider' || key === 'apiKey' || key === 'baseUrl')
+              ) {
+                await modelCard?.loadModels()
               }
-              form.setStatus('已生效', 'ok')
-              window.dispatchEvent(new CustomEvent('bio:settings-changed', { detail: updated }))
-              if (feedback !== null) await feedback.refresh({ saved: true })
-            } catch (error) {
-              form.setStatus(error.message, 'error')
+            } catch {
+              // savePatch 已把原因写到表单状态行；不重复通知。
             }
           },
         })
 
         // AI 的状态 chip 行与「测试连接」按钮要放进「操作」卡，先建好。
         if (isAi) feedback = createAiFeedback(context.ui)
+
+        if (useModelCards) {
+          modelCard = createAiModelCard({ context, entry, savePatch })
+          container.append(modelCard.element)
+          void modelCard.loadModels()
+        }
 
         const note = document.createElement('span')
         note.className = 'bio-settings-actions-note'
@@ -871,8 +1312,10 @@ export function createPluginSettingsSections() {
                 form.update(updated.value, updated.secrets ?? {})
               }
               form.setStatus('已恢复默认', 'ok')
+              modelCard?.sync()
               window.dispatchEvent(new CustomEvent('bio:settings-changed', { detail: updated }))
               if (feedback !== null) await feedback.refresh()
+              if (modelCard !== null) await modelCard.refreshModels()
             } catch (error) {
               form.setStatus(error.message, 'error')
             }
@@ -900,6 +1343,7 @@ export function createPluginSettingsSections() {
 
         return () => {
           if (feedback !== null) feedback.dispose()
+          modelCard?.dispose()
           form.dispose()
           toolbar.destroy()
           resetButton.destroy()
@@ -3958,9 +4402,9 @@ export function createPythonSandboxSection() {
 
       const setBusy = (next) => {
         busy = next
-        installBtn.setDisabled(busy)
-        refreshBtn.setDisabled(busy)
-        clearBtn.setDisabled(busy)
+        installBtn.update({ disabled: busy })
+        refreshBtn.update({ disabled: busy })
+        clearBtn.update({ disabled: busy })
       }
 
       const sourceLabel = (source) => {
@@ -3979,7 +4423,7 @@ export function createPythonSandboxSection() {
           : t('demo.settings.python.numpyNo')
 
         if (data.ready) {
-          status.set({
+          status.update({
             text: t('demo.settings.python.ready', {
               version: data.version ?? '',
               source: sourceLabel(data.source),
@@ -3989,7 +4433,7 @@ export function createPythonSandboxSection() {
           hint.hidden = true
           hint.textContent = ''
         } else {
-          status.set({
+          status.update({
             text: t('demo.settings.python.missing'),
             tone: 'warn',
           })
@@ -4005,14 +4449,14 @@ export function createPythonSandboxSection() {
       const load = async () => {
         if (busy || disposed) return
         setBusy(true)
-        status.set({ text: t('demo.settings.python.loading'), tone: 'muted' })
+        status.update({ text: t('demo.settings.python.loading'), tone: 'muted' })
         try {
           const response = await fetch('/api/python-sandbox/status')
           const payload = await response.json().catch(() => null)
           if (disposed) return
           if (!response.ok) {
             const msg = payload?.error?.message ?? `HTTP ${response.status}`
-            status.set({
+            status.update({
               text: t('demo.settings.python.unavailable', { message: msg }),
               tone: 'warn',
             })
@@ -4022,7 +4466,7 @@ export function createPythonSandboxSection() {
           if (payload?.status) renderStatus(payload.status)
         } catch (error) {
           if (disposed) return
-          status.set({
+          status.update({
             text: t('demo.settings.python.error', { message: messageOf(error) }),
             tone: 'warn',
           })
@@ -4034,7 +4478,7 @@ export function createPythonSandboxSection() {
       const installRuntime = async () => {
         if (busy || disposed) return
         setBusy(true)
-        status.set({ text: t('demo.settings.python.installing'), tone: 'muted' })
+        status.update({ text: t('demo.settings.python.installing'), tone: 'muted' })
         try {
           const response = await fetch('/api/python-sandbox/install', {
             method: 'POST',
@@ -4045,7 +4489,7 @@ export function createPythonSandboxSection() {
           if (!response.ok || !response.body) {
             const payload = await response.json().catch(() => null)
             const msg = payload?.error?.message ?? `HTTP ${response.status}`
-            status.set({
+            status.update({
               text: t('demo.settings.python.installFailed', { message: msg }),
               tone: 'warn',
             })
@@ -4070,20 +4514,20 @@ export function createPythonSandboxSection() {
               return
             }
             if (eventName === 'progress') {
-              status.set({
+              status.update({
                 text: parsed?.detail || t('demo.settings.python.installing'),
                 tone: 'muted',
               })
             } else if (eventName === 'result') {
               sawTerminal = true
               if (parsed?.status) renderStatus(parsed.status)
-              status.set({
+              status.update({
                 text: t('demo.settings.python.installed', { version: parsed?.version ?? '' }),
                 tone: 'ok',
               })
             } else if (eventName === 'error') {
               sawTerminal = true
-              status.set({
+              status.update({
                 text: t('demo.settings.python.installFailed', {
                   message: parsed?.message ?? 'unknown error',
                 }),
@@ -4105,14 +4549,14 @@ export function createPythonSandboxSection() {
           }
           if (buffer.trim() !== '') handleFrame(buffer)
           if (!sawTerminal && !disposed) {
-            status.set({
+            status.update({
               text: t('demo.settings.python.installFailed', { message: 'SSE stream ended unexpectedly' }),
               tone: 'warn',
             })
           }
         } catch (error) {
           if (disposed) return
-          status.set({
+          status.update({
             text: t('demo.settings.python.installFailed', { message: messageOf(error) }),
             tone: 'warn',
           })
@@ -4124,21 +4568,21 @@ export function createPythonSandboxSection() {
       const clearCache = async () => {
         if (busy || disposed) return
         setBusy(true)
-        status.set({ text: t('demo.settings.python.clearing'), tone: 'muted' })
+        status.update({ text: t('demo.settings.python.clearing'), tone: 'muted' })
         try {
           const response = await fetch('/api/python-sandbox/clear-cache', { method: 'POST' })
           const payload = await response.json().catch(() => null)
           if (disposed) return
           if (!response.ok) {
             const msg = payload?.error?.message ?? `HTTP ${response.status}`
-            status.set({
+            status.update({
               text: t('demo.settings.python.clearFailed', { message: msg }),
               tone: 'warn',
             })
             return
           }
           if (payload?.status) renderStatus(payload.status)
-          status.set({
+          status.update({
             text: payload?.removed
               ? t('demo.settings.python.cleared', { dir: payload.cacheDir ?? '' })
               : t('demo.settings.python.clearNothing'),
@@ -4146,7 +4590,7 @@ export function createPythonSandboxSection() {
           })
         } catch (error) {
           if (disposed) return
-          status.set({
+          status.update({
             text: t('demo.settings.python.clearFailed', { message: messageOf(error) }),
             tone: 'warn',
           })

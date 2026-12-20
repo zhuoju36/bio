@@ -19,13 +19,14 @@ import type {
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
+import { toLegacyResult } from './test-support.ts'
 
 /**
  * P4-A 索（`cable`）真机集成：现在由内核弹性悬链线索 `CatenaryCable` 实现。
  *
  * 三条判据：
- *  1. **线性路径显式拒绝**：IR 校验报 `cable-requires-nonlinear`，求解器不把它
- *     当桁架 / 框架静默算；
+ *  1. **线性化路径**：linear-static / modal 等在悬链线预加载参考构形上求解，
+ *     不再被旧的非线性门禁拒绝；仍未实现的路径保持 fail-closed；
  *  2. **预应力解析对拍**：两端固定 + ε0 的悬链线张力
  *     `N = EA·(L0/L_s − 1) = EA·(−ε0/(1+ε0))`（有限应变口径，L_s=L0(1+ε0)）；
  *  3. **几何非线性解析对拍**：水平两段索 + 中点竖向荷载，解一个标量方程
@@ -98,7 +99,7 @@ function nonlinearCaseResult(
   return caseResult
 }
 
-test('线性静力遇到 cable：IR 校验显式 cable-requires-nonlinear，求解器不静默算', { skip: SKIP }, async () => {
+test('线性静力遇到 cable：IR 校验放行，求解器在悬链线预加载参考上线性求解', { skip: SKIP }, async () => {
   const model: AnalysisModel = {
     dofs: 3,
     nodes: [
@@ -123,13 +124,15 @@ test('线性静力遇到 cable：IR 校验显式 cable-requires-nonlinear，求�
   // 只登记 cable 类型，确认校验器走到的是**路径**判定而不是"类型未登记"。
   registry.register({ id: 'cable', nodeCount: 2, loadComponents: 0, supportedLoadComponents: [], requiredProps: ['E', 'A'] })
   const report = validateAnalysisModel(model, registry)
-  assert.ok(
+  assert.equal(
     report.issues.some((issue) => issue.code === 'cable-requires-nonlinear'),
-    '线性静力 + cable 必须报 cable-requires-nonlinear',
+    false,
+    '线性静力 + cable 不应再被旧的非线性门禁拒绝',
   )
-  await assert.rejects(
-    () => solver().solve(model),
-    /cable-requires-nonlinear|cable.*nonlinear-static|只受拉索/,
+  const outcome = await solver().solve(model)
+  assert.ok(
+    outcome.cases?.['线性'] !== undefined,
+    '线性静力应返回 cable 工况结果（不再静默拒绝）',
   )
 })
 
@@ -400,4 +403,134 @@ test('斜拉小框架：frame3d-corotational + cable 混合装配，线性单元
   assert.ok(report.forces[0]!.force > 0, '预张索在侧向荷载下应保持张紧')
   // 索不产生弯矩 / 剪力：报告只给一个标量轴力（没有 12 元组可读）。
   assert.equal(report.forces[0]!.state, 'taut')
+})
+
+
+test('线性静力：悬链线索的梯形线荷载 / 索内集中荷载 / 温度 / 初应变共同进入预加载参考', { skip: SKIP }, async () => {
+  const span = 10
+  const model: AnalysisModel = {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [span, 0, 0] },
+    ],
+    elements: [{ id: 1, type: 'cable', nodes: [1, 2], props: cableProps() }],
+    restraints: [
+      { node: 1, fixed: 0b111 },
+      { node: 2, fixed: 0b111 },
+    ],
+    cases: [
+      {
+        name: '高级荷载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        elementLoads: [
+          { element: 1, components: [0, 0, -1000], ramp: [0, 0, -2000] },
+        ],
+        elementPointLoads: [
+          { element: 1, atFraction: 0.5, components: [0, 0, -5000] },
+        ],
+        temperatureLoads: [{ element: 1, dtUniform: -50, alpha: 1.2e-5 }],
+        initialStrainLoads: [{ element: 1, eps0: -1e-4 }],
+      } as AnalysisCase,
+    ],
+  }
+  const result = await solver().solve(model)
+  const caseResult = nonlinearCaseResult(result, '高级荷载')
+  const reactions = caseResult.reactions
+  assert.ok(reactions !== undefined, '线性静力应返回反力')
+  assert.ok([...reactions!].every((value) => Number.isFinite(value)))
+  // 两端全固定：竖向反力之和必须等于梯形总荷载 + 索内集中力。
+  const totalZ = ((1000 + 2000) / 2) * span + 5000
+  const sumZ = reactions![2]! + reactions![5]!
+  assert.ok(
+    Math.abs(sumZ - totalZ) < 1e-6 * totalZ,
+    `竖向反力之和 ${sumZ} 应等于总荷载 ${totalZ}`,
+  )
+})
+
+test('模态：悬链线索在预加载参考构形上给出有限正频率', { skip: SKIP }, async () => {
+  const model: AnalysisModel = {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [-5, 0, 0] },
+      { id: 2, coords: [5, 0, 0] },
+      { id: 3, coords: [0, 0, 0] },
+    ],
+    elements: [
+      { id: 1, type: 'cable', nodes: [1, 3], props: cableProps({ density: 7850, prestrain: -0.001 }) },
+      { id: 2, type: 'cable', nodes: [3, 2], props: cableProps({ density: 7850, prestrain: -0.001 }) },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111 },
+      { node: 2, fixed: 0b111 },
+    ],
+    cases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 2, massSource: 'dead', method: 'eigen' },
+      } as AnalysisCase,
+    ],
+  }
+  const result = await solver().solve(model).then(toLegacyResult)
+  const modal = result.modal
+  assert.ok(modal !== undefined, '应返回模态结果')
+  assert.ok(modal!.frequencies.length > 0, '应至少有一阶有限模态')
+  assert.ok(
+    modal!.frequencies.every((frequency) => Number.isFinite(frequency) && frequency > 0),
+    `频率必须为正有限值：${[...modal!.frequencies].join(', ')}`,
+  )
+  assert.equal(modal!.modes.length, modal!.frequencies.length)
+})
+
+
+test('反应谱：悬链线索的模态参与系数进入 SRSS 组合', { skip: SKIP }, async () => {
+  const model: AnalysisModel = {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [-5, 0, 0] },
+      { id: 2, coords: [5, 0, 0] },
+      { id: 3, coords: [0, 0, 0] },
+    ],
+    elements: [
+      { id: 1, type: 'cable', nodes: [1, 3], props: cableProps({ density: 7850, prestrain: -0.001 }) },
+      { id: 2, type: 'cable', nodes: [3, 2], props: cableProps({ density: 7850, prestrain: -0.001 }) },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111 },
+      { node: 2, fixed: 0b111 },
+    ],
+    cases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 2, massSource: 'dead', method: 'eigen' },
+      } as AnalysisCase,
+      {
+        name: '反应谱',
+        type: 'response-spectrum',
+        spec: {
+          type: 'response-spectrum',
+          modalCase: '模态',
+          spectrum: {
+            kind: 'inline',
+            valueKind: 'displacement',
+            points: [
+              { period: 0.001, value: 0.001 },
+              { period: 100, value: 0.001 },
+            ],
+          },
+          combination: 'srss',
+          damping: 0.05,
+        },
+      } as AnalysisCase,
+    ],
+  }
+  const outcome = await solver().solveCase(model, '反应谱')
+  assert.equal(outcome.kind, 'response-spectrum')
+  const combined = outcome.kind === 'response-spectrum' ? outcome.responseSpectrum.combined : undefined
+  assert.ok(combined !== undefined && combined.length > 0, '反应谱应返回合成位移')
+  assert.ok([...combined].every((value) => Number.isFinite(value)))
+  assert.ok([...combined].some((value) => Math.abs(value) > 0), '常数位移谱应产生非零响应')
 })

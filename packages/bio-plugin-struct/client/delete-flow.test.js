@@ -213,9 +213,13 @@ test('流程（Delete 键）：skipConfirm 有引用也不弹确认，一次批�
   const outcome = await deleteMembersFlow({ ids: [2, 6], skipConfirm: true, ...deps })
   assert.equal(outcome.status, DELETE_FLOW_STATUS.done)
   assert.equal(calls.confirm.length, 0, 'Delete 键路径不得弹确认框')
-  assert.deepEqual(calls.references, [[2, 6]], '仍只读一次引用（清单不完整时整体不动）')
+  assert.deepEqual(calls.references, [], 'Delete 键路径直接删除，不读引用清单')
   assert.deepEqual(calls.remove, [{ ids: [2, 6], cascade: true }], '一次请求 + 强制级联')
   assert.equal(calls.remove.length, 1, '一步撤销：批量仍只发一个删除请求')
+  // 整批级联汇总仍原样带回（界面只显示一个总数）。
+  assert.equal(outcome.removed.length, 2)
+  assert.equal(outcome.removed[0].cascaded.patternLoads[0].patternId, 10)
+  assert.equal(outcome.removed[1].cascaded.patternLoads[0].patternId, 10)
 })
 
 test('流程（Delete 键）：skipConfirm 且没有引用也强制 cascade:true', async () => {
@@ -223,7 +227,21 @@ test('流程（Delete 键）：skipConfirm 且没有引用也强制 cascade:true
   const outcome = await deleteMembersFlow({ ids: [5], skipConfirm: true, ...deps })
   assert.equal(outcome.status, DELETE_FLOW_STATUS.done)
   assert.equal(calls.confirm.length, 0)
+  assert.deepEqual(calls.references, [], '无引用也不该先读一遍引用清单')
   assert.deepEqual(calls.remove, [{ ids: [5], cascade: true }])
+})
+
+test('流程（Delete 键）：skipConfirm 完全不读引用（读引用失败也不影响直接删除）', async () => {
+  const { calls, deps } = fakeDeps()
+  deps.readReferences = async () => {
+    throw new Error('skipConfirm 路径不应调用 readReferences')
+  }
+  const outcome = await deleteMembersFlow({ ids: [2, 6], skipConfirm: true, ...deps })
+  assert.equal(outcome.status, DELETE_FLOW_STATUS.done)
+  assert.equal(calls.references.length, 0, '不得发起 member-references 请求')
+  assert.equal(calls.confirm.length, 0)
+  assert.deepEqual(calls.remove, [{ ids: [2, 6], cascade: true }])
+  assert.deepEqual(outcome.removed.map((entry) => entry.id), [2, 6])
 })
 
 test('流程（Delete 键）：删除失败仍整批零写入（不是"删了前几根"）', async () => {
@@ -233,6 +251,7 @@ test('流程（Delete 键）：删除失败仍整批零写入（不是"删了前
   })
   const outcome = await deleteMembersFlow({ ids: [2, 6], skipConfirm: true, ...deps })
   assert.equal(outcome.status, DELETE_FLOW_STATUS.failed)
+  assert.deepEqual(calls.references, [], '删除失败路径也不读引用清单')
   assert.equal(calls.remove.length, 1)
   assert.deepEqual(outcome.removed, [])
   assert.deepEqual(

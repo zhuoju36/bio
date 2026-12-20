@@ -1,6 +1,6 @@
-# ADR-0073：索构件升级为悬链线索单元（fem-rs 0.3.0）
+# ADR-0073：索构件升级为悬链线索单元（fem-rs 0.3.0；0.3.1 补施工阶段）
 
-- **状态**：已实施（2026-12-19）
+- **状态**：已实施（2026-12-19）；施工阶段后续更新见文末
 - **日期**：2026-12-19
 - **影响**：Bio 结构文档模型（`kind: 'cable'`）不变；IR `cable` 单元、派生、求解器适配层、结果契约、Web 结果传输、视口索形、测试与文档；依赖 `@building-in-one/fem-wasm` 升到 `^0.3.0`。**不改变文档格式版本（v9）**。
 
@@ -33,9 +33,9 @@ fem-rs 0.3.0 新增 `CatenaryCable`（ADR-0001）。它沿无应力弧长求解�
 4. **自重由适配层显式施加 dead load。** 密度不自动自重；存在 `gravity ≠ 0` 的工况时，
    适配层按 `[0, 0, −ρ·A·g]` 调 `setCatenaryDistributedLoad(..., false)`（含工况重力系数与
    `gravityElements` 过滤），旧 cable 的节点力折算路径不再使用。这样不会与节点力重复计载。
-5. **分析路径 fail-closed。** cable 仍只允许 `nonlinear-static`；线性、模态、屈曲、P-Δ、
-   时程、弧长与施工阶段都显式拒绝（IR 校验 + 适配层双门禁）。0.3.0 内核不支持悬链线索的
-   施工阶段，因此本版不提供阶段化 cable。
+5. **分析路径 fail-closed。** cable 仍只允许非线性静力；线性、模态、屈曲、P-Δ、时程、弧长
+   都显式拒绝（IR 校验 + 适配层双门禁）。**本版（0.3.0）施工阶段也不可用**；fem-rs 0.3.1
+   补齐了 staged `CatenaryCable`，见文末更新。
 6. **结果契约新增 catenary 专用字段。** 非线性静力结果增加：
    - `catenaryForces`：`element / endForce1 / endForce2 / tension1 / tension2 / minTension / slack`；
    - `catenaryShapes`：`element / points`（沿无应力弧长等距采样，默认 21 点，全局真实变形坐标、未放大）。
@@ -81,11 +81,29 @@ fem-rs 0.3.0 新增 `CatenaryCable`（ADR-0001）。它沿无应力弧长求解�
 ## 后果与限制
 
 - 现有 cable 模型的自重、有限预应变与端力结果按悬链线口径变化；旧测试按新口径更新。
-- 施工阶段 cable 仍不可用（内核 0.3.0 限制）；本地方向线荷载、梯形荷载、温度、释放、
-  刚臂、变截面等仍显式拒绝。
+- 施工阶段 cable 在 0.3.0 时不可用；fem-rs 0.3.1 起支持（见文末）。本地方向线荷载、梯形
+  荷载、温度、释放、刚臂、变截面等仍显式拒绝。
 - 原生 sidecar 不作 cable 求解（缺少索形采样）；纯原生部署需要使用 WASM 或等待 sidecar
   增加索形查询。
 - 组合结果仍未叠加 `globalEndForces` / 张拉膜力 / catenary 字段；非静力非线性工况不应按
   线性组合叠加，后续若要支持需要同时定义专用的组合省略/合成口径。
 - 结构结果面板当前对 cable 仍复用 j 端端力范数显示该端张力；沿程最小张力、两端张力的
   专用结果面板可在后续版本直接消费 `catenaryForces`。
+
+## 后续更新（2026-12-19，fem-rs 0.3.1：施工阶段）
+
+- 内核：fem-rs 二期为 `CatenaryCable` 增加施工阶段支持（ADR-0001 §2.4）。索不套 `u_act`，
+  出生时按实际安装弦长重算无应力原长并保持 `ε0`；阶段自重写成沿无应力弧长的恒定分布
+  dead load；`StagedFemModel.addCatenaryCable*` / `setCatenaryDistributedLoad` 已导出。
+- Bio：`FEMRS_STAGED_TYPES` 允许 `cable`；文档派生允许 `staged-construction` 与标准
+  `nonlinear-static` 共存，并由后者选非线性阶段；阶段子模型的增量工况使用
+  `nonlinear-static`（沿用完整模型参数），不再被当作线性单元路径。`solveStaged` 对
+  **单阶段**与**全悬链线索多阶段**映射阶段端力；含 u_act 单元（共旋 / 桁架等）的
+  多阶段序列暂不映射（内核以位移偏移表示安装初始转动时，阶段端力与安装几何有已知
+  偏差；两层柱自检约 2%）。
+- 验收：内核 `staged_catenary` 4 项 + wasm binding 2 项；Bio 新增 solver 3 项与
+  workbench 文档派生端到端 1 项；现有 staged/nonlinear/derive 回归通过。完整结果见分支
+  测试记录。
+- 仍未做：原生 sidecar staged 程序的 catenary 入口；阶段结果的 catenary 专用张力 / 索形
+  字段；含 u_act 单元多阶段序列的可靠阶段端力（内核需以安装几何为单元参考）；阶段
+  端点力 / 初始应变等内核限制不变。

@@ -29,6 +29,7 @@ function snapshot() {
     modeOrder: store.modeOrder,
     resultStep: store.resultStep,
     hiddenMemberIds: new Set(store.hiddenMemberIds),
+    hiddenJointIds: new Set(store.hiddenJointIds),
     selection: store.selection,
     selectedMembers: [...store.selectedMembers],
     selectedNodes: [...store.selectedNodes],
@@ -52,6 +53,7 @@ function restore(saved) {
   store.modeOrder = saved.modeOrder
   store.resultStep = saved.resultStep
   store.hiddenMemberIds = saved.hiddenMemberIds
+  store.hiddenJointIds = saved.hiddenJointIds
   store.selection = saved.selection
   store.selectedMembers = saved.selectedMembers
   store.selectedNodes = saved.selectedNodes
@@ -216,6 +218,7 @@ test('resetViewExtras：一次 emit 清掉全部附加显示，但不改变选�
     store.modeOrder = 3
     store.resultStep = 7
     store.hiddenMemberIds = new Set([2, 5])
+    store.hiddenJointIds = new Set([7, 9])
     store.selection = { kind: 'member', id: 2 }
     store.selectedMembers = [2, 5]
     store.selectedNodes = [9]
@@ -246,6 +249,7 @@ test('resetViewExtras：一次 emit 清掉全部附加显示，但不改变选�
     assert.equal(store.modeOrder, 1)
     assert.equal(store.resultStep, 1)
     assert.equal(store.hiddenMemberIds.size, 0, '隐藏构件也属于附加显示：清除')
+    assert.equal(store.hiddenJointIds.size, 0, '隐藏节点也属于附加显示：清除')
 
     // 选择 / 结果数据不动。
     assert.deepEqual(store.selection, { kind: 'member', id: 2 })

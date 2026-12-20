@@ -8,10 +8,10 @@
  * 文件      [选择 .dxf 文件…] plan.dxf
  * 图纸单位  [mm ▾]   吸附容差 [1] mm   整圆分段 [16]
  * ── 图层映射（DXF 图层名不区分大小写）──────────────────────────
- * 图层 | 图元 | 目标（忽略/框架/连接/面） | 标高偏移 m | 截面 | 材料 | 连接刚度
+ * 图层 | 图元 | 目标（忽略/框架/连接/面） | 标高偏移 m | 截面 | 连接刚度
  * ──────────────────────────────────────────────────────────────
  * 预览结果：框架 26 · 连接 1 · 面 3（三角 1 / 四角 1 / 三角化 1） · 图元 8 · 跳过 2
- * 跳过明细 / 按层统计 / 说明
+ * 跳过明细 / 说明
  *                                    [取消] [预览] [确认导入]
  * ```
  *
@@ -29,11 +29,13 @@
  * 计数）。界面强制"至少预览过一次才能确认"只是防手滑：参数改了之后没重算
  * 就点确认，用户看到的数字就不再是会被写入的那一份。
  *
- * ## 不猜属性：截面 / 材料下拉来自文档已有定义
+ * ## 不猜属性：截面下拉来自文档已有定义
  *
- * 图层映射里的截面 / 材料是可选的**引用 id**。下拉的候选取当前文档的
- * `sections` / `materials`（缺省"未指定"），不在界面里编名字或尺寸；连接
- * 刚度按 SI 输入（N/m、N·m/rad），与既有连接对话框同一口径。
+ * 图层映射里的截面是可选的**引用 id**。下拉的候选取当前文档的
+ * `frameSections` / `surfaceSections`（缺省"未指定"），不在界面里编名字或
+ * 尺寸。v8 的构件没有独立 materialId，材料由截面 parts 承载，因此不再有
+ * 材料下拉，也不发送会被服务端 422 拒绝的 materialId。
+ * 连接刚度按 SI 输入（N/m、N·m/rad），与既有连接对话框同一口径。
  *
  * 状态机与格式化尽量做成纯函数（`buildDxfRules` / `reportLines` /
  * `parseStiffnessInput` / `base64FromBytes`），DOM 只在 `openDxfImportDialog`
@@ -77,7 +79,7 @@ export const INSUNITS_UNITS = Object.freeze({
   6: 'm',
 })
 
-/** 下拉里"未指定"的哨兵值（空串 = 不写 sectionId / materialId）。 */
+/** 下拉里"未指定"的哨兵值（空串 = 不写 sectionId）。 */
 export const NO_DEFINITION = ''
 
 /**
@@ -327,7 +329,7 @@ export function parseStiffnessInput(text) {
  *   units?: string,
  *   snapMillimetres?: string,
  *   arcSegments?: string,
- *   layers: readonly { name: string, target: string, zOffset?: string, sectionId?: string, materialId?: string, stiffness?: string }[],
+ *   layers: readonly { name: string, target: string, zOffset?: string, sectionId?: string, stiffness?: string }[],
  * }} input
  * @returns {{ ok: true, rules: object } | { ok: false, field: string, message: string }}
  */
@@ -398,9 +400,7 @@ export function buildDxfRules(input) {
     }
     const rule = { target, zOffset }
     const sectionId = parseOptionalId(row.sectionId)
-    const materialId = parseOptionalId(row.materialId)
     if (sectionId !== undefined) rule.sectionId = sectionId
-    if (materialId !== undefined) rule.materialId = materialId
     if (target === 'link') {
       const stiffness = parseStiffnessInput(row.stiffness)
       if (!stiffness.ok) {
@@ -421,11 +421,19 @@ export function buildDxfRules(input) {
   return { ok: true, rules: { units, snapTolerance: tolerance, arcSegments: rawSegments, layers } }
 }
 
-/** 下拉值 → 正整数 id（空串 / 非数字 → undefined，不猜）。 */
+/**
+ * 下拉值 → 文档定义 id（空串 / 非法值 → undefined，不猜）。
+ *
+ * v8 的截面 / 材料 id 是字符串（`sec-1` / `mat-1`）；v6 的规则仍可能带
+ * 数字 id（服务端会按 sec-N 映射）。数字串保持旧的 number 形态，其余非空
+ * 字符串原样保留，由服务端对 `sec-N` 做严格校验。
+ */
 function parseOptionalId(value) {
   if (value === undefined || value === null || value === '') return undefined
-  const id = Number(value)
-  return Number.isInteger(id) && id > 0 ? id : undefined
+  const text = String(value).trim()
+  if (text === '') return undefined
+  if (/^[1-9]\d*$/u.test(text)) return Number(text)
+  return text
 }
 
 /**
@@ -495,7 +503,7 @@ export async function readDxfFile(file) {
  */
 export function reportLines(report) {
   if (report === null || typeof report !== 'object') {
-    return { summary: '', chord: '', layers: [], skipped: [], notes: [] }
+    return { summary: '', chord: '', skipped: [], notes: [] }
   }
   const number = (value) => (Number.isFinite(value) ? value : 0)
   const summary = t('workbench.dxf.report.summary', {
@@ -514,21 +522,6 @@ export function reportLines(report) {
     number(report.maxChordHeight) > 0
       ? t('workbench.dxf.report.chord', { value: toDisplayLength(report.maxChordHeight) })
       : ''
-  const layers = Array.isArray(report.layers)
-    ? report.layers.map((layer) =>
-        t('workbench.dxf.report.layer-row', {
-          name: String(layer?.name ?? ''),
-          frames: number(layer?.frames),
-          links: number(layer?.links),
-          faces: number(layer?.faces),
-          triangles: number(layer?.triangles),
-          quads: number(layer?.quads),
-          triangulated: number(layer?.triangulated),
-          skipped: number(layer?.skipped),
-          duplicates: number(layer?.duplicates),
-        }),
-      )
-    : []
   const skipped = Array.isArray(report.skipped)
     ? report.skipped.map((group) =>
         t('workbench.dxf.report.skip-row', {
@@ -540,11 +533,11 @@ export function reportLines(report) {
       )
     : []
   const notes = Array.isArray(report.notes) ? report.notes.map((note) => String(note)) : []
-  return { summary, chord, layers, skipped, notes }
+  return { summary, chord, skipped, notes }
 }
 
 /**
- * 当前文档已有的截面 / 材料定义（图层映射下拉的候选）。
+ * 当前文档已有的截面定义（图层映射下拉的候选）。
  *
  * 只读 `store.state.document` 的快照；形状不对时返回空数组（下拉只剩
  * "未指定"），**不猜**也不编造定义。
@@ -553,23 +546,24 @@ export function definitionOptions(document) {
   const optionsOf = (list, category) =>
     Array.isArray(list)
       ? list
-          .filter((section) => Number.isInteger(section?.id) && section.id > 0)
+          .filter((section) => {
+            const id = section?.id
+            return (
+              (Number.isInteger(id) && id > 0) ||
+              (typeof id === 'string' && id.trim() !== '')
+            )
+          })
           .map((section) => ({
             id: section.id,
             category,
-            label: `${String(section.name ?? '')}（#${section.id}）`,
+            label: `${String(section.name ?? '')}（#${String(section.id)}）`,
           }))
       : []
   // 截面分两个集合（ADR-0045）：框架 / 面各自成表，图层目标决定下拉列哪一类。
   const frameSections = optionsOf(document?.frameSections, 'frame')
   const surfaceSections = optionsOf(document?.surfaceSections, 'surface')
   const sections = [...frameSections, ...surfaceSections]
-  const materials = Array.isArray(document?.materials)
-    ? document.materials
-        .filter((material) => Number.isInteger(material?.id) && material.id > 0)
-        .map((material) => ({ id: material.id, label: `${String(material.name ?? '')}（#${material.id}）` }))
-    : []
-  return { sections, frameSections, surfaceSections, materials }
+  return { sections, frameSections, surfaceSections }
 }
 
 /* ───────────────────────────── 对话框 ───────────────────────────── */
@@ -785,7 +779,7 @@ export function openDxfImportDialog(options = {}) {
   layersTable.className = 'bio-dxf-layers'
   const layersHead = doc.createElement('thead')
   const headRow = doc.createElement('tr')
-  for (const key of ['layer', 'entities', 'target', 'zOffset', 'section', 'material', 'stiffness']) {
+  for (const key of ['layer', 'entities', 'target', 'zOffset', 'section', 'stiffness']) {
     headRow.append(el(doc, 'th', undefined, t(`workbench.dxf.col.${key}`)))
   }
   layersHead.append(headRow)
@@ -905,7 +899,6 @@ export function openDxfImportDialog(options = {}) {
           row.target === 'surface' ? definitions.surfaceSections : definitions.frameSections,
         ),
       )
-      tr.append(selectCell(doc, row, 'materialId', 'dxf-material', definitions.materials))
 
       const stiffnessCell = el(doc, 'td')
       const stiffness = doc.createElement('input')
@@ -1026,12 +1019,6 @@ export function openDxfImportDialog(options = {}) {
     if (lines.chord !== '') {
       reportBox.append(el(doc, 'p', 'bio-dxf-report-line', lines.chord))
     }
-    if (lines.layers.length > 0) {
-      reportBox.append(el(doc, 'p', 'bio-dxf-report-title', t('workbench.dxf.report.layers-header')))
-      for (const line of lines.layers) {
-        reportBox.append(el(doc, 'p', 'bio-dxf-report-line', line))
-      }
-    }
     if (lines.skipped.length > 0) {
       reportBox.append(el(doc, 'p', 'bio-dxf-report-title', t('workbench.dxf.report.skipped-header')))
       for (const line of lines.skipped) {
@@ -1077,7 +1064,6 @@ export function openDxfImportDialog(options = {}) {
         target: old?.target ?? 'ignore',
         zOffset: old?.zOffset ?? '0',
         sectionId: old?.sectionId,
-        materialId: old?.materialId,
         stiffness: old?.stiffness ?? '',
       }
     })

@@ -16,7 +16,8 @@
  *    scene + 正交相机，每帧复制主相机朝向），不是一张固定方向的小图。
  *    P160 用户要求：去掉左上角 HUD 图例、把坐标轴移到左上角。
  *  - 组：构件 / 板墙 / 未激活幽灵 / 支座 / 荷载 / 标签 / 变形 / 内力旗 / 选中。
- *    选中反馈直接写原批次的顶点色/材质色；选中节点与实体边线挂在「选中」组。
+ *    选中反馈直接写原批次的顶点色/材质色；线框选中构件/板轮廓另叠一层
+ *    3px 实线（无光晕、只含选中集合）；选中节点与实体边线挂在「选中」组。
  *  - 画布底部一行（`.bio-vbottom`）：左侧定宽坐标读数 + 32px 命令 HUD
  *    （`.bio-vprompt`）+ 建模提示条（`.bio-vhint`，两个 `prompt.js` 实例）。
  *    **点画**的下一步/长度/取消写建模提示条，命令/求解/错误写命令 HUD；
@@ -103,6 +104,7 @@ import {
   displacementMismatch,
   elementEndCurve,
   hermiteTangents,
+  nodeOrderIndex,
   rotationAt,
 } from './deformation.js'
 import {
@@ -180,6 +182,11 @@ import {
   removedCascadedTotal,
 } from './delete-flow.js'
 import { buildModelDisplay, buildSurfaceDisplay, displayPath } from './display.js'
+import {
+  createFatLineIndex,
+  createFatLineLayer,
+  selectedFatLineSegmentsFromIndex,
+} from './fat-line.js'
 import { defaultTypeColorMap, modelColorMap } from './model-color.js'
 import {
   formatCoordinate,
@@ -243,9 +250,11 @@ import {
 import {
   createJointRequest,
   deleteJointRequest,
+  deleteJointsBatchRequest,
   isolatedJointsOf,
   jointIsReferenced,
   jointPointOf,
+  referencedJointIdsOf,
   linkSegmentsOf,
   memberEndPointsOf,
   memberPointList,
@@ -297,6 +306,7 @@ import {
   buildArrowLineRow,
   buildContourPoints,
   buildDeformedLine,
+  buildFatLineSelection,
   buildFlatPlateMesh,
   buildForceFlag,
   buildLabel,
@@ -327,10 +337,14 @@ import {
   SELECTION_ACTIONS,
   contextMenuFor,
   deleteOperationsFor,
+  invertVisibleMembers,
+  isolateVisibleMembers,
+  isolateVisibleNodes,
   readSelection,
   summarizeSelection,
+  viewMenuFor,
 } from './selection-actions.js'
-import { store } from './store.js'
+import { broadcastSelectionChanged, store } from './store.js'
 import { createReusableResultBatch } from './result-reuse.js'
 import { solidDisplayPath } from './solid-display.js'
 import {
@@ -381,6 +395,12 @@ import {
  * 订阅者（`index.js`）不该跟着重订；实例只负责在状态真的变了时 `notify`。
  */
 let activeViewportCommands = null
+
+/**
+ * 选中粗线层的保护阈值：超过这个选中构件数仍只用顶点变色，避免一次
+ * 框选全模型时重建超大的 `LineSegments2` 几何。当前模型通常为几千构件。
+ */
+const SELECTION_LINE_MAX_MEMBERS = 5000
 
 /**
  * 单位系统切换的**重绘信号**（显示层状态，不进 store）。
@@ -520,6 +540,15 @@ export const viewportCommands = {
   /** @returns {'xy'|'xz'|'yz'|null} 当前工作平面轴；没有视口时 null */
   workplaneAxis() {
     return activeViewportCommands?.workplaneAxis() ?? null
+  },
+  /**
+   * 当前编组高亮的连接 / 节点成员（只影响绘制，不属于选择集）。
+   *
+   * 功能区「隐藏选中」要把它们和构件一起隐藏；没有视口时返回空集合。
+   * @returns {{members:number[], links:number[], jointIds:number[]}}
+   */
+  groupHighlight() {
+    return activeViewportCommands?.groupHighlight?.() ?? { members: [], links: [], jointIds: [] }
   },
   /** @returns {string|null} 当前工作平面名（不含“工作平面：”前缀）；没有视口时 null */
   workplaneLabel() {
@@ -1447,6 +1476,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let gridTween = null
 
     const palette = createPalette()
+
+    /**
+     * 选中构件的单层 3px 粗线层（仅线框模式）。
+     *
+     * 普通构件仍走 1px 批次；这里只画选中集合，选择变化时重建一次，不随
+     * 每帧增长。当前不加光晕层，几何与 draw call 都只有一份；选中数超过
+     * {@link SELECTION_LINE_MAX_MEMBERS} 时退回仅顶点变色。
+     */
+    const selectionLineLayer = createFatLineLayer({
+      layers: ['core'],
+      create: (_kind, positions) => {
+        const object = buildFatLineSelection(positions, palette.selectionLine)
+        if (object === null) return null
+        // 普通构件之后画，压在 1px 底线上；深度仍参与遮挡。
+        object.renderOrder = 11
+        return { object, dispose: () => object.geometry.dispose() }
+      },
+      add: (object) => scene.add(object),
+      remove: (object) => scene.remove(object),
+    })
     /**
      * 轴线叠加层（ADR-0070 M1）：**整场一个** `LineSegments` 批次。
      *
@@ -1649,6 +1698,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     let groupHighlight = { members: [], links: [], jointIds: [] }
     /**
+     * 视口清空选择时把空选择再广播一次：正常有构件选中的情况 `store.select`
+     * 已经广播；但“编组只有节点/连接成员”或成员全被隐藏时，视口选择本来
+     * 就是空的，点空白不会产生选择变化，工作台会一直以为编组还选中着。
+     */
+    const broadcastClearedGroupSelection = () => {
+      if (groupHighlight.links.length > 0 || groupHighlight.jointIds.length > 0) {
+        broadcastSelectionChanged()
+      }
+    }
+    /**
      * 屏幕空间拾取索引的缓存。
      *
      * 失效条件有两条：**批次对象换了**（几何/模式变化重建了 `wireObjects`）
@@ -1790,6 +1849,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let snapSourceCacheAxesGeometry
     let snapSourceCacheShowAxes
     let snapSourceCacheHiddenAxes
+    let snapSourceCacheHiddenNodes
     let snapSourceCacheReferencesGeometry
     let snapSourceCacheShowReferences
     let snapSourceCacheValue = null
@@ -2214,7 +2274,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const docMemberOf = (member) => docMembers.get(member?.id)
 
     const isPlateMember = (member) => {
-      if (member?.type === 'shell4') return true
+      if (member?.type === 'shell4' || member?.type === 'shell3') return true
       const kind = docMemberOf(member)?.kind
       return kind === 'surface'
     }
@@ -2450,6 +2510,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 当前多选的结点 id 集合。 */
     const selectedNodeIdList = () => (Array.isArray(store.selectedNodes) ? store.selectedNodes : [])
     const selectedMemberSet = () => new Set(selectedMemberIds())
+    const hiddenAxisSet = () => normalizeMemberIds(store.hiddenAxisIds)
+    /** 当前逐节点隐藏集合（joint id；与整类 showNodes 取与）。 */
+    const hiddenJointSet = () =>
+      store.hiddenJointIds instanceof Set
+        ? store.hiddenJointIds
+        : normalizeMemberIds(store.hiddenJointIds)
 
     /**
      * 当前隐藏构件集合（`store.hiddenMemberIds` 的规范化快照）。
@@ -2582,6 +2648,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (gateEpoch === storeEpoch) return selectionGate
       gateEpoch = storeEpoch
       selectionGate.setHidden('member', hiddenMemberSet())
+      // 连接在 v7 是 members[].kind==='link'，逐对象隐藏与构件共用一组 id。
+      selectionGate.setHidden('link', hiddenMemberSet())
+      selectionGate.setHidden('node', hiddenJointSet())
       selectionGate.setUnavailable('member', inactiveMemberSet())
       selectionGate.setKindHidden('node', store.showNodes === false)
       selectionGate.setModelLocked(store.locked === true)
@@ -3157,62 +3226,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     // ── 模型重建 ───────────────────────────────────────────
     /**
-     * 构件 id → 端点节点 id（线框模式给它们上高亮色）。
-     *
-     * 单根构件的旧实现只接受一个 id；多选后保留这个内部形态，由
-     * `selectedWireNodeIds()` 做并集。
-     */
-    const selectedNodeIdsOf = (memberId) => {
-      if (memberId === null || memberId === undefined) return []
-      const member = geometryMemberById(memberId)
-      if (member === undefined || isPlateMember(member)) return []
-      if (!Array.isArray(member.nodeIds)) return []
-      return member.nodeIds.slice(0, 2).filter((nodeId) => Number.isFinite(nodeId))
-    }
-
-    /** 高亮节点 id 的并集 = 显式选中的结点 + 所有选中构件的端点。 */
-    const selectedWireNodeIds = () => {
-      const ids = new Set(selectedNodeIdList())
-      for (const memberId of selectedMemberIds()) {
-        for (const nodeId of selectedNodeIdsOf(memberId)) ids.add(nodeId)
-      }
-      return [...ids]
-    }
-
-    /**
-     * 选中构件的端点 + 显式选中的结点（结点 id + 坐标）。
+     * 显式选中的结点（结点 id + 坐标）。
      *
      * 线框模式用它们画**更大更亮**的点：结点材质是全局像素尺寸，想让选中
-     * 结点变大只能单独一批（`buildWireSelectionNodes`）。
+     * 结点变大只能单独一批（`buildWireSelectionNodes`）。选中的构件端点
+     * 不在此列；需要显式选中端点时走「选择构件端点」。
      */
     const selectedNodeDescriptors = () => {
       const nodes = []
       const seen = new Set()
-      const push = (id, coords) => {
-        if (!Array.isArray(coords)) return
-        // 派生 IR 缺 nodeIds 时用坐标做键：—1/-2 只是占位，不该互相覆盖。
-        const key = Number.isFinite(id) && id > 0 ? `i${id}` : `c${coords.join(',')}`
-        if (seen.has(key)) return
-        seen.add(key)
-        nodes.push({ id: Number.isFinite(id) ? id : nodes.length + 1, coords })
-      }
       for (const nodeId of selectedNodeIdList()) {
+        if (seen.has(nodeId)) continue
+        seen.add(nodeId)
         // 孤立结点没有派生几何：坐标从 `document.joints` 取。
-        push(nodeId, coordsByNodeId.get(nodeId) ?? jointPointOf(store.document, nodeId))
-      }
-      for (const memberId of selectedMemberIds()) {
-        const member = geometryMemberById(memberId)
-        if (member === undefined || isPlateMember(member)) continue
-        // 每根构件只查一次端点 id：push 与"是否为空"判断共用同一个结果。
-        const nodeIds = selectedNodeIdsOf(memberId)
-        for (const nodeId of nodeIds) {
-          push(nodeId, coordsByNodeId.get(nodeId))
-        }
-        // 派生 IR 没有 nodeIds 时退回端点坐标：这里的 id 只用于"整批置亮"。
-        if (nodeIds.length === 0) {
-          push(-1, member.from)
-          push(-2, member.to)
-        }
+        const coords = coordsByNodeId.get(nodeId) ?? jointPointOf(store.document, nodeId)
+        if (!Array.isArray(coords)) continue
+        nodes.push({ id: nodeId, coords })
       }
       return nodes
     }
@@ -3231,8 +3260,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const addSupportAxesTriads = () => {
       if (store.geometry === null) return
+      const hidden = hiddenJointSet()
       // 局部系是结点属性：有 csys 的结点各画三支局部轴（即使没有支座）。
       for (const [jointId, csys] of jointCsysAxisBases()) {
+        if (hidden.has(jointId)) continue
         const coords = coordsByNodeId.get(jointId)
         if (!Array.isArray(coords)) continue
         const triad = buildSupportAxesTriad(csys, coords, G.SUPPORT_AXES_LENGTH, palette)
@@ -3245,7 +3276,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (store.geometry === null || !store.showSupports) return
       // 数据源是**结点属性**（ADR-0057）：`supportJointsOf` 从 `document.joints`
       // 取 `{ joint, support, csys }`；坐标按 joint id（== 派生结点编号）取。
-      const records = supportJointsOf(store.document)
+      const hidden = hiddenJointSet()
+      const records = supportJointsOf(store.document).filter(
+        (record) => !hidden.has(record.joint),
+      )
       const unit = Math.max(0.16, Math.min(1.2, extent * 0.05))
       if (displayPath(store.displayMode) !== 'solid') {
         const built = buildWireSupports(records, coordsByNodeId, unit, palette.wireSupport)
@@ -3298,10 +3332,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const rebuildIsolatedNodes = () => {
       clearGroup(groups.anchors)
-      const nodes = isolatedJointsOf(store.document).map((joint) => ({
-        id: joint.id,
-        coords: joint.coords,
-      }))
+      const hidden = hiddenJointSet()
+      const nodes = isolatedJointsOf(store.document)
+        .filter((joint) => !hidden.has(joint.id))
+        .map((joint) => ({
+          id: joint.id,
+          coords: joint.coords,
+        }))
       if (nodes.length === 0) return
       const built = buildWireNodes(nodes, {}, palette.wireNode)
       if (built !== null) groups.anchors.add(built.object)
@@ -3328,7 +3365,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       clearGroup(groups.links)
       linkSegments = []
       // v7：连接 = `members[].kind === 'link'`，两端是 joint id。
-      const segments = linkSegmentsOf(store.document)
+      // 隐藏构件的集合同样可能包含连接 id；隐藏连接不画线、不参与编组高亮。
+      const hidden = hiddenMemberSet()
+      const segments = linkSegmentsOf(store.document).filter((segment) => !hidden.has(segment.id))
       // P313：连接不再是一根直线，而是"两端直线 + 中间弹簧"。弹簧折线由
       // `linkSpringPolyline` 纯函数给出（圈数/幅度/正交基可测），这里只把
       // 折线拆成线段对，与选中/编组高亮一起写进同一个顶点色批次。
@@ -3376,9 +3415,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 选中 / 编组高亮的连接线（共享材质，逐次重建几何）。 */
     /** 编组节点成员（joint id）→ 画点标记；与连接高亮一起进 `groups.selection`。 */
     const rebuildGroupNodeMarkers = () => {
-      if (groupHighlight.jointIds.length === 0) return
+      if (groupHighlight.jointIds.length === 0 || store.showNodes === false) return
+      const hiddenNodes = hiddenJointSet()
       const nodes = []
       for (const jointId of groupHighlight.jointIds) {
+        if (hiddenNodes.has(jointId)) continue
         const coords = jointPointOf(store.document, jointId)
         if (coords === undefined) continue
         nodes.push({ id: jointId, coords })
@@ -3460,7 +3501,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const localAxesNodeEntries = () => {
       if (store.showNodes === false) return []
       const geometry = store.geometry
-      const nodes = geometry?.nodes ?? []
+      const hidden = hiddenJointSet()
+      const nodes = (geometry?.nodes ?? []).filter(
+        (node) => node !== null && typeof node === 'object' && !hidden.has(node.id),
+      )
       const custom = jointCsysAxisBases()
       const entries = []
       // 自定义轴的节点排在前面：批次只按一个数组上传，顺序不影响画面；
@@ -3937,13 +3981,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               node !== null &&
               typeof node === 'object' &&
               node.isJoint !== false &&
-              Array.isArray(node.coords),
+              Array.isArray(node.coords) &&
+              !hiddenJointSet().has(node.id),
           ),
           // 多选：实体高亮按集合着色（`updateSelection` 再按集合换材质），
           // 线框模式把集合直接交给颜色数组（`selectedIds`）。
           selectedId: store.selection,
           selectedIds: selectedMemberSet(),
-          selectedNodeIds: selectedWireNodeIds(),
+          // 节点选中态不写基础 node 批次的顶点色：节点批次只在模型重建时
+          // 生成，若把选中色写进去，随后取消选择（只走 updateSelection，不
+          // 重建模型）会留下“选中色”残影。选中节点统一由选择层的独立
+          // Points 批次 + 实体抓手绘制，取消选择时随 groups.selection 清掉。
+          selectedNodeIds: [],
           inactiveIds: inactive,
           // 隐藏构件在这一层统一不建图元（含体块/面的多个视口对象），
           // 拾取、框选、包围盒因此都不会碰到它们。
@@ -4070,6 +4119,50 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 包围盒顺手更新（隐藏面后模型范围会变小）；但**不重新 fit 相机**——
      * 切显示模式不该把用户当前视角弹走。
      */
+    /**
+     * 只重建节点相关批次（隐藏节点变化时用）。
+     *
+     * 隐藏节点不应为了一根节点把 10 万构件的线框/实体全建一遍；但节点批次、
+     * 孤立锚点、支座符号、节点荷载、局部轴、编组节点标记与结果节点云图都
+     * 依赖 hiddenJointIds，必须在同一次 sync 里更新。构件/板批次与截面缓存
+     * 保持不动。
+     */
+    const rebuildNodeVisibility = () => {
+      const old = wireObjects.nodes
+      if (old !== null && old !== undefined) {
+        groups.members.remove(old.object)
+        const at = framePickables.indexOf(old.object)
+        if (at >= 0) framePickables.splice(at, 1)
+        disposeObject(old.object)
+      }
+      const hidden = hiddenJointSet()
+      const nodes = (store.geometry?.nodes ?? []).filter(
+        (node) =>
+          node !== null &&
+          typeof node === 'object' &&
+          node.isJoint !== false &&
+          Array.isArray(node.coords) &&
+          !hidden.has(node.id),
+      )
+      const built =
+        store.showNodes !== false && nodes.length > 0
+          ? buildWireNodes(nodes, { selectedIds: [] }, palette.wireNode)
+          : null
+      wireObjects = { ...wireObjects, nodes: built }
+      if (built !== null) {
+        groups.members.add(built.object)
+        if (displayPath(store.displayMode) !== 'solid') framePickables.push(built.object)
+      }
+      pickables = [...framePickables, ...surfacePickables]
+      rebuildRestraints()
+      rebuildIsolatedNodes()
+      rebuildLoads()
+      rebuildLocalAxes()
+      if (store.resultView !== 'none') rebuildResults()
+      updateSelection()
+      requestRender()
+    }
+
     const rebuildSurfaces = () => {
       if (store.geometry === null) return
       clearGroup(groups.plates)
@@ -4423,6 +4516,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 荷载挂在哪根构件上：结点荷载是 `load.member` 的端部，线/面荷载就是
         // `load.member` 本身。构件隐藏后它们没有可见的依附对象。
         if (hidden.has(load.member)) continue
+        if (
+          (load.kind === 'nodal' || load.kind === 'displacement') &&
+          hiddenJointSet().has(load.joint)
+        ) {
+          continue
+        }
         if (load.kind === 'nodal') {
           const point = L.resolveNodalPoint(load, store.document)
           if (point === null) {
@@ -4861,9 +4960,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           if (surfacePath === 'hidden') continue
           const corners = cornersOf(member)
           const nodeIds = member.nodeIds ?? []
-          if (corners === null || nodeIds.length < 4) continue
+          const cornerCount = nodeIds.length
+          // 面单元既可能是四边形壳（shell4）也可能三角形壳（shell3）；
+          // surfaceMeshData 两种都支持，不能在这里把三角形静默丢掉。
+          if (corners === null || (cornerCount !== 3 && cornerCount !== 4)) continue
           const points = []
-          for (let index = 0; index < 4; index += 1) {
+          for (let index = 0; index < cornerCount; index += 1) {
             const point = displacedPoint(
               nodesByNodeId.get(nodeIds[index]),
               displacements,
@@ -4877,10 +4979,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             }
             points.push(point)
           }
-          if (points.length !== 4) continue
-          // 四个角点各自的云图值（与框架结点用同一份 values / range / mode）。
+          if (points.length !== cornerCount) continue
+          // 角点各自的云图值（与框架结点用同一份 values / range / mode）。
           const cornerValues =
-            range === null ? null : [0, 1, 2, 3].map((index) => values[nodeIds[index] - 1])
+            range === null
+              ? null
+              : Array.from({ length: cornerCount }, (_, index) => {
+                  const node = nodesByNodeId.get(nodeIds[index])
+                  return values[nodeOrderIndex(node)]
+                })
           // 半透 / 填充 / 实体：按**位移后的角点**建面，顶点色与框架变形线同源。
           // 不在这里乘 `scale`——`displacedPoint` 已经乘过，再乘会双重放大。
           // 半透在变形图里与填充共用已半透明的 `deformedSurface` 材质。
@@ -4935,8 +5042,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           }
           let colors = null
           if (range !== null) {
-            const startValue = values[node0.id - 1]
-            const endValue = values[node1.id - 1]
+            const startValue = values[nodeOrderIndex(node0)]
+            const endValue = values[nodeOrderIndex(node1)]
             colors = gradientVertexColors(curvePoints.length, startValue, endValue, range, { mode })
           }
           addDeformedPolyline(curvePoints, colors)
@@ -4995,8 +5102,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const curvePoints = G.hermiteCurvePoints(p0, p1, m0, m1, 24)
         let colors = null
         if (range !== null) {
-          const startValue = values[node0.id - 1]
-          const endValue = values[node1.id - 1]
+          const startValue = values[nodeOrderIndex(node0)]
+          const endValue = values[nodeOrderIndex(node1)]
           colors = gradientVertexColors(curvePoints.length, startValue, endValue, range, { mode })
         }
         addDeformedPolyline(curvePoints, colors)
@@ -5008,11 +5115,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 仍由「点显示」独立控制，但"结果云图"不该只剩几个孤立彩点 + 一条色标。
         // P334：「点显示=隐藏」时点结果也一起藏——用户点的是"隐藏点"，不是
         // "只隐藏未变形的点"；框架/面的变形线不受影响。
+        const hiddenResultNodes = hiddenJointSet()
         for (const node of nodes) {
           if (node === null || typeof node !== 'object') continue
+          // 结点隐藏后结果云图的点也一起藏；否则隐藏节点上会留下一个
+          // 彩色结果点，重新显示后位置又对不上。
+          if (hiddenResultNodes.has(node.id)) continue
           const point = displacedPoint(node, displacements, dofs, scale, warnOnce)
           if (point === undefined) continue
-          const nodeValue = values[node.id - 1]
+          const nodeValue = values[nodeOrderIndex(node)]
           if (!Number.isFinite(nodeValue)) continue
           contourNodes.push(point)
           contourNodeValues.push(nodeValue)
@@ -5808,9 +5919,34 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 端点并集一次画完。恢复时每次都用 `selectedSet` 重算，不缓存"上一次
      * 选中颜色"——缓存一旦漏清，就会串到下一根构件上。
      *
-     * 选中反馈只用这批**就地颜色**，不再叠加胖线/发光层：大选集时每段高亮
-     * 再生成两套 `LineSegments2` 几何并做 additive 光晕，开销远大于变色本身。
+     * 颜色之外再叠一层**单层 3px 实线**（无光晕）：只含选中的构件 / 板轮廓，
+     * 普通构件仍走 1px 批次；选择变化时重建一次。选中数超过保护阈值时仍只
+     * 用顶点变色，避免框选超大规模时重建粗线几何。
      */
+    let selectionLineIndex = null
+    let selectionLineIndexMembers = null
+    let selectionLineIndexPlates = null
+
+    /** 选中构件 / 板轮廓的 3px 粗线端点；按批次引用缓存索引，选择变化只查表。 */
+    const selectionLinePositions = (selectedIds) => {
+      if (selectedIds.size === 0) return new Float32Array(0)
+      const membersBatch = wireObjects.members
+      const platesBatch = wireObjects.plates
+      if (
+        selectionLineIndex === null ||
+        selectionLineIndexMembers !== membersBatch ||
+        selectionLineIndexPlates !== platesBatch
+      ) {
+        const entries = []
+        if (membersBatch !== null) entries.push(...membersBatch.descriptors)
+        if (platesBatch !== null) entries.push(...platesBatch.descriptors)
+        selectionLineIndex = createFatLineIndex(entries)
+        selectionLineIndexMembers = membersBatch
+        selectionLineIndexPlates = platesBatch
+      }
+      return selectedFatLineSegmentsFromIndex(selectionLineIndex, selectedIds)
+    }
+
     const updateWireSelection = () => {
       const selectedIds = selectedMemberSet()
       if (wireObjects.members !== null) {
@@ -5836,9 +5972,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const batch = buildWireSelectionNodes(nodes, palette.wireNodeSelected)
         if (batch !== null) groups.selection.add(batch)
       }
+      // 选中粗线：单层 3px 实线；大选集退回仅变色。
+      if (selectedIds.size > SELECTION_LINE_MAX_MEMBERS) {
+        selectionLineLayer.update(new Float32Array(0))
+      } else {
+        selectionLineLayer.update(selectionLinePositions(selectedIds))
+      }
     }
 
     const updateSelection = () => {
+      // 粗线层直接挂 scene，不随 clearGroup 释放；先清掉旧模式留下的线，
+      // 线框模式在 updateWireSelection 里按当前集合重建。
+      selectionLineLayer.clear()
       clearGroup(groups.selection)
       if (displayPath(store.displayMode) !== 'solid') {
         updateWireSelection()
@@ -5889,18 +6034,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const line = new THREE.LineSegments(edges, palette.edge)
         groups.selection.add(line)
 
-        const member = geometryMemberById(mesh.userData.memberId)
-        if (member !== undefined) {
-          if (isPlateMember(member)) {
-            const corners = cornersOf(member)
-            if (corners !== null) for (const corner of corners) addHandle(corner)
-          } else {
-            addHandle(member.from)
-            addHandle(member.to)
-          }
-        }
       }
-      // 只选结点（例如框选没框到构件但框住了结点）：也给出可见的抓手。
+      // 只有显式选中的结点才画抓手；选中构件只高亮边线，不把端点伪装成
+      // 已选结点（否则用户无法分辨“构件端点”与“选中的节点”）。
       for (const nodeId of nodeIds) addHandle(coordsByNodeId.get(nodeId))
       rebuildLinks(highlightedLinkIds())
       rebuildGroupNodeMarkers()
@@ -7052,6 +7188,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const axesGeometry = store.axesGeometry ?? null
       const showAxes = store.showAxes !== false
       const hiddenAxes = store.hiddenAxisIds ?? null
+      const hiddenNodes = hiddenJointSet()
       // M2：参照捕捉源（只读显示层）。显隐与显示层同一口径；参照几何 /
       // 全局开关变化时也必须重建捕捉源（不依赖文档引用变化）。
       const referencesGeometry = store.referencesGeometry ?? null
@@ -7063,12 +7200,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         snapSourceCacheAxesGeometry === axesGeometry &&
         snapSourceCacheShowAxes === showAxes &&
         snapSourceCacheHiddenAxes === hiddenAxes &&
+        snapSourceCacheHiddenNodes === hiddenNodes &&
         snapSourceCacheReferencesGeometry === referencesGeometry &&
         snapSourceCacheShowReferences === showReferences
       ) {
         return snapSourceCacheValue
       }
-      const nodes = collectSnapNodes({ document, nodes: geometry?.nodes })
+      const nodes = collectSnapNodes({ document, nodes: geometry?.nodes }).filter(
+        (node) => !hiddenNodes.has(node.id),
+      )
       const members = Array.isArray(document?.members) ? document.members : []
       const axes = Array.isArray(document?.axes) ? document.axes : []
       snapSourceCacheDocument = document
@@ -7076,6 +7216,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       snapSourceCacheAxesGeometry = axesGeometry
       snapSourceCacheShowAxes = showAxes
       snapSourceCacheHiddenAxes = hiddenAxes
+      snapSourceCacheHiddenNodes = hiddenNodes
       snapSourceCacheReferencesGeometry = referencesGeometry
       snapSourceCacheShowReferences = showReferences
       snapSourceCacheValue = {
@@ -7544,9 +7685,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 都查不到就**不猜**（显示"自由点"），而不是把最近的东西标成端点。
      */
     const resolveLinkPointRef = (point) => {
+      const hiddenNodes = hiddenJointSet()
       const nodes = Array.isArray(store.geometry?.nodes) ? store.geometry.nodes : []
       for (const node of nodes) {
-        if (!Number.isInteger(node?.id)) continue
+        if (!Number.isInteger(node?.id) || hiddenNodes.has(node.id)) continue
         if (distance3(node.coords, point) < DRAW_NODE_TOLERANCE) return { kind: 'node', id: node.id }
       }
       const document = store.document
@@ -7563,6 +7705,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       const isolated = isolatedJointsOf(document)
       for (const candidate of isolated) {
+        if (hiddenNodes.has(candidate.id)) continue
         if (distance3(candidate.coords, point) < DRAW_NODE_TOLERANCE) {
           return { kind: 'joint', jointId: candidate.id }
         }
@@ -8525,6 +8668,63 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+    /**
+     * 一次删除多个孤立结点（Delete 键与右键菜单「删除」共用）。
+     *
+     * 走 `POST /api/struct/joints/batch-remove`：一条请求 = 一步撤销 = 一次
+     * `document-changed`。旧路径对每个节点各发一条 DELETE + 一次
+     * `refreshDocument()`，1000 个节点就是 1000 次请求 / 1000 次重建。
+     * 删除前仍按当前文档再判一次引用（与单条删除同一竞态防护）：派生结点
+     * 不能被顺手删掉，过滤后剩下的节点一次批量提交。
+     */
+    const deleteJointsByIds = async (ids) => {
+      if (deletingObjects) return false
+      const candidates = Array.isArray(ids)
+        ? [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0)
+        : []
+      if (candidates.length === 0) {
+        showToast(t('struct.viewport.delete-nothing'), 'warn')
+        return false
+      }
+      if (reportLocked('delete')) return false
+      // 引用集合只扫一遍构件表：逐 id 调 `jointIsReferenced` 是 O(id × 构件)。
+      const referenced = referencedJointIdsOf(store.document)
+      const wanted = candidates.filter((id) => !referenced.has(id))
+      if (wanted.length === 0) {
+        // 与单条删除同一条回执：被引用节点不能删。
+        showToast(t('struct.viewport.menu.derived-node'), 'warn')
+        return false
+      }
+      if (wanted.length < candidates.length) {
+        showToast(t('struct.viewport.menu.derived-node'), 'warn')
+      }
+      deletingObjects = true
+      try {
+        const request = deleteJointsBatchRequest(wanted)
+        const result = await requestDraw(request.url, request.method, request.body)
+        if (!result.ok) {
+          // 被构件/板引用时服务端应拒绝：原文显示，不吞成"删除失败"。
+          showToast(issueTextOf(result.payload), 'error')
+          return false
+        }
+        if (
+          store.selectionRef?.kind === 'node' &&
+          wanted.includes(store.selectionRef.id)
+        ) {
+          store.select(null)
+        }
+        await store.refreshDocument()
+        showToast(
+          wanted.length === 1
+            ? t('struct.viewport.delete-isolated-done', { id: wanted[0] })
+            : t('struct.viewport.delete-isolated-batch-done', { count: wanted.length }),
+        )
+        return true
+      } finally {
+        deletingObjects = false
+      }
+    }
+
     const deleteAxesByIds = async (ids) => {
       if (deletingObjects) return false
       const normalized = Array.isArray(ids)
@@ -8554,6 +8754,31 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+    /** 当前选择的摘要（把视口隐藏节点 / 结点显示状态一起纳入端点候选）。 */
+    const selectionSummary = () =>
+      summarizeSelection(readSelection(store), store.document, {
+        hiddenNodes: hiddenJointSet(),
+        showNodes: store.showNodes !== false,
+      })
+
+    /**
+     * 把选中构件的端部节点加入当前选择集（不清掉已选构件 / 已选节点）。
+     *
+     * 端点来自文档 `members[].joints`；隐藏节点、已选节点不重复加入。
+     * 这是会话选择操作，不写文档、不进 undo。
+     */
+    const selectMemberEndpoints = () => {
+      const summary = selectionSummary()
+      const ids = summary.pendingEndpointIds
+      if (ids.length === 0) {
+        toastView.show(t('struct.viewport.select-endpoints-none'), 'warn')
+        return false
+      }
+      store.selectMany({ nodes: ids }, { mode: 'add' })
+      toastView.show(t('struct.viewport.select-endpoints-done', { count: ids.length }))
+      return true
+    }
+
     /**
      * Delete / Backspace：删除**当前选中对象**。
      *
@@ -8561,7 +8786,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 孤立节点各走各的删除器）；没有可删对象时给提示而不是静默。
      */
     const deleteCurrentSelection = async () => {
-      const summary = summarizeSelection(readSelection(store), store.document)
+      const summary = selectionSummary()
       const operations = deleteOperationsFor(summary)
       if (operations.length === 0) {
         showToast(
@@ -8597,16 +8822,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         } else if (operation.action === SELECTION_ACTIONS.deleteLink) {
           await deleteLinkById(operation.ids[0])
         } else if (operation.action === SELECTION_ACTIONS.deleteIsolated) {
-          for (const id of operation.ids) await deleteJointById(id)
+          await deleteJointsByIds(operation.ids)
         } else if (operation.action === SELECTION_ACTIONS.deleteAxes) {
           if (!(await deleteAxesByIds(operation.ids))) return
         }
       }
     }
 
-    /** 右键菜单动作 → 对应删除器（选项来自 `contextMenuFor`，不含占位）。 */
+    /** 右键菜单动作 → 对应删除器 / 视图动作（选项来自 contextMenuFor + viewMenuFor）。 */
     const runSelectionAction = async (action) => {
-      const summary = summarizeSelection(readSelection(store), store.document)
+      const summary = selectionSummary()
       if (action === SELECTION_ACTIONS.deleteMembers) {
         // 与 Delete 键同一口径：右键「删除」也静默级联，不弹确认框。
         await deleteMembersByIds(summary.frameIds, { shell: false, skipConfirm: true })
@@ -8615,9 +8840,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       } else if (action === SELECTION_ACTIONS.deleteLink) {
         await deleteLinkById(summary.linkId)
       } else if (action === SELECTION_ACTIONS.deleteIsolated) {
-        for (const id of summary.isolatedNodeIds) await deleteJointById(id)
+        await deleteJointsByIds(summary.isolatedNodeIds)
       } else if (action === SELECTION_ACTIONS.deleteAxes) {
         await deleteAxesByIds(summary.axisIds)
+      } else if (action === SELECTION_ACTIONS.selectMemberEndpoints) {
+        selectMemberEndpoints()
+      } else if (action === SELECTION_ACTIONS.invertSelection) {
+        invertSelection()
+      } else if (action === SELECTION_ACTIONS.isolateSelection) {
+        isolateSelection()
+      } else if (action === SELECTION_ACTIONS.hideSelected) {
+        hideSelectedMembers()
+      } else if (action === SELECTION_ACTIONS.showAll) {
+        showAllMembers()
       }
     }
 
@@ -9480,6 +9715,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 隐藏/未激活/逐轴隐藏用排序后的 id 串做签名：集合插入顺序变化不算失效。
       const hidden = hiddenKey(store.hiddenMembersForView())
       const inactive = hiddenKey(store.inactiveMemberIds)
+      const hiddenNodes = hiddenKey(store.hiddenJointIds)
       const hiddenAxes = hiddenKey(store.hiddenAxisIds)
       const result = boxActorCache.get(
         {
@@ -9488,6 +9724,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           document,
           hiddenKey: hidden,
           inactiveKey: inactive,
+          hiddenNodesKey: hiddenNodes,
           showNodes,
           axesGeometry,
           showAxes,
@@ -9637,6 +9874,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         )
         return
       }
+      // 框选返回的节点点全部纳入选择集（与构件一起；框到构件不等于吞掉
+      // 框内的节点）。只有**只点选构件**、没有显式选中节点时，才不会高亮
+      // 构件端点——见 `selectedWireNodeIds` / `selectedNodeDescriptors`。
       const candidates = [
         ...picked.segments.map((id) => ({ kind: 'member', id })),
         ...picked.points.map((id) => ({ kind: 'node', id })),
@@ -9850,6 +10090,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           refreshSelectionGate()
           viewportSelection.clear('pointer')
           store.select(null)
+          broadcastClearedGroupSelection()
         }
         return
       }
@@ -9888,7 +10129,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 迁出）：深色值逐字沿用旧色，浅色主题自动换成深字/浅底。
      */
     const buildMenu = () => {
-      const items = contextMenuFor(summarizeSelection(readSelection(store), store.document))
+      const items = [
+        ...contextMenuFor(selectionSummary()),
+        ...viewMenuFor(),
+      ]
       menu.replaceChildren()
       for (const item of items) {
         const button = document.createElement('div')
@@ -9923,6 +10167,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const x = G.clamp(event.clientX - rect.left, 4, Math.max(4, rect.width - 172))
       const y = G.clamp(event.clientY - rect.top, 4, Math.max(4, rect.height - 120))
       overlay.menu.showAt(x, y)
+      // 菜单增加视图动作后可能比旧三项高；按实际尺寸再把底 / 右边拉回视口。
+      const bounds = menu.getBoundingClientRect()
+      if (bounds.bottom > rect.bottom - 4) {
+        menu.style.top = `${Math.max(4, rect.height - bounds.height - 4)}px`
+      }
+      if (bounds.right > rect.right - 4) {
+        menu.style.left = `${Math.max(4, rect.width - bounds.width - 4)}px`
+      }
     }
     const onContextMenu = (event) => {
       // 菜单由 pointerup 决定（区分点击与拖拽）；这里只抑制浏览器原生菜单。
@@ -9957,56 +10209,242 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const applyHiddenSelection = (next, message) => {
       const changed =
         typeof store.setHiddenMembers === 'function' ? store.setHiddenMembers(next) : false
-      if (changed) toastView.show(message)
+      if (changed && typeof message === 'string' && message !== '') toastView.show(message)
       return changed
     }
 
-    /** `H`：把「选中且尚未隐藏」的构件加入隐藏集合（与命令同一判据）。 */
+    /** 写隐藏节点集合；与 `applyHiddenSelection` 同一口径（集合变了才报）。 */
+    const applyHiddenJoints = (next, message) => {
+      const changed =
+        typeof store.setHiddenJoints === 'function' ? store.setHiddenJoints(next) : false
+      if (changed && typeof message === 'string' && message !== '') toastView.show(message)
+      return changed
+    }
+
+    /**
+     * `H`：把「选中且尚未隐藏」的构件 / 节点 / 轴线加入隐藏集合。
+     *
+     * 三类可以同时选中，三套隐藏集合一起写；没有可隐藏对象时按"选中了什么"
+     * 给出可操作原因（不要对只选中节点的用户说"构件已全部隐藏"）。
+     */
     const hideSelectedMembers = () => {
-      const selected = selectedMemberIds()
-      const ids = pendingHide(selected, hiddenMemberSet())
-      if (ids.length === 0) {
-        toastView.show(
-          selected.length === 0
-            ? t('struct.view.hideShow.no-selection')
-            : t('struct.view.hideSelected.why'),
-          'warn',
-        )
+      const selectedLinkId = Number(store.selectedLink)
+      const groupLinks = Array.isArray(groupHighlight?.links) ? groupHighlight.links : []
+      const groupJointIds = Array.isArray(groupHighlight?.jointIds) ? groupHighlight.jointIds : []
+      const selected = [
+        ...selectedMemberIds(),
+        ...(Number.isInteger(selectedLinkId) && selectedLinkId > 0 ? [selectedLinkId] : []),
+        ...groupLinks,
+      ]
+      const selectedNodes = [...selectedNodeIdList(), ...groupJointIds]
+      const selectedAxes = selectedAxisIdList()
+      const hidden = hiddenMemberSet()
+      const hiddenJoints = hiddenJointSet()
+      const hiddenAxes = hiddenAxisSet()
+      const ids = pendingHide(selected, hidden)
+      const nodeIds = pendingHide(selectedNodes, hiddenJoints)
+      const axisIds = pendingHide(selectedAxes, hiddenAxes)
+      if (ids.length === 0 && nodeIds.length === 0 && axisIds.length === 0) {
+        const why =
+          selected.length > 0
+            ? t('struct.view.hideSelected.why')
+            : selectedNodes.length > 0
+              ? t('struct.view.hideSelectedNodes.why')
+              : selectedAxes.length > 0
+                ? t('struct.view.hideAxes.why')
+                : t('struct.view.hideShow.no-selection')
+        toastView.show(why, 'warn')
         return false
       }
-      return applyHiddenSelection(
-        hideMembers(hiddenMemberSet(), ids),
-        t('struct.view.hideSelected.done', { count: ids.length }),
+      // 连接是 members[].kind === 'link'，与构件共用 hiddenMemberIds；
+      // 消息按类型分开回执，避免“隐藏 1 个构件”实际藏的是连接。
+      const linkIds = new Set(
+        (Array.isArray(store.document?.members) ? store.document.members : [])
+          .filter((member) => member?.kind === 'link')
+          .map((member) => Number(member?.id))
+          .filter((id) => Number.isInteger(id) && id > 0),
       )
+      const hiddenLinks = ids.filter((id) => linkIds.has(id))
+      const hiddenComponents = ids.filter((id) => !linkIds.has(id))
+      const messages = []
+      let membersChanged = false
+      let nodesChanged = false
+      let axesChanged = false
+      if (ids.length > 0) {
+        membersChanged = applyHiddenSelection(hideMembers(hidden, ids), '')
+        if (membersChanged) {
+          if (hiddenComponents.length > 0) {
+            messages.push(t('struct.view.hideSelected.done', { count: hiddenComponents.length }))
+          }
+          if (hiddenLinks.length > 0) {
+            messages.push(t('struct.view.hideSelected.linksDone', { count: hiddenLinks.length }))
+          }
+        }
+      }
+      if (nodeIds.length > 0) {
+        nodesChanged = applyHiddenJoints(hideMembers(hiddenJoints, nodeIds), '')
+        if (nodesChanged) {
+          messages.push(t('struct.view.hideSelectedNodes.done', { count: nodeIds.length }))
+        }
+      }
+      if (axisIds.length > 0 && typeof store.setHiddenAxes === 'function') {
+        axesChanged = store.setHiddenAxes(hideMembers(hiddenAxes, axisIds))
+        if (axesChanged) messages.push(t('struct.view.hideAxes.done', { count: axisIds.length }))
+      }
+      if (messages.length > 0) {
+        store.recordLastHidden?.({
+          members: membersChanged ? ids : [],
+          nodes: nodesChanged ? nodeIds : [],
+          axes: axesChanged ? axisIds : [],
+        })
+        toastView.show(messages.join('；'))
+      }
+      return messages.length > 0
     }
 
-    /** `Shift+H`：把「选中且已隐藏」的构件移出隐藏集合。 */
+    /**
+     * `Shift+H`：恢复**最近一次隐藏 / 隔离**的对象（构件、连接、节点、轴线）。
+     *
+     * P339 起隐藏对象会立即移出选择，不能再从当前选择反推“要恢复谁”；
+     * 历史写入 `store.recordLastHidden()`，这里只消费它。恢复后清空历史。
+     */
     const showSelectedMembers = () => {
-      const selected = selectedMemberIds()
-      const ids = pendingShow(selected, hiddenMemberSet())
-      if (ids.length === 0) {
-        toastView.show(
-          selected.length === 0
-            ? t('struct.view.hideShow.no-selection')
-            : t('struct.view.showSelected.why'),
-          'warn',
-        )
+      const history =
+        typeof store.lastHiddenSnapshot === 'function'
+          ? store.lastHiddenSnapshot()
+          : {
+              members: store.lastHiddenMemberIds ?? [],
+              nodes: store.lastHiddenJointIds ?? [],
+              axes: store.lastHiddenAxisIds ?? [],
+            }
+      const hidden = hiddenMemberSet()
+      const hiddenJoints = hiddenJointSet()
+      const hiddenAxes = hiddenAxisSet()
+      const ids = pendingShow(history.members, hidden)
+      const nodeIds = pendingShow(history.nodes, hiddenJoints)
+      const axisIds = pendingShow(history.axes, hiddenAxes)
+      if (ids.length === 0 && nodeIds.length === 0 && axisIds.length === 0) {
+        // 历史里的对象已被其它路径显示掉：清掉过期历史，不留下永远点亮的状态。
+        store.clearLastHidden?.()
+        toastView.show(t('struct.view.showSelected.why'), 'warn')
         return false
       }
-      return applyHiddenSelection(
-        showMembers(hiddenMemberSet(), ids),
-        t('struct.view.showSelected.done', { count: ids.length }),
-      )
+      let membersChanged = false
+      let nodesChanged = false
+      let axesChanged = false
+      if (ids.length > 0) {
+        membersChanged = applyHiddenSelection(showMembers(hidden, ids), '')
+      }
+      if (nodeIds.length > 0) {
+        nodesChanged = applyHiddenJoints(showMembers(hiddenJoints, nodeIds), '')
+      }
+      if (axisIds.length > 0 && typeof store.setHiddenAxes === 'function') {
+        axesChanged = store.setHiddenAxes(showMembers(hiddenAxes, axisIds))
+      }
+      const restored = (membersChanged ? ids.length : 0) +
+        (nodesChanged ? nodeIds.length : 0) +
+        (axesChanged ? axisIds.length : 0)
+      if (restored > 0) {
+        store.clearLastHidden?.()
+        toastView.show(t('struct.view.showSelected.done', { count: restored }))
+        return true
+      }
+      return false
     }
 
-    /** `Shift+A`：清空隐藏集合（"显示全部"）。没有隐藏项时给原因而不是静默。 */
+    /** `Shift+A`：清空隐藏集合（构件 / 节点 / 轴线都显示）。 */
     const showAllMembers = () => {
       const count = hiddenMemberSet().size
-      if (count === 0) {
+      const jointCount = hiddenJointSet().size
+      const axisCount = hiddenAxisSet().size
+      if (count === 0 && jointCount === 0 && axisCount === 0) {
         toastView.show(t('struct.view.showAll.why'), 'warn')
         return false
       }
-      return applyHiddenSelection(new Set(), t('struct.view.showAll.done', { count }))
+      const messages = []
+      if (count > 0 && applyHiddenSelection(new Set(), '')) {
+        messages.push(t('struct.view.showAll.done', { count }))
+      }
+      if (jointCount > 0 && applyHiddenJoints(new Set(), '')) {
+        messages.push(t('struct.view.showAll.nodesDone', { count: jointCount }))
+      }
+      if (axisCount > 0 && typeof store.setHiddenAxes === 'function') {
+        if (store.setHiddenAxes(new Set())) {
+          messages.push(t('struct.view.showAll.axesDone', { count: axisCount }))
+        }
+      }
+      if (messages.length > 0) {
+        store.clearLastHidden?.()
+        toastView.show(messages.join('；'))
+      }
+      return messages.length > 0
+    }
+
+    /**
+     * 反选：在**当前可见的非连接构件**里取补集，替换当前选择。
+     *
+     * 不反选连接 / 节点 / 轴线：它们的选中通道与隐藏范围不同（隐藏 / 显示
+     * 快捷键也只操作构件），混进一次 `selectMany` 会让用户看到"反选后连接
+     * 消失了"这类不可撤销的意外。没有可见构件时给原因而不是清空选择。
+     */
+    const invertSelection = () => {
+      const result = invertVisibleMembers(
+        store.document,
+        selectedMemberIds(),
+        hiddenMemberSet(),
+      )
+      if (result.visibleCount === 0) {
+        toastView.show(t('struct.view.invert.why'), 'warn')
+        return false
+      }
+      store.selectMany({ members: result.next, nodes: [] }, { mode: 'replace' })
+      toastView.show(t('struct.view.invert.done', { count: result.next.length }))
+      return true
+    }
+
+    /** 隔离选中：只保留选中构件 / 连接 / 轴线，其余可隐藏对象全部隐藏。 */
+    const isolateSelection = () => {
+      const selectedNodes = selectedNodeIdList()
+      const result = isolateVisibleMembers(
+        store.document,
+        selectedMemberIds(),
+        store.selectedLink,
+      )
+      const nodeResult = isolateVisibleNodes(store.document, selectedNodes)
+      const selectedAxes = selectedAxisIdList()
+      if (result.kept === 0 && nodeResult.kept === 0 && selectedAxes.length === 0) {
+        toastView.show(t('struct.view.isolate.why'), 'warn')
+        return false
+      }
+      let changed = false
+      if (applyHiddenSelection(new Set(result.hidden), '')) {
+        changed = true
+      }
+      if (applyHiddenJoints(new Set(nodeResult.hidden), '')) {
+        changed = true
+      }
+      const allAxisIds = Array.isArray(store.axesGeometry)
+        ? store.axesGeometry
+            .map((axis) => Number(axis?.id))
+            .filter((id) => Number.isInteger(id) && id > 0)
+        : []
+      const hiddenAxes = allAxisIds.filter((id) => !selectedAxes.includes(id))
+      if (hiddenAxes.length > 0 && typeof store.setHiddenAxes === 'function') {
+        if (store.setHiddenAxes(new Set(hiddenAxes))) changed = true
+      }
+      if (changed) {
+        store.recordLastHidden?.({
+          members: result.hidden,
+          nodes: nodeResult.hidden,
+          axes: hiddenAxes,
+        })
+        toastView.show(
+          t('struct.view.isolate.done', {
+            count: result.kept + nodeResult.kept + selectedAxes.length,
+          }),
+        )
+      }
+      return changed
     }
 
     const onKeyDown = (event) => {
@@ -10135,6 +10573,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         refreshSelectionGate()
         viewportSelection.clear('keyboard')
         store.select(null)
+        broadcastClearedGroupSelection()
       }
     }
 
@@ -10146,8 +10585,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * resize 后发 `resize` 事件；旧路径仍由本地 `resize()` 完成全部步骤。
      */
     const applyViewportSize = (width, height) => {
-      // 保留的 LineMaterial 以 CSS px 记线宽，窗口/面板尺寸变化时同步
-      // resolution（当前选中不再用胖线，但仍保持线材质状态一致）。
+      // 选中粗线的 LineMaterial 以 CSS px 记线宽，窗口/面板尺寸变化时同步
+      // resolution，保证 3px 粗细在不同窗口尺寸下不漂移。
       palette.setLineResolution(width, height)
       // 画布尺寸变了，捕捉标记的屏幕位置也变了：先收起，下一次 pointermove
       // 按新尺寸重算（避免标记停在旧像素上）。
@@ -10408,7 +10847,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 隐藏集合的签名用**排序后**的 id（`visibility.js` 的 `hiddenKey`）：
       // 插入顺序变化（先隐藏 A 再 B / 先 B 再 A）不算变化，否则会白重建一遍。
       const hiddenSignature = hiddenKey(store.hiddenMemberIds)
+      // 结点隐藏也改变模型显示（结点批次 / 支座符号 / 节点荷载 / 孤立锚点 /
+      // 编组节点标记），必须和构件隐藏走同一条全量重建路径；否则只是"不可选"，
+      // 画面上仍留着节点。
+      const hiddenNodesSignature = hiddenKey(store.hiddenJointIds)
       const hiddenChanged = hiddenSignature !== last.hidden
+      const hiddenNodesChanged = hiddenNodesSignature !== last.hiddenNodes
       const solutionChanged = store.solution !== last.solution
       const caseChanged = store.caseName !== last.caseName
       // 荷载显示样式（需求 5）：与结果 `caseName` 是两个独立选择。荷载层只看
@@ -10568,6 +11012,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         viewResetRevision: resetRevision,
         inactive: inactiveKey,
         hidden: hiddenSignature,
+        hiddenNodes: hiddenNodesSignature,
         // 云图签名（不是布尔）：provider 重跑后数据变了也要触发重画。
         cloud: cloudKeyNow,
         unitSystemRevision,
@@ -10670,6 +11115,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           axesGeometryChanged ||
           showAxesChanged ||
           hiddenAxesChanged ||
+          hiddenNodesChanged ||
           referencesGeometryChanged ||
           showReferencesChanged ||
           fullModelRebuild ||
@@ -10683,6 +11129,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             axesGeometryChanged ||
             showAxesChanged ||
             hiddenAxesChanged ||
+            hiddenNodesChanged ||
             referencesGeometryChanged ||
             showReferencesChanged
           ) {
@@ -10706,6 +11153,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const message = error instanceof Error ? error.message : String(error)
         warnOnce(t('struct.viewport.rebuild-warning', { message }))
       }
+      // 隐藏节点只重建节点相关批次；不重跑构件/板/截面全量重建。
+      if (!fullModelRebuild && hiddenNodesChanged) rebuildNodeVisibility()
       // 轴线批次：独立于派生模型（轴线不参与分析），只按自己的显隐/选择重建。
       if (axesNeedRebuild) rebuildAxes()
       // 参照批次：独立于派生模型（只读显示层），只按自己的显隐重建。
@@ -11333,6 +11782,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       workplaneLabel: () => workplaneLabel(),
       prompt,
       toast: (message, tone) => toastView.show(message, tone),
+      groupHighlight: () => ({
+        members: [],
+        links: [...groupHighlight.links],
+        jointIds: [...groupHighlight.jointIds],
+      }),
       toggleDraw: (mode) => toggleDraw(mode),
       drawState: () => drawState,
       // ADR-0070 M2：轴线命令栈的视口入口（命令 provider 唯一依赖的窄接口）。
@@ -11503,6 +11957,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         controls.removeEventListener('change', onControlsChange)
         controls.dispose()
       }
+      selectionLineLayer.dispose()
       clearAll()
       // 共享的截面几何在 Mesh 都摘掉之后再释放，避免“缓存已 dispose、画面
       // 还引用它”的瞬间（同工作区反复重建时尤其明显）。

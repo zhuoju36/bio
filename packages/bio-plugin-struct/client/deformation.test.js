@@ -14,6 +14,7 @@ import {
   displacedPoint,
   displacementMismatch,
   hermiteTangents,
+  nodeOrderIndex,
   rotationAt,
 } from './deformation.js'
 
@@ -57,6 +58,18 @@ test('displacedPoint：正常位移按放大系数叠加到结点坐标', () => 
   assert.deepEqual(point, [1, 2, -3])
   // 放大系数非法时按 0 处理（不改动坐标），而不是让整条折线变 NaN。
   assert.deepEqual(displacedPoint(TWO_NODES[0], MATCHING_DISPLACEMENTS, DOFS, Number.NaN), [0, 0, 0])
+})
+
+test('displacedPoint：v8 结点 id 是 joint id 时按 index 取结果，不按 id - 1', () => {
+  const node = { id: 9000002, index: 0, coords: [10, 20, 30] }
+  assert.equal(nodeOrderIndex(node), 0)
+  const point = displacedPoint(
+    node,
+    [0.01, 0.02, -0.03, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    DOFS,
+    100,
+  )
+  assert.deepEqual(point, [11, 22, 27])
 })
 
 test('displacedPoint：位移数组为空或长度不足 → undefined + 一次 warning，不抛', () => {

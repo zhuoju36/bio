@@ -255,7 +255,7 @@ test('拆除未激活成员（来自编组）→ error，文案点名编组', ()
 
 /* ─────────────────── 壳 / 实体：派生前置 fail-closed ─────────────────── */
 
-test('编组含壳 → error，点名组 / 组内构件 / 只支持 2 结点单元 / 替代方案', () => {
+test('编组含壳 → 允许（阶段求解器按线性壳处理，不再作为 2 结点前置拒绝）', () => {
   const report = reportOf(
     baseDocument({
       members: [{ ...shell(1), groupIds: [9] }, { ...frame(2, 4, 8), groupIds: [9] }],
@@ -263,13 +263,8 @@ test('编组含壳 → error，点名组 / 组内构件 / 只支持 2 结点单�
       cases: [stage('第 1 段', { activateGroups: [9] })],
     }),
   )
-  assertError(report, 'stage-group-non-2node', [
-    '板组',
-    '构件 1',
-    '2 结点单元',
-    '一次成型',
-    'P5.2',
-  ])
+  assert.equal(report.ok, true, codes(report).join('、'))
+  assert.ok(!report.issues.some((issue) => issue.code === 'stage-group-non-2node'))
 })
 
 test('编组含实体 → error（同样的 fail-closed 口径）', () => {

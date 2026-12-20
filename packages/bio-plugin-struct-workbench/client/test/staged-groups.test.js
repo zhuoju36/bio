@@ -101,7 +101,7 @@ test('activeMemberIdSet：前 k 阶段并集；未知组不静默当空集', () 
   assert.equal(readStages(broken)[0].problems.length > 0, true)
 })
 
-test('resolved / 空 / 壳-实体组：各自给出可读 problem，不抛异常', () => {
+test('resolved / 空 / 壳组：壳可展开，其余坏组仍给出可读 problem', () => {
   const document = baseDocument({
     members: [
       frame(1, [11]),
@@ -131,7 +131,7 @@ test('resolved / 空 / 壳-实体组：各自给出可读 problem，不抛异常
   })
   const stage = readStages(document)[0]
   const codes = stage.problems.map((issue) => issue.code)
-  assert.ok(codes.includes('stage-group-non-2node'))
+  assert.ok(!codes.includes('stage-group-non-2node'), '壳组现在允许进入阶段，不应再报 2 结点前置')
   assert.ok(codes.includes('stage-group-not-explicit'))
   assert.ok(codes.includes('stage-group-empty'))
   // 已知的框架组成员仍然展开（不因同阶段的坏组把整段当空）：
@@ -215,8 +215,8 @@ test('parseStages：未知组 / resolved 组 / 空组 / 壳组 / 同阶段冲突
   assert.match(empty.error, /没有成员/)
 
   const shell = parseStages(JSON.stringify([{ name: 's', activateGroups: [12] }]), document)
-  assert.match(shell.error, /板组/)
-  assert.match(shell.error, /2 节点单元/)
+  assert.equal(shell.error, undefined)
+  assert.equal(shell.stages?.length, 1)
 
   const both = parseStages(
     JSON.stringify([{ name: 's', activateGroups: [15], deactivates: [3] }]),

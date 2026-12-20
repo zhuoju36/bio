@@ -18,7 +18,7 @@ import { test } from 'node:test'
 import { buildProperties } from '../properties.js'
 import { createGroupCommands } from '../group-commands.js'
 import { createModelTreePanel, buildModelTree } from '../model-tree.js'
-import { createWorkbenchStore } from '../store.js'
+import { GROUP_HIGHLIGHT_EVENT, createWorkbenchStore } from '../store.js'
 import { collectElements, createStubDocument } from './dom-stub.js'
 import { createTestDialogUi } from './dialog-ui-stub.js'
 import { sampleDocumentV6, v7Fixture } from './fixtures.js'
@@ -120,6 +120,62 @@ test('selectGroup：不存在的组 / resolved 组拒绝，不写坏选中', () 
     assert.equal(result.ok, false)
     assert.equal(store.state.selection, null, '拒绝时不清空也不写入选择')
     assert.equal(store.state.groupFilter, null)
+  }
+})
+
+test('隐藏组内成员时，编组选中不回退成单构件，清空选择仍清高亮', () => {
+  const oldWindow = globalThis.window
+  const events = []
+  globalThis.window = {
+    dispatchEvent(event) {
+      events.push(event)
+      return true
+    },
+  }
+  try {
+    const store = createWorkbenchStore()
+    store.setDocument(documentWithMembers())
+    store.applyViewportVisibility({ hiddenMembers: [1], hiddenNodes: [], showNodes: true })
+    const result = store.selectGroup(50)
+    assert.equal(result.ok, true)
+    assert.equal(result.count, 1, '只把可见成员发给视口')
+    // 视口回播的也是可见成员集合：必须保留编组选中，而不是降级成构件。
+    store.setViewportSelection({ members: [2], nodes: [], links: [] })
+    assert.deepEqual(store.state.selection, { kind: 'group', id: 50 })
+    events.length = 0
+    store.setViewportSelection({ members: [], nodes: [], links: [] })
+    assert.equal(store.state.selection, null)
+    const highlight = events.filter((event) => event.type === GROUP_HIGHLIGHT_EVENT).at(-1)
+    assert.ok(highlight, '取消编组选中后仍要派发空高亮')
+    assert.deepEqual(highlight.detail, { members: [], links: [], jointIds: [] })
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window
+    else globalThis.window = oldWindow
+  }
+})
+
+test('视口清空选择时清掉编组节点 / 连接高亮', () => {
+  const oldWindow = globalThis.window
+  const events = []
+  globalThis.window = {
+    dispatchEvent(event) {
+      events.push(event)
+      return true
+    },
+  }
+  try {
+    const store = createWorkbenchStore()
+    store.setDocument(documentWithMembers())
+    store.selectGroup(50)
+    events.length = 0
+    store.setViewportSelection({ members: [], nodes: [], links: [] })
+    const highlight = events.filter((event) => event.type === GROUP_HIGHLIGHT_EVENT).at(-1)
+    assert.ok(highlight, '离开编组选中必须派发一次空高亮')
+    assert.deepEqual(highlight.detail, { members: [], links: [], jointIds: [] })
+    assert.equal(store.state.selection, null)
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window
+    else globalThis.window = oldWindow
   }
 })
 

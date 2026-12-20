@@ -82,6 +82,31 @@ test('describe：表单描述可直接发给浏览器（JSON 往返不变）', a
   assert.deepEqual(JSON.parse(JSON.stringify(views)), views)
 })
 
+test('applyAll：启动时把每个用户层按默认/基线合并后交给运行时；无用户层的跳过', async () => {
+  const { service, applied } = setup({
+    'bio-struct-from-draft': { material: 'C40' },
+    'bio-cad': { inkLayer: '标注层' },
+  })
+  await service.applyAll()
+  assert.deepEqual(
+    applied.map((item) => item.ns),
+    ['bio-struct-from-draft', 'bio-cad'],
+    '只应用有用户层的命名空间，跳过无 schema 与非配置项',
+  )
+  assert.deepEqual(applied[0]?.config, {
+    beamSection: '300x600',
+    levels: 5,
+    material: 'C40',
+    includeGrid: false,
+  })
+  assert.deepEqual(applied[1]?.config, { inkLayer: '标注层' })
+
+  // 没有持久化用户层时不应触发任何应用；默认/base 在插件构造时已经生效。
+  const empty = setup({})
+  await empty.service.applyAll()
+  assert.deepEqual(empty.applied, [])
+})
+
 test('update：只写用户层，不污染基线与默认值', async () => {
   const { service } = setup()
   const before = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!

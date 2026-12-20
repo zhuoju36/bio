@@ -376,14 +376,13 @@ import {
   arrayRequest,
   cloneRequest,
   createMember,
-  groupBatchAssignLockedError,
-  groupBatchAssignRequest,
   groupLockedError,
   groupsRequest,
   jointPatchRequest,
   jointRemoveRequest,
   jointSplitRequest,
   jointsCreateRequest,
+  jointsBatchPatchRequest,
   jointsBatchRemoveRequest,
   linksRequest,
   jointsJoinRequest,
@@ -725,6 +724,23 @@ const BIO_BIM_VIEW_DIST = resolvePackageDistDir(
   '@building-in-one/bio-bim-view',
   import.meta.url,
   resolve(HERE, '../../packages/bio-bim-view'),
+)
+/**
+ * 三维几何对象层与中性 B-Rep 契约：结构分析包的轴网曲线会按裸模块名
+ * `@building-in-one/bio-geo` import（其内部再 import `@building-in-one/bio-geom`）。
+ * 这两个包没有 Node 专用入口依赖，按同一份构建产物下发即可；否则浏览器在
+ * 加载 `/vendor/bio-struct-analysis/index.js` 时会在轴网模块上解析失败，
+ * 连带截面形状注册表也无法就绪。
+ */
+const BIO_GEO_DIST = resolvePackageDistDir(
+  '@building-in-one/bio-geo',
+  import.meta.url,
+  resolve(HERE, '../../packages/bio-geo'),
+)
+const BIO_GEOM_DIST = resolvePackageDistDir(
+  '@building-in-one/bio-geom',
+  import.meta.url,
+  resolve(HERE, '../../packages/bio-geom'),
 )
 
 /** femrs WASM 产物：构建物，不入库，按多个候选路径探测。 */
@@ -1262,8 +1278,24 @@ const startupProfile = applyOverrides(
 // 若未显式配置 DRAFT_MODULE / BIO_DRAFT_MODULE，回退探测随包分发的 @building-in-one/draft-wasm/io。
 if (!process.env[DRAFT_MODULE_ENV]?.trim() && !process.env['BIO_DRAFT_MODULE']?.trim()) {
   const npmDraftIo = resolveOptionalPackageEntry(DRAFT_WASM_IO_SPECIFIER, import.meta.url)
-  if (npmDraftIo !== undefined) {
-    process.env[DRAFT_MODULE_ENV] = npmDraftIo
+  // 开发/源码运行：服务器自身没有安装 @building-in-one/draft-wasm 时，
+  // draft-rs 的构建产物就在仓库的同级目录。夹具/测试不经过这条启动路径；
+  // 运行期导入 DXF 仍只在显式环境变量与这个启动回退之间取一个真实文件。
+  const repoDraftIo =
+    npmDraftIo === undefined
+      ? [
+          resolve(HERE, '../../../draft-rs/pkg/draft_io.js'),
+          resolve(HERE, '../../../../draft-rs/pkg/draft_io.js'),
+          resolve(process.cwd(), 'draft-rs/pkg/draft_io.js'),
+          resolve(process.cwd(), '../draft-rs/pkg/draft_io.js'),
+        ].find((candidate) => existsSync(candidate))
+      : undefined
+  const draftIo = npmDraftIo ?? repoDraftIo
+  if (draftIo !== undefined) {
+    process.env[DRAFT_MODULE_ENV] = draftIo
+    if (npmDraftIo === undefined) {
+      console.log(`[bio-demo] 从仓库发现 draft_io：${draftIo}`)
+    }
   }
 }
 // 套件目录是最后一级回退：只在上面所有显式/本机解析都没命中时才补。
@@ -1326,6 +1358,14 @@ const bootReport = await runtime.apply(startupProfile)
 }
 
 const settings = createSettingsFromRuntime(runtime, createFileStore(DATA_DIR))
+// 设置页保存过的配置不只在当前进程内生效：重启后先应用磁盘上的用户层，
+// 否则 API Key / provider / contextWindow 等会回到 profile 基线，直到用户
+// 再保存一次。单个命名空间校验失败不阻断其余设置应用（错误汇总为一条日志）。
+try {
+  await settings.applyAll()
+} catch (error) {
+  console.warn(`[bio-demo] 应用已保存设置失败：${error instanceof Error ? error.message : String(error)}`)
+}
 
 /**
  * AI 会话与事件日志（ADR-0039）：内存 + `DATA_DIR/ai-sessions/<id>.json` 原子落盘。
@@ -6216,6 +6256,12 @@ async function handleRequest(
         provider: host.ctx.ai.provider,
         providerLabel: host.ctx.ai.providerLabel,
         model: host.ctx.ai.model,
+        ...(host.ctx.ai.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: host.ctx.ai.reasoningEffort }),
+        ...(host.ctx.ai.contextWindow === undefined
+          ? {}
+          : { contextWindow: host.ctx.ai.contextWindow }),
         // 坏 baseUrl 的原因直接下发（不含密钥）：面板不用等“测试连接”才提示。
         ...(host.ctx.ai.baseUrlError === undefined
           ? {}
@@ -6262,6 +6308,36 @@ async function handleRequest(
       } catch (error) {
         json(response, 502, { error: error instanceof Error ? error.message : String(error) })
       }
+      return
+    }
+
+    // 服务商模型目录：供设置页在选择服务商后自动填充模型、思考强度与最大上下文。
+    // 与测试连接共用同一次 `GET /models` 探针，但语义是读取目录、不扣费。
+    if (url.pathname === '/api/ai/models' && request.method === 'GET') {
+      if (!capabilities.ai) {
+        json(response, 503, {
+          ok: false,
+          error: `当前 profile（${profileId}）没有装配 AI 插件。`,
+        })
+        return
+      }
+      const result = await aiVerifyResponse(host.ctx.ai)
+      if (result.body.ok !== true) {
+        json(response, result.status, { ok: false, error: result.body.error ?? '模型目录读取失败' })
+        return
+      }
+      const models =
+        Array.isArray(result.body.modelOptions)
+          ? result.body.modelOptions
+          : (Array.isArray(result.body.models) ? result.body.models : []).map((id) => ({ id }))
+      json(response, 200, {
+        ok: true,
+        provider: host.ctx.ai.provider,
+        providerLabel: host.ctx.ai.providerLabel,
+        model: host.ctx.ai.model,
+        latencyMs: result.body.latencyMs,
+        models,
+      })
       return
     }
 
@@ -8694,6 +8770,62 @@ async function handleRequest(
       return
     }
 
+    // ── 批量指定节点属性（一条命令 = 一步撤销）────────────────────────
+    //
+    //   POST /api/struct/joints/batch-update
+    //   { updates:[{id, patch}, …] }   patch 字段同 PATCH joints/:id
+    //
+    // 与 `members/batch-update` 同一套约定：一次请求 = 一条命令 = 一步撤销；
+    // 全部补丁先校验，再在一次 `store.transaction` 里写入，任一失败零写入。
+    // 必须放在动态 `/api/struct/joints/:id` 路由之前，否则 "batch-update"
+    // 会被当成节点 id（沿用 joints 的锁定态 422 约定）。
+    if (url.pathname === '/api/struct/joints/batch-update') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法批量指定节点属性。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: `${url.pathname} 只接受 POST。`,
+            field: 'method',
+          },
+        })
+        return
+      }
+      if (respondModelLocked(response, documentSession, '批量指定节点属性', 422)) return
+      if (respondSolveInProgress(response, '批量指定节点属性')) return
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const previous = readWorkbenchDocument(host.ctx)
+      const result = jointsBatchPatchRequest(host.ctx.structAnalysis, payload)
+      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
+      const status = result.ok
+        ? 200
+        : 'status' in result && result.status !== undefined
+          ? result.status
+          : 400
+      json(response, status, result)
+      return
+    }
+
     // ── 批量删除节点（一条命令 = 一步撤销）────────────────────────────
     //
     //   POST /api/struct/joints/batch-remove   { ids:[1,2], cascade?:false }
@@ -9621,59 +9753,6 @@ async function handleRequest(
       return
     }
 
-    // ── 按组批量赋值（P7.3）────────────────────────────────────────
-    //
-    //   POST /api/struct/groups/batch-assign
-    //   { groupId, field:'sectionId'|'materialId'|'releases'|'surface', value }
-    //
-    // 把同一个属性值一次性应用到显式编组的全部**适用**成员（面行为只作用面、
-    // 端部释放只作用框架、截面按构件种类与截面用途匹配；材料对三者都适用）。
-    // 一条 `store.transaction` = 一步撤销；不适用的构件逐根写进 `skipped`。
-    //
-    // 锁定态 422（与 groups 端点同一约定）：请求本身合法，只是会话不可写。
-    // 与其它编辑端点一样只在成功时压撤销点。
-    if (url.pathname === '/api/struct/groups/batch-assign') {
-      if (!capabilities.structAnalysis) {
-        json(response, 503, {
-          error: {
-            code: 'capability-missing',
-            message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
-              '（bio-plugin-struct-workbench），无法按组批量赋值。',
-            field: 'document',
-          },
-        })
-        return
-      }
-      if (request.method !== 'POST') {
-        json(response, 405, {
-          error: { code: 'method-not-allowed', message: `${url.pathname} 只接受 POST。`, field: 'method' },
-        })
-        return
-      }
-      if (documentSession.locked) {
-        json(response, 422, { error: groupBatchAssignLockedError() })
-        return
-      }
-      const body = await readBody(request)
-      let payload: unknown
-      try {
-        payload = body ? JSON.parse(body) : {}
-      } catch {
-        json(response, 400, {
-          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
-        })
-        return
-      }
-      const service = host.ctx.structAnalysis
-      if (respondSolveInProgress(response, '按组赋值')) return
-      const previous = readWorkbenchDocument(host.ctx)
-      const result = groupBatchAssignRequest(service, payload)
-      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
-      json(response, result.ok ? 200 : 400, result)
-      return
-    }
-
     // ── 施工阶段（P7.2 / ADR-0024 / ADR-0036）─────────────────────
     //
     //   POST /api/struct/stages { action:'add'|'update'|'remove', caseName?, stageName?, stage? }
@@ -10519,6 +10598,14 @@ async function handleRequest(
       if (pathname.startsWith('/vendor/bio-bim-view/')) {
         const name = safe(pathname.slice('/vendor/bio-bim-view/'.length))
         return name === null ? null : join(BIO_BIM_VIEW_DIST, name)
+      }
+      if (pathname.startsWith('/vendor/bio-geo/')) {
+        const name = safe(pathname.slice('/vendor/bio-geo/'.length))
+        return name === null ? null : join(BIO_GEO_DIST, name)
+      }
+      if (pathname.startsWith('/vendor/bio-geom/')) {
+        const name = safe(pathname.slice('/vendor/bio-geom/'.length))
+        return name === null ? null : join(BIO_GEOM_DIST, name)
       }
       if (pathname.startsWith('/plugins/')) {
         // /plugins/<id>/<任意相对路径> → 该插件客户端目录下的文件（含软链越界检查）

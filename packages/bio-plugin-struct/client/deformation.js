@@ -8,7 +8,9 @@
  *
  * ## 位移数组的形状约定
  *
- * 按结点顺序扁平排列，结点 `id` 从 1 开始且等于它在数组里的序号（`id - 1`），
+ * 按 `AnalysisModel.nodes` 的**顺序**扁平排列（`nodeIndex * dofs`）。v8 的
+ * 结点 `id` 通常是 joint id（如 9000002），不能当作数组下标；服务端在
+ * `/api/state` 的结点上给出 `index`，旧数据没有 `index` 时才回退 `id - 1`。
  * 每个结点 `dofs` 个分量，前 3 个是平动 `ux/uy/uz`，之后才是转动。
  * 这条约定来自求解器的 `AnalysisRun`（工作台结果面板里有一份同规则的说明）。
  *
@@ -20,6 +22,19 @@
 
 /** 每个结点前 3 个自由度是平动。 */
 const TRANSLATION_DOFS = 3
+
+/**
+ * 结点在求解结果扁平数组里的序号。
+ *
+ * v8 的结点 id 可能等于 joint id（不是 1..N），而求解器按 `nodes` 顺序
+ * 排自由度。服务端随 `/api/state` 下发 `node.index`；旧数据没有它时保留
+ * `id - 1` 的兼容行为，避免既有夹具/旧宿主全部失效。
+ */
+export function nodeOrderIndex(node) {
+  if (Number.isInteger(node?.index) && node.index >= 0) return node.index
+  const nodeId = node?.id
+  return Number.isInteger(nodeId) && nodeId >= 1 ? nodeId - 1 : -1
+}
 
 /**
  * 同一原因只往 `sink` 写一次。
@@ -102,10 +117,10 @@ export function displacedPoint(node, displacements, dofs, factor, warn = () => {
     warn('变形图：结点缺少有效坐标（coords），已跳过这些结点')
     return undefined
   }
-  const nodeId = node?.id
-  if (!Number.isInteger(nodeId) || nodeId < 1) {
-    // 位移数组按 `(id - 1) * dofs` 定位；id 不是从 1 开始的整数就只能猜。
-    warn('变形图：结点 id 不是从 1 开始的整数，无法定位位移分量，已跳过')
+  const nodeIndex = nodeOrderIndex(node)
+  if (nodeIndex < 0) {
+    // 依次优先用服务端下发的顺序号；旧数据才回退 id - 1 且要求合法。
+    warn('变形图：结点缺少有效序号，无法定位位移分量，已跳过')
     return undefined
   }
   if (!Array.isArray(displacements)) {
@@ -116,7 +131,7 @@ export function displacedPoint(node, displacements, dofs, factor, warn = () => {
     warn(`变形图：每结点自由度数不合法（${String(dofs)}），已跳过变形点`)
     return undefined
   }
-  const offset = (nodeId - 1) * dofs
+  const offset = nodeIndex * dofs
   if (offset + TRANSLATION_DOFS > displacements.length) {
     warn('变形图：位移数组长度不足（结点数多于位移分量），已跳过越界结点')
     return undefined
@@ -462,10 +477,10 @@ export function elementEndCurve(from, to, tuple, scale, warn = () => {}, start =
  */
 export function rotationAt(node, displacements, dofs) {
   const zero = [0, 0, 0]
-  const nodeId = node?.id
-  if (!Number.isInteger(nodeId) || nodeId < 1) return zero
+  const nodeIndex = nodeOrderIndex(node)
+  if (nodeIndex < 0) return zero
   if (!Array.isArray(displacements) || !Number.isInteger(dofs) || dofs < 6) return zero
-  const offset = (nodeId - 1) * dofs
+  const offset = nodeIndex * dofs
   if (offset + 6 > displacements.length) return zero
   const values = [
     displacements[offset + 3],

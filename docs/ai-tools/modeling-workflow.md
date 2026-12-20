@@ -15,6 +15,13 @@
 - 小文档才用 `struct.get_document`：构件 id/kind/sectionId/materialId/**joints（joint id）**、荷载样式、工况与组合清单、各类计数；`kind` 只看一类，需要节点/支座/荷载汇总时用 `include`（`joints` 返回 id + 坐标）。构件引用了哪些 joint 用 `struct.get_member` 的 `joints` / `jointCoords` 取，节点清单用 `struct.list_joints`。
 - 不要凭“用户说有一根 3 号梁”直接写；以真实 id 与坐标为唯一依据。
 
+## 1b. 当前选择集（AI 可读写会话选择）
+
+- 用户说“选中的 / 当前选择”时，先用 `struct.query_selection` 读取选择集：返回 `memberIds`（构件）、`jointIds`（节点）、`linkId`（连接）、`axisIds`（轴线）与摘要；**不要猜 id**。选择集超过 500 个对象时会带 `truncated:true`，不要把截断后的 id 当成全部选择。
+- 需要让用户看到选择、或改变当前选择时用 `struct.select_objects`：传 `memberIds` / `jointIds`（两类可同时）或单独传 `linkId` / `axisIds`，会**替换**当前选择；传 `clear:true` 清空。它只改会话选择，不改文档、不入 undo、不写结果。
+- 隐藏 / 不存在 / 类型不符的 id 会放进 `ignored` 并说明原因；全部不可选时失败且保持原选择。选择集读写的口径由当前结构视口落地，模型树 / 属性面板 / AI 动态上下文看到同一份选择。
+- 对选择集中的对象继续编辑时，把 `struct.query_selection` 返回的真实 id 传给 `struct.delete_members` / `struct.translate_members` / `struct.update_member` 等工具；这些工具仍各自校验锁定与参数，不会因为“来自选择”而放宽。
+
 ## 2. 校验文档（`struct.validate`）
 
 - 改完模型、或打开一份宽松打开的坏文档后，先 `struct.validate`：它按当前特化插件**现算** issues，返回 `ok` / `errorCount` / `warningCount` / `issues`（code / severity / message / subject）。
@@ -86,4 +93,4 @@
 
 ## 相关工具（真实名）
 
-`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.set_joint_support`、`struct.set_joint_csys`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`、`struct.axis_list`、`struct.axis_create`、`struct.axis_update`、`struct.axis_delete`
+`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.query_selection`、`struct.select_objects`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.set_joint_support`、`struct.set_joint_csys`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`、`struct.axis_list`、`struct.axis_create`、`struct.axis_update`、`struct.axis_delete`

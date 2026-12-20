@@ -294,6 +294,17 @@ test('setViewportSelection：编组回播等于当前编组集合时保留 group
   assert.equal(notifications, 0)
 })
 
+test('applyViewportVisibility：隐藏连接后清掉连接选择且不能重新选中', () => {
+  const store = createWorkbenchStore()
+  store.setViewportSelection({ members: [], nodes: [], links: [12] })
+  assert.deepEqual(store.state.selection, { kind: 'link', id: 12 })
+  assert.equal(store.applyViewportVisibility({ hiddenMembers: [12], showNodes: true }), true)
+  assert.equal(store.state.selection, null)
+  assert.equal(store.select({ kind: 'link', id: 12 }), false)
+  store.applyViewportVisibility({ hiddenMembers: [], showNodes: true })
+  assert.equal(store.select({ kind: 'link', id: 12 }), true)
+})
+
 test('applyViewportVisibility：隐藏后裁剪选择、拒绝再选中隐藏对象（P339）', () => {
   const store = createWorkbenchStore()
   store.setViewportSelection({ members: [1, 2, 3], nodes: [9] })
@@ -302,7 +313,11 @@ test('applyViewportVisibility：隐藏后裁剪选择、拒绝再选中隐藏对
   const changed = store.applyViewportVisibility({ hiddenMembers: [2], showNodes: true })
   assert.equal(changed, true)
   assert.deepEqual(store.state.selectionSet, { members: [1, 3], nodes: [9] })
-  assert.deepEqual(store.state.viewportVisibility, { hiddenMembers: [2], showNodes: true })
+  assert.deepEqual(store.state.viewportVisibility, {
+    hiddenMembers: [2],
+    hiddenNodes: [],
+    showNodes: true,
+  })
 
   // 模型树/表格再点隐藏的 #2：等于没点（不能把隐藏对象写回选择）。
   assert.equal(store.select({ kind: 'member', id: 2 }), false)
@@ -322,6 +337,18 @@ test('applyViewportVisibility：隐藏后裁剪选择、拒绝再选中隐藏对
   store.applyViewportVisibility({ hiddenMembers: [], showNodes: true })
   assert.equal(store.select({ kind: 'member', id: 2 }), true)
   assert.deepEqual(store.state.selection, { kind: 'member', id: 2 })
+})
+
+test('applyViewportVisibility：逐节点隐藏裁剪节点选择并拒绝再选，显示全部后恢复', () => {
+  const store = createWorkbenchStore()
+  store.setViewportSelection({ members: [1], nodes: [9, 10] })
+  assert.equal(store.applyViewportVisibility({ hiddenMembers: [], hiddenNodes: [9], showNodes: true }), true)
+  assert.deepEqual(store.state.selectionSet, { members: [1], nodes: [10] })
+  assert.equal(store.select({ kind: 'node', id: 9 }), false)
+  assert.equal(store.select({ kind: 'node', id: 10 }), true)
+  assert.deepEqual(store.state.selection, { kind: 'node', id: 10 })
+  assert.equal(store.applyViewportVisibility({ hiddenMembers: [], hiddenNodes: [], showNodes: true }), true)
+  assert.equal(store.select({ kind: 'node', id: 9 }), true)
 })
 
 test('applyViewportVisibility：相同快照不 emit（每条文档事件都重放会刷屏）', () => {

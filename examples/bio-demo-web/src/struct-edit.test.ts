@@ -1192,6 +1192,17 @@ test('member-references 批量：一次返回多根、顺序与请求一致，�
   const singleOne = expectReferencesOk(memberReferencesRequest(service, 1))
   assert.equal(batch.entries[0]?.total, singleTwo.total)
   assert.equal(batch.entries[1]?.total, singleOne.total)
+  // 无引用构件仍返回完整空清单（同一位置、同一形状），不能因为整批扫描漏掉它。
+  const empty = expectBatchReferencesOk(memberReferencesBatchRequest(createHarness().service, [1]))
+  assert.deepEqual(empty.entries, [
+    {
+      member: { id: 1, kind: 'frame' },
+      memberId: 1,
+      patternLoads: [],
+      timeSeriesLoads: [],
+      total: 0,
+    },
+  ])
 })
 
 test('member-references 批量：未知 id / 非法 ids / 重复 id 整批拒绝并一次列全', () => {

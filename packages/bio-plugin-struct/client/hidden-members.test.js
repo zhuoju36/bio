@@ -114,9 +114,16 @@ test('combinedHiddenMemberIds：显式隐藏与整类隐藏取并集', () => {
 test('selectionTargetHidden：结点看 showNodes，构件看隐藏集合', () => {
   assert.equal(selectionTargetHidden({ kind: 'member', id: 3 }, { hiddenMembers: [3] }), true)
   assert.equal(selectionTargetHidden({ kind: 'member', id: 4 }, { hiddenMembers: [3] }), false)
+  assert.equal(selectionTargetHidden({ kind: 'node', id: 7 }, { hiddenNodes: [7] }), true)
+  assert.equal(selectionTargetHidden({ kind: 'node', id: 8 }, { hiddenNodes: [7] }), false)
   assert.equal(selectionTargetHidden({ kind: 'node', id: 1 }, { showNodes: false }), true)
   assert.equal(selectionTargetHidden({ kind: 'node', id: 1 }, { showNodes: true }), false)
   assert.equal(selectionTargetHidden({ kind: 'link', id: 1 }, { showNodes: false }), false)
+  assert.equal(
+    selectionTargetHidden({ kind: 'link', id: 1 }, { hiddenMembers: [1] }),
+    true,
+    '连接也走逐对象隐藏集合',
+  )
 })
 
 test('store：整类隐藏后把该类已选对象移出选择，并广播可见性快照', () => {
@@ -138,6 +145,7 @@ test('store：整类隐藏后把该类已选对象移出选择，并广播可见
     assert.ok(events.length >= 1)
     assert.deepEqual(store.visibilitySnapshot(), {
       hiddenMembers: [1, 2],
+      hiddenNodes: [],
       hiddenAxes: [],
       showAxes: true,
       showNodes: true,
@@ -160,6 +168,18 @@ test('store：整类隐藏后把该类已选对象移出选择，并广播可见
     off()
     resetStore()
   }
+})
+
+test('store：隐藏连接会把连接选择移出，并清掉 selectionRef', () => {
+  resetStore()
+  store.hiddenMemberIds = new Set([70])
+  store.selectedLink = 70
+  store.selectionRef = { kind: 'link', id: 70 }
+  assert.equal(store.pruneSelectionForVisibility(), true)
+  assert.equal(store.selectedLink, null)
+  assert.equal(store.selectionRef, null)
+  assert.equal(store.selection, null)
+  resetStore()
 })
 
 test('store：applySelectRequest 拒绝隐藏构件与隐藏结点', () => {

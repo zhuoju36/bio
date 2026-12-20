@@ -927,6 +927,55 @@ test('P311 上下文占用：system + 保存中的历史 / 24k 字符预算，av
   assert.ok(after.chars > initial.chars)
 })
 
+test('P311 上下文上限：设置 contextWindow 后占用 / 裁剪预算同步，0 回退 24k', async () => {
+  const { runtime, events } = harness({
+    handler: async () => textReply('好'),
+    runtimeOptions: { contextWindow: 1048576 },
+  })
+  const initial = runtime.contextUsage()
+  assert.equal(initial.budgetChars, 4194304, '1,048,576 tokens × 4 字符/token')
+  assert.equal(initial.budgetTokens, 1048576)
+  assert.equal(initial.budgetChars / 4, initial.budgetTokens, '字符分母与 token 上限同口径')
+
+  await runtime.submit('你好')
+  await runtime.whenSettled()
+  const lastUsage = events.filter((event) => event.type === 'context_usage').at(-1)
+  assert.equal(lastUsage?.budgetTokens, 1048576, 'agent 每步上报的占用也带同一 token 上限')
+
+  runtime.setContextWindow(8000)
+  const smaller = runtime.contextUsage()
+  assert.equal(smaller.budgetChars, 32000)
+  assert.equal(smaller.budgetTokens, 8000)
+
+  runtime.setContextWindow(0)
+  const fallback = runtime.contextUsage()
+  assert.equal(fallback.budgetChars, 24000)
+  assert.equal(fallback.budgetTokens, undefined, '未设置时保持旧的字符口径')
+})
+
+test('P311 上下文裁剪：contextWindow 放大后不按旧 24k 截断历史', async () => {
+  const { runtime, requests } = harness({
+    handler: async () => textReply('好'),
+    runtimeOptions: { contextWindow: 1048576 },
+  })
+  for (const prefix of ['a', 'b', 'c']) {
+    await runtime.submit(`${prefix}${'x'.repeat(9000)}`)
+    await runtime.whenSettled()
+  }
+  const latest = requests.at(-1)
+  assert.ok(latest, '应发出模型请求')
+  const users = latest.request.messages
+    .filter((message) => message.role === 'user')
+    .map((message) => String(message.content))
+  assert.equal(
+    users.filter((message) => /^[abc]x/.test(message)).length,
+    3,
+    '1M 预算下三轮用户历史都应进入请求（动态上下文另算一条 user）',
+  )
+  assert.ok(users.some((message) => /^a/.test(message)), '应有第 1 轮历史')
+  assert.ok(users.some((message) => /^c/.test(message)), '应有第 3 轮历史')
+})
+
 test('P311 /compact：空历史明确返回 empty，零写入', async () => {
   const { runtime, events } = harness({ handler: async () => textReply('好') })
   const before = runtime.history

@@ -372,6 +372,8 @@ export const ASSISTANT_STYLES = `
 
 .bio-ai-msg {
   display: flex;
+  /* 人称标记只与气泡第一行对齐；多行正文不把头像拉到整块气泡的垂直中心。 */
+  align-items: flex-start;
   gap: 9px;
   max-width: 900px;
 }
@@ -384,6 +386,11 @@ export const ASSISTANT_STYLES = `
   display: grid;
   place-items: center;
   font-size: 12px;
+  /*
+   * 22px 的标记比 11.5px / 1.6 的文字行高（18.4px）高 3.6px；
+   * 向上移一半（1.8px）让圆心落在第一行文字的中心，而不是气泡顶部。
+   */
+  transform: translateY(-1.8px);
 }
 
 .bio-ai-av.is-me {

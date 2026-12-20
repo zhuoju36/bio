@@ -14,6 +14,7 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
+  CableSection,
   CoordinateMemberV8,
   DocumentV8CoordinateSource,
   FrameSection,
@@ -122,6 +123,7 @@ function baseDocument(args: {
   readonly members: readonly CoordinateMemberV8[]
   readonly sections: readonly FrameSection[]
   readonly surfaceSections?: readonly SurfaceSection[]
+  readonly cableSections?: readonly CableSection[]
   readonly materials: readonly StructMaterial[]
   readonly supports: readonly Support[]
   readonly patterns: readonly LoadPattern[]
@@ -141,7 +143,7 @@ function baseDocument(args: {
     frameSections: args.sections,
     surfaceSections: args.surfaceSections ?? [],
     solidSections: [],
-    cableSections: [],
+    cableSections: args.cableSections ?? [],
     materials: args.materials,
     groups: args.groups ?? [],
     supports: args.supports,
@@ -964,13 +966,21 @@ test(
   },
 )
 
-test('真机装配：壳 / 实体组在打开阶段就给出可读的 fail-closed 错误', { skip: SKIP }, async () => {
+test('真机装配：壳组在后续阶段激活（文档派生 + 阶段求解）', { skip: SKIP }, async () => {
   const base = cantileverDocument(true)
+  const plateSection: SurfaceSection = {
+    id: 'sec-9',
+    name: '板 t=150',
+    family: 'surface',
+    kind: 'uniform',
+    parts: [{ id: 'part-1', role: 'steel', materialId: 'mat-3', shape: 'rect', width: 0.15, height: 0.15 }],
+    thickness: 0.15,
+  }
   const shellMember: CoordinateMemberV8 = {
     id: 9,
     kind: 'surface',
     name: '板',
-    sectionId: 'sec-2',
+    sectionId: 'sec-9',
     surface: { behavior: 'shell' },
     points: [
       [0, 0, 0],
@@ -985,35 +995,174 @@ test('真机装配：壳 / 实体组在打开阶段就给出可读的 fail-close
     groupIds: [902],
   }
   const stagedCase = base.loadCases.find((candidate) => candidate.type === 'staged-construction')
-  if (stagedCase === undefined) throw new Error('夹具没有施工阶段工况')
+  if (stagedCase === undefined || stagedCase.type !== 'staged-construction') {
+    throw new Error('夹具没有施工阶段工况')
+  }
   const doc: DocumentV8CoordinateSource = {
     ...base,
     nextId: 1000,
     members: [...base.members, shellMember],
+    surfaceSections: [plateSection],
     groups: [explicitGroup(902, '板组')],
-    loadCases: base.loadCases.map((candidate) =>
-      candidate.type === 'staged-construction'
-        ? {
-            ...candidate,
-            spec: {
-              type: 'staged-construction',
-              stages: [
-                { name: '第 1 段', activates: [1, 2, 3], loads: [{ pattern: 'w1', factor: 1 }] },
-                { name: '第 2 段', activateGroups: [902] },
-              ],
-            },
-          }
-        : candidate,
-    ),
+    loadCases: [
+      {
+        name: '非线性',
+        type: 'nonlinear-static',
+        loads: [{ pattern: 'w1', factor: 1 }],
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 4,
+          tolerance: 1e-8,
+          maxIterations: 60,
+          loadApplication: 'full',
+        },
+      },
+      {
+        ...stagedCase,
+        spec: {
+          type: 'staged-construction',
+          stages: [
+            { name: '第 1 段', activates: [1, 2, 3], loads: [{ pattern: 'w1', factor: 1 }] },
+            { name: '第 2 段', activateGroups: [902] },
+          ],
+        },
+      },
+    ],
   }
-  await assert.rejects(
-    async () => {
-      const harness = await harnessWith(doc)
-      await harness.dispose()
+  const derived = deriveAnalysisModelV8(openV8(doc))
+  const stage2 = derived.stages?.[1]
+  assert.ok(stage2 !== undefined)
+  assert.ok(stage2.model.elements.some((element) => element.type === 'shell4'))
+  const harness = await harnessWith(doc)
+  try {
+    const run = await harness.runStaged()
+    assert.equal(run.stages.length, 2)
+    assert.equal(run.stages[1]?.cumulative.displacements.length, derived.model.nodes.length * derived.model.dofs)
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('真机：施工阶段 cable 走文档派生 + 非线性阶段求解（自重建模）', { skip: SKIP }, async () => {
+  const span = 10
+  const area = 0.002
+  const E_CABLE = 2.0e11
+  const material: StructMaterial = {
+    id: 'mat-cable',
+    name: '索钢',
+    kind: 'steel',
+    elastic: { E: E_CABLE / 1000, nu: 0.2, density: 78.5 },
+  }
+  const cableSection: CableSection = {
+    id: 'csec-1',
+    name: '主索',
+    family: 'cable',
+    materialId: 'mat-cable',
+    area,
+  }
+  const members: readonly CoordinateMemberV8[] = [
+    {
+      id: 1,
+      kind: 'cable',
+      name: '索 1',
+      sectionId: 'csec-1',
+      points: [[0, 0, 0], [span, 0, 0]],
+      prestrain: -0.001,
     },
-    (error: Error) =>
-      /2 结点单元/.test(error.message) &&
-      /板组/.test(error.message) &&
-      /P5.2/.test(error.message),
-  )
+    {
+      id: 2,
+      kind: 'cable',
+      name: '索 2',
+      sectionId: 'csec-1',
+      // 与索 1 并联（同两端结点）：两根索都在第 1 阶段就拥有支座，
+      // 阶段 2 只新增第二根索，符合"支座必须从第 1 阶段起生效"的 v1 约束。
+      points: [[0, 0, 0], [span, 0, 0]],
+      prestrain: -0.001,
+    },
+  ]
+  const patterns: readonly LoadPattern[] = [
+    { id: 10, name: '自重', kind: 'dead', selfWeightMultiplier: 1, loads: [] },
+  ]
+  const loadCases: ProjectDocumentV8['loadCases'] = [
+    {
+      name: '非线性校核',
+      type: 'nonlinear-static',
+      loads: [{ pattern: '自重', factor: 1 }],
+      spec: {
+        type: 'nonlinear-static',
+        numSteps: 10,
+        tolerance: 1e-8,
+        maxIterations: 60,
+        loadApplication: 'full',
+      },
+    },
+  ]
+  const documentStages: readonly StagedConstructionStage[] = [
+    { name: '阶段 1', activates: [1], loads: [{ pattern: '自重', factor: 1 }] },
+    { name: '阶段 2', activates: [2], loads: [{ pattern: '自重', factor: 1 }] },
+  ]
+  const document = baseDocument({
+    name: '悬索施工阶段',
+    members,
+    sections: [],
+    cableSections: [cableSection],
+    materials: [material],
+    supports: [
+      fixedSupport(51, 1, 'i'),
+      fixedSupport(52, 1, 'j'),
+    ],
+    patterns,
+    loadCases,
+    documentStages,
+  })
+  const derived = deriveAnalysisModelV8(openV8(document))
+  const cableElements = derived.model.elements.filter((element) => element.type === 'cable')
+  assert.equal(cableElements.length, 2, '两根索各派生一个 cable 单元')
+  const first = cableElements[0]
+  assert.ok(first !== undefined)
+  const density = first.props?.['density']
+  assert.equal(typeof density, 'number')
+  const g = 9.80665
+  const weight = (density as number) * area * span * (1 - 0.001) * g
+
+  const harness = await harnessWith(document)
+  try {
+    const run = await harness.runStaged()
+    assert.equal(run.stages.length, 2)
+    const stage1 = run.stages[0]
+    const stage2 = run.stages[1]
+    assert.ok(stage1 !== undefined && stage2 !== undefined)
+    assert.ok(stage1.cumulative.reactions !== undefined)
+    assert.ok(stage2.cumulative.reactions !== undefined)
+    assert.ok(
+      stage1.cumulative.endForces !== undefined,
+      '阶段 1 必须有累计端力（内核已导出阶段 element_forces）',
+    )
+    assert.ok(stage2.cumulative.endForces !== undefined)
+    assert.deepEqual(
+      Array.from(stage1.cumulative.endForces.elementIds),
+      [1],
+      '阶段 1 只有第一根索的端力',
+    )
+    assert.deepEqual(
+      Array.from(stage2.cumulative.endForces.elementIds),
+      [1, 2],
+      '阶段 2 包含两根索的端力',
+    )
+    const dofs = derived.model.dofs
+    close(
+      sumByDof(stage1.cumulative.reactions, dofs, 2),
+      weight,
+      '阶段 1 索自重反力',
+      1e-8,
+    )
+    close(
+      sumByDof(stage2.cumulative.reactions, dofs, 2),
+      2 * weight,
+      '阶段 2 两根索自重反力',
+      1e-8,
+    )
+  } finally {
+    await harness.dispose()
+  }
 })

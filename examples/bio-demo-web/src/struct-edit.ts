@@ -72,7 +72,6 @@
  */
 
 import {
-  MEMBER_ENDS,
   MEMBER_SEGMENTS_MAX,
   MEMBER_SEGMENTS_MIN,
   NODE_SNAP_TOLERANCE,
@@ -131,6 +130,7 @@ import {
   SURFACE_MODELING_PLANARITY_TOLERANCE,
   StructModelStore,
   collectMemberReferences,
+  collectMemberReferencesMany,
   describeSurfacePlanarity,
   inspectSurface,
   parseEntityIdList,
@@ -341,61 +341,6 @@ export type GroupEditResult =
       readonly document?: ProjectDocumentV8
       readonly documentError?: string
       readonly notes?: readonly string[]
-    }
-  | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
-
-/**
- * 「按组赋值」可选的属性（P7.3）。
- *
- * 只有这四项：截面 / 材料 / 端部释放 / 面行为——它们都是**单值属性**，同一批
- * 构件赋同一个值才有意义。荷载 / 边界条件不是"属性"而是独立实体（按组施加
- * 荷载属于后续任务），不在本端点范围。
- */
-export const GROUP_BATCH_FIELDS = ['sectionId', 'releases', 'surface'] as const
-
-export type GroupBatchField = (typeof GROUP_BATCH_FIELDS)[number]
-
-/**
- * 一个被跳过的**成员对象**的如实说明。
- *
- * P7.4 起编组可以含连接与节点引用，而批量赋值只作用于构件：连接逐条、节点逐项
- * 记进 `skipped`（`target` 区分是哪一类），不静默跳过——否则用户会以为整组都改了。
- * 节点在 v7 有持久 joint id，`id` 就是该 **joint id**（此前用编组 `jointIds` 的
- * 1 基下标，编组顺序一变身份就漂移）；`point` 仍给坐标便于回显。
- */
-export interface GroupBatchSkipped {
-  /** 构件 / 连接 id；节点引用为 **joint id**（文档实体 id）。 */
-  readonly id: number
-  /** `frame` / `surface` / `solid` / `link` / `node`。 */
-  readonly kind: string
-  /** 成员对象类别；缺省 = member（旧响应不带该字段）。 */
-  readonly target?: 'member' | 'link' | 'node'
-  /** 节点引用的坐标（米）；仅 `target: 'node'` 时给出。 */
-  readonly point?: Point3
-  readonly reason: string
-}
-
-/**
- * `POST /api/struct/groups/batch-assign` 的结果。
- *
- * `updated` / `skipped` 是**两条并存的真实清单**：批量赋值只对适用构件种类
- * 生效（面行为只作用面；截面 / 材料按构件种类过滤），被跳过的构件必须如实
- * 报数——静默忽略会让用户以为"整组都改了"。
- */
-export type GroupBatchAssignResult =
-  | {
-      readonly ok: true
-      readonly action: 'batch-assign'
-      readonly groupId: number
-      readonly field: GroupBatchField
-      /** 实际写入的构件数（= 一条撤销命令里 updateMember 的条数）。 */
-      readonly updated: number
-      /** 本次跳过的构件（种类不适用），按文档顺序。 */
-      readonly skipped: readonly GroupBatchSkipped[]
-      readonly issues: readonly StructEditIssue[]
-      readonly notes?: readonly string[]
-      readonly document?: ProjectDocumentV8
-      readonly documentError?: string
     }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
 
@@ -2521,6 +2466,7 @@ function parseBatchMemberIds(
   }
   const issues: StructEditIssue[] = []
   const ids: number[] = []
+  const seen = new Set<number>()
   for (const [index, candidate] of raw.entries()) {
     if (!isEntityId(candidate)) {
       issues.push(
@@ -2532,7 +2478,7 @@ function parseBatchMemberIds(
       )
       continue
     }
-    if (ids.includes(candidate)) {
+    if (seen.has(candidate)) {
       issues.push(
         issue(
           'ids-duplicate',
@@ -2542,6 +2488,7 @@ function parseBatchMemberIds(
       )
       continue
     }
+    seen.add(candidate)
     ids.push(candidate)
   }
   if (issues.length > 0) return { ok: false, issues }
@@ -2960,9 +2907,9 @@ export function memberReferencesBatchRequest(
   const current = currentDocument(service)
   if (!current.ok) return { ok: false, issues: current.result.issues }
   const document = current.document
-  const missing = idResult.ids.filter(
-    (id) => !document.members.some((candidate) => candidate.id === id),
-  )
+  // 一次建索引：存在性判断 O(1)，不再对每个 id 各做一次 `members.some(...)`。
+  const byId = new Map(document.members.map((member) => [member.id, member]))
+  const missing = idResult.ids.filter((id) => !byId.has(id))
   if (missing.length > 0) {
     return {
       ok: false,
@@ -2975,18 +2922,25 @@ export function memberReferencesBatchRequest(
       ],
     }
   }
-  const byId = new Map(document.members.map((member) => [member.id, member]))
+  // 一次文档扫描给整批 id 建引用桶（与单条同一套 `collectMemberReferences` 口径）。
+  const reports = collectMemberReferencesMany(document, new Set(idResult.ids))
   const entries = idResult.ids.map((id) => {
     // `missing` 已保证存在；`byId.get` 的这一层判空只是类型收窄，不改变语义。
     const member = byId.get(id)
     const kind = typeof member?.kind === 'string' ? member.kind : 'unknown'
+    const report = reports.get(id) ?? {
+      memberId: id,
+      patternLoads: [],
+      timeSeriesLoads: [],
+      total: 0,
+    }
     return {
       member: {
         id,
         kind,
         ...(typeof member?.name === 'string' ? { name: member.name } : {}),
       },
-      ...collectMemberReferences(document, id),
+      ...report,
     }
   })
   return { ok: true, entries }
@@ -4264,6 +4218,13 @@ function applyGroupMembersV7(
   if (jointsChanged) {
     tx.updateGroupV8(groupId, withGroupJointIds(group, nextJoints))
   }
+  // 逐根 updateMemberV8 在事务里每根都会调用 #refreshAfterV7MemberEdit →
+  // 全量 derive()：选中 400 根约 24 s，选满 2000 根会更久。成员关系只是
+  // groupIds 补丁，批量入口同样在全量校验后写一次、只派生一次。
+  const patches: {
+    readonly id: number
+    readonly patch: { readonly groupIds: readonly number[] | null }
+  }[] = []
   for (const [ids, label] of [
     [selection.memberIds, '构件'],
     [selection.linkIds, '连接'],
@@ -4278,13 +4239,13 @@ function applyGroupMembersV7(
       }
       const nextGroupIds = withGroupIdInList(member.groupIds, groupId, present)
       // `null` = 删除该可选字段（空集合不写），与 v6 成员关系的规范化一致。
-      tx.updateMemberV8(
-        memberId,
-        { groupIds: nextGroupIds.length === 0 ? null : nextGroupIds },
-        'patch',
-      )
+      patches.push({
+        id: memberId,
+        patch: { groupIds: nextGroupIds.length === 0 ? null : nextGroupIds },
+      })
     }
   }
+  if (patches.length > 0) tx.updateMemberPatchesV8(patches)
 }
 
 /** 新建编组：默认 `membership: 'explicit'`、`kind: 'group'`（自由标签）。 */
@@ -4692,393 +4653,6 @@ function parseGroupMemberIds(
   return { ok: true, ids: [...unique].sort((a, b) => a - b) }
 }
 
-/* ─────────────────────── 按组批量赋值（P7.3） ─────────────────────── */
-
-/**
- * 锁定态拒绝「按组赋值」的文案（HTTP 层用 422）。
- *
- * 与 {@link groupLockedError} 分开：批量赋值改的是**构件属性**，解锁路径与
- * 编辑构件一致；把两句合一会让"编组管理"和"批量改属性"共用一条不精确的提示。
- */
-export function groupBatchAssignLockedError(): {
-  readonly code: 'model-locked'
-  readonly message: string
-  readonly field: 'document'
-} {
-  return {
-    code: 'model-locked',
-    message:
-      '模型已锁定：解锁后才能对编组批量赋值（截面 / 材料 / 端部释放 / 面行为）。' +
-      '请在「模型」页解锁（有结果时会先确认删除结果）；查看、选择与求解不受影响。',
-    field: 'document',
-  }
-}
-
-/** 构件种类的中文名（跳过原因用；与界面 labels 同一套措辞）。 */
-function batchKindLabel(kind: unknown): string {
-  if (kind === 'frame') return '框架'
-  if (kind === 'surface') return '面'
-  if (kind === 'solid') return '体块'
-  return typeof kind === 'string' && kind !== '' ? kind : '未知种类'
-}
-
-/**
- * 截面能赋给哪类构件（框架 / 面）。
- *
- * 拆成两个集合后这是**集合归属**，不再需要按 kind / params 推断：
- * `frameSections` 里的只能给框架构件，`surfaceSections` 里的只能给面构件
- * （ADR-0045）。批量赋值按这个结果过滤混合编组：落在另一类上的成员逐个
- * 报告，而不是把非法引用写进文档。
- */
-function sectionUsability(category: 'frame' | 'surface'): { frame: boolean; surface: boolean } {
-  return category === 'frame' ? { frame: true, surface: false } : { frame: false, surface: true }
-}
-
-/**
- * 该字段是否能作用到这种构件（返回 `undefined` = 适用）。
- *
- * 这是「按组赋值」的**适用范围单一决策点**：界面提示 / 服务端过滤 / 测试都
- * 读这一条规则，避免"界面说会改 3 根、服务端只改 2 根"这类静默偏差。
- */
-function batchFieldSkipReason(
-  field: GroupBatchField,
-  member: DocumentMemberV8,
-  sectionTarget: { frame: boolean; surface: boolean } | undefined,
-): string | undefined {
-  const kind = member.kind
-  switch (field) {
-    case 'sectionId':
-      if (isSurfaceKind(kind)) {
-        return sectionTarget?.surface === true
-          ? undefined
-          : '面构件不能引用框架截面（frameSections）：面派生只用 thickness'
-      }
-      if (isFrameKind(kind)) {
-        return sectionTarget?.frame === true
-          ? undefined
-          : '框架构件不能引用面截面（surfaceSections）：派生不出 A/Iv/Iw/J'
-      }
-      return `${batchKindLabel(kind)}不引用截面：刚度只由材料与顶点决定`
-    case 'releases':
-      return isFrameKind(kind)
-        ? undefined
-        : `${batchKindLabel(kind)}没有构件端部：端部释放只对杆系构件有语义`
-    case 'surface':
-      return isSurfaceKind(kind)
-        ? undefined
-        : `${batchKindLabel(kind)}不是面构件：面刚度行为只对面有语义`
-    default:
-      return '未知字段'
-  }
-}
-
-/**
- * **按组批量赋值**：把同一个属性值一次性应用到显式编组的全部适用成员。
- *
- * ```
- * POST /api/struct/groups/batch-assign
- * { groupId: 12, field: 'sectionId'|'materialId'|'releases'|'surface', value: … }
- * ```
- *
- * ## 一条 store.edit = 一步撤销 + 一次派生
- *
- * 一次 `store.updateMemberPatches(...)`：撤销一次回到整批动作之前，依赖图与结果
- * 失效只处理一次。逐条 `updateMember` 会让 Ctrl+Z 一次只退一根，而且每根都会对
- * 整份文档重新派生（十万级模型一次约 2 s）——用户看到的"按组赋值"就变成了 N 次操作。
- *
- * ## 适用构件种类过滤（如实报告跳过）
- *
- * | 字段 | 适用构件 | 跳过 |
- * |---|---|---|
- * | `sectionId` | 面截面 → 面；框架截面 → 框架 | 体块不引用截面；截面用途与构件种类不符 |
- * | `materialId` | 框架 / 面 / 体块 | 未知种类 |
- * | `releases` | 框架 | 面 / 体块没有构件端部 |
- * | `surface` | 面 | 框架 / 体块没有面刚度行为 |
- *
- * 跳过的构件**逐根**写进 `skipped`（id / kind / 原因）；静默忽略会让用户以为
- * "整组都改了"。
- *
- * ## 为什么先校验整批、再写入
- *
- * `edit()` 回调里抛错时前面的写入已经进了命令栈；字段级校验必须在 `edit()`
- * 之前完成（与 `membersBatchUpdateRequest` 同一理由）。任一构件校验失败 →
- * 整批拒绝，不写、不记步。
- */
-export function groupBatchAssignRequest(
-  service: StructEditService,
-  payload: unknown,
-): GroupBatchAssignResult {
-  if (!isRecord(payload)) {
-    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
-  }
-  const groupId = payload['groupId']
-  if (!isEntityId(groupId)) {
-    return fail([
-      issue(
-        'group-id-invalid',
-        `groupId 必须是正整数编组 id，实际 ${describeValue(groupId)}。`,
-        'groupId',
-      ),
-    ])
-  }
-  const field = payload['field']
-  if (field !== 'sectionId' && field !== 'releases' && field !== 'surface') {
-    return fail([
-      issue(
-        'batch-field-invalid',
-        `field=${describeValue(field)} 不受支持；可用值：${GROUP_BATCH_FIELDS.join(' / ')}。`,
-        'field',
-      ),
-    ])
-  }
-  if (!Object.hasOwn(payload, 'value')) {
-    return fail([
-      issue(
-        'batch-value-missing',
-        `缺少 value：批量赋值必须给出目标值（${field === 'sectionId' ? '非空字符串 id' : '对象'}）。`,
-        'value',
-      ),
-    ])
-  }
-  const value: unknown = payload['value']
-
-  const current = currentDocument(service)
-  if (!current.ok) return current.result
-  const document = current.document
-  const documentErrors = documentErrorsOf(document)
-  if (documentErrors.length > 0) {
-    return fail([
-      issue(
-        'document-invalid',
-        `当前文档有 ${documentErrors.length} 个 error，批量赋值会叠加在不自洽的模型上；` +
-          '请先修好（定义页 / 文件页的问题清单），再对编组赋值。',
-        'document',
-      ),
-      ...documentErrors,
-    ])
-  }
-
-  const group = document.groups.find((candidate) => candidate.id === groupId)
-  if (group === undefined) {
-    return fail([
-      issue('group-not-found', `编组 id ${groupId} 不在当前文档中，可能已被删除。`, 'groupId'),
-    ])
-  }
-  if (groupMembershipOf(group) !== 'explicit') {
-    return fail([
-      issue(
-        'group-not-explicit',
-        `编组 ${groupId}（${String(group.name ?? '')}）是特化分组（membership=` +
-          `${describeValue(group.membership)}，缺省 = resolved）：成员由 GroupKindSpec.resolve() ` +
-          '派生，不是用户显式选择集。按组赋值只接受 membership: explicit 的通用编组——' +
-          '派生成员会随几何 / 插件版本变化，按它批量改属性会把改动落到用户没选的构件上。',
-        'groupId',
-      ),
-    ])
-  }
-  const groupMembers = document.members.filter(
-    (member) => Array.isArray(member.groupIds) && member.groupIds.includes(groupId),
-  )
-  if (groupMembers.length === 0) {
-    return fail([
-      issue(
-        'group-empty',
-        `编组 ${groupId}（${String(group.name ?? '')}）没有成员，没有可赋值的构件；` +
-          '请先用「加入编组」把构件放进去。',
-        'groupId',
-      ),
-    ])
-  }
-
-  // ── 目标值本身的校验（与构件数量无关：空组 / 全部跳过时也要报） ──────
-  const valueIssues: StructEditIssue[] = []
-  let sectionTarget: { frame: boolean; surface: boolean } | undefined
-  if (field === 'sectionId') {
-    // v8 的截面 id 是字符串，三族共享一个 id 空间（同一 id 只能属于一条定义）。
-    const valueIsId = typeof value === 'string' && value.length > 0
-    const frameSection = valueIsId
-      ? document.frameSections.find((candidate) => candidate.id === value)
-      : undefined
-    const surfaceSection =
-      frameSection === undefined && valueIsId
-        ? document.surfaceSections.find((candidate) => candidate.id === value)
-        : undefined
-    const section = frameSection ?? surfaceSection
-    if (!valueIsId || section === undefined) {
-      const available = [
-        ...document.frameSections.map((item) => `${JSON.stringify(item.id)} ${item.name}（框架）`),
-        ...document.surfaceSections.map((item) => `${JSON.stringify(item.id)} ${item.name}（面）`),
-      ]
-      valueIssues.push(
-        issue(
-          'batch-value-invalid',
-          `截面 id=${describeValue(value)} 不是当前文档里的截面；` +
-            `可用截面：${available.join('、') || '（没有）'}。`,
-          'value',
-        ),
-      )
-    } else {
-      sectionTarget = sectionUsability(frameSection === undefined ? 'surface' : 'frame')
-    }
-  } else if (field === 'surface') {
-    if (!isRecord(value) || !isSurfaceBehavior(value['behavior'])) {
-      valueIssues.push(
-        issue(
-          'batch-value-invalid',
-          `面的目标值必须是 { behavior: 'shell' | 'plate' | 'membrane' | 'none' }，实际 ` +
-            `${describeValue(value)}。`,
-          'value',
-        ),
-      )
-    }
-  } else {
-    // releases：先校验形状，避免"组里没有杆件 → 坏值也被当成成功"。
-    if (!isRecord(value)) {
-      valueIssues.push(
-        issue(
-          'batch-value-invalid',
-          '端部释放的目标值必须是对象 { i?: dof[], j?: dof[] }（空对象 = 清除两端释放），' +
-            `实际 ${describeValue(value)}。`,
-          'value',
-        ),
-      )
-    } else {
-      const unknownKeys = Object.keys(value).filter((key) => key !== 'i' && key !== 'j')
-      if (unknownKeys.length > 0) {
-        valueIssues.push(
-          issue(
-            'batch-value-invalid',
-            `端部释放含未知端 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}：只接受 i / j。`,
-            'value',
-          ),
-        )
-      } else {
-        const subject = { codePrefix: 'member-release', subject: '编组批量赋值' } as const
-        const parsedEnds: Record<'i' | 'j', readonly ReleaseDof[]> = { i: [], j: [] }
-        for (const end of MEMBER_ENDS) {
-          const parsed = parseReleaseEnd(value[end], end, subject)
-          for (const releaseIssue of parsed.issues) {
-            valueIssues.push(issue(releaseIssue.code, releaseIssue.message, 'value'))
-          }
-          parsedEnds[end] = parsed.dofs
-        }
-        for (const mechanism of releaseMechanismIssues(parsedEnds.i, parsedEnds.j, subject)) {
-          valueIssues.push(issue(mechanism.code, mechanism.message, 'value'))
-        }
-      }
-    }
-  }
-  if (valueIssues.length > 0) return fail(valueIssues)
-
-  // ── 逐构件：适用种类 + 与单构件编辑**同一套**字段校验 ──────────────
-  const rawPatch: Record<string, unknown> = { [field]: value }
-  const patches: { id: number; patch: MemberV8Patch }[] = []
-  const skipped: GroupBatchSkipped[] = []
-  const issues: StructEditIssue[] = []
-  for (const member of groupMembers) {
-    // 连接在 v7 里也是 `members` 的一种，但下面有专门的 link 分支逐条报告；
-    // 这里跳过，避免同一条连接被记两次 skipped。
-    if (member.kind === 'link') continue
-    const reason = batchFieldSkipReason(field, member, sectionTarget)
-    if (reason !== undefined) {
-      skipped.push({ id: member.id, kind: String(member.kind ?? '?'), target: 'member', reason })
-      continue
-    }
-    // 批量赋值字段都是属性（`GROUP_BATCH_FIELDS`），不涉及几何；解析器直接读
-    // v7 构件的 kind / joints，不需要再复原 v6 形状。
-    const parsed = parseMemberUpdate(rawPatch, document, member)
-    if (!parsed.ok) {
-      for (const entry of parsed.issues) {
-        issues.push({ ...entry, field: `member.${field}` })
-      }
-      continue
-    }
-    // 属性键集与 v7 补丁一致（几何字段不在批量赋值字段里）；断言安全。
-    patches.push({ id: member.id, patch: parsed.patch as MemberV8Patch })
-  }
-  // 连接 / 节点引用不是构件：批量赋值没有可作用的属性，逐项如实计入 skipped。
-  for (const link of document.members.filter((member) => member.kind === 'link')) {
-    if (!Array.isArray(link.groupIds) || !link.groupIds.includes(groupId)) continue
-    skipped.push({
-      id: link.id,
-      kind: 'link',
-      target: 'link',
-      reason:
-        '连接不是构件：没有截面 / 材料 / 端部释放 / 面行为可赋值；连接只参与编组与显示' +
-        '（不参与施工阶段，也不进分析单元表）。',
-    })
-  }
-  const jointIds = Array.isArray(group.jointIds) ? group.jointIds : []
-  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
-  for (const jointId of jointIds) {
-    const joint = jointById.get(jointId)
-    skipped.push({
-      // 身份用 joint id（v7 稳定实体 id），不用编组内下标：排序 / 增删成员
-      // 会让同一个节点在下一次响应里换号，客户端无法把它与界面对象对应。
-      id: jointId,
-      kind: 'node',
-      target: 'node',
-      ...(joint === undefined ? {} : { point: joint.coords }),
-      reason: '节点按 joint id 引用、不是构件：没有可批量赋值的属性（节点只参与编组与选择高亮）。',
-    })
-  }
-
-  if (issues.length > 0) return fail(issues)
-  if (patches.length === 0) {
-    const kinds = [...new Set(groupMembers.map((member) => batchKindLabel(member.kind)))].join('、')
-    return fail([
-      issue(
-        'group-no-applicable-members',
-        `编组 ${groupId}（${String(group.name ?? '')}）的 ${groupMembers.length} 个构件（${kinds}）` +
-          `都不适用该字段（${field}）：没有写入任何构件，也没有产生撤销步。` +
-          `适用规则：截面按构件种类与截面用途匹配；材料对框架 / 面 / 体块都适用；` +
-          '端部释放只对框架；面行为只对面。',
-        'groupId',
-      ),
-    ])
-  }
-
-  try {
-    service.edit((store) => {
-      // 一条命令 = 一步撤销 + 一次派生；补丁已逐根校验过，这里整批交给批量原语。
-      // 动作名带上编组：撤销历史里显示的是用户做过的"按组赋值 屋面（12 个构件）"，
-      // 而不是原语的默认文案"批量改 12 个构件"。
-      // 按组赋值的字段都是属性（截面 / 材料 / 释放 / 面行为），与 v7 补丁同键；
-      // 几何不在批量赋值字段里（`GROUP_BATCH_FIELDS`），断言安全。
-      store.updateMemberPatchesV8(patches as unknown as { id: number; patch: MemberV8Patch }[], {
-        label: `按组赋值 ${String(group.name ?? `#${groupId}`)}（${patches.length} 个构件）`,
-      })
-    })
-  } catch (error) {
-    return fail([issue('group-batch-assign-failed', messageOf(error), 'groupId')])
-  }
-
-  let snapshot: ProjectDocumentV8 | undefined
-  let documentError: string | undefined
-  try {
-    snapshot = service.document()
-  } catch (error) {
-    documentError = messageOf(error)
-  }
-  const notes = [
-    `已对编组「${String(group.name ?? `#${groupId}`)}」的 ${patches.length} 个构件批量赋值` +
-      (skipped.length === 0 ? '' : `，跳过 ${skipped.length} 个不适用成员对象（构件 / 连接 / 节点）`) +
-      '（一次撤销可整批回退）',
-  ]
-  return {
-    ok: true,
-    action: 'batch-assign',
-    groupId,
-    field: field as GroupBatchField,
-    updated: patches.length,
-    skipped,
-    issues: documentIssuesAfter(service),
-    notes,
-    ...(snapshot === undefined ? {} : { document: snapshot }),
-    ...(documentError === undefined ? {} : { documentError }),
-  }
-}
-
 /* ─────────────────────── 刚性连接（P5.2 / ADR-0040）─────────────────────── */
 
 /**
@@ -5395,7 +4969,8 @@ export type JointsEditResult =
       /** `move` / `remove` / `split` 的目标节点 id。 */
       readonly id?: number
       /**
-       * 批量删除涉及的节点 id（顺序同请求、已去重）。单条编辑不出现本字段。
+       * 批量编辑（删除 / 属性指定）涉及的节点 id（顺序同请求、已去重）。
+       * 单条编辑不出现本字段。
        * 与构件批量删除的 `ids` 同一口径，界面不必为节点另写一套解析。
        */
       readonly ids?: readonly number[]
@@ -5429,6 +5004,9 @@ export type JointsEditResult =
 
 /** `POST /api/struct/joints/batch-remove` 的结果（与 `JointsEditResult` 同构）。 */
 export type JointsBatchRemoveResult = JointsEditResult
+
+/** `POST /api/struct/joints/batch-update` 的结果（与 `JointsEditResult` 同构）。 */
+export type JointsBatchUpdateResult = JointsEditResult
 
 /** `GET /api/struct/joints` 的结果。 */
 export type JointsListResult =
@@ -5803,20 +5381,29 @@ export const JOINT_PATCH_FIELDS = ['name', 'coords', 'csys', 'support'] as const
  * 用户明确表达"把这个属性拿掉"。把两者混为一谈会让"只改坐标"的请求顺手
  * 清掉支座。
  */
-export function jointPatchRequest(
-  service: StructEditService,
-  id: unknown,
-  payload: unknown,
-): JointsEditResult {
-  if (!isEntityId(id)) {
-    return {
-      ok: false,
-      issues: [issue('joint-id-invalid', `修改节点需要正整数 id，实际 ${describeValue(id)}。`, 'id')],
-    }
-  }
-  if (!isRecord(payload)) {
-    return { ok: false, issues: [issue('request-invalid', '请求体必须是 JSON 对象。', 'body')] }
-  }
+/** 解析后的节点补丁：`hasCsys` / `hasSupport` 区分"省略"与"清除（null）"。 */
+interface ParsedJointPatch {
+  readonly coords: Point3 | undefined
+  readonly name: { readonly present: boolean; readonly value: string | undefined }
+  readonly hasCsys: boolean
+  readonly csys: LocalAxes | undefined
+  readonly hasSupport: boolean
+  readonly support: JointSupport | undefined
+}
+
+/**
+ * 单条 PATCH 与批量 `updates[].patch` 共用的字段校验（同一套字段 / 错误码 /
+ * 字段定位）：`prefix` 是当前补丁在请求体里的路径（批量时 `updates[i].patch`，
+ * 单条时为空）；`bodyField` 用于"空补丁"这类指向补丁整体的问题。
+ */
+function parseJointPatchFields(
+  payload: Record<string, unknown>,
+  prefix: string,
+  bodyField: string,
+):
+  | { readonly ok: true; readonly patch: ParsedJointPatch }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  const fieldOf = (field: string): string => (prefix === '' ? field : `${prefix}.${field}`)
   const unknown = Object.keys(payload).filter(
     (key) => !(JOINT_PATCH_FIELDS as readonly string[]).includes(key),
   )
@@ -5829,7 +5416,7 @@ export function jointPatchRequest(
           `节点补丁含未知字段 ${unknown.map((key) => JSON.stringify(key)).join('、')}；` +
             `可用字段：${JOINT_PATCH_FIELDS.join(' / ')}。` +
             '支座与局部坐标系都挂在节点上；删除节点即删除其支座。',
-          unknown[0] ?? 'body',
+          fieldOf(unknown[0] ?? ''),
         ),
       ],
     }
@@ -5843,7 +5430,7 @@ export function jointPatchRequest(
           'joint-patch-empty',
           `请求体没有给出任何要修改的字段（可用 ${JOINT_PATCH_FIELDS.join(' / ')} 至少给一个）：` +
             '空更新会压一个没有内容的撤销步，也让用户以为改动生效了。',
-          'body',
+          bodyField,
         ),
       ],
     }
@@ -5861,7 +5448,7 @@ export function jointPatchRequest(
             'joint-coords-invalid',
             `coords=${describeValue(candidate)} 不是 3 个有限数（米）；` +
               '例如 {"coords": [6, 0, 3]}（全局坐标）。',
-            'coords',
+            fieldOf('coords'),
           ),
         ],
       }
@@ -5869,32 +5456,58 @@ export function jointPatchRequest(
     coords = candidate
   }
 
-  const name = parseJointName(payload['name'], 'name')
+  const name = parseJointName(payload['name'], fieldOf('name'))
   if (!name.ok) return { ok: false, issues: name.issues }
 
+  const hasCsys = Object.hasOwn(payload, 'csys')
   let csys: LocalAxes | undefined
-  if (Object.hasOwn(payload, 'csys')) {
+  if (hasCsys) {
     const candidate = payload['csys']
     if (candidate === null) {
       csys = undefined
     } else {
-      const parsed = parseLocalAxes(candidate, 'csys')
+      const parsed = parseLocalAxes(candidate, fieldOf('csys'))
       if (!parsed.ok) return { ok: false, issues: parsed.issues }
       csys = parsed.axes
     }
   }
 
+  const hasSupport = Object.hasOwn(payload, 'support')
   let support: JointSupport | undefined
-  if (Object.hasOwn(payload, 'support')) {
+  if (hasSupport) {
     const candidate = payload['support']
     if (candidate === null) {
       support = undefined
     } else {
-      const parsed = parseJointSupport(candidate, 'support')
+      const parsed = parseJointSupport(candidate, fieldOf('support'))
       if (!parsed.ok) return { ok: false, issues: parsed.issues }
       support = parsed.support
     }
   }
+
+  return {
+    ok: true,
+    patch: { coords, name, hasCsys, csys, hasSupport, support },
+  }
+}
+
+export function jointPatchRequest(
+  service: StructEditService,
+  id: unknown,
+  payload: unknown,
+): JointsEditResult {
+  if (!isEntityId(id)) {
+    return {
+      ok: false,
+      issues: [issue('joint-id-invalid', `修改节点需要正整数 id，实际 ${describeValue(id)}。`, 'id')],
+    }
+  }
+  if (!isRecord(payload)) {
+    return { ok: false, issues: [issue('request-invalid', '请求体必须是 JSON 对象。', 'body')] }
+  }
+  const parsedPatch = parseJointPatchFields(payload, '', 'body')
+  if (!parsedPatch.ok) return { ok: false, issues: parsedPatch.issues }
+  const { coords, name, hasCsys, csys, hasSupport, support } = parsedPatch.patch
 
   const current = currentDocument(service)
   if (!current.ok) return current.result
@@ -5917,8 +5530,8 @@ export function jointPatchRequest(
       store.transaction(`修改节点 ${id}`, (tx) => {
         if (coords !== undefined) tx.updateJoint(id, coords)
         if (name.present) tx.setJointName(id, name.value)
-        if (Object.hasOwn(payload, 'csys')) tx.setJointCsys(id, csys)
-        if (Object.hasOwn(payload, 'support')) tx.setJointSupport(id, support)
+        if (hasCsys) tx.setJointCsys(id, csys)
+        if (hasSupport) tx.setJointSupport(id, support)
       })
     })
   } catch (error) {
@@ -5936,6 +5549,148 @@ export function jointPatchRequest(
     action: 'update',
     id,
     joints: updated === undefined ? [] : [jointInfoOf(updated, {})],
+    issues: documentIssuesAfter(service),
+  }
+}
+
+/**
+ * `POST /api/struct/joints/batch-update`：一次请求写多个节点的属性补丁。
+ *
+ * 请求体 `{ updates:[{ id, patch }, …] }`，每个 `patch` 的字段与单条
+ * `PATCH /api/struct/joints/:id` 完全相同（name / coords / csys / support）。
+ * 这里的"批量"解决的是「指定」页多选保存时的 N 次请求问题：
+ *
+ *  - 全部 `patch` 先校验（复用 {@link parseJointPatchFields}），任一非法 /
+ *    未知字段 / 未知节点 / 重复 id 整批拒绝、零写入、零撤销步；
+ *  - 全部通过后在一次 `store.transaction` 里应用 = 一条命令 = 一步撤销，
+ *    只发一次 `document-changed`；
+ *  - 响应与单条 PATCH 同构：`{ ok, action:'update', ids, joints, issues }`，
+ *    `joints` 按请求顺序回带每个节点改后的属性。
+ */
+export function jointsBatchPatchRequest(
+  service: StructEditService,
+  payload: unknown,
+): JointsBatchUpdateResult {
+  if (!isRecord(payload)) {
+    return { ok: false, issues: [issue('request-invalid', '请求体必须是 JSON 对象。', 'body')] }
+  }
+  const raw = payload['updates']
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'updates-invalid',
+          `批量指定节点属性需要非空 updates 数组（每项 { id, patch }），实际 ${describeValue(raw)}。`,
+          'updates',
+        ),
+      ],
+    }
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const jointIds = new Set(current.document.joints.map((joint) => joint.id))
+  const issues: StructEditIssue[] = []
+  const seen = new Set<number>()
+  const ids: number[] = []
+  const updates: { readonly id: number; readonly patch: ParsedJointPatch }[] = []
+  let missing = false
+  for (const [index, entry] of raw.entries()) {
+    if (!isRecord(entry)) {
+      issues.push(
+        issue('update-invalid', `updates[${index}] 必须是对象 { id, patch }。`, `updates[${index}]`),
+      )
+      continue
+    }
+    const id = entry['id']
+    if (!isEntityId(id)) {
+      issues.push(
+        issue(
+          'id-invalid',
+          `updates[${index}].id=${describeValue(id)} 不是正整数节点 id。`,
+          `updates[${index}].id`,
+        ),
+      )
+      continue
+    }
+    if (seen.has(id)) {
+      issues.push(
+        issue(
+          'ids-duplicate',
+          `updates[${index}].id=${id} 与同一批的另一条重复：一次编辑里同一个节点只能出现一次。`,
+          `updates[${index}].id`,
+        ),
+      )
+      continue
+    }
+    seen.add(id)
+    const rawPatch = entry['patch']
+    if (!isRecord(rawPatch)) {
+      issues.push(
+        issue(
+          'joint-patch-invalid',
+          `updates[${index}].patch 必须是对象 { ${JOINT_PATCH_FIELDS.join(' / ')}? }，` +
+            `实际 ${describeValue(rawPatch)}。`,
+          `updates[${index}].patch`,
+        ),
+      )
+      continue
+    }
+    const parsedPatch = parseJointPatchFields(
+      rawPatch,
+      `updates[${index}].patch`,
+      `updates[${index}].patch`,
+    )
+    if (!parsedPatch.ok) {
+      issues.push(...parsedPatch.issues)
+      continue
+    }
+    if (!jointIds.has(id)) {
+      missing = true
+      issues.push(
+        issue(
+          'joint-not-found',
+          `节点 ${id} 不在当前文档中，可能已被删除；请先 GET /api/struct/joints 查现有节点。`,
+          `updates[${index}].id`,
+        ),
+      )
+      continue
+    }
+    ids.push(id)
+    updates.push({ id, patch: parsedPatch.patch })
+  }
+  if (issues.length > 0) {
+    return { ok: false, ...(missing ? { status: 404 as const } : {}), issues }
+  }
+
+  try {
+    service.edit((store) => {
+      store.transaction(`批量修改 ${updates.length} 个节点属性`, (tx) => {
+        for (const { id, patch } of updates) {
+          if (patch.coords !== undefined) tx.updateJoint(id, patch.coords)
+          if (patch.name.present) tx.setJointName(id, patch.name.value)
+          if (patch.hasCsys) tx.setJointCsys(id, patch.csys)
+          if (patch.hasSupport) tx.setJointSupport(id, patch.support)
+        }
+      })
+    })
+  } catch (error) {
+    return { ok: false, issues: [issue('joints-update-failed', messageOf(error), 'updates')] }
+  }
+  const after = currentDocument(service)
+  const byId = new Map<number, Joint>(
+    (after.ok ? after.document.joints : []).map((joint) => [joint.id, joint] as const),
+  )
+  const joints = ids.flatMap((id) => {
+    const joint = byId.get(id)
+    return joint === undefined ? [] : [jointInfoOf(joint, {})]
+  })
+  return {
+    ok: true,
+    action: 'update',
+    ids,
+    joints,
     issues: documentIssuesAfter(service),
   }
 }

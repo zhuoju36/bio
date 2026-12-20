@@ -193,8 +193,9 @@ function assertHasError(
 /* ── 规则 1：类型白名单；NOT_IMPLEMENTED 保存允许、分析拒绝 ────────── */
 
 test('R1 正例：已实现的 7 类工况（各自合法参数）通过保存级校验', () => {
-  // 施工阶段与其它分析主体**不能同文档共存**（stage-analysis-type-unsupported：
-  // "先施工再模态"没有可解释的语义），所以拆成两份正例。
+  // 施工阶段可与**标准** nonlinear-static 共存（后者用于选择非线性阶段），
+  // 但不能与模态 / 屈曲 / 时程 / 反应谱 / 弧长等其它分析主体共存；因此把
+  // 独立分析工况与施工阶段分开验证。
   const staged: DocumentLoadCase = {
     name: '施工',
     type: 'staged-construction',

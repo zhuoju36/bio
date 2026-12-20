@@ -519,6 +519,35 @@ export interface ElementLoad {
 }
 
 /**
+ * 悬链线索**索内集中荷载**：作用于无应力弧长参数位置（`atFraction ∈ (0,1)`），
+ * 而不是节点。当前只对 `cable` 单元有意义。
+ *
+ * 与 {@link ElementLoad} 并列而不是合并：ElementLoad 是沿杆长的分布荷载
+ *（N/m，两端集度），集中荷载是 N 且带位置参数；把两者塞进同一个结构会让
+ * "分布 / 集中"与"分量长度 / 端集度"的判别散落到每个消费方。
+ *
+ * 内核 `setCatenaryPointLoads` / `addCatenaryPointLoad` 的分段数值积分会在
+ * 荷载位置切开悬链线平衡区间，因此不会把集中力静默折算成端部节点力。
+ */
+export interface ElementPointLoad {
+  /** 目标单元 id（必须是 cable / CatenaryCable）。 */
+  readonly element: number
+  /** 作用点占无应力原长的比例 `s/L_s`，必须满足 `0 < atFraction < 1`。 */
+  readonly atFraction: number
+  /**
+   * 三分量力（N）。缺省 `frame = 'global'` 时为全局 `[Fx,Fy,Fz]`；
+   * `frame = 'local'` 时为参考弦线局部基 `[e1,e2,e3]` 下的分量。
+   */
+  readonly components: readonly number[]
+  /**
+   * 分量坐标系，缺省 `'global'`。`'local'` 的局部基与内核悬链线单元一致：
+   * `e1` 沿节点 1→2 参考弦线；二维 `e2` 在 XY 内逆时针 90°；三维 `e2` 取
+   * `+Z`（若弦线几乎平行 `+Z` 则 `+Y`）在垂直于 `e1` 平面内的投影，`e3=e1×e2`。
+   */
+  readonly frame?: 'global' | 'local'
+}
+
+/**
  * 实体单元的**面压力**（P5.2，ADR-0040）：作用在单元的某一个面上，正 `q` 沿外法向。
  *
  * ## 为什么是独立字段，而不是 {@link ElementLoad.components}
@@ -602,7 +631,12 @@ export interface AnalysisMpc {
  */
 export const TEMPERATURE_ELEMENT_TYPES = [
   'frame3d',
+  // 悬链线索：均匀温度变化通过内核 setCatenaryTemperature 改成自由热应变
+  // ε_T=αΔT（等效无应力长度 L_s(1+αΔT)），仅支持均匀升温，不支持沿截面梯度。
+  'cable',
   'shell4',
+  // P6.2：完整三角壳与 shell4 同口径（均匀升温 + 梯度）。
+  'shell3',
   'plate4',
   'membrane4',
   // P4.2b：三角纯板 / 纯膜与四边形版同一套温度分量规则（板只梯度、膜只均匀）。
@@ -626,7 +660,7 @@ export const TEMPERATURE_ELEMENT_TYPES = [
  * 与 {@link TEMPERATURE_ELEMENT_TYPES} 分开：温度另有线性 shell4 分支，而初应变
  * 没有壳的实现——把两者合成一个清单会让 `shell4` 误收应变荷载。
  */
-export const INITIAL_STRAIN_ELEMENT_TYPES = ['frame3d'] as const
+export const INITIAL_STRAIN_ELEMENT_TYPES = ['frame3d', 'cable'] as const
 
 /**
  * 内核**面内初始应变**（`setElementInitialStrain2D`）支持的单元类型。
@@ -847,6 +881,13 @@ export interface LoadCase {
   readonly forces?: readonly LoadEntry[]
   /** 单元均布荷载。 */
   readonly elementLoads?: readonly ElementLoad[]
+  /**
+   * 悬链线索**索内集中荷载**（按无应力弧长位置）。
+   *
+   * 空数组/缺省 = 没有索内集中荷载。只允许作用于 `cable` 单元；其它单元类型
+   * 由 IR 校验显式拒绝（不会静默折算成节点力）。
+   */
+  readonly elementPointLoads?: readonly ElementPointLoad[]
   /**
    * **等效端节点力**的溯源（当前只有 `line-axial`：重力线荷载在竖杆 / 斜杆上的
    * 轴向分量折算成两端集中力）。

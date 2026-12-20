@@ -11,6 +11,7 @@ import { test } from 'node:test'
 import {
   createJointRequest,
   deleteJointRequest,
+  deleteJointsBatchRequest,
   isolatedJointsOf,
   jointIdAtPoint,
   jointIsReferenced,
@@ -100,4 +101,17 @@ test('请求体：建点 / 按 id 删除，绝不退回 v6 的 points / action+i
   // 非法 id / 坐标在发送前就拒绝，不生成半截请求。
   assert.throws(() => deleteJointRequest(1.5), /正整数 joint id/)
   assert.throws(() => createJointRequest([0, 0, Number.NaN]), /有限数坐标/)
+})
+
+test('批量删除节点：一个 POST body 带全部 id（去重保序），不是每根一条 DELETE', () => {
+  assert.deepEqual(deleteJointsBatchRequest([4, 2, 4, 9]), {
+    url: '/api/struct/joints/batch-remove',
+    method: 'POST',
+    body: { ids: [4, 2, 9] },
+  })
+  // 非法 / 空批量在发送前就拒绝，不生成半截请求。
+  assert.throws(() => deleteJointsBatchRequest([1, 0]), /正整数 joint id/)
+  assert.throws(() => deleteJointsBatchRequest(['1']), /正整数 joint id/)
+  assert.throws(() => deleteJointsBatchRequest([]), /至少需要一个 joint id/)
+  assert.throws(() => deleteJointsBatchRequest(null), /joint id 数组/)
 })

@@ -14,7 +14,6 @@ import {
   openRenameGroupDialog,
   openUnassignGroupDialog,
 } from './group-dialog.js'
-import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
 import { idListKey } from './selection-key.js'
@@ -321,37 +320,6 @@ export function createGroupCommands({ api, source, store }) {
           source,
           group,
           color: group.attributes?.color,
-          onSaved: refreshAfterSave,
-        })
-      },
-    },
-    {
-      id: 'struct.group.batch-assign',
-      title: () => t('workbench.group.command-batch-assign'),
-      tab: 'define',
-      group: 'groups',
-      groupLabel: () => t('workbench.group.groups'),
-      order: 65,
-      size: 'small',
-      icon,
-      enabled: () => allowed() && documentGroups().length > 0,
-      disabledReason: () => {
-        if (!canSave() || store.state.locked === true) return disabledReason()
-        return documentGroups().length === 0
-          ? t('workbench.group.no-groups')
-          : t('workbench.group.solving-disabled')
-      },
-      run() {
-        if (!guardModelEdit(store.state, editAction, notify)) return
-        const groups = documentGroups().map((group) => ({
-          ...group,
-          memberCount: totalCountOf(group.id),
-        }))
-        void openGroupBatchAssignDialog(api, {
-          source,
-          document: store.state.document,
-          groups,
-          group: selectedGroup(),
           onSaved: refreshAfterSave,
         })
       },

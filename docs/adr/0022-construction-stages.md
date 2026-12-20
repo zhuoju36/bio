@@ -495,10 +495,12 @@ hashStagedAnalysis(stages: readonly { name: string; model: AnalysisModel }[]): s
 节点弹簧支座、MPC / 刚性楼板、非零沉降 / 支座移动、拆除 / 钝化（活动集收缩）。
 这些在文档校验、派生或适配层**显式拒绝并给出改法**，绝不静默退回线性或一次性。
 
-> **已知缺口（femrs 侧修复中）**：① wasm 阶段建模器的 `add*` 还没传 `density`，
-> 所以 `beginStage(gravity)` 目前算成 0（自重路径已按内核契约接好，产物补齐即生效）；
-> ② `StagedNonlinearResultJs` 还没导出 Rust 侧已有的 `element_forces`（含逐单元
-> `bases/types`），所以阶段端力**如实缺省 + 警告**，不补 0、不在外部按位移复算。
+> **后续状态（fem-rs 0.3.1，2026-12-19）**：阶段端力已由 `StagedNonlinearResultJs`
+> 导出；Bio `solveStaged` 目前只对**单阶段**和**全悬链线索多阶段**映射端力（含
+> 框架折算荷载的端力扣减）。含 u_act 单元的多阶段序列在安装初始转动下，内核阶段
+> 端力与实际安装几何有已知偏差，暂不映射。wasm 阶段建模器的 `density` 参数可用，
+> 悬链线索阶段自重路径已接通（其余单元按各自入口契约）。悬链线索进入施工阶段的
+> 专门语义见 ADR-0073 文末更新。
 
 #### 被否
 
@@ -715,8 +717,10 @@ hashStagedAnalysis(stages: readonly { name: string; model: AnalysisModel }[]): s
   - **验收**：单阶段逐位 = 一次性；两层柱 `线性 15000 < 逐阶段 16673.6 < 一次性 16695.3 N·m`；
     并联两柱 `150/50`、只激活不加载时 0 次 Newton 且新柱反力为 0；T2 的线性 A–E 全绿。
 - 未就绪期间 T2 的线性测试保持通过（已核对：workbench 177 项、solver-femrs 312 项全绿）。
-- **遗留**（femrs 侧，产物补齐后 BiO 侧无需改动）：阶段建模器的 `density`（阶段自重）
-  与 `StagedNonlinearResultJs.element_forces`（阶段端力）尚未导出。
+- **遗留的后续完善**（femrs 0.3.1 后）：`StagedNonlinearResultJs.element_forces` 已导出，
+  Bio 对单阶段 / 全悬链线索多阶段已映射；含 u_act 单元的多阶段端力待内核改用安装几何
+  参考后再开放。阶段建模器的 `density` / 悬链线索自重路径已接通。壳 / Link / 弹簧 / MPC /
+  支座移动 / 拆除等仍按 §六 显式拒绝；阶段结果的 catenary 专用张力 / 索形字段尚未接入。
 
 ---
 

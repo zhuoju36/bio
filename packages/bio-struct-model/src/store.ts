@@ -792,8 +792,13 @@ function collectMemberReferencesFor(
   return reports
 }
 
-/** 批量版本：只给 `memberIds` 里的构件建桶（其余构件的引用直接跳过）。 */
-function collectMemberReferencesMany(
+/**
+ * 批量版本：只给 `memberIds` 里的构件建桶（其余构件的引用直接跳过）。
+ *
+ * 一次遍历文档、按目标集合过滤：批量引用查询 / 批量删除用这一份，避免对
+ * 每个 id 各扫一遍全部荷载样式与时程工况（O(ids × 文档)）。
+ */
+export function collectMemberReferencesMany(
   document: ProjectDocumentV8,
   memberIds: ReadonlySet<number>,
 ): Map<number, MemberReferenceReport> {
@@ -1146,6 +1151,88 @@ function stripTimeSeriesJointReferences(
     return { ...loadCase, spec: { ...loadCase.spec, loads: kept as readonly DocumentTimeSeriesLoad[] } }
   })
   return { loadCases: changed ? next : loadCases, removed }
+}
+
+/**
+ * 删构件后，清掉这批被删构件新留下的**无约束孤立节点**。
+ *
+ * 只处理本次被删构件引用过、且删后没有任何构件（含 Link / 内部连接点）
+ * 再引用的 joint。已有孤立节点（点画锚点）不碰；带支座 / 刚性连接 /
+ * 局部坐标系 / 名称的 joint 也不算"没有约束的孤立节点"，保留给用户。
+ *
+ * 被清掉的 joint 若是编组节点成员或挂着节点荷载，按删结点同一口径把
+ * 这些引用一起剥离——否则会留下悬空引用。构件删除本身仍是一条命令、
+ * 一步撤销，清理节点也在这条命令内。
+ */
+function pruneOrphanJointsAfterMemberRemoval(
+  after: ProjectDocumentV8,
+  removedMembers: readonly DocumentMemberV8[],
+): { readonly document: ProjectDocumentV8; readonly joints: readonly number[] } {
+  const touched = new Set<number>()
+  const addJoint = (value: unknown): void => {
+    if (typeof value === 'number' && Number.isInteger(value) && value > 0) touched.add(value)
+  }
+  for (const member of removedMembers) {
+    // Link 是"连接"不是模型构件：删连接不自动回收端点 joint（用户可能接着
+    // 在节点上建支座 / 再连接，节点身份保留）。只有删 frame / surface / solid /
+    // cable 这类构件才做孤立节点清理。
+    if (member.kind === 'link') continue
+    for (const joint of member.joints) addJoint(joint)
+    for (const joint of member.interiorJoints ?? []) addJoint(joint)
+  }
+  if (touched.size === 0) return { document: after, joints: [] }
+
+  // 仍被其它构件（Link 也在 members 里）引用的节点不是孤立节点。
+  const referenced = new Set<number>()
+  const collect = (member: DocumentMemberV8): void => {
+    for (const joint of member.joints) addJointTo(referenced, joint)
+    for (const joint of member.interiorJoints ?? []) addJointTo(referenced, joint)
+  }
+  for (const member of after.members) collect(member)
+
+  const candidateIds = new Set<number>()
+  for (const id of touched) if (!referenced.has(id)) candidateIds.add(id)
+  if (candidateIds.size === 0) return { document: after, joints: [] }
+
+  // 支座 / 局部坐标系 / 名称是 joint 的用户属性；刚性连接是一条约束。
+  // 保留这些节点，避免"清理"顺手删掉用户明确配置或身份信息。
+  const retained = new Set<number>()
+  for (const joint of after.joints) {
+    if (!candidateIds.has(joint.id)) continue
+    if (
+      joint.support !== undefined ||
+      joint.csys !== undefined ||
+      (typeof joint.name === 'string' && joint.name !== '')
+    ) {
+      retained.add(joint.id)
+    }
+  }
+  for (const link of after.rigidLinks ?? []) {
+    if (candidateIds.has(link.master)) retained.add(link.master)
+    if (candidateIds.has(link.slave)) retained.add(link.slave)
+  }
+  const removeIds = new Set<number>()
+  for (const id of candidateIds) if (!retained.has(id)) removeIds.add(id)
+  if (removeIds.size === 0) return { document: after, joints: [] }
+
+  const groupStrip = stripGroupJointReferences(after.groups, removeIds)
+  const loadStrip = stripJointLoadReferences(after.patterns, removeIds)
+  const caseStrip = stripTimeSeriesJointReferences(after.loadCases, removeIds)
+  return {
+    document: {
+      ...after,
+      joints: after.joints.filter((joint) => !removeIds.has(joint.id)),
+      groups: groupStrip.groups,
+      patterns: loadStrip.patterns,
+      loadCases: caseStrip.loadCases,
+    },
+    joints: sortedUniqueIds(removeIds),
+  }
+}
+
+/** helper: 把正整数 joint id 放进集合（脏数据静默忽略）。 */
+function addJointTo(set: Set<number>, value: unknown): void {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) set.add(value)
 }
 
 /** 汇总里"顺带移除了多少处"（只用于命令标签的括号说明，不参与语义）。 */
@@ -5533,9 +5620,10 @@ export class StructModelStore {
    * - **`{ cascade: false }` = 显式拒绝**：任一引用存在就整条拒绝并逐条列出，
    *   不写文档、不占撤销步。供确认对话框"先看清单、用户点删除后才写"使用。
    *
-   * **结点不回收**：构件的 joint 保留为"没有构件引用的 joint"（孤立结点）。
-   * joint id 是持久身份，回收后再画回一根构件会拿到新 id，编组 / 结果绑定 /
-   * AI 引用全部失效。支座因此也不会悬空（它锚在 joint 上）。
+   * **新产生的无约束孤立节点随删除清理**：被删构件端点 / 内部连接点若不再被
+   * 任何构件引用，且没有支座、刚性连接、名称或局部坐标系，会在同一命令里删除；
+   * 带支座 / 刚性连接等约束、或已有孤立节点保留（joint id 是持久身份）。
+   * 被清理节点若带节点荷载 / 编组节点成员，按删结点同一口径一起剥离。
    *
    * @returns 本次顺带移除了哪些引用（无级联时是 `{patternLoads:[],timeSeriesLoads:[]}`）。
    */
@@ -5615,13 +5703,16 @@ export class StructModelStore {
     // v7 的编组成员关系存在构件侧：删构件即解除，不需要改写 groups。
     const groups = memberGroupIdsOf(removedMembers)
 
-    const removed: ProjectDocumentV8 = {
+    const afterMembers: ProjectDocumentV8 = {
       ...before,
       members: before.members.filter((member) => !targetIds.has(member.id)),
       // 无论哪种模式都执行剥离：拒绝模式下能走到这里说明没有荷载引用，剥离是空操作。
       patterns: stripPatternLoadReferencesForMembersV8(before.patterns, targetIds),
       loadCases: stripTimeSeriesReferencesForMembers(before.loadCases, targetIds),
     }
+    // 删除构件后，被删构件新留下的无约束孤立节点在同一命令里清掉
+    // （带支座 / 刚性连接 / 名称 / 局部坐标系的受保护节点保留）。
+    const removed = pruneOrphanJointsAfterMemberRemoval(afterMembers, removedMembers).document
 
     // 汇总按输入 id 顺序拼接，每根内部按文档顺序（与逐根 removeMember 再拼接一致）。
     const summary: {

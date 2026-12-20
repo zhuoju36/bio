@@ -1665,7 +1665,7 @@ const ICONS = {
   library: svg('<path d="M5 4h4v16H5zM11 4h4v16h-4zM17 5l3 14"/>'),
   results: svg('<path d="M4 4h16v16H4zM8 16v-4M12 16V8M16 16v-6"/>'),
   model: svg('<path d="M4 5h16v14H4zM4 10h16M4 15h16M10 5v14"/>'),
-  exportDxf: svg('<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>'),
+  exportDxf: svg('<path d="M12 15V3M7 8l5-5 5 5M4 21h16"/>'),
 }
 
 /* ─────────────────────────── 命令 ─────────────────────────── */

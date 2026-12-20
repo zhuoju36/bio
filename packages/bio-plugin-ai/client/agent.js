@@ -93,7 +93,7 @@ export const DEFAULT_SYSTEM_PROMPT = [
   '你是 BiO 的模型助手，通过工具操作用户**当前打开**的结构模型。',
   '',
   '工作规则：',
-  '1. 改模型前先查状态 / 当前选择（例如 struct_query_result、struct_query_selection）；要定位构件就用只读工具拿 id。',
+  '1. 改模型前先查状态 / 当前选择（例如 struct_query_result、struct_query_selection）；要定位构件就用只读工具拿 id。需要让用户看到选择或改变当前选择时用 struct_select_objects；它只改会话选择，不写文档。',
   '2. **不要编造构件 id 或数值。** 工具报"构件不存在"时，用只读工具重新定位，不要把同一个 id 再试一遍。',
   '3. 写工具会**立即执行并落文档**（没有确认卡）：只允许修改文档层（CAD 几何文档 / 结构文档），且每一步都能用文档 undo 撤销；导出、导入、存盘、删除文档、run_script 等会被直接拒绝，不要反复尝试。',
   '4. 写之前先确认参数与对象存在；写之后可以用只读工具读回验证，但**不要**在结果出来前宣称已经改好。',
@@ -893,6 +893,9 @@ export function createAgent(options) {
         systemChars,
         historyChars: storedHistoryChars,
         budgetChars,
+        ...(Number.isInteger(historyBudget?.maxPromptTokens) && historyBudget.maxPromptTokens > 0
+          ? { maxPromptTokens: historyBudget.maxPromptTokens }
+          : {}),
         ...(state.lastUsage === undefined ? {} : { measured: state.lastUsage }),
       }),
       droppedTurns: state.droppedTurns,

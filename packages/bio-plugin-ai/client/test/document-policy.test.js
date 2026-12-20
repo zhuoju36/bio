@@ -37,11 +37,23 @@ test('只读不是绕过闸门：声明 read 的导出 / 导入 / 会话态工�
     'cad.mesh_measure',
     'cad.list_bodies',
     'cad.sdf_select',
-    'cad.select_objects',
   ]) {
     const decision = classifyToolAccess(name, 'read')
     assert.equal(decision.access, 'reject', `${name}/read 必须被拒绝`)
     assert.ok(decision.reason.length > 0)
+  }
+})
+
+test('选择集写入：显式选择工具按 read 放行，但必须声明 reversible', () => {
+  assert.deepEqual(classifyToolAccess('struct.select_objects', 'reversible'), { access: 'read' })
+  assert.deepEqual(classifyToolAccess('cad.select_objects', 'reversible'), { access: 'read' })
+  // 选择不是文档写，不能靠声明 read 混成只读查询，也不能伪装成不可恢复写。
+  for (const impact of ['read', 'irreversible']) {
+    assert.equal(
+      classifyToolAccess('struct.select_objects', impact).access,
+      'reject',
+      `struct.select_objects/${impact}`,
+    )
   }
 })
 
@@ -122,7 +134,6 @@ test('拒绝：导出 / 导入 / 存盘 / 删除文档 / 会话态 / 脚本 / �
     ['cad.delete_document', 'irreversible'],
     ['struct.export_s2k', 'reversible'],
     ['cad.run_script', 'reversible'],
-    ['cad.select_objects', 'reversible'],
     ['cad.sew_surfaces', 'reversible'],
     ['cad.mesh_measure', 'read'],
     ['cad.export_dxf', 'read'],

@@ -557,6 +557,11 @@ test('createBuiltinPythonSandboxCoordinator：启动、动态安装前置卸载�
 
 test('集成：Host + PythonSandboxPlugin 生命周期及 Worker stub 跨 await 透传瞬态 selection', async () => {
   const emptyDir = mkdtempSync(join(tmpdir(), 'bio-demo-python-wiring-'))
+  const originalHome = process.env.HOME
+  const originalPyodideDir = process.env.BIO_PYODIDE_DIR
+  // 让“运行时未就绪”的断言不受本机已有 Pyodide 缓存影响。
+  process.env.HOME = emptyDir
+  delete process.env.BIO_PYODIDE_DIR
   const host = createHost()
   try {
     await host.start()
@@ -605,6 +610,10 @@ test('集成：Host + PythonSandboxPlugin 生命周期及 Worker stub 跨 await 
     await fiber.dispose()
     assert.equal(host.bio.tools.get('python.run_analysis'), undefined)
   } finally {
+    if (originalHome === undefined) delete process.env.HOME
+    else process.env.HOME = originalHome
+    if (originalPyodideDir === undefined) delete process.env.BIO_PYODIDE_DIR
+    else process.env.BIO_PYODIDE_DIR = originalPyodideDir
     await host.stop()
     rmSync(emptyDir, { recursive: true, force: true })
   }

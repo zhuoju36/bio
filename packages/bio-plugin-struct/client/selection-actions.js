@@ -20,7 +20,7 @@
  * 可读的提示项（而不是空菜单，空菜单看起来像界面坏了）。
  */
 
-import { jointIsReferenced, memberPointList } from './joints.js'
+import { memberPointList, referencedJointIdsOf } from './joints.js'
 
 /**
  * 工作台 → 视口：请求删除一个**孤立节点**。
@@ -40,6 +40,11 @@ export const SELECTION_ACTIONS = Object.freeze({
   deleteLink: 'delete-link',
   deleteIsolated: 'delete-isolated',
   deleteAxes: 'delete-axes',
+  selectMemberEndpoints: 'select-member-endpoints',
+  invertSelection: 'invert-selection',
+  isolateSelection: 'isolate-selection',
+  hideSelected: 'hide-selected',
+  showAll: 'show-all',
   none: 'none',
 })
 
@@ -105,6 +110,29 @@ function shellKindSet(document) {
 }
 
 /**
+ * 选中构件的端部节点（joint id；按文档顺序去重）。
+ *
+ * 构件的 `joints` 就是它的拓扑端点；面 / 体块的角点也一并算入。Link 是连接，
+ * 不走"构件端点"入口；隐藏节点、已选节点由调用方过滤。
+ */
+function memberEndpointIds(document, memberIds) {
+  const wanted = new Set(memberIds)
+  const ids = []
+  const seen = new Set()
+  for (const member of asArray(document?.members)) {
+    const id = positiveId(member?.id)
+    if (id === null || !wanted.has(id) || member?.kind === 'link') continue
+    for (const raw of asArray(member?.joints)) {
+      const jointId = positiveId(raw)
+      if (jointId === null || seen.has(jointId)) continue
+      seen.add(jointId)
+      ids.push(jointId)
+    }
+  }
+  return ids
+}
+
+/**
  * 选中集合归类。
  *
  * 结点选择里可能同时含派生结点（构件端点）与孤立结点：只有**没有被任何
@@ -117,7 +145,7 @@ function shellKindSet(document) {
  *   linkId: number|null,
  * }}
  */
-export function summarizeSelection(selection, document) {
+export function summarizeSelection(selection, document, options = {}) {
   const shells = shellKindSet(document)
   const memberIds = selection.memberIds
   const frameIds = []
@@ -130,7 +158,25 @@ export function summarizeSelection(selection, document) {
   }
   const nodeIds = selection.nodeIds
   const axisIds = Array.isArray(selection.axisIds) ? selection.axisIds : []
-  const isolatedNodeIds = nodeIds.filter((id) => !jointIsReferenced(document, id))
+  // 一次扫完构件引用集合：逐 id 调 `jointIsReferenced` 会为每个节点重扫全部
+  // 构件（批量删除几千个孤立节点时是 O(节点 × 构件)）。
+  let isolatedNodeIds = []
+  if (nodeIds.length > 0) {
+    const referenced = referencedJointIdsOf(document)
+    isolatedNodeIds = nodeIds.filter((id) => !referenced.has(id))
+  }
+  const showNodes = options?.showNodes !== false
+  const hiddenNodeIds =
+    options?.hiddenNodes instanceof Set
+      ? positiveIds([...options.hiddenNodes])
+      : positiveIds(options?.hiddenNodes)
+  const hiddenNodeSet = new Set(hiddenNodeIds)
+  const selectedNodeSet = new Set(nodeIds)
+  const pendingEndpointIds = showNodes
+    ? memberEndpointIds(document, memberIds).filter(
+        (id) => !selectedNodeSet.has(id) && !hiddenNodeSet.has(id),
+      )
+    : []
   let kind = 'none'
   if (selection.linkId !== null) kind = 'link'
   else if (memberIds.length > 0) kind = 'members'
@@ -142,6 +188,7 @@ export function summarizeSelection(selection, document) {
     frameIds,
     shellIds,
     nodeIds,
+    pendingEndpointIds,
     isolatedNodeIds,
     axisIds,
     linkId: selection.linkId,
@@ -159,7 +206,15 @@ export function contextMenuFor(summary) {
     return [{ action: SELECTION_ACTIONS.deleteLink, labelKey: 'struct.viewport.menu.delete-link', enabled: true }]
   }
   if (summary.kind === 'members') {
-    const items = []
+    const items = [
+      {
+        action: SELECTION_ACTIONS.selectMemberEndpoints,
+        labelKey: 'struct.viewport.menu.select-endpoints',
+        // 选中构件就允许点；端点都已入选择集时，动作给一条“都已在选择集中”
+        // 的回执，而不是把菜单项变灰（用户会以为功能不可用）。
+        enabled: true,
+      },
+    ]
     if (summary.frameIds.length > 0) {
       items.push({ action: SELECTION_ACTIONS.deleteMembers, labelKey: 'struct.viewport.menu.delete-member', enabled: true })
     }
@@ -183,6 +238,105 @@ export function contextMenuFor(summary) {
     return [{ action: SELECTION_ACTIONS.deleteAxes, labelKey: 'struct.viewport.menu.delete-axis', enabled: true }]
   }
   return [{ action: SELECTION_ACTIONS.none, labelKey: 'struct.viewport.menu.none', enabled: false }]
+}
+
+/**
+ * 右键菜单里的视图动作：反选、隐藏选中、显示全部。
+ *
+ * 这三项与当前选中对象无关，但和选中对象一样都从画布右键进入；具体能否
+ * 执行由动作自身给出可读回执（没选中 / 没有可反选对象 / 没有隐藏对象）。
+ * 因此这里始终给出可用项，不把"现在能不能点"藏成菜单项消失。
+ */
+export function viewMenuFor() {
+  return [
+    {
+      action: SELECTION_ACTIONS.invertSelection,
+      labelKey: 'struct.view.invert',
+      enabled: true,
+    },
+    {
+      action: SELECTION_ACTIONS.isolateSelection,
+      labelKey: 'struct.view.isolate',
+      enabled: true,
+    },
+    {
+      action: SELECTION_ACTIONS.hideSelected,
+      labelKey: 'struct.view.hideSelected',
+      enabled: true,
+    },
+    {
+      action: SELECTION_ACTIONS.showAll,
+      labelKey: 'struct.view.showAll',
+      enabled: true,
+    },
+  ]
+}
+
+/**
+ * 隔离选中：保留选中构件 / 连接，其余构件全部进入隐藏集合。
+ *
+ * 与反选不同，隔离会显式保留连接的选择：用户右键一条连接时也能"只看这根"。
+ * 返回完整的新隐藏集合；`kept` 是保留下来的选中对象数，用于回执与"没有选中"
+ * 的判断。结点单独走 {@link isolateVisibleNodes}，轴线由调用方按同一口径处理。
+ */
+export function isolateVisibleMembers(document, selected, selectedLink) {
+  const selectedSet = new Set(positiveIds(selected))
+  const link = positiveId(selectedLink)
+  const hidden = []
+  let kept = 0
+  for (const member of asArray(document?.members)) {
+    const id = positiveId(member?.id)
+    if (id === null) continue
+    const selectedNow =
+      member?.kind === 'link' ? link === id : selectedSet.has(id)
+    if (selectedNow) kept += 1
+    else hidden.push(id)
+  }
+  return { hidden, kept }
+}
+
+/**
+ * 隔离选中时的结点隐藏集合：保留选中的 joint，其余全部隐藏。
+ *
+ * 与构件隔离同一语义：选中哪个就只看哪个；没有选择结点时所有结点都隐藏，
+ * 此时仍由构件线 / 选中高亮提供反馈。返回完整隐藏集合与保留下来的结点数。
+ */
+export function isolateVisibleNodes(document, selectedNodes) {
+  const selectedSet = new Set(positiveIds(selectedNodes))
+  const hidden = []
+  let kept = 0
+  for (const joint of asArray(document?.joints)) {
+    const id = positiveId(joint?.id)
+    if (id === null) continue
+    if (selectedSet.has(id)) kept += 1
+    else hidden.push(id)
+  }
+  return { hidden, kept }
+}
+
+/**
+ * 反选当前可见构件的选择集合。
+ *
+ * - 宇宙：文档里**可见的构件**（排除连接；由 `hidden` 排除显式隐藏 / 整类隐藏）；
+ * - 结果：宇宙中不在当前选中集合里的构件，保持文档顺序；
+ * - 没有可见构件时 `visibleCount = 0`，调用方给"不可反选"的原因。
+ *
+ * 只反选构件，不反选结点 / 连接 / 轴线：这三类有各自的选中通道，右键视图动作
+ * 的隐藏 / 显示也只作用于构件（与 H / Shift+H 同一口径）。
+ */
+export function invertVisibleMembers(document, selected, hidden) {
+  const selectedSet = new Set(positiveIds(selected))
+  const hiddenSet = hidden instanceof Set ? hidden : new Set(positiveIds(hidden))
+  const next = []
+  let visibleCount = 0
+  for (const member of asArray(document?.members)) {
+    if (member?.kind === 'link') continue
+    const id = positiveId(member?.id)
+    if (id === null || hiddenSet.has(id)) continue
+    visibleCount += 1
+    if (!selectedSet.has(id)) next.push(id)
+  }
+  return { next, visibleCount }
 }
 
 /**

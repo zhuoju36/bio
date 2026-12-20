@@ -328,6 +328,20 @@ export const MODEL_TREE_STYLES = `
   font-size: var(--bio-font-xs);
 }
 
+/* 编组行的名称优先：成员明细（"257 个成员（构件…）"）很长，默认 flex:none
+   会把名称压成 "A…" 甚至完全看不见。这里让名称最多占 60%，明细占剩余空间
+   并可省略；完整成员分类放进 title 悬停提示，不能反过来挤掉用户起的组名。 */
+.bio-tree-row[data-item-kind="group"] .bio-tree-row-label {
+  flex: 0 0 auto;
+  max-width: 60%;
+}
+.bio-tree-row[data-item-kind="group"] .bio-tree-row-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .bio-tree-row-badge {
   flex: none;
   margin-left: auto;
@@ -887,18 +901,21 @@ export function buildModelTree(view) {
     const counts = groupMemberCounts.get(id) ?? { members: 0, links: 0, nodes: 0 }
     const total = counts.members + counts.links + counts.nodes
     const name = typeof group?.name === 'string' && group.name !== '' ? group.name : `#${id}`
+    const detail = t('workbench.tree.group-members-total', {
+      total,
+      members: counts.members,
+      links: counts.links,
+      nodes: counts.nodes,
+    })
     return {
       kind: 'group',
       id,
       label: name,
       // 显示颜色（P7.3）：只影响显示；`''` = 未设置（行内不画色块）。
       swatch: groupColorOf(group),
-      detail: t('workbench.tree.group-members-total', {
-        total,
-        members: counts.members,
-        links: counts.links,
-        nodes: counts.nodes,
-      }),
+      detail,
+      // 左栏窄时明细会被省略；悬停仍能看到完整分类。
+      title: detail,
       // 点击编组 = 选中该组 + 构件表过滤到成员；选中态与过滤态一致，
       // 这样按 id 重画（文档变更后）不会丢掉高亮。
       selected: finiteNumber(activeGroupFilter?.id) === id || isSelected('group', id),

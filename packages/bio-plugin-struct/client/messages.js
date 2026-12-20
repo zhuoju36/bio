@@ -456,16 +456,28 @@ export const structMessages = {
     'struct.load.display.direction.local': '局部轴',
 
     // 显示/隐藏选中构件（瞬态视图状态；命令、HUD、快捷键共用这批文案）
+    'struct.view.invert': '反选',
+    'struct.view.invert.done': '已反选：选中 {count} 个构件',
+    'struct.view.invert.why': '没有可反选的可见构件',
+    'struct.view.isolate': '隔离选中',
+    'struct.view.isolate.done': '已隔离选中：只显示 {count} 个对象',
+    'struct.view.isolate.why': '请先选中要隔离的构件、节点、连接或轴线',
     'struct.view.hideSelected': '隐藏选中',
-    'struct.view.showSelected': '显示选中',
+    'struct.view.showSelected': '显示上次隐藏',
     'struct.view.showAll': '显示全部',
-    'struct.view.hideShow.no-selection': '请先在画布或模型树里选中构件或轴线',
+    'struct.view.hideShow.no-selection': '请先在画布或模型树里选中构件、节点、连接或轴线',
     'struct.view.hideSelected.why': '选中的构件已全部隐藏',
     'struct.view.hideSelected.done': '已隐藏 {count} 个构件',
-    'struct.view.showSelected.why': '选中的构件没有被隐藏',
-    'struct.view.showSelected.done': '已显示 {count} 个构件',
-    'struct.view.showAll.why': '没有已隐藏的构件或轴线',
+    'struct.view.hideSelected.linksDone': '已隐藏 {count} 个连接',
+    'struct.view.hideSelectedNodes.why': '选中的节点已全部隐藏',
+    'struct.view.hideSelectedNodes.done': '已隐藏 {count} 个节点',
+    'struct.view.showSelected.why': '没有上次隐藏的对象',
+    'struct.view.showSelected.done': '已显示上次隐藏的 {count} 个对象',
+    'struct.view.showSelectedNodes.why': '选中的节点没有被隐藏',
+    'struct.view.showSelectedNodes.done': '已显示 {count} 个节点',
+    'struct.view.showAll.why': '没有已隐藏的构件、节点或轴线',
     'struct.view.showAll.done': '已显示全部构件（{count} 个）',
+    'struct.view.showAll.nodesDone': '已显示全部节点（{count} 个）',
     // 轴线走**视图状态**口径（与构件同一套 hiddenAxisIds）：
     'struct.view.hideAxes.why': '选中的轴线已全部隐藏',
     'struct.view.hideAxes.done': '已隐藏 {count} 条轴线',
@@ -744,6 +756,7 @@ export const structMessages = {
     'struct.viewport.delete-surface-dangling': "删除面后，{count} 条连接的端点不再被任何构件 / 面引用（删除已执行，未阻止）：\n{list}",
     'struct.viewport.delete-link-done': "已删除连接 #{id}（Ctrl+Z 撤销）",
     'struct.viewport.delete-isolated-done': "已删除孤立节点 #{id}（Ctrl+Z 撤销）",
+    'struct.viewport.delete-isolated-batch-done': "已删除 {count} 个孤立节点（Ctrl+Z 撤销）",
 
     // ── 删除（含引用）的确认与明细（P52）──────────────────────────────
     // 有引用时先弹确认框列出"会一并删掉什么"；确认后用同一条级联命令删除。
@@ -776,6 +789,9 @@ export const structMessages = {
     // 隐藏数量与"选中了隐藏构件"的提示：HUD 常驻显示，`show-all` 后消失。
     'struct.viewport.hidden.summary': "已隐藏 {count} 个构件",
     'struct.viewport.hidden.selected': "其中 {count} 个不可见但仍可编辑",
+    'struct.viewport.menu.select-endpoints': "选择构件端点",
+    'struct.viewport.select-endpoints-done': "已选择 {count} 个构件端点",
+    'struct.viewport.select-endpoints-none': "选中的构件端点都已在选择集中",
     'struct.viewport.menu.delete-member': "删除框架",
     'struct.viewport.menu.delete-surface': "删除面",
     'struct.viewport.menu.delete-link': "删除连接",
@@ -1042,20 +1058,32 @@ export const structMessages = {
     'struct.load.display.direction.global': 'Global axes', // needs-review
     'struct.load.display.direction.local': 'Local axes', // needs-review
     'struct.view.hideSelected': 'Hide selected', // needs-review
-    'struct.view.showSelected': 'Show selected', // needs-review
+    'struct.view.invert': 'Invert selection', // needs-review
+    'struct.view.invert.done': 'Inverted selection: {count} member(s) selected', // needs-review
+    'struct.view.invert.why': 'There are no visible members to invert', // needs-review
+    'struct.view.isolate': 'Isolate selected', // needs-review
+    'struct.view.isolate.done': 'Isolated selection: showing only {count} object(s)', // needs-review
+    'struct.view.isolate.why': 'Select members, nodes, a link or axes to isolate first', // needs-review
+    'struct.view.showSelected': 'Show last hidden', // needs-review
     'struct.view.showAll': 'Show all', // needs-review
-    'struct.view.hideShow.no-selection': 'Select members or axis lines on the canvas or in the model tree first', // needs-review
+    'struct.view.hideShow.no-selection': 'Select members, nodes, links or axis lines on the canvas or in the model tree first', // needs-review
     'struct.view.hideSelected.why': 'All selected members are already hidden', // needs-review
     'struct.view.hideSelected.done': 'Hidden {count} member(s)', // needs-review
+    'struct.view.hideSelected.linksDone': 'Hidden {count} link(s)', // needs-review
+    'struct.view.hideSelectedNodes.why': 'All selected nodes are already hidden', // needs-review
+    'struct.view.hideSelectedNodes.done': 'Hidden {count} node(s)', // needs-review
+    'struct.view.showSelectedNodes.why': 'None of the selected nodes are hidden', // needs-review
+    'struct.view.showSelectedNodes.done': 'Showing {count} node(s)', // needs-review
     'struct.view.hideAxes.why': 'All selected axis lines are already hidden', // needs-review
     'struct.view.hideAxes.done': 'Hidden {count} axis line(s)', // needs-review
     'struct.view.showAxes.why': 'None of the selected axis lines are hidden', // needs-review
     'struct.view.showAxes.done': 'Shown {count} axis line(s)', // needs-review
     'struct.view.showAll.axesDone': 'Shown all axis lines ({count})', // needs-review
-    'struct.view.showSelected.why': 'None of the selected members are hidden', // needs-review
-    'struct.view.showSelected.done': 'Showing {count} member(s)', // needs-review
-    'struct.view.showAll.why': 'There are no hidden members', // needs-review
+    'struct.view.showSelected.why': 'There is no previously hidden selection to show', // needs-review
+    'struct.view.showSelected.done': 'Showing {count} previously hidden object(s)', // needs-review
+    'struct.view.showAll.why': 'There are no hidden members, nodes or axis lines', // needs-review
     'struct.view.showAll.done': 'Showing all members ({count})', // needs-review
+    'struct.view.showAll.nodesDone': 'Showing all nodes ({count})', // needs-review
 
     'struct.model.member': 'Frame', // needs-review
     'struct.model.cable': 'Cable', // needs-review
@@ -1310,6 +1338,7 @@ export const structMessages = {
     'struct.viewport.delete-surface-dangling': "After deleting the surface, {count} link endpoints are no longer referenced by any member / surface (deletion was applied, not blocked):\n{list}", // needs-review
     'struct.viewport.delete-link-done': "Deleted link #{id} (Ctrl+Z to undo)", // needs-review
     'struct.viewport.delete-isolated-done': "Deleted isolated node #{id} (Ctrl+Z to undo)", // needs-review
+    'struct.viewport.delete-isolated-batch-done': "Deleted {count} isolated nodes (Ctrl+Z to undo)", // needs-review
 
     // Delete-with-references confirmation: list what will be removed together, then delete. // needs-review
     'struct.viewport.delete-ref-pattern-load': "Load: {pattern} · {kind}", // needs-review
@@ -1338,6 +1367,9 @@ export const structMessages = {
     'struct.viewport.selection.summary': "{parts} selected", // needs-review
     'struct.viewport.hidden.summary': "{count} hidden member(s)", // needs-review
     'struct.viewport.hidden.selected': "{count} of them invisible but still editable", // needs-review
+    'struct.viewport.menu.select-endpoints': "Select member endpoints", // needs-review
+    'struct.viewport.select-endpoints-done': "Selected {count} member endpoint(s)", // needs-review
+    'struct.viewport.select-endpoints-none': "All selected member endpoints are already selected", // needs-review
     'struct.viewport.menu.delete-member': "Delete frame", // needs-review
     'struct.viewport.menu.delete-surface': "Delete surface", // needs-review
     'struct.viewport.menu.delete-link': "Delete link", // needs-review

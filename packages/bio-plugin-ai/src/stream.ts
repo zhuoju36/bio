@@ -354,6 +354,8 @@ export interface StreamCompletionOptions {
   readonly apiKey: string | undefined
   readonly model: string
   readonly provider?: string
+  /** 可选：顶层 `reasoning_effort`（思考强度）；缺省 = 不发送，由服务商默认。 */
+  readonly reasoningEffort?: string
   readonly request: { readonly messages: readonly ChatMessage[]; readonly tools?: readonly unknown[] }
   readonly signal?: AbortSignal
   readonly onDelta?: (text: string) => void
@@ -403,6 +405,9 @@ export async function requestChatCompletionStream(
     model,
     messages: options.request.messages,
     stream: true,
+  }
+  if (options.reasoningEffort !== undefined && options.reasoningEffort !== '') {
+    body['reasoning_effort'] = options.reasoningEffort
   }
   if (options.request.tools !== undefined && options.request.tools.length > 0) {
     body['tools'] = options.request.tools

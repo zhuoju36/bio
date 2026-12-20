@@ -37,7 +37,7 @@
  * 纯逻辑可测）。它们调用的视口能力来自 `viewportCommands` 模块级注册表——
  * 视口与 store 都在本包内，**不跨包调用**；`viewport.js` 不 import 本文件，
  * 所以 index → view-commands / viewport 是单向依赖，没有循环 import。
- * 其中「隐藏选中 / 显示选中 / 显示全部」只读写 store 的瞬态隐藏集合
+ * 其中「隐藏选中 / 显示上次隐藏 / 显示全部」只读写 store 的瞬态隐藏集合
  * （`hiddenMemberIds`），不经过视口；视口的 `H` / `Shift+H` / `Shift+A`
  * 与它们共用 `visibility.js` 的判据，两边不会出现两套"哪些算隐藏"的口径。
  *
@@ -81,6 +81,7 @@
  * **标题字符串变了**时注销重注册，不会平白重建按钮。
  */
 import { createAxesAiTools } from './axes-ai-tools.js'
+import { createSelectionAiTools } from './selection-ai-tools.js'
 import { createAxesTransformRibbonCommands } from './axes-transform-commands.js'
 import { balanceContribution } from './balance-section.js'
 import { AXES_IMPORT_STYLES, openAxesImportDialog } from './axes-import-dialog.js'
@@ -400,27 +401,42 @@ export default {
     ) {
       try {
         const axisAiTools = createAxesAiTools({ store })
-        for (const tool of axisAiTools) disposers.push(api.tools.register(tool))
+        const selectionAiTools = createSelectionAiTools({ store })
+        for (const tool of [...axisAiTools, ...selectionAiTools]) {
+          disposers.push(api.tools.register(tool))
+        }
         const win = typeof window !== 'undefined' ? window : null
         if (win !== null) {
-          const hook = {
+          const axisHook = {
             toolNames: axisAiTools.map((tool) => tool.name),
             list: () =>
               api.tools.list().filter((tool) => tool.namespace === 'struct' && tool.name.startsWith('struct.axis_')),
             call: (name, args) => api.tools.call(name, args, { confirmed: true }),
           }
-          win.__structAxisAiTools = hook
+          win.__structAxisAiTools = axisHook
           disposers.push(() => {
-            if (win.__structAxisAiTools === hook) delete win.__structAxisAiTools
+            if (win.__structAxisAiTools === axisHook) delete win.__structAxisAiTools
+          })
+          const selectionHook = {
+            toolNames: selectionAiTools.map((tool) => tool.name),
+            list: () =>
+              api.tools
+                .list()
+                .filter((tool) => selectionAiTools.some((candidate) => candidate.name === tool.name)),
+            call: (name, args) => api.tools.call(name, args, { confirmed: true }),
+          }
+          win.__structSelectionAiTools = selectionHook
+          disposers.push(() => {
+            if (win.__structSelectionAiTools === selectionHook) delete win.__structSelectionAiTools
           })
         }
       } catch (error) {
-        console.warn('[bio-plugin-struct] struct.axis_* AI 工具注册失败', error)
+        console.warn('[bio-plugin-struct] struct.axis_* / 选择集 AI 工具注册失败', error)
       }
     } else {
       console.warn(
-        '[bio-plugin-struct] 宿主没有 api.tools（旧宿主）：struct.axis_* AI 工具未注册；' +
-          '轴线绘制 / 编辑 / 导入不受影响。',
+        '[bio-plugin-struct] 宿主没有 api.tools（旧宿主）：struct.axis_* / 选择集 AI 工具未注册；' +
+          '轴线绘制 / 编辑 / 导入与选择集仍可使用。',
       )
     }
 

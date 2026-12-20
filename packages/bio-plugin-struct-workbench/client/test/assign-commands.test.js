@@ -181,14 +181,14 @@ test('对象页签：注册 17 条命令，五组各归对应页签，顺序与�
     assert.equal(command.tab, tabOf(command.id), `${command.id} 页签`)
     assert.ok(['assign.nodes', 'assign'].includes(command.group), `${command.id} 分组`)
   }
-  assert.equal(commands.find((command) => command.id === 'struct.assign.node-axes').groupLabel(), '节点')
+  assert.equal(commands.find((command) => command.id === 'struct.assign.node-axes').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 13)
-  // 弹簧与支座相邻：同在节点页「节点」组，order 紧接支座。
+  // 弹簧与支座相邻：同在节点页「指定」组，order 紧接支座。
   const support = commands.find((command) => command.id === 'struct.assign.node-constraints')
   const spring = commands.find((command) => command.id === 'struct.assign.joint-spring')
   assert.equal(spring.tab, OBJECT_TABS.nodes)

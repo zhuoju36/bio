@@ -27,6 +27,7 @@ import {
   PLATE4_ELEMENT_TYPE,
   PRINCIPAL_ANGLE_TOLERANCE,
   SHELL3_ELEMENT_TYPE,
+  SHELL3_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_MEMBRANE_Q1_COMPONENT,
@@ -205,6 +206,10 @@ export interface FemrsSolverOptions {
  * `addPlate3` / `addMembrane3`（DKT / CST）。共旋三角版
  * `plate3-corotational` / `membrane3-corotational` 只在 nonlinear-static /
  * arc-length 下使用。端力是**全局** 18 元组（3 结点 × 6），`bases = 'global'`。
+ *
+ * `shell3` / `shell3-corotational`（完整三角壳）与 `shell4` / `shell4-corotational`
+ * 同一套能力：线性压力量 / 膜荷载 / 温度 / 面内初应变 / 几何刚度 / 模态，非线性
+ * 用共旋版。端力是**全局** 18 元组（3 结点 × 6），`bases = 'global'`。
  */
 export const FEMRS_SUPPORTED_TYPES = [
   'frame3d',
@@ -213,6 +218,7 @@ export const FEMRS_SUPPORTED_TYPES = [
   TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
   CABLE_ELEMENT_TYPE.id,
   SHELL3_ELEMENT_TYPE.id,
+  SHELL3_COROTATIONAL_ELEMENT_TYPE.id,
   'shell4',
   SHELL4_COROTATIONAL_ELEMENT_TYPE.id,
   PLATE4_ELEMENT_TYPE.id,
@@ -272,22 +278,27 @@ export const FEMRS_SUPPORTED_ANALYSIS_TYPES = [
  * 阶段化非线性分析（T3）可以使用的单元类型。
  *
  * 内核 `StagedFemModel` 的建模器本身还支持 `frame3d`（线性弹性）、`truss`、
- * `cable`，但**本适配层在 `nonlinear-static` 下不接受它们**：
+ * `cable`，但**本适配层在 `nonlinear-static` 下不接受线性弹性 / 直线索**：
  *
  *  - `frame3d`：切线在零构形上取一次就固定，放进"非线性"里等价于一根线性
  *    Euler–Bernoulli 梁——"算完了"却没有几何非线性（与一次性非线性路径的拒绝
  *    理由完全相同，见 `#buildGeometry` 的 `mode === 'nonlinear'` 分支）；
- *  - `truss` / `cable`：BiO 的派生层**不产出**这两种类型（没有对应的构件种类 /
- *    单元声明），所以这里不写它们的建模分支。等 BiO 支持它们时再补——
- *    现在写分支就是"永远不会执行、也就永远不会被验证"的代码。
+ *  - `truss`：BiO 的派生层**不产出**这种类型（没有对应的构件种类 / 单元声明）；
+ *  - `cable`：BiO 现在派生的是悬链线索（`CatenaryCable`），不是直线 `Cable`。
+ *    施工阶段用 `addCatenaryCableFromStrain` / `setCatenaryDistributedLoad`，
+ *    由内核按阶段出生构形重算无应力长度，见 `#addStagedElement` 的 cable 分支。
  *
- * 壳 / Link 也不在集合里：内核 `solve_staged_nonlinear` 对它们直接
- * NOT_IMPLEMENTED（壳的 `u_act` 涉及翘曲法向、Link 没有出生构形）。
+ * 线性壳 `shell3` / `shell4` 在集合里：内核阶段求解器对完整行为的线性壳支持
+ * `u_act` 出生无应力。**共旋壳**（`shell3-corotational` / `shell4-corotational`）
+ * 与 Link 不在集合里（阶段求解器没有对应的共旋 / 出生构形入口），显式拒绝。
  */
 export const FEMRS_STAGED_TYPES = [
   FRAME3D_COROTATIONAL_ELEMENT_TYPE.id,
   FRAME3D_PLASTIC_ELEMENT_TYPE.id,
   TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
+  CABLE_ELEMENT_TYPE.id,
+  SHELL3_ELEMENT_TYPE.id,
+  SHELL4_ELEMENT_TYPE.id,
 ] as const
 
 /** 阶段化支持的单元类型集合（查表用，避免每次 `includes`）。 */
@@ -310,12 +321,13 @@ function assertStagedElementTypes(model: AnalysisModel): void {
           '改法：把分析类型改回 linear（体块必须一次激活），或删除施工阶段做一次性非线性分析。',
       )
     }
-    if (isShellElementType(element.type)) {
+    if (isShellElementType(element.type) || isShell3ElementType(element.type)) {
       throw new Error(
-        `单元 ${element.id}（${element.type}）是壳，但本次是「施工阶段 + nonlinear-static」：` +
-          '**内核已支持非线性阶段，但不支持壳的阶段化**（新壳片的无应力安装构形要连法向翘曲一起定，' +
-          '`solve_staged_nonlinear` 对壳直接 NOT_IMPLEMENTED）。' +
-          '改法：把分析类型改回 linear（壳必须第 1 阶段激活），或删除施工阶段做一次性非线性分析。',
+        `单元 ${element.id}（${element.type}）是共旋壳，但本次是「施工阶段 + nonlinear-static」：` +
+          '内核阶段求解器只支持**线性**壳（Shell3 / Shell4）的 `u_act` 出生无应力；' +
+          '共旋壳的阶段化没有内核入口（`staged_supported` 对共旋壳为 false）。' +
+          '不会把共旋壳悄悄降级成线性壳。请把阶段模型的壳派生/写为线性 shell3 / shell4，' +
+          '或改用一次性 nonlinear-static 求解，或把该面的阶段化需求改成线性壳计算。',
       )
     }
     if (element.type === LINK_ELEMENT_TYPE.id) {
@@ -336,7 +348,7 @@ function assertStagedElementTypes(model: AnalysisModel): void {
     }
     throw new Error(
       `单元 ${element.id}（${element.type}）不支持阶段化非线性分析：` +
-        `内核的阶段建模器只提供 2 结点杆系单元（共旋梁柱 / 塑性铰 / 桁架），` +
+        `内核的阶段建模器提供杆系单元（共旋梁柱 / 塑性铰 / 桁架 / 索）与线性壳（Shell3 / Shell4），` +
         `本适配层接受 ${FEMRS_STAGED_TYPES.join(' / ')}。`,
     )
   }
@@ -795,37 +807,6 @@ function assertNoPlateMembraneForPath(
 }
 
 /**
- * 三角壳（`shell3`）的**分析路径门禁**（P6.2 / ADR-0038）。
- *
- * 内核 `addShell3` 只有线弹性刚度：没有共旋（非线性 / 弧长）、没有几何刚度
- * `K_g`（屈曲 / P-Δ）、没有密度（模态质量恒为 0）、没有动力基准（时程 / 反应谱）。
- * 因此只有 `linear` 一条路可用。IR 校验已经按工况类型拒绝一遍，这里再挡一次：
- * `solveCase` 可以被绕过校验直接调用，而"模态里三角面没有质量"是**静默**的
- * （频率偏高、振型正常，看不出少了什么）。
- *
- * 放在 `#solveOneCase` 入口而不是各 `#solve*` 里：所有路径都经过这里。
- */
-function assertNoShell3ForPath(
-  model: { readonly elements: readonly AnalysisElement[] },
-  pathLabel: string,
-): void {
-  const triangles = model.elements.filter((element) => isShell3ElementType(element.type))
-  if (triangles.length === 0) return
-  const sample = triangles
-    .slice(0, 5)
-    .map((element) => `${element.id}（${element.type}）`)
-    .join('、')
-  const more = triangles.length > 5 ? ` 等 ${triangles.length} 个` : ''
-  throw new Error(
-    `[NOT_IMPLEMENTED] ${pathLabel} 对三角壳（shell3）显式拒绝：模型里有 ${sample}${more}。` +
-      '内核 addShell3 只有线弹性刚度——没有共旋单元（非线性 / 弧长）、没有几何刚度 K_g' +
-      '（P-Δ / 屈曲）、没有密度（模态质量恒为 0）、没有动力基准（时程 / 反应谱）。' +
-      '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
-      '请改用线性静力，或把三角面补成 4 个角点（四边形 → shell4，各条路径都有对应单元）。',
-  )
-}
-
-/**
  * 实体单元 + 结点局部坐标系（`model.nodeAxes`）的**互斥门禁**（ADR-0030 D3/P5.1）。
  *
  * 6 自由度含实体模型里，实体结点没有转动自由度：`rx/ry/rz` 由内核按
@@ -1089,10 +1070,13 @@ export class FemrsSolver implements StructSolverService {
     // 两个独立入口的如实表达。
     this.#types.register(SHELL4_ELEMENT_TYPE)
     // 三角壳（P6.2 / ADR-0038）：能力声明同样只有一份（契约包）。内核入口
-    // `addShell3(id, nodes[3], E, ν, t)` 没有压力 / 膜荷载 / 密度 / 温度 / K_g，
-    // 声明里的 `loadComponents = 3` + `supportedLoadComponents = []` 就是这件事的
-    // 如实表达（分量语义与壳相同，但没有一个入口）。
+    // `addShell3(id, nodes[3], E, ν, t, density, pressure?)` 的压力 / 膜荷载 /
+    // 密度 / 温度 / 面内初应变 / 几何刚度与 `addShell4` 对齐；非线性用下方
+    // 共旋三角壳。
     this.#types.register(SHELL3_ELEMENT_TYPE)
+    // 共旋三角壳：与线性三角壳同一套 props / 面荷载分量，差别只在几何非线性
+    // 与必须走 nonlinear-static / arc-length 入口。
+    this.#types.register(SHELL3_COROTATIONAL_ELEMENT_TYPE)
     // 共旋壳：与线性壳同一套 props / 面荷载分量语义（内核两份入口逐位对齐），
     // 差别只在"几何非线性"与"必须走非线性 / 弧长入口"。声明同样只有一份。
     this.#types.register(SHELL4_COROTATIONAL_ELEMENT_TYPE)
@@ -1344,11 +1328,6 @@ export class FemrsSolver implements StructSolverService {
           '不是刚接；实体-框架的弯矩刚接还需要多点运动学 MPC）。',
       )
     }
-    // 三角壳（shell3）比纯板 / 纯膜更窄：模态也不行（内核不收密度 ⇒ 质量恒为 0）。
-    // 因此这条门禁对**所有非线性**路径生效，包括 modal。
-    if (view.analysisType !== 'linear') {
-      assertNoShell3ForPath(view, `分析类型 ${view.analysisType}`)
-    }
     switch (view.analysisType) {
       case 'linear':
         return { kind: 'static', result: await this.#solveCaseStatic(backend, view) }
@@ -1435,27 +1414,31 @@ export class FemrsSolver implements StructSolverService {
    *    在核心里是 NOT_IMPLEMENTED（与一次性非线性路径同一处境），所以这两类单元的
    *    udl 按**参考构形**折算成 Hermite 一致节点力（死荷载），在**出生阶段**用
    *    `addLoad` 施加——与 `#solveNonlinearStatic` 对同两类单元的处理完全一致；
+   *    悬链线索的分布荷载走内核 `setCatenaryDistributedLoad`（全局 N/m、沿无应力
+   *    弧长），不折算成节点力；
    * 5. 结点荷载：`addLoad` **只加本阶段新增的**（内核语义：增量）。
    *
-   * ## 阶段自重的现状（⚠️ 内核产物缺口，不是本适配层的取舍）
+   * ## 阶段自重与悬链线索
    *
    * `beginStage(gravity)` 的内核语义是**增量**：只对本阶段新激活单元调用
-   * `Element::self_weight`。但当前 wasm 建模器的 `StagedElem::build()` 从不给单元
-   * 传 `density`（`addFrame3D` 等入口也没有这个参数），而 `Frame3D::self_weight`
-   * 在 `density <= 0` 时直接返回零——**本次构建的产物里阶段自重会是 0**。
+   * `Element::self_weight`。悬链线索的 `density` 由 `#addStagedElement` 传入；内核在
+   * 出生钩子里按实际安装弦长重算无应力原长，并把 `−ρAg` 写成恒定分布 dead load
+   * （2D 沿 −y、3D 沿 −z），不走节点等效。旧单元自重在其出生阶段已计入，不重复。
+   * 其它单元的 `density` 是否传入取决于各 `add*` 入口的契约（当前本适配层只为
+   * cable 传）；缺 density 时内核自重为 0。
+   *
    * 适配层照内核契约传 `beginStage(gravity·g)`（系数 × 重力加速度），不自己折算成
    * 结点力（ADR-0022 §二④：自重装配只有内核一份实现，重写必然漂移）。
-   *
-   * 解除条件（femrs 侧）：`StagedElem` 各变体加 `density` 并在 `build()` 里
-   * `with_density`、wasm `addFrame3D` / `addTruss` / `addCable` 增可选末位 `density`。
-   * 产物到位后本方法**无需改动**即生效（重力加速度已经在传）。
    *
    * ## 结果口径
    *
    * 返回**逐阶段累计量**（内核就是累计量），不折算增量：增量 = 相邻两阶段相减，
-   * 由编排层做（`StagedAnalysisRun.incremental`）。端力目前**缺省**——内核 Rust 侧
-   * 有 `element_forces`，但 wasm 绑定还没导出（见 `FemrsStagedResult.elementForces`
-   * 的说明）；不补 0，也不在外部按位移复算（共旋单元端力取决于 `u_act` 与塑性状态）。
+   * 由编排层做（`StagedAnalysisRun.incremental`）。端力从内核阶段结果的
+   * `element_forces` 逐阶段切片（`stagedStageEndForces`），并用本适配层把框架 udl
+   * 折算成节点荷载的那份折算量扣减；旧产物缺字段时缺省，不补 0、不在外部按位移复算。
+   * **映射边界**：单阶段（无安装构形偏移）与全悬链线索多阶段序列映射端力；含
+   * u_act 单元（共旋 / 桁架等）的多阶段序列暂不映射——内核用位移偏移表示安装
+   * 初始转动时，阶段端力与实际安装几何存在已知偏差（见 `canMapStagedEndForces`）。
    */
   async solveStaged(
     input: StagedSolveInput,
@@ -1471,8 +1454,6 @@ export class FemrsSolver implements StructSolverService {
     assertNoNodeAxes(fullModel, '施工阶段（staged-construction，solveStaged）')
     // P4.1：纯板 / 纯膜的阶段化没有内核入口，显式拒绝（不能按线性阶段凑合）。
     assertNoPlateMembraneForPath(fullModel, 'staged-construction', '施工阶段（staged-construction）')
-    // 三角壳同理（阶段自重按密度装配，而 addShell3 没有 density 参数）。
-    assertNoShell3ForPath(fullModel, '施工阶段（staged-construction）')
     // 刚性连接（MPC）在阶段建模器里没有入口：内核 StagedFemModel 只接受
     // fixNode / 单元级约束，MPC 需要每次装配后重建（阶段拆除 / 新增都会改变约束集）。
     if ((fullModel.mpcs ?? []).length > 0) {
@@ -1503,6 +1484,16 @@ export class FemrsSolver implements StructSolverService {
           '（把"没有阶段"当成"0 个阶段"会让结果归属不可判定）。',
       );
     }
+    // 端力映射边界：单阶段没有安装构形偏移（u_act = 0），与一次性端力逐位一致；
+    // 全悬链线索模型不使用 u_act，阶段端力由实际位移恢复。含共旋/桁架等 u_act
+    // 单元的多阶段序列，在内核按"位移偏移"表示安装初始转动时，阶段端力与
+    // 实际安装几何不一致（自检现场：两层柱 2% 偏差）。这类序列先不映射端力，
+    // 避免把不一致的弯矩交给下游；待内核用安装几何作为单元参考后自动放开。
+    const canMapStagedEndForces =
+      input.stages.length === 1 ||
+      input.stages.every((stage) =>
+        stage.model.elements.every((element) => isCableElementType(element.type)),
+      )
     // 阶段化只有零位移约束：`StagedFemModel.fixNode` 没有"按阶段施加指定位移"的
     // 入口（内核明确要求对每个阶段单独 solve_static_nonlinear_from）。工况级
     // 强制位移必须在任何阶段模型构造之前拒绝，而不是留一个"约束丢了"的解。
@@ -1599,6 +1590,11 @@ export class FemrsSolver implements StructSolverService {
       this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION
     const previousElementIds = new Set<number>()
     const previousNodeIds = new Set<number>()
+    // Bio 把共旋 / 塑性铰框架的 udl 折算成了节点死荷载（`dense`）。端力恢复
+    // 需要用同一份折算量把这些单元的 f_equiv 扣掉，否则自由端会留下假端力。
+    // 旧单元的折算量在它出生的阶段产生，之后每个阶段都要继续扣。
+    const cumulativeFrameDeadLoads = new Map<number, FrameDeadLoad>()
+    const frameDeadLoadsByStage: ReadonlyMap<number, FrameDeadLoad>[] = []
 
     for (const stage of input.stages) {
       const stageModel = stage.model
@@ -1633,10 +1629,20 @@ export class FemrsSolver implements StructSolverService {
 
       // 阶段自重：内核语义 = 本阶段**新激活单元**的自重加速度（增量，不是整模型）。
       const gravityFactor = incrementalCase?.gravity ?? 0
-      // 语义：本阶段**新激活单元**的自重加速度（增量）。当前产物的 density 缺口见方法 JSDoc。
+      // 悬链线索的 density 已由 #addStagedElement 传入；其它单元按各自入口现状。
       stagedModel.beginStage(gravityFactor * gravityAcceleration)
 
       const distributedLoads = elementDistributedLoadByElement(incrementalCase)
+      const catenaryLoads = catenaryDistributedLoadByElement(incrementalCase, stageModel)
+      const shellSurfaceLoads = elementShellSurfaceLoadByElement(incrementalCase)
+      const stagedShellIds = new Set(
+        stageModel.elements
+          .filter(
+            (element) =>
+              element.type === SHELL3_ELEMENT_TYPE.id || element.type === SHELL4_ELEMENT_TYPE.id,
+          )
+          .map((element) => element.id),
+      )
       const newElements = stageModel.elements.filter(
         (element) => !previousElementIds.has(element.id),
       )
@@ -1644,14 +1650,40 @@ export class FemrsSolver implements StructSolverService {
       // 旧单元在本阶段**不能**再被施加分布荷载：内核的 udl 是单元属性、只在出生阶段
       // 计入增量（后来加 / 改会出现在 f_int 里却不在 F_prev 里，等于凭空多一份内力）。
       for (const elementId of distributedLoads.keys()) {
-        if (!newElementIds.has(elementId)) {
-          throw new Error(
-            `施工阶段「${stage.name}」给前序阶段已建成的单元 ${elementId} 施加了分布荷载：` +
-              '内核的阶段求解把单元分布荷载当作**出生阶段**的属性（`setFrameLoad` 在每个阶段模型里' +
-              '重放，但增量荷载只取新增单元的 `f_equiv`），后期再加会只进内力、不进外荷载，' +
-              '等于凭空多一份约束力。请把该荷载移到单元出生的阶段。',
-          )
-        }
+        if (newElementIds.has(elementId)) continue
+        const element = stageModel.elements.find((candidate) => candidate.id === elementId)
+        // 索的全局线荷载走 `catenaryLoads`，下面用索专属文案报。
+        if (element !== undefined && isCableElementType(element.type)) continue
+        throw new Error(
+          `施工阶段「${stage.name}」给前序阶段已建成的单元 ${elementId} 施加了分布荷载：` +
+            '内核的阶段求解把单元分布荷载当作**出生阶段**的属性（`setFrameLoad` 在每个阶段模型里' +
+            '重放，但增量荷载只取新增单元的 `f_equiv`），后期再加会只进内力、不进外荷载，' +
+            '等于凭空多一份约束力。请把该荷载移到单元出生的阶段。',
+        )
+      }
+      for (const elementId of catenaryLoads.keys()) {
+        if (newElementIds.has(elementId)) continue
+        throw new Error(
+          `施工阶段「${stage.name}」给前序阶段已建成的索单元 ${elementId} 施加了悬链线索荷载：` +
+            '内核的阶段求解把单元分布荷载当作**出生阶段**的属性，后期再加只会进索内力、' +
+            '不进阶段增量外荷载。请把该线荷载移到索单元出生的阶段。',
+        )
+      }
+      for (const elementId of shellSurfaceLoads.keys()) {
+        if (!stagedShellIds.has(elementId)) continue
+        if (newElementIds.has(elementId)) continue
+        throw new Error(
+          `施工阶段「${stage.name}」给前序阶段已建成的壳单元 ${elementId} 施加了面荷载：` +
+            '内核的阶段求解把壳的压力 / 膜荷载当作**出生阶段**的单元属性，后期再加只会进内力、' +
+            '不进阶段增量外荷载。请把该面荷载移到壳单元出生的阶段。',
+        )
+      }
+      if ((incrementalCase?.elementPointLoads ?? []).length > 0) {
+        throw new Error(
+          `施工阶段「${stage.name}」带悬链线索内集中荷载（elementPointLoads）：` +
+            '内核的阶段建模器没有索内集中力入口（StagedFemModel 没有 setCatenaryPointLoads）。' +
+            '请把该集中荷载折算成结点力、移到索单元出生的阶段，或改用一次性分析。',
+        )
       }
       if ((incrementalCase?.temperatureLoads ?? []).length > 0) {
         throw new Error(
@@ -1683,8 +1715,20 @@ export class FemrsSolver implements StructSolverService {
       }
       const dense = new Map<number, FrameDeadLoad>()
       for (const element of newElements) {
-        this.#addStagedElement(stagedModel, element, coords, distributedLoads, dense)
+        this.#addStagedElement(
+          stagedModel,
+          element,
+          coords,
+          distributedLoads,
+          catenaryLoads,
+          dense,
+          shellSurfaceLoads,
+        )
       }
+      for (const [elementId, correction] of dense) {
+        cumulativeFrameDeadLoads.set(elementId, correction)
+      }
+      frameDeadLoadsByStage.push(new Map(cumulativeFrameDeadLoads))
 
       // ── 结点荷载 = 本阶段工况的 forces + （新单元分布荷载折算出的）死荷载 ──
       // `addLoad` 在 FemModel 上是覆盖语义，在 `StagedFemModel` 上是按
@@ -1761,15 +1805,16 @@ export class FemrsSolver implements StructSolverService {
       const start = index * expectedDofs
       const activatedStart = result.activatedOffsets[index] ?? 0
       const activatedEnd = result.activatedOffsets[index + 1] ?? activatedStart
+      const endForces = canMapStagedEndForces
+        ? stagedStageEndForces(result, stage.model, index, frameDeadLoadsByStage[index])
+        : undefined
       stageOutcomes.push({
         name: stage.name,
         displacements: result.displacements.slice(start, start + expectedDofs),
         reactions: result.reactions.slice(start, start + expectedDofs),
         activated: Array.from(result.activated.subarray(activatedStart, activatedEnd)),
         iterations: result.iterations[index] ?? 0,
-        // ⚠️ 端力：内核 Rust 有 element_forces，wasm 绑定还没导出。
-        // 产物补齐后在这里按 `result.elementForces / Offsets / Ids / Bases / Types`
-        // 拼 ElementLocalEndForces（与 elementEndForcesOf 同构）；现在**不补 0**。
+        ...(endForces === undefined ? {} : { endForces }),
       })
     }
     return {
@@ -2128,10 +2173,35 @@ export class FemrsSolver implements StructSolverService {
         // 全部单元在第 0 阶段出生（链不激活 / 不拆除构件）；分布荷载不随单元传，
         // 而是逐步骤折算成增量结点力（与一次性非线性路径同一口径）。
         for (const element of model.elements) {
-          this.#addStagedElement(stagedModel, element, coords, noDistributedLoads, new Map())
+          this.#addStagedElement(
+            stagedModel,
+            element,
+            coords,
+            noDistributedLoads,
+            new Map(),
+            new Map(),
+            new Map(),
+          )
         }
       }
       const distributed = elementDistributedLoadByElement(loadCase)
+      const shellSurfaceLoads = elementShellSurfaceLoadByElement(loadCase)
+      const loadedShells = [...shellSurfaceLoads.keys()].filter((elementId) => {
+        const element = elementById.get(elementId)
+        return (
+          element !== undefined &&
+          (element.type === SHELL3_ELEMENT_TYPE.id || element.type === SHELL4_ELEMENT_TYPE.id)
+        )
+      })
+      if (loadedShells.length > 0) {
+        throw new Error(
+          `续算链 ${label} 的工况 ${JSON.stringify(loadCase.name)} 给壳单元 ` +
+            `${loadedShells.slice(0, 5).join('、')} 施加了压力 / 膜荷载：` +
+            '非线性续算链的壳单元按阶段 0 出生建模，后续步骤的面荷载无法作为增量外荷载施加' +
+            '（内核只把壳的压力 / 膜荷载计入出生阶段）。请改用施工阶段求解（solveStaged），' +
+            '或把面荷载从续算链工况移到一次性的非线性静力分析。',
+        )
+      }
       const stepDead = new Map<number, FrameDeadLoad>()
       for (const [elementId, load] of distributed) {
         const element = elementById.get(elementId)
@@ -2267,9 +2337,76 @@ export class FemrsSolver implements StructSolverService {
     element: AnalysisElement,
     coords: ReadonlyMap<number, Vector3>,
     distributedLoads: ReadonlyMap<number, ElementDistributedLoad>,
+    catenaryLoads: ReadonlyMap<number, CatenaryDistributedLoad>,
     dense: Map<number, FrameDeadLoad>,
+    shellSurfaceLoads: ReadonlyMap<number, ShellSurfaceLoad>,
   ): void {
     const distributed = distributedLoads.get(element.id)
+    if (element.type === SHELL3_ELEMENT_TYPE.id || element.type === SHELL4_ELEMENT_TYPE.id) {
+      const shell = this.#shellProperties(element)
+      const density = this.#density(element) ?? 0
+      const surfaceLoad = shellSurfaceLoads.get(element.id)
+      const pressure = surfaceLoad?.q3
+      const nodes = element.nodes
+      const expectedCount = element.type === SHELL3_ELEMENT_TYPE.id ? 3 : 4
+      if (nodes.length !== expectedCount) {
+        throw new Error(
+          `单元 ${element.id}（${element.type}）的结点数为 ${nodes.length}，应为 ${expectedCount}；` +
+            'IR 校验本应按 nodeCount 拦下，请检查是否绕过了 validateAnalysisModel。',
+        )
+      }
+      if (element.type === SHELL3_ELEMENT_TYPE.id) {
+        const addShell3 = stagedModel.addShell3
+        if (typeof addShell3 !== 'function') {
+          throw new Error(
+            `单元 ${element.id} 是施工阶段三角壳（shell3），但当前 femrs 内核没有 ` +
+              '`StagedFemModel.addShell3` 入口。请升级并重建 femrs 产物 ' +
+              '（需要 `addShell3(id, nodes[3], E, nu, thickness, density, pressure?)`）。',
+          )
+        }
+        addShell3.call(
+          stagedModel,
+          element.id,
+          nodes,
+          shell.E,
+          shell.nu,
+          shell.thickness,
+          density,
+          pressure === 0 ? undefined : pressure,
+        )
+      } else {
+        const addShell4 = stagedModel.addShell4
+        if (typeof addShell4 !== 'function') {
+          throw new Error(
+            `单元 ${element.id} 是施工阶段四角壳（shell4），但当前 femrs 内核没有 ` +
+              '`StagedFemModel.addShell4` 入口。请升级并重建 femrs 产物 ' +
+              '（需要 `addShell4(id, nodes[4], E, nu, thickness, density, pressure?)`）。',
+          )
+        }
+        addShell4.call(
+          stagedModel,
+          element.id,
+          nodes,
+          shell.E,
+          shell.nu,
+          shell.thickness,
+          density,
+          pressure === 0 ? undefined : pressure,
+        )
+      }
+      if (surfaceLoad !== undefined && (surfaceLoad.q1 !== 0 || surfaceLoad.q2 !== 0)) {
+        const setMembraneLoad = stagedModel.setShellMembraneLoad
+        if (typeof setMembraneLoad !== 'function') {
+          throw new Error(
+            `单元 ${element.id}（${element.type}）在施工阶段有面内牵引荷载` +
+              `（q1=${surfaceLoad.q1}、q2=${surfaceLoad.q2} N/m²），但当前 femrs 内核没有 ` +
+              '`StagedFemModel.setShellMembraneLoad` 入口。请升级并重建 femrs 产物。',
+          )
+        }
+        setMembraneLoad.call(stagedModel, element.id, surfaceLoad.q1, surfaceLoad.q2)
+      }
+      return
+    }
     if (element.type === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id) {
       const endpoints = frameEndpoints(element, coords)
       const properties = this.#sectionProperties(element, endpoints.p1, endpoints.p2)
@@ -2365,6 +2502,48 @@ export class FemrsSolver implements StructSolverService {
         )
       }
       stagedModel.addTrussCorotational(element.id, endpoints.n1, endpoints.n2, truss.E, truss.A)
+      return
+    }
+    if (isCableElementType(element.type)) {
+      const endpoints = frameEndpoints(element, coords)
+      const cable = this.#cableProperties(element)
+      const addCatenary = stagedModel.addCatenaryCableFromStrain
+      if (typeof addCatenary !== 'function') {
+        throw new Error(
+          `单元 ${element.id}（cable）需要施工阶段悬链线索入口 ` +
+            '`StagedFemModel.addCatenaryCableFromStrain`，但当前 femrs 内核没有它。' +
+            '请升级 @building-in-one/fem-wasm 到 0.3.1+（或把 FEMRS_MODULE 指向新的产物）；' +
+            '不会退回直线 Cable 或逐阶段单独求解。',
+        )
+      }
+      addCatenary.call(
+        stagedModel,
+        element.id,
+        endpoints.n1,
+        endpoints.n2,
+        cable.E,
+        cable.A,
+        cable.prestrain,
+        cable.density,
+      )
+      const lineLoad = catenaryLoads.get(element.id)
+      if (lineLoad !== undefined) {
+        const setCatenary = stagedModel.setCatenaryDistributedLoad
+        if (typeof setCatenary !== 'function') {
+          throw new Error(
+            `单元 ${element.id}（cable）带全局线荷载，但当前 femrs 内核没有 ` +
+              '`StagedFemModel.setCatenaryDistributedLoad`。请升级 fem-wasm 到 0.3.1+。',
+          )
+        }
+        setCatenary.call(
+          stagedModel,
+          element.id,
+          lineLoad.wx,
+          lineLoad.wy,
+          lineLoad.wz,
+          true,
+        )
+      }
       return
     }
     // 其余类型在校验阶段已经拒绝（见 assertStagedElementTypes），走到这里是缺陷。
@@ -2628,6 +2807,8 @@ export class FemrsSolver implements StructSolverService {
         ? undefined
         : await this.#gravityEquivalentNodalLoads(backend, model, reference, gravityElements)
     this.#applyLoads(femrsModel, model, reference, gravityLoads)
+    // 悬链线的预加载平衡 / 参考应力状态需要单元线荷载与自重显式写入。
+    this.#applyCatenaryLoads(femrsModel, model, reference)
 
     const outcome = await backend.solve({
       program: femrsModel.program,
@@ -3020,6 +3201,9 @@ export class FemrsSolver implements StructSolverService {
       rejectNodeAxes('弧长法（arc-length）'),
     )
     this.#applyLoads(femrsModel, model, loadCase, nodalLoadsOfFrameDeadLoads(model, deadLoads))
+    // 弧长法里悬链线比例单元荷载随 λ 变化：显式写入单元，内核用 ∂f_int/∂λ
+    // 作为增广切线的载荷方向。
+    this.#applyCatenaryLoads(femrsModel, model, loadCase)
 
     const outcome = await backend.solve({
       program: femrsModel.program,
@@ -3132,6 +3316,7 @@ export class FemrsSolver implements StructSolverService {
     // 之后施加；非零弹簧冲突由 #applyPrescribedDisplacements 显式拒绝。
     this.#applyPrescribedDisplacements(femrsModel, model, loadCase)
     this.#applyLoads(femrsModel, model, loadCase)
+    this.#applyCatenaryLoads(femrsModel, model, loadCase)
 
     const outcome = await backend.solve({
       program: femrsModel.program,
@@ -3670,6 +3855,9 @@ export class FemrsSolver implements StructSolverService {
     const twin = backend.createModel(model.dofs)
     // 只建几何 / 密度：不传 loadCase ⇒ 不加参考工况的结点力与单元荷载。
     this.#buildGeometry(twin, model, undefined, 'linear', gravityElements)
+    // 悬链线自重不走内核 self_weight；它由屈曲模型自己的 `#applyCatenaryLoads`
+    // 作为单元 dead load 施加（一次），因此孪生模型不重复加，只提取其它单元的
+    // 重力等效结点力。
     // 全部自由度固定：位移 = 0 ⇒ 反力 = −自重等效结点力（逐位等于内核装配值）。
     const allComponents = Array.from({ length: model.dofs }, (_, comp) => comp)
     for (const node of model.nodes) twin.fixNode(node.id, allComponents)
@@ -3756,6 +3944,9 @@ export class FemrsSolver implements StructSolverService {
     // 或各自的 `#solve*` 里显式拒绝。
     this.#applyPrescribedDisplacements(femrsModel, model, loadCase)
     this.#applyLoads(femrsModel, model, loadCase)
+    // 悬链线索的线荷载 / 索内集中荷载 / 自重要显式写入单元（线性路径由内核
+    // 先求预加载参考平衡，再在参考切线上解工况荷载）。
+    this.#applyCatenaryLoads(femrsModel, model, loadCase)
 
     const gravityFactor = loadCase.gravity ?? 0
     // IR 的 gravity 是**系数**（1.0 = 按容重施加）；内核要的是重力加速度。
@@ -4104,18 +4295,12 @@ export class FemrsSolver implements StructSolverService {
         continue
       }
       if (isCableElementType(element.type)) {
-        // 索只在 nonlinear-static 的 Newton 路径上才有悬链线平衡与"张紧 /
-        // 松弛"状态：线性 solveStatic、模态 / 屈曲 / P-Δ / 时程都没有这个
-        // 单元。IR 校验已报 `cable-requires-nonlinear`，
-        // 这里再挡一次（solveCase 允许绕过校验直接调用）。
-        if (mode !== 'nonlinear') {
-          throw new Error(
-            `单元 ${element.id} 是只受拉索（cable），但本次分析不是 nonlinear-static：` +
-              '索的松弛 / 预应力释放只在几何非线性静力的 Newton 路径上追踪；' +
-              '线性 / 模态 / 屈曲 / P-Δ / 时程会把索当成不追踪松弛的杆件。' +
-              '请用非线性静力分析（nonlinear-static），或改用 frame 构件。',
-          )
-        }
+        // 悬链线索在所有受支持路径上都由内核 `CatenaryCable` 表示：
+        //  - nonlinear / arc-length：Newton 直接追踪悬链线平衡；
+        //  - linear / modal / buckling / p-delta / transient：内核先在悬链线单元
+        //    自身荷载（prestrain / 线荷载 / 温度 / 初应变）下求预加载参考平衡，
+        //    再在参考切线上线性化（见 fem-core `solve_preload_equilibrium`）。
+        // 因此这里不再按 mode 拒绝；IR 校验仍对未接通路径 fail-closed。
         const endpoints = frameEndpoints(element, coords)
         const cable = this.#cableProperties(element)
         // 内核 `addCatenaryCableFromStrain(...)`：`eps0` 仍按 L_s=L0(1+eps0)
@@ -4390,16 +4575,18 @@ export class FemrsSolver implements StructSolverService {
         continue
       }
       if (isShell3ElementType(element.type)) {
-        // 三角壳（P6.2 / ADR-0038）：内核 `addShell3(id, nodes[3], E, ν, t)`。
-        // 这个入口**没有** density / pressure 参数，也没有共旋 / 几何刚度 / 温度，
-        // 所以只有线性静力 + 结点荷载这一条路。各条能力边界的门禁在
-        // `#solveOneCase` / IR 校验里先跑一遍，这里按"适配层是公开入口"的口径
-        // 再挡一次——被绕过校验直接调用 `solveCase` 时不能静默按线性算。
-        if (mode !== 'linear') {
+        // 三角壳（shell3 / shell3-corotational）：荷载入口与 addShell4 对齐
+        // （pressure + setShellMembraneLoad + density 自重）。共旋版只在
+        // nonlinear-static / arc-length 下合法；线性版与 shell4 一样可用于
+        // 线性静力 / 模态 / 屈曲 / P-Δ / 时程 / 反应谱，也可与共旋单元混合。
+        const corotational = element.type === SHELL3_COROTATIONAL_ELEMENT_TYPE.id
+        if (corotational && mode !== 'nonlinear') {
           throw new Error(
-            `[NOT_IMPLEMENTED] 单元 ${element.id} 是三角壳（${SHELL3_ELEMENT_TYPE.id}），不能进入非线性装配：` +
-              '内核 addShell3 只有线弹性刚度（没有共旋单元、没有几何刚度 K_g）。' +
-              '请改用线性静力，或把该面补成 4 个角点（四边形 → shell4，有线性与共旋两个入口）。',
+            `单元 ${element.id} 是共旋三角壳（${SHELL3_COROTATIONAL_ELEMENT_TYPE.id}），` +
+              '但本次分析不是 nonlinear-static / arc-length：' +
+              'solveStatic 在零构形上取一次切线，等价于一块线性 DKT 三角壳（大位移下结果无意义）；' +
+              '共旋三角壳的切线只对 Newton 大位移路径有意义。' +
+              '请把分析类型改为 nonlinear-static / arc-length，或把该单元派生回 shell3。',
           )
         }
         const nodes = [element.nodes[0], element.nodes[1], element.nodes[2]]
@@ -4410,48 +4597,51 @@ export class FemrsSolver implements StructSolverService {
           )
         }
         const shell3 = this.#shellProperties(element)
-        // 面荷载：内核没有压力 / 膜荷载入口。IR 校验按 `supportedLoadComponents = []`
-        // 机械拒绝；这里再点名一次（`solve` 不是唯一入口）。
+        const density = effectiveDensity(element) ?? 0
         const surfaceLoad = shellSurfaceLoads.get(element.id)
-        if (
-          surfaceLoad !== undefined &&
-          (surfaceLoad.q1 !== 0 || surfaceLoad.q2 !== 0 || surfaceLoad.q3 !== 0)
-        ) {
-          throw new Error(
-            `surface-load-triangle-unsupported: 单元 ${element.id} 是三角壳（${element.type}），` +
-              `但本工况有面荷载 [q1=${surfaceLoad.q1}, q2=${surfaceLoad.q2}, q3=${surfaceLoad.q3}] N/m²：` +
-              '内核 addShell3 没有 pressure 参数、setShellMembraneLoad 对它也报 NOT_IMPLEMENTED，' +
-              '面荷载没有传力路径。请把面荷载折算成等效结点力（q·A/3，沿法向）写进工况 forces，' +
-              '或把该面补成 4 个角点（四边形 → shell4）。',
+        const pressure = surfaceLoad?.q3
+        if (corotational) {
+          const addCorotational = femrsModel.addShell3Corotational
+          if (typeof addCorotational !== 'function') {
+            throw new Error(
+              `单元 ${element.id} 是共旋三角壳（${element.type}），但当前 femrs WASM 产物没有 ` +
+                '`addShell3Corotational` 入口。请升级并重建 femrs 的 WASM 产物 ' +
+                '（需要 `addShell3Corotational(id, nodes[3], E, nu, t, density, pressure?)`）。',
+            )
+          }
+          addCorotational.call(
+            femrsModel,
+            element.id,
+            nodes as [number, number, number],
+            shell3.E,
+            shell3.nu,
+            shell3.thickness,
+            density,
+            pressure === 0 ? undefined : pressure,
+          )
+        } else {
+          femrsModel.addShell3(
+            element.id,
+            nodes as [number, number, number],
+            shell3.E,
+            shell3.nu,
+            shell3.thickness,
+            density,
+            pressure === 0 ? undefined : pressure,
           )
         }
-        // 杆件式分布荷载（components 0..5）也不该落在三角壳上：IR 按
-        // `loadComponents = 3` 拒绝，这里再挡一次（`solve` 不是唯一入口）。
-        if (distributedLoads.has(element.id)) {
-          throw new Error(
-            `element-load-triangle-unsupported: 单元 ${element.id} 是三角壳（${element.type}），` +
-              '但本工况给它加了分布荷载：内核 addShell3 没有任何分布荷载入口。' +
-              '请删除该条荷载，或把荷载折算成结点力。',
-          )
+        // 面内牵引走独立入口，且必须在单元加入模型之后调用。
+        if (surfaceLoad !== undefined && (surfaceLoad.q1 !== 0 || surfaceLoad.q2 !== 0)) {
+          const setMembraneLoad = femrsModel.setShellMembraneLoad
+          if (typeof setMembraneLoad !== 'function') {
+            throw new Error(
+              `单元 ${element.id}（${element.type}）有面内牵引荷载（q1=${surfaceLoad.q1}、` +
+                `q2=${surfaceLoad.q2} N/m²），但当前 femrs 产物没有 ` +
+                '`setShellMembraneLoad` 入口。请升级并重建 femrs 的 WASM 产物。',
+            )
+          }
+          setMembraneLoad.call(femrsModel, element.id, surfaceLoad.q1, surfaceLoad.q2)
         }
-        // 自重：内核不收 density，三角壳的自重恒为 0。IR 校验按 gravity 拦；
-        // 这里对"直接调 solveCase"的情形再挡一次（loadCase 可能带 gravity）。
-        if ((loadCase?.gravity ?? 0) !== 0) {
-          throw new Error(
-            `shell3-self-weight-unsupported: 工况「${loadCase?.name ?? ''}」带 gravity=` +
-              `${String(loadCase?.gravity)}，但单元 ${element.id} 是三角壳（${element.type}）：` +
-              '内核 addShell3 没有 density 参数，三角壳的自重恒为 0（结果会整体偏小且不报错）。' +
-              '请把三角面的自重折算成等效结点力写进该工况的 forces，' +
-              '或把该面补成 4 个角点（四边形 → shell4）。',
-          )
-        }
-        femrsModel.addShell3(
-          element.id,
-          nodes as [number, number, number],
-          shell3.E,
-          shell3.nu,
-          shell3.thickness,
-        )
         continue
       }
       if (isTensionMembrane4ElementType(element.type)) {
@@ -5068,19 +5258,23 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * 给悬链线索施加本工况的分布荷载（内核 `setCatenaryDistributedLoad`）。
+   * 给悬链线索施加本工况的线荷载、索内集中荷载与自重。
    *
-   * - 显式 `ElementLoad` 来自派生层：只允许全局 / 重力方向、无 `ramp`，
-   *   用 `proportional = true` 施加，随非线性载荷因子 λ 缩放；
-   * - `gravity ≠ 0` 时材料自重 `ρ·A·g` 以 `[0, 0, −ρAg]` 作为**恒定 dead load**
-   *   施加；内核对 dead load 不乘 λ；
-   * - `gravityElements` 过滤与 `model.dofs < 3` 的 2D 限制与校验同口径；
-   * - 这一份不能同时经 `#nonlinearGravityNodalLoads` 折算成节点力，否则重复计载。
+   * - 线荷载：IR `ElementLoad.components` 对 cable 已是**全局**向量（局部方向在
+   *   派生层按参考弦线局部基解析）；`ramp` 是 j 端集度。两端相同的均布走
+   *   `setCatenaryDistributedLoad(..., true)`（向后兼容），梯形 / 三角形走
+   *   `clearCatenaryLineLoads` + `addCatenaryLineLoad`，由内核分段积分；
+   * - 索内集中荷载：`elementPointLoads` 走 `clearCatenaryPointLoads` +
+   *   `addCatenaryPointLoad`，按 `atFraction` 在悬链线平衡里切开积分区间；
+   * - `gravity ≠ 0` 时材料自重 `ρ·A·g` 以恒定 dead load 施加；
+   * - `gravityOnly = true` 时只施加自重（用于屈曲自重等效结点力的孪生模型，
+   *   不能把参考工况的线荷载 / 集中荷载混进孪生模型）。
    */
   #applyCatenaryLoads(
     femrsModel: FemrsModel,
     model: AnalysisModel,
     loadCase: AnalysisCase,
+    gravityOnly = false,
   ): void {
     const cables = model.elements.filter((element) => isCableElementType(element.type))
     if (cables.length === 0) return
@@ -5092,14 +5286,80 @@ export class FemrsSolver implements StructSolverService {
           '不会静默忽略这部分荷载。',
       )
     }
-    const distributed = catenaryDistributedLoadByElement(loadCase, model)
+    const lineLoads = gravityOnly
+      ? new Map<number, CatenaryLineLoadVector>()
+      : catenaryLineLoadsByElement(loadCase, model)
+    const pointLoads = gravityOnly
+      ? new Map<number, readonly CatenaryPointLoadVector[]>()
+      : catenaryPointLoadsByElement(loadCase, model)
     const gravityFactor = loadCase.gravity ?? 0
     const gravityFilter = this.#gravityElementFilter(model, loadCase)
     const acceleration = this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION
     for (const element of cables) {
-      const load = distributed.get(element.id)
-      if (load !== undefined) {
-        setDistributed.call(femrsModel, element.id, load.wx, load.wy, load.wz, true)
+      const line = lineLoads.get(element.id)
+      if (line !== undefined) {
+        const uniform =
+          line.start[0] === line.end[0] &&
+          line.start[1] === line.end[1] &&
+          line.start[2] === line.end[2]
+        if (uniform) {
+          setDistributed.call(
+            femrsModel,
+            element.id,
+            line.start[0],
+            line.start[1],
+            line.start[2],
+            true,
+          )
+        } else {
+          const clearLine = femrsModel.clearCatenaryLineLoads
+          const addLine = femrsModel.addCatenaryLineLoad
+          if (typeof clearLine !== 'function' || typeof addLine !== 'function') {
+            throw new Error(
+              `单元 ${element.id}（cable）带梯形 / 三角形线荷载（两端集度不同），但当前 femrs ` +
+                '产物没有 `clearCatenaryLineLoads` / `addCatenaryLineLoad` 入口：' +
+                '不会静默退化成均布（那会改变沿索荷载分布与垂度）。请升级并重建 femrs WASM。',
+            )
+          }
+          clearLine.call(femrsModel, element.id)
+          addLine.call(
+            femrsModel,
+            element.id,
+            false,
+            line.start[0],
+            line.start[1],
+            line.start[2],
+            line.end[0],
+            line.end[1],
+            line.end[2],
+            true,
+          )
+        }
+      }
+      const points = pointLoads.get(element.id)
+      if (points !== undefined && points.length > 0) {
+        const clearPoints = femrsModel.clearCatenaryPointLoads
+        const addPoint = femrsModel.addCatenaryPointLoad
+        if (typeof clearPoints !== 'function' || typeof addPoint !== 'function') {
+          throw new Error(
+            `单元 ${element.id}（cable）带索内集中荷载（elementPointLoads），但当前 femrs ` +
+              '产物没有 `clearCatenaryPointLoads` / `addCatenaryPointLoad` 入口：' +
+              '不会静默把它折算成端部节点力。请升级并重建 femrs WASM。',
+          )
+        }
+        clearPoints.call(femrsModel, element.id)
+        for (const point of points) {
+          addPoint.call(
+            femrsModel,
+            element.id,
+            point.atFraction,
+            point.frame === 'local',
+            point.force[0],
+            point.force[1],
+            point.force[2],
+            true,
+          )
+        }
       }
       if (gravityFactor === 0) continue
       if (gravityFilter !== undefined && !gravityFilter.has(element.id)) continue
@@ -6029,12 +6289,12 @@ export class FemrsSolver implements StructSolverService {
    *  - 旧内核产物没有 `setFrameSectionDepth` → 不退回历史上那套
    *    `ΔTg·h_eq/h_真实` 缩放（两条路径长期并存必然漂移）。
    *
-   * ## shell4
+   * ## shell4 / shell3
    *
-   * 壳的梯度沿板厚，内核从 `addShell4(..., thickness, ...)` 取 `t`，不需要
-   * 额外高度；直接传 ΔT 与 α，也不调用 `setFrameSectionDepth`。
+   * 壳的梯度沿板厚，内核从 `addShell4` / `addShell3` 的 `thickness` 取 `t`，
+   * 不需要额外高度；直接传 ΔT 与 α，也不调用 `setFrameSectionDepth`。
    *
-   * ## shell4-corotational：显式拒绝
+   * ## shell4-corotational / shell3-corotational：显式拒绝
    *
    * 共旋壳**没有**温度状态量：内核 `setShellTemperature` / `setElementTemperature`
    * 对共旋框架报 `NOT_IMPLEMENTED`（温度自由曲率在当前构形下的客观性未实现）。
@@ -6082,7 +6342,7 @@ export class FemrsSolver implements StructSolverService {
       const scaling = resolveThermalScaling(thermal)
       if (scaling.skip) continue
 
-      if (element.type === SHELL4_ELEMENT_TYPE.id) {
+      if (element.type === SHELL4_ELEMENT_TYPE.id || element.type === SHELL3_ELEMENT_TYPE.id) {
         setTemperature.call(
           femrsModel,
           thermal.element,
@@ -6187,24 +6447,59 @@ export class FemrsSolver implements StructSolverService {
         continue
       }
 
-      if (element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id) {
+      if (
+        element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id ||
+        element.type === SHELL3_COROTATIONAL_ELEMENT_TYPE.id
+      ) {
         // 共旋壳**没有**温度入口（内核 setShellTemperature 对共旋框架报
         // NOT_IMPLEMENTED）。派生层与 IR 校验本应在出 IR / 求解前拦下；这里
         // 再兜一层，因为 `solve` 不是唯一的入口、IR 也可能来自外部拼装。
         throw new Error(
           `temperature-shell-corotational-unsupported: 单元 ${thermal.element} 是共旋壳` +
-            `（${SHELL4_COROTATIONAL_ELEMENT_TYPE.id}），但**共旋壳不支持温度荷载**：` +
+            `（${element.type}），但**共旋壳不支持温度荷载**：` +
             '内核 setShellTemperature / setElementTemperature 对共旋框架显式报 NOT_IMPLEMENTED' +
             '（温度自由曲率在当前构形下的客观性未实现）。' +
-            '请改用 linear 分析施加温度（板 / 墙会派生线性 shell4），或从该工况删除温度荷载。' +
+            '请改用 linear 分析施加温度（板 / 墙会派生线性 shell4 / shell3），或从该工况删除温度荷载。' +
             '不会静默按"没有温度"求解——那会把零温度结果当成温度结果。',
         )
+      }
+
+      if (isCableElementType(element.type)) {
+        const dtGradient = thermal.dtGradient ?? 0
+        if (dtGradient !== 0) {
+          throw new Error(
+            `temperature-cable-gradient-unsupported: 悬链线索单元 ${thermal.element} 给了温度梯度 ` +
+              `dtGradient=${String(dtGradient)} K：悬链线索只支持均匀温度变化（自由热应变 ` +
+              'ε_T=αΔT），没有沿截面高度的梯度。请把梯度改成 0，或从该工况删除温度。',
+          )
+        }
+        if (thermal.sectionDepth !== undefined) {
+          throw new Error(
+            `temperature-section-depth-not-applicable: 悬链线索单元 ${thermal.element} 给了 ` +
+              'sectionDepth：悬链线只支持均匀温度变化，不需要截面高度。请删除该键。',
+          )
+        }
+        const setCatenaryTemperature = femrsModel.setCatenaryTemperature
+        if (typeof setCatenaryTemperature !== 'function') {
+          throw new Error(
+            'temperature-kernel-missing: 当前 femrs WASM 产物没有 `setCatenaryTemperature` 入口，' +
+              '无法给悬链线索施加温度荷载。请升级并重建 femrs 产物；' +
+              '不会静默按"没有温度"求解。',
+          )
+        }
+        setCatenaryTemperature.call(
+          femrsModel,
+          thermal.element,
+          scaling.dtUniform,
+          scaling.alpha,
+        )
+        continue
       }
 
       if (element.type !== FRAME3D_ELEMENT_TYPE.id) {
         throw new Error(
           `temperature-element-unsupported: 单元 ${thermal.element}（${element.type}）没有温度入口；` +
-            '内核只对 frame3d / 线性 shell4 / plate3 / plate4（仅梯度）/ ' +
+            '内核只对 frame3d / 线性 shell4 / shell3 / plate3 / plate4（仅梯度）/ ' +
             'membrane3 / membrane4（仅均匀升温）实现温度荷载。请重新派生或从工况里删除温度。',
         )
       }
@@ -6305,12 +6600,12 @@ export class FemrsSolver implements StructSolverService {
             '请检查派生结果 / IR 的 initialStrainLoads。',
         )
       }
-      if (element.type !== FRAME3D_ELEMENT_TYPE.id) {
+      if (element.type !== FRAME3D_ELEMENT_TYPE.id && !isCableElementType(element.type)) {
         throw new Error(
           `initial-strain-element-unsupported: 单元 ${strain.element}（${element.type}）` +
             '没有初始应变入口：内核 setElementInitialStrain 只对 Frame2D / Frame3D / ' +
             'Truss / Cable 实现；共旋梁柱 / 集中塑性铰 / 壳 / Link 都不支持。' +
-            '请改用 linear / p-delta（梁柱派生线性 frame3d），或从工况删除应变荷载。' +
+            '请改用 linear / p-delta / nonlinear-static（悬链线）或从工况删除应变荷载。' +
             '不会静默按"没有初始应变"求解。',
         )
       }
@@ -8629,6 +8924,116 @@ interface CatenaryDistributedLoad {
  * 两端集度入口），这里再做一次防线：遇到 cable 的 ramp 就直接失败，不静默
  * 当作均布。多条荷载按分量求和。
  */
+/** 合并后的悬链线梯形 / 三角形线荷载（全局，沿无应力弧长）。 */
+interface CatenaryLineLoadVector {
+  readonly start: readonly [number, number, number]
+  readonly end: readonly [number, number, number]
+}
+
+/** 一条索内集中荷载（IR `ElementPointLoad` 的求解器视图）。 */
+interface CatenaryPointLoadVector {
+  readonly atFraction: number
+  readonly frame: 'global' | 'local'
+  readonly force: readonly [number, number, number]
+}
+
+/**
+ * 把本工况的 cable `ElementLoad` 按两端集度线性叠加，得到每个索单元一条
+ * 梯形 / 均布线荷载（全局分量）。`ramp` 缺省视为与 `components` 相同；多条
+ * 荷载按分量相加（均布 + 梯形仍是梯形）。
+ */
+function catenaryLineLoadsByElement(
+  loadCase: AnalysisCase | undefined,
+  model: AnalysisModel,
+): ReadonlyMap<number, CatenaryLineLoadVector> {
+  const byElement = new Map<number, { start: [number, number, number]; end: [number, number, number] }>()
+  if (loadCase === undefined) return byElement
+  const cableIds = new Set(
+    model.elements.filter((element) => isCableElementType(element.type)).map((element) => element.id),
+  )
+  for (const load of loadCase.elementLoads ?? []) {
+    if (!cableIds.has(load.element)) continue
+    const ramp = load.ramp ?? load.components
+    if (load.components.length !== 3 || ramp.length !== 3) {
+      throw new Error(
+        `cable-line-load-components: 单元 ${load.element}（cable）的 components / ramp 必须是 3 个分量`,
+      )
+    }
+    const start: [number, number, number] = [
+      load.components[0] ?? 0,
+      load.components[1] ?? 0,
+      load.components[2] ?? 0,
+    ]
+    const end: [number, number, number] = [ramp[0] ?? 0, ramp[1] ?? 0, ramp[2] ?? 0]
+    if ([...start, ...end].some((value) => !Number.isFinite(value))) {
+      throw new Error(
+        `cable-line-load-invalid: 单元 ${load.element}（cable）的线荷载含非有限分量。`,
+      )
+    }
+    if ([...start, ...end].every((value) => value === 0)) continue
+    const existing = byElement.get(load.element)
+    if (existing === undefined) {
+      byElement.set(load.element, { start, end })
+    } else {
+      for (let i = 0; i < 3; i++) {
+        existing.start[i] = (existing.start[i] ?? 0) + (start[i] ?? 0)
+        existing.end[i] = (existing.end[i] ?? 0) + (end[i] ?? 0)
+      }
+    }
+  }
+  return byElement
+}
+
+/** 汇总本工况的索内集中荷载（每条保留原顺序；内核会在同一位置自动叠加）。 */
+function catenaryPointLoadsByElement(
+  loadCase: AnalysisCase | undefined,
+  model: AnalysisModel,
+): ReadonlyMap<number, readonly CatenaryPointLoadVector[]> {
+  const byElement = new Map<number, CatenaryPointLoadVector[]>()
+  if (loadCase === undefined) return byElement
+  const cableIds = new Set(
+    model.elements.filter((element) => isCableElementType(element.type)).map((element) => element.id),
+  )
+  for (const point of loadCase.elementPointLoads ?? []) {
+    if (!cableIds.has(point.element)) {
+      throw new Error(
+        `element-point-load-element-unsupported: 单元 ${point.element}（非 cable）不能施加索内集中荷载；` +
+          '请直接使用结点荷载 forces。',
+      )
+    }
+    if (point.components.length !== 3) {
+      throw new Error(
+        `element-point-load-components: 单元 ${point.element}（cable）的集中荷载必须是 3 个分量`,
+      )
+    }
+    if (!Number.isFinite(point.atFraction) || point.atFraction <= 0 || point.atFraction >= 1) {
+      throw new Error(
+        `element-point-load-position-invalid: 单元 ${point.element}（cable）的 atFraction=` +
+          `${String(point.atFraction)} 必须满足 0 < at < 1。`,
+      )
+    }
+    const force: [number, number, number] = [
+      point.components[0] ?? 0,
+      point.components[1] ?? 0,
+      point.components[2] ?? 0,
+    ]
+    if (force.some((value) => !Number.isFinite(value))) {
+      throw new Error(
+        `element-point-load-component-invalid: 单元 ${point.element}（cable）的集中荷载含非有限分量。`,
+      )
+    }
+    if (force.every((value) => value === 0)) continue
+    const list = byElement.get(point.element) ?? []
+    list.push({
+      atFraction: point.atFraction,
+      frame: point.frame === 'local' ? 'local' : 'global',
+      force,
+    })
+    byElement.set(point.element, list)
+  }
+  return byElement
+}
+
 function catenaryDistributedLoadByElement(
   loadCase: AnalysisCase | undefined,
   model: AnalysisModel,

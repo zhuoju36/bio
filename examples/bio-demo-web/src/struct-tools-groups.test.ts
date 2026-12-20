@@ -3,12 +3,12 @@
  *
  * 锁的是用户与模型共同依赖的决策点：
  *
- *  - 9 个工具的名字 / 顺序 / 影响面稳定，只有 `struct.list_groups` 只读；
- *  - schema 覆盖三类成员（构件 / 连接 / 节点引用）、按组赋值的四个字段、
- *    阶段的激活 / 拆除 / 按组引用 / 荷载（不是"能调就行"的空壳）；
+ *  - 8 个工具的名字 / 顺序 / 影响面稳定，只有 `struct.list_groups` 只读；
+ *  - schema 覆盖三类成员（构件 / 连接 / 节点引用）、阶段的激活 / 拆除 /
+ *    按组引用 / 荷载（不是"能调就行"的空壳）；
  *  - 每次写**恰好 1 步历史**（失败 / 无变化不记），撤销走应用内同一份会话历史；
  *  - 引用保护：删组仍被施工阶段按组引用时拒绝；改 parentId 成环拒绝；
- *  - 空组：按组赋值对空组拒绝；阶段引用空组由文档校验显式拒绝；
+ *  - 空组：阶段引用空组由文档校验显式拒绝；
  *  - 真实夹具 `two-story-staged`（两层框架 + 3 个施工阶段）上的增改删、
  *    undo、非法引用；直接调用 `stageRequest` / `groupsRequest` + 真 store，
  *    确认工具与 HTTP 是同一套校验 / 撤销语义，而不是两条写路径。
@@ -46,8 +46,8 @@ import {
 /**
  * 真实工作区夹具：`two-story-staged`（两层框架 + 3 个施工阶段）。
  *
- * 额外补一条 Link（id 90）与一条材料（id 80），用于验证编组的三类成员与
- * 按组赋值"跳过连接 / 节点"的真实语义——不是把所有对象都当成构件。
+ * 额外补一条 Link（id 90）与一条材料（id 80），用于验证编组的三类成员——
+ * 不是把所有对象都当成构件。
  */
 function stagedDocument(): ProjectDocumentV8 {
   const document = structuredClone(buildWorkspace('two-story-staged').document)
@@ -214,16 +214,16 @@ function stagedStages(document: ProjectDocument | ProjectDocumentV8): readonly {
 
 /* ─────────────────────── 1. 工具表 / schema ─────────────────────── */
 
-test('工具表：9 个编组 / 阶段工具，顺序稳定；1 个只读 + 8 个可逆', () => {
+test('工具表：8 个编组 / 阶段工具，顺序稳定；1 个只读 + 7 个可逆', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => tool.name),
     [...STRUCT_GROUP_STAGE_TOOL_NAMES],
   )
-  assert.equal(harness.tools.length, 9)
+  assert.equal(harness.tools.length, 8)
   assert.deepEqual(
     harness.tools.map((tool) => tool.impact),
-    ['read', ...Array.from({ length: 8 }, () => 'reversible' as const)],
+    ['read', ...Array.from({ length: 7 }, () => 'reversible' as const)],
   )
   for (const tool of harness.tools) assert.equal(tool.execution, 'server')
   // 任务书要求的固定名（发布前不允许悄悄改名）。
@@ -242,7 +242,7 @@ test('工具表：9 个编组 / 阶段工具，顺序稳定；1 个只读 + 8 �
   }
 })
 
-test('schema：编组三类成员 / 按组赋值四字段 / 阶段的激活与按组引用都在参数表里', () => {
+test('schema：编组三类成员 / 阶段的激活与按组引用都在参数表里', () => {
   const harness = createHarness()
   const addGroup = toolNamed(harness, 'struct.add_group').parameters
   assert.ok(Object.hasOwn(addGroup, 'memberIds'), 'add_group 应能直接加构件成员')
@@ -254,13 +254,6 @@ test('schema：编组三类成员 / 按组赋值四字段 / 阶段的激活与�
   assert.equal(modeSpec?.type, 'string')
   if (modeSpec?.type === 'string') assert.deepEqual(modeSpec.enum, ['add', 'remove'])
   assert.ok(Object.hasOwn(assign, 'jointIds'))
-
-  const batch = toolNamed(harness, 'struct.batch_assign_group').parameters
-  const fieldSpec = batch['field']
-  assert.equal(fieldSpec?.type, 'string')
-  if (fieldSpec?.type === 'string') {
-    assert.deepEqual(fieldSpec.enum, ['sectionId', 'releases', 'surface'])
-  }
 
   const stageDefinition = toolNamed(harness, 'struct.add_stage').parameters['stage']
   assert.equal(stageDefinition?.type, 'object')
@@ -486,102 +479,6 @@ test('assign_group：三类成员加入 / 移出，一条命令一步撤销；�
   assert.deepEqual(linksOf(documentOf(harness))[0]?.groupIds, [groupId], '撤销移出应恢复连接成员')
   undo(harness)
   assert.equal(linksOf(documentOf(harness))[0]?.groupIds, undefined)
-})
-
-/* ─────────────────────── 6. batch_assign_group ─────────────────────── */
-
-test('batch_assign_group：真实夹具按组改截面；连接 / 节点逐项 skipped；一步撤销', async () => {
-  const harness = createHarness()
-  const created = expectOk(
-    await call(harness, 'struct.add_group', {
-      name: '赋值组',
-      memberIds: [1, 2],
-      linkIds: [90],
-      jointIds: [jointIdAt(harness, [0, 0, 3])],
-    }),
-  )
-  const groupId = created['groupId'] as number
-  const targetSectionId = documentOf(harness).frameSections[1]?.id
-  assert.ok(targetSectionId !== undefined, '夹具应有第二条框架截面')
-  const originalSectionId = documentOf(harness).members.find((member) => member.id === 1)?.sectionId
-  const batch = expectOk(
-    await call(harness, 'struct.batch_assign_group', {
-      groupId,
-      field: 'sectionId',
-      sectionId: targetSectionId,
-    }),
-  )
-  assert.equal(batch['updated'], 2)
-  assert.equal(batch['recorded'], true)
-  const skipped = batch['skipped'] as { target?: string; kind: string }[]
-  assert.equal(skipped.length, 2, '连接与节点引用各跳过一项')
-  assert.deepEqual(
-    skipped.map((item) => item.target).sort(),
-    ['link', 'node'],
-  )
-  assert.equal(documentOf(harness).members.find((member) => member.id === 1)?.sectionId, targetSectionId)
-  assert.equal(documentOf(harness).members.find((member) => member.id === 2)?.sectionId, targetSectionId)
-
-  undo(harness)
-  assert.equal(
-    documentOf(harness).members.find((member) => member.id === 1)?.sectionId,
-    originalSectionId,
-  )
-})
-
-test('batch_assign_group：空组 / 坏截面 id / resolved 组 → 拒绝且零写入', async () => {
-  const harness = createHarness()
-  const empty = expectOk(await call(harness, 'struct.add_group', { name: '空组' }))
-  const emptyId = empty['groupId'] as number
-  const filled = expectOk(
-    await call(harness, 'struct.add_group', { name: '有成员的组', memberIds: [1] }),
-  )
-  const filledId = filled['groupId'] as number
-  const before = documentOf(harness)
-  const beforeUndo = undoSteps(harness)
-
-  expectFailure(
-    await call(harness, 'struct.batch_assign_group', {
-      groupId: emptyId,
-      field: 'sectionId',
-      sectionId: 'sec-999',
-    }),
-    /group-empty|没有成员/,
-  )
-  expectFailure(
-    await call(harness, 'struct.batch_assign_group', {
-      groupId: filledId,
-      field: 'sectionId',
-      sectionId: 'sec-999',
-    }),
-    /batch-value-invalid|不是当前文档里的截面/,
-  )
-
-  // resolved 组（特化分组）不能按组赋值：成员由规则派生。
-  let resolvedId = 0
-  harness.workbench.edit((store) => {
-    resolvedId = store.addGroupV8({
-      kind: 'storey',
-      name: '楼层组',
-      membership: 'resolved',
-      attributes: {},
-    })
-  })
-  expectFailure(
-    await call(harness, 'struct.batch_assign_group', {
-      groupId: resolvedId,
-      field: 'sectionId',
-      sectionId: 'sec-999',
-    }),
-    /group-not-explicit|特化分组/,
-  )
-  assert.equal(undoSteps(harness), beforeUndo, '失败不记历史')
-  const after = documentOf(harness)
-  assert.deepEqual(
-    after.members.map((member) => member.sectionId),
-    before.members.map((member) => member.sectionId),
-    '失败不改任何构件',
-  )
 })
 
 /* ─────────────────────── 7. 施工阶段增改删 ─────────────────────── */

@@ -166,6 +166,12 @@ test('标签：每类端点的操作名都可读，且用编辑前的文档补�
     ['/api/struct/joints', { coords: [[0, 0, 7]] }, '新建节点'],
     ['/api/struct/joints/batch-remove', { ids: [1, 2, 3] }, '批量删除 3 个节点'],
     ['/api/struct/joints/batch-remove', { ids: [] }, '批量删除节点'],
+    [
+      '/api/struct/joints/batch-update',
+      { updates: [{ id: 1, patch: {} }, { id: 2, patch: {} }] },
+      '批量指定 2 个节点属性',
+    ],
+    ['/api/struct/joints/batch-update', { updates: [] }, '批量指定节点属性'],
     ['/api/struct/joints/8', { support: null }, '修改或删除节点 #8'],
     ['/api/struct/joints/8/split', {}, '拆分节点 #8'],
     ['/api/struct/joints/join', { target: 1, source: 2 }, '合并节点'],

@@ -14,10 +14,11 @@
  *
  * v7 的引用口径与 v6 不同，本文件按新口径锁：
  *  - 支座锚在 **joint** 上，删构件不会让支座悬空，所以**不算构件引用**、
- *    也不进级联汇总（汇总里没有支座一类）；joint 保留，支座原样还在；
+ *    也不进级联汇总（汇总里没有支座一类）；带支座的 joint 保留；
  *  - 结点荷载迁移后锚 joint（同样不算构件引用）；只有构件级荷载行
  *    （`line` / `surface` / `temperature` / `strain`）和时程荷载
- *    （`target.member`）会被级联剥离。
+ *    （`target.member`）会被级联剥离；
+ *  - 删构件新留下的无约束孤立 joint 随同一步清理（见本文件末尾的专项用例）。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -147,6 +148,84 @@ test('批量删除：删除与撤销各只支付一次 derive()', () => {
   calls = 0
   store.undo()
   assert.equal(calls, 1, '撤销必须只派生一次（不是每根 revert 一次）')
+})
+
+test('删除构件：新产生的无约束孤立节点随同一条命令清理，撤销恢复', () => {
+  const store = createStore(baseDocument({ members: frameMembers(2) }))
+  const before = documentOf(store)
+  const [firstJoint, secondJoint] = store.membersV8()[0]!.joints
+  assert.equal(store.documentV8().joints.length, 4, '两根独立梁共 4 个端点 joint')
+
+  store.removeMember(1)
+  const after = store.documentV8()
+  assert.equal(after.joints.length, 2, '只留下仍被构件 2 引用的两个端点')
+  assert.equal(after.joints.some((joint) => joint.id === firstJoint), false)
+  assert.equal(after.joints.some((joint) => joint.id === secondJoint), false)
+  assert.equal(after.members.length, 1)
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(documentOf(store), before, '一步撤销把构件和随之清理的节点一起恢复')
+})
+
+test('删除构件：有支座 / 已有孤立节点不被清理', () => {
+  const store = createStore(baseDocument({ members: frameMembers(1) }))
+  const [firstJoint, secondJoint] = store.membersV8()[0]!.joints
+  store.setJointSupport(firstJoint, { preset: 'fixed' })
+  const preexistingIsolated = store.addJoint([20, 0, 0])
+  const before = documentOf(store)
+
+  store.removeMember(1)
+  const after = store.documentV8()
+  assert.equal(after.joints.some((joint) => joint.id === firstJoint), true, '带支座的节点保留')
+  assert.equal(after.joints.some((joint) => joint.id === secondJoint), false, '无约束端点被清理')
+  assert.equal(
+    after.joints.some((joint) => joint.id === preexistingIsolated),
+    true,
+    '并非本次删除造成的既有孤立节点不碰',
+  )
+  assert.equal(store.undo(), true)
+  assert.deepEqual(documentOf(store), before)
+})
+
+test('删除构件：与其它构件共享的节点保留，只有彻底断开的端点被清理', () => {
+  const sharedMembers: CoordinateMemberV8[] = [
+    { id: 1, kind: 'frame', sectionId: 'sec-1', points: [[0, 0, 0], [6, 0, 0]] },
+    { id: 2, kind: 'frame', sectionId: 'sec-1', points: [[6, 0, 0], [12, 0, 0]] },
+  ]
+  const store = createStore(baseDocument({ members: sharedMembers }))
+  const [left, shared] = store.membersV8()[0]!.joints
+  const [sharedAgain, right] = store.membersV8()[1]!.joints
+  assert.equal(shared, sharedAgain, '两根梁在 6,0,0 共用同一个 joint')
+
+  store.removeMember(1)
+  const after = store.documentV8()
+  assert.equal(after.joints.some((joint) => joint.id === left), false, '左端彻底断开，清理')
+  assert.equal(after.joints.some((joint) => joint.id === shared), true, '共享节点仍被构件 2 引用，保留')
+  assert.equal(after.joints.some((joint) => joint.id === right), true)
+})
+
+test('删除构件：清理节点时剥离节点荷载与编组节点成员，不留悬空引用', () => {
+  const store = createStore(baseDocument({ members: frameMembers(1) }))
+  const [firstJoint] = store.membersV8()[0]!.joints
+  const groupId = store.addGroupV8({
+    kind: 'group',
+    name: '端点组',
+    membership: 'explicit',
+    jointIds: [firstJoint],
+    attributes: {},
+  })
+  const patternId = store.addPattern({ name: '恒载样式', kind: 'dead', loads: [] })
+  store.addLoadV7(patternId, { kind: 'nodal', joint: firstJoint, components: { fx: 1 } })
+
+  store.removeMember(1)
+  const after = store.documentV8()
+  assert.equal(after.joints.some((joint) => joint.id === firstJoint), false)
+  const group = after.groups.find((candidate) => candidate.id === groupId)
+  assert.ok(group)
+  assert.equal(group.jointIds, undefined, '空节点成员按规范省略')
+  const pattern = after.patterns.find((candidate) => candidate.id === patternId)
+  assert.ok(pattern)
+  assert.equal(pattern.loads.length, 0, '锚在清理节点上的节点荷载一并移除')
 })
 
 /**

@@ -21,9 +21,11 @@
  * 2. **只接受文档命名空间的写。** `cad.*`（几何文档）与 `struct.*`（结构
  *    文档）修改的是用户当前打开的文档；`file.*` / `workspace.*` /
  *    `settings.*` 改的是宿主环境，拒绝。
- * 3. **会话态 / 逃逸口不算文档写。** 选择、视图、B-rep/网格会话结果
- *    （不落文档）以及 `run_script`（可表达任意脚本事务、绕过逐工具参数
- *    校验）都拒绝；需要它们时由人在界面上做。
+ * 3. **会话态 / 逃逸口不算文档写。** 视图、B-rep/网格会话结果（不落文档）
+ *    以及 `run_script`（可表达任意脚本事务、绕过逐工具参数校验）都拒绝。
+ *    **选择集例外**：`cad.select_objects` / `struct.select_objects` 只改会话
+ *    选择、不写文档；它们由下面的 `SELECTION_SESSION_TOOLS` 显式放行，
+ *    仍不进 write 计数（没有 undo 可对账）。
  * 4. **求解是用户动作。** `struct.run` / `struct.run_staged` 即使声明
  *    `read`（不改文档）也一律拒绝：求解必须由用户点击/命令触发，AI 只做
  *    求解前建模与求解后数据处理。名单见 `bio-core` 的 `ai-policy`。
@@ -62,6 +64,18 @@ const REJECT_NAME_PATTERNS = [
  * `cad.sdf_to_mesh` 是例外：它把结果写成文档网格，确实有一条 undo，
  * 因此继续按普通文档写放行。
  */
+/**
+ * 显式允许的选择写入工具：只改会话选择，不写文档、不产生 undo。
+ *
+ * 它们必须声明 `impact='reversible'`（表示不是只读查询，且只改变可恢复的
+ * 会话状态），但策略层把它们当 read 执行：没有文档写，不能要求/伪造 undo；
+ * 只读角色仍会因 impact 不是 read 而看不到它们。
+ */
+const SELECTION_SESSION_TOOLS = new Set([
+  'cad.select_objects',
+  'struct.select_objects',
+])
+
 const SESSION_ONLY_TOOLS = new Set([
   'cad.sew_surfaces',
   'cad.trim_surface',
@@ -173,6 +187,15 @@ export function classifyToolAccess(name, impact) {
   // 块就地编辑（二维）：按名字 + 精确 impact 放行，必须排在名字黑名单/会话态之前。
   // 只放这三个名字；`save` 的 `reversible` 恰好是一条 undo 的文档写，
   // `enter`/`cancel` 的 `read` 不写文档。声明错 impact 的调用直接拒绝。
+  if (SELECTION_SESSION_TOOLS.has(toolName)) {
+    if (impact !== 'reversible') {
+      return reject(
+        toolName,
+        `${toolName} 只改会话选择、不写文档；必须声明 impact='reversible'，不能冒充只读或不可恢复写`,
+      )
+    }
+    return { access: 'read' }
+  }
   if (BLOCK_EDIT_READ_TOOLS.has(toolName)) {
     if (impact !== 'read') {
       return reject(

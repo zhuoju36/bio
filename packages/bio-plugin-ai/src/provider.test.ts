@@ -18,12 +18,12 @@ function fieldOf(key: string) {
   return field.field
 }
 
-test('配置契约：服务商是 select（deepseek/kimi），其余三项默认空串', () => {
+test('配置契约：服务商是 select（deepseek/kimi/custom），其余三项默认空串', () => {
   const provider = fieldOf('provider')
   assert.equal(provider.kind, 'select')
   assert.equal(provider.label, '服务商')
   assert.equal(provider.default, 'deepseek')
-  assert.deepEqual(provider.kind === 'select' ? provider.values : undefined, ['deepseek', 'kimi'])
+  assert.deepEqual(provider.kind === 'select' ? provider.values : undefined, ['deepseek', 'kimi', 'custom'])
   assert.match(provider.description ?? '', /默认值/)
 
   for (const key of ['baseUrl', 'model', 'apiKey']) {
@@ -49,6 +49,32 @@ test('配置契约：服务商是 select（deepseek/kimi），其余三项默认
   }
 })
 
+test('配置契约：思考强度默认空、最大上下文默认 0（由模型元数据填充）', () => {
+  const effort = fieldOf('reasoningEffort')
+  assert.equal(effort.kind, 'string')
+  assert.equal(effort.default, '')
+  assert.match(effort.description ?? '', /reasoning|思考强度/)
+
+  const context = fieldOf('contextWindow')
+  assert.equal(context.kind, 'number')
+  assert.equal(context.default, 0)
+  assert.match(context.description ?? '', /最大上下文/)
+})
+
+test('resolveAiConnection：保留思考强度与最大上下文，缺失时回退空 / 0', () => {
+  const configured = resolveAiConnection(
+    { provider: 'deepseek', model: 'deepseek-flash', reasoningEffort: 'high', contextWindow: 1000000 },
+    { DEEPSEEK_API_KEY: 'sk-test' },
+  )
+  assert.equal(configured.reasoningEffort, 'high')
+  assert.equal(configured.contextWindow, 1000000)
+
+  const fallback = resolveAiConnection({}, { DEEPSEEK_API_KEY: 'sk-test' })
+  assert.equal(fallback.reasoningEffort, '')
+  assert.equal(fallback.contextWindow, 0)
+  assert.equal(resolveAiConnection({ contextWindow: -1 }, {}).contextWindow, 0)
+})
+
 test('DeepSeek 默认：官方 baseUrl、deepseek-flash、DEEPSEEK_API_KEY', () => {
   const connection = resolveAiConnection({}, { DEEPSEEK_API_KEY: 'sk-deepseek' })
   assert.equal(connection.provider, 'deepseek')
@@ -57,6 +83,28 @@ test('DeepSeek 默认：官方 baseUrl、deepseek-flash、DEEPSEEK_API_KEY', () 
   assert.equal(connection.baseUrl, 'https://api.deepseek.com')
   assert.equal(connection.model, 'deepseek-flash')
   assert.equal(connection.apiKey, 'sk-deepseek')
+})
+
+test('custom：URL 与模型由用户填写；缺 URL 时给出可操作错误，不使用预设地址', () => {
+  const connection = resolveAiConnection({ provider: 'custom', baseUrl: 'https://llm.example.com/v1', model: 'my-model', apiKey: 'sk-custom' }, {})
+  assert.equal(connection.provider, 'custom')
+  assert.equal(connection.providerLabel, PROVIDER_PRESETS.custom.label)
+  assert.equal(connection.baseUrl, 'https://llm.example.com/v1')
+  assert.equal(connection.model, 'my-model')
+  assert.equal(connection.apiKey, 'sk-custom')
+  assert.equal(connection.baseUrlError, undefined)
+
+  const missing = resolveAiConnection({ provider: 'custom' }, { DEEPSEEK_API_KEY: 'sk-shared' })
+  assert.equal(missing.provider, 'custom')
+  assert.match(missing.baseUrlError ?? '', /自定义服务商需要填写「接口地址」/)
+  assert.equal(missing.baseUrl, '')
+
+  // 自定义地址不属于任何预设 host，不能继承 DeepSeek 的环境变量 key。
+  const noInheritedKey = resolveAiConnection(
+    { provider: 'custom', baseUrl: 'https://llm.example.com/v1', model: 'my-model' },
+    { DEEPSEEK_API_KEY: 'sk-deepseek', BIO_AI_API_KEY: 'sk-bio' },
+  )
+  assert.equal(noInheritedKey.apiKey, undefined)
 })
 
 test('Kimi 默认：官方 OpenAI 兼容端点、kimi-k3.1-pro、MOONSHOT_API_KEY', () => {

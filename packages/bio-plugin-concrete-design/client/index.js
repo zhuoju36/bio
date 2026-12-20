@@ -59,7 +59,7 @@ const ICON_CLOUD =
   '<path d="M4 6h16M4 12h16M4 18h16"/><path d="M7 6v12M17 6v12" stroke-dasharray="2 4"/></svg>'
 const ICON_EXPORT =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>'
+  '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 19h16"/></svg>'
 
 function showResults(api, tab) {
   try {

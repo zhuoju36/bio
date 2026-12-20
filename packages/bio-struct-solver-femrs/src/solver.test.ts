@@ -179,6 +179,10 @@ interface RecordedModel {
   corotationalTrusses: RecordedCorotationalTruss[]
   plasticFrames: RecordedPlasticFrame[]
   shells: RecordedShell[]
+  /** `addShell3` 收到的线性三角壳（P6.2 荷载对齐后与 `shells` 同结构）。 */
+  shells3: RecordedShell[]
+  /** `addShell3Corotational` 收到的共旋三角壳。 */
+  shells3Corotational: RecordedShell[]
   /** `addPlate4` 收到的纯板（P4.1）。 */
   plates: RecordedShell[]
   /** `addMembrane4` 收到的纯膜（P4.1）；没有 pressure 参数。 */
@@ -425,6 +429,8 @@ function makeFakeModule(
     corotationalTrusses: RecordedCorotationalTruss[] = []
     plasticFrames: RecordedPlasticFrame[] = []
     shells: RecordedShell[] = []
+    shells3: RecordedShell[] = []
+    shells3Corotational: RecordedShell[] = []
     plates: RecordedShell[] = []
     membranes: RecordedShell[] = []
     corotationalPlates: RecordedShell[] = []
@@ -692,6 +698,30 @@ function makeFakeModule(
     ): void {
       this.shellCallOrder.push('addShell4')
       this.shells.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
+    }
+    addShell3(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      thickness: number,
+      density: number,
+      pressure?: number | null,
+    ): void {
+      this.shellCallOrder.push('addShell3')
+      this.shells3.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
+    }
+    addShell3Corotational(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      thickness: number,
+      density: number,
+      pressure?: number | null,
+    ): void {
+      this.shellCallOrder.push('addShell3Corotational')
+      this.shells3Corotational.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
     }
     addPlate4(
       id: number,
@@ -3041,6 +3071,33 @@ function shellModel(
   }
 }
 
+/** 一块三角壳（3 结点，corner 顺序 1→2→3）。 */
+function triangleShellModel(
+  props: Readonly<Record<string, unknown>> = { E: 3.0e10, nu: 0.2, thickness: 0.2 },
+): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [4, 0, 0] },
+      { id: 3, coords: [0, 3, 0] },
+    ],
+    elements: [{ id: 1, type: 'shell3', nodes: [1, 2, 3], props }],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+    ],
+    cases: [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        forces: [{ node: 3, dof: 2, value: -1000 }],
+      },
+    ],
+  }
+}
+
 test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、只受拉索、三角壳/线性/共旋壳、三角与四边形纯板/纯膜（含共旋版）、实体与 Link', () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
@@ -3053,6 +3110,7 @@ test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、
       'truss-corotational',
       'cable',
       'shell3',
+      'shell3-corotational',
       'shell4',
       'shell4-corotational',
       'plate4',
@@ -3316,6 +3374,144 @@ test('求解：旧产物没有 setShellMembraneLoad 时显式失败（不静默�
     () => solver.solve(withLoad).then(toLegacyResult),
     /setShellMembraneLoad[\s\S]*重建[\s\S]*静默/,
     '缺入口时必须失败，不能只算法向压力',
+  )
+})
+
+/* ─────────────── 三角壳（shell3）：荷载入口与 shell4 对齐 ─────────────── */
+
+test('求解：shell3 调用 addShell3（E / ν / 厚度 / 密度逐位正确）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver
+    .solve(triangleShellModel({ E: 3.0e10, nu: 0.2, thickness: 0.2, density: 2500 }))
+    .then(toLegacyResult)
+  const model = models[0]!
+  assert.equal(model.shells3.length, 1)
+  const shell = model.shells3[0]!
+  assert.deepEqual(shell.nodes, [1, 2, 3])
+  assert.equal(shell.e, 3.0e10)
+  assert.equal(shell.nu, 0.2)
+  assert.equal(shell.thickness, 0.2)
+  assert.equal(shell.density, 2500, 'density 必须传给 addShell3')
+  assert.equal(shell.pressure, undefined, '没有面荷载时不传压力')
+})
+
+test('求解：shell3 的 pressure 与 q1/q2 分别传给 addShell3 / setShellMembraneLoad', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const withLoad: AnalysisModel = {
+    ...triangleShellModel({ E: 3.0e10, nu: 0.2, thickness: 0.2, density: 2500 }),
+    cases: [
+      {
+        name: '风+楼面',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        elementLoads: [{ element: 1, components: [-800, 250, -5000] }],
+      },
+    ],
+  }
+  await solver.solve(withLoad).then(toLegacyResult)
+  const model = models[0]!
+  assert.equal(model.shells3[0]!.pressure, -5000, '法向压力走 addShell3 的 pressure')
+  assert.deepEqual(
+    model.membraneLoads,
+    [{ id: 1, q1: -800, q2: 250 }],
+    '面内分量走 setShellMembraneLoad',
+  )
+  assert.deepEqual(
+    model.shellCallOrder,
+    ['addShell3', 'setShellMembraneLoad'],
+    'setShellMembraneLoad 必须在 addShell3 之后（否则内核报 UNKNOWN_ELEMENT）',
+  )
+})
+
+test('求解：shell3 自重工况把 density 传给 addShell3（不静默）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const withGravity: AnalysisModel = {
+    ...triangleShellModel({ E: 3.0e10, nu: 0.2, thickness: 0.2, density: 7850 }),
+    cases: [
+      {
+        name: '自重',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        gravity: 1,
+      },
+    ],
+  }
+  await solver.solve(withGravity).then(toLegacyResult)
+  assert.equal(models[0]!.shells3[0]!.density, 7850)
+  assert.equal(models[0]!.gravity, 9.80665, 'gravity=1 应按标准重力加速度传给内核')
+})
+
+test('求解：shell3-corotational 走 addShell3Corotational（压力 / 膜 / 密度），并调 setShellMembraneLoad', async () => {
+  const { module, models } = makeFakeModule({
+    nonlinear: fakeNonlinearResult({
+      displacements: new Float64Array(18),
+      elementForces: Float64Array.from(Array.from({ length: 18 }, (_, i) => i + 1)),
+      elementForceOffsets: Uint32Array.from([0, 18]),
+      elementIds: Uint32Array.from([1]),
+    }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model: AnalysisModel = {
+    ...triangleShellModel({ E: 3.0e10, nu: 0.2, thickness: 0.2, density: 2500 }),
+    elements: [
+      {
+        id: 1,
+        type: 'shell3-corotational',
+        nodes: [1, 2, 3],
+        props: { E: 3.0e10, nu: 0.2, thickness: 0.2, density: 2500 },
+      },
+    ],
+    cases: [
+      {
+        name: '非线性',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-8,
+          maxIterations: 50,
+          loadApplication: 'full',
+        },
+        elementLoads: [{ element: 1, components: [800, -250, -5000] }],
+      },
+    ],
+  }
+  await solver.solve(model).then(toLegacyResult)
+  const recorded = models[0]!
+  assert.equal(recorded.shells3.length, 0, '共旋三角壳不能走 addShell3')
+  assert.equal(recorded.shells3Corotational.length, 1)
+  const shell = recorded.shells3Corotational[0]!
+  assert.deepEqual(shell.nodes, [1, 2, 3])
+  assert.equal(shell.density, 2500)
+  assert.equal(shell.pressure, -5000, '压力走 addShell3Corotational 的 pressure')
+  assert.deepEqual(recorded.membraneLoads, [{ id: 1, q1: 800, q2: -250 }])
+  assert.deepEqual(
+    recorded.shellCallOrder,
+    ['addShell3Corotational', 'setShellMembraneLoad'],
+    'setShellMembraneLoad 必须在单元加入之后调用',
+  )
+})
+
+test('求解：shell3-corotational 在线性分析里显式失败', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model: AnalysisModel = {
+    ...triangleShellModel({ E: 3.0e10, nu: 0.2, thickness: 0.2, density: 2500 }),
+    elements: [
+      {
+        id: 1,
+        type: 'shell3-corotational',
+        nodes: [1, 2, 3],
+        props: { E: 3.0e10, nu: 0.2, thickness: 0.2, density: 2500 },
+      },
+    ],
+  }
+  await assert.rejects(
+    () => solver.solve(model).then(toLegacyResult),
+    /共旋三角壳.*nonlinear-static|nonlinear-static.*共旋三角壳/s,
   )
 })
 

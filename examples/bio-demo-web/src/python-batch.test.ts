@@ -640,6 +640,12 @@ parentPort.on('message', (msg) => {
 
 test('集成：createHost + PythonSandboxPlugin + Coordinator 同时绑定/清理 contextProvider 与 batchExecutor', async () => {
   const emptyDir = mkdtempSync(join(tmpdir(), 'bio-demo-python-batch-plugin-'))
+  const originalHome = process.env.HOME
+  const originalPyodideDir = process.env.BIO_PYODIDE_DIR
+  // 这个集成用例验证的是“运行时未就绪时工具仍装配、调用给出明确错误”，
+  // 不能依赖机器上是否已经下载过 Pyodide。临时 HOME 让默认缓存也不存在。
+  process.env.HOME = emptyDir
+  delete process.env.BIO_PYODIDE_DIR
   const host = createHost()
   try {
     await host.start()
@@ -714,6 +720,10 @@ test('集成：createHost + PythonSandboxPlugin + Coordinator 同时绑定/清�
     assert.equal(capturedProvider, undefined)
     assert.equal(capturedExecutor, undefined)
   } finally {
+    if (originalHome === undefined) delete process.env.HOME
+    else process.env.HOME = originalHome
+    if (originalPyodideDir === undefined) delete process.env.BIO_PYODIDE_DIR
+    else process.env.BIO_PYODIDE_DIR = originalPyodideDir
     await host.stop()
     rmSync(emptyDir, { recursive: true, force: true })
   }

@@ -19,6 +19,7 @@ import {
   jointPatchRequest,
   jointRemoveRequest,
   jointSplitRequest,
+  jointsBatchPatchRequest,
   jointsBatchRemoveRequest,
   jointsCreateRequest,
   jointsJoinRequest,
@@ -281,6 +282,9 @@ test('POST joints/batch-remove：cascade:false / 构件引用 → 409 + 引用�
     sectionId: 'sec-1',
   })
   store.addLoadV7(patternId, { kind: 'nodal', joint: joint.id, components: { fz: -1000 } })
+  // 该用例要单独测试“节点仍被编组/荷载引用时删除被拒绝”。给节点一个名称，
+  // 让“删构件清理无约束孤立节点”的新规则不把它顺手删掉。
+  store.setJointName(joint.id, '锚点')
   store.removeMember(temporaryMember)
   const before = structuredClone(store.documentV8())
   const sizeBefore = store.commands.size
@@ -384,6 +388,101 @@ test('PATCH joints/:id：结点属性 patch 后响应回带 support / csys（GET
   assert.equal(joint?.support?.preset, 'pinned')
   assert.deepEqual(joint?.csys, csys)
   assert.equal(joint?.name, '共享节点')
+})
+
+test('POST joints/batch-update：多条补丁 = 一步事务，一次 undo 全部恢复', () => {
+  const { service, store } = createHarness()
+  const csys = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }
+  const sizeBefore = store.commands.size
+  const result = jointsBatchPatchRequest(service, {
+    updates: [
+      { id: 1, patch: { support: { preset: 'pinned' }, name: '柱脚1' } },
+      { id: 2, patch: { support: { preset: 'fixed' }, csys } },
+    ],
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.equal(result.action, 'update')
+  assert.deepEqual(result.ids, [1, 2])
+  assert.equal(result.joints.length, 2)
+  assert.equal(result.joints[0]?.support?.preset, 'pinned')
+  assert.equal(result.joints[0]?.name, '柱脚1')
+  assert.equal(result.joints[1]?.support?.preset, 'fixed')
+  assert.deepEqual(result.joints[1]?.csys, csys)
+  assert.equal(store.getJoint(1)?.support?.preset, 'pinned')
+  assert.equal(store.getJoint(2)?.support?.preset, 'fixed')
+  assert.equal(store.commands.size, sizeBefore + 1, '整批只占一步撤销')
+
+  assert.equal(store.undo(), true)
+  assert.equal(store.getJoint(1)?.support, undefined)
+  assert.equal(store.getJoint(1)?.name, undefined)
+  assert.equal(store.getJoint(2)?.support, undefined)
+  assert.equal(store.getJoint(2)?.csys, undefined)
+})
+
+test('POST joints/batch-update：任一补丁非法整批拒绝、零写入、不占撤销步', () => {
+  const { service, store } = createHarness()
+  const before = JSON.parse(JSON.stringify(store.documentV8()))
+  const sizeBefore = store.commands.size
+
+  const unknownField = jointsBatchPatchRequest(service, {
+    updates: [
+      { id: 1, patch: { support: { preset: 'pinned' } } },
+      { id: 2, patch: { axis: [1, 0, 0] } },
+    ],
+  })
+  assert.equal(unknownField.ok, false)
+  if (!unknownField.ok) {
+    assert.ok(
+      unknownField.issues.some(
+        (candidate) =>
+          candidate.code === 'joint-patch-unknown-field' &&
+          candidate.field === 'updates[1].patch.axis',
+      ),
+    )
+  }
+  assert.deepEqual(store.documentV8(), before)
+  assert.equal(store.commands.size, sizeBefore)
+
+  const duplicate = jointsBatchPatchRequest(service, {
+    updates: [
+      { id: 1, patch: { support: { preset: 'pinned' } } },
+      { id: 1, patch: { support: { preset: 'fixed' } } },
+    ],
+  })
+  assert.equal(duplicate.ok, false)
+  if (!duplicate.ok) {
+    assert.ok(duplicate.issues.some((candidate) => candidate.code === 'ids-duplicate'))
+  }
+  assert.deepEqual(store.documentV8(), before)
+
+  const missing = jointsBatchPatchRequest(service, {
+    updates: [
+      { id: 1, patch: { support: { preset: 'pinned' } } },
+      { id: 99, patch: { support: { preset: 'pinned' } } },
+    ],
+  })
+  assert.equal(missing.ok, false)
+  if (!missing.ok) {
+    assert.equal(missing.status, 404)
+    assert.ok(
+      missing.issues.some(
+        (candidate) =>
+          candidate.code === 'joint-not-found' && candidate.field === 'updates[1].id',
+      ),
+    )
+  }
+  assert.deepEqual(store.documentV8(), before)
+
+  const badSupport = jointsBatchPatchRequest(service, {
+    updates: [{ id: 1, patch: { support: { preset: 'not-a-preset' } } }],
+  })
+  assert.equal(badSupport.ok, false)
+  if (!badSupport.ok) {
+    assert.ok(badSupport.issues.some((candidate) => candidate.code === 'support-preset-invalid'))
+  }
+  assert.deepEqual(store.documentV8(), before)
+  assert.equal(store.commands.size, sizeBefore)
 })
 
 test('GET joints：返回坐标与引用数（用于"移动前先查身份"）', () => {

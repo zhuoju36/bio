@@ -225,3 +225,35 @@ export function deleteJointRequest(jointId) {
   }
   return { url: `/api/struct/joints/${String(id)}`, method: 'DELETE', body: {} }
 }
+
+/**
+ * 批量删除结点：`POST /api/struct/joints/batch-remove`（一次请求 = 一步撤销）。
+ *
+ * 与单条 DELETE 同一套 id 校验（正整数 joint id）；重复 id 去重并保持首次
+ * 出现的顺序——服务端会把重复当语法错误拒绝，客户端既然已经拿到选择集，
+ * 这里就不把重复再送过去。空批量没有可删对象，直接抛错。
+ */
+export function deleteJointsBatchRequest(jointIds) {
+  if (!Array.isArray(jointIds)) {
+    throw new Error('批量删除节点需要正整数 joint id 数组。')
+  }
+  const ids = []
+  const seen = new Set()
+  for (const raw of jointIds) {
+    const id = finiteNumber(raw)
+    if (id === undefined || !Number.isInteger(id) || id <= 0) {
+      throw new Error('批量删除节点需要正整数 joint id。')
+    }
+    if (seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+  }
+  if (ids.length === 0) {
+    throw new Error('批量删除节点至少需要一个 joint id。')
+  }
+  return {
+    url: '/api/struct/joints/batch-remove',
+    method: 'POST',
+    body: { ids },
+  }
+}

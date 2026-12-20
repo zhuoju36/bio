@@ -170,12 +170,14 @@ test('requestChatCompletionStream：真的发 stream:true，并把字节流聚�
     baseUrl: 'https://example.test/v1',
     apiKey: 'secret',
     model: 'fake-model',
+    reasoningEffort: 'high',
     request: { messages: [{ role: 'user', content: '你好' }] },
     onDelta: (text) => seen.push(text),
     fetchImpl,
   })
   assert.equal(body?.['stream'], true)
   assert.equal(body?.['model'], 'fake-model')
+  assert.equal(body?.['reasoning_effort'], 'high')
   assert.deepEqual(seen, ['流式', '成功'])
   assert.equal(reply.message.content, '流式成功')
 })

@@ -635,13 +635,13 @@ export function createWorkbenchStore(options = {}) {
      */
     selectionSet: { members: [], nodes: [] },
     /**
-     * 视口发来的**可见性镜像**（P339）：`{ hiddenMembers, showNodes }`。
+     * 视口发来的**可见性镜像**（P339）：`{ hiddenMembers, hiddenNodes, showNodes }`。
      *
      * 隐藏集合与整类显示模式只存在于视口 store；模型树 / 表格 / 命令这里是
      * 第二份消费者。没有这条镜像时，树里仍能选中"画布上已隐藏"的对象，删除 /
      * 指定命令就会作用到看不见的构件上。只读；写入口只有视口广播。
      */
-    viewportVisibility: { hiddenMembers: [], showNodes: true },
+    viewportVisibility: { hiddenMembers: [], hiddenNodes: [], showNodes: true },
     /**
      * 当前选中的**工况名**（工况树与「运行选中工况」共用），`null` = 未选中。
      *
@@ -1481,13 +1481,20 @@ export function createWorkbenchStore(options = {}) {
     return new Set(state.viewportVisibility.hiddenMembers)
   }
 
-  /** 选择目标是否被隐藏（结点：点显示关闭即整类不可选）。 */
+  /** 当前隐藏节点（joint）id 集合。 */
+  function hiddenNodeSet() {
+    return new Set(state.viewportVisibility.hiddenNodes)
+  }
+
+  /** 选择目标是否被隐藏（结点：点显示关闭或逐节点隐藏都不可选）。 */
   function selectionHidden(selection) {
     const kind = typeof selection?.kind === 'string' ? selection.kind : ''
     if (kind === 'node') {
-      return state.viewportVisibility.showNodes === false
+      if (state.viewportVisibility.showNodes === false) return true
+      const id = positiveId(selection?.id)
+      return id === undefined ? false : hiddenNodeSet().has(id)
     }
-    if (kind !== 'member') return false
+    if (kind !== 'member' && kind !== 'link') return false
     const id = positiveId(selection?.id)
     return id === undefined ? false : hiddenMemberSet().has(id)
   }
@@ -1499,7 +1506,9 @@ export function createWorkbenchStore(options = {}) {
   }
 
   function visibleNodes(ids) {
-    return state.viewportVisibility.showNodes === false ? [] : ids
+    if (state.viewportVisibility.showNodes === false) return []
+    const hidden = hiddenNodeSet()
+    return ids.filter((id) => !hidden.has(id))
   }
 
   /**
@@ -1511,19 +1520,29 @@ export function createWorkbenchStore(options = {}) {
   function applyViewportVisibility(detail) {
     const source = detail !== null && typeof detail === 'object' ? detail : {}
     const hiddenMembers = normalizeSelectionIds(source.hiddenMembers)
+    const hiddenNodes = normalizeSelectionIds(source.hiddenNodes)
     const showNodes = source.showNodes !== false
     const previous = state.viewportVisibility
-    const sameHidden =
+    const sameMembers =
       previous.hiddenMembers.length === hiddenMembers.length &&
       previous.hiddenMembers.every((id, index) => id === hiddenMembers[index])
-    if (sameHidden && previous.showNodes === showNodes) return false
-    state.viewportVisibility = { hiddenMembers, showNodes }
+    const sameNodes =
+      previous.hiddenNodes.length === hiddenNodes.length &&
+      previous.hiddenNodes.every((id, index) => id === hiddenNodes[index])
+    if (sameMembers && sameNodes && previous.showNodes === showNodes) return false
+    state.viewportVisibility = { hiddenMembers, hiddenNodes, showNodes }
     const hidden = new Set(hiddenMembers)
+    const hiddenNodeIds = new Set(hiddenNodes)
     const members = state.selectionSet.members.filter((id) => !hidden.has(id))
-    const nodes = showNodes ? state.selectionSet.nodes : []
+    const nodes = showNodes
+      ? state.selectionSet.nodes.filter((id) => !hiddenNodeIds.has(id))
+      : []
+    const linkedId = state.selection?.kind === 'link' ? positiveId(state.selection.id) : undefined
+    const linkHidden = linkedId !== undefined && hidden.has(linkedId)
     const changed =
       members.length !== state.selectionSet.members.length ||
-      nodes.length !== state.selectionSet.nodes.length
+      nodes.length !== state.selectionSet.nodes.length ||
+      linkHidden
     if (changed) {
       state.selectionSet = { members, nodes }
       if (state.selection?.kind === 'member') {
@@ -1532,8 +1551,15 @@ export function createWorkbenchStore(options = {}) {
           state.selection =
             members.length > 0 ? { kind: 'member', id: members.at(-1) } : null
         }
+      } else if (state.selection?.kind === 'link') {
+        const id = positiveId(state.selection.id)
+        if (id !== undefined && hidden.has(id)) state.selection = null
       } else if (state.selection?.kind === 'node') {
-        if (!showNodes) state.selection = null
+        const id = positiveId(state.selection.id)
+        if (!showNodes || (id !== undefined && hiddenNodeIds.has(id))) {
+          state.selection =
+            nodes.length > 0 ? { kind: 'node', id: nodes.at(-1) } : null
+        }
       }
     }
     emit()
@@ -1597,7 +1623,11 @@ export function createWorkbenchStore(options = {}) {
     const currentSelection = state.selection
     const currentGroup =
       currentSelection?.kind === 'group' ? explicitGroupById(currentSelection.id) : undefined
-    const groupMembersNow = currentGroup === undefined ? [] : groupMembers(positiveId(currentGroup.id))
+    // 编组选中只把**可见**成员发给视口；回播也必须按同一份可见集合比较，
+    // 否则用户隐藏了组内某根构件时会把"编组选中"误降级成某根构件的选中，
+    // 随后点空白只清了构件选择，编组的节点 / 连接高亮却留了下来。
+    const groupMembersNow =
+      currentGroup === undefined ? [] : visibleMembers(groupMembers(positiveId(currentGroup.id)))
     const sameSet =
       members.length === groupMembersNow.length &&
       members.every((id) => groupMembersNow.includes(id))
@@ -1611,6 +1641,12 @@ export function createWorkbenchStore(options = {}) {
     } else if (primaryMember !== undefined) nextSelection = { kind: 'member', id: primaryMember }
     else if (primaryNode !== undefined) nextSelection = { kind: 'node', id: primaryNode }
     else if (primaryLink !== undefined) nextSelection = { kind: 'link', id: primaryLink }
+    // 清空/改选视口选择时，编组的连接与节点成员也在视口侧高亮。它们不进入
+    // selectedMembers/Nodes，因此不会随广播自动消失；必须在离开编组选中时
+    // 明确清一次，否则点空白取消选择后节点标记仍挂在画布上。
+    if (state.selection?.kind === 'group' && nextSelection?.kind !== 'group') {
+      requestGroupHighlight(null)
+    }
     // 第二轮回播：集合与主选中都和当前相同 → 不写 state、不 emit。`keepGroup`
     // 保留下来的 group 与当前主选中相同，也在这里被判定为"无变化"。
     if (
@@ -2252,7 +2288,15 @@ export function createWorkbenchStore(options = {}) {
       // 失败原文对应的是旧输入，也一起回到 idle；**不覆盖求解中**的状态，
       // 让当前请求给出自己的结论。
       const hasResult = state.run !== undefined && state.run !== null
-      if (hadResult || hasResult) {
+      //
+      // 例外：首屏读取/切换工作区后，桥接层会补发一条 `invalidated: []` 的
+      // document-changed 来通知面板重画（见 struct-workbench-bridge.js 的
+      // ensureStarted / reload）。这不是一次文档编辑：刷新后的快照若已经
+      // 带着当前文档的有效结果，不能凭旧状态或新读到的结果把 stale 强行置真，
+      // 否则「结果」页签会被永久禁用。只有确实报告了失效项，或无数据源时
+      // 才沿用原来的事件级兜底。
+      const hasInvalidated = state.invalidated.length > 0
+      if ((hasInvalidated || source === null) && (hadResult || hasResult)) {
         state.stale = true
         state.checks = undefined
         state.checksError = null

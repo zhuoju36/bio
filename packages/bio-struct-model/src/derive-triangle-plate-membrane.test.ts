@@ -4,7 +4,7 @@
  * 钉住三角板 / 三角膜的派生契约：
  *  - `plate` / `membrane` + 3 个 `corners` → `plate3` / `membrane3`（线性静力 / 模态）；
  *  - 非线性静力 / 弧长 → `plate3-corotational` / `membrane3-corotational`；
- *  - 三角**壳**行为不变：`shell` + 3 角点仍是 `shell3`，且仍只允许线性静力；
+ *  - 三角**壳**行为：`shell` + 3 角点线性派生 `shell3`、非线性派生 `shell3-corotational`；
  *  - 三角面 + `none`（只导荷）仍 fail-closed（45° 屈服线按矩形四边推导）；
  *  - 三角板只接受法向压力 + 温度梯度，三角膜只接受面内牵引 + 均匀升温；
  *    共旋三角版任何温度都拒绝；
@@ -267,22 +267,24 @@ test('派生：三角板 / 膜 + 屈曲 / 时程 / 施工阶段显式拒绝（�
   }
 })
 
-test('派生：三角面 + shell 行为仍只允许线性静力（shell3 路径不变）', () => {
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        triangleModel('shell', TRIANGLE, {
-          loadCases: [
-            {
-              name: '模态',
-              type: 'modal',
-              spec: { type: 'modal', numModes: 3, method: 'eigen' },
-            },
-          ],
-        }),
-      ),
-    /surface-triangle-analysis-unsupported/,
+test('派生：三角面 + shell 行为支持模态 / 非线性（shell3 与 shell3-corotational）', () => {
+  const modal = deriveAnalysisModel(
+    triangleModel('shell', TRIANGLE, {
+      loadCases: [
+        {
+          name: '模态',
+          type: 'modal',
+          spec: { type: 'modal', numModes: 3, method: 'eigen' },
+        },
+      ],
+    }),
   )
+  assert.equal(modal.model.elements[0]?.type, 'shell3')
+
+  const nonlinear = deriveAnalysisModel(triangleModel('shell', TRIANGLE, nonlinearCase()))
+  assert.equal(nonlinear.model.elements[0]?.type, 'shell3-corotational')
+  assert.equal(nonlinear.model.elements[0]?.nodes.length, 3)
+  assert.ok(Math.abs(Number(nonlinear.model.elements[0]?.props?.['density']) - 2500) < 1e-9)
 })
 
 /* ───────────────────────── 面荷载 ───────────────────────── */
@@ -404,11 +406,10 @@ test('派生：共旋三角板 / 膜任何温度都显式拒绝（点名"共旋�
  * 旧四角面 / 三角壳的派生 IR 哈希（P4.2b **之前**，HEAD 1970095 计算）。
  *
  * 三角板 / 三角膜的接入只应影响"三角面 + plate/membrane"这一类模型：
- * 四边壳 / 四边纯板 / 四边纯膜 / 三角壳的派生结果必须逐位不变。哈希是
- * "有没有改坏旧 IR" 的机器判据；用 `git archive 1970095` 的旧 `derive.ts`
- * 对同一夹具算出的值就是这四个。
+ * 四边壳 / 四边纯板 / 四边纯膜必须逐位不变。三角壳的哈希因荷载对齐（density
+ * 写入 props）按预期更新；其余三个仍是 P4.2b 之前的冻结值。
  */
-test('派生：旧四角面 / 三角壳 IR 哈希冻结（P4.2b 不改旧路径）', async () => {
+test('派生：旧四角面 IR 哈希冻结，三角壳哈希随 density 对齐更新', async () => {
   const { hashAnalysisModel } = await import('@building-in-one/bio-struct-analysis')
   const cases = {
     patterns: [{ id: 10, name: '恒载样式', kind: 'dead' as const, loads: [] }],
@@ -454,7 +455,8 @@ test('派生：旧四角面 / 三角壳 IR 哈希冻结（P4.2b 不改旧路径�
     { label: 'shell4', model: surface(quad), hash: '7deaf2a8' },
     { label: 'plate4', model: surface(quad, 'plate'), hash: '1b83d8ba' },
     { label: 'membrane4', model: surface(quad, 'membrane'), hash: '526c56d3' },
-    { label: 'shell3', model: surface(triangle), hash: '727a3635' },
+    // 三角壳荷载入口与 shell4 对齐后 props 多了 density（有意的 IR 变更）。
+    { label: 'shell3', model: surface(triangle), hash: 'd3ac8e9e' },
   ]
   for (const probe of probes) {
     const result = deriveAnalysisModel(probe.model)

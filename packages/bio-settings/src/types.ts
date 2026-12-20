@@ -125,4 +125,11 @@ export interface SettingsService {
   mutate(ns: string, ops: readonly SettingsPathOp[], expectedRevision?: number): Promise<void>
   /** 清空用户层，回到 profile 基线 + 默认值。 */
   reset(ns: string): Promise<void>
+  /**
+   * 把已持久化的用户设置应用到运行时（服务启动时调用）。
+   *
+   * 与 `describe()` 的区别：这里传入的是**包含 secret 明文**的有效值；
+   * 只处理存在用户层的命名空间，没有用户配置的命名空间保持基线 / 默认。
+   */
+  applyAll(): Promise<void>
 }

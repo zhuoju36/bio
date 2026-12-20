@@ -181,53 +181,92 @@ test('线荷载作用于索：global-Z / gravity 写成全局均布向量 [wx, w
   assert.deepEqual([...(gravityLoad?.components ?? [])], [0, 0, -1000])
 })
 
-test('线荷载作用于索：局部方向与梯形 q2 显式拒绝', () => {
-  assert.throws(
-    () => deriveAnalysisModel(cableWithLineLoad({ direction: 'local-y', q: 1000 })),
-    /cable-line-load-direction-unsupported/,
+test('线荷载作用于索：局部方向按参考弦线局部基解析到全局，梯形 q2 写成 ramp', () => {
+  // 水平索沿 +X：local-u 就是全局 +X（二维 / 三维都一样）。
+  const localU = deriveAnalysisModel(
+    cableWithLineLoad({ direction: 'local-u', q: 1000 }),
   )
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        cableWithLineLoad({ direction: 'global-Z', q: -1000, q2: -2000 }),
-      ),
-    /cable-line-load-uniform-only/,
+  const localULoad = localU.model.cases?.[0]?.elementLoads?.[0]
+  assert.deepEqual([...(localULoad?.components ?? [])], [1000, 0, 0])
+  assert.equal(localULoad?.ramp, undefined)
+
+  const ramp = deriveAnalysisModel(
+    cableWithLineLoad({ direction: 'global-Z', q: -1000, q2: -2000 }),
   )
+  const rampLoad = ramp.model.cases?.[0]?.elementLoads?.[0]
+  assert.deepEqual([...(rampLoad?.components ?? [])], [0, 0, -1000])
+  assert.deepEqual([...(rampLoad?.ramp ?? [])], [0, 0, -2000])
 })
 
-test('温度荷载作用于索 → cable-temperature-unsupported（温度是约束应变）', () => {
+test('温度荷载作用于索：写成均匀 temperatureLoads（自由热应变）', () => {
   const patterns: readonly LoadPattern[] = [
     {
       id: 10,
       name: '温度',
       kind: 'temperature',
-      loads: [{ kind: 'temperature', member: 1, dtUniform: 20 }],
+      loads: [{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 }],
     },
   ]
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        cableModel({
-          patterns,
-          loadCases: [
-            {
-              name: '温度',
-              type: 'nonlinear-static',
-              spec: {
-                type: 'nonlinear-static',
-                numSteps: 10,
-                tolerance: 1e-6,
-                maxIterations: 20,
-                loadApplication: 'full',
-              },
-              loads: [{ pattern: '温度', factor: 1 }],
-            },
-          ],
-          loadCombinations: [],
-        }),
-      ),
-    /cable-temperature-unsupported/,
+  const result = deriveAnalysisModel(
+    cableModel({
+      patterns,
+      loadCases: [
+        {
+          name: '温度',
+          type: 'nonlinear-static',
+          spec: {
+            type: 'nonlinear-static',
+            numSteps: 10,
+            tolerance: 1e-6,
+            maxIterations: 20,
+            loadApplication: 'full',
+          },
+          loads: [{ pattern: '温度', factor: 1 }],
+        },
+      ],
+      loadCombinations: [],
+    }),
   )
+  const thermal = result.model.cases?.[0]?.temperatureLoads?.[0]
+  assert.equal(thermal?.element, 1)
+  assert.equal(thermal?.dtUniform, 20)
+  assert.equal(thermal?.alpha, 1.2e-5)
+})
+
+test('初始应变荷载作用于索：写成 initialStrainLoads（区别于 prestrain）', () => {
+  const patterns: readonly LoadPattern[] = [
+    {
+      id: 10,
+      name: '初应变',
+      kind: 'dead',
+      loads: [{ kind: 'strain', member: 1, eps0: -1e-3 }],
+    },
+  ]
+  const result = deriveAnalysisModel(
+    cableModel({
+      patterns,
+      loadCases: [
+        {
+          name: '初应变',
+          type: 'nonlinear-static',
+          spec: {
+            type: 'nonlinear-static',
+            numSteps: 10,
+            tolerance: 1e-6,
+            maxIterations: 20,
+            loadApplication: 'full',
+          },
+          loads: [{ pattern: '初应变', factor: 1 }],
+        },
+      ],
+      loadCombinations: [],
+    }),
+  )
+  const strain = result.model.cases?.[0]?.initialStrainLoads?.[0]
+  assert.equal(strain?.element, 1)
+  assert.equal(strain?.eps0, -1e-3)
+  // 不应写成成员 prestrain：两者在有限应变下严格表达式不同。
+  assert.equal(result.model.elements[0]?.props?.['prestrain'], undefined)
 })
 
 test('索构件预应变不影响其它参数的换算（A / E 仍来自索截面）', () => {

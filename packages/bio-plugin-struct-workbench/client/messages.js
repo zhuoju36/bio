@@ -214,7 +214,6 @@ export const workbenchMessages = {
     'workbench.dxf.col.target': '目标类型',
     'workbench.dxf.col.zOffset': '标高偏移 m',
     'workbench.dxf.col.section': '截面',
-    'workbench.dxf.col.material': '材料',
     'workbench.dxf.col.stiffness': '连接刚度 (N/m, N·m/rad)',
     'workbench.dxf.target.ignore': '忽略',
     'workbench.dxf.target.frame': '框架',
@@ -251,12 +250,8 @@ export const workbenchMessages = {
       '框架 {frames} · 连接 {links} · 面 {faces}（三角 {triangles} / 四角 {quads} / 三角化 {triangulated}） · ' +
       '图元 {entities} · 跳过 {skipped} · 吸附 {snap} 对 · 重复 {duplicates}',
     'workbench.dxf.report.chord': '圆弧离散最大弦高误差：{value}',
-    'workbench.dxf.report.layers-header': '按层统计',
     'workbench.dxf.report.skipped-header': '跳过明细',
     'workbench.dxf.report.notes-header': '说明',
-    'workbench.dxf.report.layer-row':
-      '{name}：框架 {frames} / 连接 {links} / 面 {faces}（三角 {triangles} / 四角 {quads} / 三角化 {triangulated}） / ' +
-      '跳过 {skipped} / 重复 {duplicates}',
     'workbench.dxf.report.skip-row': '{code}（{count}）：{layers} — {reason}',
     'workbench.dxf.unreadable': '无法读取所选文件（浏览器没有提供 arrayBuffer）。',
     'workbench.dxf.not-dxf': '「{name}」不是 .dxf 文件：P6.1 只导入 DXF；DWG 请先在 CAD 里另存为 DXF。',
@@ -1174,7 +1169,6 @@ export const workbenchMessages = {
     // ── 通用编组（P7.1 / ADR-0035）：显式成员集合 ───────────────────
     'workbench.group.groups': '编组',
     'workbench.group.command-create': '新建编组',
-    'workbench.group.batch-confirm': '应用',
     'workbench.group.command-rename': '重命名编组',
     'workbench.group.command-delete': '删除编组',
     'workbench.group.command-assign': '加入编组',
@@ -1218,7 +1212,7 @@ export const workbenchMessages = {
     'workbench.group.assign-lead': '把当前选中的 {count} 个构件加入所选编组。',
     'workbench.group.unassign-lead': '把当前选中的 {count} 个构件从所选编组移出；构件本身保留。',
     'workbench.group.name-required': '编组名不能为空。',
-    // ── 编组显示颜色 / 按组赋值（P7.3）──────────────────────────────
+    // ── 编组显示颜色（P7.3）──────────────────────────────────────
     'workbench.group.color': '显示颜色',
     'workbench.group.color-none': '未设置（不参与按组着色）',
     'workbench.group.color-title': '编组颜色：{name}',
@@ -1237,39 +1231,6 @@ export const workbenchMessages = {
     'workbench.group.color.preset.purple': '紫',
     'workbench.group.color.preset.gray': '灰',
     'workbench.group.command-color': '编组颜色',
-    'workbench.group.command-batch-assign': '按组赋值',
-    'workbench.group.batch-action': '按组赋值…',
-    'workbench.group.batch-unavailable':
-      '当前宿主没有提供按组赋值接口（缺 /api/struct/groups/batch-assign），无法批量赋值。',
-    'workbench.group.batch-no-groups': '文档里还没有显式编组；先新建一个编组并加入构件。',
-    'workbench.group.batch-title': '按组赋值',
-    'workbench.group.batch-lead':
-      '选一个显式编组与一个属性，把同一个值应用到该组全部适用构件（一条撤销可整批回退）。',
-    'workbench.group.batch.group': '编组',
-    'workbench.group.batch.group-option': '{name}（{count} 根）',
-    'workbench.group.batch.group-hint': '「{name}」当前有 {count} 个成员；不适用该属性的构件会如实跳过。',
-    'workbench.group.batch.field': '属性',
-    'workbench.group.batch.field.section': '截面',
-    'workbench.group.batch.field.releases': '端部释放',
-    'workbench.group.batch.field.surface': '面行为',
-    'workbench.group.batch.value': '目标值',
-    'workbench.group.batch.confirm': '应用（一步撤销）',
-    'workbench.group.batch.no-sections': '当前文档没有截面定义，无法赋值截面。',
-    'workbench.group.batch.section-option': '#{id} {name}（{kind}）',
-    'workbench.group.batch.section-frame': '框架截面',
-    'workbench.group.batch.section-surface': '面截面',
-    'workbench.group.batch.section-solid': '体块截面',
-    'workbench.group.batch.end.i': 'i 端',
-    'workbench.group.batch.end.j': 'j 端',
-    'workbench.group.batch.releases-hint':
-      '勾选要释放的自由度（du/dv/dw 平动、ru 扭转、rv/rw 弯曲）；两端都不勾 = 清除端部释放。',
-    'workbench.group.batch.behavior.shell': '壳（shell）',
-    'workbench.group.batch.behavior.plate': '板（plate）',
-    'workbench.group.batch.behavior.membrane': '膜（membrane）',
-    'workbench.group.batch.behavior.tension-membrane': '张拉膜（只拉，tension-membrane）',
-    'workbench.group.batch.behavior.none': '只导荷（none）',
-    'workbench.group.batch.summary': '已对编组批量赋值 {updated} 个构件（一步撤销可整批回退）。',
-    'workbench.group.batch.summary-skipped': '已更新 {updated} 个构件，跳过 {skipped} 个不适用构件：{reasons}',
     'workbench.group.color-saved': '编组颜色已保存。',
     'workbench.group.saved': '编组已保存',
     'workbench.group.save-rejected': '编组保存被拒绝（没有给出原因）。',
@@ -2200,7 +2161,7 @@ export const workbenchMessages = {
     'workbench.case.stage.group-missing': "第 {index} 个阶段的 {field} 引用了不存在的显式编组 {group}；请先在「编组」里建组，或删掉这一项。",
     'workbench.case.stage.group-not-explicit': "第 {index} 个阶段的 {field} 引用了编组 {group}（{name}），但它的 membership={membership}（缺省 = resolved，成员由特化规则派生）。施工阶段按组只接受 membership: explicit 的通用编组：特化分组的归属是派生规则（ADR-0035），不能当显式集合。",
     'workbench.case.stage.group-empty': "第 {index} 个阶段的 {field} 引用了编组 {group}（{name}），但该组没有成员：空组展开成空集，阶段会静默少激活 / 少拆除一批构件。请先给该组加构件。",
-    'workbench.case.stage.group-non-2node': "第 {index} 个阶段的 {field} 引用编组 {group}（{name}），展开后含 {members} 等非 2 节点单元；施工阶段只支持 2 节点杆系单元（框架 / 索），壳 / 实体阶段化属于 P5.2。请改组分步只覆盖杆件，或改用一次成型。",
+    'workbench.case.stage.group-non-2node': "第 {index} 个阶段的 {field} 引用编组 {group}（{name}），展开后含 {members} 等不支持阶段化的单元；施工阶段支持 2 节点单元（框架 / 索）与线性壳（shell3 / shell4），实体阶段化仍未支持。请改组分步只覆盖杆件 / 壳，或改用一次成型。",
     'workbench.case.stage.member-both': "第 {index} 个阶段同时激活与拆除了构件 {members}：同一阶段内的激活 / 拆除没有先后顺序，同一构件不能既装又拆。请拆成两个阶段。",
     'workbench.case.stage.members-malformed': "第 {index} 个阶段的 {field} 必须是构件 id 数组。",
     'workbench.case.stage.member-id-invalid': "第 {index} 个阶段的 {field} 含非法构件 id {value}：必须是正整数（文档层构件 id）。",
@@ -2874,7 +2835,7 @@ export const workbenchMessages = {
     'workbench.array.dialog-failed': '阵列窗口打不开：{message}',
     'workbench.array.document-failed': '读不到当前文档：{message}',
     // ── 「指定」页（P7.3.2 / docs/ribbon-assign-tab.md）──────────────
-    'workbench.assign.group.nodes': '节点',
+    'workbench.assign.group.nodes': '指定',
     'workbench.assign.group.frames': '框架',
     'workbench.assign.group.links': '连接',
     'workbench.assign.group.surfaces': '面',
@@ -3143,7 +3104,6 @@ export const workbenchMessages = {
     'workbench.dxf.col.target': 'Target', // needs-review
     'workbench.dxf.col.zOffset': 'Elevation offset m', // needs-review
     'workbench.dxf.col.section': 'Section', // needs-review
-    'workbench.dxf.col.material': 'Material', // needs-review
     'workbench.dxf.col.stiffness': 'Link stiffness (N/m, N·m/rad)', // needs-review
     'workbench.dxf.target.ignore': 'Ignore', // needs-review
     'workbench.dxf.target.frame': 'Frame', // needs-review
@@ -3180,12 +3140,8 @@ export const workbenchMessages = {
       'Frames {frames} · Links {links} · Surfaces {faces} (triangles {triangles} / quads {quads} / triangulated {triangulated}) · ' +
       'Entities {entities} · Skipped {skipped} · Snapped {snap} · Duplicates {duplicates}', // needs-review
     'workbench.dxf.report.chord': 'Max chord error of arc discretisation: {value}', // needs-review
-    'workbench.dxf.report.layers-header': 'Per layer', // needs-review
     'workbench.dxf.report.skipped-header': 'Skipped', // needs-review
     'workbench.dxf.report.notes-header': 'Notes', // needs-review
-    'workbench.dxf.report.layer-row':
-      '{name}: frames {frames} / links {links} / surfaces {faces} (triangles {triangles} / quads {quads} / triangulated {triangulated}) / ' +
-      'skipped {skipped} / duplicates {duplicates}', // needs-review
     'workbench.dxf.report.skip-row': '{code} ({count}): {layers} — {reason}', // needs-review
     'workbench.dxf.unreadable': 'Cannot read the selected file (no arrayBuffer available).', // needs-review
     'workbench.dxf.not-dxf': '"{name}" is not a .dxf file: P6.1 imports DXF only; save DWG as DXF first.', // needs-review
@@ -4220,7 +4176,6 @@ export const workbenchMessages = {
     // ── Generic explicit groups (P7.1 / ADR-0035) ──────────────────
     'workbench.group.groups': 'Groups', // needs-review
     'workbench.group.command-create': 'New group', // needs-review
-    'workbench.group.batch-confirm': 'Apply', // needs-review
     'workbench.group.command-rename': 'Rename group', // needs-review
     'workbench.group.command-delete': 'Delete group', // needs-review
     'workbench.group.command-assign': 'Add to group', // needs-review
@@ -4282,36 +4237,6 @@ export const workbenchMessages = {
     'workbench.group.color.preset.purple': 'Purple', // needs-review
     'workbench.group.color.preset.gray': 'Gray', // needs-review
     'workbench.group.command-color': 'Group color', // needs-review
-    'workbench.group.command-batch-assign': 'Assign by group…', // needs-review
-    'workbench.group.batch-action': 'Assign by group…', // needs-review
-    'workbench.group.batch-unavailable': 'This host does not provide the batch-assignment API (/api/struct/groups/batch-assign).', // needs-review
-    'workbench.group.batch-no-groups': 'There are no explicit groups yet; create a group and add members first.', // needs-review
-    'workbench.group.batch-title': 'Assign by group', // needs-review
-    'workbench.group.batch-lead': 'Pick an explicit group and a property, then apply one value to every applicable member of the group (a single undo reverts the whole batch).', // needs-review
-    'workbench.group.batch.group': 'Group', // needs-review
-    'workbench.group.batch.group-option': '{name} ({count} members)', // needs-review
-    'workbench.group.batch.group-hint': '"{name}" currently has {count} members; members the property does not apply to are reported as skipped.', // needs-review
-    'workbench.group.batch.field': 'Property', // needs-review
-    'workbench.group.batch.field.section': 'Section', // needs-review
-    'workbench.group.batch.field.releases': 'End releases', // needs-review
-    'workbench.group.batch.field.surface': 'Surface behavior', // needs-review
-    'workbench.group.batch.value': 'Target value', // needs-review
-    'workbench.group.batch.confirm': 'Apply (one undo)', // needs-review
-    'workbench.group.batch.no-sections': 'This document has no section definitions, so no section can be assigned.', // needs-review
-    'workbench.group.batch.section-option': '#{id} {name} ({kind})', // needs-review
-    'workbench.group.batch.section-frame': 'frame section', // needs-review
-    'workbench.group.batch.section-surface': 'surface section', // needs-review
-    'workbench.group.batch.section-solid': 'solid section', // needs-review
-    'workbench.group.batch.end.i': 'End i', // needs-review
-    'workbench.group.batch.end.j': 'End j', // needs-review
-    'workbench.group.batch.releases-hint': 'Check the degrees of freedom to release (du/dv/dw translation, ru torsion, rv/rw bending); none checked on both ends clears the releases.', // needs-review
-    'workbench.group.batch.behavior.shell': 'Shell', // needs-review
-    'workbench.group.batch.behavior.plate': 'Plate', // needs-review
-    'workbench.group.batch.behavior.membrane': 'Membrane', // needs-review
-    'workbench.group.batch.behavior.tension-membrane': 'Tension membrane (tension only)', // needs-review
-    'workbench.group.batch.behavior.none': 'Load-only (none)', // needs-review
-    'workbench.group.batch.summary': 'Assigned the property to {updated} members of the group (one undo reverts the batch).', // needs-review
-    'workbench.group.batch.summary-skipped': 'Updated {updated} members, skipped {skipped} non-applicable members: {reasons}', // needs-review
     'workbench.group.color-saved': 'Group color saved.', // needs-review
     'workbench.group.saved': 'Group saved', // needs-review
     'workbench.group.save-rejected': 'The group save was rejected without a reason.', // needs-review
@@ -5229,7 +5154,7 @@ export const workbenchMessages = {
     'workbench.case.stage.group-missing': "The {field} of stage {index} references a nonexistent explicit group {group}; create the group first, or remove this entry.", // needs-review
     'workbench.case.stage.group-not-explicit': "The {field} of stage {index} references group {group} ({name}), but its membership={membership} (default resolved: membership is derived by specialization rules). Staged construction by group accepts only membership: explicit general groups; the membership of a specialization group is a derivation rule (ADR-0035) and cannot serve as an explicit set.", // needs-review
     'workbench.case.stage.group-empty': "The {field} of stage {index} references group {group} ({name}), but the group has no members: an empty group expands to an empty set and the stage would silently activate / deactivate nothing. Add members to the group first.", // needs-review
-    'workbench.case.stage.group-non-2node': "The {field} of stage {index} references group {group} ({name}), which expands to non two-node elements such as {members}. Staged construction supports only two-node bar elements (frame / cable); shell / solid staging belongs to P5.2. Split the groups so each stage covers only bars, or use single-pass analysis.", // needs-review
+    'workbench.case.stage.group-non-2node': "The {field} of stage {index} references group {group} ({name}), which expands to elements that cannot be staged, such as {members}. Staged construction supports two-node elements (frame / cable) and linear shells (shell3 / shell4); solid staging is still unsupported. Split the groups so each stage covers only bars / shells, or use single-pass analysis.", // needs-review
     'workbench.case.stage.member-both': "Stage {index} both activates and deactivates members {members}: activation and deactivation within one stage have no ordering, so a member cannot be both installed and removed. Split it into two stages.", // needs-review
     'workbench.case.stage.members-malformed': "The {field} of stage {index} must be an array of member ids.", // needs-review
     'workbench.case.stage.member-id-invalid': "The {field} of stage {index} contains an invalid member id {value}: a positive integer (document member id) is required.", // needs-review
@@ -5901,7 +5826,7 @@ export const workbenchMessages = {
     'workbench.array.document-failed': 'Cannot read the current document: {message}', // needs-review
 
     // ── Assign tab (P7.3.2 / docs/ribbon-assign-tab.md) ──────────────
-    'workbench.assign.group.nodes': 'Nodes', // needs-review
+    'workbench.assign.group.nodes': 'Assign', // needs-review
     'workbench.assign.group.frames': 'Frames', // needs-review
     'workbench.assign.group.links': 'Links', // needs-review
     'workbench.assign.group.surfaces': 'Areas', // needs-review

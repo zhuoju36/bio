@@ -1573,7 +1573,8 @@ function deleteMembersTool(deps: StructEditToolDeps): ToolDescriptor {
       '实体面压力）与时程荷载行一并删除，构件侧的编组成员关系随之消失——响应里的 ' +
       '`cascaded` 列出顺带删了什么（荷载行数 / 编组数 / notes），不会因为"仍有引用"而拒绝。' +
       '`cascade:false` 才是显式拒绝模式：任一引用存在就整批拒绝并列出引用方（确认对话框用）。' +
-      '一次调用 = 1 步历史；任一失败整批回滚。删除后旧结果过期。',
+      '删后新产生、没有支座/刚性连接/名称/局部坐标系且不再被任何构件引用的孤立节点也会在同一步清理；' +
+      '节点上的节点荷载 / 编组 jointIds 一并剥离。一次调用 = 1 步历史；任一失败整批回滚。删除后旧结果过期。',
     parameters: {
       ids: IDS_PARAM,
       cascade: {

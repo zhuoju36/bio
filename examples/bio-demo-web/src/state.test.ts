@@ -89,6 +89,11 @@ test('annotateJointNodes：只有文档节点 isJoint:true，派生结点（an: 
     [[1, true], [2, true], [99, false], [100, false], [101, false]],
     '分段结点（an: 命名空间）只用于求解，不能冒充可选节点',
   )
+  assert.deepEqual(
+    annotated.map((node) => node.index),
+    [0, 1, 2, 3, 4],
+    'v8 结点 id 可以是 joint id；顺序号必须随响应下发，供结果数组定位',
+  )
   assert.equal(annotated.length, nodes.length, '不裁剪数组：变形 / 包围盒 / 拾取按完整结点列表索引')
 })
 

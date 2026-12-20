@@ -1628,13 +1628,17 @@ function checkStrainLoad(
     checkSurfaceStrainTarget(load, owner, memberLabel, memberById, subject, add)
   } else if (hasEps0) {
     const member = memberById.get(load.member)
-    if (member !== undefined && member.kind !== 'frame') {
+    if (
+      member !== undefined &&
+      member.kind !== 'frame' &&
+      String(member.kind) !== 'cable'
+    ) {
       add(
         'strain-member-not-frame',
         `${owner} 的${memberLabel}应变荷载给了标量 eps0，只能施加在框架构件（frame）上，` +
           `该构件是 ${formatScalar(member.kind)}：内核 setElementInitialStrain 只对 ` +
           'Frame2D / Frame3D / Truss / Cable 实现；壳 / 板 / 膜的初始应变要用三分量 ' +
-          'eps（setElementInitialStrain2D）。请改选一根梁 / 柱，或改用 eps。',
+          'eps（setElementInitialStrain2D）。请改选一根梁 / 柱 / 索，或改用 eps。',
         'error',
         subject,
       )
@@ -4467,25 +4471,40 @@ function checkLoadCasesCombinationsAndGravity<
     }
 
     if (type === 'staged-construction') {
-      for (const otherType of [
-        'nonlinear-static',
-        'modal',
-        'buckling',
-        'time-history',
-        'response-spectrum',
-      ] as const) {
-        if (declaredCaseTypes.has(otherType)) {
-          add(
-            'stage-analysis-type-unsupported',
-            `${caseLabel} 是施工阶段工况，但文档里还有 ${otherType} 工况；` +
-              '施工阶段是"整份文档只做阶段分析"的分析主体（非线性阶段由内核 staged 入口推进），' +
-              '与其它分析主体混在同一个模型里，结果归属无法解释。' +
-              '请把分析分开做，或删除其中一类工况。',
-            'error',
-            subject,
-          )
-          break
+      for (const other of loadCases) {
+        if (other === loadCase) continue
+        const otherType: unknown = other['type']
+        if (otherType === 'staged-construction' || otherType === 'linear-static') continue
+        // 标准 nonlinear-static 是"非线性阶段化"的类型选择器：阶段仍由
+        // `staged-construction` 驱动，但 `primaryAnalysisTypeOf(fullModel)` 看到
+        // 它后才会走内核 solve_staged_nonlinear。arc-length / p-delta 虽然也写在
+        // nonlinear-static 工况上，但不是阶段支持的求解路径，仍按"其它分析主体"拒绝。
+        let otherPath: string | undefined
+        try {
+          otherPath = caseAnalysisType(other as unknown as AnalysisCase)
+        } catch {
+          otherPath = undefined
         }
+        const isStandardNonlinear = otherType === 'nonlinear-static' && otherPath === 'nonlinear-static'
+        if (isStandardNonlinear) continue
+        const forbidden =
+          otherType === 'nonlinear-static' ||
+          otherType === 'modal' ||
+          otherType === 'buckling' ||
+          otherType === 'time-history' ||
+          otherType === 'response-spectrum'
+        if (!forbidden) continue
+        add(
+          'stage-analysis-type-unsupported',
+          `${caseLabel} 是施工阶段工况，但文档里还有 ` +
+            `${String(otherType)}${otherPath === undefined || otherPath === otherType ? '' : `（${otherPath}）`} 工况；` +
+            '施工阶段只能与一个标准的 nonlinear-static 工况共存（用后者选择非线性阶段，' +
+            '由内核 staged 入口推进）；arc-length / p-delta 等其它分析主体与阶段混在同一个模型里，' +
+            '结果归属无法解释。请把分析分开做，或删除其中一类工况。',
+          'error',
+          subject,
+        )
+        break
       }
     }
 
@@ -7384,12 +7403,17 @@ function checkStagedConstructionCase(
           )
           continue
         }
-        // 展开后必须是 2 结点单元：壳 / 实体在当前内核的阶段装配里没有路径
-        // （`staged_supported = false`）。这是**派生前置**的 fail-closed，不是
-        // 等求解时才由内核抛一条没有上下文的 NOT_IMPLEMENTED。
+        // 展开后允许杆系（框架 / 桁架 / 索）与线性壳（Shell3 / Shell4）；实体
+        // 没有阶段装配路径（`staged_supported = false`）。这是**派生前置**的
+        // fail-closed，不是等求解时才由内核抛一条没有上下文的 NOT_IMPLEMENTED。
         const nonTwoNode = groupMemberIds.filter((memberId) => {
           const member = memberById.get(memberId)
-          return member !== undefined && !isFrameKind(member.kind)
+          return (
+            member !== undefined &&
+            !isFrameKind(member.kind) &&
+            !isCableKind(member.kind) &&
+            !isSurfaceKind(member.kind)
+          )
         })
         if (nonTwoNode.length > 0) {
           const details = nonTwoNode
@@ -7401,11 +7425,11 @@ function checkStagedConstructionCase(
           const action = field === 'activateGroups' ? '激活' : '拆除'
           add(
             'stage-group-non-2node',
-            `${label} 通过 ${groupLabel} ${action} ${details}，但施工阶段只支持 2 结点单元` +
-              '（框架 / 桁架 / 索）；壳 / 实体（面 / 体块构件）的阶段化属于 P5.2，当前内核与' +
-              '派生都没有它们的分阶段装配路径（staged_supported = false）。' +
-              '改法：① 把壳 / 实体从该编组移出，按组分步只覆盖杆件；' +
-              '② 改用一次成型（删掉施工阶段做一次性分析）；③ 等 P5.2 的壳 / 实体阶段化。',
+            `${label} 通过 ${groupLabel} ${action} ${details}，但施工阶段只支持` +
+              '2 结点单元（框架 / 桁架 / 索）与线性壳（Shell3 / Shell4）；实体（体块构件）' +
+              '的阶段化仍没有内核装配路径（staged_supported = false）。' +
+              '改法：① 把实体从该编组移出，按组分步只覆盖杆件 / 壳；' +
+              '② 改用一次成型（删掉施工阶段做一次性分析）；③ 等实体的阶段化。',
             'error',
             subject,
           )

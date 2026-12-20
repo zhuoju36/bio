@@ -148,6 +148,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-arch-mass/client/tools.js'),
       // 结构轴线（ADR-0070 M3）：客户端工具表（handler 不执行，只读 name/impact/description）。
       import('../packages/bio-plugin-struct/client/axes-ai-tools.js'),
+      // 结构选择集：客户端工具表（handler 不执行，只读 name/impact/description）。
+      import('../packages/bio-plugin-struct/client/selection-ai-tools.js'),
       // BIM 查看（ADR-0058 M3）：客户端只读工具表（handler 不执行；假 store 只满足工厂前置）。
       import('../packages/bio-plugin-bim/client/tools.js'),
     ])
@@ -177,6 +179,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     metricsModule,
     archMassModule,
     structAxesModule,
+    structSelectionModule,
     bimToolsModule,
   ] = modules
   const noAnalysis = () => undefined
@@ -236,6 +239,10 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     // 轴线（ADR-0070 M3）：handler 不执行；假 store 只满足工厂前置。
     ...structAxesModule.createAxesAiTools({
       store: { workspaceId: 'manual', document: {}, refreshDocument: async () => {} },
+    }),
+    // 选择集：handler 不执行；假 store 只满足工厂前置。
+    ...structSelectionModule.createSelectionAiTools({
+      store: { selectedMembers: [], selectedNodes: [], selectedLink: null, selectedAxisIds: [] },
     }),
     // BIM 查看（ADR-0058 M3）：handler 不执行；假 store 只满足 `getState` 前置。
     ...bimToolsModule.createBimClientTools({

@@ -264,6 +264,31 @@ export function createSettingsService(options: CreateSettingsOptions): SettingsS
     })
 
   return {
+    /**
+     * 启动时把磁盘上的用户层并回运行时。`describe()` 之后才会按需求值，
+     * 但服务重启时插件先以 profile 基线构造；不跑这一步，设置页看到的
+     * provider / API Key / contextWindow 不会真正进入插件，直到用户再保存一次。
+     */
+    async applyAll() {
+      if (apply === undefined) return
+      const failures: string[] = []
+      for (const entry of source.entries()) {
+        if (entry.schema === undefined) continue
+        const user = await store.read(entry.ns)
+        if (user === undefined || Object.keys(user).length === 0) continue
+        try {
+          const { value } = resolveValue(entry, user)
+          await apply(entry.ns, value)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          failures.push(`${entry.ns}: ${message}`)
+        }
+      }
+      if (failures.length > 0) {
+        throw new Error(`应用已保存设置失败：${failures.join('；')}`)
+      }
+    },
+
     async describe() {
       const entries = source
         .entries()

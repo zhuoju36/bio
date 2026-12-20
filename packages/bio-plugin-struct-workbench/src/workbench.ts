@@ -2526,8 +2526,9 @@ export class StructWorkbench implements StructAnalysisService {
       const warnings: string[] = []
       if (outcome.endForces === undefined) {
         warnings.push(
-          `施工阶段「${stage.name}」：求解器没有导出阶段端力（内核 wasm 绑定尚未导出 ` +
-            '`element_forces`），累计端力不可用（缺省 ≠ 端力为 0）。',
+          `施工阶段「${stage.name}」：求解器没有提供阶段端力（可能使用了旧 femrs 产物，` +
+            '或本模型含 u_act 单元；这类多阶段序列的端力暂不映射）。累计端力不可用' +
+            '（缺省 ≠ 端力为 0）。',
         )
       }
 

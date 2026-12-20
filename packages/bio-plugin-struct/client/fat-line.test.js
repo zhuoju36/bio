@@ -36,6 +36,7 @@ test('fatLine：发光参数落在任务裁决的范围内，光晕比核心宽'
   assert.ok(FAT_LINE.glowLineWidthPx > FAT_LINE.coreLineWidthPx, '光晕必须比核心宽')
   assert.ok(FAT_LINE.glowOpacity >= 0.18 && FAT_LINE.glowOpacity <= 0.28, '光晕 opacity 0.18–0.28')
   assert.deepEqual([...FAT_LINE_LAYERS], ['glow', 'core'], '先画光晕再画核心')
+  assert.equal(FAT_LINE.selectedLineWidthPx, 3, '当前选中单层粗线 3 CSS px')
 })
 
 test('fatLine：选中 1 根 → 只有 1 段端点，数值逐位一致', () => {
@@ -166,6 +167,20 @@ test('fatLine layer：选择变化时旧几何全部 dispose，新的一层替�
   assert.equal(disposedCount, 6, 'dispose 与 clear 同一实现，可重复调用')
   layer.dispose()
   assert.equal(disposedCount, 6, '空层再 dispose 不重复释放')
+})
+
+test('fatLine layer：layers 只传 core 时只建单层实线（无光晕）', () => {
+  const created = []
+  const layer = createFatLineLayer({
+    layers: ['core'],
+    create: (kind) => {
+      created.push(kind)
+      return { object: { kind }, dispose: () => {} }
+    },
+  })
+  assert.equal(layer.update(selectedFatLineSegments(MEMBERS, [1])), 1)
+  assert.deepEqual(created, ['core'])
+  assert.equal(layer.size(), 1)
 })
 
 test('fatLine layer：无选中 / 空端点不创建任何对象', () => {

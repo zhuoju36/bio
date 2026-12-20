@@ -3,15 +3,15 @@
  *
  * 范围：把模型程序分块发给 sidecar、执行全部内核分析入口、按列名重建
  * `Femrs*Result`；缺失的必需列 / 标量字段显式失败，可选列缺失时**不补 0**
- * （按字段缺省）。派生查询（solid-stresses / tension-membrane）用同一会话里
- * 保存的模型与源结果句柄完成；结果句柄在下一次求解 / close 时释放。
+ * （按字段缺省）。派生查询（solid-stresses / tension-membrane / catenary /
+ * catenary-shape）用同一会话里保存的模型与源结果句柄完成；结果句柄在下一次
+ * 求解 / close 时释放。
  *
  * 反应谱不在 native 侧：仍由 TS 用 modal 的 `participation.*` 组合。
  */
 
 import {
   FemrsBackendError,
-  FemrsQueryUnavailableError,
   createModelRecorder,
   createStagedModelRecorder,
 } from './backend.ts'
@@ -31,6 +31,7 @@ import type {
 import type {
   FemrsArcLengthResult,
   FemrsBucklingResult,
+  FemrsCatenaryResult,
   FemrsModalResult,
   FemrsNonlinearResult,
   FemrsPDeltaResult,
@@ -70,6 +71,16 @@ const FEMRS_MODEL_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
     'id', 'n1', 'n2', 'e', 'a', 'eps0', 'density', 'wx', 'wy', 'wz',
   ],
   setCatenaryDistributedLoad: ['id', 'wx', 'wy', 'wz', 'proportional'],
+  clearCatenaryLineLoads: ['id'],
+  addCatenaryLineLoad: [
+    'id', 'local', 's0x', 's0y', 's0z', 's1x', 's1y', 's1z', 'proportional',
+  ],
+  clearCatenaryPointLoads: ['id'],
+  addCatenaryPointLoad: [
+    'id', 'atFraction', 'local', 'fx', 'fy', 'fz', 'proportional',
+  ],
+  setCatenaryTemperature: ['id', 'deltaT', 'alpha'],
+  setCatenaryInitialStrainLoad: ['id', 'eps'],
   addFrame3D: [
     'id', 'n1', 'n2', 'e', 'a', 'iy', 'iz', 'j', 'hinge1', 'hinge2',
     'udlY', 'udlZ', 'density', 'nu', 'asY', 'asZ', 'iyz',
@@ -90,7 +101,8 @@ const FEMRS_MODEL_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
     'oiX', 'oiY', 'oiZ', 'ojX', 'ojY', 'ojZ',
   ],
   addTrussCorotational: ['id', 'n1', 'n2', 'e', 'a', 'density'],
-  addShell3: ['id', 'nodes', 'e', 'nu', 'thickness'],
+  addShell3: ['id', 'nodes', 'e', 'nu', 'thickness', 'density', 'pressure'],
+  addShell3Corotational: ['id', 'nodes', 'e', 'nu', 'thickness', 'density', 'pressure'],
   addShell4: ['id', 'nodes', 'e', 'nu', 'thickness', 'density', 'pressure'],
   addHex8: ['id', 'nodes', 'e', 'nu', 'density'],
   addHex8TL: ['id', 'nodes', 'e', 'nu', 'density'],
@@ -147,6 +159,12 @@ const FEMRS_STAGED_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
   addTruss: ['id', 'n1', 'n2', 'e', 'a', 'density'],
   addTrussCorotational: ['id', 'n1', 'n2', 'e', 'a', 'density'],
   addCable: ['id', 'n1', 'n2', 'e', 'a', 'eps0', 'density'],
+  addCatenaryCable: ['id', 'n1', 'n2', 'e', 'a', 'unstressedLength', 'density'],
+  addCatenaryCableFromStrain: ['id', 'n1', 'n2', 'e', 'a', 'eps0', 'density'],
+  setCatenaryDistributedLoad: ['id', 'wx', 'wy', 'wz', 'proportional'],
+  addShell3: ['id', 'nodes', 'e', 'nu', 'thickness', 'density', 'pressure'],
+  addShell4: ['id', 'nodes', 'e', 'nu', 'thickness', 'density', 'pressure'],
+  setShellMembraneLoad: ['id', 'q1', 'q2'],
   setFrameLoad: ['id', 'comp', 'q1', 'q2'],
   addLoad: ['node', 'comp', 'value'],
 }
@@ -279,6 +297,30 @@ function normalizeNativeError(error: unknown): Error {
     return new FemrsBackendError(error.code, error.message, { cause: error })
   }
   return error instanceof Error ? error : new Error(messageOf(error))
+}
+
+/**
+ * 校验 `catenary-shape` 请求并转成 sidecar 的 `query.args`。
+ *
+ * 口径与 WASM 后端一致：`catenaryElementIds` 必须是正整数数组（可为空），
+ * `pointsPerElement` 必须是 ≥ 2 的整数；错误文案也保持一致，便于两类后端互换。
+ */
+function catenaryShapeQueryOf(request: FemrsQueryRequest): {
+  readonly args: Readonly<Record<string, unknown>>
+  readonly pointsPerElement: number
+} {
+  const ids = request.catenaryElementIds
+  const points = request.pointsPerElement
+  if (ids === undefined || !Array.isArray(ids) || !ids.every((id) => Number.isInteger(id) && id > 0)) {
+    throw new Error('catenary-shape 查询需要正整数数组 catenaryElementIds。')
+  }
+  if (points === undefined || !Number.isInteger(points) || points < 2) {
+    throw new Error(`catenary-shape 查询的 pointsPerElement=${String(points)} 必须是 ≥2 的整数。`)
+  }
+  return {
+    args: { catenaryElementIds: [...ids], pointsPerElement: points },
+    pointsPerElement: points,
+  }
 }
 
 export interface FemrsNativeBackendOptions extends FemrsSidecarV2ClientOptions {}
@@ -471,14 +513,6 @@ export class FemrsNativeBackend implements FemrsBackend {
 
   async query(request: FemrsQueryRequest): Promise<FemrsQueryOutcome> {
     await this.ensureReady()
-    if (request.kind === 'catenary' || request.kind === 'catenary-shape') {
-      throw new FemrsQueryUnavailableError(
-        request.kind,
-        'native',
-        '原生 femrs sidecar 0.3.0 只有 query.catenary 端力，没有悬链线索形采样；' +
-          '真实索形需要 WASM 后端的 sampleCatenaryPoints。请改用 WASM / auto 后端。',
-      )
-    }
     const client = this.#client
     const pending = this.#pending
     if (client === undefined || pending === undefined || pending.program !== request.program) {
@@ -487,21 +521,45 @@ export class FemrsNativeBackend implements FemrsBackend {
         '当前原生 femrs 会话里没有这次求解对应的结果句柄（可能已释放或来自别的后端）。',
       )
     }
+    const shapeRequest =
+      request.kind === 'catenary-shape' ? catenaryShapeQueryOf(request) : undefined
     let opened: FemrsV2ResultOpen
     try {
       opened = await client.query({
         modelId: pending.modelId,
         fromResultId: pending.resultId,
         kind: request.kind,
+        ...(shapeRequest === undefined ? {} : { args: shapeRequest.args }),
       })
     } catch (error) {
       throw normalizeNativeError(error)
     }
     try {
-      const values =
-        request.kind === 'solid-stresses'
-          ? await reconstructSolidStressQuery(opened, client)
-          : await reconstructTensionMembraneQuery(opened, client)
+      let values: unknown
+      switch (request.kind) {
+        case 'solid-stresses':
+          values = await reconstructSolidStressQuery(opened, client)
+          break
+        case 'tension-membrane':
+          values = await reconstructTensionMembraneQuery(opened, client)
+          break
+        case 'catenary':
+          values = await reconstructCatenaryQuery(opened, client)
+          break
+        case 'catenary-shape':
+          if (shapeRequest === undefined) {
+            throw new FemrsBackendError(
+              'invalid_query',
+              'catenary-shape 查询缺少采样参数。',
+            )
+          }
+          values = await reconstructCatenaryShapeQuery(
+            opened,
+            client,
+            shapeRequest.pointsPerElement,
+          )
+          break
+      }
       return { kind: request.kind, values }
     } catch (error) {
       throw normalizeNativeError(error)
@@ -1301,6 +1359,126 @@ async function reconstructTensionMembraneQuery(
       principalMin: principalMin[index]!,
       slack: slack[index]! !== 0,
       area: area[index]!,
+    })
+  }
+  return out
+}
+
+interface NativeCatenaryShape {
+  readonly element: number
+  readonly points: Float64Array
+}
+
+/**
+ * 悬链线索端力 / 张力 / 松弛结果（`query.catenary`）。
+ *
+ * 列与 WASM `catenaryResults(disp)` 的 JS 对象逐字段同形；元素编号、有限性、
+ * 重复 / 缺失与"必须是模型里的 cable"由 solver 的 `catenaryResultsOf` 按与
+ * WASM 相同的口径校验（这里只校验列的结构与长度）。
+ */
+async function reconstructCatenaryQuery(
+  opened: FemrsV2ResultOpen,
+  client: FemrsSidecarV2Client,
+): Promise<readonly FemrsCatenaryResult[]> {
+  const reader = makeColumnReader(opened, client)
+  const elementIds = await u32Reader(reader, 'elementIds')
+  const endForce1 = await f64Reader(reader, 'endForce1')
+  const endForce2 = await f64Reader(reader, 'endForce2')
+  const tension1 = await f64Reader(reader, 'tension1')
+  const tension2 = await f64Reader(reader, 'tension2')
+  const minTension = await f64Reader(reader, 'minTension')
+  const slack = await u32Reader(reader, 'slack')
+  const count = elementIds.length
+  expectLength('endForce1', endForce1.length, count * 3)
+  expectLength('endForce2', endForce2.length, count * 3)
+  expectLength('tension1', tension1.length, count)
+  expectLength('tension2', tension2.length, count)
+  expectLength('minTension', minTension.length, count)
+  expectLength('slack', slack.length, count)
+  const out: FemrsCatenaryResult[] = []
+  for (let index = 0; index < count; index += 1) {
+    out.push({
+      element: elementIds[index]!,
+      endForce1: endForce1.slice(index * 3, index * 3 + 3),
+      endForce2: endForce2.slice(index * 3, index * 3 + 3),
+      tension1: tension1[index]!,
+      tension2: tension2[index]!,
+      minTension: minTension[index]!,
+      slack: slack[index]! !== 0,
+    })
+  }
+  return out
+}
+
+/**
+ * 悬链线索形采样（`query.catenary-shape`）。
+ *
+ * sidecar 用 `elementIds` + `pointOffsets` + 扁平 `points` 三列返回；这里重建
+ * 与 WASM `sampleCatenaryPoints(id, disp, nPoints)` 同形的 `Float64Array`
+ * 扁平坐标。每个单元的采样点数必须**恰好**等于请求的 `pointsPerElement`；
+ * 元素编号归属、重复 / 缺失与有限性由 solver 的 `catenaryShapesOf` 按与 WASM
+ * 相同的口径校验。
+ */
+async function reconstructCatenaryShapeQuery(
+  opened: FemrsV2ResultOpen,
+  client: FemrsSidecarV2Client,
+  pointsPerElement: number,
+): Promise<readonly NativeCatenaryShape[]> {
+  const reader = makeColumnReader(opened, client)
+  const elementIds = await u32Reader(reader, 'elementIds')
+  const pointOffsets = await u32Reader(reader, 'pointOffsets')
+  const points = await f64Reader(reader, 'points')
+  const count = elementIds.length
+  expectLength('pointOffsets', pointOffsets.length, count + 1)
+  if (points.length % 3 !== 0) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `catenary-shape 的 points 列长度 ${points.length} 不是 3 的倍数。`,
+    )
+  }
+  const pointCount = points.length / 3
+  const column = columnDescriptor(opened, 'points', 'f64')
+  if (column?.shape !== undefined) {
+    const shape = column.shape
+    if (shape.length !== 2 || shape[0] !== pointCount || shape[1] !== 3) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        `catenary-shape 的 points 列 shape=${JSON.stringify(shape)} 与长度 ${points.length} 不符。`,
+      )
+    }
+  }
+  if (pointOffsets[0] !== 0) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `catenary-shape 的 pointOffsets[0]=${String(pointOffsets[0])} 必须为 0。`,
+    )
+  }
+  if (pointOffsets[count] !== pointCount) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `catenary-shape 的 pointOffsets 末元素 ${String(pointOffsets[count])} 与采样点数 ${pointCount} 不符。`,
+    )
+  }
+  const out: NativeCatenaryShape[] = []
+  for (let index = 0; index < count; index += 1) {
+    const start = pointOffsets[index]!
+    const end = pointOffsets[index + 1]!
+    if (start > end || end > pointCount) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        `catenary-shape 的 pointOffsets 在第 ${index} 个单元不自洽：${start} → ${end}。`,
+      )
+    }
+    const elementPointCount = end - start
+    if (elementPointCount !== pointsPerElement) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        `catenary-shape 单元 ${String(elementIds[index])} 返回 ${elementPointCount} 个采样点，期望 ${pointsPerElement} 个。`,
+      )
+    }
+    out.push({
+      element: elementIds[index]!,
+      points: points.slice(start * 3, end * 3),
     })
   }
   return out

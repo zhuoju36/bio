@@ -15,6 +15,7 @@ import {
   TOOL_PRUNE_MARKER,
   TOOL_RESULT_BUDGET,
   boundedToolPayload,
+  budgetForContextWindow,
   budgetWithMeasuredUsage,
   codePointLength,
   compactHistory,
@@ -157,6 +158,26 @@ test('contextUsageOf / formatContextUsage：字符占比、阈值与不可用显
   assert.equal(danger.percent, 125)
   assert.equal(danger.level, 'danger', '>=100% 用错误色（不截到 100）')
   assert.match(formatContextUsage(danger), /30k \/ 24k · 125%/)
+})
+
+test('budgetForContextWindow：显式上下文用同一 token 口径，设置页与输入框正文一致', () => {
+  const budget = budgetForContextWindow(1048576)
+  assert.equal(budget.maxChars, 4194304)
+  assert.equal(budget.maxPromptTokens, 1048576)
+  assert.equal(budget.minRecentTurns, 2)
+
+  const usage = contextUsageOf({
+    systemChars: 4000,
+    historyChars: 4000,
+    budgetChars: budget.maxChars,
+    maxPromptTokens: budget.maxPromptTokens,
+  })
+  assert.equal(usage.budgetTokens, 1048576)
+  assert.equal(formatContextUsage(usage), '2,000 / 1,048,576 tokens · 0%')
+
+  // 未设置时保持原 24k 字符口径，旧行为与旧测试不漂移。
+  assert.equal(budgetForContextWindow(0).maxChars, 24000)
+  assert.equal(formatContextUsage(contextUsageOf({ systemChars: 4000, historyChars: 4000, budgetChars: 24000 })), '8k / 24k · 33%')
 })
 
 test('compactHistory：空历史 empty、未超预算 noop、失败零写入', () => {

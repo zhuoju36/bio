@@ -26,6 +26,7 @@ updated: 2026-11-30
 4. 连接 Link 与刚性连接有**自己的坐标对**，不挂在构件上；孤立节点只是绘图锚点，不参与分析。
 5. 编组是显式集合；施工阶段只激活构件。几何、材料、截面、荷载等影响求解的字段一变，`inputHash` 就变，旧结果立即过期。
 6. 不要用逐根 `update_member` 拼“整体平移/节点移动”，会碎成 N 步历史并拆散共享节点；用专用平移/旋转工具或批量工具。
+7. 编组的构件 / 连接成员存在 `members[].groupIds`，节点成员在 `group.jointIds`；文档 Group 没有 `memberIds` / `memberCount`。读组成员数用 `struct.list_groups`，不要用 `group.memberIds` 推断。
 
 ## 三、定义与引用（写之前先查）
 

@@ -490,13 +490,15 @@ export class FemrsSidecarV2Client {
   async query(request: {
     readonly modelId: string
     readonly fromResultId: string
-    readonly kind: 'solid-stresses' | 'tension-membrane'
+    readonly kind: 'solid-stresses' | 'tension-membrane' | 'catenary' | 'catenary-shape'
+    readonly args?: Readonly<Record<string, unknown>>
   }): Promise<FemrsV2ResultOpen> {
     const frame = await this.#request({
       type: 'query',
       modelId: request.modelId,
       fromResultId: request.fromResultId,
       kind: request.kind,
+      ...(request.args === undefined ? {} : { args: request.args }),
     })
     return parseFemrsV2ResultOpen(frame)
   }

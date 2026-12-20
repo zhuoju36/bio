@@ -199,6 +199,64 @@ test('verify：成功后带回耗时、模型列表与 modelFound，且不调用
   assert.equal(calls[0]!.body, undefined, '列表接口不能带对话请求体')
 })
 
+test('verify：透传 /models 的上下文档位与思考强度元数据', async () => {
+  const { fetchImpl } = fakeFetch({
+    json: {
+      data: [
+        {
+          id: 'deepseek-flash',
+          name: 'DeepSeek Flash',
+          context_window: 1000000,
+          max_output_tokens: 65536,
+          effort: { supported_levels: ['high', 'max'], default_level: 'high' },
+        },
+        { id: 'kimi-k3.1-pro', context_length: 1000000, supports_reasoning: true },
+      ],
+    },
+  })
+  const result = await verifyAiConnection({ ...verifyBase, provider: 'deepseek', fetchImpl })
+  assert.equal(result.modelFound, true)
+  assert.deepEqual(result.modelOptions?.[0], {
+    id: 'deepseek-flash',
+    name: 'DeepSeek Flash',
+    contextWindow: 1000000,
+    maxOutputTokens: 65536,
+    reasoningEfforts: ['high', 'max'],
+    defaultReasoningEffort: 'high',
+    supportsReasoning: true,
+  })
+  const kimi = await verifyAiConnection({ ...verifyBase, model: 'kimi-k3.1-pro', provider: 'kimi', fetchImpl })
+  assert.deepEqual(kimi.modelOptions?.[1]?.reasoningEfforts, ['low', 'high', 'max'])
+  assert.equal(kimi.modelOptions?.[1]?.contextWindow, 1000000)
+})
+
+test('requestChatCompletion：配置了思考强度才发送顶层 reasoning_effort', async () => {
+  const withEffort = fakeFetch({
+    json: { choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] },
+  })
+  await requestChatCompletion({
+    baseUrl: 'https://example.com/v1',
+    apiKey: 'sk-test',
+    model: 'demo',
+    reasoningEffort: 'high',
+    request: { messages },
+    fetchImpl: withEffort.fetchImpl,
+  })
+  assert.equal(withEffort.calls[0]?.body?.['reasoning_effort'], 'high')
+
+  const withoutEffort = fakeFetch({
+    json: { choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] },
+  })
+  await requestChatCompletion({
+    baseUrl: 'https://example.com/v1',
+    apiKey: 'sk-test',
+    model: 'demo',
+    request: { messages },
+    fetchImpl: withoutEffort.fetchImpl,
+  })
+  assert.equal('reasoning_effort' in (withoutEffort.calls[0]?.body ?? {}), false)
+})
+
 test('verify：模型不在列表里时 ok=true 但 modelFound=false（成功≠模型可用）', async () => {
   const { fetchImpl } = fakeFetch({ json: { data: [{ id: 'some-other-model' }] } })
   const result = await verifyAiConnection({ ...verifyBase, fetchImpl })

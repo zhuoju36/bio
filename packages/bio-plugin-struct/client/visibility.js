@@ -1,5 +1,5 @@
 /**
- * 「显示 / 隐藏选中构件」的**瞬态隐藏集合**（纯函数，无 DOM、无 three、无 i18n）。
+ * 「隐藏选中 / 显示上次隐藏」的**瞬态隐藏集合**（纯函数，无 DOM、无 three、无 i18n）。
  *
  * ## 为什么单独一个模块
  *
@@ -129,7 +129,7 @@ export function pendingHide(selected, hidden) {
 }
 
 /**
- * 选中集合里**已被隐藏**的构件 id（`显示选中` 的实际作用对象）。
+ * 给定集合里**已被隐藏**的构件 id（隐藏/隔离历史恢复用；也兼容旧“显示选中”输入）。
  *
  * @param {unknown} selected 选中的构件 id
  * @param {unknown} hidden 当前隐藏集合

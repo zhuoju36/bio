@@ -16,7 +16,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
-import { StructModelStore } from '@building-in-one/bio-struct-model'
+import { StructModelStore, derivationCallCount } from '@building-in-one/bio-struct-model'
 
 import { groupLockedError, groupsRequest } from './struct-edit.ts'
 import type { GroupEditResult, StructEditService } from './struct-edit.ts'
@@ -130,6 +130,22 @@ test('create：默认 explicit，一次命令写入组 + 3 个成员，一步撤
   assert.equal(store.undo(), true)
   assert.equal(store.getGroupV8(result.id), undefined)
   for (const member of store.membersV8()) assert.equal(member.groupIds, undefined)
+})
+
+test('create：多成员建组只派生一次（不按成员数重复全量 derive）', () => {
+  const { service } = createHarness()
+  const before = derivationCallCount()
+  const result = groupsRequest(service, {
+    action: 'create',
+    group: { name: '批量组' },
+    memberIds: [1, 2, 3],
+  })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(
+    derivationCallCount() - before,
+    1,
+    '组 + 成员关系属于同一个用户动作，只能触发一次派生',
+  )
 })
 
 test('create：不给 memberIds 创建空编组；kind/attributes 原样存（自由标签）', () => {

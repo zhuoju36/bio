@@ -71,21 +71,31 @@ export function combineIdSets(...sources: unknown[]): Set<number> {
 /**
  * 选择目标是否因"看不见"而不可选（模型树 / 跨包选择请求用）。
  *
- * 结点没有逐结点隐藏集合：`showNodes === false` 时整类不可选。
- * 连接 / 支座 / 编组不在隐藏口径里（它们不画"构件图元"）。
+ * `showNodes === false` 时整类不可选；逐结点隐藏由 `hiddenNodes` 提供
+ * （`store.hiddenJointIds` 的广播镜像）。连接与构件共用 `hiddenMembers`
+ * 的逐对象隐藏口径（v7 连接就是 `members[].kind === 'link'`）；支座 / 编组
+ * 不在隐藏口径里。
  *
  * @param selection 选择目标（`{ kind, id }`）
  * @param visibility `hiddenMembers` = 显式隐藏 ∪ 整类隐藏的并集
- *   （由领域层的 `hiddenMembersForView()` 提供）
+ *   （由领域层的 `hiddenMembersForView()` 提供）；`hiddenNodes` = 逐结点隐藏
  */
 export function isSelectionHidden(
   selection: { readonly kind?: unknown; readonly id?: unknown } | null | undefined,
-  visibility: { readonly showNodes?: unknown; readonly hiddenMembers?: unknown } = {},
+  visibility: {
+    readonly showNodes?: unknown
+    readonly hiddenMembers?: unknown
+    readonly hiddenNodes?: unknown
+  } = {},
 ): boolean {
   const kind = typeof selection?.kind === 'string' ? selection.kind : ''
   const id = typeof selection?.id === 'number' ? selection.id : Number(selection?.id)
-  if (kind === 'node' || kind === 'isolated-node') return visibility.showNodes === false
-  if (kind !== 'member') return false
+  if (kind === 'node' || kind === 'isolated-node') {
+    if (visibility.showNodes === false) return true
+    if (!Number.isInteger(id) || id <= 0) return false
+    return normalizeIdSet(visibility.hiddenNodes).has(id)
+  }
+  if (kind !== 'member' && kind !== 'link') return false
   if (!Number.isInteger(id) || id <= 0) return false
   return normalizeIdSet(visibility.hiddenMembers).has(id)
 }
