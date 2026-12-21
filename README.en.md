@@ -11,7 +11,7 @@
 [![coverage](https://img.shields.io/badge/coverage-90.3%25-yellowgreen)](docs/coverage.md)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/shell-portal-frame.png" alt="BiO Structural Engineering Workbench" width="100%" />
+  <img src="https://raw.githubusercontent.com/zhuoju36/bio/main/docs/images/readme/struct-workbench.png" alt="BiO Structural Engineering Workbench" width="100%" />
 </p>
 
 ---
@@ -76,9 +76,9 @@ bio plugin install <npm-package>  # Install an external plugin from npm
       Lightweight conceptual design workbench uniting massing geometry, spatial inspection, and conversational AI assistance.
     </td>
     <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/shell-members.png" alt="Structural Design Suite" />
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio/main/docs/images/readme/struct-rsa-envelope.png" alt="Structural Design Suite: response spectrum and envelope" />
       <br /><strong>Structural Design (<code>--profile structural</code>)</strong><br />
-      Static, modal, buckling, time-history, and nonlinear staged FEA (<code>fem-rs</code>), plus GB 50017 steel &amp; GB 50010 concrete 3D D/C contours.
+      Static, modal, buckling, response-spectrum/envelope, time-history, and nonlinear staged FEA (<code>fem-rs</code>), plus GB 50017 steel &amp; GB 50010 concrete 3D D/C contours.
     </td>
   </tr>
 </table>

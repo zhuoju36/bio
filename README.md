@@ -11,7 +11,7 @@
 [![coverage](https://img.shields.io/badge/coverage-90.3%25-yellowgreen)](docs/coverage.md)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/shell-portal-frame.png" alt="BiO 结构设计工作台" width="100%" />
+  <img src="https://raw.githubusercontent.com/zhuoju36/bio/main/docs/images/readme/struct-workbench.png" alt="BiO 结构设计工作台" width="100%" />
 </p>
 
 ---
@@ -76,9 +76,9 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
       面向建筑概念推敲的轻量方案工作台，融合体块建模、空间属性检查与对话式 AI 辅助生成。
     </td>
         <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/shell-members.png" alt="结构设计套件" />
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio/main/docs/images/readme/struct-rsa-envelope.png" alt="结构设计套件：反应谱与组合包络" />
       <br /><strong>结构设计（<code>--profile structural</code>）</strong><br />
-      静力/模态/屈曲/时程/非线性施工阶段有限元（<code>fem-rs</code>），内置 GB 50017 钢结构与 GB 50010 混凝土 3D D/C 云图验算。
+      静力/模态/屈曲/反应谱与包络/时程/非线性施工阶段有限元（<code>fem-rs</code>），内置 GB 50017 钢结构与 GB 50010 混凝土 3D D/C 云图验算。
     </td>
   </tr>
 </table>
