@@ -98,7 +98,20 @@ export type FemrsBackendStagedModel = FemrsStagedModel & { readonly program: Fem
 /** 求解调用（与 `FemrsModel.solve*` 一一对应）。 */
 export type FemrsSolveCall =
   | { readonly analysis: 'linear'; readonly gravity?: number }
-  | { readonly analysis: 'modal'; readonly numModes: number }
+  | {
+      readonly analysis: 'modal'
+      readonly numModes: number
+      /**
+       * **请求逐模端力 / 支座反力**（ADR-0075；响应谱路径用）。
+       *
+       * 缺省 / false = 保持既有 `solveModal` 行为（不带逐模力、不增加开销）。
+       * WASM 后端在模块有 `solveModalWithForces` 时调用它，旧产物退回 `solveModal`；
+       * 原生后端只有握手 `features` 含 `modal.mode-forces` 时才把
+       * `includeModeForces` 发给 sidecar（旧 sidecar 的选项结构 `deny_unknown_fields`，
+       * 不能盲发，否则旧内核直接报错）。
+       */
+      readonly includeModeForces?: boolean
+    }
   | { readonly analysis: 'buckling'; readonly numModes: number }
   | {
       readonly analysis: 'nonlinear-static'

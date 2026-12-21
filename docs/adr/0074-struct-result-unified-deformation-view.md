@@ -290,8 +290,10 @@
 
 ### 尚未收口 / 明确边界
 
-- **响应谱**：`response-spectrum` 结果当前仍不写入 `cases`，也不出现在结果页
-  （没有对应的统一变形视图与数据口径）。阶段结果在进入快照/响应前已由
+- **响应谱**：已由 [ADR-0075](0075-response-spectrum-envelope-and-modal-forces.md)
+  补齐——RSA 工况写入 `cases` 并提供正幅值位移 / 端力 / 反力；含 RSA 的
+  `linear-add` 组合生成独立包络。独立 RSA 不提供带符号缩放变形，组合使用
+  逐分量 `governing` 包络。阶段结果在进入快照/响应前已由
   `projectStagedRun` 投影成各阶段静态工况；原始 `staged` 联合不直接传输。
 - **其它非线性类型**：弧长法的路径点、P-Δ、pushover、施工阶段尚不提供逐
   路径/阶段的变形步，当前只给终态和原因。

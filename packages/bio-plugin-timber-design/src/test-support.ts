@@ -17,6 +17,7 @@ import type {
   AnalysisNode,
   CaseResult,
   DocumentMemberV8,
+  EnvelopeCaseResult,
   FrameSection,
   Joint,
   ProjectDocumentV8,
@@ -33,9 +34,9 @@ export type LocalTuple = readonly [
 ]
 
 /** 柱 1：N=-300 kN、Mx=+40 kN·m（i/j 两端同号）。 */
-const COLUMN: LocalTuple = [300e3, 0, 0, 0, 0, -40e3, -300e3, 0, 0, 0, 0, 40e3]
+export const COLUMN: LocalTuple = [300e3, 0, 0, 0, 0, -40e3, -300e3, 0, 0, 0, 0, 40e3]
 /** 梁 2：简支梁、局部 v 向均布 10 kN/m（i/j 端剪力 ±30 kN、端弯矩 0）。 */
-const BEAM: LocalTuple = [0, 30e3, 0, 0, 0, 0, 0, 30e3, 0, 0, 0, 0]
+export const BEAM: LocalTuple = [0, 30e3, 0, 0, 0, 0, 0, 30e3, 0, 0, 0, 0]
 
 export interface TestDocumentOptions {
   readonly guid?: string
@@ -126,9 +127,9 @@ export function testDocument(options: TestDocumentOptions = {}): ProjectDocument
   } as unknown as ProjectDocumentV8
 }
 
-function endForcesTable(): CaseResult['localEndForces'] {
+function endForcesTable(column: LocalTuple = COLUMN, beam: LocalTuple = BEAM): NonNullable<CaseResult['localEndForces']> {
   return {
-    values: Float64Array.from([...COLUMN, ...BEAM]),
+    values: Float64Array.from([...column, ...beam]),
     offsets: Uint32Array.from([0, 12, 24]),
     elementIds: Uint32Array.from([1, 2]),
     bases: ['local', 'local'],
@@ -149,6 +150,63 @@ export function testRun(inputHash = 'hash-timber-1'): TimberAnalysisRun {
     problems: {},
   } as unknown as SolveResult
   return { inputHash, result }
+}
+
+/** 带一条含反应谱包络组合 E1 的文档（C1/C2 仍保留，用于对比普通静力组合）。 */
+export function testDocumentWithEnvelope(
+  category: 'fundamental' | 'characteristic' = 'fundamental',
+): ProjectDocumentV8 {
+  const document = testDocument()
+  return {
+    ...document,
+    loadCombinations: [
+      ...document.loadCombinations,
+      { name: 'E1', kind: 'linear-add', category, factors: { D: 1 } },
+    ],
+  } as ProjectDocumentV8
+}
+
+export interface EnvelopeTuples {
+  readonly column: LocalTuple
+  readonly beam: LocalTuple
+}
+
+/**
+ * 假求解结果：C1/C2 + 含反应谱的包络组合 E1。
+ * `min` / `max` 传 `null` 表示该支**没有局部端力**。缺省两支相同（当前夹具端力）。
+ */
+export function testEnvelopeRun(
+  options: {
+    readonly inputHash?: string
+    readonly min?: EnvelopeTuples | null
+    readonly max?: EnvelopeTuples | null
+  } = {},
+): TimberAnalysisRun {
+  const run = testRun(options.inputHash)
+  const min = options.min === undefined ? { column: COLUMN, beam: BEAM } : options.min
+  const max = options.max === undefined ? { column: COLUMN, beam: BEAM } : options.max
+  const minResult: CaseResult =
+    min === null ? {} : { localEndForces: endForcesTable(min.column, min.beam) }
+  const maxResult: CaseResult =
+    max === null ? {} : { localEndForces: endForcesTable(max.column, max.beam) }
+  const envelope: EnvelopeCaseResult = {
+    kind: 'envelope',
+    min: minResult,
+    max: maxResult,
+    governing: maxResult,
+    sources: [
+      { name: 'D', factor: 1, kind: 'static' },
+      { name: 'RSA1', factor: 1, kind: 'response-spectrum' },
+    ],
+    omissions: [],
+  }
+  return {
+    inputHash: run.inputHash,
+    result: {
+      ...run.result,
+      combinations: { ...run.result.combinations, E1: envelope },
+    },
+  }
 }
 
 /** 假派生模型：两个 frame3d 单元，共享中间结点。 */

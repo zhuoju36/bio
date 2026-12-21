@@ -181,16 +181,20 @@ export function storeyDriftRatios(
   // v4 把组合结果拆到 `combinations`（ADR-0024 §2）。层间位移角对"组合工况"
   // 与"单工况"同权：旧形状里它们都在 `cases`，必须合并回来，否则组合层会被
   // 静默漏掉（用户看到"只有三个工况有指标"却查不出原因）。
-  const envelopeCombinationNames: string[] = []
+  const envelopeCombinations: {
+    readonly name: string
+    readonly min: CaseResult
+    readonly max: CaseResult
+  }[] = []
   for (const [name, combination] of Object.entries(result.combinations ?? {})) {
     if (isEnvelopeCaseResult(combination)) {
-      envelopeCombinationNames.push(name)
+      envelopeCombinations.push({ name, min: combination.min, max: combination.max })
       continue
     }
     cases[name] = combination
   }
   const caseNames = Object.keys(cases)
-  if (caseNames.length === 0) {
+  if (caseNames.length === 0 && envelopeCombinations.length === 0) {
     return storeys.map((group) => skipped(group, undefined, '求解结果里没有任何工况，层间位移角无从算起'))
   }
 
@@ -212,20 +216,119 @@ export function storeyDriftRatios(
     }
     for (const group of storeys) results.push(storeyDriftRatio(group, model, displacements, caseName))
   }
-  // ADR-0075：含 RSA 的组合是逐分量 min/max 包络，不是单一真实位移场；
-  // 层间位移角的包络语义后续另派，这里显式列出不纳入的组合（不静默少算）。
-  for (const caseName of envelopeCombinationNames) {
+  // ADR-0075：含 RSA 的组合是逐分量 min/max 包络，不是单一真实位移场。
+  // 这里把 min/max 两支分别代入同一层间位移角口径，逐层取更不利（较大）值；
+  // 结果标签带“包络最不利”，与普通静力组合区分开。
+  for (const envelope of envelopeCombinations) {
+    const label = `${envelope.name}（包络最不利）`
+    const branchDisplacements: {
+      readonly branch: 'min' | 'max'
+      readonly displacements: Float64Array
+    }[] = []
+    const problems: string[] = []
+    for (const branch of [
+      { branch: 'min' as const, result: envelope.min },
+      { branch: 'max' as const, result: envelope.max },
+    ]) {
+      const displacements = branch.result.displacements
+      if (displacements === undefined || displacements === null) {
+        problems.push(`${branch.branch} 支没有位移结果`)
+        continue
+      }
+      if (expectedLength === 0 || displacements.length !== expectedLength) {
+        problems.push(
+          `${branch.branch} 支位移数组长度 ${displacements.length} 与 IR 不符` +
+            `（结点数 ${model.nodes.length} × 自由度 ${model.dofs} = ${expectedLength}）`,
+        )
+        continue
+      }
+      branchDisplacements.push({ branch: branch.branch, displacements })
+    }
+    if (problems.length > 0) {
+      const reason =
+        '该组合是含反应谱的逐分量 min/max 包络（ADR-0075），' +
+        `但包络缺必需位移、无法确定最不利：${problems.join('；')}；` +
+        '本指标显式跳过，不补零、不只用可用的一支。'
+      for (const group of storeys) results.push(skipped(group, label, reason))
+      continue
+    }
     for (const group of storeys) {
-      results.push(
-        skipped(
-          group,
-          caseName,
-          '该组合是含反应谱的逐分量 min/max 包络（ADR-0075）：层间位移角暂不接入包络组合',
-        ),
-      )
+      const outcomes = branchDisplacements.map((branch) => ({
+        branch: branch.branch,
+        outcome: storeyDriftRatioOutcome(group, model, branch.displacements),
+      }))
+      const failures = outcomes.filter((entry) => !entry.outcome.ok)
+      if (failures.length > 0) {
+        const reason =
+          '该组合是含反应谱的逐分量 min/max 包络（ADR-0075），层间位移角需要两支分别可算：' +
+          failures
+            .map(
+              (entry) =>
+                `${entry.branch} 支：` +
+                `${entry.outcome.ok === false ? entry.outcome.reason : '未知原因'}`,
+            )
+            .join('；') +
+          '；本指标显式跳过，不补零、不只用可用的一支。'
+        results.push(skipped(group, label, reason))
+        continue
+      }
+      let value = Number.NEGATIVE_INFINITY
+      for (const entry of outcomes) {
+        if (entry.outcome.ok && entry.outcome.value > value) value = entry.outcome.value
+      }
+      results.push({
+        kind: 'value',
+        target: groupTarget(group),
+        caseName: label,
+        value,
+      })
     }
   }
   return results
+}
+
+/** 单个楼层的层间位移角数值；条件不足时给出具体原因（不含 target/caseName）。 */
+function storeyDriftRatioOutcome(
+  group: GroupV7,
+  model: AnalysisModel,
+  displacements: Float64Array,
+):
+  | { readonly ok: true; readonly value: number }
+  | { readonly ok: false; readonly reason: string } {
+  const geometry = storeyGeometry(group)
+  if (geometry === undefined) {
+    return {
+      ok: false,
+      reason: '楼层 attributes 非法：缺 elevation/height、不是有限数值，或层高为负；无法确定层间带',
+    }
+  }
+
+  const { elevation, height } = geometry
+  if (height <= 0) {
+    return {
+      ok: false,
+      reason: `层高 ${height} m 不为正：零高度层没有层间带，层间位移角不适用（单层模型请补层高）`,
+    }
+  }
+
+  const bottom = maxHorizontalDisplacement(model, displacements, elevation)
+  if (bottom === undefined) {
+    return {
+      ok: false,
+      reason: `层底标高 ${elevation} m 附近（±${STOREY_ELEVATION_TOLERANCE} m）没有结点，无从取层底位移`,
+    }
+  }
+
+  const topElevation = elevation + height
+  const top = maxHorizontalDisplacement(model, displacements, topElevation)
+  if (top === undefined) {
+    return {
+      ok: false,
+      reason: `层顶标高 ${topElevation} m 附近（±${STOREY_ELEVATION_TOLERANCE} m）没有结点，无从取层顶位移`,
+    }
+  }
+
+  return { ok: true, value: Math.abs(top - bottom) / height }
 }
 
 /** 单层的层间位移角；条件不足时给出具体原因。 */
@@ -235,44 +338,9 @@ function storeyDriftRatio(
   displacements: Float64Array,
   caseName: string,
 ): MetricResult {
-  const geometry = storeyGeometry(group)
-  if (geometry === undefined) {
-    return skipped(
-      group,
-      caseName,
-      '楼层 attributes 非法：缺 elevation/height、不是有限数值，或层高为负；无法确定层间带',
-    )
-  }
-
-  const { elevation, height } = geometry
-  if (height <= 0) {
-    return skipped(
-      group,
-      caseName,
-      `层高 ${height} m 不为正：零高度层没有层间带，层间位移角不适用（单层模型请补层高）`,
-    )
-  }
-
-  const bottom = maxHorizontalDisplacement(model, displacements, elevation)
-  if (bottom === undefined) {
-    return skipped(
-      group,
-      caseName,
-      `层底标高 ${elevation} m 附近（±${STOREY_ELEVATION_TOLERANCE} m）没有结点，无从取层底位移`,
-    )
-  }
-
-  const topElevation = elevation + height
-  const top = maxHorizontalDisplacement(model, displacements, topElevation)
-  if (top === undefined) {
-    return skipped(
-      group,
-      caseName,
-      `层顶标高 ${topElevation} m 附近（±${STOREY_ELEVATION_TOLERANCE} m）没有结点，无从取层顶位移`,
-    )
-  }
-
-  return { kind: 'value', target: groupTarget(group), caseName, value: Math.abs(top - bottom) / height }
+  const outcome = storeyDriftRatioOutcome(group, model, displacements)
+  if (!outcome.ok) return skipped(group, caseName, outcome.reason)
+  return { kind: 'value', target: groupTarget(group), caseName, value: outcome.value }
 }
 
 /**

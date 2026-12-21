@@ -3,7 +3,16 @@ import { test } from 'node:test'
 
 import { runAluminumDesign, AluminumDesignError } from './design.ts'
 import { emptySidecar } from './sidecar.ts'
-import { fakeAnalysis, testDocument } from './test-support.ts'
+import {
+  C1_BEAM,
+  C1_COLUMN,
+  C2_BEAM,
+  C2_COLUMN,
+  fakeAnalysis,
+  testDocument,
+  testDocumentWithEnvelope,
+  testEnvelopeRun,
+} from './test-support.ts'
 
 const STATE = emptySidecar('test-aluminum-doc')
 
@@ -156,4 +165,90 @@ test('非铝合金材料（kind 不是 aluminum）即使牌号字符串像铝合
     () => runAluminumDesign(fakeAnalysis({ document: steel }), STATE),
     (error: unknown) => error instanceof AluminumDesignError && /不是 aluminum/.test(error.message),
   )
+})
+
+
+/* ─────────────── ADR-0075：含反应谱的包络组合（min/max 两支最不利） ─────────────── */
+
+test('包络组合：min/max 两支分别验算，逐判据取更不利；判据并集与分支溯源完整', () => {
+  const result = runAluminumDesign(
+    fakeAnalysis({ document: testDocumentWithEnvelope(), run: testEnvelopeRun() }),
+    STATE,
+  )
+  assert.deepEqual([...result.combinations].sort(), ['C1', 'C2', 'E1'])
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  const normalC1 = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'C1',
+  )
+  const normalC2 = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'C2',
+  )
+  const envelope = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'E1',
+  )
+  assert.ok(normalC1 !== undefined && normalC2 !== undefined && envelope !== undefined)
+  assert.equal(normalC1.combinationKind, 'static')
+  assert.equal(normalC2.combinationKind, 'static')
+  assert.equal(envelope.combinationKind, 'envelope')
+  // 柱 C2（max 支）弱轴 D/C 更大 → 包络控制支为 max。
+  assert.equal(envelope.envelopeBranch, 'max')
+  const c1Weak = normalC1.checks.find((check) => check.id === 'gb50429-2007.8.2.1-1')
+  const c2Weak = normalC2.checks.find((check) => check.id === 'gb50429-2007.8.2.1-1')
+  const envelopeWeak = envelope.checks.find((check) => check.id === 'gb50429-2007.8.2.1-1')
+  assert.ok(c1Weak !== undefined && c2Weak !== undefined && envelopeWeak !== undefined)
+  assert.equal(envelopeWeak.envelopeBranch, 'max')
+  close(envelopeWeak.dc, c2Weak.dc ?? Number.NaN)
+  // 强轴压弯判据只在 C1 支出现：保留并标 min，不被 max 支缺失顶掉。
+  const envelopeStrong = envelope.checks.find((check) => check.id === 'gb50429-2007.8.2.1-3')
+  const c1Strong = normalC1.checks.find((check) => check.id === 'gb50429-2007.8.2.1-3')
+  assert.ok(envelopeStrong !== undefined && c1Strong !== undefined)
+  assert.equal(envelopeStrong.envelopeBranch, 'min')
+  close(envelopeStrong.dc, c1Strong.dc ?? Number.NaN)
+  const meta = envelopeWeak.inputs['envelope'] as
+    | { readonly governingBranch?: string; readonly branches?: readonly { readonly branch: string }[] }
+    | undefined
+  assert.equal(meta?.governingBranch, 'max')
+  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
+  assert.ok(result.notes.some((note) => note.includes('包络组合（ADR-0075）')))
+})
+
+test('包络组合：min 支更不利时控制项标为 min', () => {
+  const result = runAluminumDesign(
+    fakeAnalysis({
+      document: testDocumentWithEnvelope(),
+      run: testEnvelopeRun({
+        min: { column: C2_COLUMN, beam: C2_BEAM },
+        max: { column: C1_COLUMN, beam: C1_BEAM },
+      }),
+    }),
+    STATE,
+  )
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  const envelope = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'E1',
+  )
+  assert.ok(envelope !== undefined)
+  assert.equal(envelope.envelopeBranch, 'min')
+  const check = envelope.checks.find((item) => item.id === 'gb50429-2007.8.2.1-1')
+  assert.equal(check?.envelopeBranch, 'min')
+  close(column.governing?.dc, check?.dc ?? Number.NaN)
+})
+
+test('包络组合缺支端力：整条组合显式跳过并给原因，不补零、不拿另一支顶替', () => {
+  const result = runAluminumDesign(
+    fakeAnalysis({ document: testDocumentWithEnvelope(), run: testEnvelopeRun({ max: null }) }),
+    STATE,
+  )
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  assert.ok(
+    column.warnings.some(
+      (warning) => warning.includes('组合 E1（max 支）') && warning.includes('缺少局部端力'),
+    ),
+  )
+  const all = column.stations.flatMap((station) => station.combinations)
+  assert.equal(all.some((combination) => combination.combination === 'E1'), false)
+  assert.ok(all.some((combination) => combination.combination === 'C1'))
 })

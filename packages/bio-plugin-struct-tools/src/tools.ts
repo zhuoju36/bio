@@ -93,7 +93,9 @@ import type {
   CaseResult,
   DocumentIssue,
   ElementLocalEndForces,
+  EnvelopeCaseResult,
   SolveResult,
+  SpectrumOutcome,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
@@ -817,8 +819,9 @@ function staticCasesOf(result: SolveResult): Readonly<Record<string, CaseResult>
     if (staticResult !== undefined) cases[caseName] = staticResult
   }
   for (const [combinationName, combination] of Object.entries(result.combinations ?? {})) {
-    // ADR-0075 的含 RSA 组合是双值包络；AI 摘要的完整 min/max 语义后续另派，
-    // 这里先不再把它静默当普通 CaseResult（否则会读到不存在的单值位移/端力）。
+    // ADR-0075 的含 RSA 组合是双值包络：不能在这里当单值 CaseResult 读
+    // （否则会读到不存在的单值位移/端力）；由 `envelopeSummariesOf` 单独给出
+    // min/max/governing 三支摘要。
     if (isEnvelopeCaseResult(combination)) continue
     cases[combinationName] = combination
   }
@@ -877,10 +880,569 @@ function summarizeCases(run: AnalysisRun): readonly CaseSummary[] {
   return summaries
 }
 
+/* ────────────────────────── 反应谱幅值摘要（ADR-0075） ────────────────────────── */
+
+/** 反应谱幅值的固定语义说明：所有出口都要带上，避免被误读成带符号静力结果。 */
+const SPECTRUM_AMPLITUDE_SEMANTICS =
+  '幅值、无符号：位移与端力/反力都是模态及方向组合后的正幅值；' +
+  '不对应任何单一时刻或方向，不能当作带符号静力结果使用。'
+
+interface SpectrumAmplitudeOmissionSummary {
+  readonly quantity: 'end-forces' | 'reactions'
+  readonly reason: string
+  readonly elementId?: number
+  readonly type?: string
+}
+
+interface SpectrumAmplitudeSummary {
+  readonly semantics: string
+  /** 端力幅值（无符号）六类极值；缺省 = 给不出（原因见 endForcesNote / omissions）。 */
+  readonly endForces?: InternalForceExtrema
+  readonly endForcesNote?: string
+  readonly reactions?: {
+    readonly max?: { readonly value: number; readonly dof: number; readonly unit: string }
+    readonly activeCount: number
+    readonly validDofCount: number
+  }
+  readonly reactionsNote?: string
+  readonly omissions: readonly SpectrumAmplitudeOmissionSummary[]
+}
+
+/**
+ * 反应谱正幅值端力 / 反力 → AI 摘要。
+ *
+ * 摘要只给极值（同静力摘要：不吐整条数组），但必须明确：
+ *  - 这些数值是**幅值、无符号**；端力分量下标只用于定位原始 12 元组分量，
+ *    不代表拉压/正负；反力只统计有效自由度（`reactionDofs` / 省略的 DOF 不算 0）；
+ *  - 内核未提供某类幅值时，原因进入 `omissions`，**不**补空数组或 0。
+ */
+function spectrumAmplitudeSummaryOf(
+  spectrum: SpectrumOutcome,
+  dofs: number,
+): SpectrumAmplitudeSummary {
+  const amplitude = (spectrum as unknown as {
+    readonly amplitude?: SpectrumOutcome['amplitude']
+  }).amplitude
+  const omissions: SpectrumAmplitudeOmissionSummary[] = []
+  const pushOmission = (omission: SpectrumAmplitudeOmissionSummary): void => {
+    if (
+      omissions.some(
+        (existing) =>
+          existing.quantity === omission.quantity &&
+          existing.reason === omission.reason &&
+          existing.elementId === omission.elementId &&
+          existing.type === omission.type,
+      )
+    ) {
+      return
+    }
+    omissions.push(omission)
+  }
+  if (amplitude === undefined) {
+    const reason =
+      '该反应谱结果缺少 amplitude（旧版本或求解器未提供正幅值端力/反力）；不按 0 补。'
+    pushOmission({ quantity: 'end-forces', reason })
+    pushOmission({ quantity: 'reactions', reason })
+    return {
+      semantics: SPECTRUM_AMPLITUDE_SEMANTICS,
+      endForcesNote: '端力幅值未提供：' + reason,
+      reactionsNote: '反力幅值未提供：' + reason,
+      omissions,
+    }
+  }
+  for (const omission of Array.isArray(amplitude.omissions) ? amplitude.omissions : []) {
+    pushOmission({
+      quantity: omission.quantity,
+      reason: omission.reason,
+      ...(omission.elementId === undefined ? {} : { elementId: omission.elementId }),
+      ...(omission.type === undefined ? {} : { type: omission.type }),
+    })
+  }
+
+  let endForces: InternalForceExtrema | undefined
+  let endForcesNote: string | undefined
+  if (amplitude.endForces === undefined) {
+    if (!omissions.some((item) => item.quantity === 'end-forces')) {
+      pushOmission({
+        quantity: 'end-forces',
+        reason: '该反应谱结果未提供正幅值端力（内核未恢复或旧结果缺字段）；不按 0 补。',
+      })
+    }
+    endForcesNote = '端力幅值未提供（原因见 omissions）；不代表端力为 0。'
+  } else {
+    // 幅值端力与静力端力同形（CSR + bases/types），但 values 是正幅值。
+    // 统一入口只摘要局部 frame3d 段；其余口径给出原因，不硬套六分量语义。
+    const summary = summarizeEndForces({
+      localEndForces: amplitude.endForces as unknown as ElementLocalEndForces,
+    })
+    if (summary.extrema !== undefined) endForces = summary.extrema
+    const note = summary.problem ?? summary.note
+    if (note !== undefined) endForcesNote = note
+  }
+
+  let reactions:
+    | {
+        readonly max?: { readonly value: number; readonly dof: number; readonly unit: string }
+        readonly activeCount: number
+        readonly validDofCount: number
+      }
+    | undefined
+  let reactionsNote: string | undefined
+  if (amplitude.reactions === undefined) {
+    if (!omissions.some((item) => item.quantity === 'reactions')) {
+      pushOmission({
+        quantity: 'reactions',
+        reason: '该反应谱结果未提供正幅值支座反力（内核未恢复或旧结果缺字段）；不按 0 补。',
+      })
+    }
+    reactionsNote = '反力幅值未提供（原因见 omissions）；不代表反力为 0。'
+  } else {
+    const omitted = new Set<number>(
+      Array.from(amplitude.omittedReactionDofs ?? [], (value) => Number(value)),
+    )
+    const validDofs =
+      amplitude.reactionDofs === undefined
+        ? undefined
+        : new Set<number>(Array.from(amplitude.reactionDofs, (value) => Number(value)))
+    let max:
+      | { readonly value: number; readonly dof: number; readonly unit: string }
+      | undefined
+    let activeCount = 0
+    let validDofCount = 0
+    for (let dof = 0; dof < amplitude.reactions.length; dof += 1) {
+      if (omitted.has(dof)) continue
+      if (validDofs !== undefined && !validDofs.has(dof)) continue
+      validDofCount += 1
+      const magnitude = Math.abs(amplitude.reactions[dof] ?? 0)
+      if (magnitude !== 0) activeCount += 1
+      if (max === undefined || magnitude > max.value) {
+        max = { value: magnitude, dof, unit: reactionUnitOf(dof, dofs) }
+      }
+    }
+    reactions = {
+      ...(max === undefined ? {} : { max }),
+      activeCount,
+      validDofCount,
+    }
+    if (validDofCount === 0) {
+      reactionsNote = '没有有效的反力幅值自由度（见 omissions）；不代表反力为 0。'
+    } else if (omitted.size > 0) {
+      reactionsNote =
+        `有 ${omitted.size} 个约束自由度未纳入反力幅值（反应谱输出用占位值）；` +
+        '摘要只统计有效自由度，省略分量不代表反力为 0。'
+    }
+  }
+
+  return {
+    semantics: SPECTRUM_AMPLITUDE_SEMANTICS,
+    ...(endForces === undefined ? {} : { endForces }),
+    ...(endForcesNote === undefined ? {} : { endForcesNote }),
+    ...(reactions === undefined ? {} : { reactions }),
+    ...(reactionsNote === undefined ? {} : { reactionsNote }),
+    omissions,
+  }
+}
+
+interface SpectrumCaseSummary {
+  readonly caseName: string
+  readonly method: 'SRSS' | 'CQC' | 'ABS'
+  readonly dampingRatio: number
+  readonly modesUsed: number
+  readonly massRatioByDir: number[]
+  readonly targetMassRatio: number
+  readonly periodRange: { readonly min: number; readonly max: number }
+  readonly combinedMax: number
+  readonly combinedDof: number
+  readonly amplitude: SpectrumAmplitudeSummary
+  readonly warnings?: string[]
+}
+
+/** 一个反应谱工况的摘要主体（不含 caseName）；供单数/复数两个出口复用。 */
+function summarizeSpectrumOutcome(
+  spectrum: SpectrumOutcome,
+  dofs: number,
+  label: string,
+): Omit<SpectrumCaseSummary, 'caseName'> {
+  const combined = (spectrum as unknown as { readonly combined?: Float64Array }).combined
+  if (combined === undefined || combined.length === 0) {
+    throw new Error(
+      `${label}的 combined 位移幅值数组为空：模型至少有结点，响应不该是空数组。` +
+        '这是求解器契约缺陷，请检查实现。',
+    )
+  }
+  let combinedMax = 0
+  let combinedDof = 0
+  for (let index = 0; index < combined.length; index++) {
+    const magnitude = Math.abs(combined[index] ?? 0)
+    if (magnitude > combinedMax) {
+      combinedMax = magnitude
+      combinedDof = index
+    }
+  }
+  return {
+    method: spectrum.method,
+    dampingRatio: spectrum.dampingRatio,
+    modesUsed: spectrum.modesUsed,
+    massRatioByDir: [...spectrum.massRatioByDir],
+    targetMassRatio: spectrum.targetMassRatio,
+    periodRange: {
+      min: spectrum.periodRange.min,
+      max: spectrum.periodRange.max,
+    },
+    combinedMax,
+    combinedDof,
+    amplitude: spectrumAmplitudeSummaryOf(spectrum, dofs),
+    ...(spectrum.warnings.length > 0 ? { warnings: [...spectrum.warnings] } : {}),
+  }
+}
+
+/**
+ * 所有反应谱工况的摘要（按 `cases` 键序）。
+ *
+ * **不依赖主导分析类型**：模型同时有静力工况与反应谱工况时，`analysisType`
+ * 可能是 linear（主分析类型不唯一），但反应谱结果仍必须出现在摘要里，否则
+ * 用户/AI 会以为只有静力结果。调用方不得用 `staticCasesOf` 过滤掉它。
+ */
+function responseSpectraSummaryOf(run: AnalysisRun): readonly SpectrumCaseSummary[] {
+  const summaries: SpectrumCaseSummary[] = []
+  for (const [caseName, outcome] of Object.entries(run.result.cases ?? {})) {
+    if (outcome.kind !== 'response-spectrum') continue
+    const spectrum = outcome.responseSpectrum
+    if (spectrum === undefined) {
+      throw new Error(
+        `反应谱工况「${caseName}」缺少 responseSpectrum 字段：求解器没有按契约返回谱组合结果，` +
+          '请检查求解器实现；这里不会用全 0 位移假装"算完了"。',
+      )
+    }
+    summaries.push({
+      caseName,
+      ...summarizeSpectrumOutcome(spectrum, run.dofs, `反应谱工况「${caseName}」`),
+    })
+  }
+  return summaries
+}
+
+/* ────────────────────────── 含 RSA 组合包络摘要（ADR-0075） ────────────────────────── */
+
+const ENVELOPE_SEMANTICS =
+  '逐分量包络：min = S − R，max = S + R；governing 逐分量取 |min| 与 |max| 较大者' +
+  '（绝对值相等取 max）。三支都不代表单一时刻或单一受力状态，不是普通静力组合。'
+
+interface EnvelopeBranchSummary {
+  readonly maxDisplacement?: ExtremumSummary
+  readonly maxReaction?: ExtremumSummary
+  readonly endForces?: InternalForceExtrema
+  readonly note?: string
+}
+
+interface EnvelopeSummary {
+  readonly caseName: string
+  readonly kind: 'envelope'
+  readonly combinationKind: 'linear-add'
+  readonly semantics: string
+  readonly sources: readonly {
+    readonly name: string
+    readonly factor: number
+    readonly kind: 'static' | 'response-spectrum'
+  }[]
+  readonly omissions: readonly {
+    readonly quantity: 'displacements' | 'reactions' | 'end-forces'
+    readonly reason: string
+    readonly source?: string
+  }[]
+  readonly displacements?: {
+    readonly min?: ExtremumSummary
+    readonly max?: ExtremumSummary
+    readonly governing?: ExtremumSummary
+  }
+  readonly reactions?: {
+    readonly min?: ExtremumSummary
+    readonly max?: ExtremumSummary
+    readonly governing?: ExtremumSummary
+  }
+  readonly endForces?: {
+    readonly min?: InternalForceExtrema
+    readonly max?: InternalForceExtrema
+    readonly governing?: InternalForceExtrema
+  }
+  readonly note?: string
+}
+
+/**
+ * 把按绝对值取最大的摘要还原成原始符号。
+ *
+ * 既有静力摘要只报绝对值（`splitMaxAbsComponent` 的实现就是 `Math.abs`）；但包络的
+ * min/max 三支必须能读出符号差（例如 `min=-0.002` 与 `max=+0.004`），否则
+ * `governing` 与另一支会被显示成同一量级，丢掉包络语义。这里按摘要记录的
+ * `componentIndex` 回原始数组取带符号值——不改变绝对值比较规则，只补回符号。
+ */
+function signedExtremumResult(
+  result: ExtremumResult,
+  values: Float64Array | undefined,
+): ExtremumResult {
+  if (result.extrema === undefined || values === undefined) return result
+  const sign = (entry: ComponentExtremum | undefined): ComponentExtremum | undefined => {
+    if (entry === undefined) return undefined
+    const value = values[entry.componentIndex]
+    return value === undefined || !Number.isFinite(value) ? entry : { ...entry, value }
+  }
+  const translation = sign(result.extrema.translation)
+  const rotation = sign(result.extrema.rotation)
+  return {
+    ...result,
+    extrema: {
+      ...(translation === undefined ? {} : { translation }),
+      ...(rotation === undefined ? {} : { rotation }),
+    },
+  }
+}
+
+/** 包络的一支（min / max / governing）→ 与普通工况相同的极值摘要。 */
+function summarizeEnvelopeBranch(
+  branch: CaseResult | undefined,
+  run: AnalysisRun,
+): EnvelopeBranchSummary {
+  if (branch === undefined) return { note: '该支缺失' }
+  const displacement = signedExtremumResult(
+    splitMaxAbsComponent(branch.displacements, run.dofs, '位移'),
+    branch.displacements,
+  )
+  const reaction = signedExtremumResult(
+    splitMaxAbsComponent(branch.reactions, run.dofs, '反力'),
+    branch.reactions,
+  )
+  const maxDisplacement = toExtremumSummary(
+    displacement,
+    DISPLACEMENT_TRANSLATION_UNIT,
+    DISPLACEMENT_ROTATION_UNIT,
+  )
+  const maxReaction = toExtremumSummary(
+    reaction,
+    REACTION_TRANSLATION_UNIT,
+    REACTION_ROTATION_UNIT,
+  )
+  const endForces = summarizeEndForces(branch)
+  const problems = [displacement.problem, reaction.problem].filter(
+    (problem): problem is string => problem !== undefined,
+  )
+  const notes = [problems.join('；'), endForces.problem ?? endForces.note].filter(
+    (note): note is string => note !== undefined && note !== '',
+  )
+  return {
+    ...(maxDisplacement === undefined ? {} : { maxDisplacement }),
+    ...(maxReaction === undefined ? {} : { maxReaction }),
+    ...(endForces.extrema === undefined ? {} : { endForces: endForces.extrema }),
+    ...(notes.length === 0 ? {} : { note: notes.join('；') }),
+  }
+}
+
+function branchFieldOf<T>(
+  branches: Readonly<Record<'min' | 'max' | 'governing', EnvelopeBranchSummary>>,
+  pick: (branch: EnvelopeBranchSummary) => T | undefined,
+): { readonly min?: T; readonly max?: T; readonly governing?: T } | undefined {
+  const min = pick(branches.min)
+  const max = pick(branches.max)
+  const governing = pick(branches.governing)
+  if (min === undefined && max === undefined && governing === undefined) return undefined
+  return {
+    ...(min === undefined ? {} : { min }),
+    ...(max === undefined ? {} : { max }),
+    ...(governing === undefined ? {} : { governing }),
+  }
+}
+
+/**
+ * 所有含 RSA 的 `linear-add` 组合 → 包络摘要。
+ *
+ * 必须与 `staticCasesOf` **并行**读取 `combinations`：后者刻意跳过包络（不能
+ * 把它当单值静力组合读），这里则明确给出 min/max/governing 三支与缺项，二者
+ * 合起来才不会把包络漏掉或误标成静力组合。
+ */
+function envelopeSummariesOf(run: AnalysisRun): readonly EnvelopeSummary[] {
+  const summaries: EnvelopeSummary[] = []
+  const branchOf = (value: unknown): CaseResult | undefined =>
+    typeof value === 'object' && value !== null ? (value as CaseResult) : undefined
+  for (const [caseName, combination] of Object.entries(run.result.combinations ?? {})) {
+    if (!isEnvelopeCaseResult(combination)) continue
+    const envelope = combination as EnvelopeCaseResult
+    const branches = {
+      min: summarizeEnvelopeBranch(branchOf(envelope.min), run),
+      max: summarizeEnvelopeBranch(branchOf(envelope.max), run),
+      governing: summarizeEnvelopeBranch(branchOf(envelope.governing), run),
+    }
+    const omissions = (Array.isArray(envelope.omissions) ? envelope.omissions : []).map(
+      (omission) => ({
+        quantity: omission.quantity,
+        reason: omission.reason,
+        ...(omission.source === undefined ? {} : { source: omission.source }),
+      }),
+    )
+    const sources = (Array.isArray(envelope.sources) ? envelope.sources : []).map((source) => ({
+      name: source.name,
+      factor: source.factor,
+      kind: source.kind,
+    }))
+    const notes = [
+      branches.min.note === undefined ? undefined : `min 支：${branches.min.note}`,
+      branches.max.note === undefined ? undefined : `max 支：${branches.max.note}`,
+      branches.governing.note === undefined
+        ? undefined
+        : `governing 支：${branches.governing.note}`,
+    ].filter((note): note is string => note !== undefined)
+    const displacements = branchFieldOf(branches, (branch) => branch.maxDisplacement)
+    const reactions = branchFieldOf(branches, (branch) => branch.maxReaction)
+    const endForces = branchFieldOf(branches, (branch) => branch.endForces)
+    summaries.push({
+      caseName,
+      kind: 'envelope',
+      combinationKind: 'linear-add',
+      semantics: ENVELOPE_SEMANTICS,
+      sources,
+      omissions,
+      ...(displacements === undefined ? {} : { displacements }),
+      ...(reactions === undefined ? {} : { reactions }),
+      ...(endForces === undefined ? {} : { endForces }),
+      ...(notes.length === 0 ? {} : { note: notes.join('；') }),
+    })
+  }
+  return summaries
+}
+
+/** 六类端力极值 → 人话（符号保留或幅值无符号由调用方在文案里标明）。 */
+function describeInternalForceGroups(groups: InternalForceExtrema): string {
+  const parts: string[] = []
+  const push = (label: string, extremum: InternalForceExtremum | undefined): void => {
+    if (extremum === undefined) return
+    parts.push(
+      `${label} ${formatNumber(extremum.value)} ${extremum.unit}` +
+        `（分量 ${String(extremum.component)}，单元 ${String(extremum.elementId)}）`,
+    )
+  }
+  push('轴力', groups.axial)
+  push('剪力 y', groups.shearY)
+  push('剪力 z', groups.shearZ)
+  push('扭矩', groups.torsion)
+  push('弯矩 y', groups.momentY)
+  push('弯矩 z', groups.momentZ)
+  return parts.join('、')
+}
+
+/** 反应谱幅值摘要 → 人话：必须带上“幅值、无符号”与缺项原因。 */
+function describeSpectrumAmplitude(amplitude: SpectrumAmplitudeSummary): string {
+  const parts: string[] = [amplitude.semantics]
+  if (amplitude.endForces !== undefined) {
+    parts.push(
+      `端力幅值极值（无符号）${describeInternalForceGroups(amplitude.endForces)}`,
+    )
+  }
+  if (amplitude.endForcesNote !== undefined) {
+    parts.push(`端力幅值说明：${amplitude.endForcesNote}`)
+  }
+  if (amplitude.reactions?.max !== undefined) {
+    parts.push(
+      `反力最大幅值 ${formatNumber(amplitude.reactions.max.value)} ${amplitude.reactions.max.unit}` +
+        `（dof ${String(amplitude.reactions.max.dof)}，有效自由度 ${String(amplitude.reactions.validDofCount)}，` +
+        `非零 ${String(amplitude.reactions.activeCount)}；无符号）`,
+    )
+  }
+  if (amplitude.reactionsNote !== undefined) {
+    parts.push(`反力幅值说明：${amplitude.reactionsNote}`)
+  }
+  if (amplitude.omissions.length > 0) {
+    const details = amplitude.omissions
+      .map((omission) => {
+        const element =
+          omission.elementId === undefined
+            ? ''
+            : `（单元 ${String(omission.elementId)}${omission.type === undefined ? '' : `/${omission.type}`}）`
+        return `${omission.quantity}: ${omission.reason}${element}`
+      })
+      .join('；')
+    parts.push(`缺项：${details}`)
+  }
+  return parts.join('；')
+}
+
+/** 一个反应谱工况的完整摘要（混合静力+RSA 模型中也会出现）。 */
+function describeSpectrumCase(summary: SpectrumCaseSummary): string {
+  const ratios = summary.massRatioByDir
+    .map((ratio, dir) => `${SPECTRUM_DIR_NAMES[dir] ?? String(dir)}=${formatNumber(ratio)}`)
+    .join('、')
+  const warnings =
+    summary.warnings === undefined ? '' : `；警告：${summary.warnings.join('；')}`
+  return (
+    `反应谱工况「${summary.caseName}」（幅值、无符号）：` +
+    `${summary.method} 组合，用 ${summary.modesUsed} 阶` +
+    `（周期 ${formatNumber(summary.periodRange.min)}–${formatNumber(summary.periodRange.max)} s），` +
+    `累计质量参与比 ${ratios}（目标 ${formatNumber(summary.targetMassRatio)}）；` +
+    `合成最大位移幅值 ${formatNumber(summary.combinedMax)}（dof ${String(summary.combinedDof)}，无符号）；` +
+    describeSpectrumAmplitude(summary.amplitude) +
+    warnings
+  )
+}
+
+/** 含 RSA 组合包络 → 人话：明确标注组合包络、逐分量 min/max/governing。 */
+function describeEnvelopeSummary(envelope: EnvelopeSummary): string {
+  const sources =
+    envelope.sources.length === 0
+      ? '未记录来源'
+      : envelope.sources
+          .map(
+            (source) =>
+              `${source.name}（${source.kind}×${formatNumber(source.factor)}）`,
+          )
+          .join('、')
+  const describeExtrema = (
+    label: string,
+    value: ExtremumSummary | undefined,
+  ): string => `${label} ${describeExtremumPair(value, '缺失')}`
+  const displacement =
+    envelope.displacements === undefined
+      ? '位移包络缺失'
+      : `位移：${describeExtrema('min', envelope.displacements.min)}；` +
+        `${describeExtrema('max', envelope.displacements.max)}；` +
+        `${describeExtrema('governing', envelope.displacements.governing)}`
+  const reaction =
+    envelope.reactions === undefined
+      ? '反力包络缺失'
+      : `反力：${describeExtrema('min', envelope.reactions.min)}；` +
+        `${describeExtrema('max', envelope.reactions.max)}；` +
+        `${describeExtrema('governing', envelope.reactions.governing)}`
+  const describeForces = (
+    label: string,
+    groups: InternalForceExtrema | undefined,
+  ): string =>
+    groups === undefined
+      ? `${label} 缺失`
+      : `${label} ${describeInternalForceGroups(groups) || '无局部 frame3d 端力可取'}`
+  const endForces =
+    envelope.endForces === undefined
+      ? '端力包络缺失'
+      : `端力：${describeForces('min', envelope.endForces.min)}；` +
+        `${describeForces('max', envelope.endForces.max)}；` +
+        `${describeForces('governing', envelope.endForces.governing)}`
+  const omissions =
+    envelope.omissions.length === 0
+      ? ''
+      : `；缺项：${envelope.omissions
+          .map(
+            (omission) =>
+              `${omission.quantity}${omission.source === undefined ? '' : `（${omission.source}）`}：${omission.reason}`,
+          )
+          .join('；')}`
+  const note = envelope.note === undefined ? '' : `；说明：${envelope.note}`
+  return (
+    `组合包络「${envelope.caseName}」（含 RSA 的 linear-add；逐分量 min/max/governing，` +
+    `不是普通静力组合）：来源 ${sources}；${displacement}；${reaction}；${endForces}${omissions}${note}`
+  )
+}
+
 /** 跑一遍之后给模型看的一句话结论。 */
 function describeRun(
   run: AnalysisRun,
   cases: readonly CaseSummary[],
+  responseSpectra: readonly SpectrumCaseSummary[],
+  envelopes: readonly EnvelopeSummary[],
   stale: boolean,
 ): string {
   const analysisType = runAnalysisType(run)
@@ -1055,11 +1617,27 @@ function describeRun(
       }
       parts.push(
         `合成最大位移 ${formatNumber(maxValue)} ${displacementUnitOf(maxDof, run.dofs)}` +
-          `（dof ${maxDof}；组合结果是幅值，不含方向）`,
+          `（dof ${maxDof}；组合结果是幅值、无符号）`,
       )
+      const amplitudeSummary = responseSpectra[0]?.amplitude
+      if (amplitudeSummary !== undefined) {
+        parts.push(`反应谱幅值：${describeSpectrumAmplitude(amplitudeSummary)}`)
+      }
     }
   } else {
     parts.push(`已求解 ${cases.length} 个工况/组合（${runtime}）`)
+  }
+
+  // 混合模型（静力 + RSA）的 analysisType 可能是 linear（主分析类型不唯一）：
+  // 反应谱工况不能因主导类型判断而漏掉；这里按 cases 里的实际结果补摘要。
+  const spectraToMention =
+    analysisType === 'response-spectrum' ? responseSpectra.slice(1) : responseSpectra
+  for (const summary of spectraToMention) {
+    parts.push(describeSpectrumCase(summary))
+  }
+  // 含 RSA 的组合包络与静力组合分开表述：既不漏掉，也不把 governing 当普通组合。
+  for (const envelope of envelopes) {
+    parts.push(describeEnvelopeSummary(envelope))
   }
 
   if (run.caseName !== undefined) {
@@ -1082,7 +1660,12 @@ function describeRun(
     )
   }
   // "没有工况"只对静力是一句告警：模态/屈曲本来就不按工况出结果，cases 为空是契约。
-  if (analysisType === 'linear' && cases.length === 0) {
+  if (
+    analysisType === 'linear' &&
+    cases.length === 0 &&
+    responseSpectra.length === 0 &&
+    envelopes.length === 0
+  ) {
     parts.push('结果里没有任何工况：求解器没有返回工况结果，不能据此认为"没有位移/反力"')
   }
   if (cases.some((item) => item.maxDisplacement === undefined || item.maxReaction === undefined)) {
@@ -1626,6 +2209,344 @@ const CASE_FIELDS = {
   note: { type: 'string', description: '给不出某项最大值时的原因；正常时省略' },
 } as const
 
+/** 反应谱端力幅值（无符号）的单项：值 + 分量下标 + 单元 + 单位。 */
+const AMPLITUDE_FORCE_EXTREMUM_PROPERTIES = {
+  value: {
+    type: 'number',
+    required: true,
+    description:
+      '该分量的端力**幅值（无符号、非负）**；不是带符号静力内力，' +
+      '不能用来判断拉压或构件受弯方向',
+  },
+  component: {
+    type: 'number',
+    integer: true,
+    required: true,
+    description:
+      'frame3d 局部端力 12 元组内的下标，仅用于定位原始分量：' +
+      '轴力 0（i 端）/6（j 端）；剪力 (1,7) 局部 y、(2,8) 局部 z；扭矩 (3,9)；端弯矩 (4,10) 绕局部 y、(5,11) 绕局部 z',
+  },
+  elementId: { type: 'number', integer: true, required: true, description: '所属单元 id' },
+  unit: {
+    type: 'string',
+    required: true,
+    enum: ['N', 'N·m'],
+    description: '单位：轴力/剪力 N，扭矩/端弯矩 N·m',
+  },
+} as const
+
+const AMPLITUDE_FORCE_GROUP_PROPERTIES = {
+  axial: {
+    type: 'object',
+    description: '轴力**幅值**（无符号）：局部 0/6 两端中较大的幅值；component 标明来源分量',
+    properties: AMPLITUDE_FORCE_EXTREMUM_PROPERTIES,
+  },
+  shearY: {
+    type: 'object',
+    description: '剪力（局部 y）**幅值**（无符号）：1/7 两端中较大者',
+    properties: AMPLITUDE_FORCE_EXTREMUM_PROPERTIES,
+  },
+  shearZ: {
+    type: 'object',
+    description: '剪力（局部 z）**幅值**（无符号）：2/8 两端中较大者',
+    properties: AMPLITUDE_FORCE_EXTREMUM_PROPERTIES,
+  },
+  torsion: {
+    type: 'object',
+    description: '扭矩**幅值**（无符号）：3/9 两端中较大者',
+    properties: AMPLITUDE_FORCE_EXTREMUM_PROPERTIES,
+  },
+  momentY: {
+    type: 'object',
+    description: '端弯矩（绕局部 y）**幅值**（无符号）：4/10 两端中较大者',
+    properties: AMPLITUDE_FORCE_EXTREMUM_PROPERTIES,
+  },
+  momentZ: {
+    type: 'object',
+    description: '端弯矩（绕局部 z）**幅值**（无符号）：5/11 两端中较大者',
+    properties: AMPLITUDE_FORCE_EXTREMUM_PROPERTIES,
+  },
+} as const
+
+const SPECTRUM_AMPLITUDE_OMISSION_PROPERTIES = {
+  quantity: {
+    type: 'string',
+    required: true,
+    enum: ['end-forces', 'reactions'],
+    description: '未提供的幅值量：端力幅值 / 支座反力幅值',
+  },
+  reason: {
+    type: 'string',
+    required: true,
+    description: '缺项原因（内核未恢复、旧结果缺字段、覆盖不完整等）；缺省不是 0',
+  },
+  elementId: {
+    type: 'number',
+    integer: true,
+    description: '按单元缺端力时给出单元 id',
+  },
+  type: { type: 'string', description: '按单元缺端力时给出单元类型' },
+} as const
+
+const SPECTRUM_AMPLITUDE_PROPERTIES = {
+  semantics: {
+    type: 'string',
+    required: true,
+    description:
+      '固定语义：幅值、无符号。位移与端力/反力都是模态及方向组合后的正幅值，' +
+      '不对应单一时刻/方向，不能当带符号静力结果',
+  },
+  endForces: {
+    type: 'object',
+    description:
+      '端力幅值（无符号）六类极值。只统计局部 frame3d / frame3d-plastic 段；' +
+      '缺省 = 未提供或无法按局部六分量摘要（原因见 endForcesNote / omissions）',
+    properties: AMPLITUDE_FORCE_GROUP_PROPERTIES,
+  },
+  endForcesNote: {
+    type: 'string',
+    description: '给不出/跳过部分端力幅值时的原因；正常时省略',
+  },
+  reactions: {
+    type: 'object',
+    description:
+      '支座反力幅值（无符号）摘要。只统计有效自由度（`reactionDofs` 内且不在 ' +
+      '`omittedReactionDofs` 中）；省略的 DOF 不代表反力为 0',
+    properties: {
+      max: {
+        type: 'object',
+        description: '有效自由度中最大反力幅值（无符号）；没有有效自由度时省略',
+        properties: {
+          value: {
+            type: 'number',
+            required: true,
+            description: '反力幅值（无符号、非负）',
+          },
+          dof: {
+            type: 'number',
+            integer: true,
+            required: true,
+            description: '最大幅值所在自由度的扁平下标（分量 = dof % run.dofs）',
+          },
+          unit: {
+            type: 'string',
+            required: true,
+            description: '平动 N / 转动 N·m',
+          },
+        },
+      },
+      activeCount: {
+        type: 'number',
+        integer: true,
+        required: true,
+        description: '有效自由度中反力幅值非 0 的个数',
+      },
+      validDofCount: {
+        type: 'number',
+        integer: true,
+        required: true,
+        description: '参与统计的有效反力自由度数',
+      },
+    },
+  },
+  reactionsNote: {
+    type: 'string',
+    description: '给不出反力幅值或有自由度未纳入时的原因；正常时省略',
+  },
+  omissions: {
+    type: 'array',
+    required: true,
+    description: '未提供的幅值量及原因；空数组 = 完整。未提供时不按 0 补',
+    items: { type: 'object', properties: SPECTRUM_AMPLITUDE_OMISSION_PROPERTIES },
+  },
+} as const
+
+const SPECTRUM_SUMMARY_PROPERTIES = {
+  method: {
+    type: 'string',
+    required: true,
+    enum: ['SRSS', 'CQC', 'ABS'],
+    description: '使用的模态组合方法（原样回写，便于计算书引用）',
+  },
+  dampingRatio: {
+    type: 'number',
+    required: true,
+    description: 'CQC 实际使用的模态阻尼比（其它方法下只是回写配置，不参与计算）',
+  },
+  modesUsed: {
+    type: 'number',
+    integer: true,
+    required: true,
+    description: '实际使用的模态阶数（所有已分析方向共用同一批模态）',
+  },
+  massRatioByDir: {
+    type: 'array',
+    required: true,
+    items: { type: 'number' },
+    description:
+      '用 modesUsed 阶时 X/Y/Z 三向的累计质量参与比（长度恒为 3）。' +
+      '任一已分析方向 < targetMassRatio 时 warnings 会说明"结果可能偏小"',
+  },
+  targetMassRatio: {
+    type: 'number',
+    required: true,
+    description: '目标的累计质量参与比（缺省 0.9；显式值原样回写）',
+  },
+  periodRange: {
+    type: 'object',
+    required: true,
+    description: '所用模态的周期范围（s）',
+    properties: {
+      min: { type: 'number', required: true },
+      max: { type: 'number', required: true },
+    },
+  },
+  combinedMax: {
+    type: 'number',
+    required: true,
+    description:
+      '多方向合成后的**最大位移幅值**（m，无符号；逐自由度组合结果取绝对值最大）',
+  },
+  combinedDof: {
+    type: 'number',
+    integer: true,
+    required: true,
+    description:
+      'combinedMax 所在的自由度扁平下标（分量 = dof % run.dofs；平动 m / 转动 rad）',
+  },
+  amplitude: {
+    type: 'object',
+    required: true,
+    description:
+      '正幅值端力 / 反力摘要（无符号）。缺省能力时必须带 omissions 说明，不从位移反推、不补 0',
+    properties: SPECTRUM_AMPLITUDE_PROPERTIES,
+  },
+  warnings: {
+    type: 'array',
+    items: { type: 'string' },
+    description:
+      '非致命警告（累计参与比未达目标、谱未覆盖某周期、多方向缺合成系数等）；' +
+      '缺省 = 没有警告，不是空字符串',
+  },
+} as const
+
+const ENVELOPE_SOURCE_PROPERTIES = {
+  name: { type: 'string', required: true, description: '组合分项来源的工况名' },
+  factor: { type: 'number', required: true, description: '组合系数（原值，可能为负）' },
+  kind: {
+    type: 'string',
+    required: true,
+    enum: ['static', 'response-spectrum'],
+    description: '来源类型：非反应谱静力来源 / 反应谱来源',
+  },
+} as const
+
+const ENVELOPE_OMISSION_PROPERTIES = {
+  quantity: {
+    type: 'string',
+    required: true,
+    enum: ['displacements', 'reactions', 'end-forces'],
+    description: '未形成的响应量',
+  },
+  reason: { type: 'string', required: true, description: '未形成原因；打包时不得按 0 补' },
+  source: { type: 'string', description: '导致缺项的来源工况名（如有）' },
+} as const
+
+/** 包络的 min/max/governing 三支各自给出同口径极值；缺省 = 给不出（见 omissions/note）。 */
+const ENVELOPE_EXTREMUM_BRANCH_PROPERTIES = {
+  min: {
+    type: 'object',
+    description: 'min 支（逐分量 S − R）在该响应量上的极值；符号保留',
+    properties: EXTREMUM_PROPERTIES,
+  },
+  max: {
+    type: 'object',
+    description: 'max 支（逐分量 S + R）在该响应量上的极值；符号保留',
+    properties: EXTREMUM_PROPERTIES,
+  },
+  governing: {
+    type: 'object',
+    description:
+      'governing 支（逐分量取 |min| 与 |max| 较大者，相等取 max）在该响应量上的极值；' +
+      '不代表单一时刻',
+    properties: EXTREMUM_PROPERTIES,
+  },
+} as const
+
+const ENVELOPE_FORCE_BRANCH_PROPERTIES = {
+  min: {
+    type: 'object',
+    description: 'min 支的局部 frame3d 六类内力极值（符号保留）',
+    properties: END_FORCE_GROUP_PROPERTIES,
+  },
+  max: {
+    type: 'object',
+    description: 'max 支的局部 frame3d 六类内力极值（符号保留）',
+    properties: END_FORCE_GROUP_PROPERTIES,
+  },
+  governing: {
+    type: 'object',
+    description: 'governing 支的局部 frame3d 六类内力极值；不代表单一时刻',
+    properties: END_FORCE_GROUP_PROPERTIES,
+  },
+} as const
+
+const ENVELOPE_FIELDS = {
+  caseName: { type: 'string', required: true, description: '组合名（原样取自求解结果）' },
+  kind: {
+    type: 'string',
+    required: true,
+    enum: ['envelope'],
+    description: '包络组合判别键：绝不能当普通静力组合的单值 CaseResult 读取',
+  },
+  combinationKind: {
+    type: 'string',
+    required: true,
+    enum: ['linear-add'],
+    description: '只有含 RSA 的 linear-add 组合才形成这种双值包络',
+  },
+  semantics: {
+    type: 'string',
+    required: true,
+    description:
+      '逐分量公式：min = S − R、max = S + R；governing 逐分量取较大绝对值（相等取 max）；' +
+      '三支都不代表单一时刻/受力状态',
+  },
+  sources: {
+    type: 'array',
+    required: true,
+    description: '分项来源（原顺序）；静力来源与反应谱来源分别标明',
+    items: { type: 'object', properties: ENVELOPE_SOURCE_PROPERTIES },
+  },
+  omissions: {
+    type: 'array',
+    required: true,
+    description: '未形成的分量及原因；空数组 = 完整。缺项不按 0 补',
+    items: { type: 'object', properties: ENVELOPE_OMISSION_PROPERTIES },
+  },
+  displacements: {
+    type: 'object',
+    description: '结点位移的逐分量 min/max/governing 极值（三支各给绝对值最大分量）',
+    properties: ENVELOPE_EXTREMUM_BRANCH_PROPERTIES,
+  },
+  reactions: {
+    type: 'object',
+    description: '支座反力的逐分量 min/max/governing 极值（三支各给绝对值最大分量）',
+    properties: ENVELOPE_EXTREMUM_BRANCH_PROPERTIES,
+  },
+  endForces: {
+    type: 'object',
+    description:
+      '端力的逐分量 min/max/governing 极值（六类内力，符号保留）；' +
+      '缺省 = 给不出（原因见 omissions/note）',
+    properties: ENVELOPE_FORCE_BRANCH_PROPERTIES,
+  },
+  note: {
+    type: 'string',
+    description: '某支给不出极值时的原因说明；正常时省略',
+  },
+} as const
+
 /** 验算输出里单条判据的字段。 */
 const CHECK_ITEM_FIELDS = {
   checkId: { type: 'string', required: true, description: '产出这条结论的验算 id' },
@@ -1676,7 +2597,10 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       '（摘要，不含原始数组），模态给各阶固有频率，屈曲给屈曲因子，时程给 dt/steps/峰值，' +
       '几何非线性静力给载荷因子/收敛/迭代数与末 3 个残差，P-Δ 给迭代数/收敛/近临界与末 3 个' +
       '相对位移变化，弧长法给步骤数/收敛/极限点/末态载荷因子（不吐整条路径），' +
-      '反应谱给用了几阶/三向累计质量参与比/合成后的最大位移（不吐逐自由度响应数组）。' +
+      '反应谱给用了几阶/三向累计质量参与比/合成后的最大位移幅值（不吐逐自由度响应数组），' +
+      '并带正幅值端力/反力摘要（幅值、无符号）；混合静力+RSA 模型也会在 responseSpectra ' +
+      '里给出反应谱摘要（不依赖主导分析类型）。含 RSA 的 linear-add 组合在 envelopes 里给出' +
+      '逐分量 min/max/governing 包络摘要，绝不把 governing 当普通静力组合。' +
       '弹簧反力与质量摘要的字段缺省表示求解器没导出 springForces / mass，' +
       '不是"模型里没有弹簧 / 质量"；' +
       '改了模型之后旧结果即过期，必须重新调用它；本工具不修改文档，可安全重试。',
@@ -1735,7 +2659,10 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           cases: {
             type: 'array',
             required: true,
-            description: '每个工况/组合一条摘要；不含原始位移/反力数组。模态/屈曲/时程/反应谱时为空数组',
+            description:
+              '每个静力工况/普通静力组合一条摘要；不含原始位移/反力数组。' +
+              '模态/屈曲/时程/反应谱工况不在这里（反应谱看 responseSpectra），' +
+              '含 RSA 的组合包络看 envelopes（不把包络当普通组合）',
             items: { type: 'object', properties: CASE_FIELDS },
           },
           analysisType: {
@@ -1754,6 +2681,8 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
             description:
               '本次求解的分析类型。linear 时其余字段与以前完全一致；' +
               'modal/buckling/time-history/response-spectrum 时 cases 为空、结果在对应字段里；' +
+              '线性模型同时含静力工况与反应谱工况时分析类型为 linear，' +
+              '反应谱摘要看 responseSpectra、含 RSA 的组合包络看 envelopes；' +
               'nonlinear-static 时 cases 只有一条参考工况、增量/收敛摘要在 nonlinear 里；' +
               'arc-length 时 cases 只有一条参考工况的**末态**、步骤/极限点/末态载荷因子在 arcLength 里；' +
               'p-delta 时 cases 只有一条参考工况、迭代/收敛/近临界摘要在 pDelta 里',
@@ -1912,71 +2841,36 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           responseSpectrum: {
             type: 'object',
             description:
-              '反应谱摘要（仅 analysisType=response-spectrum）：只给用了多少阶、三向累计质量参与比、' +
-              '合成后最大位移与警告，**不吐逐自由度响应数组 / 逐阶模态响应 / 振型**。' +
-              '谱由用户或规范插件给数据（平台不内置规范谱）；组合方法按 method 原样回写',
-            properties: {
-              method: {
-                type: 'string',
-                required: true,
-                enum: ['SRSS', 'CQC', 'ABS'],
-                description: '使用的模态组合方法（原样回写，便于计算书引用）',
-              },
-              dampingRatio: {
-                type: 'number',
-                required: true,
-                description: 'CQC 实际使用的模态阻尼比（其它方法下只是回写配置，不参与计算）',
-              },
-              modesUsed: {
-                type: 'number',
-                integer: true,
-                required: true,
-                description: '实际使用的模态阶数（所有已分析方向共用同一批模态）',
-              },
-              massRatioByDir: {
-                type: 'array',
-                required: true,
-                items: { type: 'number' },
-                description:
-                  '用 modesUsed 阶时 X/Y/Z 三向的累计质量参与比（长度恒为 3）。' +
-                  '任一已分析方向 < targetMassRatio 时 warnings 会说明"结果可能偏小"',
-              },
-              targetMassRatio: {
-                type: 'number',
-                required: true,
-                description: '目标的累计质量参与比（缺省 0.9；显式值原样回写）',
-              },
-              periodRange: {
-                type: 'object',
-                required: true,
-                description: '所用模态的周期范围（s）',
-                properties: {
-                  min: { type: 'number', required: true },
-                  max: { type: 'number', required: true },
+              '反应谱摘要（仅 analysisType=response-spectrum）：给用了多少阶、三向累计质量参与比、' +
+              '合成最大位移与警告，并带正幅值端力/反力摘要（幅值、无符号）。' +
+              '**不吐逐自由度响应数组 / 逐阶模态响应 / 振型**；缺幅值能力时由 amplitude.omissions 说明',
+            properties: SPECTRUM_SUMMARY_PROPERTIES,
+          },
+          responseSpectra: {
+            type: 'array',
+            description:
+              '**所有**反应谱工况的摘要（按 cases 键序）。混合静力+RSA 模型也会给出，' +
+              '不依赖 analysisType；与 responseSpectrum（只在主导分析类型为 response-spectrum 时出现）互补。' +
+              '每项都带“幅值、无符号”的位移/端力/反力摘要与缺项说明',
+            items: {
+              type: 'object',
+              properties: {
+                caseName: {
+                  type: 'string',
+                  required: true,
+                  description: '反应谱工况名（原样取自求解结果）',
                 },
-              },
-              combinedMax: {
-                type: 'number',
-                required: true,
-                description:
-                  '多方向合成后的**最大位移幅值**（m，逐自由度组合结果取绝对值最大）；' +
-                  '组合结果都是幅值（振型符号任意，SRSS/CQC/ABS 都对单阶变号不变）',
-              },
-              combinedDof: {
-                type: 'number',
-                integer: true,
-                required: true,
-                description:
-                  'combinedMax 所在的自由度扁平下标（分量 = dof % run.dofs；平动 m / 转动 rad）',
-              },
-              warnings: {
-                type: 'array',
-                items: { type: 'string' },
-                description:
-                  '非致命警告（累计参与比未达目标、谱未覆盖某周期、多方向缺合成系数等）；' +
-                  '缺省 = 没有警告，不是空字符串',
+                ...SPECTRUM_SUMMARY_PROPERTIES,
               },
             },
+          },
+          envelopes: {
+            type: 'array',
+            description:
+              '含 RSA 的 linear-add 组合包络摘要：每项带 min/max/governing 三分支的逐分量极值、' +
+              '分项来源与缺项。与 cases 里的静力摘要并行读取，不能把包络当普通静力组合；' +
+              '缺项时不在摘要里补 0',
+            items: { type: 'object', properties: ENVELOPE_FIELDS },
           },
           modal: {
             type: 'object',
@@ -2131,12 +3025,25 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
             `反应谱：${spectrum.method} 组合，用 ${spectrum.modesUsed} 阶，` +
               `累计质量参与比 ${ratios}（目标 ${formatNumber(spectrum.targetMassRatio)}）；` +
               `合成最大位移 ${formatNumber(spectrum.combinedMax)} m（dof ${spectrum.combinedDof}，` +
-              '组合结果是幅值，不含方向）' +
+              '组合结果是幅值、无符号）' +
               '（逐自由度响应数组与逐阶模态响应不在摘要里）',
           )
+          lines.push(`反应谱幅值：${describeSpectrumAmplitude(spectrum.amplitude)}`)
           if (spectrum.warnings !== undefined) {
             lines.push(`反应谱警告：${spectrum.warnings.join('；')}`)
           }
+        }
+        for (const spectrum of value.responseSpectra ??
+          ([]) as readonly SpectrumCaseSummary[]) {
+          if (value.analysisType === 'response-spectrum' && value.responseSpectrum !== undefined) {
+            // 单数 responseSpectrum 已渲染第一个；复数列表只补其余工况。
+            const firstCaseName = value.responseSpectra?.[0]?.caseName
+            if (spectrum.caseName === firstCaseName) continue
+          }
+          lines.push(describeSpectrumCase(spectrum as SpectrumCaseSummary))
+        }
+        for (const envelope of value.envelopes ?? ([] as readonly EnvelopeSummary[])) {
+          lines.push(describeEnvelopeSummary(envelope as EnvelopeSummary))
         }
         for (const item of value.cases) {
           const displacement = describeExtremumPair(item.maxDisplacement, '位移最大值缺失')
@@ -2169,6 +3076,8 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       const pDelta = pDeltaSummaryOf(run, analysisType)
       const arcLength = arcLengthSummaryOf(run, analysisType)
       const responseSpectrum = responseSpectrumSummaryOf(run, analysisType)
+      const responseSpectra = responseSpectraSummaryOf(run)
+      const envelopes = envelopeSummariesOf(run)
       return {
         solverId: run.solverId,
         inputHash: run.inputHash,
@@ -2177,7 +3086,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
         ranAt: run.ranAt,
         stale,
         analysisType,
-        note: describeRun(run, cases, stale),
+        note: describeRun(run, cases, responseSpectra, envelopes, stale),
         ...(run.caseName === undefined ? {} : { caseName: run.caseName }),
         ...(run.skippedCombinations === undefined
           ? {}
@@ -2189,6 +3098,8 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
         ...(pDelta === undefined ? {} : { pDelta }),
         ...(arcLength === undefined ? {} : { arcLength }),
         ...(responseSpectrum === undefined ? {} : { responseSpectrum }),
+        ...(responseSpectra.length === 0 ? {} : { responseSpectra }),
+        ...(envelopes.length === 0 ? {} : { envelopes }),
         cases,
       }
     },
@@ -2495,17 +3406,7 @@ function arcLengthSummaryOf(
 function responseSpectrumSummaryOf(
   run: AnalysisRun,
   analysisType: ReportedAnalysisType,
-): {
-  method: 'SRSS' | 'CQC' | 'ABS'
-  dampingRatio: number
-  modesUsed: number
-  massRatioByDir: number[]
-  targetMassRatio: number
-  periodRange: { min: number; max: number }
-  combinedMax: number
-  combinedDof: number
-  warnings?: string[]
-} | undefined {
+): Omit<SpectrumCaseSummary, 'caseName'> | undefined {
   if (analysisType !== 'response-spectrum') return undefined
   const spectrum = firstOutcomeOfKind(run.result, 'response-spectrum')?.responseSpectrum
   if (spectrum === undefined) {
@@ -2515,36 +3416,7 @@ function responseSpectrumSummaryOf(
         '这里不会用全 0 位移假装"算完了"。',
     )
   }
-  const combined = spectrum.combined
-  if (combined.length === 0) {
-    throw new Error(
-      '反应谱结果的 combined 数组为空：模型至少有结点，响应不该是空数组。' +
-        '这是求解器契约缺陷，请检查实现。',
-    )
-  }
-  let combinedMax = 0
-  let combinedDof = 0
-  for (let index = 0; index < combined.length; index++) {
-    const magnitude = Math.abs(combined[index] ?? 0)
-    if (magnitude > combinedMax) {
-      combinedMax = magnitude
-      combinedDof = index
-    }
-  }
-  return {
-    method: spectrum.method,
-    dampingRatio: spectrum.dampingRatio,
-    modesUsed: spectrum.modesUsed,
-    massRatioByDir: [...spectrum.massRatioByDir],
-    targetMassRatio: spectrum.targetMassRatio,
-    periodRange: {
-      min: spectrum.periodRange.min,
-      max: spectrum.periodRange.max,
-    },
-    combinedMax,
-    combinedDof,
-    ...(spectrum.warnings.length > 0 ? { warnings: [...spectrum.warnings] } : {}),
-  }
+  return summarizeSpectrumOutcome(spectrum, run.dofs, '反应谱结果')
 }
 
 /** 峰值里绝对值最大的一个；空数组返回 `undefined`（不是补一个 0）。 */
@@ -2571,6 +3443,15 @@ function displacementUnitOf(dof: number, dofs: number): string {
   return perNode > 3 && component >= 3
     ? DISPLACEMENT_ROTATION_UNIT
     : DISPLACEMENT_TRANSLATION_UNIT
+}
+
+/** 反力分量对应的单位：平动 N、转动 N·m（口径同 `displacementUnitOf`）。 */
+function reactionUnitOf(dof: number, dofs: number): string {
+  const perNode = Number.isInteger(dofs) && dofs > 0 ? dofs : 6
+  const component = dof % perNode
+  return perNode > 3 && component >= 3
+    ? REACTION_ROTATION_UNIT
+    : REACTION_TRANSLATION_UNIT
 }
 
 /* ────────────────────────────── struct.check ────────────────────────────── */

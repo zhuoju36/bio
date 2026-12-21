@@ -67,6 +67,7 @@ import type {
   SteelMemberResult,
   SteelSectionSpec,
   StationCombinationResult,
+  SteelCheckResult,
   SteelStationResult,
   SteelSidecar,
 } from './types.ts'
@@ -646,6 +647,171 @@ interface CombinationContext {
   readonly warnings: readonly string[]
 }
 
+/** ADR-0075：含反应谱包络组合里的来源分支。 */
+type EnvelopeBranchName = 'min' | 'max'
+
+/**
+ * 一次组合验算的输入来源：普通组合一条；包络组合 min/max 两条。
+ *
+ * `key` 是内部结果键：普通组合就是组合名；包络分支用 `组合名\u0000min|max`，
+ * 避免同一站上两支互相覆盖。对外输出仍只按组合名出一条（取最不利）。
+ */
+interface CombinationEvaluation {
+  readonly combination: string
+  readonly branch?: EnvelopeBranchName
+  readonly key: string
+  readonly table?: EndForceTable
+  readonly reason?: string
+}
+
+interface CombinationSource {
+  readonly kind: 'static' | 'envelope'
+  readonly evaluations: readonly CombinationEvaluation[]
+}
+
+/** 一个组合的一支采样结果（全部算完才提交，避免半支成功污染站记录）。 */
+interface SteelBranchSampling {
+  readonly evaluation: CombinationEvaluation
+  readonly elementSamples: {
+    readonly elementId: number
+    readonly sample: Extract<SamplingOutcome, { ok: true }>
+    readonly end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
+    readonly length: number
+  }[]
+  readonly first: { readonly end: { readonly i: SectionEndForces; readonly j: SectionEndForces } }
+  readonly last: { readonly end: { readonly i: SectionEndForces; readonly j: SectionEndForces } }
+  readonly hasSpanLoad: boolean
+  readonly beta: MomentFactorSet
+}
+
+/** 一个站、一支（普通组合或包络的一支）的验算结果。 */
+interface SteelBranchOutcome {
+  readonly branch: EnvelopeBranchName | undefined
+  readonly forces: StationForceRecord
+  readonly checks: readonly SteelCheckResult[]
+  readonly gammaRE: number
+  readonly dc: number | null
+  readonly governingCheckId: string | null
+  /** 该支因分类错误 / S5 只有一条显式跳过，不能拿另一支的通过结论顶替。 */
+  readonly shortCircuit: boolean
+}
+
+function branchSuffix(branch: EnvelopeBranchName | undefined): string {
+  return branch === undefined ? '' : `（${branch} 支）`
+}
+
+/** 结果「更不利」的确定性排序：失败 > 跳过 > 通过；同档取较大 D/C。 */
+function checkSeverity(status: CheckStatus): number {
+  return status === 'fail' ? 2 : status === 'skipped' ? 1 : 0
+}
+
+function chooseWorseCheck(
+  candidates: readonly { readonly branch: EnvelopeBranchName; readonly check: SteelCheckResult }[],
+): { readonly branch: EnvelopeBranchName; readonly check: SteelCheckResult } {
+  let best = candidates[0]!
+  for (const candidate of candidates.slice(1)) {
+    const rank = checkSeverity(candidate.check.status) - checkSeverity(best.check.status)
+    if (rank > 0) {
+      best = candidate
+      continue
+    }
+    if (rank < 0) continue
+    if (
+      candidate.check.dc !== null &&
+      (best.check.dc === null || candidate.check.dc > best.check.dc)
+    ) {
+      best = candidate
+    }
+  }
+  return best
+}
+
+function withEnvelopeBranch(
+  check: SteelCheckResult,
+  name: string,
+  branch: EnvelopeBranchName,
+  candidates: readonly { readonly branch: EnvelopeBranchName; readonly check: SteelCheckResult }[],
+): SteelCheckResult {
+  return {
+    ...check,
+    envelopeBranch: branch,
+    inputs: {
+      ...check.inputs,
+      envelope: {
+        combination: name,
+        governingBranch: branch,
+        branches: candidates.map((candidate) => ({
+          branch: candidate.branch,
+          status: candidate.check.status,
+          dc: candidate.check.dc,
+        })),
+      },
+    },
+  }
+}
+
+/**
+ * 包络组合逐判据合并：同一判据在 min/max 两支各算一次，取更不利的一支。
+ *
+ * 某一支短路（S5 / 分类错误）时，只保留该支的显式跳过结论；不拿另一支的
+ * 通过结论补位。两支判据 id 集合不同（例如一支受拉、一支受压）时取并集，
+ * 各判据保留其实际算过的那一支。
+ */
+function mergeEnvelopeChecks(
+  name: string,
+  outcomes: readonly SteelBranchOutcome[],
+): {
+  readonly checks: readonly SteelCheckResult[]
+  readonly governing: SteelBranchOutcome & { readonly branch: EnvelopeBranchName }
+} {
+  const envelopeOutcomes = outcomes.filter(
+    (outcome): outcome is SteelBranchOutcome & { readonly branch: EnvelopeBranchName } =>
+      outcome.branch !== undefined,
+  )
+  if (envelopeOutcomes.length === 0) {
+    // 只有包络组合会调用本函数；走到这里说明调用方破坏了契约。
+    throw new Error(`组合「${name}」没有 min/max 分支：无法按包络合并。`)
+  }
+  // 控制支：两支中任一支短路时以短路支为准（该支不能被另一支顶替）；
+  // 否则取 D/C 较大的一支，并列取先出现的 min（确定性）。
+  const shortCircuits = envelopeOutcomes.filter((outcome) => outcome.shortCircuit)
+  let governing = envelopeOutcomes[0]!
+  if (shortCircuits.length > 0) {
+    governing = shortCircuits[0]!
+  } else {
+    for (const candidate of envelopeOutcomes.slice(1)) {
+      if ((candidate.dc ?? Number.NEGATIVE_INFINITY) > (governing.dc ?? Number.NEGATIVE_INFINITY)) {
+        governing = candidate
+      }
+    }
+  }
+  // 任一支短路时只保留短路支的显式跳过结论：另一支的通过/失败不能替代
+  // 本支无法验算的事实（例如 min 支截面进入 S5）。
+  const contributing = shortCircuits.length > 0 ? shortCircuits : envelopeOutcomes
+  const order: string[] = []
+  const groups = new Map<
+    string,
+    { readonly branch: EnvelopeBranchName; readonly check: SteelCheckResult }[]
+  >()
+  for (const outcome of contributing) {
+    for (const check of outcome.checks) {
+      let group = groups.get(check.id)
+      if (group === undefined) {
+        group = []
+        groups.set(check.id, group)
+        order.push(check.id)
+      }
+      group.push({ branch: outcome.branch, check })
+    }
+  }
+  const checks = order.map((id) => {
+    const group = groups.get(id)!
+    const chosen = chooseWorseCheck(group)
+    return withEnvelopeBranch(chosen.check, name, chosen.branch, group)
+  })
+  return { checks, governing }
+}
+
 /** 汇总。 */
 function summarize(
   members: readonly SteelMemberResult[],
@@ -781,32 +947,63 @@ export function runSteelDesign(
   // 端力表按组合只建一次（原先每构件每组合都重建一张全模型 Map，10k 构件
   // × 100 组合是 10⁹ 级插入）。这里不改变表的语义与顺序，只把重复工作提到
   // 构件循环外；同一组合的失败原因也只解析一次。
-  const combinationTables = new Map<string, { readonly table?: EndForceTable; readonly reason?: string }>()
+  //
+  // ADR-0075：含反应谱的 linear-add 组合是逐分量 min/max 包络。这里为它
+  // 建 min/max 两支的端力表；后续逐支代入现有采样/验算，再在输出时取
+  // 每判据更不利的一支。任一支缺表都整条组合不可用（不拿另一支顶替）。
+  const combinationSources = new Map<string, CombinationSource>()
   for (const combinationName of requested) {
     const caseResult = run.result.combinations[combinationName]
     if (caseResult === undefined) {
-      combinationTables.set(combinationName, {
-        reason: `组合 ${combinationName} 没有求解结果（可能被跳过）`,
+      combinationSources.set(combinationName, {
+        kind: 'static',
+        evaluations: [
+          {
+            combination: combinationName,
+            key: combinationName,
+            reason: `组合 ${combinationName} 没有求解结果（可能被跳过）`,
+          },
+        ],
       })
       continue
     }
     if (isEnvelopeCaseResult(caseResult)) {
-      combinationTables.set(combinationName, {
-        reason:
-          `组合 ${combinationName} 是含反应谱的逐分量包络（ADR-0075）：` +
-          '设计验算需要完整的 min/max 语义，当前版本暂不接入包络组合；' +
-          '请改用不含 RSA 的静力组合，或等待后续版本。',
-      })
+      const evaluations: CombinationEvaluation[] = []
+      for (const branch of ['min', 'max'] as const) {
+        const forcesResult = endForcesOf(caseResult[branch])
+        evaluations.push({
+          combination: combinationName,
+          branch,
+          key: `${combinationName}\u0000${branch}`,
+          ...(forcesResult.table === undefined
+            ? {
+                reason:
+                  `含反应谱包络组合的 ${branch} 支缺少局部端力：` +
+                  `${forcesResult.reason ?? '没有局部端力'}（不按 0 补）`,
+              }
+            : { table: forcesResult.table }),
+        })
+      }
+      combinationSources.set(combinationName, { kind: 'envelope', evaluations })
       continue
     }
     const forcesResult = endForcesOf(caseResult)
-    combinationTables.set(
-      combinationName,
-      forcesResult.table === undefined
-        ? { reason: `组合 ${combinationName}：${forcesResult.reason ?? '没有局部端力'}` }
-        : { table: forcesResult.table },
-    )
+    combinationSources.set(combinationName, {
+      kind: 'static',
+      evaluations: [
+        forcesResult.table === undefined
+          ? {
+              combination: combinationName,
+              key: combinationName,
+              reason: `组合 ${combinationName}：${forcesResult.reason ?? '没有局部端力'}`,
+            }
+          : { combination: combinationName, key: combinationName, table: forcesResult.table },
+      ],
+    })
   }
+  const envelopeCombinationNames = requested.filter(
+    (name) => combinationSources.get(name)?.kind === 'envelope',
+  )
   // 单元几何（长度 + 局部轴）只算一次；同一单元在不同组合下完全相同。
   const geometryOf = elementGeometryIndex(derived.model)
   const sectionCache: SectionCache = new Map()
@@ -834,111 +1031,120 @@ export function runSteelDesign(
     const comboContexts = new Map<string, CombinationContext>()
     const comboFailures: string[] = []
     for (const combinationName of requested) {
-      // 表与失败原因在构件循环外已按组合解析一次（见 combinationTables）。
-      const forces = combinationTables.get(combinationName)
-      if (forces?.table === undefined) {
-        comboFailures.push(forces?.reason ?? `组合 ${combinationName}：没有局部端力`)
-        continue
-      }
-      const elementSamples: {
-        readonly elementId: number
-        readonly sample: Extract<SamplingOutcome, { ok: true }>
-        readonly end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
-        readonly length: number
-      }[] = []
+      const source = combinationSources.get(combinationName)
+      if (source === undefined) continue
+      // 先把该组合**所有支**都采样完；任一支失败就整条组合跳过，不拿成功支顶替。
+      const branchSamples: SteelBranchSampling[] = []
       let failure: string | undefined
-      for (const elementId of elementIds) {
-        const tuple = forces.table.get(elementId)
-        if (tuple === undefined) {
-          failure = `单元 ${elementId} 没有局部端力（可能是壳/桁架单元或结果缺段）`
+      for (const evaluation of source.evaluations) {
+        const suffix = branchSuffix(evaluation.branch)
+        if (evaluation.table === undefined) {
+          failure = `组合 ${combinationName}${suffix}：${evaluation.reason ?? '没有局部端力'}`
           break
         }
-        let end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
-        try {
-          end = { i: sectionForcesFromTuple(tuple, 'i'), j: sectionForcesFromTuple(tuple, 'j') }
-        } catch (error) {
-          failure = `单元 ${elementId} 端力元组非法：${error instanceof Error ? error.message : String(error)}`
+        const elementSamples: SteelBranchSampling['elementSamples'] = []
+        let branchFailure: string | undefined
+        for (const elementId of elementIds) {
+          const tuple = evaluation.table.get(elementId)
+          if (tuple === undefined) {
+            branchFailure = `单元 ${elementId} 没有局部端力（可能是壳/桁架单元或结果缺段）`
+            break
+          }
+          let end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
+          try {
+            end = { i: sectionForcesFromTuple(tuple, 'i'), j: sectionForcesFromTuple(tuple, 'j') }
+          } catch (error) {
+            branchFailure = `单元 ${elementId} 端力元组非法：${error instanceof Error ? error.message : String(error)}`
+            break
+          }
+          const geometry = geometryOf(elementId)
+          if (!geometry.ok) {
+            branchFailure = geometry.reason
+            break
+          }
+          const loads = combinationLineLoads(document, member.id, combinationName, geometry.axes)
+          if (loads.failure !== undefined) {
+            // 组合语义不支持线荷载还原：显式跳过该组合，不把非线性的端力组合
+            // 与线性累加的线荷载拼成一条假平衡曲线。
+            branchFailure = loads.failure
+            break
+          }
+          const sample = sampleStationForces({
+            length: geometry.length,
+            endForces: end,
+            load: loads.load,
+            warnings: loads.warnings,
+          })
+          if (!sample.ok) {
+            branchFailure = `单元 ${elementId}：${sample.reason}`
+            break
+          }
+          elementSamples.push({ elementId, sample, end, length: geometry.length })
+        }
+        if (branchFailure !== undefined) {
+          failure = `组合 ${combinationName}${suffix}：${branchFailure}`
           break
         }
-        const geometry = geometryOf(elementId)
-        if (!geometry.ok) {
-          failure = geometry.reason
+        const first = elementSamples[0]
+        const last = elementSamples[elementSamples.length - 1]
+        if (first === undefined || last === undefined) {
+          failure = `组合 ${combinationName}${suffix}：构件没有可用单元`
           break
         }
-        const loads = combinationLineLoads(document, member.id, combinationName, geometry.axes)
-        if (loads.failure !== undefined) {
-          // 组合语义不支持线荷载还原：显式跳过该组合，不把非线性的端力组合
-          // 与线性累加的线荷载拼成一条假平衡曲线。
-          failure = loads.failure
-          break
-        }
-        const sample = sampleStationForces({
-          length: geometry.length,
-          endForces: end,
-          load: loads.load,
-          warnings: loads.warnings,
+        const hasSpanLoad = elementSamples.some((entry) => entry.sample.hasSpanLoad)
+        const nCompression = Math.max(0, -first.end.i.N, -last.end.j.N)
+        const eulerX = nCompression > 0 ? (Math.PI * Math.PI * context.elasticModulus * context.section.A) / (1.1 * context.lambdaX * context.lambdaX) : Number.POSITIVE_INFINITY
+        const eulerY = nCompression > 0 ? (Math.PI * Math.PI * context.elasticModulus * context.section.A) / (1.1 * context.lambdaY * context.lambdaY) : Number.POSITIVE_INFINITY
+        const beta = momentFactorsOf({
+          mxi: first.end.i.Mw,
+          mxj: last.end.j.Mw,
+          myi: first.end.i.Mv,
+          myj: last.end.j.Mv,
+          betaMx: context.resolved.betaMx ?? context.resolved.Cm,
+          betaMy: context.resolved.betaMy ?? context.resolved.Cm,
+          betaT: context.resolved.betaT,
+          hasSpanLoad,
+          nRatioX: Number.isFinite(eulerX) ? nCompression / eulerX : 0,
+          nRatioY: Number.isFinite(eulerY) ? nCompression / eulerY : 0,
         })
-        if (!sample.ok) {
-          failure = `单元 ${elementId}：${sample.reason}`
-          break
-        }
-        elementSamples.push({ elementId, sample, end, length: geometry.length })
+        branchSamples.push({ evaluation, elementSamples, first, last, hasSpanLoad, beta })
       }
       if (failure !== undefined) {
-        comboFailures.push(`组合 ${combinationName}：${failure}`)
+        comboFailures.push(failure)
         continue
       }
-      const first = elementSamples[0]
-      const last = elementSamples[elementSamples.length - 1]
-      if (first === undefined || last === undefined) {
-        comboFailures.push(`组合 ${combinationName}：构件没有可用单元`)
-        continue
-      }
-      const hasSpanLoad = elementSamples.some((entry) => entry.sample.hasSpanLoad)
-      const nCompression = Math.max(0, -first.end.i.N, -last.end.j.N)
-      const eulerX = nCompression > 0 ? (Math.PI * Math.PI * context.elasticModulus * context.section.A) / (1.1 * context.lambdaX * context.lambdaX) : Number.POSITIVE_INFINITY
-      const eulerY = nCompression > 0 ? (Math.PI * Math.PI * context.elasticModulus * context.section.A) / (1.1 * context.lambdaY * context.lambdaY) : Number.POSITIVE_INFINITY
-      const beta = momentFactorsOf({
-        mxi: first.end.i.Mw,
-        mxj: last.end.j.Mw,
-        myi: first.end.i.Mv,
-        myj: last.end.j.Mv,
-        betaMx: context.resolved.betaMx ?? context.resolved.Cm,
-        betaMy: context.resolved.betaMy ?? context.resolved.Cm,
-        betaT: context.resolved.betaT,
-        hasSpanLoad,
-        nRatioX: Number.isFinite(eulerX) ? nCompression / eulerX : 0,
-        nRatioY: Number.isFinite(eulerY) ? nCompression / eulerY : 0,
-      })
-      comboContexts.set(combinationName, {
-        beta,
-        hasSpanLoad,
-        seismic: seismicMap.get(combinationName) ?? { hasSeismic: false, basis: [] },
-        warnings: elementSamples.flatMap((entry) => entry.sample.warnings),
-      })
-      let offset = 0
-      for (const entry of elementSamples) {
-        for (const stationForces of entry.sample.stations) {
-          const absolute = offset + stationForces.station
-          const ratio = absolute / (memberLength ?? absolute)
-          const key = absolute.toFixed(6)
-          let record = stationRecords.get(key)
-          if (record === undefined) {
-            record = { station: absolute, ratio, byCombination: new Map() }
-            stationRecords.set(key, record)
+      for (const branch of branchSamples) {
+        const { evaluation } = branch
+        comboContexts.set(evaluation.key, {
+          beta: branch.beta,
+          hasSpanLoad: branch.hasSpanLoad,
+          seismic: seismicMap.get(combinationName) ?? { hasSeismic: false, basis: [] },
+          warnings: branch.elementSamples.flatMap((entry) => entry.sample.warnings),
+        })
+        let offset = 0
+        for (const entry of branch.elementSamples) {
+          for (const stationForces of entry.sample.stations) {
+            const absolute = offset + stationForces.station
+            const ratio = absolute / (memberLength ?? absolute)
+            const key = absolute.toFixed(6)
+            let record = stationRecords.get(key)
+            if (record === undefined) {
+              record = { station: absolute, ratio, byCombination: new Map() }
+              stationRecords.set(key, record)
+            }
+            record.byCombination.set(evaluation.key, {
+              station: absolute,
+              ratio,
+              N: stationForces.N,
+              Mx: stationForces.Mx,
+              My: stationForces.My,
+              Vy: stationForces.Vy,
+              Vz: stationForces.Vz,
+              T: stationForces.T,
+            })
           }
-          record.byCombination.set(combinationName, {
-            station: absolute,
-            ratio,
-            N: stationForces.N,
-            Mx: stationForces.Mx,
-            My: stationForces.My,
-            Vy: stationForces.Vy,
-            Vz: stationForces.Vz,
-            T: stationForces.T,
-          })
+          offset += entry.length
         }
-        offset += entry.length
       }
     }
     if (stationRecords.size === 0) {
@@ -954,135 +1160,207 @@ export function runSteelDesign(
     const stationResults: SteelStationResult[] = []
     let memberClass: SectionClass = context.resolved.sectionClass === 'auto' ? 'S1' : context.resolved.sectionClass
     let governing: GoverningCheck | null = null
-    for (const record of [...stationRecords.values()].sort((a, b) => a.station - b.station)) {
-      const combinationResults: StationCombinationResult[] = []
-      for (const combinationName of requested) {
-        const forces = record.byCombination.get(combinationName)
-        if (forces === undefined) continue
-        const comboContext = comboContexts.get(combinationName)
-        if (comboContext === undefined) continue
-        let stationClass: SectionClass
-        if (context.resolved.sectionClass !== 'auto') {
-          stationClass = context.resolved.sectionClass
-        } else {
-          const classification = classificationAt(
-            context.section.shape,
-            context.role,
-            context.section,
-            context.strength,
+    // 一支的现有验算逻辑（截面分类 → 判据），包络组合对 min/max 各调用一次。
+    const evaluateBranch = (
+      combinationName: string,
+      forces: StationForceRecord,
+      comboContext: CombinationContext,
+      branch: EnvelopeBranchName | undefined,
+    ): SteelBranchOutcome => {
+      let stationClass: SectionClass
+      if (context.resolved.sectionClass !== 'auto') {
+        stationClass = context.resolved.sectionClass
+      } else {
+        const classification = classificationAt(
+          context.section.shape,
+          context.role,
+          context.section,
+          context.strength,
+          forces,
+        )
+        if (isClassificationError(classification)) {
+          return {
+            branch,
             forces,
-          )
-          if (isClassificationError(classification)) {
-            combinationResults.push({
-              combination: combinationName,
-              seismic: comboContext.seismic.hasSeismic,
-              gammaRE: 1,
-              N: forces.N,
-              Mx: forces.Mx,
-              My: forces.My,
-              Vy: forces.Vy,
-              Vz: forces.Vz,
-              T: forces.T,
-              checks: [
-                {
-                  id: 'gb50017-2017.3.5.1',
-                  label: '截面分类',
-                  provision: 'GB 50017-2017 3.5.1 / 表 3.5.1',
-                  mandatory: [],
-                  status: 'skipped',
-                  dc: null,
-                  inputs: { combination: combinationName },
-                  reason: `截面分类失败：${classification.error}`,
-                },
-              ],
-              dc: null,
-              governingCheckId: null,
-            })
-            continue
-          }
-          stationClass = classification.sectionClass
-        }
-        memberClass = worseClass(memberClass, stationClass)
-        if (stationClass === 'S5') {
-          combinationResults.push({
-            combination: combinationName,
-            seismic: comboContext.seismic.hasSeismic,
-            gammaRE: 1,
-            N: forces.N,
-            Mx: forces.Mx,
-            My: forces.My,
-            Vy: forces.Vy,
-            Vz: forces.Vz,
-            T: forces.T,
             checks: [
               {
-                id: 'gb50017-2017.8.4.1',
-                label: '截面分类 S5',
-                provision: 'GB 50017-2017 8.4.1 / 8.4.2',
-                mandatory: ['GB 55006-2021 4.1.2'],
+                id: 'gb50017-2017.3.5.1',
+                label: '截面分类',
+                provision: 'GB 50017-2017 3.5.1 / 表 3.5.1',
+                mandatory: [],
                 status: 'skipped',
                 dc: null,
-                inputs: { combination: combinationName, sectionClass: stationClass },
-                reason:
-                  '截面宽厚比达到 S5：GB 50017-2017 8.4.2 要求用有效截面法计算承载力，' +
-                  '首版未实现；已显式跳过该站，不按全截面算（那会偏不安全）。',
+                inputs: { combination: combinationName },
+                reason: `截面分类失败：${classification.error}`,
               },
             ],
+            gammaRE: 1,
             dc: null,
             governingCheckId: null,
-          })
-          continue
+            shortCircuit: true,
+          }
         }
-        const checkMember = checkMemberAt(context, stationClass)
-        const checkContext: CheckContext = {
-          member: checkMember,
-          forces: {
-            station: forces.station,
-            ratio: forces.ratio,
-            N: forces.N,
-            Mx: forces.Mx,
-            My: forces.My,
-            Vy: forces.Vy,
-            Vz: forces.Vz,
-          },
-          beta: comboContext.beta,
-          combination: combinationName,
-          seismic: comboContext.seismic.hasSeismic,
-          considerSeismic: state.preferences.considerSeismic,
-          spanLoadKind: comboContext.hasSpanLoad ? 'uniform' : 'none',
+        stationClass = classification.sectionClass
+      }
+      memberClass = worseClass(memberClass, stationClass)
+      if (stationClass === 'S5') {
+        return {
+          branch,
+          forces,
+          checks: [
+            {
+              id: 'gb50017-2017.8.4.1',
+              label: '截面分类 S5',
+              provision: 'GB 50017-2017 8.4.1 / 8.4.2',
+              mandatory: ['GB 55006-2021 4.1.2'],
+              status: 'skipped',
+              dc: null,
+              inputs: { combination: combinationName, sectionClass: stationClass },
+              reason:
+                '截面宽厚比达到 S5：GB 50017-2017 8.4.2 要求用有效截面法计算承载力，' +
+                '首版未实现；已显式跳过该站，不按全截面算（那会偏不安全）。',
+            },
+          ],
+          gammaRE: 1,
+          dc: null,
+          governingCheckId: null,
+          shortCircuit: true,
         }
-        const checks = runChecksForStation(checkContext)
-        const folded = foldChecks(checks)
-        combinationResults.push({
-          combination: combinationName,
-          seismic: comboContext.seismic.hasSeismic,
-          gammaRE: checks[0]?.inputs['gammaRE'] === undefined ? 1 : Number(checks[0].inputs['gammaRE']),
+      }
+      const checkMember = checkMemberAt(context, stationClass)
+      const checkContext: CheckContext = {
+        member: checkMember,
+        forces: {
+          station: forces.station,
+          ratio: forces.ratio,
           N: forces.N,
           Mx: forces.Mx,
           My: forces.My,
           Vy: forces.Vy,
           Vz: forces.Vz,
-          T: forces.T,
-          checks,
+        },
+        beta: comboContext.beta,
+        combination: combinationName,
+        seismic: comboContext.seismic.hasSeismic,
+        considerSeismic: state.preferences.considerSeismic,
+        spanLoadKind: comboContext.hasSpanLoad ? 'uniform' : 'none',
+      }
+      const checks = runChecksForStation(checkContext)
+      const folded = foldChecks(checks)
+      return {
+        branch,
+        forces,
+        checks,
+        gammaRE: checks[0]?.inputs['gammaRE'] === undefined ? 1 : Number(checks[0].inputs['gammaRE']),
+        dc: folded.dc,
+        governingCheckId: folded.governingCheckId,
+        shortCircuit: false,
+      }
+    }
+    for (const record of [...stationRecords.values()].sort((a, b) => a.station - b.station)) {
+      const combinationResults: StationCombinationResult[] = []
+      for (const combinationName of requested) {
+        const source = combinationSources.get(combinationName)
+        if (source === undefined) continue
+        const outcomes: SteelBranchOutcome[] = []
+        let missing = false
+        for (const evaluation of source.evaluations) {
+          const forces = record.byCombination.get(evaluation.key)
+          const comboContext = comboContexts.get(evaluation.key)
+          if (forces === undefined || comboContext === undefined) {
+            missing = true
+            break
+          }
+          outcomes.push(evaluateBranch(combinationName, forces, comboContext, evaluation.branch))
+        }
+        if (missing || outcomes.length === 0) continue
+        if (source.kind === 'static') {
+          const outcome = outcomes[0]!
+          const comboContext = comboContexts.get(source.evaluations[0]!.key)!
+          combinationResults.push({
+            combination: combinationName,
+            combinationKind: 'static',
+            seismic: comboContext.seismic.hasSeismic,
+            gammaRE: outcome.gammaRE,
+            N: outcome.forces.N,
+            Mx: outcome.forces.Mx,
+            My: outcome.forces.My,
+            Vy: outcome.forces.Vy,
+            Vz: outcome.forces.Vz,
+            T: outcome.forces.T,
+            checks: outcome.checks,
+            dc: outcome.dc,
+            governingCheckId: outcome.governingCheckId,
+          })
+          for (const check of outcome.checks) {
+            if (check.dc === null || !Number.isFinite(check.dc)) continue
+            if (governing === null || check.dc > governing.dc) {
+              governing = {
+                memberId: member.id,
+                station: outcome.forces.station,
+                ratio: outcome.forces.ratio,
+                combination: combinationName,
+                combinationKind: 'static',
+                checkId: check.id,
+                checkLabel: check.label,
+                provision: check.provision,
+                dc: check.dc,
+                demand: { value: check.demand ?? Number.NaN },
+                capacity: { value: check.capacity ?? Number.NaN },
+                seismic: comboContext.seismic.hasSeismic,
+                gammaRE: outcome.gammaRE,
+              }
+            }
+          }
+          continue
+        }
+        const merged = mergeEnvelopeChecks(combinationName, outcomes)
+        const chosen = merged.governing
+        const chosenContext =
+          comboContexts.get(
+            source.evaluations.find((evaluation) => evaluation.branch === chosen.branch)?.key ??
+              source.evaluations[0]!.key,
+          ) ?? comboContexts.get(source.evaluations[0]!.key)!
+        const folded = foldChecks(merged.checks)
+        combinationResults.push({
+          combination: combinationName,
+          combinationKind: 'envelope',
+          envelopeBranch: chosen.branch,
+          seismic: chosenContext.seismic.hasSeismic,
+          gammaRE: chosen.gammaRE,
+          N: chosen.forces.N,
+          Mx: chosen.forces.Mx,
+          My: chosen.forces.My,
+          Vy: chosen.forces.Vy,
+          Vz: chosen.forces.Vz,
+          T: chosen.forces.T,
+          checks: merged.checks,
           dc: folded.dc,
           governingCheckId: folded.governingCheckId,
         })
-        for (const check of checks) {
+        for (const check of merged.checks) {
           if (check.dc === null || !Number.isFinite(check.dc)) continue
           if (governing === null || check.dc > governing.dc) {
+            const branchOutcome = outcomes.find(
+              (outcome) => outcome.branch === check.envelopeBranch,
+            )
             governing = {
               memberId: member.id,
-              station: forces.station,
-              ratio: forces.ratio,
+              station: chosen.forces.station,
+              ratio: chosen.forces.ratio,
               combination: combinationName,
+              combinationKind: 'envelope',
+              ...(check.envelopeBranch === undefined
+                ? {}
+                : { envelopeBranch: check.envelopeBranch }),
               checkId: check.id,
               checkLabel: check.label,
               provision: check.provision,
               dc: check.dc,
               demand: { value: check.demand ?? Number.NaN },
               capacity: { value: check.capacity ?? Number.NaN },
-              seismic: comboContext.seismic.hasSeismic,
-              gammaRE: checks[0]?.inputs['gammaRE'] === undefined ? 1 : Number(checks[0].inputs['gammaRE']),
+              seismic: chosenContext.seismic.hasSeismic,
+              gammaRE: branchOutcome?.gammaRE ?? 1,
             }
           }
         }
@@ -1149,6 +1427,16 @@ export function runSteelDesign(
     '强度验算按毛截面（An=A、Wn=W）；有螺栓孔等净截面削弱时必须另行按净截面复核（GB 55006-2021 4.1.5）。',
     '抗震调整：只在组合被识别为含地震作用且首选项「考虑抗震调整」打开时乘 γRE；' +
       '稳定取 0.80、强度取 0.75（两本规范不一致时取更严者），依据写在每条判据 inputs 里。',
+    ...(envelopeCombinationNames.length === 0
+      ? []
+      : [
+          '包络组合（ADR-0075）：' +
+            envelopeCombinationNames.map((name) => `「${name}」`).join('、') +
+            ' 是含反应谱的 linear-add 逐分量 min/max 包络。本插件把 min/max 两支分别代入原有验算，' +
+            '逐站/逐判据取更不利的一支（失败 > 跳过 > 通过；同档取较大 D/C）；任一支配置缺失时整条组合' +
+            '显式跳过并写入 warnings，不补零、不拿另一支顶替。结果中用 combinationKind="envelope" 与 ' +
+            'envelopeBranch 标明包络语义；它不代表某个单一真实受力状态。',
+        ]),
   ]
   return {
     documentGuid: document.guid,

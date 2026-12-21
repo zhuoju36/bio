@@ -3,7 +3,14 @@ import { test } from 'node:test'
 
 import { runTimberDesign, TimberDesignError } from './design.ts'
 import { defaultPreferences } from './preferences.ts'
-import { fakeAnalysis, testDocument } from './test-support.ts'
+import {
+  BEAM,
+  COLUMN,
+  fakeAnalysis,
+  testDocument,
+  testDocumentWithEnvelope,
+  testEnvelopeRun,
+} from './test-support.ts'
 import type { TimberSidecar } from './types.ts'
 
 function state(overrides: Partial<TimberSidecar> = {}): TimberSidecar {
@@ -154,4 +161,99 @@ test('非标准组合时挠度不生成，体系限制里明确提示', () => {
   const result = runTimberDesign(fakeAnalysis({ document }), state())
   assert.equal(result.members.some((member) => member.memberChecks.length > 0), false)
   assert.ok(result.systemChecks.some((entry) => entry.id === 'gb50005-2017.5.2.9' && entry.status === 'skipped'))
+})
+
+
+/* ─────────────── ADR-0075：含反应谱的包络组合（min/max 两支最不利） ─────────────── */
+
+/** 比夹具柱端力更不利（N=−400 kN、Mx=60 kN·m）的 min 支。 */
+const STRONGER_COLUMN = [400e3, 0, 0, 0, 0, -60e3, -400e3, 0, 0, 0, 0, 60e3] as const
+
+test('包络组合：min/max 两支分别验算，逐判据取更不利；普通组合不回归', () => {
+  const result = runTimberDesign(
+    fakeAnalysis({
+      document: testDocumentWithEnvelope(),
+      run: testEnvelopeRun({
+        min: { column: STRONGER_COLUMN, beam: BEAM },
+        max: { column: COLUMN, beam: BEAM },
+      }),
+    }),
+    state(),
+  )
+  assert.deepEqual([...result.combinations].sort(), ['C1', 'C2', 'E1'])
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  const normalC1 = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'C1',
+  )
+  const envelope = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'E1',
+  )
+  assert.ok(normalC1 !== undefined && envelope !== undefined)
+  assert.equal(normalC1.combinationKind, 'static')
+  assert.equal(envelope.combinationKind, 'envelope')
+  // min 支（N=−400、Mx=60）更不利 → 包络控制支应为 min。
+  assert.equal(envelope.envelopeBranch, 'min')
+  const c1Check = normalC1.checks.find((check) => check.id === 'gb50005-2017.5.3.2-1')
+  const envelopeCheck = envelope.checks.find((check) => check.id === 'gb50005-2017.5.3.2-1')
+  assert.ok(c1Check !== undefined && envelopeCheck !== undefined)
+  assert.equal(envelopeCheck.envelopeBranch, 'min')
+  assert.ok((envelopeCheck.dc ?? 0) > (c1Check.dc ?? 0))
+  const meta = envelopeCheck.inputs['envelope'] as
+    | { readonly governingBranch?: string; readonly branches?: readonly { readonly branch: string }[] }
+    | undefined
+  assert.equal(meta?.governingBranch, 'min')
+  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
+  // 普通组合控制项仍是 C2 挠度（不回归）。
+  const beam = result.members.find((member) => member.memberId === 2)
+  assert.equal(beam?.governing?.combination, 'C2')
+  assert.equal(beam?.governing?.combinationKind, 'static')
+  assert.ok(result.notes.some((note) => note.includes('包络组合（ADR-0075）')))
+})
+
+test('包络组合的标准组合挠度：构件级判据也标为包络并保留 min/max 溯源', () => {
+  const result = runTimberDesign(
+    fakeAnalysis({
+      document: testDocumentWithEnvelope('characteristic'),
+      run: testEnvelopeRun({ min: { column: COLUMN, beam: BEAM }, max: { column: COLUMN, beam: BEAM } }),
+    }),
+    state(),
+  )
+  const beam = result.members.find((member) => member.memberId === 2)
+  assert.ok(beam !== undefined)
+  const normalC2 = beam.memberChecks.find((entry) => entry.combination === 'C2')
+  const envelope = beam.memberChecks.find((entry) => entry.combination === 'E1')
+  assert.ok(normalC2 !== undefined && envelope !== undefined)
+  assert.equal(normalC2.combinationKind, 'static')
+  assert.equal(normalC2.checks[0]?.envelopeBranch, undefined)
+  assert.equal(envelope.combinationKind, 'envelope')
+  assert.equal(envelope.envelopeBranch, 'min')
+  const check = envelope.checks[0]
+  assert.ok(check !== undefined)
+  assert.equal(check.id, 'gb50005-2017.5.2.9')
+  assert.equal(check.envelopeBranch, 'min')
+  assert.equal(check.status, 'pass')
+  const meta = check.inputs['envelope'] as
+    | { readonly governingBranch?: string; readonly branches?: readonly { readonly branch: string }[] }
+    | undefined
+  assert.equal(meta?.governingBranch, 'min')
+  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
+})
+
+test('包络组合缺支端力：整条组合显式跳过并给原因，不补零、不拿另一支顶替', () => {
+  const result = runTimberDesign(
+    fakeAnalysis({ document: testDocumentWithEnvelope(), run: testEnvelopeRun({ min: null }) }),
+    state(),
+  )
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  assert.ok(
+    column.warnings.some(
+      (warning) => warning.includes('组合 E1（min 支）') && warning.includes('缺少局部端力'),
+    ),
+  )
+  const all = column.stations.flatMap((station) => station.combinations)
+  assert.equal(all.some((combination) => combination.combination === 'E1'), false)
+  assert.equal(column.memberChecks.some((entry) => entry.combination === 'E1'), false)
+  assert.ok(all.some((combination) => combination.combination === 'C1'))
 })

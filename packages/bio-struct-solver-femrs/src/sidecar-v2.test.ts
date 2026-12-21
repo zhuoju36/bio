@@ -29,6 +29,10 @@ interface FakeSidecarConfig {
   readonly maxOpsPerChunk?: number
   readonly maxResultValuesPerRead?: number
   readonly elements?: readonly string[]
+  /** 握手是否声明 `modal.mode-forces`（新 sidecar 0.3.2+）。 */
+  readonly modalModeForces?: boolean
+  /** 故意返回错位的逐模偏移（检验适配层不按错位下标读取）。 */
+  readonly badModeForceOffsets?: boolean
 }
 
 /** 进程内 Node 假 sidecar：实现协议 v2 最小命令面，不需要 Rust 二进制。 */
@@ -37,6 +41,8 @@ function fakeSidecarScript(config: FakeSidecarConfig = {}): string {
     maxOpsPerChunk: 2,
     maxResultValuesPerRead: 4,
     elements: ['frame3d', 'shell4', 'link'],
+    modalModeForces: false,
+    badModeForceOffsets: false,
     ...config,
   }
   return [
@@ -77,7 +83,7 @@ function fakeSidecarScript(config: FakeSidecarConfig = {}): string {
     '      capabilities: {',
     "        analysis: ['linear', 'modal'],",
     '        elements: cfg.elements,',
-    "        features: ['result.element-forces', 'result.auto-constrained', 'result.auto-local-axes', 'result.mass'],",
+    "        features: ['result.element-forces', 'result.auto-constrained', 'result.auto-local-axes', 'result.mass', 'frame3d.density', 'modal.participation'].concat(cfg.modalModeForces ? ['modal.mode-forces'] : []),",
     '        limits: { maxOpsPerChunk: cfg.maxOpsPerChunk, maxResultValuesPerRead: cfg.maxResultValuesPerRead },',
     '      },',
     '    });',
@@ -142,6 +148,50 @@ function fakeSidecarScript(config: FakeSidecarConfig = {}): string {
     "  if (req.type === 'solve') {",
     '    if (cfg.errorOnSolve) {',
     "      fail('solve_failed', 'solve rejected (test)');",
+    '      return;',
+    '    }',
+    "    if (req.analysis === 'modal') {",
+    "      if (req.options && Object.prototype.hasOwnProperty.call(req.options, 'includeModeForces')) {",
+    "        if (!cfg.modalModeForces) {",
+    "          fail('invalid_options', \"invalid options for analysis 'modal': unknown field includeModeForces\");",
+    '          return;',
+    '        }',
+    "        if (req.options.includeModeForces !== true) {",
+    "          fail('invalid_options', 'includeModeForces must be true');",
+    '          return;',
+    '        }',
+    '      }',
+    "      const wantForces = !!(req.options && req.options.includeModeForces === true);",
+    '      const columns = [];',
+    '      resultColumns = {};',
+    '      const add = (name, dtype, values) => {',
+    '        columns.push({ name, dtype, length: values.length });',
+    '        resultColumns[name] = { dtype, values };',
+    '      };',
+    "      add('frequencies', 'f64', [1, 2]);",
+    "      add('eigenvalues', 'f64', [Math.pow(2 * Math.PI, 2), Math.pow(4 * Math.PI, 2)]);",
+    "      add('modes', 'f64', [1,0,0,0,0,0,0,0,0,0,0,0, 0,1,0,0,0,0,0,0,0,0,0,0]);",
+    "      add('participation.factors', 'f64', [1,0,0,1,0,0]);",
+    "      add('participation.effectiveMass', 'f64', [1,0,0,1,0,0]);",
+    "      add('participation.cumulativeRatio', 'f64', [1,0,0]);",
+    "      add('participation.cumulativeRatios', 'f64', [0.6,0,0,1,0,0]);",
+    "      add('participation.totalMass', 'f64', [2,0,0]);",
+    "      const meta = { numModes: 2, modeLength: 12, iterations: 5, converged: true, participation: { numModes: 2, numDirs: 3 } };",
+    '      if (wantForces) {',
+    "        add('elementIds', 'u32', [1]);",
+    "        add('elementForceOffsets', 'u32', [0,12]);",
+    "        add('modeElementForceOffsets', 'u32', cfg.badModeForceOffsets ? [0,12,23] : [0,12,24]);",
+    '        const m1 = new Array(12).fill(0); m1[0] = 1; m1[1] = 0.5; m1[6] = -1;',
+    '        const m2 = new Array(12).fill(0); m2[0] = 2; m2[2] = 3; m2[6] = 1;',
+    "        add('modeElementForces', 'f64', m1.concat(m2));",
+    '        const r1 = new Array(12).fill(0); r1[0] = 10; r1[1] = 20;',
+    '        const r2 = new Array(12).fill(0); r2[0] = 5; r2[1] = -7;',
+    "        add('modeReactions', 'f64', r1.concat(r2));",
+    "        meta.elementTypes = ['frame3d'];",
+    "        meta.elementBases = ['local'];",
+    "        meta.modeForces = { included: true, numModes: 2, elementForcesAvailable: true, reactionsAvailable: true, reactionDofs: [0,1], omittedReactionDofs: [], omitted: [{quantity:'element-stresses', reason:'not in scope'}, {quantity:'von-mises', reason:'not in scope'}] };",
+    '      }',
+    "      ok({ type: 'result.open', resultId: 'res-1', analysis: 'modal', kernelVersion: 'fake-v2-0.9.3', timingMs: 1.2, columns, meta });",
     '      return;',
     '    }',
     "    if (req.analysis !== 'linear') {",
@@ -240,6 +290,75 @@ function beamAlongX(): AnalysisModel {
         type: 'linear-static',
         spec: { type: 'linear-static' },
         forces: [{ node: 2, dof: 2, value: -1000 }],
+      },
+    ],
+  }
+}
+
+/** 给梁补质量密度（模态 / 反应谱必需）。 */
+function withDensity(model: AnalysisModel, density = 7850): AnalysisModel {
+  return {
+    ...model,
+    elements: model.elements.map((element) => ({
+      ...element,
+      props: { ...element.props, density, material: '钢' },
+    })),
+  }
+}
+
+/** 梁 + 模态工况（假 sidecar 的模态结果与两阶频率 1 / 2 Hz 对应）。 */
+function modalBeamModel(): AnalysisModel {
+  return {
+    ...withDensity(beamAlongX()),
+    cases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+      },
+    ],
+  }
+}
+
+/** 梁 + 模态 + 反应谱工况（X 向一条线性加速度谱）。 */
+function spectrumBeamModel(): AnalysisModel {
+  const base = modalBeamModel()
+  return {
+    ...base,
+    cases: [
+      ...(base.cases ?? []),
+      {
+        name: '反应谱',
+        type: 'response-spectrum',
+        spec: {
+          type: 'response-spectrum',
+          modalCase: '模态',
+          spectrum: {
+            kind: 'inline',
+            points: [
+              { period: 0.1, value: 2 },
+              { period: 2, value: 0.5 },
+            ],
+            valueKind: 'acceleration',
+            interpolation: 'linear',
+          },
+          combination: 'srss',
+          damping: 0.05,
+          maxModes: 2,
+          directions: [
+            {
+              dir: 0,
+              spectrum: {
+                points: [
+                  { period: 0.1, value: 2 },
+                  { period: 2, value: 0.5 },
+                ],
+                interpolation: 'linear',
+                kind: 'acceleration',
+              },
+            },
+          ],
+        },
       },
     ],
   }
@@ -444,6 +563,90 @@ test('S1 原生后端：缺必需结果列时显式失败（不补 0）', async 
     await assert.rejects(
       () => solver.solve(beamAlongX()),
       /缺少必需列 displacements/,
+    )
+  } finally {
+    await native.close()
+  }
+})
+
+test('S1 原生后端（新 sidecar 特性 modal.mode-forces）：RSA 请求逐模力并得到端力/反力幅值', async () => {
+  const native = new FemrsNativeBackend({
+    binaryPath: process.execPath,
+    args: ['-e', fakeSidecarScript({ modalModeForces: true })],
+    handshakeTimeoutMs: 2_000,
+    requestTimeoutMs: 5_000,
+  })
+  try {
+    const solver = new FemrsSolver({ backends: [native] })
+    const outcome = await solver.solveCase(spectrumBeamModel(), '反应谱')
+    assert.equal(outcome.kind, 'response-spectrum')
+    if (outcome.kind !== 'response-spectrum') throw new Error('unreachable')
+    const amplitude = outcome.responseSpectrum.byDirection[0]!.amplitude
+    assert.ok(amplitude.endForces, '新 sidecar 应经 includeModeForces 返回逐模端力')
+    assert.ok(amplitude.reactions, '新 sidecar 应经 includeModeForces 返回逐模反力')
+    assert.deepEqual(Array.from(amplitude.endForces!.elementIds), [1])
+    assert.deepEqual(Array.from(amplitude.endForces!.offsets), [0, 12])
+    assert.deepEqual(amplitude.endForces!.bases, ['local'])
+    assert.deepEqual(amplitude.endForces!.types, ['frame3d'])
+    assert.equal(amplitude.omissions.length, 0)
+
+    const sa1 = 2 + (0.5 - 2) * ((1 - 0.1) / (2 - 0.1))
+    const sa2 = 2 + (0.5 - 2) * ((0.5 - 0.1) / (2 - 0.1))
+    const q1 = sa1 / (2 * Math.PI) ** 2
+    const q2 = sa2 / (2 * Math.PI * 2) ** 2
+    assert.ok(Math.abs(amplitude.endForces!.values[0]! - Math.hypot(q1, 2 * q2)) < 1e-12)
+    assert.ok(Math.abs(amplitude.endForces!.values[2]! - Math.hypot(0, 3 * q2)) < 1e-12)
+    assert.ok(Math.abs(amplitude.reactions![0]! - Math.hypot(10 * q1, 5 * q2)) < 1e-12)
+    assert.ok(Math.abs(amplitude.reactions![1]! - Math.hypot(20 * q1, 7 * q2)) < 1e-12)
+  } finally {
+    await native.close()
+  }
+})
+
+test('S1 原生后端（旧 sidecar 缺 modal.mode-forces）：不发 includeModeForces，降级为显式 omissions', async () => {
+  // 假 sidecar 的旧口径：未声明 modal.mode-forces 且对 includeModeForces 报
+  // invalid_options（模拟旧内核选项结构的 deny_unknown_fields）。
+  const native = new FemrsNativeBackend({
+    binaryPath: process.execPath,
+    args: ['-e', fakeSidecarScript()],
+    handshakeTimeoutMs: 2_000,
+    requestTimeoutMs: 5_000,
+  })
+  try {
+    const solver = new FemrsSolver({ backends: [native] })
+    const outcome = await solver.solveCase(spectrumBeamModel(), '反应谱')
+    assert.equal(outcome.kind, 'response-spectrum')
+    if (outcome.kind !== 'response-spectrum') throw new Error('unreachable')
+    const amplitude = outcome.responseSpectrum.byDirection[0]!.amplitude
+    assert.equal(amplitude.endForces, undefined, '旧 sidecar 缺逐模力不得补零')
+    assert.equal(amplitude.reactions, undefined)
+    for (const quantity of ['end-forces', 'reactions'] as const) {
+      const omission = amplitude.omissions.find((item) => item.quantity === quantity)
+      assert.ok(omission, `应有 ${quantity} 的显式缺项`)
+      assert.match(omission.reason, /未提供|未恢复/)
+    }
+    // 位移幅值仍正常给出（降级只影响逐模力，不让整条 RSA 失败）。
+    assert.ok((outcome.responseSpectrum.combined[0] ?? 0) > 0)
+  } finally {
+    await native.close()
+  }
+})
+
+test('S1 原生后端：逐模端力偏移与长度不符时显式失败（不按错位下标读取）', async () => {
+  const native = new FemrsNativeBackend({
+    binaryPath: process.execPath,
+    args: [
+      '-e',
+      fakeSidecarScript({ modalModeForces: true, badModeForceOffsets: true }),
+    ],
+    handshakeTimeoutMs: 2_000,
+    requestTimeoutMs: 5_000,
+  })
+  try {
+    const solver = new FemrsSolver({ backends: [native] })
+    await assert.rejects(
+      () => solver.solveCase(spectrumBeamModel(), '反应谱'),
+      /modeElementForceOffsets|端力段长度/,
     )
   } finally {
     await native.close()

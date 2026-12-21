@@ -26,6 +26,7 @@ import type { StructMember, StructModel } from '@building-in-one/bio-struct-mode
 import type {
   FemrsArcLengthResult,
   FemrsBucklingResult,
+  FemrsModeForces,
   FemrsModalResult,
   FemrsNonlinearResult,
   FemrsPDeltaResult,
@@ -250,6 +251,8 @@ interface RecordedModel {
   gravity: number | undefined
   /** `solveModal` 收到的模态数（按调用顺序）。 */
   modalCalls: number[]
+  /** `solveModalWithForces` 收到的模态数（按调用顺序；旧产物没有该入口）。 */
+  modalWithForcesCalls: number[]
   /** `solveBuckling` 收到的模态数（按调用顺序）。 */
   bucklingCalls: number[]
   /** `solveNonlinear` 收到的参数（按调用顺序）。 */
@@ -290,6 +293,13 @@ function makeFakeModule(
     readonly endForces?: FakeEndForceSource
     /** `solveModal` 的返回值；缺省时调用会抛（说明适配层不该走那条路）。 */
     readonly modal?: FemrsModalResult
+    /**
+     * `solveModalWithForces` 的返回值。
+     *
+     * 提供时替身才暴露 `solveModalWithForces` 入口；缺省 = 模拟没有该入口的旧
+     * WASM 产物（反应谱应回退 `solveModal` 并给出显式 omissions）。
+     */
+    readonly modalWithForces?: FemrsModalResult
     /** `solveBuckling` 的返回值；缺省时调用会抛。 */
     readonly buckling?: FemrsBucklingResult
     /** `solveTransient` 的返回值；缺省时调用会抛。 */
@@ -473,6 +483,7 @@ function makeFakeModule(
     sectionDepths: { id: number; depth: number }[] = []
     gravity: number | undefined
     modalCalls: number[] = []
+    modalWithForcesCalls: number[] = []
     bucklingCalls: number[] = []
     nonlinearCalls: RecordedNonlinearCall[] = []
     arcLengthCalls: RecordedArcLengthCall[] = []
@@ -525,6 +536,12 @@ function makeFakeModule(
       if (options.withSolidStresses === false) {
         // 模拟没有实体应力出口的旧产物。
         ;(this as unknown as { solidStresses?: unknown }).solidStresses = undefined
+      }
+      if (options.modalWithForces === undefined) {
+        // 模拟没有 `solveModalWithForces` 的旧 WASM 产物（0.3.1 及更早）：
+        // 方法不存在，而不是抛错；反应谱应回退 solveModal 并给出显式 omissions。
+        ;(this as unknown as { solveModalWithForces?: unknown }).solveModalWithForces =
+          undefined
       }
       if (options.withSolidElements === false) {
         // 模拟早于 P5.1、没有实体单元构造入口的产物。
@@ -1001,6 +1018,21 @@ function makeFakeModule(
         ? options.modal
         : {
             ...options.modal,
+            autoLocalAxisNodes: options.autoLocalAxes.nodes,
+            autoLocalAxes: options.autoLocalAxes.axes,
+          }
+    }
+    solveModalWithForces(numModes: number): FemrsModalResult {
+      this.modalWithForcesCalls.push(numModes)
+      if (options.modalWithForces === undefined) {
+        throw new Error(
+          '替身模块没有配置逐模力模态结果：适配层不应在旧产物上调用 solveModalWithForces',
+        )
+      }
+      return options.autoLocalAxes === undefined
+        ? options.modalWithForces
+        : {
+            ...options.modalWithForces,
             autoLocalAxisNodes: options.autoLocalAxes.nodes,
             autoLocalAxes: options.autoLocalAxes.axes,
           }
@@ -5786,6 +5818,226 @@ test('反应谱：旧内核没有 participation 时显式失败（不用 Γ=1 �
   await assert.rejects(() => solver.solveCase(spectrumModel(), '反应谱'), /参与系数/)
 })
 
+
+/**
+ * 反应谱逐模力夹具：一单元 frame3d（局部 12 元组）、两阶，反力作用于前两个自由度。
+ *
+ * 端力 / 反力数值选得让两阶都有贡献，便于检查 SRSS 幅值确实来自逐模组合。
+ */
+function fakeSpectrumModeForces(
+  overrides: Partial<FemrsModeForces> = {},
+): FemrsModeForces {
+  const mode1 = new Float64Array(12)
+  mode1[0] = 1
+  mode1[1] = 0.5
+  mode1[6] = -1
+  const mode2 = new Float64Array(12)
+  mode2[0] = 2
+  mode2[2] = 3
+  mode2[6] = 1
+  const forces = new Float64Array(24)
+  forces.set(mode1, 0)
+  forces.set(mode2, 12)
+  const reactions = new Float64Array(24)
+  reactions[0] = 10
+  reactions[1] = 20
+  reactions[12] = 5
+  reactions[13] = -7
+  return {
+    included: true,
+    elementForcesAvailable: true,
+    reactionsAvailable: true,
+    elementIds: Uint32Array.from([1]),
+    elementForceOffsets: Uint32Array.from([0, 12]),
+    modeElementForces: forces,
+    modeElementForceOffsets: Uint32Array.from([0, 12, 24]),
+    modeReactions: reactions,
+    reactionDofs: Uint32Array.from([0, 1]),
+    omittedReactionDofs: Uint32Array.from([]),
+    omitted: [
+      { quantity: 'element-stresses', reason: '壳 / 实体应力不在本轮逐模恢复范围' },
+      { quantity: 'von-mises', reason: '等效应力本轮不提供' },
+    ],
+    ...overrides,
+  }
+}
+
+test('反应谱：模块有 solveModalWithForces 时用真实逐模端力/反力，SRSS 幅值与手算一致', async () => {
+  const modalWithForces: FemrsModalResult = {
+    ...fakeSpectrumModalResult(),
+    modeForces: fakeSpectrumModeForces(),
+  }
+  const { module, models } = makeFakeModule({
+    modal: fakeSpectrumModalResult(),
+    modalWithForces,
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const spectrum = await solveSpectrum(solver, spectrumModel())
+  assert.deepEqual(models[0]!.modalWithForcesCalls, [2], '应请求逐模力入口')
+  assert.deepEqual(models[0]!.modalCalls, [], '有逐模力入口时不应退回 solveModal')
+
+  const sa1 = 2 + (0.5 - 2) * ((1 - 0.1) / (2 - 0.1))
+  const sa2 = 2 + (0.5 - 2) * ((0.5 - 0.1) / (2 - 0.1))
+  const q1 = sa1 / (2 * Math.PI) ** 2
+  const q2 = sa2 / (2 * Math.PI * 2) ** 2
+
+  const amplitude = spectrum.byDirection[0]!.amplitude
+  assert.equal(amplitude.omissions.length, 0, '内核只省略应力类量，不应污染 RSA omissions')
+  assert.ok(amplitude.endForces, '应给出端力幅值')
+  assert.deepEqual(Array.from(amplitude.endForces!.elementIds), [1])
+  assert.deepEqual(Array.from(amplitude.endForces!.offsets), [0, 12])
+  assert.deepEqual(amplitude.endForces!.bases, ['local'])
+  assert.deepEqual(amplitude.endForces!.types, ['frame3d'])
+  const values = amplitude.endForces!.values
+  assert.equal(values.length, 12)
+  assert.ok(Math.abs(values[0]! - Math.hypot(1 * q1, 2 * q2)) < 1e-12)
+  assert.ok(Math.abs(values[1]! - Math.hypot(0.5 * q1, 0)) < 1e-12)
+  assert.ok(Math.abs(values[2]! - Math.hypot(0, 3 * q2)) < 1e-12)
+  assert.ok(Math.abs(values[6]! - Math.hypot(-1 * q1, 1 * q2)) < 1e-12)
+  assert.ok(Array.from(values).some((value) => value !== 0), '真实端力幅值应非零')
+
+  assert.ok(amplitude.reactions, '应给出反力幅值')
+  assert.equal(amplitude.reactions!.length, 12)
+  assert.ok(Math.abs(amplitude.reactions![0]! - Math.hypot(10 * q1, 5 * q2)) < 1e-12)
+  assert.ok(Math.abs(amplitude.reactions![1]! - Math.hypot(20 * q1, 7 * q2)) < 1e-12)
+  assert.ok(Array.from(amplitude.reactions!).some((value) => value !== 0))
+  assert.deepEqual(Array.from(amplitude.reactionDofs ?? []), [0, 1])
+
+  assert.ok(spectrum.amplitude.endForces, '多方向合成也应给出端力幅值')
+  assert.ok(spectrum.amplitude.reactions, '多方向合成也应给出反力幅值')
+  assert.equal(spectrum.amplitude.omissions.length, 0)
+})
+
+test('反应谱：旧模块没有 solveModalWithForces 时回退 solveModal 并显式省略逐模力', async () => {
+  const { module, models } = makeFakeModule({ modal: fakeSpectrumModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const spectrum = await solveSpectrum(solver, spectrumModel())
+  assert.deepEqual(models[0]!.modalCalls, [2], '旧产物应回退 solveModal')
+  assert.deepEqual(models[0]!.modalWithForcesCalls, [])
+  assert.equal(spectrum.modesUsed, 2, '缺逐模力不影响位移幅值组合')
+
+  const amplitude = spectrum.byDirection[0]!.amplitude
+  assert.equal(amplitude.endForces, undefined, '缺逐模力不得补空表或零表')
+  assert.equal(amplitude.reactions, undefined)
+  for (const quantity of ['end-forces', 'reactions'] as const) {
+    const omission = amplitude.omissions.find((item) => item.quantity === quantity)
+    assert.ok(omission, `应有 ${quantity} 的显式缺项`)
+    assert.match(omission.reason, /未提供|未恢复/)
+    assert.match(omission.reason, /不按 0 补|不能由位移幅值反推/)
+  }
+  // 位移幅值仍正常给出（降级只影响逐模力，不让整条 RSA 失败）。
+  const sa1 = 2 + (0.5 - 2) * ((1 - 0.1) / (2 - 0.1))
+  const q1 = sa1 / (2 * Math.PI) ** 2
+  assert.ok(Math.abs(spectrum.combined[0]! - q1) < 1e-12)
+})
+
+test('反应谱：modeForces.included=false 同样降级并说明原因，不产生虚假力包络', async () => {
+  const legacy: FemrsModalResult = {
+    ...fakeSpectrumModalResult(),
+    modeForces: {
+      included: false,
+      elementForcesAvailable: false,
+      reactionsAvailable: false,
+    },
+  }
+  const { module } = makeFakeModule({ modal: legacy })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const spectrum = await solveSpectrum(solver, spectrumModel())
+  const amplitude = spectrum.byDirection[0]!.amplitude
+  assert.equal(amplitude.endForces, undefined)
+  assert.equal(amplitude.reactions, undefined)
+  for (const quantity of ['end-forces', 'reactions'] as const) {
+    const omission = amplitude.omissions.find((item) => item.quantity === quantity)
+    assert.ok(omission)
+    assert.match(omission.reason, /included=false/)
+  }
+})
+
+test('反应谱：内核标记逐模端力/反力不可用时原样透传原因，不补零', async () => {
+  const unavailable: FemrsModeForces = {
+    included: true,
+    elementForcesAvailable: false,
+    reactionsAvailable: false,
+    omitted: [
+      { quantity: 'mode-element-forces', reason: '逐模端力超过单表上限 2000000，整表省略' },
+      { quantity: 'mode-reactions', reason: '模型含倾斜纯板/纯膜，本轮不恢复逐模反力' },
+    ],
+  }
+  const modalWithForces: FemrsModalResult = {
+    ...fakeSpectrumModalResult(),
+    modeForces: unavailable,
+  }
+  const { module } = makeFakeModule({ modal: fakeSpectrumModalResult(), modalWithForces })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const spectrum = await solveSpectrum(solver, spectrumModel())
+  const amplitude = spectrum.byDirection[0]!.amplitude
+  assert.equal(amplitude.endForces, undefined)
+  assert.equal(amplitude.reactions, undefined)
+  const reasons = amplitude.omissions.map((item) => `${item.quantity}:${item.reason}`).join(' | ')
+  assert.match(reasons, /end-forces:逐模端力超过单表上限/)
+  assert.match(reasons, /reactions:模型含倾斜纯板/)
+})
+
+test('反应谱：逐模端力单元顺序 / 模态偏移错位时显式失败', async () => {
+  const badOrder: FemrsModalResult = {
+    ...fakeSpectrumModalResult(),
+    modeForces: fakeSpectrumModeForces({ elementIds: Uint32Array.from([2]) }),
+  }
+  const first = makeFakeModule({ modal: fakeSpectrumModalResult(), modalWithForces: badOrder })
+  const firstSolver = new FemrsSolver({ load: () => first.module as never })
+  await assert.rejects(
+    () => firstSolver.solveCase(spectrumModel(), '反应谱'),
+    /单元顺序不一致/,
+  )
+
+  const badOffsets: FemrsModalResult = {
+    ...fakeSpectrumModalResult(),
+    modeForces: fakeSpectrumModeForces({
+      modeElementForceOffsets: Uint32Array.from([0, 12]),
+    }),
+  }
+  const second = makeFakeModule({ modal: fakeSpectrumModalResult(), modalWithForces: badOffsets })
+  const secondSolver = new FemrsSolver({ load: () => second.module as never })
+  await assert.rejects(
+    () => secondSolver.solveCase(spectrumModel(), '反应谱'),
+    /modeElementForceOffsets/,
+  )
+})
+
+test('反应谱：原生 meta.elementTypes / elementBases 与模型派生口径不一致时显式失败', async () => {
+  const badMeta: FemrsModalResult = {
+    ...fakeSpectrumModalResult(),
+    modeForces: fakeSpectrumModeForces({
+      elementTypes: ['shell4'],
+      elementBases: ['global'],
+    }),
+  }
+  const { module } = makeFakeModule({
+    modal: fakeSpectrumModalResult(),
+    modalWithForces: badMeta,
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () => solver.solveCase(spectrumModel(), '反应谱'),
+    /elementTypes\[0\]=shell4/,
+  )
+})
+
+test('模态：普通 modal 分析仍走 solveModal（不请求逐模力），旧行为不变', async () => {
+  const { module, models } = makeFakeModule({
+    modal: fakeModalResult(),
+    modalWithForces: { ...fakeModalResult(), modeForces: fakeSpectrumModeForces() },
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(modalModel()).then(toLegacyResult)
+  assert.deepEqual(models[0]!.modalCalls, [3], '普通模态仍走 solveModal')
+  assert.deepEqual(models[0]!.modalWithForcesCalls, [], '普通模态不请求逐模力')
+  assert.ok(result.modal)
+})
 
 test('反应谱：模态的 massParticipation 由参与系数归一化得到', async () => {
   const { module } = makeFakeModule({ modal: fakeSpectrumModalResult() })

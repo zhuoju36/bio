@@ -110,7 +110,9 @@ import type {
   Restraint,
   SolveOptions,
   SolveResult,
+  SpectrumAmplitudeOmission,
   SpectrumOutcome,
+  SpectrumModeForces,
   StagedSolveInput,
   StagedSolveResult,
   StagedSolveStageOutcome,
@@ -2908,7 +2910,7 @@ export class FemrsSolver implements StructSolverService {
 
     const modalOutcome = await backend.solve({
       program: femrsModel.program,
-      call: { analysis: 'modal', numModes: requestedModes },
+      call: { analysis: 'modal', numModes: requestedModes, includeModeForces: true },
     })
     if (modalOutcome.analysis !== 'modal') {
       throw new Error('femrs 模态求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
@@ -2922,7 +2924,11 @@ export class FemrsSolver implements StructSolverService {
           '或改用 modal 分析。',
       )
     }
-    const outcome = computeSpectrumResponse(modal, spectrumOptions)
+    // 逐模端力 / 反力（ADR-0075）：内核只在 0.3.2+（WASM `solveModalWithForces` /
+    // sidecar `modal.mode-forces`）提供；旧内核由下面映射成显式 omissions，位移
+    // 幅值照常给出，不因缺逐模力而失败，也不补零。
+    const modeForces = spectrumModeForcesOf(modalOutcome.result, model)
+    const outcome = computeSpectrumResponse(modal, spectrumOptions, modeForces)
     // 特征值迭代未收敛时，频率/振型精度不足，但结果仍有参考价值：
     // 不隐藏，也不静默当成已收敛（与 modal 摘要的口径一致）。
     return modal.converged
@@ -8188,6 +8194,333 @@ function modalOutcomeOf(result: FemrsModalResult): ModalOutcome {
             return { direction: dir as 0 | 1 | 2, ratios }
           }),
         }),
+  }
+}
+
+/**
+ * 把内核模态结果的 `modeForces`（WASM `solveModalWithForces` / sidecar
+ * `includeModeForces`）映射成分析层的 {@link SpectrumModeForces}（ADR-0075）。
+ *
+ * 映射规则：
+ *  - 内核未提供（旧 WASM 没有 `solveModalWithForces`、旧 sidecar 没有
+ *    `modal.mode-forces`，或 `modeForces.included=false`）：写成**显式**的
+ *    `end-forces` / `reactions` omissions，不补空表、不补零、不硬失败；
+ *  - 端力：校验 CSR 偏移 / 逐模态偏移 / 单元顺序 / 覆盖整个模型，然后按模型
+ *    逐单元派生 `bases` 与 `types`（与静力端力同一 {@link endForceBasisOf} 口径：
+ *    frame3d 局部 12 元组、truss / shell / plate / membrane / solid / link 全局；
+ *    不假设全表 12 元组）。原生 sidecar 的 `meta.elementTypes` / `elementBases`
+ *    若存在，逐单元核对派生结果；
+ *  - 反力：校验 `modeReactions` 长度 = 模态数 × 总自由度数、`reactionDofs`
+ *    下标范围，原样传递 `omittedReactionDofs`（未恢复的弹簧支座自由度）；
+ *  - 内核 `omitted` 里与 RSA 输出量相关的条目（`mode-element-forces` /
+ *    `mode-reactions` / `spring-reactions`）映射到 `end-forces` / `reactions`；
+ *    `element-stresses` / `von-mises` 不属于本层输出量，不写入 omissions。
+ */
+function spectrumModeForcesOf(
+  result: FemrsModalResult,
+  model: AnalysisModel,
+): SpectrumModeForces {
+  const modeForces = result.modeForces
+  const modeCount = result.modes.length
+  const omissions: SpectrumAmplitudeOmission[] = []
+  const appendOmission = (
+    quantity: SpectrumAmplitudeOmission['quantity'],
+    reason: string,
+  ): void => {
+    if (omissions.some((item) => item.quantity === quantity && item.reason === reason)) return
+    omissions.push({ quantity, reason })
+  }
+
+  if (modeForces === undefined || modeForces.included !== true) {
+    const prefix =
+      modeForces === undefined
+        ? 'femrs 内核未提供逐模端力/反力恢复（旧 WASM 产物没有 solveModalWithForces，' +
+          '或原生 sidecar 未声明 modal.mode-forces）'
+        : 'femrs 内核本次求解未恢复逐模端力/反力（modeForces.included=false，例如只调用了 solveModal）'
+    return {
+      omissions: [
+        {
+          quantity: 'end-forces',
+          reason: `${prefix}：端力幅值整量省略，不按 0 补，也不能由位移幅值反推。`,
+        },
+        {
+          quantity: 'reactions',
+          reason: `${prefix}：反力幅值整量省略，不按 0 补，也不能由位移幅值反推。`,
+        },
+      ],
+    }
+  }
+  if (modeForces.numModes !== undefined && modeForces.numModes !== modeCount) {
+    throw new Error(
+      `femrs 结果的 modeForces.numModes=${String(modeForces.numModes)} 与模态阶数 ` +
+        `${modeCount} 不一致：无法按同阶逐模力组合。`,
+    )
+  }
+
+  // 内核显式缺项：只映射本轮 RSA 输出的两个量。
+  const mappedQuantityOf = (
+    quantity: string,
+  ): SpectrumAmplitudeOmission['quantity'] | undefined => {
+    switch (quantity) {
+      case 'element-stresses':
+      case 'von-mises':
+        return undefined
+      case 'mode-element-forces':
+        return 'end-forces'
+      case 'mode-reactions':
+      case 'spring-reactions':
+        return 'reactions'
+      default:
+        if (quantity.includes('reaction')) return 'reactions'
+        if (quantity.includes('force')) return 'end-forces'
+        return undefined
+    }
+  }
+  for (const omission of modeForces.omitted ?? []) {
+    if (typeof omission.quantity !== 'string' || typeof omission.reason !== 'string') {
+      throw new Error(
+        'femrs 结果的 modeForces.omitted 条目必须是 {quantity, reason} 字符串对象。',
+      )
+    }
+    const quantity = mappedQuantityOf(omission.quantity)
+    if (quantity !== undefined) appendOmission(quantity, omission.reason)
+  }
+
+  const elementCount = model.elements.length
+  const ndof = result.modes[0]?.length ?? model.nodes.length * model.dofs
+
+  // ── 逐模端力 ──────────────────────────────────────────────
+  let endForces: ElementLocalEndForces[] | undefined
+  if (modeForces.elementForcesAvailable === true) {
+    const elementIds = modeForces.elementIds
+    const elementForceOffsets = modeForces.elementForceOffsets
+    const modeElementForces = modeForces.modeElementForces
+    const modeElementForceOffsets = modeForces.modeElementForceOffsets
+    if (
+      elementIds === undefined ||
+      elementForceOffsets === undefined ||
+      modeElementForces === undefined ||
+      modeElementForceOffsets === undefined
+    ) {
+      throw new Error(
+        'femrs 结果的 modeForces 标记逐模端力可用（elementForcesAvailable=true），但缺少 ' +
+          'elementIds / elementForceOffsets / modeElementForces / modeElementForceOffsets。',
+      )
+    }
+    if (elementIds.length !== elementCount) {
+      throw new Error(
+        `femrs 逐模端力表覆盖 ${elementIds.length} 个单元，与模型单元数 ${elementCount} 不符：` +
+          '无法为每个单元标注端力口径与类型。',
+      )
+    }
+    // 单元顺序必须与分析模型一致（内核承诺「顺序 = 模型单元顺序」，且端力段
+    // 的下标就是 elementIds 的下标；顺序错位会把 A 单元的力标到 B 单元上）。
+    for (let index = 0; index < elementCount; index += 1) {
+      const expected = model.elements[index]!
+      if (elementIds[index] !== expected.id) {
+        throw new Error(
+          `femrs 逐模端力第 ${index + 1} 个单元 id ${String(elementIds[index])} 与模型 ` +
+            `单元顺序不一致（期望 ${expected.id}）：不能按错位下标解释端力。`,
+        )
+      }
+    }
+    if (elementForceOffsets.length !== elementCount + 1) {
+      throw new Error(
+        `femrs 逐模端力的 elementForceOffsets 长度 ${elementForceOffsets.length} ` +
+          `与单元数 ${elementCount} 不符（应为单元数 + 1）。`,
+      )
+    }
+    if (elementForceOffsets[0] !== 0) {
+      throw new Error(
+        `femrs 逐模端力的 elementForceOffsets 首元素为 ${String(elementForceOffsets[0])}，应恒为 0。`,
+      )
+    }
+    for (let index = 0; index < elementCount; index += 1) {
+      if (elementForceOffsets[index]! > elementForceOffsets[index + 1]!) {
+        throw new Error(
+          `femrs 逐模端力的 elementForceOffsets 在单元 ${String(elementIds[index])} 处不单调。`,
+        )
+      }
+    }
+    const perMode = elementForceOffsets[elementCount]!
+    if (modeElementForceOffsets.length !== modeCount + 1) {
+      throw new Error(
+        `femrs 逐模端力的 modeElementForceOffsets 长度 ${modeElementForceOffsets.length} ` +
+          `与模态数 ${modeCount} 不符（应为模态数 + 1）。`,
+      )
+    }
+    if (modeElementForceOffsets[0] !== 0) {
+      throw new Error(
+        `femrs 逐模端力的 modeElementForceOffsets 首元素为 ` +
+          `${String(modeElementForceOffsets[0])}，应恒为 0。`,
+      )
+    }
+    for (let mode = 0; mode < modeCount; mode += 1) {
+      const start = modeElementForceOffsets[mode]!
+      const end = modeElementForceOffsets[mode + 1]!
+      if (start > end || end > modeElementForces.length) {
+        throw new Error(
+          `femrs 逐模端力在第 ${mode + 1} 阶的模态偏移越界：${start}..${end} ` +
+            `（modeElementForces 长度 ${modeElementForces.length}）。`,
+        )
+      }
+      if (end - start !== perMode) {
+        throw new Error(
+          `femrs 逐模端力第 ${mode + 1} 阶的段长度 ${end - start} 与单元端力总长 ` +
+            `${perMode} 不一致：无法逐分量组合。`,
+        )
+      }
+    }
+    if (modeElementForceOffsets[modeCount] !== modeElementForces.length) {
+      throw new Error(
+        `femrs 逐模端力 modeElementForceOffsets 末元素 ` +
+          `${String(modeElementForceOffsets[modeCount])} 与 modeElementForces 长度 ` +
+          `${modeElementForces.length} 不一致。`,
+      )
+    }
+
+    // 口径 / 类型从分析模型派生（WASM 不返回 elementTypes/elementBases）；与静力
+    // 端力共用 endForceBasisOf，保证混合单元模型逐单元口径一致。
+    const bases: ElementEndForceBasis[] = []
+    const types: string[] = []
+    for (const element of model.elements) {
+      bases.push(endForceBasisOf(element.id, element.type, 'linear'))
+      types.push(element.type)
+    }
+    const metaTypes = modeForces.elementTypes
+    const metaBases = modeForces.elementBases
+    if ((metaTypes === undefined) !== (metaBases === undefined)) {
+      throw new Error(
+        'femrs 结果的 modeForces.elementTypes / elementBases 必须同时出现或同时缺省。',
+      )
+    }
+    if (metaTypes !== undefined && metaBases !== undefined) {
+      if (metaTypes.length !== elementCount || metaBases.length !== elementCount) {
+        throw new Error(
+          `femrs 结果的 modeForces.elementTypes / elementBases 长度必须等于单元数 ` +
+            `${elementCount}（实际 ${metaTypes.length} / ${metaBases.length}）。`,
+        )
+      }
+      for (let index = 0; index < elementCount; index += 1) {
+        if (metaTypes[index] !== types[index]) {
+          throw new Error(
+            `femrs 结果的 elementTypes[${index}]=${String(metaTypes[index])} 与模型单元 ` +
+              `${model.elements[index]!.id} 的类型 ${String(types[index])} 不一致：` +
+              '拒绝按错位类型解释端力。',
+          )
+        }
+        if (metaBases[index] !== bases[index]) {
+          throw new Error(
+            `femrs 结果的 elementBases[${index}]=${String(metaBases[index])} 与模型单元 ` +
+              `${model.elements[index]!.id} 的端力口径 ${String(bases[index])} 不一致：` +
+              '拒绝按错位口径解释端力。',
+          )
+        }
+      }
+    }
+
+    const offsets = Uint32Array.from(elementForceOffsets)
+    const elementIdsCopy = Uint32Array.from(elementIds)
+    endForces = []
+    for (let mode = 0; mode < modeCount; mode += 1) {
+      const start = modeElementForceOffsets[mode]!
+      // 拷贝每阶端力：内核 getter / 侧车缓存可能在后续调用中失效。
+      const values = modeElementForces.slice(start, start + perMode)
+      endForces.push({
+        values,
+        offsets,
+        elementIds: elementIdsCopy,
+        bases,
+        types,
+      })
+    }
+  } else {
+    if (
+      (modeForces.elementIds?.length ?? 0) > 0 ||
+      (modeForces.modeElementForces?.length ?? 0) > 0
+    ) {
+      throw new Error(
+        'femrs 结果的 modeForces 标记逐模端力不可用（elementForcesAvailable=false），' +
+          '但仍带有端力数据：协议矛盾，拒绝猜测哪一份可信。',
+      )
+    }
+    if (!omissions.some((item) => item.quantity === 'end-forces')) {
+      appendOmission(
+        'end-forces',
+        'femrs 内核标记逐模端力不可用（elementForcesAvailable=false）且未给出原因：' +
+          '端力幅值整量省略，不按 0 补。',
+      )
+    }
+  }
+
+  // ── 逐模支座反力 ──────────────────────────────────────────
+  let reactions: Float64Array[] | undefined
+  let reactionDofs: Uint32Array | undefined
+  let omittedReactionDofs: Uint32Array | undefined
+  if (modeForces.reactionsAvailable === true) {
+    const flat = modeForces.modeReactions
+    if (flat === undefined) {
+      throw new Error(
+        'femrs 结果的 modeForces 标记逐模反力可用（reactionsAvailable=true），但缺少 modeReactions。',
+      )
+    }
+    if (flat.length !== modeCount * ndof) {
+      throw new Error(
+        `femrs 逐模反力长度 ${flat.length} 与「模态数 × 总自由度数」` +
+          `（${modeCount} × ${ndof}）不一致。`,
+      )
+    }
+    if (modeForces.reactionDofs !== undefined) {
+      reactionDofs = Uint32Array.from(modeForces.reactionDofs)
+      for (const dof of reactionDofs) {
+        if (dof >= ndof) {
+          throw new Error(
+            `femrs 逐模反力的 reactionDofs 含越界自由度 ${String(dof)}（总自由度数 ${ndof}）。`,
+          )
+        }
+      }
+    }
+    if (modeForces.omittedReactionDofs !== undefined) {
+      omittedReactionDofs = Uint32Array.from(modeForces.omittedReactionDofs)
+      for (const dof of omittedReactionDofs) {
+        if (dof >= ndof) {
+          throw new Error(
+            `femrs 逐模反力的 omittedReactionDofs 含越界自由度 ${String(dof)}` +
+              `（总自由度数 ${ndof}）。`,
+          )
+        }
+      }
+    }
+    reactions = []
+    for (let mode = 0; mode < modeCount; mode += 1) {
+      reactions.push(flat.slice(mode * ndof, (mode + 1) * ndof))
+    }
+  } else {
+    if ((modeForces.modeReactions?.length ?? 0) > 0) {
+      throw new Error(
+        'femrs 结果的 modeForces 标记逐模反力不可用（reactionsAvailable=false），' +
+          '但仍带有反力数据：协议矛盾，拒绝猜测哪一份可信。',
+      )
+    }
+    if (!omissions.some((item) => item.quantity === 'reactions')) {
+      appendOmission(
+        'reactions',
+        'femrs 内核标记逐模反力不可用（reactionsAvailable=false）且未给出原因：' +
+          '反力幅值整量省略，不按 0 补。',
+      )
+    }
+  }
+
+  return {
+    ...(endForces === undefined ? {} : { endForces }),
+    ...(reactions === undefined
+      ? {}
+      : {
+          reactions,
+          ...(reactionDofs === undefined ? {} : { reactionDofs }),
+          ...(omittedReactionDofs === undefined ? {} : { omittedReactionDofs }),
+        }),
+    ...(omissions.length === 0 ? {} : { omissions }),
   }
 }
 

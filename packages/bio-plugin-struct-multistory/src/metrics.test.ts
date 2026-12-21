@@ -8,6 +8,7 @@ import type {
   CaseResult,
   CoordinateMemberV8,
   DocumentV8CoordinateSource,
+  EnvelopeCaseResult,
   GroupV7,
   MetricResult,
   MetricSkip,
@@ -486,4 +487,105 @@ test('drift-ratio 的 MetricSpec 与纯函数同一口径（注册表里拿到�
     storeyDriftRatioMetric.compute(doc, model, result),
     storeyDriftRatios(doc, model, result),
   )
+})
+
+
+/* ─────────── ADR-0075：含反应谱的包络组合（min/max 两支最不利） ─────────── */
+
+function envelopeOf(min: CaseResult, max: CaseResult): EnvelopeCaseResult {
+  return {
+    kind: 'envelope',
+    min,
+    max,
+    governing: max,
+    sources: [
+      { name: '恒载', factor: 1, kind: 'static' },
+      { name: 'RSA1', factor: 1, kind: 'response-spectrum' },
+    ],
+    omissions: [],
+  }
+}
+
+test('drift-ratio 包络：min/max 两支分别代入并取较大值，标签区分普通组合与包络', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+  const base = solveResult({
+    恒载: [0, 0, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0],
+  })
+  const result = {
+    ...base,
+    combinations: {
+      C1: { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.04, 0, 0, 0, 0, 0]) },
+      E1: envelopeOf(
+        { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0]) },
+        { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.06, 0, 0, 0, 0, 0]) },
+      ),
+    },
+  }
+  const values = valuesOf(storeyDriftRatios(doc, model, result))
+  assert.deepEqual(
+    values.map((value) => value.caseName),
+    ['恒载', 'C1', 'E1（包络最不利）'],
+  )
+  const envelope = values.find((value) => value.caseName === 'E1（包络最不利）')
+  assert.ok(envelope !== undefined)
+  // max(0.02, 0.06)/4 = 0.015；不是只取 governing（governing=max，同值但标签可验证）。
+  assert.equal(envelope.value, 0.015)
+  assert.equal(values.some((value) => value.caseName === 'E1'), false)
+})
+
+test('drift-ratio 包络：min 支更大时也取较大值，不偏取 max', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+  const base = solveResult({})
+  const result = {
+    ...base,
+    combinations: {
+      E1: envelopeOf(
+        { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.08, 0, 0, 0, 0, 0]) },
+        { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0]) },
+      ),
+    },
+  }
+  const values = valuesOf(storeyDriftRatios(doc, model, result))
+  const envelope = values.find((value) => value.caseName === 'E1（包络最不利）')
+  assert.ok(envelope !== undefined)
+  assert.equal(envelope.value, 0.02)
+})
+
+test('drift-ratio 包络缺支位移：显式 skipped 并说明是哪一支缺失，不补零、不只用另一支', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+  const base = solveResult({
+    恒载: [0, 0, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0],
+  })
+  const result = {
+    ...base,
+    combinations: {
+      E1: envelopeOf(
+        {},
+        { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.06, 0, 0, 0, 0, 0]) },
+      ),
+    },
+  }
+  const results = storeyDriftRatios(doc, model, result)
+  const envelopeValues = valuesOf(results).filter(
+    (value) => value.caseName === 'E1（包络最不利）',
+  )
+  assert.equal(envelopeValues.length, 0)
+  const skip = skipsOf(results).find((entry) => entry.caseName === 'E1（包络最不利）')
+  assert.ok(skip !== undefined)
+  assert.match(skip.reason, /min 支没有位移结果/)
+  assert.match(skip.reason, /包络/)
+  // 普通工况不受影响。
+  assert.ok(valuesOf(results).some((value) => value.caseName === '恒载'))
 })

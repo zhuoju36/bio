@@ -39,9 +39,14 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import type {
+  EnvelopeCaseResult,
+  ProjectDocumentV8,
+  SolveResult,
+  SpectrumOutcome,
+} from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
-import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
+import type { AnalysisRun, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { DocumentSession } from './current-document.ts'
 import { buildWorkspace } from './model.ts'
@@ -560,6 +565,147 @@ function analysisWithResult(document: ProjectDocumentV8, overrides = {}) {
   })
 }
 
+/** 门式刚架 5 结点 × 6 自由度。 */
+const PORTAL_DOF_COUNT = 5 * 6
+
+function zeroArray(length: number): number[] {
+  return new Array<number>(length).fill(0)
+}
+
+function portalEndForces(values: number[]) {
+  return {
+    values: Float64Array.from(values),
+    offsets: Uint32Array.from([0, values.length]),
+    elementIds: Uint32Array.from([1]),
+    bases: ['local'] as const,
+    types: ['frame3d'] as const,
+  }
+}
+
+/** 一份完整的含 RSA 组合包络（用真实 SolveResult 形状测工具导出复用）。 */
+function envelopeResult(
+  omissions: EnvelopeCaseResult['omissions'] = [],
+): SolveResult {
+  const branch = (
+    displacements: number[],
+    reactions: number[],
+    endForces: number[],
+  ) => ({
+    displacements: Float64Array.from(displacements),
+    reactions: Float64Array.from(reactions),
+    localEndForces: portalEndForces(endForces),
+  })
+  const minDisplacements = zeroArray(PORTAL_DOF_COUNT)
+  const maxDisplacements = zeroArray(PORTAL_DOF_COUNT)
+  const governingDisplacements = zeroArray(PORTAL_DOF_COUNT)
+  minDisplacements[0] = -0.002
+  maxDisplacements[0] = 0.004
+  governingDisplacements[0] = 0.004
+  const minReactions = zeroArray(PORTAL_DOF_COUNT)
+  const maxReactions = zeroArray(PORTAL_DOF_COUNT)
+  const governingReactions = zeroArray(PORTAL_DOF_COUNT)
+  minReactions[5] = -100
+  maxReactions[5] = 300
+  governingReactions[5] = 300
+  const minEnd = zeroArray(12)
+  const maxEnd = zeroArray(12)
+  const governingEnd = zeroArray(12)
+  minEnd[0] = -10
+  maxEnd[0] = 30
+  governingEnd[0] = 30
+  return {
+    cases: {
+      恒载: {
+        kind: 'static',
+        result: {
+          displacements: Float64Array.from(zeroArray(PORTAL_DOF_COUNT)),
+          reactions: Float64Array.from(zeroArray(PORTAL_DOF_COUNT)),
+        },
+      },
+    },
+    combinations: {
+      包络: {
+        kind: 'envelope',
+        min: branch(minDisplacements, minReactions, minEnd),
+        max: branch(maxDisplacements, maxReactions, maxEnd),
+        governing: branch(governingDisplacements, governingReactions, governingEnd),
+        sources: [
+          { name: '恒载', factor: 1.2, kind: 'static' },
+          { name: 'RSA-X', factor: 1, kind: 'response-spectrum' },
+        ],
+        omissions,
+      },
+    },
+    statuses: {},
+    problems: {},
+    provenance: {
+      solverId: 'stub-solver',
+      solverVersion: '0.0.0',
+      inputHash: 'fedcba98',
+      elementTypes: ['frame3d'],
+      timestamp: '2026-01-01T00:00:00.000Z',
+    },
+  }
+}
+
+/** 一份带正幅值端力 / 反力的 RSA 结果。 */
+function spectrumResult(): SolveResult {
+  const combined = zeroArray(PORTAL_DOF_COUNT)
+  combined[0] = 0.005
+  const endForces = portalEndForces(zeroArray(12))
+  endForces.values[0] = 123
+  const amplitude = {
+    endForces,
+    reactions: Float64Array.from(zeroArray(PORTAL_DOF_COUNT)),
+    omissions: [] as { quantity: 'end-forces' | 'reactions'; reason: string }[],
+  }
+  const spectrum: SpectrumOutcome = {
+    method: 'CQC',
+    dampingRatio: 0.05,
+    modesUsed: 3,
+    massRatioByDir: [0.93, 0.91, 0.4],
+    targetMassRatio: 0.9,
+    periodRange: { min: 0.05, max: 1.2 },
+    byDirection: [
+      {
+        dir: 0,
+        factor: 1,
+        modesUsed: 3,
+        massRatio: 0.93,
+        spectrumMax: 2.1,
+        modalResponses: [0.01, -0.004, 0.002],
+        combinedScalar: 0.011,
+        combos: Float64Array.from(combined),
+        maxDisplacement: 0.005,
+        amplitude,
+      },
+    ],
+    combined: Float64Array.from(combined),
+    directionalFactors: [{ dir: 0, factor: 1 }],
+    warnings: [],
+    amplitude,
+  }
+  return {
+    cases: {
+      'RSA-X': { kind: 'response-spectrum', responseSpectrum: spectrum },
+    },
+    combinations: {},
+    statuses: {},
+    problems: {},
+    provenance: {
+      solverId: 'stub-solver',
+      solverVersion: '0.0.0',
+      inputHash: 'spectrum-input',
+      elementTypes: ['frame3d'],
+      timestamp: '2026-01-01T00:00:00.000Z',
+    },
+  }
+}
+
+function analysisWithRun(document: ProjectDocumentV8, run: AnalysisRun) {
+  return analysisWithResult(document, { result: () => run })
+}
+
 test('导出结果：写进项目目录，内容是该工况的 CSV，返回相对路径与字节数', async () => {
   const doc = documentNamed('结果导出')
   const harness = createHarness(analysisWithResult(doc))
@@ -582,6 +728,99 @@ test('导出结果：写进项目目录，内容是该工况的 CSV，返回相�
     assert.equal(outcome.value['bytes'], Buffer.byteLength(written, 'utf8'))
     assert.match(written, /# 结点位移/u)
     assert.match(written, /恒载/u)
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('导出结果：含 RSA 组合包络按逐分量 min/max/governing 导出，不套静力四表', async () => {
+  const doc = documentNamed('包络导出')
+  const run = sampleRun({ result: envelopeResult() })
+  const harness = createHarness(analysisWithRun(doc, run))
+  try {
+    const id = harness.addProject('proj-envelope', doc)
+    harness.session.noteOpened(doc, id)
+
+    const outcome = await call(harness, 'struct.export_results', {
+      path: 'envelope.csv',
+      case: '包络',
+    })
+    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+    if (!outcome.ok) return
+    assert.equal(outcome.value['case'], '包络')
+    const written = readFileSync(
+      join(harness.projectDir('proj-envelope'), 'envelope.csv'),
+      'utf8',
+    )
+    assert.match(written, /# 组合包络信息/u)
+    assert.match(written, /min = S − R/u)
+    assert.match(written, /# 结点位移包络（逐分量 min\/max\/governing）/u)
+    assert.match(written, /# 单元端力包络（局部坐标，逐分量 min\/max\/governing）/u)
+    assert.match(written, /# 支座反力包络（逐分量 min\/max\/governing）/u)
+    assert.match(written, /包络,1,0,0,0,UX,-0\.002,0\.004,0\.004,m/u)
+    assert.equal(written.includes('# 平衡'), false, '包络不套用普通静力组合的平衡表')
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('导出结果：包络缺项时返回可操作错误，不写残缺 CSV', async () => {
+  const doc = documentNamed('包络缺项')
+  const run = sampleRun({
+    result: envelopeResult([
+      {
+        quantity: 'end-forces',
+        reason: '内核未提供逐模端力恢复',
+        source: 'RSA-X',
+      },
+    ]),
+  })
+  const harness = createHarness(analysisWithRun(doc, run))
+  try {
+    const id = harness.addProject('proj-envelope-bad', doc)
+    harness.session.noteOpened(doc, id)
+
+    const outcome = await call(harness, 'struct.export_results', {
+      path: 'bad.csv',
+      case: '包络',
+    })
+    assert.equal(outcome.ok, false)
+    if (!outcome.ok) {
+      assert.match(outcome.error, /envelope-incomplete/u)
+      assert.match(outcome.error, /内核未提供逐模端力恢复/u)
+      assert.match(outcome.error, /不会截断缺项或按 0 补齐/u)
+    }
+    assert.equal(
+      existsSync(join(harness.projectDir('proj-envelope-bad'), 'bad.csv')),
+      false,
+    )
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('导出结果：独立 RSA 工况导出幅值表并标明幅值、无符号（复用新 CSV 语义）', async () => {
+  const doc = documentNamed('RSA 导出')
+  const run = sampleRun({ result: spectrumResult() })
+  const harness = createHarness(analysisWithRun(doc, run))
+  try {
+    const id = harness.addProject('proj-rsa', doc)
+    harness.session.noteOpened(doc, id)
+
+    const outcome = await call(harness, 'struct.export_results', {
+      path: 'rsa.csv',
+      case: 'RSA-X',
+    })
+    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+    if (!outcome.ok) return
+    assert.equal(outcome.value['case'], 'RSA-X')
+    const written = readFileSync(join(harness.projectDir('proj-rsa'), 'rsa.csv'), 'utf8')
+    assert.match(written, /# 反应谱信息/u)
+    assert.match(written, /幅值、无符号/u)
+    assert.match(written, /# 结点位移幅值（无符号）/u)
+    assert.match(written, /# 单元端力幅值（局部坐标，无符号）/u)
+    assert.match(written, /1,0,0,0,0\.005,0,0,0,0,0/u)
+    assert.equal(written.includes('# 平衡'), false, '幅值结果不计算平衡')
   } finally {
     harness.cleanup()
   }

@@ -4,7 +4,16 @@ import test from 'node:test'
 import { ConcreteDesignError, runConcreteDesign } from './design.ts'
 import { emptySidecar } from './sidecar.ts'
 import { defaultPreferences } from './preferences.ts'
-import { fakeAnalysis, testDocument, testRun } from './test-support.ts'
+import {
+  C1_BEAM,
+  C1_COLUMN,
+  C2_BEAM,
+  C2_COLUMN,
+  fakeAnalysis,
+  testDocument,
+  testEnvelopeRun,
+  testRun,
+} from './test-support.ts'
 import type { LocalTuple } from './test-support.ts'
 import type { ConcreteSidecar } from './types.ts'
 
@@ -217,4 +226,90 @@ test('边界：覆盖项 b/h 只给一个或显式 null 时，另一个回落到
   const columnFallback = fallback.members.find((member) => member.memberId === 1)
   assert.equal(columnFallback?.b, 0.5)
   assert.equal(columnFallback?.h, 0.5)
+})
+
+
+/* ─────────────── ADR-0075：含反应谱的包络组合（min/max 两支最不利） ─────────────── */
+
+test('包络组合：min/max 两支分别验算，逐判据取更不利；普通组合不回归', () => {
+  const document = testDocument({ combinations: ['C1', 'C2', 'E1'] })
+  const result = runConcreteDesign(
+    fakeAnalysis({ document, run: testEnvelopeRun() }),
+    state(),
+  )
+  assert.deepEqual([...result.combinations].sort(), ['C1', 'C2', 'E1'])
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  const normalC1 = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'C1',
+  )
+  const normalC2 = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'C2',
+  )
+  const envelope = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'E1',
+  )
+  assert.ok(normalC1 !== undefined && normalC2 !== undefined && envelope !== undefined)
+  assert.equal(normalC1.combinationKind, 'static')
+  assert.equal(normalC2.combinationKind, 'static')
+  assert.equal(envelope.combinationKind, 'envelope')
+  // 柱在 C1 支的 D/C 更大 → 包络控制支应为 min，不能只看 max。
+  const c1Check = normalC1.checks.find((check) => check.id === 'gb50010-2010.6.2.17')
+  const c2Check = normalC2.checks.find((check) => check.id === 'gb50010-2010.6.2.17')
+  const envelopeCheck = envelope.checks.find((check) => check.id === 'gb50010-2010.6.2.17')
+  assert.ok(c1Check !== undefined && c2Check !== undefined && envelopeCheck !== undefined)
+  assert.equal(envelope.envelopeBranch, 'min')
+  assert.equal(envelopeCheck.envelopeBranch, 'min')
+  assert.ok((envelopeCheck.dc ?? 0) >= (c1Check.dc ?? 0))
+  assert.ok((envelopeCheck.dc ?? 0) >= (c2Check.dc ?? 0))
+  const meta = envelopeCheck.inputs['envelope'] as
+    | { readonly governingBranch?: string; readonly branches?: readonly { readonly branch: string }[] }
+    | undefined
+  assert.equal(meta?.governingBranch, 'min')
+  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
+  // 所需配筋取两支最大值，不悄悄只取控制支。
+  assert.ok((envelope.asRequired ?? 0) >= Math.max(normalC1.asRequired ?? 0, normalC2.asRequired ?? 0) - 1e-12)
+  assert.ok((envelope.asvRequired ?? 0) >= Math.max(normalC1.asvRequired ?? 0, normalC2.asvRequired ?? 0) - 1e-12)
+  assert.ok(result.notes.some((note) => note.includes('包络组合（ADR-0075）')))
+})
+
+test('包络组合：max 支更不利时控制项标为 max', () => {
+  const document = testDocument({ combinations: ['C1', 'C2', 'E1'] })
+  const result = runConcreteDesign(
+    fakeAnalysis({
+      document,
+      run: testEnvelopeRun({
+        min: { column: C2_COLUMN, beam: C2_BEAM },
+        max: { column: C1_COLUMN, beam: C1_BEAM },
+      }),
+    }),
+    state(),
+  )
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  const envelope = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'E1',
+  )
+  assert.ok(envelope !== undefined)
+  assert.equal(envelope.envelopeBranch, 'max')
+  const check = envelope.checks.find((item) => item.id === 'gb50010-2010.6.2.17')
+  assert.equal(check?.envelopeBranch, 'max')
+})
+
+test('包络组合缺支端力：整条组合显式跳过并给原因，不补零、不拿另一支顶替', () => {
+  const document = testDocument({ combinations: ['C1', 'C2', 'E1'] })
+  const result = runConcreteDesign(
+    fakeAnalysis({ document, run: testEnvelopeRun({ min: null }) }),
+    state(),
+  )
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  assert.ok(
+    column.warnings.some(
+      (warning) => warning.includes('组合 E1（min 支）') && warning.includes('缺少局部端力'),
+    ),
+  )
+  const all = column.stations.flatMap((station) => station.combinations)
+  assert.equal(all.some((combination) => combination.combination === 'E1'), false)
+  assert.ok(all.some((combination) => combination.combination === 'C1'))
 })

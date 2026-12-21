@@ -33,6 +33,8 @@ import type {
   FemrsBucklingResult,
   FemrsCatenaryResult,
   FemrsModalResult,
+  FemrsModeForces,
+  FemrsModeForceOmission,
   FemrsNonlinearResult,
   FemrsPDeltaResult,
   FemrsSolidStress,
@@ -177,12 +179,24 @@ const FEMRS_STAGED_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
   addLoad: ['node', 'comp', 'value'],
 }
 
-/** 求解调用 → 协议 `solve.options`。 */
-function optionsOf(call: FemrsSolveRequest['call']): Readonly<Record<string, unknown>> {
+/**
+ * 求解调用 → 协议 `solve.options`。
+ *
+ * `includeModeForces` 只能由调用方在**握手声明了 `modal.mode-forces`** 时置位；
+ * 旧 sidecar 的 `ModalOptionsDto` 是 `deny_unknown_fields`，多一个字段整个求解
+ * 都会被拒绝，所以这里由 {@link FemrsNativeBackend.solve} 按能力决定是否允许。
+ */
+function optionsOf(
+  call: FemrsSolveRequest['call'],
+  options: { readonly includeModeForces?: boolean } = {},
+): Readonly<Record<string, unknown>> {
   switch (call.analysis) {
     case 'linear':
       return call.gravity === undefined ? {} : { gravity: call.gravity }
     case 'modal':
+      return options.includeModeForces === true
+        ? { numModes: call.numModes, includeModeForces: true }
+        : { numModes: call.numModes }
     case 'buckling':
       return { numModes: call.numModes }
     case 'p-delta':
@@ -499,10 +513,16 @@ export class FemrsNativeBackend implements FemrsBackend {
         index += 1
       }
       await client.commitModel(modelId)
+      // 只有握手特性位声明了 modal.mode-forces 才敢把 includeModeForces 发出去：
+      // 旧 sidecar 的选项结构 deny_unknown_fields，盲发会让旧内核直接报错。
+      const includeModeForces =
+        call.analysis === 'modal' &&
+        call.includeModeForces === true &&
+        (info.capabilities?.features ?? []).includes('modal.mode-forces')
       opened = await client.solve({
         modelId,
         analysis: protocolAnalysis,
-        options: optionsOf(call),
+        options: optionsOf(call, { includeModeForces }),
       })
       const result = await reconstructResult(call.analysis, opened, client)
       // 保留模型与结果句柄，供本次求解后的派生查询（solid-stresses / tension-membrane）。
@@ -954,6 +974,285 @@ async function reconstructLinear(
   } as unknown as FemrsStaticResult
 }
 
+function parseUint32ArrayValue(value: unknown, where: string): Uint32Array {
+  if (!Array.isArray(value)) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `${where} 必须是整数数组（实际 ${typeof value}）。`,
+    )
+  }
+  const out = new Uint32Array(value.length)
+  for (let index = 0; index < value.length; index += 1) {
+    const entry = value[index]
+    if (
+      typeof entry !== 'number' ||
+      !Number.isInteger(entry) ||
+      entry < 0 ||
+      entry > 0xffff_ffff
+    ) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        `${where}[${index}]=${String(entry)} 必须是非负 u32 整数。`,
+      )
+    }
+    out[index] = entry
+  }
+  return out
+}
+
+function parseStringArrayValue(value: unknown, where: string): readonly string[] {
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `${where} 必须是字符串数组。`,
+    )
+  }
+  return value as readonly string[]
+}
+
+/**
+ * 重建 `meta.modeForces` 与逐模端力 / 反力列（ADR-0075；sidecar 0.3.2+）。
+ *
+ * `meta.modeForces` 缺省 = 本次求解没有请求或旧 sidecar 未提供逐模力：返回
+ * `undefined`，不补空数组/零表。存在时校验列成套、offsets / 长度一致；缺列或
+ * 错位显式报 `sidecar-protocol-invalid`。
+ */
+async function reconstructModalForces(
+  opened: FemrsV2ResultOpen,
+  reader: ColumnReader,
+  numModes: number,
+  nDofs: number,
+): Promise<FemrsModeForces | undefined> {
+  const raw = metaValue(opened, 'modeForces')
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      'result.open.meta.modeForces 必须是对象。',
+    )
+  }
+  const record = raw as Record<string, unknown>
+  const included = record['included']
+  if (typeof included !== 'boolean') {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      'result.open.meta.modeForces.included 必须是布尔值。',
+    )
+  }
+  if (!included) {
+    return { included: false, elementForcesAvailable: false, reactionsAvailable: false }
+  }
+  const metaModes = record['numModes']
+  if (typeof metaModes !== 'number' || !Number.isInteger(metaModes) || metaModes < 0) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      'result.open.meta.modeForces.numModes 必须是非负整数。',
+    )
+  }
+  if (metaModes !== numModes) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      `meta.modeForces.numModes=${String(metaModes)} 与 modes 行数 ${numModes} 不一致：` +
+        '不能按错位的模态数解释逐模力。',
+    )
+  }
+  const elementForcesAvailable = record['elementForcesAvailable']
+  const reactionsAvailable = record['reactionsAvailable']
+  for (const [key, value] of [
+    ['elementForcesAvailable', elementForcesAvailable],
+    ['reactionsAvailable', reactionsAvailable],
+  ] as const) {
+    if (typeof value !== 'boolean') {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        `result.open.meta.modeForces.${key} 必须是布尔值。`,
+      )
+    }
+  }
+  const reactionDofs = parseUint32ArrayValue(
+    record['reactionDofs'],
+    'meta.modeForces.reactionDofs',
+  )
+  const omittedReactionDofs = parseUint32ArrayValue(
+    record['omittedReactionDofs'],
+    'meta.modeForces.omittedReactionDofs',
+  )
+  for (const [label, array] of [
+    ['reactionDofs', reactionDofs],
+    ['omittedReactionDofs', omittedReactionDofs],
+  ] as const) {
+    for (let index = 0; index < array.length; index += 1) {
+      if (array[index]! >= nDofs) {
+        throw new FemrsBackendError(
+          'sidecar-protocol-invalid',
+          `meta.modeForces.${label}[${index}]=${String(array[index])} 超出总自由度数 ${nDofs}。`,
+        )
+      }
+    }
+  }
+  const omittedRaw = record['omitted']
+  if (!Array.isArray(omittedRaw)) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      'result.open.meta.modeForces.omitted 必须是对象数组。',
+    )
+  }
+  const omitted: FemrsModeForceOmission[] = omittedRaw.map((entry, index) => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        `meta.modeForces.omitted[${index}] 必须是 {quantity, reason} 对象。`,
+      )
+    }
+    const item = entry as Record<string, unknown>
+    const quantity = item['quantity']
+    const reason = item['reason']
+    if (typeof quantity !== 'string' || typeof reason !== 'string') {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        `meta.modeForces.omitted[${index}] 的 quantity / reason 必须是字符串。`,
+      )
+    }
+    return { quantity, reason }
+  })
+
+  const elementColumnNames = [
+    'modeElementForces',
+    'modeElementForceOffsets',
+    'elementForceOffsets',
+    'elementIds',
+  ] as const
+  const presentElementColumns = elementColumnNames.filter((name) => reader.has(name))
+
+  let elementIds: Uint32Array | undefined
+  let elementForceOffsets: Uint32Array | undefined
+  let modeElementForces: Float64Array | undefined
+  let modeElementForceOffsets: Uint32Array | undefined
+  let elementTypes: readonly string[] | undefined
+  let elementBases: readonly string[] | undefined
+  if (elementForcesAvailable === true) {
+    if (presentElementColumns.length !== elementColumnNames.length) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        'meta.modeForces.elementForcesAvailable=true 时，modeElementForces / ' +
+          'modeElementForceOffsets / elementForceOffsets / elementIds 必须同时出现' +
+          `（实际给了 ${presentElementColumns.length} 列）。`,
+      )
+    }
+    elementIds = await u32Reader(reader, 'elementIds')
+    elementForceOffsets = await u32Reader(reader, 'elementForceOffsets')
+    modeElementForces = await f64Reader(reader, 'modeElementForces')
+    modeElementForceOffsets = await u32Reader(reader, 'modeElementForceOffsets')
+    const elementCount = elementIds.length
+    expectLength('elementForceOffsets', elementForceOffsets.length, elementCount + 1)
+    expectLength('modeElementForceOffsets', modeElementForceOffsets.length, numModes + 1)
+    if (elementForceOffsets[0] !== 0) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        `elementForceOffsets 首元素为 ${String(elementForceOffsets[0])}，应恒为 0。`,
+      )
+    }
+    for (let index = 0; index < elementCount; index += 1) {
+      if (elementForceOffsets[index]! > elementForceOffsets[index + 1]!) {
+        throw new FemrsBackendError(
+          'sidecar-protocol-invalid',
+          `elementForceOffsets 在单元下标 ${index} 处不单调。`,
+        )
+      }
+    }
+    const perMode = elementForceOffsets[elementCount]!
+    if (modeElementForceOffsets[0] !== 0) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        `modeElementForceOffsets 首元素为 ${String(modeElementForceOffsets[0])}，应恒为 0。`,
+      )
+    }
+    for (let mode = 0; mode < numModes; mode += 1) {
+      const start = modeElementForceOffsets[mode]!
+      const end = modeElementForceOffsets[mode + 1]!
+      if (start > end || end > modeElementForces.length) {
+        throw new FemrsBackendError(
+          'sidecar-protocol-invalid',
+          `modeElementForceOffsets 在第 ${mode + 1} 阶处越界：${start}..${end}` +
+            `（modeElementForces 长度 ${modeElementForces.length}）。`,
+        )
+      }
+      if (end - start !== perMode) {
+        throw new FemrsBackendError(
+          'sidecar-protocol-invalid',
+          `第 ${mode + 1} 阶的端力段长度 ${end - start} 与单元端力总长 ${perMode} 不一致。`,
+        )
+      }
+    }
+    if (modeElementForceOffsets[numModes] !== modeElementForces.length) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        `modeElementForceOffsets 末元素 ${String(modeElementForceOffsets[numModes])} 与 ` +
+          `modeElementForces 长度 ${modeElementForces.length} 不一致。`,
+      )
+    }
+    const typesValue = metaValue(opened, 'elementTypes')
+    const basesValue = metaValue(opened, 'elementBases')
+    if ((typesValue === undefined) !== (basesValue === undefined)) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        '结果 meta 的 elementTypes / elementBases 必须同时出现或同时缺省。',
+      )
+    }
+    if (typesValue !== undefined) {
+      elementTypes = parseStringArrayValue(typesValue, 'meta.elementTypes')
+      elementBases = parseStringArrayValue(basesValue, 'meta.elementBases')
+      expectLength('meta.elementTypes', elementTypes.length, elementCount)
+      expectLength('meta.elementBases', elementBases?.length ?? 0, elementCount)
+    }
+  } else if (presentElementColumns.length > 0) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      'meta.modeForces.elementForcesAvailable=false，但结果仍含逐模端力列：协议矛盾。',
+    )
+  }
+
+  let modeReactions: Float64Array | undefined
+  const hasReactionColumn = reader.has('modeReactions')
+  if (reactionsAvailable === true) {
+    if (!hasReactionColumn) {
+      throw new FemrsBackendError(
+        'sidecar-protocol-invalid',
+        'meta.modeForces.reactionsAvailable=true 但结果缺少 modeReactions 列。',
+      )
+    }
+    modeReactions = await f64Reader(reader, 'modeReactions')
+    expectLength('modeReactions', modeReactions.length, numModes * nDofs)
+  } else if (hasReactionColumn) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      'meta.modeForces.reactionsAvailable=false，但结果仍含 modeReactions 列：协议矛盾。',
+    )
+  }
+
+  return {
+    included: true,
+    elementForcesAvailable: elementForcesAvailable === true,
+    reactionsAvailable: reactionsAvailable === true,
+    ...(elementIds === undefined
+      ? {}
+      : {
+          elementIds,
+          elementForceOffsets: elementForceOffsets as Uint32Array,
+          modeElementForces: modeElementForces as Float64Array,
+          modeElementForceOffsets: modeElementForceOffsets as Uint32Array,
+        }),
+    ...(modeReactions === undefined ? {} : { modeReactions }),
+    reactionDofs,
+    omittedReactionDofs,
+    omitted,
+    ...(elementTypes === undefined
+      ? {}
+      : { elementTypes, elementBases: elementBases as readonly string[] }),
+    numModes: metaModes,
+  }
+}
+
 async function reconstructModal(
   opened: FemrsV2ResultOpen,
   reader: ColumnReader,
@@ -964,6 +1263,8 @@ async function reconstructModal(
   const iterations = requireMetaInteger(opened, 'iterations')
   const converged = requireMetaBoolean(opened, 'converged')
   const auto = await readAutoColumns(opened, reader)
+  const nDofs = modes[0]?.length ?? requireMetaInteger(opened, 'modeLength')
+  const modeForces = await reconstructModalForces(opened, reader, modes.length, nDofs)
 
   const participationColumns = [
     'participation.factors',
@@ -1031,6 +1332,7 @@ async function reconstructModal(
     iterations,
     converged,
     ...(participation === undefined ? {} : { participation }),
+    ...(modeForces === undefined ? {} : { modeForces }),
     ...auto,
   } as unknown as FemrsModalResult
 }

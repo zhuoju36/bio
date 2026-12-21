@@ -24,6 +24,7 @@ import type {
   FemrsSolveRequest,
 } from './backend.ts'
 import type {
+  FemrsModalResult,
   FemrsModel,
   FemrsModule,
   FemrsStagedModel,
@@ -112,7 +113,7 @@ export class WasmFemrsBackend implements FemrsBackend {
         return { analysis: call.analysis, result }
       }
       case 'modal':
-        return { analysis: call.analysis, result: model.solveModal(call.numModes) }
+        return { analysis: call.analysis, result: solveModalOf(model, call) }
       case 'buckling':
         return { analysis: call.analysis, result: model.solveBuckling(call.numModes) }
       case 'nonlinear-static':
@@ -196,6 +197,27 @@ export class WasmFemrsBackend implements FemrsBackend {
     }
     return { kind: request.kind, values: read.call(target, request.displacements) }
   }
+}
+
+/**
+ * 模态入口：只有调用方请求逐模力且模块提供了 `solveModalWithForces` 时才走新入口。
+ *
+ * 旧产物缺方法（或普通模态分析不需要逐模力）一律用 `solveModal`，行为与改造前
+ * 一致；缺方法时由求解器把"内核未提供逐模力"写成显式 omissions，不在这里失败。
+ */
+function solveModalOf(
+  model: FemrsModel,
+  call: Extract<FemrsSolveRequest['call'], { readonly analysis: 'modal' }>,
+): FemrsModalResult {
+  if (call.includeModeForces === true) {
+    const withForces = (model as unknown as {
+      readonly solveModalWithForces?: (numModes: number) => FemrsModalResult
+    }).solveModalWithForces
+    if (typeof withForces === 'function') {
+      return withForces.call(model, call.numModes)
+    }
+  }
+  return model.solveModal(call.numModes)
 }
 
 /** 读取可选的模型方法；缺失或不是函数都视为没有该入口。 */

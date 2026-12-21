@@ -16,6 +16,7 @@ import type {
   AnalysisNode,
   CaseResult,
   DocumentMemberV8,
+  EnvelopeCaseResult,
   FrameSection,
   Joint,
   ProjectDocumentV8,
@@ -124,7 +125,7 @@ export function testDocument(): ProjectDocumentV8 {
 }
 
 /** 端力表（两个单元：柱 1、梁 2）。 */
-function endForcesTable(column: LocalTuple, beam: LocalTuple): CaseResult['localEndForces'] {
+function endForcesTable(column: LocalTuple, beam: LocalTuple): NonNullable<CaseResult['localEndForces']> {
   return {
     values: Float64Array.from([...column, ...beam]),
     offsets: Uint32Array.from([0, 12, 24]),
@@ -162,6 +163,63 @@ export function testRun(inputHash = 'hash-steel-1'): SteelAnalysisRun {
     problems: {},
   } as unknown as SolveResult
   return { inputHash, result }
+}
+
+/** 带一条含反应谱包络组合 E1 的文档（C1/C2 仍保留，用于对比普通静力组合）。 */
+export function testDocumentWithEnvelope(): ProjectDocumentV8 {
+  const document = testDocument()
+  return {
+    ...document,
+    loadCombinations: [
+      ...document.loadCombinations,
+      { name: 'E1', kind: 'linear-add', factors: { L1: 1 } },
+    ],
+  } as ProjectDocumentV8
+}
+
+export interface EnvelopeTuples {
+  readonly column: LocalTuple
+  readonly beam: LocalTuple
+}
+
+/**
+ * 假求解结果：C1/C2 + 含反应谱的包络组合 E1。
+ *
+ * `min` / `max` 可分别指定端力元组；传 `null` 表示该支**没有局部端力**
+ * （用于验证缺项显式跳过、不补零）。缺省 min=C1 支、max=C2 支。
+ */
+export function testEnvelopeRun(
+  options: {
+    readonly inputHash?: string
+    readonly min?: EnvelopeTuples | null
+    readonly max?: EnvelopeTuples | null
+  } = {},
+): SteelAnalysisRun {
+  const run = testRun(options.inputHash)
+  const min = options.min === undefined ? { column: C1_COLUMN, beam: C1_BEAM } : options.min
+  const max = options.max === undefined ? { column: C2_COLUMN, beam: C2_BEAM } : options.max
+  const minResult: CaseResult =
+    min === null ? {} : { localEndForces: endForcesTable(min.column, min.beam) }
+  const maxResult: CaseResult =
+    max === null ? {} : { localEndForces: endForcesTable(max.column, max.beam) }
+  const envelope: EnvelopeCaseResult = {
+    kind: 'envelope',
+    min: minResult,
+    max: maxResult,
+    governing: maxResult,
+    sources: [
+      { name: 'L1', factor: 1, kind: 'static' },
+      { name: 'RSA1', factor: 1, kind: 'response-spectrum' },
+    ],
+    omissions: [],
+  }
+  return {
+    inputHash: run.inputHash,
+    result: {
+      ...run.result,
+      combinations: { ...run.result.combinations, E1: envelope },
+    },
+  }
 }
 
 /** 假派生模型：两个 frame3d 单元，共享中间结点。 */

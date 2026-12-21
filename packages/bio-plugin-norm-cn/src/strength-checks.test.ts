@@ -10,6 +10,7 @@ import type {
   CheckContext,
   DocumentMember,
   ElementLocalEndForces,
+  EnvelopeCaseResult,
   MaterialDef,
   ProjectDocument,
   ProjectDocumentV8,
@@ -1016,4 +1017,109 @@ test('塑性铰：斜杆 → skipped，说明主轴与单元局部轴不重合',
   )
   assert.equal(result?.verdict, 'skipped')
   assert.match(result?.skipReason ?? '', /斜杆/)
+})
+
+
+/* ─────────── ADR-0075：含反应谱包络组合的强度验算（min/max 两支最不利） ─────────── */
+
+function envelopeOf(
+  min: CaseResult,
+  max: CaseResult,
+): EnvelopeCaseResult {
+  return {
+    kind: 'envelope',
+    min,
+    max,
+    governing: max,
+    sources: [
+      { name: '恒载', factor: 1, kind: 'static' },
+      { name: 'RSA1', factor: 1, kind: 'response-spectrum' },
+    ],
+    omissions: [],
+  }
+}
+
+test('抗弯包络：min/max 两支分别验算，逐构件取更不利（结果标签区分包络与普通组合）', () => {
+  const base = resultWith(
+    { 恒载: { localEndForces: endForces({ mzI: 100_000 }) } },
+    { 普通组合: { localEndForces: endForces({ mzI: 300_000 }) } },
+  )
+  const result = {
+    ...base,
+    combinations: {
+      ...base.combinations,
+      E1: envelopeOf(
+        { localEndForces: endForces({ mzI: 100_000 }) },
+        { localEndForces: endForces({ mzI: 500_000 }) },
+      ),
+    },
+  }
+  const results = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(documentWith([steelBeam()]), result),
+  )
+  const byCase = new Map(results.map((item) => [item.caseName, item]))
+  assert.equal(byCase.get('普通组合')?.verdict, 'pass')
+  assert.equal(byCase.get('普通组合')?.inputs['envelope'], undefined)
+  const envelope = byCase.get('E1（包络最不利）')
+  assert.ok(envelope !== undefined, '应产出带包络标签的结果')
+  assert.equal(envelope.verdict, 'fail', 'max 支 M=500k 超限，包络应取 fail')
+  assert.equal(envelope.demand, 500_000)
+  const meta = envelope.inputs['envelope'] as
+    | {
+        readonly combination?: string
+        readonly governingBranch?: string
+        readonly branches?: readonly { readonly branch: string }[]
+      }
+    | undefined
+  assert.equal(meta?.combination, 'E1')
+  assert.equal(meta?.governingBranch, 'max')
+  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
+})
+
+test('抗弯包络：min 支更不利时取 min（不偏取 max 或 governing）', () => {
+  const base = resultWith({ 恒载: { localEndForces: endForces({ mzI: 100_000 }) } })
+  const result = {
+    ...base,
+    combinations: {
+      ...base.combinations,
+      E1: envelopeOf(
+        { localEndForces: endForces({ mzI: 500_000 }) },
+        { localEndForces: endForces({ mzI: 100_000 }) },
+      ),
+    },
+  }
+  const [envelope] = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(documentWith([steelBeam()]), result),
+  ).filter((item) => item.caseName === 'E1（包络最不利）')
+  assert.ok(envelope !== undefined)
+  assert.equal(envelope.verdict, 'fail')
+  assert.equal(envelope.demand, 500_000)
+  const meta = envelope.inputs['envelope'] as { readonly governingBranch?: string } | undefined
+  assert.equal(meta?.governingBranch, 'min')
+})
+
+test('抗弯包络缺支端力：显式 skipped 并说明是 min/max 哪一支缺失，不补零、不取另一支', () => {
+  const base = resultWith({ 恒载: { localEndForces: endForces({ mzI: 100_000 }) } })
+  const result = {
+    ...base,
+    combinations: {
+      ...base.combinations,
+      E1: envelopeOf(
+        {},
+        { localEndForces: endForces({ mzI: 500_000 }) },
+      ),
+    },
+  }
+  const results = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(documentWith([steelBeam()]), result),
+  )
+  const envelope = results.find((item) => item.caseName === 'E1（包络最不利）')
+  assert.ok(envelope !== undefined)
+  assert.equal(envelope.verdict, 'skipped')
+  assert.match(envelope.skipReason ?? '', /min 支/)
+  assert.match(envelope.skipReason ?? '', /包络/)
+  assert.equal(envelope.demand, undefined)
 })

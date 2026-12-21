@@ -201,6 +201,11 @@ export type CheckStatus = 'pass' | 'fail' | 'skipped'
 export interface ConcreteCheckResult {
   /** 判据 id，如 `gb50010-2010.6.2.10`。 */
   readonly id: string
+  /**
+   * 含反应谱包络组合里的来源分支（ADR-0075）：`min` / `max`。
+   * 普通静力组合不写这个键；包络组合逐判据取两支中更不利的一支。
+   */
+  readonly envelopeBranch?: 'min' | 'max'
   readonly label: string
   /** 规范条文号（写进结果表与报告）。 */
   readonly provision: string
@@ -224,6 +229,14 @@ export interface ConcreteCheckResult {
 /** 一个组合下的站结果。 */
 export interface StationCombinationResult {
   readonly combination: string
+  /**
+   * 结果分支语义（ADR-0075）：`static` = 普通静力组合；`envelope` = 含反应谱的
+   * 逐分量 min/max 包络。它不是文档组合的 kind（仍是 `linear-add`）。
+   * 缺省按普通静力组合读取；新结果总会写出。
+   */
+  readonly combinationKind?: 'static' | 'envelope'
+  /** 包络组合本行内力取自哪一支；普通组合不写。 */
+  readonly envelopeBranch?: 'min' | 'max'
   /** 该组合是否含地震作用（自动识别；见 `seismic.ts`）。 */
   readonly seismic: boolean
   /** 本组合采用的 γRE（1 表示未调整）。 */
@@ -335,6 +348,10 @@ export interface GoverningCheck {
   readonly station: number
   readonly ratio: number
   readonly combination: string
+  /** 控制项来自普通静力组合还是含反应谱的包络组合（ADR-0075）。 */
+  readonly combinationKind?: 'static' | 'envelope'
+  /** 控制项来自包络的 min / max 哪一支；普通组合不写。 */
+  readonly envelopeBranch?: 'min' | 'max'
   readonly checkId: string
   readonly checkLabel: string
   readonly provision: string

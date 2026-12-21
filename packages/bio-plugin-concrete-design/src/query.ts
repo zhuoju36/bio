@@ -80,6 +80,10 @@ export interface ConcreteGoverningRow {
   readonly group: string
   readonly station: number | null
   readonly combination: string | null
+  /** 结果分支语义（ADR-0075）；缺省按普通静力组合读取。 */
+  readonly combinationKind?: 'static' | 'envelope'
+  /** 包络组合的来源分支（min/max）；普通组合不写。 */
+  readonly envelopeBranch?: 'min' | 'max'
   readonly checkId: string | null
   readonly checkLabel: string | null
   readonly provision: string | null
@@ -101,6 +105,10 @@ export interface ConcreteStationRow {
   readonly station: number
   readonly ratio: number
   readonly combination: string
+  /** 结果分支语义（ADR-0075）；缺省按普通静力组合读取。 */
+  readonly combinationKind?: 'static' | 'envelope'
+  /** 包络组合的来源分支（min/max）；普通组合不写。 */
+  readonly envelopeBranch?: 'min' | 'max'
   readonly N: number
   readonly Mx: number
   readonly My: number
@@ -250,6 +258,12 @@ export function governingRowOf(member: ConcreteMemberResult): ConcreteGoverningR
     group: groupLabelOf(member),
     station: governing === null ? null : finiteOrNull(governing.station),
     combination: governing === null ? null : governing.combination,
+    ...(governing === null || governing.combinationKind === undefined
+      ? {}
+      : { combinationKind: governing.combinationKind }),
+    ...(governing === null || governing.envelopeBranch === undefined
+      ? {}
+      : { envelopeBranch: governing.envelopeBranch }),
     checkId: governing === null ? null : governing.checkId,
     checkLabel: governing === null ? null : governing.checkLabel,
     provision: governing === null ? null : governing.provision,
@@ -277,6 +291,12 @@ export function stationRowsOf(member: ConcreteMemberResult): ConcreteStationRow[
         station: station.station,
         ratio: station.ratio,
         combination: combination.combination,
+        ...(combination.combinationKind === undefined
+          ? {}
+          : { combinationKind: combination.combinationKind }),
+        ...(combination.envelopeBranch === undefined
+          ? {}
+          : { envelopeBranch: combination.envelopeBranch }),
         N: combination.N,
         Mx: combination.Mx,
         My: combination.My,

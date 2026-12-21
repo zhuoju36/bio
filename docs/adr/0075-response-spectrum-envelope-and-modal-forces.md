@@ -1,7 +1,8 @@
 # ADR-0075：反应谱结果——工况幅值、含 RSA 组合的 ± 包络与逐模内力恢复
 
-- **状态**：已接受（待实施）
+- **状态**：已接受（实施完成）
 - **日期**：2026-12-21
+- **实施完成**：2026-12-22
 - **影响**：`fem-rs`（模态逐模内力 / 支座反力恢复及 wasm、原生 sidecar 协议）、`bio-struct-analysis`（`SpectrumOutcome`、组合结果、包络类型）、`bio-struct-solver-femrs`（反应谱内力与组合输入）、`bio-struct-orchestrator`（含 RSA 的 `linear-add` 组合）、`examples/bio-demo-web`（结果序列化）、`bio-plugin-struct` / `bio-plugin-struct-workbench`（store、工况选择、阶次 / 步、视口、结果表 / 面板、导出）、测试与文档。**不改变文档格式版本、不改变模态特征值求解与 SRSS / CQC / ABS 的谱组合公式。**
 - **关联**：[ADR-0024](0024-load-cases-as-analysis.md)（工况与组合）、[ADR-0074](0074-struct-result-unified-deformation-view.md)（统一结果页；本 ADR 补齐其反应谱边界）、[ADR-0021](0021-sign-conventions.md)（符号约定）
 
@@ -124,3 +125,10 @@
 - `SolveResult.combinations`、序列化契约和客户端结果 view-model 都增加双值包络类型，改动面大于只接一个 `kind`。
 - 本轮只支持 RSA 参与 `linear-add`；其它组合 kind 的 RSA 语义、弹簧反力包络、应力包络和 von Mises 不在本轮。
 - 独立 RSA 工况没有带符号变形；用户要看到带符号包络，必须选择包含 RSA 的组合。这是有意保留的 SAP2000 语义，而不是实现缺口。
+
+## 实施记录（2026-12-22）
+
+- **fem-rs / fem-wasm**：0.3.2 增加逐模端力、支座反力恢复及 wasm / 原生 sidecar 暴露；0.3.3 完成 rustfmt、clippy（含 wasm32）与 MSRV 清理并发布。`@building-in-one/fem-wasm@0.3.3` 已是 npm `latest`；真实能力由握手 feature `modal.mode-forces` 门禁，旧内核降级并写入 `omissions`。
+- **bio**：RSA 正幅值位移 / 端力 / 反力契约、`EnvelopeCaseResult` 与 `linear-add` 组合、文档与 IR 校验、编排、`solver-femrs` 真实逐模力适配、结果序列化、客户端与 workbench、AI 工具与 CSV、钢 / 混凝土 / 铝合金 / 木结构设计、规范强度验算与多高层指标均已接入。RSA 方向系数要求非负。
+- **验证**：`bio` typecheck 0、build 0；analysis 1140、orchestrator 24、solver 584、workbench 1574（1559 通过 / 15 跳过）、struct 客户端 1159、demo 2090（2070 通过 / 20 跳过）及各设计 / 规范 / 指标包测试通过。真机验收 `docs/ui-mockups/real/p363-rsa-envelope-acceptance.mjs` **89/89**、0 pageerror / 0 非预期 console error。`fem-rs` 全量 cargo test 879/879，fmt / clippy（host 与 wasm32）通过。
+- **保留的边界**：独立 RSA 不显示带符号变形；只支持 RSA 参与 `linear-add` 组合；弹簧支座反力、壳 / 实体应力、von Mises 不在本轮；包络设计按 min / max 两支分别验算并取最不利；旧结果缺新字段时给出重算提示而不是补零。

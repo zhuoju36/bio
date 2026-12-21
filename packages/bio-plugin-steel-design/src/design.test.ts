@@ -21,7 +21,7 @@ import { test } from 'node:test'
 import { runSteelDesign, SteelDesignError } from './design.ts'
 import { computeDesignSection } from './sections.ts'
 import { emptySidecar } from './sidecar.ts'
-import { fakeAnalysis, testDocument } from './test-support.ts'
+import { fakeAnalysis, testDocument, testDocumentWithEnvelope, testEnvelopeRun } from './test-support.ts'
 
 const STATE = emptySidecar('test-steel-doc')
 
@@ -226,4 +226,117 @@ test('截面几何缓存：同一运行里不同设计截面不串用（key = sh
   assert.ok(Math.abs(steelBox.A - expected.A) < 1e-12)
   assert.ok(Math.abs(steelBox.Wx - expected.Wx) < 1e-12)
   assert.ok(Math.abs(steelBox.A - steelH.A) > 1e-6)
+})
+
+
+/* ─────────────── ADR-0075：含反应谱的包络组合（min/max 两支最不利） ─────────────── */
+
+/** 与夹具 C2 相同的端力元组（柱 N=−600 kN、Mx=80、My=30；梁零内力）。 */
+const ENVELOPE_C2_COLUMN = [600e3, 0, 0, 0, -30e3, -80e3, -600e3, 0, 0, 0, 30e3, 80e3] as const
+const ENVELOPE_C2_BEAM = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] as const
+
+test('包络组合：min/max 两支分别验算，逐判据取更不利（返回结构保留组合名与普通组合对比）', () => {
+  const document = testDocumentWithEnvelope()
+  const result = runSteelDesign(
+    fakeAnalysis({ document, run: testEnvelopeRun() }),
+    STATE,
+  )
+  assert.deepEqual([...result.combinations].sort(), ['C1', 'C2', 'E1'])
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  const normalC2 = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'C2',
+  )
+  const envelope = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'E1',
+  )
+  assert.ok(normalC2 !== undefined && envelope !== undefined)
+  assert.equal(normalC2.combinationKind, 'static')
+  assert.equal(envelope.combinationKind, 'envelope')
+  // max 支是 C2（0.5411），min 支是 C1（0.5028）→ 包络控制项应来自 max 支。
+  assert.equal(envelope.envelopeBranch, 'max')
+  const envelopeCheck = envelope.checks.find((check) => check.id === 'gb50017-2017.8.2.5-2')
+  const normalCheck = normalC2.checks.find((check) => check.id === 'gb50017-2017.8.2.5-2')
+  assert.ok(envelopeCheck !== undefined && normalCheck !== undefined)
+  assert.equal(envelopeCheck.envelopeBranch, 'max')
+  close(envelopeCheck.dc, normalCheck.dc ?? Number.NaN)
+  assert.equal(envelope.dc !== null, true)
+  // 每判据都带两支溯源，不是悄悄只取 governing。
+  const meta = envelopeCheck.inputs['envelope'] as
+    | { readonly governingBranch?: string; readonly branches?: readonly { readonly branch: string }[] }
+    | undefined
+  assert.equal(meta?.governingBranch, 'max')
+  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
+})
+
+test('包络组合：min 支更不利时控制项与组合内力明确标为 min，不倒向 max', () => {
+  const document = testDocumentWithEnvelope()
+  const result = runSteelDesign(
+    fakeAnalysis({
+      document,
+      run: testEnvelopeRun({
+        min: { column: ENVELOPE_C2_COLUMN, beam: ENVELOPE_C2_BEAM },
+        max: { column: [800e3, 0, 0, 0, 0, -120e3, -800e3, 0, 0, 0, 0, 120e3], beam: [-300e3, 0, 0, 0, 0, -100e3, 300e3, 0, 0, 0, 0, 100e3] },
+      }),
+    }),
+    STATE,
+  )
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  const normalC2 = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'C2',
+  )
+  const envelope = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'E1',
+  )
+  assert.ok(normalC2 !== undefined && envelope !== undefined)
+  assert.equal(envelope.envelopeBranch, 'min')
+  const envelopeCheck = envelope.checks.find((check) => check.id === 'gb50017-2017.8.2.5-2')
+  const normalCheck = normalC2.checks.find((check) => check.id === 'gb50017-2017.8.2.5-2')
+  assert.ok(envelopeCheck !== undefined && normalCheck !== undefined)
+  assert.equal(envelopeCheck.envelopeBranch, 'min')
+  close(envelopeCheck.dc, normalCheck.dc ?? Number.NaN)
+})
+
+test('包络组合缺支端力：整条组合显式跳过并说明 min/max 支缺失，不补零、不只用另一支', () => {
+  const document = testDocumentWithEnvelope()
+  const result = runSteelDesign(
+    fakeAnalysis({ document, run: testEnvelopeRun({ min: null }) }),
+    STATE,
+  )
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  assert.equal(
+    column.stations.some((station) =>
+      station.combinations.some((combination) => combination.combination === 'E1'),
+    ),
+    false,
+  )
+  assert.ok(
+    column.warnings.some(
+      (warning) => warning.includes('组合 E1（min 支）') && warning.includes('缺少局部端力'),
+    ),
+  )
+  // 普通组合不受影响（不回归）。
+  assert.ok(
+    column.stations.some((station) =>
+      station.combinations.some((combination) => combination.combination === 'C1'),
+    ),
+  )
+  // 另一支即使有完整端力，也不得产出 E1 的验算结论。
+  const summaries = column.stations.flatMap((station) => station.combinations)
+  assert.equal(summaries.some((combination) => combination.combination === 'E1'), false)
+})
+
+test('包络组合：结果 notes 明确说明包络语义，普通组合组合名/控制项不回归', () => {
+  const result = runSteelDesign(
+    fakeAnalysis({ document: testDocumentWithEnvelope(), run: testEnvelopeRun() }),
+    STATE,
+  )
+  assert.ok(result.notes.some((note) => note.includes('包络组合（ADR-0075）')))
+  assert.ok(result.notes.some((note) => note.includes('E1')))
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  assert.equal(column.governing?.combination, 'C2')
+  assert.equal(column.governing?.combinationKind, 'static')
 })

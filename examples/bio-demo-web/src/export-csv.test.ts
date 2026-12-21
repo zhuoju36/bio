@@ -15,6 +15,7 @@ import { encodeIfcGuid } from '@building-in-one/bio-sdk'
 import {
   contentDisposition,
   csvCell,
+  exportableCasesOf,
   formatNumber,
   modelCsv,
   resultsCsv,
@@ -113,6 +114,140 @@ function solvedSnapshot(): StructSnapshotLike {
           恒载: { kind: 'static', displacements, reactions, localEndForces },
           风载: { kind: 'static', displacements, reactions },
         },
+      },
+    },
+  }
+}
+
+/** 门式刚架 5 结点 × 6 自由度 = 30 个自由度。 */
+const PORTAL_DOF_COUNT = 5 * 6
+
+function zeros(length: number): number[] {
+  return new Array<number>(length).fill(0)
+}
+
+/** 两个局部 frame3d 单元的 CSR 端力表（每段 12 元组）。 */
+function twoFrameEndForces(values: number[]) {
+  return {
+    values,
+    offsets: [0, 12, 24],
+    elementIds: [1, 2],
+    bases: ['local', 'local'],
+    types: ['frame3d', 'frame3d'],
+  }
+}
+
+/** 一份完整的 RSA 结果（30 自由度；幅值端力 / 反力齐全）。 */
+function spectrumOutcome() {
+  return {
+    method: 'CQC' as const,
+    dampingRatio: 0.05,
+    modesUsed: 3,
+    massRatioByDir: [0.93, 0.91, 0.4],
+    targetMassRatio: 0.9,
+    periodRange: { min: 0.05, max: 1.2 },
+    byDirection: [
+      {
+        dir: 0 as const,
+        factor: 1,
+        modesUsed: 3,
+        massRatio: 0.93,
+        spectrumMax: 2.1,
+        modalResponses: [0.01, -0.004, 0.002],
+        combinedScalar: 0.011,
+        combos: zeros(PORTAL_DOF_COUNT),
+        maxDisplacement: 0.005,
+        amplitude: {
+          endForces: twoFrameEndForces(zeros(24)),
+          reactions: zeros(PORTAL_DOF_COUNT),
+          omissions: [],
+        },
+      },
+    ],
+    combined: zeros(PORTAL_DOF_COUNT),
+    directionalFactors: [{ dir: 0 as const, factor: 1 }],
+    warnings: [] as string[],
+    amplitude: {
+      endForces: twoFrameEndForces(zeros(24)),
+      reactions: zeros(PORTAL_DOF_COUNT),
+      omissions: [] as { quantity: 'end-forces' | 'reactions'; reason: string }[],
+    },
+  }
+}
+
+/**
+ * 一份完整的三支包络：min/max/governing 的位移、反力、端力都在。
+ *
+ * 故意给几个能验证语义的分量：
+ *  - 结点 1 UX：S=0.001、R=0.003 → min=-0.002 / max=0.004 / governing=0.004；
+ *  - 结点 2 UY：±0.001（tie）→ governing 取 max=0.001；
+ *  - 结点 1 RZ：S=100、R=200 → min=-100 / max=300 / governing=300；
+ *  - 结点 5 RZ：S=-125、R=175 → min=-300 / max=50 / governing=-300；
+ *  - 单元 1 i 端轴力：S=10、R=20 → min=-10 / max=30 / governing=30；
+ *  - 单元 1 j 端轴力：S=-20、R=30 → min=-50 / max=10 / governing=-50。
+ */
+function completeEnvelopeFixture() {
+  const minDisplacements = zeros(PORTAL_DOF_COUNT)
+  const maxDisplacements = zeros(PORTAL_DOF_COUNT)
+  const governingDisplacements = zeros(PORTAL_DOF_COUNT)
+  minDisplacements[0] = -0.002
+  maxDisplacements[0] = 0.004
+  governingDisplacements[0] = 0.004
+  minDisplacements[7] = -0.001
+  maxDisplacements[7] = 0.001
+  governingDisplacements[7] = 0.001
+
+  const minReactions = zeros(PORTAL_DOF_COUNT)
+  const maxReactions = zeros(PORTAL_DOF_COUNT)
+  const governingReactions = zeros(PORTAL_DOF_COUNT)
+  minReactions[5] = -100
+  maxReactions[5] = 300
+  governingReactions[5] = 300
+  minReactions[29] = -300
+  maxReactions[29] = 50
+  governingReactions[29] = -300
+
+  const minEnd = zeros(24)
+  const maxEnd = zeros(24)
+  const governingEnd = zeros(24)
+  minEnd[0] = -10
+  maxEnd[0] = 30
+  governingEnd[0] = 30
+  minEnd[6] = -50
+  maxEnd[6] = 10
+  governingEnd[6] = -50
+
+  const branch = (
+    displacements: number[],
+    reactions: number[],
+    endValues: number[],
+  ) => ({
+    displacements,
+    reactions,
+    localEndForces: twoFrameEndForces(endValues),
+  })
+  return {
+    kind: 'envelope' as const,
+    min: branch(minDisplacements, minReactions, minEnd),
+    max: branch(maxDisplacements, maxReactions, maxEnd),
+    governing: branch(governingDisplacements, governingReactions, governingEnd),
+    sources: [
+      { name: '恒载', factor: 1.2, kind: 'static' as const },
+      { name: 'RSA-X', factor: 1, kind: 'response-spectrum' as const },
+    ],
+    omissions: [] as { quantity: string; reason: string; source?: string }[],
+  }
+}
+
+/** 只含一个含 RSA 包络组合的快照。 */
+function envelopeSnapshot(envelope = completeEnvelopeFixture()): StructSnapshotLike {
+  return {
+    document: portalFrame(),
+    stale: false,
+    run: {
+      result: {
+        cases: {},
+        combinations: { '包络': envelope as never },
       },
     },
   }
@@ -498,6 +633,238 @@ test('resultsCsv：壳单元等非局部 frame3d 端力不硬写成六分量，�
   ])
   const notes = sections.get('说明')?.slice(1) ?? []
   assert.ok(notes.some((line) => line.includes('shell4/global') && line.includes('跳过了 1 段')))
+})
+
+test('exportableCasesOf：静力工况、独立 RSA 与包络组合都进入导出选择器', () => {
+  const envelope = completeEnvelopeFixture()
+  const snapshot: StructSnapshotLike = {
+    document: portalFrame(),
+    stale: false,
+    run: {
+      result: {
+        cases: {
+          恒载: { kind: 'static', displacements: zeros(PORTAL_DOF_COUNT) },
+          'RSA-X': { kind: 'response-spectrum', responseSpectrum: spectrumOutcome() },
+        },
+        combinations: { 包络: envelope as never },
+      },
+    },
+  }
+  assert.deepEqual(
+    Object.keys(exportableCasesOf(snapshot.run?.result)),
+    ['恒载', 'RSA-X', '包络'],
+  )
+})
+
+test('resultsCsv：含 RSA 组合包络导出逐分量 min/max/governing，不套静力四表', () => {
+  const result = resultsCsv(envelopeSnapshot(), '包络')
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+
+  assert.ok(result.csv.startsWith('\uFEFF'))
+  const sections = sectionsOf(result.csv)
+  assert.deepEqual([...sections.keys()], [
+    '组合包络信息',
+    '组合来源',
+    '结点位移包络（逐分量 min/max/governing）',
+    '单元端力包络（局部坐标，逐分量 min/max/governing）',
+    '支座反力包络（逐分量 min/max/governing）',
+    '说明',
+  ])
+  // 绝不沿用普通静力组合的四表口径；平衡对逐分量极值没有物理意义。
+  assert.equal(sections.has('平衡'), false)
+  assert.equal(sections.has('结点位移'), false)
+  assert.equal(sections.has('支座反力'), false)
+
+  const info = sections.get('组合包络信息')?.slice(1) ?? []
+  assert.ok(info.some((line) => line.includes('min = S − R') && line.includes('max = S + R')))
+  assert.ok(info.some((line) => line.includes('逐分量') && line.includes('governing')))
+
+  // 逐分量位移：min/max/governing 三支各自成列；结点 1 的 UX 与结点 2 的 UY。
+  const displacementRows = sections.get('结点位移包络（逐分量 min/max/governing）')?.slice(1) ?? []
+  assert.equal(
+    displacementRows.find((line) => line.startsWith('包络,1,') && line.includes(',UX,')),
+    '包络,1,0,0,0,UX,-0.002,0.004,0.004,m',
+  )
+  assert.equal(
+    displacementRows.find((line) => line.startsWith('包络,2,') && line.includes(',UY,')),
+    '包络,2,0,0,4,UY,-0.001,0.001,0.001,m',
+  )
+
+  // 逐分量端力：i/j 两端、六类分量都给出 min/max/governing；tie 保留 max。
+  const endForceRows =
+    sections.get('单元端力包络（局部坐标，逐分量 min/max/governing）')?.slice(1) ?? []
+  assert.equal(
+    endForceRows.find(
+      (line) => line.startsWith('包络,1,frame3d,i,轴力,') ,
+    ),
+    '包络,1,frame3d,i,轴力,-10,30,30,N,local',
+  )
+  assert.equal(
+    endForceRows.find((line) => line.startsWith('包络,1,frame3d,j,轴力,')),
+    '包络,1,frame3d,j,轴力,-50,10,-50,N,local',
+  )
+  // 每个 frame3d 单元 × 每端 × 六分量 = 12 行/单元，共 24 行。
+  assert.equal(endForceRows.length, 24)
+
+  // 逐分量反力：结点 5 RZ 的 governing 取负支（|-300| > |50|）。
+  const reactionRows =
+    sections.get('支座反力包络（逐分量 min/max/governing）')?.slice(1) ?? []
+  assert.equal(
+    reactionRows.find((line) => line.startsWith('包络,5,RZ,')),
+    '包络,5,RZ,-300,50,-300,N·m',
+  )
+})
+
+test('resultsCsv：包络有缺项 / 缺支 / 缺量时返回可操作错误，不截断不补零', () => {
+  const withOmission = completeEnvelopeFixture()
+  withOmission.omissions = [
+    {
+      quantity: 'end-forces',
+      reason: '内核未提供逐模端力恢复',
+      source: 'RSA-X',
+    },
+  ]
+  const omitted = resultsCsv(envelopeSnapshot(withOmission), '包络')
+  assert.equal(omitted.ok, false)
+  if (!omitted.ok) {
+    assert.equal(omitted.error.code, 'envelope-incomplete')
+    assert.match(omitted.error.message, /end-forces/)
+    assert.match(omitted.error.message, /内核未提供逐模端力恢复/)
+    assert.match(omitted.error.message, /不会截断缺项或按 0 补齐/)
+  }
+
+  const missingReactions = completeEnvelopeFixture()
+  delete (missingReactions.max as { reactions?: unknown }).reactions
+  const missing = resultsCsv(envelopeSnapshot(missingReactions), '包络')
+  assert.equal(missing.ok, false)
+  if (!missing.ok) {
+    assert.equal(missing.error.code, 'envelope-incomplete')
+    assert.match(missing.error.message, /max 支缺少支座反力/)
+  }
+
+  const mismatchedLayout = completeEnvelopeFixture()
+  ;(mismatchedLayout.min.localEndForces as { bases: string[] }).bases = ['global', 'local']
+  const layout = resultsCsv(envelopeSnapshot(mismatchedLayout), '包络')
+  assert.equal(layout.ok, false)
+  if (!layout.ok) {
+    assert.equal(layout.error.code, 'envelope-incomplete')
+    assert.match(layout.error.message, /布局不一致/)
+  }
+})
+
+test('resultsCsv：独立 RSA 工况导出位移 / 端力 / 反力幅值，标明幅值、无符号与省略原因', () => {
+  const spectrum = spectrumOutcome()
+  spectrum.combined[0] = 0.005
+  spectrum.combined[7] = 0.003
+  spectrum.amplitude.endForces.values[0] = 123
+  spectrum.amplitude.endForces.values[6] = 456
+  spectrum.amplitude.reactions[0] = 10
+  // 结点 1 RZ（dof 5）未恢复：必须留空，不能写成 0。
+  ;(spectrum.amplitude as { omittedReactionDofs?: number[] }).omittedReactionDofs = [5]
+  spectrum.amplitude.omissions = [
+    {
+      quantity: 'reactions',
+      reason: '部分支座反力自由度（如弹簧支座）未纳入逐模反力恢复',
+    },
+  ]
+  const snapshot: StructSnapshotLike = {
+    document: portalFrame(),
+    stale: false,
+    run: {
+      result: {
+        cases: {
+          'RSA-X': { kind: 'response-spectrum', responseSpectrum: spectrum },
+        },
+      },
+    },
+  }
+  const result = resultsCsv(snapshot, 'RSA-X')
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  const sections = sectionsOf(result.csv)
+  assert.deepEqual([...sections.keys()], [
+    '反应谱信息',
+    '方向摘要',
+    '结点位移幅值（无符号）',
+    '单元端力幅值（局部坐标，无符号）',
+    '支座反力幅值（无符号）',
+    '说明',
+  ])
+  assert.equal(sections.has('平衡'), false, '幅值结果不计算平衡')
+
+  const info = sections.get('反应谱信息')?.slice(1) ?? []
+  assert.ok(info.some((line) => line.includes('幅值、无符号')))
+  assert.ok(info.some((line) => line.includes('独立反应谱工况')))
+
+  const displacementRows = sections.get('结点位移幅值（无符号）')?.slice(1) ?? []
+  assert.equal(displacementRows[0], '1,0,0,0,0.005,0,0,0,0,0')
+  assert.equal(displacementRows[1], '2,0,0,4,0,0.003,0,0,0,0')
+
+  const endForceRows = sections.get('单元端力幅值（局部坐标，无符号）')?.slice(1) ?? []
+  assert.equal(
+    endForceRows.find((line) => line.startsWith('1,frame3d,i,轴力,')),
+    '1,frame3d,i,轴力,123,N,local',
+  )
+  assert.equal(
+    endForceRows.find((line) => line.startsWith('1,frame3d,j,轴力,')),
+    '1,frame3d,j,轴力,456,N,local',
+  )
+  assert.equal(endForceRows.length, 24)
+
+  const reactionRows = sections.get('支座反力幅值（无符号）')?.slice(1) ?? []
+  assert.equal(
+    reactionRows.find((line) => line.startsWith('1,RZ,')),
+    '1,RZ,,N·m,未恢复（不代表 0）',
+  )
+  const notes = sections.get('说明')?.slice(1) ?? []
+  assert.ok(notes.some((line) => line.includes('未纳入逐模反力恢复')))
+  assert.ok(notes.some((line) => line.includes('未恢复') && line.includes('不代表反力为 0')))
+})
+
+test('resultsCsv：RSA 缺端力 / 反力能力时仍给位移幅值并写明省略原因（不补 0）', () => {
+  const spectrum = spectrumOutcome()
+  spectrum.combined[0] = 0.005
+  ;(spectrum.amplitude as { endForces?: unknown }).endForces = undefined
+  ;(spectrum.amplitude as { reactions?: unknown }).reactions = undefined
+  spectrum.amplitude.omissions = [
+    {
+      quantity: 'end-forces',
+      reason: '内核未提供逐模端力恢复：不能由位移幅值反推端力幅值',
+    },
+    {
+      quantity: 'reactions',
+      reason: '内核未提供逐模支座反力恢复：不能由位移幅值反推支座反力幅值',
+    },
+  ]
+  const snapshot: StructSnapshotLike = {
+    document: portalFrame(),
+    stale: false,
+    run: {
+      result: {
+        cases: {
+          'RSA-X': { kind: 'response-spectrum', responseSpectrum: spectrum },
+        },
+      },
+    },
+  }
+  const result = resultsCsv(snapshot, 'RSA-X')
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  const sections = sectionsOf(result.csv)
+  assert.equal(
+    sections.get('结点位移幅值（无符号）')?.slice(1)[0],
+    '1,0,0,0,0.005,0,0,0,0,0',
+  )
+  assert.deepEqual(sections.get('单元端力幅值（局部坐标，无符号）'), [
+    '单元,类型,端,分量,幅值,单位,基准',
+  ])
+  assert.deepEqual(sections.get('支座反力幅值（无符号）'), [
+    '结点,分量,幅值,单位,状态',
+  ])
+  const notes = sections.get('说明')?.slice(1) ?? []
+  assert.ok(notes.some((line) => line.includes('内核未提供逐模端力恢复')))
+  assert.ok(notes.some((line) => line.includes('内核未提供逐模支座反力恢复')))
 })
 
 /** 最小 CSV 行解析器：只为断言"转义后列数不变"，不追求通用。 */

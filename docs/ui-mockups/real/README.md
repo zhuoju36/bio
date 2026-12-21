@@ -4,6 +4,11 @@
 > （历史提交中的旧截图保留在 git 历史里，不再新增）。验收结果以脚本 PASS/FAIL
 > 与 `*-verify-log.txt` 为准；需要在本地/CI 查看截图时重跑对应 `pXXX-acceptance.mjs`。
 
+> **2026-12-22 ADR-0075 反应谱包络**：新增 `p363-rsa-envelope-acceptance.mjs`
+> （真实 Chromium + 真实 `@building-in-one/fem-wasm@0.3.3`，隔离端口 5530）。
+> 真机 **89/89**，覆盖真实 RSA 端力 / 反力幅值、静力+RSA 组合包络、视口 / 结果面板
+> 的 min / max / governing 与应力 / 平衡拒绝；证据见 `p363-rsa-verify-log.txt`。
+
 这里只保留**与当前代码一致**的验收截图。
 
 > **2026-12-04 v7 joints 硬切**：现行文档模型是 v7（`joints` 一等实体，ADR-0056）。

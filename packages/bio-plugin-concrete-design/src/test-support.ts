@@ -16,6 +16,7 @@ import type {
   AnalysisNode,
   CaseResult,
   DocumentMemberV8,
+  EnvelopeCaseResult,
   FrameSection,
   Joint,
   ProjectDocumentV8,
@@ -132,7 +133,7 @@ export function testDocument(options: TestDocumentOptions = {}): ProjectDocument
   } as unknown as ProjectDocumentV8
 }
 
-function endForcesTable(column: LocalTuple, beam: LocalTuple): CaseResult['localEndForces'] {
+function endForcesTable(column: LocalTuple, beam: LocalTuple): NonNullable<CaseResult['localEndForces']> {
   return {
     values: Float64Array.from([...column, ...beam]),
     offsets: Uint32Array.from([0, 12, 24]),
@@ -151,12 +152,12 @@ function endForcesTable(column: LocalTuple, beam: LocalTuple): CaseResult['local
  * 柱取 N=−800 kN（tuple[0]=+800e3）、Mx=+300，故 i/j 端 tuple[4]/tuple[10]=−300e3/+300e3。
  * 梁取 Mx=+200，故 i 端 tuple[4]=−200e3、j 端 tuple[10]=+200e3（同号）。
  */
-const C1_COLUMN: LocalTuple = [800e3, 0, 0, 0, 0, -300e3, -800e3, 0, 0, 0, 0, 300e3]
-const C1_BEAM: LocalTuple = [0, 0, 0, 0, 0, -200e3, 0, 0, 0, 0, 0, 200e3]
+export const C1_COLUMN: LocalTuple = [800e3, 0, 0, 0, 0, -300e3, -800e3, 0, 0, 0, 0, 300e3]
+export const C1_BEAM: LocalTuple = [0, 0, 0, 0, 0, -200e3, 0, 0, 0, 0, 0, 200e3]
 
 /** 组合 C2：柱轴力更小、梁弯矩更小，便于观察包络。 */
-const C2_COLUMN: LocalTuple = [600e3, 0, 0, 0, 0, -200e3, -600e3, 0, 0, 0, 0, 200e3]
-const C2_BEAM: LocalTuple = [0, 0, 0, 0, 0, -100e3, 0, 0, 0, 0, 0, 100e3]
+export const C2_COLUMN: LocalTuple = [600e3, 0, 0, 0, 0, -200e3, -600e3, 0, 0, 0, 0, 200e3]
+export const C2_BEAM: LocalTuple = [0, 0, 0, 0, 0, -100e3, 0, 0, 0, 0, 0, 100e3]
 
 /** 假求解结果：两条组合。 */
 export function testRun(inputHash = 'hash-concrete-1', column: LocalTuple = C1_COLUMN, beam: LocalTuple = C1_BEAM): ConcreteAnalysisRun {
@@ -171,6 +172,53 @@ export function testRun(inputHash = 'hash-concrete-1', column: LocalTuple = C1_C
     problems: {},
   } as unknown as SolveResult
   return { inputHash, result }
+}
+
+export interface EnvelopeTuples {
+  readonly column: LocalTuple
+  readonly beam: LocalTuple
+}
+
+/**
+ * 假求解结果：C1/C2 + 含反应谱的包络组合 E1。
+ *
+ * `min` / `max` 传 `null` 表示该支**没有局部端力**（验证缺项显式跳过）。
+ * 缺省 min=C1 支、max=C2 支。
+ */
+export function testEnvelopeRun(
+  options: {
+    readonly inputHash?: string
+    readonly column?: LocalTuple
+    readonly beam?: LocalTuple
+    readonly min?: EnvelopeTuples | null
+    readonly max?: EnvelopeTuples | null
+  } = {},
+): ConcreteAnalysisRun {
+  const run = testRun(options.inputHash, options.column, options.beam)
+  const min = options.min === undefined ? { column: C1_COLUMN, beam: C1_BEAM } : options.min
+  const max = options.max === undefined ? { column: C2_COLUMN, beam: C2_BEAM } : options.max
+  const minResult: CaseResult =
+    min === null ? {} : { localEndForces: endForcesTable(min.column, min.beam) }
+  const maxResult: CaseResult =
+    max === null ? {} : { localEndForces: endForcesTable(max.column, max.beam) }
+  const envelope: EnvelopeCaseResult = {
+    kind: 'envelope',
+    min: minResult,
+    max: maxResult,
+    governing: maxResult,
+    sources: [
+      { name: 'D', factor: 1, kind: 'static' },
+      { name: 'RSA1', factor: 1, kind: 'response-spectrum' },
+    ],
+    omissions: [],
+  }
+  return {
+    inputHash: run.inputHash,
+    result: {
+      ...run.result,
+      combinations: { ...run.result.combinations, E1: envelope },
+    },
+  }
 }
 
 /** 假派生模型：两个 frame3d 单元，共享中间结点。 */

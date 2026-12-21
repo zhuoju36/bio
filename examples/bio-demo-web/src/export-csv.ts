@@ -47,6 +47,7 @@ import type {
   SerializedCaseResult,
   SerializedEnvelopeCaseResult,
 } from './serialized-result.ts'
+import type { SerializedSpectrumOutcome } from './spectrum-results.ts'
 
 /* ─────────────────────────── 对外错误形状 ─────────────────────────── */
 
@@ -110,12 +111,31 @@ export interface StructSnapshotLike {
 }
 
 /** 可以导出为 CSV 的静力类结果（组合也按静力结果处理）。 */
-type ExportableOutcome = Extract<
+type ExportableStaticOutcome = Extract<
   SerializedCaseOutcome,
   { readonly kind: 'static' | 'nonlinear' | 'p-delta' | 'arc-length' }
 >
 
-function isExportableOutcome(outcome: SerializedCaseOutcome): outcome is ExportableOutcome {
+/** 独立反应谱工况（正幅值结果，不走静力四表口径）。 */
+type ExportableSpectrumOutcome = Extract<
+  SerializedCaseOutcome,
+  { readonly kind: 'response-spectrum' }
+>
+
+/**
+ * 结果快照里可进入 CSV 选择器的一条结果。
+ *
+ * 包含静力类工况、普通静力组合（无 `kind`）、独立 RSA 工况（正幅值）与
+ * 含 RSA 的组合包络（`kind: 'envelope'`）。模态 / 屈曲 / 时程没有同形状的
+ * 位移/端力表，仍不进入选择器。
+ */
+export type ExportableCaseResult =
+  | SerializedEnvelopeCaseResult
+  | ExportableStaticOutcome
+  | ExportableSpectrumOutcome
+  | SerializedCaseResult
+
+function isStaticOutcome(outcome: SerializedCaseOutcome): outcome is ExportableStaticOutcome {
   return (
     outcome.kind === 'static' ||
     outcome.kind === 'nonlinear' ||
@@ -124,11 +144,19 @@ function isExportableOutcome(outcome: SerializedCaseOutcome): outcome is Exporta
   )
 }
 
+function isEnvelopeEntry(entry: ExportableCaseResult): entry is SerializedEnvelopeCaseResult {
+  return 'kind' in entry && entry.kind === 'envelope'
+}
+
+function isSpectrumEntry(entry: ExportableCaseResult): entry is ExportableSpectrumOutcome {
+  return 'kind' in entry && entry.kind === 'response-spectrum'
+}
+
 /**
- * 结果快照里可导出的工况/组合表：静力类 cases + 独立 combinations。
+ * 结果快照里可导出的工况/组合表：静力类 cases、独立 RSA 工况、普通组合与包络组合。
  *
- * 模态/屈曲/时程/反应谱没有结点位移/端力表同形状的静力结果，不进入 CSV
- * 选择器；也不把组合伪装成 cases。
+ * 模态/屈曲/时程没有同形状的位移/端力表，不进入 CSV 选择器；也不把组合伪装成
+ * cases。RSA 与包络组合各自走独立格式，不套用普通静力组合的四表口径。
  */
 export function exportableCasesOf(
   result:
@@ -139,20 +167,21 @@ export function exportableCasesOf(
         >
       }
     | undefined,
-): Record<string, CaseResultLike> {
-  const cases: Record<string, CaseResultLike> = Object.create(null) as Record<
+): Record<string, ExportableCaseResult> {
+  const cases: Record<string, ExportableCaseResult> = Object.create(null) as Record<
     string,
-    CaseResultLike
+    ExportableCaseResult
   >
   if (result === undefined) return cases
   for (const [name, outcome] of Object.entries(result.cases)) {
-    if (isExportableOutcome(outcome)) cases[name] = outcome
+    if (isStaticOutcome(outcome) || outcome.kind === 'response-spectrum') {
+      cases[name] = outcome
+    }
   }
   for (const [name, combination] of Object.entries(result.combinations ?? {})) {
-    // ADR-0075：含 RSA 组合是逐分量 min/max 包络；CSV 的 complete envelope
-    // 语义后续另派。这里显式跳过，不把 governing 冒充普通静力组合。
-    if ((combination as { readonly kind?: unknown }).kind === 'envelope') continue
-    cases[name] = combination as SerializedCaseResult
+    // 含 RSA 的 linear-add 组合是逐分量 min/max 包络（ADR-0075）：进入选择器，
+    // 由 {@link resultsCsv} 用独立格式导出，或在不完整时返回可操作错误。
+    cases[name] = combination
   }
   return cases
 }
@@ -318,131 +347,368 @@ function at(values: readonly number[] | undefined, index: number): number | '' {
   return values[index] ?? ''
 }
 
+/** 结点分量名（前 6 个自由度）。 */
+const NODE_COMPONENT_LABELS = ['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ'] as const
+
+/** 结点分量单位：平动 m / 转动 rad。 */
+const NODE_COMPONENT_UNITS = ['m', 'm', 'm', 'rad', 'rad', 'rad'] as const
+
 /**
- * 单工况结果 → 四张表的 CSV。
+ * frame3d 局部 12 元组的六类分量：两端各 6 个。
  *
- * 表顺序固定：结点位移 → 单元端力（局部坐标）→ 支座反力 → 平衡。四张表在同一个
- * 文件里用空行 + `# 表名` 分隔——Excel 能直接打开，人也一眼能核对。
- *
- * @param snapshot `GET /api/struct/state` 形状的快照（见 {@link StructSnapshotLike}）。
- * @param caseName 工况/组合名。空串表示"只有唯一工况时自动选它"，多个工况时报
- *   `case-required` 并给出可用列表——不替用户猜。
+ * 顺序与既有端力表一致（轴力 / 剪力 Vv / 剪力 Vw / 扭矩 / 弯矩 Mv / 弯矩 Mw）。
  */
-export function resultsCsv(
-  snapshot: StructSnapshotLike,
-  caseName: string,
-): { ok: true; csv: string } | { ok: false; error: CsvError } {
-  const document = snapshot.document
-  if (document === null) {
+const END_FORCE_COMPONENT_DEFS = [
+  { label: '轴力', unit: 'N', i: 0, j: 6 },
+  { label: '剪力Vv', unit: 'N', i: 1, j: 7 },
+  { label: '剪力Vw', unit: 'N', i: 2, j: 8 },
+  { label: '扭矩', unit: 'N·m', i: 3, j: 9 },
+  { label: '弯矩Mv', unit: 'N·m', i: 4, j: 10 },
+  { label: '弯矩Mw', unit: 'N·m', i: 5, j: 11 },
+] as const
+
+/** 反应谱方向名（与 IR 的 dir 0/1/2 对应）。 */
+const SPECTRUM_DIR_NAMES = ['X', 'Y', 'Z'] as const
+
+interface ValidatedCsr {
+  readonly values: readonly number[]
+  readonly offsets: readonly number[]
+  readonly elementIds: readonly number[]
+  readonly bases: readonly string[]
+  readonly types: readonly string[]
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isFiniteNumberArray(value: unknown): value is readonly number[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item) => typeof item === 'number' && Number.isFinite(item))
+  )
+}
+
+function isIntegerArray(value: unknown): value is readonly number[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'number' && Number.isInteger(item))
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function csvFailure(code: string, message: string, field = 'case'): { ok: false; error: CsvError } {
+  return { ok: false, error: { code, message, field } }
+}
+
+/**
+ * 端力表结构校验（新格式：独立 RSA 幅值与组合包络）。
+ *
+ * 与旧静力导出的"不认识的段报告跳过"不同：新格式必须先把 CSR 布局查清楚，
+ * 布局本身不自洽时不能安全切段，返回可操作错误而不是输出半张表。
+ */
+function validateCsrTable(
+  value: unknown,
+  label: string,
+): { ok: true; table: ValidatedCsr } | { ok: false; message: string } {
+  if (!isRecord(value)) return { ok: false, message: `${label} 不是对象` }
+  const values = value['values']
+  const offsets = value['offsets']
+  const elementIds = value['elementIds']
+  const bases = value['bases']
+  const types = value['types']
+  if (!isFiniteNumberArray(values))return { ok: false, message: `${label} 的 values 不是有限数值数组` }
+  if (!isIntegerArray(offsets)) return { ok: false, message: `${label} 的 offsets 不是整数数组` }
+  if (!isIntegerArray(elementIds)) return { ok: false, message: `${label} 的 elementIds 不是整数数组` }
+  if (!isStringArray(bases)) return { ok: false, message: `${label} 的 bases 缺失或不是字符串数组` }
+  if (!isStringArray(types)) return { ok: false, message: `${label} 的 types 缺失或不是字符串数组` }
+  if (offsets.length !== elementIds.length + 1) {
     return {
       ok: false,
-      error: {
-        code: 'no-document',
-        message:
-          '还没有打开文档，无法导出结果：请先打开一个工作区或调用 POST /api/struct/document/open，再求解一次。',
-        field: 'document',
-      },
+      message: `${label} 的 offsets 长度 ${offsets.length} 与 elementIds 长度 ${elementIds.length} 不匹配`,
     }
   }
+  if (bases.length !== elementIds.length || types.length !== elementIds.length) {
+    return {
+      ok: false,
+      message:
+        `${label} 的 bases/types 长度与 elementIds 长度 ${elementIds.length} 不一致（` +
+        `${bases.length}/${types.length}）`,
+    }
+  }
+  if (offsets[0] !== 0) return { ok: false, message: `${label} 的 offsets[0] 不是 0` }
+  if (offsets[offsets.length - 1] !== values.length) {
+    return {
+      ok: false,
+      message: `${label} 的 offsets 末元素 ${String(offsets[offsets.length - 1])} 与 values 长度 ${values.length} 不一致`,
+    }
+  }
+  for (let index = 0; index < elementIds.length; index += 1) {
+    const start = offsets[index]
+    const end = offsets[index + 1]
+    if (
+      start === undefined ||
+      end === undefined ||
+      start < 0 ||
+      end < start ||
+      end > values.length
+    ) {
+      return { ok: false, message: `${label} 第 ${index + 1} 段 offsets 越界` }
+    }
+  }
+  return {
+    ok: true,
+    table: {
+      values,
+      offsets,
+      elementIds,
+      bases,
+      types,
+    },
+  }
+}
 
-  const result = snapshot.run?.result
-  const requestedCombination =
-    caseName === '' ? undefined : result?.combinations?.[caseName]
+function sameCsrLayout(a: ValidatedCsr, b: ValidatedCsr): boolean {
+  const sameNumbers = (left: readonly number[], right: readonly number[]): boolean =>
+    left.length === right.length && left.every((value, index) => value === right[index])
+  const sameStrings = (left: readonly string[], right: readonly string[]): boolean =>
+    left.length === right.length && left.every((value, index) => value === right[index])
+  return (
+    sameNumbers(a.offsets, b.offsets) &&
+    sameNumbers(a.elementIds, b.elementIds) &&
+    sameStrings(a.bases, b.bases) &&
+    sameStrings(a.types, b.types)
+  )
+}
+
+/**
+ * 含 RSA 的 `linear-add` 组合包络 → CSV 前的完整性校验。
+ *
+ * ADR-0075：**只在新包络结构完整时导出**。包络的 `omissions` 非空，或
+ * min/max/governing 任一缺少位移/反力/端力、长度与模型自由度不一致、端力布局
+ * 对不上时，直接返回可操作错误；不截断、不补零，也不把 governing 当普通静力
+ * 组合的四表导出。
+ */
+function validateEnvelopeForCsv(
+  selected: string,
+  envelope: SerializedEnvelopeCaseResult,
+  expectedDofCount: number,
+): { ok: true } | { ok: false; error: CsvError } {
+  const raw = envelope as unknown as Record<string, unknown>
+  const omissions = raw['omissions']
+  if (!Array.isArray(omissions)) {
+    return csvFailure(
+      'envelope-incomplete',
+      `组合「${selected}」的包络结果缺少 omissions 数组，无法确认包络是否完整；` +
+        'CSV 只在包络字段完整时导出，不会猜测或补零。',
+    )
+  }
+  if (omissions.length > 0) {
+    const details = omissions
+      .map((item) => {
+        if (!isRecord(item)) return String(item)
+        const quantity = typeof item['quantity'] === 'string' ? item['quantity'] : '未知量'
+        const reason = typeof item['reason'] === 'string' ? item['reason'] : '未说明原因'
+        const source = typeof item['source'] === 'string' ? `（来源「${item['source']}」）` : ''
+        return `${quantity}${source}：${reason}`
+      })
+      .join('；')
+    return csvFailure(
+      'envelope-incomplete',
+      `组合「${selected}」的包络不完整（omissions 非空）：${details}。` +
+        'CSV 只在包络字段/覆盖完整时导出；不会截断缺项或按 0 补齐，也不把 governing 冒充普通静力组合。' +
+        '请先按上述原因重新求解或补全逐模端力/反力能力。',
+    )
+  }
+  const sources = raw['sources']
+  if (!Array.isArray(sources) || sources.length === 0) {
+    return csvFailure(
+      'envelope-incomplete',
+      `组合「${selected}」的包络结果缺少 sources（分项来源），无法写明 min/max 的组合语义；` +
+        'CSV 只在包络结构完整时导出。',
+    )
+  }
   if (
-    requestedCombination !== undefined &&
-    'kind' in requestedCombination &&
-    requestedCombination.kind === 'envelope'
+    !sources.every(
+      (source) =>
+        isRecord(source) &&
+        typeof source['name'] === 'string' &&
+        typeof source['factor'] === 'number' &&
+        (source['kind'] === 'static' || source['kind'] === 'response-spectrum'),
+    )
   ) {
-    return {
-      ok: false,
-      error: {
-        code: 'envelope-export-unsupported',
-        message:
-          `组合「${caseName}」是含反应谱的逐分量 min/max 包络（ADR-0075）：` +
-          'CSV 的 min/max 与 governing 导出语义尚未接入；' +
-          '不会把 governing 冒充普通静力组合的四表结果。',
-        field: 'case',
-      },
-    }
+    return csvFailure(
+      'envelope-incomplete',
+      `组合「${selected}」的包络来源（sources）结构不完整：每一项都需要 name / factor / kind；` +
+        '无法写明 min/max 的组合语义，不导出。',
+    )
   }
-  const cases = exportableCasesOf(result)
-  if (Object.keys(cases).length === 0) {
-    const hasAnyResult =
-      result !== undefined &&
-      (Object.keys(result.cases).length > 0 ||
-        Object.keys(result.combinations ?? {}).length > 0)
-    const hasEnvelope =
-      result !== undefined &&
-      Object.values(result.combinations ?? {}).some(
-        (combination) => 'kind' in combination && combination.kind === 'envelope',
+
+  const branches: { readonly name: string; readonly csr: ValidatedCsr }[] = []
+  let displacementLength: number | undefined
+  let reactionLength: number | undefined
+  for (const branchName of ['min', 'max', 'governing'] as const) {
+    const branch = raw[branchName]
+    if (!isRecord(branch)) {
+      return csvFailure(
+        'envelope-incomplete',
+        `组合「${selected}」的包络缺少 ${branchName} 支：min/max/governing 三支必须同时存在，` +
+          '不会只导出其中一支。',
       )
-    if (hasAnyResult) {
-      return {
-        ok: false,
-        error: {
-          code: 'no-exportable-case',
-          message: hasEnvelope
-            ? '当前结果只有含反应谱的逐分量 min/max 包络（ADR-0075）：' +
-              'CSV 包络导出语义尚未接入；不会把 governing 冒充普通静力组合。'
-            : '当前结果只有模态 / 屈曲 / 时程 / 反应谱等非静力结果：CSV 结果表只支持静力工况与组合。',
-          field: 'case',
-        },
-      }
     }
-    if (snapshot.stale === true) {
-      return {
-        ok: false,
-        error: {
-          code: 'result-stale',
-          message:
-            '结果已过期（当前文档与最近一次求解的 inputHash 不一致），不导出旧数值；请重新求解后再导出。',
-          field: 'case',
-        },
-      }
+    const displacements = branch['displacements']
+    if (!isFiniteNumberArray(displacements)) {
+      return csvFailure(
+        'envelope-incomplete',
+        `组合「${selected}」的 ${branchName} 支缺少位移结果（displacements）或含非有限值；` +
+          '无法导出逐分量位移包络，不按 0 补齐。',
+      )
     }
-    return {
-      ok: false,
-      error: {
-        code: 'no-result',
-        message:
-          '还没有可导出的结果：请先在演示页求解一次（或调用 POST /api/solve），再导出结果表。',
-        field: 'case',
-      },
+    if (displacements.length !== expectedDofCount) {
+      return csvFailure(
+        'envelope-incomplete',
+        `组合「${selected}」的 ${branchName} 支位移数组长度 ${displacements.length} 与模型自由度数 ` +
+          `${expectedDofCount} 不一致；无法把位移包络可靠对应到结点，不导出截断结果。`,
+      )
     }
+    const reactions = branch['reactions']
+    if (!isFiniteNumberArray(reactions)) {
+      return csvFailure(
+        'envelope-incomplete',
+        `组合「${selected}」的 ${branchName} 支缺少支座反力结果（reactions）或含非有限值；` +
+          '无法导出逐分量反力包络，不按 0 补齐。',
+      )
+    }
+    if (reactions.length !== expectedDofCount) {
+      return csvFailure(
+        'envelope-incomplete',
+        `组合「${selected}」的 ${branchName} 支反力数组长度 ${reactions.length} 与模型自由度数 ` +
+          `${expectedDofCount} 不一致；无法把反力包络可靠对应到结点，不导出截断结果。`,
+      )
+    }
+    const csr = validateCsrTable(branch['localEndForces'], `${branchName} 支 localEndForces`)
+    if (!csr.ok) {
+      return csvFailure(
+        'envelope-incomplete',
+        `组合「${selected}」的 ${branchName} 支端力表结构不完整：${csr.message}；` +
+          '无法导出逐分量端力包络，不截断或补零。',
+      )
+    }
+    if (displacementLength === undefined) displacementLength = displacements.length
+    if (reactionLength === undefined) reactionLength = reactions.length
+    branches.push({ name: branchName, csr: csr.table })
   }
+  const [min, max, governing] = branches
+  if (min === undefined || max === undefined || governing === undefined) {
+    return csvFailure(
+      'envelope-incomplete',
+      `组合「${selected}」的包络三支不完整；CSV 只在 min/max/governing 同时存在时导出。`,
+    )
+  }
+  if (!sameCsrLayout(min.csr, max.csr) || !sameCsrLayout(min.csr, governing.csr)) {
+    return csvFailure(
+      'envelope-incomplete',
+      `组合「${selected}」的 min/max/governing 端力表布局不一致（单元 id/offsets/bases/types 必须相同）；` +
+        '无法逐分量形成包络，不截断或按 0 补齐。',
+    )
+  }
+  return { ok: true }
+}
 
-  const names = Object.keys(cases)
-  let selected = caseName
-  if (selected === '') {
-    if (names.length !== 1) {
-      return {
-        ok: false,
-        error: {
-          code: 'case-required',
-          message: `有多个工况，请用 ?case=<工况名> 指定一个；可用：${names.join('、')}`,
-          field: 'case',
-        },
-      }
-    }
-    selected = names[0]!
+/** 独立 RSA 工况 → CSV 前的结构校验（幅值量，不要求端力/反力能力齐全）。 */
+function validateSpectrumForCsv(
+  selected: string,
+  outcome: ExportableSpectrumOutcome,
+  expectedDofCount: number,
+): { ok: true } | { ok: false; error: CsvError } {
+  const raw = outcome as unknown as Record<string, unknown>
+  const spectrum = raw['responseSpectrum']
+  if (!isRecord(spectrum)) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」缺少 responseSpectrum 结果，无法导出幅值表；请重新求解或检查求解器实现。`,
+    )
   }
-  const caseResult = cases[selected]
-  if (caseResult === undefined) {
-    return {
-      ok: false,
-      error: {
-        code: 'case-not-found',
-        message: `工况 "${selected}" 不存在；可用：${names.join('、')}`,
-        field: 'case',
-      },
+  const combined = spectrum['combined']
+  if (!isFiniteNumberArray(combined)) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」缺少位移幅值 combined 或含非有限值，无法导出位移幅值表；不补零。`,
+    )
+  }
+  if (combined.length !== expectedDofCount) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」的位移幅值数组长度 ${combined.length} 与模型自由度数 ${expectedDofCount} ` +
+        '不一致；无法可靠对应到结点，不导出截断结果。',
+    )
+  }
+  const amplitude = spectrum['amplitude']
+  if (amplitude === undefined) return { ok: true } // 旧结果 / 无能力：导出元数据与位移，说明中写清缺项
+  if (!isRecord(amplitude)) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」的 amplitude 不是对象，无法确认端力/反力幅值；不按 0 补齐。`,
+    )
+  }
+  const omissions = amplitude['omissions']
+  if (!Array.isArray(omissions)) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」的 amplitude 缺少 omissions 数组，无法说明缺项；不猜测或补零。`,
+    )
+  }
+  const endForces = amplitude['endForces']
+  if (endForces !== undefined) {
+    const csr = validateCsrTable(endForces, '端力幅值表')
+    if (!csr.ok) {
+      return csvFailure(
+        'spectrum-incomplete',
+        `反应谱工况「${selected}」的端力幅值表结构不完整：${csr.message}；无法导出逐分量幅值，不截断。`,
+      )
     }
   }
+  const reactions = amplitude['reactions']
+  if (reactions !== undefined) {
+    if (!isFiniteNumberArray(reactions)) {
+      return csvFailure(
+        'spectrum-incomplete',
+        `反应谱工况「${selected}」的反力幅值不是有限数值数组；无法导出反力幅值，不补零。`,
+      )
+    }
+    if (reactions.length !== expectedDofCount) {
+      return csvFailure(
+        'spectrum-incomplete',
+        `反应谱工况「${selected}」的反力幅值长度 ${reactions.length} 与模型自由度数 ${expectedDofCount} ` +
+          '不一致；无法可靠对应到约束自由度，不导出截断结果。',
+      )
+    }
+  }
+  for (const key of ['reactionDofs', 'omittedReactionDofs'] as const) {
+    const dofs = amplitude[key]
+    if (dofs === undefined) continue
+    if (!isIntegerArray(dofs)) {
+      return csvFailure(
+        'spectrum-incomplete',
+        `反应谱工况「${selected}」的 ${key} 不是整数数组，无法判断反力幅值覆盖范围。`,
+      )
+    }
+    if (dofs.some((dof) => dof < 0 || dof >= expectedDofCount)) {
+      return csvFailure(
+        'spectrum-incomplete',
+        `反应谱工况「${selected}」的 ${key} 含越界自由度下标（总自由度数 ${expectedDofCount}）。`,
+      )
+    }
+  }
+  return { ok: true }
+}
 
-  // 结点编号与坐标来自派生的分析模型：与结果数组的下标布局（node.id - 1）同源，
-  // 不能从文档的构件端点另推一套编号，否则导出表的结点号与结果对不上。
-  let derived: DerivationResult
+/** 从文档派生模型；失败时返回可操作错误（与旧静力导出同一文案）。 */
+function deriveForCsv(
+  document: NonNullable<StructSnapshotLike['document']>,
+): { ok: true; derived: DerivationResult } | { ok: false; error: CsvError } {
   try {
-    derived = StructModelStore.from(document).derive()
+    return { ok: true, derived: StructModelStore.from(document).derive() }
   } catch (error) {
     return {
       ok: false,
@@ -456,7 +722,14 @@ export function resultsCsv(
       },
     }
   }
+}
 
+/** 普通静力工况 / 静力组合 → 原有四张表（行为保持完全不变）。 */
+function staticCsvSections(
+  derived: DerivationResult,
+  selected: string,
+  caseResult: SerializedCaseResult,
+): string[] {
   const model = derived.model
   const dofs = model.dofs
   const notes: (readonly unknown[])[] = []
@@ -626,7 +899,580 @@ export function resultsCsv(
     csvSection('平衡', EQUILIBRIUM_HEADER, equilibriumRows),
   ]
   if (notes.length > 0) sections.push(csvSection('说明', ['项', '值'], notes))
-  return { ok: true, csv: csvFile(sections) }
+  return sections
+}
+
+/** 含 RSA 组合包络 → 明确的逐分量 min/max/governing 表（不套用静力四表）。 */
+function envelopeCsvSections(
+  derived: DerivationResult,
+  selected: string,
+  envelope: SerializedEnvelopeCaseResult,
+): string[] {
+  const model = derived.model
+  const dofs = model.dofs
+  const branch = {
+    min: envelope.min,
+    max: envelope.max,
+    governing: envelope.governing,
+  }
+
+  const infoRows: (readonly unknown[])[] = [
+    ['组合', selected],
+    ['包络类型', '含反应谱的 linear-add 组合包络（逐分量 min/max/governing）'],
+    [
+      '逐分量公式',
+      'min = S − R；max = S + R；S 为非 RSA 来源的 linear-add 静力线性组合，' +
+        'R = Σ |factor|·M（RSA 正幅值按组合系数绝对值相加）',
+    ],
+    [
+      'governing 约定',
+      '逐分量取 |min| 与 |max| 较大者；绝对值相等取 max；逐分量最不利，' +
+        '不代表单一时刻或单一受力状态',
+    ],
+    ['缺项', '无（omissions 为空；min/max/governing 的位移、端力、反力均存在）'],
+  ]
+  const sourceRows = envelope.sources.map((source) => [source.name, source.kind, source.factor])
+
+  /* ── 结点位移包络：每个结点 × 每个分量各一行 ── */
+  const displacementRows: (readonly unknown[])[] = []
+  const nodes = [...model.nodes].sort((a, b) => a.id - b.id)
+  const componentCount = Math.min(dofs, NODE_COMPONENT_LABELS.length)
+  for (const node of nodes) {
+    const base = (node.id - 1) * dofs
+    for (let component = 0; component < componentCount; component += 1) {
+      displacementRows.push([
+        selected,
+        node.id,
+        node.coords[0],
+        node.coords[1],
+        node.coords[2],
+        NODE_COMPONENT_LABELS[component],
+        at(branch.min.displacements, base + component),
+        at(branch.max.displacements, base + component),
+        at(branch.governing.displacements, base + component),
+        NODE_COMPONENT_UNITS[component],
+      ])
+    }
+  }
+
+  /* ── 端力包络：局部 frame3d 拆六分量；其它段按原始分量导出（不丢段） ── */
+  const endForceRows: (readonly unknown[])[] = []
+  const rawEndForceRows: (readonly unknown[])[] = []
+  const tables = {
+    min: branch.min.localEndForces,
+    max: branch.max.localEndForces,
+    governing: branch.governing.localEndForces,
+  }
+  const reference = tables.governing
+  if (reference !== undefined) {
+    for (let index = 0; index < reference.elementIds.length; index += 1) {
+      const start = reference.offsets[index] ?? 0
+      const end = reference.offsets[index + 1] ?? start
+      const elementId = reference.elementIds[index] ?? 0
+      const type = reference.types?.[index] ?? ''
+      const basis = reference.bases?.[index] ?? ''
+      const segmentLength = end - start
+      if (type === 'frame3d' && basis === 'local' && segmentLength === 12) {
+        for (const def of END_FORCE_COMPONENT_DEFS) {
+          for (const endName of ['i', 'j'] as const) {
+            const componentOffset = endName === 'i' ? def.i : def.j
+            endForceRows.push([
+              selected,
+              elementId,
+              type,
+              endName,
+              def.label,
+              at(tables.min?.values, start + componentOffset),
+              at(tables.max?.values, start + componentOffset),
+              at(tables.governing?.values, start + componentOffset),
+              def.unit,
+              basis,
+            ])
+          }
+        }
+      } else {
+        for (let offset = 0; offset < segmentLength; offset += 1) {
+          rawEndForceRows.push([
+            selected,
+            elementId,
+            type,
+            basis,
+            `c${offset}`,
+            at(tables.min?.values, start + offset),
+            at(tables.max?.values, start + offset),
+            at(tables.governing?.values, start + offset),
+          ])
+        }
+      }
+    }
+  }
+
+  /* ── 支座反力包络：只列约束结点，每个分量一行 ── */
+  const restraintNodes = [
+    ...new Set((model.restraints ?? []).map((restraint) => restraint.node)),
+  ].sort((a, b) => a - b)
+  const reactionRows: (readonly unknown[])[] = []
+  for (const nodeId of restraintNodes) {
+    const base = (nodeId - 1) * dofs
+    for (let component = 0; component < componentCount; component += 1) {
+      reactionRows.push([
+        selected,
+        nodeId,
+        NODE_COMPONENT_LABELS[component],
+        at(branch.min.reactions, base + component),
+        at(branch.max.reactions, base + component),
+        at(branch.governing.reactions, base + component),
+        NODE_COMPONENT_UNITS[component] === 'm' ? 'N' : 'N·m',
+      ])
+    }
+  }
+
+  const notes: (readonly unknown[])[] = [
+    [
+      '包络语义',
+      'min/max 是逐分量极值，不要求来自同一时刻；governing 逐分量取绝对值较大的一支' +
+        '（绝对值相等取 max），不能当作真实受力状态或普通静力组合读数。',
+    ],
+    [
+      '平衡',
+      '组合包络不提供平衡表：逐分量极值不构成单一受力状态，支座反力的合力/合力矩没有物理意义。',
+    ],
+  ]
+  if (rawEndForceRows.length > 0) {
+    notes.push([
+      '端力原始分量',
+      '有非局部 frame3d 12 元组的端力段，未拆成六分量梁端力；' +
+        '已在「其它单元端力包络（原始分量，逐分量 min/max/governing）」按原始分量导出（不截断）。',
+    ])
+  }
+  if (restraintNodes.length === 0) {
+    notes.push(['支座反力', '模型没有支座（restraints 为空），反力包络表只有表头。'])
+  }
+
+  const sections = [
+    csvSection('组合包络信息', ['项', '值'], infoRows),
+    csvSection('组合来源', ['来源', '类型', '系数'], sourceRows),
+    csvSection(
+      '结点位移包络（逐分量 min/max/governing）',
+      ['组合', '结点', 'X(m)', 'Y(m)', 'Z(m)', '分量', 'min', 'max', 'governing', '单位'],
+      displacementRows,
+    ),
+    csvSection(
+      '单元端力包络（局部坐标，逐分量 min/max/governing）',
+      ['组合', '单元', '类型', '端', '分量', 'min', 'max', 'governing', '单位', '基准'],
+      endForceRows,
+    ),
+  ]
+  if (rawEndForceRows.length > 0) {
+    sections.push(
+      csvSection(
+        '其它单元端力包络（原始分量，逐分量 min/max/governing）',
+        ['组合', '单元', '类型', '基准', '分量下标', 'min', 'max', 'governing'],
+        rawEndForceRows,
+      ),
+    )
+  }
+  sections.push(
+    csvSection(
+      '支座反力包络（逐分量 min/max/governing）',
+      ['组合', '结点', '分量', 'min', 'max', 'governing', '单位'],
+      reactionRows,
+    ),
+    csvSection('说明', ['项', '值'], notes),
+  )
+  return sections
+}
+
+/** 独立 RSA 工况 → 幅值表（明确标注“幅值、无符号”，缺能力时写清原因）。 */
+function spectrumCsvSections(
+  derived: DerivationResult,
+  selected: string,
+  outcome: ExportableSpectrumOutcome,
+): string[] {
+  const model = derived.model
+  const dofs = model.dofs
+  const spectrum: SerializedSpectrumOutcome = outcome.responseSpectrum
+  const rawSpectrum = spectrum as unknown as Record<string, unknown>
+  const rawAmplitude = rawSpectrum['amplitude']
+  const amplitude = isRecord(rawAmplitude) ? rawAmplitude : undefined
+  const amplitudeOmissions: Record<string, unknown>[] = Array.isArray(amplitude?.['omissions'])
+    ? (amplitude['omissions'] as unknown[]).filter(isRecord)
+    : []
+  const omissionFor = (quantity: string): string | undefined => {
+    const found = amplitudeOmissions.find((entry) => entry['quantity'] === quantity)
+    return found !== undefined && typeof found['reason'] === 'string' ? found['reason'] : undefined
+  }
+
+  const ratios = spectrum.massRatioByDir
+    .map((ratio, dir) => `${SPECTRUM_DIR_NAMES[dir] ?? String(dir)}=${formatNumber(ratio)}`)
+    .join('、')
+  const directionFactors = spectrum.directionalFactors
+    .map((entry) => `${SPECTRUM_DIR_NAMES[entry.dir] ?? String(entry.dir)}=${formatNumber(entry.factor)}`)
+    .join('、')
+  const warnings = spectrum.warnings.length > 0 ? spectrum.warnings.join('；') : '无'
+
+  const infoRows: (readonly unknown[])[] = [
+    ['工况', selected],
+    ['类型', '独立反应谱工况（正幅值、无符号；不提供带符号变形/内力）'],
+    ['组合方法', spectrum.method],
+    ['阻尼比', spectrum.dampingRatio],
+    ['使用模态数', spectrum.modesUsed],
+    ['目标质量参与比', spectrum.targetMassRatio],
+    ['累计质量参与比', ratios],
+    ['周期范围(s)', `${formatNumber(spectrum.periodRange.min)}–${formatNumber(spectrum.periodRange.max)}`],
+    ['方向系数', directionFactors],
+    [
+      '幅值语义',
+      '幅值、无符号：位移与端力/反力都是模态及方向组合后的正幅值，同一幅值不对应任何单一时刻或方向；' +
+        '独立 RSA 工况不提供带符号变形/内力。需要带符号包络时，请查看含该工况的 linear-add 组合。',
+    ],
+    ['警告', warnings],
+  ]
+
+  const directionRows = spectrum.byDirection.map((direction) => [
+    SPECTRUM_DIR_NAMES[direction.dir] ?? String(direction.dir),
+    direction.factor,
+    direction.modesUsed,
+    direction.massRatio,
+    direction.spectrumMax,
+    direction.combinedScalar,
+    direction.maxDisplacement,
+  ])
+
+  /* ── 结点位移幅值 ── */
+  const displacementRows: (readonly unknown[])[] = []
+  for (const node of [...model.nodes].sort((a, b) => a.id - b.id)) {
+    const base = (node.id - 1) * dofs
+    displacementRows.push([
+      node.id,
+      node.coords[0],
+      node.coords[1],
+      node.coords[2],
+      at(spectrum.combined, base + 0),
+      at(spectrum.combined, base + 1),
+      at(spectrum.combined, base + 2),
+      dofs >= 6 ? at(spectrum.combined, base + 3) : '',
+      dofs >= 6 ? at(spectrum.combined, base + 4) : '',
+      dofs >= 6 ? at(spectrum.combined, base + 5) : '',
+    ])
+  }
+
+  /* ── 端力幅值 ── */
+  const endForceRows: (readonly unknown[])[] = []
+  const rawEndForceRows: (readonly unknown[])[] = []
+  const endForcesValue = amplitude?.['endForces']
+  const validatedEndForces =
+    endForcesValue === undefined ? undefined : validateCsrTable(endForcesValue, '端力幅值表')
+  const endForces = validatedEndForces?.ok === true ? validatedEndForces.table : undefined
+  if (endForces !== undefined) {
+    for (let index = 0; index < endForces.elementIds.length; index += 1) {
+      const start = endForces.offsets[index] ?? 0
+      const end = endForces.offsets[index + 1] ?? start
+      const elementId = endForces.elementIds[index] ?? 0
+      const type = endForces.types[index] ?? ''
+      const basis = endForces.bases[index] ?? ''
+      const segmentLength = end - start
+      if (type === 'frame3d' && basis === 'local' && segmentLength === 12) {
+        for (const def of END_FORCE_COMPONENT_DEFS) {
+          for (const endName of ['i', 'j'] as const) {
+            const componentOffset = endName === 'i' ? def.i : def.j
+            endForceRows.push([
+              elementId,
+              type,
+              endName,
+              def.label,
+              at(endForces.values, start + componentOffset),
+              def.unit,
+              basis,
+            ])
+          }
+        }
+      } else {
+        for (let offset = 0; offset < segmentLength; offset += 1) {
+          rawEndForceRows.push([
+            elementId,
+            type,
+            basis,
+            `c${offset}`,
+            at(endForces.values, start + offset),
+          ])
+        }
+      }
+    }
+  }
+
+  /* ── 支座反力幅值 ── */
+  const reactionRows: (readonly unknown[])[] = []
+  const restraintNodes = [
+    ...new Set((model.restraints ?? []).map((restraint) => restraint.node)),
+  ].sort((a, b) => a - b)
+  const reactionsValue = amplitude?.['reactions']
+  const reactions = isFiniteNumberArray(reactionsValue) ? reactionsValue : undefined
+  const reactionDofsValue = amplitude?.['reactionDofs']
+  const reactionDofs = Array.isArray(reactionDofsValue)
+    ? new Set(reactionDofsValue.filter((value): value is number => typeof value === 'number'))
+    : undefined
+  const omittedReactionDofsValue = amplitude?.['omittedReactionDofs']
+  const omittedReactionDofs = new Set(
+    Array.isArray(omittedReactionDofsValue)
+      ? omittedReactionDofsValue.filter((value): value is number => typeof value === 'number')
+      : [],
+  )
+  let unavailableReactionCount = 0
+  if (reactions !== undefined) {
+    const componentCount = Math.min(dofs, NODE_COMPONENT_LABELS.length)
+    for (const nodeId of restraintNodes) {
+      const base = (nodeId - 1) * dofs
+      for (let component = 0; component < componentCount; component += 1) {
+        const globalDof = base + component
+        const omitted =
+          omittedReactionDofs.has(globalDof) ||
+          (reactionDofs !== undefined && !reactionDofs.has(globalDof))
+        if (omitted) {
+          unavailableReactionCount += 1
+          reactionRows.push([
+            nodeId,
+            NODE_COMPONENT_LABELS[component],
+            '',
+            NODE_COMPONENT_UNITS[component] === 'm' ? 'N' : 'N·m',
+            '未恢复（不代表 0）',
+          ])
+        } else {
+          reactionRows.push([
+            nodeId,
+            NODE_COMPONENT_LABELS[component],
+            reactions[globalDof] ?? '',
+            NODE_COMPONENT_UNITS[component] === 'm' ? 'N' : 'N·m',
+            '有效',
+          ])
+        }
+      }
+    }
+  }
+
+  const notes: (readonly unknown[])[] = [
+    [
+      '平衡',
+      '本表是幅值结果，不计算平衡：逐自由度正幅值不构成单一受力状态，支座反力的合力/合力矩没有物理意义。',
+    ],
+  ]
+  if (amplitude === undefined) {
+    notes.push([
+      '缺项',
+      '该反应谱结果缺少 amplitude（旧版本或求解器未提供正幅值端力/反力）；端力与反力幅值均未导出，' +
+        '不按 0 补。请重新求解以生成完整结果。',
+    ])
+  }
+  if (amplitude !== undefined) {
+    for (const omission of amplitudeOmissions) {
+      const quantity = typeof omission['quantity'] === 'string' ? omission['quantity'] : '未知量'
+      const reason = typeof omission['reason'] === 'string' ? omission['reason'] : '未说明原因'
+      const detail =
+        typeof omission['elementId'] === 'number'
+          ? `（单元 ${omission['elementId']}${typeof omission['type'] === 'string' ? `/${omission['type']}` : ''}）`
+          : ''
+      notes.push([`缺项（${quantity}）`, `${reason}${detail}`])
+    }
+    if (endForcesValue === undefined && omissionFor('end-forces') === undefined) {
+      notes.push([
+        '端力幅值',
+        '该反应谱结果未提供正幅值端力（内核未恢复或旧结果缺字段）；不按 0 补。',
+      ])
+    }
+    if (reactionsValue === undefined && omissionFor('reactions') === undefined) {
+      notes.push([
+        '反力幅值',
+        '该反应谱结果未提供正幅值支座反力（内核未恢复或旧结果缺字段）；不按 0 补。',
+      ])
+    }
+    if (reactionsValue !== undefined && !isFiniteNumberArray(reactionsValue)) {
+      notes.push(['反力幅值', '反力幅值含非有限值，未能按约束自由度导出；不补零。'])
+    }
+    if (unavailableReactionCount > 0) {
+      notes.push([
+        '反力覆盖',
+        `有 ${unavailableReactionCount} 个约束自由度未恢复（弹簧支座等），表中留空并标注“未恢复”，` +
+          '不代表反力为 0。',
+      ])
+    }
+  }
+  if (rawEndForceRows.length > 0) {
+    notes.push([
+      '端力原始分量',
+      '有非局部 frame3d 12 元组的端力幅值段，未拆成六分量梁端力；' +
+        '已在「其它单元端力幅值（原始分量，无符号）」按原始分量导出（不截断）。',
+    ])
+  }
+
+  const sections = [
+    csvSection('反应谱信息', ['项', '值'], infoRows),
+    csvSection(
+      '方向摘要',
+      ['方向', '系数', '使用模态数', '质量参与比', '谱最大值', '组合标量', '最大位移幅值(m)'],
+      directionRows,
+    ),
+    csvSection(
+      '结点位移幅值（无符号）',
+      [
+        '结点',
+        'X(m)',
+        'Y(m)',
+        'Z(m)',
+        'UX幅值(m)',
+        'UY幅值(m)',
+        'UZ幅值(m)',
+        'RX幅值(rad)',
+        'RY幅值(rad)',
+        'RZ幅值(rad)',
+      ],
+      displacementRows,
+    ),
+    csvSection(
+      '单元端力幅值（局部坐标，无符号）',
+      ['单元', '类型', '端', '分量', '幅值', '单位', '基准'],
+      endForceRows,
+    ),
+  ]
+  if (rawEndForceRows.length > 0) {
+    sections.push(
+      csvSection(
+        '其它单元端力幅值（原始分量，无符号）',
+        ['单元', '类型', '基准', '分量下标', '幅值'],
+        rawEndForceRows,
+      ),
+    )
+  }
+  sections.push(
+    csvSection(
+      '支座反力幅值（无符号）',
+      ['结点', '分量', '幅值', '单位', '状态'],
+      reactionRows,
+    ),
+    csvSection('说明', ['项', '值'], notes),
+  )
+  return sections
+}
+
+/**
+ * 单工况/组合结果 → CSV。
+ *
+ * 静态/静力组合：位移 → 端力 → 反力 → 平衡（原有四表，行为不变）。
+ * 含 RSA 的组合：只导出完整包络的逐分量 min/max/governing 表。
+ * 独立 RSA 工况：导出正幅值表并标明“幅值、无符号”。
+ *
+ * @param snapshot `GET /api/struct/state` 形状的快照（见 {@link StructSnapshotLike}）。
+ * @param caseName 工况/组合名。空串表示"只有唯一工况时自动选它"，多个工况时报
+ *   `case-required` 并给出可用列表——不替用户猜。
+ */
+export function resultsCsv(
+  snapshot: StructSnapshotLike,
+  caseName: string,
+): { ok: true; csv: string } | { ok: false; error: CsvError } {
+  const document = snapshot.document
+  if (document === null) {
+    return {
+      ok: false,
+      error: {
+        code: 'no-document',
+        message:
+          '还没有打开文档，无法导出结果：请先打开一个工作区或调用 POST /api/struct/document/open，再求解一次。',
+        field: 'document',
+      },
+    }
+  }
+
+  const result = snapshot.run?.result
+  const cases = exportableCasesOf(result)
+  if (Object.keys(cases).length === 0) {
+    const hasAnyResult =
+      result !== undefined &&
+      (Object.keys(result.cases).length > 0 ||
+        Object.keys(result.combinations ?? {}).length > 0)
+    if (hasAnyResult) {
+      return {
+        ok: false,
+        error: {
+          code: 'no-exportable-case',
+          message:
+            '当前结果只有模态 / 屈曲 / 时程等非静力结果：CSV 结果表只支持静力工况与组合、' +
+            '独立反应谱工况和含反应谱的组合包络。',
+          field: 'case',
+        },
+      }
+    }
+    if (snapshot.stale === true) {
+      return {
+        ok: false,
+        error: {
+          code: 'result-stale',
+          message:
+            '结果已过期（当前文档与最近一次求解的 inputHash 不一致），不导出旧数值；请重新求解后再导出。',
+          field: 'case',
+        },
+      }
+    }
+    return {
+      ok: false,
+      error: {
+        code: 'no-result',
+        message:
+          '还没有可导出的结果：请先在演示页求解一次（或调用 POST /api/solve），再导出结果表。',
+        field: 'case',
+      },
+    }
+  }
+
+  const names = Object.keys(cases)
+  let selected = caseName
+  if (selected === '') {
+    if (names.length !== 1) {
+      return {
+        ok: false,
+        error: {
+          code: 'case-required',
+          message: `有多个工况，请用 ?case=<工况名> 指定一个；可用：${names.join('、')}`,
+          field: 'case',
+        },
+      }
+    }
+    selected = names[0]!
+  }
+  const selectedEntry = cases[selected]
+  if (selectedEntry === undefined) {
+    return {
+      ok: false,
+      error: {
+        code: 'case-not-found',
+        message: `工况 "${selected}" 不存在；可用：${names.join('、')}`,
+        field: 'case',
+      },
+    }
+  }
+
+  // 结点编号与坐标来自派生的分析模型：与结果数组的下标布局（node.id - 1）同源，
+  // 不能从文档的构件端点另推一套编号，否则导出表的结点号与结果对不上。
+  const derivation = deriveForCsv(document)
+  if (!derivation.ok) return derivation
+  const derived = derivation.derived
+  const expectedDofCount = derived.model.nodes.length * derived.model.dofs
+
+  if (isEnvelopeEntry(selectedEntry)) {
+    const validation = validateEnvelopeForCsv(selected, selectedEntry, expectedDofCount)
+    if (!validation.ok) return validation
+    return {
+      ok: true,
+      csv: csvFile(envelopeCsvSections(derived, selected, selectedEntry)),
+    }
+  }
+  if (isSpectrumEntry(selectedEntry)) {
+    const validation = validateSpectrumForCsv(selected, selectedEntry, expectedDofCount)
+    if (!validation.ok) return validation
+    return {
+      ok: true,
+      csv: csvFile(spectrumCsvSections(derived, selected, selectedEntry)),
+    }
+  }
+  return { ok: true, csv: csvFile(staticCsvSections(derived, selected, selectedEntry)) }
 }
 
 /* ─────────────────────────── 模型表 CSV ─────────────────────────── */

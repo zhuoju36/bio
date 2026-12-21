@@ -83,4 +83,4 @@
 | [0072](0072-struct-reference-underlay.md) | 结构套件 DXF/DWG 只读参照：项目级 sidecar、默认链接/可选复制、XY 平面叠加、捕捉 | 已实施（M0–M2；已知限制见实施现状） | 2026-12-15 |
 | [0073](0073-cable-catenary-upgrade.md) | 索构件升级为 fem-rs 0.3.0 悬链线索单元：现有 cable 直接接线、全局均布线荷载、dead 自重、catenary 结果与真实索形 | 已实施（2026-12-19） | 2026-12-19 |
 | [0074](0074-struct-result-unified-deformation-view.md) | 结构结果按工况统一、阶次/步按工况生成；模态/屈曲并入单一变形视图 | 已接受（实施完成） | 2026-12-21 |
-| [0075](0075-response-spectrum-envelope-and-modal-forces.md) | 反应谱结果：工况幅值、含 RSA 组合的 ± 包络与逐模内力恢复 | 已接受（待实施） | 2026-12-21 |
+| [0075](0075-response-spectrum-envelope-and-modal-forces.md) | 反应谱结果：工况幅值、含 RSA 组合的 ± 包络与逐模内力恢复 | 已接受（实施完成） | 2026-12-21 |

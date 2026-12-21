@@ -339,6 +339,32 @@ test('变形命令：RSA 当前结果下不切缩放变形视图，回执原因'
   assert.deepEqual(calls, [])
 })
 
+test('放大 / 着色：RSA 当前结果下禁用并给出正幅值原因', () => {
+  const store = {
+    resultView: 'deformation',
+    showUndeformed: false,
+    frameStressComponent: 'axial',
+    deformationScaleMode: 'auto',
+    scale: 1,
+    activeResponseSpectrum: () => ({}),
+    activeEnvelope: () => null,
+    caseTypeOf: () => 'response-spectrum',
+    resultUnavailableReason: (view) =>
+      view === 'deformation' ? '反应谱工况只有正幅值，不提供带符号变形' : null,
+    hasAvailableResult: () => false,
+    setResultView() {},
+  }
+  const commands = createResultCommands({ store })
+  const scale = commands.find((command) => command.id === 'struct.result.scale-mode')
+  const contour = commands.find((command) => command.id === 'struct.result.contour')
+  assert.ok(scale)
+  assert.ok(contour)
+  assert.equal(scale.enabled(), false, 'RSA 没有可缩放的协调变形')
+  assert.match(scale.disabledReason(), /正幅值/)
+  assert.equal(contour.enabled(), false, 'RSA 没有可着色的位移场')
+  assert.match(contour.disabledReason(), /正幅值/)
+})
+
 test('平衡校核：RSA 与组合包络都显式拒绝，不拿正幅值 / 包络当单一受力状态', () => {
   const solution = {
     dofs: 6,

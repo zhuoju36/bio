@@ -328,10 +328,92 @@ export const steelBendingStrengthCheck: CheckSpec = {
         continue
       }
 
-      for (const entry of cases) {
-        const caseName = entry.name
+      for (const task of cases) {
+        const caseName = task.label
         // 包络：逐段取沿杆长（含跨内）|M| 的极值，再取利用率最大的段（控制段）。
-        const envelope = segmentEnvelope(plan.segments, entry, ctx.model, ctx.result, coords, tableOf)
+        // ADR-0075：含 RSA 的组合是逐分量 min/max 包络，min/max 两支分别代入
+        // 同一验算，逐构件取更不利的一支；任一支不可用就整条跳过（不拿另一支顶替）。
+        const branchOutcomes: {
+          readonly branch?: 'min' | 'max'
+          readonly envelope: ReturnType<typeof segmentEnvelope>
+        }[] = []
+        for (const branch of task.branches) {
+          const entry: CheckCaseEntry = {
+            name: task.name,
+            kind: task.kind,
+            result: branch.result,
+          }
+          branchOutcomes.push({
+            ...(branch.branch === undefined ? {} : { branch: branch.branch }),
+            envelope: segmentEnvelope(plan.segments, entry, ctx.model, ctx.result, coords, tableOf),
+          })
+        }
+        let envelope: ReturnType<typeof segmentEnvelope>
+        let envelopeMeta: Record<string, unknown> | undefined
+        if (task.envelope) {
+          const failures = branchOutcomes.filter((branch) => !branch.envelope.ok)
+          if (failures.length > 0) {
+            const reason =
+              '含反应谱的包络组合需要 min/max 两支都可用才能取最不利：' +
+              failures
+                .map(
+                  (branch) =>
+                    `${branch.branch === 'min' ? 'min' : 'max'} 支：` +
+                    `${branch.envelope.ok === false ? branch.envelope.reason : '未知原因'}`,
+                )
+                .join('；')
+            const skipped = skippedFor(
+              BENDING_STRENGTH_CHECK_ID,
+              BENDING_STRENGTH_CRITERION,
+              target,
+              caseName,
+              reason,
+            )
+            results.push({
+              ...skipped,
+              inputs: {
+                ...skipped.inputs,
+                envelope: {
+                  combination: task.name,
+                  branches: ['min', 'max'],
+                  governingBranch: null,
+                },
+              },
+            })
+            continue
+          }
+          let best = branchOutcomes[0]!
+          for (const candidate of branchOutcomes.slice(1)) {
+            const candidateEnvelope = candidate.envelope
+            const bestEnvelope = best.envelope
+            if (candidateEnvelope.ok && bestEnvelope.ok) {
+              const candidateRatio =
+                candidateEnvelope.demands[candidateEnvelope.controlIndex]?.ratio ?? -Infinity
+              const bestRatio = bestEnvelope.demands[bestEnvelope.controlIndex]?.ratio ?? -Infinity
+              if (candidateRatio > bestRatio) best = candidate
+            }
+          }
+          envelope = best.envelope
+          envelopeMeta = {
+            combination: task.name,
+            governingBranch: best.branch,
+            branches: branchOutcomes.map((branch) => ({
+              branch: branch.branch,
+              ok: branch.envelope.ok,
+              ratio:
+                branch.envelope.ok
+                  ? (branch.envelope.demands[branch.envelope.controlIndex]?.ratio ?? null)
+                  : null,
+            })),
+          }
+        } else {
+          const only = branchOutcomes[0]!
+          if (!only.envelope.ok) {
+            results.push(skippedFor(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, target, caseName, only.envelope.reason))
+            continue
+          }
+          envelope = only.envelope
+        }
         if (!envelope.ok) {
           results.push(skippedFor(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, target, caseName, envelope.reason))
           continue
@@ -396,6 +478,7 @@ export const steelBendingStrengthCheck: CheckSpec = {
             momentInterpolation: control.spanLoad ? 'internal' : 'end-forces',
             spanLoadIncluded: control.spanLoad,
             selfWeightIncluded: control.selfWeight,
+            ...(envelopeMeta === undefined ? {} : { envelope: envelopeMeta }),
           },
           codeVersion: GB50017_CODE_VERSION,
         })
@@ -2808,40 +2891,83 @@ function nodeCoordinates(model: AnalysisModel): ReadonlyMap<number, readonly [nu
   return coords
 }
 
-/** 一个待验算的结果条目：单工况或组合（两者对验算同权）。 */
+/** 一个待验算的单支结果：单工况、普通组合，或包络组合的一支。 */
 interface CheckCaseEntry {
   readonly name: string
   readonly kind: 'case' | 'combination'
   readonly result: CaseResult
 }
 
-function caseEntries(result: CheckContext['result']): readonly CheckCaseEntry[] {
+/**
+ * 一个待验算任务：普通工况/组合只有一支；含 RSA 的包络组合有 min/max 两支。
+ *
+ * `name` 是结果/模型里的原名（给 `combinationOf` / `tableOf` 查模型用的），
+ * `label` 是写进判据结果 `caseName` 的显示标签——包络组合带上“包络最不利”
+ * 标记，避免与普通静力组合混为一谈。
+ */
+interface CheckCaseTask {
+  readonly name: string
+  readonly kind: 'case' | 'combination'
+  readonly label: string
+  readonly envelope: boolean
+  readonly branches: readonly {
+    readonly branch?: 'min' | 'max'
+    readonly result: CaseResult
+  }[]
+}
+
+function caseEntries(result: CheckContext['result']): readonly CheckCaseTask[] {
   // v4 的结果分成两张表（ADR-0024 §2）：`cases` 是按 kind 判别的工况结果，
   // `combinations` 是组合结果。判据只读静力类端力；组合对验算与工况同权，
   // 必须合并回来——否则"逐工况 + 组合"会静默少掉组合那一半。
   //
   // 保留 kind：工况的分布荷载在 `model.cases`，组合的分项系数在
   // `model.combinations`，两者重建跨内弯矩的路径不同（见 segmentMomentOutcome）。
-  const entries: CheckCaseEntry[] = []
+  const tasks: CheckCaseTask[] = []
   const cases: unknown = result.cases
   if (isRecord(cases)) {
     for (const [name, outcome] of Object.entries(cases)) {
       const staticResult = staticResultOf(outcome as CaseOutcome)
-      if (staticResult !== undefined) entries.push({ name, kind: 'case', result: staticResult })
+      if (staticResult !== undefined) {
+        tasks.push({
+          name,
+          kind: 'case',
+          label: name,
+          envelope: false,
+          branches: [{ result: staticResult }],
+        })
+      }
     }
   }
   const combinations: unknown = result.combinations
   if (isRecord(combinations)) {
     for (const [name, combination] of Object.entries(combinations)) {
-      if (isRecord(combination)) {
-        // ADR-0075：含 RSA 的组合是双值包络，不能当普通单值 CaseResult 做
-        // 跨内弯矩重建；完整包络验算语义后续另派，这里显式不纳入。
-        if (isEnvelopeCaseResult(combination)) continue
-        entries.push({ name, kind: 'combination', result: combination as unknown as CaseResult })
+      if (!isRecord(combination)) continue
+      if (isEnvelopeCaseResult(combination)) {
+        // ADR-0075：含 RSA 的组合是逐分量 min/max 包络；两支分别代入现有
+        // 验算，再逐构件取更不利的一支（见 bending 判据循环）。
+        tasks.push({
+          name,
+          kind: 'combination',
+          label: `${name}（包络最不利）`,
+          envelope: true,
+          branches: [
+            { branch: 'min', result: combination.min },
+            { branch: 'max', result: combination.max },
+          ],
+        })
+        continue
       }
+      tasks.push({
+        name,
+        kind: 'combination',
+        label: name,
+        envelope: false,
+        branches: [{ result: combination as unknown as CaseResult }],
+      })
     }
   }
-  return entries
+  return tasks
 }
 
 function samePoint(a: readonly [number, number, number], b: readonly [number, number, number]): boolean {

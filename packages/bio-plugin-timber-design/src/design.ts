@@ -618,6 +618,160 @@ interface StationRecord {
   readonly byCombination: Map<string, StationForceRecord>
 }
 
+/** ADR-0075：含反应谱包络组合里的来源分支。 */
+type EnvelopeBranchName = 'min' | 'max'
+
+/** 一次组合验算的来源：普通组合一条；包络组合 min/max 两条。 */
+interface CombinationEvaluation {
+  readonly combination: string
+  readonly branch?: EnvelopeBranchName
+  readonly key: string
+  readonly table?: EndForceTable
+  readonly reason?: string
+}
+
+interface CombinationSource {
+  readonly kind: 'static' | 'envelope'
+  readonly evaluations: readonly CombinationEvaluation[]
+}
+
+interface TimberElementSample {
+  readonly elementId: number
+  readonly sample: Extract<SamplingOutcome, { ok: true }>
+  readonly end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
+  readonly length: number
+  readonly load: DistributedLineLoad
+}
+
+/** 一个组合的一支采样结果（全部算完才提交）。 */
+interface TimberBranchSampling {
+  readonly evaluation: CombinationEvaluation
+  readonly elementSamples: TimberElementSample[]
+}
+
+/** 一个站、一支的现有验算结果。 */
+interface TimberBranchOutcome {
+  readonly branch: EnvelopeBranchName | undefined
+  readonly forces: StationForceRecord
+  readonly checks: readonly TimberCheckResult[]
+  readonly gammaRE: number
+  readonly dc: number | null
+  readonly governingCheckId: string | null
+}
+
+function branchSuffix(branch: EnvelopeBranchName | undefined): string {
+  return branch === undefined ? '' : `（${branch} 支）`
+}
+
+/** 结果「更不利」的确定性排序：失败 > 跳过 > 通过；同档取较大 D/C。 */
+function checkSeverity(status: CheckStatus): number {
+  return status === 'fail' ? 2 : status === 'skipped' ? 1 : 0
+}
+
+function chooseWorseCheck(
+  candidates: readonly { readonly branch: EnvelopeBranchName; readonly check: TimberCheckResult }[],
+): { readonly branch: EnvelopeBranchName; readonly check: TimberCheckResult } {
+  let best = candidates[0]!
+  for (const candidate of candidates.slice(1)) {
+    const rank = checkSeverity(candidate.check.status) - checkSeverity(best.check.status)
+    if (rank > 0) {
+      best = candidate
+      continue
+    }
+    if (rank < 0) continue
+    if (
+      candidate.check.dc !== null &&
+      (best.check.dc === null || candidate.check.dc > best.check.dc)
+    ) {
+      best = candidate
+    }
+  }
+  return best
+}
+
+function withEnvelopeBranch(
+  check: TimberCheckResult,
+  name: string,
+  branch: EnvelopeBranchName,
+  candidates: readonly { readonly branch: EnvelopeBranchName; readonly check: TimberCheckResult }[],
+): TimberCheckResult {
+  return {
+    ...check,
+    envelopeBranch: branch,
+    inputs: {
+      ...check.inputs,
+      envelope: {
+        combination: name,
+        governingBranch: branch,
+        branches: candidates.map((candidate) => ({
+          branch: candidate.branch,
+          status: candidate.check.status,
+          dc: candidate.check.dc,
+        })),
+      },
+    },
+  }
+}
+
+/** 逐判据合并 min/max 两支：同一判据取更不利者，并写入分支溯源。 */
+function mergeEnvelopeCheckLists(
+  name: string,
+  branches: readonly {
+    readonly branch: EnvelopeBranchName
+    readonly checks: readonly TimberCheckResult[]
+  }[],
+): readonly TimberCheckResult[] {
+  const order: string[] = []
+  const groups = new Map<
+    string,
+    { readonly branch: EnvelopeBranchName; readonly check: TimberCheckResult }[]
+  >()
+  for (const branch of branches) {
+    for (const check of branch.checks) {
+      let group = groups.get(check.id)
+      if (group === undefined) {
+        group = []
+        groups.set(check.id, group)
+        order.push(check.id)
+      }
+      group.push({ branch: branch.branch, check })
+    }
+  }
+  return order.map((id) => {
+    const group = groups.get(id)!
+    const chosen = chooseWorseCheck(group)
+    return withEnvelopeBranch(chosen.check, name, chosen.branch, group)
+  })
+}
+
+/** 包络组合逐判据合并：同一判据在 min/max 两支各算一次，取更不利的一支。 */
+function mergeEnvelopeChecks(
+  name: string,
+  outcomes: readonly TimberBranchOutcome[],
+): {
+  readonly checks: readonly TimberCheckResult[]
+  readonly governing: TimberBranchOutcome & { readonly branch: EnvelopeBranchName }
+} {
+  const envelopeOutcomes = outcomes.filter(
+    (outcome): outcome is TimberBranchOutcome & { readonly branch: EnvelopeBranchName } =>
+      outcome.branch !== undefined,
+  )
+  if (envelopeOutcomes.length === 0) {
+    throw new Error(`组合「${name}」没有 min/max 分支：无法按包络合并。`)
+  }
+  let governing = envelopeOutcomes[0]!
+  for (const candidate of envelopeOutcomes.slice(1)) {
+    if ((candidate.dc ?? Number.NEGATIVE_INFINITY) > (governing.dc ?? Number.NEGATIVE_INFINITY)) {
+      governing = candidate
+    }
+  }
+  const checks = mergeEnvelopeCheckLists(
+    name,
+    envelopeOutcomes.map((outcome) => ({ branch: outcome.branch, checks: outcome.checks })),
+  )
+  return { checks, governing }
+}
+
 /** 汇总（含构件级判据）。 */
 function summarize(
   members: readonly TimberMemberResult[],
@@ -785,32 +939,62 @@ export function runTimberDesign(
   }
   const documentIndex = indexDocument(document)
   const jointCoords = jointCoordinatesOf(document)
-  const combinationTables = new Map<string, { readonly table?: EndForceTable; readonly reason?: string }>()
+  // ADR-0075：含反应谱的 linear-add 组合是逐分量 min/max 包络；为它建 min/max
+  // 两支的端力表，逐支代入现有采样/验算，输出时每判据取更不利的一支。
+  // 任一支缺表都整条组合不可用（不拿另一支顶替）。
+  const combinationSources = new Map<string, CombinationSource>()
   for (const combinationName of requested) {
     const caseResult = run.result.combinations[combinationName]
     if (caseResult === undefined) {
-      combinationTables.set(combinationName, {
-        reason: `组合 ${combinationName} 没有求解结果（可能被跳过）`,
+      combinationSources.set(combinationName, {
+        kind: 'static',
+        evaluations: [
+          {
+            combination: combinationName,
+            key: combinationName,
+            reason: `组合 ${combinationName} 没有求解结果（可能被跳过）`,
+          },
+        ],
       })
       continue
     }
     if (isEnvelopeCaseResult(caseResult)) {
-      combinationTables.set(combinationName, {
-        reason:
-          `组合 ${combinationName} 是含反应谱的逐分量包络（ADR-0075）：` +
-          '设计验算需要完整的 min/max 语义，当前版本暂不接入包络组合；' +
-          '请改用不含 RSA 的静力组合，或等待后续版本。',
-      })
+      const evaluations: CombinationEvaluation[] = []
+      for (const branch of ['min', 'max'] as const) {
+        const forcesResult = endForcesOf(caseResult[branch])
+        evaluations.push({
+          combination: combinationName,
+          branch,
+          key: `${combinationName}\u0000${branch}`,
+          ...(forcesResult.table === undefined
+            ? {
+                reason:
+                  `含反应谱包络组合的 ${branch} 支缺少局部端力：` +
+                  `${forcesResult.reason ?? '没有局部端力'}（不按 0 补）`,
+              }
+            : { table: forcesResult.table }),
+        })
+      }
+      combinationSources.set(combinationName, { kind: 'envelope', evaluations })
       continue
     }
     const forcesResult = endForcesOf(caseResult)
-    combinationTables.set(
-      combinationName,
-      forcesResult.table === undefined
-        ? { reason: `组合 ${combinationName}：${forcesResult.reason ?? '没有局部端力'}` }
-        : { table: forcesResult.table },
-    )
+    combinationSources.set(combinationName, {
+      kind: 'static',
+      evaluations: [
+        forcesResult.table === undefined
+          ? {
+              combination: combinationName,
+              key: combinationName,
+              reason: `组合 ${combinationName}：${forcesResult.reason ?? '没有局部端力'}`,
+            }
+          : { combination: combinationName, key: combinationName, table: forcesResult.table },
+      ],
+    })
   }
+  const envelopeCombinationNames = requested.filter(
+    (name) => combinationSources.get(name)?.kind === 'envelope',
+  )
   const geometryOf = elementGeometryIndex(derived.model)
   const characteristicNames = new Set(
     document.loadCombinations
@@ -841,130 +1025,172 @@ export function runTimberDesign(
     const comboFailures: string[] = []
     const memberCheckRecords = new Map<string, TimberMemberCombinationCheck>()
     for (const combinationName of requested) {
-      const tableEntry = combinationTables.get(combinationName)
-      if (tableEntry?.table === undefined) {
-        comboFailures.push(tableEntry?.reason ?? `组合 ${combinationName}：没有局部端力`)
-        continue
-      }
-      const elementSamples: {
-        readonly elementId: number
-        readonly sample: Extract<SamplingOutcome, { ok: true }>
-        readonly end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
-        readonly length: number
-        readonly load: DistributedLineLoad
-      }[] = []
+      const source = combinationSources.get(combinationName)
+      if (source === undefined) continue
+      // 先把该组合**所有支**都采样完；任一支失败就整条组合跳过，不拿成功支顶替。
+      const branchSamples: TimberBranchSampling[] = []
       let failure: string | undefined
-      for (const elementId of elementIds) {
-        const tuple = tableEntry.table.get(elementId)
-        if (tuple === undefined) {
-          failure = `单元 ${elementId} 没有局部端力（可能是壳/桁架单元或结果缺段）`
+      for (const evaluation of source.evaluations) {
+        const suffix = branchSuffix(evaluation.branch)
+        if (evaluation.table === undefined) {
+          failure = `组合 ${combinationName}${suffix}：${evaluation.reason ?? '没有局部端力'}`
           break
         }
-        let end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
-        try {
-          end = { i: sectionForcesFromTuple(tuple, 'i'), j: sectionForcesFromTuple(tuple, 'j') }
-        } catch (error) {
-          failure = `单元 ${elementId} 端力元组非法：${error instanceof Error ? error.message : String(error)}`
+        const elementSamples: TimberElementSample[] = []
+        let branchFailure: string | undefined
+        for (const elementId of elementIds) {
+          const tuple = evaluation.table.get(elementId)
+          if (tuple === undefined) {
+            branchFailure = `单元 ${elementId} 没有局部端力（可能是壳/桁架单元或结果缺段）`
+            break
+          }
+          let end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
+          try {
+            end = { i: sectionForcesFromTuple(tuple, 'i'), j: sectionForcesFromTuple(tuple, 'j') }
+          } catch (error) {
+            branchFailure = `单元 ${elementId} 端力元组非法：${error instanceof Error ? error.message : String(error)}`
+            break
+          }
+          const geometry = geometryOf(elementId)
+          if (!geometry.ok) {
+            branchFailure = geometry.reason
+            break
+          }
+          const loads = combinationLineLoads(document, member.id, combinationName, geometry.axes)
+          if (loads.failure !== undefined) {
+            branchFailure = loads.failure
+            break
+          }
+          const sample = sampleStationForces({
+            length: geometry.length,
+            endForces: end,
+            load: loads.load,
+            warnings: loads.warnings,
+          })
+          if (!sample.ok) {
+            branchFailure = `单元 ${elementId}：${sample.reason}`
+            break
+          }
+          elementSamples.push({ elementId, sample, end, length: geometry.length, load: sample.inferredLoad })
+        }
+        if (branchFailure !== undefined) {
+          failure = `组合 ${combinationName}${suffix}：${branchFailure}`
           break
         }
-        const geometry = geometryOf(elementId)
-        if (!geometry.ok) {
-          failure = geometry.reason
-          break
-        }
-        const loads = combinationLineLoads(document, member.id, combinationName, geometry.axes)
-        if (loads.failure !== undefined) {
-          failure = loads.failure
-          break
-        }
-        const sample = sampleStationForces({
-          length: geometry.length,
-          endForces: end,
-          load: loads.load,
-          warnings: loads.warnings,
-        })
-        if (!sample.ok) {
-          failure = `单元 ${elementId}：${sample.reason}`
-          break
-        }
-        elementSamples.push({ elementId, sample, end, length: geometry.length, load: sample.inferredLoad })
+        branchSamples.push({ evaluation, elementSamples })
       }
       if (failure !== undefined) {
-        comboFailures.push(`组合 ${combinationName}：${failure}`)
+        comboFailures.push(failure)
         continue
       }
-      let offset = 0
-      for (const entry of elementSamples) {
-        for (const stationForces of entry.sample.stations) {
-          const absolute = offset + stationForces.station
-          const ratio = absolute / (memberLength || absolute)
-          const key = absolute.toFixed(6)
-          let record = stationRecords.get(key)
-          if (record === undefined) {
-            record = { station: absolute, ratio, byCombination: new Map() }
-            stationRecords.set(key, record)
+      for (const branch of branchSamples) {
+        let offset = 0
+        for (const entry of branch.elementSamples) {
+          for (const stationForces of entry.sample.stations) {
+            const absolute = offset + stationForces.station
+            const ratio = absolute / (memberLength || absolute)
+            const key = absolute.toFixed(6)
+            let record = stationRecords.get(key)
+            if (record === undefined) {
+              record = { station: absolute, ratio, byCombination: new Map() }
+              stationRecords.set(key, record)
+            }
+            record.byCombination.set(branch.evaluation.key, {
+              station: absolute,
+              ratio,
+              N: stationForces.N,
+              Mx: stationForces.Mx,
+              My: stationForces.My,
+              Vy: stationForces.Vy,
+              Vz: stationForces.Vz,
+              T: stationForces.T,
+            })
           }
-          record.byCombination.set(combinationName, {
-            station: absolute,
-            ratio,
-            N: stationForces.N,
-            Mx: stationForces.Mx,
-            My: stationForces.My,
-            Vy: stationForces.Vy,
-            Vz: stationForces.Vz,
-            T: stationForces.T,
-          })
+          offset += entry.length
         }
-        offset += entry.length
       }
       // 服务性验算：仅标准组合；构件级。柱类构件（近竖向）不按受弯构件 5.2.9 检查。
+      // 包络组合把 min/max 两支各算一次，取更不利的一支。
       if (characteristicNames.has(combinationName)) {
-        let deflectionCheckResult: TimberCheckResult
-        if (context.role === 'column') {
-          deflectionCheckResult = skippedDeflectionCheck(
-            checkMemberAt(context),
-            combinationName,
-            '柱类构件（轴线接近竖向）不按受弯构件 5.2.9 验算挠度；' +
-              '其侧移/层间位移属体系级，首版不验算。',
-          )
-        } else {
-          const deflection = maxRelativeDeflection({
-            segments: deflectionSegmentsOf(elementSamples),
-            E: context.designElasticModulus,
-            Ix: context.section.Ix,
-            Iy: context.section.Iy,
-          })
-          if (!deflection.ok) {
+        const branchChecks: {
+          readonly branch: EnvelopeBranchName | undefined
+          readonly check: TimberCheckResult
+        }[] = []
+        for (const branch of branchSamples) {
+          const suffix = branchSuffix(branch.evaluation.branch)
+          let deflectionCheckResult: TimberCheckResult
+          if (context.role === 'column') {
             deflectionCheckResult = skippedDeflectionCheck(
               checkMemberAt(context),
               combinationName,
-              `挠度曲率积分失败：${deflection.reason}`,
+              '柱类构件（轴线接近竖向）不按受弯构件 5.2.9 验算挠度；' +
+                `其侧移/层间位移属体系级，首版不验算${suffix}。`,
             )
           } else {
-            const denominator = deflectionLimitDenominator(context.resolved.deflectionCategory, memberLength)
-            const limit = memberLength / denominator
-            deflectionCheckResult = deflectionCheck({
-              member: checkMemberAt(context),
-              combination: combinationName,
-              maxTotal: deflection.maxTotal,
-              maxStrong: deflection.maxStrong,
-              maxWeak: deflection.maxWeak,
-              maxAt: deflection.maxAt,
-              denominator,
-              limit,
-              seismic: seismicMap.get(combinationName)?.hasSeismic ?? false,
+            const deflection = maxRelativeDeflection({
+              segments: deflectionSegmentsOf(branch.elementSamples),
+              E: context.designElasticModulus,
+              Ix: context.section.Ix,
+              Iy: context.section.Iy,
             })
+            if (!deflection.ok) {
+              deflectionCheckResult = skippedDeflectionCheck(
+                checkMemberAt(context),
+                combinationName,
+                `挠度曲率积分失败${suffix}：${deflection.reason}`,
+              )
+            } else {
+              const denominator = deflectionLimitDenominator(context.resolved.deflectionCategory, memberLength)
+              const limit = memberLength / denominator
+              deflectionCheckResult = deflectionCheck({
+                member: checkMemberAt(context),
+                combination: combinationName,
+                maxTotal: deflection.maxTotal,
+                maxStrong: deflection.maxStrong,
+                maxWeak: deflection.maxWeak,
+                maxAt: deflection.maxAt,
+                denominator,
+                limit,
+                seismic: seismicMap.get(combinationName)?.hasSeismic ?? false,
+              })
+            }
           }
+          branchChecks.push({ branch: branch.evaluation.branch, check: deflectionCheckResult })
         }
-        const folded = foldChecks([deflectionCheckResult])
-        memberCheckRecords.set(combinationName, {
-          combination: combinationName,
-          seismic: seismicMap.get(combinationName)?.hasSeismic ?? false,
-          gammaRE: 1,
-          checks: [deflectionCheckResult],
-          dc: folded.dc,
-          governingCheckId: folded.governingCheckId,
-        })
+        if (source.kind === 'envelope') {
+          const envelopeBranches = branchChecks.filter(
+            (entry): entry is { readonly branch: EnvelopeBranchName; readonly check: TimberCheckResult } =>
+              entry.branch !== undefined,
+          )
+          const envelopeChecks = mergeEnvelopeCheckLists(
+            combinationName,
+            envelopeBranches.map((entry) => ({ branch: entry.branch, checks: [entry.check] })),
+          )
+          const chosen = chooseWorseCheck(envelopeBranches)
+          const folded = foldChecks(envelopeChecks)
+          memberCheckRecords.set(combinationName, {
+            combination: combinationName,
+            combinationKind: 'envelope',
+            envelopeBranch: chosen.branch,
+            seismic: seismicMap.get(combinationName)?.hasSeismic ?? false,
+            gammaRE: 1,
+            checks: envelopeChecks,
+            dc: folded.dc,
+            governingCheckId: folded.governingCheckId,
+          })
+        } else {
+          const deflectionCheckResult = branchChecks[0]!.check
+          const folded = foldChecks([deflectionCheckResult])
+          memberCheckRecords.set(combinationName, {
+            combination: combinationName,
+            combinationKind: 'static',
+            seismic: seismicMap.get(combinationName)?.hasSeismic ?? false,
+            gammaRE: 1,
+            checks: [deflectionCheckResult],
+            dc: folded.dc,
+            governingCheckId: folded.governingCheckId,
+          })
+        }
       }
     }
     if (stationRecords.size === 0) {
@@ -982,49 +1208,114 @@ export function runTimberDesign(
     for (const record of [...stationRecords.values()].sort((a, b) => a.station - b.station)) {
       const combinationResults: StationCombinationResult[] = []
       for (const combinationName of requested) {
-        const forces = record.byCombination.get(combinationName)
-        if (forces === undefined) continue
+        const source = combinationSources.get(combinationName)
+        if (source === undefined) continue
         const seismic = seismicMap.get(combinationName)?.hasSeismic ?? false
-        const checkContext: CheckContext = {
-          member: checkMemberAt(context),
-          forces: {
-            station: forces.station,
-            ratio: forces.ratio,
-            N: forces.N,
-            Mx: forces.Mx,
-            My: forces.My,
-            Vy: forces.Vy,
-            Vz: forces.Vz,
-          },
-          combination: combinationName,
-          seismic,
-          considerSeismic: state.preferences.considerSeismic,
+        const outcomes: TimberBranchOutcome[] = []
+        let missing = false
+        for (const evaluation of source.evaluations) {
+          const forces = record.byCombination.get(evaluation.key)
+          if (forces === undefined) {
+            missing = true
+            break
+          }
+          const checkContext: CheckContext = {
+            member: checkMemberAt(context),
+            forces: {
+              station: forces.station,
+              ratio: forces.ratio,
+              N: forces.N,
+              Mx: forces.Mx,
+              My: forces.My,
+              Vy: forces.Vy,
+              Vz: forces.Vz,
+            },
+            combination: combinationName,
+            seismic,
+            considerSeismic: state.preferences.considerSeismic,
+          }
+          const checks = runChecksForStation(checkContext)
+          const folded = foldChecks(checks)
+          outcomes.push({
+            branch: evaluation.branch,
+            forces,
+            checks,
+            gammaRE: gammaOf(checks),
+            dc: folded.dc,
+            governingCheckId: folded.governingCheckId,
+          })
         }
-        const checks = runChecksForStation(checkContext)
-        const folded = foldChecks(checks)
-        const gammaRE = gammaOf(checks)
+        if (missing || outcomes.length === 0) continue
+        if (source.kind === 'static') {
+          const branch = outcomes[0]!
+          combinationResults.push({
+            combination: combinationName,
+            combinationKind: 'static',
+            seismic,
+            gammaRE: branch.gammaRE,
+            N: branch.forces.N,
+            Mx: branch.forces.Mx,
+            My: branch.forces.My,
+            Vy: branch.forces.Vy,
+            Vz: branch.forces.Vz,
+            T: branch.forces.T,
+            checks: branch.checks,
+            dc: branch.dc,
+            governingCheckId: branch.governingCheckId,
+          })
+          for (const check of branch.checks) {
+            if (check.dc === null || !Number.isFinite(check.dc)) continue
+            if (governing === null || check.dc > governing.dc) {
+              governing = {
+                memberId: member.id,
+                station: branch.forces.station,
+                ratio: branch.forces.ratio,
+                combination: combinationName,
+                combinationKind: 'static',
+                checkId: check.id,
+                checkLabel: check.label,
+                provision: check.provision,
+                dc: check.dc,
+                demand: { value: check.demand ?? Number.NaN },
+                capacity: { value: check.capacity ?? Number.NaN },
+                seismic,
+                gammaRE: gammaOf([check]),
+              }
+            }
+          }
+          continue
+        }
+        const merged = mergeEnvelopeChecks(combinationName, outcomes)
+        const chosen = merged.governing
+        const folded = foldChecks(merged.checks)
         combinationResults.push({
           combination: combinationName,
+          combinationKind: 'envelope',
+          envelopeBranch: chosen.branch,
           seismic,
-          gammaRE,
-          N: forces.N,
-          Mx: forces.Mx,
-          My: forces.My,
-          Vy: forces.Vy,
-          Vz: forces.Vz,
-          T: forces.T,
-          checks,
+          gammaRE: gammaOf(merged.checks),
+          N: chosen.forces.N,
+          Mx: chosen.forces.Mx,
+          My: chosen.forces.My,
+          Vy: chosen.forces.Vy,
+          Vz: chosen.forces.Vz,
+          T: chosen.forces.T,
+          checks: merged.checks,
           dc: folded.dc,
           governingCheckId: folded.governingCheckId,
         })
-        for (const check of checks) {
+        for (const check of merged.checks) {
           if (check.dc === null || !Number.isFinite(check.dc)) continue
           if (governing === null || check.dc > governing.dc) {
             governing = {
               memberId: member.id,
-              station: forces.station,
-              ratio: forces.ratio,
+              station: chosen.forces.station,
+              ratio: chosen.forces.ratio,
               combination: combinationName,
+              combinationKind: 'envelope',
+              ...(check.envelopeBranch === undefined
+                ? {}
+                : { envelopeBranch: check.envelopeBranch }),
               checkId: check.id,
               checkLabel: check.label,
               provision: check.provision,
@@ -1056,6 +1347,10 @@ export function runTimberDesign(
             station: at,
             ratio: memberLength > 0 ? at / memberLength : 0,
             combination: memberCheck.combination,
+            combinationKind: memberCheck.combinationKind ?? 'static',
+            ...(check.envelopeBranch === undefined
+              ? {}
+              : { envelopeBranch: check.envelopeBranch }),
             checkId: check.id,
             checkLabel: check.label,
             provision: check.provision,
@@ -1172,6 +1467,16 @@ export function runTimberDesign(
       '不含支座位移/整体侧移与长期蠕变；柱类构件不按受弯构件 5.2.9 验算；双向按 5.2.10-2 合成。',
     '未验算项（显式不适用，见「体系/限制」）：连接/紧固件（第 6 章）、防火（第 10 章）、楼盖振动（附录 Q）、' +
       '长期变形/蠕变、胶合木/CLT/规格材专项、非矩形截面、二阶效应、双向压弯（5.3）、切口/局部承压（5.2.6–5.2.8）、扭转。',
+    ...(envelopeCombinationNames.length === 0
+      ? []
+      : [
+          '包络组合（ADR-0075）：' +
+            envelopeCombinationNames.map((name) => `「${name}」`).join('、') +
+            ' 是含反应谱的 linear-add 逐分量 min/max 包络。本插件把 min/max 两支分别代入原有验算，' +
+            '逐站/逐判据（含标准组合挠度）取更不利的一支（失败 > 跳过 > 通过；同档取较大 D/C）；' +
+            '任一支配置缺失时整条组合显式跳过并写入 warnings，不补零、不拿另一支顶替。' +
+            '结果中用 combinationKind="envelope" 与 envelopeBranch 标明包络语义；它不代表某个单一真实受力状态。',
+        ]),
   ]
   return {
     documentGuid: document.guid,

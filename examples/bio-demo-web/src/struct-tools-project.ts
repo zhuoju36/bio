@@ -726,7 +726,10 @@ function exportResultsTool(deps: StructProjectToolDeps): ToolDescriptor {
     impact: 'irreversible',
     description:
       '把**当前求解结果**导出成 CSV（与「文件 → 导出结果」同一份格式化：BOM + CRLF + ' +
-      '12 位有效数字；位移 / 端力 / 反力 / 平衡四张表）。' +
+      '12 位有效数字）。静态工况/静力组合仍是位移 / 端力 / 反力 / 平衡四张表；' +
+      '独立反应谱工况导出正幅值的位移 / 端力 / 反力表并标明“幅值、无符号”；' +
+      '含 RSA 的 linear-add 组合导出逐分量 min/max/governing 包络表，并在包络字段/覆盖' +
+      '不完整时返回可操作错误（不截断、不补零，也不把 governing 冒充普通静力组合）。' +
       '不可撤销：会写盘并可能覆盖同名文件，需要用户确认。' +
       '参数 path 相对**当前项目目录**（例如 results.csv、exports/结果.csv）：不允许绝对路径、' +
       '`..`、反斜杠、隐藏目录，父目录必须已存在，且不能覆盖 project.json；' +
@@ -743,7 +746,8 @@ function exportResultsTool(deps: StructProjectToolDeps): ToolDescriptor {
       case: {
         type: 'string',
         description:
-          '工况或组合名。只有一个工况时可省略；多工况必须指定，否则返回可用列表。',
+          '工况或组合名（可为静力工况、独立反应谱工况或组合包络）。' +
+          '只有一个可导出结果时可省略；多个必须指定，否则返回可用列表。',
       },
     },
     output: {

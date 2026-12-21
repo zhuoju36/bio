@@ -26,7 +26,9 @@
 ## 3. 求解（只能由用户触发，AI 不调用）
 
 - 默认解全部工况与组合；`caseName` 只调试单个工况（拼错会列出可用名称）；`solverId` 用于对拍。
-- 返回 `inputHash`、派生指纹、分析类型，以及各工况摘要：静力给最大位移/反力/内力极值；模态给频率；屈曲给因子；时程给 dt/steps/峰值；非线性给载荷因子/收敛/迭代；反应谱给质量参与与合成最大位移；施工阶段由用户触发阶段化求解。
+- 返回 `inputHash`、派生指纹、分析类型，以及各工况摘要：静力给最大位移/反力/内力极值；模态给频率；屈曲给因子；时程给 dt/steps/峰值；非线性给载荷因子/收敛/迭代；反应谱给质量参与、合成最大位移**幅值**以及正幅值端力/反力的极值（标明“幅值、无符号”；缺逐模力能力时由 `amplitude.omissions` 写清原因，不补 0）；施工阶段由用户触发阶段化求解。
+- **混合静力 + RSA 模型**：`analysisType` 可能是 `linear`（主分析类型不唯一），反应谱摘要仍在 `responseSpectra` 里给出（单数 `responseSpectrum` 只在主导分析类型是反应谱时出现），不会被 `cases` / 静力摘要吞掉。
+- **含 RSA 的 `linear-add` 组合**：`envelopes` 逐项给出 `min`/`max`/`governing` 三分支的逐分量极值、分项来源与缺项，并明确标注这是组合包络（不是普通静力组合，`governing` 不代表单一时刻）。`staticCasesOf` 不会把它当单值静力组合读取。
 - 不返回整条位移/端力数组；逐结点/逐单元明细去结果视图或导出 CSV。
 - 求解不改文档，可安全重试；求解失败先修模型，请用户重新点击求解，不要重复同一个坏输入。
 - 引用了未解工况的组合会被跳过并记录，不要当成已算。
@@ -36,7 +38,7 @@
 - 先看：有没有结果、`stale` 是否过期、`analysisBlocked`（文档有 error 时禁止分析）、`inputHash`、耗时、求解器。
 - **过期只报 `stale=true`，不返回旧数值**；要数值就请用户点击求解；AI 不得自己重算。
 - `analysisBlocked=true` 时修文档后需要重新打开文档才恢复（不是改完立刻可算）。
-- 逐项明细：结果视图或 `struct.export_results`（位移/端力/反力/平衡四张表）。
+- 逐项明细：结果视图或 `struct.export_results`。静力结果是位移/端力/反力/平衡四表；独立 RSA 是位移/端力/反力**幅值**表（幅值、无符号，不算平衡）；含 RSA 的组合是逐分量 min/max/governing 包络表。包络不完整会返回 `envelope-incomplete`，不截断、不补 0（见 `import-export`）。
 - **实体应力**：线性静力与材料非线性（`hex8-j2`）的非线性静力/弧长末态会带 `solidStresses`；
   `hex8_j2` 的点/单元还带 `equivalentPlasticStrain` / `plastic`（`maxEquivalentPlasticStrain`），
   线性实体不带这些字段（不适用，不是 0）；`hex8-tl` 的应力在 `solidStressesSkipped`（不是 0）。

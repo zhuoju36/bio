@@ -16,6 +16,7 @@ import type {
   CheckResult,
   CheckSpec,
   ElementLocalEndForces,
+  EnvelopeCaseResult,
   Group,
   MaterialDef,
   ProjectDocument,
@@ -217,6 +218,7 @@ interface LegacyResultShape {
   readonly nonlinear?: NonlinearOutcome
   readonly pDelta?: PDeltaOutcome
   readonly arcLength?: ArcLengthOutcome
+  readonly combinations?: SolveResult['combinations']
   readonly provenance?: SolveResult['provenance']
 }
 
@@ -258,10 +260,92 @@ function legacyResult(input: LegacyResultShape): SolveResult {
   }
   return {
     cases,
-    combinations: {},
+    combinations: input.combinations ?? {},
     statuses: {},
     problems: {},
     provenance: input.provenance ?? LEGACY_PROVENANCE,
+  }
+}
+
+/** 一个 frame3d 单元的局部 12 元组端力表（幅值或带符号均可由调用方填值）。 */
+function singleEndForceTable(values: readonly number[]): ElementLocalEndForces {
+  return {
+    values: Float64Array.from(values),
+    offsets: Uint32Array.from([0, values.length]),
+    elementIds: Uint32Array.from([1]),
+    bases: ['local'],
+    types: ['frame3d'],
+  }
+}
+
+/** 一份带正幅值端力 / 反力的反应谱结果（幅值均非负）。 */
+function spectrumWithAmplitude(): SpectrumOutcome {
+  const amplitude = {
+    endForces: {
+      values: Float64Array.from([0, 0, 0, 0, 0, 0, 60, 10, 20, 30, 40, 50]),
+      offsets: Uint32Array.from([0, 12]),
+      elementIds: Uint32Array.from([1]),
+      bases: ['local'] as const,
+      types: ['frame3d'] as const,
+    },
+    reactions: Float64Array.from([0, 0, 1000, 0, 0, 500]),
+    omissions: [] as { quantity: 'end-forces' | 'reactions'; reason: string }[],
+  }
+  return {
+    method: 'CQC',
+    dampingRatio: 0.05,
+    modesUsed: 3,
+    massRatioByDir: [0.93, 0.91, 0.4],
+    targetMassRatio: 0.9,
+    periodRange: { min: 0.05, max: 1.2 },
+    byDirection: [
+      {
+        dir: 0,
+        factor: 1,
+        modesUsed: 3,
+        massRatio: 0.93,
+        spectrumMax: 2.1,
+        modalResponses: [0.01, -0.004, 0.002],
+        combinedScalar: 0.011,
+        combos: Float64Array.from([0.005, 0, 0, 0, 0, 0]),
+        maxDisplacement: 0.005,
+        amplitude,
+      },
+    ],
+    combined: Float64Array.from([0.005, 0, 0.003, 0, 0, 0]),
+    directionalFactors: [{ dir: 0, factor: 1 }],
+    warnings: ['方向 Y 用 3 阶的累计质量参与比 0.9100 < 目标 0.9000'],
+    amplitude,
+  }
+}
+
+/** 一份完整的三支包络：min/max/governing 的位移、反力、端力齐全。 */
+function completeEnvelope(): EnvelopeCaseResult {
+  const branch = (
+    displacements: number[],
+    reactions: number[],
+    endForces: number[],
+  ): CaseResult => ({
+    displacements: Float64Array.from(displacements),
+    reactions: Float64Array.from(reactions),
+    localEndForces: singleEndForceTable(endForces),
+  })
+  return {
+    kind: 'envelope',
+    min: branch([-0.002, 0, 0, 0, 0, 0], [-100, 0, 0, 0, 0, 0], [
+      0, 0, 0, 0, 0, 0, -50, 0, 0, 0, 0, 0,
+    ]),
+    max: branch([0.004, 0, 0, 0, 0, 0], [300, 0, 0, 0, 0, 0], [
+      0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0,
+    ]),
+    governing: branch([0.004, 0, 0, 0, 0, 0], [300, 0, 0, 0, 0, 0], [
+      0, 0, 0, 0, 0, 0, -50, 0, 0, 0, 0, 0,
+    ]),
+    sources: [
+      { name: '恒载', factor: 1.2, kind: 'static' },
+      { name: '__response-spectrum__', factor: 1, kind: 'response-spectrum' },
+    ],
+    omissions: [],
   }
 }
 
@@ -515,6 +599,28 @@ interface RunOutput {
   readonly arcLength?: ArcLengthSummary
   readonly pDelta?: PDeltaSummary
   readonly responseSpectrum?: ResponseSpectrumSummary
+  readonly responseSpectra?: readonly (ResponseSpectrumSummary & {
+    readonly caseName: string
+  })[]
+  readonly envelopes?: readonly EnvelopeSummary[]
+}
+
+interface SpectrumAmplitudeSummary {
+  readonly semantics: string
+  readonly endForces?: InternalForceExtrema
+  readonly endForcesNote?: string
+  readonly reactions?: {
+    readonly max?: { readonly value: number; readonly dof: number; readonly unit: string }
+    readonly activeCount: number
+    readonly validDofCount: number
+  }
+  readonly reactionsNote?: string
+  readonly omissions: readonly {
+    readonly quantity: 'end-forces' | 'reactions'
+    readonly reason: string
+    readonly elementId?: number
+    readonly type?: string
+  }[]
 }
 
 interface ResponseSpectrumSummary {
@@ -526,7 +632,41 @@ interface ResponseSpectrumSummary {
   readonly periodRange: { readonly min: number; readonly max: number }
   readonly combinedMax: number
   readonly combinedDof: number
+  readonly amplitude: SpectrumAmplitudeSummary
   readonly warnings?: readonly string[]
+}
+
+interface EnvelopeSummary {
+  readonly caseName: string
+  readonly kind: 'envelope'
+  readonly combinationKind: 'linear-add'
+  readonly semantics: string
+  readonly sources: readonly {
+    readonly name: string
+    readonly factor: number
+    readonly kind: 'static' | 'response-spectrum'
+  }[]
+  readonly omissions: readonly {
+    readonly quantity: 'displacements' | 'reactions' | 'end-forces'
+    readonly reason: string
+    readonly source?: string
+  }[]
+  readonly displacements?: {
+    readonly min?: ExtremumPair
+    readonly max?: ExtremumPair
+    readonly governing?: ExtremumPair
+  }
+  readonly reactions?: {
+    readonly min?: ExtremumPair
+    readonly max?: ExtremumPair
+    readonly governing?: ExtremumPair
+  }
+  readonly endForces?: {
+    readonly min?: InternalForceExtrema
+    readonly max?: InternalForceExtrema
+    readonly governing?: InternalForceExtrema
+  }
+  readonly note?: string
 }
 
 interface ArcLengthSummary {
@@ -2665,6 +2805,91 @@ test('struct.run：response-spectrum 只给用了多少阶/累计参与比/合�
   assert.match(value.note, /3 阶/)
   assert.match(value.note, /合成最大位移/)
   assert.match(value.note, /累计质量参与比/)
+})
+
+test('struct.run：独立 RSA 摘要带幅值端力/反力与“幅值、无符号”语义', async () => {
+  const harness = createHarness()
+  harness.solver.result = legacyResult({ responseSpectrum: spectrumWithAmplitude() })
+  harness.analysis.open(documentWithAnalysisType('response-spectrum'))
+
+  const outcome = await call(harness.tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+
+  assert.equal(value.responseSpectra?.length, 1, 'responseSpectra 至少含本 RSA 工况')
+  const caseSummary = value.responseSpectra?.[0]
+  assert.equal(caseSummary?.caseName, '__response-spectrum__')
+  assert.match(caseSummary?.amplitude.semantics ?? '', /幅值、无符号/)
+
+  const spectrum = value.responseSpectrum
+  assert.ok(spectrum, '应给出反应谱摘要')
+  assert.match(spectrum.amplitude.semantics, /幅值、无符号/)
+  // 端力幅值（无符号）：j 端轴力分量 6 的幅值最大（60），不是带符号内力。
+  assert.equal(spectrum.amplitude.endForces?.axial?.value, 60)
+  assert.equal(spectrum.amplitude.endForces?.axial?.component, 6)
+  // 反力幅值（无符号）：最大 1000 N 在 dof 2，非零自由度 2 个、有效 6 个。
+  assert.equal(spectrum.amplitude.reactions?.max?.value, 1000)
+  assert.equal(spectrum.amplitude.reactions?.max?.dof, 2)
+  assert.equal(spectrum.amplitude.reactions?.max?.unit, 'N')
+  assert.equal(spectrum.amplitude.reactions?.activeCount, 2)
+  assert.equal(spectrum.amplitude.reactions?.validDofCount, 6)
+
+  assert.match(value.note, /幅值、无符号/)
+  assert.match(value.note, /端力幅值极值/)
+  assert.match(value.note, /反力最大幅值/)
+})
+
+test('struct.run：混合静力+RSA 模型仍给出 RSA 摘要与逐分量 min/max/governing 包络', async () => {
+  const harness = createHarness()
+  harness.solver.result = legacyResult({
+    cases: DEFAULT_CASES,
+    responseSpectrum: spectrumWithAmplitude(),
+    combinations: { 包络: completeEnvelope() },
+  })
+  // 文档只有静力工况：主导分析类型是 linear，但结果里同时有 RSA 与包络组合。
+  harness.analysis.open(beamDocument())
+
+  const outcome = await call(harness.tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+
+  assert.equal(value.analysisType, 'linear')
+  assert.deepEqual(
+    value.cases.map((item) => item.caseName),
+    ['恒载', '风载'],
+    '静力摘要仍按原样给出',
+  )
+  assert.equal(value.responseSpectrum, undefined, '主分析类型不是 RSA 时不给单数 responseSpectrum')
+  // 关键：不能被 staticCasesOf / analysisType 漏掉。
+  assert.equal(value.responseSpectra?.length, 1)
+  assert.equal(value.responseSpectra?.[0]?.caseName, '__response-spectrum__')
+  assert.equal(value.responseSpectra?.[0]?.combinedMax, 0.005)
+  assert.equal(value.responseSpectra?.[0]?.amplitude.endForces?.axial?.value, 60)
+
+  assert.equal(value.envelopes?.length, 1)
+  const envelope = value.envelopes?.[0]
+  assert.ok(envelope)
+  assert.equal(envelope.kind, 'envelope')
+  assert.equal(envelope.combinationKind, 'linear-add')
+  assert.match(envelope.semantics, /min = S − R/)
+  assert.match(envelope.semantics, /逐分量/)
+  assert.equal(envelope.displacements?.min?.translation?.value, -0.002)
+  assert.equal(envelope.displacements?.max?.translation?.value, 0.004)
+  assert.equal(envelope.displacements?.governing?.translation?.value, 0.004)
+  assert.equal(envelope.reactions?.min?.translation?.value, -100)
+  assert.equal(envelope.reactions?.max?.translation?.value, 300)
+  assert.equal(envelope.reactions?.governing?.translation?.value, 300)
+  assert.equal(envelope.endForces?.min?.axial?.value, -50)
+  assert.equal(envelope.endForces?.max?.axial?.value, 10)
+  assert.equal(envelope.endForces?.governing?.axial?.value, -50)
+
+  assert.match(value.note, /反应谱工况「__response-spectrum__」/)
+  assert.match(value.note, /幅值、无符号/)
+  assert.match(value.note, /组合包络「包络」/)
+  assert.match(value.note, /逐分量 min\/max\/governing/)
+  assert.match(value.note, /不是普通静力组合/)
 })
 
 test('struct.run：response-spectrum 但求解器没返回 responseSpectrum → 显式失败', async () => {

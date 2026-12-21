@@ -6054,6 +6054,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // 反应谱只提供端力幅值表；带符号内力图没有定义。
           notes.force.push(t('struct.viewport.spectrum.no-force-diagram'))
         }
+        // 从静力工况切到反应谱时，上一视图可能仍停在应力；不画云图之外还要
+        // 说明为什么空白（ADR-0075：反应谱不提供应力 / von Mises）。
+        if (activeResponseSpectrumOf() !== null && store.resultView === 'stress') {
+          notes.force.push(t('struct.result.reason.response-spectrum-no-stress'))
+        }
         if (store.resultView === 'frameStress') {
           const reason =
             typeof store.resultUnavailableReason === 'function'
@@ -6071,10 +6076,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         wireFrame = built?.wire ?? null
       } else if (store.resultView === 'stress') {
         // ADR-0075：反应谱 / 组合包络不提供应力（含 von Mises）。
+        const envelopeActive = activeEnvelopeOf() !== null
         cloudValues =
-          activeEnvelopeOf() !== null || activeResponseSpectrumOf() !== null
+          envelopeActive || activeResponseSpectrumOf() !== null
             ? null
             : readCloudValues()
+        if (envelopeActive) {
+          notes.force.push(t('struct.result.reason.envelope-no-stress'))
+        }
       } else if (store.resultView === 'frameStress') {
         // 反应谱 / 组合包络不提供框架应力：不画上一份应力云图，明确说明原因。
         if (activeEnvelopeOf() !== null || activeResponseSpectrumOf() !== null) {

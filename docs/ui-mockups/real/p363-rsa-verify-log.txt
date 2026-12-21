@@ -1,0 +1,109 @@
+FEMRS 模块：/home/zhuoju36/software-automation/bio/node_modules/.pnpm/@building-in-one+fem-wasm@0.3.3/node_modules/@building-in-one/fem-wasm/femrs.js
+FEMRS package.json 版本：0.3.3
+PASS 前置：FEMRS_MODULE 指向 @building-in-one/fem-wasm@0.3.3：/home/zhuoju36/software-automation/bio/node_modules/.pnpm/@building-in-one+fem-wasm@0.3.3/node_modules/@building-in-one/fem-wasm/femrs.js（0.3.3）
+PASS 前置：bio-struct-solver-femrs 构建产物含逐模力适配（否则先 build）：/home/zhuoju36/software-automation/bio/packages/bio-struct-solver-femrs/dist/solver.js
+演示服务 PID=472768（端口 5530，数据 /tmp/p363-rsa-data，HOME /tmp/p363-rsa-home）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5530
+演示服务已启动：http://127.0.0.1:5530/
+PASS ① 演示服务启动（BIO_PROFILE=struct，独立端口 / 隔离数据）
+PASS ① 服务选择 worker + femrs wasm 求解运行时
+PASS ① 未启用原生 femrs sidecar（避免旧 0.3.1 native-first）
+PASS ① 验收夹具严格打开（模态 / 命名谱 / 反应谱 / 含 RSA 组合）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS ① 浏览器加载验收文档（初始无结果，RSA/模态工况在文档中）：恒载/风载/模态/反应谱X
+SERVER [bio-demo] 求解后端就绪：worker 线程，启动 356 ms
+PASS ① 浏览器 store 落地 RSA 工况与含 RSA 组合（默认选文档首工况恒载）：cases=恒载/模态/反应谱X/风载 combinations=基本组合/地震组合 case=恒载
+PASS ② /api/struct/state 有当前结果
+PASS ② 求解 provenance backend=wasm（真实 WASM，不是原生 sidecar）：{"backend":"wasm","kernel":"0.3.3"}
+PASS ② 求解内核版本 0.3.3：kernel=0.3.3 solver=0.3.3
+PASS ② 静力工况「恒载」结果存在（linear-static）
+PASS ② 模态工况结果存在（4 阶）
+PASS ② RSA 工况「反应谱X」以 kind=response-spectrum 出现
+PASS ② RSA 摘要：SRSS、使用 4 阶模态：method=SRSS modesUsed=4
+PASS ② RSA 目标/实际质量参与比可读且 X、Y 达到 0.9：[0.999984766096317,1,4.4789068474121743e-36]
+PASS ② RSA 周期范围可读：{"min":0.052230321040956915,"max":0.1731019169628577}
+PASS ② RSA 方向系数 X×1、Y×0.3 进入结果：[{"dir":0,"factor":1},{"dir":1,"factor":0.3}]
+PASS ② RSA 逐方向幅值：两个方向都有端力与反力：dir0:forces=48,reactions=30 dir1:forces=48,reactions=30
+PASS ② RSA amplitude.endForces 非空（逐模端力幅值，4 单元 × 12 分量）：len=48
+PASS ② RSA 端力表沿用 CSR 布局、局部 12 元组口径（bases/types）：{"ids":[1,2,3,4],"bases":["local","local","local","local"],"types":["frame3d","frame3d","frame3d","frame3d"]}
+PASS ② RSA 端力幅值有真实非零数值
+PASS ② RSA amplitude.reactions 非空且长度 = 自由度总数：len=30 expected=30
+PASS ② RSA 反力幅值给出有效 reactionDofs：[0,1,2,3,4,5,24,25,26,27,28,29]
+PASS ② 真实 0.3.3 内核未把端力/反力列为缺项（omissions 为空）：[]
+PASS ② 谱覆盖范围与模态数足够（无精度/外推 warning）：[]
+PASS ③ 含 RSA 的 linear-add 组合以 kind=envelope 出现
+PASS ③ 静力-only 组合「基本组合」仍是普通单值组合（不凭空加 envelope）：{}
+PASS ③ 包络来源：恒载×1（static）+ 反应谱X×1（response-spectrum）：[{"name":"恒载","factor":1,"kind":"static"},{"name":"反应谱X","factor":1,"kind":"response-spectrum"}]
+PASS ③ 包络无缺项（端力 / 反力 / 位移三量齐全）：[]
+PASS ③ 包络位移 min/max/governing 存在
+PASS ③ 包络反力 min/max/governing 存在
+PASS ③ 包络端力 min/max/governing 存在
+PASS ③ 包络端力表与 RSA / 静力共享 elementIds 排序
+PASS ③ 包络位移 min = 恒载 − RSA、max = 恒载 + RSA（逐分量）：maxErr=0
+PASS ③ 包络反力 min = 恒载 − RSA、max = 恒载 + RSA（逐分量）：maxErr=0
+PASS ③ 包络端力 min = 恒载 − RSA、max = 恒载 + RSA（逐分量）：maxErr=0
+PASS ③ governing 逐分量取 |min|/|max| 较大者（并列取 max）：dispErr=0 reactionErr=0 forceErr=0
+关键数值：RSA endForces(elem1)=[3089.8262414897636, 5086.953073208585, 1376.0960960195573, 290.29861182313164, 5504.384384078231, 11126.773090273718, 3089.8262414897636, 5086.953073208585, 1376.0960960195573, 290.29861182313164, 1.9222126749097425e-12, 9221.039202560622]
+关键数值：RSA reactions(node1)=[5086.953073208585, 1376.0960960195573, 3089.8262414897636, 5504.384384078231, 11126.773090273718, 290.29861182313164]
+关键数值：包络位移 node2 uX min/max=-0.0005512741669745509/0.0005612202371717015
+关键数值：包络端力 elem1 轴力 min/max=26910.17375851024/33089.82624148976
+关键数值：包络反力 node1 FX min/max=3864.51010422932/14038.416250646489
+PASS ④ 底栏「结果表」可见
+PASS ④ 结果表说明含「组合包络（逐分量取最不利）」：组合包络（逐分量取最不利）：单元格 min / max 为两分支的极值，主控取绝对值较大的一支；不代表单一时刻受力状态。 反应谱工况显示位移 / 端力 / 反力正幅值（不是带符号静力结果）；带符号包络请看含反应谱的组合包络。 位置按求解结果中的结点序号（不是模型树编号）；最大弯矩位置为单元号。
+PASS ④ 结果表说明含 RSA 正幅值口径：组合包络（逐分量取最不利）：单元格 min / max 为两分支的极值，主控取绝对值较大的一支；不代表单一时刻受力状态。 反应谱工况显示位移 / 端力 / 反力正幅值（不是带符号静力结果）；带符号包络请看含反应谱的组合包络。 位置按求解结果中的结点序号（不是模型树编号）；最大弯矩位置为单元号。
+PASS ④ 结果表 RSA 行标注「反应谱（幅值）」，位移 / 端力 / 反力三列可读：["反应谱X · 反应谱（幅值）","0.000557135 m","结点 3","11.1268 kN·m","单元 #1","11.1268 kN",""]
+PASS ④ 结果表包络行标注「组合包络」，位移 / 端力 / 反力均给出 min/max/governing：["地震组合 · 组合包络","min 0.00107432 m / max 0.00107432 m · 主控 max","结点 3","min 65.9035 kN·m / max 65.9035 kN·m · 主控 max","单元 #2","min 26.9102 kN / max 33.0898 kN · 主控 max",""]
+PASS ④ 工况下拉把「反应谱X」标为反应谱：反应谱X · 反应谱
+PASS ④ 工况下拉把「地震组合」标为组合包络：地震组合 · 组合包络
+PASS ⑤ 选中 RSA 工况：store 识别为 response-spectrum：case=反应谱X
+PASS ⑤ RSA 无带符号变形：hasAvailableResult(deformation)=false、activeCase=null：{"hasDeformation":false,"activeCase":false}
+PASS ⑤ RSA 变形不可用给出明确原因（不把正幅值伪装成协调变形）：反应谱工况只有正幅值（位移 / 端力 / 反力），不提供带符号变形；带符号包络请选择含反应谱的组合工况
+PASS ⑤ RSA「阶次 / 步」下拉只有一档「幅值 / 包络」：[{"value":"amplitude","text":"幅值 / 包络"}]
+PASS ⑤ RSA 下拉不列模态阶次 / 帧 / 荷载步：[{"value":"amplitude","text":"幅值 / 包络"}]
+PASS ⑤ RSA 禁用「放大」（不显示缩放变形；切回静力 / 包络恢复）：{"disabled":false,"ariaDisabled":"true","title":"反应谱工况只有正幅值（位移 / 端力 / 反力），不提供带符号变形；带符号包络请选择含反应谱的组合工况"}
+PASS ⑤ RSA 禁用「着色」（没有可着色的位移幅值云图）：{"disabled":false,"ariaDisabled":"true","title":"反应谱工况只有正幅值（位移 / 端力 / 反力），不提供带符号变形；带符号包络请选择含反应谱的组合工况"}
+PASS ⑤ RSA 视口说明「不显示缩放变形；带符号包络请选择含反应谱的组合工况」：⚠ 反应谱工况只有正幅值，不显示缩放变形；带符号包络请选择含反应谱的组合工况
+PASS ⑤ RSA 点「变形」显式拒绝并回执原因：["反应谱工况只有正幅值（位移 / 端力 / 反力），不提供带符号变形；带符号包络请选择含反应谱的组合工况"]
+PASS ⑤ RSA 点「变形」不切入缩放变形视图：deformation
+PASS ⑤ RSA 点「应力」显式拒绝并回执原因：["反应谱工况只有正幅值（位移 / 端力 / 反力），不提供带符号变形；带符号包络请选择含反应谱的组合工况","反应谱工况不提供应力 / 冯米斯应力（只提供位移、端力、反力幅值）"]
+PASS ⑤ RSA 点「应力」不切换视图：deformation
+PASS ⑤ RSA 点「冯米斯应力」显式拒绝并回执原因：["反应谱工况不提供应力 / 冯米斯应力（只提供位移、端力、反力幅值）","反应谱工况不提供应力 / 冯米斯应力（只提供位移、端力、反力幅值）"]
+PASS ⑤ RSA 点「冯米斯应力」不切换视图：deformation
+PASS ⑤ RSA store 层显式标记应力 / 冯米斯不可用并给出原因：反应谱工况不提供应力 / 冯米斯应力（只提供位移、端力、反力幅值） | 反应谱工况不提供应力 / 冯米斯应力（只提供位移、端力、反力幅值）
+PASS ⑥ RSA 构件面板标注反应谱（幅值）与正幅值口径
+PASS ⑥ RSA 摘要显示组合方法 / 模态数 / 质量参与比 / 方向系数
+PASS ⑥ RSA 端力幅值按 6 个局部分量展示且有非零数值：[["轴力 N","3.08983 kN","3.08983 kN"],["剪力 V_v","5.08695 kN","5.08695 kN"]]
+PASS ⑥ RSA 结点面板说明位移 / 反力的正幅值口径与 reactionDofs 范围
+PASS ⑥ RSA 结点 #1 反力幅值有真实非零值（只列有效约束 DOF）：[["FX","5.08695 kN"],["FY","1.3761 kN"]]
+PASS ⑥ RSA 结点 #2 位移幅值可读且存在非零分量：[["uX","0.000556247 m"],["uY","0.000462277 m"]]
+PASS ⑦ RSA 平衡校核显式拒绝（正幅值无反力/荷载相位）：整体平衡校核
+
+无法判断：反应谱工况只给出正幅值（位移 / 端力 / 反力），没有带符号的反力与荷载对应关系，不能做整体平衡校核。
+PASS ⑧ 选中含 RSA 组合：store 识别为 envelope：case=地震组合
+PASS ⑧ 包络变形可用（governing 支，逐分量取最不利）：{"hasDeformation":true}
+PASS ⑧ 含 RSA 组合「阶次 / 步」下拉只有一档「包络（逐分量取最不利）」：[{"value":"envelope","text":"包络（逐分量取最不利）"}]
+PASS ⑧ 包络视口显式标注「组合包络（逐分量取最不利）」：⚠ 组合包络（逐分量取最不利）— 不代表单一时刻受力状态
+PASS ⑧ 包络点「应力」显式拒绝并回执原因：["组合包络（含反应谱）不提供应力 / 冯米斯应力（按分量 min/max 使用）"]
+PASS ⑧ 包络点「应力」不切换视图：deformation
+PASS ⑧ 包络点「冯米斯应力」显式拒绝并回执原因：["组合包络（含反应谱）不提供应力 / 冯米斯应力（按分量 min/max 使用）","组合包络（含反应谱）不提供应力 / 冯米斯应力（按分量 min/max 使用）"]
+PASS ⑧ 包络 store 层显式标记应力 / 冯米斯不可用并给出原因：组合包络（含反应谱）不提供应力 / 冯米斯应力（按分量 min/max 使用） | 组合包络（含反应谱）不提供应力 / 冯米斯应力（按分量 min/max 使用）
+PASS ⑨ 包络构件面板标注组合包络、来源与逐分量语义
+PASS ⑨ 包络端力逐分量显示 min / max / 主控（i、j 端）：["轴力 N","min -33.0898 kN / max -26.9102 kN · 主控 min","min -33.0898 kN / max -26.9102 kN · 主控 min"]
+PASS ⑨ 包络结点面板标注逐分量 min/max 与组合包络语义
+PASS ⑨ 包络结点位移逐分量给出 min / max / 主控，且存在 min≠max 的分量：[["uX","-0.000551274 m","0.00056122 m","max"],["uY","-0.000462277 m","0.000462277 m","max"]]
+PASS ⑨ 包络结点 #1 反力逐分量给出 min / max / 主控，且 min≠max：[["FX","3.86451 kN","14.0384 kN","max"],["FY","-1.3761 kN","1.3761 kN","max"]]
+PASS ⑩ 包络平衡校核显式拒绝（min/max 不对应单一受力状态）：整体平衡校核
+
+无法判断：含反应谱的组合是逐分量 min/max 包络（governing 为逐分量取最不利），不对应单一时刻受力状态，不能做整体平衡校核。
+PASS ⑬ 从静力应力视图切到 RSA：空白云图显式说明原因（不静默留旧图）：⚠ 反应谱工况不提供应力 / 冯米斯应力（只提供位移、端力、反力幅值）
+PASS ⑬ 从静力应力视图切到含 RSA 包络：空白云图显式说明原因：⚠ 组合包络（含反应谱）不提供应力 / 冯米斯应力（按分量 min/max 使用）
+PASS ⑪ RSA 缺端力时按 omissions 显示原因，不显示假零表：{"memberRows":0,"memberProblems":["求解内核未恢复逐模端力"],"nodeReactionRows":0,"nodeReactionNote":"求解内核未恢复约束反力"}
+PASS ⑪ RSA 缺反力时按 omissions 显示原因，不显示假零表：求解内核未恢复约束反力
+PASS ⑫ 0 pageerror：[]
+PASS ⑫ 0 非预期 console error：[]
+PASS ⑫ 服务端全程未使用原生 femrs sidecar
+PASS ⑫ UI 证据截图已保存：p363-rsa-results-table.png / p363-rsa-case-menu.png / p363-rsa-rsa-mode-menu.png / p363-rsa-rsa-member.png / p363-rsa-rsa-node.png / p363-rsa-rsa-balance.png / p363-rsa-envelope-member.png / p363-rsa-envelope-node.png / p363-rsa-envelope-balance.png
+截图：/tmp/p363-rsa-results-table.png /tmp/p363-rsa-case-menu.png /tmp/p363-rsa-rsa-mode-menu.png /tmp/p363-rsa-rsa-member.png /tmp/p363-rsa-rsa-node.png /tmp/p363-rsa-rsa-balance.png /tmp/p363-rsa-envelope-member.png /tmp/p363-rsa-envelope-node.png /tmp/p363-rsa-envelope-balance.png
+
+断言：89 条；PASS 89，FAIL 0
+结论：PASS
+日志：/home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p363-rsa-verify-log.txt

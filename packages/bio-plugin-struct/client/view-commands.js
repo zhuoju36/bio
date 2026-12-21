@@ -1337,6 +1337,26 @@ export function createResultCommands({
   const isContourView = () => store.resultView === 'deformation'
   /** 变形族 = 唯一变形视图（模态/屈曲也在其中，不再是独立 mode 视图）。 */
   const isDeformationFamily = () => store.resultView === 'deformation'
+  /**
+   * 当前工况是否为独立反应谱（ADR-0075）。
+   *
+   * 反应谱只有正幅值：没有可缩放的协调变形，也没有可着色的位移场。把
+   * 「放大 / 着色」留在可用状态会让人以为改了倍数或分量真能改变结果；这里
+   * 显式禁用并由 `disabledReason` 说明，切回静力 / 包络后恢复可用。
+   */
+  const isResponseSpectrumSource = () =>
+    typeof store.activeResponseSpectrum === 'function'
+      ? store.activeResponseSpectrum() !== null
+      : false
+  const responseSpectrumNoDeformationReason = () => {
+    const reason =
+      typeof store.resultUnavailableReason === 'function'
+        ? store.resultUnavailableReason('deformation')
+        : null
+    return typeof reason === 'string' && reason !== ''
+      ? reason
+      : t('struct.result.reason.response-spectrum-no-deformation')
+  }
 
   const viewCommands = RESULT_VIEW_COMMANDS.map(
     ({ id, view, component, titleKey, group, groupLabel, order, icon }) => ({
@@ -1503,10 +1523,13 @@ export function createResultCommands({
       })
       if (handle === null) return say(t('struct.result.scaleMode.no-dialog'), 'warn')
     },
-    // 振型按最大幅值归一化，放大倍数没有物理意义（mode.js 的口径）。
-    enabled: () => isDeformationView() && !isModeSource(),
-    disabledReason: () =>
-      isDeformationView() && !isModeSource() ? null : t('struct.result.scaleMode.disabled'),
+    // 振型按最大幅值归一化、反应谱只有正幅值：两者都没有可缩放的协调变形。
+    enabled: () => isDeformationView() && !isModeSource() && !isResponseSpectrumSource(),
+    disabledReason: () => {
+      if (isDeformationView() && !isModeSource() && !isResponseSpectrumSource()) return null
+      if (isResponseSpectrumSource()) return responseSpectrumNoDeformationReason()
+      return t('struct.result.scaleMode.disabled')
+    },
   }
 
   /**
@@ -1541,8 +1564,12 @@ export function createResultCommands({
       const info = CONTOUR_MODES.find((item) => item.id === value) ?? CONTOUR_MODES[0]
       return say(t('struct.result.contour.toast', { label: t(info.menuKey) }))
     },
-    enabled: () => isContourView(),
-    disabledReason: () => (isContourView() ? null : t('struct.result.contour.disabled')),
+    enabled: () => isContourView() && !isResponseSpectrumSource(),
+    disabledReason: () => {
+      if (isContourView() && !isResponseSpectrumSource()) return null
+      if (isResponseSpectrumSource()) return responseSpectrumNoDeformationReason()
+      return t('struct.result.contour.disabled')
+    },
   }
 
   /**

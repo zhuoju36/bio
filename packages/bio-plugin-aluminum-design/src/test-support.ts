@@ -10,6 +10,7 @@ import type {
   AnalysisNode,
   CaseResult,
   DocumentMemberV8,
+  EnvelopeCaseResult,
   FrameSection,
   Joint,
   ProjectDocumentV8,
@@ -97,7 +98,7 @@ export function testDocument(): ProjectDocumentV8 {
   } as unknown as ProjectDocumentV8
 }
 
-function endForcesTable(column: LocalTuple, beam: LocalTuple): CaseResult['localEndForces'] {
+function endForcesTable(column: LocalTuple, beam: LocalTuple): NonNullable<CaseResult['localEndForces']> {
   return {
     values: Float64Array.from([...column, ...beam]),
     offsets: Uint32Array.from([0, 12, 24]),
@@ -108,11 +109,11 @@ function endForcesTable(column: LocalTuple, beam: LocalTuple): CaseResult['local
 }
 
 /** C1：柱 N=−200 kN、Mx=20 kN·m；梁 N=+100 kN、Mx=30 kN·m（拉弯）。 */
-const C1_COLUMN: LocalTuple = [200e3, 0, 0, 0, 0, -20e3, -200e3, 0, 0, 0, 0, 20e3]
-const C1_BEAM: LocalTuple = [-100e3, 0, 0, 0, 0, -30e3, 100e3, 0, 0, 0, 0, 30e3]
+export const C1_COLUMN: LocalTuple = [200e3, 0, 0, 0, 0, -20e3, -200e3, 0, 0, 0, 0, 20e3]
+export const C1_BEAM: LocalTuple = [-100e3, 0, 0, 0, 0, -30e3, 100e3, 0, 0, 0, 0, 30e3]
 /** C2：柱 N=−150 kN、My=10 kN·m（仅绕弱轴）；梁零内力。 */
-const C2_COLUMN: LocalTuple = [150e3, 0, 0, 0, -10e3, 0, -150e3, 0, 0, 0, 10e3, 0]
-const C2_BEAM: LocalTuple = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+export const C2_COLUMN: LocalTuple = [150e3, 0, 0, 0, -10e3, 0, -150e3, 0, 0, 0, 10e3, 0]
+export const C2_BEAM: LocalTuple = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
 export function testRun(inputHash = 'hash-aluminum-1'): AluminumAnalysisRun {
   const result: SolveResult = {
@@ -126,6 +127,61 @@ export function testRun(inputHash = 'hash-aluminum-1'): AluminumAnalysisRun {
     problems: {},
   } as unknown as SolveResult
   return { inputHash, result }
+}
+
+/** 带一条含反应谱包络组合 E1 的文档（C1/C2 仍保留，用于对比普通静力组合）。 */
+export function testDocumentWithEnvelope(): ProjectDocumentV8 {
+  const document = testDocument()
+  return {
+    ...document,
+    loadCombinations: [
+      ...document.loadCombinations,
+      { name: 'E1', kind: 'linear-add', factors: { L1: 1 } },
+    ],
+  } as ProjectDocumentV8
+}
+
+export interface EnvelopeTuples {
+  readonly column: LocalTuple
+  readonly beam: LocalTuple
+}
+
+/**
+ * 假求解结果：C1/C2 + 含反应谱的包络组合 E1。
+ * `min` / `max` 传 `null` 表示该支**没有局部端力**。缺省 min=C1、max=C2。
+ */
+export function testEnvelopeRun(
+  options: {
+    readonly inputHash?: string
+    readonly min?: EnvelopeTuples | null
+    readonly max?: EnvelopeTuples | null
+  } = {},
+): AluminumAnalysisRun {
+  const run = testRun(options.inputHash)
+  const min = options.min === undefined ? { column: C1_COLUMN, beam: C1_BEAM } : options.min
+  const max = options.max === undefined ? { column: C2_COLUMN, beam: C2_BEAM } : options.max
+  const minResult: CaseResult =
+    min === null ? {} : { localEndForces: endForcesTable(min.column, min.beam) }
+  const maxResult: CaseResult =
+    max === null ? {} : { localEndForces: endForcesTable(max.column, max.beam) }
+  const envelope: EnvelopeCaseResult = {
+    kind: 'envelope',
+    min: minResult,
+    max: maxResult,
+    governing: maxResult,
+    sources: [
+      { name: 'L1', factor: 1, kind: 'static' },
+      { name: 'RSA1', factor: 1, kind: 'response-spectrum' },
+    ],
+    omissions: [],
+  }
+  return {
+    inputHash: run.inputHash,
+    result: {
+      ...run.result,
+      combinations: { ...run.result.combinations, E1: envelope },
+    },
+  }
 }
 
 export function testDerived(): AluminumDerivedModel {

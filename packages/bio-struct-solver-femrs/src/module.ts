@@ -164,6 +164,59 @@ export interface FemrsModalParticipation {
   readonly numDirs: number
 }
 
+/** 逐模端力 / 反力的内核显式缺项（`{quantity, reason}`；与 sidecar `meta.modeForces.omitted` 同形）。 */
+export interface FemrsModeForceOmission {
+  /** 稳定量名（0.3.2：`element-stresses` / `von-mises` / `spring-reactions` / `mode-reactions` / `mode-element-forces`）。 */
+  readonly quantity: string
+  readonly reason: string
+}
+
+/**
+ * 逐模态端力 / 支座反力（`solveModalWithForces` 的 `modeForces`；ADR-0075 决策 3）。
+ *
+ * 布局与内核 wasm `ModalForcesJs` / sidecar v2 的 `meta.modeForces` 一致：
+ *  - `elementIds` / `elementForceOffsets` 与静力 `elementForces` 同口径（单元顺序 = 模型单元顺序）；
+ *  - `modeElementForces` 按模态展平，模态偏移见 `modeElementForceOffsets`（长度 = 模态数 + 1）；
+ *  - `modeReactions` 为 `[mode][globalDof]` 展平（长度 = 模态数 × nDofs）。
+ *
+ * **可选**：早于 0.3.2 的 WASM 产物没有 `solveModalWithForces`，结果里也就没有本字段；
+ * 原生 sidecar 只有在握手 `features` 含 `modal.mode-forces` 且请求了 `includeModeForces`
+ * 时才会带它。缺省 = 内核未提供，适配层据此写成显式 omissions，**不补零**。
+ *
+ * `elementTypes` / `elementBases` 只在原生 sidecar 的 `meta` 里给出（WASM 不提供）；
+ * 适配层用它们核对从分析模型派生出的单元类型 / 端力口径。
+ */
+export interface FemrsModeForces {
+  /** 是否包含逐模力 / 反力（`solveModal` 为 `false`）。 */
+  readonly included: boolean
+  /** 逐模端力表是否可用；`false` 时 `modeElementForces` 为空，原因见 `omitted`。 */
+  readonly elementForcesAvailable: boolean
+  /** 逐模反力表是否可用；`false` 时 `modeReactions` 为空，原因见 `omitted`。 */
+  readonly reactionsAvailable: boolean
+  /** 单元编号（顺序 = 模型单元顺序）；端力表不可用时可能为空数组。 */
+  readonly elementIds?: Uint32Array
+  /** 每个单元端力的偏移（长度 = 单元数 + 1）。 */
+  readonly elementForceOffsets?: Uint32Array
+  /** 逐模端力展平值。 */
+  readonly modeElementForces?: Float64Array
+  /** 逐模端力的按模态偏移（长度 = 模态数 + 1）。 */
+  readonly modeElementForceOffsets?: Uint32Array
+  /** 逐模反力（`模态数 × nDofs` 展平）。 */
+  readonly modeReactions?: Float64Array
+  /** 反力有效的全局自由度（升序）。 */
+  readonly reactionDofs?: Uint32Array
+  /** 被显式省略的弹簧支座自由度（升序；反力表中为 0 不代表反力为 0）。 */
+  readonly omittedReactionDofs?: Uint32Array
+  /** 显式未提供的量及原因。 */
+  readonly omitted?: readonly FemrsModeForceOmission[]
+  /** 原生 sidecar 的 `meta.elementTypes`（与 `elementIds` 同序）；WASM 缺省。 */
+  readonly elementTypes?: readonly string[]
+  /** 原生 sidecar 的 `meta.elementBases`（`local` / `global`）；WASM 缺省。 */
+  readonly elementBases?: readonly string[]
+  /** 原生 sidecar 的 `meta.modeForces.numModes`；WASM 缺省（由 `modes.length` 得知）。 */
+  readonly numModes?: number
+}
+
 /** 模态分析结果（`solveModal`；对应内核 `solve_modal_js`）。 */
 export interface FemrsModalResult {
   /** 固有频率（Hz，升序）。 */
@@ -193,6 +246,14 @@ export interface FemrsModalResult {
   readonly autoLocalAxes?: Float64Array
   /** 自动局部基对应的结点号（与 {@link autoLocalAxes} 同时出现/缺省）。 */
   readonly autoLocalAxisNodes?: Uint32Array
+  /**
+   * 逐模态端力 / 支座反力（`solveModalWithForces` 才填充）。
+   *
+   * **可选**：早于 0.3.2 的产物没有该字段；`solveModal` 在 0.3.2 上返回
+   * `included = false`。缺省 / `included=false` = 内核没有提供逐模力，适配层
+   * 写成显式 omissions，不由位移幅值反推、不补零。
+   */
+  readonly modeForces?: FemrsModeForces
 }
 
 /**
@@ -1542,6 +1603,14 @@ export interface FemrsModel {
    * `fem-rs` 的 `solve_modal_js` 起给出（见 {@link FemrsModalParticipation}）。
    */
   solveModal(numModes: number): FemrsModalResult
+  /**
+   * **模态分析 + 逐模端力 / 支座反力恢复**（ADR-0075；fem-wasm 0.3.2+）。
+   *
+   * 返回与 {@link solveModal} 相同的模态字段，并在 `modeForces` 上给出逐模
+   * 未缩放端力 / 反力。**可选**：旧产物没有该入口，适配层退回 `solveModal`
+   * 并把"内核未提供逐模力"写成显式 omissions（不硬失败、不补零）。
+   */
+  solveModalWithForces?(numModes: number): FemrsModalResult
   /**
    * 线性特征值屈曲：在**当前已加到模型上的荷载**（`addLoad` 与单元 udl）
    * 形成的应力状态上解 `(K + λK_g)φ = 0`，返回屈曲因子与模态。
