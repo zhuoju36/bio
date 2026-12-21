@@ -1710,7 +1710,10 @@ async function main() {
       )
       assert.equal(solveResult.json?.solverId, 'femrs', '求解应由 femrs 适配器完成')
       assert.ok(
-        Array.isArray(solveResult.json?.cases) && solveResult.json.cases.length > 0,
+        solveResult.json?.cases !== null &&
+          typeof solveResult.json?.cases === 'object' &&
+          !Array.isArray(solveResult.json.cases) &&
+          Object.keys(solveResult.json.cases).length > 0,
         '求解响应应包含工况结果',
       )
       recordTiming('求解冒烟（femrs / portal-frame）', Date.now() - solveStarted)

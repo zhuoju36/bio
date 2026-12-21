@@ -137,7 +137,10 @@ jobs:
 
   ui-suite-plugin-e2e:
     name: Settings UI Install E2E (real npm + Playwright)
-    runs-on: ubuntu-latest
+    # Playwright 1.59.1 rejects the ubuntu26.04 image used by ubuntu-latest
+    # ("Playwright does not support chromium on ubuntu26.04-x64"); keep this
+    # browser job on a runner image the test package supports.
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - name: Checkout repository
