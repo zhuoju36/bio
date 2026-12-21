@@ -43,6 +43,7 @@ import type {
   MetricResult,
   CaseOutcome,
   CaseResult,
+  EnvelopeCaseResult,
   ProjectDocument,
   ProjectDocumentV8,
   SolveResult,
@@ -200,8 +201,10 @@ interface SolverInput {
  *  - `p-delta`：一次只跑**一条**参考荷载工况。它是线性二阶、但每轮几何刚度
  *    都依赖该工况的轴力，按组合系数叠加会破坏"几何刚度 ↔ 轴力"的对应关系
  *    （叠加出来的轴力不对应任何一次迭代的构形），所以与非线性同样处理。
- *  - `response-spectrum`：**没有工况**。谱代表地面运动，不是荷载工况；结果是
- *    模态响应的组合，与"哪些工况乘系数"无关。组合与工况都不交给求解器。
+ *  - `response-spectrum`：**没有荷载工况**。谱代表地面运动，不是荷载工况；但
+ *    ADR-0075 起允许 RSA 参与 `linear-add` 组合（由静态 S 与 RSA 幅值 R 形成
+ *    逐分量 min/max 包络），所以它**不**在这里被摘掉组合；被引用时交给编排层
+ *    按 kind 处理（其它 kind 由编排层显式拒绝）。
  *
  * 这些类型下组合不会被计算。组合是文档里的正常内容，**不能要求用户先删组合**，
  * 所以编排层把组合从求解输入里摘掉并逐条写进 `skippedCombinations`——
@@ -214,14 +217,12 @@ const NON_STACKING_ANALYSIS_TYPES: readonly AnalysisType[] = [
   'nonlinear-static',
   'arc-length',
   'p-delta',
-  'response-spectrum',
 ]
 
 /** 组合因为"分析类型不叠加"被跳过时的统一原因（记录给界面 / 工具表）。 */
 const NON_STACKING_COMBINATION_REASON =
   '该分析类型不按荷载组合叠加（模态/屈曲用参考工况、时程用单条工况、' +
-  '非线性/弧长法/P-Δ 用参考荷载或整条路径、反应谱按地面运动组合模态响应，' +
-  '不能按组合系数叠加）'
+  '非线性/弧长法/P-Δ 用参考荷载或整条路径，不能按组合系数叠加）'
 
 /**
  * 编排实现。
@@ -905,7 +906,10 @@ export class StructWorkbench implements StructAnalysisService {
       if (affected.has(name)) continue
       nextCases[name] = outcome
     }
-    const nextCombinations = Object.create(null) as Record<string, CaseResult>
+    const nextCombinations = Object.create(null) as Record<
+      string,
+      CaseResult | EnvelopeCaseResult
+    >
     for (const [name, combination] of Object.entries(run.result.combinations)) {
       const referenced = model.combinations?.find((item) => item.name === name)
       const referencedNames =

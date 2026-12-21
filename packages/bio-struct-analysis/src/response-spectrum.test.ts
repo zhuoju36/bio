@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { DEFAULT_SPECTRUM_TARGET_MASS_RATIO } from './model.ts'
 import { computeSpectrumResponse } from './solver.ts'
-import type { ModalOutcome } from './solver.ts'
+import type { ModalOutcome, SpectrumModeForces } from './solver.ts'
 import type { ResponseSpectrumSpec, SpectrumCombineOptions } from './document.ts'
 
 /**
@@ -88,6 +88,57 @@ function close(actual: number, expected: number, tolerance: number, what: string
   assert.ok(
     Math.abs(actual - expected) <= tolerance * scale,
     `${what}：实际 ${actual}，期望 ${expected}（容差 ${tolerance}×量级 ${scale}）`,
+  )
+}
+
+/** 造一份逐模端力 / 反力输入（未缩放；各阶共用同一 CSR 布局）。 */
+function modeForces(
+  endForceValues: readonly (readonly number[])[],
+  reactionValues: readonly (readonly number[])[],
+  extra: Partial<SpectrumModeForces> = {},
+): SpectrumModeForces {
+  const componentCount = endForceValues[0]?.length ?? 0
+  return {
+    endForces: endForceValues.map((values) => ({
+      values: Float64Array.from(values),
+      offsets: Uint32Array.from([0, componentCount]),
+      elementIds: Uint32Array.from([7]),
+      bases: ['local'] as const,
+      types: ['frame3d'] as const,
+    })),
+    reactions: reactionValues.map((values) => Float64Array.from(values)),
+    ...extra,
+  }
+}
+
+/** 两自由度、两阶的测试模态（与 §2 的手算夹具一致）。 */
+function twoDofModal(
+  yParticipation = false,
+): ModalOutcome {
+  return modal(
+    [1, 2],
+    [
+      [1, 0],
+      [0, 1],
+    ],
+    yParticipation
+      ? [
+          [2, 1, 0],
+          [1, 2, 0],
+        ]
+      : [
+          [2, 0, 0],
+          [1, 0, 0],
+        ],
+    yParticipation
+      ? [
+          [0.6, 0.5, 0],
+          [1, 1, 0],
+        ]
+      : [
+          [0.6, 0, 0],
+          [1, 0, 0],
+        ],
   )
 }
 
@@ -199,6 +250,198 @@ test('反应谱/两自由度：ζ→0 时 CQC 退化为 SRSS', () => {
     options(spectrum, { method: 'CQC', dampingRatio: 0.05 }),
   )
   assert.notEqual(damped.byDirection[0]?.combinedScalar, srss.byDirection[0]?.combinedScalar)
+})
+
+test('反应谱/正幅值端力与反力：SRSS/CQC/ABS 复用同一套模态组合公式', () => {
+  const fixture = twoDofModal()
+  const spectrum = accel([[0.5, 3], [1, 2]], 'linear')
+  const q1 = 1 / Math.PI ** 2
+  const q2 = 3 / (16 * Math.PI ** 2)
+  const rho =
+    (8 * 0.05 ** 2 * (1 + 2) * 2 ** 1.5) /
+    ((1 - 2 ** 2) ** 2 + 4 * 0.05 ** 2 * 2 * (1 + 2) ** 2)
+  const forces = modeForces(
+    [
+      [1, 2],
+      [3, 4],
+    ],
+    [
+      [5, 6],
+      [7, 8],
+    ],
+  )
+
+  for (const method of ['SRSS', 'CQC', 'ABS'] as const) {
+    const result = computeSpectrumResponse(fixture, options(spectrum, { method }), forces)
+    const amplitude = result.amplitude
+    const directionAmplitude = result.byDirection[0]?.amplitude
+    assert.ok(amplitude.endForces, `${method} 应给出端力幅值`)
+    assert.ok(amplitude.reactions, `${method} 应给出反力幅值`)
+    assert.ok(directionAmplitude?.endForces, `${method} 逐方向应保留端力幅值`)
+    assert.deepEqual(amplitude.omissions, [], `${method} 完整输入不应有缺项`)
+    assert.deepEqual(amplitude.endForces.elementIds, Uint32Array.from([7]))
+    assert.deepEqual(amplitude.endForces.offsets, Uint32Array.from([0, 2]))
+    assert.deepEqual(amplitude.endForces.bases, ['local'])
+    assert.deepEqual(amplitude.endForces.types, ['frame3d'])
+
+    for (const component of [0, 1]) {
+      const a1 = forces.endForces?.[0]?.values[component] ?? Number.NaN
+      const a2 = forces.endForces?.[1]?.values[component] ?? Number.NaN
+      const r1 = forces.reactions?.[0]?.[component] ?? Number.NaN
+      const r2 = forces.reactions?.[1]?.[component] ?? Number.NaN
+      const expected = (x1: number, x2: number): number => {
+        if (method === 'ABS') return Math.abs(q1 * x1) + Math.abs(q2 * x2)
+        if (method === 'SRSS') return Math.sqrt((q1 * x1) ** 2 + (q2 * x2) ** 2)
+        return Math.sqrt(
+          (q1 * x1) ** 2 + 2 * rho * q1 * x1 * q2 * x2 + (q2 * x2) ** 2,
+        )
+      }
+      close(
+        amplitude.endForces.values[component] ?? Number.NaN,
+        expected(a1, a2),
+        1e-9,
+        `${method} 端力分量 ${component}`,
+      )
+      close(
+        amplitude.reactions[component] ?? Number.NaN,
+        expected(r1, r2),
+        1e-9,
+        `${method} 反力分量 ${component}`,
+      )
+      close(
+        directionAmplitude.endForces.values[component] ?? Number.NaN,
+        expected(a1, a2),
+        1e-9,
+        `${method} 逐方向端力分量 ${component}`,
+      )
+    }
+  }
+})
+
+test('反应谱/多方向：端力与反力幅值按 directionalFactors 合成，逐方向保留', () => {
+  const fixture = twoDofModal(true)
+  const spectrum = accel([[0.5, 3], [1, 2]], 'linear')
+  const forces = modeForces(
+    [
+      [1, 2],
+      [3, 4],
+    ],
+    [
+      [5, 6],
+      [7, 8],
+    ],
+  )
+  const result = computeSpectrumResponse(
+    fixture,
+    {
+      method: 'SRSS',
+      directions: [
+        { dir: 0, spectrum, factor: 1 },
+        { dir: 1, spectrum, factor: 0.3 },
+      ],
+    },
+    forces,
+  )
+  const qX = [1 / Math.PI ** 2, 3 / (16 * Math.PI ** 2)]
+  const qY = [1 / (2 * Math.PI ** 2), 3 / (8 * Math.PI ** 2)]
+  const srss = (q: readonly number[], x1: number, x2: number): number =>
+    Math.sqrt((q[0]! * x1) ** 2 + (q[1]! * x2) ** 2)
+  const directionX = result.byDirection[0]?.amplitude
+  const directionY = result.byDirection[1]?.amplitude
+  assert.ok(directionX?.endForces && directionY?.endForces)
+  assert.deepEqual(
+    result.directionalFactors.map((entry) => [entry.dir, entry.factor]),
+    [
+      [0, 1],
+      [1, 0.3],
+    ],
+  )
+  for (const component of [0, 1]) {
+    const x1 = forces.endForces?.[0]?.values[component] ?? Number.NaN
+    const x2 = forces.endForces?.[1]?.values[component] ?? Number.NaN
+    const r1 = forces.reactions?.[0]?.[component] ?? Number.NaN
+    const r2 = forces.reactions?.[1]?.[component] ?? Number.NaN
+    const ampX = srss(qX, x1, x2)
+    const ampY = srss(qY, x1, x2)
+    close(directionX.endForces.values[component] ?? Number.NaN, ampX, 1e-9, 'X 端力')
+    close(directionY.endForces.values[component] ?? Number.NaN, ampY, 1e-9, 'Y 端力')
+    close(
+      result.amplitude.endForces?.values[component] ?? Number.NaN,
+      ampX + 0.3 * ampY,
+      1e-9,
+      '多方向合成端力',
+    )
+    const reactionX = srss(qX, r1, r2)
+    const reactionY = srss(qY, r1, r2)
+    close(directionX.reactions?.[component] ?? Number.NaN, reactionX, 1e-9, 'X 反力')
+    close(directionY.reactions?.[component] ?? Number.NaN, reactionY, 1e-9, 'Y 反力')
+    close(
+      result.amplitude.reactions?.[component] ?? Number.NaN,
+      reactionX + 0.3 * reactionY,
+      1e-9,
+      '多方向合成反力',
+    )
+  }
+})
+
+test('反应谱/缺少逐模力：不产生力/反力幅值，omissions 说明原因', () => {
+  const fixture = twoDofModal()
+  const spectrum = accel([[0.5, 3], [1, 2]], 'linear')
+  const noForces = computeSpectrumResponse(fixture, options(spectrum))
+  assert.equal(noForces.amplitude.endForces, undefined)
+  assert.equal(noForces.amplitude.reactions, undefined)
+  assert.ok(noForces.amplitude.omissions.some((item) => item.quantity === 'end-forces'))
+  assert.ok(noForces.amplitude.omissions.some((item) => item.quantity === 'reactions'))
+  assert.equal(noForces.byDirection[0]?.amplitude.endForces, undefined)
+
+  const partial = computeSpectrumResponse(
+    fixture,
+    options(spectrum),
+    modeForces([[1, 2]], [[5, 6]]),
+  )
+  assert.equal(partial.amplitude.endForces, undefined)
+  assert.equal(partial.amplitude.reactions, undefined)
+  assert.ok(
+    partial.amplitude.omissions.some(
+      (item) => item.quantity === 'end-forces' && item.reason.includes('少于'),
+    ),
+  )
+
+  const omitted = computeSpectrumResponse(
+    fixture,
+    options(spectrum),
+    modeForces(
+      [
+        [1, 2],
+        [3, 4],
+      ],
+      [
+        [5, 0],
+        [7, 0],
+      ],
+      { omittedReactionDofs: Uint32Array.from([1]) },
+    ),
+  )
+  assert.ok(omitted.amplitude.reactions, '反力幅值应保留有效自由度分量')
+  assert.deepEqual(Array.from(omitted.amplitude.omittedReactionDofs ?? []), [1])
+  assert.ok(
+    omitted.amplitude.omissions.some(
+      (item) => item.quantity === 'reactions' && item.reason.includes('弹簧'),
+    ),
+  )
+})
+
+test('反应谱/方向系数必须非负', () => {
+  const fixture = twoDofModal()
+  const spectrum = accel([[0.5, 3], [1, 2]], 'linear')
+  assert.throws(
+    () =>
+      computeSpectrumResponse(fixture, {
+        method: 'SRSS',
+        directions: [{ dir: 0, spectrum, factor: -0.3 }],
+      }),
+    /必须 ≥ 0|负系数/,
+  )
 })
 
 /* ───────── 3. 悬臂：位移谱常数 ⇒ q_j = Γ_j·S_d；Γ 变号不影响 ───────── */

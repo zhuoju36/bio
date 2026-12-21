@@ -4632,6 +4632,19 @@ function checkLoadCasesCombinationsAndGravity<
       }
 
       const referencedType = referenced.type
+      // ADR-0075：当前只允许 RSA 参与 linear-add。absolute-add / envelope / srss
+      // 引用 RSA 的语义未定义，显式 error，避免导出看似合理却无定义的包络。
+      if (referencedType === 'response-spectrum' && combination.kind !== 'linear-add') {
+        add(
+          'combination-response-spectrum-not-linear-add',
+          `${label} 是 ${combination.kind}，但引用了反应谱工况 ${JSON.stringify(caseName)}：` +
+            '当前只允许反应谱参与 linear-add 组合（min = S − R、max = S + R）；' +
+            'absolute-add / envelope / srss 引用 RSA 的语义尚未定义。' +
+            '请改用 linear-add，或从该组合里移除反应谱工况。',
+          'error',
+          subject,
+        )
+      }
       if (
         combination.kind === 'linear-add' &&
         (referencedType === 'nonlinear-static' || referencedType === 'time-history')
@@ -6632,6 +6645,15 @@ function checkCaseSpec(
               add(
                 'case-spectrum-invalid',
                 `${caseLabel} 的 spec.directions[${index}].factor=${describeValue(factor)} 必须是有限数。`,
+                'error',
+                subject,
+              )
+            } else if (isFiniteNumber(factor) && factor < 0) {
+              add(
+                'case-spectrum-factor-negative',
+                `${caseLabel} 的 spec.directions[${index}].factor=${String(factor)} 非法：` +
+                  '反应谱结果按正幅值合成，多方向合成系数必须 ≥ 0（ADR-0075）。' +
+                  '如需方向性 ± 包络，请建立含该 RSA 工况的 linear-add 组合。',
                 'error',
                 subject,
               )

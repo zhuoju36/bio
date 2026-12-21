@@ -12,6 +12,7 @@ import {
   documentV8FromCoordinates,
   caseResultOf,
   firstOutcomeOfKind,
+  isEnvelopeCaseResult,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
@@ -201,8 +202,12 @@ function sumReactions(reactions: Float64Array, dof: number): number {
 }
 
 function reactionsOf(run: { readonly result: SolveResult }, name: string): Float64Array {
+  const combination = run.result.combinations[name]
   const reactions =
-    caseResultOf(run.result, name)?.reactions ?? run.result.combinations[name]?.reactions
+    caseResultOf(run.result, name)?.reactions ??
+    (combination !== undefined && !isEnvelopeCaseResult(combination)
+      ? combination.reactions
+      : undefined)
   if (reactions === undefined) throw new Error(`工况 ${name} 没有反力结果`)
   return reactions
 }

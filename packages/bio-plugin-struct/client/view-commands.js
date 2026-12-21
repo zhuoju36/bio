@@ -1357,6 +1357,28 @@ export function createResultCommands({
       order,
       icon,
       run() {
+        // ADR-0075：反应谱与含 RSA 的组合包络不提供应力 / 冯米斯应力：
+        // 不切换到应力视图，直接说明原因（不画一份假云图）。
+        if (view === 'stress' || view === 'frameStress') {
+          const spectrum =
+            typeof store.activeResponseSpectrum === 'function'
+              ? store.activeResponseSpectrum()
+              : null
+          const envelope =
+            typeof store.activeEnvelope === 'function' ? store.activeEnvelope() : null
+          if (spectrum !== null || envelope !== null) {
+            const reason =
+              typeof store.resultUnavailableReason === 'function'
+                ? store.resultUnavailableReason(view)
+                : null
+            return say(
+              typeof reason === 'string' && reason !== ''
+                ? reason
+                : t('struct.result.stress-unavailable'),
+              'warn',
+            )
+          }
+        }
         // 无结果也允许切：视口显示"暂无结果"，模型与荷载仍可查看。
         //
         // 先问"这个视图有没有可用结果"：没有时 store 会沿注入的通道弹
@@ -1403,6 +1425,19 @@ export function createResultCommands({
       // 先问“变形视图有没有可用结果”：没有时 store 会弹「暂无结果：请先在
       // 「分析」页点求解」，这里**不再**追加一句“结果视图：变形”把它盖掉
       // （与其它结果视图命令同一口径）。
+      // ADR-0075：独立反应谱只有正幅值，不显示缩放变形；不切视图并说明原因。
+      if (typeof store.activeResponseSpectrum === 'function' && store.activeResponseSpectrum() !== null) {
+        const reason =
+          typeof store.resultUnavailableReason === 'function'
+            ? store.resultUnavailableReason('deformation')
+            : null
+        return say(
+          typeof reason === 'string' && reason !== ''
+            ? reason
+            : t('struct.result.reason.response-spectrum-no-deformation'),
+          'warn',
+        )
+      }
       const available =
         typeof store.hasAvailableResult === 'function'
           ? store.hasAvailableResult('deformation')

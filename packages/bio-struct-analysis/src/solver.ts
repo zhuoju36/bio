@@ -981,6 +981,81 @@ export interface ModalOutcome {
 }
 
 /**
+ * 反应谱的**正幅值**端力表（ADR-0075）。
+ *
+ * 字段与 {@link ElementLocalEndForces} 同形（CSR `offsets` / `elementIds`，
+ * 逐段 `bases` / `types`），但类型独立：`values` 是模态组合后的**幅值**，
+ * 不能当作带符号的静力端力参与普通叠加。缺省 = 没有该结果（原因见
+ * {@link SpectrumAmplitude.omissions}），**不是**端力为零。
+ */
+export interface SpectrumAmplitudeEndForces {
+  /** 端力幅值按单元顺序拼接；第 `i` 段 = `values[offsets[i]..offsets[i+1])`。 */
+  readonly values: Float64Array
+  /** CSR 偏移，长度 = 单元数 + 1，首元素恒为 0、末元素 = `values.length`。 */
+  readonly offsets: Uint32Array
+  /** 第 `i` 段对应的单元 id（顺序与求解器模型中的单元顺序一致）。 */
+  readonly elementIds: Uint32Array
+  /** 每个单元的端力口径；长度 = `elementIds.length`。 */
+  readonly bases: readonly ElementEndForceBasis[]
+  /** 每个单元的单元类型；长度 = `elementIds.length`。 */
+  readonly types: readonly string[]
+}
+
+/**
+ * 反应谱幅值结果里**显式未提供**的一项（ADR-0075）。
+ *
+ * `quantity` 是稳定量名：`end-forces`（端力幅值）/ `reactions`（支座反力幅值）。
+ * 缺省不是零：调用方必须展示这里的原因，不能补空数组或零向量。
+ */
+export interface SpectrumAmplitudeOmission {
+  readonly quantity: 'end-forces' | 'reactions'
+  readonly reason: string
+  /** 某类单元无法恢复时给出单元 id；整量缺失时省略。 */
+  readonly elementId?: number
+  /** 某类单元无法恢复时给出单元类型；整量缺失时省略。 */
+  readonly type?: string
+}
+
+/**
+ * 反应谱的逐方向 / 多方向合成**正幅值**结果（端力 + 支座反力）。
+ *
+ * `omissions` 为空数组表示内核把这两类幅值都完整给出；空量（缺 `endForces`
+ * 或 `reactions`）必须由 `omissions` 说明原因。`reactionDofs` 是有效反力自由度；
+ * `omittedReactionDofs` 中的自由度在反力表里为 0，但**不代表反力为 0**。
+ */
+export interface SpectrumAmplitude {
+  /** 正幅值端力表；缺省 = 未提供（原因见 {@link omissions}）。 */
+  readonly endForces?: SpectrumAmplitudeEndForces
+  /** 正幅值支座反力（长度 = 总自由度数；只有 {@link reactionDofs} 有效）。 */
+  readonly reactions?: Float64Array
+  /** 反力有效自由度；缺省 = 整数组按模型自由度解释。 */
+  readonly reactionDofs?: Uint32Array
+  /** 未恢复的支座反力自由度（如弹簧支座）；表中 0 不代表反力为 0。 */
+  readonly omittedReactionDofs?: Uint32Array
+  /** 未提供的量及原因；空数组 = 完整。 */
+  readonly omissions: readonly SpectrumAmplitudeOmission[]
+}
+
+/**
+ * 由内核恢复的**未缩放**逐模端力 / 支座反力（ADR-0075）。
+ *
+ * 内核只给 `K_t(u_ref)·φ_j`（以及约束反力）；本模块按 `q_j = Γ_j·S_a/ω²`
+ * 缩放后再做 SRSS / CQC / ABS 模态组合与方向组合。`endForces[j]` 是第 j 阶的
+ * 未缩放端力表（CSR 布局与静力结果同口径）；`reactions[j]` 是第 j 阶的未缩放
+ * 反力（长度 = 总自由度数）。**不做谱组合**是内核与该输入契约的边界。
+ */
+export interface SpectrumModeForces {
+  /** 逐模未缩放端力表；长度不足 `modesUsed` 表示覆盖不完整。缺省 = 未提供。 */
+  readonly endForces?: readonly ElementLocalEndForces[]
+  /** 逐模未缩放支座反力；长度不足 `modesUsed` 表示覆盖不完整。缺省 = 未提供。 */
+  readonly reactions?: readonly Float64Array[]
+  readonly reactionDofs?: Uint32Array
+  readonly omittedReactionDofs?: Uint32Array
+  /** 内核显式报告的缺项原因（适配层原样传入；缺省 = 没有额外说明）。 */
+  readonly omissions?: readonly SpectrumAmplitudeOmission[]
+}
+
+/**
  * 单个方向的反应谱组合结果。
  *
  * 都是**位移量纲**（m）：模态响应经 `q_j = Γ_j·S_a(T_j)/ω_j²` 换算过，
@@ -1030,6 +1105,13 @@ export interface SpectrumDirectionOutcome {
   readonly combos: Float64Array
   /** `combos` 的最大绝对值（m）。 */
   readonly maxDisplacement: number
+  /**
+   * 该方向的**正幅值**端力 / 反力（ADR-0075）。
+   *
+   * 缺少逐模力/反力能力或覆盖不完整时，对应字段缺省且 `omissions` 给出原因；
+   * 不能把缺省当成零。位移幅值始终在 {@link combos}。
+   */
+  readonly amplitude: SpectrumAmplitude
 }
 
 /**
@@ -1044,8 +1126,9 @@ export interface SpectrumDirectionOutcome {
  * ## 与模态 / 静力的关系
  *
  * 反应谱分析在一次求解里做两步：先解特征值（与 `modal` 同一内核入口），再按
- * 谱在**每个方向**上把模态响应组合起来。它**不按荷载组合叠加**（`cases` 为空），
- * 也没有"工况"概念：谱代表的是地面运动，不是某个荷载工况。
+ * 谱在**每个方向**上把模态响应组合起来。它本身不是荷载工况（不按荷载乘系数
+ * 求解），但 ADR-0075 起 RSA 结果可以作为 `linear-add` 组合的来源，形成逐分量
+ * `min = S − R`、`max = S + R` 的双值包络；其它组合 kind 引用 RSA 显式拒绝。
  *
  * ## 输出为什么都是幅值
  *
@@ -1079,14 +1162,53 @@ export interface SpectrumOutcome {
    * 任何规范组合（1.0X+0.3Y+0.3Z 之类）。只有一个方向且未给系数时，
    * 它就等于该方向的 {@link SpectrumDirectionOutcome.combos}。
    *
-   * 系数都非负时结果是**幅值**（每个方向的 `combos` 本身是非负幅值）；
-   * 用户给负系数时按有符号叠加——那是调用方自己的规则，平台不替它取绝对值。
+   * 方向系数必须非负（ADR-0075），因此 `combined` 也是**幅值**；负系数在输入
+   * 校验与 `computeSpectrumResponse` 入口都会显式拒绝，不再按有符号叠加。
    */
   readonly combined: Float64Array
   /** 每个方向使用的合成系数（原样回写，便于计算书引用）。 */
   readonly directionalFactors: readonly { readonly dir: 0 | 1 | 2; readonly factor: number }[]
   /** 非致命警告（累计参与比未达目标、谱未覆盖某周期、多方向缺系数等）。 */
   readonly warnings: readonly string[]
+  /**
+   * 多方向合成后的**正幅值**端力 / 反力（ADR-0075）。
+   *
+   * `endForces` / `reactions` 使用与位移相同的方向系数逐分量叠加；任一方向
+   * 缺少该量时整量省略并进入 `omissions`，不按 0 补。
+   */
+  readonly amplitude: SpectrumAmplitude
+}
+
+/** 包络结果里未形成的某个响应量及原因（ADR-0075）。 */
+export interface EnvelopeOmission {
+  readonly quantity: 'displacements' | 'reactions' | 'end-forces'
+  readonly reason: string
+  /** 导致该量缺失的工况名（如缺逐模力的 RSA 来源）。 */
+  readonly source?: string
+}
+
+/**
+ * 含 RSA 来源的 `linear-add` 组合结果：逐分量 `min = S − R`、`max = S + R`（ADR-0075）。
+ *
+ * `min` / `max` / `governing` 是**平铺**的 {@link CaseResult} 形状（不是再套一层
+ * 结果类型）。`governing` 对每个分量取绝对值较大的一支，绝对值相等时取 `max`；
+ * 它只供显示 / 变形 / 内力图使用，不代表某个真实时刻。
+ *
+ * 判别键 `kind: 'envelope'` 让它与普通（静力-only）组合的 `CaseResult` 区分开。
+ */
+export interface EnvelopeCaseResult {
+  readonly kind: 'envelope'
+  readonly min: CaseResult
+  readonly max: CaseResult
+  readonly governing: CaseResult
+  /** 组合的分项来源（按 factors 顺序）；静态 / 反应谱分别标明。 */
+  readonly sources: readonly {
+    readonly name: string
+    readonly factor: number
+    readonly kind: 'static' | 'response-spectrum'
+  }[]
+  /** 未形成的分量及原因；空数组 = 各参与量都形成了包络。 */
+  readonly omissions: readonly EnvelopeOmission[]
 }
 
 /**
@@ -1517,7 +1639,11 @@ export interface CaseProblem {
  */
 export interface SolveResult {
   readonly cases: Readonly<Record<string, CaseOutcome>>
-  readonly combinations: Readonly<Record<string, CaseResult>>
+  /**
+   * 组合结果。静力-only 组合是 {@link CaseResult}；含 RSA 来源的 `linear-add`
+   * 组合是 {@link EnvelopeCaseResult}（ADR-0075）。
+   */
+  readonly combinations: Readonly<Record<string, CaseResult | EnvelopeCaseResult>>
   readonly provenance: Provenance
   readonly statuses: Readonly<Record<string, CaseStatus>>
   /** 只对未完成 / 未启动的工况给出；`finished` 的不出现在这里。 */
@@ -2256,6 +2382,234 @@ function cqcRho(
 /** 组合结果里，CQC 二次型允许的相对负值下限（低于它才算数值异常）。 */
 const CQC_NEGATIVE_TOLERANCE = 1e-12
 
+/** 逐模端力 / 反力输入的校验结果（未缩放；只保留可用的表）。 */
+interface PreparedSpectrumModeForces {
+  readonly endForces?: readonly ElementLocalEndForces[]
+  readonly reactions?: readonly Float64Array[]
+  readonly reactionDofs?: Uint32Array
+  readonly omittedReactionDofs?: Uint32Array
+  readonly omissions: readonly SpectrumAmplitudeOmission[]
+}
+
+/** 去重追加一条幅值缺项（同一 quantity/reason/单元 只保留一份）。 */
+function pushSpectrumAmplitudeOmission(
+  target: SpectrumAmplitudeOmission[],
+  omission: SpectrumAmplitudeOmission,
+): void {
+  const exists = target.some(
+    (existing) =>
+      existing.quantity === omission.quantity &&
+      existing.reason === omission.reason &&
+      existing.elementId === omission.elementId &&
+      existing.type === omission.type,
+  )
+  if (!exists) target.push(omission)
+}
+
+/** 校验一阶未缩放端力表的 CSR 基本不变量（坏表显式失败，不按错位下标读）。 */
+function assertModeForceTable(table: ElementLocalEndForces, modeIndex: number): void {
+  const label = `逐模端力第 ${modeIndex + 1} 阶`
+  const elementCount = table.elementIds.length
+  if (table.offsets.length !== elementCount + 1) {
+    throw new Error(
+      `${label} 的 offsets 长度 ${table.offsets.length} 与单元数 ${elementCount} 不符：` +
+        'CSR 偏移长度必须是「单元数 + 1」。',
+    )
+  }
+  if (table.offsets[0] !== 0) {
+    throw new Error(`${label} 的 offsets 首元素为 ${String(table.offsets[0])}，应恒为 0。`)
+  }
+  for (let index = 0; index < elementCount; index++) {
+    const start = table.offsets[index]
+    const end = table.offsets[index + 1]
+    if (start === undefined || end === undefined) {
+      throw new Error(`${label} 的 offsets 在单元 ${String(table.elementIds[index])} 处越界。`)
+    }
+    if (start > end || end > table.values.length) {
+      throw new Error(
+        `${label} 的端力偏移在单元 ${String(table.elementIds[index])} 处不合法：` +
+          `${String(start)}..${String(end)}（values 长度 ${table.values.length}）。`,
+      )
+    }
+  }
+  if (table.offsets[elementCount] !== table.values.length) {
+    throw new Error(
+      `${label} 的 values 长度 ${table.values.length} 与 offsets 末元素 ` +
+        `${String(table.offsets[elementCount])} 不符。`,
+    )
+  }
+  if (table.bases.length !== elementCount || table.types.length !== elementCount) {
+    throw new Error(
+      `${label} 的 bases/types 长度必须等于 elementIds 长度 ${elementCount}。`,
+    )
+  }
+}
+
+/** 各阶端力表的 CSR 布局 / 单元顺序 / 口径必须一致，才能逐分量组合。 */
+function assertSameModeForceLayout(
+  reference: ElementLocalEndForces,
+  other: ElementLocalEndForces,
+  modeIndex: number,
+): void {
+  const label = `逐模端力第 ${modeIndex + 1} 阶`
+  if (other.values.length !== reference.values.length) {
+    throw new Error(
+      `${label} 的端力长度 ${other.values.length} 与第 1 阶 ${reference.values.length} 不一致：` +
+        '无法逐分量组合。',
+    )
+  }
+  if (other.elementIds.length !== reference.elementIds.length) {
+    throw new Error(
+      `${label} 的单元数 ${other.elementIds.length} 与第 1 阶 ${reference.elementIds.length} 不一致。`,
+    )
+  }
+  for (let index = 0; index < reference.elementIds.length; index++) {
+    if (other.elementIds[index] !== reference.elementIds[index]) {
+      throw new Error(
+        `${label} 第 ${index + 1} 个单元 id ${String(other.elementIds[index])} 与第 1 阶 ` +
+          `${String(reference.elementIds[index])} 不一致：无法按同一 CSR 布局组合。`,
+      )
+    }
+    if (
+      other.offsets[index] !== reference.offsets[index] ||
+      other.offsets[index + 1] !== reference.offsets[index + 1]
+    ) {
+      throw new Error(`${label} 的 CSR 偏移与第 1 阶不一致：无法按下标组合。`)
+    }
+    if (other.bases[index] !== reference.bases[index] || other.types[index] !== reference.types[index]) {
+      throw new Error(
+        `${label} 第 ${index + 1} 段的口径/类型与第 1 阶不一致：无法按下标组合。`,
+      )
+    }
+  }
+}
+
+/**
+ * 校验并整理逐模端力 / 反力输入（ADR-0075）。
+ *
+ * 缺省或覆盖不完整时只产生 omissions，不把缺的表补零；布局错位（各阶/表之间
+ * 对不上）是契约错误，直接抛出，避免按错位下标组合出看似正常的力。
+ */
+function prepareSpectrumModeForces(
+  modeForces: SpectrumModeForces | undefined,
+  modesUsed: number,
+  ndof: number,
+): PreparedSpectrumModeForces {
+  const omissions: SpectrumAmplitudeOmission[] = []
+  for (const omission of modeForces?.omissions ?? []) {
+    pushSpectrumAmplitudeOmission(omissions, { ...omission })
+  }
+
+  let endForces: readonly ElementLocalEndForces[] | undefined
+  const rawEndForces = modeForces?.endForces
+  if (rawEndForces === undefined) {
+    pushSpectrumAmplitudeOmission(omissions, {
+      quantity: 'end-forces',
+      reason:
+        '内核未提供逐模端力恢复（或调用方未传入未缩放逐模端力）：' +
+        '不能由位移幅值反推端力幅值，端力幅值整量省略。',
+    })
+  } else if (rawEndForces.length < modesUsed) {
+    pushSpectrumAmplitudeOmission(omissions, {
+      quantity: 'end-forces',
+      reason:
+        `逐模端力只覆盖 ${rawEndForces.length} 阶，少于本次使用的 ${modesUsed} 阶：` +
+        '端力幅值整量省略，不按 0 补。',
+    })
+  } else {
+    const tables: ElementLocalEndForces[] = []
+    let complete = true
+    for (let mode = 0; mode < modesUsed; mode++) {
+      const table = rawEndForces[mode]
+      if (table === undefined) {
+        complete = false
+        break
+      }
+      assertModeForceTable(table, mode)
+      const previous = tables[0]
+      if (previous !== undefined) assertSameModeForceLayout(previous, table, mode)
+      tables.push(table)
+    }
+    if (complete) {
+      endForces = tables
+    } else {
+      pushSpectrumAmplitudeOmission(omissions, {
+        quantity: 'end-forces',
+        reason:
+          `逐模端力在前 ${modesUsed} 阶内有缺项：端力幅值整量省略，不按 0 补。`,
+      })
+    }
+  }
+
+  let reactions: readonly Float64Array[] | undefined
+  let reactionDofs: Uint32Array | undefined
+  let omittedReactionDofs: Uint32Array | undefined
+  const rawReactions = modeForces?.reactions
+  if (rawReactions === undefined) {
+    pushSpectrumAmplitudeOmission(omissions, {
+      quantity: 'reactions',
+      reason:
+        '内核未提供逐模支座反力恢复（或调用方未传入）：' +
+        '不能由位移幅值反推支座反力幅值，反力幅值整量省略。',
+    })
+  } else if (rawReactions.length < modesUsed) {
+    pushSpectrumAmplitudeOmission(omissions, {
+      quantity: 'reactions',
+      reason:
+        `逐模支座反力只覆盖 ${rawReactions.length} 阶，少于本次使用的 ${modesUsed} 阶：` +
+        '反力幅值整量省略，不按 0 补。',
+    })
+  } else {
+    const vectors: Float64Array[] = []
+    let complete = true
+    for (let mode = 0; mode < modesUsed; mode++) {
+      const vector = rawReactions[mode]
+      if (vector === undefined) {
+        complete = false
+        break
+      }
+      if (vector.length !== ndof) {
+        throw new Error(
+          `逐模支座反力第 ${mode + 1} 阶长度 ${vector.length} 与总自由度数 ${ndof} 不一致：` +
+            '拒绝按错位数据组合反力幅值。',
+        )
+      }
+      vectors.push(vector)
+    }
+    if (complete) {
+      reactions = vectors
+      reactionDofs = modeForces?.reactionDofs
+      omittedReactionDofs = modeForces?.omittedReactionDofs
+      if (omittedReactionDofs !== undefined && omittedReactionDofs.length > 0) {
+        pushSpectrumAmplitudeOmission(omissions, {
+          quantity: 'reactions',
+          reason:
+            '部分支座反力自由度（如弹簧支座）未纳入逐模反力恢复：' +
+            '这些分量在反力表里为 0 只是省略值，不代表反力为 0。',
+        })
+      }
+    } else {
+      pushSpectrumAmplitudeOmission(omissions, {
+        quantity: 'reactions',
+        reason:
+          `逐模支座反力在前 ${modesUsed} 阶内有缺项：反力幅值整量省略，不按 0 补。`,
+      })
+    }
+  }
+
+  return {
+    omissions,
+    ...(endForces === undefined ? {} : { endForces }),
+    ...(reactions === undefined
+      ? {}
+      : {
+          reactions,
+          ...(reactionDofs === undefined ? {} : { reactionDofs }),
+          ...(omittedReactionDofs === undefined ? {} : { omittedReactionDofs }),
+        }),
+  }
+}
+
 /**
  * 反应谱分析：把模态结果按用户给的谱与组合方法算成峰值位移响应。
  *
@@ -2276,6 +2630,7 @@ const CQC_NEGATIVE_TOLERANCE = 1e-12
 export function computeSpectrumResponse(
   modal: ModalOutcome,
   options: SpectrumCombineOptions,
+  modeForces?: SpectrumModeForces,
 ): SpectrumOutcome {
   const participation = modal.participation
   if (participation === undefined) {
@@ -2453,8 +2808,14 @@ export function computeSpectrumResponse(
       : []
   let worstNegativeRatio = 0
 
+  const firstModeShape = modal.modes[0]
+  if (firstModeShape === undefined) {
+    throw new Error('模态结果里没有振型数组：无法计算逐自由度响应。')
+  }
+  const ndof = firstModeShape.length
+  const preparedForces = prepareSpectrumModeForces(modeForces, modesUsed, ndof)
+
   const byDirection: SpectrumDirectionOutcome[] = []
-  let ndof = 0
   for (const entry of directions) {
     const label = `方向 ${SPECTRUM_DIR_LABELS[entry.dir] ?? String(entry.dir)}`
     const spectrum = normalizeSpectrum(entry.spectrum, label)
@@ -2462,6 +2823,13 @@ export function computeSpectrumResponse(
     if (!Number.isFinite(factor)) {
       throw new Error(
         `${label} 的多方向合成系数 factor=${String(entry.factor)} 非法：必须是有限数。`,
+      )
+    }
+    if (factor < 0) {
+      throw new Error(
+        `${label} 的多方向合成系数 factor=${String(factor)} 非法：反应谱结果按正幅值合成，` +
+          '方向系数必须 ≥ 0（ADR-0075）。负系数不再支持有符号多方向叠加；' +
+          '如需要方向性包络，请显式建立含该 RSA 工况的 linear-add 组合。',
       )
     }
     if (entry.factor === undefined && directions.length > 1) {
@@ -2524,16 +2892,59 @@ export function computeSpectrumResponse(
     }
 
     // 逐自由度组合：先取每个振型在该自由度的模态位移 φ_j[i]·q_j，再按方法组合。
-    const firstMode = modal.modes[0]
-    if (firstMode === undefined) {
-      throw new Error('模态结果里没有振型数组：无法计算逐自由度响应。')
-    }
-    ndof = firstMode.length
     const combos = combinePerDof(method, rho, modal.modes, modalResponses, modesUsed, ndof)
     let maxDisplacement = 0
     for (const value of combos) {
       const magnitude = Math.abs(value)
       if (magnitude > maxDisplacement) maxDisplacement = magnitude
+    }
+
+    // 正幅值端力 / 反力：与位移完全同一套模态组合与方向系数（ADR-0075）。
+    let endForceAmplitude: SpectrumAmplitudeEndForces | undefined
+    if (preparedForces.endForces !== undefined) {
+      const reference = preparedForces.endForces[0]
+      if (reference === undefined) {
+        throw new Error('逐模端力缺少第 1 阶：无法形成端力幅值。')
+      }
+      const values = combinePerComponent(
+        method,
+        rho,
+        preparedForces.endForces.map((table) => table.values),
+        modalResponses,
+        modesUsed,
+        reference.values.length,
+        '逐模端力',
+      )
+      endForceAmplitude = {
+        values,
+        offsets: reference.offsets,
+        elementIds: reference.elementIds,
+        bases: reference.bases,
+        types: reference.types,
+      }
+    }
+    let reactionAmplitude: Float64Array | undefined
+    if (preparedForces.reactions !== undefined) {
+      reactionAmplitude = combinePerComponent(
+        method,
+        rho,
+        preparedForces.reactions,
+        modalResponses,
+        modesUsed,
+        ndof,
+        '逐模支座反力',
+      )
+    }
+    const directionAmplitude: SpectrumAmplitude = {
+      omissions: preparedForces.omissions,
+      ...(endForceAmplitude === undefined ? {} : { endForces: endForceAmplitude }),
+      ...(reactionAmplitude === undefined ? {} : { reactions: reactionAmplitude }),
+      ...(preparedForces.reactionDofs === undefined
+        ? {}
+        : { reactionDofs: preparedForces.reactionDofs }),
+      ...(preparedForces.omittedReactionDofs === undefined
+        ? {}
+        : { omittedReactionDofs: preparedForces.omittedReactionDofs }),
     }
 
     byDirection.push({
@@ -2553,6 +2964,7 @@ export function computeSpectrumResponse(
               ),
       combos,
       maxDisplacement,
+      amplitude: directionAmplitude,
     })
   }
 
@@ -2582,6 +2994,91 @@ export function computeSpectrumResponse(
     }
   }
 
+  // ── 多方向合成正幅值端力 / 反力：与位移共用同一组方向系数 ─────────────
+  const combinedOmissions: SpectrumAmplitudeOmission[] = [...preparedForces.omissions]
+  let combinedEndForces: SpectrumAmplitudeEndForces | undefined
+  const endForceTables = byDirection.map((direction) => direction.amplitude.endForces)
+  const endForceCount = endForceTables.filter((table) => table !== undefined).length
+  if (endForceCount === byDirection.length) {
+    const reference = endForceTables[0]
+    if (reference === undefined) {
+      throw new Error('逐方向端力幅值缺少第 1 个方向：无法形成多方向合成端力。')
+    }
+    const values = new Float64Array(reference.values.length)
+    for (let directionIndex = 0; directionIndex < byDirection.length; directionIndex++) {
+      const direction = byDirection[directionIndex]
+      const table = endForceTables[directionIndex]
+      if (direction === undefined || table === undefined) {
+        throw new Error('逐方向端力幅值不完整：无法形成多方向合成端力。')
+      }
+      if (
+        table.values.length !== reference.values.length ||
+        table.elementIds.length !== reference.elementIds.length ||
+        table.offsets.length !== reference.offsets.length
+      ) {
+        throw new Error('各方向的端力幅值表长度/CSR 布局不一致：无法形成多方向合成端力。')
+      }
+      for (let index = 0; index < values.length; index++) {
+        values[index] =
+          (values[index] ?? 0) + direction.factor * (table.values[index] ?? 0)
+      }
+    }
+    combinedEndForces = {
+      values,
+      offsets: reference.offsets,
+      elementIds: reference.elementIds,
+      bases: reference.bases,
+      types: reference.types,
+    }
+  } else if (endForceCount > 0) {
+    pushSpectrumAmplitudeOmission(combinedOmissions, {
+      quantity: 'end-forces',
+      reason: '并非所有已分析方向都提供端力幅值：无法形成多方向合成端力，整量省略。',
+    })
+  }
+
+  let combinedReactions: Float64Array | undefined
+  const reactionVectors = byDirection.map((direction) => direction.amplitude.reactions)
+  const reactionCount = reactionVectors.filter((vector) => vector !== undefined).length
+  if (reactionCount === byDirection.length) {
+    const reference = reactionVectors[0]
+    if (reference === undefined) {
+      throw new Error('逐方向反力幅值缺少第 1 个方向：无法形成多方向合成反力。')
+    }
+    const values = new Float64Array(reference.length)
+    for (let directionIndex = 0; directionIndex < byDirection.length; directionIndex++) {
+      const direction = byDirection[directionIndex]
+      const vector = reactionVectors[directionIndex]
+      if (direction === undefined || vector === undefined) {
+        throw new Error('逐方向反力幅值不完整：无法形成多方向合成反力。')
+      }
+      if (vector.length !== reference.length) {
+        throw new Error('各方向的反力幅值长度不一致：无法形成多方向合成反力。')
+      }
+      for (let index = 0; index < values.length; index++) {
+        values[index] = (values[index] ?? 0) + direction.factor * (vector[index] ?? 0)
+      }
+    }
+    combinedReactions = values
+  } else if (reactionCount > 0) {
+    pushSpectrumAmplitudeOmission(combinedOmissions, {
+      quantity: 'reactions',
+      reason: '并非所有已分析方向都提供反力幅值：无法形成多方向合成反力，整量省略。',
+    })
+  }
+
+  const combinedAmplitude: SpectrumAmplitude = {
+    omissions: combinedOmissions,
+    ...(combinedEndForces === undefined ? {} : { endForces: combinedEndForces }),
+    ...(combinedReactions === undefined ? {} : { reactions: combinedReactions }),
+    ...(combinedReactions === undefined || preparedForces.reactionDofs === undefined
+      ? {}
+      : { reactionDofs: preparedForces.reactionDofs }),
+    ...(combinedReactions === undefined || preparedForces.omittedReactionDofs === undefined
+      ? {}
+      : { omittedReactionDofs: preparedForces.omittedReactionDofs }),
+  }
+
   return {
     method,
     dampingRatio,
@@ -2596,6 +3093,7 @@ export function computeSpectrumResponse(
       factor: entry.factor ?? 1,
     })),
     warnings,
+    amplitude: combinedAmplitude,
   }
 }
 
@@ -2624,38 +3122,44 @@ function cqcForm(rho: readonly (readonly number[])[], values: readonly number[])
 }
 
 /**
- * 逐自由度组合 `r_i`：把 `φ_j[i]·q_j` 按方法组合。
+ * 逐分量组合 `r_i`：把 `m_j[i]·q_j` 按方法组合。
  *
- * - SRSS：`√Σ(φ_j[i]q_j)²`；
- * - ABS：`Σ|φ_j[i]q_j|`；
- * - CQC：`√ΣΣρ_jk φ_j[i]q_j φ_k[i]q_k`。
+ * - SRSS：`√Σ(m_j[i]q_j)²`；
+ * - ABS：`Σ|m_j[i]q_j|`；
+ * - CQC：`√ΣΣρ_jk m_j[i]q_j m_k[i]q_k`。
+ *
+ * 位移用 `m_j = φ_j`；端力/反力幅值用内核恢复的未缩放逐模量。三者共用这一份
+ * 公式，避免第二套 SRSS/CQC/ABS 实现。
  */
-function combinePerDof(
+function combinePerComponent(
   method: 'SRSS' | 'CQC' | 'ABS',
   rho: readonly (readonly number[])[],
-  modes: readonly Float64Array[],
+  modeVectors: readonly Float64Array[],
   modalResponses: readonly number[],
   modesUsed: number,
-  ndof: number,
+  componentCount: number,
+  label: string,
 ): Float64Array {
-  const out = new Float64Array(ndof)
+  const out = new Float64Array(componentCount)
   if (method === 'CQC') {
-    // 先取 φ_j·q_j，避免在内层循环里重复乘同一个标量。
+    // 先取 m_j·q_j，避免在内层循环里重复乘同一个标量。
     const scaled: number[][] = []
     for (let mode = 0; mode < modesUsed; mode++) {
-      const shape = modes[mode]
-      if (shape === undefined) {
-        throw new Error(`缺少第 ${mode + 1} 阶振型：无法计算逐自由度响应。`)
+      const vector = modeVectors[mode]
+      if (vector === undefined) {
+        throw new Error(`缺少第 ${mode + 1} 阶${label}：无法计算逐分量组合响应。`)
       }
-      if (shape.length !== ndof) {
+      if (vector.length !== componentCount) {
         throw new Error(
-          `第 ${mode + 1} 阶振型长度 ${shape.length} 与总自由度数 ${ndof} 不一致：` +
-            '拒绝按错位的振型组合响应。',
+          `第 ${mode + 1} 阶${label}长度 ${vector.length} 与分量数 ${componentCount} 不一致：` +
+            '拒绝按错位的数据组合响应。',
         )
       }
       const q = modalResponses[mode] ?? 0
-      const row = new Array<number>(ndof)
-      for (let index = 0; index < ndof; index++) row[index] = (shape[index] ?? 0) * q
+      const row = new Array<number>(componentCount)
+      for (let index = 0; index < componentCount; index++) {
+        row[index] = (vector[index] ?? 0) * q
+      }
       scaled.push(row)
     }
     for (let j = 0; j < modesUsed; j++) {
@@ -2666,13 +3170,13 @@ function combinePerDof(
         if (rowK === undefined) continue
         const coefficient = rho[j]?.[k] ?? 0
         if (coefficient === 0) continue
-        for (let index = 0; index < ndof; index++) {
+        for (let index = 0; index < componentCount; index++) {
           const current = out[index] ?? 0
           out[index] = current + coefficient * (rowJ[index] ?? 0) * (rowK[index] ?? 0)
         }
       }
     }
-    for (let index = 0; index < ndof; index++) {
+    for (let index = 0; index < componentCount; index++) {
       out[index] = Math.sqrt(Math.max(out[index] ?? 0, 0))
     }
     return out
@@ -2680,17 +3184,17 @@ function combinePerDof(
 
   if (method === 'ABS') {
     for (let mode = 0; mode < modesUsed; mode++) {
-      const shape = modes[mode]
-      if (shape === undefined) throw new Error(`缺少第 ${mode + 1} 阶振型。`)
-      if (shape.length !== ndof) {
+      const vector = modeVectors[mode]
+      if (vector === undefined) throw new Error(`缺少第 ${mode + 1} 阶${label}。`)
+      if (vector.length !== componentCount) {
         throw new Error(
-          `第 ${mode + 1} 阶振型长度 ${shape.length} 与总自由度数 ${ndof} 不一致。`,
+          `第 ${mode + 1} 阶${label}长度 ${vector.length} 与分量数 ${componentCount} 不一致。`,
         )
       }
       const q = modalResponses[mode] ?? 0
-      for (let index = 0; index < ndof; index++) {
+      for (let index = 0; index < componentCount; index++) {
         const current = out[index] ?? 0
-        out[index] = current + Math.abs((shape[index] ?? 0) * q)
+        out[index] = current + Math.abs((vector[index] ?? 0) * q)
       }
     }
     return out
@@ -2698,22 +3202,39 @@ function combinePerDof(
 
   // SRSS
   for (let mode = 0; mode < modesUsed; mode++) {
-    const shape = modes[mode]
-    if (shape === undefined) throw new Error(`缺少第 ${mode + 1} 阶振型。`)
-    if (shape.length !== ndof) {
+    const vector = modeVectors[mode]
+    if (vector === undefined) throw new Error(`缺少第 ${mode + 1} 阶${label}。`)
+    if (vector.length !== componentCount) {
       throw new Error(
-        `第 ${mode + 1} 阶振型长度 ${shape.length} 与总自由度数 ${ndof} 不一致。`,
+        `第 ${mode + 1} 阶${label}长度 ${vector.length} 与分量数 ${componentCount} 不一致。`,
       )
     }
     const q = modalResponses[mode] ?? 0
-    for (let index = 0; index < ndof; index++) {
-      const component = (shape[index] ?? 0) * q
+    for (let index = 0; index < componentCount; index++) {
+      const component = (vector[index] ?? 0) * q
       const current = out[index] ?? 0
       out[index] = current + component * component
     }
   }
-  for (let index = 0; index < ndof; index++) out[index] = Math.sqrt(out[index] ?? 0)
+  for (let index = 0; index < componentCount; index++) out[index] = Math.sqrt(out[index] ?? 0)
   return out
+}
+
+/**
+ * 逐自由度位移组合：把 `φ_j[i]·q_j` 按方法组合。
+ *
+ * 保留旧入口名，内部复用 {@link combinePerComponent}，与端力/反力幅值使用同一份
+ * SRSS / CQC / ABS 公式。
+ */
+function combinePerDof(
+  method: 'SRSS' | 'CQC' | 'ABS',
+  rho: readonly (readonly number[])[],
+  modes: readonly Float64Array[],
+  modalResponses: readonly number[],
+  modesUsed: number,
+  ndof: number,
+): Float64Array {
+  return combinePerComponent(method, rho, modes, modalResponses, modesUsed, ndof, '振型')
 }
 
 /** 参与比的展示文本（保留 4 位有效数字即可判断"差多少"）。 */

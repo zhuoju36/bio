@@ -229,13 +229,20 @@ function renderTarget(target) {
 }
 
 /** 类型 + 当前工况的一行小字；两者都可能缺省（缺就不写，不编）。 */
-function renderTargetMeta(target, caseName) {
+function renderTargetMeta(target, caseName, caseKind) {
   const parts = []
   if (target.kind === 'member' && target.type !== undefined) {
     parts.push(`${t('workbench.selected-results.type')}：${target.type}`)
   }
   if (typeof caseName === 'string' && caseName !== '') {
-    parts.push(t('workbench.results.case-title', { name: caseName }))
+    const title = t('workbench.results.case-title', { name: caseName })
+    if (caseKind === 'envelope') {
+      parts.push(`${title}（${t('workbench.selected-results.envelope-kind')}）`)
+    } else if (caseKind === 'response-spectrum') {
+      parts.push(`${title}（${t('workbench.selected-results.spectrum-kind')}）`)
+    } else {
+      parts.push(title)
+    }
   }
   if (parts.length === 0) return null
   return h('p', { class: 'bio-selected-meta', style: NOTE_STYLE }, parts.join(' · '))
@@ -346,6 +353,8 @@ function renderSurfaceRows(view, rows) {
 /** 结点位移 / 反力两段；缺数据时只写原因，不补 0。 */
 function renderNodeBlock(view, title, block, note) {
   const rows = block === undefined || !Array.isArray(block.rows) ? [] : block.rows
+  const isEnvelope =
+    block?.envelope === true || rows.some((row) => row.min !== undefined || row.max !== undefined)
   if (rows.length === 0) {
     const text = note ?? block?.problem
     // 没有数值也说明不了原因（例如反力问题已经进 results.problems）时不画空框。
@@ -368,11 +377,25 @@ function renderNodeBlock(view, title, block, note) {
     'section',
     { class: 'bio-selected-node-block' },
     h('h4', { style: SUBHEADING_STYLE }, title),
-    renderTable(
-      view,
-      [t('workbench.selected-results.component'), t('workbench.selected-results.value')],
-      rows.map((row) => [row.label, row.value]),
-    ),
+    isEnvelope
+      ? renderTable(
+          view,
+          [
+            t('workbench.selected-results.component'),
+            t('workbench.selected-results.min'),
+            t('workbench.selected-results.max'),
+            t('workbench.selected-results.governing'),
+          ],
+          rows.map((row) => [row.label, row.min, row.max, row.governing]),
+        )
+      : renderTable(
+          view,
+          [t('workbench.selected-results.component'), t('workbench.selected-results.value')],
+          rows.map((row) => [row.label, row.value]),
+        ),
+    typeof block?.note === 'string' && block.note !== ''
+      ? h('p', { style: NOTE_STYLE, class: 'bio-selected-node-note' }, block.note)
+      : null,
   )
 }
 
@@ -380,7 +403,7 @@ function renderReady(view, results) {
   const target = results.target
   const header = [
     renderTarget(target),
-    renderTargetMeta(target, results.caseName),
+    renderTargetMeta(target, results.caseName, results.caseKind),
     results.solveError === null || results.solveError === undefined
       ? null
       : h(
@@ -394,7 +417,14 @@ function renderReady(view, results) {
   if (results.caseRequired === true) {
     return h(
       'section',
-      { class: 'bio-results', dataset: { state: 'ready', mode: target.kind } },
+      {
+        class: 'bio-results',
+        dataset: {
+          state: 'ready',
+          mode: target.kind,
+          ...(results.caseKind === undefined ? {} : { caseKind: results.caseKind }),
+        },
+      },
       ...header,
       h('div', { class: 'bio-result-selection', style: NONE_STYLE }, results.message),
     )
@@ -433,7 +463,14 @@ function renderReady(view, results) {
 
   return h(
     'section',
-    { class: 'bio-results', dataset: { state: 'ready', mode: target.kind } },
+    {
+      class: 'bio-results',
+      dataset: {
+        state: 'ready',
+        mode: target.kind,
+        ...(results.caseKind === undefined ? {} : { caseKind: results.caseKind }),
+      },
+    },
     ...header,
     // 端力 / 位移都没有时，problems 已经写明原因；这里不补空表。
     ...body,

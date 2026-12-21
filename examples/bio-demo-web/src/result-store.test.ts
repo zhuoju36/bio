@@ -24,6 +24,7 @@ import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { serialize } from 'node:v8'
 
+import { isEnvelopeCaseResult } from '@building-in-one/bio-struct-analysis'
 import type { CaseOutcome, CaseStatus } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
@@ -202,7 +203,11 @@ test('roundtrip：TypedArray / 模态 / 时程 / 嵌套对象原样读回', asyn
     assert.ok(th.timeHistory.velocities?.[1] instanceof Float64Array)
     assert.deepEqual(th.timeHistory.peak, [{ dof: 0, value: 0.004, time: 0.02 }])
 
-    const combination = loaded.result.combinations['基本组合']
+    const combinationRaw = loaded.result.combinations['基本组合']
+    if (combinationRaw === undefined || isEnvelopeCaseResult(combinationRaw)) {
+      throw new Error('普通静力组合应是 CaseResult')
+    }
+    const combination = combinationRaw
     assert.ok(combination?.displacements instanceof Float64Array)
     assert.deepEqual([...(combination?.displacements ?? [])], [9, 8, 7])
   } finally {

@@ -12,6 +12,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { isEnvelopeCaseResult } from '@building-in-one/bio-struct-analysis'
+
 import { buildWorkspace } from './model.ts'
 import {
   SOLVE_SIDECAR_MAX_LINE_CHARS,
@@ -132,7 +134,11 @@ test('结果：TypedArray / NaN / ±Infinity / -0 经 NDJSON 往返保持类型�
   assert.ok(staticCase.result.displacements instanceof Float64Array, '位移必须还原成 Float64Array')
   assert.deepEqual(staticCase.result.displacements, originalCase.result.displacements)
 
-  const combo = parsed.run.result.combinations['组合']
+  const comboRaw = parsed.run.result.combinations['组合']
+  if (comboRaw === undefined || isEnvelopeCaseResult(comboRaw)) {
+    throw new Error('普通静力组合应是 CaseResult')
+  }
+  const combo = comboRaw
   assert.ok(combo?.displacements instanceof Float64Array, '组合位移必须还原成 Float64Array')
   const values = combo.displacements
   assert.ok(Object.is(values[0], -0), '-0 不能变成 0')

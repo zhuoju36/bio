@@ -27,7 +27,11 @@
  *  - 节点、抗扭、疲劳、裂缝、挠度、预应力、型钢混凝土列入 systemChecks。
  */
 
-import { frameAxes, localBasisEndForces } from '@building-in-one/bio-struct-analysis'
+import {
+  frameAxes,
+  isEnvelopeCaseResult,
+  localBasisEndForces,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
@@ -697,6 +701,15 @@ export function runConcreteDesign(
       })
       continue
     }
+    if (isEnvelopeCaseResult(caseResult)) {
+      combinationTables.set(combinationName, {
+        reason:
+          `组合 ${combinationName} 是含反应谱的逐分量包络（ADR-0075）：` +
+          '设计验算需要完整的 min/max 语义，当前版本暂不接入包络组合；' +
+          '请改用不含 RSA 的静力组合，或等待后续版本。',
+      })
+      continue
+    }
     const forcesResult = endForcesOf(caseResult)
     combinationTables.set(
       combinationName,
@@ -1107,4 +1120,3 @@ export function isControlling(status: CheckStatus, dc: number | null): boolean {
 export function mergeDesignFields(base: DesignFields, over: DesignFields): DesignFields {
   return { ...base, ...over }
 }
-

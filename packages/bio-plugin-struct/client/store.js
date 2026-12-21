@@ -69,6 +69,22 @@ function isStaticLikeOutcome(outcome) {
   return isRecord(outcome) && typeof outcome.kind === 'string' && STATIC_LIKE_KINDS.has(outcome.kind)
 }
 
+/**
+ * 反应谱工况结果（ADR-0075）：`cases[name] = { kind:'response-spectrum', responseSpectrum }`。
+ *
+ * 反应谱只有正幅值（位移 / 端力 / 反力），**没有**带符号变形，不能作为
+ * `CaseResult` 使用。结果缺失或畸形时返回 `null`，调用方据此不给数字。
+ */
+function responseSpectrumOfOutcome(outcome) {
+  if (!isRecord(outcome) || outcome.kind !== 'response-spectrum') return null
+  return isRecord(outcome.responseSpectrum) ? outcome.responseSpectrum : null
+}
+
+/** 含 RSA 的 `linear-add` 组合包络（ADR-0075）；不是包络时 `null`。 */
+function envelopeOfOutcome(outcome) {
+  return isRecord(outcome) && outcome.kind === 'envelope' ? outcome : null
+}
+
 /** 持久化实例只建一次；`localStorage` 不可用时它读默认值、写返回 false。 */
 const displayPersistence = createDefaultDisplayPersistence()
 /** 模块加载时读一次：刷新页面后沿用上次的显示模式与图层开关。 */
@@ -1468,6 +1484,9 @@ export const store = {
     if (this.resultView !== 'frameStress') return false
     const caseName = this.caseName
     if (typeof caseName !== 'string' || caseName === '') return false
+    // ADR-0075：反应谱与含 RSA 的组合包络不提供应力（含 von Mises），
+    // 不去请求一个会被假装成应力云的 payload。
+    if (this.activeResponseSpectrum() !== null || this.activeEnvelope() !== null) return false
     if (this.frameStress !== null && this.frameStress.caseName === caseName) return false
     const key = frameStressKey(this.workspaceId, caseName)
     const existing = frameStressInFlight.get(key)
@@ -2006,7 +2025,7 @@ export const store = {
     if (view === 'frameStress') void this.ensureFrameStress()
     if (resultViewNeedsSolution(view) && !this.hasAvailableResult(view)) {
       try {
-        resultNotice(t('struct.result.need-solve'))
+        resultNotice(this.resultUnavailableReason(view) ?? t('struct.result.need-solve'))
       } catch (error) {
         // 提示通道是界面增强：它坏了不能影响视图切换本身。
         console.warn('[bio-demo] 结果视图提示失败', error)
@@ -2128,18 +2147,52 @@ export const store = {
       // 未验算 / 没有 provider 都算不可用（提示通道据此指路，不画假云图）。
       return this.resultColorPayload() !== null
     }
+    const responseSpectrum = this.activeResponseSpectrum()
+    const envelope = this.activeEnvelope()
     if (view === 'frameStress') {
       // 框架应力只来自静力类 `cases` / combinations；模态 / 屈曲 / 时程没有
       // 端力，不能算"可用"。
+      // 反应谱 / 组合包络按 ADR-0075 不提供应力（含 von Mises）。
+      if (responseSpectrum !== null || envelope !== null) return false
       return this.solution !== null && this.activeCase() !== null
     }
     if (view === 'deformation') {
       // 模态/屈曲、时程、静力（含非线性）都在同一个变形视图里按当前工况选择。
       if (this.solution === null) return false
+      // 独立反应谱工况没有带符号变形（ADR-0075）：不画缩放变形。
+      if (responseSpectrum !== null) return false
       if (this.activeModeKind() !== null) return modeCount(this.activeModeData()) > 0
+      if (envelope !== null) {
+        // 组合包络的变形用 governing 支（逐分量取最不利）。
+        return isRecord(envelope.governing) && envelope.governing.displacements !== undefined
+      }
       return this.activeCase() !== null || this.timeHistoryFrames() !== null
     }
+    // 反应谱 / 组合包络不提供应力（ADR-0075 §3/§4）。
+    if (view === 'stress' && (responseSpectrum !== null || envelope !== null)) return false
     return this.solution !== null && this.activeCase() !== null
+  },
+
+  /**
+   * 视图不可用的**具体原因**（只对 ADR-0075 的反应谱 / 组合包络给出；
+   * 其它情况返回 `null`，由调用方退回通用的「先求解」提示）。
+   *
+   * @param {string} [view]
+   * @returns {string|null}
+   */
+  resultUnavailableReason(view = this.resultView) {
+    const responseSpectrum = this.activeResponseSpectrum()
+    const envelope = this.activeEnvelope()
+    if (responseSpectrum !== null) {
+      if (view === 'deformation') return t('struct.result.reason.response-spectrum-no-deformation')
+      if (view === 'stress' || view === 'frameStress') {
+        return t('struct.result.reason.response-spectrum-no-stress')
+      }
+    }
+    if (envelope !== null && (view === 'stress' || view === 'frameStress')) {
+      return t('struct.result.reason.envelope-no-stress')
+    }
+    return null
   },
 
   /**
@@ -2176,6 +2229,30 @@ export const store = {
     if (typeof name !== 'string' || name === '') return null
     const entry = this.solution.cases[name]
     return isRecord(entry) ? entry : null
+  },
+
+  /**
+   * 当前工况/组合的**组合结果**（`solution.combinations[name]`；不是组合时 `null`）。
+   */
+  combinationOutcomeOf(name = this.caseName) {
+    if (!isRecord(this.solution?.combinations)) return null
+    if (typeof name !== 'string' || name === '') return null
+    const entry = this.solution.combinations[name]
+    return isRecord(entry) ? entry : null
+  },
+
+  /**
+   * 当前工况的**反应谱结果**（`cases[name].responseSpectrum`；不是反应谱时 `null`）。
+   */
+  activeResponseSpectrum() {
+    return responseSpectrumOfOutcome(this.caseOutcomeOf())
+  },
+
+  /**
+   * 当前组合的**包络结果**（`combinations[name].kind === 'envelope'`；否则 `null`）。
+   */
+  activeEnvelope() {
+    return envelopeOfOutcome(this.combinationOutcomeOf())
   },
 
   /**
@@ -2515,15 +2592,23 @@ export const store = {
     this.status = text
   },
 
-  /** 当前工况/组合的静力类结果（模态/屈曲/时程没有平铺位移，返回 `null`）。 */
+  /**
+   * 当前工况/组合的静力类结果（模态/屈曲/时程/反应谱没有平铺位移，返回 `null`）。
+   *
+   * 组合包络（`kind === 'envelope'`）返回 `governing`（逐分量取最不利的一支），
+   * 用于变形 / 内力图；min / max 的完整包络由 `activeEnvelope()` 提供。
+   * 独立反应谱工况没有带符号变形，返回 `null`（不把正幅值伪装成协调变形）。
+   */
   activeCase() {
     if (!this.solution) return null
     const entry = this.caseOutcomeOf()
     if (entry !== null && isStaticLikeOutcome(entry)) return entry
-    if (isRecord(this.solution.combinations) && isRecord(this.solution.combinations[this.caseName])) {
-      return this.solution.combinations[this.caseName]
+    const combination = this.combinationOutcomeOf()
+    if (combination === null) return null
+    if (combination.kind === 'envelope') {
+      return isRecord(combination.governing) ? combination.governing : null
     }
-    return null
+    return combination
   },
 
   /**
@@ -2551,10 +2636,13 @@ export const store = {
     if (kind === 'modal') return 'modal'
     if (kind === 'buckling') return 'buckling'
     if (kind === 'time-history') return 'time-history'
+    if (kind === 'response-spectrum') return 'response-spectrum'
     if (kind === 'nonlinear') return 'nonlinear-static'
     if (kind === 'p-delta') return 'p-delta'
     if (kind === 'arc-length') return 'arc-length'
     if (kind === 'static') return 'linear-static'
+    // 独立组合：含 RSA 的 linear-add 组合是包络结果（ADR-0075）。
+    if (this.combinationOutcomeOf(name)?.kind === 'envelope') return 'envelope'
     return null
   },
 

@@ -74,6 +74,14 @@ import { issueCodeLabel, issueCodeText } from './issue-code-labels.js'
 import { store as defaultStore } from './store.js'
 import { splitMaxAbsComponent } from './results.js'
 import { readEndForceTable } from './results-components.js'
+import {
+  envelopeOf,
+  isEnvelopeEntry,
+  isRecord,
+  isResponseSpectrumEntry,
+  omissionReasons,
+  responseSpectrumOf,
+} from './result-outcomes.js'
 
 // 端力表解析仍从 `results-components.js` 来；这里 re-export，既有调用方
 // （`examples/bio-demo-web` 的端力快照测试）不用改 import 路径。
@@ -439,6 +447,55 @@ export function maxBendingMoment(localEndForces) {
   return best
 }
 
+/** 位移 / 反力极值所在的结点文本（分析结点顺序 → 真实结点 id）。 */
+function nodeLocationText(componentIndex, dofs, nodeOrder) {
+  if (!Number.isInteger(dofs) || dofs <= 0 || typeof componentIndex !== 'number') return '—'
+  const index = Math.floor(componentIndex / dofs)
+  return t('workbench.tables.node-index', {
+    index: nodeOrder?.[index] ?? index + 1,
+  })
+}
+
+/**
+ * 反应谱反力幅值的峰值：只遍历 `reactionDofs`（有效约束 DOF），
+ * `omittedReactionDofs` 的占位 0 不参与；缺省 reactionDofs 时退回静力口径。
+ */
+function spectrumReactionPeak(amplitude, dofs) {
+  if (!isRecord(amplitude) || !Array.isArray(amplitude.reactions)) return undefined
+  const reactions = amplitude.reactions
+  if (Array.isArray(amplitude.reactionDofs)) {
+    const omitted = new Set(
+      Array.isArray(amplitude.omittedReactionDofs) ? amplitude.omittedReactionDofs : [],
+    )
+    let best
+    for (const dof of amplitude.reactionDofs) {
+      if (!Number.isInteger(dof) || dof < 0 || dof >= reactions.length) continue
+      if (omitted.has(dof)) continue
+      const value = reactions[dof]
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue
+      const magnitude = Math.abs(value)
+      if (best === undefined || magnitude > best.value) best = { value: magnitude, dof }
+    }
+    return best
+  }
+  const peak = splitMaxAbsComponent(reactions, dofs, t('workbench.reaction'))
+  if (peak.translation === undefined) return undefined
+  return { value: peak.translation.value, dof: peak.translation.componentIndex }
+}
+
+/** 组合包络的单行单元格：min / max / 主控（逐分量取绝对值较大的一支）。 */
+function envelopeCellText(min, max, format) {
+  if (min === undefined || max === undefined) return '—'
+  const low = Math.min(min, max)
+  const high = Math.max(min, max)
+  const governing = Math.abs(high) >= Math.abs(low) ? 'max' : 'min'
+  return t('workbench.tables.envelope-cell', {
+    min: format(low),
+    max: format(high),
+    governing: governing === 'max' ? t('workbench.selected-results.max') : t('workbench.selected-results.min'),
+  })
+}
+
 /**
  * 纯函数：视图状态 → 结果表（按需构造行）。
  *
@@ -481,15 +538,18 @@ export function buildResultTable(view, range) {
   }
 
   const dofs = run.dofs
-  const entries = Object.entries(cases)
+  const combinations = isRecord(run?.result?.combinations) ? run.result.combinations : {}
+  const entries = [...Object.entries(cases), ...Object.entries(combinations)]
   // 位移极值的位置是"结果结点下标"；v8 的 joint id 可能稀疏，有快照顺序就
   // 显示真实结点 id，旧宿主没有 nodeOrder 时才保留 1..N 的兼容回退。
   const nodeOrder = Array.isArray(view?.nodeOrder) ? view.nodeOrder : undefined
+  const rowNotes = []
+  const noteOnce = (message) => {
+    if (typeof message !== 'string' || message.trim() === '') return
+    if (!rowNotes.includes(message)) rowNotes.push(message)
+  }
 
-  const buildRow = (index) => {
-    const entry = entries[index]
-    if (entry === undefined) return undefined
-    const [name, caseResult] = entry
+  const buildStaticRow = (name, caseResult) => {
     const displacement = splitMaxAbsComponent(caseResult?.displacements, dofs, t('workbench.displacement'))
     const reaction = splitMaxAbsComponent(caseResult?.reactions, dofs, t('workbench.reaction'))
     const moment = maxBendingMoment(caseResult?.localEndForces)
@@ -499,13 +559,7 @@ export function buildResultTable(view, range) {
     const displacementAt =
       displacement.translation === undefined
         ? '—'
-        : Number.isInteger(dofs) && dofs > 0
-          ? t('workbench.tables.node-index', {
-              index:
-                nodeOrder?.[Math.floor(displacement.translation.componentIndex / dofs)] ??
-                Math.floor(displacement.translation.componentIndex / dofs) + 1,
-            })
-          : '—'
+        : nodeLocationText(displacement.translation.componentIndex, dofs, nodeOrder)
     const reactionValue =
       reaction.translation === undefined ? '—' : toDisplayForce(reaction.translation.value)
 
@@ -524,8 +578,174 @@ export function buildResultTable(view, range) {
     }
   }
 
+  /** 反应谱工况（ADR-0075）：位移 / 端力 / 反力都是正幅值；缺省给原因。 */
+  const buildSpectrumRow = (name, caseResult) => {
+    const spectrum = responseSpectrumOf(caseResult)
+    const amplitude = isRecord(spectrum?.amplitude) ? spectrum.amplitude : null
+    const combined = Array.isArray(spectrum?.combined) ? spectrum.combined : undefined
+    const displacement = splitMaxAbsComponent(combined, dofs, t('workbench.displacement'))
+    const moment = maxBendingMoment(amplitude?.endForces)
+    const reaction = spectrumReactionPeak(amplitude, dofs)
+    if (spectrum === null) noteOnce(t('workbench.tables.spectrum-invalid'))
+    if (combined === undefined) noteOnce(t('workbench.tables.spectrum-no-displacement'))
+    if (amplitude === null) {
+      noteOnce(t('workbench.tables.spectrum-no-amplitude'))
+    } else {
+      if (amplitude.endForces === undefined || moment === undefined) {
+        noteOnce(
+          omissionReasons(amplitude.omissions, 'end-forces').join('；') ||
+            t('workbench.tables.spectrum-no-end-forces'),
+        )
+      }
+      if (amplitude.reactions === undefined || reaction === undefined) {
+        noteOnce(
+          omissionReasons(amplitude.omissions, 'reactions').join('；') ||
+            t('workbench.tables.spectrum-no-reactions'),
+        )
+      }
+    }
+    return {
+      id: name,
+      kind: 'result',
+      selected: false,
+      cells: [
+        { text: t('workbench.tables.case-label.response-spectrum', { name }) },
+        {
+          text:
+            displacement.translation === undefined
+              ? '—'
+              : toDisplayLength(displacement.translation.value),
+          numeric: true,
+        },
+        {
+          text:
+            displacement.translation === undefined
+              ? '—'
+              : nodeLocationText(displacement.translation.componentIndex, dofs, nodeOrder),
+        },
+        { text: moment === undefined ? '—' : toDisplayMoment(moment.value), numeric: true },
+        {
+          text:
+            moment === undefined
+              ? '—'
+              : t('workbench.tables.element-id', { id: String(moment.elementId) }),
+        },
+        { text: reaction === undefined ? '—' : toDisplayForce(reaction.value), numeric: true },
+      ],
+    }
+  }
+
+  /** 含 RSA 的组合包络（ADR-0075）：概览表区分 min / max / 主控。 */
+  const buildEnvelopeRow = (name, caseResult) => {
+    const envelope = envelopeOf(caseResult)
+    const minBranch = isRecord(envelope?.min) ? envelope.min : null
+    const maxBranch = isRecord(envelope?.max) ? envelope.max : null
+    const minDisplacement = splitMaxAbsComponent(
+      minBranch?.displacements,
+      dofs,
+      t('workbench.displacement'),
+    )
+    const maxDisplacement = splitMaxAbsComponent(
+      maxBranch?.displacements,
+      dofs,
+      t('workbench.displacement'),
+    )
+    const minMoment = maxBendingMoment(minBranch?.localEndForces)
+    const maxMoment = maxBendingMoment(maxBranch?.localEndForces)
+    const minReaction = splitMaxAbsComponent(minBranch?.reactions, dofs, t('workbench.reaction'))
+    const maxReaction = splitMaxAbsComponent(maxBranch?.reactions, dofs, t('workbench.reaction'))
+    const minDispValue = minDisplacement.translation?.value
+    const maxDispValue = maxDisplacement.translation?.value
+    const dispGoverning =
+      minDispValue === undefined
+        ? maxDisplacement
+        : maxDispValue === undefined
+          ? minDisplacement
+          : maxDispValue >= minDispValue
+            ? maxDisplacement
+            : minDisplacement
+    const minMomentValue = minMoment?.value
+    const maxMomentValue = maxMoment?.value
+    const momentGoverning =
+      minMomentValue === undefined
+        ? maxMoment
+        : maxMomentValue === undefined
+          ? minMoment
+          : Math.abs(maxMomentValue) >= Math.abs(minMomentValue)
+            ? maxMoment
+            : minMoment
+    const minReactionValue =
+      minReaction.translation === undefined
+        ? undefined
+        : Math.abs(minReaction.translation.value)
+    const maxReactionValue =
+      maxReaction.translation === undefined
+        ? undefined
+        : Math.abs(maxReaction.translation.value)
+    const reactionCell =
+      minReactionValue === undefined || maxReactionValue === undefined
+        ? '—'
+        : envelopeCellText(minReactionValue, maxReactionValue, toDisplayForce)
+    if (envelope === null) noteOnce(t('workbench.tables.envelope-invalid'))
+    for (const omission of Array.isArray(envelope?.omissions) ? envelope.omissions : []) {
+      if (!isRecord(omission)) continue
+      noteOnce(
+        omissionReasons([omission], String(omission.quantity ?? ''))[0] ??
+          t('workbench.tables.envelope-omission', {
+            quantity: String(omission.quantity ?? '?'),
+            reason: String(omission.reason ?? '—'),
+          }),
+      )
+    }
+    return {
+      id: name,
+      kind: 'result',
+      selected: false,
+      cells: [
+        { text: t('workbench.tables.case-label.envelope', { name }) },
+        {
+          text: envelopeCellText(minDispValue, maxDispValue, toDisplayLength),
+          numeric: true,
+        },
+        {
+          text:
+            dispGoverning?.translation === undefined
+              ? '—'
+              : nodeLocationText(dispGoverning.translation.componentIndex, dofs, nodeOrder),
+        },
+        {
+          text: envelopeCellText(minMomentValue, maxMomentValue, toDisplayMoment),
+          numeric: true,
+        },
+        {
+          text:
+            momentGoverning === undefined
+              ? '—'
+              : t('workbench.tables.element-id', { id: String(momentGoverning.elementId) }),
+        },
+        { text: reactionCell, numeric: true },
+      ],
+    }
+  }
+
+  const buildRow = (index) => {
+    const entry = entries[index]
+    if (entry === undefined) return undefined
+    const [name, caseResult] = entry
+    if (isResponseSpectrumEntry(caseResult)) return buildSpectrumRow(name, caseResult)
+    if (isEnvelopeEntry(caseResult)) return buildEnvelopeRow(name, caseResult)
+    return buildStaticRow(name, caseResult)
+  }
+
   const rowCount = entries.length
   const notes = []
+  if (entries.some(([, entry]) => isEnvelopeEntry(entry))) {
+    notes.push(t('workbench.tables.envelope-note'))
+  }
+  if (entries.some(([, entry]) => isResponseSpectrumEntry(entry))) {
+    notes.push(t('workbench.tables.spectrum-note'))
+  }
+  notes.push(...rowNotes)
   if (rowCount === 0) {
     notes.push(t('workbench.results.no-case-results'))
   }

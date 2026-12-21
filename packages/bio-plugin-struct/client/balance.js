@@ -331,6 +331,24 @@ export function balanceCheck({ solution, geometry, document, caseName, tolerance
     solution.combinations !== null && typeof solution.combinations === 'object'
       ? solution.combinations[caseName]
       : undefined
+  // ADR-0075：含 RSA 的组合是逐分量 min/max 包络，不对应单一受力状态；
+  // 反力是正幅值、没有荷载相位，均不能拿来做力的平衡校核。
+  if (entry !== null && typeof entry === 'object' && entry.kind === 'response-spectrum') {
+    return {
+      problem:
+        '反应谱工况只给出正幅值（位移 / 端力 / 反力），没有带符号的反力与荷载对应关系，不能做整体平衡校核。',
+    }
+  }
+  if (
+    combination !== null &&
+    typeof combination === 'object' &&
+    combination.kind === 'envelope'
+  ) {
+    return {
+      problem:
+        '含反应谱的组合是逐分量 min/max 包络（governing 为逐分量取最不利），不对应单一时刻受力状态，不能做整体平衡校核。',
+    }
+  }
   const caseResult = staticLike ? entry : combination
   if (caseResult === undefined || caseResult === null) {
     return { problem: `结果里没有工况「${String(caseName ?? '—')}」。` }

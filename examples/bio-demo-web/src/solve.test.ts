@@ -30,7 +30,7 @@ import { summarizeMemberForcesAcrossCases } from '@building-in-one/bio-plugin-st
 
 import { buildWorkspace } from './model.ts'
 import { solveRequest } from './solve.ts'
-import type { SerializedCaseOutcome } from './serialized-result.ts'
+import type { SerializedCaseOutcome, SerializedCaseResult } from './serialized-result.ts'
 import {
   FEMRS_PATH,
   FEMRS_SKIP,
@@ -463,8 +463,12 @@ test('求解：组合结果同样序列化 elementEndDisplacements（有释放�
   })
 
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  const combined = response.combinations['基本组合']
-  assert.ok(combined, '组合结果应出现在独立的 combinations 里')
+  const combinedRaw = response.combinations['基本组合']
+  assert.ok(combinedRaw, '组合结果应出现在独立的 combinations 里')
+  if ((combinedRaw as { readonly kind?: unknown }).kind === 'envelope') {
+    throw new Error('普通静力组合不应是 envelope')
+  }
+  const combined = combinedRaw as SerializedCaseResult
   assert.deepEqual(combined.elementEndDisplacements, {
     values,
     offsets: [0, 12],

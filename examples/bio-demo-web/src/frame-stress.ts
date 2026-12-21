@@ -43,7 +43,11 @@
  * 云图/图例若只写"应力"应理解为参考材料的换算名义应力；P2-B 不在界面上按
  * 分区着色（UI 归 P2-A），此处只把口径写死，避免把名义应力当成钢材应力。
  */
-import { caseResultOf, frameStressComponents } from '@building-in-one/bio-struct-analysis'
+import {
+  caseResultOf,
+  frameStressComponents,
+  isEnvelopeCaseResult,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
@@ -341,10 +345,24 @@ export async function frameStressRequest(options: {
     )
   }
 
-  // 静力类工况从 `staticResultOf` 取；组合直接是 CaseResult。
+  if (hasCombination) {
+    const combination = combinations[caseName]
+    if (isEnvelopeCaseResult(combination)) {
+      return failure(
+        422,
+        'frame-stress-envelope-unsupported',
+        `组合「${caseName}」是含反应谱的逐分量 min/max 包络（ADR-0075）：` +
+          '包络不代表单一受力状态，且组合里非 RSA 来源的应力也不能与 RSA 包络混合；' +
+          '本版本不提供包络组合的框架应力。',
+        'case',
+      )
+    }
+  }
+
+  // 静力类工况从 `staticResultOf` 取；普通组合直接是 CaseResult。
   const caseResult: CaseResult | undefined = hasCase
     ? caseResultOf(result, caseName)
-    : combinations[caseName]
+    : (combinations[caseName] as CaseResult | undefined)
   if (caseResult === undefined) {
     return failure(
       422,

@@ -224,6 +224,17 @@ export function combinationDraftErrors(draft, document, options = {}) {
         }),
       )
     }
+    // ADR-0075：反应谱只能参与 linear-add；absolute-add / envelope / srss 引用
+    // RSA 的语义尚未定义，界面与服务端文档校验一样显式拒绝。
+    if (kind !== 'linear-add' && referenced.type === 'response-spectrum') {
+      push(
+        `factors[${index}].caseName`,
+        t('workbench.combination.rsa-only-linear-add', {
+          kind: String(kind ?? '?'),
+          case: JSON.stringify(caseName),
+        }),
+      )
+    }
     // srss 只对模态 / 反应谱结果有意义：对静力结果取平方和会得到没有物理意义的数。
     if (
       kind === 'srss' &&

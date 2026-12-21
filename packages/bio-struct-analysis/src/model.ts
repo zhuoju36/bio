@@ -1535,7 +1535,8 @@ export interface AnalysisModel {
    * 荷载组合（ADR-0024 §4）：`kind` 决定**怎么叠加**，`factors` 按工况名索引。
    *
    * 与 v3 的 `LoadCombination`（只有 name + factors）不同，`kind` 是求解语义：
-   * `linear-add` 不能引用非线性 / 时程工况；`envelope` / `absolute-add` 可以跨类型。
+   * `linear-add` 不能引用非线性 / 时程工况；`envelope` / `absolute-add` 可以跨静力类型。
+   * 反应谱（RSA）当前只能参与 `linear-add`（ADR-0075 双值包络），其它 kind 显式拒绝。
    * 因为它是**输入语义**而不是展示信息，所以必须进 IR、进 `inputHash`。
    */
   readonly combinations?: readonly DocumentLoadCombination[]

@@ -8,11 +8,12 @@ import { Context } from 'cordis'
 
 import { BioService, newGuid, runTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, elementStressExtremes, envelopeElementForces, staticResultOf } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, elementStressExtremes, envelopeElementForces, isEnvelopeCaseResult, staticResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   CaseResult,
   DocumentLoadCase,
   ElementLocalEndForces,
+  EnvelopeCaseResult,
   LoadPattern,
   MaterialDef,
   FrameSectionDef,
@@ -476,8 +477,11 @@ test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不�
 
     // 摘要必须与原始数组一致：工具不得自己造数，也不得错位读取。
     for (const item of runValue.cases) {
+      const combination: CaseResult | EnvelopeCaseResult | undefined =
+        run.result.combinations[item.caseName]
       const raw: CaseResult | undefined =
-        staticResultOf(run.result.cases[item.caseName]) ?? run.result.combinations[item.caseName]
+        staticResultOf(run.result.cases[item.caseName]) ??
+        (combination !== undefined && !isEnvelopeCaseResult(combination) ? combination : undefined)
       assert.ok(raw !== undefined, `原始结果里应有工况 ${item.caseName}`)
       assert.deepEqual(
         item.maxDisplacement,
@@ -1119,7 +1123,11 @@ test(
 
       const dead = staticResultOf(run.result.cases['恒载'])?.springForces
       const wind = staticResultOf(run.result.cases['风载'])?.springForces
-      const combined = run.result.combinations['基本组合']?.springForces
+      const combinedCombination = run.result.combinations['基本组合']
+      const combined =
+        combinedCombination !== undefined && !isEnvelopeCaseResult(combinedCombination)
+          ? combinedCombination.springForces
+          : undefined
       assert.ok(dead !== undefined, '恒载必须透出 springForces')
       assert.ok(wind !== undefined, '风载必须透出 springForces')
       assert.ok(combined !== undefined, '组合必须透出 springForces（按系数叠加）')

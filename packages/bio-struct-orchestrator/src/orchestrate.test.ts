@@ -17,8 +17,11 @@ import type {
   ChainSolveResult,
   SolveOptions,
   SolveResult,
+  SpectrumAmplitude,
+  SpectrumOutcome,
   StructSolverService,
 } from '@building-in-one/bio-struct-analysis'
+import { isEnvelopeCaseResult } from '@building-in-one/bio-struct-analysis'
 
 import {
   CONTINUATION_UNSUPPORTED_MESSAGE,
@@ -73,6 +76,103 @@ class CountingSolver implements StructSolverService {
       reactions: Float64Array.from([0, 0, 1000]),
     }
     return { kind: 'static', result }
+  }
+}
+
+/** 替身求解器：按文档工况类型返回静力 / 模态 / 反应谱结果。 */
+class MixedOutcomeSolver implements StructSolverService {
+  readonly solverId = 'mixed'
+  readonly solverVersion = '1.0.0'
+  readonly supportedTypes: readonly string[] = []
+  readonly calls: string[] = []
+  readonly staticResult: CaseResult
+  readonly spectrum: SpectrumOutcome
+
+  constructor(staticResult: CaseResult, spectrum: SpectrumOutcome) {
+    this.staticResult = staticResult
+    this.spectrum = spectrum
+  }
+
+  async solve(): Promise<SolveResult> {
+    throw new Error('编排层应调用 solveCase，不应调用 solve()')
+  }
+
+  async solveCase(model: AnalysisModel, caseName: string, _options?: SolveOptions): Promise<CaseOutcome> {
+    this.calls.push(caseName)
+    const loadCase = model.cases?.find((item) => item.name === caseName)
+    if (loadCase?.type === 'modal') {
+      return {
+        kind: 'modal',
+        modal: {
+          frequencies: [1],
+          eigenvalues: [4 * Math.PI ** 2],
+          modes: [
+            Float64Array.from([1, 0, 0, 0, 0, 0]),
+            Float64Array.from([0, 1, 0, 0, 0, 0]),
+          ],
+          converged: true,
+        },
+      }
+    }
+    if (loadCase?.type === 'response-spectrum') {
+      return { kind: 'response-spectrum', responseSpectrum: this.spectrum }
+    }
+    return { kind: 'static', result: this.staticResult }
+  }
+}
+
+function responseSpectrumCase(name: string, modalCase: string): AnalysisCase {
+  return {
+    name,
+    type: 'response-spectrum',
+    spec: {
+      type: 'response-spectrum',
+      modalCase,
+      spectrum: {
+        kind: 'inline',
+        points: [{ period: 0.5, value: 0.2 }],
+        valueKind: 'acceleration',
+      },
+      combination: 'srss',
+      damping: 0.05,
+    },
+  } as AnalysisCase
+}
+
+function modalCase(name: string): AnalysisCase {
+  return {
+    name,
+    type: 'modal',
+    spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+  } as AnalysisCase
+}
+
+function forceTable(values: readonly number[]): NonNullable<CaseResult['localEndForces']> {
+  return {
+    values: Float64Array.from(values),
+    offsets: Uint32Array.from([0, values.length]),
+    elementIds: Uint32Array.from([7]),
+    bases: ['local'],
+    types: ['frame3d'],
+  }
+}
+
+function makeSpectrumOutcome(overrides: {
+  readonly combined?: readonly number[]
+  readonly amplitude?: SpectrumAmplitude
+} = {}): SpectrumOutcome {
+  return {
+    method: 'SRSS',
+    dampingRatio: 0.05,
+    modesUsed: 1,
+    massRatioByDir: [1, 0, 0],
+    targetMassRatio: 0.9,
+    periodRange: { min: 1, max: 1 },
+    byDirection: [],
+    combined: Float64Array.from(overrides.combined ?? [0, 0, 0, 0, 0, 0]),
+    directionalFactors: [{ dir: 0, factor: 1 }],
+    warnings: [],
+    amplitude: overrides.amplitude ?? { omissions: [] },
   }
 }
 
@@ -397,6 +497,9 @@ test('编排：组合只引用已完成工况；linear-add 叠加、srss 显式�
   const result = await runAnalysis(solver, model)
   const combined = result.combinations['基本组合']
   assert.ok(combined !== undefined)
+  if (combined === undefined || isEnvelopeCaseResult(combined)) {
+    throw new Error('静力-only linear-add 组合应是普通 CaseResult')
+  }
   // 替身给 A/B 相同的位移 -0.001；1.2 + 1.4 = 2.6 → -0.0026。
   assert.equal(combined.displacements?.[2], -0.0026)
   assert.equal(combined.reactions?.[2], 2600)
@@ -414,6 +517,127 @@ test('编排：引用了失败工况的组合被跳过并说明原因（不是�
   assert.equal(result.combinations['基本组合'], undefined)
   assert.equal(result.problems['基本组合']?.code, 'combination-skipped')
   assert.match(result.problems['基本组合']?.message ?? '', /没有完成/)
+})
+
+test('编排：静力 + RSA 的 linear-add 生成包络并保留 S±R / 端力 / 反力', async () => {
+  const staticResult: CaseResult = {
+    displacements: Float64Array.from([10, 20, 30, 40, 50, 60]),
+    reactions: Float64Array.from([100, 200, 300, 400, 500, 600]),
+    localEndForces: forceTable([-5, 6]),
+  }
+  const spectrum = makeSpectrumOutcome({
+    combined: [1, 2, 3, 4, 5, 6],
+    amplitude: {
+      endForces: forceTable([3, 4]),
+      reactions: Float64Array.from([7, 8, 9, 10, 11, 12]),
+      omissions: [],
+    },
+  })
+  const solver = new MixedOutcomeSolver(staticResult, spectrum)
+  const model = baseModel(
+    [staticCase('恒载'), modalCase('模态'), responseSpectrumCase('反应谱', '模态')],
+    [{ name: '基本组合', kind: 'linear-add', factors: { 恒载: 1, 反应谱: 1 } }],
+  )
+  const result = await runAnalysis(solver, model)
+  const combined = result.combinations['基本组合']
+  assert.ok(combined !== undefined, '组合应产出结果')
+  if (combined === undefined || !isEnvelopeCaseResult(combined)) {
+    throw new Error('含 RSA 的 linear-add 组合应是 EnvelopeCaseResult')
+  }
+  assert.equal(result.problems['基本组合'], undefined)
+  assert.equal(combined.kind, 'envelope')
+  assert.deepEqual(Array.from(combined.min.displacements ?? []).slice(0, 2), [9, 18])
+  assert.deepEqual(Array.from(combined.max.displacements ?? []).slice(0, 2), [11, 22])
+  assert.deepEqual(Array.from(combined.governing.displacements ?? []).slice(0, 2), [11, 22])
+  assert.deepEqual(Array.from(combined.min.reactions ?? []).slice(0, 2), [93, 192])
+  assert.deepEqual(Array.from(combined.max.reactions ?? []).slice(0, 2), [107, 208])
+  assert.deepEqual(Array.from(combined.min.localEndForces?.values ?? []), [-8, 2])
+  assert.deepEqual(Array.from(combined.max.localEndForces?.values ?? []), [-2, 10])
+  assert.deepEqual(Array.from(combined.governing.localEndForces?.values ?? []), [-8, 10])
+  assert.deepEqual(
+    combined.sources.map((source) => [source.name, source.kind]),
+    [
+      ['恒载', 'static'],
+      ['反应谱', 'response-spectrum'],
+    ],
+  )
+})
+
+test('编排：RSA-only linear-add 走 −R / +R，且不伪造逐模力', async () => {
+  const spectrum = makeSpectrumOutcome({ combined: [1, 2, 3, 4, 5, 6] })
+  const solver = new MixedOutcomeSolver(
+    { displacements: Float64Array.from([0, 0, 0, 0, 0, 0]) },
+    spectrum,
+  )
+  const model = baseModel(
+    [modalCase('模态'), responseSpectrumCase('反应谱', '模态')],
+    [{ name: '仅谱', kind: 'linear-add', factors: { 反应谱: 1 } }],
+  )
+  const result = await runAnalysis(solver, model)
+  const combined = result.combinations['仅谱']
+  if (combined === undefined || !isEnvelopeCaseResult(combined)) {
+    throw new Error('RSA-only linear-add 组合应是 EnvelopeCaseResult')
+  }
+  assert.deepEqual(Array.from(combined.min.displacements ?? []), [-1, -2, -3, -4, -5, -6])
+  assert.deepEqual(Array.from(combined.max.displacements ?? []), [1, 2, 3, 4, 5, 6])
+  assert.deepEqual(Array.from(combined.governing.displacements ?? []), [1, 2, 3, 4, 5, 6])
+  assert.equal(combined.min.localEndForces, undefined)
+  assert.equal(combined.min.reactions, undefined)
+  assert.ok(combined.omissions.some((item) => item.quantity === 'end-forces'))
+  assert.ok(combined.omissions.some((item) => item.quantity === 'reactions'))
+})
+
+test('编排：absolute-add / envelope / srss 引用 RSA 显式拒绝（写入 problems）', async () => {
+  const solver = new MixedOutcomeSolver(
+    { displacements: Float64Array.from([0, 0, 0, 0, 0, 0]) },
+    makeSpectrumOutcome(),
+  )
+  const model = baseModel(
+    [modalCase('模态'), responseSpectrumCase('反应谱', '模态')],
+    [
+      { name: '绝对值和', kind: 'absolute-add', factors: { 反应谱: 1 } },
+      { name: '包络', kind: 'envelope', factors: { 反应谱: 1 } },
+      { name: '平方和', kind: 'srss', factors: { 反应谱: 1 } },
+    ],
+  )
+  const result = await runAnalysis(solver, model)
+  for (const name of ['绝对值和', '包络', '平方和']) {
+    assert.equal(result.combinations[name], undefined, `${name} 不应产生结果`)
+    assert.equal(result.problems[name]?.code, 'combination-skipped')
+    assert.match(result.problems[name]?.message ?? '', /反应谱|RSA|linear-add/)
+  }
+})
+
+test('编排：RSA 缺逐模力/反力时不产生假包络，缺项进入 omissions', async () => {
+  const staticResult: CaseResult = {
+    displacements: Float64Array.from([10, 20, 30, 40, 50, 60]),
+    reactions: Float64Array.from([100, 200, 300, 400, 500, 600]),
+    localEndForces: forceTable([-5, 6]),
+  }
+  const spectrum = makeSpectrumOutcome({
+    combined: [1, 2, 3, 4, 5, 6],
+    amplitude: {
+      omissions: [
+        { quantity: 'end-forces', reason: '内核未提供逐模端力' },
+        { quantity: 'reactions', reason: '内核未提供逐模反力' },
+      ],
+    },
+  })
+  const solver = new MixedOutcomeSolver(staticResult, spectrum)
+  const model = baseModel(
+    [staticCase('恒载'), modalCase('模态'), responseSpectrumCase('反应谱', '模态')],
+    [{ name: '基本组合', kind: 'linear-add', factors: { 恒载: 1, 反应谱: 1 } }],
+  )
+  const result = await runAnalysis(solver, model)
+  const combined = result.combinations['基本组合']
+  if (combined === undefined || !isEnvelopeCaseResult(combined)) {
+    throw new Error('应返回 EnvelopeCaseResult')
+  }
+  assert.ok(combined.min.displacements, '位移包络仍应生成')
+  assert.equal(combined.min.localEndForces, undefined)
+  assert.equal(combined.min.reactions, undefined)
+  assert.ok(combined.omissions.some((item) => item.quantity === 'end-forces'))
+  assert.ok(combined.omissions.some((item) => item.quantity === 'reactions'))
 })
 
 test('编排：级联失效把改变工况的全部下游置 not-run（含多级）', () => {

@@ -50,6 +50,11 @@ import type {
   CaseResult,
   ElementEndDisplacements,
   ElementEndForceBasis,
+  ElementLocalEndForces,
+  EnvelopeCaseResult,
+  EnvelopeOmission,
+  SpectrumAmplitude,
+  SpectrumOutcome,
 } from './solver.ts'
 
 /**
@@ -441,5 +446,504 @@ function assertSameCsrLayout(
           `${String(reference.types[i])}。`,
       )
     }
+  }
+}
+
+/* ─────────────────── ADR-0075：含 RSA 的 linear-add 包络 ─────────────────── */
+
+/** 运行时判别：这个组合结果是否是含 RSA 来源的双值包络。 */
+export function isEnvelopeCaseResult(value: unknown): value is EnvelopeCaseResult {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { readonly kind?: unknown }).kind === 'envelope'
+  )
+}
+
+/** 含 RSA 的 `linear-add` 包络计算需要的两类来源。 */
+export interface ResponseSpectrumCombinationSources {
+  /** 非 RSA 来源的静力类结果（只取其中静态结果；缺失由调用方负责）。 */
+  readonly staticResults: Readonly<Record<string, CaseResult>>
+  /** RSA 来源的反应谱结果。 */
+  readonly spectra: Readonly<Record<string, SpectrumOutcome>>
+}
+
+/** 包络逐分量 tie-break：绝对值相等时取 `max`（确定性约定）；-0 归一为 0。 */
+function envelopeGoverning(min: number, max: number): number {
+  const normalizedMin = Object.is(min, -0) ? 0 : min
+  const normalizedMax = Object.is(max, -0) ? 0 : max
+  return Math.abs(normalizedMin) > Math.abs(normalizedMax) ? normalizedMin : normalizedMax
+}
+
+/**
+ * 由静态线性叠加 `S` 与 RSA 幅值半径 `R` 生成三分支。
+ *
+ * `staticValues === undefined` 仅用于 RSA-only 组合（此时 `S` 对该分量为 0）；
+ * 非 RSA 来源有缺字段时调用方应先省略整量，不能把这里当成"零"。
+ */
+function envelopeTriple(
+  staticValues: Float64Array | undefined,
+  radius: Float64Array,
+): { readonly min: Float64Array; readonly max: Float64Array; readonly governing: Float64Array } {
+  if (staticValues !== undefined && staticValues.length !== radius.length) {
+    throw new Error(
+      `S 长度 ${staticValues.length} 与 RSA 幅值半径长度 ${radius.length} 不一致：` +
+        '无法逐分量形成包络。',
+    )
+  }
+  const count = radius.length
+  const min = new Float64Array(count)
+  const max = new Float64Array(count)
+  const governing = new Float64Array(count)
+  for (let index = 0; index < count; index++) {
+    const base = staticValues?.[index] ?? 0
+    const magnitude = radius[index] ?? 0
+    const low = base - magnitude
+    const high = base + magnitude
+    const normalizedLow = Object.is(low, -0) ? 0 : low
+    const normalizedHigh = Object.is(high, -0) ? 0 : high
+    min[index] = normalizedLow
+    max[index] = normalizedHigh
+    governing[index] = envelopeGoverning(normalizedLow, normalizedHigh)
+  }
+  return { min, max, governing }
+}
+
+/** 追加一条包络缺项（同一 quantity/reason/source 只保留一份）。 */
+function pushEnvelopeOmission(
+  target: EnvelopeOmission[],
+  omission: EnvelopeOmission,
+): void {
+  const exists = target.some(
+    (existing) =>
+      existing.quantity === omission.quantity &&
+      existing.reason === omission.reason &&
+      existing.source === omission.source,
+  )
+  if (!exists) target.push(omission)
+}
+
+/** RSA 幅值向量必须是有限非负值（方向系数已强制非负）。 */
+function assertAmplitudeVector(
+  values: Float64Array,
+  label: string,
+): void {
+  for (let index = 0; index < values.length; index++) {
+    const value = values[index]
+    if (value === undefined || !Number.isFinite(value) || value < 0) {
+      throw new Error(
+        `${label} 的第 ${index} 个分量 ${String(value)} 非法：反应谱幅值必须是有限非负数；` +
+          '不会把非正幅值当成可叠加的区间端点。',
+      )
+    }
+  }
+}
+
+/**
+ * 把含 RSA 的 `linear-add` 组合合成为逐分量 `min/max/governing` 包络。
+ *
+ * 公式（ADR-0075 决策 2）：
+ *  - `S`：所有非 RSA 来源按 `linear-add` 的静力线性组合；
+ *  - `R = Σ |factor_i| · M_i`（多个 RSA 来源按幅值相加，形成保守区间）；
+ *  - `min = S − R`，`max = S + R`；RSA-only 时 `S = 0`，即 `−R / +R`；
+ *  - `governing` 逐分量取 `|min|` 与 `|max|` 的较大者，相等取 `max`。
+ *
+ * 只允许 `linear-add`；其它 kind 显式失败。缺逐模力/反力（或静态来源缺相应
+ * 字段）时，该响应量整量省略并写入 `omissions`，不按 0 补。
+ */
+export function combineCaseResultsWithResponseSpectrum(
+  combination: Pick<DocumentLoadCombination, 'name' | 'kind' | 'factors'>,
+  sources: ResponseSpectrumCombinationSources,
+): EnvelopeCaseResult {
+  if (combination.kind !== 'linear-add') {
+    throw new Error(
+      `组合「${combination.name}」的 kind=${String(combination.kind)}：` +
+        'ADR-0075 当前只允许 RSA 参与 linear-add 组合；' +
+        'absolute-add / envelope / srss 引用 RSA 的语义尚未定义，显式拒绝。',
+    )
+  }
+  const factors = Object.entries(combination.factors)
+  if (factors.length === 0) {
+    throw new Error(
+      `组合「${combination.name}」没有任何分项（factors 为空）：空组合没有可合成的量。`,
+    )
+  }
+
+  const staticEntries: [string, number][] = []
+  const spectrumEntries: [string, number][] = []
+  const sourceKinds: { readonly name: string; readonly factor: number; readonly kind: 'static' | 'response-spectrum' }[] = []
+  for (const [name, factor] of factors) {
+    if (!Number.isFinite(factor)) {
+      throw new Error(
+        `组合「${combination.name}」对工况「${name}」的系数 ${String(factor)} 非法：必须是有限数。`,
+      )
+    }
+    const hasStatic = Object.hasOwn(sources.staticResults, name)
+    const hasSpectrum = Object.hasOwn(sources.spectra, name)
+    if (hasStatic && hasSpectrum) {
+      throw new Error(
+        `组合「${combination.name}」的工况「${name}」同时出现在静力来源与反应谱来源里：` +
+          '无法判断按哪一类结果合成。',
+      )
+    }
+    if (!hasStatic && !hasSpectrum) {
+      throw new Error(
+        `组合「${combination.name}」引用了没有结果的工况「${name}」：` +
+          '组合只允许引用已完成工况；请先求解或移除该项。',
+      )
+    }
+    if (hasSpectrum) {
+      spectrumEntries.push([name, factor])
+      sourceKinds.push({ name, factor, kind: 'response-spectrum' })
+    } else {
+      staticEntries.push([name, factor])
+      sourceKinds.push({ name, factor, kind: 'static' })
+    }
+  }
+  if (spectrumEntries.length === 0) {
+    throw new Error(
+      `组合「${combination.name}」没有反应谱来源：本函数只用于含 RSA 的 linear-add 包络组合。`,
+    )
+  }
+  const spectrumFactorByName = new Map(spectrumEntries)
+
+  /* ── S：非 RSA 来源的线性叠加 ── */
+  let staticCombined: CaseResult | undefined
+  if (staticEntries.length > 0) {
+    staticCombined = combineCaseResults(
+      {
+        name: combination.name,
+        kind: 'linear-add',
+        factors: Object.fromEntries(staticEntries),
+      },
+      sources.staticResults,
+    )
+  }
+
+  const omissions: EnvelopeOmission[] = []
+  for (const [name] of spectrumEntries) {
+    const spectrum = sources.spectra[name]!
+    const amplitude = spectrum.amplitude as SpectrumAmplitude | undefined
+    if (amplitude === undefined) {
+      for (const quantity of ['end-forces', 'reactions'] as const) {
+        pushEnvelopeOmission(omissions, {
+          quantity,
+          source: name,
+          reason:
+            `反应谱工况「${name}」的结果缺少正幅值${quantity === 'end-forces' ? '端力' : '反力'}字段` +
+            '（旧版本结果或内核未提供）；请重新求解以生成完整结果，不按 0 补。',
+        })
+      }
+      continue
+    }
+    for (const omission of amplitude.omissions) {
+      pushEnvelopeOmission(omissions, {
+        quantity: omission.quantity,
+        source: name,
+        reason: `反应谱工况「${name}」：${omission.reason}`,
+      })
+    }
+  }
+
+  /* ── 位移幅值 R ── */
+  let displacementRadius: Float64Array | undefined
+  for (const [name, factor] of spectrumEntries) {
+    const spectrum = sources.spectra[name]!
+    const values = spectrum.combined
+    if (values === undefined) {
+      throw new Error(
+        `反应谱工况「${name}」缺少 combined 位移幅值：无法形成位移包络。`,
+      )
+    }
+    assertAmplitudeVector(values, `反应谱工况「${name}」的 combined 位移幅值`)
+    if (displacementRadius === undefined) {
+      displacementRadius = new Float64Array(values.length)
+    } else if (values.length !== displacementRadius.length) {
+      throw new Error(
+        `反应谱工况「${name}」的 combined 长度 ${values.length} 与其它 RSA 来源的 ` +
+          `${displacementRadius.length} 不一致：无法按分量叠加。`,
+      )
+    }
+    const scale = Math.abs(factor)
+    for (let index = 0; index < values.length; index++) {
+      displacementRadius[index] =
+        (displacementRadius[index] ?? 0) + scale * (values[index] ?? 0)
+    }
+  }
+
+  const staticMissing = (field: 'displacements' | 'reactions' | 'localEndForces'): string[] =>
+    staticEntries
+      .filter(([name]) => sources.staticResults[name]?.[field] === undefined)
+      .map(([name]) => name)
+
+  /* ── 位移包络 ── */
+  let minDisplacements: Float64Array | undefined
+  let maxDisplacements: Float64Array | undefined
+  let governingDisplacements: Float64Array | undefined
+  if (displacementRadius !== undefined) {
+    const missingStaticDisplacements = staticMissing('displacements')
+    for (const name of missingStaticDisplacements) {
+      pushEnvelopeOmission(omissions, {
+        quantity: 'displacements',
+        source: name,
+        reason:
+          `非 RSA 来源工况「${name}」没有位移结果（displacements 缺省）：` +
+          '无法形成 S ± R 位移包络；不把缺失当 0。',
+      })
+    }
+    if (staticEntries.length === 0 || missingStaticDisplacements.length === 0) {
+      const staticDisplacements =
+        staticEntries.length === 0 ? undefined : staticCombined?.displacements
+      if (staticEntries.length === 0 || staticDisplacements !== undefined) {
+        const triple = envelopeTriple(staticDisplacements, displacementRadius)
+        minDisplacements = triple.min
+        maxDisplacements = triple.max
+        governingDisplacements = triple.governing
+      } else {
+        pushEnvelopeOmission(omissions, {
+          quantity: 'displacements',
+          reason:
+            '非 RSA 来源的线性组合没有位移结果：无法形成 S ± R 位移包络；不把缺失当 0。',
+        })
+      }
+    }
+  }
+
+  /* ── 反力包络 ── */
+  let minReactions: Float64Array | undefined
+  let maxReactions: Float64Array | undefined
+  let governingReactions: Float64Array | undefined
+  let reactionRadius: Float64Array | undefined
+  let rsaReactionCoverage = true
+  for (const [name] of spectrumEntries) {
+    const amplitude = sources.spectra[name]!.amplitude as SpectrumAmplitude | undefined
+    if (amplitude === undefined) {
+      rsaReactionCoverage = false
+      continue
+    }
+    const hasReactionOmission = amplitude.omissions.some(
+      (omission) => omission.quantity === 'reactions',
+    )
+    const incomplete = (amplitude.omittedReactionDofs?.length ?? 0) > 0
+    if (amplitude.reactions === undefined || hasReactionOmission || incomplete) {
+      rsaReactionCoverage = false
+      if (amplitude.reactions === undefined && !hasReactionOmission) {
+        pushEnvelopeOmission(omissions, {
+          quantity: 'reactions',
+          source: name,
+          reason:
+            `反应谱工况「${name}」没有正幅值反力结果：无法形成 S ± R 反力包络；不按 0 补。`,
+        })
+      }
+      if (incomplete && !hasReactionOmission) {
+        pushEnvelopeOmission(omissions, {
+          quantity: 'reactions',
+          source: name,
+          reason:
+            `反应谱工况「${name}」存在未纳入的支座反力自由度（如弹簧支座）：` +
+            '反力覆盖不完整，反力包络整量省略；不把省略的分量当 0。',
+        })
+      }
+      continue
+    }
+    assertAmplitudeVector(
+      amplitude.reactions,
+      `反应谱工况「${name}」的正幅值反力`,
+    )
+    if (reactionRadius === undefined) {
+      reactionRadius = new Float64Array(amplitude.reactions.length)
+    } else if (amplitude.reactions.length !== reactionRadius.length) {
+      throw new Error(
+        `反应谱工况「${name}」的反力幅值长度 ${amplitude.reactions.length} 与其它 RSA 来源的 ` +
+          `${reactionRadius.length} 不一致：无法按分量叠加。`,
+      )
+    }
+    const factor = spectrumFactorByName.get(name) ?? 0
+    const scale = Math.abs(factor)
+    for (let index = 0; index < amplitude.reactions.length; index++) {
+      reactionRadius[index] =
+        (reactionRadius[index] ?? 0) + scale * (amplitude.reactions[index] ?? 0)
+    }
+  }
+  if (reactionRadius !== undefined && rsaReactionCoverage) {
+    const missingStaticReactions = staticMissing('reactions')
+    for (const name of missingStaticReactions) {
+      pushEnvelopeOmission(omissions, {
+        quantity: 'reactions',
+        source: name,
+        reason:
+          `非 RSA 来源工况「${name}」没有支座反力结果（reactions 缺省）：` +
+          '无法形成 S ± R 反力包络；不把缺失当 0。',
+      })
+    }
+    if (staticEntries.length === 0 || missingStaticReactions.length === 0) {
+      const staticReactions =
+        staticEntries.length === 0 ? undefined : staticCombined?.reactions
+      if (staticEntries.length === 0 || staticReactions !== undefined) {
+        const triple = envelopeTriple(staticReactions, reactionRadius)
+        minReactions = triple.min
+        maxReactions = triple.max
+        governingReactions = triple.governing
+      } else {
+        pushEnvelopeOmission(omissions, {
+          quantity: 'reactions',
+          reason:
+            '非 RSA 来源的线性组合没有支座反力结果：无法形成 S ± R 反力包络；不把缺失当 0。',
+        })
+      }
+    }
+  } else if (reactionRadius !== undefined && !rsaReactionCoverage) {
+    pushEnvelopeOmission(omissions, {
+      quantity: 'reactions',
+      reason:
+        '至少一个 RSA 来源的反力覆盖不完整：反力包络整量省略，不按 0 补。',
+    })
+  }
+
+  /* ── 端力包络 ── */
+  let minEndForces: ElementLocalEndForces | undefined
+  let maxEndForces: ElementLocalEndForces | undefined
+  let governingEndForces: ElementLocalEndForces | undefined
+  let endForceRadius: Float64Array | undefined
+  let endForceReference: ElementLocalEndForces | undefined
+  let rsaEndForceCoverage = true
+  for (const [name] of spectrumEntries) {
+    const amplitude = sources.spectra[name]!.amplitude as SpectrumAmplitude | undefined
+    if (amplitude === undefined) {
+      rsaEndForceCoverage = false
+      continue
+    }
+    const hasEndForceOmission = amplitude.omissions.some(
+      (omission) => omission.quantity === 'end-forces',
+    )
+    if (amplitude.endForces === undefined || hasEndForceOmission) {
+      rsaEndForceCoverage = false
+      if (amplitude.endForces === undefined && !hasEndForceOmission) {
+        pushEnvelopeOmission(omissions, {
+          quantity: 'end-forces',
+          source: name,
+          reason:
+            `反应谱工况「${name}」没有正幅值端力结果：无法形成 S ± R 端力包络；` +
+            '不按 0 补或伪造力包络。',
+        })
+      }
+      continue
+    }
+    assertAmplitudeVector(
+      amplitude.endForces.values,
+      `反应谱工况「${name}」的正幅值端力`,
+    )
+    if (endForceReference === undefined) {
+      endForceReference = amplitude.endForces
+      endForceRadius = new Float64Array(amplitude.endForces.values.length)
+    } else {
+      assertSameCsrLayout(
+        combination.name,
+        name,
+        '端力',
+        endForceReference,
+        amplitude.endForces,
+      )
+      if (amplitude.endForces.values.length !== endForceReference.values.length) {
+        throw new Error(
+          `组合「${combination.name}」里的工况「${name}」与首个 RSA 来源的端力幅值长度不一致：` +
+            '无法逐分量叠加。',
+        )
+      }
+    }
+    const factor = spectrumFactorByName.get(name) ?? 0
+    const scale = Math.abs(factor)
+    if (endForceRadius === undefined) {
+      throw new Error(
+        `反应谱工况「${name}」的端力幅值无法初始化半径：内部状态不一致。`,
+      )
+    }
+    for (let index = 0; index < amplitude.endForces.values.length; index++) {
+      endForceRadius[index] =
+        (endForceRadius[index] ?? 0) + scale * (amplitude.endForces.values[index] ?? 0)
+    }
+  }
+
+  if (endForceRadius !== undefined && rsaEndForceCoverage) {
+    const missingStaticEndForces = staticMissing('localEndForces')
+    for (const name of missingStaticEndForces) {
+      pushEnvelopeOmission(omissions, {
+        quantity: 'end-forces',
+        source: name,
+        reason:
+          `非 RSA 来源工况「${name}」没有端力结果（localEndForces 缺省）：` +
+          '无法形成 S ± R 端力包络；不把缺失当 0。',
+      })
+    }
+    let staticEndForces: ElementLocalEndForces | undefined
+    if (staticEntries.length === 0) {
+      staticEndForces = undefined
+    } else if (missingStaticEndForces.length === 0) {
+      staticEndForces = staticCombined?.localEndForces
+    }
+    const canCombine =
+      staticEntries.length === 0
+        ? true
+        : missingStaticEndForces.length === 0 && staticEndForces !== undefined
+    if (!canCombine && missingStaticEndForces.length === 0 && staticEntries.length > 0) {
+      pushEnvelopeOmission(omissions, {
+        quantity: 'end-forces',
+        reason:
+          '非 RSA 来源的线性组合没有端力结果：无法形成 S ± R 端力包络；不把缺失当 0。',
+      })
+    }
+    if (canCombine && endForceReference !== undefined && endForceRadius !== undefined) {
+      if (staticEndForces !== undefined) {
+        assertSameCsrLayout(
+          combination.name,
+          '非 RSA 线性组合',
+          '端力',
+          staticEndForces,
+          endForceReference,
+        )
+        if (staticEndForces.values.length !== endForceReference.values.length) {
+          throw new Error(
+            `组合「${combination.name}」的静态端力与 RSA 端力幅值长度不一致：无法逐分量形成包络。`,
+          )
+        }
+      }
+      const triple = envelopeTriple(staticEndForces?.values, endForceRadius)
+      const reference = endForceReference
+      const make = (values: Float64Array): ElementLocalEndForces => ({
+        values,
+        offsets: reference.offsets,
+        elementIds: reference.elementIds,
+        bases: reference.bases,
+        types: reference.types,
+      })
+      minEndForces = make(triple.min)
+      maxEndForces = make(triple.max)
+      governingEndForces = make(triple.governing)
+    }
+  } else if (endForceRadius !== undefined && !rsaEndForceCoverage) {
+    pushEnvelopeOmission(omissions, {
+      quantity: 'end-forces',
+      reason:
+        '至少一个 RSA 来源的端力覆盖不完整：端力包络整量省略，不按 0 补或伪造。',
+    })
+  }
+
+  const makeBranch = (
+    displacements: Float64Array | undefined,
+    reactions: Float64Array | undefined,
+    endForces: ElementLocalEndForces | undefined,
+  ): CaseResult => ({
+    ...(displacements === undefined ? {} : { displacements }),
+    ...(reactions === undefined ? {} : { reactions }),
+    ...(endForces === undefined ? {} : { localEndForces: endForces }),
+  })
+
+  return {
+    kind: 'envelope',
+    min: makeBranch(minDisplacements, minReactions, minEndForces),
+    max: makeBranch(maxDisplacements, maxReactions, maxEndForces),
+    governing: makeBranch(governingDisplacements, governingReactions, governingEndForces),
+    sources: sourceKinds,
+    omissions,
   }
 }

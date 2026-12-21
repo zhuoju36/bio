@@ -1168,6 +1168,13 @@ test('反应谱校验：组合方法 / 谱数据 / 方向 / 阶数 / 目标比�
       code: 'analysis-options-response-spectrum-factor-invalid',
     },
     {
+      label: 'factor 为负（RSA 必须正幅值）',
+      value: responseSpectrumModel({
+        directions: [{ dir: 0, spectrum: validSpectrum(), factor: -1 }],
+      }),
+      code: 'analysis-options-response-spectrum-factor-negative',
+    },
+    {
       label: 'damping 越界（CQC 用得到）',
       value: responseSpectrumModel({ combination: 'cqc', damping: 1.5 }),
       code: 'analysis-options-response-spectrum-damping-invalid',

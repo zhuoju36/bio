@@ -924,3 +924,104 @@ export function v4Run(overrides = {}) {
     ...overrides,
   }
 }
+
+/* ───────────────── ADR-0075：反应谱（正幅值）与组合包络 ───────────────── */
+
+/** 反应谱端力幅值表：局部 12 元组，值全部为正幅值（bases/types 与静力同口径）。 */
+export function sampleAmplitudeEndForces() {
+  return {
+    values: [100e3, 20e3, 0, 0, 30e3, 40e3, 90e3, 15e3, 0, 0, 25e3, 35e3],
+    offsets: [0, 12],
+    elementIds: [101],
+    bases: ['local'],
+    types: ['frame3d'],
+  }
+}
+
+/** 一条反应谱工况结果（`cases[name].responseSpectrum`）。 */
+export function sampleResponseSpectrumCase(overrides = {}) {
+  return {
+    method: 'SRSS',
+    dampingRatio: 0.05,
+    modesUsed: 3,
+    massRatioByDir: [0.92, 0.88, 0.1],
+    targetMassRatio: 0.9,
+    periodRange: { min: 0.1, max: 1.2 },
+    byDirection: [],
+    combined: flat({ 6: 0.003, 8: 0.002 }),
+    directionalFactors: [
+      { dir: 0, factor: 1 },
+      { dir: 1, factor: 0.3 },
+    ],
+    warnings: ['累计质量参与比未达目标'],
+    amplitude: {
+      endForces: sampleAmplitudeEndForces(),
+      reactions: flat({ 2: 90e3, 6: 12e3, 8: 0 }),
+      reactionDofs: [6, 8],
+      omittedReactionDofs: [8],
+      omissions: [],
+    },
+    ...overrides,
+  }
+}
+
+/** 含 RSA 的 `linear-add` 组合包络（`combinations[name]`）。 */
+export function sampleEnvelopeCombination(overrides = {}) {
+  const minForces = {
+    values: [-100e3, -20e3, 0, 0, -40e3, -50e3, -90e3, -15e3, 0, 0, -30e3, -35e3],
+    offsets: [0, 12],
+    elementIds: [101],
+    bases: ['local'],
+    types: ['frame3d'],
+  }
+  const maxForces = {
+    values: [50e3, 10e3, 0, 0, 20e3, 30e3, 40e3, 5e3, 0, 0, 10e3, 15e3],
+    offsets: [0, 12],
+    elementIds: [101],
+    bases: ['local'],
+    types: ['frame3d'],
+  }
+  return {
+    kind: 'envelope',
+    min: {
+      displacements: flat({ 6: -0.001, 7: 0.001, 8: -0.002 }),
+      reactions: flat({ 6: -10e3, 8: -5e3 }),
+      localEndForces: minForces,
+    },
+    max: {
+      displacements: flat({ 6: 0.002, 7: -0.003, 8: 0.001 }),
+      reactions: flat({ 6: 20e3, 8: 7e3 }),
+      localEndForces: maxForces,
+    },
+    governing: {
+      displacements: flat({ 6: 0.002, 7: -0.003, 8: -0.002 }),
+      reactions: flat({ 6: 20e3, 8: 7e3 }),
+      localEndForces: maxForces,
+    },
+    sources: [
+      { name: '恒载', factor: 1, kind: 'static' },
+      { name: '反应谱', factor: 1, kind: 'response-spectrum' },
+    ],
+    omissions: [],
+    ...overrides,
+  }
+}
+
+/** 带反应谱工况与含 RSA 组合包络的求解结果。 */
+export function sampleRunWithResponseSpectrum(overrides = {}) {
+  const base = sampleRun()
+  return {
+    ...base,
+    result: {
+      ...base.result,
+      cases: {
+        ...base.result.cases,
+        反应谱: { kind: 'response-spectrum', responseSpectrum: sampleResponseSpectrumCase() },
+      },
+      combinations: {
+        恒载加反应谱: sampleEnvelopeCombination(),
+      },
+    },
+    ...overrides,
+  }
+}

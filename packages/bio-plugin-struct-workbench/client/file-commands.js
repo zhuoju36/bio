@@ -69,6 +69,7 @@ import { openRecentDialog } from './recent-dialog.js'
 import { t } from './i18n.js'
 import { resolveConfirm } from './dialog-confirm.js'
 import { DOCUMENT_REPLACED_EVENT, guardModelEdit } from './model-lock.js'
+import { isEnvelopeEntry, isResponseSpectrumEntry } from './result-outcomes.js'
 
 /* ─────────────────────────── 常量 ─────────────────────────── */
 
@@ -371,16 +372,29 @@ export function readDocumentGuid(text) {
 /**
  * 从结果快照里读**可导出 CSV** 的工况/组合名清单。
  *
- * ADR-0074：`run.result.cases` 是每工况判别联合，`combinations` 独立。CSV 结果
- * 表只支持静力类结果与组合；模态/屈曲/时程/反应谱不在选择器里，避免用户选了
- * 之后才被服务端告知"没有静力结果"。
+ * ADR-0074：`run.result.cases` 是每工况判别联合，`combinations` 独立。
+ * ADR-0075：反应谱工况（位移 / 端力 / 反力幅值）与含 RSA 的组合包络也是
+ * 结果，必须进入导出选择器并标注清楚；模态/屈曲/时程仍不进入。
  *
  * 形状不对一律空数组：调用方据此走"让服务端回答"的路径。
  */
 export function caseNamesOf(snapshot) {
+  return caseChoicesOf(snapshot).map((choice) => choice.value)
+}
+
+/**
+ * 导出结果时可选的工况 / 组合（value = 传给服务端的原名，label = 带类型标注）。
+ *
+ * label 只用于界面选择，**不改** value：服务端按原名查结果。反应谱标
+ * 「反应谱（幅值）」、含 RSA 的组合标「组合包络」，避免用户把它们当静力结果。
+ *
+ * @param {unknown} snapshot
+ * @returns {{value: string, label: string}[]}
+ */
+export function caseChoicesOf(snapshot) {
   const result = snapshot !== null && typeof snapshot === 'object' ? snapshot.run?.result : undefined
   if (result === null || result === undefined || typeof result !== 'object') return []
-  const names = []
+  const choices = []
   if (result.cases !== null && typeof result.cases === 'object' && !Array.isArray(result.cases)) {
     for (const [name, entry] of Object.entries(result.cases)) {
       if (name === '' || entry === null || typeof entry !== 'object') continue
@@ -390,7 +404,12 @@ export function caseNamesOf(snapshot) {
         entry.kind === 'p-delta' ||
         entry.kind === 'arc-length'
       ) {
-        names.push(name)
+        choices.push({ value: name, label: name })
+      } else if (isResponseSpectrumEntry(entry)) {
+        choices.push({
+          value: name,
+          label: t('workbench.file.case-option.response-spectrum', { name }),
+        })
       }
     }
   }
@@ -399,11 +418,17 @@ export function caseNamesOf(snapshot) {
     typeof result.combinations === 'object' &&
     !Array.isArray(result.combinations)
   ) {
-    for (const name of Object.keys(result.combinations)) {
-      if (name !== '') names.push(name)
+    for (const [name, combination] of Object.entries(result.combinations)) {
+      if (name === '') continue
+      choices.push({
+        value: name,
+        label: isEnvelopeEntry(combination)
+          ? t('workbench.file.case-option.envelope', { name })
+          : name,
+      })
     }
   }
-  return names
+  return choices
 }
 
 /* ─────────────────────────── GUID ─────────────────────────── */
@@ -724,8 +749,8 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     }
   }
 
-  /** `GET /api/struct/state`：只取工况名清单（导出结果时要选工况）。 */
-  async function readCaseNames() {
+  /** `GET /api/struct/state`：取工况 / 组合选项（含类型标注，导出结果时选工况）。 */
+  async function readCaseChoices() {
     let response
     try {
       response = await requireFetch()(url.state, { headers: { accept: 'application/json' } })
@@ -743,7 +768,19 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
       return { ok: false, message: t('workbench.file.not-json', { url: url.state }) }
     }
-    return { ok: true, names: caseNamesOf(payload) }
+    const choices = caseChoicesOf(payload)
+    return {
+      ok: true,
+      names: choices.map((choice) => choice.value),
+      choices,
+    }
+  }
+
+  /** 兼容旧接口：只返回工况 / 组合名（值来自同一份选择清单）。 */
+  async function readCaseNames() {
+    const result = await readCaseChoices()
+    if (result.ok !== true) return result
+    return { ok: true, names: result.names }
   }
 
   /** `GET /api/struct/export/results.csv?case=`（M1：可带 `sink=path&path=`）。 */
@@ -1179,6 +1216,7 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     openDocumentSource,
     validateDocument,
     readCaseNames,
+    readCaseChoices,
     exportResults,
     exportModel,
     exportDxf,
@@ -1566,7 +1604,15 @@ async function confirmSaveAsInDialog(api, { issues, note, confirmLabel }) {
  * 返回 `undefined` = 取消或宿主没有对话框能力。调用方**不替用户猜第一个**：
  * 导出的数字要进计算书，工况选错是静默的错。
  */
-async function chooseCaseInDialog(api, names) {
+async function chooseCaseInDialog(api, choices) {
+  const options = Array.isArray(choices)
+    ? choices.map((choice) =>
+        typeof choice === 'string'
+          ? { value: choice, label: choice }
+          : { value: String(choice?.value ?? ''), label: String(choice?.label ?? choice?.value ?? '') },
+      )
+    : []
+  const names = options.map((option) => option.value)
   const handle = openDialogOrUndefined(api, {
     id: FILE_DIALOG_IDS.exportResults,
     title: t('workbench.file.export-title'),
@@ -1599,11 +1645,11 @@ async function chooseCaseInDialog(api, names) {
     const select = doc.createElement('select')
     select.className = 'bio-file-export-case'
     select.style.cssText = 'width:100%;height:26px;margin-bottom:8px'
-    for (const name of names) {
-      const option = doc.createElement('option')
-      option.value = name
-      option.textContent = name
-      select.append(option)
+    for (const choice of options) {
+      const optionElement = doc.createElement('option')
+      optionElement.value = choice.value
+      optionElement.textContent = choice.label
+      select.append(optionElement)
     }
     select.value = names[0]
     body.append(
@@ -2420,11 +2466,15 @@ export function createFileCommands({
   async function exportResults() {
     try {
       setStatus(t('workbench.file.reading-results'))
-      const reading = await fileClient.readCaseNames()
+      const reading =
+        typeof fileClient.readCaseChoices === 'function'
+          ? await fileClient.readCaseChoices()
+          : await fileClient.readCaseNames()
       const names = reading.ok ? reading.names : []
+      const choices = reading.ok && Array.isArray(reading.choices) ? reading.choices : names
       let caseName = ''
       if (names.length > 1) {
-        const chosen = await chooseCaseInDialog(api, names)
+        const chosen = await chooseCaseInDialog(api, choices)
         if (chosen === undefined) {
           notify(t('workbench.file.cancelled-export'), 'info')
           setStatus(t('workbench.file.cancelled-export'))

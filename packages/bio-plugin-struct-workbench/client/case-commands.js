@@ -36,6 +36,7 @@
  */
 
 import { t } from './i18n.js'
+import { isEnvelopeEntry, isRecord, isResponseSpectrumEntry } from './result-outcomes.js'
 
 /** 请求视口切换工况（`detail = { caseName }`）。 */
 export const CASE_SET_EVENT = 'bio:struct-set-case'
@@ -54,6 +55,8 @@ export const CASE_COMMAND_ORDER = 5
 export const CASE_KIND_LABEL_KEYS = Object.freeze({
   loadCase: 'workbench.case.kind.load-case',
   combination: 'workbench.case.kind.combination',
+  combinationEnvelope: 'workbench.case.kind.combination-envelope',
+  responseSpectrum: 'workbench.case.kind.response-spectrum',
   stage: 'workbench.case.kind.stage',
 })
 
@@ -105,6 +108,12 @@ export function caseEntries(run, document) {
 
   const documentCases = caseNamesOf(document?.loadCases)
   const documentCombinations = caseNamesOf(document?.loadCombinations)
+  const documentCaseTypes = new Map()
+  for (const loadCase of Array.isArray(document?.loadCases) ? document.loadCases : []) {
+    if (isRecord(loadCase) && typeof loadCase.name === 'string' && loadCase.name !== '') {
+      documentCaseTypes.set(loadCase.name, typeof loadCase.type === 'string' ? loadCase.type : undefined)
+    }
+  }
   // 施工阶段投影的阶段名：它们不是文档荷载工况（不能给「工况」后缀），而是
   // 每个阶段末累计结果；结果选择器上必须可辨认。
   const stageNames = new Set(
@@ -117,11 +126,24 @@ export function caseEntries(run, document) {
   // 文档的 loadCases 先按顺序排，再排 loadCombinations；结果里、文档里没有的
   // 条目排在最后，仍按结果顺序。
   const combinations = review?.combinations
+  const combinationRecord = isRecord(combinations) ? combinations : {}
+  const problems = isRecord(review?.problems) ? review.problems : {}
+  // 被拒绝 / 未生成的组合（如非 linear-add 引用 RSA）不在 combinations 结果
+  // 里，但有 problems 说明；它们也必须在下拉里有可见入口，不能静默消失。
+  const rejectedCombinationNames = []
+  for (const name of documentCombinations) {
+    if (Object.hasOwn(combinationRecord, name)) continue
+    const problem = problems[name]
+    if (isRecord(problem) && typeof problem.message === 'string' && problem.message.trim() !== '') {
+      rejectedCombinationNames.push(name)
+    }
+  }
   const resultNames = [
     ...Object.keys(casesRecord),
     ...(combinations !== null && combinations !== undefined && typeof combinations === 'object'
       ? Object.keys(combinations)
       : []),
+    ...rejectedCombinationNames,
   ].filter((name) => typeof name === 'string' && name !== '')
 
   const orderedNames = []
@@ -153,12 +175,29 @@ export function caseEntries(run, document) {
       // 阶段结果按阶段名索引，状态表同样按阶段名记录（finished 才可选）。
       if (statuses !== undefined && statuses[name] !== 'finished') continue
       label = `${name} · ${t(CASE_KIND_LABEL_KEYS.stage)}`
-    } else if (documentCombinations.has(name)) {
-      label = `${name} · ${t(CASE_KIND_LABEL_KEYS.combination)}`
+    } else if (Object.hasOwn(combinationRecord, name)) {
+      // 组合结果：含 RSA 的 linear-add 是「组合包络」（ADR-0075），其余标「组合」。
+      if (isEnvelopeEntry(combinationRecord[name])) {
+        label = `${name} · ${t(CASE_KIND_LABEL_KEYS.combinationEnvelope)}`
+      } else if (documentCombinations.has(name)) {
+        label = `${name} · ${t(CASE_KIND_LABEL_KEYS.combination)}`
+      }
+    } else if (rejectedCombinationNames.includes(name)) {
+      // 被拒绝的组合：可见入口 + 服务端原因，不假装它有结果。
+      const problem = problems[name]
+      label = `${name} · ${t('workbench.case.kind.combination-rejected', {
+        reason: problem.message,
+      })}`
     } else {
       // 有状态表就只列 finished；没有状态表（旧宿主）就不过滤，见文件头。
       if (statuses !== undefined && statuses[name] !== 'finished') continue
-      if (documentCases.has(name)) label = `${name} · ${t(CASE_KIND_LABEL_KEYS.loadCase)}`
+      if (isResponseSpectrumEntry(casesRecord[name])) {
+        label = `${name} · ${t(CASE_KIND_LABEL_KEYS.responseSpectrum)}`
+      } else if (documentCaseTypes.get(name) === 'response-spectrum') {
+        label = `${name} · ${t(CASE_KIND_LABEL_KEYS.responseSpectrum)}`
+      } else if (documentCases.has(name)) {
+        label = `${name} · ${t(CASE_KIND_LABEL_KEYS.loadCase)}`
+      }
     }
     entries.push({ value: name, label })
   }

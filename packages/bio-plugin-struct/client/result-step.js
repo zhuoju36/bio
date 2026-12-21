@@ -6,6 +6,9 @@
  *  - 静力工况（线性静力）只有**一个**结果状态；
  *  - 时程工况有**逐步**位移（每一帧一个状态）；
  *  - 自振模态 / 屈曲工况有**多阶振型**；
+ *  - 反应谱（RSA）工况只有**一档幅值**（位移 / 端力 / 反力幅值），不列模态
+ *    阶次、帧或荷载步（ADR-0075）；
+ *  - 含 RSA 的组合是**组合包络**（min / max / governing），同样只有一档；
  *  - 非线性静力有内核 `step_history` 的**逐荷载步**位移时可逐步看；旧内核
  *    没有该数据时退回「1 步（仅末态）」并说明限制，不按请求步数伪造多步；
  *  - 弧长法 / P-Δ / 施工阶段等其它非线性类型当前不导出同形状的逐步位移。
@@ -86,7 +89,8 @@ export function stepTimeText(history, index) {
  *
  * 返回：
  *  - `kind`：`'mode'`（阶次）/ `'time'`（时程步）/ `'nonlinear'`（非线性
- *    逐荷载步）/ `'static'`（单步）/ `'none'`（没有可列出的状态）；
+ *    逐荷载步）/ `'amplitude'`（反应谱幅值）/ `'envelope'`（组合包络）/
+ *    `'static'`（单步）/ `'none'`（没有可列出的状态）；
  *  - `modeKind`：`kind === 'mode'` 时是 `'modal'` 还是 `'buckling'`；
  *  - `count`：可选项数量（0 = 禁用）；振型被省略但频率/因子仍在时仍列阶次，
  *    由 `reason` 说明为什么画不出来；
@@ -103,7 +107,7 @@ export function stepTimeText(history, index) {
  *   nonlinearSteps?: unknown,
  * }} input
  * @returns {{
- *   kind: 'mode'|'time'|'nonlinear'|'static'|'none',
+ *   kind: 'mode'|'time'|'nonlinear'|'amplitude'|'envelope'|'static'|'none',
  *   modeKind: 'modal'|'buckling'|null,
  *   count: number,
  *   reason: string | null,
@@ -121,6 +125,28 @@ export function stepAvailability(input = {}) {
 
   if (caseType === 'modal') return modeResult('modal', modal)
   if (caseType === 'buckling') return modeResult('buckling', buckling)
+
+  // 反应谱：只有一档正幅值（位移 / 端力 / 反力）。不列模态阶次、帧或荷载步，
+  // 也不提供带符号变形；符号包络只存在于含 RSA 的组合里。
+  if (caseType === 'response-spectrum') {
+    return {
+      kind: 'amplitude',
+      modeKind: null,
+      count: 1,
+      reason:
+        '反应谱工况只有正幅值（位移 / 端力 / 反力），不提供带符号变形、模态阶次或荷载步；' +
+        '需要带符号包络请选择含反应谱的组合工况。',
+    }
+  }
+  // 含 RSA 的组合包络：同样只有一档，min / max 逐分量取最不利。
+  if (caseType === 'envelope') {
+    return {
+      kind: 'envelope',
+      modeKind: null,
+      count: 1,
+      reason: '组合包络按逐分量 min / max 取最不利（governing），不对应单一时刻受力状态。',
+    }
+  }
 
   // 时程：文档快照可能还没到，但帧已经先到（求解响应先于文档）；按数据识别，
   // 与旧口径一致。文档明确声明时程但帧缺失则给出可操作原因。

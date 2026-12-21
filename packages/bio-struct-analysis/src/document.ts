@@ -4459,10 +4459,12 @@ export function isCombinationCategory(value: unknown): value is CombinationCateg
 /**
  * 荷载组合：工况结果的**组合方式** + 规范类别 + 系数。
  *
- * - `linear-add` / `absolute-add` / `envelope` 可以跨工况类型叠加 / 取包络；
+ * - `linear-add` / `absolute-add` / `envelope` 可以跨静力工况类型叠加 / 取包络；
  * - `linear-add` 引用**非线性 / 时程**工况是 **error**：叠加在物理上无效，
  *   必须串联（`continuesFrom`）而不是相加（ADR-0024 §4）；
- * - `srss` 只对模态 / 反应谱结果有意义。
+ * - 反应谱（RSA）当前**只能**参与 `linear-add`（ADR-0075 的 S±R 包络）；
+ *   `absolute-add` / `envelope` / `srss` 引用 RSA 是 **error**；
+ * - `srss` 只对模态结果有意义（RSA 的 srss 语义尚未定义）。
  *
  * `factors` 用 `Record<string, number>`（工况**名** → 系数）：JSON 对象键只能是
  * 字符串，名字本来就是字符串，不会再出现 v3 那种"数字键被静默 String() 化"。
@@ -5035,6 +5037,10 @@ export interface SpectrumDirectionInput {
   readonly spectrum: ResponseSpectrumSpec
   /**
    * 多方向合成系数；缺省 1（不改变该方向的量值）。
+   *
+   * 必须是 **≥ 0 的有限数**（ADR-0075）：反应谱结果按正幅值合成，负系数会让
+   * "幅值"变成有符号量，无法与含 RSA 组合的 ± 包络一致。需要方向性 ± 包络时，
+   * 请显式建立含该 RSA 工况的 `linear-add` 组合。
    *
    * 用绝对值无法表达的规则（如"主方向 ±30% 交替取包络"）不在这里表达：
    * 那是规范后处理，属于规范插件。

@@ -82,6 +82,7 @@ import {
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import {
   firstOutcomeOfKind,
+  isEnvelopeCaseResult,
   localBasisEndForces,
   staticResultOf,
   summarizeChecks,
@@ -816,6 +817,9 @@ function staticCasesOf(result: SolveResult): Readonly<Record<string, CaseResult>
     if (staticResult !== undefined) cases[caseName] = staticResult
   }
   for (const [combinationName, combination] of Object.entries(result.combinations ?? {})) {
+    // ADR-0075 的含 RSA 组合是双值包络；AI 摘要的完整 min/max 语义后续另派，
+    // 这里先不再把它静默当普通 CaseResult（否则会读到不存在的单值位移/端力）。
+    if (isEnvelopeCaseResult(combination)) continue
     cases[combinationName] = combination
   }
   return cases

@@ -17,6 +17,7 @@
 
 import type {
   CaseResult,
+  EnvelopeCaseResult,
   ElementCatenaryForce,
   ElementCatenaryShape,
   ElementTensionMembraneForce,
@@ -25,6 +26,7 @@ import type {
   Provenance,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
+import { isEnvelopeCaseResult } from '@building-in-one/bio-struct-analysis'
 
 import type { SolvedElementEndDisplacements } from './end-displacements.ts'
 import { endDisplacementsOf } from './end-displacements.ts'
@@ -38,6 +40,8 @@ import type { SolvedSolidStress, SolvedSolidStressSkip } from './solid-stress.ts
 import { solidStressSkipsOf, solidStressesOf } from './solid-stress.ts'
 import type { SerializedTimeHistory } from './time-history.ts'
 import { serializeTimeHistories } from './time-history.ts'
+import type { SerializedSpectrumOutcome } from './spectrum-results.ts'
+import { serializeSpectrumOutcome } from './spectrum-results.ts'
 
 /** 一个静力类结果（位移 / 反力 / 端力）的 JSON 安全形状。 */
 export interface SerializedCaseResult {
@@ -61,6 +65,24 @@ export interface SerializedCaseResult {
   readonly autoLocalAxes?: readonly { readonly node: number; readonly axes: readonly number[] }[]
 }
 
+/** 含 RSA 的 `linear-add` 组合：逐分量 min/max 包络（ADR-0075）。 */
+export interface SerializedEnvelopeCaseResult {
+  readonly kind: 'envelope'
+  readonly min: SerializedCaseResult
+  readonly max: SerializedCaseResult
+  readonly governing: SerializedCaseResult
+  readonly sources: readonly {
+    readonly name: string
+    readonly factor: number
+    readonly kind: 'static' | 'response-spectrum'
+  }[]
+  readonly omissions: readonly {
+    readonly quantity: 'displacements' | 'reactions' | 'end-forces'
+    readonly reason: string
+    readonly source?: string
+  }[]
+}
+
 /** 求解结果里每个工况的判别联合。 */
 export type SerializedCaseOutcome =
   | ({ readonly kind: 'static' } & SerializedCaseResult)
@@ -74,6 +96,10 @@ export type SerializedCaseOutcome =
   | { readonly kind: 'modal'; readonly modal: SerializedModal }
   | { readonly kind: 'buckling'; readonly buckling: SerializedBuckling }
   | { readonly kind: 'time-history'; readonly timeHistory: SerializedTimeHistory }
+  | {
+      readonly kind: 'response-spectrum'
+      readonly responseSpectrum: SerializedSpectrumOutcome
+    }
 
 /** 工况状态表/问题表里可以直接展示的字段。 */
 export interface SerializedCaseProblem {
@@ -90,7 +116,9 @@ export interface SerializedCaseProblem {
  */
 export interface SerializedSolveResult {
   readonly cases: Readonly<Record<string, SerializedCaseOutcome>>
-  readonly combinations: Readonly<Record<string, SerializedCaseResult>>
+  readonly combinations: Readonly<
+    Record<string, SerializedCaseResult | SerializedEnvelopeCaseResult>
+  >
   readonly statuses: Readonly<Record<string, string>>
   readonly problems: Readonly<Record<string, SerializedCaseProblem>>
   readonly provenance: Provenance
@@ -154,12 +182,39 @@ export function serializeCaseResult(value: CaseResult): SerializedCaseResult {
 }
 
 /**
+ * 含 RSA 的 `linear-add` 组合 → JSON 安全形状。
+ *
+ * 三支都平铺为 `SerializedCaseResult`（不再包一层 kind）；`kind: 'envelope'`
+ * 只出现在组合结果本身，客户端据此与普通组合分派。
+ */
+export function serializeEnvelopeCaseResult(
+  value: EnvelopeCaseResult,
+): SerializedEnvelopeCaseResult {
+  return {
+    kind: 'envelope',
+    min: serializeCaseResult(value.min),
+    max: serializeCaseResult(value.max),
+    governing: serializeCaseResult(value.governing),
+    sources: value.sources.map((source) => ({
+      name: source.name,
+      factor: source.factor,
+      kind: source.kind,
+    })),
+    omissions: value.omissions.map((omission) => ({
+      quantity: omission.quantity,
+      reason: omission.reason,
+      ...(omission.source === undefined ? {} : { source: omission.source }),
+    })),
+  }
+}
+
+/**
  * 求解结果 → 判别联合。
  *
  * 模态/屈曲/时程/非线性步的专门序列化器各自保持体积保护；这里只负责把它们
- * 放回各自工况的 `cases[name]`。`response-spectrum` 与 `staged` 当前还没有
- * 结果视图/传输形状，仍然不出现在 `cases`（阶段结果在快照前已被投影成静态
- * 工况；反应谱由工况状态表记录完成，不伪造一条静力结果）。
+ * 放回各自工况的 `cases[name]`。`response-spectrum` 由
+ * {@link serializeSpectrumOutcome} 序列化（ADR-0075）；`staged` 仍在快照前
+ * 被投影成静态工况，不在这里伪造。
  */
 export function serializeSolveResult(
   result: SolveResult,
@@ -213,17 +268,31 @@ export function serializeSolveResult(
         break
       }
       case 'response-spectrum':
+        serialized = {
+          kind: 'response-spectrum',
+          responseSpectrum: serializeSpectrumOutcome(outcome.responseSpectrum),
+        }
+        break
       case 'staged':
-        // 当前没有消费方；不把不支持的形状塞进 cases，也不伪造静力结果。
+        // 阶段结果在快照前已被投影成静态工况；不把不支持的形状塞进 cases。
         break
     }
     if (serialized !== undefined) setOwn(cases, name, serialized)
   }
 
-  const combinations: Record<string, SerializedCaseResult> = {}
+  const combinations: Record<
+    string,
+    SerializedCaseResult | SerializedEnvelopeCaseResult
+  > = {}
   for (const [name, combination] of Object.entries(result.combinations)) {
     if (typeof name !== 'string' || name === '') continue
-    setOwn(combinations, name, serializeCaseResult(combination))
+    setOwn(
+      combinations,
+      name,
+      isEnvelopeCaseResult(combination)
+        ? serializeEnvelopeCaseResult(combination)
+        : serializeCaseResult(combination),
+    )
   }
 
   return {

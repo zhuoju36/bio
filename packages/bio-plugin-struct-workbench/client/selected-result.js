@@ -37,6 +37,14 @@
 
 import { t } from './i18n.js'
 import { memberKindLabel } from './labels.js'
+import {
+  envelopeOf,
+  isRecord,
+  isResponseSpectrumEntry,
+  isStaticLikeEntry,
+  omissionReasons,
+  responseSpectrumOf,
+} from './result-outcomes.js'
 import { readEndForceTable } from './results-components.js'
 import {
   displayNumber,
@@ -112,10 +120,6 @@ const REACTION_LABELS = ['FX', 'FY', 'FZ', 'MX', 'MY', 'MZ']
 
 function asArray(value) {
   return Array.isArray(value) ? value : []
-}
-
-function isRecord(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 function finiteNumber(value) {
@@ -242,8 +246,9 @@ function analysisKindOf(result, run, caseName) {
 /**
  * 当前结果的**静力类**工况/组合表。
  *
- * 只取 `cases` 里的静力类变体（static / nonlinear / p-delta / arc-length）与
- * 独立的 `combinations`；模态/屈曲/时程不是静力结果，不进入结果面板。
+ * 只取 `cases` 里的静力类变体（static / nonlinear / p-delta / arc-length）、
+ * 反应谱工况（ADR-0075，正幅值）与独立的 `combinations`（含组合包络）；
+ * 模态/屈曲/时程不是静力结果，不进入结果面板。
  */
 function staticCasesOf(result) {
   if (!isRecord(result)) {
@@ -256,12 +261,7 @@ function staticCasesOf(result) {
   const staticCases = {}
   for (const [name, entry] of Object.entries(cases)) {
     if (!isRecord(entry)) continue
-    if (
-      entry.kind === 'static' ||
-      entry.kind === 'nonlinear' ||
-      entry.kind === 'p-delta' ||
-      entry.kind === 'arc-length'
-    ) {
+    if (isStaticLikeEntry(entry) || isResponseSpectrumEntry(entry)) {
       staticCases[name] = entry
     }
   }
@@ -295,6 +295,17 @@ function resolveCase(result, run, view) {
 
   if (requested !== null) {
     if (Object.hasOwn(cases, requested)) return { caseName: requested, caseResult: cases[requested] }
+    // 被拒绝 / 未生成的组合（如非 linear-add 引用 RSA）：服务端写 problems；
+    // 显示原文原因，不伪装成"结果里没有这条工况"。
+    const rejected = isRecord(result.problems) ? result.problems[requested] : undefined
+    if (isRecord(rejected) && typeof rejected.message === 'string' && rejected.message.trim() !== '') {
+      return {
+        problem: t('workbench.selected-results.case-rejected', {
+          case: requested,
+          reason: rejected.message,
+        }),
+      }
+    }
     // 选中的是模态 / 屈曲 / 时程等非静力工况：静力表里当然没有它。
     if (analysisKind !== undefined) return { unsupported: true, caseName: requested, analysisKind }
     return {
@@ -697,6 +708,569 @@ function buildNodeBody(caseResult, dofs, nodeId, nodeOrder) {
   }
 }
 
+/** 端力幅值表的六分量（**幅值**，不做截面符号换算）。 */
+function amplitudeEndForceRowsOf(values) {
+  const rows = []
+  for (const spec of END_FORCE_COMPONENTS) {
+    const format = spec.unit === 'force' ? toDisplayForce : toDisplayMoment
+    rows.push({
+      key: spec.key,
+      label: t(spec.labelKey),
+      i: format(values[spec.i]),
+      j: format(values[spec.j]),
+    })
+  }
+  return rows
+}
+
+/** 按 `nodeOrder` 求结点在结果数组里的下标（与 `nodeBlockOf` 同口径）。 */
+function nodeIndexIn(valuesLength, dofs, nodeId, nodeOrder) {
+  if (!Number.isInteger(dofs) || dofs < 1) return { problem: t('workbench.selected-results.bad-dofs', { dofs: String(dofs) }) }
+  if (typeof valuesLength !== 'number' || valuesLength % dofs !== 0) {
+    return {
+      problem: t('workbench.selected-results.displacement-length', {
+        length: String(valuesLength),
+        dofs: String(dofs),
+      }),
+    }
+  }
+  const nodeCount = valuesLength / dofs
+  let index
+  if (Array.isArray(nodeOrder)) {
+    const found = nodeOrder.indexOf(nodeId)
+    index = found >= 0 && found < nodeCount ? found : undefined
+  } else {
+    index = nodeId >= 1 && nodeId <= nodeCount ? nodeId - 1 : undefined
+  }
+  if (index === undefined) {
+    return {
+      problem: t('workbench.selected-results.node-out-of-range', {
+        node: String(nodeId),
+        count: String(nodeCount),
+      }),
+    }
+  }
+  return { index }
+}
+
+/** 反应谱幅值缺失原因：按固定 quantity 匹配，不猜 reason 文本。 */
+function omissionText(omissions, quantity, fallbackKey) {
+  const reasons = omissionReasons(omissions, quantity)
+  return reasons.length > 0 ? reasons.join('；') : t(fallbackKey)
+}
+
+/**
+ * 反应谱结果的摘要说明（方法 / 阻尼 / 模态数 / 质量参与 / 周期 / 方向系数 / warnings）。
+ * ADR-0075 §4 要求这些信息随结果展示；读不到就不写那一项，不补 0。
+ */
+function spectrumNotesOf(spectrum) {
+  const notes = []
+  if (!isRecord(spectrum)) return notes
+  const parts = []
+  if (typeof spectrum.method === 'string') parts.push(spectrum.method)
+  if (typeof spectrum.dampingRatio === 'number' && Number.isFinite(spectrum.dampingRatio)) {
+    parts.push(`ζ=${spectrum.dampingRatio}`)
+  }
+  if (Number.isInteger(spectrum.modesUsed)) parts.push(`模态 ${spectrum.modesUsed} 阶`)
+  if (Array.isArray(spectrum.massRatioByDir) && spectrum.massRatioByDir.length === 3) {
+    const ratios = spectrum.massRatioByDir
+      .map((value, index) => `${'XYZ'[index]}=${Number.isFinite(value) ? value : '—'}`)
+      .join(' / ')
+    const target =
+      typeof spectrum.targetMassRatio === 'number' && Number.isFinite(spectrum.targetMassRatio)
+        ? `（目标 ${spectrum.targetMassRatio}）`
+        : ''
+    parts.push(`质量参与 ${ratios}${target}`)
+  }
+  if (isRecord(spectrum.periodRange)) {
+    parts.push(`周期 ${spectrum.periodRange.min}–${spectrum.periodRange.max} s`)
+  }
+  if (Array.isArray(spectrum.directionalFactors)) {
+    const factors = spectrum.directionalFactors
+      .filter((item) => isRecord(item))
+      .map((item) => `${'XYZ'[item.dir] ?? String(item.dir)}×${item.factor}`)
+      .join('、')
+    if (factors !== '') parts.push(`方向系数 ${factors}`)
+  }
+  if (parts.length > 0) {
+    notes.push(t('workbench.selected-results.spectrum-summary', { text: parts.join(' · ') }))
+  }
+  if (Array.isArray(spectrum.warnings)) {
+    for (const warning of spectrum.warnings) {
+      if (typeof warning === 'string' && warning.trim() !== '') {
+        notes.push(t('workbench.selected-results.spectrum-warning', { text: warning }))
+      }
+    }
+  }
+  return notes
+}
+
+/** 组合包络的固定说明：逐分量取最不利、来源、省略项。 */
+function envelopeNotesOf(envelope) {
+  const notes = [t('workbench.selected-results.envelope-note')]
+  if (Array.isArray(envelope.sources) && envelope.sources.length > 0) {
+    const list = envelope.sources
+      .filter((source) => isRecord(source))
+      .map((source) => {
+        const name = typeof source.name === 'string' ? source.name : '?'
+        const factor = Number.isFinite(source.factor) ? source.factor : source.factor
+        return source.kind === 'response-spectrum'
+          ? `${name}×${factor}（RSA）`
+          : `${name}×${factor}`
+      })
+      .join('、')
+    if (list !== '') notes.push(t('workbench.selected-results.envelope-sources', { list }))
+  }
+  for (const omission of Array.isArray(envelope.omissions) ? envelope.omissions : []) {
+    if (!isRecord(omission)) continue
+    notes.push(
+      t('workbench.selected-results.envelope-omission', {
+        quantity: String(omission.quantity ?? '?'),
+        reason:
+          typeof omission.reason === 'string' && omission.reason.trim() !== ''
+            ? omission.reason.trim()
+            : '—',
+      }),
+    )
+  }
+  return notes
+}
+
+/**
+ * 反应谱工况（ADR-0075）：只有正幅值。位移取 `responseSpectrum.combined`，
+ * 端力 / 反力取 `responseSpectrum.amplitude`；缺省按 `omissions.quantity`
+ * （`end-forces` / `reactions`）展示原因，不补零。
+ */
+function buildResponseSpectrumMemberBody(view, entry, target) {
+  const spectrum = responseSpectrumOf(entry)
+  if (spectrum === null || !isRecord(spectrum.amplitude)) {
+    return {
+      rows: [],
+      surfaceRows: [],
+      problems: [t('workbench.selected-results.spectrum-invalid')],
+      notes: [],
+    }
+  }
+  const amplitude = spectrum.amplitude
+  const table = readEndForceTable(amplitude.endForces)
+  if (table === undefined) {
+    return {
+      rows: [],
+      surfaceRows: [],
+      problems: [omissionText(amplitude.omissions, 'end-forces', 'workbench.selected-results.spectrum-no-end-forces')],
+      notes: [],
+    }
+  }
+  if ('problem' in table) {
+    return { rows: [], surfaceRows: [], problems: [table.problem], notes: [] }
+  }
+  const derived = derivedElementIds(view, { localEndForces: amplitude.endForces }, target.id)
+  if ('problem' in derived) {
+    return { rows: [], surfaceRows: [], problems: [derived.problem], notes: [] }
+  }
+  const segmentsById = new Map()
+  for (const segment of table.segments) segmentsById.set(segment.elementId, segment)
+  const rows = []
+  const surfaceRows = []
+  const problems = []
+  let frameCount = 0
+  for (const elementId of derived.ids) {
+    const segment = segmentsById.get(elementId)
+    if (segment === undefined) {
+      const omission = (Array.isArray(amplitude.omissions) ? amplitude.omissions : []).find(
+        (item) =>
+          isRecord(item) &&
+          item.quantity === 'end-forces' &&
+          item.elementId === elementId,
+      )
+      problems.push(
+        isRecord(omission) && typeof omission.reason === 'string' && omission.reason.trim() !== ''
+          ? omission.reason
+          : t('workbench.selected-results.element-missing', { id: String(elementId) }),
+      )
+      continue
+    }
+    if (
+      segment.values.length === 12 &&
+      segment.basis === 'local' &&
+      FRAME_ELEMENT_TYPES.has(segment.type)
+    ) {
+      frameCount += 1
+      rows.push({
+        elementId: segment.elementId,
+        type: segment.type,
+        basis: segment.basis,
+        components: amplitudeEndForceRowsOf(segment.values),
+      })
+      continue
+    }
+    // 非局部 12 元组（索 / 面 / 实体）：只给幅值摘要，不按梁端六分量解释。
+    surfaceRows.push({
+      elementId: segment.elementId,
+      type: segment.type ?? '—',
+      componentCount: String(segment.values.length),
+      maxAbs: displayNumber(
+        segment.values.reduce(
+          (max, value) => (Math.abs(value) > max ? Math.abs(value) : max),
+          0,
+        ),
+      ),
+    })
+  }
+  const notes = []
+  if (frameCount > 0) notes.push(t('workbench.selected-results.spectrum-amplitude-note'))
+  if (surfaceRows.length > 0) notes.push(t('workbench.selected-results.spectrum-force-summary-note'))
+  return { rows, surfaceRows, problems, notes }
+}
+
+function buildResponseSpectrumNodeBody(spectrum, amplitude, dofs, nodeId, nodeOrder) {
+  const problems = []
+  const notes = []
+  const combined = Array.isArray(spectrum.combined) ? spectrum.combined : undefined
+  const displacements = nodeBlockOf(combined, dofs, nodeId, 'displacement', nodeOrder)
+  if (displacements.problem !== undefined && displacements.missing !== true) {
+    problems.push(displacements.problem)
+  }
+  const displacementNote = t('workbench.selected-results.spectrum-displacement-note')
+
+  // 反力：reactions 是全长数组；只展示 reactionDofs 里的有效约束 DOF。
+  // omittedReactionDofs 的位置是占位 0，不代表真实反力 0。缺省 reactionDofs
+  // 时按静力口径把整组 reactions 解释为模型自由度（旧形状兼容口径）。
+  let reactionRows = []
+  let reactionNote
+  const reactions = Array.isArray(amplitude.reactions) ? amplitude.reactions : undefined
+  if (reactions === undefined) {
+    reactionNote = omissionText(amplitude.omissions, 'reactions', 'workbench.selected-results.spectrum-no-reactions')
+  } else if (!Number.isInteger(dofs) || dofs < 1) {
+    problems.push(t('workbench.selected-results.bad-dofs', { dofs: String(dofs) }))
+    reactionNote = t('workbench.selected-results.no-reaction-result')
+  } else {
+    const reactionDofs = Array.isArray(amplitude.reactionDofs) ? amplitude.reactionDofs : null
+    if (reactionDofs === null) {
+      const block = nodeBlockOf(reactions, dofs, nodeId, 'reaction', nodeOrder)
+      if (block.problem !== undefined && block.missing !== true) problems.push(block.problem)
+      if (block.missing === true) {
+        reactionNote = block.problem
+      } else if (block.raw.every((value) => value === 0)) {
+        reactionNote = t('workbench.selected-results.no-reaction')
+      } else {
+        reactionRows = block.rows
+        reactionNote = t('workbench.selected-results.spectrum-reactions-note')
+      }
+    } else {
+      const located = nodeIndexIn(reactions.length, dofs, nodeId, nodeOrder)
+      if (located.problem !== undefined) {
+        problems.push(located.problem)
+        reactionNote = t('workbench.selected-results.no-reaction-result')
+      } else {
+        const valid = new Set(reactionDofs)
+        const omitted = new Set(
+          Array.isArray(amplitude.omittedReactionDofs) ? amplitude.omittedReactionDofs : [],
+        )
+        const start = located.index * dofs
+        const omittedLabels = []
+        for (let offset = 0; offset < dofs; offset += 1) {
+          const globalDof = start + offset
+          if (omitted.has(globalDof)) {
+            omittedLabels.push(REACTION_LABELS[offset] ?? `R${offset + 1}`)
+            continue
+          }
+          if (!valid.has(globalDof)) continue
+          const value = reactions[globalDof]
+          if (typeof value !== 'number' || !Number.isFinite(value)) {
+            problems.push(t('workbench.selected-results.reaction-non-finite'))
+            reactionRows = []
+            break
+          }
+          reactionRows.push({
+            key: REACTION_LABELS[offset] ?? `R${offset + 1}`,
+            label: REACTION_LABELS[offset] ?? `R${offset + 1}`,
+            value: offset < 3 ? toDisplayForce(value) : toDisplayMoment(value),
+          })
+        }
+        const omittedReason = omissionReasons(amplitude.omissions, 'reactions').join('；')
+        if (omittedLabels.length > 0) {
+          notes.push(
+            t('workbench.selected-results.spectrum-reaction-omitted', {
+              labels: omittedLabels.join('、'),
+              reason: omittedReason === '' ? '—' : omittedReason,
+            }),
+          )
+        }
+        if (reactionRows.length > 0) {
+          reactionNote = t('workbench.selected-results.spectrum-reactions-note')
+        } else if (reactionRows.length === 0 && omittedLabels.length === 0) {
+          reactionNote = t('workbench.selected-results.no-reaction')
+        } else {
+          reactionNote = t('workbench.selected-results.no-reaction-result')
+        }
+      }
+    }
+  }
+
+  return {
+    displacements: { rows: displacements.rows, problem: displacements.problem, note: displacementNote },
+    reactions: { rows: reactionRows, note: reactionNote },
+    problems,
+    notes,
+  }
+}
+
+/** 把某个分支（min/max）的一个分量值格式化为包络单元。 */
+function envelopeComponentRow(spec, minValues, maxValues) {
+  const format = spec.unit === 'force' ? toDisplayForce : toDisplayMoment
+  const sign = spec.signI
+  const minI = Math.min(sign * minValues[spec.i], sign * maxValues[spec.i])
+  const maxI = Math.max(sign * minValues[spec.i], sign * maxValues[spec.i])
+  const minJ = Math.min(spec.signJ * minValues[spec.j], spec.signJ * maxValues[spec.j])
+  const maxJ = Math.max(spec.signJ * minValues[spec.j], spec.signJ * maxValues[spec.j])
+  const govI = Math.abs(maxI) >= Math.abs(minI) ? 'max' : 'min'
+  const govJ = Math.abs(maxJ) >= Math.abs(minJ) ? 'max' : 'min'
+  const cell = (min, max, gov) =>
+    t('workbench.selected-results.envelope-cell', {
+      min: format(min),
+      max: format(max),
+      governing: gov === 'max' ? t('workbench.selected-results.max') : t('workbench.selected-results.min'),
+    })
+  return {
+    key: spec.key,
+    label: t(spec.labelKey),
+    i: cell(minI, maxI, govI),
+    j: cell(minJ, maxJ, govJ),
+    minI,
+    maxI,
+    minJ,
+    maxJ,
+    governingI: govI,
+    governingJ: govJ,
+  }
+}
+
+function buildEnvelopeMemberBody(view, entry, target) {
+  const envelope = envelopeOf(entry)
+  if (envelope === null) {
+    return { rows: [], surfaceRows: [], problems: [t('workbench.selected-results.envelope-invalid')], notes: [] }
+  }
+  const minBranch = isRecord(envelope.min) ? envelope.min : null
+  const maxBranch = isRecord(envelope.max) ? envelope.max : null
+  const governing = isRecord(envelope.governing) ? envelope.governing : null
+  const minTable = readEndForceTable(minBranch?.localEndForces)
+  const maxTable = readEndForceTable(maxBranch?.localEndForces)
+  if (minTable === undefined || maxTable === undefined) {
+    const reason = envelopeNotesOf(envelope).find((note) => /end-forces/.test(note))
+    return {
+      rows: [],
+      surfaceRows: [],
+      problems: [
+        reason ??
+          t('workbench.selected-results.envelope-no-end-forces'),
+      ],
+      notes: [],
+    }
+  }
+  if ('problem' in minTable) return { rows: [], surfaceRows: [], problems: [minTable.problem], notes: [] }
+  if ('problem' in maxTable) return { rows: [], surfaceRows: [], problems: [maxTable.problem], notes: [] }
+  const derived = derivedElementIds(
+    view,
+    { localEndForces: governing?.localEndForces ?? minBranch?.localEndForces ?? maxBranch?.localEndForces },
+    target.id,
+  )
+  if ('problem' in derived) {
+    return { rows: [], surfaceRows: [], problems: [derived.problem], notes: [] }
+  }
+  const minById = new Map()
+  for (const segment of minTable.segments) minById.set(segment.elementId, segment)
+  const maxById = new Map()
+  for (const segment of maxTable.segments) maxById.set(segment.elementId, segment)
+  const rows = []
+  const surfaceRows = []
+  const problems = []
+  for (const elementId of derived.ids) {
+    const minSegment = minById.get(elementId)
+    const maxSegment = maxById.get(elementId)
+    if (minSegment === undefined || maxSegment === undefined) {
+      problems.push(t('workbench.selected-results.element-missing', { id: String(elementId) }))
+      continue
+    }
+    if (
+      minSegment.values.length === 12 &&
+      maxSegment.values.length === 12 &&
+      minSegment.basis === 'local' &&
+      maxSegment.basis === 'local' &&
+      FRAME_ELEMENT_TYPES.has(minSegment.type) &&
+      FRAME_ELEMENT_TYPES.has(maxSegment.type)
+    ) {
+      rows.push({
+        elementId: minSegment.elementId,
+        type: minSegment.type,
+        basis: minSegment.basis,
+        envelope: true,
+        components: END_FORCE_COMPONENTS.map((spec) =>
+          envelopeComponentRow(spec, minSegment.values, maxSegment.values),
+        ),
+      })
+      continue
+    }
+    surfaceRows.push({
+      elementId: minSegment.elementId,
+      type: minSegment.type ?? '—',
+      componentCount: String(minSegment.values.length),
+      maxAbs: displayNumber(
+        Math.max(
+          ...minSegment.values.map((value) => Math.abs(value)),
+          ...maxSegment.values.map((value) => Math.abs(value)),
+        ),
+      ),
+    })
+  }
+  return { rows, surfaceRows, problems, notes: [] }
+}
+
+/** 组合包络的结点块：min / max / governing 逐分量展示（并列取 max）。 */
+function envelopeNodeBlockOf(minValues, maxValues, dofs, nodeId, kind, nodeOrder) {
+  const label = kind === 'reaction' ? 'reaction' : 'displacement'
+  if (!Array.isArray(minValues) || !Array.isArray(maxValues)) {
+    return {
+      rows: [],
+      problem: t(`workbench.selected-results.envelope-no-${kind === 'reaction' ? 'reactions' : 'displacements'}`),
+      missing: true,
+    }
+  }
+  if (minValues.length !== maxValues.length) {
+    return { rows: [], problem: t('workbench.selected-results.envelope-branch-mismatch') }
+  }
+  if (!Number.isInteger(dofs) || dofs < 1) {
+    return { rows: [], problem: t('workbench.selected-results.bad-dofs', { dofs: String(dofs) }) }
+  }
+  if (minValues.length === 0 || minValues.length % dofs !== 0) {
+    return {
+      rows: [],
+      problem: t(`workbench.selected-results.${label}-length`, {
+        length: minValues.length,
+        dofs,
+      }),
+    }
+  }
+  const nodeCount = minValues.length / dofs
+  let nodeIndex
+  if (Array.isArray(nodeOrder)) {
+    const found = nodeOrder.indexOf(nodeId)
+    nodeIndex = found >= 0 && found < nodeCount ? found : undefined
+  } else {
+    nodeIndex = nodeId >= 1 && nodeId <= nodeCount ? nodeId - 1 : undefined
+  }
+  if (nodeIndex === undefined) {
+    return {
+      rows: [],
+      problem: t('workbench.selected-results.node-out-of-range', {
+        node: String(nodeId),
+        count: String(nodeCount),
+      }),
+    }
+  }
+  const start = nodeIndex * dofs
+  const rows = []
+  for (let offset = 0; offset < dofs; offset += 1) {
+    const minRaw = minValues[start + offset]
+    const maxRaw = maxValues[start + offset]
+    if (
+      typeof minRaw !== 'number' ||
+      !Number.isFinite(minRaw) ||
+      typeof maxRaw !== 'number' ||
+      !Number.isFinite(maxRaw)
+    ) {
+      return {
+        rows: [],
+        problem: t(`workbench.selected-results.${label}-non-finite`),
+      }
+    }
+    const low = Math.min(minRaw, maxRaw)
+    const high = Math.max(minRaw, maxRaw)
+    const governing = Math.abs(high) >= Math.abs(low) ? 'max' : 'min'
+    let formatLow
+    let formatHigh
+    if (kind === 'reaction') {
+      formatLow = offset < 3 ? toDisplayForce(low) : toDisplayMoment(low)
+      formatHigh = offset < 3 ? toDisplayForce(high) : toDisplayMoment(high)
+    } else {
+      formatLow = offset < 3 ? toDisplayLength(low) : toDisplayRotation(low)
+      formatHigh = offset < 3 ? toDisplayLength(high) : toDisplayRotation(high)
+    }
+    const dofLabel =
+      kind === 'reaction'
+        ? (REACTION_LABELS[offset] ?? `R${offset + 1}`)
+        : (DOF_LABELS[offset] ?? `d${offset + 1}`)
+    rows.push({
+      key: dofLabel,
+      label: dofLabel,
+      min: formatLow,
+      max: formatHigh,
+      governing: governing === 'max' ? t('workbench.selected-results.max') : t('workbench.selected-results.min'),
+      value: formatHigh === undefined ? '' : governing === 'max' ? formatHigh : formatLow,
+    })
+  }
+  return { rows, problem: undefined }
+}
+
+function buildEnvelopeNodeBody(entry, dofs, nodeId, nodeOrder) {
+  const envelope = envelopeOf(entry)
+  if (envelope === null) {
+    return {
+      displacements: undefined,
+      reactions: undefined,
+      problems: [t('workbench.selected-results.envelope-invalid')],
+      notes: [],
+    }
+  }
+  const minBranch = isRecord(envelope.min) ? envelope.min : null
+  const maxBranch = isRecord(envelope.max) ? envelope.max : null
+  const displacements = envelopeNodeBlockOf(
+    minBranch?.displacements,
+    maxBranch?.displacements,
+    dofs,
+    nodeId,
+    'displacement',
+    nodeOrder,
+  )
+  const reactions = envelopeNodeBlockOf(
+    minBranch?.reactions,
+    maxBranch?.reactions,
+    dofs,
+    nodeId,
+    'reaction',
+    nodeOrder,
+  )
+  const problems = []
+  if (displacements.problem !== undefined && displacements.missing !== true) {
+    problems.push(displacements.problem)
+  }
+  let reactionNote
+  let reactionRows = reactions.rows
+  if (reactions.problem !== undefined) {
+    if (reactions.missing === true) {
+      const reasons = omissionReasons(envelope.omissions, 'reactions')
+      reactionNote = reasons.length > 0 ? reasons.join('；') : reactions.problem
+    } else {
+      problems.push(reactions.problem)
+    }
+    reactionRows = []
+  }
+  return {
+    displacements: {
+      rows: displacements.rows,
+      problem: displacements.problem,
+      envelope: true,
+      note: t('workbench.selected-results.envelope-node-note'),
+    },
+    reactions: {
+      rows: reactionRows,
+      note: reactionNote,
+    },
+    problems,
+    notes: [],
+  }
+}
+
 /**
  * 纯函数：工作台视图状态 → 选中构件 / 结点的结果视图。
  *
@@ -845,10 +1419,47 @@ export function buildSelectedResult(view) {
     )
   }
 
-  const body =
-    target.kind === 'member'
-      ? buildMemberBody(view, caseResult, target)
-      : buildNodeBody(caseResult, run.dofs, target.id, view?.nodeOrder)
+  const spectrum = isResponseSpectrumEntry(caseResult) ? responseSpectrumOf(caseResult) : null
+  const envelope = envelopeOf(caseResult)
+  let body
+  if (target.kind === 'member') {
+    if (isResponseSpectrumEntry(caseResult)) {
+      body = buildResponseSpectrumMemberBody(view, caseResult, target)
+    } else if (envelope !== null) {
+      body = buildEnvelopeMemberBody(view, caseResult, target)
+    } else {
+      body = buildMemberBody(view, caseResult, target)
+    }
+  } else if (isResponseSpectrumEntry(caseResult)) {
+    if (spectrum === null || !isRecord(spectrum.amplitude)) {
+      body = {
+        displacements: undefined,
+        reactions: undefined,
+        problems: [t('workbench.selected-results.spectrum-invalid')],
+        notes: [],
+      }
+    } else {
+      body = buildResponseSpectrumNodeBody(
+        spectrum,
+        spectrum.amplitude,
+        run.dofs,
+        target.id,
+        view?.nodeOrder,
+      )
+    }
+  } else if (envelope !== null) {
+    body = buildEnvelopeNodeBody(caseResult, run.dofs, target.id, view?.nodeOrder)
+  } else {
+    body = buildNodeBody(caseResult, run.dofs, target.id, view?.nodeOrder)
+  }
+
+  const resultNotes = [...(body.notes ?? [])]
+  if (isResponseSpectrumEntry(caseResult)) {
+    resultNotes.push(...spectrumNotesOf(spectrum))
+  }
+  if (envelope !== null) {
+    resultNotes.push(...envelopeNotesOf(envelope))
+  }
 
   return {
     state: 'ready',
@@ -857,13 +1468,23 @@ export function buildSelectedResult(view) {
     selection,
     target,
     caseName: resolved.caseName ?? null,
+    ...(isResponseSpectrumEntry(caseResult) ? { caseKind: 'response-spectrum' } : {}),
+    ...(envelope !== null ? { caseKind: 'envelope' } : {}),
+    ...(envelope !== null
+      ? {
+          envelope: {
+            sources: Array.isArray(envelope.sources) ? envelope.sources : [],
+            omissions: Array.isArray(envelope.omissions) ? envelope.omissions : [],
+          },
+        }
+      : {}),
     solveError,
     rows: body.rows ?? [],
     surfaceRows: body.surfaceRows ?? [],
     ...(body.surface === true ? { surface: true } : {}),
     ...(body.displacements === undefined ? {} : { displacements: body.displacements }),
     ...(body.reactions === undefined ? {} : { reactions: body.reactions }),
-    notes: body.notes ?? [],
+    notes: resultNotes,
     problems: body.problems ?? [],
   }
 }

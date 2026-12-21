@@ -2003,11 +2003,13 @@ function spectrumResult(
           combinedScalar: 0.011,
           combos: Float64Array.from([0.011, 0, 0]),
           maxDisplacement: 0.011,
+          amplitude: { omissions: [] },
         },
       ],
       directionalFactors: [{ dir: 0, factor: 1 }],
       combined: Float64Array.from([0.011, 0, 0]),
       warnings,
+      amplitude: { omissions: [] },
     },
     provenance: {
       solverId,
@@ -2019,7 +2021,7 @@ function spectrumResult(
   })
 }
 
-test('run：response-spectrum 缓存结果、组合不交给求解器并如实报告跳过', async () => {
+test('run：response-spectrum 不再先摘掉组合（ADR-0075）；混合静力+RSA 也交给求解器', async () => {
   const { workbench, solvers } = createHarness()
   const solver = fakeSolver({
     solverId: 'spectrum-solver',
@@ -2039,14 +2041,20 @@ test('run：response-spectrum 缓存结果、组合不交给求解器并如实�
     [...outcomeOf(run.result, 'response-spectrum', '应缓存反应谱结果').responseSpectrum.massRatioByDir],
     [0.95, 0.91, 0.2],
   )
-  // 组合是文档里的正常内容：反应谱没有工况概念，两条组合都跳过并给出原因。
-  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合', '恒载组合'])
-  for (const skipped of run.skippedCombinations ?? []) {
-    assert.match(skipped.reason, /不按荷载组合叠加/)
-  }
-  // 交给求解器的输入不带组合，且分析类型是 response-spectrum（派生出来的 IR）。
+  // ADR-0075：RSA 可以参与 linear-add；反应谱不再是"不按组合叠加"的特例，
+  // 组合必须原样交给求解器（由编排层按 kind 处理 / 拒绝），不能在 workbench
+  // 先摘掉。该文档本身是混合静力+RSA（恒载/风载 + 模态 + 反应谱）。
   const passed = solver.calls[0]!.model
-  assert.deepEqual(passed.combinations, [])
+  assert.deepEqual(
+    passed.combinations?.map((combination) => combination.name),
+    ['基本组合', '恒载组合'],
+    '组合必须交给求解器，不能被 NON_STACKING 特例提前摘掉',
+  )
+  assert.equal(run.skippedCombinations, undefined, '没有组合被 workbench 提前跳过')
+  assert.ok(
+    passed.cases?.some((loadCase) => loadCase.type === 'linear-static'),
+    '混合模型里的静力工况也应一并交给求解器',
+  )
   assert.equal(primaryAnalysisTypeOf(passed), 'response-spectrum')
 })
 

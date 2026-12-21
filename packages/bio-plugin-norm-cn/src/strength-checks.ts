@@ -94,6 +94,7 @@
 import { isRecord } from '@building-in-one/bio-sdk'
 import {
   frameAxes,
+  isEnvelopeCaseResult,
   staticResultOf,
   TAPER_DEFAULT_SEGMENTS,
   TAPER_MAX_SEGMENTS,
@@ -2833,6 +2834,9 @@ function caseEntries(result: CheckContext['result']): readonly CheckCaseEntry[] 
   if (isRecord(combinations)) {
     for (const [name, combination] of Object.entries(combinations)) {
       if (isRecord(combination)) {
+        // ADR-0075：含 RSA 的组合是双值包络，不能当普通单值 CaseResult 做
+        // 跨内弯矩重建；完整包络验算语义后续另派，这里显式不纳入。
+        if (isEnvelopeCaseResult(combination)) continue
         entries.push({ name, kind: 'combination', result: combination as unknown as CaseResult })
       }
     }

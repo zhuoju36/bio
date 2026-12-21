@@ -208,8 +208,17 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
 
   /** 统一下拉选项：内容完全由当前工况类型决定。 */
   const options = () => {
-    if (!deformationAvailable()) return []
     const availability = availabilityOf()
+    // ADR-0075：反应谱只有「幅值 / 包络」一档；组合包络只有「包络」一档。
+    // 它们不是变形，不能因为 deformationAvailable=false 就被过滤掉（RSA 本来
+    // 就不画变形）。
+    if (availability.kind === 'amplitude') {
+      return [{ value: 'amplitude', label: t('struct.result.option.spectrumAmplitude') }]
+    }
+    if (availability.kind === 'envelope') {
+      return [{ value: 'envelope', label: t('struct.result.option.envelope') }]
+    }
+    if (!deformationAvailable()) return []
     if (availability.kind === 'mode') {
       if (availability.count <= 0) return []
       return availability.modeKind === 'buckling'
@@ -257,12 +266,15 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
       const choices = options()
       if (choices.length === 0) return undefined
       const has = (value) => choices.some((choice) => choice.value === value)
+      const availability = availabilityOf()
+      // 反应谱 / 组合包络不是变形状态，按当前结果本身返回；不受当前视图影响。
+      if (availability.kind === 'amplitude') return has('amplitude') ? 'amplitude' : undefined
+      if (availability.kind === 'envelope') return has('envelope') ? 'envelope' : undefined
       if (store.resultView !== 'deformation') {
         // 内力 / 应力 / 原始模型等视图：下拉是“回到变形”的入口，不冒充当前
         // 视图正在显示的结果；有终态项时仍显示 static（与旧口径一致）。
         return has('static') ? 'static' : undefined
       }
-      const availability = availabilityOf()
       if (availability.kind === 'mode') {
         const value = `mode:${String(orderOf())}`
         return has(value) ? value : undefined
@@ -275,6 +287,24 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
     },
     select(value) {
       if (typeof value !== 'string' || value === '') return
+      if (value === 'amplitude') {
+        const availability = availabilityOf()
+        if (availability.kind !== 'amplitude') return
+        // 反应谱工况**不能**切到缩放变形视图（ADR-0075）：保留当前视图，只把
+        // 「只有幅值、符号包络在含 RSA 的组合里」这条口径说清楚。
+        if (availability.reason !== null) say(availability.reason)
+        refreshRibbon()
+        return
+      }
+      if (value === 'envelope') {
+        const availability = availabilityOf()
+        if (availability.kind !== 'envelope') return
+        // 组合包络的变形视图用 governing 支（逐分量取最不利）；有位移时才切。
+        if (deformationAvailable()) store.setResultView('deformation')
+        if (availability.reason !== null) say(availability.reason)
+        refreshRibbon()
+        return
+      }
       if (value === 'static') {
         const availability = availabilityOf()
         if (availability.kind !== 'static' || availability.count <= 0) return

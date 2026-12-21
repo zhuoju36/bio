@@ -1125,14 +1125,17 @@ test('真机：快照的 localEndForces 与 /api/solve 逐字段相同；门式�
     if (isStaticLikeCase(entry)) snapshotAll.set(name, entry)
   }
   for (const [name, entry] of Object.entries(snapshot.run.result.combinations)) {
-    snapshotAll.set(name, entry)
+    // 本用例只对拍静力/组合端力；含 RSA 的 envelope 是双值包络，跳过。
+    if ((entry as { readonly kind?: unknown }).kind === 'envelope') continue
+    snapshotAll.set(name, entry as SerializedCaseResult)
   }
   const restoredAll = new Map<string, SerializedCaseResult>()
   for (const [name, entry] of Object.entries(restored.run.result.cases)) {
     if (isStaticLikeCase(entry)) restoredAll.set(name, entry)
   }
   for (const [name, entry] of Object.entries(restored.run.result.combinations)) {
-    restoredAll.set(name, entry)
+    if ((entry as { readonly kind?: unknown }).kind === 'envelope') continue
+    restoredAll.set(name, entry as SerializedCaseResult)
   }
   for (const [name, solvedCase] of solvedAll) {
     const expected = solvedCase.localEndForces

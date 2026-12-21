@@ -28,6 +28,7 @@ import {
   caseResultOf,
   combineCaseResults,
   firstOutcomeOfKind,
+  isEnvelopeCaseResult,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
@@ -143,10 +144,13 @@ test('对拍①线性：恒载 / 风载 / 基本组合的 ΣRz、ΣRx 与 max|u|
 
   const dead = caseResultOf(result, '恒载')
   const wind = caseResultOf(result, '风载')
-  const combined = result.combinations['基本组合']
+  const combinedRaw = result.combinations['基本组合']
   assert.ok(dead !== undefined, '应有「恒载」的静力结果')
   assert.ok(wind !== undefined, '应有「风载」的静力结果')
-  assert.ok(combined !== undefined, '应有「基本组合」的组合结果')
+  if (combinedRaw === undefined || isEnvelopeCaseResult(combinedRaw)) {
+    throw new Error('普通静力 linear-add 组合应是 CaseResult（不是包络）')
+  }
+  const combined = combinedRaw
 
   // dofs=6（frame3d）：z 平动是每结点第 3 个分量（下标 2）。
   const dofs = 6
@@ -270,8 +274,11 @@ test('对拍④组合：linear-add 结果与 P1 实测基准 / 逐分量叠加�
   const wind = caseResultOf(result, '风载')
   assert.ok(dead !== undefined && wind !== undefined)
 
-  const implementation = result.combinations['基本组合']
-  assert.ok(implementation !== undefined, '应有「基本组合」结果')
+  const implementationRaw = result.combinations['基本组合']
+  if (implementationRaw === undefined || isEnvelopeCaseResult(implementationRaw)) {
+    throw new Error('普通静力 linear-add 组合应是 CaseResult（不是包络）')
+  }
+  const implementation = implementationRaw
 
   // 跨版本基准：ΣRz=71999.99999999997、ΣRx=-41999.999999999935、max|u|=0.0023138597287850116
   // 与 `LINEAR_BASELINE.combined` 同一组数，取自 P1 提交 37c2436 的实测输出

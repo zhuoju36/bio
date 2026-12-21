@@ -5446,6 +5446,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return null
     }
 
+    /** 当前组合是否为含 RSA 的组合包络（ADR-0075）；不是时 `null`。 */
+    const activeEnvelopeOf = () =>
+      typeof store.activeEnvelope === 'function' ? store.activeEnvelope() : null
+    /** 当前工况是否为反应谱（只有正幅值，不画变形 / 内力图）。 */
+    const activeResponseSpectrumOf = () =>
+      typeof store.activeResponseSpectrum === 'function' ? store.activeResponseSpectrum() : null
+
     const rebuildModeShape = (source) => {
       const geometry = store.geometry
       const nodes = geometry?.nodes ?? []
@@ -6036,12 +6043,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           const drawn = rebuildDeformation(deformationCase)
           wireFrame = drawn?.wire ?? null
         }
+        // ADR-0075：独立反应谱只有正幅值，不画缩放变形（不把幅值伪装成协调变形）。
+        if (activeResponseSpectrumOf() !== null) {
+          notes.force.push(t('struct.viewport.spectrum.no-deformation'))
+        }
       } else if (caseResult === null) {
         // 有结果、但当前工况不在结果里：不画上一工况的图，也不显示提示。
         cloudValues = null
+        if (activeResponseSpectrumOf() !== null && L.isForceView(store.resultView)) {
+          // 反应谱只提供端力幅值表；带符号内力图没有定义。
+          notes.force.push(t('struct.viewport.spectrum.no-force-diagram'))
+        }
         if (store.resultView === 'frameStress') {
+          const reason =
+            typeof store.resultUnavailableReason === 'function'
+              ? store.resultUnavailableReason('frameStress')
+              : null
           frameStressMessage =
-            store.frameStressError !== null
+            typeof reason === 'string' && reason !== ''
+              ? t('struct.viewport.frameStress.error', { message: reason })
+              : store.frameStressError !== null
               ? t('struct.viewport.frameStress.error', { message: store.frameStressError })
               : t('struct.viewport.frameStress.empty')
         }
@@ -6049,10 +6070,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const built = rebuildInternalForces(caseResult, store.resultView)
         wireFrame = built?.wire ?? null
       } else if (store.resultView === 'stress') {
-        cloudValues = readCloudValues()
+        // ADR-0075：反应谱 / 组合包络不提供应力（含 von Mises）。
+        cloudValues =
+          activeEnvelopeOf() !== null || activeResponseSpectrumOf() !== null
+            ? null
+            : readCloudValues()
       } else if (store.resultView === 'frameStress') {
-        const built = rebuildFrameStress()
-        wireFrame = built?.wire ?? null
+        // 反应谱 / 组合包络不提供框架应力：不画上一份应力云图，明确说明原因。
+        if (activeEnvelopeOf() !== null || activeResponseSpectrumOf() !== null) {
+          const reason =
+            typeof store.resultUnavailableReason === 'function'
+              ? store.resultUnavailableReason('frameStress')
+              : null
+          frameStressMessage =
+            typeof reason === 'string' && reason !== ''
+              ? t('struct.viewport.frameStress.error', { message: reason })
+              : t('struct.viewport.frameStress.empty')
+        } else {
+          const built = rebuildFrameStress()
+          wireFrame = built?.wire ?? null
+        }
       }
 
       // 线框模式：所有结果图元写进同一对可复用对象；实体模式仍逐构件建。
@@ -6369,8 +6406,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           title: legend.title,
           ticks,
           gradient: legendGradientFor(range),
-          // 非退化时最大/最小值已在刻度里，脚注只留给退化说明。
-          note: legend.degenerate ? legend.rightText : '',
+          // 非退化时最大/最小值已在刻度里，脚注只留给退化说明；
+          // 组合包络（含 RSA）必须显式标注"逐分量取最不利"，不能冒充真实受力状态。
+          note: [
+            legend.degenerate ? legend.rightText : '',
+            activeEnvelopeOf() !== null
+              ? t('struct.viewport.envelope.deformation-note')
+              : '',
+          ]
+            .filter((text) => text !== '')
+            .join(' · '),
         })
       } else if (store.resultView === 'stress' && cloudValues !== null && anyResultCategoryVisible()) {
         const sFactor = stressFactor()
@@ -6477,6 +6522,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const lines = []
       if (store.documentError !== null && store.showLoads) lines.push(`荷载/截面数据：${store.documentError}`)
       if (frameStressMessage !== null) lines.push(frameStressMessage)
+      // ADR-0075：组合包络的变形 / 内力图使用 governing 支，必须显式标注
+      // "逐分量取最不利"，不能读成单一时刻的真实受力状态。
+      if (activeEnvelopeOf() !== null) {
+        if (store.resultView === 'deformation') {
+          lines.push(t('struct.viewport.envelope.deformation-note'))
+        } else if (L.isForceView(store.resultView)) {
+          lines.push(t('struct.viewport.envelope.force-note'))
+        }
+      }
       if (store.resultView === 'resultColor') {
         // 通用结果云图：无结果/过期/未选提供者的原因由 provider 或基础侧给出；
         // 选中构件的值单独一行（用户要求"悬停/选中显示构件值"）。

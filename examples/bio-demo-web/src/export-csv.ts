@@ -42,7 +42,11 @@ import type { DerivationResult } from '@building-in-one/bio-struct-model'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { sectionMaterialName } from './struct-v8.ts'
-import type { SerializedCaseOutcome, SerializedCaseResult } from './serialized-result.ts'
+import type {
+  SerializedCaseOutcome,
+  SerializedCaseResult,
+  SerializedEnvelopeCaseResult,
+} from './serialized-result.ts'
 
 /* ─────────────────────────── 对外错误形状 ─────────────────────────── */
 
@@ -97,7 +101,9 @@ export interface StructSnapshotLike {
     | {
         readonly result: {
           readonly cases: Readonly<Record<string, SerializedCaseOutcome>>
-          readonly combinations?: Readonly<Record<string, SerializedCaseResult>>
+          readonly combinations?: Readonly<
+            Record<string, SerializedCaseResult | SerializedEnvelopeCaseResult>
+          >
         }
       }
     | undefined
@@ -128,7 +134,9 @@ export function exportableCasesOf(
   result:
     | {
         readonly cases: Readonly<Record<string, SerializedCaseOutcome>>
-        readonly combinations?: Readonly<Record<string, SerializedCaseResult>>
+        readonly combinations?: Readonly<
+          Record<string, SerializedCaseResult | SerializedEnvelopeCaseResult>
+        >
       }
     | undefined,
 ): Record<string, CaseResultLike> {
@@ -141,7 +149,10 @@ export function exportableCasesOf(
     if (isExportableOutcome(outcome)) cases[name] = outcome
   }
   for (const [name, combination] of Object.entries(result.combinations ?? {})) {
-    cases[name] = combination
+    // ADR-0075：含 RSA 组合是逐分量 min/max 包络；CSV 的 complete envelope
+    // 语义后续另派。这里显式跳过，不把 governing 冒充普通静力组合。
+    if ((combination as { readonly kind?: unknown }).kind === 'envelope') continue
+    cases[name] = combination as SerializedCaseResult
   }
   return cases
 }
@@ -335,19 +346,45 @@ export function resultsCsv(
   }
 
   const result = snapshot.run?.result
+  const requestedCombination =
+    caseName === '' ? undefined : result?.combinations?.[caseName]
+  if (
+    requestedCombination !== undefined &&
+    'kind' in requestedCombination &&
+    requestedCombination.kind === 'envelope'
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: 'envelope-export-unsupported',
+        message:
+          `组合「${caseName}」是含反应谱的逐分量 min/max 包络（ADR-0075）：` +
+          'CSV 的 min/max 与 governing 导出语义尚未接入；' +
+          '不会把 governing 冒充普通静力组合的四表结果。',
+        field: 'case',
+      },
+    }
+  }
   const cases = exportableCasesOf(result)
   if (Object.keys(cases).length === 0) {
     const hasAnyResult =
       result !== undefined &&
       (Object.keys(result.cases).length > 0 ||
         Object.keys(result.combinations ?? {}).length > 0)
+    const hasEnvelope =
+      result !== undefined &&
+      Object.values(result.combinations ?? {}).some(
+        (combination) => 'kind' in combination && combination.kind === 'envelope',
+      )
     if (hasAnyResult) {
       return {
         ok: false,
         error: {
           code: 'no-exportable-case',
-          message:
-            '当前结果只有模态 / 屈曲 / 时程 / 反应谱等非静力结果：CSV 结果表只支持静力工况与组合。',
+          message: hasEnvelope
+            ? '当前结果只有含反应谱的逐分量 min/max 包络（ADR-0075）：' +
+              'CSV 包络导出语义尚未接入；不会把 governing 冒充普通静力组合。'
+            : '当前结果只有模态 / 屈曲 / 时程 / 反应谱等非静力结果：CSV 结果表只支持静力工况与组合。',
           field: 'case',
         },
       }

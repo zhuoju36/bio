@@ -23,6 +23,7 @@
 import {
   buildCaseGraphFrom,
   combineCaseResults,
+  combineCaseResultsWithResponseSpectrum,
   continuationChainClassOf,
   continuationChainsFrom,
   hashAnalysisModel,
@@ -40,6 +41,8 @@ import type {
   CaseStatus,
   CaseStatusTable,
   ChainSolveResult,
+  EnvelopeCaseResult,
+  SpectrumOutcome,
   SolveOptions,
   SolveResult,
   StructSolverService,
@@ -213,7 +216,10 @@ export async function runAnalysis(
   const statuses = statusTableOf(model)
   const problems: Record<string, CaseProblem> = Object.create(null) as Record<string, CaseProblem>
   const outcomes: Record<string, CaseOutcome> = Object.create(null) as Record<string, CaseOutcome>
-  const combinations: Record<string, CaseResult> = Object.create(null) as Record<string, CaseResult>
+  const combinations: Record<string, CaseResult | EnvelopeCaseResult> = Object.create(null) as Record<
+    string,
+    CaseResult | EnvelopeCaseResult
+  >
   const dependencies = directDependencies(model)
 
   const plan = planRun(graph, statuses, requested)
@@ -516,23 +522,32 @@ export async function runAnalysis(
       problems[name] = problemOf(
         'not-run',
         'combination-skipped',
-        `组合 ${JSON.stringify(name)} 的 kind=srss：SRSS 只对模态 / 反应谱结果有意义，` +
-          '不能按 `CaseResult`（时域 / 静力量）合成；请改用 linear-add / absolute-add / envelope。',
+        `组合 ${JSON.stringify(name)} 的 kind=srss：SRSS 只对模态结果有意义，` +
+          '不能按 `CaseResult`（时域 / 静力量）合成；反应谱当前只允许参与 linear-add ' +
+          '（ADR-0075），srss 引用 RSA 的语义尚未定义。请改用 linear-add / absolute-add / envelope。',
       )
       continue
     }
-    const sources: Record<string, CaseResult> = {}
+    const staticSources: Record<string, CaseResult> = Object.create(null) as Record<string, CaseResult>
+    const spectrumSources: Record<string, SpectrumOutcome> = Object.create(null) as Record<
+      string,
+      SpectrumOutcome
+    >
     const notFinished: string[] = []
-    const noStaticResult: string[] = []
+    const noSupportedResult: string[] = []
     for (const caseName of Object.keys(combination.factors)) {
       const outcome = outcomes[caseName]
       if (statuses[caseName] !== 'finished' || outcome === undefined) {
         notFinished.push(caseName)
         continue
       }
+      if (outcome.kind === 'response-spectrum') {
+        setOwnEntry(spectrumSources, caseName, outcome.responseSpectrum)
+        continue
+      }
       const result = staticResultOf(outcome)
-      if (result === undefined) noStaticResult.push(caseName)
-      else sources[caseName] = result
+      if (result === undefined) noSupportedResult.push(caseName)
+      else setOwnEntry(staticSources, caseName, result)
     }
     if (notFinished.length > 0) {
       problems[name] = problemOf(
@@ -544,18 +559,41 @@ export async function runAnalysis(
       )
       continue
     }
-    if (noStaticResult.length > 0) {
+    if (Object.keys(spectrumSources).length > 0 && combination.kind !== 'linear-add') {
+      problems[name] = problemOf(
+        'not-run',
+        'combination-skipped',
+        `组合 ${JSON.stringify(name)} 被跳过：kind=${combination.kind} 引用了反应谱工况 ` +
+          `${Object.keys(spectrumSources).map((caseName) => JSON.stringify(caseName)).join('、')}。` +
+          'ADR-0075 当前只允许反应谱参与 linear-add 组合（min = S − R、max = S + R）；' +
+          'absolute-add / envelope / srss 引用 RSA 的语义尚未定义，显式拒绝。',
+      )
+      continue
+    }
+    if (noSupportedResult.length > 0) {
       problems[name] = problemOf(
         'not-run',
         'combination-skipped',
         `组合 ${JSON.stringify(name)} 被跳过：工况 ` +
-          `${noStaticResult.map((caseName) => JSON.stringify(caseName)).join('、')} ` +
-          '没有静力类结果（模态 / 屈曲 / 时程 / 反应谱 / 阶段结果不能按位移叠加）。',
+          `${noSupportedResult.map((caseName) => JSON.stringify(caseName)).join('、')} ` +
+          '没有静力类结果（模态 / 屈曲 / 时程 / 阶段结果不能按位移叠加；' +
+          '反应谱只能以 linear-add 的幅值包络参与，不能当静力结果）。',
       )
       continue
     }
     try {
-      setOwnEntry(combinations, name, combineCaseResults(combination, sources))
+      if (Object.keys(spectrumSources).length > 0) {
+        setOwnEntry(
+          combinations,
+          name,
+          combineCaseResultsWithResponseSpectrum(combination, {
+            staticResults: staticSources,
+            spectra: spectrumSources,
+          }),
+        )
+      } else {
+        setOwnEntry(combinations, name, combineCaseResults(combination, staticSources))
+      }
     } catch (error) {
       problems[name] = problemOf('not-run', 'combination-skipped', describeError(error))
     }

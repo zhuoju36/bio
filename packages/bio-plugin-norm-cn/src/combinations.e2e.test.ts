@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { caseResultOf } from '@building-in-one/bio-struct-analysis'
+import { caseResultOf, isEnvelopeCaseResult } from '@building-in-one/bio-struct-analysis'
 import type { SolveResult } from '@building-in-one/bio-struct-analysis'
 import { newGuid } from '@building-in-one/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION_COORDINATE } from '@building-in-one/bio-struct-analysis'
@@ -192,8 +192,12 @@ function sumReactions(reactions: Float64Array, dof: number): number {
 
 function reactionsOf(run: { readonly result: SolveResult }, name: string): Float64Array {
   // v4：组合结果在 `combinations`，工况在 `cases`（按 kind 判别）。
+  const combination = run.result.combinations[name]
   const reactions =
-    caseResultOf(run.result, name)?.reactions ?? run.result.combinations[name]?.reactions
+    caseResultOf(run.result, name)?.reactions ??
+    (combination !== undefined && !isEnvelopeCaseResult(combination)
+      ? combination.reactions
+      : undefined)
   if (reactions === undefined) throw new Error(`工况 ${name} 没有反力结果`)
   return reactions
 }

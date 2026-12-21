@@ -2617,11 +2617,13 @@ test('struct.run：response-spectrum 只给用了多少阶/累计参与比/合�
           combinedScalar: 0.011,
           combos: Float64Array.from([0.011, 0, 0, 0, 0, 0]),
           maxDisplacement: 0.011,
+          amplitude: { omissions: [] },
         },
       ],
       directionalFactors: [{ dir: 0, factor: 1 }],
       combined: Float64Array.from([0.011, 0, 0.006, 0, 0, 0]),
       warnings: ['方向 Y 用 3 阶的累计质量参与比 0.9100 < 目标 0.9000'],
+      amplitude: { omissions: [] },
     }, provenance: {
       solverId: 'fake',
       solverVersion: '0.0.0-test',

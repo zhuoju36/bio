@@ -565,6 +565,16 @@ export const structMessages = {
     'struct.result.option.bucklingModeFactor': '屈曲模态 第 {n} 阶 · λ = {factor}',
     'struct.result.option.nonlinearStep': '荷载步 第 {n} 步 · λ = {factor}',
     'struct.result.option.nonlinearStepNoFactor': '荷载步 第 {n} 步',
+    // ADR-0075：反应谱只有正幅值；含 RSA 的组合是逐分量 min/max 包络。
+    'struct.result.option.spectrumAmplitude': '幅值 / 包络',
+    'struct.result.option.envelope': '包络（逐分量取最不利）',
+    'struct.result.reason.response-spectrum-no-deformation':
+      '反应谱工况只有正幅值（位移 / 端力 / 反力），不提供带符号变形；带符号包络请选择含反应谱的组合工况',
+    'struct.result.reason.response-spectrum-no-stress':
+      '反应谱工况不提供应力 / 冯米斯应力（只提供位移、端力、反力幅值）',
+    'struct.result.reason.envelope-no-stress':
+      '组合包络（含反应谱）不提供应力 / 冯米斯应力（按分量 min/max 使用）',
+    'struct.result.stress-unavailable': '当前结果类型不提供应力 / 冯米斯应力',
     // 变形视图的「原始构形」开关（默认关，与统一下拉同组）。
     'struct.result.undeformed': '显示原始',
     'struct.result.undeformed.shown': '已显示原始',
@@ -861,6 +871,15 @@ export const structMessages = {
     'struct.viewport.frameStress.error': '框架应力：{message}',
     'struct.viewport.frameStress.no-members':
       '框架应力：模型里没有可着色的框架构件（跳过 {skipped} 个单元）',
+    // ADR-0075：含 RSA 的组合包络用 governing 支显示，不能冒充单一时刻受力状态。
+    'struct.viewport.envelope.deformation-note':
+      '组合包络（逐分量取最不利）— 不代表单一时刻受力状态',
+    'struct.viewport.envelope.force-note':
+      '内力图按组合包络 governing 支绘制（逐分量取最不利），不代表单一时刻受力状态',
+    'struct.viewport.spectrum.no-deformation':
+      '反应谱工况只有正幅值，不显示缩放变形；带符号包络请选择含反应谱的组合工况',
+    'struct.viewport.spectrum.no-force-diagram':
+      '反应谱工况只提供端力幅值表，不画带符号内力图；幅值见结果面板 / 结果表',
     // ── 通用结果云图（P326；由其它插件注册 provider）──────────────────
     'struct.viewport.resultColor.no-provider':
       '结果云图：没有已注册的结果提供者（启用对应插件后这里会出现按钮）',
@@ -1183,6 +1202,15 @@ export const structMessages = {
     'struct.result.option.bucklingModeFactor': 'Buckling mode {n} · λ = {factor}', // needs-review
     'struct.result.option.nonlinearStep': 'Load step {n} · λ = {factor}', // needs-review
     'struct.result.option.nonlinearStepNoFactor': 'Load step {n}', // needs-review
+    'struct.result.option.spectrumAmplitude': 'Amplitude / envelope', // needs-review
+    'struct.result.option.envelope': 'Envelope (component-wise worst case)', // needs-review
+    'struct.result.reason.response-spectrum-no-deformation':
+      'Response-spectrum cases only provide positive amplitudes (displacement / end forces / reactions) and no signed deformation; choose a combination containing the spectrum for signed envelopes', // needs-review
+    'struct.result.reason.response-spectrum-no-stress':
+      'Response-spectrum cases do not provide stress / von Mises stress (only displacement, end-force and reaction amplitudes)', // needs-review
+    'struct.result.reason.envelope-no-stress':
+      'Combination envelopes (containing a response spectrum) do not provide stress / von Mises stress (use component min / max)', // needs-review
+    'struct.result.stress-unavailable': 'Stress / von Mises stress is not available for this result type', // needs-review
     'struct.result.undeformed': 'Show original', // needs-review
     'struct.result.undeformed.shown': 'Original shown', // needs-review
     'struct.result.undeformed.hidden': 'Original hidden (deformed only)', // needs-review
@@ -1455,6 +1483,14 @@ export const structMessages = {
     'struct.viewport.frameStress.empty': 'Frame stress: no frame-stress data for the current case', // needs-review
     'struct.viewport.frameStress.error': 'Frame stress: {message}', // needs-review
     'struct.viewport.frameStress.no-members': 'Frame stress: no colour-able frame members in the model ({skipped} elements skipped)', // needs-review
+    'struct.viewport.envelope.deformation-note':
+      'Combination envelope (component-wise worst case) — does not represent a single time of loading', // needs-review
+    'struct.viewport.envelope.force-note':
+      'Internal-force diagram drawn from the governing branch of the combination envelope (component-wise worst case); it does not represent a single time of loading', // needs-review
+    'struct.viewport.spectrum.no-deformation':
+      'Response-spectrum cases only have positive amplitudes; no scaled deformation is shown. Choose a combination containing the spectrum for signed envelopes', // needs-review
+    'struct.viewport.spectrum.no-force-diagram':
+      'Response-spectrum cases only provide end-force amplitude tables, not signed internal-force diagrams; see the results panel / table for amplitudes', // needs-review
     'struct.viewport.resultColor.no-provider':
       'Result contour: no result provider is registered (enable the matching plugin)', // needs-review
     'struct.viewport.resultColor.empty': 'Result contour: {label} has no available result', // needs-review

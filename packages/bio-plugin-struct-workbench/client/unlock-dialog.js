@@ -28,6 +28,7 @@
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
+import { isEnvelopeEntry, isRecord, isResponseSpectrumEntry } from './result-outcomes.js'
 
 /** 对话框 id：同一窗口只开一个（`openDialog` 的契约）。 */
 export const UNLOCK_DIALOG_ID = 'struct.model.unlock-confirm'
@@ -49,6 +50,8 @@ export const UNLOCK_CASE_NAME_LIMIT = 5
  *   bucklingFactorCount: number,
  *   hasBuckling: boolean,
  *   timeHistoryNames: string[],
+ *   spectrumNames: string[],
+ *   envelopeNames: string[],
  *   hasAny: boolean,
  * }}
  */
@@ -69,8 +72,21 @@ export function describeResultSet(run, options = {}) {
   // 不把它们重复列成工况条目。没有兼容旧顶层 modal / buckling / timeHistories。
   const caseNames = [
     ...caseEntries.filter(([, entry]) => staticKind(entry)).map(([name]) => name),
-    ...(isRecord(record.combinations) ? Object.keys(record.combinations) : []),
+    ...(isRecord(record.combinations)
+      ? Object.entries(record.combinations)
+          .filter(([, entry]) => !isEnvelopeEntry(entry))
+          .map(([name]) => name)
+      : []),
   ]
+  // ADR-0075：反应谱工况与含 RSA 的组合包络有各自的结果语义，单独列出并标注。
+  const spectrumNames = caseEntries
+    .filter(([, entry]) => isResponseSpectrumEntry(entry))
+    .map(([name]) => name)
+  const envelopeNames = isRecord(record.combinations)
+    ? Object.entries(record.combinations)
+        .filter(([, entry]) => isEnvelopeEntry(entry))
+        .map(([name]) => name)
+    : []
   const timeHistoryNames = caseEntries
     .filter(([, entry]) => isRecord(entry) && entry.kind === 'time-history')
     .map(([name]) => name)
@@ -101,14 +117,12 @@ export function describeResultSet(run, options = {}) {
     bucklingFactorCount,
     hasBuckling,
     timeHistoryNames,
+    spectrumNames,
+    envelopeNames,
     hasAny:
       caseEntries.length > 0 ||
       (isRecord(record.combinations) && Object.keys(record.combinations).length > 0),
   }
-}
-
-function isRecord(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 function arrayLength(value) {
@@ -168,6 +182,24 @@ export function unlockDialogText(description) {
     lines.push(
       t('workbench.lock.unlock-time-history', {
         count: description.timeHistoryNames.length,
+        names: shown.join('、'),
+      }),
+    )
+  }
+  if (description.spectrumNames.length > 0) {
+    const shown = description.spectrumNames.slice(0, UNLOCK_CASE_NAME_LIMIT)
+    lines.push(
+      t('workbench.lock.unlock-spectrum', {
+        count: description.spectrumNames.length,
+        names: shown.join('、'),
+      }),
+    )
+  }
+  if (description.envelopeNames.length > 0) {
+    const shown = description.envelopeNames.slice(0, UNLOCK_CASE_NAME_LIMIT)
+    lines.push(
+      t('workbench.lock.unlock-envelope', {
+        count: description.envelopeNames.length,
         names: shown.join('、'),
       }),
     )

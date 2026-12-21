@@ -8,7 +8,7 @@ import {
   FORMAT_VERSION,
   hashAnalysisModel,
 } from '@building-in-one/bio-struct-analysis'
-import { caseResultOf } from '@building-in-one/bio-struct-analysis'
+import { caseResultOf, isEnvelopeCaseResult } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisModel, SolveResult } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { FemrsSolver, createNodeLoader } from '@building-in-one/bio-struct-solver-femrs'
@@ -209,10 +209,18 @@ test('真机：As=∞ 复现迁移前的 Euler 基准（退化路径等价旧内
     const timoshenko = await solver.solve(modelOf(workspace, false))
 
     for (const baseline of EULER_ERA_BASELINES.filter((item) => item.workspace === workspace)) {
+      const eulerCombination = euler.combinations[baseline.caseName]
+      const timoshenkoCombination = timoshenko.combinations[baseline.caseName]
       const eulerCase =
-        caseResultOf(euler, baseline.caseName) ?? euler.combinations[baseline.caseName]
+        caseResultOf(euler, baseline.caseName) ??
+        (eulerCombination !== undefined && !isEnvelopeCaseResult(eulerCombination)
+          ? eulerCombination
+          : undefined)
       const timoshenkoCase =
-        caseResultOf(timoshenko, baseline.caseName) ?? timoshenko.combinations[baseline.caseName]
+        caseResultOf(timoshenko, baseline.caseName) ??
+        (timoshenkoCombination !== undefined && !isEnvelopeCaseResult(timoshenkoCombination)
+          ? timoshenkoCombination
+          : undefined)
       assert.ok(eulerCase !== undefined && timoshenkoCase !== undefined, `${workspace}/${baseline.caseName} 应有结果`)
 
       const eulerMaxU = maxAbs(eulerCase.displacements)

@@ -1857,6 +1857,14 @@ function checkResponseSpectrumDirections(raw: unknown, add: AddIssue): void {
           `directions[${index}].factor=${describeValue(factor)} 非法：多方向合成系数必须是有限数。`,
           'analysisOptions',
         )
+      } else if (factor < 0) {
+        add(
+          'analysis-options-response-spectrum-factor-negative',
+          `directions[${index}].factor=${String(factor)} 非法：反应谱结果按正幅值合成，` +
+            '多方向合成系数必须 ≥ 0（ADR-0075）。负系数会破坏"RSA 工况只有正幅值"的语义；' +
+            '如需方向性 ± 包络，请建立含该 RSA 工况的 linear-add 组合。',
+          'analysisOptions',
+        )
       } else if (factor === 0) {
         add(
           'analysis-options-response-spectrum-factor-zero',

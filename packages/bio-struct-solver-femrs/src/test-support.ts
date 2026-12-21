@@ -19,7 +19,11 @@
  * 从而让 `git diff` 里"数值期望没有被改动"是可机械核对的。
  */
 import type { CaseOutcome, CaseResult, SolveResult } from '@building-in-one/bio-struct-analysis'
-import { firstOutcomeOfKind, staticResultOf } from '@building-in-one/bio-struct-analysis'
+import {
+  firstOutcomeOfKind,
+  isEnvelopeCaseResult,
+  staticResultOf,
+} from '@building-in-one/bio-struct-analysis'
 
 /** 旧式结果视图（测试断言按它读）。 */
 export interface LegacySolveResult {
@@ -56,7 +60,9 @@ export function toLegacyResult(result: SolveResult): LegacySolveResult {
   // v4 把组合结果拆到 `combinations`；旧式视图（以及这些数值回归测试）按
   // "工况名可索引的 CaseResult"读，合并回来才是等价投影。
   for (const [name, combination] of Object.entries(result.combinations)) {
-    setOwn(name, combination)
+    // 旧式视图没有双值包络；这里只投影 governing 供既有数值回归读取，
+    // 不是生产语义（ADR-0075 的 min/max 仍留在 SolveResult.combinations）。
+    setOwn(name, isEnvelopeCaseResult(combination) ? combination.governing : combination)
   }
   return {
     cases,

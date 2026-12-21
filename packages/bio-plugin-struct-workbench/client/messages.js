@@ -82,6 +82,9 @@ export const workbenchMessages = {
     'workbench.rigid-link.scope-note': '实体-框架只能约束平动：实体没有转动刚度，绑转动也不传递弯矩（仍等价铰接）。需要弯矩刚接请用多点运动学 MPC（θ=(u_a−u_b)/h）。',
     'workbench.case.kind.load-case': '工况',
     'workbench.case.kind.combination': '组合',
+    'workbench.case.kind.combination-envelope': '组合包络',
+    'workbench.case.kind.response-spectrum': '反应谱',
+    'workbench.case.kind.combination-rejected': '组合（未生成：{reason}）',
     'workbench.case.kind.stage': '阶段',
     'workbench.case.selector-title': '工况 / 组合（只列已完成且有结果的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）',
     'workbench.group.file': '文件',
@@ -172,6 +175,8 @@ export const workbenchMessages = {
     'workbench.lock.unlock-buckling': '屈曲分析结果（{count} 个屈曲因子）',
     'workbench.lock.unlock-buckling-unknown': '屈曲分析结果',
     'workbench.lock.unlock-time-history': '时程结果 {count} 条：{names}',
+    'workbench.lock.unlock-spectrum': '反应谱结果 {count} 条：{names}（位移 / 端力 / 反力幅值）',
+    'workbench.lock.unlock-envelope': '组合包络 {count} 条：{names}（逐分量 min / max）',
     'workbench.lock.unlock-warning': '解锁会删除当前全部求解结果，且不可撤销。',
     'workbench.lock.unlock-confirm': '解锁并删除结果',
     'workbench.lock.unlock-no-facade':
@@ -1395,7 +1400,7 @@ export const workbenchMessages = {
     'workbench.selected-results.select-case': '请先在结果页工况下拉里选择一个工况',
     'workbench.selected-results.unsupported':
       '当前是模态/屈曲/时程/施工阶段结果，单构件/节点结果面板暂只支持静力工况；' +
-      '请切到静力工况或结果表',
+      '请切到静力、反应谱或组合包络工况，或使用结果表',
     'workbench.selected-results.member.title': '构件 #{id}',
     'workbench.selected-results.member.title-named': '构件 #{id} · {name}',
     'workbench.selected-results.node.title': '结点 #{id}',
@@ -1463,6 +1468,47 @@ export const workbenchMessages = {
       '结果数据不完整：求解器没有返回 cases。',
     'workbench.selected-results.case-missing':
       '结果里没有工况「{case}」；请重新选择工况或重新求解。',
+    'workbench.selected-results.case-rejected':
+      '工况 / 组合「{case}」未生成：{reason}',
+    'workbench.selected-results.envelope-kind': '组合包络',
+    'workbench.selected-results.spectrum-kind': '反应谱（幅值）',
+    'workbench.selected-results.envelope-note':
+      '组合包络（逐分量取最不利）：min / max 是逐分量极值，不对应单一时刻受力和变形状态；主控为绝对值较大的一支（并列取 max）。',
+    'workbench.selected-results.envelope-sources': '组合来源：{list}',
+    'workbench.selected-results.envelope-omission': '包络省略 {quantity}：{reason}',
+    'workbench.selected-results.envelope-cell': 'min {min} / max {max} · 主控 {governing}',
+    'workbench.selected-results.envelope-node-note':
+      '组合包络按逐分量 min / max 显示；主控为绝对值较大的一支，不代表单一时刻状态。',
+    'workbench.selected-results.envelope-invalid': '组合包络结果形状无法识别，无法读取 min / max。',
+    'workbench.selected-results.envelope-no-end-forces':
+      '组合包络未提供端力数据（end-forces 未恢复），不显示假零表。',
+    'workbench.selected-results.envelope-no-displacements':
+      '组合包络未提供位移数据（displacements 缺失），不显示假零表。',
+    'workbench.selected-results.envelope-no-reactions':
+      '组合包络未提供反力数据（reactions 缺失），不显示假零表。',
+    'workbench.selected-results.envelope-branch-mismatch':
+      '组合包络的 min / max 分支数组长度不一致，无法按分量对应。',
+    'workbench.selected-results.min': 'min',
+    'workbench.selected-results.max': 'max',
+    'workbench.selected-results.governing': '主控',
+    'workbench.selected-results.spectrum-invalid':
+      '反应谱结果缺少 responseSpectrum / amplitude，无法读取幅值。',
+    'workbench.selected-results.spectrum-no-end-forces':
+      '反应谱未提供端力幅值（end-forces 未恢复），不显示假零表。',
+    'workbench.selected-results.spectrum-no-reactions':
+      '反应谱未提供反力幅值（reactions 未恢复），不显示假零表。',
+    'workbench.selected-results.spectrum-amplitude-note':
+      '反应谱端力是正幅值（非带符号内力）；按分量下标展示，不做截面符号换算。',
+    'workbench.selected-results.spectrum-force-summary-note':
+      '非局部 12 元组端力幅值只给最大绝对值摘要，不按框架端六分量解释。',
+    'workbench.selected-results.spectrum-displacement-note':
+      '反应谱位移为正幅值；不提供带符号变形（带符号包络请选择含反应谱的组合）。',
+    'workbench.selected-results.spectrum-reactions-note':
+      '反力振幅为正幅值；只列出 reactionDofs 中的有效约束 DOF。',
+    'workbench.selected-results.spectrum-reaction-omitted':
+      '以下约束 DOF 的反力被省略，不显示为真实反力 0：{labels}（{reason}）',
+    'workbench.selected-results.spectrum-summary': '反应谱：{text}',
+    'workbench.selected-results.spectrum-warning': '反应谱警告：{text}',
     'workbench.selected-results.no-cases':
       '这次结果没有任何可显示的静力工况结果；请选择静力工况或重新求解。',
     'workbench.selected-results.case-result-bad':
@@ -1741,6 +1787,20 @@ export const workbenchMessages = {
     'workbench.tables.node-index': '结点 {index}',
     'workbench.tables.element-id': '单元 #{id}',
     'workbench.tables.moment-missing-note': '最大弯矩显示 —：结果没有逐单元端力（localEndForces），或端力表形状无法识别。',
+    'workbench.tables.case-label.response-spectrum': '{name} · 反应谱（幅值）',
+    'workbench.tables.case-label.envelope': '{name} · 组合包络',
+    'workbench.tables.envelope-cell': 'min {min} / max {max} · 主控 {governing}',
+    'workbench.tables.envelope-note':
+      '组合包络（逐分量取最不利）：单元格 min / max 为两分支的极值，主控取绝对值较大的一支；不代表单一时刻受力状态。',
+    'workbench.tables.envelope-invalid': '组合包络结果形状无法识别。',
+    'workbench.tables.envelope-omission': '组合包络省略 {quantity}：{reason}',
+    'workbench.tables.spectrum-note':
+      '反应谱工况显示位移 / 端力 / 反力正幅值（不是带符号静力结果）；带符号包络请看含反应谱的组合包络。',
+    'workbench.tables.spectrum-invalid': '反应谱结果缺少 responseSpectrum。',
+    'workbench.tables.spectrum-no-displacement': '反应谱结果缺少 combined 位移幅值。',
+    'workbench.tables.spectrum-no-amplitude': '反应谱结果缺少 amplitude（端力 / 反力幅值）。',
+    'workbench.tables.spectrum-no-end-forces': '反应谱未提供端力幅值（end-forces）。',
+    'workbench.tables.spectrum-no-reactions': '反应谱未提供反力幅值（reactions）。',
     'workbench.tables.location-note': '位置按求解结果中的结点序号（不是模型树编号）；最大弯矩位置为单元号。',
     'workbench.tables.no-case-title': '求解器没有返回工况结果',
     'workbench.tables.no-case-hint': '不能据此认为"没有位移/反力"；请检查荷载工况后重新计算。',
@@ -2366,6 +2426,8 @@ export const workbenchMessages = {
     'workbench.combination.factor-zero': "第 {index} 个分项的系数是 0：等于不参与组合，会在结果里静默消失。",
     'workbench.combination.linear-add-nonlinear': "linear-add（线性叠加）不能引用{type}工况 {case}：非线性 / 时程结果不能按系数叠加，叠加在物理上无效（ADR-0024 §4 定为 error，不是 warning）。请改用 envelope / absolute-add 取包络，或把两条工况改写成串联（continuesFrom）。",
     'workbench.combination.srss-nonmodal': "srss（平方和开方）只能引用模态 / 反应谱工况，{case} 是{type}工况；静力结果取平方和没有物理意义。请改用 linear-add / envelope，或改引用模态 / 反应谱工况。",
+    'workbench.combination.rsa-only-linear-add':
+      "反应谱工况 {case} 只能参与 linear-add 组合；当前组合类型是 {kind}，absolute-add / envelope / srss 引用 RSA 的语义尚未定义，已拒绝。请改用 linear-add，或移除该反应谱项。",
     'workbench.combination.dialog.new-title': "新建荷载组合",
     'workbench.combination.dialog.edit-title': "编辑荷载组合 · {name}",
     'workbench.combination.dialog.title': "定义荷载组合",
@@ -2493,6 +2555,8 @@ export const workbenchMessages = {
     'workbench.file.export-title': "导出结果 CSV：选择工况",
     'workbench.file.export-no-facade': "当前宿主没有对话框能力，无法选择导出工况；请在地址栏直接请求 `/api/struct/export/results.csv?case=<工况名>`。",
     'workbench.file.case-label': "工况",
+    'workbench.file.case-option.response-spectrum': "{name} · 反应谱（幅值）",
+    'workbench.file.case-option.envelope': "{name} · 组合包络",
     'workbench.file.export-note': "共 {count} 个工况；导出的数字与界面上显示的同一份结果同源。",
     'workbench.file.export-confirm': "下载 CSV",
     'workbench.file.library-title': "库导入",
@@ -3333,6 +3397,9 @@ export const workbenchMessages = {
     'workbench.rigid-link.scope-note': 'Solid-frame ties can only constrain translations: solids have no rotational stiffness, so binding rotations does not transfer moment (still a hinge). For moment-rigid connection use multi-point kinematics θ=(u_a−u_b)/h.', // needs-review
     'workbench.case.kind.load-case': 'Case', // needs-review
     'workbench.case.kind.combination': 'Combination', // needs-review
+    'workbench.case.kind.combination-envelope': 'Combination envelope', // needs-review
+    'workbench.case.kind.response-spectrum': 'Response spectrum', // needs-review
+    'workbench.case.kind.combination-rejected': 'Combination (not produced: {reason})', // needs-review
     'workbench.case.kind.stage': 'Stage', // needs-review
     'workbench.case.selector-title': 'Case / combination (only cases that are finished and have results are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason)', // needs-review
     'workbench.group.file': 'File', // needs-review
@@ -3408,6 +3475,8 @@ export const workbenchMessages = {
     'workbench.lock.unlock-buckling': 'Buckling analysis result ({count} buckling factor(s))', // needs-review
     'workbench.lock.unlock-buckling-unknown': 'Buckling analysis result', // needs-review
     'workbench.lock.unlock-time-history': '{count} time-history result(s): {names}', // needs-review
+    'workbench.lock.unlock-spectrum': '{count} response-spectrum result(s): {names} (displacement / end-force / reaction amplitudes)', // needs-review
+    'workbench.lock.unlock-envelope': '{count} combination envelope(s): {names} (component-wise min / max)', // needs-review
     'workbench.lock.unlock-warning': 'Unlocking deletes all current analysis results. This cannot be undone.', // needs-review
     'workbench.lock.unlock-confirm': 'Unlock and delete results', // needs-review
     'workbench.lock.unlock-no-facade': 'This host provides no confirmation dialog (api.openDialog), so "delete results" cannot be confirmed; the model stays locked and results are unchanged.', // needs-review
@@ -4402,7 +4471,7 @@ export const workbenchMessages = {
     'workbench.selected-results.ambiguous-selection': 'Keep only one member or node selected',
     'workbench.selected-results.select-case': 'Choose a case in the results case dropdown first',
     'workbench.selected-results.unsupported':
-      'The current result is modal/buckling/time-history/staged analysis; the single-member/node panel supports static cases only. Switch to a static case or use the result table.',
+      'The current result is modal/buckling/time-history/staged analysis; the single-member/node panel supports static cases, response-spectrum results and combination envelopes. Switch to one of those or use the result table.',
     'workbench.selected-results.member.title': 'Member #{id}',
     'workbench.selected-results.member.title-named': 'Member #{id} · {name}',
     'workbench.selected-results.node.title': 'Node #{id}',
@@ -4473,6 +4542,47 @@ export const workbenchMessages = {
       'Incomplete result data: the solver returned no cases.',
     'workbench.selected-results.case-missing':
       'Case "{case}" is not in the result; choose another case or solve again.',
+    'workbench.selected-results.case-rejected':
+      'Case / combination "{case}" was not produced: {reason}',
+    'workbench.selected-results.envelope-kind': 'Combination envelope',
+    'workbench.selected-results.spectrum-kind': 'Response spectrum (amplitudes)',
+    'workbench.selected-results.envelope-note':
+      'Combination envelope (component-wise worst case): min / max are per-component extremes and do not correspond to a single time of loading or deformation; governing is the branch with the larger absolute value (ties go to max).',
+    'workbench.selected-results.envelope-sources': 'Combination sources: {list}',
+    'workbench.selected-results.envelope-omission': 'Envelope omission {quantity}: {reason}',
+    'workbench.selected-results.envelope-cell': 'min {min} / max {max} · governing {governing}',
+    'workbench.selected-results.envelope-node-note':
+      'Combination envelope shown as component-wise min / max; governing is the branch with the larger absolute value and does not represent a single time.',
+    'workbench.selected-results.envelope-invalid': 'Combination envelope shape is unrecognised; min / max cannot be read.',
+    'workbench.selected-results.envelope-no-end-forces':
+      'The combination envelope has no end forces (end-forces not recovered); no fake zero table is shown.',
+    'workbench.selected-results.envelope-no-displacements':
+      'The combination envelope has no displacements (displacements missing); no fake zero table is shown.',
+    'workbench.selected-results.envelope-no-reactions':
+      'The combination envelope has no reactions (reactions missing); no fake zero table is shown.',
+    'workbench.selected-results.envelope-branch-mismatch':
+      'The min / max branches of the combination envelope have different array lengths and cannot be paired component-wise.',
+    'workbench.selected-results.min': 'min',
+    'workbench.selected-results.max': 'max',
+    'workbench.selected-results.governing': 'Governing',
+    'workbench.selected-results.spectrum-invalid':
+      'The response-spectrum result lacks responseSpectrum / amplitude; amplitudes cannot be read.',
+    'workbench.selected-results.spectrum-no-end-forces':
+      'The response-spectrum result has no end-force amplitudes (end-forces not recovered); no fake zero table is shown.',
+    'workbench.selected-results.spectrum-no-reactions':
+      'The response-spectrum result has no reaction amplitudes (reactions not recovered); no fake zero table is shown.',
+    'workbench.selected-results.spectrum-amplitude-note':
+      'Response-spectrum end forces are positive amplitudes (not signed internal forces); shown by component index with no section sign conversion.',
+    'workbench.selected-results.spectrum-force-summary-note':
+      'Non-local-12-tuple end-force amplitudes only show a max-absolute summary, not beam-end components.',
+    'workbench.selected-results.spectrum-displacement-note':
+      'Response-spectrum displacements are positive amplitudes; no signed deformation is provided (choose a combination containing the spectrum for signed envelopes).',
+    'workbench.selected-results.spectrum-reactions-note':
+      'Reaction amplitudes are positive; only valid restrained DOFs in reactionDofs are listed.',
+    'workbench.selected-results.spectrum-reaction-omitted':
+      'Reactions omitted for these restrained DOFs (not real zero reactions): {labels} ({reason})',
+    'workbench.selected-results.spectrum-summary': 'Response spectrum: {text}',
+    'workbench.selected-results.spectrum-warning': 'Response-spectrum warning: {text}',
     'workbench.selected-results.no-cases':
       'This result has no displayable static case results; choose a static case or solve again.',
     'workbench.selected-results.case-result-bad':
@@ -4748,6 +4858,20 @@ export const workbenchMessages = {
     'workbench.tables.node-index': 'Node {index}', // needs-review
     'workbench.tables.element-id': 'Element #{id}', // needs-review
     'workbench.tables.moment-missing-note': 'Maximum bending moment shows —: the result has no per-element end forces (localEndForces), or the end-force table shape is unrecognised.', // needs-review
+    'workbench.tables.case-label.response-spectrum': '{name} · response spectrum (amplitudes)', // needs-review
+    'workbench.tables.case-label.envelope': '{name} · combination envelope', // needs-review
+    'workbench.tables.envelope-cell': 'min {min} / max {max} · governing {governing}', // needs-review
+    'workbench.tables.envelope-note':
+      'Combination envelope (component-wise worst case): the cell min / max are the branch extremes and governing is the larger absolute value; it does not represent a single loading state.', // needs-review
+    'workbench.tables.envelope-invalid': 'Combination envelope shape is unrecognised.', // needs-review
+    'workbench.tables.envelope-omission': 'Combination envelope omission {quantity}: {reason}', // needs-review
+    'workbench.tables.spectrum-note':
+      'Response-spectrum cases show positive displacement / end-force / reaction amplitudes (not signed static results); for signed envelopes pick a combination envelope containing the spectrum.', // needs-review
+    'workbench.tables.spectrum-invalid': 'The response-spectrum result lacks responseSpectrum.', // needs-review
+    'workbench.tables.spectrum-no-displacement': 'The response-spectrum result lacks the combined displacement amplitude.', // needs-review
+    'workbench.tables.spectrum-no-amplitude': 'The response-spectrum result lacks amplitude (end-force / reaction amplitudes).', // needs-review
+    'workbench.tables.spectrum-no-end-forces': 'The response-spectrum result has no end-force amplitudes (end-forces).', // needs-review
+    'workbench.tables.spectrum-no-reactions': 'The response-spectrum result has no reaction amplitudes (reactions).', // needs-review
     'workbench.tables.location-note': 'Locations are node indices from the solve result (not model-tree ids); the maximum-moment location is an element number.', // needs-review
     'workbench.tables.no-case-title': 'The solver returned no case results', // needs-review
     'workbench.tables.no-case-hint': 'This does not mean "no displacement/reaction"; check the load cases and recalculate.', // needs-review
@@ -5371,6 +5495,8 @@ export const workbenchMessages = {
     'workbench.combination.factor-zero': "The factor of item {index} is 0: it does not participate in the combination and silently vanishes from the results.", // needs-review
     'workbench.combination.linear-add-nonlinear': "linear-add (linear superposition) cannot reference a {type} case {case}: nonlinear / time-history results cannot be added by factor, and the addition is physically invalid (ADR-0024 §4 makes it an error, not a warning). Use envelope / absolute-add, or rewrite the two cases as a chain (continuesFrom).", // needs-review
     'workbench.combination.srss-nonmodal': "srss (square root of sum of squares) can only reference modal / response-spectrum cases; {case} is a {type} case, and a square root of sums of static results has no physical meaning. Use linear-add / envelope, or reference modal / response-spectrum cases.", // needs-review
+    'workbench.combination.rsa-only-linear-add':
+      "Response-spectrum case {case} can only participate in linear-add combinations; the current kind is {kind}, and the semantics of absolute-add / envelope / srss referencing RSA are not defined, so it is rejected. Use linear-add or remove the response-spectrum item.", // needs-review
     'workbench.combination.dialog.new-title': "New load combination", // needs-review
     'workbench.combination.dialog.edit-title': "Edit load combination · {name}", // needs-review
     'workbench.combination.dialog.title': "Define load combination", // needs-review
@@ -5495,6 +5621,8 @@ export const workbenchMessages = {
     'workbench.file.export-title': "Export results CSV: choose a case", // needs-review
     'workbench.file.export-no-facade': "The host provides no dialog capability, so the export case cannot be chosen; request `/api/struct/export/results.csv?case=<case name>` directly in the address bar.", // needs-review
     'workbench.file.case-label': "Case", // needs-review
+    'workbench.file.case-option.response-spectrum': "{name} · response spectrum (amplitudes)", // needs-review
+    'workbench.file.case-option.envelope': "{name} · combination envelope", // needs-review
     'workbench.file.export-note': "{count} cases; the exported numbers come from the same result as the UI.", // needs-review
     'workbench.file.export-confirm': "Download CSV", // needs-review
     'workbench.file.library-title': "Library import", // needs-review

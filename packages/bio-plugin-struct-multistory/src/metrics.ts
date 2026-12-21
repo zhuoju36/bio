@@ -44,7 +44,10 @@
  * （ADR-0018），本包不提供。
  */
 
-import { staticResultOf } from '@building-in-one/bio-struct-analysis'
+import {
+  isEnvelopeCaseResult,
+  staticResultOf,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
@@ -178,7 +181,12 @@ export function storeyDriftRatios(
   // v4 把组合结果拆到 `combinations`（ADR-0024 §2）。层间位移角对"组合工况"
   // 与"单工况"同权：旧形状里它们都在 `cases`，必须合并回来，否则组合层会被
   // 静默漏掉（用户看到"只有三个工况有指标"却查不出原因）。
+  const envelopeCombinationNames: string[] = []
   for (const [name, combination] of Object.entries(result.combinations ?? {})) {
+    if (isEnvelopeCaseResult(combination)) {
+      envelopeCombinationNames.push(name)
+      continue
+    }
     cases[name] = combination
   }
   const caseNames = Object.keys(cases)
@@ -203,6 +211,19 @@ export function storeyDriftRatios(
       continue
     }
     for (const group of storeys) results.push(storeyDriftRatio(group, model, displacements, caseName))
+  }
+  // ADR-0075：含 RSA 的组合是逐分量 min/max 包络，不是单一真实位移场；
+  // 层间位移角的包络语义后续另派，这里显式列出不纳入的组合（不静默少算）。
+  for (const caseName of envelopeCombinationNames) {
+    for (const group of storeys) {
+      results.push(
+        skipped(
+          group,
+          caseName,
+          '该组合是含反应谱的逐分量 min/max 包络（ADR-0075）：层间位移角暂不接入包络组合',
+        ),
+      )
+    }
   }
   return results
 }

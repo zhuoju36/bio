@@ -650,16 +650,63 @@ test('R5 正例：dt=0.01、steps=100；反例：dt≤0 / 非有限；steps 非�
 
 /* ── 规则 6：组合种类与工况类型 ──────────────────────────────────── */
 
-test('R6 正例：linear-add 引用线性工况、envelope 跨类型、srss 引用反应谱都通过', () => {
+test('R6 正例：linear-add 引用线性/反应谱工况、envelope 跨静力类型、srss 引用模态都通过', () => {
   const document = baseDocument(
     [linearCase('恒载工况'), nonlinearCase('推覆'), modalCase('模态'), spectrumCase('反应谱', '模态')],
     [
       { name: '线性叠加', kind: 'linear-add', factors: { 恒载工况: 1.2 } },
+      { name: '反应谱叠加', kind: 'linear-add', factors: { 反应谱: 1, 恒载工况: 0.2 } },
       { name: '包络', kind: 'envelope', factors: { 恒载工况: 1, 推覆: 1 } },
-      { name: '平方和', kind: 'srss', factors: { 反应谱: 1, 模态: 1 } },
+      { name: '平方和', kind: 'srss', factors: { 模态: 1 } },
     ],
   )
   assertOk(validateProjectDocument(document, REGISTRIES), '合法的组合种类组合')
+})
+
+test('R6 反例：absolute-add / envelope / srss 引用反应谱 → error（ADR-0075）', () => {
+  for (const kind of ['absolute-add', 'envelope', 'srss'] as const) {
+    const report = validateProjectDocument(
+      baseDocument(
+        [modalCase('模态'), spectrumCase('反应谱', '模态')],
+        [{ name: '错', kind, factors: { 反应谱: 1 } }],
+      ),
+      REGISTRIES,
+    )
+    assertHasError(
+      report,
+      'combination-response-spectrum-not-linear-add',
+      `${kind} 引用 RSA`,
+    )
+  }
+})
+
+test('反应谱方向系数为负 → error（文档层，ADR-0075）', () => {
+  const base = spectrumCase('反应谱', '模态')
+  const withNegative = {
+    ...base,
+    spec: {
+      ...base.spec,
+      directions: [
+        {
+          dir: 0,
+          factor: -1,
+          spectrum: {
+            kind: 'inline',
+            valueKind: 'acceleration',
+            points: [
+              { period: 0.1, value: 1 },
+              { period: 1, value: 0.2 },
+            ],
+          },
+        },
+      ],
+    },
+  } as unknown as DocumentLoadCase
+  const report = validateProjectDocument(
+    baseDocument([modalCase('模态'), withNegative]),
+    REGISTRIES,
+  )
+  assertHasError(report, 'case-spectrum-factor-negative', '负方向系数')
 })
 
 test('R6 反例：linear-add 引用非线性 / 时程工况 → error', () => {
