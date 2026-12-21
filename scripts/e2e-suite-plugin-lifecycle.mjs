@@ -1267,9 +1267,12 @@ function verifySuiteInstallTree({
     assert.equal(resolved, join(root, 'femrs.js'), `${kernelDep} 的入口应为 femrs.js`)
     assert.ok(existsSync(join(root, 'femrs.js')), `${kernelDep} 缺 femrs.js`)
     assert.ok(existsSync(join(root, 'femrs_bg.wasm')), `${kernelDep} 缺 femrs_bg.wasm`)
+    // 套件安装树本身可以位于 repoRoot 下（CI 的 --temp-root .suite-plugin-e2e-tmp
+    // 用于失败诊断），所以不能用“不在 repoRoot 内”判断隔离。真正需要防的是
+    // 从仓库根 node_modules 借用内核；套件树内解析已由上面的 assertPackageInside 保证。
     assert.ok(
-      !isInsideDir(repoRoot, root),
-      `${kernelDep} 解析到了仓库目录 ${root}，测试隔离失效`,
+      !isInsideDir(join(repoRoot, 'node_modules'), root),
+      `${kernelDep} 解析到了仓库根 node_modules（${root}），测试隔离失效`,
     )
     kernelRoot = root
   }

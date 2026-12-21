@@ -404,7 +404,10 @@ async function assertSuiteCapability(page, suiteId, profile) {
     assert.equal(solve.status, 200, `struct 切换后求解失败：HTTP ${solve.status}`)
     assert.equal(solve.body?.solverId, 'femrs', '求解应由 femrs 适配器完成')
     assert.ok(
-      Array.isArray(solve.body?.cases) && solve.body.cases.length > 0,
+      solve.body?.cases !== null &&
+        typeof solve.body?.cases === 'object' &&
+        !Array.isArray(solve.body.cases) &&
+        Object.keys(solve.body.cases).length > 0,
       '求解响应应包含工况结果',
     )
     recordTiming('UI 切换后 struct 求解冒烟（femrs / portal-frame）', startedAt)

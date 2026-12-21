@@ -163,8 +163,11 @@ jobs:
       - name: Install isolated UI E2E dependencies
         working-directory: tests/e2e-ui
         run: |
-          pnpm install --frozen-lockfile
-          pnpm exec playwright install --with-deps chromium
+          # tests/e2e-ui is an isolated test package with its own lockfile. Without
+          # --ignore-workspace pnpm walks up to the repository workspace and only
+          # installs the root dependencies, leaving Playwright unavailable here.
+          pnpm install --frozen-lockfile --ignore-workspace
+          ./node_modules/.bin/playwright install --with-deps chromium
 
       # 真实浏览器打开设置页 → 安装 struct/cad → 切换/求解 → 重启/刷新持久化 →
       # UI 卸载 → 安装/启停/卸载外部插件。--keep / --temp-root 只在失败时上传诊断。
