@@ -33,6 +33,8 @@ import type {
   FemrsTransientResult,
 } from './module.ts'
 import { createNodeLoader } from './node-loader.ts'
+import { createModelRecorder, createStagedModelRecorder, deriveFemrsRequirements } from './backend.ts'
+import type { FemrsBackend, FemrsOp } from './backend.ts'
 import { FemrsSolver, gravityElementFilterOf } from './solver.ts'
 import { materialOf, rectSurfaceSection, toLegacyResult } from './test-support.ts'
 import type { LegacySolveResult } from './test-support.ts'
@@ -10868,4 +10870,375 @@ test('求解 P5.2b：wasm 产物缺 addHex8J2 → 显式提示升级（不静默
     solver.solve(j2Model()),
     /addHex8J2[\s\S]*升级/,
   )
+})
+
+/* ───────────── Batch 3 回归：deriveFemrsRequirements / cable / staged / chain ───────────── */
+
+test('deriveFemrsRequirements：query.catenary* 只在非阶段 linear / nonlinear / p-delta 要求', () => {
+  const cableModel: AnalysisModel = {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [10, 0, 0] },
+    ],
+    elements: [{ id: 1, type: 'cable', nodes: [1, 2], props: { E: 2e11, A: 1e-3, prestrain: -0.001 } }],
+    restraints: [
+      { node: 1, fixed: 0b111 },
+      { node: 2, fixed: 0b111 },
+    ],
+    cases: [],
+  }
+  for (const [analyses, staged, expectQuery] of [
+    [['nonlinear-static'], true, false],
+    [['modal'], false, false],
+    [['buckling'], false, false],
+    [['time-history'], false, false],
+    [['arc-length'], false, false],
+    [['linear'], false, true],
+    [['nonlinear-static'], false, true],
+    [['p-delta'], false, true],
+  ] as const) {
+    const req = deriveFemrsRequirements(cableModel, [...analyses], { staged })
+    assert.ok(req.features.includes('kernel-element.catenary-cable'))
+    assert.equal(req.features.includes('query.catenary'), expectQuery, `${analyses.join(',')} staged=${staged}`)
+    assert.equal(req.features.includes('query.catenary-shape'), expectQuery, `${analyses.join(',')} staged=${staged}`)
+  }
+})
+
+function recordingCableBackend(
+  recordedOps: FemrsOp[][],
+  options: { readonly nNodes?: number; readonly nElements?: number; readonly withAdvancedStagedOps?: boolean } = {},
+): FemrsBackend {
+  const nNodes = options.nNodes ?? 2
+  const nElements = options.nElements ?? 1
+  const dofs = 3 * nNodes
+  const fakeCatenaryTarget = {
+    addNode() {},
+    fixNode() {},
+    beginStage() {},
+    addFrame3DCorotational() {},
+    addFrame3DPlastic() {},
+    addTrussCorotational() {},
+    addCatenaryCableFromStrain() {},
+    setCatenaryDistributedLoad() {},
+    addShell3() {},
+    addShell4() {},
+    setShellMembraneLoad() {},
+    setFrameLoad() {},
+    addLoad() {},
+    ...(options.withAdvancedStagedOps
+      ? {
+          clearCatenaryLineLoads() {},
+          addCatenaryLineLoad() {},
+          clearCatenaryPointLoads() {},
+          addCatenaryPointLoad() {},
+          setCatenaryTemperature() {},
+        }
+      : {}),
+  } as never
+  return {
+    kind: 'wasm',
+    async ensureReady() {
+      return {
+        kind: 'wasm' as const,
+        kernelVersion: '0.3.1',
+        capabilities: {
+          analysis: ['linear', 'nonlinear', 'pdelta', 'staged-nonlinear'],
+          elements: ['cable', 'frame3d-corotational', 'shell3', 'shell4'],
+          features: [
+            'gravity',
+            'staged',
+            'result.element-forces',
+            'result.staged',
+            'kernel-element.catenary-cable',
+            'query.catenary',
+            'query.catenary-shape',
+          ],
+        },
+      }
+    },
+    createModel: (ndf) => {
+      const m = createModelRecorder(ndf)
+      recordedOps.push(m.program.ops as FemrsOp[])
+      return m
+    },
+    createStagedModel: (ndf) => {
+      const s = createStagedModelRecorder(ndf, fakeCatenaryTarget)
+      recordedOps.push(s.program.ops as FemrsOp[])
+      return s
+    },
+    async solve(request) {
+      if (request.call.analysis === 'staged-nonlinear') {
+        const elementIds = new Uint32Array(nElements * 2)
+        const elementForceOffsets = new Uint32Array(nElements * 2 + 1)
+        const elementForceBases: ('local' | 'global')[] = []
+        const elementForceTypes: string[] = []
+        for (let stageIdx = 0; stageIdx < 2; stageIdx++) {
+          for (let elemIdx = 0; elemIdx < nElements; elemIdx++) {
+            const slot = stageIdx * nElements + elemIdx
+            elementIds[slot] = elemIdx + 1
+            elementForceOffsets[slot + 1] = (slot + 1) * 6
+            elementForceBases.push('global')
+            elementForceTypes.push('cable')
+          }
+        }
+        return {
+          analysis: 'staged-nonlinear',
+          result: {
+            dofs,
+            stageCount: 2,
+            displacements: new Float64Array(dofs * 2),
+            reactions: new Float64Array(dofs * 2),
+            finalDisplacements: new Float64Array(dofs),
+            finalReactions: new Float64Array(dofs),
+            iterations: new Uint32Array([1, 1]),
+            activated: new Uint32Array(Array.from({ length: nElements }, (_, i) => i + 1)),
+            activatedOffsets: new Uint32Array([0, nElements, nElements]),
+            elementForces: new Float64Array(nElements * 2 * 6),
+            elementForceOffsets,
+            elementForceStageOffsets: new Uint32Array([0, nElements, nElements * 2]),
+            elementIds,
+            elementForceBases,
+            elementForceTypes,
+            converged: true,
+          },
+        }
+      }
+      if (request.call.analysis === 'p-delta') {
+        return {
+          analysis: 'p-delta',
+          result: {
+            displacements: new Float64Array(dofs),
+            reactions: new Float64Array(dofs),
+            springForces: new Float64Array(dofs),
+            elementForces: new Float64Array(nElements * 6),
+            elementForceOffsets: new Uint32Array(
+              Array.from({ length: nElements + 1 }, (_, i) => i * 6),
+            ),
+            elementIds: new Uint32Array(Array.from({ length: nElements }, (_, i) => i + 1)),
+            iterations: 1,
+            converged: true,
+            nearCritical: false,
+            iterationHistory: new Float64Array([1e-12]),
+          },
+        }
+      }
+      return {
+        analysis: 'linear',
+        result: {
+          displacements: new Float64Array(dofs),
+          reactions: new Float64Array(dofs),
+          mass: new Float64Array(dofs),
+          nDofs: dofs,
+          nSystemDofs: dofs,
+          autoConstrained: new Uint32Array(0),
+        },
+      }
+    },
+    async query(request) {
+      if (request.kind === 'catenary') {
+        return {
+          kind: 'catenary',
+          values: [
+            {
+              element: 1,
+              endForce1: [-100, 0, -50],
+              endForce2: [100, 0, 50],
+              tension1: 111.8,
+              tension2: 111.8,
+              minTension: 100,
+              slack: false,
+            },
+          ],
+        }
+      }
+      if (request.kind === 'catenary-shape') {
+        const ids = request.catenaryElementIds ?? [1]
+        const nPts = request.pointsPerElement ?? 21
+        const pts = new Float64Array(nPts * 3)
+        return {
+          kind: 'catenary-shape',
+          values: ids.map((id) => ({ element: id, points: pts })),
+        }
+      }
+      throw new Error(`unexpected query ${request.kind}`)
+    },
+  }
+}
+
+test('linear 与 p-delta 路径含 cable 时填充 catenaryForces 与 catenaryShapes', async () => {
+  const cableBase = {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] as const },
+      { id: 2, coords: [10, 0, 0] as const },
+    ],
+    elements: [
+      { id: 1, type: 'cable', nodes: [1, 2], props: { E: 2e11, A: 1e-3, prestrain: -0.001 } },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111 },
+      { node: 2, fixed: 0b111 },
+    ],
+  }
+  for (const [name, type, spec] of [
+    ['线性', 'linear-static', { type: 'linear-static' }],
+    [
+      '二阶',
+      'nonlinear-static',
+      {
+        type: 'nonlinear-static',
+        numSteps: 10,
+        tolerance: 1e-8,
+        maxIterations: 50,
+        loadApplication: 'full',
+        solution: 'p-delta',
+        pDelta: { maxIterations: 10, tolerance: 1e-6 },
+      },
+    ],
+  ] as const) {
+    const ops: FemrsOp[][] = []
+    const backend = recordingCableBackend(ops)
+    const solver = new FemrsSolver({ backends: [backend] })
+    const res = await solver.solve({
+      ...cableBase,
+      cases: [{ name, type, spec } as unknown as AnalysisCase],
+    })
+    const cr = staticResultOf(res.cases[name]!)!
+    assert.equal(cr.catenaryForces?.length, 1, `${type} 必须带 catenaryForces`)
+    assert.equal(cr.catenaryShapes?.length, 1, `${type} 必须带 catenaryShapes`)
+  }
+})
+
+test('solveStaged 按 gravityElements 过滤新激活单元密度，并在全部排除时传 beginStage(0)', async () => {
+  const ops: FemrsOp[][] = []
+  const backend = recordingCableBackend(ops, { nNodes: 3, nElements: 2 })
+  const solver = new FemrsSolver({ backends: [backend] })
+  const stageModel: AnalysisModel = {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [5, 0, 0] },
+      { id: 3, coords: [10, 0, 0] },
+    ],
+    elements: [
+      { id: 1, type: 'cable', nodes: [1, 2], props: { E: 2e11, A: 1e-3, prestrain: -0.001, density: 7850 } },
+      { id: 2, type: 'cable', nodes: [2, 3], props: { E: 2e11, A: 1e-3, prestrain: -0.001, density: 7850 } },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111 },
+      { node: 3, fixed: 0b111 },
+    ],
+    cases: [
+      {
+        name: '阶段0',
+        type: 'nonlinear-static',
+        spec: { type: 'nonlinear-static', numSteps: 2, tolerance: 1e-8, maxIterations: 30, loadApplication: 'full' },
+        gravity: 1,
+        gravityElements: [1],
+      } as unknown as AnalysisCase,
+    ],
+  }
+  await solver.solveStaged({
+    model: stageModel,
+    stages: [
+      { name: '阶段0', model: stageModel },
+      { name: '阶段1', model: { ...stageModel, cases: [] } },
+    ],
+  })
+  const cableAdds = ops[0]!.filter((op) => op.op === 'addCatenaryCableFromStrain')
+  assert.equal(cableAdds.length, 2)
+  assert.equal(cableAdds[0]!.args[6], 7850, '入列元素保留密度')
+  assert.equal(cableAdds[1]!.args[6], 0, '未入列元素在阶段装配时密度必须置 0')
+})
+
+test('solveChain（nonlinear）正确传递链头索自重与分布荷载，并显式拒绝后续步增加索荷载', async () => {
+  const ops: FemrsOp[][] = []
+  const backend = recordingCableBackend(ops)
+  const solver = new FemrsSolver({ backends: [backend] })
+  const baseModel = {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] as const },
+      { id: 2, coords: [10, 0, 0] as const },
+    ],
+    elements: [
+      { id: 1, type: 'cable', nodes: [1, 2], props: { E: 2e11, A: 1e-3, prestrain: -0.001, density: 7850 } },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111 },
+      { node: 2, fixed: 0b111 },
+    ],
+  }
+  const spec = { type: 'nonlinear-static', numSteps: 4, tolerance: 1e-8, maxIterations: 40, loadApplication: 'full' } as const
+
+  // 1. 链头允许索自重 + 全局均布荷载（不经 frameDeadLoadOf 误折算）
+  await solver.solveChain({
+    model: {
+      ...baseModel,
+      cases: [
+        {
+          name: '恒载',
+          type: 'nonlinear-static',
+          spec,
+          gravity: 1,
+          elementLoads: [{ element: 1, components: [0, 0, -200] }],
+        },
+        {
+          name: '工况2',
+          type: 'nonlinear-static',
+          spec,
+          continuesFrom: '恒载',
+          forces: [{ node: 2, dof: 2, value: -100 }],
+        },
+      ],
+    },
+    caseNames: ['恒载', '工况2'],
+  })
+  const beginStages = ops[0]!.filter((op) => op.op === 'beginStage')
+  assert.ok((beginStages[0]!.args[0] as number) > 0, '链头索自重必须传给 stage 0 beginStage')
+  assert.equal(beginStages[1]!.args[0], 0, '后续步 stage 1 beginStage 应为 0')
+  const catLoads = ops[0]!.filter((op) => op.op === 'setCatenaryDistributedLoad')
+  assert.equal(catLoads.length, 1)
+  assert.deepEqual(catLoads[0]!.args, [1, 0, 0, -200, true])
+
+  // 2. 后续步（index > 0）带 gravity / cable elementLoads / elementPointLoads / temperatureLoads 均显式拒绝
+  for (const badStep of [
+    { name: '后续步', type: 'nonlinear-static', spec, continuesFrom: '恒载', gravity: 1 },
+    {
+      name: '后续步',
+      type: 'nonlinear-static',
+      spec,
+      continuesFrom: '恒载',
+      elementLoads: [{ element: 1, components: [0, 0, -100] }],
+    },
+    {
+      name: '后续步',
+      type: 'nonlinear-static',
+      spec,
+      continuesFrom: '恒载',
+      elementPointLoads: [{ element: 1, atFraction: 0.5, frame: 'global', components: [0, 0, -100] }],
+    },
+    {
+      name: '后续步',
+      type: 'nonlinear-static',
+      spec,
+      continuesFrom: '恒载',
+      temperatureLoads: [{ element: 1, dtUniform: 10, alpha: 1.2e-5 }],
+    },
+  ]) {
+    await assert.rejects(
+      solver.solveChain({
+        model: {
+          ...baseModel,
+          cases: [
+            { name: '恒载', type: 'nonlinear-static', spec },
+            badStep as unknown as AnalysisCase,
+          ],
+        },
+        caseNames: ['恒载', '后续步'],
+      }),
+      /非线性续算链/,
+    )
+  }
 })

@@ -1874,6 +1874,30 @@ export interface FemrsStagedModel {
     wz: number,
     proportional?: boolean,
   ): void
+  clearCatenaryLineLoads?(id: number): void
+  addCatenaryLineLoad?(
+    id: number,
+    local: boolean,
+    s0x: number,
+    s0y: number,
+    s0z: number,
+    s1x: number,
+    s1y: number,
+    s1z: number,
+    proportional?: boolean,
+  ): void
+  clearCatenaryPointLoads?(id: number): void
+  addCatenaryPointLoad?(
+    id: number,
+    atFraction: number,
+    local: boolean,
+    fx: number,
+    fy: number,
+    fz: number,
+    proportional?: boolean,
+  ): void
+  setCatenaryTemperature?(id: number, deltaT: number, alpha: number): void
+  setCatenaryInitialStrainLoad?(id: number, eps: number): void
   /** 单元局部分布荷载（`comp`：1 = 局部 y、2 = 局部 z；覆盖同向旧值）。 */
   setFrameLoad(id: number, comp: number, q1: number, q2: number): void
   /** 本阶段新增集中荷载（同一 `(node, comp)` 累加）。 */

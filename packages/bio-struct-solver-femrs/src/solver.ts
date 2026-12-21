@@ -1629,9 +1629,10 @@ export class FemrsSolver implements StructSolverService {
 
       // 阶段自重：内核语义 = 本阶段**新激活单元**的自重加速度（增量，不是整模型）。
       const gravityFactor = incrementalCase?.gravity ?? 0
-      // 悬链线索的 density 已由 #addStagedElement 传入；其它单元按各自入口现状。
-      stagedModel.beginStage(gravityFactor * gravityAcceleration)
-
+      const gravityFilter =
+        incrementalCase === undefined
+          ? undefined
+          : this.#gravityElementFilter(stageModel, incrementalCase)
       const distributedLoads = elementDistributedLoadByElement(incrementalCase)
       const catenaryLoads = catenaryDistributedLoadByElement(incrementalCase, stageModel)
       const shellSurfaceLoads = elementShellSurfaceLoadByElement(incrementalCase)
@@ -1647,6 +1648,14 @@ export class FemrsSolver implements StructSolverService {
         (element) => !previousElementIds.has(element.id),
       )
       const newElementIds = new Set(newElements.map((element) => element.id))
+      // `gravityElements` 只作用于被列入单元的自重；若本阶段新增单元均不在白名单里，
+      // 不对本阶段新单元施加重力。
+      const stageHasGravityOnNew =
+        gravityFactor !== 0 &&
+        (gravityFilter === undefined ||
+          newElements.some((element) => gravityFilter.has(element.id)))
+      // 悬链线索的 density 已由 #addStagedElement 传入；其它单元按各自入口现状。
+      stagedModel.beginStage(stageHasGravityOnNew ? gravityFactor * gravityAcceleration : 0)
       // 旧单元在本阶段**不能**再被施加分布荷载：内核的 udl 是单元属性、只在出生阶段
       // 计入增量（后来加 / 改会出现在 f_int 里却不在 F_prev 里，等于凭空多一份内力）。
       for (const elementId of distributedLoads.keys()) {
@@ -1723,6 +1732,7 @@ export class FemrsSolver implements StructSolverService {
           catenaryLoads,
           dense,
           shellSurfaceLoads,
+          gravityFilter,
         )
       }
       for (const [elementId, correction] of dense) {
@@ -2158,6 +2168,7 @@ export class FemrsSolver implements StructSolverService {
     }
     this.#applyStagedRestraints(stagedModel, model, dofs, [{ name: `续算链 ${label}`, model }])
 
+    const gravityAcceleration = this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION
     const elementById = new Map<number, AnalysisElement>()
     for (const element of model.elements) elementById.set(element.id, element)
     const noDistributedLoads: ReadonlyMap<number, ElementDistributedLoad> = new Map()
@@ -2167,21 +2178,172 @@ export class FemrsSolver implements StructSolverService {
     let cumulativeDead: ReadonlyMap<number, FrameDeadLoad> | undefined
 
     for (const [index, loadCase] of chain.entries()) {
-      // 阶段自重要传 0：上面已拒绝链上任何非零重力（内核会把它静默丢掉）。
-      stagedModel.beginStage(0)
+      const gravityFactor = loadCase.gravity ?? 0
+      const gravityFilter = this.#gravityElementFilter(model, loadCase)
+      if (gravityFactor !== 0) {
+        if (index > 0) {
+          throw new Error(
+            `非线性续算链 ${label} 的第 ${index + 1} 步工况 ${JSON.stringify(loadCase.name)} ` +
+              `带 gravity=${String(gravityFactor)}：内核 solve_staged_nonlinear 只在阶段 0 ` +
+              '激活单元时施加自重，后续步没有新增单元，自重无法作为续算增量施加。' +
+              '请把自重放在链头工况，或改用施工阶段求解（solveStaged）。',
+          )
+        }
+        const unsupportedDense = model.elements.find((element) => {
+          if (isCableElementType(element.type)) return false
+          if (gravityFilter !== undefined && !gravityFilter.has(element.id)) return false
+          const density = this.#density(element) ?? 0
+          return density > 0
+        })
+        if (unsupportedDense !== undefined) {
+          throw new Error(
+            `非线性续算链 ${label} 的工况 ${JSON.stringify(loadCase.name)} 带 gravity=${String(gravityFactor)}，` +
+              `但非索单元 ${unsupportedDense.id}（${unsupportedDense.type}）带正密度：` +
+              '非线性续算链只支持全悬链线索自重（其它单元的 density 不会折算成阶段自重）。',
+          )
+        }
+      }
+      const catenaryLineLoads = catenaryLineLoadsByElement(loadCase, model)
+      const catenaryDistributedLoads = new Map<number, CatenaryDistributedLoad>()
+      const catenaryNonUniformLoads = new Map<number, CatenaryLineLoadVector>()
+      for (const [elementId, line] of catenaryLineLoads) {
+        const uniform =
+          line.start[0] === line.end[0] &&
+          line.start[1] === line.end[1] &&
+          line.start[2] === line.end[2]
+        if (uniform) {
+          catenaryDistributedLoads.set(elementId, {
+            wx: line.start[0],
+            wy: line.start[1],
+            wz: line.start[2],
+          })
+        } else {
+          catenaryNonUniformLoads.set(elementId, line)
+        }
+      }
+      const catenaryPointLoads = catenaryPointLoadsByElement(loadCase, model)
+      const thermalLoads = loadCase.temperatureLoads ?? []
+
+      if (index > 0) {
+        if (catenaryLineLoads.size > 0) {
+          throw new Error(
+            `非线性续算链 ${label} 的第 ${index + 1} 步工况 ${JSON.stringify(loadCase.name)} ` +
+              '给索单元施加了分布荷载：内核阶段求解把悬链线线荷载绑定在单元出生阶段，' +
+              '不能在后续步增量改写。请放在链头工况，或改用一次性非线性分析。',
+          )
+        }
+        if (catenaryPointLoads.size > 0) {
+          throw new Error(
+            `非线性续算链 ${label} 的第 ${index + 1} 步工况 ${JSON.stringify(loadCase.name)} ` +
+              '带索内集中荷载（elementPointLoads）：不能在续算后续步新增或改写。',
+          )
+        }
+        if (thermalLoads.length > 0) {
+          throw new Error(
+            `非线性续算链 ${label} 的第 ${index + 1} 步工况 ${JSON.stringify(loadCase.name)} ` +
+              '带温度荷载（temperatureLoads）：不能在续算后续步新增或改写。',
+          )
+        }
+      }
+
+      const stageHasGravity =
+        index === 0 &&
+        gravityFactor !== 0 &&
+        (gravityFilter === undefined || model.elements.some((el) => gravityFilter.has(el.id)))
+      stagedModel.beginStage(stageHasGravity ? gravityFactor * gravityAcceleration : 0)
       if (index === 0) {
-        // 全部单元在第 0 阶段出生（链不激活 / 不拆除构件）；分布荷载不随单元传，
-        // 而是逐步骤折算成增量结点力（与一次性非线性路径同一口径）。
+        // 全部单元在第 0 阶段出生（链不激活 / 不拆除构件）；框架分布荷载不随单元传，
+        // 而是逐步骤折算成增量结点力；悬链线索的均布荷载随阶段 0 单元传入。
         for (const element of model.elements) {
           this.#addStagedElement(
             stagedModel,
             element,
             coords,
             noDistributedLoads,
+            catenaryDistributedLoads,
             new Map(),
             new Map(),
-            new Map(),
+            gravityFilter,
           )
+        }
+        if (catenaryNonUniformLoads.size > 0) {
+          const clearLine = stagedModel.clearCatenaryLineLoads
+          const addLine = stagedModel.addCatenaryLineLoad
+          if (typeof clearLine !== 'function' || typeof addLine !== 'function') {
+            throw new Error(
+              `非线性续算链 ${label} 的链头工况含悬链线梯形 / 变分布荷载，但当前 femrs ` +
+                '阶段建模器没有 `clearCatenaryLineLoads` / `addCatenaryLineLoad` 入口。请升级 femrs 产物。',
+            )
+          }
+          for (const [elementId, line] of catenaryNonUniformLoads) {
+            clearLine.call(stagedModel, elementId)
+            addLine.call(
+              stagedModel,
+              elementId,
+              false,
+              line.start[0],
+              line.start[1],
+              line.start[2],
+              line.end[0],
+              line.end[1],
+              line.end[2],
+              true,
+            )
+          }
+        }
+        if (catenaryPointLoads.size > 0) {
+          const clearPoints = stagedModel.clearCatenaryPointLoads
+          const addPoint = stagedModel.addCatenaryPointLoad
+          if (typeof clearPoints !== 'function' || typeof addPoint !== 'function') {
+            throw new Error(
+              `非线性续算链 ${label} 的链头工况含索内集中荷载（elementPointLoads），但当前 femrs ` +
+                '阶段建模器没有 `clearCatenaryPointLoads` / `addCatenaryPointLoad` 入口。请升级 femrs 产物。',
+            )
+          }
+          for (const [elementId, points] of catenaryPointLoads) {
+            clearPoints.call(stagedModel, elementId)
+            for (const point of points) {
+              addPoint.call(
+                stagedModel,
+                elementId,
+                point.atFraction,
+                point.frame === 'local',
+                point.force[0],
+                point.force[1],
+                point.force[2],
+                true,
+              )
+            }
+          }
+        }
+        if (thermalLoads.length > 0) {
+          const setCatenaryTemp = stagedModel.setCatenaryTemperature
+          for (const thermal of thermalLoads) {
+            const target = elementById.get(thermal.element)
+            if (target === undefined || !isCableElementType(target.type)) {
+              throw new Error(
+                `非线性续算链 ${label} 的工况 ${JSON.stringify(loadCase.name)} 给非索单元 ` +
+                  `${thermal.element} 施加了温度荷载：非线性续算链暂只允许索单元的温度荷载。`,
+              )
+            }
+            if ((thermal.dtGradient ?? 0) !== 0 || thermal.sectionDepth !== undefined) {
+              throw new Error(
+                `非线性续算链 ${label} 的索单元 ${thermal.element} 不支持温度梯度 / sectionDepth。`,
+              )
+            }
+            if (typeof setCatenaryTemp !== 'function') {
+              throw new Error(
+                `非线性续算链 ${label} 带索温度荷载，但当前 femrs 阶段建模器缺少 ` +
+                  '`setCatenaryTemperature` 入口。请升级 femrs 产物。',
+              )
+            }
+            setCatenaryTemp.call(
+              stagedModel,
+              thermal.element,
+              thermal.dtUniform ?? 0,
+              thermal.alpha,
+            )
+          }
         }
       }
       const distributed = elementDistributedLoadByElement(loadCase)
@@ -2211,6 +2373,8 @@ export class FemrsSolver implements StructSolverService {
               '施加了分布荷载：无法折算成一致节点力。请检查 IR 的 elementLoads。',
           )
         }
+        // 悬链线索的全局分布荷载已走 staged CatenaryCable 入口，不能按梁局部 UDL 折算。
+        if (isCableElementType(element.type)) continue
         const endpoints = frameEndpoints(element, coords)
         stepDead.set(elementId, frameDeadLoadOf(element, endpoints.p1, endpoints.p2, load))
       }
@@ -2340,11 +2504,13 @@ export class FemrsSolver implements StructSolverService {
     catenaryLoads: ReadonlyMap<number, CatenaryDistributedLoad>,
     dense: Map<number, FrameDeadLoad>,
     shellSurfaceLoads: ReadonlyMap<number, ShellSurfaceLoad>,
+    gravityFilter?: ReadonlySet<number>,
   ): void {
     const distributed = distributedLoads.get(element.id)
+    const allowGravity = gravityFilter === undefined || gravityFilter.has(element.id)
     if (element.type === SHELL3_ELEMENT_TYPE.id || element.type === SHELL4_ELEMENT_TYPE.id) {
       const shell = this.#shellProperties(element)
-      const density = this.#density(element) ?? 0
+      const density = allowGravity ? (this.#density(element) ?? 0) : 0
       const surfaceLoad = shellSurfaceLoads.get(element.id)
       const pressure = surfaceLoad?.q3
       const nodes = element.nodes
@@ -2524,7 +2690,7 @@ export class FemrsSolver implements StructSolverService {
         cable.E,
         cable.A,
         cable.prestrain,
-        cable.density,
+        allowGravity ? cable.density : 0,
       )
       const lineLoad = catenaryLoads.get(element.id)
       if (lineLoad !== undefined) {
@@ -3109,18 +3275,13 @@ export class FemrsSolver implements StructSolverService {
       model,
       nonlinear.displacements,
     )
-    // 悬链线索结果与真实索形（cable 只在 nonlinear-static）：端力/张力/松弛
-    // 走专用字段；通用 globalEndForces 仍保留端力表，但索形必须来自内核采样。
-    const catenaryForces = await catenaryResultsOf(
+    // 悬链线索结果与真实索形：端力/张力/松弛走专用字段，索形由内核采样。
+    const catenaryFields = await catenaryFieldsOf(
       backend,
       femrsModel,
       model,
       nonlinear.displacements,
     )
-    const catenaryShapes =
-      catenaryForces === undefined
-        ? undefined
-        : await catenaryShapesOf(backend, femrsModel, model, nonlinear.displacements)
     cases[loadCase.name] = {
       displacements: nonlinear.displacements,
       reactions: result.reactions,
@@ -3135,8 +3296,7 @@ export class FemrsSolver implements StructSolverService {
         ? {}
         : { solidStressesSkipped: solidStressResult.skipped }),
       ...(tensionMembraneForces === undefined ? {} : { tensionMembraneForces }),
-      ...(catenaryForces === undefined ? {} : { catenaryForces }),
-      ...(catenaryShapes === undefined ? {} : { catenaryShapes }),
+      ...catenaryFields,
     }
     return { cases, nonlinear }
   }
@@ -3329,6 +3489,12 @@ export class FemrsSolver implements StructSolverService {
     const pDelta = pDeltaOutcomeOf(result)
     // 端力口径与线性相同（frame3d 局部 12 元组、shell4/link 全局分量）。
     const localEndForces = elementEndForcesOf(result, model, 'linear')
+    const catenaryFields = await catenaryFieldsOf(
+      backend,
+      femrsModel,
+      model,
+      result.displacements,
+    )
 
     const cases = emptyCases()
     cases[loadCase.name] = {
@@ -3338,6 +3504,7 @@ export class FemrsSolver implements StructSolverService {
       // 弹簧反力是结果的一部分（P-Δ 的装配含节点弹簧）；旧产物没导出时缺省，
       // 而不是补一组 0（那会把"没算"写成"弹簧力为零"）。
       ...(result.springForces === undefined ? {} : { springForces: result.springForces }),
+      ...catenaryFields,
     }
     return { cases, pDelta }
   }
@@ -3999,6 +4166,12 @@ export class FemrsSolver implements StructSolverService {
       model,
       result.displacements,
     )
+    const catenaryFields = await catenaryFieldsOf(
+      backend,
+      femrsModel,
+      model,
+      result.displacements,
+    )
 
     return {
       displacements: result.displacements,
@@ -4020,6 +4193,7 @@ export class FemrsSolver implements StructSolverService {
       ...(solidStressResult?.skipped === undefined
         ? {}
         : { solidStressesSkipped: solidStressResult.skipped }),
+      ...catenaryFields,
     }
   }
 
@@ -7501,6 +7675,25 @@ const CATENARY_SHAPE_POINTS = 21
  * 模型里没有 cable 时缺省（不改变既有结果对象）；有 cable 但后端缺失入口 /
  * 返回坏形状时显式失败。结果按模型单元顺序返回。
  */
+/** 读取悬链线索端力与索形采样（仅在模型含索时查询；无索时返回空对象）。 */
+async function catenaryFieldsOf(
+  backend: FemrsBackend,
+  femrsModel: FemrsBackendModel,
+  model: AnalysisModel,
+  displacements: Float64Array,
+): Promise<{
+  readonly catenaryForces?: readonly ElementCatenaryForce[]
+  readonly catenaryShapes?: readonly ElementCatenaryShape[]
+}> {
+  const catenaryForces = await catenaryResultsOf(backend, femrsModel, model, displacements)
+  if (catenaryForces === undefined) return {}
+  const catenaryShapes = await catenaryShapesOf(backend, femrsModel, model, displacements)
+  return {
+    catenaryForces,
+    ...(catenaryShapes === undefined ? {} : { catenaryShapes }),
+  }
+}
+
 async function catenaryResultsOf(
   backend: FemrsBackend,
   femrsModel: FemrsBackendModel,

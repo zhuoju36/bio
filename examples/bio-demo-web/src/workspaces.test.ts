@@ -280,3 +280,86 @@ test(
     }
   },
 )
+
+test('projectStagedRun：把全局端力（cable 等）分流到 globalEndForces，混合时按 basis 拆分', () => {
+  const mkStage = (
+    name: string,
+    endForces: {
+      values: Float64Array
+      offsets: Uint32Array
+      elementIds: Uint32Array
+      bases: readonly ('local' | 'global')[]
+      types: readonly string[]
+    },
+  ) => ({
+    name,
+    model: { dofs: 3, nodes: [], elements: [], restraints: [], cases: [] },
+    cumulative: {
+      displacements: new Float64Array(6),
+      reactions: new Float64Array(6),
+      endForces,
+    },
+    result: {
+      cases: {},
+      combinations: {},
+      provenance: {
+        solverId: 'femrs',
+        solverVersion: '0.3.1',
+        inputHash: 'h',
+        derivedFingerprint: 'f',
+        kernelOps: [],
+      },
+      statuses: {},
+      problems: {},
+    },
+  })
+
+  // 1. 纯索阶段（全部 global）→ 进 globalEndForces，不误写 localEndForces
+  const cableEndForces = {
+    values: new Float64Array([0, 0, -100, 0, 0, 100]),
+    offsets: new Uint32Array([0, 6]),
+    elementIds: new Uint32Array([7]),
+    bases: ['global'] as const,
+    types: ['cable'],
+  }
+  const pureCableRun = {
+    solverId: 'femrs',
+    inputHash: 'h1',
+    dofs: 3,
+    derivedFingerprint: 'f1',
+    elapsedMs: 1,
+    ranAt: '2026-12-21T00:00:00Z',
+    stages: [mkStage('索阶段', cableEndForces)],
+  } as never
+  const pureCableProj = projectStagedRun(pureCableRun)
+  const pureCase = staticResultOf(pureCableProj.run.result.cases['索阶段'])!
+  assert.equal(pureCase.localEndForces, undefined)
+  assert.deepEqual(Array.from(pureCase.globalEndForces?.elementIds ?? []), [7])
+  assert.deepEqual(Array.from(pureCase.globalEndForces?.values ?? []), [0, 0, -100, 0, 0, 100])
+
+  // 2. 混合（local frame3d-plastic + global cable）→ 按各自 basis 分流
+  const mixedEndForces = {
+    values: new Float64Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, -50, 0, 0, 50, 0, 0]),
+    offsets: new Uint32Array([0, 12, 18]),
+    elementIds: new Uint32Array([1, 2]),
+    bases: ['local', 'global'] as const,
+    types: ['frame3d-plastic', 'cable'],
+  }
+  const mixedRun = {
+    solverId: 'femrs',
+    inputHash: 'h2',
+    dofs: 6,
+    derivedFingerprint: 'f2',
+    elapsedMs: 1,
+    ranAt: '2026-12-21T00:00:00Z',
+    stages: [mkStage('混合阶段', mixedEndForces)],
+  } as never
+  const mixedProj = projectStagedRun(mixedRun)
+  const mixedCase = staticResultOf(mixedProj.run.result.cases['混合阶段'])!
+  assert.deepEqual(Array.from(mixedCase.localEndForces?.elementIds ?? []), [1])
+  assert.deepEqual(mixedCase.localEndForces?.bases, ['local'])
+  assert.deepEqual(Array.from(mixedCase.localEndForces?.values ?? []), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+  assert.deepEqual(Array.from(mixedCase.globalEndForces?.elementIds ?? []), [2])
+  assert.deepEqual(mixedCase.globalEndForces?.bases, ['global'])
+  assert.deepEqual(Array.from(mixedCase.globalEndForces?.values ?? []), [-50, 0, 0, 50, 0, 0])
+})

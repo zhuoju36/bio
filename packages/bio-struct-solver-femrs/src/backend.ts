@@ -313,6 +313,12 @@ export const FEMRS_STAGED_OPS = [
   'addCatenaryCable',
   'addCatenaryCableFromStrain',
   'setCatenaryDistributedLoad',
+  'clearCatenaryLineLoads',
+  'addCatenaryLineLoad',
+  'clearCatenaryPointLoads',
+  'addCatenaryPointLoad',
+  'setCatenaryTemperature',
+  'setCatenaryInitialStrainLoad',
   'addShell3',
   'addShell4',
   'setShellMembraneLoad',
@@ -637,16 +643,16 @@ export function deriveFemrsRequirements(
   if (hasTensionMembrane && hasNonlinear && !staged) {
     features.add('query.tension-membrane')
   }
-  // Bio 的 cable 现在由悬链线索单元实现：要求内核带 catenary 能力与结果查询。
-  // 0.3.0 sidecar 声明了这两个特性；更老的原生内核会在选择阶段回退到 WASM，
-  // 不会悄悄按直线 Cable 算。
+  // Bio 的 cable 现在由悬链线索单元实现：需要内核支持 catenary 单元；
+  // 只有实际调用 catenaryResults / sampleCatenaryPoints 查询的非阶段静态路径
+  // （linear / nonlinear-static / p-delta）才要求 query.catenary 与 query.catenary-shape，
+  // staged / modal / buckling / time-history / arc-length 不应触发无谓查询门禁。
   if (hasCatenaryCable) {
     features.add('kernel-element.catenary-cable')
-    features.add('query.catenary')
-    // 真实索形采样由 `catenary-shape` 提供；把它列为硬要求：旧的原生 sidecar
-    // 没有该查询时，auto 策略会整次回退到 WASM，native 强制会显式失败，而不是
-    // 悄悄给一个没有真实索形的结果。
-    features.add('query.catenary-shape')
+    if (!staged && (hasLinear || hasNonlinear || hasPDelta)) {
+      features.add('query.catenary')
+      features.add('query.catenary-shape')
+    }
   }
 
   return {

@@ -23,6 +23,7 @@
 import type {
   CaseOutcome,
   CaseResult,
+  ElementLocalEndForces,
   ProjectDocumentV8,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
@@ -42,14 +43,80 @@ export interface StagedRunProjection {
   readonly stageNames: readonly string[]
 }
 
+/**
+ * 按逐单元口径把阶段端力拆成 `localEndForces`（`frame3d` / `frame3d-plastic`）
+ * 与 `globalEndForces`（`cable` / `frame3d-corotational` / `shell3` / `shell4` 等）。
+ *
+ * 原因：工作台 `buildCableBody` 与 `cableAxialRows` 只认 `caseResult.globalEndForces`，
+ * 而梁柱内力表读 `caseResult.localEndForces`。整表都写进 `localEndForces` 会让
+ * 施工阶段的索构件在界面失去轴力与极值。
+ */
+function partitionEndForcesByBasis(endForces: ElementLocalEndForces): {
+  readonly localEndForces?: ElementLocalEndForces
+  readonly globalEndForces?: ElementLocalEndForces
+} {
+  const count = endForces.elementIds.length
+  if (count === 0) return {}
+  let localCount = 0
+  let globalCount = 0
+  for (let i = 0; i < count; i += 1) {
+    if (endForces.bases[i] === 'global') globalCount += 1
+    else localCount += 1
+  }
+  if (globalCount === 0) return { localEndForces: endForces }
+  if (localCount === 0) return { globalEndForces: endForces }
+
+  const collect = (targetBasis: 'local' | 'global', expectedCount: number): ElementLocalEndForces => {
+    const elementIds = new Uint32Array(expectedCount)
+    const offsets = new Uint32Array(expectedCount + 1)
+    const bases: ElementLocalEndForces['bases'][number][] = []
+    const types: string[] = []
+    let valueLength = 0
+    for (let i = 0; i < count; i += 1) {
+      const basis = endForces.bases[i] ?? 'local'
+      if (basis !== targetBasis) continue
+      const start = endForces.offsets[i] ?? 0
+      const end = endForces.offsets[i + 1] ?? start
+      valueLength += Math.max(0, end - start)
+    }
+    const values = new Float64Array(valueLength)
+    let slot = 0
+    let cursor = 0
+    for (let i = 0; i < count; i += 1) {
+      const basis = endForces.bases[i] ?? 'local'
+      if (basis !== targetBasis) continue
+      const start = endForces.offsets[i] ?? 0
+      const end = endForces.offsets[i + 1] ?? start
+      values.set(endForces.values.subarray(start, end), cursor)
+      cursor += Math.max(0, end - start)
+      elementIds[slot] = endForces.elementIds[i] ?? 0
+      offsets[slot + 1] = cursor
+      bases.push(basis)
+      types.push(endForces.types[i] ?? '')
+      slot += 1
+    }
+    return { values, offsets, elementIds, bases, types }
+  }
+
+  return {
+    localEndForces: collect('local', localCount),
+    globalEndForces: collect('global', globalCount),
+  }
+}
+
 /** 一条阶段累计量 → 现有静力工况结果。缺省字段保持缺省（不补零）。 */
 function caseResultOf(stage: StagedStageQuantities): CaseResult {
+  const partitioned =
+    stage.endForces === undefined ? undefined : partitionEndForcesByBasis(stage.endForces)
   return {
     displacements: stage.displacements,
     ...(stage.reactions === undefined ? {} : { reactions: stage.reactions }),
-    ...(stage.endForces === undefined
+    ...(partitioned?.localEndForces === undefined
       ? {}
-      : { localEndForces: stage.endForces }),
+      : { localEndForces: partitioned.localEndForces }),
+    ...(partitioned?.globalEndForces === undefined
+      ? {}
+      : { globalEndForces: partitioned.globalEndForces }),
   }
 }
 
