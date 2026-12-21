@@ -619,6 +619,68 @@ export function plateSolid(corners, thickness) {
 }
 
 /**
+ * 把 {@link plateSolid} 的共享顶点展开成**逐三角形独立法向**的平面着色几何。
+ *
+ * 为什么需要：plateSolid 为了省顶点把顶/底/侧面顶点共用了；直接调用
+ * `computeVertexNormals()` 会把侧面法向平均进顶面角点，实体模式里每块板的
+ * 角上就会出现一块"奇怪的三角阴影"。渲染用的 `buildPlateMesh` 改走本函数：
+ * 每个三角形拥有独立 3 个顶点和同一个面法向，顶面与侧面都是干净的平面。
+ *
+ * 这是**显示几何**：`plateSolid` 本身仍返回索引化的 8 顶点棱柱（面积/拓扑
+ * 单测和后续需要共享顶点的逻辑不受影响）。
+ *
+ * @param {ReturnType<typeof plateSolid>|null|undefined} solid
+ * @returns {{positions:Float32Array, normals:Float32Array}|null}
+ */
+export function plateSolidFlat(solid) {
+  if (solid === null || typeof solid !== 'object') return null
+  const positions = solid.positions
+  const indices = solid.indices
+  if (!(positions instanceof Float32Array) || !(indices instanceof Uint32Array)) return null
+  if (indices.length === 0 || indices.length % 3 !== 0) return null
+  const vertexCount = indices.length
+  const flatPositions = new Float32Array(vertexCount * 3)
+  const normals = new Float32Array(vertexCount * 3)
+  const sourceCount = positions.length / 3
+  for (let offset = 0; offset < indices.length; offset += 3) {
+    const a = indices[offset]
+    const b = indices[offset + 1]
+    const c = indices[offset + 2]
+    if (
+      !(a >= 0 && b >= 0 && c >= 0 && a < sourceCount && b < sourceCount && c < sourceCount)
+    ) {
+      return null
+    }
+    const ax = positions[a * 3]
+    const ay = positions[a * 3 + 1]
+    const az = positions[a * 3 + 2]
+    const bx = positions[b * 3]
+    const by = positions[b * 3 + 1]
+    const bz = positions[b * 3 + 2]
+    const cx = positions[c * 3]
+    const cy = positions[c * 3 + 1]
+    const cz = positions[c * 3 + 2]
+    // 顺序与 plateSolid 一致（底面反向、顶面正向、侧面外向），法向继承绕序。
+    const normal = normalize(
+      cross([bx - ax, by - ay, bz - az], [cx - ax, cy - ay, cz - az]),
+      solid.axes?.w ?? [0, 0, 1],
+    )
+    const corners = [a, b, c]
+    for (let corner = 0; corner < 3; corner += 1) {
+      const source = corners[corner] * 3
+      const target = (offset + corner) * 3
+      flatPositions[target] = positions[source]
+      flatPositions[target + 1] = positions[source + 1]
+      flatPositions[target + 2] = positions[source + 2]
+      normals[target] = normal[0]
+      normals[target + 1] = normal[1]
+      normals[target + 2] = normal[2]
+    }
+  }
+  return { positions: flatPositions, normals }
+}
+
+/**
  * 零厚度的板 / 墙平面（P339「填充」模式）。
  *
  * 与 {@link plateSolid} 同一角点/法向口径，但不挤出：positions 就是角点，

@@ -383,6 +383,22 @@ test('applySelectRequest({nodes:[...]})：结点集合形态同样落地', () =>
   assert.equal(request.handled, true)
 })
 
+test('applySelectRequest：构件+结点混合集合落地，空集合同步清空（Ctrl 取消最后一项）', () => {
+  reset()
+  const mixed = { members: [1, 3], nodes: [5], handled: false }
+  assert.equal(applySelectRequest(mixed), true)
+  assert.deepEqual(store.selectedMembers, [1, 3])
+  assert.deepEqual(store.selectedNodes, [5])
+  assert.equal(mixed.handled, true)
+
+  const cleared = { members: [], nodes: [], handled: false }
+  assert.equal(applySelectRequest(cleared), true)
+  assert.deepEqual(store.selectedMembers, [])
+  assert.deepEqual(store.selectedNodes, [])
+  assert.equal(store.selectionRef, null)
+  assert.equal(cleared.handled, true)
+})
+
 test('SELECT_REQUEST_EVENT：派发 {members:[1,3]} 时监听器把 handled 置 true', () => {
   reset()
   const originalWindow = globalThis.window

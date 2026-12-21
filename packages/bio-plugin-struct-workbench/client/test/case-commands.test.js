@@ -39,8 +39,10 @@ function caseRun() {
     dofs: 6,
     result: {
       cases: {
-        恒载: { displacements: [0], reactions: [0] },
-        风载: { displacements: [0], reactions: [0] },
+        恒载: { kind: 'static', displacements: [0], reactions: [0] },
+        风载: { kind: 'static', displacements: [0], reactions: [0] },
+      },
+      combinations: {
         基本组合: { displacements: [0], reactions: [0] },
       },
     },
@@ -118,11 +120,11 @@ test('caseEntries：按文档工况顺序排（全部求解时屈曲参考不再
   const run = {
     result: {
       cases: {
-        屈曲参考: { displacements: [0] },
-        恒载: { displacements: [0] },
-        风X: { displacements: [0] },
-        基本组合: { displacements: [0] },
+        屈曲参考: { kind: 'static', displacements: [0] },
+        恒载: { kind: 'static', displacements: [0] },
+        风X: { kind: 'static', displacements: [0] },
       },
+      combinations: { 基本组合: { displacements: [0] } },
     },
   }
   const document = {
@@ -170,7 +172,7 @@ test('caseEntries：施工阶段结果按「阶段」后缀展示，且仍只列
   const run = {
     stages: ['一层施工', '二层施工'],
     result: {
-      cases: { 一层施工: {}, 二层施工: {} },
+      cases: { 一层施工: { kind: 'static' }, 二层施工: { kind: 'static' } },
       statuses: { 一层施工: 'finished', 二层施工: 'finished' },
     },
   }
@@ -186,7 +188,7 @@ test('caseEntries：施工阶段结果按「阶段」后缀展示，且仍只列
   const unfinished = {
     stages: ['一层施工', '二层施工'],
     result: {
-      cases: { 一层施工: {}, 二层施工: {} },
+      cases: { 一层施工: { kind: 'static' }, 二层施工: { kind: 'static' } },
       statuses: { 一层施工: 'not-finished', 二层施工: 'finished' },
     },
   }
@@ -207,35 +209,40 @@ test('caseAvailability：尚未求解 / 结果已过期 / 可用的三态文案'
   assert.equal(caseAvailability(undefined), '尚未求解')
 })
 
-test('caseAvailability：全部求解（静力 + 模态 + 屈曲）仍可选工况；纯模态 / 纯屈曲才禁用', () => {
-  // 一次"全部求解"同时产出静力 cases、modal 与 buckling（屈曲参考本身就是
-  // 一条静力工况）。下拉必须可用，否则用户看着屈曲参考的变形切不到恒载。
+test('caseAvailability：结果里有模态 / 屈曲 / 时程工况时也可用（结果都按工况在 cases 里）', () => {
   const mixed = caseRun()
-  mixed.result.modal = { frequencies: [1], modes: [] }
-  mixed.result.buckling = { factors: [3] }
+  mixed.result.cases.模态 = { kind: 'modal', modal: { frequencies: [1], modes: [] } }
+  mixed.result.cases.屈曲 = { kind: 'buckling', buckling: { factors: [3] } }
   assert.equal(caseAvailability({ run: mixed, stale: false }), null)
 
-  const modalOnly = { result: { cases: {}, modal: { frequencies: [1], modes: [] } } }
-  assert.equal(
-    caseAvailability({ run: modalOnly, stale: false }),
-    '本次为模态分析：结果不按工况 / 组合给出',
-  )
+  const modalOnly = {
+    result: {
+      cases: { 模态: { kind: 'modal', modal: { frequencies: [1], modes: [] } } },
+      combinations: {},
+    },
+  }
+  assert.equal(caseAvailability({ run: modalOnly, stale: false }), null)
 
-  const bucklingOnly = { result: { cases: {}, buckling: { factors: [3] } } }
-  assert.equal(
-    caseAvailability({ run: bucklingOnly, stale: false }),
-    '本次为屈曲分析：结果不按工况 / 组合给出',
-  )
+  const bucklingOnly = {
+    result: {
+      cases: { 屈曲: { kind: 'buckling', buckling: { factors: [3] } } },
+      combinations: {},
+    },
+  }
+  assert.equal(caseAvailability({ run: bucklingOnly, stale: false }), null)
 
-  // 只有时程结果（cases 为空、无 modal/buckling）：由 caseEntries 决定选项，
-  // 可用性本身不能禁用下拉。
-  const timeOnly = { result: { cases: {}, timeHistories: {} } }
+  const timeOnly = {
+    result: {
+      cases: { 时程: { kind: 'time-history', timeHistory: { dt: 0.01, steps: 1 } } },
+      combinations: {},
+    },
+  }
   assert.equal(caseAvailability({ run: timeOnly, stale: false }), null)
 })
 
 /* ────────────────────────────── 命令行为 ────────────────────────────── */
 
-test('createCaseCommands：命令契约（结果页 / 工况组 / order 90 / 小按钮 / 下拉）', () => {
+test('createCaseCommands：命令契约（结果页 / 工况组最前 / 小按钮 / 下拉）', () => {
   const { api } = createApi()
   const controller = createCaseCommands({
     api,
@@ -249,6 +256,7 @@ test('createCaseCommands：命令契约（结果页 / 工况组 / order 90 / 小
   assert.equal(command.tab, CASE_COMMAND_TAB)
   assert.equal(command.group, CASE_COMMAND_GROUP)
   assert.equal(command.order, CASE_COMMAND_ORDER)
+  assert.ok(CASE_COMMAND_ORDER < 10, '工况组排在变形与模态组（order 10）之前')
   assert.equal(command.size, 'small')
   assert.equal(command.enabled(), true)
 })
@@ -372,7 +380,10 @@ test('选项换代：旧选中值仍在则保留；不在了回落到第一条',
   // 新结果没有风载：回落到第一条，而不是留下一个不存在的名字
   store.state.run = {
     ...caseRun(),
-    result: { cases: { 恒载: {}, 基本组合: {} } },
+    result: {
+      cases: { 恒载: { kind: 'static' } },
+      combinations: { 基本组合: {} },
+    },
   }
   controller.options()
   assert.equal(controller.selected(), '恒载')
@@ -449,36 +460,29 @@ test('store 的 run/stale 变化时主动刷新功能区（不依赖宿主事件
   assert.equal(refreshCount(), 2)
 })
 
-test('模态 / 屈曲结果没有工况：禁用并说明"这类分析不按工况给出结果"', () => {
-  const { api } = createApi()
-  const modalRun = {
-    ...caseRun(),
+test('caseEntries：模态 / 屈曲结果按工况名进入选择器；没有静力 cases 也能选', () => {
+  const document = {
+    loadCases: [
+      { name: '模态', type: 'modal' },
+      { name: '屈曲', type: 'buckling' },
+    ],
+    loadCombinations: [],
+  }
+  const run = {
     result: {
-      cases: {},
-      modal: { frequencies: [1.5], eigenvalues: [88.8], modes: [[0]], converged: true },
+      cases: {
+        模态: { kind: 'modal', modal: { frequencies: [1], modes: [] } },
+        屈曲: { kind: 'buckling', buckling: { factors: [2], modes: [] } },
+      },
+      combinations: {},
+      statuses: { 模态: 'finished', 屈曲: 'finished' },
+      problems: {},
     },
+    stages: [],
   }
-  const modal = createCaseCommands({
-    api,
-    store: createStore({ run: modalRun }),
-    targetWindow: createWindow(),
-  })
-  assert.deepEqual(modal.options(), [])
-  assert.equal(modal.commands[0].enabled(), false)
-  assert.equal(modal.commands[0].disabledReason(), '本次为模态分析：结果不按工况 / 组合给出')
-
-  const bucklingRun = {
-    ...caseRun(),
-    result: { cases: {}, buckling: { factors: [3.2] } },
-  }
-  const buckling = createCaseCommands({
-    api,
-    store: createStore({ run: bucklingRun }),
-    targetWindow: createWindow(),
-  })
-  assert.deepEqual(buckling.options(), [])
-  assert.equal(buckling.commands[0].enabled(), false)
-  assert.equal(buckling.commands[0].disabledReason(), '本次为屈曲分析：结果不按工况 / 组合给出')
+  const entries = caseEntries(run, document)
+  assert.deepEqual(entries.map((entry) => entry.value), ['模态', '屈曲'])
+  assert.equal(caseAvailability({ run, stale: false, document }), null)
 })
 
 /* ────────────────── P3：结果选择器按状态过滤 ────────────────── */
@@ -491,11 +495,13 @@ function statusRun() {
     dofs: 6,
     result: {
       cases: {
-        恒载: { displacements: [0], reactions: [0] },
-        基本组合: { displacements: [0], reactions: [0] },
+        恒载: { kind: 'static', displacements: [0], reactions: [0] },
         // 非 finished 的工况**不该**出现在结果里；这里刻意放进来，
         // 证明过滤靠状态表而不是"结果里有没有键"。
-        风载: { displacements: [0], reactions: [0] },
+        风载: { kind: 'static', displacements: [0], reactions: [0] },
+      },
+      combinations: {
+        基本组合: { displacements: [0], reactions: [0] },
       },
       statuses: {
         恒载: 'finished',
@@ -541,7 +547,7 @@ test('结果选择器命令的 tooltip 说明"未完成 / 未运行的工况不�
   })
   const title = controller.commands[0].title()
   assert.equal(title, translate('zh-CN', 'workbench.case.selector-title'))
-  assert.match(title, /只列\*\*已完成且有结果\*\*的工况/)
+  assert.match(title, /只列已完成且有结果的工况/)
   assert.match(title, /工况树/)
   assert.deepEqual(
     controller.options().map((entry) => entry.value),
@@ -578,8 +584,12 @@ function timeHistoryRun(overrides = {}) {
     dofs: 6,
     result: {
       cases: {
-        恒载: { displacements: [0], reactions: [0] },
-        风载: { displacements: [0], reactions: [0] },
+        恒载: { kind: 'static', displacements: [0], reactions: [0] },
+        风载: { kind: 'static', displacements: [0], reactions: [0] },
+        地震时程: { kind: 'time-history', timeHistory: { dt: 0.01, steps: 1 } },
+        'TH-1': { kind: 'time-history', timeHistory: { dt: 0.01, steps: 1 } },
+      },
+      combinations: {
         基本组合: { displacements: [0], reactions: [0] },
       },
       statuses: {
@@ -589,7 +599,6 @@ function timeHistoryRun(overrides = {}) {
         'TH-1': 'finished',
         未运行的时程: 'not-run',
       },
-      timeHistories: { 地震时程: {}, 'TH-1': {} },
     },
     ...overrides,
   }
@@ -614,30 +623,29 @@ function createResultCaseStore(options = {}) {
   return { store, writes }
 }
 
-test('caseEntries：静态工况/组合之后补上两条 finished 时程工况（沿用「· 工况」后缀）', () => {
+test('caseEntries：所有 finished 工况按文档顺序排列（时程也并入工况顺序）', () => {
   const entries = caseEntries(timeHistoryRun(), timeHistoryDocument())
   const suffix = translate('zh-CN', 'workbench.case.kind.load-case')
   assert.deepEqual(
     entries.map((entry) => entry.value),
-    ['恒载', '风载', '基本组合', '地震时程', 'TH-1'],
-    '时程工况排在静态结果之后，未运行的时程不出现',
+    ['恒载', '风载', '地震时程', 'TH-1', '基本组合'],
+    '时程工况按文档载荷工况顺序排列，组合排在最后；未运行的时程不出现',
   )
-  assert.equal(entries[3].label, `地震时程 · ${suffix}`)
-  assert.equal(entries[4].label, `TH-1 · ${suffix}`)
+  assert.equal(entries[2].label, `地震时程 · ${suffix}`)
+  assert.equal(entries[3].label, `TH-1 · ${suffix}`)
 })
 
-test('caseEntries：顺序稳定（重复求值不改顺序）；不带状态表时不列时程工况', () => {
+test('caseEntries：顺序稳定（重复求值不改顺序）；没有状态表时不过滤', () => {
   const first = caseEntries(timeHistoryRun(), timeHistoryDocument())
   const second = caseEntries(timeHistoryRun(), timeHistoryDocument())
   assert.deepEqual(first, second)
 
-  // 旧宿主没有 statuses：静力仍不过滤（兼容），但时程没有"结果里有没有它"
-  // 这个信号，只能靠状态表，所以不猜。
+  // 没有状态表时不过滤；时程结果已经在 cases 里，因此也按结果列出。
   const legacyRun = timeHistoryRun()
   delete legacyRun.result.statuses
   assert.deepEqual(
     caseEntries(legacyRun, timeHistoryDocument()).map((entry) => entry.value),
-    ['恒载', '风载', '基本组合'],
+    ['恒载', '风载', '地震时程', 'TH-1', '基本组合'],
   )
 })
 
@@ -651,13 +659,6 @@ test('caseEntries：状态表里 could-not-start / not-finished 的时程工况�
   )
 })
 
-test('caseEntries：同名同时出现在 cases 与时程表时只列一次（防御）', () => {
-  const run = timeHistoryRun()
-  run.result.cases['TH-1'] = { displacements: [0], reactions: [0] }
-  const entries = caseEntries(run, timeHistoryDocument())
-  assert.equal(entries.filter((entry) => entry.value === 'TH-1').length, 1)
-})
-
 test('createCaseCommands：选中值时同步进 store（结果面板按它选时程结果）', () => {
   const { api } = createApi()
   const targetWindow = createWindow()
@@ -667,9 +668,9 @@ test('createCaseCommands：选中值时同步进 store（结果面板按它选�
   assert.deepEqual(controller.options().map((entry) => entry.value), [
     '恒载',
     '风载',
-    '基本组合',
     '地震时程',
     'TH-1',
+    '基本组合',
   ])
   assert.equal(controller.selected(), '恒载')
   assert.deepEqual(writes, ['恒载'], '首屏把当前值补进 store（否则面板按"没选中"处理）')
@@ -693,7 +694,10 @@ test('createCaseCommands：替身 store 没有 setResultCase 时照常工作（�
   const targetWindow = createWindow()
   const store = createStore({ document: timeHistoryDocument(), run: timeHistoryRun() })
   const controller = createCaseCommands({ api, store, targetWindow })
-  assert.deepEqual(controller.options().map((entry) => entry.value).slice(-2), ['地震时程', 'TH-1'])
+  assert.deepEqual(
+    controller.options().map((entry) => entry.value).filter((name) => name === '地震时程' || name === 'TH-1'),
+    ['地震时程', 'TH-1'],
+  )
   controller.select('TH-1')
   assert.equal(controller.selected(), 'TH-1')
 })

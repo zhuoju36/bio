@@ -11242,3 +11242,60 @@ test('solveChain（nonlinear）正确传递链头索自重与分布荷载，并�
     )
   }
 })
+
+test('非线性静力：stepLoadFactors / stepDisplacements 透传为逐荷载步 stepHistory', async () => {
+  const row0 = new Float64Array(12)
+  row0[2] = -0.25
+  const row1 = new Float64Array(12)
+  row1[2] = -0.5
+  const flat = new Float64Array(24)
+  flat.set(row0, 0)
+  flat.set(row1, 12)
+  const { module } = makeFakeModule({
+    nonlinear: fakeNonlinearResult({
+      stepLoadFactors: Float64Array.from([0.5, 1]),
+      stepDisplacements: flat,
+    }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(nonlinearCantileverModel()).then(toLegacyResult)
+  const outcome = result.nonlinear
+  assert.ok(outcome !== undefined)
+  assert.equal(outcome.stepHistory?.length, 2)
+  assert.deepEqual(outcome.stepHistory?.map((step) => step.loadFactor), [0.5, 1])
+  assert.deepEqual(outcome.stepHistory?.map((step) => step.iterations), [3, 4])
+  assert.deepEqual(Array.from(outcome.stepHistory?.[0]?.displacements ?? []), Array.from(row0))
+  assert.deepEqual(Array.from(outcome.stepHistory?.[1]?.displacements ?? []), Array.from(row1))
+})
+
+test('非线性静力：旧内核没有逐步位移字段时 stepHistory 缺省（不伪造多步）', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(nonlinearCantileverModel()).then(toLegacyResult)
+  assert.equal(result.nonlinear?.stepHistory, undefined)
+})
+
+test('非线性静力：stepDisplacements 长度不符时显式失败', async () => {
+  const { module } = makeFakeModule({
+    nonlinear: fakeNonlinearResult({
+      stepLoadFactors: Float64Array.from([0.5, 1]),
+      stepDisplacements: new Float64Array(5),
+    }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    solver.solve(nonlinearCantileverModel()),
+    /stepDisplacements[\s\S]*不符/,
+  )
+})
+
+test('非线性静力：只有 stepLoadFactors 没有 stepDisplacements 时显式失败', async () => {
+  const { module } = makeFakeModule({
+    nonlinear: fakeNonlinearResult({ stepLoadFactors: Float64Array.from([0.5, 1]) }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    solver.solve(nonlinearCantileverModel()),
+    /stepLoadFactors \/ stepDisplacements 必须成对出现/,
+  )
+})

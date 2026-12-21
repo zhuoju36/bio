@@ -49,9 +49,9 @@ function resetStore() {
   store.resultView = 'frameStress'
   store.solution = {
     dofs: 6,
-    cases: [{ name: '恒载', displacements: [] }],
+    cases: { 恒载: { kind: 'static', displacements: [] } },
+    combinations: {},
   }
-  store.timeHistories = null
   store.frameStress = null
   store.frameStressComponent = 'axial'
   store.frameStressError = null
@@ -215,7 +215,7 @@ test('换结果 / 清结果会清空 frameStress（旧工况分量不贴到新�
   store.frameStressError = '旧错误'
   store.frameStressLoading = true
 
-  applySolutionPayload({ dofs: 6, cases: [{ name: '恒载' }] })
+  applySolutionPayload({ dofs: 6, cases: { 恒载: { kind: 'static' } } })
   assert.equal(store.frameStress, null)
   assert.equal(store.frameStressError, null)
   assert.equal(store.frameStressLoading, false)
@@ -229,7 +229,7 @@ test('换结果 / 清结果会清空 frameStress（旧工况分量不贴到新�
 test('重新求解时停在框架应力视图：清空旧 payload 后立刻按当前工况重取', async () => {
   resetStore()
   const requests = installFetch()
-  applySolutionPayload({ dofs: 6, cases: [{ name: '恒载' }] })
+  applySolutionPayload({ dofs: 6, cases: { 恒载: { kind: 'static' } } })
   // 清空与重取都是同步发起的；请求完成后 payload 应换成新结果。
   for (let index = 0; index < 20 && store.frameStress === null; index += 1) {
     await new Promise((done) => setTimeout(done, 0))
@@ -264,8 +264,13 @@ test('hasAvailableResult(frameStress)：要有 solution 且当前工况有静力
   assert.equal(store.hasAvailableResult('deformation'), false)
 
   // 时程有逐帧位移：变形可用，但框架应力仍然不可用（没有端力）。
-  store.solution = { dofs: 6, cases: [] }
-  store.timeHistories = { 时程: { dt: 0.01, displacements: [[0, 0, 0]] } }
+  store.solution = {
+    dofs: 6,
+    cases: {
+      时程: { kind: 'time-history', timeHistory: { dt: 0.01, displacements: [[0, 0, 0]] } },
+    },
+    combinations: {},
+  }
   assert.equal(store.hasAvailableResult('deformation'), true)
   assert.equal(store.hasAvailableResult('frameStress'), false)
 

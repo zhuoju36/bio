@@ -83,6 +83,7 @@ function snapshotWithResult(): StructSnapshotLike {
       result: {
         cases: {
           恒载: {
+            kind: 'static',
             displacements: new Array<number>(5 * 6).fill(0),
             reactions: new Array<number>(5 * 6).fill(0),
           },

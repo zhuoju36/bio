@@ -1,5 +1,5 @@
 /**
- * 「建模」页五条点画命令的**注册契约**。
+ * 「建模」页点画命令 + 自动成面的**注册契约**。
  *
  * 支座不在其中：它是结点属性，编辑入口在「指定」页（见 assign-commands 测试）。
  *
@@ -23,10 +23,20 @@ import {
 function createFakeViewport() {
   let state = createDrawState()
   const calls = []
+  let autoSurfaceResult = { changed: true, message: '' }
+  let autoSurfaceCalls = 0
   return {
     state: () => state,
     calls,
     drawState: () => state,
+    autoSurface() {
+      autoSurfaceCalls += 1
+      return autoSurfaceResult
+    },
+    autoSurfaceCalls: () => autoSurfaceCalls,
+    setAutoSurfaceResult(result) {
+      autoSurfaceResult = result
+    },
     toggleDraw(mode) {
       calls.push(mode)
       const result = toggleDrawMode(state, mode)
@@ -46,7 +56,7 @@ function createFakeViewport() {
   }
 }
 
-test('六条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () => {
+test('七条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () => {
   const viewport = createFakeViewport()
   const commands = createModelCommands({ viewport })
   assert.deepEqual(
@@ -56,11 +66,12 @@ test('六条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () 
       'struct.model.cable',
       'struct.model.surface-triangle',
       'struct.model.surface-quad',
+      'struct.model.surface-auto',
       'struct.model.node',
       'struct.model.link',
     ],
   )
-  const expectedTabs = ['frames', 'frames', 'surfaces', 'surfaces', 'nodes', 'links']
+  const expectedTabs = ['frames', 'frames', 'surfaces', 'surfaces', 'surfaces', 'nodes', 'links']
   for (const [index, command] of commands.entries()) {
     assert.equal(command.tab, expectedTabs[index])
     assert.equal(command.size, 'large')
@@ -71,10 +82,12 @@ test('六条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () 
   assert.equal(commands[1].title(), '索')
   assert.equal(commands[2].title(), '三角形面')
   assert.equal(commands[3].title(), '四边形面')
-  assert.equal(commands[4].title(), '节点')
-  assert.equal(commands[5].title(), '连接')
+  assert.equal(commands[4].title(), '自动成面')
+  assert.equal(commands[5].title(), '节点')
+  assert.equal(commands[6].title(), '连接')
   assert.equal(MODEL_ICONS.node.includes('<circle'), true)
   assert.equal(MODEL_ICONS.link.includes('<path'), true)
+  assert.equal(MODEL_ICONS.surfaceAuto.includes('<path'), true)
 })
 
 test('「连接」命令：在连接页「绘制」组', () => {
@@ -86,17 +99,21 @@ test('「连接」命令：在连接页「绘制」组', () => {
   assert.equal(link.size, 'large')
 })
 
-test('面构件组：三角形面 / 四边形面独立成组，order 跟在框架之后', () => {
+test('面构件组：三角形面 / 四边形面 / 自动成面同组，order 连续', () => {
   const commands = createModelCommands({ viewport: createFakeViewport() })
   const triangle = commands.find((command) => command.id === 'struct.model.surface-triangle')
   const quad = commands.find((command) => command.id === 'struct.model.surface-quad')
+  const auto = commands.find((command) => command.id === 'struct.model.surface-auto')
   assert.equal(triangle.tab, 'surfaces')
   assert.equal(triangle.group, 'draw')
   assert.equal(triangle.groupLabel(), translate('zh-CN', 'struct.group.draw'))
   assert.equal(triangle.title(), '三角形面')
   assert.equal(quad.group, 'draw')
   assert.equal(quad.title(), '四边形面')
+  assert.equal(auto.group, 'draw')
+  assert.equal(auto.title(), '自动成面')
   assert.equal(triangle.order + 1, quad.order)
+  assert.equal(quad.order + 1, auto.order)
 })
 
 test('点击「连接」进入绘制态 → 勾选槽 checked()=true，标题仍是纯工具名；再点退出', () => {
@@ -132,7 +149,7 @@ test('点击「构件」进入绘制态 → checked()=true（标题不再变「�
 
 test('切换工具：同一时刻只有一个命令的 checked() 为 true，标题都不变', () => {
   const viewport = createFakeViewport()
-  const [member, , , , node] = createModelCommands({ viewport })
+  const [member, , , , , node] = createModelCommands({ viewport })
   member.run()
   assert.equal(member.checked(), true)
   node.run()
@@ -140,6 +157,21 @@ test('切换工具：同一时刻只有一个命令的 checked() 为 true，标�
   assert.equal(member.checked(), false, '同一时刻只有一个绘制态')
   assert.equal(node.title(), '节点')
   assert.equal(member.title(), '框架')
+})
+
+test('自动成面：一次性动作不进入绘制态；无候选原因交给提示条', () => {
+  const reported = []
+  const viewport = createFakeViewport()
+  const commands = createModelCommands({ viewport, report: (message) => reported.push(message) })
+  const auto = commands.find((command) => command.id === 'struct.model.surface-auto')
+  assert.equal(auto.checked, undefined, '自动成面不是绘制态，不声明 checked()')
+  assert.equal(auto.run(), '')
+  assert.equal(viewport.autoSurfaceCalls(), 1)
+  assert.deepEqual(reported, [])
+  viewport.setAutoSurfaceResult({ changed: false, message: '所选框架构件未围成三角形或四边形环' })
+  assert.equal(auto.run(), '所选框架构件未围成三角形或四边形环')
+  assert.equal(viewport.autoSurfaceCalls(), 2)
+  assert.deepEqual(reported, ['所选框架构件未围成三角形或四边形环'])
 })
 
 test('视口未挂载 / 切换失败：把原因交给提示条（不静默）', () => {
@@ -162,7 +194,7 @@ test('进入绘制态不调用 report（提示条由视口维护下一步指引�
   assert.deepEqual(reported, [])
 })
 
-test('注册器：注册六条命令；绘制态变化只 refresh（不重注册），同 id 占位只告警一次', () => {
+test('注册器：注册七条命令；绘制态变化只 refresh（不重注册），同 id 占位只告警一次', () => {
   const viewport = createFakeViewport()
   const registered = new Map()
   const warns = []
@@ -196,6 +228,7 @@ test('注册器：注册六条命令；绘制态变化只 refresh（不重注册
     'struct.model.cable',
     'struct.model.surface-triangle',
     'struct.model.surface-quad',
+    'struct.model.surface-auto',
     'struct.model.node',
     'struct.model.link',
   ])

@@ -12,6 +12,7 @@ import {
   setUnitSystem,
   stressUnit,
   toDisplayDensity,
+  toDisplayCoordinate,
   toDisplayForce,
   toDisplayLength,
   toDisplayLineLoad,
@@ -162,6 +163,23 @@ test('长度：非有限值显示破折号，不显示 NaN/Infinity', () => {
   assert.equal(toDisplayLength(Number.POSITIVE_INFINITY), '—')
   assert.equal(toDisplayLength(undefined), '—')
   assert.equal(toDisplayLength(null), '—')
+})
+
+test('坐标卡片：跟随当前长度单位（m 4 位 / mm 1 位小数），大值用科学计数法', () => {
+  withSystem('kN-m', () => {
+    assert.equal(toDisplayCoordinate(1.2345), '1.2345')
+    assert.equal(toDisplayCoordinate(-0.00004), '0.0000')
+    assert.equal(toDisplayCoordinate(1000), '1.00e+3')
+    assert.equal(toDisplayCoordinate(0), '0.0000')
+  })
+  withSystem('N-mm', () => {
+    assert.equal(toDisplayCoordinate(1.2345), '1234.5')
+    assert.equal(toDisplayCoordinate(10), '1.00e+4')
+    assert.equal(toDisplayCoordinate(0), '0.0')
+  })
+  assert.equal(toDisplayCoordinate(Number.NaN), '—')
+  assert.equal(toDisplayCoordinate(Number.POSITIVE_INFINITY), '—')
+  assert.equal(toDisplayCoordinate(undefined), '—')
 })
 
 test('转角：统一走全局位数规则，< 1e-4 才用科学计数法', () => {

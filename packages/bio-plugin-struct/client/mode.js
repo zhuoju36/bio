@@ -8,10 +8,12 @@
  *
  * ## 数据契约
  *
- * `/api/solve` 与 `/api/struct/state` 的响应可能带：
+ * `/api/solve` 与 `/api/struct/state` 的 `cases[name]` 是每工况判别联合；模态 /
+ * 屈曲结果分别位于 `kind === 'modal'` / `kind === 'buckling'` 的条目里。本模块
+ * 的函数接收其中**一条**结果：
  *
  * ```ts
- * modal?: {
+ * modal: {
  *   frequencies: number[],   // Hz
  *   eigenvalues: number[],   // λ = ω²
  *   modes: number[][],       // 每阶振型，长度 = dofs × 结点数，结点顺序同 displacements
@@ -20,7 +22,13 @@
  *   modesOmitted?: boolean,        // 数据过大时不给 modes
  *   modesOmittedReason?: string,
  * }
- * buckling?: { factors: number[], referenceCase: string }
+ * buckling: {
+ *   factors: number[],             // 屈曲因子
+ *   modes: number[][],             // 屈曲模态，与 modal.modes 同形
+ *   referenceCase: string,
+ *   modesOmitted?: boolean,
+ *   modesOmittedReason?: string,
+ * }
  * ```
  *
  * 对畸形输入**一律不抛异常**：缺字段、`null`、`NaN`、非数组都变成
@@ -53,9 +61,9 @@
  *
  * ## 屈曲
  *
- * 当前契约里 `buckling` **只有因子**、没有模态向量，所以没有屈曲模态图。
- * 这里只在 {@link bucklingNote} 里给出可操作说明；若后续补了向量，只需在
- * `buckling` 上增加与 `modal.modes` 同形的字段再复用本模块。
+ * 屈曲结果现在也带 `modes`，与模态共用同一套振型归一化、着色和色标；两者的
+ * 差别只在阶次标签（频率 vs 屈曲因子 λ）。`{@link bucklingNote}` 保留为旧
+ * “只有因子”结果的诊断提示，不再用于判断有没有屈曲模态图。
  */
 import { formatReadout } from './display-number.js'
 
@@ -120,6 +128,39 @@ export function modeAvailability(modal) {
 }
 
 /**
+ * 屈曲模态的可用性（与模态同一套“没有 / 被省略 / 空向量”判断，但文案用屈曲）。
+ *
+ * @param {unknown} buckling
+ * @returns {string|null}
+ */
+export function bucklingAvailability(buckling) {
+  if (!isRecord(buckling)) return '当前结果没有屈曲模态数据（先做屈曲分析）'
+  if (buckling.modesOmitted === true) {
+    const reason =
+      typeof buckling.modesOmittedReason === 'string' ? buckling.modesOmittedReason.trim() : ''
+    return reason === ''
+      ? '屈曲模态数据过大，结果里没有包含（modesOmitted）；请减少阶次或关闭模态向量序列化后重新分析'
+      : reason
+  }
+  const modes = Array.isArray(buckling.modes) ? buckling.modes : []
+  if (modes.length === 0) {
+    return '屈曲结果没有模态向量（modes 为空；先做屈曲分析并确认结果里包含振型）'
+  }
+  return null
+}
+
+/**
+ * 按模态源类型取可用性，供结果步下拉与视口共用。
+ *
+ * @param {unknown} data 已归一化的模态/屈曲结果
+ * @param {'modal'|'buckling'} modeKind
+ * @returns {string|null}
+ */
+export function modeSourceAvailability(data, modeKind) {
+  return modeKind === 'buckling' ? bucklingAvailability(data) : modeAvailability(data)
+}
+
+/**
  * 可选的阶次数：取频率与振型向量的较大者。
  *
  * 为什么不是只看 `frequencies`：结果可能只序列化了振型而缺频率（标签就不写
@@ -133,7 +174,10 @@ export function modeCount(modal) {
   if (!isRecord(modal)) return 0
   const frequencies = Array.isArray(modal.frequencies) ? modal.frequencies.length : 0
   const modes = Array.isArray(modal.modes) ? modal.modes.length : 0
-  return Math.max(frequencies, modes)
+  // 屈曲结果没有频率，用同列表的 `factors` 表示阶数；统一按三者的最大长度取，
+  // 避免为模态/屈曲各写一份"有几阶"的判断。
+  const factors = Array.isArray(modal.factors) ? modal.factors.length : 0
+  return Math.max(frequencies, modes, factors)
 }
 
 /**
@@ -148,6 +192,20 @@ export function modeFrequency(modal, order) {
   const frequencies = Array.isArray(modal.frequencies) ? modal.frequencies : []
   const value = frequencies[order - 1]
   return isFiniteNumber(value) && value >= 0 ? value : undefined
+}
+
+/**
+ * 第 `order` 阶屈曲因子；缺失 / 非有限值返回 `undefined`（不补 0）。
+ *
+ * @param {unknown} buckling
+ * @param {number} order 1 起
+ * @returns {number|undefined}
+ */
+export function modeFactor(buckling, order) {
+  if (!isRecord(buckling) || !Number.isInteger(order) || order < 1) return undefined
+  const factors = Array.isArray(buckling.factors) ? buckling.factors : []
+  const value = factors[order - 1]
+  return isFiniteNumber(value) ? value : undefined
 }
 
 /**
@@ -195,6 +253,19 @@ export function modeToastText(modal, order) {
   const full = modePromptText(modal, order)
   const cut = full.indexOf('，')
   return cut === -1 ? full : full.slice(0, cut)
+}
+
+/**
+ * 屈曲模态提示条文案；没有因子时只说阶次，不伪造 λ。
+ *
+ * @param {unknown} buckling
+ * @param {number} order
+ * @returns {string}
+ */
+export function bucklingToastText(buckling, order) {
+  const base = `第 ${String(order)} 阶屈曲模态`
+  const factor = modeFactor(buckling, order)
+  return factor === undefined ? base : `${base}：λ = ${formatReadout(factor, { digits: 3 })}`
 }
 
 /**
@@ -509,18 +580,28 @@ export function normalizeModal(raw) {
 }
 
 /**
- * 把服务端的 `buckling` 收敛成前端可安全消费的形状。
+ * 把服务端的 `buckling` 收敛成前端可安全消费的形状（包含模态向量）。
  *
  * @param {unknown} raw
- * @returns {{ factors: number[], referenceCase: string } | null}
+ * @returns {{
+ *   factors: number[], modes: (number[]|ArrayLike<number>)[], referenceCase: string,
+ *   modesOmitted: boolean, modesOmittedReason: string,
+ * } | null}
  */
 export function normalizeBuckling(raw) {
   if (!isRecord(raw)) return null
   const factors = Array.isArray(raw.factors)
     ? raw.factors.map((value) => (isFiniteNumber(value) ? value : Number.NaN))
     : []
+  const modes = Array.isArray(raw.modes)
+    ? raw.modes.map((mode) => (isVector(mode) ? mode : []))
+    : []
   return {
     factors,
+    modes,
     referenceCase: typeof raw.referenceCase === 'string' ? raw.referenceCase : '',
+    modesOmitted: raw.modesOmitted === true,
+    modesOmittedReason:
+      typeof raw.modesOmittedReason === 'string' ? raw.modesOmittedReason : '',
   }
 }

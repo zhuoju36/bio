@@ -170,14 +170,14 @@ export function createPanel(options) {
         // 特化插件的 resolve() 由宿主桥接；没有时模型树不再依赖分组解析。
         resolveGroup: store.groupMembersResolver,
         // 选中与当前施工阶段是界面状态，不进文档。
-        onSelect: (selection) => store.select(selection),
+        onSelect: (selection, options) => store.select(selection, options),
         // 点截面/材料定义行：选中引用它的构件并让构件表过滤（见 store.selectDefinition）。
-        onDefinitionSelect: (selection) =>
-          store.selectDefinition?.(selection?.kind, selection?.id),
+        onDefinitionSelect: (selection, options) =>
+          store.selectDefinition?.(selection?.kind, selection?.id, options),
         // 底栏「过滤中… 清除」：只撤过滤，不动当前选择（画布仍高亮那 N 根）。
         onClearDefinitionFilter: () => store.clearDefinitionFilter?.(),
         // 点模型树的通用编组行：选中编组 + 选中成员 + 构件表过滤（见 store.selectGroup）。
-        onGroupSelect: (id) => store.selectGroup?.(id),
+        onGroupSelect: (id, options) => store.selectGroup?.(id, options),
         onClearGroupFilter: () => store.clearGroupFilter?.(),
         // 工况树选中：功能区「运行选中工况」读同一个 store 字段。
         onSelectCase: (name) => store.selectCase(name),

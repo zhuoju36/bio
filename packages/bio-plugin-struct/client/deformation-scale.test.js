@@ -48,7 +48,8 @@ function geometryOf(points) {
 function solutionOf(displacements, caseName = '恒载') {
   return {
     dofs: 6,
-    cases: [{ name: caseName, displacements, reactions: [] }],
+    cases: { [caseName]: { kind: 'static', displacements, reactions: [] } },
+    combinations: {},
   }
 }
 
@@ -155,10 +156,10 @@ test('自适应：跟随当前工况（切工况后倍数重算）', () => {
   ])
   store.solution = {
     dofs: 6,
-    cases: [
-      { name: '恒载', displacements: displacementPair(0.01), reactions: [] },
-      { name: '风载', displacements: displacementPair(0.005), reactions: [] },
-    ],
+    cases: {
+      恒载: { kind: 'static', displacements: displacementPair(0.01), reactions: [] },
+      风载: { kind: 'static', displacements: displacementPair(0.005), reactions: [] },
+    },
   }
   store.caseName = '恒载'
   assert.equal(store.effectiveDeformationScale(), 40)

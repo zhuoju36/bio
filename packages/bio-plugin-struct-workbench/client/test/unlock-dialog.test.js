@@ -49,10 +49,20 @@ function fakeDialogApi() {
 
 test('describeResultSet：工况、模态、屈曲、时程都数出来；最多列 5 条工况', () => {
   const run = runWith({
-    cases: { A: {}, B: {}, C: {}, D: {}, E: {}, F: {}, G: {} },
-    modal: { frequencies: [1, 2, 3] },
-    buckling: { factors: [2.5] },
-    timeHistories: { EQ1: {}, EQ2: {} },
+    cases: {
+      A: { kind: 'static' },
+      B: { kind: 'static' },
+      C: { kind: 'static' },
+      D: { kind: 'static' },
+      E: { kind: 'static' },
+      F: { kind: 'static' },
+      G: { kind: 'static' },
+      模态: { kind: 'modal', modal: { frequencies: [1, 2, 3], modes: [] } },
+      屈曲: { kind: 'buckling', buckling: { factors: [2.5] } },
+      EQ1: { kind: 'time-history', timeHistory: {} },
+      EQ2: { kind: 'time-history', timeHistory: {} },
+    },
+    combinations: {},
   })
   const description = describeResultSet(run)
   assert.equal(description.caseNames.length, 7)
@@ -77,10 +87,19 @@ test('describeResultSet：畸形 run 不抛异常，按"没有结果"处理', ()
 test('unlockDialogText：正文列出结果与不可撤销警告（中英都有词条）', () => {
   const description = describeResultSet(
     runWith({
-      cases: { 恒载: {}, 风载: {}, 地震: {}, 温度: {}, 雪载: {}, 活载: {}, 吊车: {} },
-      modal: { frequencies: [1, 2] },
-      buckling: { factors: [2.5, 4] },
-      timeHistories: { EQ1: {} },
+      cases: {
+        恒载: { kind: 'static' },
+        风载: { kind: 'static' },
+        地震: { kind: 'static' },
+        温度: { kind: 'static' },
+        雪载: { kind: 'static' },
+        活载: { kind: 'static' },
+        吊车: { kind: 'static' },
+        模态: { kind: 'modal', modal: { frequencies: [1, 2], modes: [] } },
+        屈曲: { kind: 'buckling', buckling: { factors: [2.5, 4] } },
+        EQ1: { kind: 'time-history', timeHistory: {} },
+      },
+      combinations: {},
     }),
   )
   const text = unlockDialogText(description)
@@ -98,7 +117,7 @@ test('unlockDialogText：正文列出结果与不可撤销警告（中英都有�
 
 test('openUnlockDialog：取消按钮 → confirmed false；关闭（Esc/✕）也按取消', async () => {
   const { api, dialogs } = fakeDialogApi()
-  const pending = openUnlockDialog(api, runWith({ cases: { 恒载: {} } }))
+  const pending = openUnlockDialog(api, runWith({ cases: { 恒载: { kind: 'static' } }, combinations: {} }))
   const dialog = dialogs[0]
   assert.equal(dialog.options.title, '解锁模型')
   assert.equal(dialog.options.modal, false)
@@ -109,14 +128,14 @@ test('openUnlockDialog：取消按钮 → confirmed false；关闭（Esc/✕）�
 
   // onClose 路径（Esc / 标题栏 ✕）同样 settle 为 false，不会卡住 Promise。
   const second = fakeDialogApi()
-  const pending2 = openUnlockDialog(second.api, runWith({ cases: { 恒载: {} } }))
+  const pending2 = openUnlockDialog(second.api, runWith({ cases: { 恒载: { kind: 'static' } }, combinations: {} }))
   second.dialogs[0].options.onClose?.()
   assert.deepEqual(await pending2, { available: true, confirmed: false })
 })
 
 test('openUnlockDialog：主按钮 → confirmed true（只 settle 一次）', async () => {
   const { api, dialogs } = fakeDialogApi()
-  const pending = openUnlockDialog(api, runWith({ cases: { 恒载: {} } }))
+  const pending = openUnlockDialog(api, runWith({ cases: { 恒载: { kind: 'static' } }, combinations: {} }))
   const dialog = dialogs[0]
   click(findByClass(dialog.root, 'bio-unlock-confirm')[0])
   assert.deepEqual(await pending, { available: true, confirmed: true })
@@ -126,7 +145,7 @@ test('openUnlockDialog：主按钮 → confirmed true（只 settle 一次）', a
 })
 
 test('openUnlockDialog：宿主没有 openDialog → available false（不退回 window.confirm）', async () => {
-  assert.deepEqual(await openUnlockDialog({}, runWith({ cases: { 恒载: {} } })), {
+  assert.deepEqual(await openUnlockDialog({}, runWith({ cases: { 恒载: { kind: 'static' } }, combinations: {} })), {
     available: false,
     confirmed: false,
   })

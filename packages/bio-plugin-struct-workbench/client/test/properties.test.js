@@ -11,7 +11,7 @@ import {
   sectionDimensions,
 } from '../properties.js'
 import { collectElements, createStubDocument, vnodeText } from './dom-stub.js'
-import { toDisplayPoint } from '../units.js'
+import { setUnitSystem, toDisplayPoint, unitSystemId } from '../units.js'
 import { renderDom } from '../vdom.js'
 import {
   MATERIAL_C30,
@@ -381,6 +381,28 @@ test('属性：选中的 joint 显示结点坐标与引用计数（v7 joints 一
   const isolatedRows = new Map(isolated.rows.map((row) => [row.label, row.value]))
   assert.equal(isolatedRows.get(t('workbench.coordinates')), `${toDisplayPoint([7, 0, 0])} m`)
   assert.equal(isolatedRows.get(t('workbench.node-members')), t('workbench.count-roots', { count: 0 }))
+})
+
+test('属性：结点坐标后缀单位跟随 UI 单位系统（m → mm）', () => {
+  const previous = unitSystemId()
+  try {
+    setUnitSystem('kN-mm')
+    const document = sampleDocument()
+    const joint = document.joints[0]
+    assert.ok(joint)
+    const properties = buildProperties({
+      document,
+      selection: { kind: 'node', id: joint.id },
+    })
+    const rows = new Map(properties.rows.map((row) => [row.label, row.value]))
+    assert.equal(
+      rows.get(t('workbench.coordinates')),
+      `${toDisplayPoint(joint.coords)} mm`,
+      '数值按 mm 缩放，后缀必须是当前长度单位',
+    )
+  } finally {
+    setUnitSystem(previous)
+  }
 })
 
 test('属性：板 / 墙不出现 β / 偏心两行（schema 对它们报错）', () => {

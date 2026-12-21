@@ -243,6 +243,19 @@ test('buildSurfaceDisplay(wire)：只建一个轮廓批次，填充面 builder �
   assert.equal(result.surfaceHidden, 0)
 })
 
+test('buildSurfaceDisplay(wire)：只导荷面描述符透传 loadOnly 给轮廓批次', () => {
+  const harness = createCountingBuilders()
+  buildSurfaceDisplay(
+    {
+      surfaceMode: 'wire',
+      visuals: [{ ...PLATE, loadOnly: true }, { ...PLATE, member: { id: 10 } }],
+    },
+    harness.builders,
+  )
+  assert.equal(harness.received.wirePlates.plates[0].loadOnly, true)
+  assert.equal(harness.received.wirePlates.plates[1].loadOnly, false)
+})
+
 test('buildSurfaceDisplay(filled)：面片按块建，未激活面走幽灵钩子而不是混进普通面', () => {
   const harness = createCountingBuilders()
   const result = buildSurfaceDisplay(

@@ -1,5 +1,5 @@
 /**
- * 框架页签「释放」开关（需求 8 的工作台侧）契约测试。
+ * 视图页签「框架与索」组的「释放」开关（需求 8 的工作台侧）契约测试。
  *
  * 钉住的是**跨插件契约与按钮语义**：
  *  - 事件名逐字是 `bio:struct-show-releases`、`detail = { visible: boolean }`；
@@ -100,7 +100,7 @@ test('持久化：默认关；本模块键往返；视口显示偏好优先（�
   assert.equal(writeShowReleases(throwing, true), false)
 })
 
-test('命令描述：框架页签「视图」组、勾选槽表达按下态、order 排在显示按钮之后', () => {
+test('命令描述：视图页签「框架与索」组、勾选槽表达按下态、order 排在显示按钮之后', () => {
   const storage = memoryStorage()
   const win = memoryWindow()
   const notices = []
@@ -113,10 +113,11 @@ test('命令描述：框架页签「视图」组、勾选槽表达按下态、or
 
   assert.equal(command.id, RELEASES_COMMAND_ID)
   assert.equal(command.tab, RELEASES_COMMAND_TAB)
-  assert.equal(command.tab, 'frames')
+  assert.equal(command.tab, 'view')
   assert.equal(command.group, RELEASES_COMMAND_GROUP)
-  assert.equal(command.group, 'view')
-  assert.equal(command.order, 50, '框架显示 40–42 / 局部轴 43 之后')
+  assert.equal(command.group, 'frames')
+  assert.equal(command.groupLabel(), '框架与索', '与视图页签「框架与索」组一致')
+  assert.equal(command.order, 54, '框架显示 50–52 / 局部轴 53 之后')
   assert.equal(command.size, 'small')
   // 标题是函数（切语言后 refresh 重算），且不携带 ✓
   assert.equal(typeof command.title, 'function')

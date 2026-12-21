@@ -26,7 +26,9 @@
  *   `i: N=-l[0], Vy=+l[1], …`、`j: N=+l[6], Vy=-l[7], …`（与视口/结果表同一
  *   口径，见 `results-components.js` 文件头）。**不静默翻号**：UI 上写清
  *   `N = −local[0] = +local[6]`；
- * - 结点结果按 `index = (nodeId - 1) * dofs` 取（与视口同一条约定），
+ * - 结点结果按**分析结点顺序**取：先在本机快照的 `nodeOrder` 里查选中结点 id
+ *   的位置，再乘 `dofs`。v8 的结点 id 是 joint id（可稀疏到 10001994），
+ *   绝不能拿 `nodeId - 1` 当数组下标；旧宿主无 `nodeOrder` 时才保留兼容回退。
  *   `dofs` 不可信、长度不是整数倍、越界、含 NaN/Infinity 时**整块不给数字**；
  * - 缺数据一律显式说明原因，绝不补 0：0 是一个合法的内力 / 位移。
  *
@@ -216,18 +218,33 @@ function nodeTarget(nodeId) {
   }
 }
 
-/** 结果是哪一类整体分析（没有对应字段时返回 `undefined`）。 */
-function analysisKindOf(result, run) {
+/**
+ * 结果是哪一类整体分析（没有对应字段时返回 `undefined`）。
+ *
+ * 只看 `result.cases[caseName].kind`（模态/屈曲/时程不再有顶层通道）。
+ */
+function analysisKindOf(result, run, caseName) {
   if (!isRecord(result)) return undefined
-  if (result.modal !== undefined && result.modal !== null) return 'modal'
-  if (result.buckling !== undefined && result.buckling !== null) return 'buckling'
-  const histories = result.timeHistories ?? result.timeHistory
-  if (histories !== undefined && histories !== null) return 'time-history'
+  if (typeof caseName === 'string' && caseName !== '') {
+    if (isRecord(result.cases)) {
+      const entry = result.cases[caseName]
+      if (isRecord(entry)) {
+        if (entry.kind === 'modal') return 'modal'
+        if (entry.kind === 'buckling') return 'buckling'
+        if (entry.kind === 'time-history') return 'time-history'
+      }
+    }
+  }
   if (isRecord(run?.staged) || Array.isArray(run?.stages)) return 'staged'
   return undefined
 }
 
-/** 当前结果的**静力**工况表；形状坏掉时返回原因。 */
+/**
+ * 当前结果的**静力类**工况/组合表。
+ *
+ * 只取 `cases` 里的静力类变体（static / nonlinear / p-delta / arc-length）与
+ * 独立的 `combinations`；模态/屈曲/时程不是静力结果，不进入结果面板。
+ */
 function staticCasesOf(result) {
   if (!isRecord(result)) {
     return { problem: t('workbench.selected-results.invalid-result') }
@@ -236,7 +253,24 @@ function staticCasesOf(result) {
   if (!isRecord(cases)) {
     return { problem: t('workbench.selected-results.invalid-cases') }
   }
-  return { names: Object.keys(cases), cases }
+  const staticCases = {}
+  for (const [name, entry] of Object.entries(cases)) {
+    if (!isRecord(entry)) continue
+    if (
+      entry.kind === 'static' ||
+      entry.kind === 'nonlinear' ||
+      entry.kind === 'p-delta' ||
+      entry.kind === 'arc-length'
+    ) {
+      staticCases[name] = entry
+    }
+  }
+  if (isRecord(result.combinations)) {
+    for (const [name, combination] of Object.entries(result.combinations)) {
+      if (isRecord(combination)) staticCases[name] = combination
+    }
+  }
+  return { names: Object.keys(staticCases), cases: staticCases }
 }
 
 /**
@@ -253,9 +287,11 @@ function resolveCase(result, run, view) {
   const casesView = staticCasesOf(result)
   if (casesView.problem !== undefined) return { problem: casesView.problem }
   const { cases, names } = casesView
-  const analysisKind = analysisKindOf(result, run)
   const requested =
     typeof view?.resultCase === 'string' && view.resultCase !== '' ? view.resultCase : null
+  const runCase =
+    typeof run?.caseName === 'string' && run.caseName !== '' ? run.caseName : null
+  const analysisKind = analysisKindOf(result, run, requested ?? runCase)
 
   if (requested !== null) {
     if (Object.hasOwn(cases, requested)) return { caseName: requested, caseResult: cases[requested] }
@@ -266,8 +302,6 @@ function resolveCase(result, run, view) {
     }
   }
 
-  const runCase =
-    typeof run?.caseName === 'string' && run.caseName !== '' ? run.caseName : null
   if (runCase !== null && Object.hasOwn(cases, runCase)) {
     return { caseName: runCase, caseResult: cases[runCase] }
   }
@@ -532,12 +566,14 @@ function buildMemberBody(view, caseResult, target) {
 }
 
 /**
- * 结点量（位移 / 反力）按 `(nodeId-1)*dofs` 取。
+ * 结点量（位移 / 反力）按分析结点顺序取：`nodeOrder.indexOf(nodeId) * dofs`。
+ * 旧宿主没有 `nodeOrder`（旧快照 / 旧夹具）时退回 `(nodeId-1)*dofs`，只对
+ * 1..N 稠密 id 有效。
  *
  * 任何"不能确定下标"的情况都整块不给：长度不是 dofs 整数倍、目标越界、
  * 本结点分量含非有限值。`raw` 返回原始 SI 数组，供调用方判断"是否全零"。
  */
-function nodeBlockOf(values, dofs, nodeId, kind) {
+function nodeBlockOf(values, dofs, nodeId, kind, nodeOrder) {
   const label = kind === 'reaction' ? 'reaction' : 'displacement'
   if (values === undefined || values === null) {
     return {
@@ -568,7 +604,14 @@ function nodeBlockOf(values, dofs, nodeId, kind) {
     }
   }
   const nodeCount = values.length / dofs
-  if (nodeId < 1 || nodeId > nodeCount) {
+  let nodeIndex
+  if (Array.isArray(nodeOrder)) {
+    const found = nodeOrder.indexOf(nodeId)
+    nodeIndex = found >= 0 && found < nodeCount ? found : undefined
+  } else {
+    nodeIndex = nodeId >= 1 && nodeId <= nodeCount ? nodeId - 1 : undefined
+  }
+  if (nodeIndex === undefined) {
     return {
       rows: [],
       problem: t('workbench.selected-results.node-out-of-range', {
@@ -578,7 +621,7 @@ function nodeBlockOf(values, dofs, nodeId, kind) {
     }
   }
 
-  const start = (nodeId - 1) * dofs
+  const start = nodeIndex * dofs
   const raw = []
   const rows = []
   for (let offset = 0; offset < dofs; offset += 1) {
@@ -609,9 +652,21 @@ function nodeBlockOf(values, dofs, nodeId, kind) {
 }
 
 /** 结点结果主体：位移 + 反力两段；反力缺省 / 全零都显式说明。 */
-function buildNodeBody(caseResult, dofs, nodeId) {
-  const displacements = nodeBlockOf(caseResult?.displacements, dofs, nodeId, 'displacement')
-  const reactions = nodeBlockOf(caseResult?.reactions, dofs, nodeId, 'reaction')
+function buildNodeBody(caseResult, dofs, nodeId, nodeOrder) {
+  const displacements = nodeBlockOf(
+    caseResult?.displacements,
+    dofs,
+    nodeId,
+    'displacement',
+    nodeOrder,
+  )
+  const reactions = nodeBlockOf(
+    caseResult?.reactions,
+    dofs,
+    nodeId,
+    'reaction',
+    nodeOrder,
+  )
 
   const problems = []
   if (displacements.problem !== undefined && displacements.missing !== true) {
@@ -793,7 +848,7 @@ export function buildSelectedResult(view) {
   const body =
     target.kind === 'member'
       ? buildMemberBody(view, caseResult, target)
-      : buildNodeBody(caseResult, run.dofs, target.id)
+      : buildNodeBody(caseResult, run.dofs, target.id, view?.nodeOrder)
 
   return {
     state: 'ready',

@@ -23,6 +23,7 @@
  *   documentIssues(): readonly DocumentIssue[], // 文档校验问题（可选）
  *   warnings(): readonly DerivedWarning[],      // 派生 warning（可选；如悬空端点）
  *   memberToElements(): Map<number, readonly number[]>, // 构件 → 派生单元（可选）
+ *   nodeOrder(): readonly number[],             // 分析结点 id 按结果数组顺序（可选）
  *   on(event, handler): () => void,       // 订阅两条 struct/* 事件（可选）
  * }
  * ```
@@ -38,6 +39,8 @@
  *  - `memberToElements` 把结果里的 `localEndForces`（单元 id）映射回文档构件 id。没有它时
  *    构件表的内力列显示 `—`；**绝不按"单元 id 恰好等于构件 id"去猜**，
  *    那会在细分/变截面构件上把别人的内力写到这一行。
+ *  - `nodeOrder` 把稀疏的分析结点 id 映射到结果数组下标。没有它时，旧宿主
+ *    只能退回 `id - 1` 的兼容约定；新宿主必须下发，否则右栏会误报选中结点越界。
  *
  * `analysisBlocked` 是**决策字段**（打开时判定"能不能求解/验算"），不是展示字段。
  * 它读取失败、缺失或不是布尔时一律按 `true`：把"不知道"当成"可算"会让界面在
@@ -97,8 +100,10 @@ export const STRUCT_EVENTS = {
  * 视口仍认为没有选中——用户看到的是"树里选中却删不掉"。补这条事件后，视口
  * 落地选择并照常回播 `bio:struct-selection-changed`，两边读同一份选中。
  *
- * `members` 是定义行（截面/材料）需要的**集合**形态：一次选中引用它的 N 根
- * 构件；单对象选择保持旧载荷形状（`detail = { kind, id }`）。
+ * `members` / `nodes` 是集合形态：定义行一次选中引用它的 N 根构件，模型树
+ * Ctrl 多选同时可能有构件与节点；单对象选择保持旧载荷形状
+ * （`detail = { kind, id }`）。空集合（两者都是 []）用于"取消最后一个多选项
+ * 后同步清空画布选择"。
  *
  * 只对**几何选择**派发：材料/截面/工况不是视口能表示的对象，派发只会把画布
  * 选择误清掉（视口按未知 kind 忽略）。
@@ -138,7 +143,7 @@ function definitionIdOf(value) {
  * 把画布已有选中抹掉）。视口插件没装配时事件无人接收，返回 false——调用方
  * 不需要为"没装视口"额外分支，工作台自己的 `state.selection` 已经生效。
  *
- * @param {{kind?: unknown, id?: unknown, members?: unknown} | null | undefined} selection
+ * @param {{kind?: unknown, id?: unknown, members?: unknown, nodes?: unknown} | null | undefined} selection
  * @param {Window|undefined|null} targetWindow
  * @returns {boolean} 是否真的派发
  */
@@ -147,15 +152,6 @@ export function requestViewportSelection(
   targetWindow = typeof globalThis === 'object' ? globalThis.window : undefined,
 ) {
   if (selection === null || typeof selection !== 'object') return false
-  const kind = typeof selection.kind === 'string' ? selection.kind : undefined
-  if (kind === undefined || !VIEWPORT_SELECT_KINDS.has(kind)) return false
-  const id = positiveId(selection.id)
-  if (id === undefined) return false
-  // `members` 只在集合形态（定义行）下出现；单对象选择保持旧载荷形状，
-  // 旧视口读到只多一个不认识的字段，不会误判。
-  const members = Array.isArray(selection.members)
-    ? selection.members.map(positiveId).filter((value) => value !== undefined)
-    : undefined
   if (
     targetWindow === null ||
     targetWindow === undefined ||
@@ -164,8 +160,35 @@ export function requestViewportSelection(
   ) {
     return false
   }
+  const hasMembers = Array.isArray(selection.members)
+  const hasNodes = Array.isArray(selection.nodes)
+  const kind = typeof selection.kind === 'string' ? selection.kind : undefined
+  let detail
+  if (hasMembers || hasNodes) {
+    // 集合形态：kind 可以缺省（清空多选），给了就必须是视口认识的几何类型。
+    if (kind !== undefined && !VIEWPORT_SELECT_KINDS.has(kind)) return false
+    const id = selection.id === undefined ? undefined : positiveId(selection.id)
+    if (selection.id !== undefined && id === undefined) return false
+    const members = hasMembers
+      ? selection.members.map(positiveId).filter((value) => value !== undefined)
+      : undefined
+    const nodes = hasNodes
+      ? selection.nodes.map(positiveId).filter((value) => value !== undefined)
+      : undefined
+    detail = {
+      ...(kind === undefined ? {} : { kind }),
+      ...(id === undefined ? {} : { id }),
+      ...(members === undefined ? {} : { members }),
+      ...(nodes === undefined ? {} : { nodes }),
+    }
+  } else {
+    // 单对象：保持旧载荷形状（旧视口读到只多一个不认识的字段，不会误判）。
+    if (kind === undefined || !VIEWPORT_SELECT_KINDS.has(kind)) return false
+    const id = positiveId(selection.id)
+    if (id === undefined) return false
+    detail = { kind, id }
+  }
   try {
-    const detail = members === undefined ? { kind, id } : { kind, id, members }
     targetWindow.dispatchEvent(new CustomEvent(VIEWPORT_SELECT_EVENT, { detail }))
     return true
   } catch (error) {
@@ -450,6 +473,36 @@ function readMemberToElements(source) {
   }
 }
 
+/**
+ * 结果数组顺序的结点 id 列表。
+ *
+ * 只在**整个数组**都是唯一正整数时采纳：位置就是结果下标，丢掉/重排任何
+ * 一项都会把用户选中的结点读到别人的位移上。形状不对按"读不到"处理，让
+ * 旧路径的兼容回退继续工作。
+ */
+function normalizeNodeOrder(value) {
+  if (!Array.isArray(value)) return undefined
+  const order = []
+  const seen = new Set()
+  for (const raw of value) {
+    if (!Number.isSafeInteger(raw) || raw <= 0 || seen.has(raw)) return undefined
+    seen.add(raw)
+    order.push(raw)
+  }
+  return order
+}
+
+/** 读"结果数组顺序的结点 id"；读不到返回 `undefined`，不抛异常。 */
+function readNodeOrder(source) {
+  try {
+    const raw = source.nodeOrder
+    const value = typeof raw === 'function' ? raw() : raw
+    return normalizeNodeOrder(value)
+  } catch {
+    return undefined
+  }
+}
+
 /** 当前阶段 id 只接受有限数字；其余一律"不分阶段"。 */
 function normalizeStageId(stageId) {
   return typeof stageId === 'number' && Number.isFinite(stageId) ? stageId : null
@@ -684,21 +737,31 @@ export function createWorkbenchStore(options = {}) {
      */
     definitionsUsage: undefined,
     /**
-     * 「构件表只显示某个截面/材料引用的构件」的过滤态：
-     * `{ kind: 'section' | 'material', id }`，`null` = 不过滤。
+     * 「按截面/材料过滤」的单选兼容字段：
+     * `{ kind: 'section' | 'material', id }`，`null` = 当前不是恰好单选一条定义。
      *
+     * 完整过滤集合在 `definitionFilters`（见下）；多选时本字段为 `null`。
      * 与 `selectionSet` 分开：清除过滤不该把"选了哪 N 根"一起清掉（画布仍
      * 高亮），而选中集合变化（框选/点构件）也不该悄悄改掉用户显式设的过滤。
      */
     definitionFilter: null,
     /**
-     * 「构件表只显示某个通用编组的成员」的过滤态：`{ id }`，`null` = 不过滤。
-     *
-     * 与 `definitionFilter` 同一用途、分开存：一个回答"某个截面/材料被哪些
-     * 构件引用"，一个回答"用户显式定义的这组构件是哪几根"。两者互斥设置
-     * （后设的清掉前者），底栏过滤条据此显示不同文案；清除只撤过滤，不动选中。
+     * 「按通用编组过滤」的单选兼容字段：`{ id }`，`null` = 当前不是恰好单选
+     * 一个编组（或多选）。完整过滤集合在 `groupFilters`（见下）。
      */
     groupFilter: null,
+    /**
+     * 模型树多选过滤的完整集合（Ctrl/⌘ 点编组 / 截面 / 材料行）。
+     *
+     * `groupFilters` 是编组 id 数组、`definitionFilters` 是
+     * `{ kind: 'section' | 'material', id }` 数组，均按用户点选顺序保存。
+     * 单选时旧的 `groupFilter` / `definitionFilter` 继续同步（兼容既有消费者）；
+     * 多选时它们为 `null`，由这两个数组表达。选择集取所选条件的交集：
+     * 编组约束成员与节点（连接只进入组高亮），截面/材料只约束成员
+     * （属性行没有节点成员）。清除过滤只撤过滤，不动当前选择。
+     */
+    groupFilters: [],
+    definitionFilters: [],
     /** 最近一次成功结果；`undefined` = 没有可显示的结果。 */
     run: undefined,
     /** 结果是否过期（`run` 存在但输入哈希对不上，或源自己这么说）。 */
@@ -763,6 +826,8 @@ export function createWorkbenchStore(options = {}) {
     derivationError: null,
     /** 构件 id → 派生单元 id；`undefined` = 数据源未提供（内力列显示破折号）。 */
     memberToElements: undefined,
+    /** 分析结点 id 按结果数组顺序；`undefined` = 数据源未提供（旧宿主回退 id - 1）。 */
+    nodeOrder: undefined,
     /** 最近 50 条结构事件（底栏"消息"标签用，新的在后）。 */
     events: [],
     /** 最近一次 `struct/document-changed` 的失效面。 */
@@ -1112,6 +1177,7 @@ export function createWorkbenchStore(options = {}) {
     // 不补空数组/空映射，否则界面会把"没提供"显示成"没有问题/没有内力"。
     state.documentIssues = readDocumentIssues(source)
     state.memberToElements = readMemberToElements(source)
+    state.nodeOrder = readNodeOrder(source)
     // 派生 warning 与文档校验问题分开读：前者是"能不能算"的诊断，后者是
     // "文档自不自洽"。读不到保持 `undefined`，面板不会把它当成"没有"。
     state.warnings = readDerivedWarnings(source)
@@ -1341,8 +1407,7 @@ export function createWorkbenchStore(options = {}) {
     // 换数据源后旧 usage 不再可信；到达中的请求由 `scheduleDefinitionUsage`
     // 里的 `source === current` 检查丢弃，不会把旧源的计数画到新源上。
     state.definitionsUsage = undefined
-    state.definitionFilter = null
-    state.groupFilter = null
+    clearTreeFilterState()
   }
 
   /**
@@ -1566,8 +1631,52 @@ export function createWorkbenchStore(options = {}) {
     return true
   }
 
+  /**
+   * Ctrl/Cmd 多选切换（模型树）：构件 / 结点在当前集合里加/减一项。
+   *
+   * 集合顺序与视口 `selectMany` 一致——最后加入的在尾部，主选中取"最后一个
+   * 构件，没有构件时取最后一个结点"；所以工作台与视口回播能逐项对齐。
+   * 取消最后一个选中项时发送空集合，清掉画布选择。
+   */
+  function toggleGeometrySelection(selection) {
+    const kind = typeof selection?.kind === 'string' ? selection.kind : undefined
+    if (kind !== 'member' && kind !== 'node') return false
+    if (selectionHidden(selection)) return false
+    const id = positiveId(selection.id)
+    if (id === undefined) return false
+    const members = visibleMembers(normalizeSelectionIds(state.selectionSet?.members))
+    const nodes = visibleNodes(normalizeSelectionIds(state.selectionSet?.nodes))
+    const target = kind === 'member' ? members : nodes
+    const at = target.indexOf(id)
+    if (at >= 0) target.splice(at, 1)
+    else target.push(id)
+
+    state.selectionSet = { members, nodes }
+    // 与普通树点击同一口径：离开"按定义 / 按编组过滤"的上下文。
+    clearTreeFilterState()
+    const primaryMember = members.at(-1)
+    const primaryNode = nodes.at(-1)
+    state.selection =
+      primaryMember !== undefined
+        ? { kind: 'member', id: primaryMember }
+        : primaryNode !== undefined
+          ? { kind: 'node', id: primaryNode }
+          : null
+    requestViewportSelection({
+      ...(state.selection === null
+        ? {}
+        : { kind: state.selection.kind, id: state.selection.id }),
+      members,
+      nodes,
+    })
+    requestGroupHighlight(null)
+    emit()
+    return true
+  }
+
   /** 选择实体（界面状态，不是文档编辑；不会触发 document-changed）。 */
-  function select(selection) {
+  function select(selection, options = {}) {
+    if (options?.toggle === true) return toggleGeometrySelection(selection)
     // P339：隐藏对象不可选中——模型树/表格点它等于没点，而不是"选中一个
     // 看不见的构件"再让删除/指定作用上去。
     if (selectionHidden(selection)) return false
@@ -1576,8 +1685,7 @@ export function createWorkbenchStore(options = {}) {
     state.selectionSet = selectionSetOf(state.selection)
     // 离开"按定义 / 按编组过滤"的上下文：用户点的是某根构件，底栏不该继续只显示
     // 上一个截面或编组引用的那 N 行（否则会以为点中的构件不在表里）。
-    state.definitionFilter = null
-    state.groupFilter = null
+    clearTreeFilterState()
     // 树里选中的是几何对象时，同步给视口：画布高亮与右键/Delete 删除读的是
     // 视口那份选择（见 `VIEWPORT_SELECT_EVENT`）。材料/截面不是几何对象，
     // `requestViewportSelection` 会拒绝，不会误清画布选择。
@@ -1619,7 +1727,7 @@ export function createWorkbenchStore(options = {}) {
     // 点编组行会先写 `selection.kind='group'`，再请求视口选中成员；视口回播
     // `bio:struct-selection-changed` 时若把主选中改回"最后一根构件"，属性面板
     // 就从"编组"跳成"构件"——用户点的是组，看到的却是某根梁。这里做一次对齐：
-    // **回播的成员集合恰好等于当前编组**时保留编组选中。
+    // **回播的成员 / 节点集合恰好等于当前编组**时保留编组选中。
     const currentSelection = state.selection
     const currentGroup =
       currentSelection?.kind === 'group' ? explicitGroupById(currentSelection.id) : undefined
@@ -1628,10 +1736,18 @@ export function createWorkbenchStore(options = {}) {
     // 随后点空白只清了构件选择，编组的节点 / 连接高亮却留了下来。
     const groupMembersNow =
       currentGroup === undefined ? [] : visibleMembers(groupMembers(positiveId(currentGroup.id)))
-    const sameSet =
+    const groupNodesNow =
+      currentGroup === undefined ? [] : visibleNodes(groupJointIds(positiveId(currentGroup.id)))
+    const sameMembers =
       members.length === groupMembersNow.length &&
       members.every((id) => groupMembersNow.includes(id))
-    const keepGroup = currentGroup !== undefined && members.length > 0 && sameSet
+    const sameNodes =
+      nodes.length === groupNodesNow.length && nodes.every((id) => groupNodesNow.includes(id))
+    const keepGroup =
+      currentGroup !== undefined &&
+      members.length + nodes.length > 0 &&
+      sameMembers &&
+      sameNodes
     const primaryMember = members.at(-1)
     const primaryNode = nodes.at(-1)
     const primaryLink = links.at(-1)
@@ -1683,10 +1799,11 @@ export function createWorkbenchStore(options = {}) {
         ...(Array.isArray(document?.frameSections) ? document.frameSections : []),
         ...(Array.isArray(document?.surfaceSections) ? document.surfaceSections : []),
         ...(Array.isArray(document?.solidSections) ? document.solidSections : []),
+        ...(Array.isArray(document?.cableSections) ? document.cableSections : []),
       ]
       for (const section of sections) {
         const referenced =
-          section?.family === 'solid'
+          section?.family === 'solid' || section?.family === 'cable'
             ? section.materialId === wanted
             : Array.isArray(section?.parts) &&
               section.parts.some((part) => part?.materialId === wanted)
@@ -1708,24 +1825,229 @@ export function createWorkbenchStore(options = {}) {
     return ids
   }
 
+  /* ────────────── 模型树多选过滤：编组 / 定义 → 节点构件交集 ────────────── */
+
+  /** 规范化一组编组过滤 id：正整数、去重、保留用户点选顺序。 */
+  function normalizeGroupFilterList(source) {
+    const list = []
+    for (const raw of Array.isArray(source) ? source : []) {
+      const id = positiveId(raw)
+      if (id === undefined || list.includes(id)) continue
+      list.push(id)
+    }
+    return list
+  }
+
+  /** 规范化一组定义过滤：`{ kind: 'section'|'material', id }`，按 kind + id 去重。 */
+  function normalizeDefinitionFilterList(source) {
+    const list = []
+    for (const raw of Array.isArray(source) ? source : []) {
+      if (raw === null || typeof raw !== 'object') continue
+      const kind = raw.kind
+      if (kind !== 'section' && kind !== 'material') continue
+      const id = definitionIdOf(raw.id)
+      if (id === undefined) continue
+      if (list.some((entry) => entry.kind === kind && String(entry.id) === String(id))) continue
+      list.push({ kind, id })
+    }
+    return list
+  }
+
+  function normalizedGroupFilters() {
+    return normalizeGroupFilterList(state.groupFilters)
+  }
+
+  function normalizedDefinitionFilters() {
+    return normalizeDefinitionFilterList(state.definitionFilters)
+  }
+
+  /** 定义是否仍在当前文档；截面包含 cableSections（与构件 kind 的截面族一致）。 */
+  function definitionExists(kind, id) {
+    const wanted = definitionIdOf(id)
+    if (wanted === undefined) return false
+    const document = state.document
+    const definitions =
+      kind === 'section'
+        ? [
+            ...(Array.isArray(document?.frameSections) ? document.frameSections : []),
+            ...(Array.isArray(document?.surfaceSections) ? document.surfaceSections : []),
+            ...(Array.isArray(document?.solidSections) ? document.solidSections : []),
+            ...(Array.isArray(document?.cableSections) ? document.cableSections : []),
+          ]
+        : document?.materials
+    return (
+      Array.isArray(definitions) &&
+      definitions.some((definition) => definitionIdOf(definition?.id) === wanted)
+    )
+  }
+
+  /**
+   * 把完整过滤数组写进 state，并同步旧单选字段。
+   *
+   * 旧 `groupFilter` / `definitionFilter` 只在“恰好一个条件”时非空：老消费者
+   * 仍能读懂单选；多选时由 `groupFilters` / `definitionFilters` 表达，避免它们
+   * 把多选误读成某一个单选过滤。
+   */
+  function syncLegacyTreeFilters() {
+    const groups = normalizedGroupFilters()
+    const definitions = normalizedDefinitionFilters()
+    state.groupFilters = groups
+    state.definitionFilters = definitions
+    const total = groups.length + definitions.length
+    state.groupFilter = total === 1 && groups.length === 1 ? { id: groups[0] } : null
+    state.definitionFilter = total === 1 && definitions.length === 1 ? definitions[0] : null
+  }
+
+  /** 清空模型树的所有过滤条件（不触碰选择集；调用方决定是否清选择）。 */
+  function clearTreeFilterState() {
+    state.groupFilters = []
+    state.definitionFilters = []
+    state.groupFilter = null
+    state.definitionFilter = null
+  }
+
+  /** 一个编组条件能提供的成员 / 节点 / 连接（可见性过滤与其他选择入口同口径）。 */
+  function groupCriteriaSnapshot(id) {
+    return {
+      members: visibleMembers(groupMembers(id)),
+      nodes: visibleNodes(groupJointIds(id)),
+      links: groupLinks(id),
+    }
+  }
+
+  /** 截面 / 材料条件只约束构件；它们没有独立的节点 / 连接成员。 */
+  function definitionCriteriaSnapshot(filter) {
+    return {
+      members: visibleMembers(definitionMembers(filter.kind, filter.id)),
+      nodes: [],
+      links: [],
+    }
+  }
+
+  /** 保持第一项顺序的 id 交集（各项已去重）。 */
+  function intersectIds(lists) {
+    if (!Array.isArray(lists) || lists.length === 0) return []
+    const rest = lists.slice(1).map((list) => new Set(list))
+    return lists[0].filter((id) => rest.every((set) => set.has(id)))
+  }
+
+  /**
+   * 应用模型树所选条件（编组 + 定义），并写出最终选择集。
+   *
+   *  - 单个编组：选中编组成员 + 节点成员（旧的 groupFilter 仍同步），主选中
+   *    仍是编组；连接走组高亮。
+   *  - 单个定义：只选引用它的构件（与原 `selectDefinition` 一致）。
+   *  - 多个条件：成员 = 所有条件成员集合的交集；节点 / 连接 = 编组条件的
+   *    交集（截面 / 材料没有节点 / 连接成员，不把编组节点误清掉）；主选中取
+   *    交集中最后一个成员，否则最后一个节点。
+   *
+   * @returns {{ ok: true, count: number }} count = 选中成员 + 节点数
+   */
+  function applyTreeFilters(groups, definitions) {
+    const groupIds = normalizeGroupFilterList(groups).filter(
+      (id) => explicitGroupById(id) !== undefined,
+    )
+    const definitionList = normalizeDefinitionFilterList(definitions).filter((filter) =>
+      definitionExists(filter.kind, filter.id),
+    )
+    state.groupFilters = groupIds
+    state.definitionFilters = definitionList
+    syncLegacyTreeFilters()
+    const total = groupIds.length + definitionList.length
+    if (total === 0) {
+      clearTreeFilterState()
+      state.selection = null
+      state.selectionSet = { members: [], nodes: [] }
+      emit()
+      requestViewportSelection({ members: [], nodes: [] })
+      requestGroupHighlight(null)
+      return { ok: true, count: 0 }
+    }
+
+    const groupSnapshots = groupIds.map(groupCriteriaSnapshot)
+    if (total === 1 && groupIds.length === 1) {
+      const snapshot = groupSnapshots[0]
+      state.selection = { kind: 'group', id: groupIds[0] }
+      state.selectionSet = { members: snapshot.members, nodes: snapshot.nodes }
+      emit()
+      if (snapshot.members.length > 0 || snapshot.nodes.length > 0) {
+        requestViewportSelection({
+          kind: snapshot.members.length > 0 ? 'member' : 'node',
+          id: snapshot.members.length > 0 ? snapshot.members.at(-1) : snapshot.nodes.at(-1),
+          ...(snapshot.members.length > 0 ? { members: snapshot.members } : {}),
+          ...(snapshot.nodes.length > 0 ? { nodes: snapshot.nodes } : {}),
+        })
+      }
+      requestGroupHighlight({
+        members: snapshot.members,
+        links: snapshot.links,
+        jointIds: snapshot.nodes,
+      })
+      return { ok: true, count: snapshot.members.length + snapshot.nodes.length }
+    }
+
+    if (total === 1) {
+      const snapshot = definitionCriteriaSnapshot(definitionList[0])
+      const primary = snapshot.members.at(-1)
+      state.selection = primary === undefined ? null : { kind: 'member', id: primary }
+      state.selectionSet = { members: snapshot.members, nodes: [] }
+      emit()
+      if (primary !== undefined) {
+        requestViewportSelection({
+          kind: 'member',
+          id: primary,
+          members: snapshot.members,
+        })
+      }
+      requestGroupHighlight(null)
+      return { ok: true, count: snapshot.members.length }
+    }
+
+    const definitionSnapshots = definitionList.map(definitionCriteriaSnapshot)
+    const members = intersectIds([...groupSnapshots, ...definitionSnapshots].map((entry) => entry.members))
+    const nodes =
+      groupSnapshots.length === 0 ? [] : intersectIds(groupSnapshots.map((entry) => entry.nodes))
+    const links =
+      groupSnapshots.length === 0 ? [] : intersectIds(groupSnapshots.map((entry) => entry.links))
+    const primaryMember = members.at(-1)
+    const primaryNode = nodes.at(-1)
+    state.selection =
+      primaryMember !== undefined
+        ? { kind: 'member', id: primaryMember }
+        : primaryNode !== undefined
+          ? { kind: 'node', id: primaryNode }
+          : null
+    state.selectionSet = { members, nodes }
+    if (members.length === 0 && nodes.length === 0) {
+      api?.notify?.(t('workbench.tree.selection-intersection-empty'), 'info')
+    }
+    emit()
+    requestViewportSelection({
+      ...(state.selection === null
+        ? {}
+        : { kind: state.selection.kind, id: state.selection.id }),
+      // 空交集也要发空集合，让画布明确清掉旧选择；非空时只在对应类型非空
+      // 才带字段，保持与旧 `selectDefinition` 载荷形状一致（nodes 省略 = 清空）。
+      ...(members.length > 0 ? { members } : {}),
+      ...(nodes.length > 0 ? { nodes } : {}),
+      ...(members.length === 0 && nodes.length === 0 ? { members: [], nodes: [] } : {}),
+    })
+    if (groupSnapshots.length > 0) {
+      requestGroupHighlight({ members, links, jointIds: nodes })
+    } else {
+      requestGroupHighlight(null)
+    }
+    return { ok: true, count: members.length + nodes.length }
+  }
+
   /** 定义被删除/换文档后清掉指向它的过滤态（与 `reconcileCurrentStage` 同理）。 */
   function reconcileDefinitionFilter() {
-    const filter = state.definitionFilter
-    if (filter === null) return
-    // 截面分两个集合（ADR-0045）：过滤态只按 id 记录，两类共享 id 空间，
-    // 所以在两个集合里任一命中都算"定义还在"。
-    const definitions =
-      filter.kind === 'section'
-        ? [
-            ...(state.document?.frameSections ?? []),
-            ...(state.document?.surfaceSections ?? []),
-            ...(state.document?.solidSections ?? []),
-          ]
-        : state.document?.materials
-    const exists =
-      Array.isArray(definitions) &&
-      definitions.some((definition) => definitionIdOf(definition?.id) === definitionIdOf(filter.id))
-    if (!exists) state.definitionFilter = null
+    const definitions = normalizedDefinitionFilters()
+    state.definitionFilters = definitions.filter((filter) =>
+      definitionExists(filter.kind, filter.id),
+    )
+    // 同步旧单选字段，并保证定义被删 / 换文档后不会留下幽灵过滤。
+    syncLegacyTreeFilters()
   }
 
   /** 只收非负有限计数；键必须是字符串 id（服务端 JSON 的键只能是字符串）。 */
@@ -1750,6 +2072,7 @@ export function createWorkbenchStore(options = {}) {
       frameSections: normalizeUsageTable(usage.frameSections),
       surfaceSections: normalizeUsageTable(usage.surfaceSections),
       solidSections: normalizeUsageTable(usage.solidSections),
+      cableSections: normalizeUsageTable(usage.cableSections),
     }
     return true
   }
@@ -1806,10 +2129,20 @@ export function createWorkbenchStore(options = {}) {
    * @param {number} id
    * @returns {{ ok: boolean, count: number }}
    */
-  function selectDefinition(kind, id) {
+  function selectDefinition(kind, id, options = {}) {
     if (kind !== 'section' && kind !== 'material') return { ok: false, count: 0 }
     const wanted = definitionIdOf(id)
     if (wanted === undefined) return { ok: false, count: 0 }
+    const toggle = options?.toggle === true
+    const definitions = normalizedDefinitionFilters()
+    const existing = definitions.findIndex(
+      (entry) => entry.kind === kind && String(entry.id) === String(wanted),
+    )
+    // Ctrl/⌘ 取消已选定义：即使它此刻引用数为 0 也允许移除。
+    if (toggle && existing >= 0) {
+      definitions.splice(existing, 1)
+      return applyTreeFilters(normalizedGroupFilters(), definitions)
+    }
     const members = visibleMembers(definitionMembers(kind, wanted))
     if (members.length === 0) {
       api?.notify?.(
@@ -1822,26 +2155,18 @@ export function createWorkbenchStore(options = {}) {
       )
       return { ok: false, count: 0 }
     }
-    state.selectionSet = { members, nodes: [] }
-    state.selection = { kind: 'member', id: members[members.length - 1] }
-    state.definitionFilter = { kind, id: wanted }
-    // 与 groupFilter 互斥：后设的过滤决定底栏显示什么。
-    state.groupFilter = null
-    emit()
-    // 一次性选中 N 根：`members` 是集合形态，`id` 是主选中（供只认单对象的
-    // 旧视口降级）。视口侧的 `members` 分支由并行分支 `fix-delete-gaps` 补。
-    requestViewportSelection({
-      kind: 'member',
-      id: members[members.length - 1],
-      members,
-    })
-    return { ok: true, count: members.length }
+    if (toggle) {
+      definitions.push({ kind, id: wanted })
+      return applyTreeFilters(normalizedGroupFilters(), definitions)
+    }
+    return applyTreeFilters([], [{ kind, id: wanted }])
   }
 
   /** 清除"按定义过滤"；选择集合保留（画布仍高亮那 N 根）。 */
   function clearDefinitionFilter() {
-    if (state.definitionFilter === null) return false
-    state.definitionFilter = null
+    if (normalizedDefinitionFilters().length === 0) return false
+    state.definitionFilters = []
+    syncLegacyTreeFilters()
     emit()
     return true
   }
@@ -1921,26 +2246,29 @@ export function createWorkbenchStore(options = {}) {
 
   /** 编组被删除 / 换文档后清掉指向它的过滤态。 */
   function reconcileGroupFilter() {
-    const filter = state.groupFilter
-    if (filter === null) return
-    if (explicitGroupById(filter.id) === undefined) state.groupFilter = null
+    state.groupFilters = normalizedGroupFilters().filter(
+      (id) => explicitGroupById(id) !== undefined,
+    )
+    syncLegacyTreeFilters()
   }
 
   /**
-   * 点模型树的编组行 → 选中该编组 + 选中全部成员 + 构件表过滤到成员。
+   * 点模型树的编组行 → 选中该编组 + 它的成员与节点成员。
    *
    * 与 `selectDefinition` 同一模式（0 成员不报错，空编组也要能选中看属性）：
    *  - `selection.kind = 'group'` 让属性面板显示组信息（名称/成员数/类型分布）；
-   *  - `selectionSet.members` 让画布高亮全部成员——后续 H 隐藏 / 批量操作
-   *    读的是这份集合，而不是逐根点选；
-   *  - `groupFilter` 让底栏只显示这组成员（用户明确的视图约束）。
+   *  - `selectionSet.members` / `selectionSet.nodes` 让画布高亮全部构件与节点
+   *    成员——后续隐藏 / 批量操作读的是这份集合，而不是逐根点选；
+   *  - `groupFilter`（多选时为 `groupFilters`）让底栏只显示这组成员。
    *
+   * Ctrl/⌘ 点击时切换过滤集合：多条件的选择集取相关节点 / 构件的交集。
    * 空编组不派发视口选择事件：那会把画布已有选中误清掉。
    *
    * @param {number} id
+   * @param {{ toggle?: boolean }} [options]
    * @returns {{ ok: boolean, count: number }}
    */
-  function selectGroup(id) {
+  function selectGroup(id, options = {}) {
     const group = explicitGroupById(id)
     if (group === undefined) {
       api?.notify?.(t('workbench.tree.group-missing-notice'), 'info')
@@ -1948,35 +2276,21 @@ export function createWorkbenchStore(options = {}) {
     }
     const wanted = positiveId(group.id)
     if (wanted === undefined) return { ok: false, count: 0 }
-    const members = visibleMembers(groupMembers(wanted))
-    state.selection = { kind: 'group', id: wanted }
-    state.selectionSet = { members, nodes: [] }
-    state.groupFilter = { id: wanted }
-    // 两个过滤回答不同问题：用户刚点了编组，底栏继续按上一个截面过滤会
-    // 让"组里 3 根、表里 1 行"看起来像丢构件。后设的过滤清掉前者。
-    state.definitionFilter = null
-    emit()
-    if (members.length > 0) {
-      requestViewportSelection({
-        kind: 'member',
-        id: members[members.length - 1],
-        members,
-      })
+    if (options?.toggle === true) {
+      const groups = normalizedGroupFilters()
+      const at = groups.indexOf(wanted)
+      if (at >= 0) groups.splice(at, 1)
+      else groups.push(wanted)
+      return applyTreeFilters(groups, normalizedDefinitionFilters())
     }
-    // 编组高亮：构件成员走上面的选择通道，连接与节点成员走**只看不改选**
-    // 的高亮通道（视口选择一次只能有一条连接 / 一个结点）。
-    requestGroupHighlight({
-      members,
-      links: groupLinks(wanted),
-      jointIds: groupJointIds(wanted),
-    })
-    return { ok: true, count: members.length }
+    return applyTreeFilters([wanted], [])
   }
 
   /** 清除"按编组过滤"；选择集合保留（画布仍高亮那 N 根）。 */
   function clearGroupFilter() {
-    if (state.groupFilter === null) return false
-    state.groupFilter = null
+    if (normalizedGroupFilters().length === 0) return false
+    state.groupFilters = []
+    syncLegacyTreeFilters()
     emit()
     return true
   }
@@ -1990,6 +2304,8 @@ export function createWorkbenchStore(options = {}) {
         materials: normalizeUsageTable(usage.materials),
         frameSections: normalizeUsageTable(usage.frameSections),
         surfaceSections: normalizeUsageTable(usage.surfaceSections),
+        solidSections: normalizeUsageTable(usage.solidSections),
+        cableSections: normalizeUsageTable(usage.cableSections),
       }
     }
     emit()

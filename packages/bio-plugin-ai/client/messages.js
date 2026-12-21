@@ -20,6 +20,25 @@ export const aiMessages = {
     'ai.stop-aria': '停止当前 turn（也可按 Esc）',
     'ai.send': '发送',
     'ai.send-aria': '发送当前输入（也可按 Enter）',
+    'ai.voice.button': '语音',
+    'ai.voice.start-aria': '开始语音输入',
+    'ai.voice.stop': '结束',
+    'ai.voice.stop-aria': '结束录音并转写',
+    'ai.voice.hint': '语音输入',
+    'ai.voice.recording-hint': '正在录音，点击结束',
+    'ai.voice.requesting': '正在请求麦克风…',
+    'ai.voice.transcribing-button': '转写',
+    'ai.voice.transcribing': '正在转写…',
+    'ai.voice.checking': '正在检查语音识别…',
+    'ai.voice.unsupported': '当前环境不支持语音录音',
+    'ai.voice.unavailable': '语音识别不可用',
+    'ai.voice.busy': 'AI 正在回复，结束后可使用语音输入',
+    'ai.voice.empty': '没有识别到文字',
+    'ai.voice.cancelled': '已取消语音输入',
+    'ai.voice.error.permission': '麦克风权限被拒绝，请在浏览器或系统设置中允许访问。',
+    'ai.voice.error.no-device': '没有找到可用的麦克风。',
+    'ai.voice.error.busy': '麦克风被占用或无法读取。',
+    'ai.voice.error.failed': '语音输入失败：{message}',
     'ai.no-tools': '没有可调用的工具',
     'ai.selected-members': '选中 {count} 构件',
     // 面板状态（设置保存后由 bio:settings-changed 即时重读）
@@ -100,6 +119,26 @@ export const aiMessages = {
     'ai.stop-aria': 'Stop the current turn (or press Esc)', // needs-review
     'ai.send': 'Send', // needs-review
     'ai.send-aria': 'Send the current input (or press Enter)', // needs-review
+    'ai.voice.button': 'Voice', // needs-review
+    'ai.voice.start-aria': 'Start voice input', // needs-review
+    'ai.voice.stop': 'End', // needs-review
+    'ai.voice.stop-aria': 'Stop recording and transcribe', // needs-review
+    'ai.voice.hint': 'Voice input', // needs-review
+    'ai.voice.recording-hint': 'Recording — click to stop', // needs-review
+    'ai.voice.requesting': 'Requesting microphone…', // needs-review
+    'ai.voice.transcribing-button': 'ASR', // needs-review
+    'ai.voice.transcribing': 'Transcribing…', // needs-review
+    'ai.voice.checking': 'Checking speech recognition…', // needs-review
+    'ai.voice.unsupported': 'Voice recording is not supported in this environment', // needs-review
+    'ai.voice.unavailable': 'Speech recognition unavailable', // needs-review
+    'ai.voice.busy': 'AI is responding; voice input will be available when it finishes', // needs-review
+    'ai.voice.empty': 'No speech recognized', // needs-review
+    'ai.voice.cancelled': 'Voice input cancelled', // needs-review
+    'ai.voice.error.permission':
+      'Microphone permission denied. Allow access in the browser or system settings.', // needs-review
+    'ai.voice.error.no-device': 'No microphone found.', // needs-review
+    'ai.voice.error.busy': 'The microphone is busy or unreadable.', // needs-review
+    'ai.voice.error.failed': 'Voice input failed: {message}', // needs-review
     'ai.no-tools': 'No tools available', // needs-review
     'ai.selected-members': '{count} members selected', // needs-review
     'ai.status.unconfigured': 'API key not configured (Settings → AI assistant)', // needs-review

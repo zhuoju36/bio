@@ -32,6 +32,14 @@ const EXPECTED_PROFILE: BioProfile = {
           capabilities: ['ai.chat'],
           client: './client/index.js',
         },
+        {
+          id: 'bio-plugin-speech',
+          entry: '@building-in-one/bio-plugin-speech',
+          name: '语音识别',
+          trustLevel: 'official',
+          provides: ['speech'],
+          capabilities: ['ai.speech'],
+        },
       ],
     },
     {
@@ -92,6 +100,7 @@ test('arch base：发布者与面向宿主的元数据', () => {
   assert.deepEqual(ARCH_SCHEME_BUNDLE.capabilities, [
     'cad3d',
     'ai.chat',
+    'ai.speech',
     'bio.command.dock',
     'viewport3d',
   ])
@@ -117,6 +126,7 @@ test('arch base：层顺序是 AI → 命令运行时 → 三维视口 → 三�
   )
   assert.deepEqual(ARCH_SCHEME_BUNDLE.layers.flatMap((layer) => layer.manifests.map((m) => m.id)), [
     'bio-plugin-ai',
+    'bio-plugin-speech',
     'bio-plugin-command',
     'bio-plugin-viewport',
     'bio-plugin-cad3d',
@@ -136,6 +146,7 @@ test('arch base：base 单独组合出 profile / lock', () => {
   assert.deepEqual(composition.applied, ['arch-scheme'])
   assert.deepEqual(composition.lock?.capabilities, [
     'ai.chat',
+    'ai.speech',
     'bio.command.dock',
     'cad3d',
     'viewport3d',
@@ -144,7 +155,7 @@ test('arch base：base 单独组合出 profile / lock', () => {
     {
       id: '@building-in-one/bio-bundle-ai',
       bundle: 'arch-scheme',
-      manifests: ['bio-plugin-ai'],
+      manifests: ['bio-plugin-ai', 'bio-plugin-speech'],
     },
     {
       id: '@building-in-one/bio-bundle-command',

@@ -134,20 +134,29 @@ export interface DerivedSummary {
   readonly fingerprint: string
   /** 构件 id → 派生单元 id 列表（Map；JSON 化由调用方负责）。 */
   readonly memberToElements: ReadonlyMap<number, readonly number[]>
+  /**
+   * 分析结点 id 按结果数组顺序（position = result index，0 起）。
+   *
+   * 结果里的 `displacements` / `reactions` 等按**分析结点顺序**扁平排列，
+   * 不是按结点 id 排序；v8 的结点 id 是 joint id（可能很稀疏），所以界面
+   * 必须靠这份顺序把选中的结点 id 映射到数组下标，不能拿 `id - 1` 当索引。
+   */
+  readonly nodeOrder: readonly number[]
   /** 派生 warning 的传输形状（message 为服务端原文）。 */
   readonly warnings: readonly DerivedWarning[]
 }
 
 /**
- * 完整 IR → 快照摘要（warning 序列化 + 映射表引用）。
+ * 完整 IR → 快照摘要（warning 序列化 + 映射表引用 + 结果结点顺序）。
  *
- * 快照与编辑响应只需要这三样；从已经缓存好的 IR 转一次很便宜（不复制
+ * 快照与编辑响应只需要这几样；从已经缓存好的 IR 转一次很便宜（不复制
  * `model`，也不重新派生），所以 revision 命中时不需要第二份摘要缓存。
  */
 export function summarizeDerivation(derived: DerivationResult): DerivedSummary {
   return {
     fingerprint: derived.fingerprint,
     memberToElements: derived.memberToElements,
+    nodeOrder: derived.model.nodes.map((node) => node.id),
     warnings: derived.warnings.map(serializeDerivationWarning),
   }
 }

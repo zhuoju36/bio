@@ -536,6 +536,7 @@ test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三
     manifests.map((manifest) => manifest.id),
     [
       'bio-plugin-ai',
+      'bio-plugin-speech',
       'bio-plugin-command',
       'bio-plugin-viewport',
       'bio-plugin-cad3d',
@@ -556,42 +557,48 @@ test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三
   assert.equal(ai.client, './client/index.js')
   assert.deepEqual(ai.provides, ['ai'])
   assert.deepEqual(ai.capabilities, ['ai.chat'])
-  const command = manifests[1]
+  const speech = manifests[1]
+  assert.ok(speech !== undefined)
+  assert.equal(speech.entry, '@building-in-one/bio-plugin-speech')
+  assert.equal(speech.client, undefined)
+  assert.deepEqual(speech.provides, ['speech'])
+  assert.deepEqual(speech.capabilities, ['ai.speech'])
+  const command = manifests[2]
   assert.ok(command !== undefined)
   assert.equal(command.entry, '@building-in-one/bio-plugin-command')
   assert.equal(command.client, './client/index.js')
   assert.deepEqual(command.capabilities, ['bio.command.dock'])
-  const viewport = manifests[2]
+  const viewport = manifests[3]
   assert.ok(viewport !== undefined)
   assert.equal(viewport.entry, '@building-in-one/bio-plugin-viewport')
   assert.equal(viewport.client, './client/index.js')
   assert.deepEqual(viewport.provides, ['viewport3d'])
   assert.deepEqual(viewport.capabilities, ['viewport3d'])
-  const cad3d = manifests[3]
+  const cad3d = manifests[4]
   assert.ok(cad3d !== undefined)
   assert.equal(cad3d.entry, '@building-in-one/bio-plugin-cad3d')
   assert.equal(cad3d.client, './client/index.js')
   assert.deepEqual(cad3d.provides, ['cad3d'])
   assert.deepEqual(cad3d.capabilities, ['cad3d'])
-  const sunlight = manifests[4]
+  const sunlight = manifests[5]
   assert.ok(sunlight !== undefined)
   assert.equal(sunlight.entry, '@building-in-one/bio-plugin-sunlight')
   assert.equal(sunlight.client, './client/index.js')
   assert.deepEqual(sunlight.provides, ['sunlight'])
   assert.deepEqual(sunlight.capabilities, ['sunlight'])
-  const site = manifests[5]
+  const site = manifests[6]
   assert.ok(site !== undefined)
   assert.equal(site.entry, '@building-in-one/bio-plugin-site')
   assert.equal(site.client, './client/index.js')
   assert.deepEqual(site.provides, ['site'])
   assert.deepEqual(site.capabilities, ['site'])
-  const metrics = manifests[6]
+  const metrics = manifests[7]
   assert.ok(metrics !== undefined)
   assert.equal(metrics.entry, '@building-in-one/bio-plugin-metrics')
   assert.equal(metrics.client, './client/index.js')
   assert.deepEqual(metrics.provides, ['metrics'])
   assert.deepEqual(metrics.capabilities, ['metrics'])
-  const archMass = manifests[7]
+  const archMass = manifests[8]
   assert.ok(archMass !== undefined)
   assert.equal(archMass.entry, '@building-in-one/bio-plugin-arch-mass')
   assert.equal(archMass.client, './client/index.js')
@@ -613,6 +620,7 @@ test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', (
   assert.equal(structIds.includes('bio-plugin-cad'), false, 'struct 的清单里不能出现 bio-plugin-cad')
   assert.deepEqual(structIds, [
     'bio-plugin-ai',
+    'bio-plugin-speech',
     'bio-plugin-command',
     'bio-plugin-viewport',
     'bio-plugin-struct-workbench',
@@ -638,7 +646,7 @@ test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', (
   const cadIds = manifestsOf(CAD_ONLY_PROFILE).map((manifest) => manifest.id)
   assert.deepEqual(
     cadIds,
-    ['bio-plugin-command', 'bio-plugin-cad', 'bio-plugin-files', 'bio-plugin-ai'],
+    ['bio-plugin-command', 'bio-plugin-cad', 'bio-plugin-files', 'bio-plugin-ai', 'bio-plugin-speech'],
     'cad-only = 命令运行时 + CAD + 工作区 + AI（P342 起命令坞由薄插件注册）',
   )
 })

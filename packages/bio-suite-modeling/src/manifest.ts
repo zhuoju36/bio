@@ -25,6 +25,14 @@ export const MODELING_SUITE_BUNDLE: BioBundleManifest = {
           capabilities: ['ai.chat'],
           client: './client/index.js',
         },
+        {
+          id: 'bio-plugin-speech',
+          entry: '@building-in-one/bio-plugin-speech',
+          name: '语音识别',
+          trustLevel: 'official',
+          provides: ['speech'],
+          capabilities: ['ai.speech'],
+        },
       ],
     },
     {
@@ -69,7 +77,7 @@ export const MODELING_SUITE_BUNDLE: BioBundleManifest = {
       ],
     },
   ],
-  capabilities: ['ai.chat', 'bio.command.dock', 'viewport3d', 'cad3d'],
+  capabilities: ['ai.chat', 'ai.speech', 'bio.command.dock', 'viewport3d', 'cad3d'],
   permissions: ['ui.ribbon', 'cad.read', 'cad.write', 'ai.tools'],
   engines: {
     bio: '>=0.1.0',

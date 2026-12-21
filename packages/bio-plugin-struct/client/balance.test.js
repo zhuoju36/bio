@@ -71,6 +71,7 @@ function portalDocument() {
 
 /** 与 `portalDocument()` 的恒载对应的解：两个柱脚各 30 kN 竖向反力。 */
 function portalSolution(caseName, reactions, dofs = 6) {
+  const combination = caseName === '基本组合'
   return {
     dofs,
     nodes: [
@@ -78,7 +79,8 @@ function portalSolution(caseName, reactions, dofs = 6) {
       { id: 2, coords: [3, 0, 4] },
       { id: 3, coords: [6, 0, 0] },
     ],
-    cases: [{ name: caseName, reactions }],
+    cases: combination ? {} : { [caseName]: { kind: 'static', reactions } },
+    combinations: combination ? { [caseName]: { reactions } } : {},
   }
 }
 
@@ -299,7 +301,7 @@ test('balanceCheck：没有解 / 没有该工况 / 读不到文档 → problem�
   assert.match(balanceCheck({}).problem, /尚未求解/)
   assert.match(
     balanceCheck({
-      solution: { dofs: 6, nodes: [], cases: [] },
+      solution: { dofs: 6, nodes: [], cases: {}, combinations: {} },
       document: portalDocument(),
       caseName: '恒载',
     }).problem,

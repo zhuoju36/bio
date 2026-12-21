@@ -72,6 +72,18 @@
             "ai.chat"
           ],
           "client": "./client/index.js"
+        },
+        {
+          "id": "bio-plugin-speech",
+          "entry": "@building-in-one/bio-plugin-speech",
+          "name": "语音识别",
+          "trustLevel": "official",
+          "provides": [
+            "speech"
+          ],
+          "capabilities": [
+            "ai.speech"
+          ]
         }
       ]
     }
@@ -80,7 +92,8 @@
     "bio.command.dock",
     "cad.read",
     "cad.write",
-    "ai.chat"
+    "ai.chat",
+    "ai.speech"
   ],
   "permissions": [
     "ui.ribbon",

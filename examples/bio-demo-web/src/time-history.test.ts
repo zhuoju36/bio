@@ -20,6 +20,7 @@ import type { TimeHistoryOutcome } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { serializeAnalysisRun } from './struct-snapshot.ts'
+import type { SerializedCaseOutcome } from './serialized-result.ts'
 import {
   TIME_HISTORY_MAX_SCALARS,
   findTimeHistories,
@@ -29,6 +30,18 @@ import {
 import { portalFrameDocument, sampleRun } from './struct-wiring-test-helpers.ts'
 import { solveRequest } from './solve.ts'
 import { fakeAnalysisService } from './struct-wiring-test-helpers.ts'
+
+type TimeHistoryCase = Extract<SerializedCaseOutcome, { readonly kind: 'time-history' }>
+
+function timeHistoryCaseOf(
+  cases: Readonly<Record<string, SerializedCaseOutcome>>,
+  name: string,
+): TimeHistoryCase {
+  const entry = cases[name]
+  assert.ok(entry !== undefined, `结果里没有工况「${name}」`)
+  assert.equal(entry.kind, 'time-history', `工况「${name}」不是时程结果`)
+  return entry as TimeHistoryCase
+}
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
@@ -170,28 +183,30 @@ test('serializeTimeHistories：两条时程工况 → 两个键，内容各不�
   assert.equal('恒载' in serialized, false)
 })
 
-test('serializeAnalysisRun：时程结果进 result.timeHistories，客户端可 JSON 往返', () => {
+test('serializeAnalysisRun：时程结果进 result.cases（每工况判别联合），客户端可 JSON 往返', () => {
   const run = timeHistoryRun()
   const serialized = serializeAnalysisRun(run)
-  const timeHistories = serialized.result.timeHistories
-  assert.ok(timeHistories, '快照必须带 timeHistories')
-  const timeHistory = timeHistories['时程']
-  assert.ok(timeHistory, '键必须是工况名')
-  assert.equal(timeHistory.caseName, '时程')
-  assert.equal(timeHistory.displacements?.[2]?.[1], 2e-3)
-  assert.equal('timeHistory' in serialized.result, false, '写侧不再输出旧单条字段')
+  const entry = timeHistoryCaseOf(serialized.result.cases, '时程')
+  assert.equal(entry.timeHistory.caseName, '时程')
+  assert.equal(entry.timeHistory.displacements?.[2]?.[1], 2e-3)
+  assert.equal('timeHistories' in serialized.result, false, '写侧不再输出旁路表')
   const roundTrip = JSON.parse(JSON.stringify(serialized)) as typeof serialized
-  assert.deepEqual(roundTrip.result.timeHistories?.['时程']?.peak.displacements, [0, 2e-3, 0, 0])
+  const roundTripEntry = timeHistoryCaseOf(roundTrip.result.cases, '时程')
+  assert.deepEqual(roundTripEntry.timeHistory.peak.displacements, [0, 2e-3, 0, 0])
 })
 
 test('serializeAnalysisRun：两条时程工况在快照里都保留（刷新页面不依赖重算）', () => {
   const serialized = serializeAnalysisRun(twoTimeHistoryRun())
-  const timeHistories = serialized.result.timeHistories
-  assert.ok(timeHistories)
-  assert.deepEqual(Object.keys(timeHistories).sort(), ['时程-A', '时程-B'])
+  assert.deepEqual(Object.keys(serialized.result.cases).sort(), ['恒载', '时程-A', '时程-B'])
   const roundTrip = JSON.parse(JSON.stringify(serialized)) as typeof serialized
-  assert.deepEqual(roundTrip.result.timeHistories?.['时程-A']?.peak.displacements, [0, 2e-3, 0, 0])
-  assert.deepEqual(roundTrip.result.timeHistories?.['时程-B']?.peak.displacements, [0, 4e-3, 0, 0])
+  assert.deepEqual(
+    timeHistoryCaseOf(roundTrip.result.cases, '时程-A').timeHistory.peak.displacements,
+    [0, 2e-3, 0, 0],
+  )
+  assert.deepEqual(
+    timeHistoryCaseOf(roundTrip.result.cases, '时程-B').timeHistory.peak.displacements,
+    [0, 4e-3, 0, 0],
+  )
 })
 
 /* ────────────────────────────── 体积保护 ────────────────────────────── */
@@ -320,15 +335,13 @@ test('solveRequest：时程结果写进响应 timeHistories（与快照同一份
     document: () => portalFrameDocument(),
   })
   const response = await solveRequest(service, { document: portalFrameDocument() })
-  assert.ok(response.timeHistories, '／api/solve 必须带 timeHistories')
-  const timeHistory = response.timeHistories['时程']
-  assert.ok(timeHistory, '键 = 工况名')
-  assert.equal(timeHistory.caseName, '时程')
-  assert.equal(timeHistory.displacements?.length, 4)
-  assert.deepEqual(timeHistory.peak.displacements, [0, 2e-3, 0, 0])
-  assert.equal('timeHistory' in response, false, '响应不再写旧单条字段')
-  // 时程不按工况叠加：cases 为空是正常状态。
-  assert.deepEqual(response.cases, [])
+  const entry = timeHistoryCaseOf(response.cases, '时程')
+  assert.equal(entry.timeHistory.caseName, '时程')
+  assert.equal(entry.timeHistory.displacements?.length, 4)
+  assert.deepEqual(entry.timeHistory.peak.displacements, [0, 2e-3, 0, 0])
+  assert.equal('timeHistories' in response, false, '响应不再写旁路表')
+  // 时程就按工况落在 cases 里。
+  assert.deepEqual(Object.keys(response.cases), ['时程'])
 })
 
 test('solveRequest：两条时程工况都进响应（第二条不再被丢弃）', async () => {
@@ -339,14 +352,15 @@ test('solveRequest：两条时程工况都进响应（第二条不再被丢弃�
     document: () => portalFrameDocument(),
   })
   const response = await solveRequest(service, { document: portalFrameDocument() })
-  assert.ok(response.timeHistories)
-  assert.deepEqual(Object.keys(response.timeHistories).sort(), ['时程-A', '时程-B'])
-  assert.deepEqual(response.timeHistories['时程-A']?.peak.displacements, [0, 2e-3, 0, 0])
-  assert.deepEqual(response.timeHistories['时程-B']?.peak.displacements, [0, 4e-3, 0, 0])
-  // 静态工况仍走 cases（时程结果不进 cases）。
+  assert.deepEqual(Object.keys(response.cases).sort(), ['恒载', '时程-A', '时程-B'])
+  assert.equal(response.cases['恒载']?.kind, 'static')
   assert.deepEqual(
-    response.cases.map((item) => item.name),
-    ['恒载'],
+    timeHistoryCaseOf(response.cases, '时程-A').timeHistory.peak.displacements,
+    [0, 2e-3, 0, 0],
+  )
+  assert.deepEqual(
+    timeHistoryCaseOf(response.cases, '时程-B').timeHistory.peak.displacements,
+    [0, 4e-3, 0, 0],
   )
 })
 

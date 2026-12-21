@@ -17,6 +17,7 @@ import { LineSegments2 } from '/vendor/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from '/vendor/jsm/lines/LineSegmentsGeometry.js'
 
 import { FAT_LINE } from './fat-line.js'
+import { releaseConeSpec } from './releases.js'
 import { perpendicularUnit, supportDofSymbols } from './support-symbols.js'
 import {
   arrowLineSegments,
@@ -26,6 +27,7 @@ import {
   normalize,
   plateFlat,
   plateSolid,
+  plateSolidFlat,
   supportAxesTriad,
 } from './geometry.js'
 import {
@@ -104,6 +106,38 @@ export function createPalette() {
         }),
       ),
     ),
+    /**
+     * 只导荷面（`surface.behavior = 'none'`）的灰色填充。
+     *
+     * 这类面不参与刚度推导，只把荷载导到周边框架；画成和普通板/墙同色会让
+     * 用户误以为它也是壳单元。灰色与壳/板的蓝色明显区分，但仍是中性面，
+     * 不借用"未激活幽灵"的低透明度——用户要的是可读的灰面，不是隐藏。
+     */
+    loadOnlyPlate: make(
+      withBackFaceDim(
+        new THREE.MeshStandardMaterial({
+          color: 0x8a9096,
+          metalness: 0.05,
+          roughness: 0.9,
+          side: THREE.DoubleSide,
+        }),
+      ),
+    ),
+    /** 半透模式下的只导荷面：保持灰色，同时保留半透的透明与不写深度。 */
+    translucentLoadOnlyPlate: make(
+      withBackFaceDim(
+        new THREE.MeshStandardMaterial({
+          color: 0x8a9096,
+          metalness: 0.05,
+          roughness: 0.9,
+          side:
+            TRANSLUCENT_SURFACE_MATERIAL.side === 'double' ? THREE.DoubleSide : THREE.FrontSide,
+          transparent: TRANSLUCENT_SURFACE_MATERIAL.transparent,
+          opacity: TRANSLUCENT_SURFACE_MATERIAL.opacity,
+          depthWrite: TRANSLUCENT_SURFACE_MATERIAL.depthWrite,
+        }),
+      ),
+    ),
     selected: make(
       new THREE.MeshStandardMaterial({
         color: 0x4cc2ff,
@@ -112,12 +146,32 @@ export function createPalette() {
         emissive: 0x123c52,
       }),
     ),
+    /** 选中的面：填充 / 半透明面从背面看也不能消失，必须双面。 */
+    selectedPlate: make(
+      new THREE.MeshStandardMaterial({
+        color: 0x4cc2ff,
+        metalness: 0.25,
+        roughness: 0.35,
+        emissive: 0x123c52,
+        side: THREE.DoubleSide,
+      }),
+    ),
     ghost: make(
       new THREE.MeshStandardMaterial({
         color: 0x2c3947,
         transparent: true,
         opacity: 0.16,
         depthWrite: false,
+      }),
+    ),
+    /** 未激活面的半透明幽灵：同样双面，别把板/墙从下方看没了。 */
+    ghostPlate: make(
+      new THREE.MeshStandardMaterial({
+        color: 0x2c3947,
+        transparent: true,
+        opacity: 0.16,
+        depthWrite: false,
+        side: THREE.DoubleSide,
       }),
     ),
     ghostEdge: make(
@@ -151,7 +205,7 @@ export function createPalette() {
     axisY: make(new THREE.MeshBasicMaterial({ color: 0x4dd25a })),
     axisZ: make(new THREE.MeshBasicMaterial({ color: 0x5a9bff })),
     /**
-     * 端部释放标记（用户裁决：绿色箭头，不区分释放了哪个自由度）。
+     * 端部释放标记（用户裁决：绿色圆锥，不区分释放了哪个自由度）。
      *
      * 用 `MeshBasicMaterial` 而不是受光材质：绿色是"释放"的语义色，不能被
      * 光照的明暗改变色相；开启深度测试（默认 true）与支座 / 荷载箭头一致，
@@ -269,6 +323,15 @@ export function createPalette() {
       }),
     ),
     cloud: make(new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.7 })),
+    /** 应力 / 结果云图下的填充 / 实体面：双面可见（框架实体继续用 `cloud`）。 */
+    cloudPlate: make(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        metalness: 0.1,
+        roughness: 0.7,
+        side: THREE.DoubleSide,
+      }),
+    ),
     /**
      * P14：半透面在应力 / 结果色视图下的云图材质。
      *
@@ -593,7 +656,10 @@ export function buildMemberMesh(frame, profile, material, geometries) {
 }
 
 /**
- * 板 / 墙：有厚度的薄片（8 顶点棱柱），双面材质。
+ * 板 / 墙：有厚度的薄片（棱柱），双面材质。
+ *
+ * 展示几何按三角形展开、每个三角形使用独立平面法向（见 {@link plateSolidFlat}），
+ * 避免共享顶点把侧面法向平均进顶面角点，实体模式出现三角形暗角。
  *
  * @param {number[][]} corners
  * @param {number} thickness
@@ -604,10 +670,14 @@ export function buildMemberMesh(frame, profile, material, geometries) {
 export function buildPlateMesh(corners, thickness, material, memberId) {
   const solid = plateSolid(corners, thickness)
   if (solid === null) return null
+  // 逐三角形平面法向：plateSolid 的共享顶点在 computeVertexNormals 后会把侧面
+  // 法向平均进顶面角点，实体模式下每块板会出现三角形暗角。展示几何改用
+  // non-indexed 的 flat 版本，`plateSolid` 索引几何仍供纯几何测试使用。
+  const flat = plateSolidFlat(solid)
+  if (flat === null) return null
   const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.BufferAttribute(solid.positions, 3))
-  geometry.setIndex(new THREE.BufferAttribute(solid.indices, 1))
-  geometry.computeVertexNormals()
+  geometry.setAttribute('position', new THREE.BufferAttribute(flat.positions, 3))
+  geometry.setAttribute('normal', new THREE.BufferAttribute(flat.normals, 3))
   const mesh = new THREE.Mesh(geometry, material)
   mesh.userData.memberId = memberId
   mesh.userData.plate = true
@@ -861,7 +931,7 @@ export function buildArrow(arrow, material, palette) {
 }
 
 /**
- * 一个**端部释放标记**：绿色三维箭头，沿构件轴线从端部朝外指。
+ * 一个**端部释放标记**：绿色圆锥，圆锥尖端与框架杆端重合、锥体朝杆内展开。
  *
  * 数据来自 `releases.js` 的纯函数 `releaseMarkerRecords`（只回答"哪些端部、
  * 点在哪儿、朝哪"）；这里只负责把它变成 three 对象。`unit` 由视口按模型
@@ -874,29 +944,25 @@ export function buildArrow(arrow, material, palette) {
  * @returns {THREE.Group|null} 坏记录返回 null（视口不因一个标记白屏）
  */
 export function buildReleaseMarker(record, unit, palette) {
-  if (record === null || typeof record !== 'object') return null
-  const point = record.point
-  const direction = normalize(record.direction, [0, 0, 1])
-  if (!Array.isArray(point) || point.length < 3) return null
-  const length = Number.isFinite(unit) && unit > 0 ? unit : 0.2
-  const arrow = buildArrow(
-    {
-      tip: [
-        point[0] + direction[0] * length,
-        point[1] + direction[1] * length,
-        point[2] + direction[2] * length,
-      ],
-      origin: [...point],
-      direction,
-      length,
-    },
-    palette.release,
-    palette,
+  const cone = releaseConeSpec(record, unit)
+  if (cone === null) return null
+  const group = new THREE.Group()
+  // 尖端在杆端；local +Y 指向杆内（releaseConeSpec 已把端的朝外方向翻转），
+  // 锥体再翻 180° 让底部落在 +Y 上、锥尖落在组原点。用户裁决：只保留圆锥，
+  // 不再有圆柱杆；随后又要求圆锥底在框架线内。
+  group.position.set(cone.tip[0], cone.tip[1], cone.tip[2])
+  group.quaternion.setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    new THREE.Vector3(cone.direction[0], cone.direction[1], cone.direction[2]),
   )
-  if (arrow === null) return null
+  const head = new THREE.Mesh(palette.unitHead, palette.release)
+  head.scale.set(cone.radius, cone.height, cone.radius)
+  head.rotation.x = Math.PI
+  head.position.set(0, cone.height / 2, 0)
+  group.add(head)
   // 标记身份留在 userData 里：诊断 / 将来做悬停时不必再从几何反推。
-  arrow.userData.release = { memberId: record.memberId, end: record.end }
-  return arrow
+  group.userData.release = { memberId: record.memberId, end: record.end }
+  return group
 }
 
 /**

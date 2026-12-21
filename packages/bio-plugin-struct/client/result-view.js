@@ -23,8 +23,8 @@
  * 事件到达时新求解结果已经落地（宿主先派发 `bio:struct-solved`，求解命令返回
  * 后才派发本事件）。如果直接 `setResultView`，上一份结果的附加显示会原样带进
  * 新结果：旧变形倍率 / 旧云图 / 旧荷载箭头 / 旧隐藏集合，相机也停在旧位置。
- * 所以先走一次与视图页「还原视图」同一口径的 `resetViewExtras({fitCamera:true})`
- * （清附加显示、回原始结构、请求相机 fit all），再切到目标视图；连续两次求解
+ * 所以先走一次状态清理的 `resetViewExtras({fitCamera:true})`
+ * （清附加显示、回原始结构；这里额外请求相机 fit all），再切到目标视图；连续两次求解
  * 时第二次从干净画面开始。
  */
 
@@ -74,7 +74,8 @@ export function listenResultView({ store, targetWindow } = {}) {
       // P360：求解完成先「还原视图」再进结果视图。上一次的变形 / 内力 / 云图 /
       // 振型 / 荷载 / 隐藏与相机位置不能带进新结果——否则连续两次求解时第二次
       // 会看到"新位移 + 旧变形倍率 / 旧云图色阶 / 旧相机"。`resetViewExtras`
-      // 与视图页「还原视图」同一口径，`fitCamera` 让视口补一次 fit all；
+      // 清附加显示的状态口径与「还原视图」一致；`fitCamera` 让视口补一次 fit all
+      // （F4 手动还原不再 fit，只有结果视图切换这条路径仍取景）；
       // 它自己会 emit 一次，随后 `setResultView` 再 emit 一次，顺序即
       // "先原始结构、再变形视图"。
       if (typeof store.resetViewExtras === 'function') {

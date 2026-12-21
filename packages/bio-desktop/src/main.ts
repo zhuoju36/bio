@@ -28,6 +28,10 @@ import {
   type OpenDirectoryDialogOptions,
   type SaveDialogOptions,
 } from './file-dialog.ts'
+import {
+  installMicrophonePermissions,
+  type MicrophoneSessionLike,
+} from './microphone-permissions.ts'
 
 interface ElectronAppLike {
   requestSingleInstanceLock(): boolean
@@ -78,6 +82,13 @@ interface ElectronModuleLike {
   }
   shell: {
     openExternal(url: string): Promise<void>
+  }
+  session: {
+    defaultSession: MicrophoneSessionLike
+  }
+  systemPreferences?: {
+    getMediaAccessStatus(mediaType: string): string
+    askForMediaAccess(mediaType: string): Promise<boolean>
   }
 }
 
@@ -266,6 +277,18 @@ if (!gotLock) {
       return
     }
 
+    const systemPreferences = electron.systemPreferences
+    installMicrophonePermissions(electron.session.defaultSession, {
+      primary: () => mainWindow?.webContents,
+      appOrigin: new URL(serverController.baseUrl).origin,
+      platform: process.platform,
+      ...(systemPreferences === undefined
+        ? {}
+        : {
+            getMediaAccessStatus: () => systemPreferences.getMediaAccessStatus('microphone'),
+            askForMediaAccess: () => systemPreferences.askForMediaAccess('microphone'),
+          }),
+    })
     await createMainWindow(serverController.baseUrl)
   })
 }

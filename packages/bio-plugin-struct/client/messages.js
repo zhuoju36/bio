@@ -58,7 +58,8 @@ export const structMessages = {
     'struct.group.display': '显示',
     // 对象捕捉（2026-12-05）：建模页的「捕捉」小按钮组。
     'struct.group.snap': '捕捉',
-    // P313：视图页新增三组；顺序为 显示 → 着色 → 点显示 → 框架显示 → 面显示。
+    // 视图页签对象视图组名直接用 ribbon.tab.nodes / frames / surfaces / solids
+    // （节点 / 框架与索 / 面 / 体块）；下面这些历史组名保留给旧引用。
     'struct.group.color': '着色',
     'struct.group.point': '点显示',
     'struct.group.frame': '框架显示',
@@ -428,7 +429,7 @@ export const structMessages = {
     'struct.status.snap.on': '捕捉 开',
     'struct.status.snap.off': '捕捉 关',
     'struct.status.snap.title': '对象捕捉：点击打开选项（开关 / 网格 / 类型 / 半径）',
-    // P304：视图页大按钮「还原视图」（F4）——清附加显示、fit all、回原始结构。
+    // P304：视图页大按钮「还原视图」（F4）——清附加显示、回原始结构（相机不动）。
     'struct.view.reset': '还原视图',
     'struct.view.reset.hint': '清除荷载 / 变形 / 内力图 / 云图 / 振型 / 屈曲 / 时程，回到原始结构（F4）',
     'struct.view.reset.done': '已还原视图：只剩原始结构',
@@ -491,6 +492,7 @@ export const structMessages = {
     'struct.model.node': '节点',
     'struct.model.surface-triangle': '三角形面',
     'struct.model.surface-quad': '四边形面',
+    'struct.model.surface-auto': '自动成面',
     'struct.model.drawing': '绘制中',
 
     // ── 模型锁（消费工作台的会话级锁；视口只保留镜像） ────────────────
@@ -507,12 +509,14 @@ export const structMessages = {
     'struct.link.prompt.start': '点取连接端点 1（Esc / 右键取消）',
     'struct.link.prompt.end': '点取连接端点 2（Esc / 右键取消）',
     'struct.link.prompt.snap': '吸附：端点 > 节点 > 中点 > 网格',
-    'struct.link.prompt.stiffness': '填写 6 个对角刚度（0 = 该方向不连接）',
+    'struct.link.prompt.stiffness': '正在创建连接…',
     'struct.prompt.cancel': '取消 Esc',
     'struct.prompt.retry': '重试',
     'struct.link.dialog.new': '连接 #新建',
     'struct.link.dialog.edit': '连接 #{id}',
+    'struct.link.dialog.properties': '连接属性',
     'struct.link.dialog.name': '名称（可选）',
+    'struct.link.panel.hint': '依次点两个端点创建连接；Esc 或关闭浮窗退出绘制',
     'struct.link.endpoint': '端点 {index}：{target} {point}',
     'struct.link.endpoint.node': '节点 #{id}',
     'struct.link.endpoint.isolated': '孤立节点',
@@ -535,7 +539,7 @@ export const structMessages = {
     'struct.link.error.idInvalid': '连接 id 必须是正整数。',
     'struct.link.error.saveFailed': '保存连接失败：{reason}',
     'struct.link.error.deleteFailed': '删除连接失败：{reason}',
-    'struct.link.created': '已创建连接 #{id}（已退出绘制态）',
+    'struct.link.created': '已创建连接 #{id}（继续绘制；Esc 或关闭浮窗结束）',
     'struct.link.updated': '已更新连接 #{id}',
     'struct.link.deleted': '已删除连接 #{id}（Ctrl+Z 撤销）',
 
@@ -557,11 +561,16 @@ export const structMessages = {
     'struct.result.option.deformationStep': '变形 第 {n} 步 · t = {t} s',
     'struct.result.option.mode': '振型 第 {n} 阶',
     'struct.result.option.modeHz': '振型 第 {n} 阶 · {f} Hz',
+    'struct.result.option.bucklingMode': '屈曲模态 第 {n} 阶',
+    'struct.result.option.bucklingModeFactor': '屈曲模态 第 {n} 阶 · λ = {factor}',
+    'struct.result.option.nonlinearStep': '荷载步 第 {n} 步 · λ = {factor}',
+    'struct.result.option.nonlinearStepNoFactor': '荷载步 第 {n} 步',
     // 变形视图的「原始构形」开关（默认关，与统一下拉同组）。
     'struct.result.undeformed': '显示原始',
     'struct.result.undeformed.shown': '已显示原始',
     'struct.result.undeformed.hidden': '已隐藏原始，只看变形图',
     'struct.result.stepToast.time': '第 {n} 步（t = {t} s）',
+    'struct.result.stepToast.nonlinear': '第 {n} 荷载步（λ = {factor}）',
     'struct.result.table': '结果表',
     'struct.result.report': '报告',
     // 内力视图：单位符号（M_y / V_z / N / T）不翻译
@@ -610,7 +619,7 @@ export const structMessages = {
     'struct.settings.supports': '显示支座符号',
     'struct.settings.supportsHelp': '在支座节点显示约束符号。',
     'struct.settings.releases': '显示端部释放标记',
-    'struct.settings.releasesHelp': '在框架有释放的端部显示绿色箭头（不区分释放了哪个自由度）。',
+    'struct.settings.releasesHelp': '在框架有释放的端部显示绿色圆锥（尖端与杆端重合，锥底朝杆内；不区分释放了哪个自由度）。',
     'struct.settings.gravity': '显示自重箭头（体积力，按相对重量）',
     'struct.settings.gravityHelp': '按相对重量显示自重箭头（体积力）。',
     'struct.settings.resultView': '结果视图',
@@ -660,14 +669,15 @@ export const structMessages = {
     'struct.draw.zero-length': "终点与起点重合（长度 0）：请点另一个位置",
     'struct.draw.surface-duplicate': "这个角点与已点的角点落在同一位置（节点容差内）：请点另一个位置",
     'struct.draw.surface-need-three': "面构件至少需要 3 个角点：请继续点取，或按 Esc 取消",
+    'struct.draw.surface-behavior-triangle': "三角面不能使用张拉膜（tension-membrane）或只导荷（none）；请改为壳 / 板 / 膜，或继续点第 4 个角点",
     'struct.draw.failed': "操作失败",
     'struct.draw.prompt.node': "点取孤立节点位置（Esc / 右键取消）",
     'struct.draw.prompt.node-hint': "孤立节点只作绘图锚点：不参与分析；连上构件后可到「指定」里给它加支座",
     'struct.draw.prompt.start': "点取构件起点（Esc / 右键取消）",
     'struct.draw.prompt.cable-start': "点取索的起点（Esc / 右键取消）",
     'struct.draw.prompt.start-hint': "吸附优先级：端点 > 节点 > 中点 > 网格",
-    'struct.draw.prompt.confirm': "确认构件类型 / 截面 / 材料",
-    'struct.draw.prompt.confirm-hint': "长度可直接修改",
+    'struct.draw.prompt.confirm': "正在创建构件…",
+    'struct.draw.prompt.confirm-hint': "等待服务端返回",
     'struct.draw.prompt.end': "点取构件终点（Esc / 右键取消）",
     'struct.draw.prompt.end-hint': "移动光标预览长度",
     'struct.draw.prompt.length': "长度 {length}",
@@ -677,16 +687,15 @@ export const structMessages = {
     'struct.draw.prompt.surface-next': "已点 {picked} / {count} 个角点：点取第 {slot} 个角点",
     'struct.draw.prompt.surface-enter-triangle': "已点 3 个角点：Enter 完成三角面，或继续点第 4 个成四角面",
     'struct.draw.prompt.surface-enter-hint': "Enter 完成面（Esc 取消）",
-    'struct.draw.prompt.surface-confirm': "确认面截面 / 材料 / 面行为",
-    'struct.draw.prompt.surface-confirm-hint': "面截面厚度、材料与行为决定派生单元",
+    'struct.draw.prompt.surface-confirm': "正在创建面构件…",
+    'struct.draw.prompt.surface-confirm-hint': "等待服务端返回",
 
     // ── 视口：点画对话框 / 提示条 / 图例 ──────────────────────────────
     'struct.viewport.not-mounted': "视口尚未挂载，无法开始绘制",
     'struct.viewport.view.deformation': "变形",
     'struct.viewport.view.stress': "应力 / 利用率",
     'struct.viewport.view.none': "原始",
-    'struct.viewport.view.mode': "振型",
-    'struct.viewport.workplane.title': "工作平面上的世界坐标（mm，吸附前）",
+    'struct.viewport.workplane.title': "工作平面上的世界坐标",
     'struct.viewport.workplane.xz': "世界 XZ（立面）",
     'struct.viewport.workplane.yz': "世界 YZ（侧立面）",
     'struct.viewport.workplane.xy': "世界 XY（Z = {z}）",
@@ -707,11 +716,11 @@ export const structMessages = {
     'struct.viewport.member.zero-length': "起点与终点重合，无法确定方向",
     'struct.viewport.member.select-defs': "请选择截面与材料（当前文档缺定义时需先到「编辑」页新建）",
     'struct.viewport.member.create-failed': "创建框架失败：{message}",
-    'struct.viewport.member.created-id': "已创建框架 #{id}（Esc 已退出绘制态）",
-    'struct.viewport.member.created': "已创建框架",
+    'struct.viewport.member.created-id': "已创建框架 #{id}（继续绘制；Esc 或关闭浮窗结束）",
+    'struct.viewport.member.created': "已创建框架（继续绘制）",
     'struct.viewport.cable.create-failed': "创建索失败：{message}",
-    'struct.viewport.cable.created-id': "已创建索 #{id}（Esc 已退出绘制态）",
-    'struct.viewport.cable.created': "已创建索",
+    'struct.viewport.cable.created-id': "已创建索 #{id}（继续绘制；Esc 或关闭浮窗结束）",
+    'struct.viewport.cable.created': "已创建索（继续绘制）",
     'struct.viewport.surface.dialog-title': "新建面构件",
     'struct.viewport.surface.shape': "{count} 个角点",
     'struct.viewport.surface.area': "面积 {area} m²",
@@ -725,12 +734,27 @@ export const structMessages = {
     'struct.viewport.surface.behavior-tension-membrane': "张拉膜（只拉，tension-membrane）",
     'struct.viewport.surface.behavior-none': "只导荷（none，仅四角面）",
     'struct.viewport.surface.no-document': "结构文档尚未载入，无法创建面构件",
-    'struct.viewport.surface.no-defs': "当前文档缺少面截面或材料定义：请先到「编辑」页新建，再回来确定。",
-    'struct.viewport.surface.select-defs': "请选择面截面与材料（当前文档缺定义时需先到「编辑」页新建）",
+    'struct.viewport.surface.no-defs': "当前文档缺少面截面定义：请先到「编辑」页新建，再回来继续。",
+    'struct.viewport.surface.select-defs': "请选择面截面（当前文档缺定义时需先到「编辑」页新建）",
     'struct.viewport.surface.create-failed': "创建面构件失败：{message}",
-    'struct.viewport.surface.created-id': "已创建面构件 #{id}",
-    'struct.viewport.surface.created': "已创建面构件",
+    'struct.viewport.surface.created-id': "已创建面构件 #{id}（继续绘制；Esc 或关闭浮窗结束）",
+    'struct.viewport.surface.created': "已创建面构件（继续绘制）",
     'struct.viewport.surface.readout': "面积 {area} m² · {count} 个角点",
+    'struct.viewport.auto-surface.dialog-title': "自动成面",
+    'struct.viewport.auto-surface.summary': "已选 {members} 根框架，识别到 {total} 个面（三角形 {triangles}、四边形 {quads}）",
+    'struct.viewport.auto-surface.generate': "生成",
+    'struct.viewport.auto-surface.generating': "正在批量生成 {total} 个面…",
+    'struct.viewport.auto-surface.history-label': "自动成面 {count} 个面",
+    'struct.viewport.auto-surface.created': "已批量生成 {count} 个面（三角形 {triangles}、四边形 {quads}）",
+    'struct.viewport.auto-surface.created-reversed': "已批量生成 {count} 个面（三角形 {triangles}、四边形 {quads}），其中 {reversed} 个已自动反转局部轴",
+    'struct.viewport.auto-surface.reverse-failed': "已生成 {count} 个面，但自动反转局部轴失败：{message}",
+    'struct.viewport.auto-surface.failed': "自动成面失败：{message}",
+    'struct.viewport.auto-surface.no-document': "结构文档尚未载入，无法自动成面",
+    'struct.viewport.auto-surface.no-selection': "请先选中框架构件，再使用自动成面",
+    'struct.viewport.auto-surface.need-frames': "请至少选中 3 根框架构件",
+    'struct.viewport.auto-surface.no-cycles': "所选框架构件未围成三角形或四边形环",
+    'struct.viewport.auto-surface.unavailable': "当前环境不支持自动成面",
+    'struct.viewport.auto-surface.name-hint': "名称会用于本次生成的全部 {count} 个面；留空则不写名称",
     'struct.viewport.support.legend-title': "支座自由度",
     'struct.viewport.support.legend-translation': "箭头=平动固定",
     'struct.viewport.support.legend-rotation': "环=转动固定",
@@ -851,6 +875,8 @@ export const structMessages = {
     'struct.viewport.mode.positive': '正',
     'struct.viewport.mode.negative': '负',
     'struct.viewport.mode.note': '第 {order} 阶 · {hz} · 归一化幅度，无量纲',
+    'struct.viewport.buckling.legend-title': '屈曲模态（归一化）· 按 {symbol} 着色',
+    'struct.viewport.buckling.note': '第 {order} 阶 · λ = {factor} · 归一化幅度，无量纲',
 
     // ── 结果页「变形与模态」：放大 / 着色（P72） ──────────────────────
     'struct.result.scaleMode.auto': '自适应（自动计算）',
@@ -1090,6 +1116,7 @@ export const structMessages = {
     'struct.model.node': 'Joint', // needs-review
     'struct.model.surface-triangle': 'Triangle surface', // needs-review
     'struct.model.surface-quad': 'Quad surface', // needs-review
+    'struct.model.surface-auto': 'Auto surfaces', // needs-review
     'struct.model.drawing': 'Drawing', // needs-review
 
     'struct.lock.blocked': 'Model is locked: unlock to {action} (click “Unlock” at the far left of the status bar).', // needs-review
@@ -1104,12 +1131,14 @@ export const structMessages = {
     'struct.link.prompt.start': 'Pick link endpoint 1 (Esc / right-click to cancel)', // needs-review
     'struct.link.prompt.end': 'Pick link endpoint 2 (Esc / right-click to cancel)', // needs-review
     'struct.link.prompt.snap': 'Snap: endpoint > node > midpoint > grid', // needs-review
-    'struct.link.prompt.stiffness': 'Set the 6 diagonal stiffness values (0 = not connected)', // needs-review
+    'struct.link.prompt.stiffness': 'Creating link…', // needs-review
     'struct.prompt.cancel': 'Cancel Esc', // needs-review
     'struct.prompt.retry': 'Retry', // needs-review
     'struct.link.dialog.new': 'Link #new', // needs-review
     'struct.link.dialog.edit': 'Link #{id}', // needs-review
+    'struct.link.dialog.properties': 'Link properties', // needs-review
     'struct.link.dialog.name': 'Name (optional)', // needs-review
+    'struct.link.panel.hint': 'Pick two endpoints to create a link; Esc or close the panel to stop drawing', // needs-review
     'struct.link.endpoint': 'Endpoint {index}: {target} {point}', // needs-review
     'struct.link.endpoint.node': 'Joint #{id}', // needs-review
     'struct.link.endpoint.isolated': 'Isolated point', // needs-review
@@ -1133,7 +1162,7 @@ export const structMessages = {
     'struct.link.error.idInvalid': 'Link id must be a positive integer.', // needs-review
     'struct.link.error.saveFailed': 'Failed to save link: {reason}', // needs-review
     'struct.link.error.deleteFailed': 'Failed to delete link: {reason}', // needs-review
-    'struct.link.created': 'Created link #{id} (drawing mode exited)', // needs-review
+    'struct.link.created': 'Created link #{id} (keep drawing; Esc or close the panel to finish)', // needs-review
     'struct.link.updated': 'Updated link #{id}', // needs-review
     'struct.link.deleted': 'Deleted link #{id} (Ctrl+Z to undo)', // needs-review
 
@@ -1150,10 +1179,15 @@ export const structMessages = {
     'struct.result.option.deformationStep': 'Deformed step {n} · t = {t} s', // needs-review
     'struct.result.option.mode': 'Mode shape {n}', // needs-review
     'struct.result.option.modeHz': 'Mode shape {n} · {f} Hz', // needs-review
+    'struct.result.option.bucklingMode': 'Buckling mode {n}', // needs-review
+    'struct.result.option.bucklingModeFactor': 'Buckling mode {n} · λ = {factor}', // needs-review
+    'struct.result.option.nonlinearStep': 'Load step {n} · λ = {factor}', // needs-review
+    'struct.result.option.nonlinearStepNoFactor': 'Load step {n}', // needs-review
     'struct.result.undeformed': 'Show original', // needs-review
     'struct.result.undeformed.shown': 'Original shown', // needs-review
     'struct.result.undeformed.hidden': 'Original hidden (deformed only)', // needs-review
     'struct.result.stepToast.time': 'Step {n} (t = {t} s)', // needs-review
+    'struct.result.stepToast.nonlinear': 'Load step {n} (λ = {factor})', // needs-review
     'struct.result.table': 'Results table', // needs-review
     'struct.result.report': 'Report', // needs-review
     'struct.result.momentV': 'Bending M_v', // needs-review
@@ -1199,7 +1233,7 @@ export const structMessages = {
     'struct.settings.supports': 'Show support symbols',
     'struct.settings.supportsHelp': 'Show restraint symbols at supported nodes.', // needs-review
     'struct.settings.releases': 'Show frame release indicators',
-    'struct.settings.releasesHelp': 'Show a green arrow at each frame end that has a release (the released degree of freedom is not distinguished).', // needs-review
+    'struct.settings.releasesHelp': 'Show a green cone with its tip on each frame end that has a release; the cone opens into the member (the released degree of freedom is not distinguished).', // needs-review
     'struct.settings.gravity': 'Show self-weight arrows (relative body force)',
     'struct.settings.gravityHelp': 'Show self-weight arrows (body force) by relative weight.', // needs-review
     'struct.settings.resultView': 'Result view',
@@ -1245,14 +1279,15 @@ export const structMessages = {
     'struct.draw.zero-length': "The end coincides with the start (zero length): click another position", // needs-review
     'struct.draw.surface-duplicate': "This corner coincides with an already picked corner (within the node tolerance): pick another position", // needs-review
     'struct.draw.surface-need-three': "A surface needs at least 3 corners: keep picking, or press Esc to cancel", // needs-review
+    'struct.draw.surface-behavior-triangle': "A triangular surface cannot use tension-membrane or none; choose shell / plate / membrane, or pick a 4th corner", // needs-review
     'struct.draw.failed': "Operation failed", // needs-review
     'struct.draw.prompt.node': "Pick the isolated node position (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.node-hint': "An isolated node is only a drawing anchor: it takes no part in analysis, and a support can be added only after a member connects to it", // needs-review
     'struct.draw.prompt.start': "Pick the member start (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.cable-start': "Pick the cable start (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.start-hint': "Snap priority: endpoint > node > midpoint > grid", // needs-review
-    'struct.draw.prompt.confirm': "Confirm member type / section / material", // needs-review
-    'struct.draw.prompt.confirm-hint': "The length can be edited directly", // needs-review
+    'struct.draw.prompt.confirm': "Creating member…", // needs-review
+    'struct.draw.prompt.confirm-hint': "Waiting for the server", // needs-review
     'struct.draw.prompt.end': "Pick the member end point (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.end-hint': "Move the cursor to preview the length", // needs-review
     'struct.draw.prompt.length': "Length {length}", // needs-review
@@ -1262,15 +1297,14 @@ export const structMessages = {
     'struct.draw.prompt.surface-next': "Picked {picked} / {count} corners: pick corner {slot}", // needs-review
     'struct.draw.prompt.surface-enter-triangle': "3 corners picked: Enter finishes a triangle, or pick a 4th for a quad", // needs-review
     'struct.draw.prompt.surface-enter-hint': "Enter finishes the surface (Esc cancels)", // needs-review
-    'struct.draw.prompt.surface-confirm': "Confirm surface section / material / behavior", // needs-review
-    'struct.draw.prompt.surface-confirm-hint': "Section thickness, material and behavior decide the derived element", // needs-review
+    'struct.draw.prompt.surface-confirm': "Creating surface member…", // needs-review
+    'struct.draw.prompt.surface-confirm-hint': "Waiting for the server", // needs-review
 
     'struct.viewport.not-mounted': "The viewport is not mounted; drawing cannot start", // needs-review
     'struct.viewport.view.deformation': "Deformed", // needs-review
     'struct.viewport.view.stress': "Stress / utilization", // needs-review
     'struct.viewport.view.none': "Original", // needs-review
-    'struct.viewport.view.mode': "Mode shape", // needs-review
-    'struct.viewport.workplane.title': "World coordinates on the work plane (mm, before snapping)", // needs-review
+    'struct.viewport.workplane.title': "World coordinates on the work plane", // needs-review
     'struct.viewport.workplane.xz': "World XZ (elevation)", // needs-review
     'struct.viewport.workplane.yz': "World YZ (side elevation)", // needs-review
     'struct.viewport.workplane.xy': "World XY (Z = {z})", // needs-review
@@ -1291,11 +1325,11 @@ export const structMessages = {
     'struct.viewport.member.zero-length': "The start and end coincide; the direction is indeterminate", // needs-review
     'struct.viewport.member.select-defs': "Select a section and material (if the document lacks definitions, create them on the Definitions tab first)", // needs-review
     'struct.viewport.member.create-failed': "Failed to create the frame: {message}", // needs-review
-    'struct.viewport.member.created-id': "Created frame #{id} (Esc exited drawing mode)", // needs-review
-    'struct.viewport.member.created': "Frame created", // needs-review
+    'struct.viewport.member.created-id': "Created frame #{id} (keep drawing; Esc or close the panel to finish)", // needs-review
+    'struct.viewport.member.created': "Frame created (keep drawing)", // needs-review
     'struct.viewport.cable.create-failed': "Failed to create the cable: {message}",
-    'struct.viewport.cable.created-id': "Created cable #{id} (Esc exited drawing mode)",
-    'struct.viewport.cable.created': "Cable created",
+    'struct.viewport.cable.created-id': "Created cable #{id} (keep drawing; Esc or close the panel to finish)",
+    'struct.viewport.cable.created': "Cable created (keep drawing)",
     'struct.viewport.surface.dialog-title': "New surface member", // needs-review
     'struct.viewport.surface.shape': "{count} corners", // needs-review
     'struct.viewport.surface.area': "Area {area} m²", // needs-review
@@ -1309,12 +1343,27 @@ export const structMessages = {
     'struct.viewport.surface.behavior-tension-membrane': "Tension membrane (tension only)", // needs-review
     'struct.viewport.surface.behavior-none': "Load-only (none; quads only)", // needs-review
     'struct.viewport.surface.no-document': "The structural document is not loaded; cannot create a surface member", // needs-review
-    'struct.viewport.surface.no-defs': "The current document lacks surface section or material definitions: create them on the Definitions tab first, then come back to confirm.", // needs-review
-    'struct.viewport.surface.select-defs': "Select a surface section and material (if the document lacks definitions, create them on the Definitions tab first)", // needs-review
+    'struct.viewport.surface.no-defs': "The current document lacks surface section definitions: create them on the Definitions tab first, then come back.", // needs-review
+    'struct.viewport.surface.select-defs': "Select a surface section (if the document lacks definitions, create them on the Definitions tab first)", // needs-review
     'struct.viewport.surface.create-failed': "Failed to create the surface member: {message}", // needs-review
-    'struct.viewport.surface.created-id': "Created surface member #{id}", // needs-review
-    'struct.viewport.surface.created': "Surface member created", // needs-review
+    'struct.viewport.surface.created-id': "Created surface member #{id} (keep drawing; Esc or close the panel to finish)", // needs-review
+    'struct.viewport.surface.created': "Surface member created (keep drawing)", // needs-review
     'struct.viewport.surface.readout': "Area {area} m² · {count} corners", // needs-review
+    'struct.viewport.auto-surface.dialog-title': "Auto surfaces", // needs-review
+    'struct.viewport.auto-surface.summary': "Selected {members} frames; found {total} faces (triangles {triangles}, quads {quads})", // needs-review
+    'struct.viewport.auto-surface.generate': "Generate", // needs-review
+    'struct.viewport.auto-surface.generating': "Batch generating {total} faces…", // needs-review
+    'struct.viewport.auto-surface.history-label': "Auto surfaces: {count} faces", // needs-review
+    'struct.viewport.auto-surface.created': "Batch-generated {count} faces (triangles {triangles}, quads {quads})", // needs-review
+    'struct.viewport.auto-surface.created-reversed': "Batch-generated {count} faces (triangles {triangles}, quads {quads}); {reversed} had their local axes auto-reversed", // needs-review
+    'struct.viewport.auto-surface.reverse-failed': "Generated {count} faces, but auto-reversing local axes failed: {message}", // needs-review
+    'struct.viewport.auto-surface.failed': "Auto surfaces failed: {message}", // needs-review
+    'struct.viewport.auto-surface.no-document': "The structural document is not loaded; cannot generate auto surfaces", // needs-review
+    'struct.viewport.auto-surface.no-selection': "Select frame members first, then run Auto surfaces", // needs-review
+    'struct.viewport.auto-surface.need-frames': "Select at least 3 frame members", // needs-review
+    'struct.viewport.auto-surface.no-cycles': "The selected frame members do not form any triangle or quad cycle", // needs-review
+    'struct.viewport.auto-surface.unavailable': "Auto surfaces are not available in this environment", // needs-review
+    'struct.viewport.auto-surface.name-hint': "The name applies to all {count} faces generated this time; leave it empty to omit names", // needs-review
     'struct.viewport.support.legend-title': "Support DOFs", // needs-review
     'struct.viewport.support.legend-translation': "arrow = translation fixed", // needs-review
     'struct.viewport.support.legend-rotation': "ring = rotation fixed", // needs-review
@@ -1421,6 +1470,8 @@ export const structMessages = {
     'struct.viewport.mode.positive': 'Positive', // needs-review
     'struct.viewport.mode.negative': 'Negative', // needs-review
     'struct.viewport.mode.note': 'Mode {order} · {hz} · normalized amplitude, dimensionless', // needs-review
+    'struct.viewport.buckling.legend-title': 'Buckling mode (normalized) · coloured by {symbol}', // needs-review
+    'struct.viewport.buckling.note': 'Mode {order} · λ = {factor} · normalized amplitude, dimensionless', // needs-review
 
     // ── Result ribbon: deformation scale / contour (P72) ─────────────
     'struct.result.scaleMode.auto': 'Auto (computed)', // needs-review

@@ -103,6 +103,7 @@ import type {
   ModalParticipation,
   NodeLocalAxes,
   NonlinearOutcome,
+  NonlinearStepSnapshot,
   PDeltaOutcome,
   Provenance,
   ReleaseDof,
@@ -8492,6 +8493,55 @@ function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
     )
   }
 
+  // ── 逐荷载步位移：成对可选，缺省保持“未知”，绝不按 loadSteps 伪造 ──────
+  // 旧内核/旧侧车没有这两个数组。界面只有在真正拿到每步位移时才能做逐荷载
+  // 步查看；缺省时退回“只画末态”，不能把请求步数当成结果步数。
+  const hasStepLoadFactors = result.stepLoadFactors !== undefined
+  const hasStepDisplacements = result.stepDisplacements !== undefined
+  if (hasStepLoadFactors !== hasStepDisplacements) {
+    throw new Error(
+      'femrs 非线性结果的 stepLoadFactors / stepDisplacements 必须成对出现：' +
+        '只有荷载因子或只有位移都无法重建荷载步。',
+    )
+  }
+  let stepHistory: NonlinearStepSnapshot[] | undefined
+  if (hasStepLoadFactors && hasStepDisplacements) {
+    const loadFactors = Array.from(result.stepLoadFactors)
+    const flat = result.stepDisplacements
+    const ndof = result.displacements.length
+    if (loadFactors.length !== steps) {
+      throw new Error(
+        `femrs 非线性结果的 stepLoadFactors 长度 ${loadFactors.length} 与步数 ${steps} 不符：` +
+          '每个成功增量步必须有且只有一个荷载因子。',
+      )
+    }
+    if (ndof <= 0) {
+      throw new Error(
+        `femrs 非线性结果的最终位移长度为 ${ndof}，无法确定逐荷载步的行宽。`,
+      )
+    }
+    if (flat.length !== steps * ndof) {
+      throw new Error(
+        `femrs 非线性结果的 stepDisplacements 长度 ${flat.length} 与 ${steps} × ${ndof} 不符：` +
+          '逐荷载步位移必须是 steps 行、每行与最终位移同长。',
+      )
+    }
+    stepHistory = []
+    for (let step = 0; step < steps; step += 1) {
+      const loadFactor = loadFactors[step]!
+      if (!Number.isFinite(loadFactor)) {
+        throw new Error(
+          `femrs 非线性结果第 ${step + 1} 步的荷载因子 ${String(loadFactor)} 不是有限数。`,
+        )
+      }
+      stepHistory.push({
+        loadFactor,
+        displacements: flat.slice(step * ndof, (step + 1) * ndof),
+        iterations: stepIterations[step]!,
+      })
+    }
+  }
+
   return {
     // 报告**实际完成**的增量步数（折半重试时会多于请求值），与下面两个数组同长。
     loadSteps: steps,
@@ -8512,6 +8562,7 @@ function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
       ? {}
       : { snapThroughSuspected: result.snapThroughSuspected }),
     ...(result.warning === undefined ? {} : { instabilityWarning: result.warning }),
+    ...(stepHistory === undefined ? {} : { stepHistory }),
   }
 }
 

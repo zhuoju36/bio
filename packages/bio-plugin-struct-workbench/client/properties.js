@@ -81,6 +81,7 @@ import { store as defaultStore } from './store.js'
 import { NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
 import {
   formatNumber,
+  lengthUnit,
   millimetreText,
   parseDisplayNumber,
   toDisplayAngle,
@@ -3303,7 +3304,7 @@ function buildPropertiesCore(view) {
           ]
     const rows = [
       row(t('workbench.entity'), t('workbench.entity-node', { id: String(node.id) })),
-      row(t('workbench.coordinates'), `${toDisplayPoint(node.point)} m`),
+      row(t('workbench.coordinates'), `${toDisplayPoint(node.point)} ${lengthUnit()}`),
       row(t('workbench.node-members'), t('workbench.count-roots', { count: node.memberIds.length })),
       ...supportRows,
       // 局部坐标系只读回显：跟随全局时写明，自定义时逐行给出三行局部基。

@@ -51,6 +51,7 @@ test('sunlight addon：与 base 组合成功，插件排在 base 的层之后', 
     composition.profile.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
     [
       'bio-plugin-ai',
+      'bio-plugin-speech',
       'bio-plugin-command',
       'bio-plugin-viewport',
       'bio-plugin-cad3d',
@@ -61,6 +62,7 @@ test('sunlight addon：与 base 组合成功，插件排在 base 的层之后', 
   assert.equal(composition.lock?.bundles.at(-1)?.id, 'arch-scheme-sunlight')
   assert.deepEqual(composition.lock?.capabilities, [
     'ai.chat',
+    'ai.speech',
     'bio.command.dock',
     'cad3d',
     'sunlight',

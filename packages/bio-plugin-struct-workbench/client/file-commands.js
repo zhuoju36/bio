@@ -369,15 +369,41 @@ export function readDocumentGuid(text) {
 }
 
 /**
- * 把 `run.result.cases`（对象）的键读成工况名清单。
+ * 从结果快照里读**可导出 CSV** 的工况/组合名清单。
  *
- * 形状不对一律空数组：`cases` 是求解器写入的映射，不是数组；`null` / 数组 /
- * 缺字段都表示"没有可选的工况"，调用方据此走"让服务端回答"的路径。
+ * ADR-0074：`run.result.cases` 是每工况判别联合，`combinations` 独立。CSV 结果
+ * 表只支持静力类结果与组合；模态/屈曲/时程/反应谱不在选择器里，避免用户选了
+ * 之后才被服务端告知"没有静力结果"。
+ *
+ * 形状不对一律空数组：调用方据此走"让服务端回答"的路径。
  */
 export function caseNamesOf(snapshot) {
-  const cases = snapshot !== null && typeof snapshot === 'object' ? snapshot.run?.result?.cases : undefined
-  if (cases === null || typeof cases !== 'object' || Array.isArray(cases)) return []
-  return Object.keys(cases).filter((name) => name !== '')
+  const result = snapshot !== null && typeof snapshot === 'object' ? snapshot.run?.result : undefined
+  if (result === null || result === undefined || typeof result !== 'object') return []
+  const names = []
+  if (result.cases !== null && typeof result.cases === 'object' && !Array.isArray(result.cases)) {
+    for (const [name, entry] of Object.entries(result.cases)) {
+      if (name === '' || entry === null || typeof entry !== 'object') continue
+      if (
+        entry.kind === 'static' ||
+        entry.kind === 'nonlinear' ||
+        entry.kind === 'p-delta' ||
+        entry.kind === 'arc-length'
+      ) {
+        names.push(name)
+      }
+    }
+  }
+  if (
+    result.combinations !== null &&
+    typeof result.combinations === 'object' &&
+    !Array.isArray(result.combinations)
+  ) {
+    for (const name of Object.keys(result.combinations)) {
+      if (name !== '') names.push(name)
+    }
+  }
+  return names
 }
 
 /* ─────────────────────────── GUID ─────────────────────────── */
@@ -2388,8 +2414,8 @@ export function createFileCommands({
    * 导出结果 CSV（`struct.file.export-results`）。
    *
    * 多工况必须让用户选：服务端在没有 `?case=` 时返回 400 + 可用列表，
-   * 但我们有了 `/api/struct/state` 的 `run.result.cases`，可以直接给出下拉框，
-   * 而不是让用户先点一次、读一段错误、再改 URL。
+   * 但我们有了 `/api/struct/state` 的每工况结果，可以直接给出下拉框，
+   * 而不是让用户先点一次、读一段错误、再改 URL。只列静力类与组合。
    */
   async function exportResults() {
     try {

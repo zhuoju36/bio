@@ -309,13 +309,38 @@ test('桥/快照：memberToElements 还原为 Map<number, number[]>；缺字段/
   assert.equal(malformed.source.memberToElements(), undefined, '一条都解析不出来时按读不到处理')
 })
 
-test('桥/快照：读取失败后两个新方法都返回 undefined（不拿旧快照冒充）', async () => {
+test('桥/快照：nodeOrder 原样暴露并进入 store；缺字段/坏形状 → undefined', async () => {
+  const nodeOrder = [9000002, 10001994]
+  const { source } = createBridge(async () => snapshotWith({ nodeOrder }))
+  await source.ready()
+  assert.deepEqual(source.nodeOrder(), nodeOrder)
+  const store = createWorkbenchStore()
+  store.connect(source)
+  assert.deepEqual(store.state.nodeOrder, nodeOrder, '结果面板从 store.state.nodeOrder 取映射')
+
+  const missing = createBridge(async () => snapshotWith())
+  await missing.source.ready()
+  assert.equal(missing.source.nodeOrder(), undefined)
+
+  const malformed = createBridge(async () =>
+    snapshotWith({ nodeOrder: [9000002, 9000002] }),
+  )
+  await malformed.source.ready()
+  assert.equal(malformed.source.nodeOrder(), undefined, '重复 id 会破坏下标映射，按读不到处理')
+
+  const badItem = createBridge(async () => snapshotWith({ nodeOrder: [9000002, 'x'] }))
+  await badItem.source.ready()
+  assert.equal(badItem.source.nodeOrder(), undefined)
+})
+
+test('桥/快照：读取失败后可选桥接方法都返回 undefined（不拿旧快照冒充）', async () => {
   const { source } = createBridge(async () => {
     throw new Error('HTTP 500')
   })
   await assert.rejects(source.ready())
   assert.equal(source.documentIssues(), undefined)
   assert.equal(source.memberToElements(), undefined)
+  assert.equal(source.nodeOrder(), undefined)
 })
 
 /* ───────────────────── P104：模型锁（服务端同步） ───────────────────── */

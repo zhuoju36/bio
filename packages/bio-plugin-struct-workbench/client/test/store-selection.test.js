@@ -154,6 +154,50 @@ test('setResultCase：选中结果工况只改界面状态；同值不通知，�
   assert.equal(notifications, 2)
 })
 
+test('select(toggle)：构件 / 结点 Ctrl 多选切换，主选中与视口事件保持集合', () => {
+  const originalWindow = globalThis.window
+  const target = new EventTarget()
+  globalThis.window = target
+  try {
+    const store = createWorkbenchStore()
+    const received = []
+    target.addEventListener(VIEWPORT_SELECT_EVENT, (event) => received.push(event.detail))
+    store.setViewportSelection({ members: [1, 2], nodes: [] })
+
+    store.select({ kind: 'member', id: 3 }, { toggle: true })
+    assert.deepEqual(store.state.selectionSet, { members: [1, 2, 3], nodes: [] })
+    assert.deepEqual(store.state.selection, { kind: 'member', id: 3 })
+    assert.deepEqual(received.at(-1), {
+      kind: 'member',
+      id: 3,
+      members: [1, 2, 3],
+      nodes: [],
+    })
+
+    store.select({ kind: 'node', id: 9 }, { toggle: true })
+    assert.deepEqual(store.state.selectionSet, { members: [1, 2, 3], nodes: [9] })
+    assert.deepEqual(store.state.selection, { kind: 'member', id: 3 }, '有构件时主选中仍取构件')
+    assert.deepEqual(received.at(-1), {
+      kind: 'member',
+      id: 3,
+      members: [1, 2, 3],
+      nodes: [9],
+    })
+
+    for (const id of [3, 2, 1]) store.select({ kind: 'member', id }, { toggle: true })
+    assert.deepEqual(store.state.selectionSet, { members: [], nodes: [9] })
+    assert.deepEqual(store.state.selection, { kind: 'node', id: 9 })
+
+    store.select({ kind: 'node', id: 9 }, { toggle: true })
+    assert.deepEqual(store.state.selectionSet, { members: [], nodes: [] })
+    assert.equal(store.state.selection, null)
+    assert.deepEqual(received.at(-1), { members: [], nodes: [] }, '取消最后一个多选项要清空画布')
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+})
+
 
 test('树里选中几何对象 → 派发反向事件给视口（P0：选中后删除读的是视口选择）', () => {
   const originalWindow = globalThis.window

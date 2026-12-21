@@ -210,6 +210,28 @@ test('wirePlateOutlineGeometry：selectedIds 支持多块板同时高亮', () =>
   assertColor([...built.colors.slice(24, 27)], WIRE_STYLE.plateSelected, '板 3 高亮')
 })
 
+test('wirePlateOutlineGeometry：只导荷面固定灰色；选中 / 未激活仍优先，组色不覆盖', () => {
+  const plates = [
+    { id: 1, loadOnly: true, corners: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]] },
+    { id: 2, corners: [[2, 0, 0], [3, 0, 0], [3, 1, 0], [2, 1, 0]] },
+  ]
+  const base = wirePlateOutlineGeometry(plates)
+  assertColor([...base.colors.slice(0, 3)], WIRE_STYLE.loadOnly, '只导荷面默认灰色')
+  assertColor([...base.colors.slice(12, 15)], WIRE_STYLE.plate, '普通面仍用板色')
+  assert.ok(!sameColor(WIRE_STYLE.loadOnly, WIRE_STYLE.plate), '灰色必须区别于板色')
+
+  const grouped = wirePlateOutlineGeometry(plates, {
+    groupColors: new Map([[1, [1, 0, 0]]]),
+  })
+  assertColor([...grouped.colors.slice(0, 3)], WIRE_STYLE.loadOnly, '组色不覆盖只导荷灰')
+
+  const selected = wirePlateOutlineGeometry(plates, { selectedIds: [1] })
+  assertColor([...selected.colors.slice(0, 3)], WIRE_STYLE.plateSelected, '选中高亮优先')
+
+  const inactive = wirePlateOutlineGeometry(plates, { inactiveIds: [1] })
+  assertColor([...inactive.colors.slice(0, 3)], WIRE_STYLE.inactive, '未激活压暗优先')
+})
+
 test('wireNodeGeometry：每个节点一个顶点；选中节点更亮', () => {
   const nodes = [
     { id: 1, coords: [0, 0, 0] },
@@ -275,6 +297,19 @@ test('wireSupportGeometry：每处支座 6 段线（小方块 + 两条斜腿）�
   // 空/坏输入不抛。
   assert.equal(wireSupportGeometry(null, coords, 0.4).count, 0)
   assert.equal(wireSupportGeometry([{ joint: 1 }], null, 0.4).count, 0)
+})
+
+test('wireSupportGeometry：四棱锥基座高 = 底面半对角线（斜边与底面 45°）', () => {
+  const coords = new Map([[1, [0, 0, 0]]])
+  const built = wireSupportGeometry([{ joint: 1 }], coords, 0.4)
+  const half = 0.4 * 0.5 * 0.5
+  const expectedHeight = half * Math.SQRT2
+  const baseZ = built.positions[2]
+  assert.ok(Math.abs(baseZ + expectedHeight) < 1e-6, '基座高度 = 半对角线')
+  const horizontal = Math.hypot(built.positions[0], built.positions[1])
+  const angle = Math.atan2(-baseZ, horizontal)
+  assert.ok(Math.abs(angle - Math.PI / 4) < 1e-6, '斜边与底面夹角为 45°')
+  assert.ok(expectedHeight < 0.4 * 1.2, '比旧塔高 1.2u 更矮')
 })
 
 test('wireSupportGeometry：逐自由度符号（箭头 / 圆弧 / 锯齿）随掩码变化', () => {

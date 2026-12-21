@@ -143,7 +143,7 @@ await resetDefinitions()
 await page.reload({ waitUntil: 'load' })
 await page.waitForTimeout(3000)
 
-/* ── ① 门式刚架：树里出现「截面 (2)」「材料 (1)」，400×400 显示被 N 根引用 ── */
+/* ── ① 门式刚架：树里出现「截面 (2)」「材料 (1)」，400×400 显示被 N 次引用 ── */
 const groups = await readGroups()
 const groupIndex = (key) => groups.findIndex((group) => group.key === key)
 const sectionsGroup = groups.find((group) => group.key === 'sections')
@@ -164,16 +164,16 @@ expect(sectionItems.length === 2, '截面条目 2 行', JSON.stringify(sectionIt
 expect(materialItems.length === 1, '材料条目 1 行', JSON.stringify(materialItems))
 const rectItem = sectionItems.find((item) => item.label === '400×400')
 expect(rectItem !== undefined, '截面行显示尺寸 400×400')
-expect(rectItem?.detail === '被 2 根引用', '400×400 的副标题是「被 2 根引用」', rectItem?.detail)
+expect(rectItem?.detail === '被 2 次引用', '400×400 的副标题是「被 2 次引用」', rectItem?.detail)
 expect(
-  rectItem?.title === '400×400 · 被 2 根引用：柱 #1 · C1、柱 #4 · C2',
+  rectItem?.title === '400×400 · 被 2 次引用：柱 #1 · C1、柱 #4 · C2',
   '悬停提示列出引用构件',
   rectItem?.title,
 )
 expect(materialItems[0]?.label === 'C30', '材料行显示定义名 C30', materialItems[0]?.label)
 expect(
-  materialItems[0]?.detail === '被 4 根引用',
-  'C30 的副标题是「被 4 根引用」',
+  materialItems[0]?.detail === '被 4 次引用',
+  'C30 的副标题是「被 4 次引用」',
   materialItems[0]?.detail,
 )
 const beforeRows = await readTableRows()

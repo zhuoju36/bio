@@ -35,6 +35,7 @@
   "dependencies": {
     "@building-in-one/bio-bundle": "workspace:*",
     "@building-in-one/bio-plugin-ai": "workspace:*",
+    "@building-in-one/bio-plugin-speech": "workspace:*",
     "@building-in-one/bio-plugin-aluminum-design": "workspace:*",
     "@building-in-one/bio-plugin-command": "workspace:*",
     "@building-in-one/bio-plugin-concrete-design": "workspace:*",

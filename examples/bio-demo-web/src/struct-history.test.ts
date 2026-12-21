@@ -161,6 +161,8 @@ test('标签：每类端点的操作名都可读，且用编辑前的文档补�
     ['/api/struct/members', { action: 'remove', id: 2, cascade: true }, '删除构件 #2（含引用）'],
     ['/api/struct/members/batch-remove', { ids: [1, 2, 3] }, '批量删除 3 个构件'],
     ['/api/struct/members/batch-remove', { ids: [] }, '批量删除构件'],
+    ['/api/struct/members/reverse', { ids: [1, 2] }, '反转 2 个框架/索的连接方向'],
+    ['/api/struct/members/reverse', { ids: [] }, '反转构件节点顺序'],
     ['/api/struct/nodes', { action: 'create', point: [0, 0, 7] }, '新建节点'],
     ['/api/struct/nodes', { action: 'remove', index: 0 }, '删除节点 #0'],
     ['/api/struct/joints', { coords: [[0, 0, 7]] }, '新建节点'],
@@ -221,6 +223,16 @@ test('标签：每类端点的操作名都可读，且用编辑前的文档补�
   for (const [endpoint, payload, expected] of cases) {
     assert.equal(describeOperation(endpoint, payload, document), expected, endpoint)
   }
+  const plateDocument = buildWorkspace('plate').document
+  const surfaceIds = plateDocument.members
+    .filter((member) => member.kind === 'surface')
+    .slice(0, 2)
+    .map((member) => member.id)
+  assert.equal(
+    describeOperation('/api/struct/members/reverse', { ids: surfaceIds }, plateDocument),
+    `反转 ${surfaceIds.length} 个面的局部轴`,
+    '面反转使用“局部轴”措辞',
+  )
 })
 
 test('标签：畸形请求体不抛异常，退回笼统说法', () => {

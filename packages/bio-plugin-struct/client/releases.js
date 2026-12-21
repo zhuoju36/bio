@@ -6,14 +6,15 @@
  * 用户原话：「框架视图增加“释放”开关，打开则在框架有释放的端部显示释放标记，
  * 可以用绿色箭头表示，不论释放什么自由度都用同一种标记即可。」所以这里不区分
  * `releases.i / releases.j` 里具体释放了哪些自由度——只要该端数组非空就产出一个
- * 标记。具体箭头的三维几何在 `scene.js` 的 {@link buildReleaseMarker}，本模块
- * 只回答「哪些端部要有标记、标记点在哪儿、箭头朝向」。
+ * 标记。具体圆锥的三维几何在 `scene.js` 的 {@link buildReleaseMarker}，本模块
+ * 只回答「哪些端部要有标记、标记点在哪儿、朝外参考方向」。
  *
- * ## 箭头朝向
+ * ## 圆锥朝向
  *
- * 标记沿构件轴线、从端部**朝外**指：i 端指向 `j → i` 的反方向（即远离构件），
- * j 端指向 `i → j`。这样从任一端看都是一支"从这个端头伸出去"的绿箭头，不会
- * 和支座箭头（指向被约束的一侧）混淆。
+ * 标记是一个**绿色圆锥**，圆锥尖端与框架杆端重合。用户最新裁决：圆锥绕尖端
+ * 翻转 180°，让圆锥底落在框架线内（锥体朝构件内部）；本模块记录的 direction
+ * 仍是「端部朝外」的参考方向（i 端为 `j → i` 的反方向、j 端为 `i → j`），
+ * `releaseConeSpec` 和渲染层再把它翻向杆内。
  *
  * ## 只画框架
  *
@@ -21,8 +22,49 @@
  * releases）；面 / 体块 / 连接即使带着畸形字段也不画，避免把无效数据伪装成
  * 有效标记。坐标一律从 `document.joints` 取（v7 唯一几何来源），读不到就跳过。
  */
-import { mul, normalize, sub } from './geometry.js'
+import { isVec3, mul, normalize, sub } from './geometry.js'
 import { memberEndPointsOf } from './joints.js'
+
+/** 圆锥沿用旧箭头头部的长细比；只去掉圆柱杆，不改变标记的视觉尺寸口径。 */
+const RELEASE_CONE_HEIGHT_RATIO = 0.42
+const RELEASE_CONE_RADIUS_RATIO = 0.045
+const RELEASE_CONE_RADIUS_FACTOR = 2.3
+
+/**
+ * 释放圆锥的纯几何：**尖端 = 杆端**，底面在朝向构件内部 `height` 处。
+ *
+ * `releaseMarkerRecords` 的 `point` 就是框架端点。旧实现把它当箭头起点、箭头
+ * 尖端再向外偏一个 unit；用户要求"只留圆锥，且圆锥尖端与框架杆端重合"，所以
+ * 这里把尖端钉回 `point`。随后用户又要求圆锥绕尖端翻转 180°、圆锥底在框架线
+ * 内，因此记录里的朝外参考方向取反后作为锥体方向。
+ *
+ * @param {{point?: unknown, direction?: unknown, memberId?: unknown, end?: unknown}} record
+ * @param {number} unit
+ * @returns {{tip:number[], baseCenter:number[], direction:number[], height:number, radius:number}|null}
+ */
+export function releaseConeSpec(record, unit = 0.2) {
+  if (record === null || typeof record !== 'object') return null
+  if (!isVec3(record.point) || !isVec3(record.direction)) return null
+  const outward = normalize(record.direction, [Number.NaN, Number.NaN, Number.NaN])
+  if (!outward.every((component) => Number.isFinite(component))) return null
+  // 绕尖端翻转 180°：锥体从尖端伸向杆内。把 -0 归一成 0，保持深比较干净。
+  const direction = mul(outward, -1).map((component) => (component === 0 ? 0 : component))
+  const length = Number.isFinite(unit) && unit > 0 ? unit : 0.2
+  const height = Math.min(length * RELEASE_CONE_HEIGHT_RATIO, length)
+  const radius = Math.max(length * RELEASE_CONE_RADIUS_RATIO, 0.012) * RELEASE_CONE_RADIUS_FACTOR
+  const tip = [record.point[0], record.point[1], record.point[2]]
+  return {
+    tip,
+    baseCenter: [
+      tip[0] + direction[0] * height,
+      tip[1] + direction[1] * height,
+      tip[2] + direction[2] * height,
+    ],
+    direction,
+    height,
+    radius,
+  }
+}
 
 /**
  * 跨插件事件名（**逐字契约**，不得改名）。

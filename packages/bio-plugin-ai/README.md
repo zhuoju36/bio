@@ -109,6 +109,18 @@ Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'.
 面板会出现，只是会说"当前没有图纸能力"，而不是消失或给假按钮
 （ADR-0016 §六、ADR-0011 的降级语义）。
 
+## 语音输入
+
+输入条右侧、发送按钮前有「语音」按钮：点击开始录音，再点结束（或按 Enter）后
+由服务端转写并插入当前草稿光标处，**不自动发送**；Esc 取消。浏览器用
+`MediaRecorder` 录音、WebAudio 统一重采样为单声道 16 kHz 16-bit PCM WAV。
+
+转写由独立插件 [`@building-in-one/bio-plugin-speech`](../bio-plugin-speech/README.md)
+提供，经 `POST /api/ai/transcribe` 消费；该插件未装配或未配置时按钮禁用并在
+title 里说明原因，AI 助手本身仍可正常使用。客户端不接触 ASR 密钥。
+使用前在「设置 → 语音识别」配置 ASR 服务（或设置 `DEEPSEEK_API_KEY` /
+`SPEECH_API_KEY`）；AI 插件与语音识别插件的密钥分开保存。
+
 ## 配置
 
 设置页由 `AI_CONFIG` 自动生成（`defineConfig`，ADR-0013），六个字段：

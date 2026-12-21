@@ -53,6 +53,10 @@ export const MODEL_ICONS = Object.freeze({
     + '<path d="M7 12l2-3 2 6 2-6 2 6 2-3"/>'),
   surfaceTriangle: svg('<path d="M12 3L21 19H3z"/>'),
   surfaceQuad: svg('<path d="M4 4h16v16H4z"/>'),
+  surfaceAuto: svg(
+    '<path d="M3 19l5-11 5 11z"/><path d="M13 12h8v7h-8z"/>' +
+      '<path d="M17 3v5M14.5 5.5h5"/>',
+  ),
 })
 
 /** 建模命令的静态描述（标题是**函数**，现读绘制态）。 */
@@ -102,6 +106,18 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     icon: MODEL_ICONS.surfaceQuad,
   },
   {
+    // 自动成面不是点画模式：从当前选择集里的框架构件找 3 / 4 边环，再由属性
+    // 浮窗确认生成。它和手动面命令同组，但由 `kind` 分支走一次性动作。
+    id: 'struct.model.surface-auto',
+    kind: 'auto-surface',
+    titleKey: 'struct.model.surface-auto',
+    tab: 'surfaces',
+    group: 'draw',
+    groupLabel: () => t('struct.group.draw'),
+    order: 22,
+    icon: MODEL_ICONS.surfaceAuto,
+  },
+  {
     id: 'struct.model.node',
     mode: DRAW_MODES.node,
     label: '节点',
@@ -125,12 +141,13 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
 ])
 
 /**
- * 生成五条建模命令。
+ * 生成建模命令：六条点画命令 + 一条自动成面。
  *
  * @param {{
  *   viewport: {
  *     toggleDraw: (mode: string) => {changed: boolean, active: boolean, message: string},
  *     drawState: () => object,
+ *     autoSurface?: () => {changed: boolean, message: string},
  *   },
  *   report?: (message: string) => void,
  * }} options
@@ -144,33 +161,62 @@ export function createModelCommands({ viewport, report = () => {} } = {}) {
     throw new Error('createModelCommands 需要 viewport.toggleDraw() 与 viewport.drawState()')
   }
 
-  return MODEL_COMMAND_SPECS.map((spec) => ({
-    id: spec.id,
-    // 纯标签：`state = null` 让 drawCommandTitle 走"未激活"分支，只给工具名。
-    // 绘制态不再改标题（改标题会重注册按钮/截断大按钮标签），由 checked 表达。
-    title: () => drawCommandTitle(spec.mode, null),
-    // 勾选态现读视口会话态：当前绘制模式 === 本命令的模式。
-    checked: () => {
-      const state = viewport.drawState()
-      return state !== null && typeof state === 'object' && state.mode === spec.mode
-    },
-    tab: spec.tab,
-    group: spec.group,
-    // 分组标题是函数：不在模块加载/注册时求值，切语言后 refresh() 现算。
-    groupLabel: spec.groupLabel,
-    order: spec.order,
-    size: 'large',
-    icon: spec.icon,
-    run() {
-      const result = viewport.toggleDraw(spec.mode)
-      // 进入绘制态时**不**调 report：提示条内容由视口自己维护（下一步/长度），
-      // 命令回声会把它覆盖成一句"已进入绘制态"，反而丢掉操作指引。
-      if (result === null || typeof result !== 'object' || result.changed !== true) {
-        if (typeof result?.message === 'string' && result.message !== '') report(result.message)
+  return MODEL_COMMAND_SPECS.map((spec) => {
+    if (spec.kind === 'auto-surface') {
+      return {
+        id: spec.id,
+        title: () => t(spec.titleKey),
+        tab: spec.tab,
+        group: spec.group,
+        groupLabel: spec.groupLabel,
+        order: spec.order,
+        size: 'large',
+        icon: spec.icon,
+        run() {
+          const result =
+            typeof viewport.autoSurface === 'function'
+              ? viewport.autoSurface()
+              : { changed: false, message: t('struct.viewport.auto-surface.unavailable') }
+          if (result === null || typeof result !== 'object' || result.changed !== true) {
+            const message =
+              typeof result?.message === 'string' && result.message !== ''
+                ? result.message
+                : t('struct.viewport.auto-surface.unavailable')
+            report(message)
+            return message
+          }
+          return ''
+        },
       }
-      return result?.message ?? ''
-    },
-  }))
+    }
+    return {
+      id: spec.id,
+      // 纯标签：`state = null` 让 drawCommandTitle 走"未激活"分支，只给工具名。
+      // 绘制态不再改标题（改标题会重注册按钮/截断大按钮标签），由 checked 表达。
+      title: () => drawCommandTitle(spec.mode, null),
+      // 勾选态现读视口会话态：当前绘制模式 === 本命令的模式。
+      checked: () => {
+        const state = viewport.drawState()
+        return state !== null && typeof state === 'object' && state.mode === spec.mode
+      },
+      tab: spec.tab,
+      group: spec.group,
+      // 分组标题是函数：不在模块加载/注册时求值，切语言后 refresh() 现算。
+      groupLabel: spec.groupLabel,
+      order: spec.order,
+      size: 'large',
+      icon: spec.icon,
+      run() {
+        const result = viewport.toggleDraw(spec.mode)
+        // 进入绘制态时**不**调 report：提示条内容由视口自己维护（下一步/长度），
+        // 命令回声会把它覆盖成一句"已进入绘制态"，反而丢掉操作指引。
+        if (result === null || typeof result !== 'object' || result.changed !== true) {
+          if (typeof result?.message === 'string' && result.message !== '') report(result.message)
+        }
+        return result?.message ?? ''
+      },
+    }
+  })
 }
 
 /**

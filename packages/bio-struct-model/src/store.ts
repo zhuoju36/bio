@@ -3458,24 +3458,31 @@ function copySourcePoints(
   return points
 }
 
-/** 交换 `{ i, j }` 记录的两端（释放 / 偏移 / 塑性铰共用；两端都可省略）。 */
-function swapEnds<T>(
-  value: { readonly i?: T; readonly j?: T } | undefined,
-): { readonly i?: T; readonly j?: T } | undefined {
+/**
+ * 交换 `{ i, j }` 记录的两端（释放 / 偏移 / 塑性铰共用；两端都可省略）。
+ *
+ * 保留除 i / j 外的字段：塑性铰还带 `alpha`，只抄 i/j 会把它静默丢掉。
+ */
+function swapEnds<T extends { readonly i?: unknown; readonly j?: unknown }>(
+  value: T | undefined,
+): T | undefined {
   if (value === undefined) return undefined
-  const swapped: { i?: T; j?: T } = {}
-  if (value.j !== undefined) swapped.i = value.j
-  if (value.i !== undefined) swapped.j = value.i
-  return swapped
+  const { i, j, ...rest } = value
+  return {
+    ...rest,
+    ...(j === undefined ? {} : { i: j }),
+    ...(i === undefined ? {} : { j: i }),
+  } as T
 }
 
 /**
- * 镜像后变截面桩号反序：`at' = 1 − at`，截面列表同步反序。
+ * 反转参数轴：`at' = 1 − at`，截面列表同步反序。
  *
- * 交换 i/j 等于把参数轴反向；不反序的话"根部 600、端部 400"的梁镜像后会在
- * **同一物理端**变成 400——副本看起来正常、实际截面分布整个反了。
+ * 交换 i/j 等于把参数轴反向；镜像复制和原地反向连接都会遇到。不反序的话
+ * "根部 600、端部 400"的梁换向后会在**同一物理端**变成 400——看起来正常、
+ * 实际截面分布整个反了。
  */
-function mirrorTaper(taper: MemberTaperV8 | undefined): MemberTaperV8 | undefined {
+function reverseTaperStations(taper: MemberTaperV8 | undefined): MemberTaperV8 | undefined {
   if (taper === undefined) return undefined
   if (!Array.isArray(taper.stations)) return taper
   const stations = [...taper.stations].reverse().map((station) => ({
@@ -3533,7 +3540,7 @@ function copyMemberV8(
   const swappedOffsets = swapEnds(mappedOffsets)
   const swappedReleases = swapEnds(member.releases)
   const swappedHinge = swapEnds(member.plasticHinge)
-  const mirroredTaper = mirrorTaper(member.taper)
+  const mirroredTaper = reverseTaperStations(member.taper)
   return {
     ...rest,
     id,
@@ -4558,6 +4565,51 @@ export type MemberV8Patch = {
 export interface MemberV8Update {
   readonly id: number
   readonly definition: MemberV8Definition
+}
+
+/**
+ * 反转一个构件的节点顺序（原地编辑用的定义变换；不分配 id、不写文档）。
+ *
+ *  - **面**：反转 `joints`（角点绕序）。法向 `w` 与面内 `u` 随之反向，`v` 仍
+ *    按 SAP2000 的“非水平面朝上 / 水平面 +Y”规则取，不受绕序控制。
+ *  - **框架 / 索**：`joints` 反序（i ↔ j）。frame 的内部连接点反序，端部释放、
+ *    刚臂偏移、塑性铰跟着换端，变截面桩号反序；`beta` 是相对构件轴的安装角，
+ *    保持用户输入不变。索的 `prestrain` 是标量，不随端部交换。
+ *  - `link` / `solid` 不属于本操作（端序 / 顶点序的语义不同），显式拒绝。
+ *
+ * 这是**模型语义**的变换：调用方负责在一条事务里把返回的定义写回。因端部
+ * 语义数据随几何端点一起交换，反转后原有的支座释放 / 偏心 / 塑性铰仍作用在
+ * 原来的物理端，而不是被静默移到另一端。
+ */
+export function reverseMemberV8Definition(member: DocumentMemberV8): MemberV8Definition {
+  if (member.kind === 'surface') {
+    const { id: _id, ...rest } = member
+    void _id
+    return { ...rest, joints: [...member.joints].reverse() }
+  }
+  if (member.kind !== 'frame' && member.kind !== 'cable') {
+    throw new Error(
+      `reverse-member-kind-unsupported: 构件 #${String(member.id)} 的类型是 ${String(member.kind)}；` +
+        '只有 frame / cable / surface 可以反转节点顺序。',
+    )
+  }
+  const { id: _id, ...rest } = member
+  void _id
+  const reversedInterior =
+    member.interiorJoints === undefined ? undefined : [...member.interiorJoints].reverse()
+  const swappedOffsets = swapEnds(member.offsets)
+  const swappedReleases = swapEnds(member.releases)
+  const swappedHinge = swapEnds(member.plasticHinge)
+  const reversedTaper = reverseTaperStations(member.taper)
+  return {
+    ...rest,
+    joints: [...member.joints].reverse(),
+    ...(reversedInterior === undefined ? {} : { interiorJoints: reversedInterior }),
+    ...(swappedOffsets === undefined ? {} : { offsets: swappedOffsets }),
+    ...(swappedReleases === undefined ? {} : { releases: swappedReleases }),
+    ...(swappedHinge === undefined ? {} : { plasticHinge: swappedHinge }),
+    ...(reversedTaper === undefined ? {} : { taper: reversedTaper }),
+  }
 }
 
 /**

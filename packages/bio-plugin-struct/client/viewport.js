@@ -81,6 +81,7 @@ import {
 import { createViewportControlsOptions } from './controls.js'
 import { createGeometryMemberIndex } from './member-index.js'
 import { hydrateStateMembers } from './state-members.js'
+import { autoSurfaceReversalIndices, findAutoSurfaceCandidates } from './auto-surface.js'
 import {
   createStructOverlayProvider,
   STRUCT_OVERLAY_PROVIDER_ID,
@@ -133,6 +134,7 @@ import {
   DRAW_NODE_TOLERANCE,
   clickDraw,
   completeSurfaceDraw,
+  continueDrawMode,
   createDrawState,
   dismissDrawDialog,
   distance3,
@@ -143,6 +145,7 @@ import {
   formatLength,
   isConfirming,
   moveDrawCursor,
+  normalizePoint,
   resolveMemberEnd,
   surfaceDrawPreview,
   surfacePointLimit,
@@ -189,13 +192,20 @@ import {
 } from './fat-line.js'
 import { defaultTypeColorMap, modelColorMap } from './model-color.js'
 import {
-  formatCoordinate,
   formatDisplayNumber,
   formatReadout,
   isNegligible,
   zeroText,
 } from './display-number.js'
-import { forceFactor, lineLoadFactor, stressFactor, stressUnit, subscribeUnitSystem } from './units.js'
+import {
+  forceFactor,
+  lengthUnit,
+  lineLoadFactor,
+  stressFactor,
+  stressUnit,
+  subscribeUnitSystem,
+  toDisplayCoordinate,
+} from './units.js'
 import {
   buildAxesGeometry,
   buildAxisPickSegments,
@@ -263,10 +273,11 @@ import { supportJointsOf } from './support-symbols.js'
 import * as L from './loads.js'
 import {
   inferDofs,
-  modeAvailability,
   modeContourValues,
+  modeFactor,
   modeFrequency,
   modeShape,
+  modeSourceAvailability,
   modeTargetAmplitude,
   normalizeModeDisplacements,
 } from './mode.js'
@@ -352,7 +363,7 @@ import {
   surfaceDisplayPath,
   surfaceMeshData,
 } from './surface-display.js'
-import { WIRE_NODE_PICK_PIXELS, curveSegments, wirePickThresholds } from './wire.js'
+import { WIRE_NODE_PICK_PIXELS, WIRE_STYLE, curveSegments, wirePickThresholds } from './wire.js'
 import { createSnapCandidateCache } from './snap-cache.js'
 import {
   hiddenKey,
@@ -607,6 +618,18 @@ export const viewportCommands = {
     return activeViewportCommands?.drawState()?.mode ?? null
   },
   /**
+   * 自动成面：读取当前选择集里的框架构件，寻找 3 / 4 边环并打开属性浮窗。
+   *
+   * @returns {{changed: boolean, message: string}}
+   *   `changed=true` 表示已打开自动成面浮窗；没有候选 / 未挂载时给出原因。
+   */
+  autoSurface() {
+    return activeViewportCommands?.autoSurface?.() ?? {
+      changed: false,
+      message: t('struct.viewport.auto-surface.unavailable'),
+    }
+  },
+  /**
    * 进入轴线绘制命令（ADR-0070 M2）：`AX` / `AXP` / `AXA`。
    *
    * @param {string} commandId
@@ -812,12 +835,13 @@ export const viewportCommands = {
     return activeViewportCommands?.controlsDiagnostics?.() ?? null
   },
   /**
-   * 「还原视图」（P304，视图页大按钮 / F4）：清附加显示并 fit all。
+   * 「还原视图」（P304，视图页大按钮 / F4）：只清附加显示，**相机保持当前
+   * 位置 / 角度**。
    *
-   * @returns {{changed:boolean, fitted:boolean}} 未挂载视口时 `{changed:false, fitted:false}`
+   * @returns {{changed:boolean, available:boolean}} 未挂载视口时 `{changed:false, available:false}`
    */
   resetView() {
-    return activeViewportCommands?.resetView?.() ?? { changed: false, fitted: false }
+    return activeViewportCommands?.resetView?.() ?? { changed: false, available: false }
   },
   /**
    * Phase 2 拾取/选择的只读诊断快照（p347 真机验收用）。
@@ -1022,21 +1046,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     drawPromptBar.idle()
 
     /**
-     * 左下角落点读数：鼠标所在**工作平面**上的世界坐标（mm）。显示的是吸附**前**
-     * 的原始交点；点画时的实际落点由 `draw.js` 的吸附结果给出（角标/橡皮筋）。
+     * 左下角落点读数：鼠标所在**工作平面**上的世界坐标，按当前 UI 长度单位
+     * （`m` / `mm`）显示，单位在 X/Y/Z 后单独标出。显示的是吸附**前**的原始
+     * 交点；点画时的实际落点仍由 `draw.js` 的吸附结果给出（角标 / 橡皮筋）。
      *
-     * 读数必须**定宽**：X/Y/Z 三个数值 span 固定 `9ch`、右对齐、tabular-nums，
-     * `—` 也占同一宽度；平行提示放在**第二行**（block + ellipsis），不参与
-     * 第一行宽度计算。否则鼠标扫过画布时浮层会随位数/hint 出现而跳宽。
+     * 坐标卡片**只显示坐标与单位**：鼠标捕捉到的类型（端点 / 节点 / 中点）留在
+     * 画布上的捕捉标签里，不再写进这个卡片。X/Y/Z 三个数值 span 固定 `9ch`、
+     * 右对齐、tabular-nums，`—` 也占同一宽度；`toDisplayCoordinate` 按 mm / m
+     * 分别固定 1 / 4 位小数（都是 0.1 mm），超出量级转 2 位小数的科学计数法，
+     * 避免鼠标移动时卡片随位数跳宽。
      *
-     * 为什么不是 7ch：实测 11px `ui-sans-serif` 下 7ch ≈ 48.98 px，而
-     * `-2.35e+5`（8 字符）≈ 51.45 px、`1.00e+12` ≈ 54.48 px——7ch 挡不住
-     * 科学计数法，最少要 9ch（≈ 63 px）才能把常见量级（|v| < 1e10 mm，
-     * 含负号）全部收在同一宽度里。
-     *
-     * 它现在只是底部行里的普通 flex 项（`flex:0 0 auto`）：定宽由内部 9ch
-     * span 保证，不再自己 absolute 定位；`bottom:12px` 由外层行承担，读数
-     * 位置与改版前一致。
+     * 它只是底部行里的普通 flex 项（`flex:0 0 auto`）：定宽由内部 9ch span
+     * 保证，不再自己 absolute 定位；`bottom:12px` 由外层行承担。
      */
     const cursorReadout = document.createElement('div')
     cursorReadout.className = 'bio-vcursor'
@@ -1044,8 +1065,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     cursorReadout.style.cssText =
       'flex:0 0 auto;display:flex;flex-direction:column;' +
       'align-items:flex-start;gap:2px;' +
-      'padding:5px 9px;border-radius:var(--bio-radius-md);background:rgba(13,18,24,.9);border:1px solid #26313d;' +
-      'color:#7d8b9a;font:11px/1.5 ui-sans-serif,system-ui,sans-serif;' +
+      'padding:5px 9px;border-radius:var(--bio-radius-md);background:var(--bio-panel);border:1px solid var(--bio-line);' +
+      'color:var(--bio-muted);font:11px/1.5 ui-sans-serif,system-ui,sans-serif;' +
       'font-variant-numeric:tabular-nums;pointer-events:none;white-space:nowrap;'
     /** X/Y/Z 一行；浮层宽度只由它决定。 */
     const readoutRow = document.createElement('span')
@@ -1057,24 +1078,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       group.style.cssText = 'display:inline-flex;align-items:baseline;gap:4px;'
       const label = document.createElement('span')
       label.textContent = axis
-      label.style.cssText = 'color:#5f6d7a;'
+      label.style.cssText = 'color:var(--bio-muted);'
       const value = document.createElement('span')
       value.textContent = DASH
       value.style.cssText =
         'display:inline-block;min-width:9ch;text-align:right;' +
-        'font-variant-numeric:tabular-nums;white-space:nowrap;color:#d8e2ec;'
+        'font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--bio-text);'
       group.append(label, value)
       readoutRow.append(group)
       readoutValues[axis] = value
     }
+    const readoutUnit = document.createElement('span')
+    readoutUnit.textContent = lengthUnit()
+    readoutUnit.style.cssText = 'color:var(--bio-muted);'
+    readoutRow.append(readoutUnit)
     cursorReadout.append(readoutRow)
-    // 第二行：平行提示。block + 单行 ellipsis，且 max-width 小于第一行的最小
-    // 宽度（3×9ch + 轴名 + 间距 ≈ 270px），保证提示长短不撑宽浮层。
-    const readoutHint = document.createElement('span')
-    readoutHint.style.cssText =
-      'display:block;max-width:190px;overflow:hidden;text-overflow:ellipsis;' +
-      'white-space:nowrap;color:#c08a45;line-height:1.4;'
-    cursorReadout.append(readoutHint)
     bottomRow.append(cursorReadout, promptBar, hintHost)
 
     // 右缘竖直色标（Phase 5 起由 `struct-overlay` provider 在 attach 时建）：
@@ -1114,8 +1132,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const boxLabel = document.createElement('div')
     boxLabel.style.cssText =
       'position:absolute;left:0;top:-20px;padding:2px 7px;border-radius:var(--bio-radius-sm);' +
-      'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;white-space:nowrap;color:#dcecff;' +
-      'background:rgba(13,18,24,.92);border:1px solid #33414e;'
+      'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;white-space:nowrap;color:var(--bio-text);' +
+      'background:var(--bio-panel);border:1px solid var(--bio-line);'
     boxOverlay.append(boxLabel)
     wrapper.append(boxOverlay)
 
@@ -1312,7 +1330,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'draw',
       // P361：节点 / 框架 / 面 / 体块的局部轴短线（每类一个 LineSegments）。
       'localAxes',
-      // 框架端部释放标记（绿色箭头；需求 8）。单独一组，开关只重建它。
+      // 框架端部释放标记（绿色圆锥；需求 8）。单独一组，开关只重建它。
       'releases',
       // ADR-0070 M1：轴线叠加层（一个 LineSegments 批次画全部轴线）。
       'axes',
@@ -1606,19 +1624,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const material of colorMaterialCache.values()) material.dispose()
       colorMaterialCache.clear()
     }
-    const colorMaterialFor = (rgb, translucent = false) => {
-      // 半透与不透明各占一个缓存键：同一个颜色在两种模式下不能共用材质，
-      // 否则切换模式时会把另一半对象一起改透明/改实心。
-      const key = `${translucent ? 't:' : ''}${rgb.map((value) => Number(value).toFixed(6)).join(',')}`
+    const colorMaterialFor = (rgb, translucent = false, doubleSided = false) => {
+      // 半透 / 不透明 / 单双面各占一个缓存键：同一个颜色在不同显示模式下
+      // 不能共用材质，否则切换模式会把另一半对象一起改透明或改单面。
+      const key = `${translucent ? 't' : ''}${doubleSided ? 'd' : ''}:${rgb
+        .map((value) => Number(value).toFixed(6))
+        .join(',')}`
       const cached = colorMaterialCache.get(key)
       if (cached !== undefined) return cached
       const material = new THREE.MeshStandardMaterial({
         color: new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2]),
         metalness: 0.16,
         roughness: 0.58,
+        // 填充 / 半透明面即使走模型色材质，也必须从背面看得见。
+        side: translucent || doubleSided ? THREE.DoubleSide : THREE.FrontSide,
         ...(translucent
           ? {
-              side: THREE.DoubleSide,
               transparent: TRANSLUCENT_SURFACE_MATERIAL.transparent,
               opacity: TRANSLUCENT_SURFACE_MATERIAL.opacity,
               depthWrite: TRANSLUCENT_SURFACE_MATERIAL.depthWrite,
@@ -1734,6 +1755,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 结点对象索引：id → 派生 IR 的结点（变形图同时需要 `id` 与 `coords`）。 */
     const nodesByNodeId = new Map()
     let docMembers = new Map()
+    /**
+     * 文档里的只导荷面（`surface.behavior = 'none'`）。
+     *
+     * 这类面不派生单元，因此不在 `/api/state.members` 里；视口仍要从文档补齐
+     * 显示视觉行（见 {@link loadOnlyDisplayMembers}）。在 `indexNodes()` 里与
+     * `docMembers` 同一次扫描建好，避免每次重建再扫一遍文档构件表。
+     */
+    let loadOnlyDocMembers = []
     let plateCornerCache = new Map()
     let loadEntries = []
     /**
@@ -1795,7 +1824,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const warnOnce = createWarnOnce((message) => console.warn(`[bio-plugin-struct] ${message}`))
 
-    let lastFitGeometry = null
+    /**
+     * 模型首次出现 / 工作区切换后是否还要做一次初始取景。
+     *
+     * 只用于"打开模型"的第一次取景；同一工作区里的导入、绘制、撤销等几何
+     * 刷新不得重置用户的相机（2026-12-21 用户裁决）。悬在 store 的
+     * `viewResetRevision` 是另一条程序触发的相机路径（解锁 / 求解），与本标记
+     * 无关。
+     */
+    let pendingModelFit = true
 
     // ── 点画状态（会话态，不进 store）─────────────────────────
     /**
@@ -1883,6 +1920,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 面构件对话框 DOM（打开时才建；标签用当前语言，关闭即整棵移除）。 */
     let surfaceDialog = null
     /**
+     * 自动成面属性浮窗（一次性；不绑定绘制态）。
+     *
+     * 它与手动面浮窗共用同一套外观 / 字段，但创建由「生成」按钮触发；候选环
+     * 在打开时算好并冻结，生成后面会关闭浮窗并选中新面。
+     */
+    let autoSurfaceDialog = null
+    /**
      * 连接（Link）对话框里待保存的草稿：
      * `{ mode:'create'|'edit', id?, positions, startRef, endRef }`。
      *
@@ -1891,6 +1935,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let pendingLink = null
     /** 连接对话框的 DOM（打开时才建，标签用当前语言的 `t()`）。 */
     let linkDialog = null
+    /**
+     * 连续绘制连接用的属性浮窗（与编辑弹窗 `linkDialog` 分开）：
+     * 连接创建后仍留在 link 模式，直到 Esc 或关闭浮窗。
+     */
+    let linkCreatePanel = null
+    let linkCreateParts = null
+    let pendingLinkCreate = null
     /** 最近一次成功提示（1.5s 后回到绘制提示）。 */
     let drawNotice = null
     let drawNoticeTimer = 0
@@ -2254,9 +2305,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
       docMembers = new Map()
+      loadOnlyDocMembers = []
       for (const member of store.document?.members ?? []) {
         if (member !== null && typeof member === 'object' && Number.isFinite(member.id)) {
           docMembers.set(member.id, member)
+          if (member.kind === 'surface' && member.surface?.behavior === 'none') {
+            loadOnlyDocMembers.push(member)
+          }
         }
       }
       plateCornerCache = new Map()
@@ -2272,6 +2327,36 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const geometryMemberById = createGeometryMemberIndex(() => store.geometry)
 
     const docMemberOf = (member) => docMembers.get(member?.id)
+
+    /**
+     * 补出派生几何里没有的只导荷面视觉行。
+     *
+     * 只导荷面不参与刚度，`geometry.members` 只装分析单元；但三维视图必须能
+     * 看到它（灰色）。返回的伪成员只供显示：带文档 joints 形成的 nodeIds，让
+     * 基础视图（角点 / 厚度 / 选中）和结果视图（按节点位移变形）都能走同一
+     * 条面渲染路径。几何里已出现的同 id 成员不重复补，避免将来重复叠画。
+     */
+    const loadOnlyDisplayMembers = (geometryMembers) => {
+      if (!Array.isArray(loadOnlyDocMembers) || loadOnlyDocMembers.length === 0) return []
+      const existing = new Set()
+      for (const member of geometryMembers ?? []) {
+        const id = member?.id
+        if (typeof id === 'number' && Number.isFinite(id)) existing.add(id)
+      }
+      const extras = []
+      for (const documentMember of loadOnlyDocMembers) {
+        const id = documentMember.id
+        if (!Number.isFinite(id) || existing.has(id)) continue
+        const jointIds = Array.isArray(documentMember.joints) ? [...documentMember.joints] : []
+        extras.push({
+          ...documentMember,
+          id,
+          nodeIds: jointIds,
+          type: jointIds.length === 3 ? 'shell3' : 'shell4',
+        })
+      }
+      return extras
+    }
 
     const isPlateMember = (member) => {
       if (member?.type === 'shell4' || member?.type === 'shell3') return true
@@ -2492,10 +2577,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // P14：半透面在取消选中 / 切换着色后必须回到**半透明**材质，不能落回
       // `palette.plate`（否则"选中一下再取消"就把半透变成实心填充）。
       const translucent = mesh.userData.translucent === true
+      const plate = mesh.userData.plate === true
+      // 只导荷面始终用灰色：自定义着色（按材料/截面/编组/类型）不把它染成
+      // 壳或板；选中时仍由 `updateSelection` 换成选中色。
+      if (plate && mesh.userData.loadOnly === true) {
+        return translucent ? palette.translucentLoadOnlyPlate : palette.loadOnlyPlate
+      }
       const modelColor =
         modelColoring === null ? undefined : modelColoring.colors.get(mesh.userData.memberId)
       if (Array.isArray(modelColor) && modelColor.length >= 3) {
-        return colorMaterialFor(modelColor, translucent)
+        return colorMaterialFor(modelColor, translucent, plate)
       }
       if (mesh.userData.plate) return translucent ? palette.translucentPlate : palette.plate
       return palette.beam
@@ -3048,11 +3139,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         : labelOfResultColorProvider(resultColorState.provider)
 
     /**
-     * 左下角读数第二行：悬停构件的云图值。
+     * 悬停构件的云图值（结果云图视图下）。
      *
-     * 复用坐标读数那块 DOM（`readoutHint`）而不是新建浮动元素：不增加内联
-     * 样式，也避免两个浮层在窄画布上互相遮挡。没有悬停/没有值时返回 `null`，
-     * 调用方回落到原来的工作平面提示。
+     * 坐标卡片按用户要求已改为只显示坐标与单位，不再展示这行文字；值仍保留为
+     * `resultColorDiagnostics.hoverText` 的只读数据，避免结果悬停验收失去读取入口，
+     * 也便于以后把它移到别的提示通道。
      */
     const resultColorHoverText = () => {
       if (store.resultView !== 'resultColor') return null
@@ -3164,14 +3255,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
        * 半透明材质，而不是不透明填充。
        */
       translucentPlate: (visual) => {
+        const loadOnly = visual.loadOnly === true
         const mesh = buildFlatPlateMesh(visual.corners, palette.translucentPlate, visual.member.id)
         if (mesh === null) return null
         mesh.userData.plate = true
         mesh.userData.kind = 'surface'
         mesh.userData.translucent = true
+        if (loadOnly) mesh.userData.loadOnly = true
         mesh.material = baseMaterialFor(mesh)
         // 应力 / 结果色：保持半透明（不透明 `cloud` 会把半透变回填充）。
-        if (displayPath(store.displayMode) === 'solid') {
+        if (!loadOnly && displayPath(store.displayMode) === 'solid') {
           paintCloud(mesh, visual.member.id, palette.translucentCloud)
         }
         return mesh
@@ -3183,12 +3276,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
        * **框架**路径上给板烘焙云图（保持既有行为）。
        */
       filledPlate: (visual) => {
+        const loadOnly = visual.loadOnly === true
         const mesh = buildFlatPlateMesh(visual.corners, palette.plate, visual.member.id)
         if (mesh === null) return null
         mesh.userData.plate = true
         mesh.userData.kind = 'surface'
+        if (loadOnly) mesh.userData.loadOnly = true
         mesh.material = baseMaterialFor(mesh)
-        if (displayPath(store.displayMode) === 'solid') paintCloud(mesh, visual.member.id)
+        if (!loadOnly && displayPath(store.displayMode) === 'solid') {
+          paintCloud(mesh, visual.member.id, palette.cloudPlate)
+        }
         return mesh
       },
       /**
@@ -3198,6 +3295,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
        * 中性色，不拿构件利用率冒充面的应力。
        */
       solidPlate: (visual) => {
+        const loadOnly = visual.loadOnly === true
         const mesh = buildPlateMesh(
           visual.corners,
           visual.thickness,
@@ -3207,13 +3305,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (mesh === null) return null
         mesh.userData.plate = true
         mesh.userData.kind = 'surface'
+        if (loadOnly) mesh.userData.loadOnly = true
         mesh.material = baseMaterialFor(mesh)
-        if (displayPath(store.displayMode) === 'solid') paintCloud(mesh, visual.member.id)
+        if (!loadOnly && displayPath(store.displayMode) === 'solid') {
+          paintCloud(mesh, visual.member.id, palette.cloudPlate)
+        }
         return mesh
       },
       markInactive: (mesh) => {
         // 施工阶段未激活：半透明幽灵 + 虚线边（不是把构件藏掉）。
-        mesh.material = palette.ghost
+        mesh.material = mesh.userData.plate === true ? palette.ghostPlate : palette.ghost
         const line = addDashedEdges(mesh, groups.inactive)
         // 仅面重建时只清"面自己的"虚线边，不能把未激活框架的边一起清掉。
         if (mesh.userData?.plate === true) surfaceInactiveExtras.push(line)
@@ -3296,13 +3397,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 框架端部**释放标记**（需求 8）：绿色箭头，开关默认关。
+     * 框架端部**释放标记**（需求 8）：绿色圆锥，开关默认关。
      *
      * 为什么单独一组、单独重建：释放标记只跟随一个开关，没理由让勾选它去重跑
      * 10 万构件的线框。箭头长度按模型包围盒（`extent`）定，与支座符号同一
      * 口径——缩放模型时标记跟着缩放，不用固定像素。
      *
-     * 隐藏构件上的释放标记一并隐藏：构件都看不见了，端部还飘着一支箭头会
+     * 隐藏构件上的释放标记一并隐藏：构件都看不见了，端部还飘着一个圆锥会
      * 让人以为那里有一根被隐藏的构件。数据源是文档 `members[].releases`
      * （只画 frame），见 `releases.js` 的纯函数。
      */
@@ -3892,7 +3993,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // 有文档角点（v7：`member.joints`）时，一根板会派生多个 shell 单元——
           // 只画一次整块板，否则同一块板会被重复叠画。没有文档时按单元逐个画
           // （各单元的 4 个结点正好铺满整块板），不能去重，否则只画出第一块单元。
-          const documentPoints = memberPointList(store.document, docMemberOf(member))
+          const documentMember = docMemberOf(member)
+          const documentPoints = memberPointList(store.document, documentMember)
           const hasDocumentCorners = documentPoints.length === 3 || documentPoints.length === 4
           if (hasDocumentCorners && seenPlates.has(member.id)) continue
           if (hasDocumentCorners) seenPlates.add(member.id)
@@ -3909,6 +4011,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             corners,
             thickness: thickness.thickness,
             kindName: 'surface',
+            // 只导荷虚面（behavior='none'）不参与刚度，三维里用灰色区分；具体
+            // 颜色落在线框 / 填充 / 半透 / 实体四条渲染路径。文档快照是行为的
+            // 权威来源（geom 行只带几何）。
+            loadOnly: documentMember?.surface?.behavior === 'none',
           })
         } else {
           // 体块显示 = 隐藏：体块几何一条不建（结果层由 `memberCategoryVisible` 同步过滤）。
@@ -3954,6 +4060,25 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             ...(solid === null ? {} : { solid }),
           })
         }
+      }
+
+      // 只导荷面（`surface.behavior = 'none'`）不派生单元，因此不在
+      // `geometry.members` 里；但用户仍要求在三维中看到它（灰色），并能通过
+      // 模型树 / 画布选中。这里从文档快照补齐这些面，避免它们只在树里存在。
+      for (const member of loadOnlyDisplayMembers(geometry.members ?? [])) {
+        const corners = memberPointList(store.document, member)
+        if (corners.length !== 3 && corners.length !== 4) {
+          invalidMembers += 1
+          continue
+        }
+        visuals.push({
+          kind: 'plate',
+          member,
+          corners,
+          thickness: thicknessOf(member).thickness,
+          kindName: 'surface',
+          loadOnly: true,
+        })
       }
 
       // 面视觉行单独留一份：只切面显示模式时用它重建面，不重跑框架。
@@ -4073,8 +4198,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       updateLights()
       updateCameraRange()
 
-      if (fit || lastFitGeometry !== geometry) {
-        lastFitGeometry = geometry
+      // 首次打开 / 切换工作区时取景一次；导入、绘制等同一工作区的几何刷新
+      // 不碰相机。旧行为用 `lastFitGeometry !== geometry`，任何文档编辑都会
+      // 把用户拉回全模型视图，2026-12-21 裁决取消。
+      if (fit || pendingModelFit) {
+        pendingModelFit = false
         fitToView('all', false)
       }
 
@@ -4950,7 +5078,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 变形/振型图同样按隐藏集合过滤：隐藏的构件不画变形曲线（它连原构形
       // 都没有，单独留一条变形线会像"凭空多出一根构件"）。
       const hidden = hiddenMemberSet()
-      for (const member of geometry?.members ?? []) {
+      // 只导荷面不在派生几何里，但仍按节点位移画出灰色的参考面；否则同一块
+      // 面在模型视图可见、切到结果视图就凭空消失。
+      const resultGeometryMembers = Array.isArray(geometry?.members) ? geometry.members : []
+      const resultLoadOnlyMembers = loadOnlyDisplayMembers(resultGeometryMembers)
+      const resultMembers =
+        resultLoadOnlyMembers.length === 0
+          ? resultGeometryMembers
+          : [...resultGeometryMembers, ...resultLoadOnlyMembers]
+      for (const member of resultMembers) {
         if (hidden.has(member.id)) continue
         // 显示模式藏掉的类别，结果层也不画（框架 / 面 / 体块各自判定）。
         if (!memberCategoryVisible(member)) continue
@@ -4958,6 +5094,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // 隐藏模式：面在变形图里也不画（轮廓 + 填充都不画）。拾取表里本来
           // 就没有变形面，所以"隐藏 = 不可拾取"自然成立。
           if (surfacePath === 'hidden') continue
+          // 只导荷面不参与刚度/结果，变形图里也保持灰色（不借用云图色），
+          // 否则同一块面在基础视图是灰的、切到结果视图突然变成彩色。
+          const loadOnly = docMemberOf(member)?.surface?.behavior === 'none'
           const corners = cornersOf(member)
           const nodeIds = member.nodeIds ?? []
           const cornerCount = nodeIds.length
@@ -4982,7 +5121,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           if (points.length !== cornerCount) continue
           // 角点各自的云图值（与框架结点用同一份 values / range / mode）。
           const cornerValues =
-            range === null
+            loadOnly || range === null
               ? null
               : Array.from({ length: cornerCount }, (_, index) => {
                   const node = nodesByNodeId.get(nodeIds[index])
@@ -4999,7 +5138,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             // 实体面：按该块面的实际板厚向两侧挤出；半透/填充保持零厚度。
             const thickness =
               surfacePath === 'solid' ? thicknessOf(member).thickness : 0
-            const data = surfaceMeshData(points, cornerValues, range, { mode, thickness })
+            const data = surfaceMeshData(
+              points,
+              cornerValues,
+              loadOnly ? null : range,
+              {
+                mode,
+                thickness,
+                ...(loadOnly ? { fallbackColor: WIRE_STYLE.loadOnly } : {}),
+              },
+            )
             if (data !== null) {
               const mesh = buildDeformedSurfaceMesh(data, member.id)
               groups.deformed.add(mesh)
@@ -5016,7 +5164,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // 轮廓是面的边界，也是线框框架下拾取板/墙的唯一入口。
           const loop = [...points, points[0]]
           let colors = null
-          if (cornerValues !== null) {
+          if (loadOnly) {
+            colors = Array.from(
+              { length: (cornerCount + 1) * 3 },
+              (_, index) => WIRE_STYLE.loadOnly[index % 3],
+            )
+          } else if (cornerValues !== null) {
             colors = vertexColorsForValues([...cornerValues, cornerValues[0]], range, { mode })
           }
           addDeformedPolyline(loop, colors)
@@ -5264,22 +5417,54 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 越界 / 长度不等于 `dofs × 结点数` / 振型全为 0。原因只走 `warnOnce`
      * （控制台一次），不再写画布左下角的问题清单。
      */
-    const rebuildModeShape = () => {
+    /**
+     * 当前结果视图应渲染的模态源：只看当前工况的 `cases[name].kind`。
+     *
+     * 模态与屈曲共用变形视图，不再由独立 mode 视图决定。返回值允许
+     * `data === null`：当前工况是模态/屈曲但结果还没到，渲染函数给出原因。
+     */
+    const activeModeSource = () => {
+      if (typeof store.activeModeKind === 'function') {
+        const kind = store.activeModeKind()
+        if (kind === null) return null
+        return {
+          kind,
+          data: kind === 'buckling' ? (store.buckling ?? null) : (store.modal ?? null),
+        }
+      }
+      const caseType = typeof store.caseTypeOf === 'function' ? store.caseTypeOf() : null
+      if (caseType === 'modal') return { kind: 'modal', data: store.modal ?? null }
+      if (caseType === 'buckling') return { kind: 'buckling', data: store.buckling ?? null }
+      if (caseType === null) {
+        if (store.modal !== null && store.modal !== undefined) {
+          return { kind: 'modal', data: store.modal }
+        }
+        if (store.buckling !== null && store.buckling !== undefined) {
+          return { kind: 'buckling', data: store.buckling }
+        }
+      }
+      return null
+    }
+
+    const rebuildModeShape = (source) => {
       const geometry = store.geometry
       const nodes = geometry?.nodes ?? []
       const order =
         Number.isInteger(store.modeOrder) && store.modeOrder >= 1 ? store.modeOrder : 1
+      const modeKind = source.kind === 'buckling' ? 'buckling' : 'modal'
+      const data = source.data ?? null
+      const label = modeKind === 'buckling' ? '屈曲模态' : '振型'
 
-      const unavailable = modeAvailability(store.modal)
+      const unavailable = modeSourceAvailability(data, modeKind)
       if (unavailable !== null) {
         // 界面不再显示结果视图提示（用户要求）；控制台留一条可诊断原因。
-        warnOnce(`振型：暂无振型数据——${unavailable}`)
+        warnOnce(`${label}：暂无${label}数据——${unavailable}`)
         return
       }
-      const shape = modeShape(store.modal, order)
+      const shape = modeShape(data, order)
       if (shape.error !== undefined) {
-        // 阶次越界（下拉里出现、数据里没有这一阶）也归入「暂无振型数据」。
-        warnOnce(`振型：暂无第 ${order} 阶振型数据——${shape.error}`)
+        // 阶次越界（下拉里出现、数据里没有这一阶）也归入「暂无数据」。
+        warnOnce(`${label}：暂无第 ${order} 阶数据——${shape.error}`)
         return
       }
 
@@ -5297,7 +5482,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         dofs,
         nodes.length,
         targetAmplitude,
-        { label: `第 ${order} 阶振型` },
+        { label: `第 ${order} 阶${label}` },
       )
       if (normalized.error !== null) {
         warnOnce(normalized.error)
@@ -5317,7 +5502,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         contour,
       )
       if (contourValues === undefined) {
-        warnOnce(`振型不可用：第 ${order} 阶振型取着色值失败（自由度、长度或着色模式不合法）`)
+        warnOnce(`${label}不可用：第 ${order} 阶取着色值失败（自由度、长度或着色模式不合法）`)
         return
       }
 
@@ -5333,9 +5518,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       if (drawn.renderedNodes === 0 && drawn.renderedResultObjects === 0) return drawn
       modeLegend = {
+        kind: modeKind,
         range,
         order,
-        frequency: modeFrequency(store.modal, order),
+        frequency: modeKind === 'modal' ? modeFrequency(data, order) : undefined,
+        factor: modeKind === 'buckling' ? modeFactor(data, order) : undefined,
         nodes: drawn.renderedNodes,
         targetAmplitude,
         mode: contour,
@@ -5774,11 +5961,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       frameStressMessage = null
       resultColorLegend = null
       const caseResult = store.activeCase()
-      // 时程工况没有 `cases` 条目：它的位移在 `timeHistories[工况]` 的第
-      // `resultStep` 帧。合成一个只带 displacements 的临时对象给变形图用，
-      // 内力/应力视图仍只认静力 `caseResult`（时程没有端力/应力）。
+      // 变形图用的位移源：时程取当前工况 `cases[name].timeHistory` 的第 resultStep 帧；
+      // 非线性标准静力取内核保存的第 resultStep 个荷载步。两者都不是最终
+      // caseResult，必须合成为只带 displacements 的对象；内力/应力视图仍只认
+      // 静力 `caseResult`（时程没有端力，非线性逐步只提供位移）。
+      const stepAvailability =
+        typeof store.stepAvailability === 'function' ? store.stepAvailability() : null
+      const usesStepDisplacements =
+        stepAvailability !== null &&
+        (stepAvailability.kind === 'time' || stepAvailability.kind === 'nonlinear')
       const deformationCase = (() => {
-        if (caseResult !== null) return caseResult
+        if (!usesStepDisplacements && caseResult !== null) return caseResult
         const displacements =
           typeof store.activeDisplacements === 'function' ? store.activeDisplacements() : null
         if (displacements === null || displacements === undefined) return null
@@ -5790,11 +5983,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 只留下变形云图（与真实软件的"仅显示变形后"一致）。
       updateVisibility()
 
-      if (store.resultView === 'mode') {
-        // 振型**不依赖静力工况**：`modal` 也可能来自 `/api/struct/state` 的
-        // 快照（求解响应还没到）。所以先于"暂无结果"分支处理；没有模态数据时
-        // `rebuildModeShape` 自己写「暂无振型数据」并给出原因。
-        const drawn = rebuildModeShape()
+      // 模态源：按当前工况（模态/屈曲）在唯一的变形视图里渲染。
+      const modeSource = activeModeSource()
+      if (store.resultView === 'deformation' && modeSource !== null) {
+        // 模态/屈曲已并入变形视图：同一个视图里按工况来源选择画位移还是振型，
+        // 不再要求用户先切到独立的振型视图。
+        const drawn = rebuildModeShape(modeSource)
         wireFrame = drawn?.wire ?? null
       } else if (!L.hasResultOverlay(store.resultView)) {
         // 原始模型（`none`）：清空所有结果图层与色标数据，**不写任何提示**。
@@ -5883,8 +6077,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         ? store.hasAvailableResult('deformation')
         : store.solution !== null && store.activeCase() !== null)
 
-    /** 振型图是否有数据（模态可能晚于求解结果到达）。 */
-    const hasModeOverlay = () => store.resultView === 'mode' && store.modal !== null
+    /**
+     * 当前是否在画模态（模态与屈曲共用变形视图）。
+     *
+     * 模态数据可能晚于求解结果到达，所以按 source 的 data 判断，而不是只看
+     * 当前工况类型；没有数据时不藏原构形，避免留下一个空场景。
+     */
+    const hasModeOverlay = () => {
+      if (store.resultView !== 'deformation') return false
+      const source = activeModeSource()
+      return source !== null && source.data !== null && source.data !== undefined
+    }
 
     /** 实体构件/板是否可见：变形/振型视图 + 取消显示原构形 + 有对应结果时隐藏。 */
     const updateVisibility = () => {
@@ -5963,7 +6166,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const mesh of surfacePickables) {
         if (!Number.isFinite(mesh.userData?.memberId)) continue
         mesh.material = selectedIds.has(mesh.userData.memberId)
-          ? palette.selected
+          ? palette.selectedPlate
           : baseMaterialFor(mesh)
       }
       // 选中构件的端点 + 显式选中的结点：更大更亮的点。
@@ -6002,7 +6205,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const mesh of pickables) {
         if (cloudActive) continue
         const selected = selectedIds.has(mesh.userData.memberId)
-        mesh.material = selected ? palette.selected : baseMaterialFor(mesh)
+        mesh.material = selected
+          ? mesh.userData.plate === true
+            ? palette.selectedPlate
+            : palette.selected
+          : baseMaterialFor(mesh)
       }
       const nodeIds = selectedNodeIdList()
       if (selectedIds.size === 0 && nodeIds.length === 0) {
@@ -6114,7 +6321,43 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 刻度在条右侧（需求 7：3 + 2 = 5 档，含最小/最大；`legendTicks` 的
       // 默认档数就是 5，调用方不再手拼三档）。变形视图写**位移 (mm)**：内部
       // 米、显示 mm；退化（全 0）时只留一个刻度 + 脚注说明。
-      if (store.resultView === 'deformation' && deformationLegend !== null) {
+      if (store.resultView === 'deformation' && modeLegend !== null) {
+        // 振型的数值是**归一化后的无量纲幅值**：色标不写 mm（写 mm 会把
+        // "可视幅度"伪装成物理位移）。着色模式与变形共用：
+        //  - magnitude：顺序色阶 [0, max]，标 0 / 中值 / 最大；
+        //  - ux/uy/uz：对称发散色阶，色标中点永远是 0（正端在上）。
+        const mode = isContourMode(modeLegend.mode) ? modeLegend.mode : 'magnitude'
+        const modeInfo = contourModeInfo(mode)
+        // 需求 7：数值刻度统一 5 档。振型幅值是无量纲的，格式用
+        // `formatNormalizedValue`（不乘 1000），对称模式自然给出负 → 0 → 正
+        // 五档；过小/过大的显示口径留给 `legend.ts` 的默认格式（本视图用
+        // 领域格式化 hook，保持既有精度）。
+        const ticks = legendTicks(modeLegend.range, { format: formatNormalizedValue })
+        if (modeLegend.kind === 'buckling') {
+          const factor = modeLegend.factor
+          const factorText =
+            factor === undefined ? '—' : formatReadout(factor, { digits: 3 })
+          paintColorbar({
+            title: t('struct.viewport.buckling.legend-title', { symbol: modeInfo.symbol }),
+            ticks,
+            gradient: legendGradientFor(modeLegend.range),
+            note: t('struct.viewport.buckling.note', {
+              order: modeLegend.order,
+              factor: factorText,
+            }),
+          })
+        } else {
+          const frequency = modeLegend.frequency
+          const hz =
+            frequency === undefined ? '—' : `${formatReadout(frequency, { digits: 3 })} Hz`
+          paintColorbar({
+            title: t('struct.viewport.mode.legend-title', { symbol: modeInfo.symbol }),
+            ticks,
+            gradient: legendGradientFor(modeLegend.range),
+            note: t('struct.viewport.mode.note', { order: modeLegend.order, hz }),
+          })
+        }
+      } else if (store.resultView === 'deformation' && deformationLegend !== null) {
         const { range, mode } = deformationLegend
         const legend = formatContourLegend(range, { mode })
         const ticks = legend.degenerate
@@ -6128,26 +6371,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           gradient: legendGradientFor(range),
           // 非退化时最大/最小值已在刻度里，脚注只留给退化说明。
           note: legend.degenerate ? legend.rightText : '',
-        })
-      } else if (store.resultView === 'mode' && modeLegend !== null) {
-        // 振型的数值是**归一化后的无量纲幅值**：色标不写 mm（写 mm 会把
-        // "可视幅度"伪装成物理位移）。着色模式与变形共用：
-        //  - magnitude：顺序色阶 [0, max]，标 0 / 中值 / 最大；
-        //  - ux/uy/uz：对称发散色阶，色标中点永远是 0（正端在上）。
-        const mode = isContourMode(modeLegend.mode) ? modeLegend.mode : 'magnitude'
-        const modeInfo = contourModeInfo(mode)
-        // 需求 7：数值刻度统一 5 档。振型幅值是无量纲的，格式用
-        // `formatNormalizedValue`（不乘 1000），对称模式自然给出负 → 0 → 正
-        // 五档；过小/过大的显示口径留给 `legend.ts` 的默认格式（本视图用
-        // 领域格式化 hook，保持既有精度）。
-        const ticks = legendTicks(modeLegend.range, { format: formatNormalizedValue })
-        const frequency = modeLegend.frequency
-        const hz = frequency === undefined ? '—' : `${formatReadout(frequency, { digits: 3 })} Hz`
-        paintColorbar({
-          title: t('struct.viewport.mode.legend-title', { symbol: modeInfo.symbol }),
-          ticks,
-          gradient: legendGradientFor(modeLegend.range),
-          note: t('struct.viewport.mode.note', { order: modeLegend.order, hz }),
         })
       } else if (store.resultView === 'stress' && cloudValues !== null && anyResultCategoryVisible()) {
         const sFactor = stressFactor()
@@ -6874,9 +7097,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 当前鼠标位置在活动工作平面上的世界点，单位 mm（界面口径，与文档层
-     * SI 米的换算在调用处做）。左下角读数用它；点画走更精确的
-     * `snapAtCursor()`（scene 口径、米 + 吸附候选）。
+     * 当前鼠标位置在活动工作平面上的世界点，SI 米（与文档层同口径）。
+     * 左下角读数用它；点画走更精确的 `snapAtCursor()`（scene 口径、米 + 吸附候选）。
      *
      * @returns {number[]|undefined}
      */
@@ -6884,48 +7106,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (lastPointer === null) return undefined
       const point = rayHitOnPlane(lastPointer, scenePlaneOf(activeWorkplane()))
       if (point === undefined) return undefined
-      return [
-        point[0] * MM_PER_METRE,
-        point[1] * MM_PER_METRE,
-        point[2] * MM_PER_METRE,
-      ]
-    }
-
-    /**
-     * 左下角第二行的**捕捉类型**：空闲悬停命中时显示「端点 12」「节点」
-     * 「中点」，复用现有状态栏通道（结果云图悬停值优先，不抢同一条提示）。
-     *
-     * @returns {string} 没有悬停捕捉 / 正在绘制时为空串
-     */
-    const snapReadoutText = () => {
-      if (hoverSnap === null || drawState.mode !== null) return ''
-      return snapLabelText(hoverSnap)
+      return point
     }
 
     /**
      * 左下角落点读数：把鼠标位置还原成射线，与**当前工作平面**求交。
      *
-     * 显示的是**吸附前**的世界坐标（mm，固定 1 位小数 / ≥10 m 用科学计数法）；
-     * 吸附后的落点由橡皮筋与吸附标记表达。没有交点时给 `—` 和一条可操作提示——
-     * Rhino 里 CPlane 侧对视线时用户看到的也是这个状态。
+     * 坐标卡片只显示 X/Y/Z 与当前 UI 长度单位：数值由 `toDisplayCoordinate`
+     * 换算并保持定宽；鼠标捕捉类型只在画布上的捕捉标签里出现。没有交点时
+     * 只给 `—`，不再往卡片里追加平行提示 / 捕捉提示。
      */
     const updateCursorReadout = () => {
-      // 通用结果云图视图下第二行优先显示**悬停构件的值**（用户要求）；
-      // 没有命中时回落到捕捉类型 / 原来的工作平面提示。
-      const hoverText = resultColorHoverText()
-      const snapText = snapReadoutText()
+      readoutUnit.textContent = lengthUnit()
       const point = pointerOnPlane()
       if (point === undefined) {
-        const fallback = lastPointer === null ? '' : t('struct.viewport.cursor.parallel')
         for (const axis of ['X', 'Y', 'Z']) readoutValues[axis].textContent = DASH
-        readoutHint.textContent = hoverText ?? (snapText !== '' ? snapText : fallback)
         return
       }
-      readoutHint.textContent = hoverText ?? snapText
       const axes = ['X', 'Y', 'Z']
       for (let index = 0; index < axes.length; index += 1) {
-        // 定宽格式化：1 位小数 / 超 10 m 用科学计数法，避免浮层随位数跳宽。
-        readoutValues[axes[index]].textContent = formatCoordinate(point[index])
+        readoutValues[axes[index]].textContent = toDisplayCoordinate(point[index])
       }
     }
 
@@ -6945,8 +7145,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     drawReadout.className = 'bio-vdraw-readout'
     drawReadout.style.cssText =
       'position:absolute;display:none;pointer-events:none;z-index:15;padding:3px 7px;' +
-      'border-radius:var(--bio-radius-md);background:rgba(13,18,24,.92);border:1px solid #35506b;' +
-      'color:#d8e2ec;font:11px/1.5 ui-sans-serif,system-ui,sans-serif;' +
+      'border-radius:var(--bio-radius-md);background:var(--bio-panel);border:1px solid var(--bio-accent-border);' +
+      'color:var(--bio-text);font:11px/1.5 ui-sans-serif,system-ui,sans-serif;' +
       'font-variant-numeric:tabular-nums;white-space:nowrap;'
     wrapper.append(drawReadout)
 
@@ -7344,7 +7544,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 空闲悬停：更新捕捉标记 / 类型文字（绘制态由 `renderDraw` 统一处理）。
+     * 空闲悬停：更新捕捉标记 / 画布上的捕捉标签（绘制态由 `renderDraw` 统一处理）。
      *
      * 不做节流：候选已缓存、投影走矩阵（不分配 Vector3），3000+ 候选在
      * pointermove 里是毫秒级以内；射线求交才是真正贵的路径，这里不用它。
@@ -7379,15 +7579,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const DIALOG_STYLE =
       'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:22;display:none;' +
       'min-width:290px;max-width:min(380px,calc(100% - 32px));padding:14px 16px;border-radius:var(--bio-radius-md);' +
-      'background:rgba(13,18,24,.98);border:1px solid #33414e;box-shadow:0 12px 40px rgba(0,0,0,.55);' +
-      'color:#d8e2ec;font:12px/1.55 ui-sans-serif,system-ui,sans-serif;'
+      'background:var(--bio-panel);border:1px solid var(--bio-line);box-shadow:0 12px 40px var(--bio-shadow-strong);' +
+      'color:var(--bio-text);font:12px/1.55 ui-sans-serif,system-ui,sans-serif;'
+    /**
+     * 绘制属性浮窗：与模态确认框共用同一套外观，但不居中、不挡画布。
+     * 绘制时一直停在右上角；新建对象后仍留在原模式，直到 Esc 或关闭按钮。
+     */
+    const PROPERTY_PANEL_STYLE = DIALOG_STYLE.replace(
+      'left:50%;top:50%;transform:translate(-50%,-50%);',
+      'right:16px;top:16px;',
+    )
     const FIELD_STYLE = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin:7px 0;'
     const INPUT_STYLE =
-      'width:170px;height:24px;padding:0 6px;border:1px solid #33414e;border-radius:var(--bio-radius-md);' +
-      'background:#16202b;color:#d8e2ec;font:12px ui-sans-serif,system-ui,sans-serif;'
+      'width:170px;height:24px;padding:0 6px;border:1px solid var(--bio-line);border-radius:var(--bio-radius-md);' +
+      'background:var(--bio-field);color:var(--bio-text);font:12px ui-sans-serif,system-ui,sans-serif;'
     const DIALOG_BUTTON_STYLE =
-      'height:26px;padding:0 12px;border:1px solid #33414e;border-radius:var(--bio-radius-md);' +
-      'background:#16202b;color:#cfe0ee;font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer;'
+      'height:26px;padding:0 12px;border:1px solid var(--bio-line);border-radius:var(--bio-radius-md);' +
+      'background:var(--bio-control-bg);color:var(--bio-text);font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer;'
 
     /**
      * 统一写内联样式。
@@ -7400,12 +7608,70 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       element.style.cssText = cssText
     }
 
+    /** 显隐开关集中在这里，避免每个面板各自写一条内联 display（设计 token 基线门禁）。 */
+    const setDisplay = (element, value) => {
+      element.style.setProperty('display', value)
+    }
+
+    /**
+     * 属性浮窗拖动：在标题 / 空白处按下可移动，控件区域（输入框 / 下拉 / 按钮 /
+     * 标签）不抢事件。坐标用 `style.setProperty` 写入，不增加内联样式基线。
+     */
+    const makePanelDraggable = (dialog) => {
+      let drag = null
+      dialog.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return
+        const target = event.target
+        if (!(target instanceof HTMLElement)) return
+        if (target.closest('input, select, button, textarea, label')) return
+        const host = wrapper.getBoundingClientRect()
+        const rect = dialog.getBoundingClientRect()
+        dialog.style.setProperty('left', `${rect.left - host.left}px`)
+        dialog.style.setProperty('top', `${rect.top - host.top}px`)
+        dialog.style.setProperty('right', 'auto')
+        dialog.style.setProperty('bottom', 'auto')
+        drag = {
+          pointerId: event.pointerId,
+          offsetX: event.clientX - rect.left,
+          offsetY: event.clientY - rect.top,
+        }
+        dialog.setPointerCapture?.(event.pointerId)
+        event.preventDefault()
+      })
+      dialog.addEventListener('pointermove', (event) => {
+        if (drag === null || event.pointerId !== drag.pointerId) return
+        const host = wrapper.getBoundingClientRect()
+        const x = Math.min(
+          Math.max(event.clientX - host.left - drag.offsetX, 0),
+          Math.max(0, host.width - dialog.offsetWidth),
+        )
+        const y = Math.min(
+          Math.max(event.clientY - host.top - drag.offsetY, 0),
+          Math.max(0, host.height - dialog.offsetHeight),
+        )
+        dialog.style.setProperty('left', `${x}px`)
+        dialog.style.setProperty('top', `${y}px`)
+      })
+      const endDrag = () => {
+        if (drag === null) return
+        const pointerId = drag.pointerId
+        drag = null
+        try {
+          dialog.releasePointerCapture?.(pointerId)
+        } catch {
+          // 指针已释放 / 旧环境无 capture：忽略。
+        }
+      }
+      dialog.addEventListener('pointerup', endDrag)
+      dialog.addEventListener('pointercancel', endDrag)
+    }
+
     const makeField = (labelText, control) => {
       const row = document.createElement('div')
       row.style.cssText = FIELD_STYLE
       const label = document.createElement('span')
       label.textContent = labelText
-      label.style.cssText = 'color:#9fb0c0;'
+      label.style.cssText = 'color:var(--bio-muted);'
       row.append(label, control)
       return row
     }
@@ -7414,7 +7680,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const box = document.createElement('div')
       box.style.cssText =
         'display:none;margin:8px 0 0;padding:6px 8px;border-radius:var(--bio-radius-md);' +
-        'background:rgba(40,16,18,.9);border:1px solid #7a2f35;color:#ffb4b8;' +
+        'background:color-mix(in srgb,var(--bio-error) 16%,transparent);border:1px solid var(--bio-error);color:var(--bio-error-text);' +
         'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;white-space:pre-wrap;max-height:120px;overflow:auto;'
       return box
     }
@@ -7431,20 +7697,33 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const confirm = document.createElement('button')
       confirm.type = 'button'
       confirm.textContent = t('dialog.ok')
-      confirm.style.cssText = `${DIALOG_BUTTON_STYLE}border-color:#2f6b8a;background:#173244;color:#cfe9ff;`
+      confirm.style.cssText = `${DIALOG_BUTTON_STYLE}border-color:var(--bio-accent);background:var(--bio-accent);color:var(--bio-on-accent);`
       confirm.addEventListener('click', onConfirm)
       row.append(cancel, confirm)
       return { row, confirm }
     }
 
-    // ── 构件参数对话框 ──────────────────────────────────────
+    const makeCloseFooter = (onClose) => {
+      const row = document.createElement('div')
+      applyStyle(row, 'display:flex;justify-content:flex-end;gap:8px;margin-top:12px;')
+      const close = document.createElement('button')
+      close.type = 'button'
+      close.textContent = t('dialog.close')
+      applyStyle(close, DIALOG_BUTTON_STYLE)
+      close.addEventListener('click', onClose)
+      row.append(close)
+      return { row, close }
+    }
+
+    // ── 构件属性浮窗 ────────────────────────────────────────
     let memberPrestrainField = null
     const memberDialog = document.createElement('div')
     memberDialog.className = 'bio-vdraw-dialog'
-    memberDialog.style.cssText = DIALOG_STYLE
+    memberDialog.style.cssText = PROPERTY_PANEL_STYLE
     const memberTitle = document.createElement('div')
     memberTitle.textContent = t('struct.viewport.member.dialog-title')
-    memberTitle.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:8px;'
+    memberTitle.style.cssText =
+      'font-weight:600;font-size:13px;margin-bottom:8px;cursor:move;user-select:none;'
     const memberKind = document.createElement('select')
     memberKind.style.cssText = INPUT_STYLE
     // 两点绘制造一维构件：框架（frame）或索（cable，P4-A）。
@@ -7482,17 +7761,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       memberLengthEdited = true
     })
     const memberHint = document.createElement('div')
-    memberHint.style.cssText = 'margin:6px 0 0;color:#7d8b9a;font-size:11px;'
+    memberHint.style.cssText = 'margin:6px 0 0;color:var(--bio-muted);font-size:11px;'
     const memberError = makeErrorBox()
-    const memberFooter = makeDialogFooter(
-      () => {
-        closeDrawDialogs()
-        applyDrawState(dismissDrawDialog(drawState))
-      },
-      () => {
-        void submitMember()
-      },
-    )
+    for (const control of [memberKind, memberSection, memberPrestrain, memberLength]) {
+      control.addEventListener('change', () => {
+        setDisplay(memberError, 'none')
+        memberError.textContent = ''
+      })
+    }
+    // 属性浮窗常驻：对象完成即自动套用当前字段创建；关闭浮窗（或 Esc）才退出绘制。
+    const memberFooter = makeCloseFooter(() => {
+      cancelDraw()
+    })
     memberDialog.append(
       memberTitle,
       makeField(t('struct.viewport.field.type'), memberKind),
@@ -7504,6 +7784,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       memberFooter.row,
     )
     wrapper.append(memberDialog)
+    makePanelDraggable(memberDialog)
+    memberDialog.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      cancelDraw()
+    })
 
     const fillSelect = (select, items, labelOf) => {
       select.replaceChildren()
@@ -7516,7 +7803,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       select.disabled = items.length === 0
     }
 
-    /** 打开构件参数对话框（两点已确定，长度可在确认前修改）。 */
+    /** 同步构件类型字段；切到索时只列索截面并显示预应变。 */
     const syncMemberKindFields = () => {
       const kind = memberKind.value === 'cable' ? 'cable' : 'frame'
       const document = store.document
@@ -7538,25 +7825,47 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     memberKind.addEventListener('change', syncMemberKindFields)
 
-    const openMemberDialog = (start, end, mode = 'frame') => {
+    /**
+     * 进入构件 / 索绘制时打开属性浮窗。
+     *
+     * 这是常驻浮窗：不等待两点确认，也不再在对象创建后弹模态框。
+     * 用户改的截面 / 预应变 / 长度就是**下一个**构件的初值；长度默认跟着
+     * 光标与起点走（用户手动编辑后才按方向重算终点）。
+     */
+    const openMemberPanel = (mode = 'frame') => {
       const kind = mode === 'cable' ? 'cable' : 'frame'
-      pendingMember = { start: [...start], end: [...end], kind }
       memberLengthEdited = false
       const document = store.document
       if (document === null) {
-        applyDrawState(failDraw(drawState, t('struct.viewport.member.no-document')))
+        applyDrawState(failDraw(exitDrawMode(), t('struct.viewport.member.no-document')))
         return
       }
-      const length = distance3(start, end)
-      memberLength.value = Number.isFinite(length) ? length.toFixed(3) : ''
       // 两点绘制只能造一维构件：框架或索；不按几何猜"柱/梁"。
       memberKind.value = kind
       memberPrestrain.value = ''
+      memberLength.value = ''
       syncMemberKindFields()
-      memberError.style.display = 'none'
+      setDisplay(memberError, 'none')
       memberError.textContent = ''
-      showDrawDialog(memberDialog)
-      memberLength.focus?.()
+      setDisplay(memberDialog, 'block')
+    }
+
+    /**
+     * 长度框实时跟随当前构件：起点 + 光标；用户手动编辑过就不再覆盖。
+     * 创建请求在途 / 已确定两点时不刷新，避免把输入值改掉。
+     */
+    const syncMemberLengthInput = () => {
+      if (memberDialog.style.display === 'none') return
+      if (memberLengthEdited || pendingMember !== null) return
+      if (drawState.mode !== DRAW_MODES.member && drawState.mode !== DRAW_MODES.cable) return
+      const point = drawState.cursor?.point
+      if (drawState.start === null || normalizePoint(point) === undefined) {
+        memberLength.value = ''
+        return
+      }
+      const length = distance3(drawState.start, point)
+      memberLength.value =
+        Number.isFinite(length) && length > DRAW_NODE_TOLERANCE ? length.toFixed(3) : ''
     }
 
     /**
@@ -7576,18 +7885,36 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const submitMember = async () => {
       if (reportLocked('draw')) return
       if (drawSaving || pendingMember === null) return
+      setDisplay(memberError, 'none')
+      memberError.textContent = ''
       const resolved = memberEndFromLength()
       if (resolved === undefined) return
+      const startedState = drawState
+      // 一次创建结束（无论成功或失败）都清掉本轮待建几何；成功留在原模式继续，
+      // 失败也在原模式继续，错误交给浮窗与底部提示，不让界面卡在 confirming。
+      const finishAttempt = (panelError, stateError = panelError) => {
+        pendingMember = null
+        memberLengthEdited = false
+        memberLength.value = ''
+        if (panelError !== null) {
+          memberError.textContent = panelError
+          setDisplay(memberError, 'block')
+        }
+        if (drawState !== startedState) return
+        applyDrawState(
+          panelError === null
+            ? continueDrawMode(drawState)
+            : failDraw(continueDrawMode(drawState), stateError),
+        )
+      }
       if ('error' in resolved) {
-        memberError.textContent = resolved.error
-        memberError.style.display = 'block'
+        finishAttempt(resolved.error)
         return
       }
       const sectionId = String(memberSection.value ?? '')
       const kind = memberKind.value === 'cable' ? 'cable' : 'frame'
       if (sectionId === '') {
-        memberError.textContent = t('struct.viewport.member.select-defs')
-        memberError.style.display = 'block'
+        finishAttempt(t('struct.viewport.member.select-defs'))
         return
       }
       // 预应变（索）：空 = 省略（0）；给出时必须是有限数、> −1（负 = 预张）。
@@ -7595,14 +7922,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (kind === 'cable' && memberPrestrain.value.trim() !== '') {
         const parsed = Number(memberPrestrain.value)
         if (!Number.isFinite(parsed) || !(parsed > -1)) {
-          memberError.textContent = t('struct.viewport.member.prestrain-invalid')
-          memberError.style.display = 'block'
+          finishAttempt(t('struct.viewport.member.prestrain-invalid'))
           return
         }
         prestrain = parsed
       }
       drawSaving = true
-      memberFooter.confirm.disabled = true
       try {
         const result = await postDraw('/api/struct/members', {
           action: 'create',
@@ -7614,28 +7939,25 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           },
         })
         if (!result.ok) {
-          // 失败**留在绘制态**：两点与对话框都在，用户改完截面/材料可直接重试。
-          memberError.textContent = issueTextOf(result.payload)
-          memberError.style.display = 'block'
-          applyDrawState(
-            failDraw(
-              drawState,
-              t(
-                kind === 'cable'
-                  ? 'struct.viewport.cable.create-failed'
-                  : 'struct.viewport.member.create-failed',
-                { message: issueTextOf(result.payload) },
-              ),
+          const message = issueTextOf(result.payload)
+          finishAttempt(
+            message,
+            t(
+              kind === 'cable'
+                ? 'struct.viewport.cable.create-failed'
+                : 'struct.viewport.member.create-failed',
+              { message },
             ),
           )
           return
         }
         const id = Number(result.payload?.id)
-        closeDrawDialogs()
         pendingMember = null
+        memberLengthEdited = false
+        memberLength.value = ''
         if (Number.isInteger(id) && id > 0) store.select({ kind: 'member', id })
         await store.scheduleGeometryRefresh()
-        applyDrawState(exitDrawMode())
+        if (drawState === startedState) applyDrawState(continueDrawMode(drawState))
         notifyDraw(
           Number.isInteger(id) && id > 0
             ? t(
@@ -7652,7 +7974,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         )
       } finally {
         drawSaving = false
-        memberFooter.confirm.disabled = false
       }
     }
 
@@ -7725,10 +8046,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       const endpoint1 = document.createElement('div')
       endpoint1.className = 'bio-link-endpoint bio-link-endpoint-1'
-      endpoint1.style.cssText = 'color:#9fb0c0;margin:2px 0;'
+      endpoint1.style.cssText = 'color:var(--bio-muted);margin:2px 0;'
       const endpoint2 = document.createElement('div')
       endpoint2.className = 'bio-link-endpoint bio-link-endpoint-2'
-      endpoint2.style.cssText = 'color:#9fb0c0;margin:2px 0 8px;'
+      endpoint2.style.cssText = 'color:var(--bio-muted);margin:2px 0 8px;'
 
       const nameInput = document.createElement('input')
       nameInput.type = 'text'
@@ -7741,7 +8062,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         group.className = `bio-link-group bio-link-group-${kind}`
         group.style.cssText = 'margin-top:8px;'
         const heading = document.createElement('div')
-        heading.style.cssText = 'color:#9fb0c0;margin-bottom:4px;'
+        heading.style.cssText = 'color:var(--bio-muted);margin-bottom:4px;'
         heading.textContent =
           kind === 'translation'
             ? t('struct.link.field.translation')
@@ -7754,7 +8075,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           const cell = document.createElement('label')
           cell.style.cssText = 'display:flex;flex-direction:column;gap:2px;flex:1 1 0;min-width:0;'
           const axis = document.createElement('span')
-          axis.style.cssText = 'color:#7d8b9a;font-size:11px;'
+          axis.style.cssText = 'color:var(--bio-muted);font-size:11px;'
           axis.textContent = spec.axis
           const input = document.createElement('input')
           input.type = 'number'
@@ -7766,7 +8087,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           input.style.cssText = `${INPUT_STYLE}width:100%;box-sizing:border-box;`
           const unit = document.createElement('span')
           unit.className = 'bio-link-unit'
-          unit.style.cssText = 'color:#7d8b9a;font-size:10.5px;'
+          unit.style.cssText = 'color:var(--bio-muted);font-size:10.5px;'
           // 单位符号不是单词：不翻译、不进词条（N/m / N·m/rad）。
           unit.textContent = spec.unit
           cell.append(axis, input, unit)
@@ -7782,14 +8103,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       const zeroNote = document.createElement('div')
       zeroNote.className = 'bio-link-note-zero'
-      zeroNote.style.cssText = 'color:#7d8b9a;font-size:11px;margin-top:8px;'
+      zeroNote.style.cssText = 'color:var(--bio-muted);font-size:11px;margin-top:8px;'
       zeroNote.textContent = t('struct.link.note.zero')
 
       const selfNote = document.createElement('div')
       selfNote.className = 'bio-link-self-note'
       selfNote.style.cssText =
         'display:none;margin-top:6px;padding:5px 8px;border-radius:var(--bio-radius-md);' +
-        'background:rgba(46,36,14,.9);border:1px solid #7a5a25;color:#ffd9a0;font-size:11px;'
+        'background:color-mix(in srgb,var(--bio-warn) 14%,transparent);border:1px solid var(--bio-warn-border);color:var(--bio-warn);font-size:11px;'
       selfNote.textContent = t('struct.link.note.self')
 
       const error = makeErrorBox()
@@ -7865,18 +8186,250 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       linkDialogParts.inputs.UX.select?.()
     }
 
-    /** 创建草稿：两点来自 `clickDraw` 的 `confirm-link` effect。 */
-    const openLinkCreateDialog = (start, startRef, end, endRef) => {
-      openLinkDialog({
-        mode: 'create',
-        positions: [start, end],
-        startRef,
-        endRef,
+    /* ───────────── 连接属性浮窗（连续绘制用） ───────────── */
+
+    /**
+     * 构建连续绘制连接的属性浮窗：名称 + 6 个刚度。
+     *
+     * 与编辑弹窗（`buildLinkDialog`）分开：编辑仍保留"确定 / 取消"模态，
+     * 创建则一直在右上角，两点落点后直接按当前值创建并留在 link 模式。
+     */
+    const buildLinkCreatePanel = () => {
+      const dialog = document.createElement('div')
+      dialog.className = 'bio-vdraw-dialog bio-link-dialog'
+      applyStyle(
+        dialog,
+        PROPERTY_PANEL_STYLE + 'min-width:360px;max-width:min(440px,calc(100% - 32px));',
+      )
+      const title = document.createElement('div')
+      title.className = 'bio-link-title'
+      title.textContent = t('struct.link.dialog.properties')
+      applyStyle(
+        title,
+        'font-weight:600;font-size:13px;margin-bottom:8px;cursor:move;user-select:none;',
+      )
+      const hint = document.createElement('div')
+      hint.className = 'bio-link-panel-hint'
+      hint.textContent = t('struct.link.panel.hint')
+      applyStyle(hint, 'color:var(--bio-muted);font-size:11px;margin:0 0 8px;')
+      const nameInput = document.createElement('input')
+      nameInput.type = 'text'
+      nameInput.className = 'bio-link-name'
+      applyStyle(nameInput, INPUT_STYLE)
+      nameInput.placeholder = ''
+
+      const makeStiffnessGroup = (kind) => {
+        const group = document.createElement('div')
+        group.className = `bio-link-group bio-link-group-${kind}`
+        applyStyle(group, 'margin-top:8px;')
+        const heading = document.createElement('div')
+        applyStyle(heading, 'color:var(--bio-muted);margin-bottom:4px;')
+        heading.textContent =
+          kind === 'translation'
+            ? t('struct.link.field.translation')
+            : t('struct.link.field.rotation')
+        group.append(heading)
+        const row = document.createElement('div')
+        applyStyle(row, 'display:flex;gap:10px;')
+        const inputs = {}
+        for (const spec of LINK_AXES.filter((candidate) => candidate.kind === kind)) {
+          const cell = document.createElement('label')
+          applyStyle(cell, 'display:flex;flex-direction:column;gap:2px;flex:1 1 0;min-width:0;')
+          const axis = document.createElement('span')
+          axis.textContent = spec.axis
+          applyStyle(axis, 'color:var(--bio-muted);font-size:11px;')
+          const input = document.createElement('input')
+          input.type = 'number'
+          input.step = 'any'
+          input.min = '0'
+          input.value = '0'
+          input.className = `${LINK_AXIS_INPUT_CLASS}${spec.axis.toLowerCase()}`
+          input.dataset.axis = spec.axis
+          applyStyle(input, `${INPUT_STYLE}width:100%;box-sizing:border-box;`)
+          const unit = document.createElement('span')
+          unit.className = 'bio-link-unit'
+          unit.textContent = spec.unit
+          applyStyle(unit, 'color:var(--bio-text-dim);font-size:10.5px;')
+          cell.append(axis, input, unit)
+          row.append(cell)
+          inputs[spec.axis] = input
+        }
+        group.append(row)
+        return { group, inputs }
+      }
+
+      const translation = makeStiffnessGroup('translation')
+      const rotation = makeStiffnessGroup('rotation')
+      const zeroNote = document.createElement('div')
+      zeroNote.className = 'bio-link-note-zero'
+      zeroNote.textContent = t('struct.link.note.zero')
+      applyStyle(zeroNote, 'color:var(--bio-text-dim);font-size:11px;margin-top:8px;')
+      const error = makeErrorBox()
+      error.className = 'bio-link-error'
+      const footer = makeCloseFooter(() => {
+        pendingLinkCreate = null
+        cancelDraw()
       })
+      dialog.append(
+        title,
+        hint,
+        makeField(t('struct.link.dialog.name'), nameInput),
+        translation.group,
+        rotation.group,
+        zeroNote,
+        error,
+        footer.row,
+      )
+      const controls = [
+        nameInput,
+        ...Object.values(translation.inputs),
+        ...Object.values(rotation.inputs),
+      ]
+      for (const control of controls) {
+        control.addEventListener('input', () => {
+          setDisplay(error, 'none')
+          error.textContent = ''
+        })
+      }
+      dialog.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        pendingLinkCreate = null
+        cancelDraw()
+      })
+      makePanelDraggable(dialog)
+      return {
+        dialog,
+        nameInput,
+        inputs: { ...translation.inputs, ...rotation.inputs },
+        error,
+        footer,
+      }
+    }
+
+    /** 进入连接绘制时打开属性浮窗；名称和刚度保留，便于连续创建。 */
+    const openLinkCreatePanel = () => {
+      if (linkCreatePanel === null) {
+        linkCreateParts = buildLinkCreatePanel()
+        linkCreatePanel = linkCreateParts.dialog
+        wrapper.append(linkCreatePanel)
+      }
+      pendingLinkCreate = null
+      linkCreateParts.nameInput.value = ''
+      for (const spec of LINK_AXES) {
+        linkCreateParts.inputs[spec.axis].value = '0'
+      }
+      linkCreateParts.error.textContent = ''
+      setDisplay(linkCreateParts.error, 'none')
+      setDisplay(linkCreatePanel, 'block')
+    }
+
+    /**
+     * 连续创建连接：两点落点后直接按当前浮窗刚度创建，成功留在 link 模式。
+     *
+     * 与旧流程相同，先把两端坐标落成 joint，再创建 link；失败时在浮窗内
+     * 报错并回到待取端点态，避免像旧模态那样卡在 confirming。
+     */
+    const submitLinkCreate = async () => {
+      if (reportLocked('link')) return
+      if (drawSaving || pendingLinkCreate === null || linkCreateParts === null) return
+      const parts = linkCreateParts
+      const errorBox = parts.error
+      errorBox.textContent = ''
+      setDisplay(errorBox, 'none')
+      const draft = pendingLinkCreate
+      const startedState = drawState
+      const finishAttempt = (panelError, stateError = panelError) => {
+        pendingLinkCreate = null
+        if (panelError !== null) {
+          errorBox.textContent = panelError
+          setDisplay(errorBox, 'block')
+        }
+        if (drawState !== startedState) return
+        applyDrawState(
+          panelError === null
+            ? continueDrawMode(drawState)
+            : failDraw(continueDrawMode(drawState), stateError),
+        )
+      }
+      const parsed = stiffnessFromInputs(
+        LINK_AXES.map((spec) => parts.inputs[spec.axis].value),
+      )
+      if (!parsed.ok) {
+        finishAttempt(parsed.issues.map((issue) => issue.message).join('\n'))
+        return
+      }
+      drawSaving = true
+      try {
+        const created = await postDraw('/api/struct/joints', {
+          coords: draft.positions,
+        })
+        if (!created.ok) {
+          const message = issueTextOf(created.payload)
+          finishAttempt(message, t('struct.link.error.saveFailed', { reason: message }))
+          return
+        }
+        const jointIds = Array.isArray(created.payload?.joints)
+          ? created.payload.joints
+              .map((joint) => Number(joint?.id))
+              .filter((id) => Number.isInteger(id) && id > 0)
+          : []
+        if (jointIds.length !== 2) {
+          finishAttempt(t('struct.link.error.positions'))
+          return
+        }
+        let payload
+        try {
+          payload = createLinkPayload({
+            name: parts.nameInput.value,
+            jointIds,
+            stiffness: parsed.stiffness,
+          })
+        } catch (error) {
+          finishAttempt(error instanceof Error ? error.message : String(error))
+          return
+        }
+        const result = await postDraw('/api/struct/links', payload)
+        if (!result.ok) {
+          const message = issueTextOf(result.payload)
+          finishAttempt(message, t('struct.link.error.saveFailed', { reason: message }))
+          return
+        }
+        const id = Number(result.payload?.id)
+        pendingLinkCreate = null
+        await store.refreshDocument()
+        if (Number.isInteger(id) && id > 0) {
+          store.selectLink(id)
+          const link = (Array.isArray(store.document?.members) ? store.document.members : []).find(
+            (candidate) => candidate?.id === id && candidate?.kind === 'link',
+          )
+          if (link !== undefined) {
+            const warnings = danglingEndpointWarnings(store.document, link)
+            if (warnings.length > 0) {
+              showToast(
+                warnings.map((warning) => `${warning.code}\n${warning.message}`).join('\n\n'),
+                'warn',
+              )
+            }
+          }
+          if (draft.sameNode === true) showToast(t('struct.link.note.self'), 'warn')
+        }
+        if (drawState === startedState) applyDrawState(continueDrawMode(drawState))
+        notifyDraw(
+          Number.isInteger(id) && id > 0
+            ? t('struct.link.created', { id })
+            : t('struct.link.created', { id: '?' }),
+        )
+      } finally {
+        drawSaving = false
+      }
     }
 
     /** 编辑草稿：树上点击 / 属性面板按钮经窗口事件送进来。 */
     const openLinkEditDialog = (link) => {
+      // 编辑连接是模态操作：先退出正在进行的点画，避免属性浮窗被模态框遮住。
+      if (drawState.mode !== null) cancelDraw()
       // v7：Link 是 `members[].kind === 'link'`，两端由 joint id 解析。
       const points = memberPointList(store.document, link)
       if (points.length < 2) {
@@ -8166,6 +8719,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const closeDrawDialogs = () => {
       memberDialog.style.display = 'none'
+      if (autoSurfaceDialog !== null) {
+        autoSurfaceDialog.remove()
+        autoSurfaceDialog = null
+      }
       if (surfaceDialog !== null) {
         // 面构件对话框与连接对话框同一策略：打开时重建（标签跟当前语言），关闭即移除。
         surfaceDialog.remove()
@@ -8178,67 +8735,41 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         linkDialog = null
         linkDialogParts = null
       }
+      if (linkCreatePanel !== null) {
+        linkCreatePanel.remove()
+        linkCreatePanel = null
+        linkCreateParts = null
+      }
+      pendingLinkCreate = null
       drawDialogOpen = false
     }
 
-    /* ───────────── 面构件参数对话框（打开时重建 DOM） ───────────── */
-
-    /** 多边形面积（Newell / 2，与服务端同一算法）；点数不足 3 时为 0。 */
-    const polygonAreaOf = (points) => {
-      if (!Array.isArray(points) || points.length < 3) return 0
-      const origin = points[0]
-      let nx = 0
-      let ny = 0
-      let nz = 0
-      for (let index = 0; index < points.length; index += 1) {
-        const current = points[index]
-        const next = points[(index + 1) % points.length]
-        if (!Array.isArray(current) || !Array.isArray(next)) continue
-        const ax = current[0] - origin[0]
-        const ay = current[1] - origin[1]
-        const az = current[2] - origin[2]
-        const bx = next[0] - origin[0]
-        const by = next[1] - origin[1]
-        const bz = next[2] - origin[2]
-        nx += ay * bz - az * by
-        ny += az * bx - ax * bz
-        nz += ax * by - ay * bx
-      }
-      return Math.hypot(nx, ny, nz) / 2
-    }
-
-    /** 关闭面对话框并清掉待建角点（取消 = 回到绘制，不写文档）。 */
-    const cancelSurfaceDialog = () => {
-      closeDrawDialogs()
-      pendingSurface = null
-      applyDrawState(dismissDrawDialog(drawState))
-    }
+    /* ───────────── 面构件属性浮窗（进入绘制时建一次） ───────────── */
 
     /**
-     * 打开面构件参数对话框。
+     * 进入三角面 / 四角面绘制时打开属性浮窗。
      *
-     * 3 / 4 个角点已经确定：这里只让用户选面截面 / 材料 / 行为 / 名称。角点
-     * 几何本身不可在对话框里编辑（要改就 Esc 重画或建完在属性面板改角点坐标
-     * ——本轮只读；如实记录）。
+     * 浮窗常驻：3/4 个角点收满后直接按当前截面 / 材料 / 行为 / 名称创建，
+     * 创建成功仍在同一种面模式继续画。角点几何由点击决定；要改角点就 Esc
+     * 重画或建完在属性面板改。
      */
-    const openSurfaceDialog = (points) => {
+    const openSurfacePanel = (mode) => {
       const project = store.document
       if (project === null) {
-        applyDrawState(failDraw(drawState, t('struct.viewport.surface.no-document')))
+        applyDrawState(failDraw(exitDrawMode(), t('struct.viewport.surface.no-document')))
         return
       }
-      pendingSurface = { points: points.map((point) => [...point]) }
+      const limit = surfacePointLimit(mode) ?? 4
       const dialog = window.document.createElement('div')
       dialog.className = 'bio-vdraw-dialog bio-vdraw-dialog-surface'
-      applyStyle(dialog, DIALOG_STYLE)
+      applyStyle(dialog, PROPERTY_PANEL_STYLE)
       const title = window.document.createElement('div')
       title.textContent = t('struct.viewport.surface.dialog-title')
-      applyStyle(title, 'font-weight:600;font-size:13px;margin-bottom:8px;')
+      applyStyle(
+        title,
+        'font-weight:600;font-size:13px;margin-bottom:8px;cursor:move;user-select:none;',
+      )
       const shape = window.document.createElement('div')
-      shape.textContent =
-        t('struct.viewport.surface.shape', { count: String(points.length) }) +
-        ' · ' +
-        t('struct.viewport.surface.area', { area: polygonAreaOf(points).toFixed(2) })
       applyStyle(shape, 'margin:0 0 8px;color:var(--bio-muted);')
       const sectionSelect = window.document.createElement('select')
       applyStyle(sectionSelect, INPUT_STYLE)
@@ -8247,16 +8778,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         project.surfaceSections,
         (item) => `#${item.id} ${item.name}`,
       )
-      const materialSelect = window.document.createElement('select')
-      applyStyle(materialSelect, INPUT_STYLE)
-      fillSelect(materialSelect, project.materials, (item) => `#${item.id} ${item.name}`)
       const behaviorSelect = window.document.createElement('select')
       applyStyle(behaviorSelect, INPUT_STYLE)
-      // 三角面不允许 only-load（none）：给一个"选了就报错"的选项不是可编辑。
-      // 三角面：`none`（导荷按矩形四边推导）与 `tension-membrane`（只有四边形
-      // TL 膜）都不可选；四角面四个行为全给。
+      // 三角面命令只给可用的三种行为；四角面命令给全部，3 点 Enter 提前成
+      // 三角面时再由 Enter 路径校验 tension-membrane / none 不允许。
       const behaviors =
-        points.length === 3
+        limit === 3
           ? ['shell', 'plate', 'membrane']
           : ['shell', 'plate', 'membrane', 'tension-membrane', 'none']
       for (const behavior of behaviors) {
@@ -8272,21 +8799,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const hint = window.document.createElement('div')
       applyStyle(hint, 'margin:6px 0 0;color:var(--bio-text-dim);font-size:11px;')
       hint.textContent =
-        project.surfaceSections.length === 0 || project.materials.length === 0
-          ? t('struct.viewport.surface.no-defs')
-          : ''
+        project.surfaceSections.length === 0 ? t('struct.viewport.surface.no-defs') : ''
       const error = makeErrorBox()
-      // 把错误框挂到对话框节点上：submitSurface 里按角色取，不靠颜色选择器。
       dialog.bioErrorBox = error
-      const footer = makeDialogFooter(cancelSurfaceDialog, () => {
-        void submitSurface()
+      dialog.bioShape = shape
+      for (const control of [sectionSelect, behaviorSelect, nameInput]) {
+        control.addEventListener('change', () => {
+          setDisplay(error, 'none')
+          error.textContent = ''
+        })
+      }
+      const footer = makeCloseFooter(() => {
+        cancelDraw()
       })
-      dialog.bioConfirmButton = footer.confirm
       dialog.append(
         title,
         shape,
         makeField(t('struct.viewport.surface.section'), sectionSelect),
-        makeField(t('struct.viewport.surface.material'), materialSelect),
         makeField(t('struct.viewport.surface.behavior'), behaviorSelect),
         makeField(t('struct.viewport.surface.name'), nameInput),
         hint,
@@ -8295,32 +8824,85 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       )
       wrapper.append(dialog)
       surfaceDialog = dialog
-      showDrawDialog(dialog)
+      makePanelDraggable(dialog)
+      setDisplay(dialog, 'block')
+      dialog.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        cancelDraw()
+      })
+      syncSurfacePanelReadout()
     }
 
-    /** 提交面构件创建；失败**留在绘制态**与对话框，用户改完定义可直接重试。 */
+    /** 面浮窗的角点 / 面积读数：已收角点 + 当前光标预览（与服务端同一算法）。 */
+    const syncSurfacePanelReadout = () => {
+      if (surfaceDialog === null) return
+      const shape = surfaceDialog.bioShape
+      if (shape === null || shape === undefined) return
+      const preview = surfaceDrawPreview(drawState)
+      const picked = Array.isArray(drawState.points) ? drawState.points.length : 0
+      shape.textContent =
+        t('struct.viewport.surface.shape', {
+          count: String(preview === undefined ? picked : preview.count),
+        }) +
+        ' · ' +
+        t('struct.viewport.surface.area', {
+          area: preview === undefined ? '—' : preview.area.toFixed(2),
+        })
+    }
+
+    /** 读取浮窗当前面行为；浮窗已关闭时给 shell。 */
+    const surfacePanelBehavior = () => {
+      if (surfaceDialog === null) return 'shell'
+      const select = surfaceDialog.querySelectorAll('select')[1]
+      return typeof select?.value === 'string' && select.value !== '' ? select.value : 'shell'
+    }
+
+    /** 三角面（3 角点）是否允许该面行为；四角面全允许。 */
+    const surfaceBehaviorAllowed = (behavior, cornerCount) =>
+      !(cornerCount === 3 && (behavior === 'tension-membrane' || behavior === 'none'))
+
+    /** 提交面构件创建；成功 / 失败都回到待取角点态，留在原命令继续画。 */
     const submitSurface = async () => {
       if (reportLocked('draw')) return
       if (drawSaving || pendingSurface === null || surfaceDialog === null) return
-      const selects = surfaceDialog.querySelectorAll('select')
+      const dialog = surfaceDialog
+      const selects = dialog.querySelectorAll('select')
       const sectionId = String(selects[0]?.value ?? '').trim()
-      const materialId = String(selects[1]?.value ?? '').trim()
-      const behavior = String(selects[2]?.value ?? 'shell')
-      const nameInput = surfaceDialog.querySelector('input[type="text"]')
+      const behavior = String(selects[1]?.value ?? 'shell')
+      const nameInput = dialog.querySelector('input[type="text"]')
       const name = typeof nameInput?.value === 'string' ? nameInput.value.trim() : ''
-      const errorBox = surfaceDialog.bioErrorBox
+      const errorBox = dialog.bioErrorBox
       const showError = (message) => {
         if (errorBox === null || errorBox === undefined) return
         errorBox.textContent = message
-        errorBox.style.display = 'block'
+        setDisplay(errorBox, 'block')
       }
-      if (sectionId === '' || materialId === '') {
-        showError(t('struct.viewport.surface.select-defs'))
+      const startedState = drawState
+      const finishAttempt = (panelError, stateError = panelError) => {
+        pendingSurface = null
+        if (panelError !== null) showError(panelError)
+        if (drawState !== startedState) return
+        applyDrawState(
+          panelError === null
+            ? continueDrawMode(drawState)
+            : failDraw(continueDrawMode(drawState), stateError),
+        )
+      }
+      if (errorBox !== null && errorBox !== undefined) {
+        setDisplay(errorBox, 'none')
+        errorBox.textContent = ''
+      }
+      if (sectionId === '') {
+        finishAttempt(t('struct.viewport.surface.select-defs'))
         return
       }
-      const confirmButton = surfaceDialog.bioConfirmButton ?? null
+      if (!surfaceBehaviorAllowed(behavior, pendingSurface.points.length)) {
+        finishAttempt(t('struct.draw.surface-behavior-triangle'))
+        return
+      }
       drawSaving = true
-      if (confirmButton !== null) confirmButton.disabled = true
       try {
         const result = await postDraw('/api/struct/members', {
           action: 'create',
@@ -8328,38 +8910,315 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             kind: 'surface',
             corners: pendingSurface.points,
             sectionId,
-            materialId,
             ...(behavior === 'shell' ? {} : { surface: { behavior } }),
             ...(name === '' ? {} : { name }),
           },
         })
         if (!result.ok) {
-          showError(issueTextOf(result.payload))
-          applyDrawState(
-            failDraw(
-              drawState,
-              t('struct.viewport.surface.create-failed', {
-                message: issueTextOf(result.payload),
-              }),
-            ),
-          )
+          const message = issueTextOf(result.payload)
+          finishAttempt(message, t('struct.viewport.surface.create-failed', { message }))
           return
         }
         const id = Number(result.payload?.id)
-        closeDrawDialogs()
         pendingSurface = null
         if (Number.isInteger(id) && id > 0) store.select({ kind: 'member', id })
         await store.scheduleGeometryRefresh()
-        applyDrawState(exitDrawMode())
+        if (drawState === startedState) applyDrawState(continueDrawMode(drawState))
         notifyDraw(
           Number.isInteger(id) && id > 0
             ? t('struct.viewport.surface.created-id', { id })
             : t('struct.viewport.surface.created'),
         )
       } finally {
-        if (confirmButton !== null) confirmButton.disabled = false
         drawSaving = false
       }
+    }
+
+    /* ───────────── 自动成面：从选中框架的 3 / 4 边环生成面 ───────────── */
+
+    /** 自动成面浮窗的关闭（只清自己，不影响绘制态）。 */
+    const closeAutoSurfaceDialog = () => {
+      if (autoSurfaceDialog === null) return
+      autoSurfaceDialog.remove()
+      autoSurfaceDialog = null
+      drawDialogOpen = false
+    }
+
+    /**
+     * 打开自动成面浮窗。
+     *
+     * 与手动面绘制共用同一套字段（面截面 / 面行为 / 名称），但候选角点已经由
+     * 选中框架的环算好，不再需要点画；因此底部按钮文案直接是「生成」（候选数量
+     * 已写在浮窗摘要里）。一次
+     * 提交到 `members/batch-create`（传入已有节点 id，不新建节点），服务端
+     * 一次事务落库，撤销一次即可全部回退。
+     *
+     * @param {{selectedFrameCount:number, candidates:Array<{shape:'triangle'|'quad', jointIds:number[], points:number[][]}>}} found
+     */
+    const openAutoSurfacePanel = (found) => {
+      const project = store.document
+      if (project === null) return
+      const candidates = found.candidates
+      const triangles = candidates.filter((candidate) => candidate.shape === 'triangle').length
+      const quads = candidates.length - triangles
+      const hasTriangles = triangles > 0
+      const dialog = window.document.createElement('div')
+      dialog.className = 'bio-vdraw-dialog bio-vdraw-dialog-auto-surface'
+      applyStyle(dialog, PROPERTY_PANEL_STYLE)
+      const title = window.document.createElement('div')
+      title.textContent = t('struct.viewport.auto-surface.dialog-title')
+      applyStyle(
+        title,
+        'font-weight:600;font-size:13px;margin-bottom:8px;cursor:move;user-select:none;',
+      )
+      const summary = window.document.createElement('div')
+      applyStyle(summary, 'margin:0 0 8px;color:var(--bio-muted);line-height:1.5;')
+      summary.textContent = t('struct.viewport.auto-surface.summary', {
+        members: found.selectedFrameCount,
+        total: candidates.length,
+        triangles,
+        quads,
+      })
+
+      const sectionSelect = window.document.createElement('select')
+      applyStyle(sectionSelect, INPUT_STYLE)
+      fillSelect(
+        sectionSelect,
+        project.surfaceSections,
+        (item) => `#${item.id} ${item.name}`,
+      )
+      const behaviorSelect = window.document.createElement('select')
+      applyStyle(behaviorSelect, INPUT_STYLE)
+      // 三角面不接受 tension-membrane / none（与服务端校验、手动三角面命令一致）。
+      // 只有四边形候选时才开放全部行为。
+      const behaviors = hasTriangles
+        ? ['shell', 'plate', 'membrane']
+        : ['shell', 'plate', 'membrane', 'tension-membrane', 'none']
+      for (const behavior of behaviors) {
+        const option = window.document.createElement('option')
+        option.value = behavior
+        option.textContent = t(`struct.viewport.surface.behavior-${behavior}`)
+        behaviorSelect.append(option)
+      }
+      const nameInput = window.document.createElement('input')
+      nameInput.type = 'text'
+      nameInput.placeholder = t('struct.viewport.surface.name')
+      applyStyle(nameInput, INPUT_STYLE)
+      const hint = window.document.createElement('div')
+      applyStyle(hint, 'margin:6px 0 0;color:var(--bio-text-dim);font-size:11px;')
+      hint.textContent =
+        project.surfaceSections.length === 0
+          ? t('struct.viewport.surface.no-defs')
+          : candidates.length > 1
+            ? t('struct.viewport.auto-surface.name-hint', { count: candidates.length })
+            : ''
+      const error = makeErrorBox()
+      const showError = (message) => {
+        error.textContent = message
+        setDisplay(error, 'block')
+      }
+      const clearError = () => {
+        setDisplay(error, 'none')
+        error.textContent = ''
+      }
+      for (const control of [sectionSelect, behaviorSelect, nameInput]) {
+        control.addEventListener('change', clearError)
+      }
+
+      let generating = false
+      const footer = makeDialogFooter(
+        () => {
+          if (!generating) closeAutoSurfaceDialog()
+        },
+        () => {
+          void submitAutoSurface()
+        },
+      )
+      const cancelButton = footer.row.querySelector('button')
+      if (cancelButton !== null) cancelButton.disabled = false
+      const generateButton = footer.confirm
+      const idleLabel = t('struct.viewport.auto-surface.generate')
+      generateButton.textContent = idleLabel
+
+      const setBusy = (busy) => {
+        generating = busy
+        generateButton.disabled = busy
+        if (cancelButton !== null) cancelButton.disabled = busy
+        generateButton.textContent = busy
+          ? t('struct.viewport.auto-surface.generating', {
+              total: candidates.length,
+            })
+          : idleLabel
+      }
+
+      const submitAutoSurface = async () => {
+        if (generating) return
+        if (reportLocked('draw')) return
+        const sectionId = String(sectionSelect.value ?? '').trim()
+        const behavior = String(behaviorSelect.value ?? 'shell')
+        const name = typeof nameInput.value === 'string' ? nameInput.value.trim() : ''
+        clearError()
+        if (sectionId === '') {
+          showError(t('struct.viewport.surface.select-defs'))
+          return
+        }
+        if (!behaviors.includes(behavior)) {
+          showError(t('struct.draw.surface-behavior-triangle'))
+          return
+        }
+
+        const historyLabel = t('struct.viewport.auto-surface.history-label', {
+          count: candidates.length,
+        })
+        const historyGroup = newHistoryGroup()
+        const reversalIndices = autoSurfaceReversalIndices(candidates)
+        const members = candidates.map((candidate) => ({
+          kind: 'surface',
+          joints: candidate.jointIds,
+          sectionId,
+          ...(behavior === 'shell' ? {} : { surface: { behavior } }),
+          ...(name === '' ? {} : { name }),
+        }))
+        setBusy(true)
+        try {
+          const result = await postDraw('/api/struct/members/batch-create', {
+            members,
+            historyLabel,
+            historyGroup,
+          })
+          if (!result.ok) {
+            showError(t('struct.viewport.auto-surface.failed', { message: issueTextOf(result.payload) }))
+            return
+          }
+          const createdIds = Array.isArray(result.payload?.ids)
+            ? result.payload.ids.filter((id) => Number.isInteger(id) && id > 0)
+            : []
+          const reversalIds =
+            createdIds.length === candidates.length
+              ? reversalIndices
+                  .map((index) => createdIds[index])
+                  .filter((id) => Number.isInteger(id) && id > 0)
+              : []
+          try {
+            await store.scheduleGeometryRefresh()
+          } catch (error) {
+            console.warn('[bio-demo] 自动成面后刷新几何失败', error)
+          }
+          // 先选中待反转集合，再一次请求批量反转。反向请求也属于本次自动成面：
+          // 即使浮窗在请求期间被 Esc 关闭，也把方向校正做完，只跳过选择/提示。
+          if (reversalIds.length > 0) {
+            const dialogStillOpen = autoSurfaceDialog === dialog
+            if (dialogStillOpen) {
+              store.selectMany({ members: reversalIds, nodes: [] }, { mode: 'replace' })
+            }
+            const reverseResult = await postDraw('/api/struct/members/reverse', {
+              ids: reversalIds,
+              historyGroup,
+            })
+            if (!reverseResult.ok) {
+              const message = issueTextOf(reverseResult.payload)
+              if (autoSurfaceDialog === dialog) {
+                // 创建已经落库，不能留着浮窗让用户再点一次「生成」重复建面；
+                // 待反转面已选中，可直接用「反转局部轴」手动补做。
+                closeAutoSurfaceDialog()
+                toastView.show(
+                  t('struct.viewport.auto-surface.reverse-failed', {
+                    count: createdIds.length,
+                    message,
+                  }),
+                  'error',
+                )
+              } else {
+                console.warn('[bio-demo] 自动成面后自动反转局部轴失败', message)
+              }
+              return
+            }
+            try {
+              await store.scheduleGeometryRefresh()
+            } catch (error) {
+              console.warn('[bio-demo] 自动成面反转局部轴后刷新几何失败', error)
+            }
+          }
+          // 对话框在批量请求期间被 Esc 关闭：面已创建，但不改当前选择、不再弹
+          // 成功提示；用户仍可用一次 undo 回退整批。
+          if (autoSurfaceDialog !== dialog) return
+          if (createdIds.length > 0) {
+            store.selectMany({ members: createdIds, nodes: [] }, { mode: 'replace' })
+          }
+          closeAutoSurfaceDialog()
+          toastView.show(
+            reversalIds.length > 0
+              ? t('struct.viewport.auto-surface.created-reversed', {
+                  count: createdIds.length,
+                  triangles,
+                  quads,
+                  reversed: reversalIds.length,
+                })
+              : t('struct.viewport.auto-surface.created', {
+                  count: createdIds.length,
+                  triangles,
+                  quads,
+                }),
+            'info',
+          )
+        } finally {
+          // 只有浮窗仍在（失败 0 个面，或异常）时才恢复按钮；成功已经自行关闭。
+          if (autoSurfaceDialog === dialog) {
+            setBusy(false)
+          }
+        }
+      }
+
+      dialog.append(
+        title,
+        summary,
+        makeField(t('struct.viewport.surface.section'), sectionSelect),
+        makeField(t('struct.viewport.surface.behavior'), behaviorSelect),
+        makeField(t('struct.viewport.surface.name'), nameInput),
+        hint,
+        error,
+        footer.row,
+      )
+      wrapper.append(dialog)
+      autoSurfaceDialog = dialog
+      makePanelDraggable(dialog)
+      setDisplay(dialog, 'block')
+      drawDialogOpen = true
+    }
+
+    /** 功能区「自动成面」入口：读当前选择集，算候选环，没有就不打开浮窗。 */
+    const runAutoSurface = () => {
+      if (store.document === null) {
+        return {
+          changed: false,
+          message: t('struct.viewport.auto-surface.no-document'),
+        }
+      }
+      const selected = Array.isArray(store.selectedMembers) ? store.selectedMembers : []
+      if (selected.length === 0) {
+        return {
+          changed: false,
+          message: t('struct.viewport.auto-surface.no-selection'),
+        }
+      }
+      const found = findAutoSurfaceCandidates(store.document, selected)
+      if (found.selectedFrameCount < 3) {
+        return {
+          changed: false,
+          message: t('struct.viewport.auto-surface.need-frames'),
+        }
+      }
+      if (found.candidates.length === 0) {
+        return {
+          changed: false,
+          message: t('struct.viewport.auto-surface.no-cycles'),
+        }
+      }
+      // 自动成面不是绘制态：先结束当前点画 / 关闭其它属性浮窗，再开自己的。
+      if (drawState.mode !== null) applyDrawState(exitDrawMode())
+      else closeDrawDialogs()
+      openAutoSurfacePanel(found)
+      return { changed: true, message: '' }
     }
 
     /* ───────────── HTTP / 提示 / 状态应用 ───────────── */
@@ -8935,14 +9794,35 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       } else {
         hideSnapMarker()
       }
+      syncMemberLengthInput()
+      syncSurfacePanelReadout()
       updateDrawPrompt()
       requestRender()
+    }
+
+    /** 进入有属性的绘制模式时打开常驻属性浮窗（节点等无属性模式不打开）。 */
+    const openDrawPropertyPanel = (mode) => {
+      if (mode === DRAW_MODES.member) {
+        openMemberPanel('frame')
+        return
+      }
+      if (mode === DRAW_MODES.cable) {
+        openMemberPanel('cable')
+        return
+      }
+      if (surfacePointLimit(mode) !== undefined) {
+        openSurfacePanel(mode)
+        return
+      }
+      if (mode === DRAW_MODES.link) {
+        openLinkCreatePanel()
+      }
     }
 
     /**
      * 应用一个状态快照（状态不可变；这里只做副作用）。
      *
-     * 进入 / 离开绘制态时同步 OrbitControls 左键与对话框——这是"绘制态与选择态
+     * 进入 / 离开绘制态时同步 OrbitControls 左键与属性浮窗——这是"绘制态与选择态
      * 互斥"的唯一落点：绘制时左键既不旋转、也不触发选中（`onPointerUp` 提前返回）。
      * 左键归属由 `applyMouseButtons` 统一算（绘制态 → LEFT = null），不在这里
      * 手写 PAN/ROTATE，避免两个地方各自维护一份映射。
@@ -8953,9 +9833,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         closeDrawDialogs()
         pendingMember = null
         pendingLink = null
+        pendingLinkCreate = null
         pendingSurface = null
       }
       drawState = next
+      if (next.mode !== before) openDrawPropertyPanel(next.mode)
       // 进入 / 退出绘制态时丢掉悬停捕捉：绘制标记由 `renderDraw()` 从
       // `drawState.cursor` 统一画，空闲标记不能和它同时挂在画布上。
       if (next.mode !== before) hoverSnap = null
@@ -9603,11 +10485,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const handleDrawEffect = (effect) => {
       if (effect === null || typeof effect !== 'object') return
       if (effect.type === 'confirm-member') {
-        openMemberDialog(effect.start, effect.end, effect.mode)
+        pendingMember = {
+          start: [...effect.start],
+          end: [...effect.end],
+          kind: memberKind.value === 'cable' ? 'cable' : 'frame',
+        }
+        void submitMember()
         return
       }
       if (effect.type === 'confirm-surface') {
-        openSurfaceDialog(effect.points)
+        pendingSurface = { points: effect.points.map((point) => [...point]) }
+        void submitSurface()
         return
       }
       if (effect.type === 'create-node') {
@@ -9615,7 +10503,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       if (effect.type === 'confirm-link') {
-        openLinkCreateDialog(effect.start, effect.startRef, effect.end, effect.endRef)
+        pendingLinkCreate = {
+          positions: [effect.start, effect.end],
+          sameNode: effect.sameNode === true,
+        }
+        void submitLinkCreate()
       }
     }
 
@@ -10170,10 +11062,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 菜单增加视图动作后可能比旧三项高；按实际尺寸再把底 / 右边拉回视口。
       const bounds = menu.getBoundingClientRect()
       if (bounds.bottom > rect.bottom - 4) {
-        menu.style.top = `${Math.max(4, rect.height - bounds.height - 4)}px`
+        menu.style.setProperty('top', `${Math.max(4, rect.height - bounds.height - 4)}px`)
       }
       if (bounds.right > rect.right - 4) {
-        menu.style.left = `${Math.max(4, rect.width - bounds.width - 4)}px`
+        menu.style.setProperty('left', `${Math.max(4, rect.width - bounds.width - 4)}px`)
       }
     }
     const onContextMenu = (event) => {
@@ -10516,13 +11408,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       // F4：还原视图（P304）。与 F（缩放到全部）、M/W/1/2/3 不冲突；
-      // 清附加显示 + fit all，回执与功能区大按钮同一句词条。
+      // 只清附加显示，保持当前相机视角，回执与功能区大按钮同一句词条。
       if (event.key === 'F4') {
         event.preventDefault()
         const result = resetView()
         toastView.show(
-          result.fitted ? t('struct.view.reset.done') : t('struct.view.reset.no-model'),
-          result.fitted ? 'info' : 'warn',
+          result.available ? t('struct.view.reset.done') : t('struct.view.reset.no-model'),
+          result.available ? 'info' : 'warn',
         )
         return
       }
@@ -10546,6 +11438,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 面绘制：3 点后 Enter 完成三角面 / 4 点后 Enter 完成四角面。
         const completed = completeSurfaceDraw(drawState)
         if (completed.effect.type === 'confirm-surface') {
+          // 四角面命令允许 3 点 Enter 提前成三角面；但三角面不接受
+          // tension-membrane / none。保留已点角点，让用户改行为或继续点第 4 点。
+          if (
+            !surfaceBehaviorAllowed(
+              surfacePanelBehavior(),
+              completed.effect.points.length,
+            )
+          ) {
+            event.preventDefault()
+            const message = t('struct.draw.surface-behavior-triangle')
+            if (surfaceDialog !== null) {
+              const errorBox = surfaceDialog.bioErrorBox
+              if (errorBox !== null && errorBox !== undefined) {
+                errorBox.textContent = message
+                setDisplay(errorBox, 'block')
+              }
+            }
+            applyDrawState({ ...drawState, error: message })
+            return
+          }
           event.preventDefault()
           applyDrawState(completed.state)
           handleDrawEffect(completed.effect)
@@ -10663,9 +11575,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           !(event.target instanceof HTMLButtonElement)
         ) {
           event.preventDefault()
-          if (memberDialog.style.display !== 'none') void submitMember()
-          else if (surfaceDialog !== null && surfaceDialog.style.display !== 'none') void submitSurface()
-          else if (linkDialog !== null && linkDialog.style.display !== 'none') void submitLink()
+          // 构件 / 面的属性是常驻浮窗，Enter 不再提交它们；这里只剩连接
+          // 编辑弹窗（模态）的确定键。
+          if (linkDialog !== null && linkDialog.style.display !== 'none') void submitLink()
           return
         }
       }
@@ -10740,7 +11652,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       buckling: undefined,
       modeOrder: undefined,
       resultStep: undefined,
-      timeHistories: undefined,
       viewResetRevision: 0,
       inactive: '',
       hidden: '',
@@ -10836,6 +11747,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 锁定的楼层（那层在新模型里可能根本不存在）。
       const workspaceChanged = store.workspaceId !== lastWorkspaceId
       lastWorkspaceId = store.workspaceId
+      // 打开 / 切换工作区：允许新模型做一次初始取景（几何可能稍后才到，
+      // 所以标记留到 rebuildModel 真正拿到 geometry 时再消费）。
+      if (workspaceChanged) pendingModelFit = true
       if (workspaceChanged) {
         const reset = workplaneState.axis !== 'xy' || workplaneState.zMillimetres !== 0
         workplaneState = { axis: 'xy', zMillimetres: 0 }
@@ -10876,6 +11790,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         : 0
       const cameraReset = resetRevision !== last.viewResetRevision
       const unitsChanged = unitSystemRevision !== last.unitSystemRevision
+      // 坐标读数也属于单位系统的显示层：数值和单位标签都要立即换，不能等鼠标
+      // 再动一下才更新。
+      if (unitsChanged) updateCursorReadout()
       // 投影（透视 / 轴测）：store 是偏好真相源（功能区标题/勾选态从它现读），
       // 视口负责把变化落到相机。命令路径也会先切相机再写 store，这里的
       // `applyProjectionMode` 是幂等的，不会把视图再改一次。
@@ -10902,9 +11819,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const modalChanged = store.modal !== last.modal
       const bucklingChanged = store.buckling !== last.buckling
       const modeOrderChanged = store.modeOrder !== last.modeOrder
-      // 时程步：换帧与换一份时程历史都必须重建变形图（同一个下拉驱动）。
+      // 时程步：换帧必须重建变形图（同一个下拉驱动）。时程历史本身随
+      // solution / 当前工况走，已由 solutionChanged / caseChanged 覆盖。
       const resultStepChanged = store.resultStep !== last.resultStep
-      const timeHistoriesChanged = store.timeHistories !== last.timeHistories
       // Phase 2：把 store 的选择同步进内核状态机。点选/框选走
       // `viewportSelection.apply()` 后写回 store；模型树/命令/快捷键直接写
       // store，所以这里反向同步成同一份（内核永不反向调用 store，不会成环）。
@@ -11008,7 +11925,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         buckling: store.buckling,
         modeOrder: store.modeOrder,
         resultStep: store.resultStep,
-        timeHistories: store.timeHistories,
         viewResetRevision: resetRevision,
         inactive: inactiveKey,
         hidden: hiddenSignature,
@@ -11069,7 +11985,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           bucklingChanged ||
           modeOrderChanged ||
           resultStepChanged ||
-          timeHistoriesChanged ||
           unitsChanged ||
           // 通用结果云图：provider 数据换了（验算重跑 / 结果作废 / 换提供者）
           // 要重算色条标题与提示；顶点色由随后的 `repaintWireCloud` 重写。
@@ -11260,7 +12175,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           ((1 - projected.y) / 2) * canvas.clientHeight,
         ]
       })()
-      const legend = deformationLegend
+      // 模态与位移共用变形视图：诊断里的图例节点数/范围取当前真正画出的
+      // 那一种（模态色标没有物理位移范围，沿用它自己的无量纲 range）。
+      const legend = deformationLegend ?? modeLegend
       const colorbarInfo = overlayProvider.colorbarInfo()
       return {
         // P315 可见性联动：结果层对象数 / 图例 / 颜色条状态（验收直接读）。
@@ -11314,6 +12231,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           .filter((object) => object.isMesh === true && object.userData?.plate === true)
           .slice(0, 6)
           .map((object) => ({
+            memberId: object.userData?.memberId ?? null,
             vertexColors: object.material?.vertexColors === true,
             color:
               object.material?.color !== undefined
@@ -11324,6 +12242,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             transparent: object.material?.transparent === true,
             opacity: typeof object.material?.opacity === 'number' ? object.material.opacity : 1,
             depthWrite: object.material?.depthWrite !== false,
+            // 填充 / 半透明面必须双面：从板/墙下方看也不能消失。
+            side:
+              object.material?.side === THREE.DoubleSide
+                ? 'double'
+                : object.material?.side === THREE.BackSide
+                  ? 'back'
+                  : 'front',
           })),
         // 框架批次的 uuid：切面显示模式**不能**重建框架（10 万构件是秒级成本）。
         frameBatchUuid: wireObjects.members?.object.uuid ?? null,
@@ -11492,7 +12417,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return {
         width,
         height,
-        // 相机（P304「还原视图」验收用）：fit all 之后 target 应落在包围盒中心。
+        // 相机（P304「还原视图」验收用）：还原只清显示，不改相机。
         camera: viewportCameraSnapshot(),
         // 隐藏过滤的只读证据：与 `rebuildModel` 用的是同一个
         // `hiddenMemberSet()`（显式隐藏 ∪ 整类显示模式隐藏），
@@ -11654,7 +12579,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           barWidth: overlayProvider.colorbarInfo()?.barWidth ?? 0,
         },
         colorbarText: overlayProvider.colorbarInfo()?.text ?? '',
-        hoverText: readoutHint.textContent,
+        hoverText: resultColorHoverText() ?? '',
         hoverMemberId,
         wireBatchCount: batch === null ? 0 : 1,
         wireMemberCount: batch === null ? 0 : batch.count,
@@ -11704,15 +12629,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     })
 
     /**
-     * 「还原视图」：清掉所有附加显示并把相机 fit all（P304）。
-     *
-     * store 负责"清哪些状态"（`resetViewExtras`，一次 emit）；视口只补最后
-     * 一步相机。选择不动——只还原画面，不改变"我选了谁"。
+     * 「还原视图」：清掉所有附加显示；**相机保持当前视角**（2026-12-21
+     * 用户裁决，F4 不再 fit all）。`available` 只报告有没有可画的模型，
+     * 供功能区 / F4 回执区分成功与"没有可还原的模型"。
      */
     const resetView = () => {
       const changed = store.resetViewExtras?.() === true
-      const fitted = fitToView('all', true)
-      return { changed, fitted }
+      const available = boundsOf(pickables) !== null
+      return { changed, available }
     }
 
     /**
@@ -11789,6 +12713,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }),
       toggleDraw: (mode) => toggleDraw(mode),
       drawState: () => drawState,
+      autoSurface: () => runAutoSurface(),
       // ADR-0070 M2：轴线命令栈的视口入口（命令 provider 唯一依赖的窄接口）。
       beginAxisCommand: (commandId, callbacks) => beginAxisCommand(commandId, callbacks),
       axisDrawState: () => axisDrawStateSnapshot(),

@@ -233,9 +233,28 @@ export function toggleDrawMode(state, mode) {
   }
 }
 
-/** 退出绘制态（Esc / 右键 / 成功创建构件后）。幂等。 */
+/** 退出绘制态（Esc / 右键 / 关闭属性浮窗）。幂等。 */
 export function exitDrawMode() {
   return createDrawState()
+}
+
+/**
+ * 一次对象创建成功后，开始同一模式的下一轮绘制。
+ *
+ * 属性浮窗是常驻的：对象创建后仍留在当前模式（框架 / 索 / 面 / 连接），
+ * 只清掉已收的起点与角点。Esc、再次点同一命令或关闭浮窗才退出。
+ * 保留 `cursor`，避免鼠标没动时捕捉标记闪一下。
+ */
+export function continueDrawMode(state) {
+  if (state === null || typeof state !== 'object' || state.mode === null) {
+    return createDrawState()
+  }
+  return {
+    ...createDrawState(),
+    mode: state.mode,
+    stage: DRAW_STAGES.awaitingStart,
+    cursor: state.cursor ?? null,
+  }
 }
 
 /** 鼠标移动：记录吸附结果，并清掉上一次错误（用户已经在继续操作）。 */
@@ -250,7 +269,7 @@ export function moveDrawCursor(state, snap) {
  * @returns {{state:object, effect:object}}
  *   `effect.type`：
  *   - `'start-member'`：构件起点已确定，进入等终点；
- *   - `'confirm-member'`：两点已确定，视口应弹参数对话框；
+ *   - `'confirm-member'`：两点已确定，视口按当前属性浮窗立即创建；
  *   - `'create-node'`：视口应立即 POST 一个孤立节点；
  *   - `'reject'`：这一次点击不合法（`effect.message` 是给提示条的原话）。
  */
@@ -361,7 +380,8 @@ export function clickDraw(state, snap) {
 /**
  * 面绘制：收一个角点。
  *
- * 3 点模式收满 3 个、4 点模式收满 4 个即进入 `confirming` 并弹参数对话框；
+ * 3 点模式收满 3 个、4 点模式收满 4 个即进入 `confirming`，视口按当前
+ * 属性浮窗立即创建，创建成功后留在本模式继续画；
  * 四角面在只点了 3 个点时可以按 **Enter** 提前完成成三角面（见
  * {@link completeSurfaceDraw}）——"3 点自动成三角、4 点成四边"是用户手感的
  * 核心，所以不逼用户为三角面另选一个命令。
@@ -512,7 +532,7 @@ export function dismissDrawDialog(state) {
   return { ...state, stage: DRAW_STAGES.awaitingStart, error: null }
 }
 
-/** 构件参数对话框打开时是否允许移动光标更新橡皮筋（不该移动）。 */
+/** 创建请求在途（stage=confirming）时不允许移动光标更新橡皮筋。 */
 export function isConfirming(state) {
   return state !== null && typeof state === 'object' && state.stage === DRAW_STAGES.confirming
 }
@@ -576,7 +596,10 @@ export function drawPrompt(state) {
       }
     }
     if (state.stage === DRAW_STAGES.confirming) {
-      return { message: t('struct.link.prompt.stiffness'), hint: t('struct.link.prompt.snap') }
+      return {
+        message: t('struct.link.prompt.stiffness'),
+        hint: t('struct.draw.prompt.confirm-hint'),
+      }
     }
     return {
       message: t('struct.link.prompt.end'),

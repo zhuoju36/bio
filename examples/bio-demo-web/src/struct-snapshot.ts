@@ -31,21 +31,12 @@
  * 只把数字标灰、却留着旧结果，等于换个地方继续展示过期数字。
  */
 
-import {
-  firstOutcomeOfKind,
-  staticResultOf,
-} from '@building-in-one/bio-struct-analysis'
 import type {
-  CaseResult,
   CheckResult,
   CheckSpec,
   DocumentIssue,
-  ElementCatenaryForce,
-  ElementCatenaryShape,
-  ElementTensionMembraneForce,
   ProjectDocument,
   ProjectDocumentV8,
-  Provenance,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
@@ -58,16 +49,10 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import type { DerivedSummary, DerivedWarning, DerivationCache } from './derived-warnings.ts'
 import { defaultDerivationCache, summarizeDerivation } from './derived-warnings.ts'
 import type { DerivationCacheKey, DerivationSource } from './derivation-cache.ts'
-import { endForcesOf } from './end-forces.ts'
-import type { SolvedLocalEndForces } from './end-forces.ts'
 import { definitionSummariesOf } from './struct-v8.ts'
 import type { SectionSummary } from './struct-v8.ts'
-import { solidStressSkipsOf, solidStressesOf } from './solid-stress.ts'
-import type { SolvedSolidStress } from './solid-stress.ts'
-import { bucklingResultOf, modalResultOf } from './modal-results.ts'
-import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
-import { serializeTimeHistories } from './time-history.ts'
-import type { SerializedTimeHistories } from './time-history.ts'
+import { serializeSolveResult } from './serialized-result.ts'
+import type { SerializedSolveResult } from './serialized-result.ts'
 import {
   axesGeometryOf,
 } from './struct-axes-api.ts'
@@ -78,103 +63,6 @@ import {
   readWorkbenchDocumentOf,
   readWorkbenchRevisionOf,
 } from './workbench-read.ts'
-
-/**
- * 一个工况的位移/反力/端力，已转成普通数组（`Float64Array` / `Uint32Array`
- * 不能直接进 JSON）。
- *
- * **缺省即"没算"，不是"为零"**：每个字段只在求解器给出该量时出现，绝不补空表。
- * 端力列显示 `—` 的正确含义是"求解器没导出端力"，而不是"内力为零"。
- */
-export interface SerializedCaseResult {
-  readonly displacements?: readonly number[]
-  readonly reactions?: readonly number[]
-  /** 弹簧支座反力；口径见 `CaseResult.springForces`（与固定支座反力反号）。 */
-  readonly springForces?: readonly number[]
-  readonly mass?: readonly number[]
-  /**
-   * 逐单元端力表（CSR 切段）；形状与 `/api/solve` 的 `localEndForces` **逐字段相同**，
-   * 都由 `end-forces.ts` 的 {@link endForcesOf} 产出——界面构件表的
-   * `N / V_y / V_z / T / M_y / M_z` 六列就靠这份数据，两处规则不能各写一份。
-   */
-  readonly localEndForces?: SolvedLocalEndForces
-  /** 非线性参考工况的逐单元端力（`bases/types` 逐段给口径）。 */
-  readonly globalEndForces?: SolvedLocalEndForces
-  /** 张拉膜结果（只有非线性静力的张拉膜会输出）；缺省 = 没有，不是零。 */
-  readonly tensionMembraneForces?: readonly ElementTensionMembraneForce[]
-  /** 悬链线索结果（只有非线性静力的 cable 会输出）；缺省 = 模型没有索 / 后处理未给。 */
-  readonly catenaryForces?: readonly ElementCatenaryForce[]
-  /** 悬链线索真实索形采样点（全局、未放大）；缺省 = 后端没提供，不能当作直线。 */
-  readonly catenaryShapes?: readonly ElementCatenaryShape[]
-  /**
-   * 实体单元应力（P5.1）：只在单工况线性静力结果里出现。
-   *
-   * 缺省 = 没有该结果（组合不叠加应力 / 非静力路径 / 模型无实体），不是零。
-   * 与 `/api/solve` 的 `SolvedCase.solidStresses` 同一口径，共用
-   * `solid-stress.ts` 的序列化器。
-   */
-  readonly solidStresses?: readonly SolvedSolidStress[]
-  /**
-   * 零刚度自动约束的全局自由度编号（P4.1 纯板 / 纯膜）。
-   *
-   * 缺省 = 没有自动约束；界面必须据此提示（不能静默）。与 `/api/solve` 的
-   * `SolvedCase.autoConstrained` 同一口径，都由适配层从
-   * `CaseResult.autoConstrained` 转成普通数组。
-   */
-  readonly autoConstrained?: readonly number[]
-  /** 倾斜纯板 / 纯膜的自动节点局部基（P4.2；与 `/api/solve` 同一口径）。 */
-  readonly autoLocalAxes?: readonly { readonly node: number; readonly axes: readonly number[] }[]
-}
-
-/** 可序列化的求解结果。结构与 `SolveResult` 同形，只换了数组表示。 */
-export interface SerializedSolveResult {
-  readonly cases: Readonly<Record<string, SerializedCaseResult>>
-  /**
-   * 工况状态表（ADR-0024 §2：`not-run` / `finished` / `could-not-start` /
-   * `not-finished`）。P3 的工况树与结果选择器按它过滤：
-   * "有没有结果"不能靠 `cases` 反推——模态 / 反应谱 / 时程工况的结果不在
-   * `cases` 里，按静力结果判断会把它误报成"未运行"。
-   *
-   * 键来自文档（用户可写），读取方必须用 `Object.hasOwn`，不要用
-   * `statuses[name] !== undefined` 判存在。
-   */
-  readonly statuses: Readonly<Record<string, string>>
-  /**
-   * 未完成 / 未启动的工况原因（`finished` 的不出现在这里）。
-   *
-   * 界面把 `problems[name].message` 显示成状态徽标的 tooltip：用户要看到的是
-   * "为什么起不来"（前置未完成 / 续算链不可执行 / 未实现类型），不是状态码。
-   */
-  readonly problems: Readonly<Record<string, SerializedCaseProblem>>
-  /**
-   * 模态结果；缺省 = 这次不是模态分析（或求解器没有给出）。
-   *
-   * 模态 **没有工况**（整体特征值分析不按工况叠加）：此时 `cases` 是空对象是
-   * 正常状态，界面按 `modal` 存在与否切换结果面板的分支。
-   */
-  readonly modal?: SerializedModal
-  /** 屈曲结果；缺省 = 这次不是屈曲分析（或求解器没有给出）。`cases` 同样为空。 */
-  readonly buckling?: SerializedBuckling
-  /**
-   * 时程结果，**按工况名索引**；缺省 = 这次不是时程分析（或求解器没有给出）。
-   *
-   * 与 `/api/solve` 的同名字段共用 `time-history.ts` 的序列化器：键 = 工况名，
-   * `peak` 是界面唯一依赖的摘要，整条历史超过 2e6 个标量时不下发
-   * （`truncated: true` + 原因）。
-   *
-   * 写侧只发这张表；旧快照里的单条 `timeHistory` 由客户端读取侧兼容
-   * （`results.js` 在 `timeHistories` 缺失时回退），不在这里补两份。
-   */
-  readonly timeHistories?: SerializedTimeHistories
-  readonly provenance: Provenance
-}
-
-/** 一条工况问题（状态 + 机器可读原因 + 人读消息）。 */
-export interface SerializedCaseProblem {
-  readonly status: string
-  readonly code: string
-  readonly message: string
-}
 
 /**
  * 可序列化的一次求解记录。
@@ -279,6 +167,14 @@ export interface StructSnapshot {
    */
   readonly memberToElements?: Readonly<Record<string, readonly number[]>>
   /**
+   * 分析结点 id 按结果数组顺序（position = result index，0 起）。
+   *
+   * 结果数组的位移 / 反力按分析结点顺序排列；结点 id（joint id）可能稀疏，
+   * 不能直接当数组下标。`undefined` = 读不到（没有文档 / 禁止分析 / 派生失败），
+   * 客户端对旧宿主只能沿用 `id - 1` 的兼容回退。
+   */
+  readonly nodeOrder?: readonly number[]
+  /**
    * 当前派生规则指纹（`DerivationResult.fingerprint`，形如 `default/v31`）。
    *
    * 为什么状态栏要它：用户需要知道"眼前这份模型是按哪套派生规则算的"——
@@ -329,151 +225,29 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** `Float64Array | undefined` → `number[] | undefined`：缺数组与空数组是两件事。 */
-function numbersOf(values: Float64Array | undefined): readonly number[] | undefined {
-  return values === undefined ? undefined : Array.from(values)
-}
-
-/**
- * 文档声明的屈曲参考工况（只接受非空字符串；坏文档按"没有声明"处理）。
- *
- * 快照是只读通道：文档字段形状坏掉时不应该让整个快照失败——参考工况只是结果
- * 面板上的一行说明，缺了它会显示"未登记"，比丢掉整份结果好。
- */
-function referenceCaseOf(document: ProjectDocument | ProjectDocumentV8 | undefined): string | undefined {
-  if (document === undefined || document === null) return undefined
-  try {
-    const cases: unknown = document.loadCases
-    if (!Array.isArray(cases)) return undefined
-    for (const loadCase of cases) {
-      if (typeof loadCase !== 'object' || loadCase === null) continue
-      const record = loadCase as { readonly type?: unknown; readonly spec?: unknown }
-      if (record.type !== 'buckling') continue
-      const spec = record.spec
-      if (typeof spec !== 'object' || spec === null) return undefined
-      const referenceCase = (spec as { readonly referenceCase?: unknown }).referenceCase
-      return typeof referenceCase === 'string' && referenceCase !== '' ? referenceCase : undefined
-    }
-    return undefined
-  } catch {
-    return undefined
-  }
-}
-
 /**
  * 把一次求解记录转成 JSON 安全的形状。
  *
- * `provenance` 原样保留：它是计算书要引用的溯源信息，且本来就是普通数据。
+ * `result` 是 ADR-0074 的每工况判别联合：`cases[name]` 自带 `kind`，模态/屈曲/
+ * 时程/非线性各自作为该工况的变体；`combinations` 独立。这里只包装 `AnalysisRun`
+ * 的元数据，结果本身由 {@link serializeSolveResult} 统一生成。
  */
 export function serializeAnalysisRun(
   run: AnalysisRun,
   document?: ProjectDocument | ProjectDocumentV8,
 ): SerializedAnalysisRun {
-  // v4：`cases` 是按 kind 判别的工况结果，组合在 `combinations`；HTTP/客户端契约
-  // 仍是"按名字索引的静力结果"（旧行为），这里合并成同一张表。
-  const staticCases: Record<string, CaseResult> = {}
-  for (const [name, outcome] of Object.entries(run.result.cases)) {
-    const staticResult = staticResultOf(outcome)
-    if (staticResult !== undefined) staticCases[name] = staticResult
-  }
-  for (const [name, combination] of Object.entries(run.result.combinations)) {
-    staticCases[name] = combination
-  }
-  const cases: Record<string, SerializedCaseResult> = {}
-  for (const [name, caseResult] of Object.entries(staticCases)) {
-    const displacements = numbersOf(caseResult.displacements)
-    const reactions = numbersOf(caseResult.reactions)
-    const springForces = numbersOf(caseResult.springForces)
-    const mass = numbersOf(caseResult.mass)
-    const autoConstrained =
-      caseResult.autoConstrained === undefined || caseResult.autoConstrained.length === 0
-        ? undefined
-        : [...caseResult.autoConstrained]
-    const autoLocalAxes =
-      caseResult.autoLocalAxes === undefined || caseResult.autoLocalAxes.length === 0
-        ? undefined
-        : caseResult.autoLocalAxes.map((entry) => ({
-            node: entry.node,
-            axes: [...entry.axes],
-          }))
-    // 缺省 → `undefined` → 条件展开省略整个键。端力尤其不能补空表：
-    // 空的 `{ values: [], offsets: [0], … }` 会被客户端当成"每个单元内力为零"。
-    const localEndForces = endForcesOf(caseResult.localEndForces)
-    const globalEndForces = endForcesOf(caseResult.globalEndForces)
-    const tensionMembraneForces = caseResult.tensionMembraneForces
-    const catenaryForces = caseResult.catenaryForces
-    const catenaryShapes = caseResult.catenaryShapes
-    const solidStresses = solidStressesOf(caseResult.solidStresses)
-    const solidStressesSkipped = solidStressSkipsOf(caseResult.solidStressesSkipped)
-    cases[name] = {
-      ...(displacements === undefined ? {} : { displacements }),
-      ...(reactions === undefined ? {} : { reactions }),
-      ...(springForces === undefined ? {} : { springForces }),
-      ...(mass === undefined ? {} : { mass }),
-      ...(localEndForces === undefined ? {} : { localEndForces }),
-      ...(globalEndForces === undefined ? {} : { globalEndForces }),
-      ...(tensionMembraneForces === undefined ? {} : { tensionMembraneForces }),
-      ...(catenaryForces === undefined ? {} : { catenaryForces }),
-      ...(catenaryShapes === undefined ? {} : { catenaryShapes }),
-      ...(solidStresses === undefined ? {} : { solidStresses }),
-      ...(solidStressesSkipped === undefined ? {} : { solidStressesSkipped }),
-      ...(autoConstrained === undefined ? {} : { autoConstrained }),
-      ...(autoLocalAxes === undefined ? {} : { autoLocalAxes }),
-    }
-  }
-
-  // 模态 / 屈曲是整体特征值分析：`cases` 为空是正常状态，结果放在这两个键里。
-  // 缺省时条件展开让键整个消失（旧产物兼容），绝不补 `{}` / 空数组。
-  // 屈曲的参考工况有两处来源，按可信度取：
-  //  1. 本次求解显式登记的 `run.caseName`（单工况求解）；
-  //  2. 文档里 `buckling` 工况的 `spec.referenceCase`——派生层就是按它过滤 IR 的
-  //     （只把该工况交给屈曲求解），所以它就是这次实际用的参考荷载。
-  // 内核结果本身不携带工况名，不能凭"模型里只有一个工况"去猜。
-  const declaredReferenceCase = referenceCaseOf(document)
-  const modal = modalResultOf(firstOutcomeOfKind(run.result, 'modal')?.modal)
-  const buckling = bucklingResultOf(
-    firstOutcomeOfKind(run.result, 'buckling')?.buckling,
-    run.caseName ?? declaredReferenceCase,
-  )
-  const timeHistories = serializeTimeHistories(run.result)
-
   return {
     solverId: run.solverId,
     inputHash: run.inputHash,
     dofs: run.dofs,
     derivedFingerprint: run.derivedFingerprint,
-    result: {
-      cases,
-      // 状态表与问题表**必须一起下发**：树要状态徽标，选择器要"只列 finished"，
-      // 而"为什么这条起不来"只能从 problems 拿到（状态码本身不是用户语言）。
-      // 逐项重建而不是直接展开：`statuses` / `problems` 的键来自文档，展开
-      // 原型链上的键会带出 `constructor` 之类的东西（P2c 的空原型教训）。
-      statuses: Object.fromEntries(
-        Object.entries(run.result.statuses ?? {}).map(([name, status]) => [name, String(status)]),
-      ),
-      problems: Object.fromEntries(
-        Object.entries(run.result.problems ?? {}).map(([name, problem]) => [
-          name,
-          {
-            status: String(problem.status),
-            code: String(problem.code),
-            message: String(problem.message),
-          },
-        ]),
-      ),
-      ...(modal === undefined ? {} : { modal }),
-      ...(buckling === undefined ? {} : { buckling }),
-      ...(timeHistories === undefined ? {} : { timeHistories }),
-      provenance: run.result.provenance,
-    },
+    result: serializeSolveResult(run.result, document, run.caseName),
     elapsedMs: run.elapsedMs,
     ranAt: run.ranAt,
     ...(run.caseName === undefined ? {} : { caseName: run.caseName }),
     ...(run.skippedCombinations === undefined
       ? {}
       : {
-          // 逐项重建：把"是数组"这件事钉在传输边界上，也让缺字段的坏数据在
-          // 这里就变成可读的 `undefined`，而不是让 JSON 猜。
           skippedCombinations: run.skippedCombinations.map((skipped) => ({
             name: skipped.name,
             reason: skipped.reason,
@@ -482,7 +256,6 @@ export function serializeAnalysisRun(
   }
 }
 
-/** 验算规格 → 去掉 `evaluate` 的元数据。界面只需要 id/条文/依赖指标。 */
 export function serializeCheckSpecs(specs: readonly CheckSpec[]): readonly SerializedCheckSpec[] {
   return specs.map((spec) => ({
     id: spec.id,
@@ -589,6 +362,7 @@ export function buildStructSnapshot(
    * 没有 revision 的调用（脚本 / 测试替身）**不建第二套缓存**，直接现算一次。
    */
   let memberToElements: Readonly<Record<string, readonly number[]>> | undefined
+  let nodeOrder: readonly number[] | undefined
   let derivationFingerprint: string | undefined
   let warnings: readonly DerivedWarning[] | undefined
   let derivationError: string | undefined
@@ -608,6 +382,7 @@ export function buildStructSnapshot(
     }
     if (summary !== undefined) {
       derivationFingerprint = summary.fingerprint
+      nodeOrder = summary.nodeOrder
       memberToElements = Object.fromEntries(
         [...summary.memberToElements].map(([memberId, elementIds]) => [
           String(memberId),
@@ -699,6 +474,7 @@ export function buildStructSnapshot(
     warnings,
     analysisBlocked,
     ...(memberToElements === undefined ? {} : { memberToElements }),
+    ...(nodeOrder === undefined ? {} : { nodeOrder }),
     ...(derivationFingerprint === undefined ? {} : { derivationFingerprint }),
     derivationError: derivationError ?? null,
     run,

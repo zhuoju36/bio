@@ -15,7 +15,7 @@
  *
  * | 块 | 高度 | 溢出策略 |
  * |---|---|---|
- * | 输入行 | dock 内 37px（1px 上边框 + 4px + 28px + 4px） | 横向 `flex`：`✦` 前缀 + 输入框 `flex:1;min-width:0` + 发送/停止按钮；不再有模式/状态控件/chip/模型 |
+ * | 输入行 | dock 内 37px（1px 上边框 + 4px + 28px + 4px） | 横向 `flex`：`✦` 前缀 + 输入框 `flex:1;min-width:0` + 语音按钮 + 发送/停止按钮；不再有模式/状态控件/chip/模型 |
  * | 输入脚注 | 一行 11.5px/1.5 | 左端斜杠命令 + 合规说明，右端上下文占用 `12.3k / 24k · 51%`，最右当前模型 |
  * | 会话抽屉 | 340px（小屏 `55vh`） | 无 drawer head；状态行固定一行，对话区滚动 |
  *
@@ -121,6 +121,41 @@ export const ASSISTANT_STYLES = `
 .bio-ai-form .bio-ai-send-btn:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+/*
+ * 语音输入：位于发送按钮之前。尺寸与输入框/发送按钮同为 28px 高，文字
+ * 只在「语音 / 结束 / 转写」之间切换；状态色沿用已有错误/强调 token。
+ */
+.bio-ai-form .bio-ai-voice-btn {
+  flex: none;
+  box-sizing: border-box;
+  height: var(--bio-control-ui);
+  padding: 0 7px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-muted);
+  cursor: pointer;
+  font: var(--bio-font-ui) / 1 inherit;
+  white-space: nowrap;
+}
+.bio-ai-form .bio-ai-voice-btn:hover:not(:disabled) {
+  border-color: var(--bio-accent-border);
+  color: var(--bio-text);
+}
+.bio-ai-form .bio-ai-voice-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.bio-ai-form .bio-ai-voice-btn.is-recording {
+  border-color: var(--bio-error);
+  background: var(--bio-row);
+  color: var(--bio-error-text);
+}
+.bio-ai-form .bio-ai-voice-btn.is-transcribing {
+  color: var(--bio-accent-text);
+  cursor: progress;
 }
 
 /* ── 斜杠命令下拉（P265） ───────────────────────────────────────

@@ -3,7 +3,7 @@
  *
  * 这组用例钉的是**决策点**，不是行数：
  *  - 定义组的位置（紧随构件/板墙）与计数徽标来自定义数组，不是"被引用数"；
- *  - 副标题在 usage 未到达时写"未被引用"，到达后写"被 N 根引用"；
+ *  - 副标题在 usage 未到达时写"未被引用"，到达后写"被 N 次引用"；
  *  - 点击行写入的选择集合来自文档引用关系（不是 usage 计数）；
  *  - 0 引用时**不清空**当前选择，只给提示；
  *  - title 最多列 5 个构件，超出写"等 N 根"；
@@ -21,7 +21,7 @@ import {
 import { collectElements, createStubDocument } from './dom-stub.js'
 import { createFakeSource, sampleDocument } from './fixtures.js'
 
-/** 与 `sampleDocument()` 一致：截面 10 被构件 1/2/3 引用，截面 11 被 4 引用，材料 20 被 4 根引用。 */
+/** 与 `sampleDocument()` 一致：截面 10 被构件 1/2/3 引用，截面 11 被 4 引用，材料 20 被 4 次引用。 */
 const USAGE = { frameSections: { 'sec-10': 3, 'sec-11': 1 }, surfaceSections: {}, solidSections: {}, materials: { 'mat-20': 4 } }
 
 function groupOf(model, key) {
@@ -85,8 +85,6 @@ test('模型树：材料/截面组放最前（材料先于截面），计数徽�
       'slabs',
       'solids',
       'cables',
-      'supports',
-      'constraints',
       'rigid-links',
       'prestress',
       'loads',
@@ -116,7 +114,7 @@ test('模型树：定义名复用 labels.js 的 sectionLabel / materialLabel', (
   assert.equal(groupOf(model, 'materials').items[0].label, 'C30')
 })
 
-test('模型树：副标题写「被 N 根引用」，N=0 写「未被引用」', () => {
+test('模型树：副标题写「被 N 次引用」，N=0 写「未被引用」', () => {
   const document = sampleDocument()
   document.frameSections.push({
     id: 'sec-12',
@@ -128,11 +126,11 @@ test('模型树：副标题写「被 N 根引用」，N=0 写「未被引用」'
   const model = buildModelTree({ document, definitionsUsage: USAGE })
   assert.deepEqual(
     groupOf(model, 'frame-sections').items.map((item) => item.detail),
-    ['被 3 根引用', '被 1 根引用', '未被引用'],
+    ['被 3 次引用', '被 1 次引用', '未被引用'],
   )
   assert.deepEqual(
     groupOf(model, 'materials').items.map((item) => item.detail),
-    ['被 4 根引用'],
+    ['被 4 次引用'],
   )
 })
 
@@ -149,7 +147,7 @@ test('模型树：usage 尚未到达时先写「未被引用」，到达后重�
     await store.refreshDefinitionUsage()
     assert.deepEqual(
       groupOf(buildModelTree(store.state), 'frame-sections').items.map((item) => item.detail),
-      ['被 3 根引用', '被 1 根引用'],
+      ['被 3 次引用', '被 1 次引用'],
     )
     // 组仍在，计数仍是定义数量。
     assert.equal(groupOf(buildModelTree(store.state), 'frame-sections').count, 2)
@@ -260,7 +258,7 @@ test('模型树：截面行只读——没有编辑/删除动作，但仍可点�
     // 五个 span：箭头/标签/细节/徽标/动作；只读行的动作列必须为空。
     assert.equal(row.children[4].textContent, '')
     assert.equal(row.dataset.action, undefined)
-    assert.equal(row.title.includes('被 3 根引用'), true)
+    assert.equal(row.title.includes('被 3 次引用'), true)
   } finally {
     unmount()
   }
@@ -287,7 +285,7 @@ test('模型树：title 列前 5 个引用构件，超出写「等 N 根」', ()
     definitionsUsage: { frameSections: { 'sec-10': 6 }, materials: { 'mat-20': 6 } },
   })
   const title = groupOf(model, 'frame-sections').items[0].title
-  assert.match(title, /被 6 根引用/)
+  assert.match(title, /被 6 次引用/)
   for (const member of members.slice(0, 5)) {
     assert.ok(title.includes(memberLabel(member)), `title 应列出 ${memberLabel(member)}：${title}`)
   }
@@ -295,7 +293,7 @@ test('模型树：title 列前 5 个引用构件，超出写「等 N 根」', ()
   assert.match(title, /等 6 根/)
   assert.deepEqual(
     groupOf(model, 'frame-sections').items[0].detail,
-    '被 6 根引用',
+    '被 6 次引用',
     '副标题仍是总数',
   )
 })

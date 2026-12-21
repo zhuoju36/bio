@@ -18,6 +18,7 @@
  * |---|---|
  * | `document()` / `result()` / `stale` / `analysisBlocked` / `checkSpecs()` / `runChecks()` | `GET /api/struct/state`（快照） |
  * | `documentIssues()` / `memberToElements()` / `derivationFingerprint` | 同一份快照的对应字段（`undefined` = 读不到，**不是**空值） |
+ * | `nodeOrder()`（分析结点 id 按结果数组顺序） | 同一份快照的 `nodeOrder` 字段（稀疏结点 id → 结果下标的唯一映射） |
  * | `warnings()`（派生 warning，例如 `link-dangling-endpoint`） | 同一份快照的 `warnings` 字段（服务端派生 + 按文档缓存；客户端不再按几何重算） |
  * | `derivationError()`（派生失败原因，服务端原文） | 同一份快照的 `derivationError` 字段（`null` = 没有失败）；属性面板如实显示"这种面行为为什么现在不能算" |
  * | `on('struct/document-changed' \| 'struct/result-changed')` | `GET /api/struct/events`（SSE） |
@@ -398,6 +399,29 @@ export function createStructWorkbenchSource(options) {
     return map
   }
 
+  /**
+   * 分析结点 id 按结果数组顺序（position = result index，0 起）。
+   *
+   * 结果面板不能拿结点 id 当数组下标：当前 v8 的 joint id 很稀疏（如
+   * 10001994），而结果数组只有 2604 个结点。快照未提供时返回 undefined，
+   * 客户端旧路径才回退 `id - 1`。
+   */
+  function nodeOrder() {
+    if (loadError !== null || snapshot === null) return undefined
+    const value = snapshot.nodeOrder
+    if (!Array.isArray(value)) return undefined
+    // 位置就是结果下标：重复 / 非正整数会破坏映射，整份按"读不到"处理。 store
+    // 侧还会再次校验；这里是网络/SSE 边界的第一道 fail-closed。
+    const order = []
+    const seen = new Set()
+    for (const id of value) {
+      if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id)) return undefined
+      seen.add(id)
+      order.push(id)
+    }
+    return order
+  }
+
   function checkSpecs() {
     return requireSnapshot().checkSpecs ?? []
   }
@@ -503,6 +527,7 @@ export function createStructWorkbenchSource(options) {
     warnings,
     derivationError,
     memberToElements,
+    nodeOrder,
     checkSpecs,
     runChecks,
     on,

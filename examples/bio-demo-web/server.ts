@@ -29,6 +29,8 @@ import type {
   Provenance,
 } from '@building-in-one/bio-struct-analysis'
 import type {} from '@building-in-one/bio-plugin-ai'
+import type { SpeechService } from '@building-in-one/bio-plugin-speech'
+import type {} from '@building-in-one/bio-plugin-speech'
 import type {} from '@building-in-one/bio-plugin-cad'
 import type {} from '@building-in-one/bio-plugin-struct'
 // `ctx.structAnalysis` 等插件槽位的仅类型增强（编译期擦除，零运行时静态包耦合）。
@@ -389,9 +391,11 @@ import {
   jointsListRequest,
   memberReferencesBatchRequest,
   memberReferencesRequest,
+  membersBatchCreateRequest,
   membersBatchPatchRequest,
   membersBatchRemoveRequest,
   membersBatchUpdateRequest,
+  membersReverseRequest,
   membersRequest,
   mirrorRequest,
   rigidLinksRequest,
@@ -1493,6 +1497,45 @@ function currentPythonSandbox(): PythonSandboxService | undefined {
     return pluginContext(host.ctx).pythonSandbox
   } catch {
     return undefined
+  }
+}
+
+function currentSpeech(): SpeechService | undefined {
+  try {
+    return pluginContext(host.ctx).speech
+  } catch {
+    return undefined
+  }
+}
+
+/** 面板要的语音能力快照；不下发任何密钥。 */
+function speechStatusOf(): {
+  readonly available: boolean
+  readonly provider: string | null
+  readonly providerLabel: string | null
+  readonly model: string | null
+  readonly reason?: string
+  readonly maxDurationSeconds?: number
+  readonly maxBytes?: number
+} {
+  const speech = currentSpeech()
+  if (speech === undefined) {
+    return {
+      available: false,
+      provider: null,
+      providerLabel: null,
+      model: null,
+      reason: `当前 profile（${profileId}）没有装配语音识别插件。`,
+    }
+  }
+  return {
+    available: speech.configured,
+    provider: speech.provider,
+    providerLabel: speech.providerLabel,
+    model: speech.model,
+    ...(speech.unavailableReason === undefined ? {} : { reason: speech.unavailableReason }),
+    maxDurationSeconds: speech.maxDurationSeconds,
+    maxBytes: speech.maxBytes,
   }
 }
 
@@ -4961,7 +5004,7 @@ async function handleRequest(
           workbenchElapsedMs: solved.elapsedMs,
           solverId: solved.solverId,
           inputHash: solved.inputHash,
-          cases: solved.cases.map((item) => item.name),
+          cases: Object.keys(solved.cases),
           timingNote:
             'deriveMs 是一次独立派生；solveMs 是工作台 open→derive→solve 的整段耗时（含它自己的派生）。',
         })
@@ -6248,6 +6291,7 @@ async function handleRequest(
           providerLabel: null,
           model: null,
           reason: `当前 profile（${profileId}）没有装配 AI 插件。`,
+          speech: speechStatusOf(),
         })
         return
       }
@@ -6268,7 +6312,82 @@ async function handleRequest(
           : { baseUrlError: host.ctx.ai.baseUrlError }),
         // 手册篇数：面板把它塞进动态上下文（“手册主题：N 个”），不写死静态提示词。
         manualTopics: manualTopicCount(),
+        speech: speechStatusOf(),
       })
+      return
+    }
+
+    // 语音输入：AI 面板把录好的规范 WAV 发到这里，转写后只返回文本。
+    // 音频不落盘，ASR 的密钥/提供方配置只存在于服务端。
+    if (url.pathname === '/api/ai/transcribe' && request.method === 'POST') {
+      if (!capabilities.ai) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 AI 插件。` })
+        return
+      }
+      const speech = currentSpeech()
+      if (speech === undefined) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配语音识别插件。` })
+        return
+      }
+      if (!speech.configured) {
+        json(response, 503, { error: speech.unavailableReason ?? '语音识别尚未配置。' })
+        return
+      }
+      const mediaType = String(request.headers['content-type'] ?? '')
+        .split(';')[0]
+        ?.trim()
+        .toLowerCase()
+      if (mediaType !== 'audio/wav') {
+        json(response, 415, { error: '语音输入只接受 audio/wav 录音。' })
+        return
+      }
+
+      let body: Buffer
+      try {
+        body = await readBodyBytes(request, speech.maxBytes)
+      } catch (error) {
+        if (error instanceof RequestBodyTooLargeError) {
+          json(response, 413, { error: '录音超过语音输入的大小上限。' })
+          return
+        }
+        throw error
+      }
+      if (body.byteLength === 0) {
+        json(response, 400, { error: '录音为空。' })
+        return
+      }
+
+      const abort = new AbortController()
+      const onClose = () => {
+        if (response.writableEnded !== true) abort.abort()
+      }
+      response.on('close', onClose)
+      request.on('aborted', onClose)
+      try {
+        const result = await speech.transcribe(body, { signal: abort.signal })
+        json(response, 200, {
+          text: result.text,
+          ...(result.durationMs === undefined ? {} : { durationMs: result.durationMs }),
+          audioSeconds: result.audioSeconds,
+        })
+      } catch (error) {
+        if (response.writableEnded === true) return
+        const classified =
+          error instanceof Error && typeof (error as { status?: unknown }).status === 'number'
+            ? (error as Error & { status: number; code?: unknown })
+            : null
+        if (classified !== null) {
+          json(response, classified.status, {
+            error: classified.message,
+            ...(typeof classified.code === 'string' ? { code: classified.code } : {}),
+          })
+        } else {
+          json(response, 502, { error: '语音识别失败，请稍后重试。' })
+        }
+      } finally {
+        response.removeListener('close', onClose)
+        request.removeListener('aborted', onClose)
+      }
       return
     }
 
@@ -8577,6 +8696,52 @@ async function handleRequest(
       return
     }
 
+    // ── 批量新建构件（自动成面一次提交）────────────────────────────
+    //
+    //   POST /api/struct/members/batch-create
+    //   { members:[{kind, joints, sectionId, surface?, name?}, …], historyLabel? }
+    //
+    // 一次请求 = 一条命令 = 一步撤销：由 `membersBatchCreateRequest` 全量校验后
+    // 在 `store.addMembersV8` 一次写入。自动成面客户端不再逐条 POST 单条 create
+    // —— 那会 N 次文档校验、N 次几何重建；批量后只重建一次。
+    if (url.pathname === '/api/struct/members/batch-create') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法批量新建构件。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: `${url.pathname} 只接受 POST。`, field: 'method' },
+        })
+        return
+      }
+      if (respondModelLocked(response, documentSession, '批量新建构件', 409)) return
+      if (respondSolveInProgress(response, '批量新建构件')) return
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const previous = readWorkbenchDocument(host.ctx)
+      const result = membersBatchCreateRequest(host.ctx.structAnalysis, payload)
+      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
+      json(response, result.ok ? 200 : 400, result)
+      return
+    }
+
     // ── 批量指定（「指定」页，P7.3.2）──────────────────────────────
     //
     //   POST /api/struct/members/batch-update
@@ -8674,6 +8839,52 @@ async function handleRequest(
       }
       const previous = readWorkbenchDocument(host.ctx)
       const result = membersBatchRemoveRequest(host.ctx.structAnalysis, payload)
+      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
+      json(response, result.ok ? 200 : 400, result)
+      return
+    }
+
+    // ── 反转构件节点顺序（面局部轴 / 框架与索连接方向）────────────────
+    //
+    //   POST /api/struct/members/reverse   { ids:[1,2] }
+    //
+    // 一条请求 = 一条命令 = 一步撤销：由 `membersReverseRequest` 一次校验后
+    // 在 `store.updateMembersV8` 里整体替换。面反转角点绕序，框架 / 索交换
+    // i ↔ j；框架的端部释放 / 偏心 / 塑性铰随端交换，变截面桩号反序。
+    // 任一 id 非法或构件是 link / solid → 整批拒绝、零写入、不占撤销步。
+    if (url.pathname === '/api/struct/members/reverse') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法反转构件节点顺序。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: `${url.pathname} 只接受 POST。`, field: 'method' },
+        })
+        return
+      }
+      if (respondModelLocked(response, documentSession, '反转节点顺序', 409)) return
+      if (respondSolveInProgress(response, '反转节点顺序')) return
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const previous = readWorkbenchDocument(host.ctx)
+      const result = membersReverseRequest(host.ctx.structAnalysis, payload)
       recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
       json(response, result.ok ? 200 : 400, result)
       return

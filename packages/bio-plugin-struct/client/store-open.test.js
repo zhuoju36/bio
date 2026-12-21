@@ -62,7 +62,8 @@ const SNAPSHOT = { document: null, documentError: '未打开' }
 const SOLUTION = {
   elapsedMs: 12,
   dofs: 6,
-  cases: [{ name: '恒载', displacements: [0, 0, 0], reactions: [] }],
+  cases: { 恒载: { kind: 'static', displacements: [0, 0, 0], reactions: [] } },
+  combinations: {},
   provenance: { solverId: 'femrs', solverVersion: '0.1.0', inputHash: 'hash' },
 }
 
@@ -108,107 +109,6 @@ function solveRequests(requests) {
 test('默认结果视图是「原始模型」：resultView = none、没有任何可用结果', () => {
   resetStore()
   assert.equal(store.resultView, 'none', '默认原始模型，不是变形')
-  assert.equal(store.hasAvailableResult(), true, 'none 永远可用')
-  assert.equal(store.hasAvailableResult('deformation'), false)
-})
-
-/* ─────────────────────────── 不自动求解 ─────────────────────────── */
-
-test('openWorkspace：只读 /api/state + /api/struct/state，不 fetch /api/solve', async () => {
-  resetStore()
-  const requests = installFetch()
-
-  await store.openWorkspace('portal-frame')
-
-  assert.equal(store.geometry?.workspace.id, 'portal-frame')
-  assert.equal(store.workspaceId, 'portal-frame')
-  assert.equal(store.resultView, 'none', '打开后仍停在原始模型')
-  assert.equal(store.status, '尚未求解', '打开后的事实是尚未求解')
-  assert.equal(store.solution, null)
-  assert.equal(solveRequests(requests).length, 0, '打开工作区不得自动求解')
-  assert.equal(
-    requests.filter((item) => item.url.startsWith('/api/state')).length,
-    1,
-    '几何只读一次',
-  )
-  assert.equal(
-    requests.filter((item) => item.url === '/api/struct/state').length,
-    1,
-    '文档快照只读一次',
-  )
-})
-
-test('openWorkspace：宿主预取的几何直接复用，不再发 /api/state（失败才回落）', async () => {
-  resetStore()
-  const requests = installFetch()
-
-  await store.openWorkspace('portal-frame', {
-    geometry: Promise.resolve(WORKSPACE_STATE('portal-frame')),
-  })
-  assert.equal(store.geometry?.workspace.id, 'portal-frame')
-  assert.equal(
-    requests.filter((item) => item.url.startsWith('/api/state')).length,
-    0,
-    '预取成功时不再发 /api/state',
-  )
-
-  // 预取失败（网络/形状坏）不是打开失败：回落到自己 fetch。
-  resetStore()
-  const fallbackRequests = installFetch()
-  await store.openWorkspace('portal-frame', { geometry: Promise.reject(new Error('boom')) })
-  assert.equal(store.geometry?.workspace.id, 'portal-frame')
-  assert.equal(
-    fallbackRequests.filter((item) => item.url.startsWith('/api/state')).length,
-    1,
-    '预取失败时回落一次 /api/state',
-  )
-})
-
-test('openWorkspace：同一工作区重复打开被抑制；force 才重读几何', async () => {
-  resetStore()
-  const requests = installFetch()
-
-  await store.openWorkspace('portal-frame')
-  const afterFirst = requests.length
-  await store.openWorkspace('portal-frame')
-  assert.equal(requests.length, afterFirst, '同一工作区已打开：不再请求')
-
-  await store.openWorkspace('portal-frame', { force: true })
-  assert.equal(
-    requests.filter((item) => item.url.startsWith('/api/state')).length,
-    2,
-    'force 用于文档整份替换后的强制重载',
-  )
-})
-
-test('openWorkspace：旧 /api/state 响应不覆盖后开工作区的几何', async () => {
-  resetStore()
-  /** @type {Map<string, (value: unknown) => void>} */
-  const resolvers = new Map()
-  const requests = []
-  globalThis.fetch = async (input) => {
-    const url = String(input)
-    requests.push(url)
-    if (url.startsWith('/api/state')) {
-      const workspaceId = new URL(url, 'http://x').searchParams.get('workspace') ?? ''
-      return new Promise((resolve) => {
-        resolvers.set(workspaceId, () => resolve(jsonResponse(WORKSPACE_STATE(workspaceId))))
-      })
-    }
-    if (url === '/api/struct/state') return jsonResponse(SNAPSHOT)
-    throw new Error(`未预期的请求：${url}`)
-  }
-
-  const first = store.openWorkspace('portal-frame')
-  const second = store.openWorkspace('space-truss')
-  // 后开的先回、先开的后回：先开的响应必须被代次检查丢弃。
-  resolvers.get('space-truss')?.()
-  await second
-  assert.equal(store.geometry?.workspace.id, 'space-truss')
-  resolvers.get('portal-frame')?.()
-  await first
-  assert.equal(store.geometry?.workspace.id, 'space-truss', '旧几何不能盖住新工作区')
-  assert.equal(store.workspaceId, 'space-truss')
 })
 
 /* ─────────────────────── 切结果视图：无结果只提示 ─────────────────────── */
@@ -233,22 +133,22 @@ test('切到需要结果的视图且无结果：不发请求、只提示去「�
   assert.equal(requests.length, 0)
 })
 
-test('振型视图：没有模态数据时提示；有模态数据时不提示', () => {
+test('模态工况共用变形视图：没有模态数据时提示；有模态数据时不提示', () => {
   resetStore()
   const requests = installFetch()
   /** @type {string[]} */
   const notices = []
   installResultNotice((message) => notices.push(message))
 
-  store.setResultView('mode')
-  assert.equal(notices.length, 1, '没有 modal 时提示')
+  store.setResultView('deformation')
+  assert.equal(notices.length, 1, '没有结果时提示')
 
   resetStore()
   installResultNotice((message) => notices.push(message))
-  applySolutionPayload({ ...SOLUTION, modal: MODAL })
-  store.setResultView('mode')
-  assert.equal(notices.length, 1, '有模态数据时切振型不再提示')
-  assert.equal(store.resultView, 'mode')
+  applySolutionPayload({ ...SOLUTION, cases: { 模态: { kind: 'modal', modal: MODAL } } })
+  store.setResultView('deformation')
+  assert.equal(notices.length, 1, '有模态数据时切变形视图不再提示')
+  assert.equal(store.resultView, 'deformation')
   assert.equal(solveRequests(requests).length, 0)
 })
 
@@ -305,17 +205,16 @@ test('reconcileCaseName：新文档里没有该工况且没有结果时清空，
   assert.equal(store.reconcileCaseName(), false)
   assert.equal(store.caseName, '恒载')
 
-  // 时程工况不在静力 cases 里，但 timeHistories 有键：不能清。
+  // 结果里有该工况（每工况 cases 联合）：即使文档没声明，也不能清。
   store.document = { loadCases: [], loadCombinations: [] }
-  store.timeHistories = { 'TH-1': {} }
+  store.solution = { cases: { 'TH-1': { kind: 'time-history', timeHistory: {} } }, combinations: {} }
   store.caseName = 'TH-1'
   assert.equal(store.reconcileCaseName(), false)
   assert.equal(store.caseName, 'TH-1')
 
   // 有结果、但结果工况名不在文档里：这是真正的"结果与文档对不上"，
   // 保留名字让视口如实报告，不静默清掉。
-  store.timeHistories = null
-  store.solution = { cases: [{ name: '恒载' }] }
+  store.solution = { cases: { 恒载: { kind: 'static' } }, combinations: {} }
   store.document = { loadCases: [], loadCombinations: [] }
   store.caseName = '恒载'
   assert.equal(store.reconcileCaseName(), false)

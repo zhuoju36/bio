@@ -1082,6 +1082,14 @@ async function reconstructNonlinear(
   const residualHistory = await f64Reader(reader, 'residualHistory')
   const residualOffsets = await u32Reader(reader, 'residualOffsets')
   const negativePivots = await reader.optional('negativePivots', 'u32')
+  const stepLoadFactors = await reader.optional('stepLoadFactors', 'f64')
+  const stepDisplacements = await reader.optional('stepDisplacements', 'f64')
+  if ((stepLoadFactors === undefined) !== (stepDisplacements === undefined)) {
+    throw new FemrsBackendError(
+      'sidecar-protocol-invalid',
+      'nonlinear 结果的 stepLoadFactors / stepDisplacements 必须成对出现。',
+    )
+  }
   const warning = optionalMetaString(opened, 'warning')
   return {
     displacements,
@@ -1089,6 +1097,12 @@ async function reconstructNonlinear(
     ...(springForces === undefined ? {} : { springForces: springForces as Float64Array }),
     ...(elementForces === undefined ? {} : elementForces),
     stepIterations,
+    ...(stepLoadFactors === undefined
+      ? {}
+      : {
+          stepLoadFactors: stepLoadFactors as Float64Array,
+          stepDisplacements: stepDisplacements as Float64Array,
+        }),
     residualHistory,
     residualOffsets,
     iterations: requireMetaInteger(opened, 'iterations'),

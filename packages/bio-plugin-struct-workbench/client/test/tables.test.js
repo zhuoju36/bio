@@ -109,6 +109,16 @@ test('结果表：每工况最大位移/位置/最大弯矩/位置/支座反力'
   ])
 })
 
+test('结果表：最大位移位置用 nodeOrder 显示真实结点 id（稀疏 id 不再显示结果下标）', () => {
+  const table = buildResultTable({
+    document: sampleDocument(),
+    run: sampleRunWithEndForces(),
+    stale: false,
+    nodeOrder: [9000002, 10001994],
+  })
+  assert.equal(rowOf(table, t('workbench.dead'))[2], '结点 9000002')
+})
+
 test('结果表：没有结果时显示"尚未求解"，过期时不显示旧数字', () => {
   const waiting = buildResultTable({ document: sampleDocument() })
   assert.match(waiting.empty.title, /尚未求解/)
@@ -130,7 +140,7 @@ test('结果表：没有端力表时最大弯矩是 —，并说明原因', () =
 test('结果表：位移数组坏掉时该工况不给最大值（不猜）', () => {
   const base = sampleRunWithEndForces()
   const run = sampleRunWithEndForces({
-    result: { ...base.result, cases: { 恒载: { localEndForces: sampleEndForces() } } },
+    result: { ...base.result, cases: { 恒载: { kind: 'static', localEndForces: sampleEndForces() } } },
   })
   const table = buildResultTable({ document: sampleDocument(), run })
   assert.deepEqual(rowOf(table, t('workbench.dead')).slice(1, 2), ['—'])

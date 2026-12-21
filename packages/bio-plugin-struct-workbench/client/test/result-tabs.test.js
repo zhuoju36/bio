@@ -142,7 +142,13 @@ test('判据：没有文档 / 未求解 / 结果过期 → 禁用；有结果且
     resultTabsAvailability({
       document: {},
       stale: false,
-      run: { inputHash: 'h', result: { cases: {}, modal: { frequencies: [1] } } },
+      run: {
+        inputHash: 'h',
+        result: {
+          cases: { 模态: { kind: 'modal', modal: { frequencies: [1] } } },
+          combinations: {},
+        },
+      },
     }).enabled,
     true,
   )

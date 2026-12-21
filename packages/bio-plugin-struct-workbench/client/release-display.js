@@ -1,8 +1,9 @@
 /**
- * 框架页签「视图」组的**「释放」开关**（用户需求 8 的工作台侧）。
+ * 视图页签「框架与索」组的**「释放」开关**（用户需求 8 的工作台侧）。
  *
  * 用户原话：「框架视图增加“释放”开关，打开则在框架有释放的端部显示释放标记，
  * 可以用绿色箭头表示，不论释放什么自由度都用同一种标记即可。」
+ * （后续用户裁决：只保留圆锥，圆锥尖端与框架杆端重合，并绕尖端翻转使锥底朝杆内。）
  *
  * ## 分工：工作台只派发意图，渲染与状态在视口
  *
@@ -51,8 +52,8 @@ export const STRUCT_DISPLAY_STORAGE_KEY = 'bio-plugin-struct.display.v1'
 
 /** 命令 id / 页签 / 分组：与功能区其它命令同一命名空间。 */
 export const RELEASES_COMMAND_ID = 'struct.view.releases'
-export const RELEASES_COMMAND_TAB = 'frames'
-export const RELEASES_COMMAND_GROUP = 'view'
+export const RELEASES_COMMAND_TAB = 'view'
+export const RELEASES_COMMAND_GROUP = 'frames'
 
 /** 取浏览器 `localStorage`；不存在或被禁用时返回 `null`（退化为默认值）。 */
 export function defaultStorage() {
@@ -199,9 +200,9 @@ export function createReleaseDisplayCommand({
     title: () => t('workbench.view.releases'),
     tab: RELEASES_COMMAND_TAB,
     // 与 `bio-plugin-struct` 的框架显示（线框/实体/隐藏/局部轴）**同组**：
-    // 组 id 必须一致才能落在同一个「视图」组里；order 50 排在它们之后。
+    // 组 id 必须一致才能落在视图页签的「框架与索」组里；order 54 排在它们之后。
     group: RELEASES_COMMAND_GROUP,
-    groupLabel: () => t('workbench.group.view'),
+    groupLabel: () => t('ribbon.tab.frames'),
     order: VIEW_RELEASES_ORDER,
     size: 'small',
     icon: ASSIGN_ICONS.releases,

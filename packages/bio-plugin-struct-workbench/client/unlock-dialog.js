@@ -58,23 +58,52 @@ export function describeResultSet(run, options = {}) {
     : UNLOCK_CASE_NAME_LIMIT
   const result = run !== null && typeof run === 'object' ? run.result : null
   const record = result !== null && typeof result === 'object' ? result : {}
-  const caseNames = Object.keys(isRecord(record.cases) ? record.cases : {})
-  const timeHistoryNames = Object.keys(
-    isRecord(record.timeHistories) ? record.timeHistories : {},
+  const caseEntries = isRecord(record.cases) ? Object.entries(record.cases) : []
+  const staticKind = (entry) =>
+    isRecord(entry) &&
+    (entry.kind === 'static' ||
+      entry.kind === 'nonlinear' ||
+      entry.kind === 'p-delta' ||
+      entry.kind === 'arc-length')
+  // 「工况」逐条列出静力类结果与组合；模态/屈曲/时程按下面各自的摘要说明，
+  // 不把它们重复列成工况条目。没有兼容旧顶层 modal / buckling / timeHistories。
+  const caseNames = [
+    ...caseEntries.filter(([, entry]) => staticKind(entry)).map(([name]) => name),
+    ...(isRecord(record.combinations) ? Object.keys(record.combinations) : []),
+  ]
+  const timeHistoryNames = caseEntries
+    .filter(([, entry]) => isRecord(entry) && entry.kind === 'time-history')
+    .map(([name]) => name)
+  const modalResults = caseEntries
+    .filter(([, entry]) => isRecord(entry) && entry.kind === 'modal')
+    .map(([, entry]) => entry.modal)
+    .filter(isRecord)
+  const bucklingResults = caseEntries
+    .filter(([, entry]) => isRecord(entry) && entry.kind === 'buckling')
+    .map(([, entry]) => entry.buckling)
+    .filter(isRecord)
+  const modalModeCount = modalResults.reduce(
+    (count, modal) => count + countOfAny(modal, ['frequencies', 'eigenvalues', 'modes']),
+    0,
   )
-  const hasModal = isRecord(record.modal)
-  const hasBuckling = isRecord(record.buckling)
+  const bucklingFactorCount = bucklingResults.reduce(
+    (count, buckling) => count + countOfAny(buckling, ['factors']),
+    0,
+  )
+  const hasModal = modalResults.length > 0
+  const hasBuckling = bucklingResults.length > 0
   return {
     caseNames,
     shownCases: caseNames.slice(0, limit),
     hiddenCaseCount: Math.max(0, caseNames.length - limit),
-    modalModeCount: countOfAny(record.modal, ['frequencies', 'eigenvalues', 'modes']),
+    modalModeCount,
     hasModal,
-    bucklingFactorCount: countOfAny(record.buckling, ['factors']),
+    bucklingFactorCount,
     hasBuckling,
     timeHistoryNames,
     hasAny:
-      caseNames.length > 0 || hasModal || hasBuckling || timeHistoryNames.length > 0,
+      caseEntries.length > 0 ||
+      (isRecord(record.combinations) && Object.keys(record.combinations).length > 0),
   }
 }
 

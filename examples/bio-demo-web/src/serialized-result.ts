@@ -1,0 +1,248 @@
+/**
+ * 结构求解结果的**唯一传输契约**（ADR-0074）。
+ *
+ * `cases` 是**按工况名的判别联合**：每个工况一条记录，`kind` 决定其余字段。
+ * 静力类结果直接平铺（`displacements` / `localEndForces` / …），模态、屈曲、
+ * 时程各自带自己的结果对象；`combinations` 独立成表，不混入 `cases`。
+ *
+ * 这份形状同时供：
+ *  - `POST /api/solve` 的响应；
+ *  - `GET /api/struct/state` 快照的 `run.result`；
+ *  - `Export CSV` 与 AI 工具读取的结果快照。
+ *
+ * 写侧只产这一种形状；不再写顶层 `modal` / `buckling` / `timeHistories`，
+ * 也不再按结果类型分 `modalCases` / `bucklingCases` / `nonlinearSteps` 等旁路表。
+ * 旧形状的读取兼容已删除。
+ */
+
+import type {
+  CaseResult,
+  ElementCatenaryForce,
+  ElementCatenaryShape,
+  ElementTensionMembraneForce,
+  ProjectDocument,
+  ProjectDocumentV8,
+  Provenance,
+  SolveResult,
+} from '@building-in-one/bio-struct-analysis'
+
+import type { SolvedElementEndDisplacements } from './end-displacements.ts'
+import { endDisplacementsOf } from './end-displacements.ts'
+import type { SolvedLocalEndForces } from './end-forces.ts'
+import { endForcesOf } from './end-forces.ts'
+import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
+import type { SerializedNonlinearSteps } from './nonlinear-steps.ts'
+import { serializeNonlinearSteps } from './nonlinear-steps.ts'
+import { serializeCaseOutcomeMaps } from './result-case-maps.ts'
+import type { SolvedSolidStress, SolvedSolidStressSkip } from './solid-stress.ts'
+import { solidStressSkipsOf, solidStressesOf } from './solid-stress.ts'
+import type { SerializedTimeHistory } from './time-history.ts'
+import { serializeTimeHistories } from './time-history.ts'
+
+/** 一个静力类结果（位移 / 反力 / 端力）的 JSON 安全形状。 */
+export interface SerializedCaseResult {
+  readonly displacements?: readonly number[]
+  readonly reactions?: readonly number[]
+  /** 弹簧支座反力；口径见 `CaseResult.springForces`（与固定支座反力反号）。 */
+  readonly springForces?: readonly number[]
+  /** 集中质量数组（`lumped_mass`）。 */
+  readonly mass?: readonly number[]
+  /** 端部位移（有释放的静力模型才有）；缺省 = 没有，不是零。 */
+  readonly elementEndDisplacements?: SolvedElementEndDisplacements
+  /** 逐单元端力表；缺省 = 求解器没有导出，不是内力为零。 */
+  readonly localEndForces?: SolvedLocalEndForces
+  readonly globalEndForces?: SolvedLocalEndForces
+  readonly tensionMembraneForces?: readonly ElementTensionMembraneForce[]
+  readonly catenaryForces?: readonly ElementCatenaryForce[]
+  readonly catenaryShapes?: readonly ElementCatenaryShape[]
+  readonly solidStresses?: readonly SolvedSolidStress[]
+  readonly solidStressesSkipped?: readonly SolvedSolidStressSkip[]
+  readonly autoConstrained?: readonly number[]
+  readonly autoLocalAxes?: readonly { readonly node: number; readonly axes: readonly number[] }[]
+}
+
+/** 求解结果里每个工况的判别联合。 */
+export type SerializedCaseOutcome =
+  | ({ readonly kind: 'static' } & SerializedCaseResult)
+  | ({
+      readonly kind: 'nonlinear'
+      /** 逐荷载步位移；缺省 = 内核未导出或体积保护没有下发。 */
+      readonly stepHistory?: SerializedNonlinearSteps
+    } & SerializedCaseResult)
+  | ({ readonly kind: 'p-delta' } & SerializedCaseResult)
+  | ({ readonly kind: 'arc-length' } & SerializedCaseResult)
+  | { readonly kind: 'modal'; readonly modal: SerializedModal }
+  | { readonly kind: 'buckling'; readonly buckling: SerializedBuckling }
+  | { readonly kind: 'time-history'; readonly timeHistory: SerializedTimeHistory }
+
+/** 工况状态表/问题表里可以直接展示的字段。 */
+export interface SerializedCaseProblem {
+  readonly status: string
+  readonly code: string
+  readonly message: string
+}
+
+/**
+ * 可序列化的求解结果。
+ *
+ * 不再有顶层 `modal` / `buckling` / `timeHistories`；它们都是 `cases[name]` 的
+ * 一个变体。`combinations` 与 `cases` 并列：组合没有工况状态，不能伪装成工况。
+ */
+export interface SerializedSolveResult {
+  readonly cases: Readonly<Record<string, SerializedCaseOutcome>>
+  readonly combinations: Readonly<Record<string, SerializedCaseResult>>
+  readonly statuses: Readonly<Record<string, string>>
+  readonly problems: Readonly<Record<string, SerializedCaseProblem>>
+  readonly provenance: Provenance
+}
+
+function setOwn<T>(target: Record<string, T>, name: string, value: T): void {
+  // 工况名是用户可写数据；`target['__proto__'] = value` 会改原型而不是加键。
+  Object.defineProperty(target, name, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  })
+}
+
+/**
+ * 单个静力类结果 → JSON 安全形状。
+ *
+ * 缺省 = 求解器没有导出该量：位移/反力/质量/弹簧力等缺省就省略，不补空数组；
+ * 端力表缺省时整个键消失，避免界面把"没算"显示成"内力为零"。
+ */
+export function serializeCaseResult(value: CaseResult): SerializedCaseResult {
+  const localEndForces = endForcesOf(value.localEndForces)
+  const globalEndForces = endForcesOf(value.globalEndForces)
+  const elementEndDisplacements = endDisplacementsOf(value.elementEndDisplacements)
+  const solidStresses = solidStressesOf(value.solidStresses)
+  const solidStressesSkipped = solidStressSkipsOf(value.solidStressesSkipped)
+  const autoConstrained =
+    value.autoConstrained === undefined || value.autoConstrained.length === 0
+      ? undefined
+      : Array.from(value.autoConstrained)
+  const autoLocalAxes =
+    value.autoLocalAxes === undefined || value.autoLocalAxes.length === 0
+      ? undefined
+      : value.autoLocalAxes.map((entry) => ({
+          node: entry.node,
+          axes: Array.from(entry.axes),
+        }))
+  return {
+    ...(value.displacements === undefined
+      ? {}
+      : { displacements: Array.from(value.displacements) }),
+    ...(value.reactions === undefined ? {} : { reactions: Array.from(value.reactions) }),
+    ...(value.springForces === undefined
+      ? {}
+      : { springForces: Array.from(value.springForces) }),
+    ...(value.mass === undefined ? {} : { mass: Array.from(value.mass) }),
+    ...(elementEndDisplacements === undefined ? {} : { elementEndDisplacements }),
+    ...(localEndForces === undefined ? {} : { localEndForces }),
+    ...(globalEndForces === undefined ? {} : { globalEndForces }),
+    ...(value.tensionMembraneForces === undefined
+      ? {}
+      : { tensionMembraneForces: value.tensionMembraneForces }),
+    ...(value.catenaryForces === undefined ? {} : { catenaryForces: value.catenaryForces }),
+    ...(value.catenaryShapes === undefined ? {} : { catenaryShapes: value.catenaryShapes }),
+    ...(solidStresses === undefined ? {} : { solidStresses }),
+    ...(solidStressesSkipped === undefined ? {} : { solidStressesSkipped }),
+    ...(autoConstrained === undefined ? {} : { autoConstrained }),
+    ...(autoLocalAxes === undefined ? {} : { autoLocalAxes }),
+  }
+}
+
+/**
+ * 求解结果 → 判别联合。
+ *
+ * 模态/屈曲/时程/非线性步的专门序列化器各自保持体积保护；这里只负责把它们
+ * 放回各自工况的 `cases[name]`。`response-spectrum` 与 `staged` 当前还没有
+ * 结果视图/传输形状，仍然不出现在 `cases`（阶段结果在快照前已被投影成静态
+ * 工况；反应谱由工况状态表记录完成，不伪造一条静力结果）。
+ */
+export function serializeSolveResult(
+  result: SolveResult,
+  document?: ProjectDocument | ProjectDocumentV8,
+  requestedCaseName?: string,
+): SerializedSolveResult {
+  const { modalCases, bucklingCases } = serializeCaseOutcomeMaps(
+    result,
+    document,
+    requestedCaseName,
+  )
+  const timeHistories = serializeTimeHistories(result)
+  const nonlinearSteps = serializeNonlinearSteps(result)
+
+  const cases: Record<string, SerializedCaseOutcome> = {}
+  for (const [name, outcome] of Object.entries(result.cases)) {
+    if (typeof name !== 'string' || name === '') continue
+    let serialized: SerializedCaseOutcome | undefined
+    switch (outcome.kind) {
+      case 'static':
+        serialized = { kind: 'static', ...serializeCaseResult(outcome.result) }
+        break
+      case 'nonlinear': {
+        const stepHistory = nonlinearSteps?.[name]
+        serialized = {
+          kind: 'nonlinear',
+          ...serializeCaseResult(outcome.result),
+          ...(stepHistory === undefined ? {} : { stepHistory }),
+        }
+        break
+      }
+      case 'p-delta':
+        serialized = { kind: 'p-delta', ...serializeCaseResult(outcome.result) }
+        break
+      case 'arc-length':
+        serialized = { kind: 'arc-length', ...serializeCaseResult(outcome.result) }
+        break
+      case 'modal': {
+        const modal = modalCases[name]
+        if (modal !== undefined) serialized = { kind: 'modal', modal }
+        break
+      }
+      case 'buckling': {
+        const buckling = bucklingCases[name]
+        if (buckling !== undefined) serialized = { kind: 'buckling', buckling }
+        break
+      }
+      case 'time-history': {
+        const timeHistory = timeHistories?.[name]
+        if (timeHistory !== undefined) serialized = { kind: 'time-history', timeHistory }
+        break
+      }
+      case 'response-spectrum':
+      case 'staged':
+        // 当前没有消费方；不把不支持的形状塞进 cases，也不伪造静力结果。
+        break
+    }
+    if (serialized !== undefined) setOwn(cases, name, serialized)
+  }
+
+  const combinations: Record<string, SerializedCaseResult> = {}
+  for (const [name, combination] of Object.entries(result.combinations)) {
+    if (typeof name !== 'string' || name === '') continue
+    setOwn(combinations, name, serializeCaseResult(combination))
+  }
+
+  return {
+    cases,
+    combinations,
+    // 键来自文档，用 fromEntries 的 CreateDataProperty 语义（包含 `__proto__`）。
+    statuses: Object.fromEntries(
+      Object.entries(result.statuses ?? {}).map(([name, status]) => [name, String(status)]),
+    ),
+    problems: Object.fromEntries(
+      Object.entries(result.problems ?? {}).map(([name, problem]) => [
+        name,
+        {
+          status: String(problem.status),
+          code: String(problem.code),
+          message: String(problem.message),
+        },
+      ]),
+    ),
+    provenance: result.provenance,
+  }
+}

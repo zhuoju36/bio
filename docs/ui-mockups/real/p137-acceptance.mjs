@@ -383,10 +383,10 @@ try {
       .evaluateAll((labels) => labels.map((label) => label.textContent ?? ''))
   }
   expect(
-    JSON.stringify(objectLabels.nodes) === JSON.stringify(['节点与支座', '节点', '视图']) &&
-      JSON.stringify(objectLabels.frames) === JSON.stringify(['截面', '绘制', '指定', '视图']) &&
-      JSON.stringify(objectLabels.surfaces) === JSON.stringify(['截面', '绘制', '指定', '视图']) &&
-      JSON.stringify(objectLabels.solids) === JSON.stringify(['指定', '视图']) &&
+    JSON.stringify(objectLabels.nodes) === JSON.stringify(['节点与支座', '节点']) &&
+      JSON.stringify(objectLabels.frames) === JSON.stringify(['截面', '绘制', '指定']) &&
+      JSON.stringify(objectLabels.surfaces) === JSON.stringify(['截面', '绘制', '指定']) &&
+      JSON.stringify(objectLabels.solids) === JSON.stringify(['指定']) &&
       JSON.stringify(objectLabels.links) === JSON.stringify(['绘制', '指定']),
     '① 五个对象页签只显示对应分组（框架/面页签的「截面」组是定义入口）',
     JSON.stringify(objectLabels),

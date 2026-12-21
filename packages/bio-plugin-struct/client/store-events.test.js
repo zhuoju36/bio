@@ -75,10 +75,11 @@ function solutionPayload(overrides = {}) {
     elapsedMs: 12,
     dofs: 6,
     inputHash: 'hash-abc',
-    cases: [
-      { name: '恒载', displacements: [], reactions: [] },
-      { name: '风载', displacements: [], reactions: [] },
-    ],
+    cases: {
+      恒载: { kind: 'static', displacements: [], reactions: [] },
+      风载: { kind: 'static', displacements: [], reactions: [] },
+    },
+    combinations: {},
     provenance: { solverId: 'femrs', solverVersion: '0.1.0', inputHash: 'hash-abc' },
     ...overrides,
   }
@@ -102,7 +103,7 @@ test('applySolutionPayload：落地结果、切默认工况、状态栏只报「
   // 新结果里没有旧工况：回退到第一个。
   assert.equal(
     applySolutionPayload(
-      solutionPayload({ cases: [{ name: '组合', displacements: [] }] }),
+      solutionPayload({ cases: { 组合: { kind: 'static', displacements: [] } } }),
     ),
     true,
   )
@@ -119,10 +120,10 @@ test('applySolutionPayload：显式 caseName 优先（阶段结果默认最后�
         solutionPayload({
           caseName: '楼面梁格与板自重',
           stages: ['一层施工', '楼面梁格与板自重'],
-          cases: [
-            { name: '一层施工', displacements: [] },
-            { name: '楼面梁格与板自重', displacements: [] },
-          ],
+          cases: {
+            一层施工: { kind: 'static', displacements: [] },
+            楼面梁格与板自重: { kind: 'static', displacements: [] },
+          },
         }),
       ),
       true,
@@ -138,7 +139,7 @@ test('applySolutionPayload：拒绝畸形载荷，不覆盖旧结果', () => {
   const previous = solutionPayload({ inputHash: 'old-hash' })
   assert.equal(applySolutionPayload(previous), true)
 
-  for (const bad of [null, undefined, 'solution', [], {}, { cases: 'nope' }]) {
+  for (const bad of [null, undefined, 'solution', [], {}, { cases: [] }, { cases: 'nope' }]) {
     assert.equal(applySolutionPayload(bad), false, `应拒绝 ${JSON.stringify(bad)}`)
   }
   assert.equal(store.solution, previous, '坏响应不得覆盖上一份结果')
@@ -147,7 +148,7 @@ test('applySolutionPayload：拒绝畸形载荷，不覆盖旧结果', () => {
 test('applySolutionPayload：缺 elapsedMs 时用破折号而不是编造', () => {
   resetStore()
   assert.equal(
-    applySolutionPayload({ cases: [{ name: 'A' }] }),
+    applySolutionPayload({ cases: { A: { kind: 'static' } } }),
     true,
   )
   assert.match(store.status, /^求解 — ms$/)

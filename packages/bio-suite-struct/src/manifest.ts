@@ -25,6 +25,14 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
           capabilities: ['ai.chat'],
           client: './client/index.js',
         },
+        {
+          id: 'bio-plugin-speech',
+          entry: '@building-in-one/bio-plugin-speech',
+          name: '语音识别',
+          trustLevel: 'official',
+          provides: ['speech'],
+          capabilities: ['ai.speech'],
+        },
       ],
     },
     {
@@ -160,6 +168,7 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
   ],
   capabilities: [
     'ai.chat',
+    'ai.speech',
     'bio.command.dock',
     'viewport3d',
     'struct.analysis',

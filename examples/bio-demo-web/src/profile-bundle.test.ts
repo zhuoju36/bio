@@ -37,6 +37,14 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
           capabilities: ['ai.chat'],
           client: './client/index.js',
         },
+        {
+          id: 'bio-plugin-speech',
+          entry: '@building-in-one/bio-plugin-speech',
+          name: '语音识别',
+          trustLevel: 'official',
+          provides: ['speech'],
+          capabilities: ['ai.speech'],
+        },
       ],
     },
     {
@@ -178,6 +186,7 @@ test('demo：arch-scheme 的层顺序是 AI → 命令运行时 → 三维视口
     ARCH_SCHEME_PROFILE.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
     [
       'bio-plugin-ai',
+      'bio-plugin-speech',
       'bio-plugin-command',
       'bio-plugin-viewport',
       'bio-plugin-cad3d',
@@ -207,6 +216,7 @@ test('demo：bim profile 只读装配（IFC + BIM + 视口 + AI + 文件），�
   )
   assert.deepEqual(ids, [
     'bio-plugin-ai',
+    'bio-plugin-speech',
     'bio-plugin-viewport',
     'bio-plugin-ifc',
     'bio-plugin-bim',
@@ -236,6 +246,7 @@ test('demo：arch-scheme 的 capability 集合仍能从 bundle lock 读到', () 
   const lock = composeBundles({ base: ARCH_SCHEME_BUNDLE }).lock
   assert.deepEqual(lock?.capabilities, [
     'ai.chat',
+    'ai.speech',
     'bio.command.dock',
     'cad3d',
     'viewport3d',
@@ -272,7 +283,7 @@ test('demo：modeling 是独立装配，与 arch-scheme 的 base 一致但不含
   )
   assert.deepEqual(
     MODELING_PROFILE.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
-    ['bio-plugin-ai', 'bio-plugin-command', 'bio-plugin-viewport', 'bio-plugin-cad3d'],
+    ['bio-plugin-ai', 'bio-plugin-speech', 'bio-plugin-command', 'bio-plugin-viewport', 'bio-plugin-cad3d'],
   )
   // 身份字段只有四个：不再从 arch-scheme 带任何其它字段过来。
   assert.deepEqual(Object.keys(MODELING_PROFILE).sort(), ['description', 'id', 'layers', 'name'])

@@ -543,6 +543,24 @@ export function describeOperation(
       const ids = Array.isArray(record?.['ids']) ? record['ids'] : []
       return ids.length === 0 ? '批量删除构件' : `批量删除 ${ids.length} 个构件`
     }
+    // 反转节点顺序：面和框架 / 索共用端点；按编辑前文档的构件种类给历史动作名。
+    case '/api/struct/members/reverse': {
+      const ids = Array.isArray(record?.['ids']) ? record['ids'].map(idOf).filter((id) => id !== undefined) : []
+      if (ids.length === 0) return '反转构件节点顺序'
+      const members = new Map(
+        (previous?.members ?? []).map((member) => [member.id, member] as const),
+      )
+      let surfaces = 0
+      let axes = 0
+      for (const id of ids) {
+        const kind = members.get(id)?.kind
+        if (kind === 'surface') surfaces += 1
+        else if (kind === 'frame' || kind === 'cable') axes += 1
+      }
+      if (surfaces === ids.length) return `反转 ${ids.length} 个面的局部轴`
+      if (axes === ids.length) return `反转 ${ids.length} 个框架/索的连接方向`
+      return `反转 ${ids.length} 个构件的节点顺序`
+    }
     // 批量删节点：一条请求 = 一条事务 = 一步撤销；标签写清"删了几个"，
     // 否则会落进 default 的 `修改或删除节点 #batch-remove`（路径段被当成 id）。
     case '/api/struct/joints/batch-remove': {

@@ -4101,6 +4101,26 @@ test(
     //    这里按 1e-8 判，留出"内核噪声地板"的余量并把它写进报告。
     assert.ok(relative < 1e-8, `相对差 ${relative} 超限（1e-8）`)
     assert.equal(nonlinear.nonlinear!.converged, true)
+    // 逐荷载步位移必须从内核 step_history 真机导出：步数一致、末步 λ=1 且
+    // 行宽与最终位移相同；界面据此做逐荷载步变形。
+    const nonlinearOutcome = nonlinear.nonlinear!
+    assert.ok(
+      Array.isArray(nonlinearOutcome.stepHistory) && nonlinearOutcome.stepHistory.length > 0,
+      '新内核必须导出逐荷载步位移（stepHistory）',
+    )
+    assert.equal(
+      nonlinearOutcome.stepHistory?.length,
+      nonlinearOutcome.loadSteps,
+      '成功增量步数与 stepHistory 条数必须一致',
+    )
+    const lastStep = nonlinearOutcome.stepHistory?.at(-1)
+    assert.ok(lastStep !== undefined)
+    assert.ok(Math.abs(lastStep.loadFactor - 1) < 1e-12, '末步荷载因子应为 1')
+    assert.equal(
+      lastStep.displacements.length,
+      nonlinearOutcome.displacements.length,
+      '逐荷载步位移必须与最终位移同宽',
+    )
   },
 )
 

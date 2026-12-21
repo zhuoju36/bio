@@ -33,6 +33,7 @@ import {
   plateAxes,
   plateFlat,
   plateSolid,
+  plateSolidFlat,
   plateThickness,
   rotateAroundAxis,
   sectionEndFlags,
@@ -226,6 +227,49 @@ test('plateAxes / plateSolid：法向、面积与 8 顶点棱柱', () => {
   // 退化（共线角点）返回 null，而不是 NaN 几何。
   assert.equal(plateAxes([[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]]), null)
   assert.equal(plateSolid([[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]], 0.2), null)
+})
+
+test('plateSolidFlat：逐三角形展开，顶面 / 侧面的法向不再被共享顶点平均', () => {
+  const corners = [
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 1, 0],
+    [0, 1, 0],
+  ]
+  const solid = plateSolid(corners, 0.2)
+  const flat = plateSolidFlat(solid)
+  assert.notEqual(flat, null)
+  assert.equal(flat.positions.length, solid.indices.length * 3, '每个索引顶点独立展开')
+  assert.equal(flat.normals.length, flat.positions.length)
+  // 12 个三角形 × 3 个顶点。每个三角形三个顶点的法向必须一致（平面着色），
+  // 且法向为单位向量。
+  assert.equal(flat.normals.length / 9, 12)
+  for (let offset = 0; offset < flat.normals.length; offset += 9) {
+    const a = [...flat.normals.slice(offset, offset + 3)]
+    const b = [...flat.normals.slice(offset + 3, offset + 6)]
+    const c = [...flat.normals.slice(offset + 6, offset + 9)]
+    assert.deepEqual(a, b)
+    assert.deepEqual(a, c)
+    close(Math.hypot(...a), 1, 1e-6)
+  }
+  // 顶面法向 +Z、底面法向 -Z（取每个面第一个三角形检查）。
+  const normalsByTriangle = []
+  for (let offset = 0; offset < flat.normals.length; offset += 9) {
+    normalsByTriangle.push([...flat.normals.slice(offset, offset + 3)])
+  }
+  const topNormals = normalsByTriangle.filter((normal) => normal[2] > 0.99)
+  const bottomNormals = normalsByTriangle.filter((normal) => normal[2] < -0.99)
+  assert.equal(topNormals.length, 2, '顶面两个三角形法向都朝 +Z')
+  assert.equal(bottomNormals.length, 2, '底面两个三角形法向都朝 -Z')
+  // 顶点位置按 indices 顺序展开，便于渲染侧直接替换索引几何。
+  for (let corner = 0; corner < 3; corner += 1) {
+    const source = solid.indices[corner] * 3
+    assert.equal(flat.positions[corner * 3], solid.positions[source])
+    assert.equal(flat.positions[corner * 3 + 1], solid.positions[source + 1])
+    assert.equal(flat.positions[corner * 3 + 2], solid.positions[source + 2])
+  }
+  assert.equal(plateSolidFlat(null), null)
+  assert.equal(plateSolidFlat({ positions: new Float32Array(0), indices: new Uint32Array(0) }), null, '空几何不伪造')
 })
 
 test('arrowsAlong：数量、轴向分布、尖端贴面、长度按荷载缩放', () => {

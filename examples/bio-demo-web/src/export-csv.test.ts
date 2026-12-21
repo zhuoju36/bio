@@ -22,7 +22,29 @@ import {
 } from './export-csv.ts'
 import type { StructSnapshotLike } from './export-csv.ts'
 import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import type { SerializedCaseOutcome } from './serialized-result.ts'
 import { buildWorkspace } from './model.ts'
+
+type StaticLikeCase = Extract<
+  SerializedCaseOutcome,
+  { readonly kind: 'static' | 'nonlinear' | 'p-delta' | 'arc-length' }
+>
+
+function staticCaseOf(
+  cases: Readonly<Record<string, SerializedCaseOutcome>>,
+  name: string,
+): StaticLikeCase {
+  const entry = cases[name]
+  assert.ok(entry !== undefined, `结果里没有工况「${name}」`)
+  assert.ok(
+    entry.kind === 'static' ||
+      entry.kind === 'nonlinear' ||
+      entry.kind === 'p-delta' ||
+      entry.kind === 'arc-length',
+    `工况「${name}」不是静力类结果：${entry.kind}`,
+  )
+  return entry as StaticLikeCase
+}
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
@@ -88,8 +110,8 @@ function solvedSnapshot(): StructSnapshotLike {
     run: {
       result: {
         cases: {
-          恒载: { displacements, reactions, localEndForces },
-          风载: { displacements, reactions },
+          恒载: { kind: 'static', displacements, reactions, localEndForces },
+          风载: { kind: 'static', displacements, reactions },
         },
       },
     },
@@ -343,8 +365,8 @@ test('resultsCsv：四张表的表头、行序与数值格式', () => {
 
 test('resultsCsv：NaN / Infinity 写成空单元格，不写 NaN', () => {
   const snapshot = solvedSnapshot()
-  const theCase = snapshot.run?.result.cases['恒载']
-  assert.ok(theCase?.displacements)
+  const theCase = staticCaseOf(snapshot.run!.result.cases, '恒载')
+  assert.ok(theCase.displacements)
   const displacements = [...theCase.displacements]
   displacements[0] = Number.NaN
   displacements[1] = Number.POSITIVE_INFINITY
@@ -422,7 +444,10 @@ test('resultsCsv：缺端力 / 缺反力时只有表头，并追加 # 说明（�
     run: {
       result: {
         cases: {
-          恒载: { displacements: snapshot.run?.result.cases['恒载']?.displacements ?? [] },
+          恒载: {
+            kind: 'static' as const,
+            displacements: staticCaseOf(snapshot.run!.result.cases, '恒载').displacements ?? [],
+          },
         },
       },
     },
@@ -450,7 +475,8 @@ test('resultsCsv：壳单元等非局部 frame3d 端力不硬写成六分量，�
       result: {
         cases: {
           恒载: {
-            ...snapshot.run?.result.cases['恒载'],
+            ...staticCaseOf(snapshot.run!.result.cases, '恒载'),
+            kind: 'static' as const,
             localEndForces: {
               values: new Array<number>(24).fill(1),
               offsets: [0, 24],

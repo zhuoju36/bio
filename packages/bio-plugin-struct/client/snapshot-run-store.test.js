@@ -16,7 +16,6 @@ function resetStore() {
   store.solution = null
   store.modal = null
   store.buckling = null
-  store.timeHistories = null
   store.caseName = null
   store.resultStep = 1
 }
@@ -29,8 +28,8 @@ test('applySnapshotRun：静力 cases 转成 solution，默认工况取文档第
     elapsedMs: 12,
     result: {
       cases: {
-        恒载: { displacements: [0, 0, 0], reactions: [0] },
-        风X: { displacements: [1, 0, 0], reactions: [0] },
+        恒载: { kind: 'static', displacements: [0, 0, 0], reactions: [0] },
+        风X: { kind: 'static', displacements: [1, 0, 0], reactions: [0] },
       },
       statuses: { 恒载: 'finished', 风X: 'finished' },
       problems: {},
@@ -39,7 +38,7 @@ test('applySnapshotRun：静力 cases 转成 solution，默认工况取文档第
   })
   assert.equal(applied, true)
   assert.notEqual(store.solution, null)
-  assert.deepEqual(store.solution.cases.map((item) => item.name), ['恒载', '风X'])
+  assert.deepEqual(Object.keys(store.solution.cases), ['恒载', '风X'])
   assert.equal(store.caseName, '恒载')
   assert.deepEqual(store.activeCase()?.displacements, [0, 0, 0])
 })
@@ -58,9 +57,9 @@ test('applySnapshotRun：结果自带 caseName（施工阶段投影）优先于�
     stages: ['一层施工', '二层施工', '楼面梁格与板自重'],
     result: {
       cases: {
-        一层施工: { displacements: [0] },
-        二层施工: { displacements: [1] },
-        楼面梁格与板自重: { displacements: [2] },
+        一层施工: { kind: 'static', displacements: [0] },
+        二层施工: { kind: 'static', displacements: [1] },
+        楼面梁格与板自重: { kind: 'static', displacements: [2] },
       },
       statuses: {
         一层施工: 'finished',
@@ -76,28 +75,54 @@ test('applySnapshotRun：结果自带 caseName（施工阶段投影）优先于�
   assert.equal(store.activeCase()?.displacements?.[0], 2)
 })
 
-test('applySnapshotRun：modal / buckling / 时程也一起恢复', () => {
+test('applySnapshotRun：modal / buckling / 时程按工况一起恢复，切换工况同步派生显示槽', () => {
   resetStore()
+  const cases = {
+    模态: { kind: 'modal', modal: { frequencies: [1, 2], modes: [] } },
+    屈曲: { kind: 'buckling', buckling: { factors: [3] } },
+    时程: { kind: 'time-history', timeHistory: { dt: 0.01, steps: 1, displacements: [[0, 0, 0]] } },
+  }
   const applied = applySnapshotRun({
     solverId: 'femrs',
     inputHash: 'hash2',
     result: {
-      cases: {},
-      statuses: { 模态: 'finished', 时程: 'finished' },
+      cases,
+      combinations: {},
+      statuses: { 模态: 'finished', 屈曲: 'finished', 时程: 'finished' },
       problems: {},
       provenance: { inputHash: 'hash2' },
-      modal: { frequencies: [1, 2], modes: [] },
-      buckling: { factors: [3] },
-      timeHistories: { 时程: { dt: 0.01, steps: 1, displacements: [[0, 0, 0]] } },
     },
   })
   assert.equal(applied, true)
-  assert.equal(store.solution.cases.length, 0)
+  assert.deepEqual(Object.keys(store.solution.cases), ['模态', '屈曲', '时程'])
+  assert.equal(store.caseName, '模态')
   assert.notEqual(store.modal, null)
+  assert.equal(store.buckling, null)
+  assert.equal(store.activeTimeHistory(), null)
+
+  store.setCase('屈曲')
+  assert.equal(store.modal, null)
   assert.notEqual(store.buckling, null)
-  assert.notEqual(store.timeHistories, null)
-  // 没有静力工况时当前工况落到第一条时程，步下拉才有历史。
+  store.setCase('时程')
+  assert.equal(store.modal, null)
+  assert.equal(store.buckling, null)
+  assert.notEqual(store.activeTimeHistory(), null)
+
+  // 只有时程结果时也按工况挑得到时程（不再是静力 cases 之外的旁路表）。
+  resetStore()
+  const onlyTime = applySnapshotRun({
+    solverId: 'femrs',
+    inputHash: 'hash2b',
+    result: {
+      cases: { 时程: cases.时程 },
+      statuses: { 时程: 'finished' },
+      problems: {},
+      provenance: { inputHash: 'hash2b' },
+    },
+  })
+  assert.equal(onlyTime, true)
   assert.equal(store.caseName, '时程')
+  assert.notEqual(store.activeTimeHistory(), null)
 })
 
 test('applySnapshotRun：只有 not-run 状态、没有结果内容时不制造空 solution', () => {

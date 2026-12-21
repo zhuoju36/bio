@@ -75,7 +75,7 @@ import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-w
 import type { DocumentSession } from './current-document.ts'
 import { readWorkbenchDocument, resolveCurrentDocument } from './current-document.ts'
 import { normalizeOpenDocument } from './document.ts'
-import { modelCsv, resultsCsv } from './export-csv.ts'
+import { exportableCasesOf, modelCsv, resultsCsv } from './export-csv.ts'
 import { listWorkspaces } from './model.ts'
 import { solveInProgressMessage } from './solve-in-progress.ts'
 import { buildStructSnapshot } from './struct-snapshot.ts'
@@ -449,12 +449,6 @@ function timestampName(date = new Date()): string {
   return `${iso.slice(0, 19).replace(/[-:T]/gu, '')}-${iso.slice(20, 23)}`
 }
 
-/** 结果快照里可用的工况名（结果导出成功后回填"实际导出了哪个工况"）。 */
-function caseNamesOf(snapshot: ReturnType<typeof buildStructSnapshot>): readonly string[] {
-  const cases = snapshot.run?.result.cases
-  return cases === undefined ? [] : Object.keys(cases)
-}
-
 /* ────────────────────────────── struct.save ────────────────────────────── */
 
 function saveProjectTool(deps: StructProjectToolDeps): ToolDescriptor {
@@ -795,7 +789,7 @@ function exportResultsTool(deps: StructProjectToolDeps): ToolDescriptor {
         // 领域错误码原样带上：模型能据此区分"还没算"与"指定了不存在的工况"。
         throw new ToolDomainError(`${generated.error.code}：${generated.error.message}`)
       }
-      const names = caseNamesOf(snapshot)
+      const names = Object.keys(exportableCasesOf(snapshot.run?.result))
       const selectedCase = caseName === '' ? (names[0] ?? '') : caseName
 
       const target = resolveExportTarget({

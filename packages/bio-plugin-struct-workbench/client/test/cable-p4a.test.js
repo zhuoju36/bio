@@ -196,7 +196,7 @@ test('模型树：索截面行读取 cableSections 的引用数', () => {
   })
   const group = tree.groups.find((item) => item.key === 'cable-sections')
   assert.ok(group, '必须有 cable-sections 组')
-  assert.equal(group.items[0].detail, '被 1 根引用')
+  assert.equal(group.items[0].detail, '被 1 次引用')
 })
 
 test('结果表「按分量」N：把 cable 段的 j 端平动分量范数作为轴力', () => {

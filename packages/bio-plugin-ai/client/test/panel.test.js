@@ -172,15 +172,23 @@ test('布局（P265/2026-12-15）：输入条保留输入框与发送按钮，�
   assert.equal(input.getAttribute('aria-expanded'), 'false')
 
   // 2026-12-15 用户裁决：输入行右侧恢复常驻发送/停止切换按钮；
-  // P265 移除的模式/状态按钮与 chip 仍不得恢复。
+  // 语音输入按钮常驻在发送按钮前面；P265 移除的模式/状态按钮与 chip 仍不得恢复。
   const formButtons = findByTag(form, 'button')
-  assert.equal(formButtons.length, 1, '输入条只应有发送/停止按钮')
-  assert.equal(formButtons[0].dataset['role'], 'ai-send')
-  assert.equal(formButtons[0].textContent, translate('zh-CN', 'ai.send'), '空闲态显示发送')
-  assert.match(formButtons[0].className, /bio-ai-send-btn/)
-  assert.doesNotMatch(formButtons[0].className, /is-stop/, '空闲态不应是停止样式')
+  assert.equal(formButtons.length, 2, '输入条应有语音与发送/停止两个按钮')
+  const voiceButton = formButtons.find((button) => button.dataset['role'] === 'ai-voice')
+  const sendButton = formButtons.find((button) => button.dataset['role'] === 'ai-send')
+  assert.ok(voiceButton, '发送按钮前应有语音输入按钮')
+  assert.ok(sendButton, '输入条应有发送/停止按钮')
+  assert.equal(formButtons[0], voiceButton, '语音按钮排在发送按钮前面')
+  assert.equal(formButtons[1], sendButton)
+  assert.equal(voiceButton.textContent, translate('zh-CN', 'ai.voice.button'))
+  assert.match(voiceButton.className, /bio-ai-voice-btn/)
+  assert.equal(voiceButton.disabled, true, '尚未读到语音能力时按钮禁用')
+  assert.equal(sendButton.textContent, translate('zh-CN', 'ai.send'), '空闲态显示发送')
+  assert.match(sendButton.className, /bio-ai-send-btn/)
+  assert.doesNotMatch(sendButton.className, /is-stop/, '空闲态不应是停止样式')
   assert.equal(
-    formButtons[0].getAttribute('aria-label'),
+    sendButton.getAttribute('aria-label'),
     translate('zh-CN', 'ai.send-aria'),
     '空闲态 aria 说明发送',
   )
@@ -1486,13 +1494,13 @@ test('布局（P311）：无 drawer head；输入行为前缀/输入框/发送�
   assert.ok(!container.textContent.includes('● 写操作自动应用'), '旧说明文案不残留')
   assert.ok(!container.textContent.includes('收起 ▾'), '收起按钮文案不残留')
 
-  // 2) 输入行：✦ 前缀 → 输入框 → 发送/停止按钮 → 斜杠下拉；模型不在输入行。
+  // 2) 输入行：✦ 前缀 → 输入框 → 语音按钮 → 发送/停止按钮 → 斜杠下拉；模型不在输入行。
   const form = findByTag(container, 'form')[0]
   const children = form.childNodes.filter((node) => node.nodeType === 1)
   assert.deepEqual(
     children.map((node) => node.className),
-    ['bio-ai-sign', 'bio-ai-input', 'bio-ai-send-btn', 'bio-ai-slash-menu is-hidden'],
-    '输入行的可见顺序：前缀 → 输入框 → 发送按钮 → 下拉',
+    ['bio-ai-sign', 'bio-ai-input', 'bio-ai-voice-btn', 'bio-ai-send-btn', 'bio-ai-slash-menu is-hidden'],
+    '输入行的可见顺序：前缀 → 输入框 → 语音 → 发送按钮 → 下拉',
   )
   assert.equal(children[0].textContent, '✦', 'AI 四角星前缀')
   assert.deepEqual(findByClass(form, 'bio-ai-model'), [], '输入行不再包含模型')
@@ -2195,4 +2203,285 @@ test('旧宿主回退：面板默认 getSelection 仍读 __structSelection（只
     if (previous === undefined) delete globalThis.__structSelection
     else globalThis.__structSelection = previous
   }
+})
+
+/* ────────────────────────────── 语音输入 ────────────────────────────── */
+
+const speechReady = () => ({
+  configured: true,
+  provider: 'deepseek',
+  providerLabel: 'DeepSeek',
+  model: 'fake-model',
+  speech: {
+    available: true,
+    provider: 'deepseek',
+    providerLabel: 'DeepSeek',
+    model: '',
+    maxDurationSeconds: 120,
+    maxBytes: 8 * 1024 * 1024,
+  },
+})
+
+function voiceCaptureFixture(options = {}) {
+  const calls = { start: 0, finish: 0, cancel: 0 }
+  const audio = options.audio ?? new Uint8Array([1, 2, 3])
+  const createVoiceCapture = () => ({
+    calls,
+    async start() {
+      calls.start += 1
+      if (options.startError !== undefined) throw options.startError
+    },
+    async finish() {
+      calls.finish += 1
+      if (options.finishError !== undefined) throw options.finishError
+      return audio
+    },
+    async cancel() {
+      calls.cancel += 1
+    },
+  })
+  return { calls, createVoiceCapture }
+}
+
+function voiceMount(overrides = {}) {
+  const fixture = overrides.fixture ?? voiceCaptureFixture()
+  const transcribeCalls = []
+  const scripted = overrides.chat ?? scriptedChat([textReply('收到')])
+  const mounted = mountPanel({
+    chat: scripted.chat,
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => speechReady(),
+    storage: createMemoryStorage(),
+    voiceSupported: true,
+    createVoiceCapture: fixture.createVoiceCapture,
+    transcribe: async (audio, signal) => {
+      transcribeCalls.push({ audio, signal })
+      return { text: overrides.transcript ?? ' 创建框架 ' }
+    },
+    ...overrides.panel,
+  })
+  return { ...mounted, fixture, transcribeCalls, scripted }
+}
+
+test('语音输入：发送按钮前的麦克风按钮按状态切换；转写只插入草稿，不自动发送', async () => {
+  const { container, unmount, fixture, transcribeCalls, scripted } = voiceMount()
+  await flush()
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const voiceButton = findByClass(container, 'bio-ai-voice-btn')[0]
+  const sendButton = findByClass(container, 'bio-ai-send-btn')[0]
+  assert.ok(voiceButton, '输入条应有语音按钮')
+  assert.equal(voiceButton.disabled, false, '读到语音能力后麦克风按钮可用')
+  assert.equal(voiceButton.textContent, translate('zh-CN', 'ai.voice.button'))
+
+  input.value = '帮我'
+  input.selectionStart = 2
+  input.selectionEnd = 2
+  click(voiceButton)
+  await flush()
+  assert.equal(fixture.calls.start, 1)
+  assert.equal(voiceButton.dataset['state'], 'recording')
+  assert.equal(voiceButton.textContent, translate('zh-CN', 'ai.voice.stop'))
+  assert.equal(voiceButton.getAttribute('aria-pressed'), 'true')
+  assert.equal(sendButton.disabled, true, '录音中不能误发已有草稿')
+
+  click(voiceButton)
+  await flush()
+  await flush()
+  assert.equal(fixture.calls.finish, 1)
+  assert.equal(transcribeCalls.length, 1)
+  assert.equal(transcribeCalls[0].audio.byteLength, 3)
+  assert.equal(input.value, '帮我创建框架', '转写结果插入光标处并保留已有草稿')
+  assert.equal(voiceButton.dataset['state'], 'idle')
+  assert.equal(sendButton.disabled, false)
+  assert.equal(scripted.requests.length, 0, '语音输入不自动发送，必须由用户确认')
+  unmount()
+})
+
+test('语音输入：权限被拒绝时给出可操作提示并回到空闲态', async () => {
+  const denied = Object.assign(new Error('NotAllowedError'), { name: 'NotAllowedError' })
+  const fixture = voiceCaptureFixture({ startError: denied })
+  const { container, unmount, transcribeCalls } = voiceMount({ fixture })
+  await flush()
+  const voiceButton = findByClass(container, 'bio-ai-voice-btn')[0]
+  click(voiceButton)
+  await flush()
+  assert.equal(fixture.calls.start, 1)
+  assert.equal(fixture.calls.cancel, 1, '启动失败时必须释放 capture')
+  assert.equal(voiceButton.dataset['state'], 'idle')
+  assert.equal(transcribeCalls.length, 0)
+  assert.equal(
+    findByClass(container, 'bio-ai-status')[0].textContent,
+    translate('zh-CN', 'ai.voice.error.permission'),
+  )
+  assert.equal(voiceButton.title, translate('zh-CN', 'ai.voice.error.permission'))
+  unmount()
+})
+
+test('语音输入：再次开始录音时，上一次失败提示还原为 AI 状态', async () => {
+  let created = 0
+  const { container, unmount } = voiceMount({
+    fixture: {
+      calls: { start: 0, finish: 0, cancel: 0 },
+      createVoiceCapture: () => {
+        created += 1
+        return {
+          async start() {
+            if (created === 1) {
+              throw Object.assign(new Error('permission denied'), { name: 'NotAllowedError' })
+            }
+          },
+          async finish() {
+            return new Uint8Array([1, 2, 3])
+          },
+          async cancel() {},
+        }
+      },
+    },
+  })
+  await flush()
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const voiceButton = findByClass(container, 'bio-ai-voice-btn')[0]
+  const voiceStatus = findByClass(container, 'bio-ai-status')[0]
+  const statusBeforeError = voiceStatus.textContent
+  click(voiceButton)
+  await flush()
+  assert.equal(
+    voiceStatus.textContent,
+    translate('zh-CN', 'ai.voice.error.permission'),
+  )
+  click(voiceButton)
+  await flush()
+  assert.equal(voiceButton.dataset['state'], 'recording')
+  assert.equal(voiceStatus.textContent, statusBeforeError, '新录音开始时还原之前的运行状态')
+  assert.match(findByClass(container, 'bio-ai-model')[0].textContent, /fake-model/)
+  input.dispatch('keydown', { key: 'Escape', target: input })
+  await flush()
+  assert.equal(voiceButton.dataset['state'], 'idle')
+  unmount()
+})
+
+test('语音输入：请求麦克风期间 Esc 取消，不把主动取消误报成录音失败', async () => {
+  let rejectStart
+  const startPromise = new Promise((_, reject) => {
+    rejectStart = reject
+  })
+  let cancelCalls = 0
+  const { container, unmount } = voiceMount({
+    fixture: {
+      calls: { start: 0, finish: 0, cancel: 0 },
+      createVoiceCapture: () => ({
+        async start() {
+          return startPromise
+        },
+        async finish() {
+          return new Uint8Array([1, 2, 3])
+        },
+        async cancel() {
+          cancelCalls += 1
+        },
+      }),
+    },
+  })
+  await flush()
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const voiceButton = findByClass(container, 'bio-ai-voice-btn')[0]
+  click(voiceButton)
+  await flush()
+  assert.equal(voiceButton.dataset['state'], 'requesting')
+  input.dispatch('keydown', { key: 'Escape', target: input })
+  await flush()
+  assert.equal(voiceButton.dataset['state'], 'idle')
+  assert.equal(cancelCalls, 1)
+  rejectStart(Object.assign(new Error('录音已取消'), { name: 'AbortError' }))
+  await flush()
+  assert.equal(voiceButton.dataset['state'], 'idle')
+  assert.equal(voiceButton.title, translate('zh-CN', 'ai.voice.hint'))
+  unmount()
+})
+
+test('语音输入：Esc 取消录音并释放麦克风；转写期间 Enter 不会发送草稿', async () => {
+  const pending = deferredReply()
+  const slowTranscribe = async () => pending.promise
+  const { container, unmount, fixture } = voiceMount()
+  await flush()
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const voiceButton = findByClass(container, 'bio-ai-voice-btn')[0]
+  click(voiceButton)
+  await flush()
+  input.dispatch('keydown', { key: 'Escape', target: input })
+  await flush()
+  assert.equal(fixture.calls.cancel, 1)
+  assert.equal(voiceButton.dataset['state'], 'idle')
+
+  const secondFixture = voiceCaptureFixture()
+  const secondChat = scriptedChat([textReply('收到')])
+  const second = voiceMount({
+    fixture: secondFixture,
+    chat: secondChat,
+    panel: { transcribe: slowTranscribe },
+  })
+  await flush()
+  const secondInput = findByClass(second.container, 'bio-ai-input')[0]
+  const secondButton = findByClass(second.container, 'bio-ai-voice-btn')[0]
+  secondInput.value = '草稿不被误发'
+  click(secondButton)
+  await flush()
+  click(secondButton)
+  await flush()
+  secondInput.dispatch('keydown', { key: 'Enter', target: secondInput })
+  await flush()
+  assert.equal(second.scripted.requests.length, 0, '转写等待期间按 Enter 不能发送旧草稿')
+  pending.resolve({ text: '转写结果' })
+  await flush()
+  await flush()
+  assert.equal(secondInput.value, '草稿不被误发转写结果')
+  second.unmount()
+  unmount()
+})
+
+test('语音输入：AI 运行期间禁用麦克风与发送按钮互不误伤；卸载时释放录音', async () => {
+  const pending = deferredReply()
+  const fixture = voiceCaptureFixture()
+  const { container, unmount } = voiceMount({
+    fixture,
+    panel: { chat: () => pending.promise },
+  })
+  await flush()
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const voiceButton = findByClass(container, 'bio-ai-voice-btn')[0]
+  const sendButton = findByClass(container, 'bio-ai-send-btn')[0]
+  await sendCommand(form, input, '读取当前结构文档')
+  assert.equal(voiceButton.disabled, true, 'AI 运行中麦克风禁用')
+  assert.equal(voiceButton.title, translate('zh-CN', 'ai.voice.busy'))
+  assert.equal(sendButton.disabled, false, '运行中的发送/停止按钮必须保持可用')
+  assert.equal(sendButton.textContent, translate('zh-CN', 'ai.stop'))
+  pending.resolve(textReply('已读取：4 个构件。'))
+  await flush()
+  await flush()
+  assert.equal(voiceButton.disabled, false, '本轮结束后麦克风恢复可用')
+  assert.equal(voiceButton.title, translate('zh-CN', 'ai.voice.hint'))
+
+  click(voiceButton)
+  await flush()
+  assert.equal(fixture.calls.start, 1)
+  unmount()
+  await flush()
+  assert.equal(fixture.calls.cancel, 1, '卸载时取消正在进行的录音')
+})
+
+test('语音输入：未配置 / 未装配识别能力时按钮禁用并说明原因', async () => {
+  const { container, unmount } = voiceMount({
+    panel: {
+      readStatus: async () => ({
+        configured: true,
+        speech: { available: false, reason: '未配置语音识别 API Key。' },
+      }),
+    },
+  })
+  await flush()
+  const voiceButton = findByClass(container, 'bio-ai-voice-btn')[0]
+  assert.equal(voiceButton.disabled, true)
+  assert.equal(voiceButton.title, '未配置语音识别 API Key。')
+  unmount()
 })

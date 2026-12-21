@@ -83,6 +83,9 @@
       "path": "packages/bio-plugin-ai"
     },
     {
+      "path": "packages/bio-plugin-speech"
+    },
+    {
       "path": "packages/bio-plugin-struct-workbench"
     },
     {

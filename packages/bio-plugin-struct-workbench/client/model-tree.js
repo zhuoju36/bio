@@ -2,15 +2,19 @@
  * 模型树面板（左栏）：按设计稿分十组，每组可折叠、带计数徽标。
  *
  * ```
- * 材料 / 截面 / 节点 / 构件 / 板·墙 / 支座 / 约束 / 预应力·索 /
+ * 材料 / 截面 / 节点 / 构件 / 板·墙 / 刚性连接 / 预应力·索 /
  * 荷载（样式→工况→组合）/ 施工阶段
  * ```
+ *
+ * 2026-12-21 用户裁决：模型树移除「支座」与「约束」两组；支座仍是结点属性
+ * （属性面板查看/编辑），Link 与刚性楼板假定不再在树里单列。刚性连接是独立
+ * 分组，继续保留。
  *
  * 「材料 / 截面」是**只读定义组**：行不可编辑/删除（编辑仍在功能区「定义」
  * 对话框），点击行选中引用它的构件并过滤底栏构件表——回答"某个截面被哪些
  * 构件用"。它们放在**最前**（材料在截面之前：定义截面要先选材料），因为其余
  * 实体都引用这两类定义，读起来是"先定义、后实例"；节点/构件/板墙紧随其后，
- * 支座/约束等独立实体再往后。
+ * 刚性连接/预应力/荷载/阶段再往后。
  *
  * ## 10 万构件：拍平 + 虚拟化 + 懒加载（B4）
  *
@@ -60,23 +64,12 @@ import {
 } from './labels.js'
 import { createLazyArray } from './lazy-array.js'
 import { formatNumber } from './units.js'
-import {
-  supportDofNamesOfMask,
-  supportDofSummary,
-  supportFixedMaskOf,
-} from './support-display.js'
 import { usageCount } from './definitions-model.js'
 import {
   loadSectionShapesFromVendor,
   openMaterialDialog,
   openSectionDialog,
 } from './definitions-dialog.js'
-import {
-  linkTreeDetail,
-  linkTreeLabel,
-  requestLinkDelete,
-  requestLinkEdit,
-} from './link-model.js'
 import {
   requestRigidLinkDelete,
   requestRigidLinkEdit,
@@ -85,17 +78,13 @@ import {
 } from './rigid-link-model.js'
 import { requestIsolatedNodeDelete } from './object-actions.js'
 import { createPanel } from './panel.js'
-import {
-  anchorByJointOf,
-  documentNodesOf,
-  readPoint,
-} from './nodes.js'
+import { documentNodesOf, readPoint } from './nodes.js'
 import { hasMemberReleases } from './releases.js'
 import { activeMemberIdSet, readStages } from './stages.js'
 import { store as defaultStore } from './store.js'
 import { openMassSourceDialog, massSourceRowLabel } from './mass-source-dialog.js'
 import { openTimeFunctionDialog, timeFunctionRowLabel } from './time-function-dialog.js'
-import { toDisplayAngle, toDisplayPoint } from './units.js'
+import { toDisplayAngle } from './units.js'
 import { h } from './vdom.js'
 import { createVirtualList } from './virtual-list.js'
 
@@ -418,15 +407,6 @@ export function isCollapsedByDefault(_group) {
   return true
 }
 
-const SUPPORT_PRESET_LABELS = {
-  fixed: 'workbench.support.fixed',
-  pinned: 'workbench.support.pinned',
-  roller: 'workbench.support.roller',
-  spring: 'workbench.support.spring',
-  'one-way': 'workbench.support.one-way',
-  custom: 'workbench.support.custom',
-}
-
 const LOAD_CASE_KIND_LABELS = {
   dead: 'workbench.dead',
   live: 'workbench.live',
@@ -466,47 +446,13 @@ function memberBadge(document, member) {
   return label === t('workbench.unspecified') ? undefined : label
 }
 
-/**
- * 支座所在结点的可读定位：`构件 #3 j 端`（归一化锚：member id 最小、i 优先）。
- *
- * 支座是结点属性（ADR-0057），所以输入是 **joint id**，不是支座 id；显示时
- * 换回"挂在哪个构件端部"只是给人看的定位，不参与任何编辑寻址。
- */
-function supportTargetText(jointId, anchorByJoint) {
-  const anchor = anchorByJoint.get(finiteNumber(jointId))
-  if (anchor === undefined) return t('workbench.tree.support-target-missing')
-  return t('workbench.tree.support-target', {
-    member: String(anchor.memberId),
-    end: anchor.end,
-  })
-}
-
-/**
- * 支座预设 + **自由度数量**的可读写法。
- *
- * 旧实现只显示预设名（"固定 / 铰接"），自定义组合完全看不出来。树列很窄
- * （约 200px），逐个列 `UX UY UZ RX RY RZ` 会被省略号截掉，等于没显示；所以
- * 行内用**数量**（`1/6 + 弹簧 1`），完整自由度清单放到行的 `title`（悬停可读）
- * 与属性面板。任务允许 `固定 3/6 + 弹簧 1` 这种口径。
- */
-function supportPresetText(support) {
-  const preset = labelFor(SUPPORT_PRESET_LABELS, support?.preset)
-  const fixedCount = supportDofNamesOfMask(supportFixedMaskOf(support)).length
-  // 弹簧数不进行内文案：窄列里再长就被省略号吃掉，反而连固定数也看不见。
-  // 完整自由度 + 弹簧清单在行的 `title`（悬停）与属性面板里。
-  return t('workbench.tree.support-with-dof-count', {
-    preset,
-    fixed: String(fixedCount),
-  })
-}
-
 /** β 显示：文档缺省 0。 */
 function betaText(member) {
   if (member?.beta === undefined) return undefined
   return toDisplayAngle(member.beta)
 }
 
-/** 引用数的显示：`被 N 根引用` / 未被引用（N=0）。 */
+/** 引用数的显示：`被 N 次引用` / 未被引用（N=0）。 */
 function definitionUsageText(count) {
   return count === 0
     ? t('workbench.tree.definition-unused')
@@ -537,7 +483,7 @@ function createReferenceIndex(members) {
 }
 
 /**
- * 定义行的 `title`：`400×400 · 被 2 根引用：柱 #1、柱 #4`，超过 5 个写
+ * 定义行的 `title`：`400×400 · 被 2 次引用：柱 #1、柱 #4`，超过 5 个写
  * `等 N 根`。零引用时只写使用状态（没有可列的构件）。
  */
 function definitionTitle(label, count, labels) {
@@ -577,8 +523,10 @@ function emptyDefinitionGroup(emptyKey, hintKey, definitionKind, canOpen) {
  *           selection?: { kind: string, id: number } | null,
  *           currentStageId?: number | null,
  *           definitionsUsage?: object,
- *           definitionFilter?: { kind: string, id: number } | null,
- *           groupFilter?: { id: number } | null }} view
+ *           definitionFilter?: { kind: string, id: string | number } | null,
+ *           definitionFilters?: readonly { kind: string, id: string | number }[],
+ *           groupFilter?: { id: number } | null,
+ *           groupFilters?: readonly number[] }} view
  */
 export function buildModelTree(view) {
   const document = view?.document
@@ -596,8 +544,24 @@ export function buildModelTree(view) {
   const selection = view?.selection
   const selectionKind = typeof selection?.kind === 'string' ? selection.kind : undefined
   const selectionId = finiteNumber(selection?.id)
-  const isSelected = (kind, id) =>
-    selectionKind === kind && selectionId !== undefined && selectionId === id
+  // Ctrl 多选后 `selectionSet` 才是完整集合；主选中 `selection` 只标主对象。
+  // 两个集合都标 selected，树里才看得到"当前多选到了谁"；没有 selectionSet
+  // 的旧调用/单测仍回落到主选中。
+  const selectedMembers = new Set(
+    asArray(view?.selectionSet?.members)
+      .map((value) => finiteNumber(value))
+      .filter((value) => value !== undefined),
+  )
+  const selectedNodes = new Set(
+    asArray(view?.selectionSet?.nodes)
+      .map((value) => finiteNumber(value))
+      .filter((value) => value !== undefined),
+  )
+  const isSelected = (kind, id) => {
+    if (kind === 'member' && selectedMembers.has(id)) return true
+    if (kind === 'node' && selectedNodes.has(id)) return true
+    return selectionKind === kind && selectionId !== undefined && selectionId === id
+  }
 
   // 当前施工阶段：活动集 = 前 k 阶段并集；阶段不存在时回到"全部构件"并说明。
   let stage = null
@@ -659,28 +623,14 @@ export function buildModelTree(view) {
 
   // 惰性数组：10 万结点/构件只在真正显示（或遍历）时构造条目对象。
   // 组行/计数只读 `length`，展开时扁平化也只取前 500 个（见 flattenModelTree）。
-  /**
-   * 结点行标记：孤立 / 支座 / 局部坐标系。
-   *
-   * 支座与局部坐标系都是**结点属性**（ADR-0057），不再是树里独立节点的身份；
-   * 结点行必须自己说清"这个结点有支座、有局部系"，否则用户只能点开属性面板
-   * 逐个确认。多个标记用 ` · ` 连成一行（窄列不放多枚徽标）。
-   */
-  const nodeBadge = (node) => {
-    const parts = []
-    if (isIsolatedNode(node)) parts.push(t('workbench.tree.isolated-badge'))
-    if (node.hasSupport) parts.push(t('workbench.tree.node-support-badge'))
-    if (node.csys !== undefined) parts.push(t('workbench.tree.node-csys-badge'))
-    return parts.length === 0 ? undefined : parts.join(' · ')
-  }
+  // 2026-12-21 用户裁决：节点行只显示编号（#id），不显示坐标、支座、
+  // 局部坐标系或孤立徽标；这些属性在属性面板 / 独立分组里查。
   const nodeItems = createLazyArray(visibleNodes.length, (index) => {
     const node = visibleNodes[index]
     return {
       kind: 'node',
       id: node.id,
       label: `#${String(node.id)}`,
-      detail: toDisplayPoint(node.point),
-      badge: nodeBadge(node),
       // 行内删除动作只对孤立结点出现；身份就是 joint id。
       ...(isIsolatedNode(node) ? { isolated: true } : {}),
       selected: isSelected('node', node.id),
@@ -768,13 +718,22 @@ export function buildModelTree(view) {
   // 先显示"未被引用"，到达后 store 重画（组不会消失）。
   const definitionReferences = createReferenceIndex(members)
   const usage = view?.definitionsUsage
-  const activeDefinitionFilter =
-    view?.definitionFilter !== null && typeof view?.definitionFilter === 'object'
-      ? view.definitionFilter
-      : null
+  const activeDefinitionFilters = [
+    ...(Array.isArray(view?.definitionFilters) ? view.definitionFilters : []),
+    ...(view?.definitionFilter !== null && typeof view?.definitionFilter === 'object'
+      ? [view.definitionFilter]
+      : []),
+  ].filter(
+    (entry) =>
+      entry !== null &&
+      typeof entry === 'object' &&
+      (entry.kind === 'section' || entry.kind === 'material') &&
+      entry.id !== undefined,
+  )
   const isFilteredDefinition = (kind, id) =>
-    activeDefinitionFilter?.kind === kind &&
-    String(activeDefinitionFilter?.id) === String(id)
+    activeDefinitionFilters.some(
+      (entry) => entry.kind === kind && String(entry.id) === String(id),
+    )
   /**
    * 定义行。截面按类别分成两组（`frameSections` / `surfaceSections`），
    * 各自的引用计数与引用列表独立；行的选择过滤仍统一用 `kind: 'section'`
@@ -891,10 +850,15 @@ export function buildModelTree(view) {
     const jointIds = Array.isArray(group?.jointIds) ? group.jointIds : []
     for (let index = 0; index < jointIds.length; index += 1) bumpCount(id, 'nodes')
   }
-  const activeGroupFilter =
-    view?.groupFilter !== null && typeof view?.groupFilter === 'object'
-      ? view.groupFilter
-      : null
+  const activeGroupFilterIds = new Set(
+    (Array.isArray(view?.groupFilters) ? view.groupFilters : [])
+      .map((id) => finiteNumber(id))
+      .filter((id) => id !== undefined),
+  )
+  if (view?.groupFilter !== null && typeof view?.groupFilter === 'object') {
+    const id = finiteNumber(view.groupFilter.id)
+    if (id !== undefined) activeGroupFilterIds.add(id)
+  }
   const groupItems = createLazyArray(explicitGroups.length, (index) => {
     const group = explicitGroups[index]
     const id = finiteNumber(group?.id) ?? 0
@@ -918,7 +882,7 @@ export function buildModelTree(view) {
       title: detail,
       // 点击编组 = 选中该组 + 构件表过滤到成员；选中态与过滤态一致，
       // 这样按 id 重画（文档变更后）不会丢掉高亮。
-      selected: finiteNumber(activeGroupFilter?.id) === id || isSelected('group', id),
+      selected: activeGroupFilterIds.has(id) || isSelected('group', id),
       selectable: true,
     }
   })
@@ -1012,69 +976,9 @@ export function buildModelTree(view) {
     action: canOpenDefinitions ? { kind: 'open-mass-source' } : undefined,
   }
 
-  // ── 支座（结点属性）────────────────────────────────────────
-  //
-  // 支座不再是独立实体（ADR-0057）：这一组是"带支座的结点"的**视图**，
-  // 每行的 id 就是 joint id，点击它选中的是那个结点（属性面板在结点页显示 /
-  // 编辑支座与局部坐标系）。不再有"支座 id"，也没有独立的删除动作——
-  // 删结点即删支座，清支座走结点支座对话框的「清除」。
-  const anchorByJoint = anchorByJointOf(document)
-  const supportedJoints = asArray(document.joints).filter((joint) => {
-    if (joint?.support === undefined) return false
-    if (activeIds === null) return true
-    // 阶段过滤要回答"支座挂在哪个构件上"：按归一化端点锚找构件。
-    const anchor = anchorByJoint.get(finiteNumber(joint?.id))
-    return anchor !== undefined && activeIds.has(anchor.memberId)
-  })
-  const supportItems = supportedJoints.map((joint) => {
-    const id = finiteNumber(joint?.id) ?? 0
-    return {
-      kind: 'support',
-      id,
-      label: `#${String(id)} ${supportPresetText(joint.support)}`,
-      title: supportDofSummary(joint.support, t),
-      detail: supportTargetText(id, anchorByJoint),
-      // 行本身可选中：身份是 **joint id**（不是支座 id）。
-      selected: isSelected('node', id),
-    }
-  })
-
-  // ── 约束（刚性楼板假定 + 两结点 Link） ───────────────────────
-  const rigidDiaphragm = document?.analysisConfig?.assumptions?.rigidDiaphragm === true
-  // v7 把 Link 并入 `members`（`kind: 'link'`）；不再有独立的 `document.links`。
-  const links = members.filter((member) => member?.kind === 'link')
-  const constraintItems = [
-    ...(rigidDiaphragm
-      ? [
-          {
-            kind: 'info',
-            id: 0,
-            label: t('workbench.tree.rigid-diaphragm'),
-            detail: 'analysisConfig.assumptions.rigidDiaphragm = true',
-            selected: false,
-          },
-        ]
-      : []),
-    ...links.map((link) => {
-      const id = finiteNumber(link?.id) ?? 0
-      const name = textOf(link?.name)
-      return {
-        // `kind: 'link'` 与 info 区分：行可选中、可编辑、右侧带删除动作。
-        kind: 'link',
-        id,
-        label: `${linkTreeLabel(link)}${name === undefined ? '' : ` · ${name}`}`,
-        detail: linkTreeDetail(document, link),
-        selected: isSelected('link', id),
-        // 行本身不带编辑/删除逻辑：点击时把这条 Link 原样交给事件（跨包只传值）。
-        link,
-      }
-    }),
-  ]
-
   // ── 刚性连接（P5.2 / ADR-0040）：独立的「刚性连接」组 ─────────
-  // 与 Link（弹簧）不同：这是 MPC 约束（自由度相等）。单列一组而不是混进
-  // 「约束」：约束组里已有刚性楼板假定与 Link，再塞 MPC 会让"哪个是默认假定、
-  // 哪个是显式建模"看起来一样。
+  // 与 Link（弹簧）不同：这是 MPC 约束（自由度相等）。树里已移除「约束」组，
+  // 刚性连接仍作为独立组保留，用户仍能在这里找到并编辑 MPC。
   const rigidLinks = asArray(document.rigidLinks)
   const rigidLinkItems = rigidLinks.map((link) => {
     const id = finiteNumber(link?.id) ?? 0
@@ -1317,20 +1221,6 @@ export function buildModelTree(view) {
       selectable: true,
     },
     {
-      key: 'supports',
-      label: t('workbench.tree.supports'),
-      count: supportItems.length,
-      items: supportItems,
-      empty: t('workbench.tree.empty-supports'),
-    },
-    {
-      key: 'constraints',
-      label: t('workbench.tree.constraints'),
-      count: constraintItems.length,
-      items: constraintItems,
-      empty: t('workbench.tree.empty-constraints'),
-    },
-    {
       key: 'rigid-links',
       label: t('workbench.rigid-link.tree-group'),
       count: rigidLinkItems.length,
@@ -1366,9 +1256,7 @@ export function buildModelTree(view) {
   return {
     empty: false,
     message:
-      members.length === 0 &&
-      documentNodes.length === 0 &&
-      supportedJoints.length === 0
+      members.length === 0 && documentNodes.length === 0
         ? t('workbench.tree.empty-everything')
         : '',
     stage,
@@ -1407,7 +1295,7 @@ const TREE_FALLBACK_VIEWPORT = 480
 /**
  * 分组标题右侧的徽标文本。
  *
- * 只显示**有内容**的计数：折叠状态下 `板 / 墙 0`、`支座 0` 这一串零会白占
+ * 只显示**有内容**的计数：折叠状态下 `板 / 墙 0`、`刚性连接 0` 这一串零会白占
  * 左栏宽度。`countLabel` 优先（施工阶段用 `3 个阶段`，构件的阶段筛选用
  * `3 / 4 激活`），它本身就是"有内容"的表达。
  */
@@ -1447,8 +1335,8 @@ function groupBadgeText(group) {
  * |---|---|
  * | `group-header` | 组头（含折叠箭头与计数徽标） |
  * | `child-header` | 荷载组下的"样式/工况/组合"子标题 |
- * | `item` | 节点/构件/板墙/支座/约束/预应力/荷载条目/施工阶段 |
- * | `note` | 空组说明（"文档里没有支座"） |
+ * | `item` | 节点/构件/板墙/刚性连接/预应力/荷载条目/施工阶段 |
+ * | `note` | 空组说明（"文档里没有刚性连接"） |
  * | `more` | 懒加载的"显示更多" |
  *
  * @param {object} model `buildModelTree` 的返回值
@@ -1536,7 +1424,7 @@ export function flattenModelTree(model, options = {}) {
 const ROW_CHILD_COUNT = 5
 
 /**
- * 行内前 4 个是 span，第 5 个是真实 `<button>`（连接/支座的「删除」）。
+ * 行内前 4 个是 span，第 5 个是真实 `<button>`（刚性连接 / 孤立结点的「删除」）。
  *
  * P2b 之前删除动作是一个 `<span>` + 点击冒泡；键盘用户既聚焦不到也按不动。
  * 换成 button 后语义与命中区域都与视觉一致，行工厂的复用契约不变
@@ -1713,7 +1601,7 @@ function openMassSourceTreeDialog(view, massSource) {
 }
 
 /** 一行的点击语义：组头折叠、条目选中/切阶段、"显示更多"追加。 */
-function handleTreeRowClick(row, view) {
+function handleTreeRowClick(row, view, options = {}) {
   if (row === undefined) return
   if (row.kind === 'group-header') {
     view?.ui?.toggleGroup?.(row.group)
@@ -1757,23 +1645,22 @@ function handleTreeRowClick(row, view) {
   if (item.kind === 'section' || item.kind === 'material') {
     // 只读定义行：点击不打开编辑窗口，而是选中引用它的构件并过滤构件表
     // （编辑仍在「框架/面 → 截面…」或「定义 → 材料…」）。
-    view?.onDefinitionSelect?.({ kind: item.kind, id: item.id })
+    view?.onDefinitionSelect?.(
+      { kind: item.kind, id: item.id },
+      { toggle: options.toggle === true },
+    )
     return
   }
   if (item.kind === 'group') {
     // 编组行：选中组本身（属性面板显示组信息）+ 选中全部成员 + 构件表过滤。
-    view?.onGroupSelect?.(item.id)
+    view?.onGroupSelect?.(item.id, { toggle: options.toggle === true })
     return
   }
   if (typeof view?.onSelect !== 'function') return
-  if (item.kind === 'node') view.onSelect({ kind: 'node', id: item.id })
-  else if (item.kind === 'member') view.onSelect({ kind: 'member', id: item.id })
-  // 支座行 = 带支座的结点：选中的是结点（支座没有独立身份）。
-  else if (item.kind === 'support') view.onSelect({ kind: 'node', id: item.id })
-  else if (item.kind === 'link') {
-    // 先选中（属性面板显示这条连接），再打开同一个刚度对话框（编辑模式）。
-    view.onSelect({ kind: 'link', id: item.id })
-    requestLinkEdit(view, item.link ?? { id: item.id })
+  if (item.kind === 'node') {
+    view.onSelect({ kind: 'node', id: item.id }, { toggle: options.toggle === true })
+  } else if (item.kind === 'member') {
+    view.onSelect({ kind: 'member', id: item.id }, { toggle: options.toggle === true })
   } else if (item.kind === 'rigid-link') {
     // 刚性连接：点行**只选中**（属性面板显示 dofs / 掩码来源 / 能力边界），
     // 编辑走属性面板的「编辑刚性连接…」按钮——双击/单击就直接弹模态框会把
@@ -1803,12 +1690,6 @@ function createTreeRowFactory(ownerDocument, rows, view) {
         const target = event?.target
         const action =
           target !== null && typeof target === 'object' ? target.dataset?.action : undefined
-        if (action === 'delete-link' && row?.kind === 'item' && row.item?.kind === 'link') {
-          // 删除是行内动作：不能同时触发"打开编辑对话框"。
-          event.stopPropagation()
-          requestLinkDelete(view, row.item.link ?? { id: row.item.id })
-          return
-        }
         if (
           action === 'delete-rigid-link' &&
           row?.kind === 'item' &&
@@ -1828,7 +1709,9 @@ function createTreeRowFactory(ownerDocument, rows, view) {
           requestIsolatedNodeDelete(view, row.item)
           return
         }
-        handleTreeRowClick(row, view)
+        handleTreeRowClick(row, view, {
+          toggle: event?.ctrlKey === true || event?.metaKey === true,
+        })
       })
       // P336：组头的展开/折叠也走键盘（Enter / Space）。
       // 交互项 / 说明动作 / 展开更多行同样支持 Enter / Space 激活，并对可删条目支持 Delete。
@@ -1853,10 +1736,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
           return
         }
         if ((key === 'Delete' || key === 'Backspace') && row.kind === 'item' && row.item !== null && row.item !== undefined) {
-          if (row.item.kind === 'link') {
-            event.preventDefault?.()
-            requestLinkDelete(view, row.item.link ?? { id: row.item.id })
-          } else if (row.item.kind === 'rigid-link') {
+          if (row.item.kind === 'rigid-link') {
             event.preventDefault?.()
             requestRigidLinkDelete(view, row.item.rigidLink ?? { id: row.item.id })
           } else if (row.item.kind === 'node' && row.item.isolated === true) {
@@ -1950,7 +1830,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       return element
     }
 
-    // 普通条目（节点/构件/板墙/支座/约束/预应力/荷载/施工阶段）。
+    // 普通条目（节点/构件/板墙/刚性连接/预应力/荷载/施工阶段）。
     const item = model.item
     if (item === null || item === undefined) {
       element.className = 'bio-tree-row bio-tree-note'
@@ -1962,9 +1842,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       ? typeof view?.onStageChange === 'function'
       : item.kind === 'node' ||
         item.kind === 'member' ||
-        item.kind === 'link' ||
         item.kind === 'rigid-link' ||
-        item.kind === 'support' ||
         // 截面/材料行只读但可点击（选中引用它的构件），没有编辑/删除动作。
         item.kind === 'section' ||
         item.kind === 'material'
@@ -1979,7 +1857,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       item.kind === 'time-function' ||
       item.kind === 'mass-source' ||
       item.kind === 'group'
-    if (item.kind === 'link' || item.kind === 'rigid-link') className += ' bio-tree-link'
+    if (item.kind === 'rigid-link') className += ' bio-tree-link'
     if (item.selected === true) {
       className += isStage ? ' is-active' : ' is-selected'
     }
@@ -2017,17 +1895,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     if (item.badge !== undefined) badge.textContent = item.badge
     // 定义行的悬停提示（完整引用构件清单）由 buildModelTree 预先拼好。
     if (typeof item.title === 'string' && item.title !== '') element.title = item.title
-    if (item.kind === 'link') {
-      // 连接条目信息量最大（编号/名称/两端坐标/刚度摘要），默认 248px 左栏
-      // 放不下：标签保持完整、副标题可压缩，完整内容另放进 title 悬停提示。
-      // 删除动作始终在最右，不被长副标题挤走。
-      action.className = 'bio-tree-row-action is-visible'
-      action.textContent = t('workbench.link.delete')
-      action.dataset.action = 'delete-link'
-      action.dataset.itemId = String(item.id)
-      action.title = t('workbench.link.delete-title', { id: String(item.id) })
-      element.title = `${label.textContent} · ${item.detail ?? ''}`
-    } else if (item.kind === 'rigid-link') {
+    if (item.kind === 'rigid-link') {
       action.className = 'bio-tree-row-action is-visible'
       action.textContent = t('workbench.rigid-link.delete')
       action.dataset.action = 'delete-rigid-link'
@@ -2185,7 +2053,7 @@ export function renderModelTree(view) {
  * 选择对象所在的分组 key（外部选择自动展开用）。
  *
  * 只把**几何实体**映射到组：构件按 kind 落 members / slabs / solids（与树
- * 分组同一条 `isSurfaceKind` 判定），节点/支座/连接/刚性连接各归其组。
+ * 分组同一条 `isSurfaceKind` 判定），节点/刚性连接各归其组。
  * 未知 kind 返回 undefined（不展开任何组，也不抛异常——选择可能来自旧版
  * 视口或别的插件）。
  *
@@ -2197,8 +2065,6 @@ function selectionGroupKey(document, selection) {
   const kind = typeof selection?.kind === 'string' ? selection.kind : undefined
   if (kind === undefined) return undefined
   if (kind === 'node') return 'nodes'
-  if (kind === 'support') return 'supports'
-  if (kind === 'link') return 'constraints'
   if (kind === 'rigid-link') return 'rigid-links'
   if (kind === 'group') return 'groups'
   if (kind === 'section') {

@@ -88,7 +88,7 @@ test('属性：多选里构件已被删除时只给计数摘要，不编造属�
   assert.equal(properties.multiEmpty, true)
 })
 
-test('模型树：不再显示多选摘要行，条目仍只高亮主选中', () => {
+test('模型树：不再显示多选摘要行，选中的构件 / 结点行都高亮', () => {
   const view = {
     document,
     selection: { kind: 'member', id: 3 },
@@ -104,8 +104,17 @@ test('模型树：不再显示多选摘要行，条目仍只高亮主选中', ()
     .map((row) => row.item)
     // 施工阶段行也有 selected 标记（"一次成型"是当前阶段），不是构件选中。
     .filter((item) => item?.kind === 'member' && item?.selected === true)
-  assert.equal(selected.length, 1, '树只高亮主选中一行，不报错、不要求多行')
-  assert.equal(selected[0].id, 3)
+  assert.deepEqual(
+    selected.map((item) => item.id),
+    [1, 2, 3],
+    'selectionSet 里的构件行全部高亮（Ctrl 多选要能看见集合）',
+  )
+  const selectedNodes = flattenModelTree(tree)
+    .filter((row) => row.kind === 'item')
+    .map((row) => row.item)
+    .filter((item) => item?.kind === 'node' && item?.selected === true)
+    .map((item) => item.id)
+  assert.deepEqual(selectedNodes, [5, 6], 'selectionSet 里的结点行同样高亮')
 })
 
 test('模型树：单选同样没有摘要行（选区数据仍保留）', () => {

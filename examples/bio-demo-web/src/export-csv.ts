@@ -42,6 +42,7 @@ import type { DerivationResult } from '@building-in-one/bio-struct-model'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { sectionMaterialName } from './struct-v8.ts'
+import type { SerializedCaseOutcome, SerializedCaseResult } from './serialized-result.ts'
 
 /* ─────────────────────────── 对外错误形状 ─────────────────────────── */
 
@@ -95,10 +96,54 @@ export interface StructSnapshotLike {
   readonly run?:
     | {
         readonly result: {
-          readonly cases: Readonly<Record<string, CaseResultLike>>
+          readonly cases: Readonly<Record<string, SerializedCaseOutcome>>
+          readonly combinations?: Readonly<Record<string, SerializedCaseResult>>
         }
       }
     | undefined
+}
+
+/** 可以导出为 CSV 的静力类结果（组合也按静力结果处理）。 */
+type ExportableOutcome = Extract<
+  SerializedCaseOutcome,
+  { readonly kind: 'static' | 'nonlinear' | 'p-delta' | 'arc-length' }
+>
+
+function isExportableOutcome(outcome: SerializedCaseOutcome): outcome is ExportableOutcome {
+  return (
+    outcome.kind === 'static' ||
+    outcome.kind === 'nonlinear' ||
+    outcome.kind === 'p-delta' ||
+    outcome.kind === 'arc-length'
+  )
+}
+
+/**
+ * 结果快照里可导出的工况/组合表：静力类 cases + 独立 combinations。
+ *
+ * 模态/屈曲/时程/反应谱没有结点位移/端力表同形状的静力结果，不进入 CSV
+ * 选择器；也不把组合伪装成 cases。
+ */
+export function exportableCasesOf(
+  result:
+    | {
+        readonly cases: Readonly<Record<string, SerializedCaseOutcome>>
+        readonly combinations?: Readonly<Record<string, SerializedCaseResult>>
+      }
+    | undefined,
+): Record<string, CaseResultLike> {
+  const cases: Record<string, CaseResultLike> = Object.create(null) as Record<
+    string,
+    CaseResultLike
+  >
+  if (result === undefined) return cases
+  for (const [name, outcome] of Object.entries(result.cases)) {
+    if (isExportableOutcome(outcome)) cases[name] = outcome
+  }
+  for (const [name, combination] of Object.entries(result.combinations ?? {})) {
+    cases[name] = combination
+  }
+  return cases
 }
 
 /* ─────────────────────────── 基础格式化 ─────────────────────────── */
@@ -263,17 +308,6 @@ function at(values: readonly number[] | undefined, index: number): number | '' {
 }
 
 /**
- * 工况名列表：给"不存在"错误里的可用值。
- *
- * 用 `Object.keys` 的插入顺序（= 求解器写入 cases 的顺序，即文档里的工况/组合
- * 顺序），不排序：错误消息里的顺序应与用户建模/求解时看到的顺序一致，而不是
- * 被 `localeCompare` 按拼音重排。
- */
-function caseNamesOf(cases: Readonly<Record<string, CaseResultLike>>): string[] {
-  return Object.keys(cases)
-}
-
-/**
  * 单工况结果 → 四张表的 CSV。
  *
  * 表顺序固定：结点位移 → 单元端力（局部坐标）→ 支座反力 → 平衡。四张表在同一个
@@ -300,8 +334,24 @@ export function resultsCsv(
     }
   }
 
-  const cases = snapshot.run?.result.cases
-  if (cases === undefined || Object.keys(cases).length === 0) {
+  const result = snapshot.run?.result
+  const cases = exportableCasesOf(result)
+  if (Object.keys(cases).length === 0) {
+    const hasAnyResult =
+      result !== undefined &&
+      (Object.keys(result.cases).length > 0 ||
+        Object.keys(result.combinations ?? {}).length > 0)
+    if (hasAnyResult) {
+      return {
+        ok: false,
+        error: {
+          code: 'no-exportable-case',
+          message:
+            '当前结果只有模态 / 屈曲 / 时程 / 反应谱等非静力结果：CSV 结果表只支持静力工况与组合。',
+          field: 'case',
+        },
+      }
+    }
     if (snapshot.stale === true) {
       return {
         ok: false,
@@ -324,7 +374,7 @@ export function resultsCsv(
     }
   }
 
-  const names = caseNamesOf(cases)
+  const names = Object.keys(cases)
   let selected = caseName
   if (selected === '') {
     if (names.length !== 1) {

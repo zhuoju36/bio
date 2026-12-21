@@ -362,7 +362,22 @@ test('normalizeBuckling：畸形输入返回 null，坏因子保留为 NaN 而�
   assert.equal(normalizeBuckling([]), null)
   assert.deepEqual(normalizeBuckling({ factors: [2, 'x'], referenceCase: 3 }), {
     factors: [2, Number.NaN],
+    modes: [],
     referenceCase: '',
+    modesOmitted: false,
+    modesOmittedReason: '',
   })
-  assert.deepEqual(normalizeBuckling({}), { factors: [], referenceCase: '' })
+  assert.deepEqual(normalizeBuckling({}), {
+    factors: [],
+    modes: [],
+    referenceCase: '',
+    modesOmitted: false,
+    modesOmittedReason: '',
+  })
+  const withModes = normalizeBuckling({
+    factors: [2],
+    modes: [[0.1, 0.2], []],
+    modesOmitted: false,
+  })
+  assert.deepEqual(withModes?.modes, [[0.1, 0.2], []], '屈曲模态向量必须保留')
 })

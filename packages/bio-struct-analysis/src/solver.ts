@@ -1168,6 +1168,21 @@ export interface TimeHistoryOutcome {
 }
 
 /**
+ * 一个**已收敛**的非线性荷载增量步快照。
+ *
+ * 来自内核 `NonlinearResult::step_history`（只含成功收敛步；折半失败试探步不
+ * 在其中）。`displacements` 是**总自由度**位移向量，行宽与最终结果相同。
+ */
+export interface NonlinearStepSnapshot {
+  /** 该步收敛后的荷载因子 λ。 */
+  readonly loadFactor: number
+  /** 该步收敛后的总自由度位移（长度 = 模型总自由度数）。 */
+  readonly displacements: Float64Array
+  /** 该步的 Newton 迭代次数（与 `stepIterations[i]` 同值）。 */
+  readonly iterations: number
+}
+
+/**
  * 几何非线性静力结果（`analysisType: 'nonlinear-static'`）。
  *
  * 非线性求解是**加载路径**问题：结果对应的是"参考荷载从 0 按 λ 加载到 1"的
@@ -1224,6 +1239,17 @@ export interface NonlinearOutcome {
   readonly stepIterations: readonly number[]
   /** 最终构型的位移；载荷因子达到 1 时就是完整荷载下的解。 */
   readonly displacements: Float64Array
+  /**
+   * **逐荷载增量步的总位移路径**（按求解顺序；只含成功收敛步）。
+   *
+   * 缺省 = 当前内核 / 后端没有导出逐步位移（旧产物、续算链的阶段入口等）；
+   * 此时界面只能显示最终构形，不能根据 `loadSteps` 伪造多步。提供时每步
+   * 都带该步的荷载因子、总位移与迭代数，界面可逐荷载步查看变形。
+   *
+   * 与 {@link loadSteps} 的关系：正常一次性求解时长度一致；折半重试会令
+   * 成功步数多于请求值，仍以本数组为准。
+   */
+  readonly stepHistory?: readonly NonlinearStepSnapshot[]
   /** 支座反力；求解器不导出时缺省（缺省 ≠ 全为 0）。 */
   readonly reactions?: Float64Array
   /**

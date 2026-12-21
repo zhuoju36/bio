@@ -111,6 +111,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
     // 装配命令运行时，位置与 `modeling` 一致（AI → 命令 → 视口 → 专业层）。
     assert.deepEqual(applied, [
       'bio-plugin-ai',
+      'bio-plugin-speech',
       'bio-plugin-command',
       'bio-plugin-viewport',
       'bio-plugin-struct-workbench',
@@ -220,7 +221,13 @@ test('装配：cad-only 仍然装出 CAD（不因 struct 去 CAD 而回退）', 
     const report = await runtime.apply(withTestKernels(CAD_ONLY_PROFILE, draftStub.modulePath))
     assert.deepEqual(report.failed, [], 'cad-only 的清单应全部装配成功')
     const applied = report.applied.map((entry) => entry.pluginId)
-    assert.deepEqual(applied.toSorted(), ['bio-plugin-ai', 'bio-plugin-cad', 'bio-plugin-command', 'bio-plugin-files'])
+    assert.deepEqual(applied.toSorted(), [
+      'bio-plugin-ai',
+      'bio-plugin-cad',
+      'bio-plugin-command',
+      'bio-plugin-files',
+      'bio-plugin-speech',
+    ])
     assert.deepEqual(capabilitiesOf(report), {
       cad: true,
       cad3d: false,
@@ -255,6 +262,7 @@ test('装配：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD 
       report.applied.map((entry) => entry.pluginId),
       [
         'bio-plugin-ai',
+        'bio-plugin-speech',
         'bio-plugin-command',
         'bio-plugin-viewport',
         'bio-plugin-cad3d',

@@ -397,22 +397,22 @@ try {
   await selectTab('links')
   const linkGroups = await groupLabels('links')
   expect(
-    JSON.stringify(nodesGroups) === JSON.stringify(['节点与支座', '节点', '视图']),
+    JSON.stringify(nodesGroups) === JSON.stringify(['节点与支座', '节点']),
     '2.1 节点页签：建模节点组 + 指定节点组',
     nodesGroups.join(' / '),
   )
   // P14：「指定截面」移入「指定」组后，组序以「指定」在前、定义「截面」在后。
   expect(
-    JSON.stringify(frameGroups) === JSON.stringify(['指定', '绘制', '截面', '视图']),
+    JSON.stringify(frameGroups) === JSON.stringify(['指定', '绘制', '截面']),
     '2.2 框架页签组顺序：指定 → 绘制 → 截面',
     frameGroups.join(' / '),
   )
   expect(
-    JSON.stringify(surfaceGroups) === JSON.stringify(['绘制', '指定', '截面', '视图']),
+    JSON.stringify(surfaceGroups) === JSON.stringify(['绘制', '指定', '截面']),
     '2.3 面页签组顺序：绘制 → 指定 → 截面',
     surfaceGroups.join(' / '),
   )
-  expect(JSON.stringify(solidGroups) === JSON.stringify(['指定', '视图']), '2.4 体块页签只有「指定」组', solidGroups.join(' / '))
+  expect(JSON.stringify(solidGroups) === JSON.stringify(['指定']), '2.4 体块页签只有「指定」组', solidGroups.join(' / '))
   expect(JSON.stringify(linkGroups) === JSON.stringify(['绘制', '指定']), '2.5 连接页签：绘制 → 指定', linkGroups.join(' / '))
 
   const panelIds = {}

@@ -59,6 +59,14 @@ export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
           capabilities: ['ai.chat'],
           client: './client/index.js',
         },
+        {
+          id: 'bio-plugin-speech',
+          entry: '@building-in-one/bio-plugin-speech',
+          name: '语音识别',
+          trustLevel: 'official',
+          provides: ['speech'],
+          capabilities: ['ai.speech'],
+        },
       ],
     },
     {
@@ -104,7 +112,7 @@ export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
     },
   ],
   // 面向人/索引的能力标签；lock 里会排序去重。
-  capabilities: ['cad3d', 'ai.chat', 'bio.command.dock', 'viewport3d'],
+  capabilities: ['cad3d', 'ai.chat', 'ai.speech', 'bio.command.dock', 'viewport3d'],
   // 声明权限（第一版只校验 overrides 需要 profile.override，不做运行时授权）。
   permissions: ['ui.ribbon', 'cad.read', 'cad.write', 'ai.tools'],
   engines: {

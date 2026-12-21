@@ -64,7 +64,7 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   showGravity: false,
   showLabels: false,
   showSupports: false,
-  /** 框架端部释放标记（需求 8）：默认关，按开关显示绿色箭头。 */
+  /** 框架端部释放标记（需求 8）：默认关，按开关显示绿色圆锥。 */
   showReleases: false,
   showGrid: true,
   /**

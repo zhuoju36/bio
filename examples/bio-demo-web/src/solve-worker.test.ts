@@ -45,9 +45,34 @@ import { parseSolveWorkerInput } from './solve-worker-protocol.ts'
 import { SOLVE_CANCELLED, SOLVE_TIMEOUT } from './solve-worker-protocol.ts'
 import { SolveWorkerError, SolveWorkerRegistry } from './solve-worker-runner.ts'
 import { FEMRS_PATH, FEMRS_SKIP } from './struct-wiring-test-helpers.ts'
+import type { SerializedCaseOutcome } from './serialized-result.ts'
 
 /** 真机用例统一从这个路径出发（与 `FEMRS_MODULE` / 仓库相对位置探测共用一份）。 */
 const KERNEL = FEMRS_PATH
+
+type StaticLikeCase = Extract<
+  SerializedCaseOutcome,
+  { readonly kind: 'static' | 'nonlinear' | 'p-delta' | 'arc-length' }
+>
+
+function isStaticLikeCase(entry: SerializedCaseOutcome): entry is StaticLikeCase {
+  return (
+    entry.kind === 'static' ||
+    entry.kind === 'nonlinear' ||
+    entry.kind === 'p-delta' ||
+    entry.kind === 'arc-length'
+  )
+}
+
+function staticCaseOf(
+  cases: Readonly<Record<string, SerializedCaseOutcome>>,
+  name: string,
+): StaticLikeCase {
+  const entry = cases[name]
+  assert.ok(entry !== undefined, `响应里没有工况「${name}」`)
+  assert.ok(isStaticLikeCase(entry), `工况「${name}」不是静力类结果：${entry.kind}`)
+  return entry
+}
 
 /** 主线程路径：与 `/api/solve` 改造前完全同一条实现（`solveRequest`）。 */
 async function mainThreadResponse(document: ProjectDocumentV8) {
@@ -213,16 +238,14 @@ test('等价性：门式刚架——worker 与主线程的 inputHash / 位移 / 
     assert.equal(worker.response.solverId, main.response.solverId)
     assert.equal(worker.response.dofs, main.response.dofs)
     assert.deepEqual(
-      worker.response.cases.map((item) => item.name),
-      main.response.cases.map((item) => item.name),
+      Object.keys(worker.response.cases),
+      Object.keys(main.response.cases),
     )
-    const workerCases = worker.response.cases
-    for (let index = 0; index < main.response.cases.length; index += 1) {
-      const mainCase = main.response.cases[index]!
-      const workerCase = workerCases[index]
-      assert.ok(workerCase !== undefined)
-      assert.deepEqual(workerCase.displacements, mainCase.displacements, `工况 ${mainCase.name} 的位移必须逐位一致`)
-      assert.deepEqual(workerCase.reactions, mainCase.reactions, `工况 ${mainCase.name} 的反力必须逐位一致`)
+    for (const name of Object.keys(main.response.cases)) {
+      const mainCase = staticCaseOf(main.response.cases, name)
+      const workerCase = staticCaseOf(worker.response.cases, name)
+      assert.deepEqual(workerCase.displacements, mainCase.displacements, `工况 ${name} 的位移必须逐位一致`)
+      assert.deepEqual(workerCase.reactions, mainCase.reactions, `工况 ${name} 的反力必须逐位一致`)
       assert.deepEqual(workerCase.localEndForces, mainCase.localEndForces)
     }
     assert.deepEqual(worker.response.statuses, main.response.statuses)
@@ -239,19 +262,19 @@ test('等价性：框架 + 面 + 体块混合夹具——两条执行路径的�
     assert.ok(worker.response !== undefined, `worker 求解失败：${String(worker.error)}`)
     t.diagnostic(`混合夹具 inputHash=${worker.response.inputHash}`)
     assert.equal(worker.response.inputHash, main.response.inputHash)
-    assert.ok(worker.response.cases.length > 0, '夹具必须真的产生工况结果')
-    const workerCases = worker.response.cases
-    for (let index = 0; index < main.response.cases.length; index += 1) {
-      const mainCase = main.response.cases[index]!
-      const workerCase = workerCases[index]
-      assert.ok(workerCase !== undefined)
+    assert.ok(Object.keys(worker.response.cases).length > 0, '夹具必须真的产生工况结果')
+    for (const name of Object.keys(main.response.cases)) {
+      const mainCase = staticCaseOf(main.response.cases, name)
+      const workerCase = staticCaseOf(worker.response.cases, name)
       assert.deepEqual(workerCase.displacements, mainCase.displacements, '混合夹具位移逐位一致')
       assert.deepEqual(workerCase.reactions, mainCase.reactions, '混合夹具反力逐位一致')
       // 体块应力是"框架/面/体块都算到了"的直接证据，不只是位移。
       assert.deepEqual(workerCase.solidStresses, mainCase.solidStresses)
     }
     assert.ok(
-      worker.response.cases.some((item) => item.solidStresses !== undefined),
+      Object.values(worker.response.cases).some(
+        (entry) => isStaticLikeCase(entry) && entry.solidStresses !== undefined,
+      ),
       '混合夹具必须包含体块应力，否则这条用例证明不了体块走过 worker',
     )
   } finally {

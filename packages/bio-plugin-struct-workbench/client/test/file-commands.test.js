@@ -999,10 +999,21 @@ test('formatIssues / issueLines：畸形条目跳过、条数封顶', () => {
   assert.equal(formatIssues([]), '')
 })
 
-test('caseNamesOf：从 /api/struct/state 的 run.result.cases 读工况名，畸形形状返回空', () => {
+test('caseNamesOf：只列可导出的静力类 cases + combinations，畸形形状返回空', () => {
   assert.deepEqual(
-    caseNamesOf({ run: { result: { cases: { 恒载: {}, 活载: {} } } } }),
-    ['恒载', '活载'],
+    caseNamesOf({
+      run: {
+        result: {
+          cases: {
+            恒载: { kind: 'static' },
+            活载: { kind: 'static' },
+            模态: { kind: 'modal', modal: {} },
+          },
+          combinations: { 基本组合: {} },
+        },
+      },
+    }),
+    ['恒载', '活载', '基本组合'],
   )
   assert.deepEqual(caseNamesOf({ run: null }), [])
   assert.deepEqual(caseNamesOf({ run: { result: { cases: [] } } }), [])
@@ -1122,7 +1133,9 @@ test('createFileClient.validateDocument：ok=false 表示文档有问题，请�
 
 test('createFileClient.readCaseNames：从 state 快照读工况名', async () => {
   const routed = createFetch({
-    '/api/struct/state': makeResponse({ run: { result: { cases: { 恒载: {}, 活载: {} } } } }),
+    '/api/struct/state': makeResponse({
+      run: { result: { cases: { 恒载: { kind: 'static' }, 活载: { kind: 'static' } }, combinations: {} } },
+    }),
   })
   const client = createFileClient({ fetch: routed.fetch })
   assert.deepEqual(await client.readCaseNames(), { ok: true, names: ['恒载', '活载'] })

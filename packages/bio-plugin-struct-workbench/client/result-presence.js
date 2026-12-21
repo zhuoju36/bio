@@ -6,14 +6,11 @@
  *  - 解锁命令（有结果才弹确认框）；
  *  - 解锁确认框正文（列出即将删除的结果）。
  *
- * ## 为什么不能只看 `run.result.cases`
+ * ## 结果表
  *
- * 模态 / 屈曲是**整体特征值分析，没有工况**：结果在 `result.modal` /
- * `result.buckling` 里，`cases` 是空对象是正常状态（见 `struct-snapshot.ts`
- * 的 `SerializedAnalysisRun`）。只数 cases 会把"刚算完的模态"当成"没有结果"，
- * 于是解锁时不弹确认就删掉——正是这个任务要消灭的行为。
- *
- * 时程结果按工况名索引在 `result.timeHistories`；组合在 `result.combinations`。
+ * ADR-0074 的结果契约：`run.result.cases` 是每工况判别联合（静力、非线性、
+ * 模态、屈曲、时程都在这里），`combinations` 独立。二者任一非空即"有结果"；
+ * 不再有顶层 `modal` / `buckling` / `timeHistories` 兼容通道。
  *
  * ## 过期结果不算"可用结果"
  *
@@ -37,10 +34,6 @@ export function hasResultEntries(run) {
   if (result === null || typeof result !== 'object') return false
   if (countEntries(result.cases) > 0) return true
   if (countEntries(result.combinations) > 0) return true
-  if (countEntries(result.timeHistories) > 0) return true
-  // 模态 / 屈曲只要有对象就说明这次求解产出了整体结果；空对象不认。
-  if (isNonEmptyObject(result.modal)) return true
-  if (isNonEmptyObject(result.buckling)) return true
   return false
 }
 
@@ -65,8 +58,4 @@ function countEntries(value) {
   if (Array.isArray(value)) return value.length
   if (typeof value !== 'object') return 0
   return Object.keys(value).length
-}
-
-function isNonEmptyObject(value) {
-  return isRecord(value) && Object.keys(value).length > 0
 }

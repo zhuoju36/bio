@@ -4,9 +4,9 @@
  * 11 条结果**视图**按钮（注册、标题随当前视图变化、点击落到正确枚举）在
  * `view-commands.test.js`；本文件覆盖同一模块的其余部分：
  *
- *  1. 「变形」按钮（用户 2026-12-05 二次裁决）：勾选态覆盖变形族
- *     （`deformation` / `mode`），点击切回 deformation；统一「阶次 / 步」
- *     下拉在 `mode-commands.test.js`；
+ *  1. 「变形」按钮：唯一变形视图为 `deformation`（模态/屈曲也在此视图里，
+ *     不再有独立 `mode`），点击切回 deformation；统一「阶次 / 步」下拉在
+ *     `mode-commands.test.js`；
  *  2. 结果表命令只在宿主真的切了标签时宣布成功，否则提示用户点底栏
  *     ——**不假装切换**；
  *  3. 「报告…」是无 `run` 的显式占位（`planned: '后续阶段'`）；
@@ -209,10 +209,9 @@ test('变形按钮：id / order / 勾选槽契约（用户 2026-12-05 二次裁�
   assert.equal(byId.size, 17)
 })
 
-test('变形按钮：checked 覆盖变形族——deformation 与 mode 都勾选', () => {
+test('变形按钮：checked 只覆盖 deformation（模态/屈曲已并入该视图）', () => {
   for (const [view, expected] of [
     ['deformation', true],
-    ['mode', true],
     ['momentV', false],
     ['none', false],
   ]) {
@@ -222,7 +221,7 @@ test('变形按钮：checked 覆盖变形族——deformation 与 mode 都勾选
 })
 
 test('变形按钮：点击切回 deformation 并回执；无结果时不追加提示', () => {
-  const store = createStore('mode')
+  const store = createStore('momentV')
   const reports = []
   const deformation = deformationOf(
     createResultCommands({ store, report: (message) => reports.push(message) }),

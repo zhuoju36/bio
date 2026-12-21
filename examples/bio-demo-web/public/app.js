@@ -1529,9 +1529,15 @@ async function runWorkbenchSolve(source, options = {}) {
         : `求解失败（HTTP ${response.status}）`
     throw new Error(message)
   }
-  if (payload === null || typeof payload !== 'object' || !Array.isArray(payload.cases)) {
+  if (
+    payload === null ||
+    typeof payload !== 'object' ||
+    payload.cases === null ||
+    typeof payload.cases !== 'object' ||
+    Array.isArray(payload.cases)
+  ) {
     throw new Error(
-      '求解响应缺少 cases 数组，视口无法落地结果：服务端与客户端版本可能不一致。',
+      '求解响应缺少 cases 每工况结果对象，视口无法落地结果：服务端与客户端版本可能不一致。',
     )
   }
   // 先给视口、再刷新面板：两条通道都拿到**同一份**响应，不会出现"面板算完了、
@@ -1594,9 +1600,15 @@ async function runWorkbenchSolveStream(source, options = {}) {
     if (error instanceof Error) throw error
     throw new Error(String(error))
   }
-  if (payload === null || typeof payload !== 'object' || !Array.isArray(payload.cases)) {
+  if (
+    payload === null ||
+    typeof payload !== 'object' ||
+    payload.cases === null ||
+    typeof payload.cases !== 'object' ||
+    Array.isArray(payload.cases)
+  ) {
     throw new Error(
-      '求解流结果缺少 cases 数组，视口无法落地结果：服务端与客户端版本可能不一致。',
+      '求解流结果缺少 cases 每工况结果对象，视口无法落地结果：服务端与客户端版本可能不一致。',
     )
   }
   // 与旧 `run` 完全同一套落地：视口事件 + 面板重读快照。
@@ -1650,9 +1662,15 @@ async function runWorkbenchSolveStaged(source) {
           : `逐阶段求解失败（HTTP ${response.status}）`
     throw new Error(message)
   }
-  if (payload === null || typeof payload !== 'object' || !Array.isArray(payload.cases)) {
+  if (
+    payload === null ||
+    typeof payload !== 'object' ||
+    payload.cases === null ||
+    typeof payload.cases !== 'object' ||
+    Array.isArray(payload.cases)
+  ) {
     throw new Error(
-      '逐阶段求解响应缺少 cases 数组，视口无法落地阶段结果：服务端与客户端版本可能不一致。',
+      '逐阶段求解响应缺少 cases 每工况结果对象，视口无法落地阶段结果：服务端与客户端版本可能不一致。',
     )
   }
   if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {

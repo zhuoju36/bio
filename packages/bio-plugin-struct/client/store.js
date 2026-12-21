@@ -38,10 +38,8 @@ import { RESULT_VIEWS, isLoadDirectionFilter } from './loads.js'
 import { resolveLoadPatternSelection } from './load-patterns.js'
 import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
 import {
-  normalizeTimeHistories,
   stepAvailability as stepAvailabilityOf,
   timeHistoryFramesOf,
-  timeHistoryOf,
 } from './result-step.js'
 import {
   createDefaultDisplayPersistence,
@@ -63,6 +61,13 @@ import { normalizeMemberIds, pruneHiddenMembers, sameMemberIds } from './visibil
 import { t } from './i18n.js'
 
 const listeners = new Set()
+
+/** 含有平铺位移/端力结果的四种 kind；组合不属于 cases。 */
+const STATIC_LIKE_KINDS = new Set(['static', 'nonlinear', 'p-delta', 'arc-length'])
+
+function isStaticLikeOutcome(outcome) {
+  return isRecord(outcome) && typeof outcome.kind === 'string' && STATIC_LIKE_KINDS.has(outcome.kind)
+}
 
 /** 持久化实例只建一次；`localStorage` 不可用时它读默认值、写返回 false。 */
 const displayPersistence = createDefaultDisplayPersistence()
@@ -269,7 +274,7 @@ function clearViewExtrasState(target) {
  * 为什么要经 store 传：解锁 / 求解收尾发生在**工作台 / 事件监听**里，
  * 拿不到视口实例；`resetViewExtras()` 只清状态不碰相机。递增一个版本号，
  * 视口在订阅回调里看到版本变化就补最后一步 `fitToView('all')`——与
- * 「还原视图」命令（`viewportCommands.resetView`）同一套相机实现。
+ * 手动「还原视图」命令区分开（该命令按 2026-12-21 用户裁决保持相机不动）。
  *
  * @param {object} target `store`
  */
@@ -283,9 +288,8 @@ export const store = {
   workspaceId: null,
   workspace: null,
   geometry: null,
+  /** 求解结果（ADR-0074：`cases` 是每工况判别联合，`combinations` 独立）。 */
   solution: null,
-  /** `timeHistories`（键 = 工况名，含逐步位移；缺省 = 没求解 / 没这条工况）。 */
-  timeHistories: null,
   selection: null,
   /** 选中对象的多态引用：`{ kind: 'member', id }`。 */
   selectionRef: null,
@@ -528,8 +532,8 @@ export const store = {
    *
    * 解锁删结果、求解收尾都要"先还原视图"——状态由 `resetViewExtras()` 清，
    * 相机由视口补；但这两处调用发生在工作台/事件监听里，拿不到视口实例。
-   * 版本号变化时视口在 `sync()` 里补 `fitToView('all')`，与「还原视图」命令
-   * 共用同一套相机实现；手动切视图 / 普通编辑不会改它，不会乱动相机。
+   * 版本号变化时视口在 `sync()` 里补 `fitToView('all')`；手动切视图 / 普通编辑
+   * 不会改它，不会乱动相机。手动「还原视图」（F4）也不改它。
    */
   viewResetRevision: 0,
   /**
@@ -556,15 +560,11 @@ export const store = {
   /** 框架应力请求是否在飞（视口显示"正在读取"，而不是空白画布）。 */
   frameStressLoading: false,
   /**
-   * 模态分析结果（`/api/solve` 或 `/api/struct/state` 的 `modal`，已由
-   * `normalizeModal` 收敛）。`null` = 当前结果没有模态数据。
-   *
-   * 为什么不直接从 `solution.modal` 读：同一份显示状态有两个来源
-   * （求解响应 / 工作台快照），两者到达顺序不确定；收敛到 store 一个字段，
-   * 视口与下拉只认这一份，避免"按钮说没有、画布却在画"。
+   * 当前工况模态/屈曲结果的**派生显示状态**（由 `cases[name]` 同步，已用
+   * `normalizeModal` / `normalizeBuckling` 收敛）。`null` = 当前工况没有该类
+   * 结果。它是视口/下拉共用的显示槽，不再是独立传输通道。
    */
   modal: null,
-  /** 屈曲分析结果（`buckling`，已收敛）；当前只有因子，没有模态向量。 */
   buckling: null,
   /**
    * 当前振型阶次（1 起）。默认第 1 阶；模态数据换代后越界会**回退到第 1 阶**
@@ -787,7 +787,6 @@ export const store = {
     this.referencesError = null
     this.referencesPersistent = false
     this.solution = null
-    this.timeHistories = null
     this.modal = null
     this.buckling = null
     // 换工作区时当前工况名属于上一份文档：不清掉会在新模型上留下一句
@@ -898,21 +897,6 @@ export const store = {
         // 派生 warning 是服务端单一口径（`/api/struct/state.warnings`）：
         // 视口保存连接后的提示条从这里取，不再按文档几何重算。
         installDerivedWarnings(snapshot?.warnings)
-        // `/api/struct/state` 也可能带模态数据。只在它**真的给了**对象时采用：
-        // 快照的本职是文档，`modal: null` 不代表"新的求解结果是静力的"，把它
-        // 当成清空信号会误删刚到达的求解模态数据（求解响应与快照是两条通道）。
-        if (snapshot !== null && typeof snapshot === 'object' && isRecord(snapshot.modal)) {
-          this.setModal(snapshot.modal)
-        }
-        if (snapshot !== null && typeof snapshot === 'object' && isRecord(snapshot.buckling)) {
-          this.setBuckling(snapshot.buckling)
-        }
-        // 时程历史同理：只在快照**真的给了**对象的工况名表时采用。
-        // 快照没有 `timeHistories` 不代表「结果变成静力」，不能当清空信号。
-        if (snapshot !== null && typeof snapshot === 'object' && isRecord(snapshot.timeHistories)) {
-          this.timeHistories = normalizeTimeHistories(snapshot.timeHistories)
-          this.resultStep = 1
-        }
         // P150：打开项目时 `/api/struct/state` 可能已带有服务端恢复的 run
         // （重启后不求解）。只在 store 还没有结果时应用：求解响应与新快照
         // 谁先到都可以，后到的旧快照不能覆盖新结果。
@@ -1132,7 +1116,6 @@ export const store = {
       // 就不该再喊"结果已失效"——那会让用户以为还有一份结果没删掉）。
       const hadResult = this.solution !== null
       this.solution = null
-      this.timeHistories = null
       this.modal = null
       this.buckling = null
       this.resultStep = 1
@@ -1358,6 +1341,8 @@ export const store = {
     this.caseName = name
     // 换工况回到第 1 步：上一工况的帧号在时程历史里可能根本不存在。
     this.resultStep = 1
+    // 模态/屈曲也按工况切换；旧形状（maps 为 null）保持全局兼容行为。
+    this.syncCaseModeResults()
     // 框架应力按工况取数：旧工况的分量贴到新工况上比不画更危险。
     this.clearFrameStress()
     if (this.resultView === 'frameStress') void this.ensureFrameStress()
@@ -1421,9 +1406,11 @@ export const store = {
     }
     collect(document.loadCases)
     collect(document.loadCombinations)
-    collect(this.solution?.cases)
-    if (this.timeHistories !== null && typeof this.timeHistories === 'object') {
-      for (const key of Object.keys(this.timeHistories)) names.add(key)
+    if (isRecord(this.solution?.cases)) {
+      for (const key of Object.keys(this.solution.cases)) names.add(key)
+    }
+    if (isRecord(this.solution?.combinations)) {
+      for (const key of Object.keys(this.solution.combinations)) names.add(key)
     }
     if (names.has(name)) return false
     this.caseName = null
@@ -2100,17 +2087,17 @@ export const store = {
    *  - 视口过滤 → 隐藏构件集合清空（回到"整栋结构都可见"）；
    *  - 步/阶 → 第 1 步 / 第 1 阶。
    *
-   * **不清什么**：求解结果本身（`solution` / `modal` / `buckling` /
-   * `timeHistories`）是模型数据，不是"附加显示"；选择（`selection` /
+   * **不清什么**：求解结果本身（`solution` 及派生的 `modal` / `buckling`）是
+   * 模型数据，不是"附加显示"；选择（`selection` /
    * `selectedMembers`）也不动——"还原视图"只还原画面，不改变"我选了谁"。
-   * 相机由视口在命令里 fit all（见 `viewportCommands.resetView`）。
+   * 相机不动（见 `viewportCommands.resetView`，F4 也不 fit）。
    *
    * 一次 emit：逐项调用 setter 会触发多次重画（10 万构件场景下是秒级 × N）。
    *
    * @param {{fitCamera?: boolean}|undefined} [options]
    *   `fitCamera: true` 时额外请求视口把相机 fit all（解锁删结果、求解收尾
    *   这类**程序触发**的还原没有视口实例，见 `viewResetRevision`）；手动
-   *   「还原视图」命令自己会 fit，不传这个选项，行为与 P304 完全一致。
+   *   「还原视图」命令不传这个选项，相机保持不动。
    * @returns {boolean} 是否真的改了状态（没改就不 emit，不白重建一帧）
    */
   resetViewExtras(options) {
@@ -2128,44 +2115,39 @@ export const store = {
    *
    * 「可用」按视口真正会画的判据：
    *  - `none` 永远可用（原始模型不需要结果）；
-   *  - `mode`（振型）看 `modal` 的阶次数（模态数据与静力结果是两条通道）；
-   *  - 其余（变形 / 内力 / 应力）要求有求解结果且有当前工况。
-   *
-   * 只看 `solution !== null` 不够：求解响应可能没有当前 `caseName` 对应的
-   * 工况，视口同样画不出来，提示"去求解"比按下不动更诚实。
+   *  - 变形：当前工况的模态/屈曲、时程帧或静力位移任一可用；
+   *  - 内力 / 应力等：当前工况有静力类结果（或组合）。
    *
    * @param {string} [view] 默认当前视图
    * @returns {boolean}
    */
   hasAvailableResult(view = this.resultView) {
     if (view === 'none') return true
-    if (view === 'mode') return modeCount(this.modal) > 0
     if (view === 'resultColor') {
       // 有 provider 且它**当前**给得出与本次求解匹配的数据才算可用；过期 /
       // 未验算 / 没有 provider 都算不可用（提示通道据此指路，不画假云图）。
       return this.resultColorPayload() !== null
     }
     if (view === 'frameStress') {
-      // 与 deformation 同判据的**静力部分**：框架应力只来自 `cases` 里的
-      // 静力结果/组合；时程（`timeHistories`）与模态没有端力，不能算"可用"。
+      // 框架应力只来自静力类 `cases` / combinations；模态 / 屈曲 / 时程没有
+      // 端力，不能算"可用"。
       return this.solution !== null && this.activeCase() !== null
     }
     if (view === 'deformation') {
-      // 时程工况没有 `cases` 条目（结果在 `timeHistories`），只看 activeCase
-      // 会把「有时程结果却提示去求解」写进提示条。
+      // 模态/屈曲、时程、静力（含非线性）都在同一个变形视图里按当前工况选择。
       if (this.solution === null) return false
+      if (this.activeModeKind() !== null) return modeCount(this.activeModeData()) > 0
       return this.activeCase() !== null || this.timeHistoryFrames() !== null
     }
     return this.solution !== null && this.activeCase() !== null
   },
 
   /**
-   * 落地模态数据（`/api/solve` / `/api/struct/state` 的 `modal`）。
+   * 落地当前工况的模态显示槽（来自 `cases[name].modal`）。
    *
    * 畸形输入收敛成 `null`（= 没有模态数据），而不是把坏对象留在 store 里让
    * 视口逐字段猜。阶次在数据换代后可能越界：这里同步回退到第 1 阶，但**不
-   * emit**——调用方（solve / 快照刷新）随后本来就会 emit 一次，避免同一份
-   * 数据触发两轮重建。
+   * emit**——调用方随后本来就会 emit 一次，避免同一份数据触发两轮重建。
    *
    * @param {unknown} modal
    */
@@ -2176,12 +2158,67 @@ export const store = {
   },
 
   /**
-   * 落地屈曲数据（当前只有因子，没有模态向量）。
+   * 落地当前工况的屈曲显示槽（来自 `cases[name].buckling`，含因子与模态）。
    *
    * @param {unknown} buckling
    */
   setBuckling(buckling) {
     this.buckling = normalizeBuckling(buckling)
+    const count = modeCount(this.buckling)
+    if (count > 0 && this.modeOrder > count) this.modeOrder = 1
+  },
+
+  /**
+   * 当前工况的原始结果条目（`cases[name]`；组合不属于 cases，返回 `null`）。
+   */
+  caseOutcomeOf(name = this.caseName) {
+    if (!isRecord(this.solution?.cases)) return null
+    if (typeof name !== 'string' || name === '') return null
+    const entry = this.solution.cases[name]
+    return isRecord(entry) ? entry : null
+  },
+
+  /**
+   * 当前结果由哪一种模态源提供：`'modal'` / `'buckling'` / `null`。
+   *
+   * 只看当前工况的 `cases[name].kind`；模态/屈曲/静力都来自同一个判别联合。
+   * 模态与屈曲共用变形视图，视口只按这个来源决定画哪种图。
+   *
+   * @returns {'modal'|'buckling'|null}
+   */
+  activeModeKind() {
+    const entry = this.caseOutcomeOf()
+    if (entry?.kind === 'modal') return 'modal'
+    if (entry?.kind === 'buckling') return 'buckling'
+    return null
+  },
+
+  /**
+   * 当前工况的非线性逐荷载步结果（没有时 `null`）。
+   *
+   * 只读当前工况 `cases[name]` 的 `stepHistory`；切换工况不能沿用上一条路径。
+   */
+  activeNonlinearSteps() {
+    const entry = this.caseOutcomeOf()
+    if (entry === null || entry.kind !== 'nonlinear') return null
+    return isRecord(entry.stepHistory) ? entry.stepHistory : null
+  },
+
+  /** 当前模态源的归一化结果（没有时 `null`）。 */
+  activeModeData() {
+    const kind = this.activeModeKind()
+    if (kind === 'modal') return this.modal
+    if (kind === 'buckling') return this.buckling
+    return null
+  },
+
+  /**
+   * 按当前工况同步显示槽 `modal` / `buckling`（它们只是派生视图状态）。
+   */
+  syncCaseModeResults() {
+    const entry = this.caseOutcomeOf()
+    this.setModal(entry?.kind === 'modal' ? entry.modal : null)
+    this.setBuckling(entry?.kind === 'buckling' ? entry.buckling : null)
   },
 
   /**
@@ -2195,7 +2232,7 @@ export const store = {
    */
   setModeOrder(order) {
     if (!Number.isInteger(order) || order < 1) return
-    const count = modeCount(this.modal)
+    const count = modeCount(this.activeModeData())
     const next = count > 0 && order > count ? 1 : order
     if (this.modeOrder === next) return
     this.modeOrder = next
@@ -2478,10 +2515,15 @@ export const store = {
     this.status = text
   },
 
-  /** 当前工况/组合的结果。 */
+  /** 当前工况/组合的静力类结果（模态/屈曲/时程没有平铺位移，返回 `null`）。 */
   activeCase() {
     if (!this.solution) return null
-    return this.solution.cases.find((c) => c.name === this.caseName) ?? null
+    const entry = this.caseOutcomeOf()
+    if (entry !== null && isStaticLikeOutcome(entry)) return entry
+    if (isRecord(this.solution.combinations) && isRecord(this.solution.combinations[this.caseName])) {
+      return this.solution.combinations[this.caseName]
+    }
+    return null
   },
 
   /**
@@ -2494,19 +2536,33 @@ export const store = {
    * @returns {string | null}
    */
   caseTypeOf(name = this.caseName) {
+    if (typeof name !== 'string' || name === '') return null
     const cases = this.document?.loadCases
-    if (!Array.isArray(cases) || typeof name !== 'string' || name === '') return null
-    for (const loadCase of cases) {
-      if (isRecord(loadCase) && loadCase.name === name) {
-        return typeof loadCase.type === 'string' ? loadCase.type : null
+    if (Array.isArray(cases)) {
+      for (const loadCase of cases) {
+        if (isRecord(loadCase) && loadCase.name === name) {
+          return typeof loadCase.type === 'string' ? loadCase.type : null
+        }
       }
     }
+    // 文档还没到/找不到时，按当前结果条目的 `kind` 映射（同一份每工况结果）；
+    // 组合没有 kind，按未知（终态）处理。
+    const kind = this.caseOutcomeOf(name)?.kind
+    if (kind === 'modal') return 'modal'
+    if (kind === 'buckling') return 'buckling'
+    if (kind === 'time-history') return 'time-history'
+    if (kind === 'nonlinear') return 'nonlinear-static'
+    if (kind === 'p-delta') return 'p-delta'
+    if (kind === 'arc-length') return 'arc-length'
+    if (kind === 'static') return 'linear-static'
     return null
   },
 
   /** 当前工况的时程历史（没有时 `null`）。 */
   activeTimeHistory() {
-    return timeHistoryOf(this.timeHistories, this.caseName)
+    const entry = this.caseOutcomeOf()
+    if (entry === null || entry.kind !== 'time-history') return null
+    return isRecord(entry.timeHistory) ? entry.timeHistory : null
   },
 
   /** 当前时程历史里可画的位移帧（没有 / 被截断时 `null`）。 */
@@ -2517,10 +2573,11 @@ export const store = {
   /** 步 / 阶次下拉的可用性（选项数、禁用原因、单步限制说明）。 */
   stepAvailability() {
     return stepAvailabilityOf({
-      resultView: this.resultView,
       caseType: this.caseTypeOf(),
       timeHistory: this.activeTimeHistory(),
       modal: this.modal,
+      buckling: this.buckling,
+      nonlinearSteps: this.activeNonlinearSteps(),
     })
   },
 
@@ -2534,7 +2591,9 @@ export const store = {
    */
   setResultStep(value) {
     if (!Number.isInteger(value) || value < 1) return
-    const count = this.stepAvailability().count
+    const availability = this.stepAvailability()
+    if (availability.kind !== 'time' && availability.kind !== 'nonlinear') return
+    const count = availability.count
     if (count <= 0) return
     const next = Math.min(value, count)
     if (this.resultStep === next) return
@@ -2560,6 +2619,12 @@ export const store = {
       if (frames === null) return null
       const index = Math.min(Math.max(this.resultStep, 1), frames.length) - 1
       return frames[index] ?? null
+    }
+    if (availability.kind === 'nonlinear') {
+      const steps = this.activeNonlinearSteps()?.steps
+      if (!Array.isArray(steps) || steps.length === 0) return null
+      const index = Math.min(Math.max(this.resultStep, 1), steps.length) - 1
+      return steps[index]?.displacements ?? null
     }
     return this.activeCase()?.displacements ?? null
   },
@@ -2802,39 +2867,32 @@ export function applySelectRequest(detail) {
 /**
  * 把一次 `/api/solve` 响应落到视口状态。
  *
- * 拒绝畸形载荷（缺 `cases` 数组）：把一份坏响应写进 `solution` 会让视口在
- * 下一帧用 `undefined.displacements` 崩掉，而且用户看不出是"求解结果没到"。
+ * 载荷的 `cases` 是 ADR-0074 的每工况判别联合（对象，不是数组），
+ * `combinations` 独立。旧顶层 modal/buckling/timeHistories 字段已经删除，
+ * 读到缺 `cases` 对象的响应直接拒绝。
  *
  * @param {unknown} payload
  * @returns {boolean} 是否真的应用了
  */
 export function applySolutionPayload(payload) {
-  if (!isRecord(payload) || !Array.isArray(payload.cases)) return false
+  if (!isRecord(payload) || !isRecord(payload.cases)) return false
   const previousCase = store.caseName
   store.solution = payload
   // 新结果 = 旧工况的框架应力不再有效（端点力、构件映射都可能变了）。
   store.clearFrameStress()
-  // 与求解响应的落地口径一致：整份替换模态数据，新结果没有 modal 就清空。
-  store.setModal(payload.modal)
-  store.setBuckling(payload.buckling)
-  // 时程历史随同一份求解响应到达；缺键 = 这次没有时程结果（清空上一份）。
-  store.timeHistories = normalizeTimeHistories(payload.timeHistories)
   store.resultStep = 1
-  const names = payload.cases
-    .map((item) => (isRecord(item) && typeof item.name === 'string' ? item.name : undefined))
-    .filter((name) => name !== undefined)
-  // **只在结果里真的有静力工况时才回退**：时程 / 模态 / 屈曲的 `cases` 是空的
-  // （结果在 `timeHistories` / `modal` / `buckling` 里），把空数组当"当前工况
-  // 不存在"会把 caseName 清成 null，随后变形视图按静力单步处理——时程的 501
-  // 帧下拉直接消失。当前工况由工作台的工况选择事件维护，这里不越权清空。
-  //
-  // 回退时按**文档里的工况顺序**挑（恒载 / 活载 / 风…），不是按求解器返回
-  // 顺序：一次"全部求解"里屈曲参考工况会先被算出来，`cases` 的第一条往往是
-  // 它（一条为屈曲准备的单位荷载工况），直接显示它的变形既不是设计工况，
-  // 放大后也像"几份形状叠在一起"。文档顺序才是用户认得的工况顺序。
-  if (names.length > 0 && (store.caseName === null || !names.includes(store.caseName))) {
-    // 结果自带默认工况（例如施工阶段投影取最后一个阶段）时优先采用；
-    // 它只是展示选择，不会把阶段名当成文档荷载工况。
+  // 结果候选 = cases 的全部工况 + 独立的 combinations。缺省工况按文档顺序挑，
+  // 不从求解器返回顺序或某个"静力 cases"子集猜。
+  const cases = payload.cases
+  const combinations = isRecord(payload.combinations) ? payload.combinations : {}
+  const resultNames = [...Object.keys(cases), ...Object.keys(combinations)].filter(
+    (name, index, list) =>
+      typeof name === 'string' && name !== '' && list.indexOf(name) === index,
+  )
+  if (
+    resultNames.length > 0 &&
+    (store.caseName === null || !resultNames.includes(store.caseName))
+  ) {
     const requested =
       isRecord(payload) && typeof payload.caseName === 'string' && payload.caseName !== ''
         ? payload.caseName
@@ -2844,27 +2902,27 @@ export function applySolutionPayload(payload) {
           .map((item) => (isRecord(item) && typeof item.name === 'string' ? item.name : undefined))
           .filter((name) => name !== undefined)
       : []
-    const preferred = documentOrder.find((name) => names.includes(name))
+    const preferred = documentOrder.find((name) => resultNames.includes(name))
     store.caseName =
-      requested !== null && names.includes(requested) ? requested : (preferred ?? names[0])
+      requested !== null && resultNames.includes(requested)
+        ? requested
+        : (preferred ?? resultNames[0])
   }
   // 工况名被这里改了（全部求解后的默认回退）就必须通知工作台的选择器：
   // 否则画布已画恒载、下拉还停在求解器返回的第一条（屈曲参考），两边口径分叉。
   if (store.caseName !== previousCase && typeof store.caseName === 'string') {
     broadcastCaseChanged(store.caseName)
   }
+  // 当前工况选定后，modal/buckling 派生显示槽才是该工况的结果。
+  store.syncCaseModeResults()
   const elapsed = typeof payload.elapsedMs === 'number' && Number.isFinite(payload.elapsedMs)
     ? Math.round(payload.elapsedMs)
     : undefined
   // 与功能区「求解」命令的文案一致：状态栏只报耗时。
-  // 求解器 id/版本与输入哈希由右栏结果面板承担（那里是排障信息的唯一落点），
-  // 两处若各写一套，同一份信息会在状态栏与右栏之间重复。
   store.setStatus(`求解 ${elapsed === undefined ? '—' : String(elapsed)} ms`)
   store.emit()
   // 重新求解时用户可能就停在「框架应力」视图：新结果已清掉旧 payload，
-  // 这里立刻按（回退后的）当前工况重新取一次，否则画布会一直显示空态，
-  // 直到用户手动作废/切换视图。没有对应静力结果（模态/时程）时
-  // `activeCase()` 为 null，不发起注定 422 的请求。
+  // 这里立刻按（回退后的）当前工况重新取一次，否则画布会一直显示空态。
   if (store.resultView === 'frameStress' && store.activeCase() !== null) {
     void store.ensureFrameStress()
   }
@@ -2874,10 +2932,9 @@ export function applySolutionPayload(payload) {
 /**
  * 把 `/api/struct/state` 里的**已恢复结果**（`snapshot.run`）落回视口 store。
  *
- * 为什么需要单独一层：`/api/solve` 返回的是 `{ cases: [...] }` 数组，而
- * `/api/struct/state.run` 是 `SerializedAnalysisRun`（`result.cases` 按名字索引，
- * 内含 modal / buckling / timeHistories）。不转换的话，重启恢复后服务端有结果、
- * 浏览器却仍显示“尚未求解”——P150 的结果持久化只在服务端生效。
+ * 快照的 `run.result` 与 `/api/solve` 是同一份每工况判别联合（ADR-0074）；
+ * 这里只把它放进与求解响应相同的顶层容器，再走同一套落地逻辑。旧快照的
+ * 顶层 modal/buckling/timeHistories 不再兼容。
  *
  * 只在 `solution === null`（打开项目）时调用；求解响应/刷新两条通道后到者
  * 不能覆盖新结果（`refreshDocument` 的调用点负责判空）。
@@ -2887,44 +2944,28 @@ export function applySolutionPayload(payload) {
  */
 export function applySnapshotRun(run) {
   if (!isRecord(run) || !isRecord(run.result)) return false
-  const rawCases = run.result.cases
-  if (!isRecord(rawCases)) return false
-  const cases = []
-  for (const [name, item] of Object.entries(rawCases)) {
-    if (typeof name !== 'string' || name === '' || !isRecord(item)) continue
-    cases.push({ name, ...item })
-  }
-  const modal = run.result.modal
-  const buckling = run.result.buckling
-  const timeHistories = run.result.timeHistories
-  const hasTime =
-    isRecord(timeHistories) && Object.keys(timeHistories).length > 0
+  const result = run.result
+  if (!isRecord(result.cases)) return false
+  const hasCases = Object.keys(result.cases).length > 0
+  const hasCombinations =
+    isRecord(result.combinations) && Object.keys(result.combinations).length > 0
   // 没有任何可显示结果（只有 not-run 状态表）时不要造一个空 solution：
   // 那会让界面从“尚未求解”变成“有结果但没有任何工况”。
-  if (cases.length === 0 && !isRecord(modal) && !isRecord(buckling) && !hasTime) {
-    return false
-  }
-  const applied = applySolutionPayload({
-    cases,
+  if (!hasCases && !hasCombinations) return false
+  return applySolutionPayload({
+    cases: result.cases,
+    ...(isRecord(result.combinations) ? { combinations: result.combinations } : {}),
     ...(typeof run.caseName === 'string' && run.caseName !== ''
       ? { caseName: run.caseName }
       : {}),
-    ...(isRecord(run.result.statuses) ? { statuses: run.result.statuses } : {}),
-    ...(isRecord(run.result.problems) ? { problems: run.result.problems } : {}),
-    ...(isRecord(run.result.provenance) ? { provenance: run.result.provenance } : {}),
-    ...(isRecord(modal) ? { modal } : {}),
-    ...(isRecord(buckling) ? { buckling } : {}),
-    ...(isRecord(timeHistories) ? { timeHistories } : {}),
+    ...(isRecord(result.statuses) ? { statuses: result.statuses } : {}),
+    ...(isRecord(result.problems) ? { problems: result.problems } : {}),
+    ...(isRecord(result.provenance) ? { provenance: result.provenance } : {}),
     ...(typeof run.solverId === 'string' ? { solverId: run.solverId } : {}),
     ...(typeof run.inputHash === 'string' ? { inputHash: run.inputHash } : {}),
     ...(typeof run.elapsedMs === 'number' ? { elapsedMs: run.elapsedMs } : {}),
+    ...(typeof run.dofs === 'number' ? { dofs: run.dofs } : {}),
   })
-  if (applied && cases.length === 0 && store.caseName === null && hasTime) {
-    // 只有时程结果时没有静力工况名；把当前工况落到第一条时程，步/帧下拉才有
-    // 可查的历史（与 solve-case 的 setCase 事件同一结果）。
-    store.caseName = Object.keys(timeHistories)[0] ?? null
-  }
-  return applied
 }
 
 /**
@@ -2941,8 +2982,8 @@ export const RESULTS_CLEARED_EVENT = 'bio:struct-results-cleared'
  *
  * 这是解锁的**完整清理**（P360），不是只清结果数字：
  *
- *  - `solution` / `modal` / `buckling` / `timeHistories`：位移 / 振型 / 屈曲 /
- *    时程，一次全丢；
+ *  - `solution`：整份每工况结果；`modal` / `buckling` 派生显示槽；
+ *    时程帧在工况结果里，一并丢失；
  *  - `caseName`：当前工况；留着会让结果下拉显示一个已经不存在的工况；
  *  - `frameStress`：框架应力 payload（旧工况的分量贴到新模型上比不画更危险）；
  *  - `resultView` → `'none'` 并清掉荷载 / 标签 / 原始构形 / 隐藏 / 振型阶次等
@@ -2967,7 +3008,6 @@ export function applyResultsCleared(detail) {
   clearViewExtrasState(store)
   requestViewCameraFit(store)
   store.solution = null
-  store.timeHistories = null
   store.modal = null
   store.buckling = null
   store.caseName = null

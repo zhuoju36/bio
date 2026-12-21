@@ -30,6 +30,8 @@ publish:
 mac:
   icon: build/icon.png
   category: public.app-category.developer-tools
+  extendInfo:
+    NSMicrophoneUsageDescription: BiO 使用麦克风进行 AI 助手的语音输入。
   target:
     - target: dmg
       arch:

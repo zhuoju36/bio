@@ -31,6 +31,7 @@ function sampleRun() {
     result: {
       cases: {
         恒载: {
+          kind: 'static',
           localEndForces: endForces(),
           displacements: [0, 0, 0, 0, 0, 0, 0.001, 0.002, 0.003, 0.02, 0.03, 0.04],
           reactions: [0, 0, 0, 0, 0, 0, 1000, 2000, 3000, 4000, 5000, 6000],

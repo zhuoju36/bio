@@ -500,17 +500,10 @@ try {
   await activateTab('frames')
   await clickCommand('struct.model.member')
   await page.waitForTimeout(400)
-  const canvas = page.locator('.bio-viewport canvas').first()
-  const box = await canvas.boundingBox()
-  if (box !== null) {
-    await page.mouse.click(box.x + box.width * 0.32, box.y + box.height * 0.55)
-    await page.waitForTimeout(350)
-    await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.55)
-    await page.waitForTimeout(600)
-  }
-  const drawDialog = page.locator('.bio-vdraw-dialog').first()
+  const drawDialog = page.locator('.bio-vdraw-dialog:visible').first()
+  await drawDialog.waitFor({ state: 'visible', timeout: 15000 })
   const drawDialogCount = await drawDialog.count()
-  expect(drawDialogCount >= 1, '③ 两点构件对话框打开', String(drawDialogCount))
+  expect(drawDialogCount >= 1, '③ 构件属性浮窗打开（先选属性再绘制）', String(drawDialogCount))
   if (drawDialogCount >= 1) {
     // 对话框里第一个 select 是"类型"（恒为框架），第二个才是截面。
     const sectionOptions = await drawDialog
@@ -529,14 +522,14 @@ try {
       sectionOptions.join(' / '),
     )
     await screenshot('p128-02-frame-member-dropdown.png')
-    const cancel = drawDialog.getByRole('button', { name: '取消' }).first()
-    if ((await cancel.count()) > 0) {
-      await cancel.click()
+    const close = drawDialog.getByRole('button', { name: /关闭/ }).first()
+    if ((await close.count()) > 0) {
+      await close.click()
       await page.waitForTimeout(300)
     }
   }
-  // 退出点画模式（无论是否打开过对话框）。
-  await clickCommand('struct.model.member')
+  // 兜底退出点画模式（浮窗关闭按钮已退出时 Esc 不会改文档）。
+  await page.keyboard.press('Escape')
   await page.waitForTimeout(300)
 
   /* ─────────────── 5. 面构件属性：厚度来自 surfaceSections ─────────────── */

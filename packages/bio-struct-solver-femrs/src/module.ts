@@ -343,6 +343,19 @@ export interface FemrsNonlinearResult {
   /** **每步** Newton 迭代次数（长度 = {@link steps}）。 */
   readonly stepIterations: Uint32Array
   /**
+   * **每个成功增量步的荷载因子**（长度 = {@link steps}；按步顺序）。
+   *
+   * 可选：旧内核 / 旧原生侧车不导出；缺省 ≠ 没有步，只是无法逐步查看。
+   */
+  readonly stepLoadFactors?: Float64Array
+  /**
+   * **每个成功增量步的总位移**（行主序扁平化，长度 = `steps × 总自由度`）。
+   *
+   * 每行长度与 {@link displacements} 相同。可选，与 {@link stepLoadFactors}
+   * 必须成对出现；缺省时界面退回只看末态。
+   */
+  readonly stepDisplacements?: Float64Array
+  /**
    * **残差历史**（CSR：`residualHistory[residualOffsets[i] .. residualOffsets[i+1]]`
    * = 第 i 个增量步的相对残差序列 `‖R‖/‖λF‖`）。
    *

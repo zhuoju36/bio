@@ -521,7 +521,7 @@ export default {
       label: '「结果」',
     })
     // 「结果 · 阶次 / 步」：统一「阶次 / 步」下拉（变形按钮在 `resultCommands`
-    // 里）。选项要按 modal / timeHistories 动态生成，数据依赖强，与静态视图
+    // 里）。选项按当前工况 `cases[name]` 的结果动态生成，数据依赖强，与静态视图
     // 命令分开注册，见 `mode-commands.js` 文件头。
     const modeCommands = createModeCommands({ store, report: toastResult, api })
     const modeCommandRegistrar = createRibbonCommandRegistrar({

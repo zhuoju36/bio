@@ -78,8 +78,6 @@ test('英文渲染：模型树的分组名 / 空态', () => {
         en('workbench.tree.slabs'),
         en('workbench.tree.solids'),
         en('workbench.tree.cables'),
-        en('workbench.tree.supports'),
-        en('workbench.tree.constraints'),
         en('workbench.rigid-link.tree-group'),
         en('workbench.tree.prestress'),
         en('workbench.tree.loads'),

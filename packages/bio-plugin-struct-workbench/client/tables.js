@@ -482,6 +482,9 @@ export function buildResultTable(view, range) {
 
   const dofs = run.dofs
   const entries = Object.entries(cases)
+  // 位移极值的位置是"结果结点下标"；v8 的 joint id 可能稀疏，有快照顺序就
+  // 显示真实结点 id，旧宿主没有 nodeOrder 时才保留 1..N 的兼容回退。
+  const nodeOrder = Array.isArray(view?.nodeOrder) ? view.nodeOrder : undefined
 
   const buildRow = (index) => {
     const entry = entries[index]
@@ -498,7 +501,9 @@ export function buildResultTable(view, range) {
         ? '—'
         : Number.isInteger(dofs) && dofs > 0
           ? t('workbench.tables.node-index', {
-              index: Math.floor(displacement.translation.componentIndex / dofs) + 1,
+              index:
+                nodeOrder?.[Math.floor(displacement.translation.componentIndex / dofs)] ??
+                Math.floor(displacement.translation.componentIndex / dofs) + 1,
             })
           : '—'
     const reactionValue =

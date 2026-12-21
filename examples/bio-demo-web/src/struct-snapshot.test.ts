@@ -40,7 +40,11 @@ import {
   serializeDocumentChanged,
   serializeResultChanged,
 } from './struct-events.ts'
-import type { SerializedAnalysisRun, SerializedCaseResult, StructSnapshot } from './struct-snapshot.ts'
+import type { SerializedAnalysisRun, StructSnapshot } from './struct-snapshot.ts'
+import type {
+  SerializedCaseOutcome,
+  SerializedCaseResult,
+} from './serialized-result.ts'
 import { buildStructSnapshot, serializeAnalysisRun } from './struct-snapshot.ts'
 import { buildWorkspace } from './model.ts'
 import { rectFrameSection } from './struct-v8.ts'
@@ -90,9 +94,42 @@ function throughJson(snapshot: StructSnapshot): StructSnapshot {
   return JSON.parse(JSON.stringify(snapshot)) as StructSnapshot
 }
 
+type StaticLikeCase = Extract<
+  SerializedCaseOutcome,
+  { readonly kind: 'static' | 'nonlinear' | 'p-delta' | 'arc-length' }
+>
+
+function isStaticLikeCase(entry: SerializedCaseOutcome): entry is StaticLikeCase {
+  return (
+    entry.kind === 'static' ||
+    entry.kind === 'nonlinear' ||
+    entry.kind === 'p-delta' ||
+    entry.kind === 'arc-length'
+  )
+}
+
+/** 从每工况判别联合里取静力类结果；类型不对直接失败（测试夹具应都是静力）。 */
+function staticCaseOf(
+  cases: Readonly<Record<string, SerializedCaseOutcome>>,
+  caseName: string,
+): StaticLikeCase {
+  const entry = cases[caseName]
+  assert.ok(entry !== undefined, `结果里没有工况「${caseName}」`)
+  assert.ok(isStaticLikeCase(entry), `工况「${caseName}」不是静力类结果：${entry.kind}`)
+  return entry
+}
+
+function staticCaseOfRun(
+  run: SerializedAnalysisRun | undefined,
+  caseName: string,
+): StaticLikeCase | undefined {
+  if (run === undefined) return undefined
+  return staticCaseOf(run.result.cases, caseName)
+}
+
 /** 取一个工况的位移数组；缺失时让用例显式失败，而不是悄悄读 undefined。 */
 function displacementsOf(run: SerializedAnalysisRun | undefined, caseName: string): readonly number[] {
-  const values = run?.result.cases[caseName]?.displacements
+  const values = staticCaseOfRun(run, caseName)?.displacements
   assert.ok(values !== undefined, `结果里没有工况 ${JSON.stringify(caseName)} 的位移`)
   return values
 }
@@ -165,7 +202,7 @@ test('快照：文档/结果/规格/判据都在，形状与客户端期望一�
   assert.equal(snapshot.run?.solverId, 'stub-solver')
   assert.equal(snapshot.run?.inputHash, '0123abcd')
   assert.deepEqual(displacementsOf(snapshot.run, '恒载'), [0.000075, 0, 0, 0, 0, 0.00076])
-  assert.deepEqual(snapshot.run?.result.cases['恒载']?.reactions, [0, 0, 90000, 0, 0, 12000])
+  assert.deepEqual(staticCaseOfRun(snapshot.run, '恒载')?.reactions, [0, 0, 90000, 0, 0, 12000])
   assert.equal(snapshot.resultError, null)
 
   // 验算规格只留元数据：`evaluate` 是函数，不能出现在快照里。
@@ -290,6 +327,25 @@ test('快照：memberToElements 是构件 id → 单元 id 列表，JSON 安全'
   // 普通对象 + 普通数组：Map 过不了 JSON。
   assertJsonSafe(snapshot)
   assert.deepEqual(throughJson(snapshot).memberToElements, snapshot.memberToElements)
+})
+
+test('快照：nodeOrder 是结果数组顺序的结点 id，JSON 安全', () => {
+  const document = portalFrameDocument()
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({ document: () => document }),
+  )
+  const expected = StructModelStore.from(document).derive().model.nodes.map((node) => node.id)
+  assert.deepEqual(snapshot.nodeOrder, expected)
+  assertJsonSafe(snapshot)
+  assert.deepEqual(throughJson(snapshot).nodeOrder, expected)
+
+  // 读不到派生结果时不能编造空顺序：空数组会被客户端误当成"没有结点"。
+  const noDocument = buildStructSnapshot(fakeAnalysisService())
+  assert.equal('nodeOrder' in noDocument, false)
+  const blocked = buildStructSnapshot(
+    fakeAnalysisService({ document: () => portalFrameDocument(), analysisBlocked: () => true }),
+  )
+  assert.equal(blocked.nodeOrder, undefined)
 })
 
 test('快照：memberToElements 读不到时为 undefined（没有文档 / 禁止分析），不造空映射', () => {
@@ -484,7 +540,7 @@ test('序列化：Float64Array → 普通数组，JSON 往返逐值不变，且�
 
   const restored = throughJson(snapshot)
   assert.deepEqual(displacementsOf(restored.run, '恒载'), [0.000075, 0, 0, 0, 0, 0.00076])
-  assert.deepEqual(restored.run?.result.cases['恒载']?.reactions, [0, 0, 90000, 0, 0, 12000])
+  assert.deepEqual(staticCaseOfRun(restored.run, '恒载')?.reactions, [0, 0, 90000, 0, 0, 12000])
   assert.deepEqual(restored.checkSpecs, snapshot.checkSpecs)
   assert.deepEqual(restored.checks, snapshot.checks)
 
@@ -510,9 +566,9 @@ test('序列化：不丢工况/不把缺数组补成空数组（缺与空是两�
 
   const serialized = serializeAnalysisRun(run)
   assert.deepEqual(Object.keys(serialized.result.cases), ['恒载', '风载'])
-  assert.equal(serialized.result.cases['恒载']?.reactions, undefined)
-  assert.deepEqual(serialized.result.cases['风载']?.reactions, [0, 0, 0, 0, 0, 0])
-  assert.equal('reactions' in (serialized.result.cases['恒载'] ?? {}), false)
+  assert.equal(staticCaseOf(serialized.result.cases, '恒载').reactions, undefined)
+  assert.deepEqual(staticCaseOf(serialized.result.cases, '风载').reactions, [0, 0, 0, 0, 0, 0])
+  assert.equal('reactions' in staticCaseOf(serialized.result.cases, '恒载'), false)
 })
 
 test('序列化：全局端力 / 张拉膜 / 悬链线结果透传为普通数组，不静默丢弃', () => {
@@ -579,7 +635,7 @@ test('序列化：全局端力 / 张拉膜 / 悬链线结果透传为普通数�
   )
   assertJsonSafe(snapshot)
   const restored = throughJson(snapshot)
-  const caseResult = restored.run?.result.cases['索']
+  const caseResult = staticCaseOfRun(restored.run, '索')
   assert.ok(caseResult !== undefined)
   assert.deepEqual(caseResult.globalEndForces, {
     values: [1, 2, 3, 4, 5, 6],
@@ -622,8 +678,7 @@ test('序列化：端力/弹簧反力逐项转成普通数组，客户端 readEn
   })
 
   const serialized = serializeAnalysisRun(run)
-  const dead = serialized.result.cases['恒载']
-  assert.ok(dead !== undefined)
+  const dead = staticCaseOf(serialized.result.cases, '恒载')
   assert.deepEqual(dead.springForces, [0, 0, -3000, 0, 0, 0])
   assert.deepEqual(dead.localEndForces, {
     values,
@@ -639,12 +694,12 @@ test('序列化：端力/弹簧反力逐项转成普通数组，客户端 readEn
 
   // 全部落成普通数组：类型数组会被 JSON 变成 {"0":…}，客户端只认 Array。
   assertJsonSafe(serialized)
-  assert.ok(Array.isArray(serialized.result.cases['恒载']?.localEndForces?.values))
-  assert.ok(Array.isArray(serialized.result.cases['恒载']?.localEndForces?.offsets))
+  assert.ok(Array.isArray(staticCaseOf(serialized.result.cases, '恒载').localEndForces?.values))
+  assert.ok(Array.isArray(staticCaseOf(serialized.result.cases, '恒载').localEndForces?.offsets))
 
   // 用**客户端真实读取函数**验证跨包契约：切出的段与端力 12 元组一字不差，
   // 构件表的内力列（N / V_y / M_z）读的就是这些值。
-  const table = readEndForceTable(serialized.result.cases['恒载']?.localEndForces)
+  const table = readEndForceTable(staticCaseOf(serialized.result.cases, '恒载').localEndForces)
   assert.ok(table !== undefined)
   if (table === undefined || 'problem' in table) {
     assert.fail(`快照里的端力表形状客户端不认识：${JSON.stringify(table)}`)
@@ -661,8 +716,7 @@ test('序列化：端力/弹簧反力逐项转成普通数组，客户端 readEn
   )
 
   // 缺省 ≠ 为零：没算端力的工况里连键都不能出现，否则界面会把"没算"画成一片零。
-  const wind = serialized.result.cases['风载']
-  assert.ok(wind !== undefined)
+  const wind = staticCaseOf(serialized.result.cases, '风载')
   assert.equal('localEndForces' in wind, false)
   assert.equal('springForces' in wind, false)
 })
@@ -697,8 +751,7 @@ test('序列化：solidStresses 转成普通数组；缺省时整个键消失（
   })
 
   const serialized = serializeAnalysisRun(run)
-  const dead = serialized.result.cases['恒载']
-  assert.ok(dead !== undefined)
+  const dead = staticCaseOf(serialized.result.cases, '恒载')
   assert.equal(dead.solidStresses?.length, 1)
   assert.equal(dead.solidStresses?.[0]?.kind, 'hex8')
   assert.equal(dead.solidStresses?.[0]?.maxVonMises, 1.5e6)
@@ -706,8 +759,7 @@ test('序列化：solidStresses 转成普通数组；缺省时整个键消失（
   assertJsonSafe(serialized)
   assert.ok(Array.isArray(dead.solidStresses?.[0]?.centroid.sigma))
 
-  const combination = serialized.result.cases['组合']
-  assert.ok(combination !== undefined)
+  const combination = staticCaseOf(serialized.result.cases, '组合')
   assert.equal('solidStresses' in combination, false, '缺省 ≠ 应力为零')
 })
 
@@ -1058,23 +1110,43 @@ test('真机：快照的 localEndForces 与 /api/solve 逐字段相同；门式�
 
   // 门式刚架 = 4 根构件、各 1 个常截面 frame3d 单元（恒载 / 风载 / 基本组合都要有端力）。
   assert.deepEqual(
-    solved.cases.map((solvedCase) => solvedCase.name),
+    [...Object.keys(solved.cases), ...Object.keys(solved.combinations)],
     ['恒载', '风载', '基本组合'],
   )
-  for (const solvedCase of solved.cases) {
+  const solvedAll = new Map<string, { name: string; localEndForces?: SolvedLocalEndForces }>()
+  for (const [name, entry] of Object.entries(solved.cases)) {
+    if (isStaticLikeCase(entry)) solvedAll.set(name, { ...entry, name })
+  }
+  for (const [name, entry] of Object.entries(solved.combinations)) {
+    solvedAll.set(name, { ...entry, name })
+  }
+  const snapshotAll = new Map<string, SerializedCaseResult>()
+  for (const [name, entry] of Object.entries(snapshot.run.result.cases)) {
+    if (isStaticLikeCase(entry)) snapshotAll.set(name, entry)
+  }
+  for (const [name, entry] of Object.entries(snapshot.run.result.combinations)) {
+    snapshotAll.set(name, entry)
+  }
+  const restoredAll = new Map<string, SerializedCaseResult>()
+  for (const [name, entry] of Object.entries(restored.run.result.cases)) {
+    if (isStaticLikeCase(entry)) restoredAll.set(name, entry)
+  }
+  for (const [name, entry] of Object.entries(restored.run.result.combinations)) {
+    restoredAll.set(name, entry)
+  }
+  for (const [name, solvedCase] of solvedAll) {
     const expected = solvedCase.localEndForces
-    assert.ok(expected !== undefined, `工况 ${solvedCase.name}：/api/solve 响应里没有端力`)
+    assert.ok(expected !== undefined, `工况 ${name}：/api/solve 响应里没有端力`)
 
     // ① JSON 之前，逐个字段完全相等（值、CSR 偏移、单元 id、口径、类型）。
-    const rawCase: SerializedCaseResult | undefined = snapshot.run.result.cases[solvedCase.name]
-    assert.ok(rawCase !== undefined, `工况 ${solvedCase.name}：快照里没有这个工况`)
+    const rawCase: SerializedCaseResult | undefined = snapshotAll.get(name)
+    assert.ok(rawCase !== undefined, `工况 ${name}：快照里没有这个工况`)
     const raw: SolvedLocalEndForces | undefined = rawCase.localEndForces
-    assert.ok(raw !== undefined, `工况 ${solvedCase.name}：快照把端力丢了（构件表就会永远显示 —）`)
-    assert.deepEqual(raw, expected, `工况 ${solvedCase.name}：快照与 /api/solve 的端力表不一致`)
+    assert.ok(raw !== undefined, `工况 ${name}：快照把端力丢了（构件表就会永远显示 —）`)
+    assert.deepEqual(raw, expected, `工况 ${name}：快照与 /api/solve 的端力表不一致`)
 
     // ② JSON 之后（浏览器真正拿到的形状）：仍然是数组，且 CSR 末项自洽。
-    const json: SolvedLocalEndForces | undefined =
-      restored.run.result.cases[solvedCase.name]?.localEndForces
+    const json: SolvedLocalEndForces | undefined = restoredAll.get(name)?.localEndForces
     assert.ok(json !== undefined)
     assert.ok(Array.isArray(json.values), 'values 必须是普通数组，不能是 {"0":…}')
     assert.ok(Array.isArray(json.offsets))
@@ -1119,7 +1191,7 @@ test('真机：快照的 localEndForces 与 /api/solve 逐字段相同；门式�
   )
   for (const memberId of [1, 2, 3, 4]) {
     const forces = summarizeMemberForces(
-      restored.run.result.cases['恒载']?.localEndForces,
+      staticCaseOfRun(restored.run, '恒载')?.localEndForces,
       memberToElements,
       memberId,
     )
@@ -1133,7 +1205,7 @@ test('真机：快照的 localEndForces 与 /api/solve 逐字段相同；门式�
   // 说明读到的不是一张全零表。
   for (const memberId of [1, 4]) {
     const forces = summarizeMemberForces(
-      restored.run.result.cases['恒载']?.localEndForces,
+      staticCaseOfRun(restored.run, '恒载')?.localEndForces,
       memberToElements,
       memberId,
     )
@@ -1281,7 +1353,7 @@ test('快照：CaseResult.autoConstrained 转普通数组下发（纯板/纯膜�
     }),
   )
   assert.deepEqual(
-    snapshot.run?.result.cases['恒载']?.autoConstrained,
+    staticCaseOfRun(snapshot.run, '恒载')?.autoConstrained,
     [0, 1, 5],
     'TypedArray / readonly 数组都要在传输边界转成普通数组；UI 据此显示自动约束诊断',
   )

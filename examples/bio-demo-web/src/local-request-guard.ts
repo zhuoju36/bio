@@ -102,11 +102,15 @@ function declaresBody(headers: LocalRequestInput['headers']): boolean {
   return transferEncoding !== undefined && transferEncoding !== ''
 }
 
-/** 允许的请求体媒体类型：JSON 与二进制；表单 / text 是跨站简单请求可伪造的。 */
+/** 允许的请求体媒体类型：JSON、二进制与音频；表单 / text 是跨站简单请求可伪造的。 */
 function isAllowedContentType(contentType: string | undefined): boolean {
   if (contentType === undefined) return false
   const media = contentType.split(';')[0]?.trim().toLowerCase() ?? ''
-  return media === 'application/json' || media === 'application/octet-stream'
+  return (
+    media === 'application/json' ||
+    media === 'application/octet-stream' ||
+    media === 'audio/wav'
+  )
 }
 
 /** 拒绝工厂。 */
@@ -183,7 +187,7 @@ export function checkLocalMutationRequest(input: LocalRequestInput): LocalReques
     return deny(
       415,
       'invalid-content-type',
-      '变更请求带 body 时 Content-Type 必须是 application/json 或 application/octet-stream。',
+      '变更请求带 body 时 Content-Type 必须是 application/json、application/octet-stream 或 audio/wav。',
     )
   }
 

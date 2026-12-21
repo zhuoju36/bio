@@ -5,11 +5,10 @@
  *
  *  - 静力工况（线性静力）只有**一个**结果状态；
  *  - 时程工况有**逐步**位移（每一帧一个状态）；
- *  - 自振模态工况有**多阶振型**；
- *  - 非线性静力在界面上也应当能逐步看——但当前内核只导出**末态**位移
- *    （`NonlinearOutcome.displacements` 只有最终构形，`loadSteps` 只是
- *    诊断计数）。这里如实给「1 步（仅末态）」，由功能区在选择时说明限制，
- *    不拿诊断计数伪造多步。
+ *  - 自振模态 / 屈曲工况有**多阶振型**；
+ *  - 非线性静力有内核 `step_history` 的**逐荷载步**位移时可逐步看；旧内核
+ *    没有该数据时退回「1 步（仅末态）」并说明限制，不按请求步数伪造多步；
+ *  - 弧长法 / P-Δ / 施工阶段等其它非线性类型当前不导出同形状的逐步位移。
  *
  * ## 为什么单独一个模块
  *
@@ -22,66 +21,22 @@
  *
  * ## 数据来源与不变量
  *
- *  - 工况类型来自**文档**（`document.loadCases[].type`），不是求解响应：
- *    响应里没有工况声明，只有结果；
- *  - 时程逐步位移来自 `timeHistories[工况名].displacements`（`time-history.ts`
- *    序列化，超过 2e6 个标量时整条历史不下发，只给 `peak` + `truncated`）；
+ *  - 工况类型来自**文档**（`document.loadCases[].type`）或当前结果条目的
+ *    `kind`（文档未到时的同一份每工况结果）；
+ *  - 模态/屈曲来自当前工况 `cases[name].modal` / `.buckling`（store 已同步到
+ *    `modal`/`buckling` 显示槽）；模态 `modes` 被省略时仍可列出阶次并带原因；
+ *  - 时程逐步位移来自当前工况 `cases[name].timeHistory.displacements`
+ *    （`time-history.ts` 序列化，超过 2e6 个标量时整条历史不下发）；
+ *  - 非线性逐荷载步来自当前工况 `cases[name].stepHistory.steps`
+ *    （`nonlinear-steps.ts` 序列化；体积保护触发时没有 `steps`）；
  *  - 缺省 = **没有**，不是「一步」：没有求解结果 / 没有这个工况的时程结果 /
  *    历史被截断，都要给出可操作原因，而不是让下拉显示一个假的「第 1 步」。
  */
 
-import { modeAvailability, modeCount } from './mode.js'
+import { modeCount, modeSourceAvailability } from './mode.js'
 
-/** `timeHistories` 里的一条历史是不是可用对象。 */
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-/**
- * `timeHistories`（按工况名索引）→ 只保留形状合法的条目。
- *
- * 读侧与写侧同源：`/api/solve` 与 `/api/struct/state` 共用
- * `time-history.ts` 的序列化器。这里**不做单位换算**（已是 SI），只把
- * 不可信 JSON 收敛成「可读 / 不可读」两态：缺 `displacements` 是
- * **合法**状态（体积保护），不算畸形。
- *
- * @param {unknown} value
- * @returns {Record<string, object> | null} 没有合法条目时返回 `null`
- */
-export function normalizeTimeHistories(value) {
-  if (!isRecord(value)) return null
-  const out = {}
-  for (const [name, raw] of Object.entries(value)) {
-    if (name.trim() === '' || !isRecord(raw)) continue
-    const steps = Number.isInteger(raw.steps) && raw.steps >= 0 ? raw.steps : undefined
-    const dt = typeof raw.dt === 'number' && Number.isFinite(raw.dt) && raw.dt > 0 ? raw.dt : undefined
-    const frames = Array.isArray(raw.displacements)
-      ? raw.displacements.filter((frame) => Array.isArray(frame) || ArrayBuffer.isView(frame))
-      : undefined
-    out[name] = {
-      caseName: typeof raw.caseName === 'string' ? raw.caseName : name,
-      ...(dt === undefined ? {} : { dt }),
-      ...(steps === undefined ? {} : { steps }),
-      ...(frames === undefined ? {} : { displacements: frames }),
-      ...(isRecord(raw.peak) ? { peak: raw.peak } : {}),
-      ...(raw.truncated === true ? { truncated: true } : {}),
-      ...(typeof raw.truncatedReason === 'string' ? { truncatedReason: raw.truncatedReason } : {}),
-    }
-  }
-  return Object.keys(out).length === 0 ? null : out
-}
-
-/**
- * 从工况名取时程历史；不存在时 `null`。
- *
- * @param {unknown} timeHistories `store.timeHistories`
- * @param {unknown} caseName
- * @returns {object | null}
- */
-export function timeHistoryOf(timeHistories, caseName) {
-  if (!isRecord(timeHistories) || typeof caseName !== 'string' || caseName === '') return null
-  const history = timeHistories[caseName]
-  return isRecord(history) ? history : null
 }
 
 /**
@@ -123,69 +78,100 @@ export function stepTimeText(history, index) {
 }
 
 /**
- * 下拉可用性：**唯一口径**。
+ * 下拉可用性：**唯一口径**，按当前工况的**结果类型**判定，不再依赖结果视图。
+ *
+ * 选项应当回答“这个工况有哪些结果状态可看”，所以即便是内力/应力视图，
+ * 同一工况的阶次/步也应当可列出并可直接切回变形视图；视图适用性由
+ * `mode-commands.js` 在选中时决定，不在这里把整个下拉禁掉。
  *
  * 返回：
- *  - `kind`：`'mode'`（阶次）/ `'time'`（时程步）/ `'static'`（单步）/
- *    `'none'`（当前视图不用这个下拉）；
- *  - `count`：可选项数量（0 = 禁用）；
+ *  - `kind`：`'mode'`（阶次）/ `'time'`（时程步）/ `'nonlinear'`（非线性
+ *    逐荷载步）/ `'static'`（单步）/ `'none'`（没有可列出的状态）；
+ *  - `modeKind`：`kind === 'mode'` 时是 `'modal'` 还是 `'buckling'`；
+ *  - `count`：可选项数量（0 = 禁用）；振型被省略但频率/因子仍在时仍列阶次，
+ *    由 `reason` 说明为什么画不出来；
  *  - `reason`：`null` 或可直接显示的原因（禁用原因 / 单步限制说明）。
  *
- * 单步（线性静力）`count = 1` 且 `reason = null`：下拉可用但只有一项，
- * 这正是「只有一步可选」。非线性/施工阶段 `count = 1` 且带 `reason`——
- * 功能区在选择时把原因说出来，让用户知道为什么不是多步。
+ * 模态 / 屈曲与静力共用同一张表：一个工况是否有多阶/多步只取决于它的类型
+ * 和已到达的结果，不再由两个独立视图各维护一套“能不能开”。
  *
  * @param {{
- *   resultView?: unknown,
  *   caseType?: unknown,
- *   caseName?: unknown,
  *   timeHistory?: unknown,
  *   modal?: unknown,
+ *   buckling?: unknown,
+ *   nonlinearSteps?: unknown,
  * }} input
- * @returns {{ kind: 'mode'|'time'|'static'|'none', count: number, reason: string | null }}
+ * @returns {{
+ *   kind: 'mode'|'time'|'nonlinear'|'static'|'none',
+ *   modeKind: 'modal'|'buckling'|null,
+ *   count: number,
+ *   reason: string | null,
+ * }}
  */
 export function stepAvailability(input = {}) {
-  const { resultView, caseType, timeHistory, modal } = input
-  if (resultView === 'mode') {
-    const reason = modeAvailability(modal)
-    return { kind: 'mode', count: reason === null ? modeCount(modal) : 0, reason }
-  }
-  if (resultView !== 'deformation') {
-    return { kind: 'none', count: 0, reason: '步 / 阶次只用于变形与振型视图' }
-  }
+  const { caseType, timeHistory, modal, buckling, nonlinearSteps } = input
 
-  // 模态工况：结果在 `modal` 里，变形视图没有按工况的位移向量。
-  if (caseType === 'modal') {
-    return { kind: 'none', count: 0, reason: '模态工况请用「振型」视图查看' }
-  }
+  const modeResult = (modeKind, data) => ({
+    kind: 'mode',
+    modeKind,
+    count: modeCount(data),
+    reason: modeSourceAvailability(data, modeKind),
+  })
 
-  // 先认「当前工况真的有逐帧历史」：求解响应可能先于文档快照到达，此时
-  // `caseType` 还是 null，但帧已经在 `timeHistories` 里；按类型判会把可画的
-  // 时程结果误判成"没有结果"。
+  if (caseType === 'modal') return modeResult('modal', modal)
+  if (caseType === 'buckling') return modeResult('buckling', buckling)
+
+  // 时程：文档快照可能还没到，但帧已经先到（求解响应先于文档）；按数据识别，
+  // 与旧口径一致。文档明确声明时程但帧缺失则给出可操作原因。
   const frames = timeHistoryFramesOf(timeHistory)
-  if (frames !== null) return { kind: 'time', count: frames.length, reason: null }
-
+  if (frames !== null) {
+    return { kind: 'time', modeKind: null, count: frames.length, reason: null }
+  }
   if (caseType === 'time-history') {
-    if (frames === null) {
-      if (isRecord(timeHistory) && timeHistory.truncated === true) {
-        return {
-          kind: 'none',
-          count: 0,
-          reason:
-            typeof timeHistory.truncatedReason === 'string' && timeHistory.truncatedReason !== ''
-              ? timeHistory.truncatedReason
-              : '时程结果过大，未下发逐步位移（只有峰值）',
-        }
+    if (isRecord(timeHistory) && timeHistory.truncated === true) {
+      return {
+        kind: 'time',
+        modeKind: null,
+        count: 0,
+        reason:
+          typeof timeHistory.truncatedReason === 'string' && timeHistory.truncatedReason !== ''
+            ? timeHistory.truncatedReason
+            : '时程结果过大，未下发逐步位移（只有峰值）',
       }
-      return { kind: 'none', count: 0, reason: '当前工况没有时程结果（先求解这条时程工况）' }
     }
-    return { kind: 'time', count: frames.length, reason: null }
+    return { kind: 'time', modeKind: null, count: 0, reason: '当前工况没有时程结果（先求解这条时程工况）' }
   }
 
-  if (caseType === 'nonlinear-static' || caseType === 'arc-length' || caseType === 'p-delta' || caseType === 'pushover') {
-    // 内核只返回末态位移：如实显示 1 步，并在 reason 里写明，不伪造多步。
+  if (caseType === 'nonlinear-static') {
+    // 标准非线性静力：内核 `step_history` 已提供每个成功增量步的位移时，
+    // 逐荷载步列出；旧内核 / 旧侧车 / 体积保护没给逐步位移时退回末态并
+    // 说明原因，绝不按请求步数伪造多步。
+    const entry = isRecord(nonlinearSteps) ? nonlinearSteps : null
+    const steps = entry !== null && Array.isArray(entry.steps) ? entry.steps : []
+    if (steps.length > 0) {
+      return { kind: 'nonlinear', modeKind: null, count: steps.length, reason: null }
+    }
+    const truncatedReason =
+      entry !== null && entry.truncated === true
+        ? typeof entry.truncatedReason === 'string' && entry.truncatedReason.trim() !== ''
+          ? entry.truncatedReason
+          : '非线性逐荷载步结果过大，未下发逐步位移（只显示末态）'
+        : null
     return {
       kind: 'static',
+      modeKind: null,
+      count: 1,
+      reason: truncatedReason ?? '当前求解内核未提供逐荷载步位移：只导出末态位移',
+    }
+  }
+
+  if (caseType === 'arc-length' || caseType === 'p-delta' || caseType === 'pushover') {
+    // 弧长法有路径点但当前只投影 λ/范数；P-Δ 与 pushover 也只有末态。显式
+    // fallback 到单步并说明，不把不同形状的路径硬塞进同一列表。
+    return {
+      kind: 'static',
+      modeKind: null,
       count: 1,
       reason: '非线性静力只导出末态位移（内核限制），无法逐步查看',
     }
@@ -194,13 +180,14 @@ export function stepAvailability(input = {}) {
   if (caseType === 'staged-construction') {
     return {
       kind: 'static',
+      modeKind: null,
       count: 1,
       reason: '施工阶段结果尚未接入逐步查看（当前只画末阶段）',
     }
   }
 
   // linear-static / gravity / 组合 / 未知：静力结果只有一个终态。
-  return { kind: 'static', count: 1, reason: null }
+  return { kind: 'static', modeKind: null, count: 1, reason: null }
 }
 
 /** 把下拉的字符串值收成 1 起整数；非法返回 `null`。 */

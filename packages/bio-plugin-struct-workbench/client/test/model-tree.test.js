@@ -69,7 +69,7 @@ test('模型树：默认全部折叠（含施工阶段；动态组不再按内�
   )
 })
 
-test('模型树：十九个分组按"材料→框架截面→面截面→编组→时程函数→质量源→实例"顺序出现，都带计数', () => {
+test('模型树：十七个分组按"材料→框架截面→面截面→编组→时程函数→质量源→实例"顺序出现，都带计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
   assert.deepEqual(
     model.groups.map((group) => group.key),
@@ -87,8 +87,6 @@ test('模型树：十九个分组按"材料→框架截面→面截面→编组�
       'slabs',
       'solids',
       'cables',
-      'supports',
-      'constraints',
       'rigid-links',
       'prestress',
       'loads',
@@ -103,11 +101,26 @@ test('模型树：十九个分组按"材料→框架截面→面截面→编组�
   assert.deepEqual(
     model.groups.map((group) => group.label),
     [t('workbench.tree.materials'), t('workbench.tree.frame-sections'),
-      t('workbench.tree.surface-sections'), t('workbench.tree.solid-sections'), t('workbench.tree.cable-sections'), t('workbench.tree.groups'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.cables'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.rigid-link.tree-group'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
+      t('workbench.tree.surface-sections'), t('workbench.tree.solid-sections'), t('workbench.tree.cable-sections'), t('workbench.tree.groups'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.cables'), t('workbench.rigid-link.tree-group'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
   }
+})
+
+test('模型树：支座 / 约束组已移除（带支座与 Link 的文档也不显示）', () => {
+  const document = sampleDocumentWithLink({
+    supports: [
+      { id: 21, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+    ],
+  })
+  const model = buildModelTree({ document })
+  assert.equal(groupOf(model, 'supports'), undefined)
+  assert.equal(groupOf(model, 'constraints'), undefined)
+  assert.equal(model.groups.some((group) => group.key === 'supports' || group.key === 'constraints'), false)
+  assert.ok(groupOf(model, 'nodes'), '节点组保留')
+  assert.ok(groupOf(model, 'members'), '框架组保留')
+  assert.ok(groupOf(model, 'rigid-links'), '刚性连接是独立组，仍保留')
 })
 
 test('模型树：时程函数组显示名称 / 类型 / 引用数，点击可打开编辑', () => {
@@ -132,15 +145,17 @@ test('模型树：时程函数组显示名称 / 类型 / 引用数，点击可�
   assert.match(groupOf(empty, 'time-functions').empty, /时程函数/)
 })
 
-test('模型树：结点由构件控制点按容差合并派生（6 个唯一结点）', () => {
-  const model = buildModelTree({ document: sampleDocument() })
+test('模型树：节点行只显示 #编号，不显示坐标 / 支座 / 局部坐标系徽标', () => {
+  const document = sampleDocument()
+  const model = buildModelTree({ document })
   const nodes = groupOf(model, 'nodes')
-  assert.equal(nodes.count, 6)
-  // 结点 id 只是本次视图顺序号，不是文档身份。
+  assert.equal(nodes.count, document.joints.length)
   assert.deepEqual(
-    nodes.items.map((item) => item.detail),
-    ['(0, 0, 0)', '(0, 0, 4)', '(6, 0, 0)', '(6, 0, 4)', '(0, 0, 9)', '(6, 0, 9)'],
+    nodes.items.map((item) => item.label),
+    document.joints.map((joint) => `#${String(joint.id)}`),
   )
+  assert.equal(nodes.items.every((item) => item.detail === undefined), true, '节点行不显示坐标')
+  assert.equal(nodes.items.every((item) => item.badge === undefined), true, '节点行不显示徽标')
 })
 
 test('模型树：带端部释放的构件行显示「铰」标记（只进 detail 单行，不新增行）', () => {
@@ -426,7 +441,7 @@ test('模型树：空文档 / 未打开文档不崩，提示可操作', () => {
     document: { members: [], groups: [], frameSections: [], materials: [], supports: [] },
   })
   assert.equal(empty.empty, false)
-  assert.match(empty.message, /文档里没有构件、节点或支座/)
+  assert.match(empty.message, /文档里没有构件或节点/)
   assert.match(vnodeText(renderModelTree({ document: emptyDoc() })), /模型/)
 
   const waiting = vnodeText(renderModelTree({ document: null, documentError: null }))
@@ -480,6 +495,44 @@ test('面板：点击构件行 → store.select(member)；点节点 → store.se
   unmount()
 })
 
+test('面板：Ctrl 点击构件行切换多选，普通点击回到单选', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  const { container, unmount } = mountTree(store)
+  click(findElement(container, 'groupHeader', 'members'))
+  const memberRows = () =>
+    collectElements(container, (element) => element.dataset.itemKind === 'member')
+  const memberRow = (id) => memberRows().find((element) => element.dataset.itemId === String(id))
+  const selectedIds = () =>
+    collectElements(
+      container,
+      (element) =>
+        element.dataset.itemKind === 'member' && /\bis-selected\b/.test(element.className),
+    )
+      .map((element) => Number(element.dataset.itemId))
+      .sort((left, right) => left - right)
+
+  click(memberRow(1))
+  assert.deepEqual(store.state.selectionSet, { members: [1], nodes: [] })
+  memberRow(2).dispatch('click', { ctrlKey: true })
+  assert.deepEqual(store.state.selectionSet, { members: [1, 2], nodes: [] })
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 2 }, '主选中 = 最后加入的构件')
+  assert.deepEqual(selectedIds(), [1, 2], '两行都显示多选高亮')
+
+  // 再次 Ctrl 点击同一行 = 取反；剩下的一行成为主选中。
+  memberRow(2).dispatch('click', { ctrlKey: true })
+  assert.deepEqual(store.state.selectionSet, { members: [1], nodes: [] })
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 1 })
+  assert.deepEqual(selectedIds(), [1])
+
+  // 普通点击仍是单选，并清掉多选集合。
+  click(memberRow(2))
+  assert.deepEqual(store.state.selectionSet, { members: [2], nodes: [] })
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 2 })
+  assert.deepEqual(selectedIds(), [2])
+  unmount()
+})
+
 test('面板：分组可折叠（+/−），折叠后内容收起、计数仍在', () => {
   const store = createWorkbenchStore()
   store.setDocument(sampleDocument())
@@ -512,15 +565,15 @@ test('面板：默认全部折叠；组头仍有计数，0 计数不占位', () 
   store.setDocument(sampleDocument())
   const { container, unmount } = mountTree(store)
 
-  assert.doesNotMatch(container.textContent, /\(0, 0, 0\)/, '节点组默认折叠')
+  assert.doesNotMatch(container.textContent, /节点6#1/, '节点组默认折叠')
   assert.doesNotMatch(container.textContent, /框架 #1/, '构件组默认折叠')
   assert.match(container.textContent, /节点6/, '折叠时标题仍给计数')
   assert.match(container.textContent, /框架4/, '构件计数仍在组头')
   assert.doesNotMatch(container.textContent, /面 0/, '0 计数不该占徽标位')
 
   click(findElement(container, 'groupHeader', 'nodes'))
-  assert.match(container.textContent, /\(0, 0, 0\)/, '点开节点组后列出节点')
-  assert.match(container.textContent, /\(6, 0, 9\)/)
+  assert.match(container.textContent, /节点6#1/, '点开节点组后列出节点')
+  assert.match(container.textContent, /#6/)
 
   click(findElement(container, 'groupHeader', 'members'))
   assert.match(container.textContent, /框架 #1/, '点开构件组后列出构件')
@@ -532,17 +585,17 @@ test('面板：手动展开状态跨重绘保留，换工作区时重置为默�
   store.setDocument(sampleDocumentWithStages())
   const { container, unmount } = mountTree(store)
 
-  assert.doesNotMatch(container.textContent, /\(0, 0, 0\)/)
+  assert.doesNotMatch(container.textContent, /节点6#1/)
   click(findElement(container, 'groupHeader', 'nodes'))
-  assert.match(container.textContent, /\(0, 0, 0\)/)
+  assert.match(container.textContent, /节点6#1/)
 
   // 同一文档的界面状态变化（选中）会重绘，但不该丢掉用户展开的组。
   store.select({ kind: 'member', id: 1 })
-  assert.match(container.textContent, /\(0, 0, 0\)/, '同一工作区重绘后仍保持展开')
+  assert.match(container.textContent, /节点6#1/, '同一工作区重绘后仍保持展开')
 
   // 换工作区（文档 guid 变了）→ 回到默认折叠。
   store.setDocument(sampleDocumentWithStages({ guid: 'another-workspace' }))
-  assert.doesNotMatch(container.textContent, /\(0, 0, 0\)/, '换工作区后回到默认折叠')
+  assert.doesNotMatch(container.textContent, /节点6#1/, '换工作区后回到默认折叠')
   unmount()
 })
 
@@ -696,8 +749,6 @@ test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组�
       'slabs',
       'solids',
       'cables',
-      'supports',
-      'constraints',
       'rigid-links',
       'prestress',
       'loads',
@@ -769,7 +820,7 @@ test('模型树（10 万构件）：DOM 行数只受视口约束，不随构件�
   scrollHost.dispatch('scroll')
   const text = container.textContent
   assert.match(text, /显示更多（还有 99 500 个）…/)
-  for (const label of [t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.cables'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')]) {
+  for (const label of [t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.cables'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')]) {
     assert.match(text, new RegExp(label), `滚到构件组末尾后应看到组头「${label}」`)
   }
 
@@ -836,113 +887,7 @@ function sampleDocumentWithLink(overrides = {}) {
   })
 }
 
-test('模型树：约束组的 Link 可选中，副标题显示两端坐标与非零刚度', () => {
-  const document = sampleDocumentWithLink()
-  const model = buildModelTree({
-    document,
-    selection: { kind: 'link', id: 12 },
-  })
-  const links = groupOf(model, 'constraints').items.filter((item) => item.kind === 'link')
-  assert.equal(links.length, 1)
-  assert.equal(links[0].id, 12)
-  assert.equal(links[0].label, '连接 #12 · 端部弹簧')
-  assert.equal(
-    links[0].detail,
-    'k3=1e6 N/m · (6, 0, 4) ↔ (6, 0, 3.999)',
-  )
-  assert.equal(links[0].selected, true)
-})
-
-test('模型树：Link 的刚度摘要只显示非零项（全 0 时明确说不连接）', () => {
-  const document = sampleDocumentWithLink({
-    links: [
-      {
-        id: 12,
-        positions: [
-          [6, 0, 4],
-          [6, 0, 3.999],
-        ],
-        stiffness: [0, 0, 0, 0, 0, 0],
-      },
-    ],
-  })
-  const link = groupOf(buildModelTree({ document }), 'constraints').items.find(
-    (item) => item.kind === 'link',
-  )
-  assert.match(link.detail, /刚度全为 0（不连接）/)
-  assert.doesNotMatch(link.detail, /k1=|k2=|k3=/)
-})
-
-test('面板：点击 Link 行 → 选中并派发 bio:struct-link-edit（打开同一个刚度对话框）', () => {
-  const previous = globalThis.window
-  const events = []
-  globalThis.window = {
-    dispatchEvent(event) {
-      events.push(event)
-      return true
-    },
-  }
-  try {
-    const store = createWorkbenchStore()
-    // P155：确认走宿主 api.ui.confirm（统一消息对话框），不再用浏览器原生 confirm。
-    store.setApi({ ui: { confirm: async (request) => (asked.push(request.message), true) } })
-    store.setDocument(sampleDocumentWithLink())
-    const { container, unmount } = mountTree(store)
-    click(findElement(container, 'groupHeader', 'constraints'))
-    const row = findElement(container, 'itemKind', 'link')
-    assert.ok(row, '约束组里应有 Link 行')
-    click(row)
-    assert.deepEqual(store.state.selection, { kind: 'link', id: 12 })
-    // 同一个 window 上还有施工阶段的广播；只断言本任务关心的那条。
-    const edits = events.filter((event) => event.type === 'bio:struct-link-edit')
-    assert.equal(edits.length, 1)
-    assert.equal(edits[0].detail.link.id, 12)
-    unmount()
-  } finally {
-    if (previous === undefined) delete globalThis.window
-    else globalThis.window = previous
-  }
-})
-
-test('面板：点击行内「删除」→ 二次确认后派发 bio:struct-link-delete（不触发编辑）', async () => {
-  const previousWindow = globalThis.window
-  const events = []
-  const asked = []
-  globalThis.window = {
-    dispatchEvent(event) {
-      events.push(event)
-      return true
-    },
-  }
-  try {
-    const store = createWorkbenchStore()
-    // P155：确认走宿主 api.ui.confirm（统一消息对话框），不再用浏览器原生 confirm。
-    store.setApi({ ui: { confirm: async (request) => (asked.push(request.message), true) } })
-    store.setDocument(sampleDocumentWithLink())
-    const { container, unmount } = mountTree(store)
-    click(findElement(container, 'groupHeader', 'constraints'))
-    const row = findElement(container, 'itemKind', 'link')
-    const action = collectElements(row, (element) => element.dataset.action === 'delete-link')[0]
-    assert.ok(action, 'Link 行右侧应有删除动作')
-    row.dispatch('click', { target: action, stopPropagation() {} })
-    await flushTree()
-    assert.equal(asked.length, 1)
-    assert.match(asked[0], /确定删除连接 #12/)
-    const deletes = events.filter((event) => event.type === 'bio:struct-link-delete')
-    assert.equal(deletes.length, 1)
-    assert.equal(deletes[0].detail.id, 12)
-    assert.equal(store.state.selection, null, '删除动作不改选中（选择仍在行的点击路径）')
-    unmount()
-  } finally {
-    if (previousWindow === undefined) delete globalThis.window
-    else globalThis.window = previousWindow
-  }
-})
-
-/**
- * 带支座与孤立节点的文档：支座折叠成 **结点属性**（ADR-0057），
- * 「支座」组是"带支座的节点"的只读视图，行 id 就是 joint id。
- */
+/** 带支座与孤立节点的文档；支座只留在结点属性里，树不再单列支座组。 */
 function sampleDocumentWithSupportsAndNodes() {
   return sampleDocument({
     supports: [
@@ -955,23 +900,7 @@ function sampleDocumentWithSupportsAndNodes() {
   })
 }
 
-test('模型树：支座行 = 带支座的节点（joint id），选中按结点高亮', () => {
-  const document = sampleDocumentWithSupportsAndNodes()
-  const jointId = document.joints.find((joint) => joint.support !== undefined)?.id
-  assert.ok(jointId !== undefined)
-  const model = buildModelTree({
-    document,
-    selection: { kind: 'node', id: jointId },
-  })
-  const supports = groupOf(model, 'supports').items
-  assert.equal(supports.length, 1)
-  assert.equal(supports[0].kind, 'support')
-  assert.equal(supports[0].id, jointId, '行身份 = joint id（没有支座实体 id）')
-  assert.equal(supports[0].selected, true)
-  assert.match(supports[0].detail, /构件 #1/)
-})
-
-test('模型树：无构件引用的 joint 进「节点」组并标为孤立（行仍是 node）', () => {
+test('模型树：无构件引用的 joint 进「节点」组（isolated 只驱动删除动作，不显示徽标）', () => {
   const document = sampleDocumentWithSupportsAndNodes()
   // v7：孤立结点就是没有构件引用的 joint，有自己的持久 id，不再按下标选。
   const isolatedPoint = document.joints.find(
@@ -1000,33 +929,8 @@ test('模型树：无构件引用的 joint 进「节点」组并标为孤立（�
   assert.equal(isolated[1].selected, true, '按 joint id 选中的行应高亮')
   assert.equal(isolated[0].selected, false)
   assert.equal(isolated[0].label, `#${String(isolated[0].id)}`)
-})
-
-test('面板：点击支座行 → 选中该结点（支座随结点，没有独立删除动作）', async () => {
-  const previousWindow = globalThis.window
-  globalThis.window = {
-    dispatchEvent() {
-      return true
-    },
-  }
-  try {
-    const document = sampleDocumentWithSupportsAndNodes()
-    const jointId = document.joints.find((joint) => joint.support !== undefined)?.id
-    assert.ok(jointId !== undefined)
-    const store = createWorkbenchStore()
-    store.setDocument(document)
-    const { container, unmount } = mountTree(store)
-    click(findElement(container, 'groupHeader', 'supports'))
-    const row = findElement(container, 'itemKind', 'support')
-    click(row)
-    assert.deepEqual(store.state.selection, { kind: 'node', id: jointId })
-    const action = collectElements(row, (element) => element.dataset.action === 'delete-support')[0]
-    assert.equal(action, undefined, '支座是结点属性：不再有支座实体删除动作')
-    unmount()
-  } finally {
-    if (previousWindow === undefined) delete globalThis.window
-    else globalThis.window = previousWindow
-  }
+  assert.equal(isolated[0].detail, undefined)
+  assert.equal(isolated[0].badge, undefined)
 })
 
 test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 bio:struct-isolated-node-delete（joint id）', async () => {
@@ -1154,28 +1058,14 @@ test('P2b 模型树：组头/行内动作结构可断言，虚拟列表复用不
 
 test('P2b 模型树：行内删除动作是真实 button，可聚焦/可点击', () => {
   const store = createWorkbenchStore()
-  store.setDocument(
-    sampleDocument({
-      links: [
-        {
-          id: 12,
-          name: '端部弹簧',
-          positions: [
-            [6, 0, 4],
-            [6, 0, 3.999],
-          ],
-          stiffness: [0, 0, 1e6, 0, 0, 0],
-        },
-      ],
-    }),
-  )
+  store.setDocument(sampleDocumentWithSupportsAndNodes())
   const { container, unmount } = mountTree(store)
-  click(findElement(container, 'groupHeader', 'constraints'))
+  click(findElement(container, 'groupHeader', 'nodes'))
   const action = collectElements(
     container,
-    (element) => element.dataset.action === 'delete-link',
+    (element) => element.dataset.action === 'delete-isolated',
   )[0]
-  assert.ok(action, '连接行应有删除动作')
+  assert.ok(action, '孤立节点行应有删除动作')
   assert.equal(action.tagName, 'BUTTON', '删除动作应是真实按钮')
   assert.equal(action.type, 'button')
   assert.match(action.className, /bio-tree-row-action/)

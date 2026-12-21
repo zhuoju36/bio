@@ -95,6 +95,9 @@ importers:
       '@building-in-one/bio-plugin-python-sandbox':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-python-sandbox
+      '@building-in-one/bio-plugin-speech':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-speech
       '@building-in-one/bio-plugin-struct-multistory':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-multistory
@@ -312,6 +315,9 @@ importers:
       '@building-in-one/bio-plugin-command':
         specifier: workspace:*
         version: link:../bio-plugin-command
+      '@building-in-one/bio-plugin-speech':
+        specifier: workspace:*
+        version: link:../bio-plugin-speech
       '@building-in-one/bio-plugin-viewport':
         specifier: workspace:*
         version: link:../bio-plugin-viewport
@@ -601,6 +607,15 @@ importers:
         specifier: ^0.187.0
         version: 0.187.0
 
+  packages/bio-plugin-speech:
+    dependencies:
+      '@building-in-one/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+
   packages/bio-plugin-steel-design:
     dependencies:
       '@building-in-one/bio-sdk':
@@ -871,6 +886,9 @@ importers:
       '@building-in-one/bio-plugin-ifc':
         specifier: workspace:*
         version: link:../bio-plugin-ifc
+      '@building-in-one/bio-plugin-speech':
+        specifier: workspace:*
+        version: link:../bio-plugin-speech
       '@building-in-one/bio-plugin-viewport':
         specifier: workspace:*
         version: link:../bio-plugin-viewport
@@ -892,6 +910,9 @@ importers:
       '@building-in-one/bio-plugin-files':
         specifier: workspace:*
         version: link:../bio-plugin-files
+      '@building-in-one/bio-plugin-speech':
+        specifier: workspace:*
+        version: link:../bio-plugin-speech
       '@building-in-one/draft-wasm':
         specifier: ^0.1.0
         version: 0.1.0
@@ -910,6 +931,9 @@ importers:
       '@building-in-one/bio-plugin-command':
         specifier: workspace:*
         version: link:../bio-plugin-command
+      '@building-in-one/bio-plugin-speech':
+        specifier: workspace:*
+        version: link:../bio-plugin-speech
       '@building-in-one/bio-plugin-viewport':
         specifier: workspace:*
         version: link:../bio-plugin-viewport
@@ -937,6 +961,9 @@ importers:
       '@building-in-one/bio-plugin-library-cn':
         specifier: workspace:*
         version: link:../bio-plugin-library-cn
+      '@building-in-one/bio-plugin-speech':
+        specifier: workspace:*
+        version: link:../bio-plugin-speech
       '@building-in-one/bio-plugin-steel-design':
         specifier: workspace:*
         version: link:../bio-plugin-steel-design
@@ -1002,7 +1029,7 @@ packages:
     engines: {node: '>=18'}
 
   '@building-in-one/draft-wasm@0.1.0':
-    resolution: {integrity: sha512-2AdgXMJyGlftZEGPjLgiGAOu6o0JUBqN6q95NuIxub6PeHMlvdgQJXkzAfJhrdaYsLqbKjf173iyurr9iawVQg==}
+    resolution: {integrity: sha512-2AdgXMJyGlftZEGPjLgiGAOu6o0JUBqN6q95NuIxub6PeHMlvdgQJXkzAfJhrdaYsLqbKjf173iyurr9iawVQg==, tarball: https://registry.npmjs.org/@building-in-one/draft-wasm/-/draft-wasm-0.1.0.tgz}
 
   '@building-in-one/fem-wasm@0.3.1':
     resolution: {integrity: sha512-plCaYPHEQlq9Fl54DTYmoW0YWNpYidwFiCB3Kl9Bphc1ckt2juVugQ2gx5vmyjmBL+afmJC3TrQC1W4WBFoeaw==}

@@ -44,9 +44,11 @@ const EXPECTED_COMMANDS = [
   'struct.assign.frame-orientation',
   'struct.assign.frame-segments',
   'struct.assign.frame-taper',
+  'struct.assign.frame-reverse-connection',
   'struct.assign.surface-section',
   'struct.assign.surface-thickness',
   'struct.assign.surface-behavior',
+  'struct.assign.surface-reverse-axes',
   'struct.assign.solid-section',
   'struct.assign.solid-analysis-hint',
   'struct.assign.link-stiffness',
@@ -120,7 +122,7 @@ function createStore({ document = commandDocument(), selection, selectionSet, ..
   }
 }
 
-function createApi() {
+function createApi(options = {}) {
   const opened = []
   const messages = []
   const doc = createStubDocument()
@@ -149,17 +151,18 @@ function createApi() {
     notify(message) {
       messages.push(message)
     },
+    ...(typeof options.fetch === 'function' ? { fetch: options.fetch } : {}),
   }
 }
 
-function commandsOf(store) {
-  const api = createApi()
+function commandsOf(store, options = {}) {
+  const api = createApi(options)
   const commands = createAssignCommands({ api, source: {}, store }).commands
   const byId = new Map(commands.map((command) => [command.id, command]))
   return { api, commands, byId }
 }
 
-test('对象页签：注册 17 条命令，五组各归对应页签，顺序与组标题稳定', () => {
+test('对象页签：注册 19 条命令，五组各归对应页签，顺序与组标题稳定', () => {
   const { commands } = commandsOf(createStore({}))
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -198,7 +201,9 @@ test('对象页签：注册 17 条命令，五组各归对应页签，顺序与�
   // 需求 3：指定组从 30 起排（绘制组占 20），组内「指定截面」仍是最小 order。
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').order, 30)
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 35)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-reverse-connection').order, 36)
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').order, 30)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.surface-reverse-axes').order, 33)
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-section').order, 40)
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').order, 41)
   assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').order, 50)
@@ -218,11 +223,11 @@ test('P14：框架 / 面的「指定截面」在「指定」组第一个，且�
       if (command.id.endsWith('-section')) continue
       assert.equal(command.size, 'small', `${command.id} 应保持小按钮`)
     }
-    // 需求 3：框架 / 面页签的分组顺序固定为 截面(10) → 绘制(20) → 指定(30)
-    // → 视图(40)。指定组从 30 起，排在绘制之后、视图之前；截面组在最前。
+    // 需求 3：框架 / 面页签的分组顺序固定为 截面(10) → 绘制(20) → 指定(30)。
+    // 指定组从 30 起，排在绘制之后；视图按钮组已移到视图页签。
     assert.ok(
       group[0].order >= 30 && group[0].order < 40,
-      `${tab} 的指定组应落在 30–39（绘制之后、视图之前）`,
+      `${tab} 的指定组应落在 30–39（绘制之后）`,
     )
   }
 })
@@ -253,11 +258,13 @@ test('指定页：选中框架只启用框架组，其它组仍禁用', () => {
       'struct.assign.frame-releases',
     'struct.assign.frame-orientation',
     'struct.assign.frame-segments',
+    'struct.assign.frame-reverse-connection',
   ]) {
     assert.equal(byId.get(id).enabled(), true, `${id} 应启用`)
     assert.equal(byId.get(id).disabledReason(), '')
   }
   assert.equal(byId.get('struct.assign.surface-section').enabled(), false)
+  assert.equal(byId.get('struct.assign.surface-reverse-axes').enabled(), false)
   assert.equal(byId.get('struct.assign.solid-section').enabled(), false)
   assert.equal(byId.get('struct.assign.node-axes').enabled(), false)
 })
@@ -310,6 +317,90 @@ test('指定页：run 打开对应的对话框（快照选择后传入）', () =
   byId.get('struct.assign.frame-section').run({})
   assert.equal(api.opened.length, 2, '锁定态不得打开对话框')
   assert.match(api.messages.at(-1), /锁定/)
+})
+
+test('反转命令：按框架/索、面各自过滤选择；空选 / 锁定给出可读原因', () => {
+  const empty = commandsOf(createStore({}))
+  assert.equal(empty.byId.get('struct.assign.frame-reverse-connection').enabled(), false)
+  assert.match(
+    empty.byId.get('struct.assign.frame-reverse-connection').disabledReason(),
+    /先选择框架或索构件/,
+  )
+  assert.equal(empty.byId.get('struct.assign.surface-reverse-axes').enabled(), false)
+  assert.match(empty.byId.get('struct.assign.surface-reverse-axes').disabledReason(), /先选择面构件/)
+
+  const surfacesOnly = commandsOf(
+    createStore({ selectionSet: { members: [5], nodes: [] } }),
+  )
+  assert.equal(surfacesOnly.byId.get('struct.assign.surface-reverse-axes').enabled(), true)
+  assert.equal(surfacesOnly.byId.get('struct.assign.frame-reverse-connection').enabled(), false)
+
+  // 索与框架共用命令：只有索也能启用「反转连接」。
+  const cableDocument = {
+    ...commandDocument(),
+    members: [{ id: 1, kind: 'cable', joints: [1, 2] }],
+  }
+  const cableOnly = commandsOf(
+    createStore({ document: cableDocument, selectionSet: { members: [1], nodes: [] } }),
+  )
+  assert.equal(cableOnly.byId.get('struct.assign.frame-reverse-connection').enabled(), true)
+
+  const locked = commandsOf(
+    createStore({ selectionSet: { members: [1, 5], nodes: [] }, locked: true }),
+  )
+  for (const id of [
+    'struct.assign.surface-reverse-axes',
+    'struct.assign.frame-reverse-connection',
+  ]) {
+    assert.equal(locked.byId.get(id).enabled(), false)
+    assert.match(locked.byId.get(id).disabledReason(), /锁定|解锁/)
+  }
+})
+
+test('反转命令：只发送本类构件 id，成功通知并刷新；失败给服务端原因', async () => {
+  const requests = []
+  const fetch = async (url, init) => {
+    requests.push({ url, method: init.method, body: JSON.parse(init.body) })
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, action: 'reverse', ids: [1, 5, 12], issues: [] }),
+    }
+  }
+  const store = createStore({ selectionSet: { members: [1, 5, 12], nodes: [] } })
+  let refreshed = 0
+  store.refresh = () => {
+    refreshed += 1
+  }
+  const { api, byId } = commandsOf(store, { fetch })
+
+  await byId.get('struct.assign.surface-reverse-axes').run({})
+  assert.equal(requests[0].url, '/api/struct/members/reverse')
+  assert.equal(requests[0].method, 'POST')
+  assert.deepEqual(requests[0].body, { ids: [5] }, '面命令只发送选中的面，跳过框架与连接')
+  assert.match(api.messages.at(-1), /已反转 1 个面的局部轴/)
+
+  await byId.get('struct.assign.frame-reverse-connection').run({})
+  assert.deepEqual(requests[1].body, { ids: [1] }, '连接命令只发送框架与索，跳过面与连接')
+  assert.match(api.messages.at(-1), /已反转 1 个框架\/索的连接方向/)
+  assert.equal(refreshed, 2, '两次成功各刷新一次数据源')
+
+  const failApi = commandsOf(
+    store,
+    {
+      fetch: async () => ({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          ok: false,
+          issues: [{ code: 'member-reverse-kind-unsupported', message: '服务端拒绝反转' }],
+        }),
+      }),
+    },
+  )
+  await failApi.byId.get('struct.assign.surface-reverse-axes').run({})
+  assert.match(failApi.api.messages.at(-1), /反转失败：服务端拒绝反转/)
+  assert.equal(refreshed, 2, '失败不触发刷新')
 })
 
 test('节点坐标：恰好一个节点才启用；多选禁用并说明"一次只能改一个"', () => {

@@ -380,13 +380,6 @@ try {
     await page.mouse.click(box.x + box.width * xRatio, box.y + box.height * yRatio)
     await wait(280)
   }
-  const submitDrawDialog = async () => {
-    const dialog = page.locator('.bio-vdraw-dialog-surface').first()
-    await dialog.waitFor({ state: 'visible', timeout: 15000 })
-    await dialog.getByRole('button', { name: '确定' }).first().click()
-    await wait(800)
-  }
-
   // P349 起命令拆到「面」页签（旧的 model 页签已不存在）。
   await activateTab('surfaces')
   expect(
@@ -408,40 +401,55 @@ try {
     '回归：框架绘制命令仍在',
   )
 
-  // 4.1 取消零写入：三点后取消对话框，再 Esc 退出。
+  // 4.1 属性浮窗常驻：点不足 3 点按 Esc / 关闭浮窗都不写，关闭后也不留在绘制态。
   const cancelBefore = (await surfaces()).length
   await clickCommand('struct.model.surface-triangle')
+  const cancelPanel = page.locator('.bio-vdraw-dialog-surface').first()
+  await cancelPanel.waitFor({ state: 'visible', timeout: 15000 })
+  const cancelText = (await cancelPanel.innerText()).replace(/\s+/g, ' ')
+  expect(/面截面|截面/.test(cancelText) && /面行为/.test(cancelText), '面属性浮窗含面截面 / 面行为', cancelText.slice(0, 120))
+  expect(/面积/.test(cancelText), '面属性浮窗显示面积', cancelText.slice(0, 120))
   await clickViewport(0.3, 0.62)
   await clickViewport(0.45, 0.62)
-  await clickViewport(0.45, 0.48)
-  const cancelDialog = page.locator('.bio-vdraw-dialog-surface').first()
-  await cancelDialog.waitFor({ state: 'visible', timeout: 15000 })
-  const cancelText = (await cancelDialog.innerText()).replace(/\s+/g, ' ')
-  expect(/面截面|截面/.test(cancelText) && /材料/.test(cancelText), '面参数对话框含面截面 / 材料', cancelText.slice(0, 120))
-  expect(/面积/.test(cancelText), '面参数对话框显示面积', cancelText.slice(0, 120))
-  await cancelDialog.getByRole('button', { name: '取消' }).first().click()
-  await wait(400)
-  expect((await surfaces()).length === cancelBefore, '对话框「取消」零写入')
   await page.keyboard.press('Escape')
   await wait(500)
   expect((await surfaces()).length === cancelBefore, 'Esc 取消绘制零写入')
-
-  // 4.2 三角面：3 点自动成三角 → 确认 → 选中。
   await clickCommand('struct.model.surface-triangle')
+  await cancelPanel.waitFor({ state: 'visible', timeout: 15000 })
+  await cancelPanel.getByRole('button', { name: /关闭/ }).first().click()
+  await wait(500)
+  expect((await surfaces()).length === cancelBefore, '关闭属性浮窗零写入')
+  await clickViewport(0.3, 0.62)
+  await wait(300)
+  expect((await surfaces()).length === cancelBefore, '关闭浮窗后点击不再创建')
+
+  // 4.2 三角面：先在属性浮窗选好面截面，3 点自动创建；创建后仍在绘制态。
+  await clickCommand('struct.model.surface-triangle')
+  const trianglePanel = page.locator('.bio-vdraw-dialog-surface').first()
+  await trianglePanel.waitFor({ state: 'visible', timeout: 15000 })
+  await trianglePanel.locator('select').nth(0).selectOption('12')
   await clickViewport(0.3, 0.62)
   const hintAfterFirst = (await page.locator('.bio-vhint').first().innerText().catch(() => '')) || ''
   expect(/角点/.test(hintAfterFirst), '绘制提示显示已点角点 / 下一步', hintAfterFirst.slice(0, 80))
   await clickViewport(0.45, 0.62)
   await clickViewport(0.45, 0.48)
-  await submitDrawDialog()
   const iframeSurfaces = await waitSurfaceCount(1, '三角面创建后面构件数')
   const triangle = iframeSurfaces[0]
   expect(triangle?.corners?.length === 3, '视口绘制三角面：corners = 3')
   expect(triangle?.points?.length === 2, '视口绘制三角面：锚点 points = 2')
+  expect(triangle?.sectionId === 12, '新建面直接采用浮窗的面截面 #12', String(triangle?.sectionId))
   const triangleId = Number(triangle?.id)
   expect(Number.isInteger(triangleId), '三角面拿到构件 id', String(triangleId))
   const propertyTriangle = page.locator('.bio-slot-right').first()
   expect(/面|截面/.test((await propertyTriangle.innerText().catch(() => '')) ?? ''), '完成后自动选中新面构件（属性面板有内容）')
+  expect(await trianglePanel.isVisible(), '创建后面属性浮窗仍打开（可连续绘制）')
+  expect(
+    (await page.locator('[data-command="struct.model.surface-triangle"]').first().getAttribute('aria-pressed')) ===
+      'true',
+    '创建后仍留在三角面绘制态',
+  )
+  await page.keyboard.press('Escape')
+  await wait(400)
 
   // 4.3 一条 undo / redo（与 Ctrl+Z 同一份历史）。
   const undoDraw = await postJson('/api/struct/undo', {})
@@ -458,12 +466,13 @@ try {
   await clickViewport(0.75, 0.62)
   await clickViewport(0.75, 0.48)
   await clickViewport(0.62, 0.48)
-  await submitDrawDialog()
   const twoSurfaces = await waitSurfaceCount(2, '四角面创建后面构件数')
   const quad = twoSurfaces.find((member) => member.id !== triangleId)
   expect(quad?.corners?.length === 4, '视口绘制四角面：corners = 4')
   const quadId = Number(quad?.id)
   expect(Number.isInteger(quadId), '四角面拿到构件 id', String(quadId))
+  await page.keyboard.press('Escape')
+  await wait(400)
 
   /* ─────────────── 5. 属性面板 / 面页签 / 选择删除 / 移动 ─────────────── */
   // 选择入口：左侧模型树「面」组里的面构件行（P272 起结果表 dock 不再有构件表）。
@@ -621,20 +630,93 @@ try {
   // P349 起框架绘制在「框架」页签。
   await activateTab('frames')
   await clickCommand('struct.model.member')
+  const memberPanel = page.locator('.bio-vdraw-dialog:visible').first()
+  await memberPanel.waitFor({ state: 'visible', timeout: 15000 })
+  expect(/新建框架|截面/.test((await memberPanel.innerText()) ?? ''), '回归：框架属性浮窗打开')
   await clickViewport(0.12, 0.75)
   await clickViewport(0.22, 0.75)
-  const memberDialog = page.locator('.bio-vdraw-dialog:visible').first()
-  await memberDialog.waitFor({ state: 'visible', timeout: 15000 })
-  expect(/新建框架|截面/.test((await memberDialog.innerText()) ?? ''), '回归：框架参数对话框打开')
-  await memberDialog.getByRole('button', { name: '确定' }).first().click()
   await waitUntil(async () => (await frames()).length === 1, '框架绘制后构件数 = 1', 20000)
   const drawnFrame = (await frames())[0]
   expect(drawnFrame?.points?.length === 2, '回归：框架两点绘制写入 2 个端点')
   expect((await surfaces()).length === surfacesBeforeFrame, '回归：框架绘制不产生面构件')
+  await page.keyboard.press('Escape')
+  await wait(300)
   const undoFrame = await postJson('/api/struct/undo', {})
   expect(undoFrame.json?.ok === true, '回归：框架绘制一条 undo 可用')
   await waitUntil(async () => (await frames()).length === 0, 'undo 后框架消失', 20000)
   expect(true, '回归：一条 undo 撤销框架绘制')
+
+  /* ─────────────── 6.1 连续绘制：属性浮窗常驻、Esc 退出 ─────────────── */
+  // 框架：同一次命令连续画两根；每根自动创建，浮窗不关闭。
+  await activateTab('frames')
+  await clickCommand('struct.model.member')
+  const continuousFramePanel = page.locator('.bio-vdraw-dialog:visible').first()
+  await continuousFramePanel.waitFor({ state: 'visible', timeout: 15000 })
+  await clickViewport(0.32, 0.8)
+  await clickViewport(0.42, 0.8)
+  await waitUntil(async () => (await frames()).length === 1, '连续绘制框架 1', 20000)
+  expect(await continuousFramePanel.isVisible(), '框架连续绘制：第 1 根后浮窗仍在')
+  await clickViewport(0.32, 0.7)
+  await clickViewport(0.42, 0.7)
+  await waitUntil(async () => (await frames()).length === 2, '连续绘制框架 2', 20000)
+  expect(await continuousFramePanel.isVisible(), '框架连续绘制：第 2 根后浮窗仍在')
+  expect(
+    (await page.locator('[data-command="struct.model.member"]').first().getAttribute('aria-pressed')) ===
+      'true',
+    '框架连续绘制：仍处于绘制态',
+  )
+  await page.keyboard.press('Escape')
+  await wait(400)
+  expect((await page.locator('.bio-vdraw-dialog:visible').count()) === 0, 'Esc 关闭框架属性浮窗')
+  await postJson('/api/struct/undo', {})
+  await postJson('/api/struct/undo', {})
+  await waitUntil(async () => (await frames()).length === 0, '清理连续绘制的框架', 20000)
+
+  // 面：同一次命令连续画两块三角面；截面 / 行为在浮窗中选定后保持不变。
+  await activateTab('surfaces')
+  const beforeContinuous = await surfaces()
+  const beforeContinuousIds = new Set(beforeContinuous.map((member) => Number(member.id)))
+  await clickCommand('struct.model.surface-triangle')
+  const continuousSurfacePanel = page.locator('.bio-vdraw-dialog-surface').first()
+  await continuousSurfacePanel.waitFor({ state: 'visible', timeout: 15000 })
+  await continuousSurfacePanel.locator('select').nth(0).selectOption('12')
+  await continuousSurfacePanel.locator('select').nth(1).selectOption('plate')
+  await clickViewport(0.52, 0.8)
+  await clickViewport(0.62, 0.8)
+  await clickViewport(0.62, 0.7)
+  await waitSurfaceCount(beforeContinuous.length + 1, '连续绘制面 1')
+  expect(await continuousSurfacePanel.isVisible(), '面连续绘制：第 1 块后浮窗仍在')
+  await clickViewport(0.72, 0.8)
+  await clickViewport(0.82, 0.8)
+  await clickViewport(0.82, 0.7)
+  await waitSurfaceCount(beforeContinuous.length + 2, '连续绘制面 2')
+  expect(await continuousSurfacePanel.isVisible(), '面连续绘制：第 2 块后浮窗仍在')
+  expect(
+    (await page.locator('[data-command="struct.model.surface-triangle"]').first().getAttribute('aria-pressed')) ===
+      'true',
+    '面连续绘制：仍处于绘制态',
+  )
+  const addedContinuous = (await surfaces()).filter(
+    (member) => !beforeContinuousIds.has(Number(member.id)),
+  )
+  expect(addedContinuous.length === 2, '连续绘制新增 2 块面', String(addedContinuous.length))
+  expect(
+    addedContinuous.every(
+      (member) =>
+        member?.sectionId === 12 &&
+        member?.surface?.behavior === 'plate',
+    ),
+    '两块连续面都套用浮窗中的截面 / 行为',
+    JSON.stringify(
+      addedContinuous.map((member) => [member.sectionId, member.surface?.behavior]),
+    ),
+  )
+  await page.keyboard.press('Escape')
+  await wait(400)
+  expect((await page.locator('.bio-vdraw-dialog-surface').count()) === 0, 'Esc 关闭面属性浮窗')
+  await postJson('/api/struct/undo', {})
+  await postJson('/api/struct/undo', {})
+  await waitSurfaceCount(beforeContinuous.length, '清理连续绘制的面')
 
   /* ─────────────── 7. 0 pageerror / 截图 / 结论 ─────────────── */
   await page.screenshot({ path: '/tmp/p282-01-surface-workbench.png' })

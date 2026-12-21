@@ -34,9 +34,11 @@ import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
   memberReferencesBatchRequest,
   memberReferencesRequest,
+  membersBatchCreateRequest,
   membersBatchPatchRequest,
   membersBatchRemoveRequest,
   membersBatchUpdateRequest,
+  membersReverseRequest,
   membersRequest,
   jointPatchRequest,
   jointsCreateRequest,
@@ -1300,6 +1302,72 @@ test('members batch-remove：显式 cascade:false → 整批拒绝、文档与�
   assert.equal(store.commands.size, sizeBefore, '失败的删除不占撤销步')
 })
 
+/** 一根框架 + 一块面 + 一条 Link：用于反转节点顺序的端点级用例。 */
+function reverseDocument(): DocumentV8CoordinateSource {
+  const document = baseDocument()
+  return {
+    ...document,
+    nextId: 20,
+    members: [
+      ...document.members,
+      {
+        id: 2,
+        kind: 'surface',
+        sectionId: 'sec-60',
+        corners: [
+          [0, 0, 4],
+          [6, 0, 4],
+          [6, 6, 4],
+          [0, 6, 4],
+        ],
+        surface: { behavior: 'shell' },
+      },
+    ],
+    surfaceSections: [surfaceSectionOf('sec-60', '板 150', 'mat-1', 0.15)],
+    links: [
+      {
+        id: 3,
+        positions: [
+          [0, 5, 0],
+          [0, 5, 1],
+        ],
+        stiffness: [1e6, 1e6, 1e6, 0, 0, 0],
+      },
+    ],
+  }
+}
+
+test('members reverse：框架交换 i↔j、面反转角点，一批只占一步撤销', () => {
+  const { service, store } = createHarness(reverseDocument())
+  const frameBefore = [...(store.memberV8(1)?.joints ?? [])]
+  const surfaceBefore = [...(store.memberV8(2)?.joints ?? [])]
+  const sizeBefore = store.commands.size
+  const result = membersReverseRequest(service, { ids: [1, 2] })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.equal(result.action, 'reverse')
+  assert.deepEqual(result.ids, [1, 2])
+  assert.deepEqual(store.memberV8(1)?.joints, [...frameBefore].reverse(), '框架 i↔j')
+  assert.deepEqual(store.memberV8(2)?.joints, [...surfaceBefore].reverse(), '面角点绕序反转')
+  assert.equal(store.commands.size, sizeBefore + 1, '整批只压一步撤销')
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.memberV8(1)?.joints, frameBefore)
+  assert.deepEqual(store.memberV8(2)?.joints, surfaceBefore)
+})
+
+test('members reverse：link 不支持反转；混批整批拒绝、零写入、不占撤销步', () => {
+  const { service, store } = createHarness(reverseDocument())
+  const frameBefore = [...(store.memberV8(1)?.joints ?? [])]
+  const surfaceBefore = [...(store.memberV8(2)?.joints ?? [])]
+  const sizeBefore = store.commands.size
+  expectFailure(membersReverseRequest(service, { ids: [1, 3] }), 'member-reverse-kind-unsupported')
+  assert.equal(store.commands.size, sizeBefore, '被拒绝的批次不占撤销步')
+  assert.deepEqual(store.memberV8(1)?.joints, frameBefore, '不能只改前一根')
+  assert.deepEqual(store.memberV8(2)?.joints, surfaceBefore)
+  expectFailure(membersReverseRequest(service, { ids: [99] }), 'member-not-found')
+})
+
 test('members remove：缺省自动修正引用（本次行为变更），不再拒绝', () => {
   const { service, store } = createHarness(documentWithReferences())
   const sizeBefore = store.commands.size
@@ -1949,6 +2017,155 @@ test('面构件 create（四角面 + plate）：AI 风格的 points 3/4 别名�
   assert.equal(member?.corners?.length, 4)
   assert.equal(member?.surface?.behavior, 'plate')
   assert.equal(member?.name, '楼板 1')
+})
+
+test('面构件 create（joints）：复用已有节点，不新建节点', () => {
+  const corners: readonly [Point3, Point3, Point3, Point3] = [
+    [0, 0, 3],
+    [5, 0, 3],
+    [5, 4, 3],
+    [0, 4, 3],
+  ]
+  const { service, store } = createHarness(
+    surfaceDocument({
+      members: [
+        {
+          id: 1,
+          kind: 'surface',
+          sectionId: 'sec-11',
+          points: [corners[0], corners[2]],
+          corners,
+        },
+      ],
+    }),
+  )
+  const before = store.documentV8()
+  const source = before.members.find((member) => member.id === 1)
+  const jointIds = source?.joints ?? []
+  assert.equal(jointIds.length, 4)
+  const created = membersRequest(service, {
+    action: 'create',
+    member: {
+      kind: 'surface',
+      joints: jointIds,
+      sectionId: 'sec-11',
+      name: '复用节点面',
+      surface: { behavior: 'plate' },
+    },
+  })
+  assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
+  if (!created.ok) return
+  const after = store.documentV8()
+  assert.equal(after.joints.length, before.joints.length, '不新建节点')
+  const member = after.members.find((candidate) => candidate.id === created.id)
+  assert.deepEqual(member?.joints, jointIds)
+  assert.equal(member?.name, '复用节点面')
+  assert.equal(member?.surface?.behavior, 'plate')
+})
+
+test('members batch-create：一次请求建多个面 = 一条命令、一次 undo，节点不新增', () => {
+  const corners: readonly [Point3, Point3, Point3, Point3] = [
+    [0, 0, 3],
+    [5, 0, 3],
+    [5, 4, 3],
+    [0, 4, 3],
+  ]
+  const { service, store } = createHarness(
+    surfaceDocument({
+      members: [
+        {
+          id: 1,
+          kind: 'surface',
+          sectionId: 'sec-11',
+          points: [corners[0], corners[2]],
+          corners,
+        },
+      ],
+    }),
+  )
+  const before = store.documentV8()
+  const sourceJointIds = before.members.find((member) => member.id === 1)?.joints.slice() ?? []
+  assert.equal(sourceJointIds.length, 4)
+  const commandsBefore = store.commands.size
+  const result = membersBatchCreateRequest(service, {
+    members: [
+      {
+        kind: 'surface',
+        joints: sourceJointIds.slice(0, 3),
+        sectionId: 'sec-11',
+        name: '批量三角',
+        surface: { behavior: 'plate' },
+      },
+      {
+        kind: 'surface',
+        joints: sourceJointIds,
+        sectionId: 'sec-11',
+        name: '批量四边',
+        surface: { behavior: 'shell' },
+      },
+    ],
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.equal(result.ids?.length, 2)
+  const after = store.documentV8()
+  assert.equal(after.joints.length, before.joints.length, '批量新建不新增节点')
+  assert.equal(after.members.length, before.members.length + 2)
+  assert.equal(store.commands.size, commandsBefore + 1, '批量只压一步历史')
+  assert.equal(after.members.find((member) => member.id === result.ids?.[0])?.name, '批量三角')
+  assert.equal(after.members.find((member) => member.id === result.ids?.[1])?.name, '批量四边')
+  store.undo()
+  assert.equal(store.documentV8().members.length, before.members.length, '一次 undo 回退整批')
+})
+
+test('members batch-create：任一条非法 → 整批零写入、零撤销步', () => {
+  const corners: readonly [Point3, Point3, Point3, Point3] = [
+    [0, 0, 3],
+    [5, 0, 3],
+    [5, 4, 3],
+    [0, 4, 3],
+  ]
+  const { service, store } = createHarness(
+    surfaceDocument({
+      members: [
+        {
+          id: 1,
+          kind: 'surface',
+          sectionId: 'sec-11',
+          points: [corners[0], corners[2]],
+          corners,
+        },
+      ],
+    }),
+  )
+  const before = store.documentV8()
+  const sourceJointIds = before.members.find((member) => member.id === 1)?.joints.slice() ?? []
+  const commandsBefore = store.commands.size
+  const result = membersBatchCreateRequest(service, {
+    members: [
+      {
+        kind: 'surface',
+        joints: sourceJointIds,
+        sectionId: 'sec-11',
+        name: '合法面',
+      },
+      {
+        kind: 'surface',
+        joints: sourceJointIds.slice(0, 3),
+        sectionId: 'sec-11',
+        name: '非法三角面',
+        surface: { behavior: 'none' },
+      },
+    ],
+  })
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.ok(
+    result.issues.some((issue) => /^members\[1\]/.test(issue.message)),
+    '错误必须指出是 batch 里的第 2 条',
+  )
+  assert.equal(store.documentV8().members.length, before.members.length, '整批零写入')
+  assert.equal(store.commands.size, commandsBefore, '失败不压撤销步')
 })
 
 test('面构件 create：退化 / 重复点 / 非共面 / 自交 / 截面类别 / 材料 / 三角面 none 全部失败零写入', () => {

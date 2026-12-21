@@ -18,6 +18,7 @@ import {
   createDrawState,
   clickDraw,
   completeSurfaceDraw,
+  continueDrawMode,
   dismissDrawDialog,
   distance3,
   drawCommandTitle,
@@ -183,6 +184,31 @@ test('取消：状态清空、橡皮筋消失（视口据此清 draw 组）', ()
   assert.equal(drawPrompt(idle), undefined)
 })
 
+test('成功创建后继续下一轮：保留模式与光标，清掉起点和角点', () => {
+  let { state } = toggleDrawMode(createDrawState(), DRAW_MODES.member)
+  state = clickDraw(state, snapAt([0, 0, 0])).state
+  state = moveDrawCursor(state, snapAt([2, 0, 0]))
+  const next = continueDrawMode(state)
+  assert.equal(next.mode, 'member')
+  assert.equal(next.stage, 'awaiting-start')
+  assert.equal(next.start, null)
+  assert.equal(next.points.length, 0)
+  assert.deepEqual(next.cursor, snapAt([2, 0, 0]))
+  assert.equal(leftButtonOverride(next), false, '仍然留在绘制态')
+
+  // 面：清掉已收角点，仍留在原面模式。
+  let surface = toggleDrawMode(createDrawState(), DRAW_MODES.surface4).state
+  surface = clickDraw(surface, snapAt([0, 0, 0])).state
+  surface = clickDraw(surface, snapAt([2, 0, 0])).state
+  const nextSurface = continueDrawMode(surface)
+  assert.equal(nextSurface.mode, 'surface4')
+  assert.equal(nextSurface.stage, 'awaiting-start')
+  assert.deepEqual(nextSurface.points, [])
+
+  // 已经退出时幂等：不会被重新激活。
+  assert.deepEqual(continueDrawMode(createDrawState()), createDrawState())
+})
+
 test('失败（HTTP 拒绝）：留在绘制态、保留已点的两点', () => {
   let { state } = toggleDrawMode(createDrawState(), DRAW_MODES.member)
   state = clickDraw(state, snapAt([0, 0, 0])).state
@@ -299,7 +325,7 @@ test('连接：橡皮筋预览与提示条（含吸附优先级）', () => {
     stage: 'confirming',
     start: state.start,
   })
-  assert.match(confirming.message, /6 个对角刚度/)
+  assert.match(confirming.message, /正在创建连接/)
 })
 
 test('连接：取消对话框回到"等端点 2"，起点不丢；标题显示 ✓ 连接', () => {
@@ -412,7 +438,7 @@ test('面绘制：对话框取消回到继续点（角点不丢），Esc 退出�
   assert.equal(surfaceDrawPreview(exited), undefined)
 })
 
-test('面绘制提示条：第几个角点 / Enter 完成 / 确认对话各有文案', () => {
+test('面绘制提示条：第几个角点 / Enter 完成 / 创建中各有文案', () => {
   let state = toggleDrawMode(createDrawState(), DRAW_MODES.surface4).state
   assert.match(drawPrompt(state).message, /第 1 个角点/)
   state = clickDraw(state, gridSnap(TRI[0])).state
@@ -421,7 +447,7 @@ test('面绘制提示条：第几个角点 / Enter 完成 / 确认对话各有�
   state = clickDraw(state, gridSnap(TRI[2])).state
   assert.match(drawPrompt(state).hint, /Enter/)
   const completed = completeSurfaceDraw(state)
-  assert.match(drawPrompt(completed.state).message, /确认面截面/)
+  assert.match(drawPrompt(completed.state).message, /正在创建面构件/)
   assert.equal(drawCommandTitle(DRAW_MODES.surface3, null), '三角形面')
   assert.equal(drawCommandTitle(DRAW_MODES.surface4, null), '四边形面')
 })

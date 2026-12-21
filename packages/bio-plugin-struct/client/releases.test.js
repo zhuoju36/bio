@@ -5,11 +5,11 @@
  * 可以用绿色箭头表示，不论释放什么自由度都用同一种标记」。所以这里只钉三件事：
  *
  *  1. **哪些端部**要有标记：`releases.i / j` 的数组非空即算，不区分自由度；
- *  2. **标记集合**：每根框架构件最多两个标记，坐标 / 箭头方向由构件轴线给出；
+ *  2. **标记集合**：每根框架构件最多两个标记，坐标与朝外参考方向由构件轴线给出；
  *  3. **事件 → 状态**：`bio:struct-show-releases` 的 `detail.visible` 只认布尔，
  *     坏事件值返回 `undefined`（调用方忽略），不能被当成"关掉"。
  *
- * 三维箭头本身在 `scene.js`（依赖 three，Node 里不 import）；这里断言的是
+ * 三维圆锥本身在 `scene.js`（依赖 three，Node 里不 import）；这里断言的是
  * 渲染层拿到的"标记集合"，即不依赖 WebGL 也能验证的决策点。
  */
 import assert from 'node:assert/strict'
@@ -18,6 +18,7 @@ import test from 'node:test'
 import {
   RELEASE_VISIBILITY_EVENT,
   hasReleaseAt,
+  releaseConeSpec,
   releaseMarkerRecords,
   releaseVisibilityFromEvent,
 } from './releases.js'
@@ -85,6 +86,27 @@ test('releaseMarkerRecords：畸形 / 空文档不抛异常，返回空集合', 
   for (const bad of [null, undefined, {}, { members: 'x' }, { members: [null, {}] }]) {
     assert.deepEqual(releaseMarkerRecords(bad), [])
   }
+})
+
+test('releaseConeSpec：圆锥尖端钉在框架杆端，锥体朝杆内（底在框架线内）', () => {
+  const record = { memberId: 1, end: 'i', point: [1, 2, 3], direction: [0, 0, -1] }
+  const cone = releaseConeSpec(record, 0.8)
+  assert.ok(cone)
+  assert.deepEqual(cone.tip, [1, 2, 3], '尖端与框架杆端完全重合')
+  const height = Math.min(0.8 * 0.42, 0.8)
+  assert.ok(Math.abs(cone.height - height) < 1e-12)
+  assert.ok(
+    Math.abs(cone.baseCenter[2] - (3 + height)) < 1e-12,
+    '绕尖端翻转 180°，锥体朝杆内（+Z）展开',
+  )
+  assert.equal(cone.baseCenter[0], 1)
+  assert.equal(cone.baseCenter[1], 2)
+  assert.deepEqual(cone.direction, [0, 0, 1], '锥体方向指向构件内部')
+  assert.ok(cone.radius > 0)
+  // 畸形几何不能伪造一个尖端；零长方向也拒绝，避免圆锥“倒欠”在节点里。
+  assert.equal(releaseConeSpec(null, 1), null)
+  assert.equal(releaseConeSpec({ point: [0, 0], direction: [0, 0, 1] }, 1), null)
+  assert.equal(releaseConeSpec({ point: [0, 0, 0], direction: [0, 0, 0] }, 1), null)
 })
 
 test('releaseVisibilityFromEvent：只认布尔 visible，坏值给 undefined（忽略事件）', () => {

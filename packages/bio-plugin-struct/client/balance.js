@@ -318,11 +318,21 @@ export function balanceCheck({ solution, geometry, document, caseName, tolerance
   if (solution === null || solution === undefined || typeof solution !== 'object') {
     return { problem: '尚未求解。' }
   }
-  const cases = Array.isArray(solution.cases) ? solution.cases : []
-  const caseResult = cases.find(
-    (item) => item !== null && typeof item === 'object' && item.name === caseName,
-  )
-  if (caseResult === undefined) {
+  const cases = solution.cases !== null && typeof solution.cases === 'object' ? solution.cases : {}
+  const entry = typeof caseName === 'string' ? cases[caseName] : undefined
+  const staticLike =
+    entry !== null &&
+    typeof entry === 'object' &&
+    (entry.kind === 'static' ||
+      entry.kind === 'nonlinear' ||
+      entry.kind === 'p-delta' ||
+      entry.kind === 'arc-length')
+  const combination =
+    solution.combinations !== null && typeof solution.combinations === 'object'
+      ? solution.combinations[caseName]
+      : undefined
+  const caseResult = staticLike ? entry : combination
+  if (caseResult === undefined || caseResult === null) {
     return { problem: `结果里没有工况「${String(caseName ?? '—')}」。` }
   }
 

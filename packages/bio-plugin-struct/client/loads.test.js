@@ -415,8 +415,8 @@ test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 /
   }
   // 扭矩必须在说明里声明"不表示受扭侧"（用户裁决）。
   assert.match(RESULT_FORCE_VIEWS.torsion.note, /不表示受扭侧/)
-  // 视图枚举 = 原始模型（`none`）+ 6 个内力视图 + 变形 + 应力 + 模态振型
-  // （`mode`）+ 跨包结果云图（`resultColor`，P326）。
+  // 视图枚举 = 原始模型（`none`）+ 6 个内力视图 + 变形 + 应力 + 框架应力
+  // + 跨包结果云图（`resultColor`，P326）。模态/屈曲共用变形视图，无独立 mode。
   assert.deepEqual([...RESULT_VIEWS], [
     'none',
     'deformation',
@@ -428,7 +428,6 @@ test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 /
     'torsion',
     'stress',
     'frameStress',
-    'mode',
     'resultColor',
   ])
 })
@@ -479,7 +478,7 @@ test('forceViewFor：缺表/缺单元/未知视图都给原因', () => {
   assert.equal(isForceView(null), false)
 })
 
-test('hasResultOverlay：`none` 没有结果图层，9 个旧视图都有（纯函数，不依赖 three）', () => {
+test('hasResultOverlay：`none` 没有结果图层，其余结果视图都有（纯函数，不依赖 three）', () => {
   // 「原始模型」是正式视图：选中它时视口必须清空变形线 / 内力图 / 应力云图 /
   // 色标数据，且不写"暂无结果"——用纯函数钉住，视口只按它清空。
   assert.equal(hasResultOverlay('none'), false)
@@ -496,7 +495,6 @@ test('hasResultOverlay：`none` 没有结果图层，9 个旧视图都有（纯�
     'torsion',
     'stress',
     'frameStress',
-    'mode',
     // P326：跨包结果云图（provider 由别的插件注册）也是"有结果图层"的视图。
     'resultColor',
   ])

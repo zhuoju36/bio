@@ -19,12 +19,12 @@
  *    `peak` + `truncated: true` + 原因。界面只读 `peak`（峰值表 / 选自由度画曲线
  *    需要的是历史，缺少时明确说明），不把几百万个数塞进浏览器。
  * 3. **缺省 = "求解器没有给出"，不是"为零"。** 求解器没返回时程结果时整个
- *    `timeHistories` 键都不出现；反力历史当前内核不导出，`peak.reactions` 就
+ *    对应工况的 `timeHistory` 字段；反力历史当前内核不导出，`peak.reactions` 就
  *    **不出现**，绝不补一串 0（"没导出"与"反力为零"是两件事）。
  * 4. **按工况名索引。** 一次求解可以有多条时程工况（`SolveResult.cases` 里每个
  *    `kind === 'time-history'` 的条目各一份结果）。旧契约只发单条 `timeHistory`
  *    （取第一条），第二条在界面上完全看不见；现在下发
- *    `timeHistories[工况名]`。单条结果是这张表的特例，不是另一种形状——读侧
+ *    对应工况的 `cases[name].timeHistory`。单条结果是这张表的特例，不是另一种形状——读侧
  *    只保留一份"按名字取"的逻辑。旧快照里的单条 `timeHistory` 由客户端读取侧
  *    兼容（见 `bio-plugin-struct-workbench/client/results.js`），写侧不再产出。
  *
@@ -198,7 +198,7 @@ function readPeak(raw: unknown, label: string): number[] {
 /**
  * 一条时程结果 → 可序列化形状；没有时程结果时返回 `undefined`。
  *
- * 调用方必须用条件展开让 `timeHistories` 键**整个消失**（缺省 ≠ 空对象）。
+ * 调用方必须用条件展开让对应工况的 `timeHistory` 字段**整个消失**（缺省 ≠ 空对象）。
  *
  * @param found 求解结果里的时程结果 + 工况名（{@link findTimeHistories}）
  * @param options.maxScalars 测试注入的体积上限；生产用 {@link TIME_HISTORY_MAX_SCALARS}
@@ -314,7 +314,7 @@ export function serializeTimeHistory(
 /**
  * 一次求解结果里的**全部**时程结果 → 按工况名索引的表。
  *
- * 没有时程结果时返回 `undefined`（调用方让 `timeHistories` 键整个消失）；
+ * 没有时程结果时返回 `undefined`（序列化器不让对应工况出现时程条目）；
  * 有一条时就只有一个键——单条结果是这张表的特例，不另设形状。
  *
  * 键来自用户文档（工况名），所以用**无原型对象**装：普通对象上写

@@ -2,7 +2,8 @@
  * P158：右栏结果面板的选中对象视图模型（纯函数）。
  *
  * 这些用例钉住的是**决策点**：选择闸门先于结果三态、过期不给数字、局部 12 元组
- * 只在 type/basis 都对时解释、面构件不硬凑梁端、结点下标 `(id-1)*dofs`。
+ * 只在 type/basis 都对时解释、面构件不硬凑梁端、结点按 `nodeOrder` 结果顺序
+ * 取（旧宿主没有时才退回 `(id-1)*dofs`）。
  * 不只断言"渲染成功"。
  */
 import assert from 'node:assert/strict'
@@ -76,6 +77,7 @@ function sampleRun(overrides = {}) {
   const deadForces = endForceTable([{ elementId: 101, values: tupleA() }])
   const liveForces = endForceTable([{ elementId: 101, values: tupleB() }])
   const dead = {
+    kind: 'static',
     displacements: flatWithNode2([0.001, 0.002, 0.003, 0.02, 0.03, 0.04]),
     reactions: flatWithNode2([1000, 2000, 3000, 4000, 5000, 6000]),
     localEndForces: deadForces,
@@ -399,7 +401,7 @@ test('P158 面构件：三角面 shell3 同样只给摘要', () => {
 
 /* ───────────────────────── 结点 ───────────────────────── */
 
-test('P158 结点：位移 / 反力按 (nodeId−1)*dofs 取，标签与单位正确', () => {
+test('P158 结点：旧宿主没有 nodeOrder 时按 (nodeId−1)*dofs 取，标签与单位正确', () => {
   const result = buildSelectedResult(
     sampleView({ selectionSet: { members: [], nodes: [2] } }),
   )
@@ -427,6 +429,35 @@ test('P158 结点：位移 / 反力按 (nodeId−1)*dofs 取，标签与单位�
   assert.match(text, /工况「恒载」/)
   assert.match(text, /0\.001 m/)
   assert.match(text, /6 kN·m/)
+})
+
+test('P158 结点：稀疏 joint id 通过 nodeOrder 映射到结果下标，不拿 id 当索引', () => {
+  const view = sampleView({
+    selectionSet: { members: [], nodes: [10001994] },
+    nodeOrder: [9000002, 10001994],
+  })
+  const result = buildSelectedResult(view)
+  assert.equal(result.state, 'ready')
+  assert.equal(result.target.kind, 'node')
+  assert.equal(result.target.id, 10001994)
+  assert.equal(result.displacements.problem, undefined, 'id 10001994 在组成员的第 2 位，不应越界')
+  assert.equal(result.displacements.rows[0].value, '0.001 m')
+  assert.equal(result.reactions.rows[0].value, '1 kN')
+  const text = vnodeText(renderResults(view))
+  assert.match(text, /结点 #10001994/)
+  assert.match(text, /0\.001 m/)
+})
+
+test('P158 结点：给了 nodeOrder 但选中 id 不在其中 → 才报告越界（共结果结点数）', () => {
+  const result = buildSelectedResult(
+    sampleView({
+      selectionSet: { members: [], nodes: [10001995] },
+      nodeOrder: [9000002, 10001994],
+    }),
+  )
+  assert.deepEqual(result.displacements.rows, [])
+  assert.match(result.displacements.problem, /共 2 个结点/)
+  assert.match(result.displacements.problem, /10001995/)
 })
 
 test('P158 结点：该结点反力全为 0 → 明说"没有反力"，不显示六行 0', () => {
@@ -587,19 +618,46 @@ test('P158 工况：run.caseName 是唯一结果记录 → 用它（完整求解
 })
 
 test('P158 结果类型：模态 / 屈曲 / 时程 / 施工阶段 → 明确说明暂只支持静力', () => {
-  for (const patch of [
-    { result: { cases: {}, modal: { frequencies: [1] }, provenance: {} } },
-    { result: { cases: {}, buckling: { factors: [2] }, provenance: {} } },
-    { result: { cases: {}, timeHistories: { 时程: {} }, provenance: {} } },
-    { result: { cases: {}, provenance: {} }, stages: [{ name: '阶段 1' }] },
-  ]) {
-    const run = sampleRun(patch)
-    const result = buildSelectedResult(sampleView({ run }))
+  const patches = [
+    {
+      caseName: '模态',
+      result: {
+        cases: { 模态: { kind: 'modal', modal: { frequencies: [1], modes: [] } } },
+        combinations: {},
+        provenance: {},
+      },
+    },
+    {
+      caseName: '屈曲',
+      result: {
+        cases: { 屈曲: { kind: 'buckling', buckling: { factors: [2], modes: [] } } },
+        combinations: {},
+        provenance: {},
+      },
+    },
+    {
+      caseName: '时程',
+      result: {
+        cases: { 时程: { kind: 'time-history', timeHistory: { dt: 0.01, steps: 1 } } },
+        combinations: {},
+        provenance: {},
+      },
+    },
+    { caseName: null, result: { cases: {}, combinations: {}, provenance: {} }, stages: [{ name: '阶段 1' }] },
+  ]
+  for (const patch of patches) {
+    const run = sampleRun({ ...(patch.stages === undefined ? {} : { stages: patch.stages }), result: patch.result })
+    const view = sampleView({
+      run,
+      resultCase: patch.caseName,
+      ...(patch.caseName === null ? { resultCase: null } : {}),
+    })
+    const result = buildSelectedResult(view)
     assert.equal(result.state, 'ready', JSON.stringify(patch))
     assert.equal(result.unsupported, true)
     assert.equal(result.message, t('workbench.selected-results.unsupported'))
     assert.deepEqual(result.rows, [])
-    const text = textOf({ run })
+    const text = textOf(view)
     assert.match(text, /暂只支持静力工况/)
     assert.doesNotMatch(text, /平动最大值|自振模态|屈曲因子/)
   }
@@ -607,7 +665,14 @@ test('P158 结果类型：模态 / 屈曲 / 时程 / 施工阶段 → 明确说�
 
 test('P158 结果类型：模态工况名被选中 → 同一句限制，不套静力结果', () => {
   const run = sampleRun({
-    result: { cases: { 恒载: sampleRun().result.cases.恒载 }, modal: { frequencies: [1] }, provenance: {} },
+    result: {
+      cases: {
+        恒载: sampleRun().result.cases.恒载,
+        模态: { kind: 'modal', modal: { frequencies: [1], modes: [] } },
+      },
+      combinations: {},
+      provenance: {},
+    },
   })
   const result = buildSelectedResult(sampleView({ run, resultCase: '模态' }))
   assert.equal(result.unsupported, true)

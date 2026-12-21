@@ -3,9 +3,9 @@
  *
  * | 页 | 命令 | 行为 |
  * |---|---|---|
- * | 视图 | `struct.view.*` ×28 | 4 个图层开关（标签 / 支座 / 网格 / 轴线）/ 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **投影（透视 ⇄ 轴测）** / **还原视图** / 面显示 5 条；工作平面在「建模」页 3 条 |
- * | 结果 | `struct.result.deformation`（**按钮**，order 10） | **变形族入口**（用户 2026-12-05 二次裁决）：勾选态覆盖 `deformation` 与 `mode`，点击切回变形视图；恒可用 |
- * | 结果 | `struct.result.mode-order`（下拉，order 12，`mode-commands.js`） | **统一「阶次 / 步」下拉**：选项同时含变形族与振型族，选中即切视图并设步 / 阶次 |
+ * | 视图 | `struct.view.*` ×33 | 3 个图层开关（标签 / 网格 / 轴线）/ 显示·隐藏选中构件 3 条 / 着色 4 条 / 节点、框架与索、面、体块四个对象视图组（节点组含支座标记开关）/ 3 个相机预设 / 缩放 / **投影（透视 ⇄ 轴测）** / **还原视图**；工作平面在「建模」页 3 条 |
+ * | 结果 | `struct.result.deformation`（**按钮**，order 10） | **变形族入口**：位移与模态/屈曲共用变形视图，旧 `mode` 仅作兼容别名；恒可用 |
+ * | 结果 | `struct.result.mode-order`（下拉，order 12，`mode-commands.js`） | **统一「阶次 / 步」下拉**：按当前工况列出变形步 / 振型 / 屈曲模态 / 非线性荷载步 |
  * | 结果 | `struct.result.moment-mv|moment-mw|shear-v|shear-w|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_w` + `checked()` 勾选 |
  * | 结果 | `struct.result.scale-mode`（下拉，order 13） | 变形放大：自适应 / 用户指定；用户指定走非模态小对话框写 `store.scale` |
  * | 结果 | `struct.result.contour`（下拉，order 14） | 着色模式（位移矢量长度 / 全局 Ux·Uy·Uz），变形与振型共用 |
@@ -89,15 +89,15 @@ import {
 export const VIEW_TAB = 'view'
 
 /**
- * 面显示命令的分组 id（P157）：与「显示」组邻居但独立成组。
- *
- * 用户裁决是"渲染/面显示在视图页有自己的一组"：五个互斥模式放同一组，
- * 用户一眼看到"面现在是线框 / 填充 / 实体 / 隐藏"。
+ * 视图页签里四个对象视图组的分组 id：与对象页签同名，组名直接用页签名称
+ * （`ribbon.tab.*`）。用户要求把节点 / 框架与索 / 面 / 体块的视图按钮组
+ * 集中到「视图」页签，组 id 不能再统一叫 `view`——否则会与相机预设的
+ * 「视图」组混在一起。
  */
-export const SURFACE_GROUP = 'view'
-
-/** 体块显示命令的分组 id（P315）：与框架 / 面显示并排的第三组。 */
-export const SOLID_GROUP = 'view'
+export const NODE_GROUP = 'nodes'
+export const FRAME_GROUP = 'frames'
+export const SURFACE_GROUP = 'surfaces'
+export const SOLID_GROUP = 'solids'
 
 /**
  * 点画命令提示条的暂停回执时长（ms）。
@@ -261,9 +261,9 @@ export function workplaneTitle(label) {
 }
 
 /**
- * 生成视图命令（3 个图层开关 / 显示·隐藏 3 条 / 着色 4 条 / 点显示 2 条 /
- * 框架显示 3 条 / 3 个相机预设 / 缩放 / **投影（透视 ⇄ 轴测）** /
- * **还原视图** / 面显示 5 条）。
+ * 生成视图命令（3 个图层开关 / 显示·隐藏 3 条 / 着色 4 条 / 节点、框架与索、
+ * 面、体块四个对象视图组（显示模式 + 局部轴，节点组另含支座标记开关）/ 3 个相机预设 / 缩放 /
+ * **投影（透视 ⇄ 轴测）** / **还原视图**）。
  *
  * @param {{
  *   store: object,
@@ -271,7 +271,7 @@ export function workplaneTitle(label) {
  *     preset: (n: number) => boolean,
  *     fit: () => boolean,
  *     setProjection?: (mode: 'perspective'|'orthographic') => boolean,
- *     resetView?: () => {changed: boolean, fitted: boolean},
+ *     resetView?: () => {changed: boolean, available: boolean},
  *     cycleWorkplane: () => string|null,
  *     workplaneLabel: () => string|null,
  *   },
@@ -306,13 +306,23 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
    * 两次会得到同一个值——那正是"勾选态靠缓存"的经典 bug。标题保持纯名称，
    * 勾选态由 `checked` 现读同一个字段：槽位恒定占位，开关不会改变按钮宽度。
    */
-  const toggle = ({ id, labelKey, nounKey, icon, order, read, write }) => ({
+  const toggle = ({
+    id,
+    labelKey,
+    nounKey,
+    icon,
+    order,
+    read,
+    write,
+    group = 'display',
+    groupLabel = 'struct.group.display',
+  }) => ({
     id,
     title: () => t(labelKey),
     checked: () => read() === true,
     tab: VIEW_TAB,
-    group: 'display',
-    groupLabel: () => t('struct.group.display'),
+    group,
+    groupLabel: () => t(groupLabel),
     order,
     size: 'small',
     icon,
@@ -335,16 +345,6 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     order: 10,
     read: () => store.showLabels,
     write: (value) => store.setShowLabels(value),
-  })
-
-  const supports = toggle({
-    id: 'struct.view.supports',
-    labelKey: 'struct.view.showSupports',
-    nounKey: 'struct.view.noun.supports',
-    icon: ICONS.supports,
-    order: 11,
-    read: () => store.showSupports,
-    write: (value) => store.setShowSupports(value),
   })
 
   const grid = toggle({
@@ -726,8 +726,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
    * 「还原视图」（P304）：**大按钮**，快捷键 F4。
    *
    * 语义是"回到原始结构"：清掉荷载、变形、内力图、云图、振型、屈曲、时程
-   * 等所有附加显示，并 fit all。它**不改变选择**（只还原画面）；求解结果本身
-   * 也不删——用户再切回结果视图仍能看到同一份结果。
+   * 等所有附加显示。它**不改相机位置 / 角度**，也不改变选择（只还原画面）；
+   * 求解结果本身也不删——用户再切回结果视图仍能看到同一份结果。
    *
    * 为什么是大按钮：它不是普通图层开关，而是"我迷路了，回到起点"的退出
    * 动作，视觉层级应当最高（与「缩放到全部」等价的一键复位，但清更多东西）。
@@ -744,10 +744,10 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     icon: ICONS.reset,
     shortcut: 'F4',
     run() {
-      // 视口未挂载时 resetView() 返回 {changed:false,fitted:false}：此时只报
+      // 视口未挂载时 resetView() 返回 {changed:false,available:false}：此时只报
       // "没有可显示的模型"的警告，不假装已经还原。
-      const result = viewport.resetView?.() ?? { changed: false, fitted: false }
-      const done = result !== null && typeof result === 'object' && result.fitted === true
+      const result = viewport.resetView?.() ?? { changed: false, available: false }
+      const done = result !== null && typeof result === 'object' && result.available === true
       return say(done ? t('struct.view.reset.done') : t('struct.view.reset.no-model'), done ? 'info' : 'warn')
     },
   }
@@ -791,7 +791,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: 'struct.model.workplane.zx',
   }
   /**
-   * 面的四种显示模式（P339）：线框 / 填充 / 实体 / 隐藏，互斥勾选。
+   * 视图页签「面」组：五种显示模式（P339）：线框 / 半透 / 填充 / 实体 / 隐藏，互斥勾选。
    *
    * 与 `display-mode` 的区别：那条管**框架与节点**（点线 ⇄ 实体），这五条
    * 只管**面**。两者独立，所以命令不调用 `toggleDisplayMode`，也不改
@@ -805,9 +805,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: `struct.view.surface.${mode}`,
     title: () => t(labelKey),
     checked: () => surfaceModeOf() === mode,
-    tab: 'surfaces',
+    tab: VIEW_TAB,
     group: SURFACE_GROUP,
-    groupLabel: () => t('struct.group.view'),
+    groupLabel: () => t('ribbon.tab.surfaces'),
     order,
     size: 'small',
     icon,
@@ -823,36 +823,36 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const surfaceWire = surfaceMode(
     'wire',
     'struct.surface.wire',
-    40,
+    60,
     ICONS.surfaceWire,
   )
   const surfaceTranslucent = surfaceMode(
     'translucent',
     'struct.surface.translucent',
-    41,
+    61,
     ICONS.surfaceTranslucent,
   )
   const surfaceFilled = surfaceMode(
     'filled',
     'struct.surface.filled',
-    42,
+    62,
     ICONS.surfaceFilled,
   )
   const surfaceSolid = surfaceMode(
     'solid',
     'struct.surface.solid',
-    43,
+    63,
     ICONS.surfaceSolid,
   )
   const surfaceHidden = surfaceMode(
     'hidden',
     'struct.surface.hidden',
-    44,
+    64,
     ICONS.surfaceHidden,
   )
 
   /**
-   * P315：「体块显示」组（显示 / 隐藏体块）。
+   * P315：视图页签「体块」组（显示 / 隐藏体块）。
    *
    * 体块（`kind: 'solid'`）是三维实体，与框架线 / 面填充是三件事。隐藏时
    * **体块本身与它的结果（应力 / 云图 / 变形线）一起不画**；结点是否显示仍由
@@ -862,9 +862,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: `struct.view.solid.${mode}`,
     title: () => t(labelKey),
     checked: () => solidDisplayPath(store.solidDisplayMode) === mode,
-    tab: 'solids',
+    tab: VIEW_TAB,
     group: SOLID_GROUP,
-    groupLabel: () => t('struct.group.view'),
+    groupLabel: () => t('ribbon.tab.solids'),
     order,
     size: 'small',
     icon,
@@ -873,11 +873,11 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
       return say(t('struct.view.solidMode.toast', { mode: t(labelKey) }))
     },
   })
-  const solidShow = solidMode('show', 'struct.solid.show', 40, ICONS.solidShow)
-  const solidHidden = solidMode('hidden', 'struct.solid.hidden', 41, ICONS.solidHidden)
+  const solidShow = solidMode('show', 'struct.solid.show', 70, ICONS.solidShow)
+  const solidHidden = solidMode('hidden', 'struct.solid.hidden', 71, ICONS.solidHidden)
 
   /**
-   * P313：「点显示」组（显示 / 隐藏结点）。
+   * P313：视图页签「节点」组（显示 / 隐藏结点）。
    *
    * 结点在图元里是独立的 Points 批次，与框架线段共用 `groups.members`。
    * 隐藏只影响绘制与拾取，不删数据、不进撤销。默认**显示**，与旧行为一致。
@@ -891,9 +891,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: visible ? 'struct.view.points.show' : 'struct.view.points.hide',
     title: () => t(labelKey),
     checked: () => (store.showNodes !== false) === visible,
-    tab: 'nodes',
-    group: 'view',
-    groupLabel: () => t('struct.group.view'),
+    tab: VIEW_TAB,
+    group: NODE_GROUP,
+    groupLabel: () => t('ribbon.tab.nodes'),
     order,
     size: 'small',
     icon,
@@ -906,7 +906,26 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const pointsHide = pointMode(false, 'struct.view.points.hide', 41, ICONS.pointHide)
 
   /**
-   * P313：「框架显示」组（线 / 实体 / 隐藏），互斥勾选。
+   * 支座标记开关（2026-12-21 用户要求放进视图页「节点」组）。
+   *
+   * 支座是结点属性：开关只控制三维视口里的支座符号显隐，不改文档、不进
+   * undo。标题保持「显示支座」，勾选态由 `checked()` 现读 `store.showSupports`；
+   * 与「显示/隐藏结点」同一组，便于一起控制节点周边标记。
+   */
+  const supports = toggle({
+    id: 'struct.view.supports',
+    labelKey: 'struct.view.showSupports',
+    nounKey: 'struct.view.noun.supports',
+    icon: ICONS.supports,
+    order: 43,
+    group: NODE_GROUP,
+    groupLabel: 'ribbon.tab.nodes',
+    read: () => store.showSupports,
+    write: (value) => store.setShowSupports(value),
+  })
+
+  /**
+   * P313：视图页签「框架与索」组（线 / 实体 / 隐藏），互斥勾选。
    *
    * 与「面显示」同一形态：只换框架与节点的画法，不重新求解；隐藏时框架
    * 图元一条不建，结点是否还在由「点显示」独立决定。
@@ -915,9 +934,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: `struct.view.frame.${mode}`,
     title: () => t(labelKey),
     checked: () => store.displayMode === mode,
-    tab: 'frames',
-    group: 'view',
-    groupLabel: () => t('struct.group.view'),
+    tab: VIEW_TAB,
+    group: FRAME_GROUP,
+    groupLabel: () => t('ribbon.tab.frames'),
     order,
     size: 'small',
     icon,
@@ -926,19 +945,19 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
       return say(t('struct.view.frame.toast', { mode: t(labelKey) }))
     },
   })
-  const frameWire = frameMode('wire', 'struct.view.frame.wire', 40, ICONS.frameWire)
-  const frameSolid = frameMode('solid', 'struct.view.frame.solid', 41, ICONS.frameSolid)
-  const frameHidden = frameMode('hidden', 'struct.view.frame.hidden', 42, ICONS.frameHidden)
+  const frameWire = frameMode('wire', 'struct.view.frame.wire', 50, ICONS.frameWire)
+  const frameSolid = frameMode('solid', 'struct.view.frame.solid', 51, ICONS.frameSolid)
+  const frameHidden = frameMode('hidden', 'struct.view.frame.hidden', 52, ICONS.frameHidden)
 
   /**
    * P361：四类对象的**局部坐标轴显示**开关（各自独立）。
    *
-   * 放在各自对象「显示」组的末尾：节点 →「点显示」、框架 →「框架显示」、
-   * 面 →「面显示」、体块 →「体块显示」。四个开关互不影响，状态走 store 的
-   * `setShowLocalAxes(category, value)` 并进 `localStorage`（刷新保持）。
+   * 放进视图页签对应的对象视图组末尾：节点 / 框架与索 / 面 / 体块。四个开关
+   * 互不影响，状态走 store 的 `setShowLocalAxes(category, value)` 并进
+   * `localStorage`（刷新保持）。
    *
-   * 标题统一为「局部轴」：按钮已经在节点 / 框架 / 面 / 体块各自的页签里，
-   * 再写对象名只是重复。勾选态由 bio-ui 的恒定 1em 勾选槽表达——与其它图层
+   * 标题统一为「局部轴」：按钮所在的视图组已经写明对象，再写对象名只是重复。
+   * 勾选态由 bio-ui 的恒定 1em 勾选槽表达——与其它图层
    * 开关同一纪律，不把 ✓ 写进标题（会改变按钮宽度）。`hint` 只进 tooltip：
    * 画出来的短线**不带文字**，u/v/w 方向说明靠这里。
    */
@@ -969,11 +988,17 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
       )
     },
   })
-  const nodeLocalAxes = localAxisToggle('node', 'nodes', 'view', 'struct.group.view', 42)
-  const frameLocalAxes = localAxisToggle('frame', 'frames', 'view', 'struct.group.view', 43)
-  // 45：面显示占 40–44（P14 半透把隐藏推到 44），局部轴排在显示组末尾。
-  const surfaceLocalAxes = localAxisToggle('surface', 'surfaces', SURFACE_GROUP, 'struct.group.view', 45)
-  const solidLocalAxes = localAxisToggle('solid', 'solids', SOLID_GROUP, 'struct.group.view', 42)
+  const nodeLocalAxes = localAxisToggle('node', VIEW_TAB, NODE_GROUP, 'ribbon.tab.nodes', 42)
+  const frameLocalAxes = localAxisToggle('frame', VIEW_TAB, FRAME_GROUP, 'ribbon.tab.frames', 53)
+  // 65：面显示占 60–64（P14 半透把隐藏推到 64），局部轴排在显示组末尾。
+  const surfaceLocalAxes = localAxisToggle(
+    'surface',
+    VIEW_TAB,
+    SURFACE_GROUP,
+    'ribbon.tab.surfaces',
+    65,
+  )
+  const solidLocalAxes = localAxisToggle('solid', VIEW_TAB, SOLID_GROUP, 'ribbon.tab.solids', 72)
 
   /**
    * P313：「着色」组（按材料 / 按截面 / 按类型 / 按组），互斥勾选。
@@ -1005,7 +1030,6 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
 
   return [
     labels,
-    supports,
     grid,
     axes,
     // 「显示」分组最后三条：隐藏选中、显示上次隐藏、显示全部（瞬态视图状态）。
@@ -1017,10 +1041,11 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     colorSection,
     colorType,
     colorGroup,
-    // P313：「点显示」「框架显示」在「面显示」之前（用户指定顺序）。
+    // 节点 → 框架与索 → 面 → 体块四个对象视图组（组序由 order 决定）。
     pointsShow,
     pointsHide,
     nodeLocalAxes,
+    supports,
     frameWire,
     frameSolid,
     frameHidden,
@@ -1035,19 +1060,19 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     workplaneXy,
     workplaneYz,
     workplaneZx,
-    // 面显示（P339/P14，组 `view`，order 40–44）：互斥勾选，独立于框架
+    // 面显示（P339/P14，组 `surfaces`，order 60–64）：互斥勾选，独立于框架
     // 显示模式；顺序 = 线框 → 半透 → 填充 → 实体 → 隐藏。
     surfaceWire,
     surfaceTranslucent,
     surfaceFilled,
     surfaceSolid,
     surfaceHidden,
-    // P361：面局部轴显示（组 `view`，order 45）。
+    // P361：面局部轴显示（组 `surfaces`，order 65）。
     surfaceLocalAxes,
-    // 体块显示（P315，组 `solid`，order 60–61）：显示 / 隐藏体块与其结果。
+    // 体块显示（P315，组 `solids`，order 70–71）：显示 / 隐藏体块与其结果。
     solidShow,
     solidHidden,
-    // P361：体块局部轴显示（组 `solid`，order 62）。
+    // P361：体块局部轴显示（组 `solids`，order 72）。
     solidLocalAxes,
   ]
 }
@@ -1301,12 +1326,17 @@ export function createResultCommands({
     return scaleModeOf() === 'custom' ? customScaleOf() : 1
   }
 
-  /** 放大只作用于变形视图；着色变形与振型共用。 */
+  /** 放大只作用于位移变形；着色变形与振型共用。 */
   const isDeformationView = () => store.resultView === 'deformation'
-  const isContourView = () => store.resultView === 'deformation' || store.resultView === 'mode'
-  /** 变形族 = 变形视图或振型视图（振型也是一种变形）。 */
-  const isDeformationFamily = () =>
-    store.resultView === 'deformation' || store.resultView === 'mode'
+  /** 当前变形视图里画的是模态/屈曲：幅值已经归一化，放大不适用。 */
+  const isModeSource = () => {
+    if (typeof store.activeModeKind === 'function') return store.activeModeKind() !== null
+    const caseType = typeof store.caseTypeOf === 'function' ? store.caseTypeOf() : null
+    return caseType === 'modal' || caseType === 'buckling'
+  }
+  const isContourView = () => store.resultView === 'deformation'
+  /** 变形族 = 唯一变形视图（模态/屈曲也在其中，不再是独立 mode 视图）。 */
+  const isDeformationFamily = () => store.resultView === 'deformation'
 
   const viewCommands = RESULT_VIEW_COMMANDS.map(
     ({ id, view, component, titleKey, group, groupLabel, order, icon }) => ({
@@ -1439,9 +1469,9 @@ export function createResultCommands({
       if (handle === null) return say(t('struct.result.scaleMode.no-dialog'), 'warn')
     },
     // 振型按最大幅值归一化，放大倍数没有物理意义（mode.js 的口径）。
-    enabled: () => isDeformationView(),
+    enabled: () => isDeformationView() && !isModeSource(),
     disabledReason: () =>
-      isDeformationView() ? null : t('struct.result.scaleMode.disabled'),
+      isDeformationView() && !isModeSource() ? null : t('struct.result.scaleMode.disabled'),
   }
 
   /**
@@ -1817,4 +1847,3 @@ export function createViewCommandRegistrar({
     warn,
   })
 }
-

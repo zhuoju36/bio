@@ -742,6 +742,7 @@ test('状态读取：真实 StructSnapshot 形状能被读出文档/结果/问�
       derivedFingerprint: 'default/v31',
       result: {
         cases: {},
+        combinations: {},
         // P3：快照里带状态表 / 问题表（工况树与结果选择器要用）。
         statuses: {},
         problems: {},

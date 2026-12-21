@@ -14,7 +14,7 @@
  *     重力 / 局部轴 / 全局轴过滤真的改变画布上的符号数。
  *  ④ 刷新持久化：三个开关 + 方向过滤写 localStorage，reload 后仍在。
  *  ⑤ F4 / 大按钮「还原视图」：清荷载 / 变形 / 内力图 / 云图 / 振型 / 屈曲 / 时程 /
- *     隐藏构件 / 信息标签，fit all；**选择不变**。
+ *     隐藏构件 / 信息标签；**相机位置/角度不变、选择不变**。
  *  ⑥ 实体模式：H / 箱 / 圆 / 矩形的**真实几何顶点**（12 / 8 / 32 / 4 个截面平面
  *     唯一点），不是外接矩形；beta=30° 的局部基、i/j 偏移端点仍生效。
  *  ⑦ 窄屏 / 触屏：900px 下五个「显示荷载」按钮都能滚到并点击；520px 下选项卡条
@@ -738,22 +738,21 @@ try {
     '还原视图不改变选择',
     JSON.stringify(reset.store.selectedMembers),
   )
+  const sameVec = (left, right) =>
+    Array.isArray(left) &&
+    Array.isArray(right) &&
+    left.length === 3 &&
+    left.every((value, axis) => Math.abs(value - right[axis]) < 1e-6)
   expect(
-    reset.camera !== null && dirtyCameraDistance > 0 && reset.camera.distance > dirtyCameraDistance,
-    '还原视图 fit all：相机距离从缩放态回到全模型',
+    dirty.camera !== null &&
+      reset.camera !== null &&
+      Math.abs(reset.camera.distance - dirty.camera.distance) < 1e-6 &&
+      sameVec(reset.camera.position, dirty.camera.position) &&
+      sameVec(reset.camera.target, dirty.camera.target) &&
+      sameVec(reset.camera.up, dirty.camera.up),
+    '还原视图不重置相机：位置 / target / up / 距离保持不变',
     `${dirtyCameraDistance.toFixed(3)} → ${reset.camera?.distance?.toFixed(3)}`,
   )
-  const bounds = (await solidDiagnostics())?.sceneBounds ?? null
-  if (bounds !== null) {
-    const center = [0, 1, 2].map((axis) => (bounds.min[axis] + bounds.max[axis]) / 2)
-    expect(
-      [0, 1, 2].every((axis) => Math.abs(reset.camera.target[axis] - center[axis]) < 0.05),
-      '还原视图 fit all：相机 target 落在模型包围盒中心',
-      JSON.stringify({ target: reset.camera.target, center }),
-    )
-  } else {
-    expect(false, '还原视图 fit all：包围盒可读')
-  }
   await page.screenshot({ path: `${SCREENSHOT_DIR}/p304-02-reset.png` })
 
   // F4：再弄脏一次，用快捷键还原（与命令同一实现）。
@@ -764,12 +763,21 @@ try {
     store.setHiddenMembers(new Set([2, 3]))
   })
   await wait(700)
+  const beforeF4 = await readView()
   await page.locator('body').click({ position: { x: 5, y: 5 } })
   await page.keyboard.press('F4')
   await wait(1500)
   reset = await readView()
   expect(reset.store.resultView === 'none' && reset.store.showFrameLoads === false, 'F4 快捷键执行同一「还原视图」')
   expect(reset.store.hidden.length === 0, 'F4 清除隐藏构件')
+  expect(
+    beforeF4.camera !== null &&
+      reset.camera !== null &&
+      Math.abs(reset.camera.distance - beforeF4.camera.distance) < 1e-6 &&
+      sameVec(reset.camera.position, beforeF4.camera.position) &&
+      sameVec(reset.camera.target, beforeF4.camera.target),
+    'F4 快捷键同样不重置相机',
+  )
   const f4Toast = await page.locator('.bio-vtoast').first().innerText().catch(() => '')
   expect(String(f4Toast).includes('已还原视图'), 'F4 给出「已还原视图」回执', String(f4Toast))
 

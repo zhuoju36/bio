@@ -29,6 +29,7 @@ import { createSessionRuntime } from './runtime.js'
 import { createSessionClient } from './session-client.js'
 import { describeChatError, postChatStream } from './stream.js'
 import { ASSISTANT_STYLES } from './styles.js'
+import { createBrowserVoiceCapture, isVoiceCaptureSupported } from './voice-input.js'
 
 /** 命令历史：只存用户发过的话，最多 50 条。 */
 const HISTORY_KEY = 'bio-ai.command-history.v1'
@@ -88,6 +89,33 @@ async function readStatusDefault(signal) {
   if (typeof fetch !== 'function') return null
   const response = await fetch('/api/ai/status', { signal })
   return response.ok ? response.json() : null
+}
+
+/** 把一段规范 WAV 交给服务端转写；密钥/引擎选择都不在浏览器。 */
+async function transcribeDefault(audio, signal, fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('当前环境没有 fetch，无法调用语音识别代理')
+  }
+  const response = await fetchImpl('/api/ai/transcribe', {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'audio/wav' },
+    body: audio,
+    signal,
+  })
+  const payload = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const message =
+      typeof payload?.error === 'string'
+        ? payload.error
+        : typeof payload?.error?.message === 'string'
+          ? payload.error.message
+          : `语音识别失败（HTTP ${response.status}）`
+    throw new Error(message)
+  }
+  if (typeof payload?.text !== 'string') {
+    throw new Error('语音识别没有返回文本。')
+  }
+  return { text: payload.text }
 }
 
 /** 异常 → 一行可显示的文本。 */
@@ -159,6 +187,11 @@ function defaultGetSelection() {
  * @param options.openSettings `(sectionId?) => void`，打开平台设置页（AI 分区 id
  *   `plugin.bio-plugin-ai`）。没有这个能力时「去设置」按钮不画，改成在错误文案里
  *   写清路径——不给假按钮。
+ * @param options.transcribe `(wav, signal) => Promise<{text}>` 语音转写注入；
+ *   默认 POST `/api/ai/transcribe`（由独立 ASR 插件/服务端提供）。
+ * @param options.createVoiceCapture 浏览器录音控制器工厂（测试/旧宿主注入）；
+ *   默认使用 `voice-input.js` 的 MediaRecorder + WebAudio WAV 编码。
+ * @param options.voiceSupported 覆盖浏览器录音能力探测（测试用；默认现场探测）。
  */
 export function createAssistantPanel(options = {}) {
   const chatImpl = typeof options.chat === 'function' ? options.chat : null
@@ -195,6 +228,11 @@ export function createAssistantPanel(options = {}) {
       : typeof globalThis.fetch === 'function'
         ? globalThis.fetch.bind(globalThis)
         : undefined
+  const transcribeOption = typeof options.transcribe === 'function' ? options.transcribe : null
+  const createVoiceCaptureOption =
+    typeof options.createVoiceCapture === 'function' ? options.createVoiceCapture : null
+  const voiceSupportedOption =
+    typeof options.voiceSupported === 'boolean' ? options.voiceSupported : null
   const historyLimit =
     Number.isInteger(options.historyLimit) && options.historyLimit > 0
       ? options.historyLimit
@@ -252,6 +290,24 @@ export function createAssistantPanel(options = {}) {
       let disposed = false
       /** 有 turn 在跑（不是"输入框禁用"）：运行中输入走队列，按钮变"停止"。 */
       let busy = false
+      /** 语音输入状态：idle / requesting / recording / transcribing。 */
+      let voiceState = 'idle'
+      /** `/api/ai/status` 的 speech 快照；null = 尚未读到。 */
+      let speechStatus = null
+      let voiceCapture = null
+      let voiceAbort = null
+      let voiceTimer = null
+      let voiceError = ''
+      /** 当前状态区是否正显示语音错误；成功/取消后要还原成 AI 状态。 */
+      let voiceStatusShown = false
+      let voiceStatusBefore = null
+      const voiceSupported =
+        voiceSupportedOption === null
+          ? isVoiceCaptureSupported(globalThis)
+          : voiceSupportedOption
+      const createVoiceCaptureImpl = createVoiceCaptureOption ?? createBrowserVoiceCapture
+      const transcribeImpl =
+        transcribeOption ?? ((audio, signal) => transcribeDefault(audio, signal, fetchImpl))
       let history = []
       let catalog = []
       let fallbackSnapshot = null
@@ -391,6 +447,23 @@ export function createAssistantPanel(options = {}) {
       input.setAttribute('aria-activedescendant', '')
 
       /**
+       * 语音输入按钮：放在发送按钮前面，和发送一样属于输入条常驻控件。
+       * 录音 / 转写由面板状态机控制；渲染和失败原因都在本插件内部，不依赖
+       * 具体 ASR 插件。不可用时的禁用原因写进 title/aria-label。
+       */
+      const voiceButton = el('button', 'bio-ai-voice-btn', t('ai.voice.button'))
+      voiceButton.type = 'button'
+      voiceButton.disabled = true
+      voiceButton.dataset['role'] = 'ai-voice'
+      voiceButton.dataset['state'] = 'idle'
+      voiceButton.setAttribute('aria-label', t('ai.voice.start-aria'))
+      voiceButton.setAttribute('aria-pressed', 'false')
+      voiceButton.title = t('ai.voice.checking')
+      voiceButton.addEventListener('click', () => {
+        void onVoiceClick()
+      })
+
+      /**
        * 输入行最右的发送/停止切换按钮（2026-12-15 用户裁决）。
        *
        * 空闲点击走现有发送路径（等价 Enter），运行中点击走现有停止路径
@@ -403,13 +476,14 @@ export function createAssistantPanel(options = {}) {
       sendButton.dataset['state'] = 'send'
       sendButton.setAttribute('aria-label', t('ai.send-aria'))
       sendButton.addEventListener('click', () => {
+        if (voiceState !== 'idle') return
         if (busy) {
           void stopRun()
           return
         }
         void send()
       })
-      form.append(inputSign, input, sendButton, slashMenu)
+      form.append(inputSign, input, voiceButton, sendButton, slashMenu)
 
       /* ────────────────────── 3. 会话抽屉 ────────────────────── */
 
@@ -888,6 +962,299 @@ export function createAssistantPanel(options = {}) {
         statusLabel.title = text
       }
 
+      /* ──────────────── 语音输入（录音 / 转写 / 插入） ──────────────── */
+
+      function clearVoiceTimer() {
+        if (voiceTimer === null) return
+        try {
+          clearTimeout(voiceTimer)
+        } catch {
+          // 计时器已失效不应阻断后续清理
+        }
+        voiceTimer = null
+      }
+
+      function showVoiceError(message) {
+        if (!voiceStatusShown) {
+          voiceStatusBefore = {
+            text: statusLabel.textContent,
+            title: statusLabel.title,
+          }
+        }
+        voiceError = message
+        voiceStatusShown = true
+        setStatus(message)
+      }
+
+      /** 语音错误清掉后，把状态区还原到显示错误前的运行状态。 */
+      function clearVoiceError() {
+        const wasShown = voiceStatusShown
+        const previous = voiceStatusBefore
+        voiceError = ''
+        voiceStatusShown = false
+        voiceStatusBefore = null
+        if (wasShown && !disposed && previous !== null) {
+          statusLabel.textContent = previous.text
+          statusLabel.title = previous.title
+        }
+      }
+
+      /**
+       * 语音按钮是输入条唯一新增的常驻控件：状态、禁用原因和 title 全都
+       * 现算，不增行、不改输入框高度。录音 / 转写期间发送按钮同步禁用，
+       * 避免把旧草稿误发出去。
+       */
+      function refreshVoiceUi() {
+        if (disposed) return
+        const transcriberAvailable =
+          speechStatus !== null &&
+          typeof speechStatus === 'object' &&
+          speechStatus.available === true
+        let disabled = false
+        let label = t('ai.voice.button')
+        let aria = t('ai.voice.start-aria')
+        let title = t('ai.voice.hint')
+        if (voiceState === 'requesting') {
+          disabled = true
+          aria = t('ai.voice.requesting')
+          title = t('ai.voice.requesting')
+        } else if (voiceState === 'recording') {
+          label = t('ai.voice.stop')
+          aria = t('ai.voice.stop-aria')
+          title = t('ai.voice.recording-hint')
+        } else if (voiceState === 'transcribing') {
+          disabled = true
+          label = t('ai.voice.transcribing-button')
+          aria = t('ai.voice.transcribing')
+          title = t('ai.voice.transcribing')
+        } else if (!voiceSupported) {
+          disabled = true
+          title = t('ai.voice.unsupported')
+        } else if (speechStatus === null) {
+          disabled = true
+          title = t('ai.voice.checking')
+        } else if (!transcriberAvailable) {
+          disabled = true
+          title =
+            typeof speechStatus?.reason === 'string' && speechStatus.reason !== ''
+              ? speechStatus.reason
+              : t('ai.voice.unavailable')
+        } else if (busy) {
+          disabled = true
+          title = t('ai.voice.busy')
+        } else if (voiceError !== '') {
+          title = voiceError
+        }
+        voiceButton.disabled = disabled
+        voiceButton.textContent = label
+        voiceButton.title = title
+        voiceButton.setAttribute('aria-label', aria)
+        voiceButton.setAttribute('aria-pressed', voiceState === 'recording' ? 'true' : 'false')
+        voiceButton.dataset['state'] = voiceState
+        voiceButton.className =
+          voiceState === 'recording'
+            ? 'bio-ai-voice-btn is-recording'
+            : voiceState === 'transcribing'
+              ? 'bio-ai-voice-btn is-transcribing'
+              : 'bio-ai-voice-btn'
+        // AI 运行中发送按钮是「停止」，必须保持可用；只有语音占用输入条
+        // （录音 / 转写 / 请求麦克风）时才禁发。
+        sendButton.disabled = voiceState !== 'idle'
+      }
+
+      function voiceErrorMessage(error) {
+        const name = typeof error?.name === 'string' ? error.name : ''
+        if (name === 'NotAllowedError' || name === 'SecurityError') {
+          return t('ai.voice.error.permission')
+        }
+        if (name === 'NotFoundError') return t('ai.voice.error.no-device')
+        if (name === 'NotReadableError' || name === 'OverconstrainedError') {
+          return t('ai.voice.error.busy')
+        }
+        if (name === 'AbortError') return t('ai.voice.cancelled')
+        const message = error instanceof Error ? error.message : String(error)
+        return message === ''
+          ? t('ai.voice.error.failed')
+          : t('ai.voice.error.failed', { message })
+      }
+
+      /**
+       * 把转写结果插到光标处（与已有草稿拼接），不自动发送。
+       * 使用原生 `setRangeText` / input 事件，保留浏览器对输入框的撤销栈
+       * 语义；测试 DOM 没有这些 API 时退回直接赋值并调用同一个输入变化函数。
+       */
+      function insertVoiceText(text) {
+        const value = input.value
+        const start = Number.isInteger(input.selectionStart)
+          ? Math.max(0, Math.min(input.selectionStart, value.length))
+          : value.length
+        const end = Number.isInteger(input.selectionEnd)
+          ? Math.max(start, Math.min(input.selectionEnd, value.length))
+          : start
+        if (typeof input.setRangeText === 'function') {
+          input.setRangeText(text, start, end, 'end')
+        } else {
+          input.value = value.slice(0, start) + text + value.slice(end)
+          const caret = start + text.length
+          if (typeof input.setSelectionRange === 'function') input.setSelectionRange(caret, caret)
+        }
+        input.focus?.()
+        if (typeof input.dispatchEvent === 'function' && typeof globalThis.Event === 'function') {
+          input.dispatchEvent(new globalThis.Event('input', { bubbles: true }))
+        } else {
+          onInputChanged()
+        }
+      }
+
+      function cancelVoice() {
+        clearVoiceTimer()
+        const capture = voiceCapture
+        voiceCapture = null
+        if (capture !== null) {
+          try {
+            void Promise.resolve(capture.cancel?.()).catch(() => {})
+          } catch {
+            // 取消录音失败不应阻断后续 abort / 状态复位
+          }
+        }
+        try {
+          voiceAbort?.abort()
+        } catch {
+          // 已经结束的请求不需要再 abort
+        }
+        voiceAbort = null
+        clearVoiceError()
+        voiceState = 'idle'
+        if (!disposed) refreshVoiceUi()
+      }
+
+      async function startVoice() {
+        if (voiceState !== 'idle' || !voiceSupported || busy) return
+        if (speechStatus === null || speechStatus.available !== true) {
+          showVoiceError(
+            typeof speechStatus?.reason === 'string' && speechStatus.reason !== ''
+              ? speechStatus.reason
+              : t('ai.voice.unavailable'),
+          )
+          refreshVoiceUi()
+          return
+        }
+        clearVoiceError()
+        voiceState = 'requesting'
+        refreshVoiceUi()
+        let capture
+        try {
+          capture = createVoiceCaptureImpl({ scope: globalThis })
+        } catch (error) {
+          voiceState = 'idle'
+          showVoiceError(voiceErrorMessage(error))
+          refreshVoiceUi()
+          return
+        }
+        voiceCapture = capture
+        try {
+          await capture.start()
+          if (disposed || voiceState !== 'requesting' || voiceCapture !== capture) {
+            try {
+              await capture.cancel?.()
+            } catch {
+              // 启动与取消交错时，释放失败不改变“已退出”的结果
+            }
+            if (voiceCapture === capture) voiceCapture = null
+            voiceState = 'idle'
+            if (!disposed) refreshVoiceUi()
+            return
+          }
+          voiceState = 'recording'
+          const maxDurationSeconds =
+            Number.isFinite(speechStatus?.maxDurationSeconds) &&
+            speechStatus.maxDurationSeconds > 0
+              ? speechStatus.maxDurationSeconds
+              : 120
+          voiceTimer = setTimeout(() => {
+            voiceTimer = null
+            void finishVoice()
+          }, maxDurationSeconds * 1000)
+          if (typeof voiceTimer?.unref === 'function') voiceTimer.unref()
+          refreshVoiceUi()
+        } catch (error) {
+          const wasCancelled = voiceState !== 'requesting'
+          try {
+            await capture.cancel?.()
+          } catch {
+            // 失败路径的清理异常不覆盖原始错误
+          }
+          if (voiceCapture === capture) voiceCapture = null
+          voiceState = 'idle'
+          if (!disposed && !wasCancelled) {
+            showVoiceError(voiceErrorMessage(error))
+            refreshVoiceUi()
+          }
+        }
+      }
+
+      async function finishVoice() {
+        if (voiceState !== 'recording') return
+        clearVoiceTimer()
+        const capture = voiceCapture
+        voiceCapture = null
+        voiceState = 'transcribing'
+        refreshVoiceUi()
+        if (capture === null) {
+          voiceState = 'idle'
+          refreshVoiceUi()
+          return
+        }
+        const abort = new AbortController()
+        voiceAbort = abort
+        try {
+          const audio = await capture.finish()
+          if (disposed) return
+          if (!(audio instanceof Uint8Array) || audio.byteLength === 0) {
+            throw new Error(t('ai.voice.empty'))
+          }
+          const result = await transcribeImpl(audio, abort.signal)
+          if (disposed) return
+          const text = typeof result?.text === 'string' ? result.text.trim() : ''
+          if (text === '') {
+            showVoiceError(t('ai.voice.empty'))
+          } else {
+            insertVoiceText(text)
+            clearVoiceError()
+          }
+        } catch (error) {
+          if (!disposed) {
+            showVoiceError(
+              abort.signal.aborted ? t('ai.voice.cancelled') : voiceErrorMessage(error),
+            )
+          }
+        } finally {
+          if (voiceAbort === abort) voiceAbort = null
+          voiceState = 'idle'
+          if (!disposed) refreshVoiceUi()
+        }
+      }
+
+      async function onVoiceClick() {
+        if (voiceState === 'recording') {
+          await finishVoice()
+          return
+        }
+        if (voiceState !== 'idle' || busy) return
+        await startVoice()
+      }
+
+      function applySpeechStatus(status) {
+        speechStatus =
+          status !== null &&
+          typeof status === 'object' &&
+          status.speech !== null &&
+          typeof status.speech === 'object'
+            ? status.speech
+            : null
+        refreshVoiceUi()
+      }
+
       /* ──────────────── 上下文占用（P311） ──────────────── */
 
       /**
@@ -1004,6 +1371,7 @@ export function createAssistantPanel(options = {}) {
         sendButton.className = value ? 'bio-ai-send-btn is-stop' : 'bio-ai-send-btn'
         sendButton.dataset['state'] = value ? 'stop' : 'send'
         sendButton.setAttribute('aria-label', value ? t('ai.stop-aria') : t('ai.send-aria'))
+        refreshVoiceUi()
       }
 
       /* ────────────────────── 排队 / 模式提示 ────────────────────── */
@@ -1996,6 +2364,7 @@ export function createAssistantPanel(options = {}) {
           if (typeof status === 'object') {
             statusSnapshot = status
             syncContextWindow(statusSnapshot)
+            applySpeechStatus(statusSnapshot)
           }
           return statusSnapshot
         } catch {
@@ -2064,6 +2433,7 @@ export function createAssistantPanel(options = {}) {
       }
 
       const send = async () => {
+        if (voiceState !== 'idle') return
         const text = input.value.trim()
         if (text === '') return
         // 斜杠文本永远不发给模型：命令在本地执行，未知命令也只给提示。
@@ -2518,6 +2888,11 @@ export function createAssistantPanel(options = {}) {
         // 不收起底部栏（2026-12-05 用户裁决：Esc 用于取消操作/关闭对话框，
         // 不用来关闭底栏，避免误按丢失上下文）。
         if (key === 'Escape') {
+          if (voiceState !== 'idle') {
+            event.preventDefault?.()
+            cancelVoice()
+            return
+          }
           if (slashOpen) {
             event.preventDefault?.()
             closeSlashMenu()
@@ -2546,6 +2921,19 @@ export function createAssistantPanel(options = {}) {
       const onInputKeyDown = (event) => {
         if (event?.isComposing === true) return
         const key = event?.key
+        if (voiceState !== 'idle') {
+          if (key === 'Enter') {
+            event.preventDefault?.()
+            if (voiceState === 'recording') void finishVoice()
+            return
+          }
+          if (key === 'Escape') {
+            event.preventDefault?.()
+            event.stopPropagation?.()
+            cancelVoice()
+            return
+          }
+        }
         // 下拉打开时，↑↓ 只移动高亮，不再走历史召回。
         if (slashOpen && (key === 'ArrowUp' || key === 'ArrowDown')) {
           event.preventDefault?.()
@@ -2692,6 +3080,7 @@ export function createAssistantPanel(options = {}) {
        * 沿用它，不会因为一次状态接口失败就把"未配置"误判掉。
        */
       const renderStatus = (status) => {
+        applySpeechStatus(status ?? null)
         if (status === null || status === undefined) {
           modelLabel.textContent = t('ai.status.proxy-unavailable')
           modelLabel.title = ''
@@ -2796,6 +3185,7 @@ export function createAssistantPanel(options = {}) {
 
       refreshContext()
       renderModeHints()
+      refreshVoiceUi()
       // P311：首屏先给出上下文占用（system 提示 + 空历史）；恢复会话后
       // runtime 会再 emit context_usage 覆盖成真实值。
       refreshContextMeter()
@@ -2830,10 +3220,12 @@ export function createAssistantPanel(options = {}) {
         if (disposed) return
         input.placeholder = t('ai.input-placeholder')
         input.setAttribute('aria-label', t('ai.input-aria'))
+        refreshVoiceUi()
       })
 
       return () => {
         disposed = true
+        cancelVoice()
         unsubscribeLocale()
         // 只中止本地的在途请求，**不调用服务端 stop**：刷新/关页面时服务端会因
         // 连接关闭 abort，而 turn 保持"未结束"——刷新后才能正确标注"上次被中断"。

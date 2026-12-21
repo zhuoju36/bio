@@ -513,14 +513,17 @@ export function sampleRun(overrides = {}) {
     result: {
       cases: {
         恒载: {
+          kind: 'static',
           displacements: flat({ 2: -7.5e-5, 5: 7.6e-4 }),
           reactions: flat({ 2: 90000, 5: 12000 }),
         },
         风载: {
+          kind: 'static',
           displacements: flat({ 0: 0.0021, 5: 1.2e-3 }),
           reactions: flat({ 0: 30000, 4: 6000 }),
         },
       },
+      combinations: {},
       provenance: {
         solverId: 'femrs',
         solverVersion: '0.1.0',
@@ -899,8 +902,10 @@ export function v4Run(overrides = {}) {
     dofs: 6,
     result: {
       cases: {
-        恒载: { displacements: [0], reactions: [0] },
-        风载: { displacements: [0], reactions: [0] },
+        恒载: { kind: 'static', displacements: [0], reactions: [0] },
+        风载: { kind: 'static', displacements: [0], reactions: [0] },
+      },
+      combinations: {
         基本组合: { displacements: [0], reactions: [0] },
       },
       statuses: {

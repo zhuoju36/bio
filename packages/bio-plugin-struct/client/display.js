@@ -219,7 +219,14 @@ export function buildSurfaceDisplay(input, builders) {
       result.skipped += 1
       continue
     }
-    plateDescriptors.push({ id: member.id, corners, inactive: inactiveHere })
+    plateDescriptors.push({
+      id: member.id,
+      corners,
+      inactive: inactiveHere,
+      // 只导荷面（`surface.behavior = 'none'`）由视口从文档快照带进来；线框
+      // 轮廓沿用同一灰色，和填充 / 半透 / 实体路径保持一个颜色口径。
+      loadOnly: visual.loadOnly === true,
+    })
   }
 
   if (plateDescriptors.length > 0) {

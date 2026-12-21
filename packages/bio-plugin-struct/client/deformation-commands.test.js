@@ -464,18 +464,25 @@ test('启用规则：放大仅变形视图；着色变形 + 振型；其它视�
   assert.equal(contour.enabled(), true)
   assert.equal(contour.disabledReason(), null)
 
-  store.resultView = 'mode'
-  assert.equal(scale.enabled(), false, '振型按最大幅值归一化，不受放大倍数影响')
-  assert.equal(scale.disabledReason(), zh('struct.result.scaleMode.disabled'))
-  assert.equal(contour.enabled(), true, '振型与变形共用同一套着色')
-  assert.equal(contour.disabledReason(), null)
-
   for (const view of ['stress', 'momentW', 'none']) {
     store.resultView = view
     assert.equal(scale.enabled(), false, `${view} 视图不应启用放大`)
     assert.equal(contour.enabled(), false, `${view} 视图不应启用着色`)
     assert.equal(scale.disabledReason(), zh('struct.result.scaleMode.disabled'))
     assert.equal(contour.disabledReason(), zh('struct.result.contour.disabled'))
+  }
+})
+
+test('启用规则：模态/屈曲并入变形视图后，放大仍按模态归一化禁用；着色仍可用', () => {
+  for (const caseType of ['modal', 'buckling']) {
+    const store = createResultStore({ resultView: 'deformation' })
+    store.caseTypeOf = () => caseType
+    const map = byId(createResultCommands({ store }))
+    const scale = map.get('struct.result.scale-mode')
+    const contour = map.get('struct.result.contour')
+    assert.equal(scale.enabled(), false, `${caseType} 的变形视图不应用放大倍数`)
+    assert.equal(scale.disabledReason(), zh('struct.result.scaleMode.disabled'))
+    assert.equal(contour.enabled(), true, `${caseType} 与位移共用着色`)
   }
 })
 

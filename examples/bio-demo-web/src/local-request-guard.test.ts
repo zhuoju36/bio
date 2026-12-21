@@ -108,9 +108,15 @@ test('Sec-Fetch-Site：same-origin / none 通过；cross-site / same-site 拒绝
   }
 })
 
-test('Content-Type：浏览器请求带 body 必须 JSON / 二进制；无 body 的 POST 不要求', () => {
+test('Content-Type：浏览器请求带 body 必须 JSON / 二进制 / WAV 音频；无 body 的 POST 不要求', () => {
   const origin = 'http://127.0.0.1:5173'
-  for (const contentType of ['application/json', 'application/json; charset=utf-8', 'application/octet-stream']) {
+  for (const contentType of [
+    'application/json',
+    'application/json; charset=utf-8',
+    'application/octet-stream',
+    'audio/wav',
+    'audio/wav; charset=binary',
+  ]) {
     const result = checkLocalMutationRequest({
       method: 'POST',
       pathname: '/api/system/update/restart',

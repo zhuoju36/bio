@@ -170,6 +170,7 @@ test('删除构件：新产生的无约束孤立节点随同一条命令清理�
 test('删除构件：有支座 / 已有孤立节点不被清理', () => {
   const store = createStore(baseDocument({ members: frameMembers(1) }))
   const [firstJoint, secondJoint] = store.membersV8()[0]!.joints
+  assert.ok(firstJoint !== undefined && secondJoint !== undefined)
   store.setJointSupport(firstJoint, { preset: 'fixed' })
   const preexistingIsolated = store.addJoint([20, 0, 0])
   const before = documentOf(store)
@@ -207,6 +208,7 @@ test('删除构件：与其它构件共享的节点保留，只有彻底断开�
 test('删除构件：清理节点时剥离节点荷载与编组节点成员，不留悬空引用', () => {
   const store = createStore(baseDocument({ members: frameMembers(1) }))
   const [firstJoint] = store.membersV8()[0]!.joints
+  assert.ok(firstJoint !== undefined)
   const groupId = store.addGroupV8({
     kind: 'group',
     name: '端点组',

@@ -87,8 +87,11 @@ test('plate：真机求解，反力 ΣRz = −q·A（相对 1e-9），且端力�
 
   const workbench = createTestWorkbench(modulePath)
   const response = await solveRequest(workbench, { workspace: 'plate' })
-  const solved = response.cases.find((item) => item.name === '面荷载')
-  assert.ok(solved !== undefined, '应解出「面荷载」工况')
+  const entry = response.cases['面荷载']
+  if (entry === undefined || entry.kind !== 'static') {
+    assert.fail('应解出静力工况「面荷载」')
+  }
+  const solved = entry
 
   // 平衡：−q·A = −(−10 000 N/m²) × 16 m² = 160 000 N（反力与荷载反号）。
   const expected = 10_000 * 16

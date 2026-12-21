@@ -66,6 +66,8 @@ export const WIRE_STYLE = Object.freeze({
   inactive: Object.freeze([0.025, 0.041, 0.063]),
   plate: Object.freeze([0.159, 0.292, 0.462]),
   plateSelected: Object.freeze([0.072, 0.54, 1]),
+  /** 只导荷面（behavior='none'）的轮廓色：中性灰，区别于壳/板的蓝色。 */
+  loadOnly: Object.freeze([0.254, 0.279, 0.305]),
   node: Object.freeze([0.347, 0.578, 0.807]),
   nodeSelected: Object.freeze([0.2, 0.72, 1]),
   support: Object.freeze([0.254, 0.31, 0.366]),
@@ -337,8 +339,8 @@ function plateColorContext(options) {
   const selectedSet = hasSet ? toIdSet(source.selectedIds) : null
   const selectedId = Number.isFinite(source.selectedId) ? source.selectedId : null
   const inactive = toIdSet(source.inactiveIds)
-  // 按组着色（P7.3）：面构件的轮廓色同样按组取色；优先级与构件线段一致
-  // （未激活 > 选中 > 组色 > 维度默认色）。
+  // 按组着色（P7.3）：面构件的轮廓色同样按组取色；只导荷面固定用灰色，
+  // 优先级为 未激活 > 选中 > 只导荷灰 > 组色 > 维度默认色。
   const groupColors =
     source.groupColors !== null &&
     source.groupColors !== undefined &&
@@ -363,9 +365,11 @@ function colorOfPlate(id, plate, context) {
     ? WIRE_STYLE.inactive
     : selected
       ? WIRE_STYLE.plateSelected
-      : Array.isArray(groupColor) && groupColor.length >= 3
-        ? groupColor
-        : WIRE_STYLE.plate
+      : plate.loadOnly === true
+        ? WIRE_STYLE.loadOnly
+        : Array.isArray(groupColor) && groupColor.length >= 3
+          ? groupColor
+          : WIRE_STYLE.plate
 }
 
 /**
@@ -462,8 +466,8 @@ export function wirePlateOutlineGeometry(plates, options = {}) {
  * 变化只改 `geometry.attributes.color.array` 再置 `needsUpdate`。7 万块板
  * 的模型不必在每次选择变化时重新分配 position/index/几何。
  *
- * 颜色口径与 `wirePlateOutlineGeometry` 完全一致（未激活 > 选中 > 组色 >
- * 默认板色；`selectedIds` 优先于旧的 `selectedId`；3/4 角点混排）。
+ * 颜色口径与 `wirePlateOutlineGeometry` 完全一致（未激活 > 选中 > 只导荷灰 >
+ * 组色 > 默认板色；`selectedIds` 优先于旧的 `selectedId`；3/4 角点混排）。
  *
  * @param {Float32Array} target `geometry.attributes.color.array`
  * @param {readonly object[]} plates 与建几何时**同一份**描述符数组
@@ -488,7 +492,13 @@ export function writeWirePlateColors(target, plates, options = {}) {
   return written
 }
 
-/** 支座基座标记的几何尺度：节点下方一个小方块 + 两条斜腿（全是线）。 */
+/**
+ * 支座基座标记的几何尺度：节点下方一个小方块 + 两条斜腿（全是线）。
+ *
+ * 底座正方形边长 = `SUPPORT_SQUARE × unit`。塔高取半对角线（`half × √2`），
+ * 使斜腿（底角 → 节点）与底面的夹角为 45°；用户 2026-12-21 裁决"四棱锥的高
+ * 小一点，斜边与底面夹角 45°"。旧值 1.2u 会让四条棱看起来像瘦高锥。
+ */
 const SUPPORT_SQUARE = 0.5
 
 /** 线框里逐自由度符号的轴色（与实体 `palette.axisX/Y/Z` 同色）。 */
@@ -523,7 +533,8 @@ export function wireSupportGeometry(restraints, coordsByNodeId, unit) {
       : () => undefined
   const scale = Number.isFinite(unit) && unit > 0 ? unit : 0.3
   const half = scale * SUPPORT_SQUARE * 0.5
-  const height = scale * 1.2
+  // 底面半对角线 = half × √2；45° 要求高 = 半对角线。
+  const height = half * Math.SQRT2
   const baseColor = WIRE_STYLE.support
 
   const points = []

@@ -8,30 +8,19 @@
  * 调用方）。用户看不到「风载」「基本组合」，而且界面**没有任何提示**说还有
  * 别的结果。这个下拉把"结果里有哪几条、现在看的是哪一条"变成可见操作。
  *
- * ## 选项从哪来（P3：按状态过滤；P47：补上时程工况）
+ * ## 选项从哪来
  *
- * 两处来源，按"先静力/组合、再时程"的稳定顺序拼接：
- *
- *  1. 工作台快照 `state.run.result.cases` 的键：工况与组合在**结果层**是同一类
- *     实体（每个键对应一份位移/反力），所以一个下拉就够了；
- *  2. 文档 `loadCases` 里 `type === 'time-history'` 且 `statuses[name] ===
- *     'finished'` 的工况。时程结果**不在 `result.cases` 里**（cases 只放静力/
- *     组合；时程结果在 `result.timeHistories[工况名]`），旧实现只读 cases，
- *     于是两条时程工况的结果都进不了这个下拉。
+ * ADR-0074 的结果契约里，`run.result.cases` 是每工况判断联合：静力、非线性、
+ * 模态、屈曲、时程都按工况名在这里；`run.result.combinations` 独立成表。
+ * 选择器把两者合成一个列表，不再有 `modalCases` / `bucklingCases` /
+ * `timeHistories` 之类的旁路来源。
  *
  * 文档里的 `loadCases` / `loadCombinations` 同时用来给标签加类型后缀：
- * `恒载 · 工况`、`基本组合 · 组合`、`TH-1 · 工况`；文档缺失或名字对不上时
- * **只显示名字**，不猜类型。
+ * `恒载 · 工况`、`基本组合 · 组合`；文档缺失或名字对不上时只显示名字。
  *
- * **只有 `statuses[name] === 'finished'` 的工况才进列表**（ADR-0024 §2）：
- * 未运行 / 无法启动 / 未完成的工况没有可看的位移场，把它们列出来会让人以为
- * "选一条就能看"。组合没有状态表条目——只有分项全部完成时才会产生结果，
- * 所以按"结果里有没有它"判断即可。**时程工况没有"结果里有没有它"这个信号**，
- * 只能靠状态表，所以状态表缺失时**不列时程工况**（不猜"可能完成了"）；
- * 未完成的原因仍在工况树 / 按钮 tooltip 里可见。
- *
- * 没有 `statuses`（旧宿主 / 手工夹具）时**静力/组合退回不过滤**：状态表是新增
- * 的桥接字段，缺失时"不知道状态"不等于"全都没完成"，空掉整个下拉比保留列表更糟。
+ * **只有 `statuses[name] === 'finished'` 的工况才进列表**：未运行 / 无法启动 /
+ * 未完成的工况没有可看的结果。组合没有状态表条目——只有结果表里存在才列。
+ * 没有状态表时（旧宿主 / 手工夹具）不按状态过滤，避免把整个下拉清空。
  *
  * ## 过期 / 未求解
  *
@@ -59,7 +48,7 @@ export const CASE_COMMAND_TAB = 'result'
 export const CASE_COMMAND_GROUP = 'case'
 /** 分组标题（函数）：切语言后由 `refresh()` 现算，不在注册时冻结。 */
 export const CASE_COMMAND_GROUP_LABEL = () => t('workbench.group.case')
-export const CASE_COMMAND_ORDER = 90
+export const CASE_COMMAND_ORDER = 5
 
 /** 结果层两条实体在标签里的后缀。 */
 export const CASE_KIND_LABEL_KEYS = Object.freeze({
@@ -83,27 +72,6 @@ function caseNamesOf(list) {
   for (const item of list) {
     if (item === null || typeof item !== 'object') continue
     if (typeof item.name === 'string' && item.name !== '') names.add(item.name)
-  }
-  return names
-}
-
-/**
- * 文档里声明为时程的工况名（按文档顺序；畸形条目跳过）。
- *
- * 顺序固定为**文档声明顺序**：状态表的键序由编排层按处理顺序生成，两次求解
- * 之间可能因并发/续算链变化，而文档顺序是用户能看到的稳定依据。
- *
- * @param {unknown} document
- * @returns {string[]}
- */
-function timeHistoryCaseNamesOf(document) {
-  const cases = document !== null && typeof document === 'object' ? document.loadCases : undefined
-  if (!Array.isArray(cases)) return []
-  const names = []
-  for (const loadCase of cases) {
-    if (loadCase === null || typeof loadCase !== 'object') continue
-    if (loadCase.type !== 'time-history') continue
-    if (typeof loadCase.name === 'string' && loadCase.name !== '') names.push(loadCase.name)
   }
   return names
 }
@@ -146,23 +114,32 @@ export function caseEntries(run, document) {
   )
 
   // 选项顺序 = **文档里的工况顺序**（恒载 / 活载 / 风…），不是求解器返回顺序。
-  //
-  // 为什么：一次"全部求解"会先算屈曲参考（它是屈曲分析的依赖工况），
-  // `result.cases` 的第一条往往是它；按结果顺序排会让下拉默认停在"屈曲参考"，
-  // 而视口的默认回退已经按文档顺序选恒载——两边不一致，而且用户认得的顺序
-  // 本来就是文档里的工况表。结果里有、文档里没有的（组合 / 旧文档残留）排在
-  // 文档工况之后，仍按结果顺序。
-  const resultNames = Object.keys(casesRecord).filter(
-    (name) => typeof name === 'string' && name !== '',
-  )
-  const documentCaseOrder = Array.isArray(document?.loadCases)
-    ? document.loadCases
-        .map((item) => (item !== null && typeof item === 'object' && typeof item.name === 'string' ? item.name : undefined))
-        .filter((name) => name !== undefined)
-    : []
+  // 文档的 loadCases 先按顺序排，再排 loadCombinations；结果里、文档里没有的
+  // 条目排在最后，仍按结果顺序。
+  const combinations = review?.combinations
+  const resultNames = [
+    ...Object.keys(casesRecord),
+    ...(combinations !== null && combinations !== undefined && typeof combinations === 'object'
+      ? Object.keys(combinations)
+      : []),
+  ].filter((name) => typeof name === 'string' && name !== '')
+
   const orderedNames = []
-  for (const name of documentCaseOrder) {
-    if (resultNames.includes(name) && !orderedNames.includes(name)) orderedNames.push(name)
+  if (Array.isArray(document?.loadCases)) {
+    for (const item of document.loadCases) {
+      if (item === null || typeof item !== 'object' || typeof item.name !== 'string') continue
+      if (resultNames.includes(item.name) && !orderedNames.includes(item.name)) {
+        orderedNames.push(item.name)
+      }
+    }
+  }
+  if (Array.isArray(document?.loadCombinations)) {
+    for (const item of document.loadCombinations) {
+      if (item === null || typeof item !== 'object' || typeof item.name !== 'string') continue
+      if (resultNames.includes(item.name) && !orderedNames.includes(item.name)) {
+        orderedNames.push(item.name)
+      }
+    }
   }
   for (const name of resultNames) {
     if (!orderedNames.includes(name)) orderedNames.push(name)
@@ -186,17 +163,6 @@ export function caseEntries(run, document) {
     entries.push({ value: name, label })
   }
 
-  // 时程工况：结果不在 cases 里，靠"文档声明 + 状态 finished"补进来。
-  // 与静态工况同一口径——只有 finished 才可选；未完成的原因在工况树 / tooltip。
-  if (statuses !== undefined) {
-    const listed = new Set(entries.map((entry) => entry.value))
-    for (const name of timeHistoryCaseNamesOf(document)) {
-      if (statuses[name] !== 'finished') continue
-      // 防御：时程结果不该同时进 cases，但真出现时只保留一条选项。
-      if (listed.has(name)) continue
-      entries.push({ value: name, label: `${name} · ${t(CASE_KIND_LABEL_KEYS.loadCase)}` })
-    }
-  }
   return entries
 }
 
@@ -214,10 +180,7 @@ export const CASE_SELECTOR_TITLE = () => t('workbench.case.selector-title')
  *
  * `stale` 优先于"没有 run"：store 的契约里过期时 `result()` 可能直接返回
  * undefined，此时用户最需要看到的是「结果已过期」而不是「尚未求解」。
- *
- * 模态 / 屈曲是**整体特征值分析**，结果里没有工况（`cases` 为空是正常状态）：
- * 这里给出具体原因，而不是笼统的"结果里没有工况或组合"——后者会让用户以为
- * 求解出了问题，实际是这类分析本来就不按工况给出结果。
+ * 只要结果表里还有工况/组合就返回 `null`；`cases` 为空时按钮由选项数禁用。
  *
  * @param {object|undefined|null} state 工作台 store 快照
  * @returns {string|null}
@@ -226,26 +189,6 @@ export function caseAvailability(state) {
   if (state === null || state === undefined || typeof state !== 'object') return '尚未求解'
   if (state.stale === true) return '结果已过期，请重新求解'
   if (state.run === null || state.run === undefined) return '尚未求解'
-  const result = state.run.result
-  if (result !== null && typeof result === 'object') {
-    // **只有"结果里确实没有工况/组合"时**才说"本次是模态/屈曲分析"。
-    // 一次"全部求解"通常同时产出静力工况 + 模态 + 屈曲（屈曲参考本身就是
-    // 一条静力工况），此时 cases 非空、下拉必须可用；旧实现见到 modal /
-    // buckling 就禁用下拉，用户看着屈曲参考的变形却切不到恒载/风载。
-    const caseCount =
-      (result.cases !== null && typeof result.cases === 'object'
-        ? Object.keys(result.cases).length
-        : 0) +
-      (result.combinations !== null && typeof result.combinations === 'object'
-        ? Object.keys(result.combinations).length
-        : 0)
-    if (caseCount === 0 && result.modal !== undefined && result.modal !== null) {
-      return '本次为模态分析：结果不按工况 / 组合给出'
-    }
-    if (caseCount === 0 && result.buckling !== undefined && result.buckling !== null) {
-      return '本次为屈曲分析：结果不按工况 / 组合给出'
-    }
-  }
   return null
 }
 

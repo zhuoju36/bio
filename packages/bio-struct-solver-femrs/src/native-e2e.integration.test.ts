@@ -499,6 +499,15 @@ test('原生 e2e：linear / modal / buckling / p-delta / nonlinear / arc-length 
       assert.equal(nonlinearOutcome.nonlinear.converged, true)
       assert.ok((nonlinearOutcome.nonlinear.displacements[8] ?? 0) < 0)
       assert.ok(nonlinearOutcome.nonlinear.stepIterations.length >= 1)
+      assert.ok(
+        Array.isArray(nonlinearOutcome.nonlinear.stepHistory) &&
+          nonlinearOutcome.nonlinear.stepHistory.length === nonlinearOutcome.nonlinear.loadSteps,
+        '原生侧车必须导出逐荷载步位移（stepHistory）',
+      )
+      assert.equal(
+        nonlinearOutcome.nonlinear.stepHistory?.at(-1)?.displacements.length,
+        nonlinearOutcome.nonlinear.displacements.length,
+      )
       assert.ok(nonlinearOutcome.result.globalEndForces !== undefined)
     }
 

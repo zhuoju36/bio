@@ -314,8 +314,9 @@ function registerDefinitionCommands(api, source, disposers) {
       group: 'section',
       groupLabel: () => t('workbench.group.section'),
       // 用户需求 3：框架 / 面页签的分组顺序统一为
-      // **截面(10) → 绘制(20) → 指定(30) → 视图(40)**。
-      // 数值来自 `object-tab-order.js`，不靠注册顺序；「绘制」「视图」由
+      // **截面(10) → 绘制(20) → 指定(30)**。视图按钮组已集中到视图页签
+      // （节点 / 框架与索 / 面 / 体块），对象页签不再保留「视图」组。
+      // 数值来自 `object-tab-order.js`，不靠注册顺序；「绘制」由
       // `bio-plugin-struct` 注册，本包只用 10 与 30–39 的槽位。
       order: SECTION_GROUP_ORDER,
       icon: SECTION_ICON,
@@ -1031,7 +1032,7 @@ export const workbenchClient = {
     // 这里不再注册功能区按钮；动作实现仍在 model-lock.js（见下面的状态项）。
     registerDefinitionCommands(api, source, disposers)
 
-    // 需求 8：「释放」开关（框架页签「视图」组）。本插件只负责按钮与窗口事件，
+    // 需求 8：「释放」开关（视图页签「框架与索」组）。本插件只负责按钮与窗口事件，
     // 渲染与状态在视口（`bio:struct-show-releases` / `detail = { visible }`）。
     const releaseDisplay = createReleaseDisplayCommand({ api })
     registerRibbonCommands(api, [releaseDisplay.command], { label: '释放显示', disposers })

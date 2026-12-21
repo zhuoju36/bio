@@ -83,7 +83,7 @@ export const workbenchMessages = {
     'workbench.case.kind.load-case': '工况',
     'workbench.case.kind.combination': '组合',
     'workbench.case.kind.stage': '阶段',
-    'workbench.case.selector-title': '工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）',
+    'workbench.case.selector-title': '工况 / 组合（只列已完成且有结果的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）',
     'workbench.group.file': '文件',
     'workbench.group.import': '导入',
     'workbench.group.export': '导出',
@@ -102,8 +102,8 @@ export const workbenchMessages = {
     'workbench.group.solve': '求解',
     'workbench.group.check': '检查',
     'workbench.group.case': '工况',
-    // 框架 / 面页签的「视图」组（需求 3 的四组之一；显示类按钮由
-    // `bio-plugin-struct` 注册，本包只加「释放」开关）。
+    // 对象页签的旧「视图」组名；显示类按钮与释放开关已集中到视图页签，
+    // 这里保留词条给旧引用。
     'workbench.group.view': '视图',
     // 框架端部释放标记开关（需求 8）。标题不带 ✓：按下态由功能区勾选槽表达。
     'workbench.view.releases': '释放',
@@ -652,7 +652,7 @@ export const workbenchMessages = {
     'workbench.tree.empty-constraints': '没有刚性楼面假定，也没有两节点连接（按柔性楼面计算）。',
     'workbench.tree.empty-prestress': '当前文档没有预应力样式。',
     'workbench.tree.empty-stages': '文档没有定义施工阶段（按一次成型分析）。',
-    'workbench.tree.empty-everything': '文档里没有构件、节点或支座。',
+    'workbench.tree.empty-everything': '文档里没有构件或节点。',
     'workbench.tree.empty-patterns': '没有荷载样式。',
     'workbench.tree.empty-cases': '没有荷载工况。',
     'workbench.tree.empty-combinations': '没有荷载组合。',
@@ -713,7 +713,7 @@ export const workbenchMessages = {
     'workbench.tree.empty-frame-sections-hint': '在「框架 → 框架截面…」里新建',
     'workbench.tree.empty-surface-sections-hint': '在「面 → 面截面…」里新建',
     'workbench.tree.empty-materials-hint': '在「定义 → 材料…」里新建',
-    'workbench.tree.definition-usage': '被 {count} 根引用',
+    'workbench.tree.definition-usage': '被 {count} 次引用',
     'workbench.tree.definition-unused': '未被引用',
     'workbench.tree.definition-title': '{label} · {usage}：{members}{more}',
     'workbench.tree.definition-title-empty': '{label} · {usage}',
@@ -1253,6 +1253,8 @@ export const workbenchMessages = {
       '{total} 个成员（构件 {members} · 连接 {links} · 节点 {nodes}）',
     'workbench.tree.empty-groups': '文档里没有通用编组 · 选中构件后点「新建编组」',
     'workbench.tree.group-missing-notice': '这个编组已不在文档中（可能已被删除），请重新选择。',
+    'workbench.tree.selection-intersection-empty':
+      '所选条件的交集为空：没有同时满足这些编组 / 截面 / 材料的节点或构件。',
     'workbench.tables.group-filter': '编组「{label}」（{count} 根）',
     'workbench.tables.empty-group-title': '该编组没有成员',
     'workbench.tables.empty-group-hint': '清除过滤后可看到全部构件；也可以把构件加入这个编组。',
@@ -2849,6 +2851,8 @@ export const workbenchMessages = {
     'workbench.assign.command.orientation': '局部轴',
     'workbench.assign.command.segments': '细分',
     'workbench.assign.command.taper': '变截面',
+    'workbench.assign.command.reverse-connection': '反转连接',
+    'workbench.assign.command.reverse-surface-axes': '反转局部轴',
     'workbench.assign.command.link-stiffness': '刚度',
     'workbench.assign.command.surface-section': '截面',
     'workbench.assign.command.solid-section': '截面',
@@ -2877,6 +2881,7 @@ export const workbenchMessages = {
       '预应变必须 > −1：无应力长度 L0·(1+ε0) 在 ε0 ≤ −1 时为 0 或负。',
     'workbench.assign.cablePrestrain.done': '已把 {count} 根索的预应变设为 {value}。',
     'workbench.assign.disabled.frame': '先选择框架构件。',
+    'workbench.assign.disabled.frame-cable': '先选择框架或索构件。',
     'workbench.assign.disabled.surface': '先选择面构件。',
     'workbench.assign.disabled.solid': '先选择体块构件。',
     'workbench.assign.disabled.cable': '先选择索构件（框架与索是两类对象）。',
@@ -2896,6 +2901,9 @@ export const workbenchMessages = {
     'workbench.assign.submitting': '正在写入…',
     'workbench.assign.failed': '服务端拒绝了本次指定，但没有给出可读原因。',
     'workbench.assign.failed-with': '指定失败：{message}',
+    'workbench.assign.reverse.surface.done': '已反转 {count} 个面的局部轴。',
+    'workbench.assign.reverse.connection.done': '已反转 {count} 个框架/索的连接方向。',
+    'workbench.assign.reverse.failed': '反转失败：{message}',
     'workbench.assign.no-fetch': '当前环境没有 fetch，无法写文档。',
     'workbench.assign.network-error': '写入失败（网络错误）：{message}',
     'workbench.assign.http-error': '写入失败（HTTP {status}），服务端没有给出可读原因。',
@@ -3326,7 +3334,7 @@ export const workbenchMessages = {
     'workbench.case.kind.load-case': 'Case', // needs-review
     'workbench.case.kind.combination': 'Combination', // needs-review
     'workbench.case.kind.stage': 'Stage', // needs-review
-    'workbench.case.selector-title': 'Case / combination (only cases that are **finished and have results** are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason)', // needs-review
+    'workbench.case.selector-title': 'Case / combination (only cases that are finished and have results are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason)', // needs-review
     'workbench.group.file': 'File', // needs-review
     'workbench.group.import': 'Import', // needs-review
     'workbench.group.export': 'Export', // needs-review
@@ -3686,7 +3694,7 @@ export const workbenchMessages = {
     'workbench.tree.empty-constraints': 'No rigid floor assumption and no two-node links (calculated as a flexible floor).', // needs-review
     'workbench.tree.empty-prestress': 'The current document has no prestress patterns.', // needs-review
     'workbench.tree.empty-stages': 'The document defines no construction stages (analysed in a single pass).', // needs-review
-    'workbench.tree.empty-everything': 'No members, nodes or supports in the document.', // needs-review
+    'workbench.tree.empty-everything': 'No members or nodes in the document.', // needs-review
     'workbench.tree.empty-patterns': 'No load patterns.', // needs-review
     'workbench.tree.empty-cases': 'No load cases.', // needs-review
     'workbench.tree.empty-combinations': 'No load combinations.', // needs-review
@@ -3746,7 +3754,7 @@ export const workbenchMessages = {
     'workbench.tree.empty-frame-sections-hint': 'Create one in Frames → Frame sections…', // needs-review
     'workbench.tree.empty-surface-sections-hint': 'Create one in Surfaces → Surface sections…', // needs-review
     'workbench.tree.empty-materials-hint': 'Create one in Define → Material…', // needs-review
-    'workbench.tree.definition-usage': 'Referenced by {count} members', // needs-review
+    'workbench.tree.definition-usage': 'Referenced {count} times', // needs-review
     'workbench.tree.definition-unused': 'Not referenced', // needs-review
     'workbench.tree.definition-title': '{label} · {usage}: {members}{more}', // needs-review
     'workbench.tree.definition-title-empty': '{label} · {usage}', // needs-review
@@ -4257,6 +4265,8 @@ export const workbenchMessages = {
       '{total} members (members {members} · links {links} · nodes {nodes})', // needs-review
     'workbench.tree.empty-groups': 'No generic groups in this document · select members and click "New group"', // needs-review
     'workbench.tree.group-missing-notice': 'This group is no longer in the document (it may have been deleted); select it again.', // needs-review
+    'workbench.tree.selection-intersection-empty':
+      'The selected groups / sections / materials have no nodes or members in common.', // needs-review
     'workbench.tables.group-filter': 'Group "{label}" ({count} members)', // needs-review
     'workbench.tables.empty-group-title': 'This group has no members', // needs-review
     'workbench.tables.empty-group-hint': 'Clear the filter to see all members, or add members to this group.', // needs-review
@@ -5840,6 +5850,8 @@ export const workbenchMessages = {
     'workbench.assign.command.orientation': 'Local axes', // needs-review
     'workbench.assign.command.segments': 'Segments', // needs-review
     'workbench.assign.command.taper': 'Variable section…', // needs-review
+    'workbench.assign.command.reverse-connection': 'Reverse connection', // needs-review
+    'workbench.assign.command.reverse-surface-axes': 'Reverse local axes', // needs-review
     'workbench.assign.command.link-stiffness': 'Stiffness', // needs-review
     'workbench.assign.command.surface-section': 'Area section…', // needs-review
     'workbench.assign.command.solid-section': 'Section', // needs-review
@@ -5868,6 +5880,7 @@ export const workbenchMessages = {
       'Prestrain must be > -1: the unstressed length L0*(1+ε0) would be zero or negative.', // needs-review
     'workbench.assign.cablePrestrain.done': 'Set prestrain of {count} cables to {value}.', // needs-review
     'workbench.assign.disabled.frame': 'Select frame members (beams / columns / braces) first.', // needs-review
+    'workbench.assign.disabled.frame-cable': 'Select frame or cable members first.', // needs-review
     'workbench.assign.disabled.surface': 'Select area members (slabs / walls) first.', // needs-review
     'workbench.assign.disabled.solid': 'Select solid members first.', // needs-review
     'workbench.assign.disabled.cable': 'Select cable members first (frames and cables are different objects).', // needs-review
@@ -5887,6 +5900,9 @@ export const workbenchMessages = {
     'workbench.assign.submitting': 'Writing…', // needs-review
     'workbench.assign.failed': 'The server rejected this assignment without a readable reason.', // needs-review
     'workbench.assign.failed-with': 'Assignment failed: {message}', // needs-review
+    'workbench.assign.reverse.surface.done': 'Reversed local axes of {count} areas.', // needs-review
+    'workbench.assign.reverse.connection.done': 'Reversed connection direction of {count} frames/cables.', // needs-review
+    'workbench.assign.reverse.failed': 'Reverse failed: {message}', // needs-review
     'workbench.assign.no-fetch': 'This host has no fetch; the document cannot be written.', // needs-review
     'workbench.assign.network-error': 'Write failed (network error): {message}', // needs-review
     'workbench.assign.http-error': 'Write failed (HTTP {status}) with no readable server reason.', // needs-review

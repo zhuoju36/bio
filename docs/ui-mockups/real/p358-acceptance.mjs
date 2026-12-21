@@ -484,10 +484,10 @@ try {
     String(wheelDistance),
   )
 
-  // 恢复一个稳定视角（右键旋转会累积）。
+  // 恢复一个稳定视角（右键旋转会累积）；还原视图已不再重置相机，这里显式 fit。
   await page.evaluate(async () => {
     const mod = await import('/plugins/bio-plugin-struct/viewport.js')
-    mod.viewportCommands.resetView()
+    mod.viewportCommands.fit()
   })
   await wait(800)
 
@@ -603,20 +603,27 @@ try {
     JSON.stringify(afterFirstClick.draw),
   )
 
-  await clickCanvas(points.target)
+  // 属性浮窗在起手前已经打开；先移到目标但不点击，检查长度字段跟随光标。
+  const targetX = box.x + points.target.x
+  const targetY = box.y + points.target.y
+  await page.mouse.move(targetX, targetY)
+  await wait(200)
   const dialogInfo = await page.evaluate(() => {
     const visible = [...document.querySelectorAll('.bio-vdraw-dialog')].filter(
       (node) => getComputedStyle(node).display !== 'none',
     )
-    return visible.map((node) => ({
-      text: (node.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 80),
-      length: node.querySelector('input[type="number"]')?.value ?? null,
-    }))
+    return visible.map((node) => {
+      const numbers = [...node.querySelectorAll('input[type="number"]')]
+      return {
+        text: (node.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 80),
+        length: numbers[numbers.length - 1]?.value ?? null,
+      }
+    })
   })
   const expectedLength = Math.hypot(6.1234, 3.6).toFixed(3)
   expect(
     dialogInfo.length === 1 && dialogInfo[0].length === expectedLength,
-    'P358-26 构件参数对话框预填毫米级长度（7.103…）',
+    'P358-26 构件属性浮窗的长度字段跟随光标（7.103…）',
     JSON.stringify(dialogInfo),
   )
 
@@ -626,7 +633,7 @@ try {
       response.request().method() === 'POST',
     { timeout: 30_000 },
   )
-  await page.locator('.bio-vdraw-dialog:visible button:has-text("确定")').first().click()
+  await page.mouse.click(targetX, targetY)
   const memberResponse = await memberRequest
   const memberBody = await memberResponse.json()
   expect(
@@ -635,6 +642,8 @@ try {
     String(memberResponse.status()),
   )
   await wait(2000)
+  await page.keyboard.press('Escape')
+  await wait(300)
 
   const afterDraw = await readState(page)
   // document 是 v7：端点坐标按 `members[].joints` → `joints[].coords` 读。

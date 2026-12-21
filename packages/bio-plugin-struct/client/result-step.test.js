@@ -3,25 +3,21 @@
  *
  * 钉住的决策点：
  *
- *  1. `timeHistories` 的读侧归一化：缺 `displacements` 是**合法**（体积保护），
- *     空对象 / 非对象 → `null`；
- *  2. 时程帧数 = `displacements.length`；被截断（`truncated`）时**没有**可画帧；
- *  3. 工况类型 → 可选步数：线性静力 1 步、时程 `steps+1` 步、非线性 1 步
- *     且带「仅末态」原因；模态走阶次；内力/应力视图禁用并说明；
- *  4. 选项标签：时程带 `t = k×dt`，静力是「第 1 步（终态）」；
- *  5. 非法下拉值不落到 store。
+ *  1. 时程帧数 = `displacements.length`；被截断（`truncated`）时**没有**可画帧；
+ *  2. 工况类型 → 可选步数：线性静力 1 步、时程 `steps+1` 步、非线性 1 步
+ *     且带「仅末态」原因；模态走阶次；
+ *  3. 选项标签：时程带 `t = k×dt`，静力是「第 1 步（终态）」；
+ *  4. 非法下拉值不落到 store。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  normalizeTimeHistories,
   parseStepValue,
   stepAvailability,
   stepTimeText,
   timeHistoryFrameCount,
   timeHistoryFramesOf,
-  timeHistoryOf,
 } from './result-step.js'
 
 const HISTORY = {
@@ -44,49 +40,6 @@ const MODAL = {
   converged: true,
 }
 
-/* ────────────────────────────── 归一化 ────────────────────────────── */
-
-test('normalizeTimeHistories：保留合法条目；空/非对象返回 null', () => {
-  assert.equal(normalizeTimeHistories(undefined), null)
-  assert.equal(normalizeTimeHistories(null), null)
-  assert.equal(normalizeTimeHistories([]), null)
-  assert.equal(normalizeTimeHistories({}), null)
-  assert.equal(normalizeTimeHistories({ 时程: 'bad' }), null)
-
-  const normalized = normalizeTimeHistories(HISTORY)
-  assert.ok(normalized !== null)
-  const entry = normalized['时程']
-  assert.equal(entry.dt, 0.01)
-  assert.equal(entry.steps, 2)
-  assert.equal(entry.displacements.length, 3)
-  // 畸形帧被丢掉；空帧表不会让整条历史消失（仍可只有 peak）。
-  const mixed = normalizeTimeHistories({
-    时程: { dt: 0.01, steps: 1, displacements: [[1], 'bad', null], peak: {} },
-  })
-  assert.equal(mixed['时程'].displacements.length, 1, '非数组帧被过滤')
-})
-
-test('normalizeTimeHistories：缺 displacements（截断）仍保留 dt/steps/peak 与原因', () => {
-  const normalized = normalizeTimeHistories({
-    时程: { dt: 0.02, steps: 500, truncated: true, truncatedReason: '过大', peak: { displacements: [1] } },
-  })
-  const entry = normalized['时程']
-  assert.equal(entry.truncated, true)
-  assert.equal(entry.truncatedReason, '过大')
-  assert.equal(entry.displacements, undefined)
-  assert.equal(timeHistoryFrameCount(entry), 501, '帧数仍按 steps+1 说明请求了多少步')
-  assert.equal(timeHistoryFramesOf(entry), null, '截断时没有可画帧')
-})
-
-test('timeHistoryOf：按工况名取；缺名字/坏表返回 null', () => {
-  const map = normalizeTimeHistories(HISTORY)
-  assert.equal(timeHistoryOf(map, '时程')?.dt, 0.01)
-  assert.equal(timeHistoryOf(map, '恒载'), null)
-  assert.equal(timeHistoryOf(map, ''), null)
-  assert.equal(timeHistoryOf(map, undefined), null)
-  assert.equal(timeHistoryOf(null, '时程'), null)
-})
-
 test('timeHistoryFrameCount / timeHistoryFramesOf / stepTimeText', () => {
   const history = HISTORY['时程']
   assert.equal(timeHistoryFrameCount(history), 3)
@@ -100,24 +53,60 @@ test('timeHistoryFrameCount / timeHistoryFramesOf / stepTimeText', () => {
 
 /* ──────────────────────────── 可用性 ──────────────────────────── */
 
-test('stepAvailability：振型视图 = 模态阶次；没有 modal 时禁用并给原因', () => {
-  const ok = stepAvailability({ resultView: 'mode', modal: MODAL })
-  assert.deepEqual(ok, { kind: 'mode', count: 2, reason: null })
-  const none = stepAvailability({ resultView: 'mode', modal: null })
+const BUCKLING = {
+  factors: [3.1, 8.2],
+  modes: [[1], [2]],
+  referenceCase: '恒载',
+}
+
+test('stepAvailability：按当前工况类型给出阶次/步，不再用结果视图门控', () => {
+  assert.deepEqual(stepAvailability({ caseType: 'modal', modal: MODAL }), {
+    kind: 'mode',
+    modeKind: 'modal',
+    count: 2,
+    reason: null,
+  })
+  const none = stepAvailability({ caseType: 'modal', modal: null })
+  assert.equal(none.kind, 'mode')
+  assert.equal(none.modeKind, 'modal')
   assert.equal(none.count, 0)
   assert.match(none.reason, /没有模态数据/)
+
+  assert.deepEqual(stepAvailability({ caseType: 'buckling', buckling: BUCKLING }), {
+    kind: 'mode',
+    modeKind: 'buckling',
+    count: 2,
+    reason: null,
+  })
+  const noBuckling = stepAvailability({ caseType: 'buckling', buckling: null })
+  assert.equal(noBuckling.kind, 'mode')
+  assert.equal(noBuckling.modeKind, 'buckling')
+  assert.equal(noBuckling.count, 0)
+  assert.match(noBuckling.reason, /没有屈曲模态数据/)
+
+  assert.deepEqual(
+    stepAvailability({
+      caseType: 'modal',
+      modal: MODAL,
+    }),
+    {
+      kind: 'mode',
+      modeKind: 'modal',
+      count: 2,
+      reason: null,
+    },
+    '内力视图里也应按当前模态工况给出阶次，选中后再切回变形视图',
+  )
 })
 
 test('stepAvailability：时程工况按帧数；截断 / 缺结果给可操作原因', () => {
   const time = stepAvailability({
-    resultView: 'deformation',
     caseType: 'time-history',
     timeHistory: HISTORY['时程'],
   })
-  assert.deepEqual(time, { kind: 'time', count: 3, reason: null })
+  assert.deepEqual(time, { kind: 'time', modeKind: null, count: 3, reason: null })
 
   const missing = stepAvailability({
-    resultView: 'deformation',
     caseType: 'time-history',
     timeHistory: null,
   })
@@ -125,56 +114,69 @@ test('stepAvailability：时程工况按帧数；截断 / 缺结果给可操作�
   assert.match(missing.reason, /没有时程结果/)
 
   const truncated = stepAvailability({
-    resultView: 'deformation',
     caseType: 'time-history',
     timeHistory: { dt: 0.01, steps: 500, truncated: true, truncatedReason: '数据过大（3 MB）' },
   })
+  assert.equal(truncated.kind, 'time')
   assert.equal(truncated.count, 0)
   assert.equal(truncated.reason, '数据过大（3 MB）')
 
   const truncatedNoReason = stepAvailability({
-    resultView: 'deformation',
     caseType: 'time-history',
     timeHistory: { dt: 0.01, steps: 500, truncated: true },
   })
   assert.match(truncatedNoReason.reason, /时程结果过大/)
 })
 
-test('stepAvailability：文档还没到时，只要当前工况有逐帧历史就按时程处理（求解先于快照）', () => {
-  const availability = stepAvailability({
-    resultView: 'deformation',
-    caseType: null,
-    timeHistory: HISTORY['时程'],
+test('stepAvailability：标准非线性静力有逐荷载步时列步；缺省/截断退回末态并说明', () => {
+  const nonlinearSteps = {
+    stepCount: 2,
+    steps: [
+      { loadFactor: 0.25, iterations: 1, displacements: [0.001] },
+      { loadFactor: 0.5, iterations: 2, displacements: [0.002] },
+    ],
+  }
+  assert.deepEqual(
+    stepAvailability({ caseType: 'nonlinear-static', nonlinearSteps }),
+    { kind: 'nonlinear', modeKind: null, count: 2, reason: null },
+  )
+  const missing = stepAvailability({ caseType: 'nonlinear-static' })
+  assert.equal(missing.kind, 'static')
+  assert.equal(missing.count, 1)
+  assert.match(missing.reason, /逐荷载步位移/)
+
+  const truncated = stepAvailability({
+    caseType: 'nonlinear-static',
+    nonlinearSteps: { stepCount: 2, truncated: true, truncatedReason: '超过体积上限' },
   })
-  assert.deepEqual(availability, { kind: 'time', count: 3, reason: null })
+  assert.equal(truncated.kind, 'static')
+  assert.equal(truncated.count, 1)
+  assert.equal(truncated.reason, '超过体积上限')
 })
 
 test('stepAvailability：线性静力 1 步（无原因）；非线性 1 步 + 仅末态原因', () => {
-  assert.deepEqual(
-    stepAvailability({ resultView: 'deformation', caseType: 'linear-static' }),
-    { kind: 'static', count: 1, reason: null },
-  )
+  assert.deepEqual(stepAvailability({ caseType: 'linear-static' }), {
+    kind: 'static',
+    modeKind: null,
+    count: 1,
+    reason: null,
+  })
   for (const caseType of ['nonlinear-static', 'arc-length', 'p-delta', 'pushover']) {
-    const availability = stepAvailability({ resultView: 'deformation', caseType })
+    const availability = stepAvailability({ caseType })
+    assert.equal(availability.kind, 'static')
     assert.equal(availability.count, 1, `${caseType} 只有末态`)
     assert.match(availability.reason, /只导出末态位移/)
   }
-  const staged = stepAvailability({ resultView: 'deformation', caseType: 'staged-construction' })
+  const staged = stepAvailability({ caseType: 'staged-construction' })
   assert.equal(staged.count, 1)
   assert.match(staged.reason, /施工阶段/)
 })
 
-test('stepAvailability：模态工况在变形视图要引导去振型；非变形/振型视图禁用', () => {
-  const modalCase = stepAvailability({ resultView: 'deformation', caseType: 'modal' })
-  assert.equal(modalCase.count, 0)
-  assert.match(modalCase.reason, /振型/)
-
-  for (const view of ['none', 'momentV', 'stress']) {
-    const availability = stepAvailability({ resultView: view, caseType: 'linear-static' })
-    assert.equal(availability.kind, 'none')
-    assert.equal(availability.count, 0)
-    assert.match(availability.reason, /变形与振型/)
-  }
+test('stepAvailability：静力工况在任意结果视图都能列出终态', () => {
+  assert.deepEqual(
+    stepAvailability({ caseType: 'linear-static' }),
+    { kind: 'static', modeKind: null, count: 1, reason: null },
+  )
 })
 
 /* ──────────────────────────── 选项 ──────────────────────────── */

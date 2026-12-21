@@ -1,15 +1,8 @@
 import { gzipSync } from 'node:zlib'
 
-import { firstOutcomeOfKind, staticResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
-  CaseResult,
-  ElementCatenaryForce,
-  ElementCatenaryShape,
-  ElementTensionMembraneForce,
   ProjectDocumentV8,
-  Provenance,
-  SolveResult,
 } from '@building-in-one/bio-struct-analysis'
 // 编排服务面的类型住在 workbench（`ctx.structAnalysis` 就是它）；`import type` 运行时被擦除，
 // 所以这里只表达"我要的是编排服务"，不引入对工作台实现的运行时依赖。
@@ -25,16 +18,8 @@ import type { DocumentOrigin, DocumentSession } from './current-document.ts'
 import { resolveCurrentDocument } from './current-document.ts'
 import { normalizeOpenDocument } from './document.ts'
 import type { WorkspaceProjectResolver } from './workspace-roots.ts'
-import { endDisplacementsOf } from './end-displacements.ts'
-import type { SolvedElementEndDisplacements } from './end-displacements.ts'
-import { endForcesOf } from './end-forces.ts'
-import type { SolvedLocalEndForces } from './end-forces.ts'
-import { solidStressSkipsOf, solidStressesOf } from './solid-stress.ts'
-import type { SolvedSolidStress } from './solid-stress.ts'
-import { bucklingResultOf, modalResultOf } from './modal-results.ts'
-import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
-import { serializeTimeHistories } from './time-history.ts'
-import type { SerializedTimeHistories } from './time-history.ts'
+import { serializeSolveResult } from './serialized-result.ts'
+import type { SerializedSolveResult } from './serialized-result.ts'
 
 /**
  * 演示的求解请求/响应：**服务端逻辑**，与 HTTP 分开，便于直接测试。
@@ -51,19 +36,6 @@ import type { SerializedTimeHistories } from './time-history.ts'
  * 服务端每次请求都重新 `open`，所以"这份结果对应哪份输入"永远由工作台回答，
  * 而不是由本文件记一个"上次算过"的布尔值（ADR-0017 §一）。
  */
-
-/**
- * 文档声明的屈曲参考工况（v4：`buckling` 工况的 `spec.referenceCase`）。
- *
- * 只接受非空字符串；坏文档按"没有声明"处理（参考工况只是结果面板的一行说明，
- * 缺了它会显示"未登记"，比丢掉整份结果好）。
- */
-function bucklingReferenceCaseOf(document: ProjectDocumentV8): string | undefined {
-  const loadCase = document.loadCases.find((candidate) => candidate.type === 'buckling')
-  return loadCase !== undefined && loadCase.type === 'buckling'
-    ? loadCase.spec.referenceCase
-    : undefined
-}
 
 /** 一次求解请求。 */
 export interface SolveRequest {
@@ -99,71 +71,6 @@ export interface SolveRequest {
   readonly caseName?: string
 }
 
-/**
- * 一个工况/组合的结果，已转成 JSON 友好的普通数组（`Float64Array` 不能直接序列化）。
- *
- * `localEndForces` **只在求解器给出端力时出现**：缺省 = "没算"，不是"内力为零"。
- * 补一张空表会把"没算"伪装成"内力为零"，下游内力图/应力云图就会画出一片零，
- * 这正是本项目一路坚持的"缺字段 ≠ 零"。
- *
- * `springForces` 同理**只在求解器给出弹簧反力时出现**：缺省 = "求解器没导出 /
- * 模型里没有弹簧反力这项"，不是"弹簧反力为零"。它与 `/api/struct/state` 的快照
- * 用同一口径（`struct-snapshot.ts` 的 `SerializedCaseResult.springForces`），
- * 客户端两处都按"键不存在 = 没有这项数据"处理。
- *
- * `elementEndDisplacements` 是**按需下发**的第三类可选表：适配层只在模型确实有
- * 端部释放、且走线性静力路径时填充它（无释放时节点位移就是端位移，不必多传
- * 12×单元数的数据）。它和端力表同构（`values/offsets/elementIds/bases/types`），
- * 但 `frame3d` 段是被释放分量回代后的**真实端位移**，画变形图必须用它。
- */
-export interface SolvedCase {
-  readonly name: string
-  readonly displacements: readonly number[]
-  readonly reactions: readonly number[]
-  /** 弹簧支座反力（`k·u`，结构→地面，与固定支座 `reactions` 反号）；缺省 = 没导出。 */
-  readonly springForces?: readonly number[]
-  readonly localEndForces?: SolvedLocalEndForces
-  /** 非线性参考工况的逐单元端力（与 `localEndForces` 同形，但口径见 `bases/types`）。 */
-  readonly globalEndForces?: SolvedLocalEndForces
-  /** 张拉膜结果（只有非线性静力的张拉膜会输出）；缺省 = 没有，不是零。 */
-  readonly tensionMembraneForces?: readonly ElementTensionMembraneForce[]
-  /** 悬链线索结果（只有非线性静力的 cable 会输出）；缺省 = 模型没有索 / 后处理未给。 */
-  readonly catenaryForces?: readonly ElementCatenaryForce[]
-  /** 悬链线索真实索形采样点（全局、未放大）；缺省 = 后端没提供，不能当作直线。 */
-  readonly catenaryShapes?: readonly ElementCatenaryShape[]
-  /** 端部位移（只有有释放的线性静力模型才有）；缺省 = 没有，不是零。 */
-  readonly elementEndDisplacements?: SolvedElementEndDisplacements
-  /**
-   * **实体单元应力**（P5.1：只在单工况线性静力结果里出现）。
-   *
-   * 缺省 = 求解器没有导出该字段（组合结果不叠加应力 / 非静力路径 / 模型无实体），
-   * 不是"应力为零"。界面据此决定是否显示「实体应力」结果视图。
-   */
-  readonly solidStresses?: readonly SolvedSolidStress[]
-  /**
-   * **零刚度自动约束的全局自由度编号**（P4.1 纯板 / 纯膜）。
-   *
-   * 缺省 = 没有自动约束（或求解器没有导出），不是"数组为空"。界面据此提示
-   * "自动约束 N 个自由度"，不能静默——用户必须知道某片纯板的面内 / 横向
-   * 自由度被隐式固定了。编号 `d = nodeIndex * dofs + comp`（`nodeIndex` 从 0 起）。
-   */
-  readonly autoConstrained?: readonly number[]
-  /**
-   * **倾斜纯板 / 纯膜的自动节点局部基**（P4.2；与 `autoConstrained` 同一位置/语义）。
-   *
-   * 每个节点 `{ node, axes }`，`axes` 是行主序 9 个数（`u/v/w` 在全局中的方向）。
-   * 只有倾斜纯板 / 纯膜会生成；轴对齐模型**缺省**（不出现该键，旧结果逐位不变）。
-   * 与 `autoConstrained` 配套：倾斜节点的约束分量要按这里的局部基解释。
-   */
-  readonly autoLocalAxes?: readonly SolvedAutoLocalAxis[]
-}
-
-/** 一个节点的自动局部基（P4.2；`axes` 行主序 9 个数）。 */
-export interface SolvedAutoLocalAxis {
-  readonly node: number
-  readonly axes: readonly number[]
-}
-
 /** 响应里关于"算的是哪份文档"的信息。 */
 export interface SolvedDocument {
   readonly formatVersion: number
@@ -172,7 +79,7 @@ export interface SolvedDocument {
 }
 
 /** 一次求解的完整响应。 */
-export interface SolveResponse {
+export interface SolveResponse extends SerializedSolveResult {
   readonly workspaceId: string
   /**
    * 这次求解用的文档**从哪来**：
@@ -193,38 +100,6 @@ export interface SolveResponse {
   readonly solverId: string
   /** 与 `provenance.inputHash` 同源，但这里是**完整**派生 IR 的哈希。 */
   readonly inputHash: string
-  readonly cases: readonly SolvedCase[]
-  /**
-   * 工况状态表（ADR-0024 §2）；键是工况名。
-   *
-   * `/api/struct/state` 的快照里有同一个字段：两条通道读同一份 `SolveResult`，
-   * 字段名与含义必须一致，否则"求解后树变了、刷新后又变回来"。
-   */
-  readonly statuses: Readonly<Record<string, string>>
-  /** 未完成 / 未启动的工况原因；界面显示成状态徽标的 tooltip。 */
-  readonly problems: Readonly<Record<string, { readonly status: string; readonly code: string; readonly message: string }>>
-  /**
-   * 模态结果；缺省 = 这次不是模态分析（或求解器没有给出）。
-   *
-   * 模态是**整体特征值分析**，不按工况叠加：此时 `cases` 是空数组是正常状态，
-   * 视口与结果面板按本字段切换分支。振型向量可能有几十万个数，超过序列化上限时
-   * 整个 `modes` 不传、改给 `modesOmitted: true` + 原因（见 `modal-results.ts`）。
-   */
-  readonly modal?: SerializedModal
-  /** 屈曲结果；缺省 = 这次不是屈曲分析。`cases` 同样为空数组。 */
-  readonly buckling?: SerializedBuckling
-  /**
-   * 时程结果，**按工况名索引**；缺省 = 这次求解没有时程结果（不是"时程位移全为零"）。
-   *
-   * 形状见 `time-history.ts`：键 = 工况名，`peak` 是界面唯一依赖的摘要，整条
-   * 位移历史在 `(steps+1) × 总自由度` 超过 2e6 时不下发（`truncated: true` + 原因）。
-   * 与 `/api/struct/state` 快照里的同名字段共用同一份序列化器。
-   *
-   * 旧客户端只认单条 `timeHistory`：兼容读取在客户端（`results.js`）做，
-   * 本响应**不再写** `timeHistory`——两份数据一旦同时存在就会漂移。
-   */
-  readonly timeHistories?: SerializedTimeHistories
-  readonly provenance: Provenance
   /**
    * 本次结果默认展示的工况名。
    *
@@ -319,75 +194,6 @@ export interface PreparedSolveRequest {
    * 否则同一个请求在两条路径上可能给出不同的说明。
    */
   readonly notes: readonly string[]
-}
-
-/**
- * 把 `SolveResult.cases` 的索引结构转成有序数组。
- *
- * 位移/反力缺省时给空数组（历史行为，界面按"空数组 = 没有这个量"处理）；
- * 弹簧反力与端力表**不同**：缺省时整个键都不出现。原因见
- * {@link SolvedCase.springForces} / {@link SolvedCase.localEndForces}——
- * "没算"与"结果为零"必须可区分。端力的序列化规则在 `end-forces.ts` 里只写一份，
- * 与 `/api/struct/state` 的快照共用；弹簧反力同样逐项 `Array.from`，两条通道
- * 字段对称（快照有、`/api/solve` 也有），客户端两处读同一形状。
- */
-function casesOf(result: SolveResult): readonly SolvedCase[] {
-  // v4：逐工况结果是按 kind 判别的 CaseOutcome，组合在 `combinations`。
-  // HTTP 契约仍是"按名字索引的静力结果"（旧行为），这里合并成同一张表。
-  const staticCases: Record<string, CaseResult> = {}
-  for (const [name, outcome] of Object.entries(result.cases)) {
-    const staticResult = staticResultOf(outcome)
-    if (staticResult !== undefined) staticCases[name] = staticResult
-  }
-  for (const [name, combination] of Object.entries(result.combinations)) {
-    staticCases[name] = combination
-  }
-  return Object.entries(staticCases).map(([name, value]) => {
-    const localEndForces = endForcesOf(value.localEndForces)
-    const globalEndForces = endForcesOf(value.globalEndForces)
-    const tensionMembraneForces = value.tensionMembraneForces
-    const catenaryForces = value.catenaryForces
-    const catenaryShapes = value.catenaryShapes
-    // 端位移表由适配层按"模型有释放"决定是否填充（无释放时字段根本不出现），
-    // 这里只负责序列化；缺省 → 键不出现，不补空表。
-    const elementEndDisplacements = endDisplacementsOf(value.elementEndDisplacements)
-    const solidStresses = solidStressesOf(value.solidStresses)
-    const solidStressesSkipped = solidStressSkipsOf(value.solidStressesSkipped)
-    const springForces = value.springForces
-    const autoConstrained = value.autoConstrained
-    const autoLocalAxes = value.autoLocalAxes
-    return {
-      name,
-      displacements: value.displacements ? Array.from(value.displacements) : [],
-      reactions: value.reactions ? Array.from(value.reactions) : [],
-      // 缺省 → 键不出现；`Array.from` 把 `Float64Array` 收在传输边界上。
-      ...(springForces === undefined ? {} : { springForces: Array.from(springForces) }),
-      ...(localEndForces === undefined ? {} : { localEndForces }),
-      ...(globalEndForces === undefined ? {} : { globalEndForces }),
-      ...(tensionMembraneForces === undefined ? {} : { tensionMembraneForces }),
-      ...(catenaryForces === undefined ? {} : { catenaryForces }),
-      ...(catenaryShapes === undefined ? {} : { catenaryShapes }),
-      ...(elementEndDisplacements === undefined ? {} : { elementEndDisplacements }),
-      // 实体应力：缺省 → 键不出现（组合结果没有该字段，不是"应力为零"）。
-      ...(solidStresses === undefined ? {} : { solidStresses }),
-      // P5.2：hex8-tl 没有应力恢复 → 显式 skipped（含原因），不是应力 0。
-      ...(solidStressesSkipped === undefined ? {} : { solidStressesSkipped }),
-      // 自动约束：非空 → 普通数组；缺省 = 没有，不补空数组（见 SolvedCase）。
-      ...(autoConstrained === undefined || autoConstrained.length === 0
-        ? {}
-        : { autoConstrained: Array.from(autoConstrained) }),
-      // 倾斜面自动局部基：缺省 → 键不出现（轴对齐模型 / 旧求解器），
-      // 不补空数组（那会让旧结果序列化改变）。
-      ...(autoLocalAxes === undefined || autoLocalAxes.length === 0
-        ? {}
-        : {
-            autoLocalAxes: autoLocalAxes.map((entry) => ({
-              node: entry.node,
-              axes: Array.from(entry.axes),
-            })),
-          }),
-    }
-  })
 }
 
 /**
@@ -527,22 +333,10 @@ export function solveResponseOf(
   input: PreparedSolveRequest,
   run: AnalysisRun,
 ): SolveResponse {
-  // 模态 / 屈曲是整体特征值分析，`cases` 为空是正常状态；结果放在这两个键里。
-  // 缺省时条件展开让键整个消失（旧产物兼容），绝不补空对象。
-  // 屈曲的参考工况：本次求解登记的 `caseName` 优先；否则取文档里
-  // `buckling` 工况的 `spec.referenceCase`（派生层就是按它过滤 IR 的）。
-  // 内核结果本身不携带工况名，不能凭"模型里只有一个工况"去猜。
-  const declaredReferenceCase = bucklingReferenceCaseOf(input.document)
-  const modal = modalResultOf(firstOutcomeOfKind(run.result, 'modal')?.modal)
-  const buckling = bucklingResultOf(
-    firstOutcomeOfKind(run.result, 'buckling')?.buckling,
-    run.caseName ?? declaredReferenceCase,
-  )
-  // 时程结果：由求解器结果里**全部** `kind === 'time-history'` 的工况取出，
-  // 按工况名索引（多条时程工况时不能只发第一条）。
-  // 序列化可能因结果形状坏掉而抛错——那正是"拒绝给界面一份错位的历史"，
-  // 由本函数的调用方（HTTP 层）转成 422，错误原文可操作。
-  const timeHistories = serializeTimeHistories(run.result)
+  // 结果契约只有一份：每工况判别联合；模态/屈曲/时程/非线性都是 cases[name] 的
+  // 变体，组合独立。序列化可能因结果形状坏掉而抛错——那正是"拒绝给界面一份错位
+  // 的结果"，由本函数的调用方（HTTP 层）转成 422，错误原文可操作。
+  const result = serializeSolveResult(run.result, input.document, run.caseName)
 
   return {
     workspaceId: input.workspaceId,
@@ -558,24 +352,7 @@ export function solveResponseOf(
     elapsedMs: run.elapsedMs,
     solverId: run.solverId,
     inputHash: run.inputHash,
-    cases: casesOf(run.result),
-    statuses: Object.fromEntries(
-      Object.entries(run.result.statuses ?? {}).map(([name, status]) => [name, String(status)]),
-    ),
-    problems: Object.fromEntries(
-      Object.entries(run.result.problems ?? {}).map(([name, problem]) => [
-        name,
-        {
-          status: String(problem.status),
-          code: String(problem.code),
-          message: String(problem.message),
-        },
-      ]),
-    ),
-    ...(modal === undefined ? {} : { modal }),
-    ...(buckling === undefined ? {} : { buckling }),
-    ...(timeHistories === undefined ? {} : { timeHistories }),
-    provenance: run.result.provenance,
+    ...result,
     notes: input.notes,
   }
 }

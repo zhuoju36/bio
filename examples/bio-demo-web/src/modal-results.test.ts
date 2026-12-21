@@ -28,12 +28,36 @@ import {
   modalResultOf,
 } from './modal-results.ts'
 import { serializeAnalysisRun } from './struct-snapshot.ts'
+import type { SerializedCaseOutcome } from './serialized-result.ts'
 import { solveRequest } from './solve.ts'
 import {
   fakeAnalysisService,
   portalFrameDocument,
   sampleRun,
 } from './struct-wiring-test-helpers.ts'
+
+type ModalCase = Extract<SerializedCaseOutcome, { readonly kind: 'modal' }>
+type BucklingCase = Extract<SerializedCaseOutcome, { readonly kind: 'buckling' }>
+
+function modalCaseOf(
+  cases: Readonly<Record<string, SerializedCaseOutcome>>,
+  name: string,
+): ModalCase {
+  const entry = cases[name]
+  assert.ok(entry !== undefined, `结果里没有工况「${name}」`)
+  assert.equal(entry.kind, 'modal', `工况「${name}」不是模态结果`)
+  return entry as ModalCase
+}
+
+function bucklingCaseOf(
+  cases: Readonly<Record<string, SerializedCaseOutcome>>,
+  name: string,
+): BucklingCase {
+  const entry = cases[name]
+  assert.ok(entry !== undefined, `结果里没有工况「${name}」`)
+  assert.equal(entry.kind, 'buckling', `工况「${name}」不是屈曲结果`)
+  return entry as BucklingCase
+}
 
 /** 2 阶、3 自由度的模态结果（数值小是刻意的：显示层归零规则另测）。 */
 function sampleModal(): ModalOutcome {
@@ -234,21 +258,22 @@ test('bucklingResultOf：模态超上限时 modesOmitted，因子仍保留', () 
 
 /* ─────────────────── 两条通道：/api/solve 与快照 ─────────────────── */
 
-test('serializeAnalysisRun：模态结果写入 result.modal，cases 为空不伪造工况', () => {
+test('serializeAnalysisRun：模态结果按工况写入 result.cases（判别联合）', () => {
   const run = sampleRun({
     result: legacyResult({ modal: sampleModal(), provenance: sampleRun().result.provenance }),
   })
   const serialized = serializeAnalysisRun(run)
-  assert.deepEqual(serialized.result.cases, {})
-  assert.ok(serialized.result.modal !== undefined)
-  assert.deepEqual(serialized.result.modal.frequencies, [1.5, 4.25])
-  assert.equal('buckling' in serialized.result, false)
+  assert.deepEqual(Object.keys(serialized.result.cases), ['__modal__'])
+  const entry = modalCaseOf(serialized.result.cases, '__modal__')
+  assert.deepEqual(entry.modal.frequencies, [1.5, 4.25])
+  assert.equal('modalCases' in serialized.result, false)
 })
 
-test('serializeAnalysisRun：没有模态/屈曲时两个键都不出现（旧产物兼容）', () => {
+test('serializeAnalysisRun：没有模态/屈曲时不出现旁路通道', () => {
   const serialized = serializeAnalysisRun(sampleRun())
-  assert.equal('modal' in serialized.result, false)
-  assert.equal('buckling' in serialized.result, false)
+  assert.equal('modalCases' in serialized.result, false)
+  assert.equal('bucklingCases' in serialized.result, false)
+  assert.equal(serialized.result.cases['恒载']?.kind, 'static')
 })
 
 test('serializeAnalysisRun：屈曲参考工况取 run.caseName，不取"第一个工况"', () => {
@@ -257,7 +282,7 @@ test('serializeAnalysisRun：屈曲参考工况取 run.caseName，不取"第一�
     result: legacyResult({ buckling: sampleBuckling(), provenance: sampleRun().result.provenance }),
   })
   const serialized = serializeAnalysisRun(run)
-  assert.equal(serialized.result.buckling?.referenceCase, '风载')
+  assert.equal(bucklingCaseOf(serialized.result.cases, '__buckling__').buckling.referenceCase, '风载')
 })
 
 test('solveRequest：模态响应带 modal、cases 为空数组；Float64Array 已转数组', async () => {
@@ -266,14 +291,15 @@ test('solveRequest：模态响应带 modal、cases 为空数组；Float64Array �
   })
   const service = fakeAnalysisService({ open: () => {}, run: async () => modalRun })
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  assert.deepEqual(response.cases, [], '模态没有工况：空数组是正常状态')
-  assert.deepEqual(response.modal?.frequencies, [1.5, 4.25])
-  assert.equal(ArrayBuffer.isView(response.modal?.modes?.[0]), false)
-  assert.equal(ArrayBuffer.isView(response.modal?.participation?.factors), false)
-  assert.equal(ArrayBuffer.isView(response.modal?.massParticipation?.[0]?.ratios), false)
+  const entry = modalCaseOf(response.cases, '__modal__')
+  assert.deepEqual(entry.modal.frequencies, [1.5, 4.25])
+  assert.equal(ArrayBuffer.isView(entry.modal.modes?.[0]), false)
+  assert.equal(ArrayBuffer.isView(entry.modal.participation?.factors), false)
+  assert.equal(ArrayBuffer.isView(entry.modal.massParticipation?.[0]?.ratios), false)
   // JSON 往返（HTTP 层实际做的）后仍是数组。
   const roundTrip = JSON.parse(JSON.stringify(response)) as typeof response
-  assert.ok(Array.isArray(roundTrip.modal?.modes?.[0]))
+  const roundTripEntry = modalCaseOf(roundTrip.cases, '__modal__')
+  assert.ok(Array.isArray(roundTripEntry.modal.modes?.[0]))
 })
 
 test('solveRequest：屈曲响应带 buckling 与登记的参考工况', async () => {
@@ -283,18 +309,18 @@ test('solveRequest：屈曲响应带 buckling 与登记的参考工况', async (
   })
   const service = fakeAnalysisService({ open: () => {}, run: async () => bucklingRun })
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  assert.deepEqual(response.cases, [])
-  assert.deepEqual(response.buckling?.factors, [3.2, 7.5])
-  assert.equal(ArrayBuffer.isView(response.buckling?.modes?.[0]), false)
-  assert.equal(response.buckling?.referenceCase, '恒载')
+  const entry = bucklingCaseOf(response.cases, '__buckling__')
+  assert.deepEqual(entry.buckling.factors, [3.2, 7.5])
+  assert.equal(ArrayBuffer.isView(entry.buckling.modes?.[0]), false)
+  assert.equal(entry.buckling.referenceCase, '恒载')
 })
 
 test('solveRequest：线性静力响应不出现 modal/buckling 键', async () => {
   const service = fakeAnalysisService({ open: () => {}, run: async () => sampleRun() })
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  assert.equal('modal' in response, false)
-  assert.equal('buckling' in response, false)
-  assert.equal(response.cases.length > 0, true)
+  assert.equal('modalCases' in response, false)
+  assert.equal('bucklingCases' in response, false)
+  assert.equal(Object.keys(response.cases).length > 0, true)
 })
 
 /* ─────────── 参考工况：run.caseName 与文档声明的优先级 ─────────── */
@@ -320,7 +346,7 @@ test('serializeAnalysisRun：没有 run.caseName 时用文档声明的参考工�
     result: legacyResult({ buckling: sampleBuckling(), provenance: sampleRun().result.provenance }),
   })
   const serialized = serializeAnalysisRun(run, documentWithBucklingReference('风载'))
-  assert.equal(serialized.result.buckling?.referenceCase, '风载')
+  assert.equal(bucklingCaseOf(serialized.result.cases, '__buckling__').buckling.referenceCase, '风载')
 })
 
 test('serializeAnalysisRun：run.caseName 优先于文档声明（本次显式指定的那条才算数）', () => {
@@ -329,7 +355,7 @@ test('serializeAnalysisRun：run.caseName 优先于文档声明（本次显式�
     result: legacyResult({ buckling: sampleBuckling(), provenance: sampleRun().result.provenance }),
   })
   const serialized = serializeAnalysisRun(run, documentWithBucklingReference('风载'))
-  assert.equal(serialized.result.buckling?.referenceCase, '恒载')
+  assert.equal(bucklingCaseOf(serialized.result.cases, '__buckling__').buckling.referenceCase, '恒载')
 })
 
 test('solveRequest：屈曲响应回填文档声明的参考工况', async () => {
@@ -340,5 +366,68 @@ test('solveRequest：屈曲响应回填文档声明的参考工况', async () =>
   const response = await solveRequest(service, {
     document: documentWithBucklingReference('恒载'),
   })
-  assert.equal(response.buckling?.referenceCase, '恒载')
+  assert.equal(bucklingCaseOf(response.cases, '__buckling__').buckling.referenceCase, '恒载')
+})
+
+
+/* ─────────────── 多条模态/屈曲工况：按工况名全部保留 ─────────────── */
+
+/** 文档里两条屈曲工况各声明不同的参考工况。 */
+function documentWithTwoBucklingReferences() {
+  const base = portalFrameDocument()
+  return {
+    ...base,
+    loadCases: [
+      ...base.loadCases,
+      {
+        name: '屈曲A',
+        type: 'buckling' as const,
+        spec: { type: 'buckling' as const, numModes: 2, referenceCase: '恒载' },
+      },
+      {
+        name: '屈曲B',
+        type: 'buckling' as const,
+        spec: { type: 'buckling' as const, numModes: 2, referenceCase: '风载' },
+      },
+    ],
+  }
+}
+
+function multiOutcomeRun(): AnalysisRun {
+  return sampleRun({
+    result: {
+      cases: {
+        模态A: { kind: 'modal', modal: sampleModal() },
+        模态B: { kind: 'modal', modal: sampleModal() },
+        屈曲A: { kind: 'buckling', buckling: sampleBuckling() },
+        屈曲B: { kind: 'buckling', buckling: sampleBuckling() },
+      },
+      combinations: {},
+      statuses: {},
+      problems: {},
+      provenance: sampleRun().result.provenance,
+    },
+  })
+}
+
+test('serializeAnalysisRun：多条模态/屈曲工况全部保留，不再只取第一条', () => {
+  const serialized = serializeAnalysisRun(
+    multiOutcomeRun(),
+    documentWithTwoBucklingReferences(),
+  )
+  assert.deepEqual(Object.keys(serialized.result.cases), ['模态A', '模态B', '屈曲A', '屈曲B'])
+  assert.equal(modalCaseOf(serialized.result.cases, '模态A').modal.frequencies?.[0], 1.5)
+  assert.equal(bucklingCaseOf(serialized.result.cases, '屈曲A').buckling.referenceCase, '恒载')
+  assert.equal(bucklingCaseOf(serialized.result.cases, '屈曲B').buckling.referenceCase, '风载')
+})
+
+test('solveRequest：多条模态/屈曲工况在 /api/solve 里也全部保留', async () => {
+  const run = multiOutcomeRun()
+  const service = fakeAnalysisService({ open: () => {}, run: async () => run })
+  const response = await solveRequest(service, {
+    document: documentWithTwoBucklingReferences(),
+  })
+  assert.deepEqual(Object.keys(response.cases), ['模态A', '模态B', '屈曲A', '屈曲B'])
+  assert.equal(bucklingCaseOf(response.cases, '屈曲A').buckling.referenceCase, '恒载')
+  assert.equal(bucklingCaseOf(response.cases, '屈曲B').buckling.referenceCase, '风载')
 })

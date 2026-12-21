@@ -51,6 +51,24 @@ const TIME_HISTORY = {
     ],
   },
 }
+const BUCKLING = {
+  factors: [3.1, 8.2],
+  modes: [
+    [1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  ],
+  referenceCase: '恒载',
+}
+
+const NONLINEAR_STEPS = {
+  非线性: {
+    stepCount: 2,
+    steps: [
+      { loadFactor: 0.5, iterations: 1, displacements: [0.001] },
+      { loadFactor: 1, iterations: 2, displacements: [0.002] },
+    ],
+  },
+}
 
 /**
  * 结构数据层替身：字段可写、`set*` 记录调用并发通知（与真实 store 同构）。
@@ -66,6 +84,7 @@ function createStore({
   resultView = 'deformation',
   resultStep = 1,
   timeHistories = null,
+  nonlinearSteps = null,
   caseName = null,
   caseType = null,
   solution = null,
@@ -80,16 +99,39 @@ function createStore({
     resultView,
     resultStep,
     timeHistories,
+    nonlinearSteps,
     caseName,
     solution,
     calls,
     caseTypeOf: () => caseType,
+    activeTimeHistory() {
+      return (
+        timeHistories !== null &&
+        typeof timeHistories === 'object' &&
+        typeof caseName === 'string'
+          ? (timeHistories[caseName] ?? null)
+          : null
+      )
+    },
+    activeNonlinearSteps() {
+      return (
+        nonlinearSteps !== null &&
+        typeof nonlinearSteps === 'object' &&
+        typeof caseName === 'string'
+          ? (nonlinearSteps[caseName] ?? null)
+          : null
+      )
+    },
     hasAvailableResult(view) {
-      if (view === 'mode') return Array.isArray(store.modal?.modes) && store.modal.modes.length > 0
       if (view !== 'deformation') return store.solution !== null
-      return deformationAvailable === undefined
-        ? store.solution !== null
-        : deformationAvailable
+      if (deformationAvailable !== undefined) return deformationAvailable
+      return (
+        store.solution !== null ||
+        (Array.isArray(store.modal?.modes) && store.modal.modes.length > 0) ||
+        (Array.isArray(store.buckling?.modes) && store.buckling.modes.length > 0) ||
+        (Array.isArray(store.buckling?.factors) && store.buckling.factors.length > 0) ||
+        store.activeTimeHistory() !== null
+      )
     },
     subscribe(fn) {
       listeners.add(fn)
@@ -153,7 +195,7 @@ const titleOf = (command) => (typeof command.title === 'function' ? command.titl
 /* ────────────────────────────── 契约 ────────────────────────────── */
 
 test('统一下拉：只剩一条命令，id / tab / group / order 与结果页布局一致', () => {
-  const { byId } = build({ resultView: 'mode', modal: MODAL })
+  const { byId } = build({ resultView: 'deformation', modal: MODAL })
   // 2026-12-05 二次裁决：变形与振型不再需要切换，振型按钮 / 变形下拉都不注册。
   assert.equal(byId.size, 1)
   assert.equal(byId.has('struct.result.mode'), false, '不能再注册振型按钮')
@@ -189,7 +231,9 @@ test('没有变形结果也没有模态：下拉禁用 + 「暂无结果：先�
 
 test('modesOmitted：数据自身原因优先于「先求解」', () => {
   const { byId } = build({
-    resultView: 'mode',
+    resultView: 'deformation',
+    solution: {},
+    caseType: 'modal',
     modal: { modes: [], modesOmitted: true, modesOmittedReason: '振型数据过大（12 MB）' },
   })
   const order = byId.get(MODE_ORDER_COMMAND_ID)
@@ -260,7 +304,7 @@ test('无模态 + 时程：变形选项逐帧带 t，value 用 step: 前缀', ()
 
 test('选「变形 第 3 步」：直接切回变形视图 + 写 resultStep + 原步 toast', () => {
   const { store, reports, byId } = build({
-    resultView: 'mode',
+    resultView: 'deformation',
     resultStep: 1,
     solution: {},
     caseType: 'time-history',
@@ -278,7 +322,7 @@ test('选「变形 第 3 步」：直接切回变形视图 + 写 resultStep + �
 
 test('选「变形（终态）」：切到变形视图，普通静力不额外回执', () => {
   const { store, reports, byId } = build({
-    resultView: 'mode',
+    resultView: 'deformation',
     solution: {},
     caseType: 'linear-static',
   })
@@ -298,12 +342,64 @@ test('非线性静力：只有末态，但选择时说明内核限制', () => {
   assert.deepEqual(order.options(), [{ value: 'static', label: '变形（终态）' }])
   order.select('static')
   assert.deepEqual(store.calls, ['setResultView:deformation'])
-  assert.equal(reports.at(-1), '非线性静力只导出末态位移（内核限制），无法逐步查看')
+  assert.match(reports.at(-1), /逐荷载步位移/)
+})
+
+test('非线性工况：按保存的荷载步列项；选择进入变形视图并写 resultStep', () => {
+  const { store, reports, byId } = build({
+    resultView: 'deformation',
+    solution: {},
+    caseType: 'nonlinear-static',
+    caseName: '非线性',
+    nonlinearSteps: NONLINEAR_STEPS,
+  })
+  const order = byId.get(MODE_ORDER_COMMAND_ID)
+  assert.deepEqual(order.options(), [
+    { value: 'step:1', label: '荷载步 第 1 步 · λ = 0.500' },
+    { value: 'step:2', label: '荷载步 第 2 步 · λ = 1.000' },
+  ])
+  assert.equal(order.selected(), 'step:1')
+  order.select('step:2')
+  assert.deepEqual(store.calls, ['setResultView:deformation', 'setResultStep:2'])
+  assert.equal(store.resultStep, 2)
+  assert.equal(reports.at(-1), '第 2 荷载步（λ = 1.000）')
+  assert.equal(order.selected(), 'step:2')
+})
+
+test('非线性没有逐荷载步结果：退回末态并说明原因', () => {
+  const { reports, byId } = build({
+    resultView: 'deformation',
+    solution: {},
+    caseType: 'nonlinear-static',
+    caseName: '非线性',
+  })
+  const order = byId.get(MODE_ORDER_COMMAND_ID)
+  assert.deepEqual(order.options(), [{ value: 'static', label: '变形（终态）' }])
+  order.select('static')
+  assert.match(reports.at(-1), /逐荷载步位移/)
 })
 
 /* ─────────────────────── 同时有变形 + 模态 ─────────────────────── */
 
-test('统一下拉同时含变形族与振型族；振型 label 带阶次与频率', () => {
+test('模态工况只列振型：标签带频率，当前变形视图选中 mode:n', () => {
+  const { byId } = build({
+    resultView: 'deformation',
+    solution: {},
+    caseType: 'modal',
+    caseName: '模态',
+    modal: MODAL,
+  })
+  const order = byId.get(MODE_ORDER_COMMAND_ID)
+  assert.deepEqual(order.options(), [
+    { value: 'mode:1', label: '振型 第 1 阶 · 8.200 Hz' },
+    { value: 'mode:2', label: '振型 第 2 阶 · 3.417 Hz' },
+    { value: 'mode:3', label: '振型 第 3 阶 · 12.500 Hz' },
+  ])
+  assert.equal(order.enabled(), true)
+  assert.equal(order.selected(), 'mode:1', '模态工况在变形视图里默认选中第 1 阶')
+})
+
+test('静力工况不混入全局模态：只列终态', () => {
   const { byId } = build({
     resultView: 'deformation',
     solution: {},
@@ -311,79 +407,119 @@ test('统一下拉同时含变形族与振型族；振型 label 带阶次与频�
     modal: MODAL,
   })
   const order = byId.get(MODE_ORDER_COMMAND_ID)
-  assert.deepEqual(order.options(), [
-    { value: 'static', label: '变形（终态）' },
-    { value: 'mode:1', label: '振型 第 1 阶 · 8.200 Hz' },
-    { value: 'mode:2', label: '振型 第 2 阶 · 3.417 Hz' },
-    { value: 'mode:3', label: '振型 第 3 阶 · 12.500 Hz' },
-  ])
-  assert.equal(order.enabled(), true)
-  assert.equal(order.selected(), 'static', '当前变形视图 → static')
+  assert.deepEqual(order.options(), [{ value: 'static', label: '变形（终态）' }])
+  assert.equal(order.selected(), 'static')
 })
 
-test('selected：振型视图 → mode:n；变形 + 时程 → step:n；内力视图 → static', () => {
-  const base = { solution: {}, caseType: 'time-history', timeHistories: TIME_HISTORY, caseName: '时程', modal: MODAL }
+test('屈曲工况只列屈曲模态：标签带 λ，选择进入同一个变形视图', () => {
+  const { store, reports, byId } = build({
+    resultView: 'deformation',
+    solution: {},
+    caseType: 'buckling',
+    caseName: '屈曲',
+    buckling: BUCKLING,
+  })
+  const order = byId.get(MODE_ORDER_COMMAND_ID)
+  assert.deepEqual(order.options(), [
+    { value: 'mode:1', label: '屈曲模态 第 1 阶 · λ = 3.100' },
+    { value: 'mode:2', label: '屈曲模态 第 2 阶 · λ = 8.200' },
+  ])
+  order.select('mode:2')
+  assert.deepEqual(store.calls, ['setResultView:deformation', 'setModeOrder:2'])
+  assert.equal(store.resultView, 'deformation')
+  assert.equal(store.modeOrder, 2)
+  assert.equal(reports.at(-1), '第 2 阶屈曲模态：λ = 8.200')
+  assert.equal(order.selected(), 'mode:2')
+})
+
+test('屈曲有因子但无模态向量：仍列阶次，选择时明确说原因', () => {
+  const { store, reports, byId } = build({
+    resultView: 'deformation',
+    solution: {},
+    caseType: 'buckling',
+    buckling: { factors: [2.31], modes: [], referenceCase: '恒载' },
+  })
+  const order = byId.get(MODE_ORDER_COMMAND_ID)
+  assert.deepEqual(order.options(), [
+    { value: 'mode:1', label: '屈曲模态 第 1 阶 · λ = 2.310' },
+  ])
+  order.select('mode:1')
+  assert.equal(store.resultView, 'deformation')
+  assert.match(reports.at(-1), /屈曲结果没有模态向量/)
+})
+
+test('selected：按当前工况的模态/步源编码；非变形视图不冒充', () => {
+  const modalBase = { solution: {}, caseType: 'modal', modal: MODAL }
   assert.equal(
-    build({ ...base, resultView: 'mode', modeOrder: 2 }).byId.get(MODE_ORDER_COMMAND_ID).selected(),
+    build({ ...modalBase, resultView: 'deformation', modeOrder: 2 })
+      .byId.get(MODE_ORDER_COMMAND_ID)
+      .selected(),
     'mode:2',
   )
+  const timeBase = {
+    solution: {},
+    caseType: 'time-history',
+    timeHistories: TIME_HISTORY,
+    caseName: '时程',
+  }
   assert.equal(
-    build({ ...base, resultView: 'deformation', resultStep: 3 }).byId.get(MODE_ORDER_COMMAND_ID).selected(),
+    build({ ...timeBase, resultView: 'deformation', resultStep: 3 })
+      .byId.get(MODE_ORDER_COMMAND_ID)
+      .selected(),
     'step:3',
   )
-  // 内力视图不是变形 / 振型：下拉仍是“回到变形或振型”的入口，不冒充当前结果。
-  // 有终态项时按验收口径显示 static；只有时程步时没有 static 可显示。
-  const staticBase = { solution: {}, caseType: 'linear-static', modal: MODAL }
+  // 内力视图不是变形：下拉仍是“回到变形”的入口，不冒充当前结果。有终态项
+  // 时按验收口径显示 static；只有振型/时程步时没有 static 可显示。
+  const staticBase = { solution: {}, caseType: 'linear-static' }
   assert.equal(
     build({ ...staticBase, resultView: 'momentV' }).byId.get(MODE_ORDER_COMMAND_ID).selected(),
     'static',
   )
   assert.equal(
-    build({ ...base, resultView: 'momentV' }).byId.get(MODE_ORDER_COMMAND_ID).selected(),
+    build({ ...timeBase, resultView: 'momentV' }).byId.get(MODE_ORDER_COMMAND_ID).selected(),
     undefined,
     '时程只有 step 选项时，内力视图不假装自己是某一步',
   )
   assert.equal(
+    build({ ...modalBase, resultView: 'momentV' }).byId.get(MODE_ORDER_COMMAND_ID).selected(),
+    undefined,
+    '模态只有振型选项时，内力视图不假装自己是某一阶',
+  )
+  assert.equal(
     build({ ...staticBase, resultView: 'momentV' }).byId.get(MODE_ORDER_COMMAND_ID).enabled(),
     true,
-    '有可用选项时，从内力视图也能直接选回变形 / 振型',
+    '有可用选项时，从内力视图也能直接选回变形',
   )
 })
 
-test('选「振型 第 2 阶」：切到 mode 视图 + 写 modeOrder + 原振型 toast', () => {
+test('选「振型 第 2 阶」：进入变形视图 + 写 modeOrder + 振型 toast', () => {
   const { store, reports, byId } = build({
     resultView: 'deformation',
     solution: {},
-    caseType: 'linear-static',
+    caseType: 'modal',
     modal: MODAL,
   })
   const order = byId.get(MODE_ORDER_COMMAND_ID)
   order.select('mode:2')
-  assert.deepEqual(store.calls, ['setResultView:mode', 'setModeOrder:2'])
-  assert.equal(store.resultView, 'mode')
+  assert.deepEqual(store.calls, ['setResultView:deformation', 'setModeOrder:2'])
+  assert.equal(store.resultView, 'deformation')
   assert.equal(store.modeOrder, 2)
   assert.equal(reports.at(-1), '第 2 阶振型：f = 3.417 Hz')
   assert.equal(order.selected(), 'mode:2')
 })
 
-test('无模态数据时脚本选 mode:n：仍切视图并明确说原因', () => {
-  const { store, reports, byId } = build({ resultView: 'deformation', solution: {} })
-  const order = byId.get(MODE_ORDER_COMMAND_ID)
-  order.select('mode:2')
-  assert.equal(store.resultView, 'mode', '无模态数据也允许切：视口会写「暂无」')
-  assert.equal(reports.at(-1), '当前结果没有模态数据（先做模态分析）')
-})
-
-test('有屈曲结果但无模态数据：提示补「屈曲只有因子、没有模态向量」', () => {
-  const { reports, byId } = build({
+test('没有模态数据时脚本选 mode:n：忽略，不写视图与阶次', () => {
+  const { store, reports, byId } = build({
     resultView: 'deformation',
     solution: {},
-    buckling: { factors: [2.31], referenceCase: '恒载' },
+    caseType: 'modal',
   })
-  byId.get(MODE_ORDER_COMMAND_ID).select('mode:1')
-  assert.match(reports.at(-1), /^当前结果没有模态数据（先做模态分析）/)
-  assert.match(reports.at(-1), /屈曲结果只有屈曲因子/)
-  assert.match(reports.at(-1), /没有屈曲模态向量/)
+  const order = byId.get(MODE_ORDER_COMMAND_ID)
+  assert.deepEqual(order.options(), [])
+  order.select('mode:2')
+  assert.equal(store.resultView, 'deformation')
+  assert.equal(store.modeOrder, 1)
+  assert.deepEqual(reports, [])
 })
 
 /* ───────────────────────── 非法值 / 刷新 ───────────────────────── */
@@ -411,9 +547,7 @@ test('select 后刷新功能区（下拉文字 / 选项跟着变）', () => {
   const { refresh, byId } = build({
     resultView: 'deformation',
     solution: {},
-    caseType: 'time-history',
-    timeHistories: TIME_HISTORY,
-    caseName: '时程',
+    caseType: 'modal',
     modal: MODAL,
   })
   const before = refresh.refreshes

@@ -25,6 +25,14 @@ export const BIM_SUITE_BUNDLE: BioBundleManifest = {
           capabilities: ['ai.chat'],
           client: './client/index.js',
         },
+        {
+          id: 'bio-plugin-speech',
+          entry: '@building-in-one/bio-plugin-speech',
+          name: '语音识别',
+          trustLevel: 'official',
+          provides: ['speech'],
+          capabilities: ['ai.speech'],
+        },
       ],
     },
     {
@@ -77,7 +85,7 @@ export const BIM_SUITE_BUNDLE: BioBundleManifest = {
       ],
     },
   ],
-  capabilities: ['ai.chat', 'viewport3d', 'ifc.read', 'ifc.geometry', 'bim.view'],
+  capabilities: ['ai.chat', 'ai.speech', 'viewport3d', 'ifc.read', 'ifc.geometry', 'bim.view'],
   permissions: ['ui.ribbon', 'ai.tools'],
   engines: {
     bio: '>=0.1.0',

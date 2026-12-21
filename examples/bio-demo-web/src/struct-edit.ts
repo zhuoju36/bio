@@ -138,6 +138,7 @@ import {
   previewClone,
   previewMirrorCopy,
   previewTransform,
+  reverseMemberV8Definition,
   surfacePlanarityExceedsModelingTolerance,
 } from '@building-in-one/bio-struct-model'
 import type {
@@ -159,6 +160,7 @@ import type {
   MemberDefinitionPatch,
   MemberV8Definition,
   MemberV8Patch,
+  MemberV8Update,
   MemberReferenceReport,
   TransformCommand,
   TransformCounts,
@@ -196,7 +198,7 @@ export interface StructEditService {
  * `members` 端点整体 / 按 id 平移构件。它们与 create/update/remove 共用同一套
  * 成功 / 失败响应形状，客户端不必为移动单独写一套解析。
  */
-export type StructEditAction = 'create' | 'update' | 'remove' | 'move' | 'translate'
+export type StructEditAction = 'create' | 'update' | 'remove' | 'move' | 'translate' | 'reverse'
 
 /** 一条可操作问题。`field` 指向请求体里的路径（客户端据此定位输入框）。 */
 export interface StructEditIssue {
@@ -2759,6 +2761,84 @@ export function membersBatchPatchRequest(
     return fail([issue('members-update-failed', messageOf(error), 'updates')])
   }
   return { ok: true, action: 'update', ids, issues: documentIssuesAfter(service) }
+}
+
+/**
+ * 反转一批构件的节点顺序（面角点绕序 / 框架与索的 i→j）。
+ *
+ * 这是“反转局部轴 / 反转连接”两个界面按钮的共同服务端动作：
+ *  - 面：反转 `joints`，局部法向 `w` 与面内 `u` 反向；
+ *  - 框架 / 索：i ↔ j；端部释放、刚臂偏移、塑性铰跟着换端（变截面桩号反序），
+ *    因此物理端条件不因“为了改局部轴”而被悄悄挪到另一端；
+ *  - 所有构件在一条 `updateMembersV8` 命令里写入 = 一条撤销步；
+ *  - 任一 id 不存在、或构件是 link / solid，整批拒绝、零写入。
+ */
+export function membersReverseRequest(
+  service: StructEditService,
+  payload: unknown,
+): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const idResult = parseBatchMemberIds(payload['ids'])
+  if (!idResult.ok) return fail(idResult.issues)
+  const ids = idResult.ids
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，反转节点顺序会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单）。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+
+  const memberById = new Map(document.members.map((member) => [member.id, member] as const))
+  const issues: StructEditIssue[] = []
+  const updates: MemberV8Update[] = []
+  for (const id of ids) {
+    const member = memberById.get(id)
+    if (member === undefined) {
+      issues.push(
+        issue('member-not-found', `构件 id ${id} 不在当前文档中，可能已被删除。`, 'ids'),
+      )
+      continue
+    }
+    if (member.kind !== 'frame' && member.kind !== 'cable' && member.kind !== 'surface') {
+      issues.push(
+        issue(
+          'member-reverse-kind-unsupported',
+          `构件 #${id}（${member.kind}）不能反转节点顺序：` +
+            '只支持框架、索和面（link / solid 的端序 / 顶点序语义不同）。',
+          'ids',
+        ),
+      )
+      continue
+    }
+    try {
+      updates.push({ id, definition: reverseMemberV8Definition(member) })
+    } catch (error) {
+      issues.push(issue('member-reverse-failed', messageOf(error), 'ids'))
+    }
+  }
+  if (issues.length > 0) return fail(issues)
+
+  try {
+    service.edit((store) => {
+      // 整批整体替换：一次校验、一条命令、一次派生，撤销一次回到反转前。
+      store.updateMembersV8(updates)
+    })
+  } catch (error) {
+    return fail([issue('members-reverse-failed', messageOf(error), 'ids')])
+  }
+  return { ok: true, action: 'reverse', ids, issues: documentIssuesAfter(service) }
 }
 
 /**
@@ -5926,14 +6006,25 @@ export function jointSplitRequest(service: StructEditService, id: unknown): Join
  * `document` 由调用方（{@link createMember}）读一次后传进来：此前这里又调了
  * `currentDocument(service)`，同一请求要付两份深副本（10 万构件 ~36 MB）。
  */
-function createMemberWithJoints(
-  service: StructEditService,
+/**
+ * 解析一条用 `joints` 引用已有节点的构件（单条与批量 create 共用）。
+ *
+ * 不写文档：调用方在同一次 `edit()` 里落库；批量时 `jointById` 只建一次，
+ * 避免每个成员都重建 2.2 万节点的 Map。
+ */
+function parseMemberCreateWithJoints(
   rawMember: Record<string, unknown>,
   document: ProjectDocumentV8,
-): StructEditResult {
+  jointById: ReadonlyMap<number, Joint>,
+):
+  | {
+      readonly ok: true
+      readonly definition: MemberV8Definition
+      readonly joints: readonly JointV7Info[]
+    }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   const parsedJoints = parseJointIds(rawMember['joints'], 'member.joints')
-  if (!parsedJoints.ok) return fail(parsedJoints.issues)
-  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+  if (!parsedJoints.ok) return { ok: false, issues: parsedJoints.issues }
   const coords: Point3[] = []
   const infos: JointV7Info[] = []
   const issues: StructEditIssue[] = []
@@ -5953,18 +6044,35 @@ function createMemberWithJoints(
     coords.push([joint.coords[0], joint.coords[1], joint.coords[2]])
     infos.push(jointInfoOf(joint, { created: false }))
   }
-  if (issues.length > 0) return fail(issues)
+  if (issues.length > 0) return { ok: false, issues }
   const validKind = parseDrawableKind(rawMember, issues)
   if (validKind !== undefined) {
     validateDrawableGeometryCoords(validKind, coords, 'member.joints', issues)
   }
   const attributes = parseMemberAttributes(rawMember, validKind, coords.length, document, issues)
-  if (issues.length > 0 || attributes === undefined) return fail(issues)
-  const definition: MemberV8Definition = { ...attributes, joints: parsedJoints.ids }
+  if (issues.length > 0 || attributes === undefined) return { ok: false, issues }
+  return {
+    ok: true,
+    definition: { ...attributes, joints: parsedJoints.ids },
+    joints: infos,
+  }
+}
+
+function createMemberWithJoints(
+  service: StructEditService,
+  rawMember: Record<string, unknown>,
+  document: ProjectDocumentV8,
+): StructEditResult {
+  const parsed = parseMemberCreateWithJoints(
+    rawMember,
+    document,
+    new Map(document.joints.map((joint) => [joint.id, joint] as const)),
+  )
+  if (!parsed.ok) return fail(parsed.issues)
   let createdId = 0
   try {
     service.edit((store) => {
-      createdId = store.addMemberV8(definition)
+      createdId = store.addMemberV8(parsed.definition)
     })
   } catch (error) {
     return fail([issue('create-member-failed', messageOf(error), 'member')])
@@ -5978,7 +6086,139 @@ function createMemberWithJoints(
     ...(member === undefined ? {} : { member: memberV7Info(member) }),
     // 上面的存在性检查已保证每个 id 都有 joint，所以这里不再需要"假坐标兜底"
     // （`{ id, coords: [0,0,0] }`）——它会把"数据不一致"伪装成一个合法响应。
-    joints: infos,
+    joints: parsed.joints,
+    issues: documentIssuesAfter(service),
+  }
+}
+
+/** 批量成员里的错误带上条目下标，用户才知道是哪一条。 */
+function prefixBatchMemberIssue(batchIssue: StructEditIssue, index: number): StructEditIssue {
+  const prefix = `members[${index}]`
+  const field =
+    batchIssue.field === 'member'
+      ? prefix
+      : batchIssue.field.startsWith('member.')
+        ? `${prefix}.${batchIssue.field.slice('member.'.length)}`
+        : batchIssue.field
+  return {
+    ...batchIssue,
+    field,
+    message: `${prefix}：${batchIssue.message}`,
+  }
+}
+
+/**
+ * 批量新建构件（`POST /api/struct/members/batch-create`）。
+ *
+ * 自动成面一次可能生成几十 / 几百张面：逐条请求既慢（N 次往返、N 次文档校验、
+ * N 次几何重建），又会留下 N 步历史。本函数把整批放进**一次**
+ * `store.addMembersV8`（内部先全量校验再写入，是一条命令、一次派生），并且
+ * 只在全部校验通过后写文档——任一条失败则零写入、零撤销步。
+ *
+ * 几何入口只收 `joints`（复用已有节点）：自动成面必须让面与框架共享节点；
+ * 坐标入口会另建一套重合节点，不在这里开放。`jointById` 只建一次，避免每个
+ * 成员都重建全文档节点索引。
+ */
+export function membersBatchCreateRequest(
+  service: StructEditService,
+  payload: unknown,
+): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const rawMembers = payload['members']
+  if (!Array.isArray(rawMembers) || rawMembers.length === 0) {
+    return fail([
+      issue(
+        'members-invalid',
+        `批量新建构件需要非空 members 数组（每条与单条 create 的 member 相同，` +
+          `但必须用 joints 引用已有节点），实际 ${describeValue(rawMembers)}。`,
+        'members',
+      ),
+    ])
+  }
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，批量新建会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单）。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+
+  const jointById = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+  const issues: StructEditIssue[] = []
+  const definitions: MemberV8Definition[] = []
+  for (const [index, rawMember] of rawMembers.entries()) {
+    if (!isRecord(rawMember)) {
+      issues.push(
+        issue(
+          'member-invalid',
+          `members[${index}] 必须是对象，实际 ${describeValue(rawMember)}。`,
+          `members[${index}]`,
+        ),
+      )
+      continue
+    }
+    const hasJoints = rawMember['joints'] !== undefined
+    const removedGeometry = REMOVED_MEMBER_GEOMETRY_FIELDS.filter(
+      (key) => rawMember[key] !== undefined,
+    )
+    if (hasJoints && removedGeometry.length > 0) {
+      issues.push(prefixBatchMemberIssue(legacyCreateGeometryIssue(removedGeometry), index))
+      continue
+    }
+    const unknownFields = unknownCreateFieldsOf(rawMember)
+    if (unknownFields.length > 0) {
+      issues.push(
+        issue(
+          'member-field-unsupported',
+          `members[${index}] 含不支持的构件字段：${unknownFields.join('、')}。` +
+            `可用字段：kind、${MEMBER_UPDATE_FIELDS.join('、')}、joints（节点 id 数组）。`,
+          `members[${index}]`,
+        ),
+      )
+      continue
+    }
+    if (!hasJoints) {
+      issues.push(
+        issue(
+          'member-joints-missing',
+          `members[${index}] 需要 joints（节点 id 数组）；批量新建只按已有节点引用建构件，` +
+            '不接收坐标（坐标会另建重合节点，面就无法与框架共享节点）。',
+          `members[${index}].joints`,
+        ),
+      )
+      continue
+    }
+    const parsed = parseMemberCreateWithJoints(rawMember, document, jointById)
+    if (!parsed.ok) {
+      issues.push(...parsed.issues.map((parsedIssue) => prefixBatchMemberIssue(parsedIssue, index)))
+      continue
+    }
+    definitions.push(parsed.definition)
+  }
+  if (issues.length > 0) return fail(issues)
+
+  let createdIds: readonly number[] = []
+  try {
+    service.edit((store) => {
+      createdIds = store.addMembersV8(definitions)
+    })
+  } catch (error) {
+    return fail([issue('members-create-failed', messageOf(error), 'members')])
+  }
+  return {
+    ok: true,
+    action: 'create',
+    ids: createdIds,
     issues: documentIssuesAfter(service),
   }
 }
@@ -6155,12 +6395,7 @@ export function createMember(
   // 未知字段显式拒绝（与 update 分支同一理由）：新建也要挡住拼错的键，不能
   // 让 `parseMemberDefinition` 静默丢掉它们。`kind` / `joints` / 坐标字段是
   // 创建入口的一部分，不算未知。
-  const unknownCreateFields = unknownMemberUpdateFields(rawCreate).filter(
-    (key) =>
-      key !== 'joints' &&
-      key !== 'kind' &&
-      !(REMOVED_MEMBER_GEOMETRY_FIELDS as readonly string[]).includes(key),
-  )
+  const unknownCreateFields = unknownCreateFieldsOf(rawCreate)
   if (unknownCreateFields.length > 0) {
     return fail([
       issue(
@@ -6198,6 +6433,16 @@ export function createMember(
     ])
   }
   return createMemberFromCoordinates(service, rawCreate, document)
+}
+
+/** create 入口的未知字段（`kind` / `joints` / 旧几何字段是入口写法，不算未知）。 */
+function unknownCreateFieldsOf(rawCreate: Record<string, unknown>): readonly string[] {
+  return unknownMemberUpdateFields(rawCreate).filter(
+    (key) =>
+      key !== 'joints' &&
+      key !== 'kind' &&
+      !(REMOVED_MEMBER_GEOMETRY_FIELDS as readonly string[]).includes(key),
+  )
 }
 
 /** create 里"给了 joints 又给旧几何字段 / 只收 joints 的入口收到坐标"的统一 4xx。 */

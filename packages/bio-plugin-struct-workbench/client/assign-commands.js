@@ -48,6 +48,7 @@ import {
   openSurfaceBehaviorAssignDialog,
   openSurfaceSectionAssignDialog,
   openSurfaceThicknessAssignDialog,
+  submitMemberReverse,
   jointsOfNodes,
 } from './assign-dialogs.js'
 import { blockedNotice, blockedSolvingNotice, canEditModel, guardModelEdit } from './model-lock.js'
@@ -103,7 +104,7 @@ function groupLabelOf(group) {
  * 为什么从 20 提到 30（用户需求 3）：「绘制」组（`bio-plugin-struct` 的
  * 构件 / 三角形面 / 四边形面）占 20，旧值 20 与它撞车，`orderedGroups()`
  * 会退化成按组 id 字母序（assign < draw）。现在 截面 10 < 绘制 20 <
- * 指定 30 < 视图 40，顺序由数值显式保证，与注册先后无关。
+ * 指定 30；视图按钮组已移到视图页签，对象页签不再保留 40 槽位。
  */
 function groupFor(spec) {
   if (spec.groupKey === 'nodes') {
@@ -281,6 +282,10 @@ export function assignDisabledReason(store, kind) {
     if (selection.membersOfKinds(['frame']).length === 0) {
       return t('workbench.assign.disabled.frame')
     }
+  } else if (kind === 'frame-cable') {
+    if (selection.membersOfKinds(['frame', 'cable']).length === 0) {
+      return t('workbench.assign.disabled.frame-cable')
+    }
   } else if (kind === 'surface') {
     if (selection.membersOfKinds(['surface']).length === 0) {
       return t('workbench.assign.disabled.surface')
@@ -376,6 +381,48 @@ export function createAssignCommands({ api, source, store }) {
     context?.notify?.(t('workbench.assign.unknown-kind'), 'info')
   }
 
+  /**
+   * 即时动作（不开对话框）：反转选中对象的节点顺序。
+   *
+   * 选区只取本命令关心的构件种类，忽略同时选中的其它对象；一次请求 = 服务端
+   * 一条命令 / 一步撤销。`reverseBusy` 在前一个请求未返回时拒绝第二次点击，
+   * 避免连续两次反转把模型又转回去。
+   */
+  let reverseBusy = false
+  const reverseSelected = async (kinds, disabledKind, doneKey) => {
+    if (reverseBusy) return
+    if (!guardModelEdit(store?.state, EDIT_ACTION, notify)) return
+    const selection = assignSelectionOf(store)
+    const ids = selection.membersOfKinds(kinds).map((member) => Number(member.id))
+    if (ids.length === 0) {
+      notify(assignDisabledReason(store, disabledKind) ?? t('workbench.assign.empty-selection'), 'info')
+      return
+    }
+    reverseBusy = true
+    try {
+      const result = await submitMemberReverse({ api }, ids)
+      if (result.ok !== true) {
+        const message =
+          typeof result.error?.message === 'string' && result.error.message !== ''
+            ? result.error.message
+            : t('workbench.assign.failed')
+        notify(t('workbench.assign.reverse.failed', { message }), 'error')
+        return
+      }
+      notify(t(doneKey, { count: ids.length }), 'info')
+      onChanged()
+    } catch (error) {
+      notify(
+        t('workbench.assign.reverse.failed', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+        'error',
+      )
+    } finally {
+      reverseBusy = false
+    }
+  }
+
   const commands = []
   const add = (spec) => {
     // P14：只有「指定截面」是大按钮（它是指定组的第一个动作，给选中构件
@@ -392,9 +439,9 @@ export function createAssignCommands({ api, source, store }) {
       order: groupFor(spec).order,
       size: isSection ? 'large' : 'small',
       icon: spec.icon,
-      enabled: enabledFor(store, spec.kind),
-      disabledReason: disabledReasonFor(store, spec.kind),
-      run: run(spec.kind, spec.open),
+      enabled: spec.enabled ?? enabledFor(store, spec.kind),
+      disabledReason: spec.disabledReason ?? disabledReasonFor(store, spec.kind),
+      run: spec.run ?? run(spec.kind, spec.open),
     })
   }
 
@@ -514,6 +561,19 @@ export function createAssignCommands({ api, source, store }) {
     kind: 'frame',
     open: (options) => openFrameTaperAssignDialog(api, options),
   })
+  add({
+    // 反转框架 / 索的 i↔j：不开对话框的一步编辑（改变局部坐标轴方向）。
+    id: 'struct.assign.frame-reverse-connection',
+    titleKey: 'workbench.assign.command.reverse-connection',
+    group: GROUPS.frames,
+    groupKey: 'frames',
+    order: 36,
+    icon: ASSIGN_ICONS.reverseConnection,
+    enabled: enabledFor(store, 'frame-cable'),
+    disabledReason: disabledReasonFor(store, 'frame-cable'),
+    run: () =>
+      reverseSelected(['frame', 'cable'], 'frame-cable', 'workbench.assign.reverse.connection.done'),
+  })
 
   /* ── 面 ───────────────────────────────────────────────────────── */
   add({
@@ -545,6 +605,18 @@ export function createAssignCommands({ api, source, store }) {
     icon: ASSIGN_ICONS.surfaceBehavior,
     kind: 'surface',
     open: (options) => openSurfaceBehaviorAssignDialog(api, options),
+  })
+  add({
+    // 反转面角点绕序：局部 w 法向与 u 方向随之翻转，v 仍按朝上规则。
+    id: 'struct.assign.surface-reverse-axes',
+    titleKey: 'workbench.assign.command.reverse-surface-axes',
+    group: GROUPS.surfaces,
+    groupKey: 'surfaces',
+    order: 33,
+    icon: ASSIGN_ICONS.reverseSurfaceAxes,
+    enabled: enabledFor(store, 'surface'),
+    disabledReason: disabledReasonFor(store, 'surface'),
+    run: () => reverseSelected(['surface'], 'surface', 'workbench.assign.reverse.surface.done'),
   })
   /* ── 体块 ─────────────────────────────────────────────────────── */
   add({

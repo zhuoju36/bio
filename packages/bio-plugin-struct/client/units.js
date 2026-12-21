@@ -444,6 +444,34 @@ export function toDisplayPoint(point) {
 }
 
 /**
+ * 左下角坐标卡片的单个坐标值（当前长度单位，**不带单位后缀**）。
+ *
+ * 卡片的位置空间固定，X/Y/Z 每个数值只能占约 9ch；这里沿用旧 mm 读数的定宽原则，
+ * 按当前长度单位选择小数位，而不是用通用 6 位有效数字：
+ *  - mm：1 位小数（0.1 mm）；
+ *  - m：4 位小数（同样是 0.1 mm）。
+ *
+ * 量级过大时改用 2 位小数的科学计数法，避免数值把卡片撑宽。单位由卡片末尾单独
+ * 的标签给出（视口读 `lengthUnit()`），本函数不拼单位。
+ *
+ * @param {unknown} metres SI 米
+ * @returns {string}
+ */
+export function toDisplayCoordinate(metres) {
+  if (!isFiniteNumber(metres)) return '—'
+  const unit = lengthUnit()
+  const value = metres * lengthFactor()
+  const decimals = unit === 'mm' ? 1 : 4
+  const scientificAt = unit === 'mm' ? 1e4 : 1e3
+  if (isNegligible(metres)) return (0).toFixed(decimals)
+  if (Math.abs(value) >= scientificAt) {
+    return value.toExponential(2)
+  }
+  const rounded = Number(value.toFixed(decimals))
+  return (rounded === 0 ? 0 : rounded).toFixed(decimals)
+}
+
+/**
  * 按**结果自带的单位**格式化一个量。
  *
  * 规范验算的 `demand` / `capacity` 带 `unit`（`rad` / `m` / `N` / …），界面不能

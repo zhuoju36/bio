@@ -30,6 +30,7 @@ import { summarizeMemberForcesAcrossCases } from '@building-in-one/bio-plugin-st
 
 import { buildWorkspace } from './model.ts'
 import { solveRequest } from './solve.ts'
+import type { SerializedCaseOutcome } from './serialized-result.ts'
 import {
   FEMRS_PATH,
   FEMRS_SKIP,
@@ -37,6 +38,31 @@ import {
   fakeAnalysisService,
   sampleRun,
 } from './struct-wiring-test-helpers.ts'
+
+type SolvedStaticCase = Extract<
+  SerializedCaseOutcome,
+  { readonly kind: 'static' | 'nonlinear' | 'p-delta' | 'arc-length' }
+>
+
+function isStaticLikeCase(entry: SerializedCaseOutcome): entry is SolvedStaticCase {
+  return (
+    entry.kind === 'static' ||
+    entry.kind === 'nonlinear' ||
+    entry.kind === 'p-delta' ||
+    entry.kind === 'arc-length'
+  )
+}
+
+/** 按工况名取静力类结果；缺失 / 类型不对时直接断言失败，便于定位。 */
+function solvedCaseOf(
+  response: { readonly cases: Readonly<Record<string, SerializedCaseOutcome>> },
+  name = '恒载',
+): SolvedStaticCase {
+  const entry = response.cases[name]
+  assert.ok(entry !== undefined, `响应里没有工况「${name}」`)
+  assert.ok(isStaticLikeCase(entry), `工况「${name}」不是静力类结果：${entry.kind}`)
+  return entry
+}
 
 /**
  * 不带求解器的工作台。
@@ -119,7 +145,7 @@ test('求解：mode="editable" 被忽略——open() 收到的 options 是 undef
   // note 是附加信息，不应挤掉正常响应。
   assert.equal(response.solverId, 'stub-solver')
   assert.equal(response.inputHash, '0123abcd')
-  assert.ok(response.cases.length > 0)
+  assert.ok(Object.keys(response.cases).length > 0)
 })
 
 test('求解：未传 mode / 显式 mode="strict" 时 notes 为空（不制造噪音）', async () => {
@@ -211,7 +237,7 @@ test('求解：localEndForces 转成普通数组，offsets 末项 = values 长�
   })
 
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  const solved = response.cases[0]
+  const solved = solvedCaseOf(response)
   assert.ok(solved !== undefined)
   assert.ok(solved.localEndForces !== undefined, '求解器给了端力就必须原样送到响应里')
 
@@ -241,7 +267,7 @@ test('求解：求解器没给端力时 localEndForces 缺省（不补空表）'
   })
 
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  const solved = response.cases[0]
+  const solved = solvedCaseOf(response)
   assert.ok(solved !== undefined)
   // "没算端力"不能被写成"端力为零"：补空表会让内力图画出一片零。
   assert.equal(Object.hasOwn(solved, 'localEndForces'), false)
@@ -285,7 +311,7 @@ test('求解：solidStresses 转成普通对象数组（含 6 分量与 centroid
   })
 
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  const solved = response.cases[0]
+  const solved = solvedCaseOf(response)
   assert.ok(solved !== undefined)
   assert.ok(solved.solidStresses !== undefined, '求解器给了应力就必须原样送到响应里')
   assert.equal(solved.solidStresses.length, 1)
@@ -305,7 +331,7 @@ test('求解：没有 solidStresses 时该键缺省（组合结果不叠加应�
     run: async () => sampleRun(),
   })
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  const solved = response.cases[0]
+  const solved = solvedCaseOf(response)
   assert.ok(solved !== undefined)
   assert.equal(Object.hasOwn(solved, 'solidStresses'), false)
   const roundTripped = JSON.parse(JSON.stringify(solved)) as Record<string, unknown>
@@ -336,7 +362,7 @@ test('求解：springForces 转成普通数组（与快照同口径，客户端�
   })
 
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  const solved = response.cases[0]
+  const solved = solvedCaseOf(response)
   assert.ok(solved !== undefined)
   // `Float64Array` 直接 JSON 化会变成 `{"0":0,…}`；客户端只认普通数组。
   assert.deepEqual(solved.springForces, [0, 0, -3000, 0, 0, 0])
@@ -352,7 +378,7 @@ test('求解：求解器没给弹簧反力时 springForces 缺省（不补零数
   })
 
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  const solved = response.cases[0]
+  const solved = solvedCaseOf(response)
   assert.ok(solved !== undefined)
   // 缺省 = "求解器没导出"，不是"弹簧反力为零"；补零数组会让界面显示成 0。
   assert.equal(Object.hasOwn(solved, 'springForces'), false)
@@ -394,7 +420,7 @@ test('求解：elementEndDisplacements 转成普通数组（12/单元、CSR 与 
   })
 
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  const solved = response.cases[0]
+  const solved = solvedCaseOf(response)
   assert.ok(solved !== undefined)
   assert.deepEqual(solved.elementEndDisplacements, {
     values: local,
@@ -437,8 +463,8 @@ test('求解：组合结果同样序列化 elementEndDisplacements（有释放�
   })
 
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  const combined = response.cases.find((solved) => solved.name === '基本组合')
-  assert.ok(combined, '组合结果应按名字出现在 cases 里')
+  const combined = response.combinations['基本组合']
+  assert.ok(combined, '组合结果应出现在独立的 combinations 里')
   assert.deepEqual(combined.elementEndDisplacements, {
     values,
     offsets: [0, 12],
@@ -455,7 +481,7 @@ test('求解：没有端位移时 elementEndDisplacements 缺省（无释放 / �
   })
 
   const response = await solveRequest(service, { workspace: 'portal-frame' })
-  const solved = response.cases[0]
+  const solved = solvedCaseOf(response)
   assert.ok(solved !== undefined)
   assert.equal(Object.hasOwn(solved, 'elementEndDisplacements'), false)
   const roundTripped = JSON.parse(JSON.stringify(solved)) as Record<string, unknown>
@@ -478,9 +504,10 @@ test(
       .map((element) => element.id)
       .sort((a, b) => a - b)
 
-    for (const solved of response.cases) {
+    for (const [name, solved] of Object.entries(response.cases)) {
+      if (!isStaticLikeCase(solved)) continue
       const endForces = solved.localEndForces
-      assert.ok(endForces !== undefined, `${solved.name}：真机静力求解必须导出端力表`)
+      assert.ok(endForces !== undefined, `${name}：真机静力求解必须导出端力表`)
       // 长度自洽（客户端 localElementEndForces 的同一条判据）。
       assert.equal(endForces.offsets[0], 0)
       assert.equal(endForces.offsets.length, endForces.elementIds.length + 1)
@@ -496,15 +523,17 @@ test(
       assert.deepEqual(
         [...endForces.elementIds].sort((a, b) => a - b),
         elementIds,
-        `${solved.name}：端力表的 elementIds 必须与派生出的单元 id 对应`,
+        `${name}：端力表的 elementIds 必须与派生出的单元 id 对应`,
       )
       t.diagnostic(
-        `${solved.name}：${endForces.elementIds.length} 段 / ${endForces.values.length} 个数值`,
+        `${name}：${endForces.elementIds.length} 段 / ${endForces.values.length} 个数值`,
       )
     }
 
     assert.ok(
-      response.cases.some((solved) => (solved.localEndForces?.values.length ?? 0) > 0),
+      Object.values(response.cases).some(
+        (entry) => isStaticLikeCase(entry) && (entry.localEndForces?.values.length ?? 0) > 0,
+      ),
       '至少要有一个工况给出非空端力表，否则内力图仍然没有数据',
     )
   },
@@ -544,7 +573,9 @@ test(
       ]),
     )
     const cases: Record<string, { localEndForces?: unknown }> = {}
-    for (const solved of response.cases) cases[solved.name] = solved
+    for (const [name, solved] of Object.entries(response.cases)) {
+      if (isStaticLikeCase(solved)) cases[name] = solved
+    }
 
     // 客户端真实的"各工况、各单元、两端绝对值最大"包络。
     const forcesOf = (memberId: number) =>

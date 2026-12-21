@@ -135,6 +135,9 @@ const ASSIGN_STIFFNESS_WIDTH = 112
 /** 批量构件编辑端点（一次事务 = 一步撤销；见 `membersBatchPatchRequest`）。 */
 export const MEMBER_BATCH_ENDPOINT = '/api/struct/members/batch-update'
 
+/** 反转节点顺序端点（面绕序 / 框架与索 i↔j）：一条事务 = 一步撤销。 */
+export const MEMBER_REVERSE_ENDPOINT = '/api/struct/members/reverse'
+
 /** 连接编辑端点（与视口点画同一个；patch 只认 name / positions / stiffness）。 */
 export const LINK_ENDPOINT = '/api/struct/links'
 
@@ -331,6 +334,26 @@ export async function submitMemberUpdates(view, updates) {
     return { ok: false, issues: [], error: { code: 'empty', message: t('workbench.assign.empty-selection') } }
   }
   return postJson(view, MEMBER_BATCH_ENDPOINT, { updates: list })
+}
+
+/**
+ * 反转一批构件的节点顺序（面角点绕序；框架 / 索交换 i↔j）。
+ *
+ * 服务端会同时换端框架的端部释放 / 偏心 / 塑性铰并反转变截面桩号，所以
+ * 物理端条件与截面分布保持不变，变化的只是局部坐标轴方向。
+ */
+export async function submitMemberReverse(view, memberIds) {
+  const ids = [
+    ...new Set(
+      (Array.isArray(memberIds) ? memberIds : [])
+        .map(finiteId)
+        .filter((id) => id !== undefined),
+    ),
+  ]
+  if (ids.length === 0) {
+    return { ok: false, issues: [], error: { code: 'empty', message: t('workbench.assign.empty-selection') } }
+  }
+  return postJson(view, MEMBER_REVERSE_ENDPOINT, { ids })
 }
 
 /**
