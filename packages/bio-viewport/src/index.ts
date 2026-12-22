@@ -447,4 +447,4 @@ export {
 } from './snap.ts'
 
 /** 包版本锚点；`src/boundary.test.ts` 钉住它与 `package.json` 一致。 */
-export const BIO_VIEWPORT_VERSION = '0.1.6'
+export const BIO_VIEWPORT_VERSION = '0.1.7'

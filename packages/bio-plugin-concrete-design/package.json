@@ -1,6 +1,6 @@
 {
   "name": "@building-in-one/bio-plugin-concrete-design",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "publishConfig": {
     "access": "public"
   },
