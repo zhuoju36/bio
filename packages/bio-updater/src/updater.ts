@@ -4,6 +4,7 @@
 
 import { execFile } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 
 import {
@@ -16,6 +17,8 @@ import {
 export const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org'
 export const DEFAULT_CACHE_TTL_MS = 12 * 60 * 60 * 1000
 export const RESTART_EXIT_CODE = 75
+
+const requireFromHere = createRequire(import.meta.url)
 
 export interface UpdateStatus {
   readonly enabled: boolean
@@ -291,8 +294,9 @@ export interface RunNpmCommandResult {
 const CMD_META_CHARS_RE = /[&|<>^%;\r\n"!\s()]/
 
 /**
- * 解析当前 Node 环境配套的 `npm-cli.js` 路径，用于在 Windows 上以 `shell: false`
- * 直接通过 `process.execPath` 执行 npm，避免 `cmd.exe` 注入与带空格路径问题。
+ * 解析 `npm-cli.js` 路径，用于以 `shell: false` 直接通过 `process.execPath`
+ * 执行 npm，避免 `cmd.exe` 注入与带空格路径问题。顺序是：
+ * `npm_execpath` → `process.execPath` 旁的 npm → 随 bio-updater 打包的 npm。
  */
 export function resolveNpmCliScript(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -307,7 +311,26 @@ export function resolveNpmCliScript(
   if (existsFn(companion)) {
     return companion
   }
-  return null
+  return resolveBundledNpmCliScript(existsFn)
+}
+
+/**
+ * 解析随 `bio-updater` 一起打包的 npm CLI。
+ *
+ * 桌面安装包不依赖用户安装 Node/npm；Windows 安装套件时若回退到 `npm.cmd`，
+ * 在没装 Node 的机器上会直接报 `npm.cmd 不是内部或外部命令`。npm 包的 exports
+ * 只暴露 package.json，因此先解析 package.json，再拼出 `bin/npm-cli.js`。
+ */
+export function resolveBundledNpmCliScript(
+  existsFn: (path: string) => boolean = existsSync,
+): string | null {
+  try {
+    const npmPackageJson = requireFromHere.resolve('npm/package.json')
+    const cli = join(dirname(npmPackageJson), 'bin', 'npm-cli.js')
+    return existsFn(cli) ? cli : null
+  } catch {
+    return null
+  }
 }
 
 export type NpmInvocation =
@@ -321,9 +344,11 @@ export type NpmInvocation =
 
 /**
  * 计算 `runNpmCommand` 实际执行的命令与参数：
- * - 默认在 Windows 上优先解析 `npm-cli.js` 并以 `process.execPath` + `shell: false` 启动；
- * - 若显式传入自定义 `.cmd`/`.bat` 或无法定位 `npm-cli.js` 而必须使用 `shell: true`，
- *   则严格拒绝包含 `cmd.exe` 元字符的参数，防止命令注入。
+ * - 默认优先解析 `npm-cli.js`（npm_execpath、伴随 Node 的 npm，或随 bio-updater
+ *   打包的 npm），以 `process.execPath` + `shell: false` 启动。桌面安装包因此
+ *   不依赖用户另外安装 Node/npm；
+ * - 若显式传入自定义 `.cmd`/`.bat` 或无法定位 `npm-cli.js` 而必须使用
+ *   `shell: true`，则严格拒绝包含 `cmd.exe` 元字符的参数，防止命令注入。
  */
 export function resolveNpmInvocation(
   options: Pick<RunNpmCommandOptions, 'args' | 'npmBin'>,
@@ -332,7 +357,7 @@ export function resolveNpmInvocation(
   execPath: string = process.execPath,
   existsFn: (path: string) => boolean = existsSync,
 ): NpmInvocation {
-  if (options.npmBin === undefined && platform === 'win32') {
+  if (options.npmBin === undefined) {
     const npmCliPath = resolveNpmCliScript(env, execPath, existsFn)
     if (npmCliPath !== null) {
       return {

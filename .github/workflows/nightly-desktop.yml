@@ -108,6 +108,7 @@ jobs:
               "server/dist/server.js",
               "server/node_modules/@building-in-one/bio-draft/package.json",
               "server/node_modules/@building-in-one/bio-core/package.json",
+              "server/node_modules/npm/bin/npm-cli.js",
               "bundled-suites/node_modules/@building-in-one/bio-suite-modeling/bundle.json",
               "bundled-suites/node_modules/@building-in-one/bio-suite-modeling/node_modules/@building-in-one/bio-plugin-cad3d/package.json",
             ];

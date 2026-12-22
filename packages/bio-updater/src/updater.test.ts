@@ -16,6 +16,7 @@ import {
   isValidNpmPackageName,
   isValidNpmPackageSpec,
   removeUserPlugin,
+  resolveBundledNpmCliScript,
   resolveNpmCliScript,
   resolveNpmInvocation,
   rollbackSnapshot,
@@ -245,6 +246,53 @@ test('Windows npm-cli.js 直调解析与自定义 .cmd 参数元字符拦截', a
     args: ['--version'],
   })
   assert.notEqual(runBadOnPosix.code, 0)
+})
+
+test('随包 npm：桌面没有系统 npm 时仍通过 npm-cli.js 安装套件', () => {
+  const bundledCli = resolveBundledNpmCliScript()
+  if (bundledCli === null) throw new Error('bio-updater 必须随包携带 npm CLI')
+  assert.match(bundledCli, /[\\/]npm[\\/]bin[\\/]npm-cli\.js$/)
+
+  const existsBundledOnly = (path: string): boolean => path === bundledCli
+  const windows = resolveNpmInvocation(
+    {
+      args: [
+        'install',
+        '--prefix',
+        'C:\\Users\\Alice Smith\\AppData\\Roaming\\BiO\\suites',
+        '@building-in-one/bio-suite-struct',
+      ],
+    },
+    'win32',
+    {},
+    'C:\\Program Files\\BiO\\BiO.exe',
+    existsBundledOnly,
+  )
+  assert.equal(windows.ok, true)
+  if (windows.ok) {
+    assert.equal(windows.command, 'C:\\Program Files\\BiO\\BiO.exe')
+    assert.equal(windows.shell, false)
+    assert.deepEqual(windows.args.slice(0, 1), [bundledCli])
+  }
+
+  const mac = resolveNpmInvocation(
+    { args: ['--version'] },
+    'darwin',
+    {},
+    '/Applications/BiO.app/Contents/MacOS/BiO',
+    existsBundledOnly,
+  )
+  assert.equal(mac.ok, true)
+  if (mac.ok) {
+    assert.equal(mac.command, '/Applications/BiO.app/Contents/MacOS/BiO')
+    assert.equal(mac.shell, false)
+  }
+})
+
+test('随包 npm CLI 可以由当前运行时执行', async () => {
+  const result = await runNpmCommand({ cwd: tmpdir(), args: ['--version'] })
+  assert.equal(result.code, 0, result.stderr)
+  assert.match(result.stdout, /^\d+\.\d+\.\d+/)
 })
 
 test('saveSnapshot 与 rollbackSnapshot：清理旧锁文件并在回滚时移除新生成的 package-lock.json', () => {

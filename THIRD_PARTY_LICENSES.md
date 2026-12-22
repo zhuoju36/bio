@@ -38,6 +38,7 @@ MIT/UIUC 义务随包生效，见 §1 与 §8。除此之外：
 |---|---|---|---|---|---|
 | [`cordis`](https://github.com/cordiverse/cordis) | 4.0.0-rc.13 | **MIT** | `bio-host`、`bio-sdk` 的直接依赖；各 `bio-plugin-*` 的 `peerDependency`（`^4.0.0-rc.13`） | npm 依赖，随安装 | 保留 LICENSE；`4.0.0-rc` 阶段 API 可能变动，见 [ADR-0002](docs/adr/0002-cordis-adapter-layer.md) 适配层 |
 | [`@cordisjs/plugin-loader`](https://github.com/cordiverse/cordis) | 1.0.0-rc.9 | **MIT** | `bio-host` | npm 依赖 | 同上；与 cordis 同一上游仓库 |
+| [`npm`](https://github.com/npm/cli) | 11.17.0 | **Artistic-2.0** | `bio-updater` 的直接依赖；随桌面 `resources/server` 分发，用于在没有系统 Node/npm 时安装按需套件和外部插件 | npm 依赖；包内自带 bundledDependencies，运行时以 `process.execPath` + `bin/npm-cli.js` 执行 | 保留 npm 及随包依赖的 LICENSE/版权声明；不要把它当作用户环境依赖，见 [`bio-updater` README](packages/bio-updater/README.md) |
 | [`cordis` 的传递依赖](https://github.com/cordiverse/cordis)（`@cordisjs/fs` 2.0.0-rc.0、`@cordisjs/fs-node` 0.1.0、`@cordisjs/include` 2.0.0-rc.0、`@cordisjs/loader` 1.0.0-rc.10） | 见左 | **MIT** | cordis 运行时 | npm 依赖 | 打包成单一产物时一并保留版权声明 |
 | [`three`](https://github.com/mrdoob/three.js) | 0.187.0 | **MIT** | `examples/bio-demo-web`（三维视口） | npm 依赖，打进前端 bundle | 保留 LICENSE 与版权行（bundle 里通常被 minify 掉，需要在产物中单独放一份许可声明） |
 | [`manifold-3d`](https://github.com/elalish/manifold) | 3.5.5 | **Apache-2.0** | `bio-mesh-manifold`（wasm 网格布尔 / 测量） | npm 依赖 + 运行时加载 wasm | 随附 Apache-2.0 全文；标明修改（本仓库不改其源码）；见 §5 |
@@ -64,6 +65,10 @@ MIT/UIUC 义务随包生效，见 §1 与 §8。除此之外：
   peer 声明；不要把 `@gltf-transform/*` 当成我们的运行时依赖。
 - `bio-struct-solver-femrs` **不依赖任何 npm 求解器包**：它面向
   `femrs`（独立仓库，见 §6）的 WASM 产物，按结构化类型调用。
+- `npm@11.17.0` 除自身外还随包携带 `bundledDependencies`（各依赖的许可证文本位于
+  `packages/bio-updater/node_modules/npm/node_modules/*/LICENSE*` 或对应包的
+  `LICENSE` 文件）。桌面安装包会把这些许可文件一起放在
+  `resources/server/node_modules/npm` 下；分发时保留该目录内的许可文本。
 - `bio-ifc-webifc` 依赖 **`web-ifc@0.0.81`（MPL-2.0）** 做 IFC 解析（ADR-0058）。
   MPL-2.0 是**文件级** copyleft：**不修改** `web-ifc` 自身源码时，本仓库代码
   不必开源；分发产物需随附 MPL-2.0 文本。若修改其源码，须公开被修改的文件。

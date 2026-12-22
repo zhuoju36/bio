@@ -13,6 +13,7 @@ export {
   RESTART_EXIT_CODE,
   applyPackageUpdates,
   checkForUpdates,
+  resolveBundledNpmCliScript,
   resolveNpmCliScript,
   resolveNpmInvocation,
   rollbackSnapshot,

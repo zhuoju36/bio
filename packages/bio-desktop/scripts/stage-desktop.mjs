@@ -10,7 +10,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
@@ -92,8 +92,23 @@ const runPnpm = (args) => {
  */
 const sanitizeAndVerifyStageDir = (stageDir, requiredRelativeFiles) => {
   const nodeModulesDir = join(stageDir, 'node_modules')
-  rmSync(join(nodeModulesDir, '.bin'), { recursive: true, force: true })
   rmSync(join(nodeModulesDir, '.pnpm'), { recursive: true, force: true })
+  // npm 的 bundledDependencies 会带上 node_modules/.bin 符号链接；Windows 上
+  // 这些 shim 没有意义且会被 NSIS 解包破坏。清掉所有层级 node_modules/.bin，
+  // 运行时代码只通过 require 使用依赖，不依赖这些开发期 shim。
+  const removeBins = (dir) => {
+    if (!existsSync(dir)) return
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const fullPath = join(dir, entry.name)
+      if (entry.name === '.bin' && basename(dir) === 'node_modules') {
+        rmSync(fullPath, { recursive: true, force: true })
+      } else {
+        removeBins(fullPath)
+      }
+    }
+  }
+  removeBins(nodeModulesDir)
 
   const findSymlinks = (dir) => {
     if (!existsSync(dir)) return []
@@ -138,6 +153,7 @@ sanitizeAndVerifyStageDir(serverStage, [
   join('dist', 'server.js'),
   join('node_modules', '@building-in-one', 'bio-draft', 'package.json'),
   join('node_modules', '@building-in-one', 'bio-core', 'package.json'),
+  join('node_modules', 'npm', 'bin', 'npm-cli.js'),
 ])
 
 console.log('[bio-desktop] 预置默认套件 @building-in-one/bio-suite-modeling → stage/resources/bundled-suites')
