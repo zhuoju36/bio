@@ -39,7 +39,7 @@ UI/工作台 → /api/solve*（现有契约）
 |---|---|---|---|
 | **L0（现状）** | wasm worker + NDJSON + 取消 | 已有 p9 验收 | — |
 | **L1 桌面外壳** | Tauri/Electron + 本地 server + wasm；安装包/签名/自动更新 | 桌面可启动、小模型可算；p140 基础项 | 1–2w |
-| **L2 sidecar MVP** | `fem-sidecar` crate；NDJSON/MessagePack 请求；进度/取消；结果分块；CI 矩阵（Linux x64/arm64、macOS x64/arm64、Windows x64） | 大模型本地求解、取消、崩溃隔离；backend 选择/降级 | 3w |
+| **L2 sidecar MVP** | `fem-sidecar` crate；NDJSON/MessagePack 请求；进度/取消；结果分块；CI 矩阵（Linux x64/arm64、macOS arm64、Windows x64；macOS x64 native 不构建） | 大模型本地求解、取消、崩溃隔离；backend 选择/降级 | 3w |
 | **L3 内存治理** | 迭代法 + AMG 预条件、结果包络/流式写盘、内存预算 UI、10 万/50 万 DOF 基准 | 峰值 RSS/耗时报告；超限前置提示 | 3–4w |
 | **L4（可选）** | wasm64 / N-API addon / GPU 评估 | 决策报告 | 评估 |
 
@@ -84,7 +84,7 @@ M0 ADR+接口（1w）
 
 ## 7. 风险登记
 
-1. **跨平台构建/签名**：sidecar 5–6 目标、macOS 公证、Windows 签名；CI 矩阵成本。
+1. **跨平台构建/签名**：sidecar 4–5 目标、macOS 公证、Windows 签名；CI 矩阵成本。
 2. **版本兼容**：sidecar 内核版本 ↔ IR schema ↔ 适配包；启动时校验并拒绝不匹配。
 3. **三后端结果一致性**：直接法/迭代法浮点差异、收敛口径；需明确相对容差。
 4. **远程数据合规/许可**：模型上传、租户隔离、数据保留；on-prem 选项必须有。

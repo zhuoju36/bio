@@ -74,7 +74,7 @@
 | 形态 | 是否跨平台 | 内存上限 | 构建产物 |
 |---|---|---|---|
 | **wasm32**（现状） | ✅ 一份 `.wasm` + JS glue，浏览器/Node/桌面 WebView 通用 | **4 GiB**（wasm32 规范/工具链限制，各平台相同） | 1 份 |
-| **原生 sidecar** | ❌ 每个 OS/arch 一份 | 64 位地址空间，受机器 RAM/算法限制 | 5–6 份（见下） |
+| **原生 sidecar** | ❌ 每个 OS/arch 一份 | 64 位地址空间，受机器 RAM/算法限制 | 4–5 份（见下） |
 | **N-API addon** | ❌ 每平台 + Node ABI | 机器 RAM | 每平台 + 每 Node 大版本 |
 | **wasm64** | 理论 ✅（工具链未成熟） | > 4 GiB | 1 份（未来） |
 | **远程求解服务** | ✅ 客户端跨平台 | 服务器 RAM | 服务端 1 份 |
@@ -86,7 +86,7 @@
    留在 wasm 就不需要（但墙一直在）；换原生就必须按平台编译（墙才消失）。
 2. **sidecar 按平台编译**，CI 矩阵建议：
    - `x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`
-   - `x86_64-apple-darwin`、`aarch64-apple-darwin`
+   - `aarch64-apple-darwin`（macOS native 只构建 arm64；`x86_64-apple-darwin` 不构建）
    - `x86_64-pc-windows-msvc`（可选 `aarch64-pc-windows-msvc`）
    - 每个目标做签名：Windows Authenticode / macOS notarization / Linux AppImage/deb
 3. **桌面打包**：Tauri 用 `bundle.externalBin` 按 target triple 自动带对应 sidecar；
