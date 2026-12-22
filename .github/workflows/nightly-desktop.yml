@@ -172,10 +172,11 @@ jobs:
 
       - name: Install isolated desktop test dependencies
         working-directory: tests/e2e-ui
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-workspace
 
       # Electron / electron-builder 只用于测试打包，不进入仓库依赖。
-      # -c.electronDist 直接使用刚安装的 Electron 发行目录，避免 runner 再去 GitHub 下载。
+      # Electron 45 的 npm 包不再在安装期生成 dist 目录（包内没有 install 脚本），
+      # 因此不要传 -c.electronDist；让 electron-builder 按 electronVersion 下载 Electron。
       - name: Install isolated Electron tooling
         shell: bash
         run: |
@@ -198,7 +199,6 @@ jobs:
             --config "$(pwd)/electron-builder.yml" \
             --publish never \
             -c.electronVersion="${ELECTRON_VER}" \
-            -c.electronDist="$GITHUB_WORKSPACE/tests/e2e-ui/.electron-tools/node_modules/electron/dist" \
             --dir 2>&1 | tee "$GITHUB_WORKSPACE/desktop-e2e-package.log"
 
       - name: Install Linux desktop runtime dependencies
