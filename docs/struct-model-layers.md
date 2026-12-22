@@ -53,24 +53,24 @@
 | **板 / 楼板** | 面状物理构件 | shell 或膜 |
 | **洞口** | 板/墙上的开口 | 网格上的空缺 |
 | **工程节点** | 构件交汇的**物理区域** | **一个或多个** node + 约束（刚性链、偏心） |
-| **端部释放** | 构件端**不传递**某个分量的内力（铰接 / 滑动连接），是构件端的构造意图 | `element.releases`（仅 `frame3d`，每端 6 个分量 `ux/uy/uz/rx/ry/rz`）；i/j 与构件 `joints[0]/joints[last]` 同序（v7；v6 的 `points` 顺序已迁成 joint 顺序）。文档层 `DocumentMemberV7.releases` 是可选字段，缺省 = 两端刚接 |
+| **端部释放** | 构件端**不传递**某个分量的内力（铰接 / 滑动连接），是构件端的构造意图 | `element.releases`（仅 `frame3d`，每端 6 个分量 `ux/uy/uz/rx/ry/rz`）；i/j 与构件 `joints[0]/joints[last]` 同序（v7 起；v6 的 `points` 顺序已迁成 joint 顺序）。文档层 `members[].releases` 是可选字段，缺省 = 两端刚接 |
 | **支座 / 基础** | 边界条件 | 约束（固定 / 铰 / 弹簧） |
 | **截面 / 材料** | 几何与物理属性 | 传递给单元的属性 |
 | **荷载取值** | 物理作用 | 荷载条目（但取值依据来自规范） |
 
-### 1.1.1 工程模型文档的 v7 形状与插件边界
+### 1.1.1 工程模型文档的当前 v9 形状与插件边界
 
-工程模型文档是 **v7（joints-first，ADR-0056）**：`joints[]` 是唯一几何来源，
+当前工程模型文档是 **v9（joints-first，自 v7 起）**：`joints[]` 是唯一几何来源，
 构件只存 `joints`（joint id）与属性，支座锚 `support.joint`，编组节点成员存
 `jointIds`，刚性连接用 `master` / `slave` joint。设计 / 规范 / 多高层插件
-（钢结构、混凝土、GB 50017 / GB 50011 验算、楼层指标）**直接消费 v7 文档**：
+（钢结构、混凝土、GB 50017 / GB 50011 验算、楼层指标）**直接消费当前 v9 文档**：
 插件内部若需要"两端点"这类局部形状，在插件里按 `members[].joints` +
 `joints[].coords` 做一次局部适配，而不是把 v6 的 `points / corners / vertices`
 重新引入产品代码。
 
-打开 / 分析校验边界是唯一例外：v7 校验器之外，荷载、工况、组合等内容层规则
-仍由 v6 校验器执行，`validateDocumentForOpen` / `validateForAnalysis` 在**校验时**
-投影一次；投影不进入编辑、派生或显示路径。
+打开 / 分析校验边界是唯一例外：`validateDocumentForOpen` /
+`validateForAnalysis` 负责当前文档校验；旧 v6 坐标形状仅作为构造 / 校验夹具备选，
+编辑、派生与显示路径直接消费 v9 文档，不经过它。
 
 ### 1.2 分析模型 IR 层
 

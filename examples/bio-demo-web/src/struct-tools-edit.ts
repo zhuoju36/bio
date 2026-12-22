@@ -534,7 +534,7 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
       '列出文档级**节点（joint）**：每个节点的 **joint id** + 坐标 + 引用它的对象' +
       '（构件 / 连接、刚性连接 master/slave、编组成员、节点荷载），以及节点属性' +
       '（支座 support / 局部坐标系 csys，ADR-0057）。' +
-      'joint 是 v8 文档实体、有持久 id；坐标只是创建 / 显示口径，移动 / 删除 / 锚定都按 id。' +
+      'joint 是 v9 文档实体、有持久 id；坐标只是创建 / 显示口径，移动 / 删除 / 锚定都按 id。' +
       '移动节点前先用本工具查 id 与坐标，再用 struct.move_joint；' +
       '构件引用了哪些 joint 也可用 struct.get_member 的 joints 查。' +
       '分页：limit（1–200，缺省 50）+ offset。只读，可安全重试。',
@@ -2940,7 +2940,7 @@ function moveJointTool(deps: StructEditToolDeps): ToolDescriptor {
     name: 'struct.move_joint',
     impact: 'reversible',
     description:
-      '移动一个**节点（joint）**：joint 是 v8 文档实体、有持久 id；移动它会让所有引用它的对象' +
+      '移动一个**节点（joint）**：joint 是 v9 文档实体、有持久 id；移动它会让所有引用它的对象' +
       '（构件节点 / 连接 Link、刚性连接、编组节点成员）**一起**平移，支座与节点荷载因锚在 joint 上也随之前移。' +
       '先用 struct.list_joints 查 joint id 与坐标，再调用本工具；**禁止**用逐根 struct.update_member ' +
       '拼一个节点移动（会写出 N 步历史，且中途失败会留下半移动的模型）。' +

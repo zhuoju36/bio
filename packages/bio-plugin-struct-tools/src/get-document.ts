@@ -9,7 +9,7 @@
  *
  * ## v7：直接读 joints 一等实体
  *
- * 文档模型是 v7（ADR-0056）：`joints[]` 是唯一几何来源，构件只存 `joints`
+ * 当前文档模型是 v9（joints 一等实体自 v7 引入）：`joints[]` 是唯一几何来源，构件只存 `joints`
  * （joint id 的有序数组），支座锚 `joint`，编组节点成员是 `jointIds`。本工具
  * 的摘要因此直接消费 `ProjectDocumentV8`，不再经过 `document()` 的 v6 投影：
  * 构件摘要给 **joint id**，坐标只在 `struct.list_joints` / `query_document` 的
@@ -313,7 +313,7 @@ export function jointSummary(joint: Joint): JointSummary | undefined {
   }
 }
 
-/** 把一个 v7 文档整理成模型能直接读的摘要。 */
+/** 把一个当前 v9 文档整理成模型能直接读的摘要。 */
 export function summarizeDocument(
   document: ProjectDocumentV8,
   options: DocumentSummaryOptions = {},
@@ -442,7 +442,7 @@ export function getDocumentTool(deps: StructToolDeps): ToolDescriptor {
     impact: 'read',
     execution: 'server',
     description:
-      '读当前结构文档的 **v7 摘要**：名称/版本/单位、joint 数、构件数量按种类、分页构件清单' +
+      '读当前结构文档的 **v9 摘要**：名称/版本/单位、joint 数、构件数量按种类、分页构件清单' +
       '（id/kind/name/section/material/**joints 节点 id**）、荷载样式、工况与组合清单。' +
       'joint 是文档实体、有持久 id；构件只存 joint id，坐标用 struct.list_joints 或 ' +
       'struct.query_document 的 joints 集合取。' +
@@ -480,7 +480,7 @@ export function getDocumentTool(deps: StructToolDeps): ToolDescriptor {
       // 把整份 schema 抄一遍会与 `DocumentSummary` 形成第二份真相。
       schema: { type: 'object', properties: {}, additionalProperties: true },
       // 工具事件里只显示一句人话；模型拿到的是 `{ok, result}` 的规范值。
-      render: () => [{ type: 'text', text: '已读取当前结构文档 v7 摘要（joints / 构件清单 / 工况 / 组合）' }],
+      render: () => [{ type: 'text', text: '已读取当前结构文档 v9 摘要（joints / 构件清单 / 工况 / 组合）' }],
     },
     execute(args) {
       const document = deps.analysis.document()

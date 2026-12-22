@@ -342,19 +342,21 @@ header 示例（实际文件是 gzip 二进制）：
   [ADR-0072](adr/0072-struct-reference-underlay.md)，实现见
   [struct-reference-store.ts](../examples/bio-demo-web/src/struct-reference-store.ts)。
 
-## 5. 已知文档漂移
+## 5. 命名与历史文档说明
 
 以下是为了让读者不踩坑，不是新的设计决策：
 
-- 当前类型仍名 `ProjectDocumentV8`，但校验与落盘版本是 v9；一些源码注释保留
-  “v8 文档”的历史措辞。
-- [ARCHITECTURE.md §7](ARCHITECTURE.md) 中的 `.dsp` zip 容器（`disciplines/`、
-  `history/`、`blobs/`）是规划布局；当前实现是项目目录里的 `project.json` +
-  结果缓存 + 参照 sidecar。
-- [ARCHITECTURE.md §9 Q1](ARCHITECTURE.md) 仍把“结构模型的存储格式”列为未决；
-  其条目早于当前 v9 JSON 实现，实际当前格式以本文和 `validateProjectDocument` 为准。
-- [schema-v3-joints-refactor-plan.md](schema-v3-joints-refactor-plan.md) 是 v7
-  结点化的历史计划，不是当前 schema。
+- 当前代码类型仍名 `ProjectDocumentV8`（部分源码注释也保留 v8 措辞），但校验与
+  落盘版本是 **v9**；以 `FORMAT_VERSION` 和本文为准。
+- [ARCHITECTURE.md §7.1](ARCHITECTURE.md) 记录当前实现：项目目录里的
+  `project.json` v9 + 结果缓存 + 参照 sidecar；§7.2 的 `.dsp` zip 容器
+  （`disciplines/`、`history/`、`blobs/`）是规划布局，尚未落地。
+- [struct-data-inventory.md](struct-data-inventory.md) 顶层已对齐 v9，但 §2 的
+  逐字段表保留了 v7/v8 演进记录；当前字段以本文为准。
+- 历史 ADR、验收档案、P7 交付记录和
+  [schema-v3-joints-refactor-plan.md](schema-v3-joints-refactor-plan.md) 会继续
+  出现 v6 / v7 / v8 版本号，它们是当时语义的记录；当前格式看本文、ADR-0059 /
+  ADR-0060 与代码。
 
 ## 6. 权威实现来源
 

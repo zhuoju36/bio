@@ -160,7 +160,7 @@ bio/
     │   ├── bio-sdf                ← libfive WASM 隐式场建树与 Dual Contouring
     │   └── bio-3dm / bio-gltf     ← Rhino OpenNURBS（.3dm）与 glTF/GLB 交换
     ├── 结构建模与有限元求解
-    │   ├── bio-struct-analysis / bio-struct-model ← 分析 IR 契约、v7 joints 文档模型与撤销栈（打开只接受 v7，旧格式显式拒绝）
+    │   ├── bio-struct-analysis / bio-struct-model ← 分析 IR 契约、v9 结构文档模型（joints 一等实体）与撤销栈（打开只接受 v9，旧格式显式拒绝）
     │   ├── bio-struct-from-draft  ← 二维图纸 → 结构模型提取器
     │   ├── bio-struct-orchestrator← 工况依赖图编排（静力/非线性/施工阶段）
     │   └── bio-struct-solver-femrs← fem-rs Rust/WASM 求解器适配与结果溯源

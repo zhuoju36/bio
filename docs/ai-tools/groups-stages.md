@@ -5,7 +5,7 @@
 ## 1. 编组是什么
 
 - `membership: 'explicit'` 是用户显式选择的集合；`resolved` 是特化插件按规则派生的集合，**不能当显式集合用**。
-- 构件成员存对象侧 `groupIds`；连接（`members[kind:'link']`）成员同样存 `groupIds`；节点成员存**组侧 `jointIds`**（joint id 数组，v7 的节点是持久实体）。
+- 构件成员存对象侧 `groupIds`；连接（`members[kind:'link']`）成员同样存 `groupIds`；节点成员存**组侧 `jointIds`**（joint id 数组；当前 v9 的节点是持久实体）。
 - **文档的 Group 对象没有 `memberIds` / `memberCount` 字段。** 不要用 `len(group.memberIds)` 或 `group.memberCount` 判断成员数：这样读永远是 0 / 不存在。构件成员应从 `doc.members[].groupIds` 反查，节点成员看 `group.jointIds`；直接调用 `struct.list_groups` 可获得权威的三类计数。
 - 组 id 是正整数；删组时在同一条命令里清掉构件/连接上的该组，并丢弃组侧 `jointIds`（一步撤销全恢复）。
 - `jointIds` 去重、**升序**；引用不存在的 joint 报 `group-joint-missing`（error，几何改动不能留下悬空身份）。

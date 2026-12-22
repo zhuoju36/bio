@@ -5,7 +5,7 @@
 ## 1. 构件长什么样
 
 - `kind` 分五类：`frame`（两点梁柱支撑）、`surface`（面）、`solid`（体块）、`cable`（悬链线索，只受拉，仅非线性静力）、`link`（两点连接，单独见 `supports-links-rigidlinks`）。梁/柱/墙/板是特化角色，不是 kind。
-- **v7 的几何身份是 `joints`（joint id 数组）**：frame 2 个、surface 3 / 4 个、solid 4 / 8 个（派生只接通 tet4 / hex8；6 顶点楔形是文档预留）、cable 2 个、link 2 个。文档里没有 `members[].points / corners / vertices` 字段；坐标只存在 `joints[]` 里。
+- **当前 v9 的几何身份是 `joints`（joint id 数组）**：frame 2 个、surface 3 / 4 个、solid 4 / 8 个（派生只接通 tet4 / hex8；6 顶点楔形是文档预留）、cable 2 个、link 2 个。文档里没有 `members[].points / corners / vertices` 字段；坐标只存在 `joints[]` 里。
 - AI 工具的坐标参数是**创建 / 显示捷径**：`struct.add_member` 的 `points`（2 个端点）、`struct.add_surface_member` / `update_surface_member` 的 `points`（3 / 4 个角点）都由服务端吸附成 joint；**体块与索没有坐标入口**——`struct.add_solid_member` / `add_cable_member` 只收已有 `joints`（顶点 / 两端是结点身份）。`struct.get_document` 与 `struct.get_member` 的构件摘要都返回 **`joints`（joint id）**（`get_member` 另附 `jointCoords`），不再把 `points` / `corners` 当身份。`struct.update_member` 不接受坐标补丁。
 - 改几何不再接受坐标补丁：移动 / 旋转 / 复制用 `translate_members` / `move_joint` / `rotate_members` / `copy_members`，或按 joint id 重建。
 - 截面与材料用 `sectionId` / `materialId` 引用；引用必须指向当前文档里存在的定义，且**必须同族**（体块只能引用 `solidSections`、索只能引用 `cableSections`）。
@@ -17,7 +17,7 @@
 2. 给完整构件定义，例如
    `{ "kind": "frame", "points": [[0,0,0],[6,0,0]], "sectionId": 1, "materialId": 1, "name": "梁1" }`。
    两个端点按 1e-6 m 容差复用 / 新建 **joint**，落库是 joint 身份，响应带 `joints`。
-3. 也可以直接给 `joints:[i,j]`（先 `struct.add_joint` 建点），走 `POST /api/struct/members` 的 v7 分支。
+3. 也可以直接给 `joints:[i,j]`（先 `struct.add_joint` 建点），走 `POST /api/struct/members` 的当前 joints 入口。
 4. `struct.add_member` 只支持 `kind: frame`；面构件用 `struct.add_surface_member`（3 / 4 个角点）；体块用 `struct.add_solid_member`（**4 或 8 个已有 joint**，顶点顺序即内核结点顺序：tet4 基面 1-2-3 + 顶点 4、hex8 底面 1-2-3-4 + 顶面 5-6-7-8；顺序反了会得到负体积、两点重合或共面会退化，写入前就拒绝，不写文档）；索用 `struct.add_cable_member`（**恰好 2 个已有 joint** + 索截面 + 可选 `prestrain`）。
 5. 索的 `prestrain` 是均匀初始（无应力）应变 ε0：**负 = 预张**（无应力长度变短、轴力为拉），正值 = 预压（会立即松弛），必须有限且 `> −1`；省略 = 0。预应变是构件级属性，同一根索截面可用于不同张力的索。
 6. 成功恰好记 1 步历史（可撤销）；不要为了“多建几根”循环调用到一半停下。
@@ -60,7 +60,7 @@
 | `member-section-invalid` / `member-material-invalid` | 不是正整数 | 用正整数 id，不要传 0/字符串 |
 | `section-kind-surface-used-by-frame` | 面截面给了框架构件 | 换框架截面；面构件用面截面 |
 | `member-degenerate` | 零长度构件（两端重合） | 给不同坐标；检查平移/节点移动是否造成端点重合 |
-| `member-joints-missing` | 构件没有 `joints`（v7 几何唯一来源） | 用 `joints:[id...]` 或坐标创建入口；不要写 `points/corners/vertices` 字段 |
+| `member-joints-missing` | 构件没有 `joints`（当前几何唯一来源） | 用 `joints:[id...]` 或坐标创建入口；不要写 `points/corners/vertices` 字段 |
 | `member-joints-count-invalid` | `joints` 个数与 kind 不符（frame 2 / surface 3 或 4 / solid 4 或 8 / cable 2 / link 2；文档层虽预留 6 顶点楔形，派生未接通，AI 体块工具只收 4 / 8） | 按 kind 补足或删掉多余 joint；个数决定派生单元类型 |
 | `member-joint-missing` / `member-joint-invalid` | 引用的 joint 不存在 / id 非法 | 先 `struct.get_member` 或 `struct.add_joint` 拿有效 id，不要猜 |
 | `member-joints-duplicate` | 同一条构件里重复引用同一个 joint（体块会得到零体积单元） | 每个顶点 / 端点用不同 joint；不要用同一个 id 表达两点 |

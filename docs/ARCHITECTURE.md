@@ -434,9 +434,22 @@ ctx.bio.tools.register(defineTool({
 
 ## 7. 存储布局
 
-> **实现状态（2026-12-22）**：下面是规划中的 `.dsp` zip 容器布局，尚未落地；
-> 当前结构持久化是项目目录里的 `project.json`（v9 JSON）和独立结果缓存。
-> 详见 [结构持久化存储 Schema 说明](struct-persistence-schema.md)。
+### 7.1 当前实现（2026-12-22）
+
+当前结构项目以**工作区目录**为单位保存，不使用 `.dsp` zip 容器：
+
+- `project.json`：结构工程文档（当前 **v9** JSON，唯一真相；字段级 schema 见
+  [结构持久化存储 Schema 说明](struct-persistence-schema.md)）；
+- `references.json` 与 `references-files/`：项目级参照底图 sidecar（不进入
+  `project.json`）；
+- 求解结果：项目外的独立缓存（默认 `<BIO_DATA_DIR>/struct-results/`，按
+  `guid + inputHash` 定位；不是文档），详见
+  [结果持久化](result-persistence.md)。
+
+打开只接受 v9 文档，旧版本显式拒绝、不做迁移。下列 `.dsp` 布局仍是远期规划，
+不是当前代码读取的格式。
+
+### 7.2 规划形态（未实现）
 
 ```
 MyProject.dsp/                    ← zip 容器
@@ -497,7 +510,7 @@ MyProject.dsp/                    ← zip 容器
 
 | # | 问题 | 阻塞什么 | 状态 |
 |---|---|---|---|
-| Q1 | 结构模型的存储格式：JSON + 日志，还是引入二进制格式？ | P2 | 未决 |
+| Q1 | 结构模型的存储格式：JSON + 日志，还是引入二进制格式？ | P2 | **当前实现已明确**：JSON `project.json`（v9）+ 独立结果缓存；二进制/日志格式尚未采用，见 [结构持久化存储 Schema 说明](struct-persistence-schema.md)。 |
 | Q2 | IFC 读写用 `web-ifc`（浏览器）还是 `ifcopenshell`（Node）？是否两者都做？ | P3 | 未决 |
 | Q3 | 几何 blob 的编码格式（自定义二进制 / glTF / 3MF）？ | P4 | 未决 |
 | Q4 | 协调层的几何相交判定由谁实现——核心提供，还是各 checker 自带？ | P4 | 未决 |

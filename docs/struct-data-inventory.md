@@ -1,11 +1,18 @@
 # 结构设计数据清单
 
-> 状态：**v0.2**（2026-11-20 初版；2026-11-23 补施工阶段 T1；2026-12-04 升 v7 joints）
+> 状态：**v0.3 文档现状对齐**（2026-12-22）。当前文档格式是 **v9**；字段级现行 schema 见
+> [结构持久化存储 Schema 说明](struct-persistence-schema.md)。
 > 依据：[ADR-0017](adr/0017-struct-core-and-specializations.md)（三层数据与特化插件）、
 > [ADR-0007](adr/0007-engineering-model-vs-analysis-model.md)（工程模型 vs 分析模型）、
-> [ADR-0056](adr/0056-struct-document-v7-joints-first.md)（v7 joints 一等实体与硬切）
-> 用途：数据层实体的清单来源。**ADR 只放判据与决策，字段级细节放这里。**
-> 口径：文档层为 **v7**（joints 一等实体）；旧 v4–v6 文档只在打开时迁移。
+> [ADR-0056](adr/0056-struct-document-v7-joints-first.md)（v7 joints 一等实体）、
+> [ADR-0059](adr/0059-section-material-composition-v8.md)（v8 材料/截面对象化）、
+> [ADR-0060](adr/0060-brep-kernel-openNURBS-storage.md)（v9 几何）、
+> [ADR-0021](adr/0021-sign-conventions.md)（当前符号约定与格式版本）。
+> 用途：数据层分类与归属的清单来源。ADR 放判据与决策；**当前磁盘字段级 schema 以
+> [结构持久化存储 Schema 说明](struct-persistence-schema.md) 和代码为准**。
+> 口径：当前文档层为 **v9**；打开只接受 v9，v8 及更早版本显式拒绝、不做迁移。
+> 说明：本文 §2 的逐字段表与“现状”列保留了 2026-11-20 v0.2 至 v7 的演进记录；
+> v8/v9 的材料、截面、支座和结果差异以 schema 文档为准，不能把旧表当作当前字段清单。
 
 ---
 

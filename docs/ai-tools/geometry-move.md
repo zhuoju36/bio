@@ -126,7 +126,7 @@
 ## 9. 逐根修改（什么时候才可以）
 
 - 只改一根构件的截面/材料/名称/beta/释放/细分等字段：`struct.update_member`。
-- **几何不在 `update_member` 里改**：v7 的几何身份是 joint id，`points` 补丁会被拒绝。改端点用 `struct.move_joint`（移动共享节点）或 `struct.translate_members`（移动整根），必要时删掉重建。
+- **几何不在 `update_member` 里改**：当前 v9 的几何身份是 joint id，`points` 补丁会被拒绝。改端点用 `struct.move_joint`（移动共享节点）或 `struct.translate_members`（移动整根），必要时删掉重建。
 - 多根构件应用同一补丁用 `struct.update_members`（一次一步历史）。
 
 ## 10. 陷阱清单

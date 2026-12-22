@@ -324,7 +324,7 @@ test('工具：注册名/影响面/参数 schema，调用走 analysis.document()
     const value = outcome.value as { readonly name: string; readonly members: { readonly returned: number } }
     assert.equal(value.name, doc.name)
     assert.equal(value.members.returned, 1)
-    assert.match(outcome.content[0]?.text ?? '', /v7 摘要/)
+    assert.match(outcome.content[0]?.text ?? '', /v9 摘要/)
   }
 })
 

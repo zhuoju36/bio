@@ -1,5 +1,7 @@
 # 文档模型 v7（joints 一等实体）重构计划
 
+> **历史计划**：本文记录 v7 重构；当前文档格式已是 **v9**。字段级现行 schema 见
+> [结构持久化存储 Schema 说明](struct-persistence-schema.md)。
 > 状态：**Phase 0–7c 已完成**（2026-12-04，集成分支 `afd4ac16`；各阶段 commit 见 §11.1）。
 > Phase 5–6 已并入 Phase 7（对外切换与清理）。决策与删除面见
 > [ADR-0056](adr/0056-struct-document-v7-joints-first.md)；本文档保留计划、

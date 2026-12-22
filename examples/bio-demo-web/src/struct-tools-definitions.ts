@@ -280,7 +280,7 @@ function addMaterialTool(deps: StructDefinitionToolDeps): ToolDescriptor {
     name: 'struct.add_material',
     impact: 'reversible',
     description:
-      '新建一条**材料定义**（v8：材料是独立对象，E 用 kPa、density 用 kN/m³、强度用 kPa）。' +
+      '新建一条**材料定义**（v9：材料是独立对象，E 用 kPa、density 用 kN/m³、强度用 kPa）。' +
       '名称必须唯一。成功返回 materialId，恰好记 1 步历史。' +
       '新建材料本身不改变任何构件：材料由**截面的 part** 引用，' +
       '要让构件换材料请复制一条截面并改 part 的 materialId，再 struct.update_member 改 sectionId。',
@@ -612,7 +612,7 @@ function addSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
     name: 'struct.add_section',
     impact: 'reversible',
     description:
-      '新建一条**截面定义**（v8：截面 = parts 组合，材料在 part 里）。' +
+      '新建一条**截面定义**（v9：截面 = parts 组合，材料在 part 里）。' +
       '普通截面给 category + shape + 几何尺寸 + materialId（自动造 uniform 单 part）；' +
       '组合截面给 category=frame + kind=composite + parts 数组 + compositeType（SRC / CFST）。' +
       '体块截面给 category=solid + materialId；索截面给 category=cable + materialId + area（m²）。' +
@@ -1619,7 +1619,7 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
     name: 'struct.list_definitions',
     impact: 'read',
     description:
-      '列出文档里的**定义**（v8）：材料（elastic.E kPa / density kN/m³ / design 强度）、框架截面（parts 组合 + 组合类型）、' +
+      '列出文档里的**定义**（v9）：材料（elastic.E kPa / density kN/m³ / design 强度）、框架截面（parts 组合 + 组合类型）、' +
       '面截面（厚度 + 单 part）、体块截面（materialId）、索截面（materialId + area m²）、荷载样式 / 工况 / 组合。' +
       '分页：limit（每个种类 1–500，缺省 100）+ offset；kind 可只取一类。' +
       '写任何定义前先用它确认真实 id（字符串）/ 名字；只读，可安全重试。',
