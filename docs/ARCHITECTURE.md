@@ -434,6 +434,10 @@ ctx.bio.tools.register(defineTool({
 
 ## 7. 存储布局
 
+> **实现状态（2026-12-22）**：下面是规划中的 `.dsp` zip 容器布局，尚未落地；
+> 当前结构持久化是项目目录里的 `project.json`（v9 JSON）和独立结果缓存。
+> 详见 [结构持久化存储 Schema 说明](struct-persistence-schema.md)。
+
 ```
 MyProject.dsp/                    ← zip 容器
 ├── disciplines/
