@@ -553,3 +553,150 @@ process.exit(1)
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('user-plugins-manager：官方套件 npm 源失败时回退官方 registry', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip(POSIX_FAKE_NPM_SKIP)
+    return
+  }
+  const root = mkdtempSync(join(tmpdir(), 'bio-updater-registry-fallback-'))
+  const pluginsDir = join(root, 'plugins')
+  mkdirSync(pluginsDir, { recursive: true })
+  const logPath = join(root, 'npm-runs.jsonl')
+  const fakeNpm = join(root, 'fake-registry-npm.mjs')
+  writeFileSync(
+    fakeNpm,
+    `#!/usr/bin/env node
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const logPath = ${JSON.stringify(logPath)}
+const args = process.argv.slice(2)
+appendFileSync(logPath, JSON.stringify(args) + '\\n')
+
+const registryAt = args.indexOf('--registry')
+const registry = registryAt >= 0 ? args[registryAt + 1] : ''
+if (registry !== 'https://registry.npmjs.org') {
+  process.stderr.write(
+    'npm error code E404\\n' +
+      'npm error 404 Not Found - GET https://cdn.npmmirror.com/packages/%40building-in-one/draft-wasm/0.1.0/draft-wasm-0.1.0.tgz\\n',
+  )
+  process.exit(1)
+}
+
+const prefix = args[args.indexOf('--prefix') + 1]
+const pkgFile = join(prefix, 'package.json')
+const rootPkg = existsSync(pkgFile)
+  ? JSON.parse(readFileSync(pkgFile, 'utf8'))
+  : { dependencies: {} }
+rootPkg.dependencies = rootPkg.dependencies ?? {}
+const cmd = args[0]
+if (cmd === 'install') {
+  const spec = args[args.length - 1]
+  const at = spec.startsWith('@') ? spec.indexOf('@', 1) : spec.indexOf('@')
+  const name = at === -1 ? spec : spec.slice(0, at)
+  const version = at === -1 ? '1.0.0' : spec.slice(at + 1)
+  rootPkg.dependencies[name] = '^' + version
+  writeFileSync(pkgFile, JSON.stringify(rootPkg, null, 2))
+  const pkgDir = join(prefix, 'node_modules', ...name.split('/'))
+  mkdirSync(pkgDir, { recursive: true })
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name, version }))
+  process.exit(0)
+}
+if (cmd === 'update') {
+  const name = args[args.length - 1]
+  const pkgFile2 = join(prefix, 'node_modules', ...name.split('/'), 'package.json')
+  const pkg = JSON.parse(readFileSync(pkgFile2, 'utf8'))
+  pkg.version = '0.1.5'
+  writeFileSync(pkgFile2, JSON.stringify(pkg))
+  process.exit(0)
+}
+process.exit(1)
+`,
+    'utf8',
+  )
+  chmodSync(fakeNpm, 0o755)
+
+  const scan: ScanUserPluginsFn = (dir) => {
+    const pkgFile = join(
+      dir,
+      'node_modules',
+      '@building-in-one',
+      'bio-suite-struct',
+      'package.json',
+    )
+    if (!existsSync(pkgFile)) {
+      return { pluginsDir: dir, exists: existsSync(dir), plugins: [], errors: [] }
+    }
+    const pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as { name: string; version: string }
+    return {
+      pluginsDir: dir,
+      exists: true,
+      plugins: [
+        {
+          manifest: { id: 'struct', name: '结构设计' },
+          source: 'user-package',
+          rootDir: dirname(pkgFile),
+          packageName: pkg.name,
+          version: pkg.version,
+        },
+      ],
+      errors: [],
+    }
+  }
+
+  try {
+    const progress: string[] = []
+    const installed = await installUserPlugin('@building-in-one/bio-suite-struct@0.1.4', {
+      pluginsDir,
+      scanUserPlugins: scan,
+      allowLocalPath: false,
+      npmBin: fakeNpm,
+      onProgress: (stage, detail) => progress.push(`${stage}:${detail}`),
+    })
+    assert.equal(installed.ok, true, installed.message)
+    assert.ok(
+      progress.some((entry) => entry.includes('改用官方 npm 源重试')),
+      `安装应提示已切换官方源：${JSON.stringify(progress)}`,
+    )
+
+    const updated = await updateUserPlugins({
+      pluginsDir,
+      scanUserPlugins: scan,
+      target: 'struct',
+      npmBin: fakeNpm,
+    })
+    assert.equal(updated.ok, true, updated.message)
+    assert.deepEqual(updated.updatedPackages, ['@building-in-one/bio-suite-struct'])
+
+    // 非官方目标不能绕过用户自己的 registry 去访问公网 npmjs。
+    const nonOfficial = await installUserPlugin('demo-plugin@1.0.0', {
+      pluginsDir,
+      scanUserPlugins: scan,
+      allowLocalPath: false,
+      npmBin: fakeNpm,
+    })
+    assert.equal(nonOfficial.ok, false)
+
+    const runs = readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as string[])
+    assert.equal(runs.length, 5, '安装回退 2 次 + 更新回退 2 次 + 非官方目标 1 次')
+    assert.equal(runs[0]?.includes('--registry'), false, '安装先走用户当前 registry')
+    assert.deepEqual(
+      runs[1]?.slice(runs[1]!.indexOf('--registry'), runs[1]!.indexOf('--registry') + 2),
+      ['--registry', 'https://registry.npmjs.org'],
+      '安装失败后改用官方 registry',
+    )
+    assert.equal(runs[2]?.includes('--registry'), false, '更新先走用户当前 registry')
+    assert.deepEqual(
+      runs[3]?.slice(runs[3]!.indexOf('--registry'), runs[3]!.indexOf('--registry') + 2),
+      ['--registry', 'https://registry.npmjs.org'],
+      '更新失败后改用官方 registry',
+    )
+    assert.equal(runs[4]?.includes('--registry'), false, '非官方目标不追加官方源重试')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

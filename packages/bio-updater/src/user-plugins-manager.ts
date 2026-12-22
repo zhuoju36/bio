@@ -25,12 +25,51 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { isValidNpmPackageName, isValidNpmPackageSpec } from './semver.ts'
 import {
+  DEFAULT_NPM_REGISTRY,
   checkForUpdates,
   rollbackSnapshot,
   runNpmCommand,
   saveSnapshot,
   validateRegistryUrl,
+  type RunNpmCommandResult,
 } from './updater.ts'
+
+const OFFICIAL_PACKAGE_SCOPE = '@building-in-one/'
+
+/**
+ * npm 在“源不可用 / tarball 缺失”时给出的错误码。
+ *
+ * 国内用户常在 `.npmrc` 里配置 npmmirror；镜像同步滞后时，官方包会出现
+ * `E404`（例如 @building-in-one/draft-wasm 的 CDN tarball 缺失），随后 npm
+ * 还会打印清理目录失败的 warn。那类 warn 只是失败后的清理副产物，不能作为
+ * 是否重试的判据；这里只认真正的 registry/tarball 错误，避免把目录权限、
+ * 文件占用之类的失败也当成网络问题重试。
+ */
+const RETRYABLE_REGISTRY_ERROR_RE =
+  /\b(?:E404|ETARGET|EINTEGRITY|EBADSIZE|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNABORTED|ERR_SOCKET_TIMEOUT)\b/i
+
+function isOfficialNpmPackage(name: string): boolean {
+  return name.startsWith(OFFICIAL_PACKAGE_SCOPE)
+}
+
+/**
+ * 是否值得在失败后改用 npm 官方源重试。
+ *
+ * 只对 @building-in-one/* 安装目标启用；用户自己的第三方插件仍走用户配置的
+ * registry，避免无意把私有/公司源里的包改从公网获取。已有显式 registry 且
+ * 本来就是官方源时也不重复请求。
+ */
+function shouldRetryWithOfficialRegistry(options: {
+  readonly targetNames: readonly string[]
+  readonly registry: string | undefined
+  readonly result: RunNpmCommandResult
+}): boolean {
+  if (options.result.code === 0) return false
+  if (!options.targetNames.some(isOfficialNpmPackage)) return false
+  if (options.registry === DEFAULT_NPM_REGISTRY) return false
+  const output = `${options.result.stdout}\n${options.result.stderr}`
+  return RETRYABLE_REGISTRY_ERROR_RE.test(output)
+}
 
 export type UserPluginSource = 'user-package' | 'user-dropin'
 
@@ -543,22 +582,42 @@ export async function installUserPlugin<TPlugin extends UserPluginRecord = UserP
       message: `非法 registry 地址：${options.registry}`,
     }
   }
+  const npmRegistry = registry ?? undefined
 
   const expectedPkg = extractPackageNameFromSpec(target)
   const before = options.scanUserPlugins(pluginsDir)
   options.onProgress?.('backup', '正在备份当前插件清单...')
   ensurePluginsPackageManifest(pluginsDir)
   saveSnapshot(pluginsDir)
-  const npmArgs = ['install', '--prefix', pluginsDir, '--no-audit', '--no-fund', '--save']
-  if (registry) npmArgs.push('--registry', registry)
-  npmArgs.push(target)
+  const installArgsFor = (registryForArgs: string | undefined): string[] => {
+    const args = ['install', '--prefix', pluginsDir, '--no-audit', '--no-fund', '--save']
+    if (registryForArgs) args.push('--registry', registryForArgs)
+    args.push(target)
+    return args
+  }
 
   options.onProgress?.('install', `正在安装 ${target}...`)
-  const res = await runNpmCommand({
+  let res = await runNpmCommand({
     cwd: pluginsDir,
-    args: npmArgs,
+    args: installArgsFor(npmRegistry),
     ...(options.npmBin !== undefined ? { npmBin: options.npmBin } : {}),
   })
+  let fallbackUsed = false
+  if (
+    res.code !== 0 &&
+    shouldRetryWithOfficialRegistry({ targetNames: [expectedPkg], registry: npmRegistry, result: res })
+  ) {
+    // 先恢复清单与锁文件，避免第一次失败留下的 npmmirror tarball 地址在
+    // 官方源重试时继续生效。node_modules 的残余交给 npm 自己重新 reify。
+    rollbackSnapshot(pluginsDir)
+    fallbackUsed = true
+    options.onProgress?.('install', `当前 npm 源安装失败，改用官方 npm 源重试 ${target}...`)
+    res = await runNpmCommand({
+      cwd: pluginsDir,
+      args: installArgsFor(DEFAULT_NPM_REGISTRY),
+      ...(options.npmBin !== undefined ? { npmBin: options.npmBin } : {}),
+    })
+  }
   if (res.code !== 0) {
     const rolledBack = rollbackSnapshot(pluginsDir)
     options.onProgress?.('rollback', '安装失败，已恢复旧插件清单。')
@@ -568,7 +627,9 @@ export async function installUserPlugin<TPlugin extends UserPluginRecord = UserP
       pluginsDir,
       rolledBack,
       code: 'npm-failed',
-      message: `npm 安装 ${target} 失败（exit=${res.code}）：${res.stderr.trim() || '未知错误'}`,
+      message:
+        `npm 安装 ${target} 失败（exit=${res.code}）：${res.stderr.trim() || '未知错误'}` +
+        (fallbackUsed ? '（已改用官方 npm 源重试）' : ''),
     }
   }
 
@@ -859,6 +920,7 @@ export async function updateUserPlugins<TPlugin extends UserPluginRecord = UserP
       message: `非法 registry 地址：${options.registry}`,
     }
   }
+  const npmRegistry = registry ?? undefined
 
   const scan = options.scanUserPlugins(pluginsDir)
   const deps = readInstalledNpmDeps(pluginsDir)
@@ -923,16 +985,36 @@ export async function updateUserPlugins<TPlugin extends UserPluginRecord = UserP
 
   options.onProgress?.('backup', '正在备份当前插件清单...')
   saveSnapshot(pluginsDir)
-  const npmArgs = ['update', '--prefix', pluginsDir, '--no-audit', '--no-fund']
-  if (registry) npmArgs.push('--registry', registry)
-  npmArgs.push(...targets)
+  const updateArgsFor = (registryForArgs: string | undefined): string[] => {
+    const args = ['update', '--prefix', pluginsDir, '--no-audit', '--no-fund']
+    if (registryForArgs) args.push('--registry', registryForArgs)
+    args.push(...targets)
+    return args
+  }
 
   options.onProgress?.('update', `正在更新 ${targets.join(', ')}...`)
-  const res = await runNpmCommand({
+  let res = await runNpmCommand({
     cwd: pluginsDir,
-    args: npmArgs,
+    args: updateArgsFor(npmRegistry),
     ...(options.npmBin !== undefined ? { npmBin: options.npmBin } : {}),
   })
+  let fallbackUsed = false
+  if (
+    res.code !== 0 &&
+    shouldRetryWithOfficialRegistry({ targetNames: targets, registry: npmRegistry, result: res })
+  ) {
+    rollbackSnapshot(pluginsDir)
+    fallbackUsed = true
+    options.onProgress?.(
+      'update',
+      `当前 npm 源更新失败，改用官方 npm 源重试 ${targets.join(', ')}...`,
+    )
+    res = await runNpmCommand({
+      cwd: pluginsDir,
+      args: updateArgsFor(DEFAULT_NPM_REGISTRY),
+      ...(options.npmBin !== undefined ? { npmBin: options.npmBin } : {}),
+    })
+  }
   if (res.code !== 0) {
     const rolledBack = rollbackSnapshot(pluginsDir)
     options.onProgress?.('rollback', '更新失败，已恢复旧插件清单。')
@@ -942,7 +1024,9 @@ export async function updateUserPlugins<TPlugin extends UserPluginRecord = UserP
       pluginsDir,
       rolledBack,
       code: 'npm-failed',
-      message: `更新插件失败（exit=${res.code}）：${res.stderr.trim() || '未知错误'}`,
+      message:
+        `更新插件失败（exit=${res.code}）：${res.stderr.trim() || '未知错误'}` +
+        (fallbackUsed ? '（已改用官方 npm 源重试）' : ''),
     }
   }
 
