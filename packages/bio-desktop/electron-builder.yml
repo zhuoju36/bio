@@ -55,14 +55,3 @@ nsis:
   allowToChangeInstallationDirectory: true
   perMachine: false
   include: build/installer.nsh
-
-linux:
-  icon: build/icon.png
-  category: Development
-  target:
-    - target: AppImage
-      arch:
-        - x64
-    - target: tar.gz
-      arch:
-        - x64
