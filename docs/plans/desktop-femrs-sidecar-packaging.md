@@ -8,17 +8,17 @@
 
 > 里程碑口径说明：本仓库没有一份名为"桌面 M4"的独立计划文档。本文按任务上下文把 M4 理解为"桌面原生 femrs sidecar"；`docs/file-io-contract.md` 记录的 M2（保存/另存为）、M3（最近打开/拖放/原生对话框）已完成。§5.6 的并行性按"与文件 IO 的 M2/M3 工作并行"判断。
 
-> **2026-12-22 平台同步**：`fem-rs` 已取消 macOS x64 native 构建（`74b4cac`），`bio` 桌面 `electron-builder.yml` 也已移除 macOS x64 目标；当前 native 与桌面 macOS 都只保留 arm64，native 目标为 Linux x64、Windows x64、macOS arm64。本文的平台矩阵、目录布局和打包方案已按此更新。除平台策略外，本文其余现状仍按原编写基线。
+> **2026-12-22 平台同步**：`fem-rs` native 仍发布 Linux x64、Windows x64、macOS arm64；`bio` 桌面安装包已不再包含 Linux，当前桌面目标为 Windows x64、macOS arm64（macOS x64 也已移除）。本文的桌面目标矩阵、目录布局和打包方案已按此更新。除平台策略外，本文其余现状仍按原编写基线。
 
 ## 0. 结论摘要
 
-1. **现有发布能力覆盖当前桌面矩阵的三个目标**：Linux x64、macOS arm64、Windows x64 都有 `fem-rs` `release-native.yml` 的目标与归档；macOS x64 已于 2026-12-22 从 native 发布和 `electron-builder.yml` 同时移除。Linux arm64、Windows arm64 与签名/公证仍缺，macOS universal 不再作为目标。
+1. **当前桌面矩阵两个目标**：Windows x64、macOS arm64 都有 `fem-rs` `release-native.yml` 的资产；Linux x64 native 仍发布，但自 2026-12-22 起不再随桌面安装包分发。macOS x64 已从 native 和 `electron-builder.yml` 移除；Windows arm64 尚未配置，签名/公证仍缺；macOS universal 不再作为目标。
 2. **不能假设资产已经可用**：本机 `fem-rs` 的 git tag 只见 `v0.1.0` 与 `wasm-latest`，而 Cargo/npm 版本已是 `0.1.1`；`release-native.yml` 只在 `v*` tag 或手动 `publish_latest` 时发布，资产名不带版本号。落地前必须确认并固定一个**不可变**的 fem-rs 发布标签（建议为桌面所使用的内核版本单独打 release），不要用滚动的 `native-latest`。
 3. **推荐"构建期固定 + 随包携带"**：在 bio 仓放一份 femrs 版本锁文件（tag + 每目标资产名 + SHA-256），CI 下载并校验，stage 到 `resources/femrs/<platform>-<arch>/femrs[.exe]`，由 `extraResources` 带进安装包；运行时由桌面壳把绝对路径注入 `FEMRS_SIDECAR_BIN`。**不要把二进制放进 asar**，也不要依赖用户目录缓存。
 4. **当前桌面应用的服务端链路里已经有 femrs 的"发现/状态"代码，但没有原生求解路径**：`FemrsSolverPlugin.solve()` 仍走 WASM，`getSidecarClient()` 未被调用；服务端 `/api/solver/sidecar` 只报告可用性。插件构造函数还要求 `FEMRS_MODULE`（WASM）存在。因此**只做打包不会改变求解性能/内存行为**，M4 若以"大模型走原生"为验收，必须另加求解路由工作。
 5. **macOS 双架构问题已解决**：桌面 `electron-builder.yml` 与 `fem-rs` native 都只保留 arm64，`extraResources` 不再需要跨架构处理。若未来重新引入 macOS x64 桌面，需要重新设计其 WASM 回退与打包方式，且不能复用 arm64 native。
 6. **需要补的代码闸门**：`FemrsSidecarClient` 当前不校验 `protocolVersion` / `kernelVersion`（缺失还各自有默认值 1 / `unknown`）；桌面壳的 env 构造目前也没有 femrs 字段。两者都需要新增并测试。
-7. 签名/公证、Electron/electron-builder 版本固定、Linux glibc 基线、法务声明更新是发布前必须处理的缺口（§5、§7）。
+7. 签名/公证、Electron/electron-builder 版本固定、法务声明更新是桌面发布前必须处理的缺口（§5、§7）；Linux x64 原生资产仍由 fem-rs 提供给 Web/自部署，其 glibc 基线不在本桌面计划范围。
 
 ## 1. 现状
 
@@ -31,10 +31,10 @@
 - `packages/bio-desktop/electron-builder.yml`
   - `directories.app: stage/app`、`asar: true`。
   - `extraResources` 目前只有 `stage/resources/server → server`、`stage/resources/bundled-suites → bundled-suites`。
-  - 目标：mac `dmg`/`zip` 的 `arm64`；Windows `nsis`/`zip` 的 `x64`；Linux `AppImage`/`tar.gz` 的 `x64`。
+  - 目标：mac `dmg`/`zip` 的 `arm64`；Windows `nsis`/`zip` 的 `x64`。
   - `publish` 指向 GitHub `zhuoju36/bio`（`releaseType: prerelease`），但 nightly 实际以 `--publish never` 打包、再由独立 job 发布。
 - `.github/workflows/nightly-desktop.yml`
-  - 每日北京时间 02:00（UTC 18:00）在 `ubuntu-latest` / `windows-latest` / `macos-latest` 上：安装依赖 → `pnpm run build` → `stage-desktop.mjs --version <nightly>` → 在 `packager-tmp` 里 `npm install electron electron-builder`（**未固定版本**）→ 以 `CSC_IDENTITY_AUTO_DISCOVERY=false` 调 electron-builder → 上传安装包与 `latest*.yml`。
+  - 每日北京时间 02:00（UTC 18:00）在 `windows-latest` / `macos-latest` 上：安装依赖 → `pnpm run build` → `stage-desktop.mjs --version <nightly>` → 在 `packager-tmp` 里 `npm install electron electron-builder`（**未固定版本**）→ 以 `CSC_IDENTITY_AUTO_DISCOVERY=false` 调 electron-builder → 上传安装包与 `latest*.yml`。
   - `publish-nightly` 汇总所有平台产物、生成 `SHA256SUMS.txt`，更新滚动 tag `nightly-desktop` 的 Pre-release；发布说明明确写了产物**未签名**，macOS 需 `xattr -cr`。
   - 没有独立的桌面稳定版发布 workflow。
 - `packages/bio-desktop/package.json`：`version: 0.1.1`，桌面壳本身无 `dependencies`；Electron 由 CI 临时安装。
@@ -63,6 +63,7 @@
 - `.github/workflows/release-native.yml`（`fem-rs`）：
   - 触发：`push` tag `v*`，或 `workflow_dispatch`（可勾选 `publish_latest`）。
   - 目标矩阵：`x86_64-unknown-linux-gnu` → `linux-x64`（tar.gz）；`x86_64-pc-windows-msvc` → `win32-x64`（zip）；`aarch64-apple-darwin` → `darwin-arm64`（tar.gz）。**macOS x64 不再构建**（2026-12-22 取消 `darwin-x64`）。
+  - Linux x64 资产仍供 Web/自部署使用，不进入桌面安装包（2026-12-22 桌面移除 Linux）。
   - 构建 `cargo build -p fem-cli --release --target <triple>`，产物二进制名 `femrs`（Windows `femrs.exe`）。
   - 三个目标（Linux x64 / Windows x64 / macOS arm64）全部做 `--version` + `--sidecar` 的 ping/solve/shutdown 冒烟。
   - 归档根：`femrs[.exe]`、`LICENSE`、`VERSION.json`（repo / sha / ref / binary / target / platform / arch / builtAt）；归档外有单个 `.sha256` 与合并的 `SHA256SUMS-native.txt`。
@@ -80,13 +81,12 @@
 
 | Electron 产物目标（`electron-builder.yml`） | 需要的二进制 | `release-native.yml` 资产 | 发布能力 | 备注 |
 |---|---|---|---|---|
-| Linux x64：AppImage、tar.gz | `linux-x64/femrs` | `femrs-native-linux-x64.tar.gz`（`x86_64-unknown-linux-gnu`） | 有 | 在 `ubuntu-latest` 构建；glibc 基线未声明 |
 | macOS arm64：dmg、zip | `darwin-arm64/femrs` | `femrs-native-darwin-arm64.tar.gz`（`aarch64-apple-darwin`） | 有 | `smoke: true` |
 | Windows x64：nsis、zip | `win32-x64/femrs.exe` | `femrs-native-win32-x64.zip`（`x86_64-pc-windows-msvc`） | 有 | `smoke: true` |
-| Linux arm64（未配置） | `linux-arm64/femrs` | — | **缺** | `aarch64-unknown-linux-gnu` 不在矩阵 |
 | Windows arm64（未配置） | `win32-arm64/femrs.exe` | — | **缺** | `aarch64-pc-windows-msvc` 不在矩阵 |
 
 > "发布能力"只表示 workflow 定义能构建/上传；**不代表 GitHub Release 上已有对应资产**。落地前需核对 fem-rs 的 Release 与 tag。
+> Linux x64 native 仍由 fem-rs 发布，供 Web/自部署使用；桌面自 2026-12-22 起不再包含 Linux。
 
 ### 2.2 命名映射
 
@@ -94,14 +94,12 @@
 
 | 运行时 | `process.platform` + `process.arch` | fem-rs 标签 / 建议目录 |
 |---|---|---|
-| Linux x64 | `linux` + `x64` | `linux-x64` |
-| Linux arm64 | `linux` + `arm64` | `linux-arm64` |
 | macOS arm64 | `darwin` + `arm64` | `darwin-arm64` |
 | Windows x64 | `win32` + `x64` | `win32-x64` |
 | Windows arm64 | `win32` + `arm64` | `win32-arm64` |
 
-注意 `electron-builder.yml` 的 `${os}` 宏是 `mac`/`win`/`linux`，不要拿它当 femrs 的标签；用 `process.platform` 与 fem-rs 的 `platform` 字段一致。
-macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
+注意 `electron-builder.yml` 的 `${os}` 宏是 `mac`/`win`，不要拿它当 femrs 的标签；用 `process.platform` 与 fem-rs 的 `platform` 字段一致。
+桌面只覆盖 macOS arm64 与 Windows x64；Linux x64 native 资产仍可用于 Web/自部署，但不进入桌面。
 
 ### 2.3 建议的包内布局
 
@@ -114,10 +112,9 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
     LICENSE                      （fem-rs 的 MIT 许可原文）
     darwin-arm64/femrs
     win32-x64/femrs.exe
-    linux-x64/femrs
 ```
 
-- 只放本次构建相关目标；macOS 只放 `darwin-arm64`。
+- 只放本次桌面构建相关目标（Windows x64、macOS arm64）；Linux native 资产不进入桌面。
 - 目录名用 fem-rs 资产标签，便于把归档内容原样落盘、也便于 `manifest.json` 对照。
 - `manifest.json` 建议字段（本次新增，格式自定）：
 
@@ -130,10 +127,15 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
   "wasmPackageVersion": "0.1.1",
   "releaseTag": "v0.1.1",
   "targets": {
-    "linux-x64": {
-      "asset": "femrs-native-linux-x64.tar.gz",
+    "win32-x64": {
+      "asset": "femrs-native-win32-x64.zip",
       "sha256": "<asset sha256>",
-      "targetTriple": "x86_64-unknown-linux-gnu"
+      "targetTriple": "x86_64-pc-windows-msvc"
+    },
+    "darwin-arm64": {
+      "asset": "femrs-native-darwin-arm64.tar.gz",
+      "sha256": "<asset sha256>",
+      "targetTriple": "aarch64-apple-darwin"
     }
   }
 }
@@ -156,7 +158,6 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
   "releaseTag": "v0.1.1",
   "source": "https://github.com/zhuoju36/fem-rs/releases",
   "targets": {
-    "linux-x64": { "asset": "femrs-native-linux-x64.tar.gz", "sha256": "…", "targetTriple": "x86_64-unknown-linux-gnu" },
     "win32-x64": { "asset": "femrs-native-win32-x64.zip", "sha256": "…", "targetTriple": "x86_64-pc-windows-msvc" },
     "darwin-arm64": { "asset": "femrs-native-darwin-arm64.tar.gz", "sha256": "…", "targetTriple": "aarch64-apple-darwin" }
   }
@@ -175,7 +176,7 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
 建议拆分职责，避免 `stage-desktop.mjs` 隐式联网：
 
 1. 新增 `packages/bio-desktop/scripts/fetch-femrs-sidecar.mjs`（名字可定）：
-   - 输入：`--targets`（例如 `linux-x64`）或 `--all`；读取 `femrs.lock.json`；输出到 `packages/bio-desktop/.femrs-cache/<releaseTag>/<target>/`。
+   - 输入：`--targets`（例如 `win32-x64`）或 `--all`；读取 `femrs.lock.json`；输出到 `packages/bio-desktop/.femrs-cache/<releaseTag>/<target>/`。
    - 下载 GitHub Release 资产（带 `GH_TOKEN` 可避免速率限制），校验 SHA-256，解压（POSIX 用 tar；Windows 的 zip 可用 runner 自带 7z/bsdtar，需验证），并保留 `LICENSE`、`VERSION.json`。
    - 在宿主架构匹配时运行 `femrs --version`（并可选做 `--sidecar` 握手冒烟），确认 `kernelVersion` 与锁文件一致。
    - 输出失败即非零退出，不要安静跳过。
@@ -207,7 +208,6 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
 - **asar 内不能直接 spawn 可执行文件**：`app.asar` 是虚拟文件系统，没有可执行的真实路径。必须放 `extraResources`（本方案）或 `asarUnpack`；本仓库已采用"服务端/套件都放 resources"的架构，femrs 继续沿用。
 - **权限在 stage 决定**：
   - POSIX 上下载解压后 `chmod 755`（或保留归档权限），`stage-desktop.mjs` 校验可执行；electron-builder 从 stage 拷贝时需要保留该位。建议在 electron-builder 的 `afterPack` 中再做一次 chmod 断言/兜底，防止某些版本/平台丢权限。
-  - Linux AppImage 是只读挂载，运行时无法 `chmod`；如果包内没有 `+x`，只能回退 WASM。因此权限必须在打包前验证。
   - Windows 只看 `.exe`，不依赖 POSIX 位；NSIS 解压后路径在安装目录 `resources\femrs\...`。
   - macOS 归档/安装包需要保留 `+x`；并受签名/公证约束（见 §5.2）。
 - 路径可能含空格/中文（安装目录、用户名），桌面壳通过 `spawn(path, args)` 传绝对路径、不经过 shell；这一点与现有服务端子进程一致。
@@ -260,7 +260,7 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
 
 - `GET /api/solver/sidecar` 当前返回 `available/source/binaryPath/backend`。建议补齐（不影响旧字段）：
   - `protocolVersion` / `kernelVersion`（来自随包 `manifest.json` 或握手）；
-  - `target`（例如 `linux-x64`）；
+  - `target`（例如 `win32-x64`）；
   - `bundled: true/false`（来源）；
   - 失败原因（缺失/不可执行/协议不符/内核不符）。
 - 当前端点调用 `resolveFemrsSidecarBinary()` 时不传插件配置，与插件实际使用的 `femrsSidecarBin` 可能不一致。应统一为同一解析入口（或在端点读取插件状态），否则用户配置了插件路径时状态会显示成"未发现"。
@@ -307,7 +307,7 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
 | 注入方式 | 桌面壳在 spawn 服务端前注入（不覆盖用户已有变量） | 由 systemd/容器/启动脚本等外部注入 |
 | 版本配对 | 可与桌面应用版本一起锁定（仍需与套件 `fem-wasm` 校验） | 部署方自行负责 native 与 `fem-wasm`/套件版本 |
 | 升级 | 随桌面应用升级整体替换；旧缓存不应生效 | 人工替换；注意缓存/旧进程 |
-| 平台覆盖 | 受桌面构建矩阵限制（当前 3 个目标：Linux x64、macOS arm64、Windows x64） | 只取决于服务端主机（浏览器端不能跑原生） |
+| 平台覆盖 | 受桌面构建矩阵限制（当前 2 个目标：macOS arm64、Windows x64） | 只取决于服务端主机；Linux 可用 fem-rs 的 Linux native 资产 |
 | 签名/安全 | macOS 公证、Windows 签名、应用内资源完整性 | 由部署环境/运维负责 |
 | 回退 | 随包缺失/不匹配自动回退 WASM，状态可见 | 同上，但没有"随包"来源，需自行安装 |
 | 典型部署 | 离线单机、大模型桌面求解 | 服务器/集群、或浏览器小模型 |
@@ -327,7 +327,7 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
 
 在 `.github/workflows/nightly-desktop.yml` 的 `build-desktop` job 中，于 `stage-desktop` 前后增加：
 
-1. 根据 `matrix.os` 决定目标集合：Linux/Windows 取当前架构；macOS 仅取 `darwin-arm64`。
+1. 根据 `matrix.os` 决定目标集合：Windows 取 `win32-x64`；macOS 取 `darwin-arm64`。
 2. `node packages/bio-desktop/scripts/fetch-femrs-sidecar.mjs ...`：读取 `femrs.lock.json`，校验 SHA-256，解压到缓存。
 3. 运行 `smoke-femrs`（建议新增 `packages/bio-desktop/scripts/smoke-femrs.mjs` 或在脚本内）：`femrs --version`；协议握手（`ping`/`shutdown`）；架构/内核版本断言。macOS 仅对 `darwin-arm64` 做 native 冒烟。
 4. `stage-desktop.mjs --femrs-dir … --require-femrs --version …`。
@@ -344,7 +344,6 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
 - 现状：nightly 通过 `CSC_IDENTITY_AUTO_DISCOVERY=false` 明确不签名；发布说明已告知用户 macOS `xattr -cr`、Windows SmartScreen。稳定发布前必须补齐：
   - **macOS**：Developer ID Application 证书；启用 hardened runtime；对 .app 及其嵌套可执行文件（包括 `resources/femrs/.../femrs`）签名；使用 notarytool 公证并 stapling。electron-builder 的具体行为（是否自动签 `extraResources`）需按所用版本核对；可配置该版本的 `mac.binaries`，或在 `afterPack`/`afterSign` hook 里显式 `codesign`/校验。嵌套二进制必须在同一 team 签名，否则公证/运行会被拒。
   - **Windows**：对安装包与 `resources\femrs\...\femrs.exe` 做 Authenticode 签名；electron-builder 是否自动签 extras 需核对，必要时在 hook 中调 `signtool` 并校验。SmartScreen 声誉仍取决于证书与分发量。
-  - **Linux**：无强制系统级签名；至少保留现有 `SHA256SUMS.txt`，可按需增加 detached GPG/Sigstore。
 - 证书/密钥/Apple 凭据不入库，只通过 GitHub Secrets 注入；需要用户/维护者提供。nightly 是否也要签名取决于成本与证书可用性（可先保持未签名，稳定版强制签名）。
 - 签名/公证会改变产物字节，因此不影响 `femrs.lock.json` 的源资产校验，但会改变最终安装包的哈希。
 
@@ -388,9 +387,9 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
 | 脚本测试 | `femrs.lock.json` 解析、SHA 校验、解压结果校验、缺文件失败、架构/内核断言 | 可用 fake 资产/假二进制，不联网 |
 | 真实二进制集成 | 现有 `sidecar-client.test.ts` 的 native e2e（设置 `FEMRS_SIDECAR_BIN` 指向随包/本地构建）跑通 ping/solve/batch | 找不到二进制时明确 skip，不伪装通过 |
 | 构建期冒烟 | `femrs --version`、`--sidecar` 握手/小算例、架构检查 | 每个目标架构（宿主匹配时）在 CI 跑 |
-| 打包冒烟 | 安装包/解压后检查 `resources/femrs/<target>/femrs`；AppImage 内权限；asar 内无二进制 | Linux 可解 AppImage；Windows/macOS 检查安装产物 |
+| 打包冒烟 | 安装包/解压后检查 `resources/femrs/<target>/femrs`；asar 内无二进制 | Windows/macOS 检查安装产物 |
 | 签名验证 | macOS `codesign --verify --deep --strict` + 公证 stapling 检查；Windows `signtool verify` | 稳定版必须；nightly 可跳过但需标注 |
-| E2E | 启动桌面应用（Linux 可用 xvfb），`GET /api/health`、`GET /api/solver/sidecar`；若原生求解已接入，再用小模型对拍 WASM/原生并检查 provenance/日志 | 当前只能验"可用性"；对拍依赖 §4.7 |
+| E2E | 启动打包后的桌面应用（Windows/macOS），`GET /api/health`、`GET /api/solver/sidecar`；若原生求解已接入，再用小模型对拍 WASM/原生并检查 provenance/日志 | 当前只能验"可用性"；对拍依赖 §4.7 |
 | 回归 | `pnpm run typecheck`（含 `check:native-packaging`）、`node --test packages/bio-desktop/src/*.test.ts`、`node --test packages/bio-struct-solver-femrs/src/*.test.ts` | 现有门禁继续通过 |
 
 补充：`nightly-desktop.yml` 当前没有应用启动/安装包冒烟，只上传artifact；稳定版发布前至少补上"解包后资源检查 + 签名验证"，否则可能把缺 femrs 的包发出去。
@@ -428,7 +427,7 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
 | 2 | macOS 双架构处理（已解决） | — | 桌面与 native 均已移除 macOS x64；不再需要拆分 |
 | 3 | 原生求解路径未接通 | 打包后用户无性能/内存收益；M4 验收可能不达标 | 明确 M4 边界；把 §4.7 单独立项并排期 |
 | 4 | 无代码签名/公证 | macOS Gatekeeper 拦截、Windows SmartScreen；企业分发不可接受 | 稳定版强制签名；用户提供证书；验证嵌套 femrs |
-| 5 | Linux 二进制 glibc 基线不明 | 旧发行版上 AppImage/tar 包内 femrs 无法启动 | 声明最低 glibc；必要时老容器构建或改用 musl/静态方案（需评估） |
+| 5 | Linux native 的 glibc 基线不明（非桌面目标，供 Web/自部署使用） | 旧发行版上 femrs 无法启动 | 由 fem-rs/部署文档声明最低 glibc；不在本桌面计划内 |
 | 6 | `FemrsSidecarClient` 不校验协议/内核版本 | 旧/新二进制被误用，结果不可信 | §4.4 双闸；补测试 |
 | 7 | 插件构造仍强制 WASM | 仅靠 native 无法工作；套件缺 fem-wasm 时插件无法注册 | M4 保留 WASM；若要做 native-only，需单独改插件契约 |
 | 8 | `/api/solver/sidecar` 与插件配置解析不一致 | 状态显示与实际使用不符，排查困难 | 统一解析入口；状态包含来源/版本/原因 |
@@ -449,7 +448,7 @@ macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
 4. **macOS 双架构（已解决）**：桌面 `electron-builder.yml` 与 `fem-rs` native 均只保留 arm64；macOS x64 目标已于 2026-12-22 移除。
 5. **版本兼容严格度**：native `kernelVersion` 是否必须与套件 `fem-wasm` **完全相等**？不匹配时自动回退还是显式报错？
 6. **签名/公证与发布渠道**：是否投入证书/公证、nightly 是否也要签名；稳定版 tag/资产命名策略。需要维护者提供 Apple/Windows 凭据。
-7. **平台范围**：当前 native 目标固定为 Linux x64、Windows x64、macOS arm64；是否补 Linux arm64 / Windows arm64；macOS universal 不再纳入（无 x64 native）。
+7. **平台范围**：当前桌面目标为 Windows x64、macOS arm64；Linux 不再进入桌面安装包（Linux x64 native 仍供 Web/自部署）。是否补 Windows arm64；macOS universal 不再纳入（无 x64 native）。
 8. **Web/自部署分发**：是否额外发布独立的原生二进制资产或 npm 包；还是只要求部署方使用 fem-rs release 并设置环境变量？
 
 ## 9. 参考文件

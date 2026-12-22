@@ -56,9 +56,13 @@ node tests/e2e-ui/browser-lifecycle.mjs --suites struct,cad --keep --temp-root .
 `@building-in-one/draft-wasm`）；可用 `--upstream-registry <url>` 或
 `BIO_E2E_UPSTREAM_REGISTRY` 覆盖。
 
-## Electron 桌面端 E2E（Linux）
+## Electron 桌面端 E2E（Linux 本地调试）
 
-打包产物模式（CI 使用）：
+Linux 已不再作为桌面发布目标；`nightly-desktop.yml` 不再运行这个 Linux 打包 E2E。
+以下脚本保留用于本地 Electron/打包调试；`packaged` 模式需要本地临时恢复 Linux
+package target。
+
+打包产物模式（本地）：
 
 ```bash
 # 先 pnpm run build && node packages/bio-desktop/scripts/stage-desktop.mjs
@@ -91,14 +95,14 @@ BIO_E2E_ELECTRON=/path/to/electron \
 
 - 浏览器设置页 E2E：`.github/workflows/ci.yml` 的 `ui-suite-plugin-e2e`（push / PR /
   workflow_dispatch）；
-- 桌面端 E2E：`.github/workflows/nightly-desktop.yml` 的 `desktop-e2e-linux`
-  （每日 nightly / workflow_dispatch，Linux 打包 `--dir` 产物 + `xvfb-run`）。
+- 桌面端 E2E：Linux 已不再作为桌面发布目标，`nightly-desktop.yml` 不再包含
+  Linux 打包 E2E；相关脚本仅保留为本地调试工具。
 
 ## 未覆盖范围 / 已知限制
 
-- 桌面 E2E 只在 Linux 上自动化，未覆盖 macOS / Windows 的真实窗口；
-  NSIS 安装器、AppImage / dmg 的安装与启动未做自动化（CI 验证的是
-  `electron-builder --dir` 的 `linux-unpacked` 打包产物与其 `resources` 路径）。
+- 桌面 Linux 已不再作为发布目标，nightly 不运行桌面打包 E2E；Windows/macOS
+  的真实窗口与安装器自动化尚未建立。NSIS 安装器、dmg 的安装与启动未做自动化
+  （现有构建 CI 只验证 electron-builder 产物与其 `resources` 路径）。
 - 浏览器 E2E 覆盖设置页的同源 Web UI；桌面 E2E 不重复插件启停（浏览器 E2E 已覆盖
   外部插件安装/禁用/启用/重启持久化/卸载）。
 - 真实安装依赖本地临时 registry 代理公网上游依赖（`fem-wasm` / `draft-wasm` /

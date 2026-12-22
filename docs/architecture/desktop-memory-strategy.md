@@ -89,6 +89,7 @@
    - `aarch64-apple-darwin`（macOS native 只构建 arm64；`x86_64-apple-darwin` 不构建）
    - `x86_64-pc-windows-msvc`（可选 `aarch64-pc-windows-msvc`）
    - 每个目标做签名：Windows Authenticode / macOS notarization / Linux AppImage/deb
+   - 桌面安装包当前只覆盖 Windows x64 与 macOS arm64；Linux x64 native 仍由 fem-rs 发布供 Web/自部署使用，不进入桌面分发。
 3. **桌面打包**：Tauri 用 `bundle.externalBin` 按 target triple 自动带对应 sidecar；
    Electron 用 `extraResources` 按平台放二进制。wasm 始终内置作为回退。
 4. **不想要构建矩阵的选择**：远程求解服务（客户端跨平台，服务端 64 位）；
