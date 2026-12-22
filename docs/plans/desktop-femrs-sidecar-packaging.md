@@ -8,15 +8,15 @@
 
 > 里程碑口径说明：本仓库没有一份名为"桌面 M4"的独立计划文档。本文按任务上下文把 M4 理解为"桌面原生 femrs sidecar"；`docs/file-io-contract.md` 记录的 M2（保存/另存为）、M3（最近打开/拖放/原生对话框）已完成。§5.6 的并行性按"与文件 IO 的 M2/M3 工作并行"判断。
 
-> **2026-12-22 平台同步**：`fem-rs` 已取消 macOS x64 native 构建（`74b4cac`），当前 native 目标为 Linux x64、Windows x64、macOS arm64。本文的平台矩阵、目录布局和打包方案已按此更新。`bio` 的 `electron-builder.yml` 仍同时配置 macOS arm64/x64，本次只同步计划文档、未改桌面构建配置；若保留 x64 桌面目标，该目标没有 native sidecar，应走 WASM 回退。除平台策略外，本文其余现状仍按原编写基线。
+> **2026-12-22 平台同步**：`fem-rs` 已取消 macOS x64 native 构建（`74b4cac`），`bio` 桌面 `electron-builder.yml` 也已移除 macOS x64 目标；当前 native 与桌面 macOS 都只保留 arm64，native 目标为 Linux x64、Windows x64、macOS arm64。本文的平台矩阵、目录布局和打包方案已按此更新。除平台策略外，本文其余现状仍按原编写基线。
 
 ## 0. 结论摘要
 
-1. **现有发布能力覆盖桌面矩阵中的三个 native 目标**：Linux x64、macOS arm64、Windows x64 都有 `fem-rs` `release-native.yml` 的目标与归档；macOS x64 native 已于 2026-12-22 取消。Linux arm64、Windows arm64 与签名/公证仍缺，macOS universal 不再作为 native 目标。当前 `electron-builder.yml` 仍列出 macOS x64 桌面目标，该目标没有 native sidecar，只能走 WASM 回退。
+1. **现有发布能力覆盖当前桌面矩阵的三个目标**：Linux x64、macOS arm64、Windows x64 都有 `fem-rs` `release-native.yml` 的目标与归档；macOS x64 已于 2026-12-22 从 native 发布和 `electron-builder.yml` 同时移除。Linux arm64、Windows arm64 与签名/公证仍缺，macOS universal 不再作为目标。
 2. **不能假设资产已经可用**：本机 `fem-rs` 的 git tag 只见 `v0.1.0` 与 `wasm-latest`，而 Cargo/npm 版本已是 `0.1.1`；`release-native.yml` 只在 `v*` tag 或手动 `publish_latest` 时发布，资产名不带版本号。落地前必须确认并固定一个**不可变**的 fem-rs 发布标签（建议为桌面所使用的内核版本单独打 release），不要用滚动的 `native-latest`。
 3. **推荐"构建期固定 + 随包携带"**：在 bio 仓放一份 femrs 版本锁文件（tag + 每目标资产名 + SHA-256），CI 下载并校验，stage 到 `resources/femrs/<platform>-<arch>/femrs[.exe]`，由 `extraResources` 带进安装包；运行时由桌面壳把绝对路径注入 `FEMRS_SIDECAR_BIN`。**不要把二进制放进 asar**，也不要依赖用户目录缓存。
 4. **当前桌面应用的服务端链路里已经有 femrs 的"发现/状态"代码，但没有原生求解路径**：`FemrsSolverPlugin.solve()` 仍走 WASM，`getSidecarClient()` 未被调用；服务端 `/api/solver/sidecar` 只报告可用性。插件构造函数还要求 `FEMRS_MODULE`（WASM）存在。因此**只做打包不会改变求解性能/内存行为**，M4 若以"大模型走原生"为验收，必须另加求解路由工作。
-5. **macOS native 改为 arm64-only 后，双架构风险变为“x64 包不能误带 arm64 sidecar”**：`fem-rs` 不再产出 `darwin-x64`；`electron-builder.yml` 当前仍同时出 arm64 与 x64 两个 app，而 `extraResources` 静态生效。若保留 x64 桌面包，必须按架构拆分打包（arm64 带 native，x64 走 WASM 回退）；否则应从桌面端移除 x64 目标。不能再采用“同时携带两个 native target”的方案。
+5. **macOS 双架构问题已解决**：桌面 `electron-builder.yml` 与 `fem-rs` native 都只保留 arm64，`extraResources` 不再需要跨架构处理。若未来重新引入 macOS x64 桌面，需要重新设计其 WASM 回退与打包方式，且不能复用 arm64 native。
 6. **需要补的代码闸门**：`FemrsSidecarClient` 当前不校验 `protocolVersion` / `kernelVersion`（缺失还各自有默认值 1 / `unknown`）；桌面壳的 env 构造目前也没有 femrs 字段。两者都需要新增并测试。
 7. 签名/公证、Electron/electron-builder 版本固定、Linux glibc 基线、法务声明更新是发布前必须处理的缺口（§5、§7）。
 
@@ -31,7 +31,7 @@
 - `packages/bio-desktop/electron-builder.yml`
   - `directories.app: stage/app`、`asar: true`。
   - `extraResources` 目前只有 `stage/resources/server → server`、`stage/resources/bundled-suites → bundled-suites`。
-  - 目标：mac `dmg`/`zip` 的 `arm64` + `x64`；Windows `nsis`/`zip` 的 `x64`；Linux `AppImage`/`tar.gz` 的 `x64`。
+  - 目标：mac `dmg`/`zip` 的 `arm64`；Windows `nsis`/`zip` 的 `x64`；Linux `AppImage`/`tar.gz` 的 `x64`。
   - `publish` 指向 GitHub `zhuoju36/bio`（`releaseType: prerelease`），但 nightly 实际以 `--publish never` 打包、再由独立 job 发布。
 - `.github/workflows/nightly-desktop.yml`
   - 每日北京时间 02:00（UTC 18:00）在 `ubuntu-latest` / `windows-latest` / `macos-latest` 上：安装依赖 → `pnpm run build` → `stage-desktop.mjs --version <nightly>` → 在 `packager-tmp` 里 `npm install electron electron-builder`（**未固定版本**）→ 以 `CSC_IDENTITY_AUTO_DISCOVERY=false` 调 electron-builder → 上传安装包与 `latest*.yml`。
@@ -82,11 +82,9 @@
 |---|---|---|---|---|
 | Linux x64：AppImage、tar.gz | `linux-x64/femrs` | `femrs-native-linux-x64.tar.gz`（`x86_64-unknown-linux-gnu`） | 有 | 在 `ubuntu-latest` 构建；glibc 基线未声明 |
 | macOS arm64：dmg、zip | `darwin-arm64/femrs` | `femrs-native-darwin-arm64.tar.gz`（`aarch64-apple-darwin`） | 有 | `smoke: true` |
-| macOS x64：dmg、zip（`electron-builder.yml` 当前仍配置） | — | — | **无 native** | 2026-12-22 起取消 `darwin-x64`；若桌面保留该目标，只能 WASM 回退，且不能携带 arm64 sidecar |
 | Windows x64：nsis、zip | `win32-x64/femrs.exe` | `femrs-native-win32-x64.zip`（`x86_64-pc-windows-msvc`） | 有 | `smoke: true` |
 | Linux arm64（未配置） | `linux-arm64/femrs` | — | **缺** | `aarch64-unknown-linux-gnu` 不在矩阵 |
 | Windows arm64（未配置） | `win32-arm64/femrs.exe` | — | **缺** | `aarch64-pc-windows-msvc` 不在矩阵 |
-| macOS universal（未配置） | — | — | **不适用** | native 只有 arm64，没有 x64 slice 可合并 |
 
 > "发布能力"只表示 workflow 定义能构建/上传；**不代表 GitHub Release 上已有对应资产**。落地前需核对 fem-rs 的 Release 与 tag。
 
@@ -103,7 +101,7 @@
 | Windows arm64 | `win32` + `arm64` | `win32-arm64` |
 
 注意 `electron-builder.yml` 的 `${os}` 宏是 `mac`/`win`/`linux`，不要拿它当 femrs 的标签；用 `process.platform` 与 fem-rs 的 `platform` 字段一致。
-macOS x64 没有 native 目标；如桌面仍产出 x64 包，该包没有 `darwin-x64` 目录，运行时走 WASM 回退。
+macOS 桌面与 native 均只构建 arm64；不再产出 `darwin-x64`。
 
 ### 2.3 建议的包内布局
 
@@ -119,7 +117,7 @@ macOS x64 没有 native 目标；如桌面仍产出 x64 包，该包没有 `darw
     linux-x64/femrs
 ```
 
-- 只放本次构建相关目标；macOS native 只放 `darwin-arm64`。若桌面仍同时产出 arm64/x64 包，x64 包不得携带 arm64 sidecar（见 §3.5）。
+- 只放本次构建相关目标；macOS 只放 `darwin-arm64`。
 - 目录名用 fem-rs 资产标签，便于把归档内容原样落盘、也便于 `manifest.json` 对照。
 - `manifest.json` 建议字段（本次新增，格式自定）：
 
@@ -214,16 +212,11 @@ macOS x64 没有 native 目标；如桌面仍产出 x64 包，该包没有 `darw
   - macOS 归档/安装包需要保留 `+x`；并受签名/公证约束（见 §5.2）。
 - 路径可能含空格/中文（安装目录、用户名），桌面壳通过 `spawn(path, args)` 传绝对路径、不经过 shell；这一点与现有服务端子进程一致。
 
-### 3.5 macOS arm64-only 后的处理
+### 3.5 macOS arm64-only
 
-`fem-rs` 自 2026-12-22 起不再构建 `darwin-x64` native，因此没有可放进 macOS x64 桌面包的原生 sidecar。`electron-builder.yml` 目前仍同时列出 macOS `arm64` 与 `x64`；`extraResources` 是静态的，一次打包会把同一份 `stage/resources/femrs` 同时放进两个架构的 app，若只 stage 了 arm64，x64 包会携带错误架构的二进制。
+`electron-builder.yml` 的 macOS target 与 `fem-rs` native 发布都已只保留 arm64；此前“一次构建同时携带 arm64/x64”的双架构选择因此不再存在，也不需要按架构拆分 macOS 包。`resources/femrs` 只使用 `darwin-arm64`。
 
-处理方式：
-
-1. **按架构拆分 macOS 打包**（如果桌面仍保留 x64 包）：arm64 包下载并携带 `darwin-arm64`；x64 包不携带 native sidecar，走 WASM 回退。两边打包后都要断言资源目录中没有错误架构的二进制。
-2. **桌面也只保留 arm64**：如果产品决定 macOS 桌面不再出 x64，应把 `electron-builder.yml` 的 x64 目标去掉；此时不存在双架构分支。该桌面配置调整不在本次计划文档同步范围内。
-
-不再有“同时 stage arm64 + x64 两份 native”或 macOS universal 原生 sidecar 的选项；`resources/femrs` 只使用 `darwin-arm64`。
+如果未来重新引入 macOS x64 桌面目标，必须先单独设计该架构的 native 策略（没有 `darwin-x64` 可复用，只能 WASM 回退）以及避免 `extraResources` 把 arm64 二进制带进 x64 包的拆分方案。
 
 ### 3.6 打包期守卫
 
@@ -314,7 +307,7 @@ macOS x64 没有 native 目标；如桌面仍产出 x64 包，该包没有 `darw
 | 注入方式 | 桌面壳在 spawn 服务端前注入（不覆盖用户已有变量） | 由 systemd/容器/启动脚本等外部注入 |
 | 版本配对 | 可与桌面应用版本一起锁定（仍需与套件 `fem-wasm` 校验） | 部署方自行负责 native 与 `fem-wasm`/套件版本 |
 | 升级 | 随桌面应用升级整体替换；旧缓存不应生效 | 人工替换；注意缓存/旧进程 |
-| 平台覆盖 | 受桌面构建矩阵限制（当前 4 个目标） | 只取决于服务端主机（浏览器端不能跑原生） |
+| 平台覆盖 | 受桌面构建矩阵限制（当前 3 个目标：Linux x64、macOS arm64、Windows x64） | 只取决于服务端主机（浏览器端不能跑原生） |
 | 签名/安全 | macOS 公证、Windows 签名、应用内资源完整性 | 由部署环境/运维负责 |
 | 回退 | 随包缺失/不匹配自动回退 WASM，状态可见 | 同上，但没有"随包"来源，需自行安装 |
 | 典型部署 | 离线单机、大模型桌面求解 | 服务器/集群、或浏览器小模型 |
@@ -334,9 +327,9 @@ macOS x64 没有 native 目标；如桌面仍产出 x64 包，该包没有 `darw
 
 在 `.github/workflows/nightly-desktop.yml` 的 `build-desktop` job 中，于 `stage-desktop` 前后增加：
 
-1. 根据 `matrix.os` 决定目标集合：Linux/Windows 取当前架构；macOS 仅取 `darwin-arm64`。如果桌面仍保留 macOS x64 目标，按 §3.5 拆分打包，x64 包不携带 native sidecar。
+1. 根据 `matrix.os` 决定目标集合：Linux/Windows 取当前架构；macOS 仅取 `darwin-arm64`。
 2. `node packages/bio-desktop/scripts/fetch-femrs-sidecar.mjs ...`：读取 `femrs.lock.json`，校验 SHA-256，解压到缓存。
-3. 运行 `smoke-femrs`（建议新增 `packages/bio-desktop/scripts/smoke-femrs.mjs` 或在脚本内）：`femrs --version`；协议握手（`ping`/`shutdown`）；架构/内核版本断言。macOS 仅对 `darwin-arm64` 做 native 冒烟；macOS x64 没有 native 资产，不做 native 冒烟。
+3. 运行 `smoke-femrs`（建议新增 `packages/bio-desktop/scripts/smoke-femrs.mjs` 或在脚本内）：`femrs --version`；协议握手（`ping`/`shutdown`）；架构/内核版本断言。macOS 仅对 `darwin-arm64` 做 native 冒烟。
 4. `stage-desktop.mjs --femrs-dir … --require-femrs --version …`。
 5. 继续 electron-builder 打包；打包后检查 `resources/femrs`；上传 artifact。
 6. 上传失败日志（现有做法保持不变）；必要时缓存 `.femrs-cache`。
@@ -432,7 +425,7 @@ macOS x64 没有 native 目标；如桌面仍产出 x64 包，该包没有 `darw
 | # | 风险/未决 | 影响 | 建议/缓解 |
 |---|---|---|---|
 | 1 | fem-rs 当前没有可验证的 `0.1.1` native release；资产名不带版本、`native-latest` 可变 | 桌面无法固定可复现的二进制；版本错配 | 先核对远端 Release；要求/等待不可变 tag；必要时源码构建备选；锁文件记录 SHA |
-| 2 | macOS 一次构建双架构而 extraResources 静态 | 某一架构包携带错误二进制，运行时直接失败 | §3.5 拆分打包；只给 arm64 包带 sidecar，x64 包走 WASM 并做架构断言 |
+| 2 | macOS 双架构处理（已解决） | — | 桌面与 native 均已移除 macOS x64；不再需要拆分 |
 | 3 | 原生求解路径未接通 | 打包后用户无性能/内存收益；M4 验收可能不达标 | 明确 M4 边界；把 §4.7 单独立项并排期 |
 | 4 | 无代码签名/公证 | macOS Gatekeeper 拦截、Windows SmartScreen；企业分发不可接受 | 稳定版强制签名；用户提供证书；验证嵌套 femrs |
 | 5 | Linux 二进制 glibc 基线不明 | 旧发行版上 AppImage/tar 包内 femrs 无法启动 | 声明最低 glibc；必要时老容器构建或改用 musl/静态方案（需评估） |
@@ -443,7 +436,7 @@ macOS x64 没有 native 目标；如桌面仍产出 x64 包，该包没有 `darw
 | 10 | Electron/electron-builder 未固定版本 | 打包结果、asar/extraResources、签名行为漂移 | 发布前固定版本并锁定 |
 | 11 | 桌面缓存/旧用户二进制可能遮蔽随包版本 | 版本漂移 | 桌面 env 优先于缓存；不要复制到缓存；状态显示来源 |
 | 12 | 法务声明仍写"不随本仓库分发" | 分发合规不一致 | 更新 NOTICE/THIRD_PARTY_LICENSES，随包附 LICENSE |
-| 13 | 桌面 macOS x64 目标仍被 electron-builder 配置但已无 native 资产 | 误以为 x64 有 native，或把 arm64 二进制塞进 x64 包 | 明确 x64 为 WASM 回退；打包后检查资源目录；决定拆分打包还是移除桌面 x64 |
+| 13 | 桌面 macOS x64 目标与 native 资产不一致（已解决） | — | 桌面 x64 目标已于 2026-12-22 移除 |
 | 14 | 无稳定版桌面发布流程；nightly 资产滚动 | 版本/校验不可追溯 | 设计不可变 tag 的稳定发布；保留 SHA256SUMS |
 | 15 | 原生 sidecar 无流式进度/取消协议（当前客户端只有 shutdown） | 大模型体验/中断需求（若 M4 覆盖） | 属于 §4.7 的后续工作；roadmap L2/L3 已列出 |
 | 16 | 首次引入显式原生可执行文件到 extraResources，无现成签名/权限路径 | 打包后可执行失败或签名不全 | 打包冒烟 + 权限/签名验证；参考 OCCT 文档的签名缺口说明 |
@@ -453,7 +446,7 @@ macOS x64 没有 native 目标；如桌面仍产出 x64 包，该包没有 `darw
 1. **交付来源**：桌面随包的 femrs 用 fem-rs 的发布资产（固定不可变 tag + SHA-256），还是在 bio CI 里固定 commit 源码构建？当前未见可用的 `0.1.1` native tag，建议前者并要求 fem-rs 出对应 release。
 2. **M4 范围**：只做"随包 + 发现/闸门/回退"，还是包含"原生求解路由 + 结果对拍 + provenance/UI"？后者的工作量和风险显著更大。
 3. **环境契约**：沿用 `FEMRS_SIDECAR_BIN` 由桌面壳注入，还是为桌面随包引入独立变量/来源标记，以便区分"自动随包"与"用户显式配置"？显式配置失效时是硬失败还是现状软回退？
-4. **macOS 双架构**：native 已决定只保留 arm64（2026-12-22 取消 `darwin-x64`）。若桌面 x64 目标仍保留，是否按 §3.5 拆分打包（x64 不携带 native、走 WASM 回退），或从桌面端移除 x64 目标？
+4. **macOS 双架构（已解决）**：桌面 `electron-builder.yml` 与 `fem-rs` native 均只保留 arm64；macOS x64 目标已于 2026-12-22 移除。
 5. **版本兼容严格度**：native `kernelVersion` 是否必须与套件 `fem-wasm` **完全相等**？不匹配时自动回退还是显式报错？
 6. **签名/公证与发布渠道**：是否投入证书/公证、nightly 是否也要签名；稳定版 tag/资产命名策略。需要维护者提供 Apple/Windows 凭据。
 7. **平台范围**：当前 native 目标固定为 Linux x64、Windows x64、macOS arm64；是否补 Linux arm64 / Windows arm64；macOS universal 不再纳入（无 x64 native）。
