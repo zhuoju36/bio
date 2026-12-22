@@ -49,6 +49,17 @@ assert.ok(mode === 'stage' || mode === 'packaged', `--mode 只能是 stage 或 p
 const suiteId = flagValue('--suite') ?? 'struct'
 assert.equal(suiteId, 'struct', '桌面端 E2E 当前固定验收 struct 安装/切换/卸载')
 
+// Headless CI (xvfb + Mesa llvmpipe) cannot create WebGL with Electron's default
+// GPU backend. Use the same ANGLE/SwiftShader switches as the other real-browser
+// acceptance scripts so the viewport plugin can mount.
+const SOFTWARE_GL_ARGS = [
+  '--no-sandbox',
+  '--use-gl=angle',
+  '--use-angle=swiftshader',
+  '--enable-unsafe-swiftshader',
+  '--disable-gpu-sandbox',
+]
+
 if (flagValue('--upstream-registry') === undefined && process.env.BIO_E2E_UPSTREAM_REGISTRY === undefined) {
   process.env.BIO_E2E_UPSTREAM_REGISTRY = 'https://registry.npmjs.org'
 }
@@ -430,10 +441,10 @@ async function main() {
     assert.ok(existsSync(join(stageAppDir, 'dist', 'main.js')), `stage 应用不存在：${stageAppDir}`)
     assert.ok(existsSync(stageServerEntry), `stage 服务端不存在：${stageServerEntry}`)
     executablePath = resolveStageElectron()
-    appArgs = ['--no-sandbox', stageAppDir]
+    appArgs = [...SOFTWARE_GL_ARGS, stageAppDir]
   } else {
     executablePath = resolvePackagedApp()
-    appArgs = ['--no-sandbox']
+    appArgs = [...SOFTWARE_GL_ARGS]
     log(`打包应用：${executablePath}`)
   }
 
