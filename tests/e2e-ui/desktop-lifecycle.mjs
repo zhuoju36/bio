@@ -644,7 +644,13 @@ async function main() {
   })
   assert.equal(solve.status, 200, `切换后求解失败：HTTP ${solve.status}`)
   assert.equal(solve.body?.solverId, 'femrs', '求解应由 femrs 完成')
-  assert.ok(Array.isArray(solve.body?.cases) && solve.body.cases.length > 0, '求解应返回工况')
+  assert.ok(
+    solve.body?.cases !== null &&
+      typeof solve.body?.cases === 'object' &&
+      !Array.isArray(solve.body.cases) &&
+      Object.keys(solve.body.cases).length > 0,
+    '求解应返回工况',
+  )
   recordTiming('桌面切换后 struct 求解冒烟', solveStarted)
   log('✓ 桌面切换到 struct 工作台，求解（femrs）正常')
 
