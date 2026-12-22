@@ -4655,6 +4655,85 @@ test('端力：内核的三个数组原样搬进结果，并逐单元标好口�
   assert.equal(endForces.types.length, endForces.elementIds.length)
 })
 
+test('端力：Link 按 SAP2000 局部 (u,v,w) 标 local（ADR-0076 F-06）', async () => {
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [3, 4, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'link',
+        nodes: [1, 2],
+        props: { k1: 1e6, k2: 0, k3: 0, k4: 0, k5: 0, k6: 0 },
+      },
+    ],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    cases: [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        forces: [{ node: 2, dof: 0, value: 1000 }],
+      },
+    ],
+  }
+  const values = [-600, 0, 0, 0, 0, 0, 600, 0, 0, 0, 0, 0]
+  const { module } = makeFakeModule({
+    endForces: () => ({
+      elementForces: Float64Array.from(values),
+      elementForceOffsets: Uint32Array.from([0, 12]),
+      elementIds: Uint32Array.from([1]),
+    }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(model).then(toLegacyResult)
+  const endForces = result.cases['恒载']!.localEndForces
+  assert.ok(endForces !== undefined, '内核给了端力，结果里就该有')
+  assert.deepEqual(endForces.bases, ['local'], 'Link 端力是 SAP2000 局部 (u,v,w)')
+  assert.deepEqual(endForces.types, ['link'])
+})
+
+test('端部位移：Link 的端位移仍是全局节点分量（与端力不同口径）', async () => {
+  const base = beamAlongX()
+  const model: AnalysisModel = {
+    ...base,
+    elements: [
+      { ...base.elements[0]!, releases: { i: ['rv', 'rw'] } },
+      {
+        id: 2,
+        type: 'link',
+        nodes: [1, 2],
+        props: { k1: 1e6, k2: 0, k3: 0, k4: 0, k5: 0, k6: 0 },
+      },
+    ],
+  }
+  const { module } = makeFakeModule({
+    endForces: () => ({
+      elementForces: new Float64Array(24),
+      elementForceOffsets: Uint32Array.from([0, 12, 24]),
+      elementIds: Uint32Array.from([1, 2]),
+    }),
+    endDisplacements: () => ({
+      elementEndDisplacements: new Float64Array(24),
+      elementEndDisplacementOffsets: Uint32Array.from([0, 12, 24]),
+      elementIds: Uint32Array.from([1, 2]),
+    }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(model).then(toLegacyResult)
+  const table = result.cases['恒载']!.elementEndDisplacements
+  assert.ok(table, '有释放时适配层必须把端位移接进结果')
+  assert.deepEqual(
+    table.bases,
+    ['local', 'global'],
+    'frame3d 端位移局部；Link 端位移走默认实现 = 全局节点分量',
+  )
+  assert.deepEqual(table.types, ['frame3d', 'link'])
+})
+
 test('端力：梁 + 板混合模型逐单元给出 bases/types（frame3d=local、shell4=global）', async () => {
   // 两个 frame3d + 一个 shell4；内核按单元顺序返回 12 / 12 / 24 个分量。
   const model: AnalysisModel = {

@@ -1757,21 +1757,25 @@ export function createWorkbenchStore(options = {}) {
     } else if (primaryMember !== undefined) nextSelection = { kind: 'member', id: primaryMember }
     else if (primaryNode !== undefined) nextSelection = { kind: 'node', id: primaryNode }
     else if (primaryLink !== undefined) nextSelection = { kind: 'link', id: primaryLink }
-    // 清空/改选视口选择时，编组的连接与节点成员也在视口侧高亮。它们不进入
-    // selectedMembers/Nodes，因此不会随广播自动消失；必须在离开编组选中时
-    // 明确清一次，否则点空白取消选择后节点标记仍挂在画布上。
-    if (state.selection?.kind === 'group' && nextSelection?.kind !== 'group') {
-      requestGroupHighlight(null)
-    }
     // 第二轮回播：集合与主选中都和当前相同 → 不写 state、不 emit。`keepGroup`
     // 保留下来的 group 与当前主选中相同，也在这里被判定为"无变化"。
-    if (
+    const selectionChanged = !(
       sameIdSequence(state.selectionSet.members, members) &&
       sameIdSequence(state.selectionSet.nodes, nodes) &&
       sameSelection(state.selection, nextSelection)
-    ) {
-      return false
+    )
+    // 清空/改选视口选择时，编组的连接与节点成员也在视口侧高亮。它们不进入
+    // selectedMembers/Nodes，因此不会随广播自动消失；必须在离开编组选中时
+    // 明确清一次，否则点空白取消选择后节点标记仍挂在画布上。多选编组时主
+    // 选中是交集里的构件（不是 group），但 `groupFilters` 仍让高亮生效，
+    // 所以判据还要看过滤集合，否则多选编组的高亮不会随视口改选而清除。
+    const groupHighlighted =
+      state.selection?.kind === 'group' ||
+      (Array.isArray(state.groupFilters) && state.groupFilters.length > 0)
+    if (groupHighlighted && nextSelection?.kind !== 'group' && selectionChanged) {
+      requestGroupHighlight(null)
     }
+    if (!selectionChanged) return false
     state.selectionSet = { members, nodes }
     state.selection = nextSelection
     emit()

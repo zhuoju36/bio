@@ -46,12 +46,62 @@ function requestResult(
   })
 }
 
-test('非 media 权限保留默认放行', async () => {
+test('白名单外的权限默认拒绝（含非 media 权限）', async () => {
   const { check, request } = install()
-  assert.equal(check(null, 'notifications', ORIGIN, {}), true)
+  for (const permission of ['notifications', 'geolocation', 'openExternal', 'clipboard-read']) {
+    assert.equal(check(null, permission, ORIGIN, {}), false, permission)
+    assert.equal(check(PRIMARY, permission, ORIGIN, { isMainFrame: true }), false, permission)
+    assert.equal(
+      await requestResult(
+        request,
+        { isMainFrame: true, requestingUrl: `${ORIGIN}/` },
+        PRIMARY,
+        permission,
+      ),
+      false,
+      permission,
+    )
+  }
+})
+
+test('clipboard-sanitized-write：仅在主窗口、主 frame、同源时放行', async () => {
+  const { check, request } = install()
+  assert.equal(check(PRIMARY, 'clipboard-sanitized-write', ORIGIN, { isMainFrame: true }), true)
   assert.equal(
-    await requestResult(request, {}, null, 'notifications'),
+    await requestResult(
+      request,
+      { isMainFrame: true, requestingUrl: `${ORIGIN}/?workspace=portal-frame` },
+      PRIMARY,
+      'clipboard-sanitized-write',
+    ),
     true,
+  )
+  assert.equal(check(OTHER, 'clipboard-sanitized-write', ORIGIN, { isMainFrame: true }), false)
+  assert.equal(
+    check(PRIMARY, 'clipboard-sanitized-write', 'http://127.0.0.1:5999', { isMainFrame: true }),
+    false,
+  )
+  assert.equal(
+    check(PRIMARY, 'clipboard-sanitized-write', ORIGIN, { isMainFrame: false }),
+    false,
+  )
+  assert.equal(
+    await requestResult(
+      request,
+      { isMainFrame: false, requestingUrl: `${ORIGIN}/` },
+      PRIMARY,
+      'clipboard-sanitized-write',
+    ),
+    false,
+  )
+  assert.equal(
+    await requestResult(
+      request,
+      { isMainFrame: true, requestingUrl: 'https://example.com/' },
+      PRIMARY,
+      'clipboard-sanitized-write',
+    ),
+    false,
   )
 })
 

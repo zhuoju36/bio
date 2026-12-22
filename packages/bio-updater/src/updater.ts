@@ -5,7 +5,7 @@
 import { execFile } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import {
   compareSemver,
@@ -293,6 +293,11 @@ export interface RunNpmCommandResult {
 
 const CMD_META_CHARS_RE = /[&|<>^%;\r\n"!\s()]/
 
+/** 判断路径是否绝对路径（同时兼容在非 Windows 平台上测试 Windows 路径）。 */
+function isAbsolutePathLike(value: string): boolean {
+  return isAbsolute(value) || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')
+}
+
 /**
  * 解析 `npm-cli.js` 路径，用于以 `shell: false` 直接通过 `process.execPath`
  * 执行 npm，避免 `cmd.exe` 注入与带空格路径问题。顺序是：
@@ -304,8 +309,13 @@ export function resolveNpmCliScript(
   existsFn: (path: string) => boolean = existsSync,
 ): string | null {
   const execPathEnv = env['npm_execpath']?.trim()
-  if (execPathEnv && /(?:^|[\\/])npm-cli\.js$/i.test(execPathEnv) && existsFn(execPathEnv)) {
-    return execPathEnv
+  if (execPathEnv) {
+    // pnpm / 某些宿主会把 npm_execpath 设成相对路径；先按当前工作目录解析，
+    // 否则进程 cwd 变化后会找不到随包 npm。
+    const candidate = isAbsolutePathLike(execPathEnv) ? execPathEnv : resolve(execPathEnv)
+    if (/(?:^|[\\/])npm-cli\.js$/i.test(candidate) && existsFn(candidate)) {
+      return candidate
+    }
   }
   const companion = join(dirname(execPath), 'node_modules/npm/bin/npm-cli.js')
   if (existsFn(companion)) {
@@ -339,6 +349,12 @@ export type NpmInvocation =
       readonly command: string
       readonly args: readonly string[]
       readonly shell: boolean
+      /**
+       * 以 Electron / Node 可执行文件直接运行 npm-cli.js 时必须追加的环境变量。
+       * Electron 可执行文件默认会把第一个参数当成 app 入口，只有设置
+       * `ELECTRON_RUN_AS_NODE=1` 才会按 Node 运行脚本。
+       */
+      readonly env?: Readonly<Record<string, string>>
     }
   | { readonly ok: false; readonly reason: string }
 
@@ -365,6 +381,7 @@ export function resolveNpmInvocation(
         command: execPath,
         args: [npmCliPath, ...options.args],
         shell: false,
+        env: { ELECTRON_RUN_AS_NODE: '1' },
       }
     }
   }
@@ -403,12 +420,15 @@ export function runNpmCommand(options: RunNpmCommandOptions): Promise<RunNpmComm
       stderr: invocation.reason,
     })
   }
-  return new Promise((resolve) => {
+  const childEnv =
+    invocation.env === undefined ? process.env : { ...process.env, ...invocation.env }
+  return new Promise((resolveResult) => {
     execFile(
       invocation.command,
       [...invocation.args],
       {
         cwd: options.cwd,
+        env: childEnv,
         windowsHide: true,
         shell: invocation.shell,
         timeout: options.timeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS,
@@ -416,10 +436,10 @@ export function runNpmCommand(options: RunNpmCommandOptions): Promise<RunNpmComm
       },
       (error, stdout, stderr) => {
         if (!error) {
-          resolve({ code: 0, stdout: stdout ?? '', stderr: stderr ?? '' })
+          resolveResult({ code: 0, stdout: stdout ?? '', stderr: stderr ?? '' })
         } else {
           const numericCode = typeof error.code === 'number' ? error.code : 1
-          resolve({
+          resolveResult({
             code: numericCode,
             stdout: stdout ?? '',
             stderr: stderr || error.message,

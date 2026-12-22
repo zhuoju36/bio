@@ -3,7 +3,11 @@
  * 只用于测试（假结果把端力钉到精确输入上）。
  */
 
-import { FORMAT_VERSION, CONVENTIONS } from '@building-in-one/bio-struct-analysis'
+import {
+  combineCaseResultsWithResponseSpectrum,
+  FORMAT_VERSION,
+  CONVENTIONS,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
@@ -15,6 +19,7 @@ import type {
   Joint,
   ProjectDocumentV8,
   SolveResult,
+  SpectrumOutcome,
   StructMaterial,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -136,7 +141,7 @@ export function testDocumentWithEnvelope(): ProjectDocumentV8 {
     ...document,
     loadCombinations: [
       ...document.loadCombinations,
-      { name: 'E1', kind: 'linear-add', factors: { L1: 1 } },
+      { name: 'E1', kind: 'linear-add', factors: { L1: 1, RSA1: 1 } },
     ],
   } as ProjectDocumentV8
 }
@@ -175,6 +180,48 @@ export function testEnvelopeRun(
     ],
     omissions: [],
   }
+  return {
+    inputHash: run.inputHash,
+    result: {
+      ...run.result,
+      combinations: { ...run.result.combinations, E1: envelope },
+    },
+  }
+}
+
+/**
+ * 用真实 `combineCaseResultsWithResponseSpectrum` 生成含 RSA 的包络组合。
+ * min/max 由静力结果与反应谱正幅值在原始 12 元组上逐分量 S±R 生成；
+ * 它们本身不是静力平衡状态，设计插件必须先拆 S/R 再采样。
+ */
+export function testAmplitudeEnvelopeRun(options: {
+  readonly staticTuples?: EnvelopeTuples
+  readonly amplitude: EnvelopeTuples
+  readonly inputHash?: string
+}): AluminumAnalysisRun {
+  const run = testRun(options.inputHash)
+  const staticTuples = options.staticTuples ?? { column: C1_COLUMN, beam: C1_BEAM }
+  const staticResult: CaseResult = {
+    localEndForces: endForcesTable(staticTuples.column, staticTuples.beam),
+  }
+  const amplitudeTable = endForcesTable(options.amplitude.column, options.amplitude.beam)
+  const spectrum: SpectrumOutcome = {
+    method: 'SRSS',
+    dampingRatio: 0.05,
+    modesUsed: 1,
+    massRatioByDir: [1, 0, 0],
+    targetMassRatio: 0.9,
+    periodRange: { min: 1, max: 1 },
+    byDirection: [],
+    combined: Float64Array.from(Array.from(amplitudeTable.values)),
+    directionalFactors: [{ dir: 0, factor: 1 }],
+    warnings: [],
+    amplitude: { endForces: amplitudeTable, omissions: [] },
+  }
+  const envelope = combineCaseResultsWithResponseSpectrum(
+    { name: 'E1', kind: 'linear-add', factors: { L1: 1, RSA1: 1 } },
+    { staticResults: { L1: staticResult }, spectra: { RSA1: spectrum } },
+  )
   return {
     inputHash: run.inputHash,
     result: {

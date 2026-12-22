@@ -369,3 +369,43 @@ test('包络：旧 RSA 结果缺 amplitude 时仍能算位移包络，但力/反
     ),
   )
 })
+
+test('组合来源只读自有非 undefined 键：原型链键和显式 undefined 都按未求解处理', () => {
+  assert.throws(
+    () =>
+      combineCaseResults(
+        { name: 'C', kind: 'linear-add', factors: { constructor: 1 } },
+        {},
+      ),
+    /未求解的工况/,
+  )
+  assert.throws(
+    () =>
+      combineCaseResults(
+        { name: 'C', kind: 'linear-add', factors: { E: 1 } },
+        { E: undefined } as unknown as Readonly<Record<string, CaseResult>>,
+      ),
+    /未求解的工况/,
+  )
+
+  const spectrum = spectrumOutcome({ combined: [1, 2] })
+  assert.throws(
+    () =>
+      combineCaseResultsWithResponseSpectrum(
+        { name: 'R', kind: 'linear-add', factors: { E: 1, 谱: 1 } },
+        {
+          staticResults: { E: undefined } as unknown as Readonly<Record<string, CaseResult>>,
+          spectra: { 谱: spectrum },
+        },
+      ),
+    /没有结果的工况/,
+  )
+  assert.throws(
+    () =>
+      combineCaseResultsWithResponseSpectrum(
+        { name: 'R', kind: 'linear-add', factors: { constructor: 1 } },
+        { staticResults: {}, spectra: {} },
+      ),
+    /没有结果的工况/,
+  )
+})

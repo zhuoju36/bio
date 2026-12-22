@@ -345,7 +345,9 @@ export async function frameStressRequest(options: {
     )
   }
 
-  if (hasCombination) {
+  // 同名工况优先：既在 cases 又在 combinations 时按工况导出（老行为是组合
+  // 覆盖工况，用户拿到的会是与所选工况无关的那份结果）。
+  if (!hasCase && hasCombination) {
     const combination = combinations[caseName]
     if (isEnvelopeCaseResult(combination)) {
       return failure(

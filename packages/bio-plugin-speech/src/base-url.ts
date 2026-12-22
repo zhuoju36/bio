@@ -30,7 +30,7 @@ export const SPEECH_ALLOW_INSECURE_BASE_URL_ENV = 'BIO_SPEECH_ALLOW_INSECURE_BAS
 
 /** 拒绝原因（可操作、不含密钥 / 不把用户输入整段拼回去）。 */
 export class SpeechBaseUrlError extends Error {
-  readonly code = 'ai-base-url-rejected'
+  readonly code = 'speech-base-url-rejected'
 
   constructor(reason: string) {
     super(`接口地址不可用：${reason}`)
@@ -54,9 +54,6 @@ export interface BaseUrlCheckOptions {
   readonly lookup?: LookupLike
 }
 
-/** 本地回环主机名（含 IPv6 字面量的方括号形态）。 */
-const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
-
 /** 云元数据 / 特殊用途主机名：即使解析结果看似公网也直接拒绝。 */
 const BLOCKED_HOSTNAMES = new Set([
   'metadata.google.internal',
@@ -73,23 +70,27 @@ export function normalizeHostname(hostname: string): string {
   return withoutBrackets.endsWith('.') ? withoutBrackets.slice(0, -1) : withoutBrackets
 }
 
-/** 是否本地回环主机名。 */
+/**
+ * 是否本地回环主机名。
+ *
+ * 回环字面量覆盖整个 127/8 与 `::1`；主机名覆盖 `localhost` 及其 `.localhost` 子域。
+ */
 export function isLoopbackHostname(hostname: string): boolean {
-  return LOCAL_HOSTNAMES.has(normalizeHostname(hostname))
+  const normalized = normalizeHostname(hostname)
+  if (normalized === 'localhost' || normalized.endsWith('.localhost')) return true
+  const family = isIP(normalized)
+  if (family === 4) return normalized.split('.')[0] === '127'
+  if (family === 6) return parseIpv6(normalized) === 1n
+  return false
 }
 
 /**
- * IPv4 是否私网 / 回环 / 链路本地 / 组播 / 保留。
+ * IPv4（按 a.b.c 前缀）是否私网 / 回环 / 链路本地 / 组播 / 保留。
  *
  * 覆盖 RFC1918、RFC6598（100.64/10，云厂商常用）、回环、169.254/16、
  * 0/8、文档与基准测试网段、组播与保留段。
  */
-function isPrivateIpv4(address: string): boolean {
-  const parts = address.split('.').map((part) => Number(part))
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
-    return true
-  }
-  const [a = 0, b = 0, c = 0] = parts
+function isPrivateIpv4Prefix(a: number, b: number, c: number): boolean {
   if (a === 0 || a === 10 || a === 127) return true
   if (a === 100 && b >= 64 && b <= 127) return true
   if (a === 169 && b === 254) return true
@@ -104,53 +105,144 @@ function isPrivateIpv4(address: string): boolean {
   return false
 }
 
-/** 把 IPv4-mapped IPv6（`::ffff:127.0.0.1` / `::ffff:7f00:1`）还原成 IPv4。 */
-function mappedIpv4(address: string): string | undefined {
-  const lower = address.toLowerCase()
-  const prefix = '::ffff:'
-  if (!lower.startsWith(prefix)) return undefined
-  const tail = lower.slice(prefix.length)
-  if (isIP(tail) === 4) return tail
-  const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail)
-  if (hex === null) return undefined
-  const high = Number.parseInt(hex[1]!, 16)
-  const low = Number.parseInt(hex[2]!, 16)
-  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`
+/** IPv4 点分地址是否私网；非法地址 fail-closed。 */
+function isPrivateIpv4(address: string): boolean {
+  const parts = address.split('.').map((part) => Number(part))
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return true
+  }
+  const [a = 0, b = 0, c = 0] = parts
+  return isPrivateIpv4Prefix(a, b, c)
 }
 
-/** 从两个 16 位分组拼出 IPv4 点分地址。 */
-function ipv4FromGroups(high: string, low: string): string | undefined {
-  const left = Number.parseInt(high, 16)
-  const right = Number.parseInt(low, 16)
-  if (!Number.isFinite(left) || !Number.isFinite(right)) return undefined
-  return `${left >> 8}.${left & 0xff}.${right >> 8}.${right & 0xff}`
+function isPrivateIpv4Number(value: number): boolean {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) return true
+  return isPrivateIpv4Prefix(
+    Math.floor(value / 0x1000000) & 0xff,
+    Math.floor(value / 0x10000) & 0xff,
+    Math.floor(value / 0x100) & 0xff,
+  )
 }
 
-/** IPv6 是否回环 / 未指定 / 唯一本地 / 链路本地 / 组播 / 文档网段 / 内嵌私网。 */
-function isPrivateIpv6(address: string): boolean {
-  const lower = address.toLowerCase()
-  const mapped = mappedIpv4(lower)
-  if (mapped !== undefined) return isPrivateIpv4(mapped)
-  // NAT64 64:ff9b::/96 与 6to4 2002::/16 会把 IPv4 内嵌在后 32 位。
-  const nat64 = /^64:ff9b::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(lower)
-  if (nat64 !== null) {
-    const embedded = ipv4FromGroups(nat64[1]!, nat64[2]!)
-    if (embedded !== undefined && isPrivateIpv4(embedded)) return true
+/**
+ * 按 RFC 4291 文本形式把 IPv6 解析成 128 位数值。
+ *
+ * 支持 8 组 16 位十六进制、`::` 压缩与末尾点分四段；任何非法形式返回
+ * `undefined`，由调用方按拒绝处理（fail-closed）。
+ */
+function parseIpv6(address: string): bigint | undefined {
+  const text = address.toLowerCase()
+  if (text === '' || !/^[0-9a-f:.]+$/.test(text)) return undefined
+
+  const parseSide = (side: string, allowDottedQuad: boolean): number[] | undefined => {
+    if (side === '') return []
+    const tokens = side.split(':')
+    const groups: number[] = []
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index]!
+      const isLast = index === tokens.length - 1
+      if (token === '') return undefined
+      if (token.includes('.')) {
+        if (!allowDottedQuad || !isLast) return undefined
+        const octets = token.split('.')
+        if (octets.length !== 4) return undefined
+        const parts: number[] = []
+        for (const octet of octets) {
+          if (!/^\d{1,3}$/.test(octet)) return undefined
+          const value = Number(octet)
+          if (value > 255) return undefined
+          parts.push(value)
+        }
+        groups.push(parts[0]! * 256 + parts[1]!, parts[2]! * 256 + parts[3]!)
+        continue
+      }
+      if (!/^[0-9a-f]{1,4}$/.test(token)) return undefined
+      groups.push(Number.parseInt(token, 16))
+    }
+    return groups
   }
-  const sixToFour = /^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4}):/.exec(lower)
-  if (sixToFour !== null) {
-    const embedded = ipv4FromGroups(sixToFour[1]!, sixToFour[2]!)
-    if (embedded !== undefined && isPrivateIpv4(embedded)) return true
+
+  const compressionIndex = text.indexOf('::')
+  let groups: number[]
+  if (compressionIndex === -1) {
+    const parsed = parseSide(text, true)
+    if (parsed === undefined || parsed.length !== 8) return undefined
+    groups = parsed
+  } else {
+    if (text.indexOf('::', compressionIndex + 2) !== -1) return undefined
+    const left = parseSide(text.slice(0, compressionIndex), false)
+    const right = parseSide(text.slice(compressionIndex + 2), true)
+    if (left === undefined || right === undefined) return undefined
+    // `::` 至少代表一个被压缩的 16 位分组。
+    if (left.length + right.length >= 8) return undefined
+    groups = [
+      ...left,
+      ...new Array<number>(8 - left.length - right.length).fill(0),
+      ...right,
+    ]
   }
-  if (lower === '::' || lower === '::1') return true
+  let value = 0n
+  for (const group of groups) value = (value << 16n) | BigInt(group)
+  return value
+}
+
+/**
+ * IPv6 是否回环 / 未指定 / 唯一本地 / 链路本地 / 组播 / 文档网段 / 内嵌私网。
+ *
+ * 内嵌 IPv4 覆盖 IPv4-mapped（`::ffff:a.b.c.d`）、IPv4-compatible
+ * （`::a.b.c.d`）、IPv4-translated（`::ffff:0:a.b.c.d`）、NAT64
+ * （`64:ff9b::/96` 与 `64:ff9b:1::/48`）与 6to4（`2002::/16`）。
+ */
+function isPrivateIpv6Value(value: bigint): boolean {
+  if (value === 0n || value === 1n) return true
+  const word = (index: number): number =>
+    Number((value >> BigInt((7 - index) * 16)) & 0xffffn)
+  const w0 = word(0)
+  const w1 = word(1)
+  const w2 = word(2)
+  const w3 = word(3)
+  const w4 = word(4)
+  const w5 = word(5)
+  const w6 = word(6)
+  const w7 = word(7)
   // fc00::/7 唯一本地地址。
-  if (lower.startsWith('fc') || lower.startsWith('fd')) return true
-  // fe80::/10 链路本地（含 fe80–febf）与已废弃的 fec0::/10 站点本地。
-  if (/^fe[89abc][0-9a-f]:/.test(lower)) return true
+  if ((w0 & 0xfe00) === 0xfc00) return true
+  // fe80::/10 链路本地与已废弃的 fec0::/10 站点本地。
+  if ((w0 & 0xffc0) === 0xfe80 || (w0 & 0xffc0) === 0xfec0) return true
   // ff00::/8 组播。
-  if (lower.startsWith('ff')) return true
+  if ((w0 & 0xff00) === 0xff00) return true
   // 2001:db8::/32 文档网段。
-  if (lower.startsWith('2001:db8:')) return true
+  if (w0 === 0x2001 && w1 === 0x0db8) return true
+
+  const highLow = (high: number, low: number): number => high * 0x10000 + low
+  let embedded: number | undefined
+  if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0xffff) {
+    embedded = highLow(w6, w7)
+  } else if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0) {
+    embedded = highLow(w6, w7)
+  } else if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0xffff && w5 === 0) {
+    embedded = highLow(w6, w7)
+  } else if (w0 === 0x0064 && w1 === 0xff9b) {
+    embedded = highLow(w6, w7)
+  } else if (w0 === 0x2002) {
+    embedded = highLow(w1, w2)
+  }
+  if (embedded !== undefined) return isPrivateIpv4Number(embedded)
+  return false
+}
+
+/** IPv6 是否应拒绝；非法 IPv6 文本 fail-closed。 */
+function isPrivateIpv6(address: string): boolean {
+  const parsed = parseIpv6(address)
+  if (parsed === undefined) return true
+  return isPrivateIpv6Value(parsed)
+}
+
+/** 是否严格回环 IP 字面量（127/8 或 `::1`）。 */
+function isLoopbackIpAddress(address: string): boolean {
+  const family = isIP(address)
+  if (family === 4) return address.split('.')[0] === '127'
+  if (family === 6) return parseIpv6(address) === 1n
   return false
 }
 
@@ -187,6 +279,10 @@ export function checkSpeechBaseUrlSync(raw: string, options: BaseUrlCheckOptions
   }
   if (url.hash !== '') {
     return { ok: false, reason: '不允许带 # 片段' }
+  }
+
+  if (url.search !== '') {
+    return { ok: false, reason: '不允许带查询参数' }
   }
 
   const insecure = options.allowLocalInsecure === true
@@ -257,6 +353,8 @@ export async function checkSpeechBaseUrl(
 
   const hostname = hostnameOf(sync.url)
   if (isIP(hostname) !== 0 || options.lookup === undefined) return sync
+  const allowLoopbackLookup =
+    options.allowLocalInsecure === true && isLoopbackHostname(hostname)
 
   let addresses: readonly string[]
   try {
@@ -268,6 +366,15 @@ export async function checkSpeechBaseUrl(
     return { ok: false, reason: `主机名 ${hostname} 没有解析结果` }
   }
   for (const address of addresses) {
+    if (allowLoopbackLookup) {
+      if (!isLoopbackIpAddress(address)) {
+        return {
+          ok: false,
+          reason: `主机名 ${hostname} 解析到非回环地址（${address}），已拒绝`,
+        }
+      }
+      continue
+    }
     if (isPrivateAddress(address)) {
       return {
         ok: false,

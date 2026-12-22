@@ -1,9 +1,10 @@
 /**
- * 允许 BiO 主窗口使用麦克风录音；其余权限保留 Electron 的默认策略。
+ * 允许 BiO 主窗口使用应用必需的权限；其余权限一律默认拒绝。
  *
- * 与 DSH 桌面端相同的原则：只放行主窗口、主 frame、同源的 audio 请求；
- * macOS 上先确认/请求系统麦克风授权。这样语音输入可用，同时不会让任意
- * iframe 或页面拿到媒体权限。
+ * 与 DSH 桌面端相同的原则：只放行主窗口、主 frame、同源请求，且仅限
+ * 明确白名单（`media` 音频与 `clipboard-sanitized-write`）；macOS 上先
+ * 确认/请求系统麦克风授权。这样语音输入与复制可用，同时不会让第三方
+ * 页面 / iframe 拿到系统能力。
  */
 
 export interface PermissionCheckDetails {
@@ -60,12 +61,19 @@ function normalizedOrigin(appOrigin: string): string | undefined {
   return originOf(appOrigin)
 }
 
+/** 明确放行的 Electron 权限白名单；白名单之外一律拒绝（最小权限）。 */
+const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set([
+  'media',
+  'clipboard-sanitized-write',
+])
+
 /**
  * 安装麦克风权限处理器。
  *
- * - `check`：只在主窗口、主 frame、同源、audio 时返回 true；macOS 还必须已授权；
- * - `request`：同样的约束，macOS 上通过 `askForMediaAccess` 弹系统授权；
- * - 非 `media` 权限直接交还 Electron 默认行为（返回 true / callback(true)）。
+ * - `check`：白名单权限 + 主窗口 + 主 frame + 同源；`media` 仅限 audio，
+ *   macOS 还必须已授权；
+ * - `request`：同样的约束，`media` 在 macOS 上通过 `askForMediaAccess` 弹系统授权；
+ * - 白名单外的权限默认拒绝（返回 false / callback(false)）。
  */
 export function installMicrophonePermissions(
   session: MicrophoneSessionLike,
@@ -79,36 +87,43 @@ export function installMicrophonePermissions(
     requestingOrigin: string,
     details: PermissionCheckDetails,
   ): boolean => {
-    if (permission !== 'media') return true
+    if (!ALLOWED_PERMISSIONS.has(permission)) return false
     if (appOrigin === undefined) return false
     if (contents === null || contents === undefined || contents !== options.primary()) return false
     if (details.isMainFrame !== true) return false
-    if (details.mediaType !== 'audio') return false
     if (originOf(requestingOrigin) !== appOrigin) return false
-    if (platform === 'darwin' && options.getMediaAccessStatus?.('microphone') !== 'granted') {
-      return false
+    if (permission === 'media') {
+      if (details.mediaType !== 'audio') return false
+      if (platform === 'darwin' && options.getMediaAccessStatus?.('microphone') !== 'granted') {
+        return false
+      }
     }
     return true
   }
 
   session.setPermissionCheckHandler(checkAllowed)
   session.setPermissionRequestHandler((contents, permission, callback, details) => {
-    if (permission !== 'media') {
-      callback(true)
+    if (!ALLOWED_PERMISSIONS.has(permission)) {
+      callback(false)
       return
     }
-    const mediaTypes = details.mediaTypes
     const allowed =
       appOrigin !== undefined &&
       contents !== null &&
       contents !== undefined &&
       contents === options.primary() &&
       details.isMainFrame === true &&
-      originOf(details.requestingUrl) === appOrigin &&
-      Array.isArray(mediaTypes) &&
-      mediaTypes.length === 1 &&
-      mediaTypes[0] === 'audio'
+      originOf(details.requestingUrl) === appOrigin
     if (!allowed) {
+      callback(false)
+      return
+    }
+    if (permission !== 'media') {
+      callback(true)
+      return
+    }
+    const mediaTypes = details.mediaTypes
+    if (!Array.isArray(mediaTypes) || mediaTypes.length !== 1 || mediaTypes[0] !== 'audio') {
       callback(false)
       return
     }

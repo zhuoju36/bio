@@ -11,12 +11,43 @@
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const packageRoot = resolve(scriptDir, '..')
 const repoRoot = resolve(packageRoot, '../..')
 
+/**
+ * 为 Windows `cmd.exe` 引用单个参数。
+ *
+ * `execFileSync(..., { shell: true })` 在 Windows 上会把参数直接用空格拼接后交给
+ * cmd.exe，带空格的路径（例如用户名含空格时的仓库路径）会被拆成多个参数。
+ * 这里按需整体加双引号；`"`、换行、NUL 与 `%` 在 cmd.exe 中无法在引号内安全
+ * 传递，直接拒绝而不是冒险拼出错误命令。
+ */
+export function quoteWindowsShellArg(value) {
+  if (typeof value !== 'string') throw new TypeError('Windows shell 参数必须是字符串')
+  if (/["\r\n\0%]/.test(value)) {
+    throw new Error(`拒绝向 cmd.exe 传递含不安全字符的参数：${JSON.stringify(value)}`)
+  }
+  if (value === '') return '""'
+  if (!/[\s&|<>^()!]/.test(value)) return value
+  return `"${value}"`
+}
+
+/** 返回当前平台下安全调用 pnpm 的命令与参数。 */
+export function pnpmInvocation(args, platform = process.platform) {
+  if (platform !== 'win32') {
+    return { command: 'pnpm', args: [...args], shell: false }
+  }
+  return {
+    command: 'pnpm.cmd',
+    args: args.map((arg) => quoteWindowsShellArg(arg)),
+    shell: true,
+  }
+}
+
+function main() {
 const argv = process.argv.slice(2)
 const versionIndex = argv.indexOf('--version')
 const versionOverride =
@@ -78,11 +109,11 @@ writeFileSync(
 )
 
 const runPnpm = (args) => {
-  const cmd = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
-  execFileSync(cmd, args, {
+  const invocation = pnpmInvocation(args)
+  execFileSync(invocation.command, invocation.args, {
     cwd: repoRoot,
     stdio: 'inherit',
-    shell: process.platform === 'win32',
+    shell: invocation.shell,
   })
 }
 
@@ -172,3 +203,11 @@ sanitizeAndVerifyStageDir(suiteStage, [
 ])
 
 console.log(`[bio-desktop] Staging 完成（version=${version}）：${stageRoot}`)
+}
+
+if (
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main()
+}

@@ -19,6 +19,9 @@ import { plateAxes } from './geometry.js'
 /** 面积下限的相对口径，与 `surface-quality.ts` 的 `1e-12 × 最长边²` 同量级。 */
 const DEGENERATE_AREA_RELATIVE_TOLERANCE = 1e-12
 
+/** 建模平面度容差：与 `surface-quality.ts` 的 `SURFACE_MODELING_PLANARITY_TOLERANCE` 同值。 */
+const SURFACE_MODELING_PLANARITY_TOLERANCE = 5e-10
+
 /**
  * 判定"严格垂直于 XY 平面"的阈值。
  *
@@ -99,6 +102,102 @@ function hasSurfaceArea(points) {
   return Number.isFinite(doubleArea) && doubleArea > DEGENERATE_AREA_RELATIVE_TOLERANCE * longest * longest
 }
 
+/** 节点集合键（与顶点顺序无关），用于查重已有面 / 重复候选。 */
+function faceNodeKey(jointIds) {
+  return [...jointIds].sort((left, right) => left - right).join(',')
+}
+
+/** 文档里已经存在的面构件节点集（自动成面不能重复生成同一张面）。 */
+function existingSurfaceNodeSets(document) {
+  const sets = new Set()
+  const members = Array.isArray(document?.members) ? document.members : []
+  for (const member of members) {
+    if (member === null || typeof member !== 'object') continue
+    if (member.kind !== 'surface') continue
+    const joints = Array.isArray(member.joints) ? member.joints : []
+    if (joints.length < 3) continue
+    sets.add(faceNodeKey(joints))
+  }
+  return sets
+}
+
+/**
+ * 四角面平面度（与 `surface-quality.ts` / 内核同式）：
+ * `e1 = normalize(p2−p1)`、`e3 = normalize((p3−p1)×(p4−p2))`，
+ * `|e1·e3| ≤ 5e-10` 才算共面。
+ */
+function isCoplanarQuad(points) {
+  if (!Array.isArray(points) || points.length !== 4) return true
+  const [p1, p2, p3, p4] = points
+  const edge = subtract(p2, p1)
+  const edgeLength = lengthOf(edge)
+  if (!(edgeLength > 0)) return false
+  const e1 = [edge[0] / edgeLength, edge[1] / edgeLength, edge[2] / edgeLength]
+  const normal = cross(subtract(p3, p1), subtract(p4, p2))
+  const normalLength = lengthOf(normal)
+  if (!(normalLength > 0)) return false
+  const e3 = [normal[0] / normalLength, normal[1] / normalLength, normal[2] / normalLength]
+  return Math.abs(dot(e1, e3)) <= SURFACE_MODELING_PLANARITY_TOLERANCE
+}
+
+function orientation2d(a, b, c) {
+  return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+function onSegment2d(a, b, q, epsilon) {
+  return (
+    q[0] >= Math.min(a[0], b[0]) - epsilon &&
+    q[0] <= Math.max(a[0], b[0]) + epsilon &&
+    q[1] >= Math.min(a[1], b[1]) - epsilon &&
+    q[1] <= Math.max(a[1], b[1]) + epsilon
+  )
+}
+
+function segmentsIntersect2d(a, b, c, d, lengthEpsilon, crossEpsilon) {
+  const o1 = orientation2d(a, b, c)
+  const o2 = orientation2d(a, b, d)
+  const o3 = orientation2d(c, d, a)
+  const o4 = orientation2d(c, d, b)
+  if (o1 * o2 < 0 && o3 * o4 < 0) return true
+  if (Math.abs(o1) <= crossEpsilon && onSegment2d(a, b, c, lengthEpsilon)) return true
+  if (Math.abs(o2) <= crossEpsilon && onSegment2d(a, b, d, lengthEpsilon)) return true
+  if (Math.abs(o3) <= crossEpsilon && onSegment2d(c, d, a, lengthEpsilon)) return true
+  if (Math.abs(o4) <= crossEpsilon && onSegment2d(c, d, b, lengthEpsilon)) return true
+  return false
+}
+
+/**
+ * 四边形按当前顶点顺序是否自交（蝴蝶结）。
+ *
+ * 投影到稳健法向的主平面，检查两条非相邻边；与 `surface-quality.ts`
+ * `selfIntersects` 同一做法，容差按最长边缩放。
+ */
+function quadSelfIntersects(points, normal) {
+  if (!Array.isArray(points) || points.length !== 4) return false
+  if (normal === undefined) return false
+  const normalLength = lengthOf(normal)
+  if (!(normalLength > 0)) return false
+  const abs = [Math.abs(normal[0]), Math.abs(normal[1]), Math.abs(normal[2])]
+  const drop = abs[0] >= abs[1] && abs[0] >= abs[2] ? 0 : abs[1] >= abs[2] ? 1 : 2
+  const axisA = drop === 0 ? 1 : 0
+  const axisB = drop === 2 ? 1 : 2
+  const projected = points.map((point) => [point[axisA], point[axisB]])
+  const longest = maxEdgeLength(points)
+  const lengthEpsilon = 1e-12 * longest
+  const crossEpsilon = 1e-12 * longest * longest
+  for (let i = 0; i < 4; i += 1) {
+    const a1 = projected[i]
+    const a2 = projected[(i + 1) % 4]
+    for (let j = i + 1; j < 4; j += 1) {
+      if (j === i + 1 || (i === 0 && j === 3)) continue
+      const b1 = projected[j]
+      const b2 = projected[(j + 1) % 4]
+      if (segmentsIntersect2d(a1, a2, b1, b2, lengthEpsilon, crossEpsilon)) return true
+    }
+  }
+  return false
+}
+
 /**
  * 取四点所在平面的一个确定法向。
  *
@@ -146,6 +245,16 @@ function orderQuadVertices(entries) {
   const unitNormal = normalize(normal)
   if (unitNormal === undefined) return undefined
 
+  // 优先保留简单环的拓扑序：DFS 找到的环本身不自交时就是合法周边顺序，
+  // 直接按最小节点旋转输出。凹四边形的质心可能落在面外，按质心极角排序
+  // 会把合法环错误连线（蝴蝶结）；只有拓扑序自交时才退回极角排序。
+  const startIndex = entries.findIndex((entry) => entry.id === sortedEntries[0].id)
+  const rotated =
+    startIndex <= 0 ? [...entries] : [...entries.slice(startIndex), ...entries.slice(0, startIndex)]
+  if (!quadSelfIntersects(rotated.map((entry) => entry.point), normal)) {
+    return rotated.map((entry) => entry.id)
+  }
+
   // 选一个与法向最不平行的参考轴构造平面基（避免叉积退化）。
   const axes = [
     [1, 0, 0],
@@ -179,9 +288,12 @@ function orderQuadVertices(entries) {
       if (Math.abs(left.angle - right.angle) > 1e-12) return left.angle - right.angle
       return left.id - right.id
     })
-  const start = ordered.findIndex((entry) => entry.id === sortedEntries[0].id)
-  const rotated = start <= 0 ? ordered : [...ordered.slice(start), ...ordered.slice(0, start)]
-  return rotated.map((entry) => entry.id)
+  const angularStart = ordered.findIndex((entry) => entry.id === sortedEntries[0].id)
+  const angularRotated =
+    angularStart <= 0
+      ? ordered
+      : [...ordered.slice(angularStart), ...ordered.slice(0, angularStart)]
+  return angularRotated.map((entry) => entry.id)
 }
 
 /**
@@ -296,9 +408,11 @@ export function findAutoSurfaceCandidates(document, selectedMemberIds) {
   const quads = findCycles(adjacency, 4)
   const candidates = []
   const seenFaces = new Set()
+  const existingSurfaces = existingSurfaceNodeSets(document)
 
   for (const cycle of triangles) {
     const jointIds = [...cycle].sort((left, right) => left - right)
+    if (existingSurfaces.has(faceNodeKey(jointIds))) continue
     const points = jointIds.map((id) => joints.get(id))
     if (!hasSurfaceArea(points)) continue
     const key = `3:${jointIds.join(',')}`
@@ -312,10 +426,16 @@ export function findAutoSurfaceCandidates(document, selectedMemberIds) {
   }
 
   for (const cycle of quads) {
+    if (existingSurfaces.has(faceNodeKey(cycle))) continue
     const entries = cycle.map((id) => ({ id, point: joints.get(id) }))
     const jointIds = orderQuadVertices(entries)
     if (jointIds === undefined) continue
     const points = jointIds.map((id) => joints.get(id))
+    // 建模入口必须能过 `surface-quality.ts` 的平面度与自交判定；否则一次
+    // `batch-create` 会被整批拒绝（一张坏面连累全部候选）。
+    if (!isCoplanarQuad(points)) continue
+    const normal = bestFitNormal([...entries].sort((left, right) => left.id - right.id))
+    if (normal === undefined || quadSelfIntersects(points, normal)) continue
     if (!hasSurfaceArea(points)) continue
     // 同一组四个节点可能有多个 4 环（含对角线时尤其明显）；最终生成的是同一张
     // 几何面，按节点集合去重，不让用户拿到叠在一起的重复面。

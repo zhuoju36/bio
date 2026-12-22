@@ -58,6 +58,15 @@ import type {
 } from './solver.ts'
 
 /**
+ * 只读取对象**自身的**、非 undefined 的键：用户工况名可以是 `constructor` /
+ * `toString` / `__proto__` 等，直接 `record[name]` 会从原型链取到函数/对象。
+ * 同时把 `{ E: undefined }` 当成缺项，避免后续对 undefined 取字段崩溃。
+ */
+function ownEntry<T>(record: Readonly<Record<string, T>>, name: string): T | undefined {
+  return Object.hasOwn(record, name) ? record[name] : undefined
+}
+
+/**
  * 按组合的 `kind` 合成一组**已完成工况**的结果。
  *
  * 调用方必须保证 `results` 里每个被引用的工况都有结果——引用未完成工况是
@@ -77,7 +86,9 @@ export function combineCaseResults(
       `组合「${combination.name}」没有任何分项（factors 为空）：空组合没有可合成的量。`,
     )
   }
-  const missing = entries.map(([caseName]) => caseName).filter((name) => results[name] === undefined)
+  const missing = entries
+    .map(([caseName]) => caseName)
+    .filter((name) => ownEntry(results, name) === undefined)
   if (missing.length > 0) {
     throw new Error(
       `组合「${combination.name}」引用了未求解的工况：${missing.map((name) => `「${name}」`).join('、')}。` +
@@ -105,7 +116,7 @@ export function combineCaseResults(
   const endDisplacementMissingCases: string[] = []
 
   for (const [caseName, factor] of entries) {
-    const source = results[caseName]
+    const source = ownEntry(results, caseName)
     if (source === undefined) {
       throw new Error(
         `组合「${combination.name}」引用了未求解的工况 ${caseName}。`,
@@ -578,8 +589,10 @@ export function combineCaseResultsWithResponseSpectrum(
         `组合「${combination.name}」对工况「${name}」的系数 ${String(factor)} 非法：必须是有限数。`,
       )
     }
-    const hasStatic = Object.hasOwn(sources.staticResults, name)
-    const hasSpectrum = Object.hasOwn(sources.spectra, name)
+    const staticSource = ownEntry(sources.staticResults, name)
+    const spectrumSource = ownEntry(sources.spectra, name)
+    const hasStatic = staticSource !== undefined
+    const hasSpectrum = spectrumSource !== undefined
     if (hasStatic && hasSpectrum) {
       throw new Error(
         `组合「${combination.name}」的工况「${name}」同时出现在静力来源与反应谱来源里：` +
@@ -673,7 +686,7 @@ export function combineCaseResultsWithResponseSpectrum(
 
   const staticMissing = (field: 'displacements' | 'reactions' | 'localEndForces'): string[] =>
     staticEntries
-      .filter(([name]) => sources.staticResults[name]?.[field] === undefined)
+      .filter(([name]) => ownEntry(sources.staticResults, name)?.[field] === undefined)
       .map(([name]) => name)
 
   /* ── 位移包络 ── */

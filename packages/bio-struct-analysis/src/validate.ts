@@ -2,7 +2,9 @@ import {
   LOCAL_AXES_TOLERANCE,
   MAX_MODAL_COUNT,
   SPECTRUM_METHODS,
+  COMBINATION_KINDS,
   isCaseType,
+  isCombinationKind,
   isLocalAxesShape,
   isNotImplementedCaseType,
   localAxesResiduals,
@@ -800,11 +802,13 @@ export function validateAnalysisModel(
 
   // ── 荷载工况 ────────────────────────────────────────────────────
   const caseNames = new Set<string>()
+  const caseTypeByName = new Map<string, CaseType>()
   for (const loadCase of cases) {
     if (caseNames.has(loadCase.name)) {
       add('loadcase-duplicate', `荷载工况重名: ${loadCase.name}`, loadCase.name)
     }
     caseNames.add(loadCase.name)
+    if (isCaseType(loadCase.type)) caseTypeByName.set(loadCase.name, loadCase.type)
 
     for (const force of loadCase.forces ?? []) {
       if (!nodeIds.has(force.node)) {
@@ -975,6 +979,16 @@ export function validateAnalysisModel(
     }
     combinationNames.add(name)
 
+    if (!isCombinationKind(combination.kind)) {
+      add(
+        'combination-kind-unknown',
+        `荷载组合 ${describeValue(name)} 的种类 ${describeValue(combination.kind)} 不被本程序识别；` +
+          `可用值：${COMBINATION_KINDS.join(' / ')}。` +
+          '组合种类决定叠加语义，必须在建模时显式给出合法值。',
+        name,
+      )
+    }
+
     // 外部 JSON 可能把 factors 写成 null / 数组 / 标量。先做对象守卫：
     // 直接 `Object.keys(null)` 会抛 TypeError，而校验器承诺"报问题并继续"。
     const rawFactors: unknown = combination.factors
@@ -1020,6 +1034,39 @@ export function validateAnalysisModel(
           `荷载组合 ${name} 对工况 ${caseName} 的系数是 0：0 系数等于该项不参与组合，` +
             '会让组合静默少算一项。不参与的工况请从 factors 里删掉；' +
             '若只是暂时不组合，也请移除该分项后重新生成组合。',
+          name,
+        )
+      }
+      const referencedType = caseTypeByName.get(caseName)
+      if (referencedType === undefined) continue
+      // ADR-0075 / ADR-0076 F-18：与 validate-document 的组合类型约束对齐。
+      if (combination.kind !== 'linear-add' && referencedType === 'response-spectrum') {
+        add(
+          'combination-response-spectrum-not-linear-add',
+          `荷载组合 ${name} 是 ${combination.kind}，但引用了反应谱工况 ${caseName}：` +
+            '当前只允许反应谱参与 linear-add 组合（min = S − R、max = S + R）；' +
+            'absolute-add / envelope / srss 引用反应谱的语义尚未定义。',
+          name,
+        )
+      }
+      if (
+        combination.kind === 'linear-add' &&
+        (referencedType === 'nonlinear-static' || referencedType === 'time-history')
+      ) {
+        add(
+          'combination-linear-add-nonlinear',
+          `荷载组合 ${name} 是 linear-add（线性叠加），但引用了工况 ${caseName}（${referencedType}）：` +
+            '非线性 / 时程结果不能按系数线性叠加；请改用 envelope / absolute-add，' +
+            '或把工况改写成串联（continuesFrom）。',
+          name,
+        )
+      }
+      if (combination.kind === 'srss' && referencedType !== 'modal' && referencedType !== 'response-spectrum') {
+        add(
+          'combination-srss-non-conservative',
+          `荷载组合 ${name} 是 srss，但引用了工况 ${caseName}（${referencedType}）：` +
+            'srss 只对模态结果有意义，对静力工况取平方和会得到没有物理意义的数。' +
+            '请改用 linear-add / envelope，或改引用模态工况。',
           name,
         )
       }

@@ -16,11 +16,15 @@
  */
 
 import type {
+  ArcLengthOutcome,
   CaseResult,
   EnvelopeCaseResult,
   ElementCatenaryForce,
   ElementCatenaryShape,
   ElementTensionMembraneForce,
+  LocalEndForcesOmission,
+  NonlinearOutcome,
+  PDeltaOutcome,
   ProjectDocument,
   ProjectDocumentV8,
   Provenance,
@@ -55,6 +59,8 @@ export interface SerializedCaseResult {
   readonly elementEndDisplacements?: SolvedElementEndDisplacements
   /** 逐单元端力表；缺省 = 求解器没有导出，不是内力为零。 */
   readonly localEndForces?: SolvedLocalEndForces
+  /** 组合端力整条被省略时的可查询原因（缺省 = 没有发生）。 */
+  readonly localEndForcesOmission?: SerializedLocalEndForcesOmission
   readonly globalEndForces?: SolvedLocalEndForces
   readonly tensionMembraneForces?: readonly ElementTensionMembraneForce[]
   readonly catenaryForces?: readonly ElementCatenaryForce[]
@@ -63,6 +69,51 @@ export interface SerializedCaseResult {
   readonly solidStressesSkipped?: readonly SolvedSolidStressSkip[]
   readonly autoConstrained?: readonly number[]
   readonly autoLocalAxes?: readonly { readonly node: number; readonly axes: readonly number[] }[]
+}
+
+/** 组合端力被整条省略的原因（与求解器 `LocalEndForcesOmission` 同形）。 */
+export interface SerializedLocalEndForcesOmission {
+  readonly reason: string
+  readonly sourceCases: readonly string[]
+}
+
+/**
+ * 几何非线性的收敛 / 稳定性诊断。
+ *
+ * 逐荷载步位移仍单独走 `stepHistory`（体积保护）；这里保留收敛、残差、负主元
+ * 与跳支判定这些**不能丢**的诊断字段，`undefined` 继续表示"内核没提供"。
+ */
+export interface SerializedNonlinearDiagnostics {
+  readonly loadSteps: number
+  readonly iterations: number
+  readonly converged: boolean
+  readonly loadFactor: number
+  readonly residualHistory: readonly (readonly number[])[]
+  readonly stepIterations: readonly number[]
+  readonly negativePivots?: readonly number[]
+  readonly instabilityDetected?: boolean
+  readonly snapThroughSuspected?: boolean
+  readonly instabilityWarning?: string
+}
+
+/** P-Δ 收敛 / 近临界诊断。 */
+export interface SerializedPDeltaDiagnostics {
+  readonly iterations: number
+  readonly converged: boolean
+  readonly nearCritical: boolean
+  readonly iterationHistory?: readonly number[]
+}
+
+/** 弧长法的收敛 / 极限点诊断。 */
+export interface SerializedArcLengthDiagnostics {
+  readonly steps: number
+  readonly converged: boolean
+  readonly path: readonly { readonly loadFactor: number; readonly displacementNorm: number }[]
+  readonly limitPointDetected?: boolean
+  readonly limitPoint?: {
+    readonly loadFactor: number
+    readonly displacementNorm: number
+  }
 }
 
 /** 含 RSA 的 `linear-add` 组合：逐分量 min/max 包络（ADR-0075）。 */
@@ -90,9 +141,17 @@ export type SerializedCaseOutcome =
       readonly kind: 'nonlinear'
       /** 逐荷载步位移；缺省 = 内核未导出或体积保护没有下发。 */
       readonly stepHistory?: SerializedNonlinearSteps
+      /** 收敛 / 失稳诊断；缺省 = 求解器没有提供该结果。 */
+      readonly nonlinear?: SerializedNonlinearDiagnostics
     } & SerializedCaseResult)
-  | ({ readonly kind: 'p-delta' } & SerializedCaseResult)
-  | ({ readonly kind: 'arc-length' } & SerializedCaseResult)
+  | ({
+      readonly kind: 'p-delta'
+      readonly pDelta?: SerializedPDeltaDiagnostics
+    } & SerializedCaseResult)
+  | ({
+      readonly kind: 'arc-length'
+      readonly arcLength?: SerializedArcLengthDiagnostics
+    } & SerializedCaseResult)
   | { readonly kind: 'modal'; readonly modal: SerializedModal }
   | { readonly kind: 'buckling'; readonly buckling: SerializedBuckling }
   | { readonly kind: 'time-history'; readonly timeHistory: SerializedTimeHistory }
@@ -169,6 +228,9 @@ export function serializeCaseResult(value: CaseResult): SerializedCaseResult {
     ...(elementEndDisplacements === undefined ? {} : { elementEndDisplacements }),
     ...(localEndForces === undefined ? {} : { localEndForces }),
     ...(globalEndForces === undefined ? {} : { globalEndForces }),
+    ...(value.localEndForcesOmission === undefined
+      ? {}
+      : { localEndForcesOmission: serializeLocalEndForcesOmission(value.localEndForcesOmission) }),
     ...(value.tensionMembraneForces === undefined
       ? {}
       : { tensionMembraneForces: value.tensionMembraneForces }),
@@ -178,6 +240,80 @@ export function serializeCaseResult(value: CaseResult): SerializedCaseResult {
     ...(solidStressesSkipped === undefined ? {} : { solidStressesSkipped }),
     ...(autoConstrained === undefined ? {} : { autoConstrained }),
     ...(autoLocalAxes === undefined ? {} : { autoLocalAxes }),
+  }
+}
+
+function serializeLocalEndForcesOmission(
+  value: LocalEndForcesOmission,
+): SerializedLocalEndForcesOmission {
+  return {
+    reason: value.reason,
+    sourceCases: Array.from(value.sourceCases),
+  }
+}
+
+function serializeNonlinearDiagnostics(
+  value: NonlinearOutcome,
+): SerializedNonlinearDiagnostics {
+  return {
+    loadSteps: value.loadSteps,
+    iterations: value.iterations,
+    converged: value.converged,
+    loadFactor: value.loadFactor,
+    // 旧内核可能缺逐步诊断数组；不要让整个结果序列化抛错。
+    residualHistory: Array.isArray(value.residualHistory)
+      ? value.residualHistory.map((step) => (Array.isArray(step) ? Array.from(step) : []))
+      : [],
+    stepIterations: Array.isArray(value.stepIterations) ? Array.from(value.stepIterations) : [],
+    ...(value.negativePivots === undefined
+      ? {}
+      : { negativePivots: Array.from(value.negativePivots) }),
+    ...(value.instabilityDetected === undefined
+      ? {}
+      : { instabilityDetected: value.instabilityDetected }),
+    ...(value.snapThroughSuspected === undefined
+      ? {}
+      : { snapThroughSuspected: value.snapThroughSuspected }),
+    ...(value.instabilityWarning === undefined
+      ? {}
+      : { instabilityWarning: value.instabilityWarning }),
+  }
+}
+
+function serializePDeltaDiagnostics(value: PDeltaOutcome): SerializedPDeltaDiagnostics {
+  return {
+    iterations: value.iterations,
+    converged: value.converged,
+    nearCritical: value.nearCritical,
+    ...(value.iterationHistory === undefined || !Array.isArray(value.iterationHistory)
+      ? {}
+      : { iterationHistory: Array.from(value.iterationHistory) }),
+  }
+}
+
+function serializeArcLengthDiagnostics(
+  value: ArcLengthOutcome,
+): SerializedArcLengthDiagnostics {
+  return {
+    steps: value.steps,
+    converged: value.converged,
+    path: Array.isArray(value.path)
+      ? value.path.map((point) => ({
+          loadFactor: point.loadFactor,
+          displacementNorm: point.displacementNorm,
+        }))
+      : [],
+    ...(value.limitPointDetected === undefined
+      ? {}
+      : { limitPointDetected: value.limitPointDetected }),
+    ...(value.limitPoint === undefined
+      ? {}
+      : {
+          limitPoint: {
+            loadFactor: value.limitPoint.loadFactor,
+            displacementNorm: value.limitPoint.displacementNorm,
+          },
+        }),
   }
 }
 
@@ -242,15 +378,24 @@ export function serializeSolveResult(
         serialized = {
           kind: 'nonlinear',
           ...serializeCaseResult(outcome.result),
+          nonlinear: serializeNonlinearDiagnostics(outcome.nonlinear),
           ...(stepHistory === undefined ? {} : { stepHistory }),
         }
         break
       }
       case 'p-delta':
-        serialized = { kind: 'p-delta', ...serializeCaseResult(outcome.result) }
+        serialized = {
+          kind: 'p-delta',
+          ...serializeCaseResult(outcome.result),
+          pDelta: serializePDeltaDiagnostics(outcome.pDelta),
+        }
         break
       case 'arc-length':
-        serialized = { kind: 'arc-length', ...serializeCaseResult(outcome.result) }
+        serialized = {
+          kind: 'arc-length',
+          ...serializeCaseResult(outcome.result),
+          arcLength: serializeArcLengthDiagnostics(outcome.arcLength),
+        }
         break
       case 'modal': {
         const modal = modalCases[name]

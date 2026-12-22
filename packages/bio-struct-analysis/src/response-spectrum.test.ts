@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { DEFAULT_SPECTRUM_TARGET_MASS_RATIO } from './model.ts'
-import { computeSpectrumResponse } from './solver.ts'
+import { combinePerComponent, computeSpectrumResponse, cqcRho } from './solver.ts'
 import type { ModalOutcome, SpectrumModeForces } from './solver.ts'
 import type { ResponseSpectrumSpec, SpectrumCombineOptions } from './document.ts'
 
@@ -739,4 +739,61 @@ test('反应谱/边界：缺参与系数、空方向、重复方向、零频都�
     () => computeSpectrumResponse(fixture, options(accel([[0.1, 1], [10, 1]]), { maxModes: 0 })),
     /maxModes/,
   )
+})
+
+test('反应谱/CQC 相关系数：极端频率比不溢出且对称', () => {
+  const rho = cqcRho(2 * Math.PI, 2 * Math.PI * 1e100, 0.05, false)
+  assert.ok(Number.isFinite(rho), '极端频率比也必须得到有限相关系数')
+  const swapped = cqcRho(2 * Math.PI * 1e100, 2 * Math.PI, 0.05, false)
+  assert.ok(Math.abs(rho - swapped) <= Math.max(1, Math.abs(rho)) * 1e-15, 'ρ(j,k)=ρ(k,j)')
+})
+
+test('反应谱/逐分量组合：拦截非有限模态值，并报告 CQC 负二次型', () => {
+  assert.throws(
+    () =>
+      combinePerComponent(
+        'SRSS',
+        [],
+        [Float64Array.from([Number.NaN])],
+        [1],
+        1,
+        1,
+        '测试',
+      ),
+    /不是有限数值/,
+  )
+  const reports: number[] = []
+  const values = combinePerComponent(
+    'CQC',
+    [
+      [1, -2],
+      [-2, 1],
+    ],
+    [Float64Array.from([1]), Float64Array.from([1])],
+    [1, 1],
+    2,
+    1,
+    '测试',
+    (relative) => reports.push(relative),
+  )
+  assert.deepEqual(Array.from(values), [0], '负二次型按 0 处理，不返回 NaN')
+  assert.ok(reports.some((relative) => relative > 1e-12), '负二次型必须报告')
+})
+
+test('反应谱/通用 omission 补全：同 quantity 已有来源说明时不重复追加', () => {
+  const result = computeSpectrumResponse(
+    twoDofModal(),
+    options(accel([[0.5, 3], [1, 2]], 'linear')),
+    {
+      omissions: [
+        { quantity: 'end-forces', reason: '内核已说明端力' },
+        { quantity: 'reactions', reason: '内核已说明反力' },
+      ],
+    },
+  )
+  for (const quantity of ['end-forces', 'reactions'] as const) {
+    const matches = result.amplitude.omissions.filter((item) => item.quantity === quantity)
+    assert.equal(matches.length, 1, `${quantity} 只能有一条缺项`)
+    assert.match(matches[0]?.reason ?? '', /内核已说明/)
+  }
 })

@@ -108,13 +108,15 @@ jobs:
           # 该原生二进制的集成测试（含逐模力/反力、catenary 等）会以明确原因跳过。
           # 只允许这类跳过；任何非原生二进制原因的跳过都算失败，确保 WASM 测试确实执行。
           SKIP_LINES=$(grep -E '# SKIP ' /tmp/wasm-tap.log || true)
-          NATIVE_SKIPS=$(printf '%s\n' "$SKIP_LINES" | grep -cE '原生 femrs|native femrs binary' || true)
-          OTHER_SKIPS=$(printf '%s\n' "$SKIP_LINES" | grep -vE '原生 femrs|native femrs binary' | grep -c . || true)
+          # 只检查 "# SKIP " 之后的跳过原因，避免测试标题里出现关键词时误判。
+          SKIP_REASONS=$(printf '%s\n' "$SKIP_LINES" | sed -E 's/^.*# SKIP //')
+          NATIVE_SKIPS=$(printf '%s\n' "$SKIP_REASONS" | grep -cE '原生 femrs|native femrs binary' || true)
+          OTHER_SKIPS=$(printf '%s\n' "$SKIP_REASONS" | grep -vE '原生 femrs|native femrs binary' | grep -c . || true)
           NATIVE_SKIPS="${NATIVE_SKIPS:-0}"
           OTHER_SKIPS="${OTHER_SKIPS:-0}"
           if [ "$OTHER_SKIPS" -ne 0 ]; then
             echo "ERROR: 出现 $OTHER_SKIPS 条非原生二进制原因的跳过（不允许）"
-            printf '%s\n' "$SKIP_LINES" | grep -vE '原生 femrs|native femrs binary' || true
+            printf '%s\n' "$SKIP_REASONS" | grep -vE '原生 femrs|native femrs binary' || true
             exit 1
           fi
           if [ -z "$SKIPPED" ] || [ "$SKIPPED" != "$NATIVE_SKIPS" ]; then

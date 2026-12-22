@@ -424,6 +424,57 @@ test('空组合（factors 为空对象）报 combination-factor-empty', () => {
   assert.match(issue.message, /空组合/)
 })
 
+test('组合 kind 非法报 combination-kind-unknown', () => {
+  const model = mutable(validModel())
+  model.combinations = [{ name: '坏组合', kind: 'bogus' as never, factors: { 恒载: 1 } }]
+  const report = validateAnalysisModel(model, types())
+  assert.ok(codes(report.issues).includes('combination-kind-unknown'), JSON.stringify(codes(report.issues)))
+})
+
+test('组合引用工况类型约束与文档层对齐：RSA 只能 linear-add、linear-add 拒绝非线性、srss 只接模态', () => {
+  const spectrum = responseSpectrumModel()
+  assert.ok(
+    codes(
+      validateAnalysisModel(
+        {
+          ...spectrum,
+          combinations: [{ name: '错', kind: 'envelope', factors: { 反应谱: 1 } }],
+        },
+        types(),
+      ).issues,
+    ).includes('combination-response-spectrum-not-linear-add'),
+  )
+
+  const nonlinear = {
+    name: '推覆',
+    type: 'nonlinear-static',
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 10,
+      tolerance: 1e-6,
+      maxIterations: 20,
+      loadApplication: 'full',
+    },
+  } as AnalysisCase
+  const base = validModel()
+  const model = mutable({
+    ...base,
+    cases: [...(base.cases ?? []), nonlinear],
+    combinations: [{ name: '错', kind: 'linear-add', factors: { 推覆: 1 } }],
+  })
+  assert.ok(
+    codes(validateAnalysisModel(model, types()).issues).includes('combination-linear-add-nonlinear'),
+  )
+
+  const srssModel = mutable(validModel())
+  srssModel.combinations = [{ name: '错', kind: 'srss', factors: { 恒载: 1 } }]
+  assert.ok(
+    codes(validateAnalysisModel(srssModel, types()).issues).includes(
+      'combination-srss-non-conservative',
+    ),
+  )
+})
+
 test('组合的 factors 不是对象时报问题而不是抛 TypeError', () => {
   const model = foreign<AnalysisModel>({
     ...validModel(),

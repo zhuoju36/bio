@@ -535,6 +535,7 @@ export async function runAnalysis(
     >
     const notFinished: string[] = []
     const noSupportedResult: string[] = []
+    const nonlinearSources: { readonly name: string; readonly kind: string }[] = []
     for (const caseName of Object.keys(combination.factors)) {
       const outcome = outcomes[caseName]
       if (statuses[caseName] !== 'finished' || outcome === undefined) {
@@ -543,6 +544,16 @@ export async function runAnalysis(
       }
       if (outcome.kind === 'response-spectrum') {
         setOwnEntry(spectrumSources, caseName, outcome.responseSpectrum)
+        continue
+      }
+      // ADR-0076 F-18：非线性 / P-Δ / 弧长结果是带路径或二阶效应的状态，
+      // 不能当成一条线性静力结果按系数叠加。envelope / absolute-add 仍可
+      // 对这些结果取包络；这里只拒绝 linear-add。
+      if (
+        combination.kind === 'linear-add' &&
+        (outcome.kind === 'nonlinear' || outcome.kind === 'p-delta' || outcome.kind === 'arc-length')
+      ) {
+        nonlinearSources.push({ name: caseName, kind: outcome.kind })
         continue
       }
       const result = staticResultOf(outcome)
@@ -556,6 +567,19 @@ export async function runAnalysis(
         `组合 ${JSON.stringify(name)} 被跳过：它引用的工况 ` +
           `${notFinished.map((caseName) => JSON.stringify(caseName)).join('、')} 没有完成。` +
           '组合只允许引用已完成的工况；缺一项就无法给出组合结果。',
+      )
+      continue
+    }
+    if (nonlinearSources.length > 0) {
+      const kindLabel = (kind: string): string =>
+        kind === 'p-delta' ? 'P-Δ' : kind === 'arc-length' ? '弧长法' : '非线性静力'
+      problems[name] = problemOf(
+        'not-run',
+        'combination-skipped',
+        `组合 ${JSON.stringify(name)} 是 linear-add（线性叠加），但引用了` +
+          `${nonlinearSources.map((source) => `${kindLabel(source.kind)}工况 ${JSON.stringify(source.name)}`).join('、')}。` +
+          '非线性 / P-Δ / 弧长结果不是单一线性状态，不能按系数叠加；' +
+          '请改用 envelope / absolute-add（对结果取包络），或把结果分开保留。',
       )
       continue
     }
@@ -602,7 +626,10 @@ export async function runAnalysis(
   // 状态表里已完成的工况不应留下问题记录（plan.blocked 可能先写了一条，
   // 后来真的跑成了：以最终状态为准）。
   for (const [name, status] of Object.entries(statuses)) {
-    if (status === 'finished') delete problems[name]
+    // ADR-0076 F-18：同名组合的诊断不能被“已完成工况”的清理误删。
+    // 组合被跳过/失败统一使用 combination-skipped；只有它以外的问题
+    //（plan.blocked 留给该工况的记录）才跟着 finished 状态清掉。
+    if (status === 'finished' && problems[name]?.code !== 'combination-skipped') delete problems[name]
   }
 
   const elementTypes = [...new Set(model.elements.map((element) => element.type))].sort()

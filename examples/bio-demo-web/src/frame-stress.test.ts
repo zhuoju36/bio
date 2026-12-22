@@ -201,6 +201,27 @@ test('请求 200：组合名也能查（组合直接是 CaseResult，不走 stat
   assert.equal(expectOk(response).caseName, '组合1')
 })
 
+test('请求 200：同名工况优先于组合（组合是包络也不影响工况结果）', async () => {
+  const run = runOf(
+    solveResult(
+      { 同名: { kind: 'static', result: CASE } },
+      {
+        同名: {
+          kind: 'envelope',
+          min: CASE,
+          max: CASE,
+          governing: CASE,
+          sources: [],
+          omissions: [],
+        } as never,
+      },
+    ),
+  )
+  const response = await frameStressRequest({ service: serviceOf({ run }), caseName: '同名' })
+  assert.equal(response.status, 200)
+  assert.equal(expectOk(response).caseName, '同名')
+})
+
 test('请求 200：没有框架构件时 members=[]，skipped 与 notes 说明原因（不报 422）', async () => {
   const shellModel: AnalysisModel = {
     dofs: 6,

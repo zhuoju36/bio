@@ -30,6 +30,11 @@ publish:
 mac:
   icon: build/icon.png
   category: public.app-category.developer-tools
+  # Hardened Runtime 下麦克风录音需要 audio-input entitlement；主进程与
+  # 子进程（helper）使用同一份 entitlements。
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
     NSMicrophoneUsageDescription: BiO 使用麦克风进行 AI 助手的语音输入。
   target:

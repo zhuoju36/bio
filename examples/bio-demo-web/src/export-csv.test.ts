@@ -54,6 +54,31 @@ function portalFrame(): ProjectDocumentV8 {
   return buildWorkspace('portal-frame').document
 }
 
+/** 把 joint id 整体平移成稀疏值，验证导出按 model.nodes 顺序而不是 id-1 取 DOF。 */
+function sparsePortalFrame(): ProjectDocumentV8 {
+  const document = portalFrame()
+  const idMap = new Map(document.joints.map((joint, index) => [joint.id, 900 + index]))
+  const remap = (id: number): number => idMap.get(id) ?? id
+  const joints = document.joints.map((joint) => ({ ...joint, id: remap(joint.id) }))
+  return {
+    ...document,
+    nextJointId: Math.max(...joints.map((joint) => joint.id)) + 1,
+    joints,
+    members: document.members.map((member) => {
+      const joints = (member as { readonly joints?: readonly number[] }).joints
+      return joints === undefined
+        ? member
+        : { ...member, joints: joints.map((id) => remap(id)) }
+    }),
+    patterns: document.patterns.map((pattern) => ({
+      ...pattern,
+      loads: pattern.loads.map((load) =>
+        load.kind === 'nodal' ? { ...load, joint: remap(load.joint) } : load,
+      ),
+    })),
+  }
+}
+
 /** 空文档：三张模型表都只有表头（"空表头"场景）。 */
 function emptyDocument(): ProjectDocumentV8 {
   return {
@@ -707,12 +732,12 @@ test('resultsCsv：含 RSA 组合包络导出逐分量 min/max/governing，不�
   // 每个 frame3d 单元 × 每端 × 六分量 = 12 行/单元，共 24 行。
   assert.equal(endForceRows.length, 24)
 
-  // 逐分量反力：结点 5 RZ 的 governing 取负支（|-300| > |50|）。
+  // 逐分量反力：结点 5 MZ 的 governing 取负支（|-300| > |50|）。
   const reactionRows =
     sections.get('支座反力包络（逐分量 min/max/governing）')?.slice(1) ?? []
   assert.equal(
-    reactionRows.find((line) => line.startsWith('包络,5,RZ,')),
-    '包络,5,RZ,-300,50,-300,N·m',
+    reactionRows.find((line) => line.startsWith('包络,5,MZ,')),
+    '包络,5,MZ,-300,50,-300,N·m',
   )
 })
 
@@ -760,7 +785,7 @@ test('resultsCsv：独立 RSA 工况导出位移 / 端力 / 反力幅值，标�
   spectrum.amplitude.endForces.values[0] = 123
   spectrum.amplitude.endForces.values[6] = 456
   spectrum.amplitude.reactions[0] = 10
-  // 结点 1 RZ（dof 5）未恢复：必须留空，不能写成 0。
+  // 结点 1 MZ（dof 5）未恢复：必须留空，不能写成 0。
   ;(spectrum.amplitude as { omittedReactionDofs?: number[] }).omittedReactionDofs = [5]
   spectrum.amplitude.omissions = [
     {
@@ -814,8 +839,8 @@ test('resultsCsv：独立 RSA 工况导出位移 / 端力 / 反力幅值，标�
 
   const reactionRows = sections.get('支座反力幅值（无符号）')?.slice(1) ?? []
   assert.equal(
-    reactionRows.find((line) => line.startsWith('1,RZ,')),
-    '1,RZ,,N·m,未恢复（不代表 0）',
+    reactionRows.find((line) => line.startsWith('1,MZ,')),
+    '1,MZ,,N·m,未恢复（不代表 0）',
   )
   const notes = sections.get('说明')?.slice(1) ?? []
   assert.ok(notes.some((line) => line.includes('未纳入逐模反力恢复')))
@@ -865,6 +890,129 @@ test('resultsCsv：RSA 缺端力 / 反力能力时仍给位移幅值并写明省
   const notes = sections.get('说明')?.slice(1) ?? []
   assert.ok(notes.some((line) => line.includes('内核未提供逐模端力恢复')))
   assert.ok(notes.some((line) => line.includes('内核未提供逐模支座反力恢复')))
+})
+
+test('resultsCsv：结点 id 稀疏时按 model.nodes 顺序取 DOF，不按 id-1 错位', () => {
+  const snapshot: StructSnapshotLike = {
+    ...solvedSnapshot(),
+    document: sparsePortalFrame(),
+  }
+  const result = resultsCsv(snapshot, '恒载')
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  const sections = sectionsOf(result.csv)
+  const displacementRows = sections.get('结点位移')?.slice(1) ?? []
+  const node900 = displacementRows.find((line) => line.startsWith('900,'))
+  assert.equal(node900, '900,0,0,0,0,0,0,0,0,-0.001065667')
+  const node901 = displacementRows.find((line) => line.startsWith('901,'))
+  assert.equal(node901, '901,0,0,4,0.3,0,0,0,0,0')
+  const reactionRows = sections.get('支座反力')?.slice(1) ?? []
+  const reaction900 = reactionRows.find((line) => line.startsWith('900,'))
+  assert.equal(reaction900, '900,恒载,0,0,-10000,500,0,0')
+})
+
+test('resultsCsv：RSA 反力表纳入弹簧支座节点，只列实际约束自由度', () => {
+  const spectrum = spectrumOutcome()
+  spectrum.amplitude.reactions[24] = 7
+  spectrum.amplitude.reactions[26] = 9
+  const document = portalFrame()
+  const snapshot: StructSnapshotLike = {
+    document: {
+      ...document,
+      joints: document.joints.map((joint) =>
+        joint.id === 5
+          ? {
+              ...joint,
+              support: {
+                preset: 'spring' as const,
+                springs: [1000, 1000, 1000, 0, 0, 0] as const,
+              },
+            }
+          : joint,
+      ),
+    },
+    stale: false,
+    run: {
+      result: {
+        cases: {
+          'RSA-X': { kind: 'response-spectrum', responseSpectrum: spectrum },
+        },
+      },
+    },
+  }
+  const result = resultsCsv(snapshot, 'RSA-X')
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  const reactionRows =
+    sectionsOf(result.csv).get('支座反力幅值（无符号）')?.slice(1) ?? []
+  assert.ok(reactionRows.includes('5,RZ,9,N,有效'), '弹簧支座的平动自由度要列出')
+  assert.equal(
+    reactionRows.some((line) => /^5,M[XYZ],/.test(line)),
+    false,
+    '弹簧支座未约束的转动自由度不能标成"未恢复"',
+  )
+  assert.ok(reactionRows.some((line) => line.startsWith('1,MZ,')), '固定结点仍列全部分量')
+})
+
+test('resultsCsv：结果存在但 stale=true 时仍拒绝导出旧数值', () => {
+  const result = resultsCsv({ ...solvedSnapshot(), stale: true }, '恒载')
+  assert.equal(result.ok, false)
+  if (!result.ok) assert.equal(result.error.code, 'result-stale')
+})
+
+test('resultsCsv：反应谱元数据缺项/非有限时返回 spectrum-incomplete', () => {
+  const spectrum = spectrumOutcome()
+  ;(spectrum as { dampingRatio: number }).dampingRatio = Number.NaN
+  const snapshot: StructSnapshotLike = {
+    document: portalFrame(),
+    stale: false,
+    run: {
+      result: {
+        cases: {
+          'RSA-X': { kind: 'response-spectrum', responseSpectrum: spectrum },
+        },
+      },
+    },
+  }
+  const result = resultsCsv(snapshot, 'RSA-X')
+  assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.equal(result.error.code, 'spectrum-incomplete')
+    assert.match(result.error.message, /dampingRatio/)
+  }
+})
+
+test('resultsCsv：frame3d-plastic 端力从 globalEndForces 回退并保持局部 12 元组', () => {
+  const snapshot: StructSnapshotLike = {
+    document: portalFrame(),
+    stale: false,
+    run: {
+      result: {
+        cases: {
+          非线性: {
+            kind: 'nonlinear',
+            displacements: zeros(PORTAL_DOF_COUNT),
+            globalEndForces: {
+              values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+              offsets: [0, 12],
+              elementIds: [1],
+              bases: ['local'],
+              types: ['frame3d-plastic'],
+            },
+          },
+        },
+      },
+    },
+  }
+  const result = resultsCsv(snapshot, '非线性')
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  const endForceRows =
+    sectionsOf(result.csv).get('单元端力（局部坐标）')?.slice(1) ?? []
+  assert.ok(
+    endForceRows.includes('1,frame3d-plastic,i,1,2,3,4,5,6,local'),
+    'globalEndForces 里的 frame3d-plastic 局部段要能拆成两端六分量',
+  )
 })
 
 /** 最小 CSV 行解析器：只为断言"转义后列数不变"，不追求通用。 */

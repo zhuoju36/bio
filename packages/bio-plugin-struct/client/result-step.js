@@ -129,6 +129,16 @@ export function stepAvailability(input = {}) {
   // 反应谱：只有一档正幅值（位移 / 端力 / 反力）。不列模态阶次、帧或荷载步，
   // 也不提供带符号变形；符号包络只存在于含 RSA 的组合里。
   if (caseType === 'response-spectrum') {
+    // 工况类型来自文档，未求解时也声明为 `response-spectrum`；没有实际结果时
+    // 不能把「幅值」当成一个可选项（否则下拉可选却什么都画不出来）。
+    if (Object.hasOwn(input, 'responseSpectrum') && !isRecord(input.responseSpectrum)) {
+      return {
+        kind: 'amplitude',
+        modeKind: null,
+        count: 0,
+        reason: '当前工况没有反应谱结果（先求解这条反应谱工况）',
+      }
+    }
     return {
       kind: 'amplitude',
       modeKind: null,

@@ -127,6 +127,33 @@ test('store：编组多选取成员与节点交集；单选编组也选中节点
   })
 })
 
+test('store：多选编组高亮随视口改选清除，但同集合回播不清', () => {
+  const document = multiDocument()
+  const right = jointAt(document, [6, 0, 0])
+  const topLeft = jointAt(document, [0, 0, 4])
+  withWindow((target) => {
+    const store = createWorkbenchStore()
+    store.setDocument(document)
+    store.selectGroup(50)
+    store.selectGroup(51, { toggle: true })
+    const highlights = []
+    target.addEventListener(GROUP_HIGHLIGHT_EVENT, (event) => highlights.push(event.detail))
+
+    // 工作台自己请求视口选中后，视口会回播同一个集合；这不是用户改选，不能清高亮。
+    store.setViewportSelection({
+      members: [2, 3],
+      nodes: [right, topLeft],
+      links: [],
+    })
+    assert.equal(highlights.length, 0, '同集合回播不应清掉多选编组高亮')
+
+    highlights.length = 0
+    store.setViewportSelection({ members: [1], nodes: [], links: [] })
+    assert.deepEqual(highlights.at(-1), { members: [], links: [], jointIds: [] })
+    assert.deepEqual(store.state.selection, { kind: 'member', id: 1 })
+  })
+})
+
 test('store：编组 + 截面交集只收窄构件，编组节点保留；两个截面交空有提示', () => {
   const document = multiDocument()
   const topLeft = jointAt(document, [0, 0, 4])

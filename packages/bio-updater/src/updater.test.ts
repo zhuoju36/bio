@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 
 import {
@@ -184,6 +184,14 @@ test('Windows npm-cli.js 直调解析与自定义 .cmd 参数元字符拦截', a
     companionCli,
   )
 
+  // 2b. 相对 npm_execpath 先按当前工作目录解析再检查存在性
+  const relativeCli = join('node_modules', 'npm', 'bin', 'npm-cli.js')
+  const resolvedRelative = resolve(relativeCli)
+  assert.equal(
+    resolveNpmCliScript({ npm_execpath: relativeCli }, execPath, (p) => p === resolvedRelative),
+    resolvedRelative,
+  )
+
   const winInvocation = resolveNpmInvocation(
     { args: ['install', '--prefix', 'C:\\Users\\Alice Smith\\plugins', 'pkg'] },
     'win32',
@@ -195,6 +203,7 @@ test('Windows npm-cli.js 直调解析与自定义 .cmd 参数元字符拦截', a
   if (winInvocation.ok) {
     assert.equal(winInvocation.command, execPath)
     assert.equal(winInvocation.shell, false)
+    assert.equal(winInvocation.env?.['ELECTRON_RUN_AS_NODE'], '1')
     assert.deepEqual(winInvocation.args, [
       envCli,
       'install',
@@ -237,6 +246,7 @@ test('Windows npm-cli.js 直调解析与自定义 .cmd 参数元字符拦截', a
   assert.equal(safeCmd.ok, true)
   if (safeCmd.ok) {
     assert.equal(safeCmd.shell, true)
+    assert.equal(safeCmd.env, undefined, '自定义 .cmd 不需要 ELECTRON_RUN_AS_NODE')
   }
 
   // 非 Windows 平台默认也保持 shell: false
@@ -272,6 +282,7 @@ test('随包 npm：桌面没有系统 npm 时仍通过 npm-cli.js 安装套件',
   if (windows.ok) {
     assert.equal(windows.command, 'C:\\Program Files\\BiO\\BiO.exe')
     assert.equal(windows.shell, false)
+    assert.equal(windows.env?.['ELECTRON_RUN_AS_NODE'], '1')
     assert.deepEqual(windows.args.slice(0, 1), [bundledCli])
   }
 

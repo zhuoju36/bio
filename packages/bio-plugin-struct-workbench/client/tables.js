@@ -462,6 +462,7 @@ function nodeLocationText(componentIndex, dofs, nodeOrder) {
  */
 function spectrumReactionPeak(amplitude, dofs) {
   if (!isRecord(amplitude) || !Array.isArray(amplitude.reactions)) return undefined
+  if (!Number.isInteger(dofs) || dofs < 1) return undefined
   const reactions = amplitude.reactions
   if (Array.isArray(amplitude.reactionDofs)) {
     const omitted = new Set(
@@ -470,6 +471,8 @@ function spectrumReactionPeak(amplitude, dofs) {
     let best
     for (const dof of amplitude.reactionDofs) {
       if (!Number.isInteger(dof) || dof < 0 || dof >= reactions.length) continue
+      // "支座反力峰值"只回答平动反力：转动分量（dof % dofs >= 3）不进这个汇总。
+      if (dof % dofs >= 3) continue
       if (omitted.has(dof)) continue
       const value = reactions[dof]
       if (typeof value !== 'number' || !Number.isFinite(value)) continue
@@ -486,12 +489,12 @@ function spectrumReactionPeak(amplitude, dofs) {
 /** 组合包络的单行单元格：min / max / 主控（逐分量取绝对值较大的一支）。 */
 function envelopeCellText(min, max, format) {
   if (min === undefined || max === undefined) return '—'
-  const low = Math.min(min, max)
-  const high = Math.max(min, max)
-  const governing = Math.abs(high) >= Math.abs(low) ? 'max' : 'min'
+  // 不重排分支：列里的 min / max 就是数据里的 min / max 支，governing 按绝对值
+  // 选控（与位置列的选支同一规则），否则行列会看起来对不上。
+  const governing = Math.abs(max) >= Math.abs(min) ? 'max' : 'min'
   return t('workbench.tables.envelope-cell', {
-    min: format(low),
-    max: format(high),
+    min: format(min),
+    max: format(max),
     governing: governing === 'max' ? t('workbench.selected-results.max') : t('workbench.selected-results.min'),
   })
 }
@@ -661,7 +664,7 @@ export function buildResultTable(view, range) {
         ? maxDisplacement
         : maxDispValue === undefined
           ? minDisplacement
-          : maxDispValue >= minDispValue
+          : Math.abs(maxDispValue) >= Math.abs(minDispValue)
             ? maxDisplacement
             : minDisplacement
     const minMomentValue = minMoment?.value
@@ -738,6 +741,10 @@ export function buildResultTable(view, range) {
   }
 
   const rowCount = entries.length
+  // 行级备注（RSA 缺幅值 / 包络缺项等）由 `buildRow` 填充；先完整构造一遍，
+  // 再拼总说明，否则 `notes.push(...rowNotes)` 永远拿到空数组。
+  const builtRows = []
+  for (let index = 0; index < rowCount; index += 1) builtRows.push(buildRow(index))
   const notes = []
   if (entries.some(([, entry]) => isEnvelopeEntry(entry))) {
     notes.push(t('workbench.tables.envelope-note'))
@@ -754,8 +761,8 @@ export function buildResultTable(view, range) {
   }
   if (rowCount > 0) {
     let allMomentsMissing = true
-    for (let index = 0; index < rowCount; index += 1) {
-      const cells = buildRow(index)?.cells
+    for (const row of builtRows) {
+      const cells = row?.cells
       if (cells !== undefined && cells[3].text !== '—') {
         allMomentsMissing = false
         break

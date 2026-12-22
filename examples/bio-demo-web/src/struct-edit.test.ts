@@ -1368,6 +1368,58 @@ test('members reverse：link 不支持反转；混批整批拒绝、零写入、
   expectFailure(membersReverseRequest(service, { ids: [99] }), 'member-not-found')
 })
 
+test('members reverse：梯形线荷载 q/q2 与时程 target.end 随端序交换，且与构件同一撤销步', () => {
+  const base = documentWithReferences()
+  const document: DocumentV8CoordinateSource = {
+    ...base,
+    patterns: (base.patterns ?? []).map((pattern) =>
+      pattern.id === 2
+        ? {
+            ...pattern,
+            loads: pattern.loads.map((load) =>
+              load.kind === 'line' ? { ...load, q2: -20000 } : load,
+            ),
+          }
+        : pattern,
+    ),
+  }
+  const { service, store } = createHarness(document)
+  const frameBefore = [...(store.memberV8(2)?.joints ?? [])]
+  const sizeBefore = store.commands.size
+
+  const result = membersReverseRequest(service, { ids: [2] })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+
+  const linePattern = store.patternsV8().find((pattern) => pattern.id === 2)
+  const lineLoad = linePattern?.loads[0]
+  assert.ok(lineLoad !== undefined && lineLoad.kind === 'line')
+  assert.equal(lineLoad.q, -20000, 'i 端集度取原 j 端')
+  assert.equal(lineLoad.q2, -10000, 'j 端集度取原 i 端')
+
+  const timeCase = store.cases().find((loadCase) => loadCase.name === '地震时程')
+  assert.ok(timeCase !== undefined && timeCase.type === 'time-history')
+  const timeLoad = timeCase.type === 'time-history' ? timeCase.spec.loads?.[0] : undefined
+  assert.equal(timeLoad?.target?.member, 2)
+  assert.equal(timeLoad?.target?.end, 'i', '时程荷载锚定端随 i↔j 交换')
+  assert.deepEqual(store.memberV8(2)?.joints, [...frameBefore].reverse())
+
+  assert.equal(store.commands.size, sizeBefore + 1, '构件与端点荷载合并成一步撤销')
+  assert.equal(store.undo(), true)
+  const restoredPattern = store.patternsV8().find((pattern) => pattern.id === 2)
+  const restoredLoad = restoredPattern?.loads[0]
+  assert.ok(restoredLoad !== undefined && restoredLoad.kind === 'line')
+  assert.equal(restoredLoad.q, -10000)
+  assert.equal(restoredLoad.q2, -20000)
+  const restoredCase = store.cases().find((loadCase) => loadCase.name === '地震时程')
+  assert.equal(
+    restoredCase?.type === 'time-history'
+      ? restoredCase.spec.loads?.[0]?.target?.end
+      : undefined,
+    'j',
+  )
+})
+
 test('members remove：缺省自动修正引用（本次行为变更），不再拒绝', () => {
   const { service, store } = createHarness(documentWithReferences())
   const sizeBefore = store.commands.size

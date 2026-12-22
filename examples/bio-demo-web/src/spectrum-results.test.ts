@@ -266,11 +266,19 @@ test('serializeSpectrumOutcome：反力幅值超 2e6 标量时整量省略，保
     amplitude: {
       endForces: endForces([1, 2]),
       reactions: hugeReactions,
+      reactionDofs: Uint32Array.from([0, 1]),
+      omittedReactionDofs: Uint32Array.from([2]),
       omissions: [],
     },
   })
   const serialized = serializeSpectrumOutcome(outcome)
   assert.equal(serialized.amplitude.reactions, undefined)
+  assert.equal(
+    serialized.amplitude.reactionDofs,
+    undefined,
+    '反力整量省略时不能再下发只覆盖它的 DOF 清单',
+  )
+  assert.equal(serialized.amplitude.omittedReactionDofs, undefined)
   assert.ok(serialized.amplitude.endForces, '端力未超限应保留')
   assert.ok(
     serialized.amplitude.omissions.some(

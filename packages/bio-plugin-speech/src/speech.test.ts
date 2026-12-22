@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { checkSpeechBaseUrl, checkSpeechBaseUrlSync } from './base-url.ts'
+import {
+  assertSpeechBaseUrl,
+  checkSpeechBaseUrl,
+  checkSpeechBaseUrlSync,
+  SpeechBaseUrlError,
+} from './base-url.ts'
 import {
   resolveSpeechConnection,
   speechEndpoint,
@@ -60,11 +65,11 @@ function connection(partial: Partial<SpeechConnection> = {}): SpeechConnection {
 }
 
 function jsonResponse(status: number, payload: unknown): Response {
-  return {
+  const body = typeof payload === 'string' ? payload : JSON.stringify(payload)
+  return new Response(body, {
     status,
-    ok: status >= 200 && status < 300,
-    text: () => Promise.resolve(typeof payload === 'string' ? payload : JSON.stringify(payload)),
-  } as unknown as Response
+    headers: { 'content-type': 'application/json' },
+  })
 }
 
 test('配置：DeepSeek 默认使用环境变量 Key；custom 必须填接口地址', () => {
@@ -263,4 +268,139 @@ test('转写：上游错误分类且不泄露密钥 / 上游正文', async () =>
     transcribeAudio(connection(), makeWav(), { fetchImpl: network, resolveDns: false }),
     (error: unknown) => error instanceof SpeechError && error.code === 'unavailable',
   )
+})
+
+test('地址守卫：拒绝查询参数；完整解析 IPv6 并区分严格回环', async () => {
+  const searched = checkSpeechBaseUrlSync('https://api.deepseek.com/v1?x=1')
+  assert.equal(searched.ok, false)
+  if (!searched.ok) assert.match(searched.reason, /查询参数/)
+
+  // 旧正则漏判的 128 位形式全部拒绝。
+  for (const url of [
+    'https://[::]',
+    'https://[0:0:0:0:0:0:0:0]',
+    'https://[0:0:0:0:0:0:0:1]',
+    'https://[::ffff:7f00:1]',
+    'https://[::ffff:192.168.1.1]',
+    'https://[::7f00:1]',
+    'https://[::127.0.0.1]',
+    'https://[::ffff:0:127.0.0.1]',
+    'https://[64:ff9b::a00:1]',
+    'https://[64:ff9b:1::a00:1]',
+    'https://[2002:a00:1::]',
+    'https://[fec0::1]',
+    'https://[fd00:0:0:0:0:0:0:1]',
+  ]) {
+    assert.equal(checkSpeechBaseUrlSync(url).ok, false, `${url} 必须被拒绝`)
+  }
+  // 公网 IPv6 仍应放行。
+  for (const url of ['https://[2606:2800:220:1::1]', 'https://[2001:4860:4860::8888]']) {
+    assert.equal(checkSpeechBaseUrlSync(url).ok, true, `${url} 应通过`)
+  }
+
+  // 显式打开本地开发开关：回环字面量 / localhost 放行，非回环私网仍拒绝。
+  for (const url of [
+    'http://127.0.0.1:8080',
+    'http://127.0.1.1:8080',
+    'http://localhost:8080',
+    'http://app.localhost:8080',
+    'http://[::1]:8080',
+    'http://[0:0:0:0:0:0:0:1]:8080',
+  ]) {
+    assert.equal(
+      checkSpeechBaseUrlSync(url, { allowLocalInsecure: true }).ok,
+      true,
+      `${url} 在显式开关下应通过`,
+    )
+  }
+  assert.equal(
+    checkSpeechBaseUrlSync('http://169.254.169.254', { allowLocalInsecure: true }).ok,
+    false,
+  )
+
+  const loopbackLookup = await checkSpeechBaseUrl('https://localhost', {
+    allowLocalInsecure: true,
+    lookup: async () => ['127.0.0.1', '::1'],
+  })
+  assert.equal(loopbackLookup.ok, true, '白名单回环名允许解析到严格回环地址')
+
+  for (const address of ['169.254.169.254', '10.0.0.7', '93.184.216.34']) {
+    const checked = await checkSpeechBaseUrl('https://localhost', {
+      allowLocalInsecure: true,
+      lookup: async () => [address],
+    })
+    assert.equal(checked.ok, false, `回环名解析到 ${address} 必须拒绝`)
+  }
+
+  const rejected = await assertSpeechBaseUrl('https://[::ffff:127.0.0.1]').catch(
+    (error: unknown) => error,
+  )
+  assert.ok(rejected instanceof SpeechBaseUrlError)
+  assert.equal(rejected.code, 'speech-base-url-rejected')
+})
+
+test('转写：非 2xx 取消响应体；2xx 流式读取并强制 64 KiB 上限', async () => {
+  let cancelled = false
+  const rejectedResponse = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]))
+      },
+      cancel() {
+        cancelled = true
+      },
+    }),
+    { status: 401 },
+  )
+  await assert.rejects(
+    transcribeAudio(connection(), makeWav(), {
+      fetchImpl: () => Promise.resolve(rejectedResponse),
+      resolveDns: false,
+    }),
+    (error: unknown) => error instanceof SpeechError && error.code === 'auth-failed',
+  )
+  assert.equal(cancelled, true, '非 2xx 必须取消响应体')
+
+  let oversizedCancelled = false
+  const oversized = new Response(
+    new ReadableStream({
+      start(controller) {
+        for (let index = 0; index < 64; index += 1) {
+          controller.enqueue(new Uint8Array(2048).fill(0x61))
+        }
+        controller.close()
+      },
+      cancel() {
+        oversizedCancelled = true
+      },
+    }),
+    { status: 200 },
+  )
+  await assert.rejects(
+    transcribeAudio(connection(), makeWav(), {
+      fetchImpl: () => Promise.resolve(oversized),
+      resolveDns: false,
+    }),
+    (error: unknown) => error instanceof SpeechError && error.code === 'invalid-response',
+  )
+  assert.equal(oversizedCancelled, true, '超限时必须取消剩余流')
+
+  const streamed = new Response(
+    new ReadableStream({
+      start(controller) {
+        const bytes = new TextEncoder().encode(JSON.stringify({ text: '流式结果' }))
+        // 故意切在多字节字符中间，验证流式 UTF-8 解码。
+        for (let index = 0; index < bytes.length; index += 3) {
+          controller.enqueue(bytes.subarray(index, index + 3))
+        }
+        controller.close()
+      },
+    }),
+    { status: 200 },
+  )
+  const result = await transcribeAudio(connection(), makeWav(), {
+    fetchImpl: () => Promise.resolve(streamed),
+    resolveDns: false,
+  })
+  assert.equal(result.text, '流式结果')
 })

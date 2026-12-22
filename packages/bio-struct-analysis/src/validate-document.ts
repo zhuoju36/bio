@@ -4666,8 +4666,8 @@ function checkLoadCasesCombinationsAndGravity<
         add(
           'combination-srss-non-conservative',
           `${label} 是 srss（平方和开方），但引用了${CASE_TYPE_LABELS[referencedType]}工况 ` +
-            `${JSON.stringify(caseName)}；srss 只对模态 / 反应谱结果有意义，` +
-            '对静力工况取平方和会得到没有物理意义的数。请改用 linear-add / envelope，或改引用模态 / 反应谱工况。',
+            `${JSON.stringify(caseName)}；srss 只对模态结果有意义，` +
+            '对静力工况取平方和会得到没有物理意义的数。请改用 linear-add / envelope，或改引用模态工况。',
           'error',
           subject,
         )

@@ -238,10 +238,12 @@ export function serializeSpectrumOutcome(outcome: SpectrumOutcome): SerializedSp
       ...(reactionsOversized || amplitude.reactions === undefined
         ? {}
         : { reactions: Array.from(amplitude.reactions) }),
-      ...(amplitude.reactionDofs === undefined
+      // 反力整量省略时，覆盖它范围的 DOF 清单也一并不下发：否则消费方会看到
+      // "有 reactionDofs 却没有 reactions"的半截契约。
+      ...(reactionsOversized || amplitude.reactionDofs === undefined
         ? {}
         : { reactionDofs: Array.from(amplitude.reactionDofs) }),
-      ...(amplitude.omittedReactionDofs === undefined
+      ...(reactionsOversized || amplitude.omittedReactionDofs === undefined
         ? {}
         : { omittedReactionDofs: Array.from(amplitude.omittedReactionDofs) }),
       omissions,

@@ -2832,8 +2832,46 @@ export function membersReverseRequest(
 
   try {
     service.edit((store) => {
-      // 整批整体替换：一次校验、一条命令、一次派生，撤销一次回到反转前。
-      store.updateMembersV8(updates)
+      // 整批整体替换 + 端点荷载同步：一次事务、一条命令、一次派生，撤销一次
+      // 回到反转前（ADR-0076 F-18）。
+      store.transaction('反转构件节点顺序', (inner) => {
+        inner.updateMembersV8(updates)
+        const selected = new Set(ids)
+        // 梯形线荷载的 i/j 端集度随构件端序交换；均布（无 q2 或 q2 === q）
+        // 不需要改。
+        for (const pattern of inner.patternsV8()) {
+          for (const [loadIndex, load] of pattern.loads.entries()) {
+            if (load.kind !== 'line' || !selected.has(load.member)) continue
+            if (load.q2 === undefined || load.q2 === load.q) continue
+            inner.updateLoadV7(pattern.id, loadIndex, { ...load, q: load.q2, q2: load.q })
+          }
+        }
+        // 旧文档的时程荷载锚在构件端点上，端序反转后必须把 target.end 跟着
+        // 交换；否则荷载会静默作用到另一物理端。
+        for (const loadCase of inner.cases()) {
+          if (loadCase.type !== 'time-history') continue
+          const spec = loadCase.spec
+          const loads = spec.loads
+          if (loads === undefined || loads.length === 0) continue
+          let changed = false
+          const swapped = loads.map((load) => {
+            const target = load.target
+            if (target === undefined || !selected.has(target.member)) return load
+            changed = true
+            const end: 'i' | 'j' = target.end === 'i' ? 'j' : 'i'
+            return {
+              ...load,
+              target: { ...target, end },
+            }
+          })
+          if (changed) {
+            inner.updateCase(loadCase.name, {
+              ...loadCase,
+              spec: { ...spec, loads: swapped },
+            })
+          }
+        }
+      })
     })
   } catch (error) {
     return fail([issue('members-reverse-failed', messageOf(error), 'ids')])

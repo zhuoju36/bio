@@ -15,6 +15,7 @@ import test from 'node:test'
 import { caseEntries } from '../case-commands.js'
 import { blankCombinationDraft, combinationDraftErrors } from '../combination-dialog.js'
 import { caseChoicesOf, caseNamesOf } from '../file-commands.js'
+import { t } from '../i18n.js'
 import { renderResults } from '../results.js'
 import { buildSelectedResult } from '../selected-result.js'
 import { buildResultTable } from '../tables.js'
@@ -195,6 +196,147 @@ test('组合包络缺端力 / 反力：显示 omissions 原因，不显示假零
   assert.match(node.notes.join('\n'), /求解内核未恢复约束反力/)
 })
 
+test('RSA 结点：reactionDofs 缺省且结点定位失败时不抛 TypeError', () => {
+  const result = buildSelectedResult(
+    viewOf({
+      selectionSet: { members: [], nodes: [1] },
+      nodeOrder: [2],
+    }),
+  )
+  assert.equal(result.state, 'ready')
+  assert.ok(result.problems.length > 0)
+  assert.equal(result.reactions.rows.length, 0)
+})
+
+test('RSA / 包络数值向量兼容 TypedArray', () => {
+  const spectrum = sampleResponseSpectrumCase()
+  spectrum.combined = Float64Array.from(spectrum.combined)
+  spectrum.amplitude.reactions = Float64Array.from(spectrum.amplitude.reactions)
+  spectrum.amplitude.reactionDofs = Uint32Array.from(spectrum.amplitude.reactionDofs)
+  spectrum.amplitude.omittedReactionDofs = Uint32Array.from(spectrum.amplitude.omittedReactionDofs)
+  const run = sampleRunWithResponseSpectrum()
+  run.result.cases.反应谱 = { kind: 'response-spectrum', responseSpectrum: spectrum }
+  const rsa = buildSelectedResult(
+    viewOf({ run, selectionSet: { members: [], nodes: [2] } }),
+  )
+  assert.equal(rsa.displacements.rows.length, 6)
+  assert.ok(rsa.reactions.rows.length > 0)
+
+  const base = sampleEnvelopeCombination()
+  const envelope = sampleEnvelopeCombination({
+    min: {
+      ...base.min,
+      displacements: Float64Array.from(base.min.displacements),
+      reactions: Float64Array.from(base.min.reactions),
+    },
+    max: {
+      ...base.max,
+      displacements: Float64Array.from(base.max.displacements),
+      reactions: Float64Array.from(base.max.reactions),
+    },
+  })
+  const envelopeRun = sampleRunWithResponseSpectrum()
+  envelopeRun.result.combinations.恒载加反应谱 = envelope
+  const node = buildSelectedResult(
+    viewOf({
+      run: envelopeRun,
+      resultCase: '恒载加反应谱',
+      selectionSet: { members: [], nodes: [2] },
+    }),
+  )
+  assert.equal(node.displacements.rows.length, 6)
+  assert.equal(node.problems.length, 0)
+})
+
+test('组合包络结点：零反力不显示假零表；缺位移显示 omissions 文案', () => {
+  const base = sampleEnvelopeCombination()
+  const zeroReactions = base.min.reactions.map(() => 0)
+  const zeroEnvelope = sampleEnvelopeCombination({
+    min: { ...base.min, reactions: zeroReactions },
+    max: { ...base.max, reactions: zeroReactions.map(() => 0) },
+  })
+  const zeroRun = sampleRunWithResponseSpectrum()
+  zeroRun.result.combinations.恒载加反应谱 = zeroEnvelope
+  const zero = buildSelectedResult(
+    viewOf({
+      run: zeroRun,
+      resultCase: '恒载加反应谱',
+      selectionSet: { members: [], nodes: [2] },
+    }),
+  )
+  assert.deepEqual(zero.reactions.rows, [])
+  assert.equal(zero.reactions.note, t('workbench.selected-results.no-reaction'))
+
+  const omittedEnvelope = sampleEnvelopeCombination({
+    min: { reactions: base.min.reactions, localEndForces: base.min.localEndForces },
+    max: { reactions: base.max.reactions, localEndForces: base.max.localEndForces },
+    omissions: [{ quantity: 'displacements', reason: '位移幅值未下发' }],
+  })
+  const omittedRun = sampleRunWithResponseSpectrum()
+  omittedRun.result.combinations.恒载加反应谱 = omittedEnvelope
+  const omitted = buildSelectedResult(
+    viewOf({
+      run: omittedRun,
+      resultCase: '恒载加反应谱',
+      selectionSet: { members: [], nodes: [2] },
+    }),
+  )
+  assert.deepEqual(omitted.displacements.rows, [])
+  assert.match(omitted.displacements.note, /位移幅值未下发/)
+})
+
+test('组合包络构件：cable 从 globalEndForces 读取，空段不产生 -Infinity', () => {
+  const base = sampleEnvelopeCombination()
+  const cableTable = (values) => ({
+    values,
+    offsets: [0, values.length],
+    elementIds: [101],
+    bases: ['global'],
+    types: ['cable'],
+  })
+  const envelope = sampleEnvelopeCombination({
+    min: {
+      displacements: base.min.displacements,
+      reactions: base.min.reactions,
+      globalEndForces: cableTable([1, 2, 3, 4, 5, 6]),
+    },
+    max: {
+      displacements: base.max.displacements,
+      reactions: base.max.reactions,
+      globalEndForces: cableTable([1, 2, 3, 4, 5, 10]),
+    },
+  })
+  const document = { ...sampleDocument(), members: [{ id: 1, kind: 'cable', name: '索1' }] }
+  const run = sampleRunWithResponseSpectrum()
+  run.result.combinations.恒载加反应谱 = envelope
+  const result = buildSelectedResult(
+    viewOf({ document, run, resultCase: '恒载加反应谱' }),
+  )
+  assert.deepEqual(result.problems, [])
+  assert.equal(result.surfaceRows.length, 1)
+  assert.equal(result.surfaceRows[0].maxAbs, '10')
+
+  const emptyEnvelope = sampleEnvelopeCombination({
+    min: {
+      displacements: base.min.displacements,
+      reactions: base.min.reactions,
+      globalEndForces: cableTable([]),
+    },
+    max: {
+      displacements: base.max.displacements,
+      reactions: base.max.reactions,
+      globalEndForces: cableTable([]),
+    },
+  })
+  const emptyRun = sampleRunWithResponseSpectrum()
+  emptyRun.result.combinations.恒载加反应谱 = emptyEnvelope
+  const empty = buildSelectedResult(
+    viewOf({ document, run: emptyRun, resultCase: '恒载加反应谱' }),
+  )
+  assert.equal(empty.surfaceRows.length, 1)
+  assert.equal(empty.surfaceRows[0].maxAbs, '0.000')
+})
+
 /* ───────────────────── 底栏结果表 / 选择器 / 解锁 / 导出 ───────────────────── */
 
 test('结果表：纳入 RSA 与组合包络并标注幅值 / min-max / 主控', () => {
@@ -214,6 +356,53 @@ test('结果表：纳入 RSA 与组合包络并标注幅值 / min-max / 主控',
   assert.match(envelope[3], /min .* \/ max .* · 主控/)
   assert.match(table.note, /组合包络/)
   assert.match(table.note, /反应谱工况/)
+})
+
+test('结果表：RSA 反力峰值只看平动 DOF，转动分量不参与', () => {
+  const spectrum = sampleResponseSpectrumCase()
+  spectrum.amplitude.reactions = new Array(12).fill(0)
+  spectrum.amplitude.reactions[6] = 12e3
+  spectrum.amplitude.reactions[9] = 999e3
+  spectrum.amplitude.reactionDofs = [6, 9]
+  spectrum.amplitude.omittedReactionDofs = []
+  const run = sampleRunWithResponseSpectrum()
+  run.result.cases.反应谱 = { kind: 'response-spectrum', responseSpectrum: spectrum }
+  const table = buildResultTable({ document: sampleDocument(), run, stale: false })
+  assert.equal(rowOf(table, '反应谱')[5], '12 kN')
+})
+
+test('结果表：包络 min / max 分支不重排，主控与位置列一致', () => {
+  const base = sampleEnvelopeCombination()
+  const minDisplacements = [...base.min.displacements]
+  minDisplacements[6] = -0.005
+  const envelope = sampleEnvelopeCombination({
+    min: { ...base.min, displacements: minDisplacements },
+  })
+  const run = sampleRunWithResponseSpectrum()
+  run.result.combinations.恒载加反应谱 = envelope
+  const table = buildResultTable({ document: sampleDocument(), run, stale: false })
+  const row = rowOf(table, '恒载加反应谱')
+  assert.equal(row[1], 'min 0.005 m / max 0.003 m · 主控 min')
+})
+
+test('结果表：行级备注（RSA 缺端力 / 反力原因）在构造行之后仍进入总说明', () => {
+  const spectrum = sampleResponseSpectrumCase({
+    amplitude: {
+      endForces: undefined,
+      reactions: undefined,
+      reactionDofs: [],
+      omittedReactionDofs: [],
+      omissions: [
+        { quantity: 'end-forces', reason: '内核未恢复端力' },
+        { quantity: 'reactions', reason: '内核未恢复反力' },
+      ],
+    },
+  })
+  const run = sampleRunWithResponseSpectrum()
+  run.result.cases.反应谱 = { kind: 'response-spectrum', responseSpectrum: spectrum }
+  const table = buildResultTable({ document: sampleDocument(), run, stale: false })
+  assert.match(table.note, /内核未恢复端力/)
+  assert.match(table.note, /内核未恢复反力/)
 })
 
 test('工况选择器：RSA 标「反应谱」，含 RSA 组合标「组合包络」，被拒绝组合有入口与原因', () => {
@@ -251,6 +440,24 @@ test('工况选择器：RSA 标「反应谱」，含 RSA 组合标「组合包�
   )
   assert.ok(rejected, '被拒绝组合必须在下拉里有可见入口')
   assert.match(rejected.label, /组合（未生成：反应谱只能参与 linear-add 组合）/)
+})
+
+test('工况选择器：combinations 误存为数组时不把数组下标当工况名', () => {
+  const run = sampleRunWithResponseSpectrum()
+  run.result.combinations = [sampleEnvelopeCombination()]
+  const entries = caseEntries(run, {
+    loadCases: [
+      { name: '恒载', type: 'linear-static' },
+      { name: '风载', type: 'linear-static' },
+      { name: '反应谱', type: 'response-spectrum' },
+    ],
+    loadCombinations: [],
+  })
+  assert.equal(
+    entries.some((entry) => entry.value === '0'),
+    false,
+    '数组索引不能混进工况选择器',
+  )
 })
 
 test('解锁对话框：单独列出反应谱结果与组合包络并标注幅值 / min-max 语义', () => {

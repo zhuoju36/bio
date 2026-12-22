@@ -111,8 +111,14 @@ export function serializeCaseOutcomeMaps(
   document: ProjectDocument | ProjectDocumentV8 | undefined,
   requestedCaseName?: string,
 ): SerializedCaseOutcomeMaps {
-  const modalCases: Record<string, SerializedModal> = {}
-  const bucklingCases: Record<string, SerializedBuckling> = {}
+  // 工况名是用户可写数据（ADO 文档的 loadCase 名）；普通 `{}` 上写
+  // `__proto__` 会改原型而不是加键。两张映射用无原型对象。
+  const modalCases: Record<string, SerializedModal> = Object.create(
+    null,
+  ) as Record<string, SerializedModal>
+  const bucklingCases: Record<string, SerializedBuckling> = Object.create(
+    null,
+  ) as Record<string, SerializedBuckling>
   for (const [name, outcome] of Object.entries(result.cases)) {
     if (typeof name !== 'string' || name === '') continue
     if (outcome.kind === 'modal') {

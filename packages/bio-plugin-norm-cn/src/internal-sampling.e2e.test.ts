@@ -7,7 +7,13 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION_COORDINATE, caseResultOf, runChecks } from '@building-in-one/bio-struct-analysis'
+import {
+  combineCaseResultsWithResponseSpectrum,
+  CONVENTIONS,
+  FORMAT_VERSION_COORDINATE,
+  caseResultOf,
+  runChecks,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisModel,
@@ -23,6 +29,7 @@ import type {
   ProjectDocumentV8,
   FrameSectionDef,
   SolveResult,
+  SpectrumOutcome,
   StructSolverService,
   Support,
 } from '@building-in-one/bio-struct-analysis'
@@ -503,6 +510,22 @@ function unitEndForces(options: {
   }
 }
 
+function rsaSpectrumOf(amplitude: ElementLocalEndForces): SpectrumOutcome {
+  return {
+    method: 'SRSS',
+    dampingRatio: 0.05,
+    modesUsed: 1,
+    massRatioByDir: [1, 0, 0],
+    targetMassRatio: 0.9,
+    periodRange: { min: 1, max: 1 },
+    byDirection: [],
+    combined: Float64Array.from(Array.from(amplitude.values)),
+    directionalFactors: [{ dir: 0, factor: 1 }],
+    warnings: [],
+    amplitude: { endForces: amplitude, omissions: [] },
+  }
+}
+
 function unitContext(model: AnalysisModel, result: SolveResult): CheckContext {
   return { document: UNIT_DOCUMENT, model, result, metric: () => [] }
 }
@@ -517,6 +540,48 @@ function spanCase(name: string, overrides: Partial<AnalysisCase> = {}): Analysis
   }
   return base as AnalysisCase
 }
+
+test('判据：含 RSA 包络 + 跨中均布荷载只对 S 做平衡重建，再叠加 |M| 幅值 R（F-03）', () => {
+  const staticResult: CaseResult = {
+    localEndForces: unitEndForces({ mzI: 0, mzJ: 0, vyI: (UDL * SPAN) / 2 }),
+  }
+  // 幅值表逐分量非负：原始下标 5（−mzI）与 11（mzJ）各 10 kN·m，i 端剪力下标 1 为 20 kN。
+  const amplitude = unitEndForces({ mzI: -10_000, mzJ: 10_000, vyI: 20_000 })
+  const envelope = combineCaseResultsWithResponseSpectrum(
+    { name: 'E1', kind: 'linear-add', factors: { 恒载: 1, RSA1: 1 } },
+    { staticResults: { 恒载: staticResult }, spectra: { RSA1: rsaSpectrumOf(amplitude) } },
+  )
+  const model: AnalysisModel = {
+    ...UNIT_MODEL,
+    cases: [
+      spanCase('恒载'),
+      {
+        name: 'RSA1',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        elementLoads: [],
+      } as AnalysisCase,
+    ],
+    combinations: [
+      { name: 'E1', kind: 'linear-add', factors: { 恒载: 1, RSA1: 1 } },
+    ] as readonly DocumentLoadCombination[],
+  }
+  const result: SolveResult = {
+    ...unitResult({ 恒载: staticResult }),
+    combinations: { E1: envelope },
+  }
+  const results = runChecks([steelBendingStrengthCheck], {
+    document: UNIT_DOCUMENT,
+    model,
+    result,
+    metric: () => [],
+  })
+  const envelopeResult = results.find((item) => item.caseName?.startsWith('E1'))
+  assert.ok(envelopeResult !== undefined, '含 RSA 的包络组合应产出抗弯验算结论')
+  assert.notEqual(envelopeResult.verdict, 'skipped', 'S 是平衡静力状态，不得因 min/max 端力不闭合而跳过')
+  // 静力均值 S 的跨中 |M|=qL²/8，再叠加 R 的端弯矩幅值 10 kN·m。
+  relative(envelopeResult.demand, SIMPLE_MIDSPAN + 10_000, 1e-9, 'S 跨中弯矩 + R 幅值')
+})
 
 test('判据：模型没有工况表 → skipped（不假设荷载为零）', () => {
   // 用**没有两端弯曲释放**的构件：否则会先命中"只受轴力"跳过，测不到荷载表缺失。

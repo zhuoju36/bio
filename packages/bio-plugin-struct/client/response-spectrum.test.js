@@ -203,6 +203,40 @@ test('store：含 RSA 组合是包络，变形 / 内力用 governing，应力仍
   assert.match(store.resultUnavailableReason('stress'), /不提供应力/)
 })
 
+test('store：RSA 工况点内力图给 no-force-diagram 原因，而不是「请先求解」', () => {
+  applyRsa()
+  assert.match(store.resultUnavailableReason('momentV'), /不画带符号内力图/)
+  assert.match(store.resultUnavailableReason('axial'), /不画带符号内力图/)
+})
+
+test('store：文档工况缺 type 时 caseTypeOf 回退到结果条目 kind', () => {
+  resetStore()
+  store.document = { loadCases: [{ name: '反应谱' }], loadCombinations: [] }
+  const applied = applySolutionPayload({
+    dofs: 6,
+    cases: { 反应谱: responseSpectrumEntry() },
+    combinations: {},
+  })
+  assert.equal(applied, true)
+  assert.equal(store.caseTypeOf(), 'response-spectrum')
+})
+
+test('未求解的 RSA 工况不启用「幅值 / 包络」下拉项', () => {
+  resetStore()
+  store.document = {
+    loadCases: [{ name: '反应谱', type: 'response-spectrum' }],
+    loadCombinations: [],
+  }
+  store.caseName = '反应谱'
+  const availability = store.stepAvailability()
+  assert.equal(availability.kind, 'amplitude')
+  assert.equal(availability.count, 0)
+  assert.match(availability.reason, /没有反应谱结果/)
+  const commands = createModeCommands({ store, report: () => {} })
+  assert.deepEqual(commands.options(), [])
+  assert.equal(commands.selected(), undefined)
+})
+
 test('stepAvailability：RSA 只有幅值一档，含 RSA 组合只有包络一档', () => {
   const rsa = stepAvailability({ caseType: 'response-spectrum' })
   assert.equal(rsa.kind, 'amplitude')

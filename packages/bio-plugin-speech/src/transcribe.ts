@@ -26,7 +26,55 @@ export interface SpeechTranscriptionResult {
   readonly audioSeconds: number
 }
 
-const MAX_RESPONSE_CHARS = 64 * 1024
+const MAX_RESPONSE_BYTES = 64 * 1024
+
+/**
+ * 取消不再消费的响应体，避免连接 / 内存被上游大包占住。
+ * 取消失败只影响资源回收，不覆盖已经确定的错误分类。
+ */
+async function cancelResponseBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel()
+  } catch {
+    // 忽略取消失败。
+  }
+}
+
+/**
+ * 在流式读取阶段强制 64 KiB 上限：超过上限立即取消剩余流并失败，
+ * 绝不先把整个响应缓存进内存再截断。
+ */
+async function readBoundedResponseText(response: Response): Promise<string> {
+  const reader = response.body?.getReader()
+  if (reader === undefined) return ''
+  const decoder = new TextDecoder()
+  let text = ''
+  let totalBytes = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value === undefined) continue
+      totalBytes += value.byteLength
+      if (totalBytes > MAX_RESPONSE_BYTES) {
+        try {
+          await reader.cancel()
+        } catch {
+          // 超限时取消失败不影响后续报错。
+        }
+        throw new SpeechError('invalid-response', 502, '语音识别服务返回的响应过大。')
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+    return text + decoder.decode()
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {
+      // 释放 reader 失败不应覆盖读取结果 / 错误。
+    }
+  }
+}
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) {
@@ -169,25 +217,32 @@ export async function transcribeAudio(
   }
 
   if (response.status >= 300 && response.status < 400) {
+    await cancelResponseBody(response)
     throw new SpeechError('unavailable', 502, '语音识别服务返回了重定向，已拒绝跟随。')
   }
 
   if (response.status === 401 || response.status === 403) {
+    await cancelResponseBody(response)
     throw new SpeechError('auth-failed', 502, '语音识别服务鉴权失败，请检查 API Key。')
   }
   if (response.status === 402) {
+    await cancelResponseBody(response)
     throw new SpeechError('quota-exceeded', 502, '语音识别额度不足或账号计费受限。')
   }
   if (response.status === 408 || response.status === 504) {
+    await cancelResponseBody(response)
     throw new SpeechError('timeout', 504, '语音识别服务超时，请稍后重试。')
   }
   if (response.status === 429 || response.status === 503) {
+    await cancelResponseBody(response)
     throw new SpeechError('rate-limited', 503, '语音识别服务繁忙，请稍后重试。')
   }
   if (response.status === 400 || response.status === 413 || response.status === 415) {
+    await cancelResponseBody(response)
     throw new SpeechError('invalid-audio', 400, '语音识别服务没有接受这段录音。')
   }
   if (!response.ok) {
+    await cancelResponseBody(response)
     throw new SpeechError(
       'unavailable',
       502,
@@ -197,8 +252,9 @@ export async function transcribeAudio(
 
   let responseText: string
   try {
-    responseText = (await response.text()).slice(0, MAX_RESPONSE_CHARS)
+    responseText = await readBoundedResponseText(response)
   } catch (error) {
+    if (error instanceof SpeechError) throw error
     if (callerAborted()) {
       throw new SpeechError('cancelled', 499, '语音识别已取消。', { cause: error })
     }

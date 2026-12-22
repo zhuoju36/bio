@@ -79,6 +79,37 @@ class CountingSolver implements StructSolverService {
   }
 }
 
+/** 替身求解器：返回指定类型的非线性类结果，用来验证组合守卫。 */
+class NonlinearOutcomeSolver implements StructSolverService {
+  readonly solverId = 'nonlinear-outcome'
+  readonly solverVersion = '1.0.0'
+  readonly supportedTypes: readonly string[] = []
+  readonly #kind: 'nonlinear' | 'p-delta' | 'arc-length'
+
+  constructor(kind: 'nonlinear' | 'p-delta' | 'arc-length') {
+    this.#kind = kind
+  }
+
+  async solve(): Promise<SolveResult> {
+    throw new Error('编排层应调用 solveCase，不应调用 solve()')
+  }
+
+  async solveCase(_model: AnalysisModel, caseName: string): Promise<CaseOutcome> {
+    const result: CaseResult = {
+      displacements: Float64Array.from([0, 0, 0]),
+      reactions: Float64Array.from([0, 0, 1000]),
+    }
+    if (caseName !== 'NL') return { kind: 'static', result }
+    if (this.#kind === 'nonlinear') {
+      return { kind: 'nonlinear', result, nonlinear: {} as never }
+    }
+    if (this.#kind === 'p-delta') {
+      return { kind: 'p-delta', result, pDelta: {} as never }
+    }
+    return { kind: 'arc-length', result, arcLength: {} as never }
+  }
+}
+
 /** 替身求解器：按文档工况类型返回静力 / 模态 / 反应谱结果。 */
 class MixedOutcomeSolver implements StructSolverService {
   readonly solverId = 'mixed'
@@ -144,6 +175,20 @@ function modalCase(name: string): AnalysisCase {
     name,
     type: 'modal',
     spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+  } as AnalysisCase
+}
+
+function nonlinearCase(name: string): AnalysisCase {
+  return {
+    name,
+    type: 'nonlinear-static',
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 10,
+      tolerance: 1e-6,
+      maxIterations: 20,
+      loadApplication: 'full',
+    },
   } as AnalysisCase
 }
 
@@ -517,6 +562,37 @@ test('编排：引用了失败工况的组合被跳过并说明原因（不是�
   assert.equal(result.combinations['基本组合'], undefined)
   assert.equal(result.problems['基本组合']?.code, 'combination-skipped')
   assert.match(result.problems['基本组合']?.message ?? '', /没有完成/)
+})
+
+test('编排：linear-add 拒绝非线性 / P-Δ / 弧长结果，写入 combination-skipped', async () => {
+  for (const kind of ['nonlinear', 'p-delta', 'arc-length'] as const) {
+    const result = await runAnalysis(
+      new NonlinearOutcomeSolver(kind),
+      baseModel(
+        [staticCase('A'), nonlinearCase('NL')],
+        [{ name: '组合', kind: 'linear-add', factors: { A: 1, NL: 1 } }],
+      ),
+    )
+    assert.equal(result.statuses['A'], 'finished')
+    assert.equal(result.statuses['NL'], 'finished')
+    assert.equal(result.combinations['组合'], undefined, `${kind} 不得进入线性组合结果`)
+    const problem = result.problems['组合']
+    assert.equal(problem?.code, 'combination-skipped', `${kind} 必须给出跳过诊断`)
+    assert.match(problem?.message ?? '', /linear-add/)
+  }
+})
+
+test('编排：已完成工况清理同名问题时不能删掉组合诊断', async () => {
+  const result = await runAnalysis(
+    new CountingSolver(),
+    baseModel(
+      [staticCase('同名')],
+      [{ name: '同名', kind: 'srss', factors: { 同名: 1 } }],
+    ),
+  )
+  assert.equal(result.statuses['同名'], 'finished')
+  assert.equal(result.problems['同名']?.code, 'combination-skipped')
+  assert.match(result.problems['同名']?.message ?? '', /srss|SRSS/)
 })
 
 test('编排：静力 + RSA 的 linear-add 生成包络并保留 S±R / 端力 / 反力', async () => {

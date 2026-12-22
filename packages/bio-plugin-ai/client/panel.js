@@ -292,6 +292,8 @@ export function createAssistantPanel(options = {}) {
       let busy = false
       /** 语音输入状态：idle / requesting / recording / transcribing。 */
       let voiceState = 'idle'
+      /** 语音会话代次：取消 / 重启后让旧的异步回调失效，避免状态被旧录音改写。 */
+      let voiceSessionId = 0
       /** `/api/ai/status` 的 speech 快照；null = 尚未读到。 */
       let speechStatus = null
       let voiceCapture = null
@@ -1108,6 +1110,8 @@ export function createAssistantPanel(options = {}) {
 
       function cancelVoice() {
         clearVoiceTimer()
+        // 先让当前 / 在途的语音异步链路失效，再释放 capture 与请求。
+        voiceSessionId += 1
         const capture = voiceCapture
         voiceCapture = null
         if (capture !== null) {
@@ -1140,11 +1144,17 @@ export function createAssistantPanel(options = {}) {
           return
         }
         clearVoiceError()
+        const maxDurationSeconds =
+          Number.isFinite(speechStatus?.maxDurationSeconds) &&
+          speechStatus.maxDurationSeconds > 0
+            ? speechStatus.maxDurationSeconds
+            : 120
+        const session = ++voiceSessionId
         voiceState = 'requesting'
         refreshVoiceUi()
         let capture
         try {
-          capture = createVoiceCaptureImpl({ scope: globalThis })
+          capture = createVoiceCaptureImpl({ scope: globalThis, maxDurationSeconds })
         } catch (error) {
           voiceState = 'idle'
           showVoiceError(voiceErrorMessage(error))
@@ -1154,31 +1164,31 @@ export function createAssistantPanel(options = {}) {
         voiceCapture = capture
         try {
           await capture.start()
-          if (disposed || voiceState !== 'requesting' || voiceCapture !== capture) {
-            try {
-              await capture.cancel?.()
-            } catch {
-              // 启动与取消交错时，释放失败不改变“已退出”的结果
+          if (disposed || session !== voiceSessionId || voiceCapture !== capture) {
+            // 启动期间被取消 / 新一轮录音接管：旧 capture 已由 cancelVoice 释放；
+            // 这里只做兜底，绝不把新会话的状态改回 idle。
+            if (session === voiceSessionId) {
+              try {
+                await capture.cancel?.()
+              } catch {
+                // 启动与取消交错时，释放失败不改变“已退出”的结果
+              }
+              if (voiceCapture === capture) voiceCapture = null
+              voiceState = 'idle'
+              if (!disposed) refreshVoiceUi()
             }
-            if (voiceCapture === capture) voiceCapture = null
-            voiceState = 'idle'
-            if (!disposed) refreshVoiceUi()
             return
           }
           voiceState = 'recording'
-          const maxDurationSeconds =
-            Number.isFinite(speechStatus?.maxDurationSeconds) &&
-            speechStatus.maxDurationSeconds > 0
-              ? speechStatus.maxDurationSeconds
-              : 120
           voiceTimer = setTimeout(() => {
             voiceTimer = null
-            void finishVoice()
+            if (session === voiceSessionId) void finishVoice()
           }, maxDurationSeconds * 1000)
           if (typeof voiceTimer?.unref === 'function') voiceTimer.unref()
           refreshVoiceUi()
         } catch (error) {
-          const wasCancelled = voiceState !== 'requesting'
+          // 已被取消 / 被新会话接管：状态由取消 / 新会话负责，旧失败不得覆盖。
+          if (session !== voiceSessionId) return
           try {
             await capture.cancel?.()
           } catch {
@@ -1186,7 +1196,7 @@ export function createAssistantPanel(options = {}) {
           }
           if (voiceCapture === capture) voiceCapture = null
           voiceState = 'idle'
-          if (!disposed && !wasCancelled) {
+          if (!disposed) {
             showVoiceError(voiceErrorMessage(error))
             refreshVoiceUi()
           }
@@ -1196,6 +1206,7 @@ export function createAssistantPanel(options = {}) {
       async function finishVoice() {
         if (voiceState !== 'recording') return
         clearVoiceTimer()
+        const session = voiceSessionId
         const capture = voiceCapture
         voiceCapture = null
         voiceState = 'transcribing'
@@ -1209,12 +1220,12 @@ export function createAssistantPanel(options = {}) {
         voiceAbort = abort
         try {
           const audio = await capture.finish()
-          if (disposed) return
+          if (disposed || session !== voiceSessionId) return
           if (!(audio instanceof Uint8Array) || audio.byteLength === 0) {
             throw new Error(t('ai.voice.empty'))
           }
           const result = await transcribeImpl(audio, abort.signal)
-          if (disposed) return
+          if (disposed || session !== voiceSessionId) return
           const text = typeof result?.text === 'string' ? result.text.trim() : ''
           if (text === '') {
             showVoiceError(t('ai.voice.empty'))
@@ -1223,15 +1234,18 @@ export function createAssistantPanel(options = {}) {
             clearVoiceError()
           }
         } catch (error) {
-          if (!disposed) {
+          if (!disposed && session === voiceSessionId) {
             showVoiceError(
               abort.signal.aborted ? t('ai.voice.cancelled') : voiceErrorMessage(error),
             )
           }
         } finally {
           if (voiceAbort === abort) voiceAbort = null
-          voiceState = 'idle'
-          if (!disposed) refreshVoiceUi()
+          // 取消 / 重启后旧的 finish 不得改动新会话的状态。
+          if (session === voiceSessionId) {
+            voiceState = 'idle'
+            if (!disposed) refreshVoiceUi()
+          }
         }
       }
 

@@ -122,6 +122,11 @@ function asArray(value) {
   return Array.isArray(value) ? value : []
 }
 
+/** 数值向量兼容普通数组与 TypedArray（求解器直传时可能是 Float64Array）。 */
+function isVectorLike(value) {
+  return Array.isArray(value) || ArrayBuffer.isView(value)
+}
+
 function finiteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
@@ -360,8 +365,10 @@ function derivedElementIds(view, caseResult, memberId) {
     }
   }
 
-  const table = readEndForceTable(caseResult?.localEndForces)
-  if (table !== undefined && !('problem' in table)) {
+  // 索的端力在 `globalEndForces`（节点分量）；先看局部表，再回退全局表。
+  for (const candidate of [caseResult?.localEndForces, caseResult?.globalEndForces]) {
+    const table = readEndForceTable(candidate)
+    if (table === undefined || 'problem' in table) continue
     const matches = table.segments.filter((segment) => segment.elementId === memberId)
     if (matches.length === 1) return { ids: [memberId], fallback: true }
   }
@@ -404,6 +411,16 @@ function surfaceRowsOf(segments) {
       maxAbs: displayNumber(maxAbs),
     }
   })
+}
+
+/** 多段数值里的最大绝对值；空输入返回 `0`（不返回 `-Infinity`）。 */
+function maxAbsOf(values) {
+  let maxAbs = 0
+  for (const value of values) {
+    const magnitude = Math.abs(value)
+    if (Number.isFinite(magnitude) && magnitude > maxAbs) maxAbs = magnitude
+  }
+  return maxAbs
 }
 
 /**
@@ -616,7 +633,7 @@ function nodeBlockOf(values, dofs, nodeId, kind, nodeOrder) {
   }
   const nodeCount = values.length / dofs
   let nodeIndex
-  if (Array.isArray(nodeOrder)) {
+  if (isVectorLike(nodeOrder)) {
     const found = nodeOrder.indexOf(nodeId)
     nodeIndex = found >= 0 && found < nodeCount ? found : undefined
   } else {
@@ -736,7 +753,7 @@ function nodeIndexIn(valuesLength, dofs, nodeId, nodeOrder) {
   }
   const nodeCount = valuesLength / dofs
   let index
-  if (Array.isArray(nodeOrder)) {
+  if (isVectorLike(nodeOrder)) {
     const found = nodeOrder.indexOf(nodeId)
     index = found >= 0 && found < nodeCount ? found : undefined
   } else {
@@ -772,7 +789,7 @@ function spectrumNotesOf(spectrum) {
     parts.push(`ζ=${spectrum.dampingRatio}`)
   }
   if (Number.isInteger(spectrum.modesUsed)) parts.push(`模态 ${spectrum.modesUsed} 阶`)
-  if (Array.isArray(spectrum.massRatioByDir) && spectrum.massRatioByDir.length === 3) {
+  if (isVectorLike(spectrum.massRatioByDir) && spectrum.massRatioByDir.length === 3) {
     const ratios = spectrum.massRatioByDir
       .map((value, index) => `${'XYZ'[index]}=${Number.isFinite(value) ? value : '—'}`)
       .join(' / ')
@@ -782,10 +799,16 @@ function spectrumNotesOf(spectrum) {
         : ''
     parts.push(`质量参与 ${ratios}${target}`)
   }
-  if (isRecord(spectrum.periodRange)) {
+  if (
+    isRecord(spectrum.periodRange) &&
+    typeof spectrum.periodRange.min === 'number' &&
+    Number.isFinite(spectrum.periodRange.min) &&
+    typeof spectrum.periodRange.max === 'number' &&
+    Number.isFinite(spectrum.periodRange.max)
+  ) {
     parts.push(`周期 ${spectrum.periodRange.min}–${spectrum.periodRange.max} s`)
   }
-  if (Array.isArray(spectrum.directionalFactors)) {
+  if (isVectorLike(spectrum.directionalFactors)) {
     const factors = spectrum.directionalFactors
       .filter((item) => isRecord(item))
       .map((item) => `${'XYZ'[item.dir] ?? String(item.dir)}×${item.factor}`)
@@ -795,7 +818,7 @@ function spectrumNotesOf(spectrum) {
   if (parts.length > 0) {
     notes.push(t('workbench.selected-results.spectrum-summary', { text: parts.join(' · ') }))
   }
-  if (Array.isArray(spectrum.warnings)) {
+  if (isVectorLike(spectrum.warnings)) {
     for (const warning of spectrum.warnings) {
       if (typeof warning === 'string' && warning.trim() !== '') {
         notes.push(t('workbench.selected-results.spectrum-warning', { text: warning }))
@@ -813,7 +836,10 @@ function envelopeNotesOf(envelope) {
       .filter((source) => isRecord(source))
       .map((source) => {
         const name = typeof source.name === 'string' ? source.name : '?'
-        const factor = Number.isFinite(source.factor) ? source.factor : source.factor
+        const factor =
+          typeof source.factor === 'number' && Number.isFinite(source.factor)
+            ? source.factor
+            : '?'
         return source.kind === 'response-spectrum'
           ? `${name}×${factor}（RSA）`
           : `${name}×${factor}`
@@ -926,7 +952,7 @@ function buildResponseSpectrumMemberBody(view, entry, target) {
 function buildResponseSpectrumNodeBody(spectrum, amplitude, dofs, nodeId, nodeOrder) {
   const problems = []
   const notes = []
-  const combined = Array.isArray(spectrum.combined) ? spectrum.combined : undefined
+  const combined = isVectorLike(spectrum.combined) ? spectrum.combined : undefined
   const displacements = nodeBlockOf(combined, dofs, nodeId, 'displacement', nodeOrder)
   if (displacements.problem !== undefined && displacements.missing !== true) {
     problems.push(displacements.problem)
@@ -938,19 +964,21 @@ function buildResponseSpectrumNodeBody(spectrum, amplitude, dofs, nodeId, nodeOr
   // 时按静力口径把整组 reactions 解释为模型自由度（旧形状兼容口径）。
   let reactionRows = []
   let reactionNote
-  const reactions = Array.isArray(amplitude.reactions) ? amplitude.reactions : undefined
+  const reactions = isVectorLike(amplitude.reactions) ? amplitude.reactions : undefined
   if (reactions === undefined) {
     reactionNote = omissionText(amplitude.omissions, 'reactions', 'workbench.selected-results.spectrum-no-reactions')
   } else if (!Number.isInteger(dofs) || dofs < 1) {
     problems.push(t('workbench.selected-results.bad-dofs', { dofs: String(dofs) }))
     reactionNote = t('workbench.selected-results.no-reaction-result')
   } else {
-    const reactionDofs = Array.isArray(amplitude.reactionDofs) ? amplitude.reactionDofs : null
+    const reactionDofs = isVectorLike(amplitude.reactionDofs) ? amplitude.reactionDofs : null
     if (reactionDofs === null) {
       const block = nodeBlockOf(reactions, dofs, nodeId, 'reaction', nodeOrder)
-      if (block.problem !== undefined && block.missing !== true) problems.push(block.problem)
       if (block.missing === true) {
         reactionNote = block.problem
+      } else if (block.problem !== undefined) {
+        // 越界 / 长度不对 / 非有限值时 `raw` 不存在，不能先访问 `raw.every`。
+        problems.push(block.problem)
       } else if (block.raw.every((value) => value === 0)) {
         reactionNote = t('workbench.selected-results.no-reaction')
       } else {
@@ -965,7 +993,7 @@ function buildResponseSpectrumNodeBody(spectrum, amplitude, dofs, nodeId, nodeOr
       } else {
         const valid = new Set(reactionDofs)
         const omitted = new Set(
-          Array.isArray(amplitude.omittedReactionDofs) ? amplitude.omittedReactionDofs : [],
+          isVectorLike(amplitude.omittedReactionDofs) ? amplitude.omittedReactionDofs : [],
         )
         const start = located.index * dofs
         const omittedLabels = []
@@ -1054,8 +1082,10 @@ function buildEnvelopeMemberBody(view, entry, target) {
   const minBranch = isRecord(envelope.min) ? envelope.min : null
   const maxBranch = isRecord(envelope.max) ? envelope.max : null
   const governing = isRecord(envelope.governing) ? envelope.governing : null
-  const minTable = readEndForceTable(minBranch?.localEndForces)
-  const maxTable = readEndForceTable(maxBranch?.localEndForces)
+  // 索端力是全局节点分量（`globalEndForces`）；框架/其它单元仍读局部表。
+  const forceField = target.member?.kind === 'cable' ? 'globalEndForces' : 'localEndForces'
+  const minTable = readEndForceTable(minBranch?.[forceField])
+  const maxTable = readEndForceTable(maxBranch?.[forceField])
   if (minTable === undefined || maxTable === undefined) {
     const reason = envelopeNotesOf(envelope).find((note) => /end-forces/.test(note))
     return {
@@ -1072,7 +1102,12 @@ function buildEnvelopeMemberBody(view, entry, target) {
   if ('problem' in maxTable) return { rows: [], surfaceRows: [], problems: [maxTable.problem], notes: [] }
   const derived = derivedElementIds(
     view,
-    { localEndForces: governing?.localEndForces ?? minBranch?.localEndForces ?? maxBranch?.localEndForces },
+    {
+      localEndForces:
+        governing?.localEndForces ?? minBranch?.localEndForces ?? maxBranch?.localEndForces,
+      globalEndForces:
+        governing?.globalEndForces ?? minBranch?.globalEndForces ?? maxBranch?.globalEndForces,
+    },
     target.id,
   )
   if ('problem' in derived) {
@@ -1115,11 +1150,9 @@ function buildEnvelopeMemberBody(view, entry, target) {
       elementId: minSegment.elementId,
       type: minSegment.type ?? '—',
       componentCount: String(minSegment.values.length),
+      // 空数组不能用 `Math.max(...[])`（会得到 -Infinity）；两分支取最大绝对值。
       maxAbs: displayNumber(
-        Math.max(
-          ...minSegment.values.map((value) => Math.abs(value)),
-          ...maxSegment.values.map((value) => Math.abs(value)),
-        ),
+        Math.max(maxAbsOf(minSegment.values), maxAbsOf(maxSegment.values)),
       ),
     })
   }
@@ -1129,7 +1162,7 @@ function buildEnvelopeMemberBody(view, entry, target) {
 /** 组合包络的结点块：min / max / governing 逐分量展示（并列取 max）。 */
 function envelopeNodeBlockOf(minValues, maxValues, dofs, nodeId, kind, nodeOrder) {
   const label = kind === 'reaction' ? 'reaction' : 'displacement'
-  if (!Array.isArray(minValues) || !Array.isArray(maxValues)) {
+  if (!isVectorLike(minValues) || !isVectorLike(maxValues)) {
     return {
       rows: [],
       problem: t(`workbench.selected-results.envelope-no-${kind === 'reaction' ? 'reactions' : 'displacements'}`),
@@ -1153,7 +1186,7 @@ function envelopeNodeBlockOf(minValues, maxValues, dofs, nodeId, kind, nodeOrder
   }
   const nodeCount = minValues.length / dofs
   let nodeIndex
-  if (Array.isArray(nodeOrder)) {
+  if (isVectorLike(nodeOrder)) {
     const found = nodeOrder.indexOf(nodeId)
     nodeIndex = found >= 0 && found < nodeCount ? found : undefined
   } else {
@@ -1170,6 +1203,7 @@ function envelopeNodeBlockOf(minValues, maxValues, dofs, nodeId, kind, nodeOrder
   }
   const start = nodeIndex * dofs
   const rows = []
+  const raw = []
   for (let offset = 0; offset < dofs; offset += 1) {
     const minRaw = minValues[start + offset]
     const maxRaw = maxValues[start + offset]
@@ -1186,6 +1220,7 @@ function envelopeNodeBlockOf(minValues, maxValues, dofs, nodeId, kind, nodeOrder
     }
     const low = Math.min(minRaw, maxRaw)
     const high = Math.max(minRaw, maxRaw)
+    raw.push(minRaw, maxRaw)
     const governing = Math.abs(high) >= Math.abs(low) ? 'max' : 'min'
     let formatLow
     let formatHigh
@@ -1209,7 +1244,7 @@ function envelopeNodeBlockOf(minValues, maxValues, dofs, nodeId, kind, nodeOrder
       value: formatHigh === undefined ? '' : governing === 'max' ? formatHigh : formatLow,
     })
   }
-  return { rows, problem: undefined }
+  return { rows, raw, problem: undefined }
 }
 
 function buildEnvelopeNodeBody(entry, dofs, nodeId, nodeOrder) {
@@ -1241,8 +1276,16 @@ function buildEnvelopeNodeBody(entry, dofs, nodeId, nodeOrder) {
     nodeOrder,
   )
   const problems = []
-  if (displacements.problem !== undefined && displacements.missing !== true) {
-    problems.push(displacements.problem)
+  let displacementNote = t('workbench.selected-results.envelope-node-note')
+  let displacementRows = displacements.rows
+  if (displacements.problem !== undefined) {
+    if (displacements.missing === true) {
+      const reasons = omissionReasons(envelope.omissions, 'displacements')
+      displacementNote = reasons.length > 0 ? reasons.join('；') : displacements.problem
+    } else {
+      problems.push(displacements.problem)
+    }
+    displacementRows = []
   }
   let reactionNote
   let reactionRows = reactions.rows
@@ -1254,13 +1297,16 @@ function buildEnvelopeNodeBody(entry, dofs, nodeId, nodeOrder) {
       problems.push(reactions.problem)
     }
     reactionRows = []
+  } else if (reactions.raw !== undefined && reactions.raw.every((value) => value === 0)) {
+    reactionNote = t('workbench.selected-results.no-reaction')
+    reactionRows = []
   }
   return {
     displacements: {
-      rows: displacements.rows,
+      rows: displacementRows,
       problem: displacements.problem,
       envelope: true,
-      note: t('workbench.selected-results.envelope-node-note'),
+      note: displacementNote,
     },
     reactions: {
       rows: reactionRows,

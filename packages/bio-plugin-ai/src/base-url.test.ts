@@ -78,12 +78,41 @@ test('默认拒绝回环 / 私网 / 链路本地 / 元数据 IP（https 也一�
   }
 })
 
+test('IPv6 完整解析：压缩、内嵌 IPv4 与站点本地地址 fail-closed', () => {
+  const rejected = [
+    'https://[::]',
+    'https://[0:0:0:0:0:0:0:0]',
+    'https://[0:0:0:0:0:0:0:1]',
+    'https://[::ffff:7f00:1]',
+    'https://[::ffff:192.168.1.1]',
+    'https://[::ffff:0:127.0.0.1]',
+    'https://[::7f00:1]',
+    'https://[::127.0.0.1]',
+    'https://[64:ff9b::a00:1]',
+    'https://[64:ff9b:1::a00:1]',
+    'https://[2002:a00:1::]',
+    'https://[fec0::1]',
+    'https://[fd00:0:0:0:0:0:0:1]',
+  ]
+  for (const url of rejected) {
+    const checked = checkAiBaseUrlSync(url)
+    assert.equal(checked.ok, false, `${url} 必须被拒绝`)
+  }
+  for (const url of ['https://[2606:2800:220:1::1]', 'https://[2001:4860:4860::8888]']) {
+    const checked = checkAiBaseUrlSync(url)
+    assert.equal(checked.ok, true, `${url} 应通过`)
+  }
+})
+
 test('本地开发：显式开关后才允许 http + 回环，且只限回环', () => {
   const allowed = [
     'http://127.0.0.1:8080',
     'http://127.0.0.1:8080/v1',
+    'http://127.0.1.1:8080',
     'http://localhost:8080',
+    'http://app.localhost:8080',
     'http://[::1]:8080',
+    'http://[0:0:0:0:0:0:0:1]:8080',
     'https://127.0.0.1:8443',
   ]
   for (const url of allowed) {
@@ -91,9 +120,30 @@ test('本地开发：显式开关后才允许 http + 回环，且只限回环', 
     assert.equal(checked.ok, true, `${url} 在显式开关下应通过`)
   }
   // 开关只放行回环，不会放行私网或公网 http。
-  for (const url of ['http://10.0.0.1', 'http://192.168.1.1', 'http://api.deepseek.com']) {
+  for (const url of [
+    'http://10.0.0.1',
+    'http://192.168.1.1',
+    'http://169.254.169.254',
+    'http://api.deepseek.com',
+  ]) {
     const checked = checkAiBaseUrlSync(url, { allowLocalInsecure: true })
     assert.equal(checked.ok, false, `${url} 仍必须被拒绝`)
+  }
+})
+
+test('本地开发回环名：允许解析到严格回环，仍拒绝非回环私网 / 公网', async () => {
+  const local = await checkAiBaseUrl('https://localhost', {
+    allowLocalInsecure: true,
+    lookup: async () => ['127.0.0.1', '::1'],
+  })
+  assert.equal(local.ok, true, '白名单回环名允许解析到严格回环地址')
+
+  for (const address of ['169.254.169.254', '10.0.0.7', '93.184.216.34']) {
+    const checked = await checkAiBaseUrl('https://localhost', {
+      allowLocalInsecure: true,
+      lookup: async () => [address],
+    })
+    assert.equal(checked.ok, false, `回环名解析到 ${address} 必须拒绝`)
   }
 })
 
@@ -120,11 +170,17 @@ test('isPrivateAddress：公网放行、内嵌私网拒绝', () => {
     '127.0.0.1',
     '10.1.2.3',
     '169.254.169.254',
+    '::',
     '::1',
+    '0:0:0:0:0:0:0:1',
     'fe80::1',
+    'fec0::1',
     'fd00::1',
     '::ffff:10.0.0.1',
+    '::ffff:0:127.0.0.1',
+    '::127.0.0.1',
     '64:ff9b::a00:1',
+    '64:ff9b:1::a00:1',
     '2002:7f00:1::',
   ]) {
     assert.equal(isPrivateAddress(address), true, address)

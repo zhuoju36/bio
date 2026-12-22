@@ -140,9 +140,9 @@ export function caseEntries(run, document) {
   }
   const resultNames = [
     ...Object.keys(casesRecord),
-    ...(combinations !== null && combinations !== undefined && typeof combinations === 'object'
-      ? Object.keys(combinations)
-      : []),
+    // 用已校验为普通对象的 `combinationRecord`：旧结果把 combinations 误存成
+    // 数组时，`Object.keys` 会把 "0"/"1" 数组下标当工况名混进选择器。
+    ...Object.keys(combinationRecord),
     ...rejectedCombinationNames,
   ].filter((name) => typeof name === 'string' && name !== '')
 

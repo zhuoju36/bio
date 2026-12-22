@@ -6132,7 +6132,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const hasModeOverlay = () => {
       if (store.resultView !== 'deformation') return false
       const source = activeModeSource()
-      return source !== null && source.data !== null && source.data !== undefined
+      if (source === null || source.data === null || source.data === undefined) return false
+      // `modesOmitted`（数据过大被省略）时 source.data 仍是非空对象，但不能画；
+      // 否则视口会隐藏原构形却画不出振型，留下白屏。
+      return modeSourceAvailability(source.data, source.kind) === null
     }
 
     /** 实体构件/板是否可见：变形/振型视图 + 取消显示原构形 + 有对应结果时隐藏。 */
@@ -7856,14 +7859,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     })
 
     const fillSelect = (select, items, labelOf) => {
+      const choices = Array.isArray(items) ? items : []
       select.replaceChildren()
-      for (const item of items) {
+      for (const item of choices) {
         const option = document.createElement('option')
         option.value = String(item.id)
         option.textContent = labelOf(item)
         select.append(option)
       }
-      select.disabled = items.length === 0
+      select.disabled = choices.length === 0
     }
 
     /** 同步构件类型字段；切到索时只列索截面并显示预应变。 */
@@ -7946,12 +7950,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const submitMember = async () => {
-      if (reportLocked('draw')) return
+      if (reportLocked('draw')) {
+        // 锁定拦截发生在 confirming 态时若不复位，后续点击会被 `isConfirming`
+        // 永久忽略，绘制卡死。留在当前模式、清掉本轮待建几何。
+        pendingMember = null
+        applyDrawState(continueDrawMode(drawState))
+        return
+      }
       if (drawSaving || pendingMember === null) return
       setDisplay(memberError, 'none')
       memberError.textContent = ''
       const resolved = memberEndFromLength()
-      if (resolved === undefined) return
+      if (resolved === undefined) {
+        // 长度非法 / 端点无法确定：同样不能停在 confirming。
+        pendingMember = null
+        applyDrawState(continueDrawMode(drawState))
+        return
+      }
       const startedState = drawState
       // 一次创建结束（无论成功或失败）都清掉本轮待建几何；成功留在原模式继续，
       // 失败也在原模式继续，错误交给浮窗与底部提示，不让界面卡在 confirming。
@@ -8395,7 +8410,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 报错并回到待取端点态，避免像旧模态那样卡在 confirming。
      */
     const submitLinkCreate = async () => {
-      if (reportLocked('link')) return
+      if (reportLocked('link')) {
+        pendingLinkCreate = null
+        applyDrawState(continueDrawMode(drawState))
+        return
+      }
       if (drawSaving || pendingLinkCreate === null || linkCreateParts === null) return
       const parts = linkCreateParts
       const errorBox = parts.error
@@ -8823,6 +8842,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       const limit = surfacePointLimit(mode) ?? 4
+      // 旧文档 / 手写夹具可能没有 surfaceSections；缺省按"没有面截面"处理，
+      // 不让 `.length` / 迭代抛错挡住整条绘制命令。
+      const surfaceSections = Array.isArray(project.surfaceSections) ? project.surfaceSections : []
       const dialog = window.document.createElement('div')
       dialog.className = 'bio-vdraw-dialog bio-vdraw-dialog-surface'
       applyStyle(dialog, PROPERTY_PANEL_STYLE)
@@ -8838,7 +8860,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       applyStyle(sectionSelect, INPUT_STYLE)
       fillSelect(
         sectionSelect,
-        project.surfaceSections,
+        surfaceSections,
         (item) => `#${item.id} ${item.name}`,
       )
       const behaviorSelect = window.document.createElement('select')
@@ -8862,7 +8884,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const hint = window.document.createElement('div')
       applyStyle(hint, 'margin:6px 0 0;color:var(--bio-text-dim);font-size:11px;')
       hint.textContent =
-        project.surfaceSections.length === 0 ? t('struct.viewport.surface.no-defs') : ''
+        surfaceSections.length === 0 ? t('struct.viewport.surface.no-defs') : ''
       const error = makeErrorBox()
       dialog.bioErrorBox = error
       dialog.bioShape = shape
@@ -8928,7 +8950,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** 提交面构件创建；成功 / 失败都回到待取角点态，留在原命令继续画。 */
     const submitSurface = async () => {
-      if (reportLocked('draw')) return
+      if (reportLocked('draw')) {
+        pendingSurface = null
+        applyDrawState(continueDrawMode(drawState))
+        return
+      }
       if (drawSaving || pendingSurface === null || surfaceDialog === null) return
       const dialog = surfaceDialog
       const selects = dialog.querySelectorAll('select')
@@ -9021,6 +9047,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const openAutoSurfacePanel = (found) => {
       const project = store.document
       if (project === null) return
+      const surfaceSections = Array.isArray(project.surfaceSections) ? project.surfaceSections : []
       const candidates = found.candidates
       const triangles = candidates.filter((candidate) => candidate.shape === 'triangle').length
       const quads = candidates.length - triangles
@@ -9047,7 +9074,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       applyStyle(sectionSelect, INPUT_STYLE)
       fillSelect(
         sectionSelect,
-        project.surfaceSections,
+        surfaceSections,
         (item) => `#${item.id} ${item.name}`,
       )
       const behaviorSelect = window.document.createElement('select')
@@ -9070,7 +9097,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const hint = window.document.createElement('div')
       applyStyle(hint, 'margin:6px 0 0;color:var(--bio-text-dim);font-size:11px;')
       hint.textContent =
-        project.surfaceSections.length === 0
+        surfaceSections.length === 0
           ? t('struct.viewport.surface.no-defs')
           : candidates.length > 1
             ? t('struct.viewport.auto-surface.name-hint', { count: candidates.length })

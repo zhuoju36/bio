@@ -490,7 +490,11 @@ test('drift-ratio 的 MetricSpec 与纯函数同一口径（注册表里拿到�
 })
 
 
-/* ─────────── ADR-0075：含反应谱的包络组合（min/max 两支最不利） ─────────── */
+/* ─────────── ADR-0075/0076：含反应谱的包络组合（均值 + 非负幅值保守上界） ─────────── */
+
+function displacementsOf(xBottom: number, xTop: number): Float64Array {
+  return new Float64Array([xBottom, 0, 0, 0, 0, 0, xTop, 0, 0, 0, 0, 0])
+}
 
 function envelopeOf(min: CaseResult, max: CaseResult): EnvelopeCaseResult {
   return {
@@ -506,38 +510,40 @@ function envelopeOf(min: CaseResult, max: CaseResult): EnvelopeCaseResult {
   }
 }
 
-test('drift-ratio 包络：min/max 两支分别代入并取较大值，标签区分普通组合与包络', () => {
+test('drift-ratio 包络：用静力均值 + 非负幅值上界，不能把无相位幅值直接相减', () => {
   const doc = twoStoreyDoc([], [storey(11, 0, 4)])
   const model = analysisModel(6, [
     [0, 0, 0],
     [0, 0, 4],
   ])
   const base = solveResult({
-    恒载: [0, 0, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0],
+    恒载: [0.01, 0, 0, 0, 0, 0, 0.04, 0, 0, 0, 0, 0],
   })
   const result = {
     ...base,
     combinations: {
-      C1: { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.04, 0, 0, 0, 0, 0]) },
+      C1: { displacements: displacementsOf(0.01, 0.04) },
       E1: envelopeOf(
-        { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0]) },
-        { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.06, 0, 0, 0, 0, 0]) },
+        { displacements: displacementsOf(0.005, 0.02) },
+        { displacements: displacementsOf(0.015, 0.06) },
       ),
     },
   }
   const values = valuesOf(storeyDriftRatios(doc, model, result))
   assert.deepEqual(
     values.map((value) => value.caseName),
-    ['恒载', 'C1', 'E1（包络最不利）'],
+    ['恒载', 'C1', 'E1（包络上界）'],
   )
-  const envelope = values.find((value) => value.caseName === 'E1（包络最不利）')
+  const envelope = values.find((value) => value.caseName === 'E1（包络上界）')
   assert.ok(envelope !== undefined)
-  // max(0.02, 0.06)/4 = 0.015；不是只取 governing（governing=max，同值但标签可验证）。
-  assert.equal(envelope.value, 0.015)
+  // S=(0.01, 0.04)，R=(0.005, 0.02)：
+  // |0.04-0.01| + 0.02 + 0.005 = 0.055；/4 = 0.01375。
+  // 旧的 min/max 两支直接相减只会得到 0.01125，低估幅值。
+  assert.ok(Math.abs(envelope.value - 0.01375) < 1e-12)
   assert.equal(values.some((value) => value.caseName === 'E1'), false)
 })
 
-test('drift-ratio 包络：min 支更大时也取较大值，不偏取 max', () => {
+test('drift-ratio 包络：相反相位的层间幅值不能相消为 0', () => {
   const doc = twoStoreyDoc([], [storey(11, 0, 4)])
   const model = analysisModel(6, [
     [0, 0, 0],
@@ -548,15 +554,17 @@ test('drift-ratio 包络：min 支更大时也取较大值，不偏取 max', () 
     ...base,
     combinations: {
       E1: envelopeOf(
-        { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.08, 0, 0, 0, 0, 0]) },
-        { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0]) },
+        { displacements: displacementsOf(-1, -1) },
+        { displacements: displacementsOf(1, 1) },
       ),
     },
   }
   const values = valuesOf(storeyDriftRatios(doc, model, result))
-  const envelope = values.find((value) => value.caseName === 'E1（包络最不利）')
+  const envelope = values.find((value) => value.caseName === 'E1（包络上界）')
   assert.ok(envelope !== undefined)
-  assert.equal(envelope.value, 0.02)
+  // S=0、R=1 的顶层和底层各自都有幅值；旧做法用两支位移场相减，
+  // 顶层与底层同值会得到 0。保守上界 = 0 + 1 + 1 = 2；/4 = 0.5。
+  assert.equal(envelope.value, 0.5)
 })
 
 test('drift-ratio 包络缺支位移：显式 skipped 并说明是哪一支缺失，不补零、不只用另一支', () => {
@@ -579,13 +587,65 @@ test('drift-ratio 包络缺支位移：显式 skipped 并说明是哪一支缺�
   }
   const results = storeyDriftRatios(doc, model, result)
   const envelopeValues = valuesOf(results).filter(
-    (value) => value.caseName === 'E1（包络最不利）',
+    (value) => value.caseName === 'E1（包络上界）',
   )
   assert.equal(envelopeValues.length, 0)
-  const skip = skipsOf(results).find((entry) => entry.caseName === 'E1（包络最不利）')
+  const skip = skipsOf(results).find((entry) => entry.caseName === 'E1（包络上界）')
   assert.ok(skip !== undefined)
   assert.match(skip.reason, /min 支没有位移结果/)
   assert.match(skip.reason, /包络/)
   // 普通工况不受影响。
   assert.ok(valuesOf(results).some((value) => value.caseName === '恒载'))
+})
+
+test('drift-ratio F-19：未收敛 / 跳支 / 近临界 / 弧长结果显式 skipped', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+  const base = solveResult({
+    正常: [0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0],
+  })
+  const displacements = new Float64Array([0, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0])
+  const cases = {
+    ...base.cases,
+    'NL-未收敛': {
+      kind: 'nonlinear',
+      result: { displacements },
+      nonlinear: { converged: false, snapThroughSuspected: false },
+    },
+    'NL-跳支': {
+      kind: 'nonlinear',
+      result: { displacements },
+      nonlinear: { converged: true, snapThroughSuspected: true },
+    },
+    'PD-近临界': {
+      kind: 'p-delta',
+      result: { displacements },
+      pDelta: { converged: true, nearCritical: true },
+    },
+    弧长: {
+      kind: 'arc-length',
+      result: { displacements },
+      arcLength: { converged: true, limitPointDetected: true },
+    },
+  } as unknown as SolveResult['cases']
+  const result: SolveResult = { ...base, cases }
+  const results = storeyDriftRatios(doc, model, result)
+
+  assert.deepEqual(
+    valuesOf(results).map((value) => value.caseName),
+    ['正常'],
+  )
+  for (const name of ['NL-未收敛', 'NL-跳支', 'PD-近临界', '弧长']) {
+    const skip = skipsOf(results).find((entry) => entry.caseName === name)
+    assert.ok(skip !== undefined, `${name} 应显式 skipped`)
+    assert.match(skip.reason, /非线性|P-Δ|弧长|跳支|近临界|未收敛/)
+    assert.equal(
+      valuesOf(results).some((value) => value.caseName === name),
+      false,
+      `${name} 不得产生层间位移角数值`,
+    )
+  }
 })

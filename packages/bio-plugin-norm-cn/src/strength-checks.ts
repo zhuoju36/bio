@@ -95,6 +95,7 @@ import { isRecord } from '@building-in-one/bio-sdk'
 import {
   frameAxes,
   isEnvelopeCaseResult,
+  localBasisEndForces,
   staticResultOf,
   TAPER_DEFAULT_SEGMENTS,
   TAPER_MAX_SEGMENTS,
@@ -330,9 +331,40 @@ export const steelBendingStrengthCheck: CheckSpec = {
 
       for (const task of cases) {
         const caseName = task.label
+        if (task.unusableReason !== undefined) {
+          // F-19：未收敛 / 疑似跳支 / 近临界 / 弧长法末态不是可用静力设计结果，
+          // 逐构件显式 skipped，绝不当作通过或拿去算承载力。
+          results.push(
+            skippedFor(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, target, caseName, task.unusableReason),
+          )
+          continue
+        }
+        if (task.envelopeFailure !== undefined) {
+          const skipped = skippedFor(
+            BENDING_STRENGTH_CHECK_ID,
+            BENDING_STRENGTH_CRITERION,
+            target,
+            caseName,
+            task.envelopeFailure,
+          )
+          results.push({
+            ...skipped,
+            inputs: {
+              ...skipped.inputs,
+              envelope: {
+                combination: task.name,
+                method: 'S±R',
+                branches: ['min', 'max'],
+                governingBranch: null,
+              },
+            },
+          })
+          continue
+        }
         // 包络：逐段取沿杆长（含跨内）|M| 的极值，再取利用率最大的段（控制段）。
-        // ADR-0075：含 RSA 的组合是逐分量 min/max 包络，min/max 两支分别代入
-        // 同一验算，逐构件取更不利的一支；任一支不可用就整条跳过（不拿另一支顶替）。
+        // ADR-0076：含 RSA 的组合在原始 12 元组上拆 S=(min+max)/2、R=(max-min)/2；
+        // 只对静力均值 S 做跨内平衡重建/闭合检查，再叠加非负幅值 R，
+        // 不把非平衡的 min/max 原始端力当成静力状态。
         const branchOutcomes: {
           readonly branch?: 'min' | 'max'
           readonly envelope: ReturnType<typeof segmentEnvelope>
@@ -351,17 +383,11 @@ export const steelBendingStrengthCheck: CheckSpec = {
         let envelope: ReturnType<typeof segmentEnvelope>
         let envelopeMeta: Record<string, unknown> | undefined
         if (task.envelope) {
-          const failures = branchOutcomes.filter((branch) => !branch.envelope.ok)
-          if (failures.length > 0) {
+          const only = branchOutcomes[0]
+          if (only === undefined || !only.envelope.ok) {
             const reason =
-              '含反应谱的包络组合需要 min/max 两支都可用才能取最不利：' +
-              failures
-                .map(
-                  (branch) =>
-                    `${branch.branch === 'min' ? 'min' : 'max'} 支：` +
-                    `${branch.envelope.ok === false ? branch.envelope.reason : '未知原因'}`,
-                )
-                .join('；')
+              '含反应谱的包络组合的静力均值 S 无法完成跨内平衡重建：' +
+              (only?.envelope.ok === false ? only.envelope.reason : '缺少静力均值结果')
             const skipped = skippedFor(
               BENDING_STRENGTH_CHECK_ID,
               BENDING_STRENGTH_CRITERION,
@@ -375,6 +401,7 @@ export const steelBendingStrengthCheck: CheckSpec = {
                 ...skipped.inputs,
                 envelope: {
                   combination: task.name,
+                  method: 'S±R',
                   branches: ['min', 'max'],
                   governingBranch: null,
                 },
@@ -382,29 +409,41 @@ export const steelBendingStrengthCheck: CheckSpec = {
             })
             continue
           }
-          let best = branchOutcomes[0]!
-          for (const candidate of branchOutcomes.slice(1)) {
-            const candidateEnvelope = candidate.envelope
-            const bestEnvelope = best.envelope
-            if (candidateEnvelope.ok && bestEnvelope.ok) {
-              const candidateRatio =
-                candidateEnvelope.demands[candidateEnvelope.controlIndex]?.ratio ?? -Infinity
-              const bestRatio = bestEnvelope.demands[bestEnvelope.controlIndex]?.ratio ?? -Infinity
-              if (candidateRatio > bestRatio) best = candidate
-            }
+          const amplitude = task.envelopeAmplitude
+          const withAmplitude =
+            amplitude === undefined
+              ? ({ ok: false, reason: '包络组合缺少 S/R 幅值数据，无法叠加地震幅值 R。' } as const)
+              : addEnvelopeMomentAmplitude(plan.segments, only.envelope, amplitude)
+          if (!withAmplitude.ok) {
+            const skipped = skippedFor(
+              BENDING_STRENGTH_CHECK_ID,
+              BENDING_STRENGTH_CRITERION,
+              target,
+              caseName,
+              `含反应谱的包络组合无法叠加地震幅值 R：${withAmplitude.reason}`,
+            )
+            results.push({
+              ...skipped,
+              inputs: {
+                ...skipped.inputs,
+                envelope: {
+                  combination: task.name,
+                  method: 'S±R',
+                  branches: ['min', 'max'],
+                  governingBranch: null,
+                },
+              },
+            })
+            continue
           }
-          envelope = best.envelope
+          envelope = withAmplitude
           envelopeMeta = {
             combination: task.name,
-            governingBranch: best.branch,
-            branches: branchOutcomes.map((branch) => ({
-              branch: branch.branch,
-              ok: branch.envelope.ok,
-              ratio:
-                branch.envelope.ok
-                  ? (branch.envelope.demands[branch.envelope.controlIndex]?.ratio ?? null)
-                  : null,
-            })),
+            method: 'S±R',
+            mean: 'S = (min + max) / 2（仅 S 做跨内平衡采样/闭合检查）',
+            amplitude: 'R = (max - min) / 2（非负，叠加到 |M| 包络）',
+            governingBranch: null,
+            branches: ['min', 'max'],
           }
         } else {
           const only = branchOutcomes[0]!
@@ -413,10 +452,6 @@ export const steelBendingStrengthCheck: CheckSpec = {
             continue
           }
           envelope = only.envelope
-        }
-        if (!envelope.ok) {
-          results.push(skippedFor(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, target, caseName, envelope.reason))
-          continue
         }
         const control = envelope.demands[envelope.controlIndex]
         const segment = plan.segments[envelope.controlIndex]
@@ -2103,6 +2138,81 @@ type SegmentEnvelopeResult =
   | { readonly ok: true; readonly demands: readonly SegmentDemand[]; readonly controlIndex: number }
   | { readonly ok: false; readonly reason: string }
 
+/**
+ * ADR-0076 §1：把地震幅值 R 叠加到静力均值 S 的沿杆长弯矩包络上。
+ *
+ * `base` 的 `momentMy` / `momentMz` 是 S 的 |M| 极值；每个单元叠加其端弯矩
+ * 幅值上界（两端 `|R|` 取较大者），再重算各段利用率与控制段。
+ * 只做 `|M_S| + R`（非负相加），不把 R 的符号/相位当成静力弯矩。
+ */
+function addEnvelopeMomentAmplitude(
+  segments: readonly BendingSegment[],
+  base: Extract<SegmentEnvelopeResult, { readonly ok: true }>,
+  amplitude: ReadonlyMap<number, EnvelopeMomentAmplitude>,
+): SegmentEnvelopeResult {
+  const demands: SegmentDemand[] = []
+  for (const [index, segment] of segments.entries()) {
+    const sourceDemand = base.demands[index]
+    if (sourceDemand === undefined) {
+      return {
+        ok: false,
+        reason: `内部错误：静力均值 S 的段 ${index + 1} 缺少需求记录，无法叠加 R。`,
+      }
+    }
+    const radius = amplitude.get(segment.elementId)
+    if (radius === undefined) {
+      return {
+        ok: false,
+        reason:
+          `单元 ${segment.elementId} 的包络缺少地震幅值 R（min/max 端力表缺该单元或端力段非法），` +
+          '无法形成 S±R 包络。',
+      }
+    }
+    const momentMy = sourceDemand.momentMy + radius.my
+    const momentMz = sourceDemand.momentMz + radius.mz
+    if (!Number.isFinite(momentMy) || !Number.isFinite(momentMz)) {
+      return {
+        ok: false,
+        reason:
+          `构件第 ${index + 1} 段（单元 ${segment.elementId}）叠加 R 后弯矩含 NaN / Infinity，` +
+          '无法判定。',
+      }
+    }
+    const ratioMy = momentMy / segment.capacity.my
+    const ratioMz = momentMz / segment.capacity.mz
+    if (!Number.isFinite(ratioMy) || !Number.isFinite(ratioMz)) {
+      return {
+        ok: false,
+        reason:
+          `构件第 ${index + 1} 段（单元 ${segment.elementId}）的承载力不是正的有限数` +
+          `（my=${formatNumber(segment.capacity.my)}、mz=${formatNumber(segment.capacity.mz)}）：无法算利用率。`,
+      }
+    }
+    const governingMy = ratioMy >= ratioMz
+    demands.push({
+      ...sourceDemand,
+      momentMy,
+      momentMz,
+      ratioMy,
+      ratioMz,
+      ratio: governingMy ? ratioMy : ratioMz,
+      governingAxis: governingMy ? 'my' : 'mz',
+    })
+  }
+  if (demands.length === 0) {
+    return { ok: false, reason: '构件没有任何可验算的段（memberElements 为空）：无法叠加 R。' }
+  }
+  let controlIndex = 0
+  let controlRatio = Number.NEGATIVE_INFINITY
+  for (const demand of demands) {
+    if (demand.ratio > controlRatio) {
+      controlRatio = demand.ratio
+      controlIndex = demand.index
+    }
+  }
+  return { ok: true, demands, controlIndex }
+}
+
 /** 一段、一个结果条目（工况或组合）沿杆长的弯矩极值。 */
 interface SegmentMomentResult {
   readonly my: MomentExtreme
@@ -2898,8 +3008,192 @@ interface CheckCaseEntry {
   readonly result: CaseResult
 }
 
+/** 某段包络的端弯矩地震幅值上界（N·m，非负）。 */
+interface EnvelopeMomentAmplitude {
+  readonly my: number
+  readonly mz: number
+}
+
 /**
- * 一个待验算任务：普通工况/组合只有一支；含 RSA 的包络组合有 min/max 两支。
+ * F-19：工况结果是否**不能**当作可用静力结果。
+ *
+ * 只对本来会带 `CaseResult` 的非线性类工况判定；未收敛、疑似跳支、
+ * P-Δ 近临界、弧长法末态都显式给出原因，由判据逐构件 skipped。
+ * 缺稳定性诊断字段（`undefined`）按旧内核语义保留可用性判定，
+ * 但结果来源仍按既有 `secondOrder` 路径处理（平衡自检失败则跳过）。
+ */
+function unusableStaticCaseReason(name: string, outcome: CaseOutcome): string | undefined {
+  switch (outcome.kind) {
+    case 'nonlinear': {
+      const nonlinear = outcome.nonlinear
+      if (nonlinear.converged !== true) {
+        return (
+          `工况「${name}」是非线性静力结果但未收敛（converged=${String(nonlinear.converged)}，` +
+          `loadFactor=${String(nonlinear.loadFactor)}）：不能作为设计荷载下的静力结果，` +
+          '请检查收敛/加载步后重算。'
+        )
+      }
+      if (nonlinear.snapThroughSuspected === true) {
+        return (
+          `工况「${name}」的非线性结果疑似跳支（snapThroughSuspected=true）：结果可能落在` +
+          '跳跃后的平衡分支，不能作为静力设计结果；请改用位移控制/弧长法复核，或降低荷载重算。'
+        )
+      }
+      return undefined
+    }
+    case 'p-delta': {
+      const pDelta = outcome.pDelta
+      if (pDelta.converged !== true) {
+        return (
+          `工况「${name}」的 P-Δ 结果未收敛（converged=${String(pDelta.converged)}）：` +
+          '不能作为设计荷载下的静力结果。'
+        )
+      }
+      if (pDelta.nearCritical) {
+        return (
+          `工况「${name}」的 P-Δ 结果接近临界荷载（nearCritical=true）：` +
+          '结果不可作为设计依据；请做屈曲分析或降低轴压后重算。'
+        )
+      }
+      return undefined
+    }
+    case 'arc-length':
+      return (
+        `工况「${name}」是弧长法（arc-length）结果：result 是路径末态，通常不是设计荷载下的` +
+        '静力解，也可能已越过极限点；不能当作静力设计结果，请用静力/二阶工况或按极限承载力另行验算。'
+      )
+    default:
+      return undefined
+  }
+}
+
+/**
+ * 包络组合的静力均值 S 与地震幅值 R（ADR-0076 §1）。
+ *
+ * 在**原始 12 元组**上逐分量取 `S = (min+max)/2`、`R = (max-min)/2`；
+ * 返回可直接做跨内平衡重建的 S `CaseResult`，以及每个单元端弯矩幅值上界
+ * （`|R|` 在两端取较大者，与设计插件同一保守口径）。
+ */
+function splitEnvelopeMeanEndForces(
+  name: string,
+  min: CaseResult,
+  max: CaseResult,
+):
+  | {
+      readonly ok: true
+      readonly mean: CaseResult
+      readonly amplitude: ReadonlyMap<number, EnvelopeMomentAmplitude>
+    }
+  | { readonly ok: false; readonly reason: string } {
+  const minLocal = localBasisEndForces(min)
+  const maxLocal = localBasisEndForces(max)
+  if (minLocal.table === undefined || maxLocal.table === undefined) {
+    const missing =
+      minLocal.table === undefined
+        ? `min 支缺少局部端力：${minLocal.missing ?? '没有局部端力'}`
+        : `max 支缺少局部端力：${maxLocal.missing ?? '没有局部端力'}`
+    return {
+      ok: false,
+      reason:
+        `含反应谱的包络组合「${name}」无法拆分 S/R：${missing}（不按 0 补，也不拿另一支顶替）。`,
+    }
+  }
+  const minTable = minLocal.table
+  const maxTable = maxLocal.table
+  const maxIndexById = new Map<number, number>()
+  for (let index = 0; index < maxTable.elementIds.length; index++) {
+    maxIndexById.set(maxTable.elementIds[index]!, index)
+  }
+  const values = new Float64Array(minTable.values.length)
+  const amplitude = new Map<number, EnvelopeMomentAmplitude>()
+  const radius = new Array<number>(12)
+  for (let index = 0; index < minTable.elementIds.length; index++) {
+    const elementId = minTable.elementIds[index]!
+    const maxIndex = maxIndexById.get(elementId)
+    if (maxIndex === undefined) {
+      return {
+        ok: false,
+        reason: `含反应谱的包络组合「${name}」的 max 支缺少单元 ${elementId} 的局部端力，无法逐分量拆分 S/R。`,
+      }
+    }
+    const minStart = minTable.offsets[index]
+    const minEnd = minTable.offsets[index + 1]
+    const maxStart = maxTable.offsets[maxIndex]
+    const maxEnd = maxTable.offsets[maxIndex + 1]
+    if (
+      minStart === undefined ||
+      minEnd === undefined ||
+      maxStart === undefined ||
+      maxEnd === undefined
+    ) {
+      return { ok: false, reason: `单元 ${elementId} 的端力段偏移缺失，无法拆分 S/R。` }
+    }
+    if (minEnd - minStart !== 12 || maxEnd - maxStart !== 12) {
+      return {
+        ok: false,
+        reason:
+          `单元 ${elementId} 的端力段长不是 12（min=${minEnd - minStart}，max=${maxEnd - maxStart}）：` +
+          '无法按 12 元组逐分量拆分 S/R。',
+      }
+    }
+    for (let component = 0; component < 12; component++) {
+      const low = minTable.values[minStart + component]
+      const high = maxTable.values[maxStart + component]
+      if (
+        low === undefined ||
+        high === undefined ||
+        !Number.isFinite(low) ||
+        !Number.isFinite(high)
+      ) {
+        return {
+          ok: false,
+          reason: `单元 ${elementId} 的端力第 ${component} 个分量不是有限数，无法拆分 S/R。`,
+        }
+      }
+      if (high < low) {
+        return {
+          ok: false,
+          reason:
+            `单元 ${elementId} 的端力第 ${component} 个分量 max=${high} < min=${low}：` +
+            '不是 combineCaseResultsWithResponseSpectrum 生成的 S±R 包络，无法拆分 R ≥ 0。',
+        }
+      }
+      values[minStart + component] = (low + high) / 2
+      radius[component] = (high - low) / 2
+    }
+    amplitude.set(elementId, {
+      // 与 stress.ts 同口径：i 端 M_y = −values[4]、M_z = −values[5]；
+      // j 端 M_y = +values[10]、M_z = +values[11]。比较只用绝对值。
+      my: Math.max(Math.abs(radius[4] ?? 0), Math.abs(radius[10] ?? 0)),
+      mz: Math.max(Math.abs(radius[5] ?? 0), Math.abs(radius[11] ?? 0)),
+    })
+  }
+  if (minTable.elementIds.length !== maxTable.elementIds.length) {
+    return {
+      ok: false,
+      reason:
+        `含反应谱的包络组合「${name}」的 min 支有 ${minTable.elementIds.length} 个单元、` +
+        `max 支有 ${maxTable.elementIds.length} 个：端力表布局不一致，无法逐分量拆分 S/R。`,
+    }
+  }
+  return {
+    ok: true,
+    mean: {
+      localEndForces: {
+        values,
+        offsets: minTable.offsets,
+        elementIds: minTable.elementIds,
+        bases: minTable.bases,
+        types: minTable.types,
+      },
+    },
+    amplitude,
+  }
+}
+
+/**
+ * 一个待验算任务：普通工况/组合只有一支；含 RSA 的包络组合用拆出的
+ * 静力均值 S 作为唯一一支，并附带地震幅值 R。
  *
  * `name` 是结果/模型里的原名（给 `combinationOf` / `tableOf` 查模型用的），
  * `label` 是写进判据结果 `caseName` 的显示标签——包络组合带上“包络最不利”
@@ -2910,6 +3204,12 @@ interface CheckCaseTask {
   readonly kind: 'case' | 'combination'
   readonly label: string
   readonly envelope: boolean
+  /** 不可用静力结果的原因（未收敛 / 跳支 / 近临界 / 弧长法）。 */
+  readonly unusableReason?: string
+  /** 包络无法拆分 S/R 的原因。 */
+  readonly envelopeFailure?: string
+  /** 包络组合每个单元端弯矩的地震幅值上界。 */
+  readonly envelopeAmplitude?: ReadonlyMap<number, EnvelopeMomentAmplitude>
   readonly branches: readonly {
     readonly branch?: 'min' | 'max'
     readonly result: CaseResult
@@ -2927,7 +3227,20 @@ function caseEntries(result: CheckContext['result']): readonly CheckCaseTask[] {
   const cases: unknown = result.cases
   if (isRecord(cases)) {
     for (const [name, outcome] of Object.entries(cases)) {
-      const staticResult = staticResultOf(outcome as CaseOutcome)
+      const caseOutcome = outcome as CaseOutcome
+      const unusableReason = unusableStaticCaseReason(name, caseOutcome)
+      if (unusableReason !== undefined) {
+        tasks.push({
+          name,
+          kind: 'case',
+          label: name,
+          envelope: false,
+          unusableReason,
+          branches: [],
+        })
+        continue
+      }
+      const staticResult = staticResultOf(caseOutcome)
       if (staticResult !== undefined) {
         tasks.push({
           name,
@@ -2944,17 +3257,27 @@ function caseEntries(result: CheckContext['result']): readonly CheckCaseTask[] {
     for (const [name, combination] of Object.entries(combinations)) {
       if (!isRecord(combination)) continue
       if (isEnvelopeCaseResult(combination)) {
-        // ADR-0075：含 RSA 的组合是逐分量 min/max 包络；两支分别代入现有
-        // 验算，再逐构件取更不利的一支（见 bending 判据循环）。
+        // ADR-0076 §1：含 RSA 的组合是逐分量 S±R，不能把 min/max 原始端力
+        // 直接送进跨内平衡检查；只在静力均值 S 上重建，再叠加非负幅值 R。
+        const split = splitEnvelopeMeanEndForces(name, combination.min, combination.max)
+        if (!split.ok) {
+          tasks.push({
+            name,
+            kind: 'combination',
+            label: `${name}（包络最不利）`,
+            envelope: true,
+            envelopeFailure: split.reason,
+            branches: [],
+          })
+          continue
+        }
         tasks.push({
           name,
           kind: 'combination',
           label: `${name}（包络最不利）`,
           envelope: true,
-          branches: [
-            { branch: 'min', result: combination.min },
-            { branch: 'max', result: combination.max },
-          ],
+          envelopeAmplitude: split.amplitude,
+          branches: [{ result: split.mean }],
         })
         continue
       }

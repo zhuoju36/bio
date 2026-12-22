@@ -5,11 +5,8 @@ import { ConcreteDesignError, runConcreteDesign } from './design.ts'
 import { emptySidecar } from './sidecar.ts'
 import { defaultPreferences } from './preferences.ts'
 import {
-  C1_BEAM,
-  C1_COLUMN,
-  C2_BEAM,
-  C2_COLUMN,
   fakeAnalysis,
+  testAmplitudeEnvelopeRun,
   testDocument,
   testEnvelopeRun,
   testRun,
@@ -229,58 +226,53 @@ test('边界：覆盖项 b/h 只给一个或显式 null 时，另一个回落到
 })
 
 
-/* ─────────────── ADR-0075：含反应谱的包络组合（min/max 两支最不利） ─────────────── */
+/* ─────────── ADR-0076：含反应谱的包络组合（真实 S±R，只对 S 做静力采样） ─────────── */
 
-test('包络组合：min/max 两支分别验算，逐判据取更不利；普通组合不回归', () => {
+const ZERO_BEAM: LocalTuple = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+/** 非平衡 RSA 幅值：只在 i 端有剪力、j 端为 0；只有拆出 S 后才能闭合采样。 */
+const NON_EQUILIBRIUM_AMPLITUDE_COLUMN: LocalTuple = [0, 2e3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+/** S（C1 柱）为 N=−800 kN、Mx=300 kN·m；幅值 N=100 kN、Mx=50 kN·m。 */
+const CORNER_AMPLITUDE_COLUMN: LocalTuple = [100e3, 0, 0, 0, 0, 50e3, 100e3, 0, 0, 0, 0, 50e3]
+/** 一个压力较小、弯矩较小的静力状态：N=−100 kN、Mx=50 kN·m。 */
+const LIGHT_COLUMN: LocalTuple = [100e3, 0, 0, 0, 0, -50e3, -100e3, 0, 0, 0, 0, 50e3]
+/** 幅值 N=300 kN、Mx=0：使 max 角点变成轴心受拉、min 角点仍是偏心受压。 */
+const TENSION_CORNER_AMPLITUDE_COLUMN: LocalTuple = [300e3, 0, 0, 0, 0, 0, 300e3, 0, 0, 0, 0, 0]
+
+test('包络组合（真实 S±R）：静力均值 S 通过闭合采样，不把非平衡 min/max 当静力状态', () => {
   const document = testDocument({ combinations: ['C1', 'C2', 'E1'] })
   const result = runConcreteDesign(
-    fakeAnalysis({ document, run: testEnvelopeRun() }),
+    fakeAnalysis({
+      document,
+      run: testAmplitudeEnvelopeRun({
+        amplitude: { column: NON_EQUILIBRIUM_AMPLITUDE_COLUMN, beam: ZERO_BEAM },
+      }),
+    }),
     state(),
   )
   assert.deepEqual([...result.combinations].sort(), ['C1', 'C2', 'E1'])
   const column = result.members.find((member) => member.memberId === 1)
   assert.ok(column !== undefined)
-  const normalC1 = column.stations[0]?.combinations.find(
-    (combination) => combination.combination === 'C1',
-  )
-  const normalC2 = column.stations[0]?.combinations.find(
-    (combination) => combination.combination === 'C2',
-  )
   const envelope = column.stations[0]?.combinations.find(
     (combination) => combination.combination === 'E1',
   )
-  assert.ok(normalC1 !== undefined && normalC2 !== undefined && envelope !== undefined)
-  assert.equal(normalC1.combinationKind, 'static')
-  assert.equal(normalC2.combinationKind, 'static')
+  assert.ok(envelope !== undefined, 'S 是平衡静力状态，包络组合应产出验算结果')
   assert.equal(envelope.combinationKind, 'envelope')
-  // 柱在 C1 支的 D/C 更大 → 包络控制支应为 min，不能只看 max。
-  const c1Check = normalC1.checks.find((check) => check.id === 'gb50010-2010.6.2.17')
-  const c2Check = normalC2.checks.find((check) => check.id === 'gb50010-2010.6.2.17')
-  const envelopeCheck = envelope.checks.find((check) => check.id === 'gb50010-2010.6.2.17')
-  assert.ok(c1Check !== undefined && c2Check !== undefined && envelopeCheck !== undefined)
-  assert.equal(envelope.envelopeBranch, 'min')
-  assert.equal(envelopeCheck.envelopeBranch, 'min')
-  assert.ok((envelopeCheck.dc ?? 0) >= (c1Check.dc ?? 0))
-  assert.ok((envelopeCheck.dc ?? 0) >= (c2Check.dc ?? 0))
-  const meta = envelopeCheck.inputs['envelope'] as
-    | { readonly governingBranch?: string; readonly branches?: readonly { readonly branch: string }[] }
-    | undefined
-  assert.equal(meta?.governingBranch, 'min')
-  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
-  // 所需配筋取两支最大值，不悄悄只取控制支。
-  assert.ok((envelope.asRequired ?? 0) >= Math.max(normalC1.asRequired ?? 0, normalC2.asRequired ?? 0) - 1e-12)
-  assert.ok((envelope.asvRequired ?? 0) >= Math.max(normalC1.asvRequired ?? 0, normalC2.asvRequired ?? 0) - 1e-12)
+  assert.ok(envelope.checks.length > 0)
+  assert.notEqual(envelope.dc, null, '不应因 min/max 端力不闭合而整条跳过')
+  assert.equal(
+    column.warnings.some((warning) => warning.includes('组合 E1') && warning.includes('不自洽')),
+    false,
+  )
   assert.ok(result.notes.some((note) => note.includes('包络组合（ADR-0075）')))
 })
 
-test('包络组合：max 支更不利时控制项标为 max', () => {
+test('包络组合控制角点：N 取 S_N±R_N，弯矩取 |S_M|+R_M', () => {
   const document = testDocument({ combinations: ['C1', 'C2', 'E1'] })
   const result = runConcreteDesign(
     fakeAnalysis({
       document,
-      run: testEnvelopeRun({
-        min: { column: C2_COLUMN, beam: C2_BEAM },
-        max: { column: C1_COLUMN, beam: C1_BEAM },
+      run: testAmplitudeEnvelopeRun({
+        amplitude: { column: CORNER_AMPLITUDE_COLUMN, beam: ZERO_BEAM },
       }),
     }),
     state(),
@@ -291,9 +283,63 @@ test('包络组合：max 支更不利时控制项标为 max', () => {
     (combination) => combination.combination === 'E1',
   )
   assert.ok(envelope !== undefined)
+  const eccentric = envelope.checks.filter((check) => check.id === 'gb50010-2010.6.2.17')
+  assert.ok(eccentric.length > 0)
+  for (const check of eccentric) {
+    assert.equal(check.inputs['M'], 350e3)
+  }
+  const check = eccentric[0]!
+  const meta = check.inputs['envelope'] as
+    | {
+        readonly governingBranch?: string
+        readonly branches?: readonly {
+          readonly branch: string
+          readonly N?: number
+          readonly Mx?: number
+        }[]
+      }
+    | undefined
+  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
+  assert.equal(meta?.governingBranch, check.envelopeBranch)
+  // 两个角点都通过了 |M|=|S_M|+R_M 的弯矩包络：旧 min/max 支在
+  // N=−900 kN 上只有 M=250 kN·m，会漏掉这个压缩+最大弯矩角点。
+  const minBranch = meta?.branches?.find((branch) => branch.branch === 'min')
+  const maxBranch = meta?.branches?.find((branch) => branch.branch === 'max')
+  assert.equal(minBranch?.N, -900e3)
+  assert.equal(maxBranch?.N, -700e3)
+  assert.equal(Math.abs(minBranch?.Mx ?? 0), 350e3)
+  assert.equal(Math.abs(maxBranch?.Mx ?? 0), 350e3)
+})
+
+test('包络合并：一支因轴力变拉而 skipped、另一支通过 → 主导支取 skipped（失败>跳过>通过）', () => {
+  const document = testDocument({ combinations: ['C1', 'C2', 'E1'] })
+  const result = runConcreteDesign(
+    fakeAnalysis({
+      document,
+      run: testAmplitudeEnvelopeRun({
+        staticTuples: { column: LIGHT_COLUMN, beam: ZERO_BEAM },
+        amplitude: { column: TENSION_CORNER_AMPLITUDE_COLUMN, beam: ZERO_BEAM },
+      }),
+    }),
+    state(),
+  )
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  const envelope = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'E1',
+  )
+  assert.ok(envelope !== undefined)
+  const skip = envelope.checks.find((check) => check.id === 'concrete.column-tension')
+  assert.ok(skip !== undefined, '轴心受拉的 max 角点应产出显式 skipped 结论')
+  assert.equal(skip.status, 'skipped')
+  assert.equal(skip.envelopeBranch, 'max')
+  // 另一支（min 角点，偏心受压）有通过/失败的实质判据，但主导支应按严重度取 skipped。
   assert.equal(envelope.envelopeBranch, 'max')
-  const check = envelope.checks.find((item) => item.id === 'gb50010-2010.6.2.17')
-  assert.equal(check?.envelopeBranch, 'max')
+  const compressionChecks = envelope.checks.filter(
+    (check) => check.id === 'gb50010-2010.6.2.17',
+  )
+  assert.ok(compressionChecks.length > 0, '压缩角点的验算结论也必须保留（判据取并集）')
+  assert.equal(compressionChecks[0]?.envelopeBranch, 'min')
 })
 
 test('包络组合缺支端力：整条组合显式跳过并给原因，不补零、不拿另一支顶替', () => {

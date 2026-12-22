@@ -34,9 +34,14 @@ import {
 } from '@building-in-one/bio-viewport'
 import { installDerivedWarnings } from './link.js'
 import { installLockMirror } from './lock-guard.js'
-import { RESULT_VIEWS, isLoadDirectionFilter } from './loads.js'
+import { RESULT_VIEWS, isForceView, isLoadDirectionFilter } from './loads.js'
 import { resolveLoadPatternSelection } from './load-patterns.js'
-import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
+import {
+  modeCount,
+  modeSourceAvailability,
+  normalizeBuckling,
+  normalizeModal,
+} from './mode.js'
 import {
   stepAvailability as stepAvailabilityOf,
   timeHistoryFramesOf,
@@ -2161,7 +2166,12 @@ export const store = {
       if (this.solution === null) return false
       // 独立反应谱工况没有带符号变形（ADR-0075）：不画缩放变形。
       if (responseSpectrum !== null) return false
-      if (this.activeModeKind() !== null) return modeCount(this.activeModeData()) > 0
+      const modeKind = this.activeModeKind()
+      if (modeKind !== null) {
+        // `modeCount > 0` 只说明有频率/因子；`modesOmitted` 时没有可画振型，
+        // 必须按同一份可用性判据（与结果步下拉 / 视口共用）判定。
+        return modeSourceAvailability(this.activeModeData(), modeKind) === null
+      }
       if (envelope !== null) {
         // 组合包络的变形用 governing 支（逐分量取最不利）。
         return isRecord(envelope.governing) && envelope.governing.displacements !== undefined
@@ -2181,6 +2191,13 @@ export const store = {
    * @returns {string|null}
    */
   resultUnavailableReason(view = this.resultView) {
+    if (view === 'deformation') {
+      const modeKind = this.activeModeKind()
+      if (modeKind !== null) {
+        const reason = modeSourceAvailability(this.activeModeData(), modeKind)
+        if (reason !== null) return reason
+      }
+    }
     const responseSpectrum = this.activeResponseSpectrum()
     const envelope = this.activeEnvelope()
     if (responseSpectrum !== null) {
@@ -2188,6 +2205,7 @@ export const store = {
       if (view === 'stress' || view === 'frameStress') {
         return t('struct.result.reason.response-spectrum-no-stress')
       }
+      if (isForceView(view)) return t('struct.viewport.spectrum.no-force-diagram')
     }
     if (envelope !== null && (view === 'stress' || view === 'frameStress')) {
       return t('struct.result.reason.envelope-no-stress')
@@ -2626,7 +2644,9 @@ export const store = {
     if (Array.isArray(cases)) {
       for (const loadCase of cases) {
         if (isRecord(loadCase) && loadCase.name === name) {
-          return typeof loadCase.type === 'string' ? loadCase.type : null
+          // 文档条目缺 `type`（旧文档 / 手写夹具）时不要提前返回 null：继续按
+          // 结果条目的 kind 回退，否则类型判断与结果本身脱节。
+          if (typeof loadCase.type === 'string' && loadCase.type !== '') return loadCase.type
         }
       }
     }
@@ -2666,6 +2686,7 @@ export const store = {
       modal: this.modal,
       buckling: this.buckling,
       nonlinearSteps: this.activeNonlinearSteps(),
+      responseSpectrum: this.activeResponseSpectrum(),
     })
   },
 
@@ -2899,6 +2920,7 @@ const VIEWPORT_KINDS = new Set(['member', 'node', 'link'])
  */
 export function applySelectRequest(detail) {
   if (detail === null || typeof detail !== 'object') return false
+  const kind = typeof detail.kind === 'string' ? detail.kind : undefined
 
   // 集合形态优先（工作台点「截面」要一次选中使用它的全部构件）。
   // `members`/`nodes` 同时给时按 replace 一次落地；主选中 = `id`（若给且
@@ -2914,7 +2936,9 @@ export function applySelectRequest(detail) {
         : normalizeSelectionIds(detail.nodes).filter((id) => !hiddenNodes.has(id))
     const id = Number(detail.id)
     const ordered =
-      Number.isInteger(id) && members.includes(id)
+      // 只选结点时不要把构件重排（主选中是结点，构件顺序没有意义，重排还会
+      // 让表格/画布看到与请求不同的成员顺序）。
+      kind !== 'node' && Number.isInteger(id) && members.includes(id)
         ? [...members.filter((memberId) => memberId !== id), id]
         : members
     store.selectMany({ members: ordered, nodes }, { mode: 'replace' })
@@ -2922,7 +2946,6 @@ export function applySelectRequest(detail) {
     return true
   }
 
-  const kind = typeof detail.kind === 'string' ? detail.kind : undefined
   if (kind === undefined || !VIEWPORT_KINDS.has(kind)) return false
   const id = Number(detail.id)
   if (!Number.isInteger(id) || id <= 0) return false

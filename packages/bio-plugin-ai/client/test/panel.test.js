@@ -2485,3 +2485,51 @@ test('语音输入：未配置 / 未装配识别能力时按钮禁用并说明�
   assert.equal(voiceButton.title, '未配置语音识别 API Key。')
   unmount()
 })
+
+test('语音输入：取消后立即重启，旧的异步启动结果不得重置新录音状态', async () => {
+  let resolveFirst
+  const firstStart = new Promise((resolve) => {
+    resolveFirst = resolve
+  })
+  let created = 0
+  const { container, unmount } = voiceMount({
+    fixture: {
+      calls: { start: 0, finish: 0, cancel: 0 },
+      createVoiceCapture: () => {
+        created += 1
+        const index = created
+        return {
+          async start() {
+            if (index === 1) return firstStart
+          },
+          async finish() {
+            return new Uint8Array([1, 2, 3])
+          },
+          async cancel() {},
+        }
+      },
+    },
+  })
+  await flush()
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const voiceButton = findByClass(container, 'bio-ai-voice-btn')[0]
+
+  click(voiceButton)
+  await flush()
+  assert.equal(voiceButton.dataset['state'], 'requesting')
+  input.dispatch('keydown', { key: 'Escape', target: input })
+  await flush()
+  assert.equal(voiceButton.dataset['state'], 'idle')
+
+  // 取消后立即开始新会话；新会话已进入 recording。
+  click(voiceButton)
+  await flush()
+  assert.equal(voiceButton.dataset['state'], 'recording')
+
+  // 旧会话的 start 此时才 resolve；它不得把新会话状态改回 idle / requesting。
+  resolveFirst()
+  await flush()
+  assert.equal(voiceButton.dataset['state'], 'recording')
+  assert.equal(voiceButton.textContent, translate('zh-CN', 'ai.voice.stop'))
+  unmount()
+})

@@ -60,7 +60,10 @@ export function serializeNonlinearSteps(
     options.maxScalars !== undefined && Number.isFinite(options.maxScalars) && options.maxScalars >= 0
       ? options.maxScalars
       : NONLINEAR_STEPS_MAX_SCALARS
-  const out: Record<string, SerializedNonlinearSteps> = {}
+  // 工况名是用户可写数据；用无原型对象防止 `__proto__` 键污染。
+  const out: Record<string, SerializedNonlinearSteps> = Object.create(
+    null,
+  ) as Record<string, SerializedNonlinearSteps>
   for (const [name, outcome] of Object.entries(result.cases)) {
     if (typeof name !== 'string' || name === '') continue
     if (outcome.kind !== 'nonlinear') continue

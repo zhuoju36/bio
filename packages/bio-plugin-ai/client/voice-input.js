@@ -86,10 +86,11 @@ function stopTracks(stream) {
   }
 }
 
-async function blobToWav(blob, scope) {
+export async function blobToWav(blob, scope, maxDurationSeconds = VOICE_MAX_SECONDS) {
   const AudioCtx = scope.AudioContext ?? scope.webkitAudioContext
   const OfflineCtx = scope.OfflineAudioContext ?? scope.webkitOfflineAudioContext
   const arrayBuffer = await blob.arrayBuffer()
+  if (arrayBuffer.byteLength === 0) throw new Error('没有录到声音（录音数据为空）')
   const audioCtx = new AudioCtx()
   let decoded
   let mono
@@ -117,15 +118,24 @@ async function blobToWav(blob, scope) {
   }
   if (mono === undefined) throw new Error('录音解码失败')
 
-  const frameCount = Math.max(1, Math.ceil((mono.duration || 0) * VOICE_SAMPLE_RATE))
+  // 自动停止计时器可能与录音收尾有几毫秒抖动；按 maxDurationSeconds 在最前
+  // 端截断采样点数，保证送出的 WAV 时长不超过服务端上限。
+  const safeMaxSeconds =
+    Number.isFinite(maxDurationSeconds) && maxDurationSeconds > 0
+      ? maxDurationSeconds
+      : VOICE_MAX_SECONDS
+  const maxFrames = Math.max(1, Math.floor(safeMaxSeconds * VOICE_SAMPLE_RATE))
+  const wantedFrames = Math.max(1, Math.ceil((mono.duration || 0) * VOICE_SAMPLE_RATE))
+  const frameCount = Math.min(wantedFrames, maxFrames)
   const offline = new OfflineCtx(1, frameCount, VOICE_SAMPLE_RATE)
   const source = offline.createBufferSource()
   source.buffer = mono
   source.connect(offline.destination)
   source.start(0)
   const rendered = await offline.startRendering()
-  const samples = rendered.getChannelData(0)
+  let samples = rendered.getChannelData(0)
   if (samples.length === 0) throw new Error('没有录到声音')
+  if (samples.length > maxFrames) samples = samples.subarray(0, maxFrames)
   return encodeWav16(samples, VOICE_SAMPLE_RATE)
 }
 
@@ -135,7 +145,10 @@ async function blobToWav(blob, scope) {
  * 每次录音创建一条新 capture；`finish()` 停止麦克风并返回 WAV 字节，`cancel()`
  * 丢弃本次录音并释放轨道。两条路径都必须能处理用户中途关面板/切页。
  */
-export function createBrowserVoiceCapture({ scope = globalThis } = {}) {
+export function createBrowserVoiceCapture({
+  scope = globalThis,
+  maxDurationSeconds = VOICE_MAX_SECONDS,
+} = {}) {
   let stream = null
   let recorder = null
   let chunks = []
@@ -144,10 +157,20 @@ export function createBrowserVoiceCapture({ scope = globalThis } = {}) {
   let stopPromise = null
   let recorderError = null
   let cancelled = false
+  let starting = false
+  let finishing = false
+  /** 每次 start 递增；cancel 或新一轮 start 会让旧异步链路失效。 */
+  let sessionToken = 0
 
   const ensureRecorder = () => {
     if (recorder === null) throw new Error('麦克风尚未开始录音')
     return recorder
+  }
+
+  const resetStop = () => {
+    stopPromise = null
+    stopResolve = null
+    stopReject = null
   }
 
   return {
@@ -155,12 +178,18 @@ export function createBrowserVoiceCapture({ scope = globalThis } = {}) {
       if (!isVoiceCaptureSupported(scope)) {
         throw new Error('当前浏览器不支持语音录音')
       }
+      // 阻止重入：已有录音 / 正在申请麦克风时不再发起第二条流。
+      if (starting || recorder !== null || stream !== null || stopPromise !== null) {
+        throw new Error('录音已开始')
+      }
+      const token = ++sessionToken
+      starting = true
       cancelled = false
       recorderError = null
       chunks = []
-      const mediaDevices = scope.navigator.mediaDevices
+      let acquired = null
       try {
-        stream = await mediaDevices.getUserMedia({
+        acquired = await scope.navigator.mediaDevices.getUserMedia({
           audio: {
             channelCount: 1,
             echoCancellation: true,
@@ -169,14 +198,17 @@ export function createBrowserVoiceCapture({ scope = globalThis } = {}) {
           },
         })
       } catch (error) {
-        stream = null
+        if (token === sessionToken) starting = false
         throw error
       }
-      if (cancelled) {
-        stopTracks(stream)
-        stream = null
+      // 等待授权期间被取消或已被新一轮 start 取代：释放这条流，绝不挂到共享状态。
+      if (token !== sessionToken || cancelled) {
+        stopTracks(acquired)
+        if (token === sessionToken) starting = false
         throw new Error('录音已取消')
       }
+      starting = false
+      stream = acquired
       try {
         const mimeType = pickMimeType(scope)
         const options = mimeType === '' ? undefined : { mimeType }
@@ -197,6 +229,10 @@ export function createBrowserVoiceCapture({ scope = globalThis } = {}) {
         })
         recorder.addEventListener('error', (event) => {
           recorderError = event?.error ?? new Error('录音失败')
+          // MediaRecorder 出错会自己停止，但不会释放麦克风；这里立即停轨，
+          // 不让下一次录音或错误路径继续占着输入设备。
+          stopTracks(stream)
+          stream = null
           stopReject?.(recorderError)
         })
         recorder.start()
@@ -204,6 +240,7 @@ export function createBrowserVoiceCapture({ scope = globalThis } = {}) {
         stopTracks(stream)
         stream = null
         recorder = null
+        resetStop()
         throw error
       }
     },
@@ -211,23 +248,37 @@ export function createBrowserVoiceCapture({ scope = globalThis } = {}) {
     async finish() {
       const active = ensureRecorder()
       if (cancelled) throw new Error('录音已取消')
+      if (finishing) throw new Error('录音正在结束')
+      finishing = true
+      const token = sessionToken
       try {
-        if (active.state !== 'inactive') active.stop()
-        await stopPromise
+        try {
+          if (active.state !== 'inactive') active.stop()
+          await stopPromise
+        } finally {
+          stopTracks(stream)
+          stream = null
+          recorder = null
+          resetStop()
+        }
+        if (recorderError !== null) throw recorderError
+        if (cancelled || token !== sessionToken) throw new Error('录音已取消')
+        if (chunks.length === 0) throw new Error('没有录到声音（录音数据为空）')
+        const blob = new scope.Blob(chunks, { type: active.mimeType || 'audio/webm' })
+        if (blob.size === 0) throw new Error('没有录到声音（录音数据为空）')
+        const wav = await blobToWav(blob, scope, maxDurationSeconds)
+        // 编码是异步的；期间若被取消，仍以“已取消”结束，不返回旧录音。
+        if (cancelled || token !== sessionToken) throw new Error('录音已取消')
+        return wav
       } finally {
-        stopTracks(stream)
-        stream = null
-        recorder = null
+        finishing = false
       }
-      if (recorderError !== null) throw recorderError
-      if (cancelled) throw new Error('录音已取消')
-      if (chunks.length === 0) throw new Error('没有录到声音')
-      const blob = new scope.Blob(chunks, { type: active.mimeType || 'audio/webm' })
-      return blobToWav(blob, scope)
     },
 
     async cancel() {
       cancelled = true
+      sessionToken += 1
+      starting = false
       const active = recorder
       recorder = null
       try {
@@ -240,9 +291,7 @@ export function createBrowserVoiceCapture({ scope = globalThis } = {}) {
       chunks = []
       // 让一次尚未 resolve 的 finish 以“已取消”结束，而不是永远挂起。
       stopReject?.(new Error('录音已取消'))
-      stopPromise = null
-      stopResolve = null
-      stopReject = null
+      resetStop()
     },
 
     dispose() {

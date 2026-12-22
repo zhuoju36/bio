@@ -317,6 +317,16 @@ test('applySelectRequest：逐节点隐藏的 node 不能被选中', () => {
   assert.deepEqual(store.selectedNodes, [8])
 })
 
+test('applySelectRequest：kind=node 的集合请求不重排 members', () => {
+  reset()
+  assert.equal(
+    applySelectRequest({ kind: 'node', id: 7, members: [1, 2, 7], nodes: [7] }),
+    true,
+  )
+  assert.deepEqual(store.selectedMembers, [1, 2, 7], '选结点时构件顺序保持请求原样')
+  assert.deepEqual(store.selectedNodes, [7])
+})
+
 test('广播结点：工作台据此更新主选中（支座没有独立广播）', () => {
   reset()
   const target = new EventTarget()

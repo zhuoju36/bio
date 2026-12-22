@@ -4,9 +4,8 @@ import { test } from 'node:test'
 import { runTimberDesign, TimberDesignError } from './design.ts'
 import { defaultPreferences } from './preferences.ts'
 import {
-  BEAM,
-  COLUMN,
   fakeAnalysis,
+  testAmplitudeEnvelopeRun,
   testDocument,
   testDocumentWithEnvelope,
   testEnvelopeRun,
@@ -164,18 +163,20 @@ test('非标准组合时挠度不生成，体系限制里明确提示', () => {
 })
 
 
-/* ─────────────── ADR-0075：含反应谱的包络组合（min/max 两支最不利） ─────────────── */
+/* ─────────── ADR-0076：含反应谱的包络组合（真实 S±R，只对 S 做静力采样） ─────────── */
 
-/** 比夹具柱端力更不利（N=−400 kN、Mx=60 kN·m）的 min 支。 */
-const STRONGER_COLUMN = [400e3, 0, 0, 0, 0, -60e3, -400e3, 0, 0, 0, 0, 60e3] as const
+const ZERO_BEAM = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] as const
+/** 非平衡 RSA 幅值：只在 i 端有剪力、j 端为 0；只有拆出 S 后才能闭合采样。 */
+const NON_EQUILIBRIUM_AMPLITUDE_COLUMN = [0, 5e3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] as const
+/** S（COLUMN）为 N=−300 kN、Mx=40 kN·m；幅值 N=100 kN、Mx=10 kN·m。 */
+const CORNER_AMPLITUDE_COLUMN = [100e3, 0, 0, 0, 0, 10e3, 100e3, 0, 0, 0, 0, 10e3] as const
 
-test('包络组合：min/max 两支分别验算，逐判据取更不利；普通组合不回归', () => {
+test('包络组合（真实 S±R）：静力均值 S 通过闭合采样，不把非平衡 min/max 当静力状态', () => {
   const result = runTimberDesign(
     fakeAnalysis({
       document: testDocumentWithEnvelope(),
-      run: testEnvelopeRun({
-        min: { column: STRONGER_COLUMN, beam: BEAM },
-        max: { column: COLUMN, beam: BEAM },
+      run: testAmplitudeEnvelopeRun({
+        amplitude: { column: NON_EQUILIBRIUM_AMPLITUDE_COLUMN, beam: ZERO_BEAM },
       }),
     }),
     state(),
@@ -183,39 +184,58 @@ test('包络组合：min/max 两支分别验算，逐判据取更不利；普通
   assert.deepEqual([...result.combinations].sort(), ['C1', 'C2', 'E1'])
   const column = result.members.find((member) => member.memberId === 1)
   assert.ok(column !== undefined)
-  const normalC1 = column.stations[0]?.combinations.find(
-    (combination) => combination.combination === 'C1',
-  )
   const envelope = column.stations[0]?.combinations.find(
     (combination) => combination.combination === 'E1',
   )
-  assert.ok(normalC1 !== undefined && envelope !== undefined)
-  assert.equal(normalC1.combinationKind, 'static')
+  assert.ok(envelope !== undefined, 'S 是平衡静力状态，包络组合应产出验算结果')
   assert.equal(envelope.combinationKind, 'envelope')
-  // min 支（N=−400、Mx=60）更不利 → 包络控制支应为 min。
-  assert.equal(envelope.envelopeBranch, 'min')
-  const c1Check = normalC1.checks.find((check) => check.id === 'gb50005-2017.5.3.2-1')
-  const envelopeCheck = envelope.checks.find((check) => check.id === 'gb50005-2017.5.3.2-1')
-  assert.ok(c1Check !== undefined && envelopeCheck !== undefined)
-  assert.equal(envelopeCheck.envelopeBranch, 'min')
-  assert.ok((envelopeCheck.dc ?? 0) > (c1Check.dc ?? 0))
-  const meta = envelopeCheck.inputs['envelope'] as
-    | { readonly governingBranch?: string; readonly branches?: readonly { readonly branch: string }[] }
-    | undefined
-  assert.equal(meta?.governingBranch, 'min')
-  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
-  // 普通组合控制项仍是 C2 挠度（不回归）。
-  const beam = result.members.find((member) => member.memberId === 2)
-  assert.equal(beam?.governing?.combination, 'C2')
-  assert.equal(beam?.governing?.combinationKind, 'static')
+  assert.ok(envelope.checks.length > 0)
+  assert.notEqual(envelope.dc, null, '不应因 min/max 端力不闭合而整条跳过')
   assert.ok(result.notes.some((note) => note.includes('包络组合（ADR-0075）')))
 })
 
-test('包络组合的标准组合挠度：构件级判据也标为包络并保留 min/max 溯源', () => {
+test('包络组合控制角点：N 取 S_N±R_N，弯矩取 |S_M|+R_M', () => {
+  const result = runTimberDesign(
+    fakeAnalysis({
+      document: testDocumentWithEnvelope(),
+      run: testAmplitudeEnvelopeRun({
+        amplitude: { column: CORNER_AMPLITUDE_COLUMN, beam: ZERO_BEAM },
+      }),
+    }),
+    state(),
+  )
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  const envelope = column.stations[0]?.combinations.find(
+    (combination) => combination.combination === 'E1',
+  )
+  assert.ok(envelope !== undefined)
+  // 压弯强度 5.3.2-1 的 inputs 是 N（受压为正）与 M。
+  // min 角点 Nc=300+100=400 kN、M=|40|+10=50 kN·m（旧 min/max 支在这一 N 上只有 30）。
+  const strength = envelope.checks.filter((check) => check.id === 'gb50005-2017.5.3.2-1')
+  assert.ok(strength.length > 0)
+  assert.ok(
+    strength.some((check) => check.inputs['N'] === 400e3),
+    'min 角点 N=S_N−R_N（受压 400 kN）必须被验算',
+  )
+  for (const check of strength) {
+    assert.equal(check.inputs['M'], 50e3)
+  }
+  const check = strength[0]!
+  const meta = check.inputs['envelope'] as
+    | { readonly governingBranch?: string; readonly branches?: readonly { readonly branch: string }[] }
+    | undefined
+  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
+  assert.equal(meta?.governingBranch, check.envelopeBranch)
+})
+
+test('包络组合的标准组合挠度：包络下 R 的跨内分布未知，显式 skipped 并给原因', () => {
   const result = runTimberDesign(
     fakeAnalysis({
       document: testDocumentWithEnvelope('characteristic'),
-      run: testEnvelopeRun({ min: { column: COLUMN, beam: BEAM }, max: { column: COLUMN, beam: BEAM } }),
+      run: testAmplitudeEnvelopeRun({
+        amplitude: { column: NON_EQUILIBRIUM_AMPLITUDE_COLUMN, beam: ZERO_BEAM },
+      }),
     }),
     state(),
   )
@@ -227,17 +247,12 @@ test('包络组合的标准组合挠度：构件级判据也标为包络并保�
   assert.equal(normalC2.combinationKind, 'static')
   assert.equal(normalC2.checks[0]?.envelopeBranch, undefined)
   assert.equal(envelope.combinationKind, 'envelope')
-  assert.equal(envelope.envelopeBranch, 'min')
   const check = envelope.checks[0]
   assert.ok(check !== undefined)
   assert.equal(check.id, 'gb50005-2017.5.2.9')
-  assert.equal(check.envelopeBranch, 'min')
-  assert.equal(check.status, 'pass')
-  const meta = check.inputs['envelope'] as
-    | { readonly governingBranch?: string; readonly branches?: readonly { readonly branch: string }[] }
-    | undefined
-  assert.equal(meta?.governingBranch, 'min')
-  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
+  assert.equal(check.status, 'skipped', '包络组合挠度必须显式跳过，不按非平衡分支积分')
+  assert.match(check.reason ?? '', /包络/)
+  assert.match(check.reason ?? '', /跳过/)
 })
 
 test('包络组合缺支端力：整条组合显式跳过并给原因，不补零、不拿另一支顶替', () => {

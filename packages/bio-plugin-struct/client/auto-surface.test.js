@@ -221,6 +221,63 @@ test('退化环（三点共线）与非框架构件均不参与', () => {
   )
 })
 
+test('凹四角面保留简单环拓扑序，不按质心极角错连', () => {
+  const document = makeDocument(
+    [
+      [1, [0, 0, 0]],
+      [2, [10, 0, 0]],
+      [3, [10, 10, 0]],
+      [4, [9, 1, 0]],
+    ],
+    [
+      [1, 1, 2],
+      [2, 2, 3],
+      [3, 3, 4],
+      [4, 4, 1],
+    ],
+  )
+  const result = findAutoSurfaceCandidates(document, [1, 2, 3, 4])
+  assert.equal(result.candidates.length, 1)
+  assert.deepEqual(result.candidates[0]?.jointIds, [1, 2, 3, 4])
+})
+
+test('非共面四角环超过 5e-10 平面度容差，不进入候选', () => {
+  const document = makeDocument(
+    [
+      [1, [0, 0, 0]],
+      [2, [2, 0, 0]],
+      [3, [2, 2, 0]],
+      [4, [0, 2, 1e-5]],
+    ],
+    [
+      [1, 1, 2],
+      [2, 2, 3],
+      [3, 3, 4],
+      [4, 4, 1],
+    ],
+  )
+  assert.deepEqual(findAutoSurfaceCandidates(document, [1, 2, 3, 4]).candidates, [])
+})
+
+test('已有同节点集的 surface 构件不重复生成候选', () => {
+  const document = makeDocument(
+    [
+      [1, [0, 0, 0]],
+      [2, [2, 0, 0]],
+      [3, [2, 2, 0]],
+      [4, [0, 2, 0]],
+    ],
+    [
+      [1, 1, 2],
+      [2, 2, 3],
+      [3, 3, 4],
+      [4, 4, 1],
+    ],
+  )
+  document.members.push({ id: 9, kind: 'surface', joints: [3, 2, 1, 4] })
+  assert.deepEqual(findAutoSurfaceCandidates(document, [1, 2, 3, 4]).candidates, [])
+})
+
 test('缺少端点、非选中边或坏输入时不抛异常，也不乱生成面', () => {
   const document = triangleDocument()
   // 只选两根边：没有环。

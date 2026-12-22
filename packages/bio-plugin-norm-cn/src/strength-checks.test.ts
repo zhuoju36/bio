@@ -2,7 +2,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION_COORDINATE, runChecks } from '@building-in-one/bio-struct-analysis'
+import {
+  combineCaseResultsWithResponseSpectrum,
+  CONVENTIONS,
+  FORMAT_VERSION_COORDINATE,
+  runChecks,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseOutcome,
@@ -15,6 +20,7 @@ import type {
   ProjectDocument,
   ProjectDocumentV8,
   FrameSectionDef,
+  SpectrumOutcome,
   SurfaceSectionDef,
   SolveResult,
 } from '@building-in-one/bio-struct-analysis'
@@ -1020,12 +1026,26 @@ test('塑性铰：斜杆 → skipped，说明主轴与单元局部轴不重合',
 })
 
 
-/* ─────────── ADR-0075：含反应谱包络组合的强度验算（min/max 两支最不利） ─────────── */
+/* ─────────── ADR-0076：含反应谱包络组合的强度验算（真实 S±R） ─────────── */
 
-function envelopeOf(
-  min: CaseResult,
-  max: CaseResult,
-): EnvelopeCaseResult {
+function spectrumOutcome(amplitude: ElementLocalEndForces): SpectrumOutcome {
+  return {
+    method: 'SRSS',
+    dampingRatio: 0.05,
+    modesUsed: 1,
+    massRatioByDir: [1, 0, 0],
+    targetMassRatio: 0.9,
+    periodRange: { min: 1, max: 1 },
+    byDirection: [],
+    combined: Float64Array.from(Array.from(amplitude.values)),
+    directionalFactors: [{ dir: 0, factor: 1 }],
+    warnings: [],
+    amplitude: { endForces: amplitude, omissions: [] },
+  }
+}
+
+/** 手写 min/max 包络（仅用于缺支端力的显式跳过用例，不用于 S±R 数值回归）。 */
+function envelopeOf(min: CaseResult, max: CaseResult): EnvelopeCaseResult {
   return {
     kind: 'envelope',
     min,
@@ -1039,65 +1059,88 @@ function envelopeOf(
   }
 }
 
-test('抗弯包络：min/max 两支分别验算，逐构件取更不利（结果标签区分包络与普通组合）', () => {
-  const base = resultWith(
-    { 恒载: { localEndForces: endForces({ mzI: 100_000 }) } },
-    { 普通组合: { localEndForces: endForces({ mzI: 300_000 }) } },
+test('抗弯包络（真实 S±R）：只对静力均值 S 做跨内平衡重建，再叠加 |M| 幅值 R', () => {
+  const staticResult: CaseResult = { localEndForces: endForces({ mzI: 300_000 }) }
+  // 幅值表要求逐分量非负：mzI 的原始元组下标 5 取 +200 kN·m。
+  const amplitude = endForces({ mzI: -200_000 })
+  const envelope = combineCaseResultsWithResponseSpectrum(
+    { name: 'E1', kind: 'linear-add', factors: { 恒载: 1, RSA1: 1 } },
+    { staticResults: { 恒载: staticResult }, spectra: { RSA1: spectrumOutcome(amplitude) } },
   )
-  const result = {
+  const base = resultWith({ 恒载: staticResult })
+  const result: SolveResult = {
     ...base,
-    combinations: {
-      ...base.combinations,
-      E1: envelopeOf(
-        { localEndForces: endForces({ mzI: 100_000 }) },
-        { localEndForces: endForces({ mzI: 500_000 }) },
-      ),
-    },
+    combinations: { ...base.combinations, E1: envelope },
   }
   const results = runChecks(
     [steelBendingStrengthCheck],
     contextWith(documentWith([steelBeam()]), result),
   )
   const byCase = new Map(results.map((item) => [item.caseName, item]))
-  assert.equal(byCase.get('普通组合')?.verdict, 'pass')
-  assert.equal(byCase.get('普通组合')?.inputs['envelope'], undefined)
-  const envelope = byCase.get('E1（包络最不利）')
-  assert.ok(envelope !== undefined, '应产出带包络标签的结果')
-  assert.equal(envelope.verdict, 'fail', 'max 支 M=500k 超限，包络应取 fail')
-  assert.equal(envelope.demand, 500_000)
-  const meta = envelope.inputs['envelope'] as
+  const envelopeResult = byCase.get('E1（包络最不利）')
+  assert.ok(envelopeResult !== undefined, '应产出带包络标签的结果')
+  assert.equal(envelopeResult.verdict, 'fail')
+  // S 的 |M|=300 kN·m + R 的 |M| 幅值 200 kN·m = 500 kN·m。
+  assert.equal(envelopeResult.demand, 500_000)
+  const meta = envelopeResult.inputs['envelope'] as
     | {
         readonly combination?: string
-        readonly governingBranch?: string
-        readonly branches?: readonly { readonly branch: string }[]
+        readonly method?: string
+        readonly branches?: readonly string[]
+        readonly governingBranch?: string | null
       }
     | undefined
   assert.equal(meta?.combination, 'E1')
-  assert.equal(meta?.governingBranch, 'max')
-  assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
+  assert.equal(meta?.method, 'S±R')
+  assert.deepEqual(meta?.branches, ['min', 'max'])
+  assert.equal(meta?.governingBranch, null)
 })
 
-test('抗弯包络：min 支更不利时取 min（不偏取 max 或 governing）', () => {
-  const base = resultWith({ 恒载: { localEndForces: endForces({ mzI: 100_000 }) } })
-  const result = {
+test('F-19 工况过滤：未收敛 / 跳支 / P-Δ 近临界 / 弧长末态显式 skipped', () => {
+  const base = resultWith({})
+  const caseResult: CaseResult = { localEndForces: endForces({ mzI: 300_000 }) }
+  const result: SolveResult = {
     ...base,
-    combinations: {
-      ...base.combinations,
-      E1: envelopeOf(
-        { localEndForces: endForces({ mzI: 500_000 }) },
-        { localEndForces: endForces({ mzI: 100_000 }) },
-      ),
-    },
+    cases: {
+      非线性未收敛: {
+        kind: 'nonlinear',
+        result: caseResult,
+        nonlinear: { converged: false, loadFactor: 0.4 },
+      },
+      非线性跳支: {
+        kind: 'nonlinear',
+        result: caseResult,
+        nonlinear: { converged: true, loadFactor: 1, snapThroughSuspected: true },
+      },
+      PDelta近临界: {
+        kind: 'p-delta',
+        result: caseResult,
+        pDelta: { converged: true, nearCritical: true },
+      },
+      弧长末态: {
+        kind: 'arc-length',
+        result: caseResult,
+        arcLength: {},
+      },
+    } as unknown as SolveResult['cases'],
   }
-  const [envelope] = runChecks(
+  const results = runChecks(
     [steelBendingStrengthCheck],
     contextWith(documentWith([steelBeam()]), result),
-  ).filter((item) => item.caseName === 'E1（包络最不利）')
-  assert.ok(envelope !== undefined)
-  assert.equal(envelope.verdict, 'fail')
-  assert.equal(envelope.demand, 500_000)
-  const meta = envelope.inputs['envelope'] as { readonly governingBranch?: string } | undefined
-  assert.equal(meta?.governingBranch, 'min')
+  )
+  const expectations: readonly (readonly [string, RegExp])[] = [
+    ['非线性未收敛', /未收敛/],
+    ['非线性跳支', /疑似跳支/],
+    ['PDelta近临界', /接近临界荷载/],
+    ['弧长末态', /弧长法/],
+  ]
+  for (const [name, pattern] of expectations) {
+    const found = results.find((item) => item.caseName === name)
+    assert.ok(found !== undefined, `工况「${name}」应有显式结论`)
+    assert.equal(found.verdict, 'skipped')
+    assert.match(found.skipReason ?? '', pattern)
+    assert.equal(found.demand, undefined, '不可用结果不得给出 demand')
+  }
 })
 
 test('抗弯包络缺支端力：显式 skipped 并说明是 min/max 哪一支缺失，不补零、不取另一支', () => {

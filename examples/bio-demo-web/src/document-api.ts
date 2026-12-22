@@ -597,8 +597,23 @@ export async function documentSaveAsResponse(options: {
 
 /** 结果导出失败码 → HTTP 状态：没内容 409，请求参数错 400，模型坏 422。 */
 function resultErrorStatus(code: string): number {
-  if (code === 'no-document' || code === 'no-result' || code === 'result-stale') return 409
-  if (code === 'derive-failed') return 422
+  if (
+    code === 'no-document' ||
+    code === 'no-result' ||
+    code === 'result-stale' ||
+    code === 'no-exportable-case'
+  ) {
+    return 409
+  }
+  // 结果结构不完整（包络缺支 / 反应谱缺幅值字段）是服务端结果契约问题，
+  // 不是请求参数错；返回 422，别让调用方以为改 `?case=` 就能修好。
+  if (
+    code === 'derive-failed' ||
+    code === 'envelope-incomplete' ||
+    code === 'spectrum-incomplete'
+  ) {
+    return 422
+  }
   return 400
 }
 

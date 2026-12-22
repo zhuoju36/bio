@@ -252,3 +252,35 @@ test('applySolutionPayload：按工况保留多条模态/屈曲结果，切换�
   assert.equal(store.buckling.referenceCase, '风载')
   assert.equal(store.modeOrder <= 1, true)
 })
+
+test('hasAvailableResult：modesOmitted 时变形视图不可用（避免隐藏原构形后白屏）', () => {
+  resetStore()
+  store.document = { loadCases: [{ name: '模态', type: 'modal' }] }
+  assert.equal(
+    applySolutionPayload({
+      dofs: 6,
+      cases: {
+        模态: {
+          kind: 'modal',
+          modal: {
+            frequencies: [1, 2],
+            eigenvalues: [1, 4],
+            modes: [],
+            modesOmitted: true,
+            modesOmittedReason: '振型数据过大，未下发',
+            converged: true,
+          },
+        },
+      },
+      combinations: {},
+      caseName: '模态',
+    }),
+    true,
+  )
+  assert.equal(store.hasAvailableResult('deformation'), false)
+  assert.match(store.resultUnavailableReason('deformation'), /振型数据过大/)
+  const availability = store.stepAvailability()
+  assert.equal(availability.kind, 'mode')
+  assert.equal(availability.count, 2)
+  assert.match(availability.reason, /振型数据过大/)
+})

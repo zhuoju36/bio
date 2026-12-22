@@ -52,7 +52,15 @@ import { normalizeSteelGrade, resolveMemberDesign } from './preferences.ts'
 import { computeDesignSection, isSectionFailure, sectionSpecOfDocument } from './sections.ts'
 import type { DesignSectionGeometry } from './sections.ts'
 import { detectSeismicCombination } from './seismic.ts'
-import { combinationLineLoads, sampleStationForces, sectionForcesFromTuple } from './stations.ts'
+import {
+  combinationLineLoads,
+  envelopeAmplitudeAt,
+  envelopeAmplitudeEnds,
+  envelopeCornerStationForces,
+  sampleStationForces,
+  sectionForcesFromTuple,
+  splitEnvelopeEndForceTuple,
+} from './stations.ts'
 import type { SamplingOutcome, SectionEndForces } from './stations.ts'
 import type {
   CheckStatus,
@@ -511,6 +519,27 @@ function checkMemberAt(
   }
 }
 
+/**
+ * ADR-0076 §1.3：包络组合下 βmx / βmy / βtx / βty 依赖端弯矩比，
+ * 而 min/max 支不是单一受力状态，不能拿非平衡分支反推 β。
+ * 这里按最不利取值 1.0（用户覆盖值优先）；有跨间荷载时 8.2.1-7 的 β < 1
+ * 也不再据非平衡端弯矩取更小值，宁可保守。
+ */
+function conservativeEnvelopeMomentFactors(context: MemberContext): MomentFactorSet {
+  const betaMx = context.resolved.betaMx ?? 1
+  const betaMy = context.resolved.betaMy ?? 1
+  const betaT = context.resolved.betaT ?? 1
+  return {
+    mx: betaMx,
+    my: betaMy,
+    tx: betaT,
+    ty: betaT,
+    source:
+      '包络组合（S±R）：βmx/βmy/βtx/βty 取保守值 1.0（用户覆盖值优先）；' +
+      '不从非平衡 min/max 分支的端弯矩比反推',
+  }
+}
+
 /** 单构件入口检查：任何不满足范围的项都返回原因（整根跳过）。 */
 function prepareMember(
   index: DocumentIndex,
@@ -730,7 +759,11 @@ function withEnvelopeBranch(
   check: SteelCheckResult,
   name: string,
   branch: EnvelopeBranchName,
-  candidates: readonly { readonly branch: EnvelopeBranchName; readonly check: SteelCheckResult }[],
+  candidates: readonly {
+    readonly branch: EnvelopeBranchName
+    readonly check: SteelCheckResult
+    readonly forces: StationForceRecord
+  }[],
 ): SteelCheckResult {
   return {
     ...check,
@@ -744,6 +777,11 @@ function withEnvelopeBranch(
           branch: candidate.branch,
           status: candidate.check.status,
           dc: candidate.check.dc,
+          N: candidate.forces.N,
+          Mx: candidate.forces.Mx,
+          My: candidate.forces.My,
+          Vy: candidate.forces.Vy,
+          Vz: candidate.forces.Vz,
         })),
       },
     },
@@ -772,26 +810,48 @@ function mergeEnvelopeChecks(
     // 只有包络组合会调用本函数；走到这里说明调用方破坏了契约。
     throw new Error(`组合「${name}」没有 min/max 分支：无法按包络合并。`)
   }
-  // 控制支：两支中任一支短路时以短路支为准（该支不能被另一支顶替）；
-  // 否则取 D/C 较大的一支，并列取先出现的 min（确定性）。
-  const shortCircuits = envelopeOutcomes.filter((outcome) => outcome.shortCircuit)
+  // 控制支按「失败 > 跳过 > 通过」的整体严重度选择；同档取 D/C 较大的一支，
+  // 并列取先出现的 min（确定性）。不能只看 D/C：一支被短路（如 S5 显式跳过、
+  // D/C 为 null）而另一支通过时，跳过支才是主导支，不能用通过支顶替其结论。
+  const outcomeSeverity = (outcome: SteelBranchOutcome): number => {
+    // 分支整体结论：有 fail → fail；有实质 pass/fail 时按 pass 计
+    // （非适用性 skipped 不能把该分支整体降成 skipped）；只有 skipped 且
+    // 没有任何实质结论时才是 skipped。这样「一支只能 skipped、另一支通过」
+    // 时 skipped 支优先，而两支都有实质结论时仍按 D/C 比较。
+    let hasSubstantive = false
+    let hasSkipped = false
+    for (const check of outcome.checks) {
+      if (check.status === 'fail') return 2
+      if (check.status === 'pass') hasSubstantive = true
+      else if (check.status === 'skipped') hasSkipped = true
+    }
+    return !hasSubstantive && hasSkipped ? 1 : 0
+  }
   let governing = envelopeOutcomes[0]!
-  if (shortCircuits.length > 0) {
-    governing = shortCircuits[0]!
-  } else {
-    for (const candidate of envelopeOutcomes.slice(1)) {
-      if ((candidate.dc ?? Number.NEGATIVE_INFINITY) > (governing.dc ?? Number.NEGATIVE_INFINITY)) {
-        governing = candidate
-      }
+  for (const candidate of envelopeOutcomes.slice(1)) {
+    const rank = outcomeSeverity(candidate) - outcomeSeverity(governing)
+    if (rank > 0) {
+      governing = candidate
+      continue
+    }
+    if (rank < 0) continue
+    if (
+      (candidate.dc ?? Number.NEGATIVE_INFINITY) > (governing.dc ?? Number.NEGATIVE_INFINITY)
+    ) {
+      governing = candidate
     }
   }
-  // 任一支短路时只保留短路支的显式跳过结论：另一支的通过/失败不能替代
-  // 本支无法验算的事实（例如 min 支截面进入 S5）。
-  const contributing = shortCircuits.length > 0 ? shortCircuits : envelopeOutcomes
+  // 两支的判据都保留（取并集）：一支短路/跳过时，另一支的失败或通过仍然真实，
+  // 不能因为保留跳过结论就把失败结论丢掉。
+  const contributing = envelopeOutcomes
   const order: string[] = []
   const groups = new Map<
     string,
-    { readonly branch: EnvelopeBranchName; readonly check: SteelCheckResult }[]
+    {
+      readonly branch: EnvelopeBranchName
+      readonly check: SteelCheckResult
+      readonly forces: StationForceRecord
+    }[]
   >()
   for (const outcome of contributing) {
     for (const check of outcome.checks) {
@@ -801,7 +861,7 @@ function mergeEnvelopeChecks(
         groups.set(check.id, group)
         order.push(check.id)
       }
-      group.push({ branch: outcome.branch, check })
+      group.push({ branch: outcome.branch, check, forces: outcome.forces })
     }
   }
   const checks = order.map((id) => {
@@ -948,9 +1008,10 @@ export function runSteelDesign(
   // × 100 组合是 10⁹ 级插入）。这里不改变表的语义与顺序，只把重复工作提到
   // 构件循环外；同一组合的失败原因也只解析一次。
   //
-  // ADR-0075：含反应谱的 linear-add 组合是逐分量 min/max 包络。这里为它
-  // 建 min/max 两支的端力表；后续逐支代入现有采样/验算，再在输出时取
-  // 每判据更不利的一支。任一支缺表都整条组合不可用（不拿另一支顶替）。
+  // ADR-0075/0076：含反应谱的 linear-add 组合是逐分量 S±R 包络。这里保留
+  // min/max 两支端力表，后续在原始 12 元组上拆 S=(min+max)/2、R=(max-min)/2；
+  // 只对 S 做跨内平衡采样，再叠加 R 形成 N 的两个控制角点。
+  // 任一支缺表都整条组合不可用（不拿另一支顶替）。
   const combinationSources = new Map<string, CombinationSource>()
   for (const combinationName of requested) {
     const caseResult = run.result.combinations[combinationName]
@@ -1036,78 +1097,190 @@ export function runSteelDesign(
       // 先把该组合**所有支**都采样完；任一支失败就整条组合跳过，不拿成功支顶替。
       const branchSamples: SteelBranchSampling[] = []
       let failure: string | undefined
-      for (const evaluation of source.evaluations) {
-        const suffix = branchSuffix(evaluation.branch)
-        if (evaluation.table === undefined) {
-          failure = `组合 ${combinationName}${suffix}：${evaluation.reason ?? '没有局部端力'}`
-          break
+      if (source.kind === 'envelope') {
+        // ADR-0076 §1：包络组合的 min/max 端力是逐分量 S±R，不是静力平衡状态。
+        // 只在静力均值 S 上做跨内平衡采样/闭合检查，再把非负幅值 R 叠加成
+        // N 的 min/max 两个控制角点；不把 min/max 原始元组送进闭合检查。
+        const minEvaluation = source.evaluations.find((evaluation) => evaluation.branch === 'min')
+        const maxEvaluation = source.evaluations.find((evaluation) => evaluation.branch === 'max')
+        const missing =
+          minEvaluation === undefined
+            ? { suffix: '（min 支）', reason: '缺少 min 支端力表' }
+            : maxEvaluation === undefined
+              ? { suffix: '（max 支）', reason: '缺少 max 支端力表' }
+              : minEvaluation.table === undefined
+                ? { suffix: '（min 支）', reason: minEvaluation.reason ?? '缺少局部端力' }
+                : maxEvaluation.table === undefined
+                  ? { suffix: '（max 支）', reason: maxEvaluation.reason ?? '缺少局部端力' }
+                  : undefined
+        if (
+          missing !== undefined ||
+          minEvaluation?.table === undefined ||
+          maxEvaluation?.table === undefined
+        ) {
+          failure = `组合 ${combinationName}${missing?.suffix ?? ''}：${missing?.reason ?? '包络分支缺少局部端力'}`
+        } else {
+          const meanTable = minEvaluation.table
+          const maxTable = maxEvaluation.table
+          const meanElementSamples: SteelBranchSampling['elementSamples'] = []
+          const amplitudeEndsByElement: ReturnType<typeof envelopeAmplitudeEnds>[] = []
+          let branchFailure: string | undefined
+          for (const elementId of elementIds) {
+            const minTuple = meanTable.get(elementId)
+            const maxTuple = maxTable.get(elementId)
+            if (minTuple === undefined || maxTuple === undefined) {
+              branchFailure =
+                `单元 ${elementId} 在包络 ${minTuple === undefined ? 'min' : 'max'} 支没有局部端力` +
+                '（可能是壳/桁架单元或结果缺段）'
+              break
+            }
+            const split = splitEnvelopeEndForceTuple(minTuple, maxTuple)
+            if (!split.ok) {
+              branchFailure = `单元 ${elementId}：${split.reason}`
+              break
+            }
+            let end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
+            try {
+              end = {
+                i: sectionForcesFromTuple(split.split.mean, 'i'),
+                j: sectionForcesFromTuple(split.split.mean, 'j'),
+              }
+            } catch (error) {
+              branchFailure = `单元 ${elementId} 端力元组非法：${error instanceof Error ? error.message : String(error)}`
+              break
+            }
+            const geometry = geometryOf(elementId)
+            if (!geometry.ok) {
+              branchFailure = geometry.reason
+              break
+            }
+            const loads = combinationLineLoads(document, member.id, combinationName, geometry.axes)
+            if (loads.failure !== undefined) {
+              branchFailure = loads.failure
+              break
+            }
+            const sample = sampleStationForces({
+              length: geometry.length,
+              endForces: end,
+              load: loads.load,
+              warnings: loads.warnings,
+            })
+            if (!sample.ok) {
+              branchFailure = `单元 ${elementId}：${sample.reason}`
+              break
+            }
+            meanElementSamples.push({ elementId, sample, end, length: geometry.length })
+            amplitudeEndsByElement.push(envelopeAmplitudeEnds(split.split.radius))
+          }
+          if (branchFailure !== undefined) {
+            failure = `组合 ${combinationName}：${branchFailure}`
+          } else {
+            const first = meanElementSamples[0]
+            const last = meanElementSamples[meanElementSamples.length - 1]
+            if (first === undefined || last === undefined) {
+              failure = `组合 ${combinationName}：构件没有可用单元`
+            } else {
+              const hasSpanLoad = meanElementSamples.some((entry) => entry.sample.hasSpanLoad)
+              const beta = conservativeEnvelopeMomentFactors(context)
+              for (const evaluation of [minEvaluation, maxEvaluation]) {
+                const elementSamples = meanElementSamples.map((entry, index) => {
+                  const amplitudeEnds = amplitudeEndsByElement[index]
+                  if (amplitudeEnds === undefined) {
+                    throw new Error('内部错误：包络幅值端点与单元采样没有一一对应')
+                  }
+                  return {
+                    ...entry,
+                    sample: {
+                      ...entry.sample,
+                      stations: entry.sample.stations.map((stationForces) =>
+                        envelopeCornerStationForces({
+                          mean: stationForces,
+                          amplitude: envelopeAmplitudeAt(amplitudeEnds, stationForces.ratio),
+                          branch: evaluation.branch!,
+                        }),
+                      ),
+                    },
+                  }
+                })
+                branchSamples.push({ evaluation, elementSamples, first, last, hasSpanLoad, beta })
+              }
+            }
+          }
         }
-        const elementSamples: SteelBranchSampling['elementSamples'] = []
-        let branchFailure: string | undefined
-        for (const elementId of elementIds) {
-          const tuple = evaluation.table.get(elementId)
-          if (tuple === undefined) {
-            branchFailure = `单元 ${elementId} 没有局部端力（可能是壳/桁架单元或结果缺段）`
+      } else {
+        for (const evaluation of source.evaluations) {
+          const suffix = branchSuffix(evaluation.branch)
+          if (evaluation.table === undefined) {
+            failure = `组合 ${combinationName}${suffix}：${evaluation.reason ?? '没有局部端力'}`
             break
           }
-          let end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
-          try {
-            end = { i: sectionForcesFromTuple(tuple, 'i'), j: sectionForcesFromTuple(tuple, 'j') }
-          } catch (error) {
-            branchFailure = `单元 ${elementId} 端力元组非法：${error instanceof Error ? error.message : String(error)}`
+          const elementSamples: SteelBranchSampling['elementSamples'] = []
+          let branchFailure: string | undefined
+          for (const elementId of elementIds) {
+            const tuple = evaluation.table.get(elementId)
+            if (tuple === undefined) {
+              branchFailure = `单元 ${elementId} 没有局部端力（可能是壳/桁架单元或结果缺段）`
+              break
+            }
+            let end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
+            try {
+              end = { i: sectionForcesFromTuple(tuple, 'i'), j: sectionForcesFromTuple(tuple, 'j') }
+            } catch (error) {
+              branchFailure = `单元 ${elementId} 端力元组非法：${error instanceof Error ? error.message : String(error)}`
+              break
+            }
+            const geometry = geometryOf(elementId)
+            if (!geometry.ok) {
+              branchFailure = geometry.reason
+              break
+            }
+            const loads = combinationLineLoads(document, member.id, combinationName, geometry.axes)
+            if (loads.failure !== undefined) {
+              // 组合语义不支持线荷载还原：显式跳过该组合，不把非线性的端力组合
+              // 与线性累加的线荷载拼成一条假平衡曲线。
+              branchFailure = loads.failure
+              break
+            }
+            const sample = sampleStationForces({
+              length: geometry.length,
+              endForces: end,
+              load: loads.load,
+              warnings: loads.warnings,
+            })
+            if (!sample.ok) {
+              branchFailure = `单元 ${elementId}：${sample.reason}`
+              break
+            }
+            elementSamples.push({ elementId, sample, end, length: geometry.length })
+          }
+          if (branchFailure !== undefined) {
+            failure = `组合 ${combinationName}${suffix}：${branchFailure}`
             break
           }
-          const geometry = geometryOf(elementId)
-          if (!geometry.ok) {
-            branchFailure = geometry.reason
+          const first = elementSamples[0]
+          const last = elementSamples[elementSamples.length - 1]
+          if (first === undefined || last === undefined) {
+            failure = `组合 ${combinationName}${suffix}：构件没有可用单元`
             break
           }
-          const loads = combinationLineLoads(document, member.id, combinationName, geometry.axes)
-          if (loads.failure !== undefined) {
-            // 组合语义不支持线荷载还原：显式跳过该组合，不把非线性的端力组合
-            // 与线性累加的线荷载拼成一条假平衡曲线。
-            branchFailure = loads.failure
-            break
-          }
-          const sample = sampleStationForces({
-            length: geometry.length,
-            endForces: end,
-            load: loads.load,
-            warnings: loads.warnings,
+          const hasSpanLoad = elementSamples.some((entry) => entry.sample.hasSpanLoad)
+          const nCompression = Math.max(0, -first.end.i.N, -last.end.j.N)
+          const eulerX = nCompression > 0 ? (Math.PI * Math.PI * context.elasticModulus * context.section.A) / (1.1 * context.lambdaX * context.lambdaX) : Number.POSITIVE_INFINITY
+          const eulerY = nCompression > 0 ? (Math.PI * Math.PI * context.elasticModulus * context.section.A) / (1.1 * context.lambdaY * context.lambdaY) : Number.POSITIVE_INFINITY
+          const beta = momentFactorsOf({
+            mxi: first.end.i.Mw,
+            mxj: last.end.j.Mw,
+            myi: first.end.i.Mv,
+            myj: last.end.j.Mv,
+            betaMx: context.resolved.betaMx ?? context.resolved.Cm,
+            betaMy: context.resolved.betaMy ?? context.resolved.Cm,
+            betaT: context.resolved.betaT,
+            hasSpanLoad,
+            nRatioX: Number.isFinite(eulerX) ? nCompression / eulerX : 0,
+            nRatioY: Number.isFinite(eulerY) ? nCompression / eulerY : 0,
           })
-          if (!sample.ok) {
-            branchFailure = `单元 ${elementId}：${sample.reason}`
-            break
-          }
-          elementSamples.push({ elementId, sample, end, length: geometry.length })
+          branchSamples.push({ evaluation, elementSamples, first, last, hasSpanLoad, beta })
         }
-        if (branchFailure !== undefined) {
-          failure = `组合 ${combinationName}${suffix}：${branchFailure}`
-          break
-        }
-        const first = elementSamples[0]
-        const last = elementSamples[elementSamples.length - 1]
-        if (first === undefined || last === undefined) {
-          failure = `组合 ${combinationName}${suffix}：构件没有可用单元`
-          break
-        }
-        const hasSpanLoad = elementSamples.some((entry) => entry.sample.hasSpanLoad)
-        const nCompression = Math.max(0, -first.end.i.N, -last.end.j.N)
-        const eulerX = nCompression > 0 ? (Math.PI * Math.PI * context.elasticModulus * context.section.A) / (1.1 * context.lambdaX * context.lambdaX) : Number.POSITIVE_INFINITY
-        const eulerY = nCompression > 0 ? (Math.PI * Math.PI * context.elasticModulus * context.section.A) / (1.1 * context.lambdaY * context.lambdaY) : Number.POSITIVE_INFINITY
-        const beta = momentFactorsOf({
-          mxi: first.end.i.Mw,
-          mxj: last.end.j.Mw,
-          myi: first.end.i.Mv,
-          myj: last.end.j.Mv,
-          betaMx: context.resolved.betaMx ?? context.resolved.Cm,
-          betaMy: context.resolved.betaMy ?? context.resolved.Cm,
-          betaT: context.resolved.betaT,
-          hasSpanLoad,
-          nRatioX: Number.isFinite(eulerX) ? nCompression / eulerX : 0,
-          nRatioY: Number.isFinite(eulerY) ? nCompression / eulerY : 0,
-        })
-        branchSamples.push({ evaluation, elementSamples, first, last, hasSpanLoad, beta })
       }
       if (failure !== undefined) {
         comboFailures.push(failure)
@@ -1432,10 +1605,12 @@ export function runSteelDesign(
       : [
           '包络组合（ADR-0075）：' +
             envelopeCombinationNames.map((name) => `「${name}」`).join('、') +
-            ' 是含反应谱的 linear-add 逐分量 min/max 包络。本插件把 min/max 两支分别代入原有验算，' +
-            '逐站/逐判据取更不利的一支（失败 > 跳过 > 通过；同档取较大 D/C）；任一支配置缺失时整条组合' +
-            '显式跳过并写入 warnings，不补零、不拿另一支顶替。结果中用 combinationKind="envelope" 与 ' +
-            'envelopeBranch 标明包络语义；它不代表某个单一真实受力状态。',
+            ' 是含反应谱的 linear-add 逐分量 S±R 包络（ADR-0076）。本插件在原始 12 元组上拆 ' +
+            'S=(min+max)/2、R=(max-min)/2，只对静力均值 S 做跨内平衡采样与闭合检查，' +
+            '再叠加非负幅值 R 形成 N∈{S_N−R_N, S_N+R_N} 的控制角点（弯矩/剪力取 |S|+R），' +
+            '逐站/逐判据按失败 > 跳过 > 通过取更不利支（同档取较大 D/C）；βm 取保守值 1.0，' +
+            '不从非平衡分支反推。任一支端力缺失时整条组合显式跳过并写入 warnings，不补零、不拿另一支顶替。' +
+            '结果中用 combinationKind="envelope" 与 envelopeBranch 标明包络语义；它不代表某个单一真实受力状态。',
         ]),
   ]
   return {

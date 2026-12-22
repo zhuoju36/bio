@@ -33,7 +33,9 @@ export interface FemrsStaticResult {
    *
    * ⚠️ **口径随单元类型变**，不是一个统一的"局部端力"：
    * - `frame3d` / `frame2d`：**局部**坐标 12 元组（`local = T · f_int`，节点作用在单元上的力）；
-   * - `shell4` / `link` / 共旋单元：**全局**节点分量（元组长度也不同，壳是 24）。
+   * - `link`：**SAP2000 局部** `(u, v, w)` 12 元组（`Link::local_end_forces`；零长
+   *   且 `beta = 0` 时与全局系重合）；
+   * - `shell4` / 共旋单元：**全局**节点分量（元组长度也不同，壳是 24）。
    *
    * BiO 适配层会逐单元标 `bases/types`（`ElementLocalEndForces`），下游**必须**读这两个字段，
    * 禁止假设全表同一口径。符号约定抄自内核 rustdoc（`fem-core/src/analysis.rs`）：
@@ -105,7 +107,7 @@ export interface FemrsStaticResult {
  *
  * 字段与 {@link FemrsStaticResult} 对齐（位移 / 反力 / 弹簧反力 / 端力三件套），
  * 外加几何刚度回代的迭代诊断。端力口径与线性路径**相同**：
- * `frame3d` 是局部 12 元组、`shell4` / `link` 是全局节点分量
+ * `frame3d` / `link` 是局部 12 元组（link 为 SAP2000 `(u,v,w)`）、`shell4` 是全局节点分量
  * （内核 `finalize` 用同一个 `local_end_forces`），所以 BiO 侧按线性路径标注。
  */
 export interface FemrsPDeltaResult {
@@ -195,11 +197,11 @@ export interface FemrsModeForces {
   readonly reactionsAvailable: boolean
   /** 单元编号（顺序 = 模型单元顺序）；端力表不可用时可能为空数组。 */
   readonly elementIds?: Uint32Array
-  /** 每个单元端力的偏移（长度 = 单元数 + 1）。 */
+  /** 每个单元端力的偏移（长度 = 单元数 + 1；端力表不可用时为空数组）。 */
   readonly elementForceOffsets?: Uint32Array
   /** 逐模端力展平值。 */
   readonly modeElementForces?: Float64Array
-  /** 逐模端力的按模态偏移（长度 = 模态数 + 1）。 */
+  /** 逐模端力的按模态偏移（长度 = 模态数 + 1；端力表不可用时为空数组）。 */
   readonly modeElementForceOffsets?: Uint32Array
   /** 逐模反力（`模态数 × nDofs` 展平）。 */
   readonly modeReactions?: Float64Array
@@ -213,7 +215,10 @@ export interface FemrsModeForces {
   readonly elementTypes?: readonly string[]
   /** 原生 sidecar 的 `meta.elementBases`（`local` / `global`）；WASM 缺省。 */
   readonly elementBases?: readonly string[]
-  /** 原生 sidecar 的 `meta.modeForces.numModes`；WASM 缺省（由 `modes.length` 得知）。 */
+  /**
+   * 逐模力对应的模态阶数。原生 sidecar 为 `meta.modeForces.numModes`，WASM 为
+   * `modeForces.numModes`（旧产物可能缺省，此时由 `modes.length` 得知）。
+   */
   readonly numModes?: number
 }
 

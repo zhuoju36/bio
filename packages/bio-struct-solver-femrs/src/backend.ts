@@ -475,7 +475,13 @@ export function deriveFemrsRequirements(
     } else {
       for (const tag of femrsAnalysisCapabilityOf(analysis)) analyses.add(tag)
     }
-    if (analysis === 'response-spectrum') features.add('modal.participation')
+    if (analysis === 'response-spectrum') {
+      features.add('modal.participation')
+      // ADR-0076 F-08：反应谱需要逐模端力/反力。把能力位写进需求，
+      // 让 auto 路由在旧原生缺少该能力时回退到支持它的 WASM；显式
+      // native 仍允许旧内核降级为显式 omissions（见 selectFemrsBackend）。
+      features.add('modal.mode-forces')
+    }
     if (
       !staged &&
       (analysis === 'linear' ||
@@ -768,10 +774,13 @@ export async function selectFemrsBackend(options: {
       )
     }
     const missing = missingFemrsCapabilities(requirement, info.capabilities)
-    if (missing.length > 0) {
+    // ADR-0076 F-08：显式 native 保留旧内核的优雅降级语义；模态逐模力
+    // 缺失由求解器写成显式 omissions，而不是让整次 RSA 求解失败。
+    const hardMissing = missing.filter((feature) => feature !== 'modal.mode-forces')
+    if (hardMissing.length > 0) {
       throw new FemrsBackendError(
         'unsupported_feature',
-        `原生 femrs 后端缺少本次求解需要的能力：${missing.join('、')}。` +
+        `原生 femrs 后端缺少本次求解需要的能力：${hardMissing.join('、')}。` +
           '显式 native 策略不会回退 WASM；请改用 auto（缺失特性时整次回退 WASM）。',
       )
     }
@@ -785,6 +794,11 @@ export async function selectFemrsBackend(options: {
       const info = await native.ensureReady()
       const missing = missingFemrsCapabilities(requirement, info.capabilities)
       if (missing.length === 0) return { backend: native, info }
+      // 没有可回退的 WASM，且唯一缺的是可选的模态逐模力时，仍使用原生
+      // 并让求解器以降级 omissions 继续；不把可选能力当成硬失败。
+      if (missing.every((feature) => feature === 'modal.mode-forces') && wasm === undefined) {
+        return { backend: native, info }
+      }
       fallbackReason = `原生后端缺少能力：${missing.join('、')}`
     } catch (error) {
       fallbackReason = `原生后端不可用：${messageOf(error)}`

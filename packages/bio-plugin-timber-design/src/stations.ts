@@ -89,6 +89,70 @@ export function sectionForcesFromTuple(
   }
 }
 
+
+/**
+ * ADR-0076 §1：含反应谱的包络组合在**原始 12 元组**上拆成
+ * `S = (min + max) / 2` 与 `R = (max - min) / 2`（`R ≥ 0`）。
+ *
+ * 只有静力均值 `S` 是平衡的静力状态，可以送进跨内平衡采样/闭合检查；
+ * `min` / `max` 因为 `i` / `j` 端取反号，逐分量取极值后既不闭合也不代表
+ * 任何真实受力时刻，不能直接当作静力状态验算。
+ */
+export interface EnvelopeEndForceSplit {
+  /** 逐分量的静力均值 S。 */
+  readonly mean: Float64Array
+  /** 逐分量的非负地震幅值半径 R。 */
+  readonly radius: Float64Array
+}
+
+export type EnvelopeEndForceSplitOutcome =
+  | { readonly ok: true; readonly split: EnvelopeEndForceSplit }
+  | { readonly ok: false; readonly reason: string }
+
+export function splitEnvelopeEndForceTuple(
+  min: ArrayLike<number>,
+  max: ArrayLike<number>,
+): EnvelopeEndForceSplitOutcome {
+  if (min.length !== max.length) {
+    return {
+      ok: false,
+      reason: `min 支端力元组长度 ${min.length} 与 max 支 ${max.length} 不一致，无法逐分量拆分 S/R。`,
+    }
+  }
+  if (min.length < 12) {
+    return { ok: false, reason: `端力元组至少 12 个分量，实际 ${min.length}，无法拆分 S/R。` }
+  }
+  const count = min.length
+  const mean = new Float64Array(count)
+  const radius = new Float64Array(count)
+  for (let index = 0; index < count; index++) {
+    const low = min[index]
+    const high = max[index]
+    if (
+      low === undefined ||
+      high === undefined ||
+      !Number.isFinite(low) ||
+      !Number.isFinite(high)
+    ) {
+      return {
+        ok: false,
+        reason: `端力元组第 ${index} 个分量不是有限数（min=${String(low)}，max=${String(high)}），无法拆分 S/R。`,
+      }
+    }
+    if (high < low) {
+      return {
+        ok: false,
+        reason:
+          `端力元组第 ${index} 个分量 max=${high} < min=${low}：` +
+          '这不是 combineCaseResultsWithResponseSpectrum 生成的 S±R 包络（min 必须逐分量 ≤ max），无法拆分 R ≥ 0。',
+      }
+    }
+    mean[index] = (low + high) / 2
+    radius[index] = (high - low) / 2
+  }
+  return { ok: true, split: { mean, radius } }
+}
+
 /** 一个站的截面内力（设计口径）。 */
 export interface StationForces {
   /** 距 i 端（m）。 */
@@ -108,6 +172,99 @@ export interface StationForces {
   /** 扭矩（N·m；首版无分布扭矩，按两端线性插值）。 */
   readonly T: number
 }
+
+/** 一个端部、按设计口径（与 {@link StationForces} 同轴）的非负地震幅值。 */
+export interface SectionForceAmplitude {
+  readonly N: number
+  readonly Mx: number
+  readonly My: number
+  readonly Vy: number
+  readonly Vz: number
+  readonly T: number
+}
+
+/** 地震幅值在单元两端的值（由 radius 元组换算）。 */
+export interface EnvelopeAmplitudeEnds {
+  readonly i: SectionForceAmplitude
+  readonly j: SectionForceAmplitude
+}
+
+function amplitudeOf(forces: SectionEndForces): SectionForceAmplitude {
+  return {
+    N: Math.abs(forces.N),
+    Mx: Math.abs(forces.Mw),
+    My: Math.abs(forces.Mv),
+    Vy: Math.abs(forces.Vw),
+    Vz: Math.abs(forces.Vv),
+    T: Math.abs(forces.T),
+  }
+}
+
+/** 一个单元的 `R` 元组 → 两端各分量的非负幅值（与设计内力同轴）。 */
+export function envelopeAmplitudeEnds(radiusTuple: ArrayLike<number>): EnvelopeAmplitudeEnds {
+  return {
+    i: amplitudeOf(sectionForcesFromTuple(radiusTuple, 'i')),
+    j: amplitudeOf(sectionForcesFromTuple(radiusTuple, 'j')),
+  }
+}
+
+/**
+ * 某个站点上的地震幅值 R(x)。
+ *
+ * 包络结果只给出单元两端端力幅值，无法从中恢复幅值沿杆长的真实分布；
+ * 这里在**端点**使用该端幅值（与 min/max 元组的逐端 S±R 精确一致），
+ * 在**跨内**取两端幅值的较大者作为保守上界，不把线性插值得到的
+ * 较小值当成跨内幅值。若日后内核提供逐模内力，应替换为按模态组合的
+ * 精确幅值分布。
+ */
+export function envelopeAmplitudeAt(
+  ends: EnvelopeAmplitudeEnds,
+  ratio: number,
+): SectionForceAmplitude {
+  if (ratio <= 0) return ends.i
+  if (ratio >= 1) return ends.j
+  return {
+    N: Math.max(ends.i.N, ends.j.N),
+    Mx: Math.max(ends.i.Mx, ends.j.Mx),
+    My: Math.max(ends.i.My, ends.j.My),
+    Vy: Math.max(ends.i.Vy, ends.j.Vy),
+    Vz: Math.max(ends.i.Vz, ends.j.Vz),
+    T: Math.max(ends.i.T, ends.j.T),
+  }
+}
+
+/**
+ * 由静力均值 S 与地震幅值 R 生成一个控制角点。
+ *
+ * 双轴对称/矩形截面的承载力只依赖 `N` 的符号与 `|Mx| / |My| / |V|`：
+ *  - `N` 取 `S_N - R_N`（min 角点）或 `S_N + R_N`（max 角点）；
+ *  - 弯矩/剪力/扭矩取 `|S| + R`（保留 S 的符号），即该分量最不利的幅值。
+ *
+ * 这样两个角点覆盖了 `N` 的两个极端，同时每个角点的弯矩都已取包络极大值，
+ * 不会漏掉 `N + Mx + My` 的最不利角点组合。
+ */
+export function envelopeCornerStationForces(options: {
+  readonly mean: StationForces
+  readonly amplitude: SectionForceAmplitude
+  readonly branch: 'min' | 'max'
+}): StationForces {
+  const { mean, amplitude, branch } = options
+  const withAmplitude = (value: number, radius: number): number => {
+    const magnitude = Math.abs(value) + radius
+    return value < 0 ? -magnitude : magnitude
+  }
+  return {
+    station: mean.station,
+    ratio: mean.ratio,
+    N: branch === 'min' ? mean.N - amplitude.N : mean.N + amplitude.N,
+    Mx: withAmplitude(mean.Mx, amplitude.Mx),
+    My: withAmplitude(mean.My, amplitude.My),
+    Vy: withAmplitude(mean.Vy, amplitude.Vy),
+    Vz: withAmplitude(mean.Vz, amplitude.Vz),
+    T: withAmplitude(mean.T, amplitude.T),
+  }
+}
+
 
 /** 组合下作用在某构件上的分布线荷载（已乘组合系数，N/m，SAP2000 `(u, v, w)` 局部轴）。 */
 export interface DistributedLineLoad {

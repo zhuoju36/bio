@@ -372,6 +372,55 @@ test('export/results.csv：没有文档 → 409；工况不存在 → 400 + 可�
   assert.equal(errorOf(unknownCase).message, '工况 "恒载x" 不存在；可用：恒载')
 })
 
+test('export/results.csv：无可导出结果 / 包络不完整分别映射 409 / 422', () => {
+  const onlyModal = resultsCsvResponse(
+    {
+      document: portalFrame(),
+      stale: false,
+      run: {
+        result: {
+          cases: {
+            模态: {
+              kind: 'modal',
+              modal: {
+                frequencies: [1],
+                eigenvalues: [1],
+                modes: [[1]],
+                converged: true,
+              },
+            },
+          },
+        },
+      },
+    },
+    '模态',
+  )
+  assert.equal(onlyModal.status, 409)
+  assert.equal(errorOf(onlyModal).code, 'no-exportable-case')
+
+  const incompleteEnvelope = resultsCsvResponse(
+    {
+      document: portalFrame(),
+      stale: false,
+      run: {
+        result: {
+          cases: {},
+          combinations: {
+            包络: {
+              kind: 'envelope',
+              omissions: [],
+              sources: [{ name: '恒载', factor: 1, kind: 'static' }],
+            },
+          } as never,
+        },
+      },
+    },
+    '包络',
+  )
+  assert.equal(incompleteEnvelope.status, 422)
+  assert.equal(errorOf(incompleteEnvelope).code, 'envelope-incomplete')
+})
+
 test('export/model.csv：没有文档 → 409；有文档 → 200 + 三张表的 CSV', () => {
   const missing = modelCsvResponse(undefined)
   assert.equal(missing.status, 409)

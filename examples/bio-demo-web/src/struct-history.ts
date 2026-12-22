@@ -536,6 +536,11 @@ export function describeOperation(
           : []
       return ids.length === 0 ? '批量指定构件属性' : `批量指定 ${ids.length} 个构件属性`
     }
+    // 自动成面等一次批量新建：一条请求 = 一步撤销，标签写清"建了几个"。
+    case '/api/struct/members/batch-create': {
+      const members = Array.isArray(record?.['members']) ? record['members'] : []
+      return members.length === 0 ? '批量新建构件' : `批量新建 ${members.length} 个构件`
+    }
     // P358 批量删除：一条请求 = 一条事务 = 一步撤销，标签写清"删了几根"。
     // 不再用 `historyGroup` 合并 N 个单根请求（那 N 个请求每根都会触发一次
     // 视口重建）；这里的条目数就是实际删除数。

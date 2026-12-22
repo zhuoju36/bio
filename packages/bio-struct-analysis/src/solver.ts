@@ -2358,7 +2358,7 @@ function interpolateSpectrum(
  *
  * `ζ = 0` 时相邻模态不相干（`ρ = 0`），CQC 逐位退化为 SRSS。
  */
-function cqcRho(
+export function cqcRho(
   omegaJ: number,
   omegaK: number,
   dampingRatio: number,
@@ -2366,7 +2366,12 @@ function cqcRho(
 ): number {
   if (sameMode) return 1
   if (dampingRatio === 0) return 0
-  const r = omegaK / omegaJ
+  // ADR-0076 F-18：ρ 对 (j,k) 对称，公式只依赖频率比。先取 min/max
+  // 把 r 放进 (0, 1]，避免极端频率比下 r³/²、r² 等中间量溢出成 Infinity
+  // 导致 0/Infinity 或 NaN。
+  const larger = Math.max(omegaJ, omegaK)
+  const smaller = Math.min(omegaJ, omegaK)
+  const r = larger > 0 ? smaller / larger : 0
   const numerator = 8 * dampingRatio * dampingRatio * (1 + r) * r * Math.sqrt(r)
   const oneMinusR2 = 1 - r * r
   const denominator =
@@ -2404,6 +2409,20 @@ function pushSpectrumAmplitudeOmission(
       existing.type === omission.type,
   )
   if (!exists) target.push(omission)
+}
+
+/**
+ * 追加一条整量缺失的 fallback omission。调用方可能已经从内核/上游带了一条
+ * 同 quantity 的缺项（例如 `modeForces.omitted`）；这里只补自己推导出的
+ * 通用说明，不重复追加同一 quantity（ADR-0076 F-18）。
+ */
+function pushFallbackSpectrumAmplitudeOmission(
+  target: SpectrumAmplitudeOmission[],
+  quantity: SpectrumAmplitudeOmission['quantity'],
+  reason: string,
+): void {
+  if (target.some((existing) => existing.quantity === quantity)) return
+  pushSpectrumAmplitudeOmission(target, { quantity, reason })
 }
 
 /** 校验一阶未缩放端力表的 CSR 基本不变量（坏表显式失败，不按错位下标读）。 */
@@ -2503,19 +2522,19 @@ function prepareSpectrumModeForces(
   let endForces: readonly ElementLocalEndForces[] | undefined
   const rawEndForces = modeForces?.endForces
   if (rawEndForces === undefined) {
-    pushSpectrumAmplitudeOmission(omissions, {
-      quantity: 'end-forces',
-      reason:
+    pushFallbackSpectrumAmplitudeOmission(
+      omissions,
+      'end-forces',
         '内核未提供逐模端力恢复（或调用方未传入未缩放逐模端力）：' +
         '不能由位移幅值反推端力幅值，端力幅值整量省略。',
-    })
+    )
   } else if (rawEndForces.length < modesUsed) {
-    pushSpectrumAmplitudeOmission(omissions, {
-      quantity: 'end-forces',
-      reason:
+    pushFallbackSpectrumAmplitudeOmission(
+      omissions,
+      'end-forces',
         `逐模端力只覆盖 ${rawEndForces.length} 阶，少于本次使用的 ${modesUsed} 阶：` +
         '端力幅值整量省略，不按 0 补。',
-    })
+    )
   } else {
     const tables: ElementLocalEndForces[] = []
     let complete = true
@@ -2533,11 +2552,11 @@ function prepareSpectrumModeForces(
     if (complete) {
       endForces = tables
     } else {
-      pushSpectrumAmplitudeOmission(omissions, {
-        quantity: 'end-forces',
-        reason:
+      pushFallbackSpectrumAmplitudeOmission(
+        omissions,
+        'end-forces',
           `逐模端力在前 ${modesUsed} 阶内有缺项：端力幅值整量省略，不按 0 补。`,
-      })
+      )
     }
   }
 
@@ -2546,19 +2565,19 @@ function prepareSpectrumModeForces(
   let omittedReactionDofs: Uint32Array | undefined
   const rawReactions = modeForces?.reactions
   if (rawReactions === undefined) {
-    pushSpectrumAmplitudeOmission(omissions, {
-      quantity: 'reactions',
-      reason:
+    pushFallbackSpectrumAmplitudeOmission(
+      omissions,
+      'reactions',
         '内核未提供逐模支座反力恢复（或调用方未传入）：' +
         '不能由位移幅值反推支座反力幅值，反力幅值整量省略。',
-    })
+    )
   } else if (rawReactions.length < modesUsed) {
-    pushSpectrumAmplitudeOmission(omissions, {
-      quantity: 'reactions',
-      reason:
+    pushFallbackSpectrumAmplitudeOmission(
+      omissions,
+      'reactions',
         `逐模支座反力只覆盖 ${rawReactions.length} 阶，少于本次使用的 ${modesUsed} 阶：` +
         '反力幅值整量省略，不按 0 补。',
-    })
+    )
   } else {
     const vectors: Float64Array[] = []
     let complete = true
@@ -2589,11 +2608,11 @@ function prepareSpectrumModeForces(
         })
       }
     } else {
-      pushSpectrumAmplitudeOmission(omissions, {
-        quantity: 'reactions',
-        reason:
+      pushFallbackSpectrumAmplitudeOmission(
+        omissions,
+        'reactions',
           `逐模支座反力在前 ${modesUsed} 阶内有缺项：反力幅值整量省略，不按 0 补。`,
-      })
+      )
     }
   }
 
@@ -2807,6 +2826,9 @@ export function computeSpectrumResponse(
         )
       : []
   let worstNegativeRatio = 0
+  const reportNegativeRatio = (relative: number): void => {
+    if (relative > worstNegativeRatio) worstNegativeRatio = relative
+  }
 
   const firstModeShape = modal.modes[0]
   if (firstModeShape === undefined) {
@@ -2892,7 +2914,15 @@ export function computeSpectrumResponse(
     }
 
     // 逐自由度组合：先取每个振型在该自由度的模态位移 φ_j[i]·q_j，再按方法组合。
-    const combos = combinePerDof(method, rho, modal.modes, modalResponses, modesUsed, ndof)
+    const combos = combinePerDof(
+      method,
+      rho,
+      modal.modes,
+      modalResponses,
+      modesUsed,
+      ndof,
+      reportNegativeRatio,
+    )
     let maxDisplacement = 0
     for (const value of combos) {
       const magnitude = Math.abs(value)
@@ -2914,6 +2944,7 @@ export function computeSpectrumResponse(
         modesUsed,
         reference.values.length,
         '逐模端力',
+        reportNegativeRatio,
       )
       endForceAmplitude = {
         values,
@@ -2933,6 +2964,7 @@ export function computeSpectrumResponse(
         modesUsed,
         ndof,
         '逐模支座反力',
+        reportNegativeRatio,
       )
     }
     const directionAmplitude: SpectrumAmplitude = {
@@ -3131,7 +3163,7 @@ function cqcForm(rho: readonly (readonly number[])[], values: readonly number[])
  * 位移用 `m_j = φ_j`；端力/反力幅值用内核恢复的未缩放逐模量。三者共用这一份
  * 公式，避免第二套 SRSS/CQC/ABS 实现。
  */
-function combinePerComponent(
+export function combinePerComponent(
   method: 'SRSS' | 'CQC' | 'ABS',
   rho: readonly (readonly number[])[],
   modeVectors: readonly Float64Array[],
@@ -3139,6 +3171,7 @@ function combinePerComponent(
   modesUsed: number,
   componentCount: number,
   label: string,
+  reportNegative?: (relative: number) => void,
 ): Float64Array {
   const out = new Float64Array(componentCount)
   if (method === 'CQC') {
@@ -3155,7 +3188,23 @@ function combinePerComponent(
             '拒绝按错位的数据组合响应。',
         )
       }
-      const q = modalResponses[mode] ?? 0
+      const qRaw = modalResponses[mode]
+      if (qRaw === undefined || !Number.isFinite(qRaw)) {
+        throw new Error(
+          `第 ${mode + 1} 阶${label}的模态响应 ${String(qRaw)} 不是有限数值：` +
+            '拒绝组合出 NaN / Infinity。',
+        )
+      }
+      for (let index = 0; index < componentCount; index++) {
+        const value = vector[index]
+        if (value === undefined || !Number.isFinite(value)) {
+          throw new Error(
+            `第 ${mode + 1} 阶${label}在下标 ${index} 的值 ${String(value)} 不是有限数值：` +
+              '拒绝组合出 NaN / Infinity。',
+          )
+        }
+      }
+      const q = qRaw
       const row = new Array<number>(componentCount)
       for (let index = 0; index < componentCount; index++) {
         row[index] = (vector[index] ?? 0) * q
@@ -3176,6 +3225,18 @@ function combinePerComponent(
         }
       }
     }
+    if (reportNegative !== undefined) {
+      for (let index = 0; index < componentCount; index++) {
+        const raw = out[index] ?? 0
+        if (raw >= 0) continue
+        let scale = 0
+        for (let mode = 0; mode < modesUsed; mode++) {
+          const value = scaled[mode]?.[index] ?? 0
+          scale += value * value
+        }
+        if (scale > 0) reportNegative(-raw / scale)
+      }
+    }
     for (let index = 0; index < componentCount; index++) {
       out[index] = Math.sqrt(Math.max(out[index] ?? 0, 0))
     }
@@ -3191,7 +3252,23 @@ function combinePerComponent(
           `第 ${mode + 1} 阶${label}长度 ${vector.length} 与分量数 ${componentCount} 不一致。`,
         )
       }
-      const q = modalResponses[mode] ?? 0
+      const qRaw = modalResponses[mode]
+      if (qRaw === undefined || !Number.isFinite(qRaw)) {
+        throw new Error(
+          `第 ${mode + 1} 阶${label}的模态响应 ${String(qRaw)} 不是有限数值：` +
+            '拒绝组合出 NaN / Infinity。',
+        )
+      }
+      for (let index = 0; index < componentCount; index++) {
+        const value = vector[index]
+        if (value === undefined || !Number.isFinite(value)) {
+          throw new Error(
+            `第 ${mode + 1} 阶${label}在下标 ${index} 的值 ${String(value)} 不是有限数值：` +
+              '拒绝组合出 NaN / Infinity。',
+          )
+        }
+      }
+      const q = qRaw
       for (let index = 0; index < componentCount; index++) {
         const current = out[index] ?? 0
         out[index] = current + Math.abs((vector[index] ?? 0) * q)
@@ -3209,7 +3286,23 @@ function combinePerComponent(
         `第 ${mode + 1} 阶${label}长度 ${vector.length} 与分量数 ${componentCount} 不一致。`,
       )
     }
-    const q = modalResponses[mode] ?? 0
+    const qRaw = modalResponses[mode]
+    if (qRaw === undefined || !Number.isFinite(qRaw)) {
+      throw new Error(
+        `第 ${mode + 1} 阶${label}的模态响应 ${String(qRaw)} 不是有限数值：` +
+          '拒绝组合出 NaN / Infinity。',
+      )
+    }
+    for (let index = 0; index < componentCount; index++) {
+      const value = vector[index]
+      if (value === undefined || !Number.isFinite(value)) {
+        throw new Error(
+          `第 ${mode + 1} 阶${label}在下标 ${index} 的值 ${String(value)} 不是有限数值：` +
+            '拒绝组合出 NaN / Infinity。',
+        )
+      }
+    }
+    const q = qRaw
     for (let index = 0; index < componentCount; index++) {
       const component = (vector[index] ?? 0) * q
       const current = out[index] ?? 0
@@ -3233,8 +3326,18 @@ function combinePerDof(
   modalResponses: readonly number[],
   modesUsed: number,
   ndof: number,
+  reportNegative?: (relative: number) => void,
 ): Float64Array {
-  return combinePerComponent(method, rho, modes, modalResponses, modesUsed, ndof, '振型')
+  return combinePerComponent(
+    method,
+    rho,
+    modes,
+    modalResponses,
+    modesUsed,
+    ndof,
+    '振型',
+    reportNegative,
+  )
 }
 
 /** 参与比的展示文本（保留 4 位有效数字即可判断"差多少"）。 */

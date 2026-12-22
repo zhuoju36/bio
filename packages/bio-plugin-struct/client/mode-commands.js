@@ -110,16 +110,48 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
   /** 当前工况的非线性逐荷载步结果（旧替身没有时按没有处理）。 */
   const nonlinearStepsOfStore = () =>
     typeof store.activeNonlinearSteps === 'function' ? store.activeNonlinearSteps() : null
+  /**
+   * 当前反应谱结果。`undefined` = 老替身 / 旧 store 没提供判断依据（保持旧口径）；
+   * `null` = 确定没有结果（未求解）；对象 = 有结果。
+   */
+  const responseSpectrumOfStore = () => {
+    if (typeof store.activeResponseSpectrum === 'function') {
+      // 真实 store 没有结果时返回 `null`；旧替身若返回 `undefined` 也按"没有结果"
+      // 处理（方法存在即代表它能判定）。
+      return store.activeResponseSpectrum() ?? null
+    }
+    const cases =
+      store.solution !== null && typeof store.solution === 'object'
+        ? store.solution.cases
+        : undefined
+    if (cases === null || cases === undefined || typeof cases !== 'object') return undefined
+    const name = store.caseName
+    const entry = typeof name === 'string' ? cases[name] : undefined
+    if (
+      entry !== null &&
+      typeof entry === 'object' &&
+      entry.kind === 'response-spectrum'
+    ) {
+      return entry.responseSpectrum !== null && typeof entry.responseSpectrum === 'object'
+        ? entry.responseSpectrum
+        : null
+    }
+    return null
+  }
 
   /** 当前工况自身的阶次/步描述（不依赖结果视图）。 */
-  const availabilityOf = () =>
-    stepAvailability({
+  const availabilityOf = () => {
+    const input = {
       caseType: caseTypeOf(),
       timeHistory: timeHistoryOfStore(),
       modal: modalOf(),
       buckling: bucklingOf(),
       nonlinearSteps: nonlinearStepsOfStore(),
-    })
+    }
+    const responseSpectrum = responseSpectrumOfStore()
+    if (responseSpectrum !== undefined) input.responseSpectrum = responseSpectrum
+    return stepAvailability(input)
+  }
 
   /** 当前变形族（模态现在也在变形视图里）是否有可画结果。 */
   const deformationAvailable = () => {
@@ -213,7 +245,9 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
     // 它们不是变形，不能因为 deformationAvailable=false 就被过滤掉（RSA 本来
     // 就不画变形）。
     if (availability.kind === 'amplitude') {
-      return [{ value: 'amplitude', label: t('struct.result.option.spectrumAmplitude') }]
+      return availability.count > 0
+        ? [{ value: 'amplitude', label: t('struct.result.option.spectrumAmplitude') }]
+        : []
     }
     if (availability.kind === 'envelope') {
       return [{ value: 'envelope', label: t('struct.result.option.envelope') }]
@@ -289,7 +323,7 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
       if (typeof value !== 'string' || value === '') return
       if (value === 'amplitude') {
         const availability = availabilityOf()
-        if (availability.kind !== 'amplitude') return
+        if (availability.kind !== 'amplitude' || availability.count <= 0) return
         // 反应谱工况**不能**切到缩放变形视图（ADR-0075）：保留当前视图，只把
         // 「只有幅值、符号包络在含 RSA 的组合里」这条口径说清楚。
         if (availability.reason !== null) say(availability.reason)

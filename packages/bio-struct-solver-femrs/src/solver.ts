@@ -197,7 +197,9 @@ export interface FemrsSolverOptions {
  *
  * `link`（两结点全局坐标 6 刚度线性连接）自文档层接通：线性路径与非线性路径
  * **都允许**（内核 Newton 装配按单元遍历，线性 Link 与共旋单元可混用）；
- * 它的端力是全局 12 元组，所以在两条路径里 `bases` 都标 `'global'`。
+ * 它的端力是 SAP2000 局部 `(u, v, w)` 12 元组（`Link::local_end_forces`；零长
+ * 且 `beta = 0` 时局部系与全局系重合），所以在两条路径里 `bases` 都标 `'local'`。
+ * 它的**端位移**则走默认实现、是全局节点分量（`bases` 标 `'global'`）。
  *
  * `frame3d-plastic`（集中塑性铰，材料非线性）自文档层塑性铰接通：**只能**在
  * `nonlinear-static` 下使用（与共旋单元共用 `solveNonlinear` 的 Newton 路径），
@@ -3494,7 +3496,7 @@ export class FemrsSolver implements StructSolverService {
     }
     const result = outcome.result
     const pDelta = pDeltaOutcomeOf(result)
-    // 端力口径与线性相同（frame3d 局部 12 元组、shell4/link 全局分量）。
+    // 端力口径与线性相同（frame3d / link 局部 12 元组、shell4 全局分量）。
     const localEndForces = elementEndForcesOf(result, model, 'linear')
     const catenaryFields = await catenaryFieldsOf(
       backend,
@@ -5264,7 +5266,8 @@ export class FemrsSolver implements StructSolverService {
       if (element.type === LINK_ELEMENT_TYPE.id) {
         // Link 是**线性**单元：两条分析路径都允许（内核 Newton 装配按单元遍历，
         // 线性 Link 与共旋单元可以混用；Link 的 tangent 与几何无关，不会引入
-        // "线性单元混进非线性"的端力口径问题——它的端力本来就是全局分量）。
+        // "线性单元混进非线性"的端力口径问题——它的端力是 SAP2000 局部 (u,v,w)，
+        // 与线性/非线性路径无关）。
         // 它不接受任何分布荷载：IR 校验按 `loadComponents = 0` 机械拒绝，
         // 因此这里不读 udls / shellSurfaceLoads，也不存在"接进来却没用上"的入口。
         const stiffness = this.#linkStiffness(element)
@@ -8207,7 +8210,8 @@ function modalOutcomeOf(result: FemrsModalResult): ModalOutcome {
  *    `end-forces` / `reactions` omissions，不补空表、不补零、不硬失败；
  *  - 端力：校验 CSR 偏移 / 逐模态偏移 / 单元顺序 / 覆盖整个模型，然后按模型
  *    逐单元派生 `bases` 与 `types`（与静力端力同一 {@link endForceBasisOf} 口径：
- *    frame3d 局部 12 元组、truss / shell / plate / membrane / solid / link 全局；
+ *    frame3d / link 局部 12 元组（link 为 SAP2000 局部 (u,v,w)）、truss / shell /
+ *    plate / membrane / solid 全局；
  *    不假设全表 12 元组）。原生 sidecar 的 `meta.elementTypes` / `elementBases`
  *    若存在，逐单元核对派生结果；
  *  - 反力：校验 `modeReactions` 长度 = 模态数 × 总自由度数、`reactionDofs`
@@ -8216,7 +8220,7 @@ function modalOutcomeOf(result: FemrsModalResult): ModalOutcome {
  *    `mode-reactions` / `spring-reactions`）映射到 `end-forces` / `reactions`；
  *    `element-stresses` / `von-mises` 不属于本层输出量，不写入 omissions。
  */
-function spectrumModeForcesOf(
+export function spectrumModeForcesOf(
   result: FemrsModalResult,
   model: AnalysisModel,
 ): SpectrumModeForces {
@@ -8383,9 +8387,14 @@ function spectrumModeForcesOf(
     // 端力共用 endForceBasisOf，保证混合单元模型逐单元口径一致。
     const bases: ElementEndForceBasis[] = []
     const types: string[] = []
+    // ADR-0076 F-07：Bio IR 的 `cable` 在 femrs 内核里是 `catenary-cable`。
+    // 对外输出的 `types` 仍保持 Bio IR 口径（`cable`），只在校验内核
+    // `elementTypes` 元数据时使用内核类型名。
+    const kernelTypes: string[] = []
     for (const element of model.elements) {
       bases.push(endForceBasisOf(element.id, element.type, 'linear'))
       types.push(element.type)
+      kernelTypes.push(element.type === 'cable' ? 'catenary-cable' : element.type)
     }
     const metaTypes = modeForces.elementTypes
     const metaBases = modeForces.elementBases
@@ -8402,10 +8411,10 @@ function spectrumModeForcesOf(
         )
       }
       for (let index = 0; index < elementCount; index += 1) {
-        if (metaTypes[index] !== types[index]) {
+        if (metaTypes[index] !== kernelTypes[index]) {
           throw new Error(
             `femrs 结果的 elementTypes[${index}]=${String(metaTypes[index])} 与模型单元 ` +
-              `${model.elements[index]!.id} 的类型 ${String(types[index])} 不一致：` +
+              `${model.elements[index]!.id} 的内核类型 ${String(kernelTypes[index])} 不一致：` +
               '拒绝按错位类型解释端力。',
           )
         }
@@ -9085,8 +9094,8 @@ function assertOptionalBoolean(name: string, value: unknown): void {
  * 线性静力与几何非线性静力的结果**形状相同**（都是 `elementForces` +
  * `elementForceOffsets` + `elementIds`），所以共用本函数；但**分量口径不同**：
  *
- *  - 线性：`frame3d` 给局部 12 元组、`shell4` 给全局 24 元组、`link` 给全局
- *    12 元组，三者都在同一张表里，靠 `bases/types` 逐单元区分
+ *  - 线性：`frame3d` 给局部 12 元组、`shell4` 给全局 24 元组、`link` 给
+ *    SAP2000 局部 `(u,v,w)` 12 元组，三者都在同一张表里，靠 `bases/types` 逐单元区分
  *    （口径不同不是"整表同一套"，不能靠猜）；
  *  - 非线性：共旋梁柱 / 共旋桁架 / 壳给全局节点分量，**集中塑性铰除外**——
  *    它沿用 `frame3d` 的局部 12 元组（内核 `local_end_forces` 同口径）。
@@ -9266,8 +9275,10 @@ function elementEndForcesOf(
  *  - 非线性路径：共旋梁柱/共旋桁架/壳（线性与共旋）只导出全局节点分量（内核事实）；
  *    集中塑性铰是**局部** 12 元组（与 `frame3d` 同口径），所以非线性表**不是**
  *    整表 global——必须逐单元读 `bases`；
- *  - 线性路径：`frame3d` 是局部 12 元组；`shell4` / `shell4-corotational` /
- *    `link` 是全局节点分量（壳是 24 元组 = 4 节点 × 6）。
+ *  - 线性路径：`frame3d` 是局部 12 元组；`link` 是 SAP2000 局部
+ *    `(u, v, w)` 12 元组（`Link::local_end_forces`，零长且 `beta=0` 时与全局
+ *    重合）；`shell4` / `shell4-corotational` 是全局节点分量（壳是 24 元组 =
+ *    4 节点 × 6）。
  *
  * 其它单元类型出现在这里说明 `#buildGeometry` 的支持性检查被绕过：显式失败，
  * 绝不默认成 `'local'`（那会让下游按局部分量读全局数）。
@@ -9285,6 +9296,11 @@ function endForceBasisOf(
   // （2D 4 元组 / 3D 6 元组），与共旋桁架同口径。沿程张力与索形由专用
   // catenaryResults / sampleCatenaryPoints 恢复，不能再用 j 端范数代替。
   if (isCableElementType(elementType)) return 'global'
+  // ADR-0076 F-06：Link 的 `local_end_forces` 在非零长（或 beta ≠ 0）时把端力旋到
+  // SAP2000 局部 `(u, v, w)`（零长且 beta = 0 时该局部系就是全局系、数值相同）。
+  // 这个口径与分析路径无关：非线性 / 弧长 / 施工阶段同样走 `local_end_forces`，
+  // 因此必须在 `path === 'nonlinear'` 的整表缺省之前显式列出。
+  if (elementType === LINK_ELEMENT_TYPE.id) return 'local'
   if (path === 'nonlinear') return 'global'
   if (elementType === 'frame3d') return 'local'
   // 两种壳都是全局 24 元组（`local_end_forces` 的默认实现；共旋壳没有独立局部
@@ -9300,20 +9316,33 @@ function endForceBasisOf(
   // 三角纯板 / 纯膜（P4.2b）：与三角壳同一布局——`Plate3` / `Membrane3` 的
   // `local_end_forces` 也是默认实现，返回 **3 结点 × 6 的全局节点分量**（18 元组）。
   if (isTrianglePlateMembraneElementType(elementType)) return 'global'
-  // Link 的 `local_end_forces` 默认实现就是"原样返回全局节点分量"，没有局部轴
-  // （零长度单元没有唯一局部轴，内核刻意不做坐标变换）。所以标 `'global'`。
-  if (elementType === LINK_ELEMENT_TYPE.id) return 'global'
   // 实体单元（hex8 / tet4）：内核 `local_end_forces` 的默认实现返回
   // "每结点 comps 个全局节点分量"（hex8 24 元组、tet4 12 元组），没有局部转角
   // 坐标。标 `'global'` 让 `localBasisEndForces` 把它们归入 skipped，
   // 而不是按 12 元组 frame 口径误读。
   if (isAnySolidElementType(elementType)) return 'global'
   throw new Error(
-    `无法判断单元 ${elementId}（类型「${elementType}」）的端力口径：` +
+      `无法判断单元 ${elementId}（类型「${elementType}」）的端力口径：` +
       'femrs 适配层只为 frame3d（局部）、shell3 / shell4 / shell4-corotational / ' +
-      'plate3 / plate4 / membrane3 / membrane4 / link（全局）定义了口径；' +
+      'plate3 / plate4 / membrane3 / membrane4 / link（SAP2000 局部）定义了口径；' +
       '未知类型的端力不能被默认标成局部，否则下游会按错误坐标解释数值。',
   )
+}
+
+/**
+ * 一个单元的**端部位移**口径。
+ *
+ * 端部位移与端力不是同一套：`Link` 的 `Element::end_displacements` 走默认实现，
+ * 返回**全局节点分量**（两端节点位移），而它的端力是 SAP2000 局部 `(u,v,w)`。
+ * 不能把 `endForceBasisOf` 直接套到端位移上（ADR-0076 F-06）。其余类型与端力
+ * 同口径（frame3d 局部端面位移、壳/板/膜/实体全局节点分量）。
+ */
+function endDisplacementBasisOf(
+  elementId: number,
+  elementType: string,
+): ElementEndForceBasis {
+  if (elementType === LINK_ELEMENT_TYPE.id) return 'global'
+  return endForceBasisOf(elementId, elementType, 'linear')
 }
 
 /** 模型里是否有任何非空的端部释放。 */
@@ -9423,8 +9452,9 @@ function elementEndDisplacementsOf(
           '无法判断该段的单元类型与口径。',
       )
     }
-    // 端位移与端力同一套口径：frame3d 局部、壳/Link 全局。
-    bases.push(endForceBasisOf(elementId, elementType, 'linear'))
+    // 端位移口径与端力分开判定：Link 的端位移是全局节点分量（见
+    // endDisplacementBasisOf）。
+    bases.push(endDisplacementBasisOf(elementId, elementType))
     types.push(elementType)
   }
 

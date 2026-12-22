@@ -81,6 +81,7 @@ export interface CaseResultLike {
   readonly reactions?: readonly number[]
   readonly springForces?: readonly number[]
   readonly localEndForces?: LocalEndForcesLike
+  readonly globalEndForces?: LocalEndForcesLike
 }
 
 /**
@@ -334,8 +335,15 @@ const END_FORCE_HEADER = [
   '基准',
 ] as const
 
+/** 支座反力分量名（前 6 个自由度）：平动反力 R / 转动反力 M。 */
+const REACTION_COMPONENT_LABELS = ['RX', 'RY', 'RZ', 'MX', 'MY', 'MZ'] as const
+
 /** 列名：支座反力表。 */
-const REACTION_HEADER = ['结点', '工况', 'RX', 'RY', 'RZ', 'MX', 'MY', 'MZ'] as const
+const REACTION_HEADER = [
+  '结点',
+  '工况',
+  ...REACTION_COMPONENT_LABELS,
+] as const
 
 /** 列名：平衡表。 */
 const EQUILIBRIUM_HEADER = ['项', '值'] as const
@@ -352,6 +360,64 @@ const NODE_COMPONENT_LABELS = ['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ'] as const
 
 /** 结点分量单位：平动 m / 转动 rad。 */
 const NODE_COMPONENT_UNITS = ['m', 'm', 'm', 'rad', 'rad', 'rad'] as const
+
+/** 按 `model.nodes` 在结果数组里的结点顺序取下标（id 可以稀疏）。 */
+function nodeIndexById(model: {
+  readonly nodes: ReadonlyArray<{ readonly id: number }>
+}): Map<number, number> {
+  const index = new Map<number, number>()
+  for (let position = 0; position < model.nodes.length; position += 1) {
+    const node = model.nodes[position]
+    if (node !== undefined) index.set(node.id, position)
+  }
+  return index
+}
+
+/**
+ * 每个支座结点**实际被约束 / 有弹簧**的自由度（0 基）。
+ *
+ * 自由转动分量没有约束，求解器不会给它们反力；把它们列进 RSA 反力表并标
+ * 「未恢复」会误导用户以为漏了数据。固定掩码、非零沉降与非零弹簧都算支座
+ * 自由度（弹簧支座的反力来自弹簧，不是固定约束，但对导出同样是有效反力）。
+ */
+function supportDofsByNode(model: {
+  readonly dofs: number
+  readonly restraints?: ReadonlyArray<{
+    readonly node: number
+    readonly fixed: number
+    readonly springs?: readonly number[]
+    readonly settlement?: readonly number[]
+  }>
+}): Map<number, Set<number>> {
+  const byNode = new Map<number, Set<number>>()
+  for (const restraint of model.restraints ?? []) {
+    if (restraint === null || typeof restraint !== 'object') continue
+    const node = Number(restraint.node)
+    if (!Number.isFinite(node)) continue
+    let components = byNode.get(node)
+    if (components === undefined) {
+      components = new Set<number>()
+      byNode.set(node, components)
+    }
+    const fixed = Number(restraint.fixed)
+    for (let component = 0; component < model.dofs; component += 1) {
+      const fixedBit = Number.isInteger(fixed) && (fixed & (1 << component)) !== 0
+      const settlement = restraint.settlement?.[component]
+      const spring = restraint.springs?.[component]
+      if (
+        fixedBit ||
+        (typeof settlement === 'number' && settlement !== 0) ||
+        (typeof spring === 'number' && spring !== 0)
+      ) {
+        components.add(component)
+      }
+    }
+  }
+  return byNode
+}
+
+/** 矩阵局部端力可解释的框架单元类型（塑性铰与弹性框架同为局部 12 元组）。 */
+const FRAME_LOCAL_END_FORCE_TYPES = new Set(['frame3d', 'frame3d-plastic'])
 
 /**
  * frame3d 局部 12 元组的六类分量：两端各 6 个。
@@ -586,7 +652,10 @@ function validateEnvelopeForCsv(
           `${expectedDofCount} 不一致；无法把反力包络可靠对应到结点，不导出截断结果。`,
       )
     }
-    const csr = validateCsrTable(branch['localEndForces'], `${branchName} 支 localEndForces`)
+    const csr = validateCsrTable(
+      branch['localEndForces'] ?? branch['globalEndForces'],
+      `${branchName} 支 localEndForces / globalEndForces`,
+    )
     if (!csr.ok) {
       return csvFailure(
         'envelope-incomplete',
@@ -641,6 +710,109 @@ function validateSpectrumForCsv(
       'spectrum-incomplete',
       `反应谱工况「${selected}」的位移幅值数组长度 ${combined.length} 与模型自由度数 ${expectedDofCount} ` +
         '不一致；无法可靠对应到结点，不导出截断结果。',
+    )
+  }
+  if (spectrum['method'] !== 'SRSS' && spectrum['method'] !== 'CQC' && spectrum['method'] !== 'ABS') {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」的 method 不是 SRSS / CQC / ABS，无法写明组合方法，不导出。`,
+    )
+  }
+  if (
+    typeof spectrum['dampingRatio'] !== 'number' ||
+    !Number.isFinite(spectrum['dampingRatio'])
+  ) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」缺少有限的阻尼比 dampingRatio，不导出。`,
+    )
+  }
+  if (
+    typeof spectrum['modesUsed'] !== 'number' ||
+    !Number.isInteger(spectrum['modesUsed']) ||
+    spectrum['modesUsed'] < 0
+  ) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」的 modesUsed 不是非负整数，不导出。`,
+    )
+  }
+  if (!isFiniteNumberArray(spectrum['massRatioByDir'])) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」的质量参与比 massRatioByDir 不是有限数值数组，不导出。`,
+    )
+  }
+  if (
+    typeof spectrum['targetMassRatio'] !== 'number' ||
+    !Number.isFinite(spectrum['targetMassRatio'])
+  ) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」缺少有限的目标质量参与比 targetMassRatio，不导出。`,
+    )
+  }
+  const periodRange = spectrum['periodRange']
+  if (
+    !isRecord(periodRange) ||
+    typeof periodRange['min'] !== 'number' ||
+    !Number.isFinite(periodRange['min']) ||
+    typeof periodRange['max'] !== 'number' ||
+    !Number.isFinite(periodRange['max'])
+  ) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」的周期范围 periodRange 缺少有限 min / max，不导出。`,
+    )
+  }
+  const byDirection = spectrum['byDirection']
+  if (
+    !Array.isArray(byDirection) ||
+    byDirection.some(
+      (direction) =>
+        !isRecord(direction) ||
+        typeof direction['dir'] !== 'number' ||
+        !Number.isFinite(direction['dir']) ||
+        typeof direction['factor'] !== 'number' ||
+        !Number.isFinite(direction['factor']) ||
+        typeof direction['modesUsed'] !== 'number' ||
+        !Number.isFinite(direction['modesUsed']) ||
+        typeof direction['massRatio'] !== 'number' ||
+        !Number.isFinite(direction['massRatio']) ||
+        typeof direction['spectrumMax'] !== 'number' ||
+        !Number.isFinite(direction['spectrumMax']) ||
+        typeof direction['combinedScalar'] !== 'number' ||
+        !Number.isFinite(direction['combinedScalar']) ||
+        typeof direction['maxDisplacement'] !== 'number' ||
+        !Number.isFinite(direction['maxDisplacement']),
+    )
+  ) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」的方向摘要 byDirection 结构不完整或含非有限值，不导出。`,
+    )
+  }
+  const directionalFactors = spectrum['directionalFactors']
+  if (
+    !Array.isArray(directionalFactors) ||
+    directionalFactors.some(
+      (entry) =>
+        !isRecord(entry) ||
+        typeof entry['dir'] !== 'number' ||
+        !Number.isFinite(entry['dir']) ||
+        typeof entry['factor'] !== 'number' ||
+        !Number.isFinite(entry['factor']),
+    )
+  ) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」的方向系数 directionalFactors 结构不完整或含非有限值，不导出。`,
+    )
+  }
+  if (!isStringArray(spectrum['warnings'])) {
+    return csvFailure(
+      'spectrum-incomplete',
+      `反应谱工况「${selected}」的 warnings 不是字符串数组，不导出。`,
     )
   }
   const amplitude = spectrum['amplitude']
@@ -732,15 +904,15 @@ function staticCsvSections(
 ): string[] {
   const model = derived.model
   const dofs = model.dofs
+  const nodeIndex = nodeIndexById(model)
   const notes: (readonly unknown[])[] = []
 
   /* ── 结点位移 ── */
   const displacementRows: (readonly unknown[])[] = []
   for (const node of [...model.nodes].sort((a, b) => a.id - b.id)) {
-    // 求解器的自由度布局按结点 id 的线性顺序：`(id - 1) * dofs`。派生保证
-    // 结点 id 从 1 连续编号（derive.ts 的 nodeOf 用 nodes.length + 1），
-    // femrs 也按这个序号落 DOF，所以这里不用再维护一张映射表。
-    const base = (node.id - 1) * dofs
+    // 自由度布局按 `model.nodes` 的**位置**，不是按结点 id 减一：v8 的结点 id
+    // 可以稀疏（joint id），派生后的分析结点也可能不连续。
+    const base = (nodeIndex.get(node.id) ?? 0) * dofs
     const values = caseResult.displacements
     displacementRows.push([
       node.id,
@@ -761,11 +933,14 @@ function staticCsvSections(
 
   /* ── 单元端力（局部坐标） ── */
   const endForceRows: (readonly unknown[])[] = []
-  const table = caseResult.localEndForces
+  // 非线性参考工况把端力放在 `globalEndForces`（逐段 bases/types 仍可含局部
+  // 12 元组，例如 frame3d-plastic）；线性结果在 `localEndForces`。两者都缺才
+  // 是没有端力。
+  const table = caseResult.localEndForces ?? caseResult.globalEndForces
   if (table === undefined) {
     notes.push([
       '单元端力',
-      '求解器未导出逐单元端力（localEndForces 缺省），端力表只有表头。',
+      '求解器未导出逐单元端力（localEndForces 与 globalEndForces 均缺省），端力表只有表头。',
     ])
   } else if (table.offsets.length !== table.elementIds.length + 1) {
     notes.push([
@@ -797,7 +972,7 @@ function staticCsvSections(
       const values = table.values.slice(start, end)
       // 只有局部坐标的 12 元组能拆成 六分量 × 两端。壳单元是 24 元组（全局节点力），
       // 硬按 12 元组切会读成另一端的力——所以不认识的段只报告、不硬写数字。
-      if (type === 'frame3d' && basis === 'local' && values.length === 12) {
+      if (FRAME_LOCAL_END_FORCE_TYPES.has(type) && basis === 'local' && values.length === 12) {
         endForceRows.push([
           elementId,
           type,
@@ -845,7 +1020,9 @@ function staticCsvSections(
     // 反力缺省时**不写空行**：一行只有结点号和空值的"反力"看起来像零，
     // 比没有这一行更容易被误读；缺什么由后面的 `# 说明` 写清楚。
     for (const nodeId of restraintNodes) {
-      const base = (nodeId - 1) * dofs
+      const position = nodeIndex.get(nodeId)
+      if (position === undefined) continue
+      const base = position * dofs
       const values = [0, 1, 2, 3, 4, 5].map((offset) => at(reactions, base + offset))
       reactionRows.push([nodeId, selected, ...values])
       reactionByNode.set(
@@ -910,6 +1087,7 @@ function envelopeCsvSections(
 ): string[] {
   const model = derived.model
   const dofs = model.dofs
+  const nodeIndex = nodeIndexById(model)
   const branch = {
     min: envelope.min,
     max: envelope.max,
@@ -938,7 +1116,7 @@ function envelopeCsvSections(
   const nodes = [...model.nodes].sort((a, b) => a.id - b.id)
   const componentCount = Math.min(dofs, NODE_COMPONENT_LABELS.length)
   for (const node of nodes) {
-    const base = (node.id - 1) * dofs
+    const base = (nodeIndex.get(node.id) ?? 0) * dofs
     for (let component = 0; component < componentCount; component += 1) {
       displacementRows.push([
         selected,
@@ -959,9 +1137,9 @@ function envelopeCsvSections(
   const endForceRows: (readonly unknown[])[] = []
   const rawEndForceRows: (readonly unknown[])[] = []
   const tables = {
-    min: branch.min.localEndForces,
-    max: branch.max.localEndForces,
-    governing: branch.governing.localEndForces,
+    min: branch.min.localEndForces ?? branch.min.globalEndForces,
+    max: branch.max.localEndForces ?? branch.max.globalEndForces,
+    governing: branch.governing.localEndForces ?? branch.governing.globalEndForces,
   }
   const reference = tables.governing
   if (reference !== undefined) {
@@ -972,7 +1150,7 @@ function envelopeCsvSections(
       const type = reference.types?.[index] ?? ''
       const basis = reference.bases?.[index] ?? ''
       const segmentLength = end - start
-      if (type === 'frame3d' && basis === 'local' && segmentLength === 12) {
+      if (FRAME_LOCAL_END_FORCE_TYPES.has(type) && basis === 'local' && segmentLength === 12) {
         for (const def of END_FORCE_COMPONENT_DEFS) {
           for (const endName of ['i', 'j'] as const) {
             const componentOffset = endName === 'i' ? def.i : def.j
@@ -1013,12 +1191,14 @@ function envelopeCsvSections(
   ].sort((a, b) => a - b)
   const reactionRows: (readonly unknown[])[] = []
   for (const nodeId of restraintNodes) {
-    const base = (nodeId - 1) * dofs
+    const position = nodeIndex.get(nodeId)
+    if (position === undefined) continue
+    const base = position * dofs
     for (let component = 0; component < componentCount; component += 1) {
       reactionRows.push([
         selected,
         nodeId,
-        NODE_COMPONENT_LABELS[component],
+        REACTION_COMPONENT_LABELS[component],
         at(branch.min.reactions, base + component),
         at(branch.max.reactions, base + component),
         at(branch.governing.reactions, base + component),
@@ -1091,6 +1271,7 @@ function spectrumCsvSections(
 ): string[] {
   const model = derived.model
   const dofs = model.dofs
+  const nodeIndex = nodeIndexById(model)
   const spectrum: SerializedSpectrumOutcome = outcome.responseSpectrum
   const rawSpectrum = spectrum as unknown as Record<string, unknown>
   const rawAmplitude = rawSpectrum['amplitude']
@@ -1142,7 +1323,7 @@ function spectrumCsvSections(
   /* ── 结点位移幅值 ── */
   const displacementRows: (readonly unknown[])[] = []
   for (const node of [...model.nodes].sort((a, b) => a.id - b.id)) {
-    const base = (node.id - 1) * dofs
+    const base = (nodeIndex.get(node.id) ?? 0) * dofs
     displacementRows.push([
       node.id,
       node.coords[0],
@@ -1172,7 +1353,7 @@ function spectrumCsvSections(
       const type = endForces.types[index] ?? ''
       const basis = endForces.bases[index] ?? ''
       const segmentLength = end - start
-      if (type === 'frame3d' && basis === 'local' && segmentLength === 12) {
+      if (FRAME_LOCAL_END_FORCE_TYPES.has(type) && basis === 'local' && segmentLength === 12) {
         for (const def of END_FORCE_COMPONENT_DEFS) {
           for (const endName of ['i', 'j'] as const) {
             const componentOffset = endName === 'i' ? def.i : def.j
@@ -1221,9 +1402,16 @@ function spectrumCsvSections(
   let unavailableReactionCount = 0
   if (reactions !== undefined) {
     const componentCount = Math.min(dofs, NODE_COMPONENT_LABELS.length)
+    const supportDofs = supportDofsByNode(model)
     for (const nodeId of restraintNodes) {
-      const base = (nodeId - 1) * dofs
+      const position = nodeIndex.get(nodeId)
+      if (position === undefined) continue
+      const supported = supportDofs.get(nodeId)
+      if (supported === undefined || supported.size === 0) continue
+      const base = position * dofs
       for (let component = 0; component < componentCount; component += 1) {
+        // 只列实际被约束 / 有弹簧的分量：自由转动不是"未恢复"，而是没有反力。
+        if (!supported.has(component)) continue
         const globalDof = base + component
         const omitted =
           omittedReactionDofs.has(globalDof) ||
@@ -1232,7 +1420,7 @@ function spectrumCsvSections(
           unavailableReactionCount += 1
           reactionRows.push([
             nodeId,
-            NODE_COMPONENT_LABELS[component],
+            REACTION_COMPONENT_LABELS[component],
             '',
             NODE_COMPONENT_UNITS[component] === 'm' ? 'N' : 'N·m',
             '未恢复（不代表 0）',
@@ -1240,7 +1428,7 @@ function spectrumCsvSections(
         } else {
           reactionRows.push([
             nodeId,
-            NODE_COMPONENT_LABELS[component],
+            REACTION_COMPONENT_LABELS[component],
             reactions[globalDof] ?? '',
             NODE_COMPONENT_UNITS[component] === 'm' ? 'N' : 'N·m',
             '有效',
@@ -1380,6 +1568,18 @@ export function resultsCsv(
       },
     }
   }
+  // 过期先于"有没有结果"：旧数值一律不导出，即使结果表里还有条目。
+  if (snapshot.stale === true) {
+    return {
+      ok: false,
+      error: {
+        code: 'result-stale',
+        message:
+          '结果已过期（当前文档与最近一次求解的 inputHash 不一致），不导出旧数值；请重新求解后再导出。',
+        field: 'case',
+      },
+    }
+  }
 
   const result = snapshot.run?.result
   const cases = exportableCasesOf(result)
@@ -1396,17 +1596,6 @@ export function resultsCsv(
           message:
             '当前结果只有模态 / 屈曲 / 时程等非静力结果：CSV 结果表只支持静力工况与组合、' +
             '独立反应谱工况和含反应谱的组合包络。',
-          field: 'case',
-        },
-      }
-    }
-    if (snapshot.stale === true) {
-      return {
-        ok: false,
-        error: {
-          code: 'result-stale',
-          message:
-            '结果已过期（当前文档与最近一次求解的 inputHash 不一致），不导出旧数值；请重新求解后再导出。',
           field: 'case',
         },
       }
@@ -1449,8 +1638,9 @@ export function resultsCsv(
     }
   }
 
-  // 结点编号与坐标来自派生的分析模型：与结果数组的下标布局（node.id - 1）同源，
-  // 不能从文档的构件端点另推一套编号，否则导出表的结点号与结果对不上。
+  // 结点编号与坐标来自派生的分析模型：结果数组按 `model.nodes` 的位置（用
+  // `nodeIndexById` 查）落 DOF；不能从文档的构件端点另推一套编号，否则导出表
+  // 的结点号与结果对不上。
   const derivation = deriveForCsv(document)
   if (!derivation.ok) return derivation
   const derived = derivation.derived
