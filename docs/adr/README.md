@@ -85,3 +85,4 @@
 | [0074](0074-struct-result-unified-deformation-view.md) | 结构结果按工况统一、阶次/步按工况生成；模态/屈曲并入单一变形视图 | 已接受（实施完成） | 2026-12-21 |
 | [0075](0075-response-spectrum-envelope-and-modal-forces.md) | 反应谱结果：工况幅值、含 RSA 组合的 ± 包络与逐模内力恢复 | 已接受（实施完成） | 2026-12-21 |
 | [0076](0076-post-rsa-audit-remediation.md) | 第 3 批后代码审查缺陷定性与分批修复契约（RSA 包络拆分、求解适配、CSV/UI、安全与打包） | 提议（待分批修复） | 2026-12-22 |
+| [0077](0077-general-surface-load-transfer.md) | 通用面荷载导荷：荷载指派级目标、三角形/四边形、到框架/节点与轴向分布荷载 | 已接受（分阶段实施；几何分配规则 P3 按 SAP 参考冻结） | 2026-12-23 |
