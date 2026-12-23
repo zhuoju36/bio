@@ -3020,6 +3020,36 @@ export interface LineLoad {
   readonly q2?: number
 }
 
+/**
+ * 面荷载的导荷目标（ADR-0077）。
+ *
+ * - `shell`：施加到面本身的壳 / 板 / 膜单元（缺省用于参与刚度的面）；
+ * - `frames`：按单向 / 双向分配折成周边框架的线荷载；
+ * - `joints`：按角点一致节点力直接作用到面角点（只产生三向力，不产生力矩）。
+ */
+export type SurfaceLoadTarget = 'shell' | 'frames' | 'joints'
+
+/**
+ * `target: 'frames'` 时的面荷载分配方式。
+ *
+ * - `one-way`：沿面积局部 1 轴按条带导荷（SAP 单向板语义）；
+ * - `two-way`：按 SAP 双向板语义分配到各边（矩形 45°、三角形形心划分，
+ *   其它四边形按最近边 / 角平分线推广）；
+ * - `auto`：只用于旧文档的矩形自动单 / 双向兼容，新写入必须显式给出
+ *   `one-way` 或 `two-way`。
+ */
+export type SurfaceLoadDistribution = 'one-way' | 'two-way' | 'auto'
+
+/**
+ * 面荷载的导荷设置；省略时保留旧文档默认：
+ * `behavior='none'` → 到框架（`auto`），参与刚度的面 → 到壳。
+ */
+export interface SurfaceLoadTransfer {
+  readonly target: SurfaceLoadTarget
+  /** 仅 `target='frames'` 允许；`auto` 仅用于旧文档兼容。 */
+  readonly distribution?: SurfaceLoadDistribution
+}
+
 /** 面荷载（楼面 / 墙面）。 */
 export interface SurfaceLoad {
   readonly kind: 'surface'
@@ -3033,6 +3063,16 @@ export interface SurfaceLoad {
    * 其余方向沿 `direction` 正向为正。
    */
   readonly q: number
+  /**
+   * 该条荷载的导荷目标 / 分布（ADR-0077，按荷载指派而不是按面行为）。
+   *
+   * 省略 = 旧文档默认（`behavior='none'` 到框架 / `auto`，其余到壳）。
+   * 同一块面可以按不同荷载样式分别选择到壳、到框架或到角点：
+   *  - `target='shell'` 要求面参与刚度（`behavior='none'` 时显式失败）；
+   *  - `target='frames'` 可按 `distribution` 显式指定 `one-way` / `two-way`；
+   *  - `target='joints'` 不接收 `distribution`，按角点一致节点力施加。
+   */
+  readonly transfer?: SurfaceLoadTransfer
 }
 
 /**

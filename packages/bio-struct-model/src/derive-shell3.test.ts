@@ -131,21 +131,18 @@ test('派生：三角面的两个锚点仍是 corners[0] / corners[2]（3 点时
 
 /* ───────────────────────── 行为限制 ───────────────────────── */
 
-test('派生：三角面 + none（只导荷）仍显式拒绝（P4.2b 只补了板 / 膜）', () => {
-  // 三角板 / 三角膜（plate3 / membrane3 与共旋版）见
-  // `derive-triangle-plate-membrane.test.ts`；只导荷的 45° 屈服线按矩形四边
-  // 推导，三角面仍没有对应规则，必须 fail-closed。
+test('派生：三角面 + none（只导荷）允许，不派生单元且孤立角点结点被剔除', () => {
   const base = triangleModel()
   const model: StructModel = {
     ...base,
     members: [{ ...base.members[0]!, surface: { behavior: 'none' } }],
   }
-  assert.throws(
-    () => deriveAnalysisModel(model),
-    (error: unknown) =>
-      error instanceof Error &&
-      /surface-triangle-behavior-unsupported|surface-behavior-none/.test(error.message),
-    'none 在三角面上必须 fail-closed',
+  const result = deriveAnalysisModel(model)
+  assert.equal(result.model.elements.length, 0, '只导荷三角面不派生壳单元')
+  assert.equal(
+    result.memberToNodes.get(1)?.length ?? 0,
+    0,
+    '没有任何支承框架 / 结构时，只导荷面的孤立角点结点被剔除',
   )
 })
 

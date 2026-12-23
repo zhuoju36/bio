@@ -5,7 +5,7 @@
  *  - `plate` / `membrane` + 3 个 `corners` → `plate3` / `membrane3`（线性静力 / 模态）；
  *  - 非线性静力 / 弧长 → `plate3-corotational` / `membrane3-corotational`；
  *  - 三角**壳**行为：`shell` + 3 角点线性派生 `shell3`、非线性派生 `shell3-corotational`；
- *  - 三角面 + `none`（只导荷）仍 fail-closed（45° 屈服线按矩形四边推导）；
+ *  - 三角面 + `none`（只导荷）允许，按 3 个角点记录结点；
  *  - 三角板只接受法向压力 + 温度梯度，三角膜只接受面内牵引 + 均匀升温；
  *    共旋三角版任何温度都拒绝；
  *  - P-Δ / 屈曲 / 时程 / 反应谱 / 施工阶段显式拒绝并点名替代；
@@ -179,11 +179,10 @@ test('派生：三角面 + shell 仍是 shell3（P6.2 路径不变）', () => {
   assert.equal(result.model.elements[0]?.nodes.length, 3)
 })
 
-test('派生：三角面 + none（只导荷）仍显式失败（导荷规则按矩形四边推导）', () => {
-  assert.throws(
-    () => deriveAnalysisModel(triangleModel('none')),
-    /surface-triangle-behavior-unsupported[\s\S]*none[\s\S]*三角面/,
-  )
+test('派生：三角面 + none（只导荷）允许，孤立角点结点在没有结构连接时被剔除', () => {
+  const result = deriveAnalysisModel(triangleModel('none'))
+  assert.equal(result.model.elements.length, 0)
+  assert.equal(result.memberToNodes.get(1)?.length ?? 0, 0)
 })
 
 test('派生：四角面旧路径逐位不变（plate4 / membrane4）', () => {

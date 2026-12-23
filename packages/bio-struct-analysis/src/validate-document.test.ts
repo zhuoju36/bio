@@ -4383,6 +4383,69 @@ test('温度荷载：面构件（壳 / 板）字段合法 → 不再要求目标
   )
 })
 
+test('面荷载 transfer：到框架（含单向 / 双向）与到角点的合法设置不报 transfer error', () => {
+  const issues = validateProjectIssues(
+    docWithSurfaceLoads(
+      [
+        {
+          kind: 'surface',
+          member: 3,
+          direction: 'gravity',
+          q: 1,
+          transfer: { target: 'frames', distribution: 'one-way' },
+        },
+        {
+          kind: 'surface',
+          member: 3,
+          direction: 'gravity',
+          q: 1,
+          transfer: { target: 'joints' },
+        },
+      ],
+      'none',
+    ),
+    baseRegistries(),
+  )
+  assert.equal(
+    issues.filter((issue) => issue.code === 'surface-load-transfer-invalid').length,
+    0,
+    `合法的 transfer 不应报错，实际：${codes(issues).join(', ')}`,
+  )
+})
+
+test('面荷载 transfer：只导荷虚面不能 target=shell，distribution 不能挂在 joints 上', () => {
+  const shell = validateProjectIssues(
+    docWithSurfaceLoads(
+      [
+        {
+          kind: 'surface',
+          member: 3,
+          direction: 'global-Z',
+          q: 1,
+          transfer: { target: 'shell' },
+        },
+      ],
+      'none',
+    ),
+    baseRegistries(),
+  )
+  assert.ok(shell.some((issue) => issue.code === 'surface-load-transfer-invalid'))
+
+  const joints = validateProjectIssues(
+    docWithSurfaceLoads([
+      {
+        kind: 'surface',
+        member: 3,
+        direction: 'global-Z',
+        q: 1,
+        transfer: { target: 'joints', distribution: 'two-way' },
+      },
+    ]),
+    baseRegistries(),
+  )
+  assert.ok(joints.some((issue) => issue.code === 'surface-load-transfer-invalid'))
+})
+
 test('温度与外力在同一样式里混用 → warning（允许，但明说结果会叠加）', () => {
   const issue = validateProjectIssues(
     docWithLoads([

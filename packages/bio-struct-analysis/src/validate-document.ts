@@ -1155,6 +1155,76 @@ function rotateComponentsToGlobal(
   return next
 }
 
+const SURFACE_LOAD_TARGETS = ['shell', 'frames', 'joints'] as const
+const SURFACE_LOAD_DISTRIBUTIONS = ['one-way', 'two-way', 'auto'] as const
+
+/**
+ * 面荷载的导荷目标 / 分布（ADR-0077）。
+ *
+ * 这里只校验**字段本身**可解释；某个面的 geometry / 支撑 / 分析类型是否允许
+ * 该目标由派生层按实际模型判断。`target='shell'` + `behavior='none'` 是明显
+ * 自相矛盾，在文档层就报，避免到求解前才失败。
+ */
+function checkSurfaceTransfer(
+  load: Record<string, unknown>,
+  owner: string,
+  memberById: ReadonlyMap<number, DocumentMember>,
+  subject: number,
+  add: AddIssue,
+): void {
+  const rawTransfer: unknown = load['transfer']
+  if (rawTransfer === undefined) return
+  const fail = (message: string): void => {
+    add('surface-load-transfer-invalid', `${owner} 的 ${message}`, 'error', subject)
+  }
+  if (!isRecord(rawTransfer)) {
+    fail(
+      `面荷载 transfer=${describeValue(rawTransfer)} 不是对象；应为 ` +
+        `{ target: '${SURFACE_LOAD_TARGETS.join("' | '")}', distribution?: '${SURFACE_LOAD_DISTRIBUTIONS.join("' | '")}' }。`,
+    )
+    return
+  }
+  const target: unknown = rawTransfer['target']
+  if (typeof target !== 'string' || !(SURFACE_LOAD_TARGETS as readonly string[]).includes(target)) {
+    fail(
+      `面荷载 transfer.target=${describeValue(target)} 无效；可用值：${SURFACE_LOAD_TARGETS.join(' / ')}。`,
+    )
+    return
+  }
+  const rawDistribution: unknown = rawTransfer['distribution']
+  if (rawDistribution !== undefined) {
+    if (
+      typeof rawDistribution !== 'string' ||
+      !(SURFACE_LOAD_DISTRIBUTIONS as readonly string[]).includes(rawDistribution)
+    ) {
+      fail(
+        `面荷载 transfer.distribution=${describeValue(rawDistribution)} 无效；` +
+          `可用值：${SURFACE_LOAD_DISTRIBUTIONS.join(' / ')}。`,
+      )
+    } else if (target !== 'frames') {
+      fail(
+        `面荷载 transfer.target='${target}' 不接受 distribution='${rawDistribution}'：` +
+          "只有到框架的导荷才分单向 / 双向；到壳或到角点节点直接施加，不按板带分配。",
+      )
+    }
+  }
+  const memberId = load['member']
+  if (
+    target === 'shell' &&
+    typeof memberId === 'number' &&
+    memberById.get(memberId)?.kind === 'surface'
+  ) {
+    const member = memberById.get(memberId)
+    const surface = member?.surface
+    if (isRecord(surface) && surface['behavior'] === 'none') {
+      fail(
+        `面荷载 transfer.target='shell' 作用在只导荷虚面 ${String(memberId)}（surface.behavior='none'）上：` +
+          '该面没有壳 / 板 / 膜单元，荷载无处施加。请把目标改成 frames / joints，或先把面改成参与刚度的行为。',
+      )
+    }
+  }
+}
+
 function checkLoads(
   owner: string,
   loads: readonly Load[],
@@ -1283,6 +1353,15 @@ function checkLoads(
             subject,
           )
         }
+      }
+      if (load.kind === 'surface') {
+        checkSurfaceTransfer(
+          rawLoad as unknown as Record<string, unknown>,
+          owner,
+          memberById,
+          subject,
+          add,
+        )
       }
       continue
     }
@@ -2861,13 +2940,31 @@ function doubleDirectionLoadOnlySplitMembers<
     patternByName.set(name, pattern)
   }
 
-  /** 真正被工况引用、且带面荷载的虚面 id。 */
-  const referencedFaces = new Set<number>()
+  /**
+   * 真正被工况引用、目标为 `frames`、可能切分边梁的面 id → 分配模式。
+   *
+   * 顶层与施工阶段的样式引用同口径；`target='shell' / 'joints'` 不切分边梁。
+   * `one-way` 不在这里扩大量化（它可能只形成均布荷载），交给派生层按真实几何
+   * 判断；`auto` 矩形沿用旧自动单 / 双向，显式 `two-way` 即使 b/a≥2 也不退回单向。
+   */
+  const referencedFaces = new Map<number, Set<'auto' | 'two-way'>>()
+  const refSources: { readonly refs: unknown }[] = []
   for (const loadCase of loadCases) {
     if (!isRecord(loadCase)) continue
-    const refs: unknown = loadCase['loads']
-    if (!Array.isArray(refs)) continue
-    for (const ref of refs) {
+    if (Array.isArray(loadCase['loads'])) refSources.push({ refs: loadCase['loads'] })
+    if (loadCase['type'] === 'staged-construction') {
+      const spec: unknown = loadCase['spec']
+      if (isRecord(spec) && Array.isArray(spec['stages'])) {
+        for (const stage of spec['stages'] as readonly unknown[]) {
+          if (isRecord(stage) && Array.isArray(stage['loads'])) {
+            refSources.push({ refs: stage['loads'] })
+          }
+        }
+      }
+    }
+  }
+  for (const source of refSources) {
+    for (const ref of source.refs as readonly unknown[]) {
       if (!isRecord(ref)) continue
       const patternName: unknown = ref['pattern']
       if (typeof patternName !== 'string') continue
@@ -2878,7 +2975,25 @@ function doubleDirectionLoadOnlySplitMembers<
       for (const load of loads) {
         if (!isRecord(load) || load['kind'] !== 'surface') continue
         const memberId: unknown = load['member']
-        if (typeof memberId === 'number' && Number.isInteger(memberId)) referencedFaces.add(memberId)
+        if (typeof memberId !== 'number' || !Number.isInteger(memberId)) continue
+        const face = memberById.get(memberId)
+        if (face === undefined) continue
+        const transfer: unknown = load['transfer']
+        let targetFrames: boolean
+        if (isRecord(transfer)) {
+          targetFrames = transfer['target'] === 'frames'
+        } else if (transfer === undefined) {
+          targetFrames = isLoadOnlyDocumentMember(face as unknown as DocumentMember)
+        } else {
+          continue
+        }
+        if (!targetFrames) continue
+        const distribution = isRecord(transfer) ? transfer['distribution'] : undefined
+        if (distribution === 'one-way') continue
+        const mode = distribution === 'two-way' ? 'two-way' : 'auto'
+        const modes = referencedFaces.get(memberId) ?? new Set<'auto' | 'two-way'>()
+        modes.add(mode)
+        referencedFaces.set(memberId, modes)
       }
     }
   }
@@ -2896,14 +3011,9 @@ function doubleDirectionLoadOnlySplitMembers<
   }
   if (frameMembers.length === 0) return split
 
-  for (const faceId of referencedFaces) {
+  for (const [faceId, modes] of referencedFaces) {
     const face = memberById.get(faceId)
-    if (
-      face === undefined ||
-      !isLoadOnlyDocumentMember(face as unknown as DocumentMember)
-    ) {
-      continue
-    }
+    if (face === undefined) continue
     const corners: unknown = memberCornersOf(face)
     if (!Array.isArray(corners) || corners.length !== 4) continue
     const c: unknown[] = corners
@@ -2944,8 +3054,9 @@ function doubleDirectionLoadOnlySplitMembers<
     const pairB = (e1.length + e3.length) / 2
     const a = Math.min(pairA, pairB)
     const b = Math.max(pairA, pairB)
-    // 单向板（b/a ≥ 2）：长边均布、短边为 0，派生不切分 → 与 segments 不冲突。
-    if (b >= 2 * a) continue
+    // 旧的自动单向（b/a ≥ 2）：长边均布、短边为 0，派生不切分 → 与 segments 不冲突。
+    // 显式 two-way 不再自动切单向，因此即使 b/a ≥ 2 也继续检查折点。
+    if (!modes.has('two-way') && b >= 2 * a) continue
 
     const shortEdges = pairA <= pairB ? [0, 2] : [1, 3]
     const longEdges = pairA <= pairB ? [1, 3] : [0, 2]

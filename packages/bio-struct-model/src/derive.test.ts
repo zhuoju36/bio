@@ -959,6 +959,7 @@ function surfaceCase(
   options: {
     readonly member?: number
     readonly direction?: SurfaceLoad['direction']
+    readonly transfer?: SurfaceLoad['transfer']
     readonly factor?: number
     readonly kind?: LoadPattern['kind']
   } = {},
@@ -968,6 +969,7 @@ function surfaceCase(
     member: options.member ?? 1,
     direction: options.direction ?? 'global-Z',
     q,
+    ...(options.transfer === undefined ? {} : { transfer: options.transfer }),
   }
   return {
     patterns: [
@@ -1199,8 +1201,8 @@ function memberComponentLoad(
 }
 
 /**
- * 某构件在本工况内导出的**全局方向合力**（N）：Σ(q̄·长度)，q̄ 由局部 qy/qz
- * 按 `defaultSectionFrame` 的横向轴还原。
+ * 某构件在本工况内导出的**全局方向合力**（N）：Σ(q̄·长度)，q̄ 由局部
+ * qx/qy/qz 按构件局部轴还原（qx 是轴向、qy/qz 按 `defaultSectionFrame`）。
  *
  * 默认规则下 frame3d 的局部 y/z 就是 `defaultSectionFrame` 的 u/v（与 femrs
  * `local_axes` 一致），所以这个和就是荷载的真实合力；它也是"导荷总量守恒"的
@@ -1217,12 +1219,28 @@ function globalResultant(
     const elements = result.memberToElements.get(member.id)
     if (elements === undefined || elements.length === 0) continue
     const frame = defaultSectionFrame(member)
+    const points = member.points
+    const first = points?.[0]
+    const last = points?.[points.length - 1]
+    const axis: readonly [number, number, number] =
+      first !== undefined && last !== undefined
+        ? (() => {
+            const dx = last[0] - first[0]
+            const dy = last[1] - first[1]
+            const dz = last[2] - first[2]
+            const length = Math.hypot(dx, dy, dz)
+            return [dx / length, dy / length, dz / length] as const
+          })()
+        : [0, 0, 0]
     // 细分后每段各有一条荷载，逐段按该段长度累加（单段构件即原口径）。
     for (const element of elements) {
       const { start, end } = summedEnds(result, element)
+      const qu = ((start[0] ?? 0) + (end[0] ?? 0)) / 2
       const qv = ((start[1] ?? 0) + (end[1] ?? 0)) / 2
       const qw = ((start[2] ?? 0) + (end[2] ?? 0)) / 2
-      total += (qv * frame.v[direction] + qw * frame.w[direction]) * elementLength(result, element)
+      total +=
+        (qu * axis[direction] + qv * frame.v[direction] + qw * frame.w[direction]) *
+        elementLength(result, element)
     }
   }
   return total
@@ -1385,17 +1403,25 @@ test('导荷：荷载按工况对样式的系数缩放（factor = 0.5 时峰值�
   }
 })
 
-test('导荷：边上没有梁 → 显式失败，消息给出该边两个端点坐标与可操作建议', () => {
+test('导荷：整条边没有梁 → 该边线荷载按静力等折算成两端角点集中力（SAP 缺边行为）', () => {
   const base = rectangularVirtualModel(6, 4)
   // 去掉右边那根梁（member 3）：边 (6,0,0) → (6,4,0) 失去承重构件。
   const model: StructModel = {
     ...base,
     members: base.members.filter((member) => member.id !== 3),
   }
-  assert.throws(
-    () => deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) }),
-    /load-only-edge-unsupported[\s\S]*\(6, 0, 0\) → \(6, 4, 0\)[\s\S]*该边没有承重构件，请补梁或调整虚面/,
-  )
+  const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
+  const corner1 = result.memberToNodes.get(2)?.at(-1)
+  const corner2 = result.memberToNodes.get(4)?.[0]
+  assert.ok(corner1 !== undefined && corner2 !== undefined)
+  const zAt = (node: number): number =>
+    (result.model.cases?.[0]?.forces ?? [])
+      .filter((force) => force.node === node && force.dof === 2)
+      .reduce((sum, force) => sum + force.value, 0)
+  // 6×4 板自动双向；右短边（长 4 m）三角线荷载峰值 q·a/2 = −20 kN/m，
+  // 合力 −40 kN，按端部静力等分 → 两个角点各 −20 kN。
+  relative(zAt(corner1), -20_000, 1e-12, '缺边起点角点集中力')
+  relative(zAt(corner2), -20_000, 1e-12, '缺边终点角点集中力')
 })
 
 test('导荷：相邻两块虚面共享一根梁时逐条累加（同一梁上两份导荷相加）', () => {
@@ -1588,6 +1614,330 @@ test('导荷（虚墙 local-w）：法向面荷载按边投影到梁/柱，合�
   }
 })
 
+test('导荷：显式 one-way 沿面积局部 1 轴分配（6×4 只压与 1 轴不平行的两条短边）', () => {
+  const model = rectangularVirtualModel(6, 4)
+  const result = deriveAnalysisModel({
+    ...model,
+    ...surfaceCase(-10_000, {
+      transfer: { target: 'frames', distribution: 'one-way' },
+    }),
+  })
+  relative(globalResultant(result, model, 2), -10_000 * 24, 1e-9, '显式单向导荷合力')
+  const elementLoads = result.model.cases?.[0]?.elementLoads ?? []
+  const loadedMembers = [2, 3, 4, 5].filter((memberId) =>
+    (result.memberToElements.get(memberId) ?? []).some((element) =>
+      elementLoads.some((load) => load.element === element),
+    ),
+  )
+  assert.deepEqual(loadedMembers, [3, 5], '局部 1 轴沿 X 时只压两条竖向短边')
+})
+
+test('导荷：SAP 矩形单向参考（3m×6m、短跨 3m；长边均布 q·3/2、短边不承载）', () => {
+  const model = rectangularVirtualModel(3, 6)
+  const result = deriveAnalysisModel({
+    ...model,
+    ...surfaceCase(-1000, {
+      transfer: { target: 'frames', distribution: 'one-way' },
+    }),
+  })
+  const memberZ = (memberId: number): number =>
+    globalResultant(
+      result,
+      { ...model, members: model.members.filter((member) => member.id === memberId) },
+      2,
+    )
+  relative(memberZ(3), -9_000, 1e-12, '长边 6m × 1.5 kN/m')
+  relative(memberZ(5), -9_000, 1e-12, '另一条长边')
+  assert.ok(Math.abs(memberZ(2)) < 1e-12, '短边不承载')
+  assert.ok(Math.abs(memberZ(4)) < 1e-12, '另一条短边不承载')
+})
+
+test('导荷：面荷载支持面积局部方向（local-u）并按 frame 三轴分解', () => {
+  const model = rectangularVirtualModel(6, 4)
+  const result = deriveAnalysisModel({
+    ...model,
+    ...surfaceCase(10_000, { direction: 'local-u' }),
+  })
+  relative(globalResultant(result, model, 0), 10_000 * 24, 1e-9, 'local-u 面荷载合力')
+})
+
+test('导荷：target=joints 按角点一致节点力施加，不写框架线荷载', () => {
+  const model = rectangularVirtualModel(6, 4)
+  const result = deriveAnalysisModel({
+    ...model,
+    ...surfaceCase(-10_000, { transfer: { target: 'joints' } }),
+  })
+  const corners = result.memberToNodes.get(1) ?? []
+  assert.equal(corners.length, 4)
+  const forces = result.model.cases?.[0]?.forces ?? []
+  for (const node of corners) {
+    const z = forces
+      .filter((force) => force.node === node && force.dof === 2)
+      .reduce((sum, force) => sum + force.value, 0)
+    relative(z, -60_000, 1e-12, `角点 ${node} 的 Z 向节点力`)
+  }
+  assert.equal(
+    result.model.cases?.[0]?.elementLoads?.length ?? 0,
+    0,
+    '到角点时不向框架写线荷载',
+  )
+})
+
+test('导荷：显式 two-way 与矩形 auto 的双向结果一致', () => {
+  const model = rectangularVirtualModel(6, 4)
+  const auto = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
+  const explicit = deriveAnalysisModel({
+    ...model,
+    ...surfaceCase(-10_000, {
+      transfer: { target: 'frames', distribution: 'two-way' },
+    }),
+  })
+  assert.deepEqual(
+    explicit.model.cases?.[0]?.elementLoads,
+    auto.model.cases?.[0]?.elementLoads,
+    '矩形显式双向走与旧 45° 自动规则相同的边线图式',
+  )
+})
+
+test('导荷：显式 two-way 在 b/a≥2 时仍走双向，不退回旧自动单向', () => {
+  const model = rectangularVirtualModel(6, 2)
+  const result = deriveAnalysisModel({
+    ...model,
+    ...surfaceCase(-10_000, {
+      transfer: { target: 'frames', distribution: 'two-way' },
+    }),
+  })
+  relative(globalResultant(result, model, 2), -10_000 * 12, 1e-9, '长矩形显式双向合力')
+  assert.equal(result.memberToElements.get(2)?.length, 3, '长边仍按双向图式切三段')
+  assert.equal(result.memberToElements.get(3)?.length, 2, '短边仍按双向图式切两段')
+})
+
+test('导荷：同一块结构面可按不同荷载分别到壳与到框架', () => {
+  const base = rectangularVirtualModel(6, 4)
+  const model: StructModel = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 1 ? { ...member, surface: { behavior: 'shell' as const } } : member,
+    ),
+    patterns: [
+      {
+        id: 10,
+        name: '壳荷载',
+        kind: 'dead',
+        loads: [
+          {
+            kind: 'surface',
+            member: 1,
+            direction: 'global-Z',
+            q: -10_000,
+            transfer: { target: 'shell' },
+          },
+        ],
+      },
+      {
+        id: 11,
+        name: '梁荷载',
+        kind: 'live',
+        loads: [
+          {
+            kind: 'surface',
+            member: 1,
+            direction: 'global-Z',
+            q: -5_000,
+            transfer: { target: 'frames', distribution: 'two-way' },
+          },
+        ],
+      },
+    ],
+    loadCases: [
+      {
+        name: '组合',
+        type: 'linear-static',
+        loads: [{ pattern: '壳荷载' }, { pattern: '梁荷载' }],
+        spec: { type: 'linear-static' },
+      },
+    ],
+  }
+  const result = deriveAnalysisModel(model)
+  const framesOnly: StructModel = {
+    ...model,
+    members: model.members.filter((member) => member.kind === 'frame'),
+  }
+  relative(globalResultant(result, framesOnly, 2), -5_000 * 24, 1e-9, '到框架荷载合力')
+  const shellElement = result.memberToElements.get(1)?.[0]
+  assert.ok(shellElement !== undefined)
+  const shellLoad = result.model.cases?.[0]?.elementLoads?.find((load) => load.element === shellElement)
+  assert.ok(shellLoad !== undefined, '到壳的荷载必须写进壳单元 ElementLoad')
+  relative(shellLoad.components[2] ?? 0, -10_000, 1e-9, '壳压力')
+})
+
+test('导荷：三角虚面自动双向（形心划分）并守恒，三角面允许只导荷', () => {
+  const base = virtualSlabModel()
+  const corners: readonly [Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [6, 0, 0],
+    [0, 4, 0],
+  ]
+  const model: StructModel = {
+    ...base,
+    members: [
+      { ...base.members[0]!, points: [corners[0], corners[2]], corners },
+      ...[0, 1, 2].map((index) => ({
+        id: index + 2,
+        kind: 'frame' as const,
+        sectionId: 'sec-5',
+        points: [corners[index]!, corners[(index + 1) % 3]!],
+      })),
+    ],
+  }
+  const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
+  relative(globalResultant(result, model, 2), -10_000 * 12, 1e-9, '三角虚面双向导荷合力')
+  // SAP 三角形双向：形心与三个顶点连线把三角形分成三个等面积子三角形；
+  // 每条边承担的总荷载应为 q·A/3 = −40 kN。
+  for (const memberId of [2, 3, 4]) {
+    const only = { ...model, members: model.members.filter((member) => member.id === memberId) }
+    relative(globalResultant(result, only, 2), -40_000, 1e-9, `三角边 member ${memberId} 的总荷载`)
+  }
+})
+
+test('导荷：三角形显式 one-way 沿局部 1 轴，与 1 轴平行的边不承载', () => {
+  const base = virtualSlabModel()
+  const corners: readonly [Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [6, 0, 0],
+    [0, 4, 0],
+  ]
+  const model: StructModel = {
+    ...base,
+    members: [
+      { ...base.members[0]!, points: [corners[0], corners[2]], corners },
+      ...[0, 1, 2].map((index) => ({
+        id: index + 2,
+        kind: 'frame' as const,
+        sectionId: 'sec-5',
+        points: [corners[index]!, corners[(index + 1) % 3]!],
+      })),
+    ],
+  }
+  const result = deriveAnalysisModel({
+    ...model,
+    ...surfaceCase(-10_000, {
+      transfer: { target: 'frames', distribution: 'one-way' },
+    }),
+  })
+  relative(globalResultant(result, model, 2), -10_000 * 12, 1e-9, '三角形单向导荷合力')
+  const elementLoads = result.model.cases?.[0]?.elementLoads ?? []
+  const loadedMembers = [2, 3, 4].filter((memberId) =>
+    (result.memberToElements.get(memberId) ?? []).some((element) =>
+      elementLoads.some((load) => load.element === element),
+    ),
+  )
+  assert.deepEqual(loadedMembers, [3, 4], '与局部 1 轴平行的底边不承载')
+})
+
+test('导荷：倾斜面板 + 斜边框架（重力）允许，合力仍为 q·A 向下', () => {
+  const base = virtualSlabModel()
+  const cos = Math.cos(Math.PI / 6)
+  const sin = Math.sin(Math.PI / 6)
+  const corners: readonly [Point3, Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [6, 0, 0],
+    [6, 4 * cos, 4 * sin],
+    [0, 4 * cos, 4 * sin],
+  ]
+  const model: StructModel = {
+    ...base,
+    members: [
+      { ...base.members[0]!, points: [corners[0], corners[2]], corners },
+      ...[0, 1, 2, 3].map((index) => ({
+        id: index + 2,
+        kind: 'frame' as const,
+        sectionId: 'sec-5',
+        points: [corners[index]!, corners[(index + 1) % 4]!],
+      })),
+    ],
+  }
+  const result = deriveAnalysisModel({
+    ...model,
+    ...surfaceCase(1000, { direction: 'gravity' }),
+  })
+  relative(globalResultant(result, model, 2), -1000 * 24, 1e-9, '倾斜面板重力导荷合力')
+})
+
+test('导荷：翘曲或凹的只导荷面显式拒绝，不把有歧义的几何送进分配', () => {
+  const base = rectangularVirtualModel(6, 4)
+  const warped: StructModel = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 1
+        ? {
+            ...member,
+            points: [
+              [0, 0, 0],
+              [6, 4, 0.01],
+            ],
+            corners: [
+              [0, 0, 0],
+              [6, 0, 0],
+              [6, 4, 0.01],
+              [0, 4, 0],
+            ],
+          }
+        : member,
+    ),
+  }
+  assert.throws(() => deriveAnalysisModel(warped), /surface-transfer-face-warped/)
+
+  const concave: StructModel = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 1
+        ? {
+            ...member,
+            points: [
+              [0, 0, 0],
+              [2, 2, 0],
+            ],
+            corners: [
+              [0, 0, 0],
+              [6, 0, 0],
+              [2, 2, 0],
+              [0, 4, 0],
+            ],
+          }
+        : member,
+    ),
+  }
+  assert.throws(() => deriveAnalysisModel(concave), /surface-transfer-face-not-convex/)
+})
+
+test('导荷：仅施工阶段引用的面荷载样式也参与折点切分（关闭阶段静默丢载缺陷）', () => {
+  const base = rectangularVirtualModel(6, 4)
+  const stagedBase: StructModel = {
+    ...base,
+    patterns: [
+      {
+        id: 10,
+        name: '阶段荷载',
+        kind: 'live',
+        loads: [{ kind: 'surface', member: 1, direction: 'global-Z', q: -10_000 }],
+      },
+    ],
+  }
+  const model = stagedDocument(stagedBase, [
+    {
+      name: '第 1 阶段',
+      activates: [2, 3, 4, 5],
+      loads: [{ pattern: '阶段荷载' }],
+    },
+  ])
+  const result = deriveAnalysisModel(model)
+  assert.equal(result.memberToElements.get(2)?.length, 3, '阶段引用样式时 6×4 双向板仍切长边')
+  assert.equal(result.memberToElements.get(3)?.length, 2, '短边仍切两段')
+  const stageLoads = result.stages?.[0]?.model.cases?.[0]?.elementLoads ?? []
+  assert.ok(stageLoads.length > 0, '阶段子模型必须有导荷后的 ElementLoad，不能静默为空')
+})
+
 test('导荷（单向板回归）：荷载/单元与改造前逐位一致（IR 哈希随形状变更）', () => {
   // 单向板（b/a = 3）：改造前后都不切分、都只写一条均布荷载。
   // inputHash 旧值 643ad485（v3 IR）→ 新值 faa7f9ac（v4 IR：cases 带 type/spec）。
@@ -1736,8 +2086,8 @@ test('导荷：单构件切分超过 8 段时显式失败（不静默少切、�
   )
 })
 
-test('导荷：非矩形虚面显式失败（矩形公式不能套到斜四边形上）', () => {
-  // 把右上角点往 x 向拉 1 m：对边不再相等、相邻边不再垂直。
+test('导荷：非矩形凸虚面按最近边 / 角平分线双向分配，合力守恒', () => {
+  // 把右上角点往 x 向拉 1 m：对边不再相等、相邻边不再垂直；四边都补上梁。
   const trapezoid: readonly [Point3, Point3, Point3, Point3] = [
     [0, 0, 0],
     [6, 0, 0],
@@ -1747,14 +2097,22 @@ test('导荷：非矩形虚面显式失败（矩形公式不能套到斜四边�
   const base = virtualSlabModel()
   const model: StructModel = {
     ...base,
-    members: base.members.map((member) =>
-      member.id === 1 ? { ...member, points: [trapezoid[0], trapezoid[2]], corners: trapezoid } : member,
-    ),
+    members: [
+      {
+        ...base.members[0]!,
+        points: [trapezoid[0], trapezoid[2]],
+        corners: trapezoid,
+      },
+      ...[0, 1, 2, 3].map((index) => ({
+        id: index + 2,
+        kind: 'frame' as const,
+        sectionId: 'sec-5',
+        points: [trapezoid[index]!, trapezoid[(index + 1) % 4]!],
+      })),
+    ],
   }
-  assert.throws(
-    () => deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) }),
-    /load-only-face-not-rectangular[\s\S]*矩形/,
-  )
+  const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
+  relative(globalResultant(result, model, 2), -10_000 * 22, 1e-9, '非矩形虚面导荷合力')
 })
 
 test('派生：体块缺 vertices 显式拒绝、未知种类显式拒绝；框架按 frame3d 派生（ADR-0028）', () => {

@@ -578,26 +578,6 @@ function surfaceCorners(member: StructMember, tolerance: number): SurfaceCornerS
   return corners
 }
 
-/**
- * 只导荷虚面的四个角点（导荷规则按矩形四边推导，必须有四条边）。
- *
- * 三角面**没有**只导荷路径：45° 屈服线分配是按矩形四边推导的，三角面要么
- * 走壳 / 板 / 膜（各有三角单元），要么显式拒绝。这里单独包一层，是为了让
- * "哪条路径只要四角面"在类型上就能看出来。
- */
-function quadCorners(member: StructMember, tolerance: number): readonly [Point3, Point3, Point3, Point3] {
-  const corners = surfaceCorners(member, tolerance)
-  if (corners.length !== 4) {
-    throw new Error(
-      `surface-triangle-behavior-unsupported: 构件 ${member.id}（${member.kind}）只有 3 个角点（三角面），` +
-        `但它需要四条边（surface.behavior='none' 的导荷按矩形四边推导）。` +
-        '三角面允许壳 / 板 / 膜（分别派生 shell3 / plate3 / membrane3），' +
-        '但没有只导荷实现。请把该面补成 4 个角点（四边形），或把行为改成 shell / plate / membrane。',
-    )
-  }
-  return corners
-}
-
 /** 有限正数守卫（刚度/几何量都必须是正数）。 */
 function isPositive(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -709,6 +689,82 @@ function memberSegments(member: StructMember): number {
  */
 function isLoadOnlyMember(member: StructMember): boolean {
   return isSurfaceKind(member.kind) && memberSurfaceBehavior(member) === 'none'
+}
+
+type ResolvedSurfaceTarget = 'shell' | 'frames' | 'joints'
+type ResolvedSurfaceDistribution = 'one-way' | 'two-way' | 'auto'
+
+interface ResolvedSurfaceTransfer {
+  readonly target: ResolvedSurfaceTarget
+  /** 仅 `target='frames'` 有值。 */
+  readonly distribution?: ResolvedSurfaceDistribution
+}
+
+/**
+ * 解析一条面荷载的导荷目标 / 分布（ADR-0077）。
+ *
+ * 旧文档没有 `transfer`：`behavior='none'` 的面仍缺省到框架 + `auto`，
+ * 参与刚度的面仍缺省到壳。显式 `transfer` 优先；同一条面的不同荷载样式可以
+ * 走不同路径。
+ */
+function resolveSurfaceTransfer(
+  member: StructMember,
+  load: SurfaceLoad,
+  label: string,
+): ResolvedSurfaceTransfer {
+  const raw: unknown = (load as unknown as Record<string, unknown>)['transfer']
+  if (raw === undefined) {
+    return isLoadOnlyMember(member)
+      ? { target: 'frames', distribution: 'auto' }
+      : { target: 'shell' }
+  }
+  if (!isRecord(raw)) {
+    throw new Error(
+      `surface-load-transfer-invalid: ${label} 的 transfer=${describeValue(raw)} 不是对象；` +
+        "应为 { target: 'shell' | 'frames' | 'joints', distribution?: 'one-way' | 'two-way' | 'auto' }。",
+    )
+  }
+  const target: unknown = raw['target']
+  if (target !== 'shell' && target !== 'frames' && target !== 'joints') {
+    throw new Error(
+      `surface-load-transfer-invalid: ${label} 的 transfer.target=${describeValue(target)} 无效；` +
+        "可用值：'shell' / 'frames' / 'joints'。",
+    )
+  }
+  const rawDistribution: unknown = raw['distribution']
+  if (
+    rawDistribution !== undefined &&
+    rawDistribution !== 'one-way' &&
+    rawDistribution !== 'two-way' &&
+    rawDistribution !== 'auto'
+  ) {
+    throw new Error(
+      `surface-load-transfer-invalid: ${label} 的 transfer.distribution=${describeValue(rawDistribution)} 无效；` +
+        "可用值：'one-way' / 'two-way' / 'auto'。",
+    )
+  }
+  if (target !== 'frames' && rawDistribution !== undefined) {
+    throw new Error(
+      `surface-load-transfer-invalid: ${label} 的 transfer.target='${target}' 不接受 distribution；` +
+        '只有到框架的导荷才按单向 / 双向板分配。请删除 distribution。',
+    )
+  }
+  if (target === 'shell' && isLoadOnlyMember(member)) {
+    throw new Error(
+      `surface-load-transfer-invalid: ${label} 选择了 target='shell'，但构件 ${member.id}（${member.kind}）` +
+        "是只导荷虚面（surface.behavior='none'）：它没有壳 / 板 / 膜单元，面荷载无处施加。" +
+        '请改成 target=frames / joints，或先把面改成参与刚度的行为。',
+    )
+  }
+  if (!isSurfaceKind(member.kind)) {
+    throw new Error(
+      `surface-load-transfer-invalid: ${label} 的面荷载作用在构件 ${member.id}（${member.kind}）上；` +
+        '面荷载只能作用在面构件（kind=surface）。',
+    )
+  }
+  return target === 'frames'
+    ? { target, distribution: (rawDistribution as ResolvedSurfaceDistribution | undefined) ?? 'auto' }
+    : { target }
 }
 
 /**
@@ -5186,20 +5242,6 @@ function appendLineLoad(
 }
 
 /**
- * **load-only 虚面**导荷当前能表达的方向。
- *
- *  - `global-Z`：竖向作用（楼面恒载/活载）——它**不是**虚面的局部方向，必须先投影到
- *    平面法向：`q = p_z · n_z`。对水平虚面 `n_z = ±1`，对竖墙 `n_z ≈ 0`；
- *  - `local-z`：沿虚面法向的压力（风压最自然的形式），直接就是 `q = p`。
- *
- * ⚠️ 这只约束**虚面导荷**（`behavior: 'load-only'`，荷载折成周边梁的线荷载）。
- * 真正派生为 `shell4` / `shell4-corotational` 的板 / 墙六个方向都能表达（面内走膜荷载、法向走压力，
- * 见 {@link appendSurfaceLoad}）；两者不是同一套能力，不能共用一个常量——
- * 否则虚面会"看起来支持面内"然后在导荷时无路可走。
- */
-const LOAD_ONLY_SURFACE_LOAD_DIRECTIONS = ['global-Z', 'local-w', 'gravity'] as const
-
-/**
  * `global-Z` 投影到壳法向的**退化阈值**。
  *
  * `|n_z| < 1e-6` 时视为"该面荷载在法向上没有分量"（典型就是全局 Z 荷载压在竖向
@@ -6679,6 +6721,8 @@ function appendDisplacementLoad(
  * `ramp` 是 j 端集度，两端相同时就是均布。
  */
 interface FrameEndLoad {
+  qu1: number
+  qu2: number
   qv1: number
   qv2: number
   qw1: number
@@ -6811,59 +6855,161 @@ function faceUnitNormal(
   return [nx / length, ny / length, nz / length]
 }
 
+/** 三角 / 四角面的边（沿 corners 的周边顺序）。 */
+function polygonEdges(corners: SurfaceCornerSet): readonly FaceEdge[] {
+  const n = corners.length
+  const result: FaceEdge[] = []
+  for (let index = 0; index < n; index += 1) {
+    const start = corners[index]
+    const end = corners[(index + 1) % n]
+    if (start === undefined || end === undefined) continue
+    const delta = subtract3(end, start)
+    result.push({ start, end, length: Math.hypot(delta[0], delta[1], delta[2]) })
+  }
+  return result
+}
+
 /**
- * 判断虚面是否为**矩形**，并给出短边 `a` / 长边 `b` 与两组边的下标。
+ * 三角 / 四角面的面积局部轴：`u` 沿角点 0→1，`w` 为面法向，`v = w × u`。
  *
- * 为什么要求矩形：导荷公式（单向板 `q·a/2`、双向板的三角形 / 梯形面积）都是从
- * **矩形板**的 45° 屈服线推导出来的。对非矩形虚面套用会算错每条边分担的面积，
- * 而且总量可能仍然"看起来对"——这是最危险的静默错误。所以非矩形显式失败，
- * 让用户拆成矩形虚面或改用其它规则。
- *
- * 容差用结点合并容差（米）：对边长度差、相邻边方向余弦都要在容差内。
+ * 与壳单元局部轴（`e1 = p2−p1`、`e3 = Newell / 对角线叉积`、`e2 = e3×e1`）
+ * 同一约定，用于面荷载方向（`local-u/v/w`）和 SAP 单向板的局部 1 轴。
  */
-function faceShortLongAxes(
-  edges: readonly [FaceEdge, FaceEdge, FaceEdge, FaceEdge],
-  member: StructMember,
-  tolerance: number,
-): {
+function surfaceFrameFromCorners(
+  corners: SurfaceCornerSet,
+  memberId: number,
+): { readonly u: Point3; readonly v: Point3; readonly w: Point3 } {
+  const planarity = surfacePlanarity(corners)
+  if (planarity === undefined) {
+    throw new Error(
+      `surface-transfer-face-degenerate: 构件 ${memberId} 的面无法建立局部轴（法向或 1→2 边长度为零）；` +
+        '请检查 corners。',
+    )
+  }
+  const u: Point3 = [planarity.e1[0], planarity.e1[1], planarity.e1[2]]
+  const w: Point3 = [planarity.e3[0], planarity.e3[1], planarity.e3[2]]
+  const v: Point3 = [
+    w[1] * u[2] - w[2] * u[1],
+    w[2] * u[0] - w[0] * u[2],
+    w[0] * u[1] - w[1] * u[0],
+  ]
+  return { u, v, w }
+}
+
+/** 二维叉积（用于面内凸性判定）。 */
+function cross2d(
+  origin: readonly [number, number],
+  first: readonly [number, number],
+  second: readonly [number, number],
+): number {
+  return (
+    (first[0] - origin[0]) * (second[1] - origin[1]) -
+    (first[1] - origin[1]) * (second[0] - origin[0])
+  )
+}
+
+/**
+ * 只导荷 / 目标为框架或角点的面：必须**平面凸**三角 / 四角形（ADR-0077）。
+ *
+ * 矩形公式时代只接受矩形；通用导荷按真实几何分配，但如果面有翘曲或凹角，
+ * 平面内的“到边距离 / 条带”没有唯一解释。这里显式拒绝，建议拆成三角形——
+ * 不把有歧义的几何送进后面看起来正常的分配。
+ */
+function transferCorners(member: StructMember, tolerance: number): SurfaceCornerSet {
+  const corners = surfaceCorners(member, tolerance)
+  const planarity = surfacePlanarity(corners)
+  if (planarity === undefined) {
+    throw new Error(
+      `surface-transfer-face-degenerate: 构件 ${member.id}（${member.kind}）的面退化，无法确定平面；` +
+        '请检查 corners。',
+    )
+  }
+  if (surfacePlanarityExceedsSolverTolerance(planarity)) {
+    throw new Error(
+      `surface-transfer-face-warped: 构件 ${member.id}（${member.kind}）的 ${String(corners.length)} 角点不共面` +
+        `（|e1·e3|=${formatNumber(planarity.cosine)}，离面距离约 ${formatNumber(planarity.offPlaneDistance)} m，` +
+        '超过求解容差 1e-9）：通用导荷只支持平面凸面。请把四角面拆成三角形，或调整角点使其共面。',
+    )
+  }
+  if (corners.length === 4) {
+    const frame = surfaceFrameFromCorners(corners, member.id)
+    const p0 = corners[0]
+    if (p0 === undefined) return corners
+    const projected = corners.map((point) => {
+      const delta = subtract3(point, p0)
+      return [dot3(delta, frame.u), dot3(delta, frame.v)] as const
+    })
+    const turns: number[] = []
+    for (let index = 0; index < projected.length; index += 1) {
+      const a = projected[index]
+      const b = projected[(index + 1) % projected.length]
+      const c = projected[(index + 2) % projected.length]
+      if (a === undefined || b === undefined || c === undefined) continue
+      turns.push(cross2d(a, b, c))
+    }
+    const scale = Math.hypot(
+      corners[0][0] - corners[1][0],
+      corners[0][1] - corners[1][1],
+      corners[0][2] - corners[1][2],
+    ) *
+      Math.hypot(
+        corners[1][0] - corners[2][0],
+        corners[1][1] - corners[2][1],
+        corners[1][2] - corners[2][2],
+      )
+    const tolerance2d = Math.max(scale, 1) * 1e-12
+    let sign = 0
+    for (const turn of turns) {
+      if (Math.abs(turn) <= tolerance2d) continue
+      const current = Math.sign(turn)
+      if (sign === 0) sign = current
+      else if (current !== sign) {
+        throw new Error(
+          `surface-transfer-face-not-convex: 构件 ${member.id}（${member.kind}）的四角点不是凸四边形` +
+            `（角点转角出现异号，|转角叉积| > ${formatNumber(tolerance2d)}）；` +
+            '通用导荷按凸多边形划分，凹四边形会出现负面积 / 重叠分配。请拆成凸三角形 / 凸四边形，或调整角点顺序。',
+        )
+      }
+    }
+  }
+  return corners
+}
+
+interface RectangleMetrics {
   readonly a: number
   readonly b: number
   readonly shortEdges: readonly number[]
   readonly longEdges: readonly number[]
-} {
+}
+
+/**
+ * 判别是否为矩形并返回短边 `a` / 长边 `b`；非矩形返回 `undefined`。
+ *
+ * 只用于旧文档的 `auto` 兼容（以及矩形 45° 图式的内部分支）；显式单向 / 双向
+ * 不再依赖矩形假设。
+ */
+function rectangleMetrics(
+  edges: readonly FaceEdge[],
+  tolerance: number,
+): RectangleMetrics | undefined {
+  if (edges.length !== 4) return undefined
   const [e0, e1, e2, e3] = edges
-  const vectors = edges.map((edge) => unitVector(edge.start, edge.end))
-  // 对边相等（允许结点容差内的 CAD 尾差）。
+  if (e0 === undefined || e1 === undefined || e2 === undefined || e3 === undefined) return undefined
   if (
     Math.abs(e0.length - e2.length) > tolerance ||
     Math.abs(e1.length - e3.length) > tolerance
   ) {
-    throw new Error(
-      `load-only-face-not-rectangular: 构件 ${member.id}（${member.kind}）的四角点围不成矩形：` +
-        `对边长度差 ${formatNumber(Math.abs(e0.length - e2.length))} / ` +
-        `${formatNumber(Math.abs(e1.length - e3.length))} m 超过结点容差 ${tolerance} m；` +
-        '虚面导荷按矩形板的屈服线分布推导，非矩形套公式会算错每条边分担的荷载。' +
-        '请把虚面调整成矩形，或拆成多个矩形虚面。',
-    )
+    return undefined
   }
-  // 相邻边垂直：单位方向向量的点积 = cos 夹角，垂直时为 0；接近 90° 时
-  // 它约等于与 90° 的偏差（弧度），所以用 容差/边长 作为阈值是有长度量纲依据的。
-  const perpendicular = Math.abs(dot3(vectors[0]!, vectors[1]!))
+  const v0 = unitVector(e0.start, e0.end)
+  const v1 = unitVector(e1.start, e1.end)
+  const perpendicular = Math.abs(dot3(v0, v1))
   const angleTolerance = tolerance / Math.max(e0.length, e1.length)
-  if (perpendicular > angleTolerance) {
-    throw new Error(
-      `load-only-face-not-rectangular: 构件 ${member.id}（${member.kind}）的相邻边不垂直` +
-        `（方向余弦 ${formatNumber(perpendicular)}，容差 ${formatNumber(angleTolerance)}）；` +
-        '虚面导荷按矩形板的 45° 屈服线分布推导，斜交四边形需要按真实形状做屈服线分析。' +
-        '请把虚面调整成矩形，或拆成多个矩形虚面。',
-    )
-  }
-
+  if (perpendicular > angleTolerance) return undefined
   const pairA = (e0.length + e2.length) / 2
   const pairB = (e1.length + e3.length) / 2
   const a = Math.min(pairA, pairB)
   const b = Math.max(pairA, pairB)
-  // 短边所在的“方向”对应边 0/2 或 1/3；正方形两者相等，取哪一组都不影响 q·a/4。
   const shortEdges = pairA <= pairB ? [0, 2] : [1, 3]
   const longEdges = pairA <= pairB ? [1, 3] : [0, 2]
   return { a, b, shortEdges, longEdges }
@@ -6892,6 +7038,7 @@ function coveringMembersOnEdge(
   face: StructMember,
   tolerance: number,
   label: string,
+  allowEmpty = false,
 ): readonly EdgeCover[] {
   const axis = unitVector(edge.start, edge.end)
   const tTolerance = tolerance / edge.length
@@ -6923,13 +7070,14 @@ function coveringMembersOnEdge(
   const edgeLabel = `${formatPoint(edge.start)} → ${formatPoint(edge.end)}`
   const fail = (reason: string): never => {
     throw new Error(
-      `load-only-edge-unsupported: ${label}：虚面构件 ${face.id}（${face.kind}）的边 ${edgeLabel} ` +
+      `load-only-edge-unsupported: ${label}：面构件 ${face.id}（${face.kind}）的边 ${edgeLabel} ` +
         `${reason}。该边没有承重构件，请补梁或调整虚面——` +
         '梁轴线必须与该边共线、两端落在边的两个角点上（或由多根首尾相接的梁覆盖整条边）。',
     )
   }
 
   if (covers.length === 0) {
+    if (allowEmpty) return []
     return fail('上没有与边重合的梁 / 柱构件')
   }
   let covered = 0
@@ -7034,8 +7182,9 @@ function edgeLoadProfile(
   shortEdges: readonly number[],
   longEdges: readonly number[],
   peak: number,
+  allowOneWay: boolean,
 ): EdgeLoadProfile | undefined {
-  if (b >= 2 * a) {
+  if (allowOneWay && b >= 2 * a) {
     // 单向板：荷载只走两条长边，沿全长均布。
     return longEdges.includes(edgeIndex) ? { ats: [0, 1], values: [peak, peak] } : undefined
   }
@@ -7060,9 +7209,10 @@ function faceEdgeProfiles(
   shortEdges: readonly number[],
   longEdges: readonly number[],
   peak: number,
+  allowOneWay: boolean,
 ): readonly (EdgeLoadProfile | undefined)[] {
   return edges.map((_, index) =>
-    edgeLoadProfile(index, a, b, shortEdges, longEdges, peak),
+    edgeLoadProfile(index, a, b, shortEdges, longEdges, peak, allowOneWay),
   )
 }
 
@@ -7124,6 +7274,423 @@ function profileIntegral(profile: EdgeLoadProfile): number {
   return total
 }
 
+/** 图式沿边参数的一阶矩 `∫ t·w(t) dt`（边端集中力折算用）。 */
+function profileFirstMoment(profile: EdgeLoadProfile): number {
+  let total = 0
+  for (let index = 1; index < profile.ats.length; index += 1) {
+    const lowerAt = profile.ats[index - 1]
+    const upperAt = profile.ats[index]
+    const lowerValue = profile.values[index - 1]
+    const upperValue = profile.values[index]
+    if (
+      lowerAt === undefined ||
+      upperAt === undefined ||
+      lowerValue === undefined ||
+      upperValue === undefined
+    ) {
+      continue
+    }
+    const middleAt = (lowerAt + upperAt) / 2
+    const middleValue = (lowerValue + upperValue) / 2
+    total +=
+      ((upperAt - lowerAt) / 6) *
+      (lowerAt * lowerValue + 4 * middleAt * middleValue + upperAt * upperValue)
+  }
+  return total
+}
+
+function profileHasLoad(profile: EdgeLoadProfile): boolean {
+  return profile.values.some((value) => value !== 0)
+}
+
+type TransferPoint2 = readonly [number, number]
+
+/** 由一组 (t, 集度) 采样构造分段线性图式；全零返回 `undefined`。 */
+function transferProfileFromSamples(
+  samples: readonly { readonly t: number; readonly value: number }[],
+): EdgeLoadProfile | undefined {
+  const cleaned = samples
+    .filter((sample) => Number.isFinite(sample.t) && Number.isFinite(sample.value))
+    .map((sample) => ({ t: Math.max(0, Math.min(1, sample.t)), value: sample.value }))
+    .sort((left, right) => left.t - right.t)
+  if (cleaned.length === 0) return undefined
+  const ats: number[] = []
+  const values: number[] = []
+  for (const sample of cleaned) {
+    const lastAt = ats[ats.length - 1]
+    if (lastAt !== undefined && Math.abs(sample.t - lastAt) <= 1e-12) {
+      const lastIndex = values.length - 1
+      const lastValue = values[lastIndex]
+      if (lastValue !== undefined) values[lastIndex] = (lastValue + sample.value) / 2
+      continue
+    }
+    ats.push(sample.t)
+    values.push(sample.value)
+  }
+  const firstAt = ats[0]
+  const lastAt = ats[ats.length - 1]
+  if (firstAt === undefined || lastAt === undefined) return undefined
+  if (firstAt > 1e-12) {
+    ats.unshift(0)
+    values.unshift(0)
+  }
+  if (lastAt < 1 - 1e-12) {
+    ats.push(1)
+    values.push(0)
+  }
+  if (!values.some((value) => value !== 0)) return undefined
+  return { ats, values }
+}
+
+function transferCross(a: TransferPoint2, b: TransferPoint2): number {
+  return a[0] * b[1] - a[1] * b[0]
+}
+
+function transferDot(a: TransferPoint2, b: TransferPoint2): number {
+  return a[0] * b[0] + a[1] * b[1]
+}
+
+function transferArea2(points: readonly TransferPoint2[]): number {
+  let doubleArea = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const point = points[index]
+    const next = points[(index + 1) % points.length]
+    if (point === undefined || next === undefined) continue
+    doubleArea += transferCross(point, next)
+  }
+  return doubleArea / 2
+}
+
+function transferCorners2d(
+  corners: SurfaceCornerSet,
+  frame: { readonly u: Point3; readonly v: Point3 },
+): readonly TransferPoint2[] {
+  const origin = corners[0]
+  if (origin === undefined) return []
+  return corners.map((point) => {
+    const delta = subtract3(point, origin)
+    return [dot3(delta, frame.u), dot3(delta, frame.v)] as const
+  })
+}
+
+/** 凸多边形各边的单位内法向（按有向面积判定内外，不依赖角点绕向）。 */
+function transferInwardNormals(points: readonly TransferPoint2[]): readonly TransferPoint2[] {
+  const orientation = Math.sign(transferArea2(points)) || 1
+  const result: TransferPoint2[] = []
+  for (let index = 0; index < points.length; index += 1) {
+    const start = points[index]
+    const end = points[(index + 1) % points.length]
+    if (start === undefined || end === undefined) continue
+    const dx = end[0] - start[0]
+    const dy = end[1] - start[1]
+    const length = Math.hypot(dx, dy)
+    if (length === 0) result.push([0, 0])
+    else result.push([(-dy / length) * orientation, (dx / length) * orientation])
+  }
+  return result
+}
+
+/** 用半平面 `a·x + b·y + c ≤ 0` 裁剪凸多边形（Sutherland–Hodgman）。 */
+function clipTransferPolygon(
+  points: readonly TransferPoint2[],
+  a: number,
+  b: number,
+  c: number,
+): TransferPoint2[] {
+  const result: TransferPoint2[] = []
+  const valueAt = (point: TransferPoint2): number => a * point[0] + b * point[1] + c
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    const previous = points[(index + points.length - 1) % points.length]
+    if (current === undefined || previous === undefined) continue
+    const currentValue = valueAt(current)
+    const previousValue = valueAt(previous)
+    const currentInside = currentValue <= 1e-12
+    const previousInside = previousValue <= 1e-12
+    if (currentInside !== previousInside) {
+      const denominator = previousValue - currentValue
+      if (Math.abs(denominator) > 1e-18) {
+        const fraction = previousValue / denominator
+        result.push([
+          previous[0] + (current[0] - previous[0]) * fraction,
+          previous[1] + (current[1] - previous[1]) * fraction,
+        ])
+      }
+    }
+    if (currentInside) result.push(current)
+  }
+  return result
+}
+
+/** 从边上的点沿内法向射线离开凸 cell 的距离；离开时返回 0。 */
+function transferRayExit(
+  point: TransferPoint2,
+  normal: TransferPoint2,
+  cell: readonly TransferPoint2[],
+): number {
+  let best = Number.POSITIVE_INFINITY
+  for (let index = 0; index < cell.length; index += 1) {
+    const a = cell[index]
+    const b = cell[(index + 1) % cell.length]
+    if (a === undefined || b === undefined) continue
+    const edge: TransferPoint2 = [b[0] - a[0], b[1] - a[1]]
+    const denominator = transferCross(normal, edge)
+    if (Math.abs(denominator) <= 1e-15) continue
+    const fromPoint: TransferPoint2 = [a[0] - point[0], a[1] - point[1]]
+    const s = transferCross(fromPoint, edge) / denominator
+    const toPoint: TransferPoint2 = [point[0] - a[0], point[1] - a[1]]
+    const u = transferCross(toPoint, normal) / transferCross(edge, normal)
+    if (s > 1e-12 && u >= -1e-9 && u <= 1 + 1e-9 && s < best) best = s
+  }
+  return Number.isFinite(best) ? best : 0
+}
+
+/**
+ * 一个凸 cell 对应的边线荷载图式：边上线荷载 = q × 法向从边到 cell 边界的距离。
+ *
+ * 矩形 45° 屈服线、三角形形心划分都用这个几何事实。断点取 cell 各顶点在边上的
+ * 正交投影；法向射线与 cell 边界的交点只在穿过顶点时换边，所以这些断点之间
+ * 距离严格线性。
+ */
+function transferProfileFromCell(
+  edge: FaceEdge,
+  edgeStart: TransferPoint2,
+  edgeEnd: TransferPoint2,
+  inward: TransferPoint2,
+  cell: readonly TransferPoint2[],
+  scale: number,
+): EdgeLoadProfile | undefined {
+  const dx = edgeEnd[0] - edgeStart[0]
+  const dy = edgeEnd[1] - edgeStart[1]
+  const length = Math.hypot(dx, dy)
+  if (!(length > 0) || cell.length < 3) return undefined
+  const unit: TransferPoint2 = [dx / length, dy / length]
+  const samples: { t: number; value: number }[] = [
+    { t: 0, value: 0 },
+    { t: 1, value: 0 },
+  ]
+  for (const vertex of cell) {
+    const t = transferDot([vertex[0] - edgeStart[0], vertex[1] - edgeStart[1]], unit) / length
+    if (t > 1e-12 && t < 1 - 1e-12) {
+      const point: TransferPoint2 = [
+        edgeStart[0] + dx * t,
+        edgeStart[1] + dy * t,
+      ]
+      samples.push({ t, value: transferRayExit(point, inward, cell) * scale })
+    }
+  }
+  // 边端（t=0/1）的宽度按同样射线取值；两个端点的值通常为 0，但直角三角形
+  // 的直角边等情形可能非零，不能只按“端点=0”处理。
+  for (const t of [0, 1]) {
+    const point: TransferPoint2 = [edgeStart[0] + dx * t, edgeStart[1] + dy * t]
+    const sample = samples.find((candidate) => candidate.t === t)
+    if (sample !== undefined) sample.value = transferRayExit(point, inward, cell) * scale
+  }
+  return transferProfileFromSamples(samples)
+}
+
+/** 沿面积局部 1 轴的单向条带分配（SAP One-Way）：条带两端各承担一半。 */
+function oneWayTransferProfiles(
+  corners: SurfaceCornerSet,
+  frame: { readonly u: Point3; readonly v: Point3 },
+  scale: number,
+): readonly (EdgeLoadProfile | undefined)[] {
+  const edges = polygonEdges(corners)
+  const points = transferCorners2d(corners, frame)
+  if (points.length < 3) return edges.map(() => undefined)
+  const tolerance = 1e-12
+  const ifaces = edges.length
+  const profiles: (EdgeLoadProfile | undefined)[] = []
+  for (let edgeIndex = 0; edgeIndex < ifaces; edgeIndex += 1) {
+    const edge = edges[edgeIndex]
+    if (edge === undefined) {
+      profiles.push(undefined)
+      continue
+    }
+    const edgeStart = points[edgeIndex]
+    const edgeEnd = points[(edgeIndex + 1) % points.length]
+    if (edgeStart === undefined || edgeEnd === undefined) {
+      profiles.push(undefined)
+      continue
+    }
+    const dy = edgeEnd[1] - edgeStart[1]
+    if (Math.abs(dy) <= 1e-12 || !(edge.length > 0)) {
+      profiles.push(undefined)
+      continue
+    }
+    const yMin = Math.min(edgeStart[1], edgeEnd[1])
+    const yMax = Math.max(edgeStart[1], edgeEnd[1])
+    const ts = new Set<number>([0, 1])
+    for (const point of points) {
+      if (point[1] < yMin - tolerance || point[1] > yMax + tolerance) continue
+      const t = (point[1] - edgeStart[1]) / dy
+      if (t > 0 && t < 1) ts.add(t)
+    }
+    const samples: { t: number; value: number }[] = []
+    for (const t of [...ts].sort((left, right) => left - right)) {
+      const y = edgeStart[1] + dy * t
+      const intersections: number[] = []
+      for (let otherIndex = 0; otherIndex < points.length; otherIndex += 1) {
+        const otherStart = points[otherIndex]
+        const otherEnd = points[(otherIndex + 1) % points.length]
+        if (otherStart === undefined || otherEnd === undefined) continue
+        const otherDy = otherEnd[1] - otherStart[1]
+        if (Math.abs(otherDy) <= 1e-12) {
+          if (Math.abs(y - otherStart[1]) <= tolerance) {
+            intersections.push(otherStart[0], otherEnd[0])
+          }
+          continue
+        }
+        const otherMin = Math.min(otherStart[1], otherEnd[1])
+        const otherMax = Math.max(otherStart[1], otherEnd[1])
+        if (y < otherMin - tolerance || y > otherMax + tolerance) continue
+        intersections.push(
+          otherStart[0] +
+            ((otherEnd[0] - otherStart[0]) * (y - otherStart[1])) / otherDy,
+        )
+      }
+      const stripWidth =
+        intersections.length >= 2
+          ? Math.max(...intersections) - Math.min(...intersections)
+          : 0
+      const absDyDs = Math.abs(dy) / edge.length
+      samples.push({ t, value: 0.5 * stripWidth * absDyDs * scale })
+    }
+    profiles.push(transferProfileFromSamples(samples))
+  }
+  return profiles
+}
+
+/**
+ * 双向分配：三角形按形心-顶点划分（SAP 公开实验规则），四边形按“最近边 /
+ * 角平分线”划分（矩形退化为 45° 屈服线）。
+ */
+function twoWayTransferProfiles(
+  corners: SurfaceCornerSet,
+  frame: { readonly u: Point3; readonly v: Point3 },
+  scale: number,
+): readonly (EdgeLoadProfile | undefined)[] {
+  const edges = polygonEdges(corners)
+  const points = transferCorners2d(corners, frame)
+  if (points.length < 3) return edges.map(() => undefined)
+  const normals = transferInwardNormals(points)
+  const centroid: TransferPoint2 = [
+    points.reduce((sum, point) => sum + point[0], 0) / points.length,
+    points.reduce((sum, point) => sum + point[1], 0) / points.length,
+  ]
+  const profiles: (EdgeLoadProfile | undefined)[] = []
+  for (let edgeIndex = 0; edgeIndex < edges.length; edgeIndex += 1) {
+    const edge = edges[edgeIndex]
+    const edgeStart = points[edgeIndex]
+    const edgeEnd = points[(edgeIndex + 1) % points.length]
+    const inward = normals[edgeIndex]
+    if (
+      edge === undefined ||
+      edgeStart === undefined ||
+      edgeEnd === undefined ||
+      inward === undefined
+    ) {
+      profiles.push(undefined)
+      continue
+    }
+    let cell: readonly TransferPoint2[]
+    if (points.length === 3) {
+      cell = [edgeStart, edgeEnd, centroid]
+    } else {
+      let clipped: TransferPoint2[] = points.map((point) => [point[0], point[1]] as const)
+      const nE = inward
+      const startE = edgeStart
+      for (let otherIndex = 0; otherIndex < points.length; otherIndex += 1) {
+        if (otherIndex === edgeIndex) continue
+        const otherStart = points[otherIndex]
+        const nF = normals[otherIndex]
+        if (otherStart === undefined || nF === undefined) continue
+        // d_e(p) = nE·(p−startE), d_f(p) = nF·(p−startF)；d_e−d_f ≤ 0
+        const a = nE[0] - nF[0]
+        const b = nE[1] - nF[1]
+        const c = -nE[0] * startE[0] - nE[1] * startE[1] + nF[0] * otherStart[0] + nF[1] * otherStart[1]
+        clipped = clipTransferPolygon(clipped, a, b, c)
+        if (clipped.length === 0) break
+      }
+      cell = clipped
+    }
+    profiles.push(transferProfileFromCell(edge, edgeStart, edgeEnd, inward, cell, scale))
+  }
+  return profiles
+}
+
+interface SurfaceTransferProfilesResult {
+  readonly profiles: readonly (EdgeLoadProfile | undefined)[]
+  readonly edges: readonly FaceEdge[]
+  readonly area: number
+  readonly legacyRectangle: boolean
+  readonly frame: { readonly u: Point3; readonly v: Point3; readonly w: Point3 }
+}
+
+/**
+ * 面荷载导荷的边线图式（集度已乘 `scale = q × 系数`，N/m）。
+ *
+ * - `auto` / `two-way` + 矩形：沿用旧文档的矩形 45° 图式（保持既有结果逐位不变）；
+ * - `auto` + 矩形 + b/a ≥ 2：沿用旧的自动单向结果（显式 `two-way` 不自动切单向）；
+ * - `auto` + 非矩形 / 三角形：双向；
+ * - `one-way`：沿面积局部 1 轴的条带法；
+ * - `two-way`：三角形形心划分、四边形最近边划分。
+ */
+function surfaceTransferProfiles(
+  member: StructMember,
+  corners: SurfaceCornerSet,
+  distribution: ResolvedSurfaceDistribution,
+  tolerance: number,
+  scale: number,
+): SurfaceTransferProfilesResult {
+  const edges = polygonEdges(corners)
+  const frame = surfaceFrameFromCorners(corners, member.id)
+  let profiles: readonly (EdgeLoadProfile | undefined)[]
+  let legacyRectangle = false
+  if (distribution !== 'one-way' && corners.length === 4) {
+    const metrics = rectangleMetrics(edges, tolerance)
+    if (metrics !== undefined) {
+      legacyRectangle = true
+      const quad = faceEdges(corners as readonly [Point3, Point3, Point3, Point3])
+      const peak = (scale * metrics.a) / 2
+      profiles = faceEdgeProfiles(
+        quad,
+        metrics.a,
+        metrics.b,
+        metrics.shortEdges,
+        metrics.longEdges,
+        peak,
+        distribution === 'auto',
+      )
+    } else {
+      profiles = twoWayTransferProfiles(corners, frame, scale)
+    }
+  } else if (distribution === 'one-way') {
+    profiles = oneWayTransferProfiles(corners, frame, scale)
+  } else {
+    profiles = twoWayTransferProfiles(corners, frame, scale)
+  }
+  const points = transferCorners2d(corners, frame)
+  const area = Math.abs(transferArea2(points))
+  const total = profiles.reduce(
+    (sum, profile, index) =>
+      sum +
+      (profile === undefined ? 0 : profileIntegral(profile) * (edges[index]?.length ?? 0)),
+    0,
+  )
+  const expected = scale * area
+  const allowed = Math.max(1, Math.abs(expected)) * 1e-9
+  if (!Number.isFinite(total) || !Number.isFinite(expected) || Math.abs(total - expected) > allowed) {
+    throw new Error(
+      `surface-transfer-distribution-invariant: 构件 ${member.id}（${member.kind}）的导荷合力 ` +
+        `${formatNumber(total)} N 与 q·A=${formatNumber(expected)} N 不符` +
+        `（A=${formatNumber(area)} m²，q=${formatNumber(scale)} N/m²）；` +
+        '这是通用导荷的分配公式缺陷，请报告。',
+    )
+  }
+  return { profiles, edges, area, legacyRectangle, frame }
+}
+
 /**
  * 把两根构件的切点参数表合并成一张有序、去重的表。
  *
@@ -7145,22 +7712,24 @@ function mergeRatios(
 }
 
 /**
- * 虚面导荷的**切分计划**：在派生单元之前，算出每根承重构件要沿杆长切在哪些
- * 参数位置（双向板的屈服线折点）。
+ * 面荷载到框架导荷的**切分计划**：在派生单元之前，算出每根承重构件要沿杆长
+ * 切在哪些参数位置（屈服线 / 形心划分 / 单向条带的折点）。
  *
  * 为什么必须提前：单元 id、结点 id 与 `memberToElements` 都在派生时一次性定下，
- * 而"切在哪里"只取决于虚面几何（与荷载集度、工况无关）。先在文档层把折点收集
+ * 而"切在哪里"只取决于面的几何与分配方式（与荷载集度、工况无关）。先在文档层把折点收集
  * 齐，再派生单元，才能让每个单元都完整落在一段线性分布之内；否则只能在导荷时
  * 把折线摊平到已有单元上——那正是"等效均布"的近似。
  *
  * 输入必须是**文档层**的荷载工况 / 样式：此时还没有单元，不能复用
- * `appendLoadOnlySurfaceLoad`。遍历刻意宽容（缺字段就跳过）：任何畸形输入都会
+ * `appendSurfaceTransfer`。顶层工况与施工阶段 `spec.stages[].loads` 都扫描
+ * ——只在阶段里引用的样式也必须参与切分，否则阶段里的双向板会静默丢载。
+ * 遍历刻意宽容（缺字段就跳过）：任何畸形输入都会
  * 由正式派生 / 校验显式报错；这里抢着报错会改变既有错误的先后顺序。
  *
  * ## 叠加与上限
  *
- * 同一根梁被两侧虚面加载时，两侧各自的折点取**并集**（该梁要在所有折点处切开，
- * 每段才能在两侧各自的图式里都是线性的）。折点两两靠得太近会产生零长度单元，
+ * 同一根梁被多个面加载时，各面的折点取**并集**（该梁要在所有折点处切开，
+ * 每段才能在各方图式里都是线性的）。折点两两靠得太近会产生零长度单元，
  * 因此按结点容差折成参数容差去重。段数超过
  * {@link LOAD_ONLY_MAX_SEGMENTS_PER_MEMBER} 显式失败——段数失控会把
  * "能不能算"退化成结点 / 单元爆炸，静默少切则会让荷载图式失真。
@@ -7181,14 +7750,31 @@ function planLoadOnlySplits(
   }
   /** 构件 id → 折点参数（收集阶段未排序、未去重）。 */
   const collected = new Map<number, number[]>()
-  /** load-only 构件 id → 四角点（只对真正被面荷载引用的虚面算）。 */
-  const cornerCache = new Map<number, readonly [Point3, Point3, Point3, Point3]>()
+  /** 面构件 id → 角点（只对真正被面荷载引用的面算）。 */
+  const cornerCache = new Map<number, SurfaceCornerSet>()
 
+  /** 顶层工况 + 施工阶段步骤的样式引用；阶段里引用、顶层不引用的样式也参与切分。 */
+  const refSources: { readonly refs: unknown; readonly caseName: unknown }[] = []
   for (const loadCase of loadCases) {
     if (!isRecord(loadCase)) continue
-    const refs: unknown = loadCase['loads']
-    if (!Array.isArray(refs)) continue
-    for (const ref of refs) {
+    refSources.push({ refs: loadCase['loads'], caseName: loadCase['name'] })
+    if (loadCase['type'] === 'staged-construction') {
+      const spec: unknown = loadCase['spec']
+      if (isRecord(spec)) {
+        const stages: unknown = spec['stages']
+        if (Array.isArray(stages)) {
+          for (const stage of stages) {
+            if (!isRecord(stage)) continue
+            refSources.push({ refs: stage['loads'], caseName: loadCase['name'] })
+          }
+        }
+      }
+    }
+  }
+
+  for (const source of refSources) {
+    if (!Array.isArray(source.refs)) continue
+    for (const ref of source.refs) {
       if (!isRecord(ref)) continue
       const patternName: unknown = ref['pattern']
       if (typeof patternName !== 'string') continue
@@ -7202,21 +7788,27 @@ function planLoadOnlySplits(
         const memberId: unknown = load['member']
         if (typeof memberId !== 'number') continue
         const face = members.get(memberId)
-        if (face === undefined || !isLoadOnlyMember(face)) continue
+        if (face === undefined || !isSurfaceKind(face.kind)) continue
+        const label =
+          `荷载工况 ${describeValue(source.caseName)} 在面构件 ${memberId} 上的面荷载`
+        const settings = resolveSurfaceTransfer(face, load as unknown as SurfaceLoad, label)
+        if (settings.target !== 'frames') continue
         let corners = cornerCache.get(memberId)
         if (corners === undefined) {
-          corners = quadCorners(face, tolerance)
+          corners = transferCorners(face, tolerance)
           cornerCache.set(memberId, corners)
         }
-        const edges = faceEdges(corners)
-        const { a, b, shortEdges, longEdges } = faceShortLongAxes(edges, face, tolerance)
-        const profiles = faceEdgeProfiles(edges, a, b, shortEdges, longEdges, 1)
+        const { profiles, edges } = surfaceTransferProfiles(
+          face,
+          corners,
+          settings.distribution ?? 'auto',
+          tolerance,
+          1,
+        )
         for (const [index, profile] of profiles.entries()) {
-          if (profile === undefined) continue
+          if (profile === undefined || !profileHasLoad(profile)) continue
           const edge = edges[index]
           if (edge === undefined) continue
-          const label =
-            `荷载工况 ${describeValue(loadCase['name'])} 在虚面构件 ${memberId} 上的面荷载`
           // 与正式导荷用**同一套覆盖判定**：候选集合只看"是不是 load-only 虚面"
           // （梁 / 柱都会派生单元），这样计划切分与实际加载看到同一组覆盖段。
           const covers = coveringMembersOnEdge(
@@ -7226,6 +7818,7 @@ function planLoadOnlySplits(
             face,
             tolerance,
             label,
+            true,
           )
           for (const cover of covers) {
             const span = cover.to - cover.from
@@ -7275,66 +7868,130 @@ function planLoadOnlySplits(
   return points
 }
 
-/**
- * `load-only` 虚面的面荷载 → 周边梁 / 柱的**真实折线**线荷载（N/m）。
- *
- * ## 分配规则（矩形板，a = 短边、b = 长边、q = 面荷载 N/m²）
- *
- * **单向板**（`b/a ≥ 2`）：荷载沿短边方向传给两条长边，每条长边**均布**
- * `q_line = q·a/2`；两条短边为 0（与改造前逐位一致，不切分单元）。
- *
- * **双向板**（`b/a < 2`）：45° 屈服线把板分成 4 块，每条边上的线荷载是**三角形 /
- * 梯形**，峰值恒为 `q_max = q·a/2`：
- *  - 长边（长 b）：端部各 `a/2` 为三角形 `0 ↔ q_max`，中间 `(b−a)` 为均布 `q_max`；
- *  - 短边（长 a）：全长三角形 `0 → q_max → 0`（跨中峰值）。
- *
- * 边长上的积分给出与"等效均布"相同的合力（长边 `q·a(2b−a)/4`、短边 `q·a²/4`），
- * 但**梁跨内弯矩不同**：真实折线在跨中更集中，跨中弯矩比等效均布**大**
- * （正方形板：`p·L³/24` vs `p·L³/32`，大 33%）——按等效均布算偏不安全。
- *
- * ## 为什么必须在折点处切分单元
- *
- * `frame3d` 的分布荷载在单元内只能线性变化（`components` = i 端集度、
- * `ramp` = j 端集度）。折线在折点处斜率改变，一个 `(q1,q2)` 表达不了三段，
- * 所以 {@link planLoadOnlySplits} 先收集折点、派生时把梁切成 2–3 段，每段
- * 两端集度由本函数按段端点取值。切点由**荷载折点**决定（不是桩号），切出的
- * 结点按 `nodeKey` 合并到既有结点表（与梁端 / 柱端 / 相邻构件共用时复用）。
- *
- * ## 两侧虚面共享一根梁
- *
- * 两侧虚面各自的折点取并集（见 {@link planLoadOnlySplits}），本函数再把两侧
- * 的图式**逐段叠加**到同一组单元上：每个单元的两端集度是各虚面在该处取值之和。
- * 段数上限 {@link LOAD_ONLY_MAX_SEGMENTS_PER_MEMBER}，超限显式失败。
- *
- * ## 方向与边接收者
- *
- * 面荷载方向按**全局力向量**处理：`global-Z` → `(0,0,1)`；`local-z` → 虚面法向。
- * 每条边把线荷载投影到目标杆件的局部横向轴（**不含 beta** 的几何截面方向，
- * 与默认规则 frame3d 的局部 y/z 一致；截面绕自身轴转 beta 不改变荷载方向）。
- * 若方向在杆轴方向有分量（例如把 `global-Z` 压到竖墙的竖向边上），显式失败——
- * `frame3d` 的分布荷载入口只有横向 qy/qz，轴向分量会被静默丢掉。
- *
- * ## 累加
- *
- * 同一根梁被本虚面多条荷载、或被相邻虚面同时加载时，逐条**代数累加**到
- * `frameLoads` 的两端集度（IR 允许同一单元多条 ElementLoad 线性叠加，适配层
- * 也会按两端分别求和）。与用户显式 `LineLoad` 共存时同样相加——那是用户明确
- * 要的两份荷载，不报冲突。
- */
-function appendLoadOnlySurfaceLoad(
+/** 面荷载方向 → 全局单位力向量（到框架 / 角点和到壳共用同一方向语义）。 */
+function surfaceLoadDirection(
   load: SurfaceLoad,
+  corners: SurfaceCornerSet,
+  member: StructMember,
+  frame: { readonly u: Point3; readonly v: Point3; readonly w: Point3 },
+): Point3 {
+  const direction: unknown = load.direction
+  switch (direction) {
+    case 'global-X':
+      return [1, 0, 0]
+    case 'global-Y':
+      return [0, 1, 0]
+    case 'global-Z':
+      return [0, 0, 1]
+    case 'gravity':
+      return [GRAVITY_VECTOR[0], GRAVITY_VECTOR[1], GRAVITY_VECTOR[2]]
+    case 'local-u':
+      return [frame.u[0], frame.u[1], frame.u[2]]
+    case 'local-v':
+      return [frame.v[0], frame.v[1], frame.v[2]]
+    case 'local-w':
+      // 四角面保留旧的 Newell 法向计算，确保既有局部法向荷载结果不变。
+      return corners.length === 4
+        ? faceUnitNormal(corners as readonly [Point3, Point3, Point3, Point3], member.id)
+        : [frame.w[0], frame.w[1], frame.w[2]]
+    default:
+      throw new Error(
+        `surface-load-direction-unknown: 构件 ${member.id} 的面荷载方向 ${describeValue(direction)} 不被识别；` +
+          `可用值：${LOAD_DIRECTIONS.join(' / ')}。`,
+      )
+  }
+}
+
+/**
+ * 到角点的面积一致节点荷载权重：三角形面积等分，四边形按双线性形函数积分。
+ *
+ * 与 `Uniform (Shell)` 的壳一致节点力同一口径；只返回三向平动力的面积权重，
+ * 不产生节点力矩。矩形四角各得 A/4。
+ */
+function surfaceJointWeights(corners: SurfaceCornerSet, memberId: number): readonly number[] {
+  const frame = surfaceFrameFromCorners(corners, memberId)
+  const points = transferCorners2d(corners, frame)
+  const area = Math.abs(transferArea2(points))
+  if (!(area > 0) || !Number.isFinite(area)) {
+    throw new Error(
+      `surface-transfer-face-degenerate: 构件 ${memberId} 的面面积非法（A=${formatNumber(area)} m²）；` +
+        '到角点的导荷需要非零平面面积。',
+    )
+  }
+  if (points.length === 3) return [area / 3, area / 3, area / 3]
+  if (points.length !== 4) {
+    throw new Error(
+      `surface-transfer-face-vertices-unsupported: 构件 ${memberId} 有 ${String(points.length)} 个角点；` +
+        '到角点的导荷只支持 3 / 4 角形。',
+    )
+  }
+  const gauss = 1 / Math.sqrt(3)
+  const weights = [0, 0, 0, 0]
+  for (const xi of [-gauss, gauss]) {
+    for (const eta of [-gauss, gauss]) {
+      const shape = [
+        ((1 - xi) * (1 - eta)) / 4,
+        ((1 + xi) * (1 - eta)) / 4,
+        ((1 + xi) * (1 + eta)) / 4,
+        ((1 - xi) * (1 + eta)) / 4,
+      ]
+      let dxdXi = 0
+      let dxdEta = 0
+      let dydXi = 0
+      let dydEta = 0
+      for (const [index, point] of points.entries()) {
+        const dNdXi = [-1 + eta, 1 - eta, 1 + eta, -1 - eta][index]! / 4
+        const dNdEta = [-1 + xi, -1 - xi, 1 + xi, 1 - xi][index]! / 4
+        dxdXi += dNdXi * point[0]
+        dxdEta += dNdEta * point[0]
+        dydXi += dNdXi * point[1]
+        dydEta += dNdEta * point[1]
+      }
+      const jacobian = Math.abs(dxdXi * dydEta - dxdEta * dydXi)
+      for (let index = 0; index < 4; index += 1) {
+        weights[index] = (weights[index] ?? 0) + (shape[index] ?? 0) * jacobian
+      }
+    }
+  }
+  if (!Number.isFinite(weights.reduce((sum, value) => sum + value, 0))) {
+    throw new Error(`surface-transfer-face-degenerate: 构件 ${memberId} 的四角面形函数积分失败。`)
+  }
+  return weights
+}
+
+/**
+ * 面荷载 → 周边框架真实折线 / 角点一致节点力（ADR-0077）。
+ *
+ * - `target='joints'`：只把整块面荷载按形函数一致节点力送到 3/4 个角点，
+ *   只产生三向力；
+ * - `target='frames'`：按 `distribution` 生成边线荷载图式（见
+ *   {@link surfaceTransferProfiles}），投影到框架局部三轴，轴向进入
+ *   `components[0]` / `ramp[0]`；整条边缺框架时把该边线荷载按端部静力等效折成
+ *   两个角点集中力（SAP 观察到的缺边行为）；
+ * - 图式断点必须与 {@link planLoadOnlySplits} 一致，由本函数按每段单元的
+ *   `elementRatios` 取两端集度；两侧虚面共享一根梁时逐段代数累加。
+ *
+ * 矩形 `auto` / 双向沿用旧 45° 图式（保持既有结果逐位不变）；显式 `one-way`
+ * 沿面积局部 1 轴；三角形双向按形心划分；任意四边形双向按最近边 / 角平分线。
+ */
+function appendSurfaceTransfer(
+  load: SurfaceLoad,
+  settings: ResolvedSurfaceTransfer,
   loadCaseName: string,
   patternName: string,
   factor: number,
   members: ReadonlyMap<number, StructMember>,
   memberToElements: ReadonlyMap<number, readonly number[]>,
   elementRatios: ReadonlyMap<number, readonly [number, number]>,
+  memberToNodes: ReadonlyMap<number, readonly number[]>,
   frameLoads: Map<number, FrameEndLoad>,
-  corners: readonly [Point3, Point3, Point3, Point3],
+  forces: LoadEntry[],
+  corners: SurfaceCornerSet,
   tolerance: number,
+  dofs: number,
 ): void {
   const label =
-    `荷载工况 ${loadCaseName} 在虚面构件 ${load.member} 上的面荷载（样式 ${patternName}，` +
+    `荷载工况 ${loadCaseName} 在面构件 ${load.member} 上的面荷载（样式 ${patternName}，` +
     `系数 ${formatNumber(factor)}）`
   const face = requireMember(members, load.member, label)
 
@@ -7344,40 +8001,6 @@ function appendLoadOnlySurfaceLoad(
       `surface-load-magnitude-invalid: ${label} 的集度 q=${describeValue(q)} 不是有限数值；` +
         '虚面导荷同样需要 N/m² 下的有限值。',
     )
-  }
-
-  // 方向先折算成**全局单位力向量**。与结构板同一口径只支持 global-Z / local-z：
-  // 面内牵引在 IR 里没有入口，静默投影掉会让一整片面荷载消失。
-  const direction: unknown = load.direction
-  let forceDirection: [number, number, number]
-  switch (direction) {
-    case 'global-Z':
-      forceDirection = [0, 0, 1]
-      break
-    case 'gravity':
-      // 世界重力方向：与 global-Z 相反（q > 0 向下）。虚面导荷与结构板同一口径，
-      // 共用 GRAVITY_VECTOR，不在这一支里另写 (0,0,-1)。
-      forceDirection = [GRAVITY_VECTOR[0], GRAVITY_VECTOR[1], GRAVITY_VECTOR[2]]
-      break
-    case 'local-w':
-      forceDirection = faceUnitNormal(corners, face.id)
-      break
-    case 'local-u':
-    case 'local-v':
-    case 'global-X':
-    case 'global-Y':
-      throw new Error(
-        `surface-load-direction-unsupported: ${label} 的方向 ${direction} 不能用于虚面导荷：` +
-          '当前只把面荷载换算成梁的横向分布线荷载，面内分量没有对应的杆件荷载入口。' +
-          `可用方向：${LOAD_ONLY_SURFACE_LOAD_DIRECTIONS.join(' / ')}` +
-          '（global-Z：竖向作用；gravity：世界重力方向；local-w：沿虚面法向）。',
-      )
-    default:
-      throw new Error(
-        `surface-load-direction-unknown: ${label} 的方向 ${describeValue(direction)} 不被识别；` +
-          `可用值：${LOAD_DIRECTIONS.join(' / ')}` +
-          `（虚面导荷当前只支持 ${LOAD_ONLY_SURFACE_LOAD_DIRECTIONS.join(' / ')}）。`,
-      )
   }
 
   const scaled = q * factor
@@ -7395,45 +8018,60 @@ function appendLoadOnlySurfaceLoad(
     )
   }
 
-  const edges = faceEdges(corners)
-  const { a, b, shortEdges, longEdges } = faceShortLongAxes(edges, face, tolerance)
-  if (!(a > 0) || !Number.isFinite(a) || !Number.isFinite(b)) {
+  const frame = surfaceFrameFromCorners(corners, face.id)
+  const forceDirection = surfaceLoadDirection(load, corners, face, frame)
+  const nodeIds = memberToNodes.get(face.id)
+
+  const pushForce = (node: number, vector: Point3): void => {
+    if (dofs < 3) {
+      throw new Error(
+        `surface-transfer-dofs-unsupported: ${label} 需要把面荷载换算成三向平动节点力，` +
+          `但模型每结点只有 dofs=${dofs}；请把模型自由度设为 3 或 6。`,
+      )
+    }
+    for (let dof = 0; dof < 3; dof += 1) {
+      const value = vector[dof] ?? 0
+      if (value !== 0) forces.push({ node, dof, value })
+    }
+  }
+
+  if (settings.target === 'joints') {
+    if (nodeIds === undefined || nodeIds.length !== corners.length) {
+      throw new Error(
+        `surface-transfer-corner-node-missing: ${label} 选择 target='joints'，但面 ${face.id} 的` +
+          '角点没有全部连接到结构（部分角点是无刚度的孤立结点，已被剪除）。' +
+          '到角点的导荷必须落在已有结构结点上；请给这些角点接上梁 / 柱 / 墙（或改为 target=frames）。',
+      )
+    }
+    const weights = surfaceJointWeights(corners, face.id)
+    for (const [index, weight] of weights.entries()) {
+      const node = nodeIds[index]
+      if (node === undefined) continue
+      pushForce(node, [
+        scaled * weight * forceDirection[0],
+        scaled * weight * forceDirection[1],
+        scaled * weight * forceDirection[2],
+      ])
+    }
+    return
+  }
+  if (settings.target !== 'frames') {
     throw new Error(
-      `load-only-face-degenerate: 构件 ${face.id}（${face.kind}）的虚面短边 a=${formatNumber(a)}、` +
-        `长边 b=${formatNumber(b)} 非法；请检查四角点。`,
+      `派生内部不一致：面荷载 ${label} 的 target='${settings.target}' 不该进入框架导荷路径。`,
     )
   }
 
-  const peak = (scaled * a) / 2
-  const profiles = faceEdgeProfiles(edges, a, b, shortEdges, longEdges, peak)
-
-  // 数值自检：四条边的合力必须严格等于 q·A（A = a·b）。这条恒等式是导荷图式的
-  // 正确性依据；若它不成立，说明上面的图式被改坏了，必须在派生阶段炸掉，
-  // 而不是把一份合不上的荷载送进求解器。边按**名义**长边 b / 短边 a 取长度：
-  // 强度公式用的就是 a、b，混入 CAD 尾差会让 1e-12 的恒等式失去意义。
-  let total = 0
-  for (const [index, profile] of profiles.entries()) {
-    if (profile === undefined) continue
-    total += profileIntegral(profile) * (longEdges.includes(index) ? b : a)
-  }
-  const expected = scaled * a * b
-  const scale = Math.max(1, Math.abs(expected))
-  if (!Number.isFinite(total) || Math.abs(total - expected) > 1e-12 * scale) {
-    throw new Error(
-      `load-only-distribution-invariant: 构件 ${face.id} 的虚面导荷合力 ` +
-        `${formatNumber(total)} N 与 q·A=${formatNumber(expected)} N 不符` +
-        `（a=${formatNumber(a)} m，b=${formatNumber(b)} m，q=${formatNumber(scaled)} N/m²）；` +
-        '这是派生内部的分配公式错误，请报告。',
-    )
-  }
-
-  // 轴向分量**与集度无关**（只取决于方向与杆轴），所以用单位方向判断：
-  // 三角形图式的两端可能是 0，用集度加权会把"轴向分量"误判为 0。
-  const representativePeak = Math.max(...profiles.filter((p) => p !== undefined).flatMap((p) => p.values.map(Math.abs)))
+  const { profiles, edges } = surfaceTransferProfiles(
+    face,
+    corners,
+    settings.distribution ?? 'auto',
+    tolerance,
+    scaled,
+  )
 
   for (const [index, edge] of edges.entries()) {
     const profile = profiles[index]
-    if (profile === undefined) continue
+    if (profile === undefined || !profileHasLoad(profile)) continue
     const covers = coveringMembersOnEdge(
       edge,
       members,
@@ -7441,7 +8079,39 @@ function appendLoadOnlySurfaceLoad(
       face,
       tolerance,
       label,
+      true,
     )
+    if (covers.length === 0) {
+      if (nodeIds === undefined || nodeIds.length !== corners.length) {
+        throw new Error(
+          `surface-transfer-corner-node-missing: ${label} 的边没有框架、需要把线荷载折到角点，` +
+            `但面 ${face.id} 的角点没有全部连接到结构（部分角点已被剪除）。` +
+            '请给缺边的角点接上梁 / 柱，或把目标改为 target=joints 并确保角点已连接。',
+        )
+      }
+      const startNode = nodeIds[index]
+      const endNode = nodeIds[(index + 1) % corners.length]
+      if (startNode === undefined || endNode === undefined) {
+        throw new Error(
+          `派生内部不一致：面 ${face.id} 的边 ${String(index)} 缺少角点结点；请报告这个缺陷。`,
+        )
+      }
+      const total = profileIntegral(profile) * edge.length
+      const startMoment = profileFirstMoment(profile) * edge.length * edge.length
+      const endForce = startMoment / edge.length
+      const startForce = total - endForce
+      pushForce(startNode, [
+        startForce * forceDirection[0],
+        startForce * forceDirection[1],
+        startForce * forceDirection[2],
+      ])
+      pushForce(endNode, [
+        endForce * forceDirection[0],
+        endForce * forceDirection[1],
+        endForce * forceDirection[2],
+      ])
+      continue
+    }
     for (const cover of covers) {
       const coveredElements = memberToElements.get(cover.member.id)
       if (coveredElements === undefined || coveredElements.length === 0) {
@@ -7451,34 +8121,6 @@ function appendLoadOnlySurfaceLoad(
         )
       }
       const axis = memberAxis(cover.member)
-      // 派生层没有"单元类型的局部轴"这个概念（那由适配层定义），这里只能沿用默认
-      // 规则的**几何**截面方向（不含 beta；见 `geometricSectionFrame`）。
-      // ADR-0021 §5.3 修复后，它已对斜杆给出与 frame3d 局部 y/z 同式的正交基；
-      // 但"虚面边承重构件是斜杆"仍是**本轮范围外**的独立特性：斜向 qy/qz 与各种
-      // 荷载图式的组合没有真机对拍，放开就等于把未验证的数静默发给用户。
-      // 解除条件：补上斜杆 load-only 边导荷的真机对拍（qy/qz 与解析投影一致）后放开。
-      const horizontal = Math.hypot(axis[0], axis[1])
-      if (horizontal > 1e-9 && Math.abs(axis[2]) > 1e-9) {
-        throw new Error(
-          `load-only-edge-oblique-unsupported: ${label}：虚面边 ` +
-            `${formatPoint(edge.start)} → ${formatPoint(edge.end)} 的承重构件 ` +
-            `${cover.member.id}（${cover.member.kind}）是斜杆；` +
-            '虚面边导荷只验证过水平 / 竖向承重构件，斜杆的斜向 qy/qz 组合尚未对拍，' +
-            '本轮显式拒绝而不是给出未经验证的线荷载。' +
-            '请把该边拆成水平 / 竖向杆件，或改用参与刚度的结构板（behavior=structural）。',
-        )
-      }
-      const axialDirection = dot3(forceDirection, axis)
-      if (Math.abs(axialDirection) > 1e-9) {
-        throw new Error(
-          `load-only-edge-axial-unsupported: ${label}：虚面边 ` +
-            `${formatPoint(edge.start)} → ${formatPoint(edge.end)} 上的分布线荷载在构件 ` +
-            `${cover.member.id}（${cover.member.kind}）的轴线上有分量 ` +
-            `${formatNumber(axialDirection * representativePeak)} N/m；` +
-            'IR 的 frame3d 分布荷载只有局部横向 qy/qz，轴向分量会被静默丢掉。' +
-            '请改用沿构件横向的面荷载方向（local-z），或把该边拆成能承受该方向的面 / 杆件。',
-        )
-      }
       // ⚠️ 用**不含 beta** 的几何方向投影：杆件分布荷载沿 femrs 局部轴施加，
       // 截面绕自身轴转 beta 不改变荷载方向；用 defaultSectionFrame（已叠加 beta）
       // 会把一份全局竖向荷载分解到旋转后的轴上，静默改变荷载方向。
@@ -7512,25 +8154,40 @@ function appendLoadOnlySurfaceLoad(
         const qv2 = dot3(force2, frame.v)
         const qw1 = dot3(force1, frame.w)
         const qw2 = dot3(force2, frame.w)
-        const current = frameLoads.get(element) ?? { qv1: 0, qv2: 0, qw1: 0, qw2: 0 }
+        const qu1 = dot3(force1, axis)
+        const qu2 = dot3(force2, axis)
+        const current = frameLoads.get(element) ?? {
+          qu1: 0,
+          qu2: 0,
+          qv1: 0,
+          qv2: 0,
+          qw1: 0,
+          qw2: 0,
+        }
         const summed: FrameEndLoad = {
+          qu1: current.qu1 + qu1,
+          qu2: current.qu2 + qu2,
           qv1: current.qv1 + qv1,
           qv2: current.qv2 + qv2,
           qw1: current.qw1 + qw1,
           qw2: current.qw2 + qw2,
         }
         if (
+          !Number.isFinite(summed.qu1) ||
+          !Number.isFinite(summed.qu2) ||
           !Number.isFinite(summed.qv1) ||
           !Number.isFinite(summed.qv2) ||
           !Number.isFinite(summed.qw1) ||
           !Number.isFinite(summed.qw2)
         ) {
           throw new Error(
-            `load-factor-overflow: ${label} 累加到构件 ${cover.member.id} 的线荷载不是有限数值` +
-              `（累计 ${formatNumber(current.qv1)} / ${formatNumber(current.qw1)} 与 ` +
-              `${formatNumber(current.qv2)} / ${formatNumber(current.qw2)}，` +
-              `本条 ${formatNumber(qv1)} / ${formatNumber(qw1)} 与 ` +
-              `${formatNumber(qv2)} / ${formatNumber(qw2)}）；请缩小荷载或系数。`,
+              `load-factor-overflow: ${label} 累加到构件 ${cover.member.id} 的线荷载不是有限数值` +
+              `（累计 qx ${formatNumber(current.qu1)} / ${formatNumber(current.qu2)}、` +
+              `qy ${formatNumber(current.qv1)} / ${formatNumber(current.qv2)}、` +
+              `qz ${formatNumber(current.qw1)} / ${formatNumber(current.qw2)}；` +
+              `本条 qx ${formatNumber(qu1)} / ${formatNumber(qu2)}、` +
+              `qy ${formatNumber(qv1)} / ${formatNumber(qv2)}、` +
+              `qz ${formatNumber(qw1)} / ${formatNumber(qw2)}）；请缩小荷载或系数。`,
           )
         }
         frameLoads.set(element, summed)
@@ -8274,11 +8931,12 @@ function deriveLoadCases(
   /** 材料 id → SI 视图；组合截面温度荷载按分区算等效 α 时要用。 */
   materialById: ReadonlyMap<string, ResolvedMaterial>,
   memberToElements: ReadonlyMap<number, readonly number[]>,
+  memberToNodes: ReadonlyMap<number, readonly number[]>,
   elementRatios: ReadonlyMap<number, readonly [number, number]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
   elementSectionHeight: ReadonlyMap<number, number>,
   nodeCoords: NodeCoordinateMap,
-  loadOnlyCorners: ReadonlyMap<number, readonly [Point3, Point3, Point3, Point3]>,
+  loadOnlyCorners: ReadonlyMap<number, SurfaceCornerSet>,
   context: AnchorContext,
   dofs: number,
   /**
@@ -8635,8 +9293,12 @@ function deriveLoadCases(
             )
             break
           case 'surface': {
-            const loadOnly = loadOnlyCorners.get(load.member)
-            if (loadOnly === undefined) {
+            const transferLabel =
+              `荷载工况 ${name} 在面构件 ${load.member} 上的面荷载（样式 ${pattern.name}，` +
+              `系数 ${formatNumber(factor)}）`
+            const face = requireMember(members, load.member, transferLabel)
+            const settings = resolveSurfaceTransfer(face, load, transferLabel)
+            if (settings.target === 'shell') {
               appendSurfaceLoad(
                 load,
                 name,
@@ -8649,17 +9311,25 @@ function deriveLoadCases(
                 shellSurfaceLoads,
               )
             } else {
-              appendLoadOnlySurfaceLoad(
+              let corners = loadOnlyCorners.get(load.member)
+              if (corners === undefined) {
+                corners = transferCorners(face, context.tolerance)
+              }
+              appendSurfaceTransfer(
                 load,
+                settings,
                 name,
                 pattern.name,
                 factor,
                 members,
                 memberToElements,
                 elementRatios,
+                memberToNodes,
                 frameLoads,
-                loadOnly,
+                forces,
+                corners,
                 context.tolerance,
+                dofs,
               )
             }
             break
@@ -8766,6 +9436,8 @@ function deriveLoadCases(
     // （显式线荷载 + 虚面导荷）本就该同时存在，不构成冲突。
     for (const [element, distributed] of frameLoads) {
       if (
+        distributed.qu1 === 0 &&
+        distributed.qu2 === 0 &&
         distributed.qv1 === 0 &&
         distributed.qv2 === 0 &&
         distributed.qw1 === 0 &&
@@ -8774,12 +9446,18 @@ function deriveLoadCases(
         continue
       }
       const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
+      components[0] = distributed.qu1
       components[1] = distributed.qv1
       components[2] = distributed.qw1
-      if (distributed.qv1 === distributed.qv2 && distributed.qw1 === distributed.qw2) {
+      if (
+        distributed.qu1 === distributed.qu2 &&
+        distributed.qv1 === distributed.qv2 &&
+        distributed.qw1 === distributed.qw2
+      ) {
         elementLoads.push({ element, components })
       } else {
         const ramp = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
+        ramp[0] = distributed.qu2
         ramp[1] = distributed.qv2
         ramp[2] = distributed.qw2
         elementLoads.push({ element, components, ramp })
@@ -10217,7 +10895,7 @@ interface StageBuildContext {
   readonly elementById: ReadonlyMap<number, AnalysisElement>
   readonly elementSectionHeight: ReadonlyMap<number, number>
   readonly nodeCoords: NodeCoordinateMap
-  readonly loadOnlyCorners: ReadonlyMap<number, readonly [Point3, Point3, Point3, Point3]>
+  readonly loadOnlyCorners: ReadonlyMap<number, SurfaceCornerSet>
   readonly anchorContext: AnchorContext
   readonly supports: readonly Support[]
   readonly v8Joints?: readonly Joint[]
@@ -10854,6 +11532,7 @@ function deriveStageLoadCase(
     ctx.materialByMember,
     ctx.materialById,
     ctx.memberToElements,
+    ctx.memberToNodes,
     ctx.elementRatios,
     ctx.elementById,
     ctx.elementSectionHeight,
@@ -11513,7 +12192,7 @@ function deriveInternal(
    * 它**不是**分析模型的一部分（IR 里没有"虚面"），只在本函数内、派生荷载时使用。
    * 键是构件 id，值为沿周边顺序的四角点。
    */
-  const loadOnlyCorners = new Map<number, readonly [Point3, Point3, Point3, Point3]>()
+  const loadOnlyCorners = new Map<number, SurfaceCornerSet>()
 
   /**
    * 杆件单元 id → 该单元在**构件 i→j 参数**上的区间 `[start, end]`（0 = i 端、1 = j 端）。
@@ -11742,7 +12421,7 @@ function deriveInternal(
       // 与板/墙派生 shell4 共用同一份几何/points 校验：虚面同样用两个对角角点
       // 作为构件端点锚点、用 corners 定义四条边。错误文案仍来自 surfaceCorners。
       assertPoints(member, SHELL4_ELEMENT_TYPE.id)
-      const corners = quadCorners(member, rules.nodeTolerance)
+      const corners = transferCorners(member, rules.nodeTolerance)
       loadOnlyCorners.set(member.id, corners)
       memberToNodes.set(member.id, memberNodeIds(member, corners))
       memberById.set(member.id, member)
@@ -12715,6 +13394,7 @@ function deriveInternal(
     materialByMember,
     materialById,
     memberToElements,
+    memberToNodes,
     elementRatios,
     elementById,
     elementSectionHeight,

@@ -206,11 +206,12 @@ test('taper + segments=1：不触发冲突（1 与省略等价）', () => {
 /** 矩形虚面 + 四条边上的梁；`b/a >= 2` 为单向板（不切分），否则双向板。 */
 function virtualFaceDocument(options: {
   readonly width: number
-  readonly height: number
-  readonly segments?: number
-  readonly withCase?: boolean
-}): ProjectDocument {
-  const { width, height, segments, withCase = true } = options
+    readonly height: number
+    readonly segments?: number
+    readonly withCase?: boolean
+    readonly stageOnly?: boolean
+  }): ProjectDocument {
+  const { width, height, segments, withCase = true, stageOnly = false } = options
   const face: DocumentMember = {
     id: 20,
     kind: 'surface',
@@ -271,7 +272,26 @@ function virtualFaceDocument(options: {
     frameSections: [FRAME_SECTION],
     surfaceSections: [SHELL_SECTION],
     patterns,
-    loadCases: withCase ? [caseOf('楼面恒载')] : [],
+    loadCases: !withCase
+      ? []
+      : stageOnly
+        ? [
+            {
+              name: '施工',
+              type: 'staged-construction',
+              spec: {
+                type: 'staged-construction',
+                stages: [
+                  {
+                    name: '一次建成',
+                    activates: [10, 11, 12, 13],
+                    loads: [{ pattern: '楼面恒载', factor: 1 }],
+                  },
+                ],
+              },
+            } as DocumentLoadCase,
+          ]
+        : [caseOf('楼面恒载')],
   })
 }
 
@@ -289,6 +309,13 @@ test('单向板（b/a >= 2）虚面导荷不切分：边梁 segments>1 不报冲
     segmentsIssues(virtualFaceDocument({ width: 2, height: 8, segments: 2 })),
     [],
   )
+})
+
+test('仅施工阶段引用双向板样式 + 边梁 segments>1 → 仍报切分冲突', () => {
+  const issue = segmentsIssues(
+    virtualFaceDocument({ width: 4, height: 4, segments: 2, stageOnly: true }),
+  ).find((candidate) => candidate.code === 'member-segments-load-only-split-conflict')
+  assert.equal(issue?.severity, 'error')
 })
 
 test('虚面未被任何工况引用：不参与导荷切分，边上 segments>1 不报冲突', () => {
