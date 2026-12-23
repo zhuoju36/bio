@@ -235,7 +235,7 @@ test('viewportBackgroundTone：按相对亮度判定深浅，非法颜色回退 
   assert.equal(viewportBackgroundTone('#000000'), 'dark')
   assert.equal(viewportBackgroundTone('#333333'), 'dark')
   assert.equal(viewportBackgroundTone('#fff'), 'light', '三位简写容错')
-  assert.equal(viewportBackgroundTone('#  FFFFFF  '), 'light')
+  assert.equal(viewportBackgroundTone('  #FFFFFF  '), 'light')
   // 非法输入不抛异常，回退深色画板（历史默认）。
   for (const invalid of ['', 'red', 'default', '#12', 'rgb(255,255,255)', '#gggggg']) {
     assert.equal(viewportBackgroundTone(invalid), 'dark', `非法颜色 ${invalid} 必须回退 dark`)

@@ -10,8 +10,8 @@ import { test } from 'node:test'
 
 import * as THREE from 'three'
 
+import { VIEWPORT_BACKGROUND_TONE_ATTRIBUTE } from './viewport-background-preference.ts'
 import {
-  VIEWPORT_BACKGROUND_TONE_ATTRIBUTE,
   type ViewportBackgroundDefaults,
   createViewportBackgroundController,
 } from './viewport-background.ts'
