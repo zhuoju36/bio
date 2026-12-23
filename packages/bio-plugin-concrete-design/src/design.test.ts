@@ -152,6 +152,34 @@ test('边界：弱轴弯矩显著 → 双向受力 skipped（不按单向静默�
   assert.ok(check !== undefined)
   assert.equal(check?.status, 'skipped')
   assert.match(check?.reason ?? '', /双向/)
+  // 该构件仍有其它组合可算，不算"无结果"；但 biaxial 必须作为主要原因出现。
+  const biaxial = result.summary.skipReasons.find((item) => item.category === 'biaxial')
+  assert.ok(biaxial !== undefined)
+  assert.equal(biaxial?.memberCount, 1)
+  assert.match(biaxial?.reason ?? '', /双向/)
+})
+
+test('边界：唯一组合双向受力 → 构件无结果，摘要不得当作全部通过', () => {
+  // 柱：两轴弯矩同量级，首版单向偏压不适用；只请求 C1，该构件没有任何控制项。
+  // 轴力 N=-200kN（受压）；强轴 Mx=+200kN·m、弱轴 My=+100kN·m（>5% 强轴）。
+  const biaxialColumn: LocalTuple = [200e3, 0, 0, 0, -100e3, -200e3, -200e3, 0, 0, 0, 100e3, 200e3]
+  const result = runConcreteDesign(
+    fakeAnalysis({
+      document: testDocument({ combinations: ['C1'] }),
+      run: testRun('hash-biaxial-only', biaxialColumn),
+    }),
+    state(),
+  )
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  assert.equal(column?.governing, null)
+  assert.equal(result.summary.noResultMemberCount, 1)
+  assert.equal(result.summary.checkedMemberCount, 1)
+  const biaxial = result.summary.skipReasons.find((item) => item.category === 'biaxial')
+  assert.ok(biaxial !== undefined)
+  assert.equal(biaxial?.memberCount, 1)
+  assert.ok((biaxial?.checkCount ?? 0) > 0)
+  assert.match(biaxial?.reason ?? '', /双向/)
 })
 
 test('边界：柱轴力为拉 → 偏心受拉 skipped', () => {
@@ -174,6 +202,12 @@ test('边界：柱长细比超 6.2.3 条件 → 该组合整条跳过并说明�
   assert.equal(result.members.length, 1)
   assert.equal(result.members[0]?.memberId, 2)
   assert.match(result.skippedMembers[0]?.reason ?? '', /长细比|二阶效应/)
+  // 二阶效应导致整根柱跳过；摘要必须带"整根跳过"计数与二阶效应原因。
+  assert.equal(result.summary.skippedMemberCount, 1)
+  const secondOrder = result.summary.skipReasons.find((item) => item.category === 'second-order')
+  assert.ok(secondOrder !== undefined)
+  assert.equal(secondOrder?.memberCount, 1)
+  assert.match(secondOrder?.reason ?? '', /二阶效应|长细比/)
 })
 
 test('错误路径：没有求解结果 / 没有组合 / 自由度不是 6', () => {

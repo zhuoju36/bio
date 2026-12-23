@@ -14,7 +14,9 @@
  *
  * ## 数据来源与过期判定（"不拿旧值着色"）
  *
- * 只读 `GET /api/concrete/state`（服务端权威），不自行求解。结果自带
+ * 只读 `GET /api/concrete/state?view=summary`（服务端权威摘要视图），
+ * 不自行求解。摘要里的构件带控制项与端点（没有逐站明细），足够画控制
+ * D/C 云图；逐站/逐判据明细仍走 `/api/concrete/detail`。结果自带
  * `documentGuid` 与绑定求解的 `inputHash`；基础侧每次取云图给出**当前**的
  * `{documentGuid, inputHash}`，逐项比对，任一不同返回 `null`：
  *

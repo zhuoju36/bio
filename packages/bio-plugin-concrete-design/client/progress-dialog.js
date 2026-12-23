@@ -20,7 +20,7 @@ import { el, openDialog } from './ui.js'
  * @returns {{
  *   setStage: (text: string) => void,
  *   setMemberCount: (count: number|null) => void,
- *   success: (message: string) => void,
+ *   success: (message: string, tone?: 'info'|'warn'|'error') => void,
  *   fail: (message: string) => void,
  *   close: () => void,
  *   elapsedMs: () => number,
@@ -84,9 +84,9 @@ export function createRunProgressDialog(api, options = {}) {
         typeof count === 'number' && Number.isFinite(count) ? `构件 ${count} 根（进度未知）` : '构件数：未知'
     },
     elapsedMs: () => Date.now() - started,
-    success(message) {
+    success(message, tone = 'info') {
       close()
-      api?.notify?.(message, 'info')
+      api?.notify?.(message, tone)
     },
     fail(message) {
       close()

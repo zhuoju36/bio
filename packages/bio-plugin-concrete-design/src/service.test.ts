@@ -105,6 +105,28 @@ test('service：run 读求解结果并缓存；换 inputHash 后过期', () => {
   }
 })
 
+test('service：snapshotSummary 只给构件概要，snapshot 仍保留完整站/组合结果', () => {
+  const { service, cleanup } = serviceWith()
+  try {
+    service.run()
+    const full = service.snapshot()
+    const fullResult = full.result
+    assert.ok(fullResult !== null)
+    assert.ok(fullResult.members[0]?.stations.length > 0)
+    const summary = service.snapshotSummary()
+    assert.equal(summary.result?.compact, true)
+    assert.equal(summary.result?.members[0]?.memberId, fullResult.members[0]?.memberId)
+    assert.equal((summary.result?.members[0] as { stations?: unknown }).stations, undefined)
+    assert.equal(summary.result?.summary.stationCount, fullResult.summary.stationCount)
+    // 状态元数据与完整快照一致。
+    assert.equal(summary.documentGuid, full.documentGuid)
+    assert.equal(summary.analysisReady, full.analysisReady)
+    assert.equal(summary.resultStale, full.resultStale)
+  } finally {
+    cleanup()
+  }
+})
+
 test('service：设计参数变化让旧验算结果过期（不只盯 inputHash）', () => {
   const { service, cleanup } = serviceWith()
   try {

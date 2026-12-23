@@ -247,15 +247,100 @@ export function dcColor(value) {
   return 'var(--bio-muted)'
 }
 
-/** 摘要行文本。 */
-export function summaryText(result) {
-  if (result === null || typeof result !== 'object' || result.summary === undefined) return '尚未运行验算'
-  const summary = result.summary
+function nonNegativeCount(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+/**
+ * "没有得到验算结果"的构件总数：整根跳过 + 在结果里但没有可用控制判据。
+ *
+ * 旧结果没有 `noResultMemberCount` 时用 `memberCount - checkedMemberCount`
+ * 回退（同为"有构件但算不出控制项"的口径）；完全缺字段才返回 null。
+ */
+export function noResultMemberTotalOf(summary) {
+  if (summary === null || summary === undefined || typeof summary !== 'object') return null
+  const skipped = nonNegativeCount(summary.skippedMemberCount)
+  let noResult = nonNegativeCount(summary.noResultMemberCount)
+  if (noResult === null) {
+    const memberCount = nonNegativeCount(summary.memberCount)
+    const checked = nonNegativeCount(summary.checkedMemberCount)
+    if (memberCount !== null && checked !== null) noResult = Math.max(0, memberCount - checked)
+  }
+  if (skipped === null && noResult === null) return null
+  return (skipped ?? 0) + (noResult ?? 0)
+}
+
+/** 摘要里的跳过原因分类（过滤掉坏项）。 */
+export function skipReasonEntriesOf(summary) {
+  if (summary === null || summary === undefined || typeof summary !== 'object') return []
+  if (!Array.isArray(summary.skipReasons)) return []
+  return summary.skipReasons.filter(
+    (item) =>
+      item !== null &&
+      typeof item === 'object' &&
+      nonNegativeCount(item.memberCount) !== null &&
+      item.memberCount > 0,
+  )
+}
+
+/**
+ * "没有结果"的显著提示（完成 toast / 结果对话框头部共用）。
+ *
+ * 只报"通过/失败/跳过检查项"会被误读为"全部通过"：这里优先给出没有
+ * 结果的构件数（整根跳过 + 有结果但无可用判据）与主要原因分类，
+ * 尤其是柱的双向受力与二阶效应。没有无结果构件时仍会报"部分组合/判据
+ * 被跳过"；两者都没有才返回空串，避免噪音。
+ *
+ * @param {object|null|undefined} summary `ConcreteDesignSummary`
+ * @param {{maxReasons?: number}} [options]
+ */
+export function skipSummaryTextOf(summary, options = {}) {
+  const total = noResultMemberTotalOf(summary)
+  const hasTotal = total !== null && total > 0
+  const maxReasons =
+    typeof options.maxReasons === 'number' && Number.isFinite(options.maxReasons)
+      ? Math.max(0, Math.floor(options.maxReasons))
+      : 3
+  const reasons = skipReasonEntriesOf(summary)
+    .slice(0, maxReasons)
+    .map((item) => {
+      const label =
+        typeof item.label === 'string' && item.label !== '' ? item.label : String(item.category ?? '其他')
+      return `${label} ${item.memberCount} 根`
+    })
+  // 没有整根/整体无结果的构件时，仍可能有部分组合/判据被跳过（例如柱的
+  // 双向受力只在个别组合触发）。这些也要如实报，不能被"通过 N"盖掉。
+  if (!hasTotal && reasons.length === 0) return ''
+  if (!hasTotal) return `存在被跳过的组合/判据（按构件计）：${reasons.join('、')}`
+  const skipped = nonNegativeCount(summary.skippedMemberCount) ?? 0
+  const noResult =
+    nonNegativeCount(summary.noResultMemberCount) ?? Math.max(0, total - skipped)
+  const breakdown =
+    noResult > 0
+      ? `整根跳过 ${skipped} · 有结果但无可用判据 ${noResult}`
+      : `整根跳过 ${skipped}`
+  return (
+    `未得到结果 ${total} 根（${breakdown}）` +
+    (reasons.length > 0 ? `；主要原因：${reasons.join('、')}` : '')
+  )
+}
+
+/** 摘要（`result.summary`）→ 单行文本，例如结果对话框头部与完成 toast。 */
+export function summaryTextOfSummary(summary) {
+  if (summary === null || summary === undefined || typeof summary !== 'object') return '尚未运行验算'
+  const skip = skipSummaryTextOf(summary)
   return (
     `构件 ${summary.memberCount} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
+    (skip === '' ? '' : `${skip} · `) +
     `通过 ${summary.passCount} / 失败 ${summary.failCount} / 跳过 ${summary.skipCount} · ` +
     `最大 D/C ${formatDc(summary.maxDc)}`
   )
+}
+
+/** 摘要行文本（`result` → 文本）。 */
+export function summaryText(result) {
+  if (result === null || typeof result !== 'object' || result.summary === undefined) return '尚未运行验算'
+  return summaryTextOfSummary(result.summary)
 }
 
 /** 把云图线转成 SVG path 的 d 属性（相对 0–1 坐标，由调用方缩放）。 */

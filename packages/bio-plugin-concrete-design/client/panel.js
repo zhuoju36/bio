@@ -21,7 +21,11 @@ import {
   formatAsv,
   formatDc,
   formatNumber,
+  noResultMemberTotalOf,
+  skipReasonEntriesOf,
   statusLabel,
+  summaryText,
+  summaryTextOfSummary,
 } from './logic.js'
 import { designSourceLabel } from './messages.js'
 import { createRunProgressDialog } from './progress-dialog.js'
@@ -77,11 +81,7 @@ function summaryLine(meta) {
   }
   const summary = meta.summary
   if (summary === null || typeof summary !== 'object') return `构件 ${meta.memberCount ?? '—'} 根`
-  return (
-    `构件 ${summary.memberCount} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
-    `通过 ${summary.passCount} / 失败 ${summary.failCount} / 跳过 ${summary.skipCount} · ` +
-    `最大 D/C ${formatDc(summary.maxDc)}`
-  )
+  return summaryTextOfSummary(summary)
 }
 
 /** 运行验算：进度对话框 + 成功/失败 toast + 自动三维 D/C 云图。 */
@@ -90,10 +90,18 @@ export async function runConcreteDesign(api, options = {}) {
   const progress = withProgress === true ? createRunProgressDialog(api, { memberCount }) : null
   try {
     const response = await concreteApi.run(runOptions)
-    const message = `混凝土验算完成：${summaryTextOf(response.result)}`
+    const message = `混凝土验算完成：${summaryText(response.result)}`
+    const summary = response.result?.summary
+    const needsAttention =
+      (typeof summary?.failCount === 'number' && summary.failCount > 0) ||
+      (noResultMemberTotalOf(summary) ?? 0) > 0 ||
+      skipReasonEntriesOf(summary).length > 0
+    const tone = needsAttention ? 'warn' : 'info'
     window.dispatchEvent(new CustomEvent(CONCRETE_CHANGED_EVENT, { detail: { source: 'run' } }))
-    if (progress !== null) progress.success(message)
-    else api.notify?.(message, response.result.summary.failCount > 0 ? 'warn' : 'info')
+    // 无结果构件（如柱双向受力/二阶效应被跳过）也要走 warn，不能被"成功"
+    // 的绿色提示盖成"全部通过"。
+    if (progress !== null) progress.success(message, tone)
+    else api.notify?.(message, tone)
     // 先等 provider 把新结果刷进缓存，否则切过去会闪一条"暂无结果"。
     await waitForCloudReady(api, CONCRETE_DC_PROVIDER_ID)
     const switched = switchToCloudView(api, CONCRETE_DC_PROVIDER_ID)
@@ -111,16 +119,6 @@ export async function runConcreteDesign(api, options = {}) {
     else api.notify?.(message, 'error')
     return { ok: false, message }
   }
-}
-
-function summaryTextOf(result) {
-  const summary = result?.summary
-  if (summary === undefined) return '无汇总'
-  return (
-    `构件 ${summary.memberCount} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
-    `通过 ${summary.passCount} / 失败 ${summary.failCount} / 跳过 ${summary.skipCount} · ` +
-    `最大 D/C ${formatDc(summary.maxDc)}`
-  )
 }
 
 /** 创建结果视图（挂进对话框）。 */
@@ -638,6 +636,42 @@ export function createConcreteResultsView(api) {
         ]),
       )
       return
+    }
+    // 无结果构件与"部分组合/判据被跳过"必须在"体系/限制"里也一眼可见：
+    // 柱双向受力、二阶效应被跳过不是"全部通过"，不能只藏在下方的跳过清单里。
+    const summary = result.summary
+    const noResult = noResultMemberTotalOf(summary)
+    const reasons = skipReasonEntriesOf(summary)
+    if ((noResult !== null && noResult > 0) || reasons.length > 0) {
+      body.append(el('h4', { text: '未得到验算结果 / 被跳过的组合与判据' }))
+      if (noResult !== null && noResult > 0) {
+        const skippedCount =
+          typeof summary.skippedMemberCount === 'number' ? summary.skippedMemberCount : '—'
+        const noResultCount =
+          typeof summary.noResultMemberCount === 'number' ? summary.noResultMemberCount : '—'
+        body.append(
+          el('div', {
+            class: 'bio-concrete-note',
+            text: `共 ${noResult} 根构件没有得到结果：整根跳过 ${skippedCount} 根，有结果但无可用判据 ${noResultCount} 根。`,
+          }),
+        )
+      }
+      if (reasons.length === 0) {
+        body.append(
+          el('div', {
+            class: 'bio-concrete-note',
+            text: '没有可分类的原因；请查看下方跳过清单或用「控制项」页签按「跳过」筛选、逐构件看明细。',
+          }),
+        )
+      }
+      for (const item of reasons) {
+        body.append(
+          el('div', {
+            class: 'bio-concrete-note',
+            text: `${item.label}：${item.memberCount} 根${item.reason ? `（${item.reason}）` : ''}`,
+          }),
+        )
+      }
     }
     body.append(el('h4', { text: '体系级 / 超范围项（不参与构件 D/C）' }))
     for (const check of result.systemChecks ?? []) {

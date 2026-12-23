@@ -102,6 +102,31 @@ test('query：空筛选不发空参数；detail 带 memberId', async () => {
   }
 })
 
+test('state：请求摘要视图（不拉整份逐站结果）', async () => {
+  const stub = stubFetch()
+  try {
+    await concreteApi.state()
+    assert.equal(stub.calls.length, 1)
+    assert.equal(stub.calls[0].url, '/api/concrete/state?view=summary')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('run：默认只发空体，full:true 才显式请求旧全量', async () => {
+  const stub = stubFetch()
+  try {
+    await concreteApi.run()
+    assert.equal(stub.calls[0].url, '/api/concrete/run')
+    assert.equal(stub.calls[0].init.method, 'POST')
+    assert.equal(stub.calls[0].init.body, '{}')
+    await concreteApi.run({ full: true })
+    assert.equal(stub.calls[1].init.body, JSON.stringify({ full: true }))
+  } finally {
+    stub.restore()
+  }
+})
+
 test('P340 members：filters 不带行，rows 带筛选/分页/ids', async () => {
   const stub = stubFetch()
   try {

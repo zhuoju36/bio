@@ -10,9 +10,13 @@ import {
   formatAsv,
   formatDc,
   memberGoverningRows,
+  noResultMemberTotalOf,
   projectCloud,
+  skipReasonEntriesOf,
+  skipSummaryTextOf,
   statusLabel,
   summaryText,
+  summaryTextOfSummary,
 } from './logic.js'
 
 const RESULT = {
@@ -147,6 +151,81 @@ test('combinationsOf / memberGoverningRows / summaryText', () => {
   assert.equal(governing[0].longitudinalBars.count, 8)
   assert.match(summaryText(RESULT), /构件 1/)
   assert.equal(summaryText(null), '尚未运行验算')
+})
+
+test('无结果摘要：数量 + 原因优先于通过/失败，不被当成全部通过', () => {
+  const summary = {
+    memberCount: 5,
+    checkedMemberCount: 3,
+    stationCount: 1,
+    combinationCount: 1,
+    checkCount: 10,
+    passCount: 1,
+    failCount: 0,
+    skipCount: 9,
+    maxDc: null,
+    skippedMemberCount: 1,
+    noResultMemberCount: 2,
+    skipReasons: [
+      {
+        category: 'biaxial',
+        label: '双向受力（柱双向偏压 / 梁双向受弯）',
+        memberCount: 2,
+        checkCount: 4,
+        reason: '弱轴弯矩超过强轴 5%',
+      },
+      {
+        category: 'second-order',
+        label: '二阶效应（未实现 Cm-ηns）',
+        memberCount: 1,
+        reason: '柱长细比超过 6.2.3 条件',
+      },
+    ],
+  }
+  assert.equal(noResultMemberTotalOf(summary), 3)
+  assert.equal(skipReasonEntriesOf(summary).length, 2)
+  const text = skipSummaryTextOf(summary)
+  assert.match(text, /未得到结果 3 根/)
+  assert.match(text, /整根跳过 1/)
+  assert.match(text, /有结果但无可用判据 2/)
+  assert.match(text, /双向受力/)
+  assert.match(text, /二阶效应/)
+  const full = summaryTextOfSummary(summary)
+  assert.match(full, /构件 5/)
+  // "没有结果"必须排在"通过"之前，避免只看到"通过 1"。
+  assert.ok(full.indexOf('未得到结果') < full.indexOf('通过 1'))
+  assert.equal(
+    skipSummaryTextOf({ ...summary, skippedMemberCount: 0, noResultMemberCount: 0, skipReasons: [] }),
+    '',
+  )
+  // 没有整体无结果、但个别组合被跳过，也要报出来（例如部分组合双向受力）。
+  const partial = skipSummaryTextOf({
+    ...summary,
+    memberCount: 5,
+    checkedMemberCount: 5,
+    skippedMemberCount: 0,
+    noResultMemberCount: 0,
+  })
+  assert.match(partial, /存在被跳过的组合\/判据/)
+  assert.match(partial, /双向受力/)
+})
+
+test('无结果摘要：旧 summary 缺新字段时由 memberCount - checkedMemberCount 回退', () => {
+  const legacy = {
+    memberCount: 4,
+    checkedMemberCount: 2,
+    skippedMemberCount: 1,
+    stationCount: 1,
+    combinationCount: 1,
+    checkCount: 1,
+    passCount: 1,
+    failCount: 0,
+    skipCount: 0,
+    maxDc: 1,
+  }
+  assert.equal(noResultMemberTotalOf(legacy), 3)
+  assert.equal(skipReasonEntriesOf(legacy).length, 0)
+  assert.match(skipSummaryTextOf(legacy), /未得到结果 3 根/)
 })
 
 test('projectCloud：三种视图都给出归一化线', () => {

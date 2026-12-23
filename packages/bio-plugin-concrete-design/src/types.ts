@@ -378,6 +378,48 @@ export interface ConcreteDesignSummary {
   readonly maxDcCombination: string | null
   /** 整根跳过（不适用/数据缺失）的构件数。 */
   readonly skippedMemberCount: number
+  /**
+   * 在 `members` 里、但没有任何可用控制判据（`governing === null`）的构件数。
+   *
+   * 这类构件不是"全部通过"：典型是全部站/组合都被双向受力等判据跳过。
+   * 与整根跳过的 `skippedMemberCount` 相加才是"没有得到验算结果的构件"。
+   */
+  readonly noResultMemberCount: number
+  /**
+   * 无结果/跳过的主要原因分类（按受影响构件数降序）。
+   *
+   * 只收"影响得到结论"的原因（双向受力、二阶效应、轴力为拉等），
+   * 不收"规范不适用"的判据级跳过（如非抗震截面无轴压比限值）；
+   * 后者仍计入 `skipCount`。每条带一条代表性原因，完整原因查
+   * `/api/concrete/detail` 或 `/api/concrete/query?view=system`。
+   */
+  readonly skipReasons: readonly ConcreteSkipReasonCount[]
+}
+
+/** 跳过/无结果原因分类（摘要用；直接可显示，不与具体判据 id 绑定）。 */
+export type ConcreteSkipCategory =
+  | 'biaxial'
+  | 'second-order'
+  | 'column-tension'
+  | 'beam-axial-tension'
+  | 'unsupported-section'
+  | 'unsupported-material'
+  | 'unsupported-member'
+  | 'missing-elements'
+  | 'no-forces'
+  | 'check-error'
+  | 'other'
+
+/** 一类跳过/无结果原因的计数。 */
+export interface ConcreteSkipReasonCount {
+  readonly category: ConcreteSkipCategory
+  readonly label: string
+  /** 受影响构件数（同一构件多次命中只计一次）。 */
+  readonly memberCount: number
+  /** 判据级跳过次数；整根跳过（没有判据级记录）时缺省。 */
+  readonly checkCount?: number
+  /** 一条代表性原因，可直接显示；不是全部原因。 */
+  readonly reason: string
 }
 
 /** 被整根跳过的构件（不适用 / 数据缺失），必须带原因。 */
@@ -405,9 +447,75 @@ export interface ConcreteDesignResult {
   readonly notes: readonly string[]
 }
 
+/**
+ * 摘要视图里的一根构件：保留 UI/云图需要的标识、几何与控制项，
+ * **不含** `stations`（逐站/逐组合/逐判据明细）与逐组合 warnings。
+ *
+ * 明细按构件走 `GET /api/concrete/detail?memberId=`；
+ * 结果行/统计/体系项走 `GET /api/concrete/query`。
+ */
+export interface ConcreteMemberOverview {
+  readonly memberId: number
+  readonly name: string
+  readonly groupName?: string
+  readonly role: 'beam' | 'column'
+  /** 构件两端点（米，全局坐标）；D/C 云图投影用。 */
+  readonly points: readonly [readonly [number, number, number], readonly [number, number, number]]
+  readonly sectionLabel: string
+  readonly concreteGrade: ConcreteGrade
+  readonly longitudinalGrade: RebarGrade
+  readonly stirrupGrade: RebarGrade
+  readonly seismicGrade: SeismicGrade
+  readonly rhoMin: number
+  readonly rhoMax: number
+  readonly longitudinalBars: BarRecommendation | null
+  readonly stirrups: StirrupRecommendation | null
+  readonly governing: GoverningCheck | null
+}
+
+/**
+ * 验算结果的**摘要视图**：`/api/concrete/run` 默认响应与
+ * `GET /api/concrete/state?view=summary` 里的 `result`。
+ *
+ * 结构与 {@link ConcreteDesignResult} 同形，但每根构件只有
+ * {@link ConcreteMemberOverview}（没有 `stations`），所以响应大小与
+ * 构件数线性相关，不随"构件 × 组合 × 站"爆炸。需要逐站/逐判据时
+ * 按构件取 `/api/concrete/detail`，或用 `/api/concrete/query` 分页取行。
+ * 旧的全量结构仍可通过 `GET /api/concrete/result`（或 run `{full:true}`）
+ * 显式获取；那会重新带上 `stations`，大模型下可能很大。
+ */
+export interface ConcreteDesignResultOverview {
+  /** 明确标记这是摘要视图，不是"没有站/组合结果"。 */
+  readonly compact: true
+  readonly documentGuid: string
+  readonly inputHash: string
+  readonly generatedAt: string
+  readonly preferences: ConcretePreferences
+  readonly members: readonly ConcreteMemberOverview[]
+  readonly skippedMembers: readonly SkippedMember[]
+  readonly summary: ConcreteDesignSummary
+  readonly combinations: readonly string[]
+  readonly systemChecks: readonly ConcreteCheckResult[]
+  readonly notes: readonly string[]
+}
+
+/** 摘要响应的明细/分页入口（避免客户端自己猜路由与上限）。 */
+export interface ConcreteResultDetailReference {
+  /** 单构件完整明细；把 `{memberId}` 替换成构件 id。 */
+  readonly member: string
+  /** 分页结果行；把 `{view}`/`{offset}`/`{limit}` 替换成实际参数。 */
+  readonly query: string
+  /** 支持的查询视图。 */
+  readonly views: readonly string[]
+  readonly defaultLimit: number
+  readonly maxLimit: number
+  /** 旧的全量结果（显式按需；大模型下可能很大）。 */
+  readonly fullResult: string
+}
+
 /* ─────────────────────────── 状态快照（HTTP） ─────────────────────────── */
 
-/** `GET /api/concrete/state` 的载荷：参数 + 可选结果摘要。 */
+/** `GET /api/concrete/state` 的载荷：参数 + 可选完整结果（`?view=summary` 见下）。 */
 export interface ConcreteStateSnapshot {
   readonly documentGuid: string
   readonly documentName: string
@@ -429,6 +537,11 @@ export interface ConcreteStateSnapshot {
   readonly resultStale: boolean
   /** sidecar 校验问题（坏文件/字段缺失时仍返回可用默认值 + 问题清单）。 */
   readonly issues: readonly string[]
+}
+
+/** `GET /api/concrete/state?view=summary` 的载荷：`result` 换成摘要视图。 */
+export type ConcreteStateSummarySnapshot = Omit<ConcreteStateSnapshot, 'result'> & {
+  readonly result: ConcreteDesignResultOverview | null
 }
 
 /** 构件摘要（不含验算）。 */

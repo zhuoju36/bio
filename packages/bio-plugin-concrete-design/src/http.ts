@@ -9,9 +9,18 @@
  *
  * `POST /api/concrete/run` 是唯一会做验算的入口，只由 Ribbon「运行验算」按钮调用。
  * AI 工具表（`tools.ts`）没有对应工具；AI 只能查已运行的结果。
+ *
+ * ## 大结果不内嵌（issue #1 第 5 项）
+ *
+ * `run` 默认返回**摘要视图**（`result.compact === true`）：保留构件概要、
+ * 控制项、汇总、组合、跳过清单与体系检查，**不再带**逐站/逐组合/逐判据
+ * 明细；同时给出 `detail` 明细/分页入口。明细按构件取 `/detail`、结果行
+ * 取 `/query`。旧调用方显式 `{full:true}` 才拿完整 `{result, state}`；
+ * `GET /state` 默认也仍是旧全量，`?view=summary` 才换摘要。
  */
 
 import { ConcreteDesignError } from './design.ts'
+import { concreteDetailReference, resultOverviewOf } from './overview.ts'
 import { normalizeView } from './query.ts'
 import type { ConcreteDesignService } from './service.ts'
 import type { ReportFormat } from './report.ts'
@@ -101,6 +110,9 @@ export function handleConcreteApi(
     const { method, pathname, search, body } = request
     if (pathname === '/api/concrete/state') {
       if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/concrete/state 只接受 GET', 'method')
+      // 默认保持旧的完整 result（兼容已有消费者/验收）；UI 与大模型走
+      // `?view=summary`，只拿构件概要与汇总，逐站/逐判据明细按需再取。
+      if (search.get('view') === 'summary') return ok(service.snapshotSummary())
       return ok(service.snapshot())
     }
     if (pathname === '/api/concrete/result') {
@@ -241,6 +253,10 @@ export function handleConcreteApi(
     if (pathname === '/api/concrete/run') {
       if (method !== 'POST') return failure(405, 'method-not-allowed', '/api/concrete/run 只接受 POST', 'method')
       const record = body === undefined || body === null ? {} : readRecord(body, 'body')
+      const full = record['full']
+      if (full !== undefined && typeof full !== 'boolean') {
+        return failure(400, 'concrete-run-full-invalid', 'full 必须是布尔值（缺省 false = 紧凑摘要）', 'full')
+      }
       const memberIds = record['memberIds']
       const combinationNames = record['combinationNames']
       const options: { memberIds?: readonly number[]; combinationNames?: readonly string[] } = {}
@@ -257,7 +273,17 @@ export function handleConcreteApi(
         options.combinationNames = combinationNames as string[]
       }
       const result = service.run(options)
-      return ok({ result, state: service.snapshot() })
+      // 兼容出口：显式 `{full:true}` 才返回旧的完整 result + 完整 state
+      // （大模型可能仍有数十 MB，调用方需自己承担）。
+      if (full === true) return ok({ result, state: service.snapshot() })
+      return ok({
+        view: 'summary',
+        result: resultOverviewOf(result),
+        // state 也必须是摘要：旧形状里 state.result 会再带一份完整的
+        // stations，等于把刚去掉的几十 MB 又塞回来。
+        state: service.snapshotSummary(),
+        detail: concreteDetailReference(),
+      })
     }
     if (pathname === '/api/concrete/report') {
       if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/concrete/report 只接受 GET', 'method')

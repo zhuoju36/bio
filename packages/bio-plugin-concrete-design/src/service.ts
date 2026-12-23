@@ -30,6 +30,7 @@ import {
   normalizeView,
 } from './query.ts'
 import { buildConcreteVerificationFlow } from './flow.ts'
+import { resultOverviewOf } from './overview.ts'
 import type {
   ConcreteMemberDetail,
   ConcreteMemberQueryFilters,
@@ -53,6 +54,7 @@ import type {
   ConcretePreferences,
   ConcreteSidecar,
   ConcreteStateSnapshot,
+  ConcreteStateSummarySnapshot,
   DesignFields,
   DesignGroup,
   ResolvedMemberDesign,
@@ -200,6 +202,21 @@ export class ConcreteDesignService {
       result,
       resultStale: cached !== undefined && result === null,
       issues,
+    }
+  }
+
+  /**
+   * `GET /api/concrete/state?view=summary` / 紧凑 `run` 用的状态快照：
+   * 与 {@link snapshot} 同形，但 `result` 换成摘要视图（不含逐站明细）。
+   *
+   * 旧消费者继续用 {@link snapshot}（`/state` 默认）即可拿完整结果；
+   * 大模型 UI 应走摘要视图，明细再按构件取 `/detail`。
+   */
+  snapshotSummary(): ConcreteStateSummarySnapshot {
+    const snapshot = this.snapshot()
+    return {
+      ...snapshot,
+      result: snapshot.result === null ? null : resultOverviewOf(snapshot.result),
     }
   }
 

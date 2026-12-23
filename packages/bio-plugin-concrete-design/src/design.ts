@@ -92,6 +92,8 @@ import type {
   ConcreteMemberSummary,
   ConcretePreferences,
   ConcreteSidecar,
+  ConcreteSkipCategory,
+  ConcreteSkipReasonCount,
   ConcreteStationResult,
   DesignFields,
   GoverningCheck,
@@ -678,11 +680,129 @@ function maxNullable(values: readonly (number | null)[]): number | null {
   return result
 }
 
+/** 原因分类的显示名。 */
+const SKIP_REASON_LABELS: Readonly<Record<ConcreteSkipCategory, string>> = {
+  biaxial: '双向受力（柱双向偏压 / 梁双向受弯）',
+  'second-order': '二阶效应（未实现 Cm-ηns）',
+  'column-tension': '柱轴力为拉/零',
+  'beam-axial-tension': '梁轴力显著（偏心受拉）',
+  'unsupported-section': '截面不适用（非矩形 / 组合截面等）',
+  'unsupported-material': '材料不适用（非混凝土 / 等级或牌号不支持）',
+  'unsupported-member': '构件不适用（非框架 / 几何 / beta / 变截面等）',
+  'missing-elements': '缺少派生 frame3d 单元',
+  'no-forces': '缺少可用内力',
+  'check-error': '判据编排异常',
+  other: '其他',
+}
+
+/** 排序：先按受影响构件数降序，再按固定分类顺序。 */
+const SKIP_REASON_ORDER: readonly ConcreteSkipCategory[] = [
+  'biaxial',
+  'second-order',
+  'column-tension',
+  'beam-axial-tension',
+  'check-error',
+  'unsupported-section',
+  'unsupported-material',
+  'unsupported-member',
+  'missing-elements',
+  'no-forces',
+  'other',
+]
+
+/** 把整根跳过原因归入摘要分类（顺序重要：二阶效应优先于"缺少内力"）。 */
+function skipCategoryOfReason(reason: string): ConcreteSkipCategory {
+  if (/二阶效应|长细比|Cm-ηns|6\.2\.3/.test(reason)) return 'second-order'
+  if (/双向受力|双向偏压|双向受弯/.test(reason)) return 'biaxial'
+  if (/不是混凝土|材料|混凝土等级|纵筋牌号|箍筋牌号|material/i.test(reason)) return 'unsupported-material'
+  if (/不是框架构件|joints|beta=|变截面|taper|几何长度/.test(reason)) return 'unsupported-member'
+  if (/矩形|截面|圆形|箱形|组合截面|polygon|shape|h0|as 必须/.test(reason)) return 'unsupported-section'
+  if (/没有派生出 frame3d 单元|派生模型里找不到单元/.test(reason)) return 'missing-elements'
+  if (/没有任何组合能给出|没有局部端力|没有求解结果/.test(reason)) return 'no-forces'
+  if (/判据编排/.test(reason)) return 'check-error'
+  return 'other'
+}
+
+/** 判据 id → 摘要原因分类；只收会让人"没有得到结论"的跳过。 */
+const CHECK_SKIP_CATEGORIES: Readonly<Record<string, ConcreteSkipCategory>> = {
+  'concrete.biaxial': 'biaxial',
+  'concrete.column-tension': 'column-tension',
+  'concrete.beam-axial-tension': 'beam-axial-tension',
+  'concrete.check-error': 'check-error',
+}
+
+/**
+ * 汇总"为什么没有得到结果"（按受影响构件数）。
+ *
+ * 来源：
+ *  - 整根跳过（`skippedMembers`）：按原因文本归类；
+ *  - 构件内判据级跳过：`concrete.biaxial` / 柱/梁受拉 / 判据编排异常；
+ *  - 构件 warnings 里的柱长细比跳过（二阶效应）。
+ *
+ * 非抗震"判据不适用"这类跳过不计入本表（它们不是无结果），仍计入
+ * `summary.skipCount`。
+ */
+function computeSkipReasons(
+  members: readonly ConcreteMemberResult[],
+  skippedMembers: readonly SkippedMember[],
+): ConcreteSkipReasonCount[] {
+  const buckets = new Map<
+    ConcreteSkipCategory,
+    { readonly memberIds: Set<number>; checkCount: number; reason: string }
+  >()
+  const add = (
+    category: ConcreteSkipCategory,
+    memberId: number,
+    reason: string,
+    checkCount = 0,
+  ): void => {
+    let bucket = buckets.get(category)
+    if (bucket === undefined) {
+      bucket = { memberIds: new Set<number>(), checkCount: 0, reason: '' }
+      buckets.set(category, bucket)
+    }
+    bucket.memberIds.add(memberId)
+    bucket.checkCount += checkCount
+    if (bucket.reason === '' && reason.trim() !== '') bucket.reason = reason
+  }
+  for (const skipped of skippedMembers) {
+    add(skipCategoryOfReason(skipped.reason), skipped.memberId, skipped.reason)
+  }
+  for (const member of members) {
+    for (const station of member.stations) {
+      for (const combination of station.combinations) {
+        for (const check of combination.checks) {
+          if (check.status !== 'skipped') continue
+          const category = CHECK_SKIP_CATEGORIES[check.id]
+          if (category === undefined) continue
+          add(category, member.memberId, check.reason ?? check.label, 1)
+        }
+      }
+    }
+    for (const warning of member.warnings) {
+      if (!/二阶效应|长细比|Cm-ηns/.test(warning)) continue
+      add('second-order', member.memberId, warning)
+    }
+  }
+  return [...buckets.entries()]
+    .map(([category, bucket]) => ({
+      category,
+      label: SKIP_REASON_LABELS[category],
+      memberCount: bucket.memberIds.size,
+      ...(bucket.checkCount > 0 ? { checkCount: bucket.checkCount } : {}),
+      reason: bucket.reason === '' ? SKIP_REASON_LABELS[category] : bucket.reason,
+    }))
+    .sort((left, right) => {
+      if (right.memberCount !== left.memberCount) return right.memberCount - left.memberCount
+      return SKIP_REASON_ORDER.indexOf(left.category) - SKIP_REASON_ORDER.indexOf(right.category)
+    })
+}
+
 /** 汇总。 */
 function summarize(
   members: readonly ConcreteMemberResult[],
   combinationCount: number,
-  skippedMemberCount: number,
+  skippedMembers: readonly SkippedMember[],
 ): ConcreteDesignSummary {
   let checkCount = 0
   let passCount = 0
@@ -722,7 +842,9 @@ function summarize(
     maxDc,
     maxDcMemberId,
     maxDcCombination,
-    skippedMemberCount,
+    skippedMemberCount: skippedMembers.length,
+    noResultMemberCount: members.filter((member) => member.governing === null).length,
+    skipReasons: computeSkipReasons(members, skippedMembers),
   }
 }
 
@@ -1473,7 +1595,7 @@ export function runConcreteDesign(
         '。请修正材料/截面/beta/变截面等，或等后续版本实现。',
     )
   }
-  const summary = summarize(members, requested.length, skippedMembers.length)
+  const summary = summarize(members, requested.length, skippedMembers)
   const notes = [
     '规范依据：GB 50010-2010（2015年版）6.2.10（梁抗弯）、6.2.17（柱对称偏压）、' +
       '6.3.1/6.3.4/6.3.12（受剪）、6.2.6/6.2.7（α1/β1/ξb）、8.5.1（最小配筋率）、' +

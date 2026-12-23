@@ -85,6 +85,58 @@ test('GET /api/concrete/detail：设计参数 + 站/组合/判据；错误 id 40
   })
 })
 
+test('POST /api/concrete/run：默认返回紧凑摘要 + 明细入口；full:true 才给旧全量', () => {
+  withService((service) => {
+    const compact = post(service, '/api/concrete/run', {})
+    assert.equal(compact.status, 200)
+    const body = compact.json as any
+    assert.equal(body.ok, true)
+    assert.equal(body.view, 'summary')
+    assert.equal(body.result.compact, true)
+    assert.equal(typeof body.result.summary.noResultMemberCount, 'number')
+    assert.ok(Array.isArray(body.result.summary.skipReasons))
+    const member = body.result.members.find((entry: any) => entry.memberId === 1)
+    assert.ok(member !== undefined)
+    // 默认不返回逐站/逐组合/逐判据明细。
+    assert.equal(member.stations, undefined)
+    assert.ok(body.result.members.length > 0)
+    assert.ok(Array.isArray(body.result.combinations))
+    assert.ok(body.result.summary.stationCount > 0)
+    // state 也必须是摘要，否则等于把 stations 又塞回来。
+    assert.equal(body.state.result.compact, true)
+    assert.equal(body.state.result.members[0].stations, undefined)
+    // 后续取详情的引用/分页信息。
+    assert.match(body.detail.member, /^\/api\/concrete\/detail\?memberId=\{memberId\}$/)
+    assert.match(body.detail.query, /^\/api\/concrete\/query\?view=\{view\}/)
+    assert.ok(body.detail.views.includes('stations'))
+    assert.ok(body.detail.maxLimit >= body.detail.defaultLimit)
+    assert.equal(body.detail.fullResult, '/api/concrete/result')
+
+    // 完整明细仍可按需获取：detail 与 query 没被摘要接口破坏。
+    const detail = get(service, '/api/concrete/detail', 'memberId=1')
+    assert.ok((detail.json as any).detail.member.stations.length > 0)
+    const rows = (get(service, '/api/concrete/query', 'view=stations&limit=1').json as any).query
+    assert.equal(rows.rows.length, 1)
+
+    // state 默认仍是旧的全量结构，?view=summary 才换摘要。
+    const fullState = (get(service, '/api/concrete/state').json as any)
+    assert.ok(fullState.result.members[0].stations.length > 0)
+    const summaryState = (get(service, '/api/concrete/state', 'view=summary').json as any)
+    assert.equal(summaryState.result.compact, true)
+    assert.equal(summaryState.result.members[0].stations, undefined)
+
+    // 显式 full:true 兼容旧调用方（大模型需自担风险）。
+    const full = post(service, '/api/concrete/run', { full: true })
+    assert.equal(full.status, 200)
+    assert.ok((full.json as any).result.members[0].stations.length > 0)
+    assert.ok((full.json as any).state.result.members[0].stations.length > 0)
+
+    // full 非法类型 → 400（不静默当 false）。
+    const bad = post(service, '/api/concrete/run', { full: 'yes' })
+    assert.equal(bad.status, 400)
+  })
+})
+
 test('路由错误：未知路径 404、方法 405', () => {
   withService((service) => {
     assert.equal(get(service, '/api/concrete/nope').status, 404)

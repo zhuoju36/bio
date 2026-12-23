@@ -37,8 +37,13 @@ async function request(path, init = {}) {
 }
 
 export const concreteApi = {
+  /**
+   * 摘要状态：`result` 只带构件概要/汇总（无逐站明细），大模型下也不会
+   * 拖垮客户端。逐站/逐判据明细用 `detail(memberId)` 或 `query()`。
+   * 旧的全量状态仍在服务端 `GET /api/concrete/state`（不带 view）。
+   */
   state() {
-    return request('/state')
+    return request('/state?view=summary')
   },
   result() {
     return request('/result')
@@ -128,6 +133,11 @@ export const concreteApi = {
   member(memberId) {
     return request(`/member?memberId=${encodeURIComponent(String(memberId))}`)
   },
+  /**
+   * 运行验算。默认返回紧凑结果（构件概要/汇总 + 明细入口），不再内嵌
+   * 逐站明细；逐站明细用 `detail(memberId)`/`query()`。只有显式
+   * `{full:true}` 才返回旧的完整结果（大模型下可能很大，UI 不应使用）。
+   */
   run(options = {}) {
     return request('/run', { method: 'POST', body: JSON.stringify(options) })
   },
