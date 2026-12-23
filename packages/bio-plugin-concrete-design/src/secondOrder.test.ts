@@ -22,20 +22,19 @@ function axis(overrides: Partial<SecondOrderAxisInput> = {}) {
     A,
     ...overrides,
   })
-  assert.equal(outcome.ok, true)
   if (!outcome.ok) throw new Error(outcome.reason)
   return outcome.result
 }
 
-test('6.2.3 豁免：μ≤0.9、M1/M2=0.5≤0.9 且 lc/i=20.78≤28 → 系数 1', () => {
-  const result = axis()
+test('6.2.3 豁免：μ≤0.9、M1/M2=0.9≤0.9 且 lc/i=20.78≤23.2 → 系数 1（即使 Cm·ηns>1）', () => {
+  const result = axis({ M1: 270e3 })
   assert.equal(result.exempt, true)
   assert.equal(result.factor, 1)
-  assert.ok(Math.abs((result.ratio ?? 0) - 0.5) < 1e-12)
+  assert.ok(Math.abs((result.ratio ?? 0) - 0.9) < 1e-12)
   assert.ok(Math.abs((result.mu ?? 0) - 800e3 / (fc * A)) < 1e-12)
   assert.ok(Math.abs((result.lambda ?? 0) - 20.784609690826525) < 1e-12)
-  assert.equal(result.slendernessLimit, 28)
-  assert.ok(Math.abs((result.Cm ?? 0) - 0.85) < 1e-12)
+  assert.equal(result.slendernessLimit, 23.2)
+  assert.ok(Math.abs((result.Cm ?? 0) - 0.97) < 1e-12)
   // 即使 Cm·ηns>1，6.2.3 三条件满足时仍不放大。
   assert.ok(Math.abs((result.etaNs ?? 0) - 1.0322492697176242) < 1e-12)
   assert.ok((result.Cm ?? 0) * (result.etaNs ?? 0) > 1)
