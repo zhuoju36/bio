@@ -5751,6 +5751,8 @@ const DEFAULT_SPECTRUM_DIRECTION: SpectrumDirectionInput = {
 function spectrumModel(
   options: {
     readonly maxModes?: number
+    /** 不写 `maxModes`：用于验证缺省时会沿用 `modalCase` 的 `numModes`。 */
+    readonly omitMaxModes?: boolean
     readonly targetMassRatio?: number
     readonly directions?: readonly SpectrumDirectionInput[]
   } = {},
@@ -5778,8 +5780,9 @@ function spectrumModel(
           },
           combination: 'srss',
           damping: 0.05,
-          // 夹具缺省请求 2 阶（显式值，不是"按参与比自动截断"）。
-          maxModes: options.maxModes ?? 2,
+          // 夹具缺省请求 2 阶（显式值，不是"按参与比自动截断"）；
+          // `omitMaxModes` 用来构造"maxModes 缺省"的输入。
+          ...(options.omitMaxModes === true ? {} : { maxModes: options.maxModes ?? 2 }),
           ...(options.targetMassRatio === undefined
             ? {}
             : { targetMassRatio: options.targetMassRatio }),
@@ -5919,6 +5922,19 @@ test('反应谱：maxModes 决定请求阶数，超过 rank(M) 用 rank 并 warn
   assert.ok(
     spectrum.warnings.some((warning) => warning.includes('rank(M)')),
     spectrum.warnings.join(' | '),
+  )
+})
+
+test('反应谱：maxModes 缺省时请求所引用模态工况的 numModes（不落回 DEFAULT_MODAL_COUNT）', async () => {
+  const { module, models } = makeFakeModule({ modal: fakeSpectrumModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solveSpectrum(solver, spectrumModel({ omitMaxModes: true }))
+
+  assert.deepEqual(
+    models[0]!.modalCalls,
+    [3],
+    'modalModel 的模态工况 numModes=3：maxModes 缺省应请求 3 阶，而不是缺省 10 阶',
   )
 })
 

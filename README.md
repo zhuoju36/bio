@@ -24,8 +24,8 @@
 # 免安装直接体验（默认三维建模套件，自动打开浏览器）
 npx @building-in-one/bio
 
-# 按专业切换工作台套件：structural（结构设计）| cad（二维制图）| arch（建筑方案）| modeling（三维建模）
-npx @building-in-one/bio --profile structural
+# 按专业切换工作台套件：struct（结构设计）| cad-only（二维制图）| arch-scheme（建筑方案）| modeling（三维建模，默认）
+npx @building-in-one/bio --profile struct
 ```
 
 长期使用可全局安装并管理插件生态：
@@ -33,7 +33,7 @@ npx @building-in-one/bio --profile structural
 ```bash
 npm install -g @building-in-one/bio
 
-bio --profile structural          # 启动本地工作台 → http://127.0.0.1:5199
+bio --profile struct              # 启动本地工作台 → http://127.0.0.1:5199
 bio plugin list                   # 查看已安装的外部用户插件
 bio plugin install <npm-package>  # 从 npm 安装外部插件
 ```
@@ -60,7 +60,7 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
   <tr>
     <td width="50%">
       <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/draft-viewport.png" alt="二维制图套件" />
-      <br /><strong>二维制图（<code>--profile cad</code>）</strong><br />
+      <br /><strong>二维制图（<code>--profile cad-only</code>）</strong><br />
       基于 <code>draft-rs</code> WASM 的二维绘图引擎：对象捕捉、图层编辑、可停靠命令坞（<code>CommandDock</code>）、DXF 双向读写与构件提取。
     </td>
     <td width="50%">
@@ -72,12 +72,12 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
   <tr>
     <td width="50%">
       <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-arch-scheme.png" alt="建筑方案套件" />
-      <br /><strong>建筑方案（<code>--profile arch</code>）</strong><br />
+      <br /><strong>建筑方案（<code>--profile arch-scheme</code>）</strong><br />
       面向建筑概念推敲的轻量方案工作台，融合体块建模、空间属性检查与对话式 AI 辅助生成。
     </td>
         <td width="50%">
       <img src="https://raw.githubusercontent.com/zhuoju36/bio/main/docs/images/readme/struct-rsa-envelope.png" alt="结构设计套件：反应谱与组合包络" />
-      <br /><strong>结构设计（<code>--profile structural</code>）</strong><br />
+      <br /><strong>结构设计（<code>--profile struct</code>）</strong><br />
       静力/模态/屈曲/反应谱与包络/时程/非线性施工阶段有限元（<code>fem-rs</code>），内置 GB 50017 钢结构与 GB 50010 混凝土 3D D/C 云图验算。
     </td>
   </tr>

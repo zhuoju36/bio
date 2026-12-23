@@ -37,6 +37,31 @@ export function resolvePackageRoot(fromUrl: string): string {
 }
 
 /**
+ * 读取应用包根 `package.json` 的 `version`。
+ *
+ * 为什么不用 `createRequire(import.meta.url)('./package.json')`：源码直跑
+ * （`server.ts`）时它恰好落在包根，但发布后的入口是 `<pkg>/dist/server.js`，
+ * 相对路径会解析到 `dist/package.json`（不存在），于是 `/api/health` 与更新
+ * 检查静默回退到写死的旧版本号。包根由 {@link resolvePackageRoot} 从入口
+ * 向上定位，源码与 `dist/` 产物得到同一个答案。
+ *
+ * 读不到 / 解析失败 / `version` 不是非空字符串时**显式抛错**：启动失败比
+ * 更新检查拿着一个假版本号更难排查，也不再静默回退。
+ */
+export function readPackageVersion(packageRoot: string): string {
+  const file = join(packageRoot, 'package.json')
+  const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`应用包根 package.json 必须是对象：${file}`)
+  }
+  const version = (parsed as { readonly version?: unknown }).version
+  if (typeof version !== 'string' || version.trim() === '') {
+    throw new Error(`应用包根 package.json 缺少可用的 version：${file}`)
+  }
+  return version
+}
+
+/**
  * 解析同目录兄弟脚本（如 Worker / Sidecar 入口）。
  *
  * `tsc` 的 `rewriteRelativeImportExtensions` 只改写静态 `import`/`export`，

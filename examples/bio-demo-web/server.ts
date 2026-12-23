@@ -245,6 +245,7 @@ import {
   mergeProfilesWithInstalledSuites,
 } from './src/user-suites.ts'
 import {
+  readPackageVersion,
   resolveBundledOrDocsDir,
   resolveDraftFixturesDir,
   resolveOptionalPackageEntry,
@@ -1094,14 +1095,10 @@ const SOLID_DEV_ENDPOINTS = process.env['BIO_SOLID_DEV_ENDPOINTS'] === '1'
 const SOLID_MAX_BODY_BYTES = Math.ceil(SOLID_MAX_IMPORT_BYTES / 3) * 4 + 1024 * 1024
 
 
-const BIO_SERVER_VERSION = (() => {
-  try {
-    const pkg = createRequire(import.meta.url)('./package.json') as { version?: string }
-    return typeof pkg.version === 'string' && pkg.version.trim() !== '' ? pkg.version : '0.1.0'
-  } catch {
-    return '0.1.0'
-  }
-})()
+// 包根 `package.json` 的 version（`HERE` 已按入口位置向上定位，源码直跑与
+// `dist/server.js` 发布入口读的是同一份）。读不到时显式抛错，不再静默回退到
+// 写死的旧版本号——health / 更新检查必须看到真实版本。
+const BIO_SERVER_VERSION = readPackageVersion(HERE)
 
 const runnableBuiltInProfiles = filterRunnableBuiltInProfiles(PROFILES, [HERE])
 const BUILTIN_PROFILE_IDS = new Set(runnableBuiltInProfiles.map((candidate) => candidate.id))

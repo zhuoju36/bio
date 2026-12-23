@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
 import {
+  readPackageVersion,
   resolveBundledOrDocsDir,
   resolveDraftFixturesDir,
   resolveOptionalPackageEntryFromDir,
@@ -21,6 +30,28 @@ test('resolvePackageRoot resolves bio-demo-web root from both src and dist', () 
 
   const distPath = pathToFileURL(join(fromSrc, 'dist', 'src', 'runtime-paths.js')).href
   assert.equal(resolvePackageRoot(distPath), fromSrc)
+})
+
+test('readPackageVersion reads the package root package.json from both src and dist/server.js layouts', () => {
+  // 真实包根：源码入口与发布入口必须拿到同一份版本号（不能回退到写死的旧值）。
+  const fromSrc = resolvePackageRoot(import.meta.url)
+  const expected = (
+    JSON.parse(readFileSync(join(fromSrc, 'package.json'), 'utf8')) as { version: string }
+  ).version
+  assert.equal(readPackageVersion(fromSrc), expected)
+
+  // 发布布局：入口在 <pkg>/dist/server.js，package.json 在包根；模拟其解析链。
+  const dir = mkdtempSync(join(tmpdir(), 'bio-package-version-'))
+  try {
+    mkdirSync(join(dir, 'dist'), { recursive: true })
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'bio-server', version: '2.3.4' }))
+    writeFileSync(join(dir, 'dist', 'server.js'), '')
+    const fromDist = resolvePackageRoot(pathToFileURL(join(dir, 'dist', 'server.js')).href)
+    assert.equal(fromDist, dir)
+    assert.equal(readPackageVersion(fromDist), '2.3.4')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('resolveSiblingScript matches caller extension (.ts vs compiled .js)', () => {

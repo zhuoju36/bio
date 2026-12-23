@@ -675,3 +675,30 @@ test('v7 支座锚在非构件端点的 joint 上：跳过并给警告，其余�
   assert.ok(warning !== undefined, '必须给出 anchor-not-on-member-endpoint 警告')
   assert.match(warning.message, new RegExp(`结点 ${extraJointId} 的支座`))
 })
+
+test('v7 分析假定：rigidDiaphragm=true 派生给出未实现警告（不静默按非刚性楼板算）', () => {
+  const document = documentV8FromCoordinates(
+    baseDocument({
+      members: [frameMember(1, [[0, 0, 0], [0, 0, 3]])],
+      supports: [
+        { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+      ],
+      analysisConfig: {
+        discretization: {},
+        assumptions: { rigidDiaphragm: true, planeSection: true, slabInplaneStiffness: false },
+      },
+    }),
+  ).document
+  assert.ok(
+    validateProjectDocumentV8(document).ok,
+    '非阶段模型仍应能打开（不能因为未实现的假定把已有文档全部拒绝）',
+  )
+
+  const derived = deriveAnalysisModelV8(document)
+  const warnings = derived.warnings.filter((entry) => entry.code === 'rigid-diaphragm-unimplemented')
+  assert.equal(warnings.length, 1, '必须恰好给出一次未实现提示')
+  const message = warnings[0]?.message ?? ''
+  assert.match(message, /刚性楼板/)
+  assert.match(message, /非刚性/)
+  assert.match(message, /rigidDiaphragm/)
+})

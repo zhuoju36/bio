@@ -1158,8 +1158,16 @@ export function supportingModalCaseNames(cases: readonly AnalysisCase[]): Readon
  * 注册表；注册表落地前派生层会显式拒绝这种文档（见 `deriveAnalysisModel`），
  * 所以这里不会遇到它——真遇到时返回 `undefined` 的 `responseSpectrum`，
  * 由求解器显式失败，而不是猜一条谱。
+ *
+ * @param cases 可选：模型里的全部工况。给出时，`response-spectrum` 在
+ *   `spec.maxModes` 缺省下会沿用所引用 `spec.modalCase` 的 `numModes` 作为
+ *   请求阶数（不会落回 {@link DEFAULT_MODAL_COUNT}）。文档派生 / 求解入口与
+ *   校验器都传完整工况表；不传只影响这一条继承。
  */
-export function analysisOptionsOf(loadCase: AnalysisCase): AnalysisOptions {
+export function analysisOptionsOf(
+  loadCase: AnalysisCase,
+  cases?: readonly AnalysisCase[],
+): AnalysisOptions {
   switch (loadCase.type) {
     case 'modal':
       return { numModes: loadCase.spec.numModes }
@@ -1221,7 +1229,16 @@ export function analysisOptionsOf(loadCase: AnalysisCase): AnalysisOptions {
           ? {}
           : { interpolation: spectrum.interpolation }),
       }
+      // `maxModes` 缺省时，请求阶数沿用所引用模态工况的 `numModes`。否则
+      // `analysisOptions.numModes` 缺省 = 10，用户引用 20 阶模态来算反应谱，
+      // 却只提取 10 阶——数据看起来正常，覆盖面却被静默截断。显式 `maxModes`
+      // 时不再写 `numModes`，避免校验器报"两个阶数来源不一致"。
+      const modalNumModes =
+        spec.maxModes === undefined
+          ? referencedModalNumModes(cases, spec.modalCase)
+          : undefined
       return {
+        ...(modalNumModes === undefined ? {} : { numModes: modalNumModes }),
         responseSpectrum: {
           method:
             spec.combination === 'cqc' ? 'CQC' : spec.combination === 'abs' ? 'ABS' : 'SRSS',
@@ -1250,6 +1267,30 @@ export function analysisOptionsOf(loadCase: AnalysisCase): AnalysisOptions {
     case 'hyperstatic':
       return {}
   }
+}
+
+/**
+ * 取反应谱所引用模态工况的 `numModes`。
+ *
+ * 只在 `response-spectrum.spec.maxModes` 缺省时调用。IR 可能来自手改 JSON，
+ * 所以找不到、类型不符、或 `numModes` 本身非法时返回 `undefined`，由调用方
+ * 落回缺省；引用缺失 / 类型错误由依赖图与文档校验器显式报错，不在这里猜。
+ */
+function referencedModalNumModes(
+  cases: readonly AnalysisCase[] | undefined,
+  modalCaseName: string,
+): number | undefined {
+  // 外部 IR 的 `cases` 可能是手改 JSON，条目不一定都是对象；逐项守卫。
+  const modalCase = cases?.find(
+    (item) => typeof item === 'object' && item !== null && item.name === modalCaseName,
+  )
+  if (modalCase === undefined || modalCase.type !== 'modal') return undefined
+  const spec: unknown = modalCase.spec
+  if (typeof spec !== 'object' || spec === null) return undefined
+  const numModes = (spec as { readonly numModes?: unknown }).numModes
+  return typeof numModes === 'number' && Number.isInteger(numModes) && numModes >= 1
+    ? numModes
+    : undefined
 }
 
 /** 模态数缺省值（`modal` / `buckling` / `response-spectrum`）。内核 `ModalOptions::default()` 也是 10。 */
@@ -1362,13 +1403,15 @@ export interface AnalysisOptions {
    *
    * 缺省 {@link DEFAULT_MODAL_COUNT}（10）。给出时必须是 ≥ 1 的整数。
    *
-   * ⚠️ 文档层的 `AnalysisConfig` 目前**没有**模态数字段（数据清单 §2⑤ 未列），
-   * 所以派生暂时写入缺省值 10；等文档层补上字段后，派生改为从文档读取。
-   * 在那之前调用方仍可直接构造 IR 并给出不同的 `numModes`——IR 是求解器的权威输入。
+   * ⚠️ 文档层的 `AnalysisConfig` 没有模态数字段；模态 / 屈曲工况的 `numModes`
+   * 由工况自己的 `spec` 表达。调用方仍可直接构造 IR 并给出不同的 `numModes`——
+   * IR 是求解器的权威输入。
    *
    * 反应谱下的口径：**请求阶数 = `responseSpectrum.maxModes ?? numModes`**。
-   * 派生把 `numModes` 写成 `maxModes ?? DEFAULT_MODAL_COUNT`，两者不冲突；
-   * 直接构造 IR 时若同时给出且不一致，校验会 warning（以 `maxModes` 为准）。
+   * 当 `maxModes` 缺省时，`analysisOptionsOf` 会取所引用模态工况的 `numModes`
+   * 作为 `numModes`（引用 20 阶模态就请求 20 阶）；连它也缺失时才落回
+   * {@link DEFAULT_MODAL_COUNT}。直接构造 IR 时若同时给出两者且不一致，
+   * 校验会 warning（以 `maxModes` 为准）。
    */
   readonly numModes?: number
   /**

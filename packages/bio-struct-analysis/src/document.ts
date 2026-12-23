@@ -4261,7 +4261,8 @@ export interface ResponseSpectrumCaseSpec {
    * 最多用多少阶（可选）。显式给出时就是**请求阶数**，且不再按参与比自动截断。
    *
    * 与模态工况的 `numModes` 是两件事：`numModes` 是"提取几阶"，
-   * `maxModes` 是"这条谱最多用几阶"。缺省时按 {@link targetMassRatio} 自动截断。
+   * `maxModes` 是"这条谱最多用几阶"。缺省时按 {@link targetMassRatio} 自动截断，
+   * 此时提取阶数沿用所引用模态工况的 `numModes`（不会在缺省的 10 阶处静默截断）。
    * 它决定结果（用了几阶参与组合），因此进 spec、进 `inputHash`。
    */
   readonly maxModes?: number
@@ -5120,7 +5121,8 @@ export interface SpectrumCombineOptions {
   /**
    * 最多用多少阶（显式给出时即**使用**这么多阶，受 `rank(M)` 限制）。
    *
-   * 缺省时按 {@link targetMassRatio} 自动截断。
+   * 缺省时按 {@link targetMassRatio} 自动截断；可用于截断的模态数由该反应谱
+   * 所引用模态工况的 `numModes` 决定（求解器按它提取模态）。
    * 显式给出时不再自动截断：想多留几阶看高阶贡献，就必须能真正用上它们；
    * 若这个阶数下累计参与比仍未达目标，结果里给 warning（不报错）。
    */

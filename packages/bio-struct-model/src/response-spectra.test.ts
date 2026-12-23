@@ -162,7 +162,15 @@ test('派生：spectrumId 解析成内联点列；换谱点列改变 inputHash�
   store.addCase(spectrumCase(id))
 
   const first = deriveAnalysisModelV8(store.documentV8())
-  const options = analysisOptionsOf(first.model.cases!.find((item) => item.type === 'response-spectrum')!)
+  const options = analysisOptionsOf(
+    first.model.cases!.find((item) => item.type === 'response-spectrum')!,
+    first.model.cases,
+  )
+  assert.equal(
+    options.numModes,
+    5,
+    'maxModes 缺省时沿用引用模态工况的 numModes（不能落回 DEFAULT_MODAL_COUNT=10）',
+  )
   assert.equal(options.responseSpectrum?.directions?.[0]?.spectrum.kind, 'acceleration')
   assert.deepEqual(options.responseSpectrum?.directions?.[0]?.spectrum.points, [
     { period: 0.1, value: 2 },
@@ -186,4 +194,40 @@ test('派生：spectrumId 解析成内联点列；换谱点列改变 inputHash�
     loadCases: [MODAL, spectrumCase(999)],
   }).document
   assert.throws(() => StructModelStore.from(dangling), /case-spectrum-not-found/)
+})
+
+test('派生：反应谱 maxModes 缺省沿用 modalCase.numModes；显式 maxModes 不注入 numModes', () => {
+  const store = StructModelStore.from(baseDocument())
+  const id = store.addResponseSpectrum(spectrumDefinition())
+  store.addCase({
+    name: '模态',
+    type: 'modal',
+    spec: { type: 'modal', numModes: 20, massSource: 'dead', method: 'eigen' },
+  })
+  store.addCase(spectrumCase(id))
+
+  const derived = deriveAnalysisModelV8(store.documentV8())
+  const responseCase = derived.model.cases?.find((item) => item.type === 'response-spectrum')
+  assert.ok(responseCase, '派生结果里应有反应谱工况')
+  assert.equal(
+    analysisOptionsOf(responseCase, derived.model.cases).numModes,
+    20,
+    '引用 20 阶模态、maxModes 缺省 → 反应谱请求 20 阶',
+  )
+
+  const baseCase = spectrumCase(id)
+  if (baseCase.type !== 'response-spectrum') throw new Error('夹具应为 response-spectrum')
+  store.addCase({
+    name: '反应谱限阶',
+    type: 'response-spectrum',
+    spec: { ...baseCase.spec, maxModes: 5 },
+  })
+  const limited = deriveAnalysisModelV8(store.documentV8())
+  const limitedCase = limited.model.cases?.find(
+    (item) => item.type === 'response-spectrum' && item.name === '反应谱限阶',
+  )
+  assert.ok(limitedCase, '派生结果里应有显式 maxModes 的反应谱工况')
+  const options = analysisOptionsOf(limitedCase, limited.model.cases)
+  assert.equal(options.numModes, undefined, '显式 maxModes 时不再注入 numModes，避免阶数冲突警告')
+  assert.equal(options.responseSpectrum?.maxModes, 5)
 })

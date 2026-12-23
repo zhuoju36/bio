@@ -2787,7 +2787,7 @@ export function computeSpectrumResponse(
         `方向 ${SPECTRUM_DIR_LABELS[dir] ?? String(dir)} 用 ${modesUsed} 阶的累计质量参与比 ` +
           `${formatRatio(ratio)} < 目标 ${formatRatio(targetMassRatio)}：` +
           '结果可能明显偏小（高阶模态的贡献没被计入）。' +
-          '请增大 analysisOptions.numModes（或 responseSpectrum.maxModes）后重算；' +
+          '请增大反应谱所引用模态工况的 numModes（或在该反应谱工况上显式给出更大的 maxModes）后重算；' +
           '若已到 rank(M) 仍达不到，模型需要更细的离散化。这是精度警告，不是求解失败。',
       )
     }

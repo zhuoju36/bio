@@ -265,7 +265,9 @@ export function validateAnalysisModel(
       continue
     }
     try {
-      const options = analysisOptionsOf(loadCase)
+      // 传入完整工况表：response-spectrum 的 maxModes 缺省时，请求阶数沿用
+      // 它所引用 modalCase 的 numModes（见 analysisOptionsOf 的 cases 参数）。
+      const options = analysisOptionsOf(loadCase, cases)
       analysisOptionsByCase.set(loadCase.name, options)
       checkAnalysisOptions(options, declaredType, add)
     } catch (error) {

@@ -1937,6 +1937,30 @@ test('run：只支持 linear 的求解器遇到 modal 模型显式失败（no-so
   })
 })
 
+test('run：rigidDiaphragm=true（非阶段）求解摘要带出未实现假定 warning', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver({ solverId: 'static-solver' }))
+  const document = beamDocument()
+  workbench.open({
+    ...document,
+    analysisConfig: {
+      ...document.analysisConfig,
+      assumptions: { ...document.analysisConfig.assumptions, rigidDiaphragm: true },
+    },
+  })
+
+  const run = await workbench.run()
+
+  assert.ok(
+    run.warnings?.some((warning) => warning.includes('rigidDiaphragm')),
+    `求解摘要必须提示刚性楼板假定未实现：${JSON.stringify(run.warnings)}`,
+  )
+  assert.ok(
+    run.warnings?.some((warning) => warning.includes('非刚性楼板')),
+    '必须说明结果实际按非刚性楼板计算',
+  )
+})
+
 test('run：只解某条工况时，请求的工况必须存在且类型与主导分析类型一致', async () => {
   // ADR-0024 之后分析类型在**工况**上："运行某一条模态工况"是合法请求
   // （编排层只跑它）。保留的只有这条可操作校验：请求的工况必须存在、且

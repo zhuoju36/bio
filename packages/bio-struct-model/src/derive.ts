@@ -12182,6 +12182,25 @@ function deriveInternal(
   const elements: AnalysisElement[] = []
   /** 非阻断警告（变截面特性插值等）；随结果返回，不打日志。 */
   const warnings: DerivationWarning[] = []
+  // ── 未实现的假定：刚性楼板 / 刚性隔板 ───────────────────────────
+  // `analysisConfig.assumptions.rigidDiaphragm` 目前只有字段、内核没有任何
+  // MPC / 刚性隔板装配。若不提示，用户勾选该假定后楼板仍按非刚性（实际单元
+  // 刚度）计算，结果看起来正常却与假定的力学前提不符。这里在派生入口显式
+  // warning（随结果 / 快照 / 分析响应一起返回）；不升级为 error，是因为模型
+  // 仍可按非刚性楼板计算，只是结果不得按该假定使用。
+  // 「施工阶段 + rigidDiaphragm」另由文档校验器 error 拒绝
+  // （stage-with-rigid-diaphragm），不依赖这条 warning。
+  if (model.analysisConfig?.assumptions?.rigidDiaphragm === true) {
+    warnings.push({
+      code: 'rigid-diaphragm-unimplemented',
+      message:
+        'analysisConfig.assumptions.rigidDiaphragm=true，但当前内核没有实现刚性楼板 / ' +
+        '刚性隔板（MPC）假定：本次派生不会生成任何隔板约束，楼板将按实际单元刚度' +
+        '（非刚性楼板）计算。请不要把结果当作满足刚性楼板假定的结果用于设计；' +
+        '若确实需要该假定，请关闭 rigidDiaphragm 并显式建立刚性连接，或等待后续版本支持。' +
+        '若同时存在施工阶段，文档校验会直接报 stage-with-rigid-diaphragm。',
+    })
+  }
   const memberToElements = new Map<number, readonly number[]>()
   const memberToNodes = new Map<number, readonly number[]>()
   const memberById = new Map<number, StructMember>()

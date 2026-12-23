@@ -1077,6 +1077,21 @@ test('反应谱校验：合法输入通过，且不误报 warning', () => {
   assert.deepEqual(codes(report.issues), [])
 })
 
+test('反应谱校验：maxModes 缺省时沿用引用模态工况的 numModes，不误报阶数冲突', () => {
+  const model = mutable(responseSpectrumModel())
+  model.cases = [
+    {
+      name: '模态',
+      type: 'modal',
+      spec: { type: 'modal', numModes: 20, massSource: 'dead', method: 'eigen' },
+    },
+    ...(model.cases ?? []),
+  ]
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.deepEqual(codes(report.issues), [])
+})
+
 test('反应谱校验：组合方法 / 谱数据 / 方向 / 阶数 / 目标比的坏值都报 error 且不抛异常', () => {
   const cases: readonly { readonly label: string; readonly value: AnalysisModel; readonly code: string }[] = [
     {

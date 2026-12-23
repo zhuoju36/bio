@@ -580,6 +580,14 @@ test('反应谱/截断：targetMassRatio 决定自动截断，maxModes 显式给
   const capped = computeSpectrumResponse(fixture, options(spectrum, { maxModes: 2 }))
   assert.equal(capped.modesUsed, 2)
   assert.ok(capped.warnings.some((warning) => warning.includes('累计质量参与比')), capped.warnings.join(' | '))
+  const participationWarning = capped.warnings.find((warning) => warning.includes('累计质量参与比')) ?? ''
+  assert.match(participationWarning, /模态工况/)
+  assert.match(participationWarning, /numModes/)
+  assert.doesNotMatch(
+    participationWarning,
+    /analysisOptions/,
+    '警告应给文档层可操作项（模态工况 numModes / maxModes），不能指向 IR 内部的 analysisOptions',
+  )
 
   // maxModes 超过 rank(M)：用 rank 并在 warning 说明。
   const oversized = computeSpectrumResponse(fixture, options(spectrum, { maxModes: 8 }))

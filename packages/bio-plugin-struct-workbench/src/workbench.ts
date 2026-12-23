@@ -1976,6 +1976,11 @@ export class StructWorkbench implements StructAnalysisService {
     // 组合叠加**不需要在这里判定**：非线性不是线性叠加问题，求解器只返回
     // 一条参考工况（同 modal / 时程），`cases` 里不会出现组合。
     const analysisWarnings: string[] = []
+    // 派生期已判定的"未实现假定"（rigidDiaphragm）也要进本次求解的警告：
+    // 派生 warning 清单不一定出现在求解摘要里，只看结果会以为楼板按刚性隔板算过。
+    for (const warning of derived.warnings) {
+      if (warning.code === 'rigid-diaphragm-unimplemented') analysisWarnings.push(warning.message)
+    }
     const nonlinear = firstOutcomeOfKind(result, 'nonlinear')?.nonlinear
     if (nonlinear !== undefined) {
       if (!nonlinear.converged) {
@@ -2151,7 +2156,7 @@ export class StructWorkbench implements StructAnalysisService {
         analysisWarnings.push(
           `累计质量参与比未达目标 ${spectrum.targetMassRatio}（${detail}）：` +
             '模态阶数不够会让响应偏小，结果仍返回但只能作为参考。' +
-            '请增大 analysisOptions.numModes / responseSpectrum.maxModes 后重算。',
+            '请增大反应谱所引用模态工况的 numModes，或在该反应谱工况上显式给出更大的 maxModes 后重算。',
         )
       }
     }

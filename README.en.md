@@ -24,8 +24,8 @@ No repo cloning or complex build setup — launch the full local workbench in on
 # Try immediately via npx (defaults to 3D modeling suite, opens browser automatically)
 npx @building-in-one/bio
 
-# Choose a discipline suite: structural | cad | arch | modeling
-npx @building-in-one/bio --profile structural
+# Choose a discipline suite: struct | cad-only | arch-scheme | modeling (default)
+npx @building-in-one/bio --profile struct
 ```
 
 Or install globally for daily use and external plugin management:
@@ -33,7 +33,7 @@ Or install globally for daily use and external plugin management:
 ```bash
 npm install -g @building-in-one/bio
 
-bio --profile structural          # Start local workbench → http://127.0.0.1:5199
+bio --profile struct              # Start local workbench → http://127.0.0.1:5199
 bio plugin list                   # List installed external user plugins
 bio plugin install <npm-package>  # Install an external plugin from npm
 ```
@@ -60,7 +60,7 @@ bio plugin install <npm-package>  # Install an external plugin from npm
   <tr>
     <td width="50%">
       <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/draft-viewport.png" alt="2D Drafting Suite" />
-      <br /><strong>2D Drafting (<code>--profile cad</code>)</strong><br />
+      <br /><strong>2D Drafting (<code>--profile cad-only</code>)</strong><br />
       Powered by <code>draft-rs</code> WASM: Osnap, inline layer editing, dockable <code>CommandDock</code>, DXF round-trip, and structural member extraction.
     </td>
     <td width="50%">
@@ -72,12 +72,12 @@ bio plugin install <npm-package>  # Install an external plugin from npm
   <tr>
     <td width="50%">
       <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-arch-scheme.png" alt="Architectural Scheme Suite" />
-      <br /><strong>Architectural Scheme (<code>--profile arch</code>)</strong><br />
+      <br /><strong>Architectural Scheme (<code>--profile arch-scheme</code>)</strong><br />
       Lightweight conceptual design workbench uniting massing geometry, spatial inspection, and conversational AI assistance.
     </td>
     <td width="50%">
       <img src="https://raw.githubusercontent.com/zhuoju36/bio/main/docs/images/readme/struct-rsa-envelope.png" alt="Structural Design Suite: response spectrum and envelope" />
-      <br /><strong>Structural Design (<code>--profile structural</code>)</strong><br />
+      <br /><strong>Structural Design (<code>--profile struct</code>)</strong><br />
       Static, modal, buckling, response-spectrum/envelope, time-history, and nonlinear staged FEA (<code>fem-rs</code>), plus GB 50017 steel &amp; GB 50010 concrete 3D D/C contours.
     </td>
   </tr>

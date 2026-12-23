@@ -965,7 +965,8 @@ function assertNoNodeAxes(model: AnalysisModel, pathName: string): void {
  *  - `loadCases` = 这一条工况（内核入口一次只解一条）；
  *  - `analysisType` = `caseAnalysisType(该工况)`（nonlinear-static 的 solution
  *    也在这里收敛成内核入口类型：p-delta / arc-length / nonlinear-static）；
- *  - `analysisOptions` = `analysisOptionsOf(该工况)`（spec → 求解参数的唯一映射）。
+ *  - `analysisOptions` = `analysisOptionsOf(该工况, 模型工况表)`（spec → 求解参数
+ *    的唯一映射；反应谱在 `maxModes` 缺省时据此沿用 `modalCase` 的 `numModes`）。
  *
  * 它是**私有的**：对外契约（`AnalysisModel` / `SolveResult`）没有模型级分析类型。
  * 视图只活在 `solveCase` 内部，不参与 `hashAnalysisModel`——哈希绑定的是
@@ -984,7 +985,7 @@ function caseSolveView(model: AnalysisModel, loadCase: AnalysisCase): CaseSolveV
     // 一条工况：内核入口一次只解一条参考工况；多条时由编排层分别调用。
     loadCases: [loadCase],
     analysisType: caseAnalysisType(loadCase),
-    analysisOptions: analysisOptionsOf(loadCase),
+    analysisOptions: analysisOptionsOf(loadCase, model.cases),
   }
 }
 
@@ -2860,7 +2861,9 @@ export class FemrsSolver implements StructSolverService {
    *
    * `responseSpectrum.maxModes` 是"最多用多少阶"，显式给出时它就是请求阶数
    * （否则它永远不可能超过 `numModes`，那条"超过 rank(M) 用 rank 并 warning"
-   * 就无从发生）。缺省时用 `analysisOptions.numModes`（派生写 10）。
+   * 就无从发生）。缺省时用 `analysisOptions.numModes`——求解视图通过
+   * `analysisOptionsOf` 从所引用模态工况的 `numModes` 取得；只有连模态工况都
+   * 找不到 / 非法时才落回 `DEFAULT_MODAL_COUNT`（10）。
    *
    * ## 为什么必须有参与系数
    *
