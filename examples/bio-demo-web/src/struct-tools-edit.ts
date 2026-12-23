@@ -425,6 +425,58 @@ const IDS_PARAM = {
   description: '正整数构件 id 数组（非空、不重复；一次调用 = 一步历史）',
 }
 
+/**
+ * 面荷载的导荷设置（ADR-0077）。
+ *
+ * 与文档层 `SurfaceLoad.transfer` 同一形状；AI 侧只声明字段，不在工具层重写
+ * 几何 / 支撑判定——合法性由 store 写入守卫与文档校验兜底。`auto` 仍留在枚举里
+ * 供读取旧文档后原样写回，但工具说明明确要求新写入选 one-way / two-way。
+ */
+export const SURFACE_TRANSFER_PARAM = {
+  type: 'object' as const,
+  properties: {
+    target: {
+      type: 'string' as const,
+      enum: ['shell', 'frames', 'joints'],
+      required: true as const,
+      description:
+        '导荷目标：shell = 施加在面自身壳 / 板 / 膜单元；frames = 分配到周边框架；' +
+        'joints = 按 3 / 4 个角点的一致节点力施加。只导荷虚面（surface.behavior=none）不能选 shell。',
+    },
+    distribution: {
+      type: 'string' as const,
+      enum: ['one-way', 'two-way', 'auto'],
+      description:
+        '仅 target=frames 允许。one-way = 沿面积局部 1 轴（角点 1→2，不能任意旋转）；' +
+        'two-way = 双向（矩形 45°、三角形形心划分）；auto = 旧文档兼容的自动单 / 双向，' +
+        '新写入必须显式 one-way 或 two-way。',
+    },
+  },
+  description:
+    '面荷载导荷设置（仅 kind=surface）：{ target, distribution? }。' +
+    '到壳 / 到角点不接受 distribution；到框架必须显式 one-way / two-way（auto 仅旧文档兼容）。' +
+    '省略 transfer = 旧文档默认（只导荷面 → frames + auto，其余 → shell）。',
+} as const
+
+/**
+ * `struct.update_load` 的补丁参数：字段与 Load 相同，但只给要改的键。
+ *
+ * 与 `struct.update_member` 一样用补丁语义；删除可选字段走顶层 `clear`
+ * （工具 DSL 没有 nullable），例如 `clear:["transfer"]` 清回旧文档默认。
+ */
+const LOAD_PATCH_PARAM = {
+  type: 'object' as const,
+  required: true as const,
+  description:
+    '荷载补丁：只给要改的字段，缺键保持原值。可用字段与 add_load 的 load 相同' +
+    '（member / direction / q / q2 / transfer / components / joint / dtUniform / dtGradient / ' +
+    'alpha / eps0 / eps / face 等）。不能改 kind（要换类型请 remove_load 后 add_load）。' +
+    '要删除可选字段用顶层 clear（例如 ["transfer"]）。',
+  properties: {
+    transfer: SURFACE_TRANSFER_PARAM,
+  },
+} as const
+
 export const LOAD_PARAM = {
   type: 'object' as const,
   required: true as const,
@@ -438,6 +490,7 @@ export const LOAD_PARAM = {
         '节点荷载只接受 gravity（或改用 components 给三分量）。' +
         '温度 / 应变 / 强制位移 / 面压力没有方向字段，不接受 gravity。',
     },
+    transfer: SURFACE_TRANSFER_PARAM,
   },
   description:
     '文档层 Load 对象（联合类型，按 kind 区分）：nodal / line / surface / temperature / ' +
@@ -453,6 +506,13 @@ export const LOAD_PARAM = {
     '这是静力等效，杆件轴向内力分布是近似值。' +
     'gravity 面荷载按壳局部系**完整投影**（q1/q2/q3）：水平板是法向压力，竖墙是面内牵引；' +
     'plate 仍拒绝面内、membrane 仍拒绝法向（显式失败，不静默丢分量）。' +
+    '**面荷载导荷（ADR-0077）**：surface 可选 transfer={target, distribution?}；target 为 ' +
+    'shell（施加在壳 / 板 / 膜自身）/ frames（分配到周边框架）/ joints（按 3 / 4 角点一致节点力）。' +
+    '仅 target=frames 接受 distribution=one-way|two-way|auto；到壳 / 到角点带 distribution 会被拒绝。' +
+    '只导荷虚面（surface.behavior=none）不能 target=shell。新写入的到框架必须显式 one-way 或 two-way，' +
+    'auto 只用于旧文档兼容；省略 transfer 时旧文档默认（只导荷面 → frames + auto，其余 → shell）。' +
+    '几何只接受平面凸 3 / 4 角点；单向沿面积局部 1 轴（角点 1→2，不能任意旋转），' +
+    '整条边没有框架时该边线荷载折算为角点集中力（不静默丢载）。' +
     '线荷载的 q 是 **i 端**集度（N/m），可选的 q2 是 j 端集度：缺省 = 均布，' +
     'q2=0 是三角形，q≠q2 是梯形。方向支持 local-v / local-w / global-X / global-Y / ' +
     'global-Z / gravity：global-* 会按构件局部轴完整投影，横向分量进 qv/qw，' +
@@ -4261,6 +4321,50 @@ function loadWithJointOf(
   return load
 }
 
+/**
+ * 新 AI 写入的面荷载导荷策略（ADR-0077 §1）。
+ *
+ * 旧文档继续按缺省（只导荷面 → frames + auto）读，但 AI 的"新增 / 显式改
+ * transfer"属于新写入：到框架必须明确 one-way / two-way；只导荷面如果不写
+ * transfer 会落到 frames + auto，也必须显式给出目标 / 分布，不能靠旧默认蒙混。
+ * 返回 `undefined` 表示可放行；其它情况返回可操作原因。
+ */
+function surfaceTransferWriteIssue(
+  document: ProjectDocumentV8,
+  load: Record<string, unknown>,
+): string | undefined {
+  if (load['kind'] !== 'surface') return undefined
+  const rawTransfer = load['transfer']
+  const memberId = load['member']
+  const member =
+    typeof memberId === 'number'
+      ? document.members.find((candidate) => candidate.id === memberId)
+      : undefined
+  if (rawTransfer === undefined) {
+    if (member?.kind === 'surface' && member?.surface?.behavior === 'none') {
+      return (
+        "该面是只导荷虚面（surface.behavior='none'）：不写 transfer 时派生默认会到框架 + auto。" +
+        "新 AI 写入必须显式给出 transfer: { target:'frames', distribution:'one-way' | 'two-way' }" +
+        "（或 target:'joints'）；auto 只用于旧文档兼容。"
+      )
+    }
+    return undefined
+  }
+  if (typeof rawTransfer !== 'object' || rawTransfer === null || Array.isArray(rawTransfer)) {
+    // 形状错误交给 store / 文档校验给出字段级原因，这里不重复猜。
+    return undefined
+  }
+  const record = rawTransfer as Record<string, unknown>
+  if (record['target'] !== 'frames') return undefined
+  const distribution = record['distribution']
+  if (distribution === 'one-way' || distribution === 'two-way') return undefined
+  return (
+    "面荷载 transfer.target='frames' 必须显式给出 distribution='one-way' 或 'two-way'：" +
+    'auto 只用于旧文档兼容，新 AI 写入不接受 auto 或缺省。' +
+    '请改成 { target:"frames", distribution:"one-way" | "two-way" }。'
+  )
+}
+
 function addLoadTool(deps: StructEditToolDeps): ToolDescriptor {
   return defineTool({
     name: 'struct.add_load',
@@ -4271,6 +4375,8 @@ function addLoadTool(deps: StructEditToolDeps): ToolDescriptor {
       '返回新 loadIndex（荷载没有全局 id，按下标寻址）。一次调用 = 1 步历史。' +
       '**节点荷载 / 强制位移只接受 joint**（节点 id）：它们没有位置概念，' +
       '给 member / end / at / position 会被显式拒绝。' +
+      '面荷载的 transfer 按 ADR-0077：到框架必须显式 one-way / two-way（auto 只用于旧文档兼容）；' +
+      '只导荷虚面不写 transfer 会落到 frames + auto，新写入也要求显式目标 / 分布。' +
       '写之前先用 struct.list_loads 确认 patternId、用 struct.list_joints 确认 joint id。',
     parameters: {
       patternId: { type: 'number', integer: true, required: true, description: '荷载样式 id' },
@@ -4307,12 +4413,19 @@ function addLoadTool(deps: StructEditToolDeps): ToolDescriptor {
         deps,
         (previous) =>
           describeOperation('/api/struct/loads', { action: 'add', load: args.load }, previous),
-        (analysis) =>
-          loadsRequest(analysis, {
+        (analysis) => {
+          const nextLoad = loadWithJointOf(
+            analysis,
+            args.load as unknown as Record<string, unknown>,
+          )
+          const transferIssue = surfaceTransferWriteIssue(analysis.document(), nextLoad)
+          if (transferIssue !== undefined) throw new ToolDomainError(transferIssue)
+          return loadsRequest(analysis, {
             action: 'add',
             patternId: args.patternId,
-            load: loadWithJointOf(analysis, args.load as unknown as Record<string, unknown>) as unknown as Load,
-          }),
+            load: nextLoad as unknown as Load,
+          })
+        },
         (result) => (result.ok ? '' : `${result.error.field}：${result.error.message}（${result.error.code}）`),
       )
       if (!value.ok) throw new ToolDomainError('添加荷载被拒绝。')
@@ -4332,6 +4445,171 @@ function addLoadTool(deps: StructEditToolDeps): ToolDescriptor {
         resultStale: resultStaleOf(analysis),
         note: recorded
           ? `已添加一条 ${kind} 荷载（下标 ${value.loadIndex}）；已记 1 步历史（可撤销）`
+          : '文档没有变化，未记历史',
+      }
+    },
+  })
+}
+
+function updateLoadTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.update_load',
+    impact: 'reversible',
+    description:
+      '修改一条既有荷载（补丁语义）：只给要改的字段，缺键保持原值；用 clear 删除可选字段' +
+      '（例如 clear:["transfer"] 清回旧文档默认）。**不能改 kind**（要换类型请 remove_load 后 add_load）。' +
+      '面荷载的 transfer 形状与 add_load 相同；到框架必须显式 one-way / two-way，' +
+      'auto 只用于旧文档兼容。先 struct.list_loads 取 patternId + loadIndex；' +
+      '一次调用 = 1 步历史，可撤销。',
+    parameters: {
+      patternId: { type: 'number', integer: true, required: true, description: '荷载样式 id' },
+      loadIndex: {
+        type: 'number',
+        integer: true,
+        minimum: 0,
+        required: true,
+        description: '荷载在样式 loads 数组里的下标（从 0 开始）',
+      },
+      load: LOAD_PATCH_PARAM,
+      clear: {
+        type: 'array' as const,
+        items: { type: 'string' as const },
+        description:
+          '要删除的可选字段名（如 ["transfer"]），等价于 HTTP 更新里的 null；' +
+          '与 load 补丁同键时拒绝（避免以哪个为准的歧义）。',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          patternId: { type: 'number', required: true },
+          loadIndex: { type: 'number', required: true },
+          kind: { type: 'string', required: true },
+          fields: {
+            type: 'array',
+            required: true,
+            items: { type: 'string' },
+          },
+          canUndo: { type: 'boolean', required: true },
+          recorded: { type: 'boolean', required: true },
+          members: { type: 'number', required: true },
+          resultStale: { type: 'boolean', required: true },
+          note: { type: 'string', required: true },
+        },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            `已更新样式 #${value.patternId} 下标 ${value.loadIndex} 的 ${value.kind} 荷载` +
+            `（字段：${value.fields.join('、') || '无'}）；${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      const patch = args.load as unknown as Record<string, unknown>
+      if (Object.hasOwn(patch, 'kind')) {
+        throw new ToolDomainError(
+          '荷载的 kind 不可修改：要换荷载类型请先 struct.remove_load，再 struct.add_load 一条新类型的荷载。',
+        )
+      }
+      const clear = Array.isArray(args.clear) ? args.clear : []
+      if (clear.includes('kind')) {
+        throw new ToolDomainError('不能清除荷载的 kind（必填字段）；要换类型请 remove_load 后 add_load。')
+      }
+      const conflicts = clear.filter((key) => Object.hasOwn(patch, key))
+      if (conflicts.length > 0) {
+        throw new ToolDomainError(
+          `clear 与 load 补丁同时给了 ${conflicts.join('、')}：无法判断要删除还是写入，请只保留一种。`,
+        )
+      }
+      const fields = [...new Set([...Object.keys(patch), ...clear])]
+      const { value, recorded, session } = runEdit(
+        deps,
+        (previous) => {
+          const pattern = previous.patterns.find((candidate) => candidate.id === args.patternId)
+          const existing = pattern?.loads[args.loadIndex]
+          return describeOperation(
+            '/api/struct/loads',
+            {
+              action: 'update',
+              patternId: args.patternId,
+              loadIndex: args.loadIndex,
+              load:
+                existing !== null && typeof existing === 'object'
+                  ? { ...(existing as unknown as Record<string, unknown>), ...patch }
+                  : patch,
+            },
+            previous,
+          )
+        },
+        (analysis) => {
+          const document = analysis.document()
+          const pattern = document.patterns.find((candidate) => candidate.id === args.patternId)
+          if (pattern === undefined) {
+            throw new ToolDomainError(
+              `荷载样式 #${String(args.patternId)} 不存在：先用 struct.list_loads 确认 patternId。`,
+            )
+          }
+          const loads = Array.isArray(pattern.loads) ? pattern.loads : []
+          const existing = loads[args.loadIndex]
+          if (existing === undefined || existing === null || typeof existing !== 'object') {
+            throw new ToolDomainError(
+              `荷载下标 ${String(args.loadIndex)} 越界（样式 #${String(args.patternId)} 共 ${String(loads.length)} 条）：` +
+                '先用 struct.list_loads 取当前下标，不要缓存旧下标。',
+            )
+          }
+          if (
+            patch['kind'] !== undefined &&
+            patch['kind'] !== (existing as unknown as Record<string, unknown>)['kind']
+          ) {
+            throw new ToolDomainError(
+              '荷载的 kind 不可修改：要换荷载类型请先 remove_load，再 add_load 一条新类型的荷载。',
+            )
+          }
+          const merged: Record<string, unknown> = {
+            ...(existing as unknown as Record<string, unknown>),
+            ...patch,
+          }
+          for (const key of clear) delete merged[key]
+          const nextLoad = loadWithJointOf(analysis, merged)
+          // 只有**显式改 transfer** 才按新写入要求显式 one-way / two-way；
+          // 改其它字段或 clear:["transfer"] 时旧文档默认继续保留。
+          if (Object.hasOwn(patch, 'transfer')) {
+            const transferIssue = surfaceTransferWriteIssue(document, nextLoad)
+            if (transferIssue !== undefined) throw new ToolDomainError(transferIssue)
+          }
+          return loadsRequest(analysis, {
+            action: 'update',
+            patternId: args.patternId,
+            loadIndex: args.loadIndex,
+            load: nextLoad as unknown as Load,
+          })
+        },
+        (result) =>
+          result.ok ? '' : `${result.error.field}：${result.error.message}（${result.error.code}）`,
+      )
+      if (!value.ok) throw new ToolDomainError('更新荷载被拒绝。')
+      if (value.action === 'apply' || value.action === 'apply-span-point') {
+        throw new ToolDomainError('更新荷载被拒绝：服务端返回了非 update 动作。')
+      }
+      const analysis = requireAnalysis(deps)
+      const state = session.historyState()
+      const kind =
+        analysis.document().patterns.find((candidate) => candidate.id === args.patternId)
+          ?.loads[args.loadIndex]?.kind ?? 'load'
+      return {
+        patternId: value.patternId,
+        loadIndex: value.loadIndex,
+        kind,
+        fields,
+        canUndo: state.canUndo,
+        recorded,
+        members: memberCountOf(analysis),
+        resultStale: resultStaleOf(analysis),
+        note: recorded
+          ? `已更新一条 ${kind} 荷载（下标 ${value.loadIndex}）；已记 1 步历史（可撤销）`
           : '文档没有变化，未记历史',
       }
     },
@@ -4637,6 +4915,7 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     updateRigidLinkTool(deps),
     deleteRigidLinkTool(deps),
     addLoadTool(deps),
+    updateLoadTool(deps),
     addSpanPointLoadTool(deps),
     removeLoadTool(deps),
     undoRedoTool(deps, 'undo'),
@@ -4675,6 +4954,7 @@ export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.update_rigid_link',
   'struct.delete_rigid_link',
   'struct.add_load',
+  'struct.update_load',
   'struct.add_span_point_load',
   'struct.remove_load',
   'struct.undo',

@@ -990,6 +990,49 @@ test('面荷载：global-Z → Gravity（符号反解）；local-w → Local 3�
   assert.equal(result.skipped.find((group) => group.code === 'area-load-not-exported')?.count, 1)
 })
 
+test('面荷载 transfer：非 shell 目标跳过并 warning，shell 目标照常导出（不误当壳荷载）', () => {
+  const base = makeDocumentV7()
+  const baseRows = rowsOf(documentToS2k(base).text, 'AREA LOADS - UNIFORM').length
+  const document = {
+    ...base,
+    patterns: base.patterns.map((pattern) =>
+      pattern.id === 1
+        ? {
+            ...pattern,
+            loads: [
+              ...pattern.loads,
+              {
+                kind: 'surface',
+                member: 1011,
+                direction: 'global-Z',
+                q: -3000,
+                transfer: { target: 'frames' as const, distribution: 'one-way' as const },
+              } as const,
+              {
+                kind: 'surface',
+                member: 1011,
+                direction: 'global-Z',
+                q: -4000,
+                transfer: { target: 'shell' as const },
+              } as const,
+            ],
+          }
+        : pattern,
+    ),
+  }
+  const result = documentToS2k(document)
+  assert.equal(
+    result.skipped.find((group) => group.code === 'area-load-transfer-not-exported')?.count,
+    1,
+    '到框架的面荷载未纳入 s2k 导出，应跳过并计数',
+  )
+  assert.equal(
+    rowsOf(result.text, 'AREA LOADS - UNIFORM').length,
+    baseRows + 1,
+    '到壳的面荷载照常导出；到框架的不按壳荷载误导出',
+  )
+})
+
 test('荷载样式：Dead/Live/Wind 映射 DesignType；prestress 整条跳过并计数', () => {
   const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'LOAD PATTERN DEFINITIONS')

@@ -63,7 +63,8 @@
 
 - 整条样式的新建 / 改名 / 删除用 `struct.add_load_pattern` / `update_load_pattern` / `delete_load_pattern`；本节讲样式**内部**的荷载条目。
 - `struct.list_loads` 先看样式 id 与每条荷载的 `loadIndex`；荷载没有全局 id，按“样式 id + 下标”寻址。
-- `struct.add_load` 追加一条（线荷载可用 `q` / `q2` 表达三角形 / 梯形）；`struct.add_span_point_load` 在构件跨内施加集中力（自动打断，一步撤销）；`struct.remove_load` 删除一条（后面的条目会前移，**不要缓存下标**）。
+- `struct.add_load` 追加一条（线荷载可用 `q` / `q2` 表达三角形 / 梯形）；`struct.update_load` 用补丁语义改一条既有荷载（面荷载可改 `transfer` 导荷目标 / 分布，`clear:["transfer"]` 清回旧文档默认；不能改 `kind`）；`struct.add_span_point_load` 在构件跨内施加集中力（自动打断，一步撤销）；`struct.remove_load` 删除一条（后面的条目会前移，**不要缓存下标**）。
+- 面荷载导荷（ADR-0077）：`transfer.target` = `shell` / `frames` / `joints`；只有 `frames` 接受 `distribution`（新写入必须显式 `one-way` / `two-way`，`auto` 仅旧文档兼容）；只导荷虚面不能 `target='shell'`。详见 [loads-cases-combinations](loads-cases-combinations.md) §5.2。
 - 温度荷载的 α 缺省链：荷载显式 α → 构件材料 `alphaT` → 显式失败（不猜 0）。见 `loads-cases-combinations`。
 
 ## 7. 工况与组合（AI 可写）
@@ -93,4 +94,4 @@
 
 ## 相关工具（真实名）
 
-`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.query_selection`、`struct.select_objects`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.set_joint_support`、`struct.set_joint_csys`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`、`struct.axis_list`、`struct.axis_create`、`struct.axis_update`、`struct.axis_delete`
+`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.query_selection`、`struct.select_objects`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.set_joint_support`、`struct.set_joint_csys`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.update_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`、`struct.axis_list`、`struct.axis_create`、`struct.axis_update`、`struct.axis_delete`

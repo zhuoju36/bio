@@ -1,6 +1,6 @@
 # ADR-0077：通用面荷载导荷——荷载指派级目标、三角形/四边形、到框架/节点与轴向
 
-- **状态**：已接受（分阶段实施；几何分配规则在 P3 开工前按 SAP 参考算例冻结）
+- **状态**：已接受（分阶段实施；P4 已实现，几何分配规则在 P3 开工前按 SAP 参考算例冻结）
 - **日期**：2026-12-23
 - **影响**：`bio-struct-analysis`、`bio-struct-model`、`bio-struct-solver-femrs`、`bio-plugin-struct-workbench`、`bio-plugin-struct`、`bio-plugin-ai`、`examples/bio-demo-web`、`fem-rs`（`frame3d` 轴向分布荷载已先行实施）。新增字段为可选字段；**文档格式版本是否升级、旧文档默认值在 P3 的契约实现中统一决定**。
 - **关联**：[ADR-0020](0020-load-patterns.md)（荷载样式/工况/组合）、[ADR-0028](0028-member-dimension-terminology.md)（构件维度与面行为）、[ADR-0029](0029-plate-membrane-elements.md)（板/膜）、[ADR-0038](0038-surface-triangulation.md)（三角化）、[ADR-0046](0046-triangular-plate-membrane-integration.md)（三角板/膜）、[ADR-0051](0051-load-on-selection-and-span-point-loads.md)（线荷载两端集度）、[ADR-0076](0076-post-rsa-audit-remediation.md)（内核/适配层口径）。
@@ -106,7 +106,7 @@ SAP2000 把这件事分成两类荷载指派：
 | P1 | `fem-rs` frame3d 轴向分布荷载、wasm/native/staged、解析测试 | 已完成：`fem-rs` 提交 `124687f` |
 | P2 | `bio` IR/适配层接通 frame3d 轴向 `qu`/`ramp`，保留共旋/塑性铰等价路径 | 已完成（本轮）：`supportedLoadComponents` 扩为 `[0,1,2]`，线性真实轴向、共旋/塑性铰折算，含 `local-u` 线荷载与测试 |
 | P3 | 荷载指派目标/分布、三角形/四边形、任意朝向、三角化/形心分配、节点导力、缺边折节点、阶段切分修复 | 核心已实现（本轮）：按荷载 `target/distribution`、3/4 角点、单向/双向、到框架/节点、缺边折角点、阶段切分与校验同步；任意四边形双向的精确 SAP 对拍留给 P5 |
-| P4 | 荷载编辑器、AI 工具、校验、错误文案、文档与 S2K（可选） | 依赖 P3 |
+| P4 | 荷载编辑器、AI 工具、校验、错误文案、文档与 S2K（可选） | 已完成（本轮）：工作台按每条面荷载设置 / 显示 `transfer.target` 与 `distribution`（旧文档无字段显示派生默认、不改则不写；只导荷面禁用 shell；新写入到框架强制显式 one-way / two-way）；AI `struct.add_load` / `struct.update_load` / `struct.list_loads` 与手册同步；store / 文档 / 派生三处校验；属性检查器与模型树显示导荷；S2K 面积导荷未纳入（见下） |
 | P5 | SAP 参考对拍、5199 模型验证、全量测试、跨仓发布/重启 5199 | 依赖 P4；5199 验证用副本/独立端口 |
 
 ### 验收（P3 及以后）
@@ -124,3 +124,8 @@ SAP2000 把这件事分成两类荷载指派：
 - 缺边框架自动折节点是新增行为，与当前“没有框架就报错”不同；它保留总荷载并产生 warning，但会改变旧模型的结果口径，需要验收和文档同步。
 - 面局部轴目前由角点顺序决定；用户若需要任意 One-Way 方向，需等面积局部轴旋转扩展。该限制写进 UI/AI 说明，避免用户以为可以任意旋转。
 - 现有“4 角面 + 斜杆”问题由 P1/P2/P3 组合解决；单独重启 5199 到旧/新版本而不实现 P3 不会解决。
+
+## P4 交付记录（2026-12-23）
+
+- **文档格式版本不升级**：`SurfaceLoad.transfer` 是可选字段，缺省规则（`behavior='none'` → `frames` + `auto`，其余 → `shell`）与 P3 及旧文档完全一致；v9 文档无需迁移，旧文档可原样打开。没有新增必填字段或改默认语义，升级版本号只会制造一次没有信息量的迁移。校验 / 写入守卫对未知枚举、非 `frames` 带 `distribution`、只导荷面选 `shell` 显式报错；`auto` 仍被校验接受（旧文档兼容），但新 UI / AI 写入路径要求 `one-way` / `two-way`。
+- **边界**：S2K 的 `AREA LOADS - UNIFORM TO FRAME` 导入导出仍未实现（§8 首期非目标）；为避免语义误导出，导出时 `target` 不是 `shell` 的面积荷载会跳过并给 warning。任意四边形双向的精确 SAP 对拍仍属 P5。面积局部轴自定义旋转 / 命名用户坐标系仍不在首期。

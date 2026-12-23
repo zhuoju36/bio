@@ -4446,6 +4446,32 @@ test('面荷载 transfer：只导荷虚面不能 target=shell，distribution 不
   assert.ok(joints.some((issue) => issue.code === 'surface-load-transfer-invalid'))
 })
 
+test('面荷载 transfer：非对象 / 未知 target / 未知 distribution 都报问题并继续，不抛异常', () => {
+  const cases = [
+    { transfer: 'frames' },
+    { transfer: { target: 'roof' } },
+    { transfer: { target: 'frames', distribution: 'diagonal' } },
+  ]
+  for (const transfer of cases) {
+    const issues = validateProjectIssues(
+      docWithSurfaceLoads([
+        {
+          kind: 'surface',
+          member: 3,
+          direction: 'gravity',
+          q: 1,
+          ...transfer,
+        },
+      ]),
+      baseRegistries(),
+    )
+    const issue = issues.find((candidate) => candidate.code === 'surface-load-transfer-invalid')
+    assert.ok(issue !== undefined, `transfer=${JSON.stringify(transfer)} 应报问题`)
+    assert.match(issue?.message ?? '', /transfer/)
+    assert.equal(issue?.severity, 'error')
+  }
+})
+
 test('温度与外力在同一样式里混用 → warning（允许，但明说结果会叠加）', () => {
   const issue = validateProjectIssues(
     docWithLoads([

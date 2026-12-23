@@ -16,7 +16,7 @@
 |---|---|---|
 | `nodal` | `joint`（节点 id）+ 全局分量；或 `direction: 'gravity'` + `q`（也接受 `member` + `end` 由服务端换算） | 力 N、力矩 N·m；分量形式至少一个非零；重力形式 q > 0 向下 |
 | `line` | `member` + `direction` + `q` / 可选 `q2` | N/m；`q` = i 端集度、`q2` = j 端集度；缺省 q2 = 均布；cable 不支持 q2 |
-| `surface` | `member` + `direction` + `q` | N/m²；面荷载集度 |
+| `surface` | `member` + `direction` + `q` + 可选 `transfer` | N/m²；`transfer` 按荷载指派导荷目标 / 分布（见 §5.2） |
 | `face-pressure` | `member`（solid）+ `face` + `q` | N/m²；正 q 沿该面**外法向**（拉为正） |
 | `temperature` | `member` + `dtUniform` / `dtGradient` / `alpha` | K；负值为降温 |
 | `strain` | `member` + `eps0` | 无量纲初始应变；只支持线性 frame |
@@ -37,6 +37,7 @@
 - **plate / membrane 能力边界不变且显式失败**：`plate`（无膜刚度）投影出非零面内分量 → `surface-load-plate-in-plane-unsupported`；`membrane`（无弯曲刚度）投影出非零法向分量 → `surface-load-membrane-normal-unsupported`。水平板 / 竖墙按行为选对即可（水平板用 plate，竖墙用 membrane / shell）。
 - 面荷载方向依赖**角点顺序**：同一块面反转角点顺序会让 `local-y`/`global-Y` 与法向压力反号；写之前确认角点右手序。`gravity` 在两种绕序下都产生物理向下作用（q2/q3 随 e2/e3 反号，世界方向不变）。
 - 只导荷虚面支持 `global-Z` / `local-z` / `gravity`，面内牵引会被显式拒绝（虚面没有膜荷载入口）。
+- **面荷载导荷（ADR-0077）**：`surface` 可选 `transfer: { target: 'shell' | 'frames' | 'joints', distribution?: 'one-way' | 'two-way' | 'auto' }`。`shell` 要求面参与刚度（`behavior='none'` 选 `shell` 显式拒绝）；`frames` 才接受 `distribution`，`joints` / `shell` 带 `distribution` 会拒绝；几何只接受平面凸 3 / 4 角点，整条边没有框架时该边线荷载折算为角点集中力（不静默丢载）。省略 `transfer` = 旧文档默认（只导荷面 → `frames` + `auto`，其余 → `shell`）。
 - 未知/未支持的方向组合必须显式失败，不允许静默丢弃——少一组荷载的结果会“看起来正常”却偏小。
 
 ## 4. 温度荷载与 α 缺省链
@@ -53,8 +54,9 @@
 
 1. `struct.list_loads` 拿当前 `patternId` 与每条荷载的 `loadIndex`。
 2. `struct.add_load` 在指定样式末尾追加一条，返回新的 `loadIndex`。
-3. `struct.remove_load` 按“样式 id + 下标”删除；删除后后面的条目前移，**不要缓存旧下标**。
-4. 每次增删 = 一步撤销；参数错误/样式不存在时整条拒绝、不记步。
+3. `struct.update_load` 用**补丁语义**改一条既有荷载（如只改 `transfer`）；`clear:["transfer"]` 清回旧文档默认；不能改 `kind`（要换类型先删再建）。
+4. `struct.remove_load` 按“样式 id + 下标”删除；删除后后面的条目前移，**不要缓存旧下标**。
+5. 每次增删改 = 一步撤销；参数错误/样式不存在时整条拒绝、不记步。
 
 ### 5.1 线荷载分布形式（q1/q2）
 
@@ -73,7 +75,19 @@
 - 两端都是 0 会以 `line-load-empty` 显式失败（不造一条全零荷载）。
 - 合力 `L(q1+q2)/2`，别把 `q` 当成“整根构件的总力”。
 
-## 5.2 跨内集中力（自动打断构件）
+### 5.2 面荷载导荷（`transfer`）
+
+- `transfer.target`：`shell` = 施加在面自身的壳 / 板 / 膜单元；`frames` = 分配到周边框架；`joints` = 按 3 / 4 个角点的一致节点力施加（只产生三向力，不产生节点力矩）。
+- `transfer.distribution`：只有 `frames` 接受；`one-way` = 沿面积局部 1 轴（角点 1→2，不能任意旋转），`two-way` = 双向（矩形 45°、三角形形心划分；任意四边形按最近边 / 角平分线推广，精确 SAP 对拍留 P5），`auto` = 旧文档兼容的自动单 / 双向。
+- **新写入**的到框架必须显式 `one-way` 或 `two-way`；`auto` 只用于旧文档兼容（原样保留旧文档值时才写）。
+- `behavior='none'`（只导荷虚面）不能选 `shell`；`target='shell'` / `'joints'` 带 `distribution` 会被拒绝。
+- 省略 `transfer` 时保持旧文档默认；缺边框架会自动折算角点集中力并记录 warning / 信息，不静默丢载。
+- 示例：
+  - `{"kind":"surface","member":1,"direction":"gravity","q":-10000,"transfer":{"target":"frames","distribution":"two-way"}}`
+  - `{"kind":"surface","member":1,"direction":"gravity","q":-10000,"transfer":{"target":"joints"}}`
+  - 更新一条既有面荷载的导荷：`struct.update_load { patternId, loadIndex, load:{ transfer:{ target:'frames', distribution:'one-way' } } }`
+
+### 5.3 跨内集中力（自动打断构件）
 
 - 内核 `frame3d` 没有单元内点荷载，`struct.add_span_point_load` 用**产品变通**：
   在位置 `at`（0–1，i→j 比例）处**打断构件**，再用节点荷载表达集中力。
@@ -146,4 +160,4 @@
 
 ## 相关工具（真实名）
 
-`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.list_response_spectra`、`struct.add_response_spectrum`、`struct.update_response_spectrum`、`struct.delete_response_spectrum`、`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.query_result`、`struct.check`
+`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.list_response_spectra`、`struct.add_response_spectrum`、`struct.update_response_spectrum`、`struct.delete_response_spectrum`、`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.update_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.query_result`、`struct.check`

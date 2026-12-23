@@ -67,7 +67,9 @@ import {
   findJoint,
   jointPointOf,
   memberJointIds,
+  membersById,
 } from './nodes.js'
+import { surfaceTransferText } from './surface-transfer.js'
 import {
   SUPPORT_DOF_NAMES,
   SUPPORT_PRESET_MASKS as SUPPORT_PRESET_MASKS_LOCAL,
@@ -2526,7 +2528,7 @@ function formatComponents(components, specs) {
 }
 
 /** 加载条目 → 一行可读数字；未知 kind 只报类型，不猜字段。 */
-function loadValueText(load) {
+function loadValueText(load, document) {
   if (load === null || typeof load !== 'object') return t('workbench.unknown')
   switch (load.kind) {
     case 'nodal': {
@@ -2543,8 +2545,13 @@ function loadValueText(load) {
         q2 === undefined || q2 === finiteNumber(load.q) ? `q ${q}` : `q_i ${q} · q_j ${toDisplayLineLoad(q2)}`
       return `${directionText(load.direction)} · ${magnitude}`
     }
-    case 'surface':
-      return `${directionText(load.direction)} · q ${toDisplaySurfaceLoad(load.q)}`
+    case 'surface': {
+      const member = membersById(document).get(load.member)
+      return (
+        `${directionText(load.direction)} · q ${toDisplaySurfaceLoad(load.q)} · ` +
+        t('workbench.properties.loads.transfer', { value: surfaceTransferText(load, member) })
+      )
+    }
     case 'face-pressure':
       return t('workbench.properties.loads.face-pressure', {
         face: String(finiteNumber(load.face) ?? '—'),
@@ -2823,7 +2830,7 @@ export function buildLoadTab(view) {
       }
       groups.push(group)
     }
-    const parts = [loadValueText(entry.load)]
+    const parts = [loadValueText(entry.load, document)]
     // 节点荷载的 matched 只有 jointId：它不"落在某根构件上"，不写构件说明。
     if (includeMember && typeof entry.matched.memberId === 'number') {
       parts.push(memberText(entry.matched.memberId))

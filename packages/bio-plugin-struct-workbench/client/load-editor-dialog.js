@@ -106,6 +106,14 @@ import {
   toSILineLoad,
   toSISurfaceLoad,
 } from './units.js'
+import {
+  SURFACE_TRANSFER_DISTRIBUTIONS,
+  SURFACE_TRANSFER_TARGETS,
+  isSurfaceLoadOnlyMember,
+  resolveSurfaceTransfer,
+  surfaceTransferDistributionLabel,
+  surfaceTransferTargetLabel,
+} from './surface-transfer.js'
 
 // `memberAcceptsLoad` / `compatibleMembers` 由本文件导出至今（其它客户端模块
 // 与测试按旧路径引用）。实现已挪到 `load-target.js`，这里转出保持单一来源。
@@ -398,6 +406,21 @@ export function blankLoadDraft(overrides = {}) {
      * "1e3" / "1,000" 这类文本要能在校验前原样保留，错误提示才能指回那一格。
      */
     value2: '',
+    /**
+     * 面荷载导荷（ADR-0077）：目标 / 分布是**按荷载指派**的字段。
+     *
+     * `transferOrigin` 区分三种来源：`'new'`（新建，保存时写显式 transfer）、
+     * `'legacy'`（旧文档没有 transfer，显示派生默认；不改就不写）、
+     * `'explicit'`（旧文档已有 transfer，不改就原样保留）。
+     * `transferDirty` 是用户是否动过目标 / 分布：只有动过才把 auto 视为
+     * "新写入"并拒绝（auto 仅旧文档兼容，见 ADR-0077 §1）。
+     */
+    transferTarget: '',
+    transferDistribution: '',
+    transferOrigin: 'new',
+    transferOriginalHadDistribution: false,
+    transferDirty: false,
+    transferMalformed: false,
     /** 施加模式（P6.5）：`append` 叠加（默认） / `replace` 覆盖。 */
     mode: 'append',
     /** 跨内集中力（P6.6）：位置 a/L 的界面原文（0–1）。 */
@@ -661,6 +684,11 @@ export function draftFromLoad(document, patternId, loadIndex, load) {
         : direction === 'global-Y'
           ? 'y'
           : 'z'
+    const member = membersById(document).get(load.member)
+    const transfer =
+      load.kind === 'surface'
+        ? resolveSurfaceTransfer(load, member)
+        : { target: '', distribution: undefined, legacy: false, explicit: false }
     return blankLoadDraft({
       patternId,
       loadIndex,
@@ -674,6 +702,11 @@ export function draftFromLoad(document, patternId, loadIndex, load) {
         load.kind === 'line' && typeof load.q2 === 'number' && Number.isFinite(load.q2)
           ? fromSIValue('line', load.q2)
           : '',
+      transferTarget: transfer.target,
+      transferDistribution: transfer.distribution ?? '',
+      transferOrigin: transfer.legacy ? 'legacy' : transfer.explicit ? 'explicit' : 'new',
+      transferOriginalHadDistribution: transfer.originalHadDistribution === true,
+      transferMalformed: transfer.malformed === true,
     })
   }
   return blankLoadDraft({ patternId, loadIndex })
@@ -1083,7 +1116,99 @@ export function loadDraftErrors(draft, document, options = {}) {
       errors.push({ field: 'load.direction', message: '请选择坐标系与分量方向。' })
     }
   }
+  if (draft.type === 'surface') {
+    const target = draft.transferTarget
+    const distribution = draft.transferDistribution
+    const targetSurfaceIds = Array.isArray(options.surfaceIds)
+      ? options.surfaceIds
+      : draft.memberId === '' || draft.memberId === undefined
+        ? []
+        : [draft.memberId]
+    if (!SURFACE_TRANSFER_TARGETS.includes(target)) {
+      errors.push({
+        field: 'load.transfer.target',
+        message: t('workbench.loads.transfer.error-target-required'),
+      })
+    } else {
+      const shellLoadOnly =
+        target === 'shell' &&
+        targetSurfaceIds.some((id) => isSurfaceLoadOnlyMember(membersById(document).get(id)))
+      if (shellLoadOnly) {
+        errors.push({
+          field: 'load.transfer.target',
+          message: t('workbench.loads.transfer.error-shell-load-only'),
+        })
+      }
+      // 旧文档（没有 transfer，或显式 transfer 但没动过）允许继续沿用 auto；
+      // 新建 / 改动过导荷设置属于"新写入"，必须显式选单向或双向。
+      const legacyAutoAllowed = draft.transferOrigin !== 'new' && draft.transferDirty !== true
+      if (target === 'frames') {
+        if (distribution === '' || distribution === undefined) {
+          errors.push({
+            field: 'load.transfer.distribution',
+            message: t('workbench.loads.transfer.error-distribution-required'),
+          })
+        } else if (!SURFACE_TRANSFER_DISTRIBUTIONS.includes(distribution)) {
+          errors.push({
+            field: 'load.transfer.distribution',
+            message: t('workbench.loads.transfer.error-distribution-required'),
+          })
+        } else if (distribution === 'auto' && !legacyAutoAllowed) {
+          errors.push({
+            field: 'load.transfer.distribution',
+            message: t('workbench.loads.transfer.error-distribution-auto'),
+          })
+        }
+      } else if (distribution !== '' && distribution !== undefined) {
+        errors.push({
+          field: 'load.transfer.distribution',
+          message: t('workbench.loads.transfer.error-distribution-unexpected', {
+            target,
+          }),
+        })
+      }
+      if (draft.transferMalformed === true) {
+        errors.push({
+          field: 'load.transfer',
+          message: t('workbench.loads.transfer.error-malformed'),
+        })
+      }
+    }
+  }
   return errors
+}
+
+/**
+ * 草稿 → 面荷载的 `transfer` 字段（假定已通过 `loadDraftErrors`）。
+ *
+ * 返回 `undefined` 表示**不写 transfer**：只有"旧文档本来没有 transfer，且
+ * 用户没有改动导荷设置"才这样——旧文档默认语义逐位保留。新建荷载、改动过
+ * 目标 / 分布的荷载都写显式字段；新写入的到框架必须显式 one-way / two-way，
+ * 旧文档的 auto 只有在"没动过导荷设置"时才会原样保留。
+ */
+export function buildSurfaceTransferPayload(draft) {
+  const target = draft.transferTarget
+  if (!SURFACE_TRANSFER_TARGETS.includes(target)) {
+    throw new Error('buildSurfaceTransferPayload：导荷目标非法，调用方必须先跑 loadDraftErrors。')
+  }
+  if (draft.transferOrigin === 'legacy' && draft.transferDirty !== true) return undefined
+  const distribution = draft.transferDistribution
+  if (draft.transferOrigin === 'explicit' && draft.transferDirty !== true) {
+    // 旧文档已有 transfer：没动过就按原形状回去（原字段没有 distribution 时
+    // 也不要凭空补一个 auto，避免把"旧默认"改写成显式值）。
+    return target === 'frames' && draft.transferOriginalHadDistribution === true
+      ? { target, distribution }
+      : { target }
+  }
+  if (target === 'frames') {
+    if (distribution !== 'one-way' && distribution !== 'two-way') {
+      throw new Error(
+        'buildSurfaceTransferPayload：到框架必须显式 one-way / two-way，调用方必须先跑 loadDraftErrors。',
+      )
+    }
+    return { target, distribution }
+  }
+  return { target }
 }
 
 /** 草稿 → 提交给 `POST /api/struct/loads` 的 `load`（假定已通过校验）。 */
@@ -1211,6 +1336,16 @@ export function buildLoadPayload(draft) {
     return q2SI === si
       ? { kind: 'line', member, direction, q: si }
       : { kind: 'line', member, direction, q: si, q2: q2SI }
+  }
+  if (draft.type === 'surface') {
+    const transfer = buildSurfaceTransferPayload(draft)
+    return {
+      kind: 'surface',
+      member,
+      direction,
+      q: si,
+      ...(transfer === undefined ? {} : { transfer }),
+    }
   }
   return { kind: draft.type, member, direction, q: si }
 }
@@ -3245,6 +3380,24 @@ export function openLoadEditorDialog(api, options = {}) {
     className: 'load-value-row',
   })
 
+  /* ── 面荷载导荷（ADR-0077）：按荷载指派的目标 / 分布 ─────────────── */
+  const transferTargetSelect = kit.select({ className: 'load-transfer-target' })
+  const transferTargetRow = kit.field({
+    label: t('workbench.loads.transfer.target'),
+    row: true,
+    control: transferTargetSelect,
+    help: t('workbench.loads.transfer.help'),
+    className: 'load-transfer-target-row',
+  })
+  const transferDistributionSelect = kit.select({ className: 'load-transfer-distribution' })
+  const transferDistributionRow = kit.field({
+    label: t('workbench.loads.transfer.distribution'),
+    row: true,
+    control: transferDistributionSelect,
+    className: 'load-transfer-distribution-row',
+  })
+  const transferNote = kit.note('load-transfer-note', '')
+
   /* ── 线荷载分布形式（P6.5 §7.3）：i / j 两端集度 + 快捷形状 + 合力预览 ── */
   const lineQ2Input = kit.number({ className: 'load-value2', value: draft.value2 })
   const lineQ2Row = kit.field({
@@ -3460,6 +3613,9 @@ export function openLoadEditorDialog(api, options = {}) {
     faceRow.element,
     faceNote,
     valueRow.element,
+    transferTargetRow.element,
+    transferDistributionRow.element,
+    transferNote,
     lineQ2Row.element,
     lineShapeField.element,
     lineResultant,
@@ -3533,6 +3689,23 @@ export function openLoadEditorDialog(api, options = {}) {
   })
   componentSelect.native.addEventListener('change', () => {
     draft.component = componentSelect.value
+    dirty = true
+    refresh()
+  })
+  transferTargetSelect.native.addEventListener('change', () => {
+    draft.transferTarget = transferTargetSelect.value
+    draft.transferDirty = true
+    draft.transferMalformed = false
+    // 换目标后旧的 distribution 不再有意义：到壳 / 到角点不接受它；到框架
+    // 也要让用户重新明确选单向 / 双向（auto 仅旧文档兼容）。
+    if (draft.transferTarget !== 'frames') draft.transferDistribution = ''
+    dirty = true
+    refresh()
+  })
+  transferDistributionSelect.native.addEventListener('change', () => {
+    draft.transferDistribution = transferDistributionSelect.value
+    draft.transferDirty = true
+    draft.transferMalformed = false
     dirty = true
     refresh()
   })
@@ -3646,6 +3819,67 @@ export function openLoadEditorDialog(api, options = {}) {
     }
     resolvedSelection = resolveSelectionTargets(document_, selectionSnapshot, draft.type)
     return resolvedSelection
+  }
+
+  /** 本次编辑 / 施加涉及的面构件 id（用于判断能否选到壳）。 */
+  function targetSurfaceIdsNow() {
+    if (editing !== null || draft.memberId !== '' && draft.memberId !== undefined) {
+      return draft.memberId === '' || draft.memberId === undefined ? [] : [draft.memberId]
+    }
+    const ids = resolvedSelection?.targets?.surfaceIds
+    return Array.isArray(ids) ? [...ids] : []
+  }
+
+  /**
+   * 新建面荷载时的默认导荷目标。
+   *
+   * 全部目标都能参与刚度 → 到壳（传统行为）；只要含只导荷虚面就不能选到壳，
+   * 统一落到框架（virtual 面本来就是为把面荷载传给周边框架而存在）。分布方式
+   * 不在这里默认：新写入的到框架必须由用户明确选单向 / 双向。
+   */
+  function defaultTransferTargetNow() {
+    const ids = targetSurfaceIdsNow()
+    if (ids.length === 0) return 'shell'
+    return ids.some((id) => isSurfaceLoadOnlyMember(membersById(document_).get(id)))
+      ? 'frames'
+      : 'shell'
+  }
+
+  /** 当前是否允许选到壳：选中的面里不能有只导荷虚面。 */
+  function shellTransferAllowedNow() {
+    return !targetSurfaceIdsNow().some((id) =>
+      isSurfaceLoadOnlyMember(membersById(document_).get(id)),
+    )
+  }
+
+  /** 导荷目标下拉：到壳只因目标含只导荷虚面而禁用（不是藏起来，便于说明原因）。 */
+  function transferTargetOptionsNow() {
+    return [
+      {
+        value: 'shell',
+        label: surfaceTransferTargetLabel('shell'),
+        disabled: !shellTransferAllowedNow(),
+      },
+      { value: 'frames', label: surfaceTransferTargetLabel('frames') },
+      { value: 'joints', label: surfaceTransferTargetLabel('joints') },
+    ]
+  }
+
+  /** 分布方式：新写入只给 one-way / two-way；auto 只在旧文档本来就是 auto 时保留。 */
+  function transferDistributionOptionsNow() {
+    const options = [
+      {
+        value: '',
+        label: t('workbench.loads.transfer.distribution-placeholder'),
+        disabled: true,
+      },
+      { value: 'one-way', label: surfaceTransferDistributionLabel('one-way') },
+      { value: 'two-way', label: surfaceTransferDistributionLabel('two-way') },
+    ]
+    if (draft.transferDistribution === 'auto') {
+      options.push({ value: 'auto', label: surfaceTransferDistributionLabel('auto') })
+    }
+    return options
   }
 
   /** 线荷载快捷形状：均布 / 三角形（i 端 0）/ 梯形（只提示填 q2）。 */
@@ -3888,7 +4122,10 @@ export function openLoadEditorDialog(api, options = {}) {
   }
 
   function currentErrors() {
-    return loadDraftErrors(draft, document_, { editing: editing !== null })
+    return loadDraftErrors(draft, document_, {
+      editing: editing !== null,
+      surfaceIds: resolvedSelection?.targets?.surfaceIds ?? [],
+    })
   }
 
   /**
@@ -3917,6 +4154,10 @@ export function openLoadEditorDialog(api, options = {}) {
   function refresh() {
     resolveTargetsNow()
     draft.strainForm = strainFormNow()
+    if (draft.type === 'surface' && draft.transferOrigin === 'new' && draft.transferDirty !== true) {
+      draft.transferTarget = defaultTransferTargetNow()
+      if (draft.transferTarget !== 'frames') draft.transferDistribution = ''
+    }
     const targetProblem =
       editing === null && resolvedSelection !== null && resolvedSelection.compatible === 0
         ? resolvedSelection.reason
@@ -3936,6 +4177,9 @@ export function openLoadEditorDialog(api, options = {}) {
       ['load.q2', lineQ2Input],
       ['load.at', spanAtInput],
       ['load.spanDistance', spanDistanceInput],
+      ['load.transfer.target', transferTargetSelect],
+      ['load.transfer.distribution', transferDistributionSelect],
+      ['load.transfer', transferTargetSelect],
     ])
     for (const [key, input] of strainSurfaceInputs) {
       fields.set(`load.${key}`, input)
@@ -3973,6 +4217,12 @@ export function openLoadEditorDialog(api, options = {}) {
     lineQ2Row.setError(firstByField.get('load.q2') ?? '')
     spanPositionRow.setError(
       firstByField.get('load.at') ?? firstByField.get('load.spanDistance') ?? '',
+    )
+    transferTargetRow.setError(
+      firstByField.get('load.transfer.target') ?? firstByField.get('load.transfer') ?? '',
+    )
+    transferDistributionRow.setError(
+      firstByField.get('load.transfer.distribution') ?? '',
     )
     for (const [key] of displacementInputs) {
       const row = documentRows.get(key)
@@ -4014,6 +4264,17 @@ export function openLoadEditorDialog(api, options = {}) {
     // 方向行对点 / 线 / 面荷载都可见：重力方向对三类都成立（结点荷载的
     // 「方向」只有 分量 / 重力 两种取值）。温度 / 应变 / 位移没有方向字段。
     directionRow.setVisible(line || draft.type === 'surface' || draft.type === 'nodal')
+    const surface = draft.type === 'surface'
+    if (surface) {
+      transferTargetSelect.setOptions(transferTargetOptionsNow(), draft.transferTarget)
+      transferDistributionSelect.setOptions(
+        transferDistributionOptionsNow(),
+        draft.transferDistribution,
+      )
+    }
+    transferTargetRow.setVisible(surface)
+    transferDistributionRow.setVisible(surface && draft.transferTarget === 'frames')
+    transferNote.hidden = !surface
     // 结点荷载选了重力方向后就不再有"分量"可选：q 是竖向力的大小。
     if (draft.type === 'nodal') componentSelect.setVisible(draft.coordinate !== 'gravity')
     const anchorsAtEndpoint = draft.type === 'nodal' || draft.type === 'displacement'
@@ -4108,6 +4369,30 @@ export function openLoadEditorDialog(api, options = {}) {
           : draft.type === 'face-pressure'
             ? '正 q 沿该面外法向（拉为正）'
             : t('workbench.loads.sign-hint-axis')
+    if (surface) {
+      const notes = []
+      if (draft.transferOrigin === 'legacy' && draft.transferDirty !== true) {
+        notes.push(t('workbench.loads.transfer.note-legacy'))
+      }
+      if (draft.transferTarget === 'shell') {
+        notes.push(t('workbench.loads.transfer.note-shell'))
+      } else if (draft.transferTarget === 'frames') {
+        notes.push(t('workbench.loads.transfer.note-frames'))
+        if (draft.transferDistribution === 'auto') {
+          notes.push(t('workbench.loads.transfer.note-auto-legacy'))
+        }
+      } else if (draft.transferTarget === 'joints') {
+        notes.push(t('workbench.loads.transfer.note-joints'))
+      }
+      if (!shellTransferAllowedNow()) {
+        notes.push(t('workbench.loads.transfer.note-shell-blocked'))
+      }
+      transferNote.textContent = notes.join(' ')
+      transferNote.dataset.tone = draft.transferMalformed === true ? 'warn' : ''
+    } else {
+      transferNote.textContent = ''
+      transferNote.dataset.tone = ''
+    }
     renderSelectionSummary()
     renderLinePreview()
     renderSpanPreview()
@@ -4121,9 +4406,20 @@ export function openLoadEditorDialog(api, options = {}) {
    * 用户还能对同一批目标继续施加另一种类型（换命令会开另一个对话框）。
    */
   async function afterSave(savedPatternId) {
+    const wasEditing = editing !== null
     dirty = false
     editing = null
     draft.loadIndex = undefined
+    if (wasEditing) {
+      // 编辑保存后回到"新建"语义：导荷字段不能继续带着旧荷载的 origin /
+      // "用户改过"标记，否则下一次施加会被当成旧文档编辑而不写显式 transfer。
+      draft.transferTarget = ''
+      draft.transferDistribution = ''
+      draft.transferOrigin = 'new'
+      draft.transferOriginalHadDistribution = false
+      draft.transferDirty = false
+      draft.transferMalformed = false
+    }
     if (typeof source.reload === 'function') {
       try {
         await source.reload()

@@ -261,6 +261,67 @@ test('三条独立施加入口写出的节点 / 框架 / 面荷载都走同一�
   assert.deepEqual(patternOf(service.store, 10)?.loads, afterAdd)
 })
 
+test('面荷载 transfer：合法设置写入文档；只导荷面选 shell / 非 frames 带分布定位到具体字段', () => {
+  const service = createServiceFrom(surfaceDocument())
+  const added = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: {
+      kind: 'surface',
+      member: 2,
+      direction: 'gravity',
+      q: -10_000,
+      transfer: { target: 'frames', distribution: 'one-way' },
+    },
+  })
+  assert.deepEqual(added, { ok: true, action: 'add', patternId: 10, loadIndex: 1 })
+  assert.deepEqual(patternOf(service.store, 10)?.loads[1], {
+    kind: 'surface',
+    member: 2,
+    direction: 'gravity',
+    q: -10_000,
+    transfer: { target: 'frames', distribution: 'one-way' },
+  })
+
+  const loadOnly = createServiceFrom(surfaceDocument('none'))
+  const shell = loadsRequest(loadOnly, {
+    action: 'add',
+    patternId: 10,
+    load: {
+      kind: 'surface',
+      member: 2,
+      direction: 'gravity',
+      q: -10_000,
+      transfer: { target: 'shell' },
+    },
+  })
+  assert.equal(shell.ok, false)
+  if (!shell.ok) {
+    assert.equal(shell.error.field, 'load.transfer.target')
+    assert.equal(shell.error.code, 'surface-load-transfer-invalid')
+    assert.match(shell.error.message, /只导荷虚面/)
+  }
+  assert.equal(patternOf(loadOnly.store, 10)?.loads.length, 1, '拒绝不写入')
+
+  const jointsDistribution = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: {
+      kind: 'surface',
+      member: 2,
+      direction: 'gravity',
+      q: -10_000,
+      transfer: { target: 'joints', distribution: 'two-way' },
+    },
+  })
+  assert.equal(jointsDistribution.ok, false)
+  if (!jointsDistribution.ok) {
+    assert.equal(jointsDistribution.error.field, 'load.transfer.distribution')
+    assert.equal(jointsDistribution.error.code, 'surface-load-transfer-invalid')
+    assert.match(jointsDistribution.error.message, /不按板带|不接受 distribution|只有到框架/)
+  }
+})
+
 test('温度 / 应变荷载：走同一 POST /api/struct/loads 入口，形状原样写入并可撤销', () => {
   const service = createService()
   const initial = patternOf(service.store, 10)?.loads.length ?? 0

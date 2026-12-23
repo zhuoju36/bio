@@ -1347,6 +1347,25 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
           collector.skip('area-load-not-exported', '面荷载集度缺失 / 非有限 / 为 0，跳过。', memberRef(load.member))
           continue
         }
+        // ADR-0077：到框架 / 到角点的面荷载不是 SAP 的 "AREA LOADS - UNIFORM"
+        // （它是壳面均布荷载）；本仓的 s2k 导出没有 Uniform to Frame 表，
+        // 直接按壳荷载写出会改变语义。显式跳过并说明，不静默误导出。
+        const rawTransfer: unknown = (load as unknown as Record<string, unknown>)['transfer']
+        if (rawTransfer !== undefined) {
+          const transferTarget =
+            typeof rawTransfer === 'object' && rawTransfer !== null && !Array.isArray(rawTransfer)
+              ? (rawTransfer as Record<string, unknown>)['target']
+              : undefined
+          if (transferTarget !== 'shell') {
+            collector.skip(
+              'area-load-transfer-not-exported',
+              `面荷载导荷目标 target='${String(transferTarget ?? '?')}' 未纳入 s2k 导出` +
+                '（AREA LOADS - UNIFORM TO FRAME 表本期不写）；跳过这条荷载，避免当成壳面荷载误导出。',
+              memberRef(load.member),
+            )
+            continue
+          }
+        }
         if (load.direction === 'gravity') {
           // gravity 直接写 `Dir=Gravity`：SAP 的 Gravity 正值向下，与文档层
           // `direction: 'gravity'`（q > 0 向下）同口径，所以原样写 q。

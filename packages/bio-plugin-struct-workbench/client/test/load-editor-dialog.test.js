@@ -217,6 +217,28 @@ function documentWithSurface() {
   })
 }
 
+/** 样例文档 + 一块只导荷虚面（surface.behavior='none'）：验证不能选到壳。 */
+function documentWithLoadOnlySurface() {
+  const base = documentWithSurface()
+  return {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 9 ? { ...member, surface: { behavior: 'none' } } : member,
+    ),
+  }
+}
+
+/** 样例文档 + 一块面 + 样式里的一条既有面荷载（验证旧文档 transfer 默认）。 */
+function documentWithSurfaceLoad(load) {
+  const base = documentWithSurface()
+  return {
+    ...base,
+    patterns: base.patterns.map((pattern) =>
+      pattern.id === 40 ? { ...pattern, loads: [load] } : pattern,
+    ),
+  }
+}
+
 /** 样例文档 + 把构件 3 换成体块：验证"目标全是体块"的渲染。 */
 function documentWithSolid() {
   const base = sampleDocumentV6()
@@ -854,6 +876,7 @@ test('面荷载入口：选中面 + 框架混选 → 只对目标面生效，界
     kind: 'surface',
     direction: 'gravity',
     q: 2_000,
+    transfer: { target: 'shell' },
   })
   assert.deepEqual(source.calls.applyLoad[0].targets, {
     memberIds: [],
@@ -982,6 +1005,7 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
     kind: 'surface',
     direction: 'global-Z',
     q: -2_000,
+    transfer: { target: 'shell' },
   })
 })
 
@@ -1565,6 +1589,7 @@ test('面荷载：坐标系可选重力，提交 direction=gravity + 正 q（正
     kind: 'surface',
     direction: 'gravity',
     q: 2_000,
+    transfer: { target: 'shell' },
   })
 })
 
@@ -1706,4 +1731,210 @@ test('线荷载草稿：整体 X/Y/Z 通过校验并生成 global-* 方向；局
   assert.equal(errors.length, 1)
   assert.equal(errors[0]?.field, 'load.direction')
   assert.match(errors[0]?.message ?? '', /局部 u/)
+})
+
+/* ───────────── ADR-0077：面荷载导荷（transfer）───────────── */
+
+test('面荷载导荷：旧文档无 transfer 时按面行为显示派生默认；不改导荷保存不写字段', () => {
+  const shellDoc = documentWithSurface()
+  const legacyShell = draftFromLoad(shellDoc, 40, 0, {
+    kind: 'surface',
+    member: 9,
+    direction: 'gravity',
+    q: -10_000,
+  })
+  assert.equal(legacyShell.transferTarget, 'shell')
+  assert.equal(legacyShell.transferDistribution, '')
+  assert.equal(legacyShell.transferOrigin, 'legacy')
+  assert.deepEqual(buildLoadPayload(legacyShell), {
+    kind: 'surface',
+    member: 9,
+    direction: 'gravity',
+    q: -10_000,
+  })
+
+  const noneDoc = documentWithLoadOnlySurface()
+  const legacyNone = draftFromLoad(noneDoc, 40, 0, {
+    kind: 'surface',
+    member: 9,
+    direction: 'gravity',
+    q: -10_000,
+  })
+  assert.equal(legacyNone.transferTarget, 'frames')
+  assert.equal(legacyNone.transferDistribution, 'auto')
+  assert.equal(legacyNone.transferOrigin, 'legacy')
+  assert.deepEqual(buildLoadPayload(legacyNone), {
+    kind: 'surface',
+    member: 9,
+    direction: 'gravity',
+    q: -10_000,
+  })
+})
+
+test('面荷载导荷：新写入写显式 transfer；到框架必须显式单向/双向，auto 不再是新写入选项', () => {
+  const doc = documentWithSurface()
+  const shell = blankLoadDraft({
+    patternId: 40,
+    type: 'surface',
+    memberId: 9,
+    coordinate: 'gravity',
+    value: '-10',
+    transferTarget: 'shell',
+  })
+  assert.deepEqual(loadDraftErrors(shell, doc), [])
+  assert.deepEqual(buildLoadPayload(shell), {
+    kind: 'surface',
+    member: 9,
+    direction: 'gravity',
+    q: -10_000,
+    transfer: { target: 'shell' },
+  })
+
+  const framesNoDistribution = blankLoadDraft({
+    patternId: 40,
+    type: 'surface',
+    memberId: 9,
+    coordinate: 'gravity',
+    value: '-10',
+    transferTarget: 'frames',
+    transferOrigin: 'new',
+  })
+  assert.ok(
+    loadDraftErrors(framesNoDistribution, doc).some(
+      (error) => error.field === 'load.transfer.distribution',
+    ),
+    '到框架必须显式选单向 / 双向',
+  )
+  const frames = { ...framesNoDistribution, transferDistribution: 'one-way' }
+  assert.deepEqual(loadDraftErrors(frames, doc), [])
+  assert.deepEqual(buildLoadPayload(frames), {
+    kind: 'surface',
+    member: 9,
+    direction: 'gravity',
+    q: -10_000,
+    transfer: { target: 'frames', distribution: 'one-way' },
+  })
+  const auto = { ...framesNoDistribution, transferDistribution: 'auto' }
+  assert.ok(
+    loadDraftErrors(auto, doc).some((error) => /auto/.test(error.message)),
+    '新写入不能再用 auto',
+  )
+
+  const noneDoc = documentWithLoadOnlySurface()
+  const shellOnNone = blankLoadDraft({
+    patternId: 40,
+    type: 'surface',
+    memberId: 9,
+    coordinate: 'gravity',
+    value: '-10',
+    transferTarget: 'shell',
+  })
+  const shellErrors = loadDraftErrors(shellOnNone, noneDoc)
+  assert.ok(
+    shellErrors.some(
+      (error) => error.field === 'load.transfer.target' && /只导荷/.test(error.message),
+    ),
+    '只导荷虚面不能选到壳',
+  )
+  assert.deepEqual(
+    loadDraftErrors(
+      { ...shellOnNone, transferTarget: 'frames', transferDistribution: 'one-way' },
+      noneDoc,
+    ),
+    [],
+  )
+})
+
+test('面荷载编辑器：默认到壳；选到框架必须明确选分布，提交写 transfer', async () => {
+  const doc = createStubDocument()
+  const source = createSource(documentWithSurface())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'surface',
+    lockType: true,
+    selectionSet: { members: [9], nodes: [] },
+  })
+  const record = host.last()
+  byClass(record.root, 'load-value').value = '2'
+  byClass(record.root, 'load-value').dispatch('input')
+  const target = byClass(record.root, 'load-transfer-target')
+  const distribution = byClass(record.root, 'load-transfer-distribution')
+  assert.equal(byClass(record.root, 'load-transfer-target-row').hidden, false)
+  assert.equal(target.value, 'shell')
+  assert.equal(byClass(record.root, 'load-transfer-distribution-row').hidden, true)
+
+  target.value = 'frames'
+  target.dispatch('change')
+  assert.equal(byClass(record.root, 'load-transfer-distribution-row').hidden, false)
+  assert.equal(byClass(record.footer, 'load-apply').disabled, true, '尚未选单向/双向')
+  assert.match(record.root.textContent, /单向或双向/)
+
+  distribution.value = 'one-way'
+  distribution.dispatch('change')
+  assert.equal(byClass(record.footer, 'load-apply').disabled, false)
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'surface',
+    direction: 'gravity',
+    q: 2_000,
+    transfer: { target: 'frames', distribution: 'one-way' },
+  })
+})
+
+test('面荷载编辑器：只导荷面禁用到壳、默认落到框架', () => {
+  const doc = createStubDocument()
+  const source = createSource(documentWithLoadOnlySurface())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'surface',
+    lockType: true,
+    selectionSet: { members: [9], nodes: [] },
+  })
+  const record = host.last()
+  const target = byClass(record.root, 'load-transfer-target')
+  assert.equal(target.value, 'frames')
+  const shellOption = target.children.find((option) => option.value === 'shell')
+  assert.equal(shellOption?.disabled, true, '只导荷面不能选到壳')
+  assert.equal(byClass(record.root, 'load-transfer-distribution-row').hidden, false)
+  assert.match(record.root.textContent, /只导荷/)
+  assert.equal(byClass(record.footer, 'load-apply').disabled, true)
+})
+
+test('面荷载编辑器：编辑旧文档无 transfer 的荷载显示派生默认；不改导荷保存不写字段', async () => {
+  const doc = createStubDocument()
+  const legacyLoad = {
+    kind: 'surface',
+    member: 9,
+    direction: 'gravity',
+    q: -10_000,
+  }
+  const source = createSource(documentWithSurfaceLoad(legacyLoad))
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initial: { patternId: 40, loadIndex: 0, load: legacyLoad },
+  })
+  const record = host.last()
+  assert.equal(byClass(record.root, 'load-transfer-target').value, 'shell')
+  assert.equal(byClass(record.root, 'load-transfer-distribution-row').hidden, true)
+  assert.match(byClass(record.root, 'load-transfer-note').textContent, /旧文档/)
+
+  byClass(record.root, 'load-value').value = '-20'
+  byClass(record.root, 'load-value').dispatch('input')
+  byClass(record.footer, 'load-confirm').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.saveLoad[0], {
+    action: 'update',
+    patternId: 40,
+    loadIndex: 0,
+    load: {
+      kind: 'surface',
+      member: 9,
+      direction: 'gravity',
+      q: -20_000,
+    },
+  })
 })

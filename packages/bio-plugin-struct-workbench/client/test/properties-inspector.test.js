@@ -17,6 +17,7 @@ import { PropertyInspector } from '../../../bio-ui/src/property-inspector.ts'
 import { StubDocument, allElements } from '../../../bio-ui/src/test-dom.ts'
 import { t } from '../i18n.js'
 import {
+  buildLoadTab,
   buildInspectorGroups,
   buildLoadInspectorGroups,
   buildProperties,
@@ -163,6 +164,42 @@ test('只读：荷载条目只带值，没有「编辑」动作；样式 / 工�
   assert.equal(row.readonly, true)
   assert.equal(row.action, undefined, '属性面板不再有荷载「编辑」入口')
   assert.match(row.value, /FZ -60 kN/)
+})
+
+test('只读：面荷载条目显示导荷目标/分布，旧文档无 transfer 时显示派生默认', () => {
+  const document = {
+    members: [
+      { id: 9, kind: 'surface', surface: { behavior: 'none' } },
+      { id: 10, kind: 'surface' },
+    ],
+    patterns: [
+      {
+        id: 40,
+        name: '恒载',
+        kind: 'dead',
+        loads: [
+          { kind: 'surface', member: 9, direction: 'gravity', q: -10_000 },
+          {
+            kind: 'surface',
+            member: 10,
+            direction: 'gravity',
+            q: -10_000,
+            transfer: { target: 'frames', distribution: 'one-way' },
+          },
+        ],
+      },
+    ],
+    loadCases: [],
+  }
+  const tab = buildLoadTab({
+    document,
+    selection: { kind: 'member', id: 9 },
+    selectionSet: { members: [9, 10], nodes: [] },
+  })
+  const values = tab.groups.flatMap((group) => group.items.map((item) => item.value))
+  assert.equal(values.length, 2)
+  assert.match(values[0] ?? '', /导荷 到框架 · 自动（旧文档兼容）/)
+  assert.match(values[1] ?? '', /导荷 到框架 · 单向/)
 })
 
 /* ─────────────────────── 原语路径：DOM 里没有编辑控件 ─────────────────────── */

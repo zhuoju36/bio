@@ -505,3 +505,47 @@ test('虚面导荷：派生出的梁单元确实按屈服线折点切分，且�
     }
   }
 })
+
+test(
+  '真机验收：target=joints 的一致节点力可求解，总反力守恒且不写框架线荷载',
+  { skip: FEMRS_SKIP },
+  async (t) => {
+    const base = squareFloor()
+    const model: StructModel = {
+      ...base,
+      patterns: (base.patterns ?? []).map((pattern) =>
+        pattern.id === 10
+          ? {
+              ...pattern,
+              loads: [
+                {
+                  kind: 'surface',
+                  member: 1,
+                  direction: 'gravity',
+                  q: PRESSURE,
+                  transfer: { target: 'joints' },
+                },
+              ],
+            }
+          : pattern,
+      ),
+    }
+    const derived = deriveAnalysisModel(model, EULER_RULES)
+    assert.equal(
+      derived.model.cases?.[0]?.elementLoads?.length ?? 0,
+      0,
+      '到角点不向框架写线荷载',
+    )
+    const result = floorCase(await solve(derived.model))
+    const reactions = result.reactions
+    assert.ok(reactions !== undefined)
+    const dofs = derived.model.dofs ?? 6
+    let sumZ = 0
+    for (let index = 2; index < reactions.length; index += dofs) sumZ += reactions[index] ?? 0
+    assert.ok(
+      relativeError(sumZ, PRESSURE * SIDE * SIDE) < 1e-9,
+      `到角点的总反力 ${sumZ} 应与 p·A=${PRESSURE * SIDE * SIDE} 一致`,
+    )
+    t.diagnostic(`到角点总反力：${sumZ.toFixed(6)} N`)
+  },
+)

@@ -78,6 +78,7 @@ import {
 } from './rigid-link-model.js'
 import { requestIsolatedNodeDelete } from './object-actions.js'
 import { createPanel } from './panel.js'
+import { patternSurfaceTransferSummary } from './surface-transfer.js'
 import { documentNodesOf, readPoint } from './nodes.js'
 import { hasMemberReleases } from './releases.js'
 import { activeMemberIdSet, readStages } from './stages.js'
@@ -1032,9 +1033,17 @@ export function buildModelTree(view) {
       key: 'patterns',
       label: t('workbench.pattern'),
       count: patterns.length,
-      items: patterns.map((pattern) =>
-        namedItem(labelFor(LOAD_CASE_KIND_LABELS, pattern?.kind), pattern),
-      ),
+      items: patterns.map((pattern) => {
+        const item = namedItem(labelFor(LOAD_CASE_KIND_LABELS, pattern?.kind), pattern)
+        const loads = Array.isArray(pattern?.loads) ? pattern.loads : []
+        const transferSummary = patternSurfaceTransferSummary(pattern, document)
+        return {
+          ...item,
+          detail:
+            t('workbench.tree.pattern-loads', { count: String(loads.length) }) +
+            (transferSummary === '' ? '' : ` · ${transferSummary}`),
+        }
+      }),
       empty: t('workbench.tree.empty-patterns'),
     },
     {

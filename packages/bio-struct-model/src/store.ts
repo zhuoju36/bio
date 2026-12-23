@@ -604,6 +604,16 @@ function isLoadKind(kind: unknown): kind is Load['kind'] {
 const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
 
 /**
+ * 面荷载导荷目标 / 分布的合法枚举（ADR-0077）。
+ *
+ * 只用于写入守卫；真正的几何分配在派生层。工作台端点与 AI 工具都走
+ * `assertLoadV7`，所以这里必须和文档校验 / 派生层用同一组取值，
+ * 否则会出现"界面上能存、求解前才失败"的两套标准。
+ */
+const SURFACE_TRANSFER_TARGETS = ['shell', 'frames', 'joints'] as const
+const SURFACE_TRANSFER_DISTRIBUTIONS = ['one-way', 'two-way', 'auto'] as const
+
+/**
  * 结点荷载 / 强制节点位移上**不允许**出现的位置键（ADR-0057 §1）。
  *
  * 节点荷载锚的是结点，没有"构件上哪一点"的概念。这五个键是 v6 形状
@@ -8574,7 +8584,7 @@ export class StructModelStore {
 
     if (kind === 'line' || kind === 'surface') {
       const label = kind === 'line' ? '线荷载' : '面荷载'
-      this.#assertLoadMember(load['member'], label, memberIndex)
+      const member = this.#assertLoadMember(load['member'], label, memberIndex)
       const direction = load['direction']
       if (!(LOAD_DIRECTIONS as readonly unknown[]).includes(direction)) {
         throw new Error(
@@ -8606,6 +8616,7 @@ export class StructModelStore {
           )
         }
       }
+      if (kind === 'surface') this.#assertSurfaceLoadTransfer(load, member)
       return
     }
 
@@ -8805,6 +8816,66 @@ export class StructModelStore {
       )
     }
     return member
+  }
+
+  /**
+   * 面荷载的导荷设置（ADR-0077）：写入前就拦下不可解释 / 自相矛盾的组合。
+   *
+   * 为什么 store 也查一遍：工作台端点、AI 工具的 `add_load` / `update_load`
+   * 都走 `assertLoadV7`；只靠打开时的文档校验，会让非法组合先写进文档、
+   * 下一次派生才失败，撤销栈还多出一步。这里只查字段组合，几何 / 支撑是否
+   * 允许由派生层按实际模型判断；`behavior='none'` + `target='shell'` 是
+   * 字段层面就能确定的矛盾，直接给出可操作的修法。
+   */
+  #assertSurfaceLoadTransfer(load: unknown, member: DocumentMemberV8): void {
+    if (!isRecord(load)) return
+    const raw: unknown = load['transfer']
+    if (raw === undefined) return
+    if (!isRecord(raw)) {
+      throw new Error(
+        `面荷载 transfer=${describeValue(raw)} 不是对象；应为 ` +
+          `{ target: '${SURFACE_TRANSFER_TARGETS.join("' | '")}', distribution?: '${SURFACE_TRANSFER_DISTRIBUTIONS.join("' | '")}' }。` +
+          '省略 transfer 表示沿用旧文档默认（只导荷面 → 到框架 + auto，其余 → 到壳）。',
+      )
+    }
+    const target = raw['target']
+    if (
+      typeof target !== 'string' ||
+      !(SURFACE_TRANSFER_TARGETS as readonly string[]).includes(target)
+    ) {
+      throw new Error(
+        `面荷载 transfer.target=${describeValue(target)} 无效；可用值：` +
+          `${SURFACE_TRANSFER_TARGETS.join(' / ')}。` +
+          'shell = 施加在面自身单元，frames = 分配到周边框架，joints = 按角点一致节点力施加。',
+      )
+    }
+    const distribution = raw['distribution']
+    if (distribution !== undefined) {
+      if (
+        typeof distribution !== 'string' ||
+        !(SURFACE_TRANSFER_DISTRIBUTIONS as readonly string[]).includes(distribution)
+      ) {
+        throw new Error(
+          `面荷载 transfer.distribution=${describeValue(distribution)} 无效；可用值：` +
+            `${SURFACE_TRANSFER_DISTRIBUTIONS.join(' / ')}。` +
+            'one-way = 沿面积局部 1 轴单向，two-way = 双向，auto = 旧文档兼容的自动单 / 双向。',
+        )
+      }
+      if (target !== 'frames') {
+        throw new Error(
+          `面荷载 transfer.target='${target}' 不接受 distribution='${distribution}'：` +
+            '只有到框架的导荷才分单向 / 双向；到壳或到角点直接施加。请删除 distribution，' +
+            '或把 target 改成 frames。',
+        )
+      }
+    }
+    if (target === 'shell' && surfaceBehaviorOf(member) === 'none') {
+      throw new Error(
+        `面荷载选择了 transfer.target='shell'，但构件 #${String(member.id)}（${member.kind}）` +
+          "是只导荷虚面（surface.behavior='none'）：它没有壳 / 板 / 膜单元，荷载无处施加。" +
+          '请改成 target=frames / joints，或先把面改成参与刚度的行为。',
+      )
+    }
   }
 
 

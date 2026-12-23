@@ -193,7 +193,7 @@ function undoSteps(harness: Harness): number {
 
 /* ────────────────────────────── 参数 / 只读 ────────────────────────────── */
 
-test('工具表：33 个编辑工具，名字与顺序稳定；三个只读 + 三十个可逆（含 undo/redo）', () => {
+test('工具表：34 个编辑工具，名字与顺序稳定；三个只读 + 三十一个可逆（含 undo/redo）', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => `${tool.name}:${tool.impact}`),
@@ -230,6 +230,7 @@ test('工具表：33 个编辑工具，名字与顺序稳定；三个只读 + �
       'struct.update_rigid_link:reversible',
       'struct.delete_rigid_link:reversible',
       'struct.add_load:reversible',
+      'struct.update_load:reversible',
       'struct.add_span_point_load:reversible',
       'struct.remove_load:reversible',
       'struct.undo:reversible',
@@ -909,6 +910,115 @@ test('add_load：目标构件不存在 → 领域失败、不写、不记步', a
   if (!result.ok) assert.match(result.error, /999|构件/)
   assert.equal(harness.workbench.document().patterns[0]?.loads.length, 1)
   assert.equal(undoSteps(harness), 0)
+})
+
+test('面荷载 transfer：LOAD_PARAM 声明 target / distribution 枚举并说明 auto 仅旧文档兼容', () => {
+  const transfer = LOAD_PARAM.properties.transfer
+  assert.ok(transfer !== undefined, 'load 参数必须声明 transfer')
+  assert.deepEqual(transfer.properties.target.enum, ['shell', 'frames', 'joints'])
+  assert.deepEqual(transfer.properties.distribution.enum, ['one-way', 'two-way', 'auto'])
+  assert.match(transfer.description, /旧文档默认/)
+  assert.match(LOAD_PARAM.description, /transfer/)
+  assert.match(LOAD_PARAM.description, /只导荷虚面/)
+  assert.match(LOAD_PARAM.description, /auto 只用于旧文档兼容/)
+})
+
+test('面荷载 transfer：add_load 写显式导荷；update_load 补丁改分布、clear 清回旧默认', async () => {
+  const harness = createHarness(aiSurfaceDocument())
+  const created = await call(harness, 'struct.add_surface_member', {
+    points: AI_SURFACE_QUAD,
+    surfaceSectionId: 'sec-11',
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error)
+  if (!created.ok) return
+  const memberId = Number(created.value['id'])
+
+  const added = await call(harness, 'struct.add_load', {
+    patternId: 10,
+    load: {
+      kind: 'surface',
+      member: memberId,
+      direction: 'gravity',
+      q: -10_000,
+      transfer: { target: 'frames', distribution: 'one-way' },
+    },
+  })
+  assert.equal(added.ok, true, added.ok ? '' : added.error)
+  if (!added.ok) return
+  const loadIndex = Number(added.value['loadIndex'])
+  assert.equal(loadIndex, 1, '追加在既有线荷载之后')
+  assert.deepEqual(harness.workbench.document().patterns[0]?.loads[loadIndex], {
+    kind: 'surface',
+    member: memberId,
+    direction: 'gravity',
+    q: -10_000,
+    transfer: { target: 'frames', distribution: 'one-way' },
+  })
+  const stepsAfterAdd = undoSteps(harness)
+
+  const updated = await call(harness, 'struct.update_load', {
+    patternId: 10,
+    loadIndex,
+    load: { transfer: { target: 'frames', distribution: 'two-way' } },
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
+  assert.deepEqual(harness.workbench.document().patterns[0]?.loads[loadIndex], {
+    kind: 'surface',
+    member: memberId,
+    direction: 'gravity',
+    q: -10_000,
+    transfer: { target: 'frames', distribution: 'two-way' },
+  })
+  assert.equal(undoSteps(harness), stepsAfterAdd + 1, '一次 update = 一步历史')
+
+  const cleared = await call(harness, 'struct.update_load', {
+    patternId: 10,
+    loadIndex,
+    load: {},
+    clear: ['transfer'],
+  })
+  assert.equal(cleared.ok, true, cleared.ok ? '' : cleared.error)
+  assert.deepEqual(harness.workbench.document().patterns[0]?.loads[loadIndex], {
+    kind: 'surface',
+    member: memberId,
+    direction: 'gravity',
+    q: -10_000,
+  })
+})
+
+test('面荷载 transfer：只导荷虚面 target=shell 被拒绝；update_load 不能改 kind', async () => {
+  const harness = createHarness(aiSurfaceDocument())
+  const created = await call(harness, 'struct.add_surface_member', {
+    points: AI_SURFACE_QUAD,
+    surfaceSectionId: 'sec-11',
+    surface: { behavior: 'none' },
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error)
+  if (!created.ok) return
+  const memberId = Number(created.value['id'])
+  const stepsBefore = undoSteps(harness)
+  const rejected = await call(harness, 'struct.add_load', {
+    patternId: 10,
+    load: {
+      kind: 'surface',
+      member: memberId,
+      direction: 'gravity',
+      q: -10_000,
+      transfer: { target: 'shell' },
+    },
+  })
+  assert.equal(rejected.ok, false)
+  if (!rejected.ok) assert.match(rejected.error, /只导荷|shell|transfer/)
+  assert.equal(undoSteps(harness), stepsBefore, '拒绝不记步')
+  assert.equal(harness.workbench.document().patterns[0]?.loads.length, 1, '没有写入')
+
+  const changeKind = await call(harness, 'struct.update_load', {
+    patternId: 10,
+    loadIndex: 0,
+    load: { kind: 'surface' },
+  })
+  assert.equal(changeKind.ok, false)
+  if (!changeKind.ok) assert.match(changeKind.error, /kind|不可/)
 })
 
 test('add_span_point_load：跨内集中力自动打断，打断 + 荷载一步撤销', async () => {

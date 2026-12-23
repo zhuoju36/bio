@@ -23,6 +23,7 @@ import { rectFrameSection, rectSurfaceSection, materialOf } from './test-support
 
 const C30 = materialOf({ id: 'mat-1', name: 'C30', kind: 'concrete', E: 3e10 })
 const SECTION = rectFrameSection('sec-1', '300×600', C30.id, 0.3, 0.6)
+const SURFACE_SECTION = rectSurfaceSection('sec-2', '板 150', C30.id, 0.15)
 
 /** 一根梁 (0,0,0)–(6,0,0)：joint 1 / 2，构件 1。 */
 function v7Document(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocumentV8 {
@@ -60,6 +61,32 @@ function v7Document(overrides: Partial<ProjectDocumentV8> = {}): ProjectDocument
 
 function harness(overrides: Partial<ProjectDocumentV8> = {}): StructModelStore {
   return StructModelStore.from(v7Document(overrides))
+}
+
+/** 一根梁 + 一块 6×4 m 四角面 + 一个空荷载样式。 */
+function v7SurfaceDocument(behavior?: 'shell' | 'none'): ProjectDocumentV8 {
+  return v7Document({
+    nextId: 3,
+    nextJointId: 5,
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+      { id: 3, coords: [6, 0, 4] },
+      { id: 4, coords: [0, 0, 4] },
+    ],
+    members: [
+      { id: 1, kind: 'frame', joints: [1, 2], sectionId: 'sec-1' },
+      {
+        id: 2,
+        kind: 'surface',
+        joints: [1, 2, 3, 4],
+        sectionId: 'sec-2',
+        ...(behavior === undefined ? {} : { surface: { behavior } }),
+      },
+    ],
+    surfaceSections: [SURFACE_SECTION],
+    patterns: [{ id: 1, name: 'DL', kind: 'dead', loads: [] }],
+  })
 }
 
 test('addJoints：1 µm 内吸附复用已有结点，snap:false 强制新建（身份明确）', () => {
@@ -376,6 +403,49 @@ test('荷载 v7：结点荷载锚 joint（翻译成 member-end 复用既有守�
   )
   assert.equal(store.undo(), true)
   assert.equal(store.patternsV8()[0]?.loads.length, 0)
+})
+
+test('面荷载 transfer 写入守卫：合法组合可写；未知枚举 / 非法组合显式拒绝且不占撤销步', () => {
+  const loadOnly = StructModelStore.from(v7SurfaceDocument('none'))
+  const stepsBefore = loadOnly.commands.size
+  const baseLoad = { kind: 'surface', member: 2, direction: 'gravity', q: -1000 } as const
+  assert.throws(
+    () => loadOnly.addLoadV7(1, { ...baseLoad, transfer: { target: 'shell' } }),
+    /只导荷虚面/,
+  )
+  assert.throws(
+    () => loadOnly.addLoadV7(1, { ...baseLoad, transfer: { target: 'roof' } } as unknown as Parameters<typeof loadOnly.addLoadV7>[1]),
+    /transfer.target/,
+  )
+  assert.throws(
+    () => loadOnly.addLoadV7(1, { ...baseLoad, transfer: { target: 'frames', distribution: 'both' } } as unknown as Parameters<typeof loadOnly.addLoadV7>[1]),
+    /transfer.distribution/,
+  )
+  assert.throws(
+    () => loadOnly.addLoadV7(1, { ...baseLoad, transfer: { target: 'joints', distribution: 'two-way' } }),
+    /不接受 distribution/,
+  )
+  assert.equal(loadOnly.commands.size, stepsBefore, '全部拒绝，不占撤销步')
+  assert.equal(loadOnly.patternsV8()[0]?.loads.length, 0)
+
+  const framesIndex = loadOnly.addLoadV7(1, {
+    ...baseLoad,
+    transfer: { target: 'frames', distribution: 'one-way' },
+  })
+  assert.equal(framesIndex, 0)
+  assert.deepEqual(loadOnly.patternsV8()[0]?.loads[0], {
+    ...baseLoad,
+    transfer: { target: 'frames', distribution: 'one-way' },
+  })
+
+  // 参与刚度的面显式选到壳合法；不写 transfer 的旧文档也照常写入。
+  const shellStore = StructModelStore.from(v7SurfaceDocument())
+  assert.equal(
+    shellStore.addLoadV7(1, { ...baseLoad, transfer: { target: 'shell' } }),
+    0,
+  )
+  const legacyStore = StructModelStore.from(v7SurfaceDocument('none'))
+  assert.equal(legacyStore.addLoadV7(1, baseLoad), 0)
 })
 
 test('结点荷载 / 强制位移：带位置键（member / end / at / t / position）显式拒绝', () => {

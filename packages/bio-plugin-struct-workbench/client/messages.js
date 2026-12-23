@@ -754,6 +754,7 @@ export const workbenchMessages = {
     'workbench.properties.loads.cases': '工况：{cases}',
     'workbench.properties.loads.more': '还有 {count} 条未显示',
     'workbench.properties.loads.member': '构件 #{id}',
+    'workbench.properties.loads.transfer': '导荷 {value}',
     'workbench.properties.loads.face-pressure': '面 {face} · q {q}',
     'workbench.properties.loads.temperature': '均匀 ΔT {value}',
     'workbench.properties.loads.temperature-gradient': '梯度 {value}',
@@ -1533,6 +1534,48 @@ export const workbenchMessages = {
     'workbench.loads.line-local-only': '框架荷载目前只支持局部方向：派生层无法把全局方向折算成杆件荷载。',
     'workbench.loads.type-locked': '（本入口固定类型）',
     'workbench.loads.type-locked-hint': '本按钮固定施加该类型荷载；要换类型请用「荷载」页对应的按钮（节点荷载 / 强制节点位移 / 框架荷载 / 温度荷载 / 应变荷载 / 面荷载）。',
+    // ── 面荷载导荷（ADR-0077）：荷载编辑器的目标 / 分布与旧文档默认说明 ──
+    'workbench.loads.transfer.target': '导荷目标',
+    'workbench.loads.transfer.distribution': '导荷分布',
+    'workbench.loads.transfer.distribution-placeholder': '请选择…',
+    'workbench.loads.transfer.help':
+      '导荷目标按**每条荷载**设置（ADR-0077）：到壳把荷载加在面自身单元；到框架按单向 / 双向分配到周边框架，单向沿面积局部 1 轴（角点 1→2），不能任意旋转；到角点按 3 / 4 个角点的一致节点力施加。只导荷虚面不能选到壳。',
+    'workbench.loads.transfer.target-shell': '到壳',
+    'workbench.loads.transfer.target-frames': '到框架',
+    'workbench.loads.transfer.target-joints': '到角点',
+    'workbench.loads.transfer.distribution-one-way': '单向',
+    'workbench.loads.transfer.distribution-two-way': '双向',
+    'workbench.loads.transfer.distribution-auto': '自动（旧文档兼容）',
+    'workbench.loads.transfer.note-shell':
+      '到壳：荷载施加在面自身的壳 / 板 / 膜单元上。只导荷虚面（surface.behavior=none）不能选到壳，这类面请改到框架或到角点。',
+    'workbench.loads.transfer.note-frames':
+      '到框架：按单向 / 双向分配到周边框架。单向沿面积局部 1 轴（由角点 1→2 定义，不能任意旋转）；整条边没有框架时该边的线荷载会折算成角点集中力，不静默丢载。',
+    'workbench.loads.transfer.note-joints':
+      '到角点：按 3 / 4 个角点的一致节点力施加，只产生三向力、不产生节点力矩；角点必须已连接到结构。',
+    'workbench.loads.transfer.note-legacy':
+      '这条旧文档荷载没有 transfer：当前显示的是派生默认值（只导荷面 → 到框架 + 自动，其余 → 到壳）。不改动导荷设置就保存时会保持旧默认，不写入显式字段。',
+    'workbench.loads.transfer.note-auto-legacy':
+      'auto 只用于旧文档兼容；新写入请显式选择单向或双向。',
+    'workbench.loads.transfer.note-shell-blocked':
+      '选中的面含只导荷虚面（behavior=none），不能选到壳。',
+    'workbench.loads.transfer.error-target-required': '请选择导荷目标（到壳 / 到框架 / 到角点）。',
+    'workbench.loads.transfer.error-distribution-required':
+      '到框架导荷必须明确选择单向或双向：新写入不再使用 auto（auto 只用于旧文档兼容）。',
+    'workbench.loads.transfer.error-distribution-auto':
+      'auto 只用于旧文档兼容；新写入或改动导荷设置后请显式选择单向或双向。',
+    'workbench.loads.transfer.error-distribution-unexpected':
+      "target='{target}' 不接受导荷分布：只有到框架才分单向 / 双向。",
+    'workbench.loads.transfer.error-shell-load-only':
+      '选中的面含只导荷虚面（surface.behavior=none），没有壳 / 板 / 膜单元可施加：请改成到框架或到角点，或先把面改成参与刚度的行为。',
+    'workbench.loads.transfer.error-malformed':
+      '原荷载的 transfer 字段无法识别，请重新选择导荷目标 / 分布后再保存。',
+    'workbench.loads.transfer.summary': '面荷载导荷：{parts}',
+    'workbench.loads.transfer.summary-target': '{target} {count}',
+    'workbench.loads.transfer.summary-frames': '{target} {count}（{distributions}）',
+    'workbench.loads.transfer.summary-distribution': '{label} {count}',
+    'workbench.loads.transfer.summary-malformed': '无法识别 {count}',
+    'workbench.loads.transfer.summary-separator': '、',
+    'workbench.tree.pattern-loads': '{count} 条荷载',
     // 温度 / 应变 / 强制位移字段（K、无量纲、m / rad；不做工程单位换算）。
     'workbench.loads.field.dt-uniform': '均匀升温 Δt',
     'workbench.loads.field.dt-gradient': '温度梯度 ΔT',
@@ -3854,6 +3897,7 @@ export const workbenchMessages = {
     'workbench.properties.loads.cases': 'Load cases: {cases}', // needs-review
     'workbench.properties.loads.more': '{count} more not shown', // needs-review
     'workbench.properties.loads.member': 'Member #{id}', // needs-review
+    'workbench.properties.loads.transfer': 'Transfer {value}', // needs-review
     'workbench.properties.loads.face-pressure': 'Face {face} · q {q}', // needs-review
     'workbench.properties.loads.temperature': 'Uniform ΔT {value}', // needs-review
     'workbench.properties.loads.temperature-gradient': 'Gradient {value}', // needs-review
@@ -4606,6 +4650,48 @@ export const workbenchMessages = {
     'workbench.loads.line-local-only': 'Frame loads currently support local directions only: the derive layer cannot convert a global direction into a member load.', // needs-review
     'workbench.loads.type-locked': ' (type fixed for this entry)', // needs-review
     'workbench.loads.type-locked-hint': 'This button always applies this load type; to change the type use the corresponding button on the Loads tab (Nodal load / Prescribed nodal displacement / Frame load / Temperature load / Strain load / Surface load).', // needs-review
+    // ── Surface load transfer (ADR-0077): load editor target / distribution and legacy defaults ──
+    'workbench.loads.transfer.target': 'Transfer target', // needs-review
+    'workbench.loads.transfer.distribution': 'Transfer distribution', // needs-review
+    'workbench.loads.transfer.distribution-placeholder': 'Choose…', // needs-review
+    'workbench.loads.transfer.help':
+      'The transfer target is set **per load** (ADR-0077): to shell applies the load to the surface\u2019s own element; to frames distributes one-way / two-way to surrounding frames, with one-way along area local axis 1 (corners 1\u21922) and no arbitrary rotation; to joints applies consistent nodal forces to the 3 / 4 corners. A load-only surface cannot use the shell target.', // needs-review
+    'workbench.loads.transfer.target-shell': 'To shell', // needs-review
+    'workbench.loads.transfer.target-frames': 'To frames', // needs-review
+    'workbench.loads.transfer.target-joints': 'To joints', // needs-review
+    'workbench.loads.transfer.distribution-one-way': 'One-way', // needs-review
+    'workbench.loads.transfer.distribution-two-way': 'Two-way', // needs-review
+    'workbench.loads.transfer.distribution-auto': 'Auto (legacy document compatibility)', // needs-review
+    'workbench.loads.transfer.note-shell':
+      'To shell: the load acts on the surface\u2019s own shell / plate / membrane element. A load-only surface (surface.behavior=none) cannot use the shell target; choose frames or joints for such a surface.', // needs-review
+    'workbench.loads.transfer.note-frames':
+      'To frames: distribute one-way or two-way to surrounding frames. One-way follows area local axis 1 (defined by corners 1\u21922 and cannot be rotated arbitrarily); when a whole edge has no frame, that edge\u2019s line load is converted into corner point forces instead of being dropped silently.', // needs-review
+    'workbench.loads.transfer.note-joints':
+      'To joints: apply consistent nodal forces to the 3 / 4 corners. Only translational forces are produced, with no joint moments; corners must be connected to the structure.', // needs-review
+    'workbench.loads.transfer.note-legacy':
+      'This legacy load has no transfer field: the values shown are the derive defaults (load-only surface \u2192 frames + auto, others \u2192 shell). Saving without changing transfer keeps the legacy default and writes no explicit field.', // needs-review
+    'workbench.loads.transfer.note-auto-legacy':
+      'auto is for legacy document compatibility only; new writes must choose one-way or two-way explicitly.', // needs-review
+    'workbench.loads.transfer.note-shell-blocked':
+      'The selection contains a load-only surface (behavior=none), which cannot use the shell target.', // needs-review
+    'workbench.loads.transfer.error-target-required': 'Choose a transfer target (shell / frames / joints).', // needs-review
+    'workbench.loads.transfer.error-distribution-required':
+      'Frame transfer requires an explicit one-way or two-way distribution: new writes no longer use auto (auto is legacy-only).', // needs-review
+    'workbench.loads.transfer.error-distribution-auto':
+      'auto is for legacy document compatibility only; choose one-way or two-way explicitly for a new write or after changing the transfer settings.', // needs-review
+    'workbench.loads.transfer.error-distribution-unexpected':
+      "target='{target}' does not accept a transfer distribution: only frame transfer is split one-way / two-way.", // needs-review
+    'workbench.loads.transfer.error-shell-load-only':
+      'The selection contains a load-only surface (surface.behavior=none) with no shell / plate / membrane element: use frames or joints, or first change the surface to a stiffness-bearing behavior.', // needs-review
+    'workbench.loads.transfer.error-malformed':
+      'The load\u2019s original transfer field cannot be interpreted; choose the transfer target / distribution again before saving.', // needs-review
+    'workbench.loads.transfer.summary': 'Surface load transfer: {parts}', // needs-review
+    'workbench.loads.transfer.summary-target': '{target} {count}', // needs-review
+    'workbench.loads.transfer.summary-frames': '{target} {count} ({distributions})', // needs-review
+    'workbench.loads.transfer.summary-distribution': '{label} {count}', // needs-review
+    'workbench.loads.transfer.summary-malformed': 'unrecognized {count}', // needs-review
+    'workbench.loads.transfer.summary-separator': ', ', // needs-review
+    'workbench.tree.pattern-loads': '{count} load(s)', // needs-review
     'workbench.loads.field.dt-uniform': 'Uniform temperature rise Δt', // needs-review
     'workbench.loads.field.dt-gradient': 'Temperature gradient ΔT', // needs-review
     'workbench.loads.field.alpha': 'Thermal expansion coefficient α', // needs-review

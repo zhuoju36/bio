@@ -208,6 +208,13 @@ export function fieldOfLoadMessage(message: string, fallback = 'load'): string {
   // 节点荷载 / 强制位移没有位置概念（ADR-0057）：store 拒绝 `member`/`end`/
   // `at`/`t`/`position` 时，红框打在 `load` 上而不是某个位置字段（那字段已不存在）。
   if (message.includes('不接受位置字段')) return fallback
+  // 面荷载导荷（ADR-0077）：消息里可能顺带出现 "joints"/"构件 #…"，
+  // 必须先在具体子字段上拦，否则红框会打到错误的字段。
+  if (message.includes('transfer.distribution')) return `${fallback}.transfer.distribution`
+  // “target='joints' 不接受 distribution='two-way'”：错误落在 distribution 上。
+  if (message.includes('不接受 distribution')) return `${fallback}.transfer.distribution`
+  if (message.includes('transfer.target')) return `${fallback}.transfer.target`
+  if (message.includes('transfer=')) return `${fallback}.transfer`
   if (message.includes('joint') || message.includes('结点荷载锚定') || message.includes('结点编号')) {
     return `${fallback}.joint`
   }
@@ -231,6 +238,7 @@ export function fieldOfLoadMessage(message: string, fallback = 'load'): string {
 function codeOfLoadMessage(message: string): string {
   if (message.includes('荷载样式 #')) return 'pattern-missing'
   if (message.includes('越界')) return 'load-index-invalid'
+  if (message.includes('transfer')) return 'surface-load-transfer-invalid'
   if (message.includes('不存在')) return 'load-target-missing'
   return 'load-invalid'
 }
