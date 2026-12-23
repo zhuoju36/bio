@@ -1,6 +1,6 @@
 {
   "name": "@building-in-one/bio-struct-solver-femrs",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "publishConfig": {
     "access": "public"
   },
