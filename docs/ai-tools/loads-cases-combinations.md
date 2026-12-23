@@ -150,6 +150,7 @@
 - `struct.update_response_spectrum`：补丁语义；给 `points` 是完整替换。改名安全（工况按 id 引用）。
 - `struct.delete_response_spectrum`：仍被工况引用时**拒绝**并点名工况，不级联清空。
 - 反应谱工况在 `struct.add_load_case` 的 `spec` 里写 `{ "type":"response-spectrum", "modalCase":"模态", "spectrumId": 3, "combination":"cqc", "damping":0.05 }`。
+- 反应谱未显式写 `maxModes` 时继承所引用模态工况的 `numModes`；显式 `maxModes` 才覆盖。
 - 当前 v9 文档**不再接受** legacy 内联谱（`spec.spectrum`）：打开时由 v9 校验器报 `case-spectrum-legacy-unsupported`，请把点列搬进命名谱并用 `spectrumId` 引用。缺失的 `spectrumId` 会让派生**显式失败**，不会按空谱继续算。
 
 ## 8. 求解与结果

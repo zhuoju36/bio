@@ -726,7 +726,7 @@ BIO_P348_SKIP_SCREENSHOT=1 node docs/ui-mockups/real/p348-acceptance.mjs  # 跳�
 - `p350-acceptance.mjs`：**49/49**（内核浏览器契约 21 + 结构接入 12 +
   钢/混凝土 8 + legacy 2 + 性能 3 + 环境 2 + 服务 1）；
 - 回归（本 worktree 真机跑过，全部 PASS）：`p235` 73/73、`p296` 131/131、
-  `p326` 91/91、`p327` 126/126、`p331` 80/80、`p337` 142/142、`p340` 70/70；
+  `p326` 91/91、`p327` 127/127（0.1.10 重跑）、`p331` 80/80、`p337` 142/142、`p340` 70/70；
 - `pnpm run build` / `pnpm run typecheck` / `pnpm run check:styles` 全 0；
 - `bio-viewport` 139 项、`bio-plugin-struct` client 770 项、
   `bio-plugin-cad3d` client 1165 项、`bio-ui` token/theme 17 项全过。
@@ -898,6 +898,13 @@ BIO_P351_SKIP_PERF=1 node docs/ui-mockups/real/p351-acceptance.mjs   # 跳性能
 
 ### Phase 6：薄插件/能力声明（0.5 周）
 
+> **后续变更（0.1.9）**：Phase 6 当时没有客户端 UI；0.1.9 起
+> `bio-plugin-viewport` 客户端通过 `api.registerSettingsSection` 注册
+> 「设置 → 界面 → 3D 视图」背景偏好分区。共享存储/广播和应用 helper 在
+> `@building-in-one/bio-viewport`，CAD3D / 结构 / BIM 接入；BIM 默认背景
+> 仍跟随 `--bio-bg`。本节的“无 UI”只描述 Phase 6 当时基线；现状以
+> [`packages/bio-plugin-viewport/README.md`](../packages/bio-plugin-viewport/README.md) 为准。
+
 - `bio-plugin-viewport` 只做生命周期/能力声明
 - 专业 profile 显式声明 `viewport3d`
 - 失败时明确提示，不静默降级
@@ -916,12 +923,13 @@ BIO_P351_SKIP_PERF=1 node docs/ui-mockups/real/p351-acceptance.mjs   # 跳性能
   都能读到；
 - ✅ **薄插件 apply**：服务端 `ctx.viewport3d` 提供 `Viewport3dService`——
   默认 DPR 上限 2 / 自动首帧 / 按需渲染策略、`createHost()` 工厂、
-  `registerProvider(host, kind, provider)` 入口；**不**注册 Ribbon、面板、
-  设置分区、工具或 HTTP 路由；
+  `registerProvider(host, kind, provider)` 入口；Phase 6 当时**不**注册 Ribbon、
+  面板、设置分区、工具或 HTTP 路由（0.1.9 起新增 3D 视图设置分区）；
 - ✅ **服务端 entry 无副作用**：不访问 DOM/`window`，不创建 renderer/
   WebGL 上下文；只有真正调用 `createHost()` 才创建视口（Node 装配/测试合法）；
-- ✅ **客户端半边**：`client/index.js` 只把 capability/policy/工厂挂到
-  `globalThis.__bioViewport3d`，卸载时摘掉；无任何 UI 注册；
+- ✅ **客户端半边**：`client/index.js` 把 capability/policy/工厂挂到
+  `globalThis.__bioViewport3d`，卸载时摘掉；Phase 6 时无 UI 注册（0.1.9 起
+  注册 3D 视图背景设置分区）；
 - ✅ **profile 装配**：`arch-scheme` base bundle 新增
   `@building-in-one/bio-bundle-viewport` 层（`modeling` 直接复用其 layers），
   `struct` 在 AI 层与结构层之间新增同内容层；`cad-only`（二维）不装；
@@ -945,7 +953,7 @@ BIO_P351_SKIP_PERF=1 node docs/ui-mockups/real/p351-acceptance.mjs   # 跳性能
 | 薄插件服务端 | [`packages/bio-plugin-viewport/src/index.ts`](../packages/bio-plugin-viewport/src/index.ts) | ✅ 组件 id/capability/apply，provide `ctx.viewport3d` |
 | 策略与常量 | `src/types.ts`、`src/policy.ts` | ✅ `viewport3d`、DPR 上限/自动首帧/按需渲染、非法值抛错 |
 | 编排服务 | `src/service.ts` | ✅ `createHost` 委托内核；provider 注册入口委托 host |
-| 客户端薄插件 | [`packages/bio-plugin-viewport/client/index.js`](../packages/bio-plugin-viewport/client/index.js) | ✅ 全局注册表 + 卸载；无 UI |
+| 客户端薄插件 | [`packages/bio-plugin-viewport/client/index.js`](../packages/bio-plugin-viewport/client/index.js) | ✅ 全局注册表 + 卸载；Phase 6 时无 UI（0.1.9 起设置分区） |
 | 包文档 | [`packages/bio-plugin-viewport/README.md`](../packages/bio-plugin-viewport/README.md) | ✅ 职责/非目标/回退/用法 |
 | arch-scheme 清单 | `packages/bio-bundle-arch-scheme/src/manifest.ts`、`bundle.json` | ✅ 新增 viewport 层（AI → 命令 → 视口 → 三维 CAD） |
 | struct 清单 | `examples/bio-demo-web/src/profiles.ts` | ✅ AI → 视口 → 结构 |
@@ -965,7 +973,7 @@ BIO_P351_SKIP_PERF=1 node docs/ui-mockups/real/p351-acceptance.mjs   # 跳性能
 测试与验收（本 worktree）：
 
 - `bio-plugin-viewport`：14/14（服务端 apply/卸载/策略/工厂/provider 注册；
-  客户端无 UI 注册/注册表/卸载/常量一致）；
+  Phase 6 时客户端无 UI 注册/注册表/卸载/常量一致）；
 - `bio-bundle-arch-scheme`：7/7（清单合法性、bundle.json 同源、层顺序、
   lock capabilities）；
 - demo profile：`profile-assembly` 4/4、`profile-bundle` 4/4、

@@ -12,7 +12,7 @@
 |---|---|---|
 | 基础结构包不得 import concrete-design | 基础包只读自有代码；插件通过结构化 `ConcreteAnalysisPort` 读 `ctx.structAnalysis` 的 document/result/derivedModel | `p327-acceptance.mjs` 递归扫描 6 个基础包源码；`design.ts` 的窄接口 |
 | 设计参数不进基础文档 | sidecar `<DATA_DIR>/concrete-design/<guid>.json`（普通 JSON、原子写） | `src/sidecar.ts`、`src/sidecar.test.ts` |
-| 禁用插件后基础结构正常 | profile 清单可拔插；禁用后客户端模块不加载、Ribbon 无「混凝土」、`/api/concrete/*` 503 | 真机 121/121 中禁用/重启段 |
+| 禁用插件后基础结构正常 | profile 清单可拔插；禁用后客户端模块不加载、「构件设计」下 `concrete.*` 命令无残留、`/api/concrete/*` 503 | 真机 127/127 中禁用/重启段 |
 | 运行验算只能用户点击 | AI 工具表 **11 条**，无 `concrete.run`、无 `struct.run_concrete_design`；求解也未暴露给 AI | `/api/tools` 过滤 + 真机断言 |
 | 只通过公开 API 读模型/结果 | 插件不 import workbench；不调用 `run()`、不派生、不改文档 | `design.ts` 的窄接口 |
 | 结果着色 API（P326/P331） | 向基础插件公开注册表注册 `concrete.dc`（每构件控制 D/C），三维视口按 D/C 着色；禁用后 provider 注销 | `client/result-color.js` + `p331-acceptance.mjs` |
@@ -216,17 +216,18 @@ V ≤ 1.75/(λ+1)·ft·b·h0 + fyv·(Asv/s)·h0 + 0.07N
 | 柱双向受剪（6.3.12/6.3.1） | 500×500、as=40、C30、N=200 kN、Vz=100 kN/Mx=300 kN·m、Vy=200 kN/My=600 kN·m | 弱轴 λ=3、Vc=157893.75 N、Asv/s=254.26 mm²/m 控制；假定 1500 mm²/m、D/C=0.1695；Vmax=822.25 kN | `design.test.ts` 断言 |
 | 矩形梁抗剪 | b=300、h0=560、V=300 kN | Vc=168168 N、Asv/s=653.93 mm²/m | `shear.test.ts` 断言 6.5392857e-4 m²/m |
 
-## 6. 真机实测（`p327-acceptance.mjs`，121/121）
+## 6. 真机实测（`p327-acceptance.mjs`，127/127，0.1.10 重跑）
 
-- 独立 Ribbon「混凝土」8 条命令；客户端 bundle/logic 200；
+- 组合 Ribbon「构件设计」下 7 条混凝土命令；客户端 bundle/logic 200；
 - 首选项/设计组/覆盖项保存/重开、五列继承表、恢复继承；组级覆盖项经 API 验证；
 - `concrete-frame` 夹具（柱 500×500 / 梁 300×600，C30/HRB400，3 根构件、2 条组合）真机 femrs 求解：
-  3 构件 / 21 站 / 378 条判据 / **0 失败** / 最大 D/C **0.356043**；
+  3 构件 / 21 站 / 378 条判据 / **0 失败** / 最大 D/C **0.359217**；
 - 二级抗震：柱 ρmin=0.85%、梁 ρmin=0.30%、梁 ρmax=2.5%、柱 ρmax=5%；
-  柱由 6.2.17 控制，梁由 6.2.10 控制；地震组合 γRE=0.75（柱轴压比<0.15）；
+  双向偏压柱由 6.2.21 控制（承载力复核，不反算推荐纵筋），梁由 6.2.10 控制；地震组合 γRE=0.75（柱轴压比<0.15）；
 - 结果表 42 行、筛选、D/C 云图 3 条构件线、CSV 下载、Markdown/HTML 报告；
 - AI：11 条 `concrete.*`，无运行验算；写盘工具未确认 403；
-- 解耦：基础包 0 处 concrete-design import；禁用插件后 `/api/concrete/state` 503、基础 `/api/struct/state` 200、Ribbon 无残留；重新启用后 sidecar 参数仍在。
+- 解耦：基础包 0 处 concrete-design import；禁用插件后 `/api/concrete/state` 503、基础 `/api/struct/state` 200、「构件设计」下 `concrete.*` 命令无残留；重新启用后 sidecar 参数仍在。
+- HTTP：`POST /api/concrete/run` 默认返回紧凑摘要；`{full:true}` 或 `GET /api/concrete/result` 取全量；`GET /api/concrete/state?view=summary` 取摘要状态。
 
 日志：`docs/ui-mockups/real/p327-verify-log.txt`；截图 `p327-ribbon.png` / `p327-preferences.png` / `p327-results.png` / `p327-cloud.png`。
 
@@ -250,7 +251,7 @@ V ≤ 1.75/(λ+1)·ft·b·h0 + fyv·(Asv/s)·h0 + 0.07N
 - 默认配筋率是 D/C 的假定实配，不是规范值；实际配筋以结果表所需 As/Asv-s 为准；
 - 设计组 UI 只编辑组名/构件集合；组级覆盖项经同一 sidecar API/AI 工具写入（服务面与 UI 共用）；
 - 结果着色已由 P331 接上（`client/result-color.js` 注册 `concrete.dc`，三维视口按每构件控制 D/C 着色）；首版仍**按构件**、不按站/单元渐变。
-- 本次 issue #1 第 2 项将柱二阶效应、双向偏压与柱双向受剪从显式跳过改为计算/复核后，§6 的真机验收基准（例如 max D/C≈0.356043）可能需按新结果重跑更新；该节为改动前记录，合并前应重跑 `p327-acceptance.mjs`。
+- 0.1.10 已将柱双向偏压、Cm-ηns 与双向受剪纳入真机验收：§6 为当前基线（最大 D/C≈0.359217）；双向柱采用承载力复核口径，不提供所需 As。
 
 ## 8. 公式核对记录（可复核）
 

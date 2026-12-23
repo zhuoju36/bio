@@ -14,7 +14,7 @@ BiO 已经具备较完整的 Node.js 服务端与工具化底座：
 1. **`bio-cli`**（`packages/bio-cli/src/cli.ts`）已支持 `--no-open` 无浏览器启动、`plugin` / `suite` / `validate` 子命令、`BIO_PROFILE` / `BIO_DATA_DIR` / `PORT` 注入以及随包 WASM 路径配置与退出码 `75` 平滑重启。
 2. **`bio-host`** 的 `createProfileRuntime` / `installLoader` 是纯 Node.js Cordis 宿主，不依赖浏览器。
 3. **服务端工具网关**（`examples/bio-demo-web/src/tool-gateway.ts`）已统一基于 `ToolDescriptor`（`name` / `description` / `parameters: ParamShape` / `impact: ToolImpact`）提供 `/api/tools`、`/api/tools/call`、`/api/tools/preview`，并实现了按 `ProfileCapabilities` 过滤与 `confirmed: true` 门禁。
-4. **AI 工具手册**（`docs/ai-tools/index.md`）已由 `scripts/gen-ai-tools-manual.mjs` 自动生成并由 `pnpm check:ai-tools` 校验防漂移，目前覆盖 **23 篇主题 / 340 个工具**。
+4. **AI 工具手册**（`docs/ai-tools/index.md`）已由 `scripts/gen-ai-tools-manual.mjs` 自动生成并由 `pnpm check:ai-tools` 校验防漂移，目前覆盖 **23 篇主题 / 341 个工具**。
 
 但在面向外部 AI Agent（Claude Code、Cursor、Codex、Antigravity、LangGraph/自定义编排器）提供**纯服务端无头模式**时，仍存在以下缺口：
 
@@ -22,7 +22,7 @@ BiO 已经具备较完整的 Node.js 服务端与工具化底座：
 - 缺少标准 AI 协议入口（OpenAPI 3.1 schema 与 MCP `stdio` / `Streamable HTTP`）；
 - `NAMESPACE_CAPABILITY` 目前仅登记了 `struct`、`help`、`steel`、`concrete`、`python`，其余设计插件与依赖浏览器视口的工具（`cad.*` 客户端工具、`sunlight.*`、`site.*`、`metrics.*`、`arch_mass.*`、`bim.*`）在无头模式下的可用边界尚未显式声明；
 - 交互模式中 `isAiSolveTool` 硬屏蔽 `struct.run` / `struct.run_staged`（403 `tool-solve-user-only`），且所有 `reversible` / `irreversible` 操作均需请求体显式 `confirmed: true`，无法满足无人值守或外层编排器授权的自动化场景；
-- 340 个工具若一次性注入 LLM 上下文会严重膨胀 token 并降低选工具准确率，需要标准的渐进式披露（Progressive Disclosure）Skills 产物。
+- 341 个工具若一次性注入 LLM 上下文会严重膨胀 token 并降低选工具准确率，需要标准的渐进式披露（Progressive Disclosure）Skills 产物。
 
 ---
 
@@ -74,7 +74,7 @@ BiO 已经具备较完整的 Node.js 服务端与工具化底座：
 
 ### 5. Skills 体系：从 `docs/ai-tools/` 自动生成并按需披露
 
-直接复用 `scripts/gen-ai-tools-manual.mjs` 的工具解析与主题元数据，新增 `--emit-skills` 目标（并纳入 `pnpm check:ai-tools` 校验防漂移），避免把 340 个工具一次性塞入模型上下文：
+直接复用 `scripts/gen-ai-tools-manual.mjs` 的工具解析与主题元数据，新增 `--emit-skills` 目标（并纳入 `pnpm check:ai-tools` 校验防漂移），避免把 341 个工具一次性塞入模型上下文：
 
 ```text
 skills/bio-struct/
@@ -100,8 +100,8 @@ skills/bio-struct/
 ## 被否方案
 
 1. **只靠把 `bio-demo-web` 用 `--no-open` 启动当作 headless 模式**：缺乏 MCP / OpenAPI 标准化入口、仍暴露静态前端资源、无法区分交互模式与自动化模式的求解/确认策略，也没有 Skills 产物。
-2. **手工维护第二套 OpenAPI / MCP Schema 与 Skill 文档**：`bio` 已有 340 个工具，手工双写必然迅速漂移；必须以 `ToolDescriptor` 与 `gen-ai-tools-manual.mjs` 为单一真相源。
-3. **一次性把 340 个工具全部暴露到单个巨型 `SKILL.md`**：会严重消耗上下文并劣化模型选工具准确率；必须按 profile 过滤并采用渐进式 `references/` 分层披露。
+2. **手工维护第二套 OpenAPI / MCP Schema 与 Skill 文档**：`bio` 已有 341 个工具，手工双写必然迅速漂移；必须以 `ToolDescriptor` 与 `gen-ai-tools-manual.mjs` 为单一真相源。
+3. **一次性把 341 个工具全部暴露到单个巨型 `SKILL.md`**：会严重消耗上下文并劣化模型选工具准确率；必须按 profile 过滤并采用渐进式 `references/` 分层披露。
 4. **为了 headless 直接放宽桌面/浏览器交互模式的安全红线**：会破坏 [ADR-0016](0016-llm-as-caller.md) 与现有网关关于“交互模式下求解与写盘必须由用户确认”的契约；headless 授权必须独立且显式开启。
 
 ---

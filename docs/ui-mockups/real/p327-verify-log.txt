@@ -1,6 +1,6 @@
-PASS M0 独立 Ribbon「混凝土」存在：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
-PASS M0 页签顺序：钢结构 → 混凝土（混凝土最后）：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
-PASS M0 独立页签 7 条命令（P334 移除「范围与限制」）：concrete.preferences,concrete.groups,concrete.overrides,concrete.run,concrete.results,concrete.cloud,concrete.export
+PASS M0 Ribbon「构件设计」存在：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
+PASS M0 页签顺序：构件设计为最后一个专业页签：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
+PASS M0 构件设计页签 7 条命令（P334 移除「范围与限制」）：concrete.preferences,concrete.groups,concrete.overrides,concrete.run,concrete.results,concrete.cloud,concrete.export
 PASS M0 命令存在：concrete.preferences
 PASS M0 命令存在：concrete.groups
 PASS M0 命令存在：concrete.overrides
@@ -36,7 +36,7 @@ PASS M1 恢复继承（只清 as）
 PASS M1 恢复后 as 回到首选项 40
 PASS M2 真机 femrs 求解完成
 PASS P331 运行验算不再自动弹结果对话框
-PASS P331 运行成功 toast 摘要：构件 #1 覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 混凝土验算完成：构件 3 · 站 21 · 组合 2 · 通过 378 / 失败 0 / 跳过 0 · 最大 D/C 0.3
+PASS P331 运行成功 toast 摘要：混凝土设计首选项已保存 | 设计组「首层柱」已保存 | 构件 #1 覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 混凝土验算完成：构件 3 · 站 21 · 组合 2 · 通过 37
 PASS M4 结果对话框显示 3 根构件
 PASS P308 右栏无混凝土标签（结果不占右栏）
 PASS M2 验算结果已缓存
@@ -45,18 +45,19 @@ PASS M2 每根 7 站 × 3 = 21：21
 PASS M2 组合包络 2 条组合
 PASS M2 二级抗震下 378 条判据全部通过：0
 PASS M2 判据条数 378（3×7×2×9）：378
-PASS M2 最大 D/C≈0.3560（真实求解）：0.356042979339996
+PASS M2 最大 D/C≈0.3592（真实求解）：0.35921724356868306
 PASS M2 构件角色：柱/梁识别正确
 PASS M2 二级抗震 HRB400 柱 ρmin=0.85%：0.8500000000000001
 PASS M2 二级抗震梁支座 ρmin=0.3%：0.3
 PASS M2 抗震梁 ρmax=2.5%：2.5
 PASS M2 抗震柱 ρmax=5%：5
-PASS M3 柱由 GB 50010-2010 6.2.17 控制：gb50010-2010.6.2.17
+PASS M3 双向偏压柱由 GB 50010-2010 6.2.21 控制：gb50010-2010.6.2.21
 PASS M3 梁由 GB 50010-2010 6.2.10 控制：gb50010-2010.6.2.10
-PASS M3 控制项带条文号：GB 50010-2010 6.2.17（对称配筋近似式 6.2.17-7/-8）
-PASS M3 输出推荐纵筋/箍筋
+PASS M3 控制项带条文号：GB 50010-2010 6.2.21（双向偏压近似式，Nikitin）/ GB 50010-2010 6.2.17（单向偏心受压）
+PASS M3 双向柱按承载力复核，不反算推荐纵筋
+PASS M3 梁输出推荐纵筋/箍筋
 PASS M3 判据存在：gb50010-2010.6.2.10
-PASS M3 判据存在：gb50010-2010.6.2.17
+PASS M3 判据存在：gb50010-2010.6.2.21
 PASS M3 判据存在：gb50010-2010.6.3.4-shear
 PASS M3 判据存在：gb50010-2010.6.3.12-shear
 PASS M3 判据存在：gb50011-2010.6.3.3-xi
@@ -66,8 +67,8 @@ PASS M3 识别地震组合
 PASS M3 柱偏压 γRE=0.75（轴压比<0.15）：0.75
 PASS M3 报告限制含 GB 55008 强制底线
 PASS M3 报告限制说明 D/C 口径
-PASS M3 报告限制含二阶效应未实现
-PASS M3 二阶效应明确 skipped
+PASS M3 报告限制说明体系侧移二阶效应（P-Δ）
+PASS M3 体系侧移二阶效应（P-Δ）明确 skipped
 PASS M4 控制项表 3 行：3
 PASS M4 控制项显示 6.2.17
 PASS M4 控制项显示 6.2.10
@@ -80,8 +81,8 @@ PASS P331 「混凝土 D/C 云图」切到三维 resultColor 视图：resultColo
 PASS P331 三维云图选中 concrete.dc provider：concrete.dc
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：concrete-design-0ct$tmPC.csv
-PASS M4 体系/限制页显示二阶效应提示
+PASS M4 导出 CSV 文件下载：concrete-design-2YV1b6ME.csv
+PASS M4 体系/限制页显示体系侧移二阶效应（P-Δ）提示
 PASS M4 体系/限制页列出裂缝/节点等未验算项
 PASS M4 体系/限制页列出依据与限制
 PASS M4 报告 CSV API 200
@@ -117,19 +118,19 @@ PASS M0 插件管理里出现 concrete-design
 PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"pl
 PASS M5 禁用后 /api/concrete/state 503（无残留路由）
 PASS M5 禁用后基础结构 /api/struct/state 仍正常
-PASS M5 禁用后 Ribbon 无「混凝土」残留
+PASS M5 禁用后「构件设计」下无 concrete.* 命令残留：0
 PASS M5 禁用后右栏无混凝土残留
 PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI
-PASS M5 重新启用后 Ribbon 恢复
+PASS M5 重新启用后 Ribbon 混凝土命令恢复
 PASS M5 重新启用后 sidecar 参数仍在（未污染文档）
 PASS M2 重新启用后无结果时给出可操作状态（不是 500）：409
 PASS 真机 0 pageerror
 
-合计：126/126 通过
+合计：127/127 通过
 
-PASS M0 独立 Ribbon「混凝土」存在：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
-PASS M0 页签顺序：钢结构 → 混凝土（混凝土最后）：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
-PASS M0 独立页签 7 条命令（P334 移除「范围与限制」）：concrete.preferences,concrete.groups,concrete.overrides,concrete.run,concrete.results,concrete.cloud,concrete.export
+PASS M0 Ribbon「构件设计」存在：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
+PASS M0 页签顺序：构件设计为最后一个专业页签：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
+PASS M0 构件设计页签 7 条命令（P334 移除「范围与限制」）：concrete.preferences,concrete.groups,concrete.overrides,concrete.run,concrete.results,concrete.cloud,concrete.export
 PASS M0 命令存在：concrete.preferences
 PASS M0 命令存在：concrete.groups
 PASS M0 命令存在：concrete.overrides
@@ -165,7 +166,7 @@ PASS M1 恢复继承（只清 as）
 PASS M1 恢复后 as 回到首选项 40
 PASS M2 真机 femrs 求解完成
 PASS P331 运行验算不再自动弹结果对话框
-PASS P331 运行成功 toast 摘要：构件 #1 覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 混凝土验算完成：构件 3 · 站 21 · 组合 2 · 通过 378 / 失败 0 / 跳过 0 · 最大 D/C 0.3
+PASS P331 运行成功 toast 摘要：混凝土设计首选项已保存 | 设计组「首层柱」已保存 | 构件 #1 覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 混凝土验算完成：构件 3 · 站 21 · 组合 2 · 通过 37
 PASS M4 结果对话框显示 3 根构件
 PASS P308 右栏无混凝土标签（结果不占右栏）
 PASS M2 验算结果已缓存
@@ -174,18 +175,19 @@ PASS M2 每根 7 站 × 3 = 21：21
 PASS M2 组合包络 2 条组合
 PASS M2 二级抗震下 378 条判据全部通过：0
 PASS M2 判据条数 378（3×7×2×9）：378
-PASS M2 最大 D/C≈0.3560（真实求解）：0.356042979339996
+PASS M2 最大 D/C≈0.3592（真实求解）：0.35921724356868306
 PASS M2 构件角色：柱/梁识别正确
 PASS M2 二级抗震 HRB400 柱 ρmin=0.85%：0.8500000000000001
 PASS M2 二级抗震梁支座 ρmin=0.3%：0.3
 PASS M2 抗震梁 ρmax=2.5%：2.5
 PASS M2 抗震柱 ρmax=5%：5
-PASS M3 柱由 GB 50010-2010 6.2.17 控制：gb50010-2010.6.2.17
+PASS M3 双向偏压柱由 GB 50010-2010 6.2.21 控制：gb50010-2010.6.2.21
 PASS M3 梁由 GB 50010-2010 6.2.10 控制：gb50010-2010.6.2.10
-PASS M3 控制项带条文号：GB 50010-2010 6.2.17（对称配筋近似式 6.2.17-7/-8）
-PASS M3 输出推荐纵筋/箍筋
+PASS M3 控制项带条文号：GB 50010-2010 6.2.21（双向偏压近似式，Nikitin）/ GB 50010-2010 6.2.17（单向偏心受压）
+PASS M3 双向柱按承载力复核，不反算推荐纵筋
+PASS M3 梁输出推荐纵筋/箍筋
 PASS M3 判据存在：gb50010-2010.6.2.10
-PASS M3 判据存在：gb50010-2010.6.2.17
+PASS M3 判据存在：gb50010-2010.6.2.21
 PASS M3 判据存在：gb50010-2010.6.3.4-shear
 PASS M3 判据存在：gb50010-2010.6.3.12-shear
 PASS M3 判据存在：gb50011-2010.6.3.3-xi
@@ -195,8 +197,8 @@ PASS M3 识别地震组合
 PASS M3 柱偏压 γRE=0.75（轴压比<0.15）：0.75
 PASS M3 报告限制含 GB 55008 强制底线
 PASS M3 报告限制说明 D/C 口径
-PASS M3 报告限制含二阶效应未实现
-PASS M3 二阶效应明确 skipped
+PASS M3 报告限制说明体系侧移二阶效应（P-Δ）
+PASS M3 体系侧移二阶效应（P-Δ）明确 skipped
 PASS M4 控制项表 3 行：3
 PASS M4 控制项显示 6.2.17
 PASS M4 控制项显示 6.2.10
@@ -209,8 +211,8 @@ PASS P331 「混凝土 D/C 云图」切到三维 resultColor 视图：resultColo
 PASS P331 三维云图选中 concrete.dc provider：concrete.dc
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：concrete-design-0ct$tmPC.csv
-PASS M4 体系/限制页显示二阶效应提示
+PASS M4 导出 CSV 文件下载：concrete-design-2YV1b6ME.csv
+PASS M4 体系/限制页显示体系侧移二阶效应（P-Δ）提示
 PASS M4 体系/限制页列出裂缝/节点等未验算项
 PASS M4 体系/限制页列出依据与限制
 PASS M4 报告 CSV API 200
@@ -246,10 +248,10 @@ PASS M0 插件管理里出现 concrete-design
 PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"pl
 PASS M5 禁用后 /api/concrete/state 503（无残留路由）
 PASS M5 禁用后基础结构 /api/struct/state 仍正常
-PASS M5 禁用后 Ribbon 无「混凝土」残留
+PASS M5 禁用后「构件设计」下无 concrete.* 命令残留：0
 PASS M5 禁用后右栏无混凝土残留
 PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI
-PASS M5 重新启用后 Ribbon 恢复
+PASS M5 重新启用后 Ribbon 混凝土命令恢复
 PASS M5 重新启用后 sidecar 参数仍在（未污染文档）
 PASS M2 重新启用后无结果时给出可操作状态（不是 500）：409
 PASS 真机 0 pageerror

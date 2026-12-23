@@ -169,8 +169,10 @@
 ## 4. 组件规范
 
 **必须**优先使用 `packages/bio-ui/src/primitives.ts` 的原语：
-`Button`、`IconButton`、`Field`、`TextInput`、`Select`、`Checkbox`、`Switch`、`Card`、
-`Section`、`StatusChip`、`FormRow`、`Toolbar`、`Spacer`。
+`Button`、`IconButton`、`Field`、`TextInput`、`ColorInput`、`Select`、`Checkbox`、`Switch`、
+`Card`、`Section`、`StatusChip`、`FormRow`、`Toolbar`、`Spacer`、`NumberInput`、
+`SearchBox`、`ColorSwatch`、`ColorPalette`、`EmptyState`、`Tooltip`、`Menu`、`Popover`、
+`Tree`、`Table`、`CommandDock`、`PropertyInspector`。完整接口以 `UiPrimitives` 为准。
 新组件先判断能否用原语组合；不能时按 §5/§12 新增到 `bio-ui` 并登记 UI-kit。
 
 ### 4.1 按钮
@@ -401,8 +403,9 @@
 ## 14. 已知缺口（如实记录）
 
 1. ~~没有浅色主题~~ **已解决（P243）**：`tokens.ts` 拆 base + dark/light 两套色板，
-   主题服务支持 dark/light/system、持久化与 matchMedia；3D 视口仍保持固定
-   深色场景（画布不属于 DOM UI，按设计不随主题变化）。
+   主题服务支持 dark/light/system、持久化与 matchMedia；3D 视口默认不随页面
+   主题变化。0.1.9 起另有独立的「设置 → 界面 → 3D 视图」用户级背景设置
+   （页面主题切换仍不自动改视口）。
 2. **没有正式响应式断点**：仅靠栏折叠与滚动；移动/触屏未支持。
 3. **图标没有完整语义清单/尺寸矩阵**；各插件仍有自绘图标。
 4. **无障碍只有基线约定**，没有逐组件的 WCAG 验收矩阵。

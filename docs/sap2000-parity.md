@@ -24,7 +24,7 @@
 | 单元端部释放 | ✅（IR）/ ❌（文档层） | `addFrame3D(..., release_i, release_j)` | IR 每端 6 个独立分量（`ux/uy/uz/rx/ry/rz`，共 12），线性静力 / 模态 / 瞬态支持；禁止两端同名平动/扭转（机构），两端弯曲允许；非线性 / 阶段 / 弧长 / P-Δ 对混合释放 fail-closed。释放端力恒 0，端位移走 `elementEndDisplacements`。**文档层 `StructMember.releases` 与 UI 未落（T4）** |
 | 单元偏心（刚域） | ❌ | 内核缺口 | 影响组合截面形心偏移 |
 | 线性 Link（零长度 6 自由度弹簧） | ✅ | `DocumentLink`（`positions` + `stiffness.k1..k6`）→ 派生 `link` 单元 → `addLink(id,n1,n2,k1..k6)`；全局坐标对角刚度，`k=0` = 该分量不连接 | 同坐标的零长度半刚性节点仍表达不了（派生按坐标容差合并结点，需把两端坐标错开 ~1 mm）；Gap/Hook 等非线性 Link 另行 |
-| 刚性楼板/隔板 | ❌ | `AnalysisAssumptions.rigidDiaphragm` 有字段无实现 | |
+| 刚性楼板/隔板 | ❌ | `AnalysisAssumptions.rigidDiaphragm` 有字段无实现；非阶段模型派生/状态会发出 `rigid-diaphragm-unimplemented` warning（不静默），存在施工阶段且为 true 时校验报错 | |
 | 变截面构件 | ✅ | 派生细分（`taper` 桩号 + `taperSegments`）：同形状插值尺寸后按形状公式算特性；跨形状插值特性并 warning；16 段误差 0.16% |
 | 楼层（Story） | ✅ | `bio-plugin-struct-multistory` | 分组种类 + 层指标 |
 | 荷载样式 / 工况 / 组合 | ✅ | ADR-0020 | 三级 + v1→v2 迁移 |
@@ -72,7 +72,7 @@
 | 模态 | ✅ | `solve_modal_js` 已接通：IR `analysisType` + `supportedAnalysisTypes` + `pick` 双重匹配 |
 | 屈曲 | ✅ | `solve_buckling_js` 已接通（单工况参考荷载；gravity≠0 显式拒绝） |
 | 时程 | ✅ | 文档层已可表达 `timeSeries`（`DocumentLoadCase.timeSeries` + `AnalysisConfig.timeHistory`）→ 派生进 IR → 内核 `solve_transient_js`；真机端到端：常值力 + 临界阻尼末态位移 = Timoshenko 静力解（相对误差 1.1e-9） |
-| 反应谱 | ✅ | `response-spectrum`：适配层在**同一次求解**里先 `solveModal`（频率 / 质量归一化振型 / 参与系数 Γ）再按谱组合；谱由**用户或规范插件给数据**（`ResponseSpectrumSpec.points`，本平台不内置任何规范谱），组合方法 SRSS / CQC / ABS，CQC 用 Der Kiureghian 相关系数（ζ→0 时退化为 SRSS）。阶数按累计质量参与比自动截断（缺省 0.9，未达标只 warning），`maxModes` 显式给出即按其使用。**多方向合成系数由用户给**（如 1.0X+0.3Y+0.3Z；平台不内置规范值；缺省 1.0 并 warning）。结果：逐自由度位移响应（幅值）+ `modesUsed` / `massRatioByDir` / `periodRange` / warnings；工具摘要只给用了多少阶/三向参与比/合成最大位移。**不按荷载组合叠加**（谱代表地面运动，`cases` 为空）。谱外推到端点的周期会 warning（谱数据没覆盖） |
+| 反应谱 | ✅ | `response-spectrum`：适配层在**同一次求解**里先 `solveModal`（频率 / 质量归一化振型 / 参与系数 Γ）再按谱组合；谱由**用户或规范插件给数据**（`ResponseSpectrumSpec.points`，本平台不内置任何规范谱），组合方法 SRSS / CQC / ABS，CQC 用 Der Kiureghian 相关系数（ζ→0 时退化为 SRSS）。阶数按累计质量参与比自动截断（缺省 0.9，未达标只 warning），`maxModes` 显式给出即按其使用；未写 `maxModes` 时继承所引用 `modalCase.numModes`。**多方向合成系数由用户给**（如 1.0X+0.3Y+0.3Z；平台不内置规范值；缺省 1.0 并 warning）。结果：逐自由度位移响应（幅值）+ `modesUsed` / `massRatioByDir` / `periodRange` / warnings；工具摘要只给用了多少阶/三向参与比/合成最大位移。**不按荷载组合叠加**（谱代表地面运动，`cases` 为空）。谱外推到端点的周期会 warning（谱数据没覆盖） |
 | 几何非线性（大位移） | ✅ | `nonlinear-static`：梁柱共旋（`frame3d-corotational`）+ **板/墙共旋 MITC4**（`shell4-corotational`，内核 `addShell4Corotational`）+ Newton。梁柱小位移一致性 6.1e-8、大位移双向误差 1.8e-4/3.1e-4（Bisshopp–Drucker）。**板/墙大位移已支持**：四边简支方板直接受分布压力（`pressure` + 膜荷载，随 λ 与结点力同一条载荷路径），真机 4×4 网格、L=1 m、t=0.01 m、q=100 kPa → `\|δ\|/t=3.69`、10 步收敛、每步 4–9 次迭代；同荷载下线性壳 `\|δ\|/t=14.46`，即**刚度硬化 3.91×**。小荷载极限 `δ/L≈1e-6` 时与线性 `shell4` 位移差 6.4e-15 m（相对 4.4e-9，受内核非线性残差的机器精度地板限制，不是模型差异）。刚体旋转客观性：整板绕任意轴 34°/178° 端力 2e-8 / 6.3e-8 N（相对 ~1e-16）。端力口径与线性壳相同：**全局 24 分量**（4 节点 × 6）、`bases='global'`、`types='shell4-corotational'`。**节点弹簧已进入 Newton 切线/残差**（内核 `ffa6890`），结果含 `springForces`；真机端部弹簧 `δ=P/(k+3EI/L³)` 相对误差 6.3e-10、与等效 Link 模型相对差 0。**自重仍不支持**（内核非线性入口没有重力项，`gravity≠0` 显式拒绝）；**温度不支持**（共旋壳对 `setElementTemperature` 报 NOT_IMPLEMENTED，派生 / IR 校验 / 适配层三层显式拒绝并点名原因）；**梁柱 udl 仍不支持**（共旋梁柱没有 udl 入口；壳的面荷载已支持） |
 | 弧长法 / 后屈曲路径 | ✅ | `arc-length`：共旋单元 + Crisfield 球面弧长，把载荷因子 λ 也当未知量，**能连续跟踪极限点之后**的路径（λ 可下降、甚至反号，不会像力控制那样跳到远分支）。参数 `analysisConfig.arcLength`（maxSteps / maxIter / tolerance / psi）→ IR → 内核 `solve_arc_length`；结果契约是整条路径（`path` 只带 λ 与位移范数）+ 末态。工具摘要只给步骤数/收敛/极限点/末态 λ，**不吐整条路径**。板/墙与 `nonlinear-static` 一样改用**共旋壳**（壳的面荷载按 λ 加载）；无自重/梁柱 udl/温度/释放/非零指定位移（与非线同一套边界）。**节点弹簧已进入弧长切线/残差**（内核 `ffa6890`），末态含 `springForces`。真机：两杆浅拱极限点 λ=0.999978（闭合解，相对误差 2.2e-5），30% 悬臂末态与同 λ 载荷控制相对差 2.3e-12；带弹簧末态 `springForces=k·u`、`reactions=−springForces` |
 | 材料非线性 | ✅ 梁柱集中塑性铰 | `DocumentMember.plasticHinge` → `nonlinear-static` + `frame3d-plastic`（双线性随动硬化，4 个标量铰）；只做**小位移**材料非线性，与共旋/P-Δ 互斥（见 §八）。内核另有 `hex8_j2`/`truss_plastic`，尚未接文档字段。**`arc-length` 下塑性铰被忽略并 warning**（该分析类型不会用塑性铰——弧长入口没有塑性状态量） |
@@ -166,7 +166,7 @@
    - 单向板（`b/a ≥ 2`）保持均布、不切分，`inputHash` 与改造前逐位一致（测试硬编码对拍）；
    - 仍是近似的部分：只支持矩形虚面；屈服线图式固定为 45°（不因梁刚度比调整）；
      梁与虚面边必须共线且只取水平 / 竖向杆件；变截面 + 导荷时每段取段中点截面。
-7. **MPC / 刚性楼板** —— `AnalysisAssumptions.rigidDiaphragm` 有字段无实现
+7. **MPC / 刚性楼板** —— `AnalysisAssumptions.rigidDiaphragm` 有字段无实现；非阶段模型派生/状态给 warning，`stage + true` 显式报错
 8. ~~**施工阶段**~~ ⚠️ **线性 + 非线性已完成**（ADR-0022 T1/T2/T3）：文档 `documentStages`、线性逐阶段增量重解、`struct.run_staged`；`nonlinear-static` + 阶段走内核 `solve_staged_nonlinear`（增量续算 + 单元出生 + 状态跨阶段，femrs 已合并）；悬链线索阶段已支持（fem-rs 0.3.1）。**仍后置**：壳 / MPC / 节点弹簧 / 支座移动 / 体系转换 / 拆除的阶段化（内核 `NOT_IMPLEMENTED`，显式拒绝并给出改法）、龄期/徐变（ADR-0022 §四）；阶段端力仅单阶段 / 全悬链线索多阶段映射（含 u_act 单元的多阶段暂缺）
 
 > 判断标准：**每项都要有可对拍的数值验证**（解析解、标准算例或商业软件结果），

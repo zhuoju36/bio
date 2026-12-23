@@ -17,7 +17,7 @@
 | 单元 | 梁/柱、shell3/4（墙板）、共旋壳、plate/membrane、solid；筒体/墙可用壳 |
 | 荷载 | 节点/线/面/温度/应变/强制位移；**无风荷载生成、无地震作用生成**（反应谱由用户给数据） |
 | 导荷 | **无**：楼面荷载到梁/墙的折算需手工 |
-| 刚性楼板 | `analysisConfig.assumptions.rigidDiaphragm` 旗标存在，**无自动 MPC 生成** |
+| 刚性楼板 | `analysisConfig.assumptions.rigidDiaphragm` 旗标存在，**无自动 MPC 生成**；非阶段模型派生/状态给出 `rigid-diaphragm-unimplemented` warning，阶段 + true 报错 |
 | 施工模拟 | 阶段（活动集增长）可做逐层施工；无收缩徐变 |
 | 配筋/出图/计算书 | 无 |
 

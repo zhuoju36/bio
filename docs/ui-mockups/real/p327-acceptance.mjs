@@ -6,10 +6,10 @@
  *
  * 自起演示服务（端口 5437，隔离 /tmp/p327-*，BIO_PROFILE=struct，真 femrs wasm）：
  *
- *  ① M0：独立 Ribbon「混凝土」、7 条命令（P334 移除范围与限制）、客户端模块可加载；
+ *  ① M0：组合 Ribbon「构件设计」下的 7 条混凝土命令（P334 移除范围与限制）、客户端模块可加载；
  *  ② M1：首选项/设计组/构件覆盖项 UI 与 API 保存、重开、继承表、恢复；
  *  ③ M2/M3：打开 `concrete-frame` 夹具 → 求解 → 运行验算；站/组合/判据/
- *     GB 50010 公式（6.2.10、6.2.17、6.3.4、6.3.12）与 D/C；
+ *     GB 50010 公式（6.2.10、6.2.17、6.2.21、6.2.3/6.2.4、6.3.4、6.3.12）与 D/C；
  *  ④ M4：结果对话框控制项/结果表/D-C 统计/导出 CSV/MD/HTML
  *     （P333 起打开不取数、点「查询」才加载，无 D/C 云图页签）；
  *  ⑤ M5：AI 工具（11 条，无运行验算）、只读/写盘确认、手册已登记；
@@ -182,31 +182,31 @@ page.on('console', (message) => {
 try {
   await startServer()
 
-  /* ── M0：独立 Ribbon + 客户端模块 ─────────────────────────── */
-  await page.goto(BASE, { waitUntil: 'domcontentloaded' })
+  /* ── M0：组合 Ribbon「构件设计」 + 客户端模块 ─────────────── */
+  // 「构件设计」是文档级页签：先打开夹具，组合页签才会出现。
+  await page.goto(`${BASE}?workspace=concrete-frame`, { waitUntil: 'domcontentloaded' })
   await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').count()) > 0, '外壳就绪')
   await waitUntil(
-    async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('混凝土'),
-    '混凝土页签加载',
+    async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('构件设计'),
+    '构件设计页签加载',
     30000,
   )
   const tabs = await page.locator('.bio-shell-ribbon-tab').allTextContents()
-  expect(tabs.includes('混凝土'), 'M0 独立 Ribbon「混凝土」存在', tabs.join(' / '))
-  const concreteTabIndex = tabs.indexOf('混凝土')
-  const steelTabIndex = tabs.indexOf('钢结构')
+  expect(tabs.includes('构件设计'), 'M0 Ribbon「构件设计」存在', tabs.join(' / '))
+  const designTabIndex = tabs.indexOf('构件设计')
   expect(
-    concreteTabIndex === tabs.length - 1 && steelTabIndex === tabs.length - 2,
-    'M0 页签顺序：钢结构 → 混凝土（混凝土最后）',
+    designTabIndex === tabs.length - 1,
+    'M0 页签顺序：构件设计为最后一个专业页签',
     tabs.join(' / '),
   )
 
-  await page.locator('.bio-shell-ribbon-tab', { hasText: '混凝土' }).click()
+  await page.locator('.bio-shell-ribbon-tab', { hasText: '构件设计' }).click()
   await wait(300)
   await page.screenshot({ path: resolve(HERE, 'p327-ribbon.png') })
   const commandIds = await page
     .locator('.bio-shell-ribbon-button[data-command^="concrete."]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
-  expect(commandIds.length === 7, 'M0 独立页签 7 条命令（P334 移除「范围与限制」）', commandIds.join(','))
+  expect(commandIds.length === 7, 'M0 构件设计页签 7 条命令（P334 移除「范围与限制」）', commandIds.join(','))
   for (const id of [
     'concrete.preferences',
     'concrete.groups',
@@ -236,12 +236,12 @@ try {
   // 与下拉最终触发的 selectWorkspace 是同一条宿主路径。
   await page.goto(`${BASE}?workspace=concrete-frame`, { waitUntil: 'domcontentloaded' })
   await waitUntil(
-    async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('混凝土'),
-    '切到混凝土夹具后页签恢复',
+    async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('构件设计'),
+    '切到混凝土夹具后构件设计页签恢复',
     60000,
   )
-  // URL 切换会整页重载（与下拉的 selectWorkspace 不同），重新选中混凝土页签。
-  await page.locator('.bio-shell-ribbon-tab', { hasText: '混凝土' }).click()
+  // URL 切换会整页重载（与下拉的 selectWorkspace 不同），重新选中构件设计页签。
+  await page.locator('.bio-shell-ribbon-tab', { hasText: '构件设计' }).click()
   await wait(300)
   await waitUntil(async () => {
     const state = await concreteState()
@@ -260,9 +260,9 @@ try {
 
   await page.locator('.bio-shell-ribbon-button[data-command="concrete.preferences"]').click()
   await waitUntil(async () => (await page.locator('.bio-concrete-dialog').count()) === 1, '首选项对话框')
-  expect((await page.locator('.bio-concrete-field').count()) >= 14, 'M1 首选项表单字段 ≥14')
+  expect((await page.locator('.bio-concrete-dialog .bio-form-row').count()) >= 14, 'M1 首选项表单字段 ≥14')
   await page.screenshot({ path: resolve(HERE, 'p327-preferences.png') })
-  const coverField = page.locator('.bio-concrete-field', { hasText: '保护层' }).locator('input')
+  const coverField = page.locator('.bio-concrete-dialog input[aria-label="保护层"]')
   await coverField.fill('30')
   await page.getByRole('button', { name: '保存' }).click()
   await waitUntil(async () => (await page.locator('.bio-concrete-dialog').count()) === 0, '保存首选项')
@@ -286,6 +286,8 @@ try {
   await groupDialog.locator('.bio-concrete-section tbody input[type=checkbox]').first().check()
   await groupDialog.getByRole('button', { name: '保存设计组' }).click()
   await waitUntil(async () => ((await concreteState()).groups ?? []).some((group) => group.id === 'g-ui'), '设计组保存')
+  // 保存后保持对话框打开，便于继续编辑；显式关闭再继续后续覆盖项流程。
+  await groupDialog.getByRole('button', { name: '关闭', exact: true }).click()
   await waitUntil(async () => (await page.locator('.bio-concrete-dialog').count()) === 0, '设计组对话框关闭')
   const groupState = await concreteState()
   expect(groupState.groups.length === 1, 'M1 设计组保存')
@@ -358,7 +360,7 @@ try {
     await page.keyboard.press('Escape')
     await wait(200)
   }
-  await page.locator('.bio-shell-ribbon-tab', { hasText: '混凝土' }).click()
+  await page.locator('.bio-shell-ribbon-tab', { hasText: '构件设计' }).click()
   const concreteRunButton = page.locator('.bio-shell-ribbon-button[data-command="concrete.run"]')
   await waitUntil(async () => (await concreteRunButton.getAttribute('aria-disabled')) === 'false', '求解后运行验算可用', 30000)
   await concreteRunButton.click()
@@ -387,7 +389,7 @@ try {
   expect(runState.result.combinations.length === 2, 'M2 组合包络 2 条组合')
   expect(runState.result.summary.failCount === 0, 'M2 二级抗震下 378 条判据全部通过', String(runState.result.summary.failCount))
   expect(runState.result.summary.checkCount === 378, 'M2 判据条数 378（3×7×2×9）', String(runState.result.summary.checkCount))
-  expect(Math.abs(runState.result.summary.maxDc - 0.356043) < 0.001, 'M2 最大 D/C≈0.3560（真实求解）', String(runState.result.summary.maxDc))
+  expect(Math.abs(runState.result.summary.maxDc - 0.359217) < 0.001, 'M2 最大 D/C≈0.3592（真实求解）', String(runState.result.summary.maxDc))
   const column1 = runState.result.members.find((member) => member.memberId === 1)
   const beam = runState.result.members.find((member) => member.memberId === 3)
   expect(column1?.role === 'column' && beam?.role === 'beam', 'M2 构件角色：柱/梁识别正确')
@@ -395,10 +397,11 @@ try {
   expect(Math.abs(beam.rhoMin - 0.3) < 1e-9, 'M2 二级抗震梁支座 ρmin=0.3%', String(beam.rhoMin))
   expect(beam.rhoMax === 2.5, 'M2 抗震梁 ρmax=2.5%', String(beam.rhoMax))
   expect(column1.rhoMax === 5, 'M2 抗震柱 ρmax=5%', String(column1.rhoMax))
-  expect(column1.governing?.checkId === 'gb50010-2010.6.2.17', 'M3 柱由 GB 50010-2010 6.2.17 控制', String(column1.governing?.checkId))
+  expect(column1.governing?.checkId === 'gb50010-2010.6.2.21', 'M3 双向偏压柱由 GB 50010-2010 6.2.21 控制', String(column1.governing?.checkId))
   expect(beam.governing?.checkId === 'gb50010-2010.6.2.10', 'M3 梁由 GB 50010-2010 6.2.10 控制', String(beam.governing?.checkId))
-  expect(column1.governing?.provision.includes('GB 50010-2010 6.2.17'), 'M3 控制项带条文号', column1.governing?.provision)
-  expect(column1.longitudinalBars !== null && beam.stirrups !== null, 'M3 输出推荐纵筋/箍筋')
+  expect(column1.governing?.provision.includes('GB 50010-2010 6.2.21'), 'M3 控制项带条文号', column1.governing?.provision)
+  expect(column1.longitudinalBars === null, 'M3 双向柱按承载力复核，不反算推荐纵筋')
+  expect(beam.longitudinalBars !== null && beam.stirrups !== null, 'M3 梁输出推荐纵筋/箍筋')
   const allCheckIds = new Set()
   for (const member of runState.result.members) {
     for (const station of member.stations) {
@@ -409,7 +412,7 @@ try {
   }
   for (const id of [
     'gb50010-2010.6.2.10',
-    'gb50010-2010.6.2.17',
+    'gb50010-2010.6.2.21',
     'gb50010-2010.6.3.4-shear',
     'gb50010-2010.6.3.12-shear',
     'gb50011-2010.6.3.3-xi',
@@ -423,8 +426,8 @@ try {
   expect(seismicCombo.gammaRE === 0.75, 'M3 柱偏压 γRE=0.75（轴压比<0.15）', String(seismicCombo.gammaRE))
   expect(runState.result.notes.some((note) => note.includes('GB 55008-2021')), 'M3 报告限制含 GB 55008 强制底线')
   expect(runState.result.notes.some((note) => note.includes('D/C 口径')), 'M3 报告限制说明 D/C 口径')
-  expect(runState.result.notes.some((note) => note.includes('二阶效应')), 'M3 报告限制含二阶效应未实现')
-  expect(runState.result.systemChecks.some((check) => check.id === 'concrete.system.second-order' && check.status === 'skipped'), 'M3 二阶效应明确 skipped')
+  expect(runState.result.notes.some((note) => note.includes('二阶效应')), 'M3 报告限制说明体系侧移二阶效应（P-Δ）')
+  expect(runState.result.systemChecks.some((check) => check.id === 'concrete.system.second-order' && check.status === 'skipped'), 'M3 体系侧移二阶效应（P-Δ）明确 skipped')
 
   /* ── M4：面板控制项 / 结果表 / 云图 / 导出 ─────────────── */
   // P333 起 `concrete.results` 打开**默认停在「控制项」**（运行验算不自动弹任何结果）。
@@ -501,7 +504,7 @@ try {
   // 结果视图根节点与「体系/限制」内容都带 .bio-concrete-panel，取最后一个避免
   // strict-mode 多元素歧义。
   const systemText = await page.locator('.bio-concrete-dialog .bio-concrete-panel').last().innerText()
-  expect(systemText.includes('二阶效应'), 'M4 体系/限制页显示二阶效应提示')
+  expect(systemText.includes('二阶效应'), 'M4 体系/限制页显示体系侧移二阶效应（P-Δ）提示')
   expect(systemText.includes('裂缝宽度') && systemText.includes('节点/连接'), 'M4 体系/限制页列出裂缝/节点等未验算项')
   expect(systemText.includes('依据与限制'), 'M4 体系/限制页列出依据与限制')
   await page.locator('.bio-concrete-dialog').getByRole('button', { name: '关闭', exact: true }).last().click()
@@ -573,10 +576,21 @@ try {
   await wait(800)
   expect((await getJson('/api/concrete/state')).status === 503, 'M5 禁用后 /api/concrete/state 503（无残留路由）')
   expect((await structState()) !== null, 'M5 禁用后基础结构 /api/struct/state 仍正常')
-  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.goto(`${BASE}?workspace=concrete-frame`, { waitUntil: 'domcontentloaded' })
   await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').count()) > 0, '禁用后页面加载')
-  const tabsAfterDisable = await page.locator('.bio-shell-ribbon-tab').allTextContents()
-  expect(!tabsAfterDisable.includes('混凝土'), 'M5 禁用后 Ribbon 无「混凝土」残留')
+  const designTabAfterDisable = page.locator('.bio-shell-ribbon-tab', { hasText: '构件设计' })
+  if ((await designTabAfterDisable.count()) > 0) {
+    await designTabAfterDisable.click()
+    await wait(300)
+  }
+  const concreteCommandsAfterDisable = await page
+    .locator('.bio-shell-ribbon-button[data-command^="concrete."]')
+    .count()
+  expect(
+    concreteCommandsAfterDisable === 0,
+    'M5 禁用后「构件设计」下无 concrete.* 命令残留',
+    String(concreteCommandsAfterDisable),
+  )
   const rightTabsAfterDisable = await page.locator('.bio-slot-right .bio-tab').allTextContents()
   expect(!rightTabsAfterDisable.some((text) => text.includes('混凝土')), 'M5 禁用后右栏无混凝土残留', rightTabsAfterDisable.join(' / '))
   let enabled = await postJson('/api/plugins/toggle', {
@@ -600,10 +614,12 @@ try {
       response.json.plugins.some((plugin) => plugin.id === 'bio-plugin-concrete-design' && plugin.enabled === true)
     )
   }, '插件重新启用')
-  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.goto(`${BASE}?workspace=concrete-frame`, { waitUntil: 'domcontentloaded' })
   await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').count()) > 0, '重新启用后页面加载')
-  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('混凝土'), '重新启用后页签恢复')
-  expect((await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('混凝土'), 'M5 重新启用后 Ribbon 恢复')
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('构件设计'), '重新启用后构件设计页签恢复')
+  await page.locator('.bio-shell-ribbon-tab', { hasText: '构件设计' }).click()
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-button[data-command^="concrete."]').count()) === 7, 'M5 重新启用后混凝土命令恢复')
+  expect((await page.locator('.bio-shell-ribbon-button[data-command^="concrete."]').count()) === 7, 'M5 重新启用后 Ribbon 混凝土命令恢复')
   const sidecarText = readFileSync(sidecarFile, 'utf8')
   expect(sidecarText.includes('"formatVersion": 1'), 'M5 重新启用后 sidecar 参数仍在（未污染文档）')
 

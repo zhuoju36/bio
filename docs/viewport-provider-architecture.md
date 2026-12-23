@@ -164,7 +164,9 @@ unmount()
 4. **toast / 右键菜单**仍由视口直接用内核 `createOverlayHost`（不是领域
    OverlayProvider）；它们是交互回执，不是结果/荷载内容。
 5. **灯光/背景/坐标轴 gizmo/工作平面网格/剖切**仍由视口直接建；网格/剖切走
-   内核模块，但生命周期不经过 provider。
+   内核模块，但生命周期不经过 provider。0.1.9 起视口背景颜色另由
+   `bio-viewport` 的用户级偏好/controller 驱动（CAD3D / 结构 / BIM 接入），
+   但仍是在视口设置背景，不经过 provider，因此不改变此边界。
 6. **选中高亮胖线层**（`selectionGlowLayer`）直接挂 `scene`，由视口管理。
 
 这些残留都在真机回归里被覆盖（结果/荷载/选择/隐藏/色条/网格/预设/fit）。

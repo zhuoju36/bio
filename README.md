@@ -1,13 +1,13 @@
 # BiO —— AI 驱动、开源免费的组合式工程设计平台
 
-> **打破封闭壁垒，让AI真正接入工程设计** — 基于Cordis，将 **3D NURBS/B-Rep 建模、2D CAD 制图、Rust/WASM 结构有限元与 266 工具原生 AI 助手** 装配为一套热插拔工作台。Building in One，让工程设计中的任何专业人士都可以拥有自己的专属AI助理。
+> **打破封闭壁垒，让AI真正接入工程设计** — 基于Cordis，将 **3D NURBS/B-Rep 建模、2D CAD 制图、Rust/WASM 结构有限元与 341 工具原生 AI 助手** 装配为一套热插拔工作台。Building in One，让工程设计中的任何专业人士都可以拥有自己的专属AI助理。
 
 **中文** | [English](README.en.md) · [官方网站](https://building-in-one.com/zh/) · [使用手册](https://building-in-one.com/zh/guide/getting-started) · [插件市场](https://building-in-one.com/zh/plugins)
 
 [![npm](https://img.shields.io/npm/v/@building-in-one/bio?color=cb3837&label=npm)](https://www.npmjs.com/package/@building-in-one/bio)
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D24%20LTS-brightgreen)]()
-[![ai-tools](https://img.shields.io/badge/AI%20tools-266%20registered-informational)](docs/ai-tools/index.md)
+[![ai-tools](https://img.shields.io/badge/AI%20tools-341%20registered-informational)](docs/ai-tools/index.md)
 [![coverage](https://img.shields.io/badge/coverage-90.3%25-yellowgreen)](docs/coverage.md)
 
 <p align="center">
@@ -89,10 +89,11 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
 
 | 领域 | 已交付能力 |
 |---|---|
-| **原生 AI 助手** | **266 条工具 / 16 篇手册**；按 Profile 注入专业规则包；DeepSeek / Kimi 流式适配；KV-Cache 前缀冻结、`<untrusted_context>` 防注入、`/compact` 语义压缩、`/plan` 审阅与一键「撤销本轮」 |
+| **原生 AI 助手** | **341 条工具 / 23 篇手册**；按 Profile 注入专业规则包；DeepSeek / Kimi 流式适配；KV-Cache 前缀冻结、`<untrusted_context>` 防注入、`/compact` 语义压缩、`/plan` 审阅与一键「撤销本轮」 |
 | **插件与自更新体系** | 内置版本检查/一键升级/快照回滚、外部用户插件安装/更新/卸载、`bio plugin` CLI 与设置页按需「发现插件」目录 |
 | **二维 CAD 制图** | `bio-draft` + `draft-rs`（WASM）：曲线/圆/弧/多段线/填充、对象捕捉、交点打断、窗口/交叉框选、图层行内编辑、DXF 导入导出 |
 | **三维 CAD / 网格 / SDF** | OCCT WASM（与可选原生 OCCT 7.9.1 Sidecar）、NURBS / B-Rep 布尔与抽壳/混接/偏移、Gumball、Manifold 网格布尔与 QuadRemesh、libfive SDF、`STEP / IGES / .3dm / glTF` 交换 |
+| **三维视口** | CAD3D / 结构 / BIM 共用用户级背景颜色设置（默认 / 自定义、预设 / 取色器 / hex、即时生效）；浅色背景自动切换图例与 HUD 的明暗对比度，网格 / 坐标轴保留原配色；偏好仅存本机，不写项目文档 |
 | **结构建模与有限元** | 线性静力、重力、模态、屈曲、反应谱、时程、几何非线性、弧长法、P-Δ、线性/非线性施工阶段；桁架/框架（含变截面）/壳/索/体块单元；全局单位换算、解析内力图与结果持久化 |
 | **结构规范设计插件** | **钢结构**（`bio-plugin-steel-design`，GB 50017 / JGJ 99）、**混凝土**（`bio-plugin-concrete-design`，GB 50010 / GB 55008 / GB/T 50011 / JGJ 3）、**铝合金**（`bio-plugin-aluminum-design`，GB 50429）与 **木结构**（`bio-plugin-timber-design`，GB 50005）：设计组、覆盖项、3D D/C 利用率云图及 CSV/Markdown/HTML 报告 |
 
@@ -105,7 +106,7 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
 ```mermaid
 flowchart TB
   UI["工作台 UI (@building-in-one/bio-ui)"] --> Host
-  AI["原生 AI 助手 (266 Tools · Undo 对账)"] --> SDK
+  AI["原生 AI 助手 (341 Tools · Undo 对账)"] --> SDK
   Plugins["专业与外部插件 (CAD / 3D / Struct / Steel / Concrete / 社区插件)"] --> SDK["@building-in-one/bio-sdk"]
   SDK --> Host["Cordis 宿主与运行时 (bio-host · bio-settings · bio-updater)"]
   Host --> Core["零依赖契约层 (bio-core · bio-geo · bio-draft · bio-struct-analysis)"]
@@ -123,7 +124,7 @@ pnpm install            # 需要 Node.js ≥ 24 LTS 与 pnpm ≥ 11
 pnpm run build          # 全量构建 TS 包与演示服务端产物
 pnpm run typecheck      # 严格类型检查 + 品牌/术语/原语/打包边界校验
 pnpm test               # 运行全量单元测试
-pnpm run check:ai-tools # 校验 AI 工具手册与注册表（266 工具 / 16 主题）
+pnpm run check:ai-tools # 校验 AI 工具手册与注册表（341 工具 / 23 主题）
 pnpm run check:legal    # 校验开源许可、第三方声明与发布边界
 
 pnpm run demo:web       # 启动本地工作台服务 → http://127.0.0.1:5199
@@ -171,7 +172,7 @@ bio/
         ├── bio-plugin-steel-design / concrete-design / aluminum-design / timber-design ← 钢结构、混凝土、铝合金与木结构规范验算及 3D D/C 云图
         ├── bio-plugin-library-cn / norm-cn           ← 中国材料/截面库与抗震规范验算
         ├── bio-plugin-files                          ← 只读工作区文件树浏览器
-        └── bio-plugin-ai                             ← 原生 AI 助手（266 工具与 KV-Cache Harness）
+        └── bio-plugin-ai                             ← 原生 AI 助手（341 工具与 KV-Cache Harness）
 ```
 
 </details>
@@ -187,7 +188,7 @@ bio/
 | **P3** | IFC 交换框架：Profile + IDS + 投影器 + CI 校验 | ⬜ |
 | **P4** | 协调层落地：空间索引 + 跨专业 Checker | ⬜ |
 | **P5** | 渲染出图 + 智能体起草计算书 + 端到端演示 | 🟡 进行中 |
-| **P6–P10+** | DXF / `.s2k` / `.3dm` / glTF / STEP 交换、钢与混凝土规范插件、3D CAD（OCCT WASM + Sidecar）、`bio-ui` 原语与模式组件、AI 266 工具集、自更新与外部插件生态 | ✅ 已交付 |
+| **P6–P10+** | DXF / `.s2k` / `.3dm` / glTF / STEP 交换、钢与混凝土规范插件、3D CAD（OCCT WASM + Sidecar）、`bio-ui` 原语与模式组件、AI 341 工具集、自更新与外部插件生态 | ✅ 已交付 |
 
 完整架构与真机 Chromium 验收日志见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 与 [`docs/ui-mockups/real/`](docs/ui-mockups/real/)。
 

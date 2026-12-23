@@ -1480,8 +1480,8 @@ export function systemChecks(): readonly ConcreteCheckResult[] {
   return [
     skipped(
       'concrete.system.second-order',
-      '二阶效应（P-δ / P-Δ）',
-      'GB 50010-2010 6.2.3 / 6.2.4',
+      '体系侧移二阶效应（P-Δ）',
+      'GB 50010-2010 附录 B',
       '构件偏心受压的 P-δ 二阶效应已按 6.2.3/6.2.4 的 Cm-ηns 在构件级考虑，' +
         '放大系数与一阶内力见各站 6.2.17/6.2.21 判据的 inputs.secondOrder；' +
         '体系侧移二阶效应（P-Δ，附录 B）需要整体二阶分析，本插件不做，此条保留为体系级提示。',
