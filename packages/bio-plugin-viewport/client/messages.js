@@ -18,7 +18,7 @@ export const viewportMessages = {
     // ── 背景颜色 ───────────────────────────────────────────────
     'viewport.settings.background.title': '背景颜色',
     'viewport.settings.background.description':
-      '用户级设置，跟随所有 3D 视图；浅色背景会自动调整网格、坐标轴、图例与 HUD 的对比度。',
+      '用户级设置，跟随所有 3D 视图；浅色背景会自动调整图例与 HUD 的对比度，网格和坐标轴保持原有配色。',
     'viewport.settings.background.mode': '背景模式',
     'viewport.settings.background.mode.default': '保留各视图默认',
     'viewport.settings.background.mode.custom': '自定义颜色',
@@ -53,7 +53,7 @@ export const viewportMessages = {
 
     'viewport.settings.background.title': 'Background color',
     'viewport.settings.background.description':
-      'A user-level setting that follows every 3D view. Light backgrounds automatically adjust grid, axes, legend, and HUD contrast.',
+      'A user-level setting that follows every 3D view. Light backgrounds automatically adjust legend and HUD contrast; grid and axes keep their existing colors.',
     'viewport.settings.background.mode': 'Background mode',
     'viewport.settings.background.mode.default': 'Keep each view’s default',
     'viewport.settings.background.mode.custom': 'Custom color',
