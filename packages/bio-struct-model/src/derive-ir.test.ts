@@ -187,14 +187,14 @@ function nodeAt(result: DerivationResult, member: number, end: 'i' | 'j'): numbe
   return node
 }
 
-/** femrs 的单元能力声明：qy/qz 两个横向均布分量。 */
+/** femrs 的单元能力声明：qx/qy/qz 三个局部平动分量。 */
 function femrsRegistry(): ElementTypeRegistry {
   const registry = new ElementTypeRegistry()
   registry.register({
     id: 'frame3d',
     nodeCount: 2,
     loadComponents: 6,
-    supportedLoadComponents: [1, 2],
+    supportedLoadComponents: [0, 1, 2],
     // 与 femrs 适配层的真实声明保持一致：截面特性有两条来源
     // （properties.A/Iu/Iv/J 或矩形 b/h），二选一由适配层判定，
     // 因此 requiredProps 只声明一定需要的键（T4c）。

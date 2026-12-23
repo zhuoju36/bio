@@ -5730,19 +5730,17 @@ function lineLoadOnBeam(direction: LoadDirection): StructModel {
   }
 }
 
-test('local-u 线荷载在派生层显式失败（不等 IR 校验的 element-load-component-unsupported）', () => {
-  assert.throws(
-    () => deriveAnalysisModel(lineLoadOnBeam('local-u')),
-    (error: unknown) => {
-      assert.ok(error instanceof Error)
-      assert.match(error.message, /^line-load-axial-unsupported:/)
-      assert.match(error.message, /沿杆轴/)
-      assert.match(error.message, /frame3d 声明 \[1, 2\]/)
-      assert.match(error.message, /element-load-component-unsupported/)
-      assert.match(error.message, /等效结点力/)
-      assert.match(error.message, /local-v \/ local-w/)
-      return true
-    },
+test('local-u 线荷载在 frame3d 声明分量 0 后正常派生（q1/q2 写进 components/ramp[0]）', () => {
+  const result = deriveAnalysisModel(lineLoadOnBeam('local-u'))
+  assert.deepEqual(
+    result.model.cases?.[0]?.elementLoads?.[0]?.components,
+    [-8000, 0, 0, 0, 0, 0],
+    'local-u 落到分量 0（轴向）',
+  )
+  assert.equal(
+    result.model.cases?.[0]?.elementLoads?.[0]?.ramp,
+    undefined,
+    '未给 q2 时为均布，不写 ramp',
   )
 })
 

@@ -4209,16 +4209,16 @@ export class FemrsSolver implements StructSolverService {
   /**
    * 建模：结点与单元。
    *
-   * ⚠️ **frame3d 的单元均布荷载必须在这一步传入**：femrs 的 `addFrame3D` 是
-   * `udlY/udlZ` 的唯一入口（`femrs/crates/fem-wasm/src/lib.rs`）；两端集度不同的
-   * **梯形荷载**则在 `addFrame3D` 之后补调 `setFrameLoad(id, "y"|"z", q1, q2)`
-   * （内核要求单元先存在）。因此每个 frame3d 仍然**只调用一次** `addFrame3D`，
-   * 把均布部分与释放作为这一次调用的参数带上，再按需覆盖为梯形。
+   * ⚠️ **frame3d 的横向均布荷载在 `addFrame3D` 传入**（`udlY/udlZ` 是它的入口）；
+   * 轴向分布（无论均布）与横向梯形/三角形则在 `addFrame3D` 之后调用
+   * `setFrameLoad(id, "x"|"y"|"z", q1, q2)`（内核要求单元先存在）。因此每个
+   * frame3d 仍然**只调用一次** `addFrame3D`，横向均布与释放走该次调用，再按需补
+   * `setFrameLoad`。
    * 同一单元同方向的多条 IR 荷载已在 {@link elementDistributedLoadByElement}
    * 按两端叠加——`setFrameLoad` 是覆盖语义，不能依赖它累加。
    *
-   * ⚠️ 梯形荷载只可能落在 `frame3d` 上（IR 校验按类型拒绝其它单元），
-   * 所以 `setFrameLoad` 只在这个分支调用；旧 femrs 产物没有该入口时**显式失败**，
+   * ⚠️ 共旋/塑性铰框架没有内核 udl 入口，走 `frameDeadLoadOf` 折算；本分支的
+   * `setFrameLoad` 只服务线性 `frame3d`。旧 femrs 产物没有该入口时**显式失败**，
    * 不静默退化成均布（那会给出跨内弯矩偏小的"正常"结果）。
    *
    * 壳单元（`shell4`）的**面荷载分两处传入**：法向压力走 `addShell4` 尾部的
@@ -4654,9 +4654,8 @@ export class FemrsSolver implements StructSolverService {
           releaseI,
           releaseJ,
         )
-        // 梯形 / 三角形：`setFrameLoad` 在单元加入模型**之后**调用，且会覆盖该
-        // 方向此前由 addFrame3D 设的 udl——所以只对"两端不同"的方向调用。
-        // 两端相同（均布）时保持上面 addFrame3D 的参数，与改造前逐位一致。
+        // 轴向（无论均布）与横向梯形/三角形：`setFrameLoad` 在单元加入模型
+        // **之后**调用；横向均布仍由上面的 addFrame3D 传，与改造前逐位一致。
         applyRampLoads(femrsModel, element.id, distributed)
         continue
       }
@@ -6891,14 +6890,16 @@ export class FemrsSolver implements StructSolverService {
 }
 
 /**
- * 一个单元在本工况下的局部横向**分布**荷载（N/m），按两端给集度。
+ * 一个单元在本工况下的局部轴向/横向**分布**荷载（N/m），按两端给集度。
  *
- * 约定与 IR 一致：`y1/z1` 是 **i 端**（`nodes[0]`）集度、`y2/z2` 是 **j 端**
- * （`nodes[1]`）集度，中间线性变化。`y1 === y2`（且 `z1 === z2`）就是均布荷载，
- * 走 `addFrame3D` 的 `udlY/udlZ` 入口（与改造前逐位一致）；任一端不同则必须
- * 在单元加入模型后调用 `setFrameLoad` 设置该方向的梯形荷载。
+ * 约定与 IR 一致：`x1/y1/z1` 是 **i 端**（`nodes[0]`）集度、`x2/y2/z2` 是
+ * **j 端**（`nodes[1]`）集度，中间线性变化。横向均布走 `addFrame3D` 的
+ * `udlY/udlZ` 入口（与改造前逐位一致）；轴向（无论均布）以及任一端不同的横向
+ * 分量必须在单元加入模型后调用 `setFrameLoad`。
  */
 interface ElementDistributedLoad {
+  x1: number
+  x2: number
   y1: number
   y2: number
   z1: number
@@ -6926,10 +6927,9 @@ interface FrameDeadLoad {
  * 分布荷载 → **参考构形上的 Hermite 一致节点荷载**（局部 12 元量）。
  *
  * 与内核 `Frame3D::local_consistent_load` **逐项相同**（均布分支也逐位一致）：
+ *  - 局部 x（轴向）：`f[0]=L(2x1+x2)/6`、`f[6]=L(x1+2x2)/6`（无端弯矩）；
  *  - 局部 y（绕 z 弯曲，`rz = dv/ds`）：`f[1]=v1, f[5]=t1, f[7]=v2, f[11]=t2`；
  *  - 局部 z（绕 y 弯曲，`ry = −dw/ds`）：`f[2]=w1, f[4]=−a1, f[8]=w2, f[10]=−a2`；
- *  - 轴向 qx 不在这里：`frame3d` / 共旋单元都只声明了 y/z 两个横向分量
- *    （`supportedLoadComponents: [1, 2]`），qx 由 IR 校验机械拒绝。
  *
  * ## 为什么用"参考构形一次算好"的死荷载
  *
@@ -6958,6 +6958,14 @@ function frameDeadLoadOf(
     )
   }
   const local = new Array<number>(12).fill(0)
+  // 局部 x（轴向）：线性端度一致节点力；均布时走 qL/2 的旧分支。
+  if (distributed.x1 === distributed.x2) {
+    local[0] = (distributed.x1 * length) / 2
+    local[6] = (distributed.x1 * length) / 2
+  } else {
+    local[0] = (length * (2 * distributed.x1 + distributed.x2)) / 6
+    local[6] = (length * (distributed.x1 + 2 * distributed.x2)) / 6
+  }
   // 局部 y：绕 z 弯曲（rz = dv/ds）
   const [v1, t1, v2, t2] = trapezoidHermite(distributed.y1, distributed.y2, length)
   local[1] = v1
@@ -9462,28 +9470,29 @@ function elementEndDisplacementsOf(
 }
 
 /**
- * 把本工况的单元荷载按单元汇总成 femrs 的两端集度（`y1/y2`、`z1/z2`）。
+ * 把本工况的单元荷载按单元汇总成 femrs 的两端集度（`x1/x2`、`y1/y2`、`z1/z2`）。
  *
  * IR 的 `ElementLoad.components` 对 frame3d 是
  * `[qx, qy, qz, mx, my, mz]`（**局部**坐标，力 N/m、力矩 N·m/m），可选的
  * `ramp` 是同一分量在 **j 端**（`nodes[1]`）的集度；缺省 `ramp` = 均布。
  *
  * femrs 的两条入口：
- *  - `addFrame3D(..., udlY, udlZ)`：**均布**横向荷载；
- *  - `setFrameLoad(id, "y"|"z", q1, q2)`：**两端集度**（梯形 / 三角形），必须在
+ *  - `addFrame3D(..., udlY, udlZ)`：**均布**横向荷载（没有轴向参数）；
+ *  - `setFrameLoad(id, "x"|"y"|"z", q1, q2)`：**两端集度**（梯形 / 三角形），必须在
  *    单元加入模型**之后**调用，且重复调用会覆盖同方向此前的设置（含 udl）。
  *
  * 因此这里把同一单元的**多条** `ElementLoad` 先按两端分别叠加（IR 契约规定的
  * 合并规则：均布 + 梯形仍是梯形、两端各自相加），再交给适配层：
- *  - 均布分量（`q1 == q2`）走 `addFrame3D` 的 udl，与改造前逐位一致；
- *  - 任一端不同的分量在 `addFrame3D` 之后补一次 `setFrameLoad`。
+ *  - 横向均布分量（`q1 == q2`）走 `addFrame3D` 的 udl，与改造前逐位一致；
+ *  - 轴向分量（无论均布与否）与任一端不同的横向分量在 `addFrame3D` 之后调用
+ *    `setFrameLoad`（`x` 没有 add 位置的参数）。
  *
  * 不能依赖内核累加：`setFrameLoad` 是**覆盖**语义（内核事实），后一条梯形荷载
  * 会把前一条同方向的分布荷载抹掉。这就是"合并必须发生在适配层"的原因。
  *
- * `qy` / `qz` 是本适配层在注册单元类型时声明的支持范围
- * （`supportedLoadComponents: [1, 2]`，见构造函数）；其余分量由校验器
- * 机械拒绝，不会走到这里。
+ * 线性 `frame3d` 在注册单元类型时声明支持 `[0,1,2]`；共旋/塑性铰的同三个
+ * 分量由 `frameDeadLoadOf` 折算成一致节点力，不走 `addFrame3D` 的 udl。
+ * `mx/my/mz` 仍由校验器机械拒绝，不会走到这里。
  */
 function elementDistributedLoadByElement(
   loadCase: AnalysisCase | undefined,
@@ -9492,22 +9501,26 @@ function elementDistributedLoadByElement(
   // undefined = 本分析不施加任何荷载（模态），不是"荷载为零"的工况。
   if (loadCase === undefined) return byElement
   for (const load of loadCase.elementLoads ?? []) {
+    const x1 = load.components[0] ?? 0
     const y1 = load.components[1] ?? 0
     const z1 = load.components[2] ?? 0
     // `ramp` 缺省 = 均布（j 端等于 i 端）；长度/有限性/类型支持由 IR 校验负责，
     // 这里只做读取：越界分量不存在（undefined）按"该分量不施加"处理。
+    const x2 = load.ramp?.[0] ?? x1
     const y2 = load.ramp?.[1] ?? y1
     const z2 = load.ramp?.[2] ?? z1
     // 两端都是 0 时传 undefined，让内核保持"该单元没有分布荷载"。
-    if (y1 === 0 && y2 === 0 && z1 === 0 && z2 === 0) continue
+    if (x1 === 0 && x2 === 0 && y1 === 0 && y2 === 0 && z1 === 0 && z2 === 0) continue
     const existing = byElement.get(load.element)
     if (existing) {
+      existing.x1 += x1
+      existing.x2 += x2
       existing.y1 += y1
       existing.y2 += y2
       existing.z1 += z1
       existing.z2 += z2
     } else {
-      byElement.set(load.element, { y1, y2, z1, z2 })
+      byElement.set(load.element, { x1, x2, y1, y2, z1, z2 })
     }
   }
   return byElement
@@ -9680,11 +9693,12 @@ function catenaryDistributedLoadByElement(
 }
 
 /**
- * 对**两端集度不同**的分量调用 `setFrameLoad`（梯形 / 三角形荷载）。
+ * 横向对**两端集度不同**的分量、轴向对**任意非零**分量调用 `setFrameLoad`
+ * （轴向没有 addFrame3D 的 udl 参数）。
  *
- * 调用时机是 `addFrame3D` **之后**（内核要求单元已存在）。两端相同的分量不调用：
- * 均布荷载继续走 `addFrame3D` 的 `udlY/udlZ`，与内核改造前的闭式逐位一致
- * （`setFrameLoad` 的均布退化虽然数值等价，但舍入路径不同）。
+ * 调用时机是 `addFrame3D` **之后**（内核要求单元已存在）。横向均布（两端相同）
+ * 不调用：继续走 `addFrame3D` 的 `udlY/udlZ`，与内核改造前的闭式逐位一致；
+ * 轴向（即使均布）一律调用，因为 `addFrame3D` 没有轴向参数。
  *
  * 旧 femrs 产物没有 `setFrameLoad` 时显式失败：静默按均布施加会让梁跨内弯矩
  * 与真实梯形分布不符，而且结果看起来完全正常——这正是要消灭的静默降级。
@@ -9695,18 +9709,20 @@ function applyRampLoads(
   distributed: ElementDistributedLoad | undefined,
 ): void {
   if (distributed === undefined) return
+  const needsX = distributed.x1 !== 0 || distributed.x2 !== 0
   const needsY = distributed.y1 !== distributed.y2
   const needsZ = distributed.z1 !== distributed.z2
-  if (!needsY && !needsZ) return
+  if (!needsX && !needsY && !needsZ) return
   const setFrameLoad = femrsModel.setFrameLoad
   if (typeof setFrameLoad !== 'function') {
     throw new Error(
       `单元 ${elementId} 有梯形分布荷载（同一分量的两端集度不同），但当前 femrs 产物没有 ` +
         '`setFrameLoad` 入口。请升级并重建 femrs 的 WASM 产物——本适配层需要 ' +
-        '`setFrameLoad(id, "y"|"z", q1, q2)`（在 addFrame3D 之后调用）。' +
+        '`setFrameLoad(id, "x"|"y"|"z", q1, q2)`（在 addFrame3D 之后调用）。' +
         '不会静默退化成均布：那会让梁跨内弯矩与真实分布不符，却给出看起来正常的结果。',
     )
   }
+  if (needsX) setFrameLoad.call(femrsModel, elementId, 'x', distributed.x1, distributed.x2)
   if (needsY) setFrameLoad.call(femrsModel, elementId, 'y', distributed.y1, distributed.y2)
   if (needsZ) setFrameLoad.call(femrsModel, elementId, 'z', distributed.z1, distributed.z2)
 }

@@ -3948,18 +3948,20 @@ function checkElementLoadComponents(
 }
 
 /**
- * 目前**唯一**接通梯形分布荷载入口的单元类型。
+ * 允许 `ramp`（两端集度）的框架类型。
  *
- * 内核事实：femrs 的 `setFrameLoad(id, "y"|"z", q1, q2)` 只挂在 `FemModel` 上，
- * 而 `addFrame3D` 之外的框架类单元（共旋 / 集中塑性铰）没有分布荷载入口，
- * 壳与 Link 更没有。`ElementTypeSpec` 目前只声明**均布**分量支持范围
- * （`supportedLoadComponents`），没有"是否支持梯形"的能力位；在契约层新增能力位
- * 会牵动所有单元类型声明，本期先把「梯形荷载」绑在唯一实现了它的类型上：
- * 放行之后再让适配层在求解中途报 `NOT_IMPLEMENTED`，用户拿到的诊断会定位不到
- * "这条荷载为什么被拒"。将来其它类型接上梯形入口时，应把它改成
- * `ElementTypeSpec` 上的能力声明，而不是在这里逐步加白名单。
+ * 内核的 `setFrameLoad(id, comp, q1, q2)` 原生入口挂在 `FemModel` 的线性
+ * `frame3d` 上（`comp` 可为 x/y/z）；共旋与集中塑性铰**没有**原生 udl 入口，
+ * 但适配层会把它们的 `qu/qv/qw` 与 `ramp` 按参考构形折算成一致节点力。
+ * 因此 IR 校验不能把这两类框架的线性集度提前拒掉；真正的原生入口边界由
+ * 适配层的等效折算承担。壳、桁架与 Link 仍不能表达沿杆长线性变化的荷载。
+ * 悬链线索的 `ramp` 走自己的全局悬链线入口（`isCableElementType` 单独放行）。
  */
-const RAMP_LOAD_ELEMENT_TYPE_ID = 'frame3d'
+const RAMP_LOAD_ELEMENT_TYPE_IDS = new Set([
+  'frame3d',
+  'frame3d-corotational',
+  'frame3d-plastic',
+])
 
 /**
  * 检查 `ElementLoad.ramp`（j 端集度，线性变化分布荷载）。
@@ -3967,8 +3969,8 @@ const RAMP_LOAD_ELEMENT_TYPE_ID = 'frame3d'
  * - 运行时可能不是数组（手写 IR / 旧插件）：报问题并**继续**，绝不抛 TypeError；
  * - 长度必须与 `components` 一致（逐分量一一对应），否则分量的另一端无定义；
  * - 每个值必须有限（NaN / ±Infinity 会让等效节点荷载整条变成 NaN）；
- * - 只有 {@link RAMP_LOAD_ELEMENT_TYPE_ID} 有梯形荷载入口，其它类型显式拒绝——
- *   静默退化成均布会给出"看起来正常、实际分布不同"的梁内力。
+ * - 只有 {@link RAMP_LOAD_ELEMENT_TYPE_IDS} 与悬链线索能表达两端集度；
+ *   其它类型显式拒绝——静默退化成均布会给出"看起来正常、实际分布不同"的梁内力。
  */
 function checkElementLoadRamp(
   load: ElementLoad,
@@ -4010,16 +4012,16 @@ function checkElementLoadRamp(
     })
   }
   if (
-    element.type !== RAMP_LOAD_ELEMENT_TYPE_ID &&
+    !RAMP_LOAD_ELEMENT_TYPE_IDS.has(element.type) &&
     !isCableElementType(element.type)
   ) {
     add(
       'element-load-ramp-unsupported',
       `工况 ${caseName} 的单元 ${load.element}（${element.type}）带 ramp（梯形分布荷载），` +
-        `但只有线性 ${RAMP_LOAD_ELEMENT_TYPE_ID} 与悬链线索 cable 有分布荷载的「两端集度」入口；` +
-        '共旋 / 集中塑性铰 / 壳 / Link 都不能表达沿杆长线性变化的荷载。' +
-        '请改派生成线性 frame3d（例如把分析类型改成 linear），' +
-        '或把面荷载按等效均布处理（不要给 ramp，接受跨内弯矩的偏差）。',
+        '但只有线性 frame3d、共旋/集中塑性铰框架（适配层折算成一致节点力）与悬链线索 cable ' +
+        '能表达分布荷载的「两端集度」；壳 / 桁架 / Link 不能表达沿杆长线性变化的荷载。' +
+        '请把面荷载改派生成线性 frame3d（分析类型设为 linear）或共旋/塑性铰框架，' +
+        '或按等效均布处理（不要给 ramp，接受跨内弯矩的偏差）。',
       load.element,
     )
   }

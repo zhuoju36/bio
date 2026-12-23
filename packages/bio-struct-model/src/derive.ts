@@ -4241,9 +4241,10 @@ const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
  * 线荷载的**局部**方向 → `ElementLoad.components` 下标。
  *
  * `frame3d` 的前三个分量是 `qx/qy/qz`（局部 x/y/z 向分布力），所以
- * `local-x/y/z` 直接落到 `0/1/2`。**`local-x`（沿杆轴的分布荷载）在派生层就被
- * 拒绝**：不是因为"派生层不支持"，而是因为派生到的单元类型没有声明支持分量 0
- * （见 {@link assertAxialLineLoadApplicable}）。**全局方向不在这里**：把全局向量
+ * `local-x/y/z` 直接落到 `0/1/2`。`local-x`（沿杆轴的分布荷载）只有在**全部**
+ * 目标单元类型都声明支持分量 0 时才放行（见
+ * {@link assertAxialLineLoadApplicable}）；内置线性/共旋/塑性铰框架已声明，
+ * 自定义或其它类型没有声明时在派生层显式失败。**全局方向不在这里**：把全局向量
  * 折算成局部分量需要知道单元类型的局部轴，而局部轴由单元类型/求解器适配层定义
  * （IR 不提供），派生层不能复制一份适配层的轴约定（迟早会与它漂移）。
  * 全局方向显式拒绝。
@@ -4309,15 +4310,15 @@ function supportedLoadComponentsOf(elementType: string): readonly number[] | und
  *
  * 文档层允许写 `local-x`，派生过去也照做，产出一份"看起来很合法"的 IR；
  * 错误要到 `validateAnalysisModel` / 适配层才出现，消息是
- * `element-load-component-unsupported`——用户看到的定位在"分量下标"，
- * 而真正的事实是"femrs 内核没有轴向分布荷载入口"。早一步失败能让诊断说明
- * **出路**（等效结点力 / 改用横向方向），也避免"文档能写、到求解才报错"。
+ * `element-load-component-unsupported`——用户看到的定位在"分量下标"。
+ * 早一步失败能让诊断说明**出路**（改用声明支持分量的单元类型 / 等效结点力 /
+ * 改用横向方向），也避免"文档能写、到求解才报错"。
  *
  * ## 为什么查声明而不是写死 `local-x` 不可用
  *
  * 分量能不能施加由**单元类型自己声明**（`ElementTypeSpec.supportedLoadComponents`）。
- * 当前所有内置类型都不支持分量 0，但这不是可以写死的假设：换成声明了 `0` 的类型
- * （将来内核接通 qx，或自定义求解器）时必须放行。所以这里逐个目标单元查表，
+ * 内置 frame3d 及共旋/塑性铰框架已声明支持分量 0；自定义类型或其它单元仍可能
+ * 不支持，所以这里逐个目标单元查表，
  * 全部支持才放行；有任何一个不支持（或派生层没有它的声明）就报错并点名类型。
  *
  * 只检查分量 0：`local-y/z` 等其它分量的支持性仍由 IR 校验按同一份声明裁决——
@@ -4352,10 +4353,10 @@ function assertAxialLineLoadApplicable(
   ].join('、')
   throw new Error(
     `line-load-axial-unsupported: ${label} 的方向 local-u 是沿杆轴（单元局部 u，i→j）的分布荷载，` +
-      `但派生到的单元类型没有声明支持该分量（${details}）：femrs 内核当前没有轴向分布荷载入口，` +
-      '过去这份 IR 要留到模型校验 / 求解前才以 element-load-component-unsupported 拒绝；' +
+      `但派生到的单元类型没有声明支持该分量（${details}）：` +
+      '这份 IR 若继续往下走会被模型校验 / 适配层以 element-load-component-unsupported 拒绝；' +
       '派生现在提前失败，避免"文档层能写、到求解才报错"。' +
-      '若要模拟轴向分布力，请改用等效结点力（NodalLoad），或改用 local-v / local-w 施加横向分布荷载。',
+      '请改用声明了分量 0 的框架单元，或改用等效结点力（NodalLoad）/ local-v / local-w。',
   )
 }
 
@@ -5167,8 +5168,8 @@ function appendLineLoad(
             : 'line-load-global-axial-equivalent',
         member: line.member,
         message:
-          `${label} 的方向 ${directionLabel} 在杆轴上有分量：frame3d 没有轴向分布荷载入口，` +
-          `已按每段的**一致等效端节点力**施加（总轴力 ${formatNumber(totalAxial)} N，` +
+          `${label} 的方向 ${directionLabel} 在杆轴上有分量：本路径按每段的**一致等效端节点力**施加` +
+          `（未使用内核的轴向分布荷载入口；总轴力 ${formatNumber(totalAxial)} N，` +
           `${memberEquivalents.length} 段，逐段记录在 IR 的 equivalentLoads / forces 里）。` +
           '这是静力等效：节点平衡与总荷载一致，杆件自身的轴向内力分布是近似值，' +
           '不包含沿杆长连续分布的那部分（内力图 / 应力恢复按端部集中力读）。',
@@ -5180,7 +5181,7 @@ function appendLineLoad(
   throw new Error(
     `line-load-direction-unknown: ${label} 的方向 ${describeValue(direction)} 不被识别；` +
       `可用值：${LOAD_DIRECTIONS.join(' / ')}` +
-      '（当前接通 local-v / local-w / global-X/Y/Z / gravity；local-u 是轴向均布荷载，femrs 的 frame3d 只声明了 qv/qw）。',
+      '（当前接通 local-u / local-v / local-w / global-X/Y/Z；local-u 轴向分布荷载按框架的类型声明折算）。',
   )
 }
 

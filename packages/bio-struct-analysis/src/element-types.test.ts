@@ -205,12 +205,9 @@ test('单元类型：shell4 的分量个数不对时校验器报 element-load-co
 
 /* ──────────────────── 线性 frame3d（能力声明迁移闸门） ──────────────────── */
 
-test('单元类型：frame3d 的声明逐字段不变（迁移闸门）', () => {
-  // 迁移前这段字面量内联在 femrs 适配层的构造器里：
-  //   { id: 'frame3d', nodeCount: 2, loadComponents: 6,
-  //     supportedLoadComponents: [1, 2], requiredProps: ['E', 'bDir', 'hDir'] }
-  // 这里把**改造前的旧值**原样硬编码成期望值：迁移只搬位置、不改能力。
-  // 任何"顺手调整"（例如以为 qx 已接通把 0 加进去）都会让这条测试变红。
+test('单元类型：frame3d 的声明逐字段（含轴向 qx 接通后的分量集）', () => {
+  // 迁移前 supportedLoadComponents 内联在 femrs 适配层，只有 [1, 2]；
+  // 轴向分布荷载接通后明确扩为 [0, 1, 2]。其余字段不随这次能力扩展改变。
   assert.deepEqual(
     {
       id: FRAME3D_ELEMENT_TYPE.id,
@@ -223,7 +220,7 @@ test('单元类型：frame3d 的声明逐字段不变（迁移闸门）', () => 
       id: 'frame3d',
       nodeCount: 2,
       loadComponents: 6,
-      supportedLoadComponents: [1, 2],
+      supportedLoadComponents: [0, 1, 2],
       requiredProps: ['E', 'bDir', 'hDir'],
     },
   )
@@ -231,13 +228,13 @@ test('单元类型：frame3d 的声明逐字段不变（迁移闸门）', () => 
 
 /* ────────────────── 共旋单元类型（几何非线性静力） ────────────────── */
 
-test('单元类型：共旋梁柱声明与线性 frame3d 的分量语义一致（6 分量、支持 1/2）', () => {
+test('单元类型：共旋梁柱声明与线性 frame3d 的分量语义一致（6 分量、支持 0/1/2）', () => {
   // 分量语义必须一致：非线性派生只换单元类型，不换 IR 的荷载分量约定；
   // 能不能施加 udl 由**分析类型**（nonlinear-static）决定，不由类型声明决定。
   assert.equal(FRAME3D_COROTATIONAL_ELEMENT_TYPE.id, 'frame3d-corotational')
   assert.equal(FRAME3D_COROTATIONAL_ELEMENT_TYPE.nodeCount, 2)
   assert.equal(FRAME3D_COROTATIONAL_ELEMENT_TYPE.loadComponents, 6)
-  assert.deepEqual(FRAME3D_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents, [1, 2])
+  assert.deepEqual(FRAME3D_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents, [0, 1, 2])
   assert.deepEqual(FRAME3D_COROTATIONAL_ELEMENT_TYPE.requiredProps, ['E', 'bDir', 'hDir'])
 })
 

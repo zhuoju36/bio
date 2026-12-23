@@ -27,8 +27,8 @@ export interface ElementTypeSpec {
   /**
    * 该类型**实际支持**的均布荷载分量下标——**必须显式声明**。
    *
-   * 由声明方（求解器插件）给出，例如 femrs 的 `frame3d` 为 `[1, 2]`
-   * （局部 y/z 两个横向分量）；空数组表示不支持任何分量。
+   * 由声明方（求解器插件）给出，例如 femrs 的 `frame3d` 为 `[0, 1, 2]`
+   * （局部 x/y/z 三个平动分量）；空数组表示不支持任何分量。
    * 校验器只做机械判断：非零且不在表内的分量一律显式失败，绝不被静默忽略。
    *
    * 下标必须落在 `[0, loadComponents)` 内，否则校验报告
@@ -1150,11 +1150,12 @@ export function temperatureCapabilityOf(type: string): TemperatureCapability | u
  *
  * 这是最常用的单元类型，派生层（梁 / 柱 → `frame3d`）与适配层都消费它。
  *
- * ## 荷载分量：只接通局部横向
+ * ## 荷载分量：局部三向平动均已接通
  *
- * 内核只有两个横向分布荷载入口：`addFrame3D` 的 `udlY/udlZ`（均布）与
- * `setFrameLoad`（两端集度，梯形/三角形）；qx 与 mx/my/mz 未接通。
- * 这是**声明方**的能力声明，校验器只做机械判断（见 {@link ElementTypeSpec}）。
+ * 内核入口：`addFrame3D` 的 `udlY/udlZ`（横向均布）与 `setFrameLoad`
+ * （两端集度，梯形/三角形；`"x"` 是轴向）。局部轴向 `qx` 的均布/线性分布
+ * 共用 `setFrameLoad("x", q1, q2)`；`mx/my/mz` 仍未接通。这是**声明方**的
+ * 能力声明，校验器只做机械判断（见 {@link ElementTypeSpec}）。
  *
  * ## 为什么 `requiredProps` 不声明 `b` / `h`
  *
@@ -1172,13 +1173,14 @@ export function temperatureCapabilityOf(type: string): TemperatureCapability | u
  * 派生层的 `local-u` 早失败守卫（`bio-struct-model/src/derive.ts`）与
  * femrs 适配层都读这一份声明。迁移前它内联在适配层、派生层不能反向 import，
  * 只能镜像一份 `[1, 2]`——同一事实两份来源，靠一条双向对拍测试兜着。
- * 现在声明留在契约包里，两边引用同一个常量（ADR-0021）。
+ * 轴向分量接通后 `local-u` 线荷载也走同一份声明；声明留在契约包里，两边引用
+ * 同一个常量，派生层不再维护镜像表（ADR-0021）。
  */
 export const FRAME3D_ELEMENT_TYPE: ElementTypeSpec = {
   id: 'frame3d',
   nodeCount: 2,
   loadComponents: 6,
-  supportedLoadComponents: [1, 2],
+  supportedLoadComponents: [0, 1, 2],
   requiredProps: ['E', 'bDir', 'hDir'],
   description: '空间刚架单元（2 节点，每节点 6 自由度）',
 }
@@ -1195,33 +1197,28 @@ export const FRAME3D_ELEMENT_TYPE: ElementTypeSpec = {
  * |---|---|---|
  * | `nu` | ✅（只进扭转刚度 `G`） | 与 frame3d 一样从 props 读 |
  * | `hinge1/2` | ❌ 非 false 报 `NOT_IMPLEMENTED` | `IR` 校验对 nonlinear-static 显式拒绝端部释放 |
- * | `udl_y/z` | ❌ 非零报 `NOT_IMPLEMENTED` | `IR` 校验对 nonlinear-static 显式拒绝 elementLoads |
+ * | `udl_x/y/z` | ❌ 内核无分布荷载入口 | 适配层按参考构形折算成一致节点力（含轴向） |
  * | `density` | ❌ 非零报 `NOT_IMPLEMENTED` | `IR` 校验对 nonlinear-static 显式拒绝 gravity |
  * | `as_y/z` | ⚠️ 只接受省略 / `Infinity`（局部刚度是 Euler–Bernoulli） | 适配层**不传** `Asv/Asw` |
  *
- * ## 为什么 `supportedLoadComponents` 仍声明 `[1, 2]`
+ * ## 为什么 `supportedLoadComponents` 声明 `[0, 1, 2]`
  *
- * 这个字段的语义是"**该单元类型的 IR 均布荷载分量语义**"：共旋单元的分量定义
- * 与 frame3d 完全相同（局部 `[qu,qv,qw,mu,mv,mw]`），派生与 IR 校验据此判断
- * 分量个数。**能不能在非线性分析里施加 udl** 由**分析类型**决定，
- * 不由单元类型声明决定——非线性路径在 `validateAnalysisModel` 里
- * 对任何 `elementLoads` 都报 error（`loadcase-element-loads-in-nonlinear`）。
- *
- * 如果这里声明 `[]`，一份 nonlinear-static 的 IR 会在"分量个数/分量下标"层面
- * 报 `element-load-component-unsupported`，把用户引向"换分量"这个错误方向，
- * 而真正的原因是"非线性静力根本不支持 udl"。职责分开：类型声明表达分量语义，
- * 分析类型表达能力边界。
+ * 这个字段的语义是"**该单元类型的 IR 分布荷载分量语义**"：共旋单元的分量定义
+ * 与 frame3d 完全相同（局部 `[qu,qv,qw,mu,mv,mw]`）。内核没有共旋 udl 入口，
+ * 但适配层会把 `qu/qv/qw`（含 `ramp`）按参考构形折算成一致节点力再施加；
+ * 因此 IR 的轴向/横向/两端集度都要先被类型声明接受，不能在分量校验处把
+ * 非线性路径的面荷载提前拒掉。真正的"内核原生分布荷载"仍只有线性 `frame3d`。
  */
 export const FRAME3D_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
   id: 'frame3d-corotational',
   nodeCount: 2,
   // 与 frame3d 共用同一套 6 分量语义（局部 [qu,qv,qw,mu,mv,mw]）。
   loadComponents: FRAME3D_LOAD_COMPONENTS.length,
-  supportedLoadComponents: [1, 2],
+  supportedLoadComponents: [0, 1, 2],
   requiredProps: ['E', 'bDir', 'hDir'],
   description:
     '共旋空间梁柱单元（2 节点，每节点 6 自由度；几何非线性：大位移/大转动、Euler–Bernoulli。' +
-    '不支持 udl / 端部释放 / 自重，需要在非线性分析里用等效结点力或拆结点）',
+    '内核无原生分布荷载入口；适配层把 udl（含轴向）/ 两端集度折算成一致节点力）',
 }
 
 /**
@@ -1248,7 +1245,8 @@ export const FRAME3D_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
  * | `Ivw ≠ 0` | ❌ `NOT_IMPLEMENTED` | 派生层拒绝 `beta≠0` / 斜主轴截面 |
  * | 端部刚域偏移 | ❌（wasm 不暴露参数，内核报 `NOT_IMPLEMENTED`） | 文档校验 + 适配层拒绝 |
  * | 端部释放 + 塑性铰 | ❌ `INVALID_MODEL` | IR 校验（非线性拒绝任何释放）+ 适配层再挡 |
- * | 分布荷载 / 自重 / 质量 | ❌（返回 0） | 非线性路径本就不施加，IR 校验已拒绝 |
+ * | 分布荷载 | ❌ 内核无入口 | 适配层把 `qu/qv/qw`（含 `ramp`）折算成参考构形一致节点力 |
+ * | 自重 / 质量 | ❌（返回 0） | 非线性路径不按单元 udl 施加；需要时另查质量/自重路径 |
  * | 共旋 / 大位移 / P-Δ | ❌ | 只在 `nonlinear-static` 下派生；P-Δ 适配层显式拒绝 |
  * | 剪切面积 `Asv/Asw` | ❌（wasm 签名无该参数，固定 `κ·A`） | 适配层比对，非矩形截面显式失败 |
  *
@@ -1262,12 +1260,12 @@ export const FRAME3D_PLASTIC_ELEMENT_TYPE: ElementTypeSpec = {
   id: 'frame3d-plastic',
   nodeCount: 2,
   loadComponents: FRAME3D_LOAD_COMPONENTS.length,
-  supportedLoadComponents: [1, 2],
+  supportedLoadComponents: [0, 1, 2],
   requiredProps: ['E', 'bDir', 'hDir', 'plastic'],
   description:
     '集中塑性铰空间梁柱单元（2 节点，每节点 6 自由度；双线性随动硬化，4 个标量铰。' +
     '材料非线性、小位移：只用于 nonlinear-static；不支持 Iyz / 刚臂偏移 / 端部释放 / ' +
-    '分布荷载 / 自重 / 质量 / 共旋）',
+    '内核无原生分布荷载入口（适配层折算成等效节点力）/ 自重 / 质量 / 共旋）',
 }
 
 /**

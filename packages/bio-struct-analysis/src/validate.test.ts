@@ -1801,10 +1801,11 @@ test('几何非线性静力：允许单元分布荷载（内核已修 2×；梁�
 
 test('几何非线性静力：单元荷载的分量能力边界仍然保留（未声明分量照常 error）', () => {
   // 放开的是"非线性能不能施加单元荷载"，不是"任意分量都能施加"：
-  // frame3d / 共旋单元只声明了局部 y / z（下标 1 / 2），qx 没有内核入口。
+  // frame3d / 共旋单元声明局部 x/y/z（下标 0 / 1 / 2）；分布力矩 3/4/5
+  // 仍没有内核入口，也不能由适配层折算成一致节点力。
   const model = nonlinearModel({
     loadCases: [
-      { name: '恒载', elementLoads: [{ element: 1, components: [100, 0, 0, 0, 0, 0] }] },
+      { name: '恒载', elementLoads: [{ element: 1, components: [0, 0, 0, 0, 0, 1] }] },
     ],
   })
   const report = validateAnalysisModel(model, corotationalTypes())
@@ -1813,6 +1814,20 @@ test('几何非线性静力：单元荷载的分量能力边界仍然保留（�
     codes(report.issues).includes('element-load-component-unsupported'),
     JSON.stringify(codes(report.issues)),
   )
+  assert.match(
+    report.issues.find((issue) => issue.code === 'element-load-component-unsupported')?.message ?? '',
+    /下标 5/,
+  )
+})
+
+test('几何非线性静力：共旋框架的轴向分量 0 允许进入适配层等效折算', () => {
+  const model = nonlinearModel({
+    loadCases: [
+      { name: '恒载', elementLoads: [{ element: 1, components: [100, 0, 0, 0, 0, 0] }] },
+    ],
+  })
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
 })
 
 test('几何非线性静力：空 elementLoads 数组不算"有均布荷载"', () => {

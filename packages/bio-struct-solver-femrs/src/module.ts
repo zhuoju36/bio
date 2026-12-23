@@ -730,17 +730,18 @@ export interface FemrsModel {
     releaseJ?: number,
   ): void
   /**
-   * 设置**沿杆长线性变化**的横向分布荷载（梯形 / 三角形）。
+   * 设置**沿杆长线性变化**的轴向/横向分布荷载（梯形 / 三角形）。
    *
    * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `set_frame_load` 与内核
    * `frame3d.rs` 的"分布荷载的形函数与符号约定"为准：
    *
-   *  - `comp`：局部平动方向，只能是 `"y"` 或 `"z"`（写成别的值内核报 `INVALID_MODEL`）；
-   *  - `q1` / `q2`：**两端集度**（N/m，沿局部 +y / +z），`q1` 在 `nodes[0]`
+   *  - `comp`：局部平动方向，只能是 `"x"`、`"y"` 或 `"z"`（写成别的值内核报 `INVALID_MODEL`）；
+   *  - `q1` / `q2`：**两端集度**（N/m，沿局部 +x / +y / +z），`q1` 在 `nodes[0]`
    *    （`s = 0`）、`q2` 在 `nodes[1]`（`s = L`），中间按
    *    `q(s) = q1 + (q2 − q1)·s/L` 线性变化；
-   *  - 三角形取 `q1 = 0`（或 `q2 = 0`）；`q1 == q2` 即均布，与 `addFrame3D`
-   *    的 `udlY/udlZ` 路径**逐位一致**（内核在均布时走改造前的闭式）；
+   *  - 三角形取 `q1 = 0`（或 `q2 = 0`）；`q1 == q2` 即均布。横向均布与
+   *    `addFrame3D` 的 `udlY/udlZ` 路径**逐位一致**；轴向没有 add 参数，
+   *    均布也必须走本入口，一致节点力为 `L(2q1+q2)/6` 与 `L(q1+2q2)/6`；
    *  - 一致节点荷载闭式：`f_v1 = L(7q1+3q2)/20`、`f_v2 = L(3q1+7q2)/20`、
    *    `f_θ1 = +L²(3q1+2q2)/60`、`f_θ2 = −L²(2q1+3q2)/60`。
    *
@@ -749,10 +750,11 @@ export interface FemrsModel {
    * 只覆盖被点名的方向。因此同一单元同一方向的多条 IR 荷载必须先在适配层
    * 按两端分别叠加，不能依赖内核累加。
    *
-   * 只对本适配层注册为有梯形入口的单元类型有效：共旋 / 集中塑性铰 / 壳 /
-   * Link 没有该入口（内核报 `NOT_IMPLEMENTED`），IR 校验已按类型拒绝 `ramp`。
+   * `x/y/z` 入口只对线性 `frame3d` 有效；共旋 / 集中塑性铰没有原生 udl 入口，
+   * 适配层把它们的 `qu/qv/qw` 与 `ramp` 按参考构形折算成一致节点力，不调用本
+   * 入口；壳 / Link 仍拒绝 `ramp`。
    */
-  setFrameLoad(id: number, comp: 'y' | 'z', q1: number, q2: number): void
+  setFrameLoad(id: number, comp: 'x' | 'y' | 'z', q1: number, q2: number): void
 
   /**
    * 设置单元的**温度荷载状态**：均匀升温 `dtUniform`、梯度 `dtGradient`、线膨胀系数 `alpha`。
@@ -1985,7 +1987,7 @@ export interface FemrsStagedModel {
   ): void
   setCatenaryTemperature?(id: number, deltaT: number, alpha: number): void
   setCatenaryInitialStrainLoad?(id: number, eps: number): void
-  /** 单元局部分布荷载（`comp`：1 = 局部 y、2 = 局部 z；覆盖同向旧值）。 */
+  /** 单元局部分布荷载（`comp`：0 = 局部 x、1 = 局部 y、2 = 局部 z；覆盖同向旧值）。 */
   setFrameLoad(id: number, comp: number, q1: number, q2: number): void
   /** 本阶段新增集中荷载（同一 `(node, comp)` 累加）。 */
   addLoad(node: number, comp: number, value: number): void

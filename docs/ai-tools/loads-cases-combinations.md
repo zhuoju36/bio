@@ -30,9 +30,9 @@
 
 ## 3. 方向与派生边界（写之前必须知道）
 
-- 线荷载方向：frame 支持 `local-y` / `local-z` 与 `global-X/Y/Z`、`gravity`；`global-*` 由派生层按单元局部轴完整分解（P339），竖向 / 斜杆的轴向分量折算成一致端节点力。frame3d 适配层只支持 `local-y` / `local-z`，`local-x` 在 IR 校验被拒。
+- 线荷载方向：frame 支持 `local-u` / `local-v` / `local-w` 与 `global-X/Y/Z`、`gravity`；`local-u` 是局部轴向分布（`components[0]`，线性 frame3d 走 `setFrameLoad("x")`，共旋/塑性铰由适配层折算成一致节点力）。`global-*` / `gravity` 由派生层按单元局部轴完整分解（P339），其轴向分量目前仍折算成一致端节点力。
 - 悬链线索（cable）：线荷载只接受 `gravity` / `global-X/Y/Z` 的**沿无应力弧长均布全局向量** `[wx,wy,wz]`（N/m），不接受 `local-*` 与 `q2`（内核没有两端集度）；显式线荷载作为比例荷载，自重按 dead load。cable 只能在非线性静力使用。
-- `gravity` 线荷载**不再限水平构件**（P286）：派生把世界重力逐单元完整分解 `qx/qy/qz`——横向 qy/qz 进 `ElementLoad`；竖杆 / 斜杆的**轴向分量**折算成**等效端节点力**（一致节点荷载 `F_i=L(2qx1+qx2)/6`、`F_j=L(qx1+2qx2)/6`），写进 IR `forces` 并在 `LoadCase.equivalentLoads` 逐段记录（`kind:'line-axial'`）。这是**静力等效**：节点平衡 / 总荷载一致，但杆件轴向内力分布是近似值（不包含沿杆长连续分布的固定端力）；派生 `warnings` 以 `line-load-gravity-axial-equivalent` 说明。水平杆 qx=0，结果与 P283 逐位一致。`local-x` 显式轴向分布仍拒绝（不自动等效，避免把"要分布"偷换成"两端集中力"）。
+- `gravity` 线荷载**不再限水平构件**（P286）：派生把世界重力逐单元完整分解 `qx/qy/qz`——横向 qy/qz 进 `ElementLoad`；竖杆 / 斜杆的**轴向分量**折算成**等效端节点力**（一致节点荷载 `F_i=L(2qx1+qx2)/6`、`F_j=L(qx1+2qx2)/6`），写进 IR `forces` 并在 `LoadCase.equivalentLoads` 逐段记录（`kind:'line-axial'`）。这是**静力等效**：节点平衡 / 总荷载一致，但杆件轴向内力分布是近似值（不包含沿杆长连续分布的固定端力）；派生 `warnings` 以 `line-load-gravity-axial-equivalent` 说明。水平杆 qx=0，结果与 P283 逐位一致。`local-u` 显式轴向分布已接通（写 `components[0]` / `ramp[0]`，不自动改写成等效节点力）。
 - 面荷载方向都接通：`local-x`/`local-y` 是面内牵引，`local-z` 是法向压力，`global-X`/`global-Y` 按壳局部系完整投影，`global-Z` 只取法向分量（历史语义，竖墙投影为 0 显式失败）；`gravity` 按壳局部系**完整三维投影** `q1/q2/q3`——水平板退化为法向压力（q>0 向下），**竖墙产生面内牵引 q1/q2**（不再因 q3≈0 失败），斜板三个分量都可能非零（`hypot(q1,q2,q3)=q`）。
 - **plate / membrane 能力边界不变且显式失败**：`plate`（无膜刚度）投影出非零面内分量 → `surface-load-plate-in-plane-unsupported`；`membrane`（无弯曲刚度）投影出非零法向分量 → `surface-load-membrane-normal-unsupported`。水平板 / 竖墙按行为选对即可（水平板用 plate，竖墙用 membrane / shell）。
 - 面荷载方向依赖**角点顺序**：同一块面反转角点顺序会让 `local-y`/`global-Y` 与法向压力反号；写之前确认角点右手序。`gravity` 在两种绕序下都产生物理向下作用（q2/q3 随 e2/e3 反号，世界方向不变）。
@@ -68,8 +68,8 @@
   投影到构件局部轴：横向 qy/qz 进 `ElementLoad`，轴向分量按**等效端节点力**
   （IR `equivalentLoads` + `forces`）施加，结果标签会注明"等效"。
 - `global-Z` 的正方向是 **+Z**（向下要写负 q）；`gravity` 是"q > 0 向下"的历史
-  特例，两者不是别名。局部轴仍只支持 y/z（`local-x` 是轴向均布，femrs frame3d
-  没有 qx 入口，派生层会显式失败并给出路）。
+  特例，两者不是别名。局部轴现在支持 `u/v/w`；`local-u` 是轴向分布，线性 frame3d
+  有真实轴向入口（`setFrameLoad("x")`），共旋/塑性铰由适配层折算成一致节点力。
 - 两端都是 0 会以 `line-load-empty` 显式失败（不造一条全零荷载）。
 - 合力 `L(q1+q2)/2`，别把 `q` 当成“整根构件的总力”。
 

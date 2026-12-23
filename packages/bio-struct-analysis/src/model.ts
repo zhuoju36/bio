@@ -277,9 +277,10 @@ export interface LoadEntry {
  *
  * ## 为什么需要它（而不是只把 LoadEntry 塞进 `forces`）
  *
- * 内核 `frame3d` 的分布荷载入口只有**横向** qy/qz（`setFrameLoad` 的
- * `"y"|"z"`），没有轴向分布荷载入口。竖杆 / 斜杆上的世界重力线荷载在杆轴上
- * 有分量，直接丢掉会让结果偏小；本平台允许把它折算成**等效端节点力**：
+ * 竖杆 / 斜杆上的世界重力线荷载在杆轴上有分量，直接丢掉会让结果偏小。
+ * 线荷载的 `gravity` / `global-*` 路径目前仍把它折算成**等效端节点力**
+ * （`frame3d` 已有真实轴向入口，但该路径尚未切换；`local-u` 线荷载直接写
+ * `components[0]`，走内核真实轴向）：
  * 对沿局部 +x、按 `qx(s) = qx1 + (qx2−qx1)·s/L` 线性变化的轴向分布力，
  * 一致节点荷载为
  *
@@ -494,7 +495,7 @@ export interface ElementLoad {
    * > 均布 + 梯形仍是梯形，`ramp` 缺省按"另一端 = components"参与叠加。
    *
    * > **支持范围由单元类型声明**：`ElementTypeSpec.supportedLoadComponents`
-   * > 给出该类型实际支持的分量下标（femrs 的 `frame3d` 为 `[1, 2]`（qy/qz）、
+   * > 给出该类型实际支持的分量下标（femrs 的 `frame3d` 为 `[0, 1, 2]`（qx/qy/qz）、
    * > `shell4` 为 `[0, 1, 2]`（面内 q1/q2 + 法向 q3））。
    * > 非零且未声明的分量由 `validateAnalysisModel` 显式拒绝，**不静默忽略**。
    */

@@ -14,22 +14,20 @@ import { FemrsSolver } from './solver.ts'
 import { materialOf, rectFrameSection } from './test-support.ts'
 
 /**
- * `local-x`（轴向分布荷载）的两层守卫对拍（[ADR-0021](../../../docs/adr/0021-sign-conventions.md) §5.6）。
+ * `local-u`（轴向分布荷载）接通后的派生—内核对拍（[ADR-0021](../../../docs/adr/0021-sign-conventions.md) §5.6）。
  *
  * `frame3d` 的能力声明自本次迁移起在契约包里（`FRAME3D_ELEMENT_TYPE`），
  * 派生层的早失败守卫与本适配层的 IR 校验读的是**同一份**
  * `supportedLoadComponents`——迁移前派生层只能镜像 `[1, 2]`，那才是本文件
  * 最初要钉的"两份声明不漂移"。
  *
- * 单份来源之后，本测试的价值变成**钉住派生守卫与适配层实际行为一致**：
- *  - 第 1 段：派生层说"不支持 qx"——它读声明，在派生期就失败；
- *  - 第 2 段：适配层收到手写 IR 的 qx 时也确实拒绝——它读同一份声明做校验；
- *  - 第 3 段：反方向确认 qy/qz 真能算，证明拒绝不是"一律拒绝"。
- * 声明本身逐字段不变由 `bio-struct-analysis` 的
- * `单元类型：frame3d 的声明逐字段不变（迁移闸门）` 钉住。
- *
- * 若内核将来接通 qx：第 2 段会红（`element-load-component-unsupported` 不再出现），
- * 提醒同时放宽 `FRAME3D_ELEMENT_TYPE.supportedLoadComponents` 与派生层守卫用例。
+ * 内核轴向分布荷载（`setFrameLoad("x")`）接通后，本测试钉住的是完整链路：
+ *  - `local-u` 线荷载派生到 `ElementLoad.components[0]`；
+ *  - 适配层用真实 `setFrameLoad("x")` 把轴向分布交给 femrs，且求解完成；
+ *  - 横向分量仍按原路径正常求解。
+ * 声明与守卫的"不支持分量 0"路径仍由 `bio-struct-model` 的派生测试覆盖
+ * （自定义类型/其它单元）；声明本身由 `bio-struct-analysis` 的
+ * `单元类型：frame3d 的声明逐字段（含轴向 qx 接通后的分量集）` 钉住。
  */
 
 /**
@@ -82,55 +80,33 @@ function beamWithLineLoad(direction?: LoadDirection): StructModel {
   }
 }
 
-test('local-1 守卫：派生期提前失败，且与 femrs 的行为一致', { skip: SKIP }, async () => {
-  // ── 1) 派生层：local-u 在派生期就失败，不产出"等校验才报错"的 IR ──
-  // 若这条被破坏，本测试会怎样失败：守卫被删掉时 derive 不再抛错，
-  // 下面的 assert.throws 会以"Missing expected exception"变红。
-  assert.throws(
-    () => deriveAnalysisModel(beamWithLineLoad('local-u')),
-    /line-load-axial-unsupported[\s\S]*frame3d 声明 \[1, 2\]/,
+test('local-1 轴向线荷载：派生写出 qx，femrs 用 setFrameLoad("x") 求解', { skip: SKIP }, async () => {
+  // 派生：local-u 写到 ElementLoad.components[0]。内置 frame3d 已声明分量 0，
+  // 不再触发 line-load-axial-unsupported。
+  const derived = deriveAnalysisModel(beamWithLineLoad('local-u')).model
+  const axialCase = derived.cases?.find((candidate) => candidate.name === '恒载')
+  assert.deepEqual(
+    axialCase?.elementLoads?.[0]?.components,
+    [-8000, 0, 0, 0, 0, 0],
+    'local-u 线荷载应落到轴向分量 0',
   )
 
-  // 派生层没有失败时才会走到这里，所以先确认正常模型能派生。
-  const derived = deriveAnalysisModel(beamWithLineLoad()).model
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
   const baseModel = {
     ...derived,
     restraints: [{ node: 1, fixed: 0b111111 }],
   }
 
-  // ── 2) 适配层：手写 IR 的 qx 仍被拒绝，声明集不含下标 0 ──
-  // 若这条被破坏，本测试会怎样失败：内核接通 qx 后 solve 会成功，
-  // assert.rejects 会红——那正是"派生层镜像表要跟着放宽"的信号。
-  await assert.rejects(
-    () =>
-      solver.solve({
-        ...baseModel,
-        cases: [
-          {
-            name: '轴向',
-            type: 'linear-static',
-            spec: { type: 'linear-static' },
-            elementLoads: [{ element: 1, components: [1000, 0, 0, 0, 0, 0] }],
-          },
-        ],
-      }),
-    (error: unknown) => {
-      assert.ok(error instanceof Error)
-      assert.match(error.message, /element-load-component-unsupported/)
-      assert.match(error.message, /分量下标 0 非零/)
-      assert.match(error.message, /只声明支持下标 1、2/)
-      return true
-    },
-  )
+  // 真机：本工况的轴向均布荷载走 setFrameLoad("x")，不能静默丢成 0。
+  const result = await solver.solve(baseModel)
+  assert.ok(caseResultOf(result, '恒载') !== undefined, '轴向线荷载工况应完成求解')
 
-  // ── 3) 反向：qy / qz 被接受，声明集恰为 {1, 2} ──
-  // 如果镜像表写大了（例如 [0,1,2]），第 2 段会红；写小了（例如 [1]）这里会红。
+  // 反向确认横向分量仍按原路径正常求解。
   for (const components of [
     [0, 1000, 0, 0, 0, 0],
     [0, 0, 1000, 0, 0, 0],
   ]) {
-    const result = await solver.solve({
+    const lateral = await solver.solve({
       ...baseModel,
       cases: [
         {
@@ -141,6 +117,6 @@ test('local-1 守卫：派生期提前失败，且与 femrs 的行为一致', { 
         },
       ],
     })
-    assert.ok(caseResultOf(result, '横向') !== undefined, `分量 [${components.join(', ')}] 应能求解`)
+    assert.ok(caseResultOf(lateral, '横向') !== undefined, `分量 [${components.join(', ')}] 应能求解`)
   }
 })

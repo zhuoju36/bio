@@ -2664,17 +2664,18 @@ test('梯形荷载：旧 femrs 产物没有 setFrameLoad 时显式失败，不�
   )
 })
 
-test('单元均布荷载：非零 qx / 分布力矩显式失败，不静默忽略', async () => {
-  const { module } = makeFakeModule()
+test('单元均布荷载：qx 接 setFrameLoad("x")，分布力矩显式失败，不静默忽略', async () => {
+  const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  await assert.rejects(
-    () =>
-      solver.solve(beamWithLoadCase({
-          name: '恒载',
-          elementLoads: [{ element: 1, components: [-1, 0, 0, 0, 0, 0] }],
-        })).then(toLegacyResult),
-    /下标 0/,
+  await solver.solve(beamWithLoadCase({
+      name: '恒载',
+      elementLoads: [{ element: 1, components: [-1, 0, 0, 0, 0, 0] }],
+    })).then(toLegacyResult)
+  assert.deepEqual(
+    models[0]!.frameLoads,
+    [{ id: 1, comp: 'x', q1: -1, q2: -1 }],
+    '均布轴向荷载也必须走 setFrameLoad("x")（addFrame3D 没有轴向参数）',
   )
 
   await assert.rejects(
@@ -3758,6 +3759,45 @@ test('求解：共旋梁柱的 udl 折算成一致节点力（两个自由度各
   const keys = loads.map((l) => `${l.node}:${l.comp}`)
   assert.equal(new Set(keys).size, keys.length, `重复的 (node,dof)：${keys.join(',')}`)
   assert.ok(loads.length > 0, '共旋梁柱的 udl 必须被折算施加，不能静默丢弃')
+})
+
+test('求解：共旋梁柱的轴向 udl（含 ramp[0]）折算成两端一致节点力', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = nonlinearCantileverModel()
+  const withLoad: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        name: '恒载',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-8,
+          maxIterations: 50,
+          loadApplication: 'full',
+        },
+        // x 线性分布：q(0)=0 → q(L)=300 N/m，L=6 m。
+        // 一致节点力 F_i=L(2q1+q2)/6=300、F_j=L(q1+2q2)/6=600。
+        elementLoads: [
+          { element: 1, components: [0, 0, 0, 0, 0, 0], ramp: [300, 0, 0, 0, 0, 0] },
+        ],
+      },
+    ],
+  }
+  await solver.solve(withLoad).then(toLegacyResult)
+  const axial = models[0]!.loads
+    .filter((load) => load.comp === 0)
+    .sort((left, right) => left.node - right.node)
+  assert.deepEqual(
+    axial.map((load) => [load.node, load.value]),
+    [
+      [1, 300],
+      [2, 600],
+    ],
+    '轴向线性分布必须按参考构形折算到两端结点自由度',
+  )
 })
 
 /* ─────────────── 真机对拍：壳单元（需 femrs 的 WASM 产物） ─────────────── */
