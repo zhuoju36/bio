@@ -15,16 +15,18 @@
  * Qw(x) = qw1·x + (qw2−qw1)·x²/(2L)      Vw(x) = Vw_i + Qw(x)
  * Mw(x) = Mw_i + Vv_i·x + qv1·x²/2 + (qv2−qv1)·x³/(6L)
  * Mv(x) = Mv_i − (Vw_i·x + qw1·x²/2 + (qw2−qw1)·x³/(6L))
- * N(x)  = N_i + (N_j − N_i)·x/L
+ * N(x)  = N_i − [qu1·x + (qu2−qu1)·x²/(2L)]
  * ```
  *
- * `N` 用线性插值：首版只处理线荷载（不含轴向分布荷载，派生层对 `local-u`
- * 也显式拒绝）；自重等竖向轴力在 FE 里以等效端力施加，端力之间的 N 本身
- * 就是线性/常量，线性插值精确。
+ * `N` 由 i 端轴力与组合的轴向分布荷载 `qu`（IR `ElementLoad.components[0]`）
+ * 积分。显式 `local-u` 线荷载与 load-only 面导荷产生的轴向分量都在
+ * `components[0]` 里；只按两端轴力做直线插值会把跨中轴力算错。自重 /
+ * `gravity` 线荷载的轴向分量在派生层已折算成等效端节点力（不进
+ * `ElementLoad`），由端力承担，这里不再额外推断。
  *
- * ## 未知均布分量（自重）的残余推断
+ * ## 未知均布分量（自重）的残余推断（含轴向）
  *
- * 客户端画内力图时用「端力差 − 显式线荷载积分」反推自重均布分量
+ * 客户端画内力图时用「端力差 − 显式线荷载积分」反推自重均布分量（`qv/qw/qu`）
  * （`bio-plugin-struct/client/loads.js`）。本模块沿用同一做法：它不需要
  * 密度/面积，也不会为了采样重新求解。反推之后必须过**闭包校验**：
  * `x=L` 处六个分量都要回到 j 端；不闭合就说明有未知的非均布荷载或方向投影
@@ -41,11 +43,10 @@
  */
 
 import type {
-  DocumentLoadCombination,
-  FrameAxes,
-  LineLoad,
+  AnalysisModel,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
+import { combinationFrameSpanLoad } from '@building-in-one/bio-struct-analysis'
 
 /** 端力 12 元组换成的截面内力（N / N·m，SAP2000 `(u, v, w)` 局部轴）。 */
 export interface SectionEndForces {
@@ -302,158 +303,23 @@ export interface CombinationLoadResult {
 /**
  * 求某组合作用在某构件上的**局部**分布线荷载。
  *
- * 只接受派生层支持的三种方向：`local-x/y/z` 与 `gravity`（`global-*` 在
- * `bio-struct-model` 派生期就被拒绝，这里再挡一次并给原因）。
+ * 荷载来源是**求解时真正施加的 IR `ElementLoad`**（`AnalysisModel.cases[].elementLoads`）：
+ * load-only 面导荷产生的三角 / 梯形 `ramp`、轴向分量，以及显式 `LineLoad`
+ * 都在派生期写进了同一张表。因此这里**不再扫描 `document.patterns`**，显式
+ * 线荷载不会与面导荷重复计入；分量已按单元局部轴投影，`local-u/v/w` 与
+ * `gravity` / `global-*` 都由派生层处理。
  *
  * **只对 `linear-add` 组合求和**：`envelope` / `absolute-add` / `srss` 的
- * 组合语义是逐分量绝对值 / 包络 / 平方和，线荷载若直接线性累加，会与求解器
- * 给出的端力不属于同一个平衡状态。这类组合返回 {@link CombinationLoadResult.failure}，
- * 由设计站显式跳过该组合（不近似、不静默降级）。
- *
- * @param axes 该单元的 `frameAxes`（i→j）；`gravity` 需要它做三维投影。
+ * 组合语义是逐分量绝对值 / 包络 / 平方和，端力不属于同一个静力平衡状态，
+ * 因此返回 {@link CombinationLoadResult.failure}，由设计站显式跳过该组合。
  */
 export function combinationLineLoads(
-  document: Pick<ProjectDocumentV8, 'loadCombinations' | 'loadCases' | 'patterns'>,
-  memberId: number,
+  document: Pick<ProjectDocumentV8, 'loadCombinations'>,
+  model: Pick<AnalysisModel, 'cases'>,
+  elementId: number,
   combinationName: string,
-  axes: FrameAxes,
 ): CombinationLoadResult {
-  const warnings: string[] = []
-  const combination: DocumentLoadCombination | undefined = document.loadCombinations.find(
-    (candidate) => candidate.name === combinationName,
-  )
-  if (combination === undefined) {
-    return {
-      load: emptyDistributedLoad(),
-      warnings: [`组合 ${JSON.stringify(combinationName)} 不在文档 loadCombinations 里；按无线荷载处理`],
-    }
-  }
-  const kind = combination.kind ?? 'linear-add'
-  if (kind !== 'linear-add') {
-    const reason =
-      kind === 'envelope'
-        ? 'envelope 组合在分析结果里按分量取绝对值最大的单支（不是完整 ± 包络），' +
-          '端力的每个分量可能来自不同工况，不存在与这份端力自洽的单一跨间线荷载场'
-        : kind === 'absolute-add'
-          ? 'absolute-add 组合逐分量把各工况结果取绝对值后相加，线荷载按系数直接相加' +
-            '不再等于端力所对应的荷载状态'
-          : kind === 'srss'
-            ? 'srss 组合是 √ΣR² 的频域组合，不能落到静力端力/线荷载上'
-            : `组合种类 ${kind} 没有可用的线荷载还原语义`
-    return {
-      load: emptyDistributedLoad(),
-      warnings,
-      failure:
-        `组合 ${JSON.stringify(combinationName)} 的种类是 ${kind}：${reason}。` +
-        '铝合金结构设计站要沿杆长按平衡方程积分内力，不能把非线性的组合结果当线性组合' +
-        '直接累加线荷载。请改用 linear-add 组合，或对每个分项组合分别设计。',
-    }
-  }
-  let qu1 = 0
-  let qu2 = 0
-  let qv1 = 0
-  let qv2 = 0
-  let qw1 = 0
-  let qw2 = 0
-  let explicit = false
-  for (const [caseName, combinationFactor] of Object.entries(combination.factors)) {
-    if (!Number.isFinite(combinationFactor)) {
-      warnings.push(`组合 ${combinationName} 的工况 ${caseName} 系数不是有限数，已跳过`)
-      continue
-    }
-    const loadCase = document.loadCases.find((candidate) => candidate.name === caseName)
-    if (loadCase === undefined) {
-      warnings.push(`组合 ${combinationName} 引用的工况 ${caseName} 不在文档里，已跳过`)
-      continue
-    }
-    const references = loadCase.loads ?? []
-    for (const reference of references) {
-      const pattern = document.patterns.find((candidate) => candidate.name === reference.pattern)
-      if (pattern === undefined) {
-        warnings.push(`工况 ${caseName} 引用的荷载样式 ${JSON.stringify(reference.pattern)} 不在文档里，已跳过`)
-        continue
-      }
-      const referenceFactor = reference.factor ?? 1
-      for (const load of pattern.loads) {
-        if (load.kind !== 'line' || load.member !== memberId) continue
-        const scale = combinationFactor * referenceFactor
-        const contribution = lineLoadComponents(load, axes, scale, warnings, caseName)
-        if (contribution === undefined) continue
-        qu1 += contribution.qu1
-        qu2 += contribution.qu2
-        qv1 += contribution.qv1
-        qv2 += contribution.qv2
-        qw1 += contribution.qw1
-        qw2 += contribution.qw2
-        explicit = true
-      }
-    }
-  }
-  return { load: { qu1, qu2, qv1, qv2, qw1, qw2, explicit }, warnings }
-}
-
-function lineLoadComponents(
-  load: LineLoad,
-  axes: FrameAxes,
-  scale: number,
-  warnings: string[],
-  caseName: string,
-): DistributedLineLoad | undefined {
-  const q1 = load.q
-  const q2 = load.q2 ?? load.q
-  if (!Number.isFinite(q1) || !Number.isFinite(q2)) {
-    warnings.push(`工况 ${caseName} 构件 ${load.member} 的线荷载集度不是有限数，已跳过`)
-    return undefined
-  }
-  const s1 = q1 * scale
-  const s2 = q2 * scale
-  if (!Number.isFinite(s1) || !Number.isFinite(s2)) {
-    warnings.push(`工况 ${caseName} 构件 ${load.member} 的线荷载乘系数后溢出，已跳过`)
-    return undefined
-  }
-  const zero = (): DistributedLineLoad => ({
-    qu1: 0,
-    qu2: 0,
-    qv1: 0,
-    qv2: 0,
-    qw1: 0,
-    qw2: 0,
-    explicit: true,
-  })
-  switch (load.direction) {
-    case 'local-u': {
-      const result = zero()
-      return { ...result, qu1: s1, qu2: s2 }
-    }
-    case 'local-v': {
-      const result = zero()
-      return { ...result, qv1: s1, qv2: s2 }
-    }
-    case 'local-w': {
-      const result = zero()
-      return { ...result, qw1: s1, qw2: s2 }
-    }
-    case 'gravity': {
-      // 力向量 = q·(0,0,−1)，投影到单元局部轴（与派生层同式）。
-      const dot = (axis: readonly [number, number, number]): number => -axis[2]
-      const result = zero()
-      return {
-        ...result,
-        qu1: s1 * dot(axes.u),
-        qu2: s2 * dot(axes.u),
-        qv1: s1 * dot(axes.v),
-        qv2: s2 * dot(axes.v),
-        qw1: s1 * dot(axes.w),
-        qw2: s2 * dot(axes.w),
-      }
-    }
-    default:
-      warnings.push(
-        `工况 ${caseName} 构件 ${load.member} 的线荷载方向 ${JSON.stringify(load.direction)} ` +
-          '不是首版支持的 local-u/v/w 或 gravity（global-* 在派生层也不支持），已跳过该条',
-      )
-      return undefined
-  }
+  return combinationFrameSpanLoad(document, model, elementId, combinationName)
 }
 
 /** 采样失败：可操作原因。 */
@@ -519,28 +385,38 @@ export function sampleStationForces(options: SampleOptions): SamplingOutcome {
   }
   const warnings = [...(options.warnings ?? [])]
   // 显式线荷载已由组合系数缩放；自重/未知均布部分用端力差反推。
+  const explicitQu = ((load.qu1 + load.qu2) / 2) * length
   const explicitQv = ((load.qv1 + load.qv2) / 2) * length
   const explicitQw = ((load.qw1 + load.qw2) / 2) * length
+  // 轴力拉为正、随 +u 分布荷载减小，故残差取 i.N − j.N − 显式积分。
+  const residualQu = i.N - j.N - explicitQu
   const residualQv = j.Vv - i.Vv - explicitQv
   const residualQw = j.Vw - i.Vw - explicitQw
+  const quSelf = residualQu / length
   const qvSelf = residualQv / length
   const qwSelf = residualQw / length
-  if (!Number.isFinite(qvSelf) || !Number.isFinite(qwSelf)) {
+  if (!Number.isFinite(quSelf) || !Number.isFinite(qvSelf) || !Number.isFinite(qwSelf)) {
     return { ok: false, reason: '自重残余推断得到非有限集度，端力数据不可信' }
   }
   const inferredLoad: DistributedLineLoad = {
-    qu1: load.qu1,
-    qu2: load.qu2,
+    qu1: load.qu1 + quSelf,
+    qu2: load.qu2 + quSelf,
     qv1: load.qv1 + qvSelf,
     qv2: load.qv2 + qvSelf,
     qw1: load.qw1 + qwSelf,
     qw2: load.qw2 + qwSelf,
-    explicit: load.explicit || Math.abs(qvSelf) > 1e-12 || Math.abs(qwSelf) > 1e-12,
+    explicit:
+      load.explicit ||
+      Math.abs(quSelf) > 1e-12 ||
+      Math.abs(qvSelf) > 1e-12 ||
+      Math.abs(qwSelf) > 1e-12,
   }
   const qv1 = inferredLoad.qv1
   const qv2 = inferredLoad.qv2
   const qw1 = inferredLoad.qw1
   const qw2 = inferredLoad.qw2
+  const qu1 = inferredLoad.qu1
+  const qu2 = inferredLoad.qu2
   const hasSpanLoad =
     Math.abs(qv1) > 1e-9 ||
     Math.abs(qv2) > 1e-9 ||
@@ -550,9 +426,11 @@ export function sampleStationForces(options: SampleOptions): SamplingOutcome {
   for (let index = 0; index < stations; index++) {
     const ratio = index / (stations - 1)
     const x = ratio * length
+    const quIntegral = qu1 * x + ((qu2 - qu1) * x * x) / (2 * length)
     const qvIntegral = qv1 * x + ((qv2 - qv1) * x * x) / (2 * length)
     const qwIntegral = qw1 * x + ((qw2 - qw1) * x * x) / (2 * length)
-    const N = i.N + (j.N - i.N) * ratio
+    // 轴力沿杆长随轴向分布荷载 qu 变化；正号 qu（沿局部 +u）使拉力 N 减小。
+    const N = i.N - quIntegral
     const Vv = i.Vv + qvIntegral
     const Vw = i.Vw + qwIntegral
     const Mw = i.Mw + i.Vv * x + (qv1 * x * x) / 2 + ((qv2 - qv1) * x ** 3) / (6 * length)

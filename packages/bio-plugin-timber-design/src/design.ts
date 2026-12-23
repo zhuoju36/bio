@@ -1116,7 +1116,7 @@ export function runTimberDesign(
               branchFailure = geometry.reason
               break
             }
-            const loads = combinationLineLoads(document, member.id, combinationName, geometry.axes)
+            const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
             if (loads.failure !== undefined) {
               branchFailure = loads.failure
               break
@@ -1190,7 +1190,7 @@ export function runTimberDesign(
               branchFailure = geometry.reason
               break
             }
-            const loads = combinationLineLoads(document, member.id, combinationName, geometry.axes)
+            const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
             if (loads.failure !== undefined) {
               branchFailure = loads.failure
               break

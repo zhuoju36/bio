@@ -120,11 +120,15 @@ export const C1_BEAM: LocalTuple = [-100e3, 0, 0, 0, 0, -30e3, 100e3, 0, 0, 0, 0
 export const C2_COLUMN: LocalTuple = [150e3, 0, 0, 0, -10e3, 0, -150e3, 0, 0, 0, 10e3, 0]
 export const C2_BEAM: LocalTuple = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
-export function testRun(inputHash = 'hash-aluminum-1'): AluminumAnalysisRun {
+export function testRun(
+  inputHash = 'hash-aluminum-1',
+  column: LocalTuple = C1_COLUMN,
+  beam: LocalTuple = C1_BEAM,
+): AluminumAnalysisRun {
   const result: SolveResult = {
     cases: {},
     combinations: {
-      C1: { localEndForces: endForcesTable(C1_COLUMN, C1_BEAM) },
+      C1: { localEndForces: endForcesTable(column, beam) },
       C2: { localEndForces: endForcesTable(C2_COLUMN, C2_BEAM) },
     },
     provenance: { solverId: 'test', inputHash, elapsedMs: 1, ranAt: new Date(0).toISOString() },
@@ -241,7 +245,17 @@ export function testDerived(): AluminumDerivedModel {
     { id: 1, type: 'frame3d', nodes: [1, 2] },
     { id: 2, type: 'frame3d', nodes: [2, 3] },
   ]
-  const model: AnalysisModel = { dofs: 6, nodes, elements }
+  // 文档里 C1/C2 引用 L1、E1（含反应谱）引用 L1+RSA1；派生模型必须能按
+  // 工况名给出它们真正施加的 elementLoads。夹具没有荷载，L1 为空。
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes,
+    elements,
+    cases: [
+      { name: 'L1', type: 'linear-static', spec: { type: 'linear-static' }, elementLoads: [] },
+      { name: 'RSA1', type: 'response-spectrum', spec: { type: 'response-spectrum' } },
+    ] as unknown as NonNullable<AnalysisModel['cases']>,
+  }
   return {
     model,
     memberToElements: new Map([

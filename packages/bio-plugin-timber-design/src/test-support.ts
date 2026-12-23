@@ -143,12 +143,16 @@ function endForcesTable(column: LocalTuple = COLUMN, beam: LocalTuple = BEAM): N
 }
 
 /** 假求解结果：C1/C2 两条组合。 */
-export function testRun(inputHash = 'hash-timber-1'): TimberAnalysisRun {
+export function testRun(
+  inputHash = 'hash-timber-1',
+  column: LocalTuple = COLUMN,
+  beam: LocalTuple = BEAM,
+): TimberAnalysisRun {
   const result: SolveResult = {
     cases: {},
     combinations: {
-      C1: { localEndForces: endForcesTable() },
-      C2: { localEndForces: endForcesTable() },
+      C1: { localEndForces: endForcesTable(column, beam) },
+      C2: { localEndForces: endForcesTable(column, beam) },
     },
     provenance: { solverId: 'test', inputHash, elapsedMs: 1, ranAt: new Date(0).toISOString() },
     statuses: {},
@@ -268,7 +272,22 @@ export function testDerived(): TimberDerivedModel {
     { id: 1, type: 'frame3d', nodes: [1, 2] },
     { id: 2, type: 'frame3d', nodes: [2, 3] },
   ]
-  const model: AnalysisModel = { dofs: 6, nodes, elements }
+  // 文档 D 工况在梁 2 上施加局部 v 向 10 kN/m；派生模型给出求解时真正
+  // 施加的 elementLoads（由文档线荷载派生而来）。E1 含反应谱工况 RSA1。
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes,
+    elements,
+    cases: [
+      {
+        name: 'D',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        elementLoads: [{ element: 2, components: [0, -10e3, 0, 0, 0, 0] }],
+      },
+      { name: 'RSA1', type: 'response-spectrum', spec: { type: 'response-spectrum' } },
+    ] as unknown as NonNullable<AnalysisModel['cases']>,
+  }
   return {
     model,
     memberToElements: new Map([

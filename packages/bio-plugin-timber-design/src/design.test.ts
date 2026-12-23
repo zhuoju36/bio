@@ -6,9 +6,11 @@ import { defaultPreferences } from './preferences.ts'
 import {
   fakeAnalysis,
   testAmplitudeEnvelopeRun,
+  testDerived,
   testDocument,
   testDocumentWithEnvelope,
   testEnvelopeRun,
+  testRun,
 } from './test-support.ts'
 import type { TimberSidecar } from './types.ts'
 
@@ -271,4 +273,45 @@ test('包络组合缺支端力：整条组合显式跳过并给原因，不补�
   assert.equal(all.some((combination) => combination.combination === 'E1'), false)
   assert.equal(column.memberChecks.some((entry) => entry.combination === 'E1'), false)
   assert.ok(all.some((combination) => combination.combination === 'C1'))
+})
+
+/* ───── issue #1 item 1：组合跨间荷载必须取自派生后的 ElementLoad（含 ramp） ───── */
+
+test('回归：梯形 ElementLoad（load-only 面导荷）驱动梁验算，不再因不自洽整条跳过', () => {
+  // 简支梁 L=6m、局部 v 向三角形荷载 0 → −20 kN/m；端力 i 剪力 +20 kN、
+  // j 端局部力 +40 kN，跨中 Mx=45 kN·m。
+  const rampBeam = [0, 20e3, 0, 0, 0, 0, 0, 40e3, 0, 0, 0, 0] as const
+  const baseDerived = testDerived()
+  const derived = {
+    ...baseDerived,
+    model: {
+      ...baseDerived.model,
+      cases: [
+        {
+          name: 'D',
+          type: 'linear-static',
+          spec: { type: 'linear-static' },
+          elementLoads: [
+            { element: 2, components: [0, 0, 0, 0, 0, 0], ramp: [0, -20e3, 0, 0, 0, 0] },
+          ],
+        },
+        { name: 'RSA1', type: 'response-spectrum', spec: { type: 'response-spectrum' } },
+      ],
+    },
+  } as unknown as typeof baseDerived
+  const result = runTimberDesign(
+    fakeAnalysis({ document: testDocument(), run: testRun('hash-ramp-timber', undefined, rampBeam), derived }),
+    state(),
+  )
+  const beam = result.members.find((member) => member.memberId === 2)
+  assert.ok(beam !== undefined)
+  const mid = beam.stations
+    .find((station) => Math.abs(station.station - 3) < 1e-9)
+    ?.combinations.find((combination) => combination.combination === 'C1')
+  assert.ok(mid !== undefined, 'C1 应因读到派生后的梯形 ElementLoad 而产出结果')
+  assert.ok(Math.abs(mid.Mx - 45e3) < 1e-3, `跨中 Mx=${mid.Mx}`)
+  assert.equal(
+    beam.warnings.some((warning) => warning.includes('组合 C1') && warning.includes('不自洽')),
+    false,
+  )
 })

@@ -279,7 +279,9 @@ export function testDerived(columnLength = 3, beamLength = 6): ConcreteDerivedMo
     { id: 1, type: 'frame3d', nodes: [1, 2] },
     { id: 2, type: 'frame3d', nodes: [2, 3] },
   ]
-  const model: AnalysisModel = { dofs: 6, nodes, elements }
+  // 默认夹具的组合（C1/C2）没有引用工况；需要按工况取 elementLoads 的测试
+  // 自行替换 cases。
+  const model: AnalysisModel = { dofs: 6, nodes, elements, cases: [] }
   return {
     model,
     memberToElements: new Map([
