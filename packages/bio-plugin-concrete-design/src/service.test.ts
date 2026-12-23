@@ -112,7 +112,11 @@ test('service：snapshotSummary 只给构件概要，snapshot 仍保留完整站
     const full = service.snapshot()
     const fullResult = full.result
     assert.ok(fullResult !== null)
-    assert.ok(fullResult.members[0]?.stations.length > 0)
+    if (fullResult === null) throw new Error('expected a complete design result')
+    const firstFullMember = fullResult.members[0]
+    assert.ok(firstFullMember !== undefined)
+    if (firstFullMember === undefined) throw new Error('expected at least one design member')
+    assert.ok(firstFullMember.stations.length > 0)
     const summary = service.snapshotSummary()
     assert.equal(summary.result?.compact, true)
     assert.equal(summary.result?.members[0]?.memberId, fullResult.members[0]?.memberId)
