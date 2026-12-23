@@ -263,7 +263,10 @@ export const BIM_STYLES = `
   right: var(--bio-space-2);
   bottom: var(--bio-space-1);
   z-index: 4;
-  color: var(--bio-muted);
+  /* 直接画在画布上的标签：跟视口背景 tone 的画板走，而不是页面主题
+     （浅色自适应背景 + 深色页面时，--bio-muted 会亮得几乎看不见）。 */
+  color: var(--bio-viewport-legend-tick, var(--bio-muted));
+  text-shadow: var(--bio-viewport-legend-shadow, none);
   font-size: var(--bio-font-xs);
   pointer-events: none;
 }

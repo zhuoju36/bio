@@ -64,6 +64,7 @@ import {
   createColorbar,
   createGrid,
   createOverlayHost,
+  createViewportBackgroundController,
   createViewportHost,
   createProviderOwnership,
   gridLayout,
@@ -75,7 +76,9 @@ import {
   normalizeCameraPreset,
   orthographicFrustum,
   pickScreenBox,
+  readViewportBackgroundPreference,
   snapKindLabel,
+  subscribeViewportBackgroundPreference,
 } from '@building-in-one/bio-viewport'
 
 import { createViewportControlsOptions } from './controls.js'
@@ -1213,8 +1216,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     // 新路径下这三样由 `viewportHost` 创建并持有；这里只取同一实例继续配置，
     // 保证两条路径的相机/控制器参数与初始化顺序完全一致。
     const scene = viewportHost?.scene ?? new THREE.Scene()
-    const background = gradientTexture('#0d1218', '#0b1015')
-    if (background !== null) scene.background = background
 
     // 平台约定 Z 轴向上；three.js / OrbitControls 默认 Y 向上，必须显式指定。
     //
@@ -2023,6 +2024,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       dirty = true
       schedule()
     }
+    /**
+     * 视口背景（用户级偏好）：default 保持结构视口的深色渐变（每次重新构造
+     * 一张 `CanvasTexture`，旧的在切换/卸载时由 controller 释放）；自定义时
+     * 切成全局纯色。只改背景与浮层 tone，不碰相机、模型与结果层。
+     */
+    const backgroundController = createViewportBackgroundController({
+      scene,
+      renderer,
+      container: wrapper,
+      root: wrapper,
+      defaults: {
+        createSceneBackground: () => gradientTexture('#0d1218', '#0b1015'),
+        clearColor: 0x0b1015,
+        cssBackground: '#0b1015',
+        tone: 'dark',
+      },
+      requestRender,
+    })
+    backgroundController.apply(readViewportBackgroundPreference())
+    const unsubscribeBackground = subscribeViewportBackgroundPreference((preference) => {
+      backgroundController.apply(preference)
+    })
     // 单位系统切换只改显示：直接走一次 `sync()`（`requestRender` 只重绘旧场景，
     // 不会重建结果层），由 revision 变化触发结果层与色标按新单位重画（不重新求解）。
     const unsubscribeUnits = subscribeUnitSystem(() => sync())
@@ -12968,6 +12991,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       unsubscribeResultColors()
       unsubscribeUnits()
       unsubscribeLocale()
+      unsubscribeBackground()
       if (viewportHost === null) {
         controls.removeEventListener('change', onControlsChange)
         controls.dispose()
@@ -12979,7 +13003,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       sectionGeometries.dispose()
       palette.dispose()
       gizmo.dispose()
-      if (background !== null) background.dispose()
+      // 当前背景（渐变纹理或纯色）归 controller 持有：必须在宿主释放前 dispose。
+      backgroundController.dispose()
       if (viewportHost !== null) {
         // 宿主拥有 renderer / controls / DOM 与 WebGL 上下文：dispose 内部
         // 会摘帧、摘 controls 监听、`renderer.dispose()`、`forceContextLoss()`

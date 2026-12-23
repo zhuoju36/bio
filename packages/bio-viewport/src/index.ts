@@ -389,6 +389,46 @@ export {
   normalizeTone,
 } from './overlay.ts'
 
+/* ── 三维视口背景偏好（用户级） + 应用 helper ─────────────────────────── */
+
+/**
+ * 背景偏好是**用户级**的：存 `localStorage` 的
+ * `bio-ui.viewport-background.v1`，不写项目文档。设置 UI 只用本节的
+ * read/write/subscribe 与类型；三个视口用应用 helper 把偏好落到
+ * `scene.background` / renderer / 容器 / 浮层 tone 上。
+ */
+export type {
+  ViewportBackgroundListener,
+  ViewportBackgroundPreference,
+  ViewportBackgroundStore,
+  ViewportBackgroundTone,
+  ViewportBackgroundWritableStore,
+} from './viewport-background-preference.ts'
+
+export {
+  VIEWPORT_BACKGROUND_EVENT,
+  VIEWPORT_BACKGROUND_STORAGE_KEY,
+  VIEWPORT_BACKGROUND_TONE_ATTRIBUTE,
+  isViewportBackgroundHex,
+  normalizeViewportBackgroundPreference,
+  readViewportBackgroundPreference,
+  subscribeViewportBackgroundPreference,
+  viewportBackgroundTone,
+  writeViewportBackgroundPreference,
+} from './viewport-background-preference.ts'
+
+export type {
+  ViewportBackgroundContainerPort,
+  ViewportBackgroundController,
+  ViewportBackgroundControllerOptions,
+  ViewportBackgroundDefaults,
+  ViewportBackgroundRendererPort,
+  ViewportBackgroundRootPort,
+  ViewportBackgroundScenePort,
+} from './viewport-background.ts'
+
+export { createViewportBackgroundController } from './viewport-background.ts'
+
 /* ── M0：只读三角网格快照 + 视口服务（ADR-0064）────────────────────────── */
 
 /**

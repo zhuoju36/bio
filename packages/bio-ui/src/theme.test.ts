@@ -222,16 +222,36 @@ test('themeCss：:root 与 .bio-root[data-theme="light"] 都有 color-scheme 与
   assert.match(tokensCss('.theme-x', 'light'), /--bio-bg: #eef2f6;/)
 })
 
-test('themeCss：画布恒为深色，视口色条 token 固定深色画板（不跟页面浅色主题）', () => {
+test('themeCss：画布默认深色，视口色条 token 固定深色画板（不跟页面浅色主题）', () => {
   const css = themeCss()
   const canvasBlock = css.slice(css.indexOf('.bio-viewport {'))
   assert.ok(canvasBlock.length > 0, '必须有为 .bio-viewport 生成的 token 覆盖块')
   assert.match(canvasBlock, /--bio-viewport-legend-title: #8d9aa7;/)
   assert.match(canvasBlock, /--bio-viewport-legend-tick: #d8e2ec;/)
   assert.match(canvasBlock, /--bio-viewport-legend-shadow: 0 1px 2px rgba\(0, 0, 0, 0\.75\);/)
-  // 浅色主题的深字/白柔光不能落进画布浮层（实测在深色画布上"糊成一片"）。
+  // 浅色主题的深字/白柔光不能落进默认的深色画布浮层（实测会"糊成一片"）。
   assert.ok(!canvasBlock.includes('#1c2733'))
   assert.ok(!canvasBlock.includes('rgba(255, 255, 255, 0.9)'))
+})
+
+test('themeCss：背景 tone 属性把视口浮层 token 切到对应画板', () => {
+  const css = themeCss()
+  const lightStart = css.indexOf('[data-viewport-background-tone="light"]')
+  const darkStart = css.indexOf('[data-viewport-background-tone="dark"]')
+  assert.ok(lightStart >= 0, '必须生成浅色画布 tone 的 token 块')
+  assert.ok(darkStart >= 0, '必须生成深色画布 tone 的 token 块')
+  // tone 块必须在 `.bio-viewport` 深色兜底之前，且用高优先级组合选择器覆盖它。
+  const baseStart = css.indexOf('.bio-viewport {', lightStart)
+  assert.ok(baseStart > lightStart, 'tone 块必须在 .bio-viewport 兜底之前')
+  assert.match(css, /\.bio-viewport\[data-viewport-background-tone="light"\]/)
+  const lightBlock = css.slice(lightStart, baseStart)
+  assert.match(lightBlock, /--bio-viewport-legend-title: #5d6f80;/)
+  assert.match(lightBlock, /--bio-viewport-legend-tick: #1c2733;/)
+  assert.match(lightBlock, /--bio-viewport-legend-shadow: 0 1px 2px rgba\(255, 255, 255, 0\.9\);/)
+  // 深色 tone 保持既有深色画板，默认行为不回归。
+  const darkBlock = css.slice(darkStart, lightStart)
+  assert.match(darkBlock, /--bio-viewport-legend-title: #8d9aa7;/)
+  assert.match(darkBlock, /--bio-viewport-legend-tick: #d8e2ec;/)
 })
 
 test('tokensCss：颜色块按主题切换，深色旧值不变', () => {

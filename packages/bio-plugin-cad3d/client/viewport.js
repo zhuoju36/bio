@@ -39,8 +39,11 @@ import {
   cameraPresetUp,
   createProviderOwnership,
   createSection,
+  createViewportBackgroundController,
   createViewportHost,
+  readViewportBackgroundPreference,
   sectionPlaneFromDirection,
+  subscribeViewportBackgroundPreference,
 } from '@building-in-one/bio-viewport'
 
 import { trianglesOfFaces } from './geo-brep-session.js'
@@ -196,8 +199,6 @@ export function createSolidViewportPanel(session, options = {}) {
       // 新路径下 scene / camera / controls 由宿主创建并持有；这里只取同一实例
       // 继续配置，保证两条路径的相机/控制器参数与初始化顺序完全一致。
       const scene = viewportHost?.scene ?? new THREE.Scene()
-      scene.background = new THREE.Color(0x0b1015)
-      renderer.setClearColor(0x0b1015, 1)
 
       // 平台坐标约定 Z 向上；three.js/OrbitControls 默认 Y 向上，必须显式指定。
       const camera = viewportHost?.camera ?? new THREE.PerspectiveCamera(45, 1, 0.05, 500)
@@ -501,6 +502,29 @@ export function createSolidViewportPanel(session, options = {}) {
       }
 
       if (viewportHost === null) controls.addEventListener('change', requestRender)
+
+      /**
+       * 视口背景（用户级偏好）：default 保持 CAD 的固定深色 `#0b1015`；
+       * 自定义时换成纯色。只改背景/清屏色/容器底色/浮层 tone 并请求一帧，
+       * 不重建场景、不移动相机、不改几何结果。
+       */
+      const backgroundController = createViewportBackgroundController({
+        scene,
+        renderer,
+        container: root,
+        root,
+        defaults: {
+          createSceneBackground: () => new THREE.Color(0x0b1015),
+          clearColor: 0x0b1015,
+          cssBackground: '#0b1015',
+          tone: 'dark',
+        },
+        requestRender,
+      })
+      backgroundController.apply(readViewportBackgroundPreference())
+      const unsubscribeBackground = subscribeViewportBackgroundPreference((preference) => {
+        backgroundController.apply(preference)
+      })
 
       /* ── Phase 5：provider 适配层 ────────────────────────────
        *
@@ -1411,6 +1435,9 @@ export function createSolidViewportPanel(session, options = {}) {
         initialResizeFrame = 0
         unsubscribe()
         unsubscribeBrep()
+        // 背景偏好的订阅与当前背景纹理同生命周期：先退订，再释放。
+        unsubscribeBackground()
+        backgroundController.dispose()
         // M0：先把视口从服务上摘下来（宿主 destroy 前），再退订网格来源：
         // detach 会按注册倒序把**其它插件**的 provider 从宿主移除，避免
         // 宿主 dispose 与服务的 attached 状态不一致；来源退订保证面板重建

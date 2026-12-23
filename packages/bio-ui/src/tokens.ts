@@ -586,11 +586,18 @@ export function themeCss(options: ThemeCssOptions = {}): string {
       '}',
     ].join('\n'),
   )
-  // 三维画布**在任何主题下都是深色**：视口浮层（色条 / 右键菜单）如果跟着
-  // 页面浅色主题取"深字 + 白色柔光"，落在深色画布上就是一片糊影（实测
-  // 颜色条刻度几乎不可读）。这里把色条相关 token 固定在画布容器上，用深色
-  // 画板的一套值，并让子元素直接命中本元素的声明（自定义属性一旦在元素上
-  // 声明就覆盖继承值，不受祖先 `data-theme` 影响）。
+  // 三维画布**默认**是深色：视口浮层（色条 / HUD）如果跟着页面浅色主题取
+  // "深字 + 白色柔光"，落在深色画布上就是一片糊影（实测颜色条刻度几乎不可
+  // 读）。这里把色条相关 token 固定在画布容器上，用深色画板的一套值，并让
+  // 子元素直接命中本元素的声明（自定义属性一旦在元素上声明就覆盖继承值，
+  // 不受祖先 `data-theme` 影响）。
+  //
+  // 用户级背景偏好允许自定义浅色画布：视口应用层按背景亮度在根节点上写
+  // `data-viewport-background-tone="light|dark"`。下面两张 tone 块把同一组
+  // token 换成对应画板，浮层文字在浅底/深底都能读；没有该属性的旧宿主继续
+  // 命中 `.bio-viewport` 的深色块，默认行为不变。tone 块必须先于
+  // `.bio-viewport` 输出，且 `.bio-viewport[data-...]` 的优先级高于
+  // `.bio-viewport`，所以浅色画布不会被后者的深色声明盖回去。
   const canvasOverlayTokens = [
     'viewportLegendTitle',
     'viewportLegendTick',
@@ -601,10 +608,25 @@ export function themeCss(options: ThemeCssOptions = {}): string {
     'viewportLegendRampMid',
     'viewportLegendRampHigh',
   ] as const
+  const canvasToneBlock = (
+    tone: 'dark' | 'light',
+    palette: Readonly<Record<ColorTokenName, string>>,
+  ): string =>
+    [
+      `[data-viewport-background-tone="${tone}"],`,
+      `.bio-viewport[data-viewport-background-tone="${tone}"] {`,
+      `  /* 画布背景为${tone === 'light' ? '浅色' : '深色'}：浮层用对应画板 */`,
+      ...canvasOverlayTokens.map(
+        (key) => `  --bio-${kebabCase(key)}: ${palette[key]};`,
+      ),
+      '}',
+    ].join('\n')
+  blocks.push(canvasToneBlock('dark', DARK_COLORS))
+  blocks.push(canvasToneBlock('light', LIGHT_COLORS))
   blocks.push(
     [
       '.bio-viewport {',
-      '  /* 画布恒为深色：浮层文字/阴影用深色画板，不跟随页面主题 */',
+      '  /* 画布默认深色：浮层文字/阴影用深色画板，不跟随页面主题 */',
       ...canvasOverlayTokens.map(
         (key) => `  --bio-${kebabCase(key)}: ${DARK_COLORS[key]};`,
       ),

@@ -26,7 +26,11 @@ import * as THREE from 'three'
 import {
   DEFAULT_SECTION_COLORS,
   createPicker,
+  createViewportBackgroundController,
   createViewportHost,
+  readViewportBackgroundPreference,
+  subscribeViewportBackgroundPreference,
+  viewportBackgroundTone,
 } from '@building-in-one/bio-viewport'
 
 import {
@@ -153,6 +157,10 @@ export function createViewportPanel(store, api) {
       container.append(root)
 
       let host = null
+      /** 视口背景控制器（用户级偏好）；宿主创建失败时保持 null。 */
+      let backgroundController = null
+      /** 背景偏好订阅注销函数；与 controller 同生命周期。 */
+      let unsubscribeBackground = () => {}
       /** 剖切句柄（M2）：状态 → 模型材质 clippingPlanes + 剖切面示意。 */
       let viewportSection = null
       /** 上次应用的剖切签名（避免选择/高亮 tick 重复写材质）。 */
@@ -742,7 +750,38 @@ export function createViewportPanel(store, api) {
           },
           autoStart: true,
         })
-        host.scene.background = new THREE.Color(tokenColor(root, '--bio-bg', BACKGROUND_FALLBACK))
+        /**
+         * 视口背景（用户级偏好）：default 跟随界面主题 `--bio-bg`（现状），
+         * 自定义时用全局纯色覆盖。tone 按**实际底色**亮度给，浅色画布下
+         * 状态标签/提示不会糊在浅底上；只改背景，不重建 IFC 场景。
+         */
+        const defaultBackground = tokenColor(root, '--bio-bg', BACKGROUND_FALLBACK)
+        const defaultBackgroundCss =
+          typeof defaultBackground === 'string' && defaultBackground !== ''
+            ? defaultBackground
+            : `#${BACKGROUND_FALLBACK.toString(16).padStart(6, '0')}`
+        backgroundController = createViewportBackgroundController({
+          scene: host.scene,
+          renderer: host.renderer ?? null,
+          container: root,
+          root,
+          defaults: {
+            createSceneBackground: () =>
+              new THREE.Color(tokenColor(root, '--bio-bg', BACKGROUND_FALLBACK)),
+            clearColor: defaultBackground,
+            cssBackground: defaultBackgroundCss,
+            tone: viewportBackgroundTone(
+              `#${readTokenColor(root, '--bio-bg', BACKGROUND_FALLBACK)
+                .toString(16)
+                .padStart(6, '0')}`,
+            ),
+          },
+          requestRender: () => host?.requestRender?.(),
+        })
+        backgroundController.apply(readViewportBackgroundPreference())
+        unsubscribeBackground = subscribeViewportBackgroundPreference((preference) => {
+          backgroundController?.apply(preference)
+        })
         // 逐材质 clippingPlanes 只有打开 renderer.localClippingEnabled 才生效；
         // 刻意不用 renderer.clippingPlanes：网格/灯光/剖切面示意等辅助对象
         // 不应被一起裁掉（与 CAD3D 的视口约定一致）。
@@ -1082,6 +1121,10 @@ export function createViewportPanel(store, api) {
         disposeMouseControls()
         unsubscribe()
         unregisterViewport()
+        // 背景偏好订阅与当前背景纹理先于宿主释放。
+        unsubscribeBackground()
+        backgroundController?.dispose()
+        backgroundController = null
         // 先摘剖切（清材质 clippingPlanes、摘示意面），再释放 provider 材质。
         try {
           viewportSection?.dispose?.()
