@@ -288,7 +288,7 @@ export function skipReasonEntriesOf(summary) {
  *
  * 只报"通过/失败/跳过检查项"会被误读为"全部通过"：这里优先给出没有
  * 结果的构件数（整根跳过 + 有结果但无可用判据）与主要原因分类，
- * 尤其是梁双向受力/柱双向受剪与体系 P-Δ。没有无结果构件时仍会报"部分组合/判据
+ * 尤其是梁双向受力与体系 P-Δ。没有无结果构件时仍会报"部分组合/判据
  * 被跳过"；两者都没有才返回空串，避免噪音。
  *
  * @param {object|null|undefined} summary `ConcreteDesignSummary`

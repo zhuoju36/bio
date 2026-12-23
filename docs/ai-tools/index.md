@@ -323,7 +323,7 @@
 | `concrete.get_member_design` | read | 查看一个构件的设计参数三层继承（默认/设计组/构件覆盖 + 生效值 + 来源），用于解释“这个 b/h 或抗震等级是从哪来的” | [concrete-design](concrete-design.md) |
 | `concrete.set_member_override` | irreversible | 设置一个构件的设计覆盖项（b/h、as、保护层、混凝土/纵筋/箍筋等级、抗震等级、D/C 限值） | [concrete-design](concrete-design.md) |
 | `concrete.clear_member_override` | irreversible | 清除一个构件的覆盖项：给 `field` 只清除该字段（恢复继承），不给则清除全部 | [concrete-design](concrete-design.md) |
-| `concrete.list_supported` | read | 列出首版支持的矩形梁/柱、混凝土等级、钢筋牌号、抗震等级与不适用项（圆形/型钢混凝土/预应力/节点/抗扭/疲劳/非线性/梁双向/柱双向受剪/体系 P-Δ 等） | [concrete-design](concrete-design.md) |
+| `concrete.list_supported` | read | 列出首版支持的矩形梁/柱、混凝土等级、钢筋牌号、抗震等级与不适用项（圆形/型钢混凝土/预应力/节点/抗扭/疲劳/非线性/梁双向/体系 P-Δ 等） | [concrete-design](concrete-design.md) |
 | `aluminum.get_state` | read | 读取铝合金设计的当前状态：首选项、设计组、构件覆盖项、构件清单、最近一次验算结果（若有）与 sidecar 校验问题 | [aluminum-design](aluminum-design.md) |
 | `aluminum.query_results` | read | 查询最近一次**用户已运行**的铝合金验算结果摘要：构件控制 D/C、控制组合/判据/条文、失败与跳过项 | [aluminum-design](aluminum-design.md) |
 | `aluminum.get_report` | read | 读取最近一次用户已运行验算的 Markdown/CSV/HTML 报告全文（含依据、限制、逐站结果） | [aluminum-design](aluminum-design.md) |

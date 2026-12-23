@@ -302,7 +302,7 @@ export function concreteTools(deps: ConcreteToolsDeps): readonly ToolDescriptor[
     defineTool({
       name: 'concrete.list_supported',
       description:
-        '列出首版支持的矩形梁/柱、混凝土等级、钢筋牌号、抗震等级与不适用项（圆形/型钢混凝土/预应力/节点/抗扭/疲劳/非线性/梁双向/柱双向受剪/体系 P-Δ 等）。只读。',
+        '列出首版支持的矩形梁/柱、混凝土等级、钢筋牌号、抗震等级与不适用项（圆形/型钢混凝土/预应力/节点/抗扭/疲劳/非线性/梁双向/体系 P-Δ 等）。只读。',
       parameters: {},
       impact: 'read',
       execute: () => ({
@@ -311,13 +311,14 @@ export function concreteTools(deps: ConcreteToolsDeps): readonly ToolDescriptor[
         rebarGrades: REBAR_GRADES,
         seismicGrades: SEISMIC_GRADES,
         shapes: ['rect'],
-        members: ['矩形梁（单筋抗弯）', '矩形柱（对称配筋偏心受压 / 双向偏压承载力复核）'],
+        members: ['矩形梁（单筋抗弯）', '矩形柱（对称配筋偏心受压 / 双向偏压承载力复核 / 双向受剪）'],
         checks: [
           '梁正截面受弯 GB 50010-2010 6.2.10',
           '柱对称配筋偏心受压 GB 50010-2010 6.2.17',
           '柱双向偏压承载力复核 GB 50010-2010 6.2.21（Nikitin 近似；D/C=NDesign/Nu）',
           '柱构件级 P-δ 二阶效应 GB 50010-2010 6.2.3 / 6.2.4（Cm-ηns）',
-          '斜截面受剪 GB 50010-2010 6.3.4 / 6.3.12',
+          '斜截面受剪 GB 50010-2010 6.3.4（梁）/ 6.3.12（柱，强轴/弱轴）',
+          '柱双向受剪 GB 50010-2010 6.3.12 / 6.3.1（强轴/弱轴分别验算）',
           '受剪截面限制 GB 50010-2010 6.3.1',
           '最小/最大配筋率 GB 50010-2010 8.5.1 / GB/T 50011-2010 6.3.7-1 / 6.3.8-3',
           '抗震受压区高度比 / 轴压比 / 箍筋构造',
@@ -327,7 +328,7 @@ export function concreteTools(deps: ConcreteToolsDeps): readonly ToolDescriptor[
           '预应力混凝土',
           '节点/连接（锚固、搭接、牛腿、节点核芯区）',
           '抗扭、抗冲切、局部受压、疲劳',
-          '梁双向受弯 / 梁双向受剪 / 柱双向受剪',
+          '梁双向受弯 / 梁双向受剪',
           '柱双向偏拉（偏心受拉）',
           '体系侧移二阶效应（P-Δ，附录 B；构件级 P-δ 已按 6.2.3/6.2.4 考虑）',
           '裂缝宽度、挠度（正常使用极限状态）',

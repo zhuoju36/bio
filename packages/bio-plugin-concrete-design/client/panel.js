@@ -98,7 +98,7 @@ export async function runConcreteDesign(api, options = {}) {
       skipReasonEntriesOf(summary).length > 0
     const tone = needsAttention ? 'warn' : 'info'
     window.dispatchEvent(new CustomEvent(CONCRETE_CHANGED_EVENT, { detail: { source: 'run' } }))
-    // 无结果构件（如梁双向受力/柱双向受剪被跳过）也要走 warn，不能被"成功"
+    // 无结果构件（如梁双向受力被跳过）也要走 warn，不能被"成功"
     // 的绿色提示盖成"全部通过"。
     if (progress !== null) progress.success(message, tone)
     else api.notify?.(message, tone)
@@ -638,7 +638,7 @@ export function createConcreteResultsView(api) {
       return
     }
     // 无结果构件与"部分组合/判据被跳过"必须在"体系/限制"里也一眼可见：
-    // 梁双向受力、柱双向受剪被跳过不是"全部通过"，不能只藏在下方的跳过清单里。
+    // 梁双向受力被跳过不是"全部通过"，不能只藏在下方的跳过清单里。
     const summary = result.summary
     const noResult = noResultMemberTotalOf(summary)
     const reasons = skipReasonEntriesOf(summary)

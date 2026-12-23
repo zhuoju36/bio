@@ -35,7 +35,6 @@
  * ## 首版显式跳过（不静默近似）
  *
  *  - 梁双向受弯/双向受剪（任一弱轴分量超过强轴 5%）：整站 skipped；
- *  - 柱弱轴剪力超过强轴 5%：整站 skipped（柱双向受剪不做）；
  *  - 梁轴力为显著拉力（>0.1fcA）：skipped；
  *  - 柱轴力为拉/零：skipped（偏心受拉 6.2.23 不做）；
  *  - 节点、抗扭、疲劳、裂缝、挠度、预应力、型钢混凝土：systemChecks skipped。
@@ -47,6 +46,9 @@
  *    6.2.17/6.2.21 的 inputs 中保留；轴压力与轴压比仍用未放大的 N。
  *  - 柱双向偏压（6.2.21 Nikitin 近似）：按假定实配 As 复核承载力；
  *    弱轴弯矩不再导致柱整站 skipped。
+ *  - 柱双向受剪（6.3.12/6.3.1）：强轴 Vz/Mx 用 (b,h0)、弱轴 Vy/My 用 (h,b−as)
+ *    分别验算；同配箍筋取两方向较大 Asv/s，受剪截面限制取两方向更严者。
+ *    弱轴剪力不再导致柱整站 skipped。
  */
 
 import {
@@ -189,15 +191,15 @@ function skipped(
   return check({ id, label, provision, status: 'skipped', inputs, reason })
 }
 
-/** 弱轴剪力是否超过强轴 5%（梁柱都不做双向受剪）。 */
-function weakAxisShearReason(forces: StationForces): string | undefined {
+/** 梁弱轴剪力是否超过强轴 5%（柱已按 6.3.12/6.3.1 做双向受剪）。 */
+function beamWeakAxisShearReason(forces: StationForces): string | undefined {
   const strongV = Math.abs(forces.Vz)
   const weakV = Math.abs(forces.Vy)
   if (weakV > Math.max(0.05 * strongV, 1e-6)) {
     return (
       `弱轴剪力 |Vy|=${weakV.toExponential(3)} N 超过强轴 |Vz| 的 5%` +
       `（|Vz|=${strongV.toExponential(3)} N）；` +
-      '首版只做单向受剪，双向受剪显式拒绝。'
+      '首版梁只做单向受剪，梁双向受剪显式拒绝。'
     )
   }
   return undefined
@@ -214,7 +216,7 @@ function beamBiaxialReason(forces: StationForces): string | undefined {
       '首版梁只做单向受弯/受剪，梁双向受弯/双向受剪显式拒绝。'
     )
   }
-  return weakAxisShearReason(forces)
+  return beamWeakAxisShearReason(forces)
 }
 
 /** 柱是否需按双向偏压复核：弱轴弯矩是否超过强轴 5%。 */
@@ -228,6 +230,39 @@ function isColumnBiaxial(forces: StationForces): boolean {
 function firstOrderMoment(amplified: number, factor: number | undefined): number {
   if (factor === undefined || !Number.isFinite(factor) || factor === 0) return amplified
   return amplified / factor
+}
+
+/** 一个方向（强轴/弱轴）的柱受剪输入快照，写入判据 inputs 便于复核。 */
+function columnShearAxisSnapshot(input: {
+  readonly V: number
+  readonly VDesign: number
+  readonly M: number
+  readonly MDesign: number
+  readonly width: number
+  readonly h0: number
+  readonly shear: ReturnType<typeof designShear>
+}): Record<string, unknown> {
+  const { V, VDesign, M, MDesign, width, h0, shear } = input
+  if (!shear.ok) {
+    return { V, VDesign, M, MDesign, width, h0, ok: false, reason: shear.reason }
+  }
+  return {
+    V,
+    VDesign,
+    M,
+    MDesign,
+    width,
+    h0,
+    ok: true,
+    Vc: shear.vc,
+    Vs: shear.vs,
+    lambda: shear.lambda,
+    asvRequired: shear.asvPerS,
+    vMax: shear.vMax,
+    coefficient: shear.coefficient,
+    hwRatio: shear.hwRatio,
+    sectionInsufficient: shear.sectionInsufficient,
+  }
 }
 
 /** 混凝土受压区高度比（用于抗震延性判据）。 */
@@ -692,22 +727,11 @@ function columnChecks(context: CheckContext): StationOutcome {
       gammaRE: 1,
     }
   }
-  const weakShear = weakAxisShearReason(forces)
-  if (weakShear !== undefined) {
-    return {
-      checks: [skipped('concrete.biaxial', '双向受力', 'GB 50010-2010 6.2.21 / 6.3.12', weakShear)],
-      asRequired: null,
-      asRequiredTotal: null,
-      asvRequired: null,
-      rho: null,
-      gammaRE: 1,
-    }
-  }
-
   const Mx = Math.abs(forces.Mx)
   const My = Math.abs(forces.My)
   const M = Mx
   const V = Math.abs(forces.Vz)
+  const Vy = Math.abs(forces.Vy)
   const biaxialMoment = isColumnBiaxial(forces)
   const axialRatio = NCompression / (fc * area)
   const gammaCompression =
@@ -720,6 +744,7 @@ function columnChecks(context: CheckContext): StationOutcome {
   const MyDesign = gammaCompression * My
   const MDesign = MxDesign
   const VDesign = gammaShear * V
+  const VyDesign = gammaShear * Vy
   const rhoMin = columnMinLongitudinalRatio({
     grade: seismicGrade,
     fyk: rebar.fyk,
@@ -1046,8 +1071,12 @@ function columnChecks(context: CheckContext): StationOutcome {
     )
   }
 
-  // 斜截面受剪（6.3.12）
-  const shear = designShear({
+  // 斜截面受剪（6.3.12）：强轴 Vz/Mx 用 (b,h0)，弱轴 Vy/My 用 (h,b−as)。
+  // 柱不再因弱轴剪力 > 强轴 5% 整站 skipped；两个方向都要真实计算，
+  // 同配箍筋取两方向较大 Asv/s，受剪截面 6.3.1 取两方向更严者。
+  const as = member.asMm / 1000
+  const h0Weak = b - as
+  const strongShear = designShear({
     role: 'column',
     V: VDesign,
     M: MDesign,
@@ -1060,6 +1089,43 @@ function columnChecks(context: CheckContext): StationOutcome {
     fyv,
     betaC,
   })
+  const weakShear: ReturnType<typeof designShear> =
+    h0Weak > 0
+      ? designShear({
+          role: 'column',
+          V: VyDesign,
+          M: MyDesign,
+          N: NCompression,
+          b: h,
+          h0: h0Weak,
+          A: area,
+          fc,
+          ft,
+          fyv,
+          betaC,
+        })
+      : {
+          ok: false as const,
+          reason: `弱轴有效高度 b−as=${h0Weak.toFixed(3)} m 非正，无法按 6.3.12 验算弱轴受剪`,
+        }
+  const strongShearSnapshot = columnShearAxisSnapshot({
+    V,
+    VDesign,
+    M: Mx,
+    MDesign: MxDesign,
+    width: b,
+    h0,
+    shear: strongShear,
+  })
+  const weakShearSnapshot = columnShearAxisSnapshot({
+    V: Vy,
+    VDesign: VyDesign,
+    M: My,
+    MDesign: MyDesign,
+    width: h,
+    h0: h0Weak,
+    shear: weakShear,
+  })
   const volume = isSeismic(seismicGrade)
     ? columnMinVolumeRatio({ grade: seismicGrade, axialRatio, fc, fyv })
     : undefined
@@ -1070,13 +1136,24 @@ function columnChecks(context: CheckContext): StationOutcome {
   const asvProvided = Math.max(member.defaultStirrupRatio / 100, 0) * b
   const asvMin = Math.max(asvFromVolume, 0)
   let asvRequired = 0
-  if (shear.ok) {
-    asvRequired = shear.asvPerS
+  if (strongShear.ok && weakShear.ok) {
+    const strong = strongShear
+    const weak = weakShear
+    const strongDemand = strong.asvPerS
+    const weakDemand = weak.asvPerS
+    const shearGoverningDirection: 'strong' | 'weak' =
+      strongDemand >= weakDemand ? 'strong' : 'weak'
+    const governingShear = shearGoverningDirection === 'strong' ? strong : weak
+    const governingV = shearGoverningDirection === 'strong' ? V : Vy
+    const governingVDesign = shearGoverningDirection === 'strong' ? VDesign : VyDesign
+    const governingM = shearGoverningDirection === 'strong' ? Mx : My
+    const governingMDesign = shearGoverningDirection === 'strong' ? MxDesign : MyDesign
+    asvRequired = Math.max(strongDemand, weakDemand)
     checks.push(
       check({
         id: 'gb50010-2010.6.3.12-shear',
-        label: '矩形柱斜截面受剪',
-        provision: 'GB 50010-2010 6.3.12',
+        label: '矩形柱斜截面受剪（强轴/弱轴）',
+        provision: 'GB 50010-2010 6.3.12（强轴、弱轴分别按对应 M/V/h0 验算）',
         mandatory: ['GB 55008-2021 4.4.1'],
         status: asvRequired <= asvProvided * (1 + 1e-9) ? 'pass' : 'fail',
         demand: asvRequired,
@@ -1084,68 +1161,155 @@ function columnChecks(context: CheckContext): StationOutcome {
         unit: 'm²/m',
         inputs: {
           combination,
-          V,
           gammaRE: gammaShear,
-          VDesign,
-          Vc: shear.vc,
-          Vs: shear.vs,
-          lambda: shear.lambda,
           fyv,
           asvRequired,
           asvProvided,
+          governingDirection: shearGoverningDirection,
+          governing: shearGoverningDirection,
+          // 控制方向（保留旧字段名，便于读取）
+          V: governingV,
+          VDesign: governingVDesign,
+          M: governingM,
+          MDesign: governingMDesign,
+          Vc: governingShear.vc,
+          Vs: governingShear.vs,
+          lambda: governingShear.lambda,
+          vMax: governingShear.vMax,
+          // 两个方向
+          VStrong: V,
+          VWeak: Vy,
+          Vz: V,
+          Vy: Vy,
+          VDesignStrong: VDesign,
+          VDesignWeak: VyDesign,
+          VzDesign: VDesign,
+          VyDesign: VyDesign,
+          MStrong: Mx,
+          MWeak: My,
+          Mx: Mx,
+          My: My,
+          MDesignStrong: MxDesign,
+          MDesignWeak: MyDesign,
+          MxDesign: MxDesign,
+          MyDesign: MyDesign,
+          lambdaStrong: strong.lambda,
+          lambdaWeak: weak.lambda,
+          asvRequiredStrong: strongDemand,
+          asvRequiredWeak: weakDemand,
+          vMaxStrong: strong.vMax,
+          vMaxWeak: weak.vMax,
+          strongAxis: strongShearSnapshot,
+          weakAxis: weakShearSnapshot,
+          note:
+            '强轴 Vz/Mx 用 (b,h0)；弱轴 Vy/My 用 (h,b−as)。' +
+            '同配箍筋取两方向较大 Asv/s；受剪截面 6.3.1 在下一判据按两方向更严者校核。',
         },
         ...(asvRequired > asvProvided * (1 + 1e-9)
           ? {
               reason:
-                `计算需要 Asv/s=${(asvRequired * 1e6).toFixed(0)} mm²/m > 假定 ` +
+                `计算需要 Asv/s=${(asvRequired * 1e6).toFixed(0)} mm²/m（${shearGoverningDirection === 'strong' ? '强轴' : '弱轴'}控制）> 假定 ` +
                 `${(asvProvided * 1e6).toFixed(0)} mm²/m；请提高默认箍筋配筋率或按结果表实配。`,
             }
           : {}),
       }),
     )
+    const strongSectionDc = VDesign / strong.vMax
+    const weakSectionDc = VyDesign / weak.vMax
+    const sectionGoverningDirection: 'strong' | 'weak' =
+      strongSectionDc >= weakSectionDc ? 'strong' : 'weak'
+    const sectionV = sectionGoverningDirection === 'strong' ? V : Vy
+    const sectionVDesign = sectionGoverningDirection === 'strong' ? VDesign : VyDesign
+    const sectionShear = sectionGoverningDirection === 'strong' ? strong : weak
+    const sectionInsufficient = strong.sectionInsufficient || weak.sectionInsufficient
     checks.push(
       check({
         id: 'gb50010-2010.6.3.1-section',
-        label: '受剪截面限制',
+        label: '受剪截面限制（强轴/弱轴）',
         provision: 'GB 50010-2010 6.3.1',
         mandatory: ['GB 55008-2021 4.4.1'],
-        status: shear.sectionInsufficient ? 'fail' : 'pass',
-        demand: VDesign,
-        capacity: shear.vMax,
+        status: sectionInsufficient ? 'fail' : 'pass',
+        demand: sectionVDesign,
+        capacity: sectionShear.vMax,
         unit: 'N',
         inputs: {
           combination,
-          V,
           gammaRE: gammaShear,
-          VDesign,
-          vMax: shear.vMax,
-          coefficient: shear.coefficient,
-          hwRatio: shear.hwRatio,
           betaC,
+          governingDirection: sectionGoverningDirection,
+          governing: sectionGoverningDirection,
+          V: sectionV,
+          VDesign: sectionVDesign,
+          vMax: sectionShear.vMax,
+          coefficient: sectionShear.coefficient,
+          hwRatio: sectionShear.hwRatio,
+          VStrong: V,
+          VWeak: Vy,
+          Vz: V,
+          Vy: Vy,
+          VDesignStrong: VDesign,
+          VDesignWeak: VyDesign,
+          VzDesign: VDesign,
+          VyDesign: VyDesign,
+          vMaxStrong: strong.vMax,
+          vMaxWeak: weak.vMax,
+          coefficientStrong: strong.coefficient,
+          coefficientWeak: weak.coefficient,
+          hwRatioStrong: strong.hwRatio,
+          hwRatioWeak: weak.hwRatio,
+          sectionInsufficientStrong: strong.sectionInsufficient,
+          sectionInsufficientWeak: weak.sectionInsufficient,
+          strongAxis: strongShearSnapshot,
+          weakAxis: weakShearSnapshot,
+          note: '强/弱轴分别按 6.3.1 验算；两方向取 D/C 更严者，任一方向超限即 fail。',
         },
-        ...(shear.sectionInsufficient
+        ...(sectionInsufficient
           ? {
               reason:
-                `V=${(VDesign / 1000).toFixed(1)} kN 超过受剪截面限制 ` +
-                `${(shear.vMax / 1000).toFixed(1)} kN；截面尺寸不足，增加箍筋不能解决。`,
+                `${sectionGoverningDirection === 'strong' ? '强轴' : '弱轴'} V=${(sectionVDesign / 1000).toFixed(1)} kN 超过受剪截面限制 ` +
+                `${(sectionShear.vMax / 1000).toFixed(1)} kN；截面尺寸不足，增加箍筋不能解决。`,
             }
           : {}),
       }),
     )
   } else {
     asvRequired = asvMin
+    const strongReason = strongShear.ok ? undefined : strongShear.reason
+    const weakReason = weakShear.ok ? undefined : weakShear.reason
+    const reasons = [
+      strongReason === undefined ? undefined : `强轴：${strongReason}`,
+      weakReason === undefined ? undefined : `弱轴：${weakReason}`,
+    ].filter((value): value is string => value !== undefined)
     checks.push(
       check({
         id: 'gb50010-2010.6.3.12-shear',
-        label: '矩形柱斜截面受剪',
-        provision: 'GB 50010-2010 6.3.12',
+        label: '矩形柱斜截面受剪（强轴/弱轴）',
+        provision: 'GB 50010-2010 6.3.12（强轴、弱轴分别按对应 M/V/h0 验算）',
         mandatory: ['GB 55008-2021 4.4.1'],
         status: 'fail',
         demand: asvMin,
         capacity: asvProvided,
         unit: 'm²/m',
-        inputs: { combination, V, VDesign, gammaRE: gammaShear },
-        reason: shear.reason,
+        inputs: {
+          combination,
+          gammaRE: gammaShear,
+          fyv,
+          asvMin,
+          asvProvided,
+          V,
+          Vy,
+          VDesign,
+          VyDesign,
+          Mx,
+          My,
+          MxDesign,
+          MyDesign,
+          h0,
+          h0Weak,
+          strongAxis: strongShearSnapshot,
+          weakAxis: weakShearSnapshot,
+        },
+        reason: reasons.length === 0 ? '强/弱轴斜截面受剪验算失败' : reasons.join('；'),
       }),
     )
   }

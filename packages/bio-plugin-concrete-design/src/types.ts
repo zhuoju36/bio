@@ -389,7 +389,7 @@ export interface ConcreteDesignSummary {
   /**
    * 在 `members` 里、但没有任何可用控制判据（`governing === null`）的构件数。
    *
-   * 这类构件不是"全部通过"：典型是全部站/组合都被双向受力等判据跳过。
+   * 这类构件不是"全部通过"：典型是全部站/组合都被梁双向受力等判据跳过。
    * 与整根跳过的 `skippedMemberCount` 相加才是"没有得到验算结果的构件"。
    */
   readonly noResultMemberCount: number

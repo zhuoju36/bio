@@ -79,20 +79,43 @@ const HIGH_AXIAL_COLUMN: LocalTuple = [
   0,
   350e3,
 ]
-/** N=−200 kN、Mx 300→600 kN·m、弱轴 Vy=20 kN（强轴 Vz=100 kN）；弱轴 My 0→−60 kN·m。 */
+/**
+ * N=−200 kN；强轴 Mx 300→600 kN·m、Vz=100 kN；弱轴 My 600→0 kN·m、Vy=200 kN。
+ * 3m 无跨间荷载时两端力闭合：Mw_j=300+100×3=600，Mv_j=600−200×3=0。
+ * 强/弱轴 λ 在 i 端均为 3；弱轴 V=200 kN > Vc 使 Asv/s 由弱轴控制。
+ */
 const WEAK_SHEAR_COLUMN: LocalTuple = [
   200e3,
   100e3,
-  20e3,
+  200e3,
   0,
-  0,
+  -600e3,
   -300e3,
   -200e3,
   -100e3,
-  -20e3,
+  -200e3,
   0,
-  -60e3,
+  0,
   600e3,
+]
+
+/**
+ * N=−200 kN；强轴 Mx 600→1200 kN·m、Vz=200 kN；弱轴 My 0→−300 kN·m、Vy=100 kN。
+ * 检验站（i 端）强轴 λ=3、V=200 kN > Vc，Asv/s 由强轴控制。
+ */
+const STRONG_SHEAR_COLUMN: LocalTuple = [
+  200e3,
+  200e3,
+  100e3,
+  0,
+  0,
+  -600e3,
+  -200e3,
+  -200e3,
+  -100e3,
+  0,
+  -300e3,
+  1200e3,
 ]
 
 test('集成：矩形柱 + 矩形梁 → 2 构件 / 14 站 / 2 组合；控制判据与 D/C 可手算', () => {
@@ -414,19 +437,76 @@ test('柱轴压比超 6.2.3：仅 μ>0.9 也放大（M1/M2≤0.9、长细比满�
   assert.equal(secondOrder?.weak?.factor, 1)
 })
 
-test('柱弱轴剪力超 5%：仍显式拒绝（不做柱双向受剪）', () => {
+test('柱双向受剪：弱轴剪力>5% 且双轴弯矩仍产生结果，两方向手算 D/C', () => {
   const result = runConcreteDesign(
     fakeAnalysis({ run: testRun('hash-weak-shear', WEAK_SHEAR_COLUMN) }),
     state(),
   )
-  const check = findCheck(result, 1, 'concrete.biaxial')
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  assert.notEqual(column?.governing, null, '弱轴剪力不再使柱 noResult')
+  assert.equal(result.summary.skipReasons.some((item) => item.category === 'biaxial'), false)
+  assert.equal(result.summary.noResultMemberCount, 0)
+
+  // 6.3.12：强轴 Vz=100 kN/Mx=300 kN·m、弱轴 Vy=200 kN/My=600 kN·m。
+  // 检验站（i 端）强/弱轴 λ 均为 3；Vc=1.75/4×1.43e6×0.5×0.46+0.07×200e3=157893.75 N。
+  // j 端弱轴 My=0，λ 夹到 1（该站不控制）。
+  // 强轴 V<Vc → Asv/s=0；弱轴 (200e3−157893.75)/(360e6×0.46)=2.5426479e-4 m²/m 控制。
+  const expectedWeakAsv = (200e3 - (1.75 / 4) * 1.43e6 * 0.5 * 0.46 - 0.07 * 200e3) / (360e6 * 0.46)
+  const expectedProvided = (0.3 / 100) * 0.5
+  const check = findCheck(result, 1, 'gb50010-2010.6.3.12-shear')
   assert.ok(check !== undefined)
-  assert.equal(check?.status, 'skipped')
-  assert.match(check?.reason ?? '', /弱轴剪力/)
-  const biaxial = result.summary.skipReasons.find((item) => item.category === 'biaxial')
-  assert.ok(biaxial !== undefined)
-  assert.equal(biaxial?.memberCount, 1)
-  assert.match(biaxial?.reason ?? '', /弱轴剪力/)
+  assert.equal(check?.status, 'pass')
+  const inputs = check!.inputs as Readonly<Record<string, unknown>>
+  assert.equal(inputs['governingDirection'], 'weak')
+  assert.ok(Math.abs((inputs['lambdaStrong'] as number) - 3) < 1e-12)
+  assert.ok(Math.abs((inputs['lambdaWeak'] as number) - 3) < 1e-12)
+  assert.ok(Math.abs((inputs['VStrong'] as number) - 100e3) < 1e-6)
+  assert.ok(Math.abs((inputs['VWeak'] as number) - 200e3) < 1e-6)
+  assert.equal(inputs['asvRequiredStrong'], 0)
+  assert.ok(Math.abs((inputs['asvRequiredWeak'] as number) - expectedWeakAsv) < 1e-12)
+  assert.ok(Math.abs((inputs['asvRequired'] as number) - expectedWeakAsv) < 1e-12)
+  assert.ok(Math.abs((inputs['asvProvided'] as number) - expectedProvided) < 1e-12)
+  assert.ok(Math.abs((check?.demand as number) - expectedWeakAsv) < 1e-12)
+  assert.ok(Math.abs((check?.capacity as number) - expectedProvided) < 1e-12)
+  assert.ok(Math.abs((check?.dc ?? 0) - expectedWeakAsv / expectedProvided) < 1e-9)
+
+  // 6.3.1：两方向 hw/b 相同、vMax=0.25×14.3e6×0.5×0.46=822250 N；
+  // 弱轴 VDesign=200 kN 的 D/C 更大，控制；两方向均未超限。
+  const section = findCheck(result, 1, 'gb50010-2010.6.3.1-section')
+  assert.ok(section !== undefined)
+  assert.equal(section?.status, 'pass')
+  const sectionInputs = section!.inputs as Readonly<Record<string, unknown>>
+  assert.equal(sectionInputs['governingDirection'], 'weak')
+  assert.ok(Math.abs((sectionInputs['VDesign'] as number) - 200e3) < 1e-6)
+  assert.ok(Math.abs((sectionInputs['vMax'] as number) - 822250) < 1e-6)
+  assert.ok(Math.abs((sectionInputs['vMaxStrong'] as number) - 822250) < 1e-6)
+  assert.ok(Math.abs((sectionInputs['vMaxWeak'] as number) - 822250) < 1e-6)
+})
+
+test('柱双向受剪：强轴剪力更不利时由强轴控制（两方向仍都验算）', () => {
+  const result = runConcreteDesign(
+    fakeAnalysis({ run: testRun('hash-strong-shear', STRONG_SHEAR_COLUMN) }),
+    state(),
+  )
+  const expectedStrongAsv = (200e3 - (1.75 / 4) * 1.43e6 * 0.5 * 0.46 - 0.07 * 200e3) / (360e6 * 0.46)
+  const check = findCheck(result, 1, 'gb50010-2010.6.3.12-shear')
+  assert.ok(check !== undefined)
+  assert.equal(check?.status, 'pass')
+  const inputs = check!.inputs as Readonly<Record<string, unknown>>
+  assert.equal(inputs['governingDirection'], 'strong')
+  assert.ok(Math.abs((inputs['lambdaStrong'] as number) - 3) < 1e-12)
+  assert.ok(Math.abs((inputs['VStrong'] as number) - 200e3) < 1e-6)
+  assert.ok(Math.abs((inputs['VWeak'] as number) - 100e3) < 1e-6)
+  assert.ok(Math.abs((inputs['asvRequiredStrong'] as number) - expectedStrongAsv) < 1e-12)
+  assert.equal(inputs['asvRequiredWeak'], 0)
+  assert.ok(Math.abs((check?.demand as number) - expectedStrongAsv) < 1e-12)
+  const section = findCheck(result, 1, 'gb50010-2010.6.3.1-section')
+  assert.ok(section !== undefined)
+  assert.equal(section?.status, 'pass')
+  const sectionInputs = section!.inputs as Readonly<Record<string, unknown>>
+  assert.equal(sectionInputs['governingDirection'], 'strong')
+  assert.ok(Math.abs((sectionInputs['VDesign'] as number) - 200e3) < 1e-6)
 })
 
 test('边界：柱轴力为零 / 端力非有限 → 不崩溃，显式跳过或组合警告', () => {
