@@ -396,6 +396,72 @@ export const PRIMITIVES_STYLES = `
   box-shadow: 0 0 0 2px var(--bio-focus-ring);
 }
 
+/* ── ColorInput（取色器 + #RRGGBB 校验） ─────────────────── */
+
+.bio-ui-color-input {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bio-space-1);
+  max-width: 100%;
+}
+
+.bio-ui-color-input-picker {
+  box-sizing: border-box;
+  flex: none;
+  width: var(--bio-control-lg);
+  height: var(--bio-control-lg);
+  padding: var(--bio-space-1);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-control-bg);
+  cursor: pointer;
+  transition:
+    border-color var(--bio-dur-fast) ease,
+    box-shadow var(--bio-dur-fast) ease;
+}
+
+.bio-ui-color-input-picker:hover:not(:disabled) {
+  border-color: var(--bio-line-hover);
+}
+
+.bio-ui-color-input-picker:focus-visible {
+  outline: none;
+  border-color: var(--bio-accent);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
+}
+
+.bio-ui-color-input-picker:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 七位 `#rrggbb` 约需的宽度；调用方给 TextInput.width 时以内联宽度为准。 */
+.bio-ui-color-input .bio-ui-input {
+  flex: none;
+  width: 112px;
+}
+
+.bio-ui-color-input-error {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  gap: var(--bio-space-1);
+  margin: 0;
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+}
+
+.bio-ui-color-input-error[hidden] {
+  display: none;
+}
+
+.bio-ui-color-input-error-icon {
+  flex: none;
+  line-height: 1;
+}
+
 /* ── Select ──────────────────────────────────────────────── */
 
 .bio-ui-select {

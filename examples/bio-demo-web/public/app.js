@@ -15,6 +15,7 @@ import {
   Button,
   Card,
   Checkbox,
+  ColorInput,
   ColorPalette,
   ColorSwatch,
   CommandDock,
@@ -1163,7 +1164,7 @@ const api = {
   // 不能 import `/vendor/bio-ui`，`api.ui` 因此是它们使用原语的**唯一**通道。
   // 没有这个字段的旧宿主里，工作台面板退回自己的 DOM（见 properties.js）。
   //
-  // 为什么用同一个对象而不是逐个转发：原语集合就是 `UiPrimitives`（13 个），
+  // 为什么用同一个对象而不是逐个转发：原语集合就是 `UiPrimitives`（见接口定义），
   // 插件按名取用；新增原语时这里自动跟随，不会出现"宿主转发了、插件没跟上"。
   // 原语 + 统一消息对话框：插件用 `api.ui.confirm/prompt/alert`，不再落
   // 浏览器原生弹窗（P155）。原生弹窗是浏览器 chrome，跟随不了深色主题，
@@ -1173,6 +1174,7 @@ const api = {
     IconButton,
     Field,
     TextInput,
+    ColorInput,
     Select,
     Checkbox,
     Switch,

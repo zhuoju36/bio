@@ -1,11 +1,14 @@
 /**
  * `@building-in-one/bio-plugin-viewport` 的**客户端薄插件**（Phase 6）。
  *
- * 它不注册 Ribbon / 面板 / 设置分区 / dock 标签，也不创建视口；只做两件事：
+ * 它不注册 Ribbon / 面板 / dock 标签，也不创建视口；做三件事：
  *
  *  1. 在 `globalThis.__bioViewport3d` 上暴露一份**运行时注册表**：
  *     capability、默认策略、`createHost` 工厂与 provider 注册入口；
- *  2. 卸载时把注册表摘掉（替换回安装前的值），不留悬空引用。
+ *  2. 注册「设置 → 界面 → 3D 视图」背景颜色分区（`settings.js`，用户级
+ *     偏好，CAD3D / 结构 / BIM 共用）；宿主没有 `api.registerSettingsSection`
+ *     或调用 `apply()` 时不带 api 则跳过（旧宿主 / 单测兼容）；
+ *  3. 卸载时把注册表摘掉（替换回安装前的值）、注销设置分区，不留悬空引用。
  *
  * 为什么用全局桥而不是 `api` 新字段：客户端插件之间没有依赖注入图，
  * 宿主 facade 是唯一由应用保证存在的契约；Phase 6 不为了一个可选能力去改
@@ -18,6 +21,7 @@
  */
 
 import { createViewportHost } from '@building-in-one/bio-viewport'
+import { viewportBackgroundSettings } from './settings.js'
 
 /** 与 `src/types.ts` 一致的插件 id（客户端测试钉住两份常量）。 */
 export const PLUGIN_ID = 'bio-plugin-viewport'
@@ -107,13 +111,32 @@ export function createViewport3dRegistry(options = {}) {
 const plugin = {
   id: PLUGIN_ID,
   capabilities: VIEWPORT_PLUGIN_CAPABILITIES,
-  apply() {
+  apply(api) {
     // 没有 DOM 的环境（SSR / 测试）仍然可装载：什么都不挂，也不崩。
     if (typeof globalThis !== 'object' || globalThis === null) return () => {}
     const previous = globalThis[VIEWPORT3D_GLOBAL_KEY]
     const registry = createViewport3dRegistry()
     globalThis[VIEWPORT3D_GLOBAL_KEY] = registry
+
+    // 设置分区（P：3D 视图背景颜色）是**可选界面能力**：旧宿主/单测可以
+    // 不带 api 调用 apply()，此时行为与之前完全一致（只装全局注册表）；
+    // api 存在但没有 registerSettingsSection 的宿主也静默跳过，不抛错。
+    let disposeSettings = null
+    if (
+      api !== null &&
+      typeof api === 'object' &&
+      typeof api.registerSettingsSection === 'function'
+    ) {
+      const off = api.registerSettingsSection(viewportBackgroundSettings)
+      if (typeof off === 'function') disposeSettings = off
+    }
+
     return () => {
+      if (typeof disposeSettings === 'function') {
+        const off = disposeSettings
+        disposeSettings = null
+        off()
+      }
       if (globalThis[VIEWPORT3D_GLOBAL_KEY] !== registry) return
       if (previous === undefined) delete globalThis[VIEWPORT3D_GLOBAL_KEY]
       else globalThis[VIEWPORT3D_GLOBAL_KEY] = previous

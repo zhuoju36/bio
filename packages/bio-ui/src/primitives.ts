@@ -66,6 +66,7 @@ export interface UiPrimitives {
   readonly IconButton: typeof IconButton
   readonly Field: typeof Field
   readonly TextInput: typeof TextInput
+  readonly ColorInput: typeof ColorInput
   readonly Select: typeof Select
   readonly Checkbox: typeof Checkbox
   readonly Switch: typeof Switch
@@ -1169,6 +1170,306 @@ export function TextInput(
       input.removeEventListener('input', handleInput)
       input.removeEventListener('change', handleChange)
       if (revealButton !== null) revealButton.removeEventListener('click', handleReveal)
+      element.remove()
+      runtime.disposeStyles?.()
+    },
+  }
+}
+
+/* ── ColorInput（取色器 + #RRGGBB 校验） ───────────────────── */
+
+/** 十六进制颜色输入接受的格式：`#RRGGBB`；大小写都接受，回调统一为小写。 */
+const COLOR_HEX_PATTERN = /^#[0-9a-fA-F]{6}$/
+
+/**
+ * 把调用方/用户输入规范成存储格式（小写 `#rrggbb`）；不合法返回 `null`。
+ *
+ * 这里刻意不展开 `#RGB` 缩写：视口背景偏好的存储契约就是 6 位十六进制，
+ * 原语若替调用方“猜”颜色，设置页显示的值与真正落库的值可能不是同一个。
+ */
+function normalizeColorInputValue(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!COLOR_HEX_PATTERN.test(trimmed)) return null
+  return trimmed.toLowerCase()
+}
+
+/** {@link ColorInput} 的创建参数。 */
+export interface ColorInputProps {
+  /** 当前颜色（`#rrggbb`）；空串/null 表示未设色。 */
+  readonly value?: string | null
+  /**
+   * 无障碍名称。取色器与十六进制输入没有单独名称时都用它；
+   * 根节点用 `role="group"` 把它作为整组的名称。
+   */
+  readonly label: string
+  /** 取色器的无障碍名称；缺省用 `label`。 */
+  readonly pickerLabel?: string
+  /** 十六进制输入框的无障碍名称；缺省用 `label`。 */
+  readonly hexLabel?: string
+  /** 十六进制输入框占位符；缺省 `#RRGGBB`。 */
+  readonly placeholder?: string
+  /** 非法 hex 的就地错误文案；缺省用 bio-ui 词条。 */
+  readonly invalidMessage?: string
+  readonly disabled?: boolean
+  /** 十六进制输入框宽度（px）。 */
+  readonly width?: number
+  readonly className?: string
+  /** 十六进制输入框的原始输入（包含非法草稿）。 */
+  readonly onInput?: (raw: string) => void
+  /** 只有合法 `#rrggbb` 才回调；值统一为小写。 */
+  readonly onChange?: (value: string) => void
+}
+
+/** {@link ColorInput.update} 的参数；`value: null` 清空颜色。 */
+export interface ColorInputUpdate {
+  readonly value?: string | null | undefined
+  readonly label?: string | undefined
+  readonly pickerLabel?: string | null | undefined
+  readonly hexLabel?: string | null | undefined
+  readonly placeholder?: string | null | undefined
+  readonly invalidMessage?: string | null | undefined
+  readonly disabled?: boolean | undefined
+  readonly width?: number | null | undefined
+  readonly className?: string | undefined
+  readonly onInput?: ((raw: string) => void) | null | undefined
+  readonly onChange?: ((value: string) => void) | null | undefined
+}
+
+/** 颜色输入句柄。 */
+export interface ColorInputHandle extends PrimitiveHandle {
+  /** 真正的十六进制 `<input>`（`FormRow` 关联、聚焦、读取值都用它）。 */
+  readonly input: HTMLInputElement
+  /** 原生 `<input type="color">` 取色器。 */
+  readonly picker: HTMLInputElement
+  update(props: ColorInputUpdate): void
+}
+
+interface ColorInputState {
+  label: string
+  pickerLabel: string | null
+  hexLabel: string | null
+  placeholder: string
+  invalidMessage: string | null
+  disabled: boolean
+  width: number | null
+  className: string
+  onInput: ((raw: string) => void) | null
+  onChange: ((value: string) => void) | null
+}
+
+/**
+ * 颜色输入：一个原生取色器 + 一个 `#RRGGBB` 文本框 + 就地错误。
+ *
+ * 与 `ColorSwatch`/`ColorPalette` 的分工：色块与色板只做“选一个业务色”，
+ * 本原语负责**任意颜色**的录入（取色器自由选色、手输十六进制）。
+ *
+ * 契约：
+ *  - 输入框里的值只有合法 `#rrggbb` 才通过 `onChange` 回调；非法草稿
+ *    **不回调**（调用方因此不会把它写进偏好），同时在控件下方报错；
+ *  - 取色器与文本框共用同一份当前颜色；`onInput` 只报文本框原始输入，
+ *    调用方需要“边输边看”时用它，但落库应依赖 `onChange`；
+ *  - `disabled` 同时禁用取色器与文本框；程序化派发事件也不会触发回调；
+ *  - 颜色值通过原生控件属性/`--bio-*` token 呈现，原语不写内联颜色。
+ */
+export function ColorInput(
+  props: ColorInputProps,
+  options?: PrimitiveOptions,
+): ColorInputHandle {
+  if (typeof props.label !== 'string' || props.label.trim() === '') {
+    throw new TypeError('ColorInput: label 必填（取色器与十六进制输入需要可读名称）')
+  }
+  const runtime = createRuntime(options)
+  const { doc } = runtime
+
+  /** 当前已确认的颜色（小写 hex）；`null` 表示未设色。 */
+  let current = normalizeColorInputValue(props.value)
+  /** 文本框当前是否处于非法草稿状态（错误条据此显隐）。 */
+  let invalid = false
+
+  const state: ColorInputState = {
+    label: props.label,
+    pickerLabel: props.pickerLabel ?? null,
+    hexLabel: props.hexLabel ?? null,
+    placeholder: props.placeholder ?? '#RRGGBB',
+    invalidMessage: props.invalidMessage ?? null,
+    disabled: props.disabled === true,
+    width: positivePx(props.width),
+    className: props.className ?? '',
+    onInput: props.onInput ?? null,
+    onChange: props.onChange ?? null,
+  }
+
+  const element = makeElement(doc, 'div', 'bio-ui-color-input')
+  element.setAttribute('role', 'group')
+  addExtraClasses(element, state.className)
+
+  const picker = makeElement(doc, 'input', 'bio-ui-color-input-picker')
+  picker.type = 'color'
+
+  const hexInput = TextInput(
+    {
+      value: current ?? '',
+      ariaLabel: state.hexLabel ?? state.label,
+      placeholder: state.placeholder,
+      ...(state.width !== null ? { width: state.width } : {}),
+      onInput: (raw) => handleHexInput(raw),
+      onChange: () => handleHexCommit(),
+    },
+    options,
+  )
+
+  const errorElement = makeElement(doc, 'p', 'bio-ui-color-input-error')
+  errorElement.setAttribute('role', 'alert')
+  const errorIcon = makeElement(doc, 'span', 'bio-ui-color-input-error-icon')
+  errorIcon.setAttribute('aria-hidden', 'true')
+  errorIcon.textContent = '⚠'
+  const errorText = makeElement(doc, 'span', 'bio-ui-color-input-error-text')
+  errorElement.append(errorIcon, errorText)
+  element.append(picker, hexInput.element, errorElement)
+
+  const errorMessage = (): string =>
+    state.invalidMessage ?? t('bio-ui.color-input.invalid')
+
+  /** 同步文本框的标签/占位/宽度/禁用/非法态（`update` 与输入校验共用）。 */
+  const syncHexInput = (): void => {
+    hexInput.update({
+      ariaLabel: state.hexLabel ?? state.label,
+      placeholder: state.placeholder,
+      width: state.width,
+      disabled: state.disabled,
+      invalid,
+    })
+  }
+
+  const syncError = (): void => {
+    errorElement.hidden = !invalid
+    errorText.textContent = invalid ? errorMessage() : ''
+    syncHexInput()
+  }
+
+  const syncLabels = (): void => {
+    element.setAttribute('aria-label', state.label)
+    picker.setAttribute('aria-label', state.pickerLabel ?? state.label)
+  }
+
+  const syncPickerDisabled = (): void => {
+    picker.disabled = state.disabled
+  }
+
+  const syncPickerColor = (): void => {
+    // `input[type=color]` 只接受 `#rrggbb`；当前没有颜色时保留浏览器/上次的
+    // 值，不猜测一个替换色（用户随后选色仍会触发 input/change）。
+    if (current !== null) picker.value = current
+  }
+
+  /**
+   * 只有草稿与当前颜色不同（忽略大小写与首尾空白）时才写输入框，
+   * 避免“用户输入 → onChange → 订阅回写”把光标/大小写改掉。
+   */
+  const syncDraft = (next: string): void => {
+    const typed = hexInput.input.value
+    if (typed === next) return
+    if (next !== '' && typed.trim().toLowerCase() === next) return
+    hexInput.update({ value: next })
+  }
+
+  function handleHexInput(raw: string): void {
+    if (state.disabled) return
+    state.onInput?.(raw)
+    const normalized = normalizeColorInputValue(raw)
+    if (normalized === null) {
+      invalid = true
+      syncError()
+      return
+    }
+    const previous = current
+    invalid = false
+    current = normalized
+    syncPickerColor()
+    syncError()
+    if (normalized !== previous) state.onChange?.(normalized)
+  }
+
+  function handleHexCommit(): void {
+    if (state.disabled) return
+    const normalized = normalizeColorInputValue(hexInput.input.value)
+    if (normalized === null) {
+      invalid = true
+      syncError()
+      return
+    }
+    const previous = current
+    invalid = false
+    current = normalized
+    syncPickerColor()
+    // 失焦/回车时把输入框规范成小写，去掉首尾空白；失焦后改文本不会跳光标。
+    hexInput.update({ value: normalized })
+    syncError()
+    if (normalized !== previous) state.onChange?.(normalized)
+  }
+
+  function handlePicker(): void {
+    if (state.disabled) return
+    const normalized = normalizeColorInputValue(picker.value)
+    if (normalized === null) return
+    const previous = current
+    invalid = false
+    current = normalized
+    syncDraft(normalized)
+    syncError()
+    if (normalized !== previous) state.onChange?.(normalized)
+  }
+
+  picker.addEventListener('input', handlePicker)
+  picker.addEventListener('change', handlePicker)
+
+  syncLabels()
+  syncPickerDisabled()
+  syncPickerColor()
+  syncError()
+
+  let destroyed = false
+
+  return {
+    element,
+    input: hexInput.input,
+    picker,
+    update(patch: ColorInputUpdate): void {
+      if (patch.label !== undefined) {
+        if (patch.label.trim() === '') {
+          throw new TypeError('ColorInput: label 不能为空（取色器与十六进制输入需要可读名称）')
+        }
+        state.label = patch.label
+      }
+      if (patch.pickerLabel !== undefined) state.pickerLabel = patch.pickerLabel
+      if (patch.hexLabel !== undefined) state.hexLabel = patch.hexLabel
+      if (patch.placeholder !== undefined) state.placeholder = patch.placeholder ?? ''
+      if (patch.invalidMessage !== undefined) state.invalidMessage = patch.invalidMessage
+      if (patch.disabled !== undefined) state.disabled = patch.disabled
+      if (patch.width !== undefined) state.width = positivePx(patch.width)
+      if (patch.className !== undefined) {
+        state.className = setExtraClasses(element, state.className, patch.className)
+      }
+      if (patch.onInput !== undefined) state.onInput = patch.onInput
+      if (patch.onChange !== undefined) state.onChange = patch.onChange
+      if (patch.value !== undefined) {
+        // 显式传入的值是权威的：即使与当前颜色相同，也清掉非法草稿与错误。
+        current = normalizeColorInputValue(patch.value)
+        invalid = false
+        hexInput.update({ value: current ?? '' })
+        syncPickerColor()
+      }
+      syncLabels()
+      syncPickerDisabled()
+      syncError()
+    },
+    destroy(): void {
+      if (destroyed) return
+      destroyed = true
+      picker.removeEventListener('input', handlePicker)
+      picker.removeEventListener('change', handlePicker)
+      hexInput.destroy()
       element.remove()
       runtime.disposeStyles?.()
     },

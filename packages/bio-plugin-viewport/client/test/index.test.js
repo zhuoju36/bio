@@ -3,11 +3,11 @@
  *
  * 钉住：
  *  - 客户端模块与服务端常量一致；
- *  - `apply` **不**调用任何 UI 注册面（registerPanel / registerDockTab /
- *    registerRibbonTab / registerSettingsSection / registerRegionContribution /
- *    notify），只安装全局注册表；
+ *  - `apply` 只注册**设置分区**（3D 视图背景颜色），不注册 Ribbon / 面板 /
+ *    dock / 区域贡献 / 通知；没有 api（旧宿主 / 单测）时行为退回“只装全局
+ *    注册表”，不抛错；
  *  - 注册表暴露 capability / policy / host 工厂 / provider 注册入口；
- *  - 卸载后全局键被摘掉，不覆盖别人先装的注册表；
+ *  - 卸载后全局键被摘掉、设置分区被注销，不覆盖别人先装的注册表；
  *  - 在 Node（无 DOM）环境里可加载、可 apply。
  */
 
@@ -23,6 +23,10 @@ import plugin, {
   clampDevicePixelRatio,
   createViewport3dRegistry,
 } from '../index.js'
+import {
+  VIEWPORT_SETTINGS_SECTION_ID,
+  viewportBackgroundSettings,
+} from '../settings.js'
 
 import {
   DEFAULT_VIEWPORT_POLICY as SERVER_POLICY,
@@ -35,12 +39,14 @@ import {
 /** 一个记录所有 UI 注册调用的假 facade。 */
 function fakeApi() {
   const calls = []
+  const disposed = []
   const record = (name) => (...args) => {
     calls.push([name, args])
-    return () => {}
+    return () => disposed.push(name)
   }
   return {
     calls,
+    disposed,
     registerPanel: record('registerPanel'),
     registerRegionContribution: record('registerRegionContribution'),
     registerSettingsSection: record('registerSettingsSection'),
@@ -69,12 +75,17 @@ test('客户端薄插件：常量与服务端入口一致', () => {
   assert.equal(plugin.id, PLUGIN_ID)
 })
 
-test('apply：不注册任何 UI，只安装全局注册表；卸载后摘掉', () => {
+test('apply：只注册设置分区并安装全局注册表；卸载后两者都摘掉', () => {
   cleanup()
   const api = fakeApi()
   try {
     const dispose = plugin.apply(api)
-    assert.deepEqual(api.calls, [], '薄插件不得注册 Ribbon/面板/dock/设置/通知')
+    assert.equal(api.calls.length, 1, '只能注册设置分区，不得注册 Ribbon/面板/dock/区域/通知')
+    const [name, args] = api.calls[0]
+    assert.equal(name, 'registerSettingsSection')
+    assert.equal(args[0], viewportBackgroundSettings)
+    assert.equal(args[0].id, VIEWPORT_SETTINGS_SECTION_ID)
+    assert.equal(args[0].group, 'interface')
 
     const registry = globalThis[VIEWPORT3D_GLOBAL_KEY]
     assert.ok(registry !== undefined, '应安装全局注册表')
@@ -87,7 +98,27 @@ test('apply：不注册任何 UI，只安装全局注册表；卸载后摘掉', 
 
     assert.equal(typeof dispose, 'function')
     dispose()
+    assert.deepEqual(api.disposed, ['registerSettingsSection'], '卸载时应注销设置分区')
     assert.equal(globalThis[VIEWPORT3D_GLOBAL_KEY], undefined, '卸载后不留悬空注册表')
+  } finally {
+    cleanup()
+  }
+})
+
+test('apply：兼容没有 api / 没有设置注册面的旧宿主（只装注册表，不抛错）', () => {
+  cleanup()
+  try {
+    const withoutApi = plugin.apply()
+    assert.ok(globalThis[VIEWPORT3D_GLOBAL_KEY] !== undefined)
+    assert.equal(typeof withoutApi, 'function')
+    withoutApi()
+    assert.equal(globalThis[VIEWPORT3D_GLOBAL_KEY], undefined)
+
+    const oldHost = { notify: () => {} }
+    const disposeOld = plugin.apply(oldHost)
+    assert.ok(globalThis[VIEWPORT3D_GLOBAL_KEY] !== undefined)
+    disposeOld()
+    assert.equal(globalThis[VIEWPORT3D_GLOBAL_KEY], undefined)
   } finally {
     cleanup()
   }

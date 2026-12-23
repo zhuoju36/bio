@@ -105,6 +105,11 @@ const COLOR_WHITELIST = new Set([
   // 它必须跨深浅色主题保持一致（同一分钟数不能换主题就变颜色），
   // 所以不能走 --bio-* 变量；图例外壳的标题/刻度/边框仍全部走变量。
   'packages/bio-plugin-sunlight/client/analysis/color-scale.js',
+  // 3D 视图背景预设是**用户选择的数据色**（写入偏好的业务值），不是 UI
+  // 主题色：它必须保持用户挑的那个颜色，不能随浅色/深色主题变化；设置
+  // 分区的其余配色（色块边框、按钮、错误文字）仍全部走 --bio-* 变量。
+  // 该文件只允许放预设色数据，UI 代码文件不得加入白名单。
+  'packages/bio-plugin-viewport/client/background-presets.js',
 ])
 
 /**

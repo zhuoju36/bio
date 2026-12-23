@@ -20,6 +20,7 @@ import {
   Button,
   Card,
   Checkbox,
+  ColorInput,
   Field,
   FormRow,
   IconButton,
@@ -35,6 +36,7 @@ import {
 } from './primitives.ts'
 import type { PrimitiveOptions } from './primitives.ts'
 import { PRIMITIVES_STYLES } from './primitives-styles.ts'
+import { t } from './i18n.ts'
 
 /* ── 最小 DOM 替身 ─────────────────────────────────────────── */
 
@@ -679,6 +681,154 @@ test('TextInput：destroy 解绑 input/change 监听并移除容器', (t) => {
   text.destroy()
   assert.equal(input.listenerCount('input'), 0)
   assert.equal(input.listenerCount('change'), 0)
+  assert.equal(root.parentNode, null)
+})
+
+/* ── ColorInput ───────────────────────────────────────────── */
+
+test('ColorInput：label 必填，初始值规范为小写，取色器/文本框共享颜色', (t) => {
+  const harness = createHarness(t)
+  assert.throws(() => ColorInput({ label: '   ' }, harness.options), /label 必填/)
+
+  const changes: string[] = []
+  const color = ColorInput(
+    {
+      label: '背景颜色',
+      pickerLabel: '选择背景颜色',
+      value: '#ABCDEF',
+      onChange: (value) => changes.push(value),
+    },
+    harness.options,
+  )
+  const root = stub(color.element)
+  const picker = stub(color.picker)
+  const input = stub(color.input)
+  const error = byClassOne(root, 'bio-ui-color-input-error')
+
+  assert.equal(root.getAttribute('role'), 'group')
+  assert.equal(root.getAttribute('aria-label'), '背景颜色')
+  assert.equal(picker.type, 'color')
+  assert.equal(picker.getAttribute('aria-label'), '选择背景颜色')
+  assert.equal(input.getAttribute('aria-label'), '背景颜色')
+  assert.equal(input.placeholder, '#RRGGBB')
+  assert.equal(picker.value, '#abcdef', '取色器只接受小写 rrggbb')
+  assert.equal(input.value, '#abcdef')
+  assert.equal(error?.hidden, true)
+  assert.equal(changes.length, 0, '构造本身不回调')
+
+  assert.throws(
+    () => color.update({ label: ' ' }),
+    /label 不能为空/,
+    'update 也不能把可读名称清空',
+  )
+})
+
+test('ColorInput：非法草稿就地报错且不回调；合法输入与取色器回调小写值', (t) => {
+  const harness = createHarness(t)
+  const changes: string[] = []
+  const rawInputs: string[] = []
+  const color = ColorInput(
+    {
+      label: '背景颜色',
+      onInput: (raw) => rawInputs.push(raw),
+      onChange: (value) => changes.push(value),
+    },
+    harness.options,
+  )
+  const root = stub(color.element)
+  const picker = stub(color.picker)
+  const input = stub(color.input)
+  const error = byClassOne(root, 'bio-ui-color-input-error')
+  const errorText = byClassOne(root, 'bio-ui-color-input-error-text')
+
+  // 非法草稿：只报原始输入，不通过 onChange 落库。
+  input.value = 'nope'
+  input.dispatch('input')
+  assert.deepEqual(changes, [])
+  assert.deepEqual(rawInputs, ['nope'])
+  assert.equal(error?.hidden, false)
+  assert.equal(errorText?.textContent, t('bio-ui.color-input.invalid'))
+  assert.equal(input.getAttribute('aria-invalid'), 'true')
+
+  // 合法输入：规范成小写再回调，错误收起。
+  input.value = '#12AB34'
+  input.dispatch('input')
+  assert.deepEqual(changes, ['#12ab34'])
+  assert.equal(error?.hidden, true)
+  assert.equal(input.getAttribute('aria-invalid'), null)
+
+  // 同一个值重复输入不重复回调。
+  input.dispatch('input')
+  assert.deepEqual(changes, ['#12ab34'])
+
+  // 取色器：input / change 都触发；change 重复同值不重复回调。
+  picker.value = '#00FF00'
+  picker.dispatch('input')
+  picker.dispatch('change')
+  assert.deepEqual(changes, ['#12ab34', '#00ff00'])
+  assert.equal(input.value, '#00ff00', '取色器改色同步文本框')
+})
+
+test('ColorInput：disabled 同时禁用取色器与文本框；update 清错/换值；destroy 清理', (t) => {
+  const harness = createHarness(t)
+  const changes: string[] = []
+  const color = ColorInput(
+    {
+      label: '背景颜色',
+      value: '#AABBCC',
+      invalidMessage: '自定义错误',
+      disabled: true,
+      onChange: (value) => changes.push(value),
+    },
+    harness.options,
+  )
+  const root = stub(color.element)
+  const picker = stub(color.picker)
+  const input = stub(color.input)
+  const error = byClassOne(root, 'bio-ui-color-input-error')
+  const errorText = byClassOne(root, 'bio-ui-color-input-error-text')
+
+  assert.equal(picker.disabled, true)
+  assert.equal(input.disabled, true)
+  assert.equal(picker.value, '#aabbcc')
+
+  // 程序化派发也不能绕过 disabled。
+  input.value = '#ffffff'
+  input.dispatch('input')
+  picker.value = '#ffffff'
+  picker.dispatch('input')
+  assert.deepEqual(changes, [])
+
+  color.update({
+    label: '新名称',
+    pickerLabel: '新取色器',
+    hexLabel: '新十六进制',
+    disabled: false,
+    invalidMessage: '自定义错误',
+  })
+  assert.equal(root.getAttribute('aria-label'), '新名称')
+  assert.equal(picker.getAttribute('aria-label'), '新取色器')
+  assert.equal(input.getAttribute('aria-label'), '新十六进制')
+  assert.equal(picker.disabled, false)
+  assert.equal(input.disabled, false)
+
+  // 非法时用调用方给的错误文案。
+  input.value = 'zzz'
+  input.dispatch('input')
+  assert.equal(error?.hidden, false)
+  assert.equal(errorText?.textContent, '自定义错误')
+
+  // 显式 value 覆盖非法草稿并清错。
+  color.update({ value: '#AABBCC' })
+  assert.equal(input.value, '#aabbcc')
+  assert.equal(error?.hidden, true)
+  assert.equal(input.getAttribute('aria-invalid'), null)
+
+  appendToBody(harness, root)
+  color.destroy()
+  assert.equal(picker.listenerCount('input'), 0)
+  assert.equal(picker.listenerCount('change'), 0)
+  assert.equal(input.listenerCount('input'), 0)
   assert.equal(root.parentNode, null)
 })
 

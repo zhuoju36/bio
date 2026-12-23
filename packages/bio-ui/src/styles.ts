@@ -1403,6 +1403,12 @@ ${TOAST_STYLES}
   font-size: var(--bio-font-sm);
 }
 
+/* 取色器与同行的十六进制输入在设置页里同高（原语默认用 control-lg）。 */
+.bio-settings .bio-ui-color-input-picker {
+  width: var(--bio-control-ui);
+  height: var(--bio-control-ui);
+}
+
 .bio-settings .bio-ui-form-row {
   min-height: 32px;
   gap: var(--bio-space-4);
