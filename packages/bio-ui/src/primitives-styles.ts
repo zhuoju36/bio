@@ -436,7 +436,7 @@ export const PRIMITIVES_STYLES = `
   cursor: not-allowed;
 }
 
-/* 七位 `#rrggbb` 约需的宽度；调用方给 TextInput.width 时以内联宽度为准。 */
+/* 七位 "#rrggbb" 约需的宽度；调用方给 TextInput.width 时以内联宽度为准。 */
 .bio-ui-color-input .bio-ui-input {
   flex: none;
   width: 112px;

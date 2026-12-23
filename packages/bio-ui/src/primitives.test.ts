@@ -36,7 +36,7 @@ import {
 } from './primitives.ts'
 import type { PrimitiveOptions } from './primitives.ts'
 import { PRIMITIVES_STYLES } from './primitives-styles.ts'
-import { t } from './i18n.ts'
+import { t as translate } from './i18n.ts'
 
 /* ── 最小 DOM 替身 ─────────────────────────────────────────── */
 
@@ -747,7 +747,7 @@ test('ColorInput：非法草稿就地报错且不回调；合法输入与取色�
   assert.deepEqual(changes, [])
   assert.deepEqual(rawInputs, ['nope'])
   assert.equal(error?.hidden, false)
-  assert.equal(errorText?.textContent, t('bio-ui.color-input.invalid'))
+  assert.equal(errorText?.textContent, translate('bio-ui.color-input.invalid'))
   assert.equal(input.getAttribute('aria-invalid'), 'true')
 
   // 合法输入：规范成小写再回调，错误收起。

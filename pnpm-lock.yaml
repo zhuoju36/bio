@@ -751,6 +751,9 @@ importers:
 
   packages/bio-plugin-viewport:
     dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk

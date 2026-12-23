@@ -516,7 +516,7 @@ export function createSolidViewportPanel(session, options = {}) {
         defaults: {
           createSceneBackground: () => new THREE.Color(0x0b1015),
           clearColor: 0x0b1015,
-          cssBackground: '#0b1015',
+          cssBackground: new THREE.Color(0x0b1015).getStyle(),
           tone: 'dark',
         },
         requestRender,

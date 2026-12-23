@@ -83,6 +83,12 @@ function createUi() {
         value: props.value,
         props,
         destroy() {},
+        update(patch) {
+          if (patch !== null && typeof patch === 'object' && 'value' in patch) {
+            handle.value = patch.value
+            handle.props = { ...handle.props, ...patch }
+          }
+        },
         select(color) {
           handle.value = color
           props.onSelect?.(color)
@@ -97,6 +103,12 @@ function createUi() {
         value: props.value,
         props,
         destroy() {},
+        update(patch) {
+          if (patch !== null && typeof patch === 'object' && 'value' in patch) {
+            handle.value = patch.value
+            handle.props = { ...handle.props, ...patch }
+          }
+        },
         emit(color) {
           handle.value = color
           props.onChange?.(color)
