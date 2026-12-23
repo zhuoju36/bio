@@ -5,6 +5,7 @@ import {
   beamFlexureCapacity,
   designRectBeamFlexure,
   designRectColumnSym,
+  verifyRectColumnBiaxial,
 } from './flexure.ts'
 import { alpha1Of, beta1Of, epsilonCuOf, xiBOf, rebarStrength, concreteStrength } from './materials.ts'
 
@@ -141,4 +142,97 @@ test('矩形柱：轴力为拉 → 显式拒绝（不做偏心受拉）', () => 
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.match(result.reason, /受压|受拉/)
+})
+
+/* ─────────────────── 双向偏压 6.2.21（Nikitin 近似） ─────────────────── */
+
+test('双向偏压 6.2.21：Nu0/Nux/Nuy/Nu 与手算一致（b=h=500、As=1%、e0x≈1.0125m、e0y≈0.5122m）', () => {
+  const result = verifyRectColumnBiaxial({
+    N: 200e3,
+    Mx: 200e3 * 1.0124886877828054,
+    My: 100e3 * 1.0244970414201184,
+    asProvided: 0.0025,
+    b: 0.5,
+    h: 0.5,
+    asMm: 40,
+    fc: C30.fc,
+    fy: HRB400.fy,
+    alpha1,
+    beta1,
+    xiB,
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  // 手算：Nu0=fcA+fyAs=14.3e6×0.25+360e6×0.0025=4.475e6 N。
+  assert.ok(Math.abs(result.Nu0 - 4.475e6) < 1e-6)
+  // 固定 e0 在 [0,Nu0] 二分 asTotal≤0.0025：
+  assert.ok(Math.abs(result.Nux - 229790.39445476027) < 1e-3, `Nux=${result.Nux}`)
+  assert.ok(Math.abs(result.Nuy - 584870.3425161247) < 1e-3, `Nuy=${result.Nuy}`)
+  // Nu=1/(1/Nux+1/Nuy−1/Nu0)。
+  const Nu = 1 / (1 / result.Nux + 1 / result.Nuy - 1 / result.Nu0)
+  assert.ok(Math.abs(result.Nu - Nu) < 1e-6)
+  assert.ok(Math.abs(result.Nu - 171288.34095406198) < 1e-3, `Nu=${result.Nu}`)
+  assert.ok(Math.abs(result.e0x - 1.0124886877828054) < 1e-12)
+  assert.ok(Math.abs(result.e0y - 0.5122485207100592) < 1e-12)
+  assert.ok(Math.abs(result.eax - 0.02) < 1e-12)
+  assert.ok(Math.abs(result.eay - 0.02) < 1e-12)
+  assert.ok(Math.abs(result.eix - (result.e0x + 0.02)) < 1e-12)
+  assert.ok(Math.abs(result.eiy - (result.e0y + 0.02)) < 1e-12)
+})
+
+test('双向偏压 6.2.21：N≤0 显式拒绝；M=0 可取轴压承载力；非有限输入不返回 NaN', () => {
+  const tension = verifyRectColumnBiaxial({
+    N: -1,
+    Mx: 100e3,
+    My: 50e3,
+    asProvided: 0.0025,
+    b: 0.5,
+    h: 0.5,
+    asMm: 40,
+    fc: C30.fc,
+    fy: HRB400.fy,
+    alpha1,
+    beta1,
+    xiB,
+  })
+  assert.equal(tension.ok, false)
+  if (!tension.ok) assert.match(tension.reason, /N>0/)
+
+  const axial = verifyRectColumnBiaxial({
+    N: 200e3,
+    Mx: 0,
+    My: 0,
+    asProvided: 0.0025,
+    b: 0.5,
+    h: 0.5,
+    asMm: 40,
+    fc: C30.fc,
+    fy: HRB400.fy,
+    alpha1,
+    beta1,
+    xiB,
+  })
+  assert.equal(axial.ok, true)
+  if (axial.ok) {
+    assert.ok(Number.isFinite(axial.Nu) && axial.Nu > 0)
+    assert.ok(Math.abs(axial.Nux - axial.Nuy) < 1e-6)
+    assert.equal(axial.e0x, 0)
+    assert.equal(axial.e0y, 0)
+  }
+
+  const invalid = verifyRectColumnBiaxial({
+    N: Number.NaN,
+    Mx: 100e3,
+    My: 50e3,
+    asProvided: 0.0025,
+    b: 0.5,
+    h: 0.5,
+    asMm: 40,
+    fc: C30.fc,
+    fy: HRB400.fy,
+    alpha1,
+    beta1,
+    xiB,
+  })
+  assert.equal(invalid.ok, false)
 })

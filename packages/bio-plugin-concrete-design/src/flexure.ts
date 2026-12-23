@@ -42,8 +42,12 @@
  * 这里显式记录 `xiCapped`，报告里说明）。As 算出负值表示混凝土本身已够，
  * 按 0 返回，由最小配筋率控制。
  *
- * 首版**不做**：二阶效应（6.2.3/6.2.4 的 Cm-ηns）、双向偏心（6.2.21）、
- * T/I 形（6.2.11/6.2.18）、腹部均匀配筋（6.2.19）、偏心受拉（6.2.23）。
+ * 二阶效应（6.2.3/6.2.4 的 Cm-ηns）在 `secondOrder.ts` 计算；双向偏压按
+ * 6.2.21 的 Nikitin 近似式在本文件做**承载力复核**（见
+ * `verifyRectColumnBiaxial`）。
+ *
+ * 首版**不做**：T/I 形（6.2.11/6.2.18）、腹部均匀配筋（6.2.19）、
+ * 偏心受拉（6.2.23）。
  */
 
 /** 梁抗弯设计结果。 */
@@ -334,5 +338,233 @@ export function designRectColumnSym(input: ColumnDesignInput): ColumnOutcome {
     e,
     xiCapped,
     asRaw,
+  }
+}
+
+
+/* ─────────────────── 双向偏压承载力（GB 50010-2010 6.2.21） ─────────────────── */
+
+/** 双向偏压承载力复核输入（压力与弯矩均取设计值，压为正）。 */
+export interface BiaxialColumnInput {
+  /** 轴向压力设计值（N，压为正）。 */
+  readonly N: number
+  /** 强轴弯矩设计值（N·m，取绝对值）。 */
+  readonly Mx: number
+  /** 弱轴弯矩设计值（N·m，取绝对值）。 */
+  readonly My: number
+  /** 假定实配全部纵筋面积（m²，对称配筋）。 */
+  readonly asProvided: number
+  readonly b: number
+  readonly h: number
+  /** as = as'（mm）。 */
+  readonly asMm: number
+  readonly fc: number
+  readonly fy: number
+  readonly alpha1: number
+  readonly beta1: number
+  readonly xiB: number
+}
+
+/** 双向偏压承载力复核结果。 */
+export interface BiaxialColumnCapacity {
+  readonly ok: true
+  /** 双向偏压承载力 Nu=1/(1/Nux+1/Nuy−1/Nu0)（N）。 */
+  readonly Nu: number
+  /** 轴心受压承载力 Nu0=fc·A+fy·As,total（N；6.2.15 取等号，不计 φ 与 0.9）。 */
+  readonly Nu0: number
+  /** 绕强轴的单向偏心受压承载力（N），e0x=Mx/N。 */
+  readonly Nux: number
+  /** 绕弱轴的单向偏心受压承载力（N），e0y=My/N。 */
+  readonly Nuy: number
+  /** 强轴偏心距 e0x=Mx/N（m）。 */
+  readonly e0x: number
+  /** 弱轴偏心距 e0y=My/N（m）。 */
+  readonly e0y: number
+  /** 强轴附加偏心距 ea=max(20mm, h/30)（m）。 */
+  readonly eax: number
+  /** 弱轴附加偏心距 ea=max(20mm, b/30)（m）。 */
+  readonly eay: number
+  /** 强轴初始偏心距 eix=e0x+eax（m）。 */
+  readonly eix: number
+  /** 弱轴初始偏心距 eiy=e0y+eay（m）。 */
+  readonly eiy: number
+  readonly asProvided: number
+}
+
+/** 双向偏压复核失败（输入无效/反算不出承载力）。 */
+export interface BiaxialColumnFailure {
+  readonly ok: false
+  readonly reason: string
+}
+
+export type BiaxialColumnOutcome = BiaxialColumnCapacity | BiaxialColumnFailure
+
+/**
+ * 固定偏心距 e0 下，按 6.2.17 反算给定 As 能承担的最大轴向压力。
+ *
+ * 对固定 e0，随 N 增大 6.2.17 所需 As 单调增大；在 [0, upper] 上二分。
+ * 返回 `{ok:false}` 而不是 0/NaN，让调用方显式跳过。
+ */
+function columnCapacityAtFixedEccentricity(input: {
+  readonly e0: number
+  readonly width: number
+  readonly depth: number
+  readonly asMm: number
+  readonly asProvided: number
+  readonly upper: number
+  readonly fc: number
+  readonly fy: number
+  readonly alpha1: number
+  readonly beta1: number
+  readonly xiB: number
+}): { readonly ok: true; readonly N: number } | { readonly ok: false; readonly reason: string } {
+  const { e0, width, depth, asMm, asProvided, upper, fc, fy, alpha1, beta1, xiB } = input
+  if (!(upper > 0) || !Number.isFinite(upper)) {
+    return { ok: false, reason: '二分上限 Nu0 必须为正的有限数' }
+  }
+  const feasible = (Ntrial: number): boolean => {
+    const trial = designRectColumnSym({
+      N: Ntrial,
+      M: e0 * Ntrial,
+      b: width,
+      h: depth,
+      asMm,
+      fc,
+      fy,
+      alpha1,
+      beta1,
+      xiB,
+    })
+    if (!trial.ok) return false
+    return trial.asTotal <= asProvided * (1 + 1e-9)
+  }
+  if (feasible(upper)) return { ok: true, N: upper }
+  let low = 0
+  let high = upper
+  const iterations = 40
+  for (let index = 0; index < iterations; index++) {
+    const mid = (low + high) / 2
+    if (!(mid > 0)) break
+    if (feasible(mid)) low = mid
+    else high = mid
+  }
+  if (!(low > 0) || !Number.isFinite(low)) {
+    return { ok: false, reason: '在 [0, Nu0] 内找不到满足假定配筋的单轴受压承载力' }
+  }
+  return { ok: true, N: low }
+}
+
+/**
+ * 矩形对称配筋柱双向偏压承载力复核（GB 50010-2010 6.2.21）。
+ *
+ * ```text
+ * Nu  = 1/(1/Nux + 1/Nuy − 1/Nu0)
+ * Nu0 = fc·A + fy·As,total                       （6.2.15 取等号）
+ * Nux = 绕强轴、e0x=Mx/N 时按 6.2.17 反算的承载力 （截面深度 h）
+ * Nuy = 绕弱轴、e0y=My/N 时按 6.2.17 反算的承载力 （截面深度 b）
+ * ```
+ *
+ * `Nux/Nuy` 通过固定 e0、在 [0,Nu0] 上二分 `designRectColumnSym.asTotal ≤ asProvided`
+ * 求得；6.2.17 内部会加 ea=max(20mm, 偏心方向边长/30)，与 6.2.21 的
+ * `eix=e0x+ea` 口径一致。本函数只给承载力，不反算所需 As。
+ */
+export function verifyRectColumnBiaxial(input: BiaxialColumnInput): BiaxialColumnOutcome {
+  const { N, Mx, My, asProvided, b, h, asMm, fc, fy, alpha1, beta1, xiB } = input
+  if (
+    ![N, Mx, My, asProvided, b, h, asMm, fc, fy, alpha1, beta1, xiB].every((value) =>
+      Number.isFinite(value),
+    )
+  ) {
+    return { ok: false, reason: '双向偏压复核输入含非有限数，无法计算' }
+  }
+  if (!(N > 0)) {
+    return { ok: false, reason: `双向偏压承载力复核要求 N>0（压为正），实际 ${N}` }
+  }
+  if (
+    !(asProvided > 0) ||
+    !(b > 0) ||
+    !(h > 0) ||
+    !(asMm > 0) ||
+    !(fc > 0) ||
+    !(fy > 0) ||
+    !(alpha1 > 0) ||
+    !(beta1 > 0) ||
+    !(xiB > 0)
+  ) {
+    return { ok: false, reason: '双向偏压复核输入必须满足 As/b/h/as/fc/fy/α1/β1/ξb>0' }
+  }
+  if (!(beta1 > xiB)) {
+    return { ok: false, reason: `β1=${beta1} 必须大于 ξb=${xiB}，否则 6.2.17 小偏心式无法求解` }
+  }
+  const as = asMm / 1000
+  if (!(h - as > as) || !(b - as > as)) {
+    return {
+      ok: false,
+      reason: `有效高度不足：强轴 h0=${(h - as).toFixed(3)} m、弱轴 h0=${(b - as).toFixed(3)} m（须大于 as=${as.toFixed(3)} m）`,
+    }
+  }
+  const A = b * h
+  const Nu0 = fc * A + fy * asProvided
+  if (!(Nu0 > 0) || !Number.isFinite(Nu0)) {
+    return { ok: false, reason: '轴心受压承载力 Nu0 非正/非有限数' }
+  }
+  const e0x = Math.abs(Mx) / N
+  const e0y = Math.abs(My) / N
+  const eax = Math.max(0.02, h / 30)
+  const eay = Math.max(0.02, b / 30)
+  const strong = columnCapacityAtFixedEccentricity({
+    e0: e0x,
+    width: b,
+    depth: h,
+    asMm,
+    asProvided,
+    upper: Nu0,
+    fc,
+    fy,
+    alpha1,
+    beta1,
+    xiB,
+  })
+  if (!strong.ok) return { ok: false, reason: `强轴单向承载力：${strong.reason}` }
+  const weak = columnCapacityAtFixedEccentricity({
+    e0: e0y,
+    width: h,
+    depth: b,
+    asMm,
+    asProvided,
+    upper: Nu0,
+    fc,
+    fy,
+    alpha1,
+    beta1,
+    xiB,
+  })
+  if (!weak.ok) return { ok: false, reason: `弱轴单向承载力：${weak.reason}` }
+  const Nux = Math.min(strong.N, Nu0)
+  const Nuy = Math.min(weak.N, Nu0)
+  if (!(Nux > 0) || !(Nuy > 0) || !Number.isFinite(Nux) || !Number.isFinite(Nuy)) {
+    return { ok: false, reason: '单向承载力 Nux/Nuy 非正/非有限数，无法代入 6.2.21' }
+  }
+  const inverse = 1 / Nux + 1 / Nuy - 1 / Nu0
+  if (!(inverse > 0) || !Number.isFinite(inverse)) {
+    return { ok: false, reason: '6.2.21 的 1/Nu 非正/非有限数，无法得到 Nu' }
+  }
+  const Nu = 1 / inverse
+  if (!(Nu > 0) || !Number.isFinite(Nu)) {
+    return { ok: false, reason: '6.2.21 的 Nu 非正/非有限数' }
+  }
+  return {
+    ok: true,
+    Nu,
+    Nu0,
+    Nux,
+    Nuy,
+    e0x,
+    e0y,
+    eax,
+    eay,
+    eix: e0x + eax,
+    eiy: e0y + eay,
+    asProvided,
   }
 }

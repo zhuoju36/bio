@@ -34,6 +34,67 @@ function findCheck(
   return undefined
 }
 
+/** 10m 柱：N=−800 kN、Mx 300→150 kN·m、Vz=−15 kN（与 10m 几何闭合）。 */
+const SLENDER_COLUMN: LocalTuple = [
+  800e3,
+  -15e3,
+  0,
+  0,
+  0,
+  -300e3,
+  -800e3,
+  15e3,
+  0,
+  0,
+  0,
+  150e3,
+]
+/** N=−800 kN、Mx 两端均为 300 kN·m（M1/M2=1，单曲率），3m 柱。 */
+const EQUAL_END_MOMENT_COLUMN: LocalTuple = [
+  800e3,
+  0,
+  0,
+  0,
+  0,
+  -300e3,
+  -800e3,
+  0,
+  0,
+  0,
+  0,
+  300e3,
+]
+/** N=−3.5 MN（μ>0.9）、Mx 315→350 kN·m（M1/M2=0.9）、3m 柱。 */
+const HIGH_AXIAL_COLUMN: LocalTuple = [
+  3.5e6,
+  350e3 / 30,
+  0,
+  0,
+  0,
+  -315e3,
+  -3.5e6,
+  -350e3 / 30,
+  0,
+  0,
+  0,
+  350e3,
+]
+/** N=−200 kN、Mx 300→600 kN·m、弱轴 Vy=20 kN（强轴 Vz=100 kN）；弱轴 My 0→−60 kN·m。 */
+const WEAK_SHEAR_COLUMN: LocalTuple = [
+  200e3,
+  100e3,
+  20e3,
+  0,
+  0,
+  -300e3,
+  -200e3,
+  -100e3,
+  -20e3,
+  0,
+  -60e3,
+  600e3,
+]
+
 test('集成：矩形柱 + 矩形梁 → 2 构件 / 14 站 / 2 组合；控制判据与 D/C 可手算', () => {
   const result = runConcreteDesign(fakeAnalysis(), state())
   assert.equal(result.members.length, 2)
@@ -50,6 +111,15 @@ test('集成：矩形柱 + 矩形梁 → 2 构件 / 14 站 / 2 组合；控制�
   // 柱：As=2×1063.2 mm²、假定 1%×500×500=2500 mm² → D/C≈0.8506。
   assert.equal(column?.governing?.checkId, 'gb50010-2010.6.2.17')
   assert.ok(Math.abs((column?.governing?.dc ?? 0) - 2126.4 / 2500) < 1e-3, String(column?.governing?.dc))
+  // C1 柱：M1/M2=0.5、μ=0.224、lc/i=20.8，满足 6.2.3 三条件 → 二阶系数=1。
+  const columnFlexure = findCheck(result, 1, 'gb50010-2010.6.2.17')
+  const columnSecondOrder = columnFlexure?.inputs['secondOrder'] as
+    | { readonly strong?: { readonly exempt?: boolean; readonly factor?: number } }
+    | null
+    | undefined
+  assert.equal(columnSecondOrder?.strong?.exempt, true)
+  assert.equal(columnSecondOrder?.strong?.factor, 1)
+  assert.equal(columnFlexure?.inputs['M'], columnFlexure?.inputs['MFirstOrder'])
   // 梁：As=1079.4 mm²、假定 1%×300×560=1680 mm² → D/C≈0.6425。
   assert.equal(beam?.governing?.checkId, 'gb50010-2010.6.2.10')
   assert.ok(Math.abs((beam?.governing?.dc ?? 0) - 1079.4 / 1680) < 1e-3, String(beam?.governing?.dc))
@@ -160,9 +230,9 @@ test('边界：弱轴弯矩显著 → 双向受力 skipped（不按单向静默�
   assert.match(biaxial?.reason ?? '', /双向/)
 })
 
-test('边界：唯一组合双向受力 → 构件无结果，摘要不得当作全部通过', () => {
-  // 柱：两轴弯矩同量级，首版单向偏压不适用；只请求 C1，该构件没有任何控制项。
-  // 轴力 N=-200kN（受压）；强轴 Mx=+200kN·m、弱轴 My=+100kN·m（>5% 强轴）。
+test('双向偏压柱：6.2.21 承载力复核结果、Nikitin 数值自洽、D/C=NDesign/Nu', () => {
+  // 柱：N=-200 kN（受压）；强轴 Mx=+200 kN·m、弱轴 My=+100 kN·m（>5% 强轴）。
+  // 两端同号 M1/M2=+1，第二阶系数分别 1.0124887（强轴）/1.0244970（弱轴）。
   const biaxialColumn: LocalTuple = [200e3, 0, 0, 0, -100e3, -200e3, -200e3, 0, 0, 0, 100e3, 200e3]
   const result = runConcreteDesign(
     fakeAnalysis({
@@ -173,14 +243,59 @@ test('边界：唯一组合双向受力 → 构件无结果，摘要不得当作
   )
   const column = result.members.find((member) => member.memberId === 1)
   assert.ok(column !== undefined)
-  assert.equal(column?.governing, null)
-  assert.equal(result.summary.noResultMemberCount, 1)
-  assert.equal(result.summary.checkedMemberCount, 1)
-  const biaxial = result.summary.skipReasons.find((item) => item.category === 'biaxial')
-  assert.ok(biaxial !== undefined)
-  assert.equal(biaxial?.memberCount, 1)
-  assert.ok((biaxial?.checkCount ?? 0) > 0)
-  assert.match(biaxial?.reason ?? '', /双向/)
+  assert.equal(result.summary.noResultMemberCount, 0)
+  assert.equal(result.summary.checkedMemberCount, 2)
+  assert.equal(result.summary.skipReasons.some((item) => item.category === 'biaxial'), false)
+  assert.equal(column?.governing?.checkId, 'gb50010-2010.6.2.21')
+  const check = findCheck(result, 1, 'gb50010-2010.6.2.21')
+  assert.ok(check !== undefined)
+  assert.equal(check?.status, 'fail')
+  const inputs = check!.inputs as Readonly<Record<string, unknown>>
+  const numberInput = (key: string): number => {
+    const value = inputs[key]
+    assert.equal(typeof value, 'number', key)
+    return value as number
+  }
+  // 二阶系数已乘到 Mx/My，一阶项保留。
+  assert.ok(Math.abs(numberInput('MxFirstOrder') - 200e3) < 1e-9)
+  assert.ok(Math.abs(numberInput('MyFirstOrder') - 100e3) < 1e-9)
+  assert.ok(Math.abs(numberInput('Mx') - 200e3 * 1.0124886877828054) < 1e-6)
+  assert.ok(Math.abs(numberInput('My') - 100e3 * 1.0244970414201184) < 1e-6)
+  // 6.2.21：Nu0=fcA+fyAs、Nux/Nuy 按 6.2.17 固定 e0 反算、Nu=1/(1/Nux+1/Nuy−1/Nu0)。
+  const Nu0 = numberInput('Nu0')
+  const Nux = numberInput('Nux')
+  const Nuy = numberInput('Nuy')
+  const Nu = numberInput('Nu')
+  assert.ok(Math.abs(Nu0 - (14.3e6 * 0.25 + 360e6 * 0.0025)) < 1e-6)
+  assert.ok(Math.abs(Nux - 229790.39445476027) < 1e-3, `Nux=${Nux}`)
+  assert.ok(Math.abs(Nuy - 584870.3425161247) < 1e-3, `Nuy=${Nuy}`)
+  assert.ok(Math.abs(Nu - 1 / (1 / Nux + 1 / Nuy - 1 / Nu0)) < 1e-6)
+  assert.ok(Math.abs(Nu - 171288.34095406198) < 1e-3, `Nu=${Nu}`)
+  // e0=MD/ND；ea=max(20mm, 边长/30)=20mm。
+  assert.ok(Math.abs(numberInput('e0x') - 1.0124886877828054) < 1e-9)
+  assert.ok(Math.abs(numberInput('e0y') - 0.5122485207100592) < 1e-9)
+  assert.equal(numberInput('eax'), 0.02)
+  assert.equal(numberInput('eay'), 0.02)
+  assert.equal(numberInput('asProvided'), 0.0025)
+  assert.ok(Math.abs((check?.dc ?? 0) - 200e3 / Nu) < 1e-12)
+  assert.equal(check?.demand, 200e3)
+  assert.equal(check?.capacity, Nu)
+  const secondOrder = inputs['secondOrder'] as
+    | {
+        readonly strong?: { readonly factor?: number; readonly exempt?: boolean }
+        readonly weak?: { readonly factor?: number; readonly exempt?: boolean }
+      }
+    | null
+    | undefined
+  assert.equal(secondOrder?.strong?.exempt, false)
+  assert.equal(secondOrder?.weak?.exempt, false)
+  assert.ok(Math.abs((secondOrder?.strong?.factor ?? 0) - 1.0124886877828054) < 1e-9)
+  assert.ok(Math.abs((secondOrder?.weak?.factor ?? 0) - 1.0244970414201184) < 1e-9)
+  // 双向偏压不反算所需 As：asRequired/asRequiredTotal 为 null，不把 null 当 0。
+  const combination = column?.stations[0]?.combinations[0]
+  assert.equal(combination?.asRequired, null)
+  assert.equal(combination?.asRequiredTotal, null)
+  assert.ok((combination?.rho ?? 0) > 0)
 })
 
 test('边界：柱轴力为拉 → 偏心受拉 skipped', () => {
@@ -193,22 +308,147 @@ test('边界：柱轴力为拉 → 偏心受拉 skipped', () => {
   assert.match(check?.reason ?? '', /受压|受拉/)
 })
 
-test('边界：柱长细比超 6.2.3 条件 → 该组合整条跳过并说明二阶效应未实现', () => {
-  const document = testDocument({ columnLength: 10 })
+test('柱长细比超 6.2.3：不再整条跳过，按 6.2.4 放大 M（普通组合）', () => {
+  const document = testDocument({ columnLength: 10, combinations: ['C1'] })
   const result = runConcreteDesign(
-    fakeAnalysis({ document, run: testRun('hash-slender') }),
+    fakeAnalysis({
+      document,
+      run: testRun('hash-slender', SLENDER_COLUMN),
+      derived: testDerived(10),
+    }),
     state(),
   )
-  // 派生模型仍按 3m/6m 建；这里只验证跳过原因由长度触发（若派生缺失则走另一错误）。
-  assert.equal(result.members.length, 1)
-  assert.equal(result.members[0]?.memberId, 2)
-  assert.match(result.skippedMembers[0]?.reason ?? '', /长细比|二阶效应/)
-  // 二阶效应导致整根柱跳过；摘要必须带"整根跳过"计数与二阶效应原因。
-  assert.equal(result.summary.skippedMemberCount, 1)
-  const secondOrder = result.summary.skipReasons.find((item) => item.category === 'second-order')
-  assert.ok(secondOrder !== undefined)
-  assert.equal(secondOrder?.memberCount, 1)
-  assert.match(secondOrder?.reason ?? '', /二阶效应|长细比/)
+  // 10m 柱 lc/i=69.3 > 34−12×0.5=28；μ=0.224≤0.9，仅长细比超限。
+  assert.equal(result.members.length, 2)
+  assert.equal(result.skippedMembers.length, 0)
+  assert.equal(result.summary.skippedMemberCount, 0)
+  assert.equal(result.summary.skipReasons.some((item) => item.category === 'second-order'), false)
+  const check = findCheck(result, 1, 'gb50010-2010.6.2.17')
+  assert.ok(check !== undefined)
+  const inputs = check!.inputs as Readonly<Record<string, unknown>>
+  assert.ok(Math.abs((inputs['MFirstOrder'] as number) - 300e3) < 1e-6)
+  const secondOrder = inputs['secondOrder'] as
+    | {
+        readonly basis?: string
+        readonly strong?: { readonly exempt?: boolean; readonly factor?: number; readonly lambda?: number }
+        readonly weak?: { readonly factor?: number; readonly exempt?: boolean }
+      }
+    | null
+    | undefined
+  assert.equal(secondOrder?.basis, 'static')
+  assert.equal(secondOrder?.strong?.exempt, false)
+  assert.ok((secondOrder?.strong?.factor ?? 0) > 1)
+  assert.ok(Math.abs((secondOrder?.strong?.factor ?? 0) - 1.154576436222006) < 1e-9)
+  assert.ok(Math.abs((inputs['M'] as number) - 300e3 * (secondOrder?.strong?.factor ?? 0)) < 1e-6)
+  assert.equal(secondOrder?.weak?.factor, 1)
+})
+
+test('柱端弯矩比 M1/M2=1>0.9：长细比≤22 仍按 6.2.4 放大（6.2.3 比例条件独立）', () => {
+  const result = runConcreteDesign(
+    fakeAnalysis({
+      document: testDocument({ combinations: ['C1'] }),
+      run: testRun('hash-equal-end-moment', EQUAL_END_MOMENT_COLUMN),
+    }),
+    state(),
+  )
+  assert.equal(result.members.length, 2)
+  assert.equal(result.skippedMembers.length, 0)
+  const check = findCheck(result, 1, 'gb50010-2010.6.2.17')
+  assert.ok(check !== undefined)
+  const inputs = check!.inputs as Readonly<Record<string, unknown>>
+  const secondOrder = inputs['secondOrder'] as
+    | {
+        readonly strong?: {
+          readonly ratio?: number
+          readonly lambda?: number
+          readonly exempt?: boolean
+          readonly factor?: number
+        }
+      }
+    | null
+    | undefined
+  assert.equal(secondOrder?.strong?.ratio, 1)
+  assert.ok((secondOrder?.strong?.lambda ?? 0) < 22)
+  assert.equal(secondOrder?.strong?.exempt, false)
+  assert.ok(Math.abs((secondOrder?.strong?.factor ?? 0) - 1.0322492697176242) < 1e-9)
+  assert.ok(Math.abs((inputs['MFirstOrder'] as number) - 300e3) < 1e-6)
+  assert.ok(
+    Math.abs((inputs['M'] as number) - 300e3 * (secondOrder?.strong?.factor ?? 0)) < 1e-6,
+  )
+})
+
+test('柱轴压比超 6.2.3：仅 μ>0.9 也放大（M1/M2≤0.9、长细比满足）', () => {
+  const result = runConcreteDesign(
+    fakeAnalysis({
+      document: testDocument({ combinations: ['C1'] }),
+      run: testRun('hash-high-axial', HIGH_AXIAL_COLUMN),
+    }),
+    state(),
+  )
+  assert.equal(result.members.length, 2)
+  assert.equal(result.skippedMembers.length, 0)
+  const check = findCheck(result, 1, 'gb50010-2010.6.2.17')
+  assert.ok(check !== undefined)
+  const inputs = check!.inputs as Readonly<Record<string, unknown>>
+  // 找 station 0（i 端 Mx=315 kN·m）；端弯矩比 0.9、长细比 20.8≤23.2，仅 μ=0.979>0.9 不满足。
+  assert.ok(Math.abs((inputs['MFirstOrder'] as number) - 315e3) < 1e-6)
+  const secondOrder = inputs['secondOrder'] as
+    | {
+        readonly strong?: {
+          readonly mu?: number
+          readonly exempt?: boolean
+          readonly factor?: number
+          readonly ratio?: number
+        }
+        readonly weak?: { readonly factor?: number }
+        readonly M2x?: number
+      }
+    | null
+    | undefined
+  assert.ok((secondOrder?.strong?.mu ?? 0) > 0.9)
+  assert.equal(secondOrder?.strong?.exempt, false)
+  assert.ok(Math.abs((secondOrder?.strong?.ratio ?? 0) - 0.9) < 1e-12)
+  assert.ok(Math.abs((secondOrder?.M2x ?? 0) - 350e3) < 1e-6)
+  assert.ok(Math.abs((secondOrder?.strong?.factor ?? 0) - 1.0225878571428573) < 1e-9)
+  assert.ok(Math.abs((inputs['M'] as number) - 315e3 * (secondOrder?.strong?.factor ?? 0)) < 1e-6)
+  assert.equal(secondOrder?.weak?.factor, 1)
+})
+
+test('柱弱轴剪力超 5%：仍显式拒绝（不做柱双向受剪）', () => {
+  const result = runConcreteDesign(
+    fakeAnalysis({ run: testRun('hash-weak-shear', WEAK_SHEAR_COLUMN) }),
+    state(),
+  )
+  const check = findCheck(result, 1, 'concrete.biaxial')
+  assert.ok(check !== undefined)
+  assert.equal(check?.status, 'skipped')
+  assert.match(check?.reason ?? '', /弱轴剪力/)
+  const biaxial = result.summary.skipReasons.find((item) => item.category === 'biaxial')
+  assert.ok(biaxial !== undefined)
+  assert.equal(biaxial?.memberCount, 1)
+  assert.match(biaxial?.reason ?? '', /弱轴剪力/)
+})
+
+test('边界：柱轴力为零 / 端力非有限 → 不崩溃，显式跳过或组合警告', () => {
+  const zeroColumn: LocalTuple = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  const zero = runConcreteDesign(
+    fakeAnalysis({
+      document: testDocument({ combinations: ['C1'] }),
+      run: testRun('hash-zero', zeroColumn),
+    }),
+    state(),
+  )
+  const zeroCheck = findCheck(zero, 1, 'concrete.column-tension')
+  assert.ok(zeroCheck !== undefined)
+  assert.equal(zeroCheck?.status, 'skipped')
+  assert.match(zeroCheck?.reason ?? '', /受压|受拉/)
+
+  const nanColumn: LocalTuple = [Number.NaN, 0, 0, 0, 0, -300e3, -800e3, 50e3, 0, 0, 0, 150e3]
+  const nan = runConcreteDesign(fakeAnalysis({ run: testRun('hash-nan', nanColumn) }), state())
+  const column = nan.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  assert.ok(column?.warnings.some((warning) => warning.includes('组合 C1')))
+  assert.ok((column?.stations.length ?? 0) > 0)
 })
 
 test('错误路径：没有求解结果 / 没有组合 / 自由度不是 6', () => {
@@ -321,7 +561,21 @@ test('包络组合控制角点：N 取 S_N±R_N，弯矩取 |S_M|+R_M', () => {
   const eccentric = envelope.checks.filter((check) => check.id === 'gb50010-2010.6.2.17')
   assert.ok(eccentric.length > 0)
   for (const check of eccentric) {
-    assert.equal(check.inputs['M'], 350e3)
+    // 包络组合按 M1/M2=+1 保守二阶放大；一阶弯矩仍是角点值 350 kN·m。
+    assert.ok(Math.abs((check.inputs['MFirstOrder'] as number) - 350e3) < 1e-6)
+    const secondOrder = check.inputs['secondOrder'] as
+      | {
+          readonly basis?: string
+          readonly strong?: { readonly factor?: number; readonly exempt?: boolean }
+        }
+      | null
+      | undefined
+    assert.equal(secondOrder?.basis, 'envelope-conservative')
+    assert.equal(secondOrder?.strong?.exempt, false)
+    assert.ok((secondOrder?.strong?.factor ?? 0) > 1)
+    assert.ok(
+      Math.abs((check.inputs['M'] as number) - 350e3 * (secondOrder?.strong?.factor ?? 0)) < 1e-6,
+    )
   }
   const check = eccentric[0]!
   const meta = check.inputs['envelope'] as
@@ -331,19 +585,23 @@ test('包络组合控制角点：N 取 S_N±R_N，弯矩取 |S_M|+R_M', () => {
           readonly branch: string
           readonly N?: number
           readonly Mx?: number
+          readonly MxFirstOrder?: number
         }[]
       }
     | undefined
   assert.deepEqual(meta?.branches?.map((branch) => branch.branch), ['min', 'max'])
   assert.equal(meta?.governingBranch, check.envelopeBranch)
-  // 两个角点都通过了 |M|=|S_M|+R_M 的弯矩包络：旧 min/max 支在
+  // 两个角点都通过了 |M_first_order|=|S_M|+R_M 的弯矩包络：旧 min/max 支在
   // N=−900 kN 上只有 M=250 kN·m，会漏掉这个压缩+最大弯矩角点。
   const minBranch = meta?.branches?.find((branch) => branch.branch === 'min')
   const maxBranch = meta?.branches?.find((branch) => branch.branch === 'max')
   assert.equal(minBranch?.N, -900e3)
   assert.equal(maxBranch?.N, -700e3)
-  assert.equal(Math.abs(minBranch?.Mx ?? 0), 350e3)
-  assert.equal(Math.abs(maxBranch?.Mx ?? 0), 350e3)
+  assert.ok(Math.abs(Math.abs(minBranch?.MxFirstOrder ?? 0) - 350e3) < 1e-6)
+  assert.ok(Math.abs(Math.abs(maxBranch?.MxFirstOrder ?? 0) - 350e3) < 1e-6)
+  // 二阶放大后两支的 M 不同（N 不同 → ηns 不同），但仍应能回算一阶角点值。
+  assert.ok(Math.abs(minBranch?.Mx ?? 0) > 350e3)
+  assert.ok(Math.abs(maxBranch?.Mx ?? 0) > 350e3)
 })
 
 test('包络合并：一支因轴力变拉而 skipped、另一支通过 → 主导支取 skipped（失败>跳过>通过）', () => {

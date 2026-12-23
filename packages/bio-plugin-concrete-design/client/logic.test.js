@@ -169,14 +169,14 @@ test('无结果摘要：数量 + 原因优先于通过/失败，不被当成全�
     skipReasons: [
       {
         category: 'biaxial',
-        label: '双向受力（柱双向偏压 / 梁双向受弯）',
+        label: '双向受力（梁双向受弯 / 梁柱双向受剪）',
         memberCount: 2,
         checkCount: 4,
         reason: '弱轴弯矩超过强轴 5%',
       },
       {
         category: 'second-order',
-        label: '二阶效应（未实现 Cm-ηns）',
+        label: '二阶效应（构件 P-δ 已实现；体系 P-Δ 未实现）',
         memberCount: 1,
         reason: '柱长细比超过 6.2.3 条件',
       },

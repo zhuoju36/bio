@@ -12,6 +12,8 @@
  * ```
  *
  *  - 正截面：需求 = 计算所需 As；能力 = 假定实配 As（≥ 最小配筋率）；
+ *  - 柱双向偏压（6.2.21）：需求 = NDesign；能力 = 双向偏压承载力 Nu；
+ *    这是**承载力复核**口径，不反算所需 As（`asRequired=null`）；
  *  - 斜截面：需求 = 计算所需 Asv/s；能力 = 假定实配 Asv/s；
  *  - 构造：需求 = 规范限值（如 ρmin、Vmax、轴压比限值）；能力 = 实际/假定值。
  *
@@ -32,11 +34,19 @@
  *
  * ## 首版显式跳过（不静默近似）
  *
- *  - 双向受弯/双向受剪（任一弱轴分量超过强轴 5%）：整站 skipped；
+ *  - 梁双向受弯/双向受剪（任一弱轴分量超过强轴 5%）：整站 skipped；
+ *  - 柱弱轴剪力超过强轴 5%：整站 skipped（柱双向受剪不做）；
  *  - 梁轴力为显著拉力（>0.1fcA）：skipped；
  *  - 柱轴力为拉/零：skipped（偏心受拉 6.2.23 不做）；
- *  - 二阶效应（6.2.3/6.2.4）未实现：`design.ts` 在长细比超限时整根跳过；
  *  - 节点、抗扭、疲劳、裂缝、挠度、预应力、型钢混凝土：systemChecks skipped。
+ *
+ * ## 已实现（issue #1 第 2 项）
+ *
+ *  - 柱构件级 P-δ（6.2.3/6.2.4 的 Cm-ηns）：`design.ts` 在每个组合/包络分支
+ *    放大 Mx/My，放大系数与一阶内力写进 `forces.secondOrder`，本文件在
+ *    6.2.17/6.2.21 的 inputs 中保留；轴压力与轴压比仍用未放大的 N。
+ *  - 柱双向偏压（6.2.21 Nikitin 近似）：按假定实配 As 复核承载力；
+ *    弱轴弯矩不再导致柱整站 skipped。
  */
 
 import {
@@ -64,9 +74,14 @@ import {
   isSeismic,
   seismicOrdinal,
 } from './codes.ts'
-import { designRectBeamFlexure, designRectColumnSym } from './flexure.ts'
+import {
+  designRectBeamFlexure,
+  designRectColumnSym,
+  verifyRectColumnBiaxial,
+} from './flexure.ts'
 import { recommendStirrups } from './recommend.ts'
 import { designShear } from './shear.ts'
+import type { SecondOrderApplication } from './secondOrder.ts'
 import type { CheckStatus, ConcreteCheckResult, SeismicGrade, StructuralSystem } from './types.ts'
 
 /** 站级内力（设计口径，拉为正）。 */
@@ -78,6 +93,11 @@ export interface StationForces {
   readonly My: number
   readonly Vy: number
   readonly Vz: number
+  /**
+   * 柱构件级 Cm-ηns 放大（由 `design.ts` 在写入站内力前计算并附加）。
+   * 此时 `Mx/My` 已是放大后的设计弯矩；一阶项与系数见本对象。梁/无二阶路径缺省。
+   */
+  readonly secondOrder?: SecondOrderApplication
 }
 
 /** 一个构件的固定参数（与组合无关）。 */
@@ -169,26 +189,45 @@ function skipped(
   return check({ id, label, provision, status: 'skipped', inputs, reason })
 }
 
-/** 由内力判断是否双向受力（首版不做）。 */
-function biaxialReason(forces: StationForces): string | undefined {
-  const strongM = Math.abs(forces.Mx)
-  const weakM = Math.abs(forces.My)
+/** 弱轴剪力是否超过强轴 5%（梁柱都不做双向受剪）。 */
+function weakAxisShearReason(forces: StationForces): string | undefined {
   const strongV = Math.abs(forces.Vz)
   const weakV = Math.abs(forces.Vy)
-  if (weakM > Math.max(0.05 * strongM, 1e-6)) {
-    return (
-      `弱轴弯矩 |My|=${weakM.toExponential(3)} N·m 超过强轴 |Mx| 的 5%` +
-      `（|Mx|=${strongM.toExponential(3)} N·m）；` +
-      '首版只做单向受弯（矩形截面单向偏心受压/受弯），双向偏心/双向受弯显式拒绝。'
-    )
-  }
   if (weakV > Math.max(0.05 * strongV, 1e-6)) {
     return (
-      `弱轴剪力 |Vy|=${weakV.toExponential(3)} N 超过强轴 |Vz| 的 5%；` +
+      `弱轴剪力 |Vy|=${weakV.toExponential(3)} N 超过强轴 |Vz| 的 5%` +
+      `（|Vz|=${strongV.toExponential(3)} N）；` +
       '首版只做单向受剪，双向受剪显式拒绝。'
     )
   }
   return undefined
+}
+
+/** 梁是否双向受弯/受剪（首版不做梁双向）。 */
+function beamBiaxialReason(forces: StationForces): string | undefined {
+  const strongM = Math.abs(forces.Mx)
+  const weakM = Math.abs(forces.My)
+  if (weakM > Math.max(0.05 * strongM, 1e-6)) {
+    return (
+      `弱轴弯矩 |My|=${weakM.toExponential(3)} N·m 超过强轴 |Mx| 的 5%` +
+      `（|Mx|=${strongM.toExponential(3)} N·m）；` +
+      '首版梁只做单向受弯/受剪，梁双向受弯/双向受剪显式拒绝。'
+    )
+  }
+  return weakAxisShearReason(forces)
+}
+
+/** 柱是否需按双向偏压复核：弱轴弯矩是否超过强轴 5%。 */
+function isColumnBiaxial(forces: StationForces): boolean {
+  const strongM = Math.abs(forces.Mx)
+  const weakM = Math.abs(forces.My)
+  return weakM > Math.max(0.05 * strongM, 1e-6)
+}
+
+/** 由二阶放大记录还原一阶弯矩（无记录时即当前弯矩）。 */
+function firstOrderMoment(amplified: number, factor: number | undefined): number {
+  if (factor === undefined || !Number.isFinite(factor) || factor === 0) return amplified
+  return amplified / factor
 }
 
 /** 混凝土受压区高度比（用于抗震延性判据）。 */
@@ -238,7 +277,7 @@ function beamChecks(context: CheckContext): StationOutcome {
       gammaRE: 1,
     }
   }
-  const biaxial = biaxialReason(forces)
+  const biaxial = beamBiaxialReason(forces)
   if (biaxial !== undefined) {
     return {
       checks: [skipped('concrete.biaxial', '双向受力', 'GB 50010-2010 6.2.10 / 6.3.4', biaxial)],
@@ -653,10 +692,10 @@ function columnChecks(context: CheckContext): StationOutcome {
       gammaRE: 1,
     }
   }
-  const biaxial = biaxialReason(forces)
-  if (biaxial !== undefined) {
+  const weakShear = weakAxisShearReason(forces)
+  if (weakShear !== undefined) {
     return {
-      checks: [skipped('concrete.biaxial', '双向受力', 'GB 50010-2010 6.2.21 / 6.3.12', biaxial)],
+      checks: [skipped('concrete.biaxial', '双向受力', 'GB 50010-2010 6.2.21 / 6.3.12', weakShear)],
       asRequired: null,
       asRequiredTotal: null,
       asvRequired: null,
@@ -665,8 +704,11 @@ function columnChecks(context: CheckContext): StationOutcome {
     }
   }
 
-  const M = Math.abs(forces.Mx)
+  const Mx = Math.abs(forces.Mx)
+  const My = Math.abs(forces.My)
+  const M = Mx
   const V = Math.abs(forces.Vz)
+  const biaxialMoment = isColumnBiaxial(forces)
   const axialRatio = NCompression / (fc * area)
   const gammaCompression =
     context.seismic && context.considerSeismic
@@ -674,20 +716,10 @@ function columnChecks(context: CheckContext): StationOutcome {
       : 1
   const gammaShear = context.seismic && context.considerSeismic ? gammaREFor({ role: 'column', action: 'shear', axialRatio }) : 1
   const NDesign = gammaCompression * NCompression
-  const MDesign = gammaCompression * M
+  const MxDesign = gammaCompression * Mx
+  const MyDesign = gammaCompression * My
+  const MDesign = MxDesign
   const VDesign = gammaShear * V
-  const column = designRectColumnSym({
-    N: NDesign,
-    M: MDesign,
-    b,
-    h,
-    asMm: member.asMm,
-    fc,
-    fy,
-    alpha1,
-    beta1,
-    xiB,
-  })
   const rhoMin = columnMinLongitudinalRatio({
     grade: seismicGrade,
     fyk: rebar.fyk,
@@ -701,79 +733,225 @@ function columnChecks(context: CheckContext): StationOutcome {
   const asMax = (rhoMax / 100) * area
   const providedRatio = Math.max(rhoMin / 100, member.defaultLongitudinalRatio / 100)
   const asProvided = providedRatio * area
-  const asRequiredTotal = column.ok ? column.asTotal : asMax
-  const asRequired = asRequiredTotal / 2
-  const asDesign = Math.max(asRequiredTotal, asMin)
-  const minGoverns = column.ok && column.asTotal < asMin
-  const rhoDesign = (asDesign / area) * 100
   const checks: ConcreteCheckResult[] = []
+  const secondOrder = forces.secondOrder
+  const MxFirstOrder = firstOrderMoment(Mx, secondOrder?.strong.factor)
+  const MyFirstOrder = firstOrderMoment(My, secondOrder?.weak.factor)
+  let asRequired: number | null
+  let asRequiredTotal: number | null
+  let asDesign: number
+  let minGoverns = false
+  let rhoDesign: number
 
-  if (column.ok) {
-    checks.push(
-      check({
-        id: 'gb50010-2010.6.2.17',
-        label: '矩形柱对称配筋偏心受压',
-        provision: 'GB 50010-2010 6.2.17（对称配筋近似式 6.2.17-7/-8）',
-        mandatory: ['GB 55008-2021 4.4.2', 'GB 55008-2021 4.4.9'],
-        status: asRequiredTotal <= asProvided * (1 + 1e-9) ? 'pass' : 'fail',
-        demand: asRequiredTotal,
-        capacity: asProvided,
-        unit: 'mm²',
-        inputs: {
-          combination,
-          N: NCompression,
-          M,
-          gammaRE: gammaCompression,
-          NDesign,
-          MDesign,
-          fc,
-          fy,
-          alpha1,
-          beta1,
-          xiB,
-          mode: column.mode,
-          e0: column.e0,
-          ea: column.ea,
-          ei: column.ei,
-          e: column.e,
-          xi: column.xi,
-          x: column.x,
-          xiCapped: column.xiCapped,
-          asRequiredEach: asRequired,
-          asRequiredTotal,
-          asProvided,
-          asMin,
-          asMax,
-          rhoMin,
-          rhoMax,
-          minGoverns,
-        },
-        ...(asRequiredTotal > asProvided * (1 + 1e-9)
-          ? {
-              reason:
-                `对称配筋计算需要全部纵筋 As=${(asRequiredTotal * 1e6).toFixed(0)} mm² > 假定 ` +
-                `${(asProvided * 1e6).toFixed(0)} mm²（默认配筋率 ` +
-                `${member.defaultLongitudinalRatio.toFixed(2)}%，且已不低于 ρmin=` +
-                `${rhoMin.toFixed(2)}%）。建议提高首选项默认配筋率或按结果表所需 As 实配。`,
-            }
-          : {}),
-      }),
-    )
+  if (biaxialMoment) {
+    // 双向偏压：以假定实配 As 按 6.2.21 复核承载力，不反算所需 As。
+    asRequired = null
+    asRequiredTotal = null
+    asDesign = asProvided
+    rhoDesign = (asProvided / area) * 100
+    const capacity = verifyRectColumnBiaxial({
+      N: NDesign,
+      Mx: MxDesign,
+      My: MyDesign,
+      asProvided,
+      b,
+      h,
+      asMm: member.asMm,
+      fc,
+      fy,
+      alpha1,
+      beta1,
+      xiB,
+    })
+    const baseInputs = {
+      combination,
+      N: NCompression,
+      Mx,
+      My,
+      MxDesign,
+      MyDesign,
+      MxFirstOrder,
+      MyFirstOrder,
+      gammaRE: gammaCompression,
+      NDesign,
+      fc,
+      fy,
+      alpha1,
+      beta1,
+      xiB,
+      b,
+      h,
+      asMm: member.asMm,
+      area,
+      asProvided,
+      asRequired: null,
+      asRequiredTotal: null,
+      asMin,
+      asMax,
+      rhoMin,
+      rhoMax,
+      capacityDefinition: 'GB 50010-2010 6.2.21（Nikitin 近似式），以假定实配 As 复核；D/C=NDesign/Nu',
+      secondOrder: secondOrder ?? null,
+    }
+    if (capacity.ok) {
+      const status = NDesign <= capacity.Nu * (1 + 1e-9) ? 'pass' : 'fail'
+      const dc = NDesign / capacity.Nu
+      checks.push(
+        check({
+          id: 'gb50010-2010.6.2.21',
+          label: '矩形柱双向偏压承载力（Nikitin 近似）',
+          provision: 'GB 50010-2010 6.2.21（双向偏压近似式，Nikitin）/ GB 50010-2010 6.2.17（单向偏心受压）',
+          mandatory: ['GB 55008-2021 4.4.2', 'GB 55008-2021 4.4.9'],
+          status,
+          demand: NDesign,
+          capacity: capacity.Nu,
+          unit: 'N',
+          inputs: {
+            ...baseInputs,
+            dc: NDesign / capacity.Nu,
+            Nu0: capacity.Nu0,
+            Nux: capacity.Nux,
+            Nuy: capacity.Nuy,
+            Nu: capacity.Nu,
+            e0x: capacity.e0x,
+            e0y: capacity.e0y,
+            eax: capacity.eax,
+            eay: capacity.eay,
+            eix: capacity.eix,
+            eiy: capacity.eiy,
+            asProvidedCapacity: capacity.asProvided,
+            note:
+              '双向偏压采用承载力复核口径：asRequired/asRequiredTotal 为 null，' +
+              'D/C=NDesign/Nu，不是"As 需求比"；Nux/Nuy 按 6.2.17 在固定 e0 下用假定实配 As 反算。',
+          },
+          ...(status === 'fail'
+            ? {
+                reason:
+                  `双向偏压承载力 Nu=${(capacity.Nu / 1000).toFixed(1)} kN < NDesign=${(NDesign / 1000).toFixed(1)} kN` +
+                  `（D/C=${dc.toFixed(3)}）；按假定实配 As=${(asProvided * 1e6).toFixed(0)} mm² 复核不满足，` +
+                  '请提高默认纵筋配筋率或加大截面。',
+              }
+            : {}),
+        }),
+      )
+    } else {
+      checks.push(
+        check({
+          id: 'gb50010-2010.6.2.21',
+          label: '矩形柱双向偏压承载力（Nikitin 近似）',
+          provision: 'GB 50010-2010 6.2.21（双向偏压近似式，Nikitin）/ GB 50010-2010 6.2.17（单向偏心受压）',
+          mandatory: ['GB 55008-2021 4.4.2', 'GB 55008-2021 4.4.9'],
+          status: 'skipped',
+          inputs: { ...baseInputs, dc: null },
+          reason: `无法按 6.2.21 得到双向偏压承载力：${capacity.reason}；该判据不给通过结论。`,
+        }),
+      )
+    }
   } else {
-    checks.push(
-      check({
-        id: 'gb50010-2010.6.2.17',
-        label: '矩形柱对称配筋偏心受压',
-        provision: 'GB 50010-2010 6.2.17',
-        mandatory: ['GB 55008-2021 4.4.2', 'GB 55008-2021 4.4.9'],
-        status: 'fail',
-        demand: asMax,
-        capacity: asProvided,
-        unit: 'mm²',
-        inputs: { combination, NCompression, M, gammaRE: gammaCompression, NDesign, MDesign, fc, fy, xiB },
-        reason: column.reason,
-      }),
-    )
+    const column = designRectColumnSym({
+      N: NDesign,
+      M: MDesign,
+      b,
+      h,
+      asMm: member.asMm,
+      fc,
+      fy,
+      alpha1,
+      beta1,
+      xiB,
+    })
+    const requiredTotal = column.ok ? column.asTotal : asMax
+    asRequiredTotal = requiredTotal
+    asRequired = requiredTotal / 2
+    asDesign = Math.max(requiredTotal, asMin)
+    minGoverns = column.ok && column.asTotal < asMin
+    rhoDesign = (asDesign / area) * 100
+    if (column.ok) {
+      checks.push(
+        check({
+          id: 'gb50010-2010.6.2.17',
+          label: '矩形柱对称配筋偏心受压',
+          provision: 'GB 50010-2010 6.2.17（对称配筋近似式 6.2.17-7/-8）',
+          mandatory: ['GB 55008-2021 4.4.2', 'GB 55008-2021 4.4.9'],
+          status: requiredTotal <= asProvided * (1 + 1e-9) ? 'pass' : 'fail',
+          demand: requiredTotal,
+          capacity: asProvided,
+          unit: 'mm²',
+          inputs: {
+            combination,
+            N: NCompression,
+            M,
+            MFirstOrder: MxFirstOrder,
+            My,
+            MyFirstOrder,
+            gammaRE: gammaCompression,
+            NDesign,
+            MDesign,
+            fc,
+            fy,
+            alpha1,
+            beta1,
+            xiB,
+            mode: column.mode,
+            e0: column.e0,
+            ea: column.ea,
+            ei: column.ei,
+            e: column.e,
+            xi: column.xi,
+            x: column.x,
+            xiCapped: column.xiCapped,
+            asRequiredEach: asRequired,
+            asRequiredTotal,
+            asProvided,
+            asMin,
+            asMax,
+            rhoMin,
+            rhoMax,
+            minGoverns,
+            secondOrder: secondOrder ?? null,
+          },
+          ...(requiredTotal > asProvided * (1 + 1e-9)
+            ? {
+                reason:
+                  `对称配筋计算需要全部纵筋 As=${(requiredTotal * 1e6).toFixed(0)} mm² > 假定 ` +
+                  `${(asProvided * 1e6).toFixed(0)} mm²（默认配筋率 ` +
+                  `${member.defaultLongitudinalRatio.toFixed(2)}%，且已不低于 ρmin=` +
+                  `${rhoMin.toFixed(2)}%）。建议提高首选项默认配筋率或按结果表所需 As 实配。`,
+              }
+            : {}),
+        }),
+      )
+    } else {
+      checks.push(
+        check({
+          id: 'gb50010-2010.6.2.17',
+          label: '矩形柱对称配筋偏心受压',
+          provision: 'GB 50010-2010 6.2.17',
+          mandatory: ['GB 55008-2021 4.4.2', 'GB 55008-2021 4.4.9'],
+          status: 'fail',
+          demand: asMax,
+          capacity: asProvided,
+          unit: 'mm²',
+          inputs: {
+            combination,
+            NCompression,
+            N: NCompression,
+            M,
+            MFirstOrder: MxFirstOrder,
+            My,
+            MyFirstOrder,
+            gammaRE: gammaCompression,
+            NDesign,
+            MDesign,
+            fc,
+            fy,
+            xiB,
+            secondOrder: secondOrder ?? null,
+          },
+          reason: column.reason,
+        }),
+      )
+    }
   }
 
   checks.push(
@@ -1140,8 +1318,9 @@ export function systemChecks(): readonly ConcreteCheckResult[] {
       'concrete.system.second-order',
       '二阶效应（P-δ / P-Δ）',
       'GB 50010-2010 6.2.3 / 6.2.4',
-      '首版直接用一阶分析内力；design.ts 在长细比超过 6.2.3 条件时整根跳过，' +
-        '不会静默忽略二阶效应。体系侧移二阶效应（附录 B）需要专门分析，未实现。',
+      '构件偏心受压的 P-δ 二阶效应已按 6.2.3/6.2.4 的 Cm-ηns 在构件级考虑，' +
+        '放大系数与一阶内力见各站 6.2.17/6.2.21 判据的 inputs.secondOrder；' +
+        '体系侧移二阶效应（P-Δ，附录 B）需要整体二阶分析，本插件不做，此条保留为体系级提示。',
     ),
     skipped(
       'concrete.system.crack-deflection',

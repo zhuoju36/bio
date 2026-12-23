@@ -251,9 +251,17 @@ export interface StationCombinationResult {
   readonly Vz: number
   /** 弱轴剪力（N）。 */
   readonly Vy: number
-  /** 本组合需要的纵筋面积（mm²；梁为受拉侧，柱为对称单侧）。 */
+  /**
+   * 本组合需要的纵筋面积（梁为受拉侧，柱为对称单侧）。
+   *
+   * 柱双向偏压（6.2.21）按**承载力复核**口径，不反算所需 As，这里为 null；
+   * 此时 D/C 见 `gb50010-2010.6.2.21` 判据（NDesign/Nu），不是 As 需求比。
+   */
   readonly asRequired: number | null
-  /** 本组合需要的全部纵筋面积（mm²；梁=asRequired，柱=2×单侧）。 */
+  /**
+   * 本组合需要的全部纵筋面积（梁=asRequired，柱=2×单侧）。
+   * 柱双向偏压（6.2.21）承载力复核口径下为 null。
+   */
   readonly asRequiredTotal: number | null
   /** 本组合需要的箍筋 Asv/s（mm²/mm）。 */
   readonly asvRequired: number | null

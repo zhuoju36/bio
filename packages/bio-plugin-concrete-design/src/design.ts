@@ -20,10 +20,14 @@
  *  - 截面只做文档 `shape: 'rect'` 或覆盖项 b/h；圆形、型钢混凝土、T/I 形、
  *    箱形、组合截面一律整根跳过并给原因；
  *  - 材料必须是 `kind: 'concrete'`；
- *  - 只做单向受弯/单向偏心受压：弱轴弯矩或弱轴剪力超过强轴 5% 的站显式
- *    skipped；梁轴力为显著拉力、柱轴力为拉/零也 skipped；
- *  - 二阶效应未实现：柱长细比超过 GB 50010-2010 6.2.3 条件时，该组合
- *    **整条跳过**并给原因；不静默用一阶内力配筋；
+ *  - 梁只做单向受弯/受剪：弱轴弯矩或弱轴剪力超过强轴 5% 的梁站显式
+ *    skipped；柱弱轴剪力超过强轴 5% 仍显式 skipped（不做柱双向受剪）；
+ *  - 柱双向偏压按 6.2.21 Nikitin 近似式做承载力复核（不再整站跳过），
+ *    D/C=NDesign/Nu、不反算所需 As；梁双向受弯/双向受剪仍 skipped；
+ *  - 柱构件级 P-δ 按 6.2.3/6.2.4 的 Cm-ηns 放大 Mx/My（强轴、弱轴分别），
+ *    放大系数与一阶内力写入各站 6.2.17/6.2.21 的 inputs；轴压力/轴压比仍用
+ *    未放大的 N。体系侧移 P-Δ（附录 B）不在构件级处理，列入 systemChecks；
+ *  - 梁轴力为显著拉力、柱轴力为拉/零 skipped；
  *  - 节点、抗扭、疲劳、裂缝、挠度、预应力、型钢混凝土列入 systemChecks。
  */
 
@@ -45,6 +49,8 @@ import type {
 
 import { foldChecks, runChecksForStation, systemChecks } from './checks.ts'
 import type { CheckMember, StationForces, StationOutcome } from './checks.ts'
+import { secondOrderForColumn } from './secondOrder.ts'
+import type { SecondOrderApplication } from './secondOrder.ts'
 import {
   beamMaxAreaByXiB,
   beamMaxLongitudinalRatio,
@@ -517,6 +523,8 @@ interface CombinationSource {
 /** 一个组合的一支采样结果（全部算完才提交）。 */
 interface ConcreteBranchSampling {
   readonly evaluation: CombinationEvaluation
+  /** 柱构件级 Cm-ηns 放大结果；梁/无需二阶路径缺省。 */
+  readonly secondOrder?: SecondOrderApplication
   readonly elementSamples: {
     readonly elementId: number
     readonly sample: Extract<SamplingOutcome, { ok: true }>
@@ -582,16 +590,27 @@ function withEnvelopeBranch(
       envelope: {
         combination: name,
         governingBranch: branch,
-        branches: candidates.map((candidate) => ({
-          branch: candidate.branch,
-          status: candidate.check.status,
-          dc: candidate.check.dc,
-          N: candidate.forces.N,
-          Mx: candidate.forces.Mx,
-          My: candidate.forces.My,
-          Vy: candidate.forces.Vy,
-          Vz: candidate.forces.Vz,
-        })),
+        branches: candidates.map((candidate) => {
+          const secondOrder = candidate.forces.secondOrder
+          return {
+            branch: candidate.branch,
+            status: candidate.check.status,
+            dc: candidate.check.dc,
+            N: candidate.forces.N,
+            Mx: candidate.forces.Mx,
+            My: candidate.forces.My,
+            MxFirstOrder:
+              secondOrder === undefined
+                ? candidate.forces.Mx
+                : candidate.forces.Mx / secondOrder.strong.factor,
+            MyFirstOrder:
+              secondOrder === undefined
+                ? candidate.forces.My
+                : candidate.forces.My / secondOrder.weak.factor,
+            Vy: candidate.forces.Vy,
+            Vz: candidate.forces.Vz,
+          }
+        }),
       },
     },
   }
@@ -671,6 +690,20 @@ function mergeEnvelopeChecks(
   return { checks, governing }
 }
 
+/** 把柱构件级 Cm-ηns 放大系数乘到站弯矩上，并保留一阶/系数快照。 */
+function withSecondOrder(
+  forces: StationForces,
+  secondOrder: SecondOrderApplication | undefined,
+): StationForces {
+  if (secondOrder === undefined) return forces
+  return {
+    ...forces,
+    Mx: forces.Mx * secondOrder.strong.factor,
+    My: forces.My * secondOrder.weak.factor,
+    secondOrder,
+  }
+}
+
 function maxNullable(values: readonly (number | null)[]): number | null {
   let result: number | null = null
   for (const value of values) {
@@ -682,8 +715,8 @@ function maxNullable(values: readonly (number | null)[]): number | null {
 
 /** 原因分类的显示名。 */
 const SKIP_REASON_LABELS: Readonly<Record<ConcreteSkipCategory, string>> = {
-  biaxial: '双向受力（柱双向偏压 / 梁双向受弯）',
-  'second-order': '二阶效应（未实现 Cm-ηns）',
+  biaxial: '双向受力（梁双向受弯 / 梁柱双向受剪）',
+  'second-order': '二阶效应（构件 P-δ 已实现；体系 P-Δ 未实现）',
   'column-tension': '柱轴力为拉/零',
   'beam-axial-tension': '梁轴力显著（偏心受拉）',
   'unsupported-section': '截面不适用（非矩形 / 组合截面等）',
@@ -737,7 +770,7 @@ const CHECK_SKIP_CATEGORIES: Readonly<Record<string, ConcreteSkipCategory>> = {
  * 来源：
  *  - 整根跳过（`skippedMembers`）：按原因文本归类；
  *  - 构件内判据级跳过：`concrete.biaxial` / 柱/梁受拉 / 判据编排异常；
- *  - 构件 warnings 里的柱长细比跳过（二阶效应）。
+ *  - 构件 warnings 里由二阶效应/长细比产生的组合失败原因。
  *
  * 非抗震"判据不适用"这类跳过不计入本表（它们不是无结果），仍计入
  * `summary.skipCount`。
@@ -1086,18 +1119,16 @@ export function runConcreteDesign(
     const stationRecords = new Map<string, StationRecord>()
     const comboContexts = new Map<string, CombinationContext>()
     const comboFailures: string[] = []
-    const slendernessSkips: string[] = []
     for (const combinationName of requested) {
       const source = combinationSources.get(combinationName)
       if (source === undefined) continue
       // 先把该组合**所有支**采样并做适用性检查；任一支失败整条组合跳过。
       const branchSamples: ConcreteBranchSampling[] = []
       let failure: string | undefined
-      let slendernessFailure = false
       if (source.kind === 'envelope') {
         // ADR-0076 §1：min/max 是逐分量 S±R，不是静力平衡状态；只在 S 上采样，
-        // 再把非负幅值 R 叠加成 N 的两个控制角点。柱长细比 M1/M2 依赖端弯矩比，
-        // 包络下按最不利 M1/M2=+1 保守取限值（见下方），不拿非平衡分支反推。
+        // 再把非负幅值 R 叠加成 N 的两个控制角点。柱二阶系数依赖端弯矩比，
+        // 包络下按最不利 M1/M2=+1 保守计算（见下方），不拿非平衡分支反推。
         const minEvaluation = source.evaluations.find((evaluation) => evaluation.branch === 'min')
         const maxEvaluation = source.evaluations.find((evaluation) => evaluation.branch === 'max')
         const missing =
@@ -1121,7 +1152,6 @@ export function runConcreteDesign(
           const maxTable = maxEvaluation.table
           const meanElementSamples: ConcreteBranchSampling['elementSamples'] = []
           const amplitudeEndsByElement: ReturnType<typeof envelopeAmplitudeEnds>[] = []
-          let maxCompression = 0
           let branchFailure: string | undefined
           for (const elementId of elementIds) {
             const minTuple = meanTable.get(elementId)
@@ -1168,12 +1198,6 @@ export function runConcreteDesign(
               break
             }
             const amplitudeEnds = envelopeAmplitudeEnds(split.split.radius)
-            // 轴压比按 N 的最不利受压角点（S_N − R_N）在单元两端取证。
-            maxCompression = Math.max(
-              maxCompression,
-              Math.max(0, -(end.i.N - amplitudeEnds.i.N)),
-              Math.max(0, -(end.j.N - amplitudeEnds.j.N)),
-            )
             meanElementSamples.push({ elementId, sample, end, length: geometry.length })
             amplitudeEndsByElement.push(amplitudeEnds)
           }
@@ -1182,52 +1206,66 @@ export function runConcreteDesign(
           } else if (meanElementSamples.length === 0) {
             failure = `组合 ${combinationName}：构件没有可用单元`
           } else {
-            if (context.role === 'column') {
-              const iRadius = context.section.h / Math.sqrt(12)
-              const lambda = (memberLength ?? 0) / iRadius
-              // 包络组合下 M1/M2 的符号/比值不唯一；按最不利的单曲率 +1
-              // 取限值 34−12=22，宁可保守跳过，也不从非平衡分支反推。
-              const assumedRatio = 1
-              const limit = 34 - 12 * assumedRatio
-              const mu = maxCompression / (context.concrete.fc * context.section.b * context.section.h)
-              if (mu > 0.9) {
-                slendernessSkips.push(
-                  `组合 ${combinationName}（包络）：柱轴压比保守上界 µ=${mu.toFixed(3)} > 0.9（按 N_min=S_N−R_N），` +
-                    'GB 50010-2010 6.2.3 要求考虑二阶效应；首版未实现 Cm-ηns，整条组合跳过。',
-                )
-                slendernessFailure = true
-              } else if (lambda > limit) {
-                slendernessSkips.push(
-                  `组合 ${combinationName}（包络）：柱长细比 lc/i=${lambda.toFixed(1)} > 34−12(M1/M2)=${limit.toFixed(1)}` +
-                    `（i=h/√12=${iRadius.toFixed(3)}m；包络下 M1/M2 按最不利 +1 保守取），` +
-                    'GB 50010-2010 6.2.3 要求按 6.2.4 考虑二阶效应；首版未实现 Cm-ηns，整条组合跳过（不静默用一阶内力配筋）。',
-                )
-                slendernessFailure = true
-              }
-            }
-            if (!slendernessFailure) {
-              for (const evaluation of [minEvaluation, maxEvaluation]) {
-                const elementSamples = meanElementSamples.map((entry, index) => {
-                  const amplitudeEnds = amplitudeEndsByElement[index]
-                  if (amplitudeEnds === undefined) {
-                    throw new Error('内部错误：包络幅值端点与单元采样没有一一对应')
-                  }
-                  return {
-                    ...entry,
-                    sample: {
-                      ...entry.sample,
-                      stations: entry.sample.stations.map((stationForces) =>
-                        envelopeCornerStationForces({
-                          mean: stationForces,
-                          amplitude: envelopeAmplitudeAt(amplitudeEnds, stationForces.ratio),
-                          branch: evaluation.branch!,
-                        }),
-                      ),
-                    },
-                  }
+            for (const evaluation of [minEvaluation, maxEvaluation]) {
+              const elementSamples = meanElementSamples.map((entry, index) => {
+                const amplitudeEnds = amplitudeEndsByElement[index]
+                if (amplitudeEnds === undefined) {
+                  throw new Error('内部错误：包络幅值端点与单元采样没有一一对应')
+                }
+                return {
+                  ...entry,
+                  sample: {
+                    ...entry.sample,
+                    stations: entry.sample.stations.map((stationForces) =>
+                      envelopeCornerStationForces({
+                        mean: stationForces,
+                        amplitude: envelopeAmplitudeAt(amplitudeEnds, stationForces.ratio),
+                        branch: evaluation.branch!,
+                      }),
+                    ),
+                  },
+                }
+              })
+              let secondOrder: SecondOrderApplication | undefined
+              if (context.role === 'column') {
+                const firstEntry = elementSamples[0]
+                const lastEntry = elementSamples[elementSamples.length - 1]
+                const startStation =
+                  firstEntry === undefined ? undefined : firstEntry.sample.stations[0]
+                const endStation =
+                  lastEntry === undefined
+                    ? undefined
+                    : lastEntry.sample.stations[lastEntry.sample.stations.length - 1]
+                if (startStation === undefined || endStation === undefined) {
+                  failure = `组合 ${combinationName}${branchSuffix(evaluation.branch)}：包络分支没有可用端部站`
+                  break
+                }
+                // 包络下 M1/M2 的符号/比值不唯一；按最不利单曲率 +1 保守取
+                // （M1=M2=各支端弯矩绝对值最大者），压力取该分支端部最大受压值。
+                const m2x = Math.max(Math.abs(startStation.Mx), Math.abs(endStation.Mx))
+                const m2y = Math.max(Math.abs(startStation.My), Math.abs(endStation.My))
+                const outcome = secondOrderForColumn({
+                  N: Math.max(0, -startStation.N, -endStation.N),
+                  strong: { M1: m2x, M2: m2x },
+                  weak: { M1: m2y, M2: m2y },
+                  b: context.section.b,
+                  h: context.section.h,
+                  as: context.resolved.asMm / 1000,
+                  lc: memberLength ?? 0,
+                  fc: context.concrete.fc,
+                  basis: 'envelope-conservative',
                 })
-                branchSamples.push({ evaluation, elementSamples })
+                if (!outcome.ok) {
+                  failure = `组合 ${combinationName}${branchSuffix(evaluation.branch)}：${outcome.reason}`
+                  break
+                }
+                secondOrder = outcome.application
               }
+              branchSamples.push({
+                evaluation,
+                elementSamples,
+                ...(secondOrder === undefined ? {} : { secondOrder }),
+              })
             }
           }
         }
@@ -1285,42 +1323,35 @@ export function runConcreteDesign(
           failure = `组合 ${combinationName}${suffix}：构件没有可用单元`
           break
         }
-        // 柱二阶效应（GB 50010-2010 6.2.3）：λ=lc/i，i=h/√12（矩形强轴）；
-        // M1/M2 同号（单曲率）取正、异号（双曲率）取负。λ > 34−12(M1/M2)
-        // 时需按 6.2.4 计算 Cm-ηns，首版未实现，显式跳过该组合。
+        // 柱构件级 P-δ（GB 50010-2010 6.2.3/6.2.4）：强轴取端弯矩 Mw、弱轴取
+        // Mv；M1/M2 同号（单曲率）为正、异号（双曲率）为负，由 secondOrder.ts
+        // 归一化并按两主轴分别判定豁免/放大。轴压力按两端最大受压值取。
+        let secondOrder: SecondOrderApplication | undefined
         if (context.role === 'column') {
-          const iRadius = context.section.h / Math.sqrt(12)
-          const lambda = (memberLength ?? 0) / iRadius
-          const mI = Math.abs(first.end.i.Mw)
-          const mJ = Math.abs(last.end.j.Mw)
-          const larger = Math.max(mI, mJ)
-          const smaller = Math.min(mI, mJ)
-          const sameSign = first.end.i.Mw * last.end.j.Mw >= 0
-          const ratio = larger > 1e-9 ? (sameSign ? smaller / larger : -smaller / larger) : 1
-          const limit = 34 - 12 * ratio
-          const nCompression = Math.max(0, -first.end.i.N, -last.end.j.N)
-          const mu = nCompression / (context.concrete.fc * context.section.b * context.section.h)
-          if (mu > 0.9) {
-            slendernessSkips.push(
-              `组合 ${combinationName}${suffix}：柱轴压比 µ=${mu.toFixed(3)} > 0.9，GB 50010-2010 6.2.3 要求考虑二阶效应；首版未实现 Cm-ηns，整条组合跳过。`,
-            )
-            slendernessFailure = true
+          const outcome = secondOrderForColumn({
+            N: Math.max(0, -first.end.i.N, -last.end.j.N),
+            strong: { M1: first.end.i.Mw, M2: last.end.j.Mw },
+            weak: { M1: first.end.i.Mv, M2: last.end.j.Mv },
+            b: context.section.b,
+            h: context.section.h,
+            as: context.resolved.asMm / 1000,
+            lc: memberLength ?? 0,
+            fc: context.concrete.fc,
+            basis: 'static',
+          })
+          if (!outcome.ok) {
+            failure = `组合 ${combinationName}${suffix}：${outcome.reason}`
             break
           }
-          if (lambda > limit) {
-            slendernessSkips.push(
-              `组合 ${combinationName}${suffix}：柱长细比 lc/i=${lambda.toFixed(1)} > 34−12(M1/M2)=${limit.toFixed(1)}` +
-                `（i=h/√12=${iRadius.toFixed(3)}m，M1/M2=${ratio.toFixed(2)}），GB 50010-2010 6.2.3 要求按 6.2.4 考虑二阶效应；` +
-                '首版未实现 Cm-ηns，整条组合跳过（不静默用一阶内力配筋）。',
-            )
-            slendernessFailure = true
-            break
-          }
+          secondOrder = outcome.application
         }
-        branchSamples.push({ evaluation, elementSamples })
+        branchSamples.push({
+          evaluation,
+          elementSamples,
+          ...(secondOrder === undefined ? {} : { secondOrder }),
+        })
       }
       }
-      if (slendernessFailure) continue
       if (failure !== undefined) {
         comboFailures.push(failure)
         continue
@@ -1342,14 +1373,11 @@ export function runConcreteDesign(
               record = { station: absolute, ratio, byCombination: new Map() }
               stationRecords.set(key, record)
             }
+            const designForces = withSecondOrder(stationForces, branch.secondOrder)
             record.byCombination.set(evaluation.key, {
+              ...designForces,
               station: absolute,
               ratio,
-              N: stationForces.N,
-              Mx: stationForces.Mx,
-              My: stationForces.My,
-              Vy: stationForces.Vy,
-              Vz: stationForces.Vz,
             })
           }
           offset += entry.length
@@ -1362,9 +1390,9 @@ export function runConcreteDesign(
         name: context.name,
         reason:
           '没有任何组合能给出可用的沿杆长内力：' +
-          ([...slendernessSkips, ...comboFailures].length === 0
+          (comboFailures.length === 0
             ? '未知原因'
-            : [...slendernessSkips, ...comboFailures].slice(0, 3).join('；')),
+            : comboFailures.slice(0, 3).join('；')),
       })
       continue
     }
@@ -1533,7 +1561,6 @@ export function runConcreteDesign(
     const recommendation = recommendationsOf({ context, maxAsMm2, maxAsvPerM })
     const finalWarnings = [...context.warnings, ...recommendation.warnings]
     for (const failure of comboFailures) finalWarnings.push(failure)
-    for (const skip of slendernessSkips) finalWarnings.push(skip)
     const rhoMin =
       context.role === 'beam'
         ? beamMinLongitudinalRatio(context.seismicGrade, context.concrete.ft, context.rebar.fy)
@@ -1606,6 +1633,7 @@ export function runConcreteDesign(
   const summary = summarize(members, requested.length, skippedMembers)
   const notes = [
     '规范依据：GB 50010-2010（2015年版）6.2.10（梁抗弯）、6.2.17（柱对称偏压）、' +
+      '6.2.3/6.2.4（柱 P-δ 二阶效应 Cm-ηns）、6.2.21（双向偏压 Nikitin 近似）、' +
       '6.3.1/6.3.4/6.3.12（受剪）、6.2.6/6.2.7（α1/β1/ξb）、8.5.1（最小配筋率）、' +
       '9.2/9.3（梁柱构造）；GB 55008-2021 4.4.2/4.4.6/4.4.8/4.4.9（强制底线）；' +
       'GB/T 50011-2010（2024年版）6.3.3/6.3.4/6.3.6/6.3.7/6.3.8/6.3.9 与表 5.4.2（γRE）；' +
@@ -1614,14 +1642,25 @@ export function runConcreteDesign(
     '设计参数存插件 sidecar（按文档 guid），基础文档 schema/版本未改；禁用本插件后基础建模/分析/结果不受影响。',
     'D/C 口径：需求/能力。正截面/斜截面用**首选项默认配筋率作为假定实配**，' +
       '因此 D/C>1 表示默认配筋率不够或截面不足；实际配筋以结果表所需 As/Asv-s 为准。' +
-      '最小配筋率判据的能力也取假定实配，计算配筋低于 ρmin 时按 ρmin 控制并在 inputs.minGoverns 标记。',
+      '最小配筋率判据的能力也取假定实配，计算配筋低于 ρmin 时按 ρmin 控制并在 inputs.minGoverns 标记。' +
+      '柱双向偏压（6.2.21）是**承载力复核**：D/C=NDesign/Nu，asRequired/asRequiredTotal 为 null，' +
+      '不是 As 需求比；最小/最大配筋率仍按假定实配与限值比较。',
     '抗震调整：只在组合被识别为含地震作用且首选项「考虑抗震调整」打开时乘 γRE；' +
       '梁受弯 0.75、柱偏压（轴压比<0.15）0.75/（≥0.15）0.80、受剪 0.85（GB/T 50011-2010 表 5.4.2）。',
     '首版范围：矩形梁/矩形柱，单筋梁抗弯、对称配筋柱偏心受压、矩形截面受剪、' +
-      '最小/最大配筋率、直径/间距、抗震等级调整；梁轴力只允许小值（>0.1fcA 的拉力显式跳过）。',
-    '未验算项（显式不适用）：圆形/型钢混凝土/预应力/组合截面、T/I 形、双向偏心/双向受弯、' +
-      '二阶效应（长细比超限时整条组合跳过）、节点/锚固、抗扭/抗冲切/局部受压、疲劳、裂缝/挠度、' +
-      '板/墙/基础、非线性分析。',
+      '最小/最大配筋率、直径/间距、抗震等级调整；柱双向偏压按 6.2.21 做承载力复核；' +
+      '柱构件级 P-δ 按 6.2.3/6.2.4 的 Cm-ηns 放大设计弯矩；' +
+      '梁轴力只允许小值（>0.1fcA 的拉力显式跳过）。',
+    '柱二阶效应：同一主轴方向同时满足 μ≤0.9、M1/M2≤0.9 且 lc/i≤34−12(M1/M2) 时不放大；' +
+      '否则按 6.2.4 对强轴/弱轴分别计算 Cm·ηns 并乘到 Mx/My 上，放大系数与一阶内力写入 ' +
+      '6.2.17/6.2.21 判据的 inputs.secondOrder；轴压力、轴压比仍用未放大的 N。' +
+      '包络组合 M1/M2 不唯一，按最不利单曲率 +1、各支最大压力与最不利端弯矩保守计算。',
+    '柱双向偏压：按 6.2.21 的 Nu=1/(1/Nux+1/Nuy−1/Nu0) 以假定实配 As 复核，' +
+      'Nu0=fc·A+fy·As,total（6.2.15 取等号，不计 φ 与 0.9），Nux/Nuy 按 6.2.17 在固定 e0 下反算；' +
+      '不反算所需 As（asRequired/asRequiredTotal=null）。',
+    '未验算项（显式不适用）：圆形/型钢混凝土/预应力/组合截面、T/I 形、梁双向受弯/双向受剪、' +
+      '柱双向受剪、柱双向偏拉、体系侧移二阶效应（P-Δ，附录 B）、节点/锚固、' +
+      '抗扭/抗冲切/局部受压、疲劳、裂缝/挠度、板/墙/基础、非线性分析。',
     '保护层下限按一类环境梁柱 20mm 取值（首版不采集环境类别）；实际工程应按 GB 50010-2010 表 8.2.1 核对。' +
       '角柱/框支柱未识别，柱最小配筋率按中柱/边柱取值。',
     '受剪：梁按一般受弯构件 αcv=0.7（集中荷载独立梁的 1.75/(λ+1) 未单独识别，0.7 对 λ≥1.5 偏安全）；' +
@@ -1635,7 +1674,8 @@ export function runConcreteDesign(
             'S=(min+max)/2、R=(max-min)/2，只对静力均值 S 做跨内平衡采样与闭合检查，' +
             '再叠加非负幅值 R 形成 N∈{S_N−R_N, S_N+R_N} 的控制角点（弯矩/剪力取 |S|+R），' +
             '逐站/逐判据取更不利的一支（失败 > 跳过 > 通过；同档取较大 D/C），所需 As / Asv-s 取合并后的最大值；' +
-            '柱长细比 M1/M2 在包络下按最不利 +1 保守判定，不达无二阶条件则整条跳过；' +
+            '柱二阶效应在包络下按最不利 M1/M2=+1、各支最大压力与最不利端弯矩保守计算，' +
+            '系数与一阶项写入判据 inputs.secondOrder，不再整条跳过；' +
             '任一支配置缺失时整条组合显式跳过并写入 warnings，不补零、不拿另一支顶替。' +
             '结果中用 combinationKind="envelope" 与 envelopeBranch 标明包络语义；它不代表某个单一真实受力状态。',
         ]),

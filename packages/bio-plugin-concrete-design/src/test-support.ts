@@ -150,18 +150,49 @@ function endForcesTable(column: LocalTuple, beam: LocalTuple): NonNullable<CaseR
 
 /**
  * 组合 C1：
- *  - 柱：N=−800 kN、Mx=+300 kN·m（两端同号 = 单曲率，3m 柱长细比 20.8 < 22 可通过 6.2.3）；
+ *  - 柱：N=−800 kN、强轴 Mx 从 i 端 +300 kN·m 线性变到 j 端 +150 kN·m
+ *    （两端同号 = 单曲率，M1/M2=0.5；3m 柱 lc/i=20.8 ≤ 34−12×0.5=28，
+ *    μ=0.224 ≤ 0.9，满足 6.2.3 全部条件 → 二阶系数=1）；
  *  - 梁：Mx=+200 kN·m（两端同号、无剪力，M 沿杆长常量）。
  *
- * 端力元组 → 截面内力：i 端 N=−tuple[0]、My=−tuple[4]；j 端 N=tuple[6]、My=tuple[10]；
- * 柱取 N=−800 kN（tuple[0]=+800e3）、Mx=+300，故 i/j 端 tuple[4]/tuple[10]=−300e3/+300e3。
- * 梁取 Mx=+200，故 i 端 tuple[4]=−200e3、j 端 tuple[10]=+200e3（同号）。
+ * 端力元组 → 截面内力：i 端 N=−tuple[0]、Vv=tuple[1]、Mv=−tuple[4]、Mw=−tuple[5]；
+ * j 端 N=tuple[6]、Vv=−tuple[7]、Mv=tuple[10]、Mw=tuple[11]。设计 Mx=Mw、My=Mv。
+ * 柱 C1：tuple[0]=+800e3、tuple[1]=−50e3（Vz=−50 kN）、tuple[5]=−300e3、
+ * tuple[6]=−800e3、tuple[7]=+50e3、tuple[11]=+150e3；无跨间荷载时
+ * Mw_j=Mw_i+Vv·L=300−50×3=150 kN·m，闭合。
+ * 梁取 Mx=+200，故 i 端 tuple[5]=−200e3、j 端 tuple[11]=+200e3（同号）。
  */
-export const C1_COLUMN: LocalTuple = [800e3, 0, 0, 0, 0, -300e3, -800e3, 0, 0, 0, 0, 300e3]
+export const C1_COLUMN: LocalTuple = [
+  800e3,
+  -50e3,
+  0,
+  0,
+  0,
+  -300e3,
+  -800e3,
+  50e3,
+  0,
+  0,
+  0,
+  150e3,
+]
 export const C1_BEAM: LocalTuple = [0, 0, 0, 0, 0, -200e3, 0, 0, 0, 0, 0, 200e3]
 
-/** 组合 C2：柱轴力更小、梁弯矩更小，便于观察包络。 */
-export const C2_COLUMN: LocalTuple = [600e3, 0, 0, 0, 0, -200e3, -600e3, 0, 0, 0, 0, 200e3]
+/** 组合 C2：柱 N=−600 kN、Mx 200→100 kN·m（M1/M2=0.5，同样满足 6.2.3）；梁弯矩更小。 */
+export const C2_COLUMN: LocalTuple = [
+  600e3,
+  -100e3 / 3,
+  0,
+  0,
+  0,
+  -200e3,
+  -600e3,
+  100e3 / 3,
+  0,
+  0,
+  0,
+  100e3,
+]
 export const C2_BEAM: LocalTuple = [0, 0, 0, 0, 0, -100e3, 0, 0, 0, 0, 0, 100e3]
 
 /** 假求解结果：两条组合。 */
