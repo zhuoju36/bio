@@ -75,7 +75,9 @@ test(
         },
         {
           onNative: (status) => {
-            native = status
+            // 任务结束时 worker 会发送 ready:false 的关闭状态；保留就绪快照，
+            // 后续用它验证 native 能力与子进程退出，不被正常收尾覆盖。
+            if (status.ready) native = status
           },
         },
       )
@@ -121,7 +123,9 @@ test(
         },
         {
           onNative: (status) => {
-            native = status
+            // 任务结束时 worker 会发送 ready:false 的关闭状态；保留就绪快照，
+            // 后续用它验证 native 能力与子进程退出，不被正常收尾覆盖。
+            if (status.ready) native = status
           },
         },
       )
