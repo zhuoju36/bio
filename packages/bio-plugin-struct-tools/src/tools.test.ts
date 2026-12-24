@@ -855,17 +855,12 @@ test('工具表：按 id 提供服务端只读工具（含文档摘要）', () =
       'struct.run_staged',
       'struct.validate',
       'struct.list_combination_generators',
-      'struct.generate_combinations',
     ],
     '顺序是稳定的：工具定义一变动，模型侧 KV 缓存从第一个变化处失效（ADR-0016 §七）',
   )
   for (const tool of tools) {
     assert.equal(tool.execution, 'server')
-    assert.equal(
-      tool.impact,
-      tool.name === 'struct.generate_combinations' ? 'irreversible' : 'read',
-      `${tool.name}：只有自动组合生成会写文档，必须走确认闸门；其余工具不改文档`,
-    )
+    assert.equal(tool.impact, 'read', `${tool.name} 不改文档，不应触发确认闸门`)
     assert.ok(tool.output !== undefined, `${tool.name} 应有输出声明`)
     assert.equal(typeof tool.description, 'string')
     assert.ok(tool.description.length > 0)
@@ -3902,13 +3897,6 @@ function stubCombinationGenerator(
   }
 }
 
-const AUTO_COMBINATION = {
-  name: '自动组合-1',
-  kind: 'linear-add',
-  factors: { 恒载: 1.3, 风载: 1.5 },
-  category: 'fundamental',
-} as const
-
 function generationOf(
   overrides: Partial<CombinationGeneration> = {},
 ): CombinationGeneration {
@@ -3949,168 +3937,5 @@ test('struct.list_combination_generators：只读列出已登记生成器，空�
   ])
   assert.match(String(value['note']), /已登记 1 个自动组合生成器/)
   // 只读：文档不变。
-  assert.deepEqual(harness.analysis.document(), before)
-})
-
-test('struct.generate_combinations：未确认被确认闸门拦下，文档一条都不写', async () => {
-  const harness = createHarness()
-  harness.analysis.open(beamDocument())
-  harness.combinationGenerators.register(
-    stubCombinationGenerator(
-      'gb50068-auto',
-      generationOf({ combinations: [AUTO_COMBINATION] }),
-    ),
-  )
-  const before = harness.analysis.document()
-
-  // caller=agent 且没有 confirmed：写工具必须在确认闸门处拒绝。
-  const outcome = await call(
-    harness.tools,
-    'struct.generate_combinations',
-    { generatorId: 'gb50068-auto' },
-    { callId: 'generate-unconfirmed', caller: 'agent' },
-  )
-  assert.equal(outcome.ok, false)
-  if (outcome.ok) return
-  assert.equal(outcome.requiresConfirmation, true)
-  assert.equal(outcome.impact, 'irreversible')
-  assert.match(outcome.error, /需要用户确认/)
-  assert.deepEqual(harness.analysis.document(), before)
-})
-
-test('struct.generate_combinations：确认后写入，返回 added/notes，旧结果过期', async () => {
-  const harness = createHarness()
-  harness.analysis.open(beamDocument())
-  harness.combinationGenerators.register(
-    stubCombinationGenerator(
-      'gb50068-auto',
-      generationOf({
-        combinations: [AUTO_COMBINATION],
-        notes: ['未生成频遇组合：该生成器本期不支持'],
-      }),
-    ),
-  )
-  // 先有一份求解结果，才能断言"写入后旧结果过期"。
-  await harness.analysis.run()
-  const before = harness.analysis.document()
-  assert.equal(harness.analysis.stale, false, '刚求解完的结果不应过期')
-
-  const outcome = await call(
-    harness.tools,
-    'struct.generate_combinations',
-    { generatorId: 'gb50068-auto' },
-    { callId: 'generate-confirmed', caller: 'agent', confirmed: true },
-  )
-  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
-  if (!outcome.ok) return
-  const value = outcome.value as Record<string, unknown>
-  assert.equal(value['generatorId'], 'gb50068-auto')
-  assert.deepEqual(value['added'], ['自动组合-1'])
-  assert.deepEqual(value['skipped'], [])
-  assert.deepEqual(value['notes'], ['未生成频遇组合：该生成器本期不支持'])
-  assert.equal(value['resultStale'], true, '新增组合改变了派生输入，旧结果必须过期')
-  assert.match(String(value['note']), /已写入 1 条荷载组合/)
-  assert.match(String(value['note']), /旧结果已过期/)
-
-  // 写入真的落到当前文档（不是只回一个成功值）。
-  const after = harness.analysis.document()
-  assert.equal(after.loadCombinations.length, before.loadCombinations.length + 1)
-  const written = after.loadCombinations.find((item) => item.name === '自动组合-1')
-  assert.ok(written !== undefined, '生成的组合应出现在文档里')
-  assert.deepEqual(written.factors, { 恒载: 1.3, 风载: 1.5 })
-})
-
-test('struct.generate_combinations：已有同名组合跳过不覆盖，added 为空', async () => {
-  const harness = createHarness()
-  harness.analysis.open(beamDocument())
-  harness.combinationGenerators.register(
-    stubCombinationGenerator(
-      'gb50068-auto',
-      generationOf({
-        combinations: [{ ...AUTO_COMBINATION, name: '基本组合' }],
-      }),
-    ),
-  )
-  const before = harness.analysis.document()
-
-  const outcome = await call(
-    harness.tools,
-    'struct.generate_combinations',
-    { generatorId: 'gb50068-auto' },
-    { callId: 'generate-skip', caller: 'agent', confirmed: true },
-  )
-  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
-  if (!outcome.ok) return
-  const value = outcome.value as Record<string, unknown>
-  assert.deepEqual(value['added'], [])
-  const skipped = value['skipped'] as { name: string; reason: string }[]
-  assert.equal(skipped.length, 1)
-  assert.equal(skipped[0]?.name, '基本组合')
-  assert.match(skipped[0]?.reason ?? '', /已有同名组合/)
-  assert.match(String(value['note']), /没有写入任何组合/)
-  // 跳过 ≠ 失败，但文档确实没有变。
-  assert.deepEqual(harness.analysis.document(), before)
-})
-
-test('struct.generate_combinations：generatorId 缺失/未登记都给出可操作错误', async () => {
-  const harness = createHarness()
-  harness.analysis.open(beamDocument())
-  harness.combinationGenerators.register(
-    stubCombinationGenerator('gb50068-auto', generationOf()),
-  )
-  const before = harness.analysis.document()
-
-  const missing = await call(
-    harness.tools,
-    'struct.generate_combinations',
-    {},
-    { callId: 'generate-missing-arg', caller: 'agent', confirmed: true },
-  )
-  assert.equal(missing.ok, false)
-  if (missing.ok) return
-  assert.match(missing.error, /参数不合法/)
-  // 参数问题以 issues 清单返回（模型靠它自我修正），顶层 error 只是概括。
-  assert.match((missing.issues ?? []).join('\n'), /generatorId/)
-
-  const unknown = await call(
-    harness.tools,
-    'struct.generate_combinations',
-    { generatorId: 'gb50068-typo' },
-    { callId: 'generate-unknown', caller: 'agent', confirmed: true },
-  )
-  assert.equal(unknown.ok, false)
-  if (unknown.ok) return
-  assert.match(unknown.error, /未登记/)
-  assert.match(unknown.error, /gb50068-auto/)
-  assert.match(unknown.error, /bio-plugin-norm-cn/)
-  assert.deepEqual(harness.analysis.document(), before)
-})
-
-test('struct.generate_combinations：生成器 problems 非空时整批拒绝并透传原因', async () => {
-  const harness = createHarness()
-  harness.analysis.open(beamDocument())
-  harness.combinationGenerators.register(
-    stubCombinationGenerator(
-      'gb50068-auto',
-      generationOf({
-        combinations: [AUTO_COMBINATION],
-        problems: ['文档里没有任何恒载样式，无法确定恒载分项系数'],
-      }),
-    ),
-  )
-  const before = harness.analysis.document()
-
-  const outcome = await call(
-    harness.tools,
-    'struct.generate_combinations',
-    { generatorId: 'gb50068-auto' },
-    { callId: 'generate-problems', caller: 'agent', confirmed: true },
-  )
-  assert.equal(outcome.ok, false)
-  if (outcome.ok) return
-  assert.match(outcome.error, /无法生成组合/)
-  assert.match(outcome.error, /没有任何恒载样式/)
-  assert.match(outcome.error, /未写入任何组合/)
-  // 原子性：一条都不写。
   assert.deepEqual(harness.analysis.document(), before)
 })
