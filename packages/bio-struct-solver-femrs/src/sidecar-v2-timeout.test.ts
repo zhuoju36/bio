@@ -35,6 +35,8 @@ interface BlockingSidecarConfig {
    * 100ms 后才退出（用来验证旧帧不会进入新会话）。
    */
   readonly delaySigtermExit?: boolean
+  /** 模拟完全无视 SIGTERM 的旧进程（只能靠 SIGKILL 回收）。 */
+  readonly ignoreSigterm?: boolean
 }
 
 /** 假 sidecar：协议 v2 最小命令面；第 1 个业务请求阻塞，其余立即应答。 */
@@ -47,6 +49,7 @@ const sab = new Int32Array(new SharedArrayBuffer(4));
 function block(ms) { Atomics.wait(sab, 0, 0, ms); }
 function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
 if (cfg.delaySigtermExit) process.on('SIGTERM', () => { setTimeout(() => process.exit(0), 100); });
+if (cfg.ignoreSigterm) { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); }
 let biz = 0;
 rl.on('line', (line) => {
   const req = JSON.parse(line);
@@ -239,6 +242,44 @@ test('sidecar 请求超时默认读取 BIO_FEMRS_SIDECAR_TIMEOUT_MS', async () =
   } finally {
     if (previous === undefined) delete process.env[FEMRS_SIDECAR_TIMEOUT_ENV]
     else process.env[FEMRS_SIDECAR_TIMEOUT_ENV] = previous
+    await client.shutdown().catch(() => {})
+  }
+})
+
+test('B-01：旧进程忽略 SIGTERM 时，shutdown 必须等它被 SIGKILL 回收后才 resolve', async () => {
+  const client = new FemrsSidecarV2Client({
+    binaryPath: process.execPath,
+    args: [
+      '-e',
+      blockingSidecarScript({ blockNdf: 7, blockFirstMs: 200, ignoreSigterm: true }),
+    ],
+    handshakeTimeoutMs: 2_000,
+    requestTimeoutMs: 100,
+  })
+  try {
+    const firstReady = await client.ensureStarted()
+    const firstPid = firstReady.pid
+    assert.ok(typeof firstPid === 'number', '假 sidecar 必须报告 PID')
+    await assert.rejects(
+      () => client.beginModel(7),
+      (error: unknown) => codeOf(error) === 'sidecar-timeout',
+    )
+
+    // 超时后旧进程已从会话摘除，但仍在无视 SIGTERM；立即 shutdown 必须等
+    // SIGKILL（1s 后）并真正回收它，不能返回一个立即完成的 Promise。
+    const started = Date.now()
+    await client.shutdown()
+    const elapsed = Date.now() - started
+    assert.ok(
+      elapsed >= 500,
+      `shutdown 必须等待旧进程回收（实际 ${elapsed}ms，不能立即 resolve）`,
+    )
+    assert.equal(client.isRunning, false)
+    assert.throws(
+      () => process.kill(firstPid, 0),
+      'shutdown resolve 时旧 sidecar 进程必须已经退出并被回收',
+    )
+  } finally {
     await client.shutdown().catch(() => {})
   }
 })

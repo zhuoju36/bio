@@ -666,9 +666,12 @@ export class FemrsSidecarV2Client {
     if (this.#shutdownPromise !== null) return this.#shutdownPromise
     this.#shutdownPromise = (async () => {
       const child = this.#child
-      if (child === null || child.exitCode !== null) {
+      if (child === null || childHasExited(child)) {
         this.#disposed = true
-        this.#fail(new FemrsBackendError('sidecar-crashed', 'femrs sidecar 已关闭。'))
+        // 即使当前没有活动 child，也可能有一个刚因超时被废弃、正在等 SIGKILL
+        // 的旧进程：shutdown 必须等它真正退出后才 resolve，不能缓存一个立即
+        // 完成的 Promise。
+        await this.#terminate()
         return
       }
       try {
