@@ -7016,6 +7016,430 @@ function rectangleMetrics(
 }
 
 /**
+ * 虚面边覆盖查询用的空间索引（B-02）。
+ *
+ * 原先 `coveringMembersOnEdge` 对每条边遍历模型里的**全部**构件；
+ * `planLoadOnlySplits` 又会在每个工况 / 样式引用里重算同一个虚面的四条边，
+ * 实模型（上千根梁、几十个工况复用同一样式）因此退化成
+ * `O(工况数 × 虚面数 × 边数 × 全部杆件数)`。索引只依赖构件几何，与工况、
+ * 荷载集度无关，所以一次派生只建一次，切分计划与实际导荷共享。
+ *
+ * 索引只做**包围盒预筛**：候选仍是原来那批 frame 杆件，仍交给
+ * {@link projectOnEdge} 逐点判定，覆盖 / 缺口 / 重叠的语义不变。
+ */
+interface FrameCoverBounds {
+  readonly min: Point3
+  readonly max: Point3
+}
+
+interface FrameCoverEntry {
+  readonly member: StructMember
+  /**
+   * 构件控制点的**原值**。
+   *
+   * 为空 / 畸形时不能在建索引时就抛错：切分计划必须在成员循环的
+   * `assertPoints` 之前运行，提前抛原生 TypeError 会改变既有的错误顺序。
+   * 查询阶段仍按旧实现的读取路径访问它，畸形点该报什么还是什么。
+   */
+  readonly points: unknown
+  /** 能安全提取的两个端点；无法提取时查询阶段按旧路径从 `points` 读取。 */
+  readonly first: Point3 | undefined
+  readonly last: Point3 | undefined
+  /**
+   * 两端坐标都有限时才有包围盒；畸形坐标的候选每次查询都参与——旧实现里
+   * `projectOnEdge` 对非有限值的行为（例如 NaN 比较为 false）必须原样保留，
+   * 不能因为“入不了网格”就把它从候选里删掉。
+   */
+  readonly bounds: FrameCoverBounds | undefined
+}
+
+interface FrameCoverIndex {
+  /** 所有 frame 且恰有两个控制点的构件，按 `members` 的插入顺序。 */
+  readonly entries: readonly FrameCoverEntry[]
+  /** `entries` 的下标表；网格不可用时直接返回它。 */
+  readonly allIndices: readonly number[]
+  /** 网格单元键 → 候选下标（指向 `entries`）。 */
+  readonly cells: ReadonlyMap<string, readonly number[]>
+  /** 无法安全入格（非有限坐标 / 跨格过多）的候选下标，每次查询都参与。 */
+  readonly always: readonly number[]
+  readonly cellSize: number
+  readonly origin: Point3
+  readonly limits: FrameCoverIndexLimits
+  /** 网格是否可用；空模型 / 退化范围 / 入格量过大时退回全量扫描。 */
+  readonly gridUsable: boolean
+}
+
+/**
+ * 边覆盖索引的容量上限。
+ *
+ * 生产路径用 {@link DEFAULT_FRAME_COVER_LIMITS}；诊断探针可以注入更小的值，
+ * 让“超限退回全量扫描”的分支在测试里稳定触发，而不必构造超大模型或耗时断言。
+ */
+export interface FrameCoverIndexLimits {
+  readonly maxCellsPerEntry: number
+  readonly maxQueryCells: number
+  readonly maxInsertions: number
+}
+
+/** 查询为什么退回全量候选（诊断用；正常命中网格时为 `undefined`）。 */
+export type FrameCoverFallbackReason = 'grid-unavailable' | 'invalid-edge' | 'query-cell-limit'
+
+interface FrameCoverQueryResult {
+  readonly indices: readonly number[]
+  readonly fallback: FrameCoverFallbackReason | undefined
+}
+
+/** 惰性取得本次派生的覆盖索引；只有真正要查边覆盖时才构建。 */
+type FrameCoverIndexProvider = () => FrameCoverIndex
+
+/** 单根杆件最多落进多少个网格单元；长斜杆超限就放进 always，正确性优先。 */
+const FRAME_COVER_MAX_CELLS_PER_ENTRY = 512
+/** 单次查询最多扫多少个网格单元；超限退回全量扫描，避免超长边拖垮查询。 */
+const FRAME_COVER_MAX_QUERY_CELLS = 4096
+/** 整个索引最多做多少次入格；超限放弃网格（仍保留全量候选，结果不变）。 */
+const FRAME_COVER_MAX_INSERTIONS = 200_000
+
+const DEFAULT_FRAME_COVER_LIMITS: FrameCoverIndexLimits = {
+  maxCellsPerEntry: FRAME_COVER_MAX_CELLS_PER_ENTRY,
+  maxQueryCells: FRAME_COVER_MAX_QUERY_CELLS,
+  maxInsertions: FRAME_COVER_MAX_INSERTIONS,
+}
+
+/**
+ * 派生期几何计算的诊断计数（进程级、只增不减；测试取调用前后差值）。
+ *
+ * 为什么要有它：B-02 的性能修复靠“同一 (虚面, 分配模式) 只算一次 profiles /
+ * 覆盖梁”成立，但派生结果必须逐位不变——只看输出断言分不出“真的缓存了”与
+ * “只是碰巧结果一样”。计数让“调用次数与工况 / 阶段数量无关”成为可断言的事实。
+ */
+export interface DerivationGeometryCounts {
+  /** `frameCoverIndexOf` 的构建次数（惰性：没有 frames 面荷载时为 0）。 */
+  readonly frameCoverIndexBuilds: number
+  /** 切分计划里真正调用 `surfaceTransferProfiles` 的次数（缓存未命中）。 */
+  readonly planProfileComputations: number
+  /** 切分计划里因同一 (虚面, 分配模式) 已算过而跳过的次数。 */
+  readonly planProfileCacheHits: number
+  /** 切分计划里真正调用 `coveringMembersOnEdge` 的次数（缓存未命中）。 */
+  readonly planCoverComputations: number
+  /** 切分计划里覆盖梁缓存命中的次数。 */
+  readonly planCoverCacheHits: number
+  /** 切分计划里成功写入覆盖梁缓存的次数（失败不写）。 */
+  readonly planCoverCacheWrites: number
+  /** 实际导荷路径里按工况调用 `surfaceTransferProfiles` 的次数。 */
+  readonly loadProfileComputations: number
+  /** 实际导荷路径里调用 `coveringMembersOnEdge` 的次数。 */
+  readonly loadCoverComputations: number
+}
+
+const geometryCounts = {
+  frameCoverIndexBuilds: 0,
+  planProfileComputations: 0,
+  planProfileCacheHits: 0,
+  planCoverComputations: 0,
+  planCoverCacheHits: 0,
+  planCoverCacheWrites: 0,
+  loadProfileComputations: 0,
+  loadCoverComputations: 0,
+}
+
+/** 当前累计的派生几何计数快照（只读副本）。 */
+export function derivationGeometryCounts(): DerivationGeometryCounts {
+  return { ...geometryCounts }
+}
+
+/**
+ * 为一次派生建立虚面边覆盖候选索引。
+ *
+ * 网格尺寸取“模型最大跨度 / 构件数立方根”，再用“最长杆件 / 8”兜底，
+ * 避免一根超长杆件横跨几百个单元。偏移量按全局最小角点归零，负坐标也能落格。
+ */
+function frameCoverIndexOf(
+  members: Iterable<StructMember>,
+  limits: FrameCoverIndexLimits = DEFAULT_FRAME_COVER_LIMITS,
+): FrameCoverIndex {
+  geometryCounts.frameCoverIndexBuilds += 1
+  const entries: FrameCoverEntry[] = []
+  let finiteCount = 0
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let minZ = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  let maxZ = Number.NEGATIVE_INFINITY
+  let longestSpan = 0
+
+  for (const member of members) {
+    if (!isFrameKind(member.kind)) continue
+    const pointsValue: unknown = member.points
+    if (pointsValue === undefined) continue
+    if (pointsValue === null) {
+      // 旧实现只有在该候选通过 `hasElements` 后才读 `null.length`；先把候选收下，
+      // 查询阶段照旧路径读，错误类型 / 顺序不变。
+      entries.push({
+        member,
+        points: pointsValue,
+        first: undefined,
+        last: undefined,
+        bounds: undefined,
+      })
+      continue
+    }
+    const rawLength: unknown = (pointsValue as { readonly length?: unknown }).length
+    if (rawLength !== 2) continue
+    let first: Point3 | undefined
+    let last: Point3 | undefined
+    let bounds: FrameCoverBounds | undefined
+    if (Array.isArray(pointsValue)) {
+      const rawFirst: unknown = pointsValue[0]
+      const rawLast: unknown = pointsValue[1]
+      if (rawFirst === undefined || rawLast === undefined) continue
+      if (Array.isArray(rawFirst) && Array.isArray(rawLast)) {
+        // 断言说明：这里只确认了是数组容器（不校验长度）；坐标是否为有限数值
+        // 由下面的逐分量 `Number.isFinite` 检查兜住，非有限时 `bounds` 留空、
+        // 查询阶段仍按旧路径逐点判定。
+        first = rawFirst as unknown as Point3
+        last = rawLast as unknown as Point3
+        const firstX = first[0]
+        const firstY = first[1]
+        const firstZ = first[2]
+        const lastX = last[0]
+        const lastY = last[1]
+        const lastZ = last[2]
+        const finite =
+          Number.isFinite(firstX) &&
+          Number.isFinite(firstY) &&
+          Number.isFinite(firstZ) &&
+          Number.isFinite(lastX) &&
+          Number.isFinite(lastY) &&
+          Number.isFinite(lastZ)
+        if (finite) {
+          const min: Point3 = [
+            Math.min(firstX, lastX),
+            Math.min(firstY, lastY),
+            Math.min(firstZ, lastZ),
+          ]
+          const max: Point3 = [
+            Math.max(firstX, lastX),
+            Math.max(firstY, lastY),
+            Math.max(firstZ, lastZ),
+          ]
+          bounds = { min, max }
+          finiteCount += 1
+          minX = Math.min(minX, min[0])
+          minY = Math.min(minY, min[1])
+          minZ = Math.min(minZ, min[2])
+          maxX = Math.max(maxX, max[0])
+          maxY = Math.max(maxY, max[1])
+          maxZ = Math.max(maxZ, max[2])
+          longestSpan = Math.max(
+            longestSpan,
+            max[0] - min[0],
+            max[1] - min[1],
+            max[2] - min[2],
+          )
+        }
+      }
+    }
+    entries.push({ member, points: pointsValue, first, last, bounds })
+  }
+
+  const allIndices = entries.map((_, index) => index)
+  let gridUsable = false
+  let cellSize = 0
+  let origin: Point3 = [0, 0, 0]
+  let cells = new Map<string, number[]>()
+  let always: number[] = []
+
+  if (finiteCount > 0) {
+    const extent = Math.max(maxX - minX, maxY - minY, maxZ - minZ)
+    if (Number.isFinite(extent) && extent > 0) {
+      const density = Math.cbrt(Math.max(finiteCount, 1))
+      cellSize = extent / density
+      const longestCell = longestSpan / 8
+      if (longestCell > cellSize) cellSize = longestCell
+      if (!(cellSize > 0) || !Number.isFinite(cellSize)) {
+        cellSize = Math.max(extent, longestSpan, 1)
+      }
+      origin = [minX, minY, minZ]
+      gridUsable = true
+    }
+  }
+
+  if (gridUsable) {
+    let insertions = 0
+    for (const [index, entry] of entries.entries()) {
+      const bounds = entry.bounds
+      if (bounds === undefined) {
+        always.push(index)
+        continue
+      }
+      const ix0 = Math.floor((bounds.min[0] - origin[0]) / cellSize)
+      const iy0 = Math.floor((bounds.min[1] - origin[1]) / cellSize)
+      const iz0 = Math.floor((bounds.min[2] - origin[2]) / cellSize)
+      const ix1 = Math.floor((bounds.max[0] - origin[0]) / cellSize)
+      const iy1 = Math.floor((bounds.max[1] - origin[1]) / cellSize)
+      const iz1 = Math.floor((bounds.max[2] - origin[2]) / cellSize)
+      const cellCount = (ix1 - ix0 + 1) * (iy1 - iy0 + 1) * (iz1 - iz0 + 1)
+      if (!Number.isFinite(cellCount) || cellCount > limits.maxCellsPerEntry) {
+        always.push(index)
+        continue
+      }
+      insertions += cellCount
+      if (insertions > limits.maxInsertions) {
+        // 入格量失控：放弃网格，退回全量扫描。正确性不受影响，只是慢一点。
+        gridUsable = false
+        cells = new Map()
+        always = []
+        break
+      }
+      for (let ix = ix0; ix <= ix1; ix += 1) {
+        for (let iy = iy0; iy <= iy1; iy += 1) {
+          for (let iz = iz0; iz <= iz1; iz += 1) {
+            const key = `${String(ix)},${String(iy)},${String(iz)}`
+            const bucket = cells.get(key)
+            if (bucket === undefined) cells.set(key, [index])
+            else bucket.push(index)
+          }
+        }
+      }
+    }
+  }
+
+  return { entries, allIndices, cells, always, cellSize, origin, limits, gridUsable }
+}
+
+/**
+ * 查询与虚面边可能相交的候选下标（升序 = 原 `members` 插入顺序）。
+ *
+ * 判定的安全边界：`projectOnEdge` 允许端点偏离直线 ≤ `tolerance`、沿边越界
+ * ≤ `tolerance`，所以能通过判定的端点一定落在边的包围盒外扩 `2 × tolerance`
+ * 之内。预筛只可能**多**选（再由 `projectOnEdge` 拒绝），不可能漏选。
+ */
+function frameCoverCandidateIndices(
+  index: FrameCoverIndex,
+  edge: FaceEdge,
+  tolerance: number,
+): FrameCoverQueryResult {
+  if (!index.gridUsable) {
+    return { indices: index.allIndices, fallback: 'grid-unavailable' }
+  }
+  if (
+    !Number.isFinite(edge.length) ||
+    !(edge.length > 0) ||
+    !Number.isFinite(tolerance) ||
+    !(tolerance >= 0)
+  ) {
+    return { indices: index.allIndices, fallback: 'invalid-edge' }
+  }
+  const start = edge.start
+  const end = edge.end
+  if (
+    !Number.isFinite(start[0]) ||
+    !Number.isFinite(start[1]) ||
+    !Number.isFinite(start[2]) ||
+    !Number.isFinite(end[0]) ||
+    !Number.isFinite(end[1]) ||
+    !Number.isFinite(end[2])
+  ) {
+    return { indices: index.allIndices, fallback: 'invalid-edge' }
+  }
+  const pad = 2 * tolerance
+  const minX = Math.min(start[0], end[0]) - pad
+  const minY = Math.min(start[1], end[1]) - pad
+  const minZ = Math.min(start[2], end[2]) - pad
+  const maxX = Math.max(start[0], end[0]) + pad
+  const maxY = Math.max(start[1], end[1]) + pad
+  const maxZ = Math.max(start[2], end[2]) + pad
+  const ix0 = Math.floor((minX - index.origin[0]) / index.cellSize)
+  const iy0 = Math.floor((minY - index.origin[1]) / index.cellSize)
+  const iz0 = Math.floor((minZ - index.origin[2]) / index.cellSize)
+  const ix1 = Math.floor((maxX - index.origin[0]) / index.cellSize)
+  const iy1 = Math.floor((maxY - index.origin[1]) / index.cellSize)
+  const iz1 = Math.floor((maxZ - index.origin[2]) / index.cellSize)
+  const cellCount = (ix1 - ix0 + 1) * (iy1 - iy0 + 1) * (iz1 - iz0 + 1)
+  if (
+    !Number.isFinite(cellCount) ||
+    !(cellCount > 0) ||
+    cellCount > index.limits.maxQueryCells
+  ) {
+    return { indices: index.allIndices, fallback: 'query-cell-limit' }
+  }
+  const selected = new Set<number>()
+  for (const index0 of index.always) selected.add(index0)
+  for (let ix = ix0; ix <= ix1; ix += 1) {
+    for (let iy = iy0; iy <= iy1; iy += 1) {
+      for (let iz = iz0; iz <= iz1; iz += 1) {
+        const bucket = index.cells.get(`${String(ix)},${String(iy)},${String(iz)}`)
+        if (bucket === undefined) continue
+        for (const candidate of bucket) selected.add(candidate)
+      }
+    }
+  }
+  return {
+    indices: [...selected].sort((left, right) => left - right),
+    fallback: undefined,
+  }
+}
+
+/** 诊断探针的一次查询结果。 */
+export interface FrameCoverProbeQueryResult {
+  /** 候选构件 id（按 `members` 的插入顺序）。 */
+  readonly candidates: readonly number[]
+  /** 是否因网格不可用 / 非法边 / 查询格数上限而退回全量候选。 */
+  readonly fallback: FrameCoverFallbackReason | undefined
+}
+
+/** 诊断探针的构建 + 查询结果。 */
+export interface FrameCoverProbeResult {
+  readonly gridUsable: boolean
+  readonly entryCount: number
+  readonly alwaysCount: number
+  readonly cellCount: number
+  readonly queries: readonly FrameCoverProbeQueryResult[]
+}
+
+/**
+ * 边覆盖索引的诊断探针（测试 / 性能排查用；不是稳定公共 API）。
+ *
+ * 生产路径只通过 `deriveInternal` 使用索引；这里把“建索引 + 若干查询”暴露成
+ * 纯函数，并允许注入更小的容量上限，让 `gridUsable=false`、非有限端点、
+ * 入格 / 查询格数超限等分支能被稳定覆盖，不依赖超大模型或耗时阈值断言。
+ */
+export function probeFrameCoverIndex(
+  members: Iterable<StructMember>,
+  queries: readonly { readonly start: Point3; readonly end: Point3 }[],
+  tolerance: number,
+  limits: Partial<FrameCoverIndexLimits> = {},
+): FrameCoverProbeResult {
+  const merged: FrameCoverIndexLimits = {
+    maxCellsPerEntry: limits.maxCellsPerEntry ?? DEFAULT_FRAME_COVER_LIMITS.maxCellsPerEntry,
+    maxQueryCells: limits.maxQueryCells ?? DEFAULT_FRAME_COVER_LIMITS.maxQueryCells,
+    maxInsertions: limits.maxInsertions ?? DEFAULT_FRAME_COVER_LIMITS.maxInsertions,
+  }
+  const index = frameCoverIndexOf(members, merged)
+  const queryResults: FrameCoverProbeQueryResult[] = []
+  for (const query of queries) {
+    const start = query.start
+    const end = query.end
+    const length = Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2])
+    const result = frameCoverCandidateIndices(index, { start, end, length }, tolerance)
+    const candidates: number[] = []
+    for (const candidateIndex of result.indices) {
+      const entry = index.entries[candidateIndex]
+      if (entry !== undefined) candidates.push(entry.member.id)
+    }
+    queryResults.push({ candidates, fallback: result.fallback })
+  }
+  return {
+    gridUsable: index.gridUsable,
+    entryCount: index.entries.length,
+    alwaysCount: index.always.length,
+    cellCount: index.cells.size,
+    queries: queryResults,
+  }
+}
+
+/**
  * 一条虚面边上**与边重合且覆盖整条边**的梁 / 柱。
  *
  * 判定用 `nodeKey` 容差 + 点到线段距离：
@@ -7033,7 +7457,7 @@ function rectangleMetrics(
  */
 function coveringMembersOnEdge(
   edge: FaceEdge,
-  members: ReadonlyMap<number, StructMember>,
+  index: FrameCoverIndex,
   hasElements: (candidate: StructMember) => boolean,
   face: StructMember,
   tolerance: number,
@@ -7044,14 +7468,23 @@ function coveringMembersOnEdge(
   const tTolerance = tolerance / edge.length
   const covers: EdgeCover[] = []
 
-  for (const candidate of members.values()) {
-    if (!isFrameKind(candidate.kind)) continue
+  for (const candidateIndex of frameCoverCandidateIndices(index, edge, tolerance).indices) {
+    const entry = index.entries[candidateIndex]
+    if (entry === undefined) continue
+    const candidate = entry.member
     // 只有已派生为单元的构件才能承受 ElementLoad；load-only 只允许板/墙，这里不会命中。
     if (!hasElements(candidate)) continue
-    const candidatePoints = candidate.points
-    if (candidatePoints === undefined || candidatePoints.length !== 2) continue
-    const first = candidatePoints[0]
-    const last = candidatePoints[1]
+    const candidatePoints = entry.points
+    if (
+      candidatePoints === undefined ||
+      (candidatePoints as { readonly length?: unknown }).length !== 2
+    ) {
+      continue
+    }
+    const first =
+      entry.first ?? (candidatePoints as readonly Point3[])[0]
+    const last =
+      entry.last ?? (candidatePoints as readonly Point3[])[1]
     if (first === undefined || last === undefined) continue
     const firstParam = projectOnEdge(first, edge, axis, tolerance, tTolerance)
     const lastParam = projectOnEdge(last, edge, axis, tolerance, tTolerance)
@@ -7739,6 +8172,7 @@ function planLoadOnlySplits(
   patterns: readonly (LoadPattern | LoadPatternV7)[],
   members: ReadonlyMap<number, StructMember>,
   tolerance: number,
+  coverIndex: FrameCoverIndexProvider,
 ): ReadonlyMap<number, readonly number[]> {
   // v4 按样式名引用：先建 name → pattern（重名由文档校验报，首个生效与 indexPatterns 一致）。
   const patternByName = new Map<string, LoadPattern | LoadPatternV7>()
@@ -7752,6 +8186,23 @@ function planLoadOnlySplits(
   const collected = new Map<number, number[]>()
   /** 面构件 id → 角点（只对真正被面荷载引用的面算）。 */
   const cornerCache = new Map<number, SurfaceCornerSet>()
+  /**
+   * 同一 (虚面, 分配模式) 的切分几何只算一次。
+   *
+   * `surfaceTransferProfiles` 的折点参数与 `profileHasLoad` 只由虚面几何和分配
+   * 模式决定，与荷载集度、样式系数、工况无关；同一虚面被多个工况 / 多条引用
+   * 反复命中时，重复计算只会让派生耗时随工况数线性增长。按模式分开缓存：
+   * `auto`（矩形 b/a≥2 会退化为单向）与显式 `one-way` / `two-way` 的折点
+   * 可能不同，不能合并成“每个虚面一次”。
+   */
+  const plannedModes = new Map<number, Set<ResolvedSurfaceDistribution>>()
+  /**
+   * 覆盖梁只取决于虚面与边的几何，与分配模式无关；按 面 id + 边下标 缓存。
+   *
+   * 只缓存**成功**的结果：缺口 / 重叠仍按原有“第一次遇到该边检查时抛错”的
+   * 顺序显式失败，消息里的 `label` 仍是首次触发这条边检查的面荷载。
+   */
+  const coverCache = new Map<number, Map<number, readonly EdgeCover[]>>()
 
   /** 顶层工况 + 施工阶段步骤的样式引用；阶段里引用、顶层不引用的样式也参与切分。 */
   const refSources: { readonly refs: unknown; readonly caseName: unknown }[] = []
@@ -7793,15 +8244,32 @@ function planLoadOnlySplits(
           `荷载工况 ${describeValue(source.caseName)} 在面构件 ${memberId} 上的面荷载`
         const settings = resolveSurfaceTransfer(face, load as unknown as SurfaceLoad, label)
         if (settings.target !== 'frames') continue
+        // `one-way` 不整类跳过：矩形确实只有 [0,1]，但三角形 / 非矩形四边形的
+        // 角点投影会产生内部折点（见 oneWayTransferProfiles）。analysis 分支
+        // 950fd90f 已把 one-way 按真实几何纳入 `doubleDirectionLoadOnlySplitMembers`
+        // （该分支合并后两侧口径闭环）；**非矩形 two-way** 的校验器与派生比较
+        // 仍是已知残留，由后续任务处理，不在本分支口径内。
+        const distribution = settings.distribution ?? 'auto'
+        let modes = plannedModes.get(memberId)
+        if (modes === undefined) {
+          modes = new Set()
+          plannedModes.set(memberId, modes)
+        }
+        if (modes.has(distribution)) {
+          geometryCounts.planProfileCacheHits += 1
+          continue
+        }
+        modes.add(distribution)
         let corners = cornerCache.get(memberId)
         if (corners === undefined) {
           corners = transferCorners(face, tolerance)
           cornerCache.set(memberId, corners)
         }
+        geometryCounts.planProfileComputations += 1
         const { profiles, edges } = surfaceTransferProfiles(
           face,
           corners,
-          settings.distribution ?? 'auto',
+          distribution,
           tolerance,
           1,
         )
@@ -7811,15 +8279,28 @@ function planLoadOnlySplits(
           if (edge === undefined) continue
           // 与正式导荷用**同一套覆盖判定**：候选集合只看"是不是 load-only 虚面"
           // （梁 / 柱都会派生单元），这样计划切分与实际加载看到同一组覆盖段。
-          const covers = coveringMembersOnEdge(
-            edge,
-            members,
-            (candidate) => !isLoadOnlyMember(candidate),
-            face,
-            tolerance,
-            label,
-            true,
-          )
+          let faceCovers = coverCache.get(memberId)
+          let covers = faceCovers?.get(index)
+          if (covers === undefined) {
+            geometryCounts.planCoverComputations += 1
+            covers = coveringMembersOnEdge(
+              edge,
+              coverIndex(),
+              (candidate) => !isLoadOnlyMember(candidate),
+              face,
+              tolerance,
+              label,
+              true,
+            )
+            if (faceCovers === undefined) {
+              faceCovers = new Map()
+              coverCache.set(memberId, faceCovers)
+            }
+            geometryCounts.planCoverCacheWrites += 1
+            faceCovers.set(index, covers)
+          } else {
+            geometryCounts.planCoverCacheHits += 1
+          }
           for (const cover of covers) {
             const span = cover.to - cover.from
             if (span === 0) continue
@@ -7989,6 +8470,7 @@ function appendSurfaceTransfer(
   corners: SurfaceCornerSet,
   tolerance: number,
   dofs: number,
+  coverIndex: FrameCoverIndexProvider,
 ): void {
   const label =
     `荷载工况 ${loadCaseName} 在面构件 ${load.member} 上的面荷载（样式 ${patternName}，` +
@@ -8061,6 +8543,7 @@ function appendSurfaceTransfer(
     )
   }
 
+  geometryCounts.loadProfileComputations += 1
   const { profiles, edges } = surfaceTransferProfiles(
     face,
     corners,
@@ -8072,9 +8555,10 @@ function appendSurfaceTransfer(
   for (const [index, edge] of edges.entries()) {
     const profile = profiles[index]
     if (profile === undefined || !profileHasLoad(profile)) continue
+    geometryCounts.loadCoverComputations += 1
     const covers = coveringMembersOnEdge(
       edge,
-      members,
+      coverIndex(),
       (candidate) => memberToElements.has(candidate.id),
       face,
       tolerance,
@@ -8939,6 +9423,8 @@ function deriveLoadCases(
   loadOnlyCorners: ReadonlyMap<number, SurfaceCornerSet>,
   context: AnchorContext,
   dofs: number,
+  /** 惰性取得本次派生的虚面边覆盖索引（见 {@link frameCoverIndexOf}）。 */
+  coverIndex: FrameCoverIndexProvider,
   /**
    * 文档的时程函数（可选）：新式时程输入按名字引用它。
    *
@@ -9330,6 +9816,7 @@ function deriveLoadCases(
                 corners,
                 context.tolerance,
                 dofs,
+                coverIndex,
               )
             }
             break
@@ -10897,6 +11384,8 @@ interface StageBuildContext {
   readonly nodeCoords: NodeCoordinateMap
   readonly loadOnlyCorners: ReadonlyMap<number, SurfaceCornerSet>
   readonly anchorContext: AnchorContext
+  /** 与完整模型共用的虚面边覆盖索引（惰性构建）；阶段子模型不重新建索引。 */
+  readonly frameCoverIndex: FrameCoverIndexProvider
   readonly supports: readonly Support[]
   readonly v8Joints?: readonly Joint[]
   /** 派生警告收集器（阶段自重的空操作警告追加到这里）。 */
@@ -11540,6 +12029,7 @@ function deriveStageLoadCase(
     ctx.loadOnlyCorners,
     ctx.anchorContext,
     ctx.dofs,
+    ctx.frameCoverIndex,
   )
   // 阶段工况的荷载警告同样并入派生结果：阶段里的 gravity 线荷载轴向等效
   // 也是"内力分布近似"，不能因为走的是阶段路径就静默。
@@ -12398,11 +12888,24 @@ function deriveInternal(
   // ── 虚面导荷的切分计划：必须在派生单元**之前**算 ─────────────────
   // 折点由虚面几何（屈服线）决定，与荷载集度 / 工况无关；先收集折点，梁才能
   // 在折点处切开、每段落在图式的一段线性区间内。详见 planLoadOnlySplits。
+  // 一次派生只建一份索引，且只有真正查边覆盖时才构建：切分计划与下面的实际
+  // 导荷共用同一批候选，不能每个虚面 / 每个工况都重新遍历全部杆件；没有
+  // target='frames' 的面荷载时（大模型常态）连索引都不建。
+  const planMembers = new Map<number, StructMember>()
+  for (const member of members) planMembers.set(member.id, member)
+  let frameCoverIndexCache: FrameCoverIndex | undefined
+  const frameCoverIndex: FrameCoverIndexProvider = () => {
+    if (frameCoverIndexCache === undefined) {
+      frameCoverIndexCache = frameCoverIndexOf(planMembers.values())
+    }
+    return frameCoverIndexCache
+  }
   const loadSplitPoints = planLoadOnlySplits(
     loadCasesInput,
     patterns,
-    new Map(members.map((member) => [member.id, member])),
+    planMembers,
     rules.nodeTolerance,
+    frameCoverIndex,
   )
 
   let elementId = 0
@@ -13421,6 +13924,7 @@ function deriveInternal(
     loadOnlyCorners,
     anchorContext,
     dofs,
+    frameCoverIndex,
     timeFunctions,
     massSources,
     responseSpectra,
@@ -13519,6 +14023,7 @@ function deriveInternal(
         nodeCoords,
         loadOnlyCorners,
         anchorContext,
+        frameCoverIndex,
         supports,
         ...(joints === undefined ? {} : { v8Joints: joints.jointsList }),
         warnings,
