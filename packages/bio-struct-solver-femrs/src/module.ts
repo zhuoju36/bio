@@ -1611,6 +1611,32 @@ export interface FemrsModel {
    */
   solveModal(numModes: number): FemrsModalResult
   /**
+   * **可配置模态收敛参数的分析**（B-06；fem-wasm 新产物）。
+   *
+   * 直接接收 `tolerance`（正的有限数）、`maxIter`（≥ 1）、`subspaceExtra`（≥ 0），
+   * 对应内核 `ModalOptions` 的 `tol` / `max_iter` / `subspace_extra`。
+   * **可选**：旧产物没有该入口；适配层在用户请求这些参数且入口缺失时**显式
+   * 失败**，不会退回 `solveModal` 静默忽略参数。
+   */
+  solveModalWithOptions?(
+    numModes: number,
+    tolerance: number,
+    maxIter: number,
+    subspaceExtra: number,
+  ): FemrsModalResult
+  /**
+   * **可配置模态收敛参数 + 逐模端力 / 反力恢复**（B-06；fem-wasm 新产物）。
+   *
+   * 参数与语义同 {@link solveModalWithOptions}；逐模力布局与
+   * {@link solveModalWithForces} 完全一致。**可选**：旧产物缺入口时显式失败。
+   */
+  solveModalWithForcesWithOptions?(
+    numModes: number,
+    tolerance: number,
+    maxIter: number,
+    subspaceExtra: number,
+  ): FemrsModalResult
+  /**
    * **模态分析 + 逐模端力 / 支座反力恢复**（ADR-0075；fem-wasm 0.3.2+）。
    *
    * 返回与 {@link solveModal} 相同的模态字段，并在 `modeForces` 上给出逐模

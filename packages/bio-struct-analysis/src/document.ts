@@ -4177,6 +4177,28 @@ export interface ModalCaseSpec {
   /** 提取阶数，≥1 的整数且 ≤ {@link MAX_MODAL_COUNT}。 */
   readonly numModes: number
   /**
+   * 子空间迭代的特征值相对收敛容差（可选，正的有限数；缺省 `1e-10`）。
+   *
+   * 缺省值与 femrs 内核 `ModalOptions::default()` 一致，**不在这里悄悄放宽**。
+   * 密集模态的大模型可按工程精度要求显式放宽（例如 `1e-6 ~ 1e-8`）；它直接
+   * 决定迭代停在哪一步，因此进文档输入哈希 / IR（`analysisOptions.modal`），
+   * 改它会让旧模态 / 反应谱结果过期。
+   */
+  readonly tolerance?: number
+  /**
+   * 最大子空间迭代次数（可选，≥ 1 的整数；缺省 `100`）。
+   *
+   * 迭代次数用尽时内核返回最后一轮结果并置 `converged = false`，不会报错；
+   * 因此它同样是结果口径的一部分，进输入哈希 / IR。
+   */
+  readonly maxIter?: number
+  /**
+   * 子空间额外维数（可选，≥ 0 的整数；缺省 `8`，即 `p = q + extra`）。
+   *
+   * 越大每步越贵、通常收敛越快；只有显式给出时才下发。进输入哈希 / IR。
+   */
+  readonly subspaceExtra?: number
+  /**
    * **legacy** 质量源：只取恒载 / 恒载 + 活载。
    *
    * 保留旧文档的读入口；语义固定为**材料密度质量**（`dead+live` 也不额外转
@@ -4273,6 +4295,11 @@ export interface ResponseSpectrumCaseSpec {
    * `maxModes` 是"这条谱最多用几阶"。缺省时按 {@link targetMassRatio} 自动截断，
    * 此时提取阶数沿用所引用模态工况的 `numModes`（不会在缺省的 10 阶处静默截断）。
    * 它决定结果（用了几阶参与组合），因此进 spec、进 `inputHash`。
+   *
+   * 模态求解的收敛参数（`tolerance` / `maxIter` / `subspaceExtra`）不在这里
+   * 重复声明：反应谱始终继承所引用 `modalCase` 的那一组参数（包括它自行
+   * 求解模态时），否则"模态工况按 A 参数、反应谱按 B 参数"会让频率与组合
+   * 结果不可比。
    */
   readonly maxModes?: number
   /**

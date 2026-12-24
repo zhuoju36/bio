@@ -1172,8 +1172,13 @@ export function analysisOptionsOf(
   cases?: readonly AnalysisCase[],
 ): AnalysisOptions {
   switch (loadCase.type) {
-    case 'modal':
-      return { numModes: loadCase.spec.numModes }
+    case 'modal': {
+      const modalOptions = modalSolverOptionsOf(loadCase.spec)
+      return {
+        numModes: loadCase.spec.numModes,
+        ...(modalOptions === undefined ? {} : { modal: modalOptions }),
+      }
+    }
     case 'buckling':
       return { numModes: loadCase.spec.numModes }
     case 'nonlinear-static': {
@@ -1240,8 +1245,17 @@ export function analysisOptionsOf(
         spec.maxModes === undefined
           ? referencedModalNumModes(cases, spec.modalCase)
           : undefined
+      // 反应谱的模态求解必须和它所引用模态工况用**同一组**收敛参数：
+      // 模态工况是参数的唯一声明处，反应谱 spec 不重复这些字段，统一从
+      // modalCase 继承进 IR（进而进 inputHash、进求解调用）。参数不同时
+      // 两条路径的频率/振型会不同，因此绝不能把"缺省参数"当成与
+      // "模态工况显式参数"等价。
+      const referencedModal = referencedModalCase(cases, spec.modalCase)
+      const modalOptions =
+        referencedModal === undefined ? undefined : modalSolverOptionsOf(referencedModal.spec)
       return {
         ...(modalNumModes === undefined ? {} : { numModes: modalNumModes }),
+        ...(modalOptions === undefined ? {} : { modal: modalOptions }),
         responseSpectrum: {
           method:
             spec.combination === 'cqc' ? 'CQC' : spec.combination === 'abs' ? 'ABS' : 'SRSS',
@@ -1350,11 +1364,8 @@ function referencedModalNumModes(
   cases: readonly AnalysisCase[] | undefined,
   modalCaseName: string,
 ): number | undefined {
-  // 外部 IR 的 `cases` 可能是手改 JSON，条目不一定都是对象；逐项守卫。
-  const modalCase = cases?.find(
-    (item) => typeof item === 'object' && item !== null && item.name === modalCaseName,
-  )
-  if (modalCase === undefined || modalCase.type !== 'modal') return undefined
+  const modalCase = referencedModalCase(cases, modalCaseName)
+  if (modalCase === undefined) return undefined
   const spec: unknown = modalCase.spec
   if (typeof spec !== 'object' || spec === null) return undefined
   const numModes = (spec as { readonly numModes?: unknown }).numModes
@@ -1363,8 +1374,73 @@ function referencedModalNumModes(
     : undefined
 }
 
+/**
+ * 取工况表里被引用的模态工况。
+ *
+ * IR 可能来自手改 JSON，`cases` 的条目不一定都是对象；类型不符 / 找不到
+ * 时返回 `undefined`，由依赖图与文档校验器显式报错，不在这里猜。
+ */
+function referencedModalCase(
+  cases: readonly AnalysisCase[] | undefined,
+  modalCaseName: string,
+): AnalysisCase | undefined {
+  // 外部 IR 的 `cases` 可能是手改 JSON，条目不一定都是对象；逐项守卫。
+  const modalCase = cases?.find(
+    (item) => typeof item === 'object' && item !== null && item.name === modalCaseName,
+  )
+  return modalCase === undefined || modalCase.type !== 'modal' ? undefined : modalCase
+}
+
 /** 模态数缺省值（`modal` / `buckling` / `response-spectrum`）。内核 `ModalOptions::default()` 也是 10。 */
 export const DEFAULT_MODAL_COUNT = 10
+
+/**
+ * 模态子空间迭代参数的缺省值。
+ *
+ * 与 femrs 内核 `ModalOptions::default()` 对齐：`tol = 1e-10`、`maxIter = 100`、
+ * `subspaceExtra = 8`。**不要在这里悄悄改容差**：默认值必须与"不传这些字段"
+ * 时内核实际使用的值一致，否则同一份文档在"显式写默认"与"省略"之间会算出
+ * 不同结果，而用户看不出差别。
+ */
+export const DEFAULT_MODAL_OPTIONS = {
+  tolerance: 1e-10,
+  maxIter: 100,
+  subspaceExtra: 8,
+} as const
+
+/**
+ * 从模态工况 spec 取显式给出的收敛参数（只搬运**实际出现**的字段）。
+ *
+ * 缺省字段不补值：IR 里"省略"与"显式写默认"是两种输入声明。求解器用
+ * {@link DEFAULT_MODAL_OPTIONS} 解释省略值；这里保留原始出现集合，才能让
+ * 哈希区分它们，也才能判断"旧内核是否被要求了某项参数"。
+ *
+ * 坏值原样透传（不猜默认值），由 IR 校验器逐项报告；畸形 spec 不抛异常。
+ */
+function modalSolverOptionsOf(raw: unknown): AnalysisOptions['modal'] {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const record = raw as {
+    readonly tolerance?: unknown
+    readonly maxIter?: unknown
+    readonly subspaceExtra?: unknown
+  }
+  if (
+    record.tolerance === undefined &&
+    record.maxIter === undefined &&
+    record.subspaceExtra === undefined
+  ) {
+    return undefined
+  }
+  return {
+    ...(record.tolerance === undefined
+      ? {}
+      : { tolerance: record.tolerance as number }),
+    ...(record.maxIter === undefined ? {} : { maxIter: record.maxIter as number }),
+    ...(record.subspaceExtra === undefined
+      ? {}
+      : { subspaceExtra: record.subspaceExtra as number }),
+  }
+}
 
 /**
  * CQC 的缺省模态阻尼比。
@@ -1484,6 +1560,25 @@ export interface AnalysisOptions {
    * 校验会 warning（以 `maxModes` 为准）。
    */
   readonly numModes?: number
+  /**
+   * 模态子空间迭代的收敛参数（`modal` / `response-spectrum`）。
+   *
+   * 三项都**决定结果**，因此必须进 IR、进 `inputHash`：容差决定迭代收敛到
+   * 哪一步、迭代上限决定会不会提前放弃、子空间额外维数改变迭代路径。
+   * 省略的字段按内核缺省解释（{@link DEFAULT_MODAL_OPTIONS}：1e-10 / 100 / 8），
+   * 与 femrs `ModalOptions::default()` 一致。
+   *
+   * 文档层这些字段写在模态工况的 `spec` 上；`response-spectrum` 不重复声明，
+   * `analysisOptionsOf` 从它引用的 `modalCase` 继承同一组参数。
+   */
+  readonly modal?: {
+    /** 特征值相对收敛容差，正的有限数；缺省 1e-10。 */
+    readonly tolerance?: number
+    /** 最大子空间迭代次数，≥ 1 的整数；缺省 100。 */
+    readonly maxIter?: number
+    /** 子空间额外维数（`p = q + extra`），≥ 0 的整数；缺省 8。 */
+    readonly subspaceExtra?: number
+  }
   /**
    * 几何非线性静力的增量 / 收敛参数；只在 `analysisType: 'nonlinear-static'` 时生效。
    *

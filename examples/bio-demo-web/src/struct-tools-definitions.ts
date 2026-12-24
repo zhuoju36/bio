@@ -1207,7 +1207,9 @@ function addLoadCaseTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         properties: {},
         description:
           '该类型专属参数（必须与 type 一致，校验器报 case-spec-type-mismatch）。' +
-          '例如 linear-static 写 { "type":"linear-static" }；模态写 { "type":"modal","count":6 }。' +
+          '例如 linear-static 写 { "type":"linear-static" }；模态写 ' +
+          '{ "type":"modal","numModes":6,"method":"eigen" }，可选 tolerance / maxIter / subspaceExtra ' +
+          '（子空间迭代收敛参数，缺省 1e-10 / 100 / 8；反应谱继承其 modalCase 的这组参数）。' +
           '省略时端点补 linear-static 的缺省 spec；type 不是 linear-static 时必须显式给 spec。',
       },
       loads: {

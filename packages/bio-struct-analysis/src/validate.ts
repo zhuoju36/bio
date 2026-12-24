@@ -1335,6 +1335,7 @@ function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, ad
       'analysis-options-invalid',
       `analysisOptions 必须是对象（实际 ${describeValue(raw)}）；` +
         '支持 { numModes?: number, nonlinear?: { loadSteps?, maxIter?, tolerance? }, ' +
+        'modal?: { tolerance?, maxIter?, subspaceExtra? }, ' +
         'arcLength?: { maxSteps?, maxIter?, tolerance?, psi? }, ' +
         'pDelta?: { maxIter?, tolerance? }, ' +
         'timeHistory?: { dt, steps, rayleighMass?, rayleighStiffness? }, ' +
@@ -1347,6 +1348,7 @@ function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, ad
   }
   const record = raw as Readonly<Record<string, unknown>>
   checkNumModes(record['numModes'], declaredType, add)
+  checkModalOptions(record['modal'], declaredType, add)
   checkNonlinearOptions(record['nonlinear'], declaredType, add)
   checkArcLengthOptions(record['arcLength'], declaredType, add)
   checkPDeltaOptions(record['pDelta'], declaredType, add)
@@ -1625,6 +1627,86 @@ function checkNumModes(
         '若不是配置错了分析类型，请删掉该字段。',
       'analysisOptions',
       'warning',
+    )
+  }
+}
+
+/**
+ * `analysisOptions.modal` 的合法性（模态子空间迭代收敛参数，B-06）。
+ *
+ * 三项都直接决定结果：`tolerance` 决定迭代停在哪一步、`maxIter` 决定会不会
+ * 提前放弃、`subspaceExtra` 改变子空间维度与迭代路径。非法值必须报 error，
+ * 否则内核可能"不收敛却返回结果"或"第一轮就判收敛"，结果看起来完全正常。
+ *
+ * 缺省整个字段 / 某个参数都**合法**（用 {@link DEFAULT_MODAL_OPTIONS}）；
+ * 类型不是 modal / response-spectrum 却给了 → warning（参数不会生效）。
+ */
+function checkModalOptions(
+  raw: unknown,
+  declaredType: string | undefined,
+  add: AddIssue,
+): void {
+  if (raw === undefined || raw === null) return
+  if (declaredType !== 'modal' && declaredType !== 'response-spectrum') {
+    add(
+      'analysis-options-modal-ignored',
+      `分析类型是 ${declaredType ?? 'linear（缺省）'}，但给了 analysisOptions.modal：` +
+        '模态子空间迭代参数只对 modal / response-spectrum 生效，在这份输入里没有任何作用。' +
+        '若不是配置错了分析类型，请删掉该字段。',
+      'analysisOptions',
+      'warning',
+    )
+    return
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    add(
+      'analysis-options-modal-invalid',
+      `analysisOptions.modal 必须是对象（实际 ${describeValue(raw)}）：` +
+        '支持 { tolerance?: number（正的有限数）, maxIter?: number（≥ 1 的整数）, ' +
+        'subspaceExtra?: number（≥ 0 的整数） }；省略表示用内核缺省（1e-10 / 100 / 8）。',
+      'analysisOptions',
+    )
+    return
+  }
+  const record = raw as Readonly<Record<string, unknown>>
+  const tolerance = record['tolerance']
+  if (
+    tolerance !== undefined &&
+    (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0)
+  ) {
+    add(
+      'analysis-options-modal-tolerance-invalid',
+      `analysisOptions.modal.tolerance 必须是正的有限数（实际 ${describeValue(tolerance)}）：` +
+        '它是子空间迭代的特征值相对收敛容差；0 / 负数 / NaN / Infinity 会让收敛判据失效' +
+        '（永远不收敛，或第一轮就被判成收敛）。',
+      'analysisOptions',
+    )
+  }
+  const maxIter = record['maxIter']
+  if (
+    maxIter !== undefined &&
+    (typeof maxIter !== 'number' || !Number.isInteger(maxIter) || maxIter < 1)
+  ) {
+    add(
+      'analysis-options-modal-max-iter-invalid',
+      `analysisOptions.modal.maxIter 必须是 ≥ 1 的整数（实际 ${describeValue(maxIter)}）：` +
+        '它是子空间迭代的最大次数；0 / 负数 / 小数 / NaN 会让内核一次都不迭代，' +
+        '或无法判定何时停止。',
+      'analysisOptions',
+    )
+  }
+  const subspaceExtra = record['subspaceExtra']
+  if (
+    subspaceExtra !== undefined &&
+    (typeof subspaceExtra !== 'number' ||
+      !Number.isInteger(subspaceExtra) ||
+      subspaceExtra < 0)
+  ) {
+    add(
+      'analysis-options-modal-subspace-extra-invalid',
+      `analysisOptions.modal.subspaceExtra 必须是 ≥ 0 的整数（实际 ${describeValue(subspaceExtra)}）：` +
+        '它是子空间额外维数（p = q + extra）；0 表示不加维数，负数 / 小数 / NaN 没有意义。',
+      'analysisOptions',
     )
   }
 }

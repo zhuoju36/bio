@@ -3059,3 +3059,65 @@ test('IR nodeAxes：非单位 / 非正交 / 左手 → 三个几何错误码（�
   assert.ok(codes(left.issues).includes('node-axes-left-handed'))
   assert.equal(codes(left.issues).includes('node-axes-not-orthogonal'), false)
 })
+
+/* ─────────────── B-06 模态收敛参数（IR / analysisOptions） ─────────────── */
+
+test('分析选项：模态收敛参数非法逐项报 error（tolerance / maxIter / subspaceExtra）', () => {
+  const badCases: readonly [Record<string, unknown>, string][] = [
+    [{ tolerance: 0 }, 'analysis-options-modal-tolerance-invalid'],
+    [{ tolerance: -1e-8 }, 'analysis-options-modal-tolerance-invalid'],
+    [{ tolerance: Number.NaN }, 'analysis-options-modal-tolerance-invalid'],
+    [{ tolerance: Number.POSITIVE_INFINITY }, 'analysis-options-modal-tolerance-invalid'],
+    [{ maxIter: 0 }, 'analysis-options-modal-max-iter-invalid'],
+    [{ maxIter: 1.5 }, 'analysis-options-modal-max-iter-invalid'],
+    [{ subspaceExtra: -1 }, 'analysis-options-modal-subspace-extra-invalid'],
+    [{ subspaceExtra: 1.5 }, 'analysis-options-modal-subspace-extra-invalid'],
+  ]
+  for (const [options, expectedCode] of badCases) {
+    const model = foreign<AnalysisModel>({
+      ...validModel(),
+      cases: [
+        foreign({
+          name: '模态',
+          type: 'modal',
+          spec: { type: 'modal', numModes: 3, method: 'eigen', ...options },
+        }),
+      ],
+      combinations: [],
+    })
+    const report = validateAnalysisModel(model, types())
+    assert.equal(report.ok, false, `${JSON.stringify(options)} 不应通过`)
+    assert.ok(
+      codes(report.issues).includes(expectedCode),
+      `${JSON.stringify(options)}: ${JSON.stringify(codes(report.issues))}`,
+    )
+  }
+})
+
+test('分析选项：模态收敛参数合法时通过', () => {
+  const valid = foreign<AnalysisModel>({
+    ...validModel(),
+    cases: [
+      foreign({
+        name: '模态',
+        type: 'modal',
+        spec: {
+          type: 'modal',
+          numModes: 3,
+          method: 'eigen',
+          tolerance: 1e-8,
+          maxIter: 120,
+          subspaceExtra: 12,
+        },
+      }),
+    ],
+    combinations: [],
+  })
+  const report = validateAnalysisModel(valid, types())
+  assert.equal(report.ok, true, `合法参数不应报 error: ${JSON.stringify(codes(report.issues))}`)
+  assert.equal(
+    codes(report.issues).some((code) => code.startsWith('analysis-options-modal-')),
+    false,
+    `合法参数不应产生 modal 选项问题: ${JSON.stringify(codes(report.issues))}`,
+  )
+})

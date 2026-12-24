@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { hashAnalysisModel } from './solver.ts'
+import { analysisOptionsOf } from './model.ts'
 import type { AnalysisCase, AnalysisModel } from './model.ts'
 
 function modelWith(loadCase: AnalysisCase): AnalysisModel {
@@ -143,4 +144,81 @@ test('inputHash：解析后的 massSource（自重开关 / 节点质量）必须
     },
   }
   assert.equal(hashAnalysisModel(modelWith(withMass)), hashAnalysisModel(modelWith(reordered)))
+})
+
+test('inputHash：模态收敛参数 tolerance / maxIter / subspaceExtra 必须变哈希', () => {
+  for (const spec of [
+    { tolerance: 1e-8 },
+    { maxIter: 120 },
+    { subspaceExtra: 12 },
+  ]) {
+    const changed: AnalysisCase = {
+      name: '模态',
+      type: 'modal',
+      spec: { ...(MODAL_3.spec as { type: 'modal'; numModes: number; method: 'eigen' }), ...spec },
+    }
+    assert.notEqual(
+      hashAnalysisModel(modelWith(MODAL_3)),
+      hashAnalysisModel(modelWith(changed)),
+      `${JSON.stringify(spec)} 必须让旧模态结果过期，而不是复用旧频率`,
+    )
+  }
+})
+
+test('IR：模态收敛参数进入 analysisOptions.modal；反应谱继承所引用模态工况的同一组参数', () => {
+  const modal: AnalysisCase = {
+    name: '模态',
+    type: 'modal',
+    spec: {
+      type: 'modal',
+      numModes: 3,
+      massSource: 'dead',
+      method: 'eigen',
+      tolerance: 1e-8,
+      maxIter: 120,
+      subspaceExtra: 12,
+    },
+  }
+  const spectrum: AnalysisCase = {
+    name: '反应谱',
+    type: 'response-spectrum',
+    spec: {
+      type: 'response-spectrum',
+      modalCase: '模态',
+      spectrum: {
+        kind: 'inline',
+        points: [
+          { period: 0.1, value: 2 },
+          { period: 2, value: 0.5 },
+        ],
+        valueKind: 'acceleration',
+      },
+      combination: 'srss',
+      damping: 0.05,
+      maxModes: 3,
+    },
+  }
+
+  assert.deepEqual(analysisOptionsOf(modal).modal, {
+    tolerance: 1e-8,
+    maxIter: 120,
+    subspaceExtra: 12,
+  })
+  // 反应谱 spec 不重复声明参数；IR 里必须继承所引用模态工况的那一组，
+  // 否则 RSA 内部求模态 / 复用 seed 时会悄悄退回内核缺省。
+  assert.deepEqual(analysisOptionsOf(spectrum, [modal, spectrum]).modal, {
+    tolerance: 1e-8,
+    maxIter: 120,
+    subspaceExtra: 12,
+  })
+  // 模态工况没给参数时，反应谱也不凭空补（IR 缺省 = 内核缺省）。
+  const modalWithoutOptions: AnalysisCase = {
+    name: '模态',
+    type: 'modal',
+    spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+  }
+  assert.equal(
+    analysisOptionsOf(spectrum, [modalWithoutOptions, spectrum]).modal,
+    undefined,
+  )
 })

@@ -5980,3 +5980,56 @@ test('gravity：质量源接受 gravity 的线 / 面 / 结点荷载（质量与�
     'gravity 的三种荷载都应能转质量',
   )
 })
+
+/* ─────────────── B-06 模态收敛参数（文档层） ─────────────── */
+
+function modalOptionsDocument(spec: Record<string, unknown>): ProjectDocument {
+  const base = massSourceDocument()
+  return {
+    ...base,
+    loadCases: (base.loadCases ?? []).map((loadCase) =>
+      loadCase.name === '模态'
+        ? {
+            name: '模态',
+            type: 'modal',
+            spec: {
+              type: 'modal',
+              numModes: 3,
+              method: 'eigen',
+              ...spec,
+            } as never,
+          }
+        : loadCase,
+    ),
+  } as ProjectDocument
+}
+
+test('模态收敛参数：合法值不报问题；非法 tolerance / maxIter / subspaceExtra 逐项报 error', () => {
+  assert.deepEqual(
+    issuesOf(modalOptionsDocument({ tolerance: 1e-8, maxIter: 120, subspaceExtra: 12 })),
+    [],
+    '三项合法可选值不应报任何问题',
+  )
+
+  const badCases: readonly [Record<string, unknown>, RegExp][] = [
+    [{ tolerance: 0 }, /spec\.tolerance/],
+    [{ tolerance: -1e-8 }, /spec\.tolerance/],
+    [{ tolerance: Number.NaN }, /spec\.tolerance/],
+    [{ tolerance: Number.POSITIVE_INFINITY }, /spec\.tolerance/],
+    [{ tolerance: '1e-6' }, /spec\.tolerance/],
+    [{ maxIter: 0 }, /spec\.maxIter/],
+    [{ maxIter: 1.5 }, /spec\.maxIter/],
+    [{ maxIter: Number.NaN }, /spec\.maxIter/],
+    [{ subspaceExtra: -1 }, /spec\.subspaceExtra/],
+    [{ subspaceExtra: 1.5 }, /spec\.subspaceExtra/],
+    [{ subspaceExtra: Number.NaN }, /spec\.subspaceExtra/],
+  ]
+  for (const [spec, pattern] of badCases) {
+    const issues = issuesOf(modalOptionsDocument(spec))
+    const issue = issues.find(
+      (candidate) =>
+        candidate.code === 'case-field-invalid' && pattern.test(candidate.message),
+    )
+    assert.equal(issue?.severity, 'error', `${JSON.stringify(spec)} 应报 case-field-invalid`)
+  }
+})

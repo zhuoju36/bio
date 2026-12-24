@@ -6794,6 +6794,31 @@ function checkCaseSpec(
         add,
         MAX_MODAL_COUNT,
       )
+      // B-06：模态子空间迭代的三个收敛参数可选；给了就必须是合法数值，
+      // 否则内核会按"永远不收敛 / 第一轮就收敛"的判据跑出一份看起来正常的
+      // 结果。缺省值由内核 / DEFAULT_MODAL_OPTIONS 决定，不在校验层补写。
+      if (spec['tolerance'] !== undefined) {
+        checkPositiveNumberField(spec['tolerance'], 'spec.tolerance', caseLabel, subject, add)
+      }
+      if (spec['maxIter'] !== undefined) {
+        checkPositiveIntegerField(spec['maxIter'], 'spec.maxIter', caseLabel, subject, add)
+      }
+      const subspaceExtra: unknown = spec['subspaceExtra']
+      if (
+        subspaceExtra !== undefined &&
+        (typeof subspaceExtra !== 'number' ||
+          !Number.isInteger(subspaceExtra) ||
+          subspaceExtra < 0)
+      ) {
+        add(
+          'case-field-invalid',
+          `${caseLabel} 的 spec.subspaceExtra=${describeValue(subspaceExtra)} ` +
+            '必须是 ≥ 0 的整数（子空间额外维数 p = q + extra；0 表示不加维数，' +
+            '负数 / 小数 / NaN 没有意义）。',
+          'error',
+          subject,
+        )
+      }
       const massSource: unknown = spec['massSource']
       if (
         massSource !== undefined &&
