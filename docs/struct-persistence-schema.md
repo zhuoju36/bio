@@ -201,8 +201,11 @@
     `moving-load`、`steady-state`、`psd`、`hyperstatic`。
   - 模型级旧的 `analysisConfig.type` 已删除；每条工况自带分析类型和参数。
 - `LoadCombination`：`name`、`kind`（`linear-add` / `envelope` / `absolute-add` / `srss`）、
-  `category?`（`fundamental` / `characteristic` / `quasi-permanent` / `other`）、
-  `factors`（`工况名 → 系数`，至少一项）。RSA 目前只能进入 `linear-add`。
+  `category?`（`fundamental` / `characteristic` / `frequent` / `quasi-permanent` / `other`）、
+  `responseSpectrumRule?`（`linear-sum-abs` / `srss` / `srss-0.85`，缺省 = `linear-sum-abs`）、
+  `factors`（`工况名 → 系数`，至少一项）。RSA 目前只能进入 `linear-add`；组合级规则只对含 RSA
+  的 `linear-add` 有效，`srss` / `srss-0.85` 要求每个 RSA 来源只含一个方向，`srss-0.85` 还要求
+  恰好两个来源分别为 X 与 Y。该字段与 `category` 一样进 IR 与 `inputHash`。
 
 #### AnalysisConfig、轴线和可选库
 

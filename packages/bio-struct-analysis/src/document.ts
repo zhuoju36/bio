@@ -4495,6 +4495,7 @@ export function isCombinationKind(value: unknown): value is CombinationKind {
 export const COMBINATION_CATEGORIES = [
   'fundamental',
   'characteristic',
+  'frequent',
   'quasi-permanent',
   'other',
 ] as const
@@ -4504,6 +4505,45 @@ export type CombinationCategory = (typeof COMBINATION_CATEGORIES)[number]
 /** 运行时值是否是已登记的规范类别。 */
 export function isCombinationCategory(value: unknown): value is CombinationCategory {
   return typeof value === 'string' && (COMBINATION_CATEGORIES as readonly string[]).includes(value)
+}
+
+/**
+ * 含反应谱来源的 `linear-add` 组合如何合成**多个 RSA 来源的幅值半径**。
+ *
+ * - `linear-sum-abs`（缺省，兼容既有结果）：`R = Σ |f_i| · a_i`；
+ * - `srss`：`R = sqrt(Σ (|f_i| · a_i)²)`，逐分量应用；要求每个 RSA 来源
+ *   只含**一个**方向（X / Y / Z 任选），由多个单方向 RSA 工况做正交 SRSS；
+ * - `srss-0.85`：GB/T 50011 双向水平地震的 0.85 组合，要求**恰好两个** RSA
+ *   来源、各自只有一个水平方向（一个 X、一个 Y）。令 `A = |f_x|·a_x`、
+ *   `B = |f_y|·a_y`，`R = max(sqrt(A² + (0.85B)²), sqrt(B² + (0.85A)²))`。
+ *
+ * 规则只对 `kind: 'linear-add'` 且至少含一个 RSA 来源的组合有效；其它组合
+ * 若显式写了本字段，校验器与运行时都显式拒绝（不静默退化）。缺省字段等价于
+ * `linear-sum-abs`，旧文档与旧结果的数值逐位不变；规则本身进 IR 与 inputHash。
+ *
+ * 为什么把"多方向"拆成多个 RSA 工况，而不是在单个 RSA 工况内部直接做 SRSS：
+ * 单个 RSA 工况的 `combined` 是各方向按 `spec.directions[].factor` 的 L1
+ * 线性叠加（ADR-0075）；用它的幅值再与别的来源做 srss / 0.85 会得到
+ * "先 L1 再 SRSS"的错误范数。因此 `srss` / `srss-0.85` 只接受单方向来源，
+ * 多方向来源会给出可操作错误，提示把方向拆成独立 RSA 工况。
+ */
+export const COMBINATION_RESPONSE_SPECTRUM_RULES = [
+  'linear-sum-abs',
+  'srss',
+  'srss-0.85',
+] as const
+
+export type CombinationResponseSpectrumRule =
+  (typeof COMBINATION_RESPONSE_SPECTRUM_RULES)[number]
+
+/** 运行时值是否是已登记的反应谱合成规则。 */
+export function isCombinationResponseSpectrumRule(
+  value: unknown,
+): value is CombinationResponseSpectrumRule {
+  return (
+    typeof value === 'string' &&
+    (COMBINATION_RESPONSE_SPECTRUM_RULES as readonly string[]).includes(value)
+  )
 }
 
 /**
@@ -4533,6 +4573,15 @@ export interface DocumentLoadCombination {
    * 准永久组合，叠加方式相同、规范口径不同。
    */
   readonly category?: CombinationCategory
+  /**
+   * 含 RSA 来源的 `linear-add` 组合的幅值合成规则（可选）。
+   *
+   * 缺省 = `linear-sum-abs`（既有 L1 幅值和，旧文档与旧结果兼容）；取值与
+   * 约束见 {@link COMBINATION_RESPONSE_SPECTRUM_RULES}。规则只对含 RSA 的
+   * `linear-add` 组合有效；显式写在其它组合上是校验错误，不会静默忽略。
+   * 它决定结果的数值，因此必须进 IR 与 `inputHash`。
+   */
+  readonly responseSpectrumRule?: CombinationResponseSpectrumRule
   /** 工况名 → 系数；**至少一项**，名字必须存在于 `loadCases`。 */
   readonly factors: Readonly<Record<string, number>>
 }

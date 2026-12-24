@@ -365,6 +365,9 @@ export function summarizeDocument(
       name: combination.name,
       kind: combination.kind,
       ...(combination.category === undefined ? {} : { category: combination.category }),
+      ...(combination.responseSpectrumRule === undefined
+        ? {}
+        : { responseSpectrumRule: combination.responseSpectrumRule }),
       factorCount: Object.keys(combination.factors ?? {}).length,
     })),
     ...(include.includes('joints') ? { joints: summarizeJoints(document) } : {}),

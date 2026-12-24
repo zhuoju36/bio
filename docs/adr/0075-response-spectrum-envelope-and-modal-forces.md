@@ -132,3 +132,29 @@
 - **bio**：RSA 正幅值位移 / 端力 / 反力契约、`EnvelopeCaseResult` 与 `linear-add` 组合、文档与 IR 校验、编排、`solver-femrs` 真实逐模力适配、结果序列化、客户端与 workbench、AI 工具与 CSV、钢 / 混凝土 / 铝合金 / 木结构设计、规范强度验算与多高层指标均已接入。RSA 方向系数要求非负。
 - **验证**：`bio` typecheck 0、build 0；analysis 1140、orchestrator 24、solver 584、workbench 1574（1559 通过 / 15 跳过）、struct 客户端 1159、demo 2090（2070 通过 / 20 跳过）及各设计 / 规范 / 指标包测试通过。真机验收 `docs/ui-mockups/real/p363-rsa-envelope-acceptance.mjs` **89/89**、0 pageerror / 0 非预期 console error。`fem-rs` 全量 cargo test 879/879，fmt / clippy（host 与 wasm32）通过。
 - **保留的边界**：独立 RSA 不显示带符号变形；只支持 RSA 参与 `linear-add` 组合；弹簧支座反力、壳 / 实体应力、von Mises 不在本轮；包络设计按 min / max 两支分别验算并取最不利；旧结果缺新字段时给出重算提示而不是补零。
+
+## 后续修订（B-09）：组合级 RSA 合成规则与频遇类别
+
+B-09 在**不改变缺省行为**的前提下补齐组合引擎的两处规范表达缺口：
+
+1. **`DocumentLoadCombination.responseSpectrumRule?`**（可选）：
+   - 缺省或 `linear-sum-abs`：仍为 `R = Σ |fᵢ|·Mᵢ`（第 2 条决策，旧结果逐位不变）；
+   - `srss`：`R = √Σ (|fᵢ|·Mᵢ)²`，逐分量应用；每个 RSA 来源必须只含**一个方向**
+     （X / Y / Z 任选），用于三向正交 SRSS；
+   - `srss-0.85`：GB/T 50011 双向水平地震 0.85 组合，要求恰好两个 RSA 来源、
+     各自只含一个水平方向（一个 X、一个 Y），令 `A=|f_x|·M_x`、`B=|f_y|·M_y`，
+     `R = max(√(A²+(0.85B)²), √(B²+(0.85A)²))`。
+   规则只作用于 RSA 半径 `R`；静力 `S` 仍按 `linear-add` 线性叠加，包络仍为
+   `S − R` / `S + R`（位移、反力幅值、端力幅值三套同规则）。缺项 / omission /
+   "不补 0"语义保持不变。规则只允许出现在含 RSA 的 `linear-add` 组合上；其它
+   kind 或无 RSA 来源时文档校验、IR 校验、store 与运行时都显式拒绝。
+   单个 RSA 工况的多方向 `combined` 是各方向 L1 线性叠加，**不能**作为
+   `srss` / `srss-0.85` 的来源：校验与运行时会给出可操作错误并要求把方向拆成
+   独立 RSA 工况（每工况一个方向）。规则进 IR、`inputHash` 与结果缓存键。
+2. **`COMBINATION_CATEGORIES` 增加 `frequent`**（频遇组合），与
+   `fundamental` / `characteristic` / `quasi-permanent` / `other` 并列；
+   文档校验、store、组合对话框、AI 工具 schema / 查询输出同步。`gb50068-auto`
+   生成器本轮仍不产出频遇组合（ψf 取值未实现），但声明不再称"文档契约没有该类别"。
+3. **仍不做**：组合嵌套（组合引用组合）不在此次范围；多方向 RSA 内部改为
+   正交 SRSS 也不做（需拆工况）。原第 2 条的 "RSA 仅允许进入 linear-add" 保持；
+   `responseSpectrumRule` 不改变 `kind` 的许可集合。

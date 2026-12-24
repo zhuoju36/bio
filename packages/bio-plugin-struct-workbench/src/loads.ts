@@ -41,7 +41,9 @@
 import {
   COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
+  COMBINATION_RESPONSE_SPECTRUM_RULES,
   isCombinationCategory,
+  isCombinationResponseSpectrumRule,
   LOAD_CASE_KINDS,
   nodeKey,
   validateDocumentForOpen,
@@ -50,6 +52,7 @@ import {
 import type {
   CombinationCategory,
   CombinationKind,
+  CombinationResponseSpectrumRule,
   DocumentIssue,
   DocumentLoadCase,
   Load,
@@ -2360,6 +2363,7 @@ function readCombinationDefinition(
         name: string
         kind: CombinationKind
         category?: CombinationCategory
+        responseSpectrumRule?: CombinationResponseSpectrumRule
         factors: Readonly<Record<string, number>>
       }
     }
@@ -2402,6 +2406,22 @@ function readCombinationDefinition(
       'combination.category',
     )
   }
+  // 组合级 RSA 合成规则是 B-09 新增的可选字段：缺省 = L1 幅值和（旧行为）。
+  // 形状在这里校验；与 kind / RSA 来源 / 方向的相容性由 validateProjectDocumentV8
+  // 与 store 判定（共享同一份 responseSpectrumRuleIssues）。
+  const rawResponseSpectrumRule = raw['responseSpectrumRule']
+  if (
+    rawResponseSpectrumRule !== undefined &&
+    !isCombinationResponseSpectrumRule(rawResponseSpectrumRule)
+  ) {
+    return fail(
+      'combination-invalid',
+      `荷载组合的 responseSpectrumRule=${describeValue(rawResponseSpectrumRule)} 不受支持；` +
+        `可用值：${COMBINATION_RESPONSE_SPECTRUM_RULES.join(' / ')}。` +
+        '省略该字段即保持既有 L1 幅值和（linear-sum-abs）。',
+      'combination.responseSpectrumRule',
+    )
+  }
   const factors = raw['factors']
   if (!isRecord(factors)) {
     return fail(
@@ -2439,6 +2459,9 @@ function readCombinationDefinition(
       name: name.trim(),
       kind: kind as CombinationKind,
       ...(rawCategory === undefined ? {} : { category: rawCategory }),
+      ...(rawResponseSpectrumRule === undefined
+        ? {}
+        : { responseSpectrumRule: rawResponseSpectrumRule }),
       factors: parsedFactors,
     },
   }

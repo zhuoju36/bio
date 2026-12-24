@@ -475,6 +475,70 @@ test('组合引用工况类型约束与文档层对齐：RSA 只能 linear-add�
   )
 })
 
+test('B-09 IR 校验：组合级 RSA 合成规则与来源方向在同一套判定里', () => {
+  const base = responseSpectrumModel({
+    directions: [{ dir: 0, factor: 1, spectrum: validSpectrum() }],
+  })
+  const xCase = (base.cases ?? [])[0]!
+  const yCase = {
+    ...xCase,
+    name: '反应谱Y',
+    spec: { ...xCase.spec, directions: [{ dir: 1, factor: 1, spectrum: validSpectrum() }] },
+  }
+  const multiCase = {
+    ...xCase,
+    name: '反应谱XY',
+    spec: {
+      ...xCase.spec,
+      directions: [
+        { dir: 0, factor: 1, spectrum: validSpectrum() },
+        { dir: 1, factor: 1, spectrum: validSpectrum() },
+      ],
+    },
+  }
+  const withCases = (combinations: readonly unknown[], extra: readonly unknown[] = []) =>
+    ({
+      ...base,
+      cases: [xCase, yCase, ...extra, ...(base.cases ?? [])],
+      combinations,
+    }) as unknown as AnalysisModel
+  const ruleCodesOf = (model: AnalysisModel) =>
+    codes(validateAnalysisModel(model, types()).issues).filter((code) =>
+      code.startsWith('combination-response-spectrum-rule'),
+    )
+
+  assert.deepEqual(
+    ruleCodesOf(
+      withCases([
+        { name: '正交', kind: 'linear-add', factors: { 反应谱: 1, 反应谱Y: 1 }, responseSpectrumRule: 'srss' },
+        { name: '双向', kind: 'linear-add', factors: { 反应谱: 1.4, 反应谱Y: 1.19 }, responseSpectrumRule: 'srss-0.85' },
+      ]),
+    ),
+    [],
+  )
+  const unknown = withCases([
+    { name: '未知', kind: 'linear-add', factors: { 反应谱: 1 }, responseSpectrumRule: 'magic' },
+  ])
+  assert.ok(ruleCodesOf(unknown).includes('combination-response-spectrum-rule-unknown'))
+  const sameDir = withCases([
+    { name: '同向', kind: 'linear-add', factors: { 反应谱: 1, 反应谱2: 1 }, responseSpectrumRule: 'srss-0.85' },
+  ], [{ ...xCase, name: '反应谱2' }])
+  assert.ok(ruleCodesOf(sameDir).includes('combination-response-spectrum-rule-direction-pair'))
+  const multi = withCases([
+    { name: '多方向', kind: 'linear-add', factors: { 反应谱XY: 1 }, responseSpectrumRule: 'srss' },
+  ], [multiCase])
+  assert.ok(ruleCodesOf(multi).includes('combination-response-spectrum-rule-direction-multi'))
+  const count = withCases([
+    { name: '三个', kind: 'linear-add', factors: { 反应谱: 1, 反应谱Y: 1, 反应谱Z: 1 }, responseSpectrumRule: 'srss-0.85' },
+  ], [{ ...yCase, name: '反应谱Z' }])
+  assert.ok(ruleCodesOf(count).includes('combination-response-spectrum-rule-source-count'))
+  const noRsa = mutable(validModel())
+  noRsa.combinations = [
+    { name: '静力', kind: 'linear-add', factors: { 恒载: 1 }, responseSpectrumRule: 'srss' },
+  ]
+  assert.ok(ruleCodesOf(noRsa).includes('combination-response-spectrum-rule-without-response-spectrum'))
+})
+
 test('组合的 factors 不是对象时报问题而不是抛 TypeError', () => {
   const model = foreign<AnalysisModel>({
     ...validModel(),

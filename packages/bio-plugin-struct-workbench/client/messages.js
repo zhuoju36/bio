@@ -588,6 +588,7 @@ export const workbenchMessages = {
     'workbench.moving-load': "移动荷载",
     'workbench.fundamental': "基本组合",
     'workbench.characteristic': "标准组合",
+    'workbench.frequent': "频遇组合",
     'workbench.quasi-permanent': "准永久组合",
     'workbench.accidental': "偶然组合",
     'workbench.local-u': "局部 u",
@@ -2457,6 +2458,17 @@ export const workbenchMessages = {
     'workbench.combination.kind.srss-hint': "只对模态 / 反应谱结果有意义：静力结果取平方和没有物理意义。",
     'workbench.combination.category.uncategorized': "（未分类）",
     'workbench.combination.category.other': "其它",
+    'workbench.combination.dialog.rule': "反应谱合成规则",
+    'workbench.combination.rule.default': "默认（线性幅值和）",
+    'workbench.combination.rule.linear-sum-abs': "线性幅值和（L1）",
+    'workbench.combination.rule.srss': "平方和开方（SRSS）",
+    'workbench.combination.rule.srss-0.85': "双向 0.85 SRSS",
+    'workbench.combination.rule-unknown': "反应谱合成规则 {rule} 不被本程序识别。",
+    'workbench.combination.rule-not-linear-add': "反应谱合成规则 {rule} 只用于 linear-add 组合。",
+    'workbench.combination.rule-without-response-spectrum': "选择了反应谱合成规则 {rule}，但组合里没有反应谱工况。",
+    'workbench.combination.rule-direction-single': "规则 {rule} 要求每个反应谱来源只含一个方向；工况 {case} 是多方向的，其 combined 是 L1 幅值和，请把方向拆成独立 RSA 工况。",
+    'workbench.combination.rule-source-count': "双向 0.85 SRSS 要求恰好两个反应谱来源（一个 X、一个 Y），当前 {count} 个。",
+    'workbench.combination.rule-direction-pair': "双向 0.85 SRSS 要求两个来源各为一个水平方向且一个 X、一个 Y（不能同向）。",
     'workbench.combination.name-empty': "组合名称不能为空：结果按名字索引。",
     'workbench.combination.name-taken': "工况 / 组合 {name} 已被占用：组合名在结果里与工况名共用一个索引，必须唯一。",
     'workbench.combination.kind-unknown': "叠加方式 {kind} 不被本程序识别。",
@@ -3739,6 +3751,7 @@ export const workbenchMessages = {
     'workbench.moving-load': "Moving load", // needs-review
     'workbench.fundamental': "Fundamental", // needs-review
     'workbench.characteristic': "Characteristic", // needs-review
+    'workbench.frequent': "Frequent", // needs-review
     'workbench.quasi-permanent': "Quasi-permanent", // needs-review
     'workbench.accidental': "Accidental", // needs-review
     'workbench.local-u': "Local u", // needs-review
@@ -5569,6 +5582,17 @@ export const workbenchMessages = {
     'workbench.combination.kind.srss-hint': "Meaningful only for modal / response-spectrum results: a square root of sums of static results has no physical meaning.", // needs-review
     'workbench.combination.category.uncategorized': "(uncategorized)", // needs-review
     'workbench.combination.category.other': "Other", // needs-review
+    'workbench.combination.dialog.rule': "Response-spectrum combination rule", // needs-review
+    'workbench.combination.rule.default': "Default (linear sum of magnitudes)", // needs-review
+    'workbench.combination.rule.linear-sum-abs': "Linear sum of magnitudes (L1)", // needs-review
+    'workbench.combination.rule.srss': "Square root of sum of squares (SRSS)", // needs-review
+    'workbench.combination.rule.srss-0.85': "Bidirectional 0.85 SRSS", // needs-review
+    'workbench.combination.rule-unknown': "Response-spectrum combination rule {rule} is not recognised by this program.", // needs-review
+    'workbench.combination.rule-not-linear-add': "Response-spectrum combination rule {rule} applies only to linear-add combinations.", // needs-review
+    'workbench.combination.rule-without-response-spectrum': "Response-spectrum combination rule {rule} is set, but this combination has no response-spectrum case.", // needs-review
+    'workbench.combination.rule-direction-single': "Rule {rule} requires every response-spectrum source to contain one direction only; case {case} has several directions and its combined is an L1 sum, so split the directions into separate RSA cases.", // needs-review
+    'workbench.combination.rule-source-count': "Bidirectional 0.85 SRSS requires exactly two response-spectrum sources (one X, one Y); got {count}.", // needs-review
+    'workbench.combination.rule-direction-pair': "Bidirectional 0.85 SRSS requires one horizontal direction per source, one X and one Y (they must differ).", // needs-review
     'workbench.combination.name-empty': "The combination name cannot be empty: results are indexed by name.", // needs-review
     'workbench.combination.name-taken': "Case / combination {name} is already taken: combination names share one index with case names in the results, so they must be unique.", // needs-review
     'workbench.combination.kind-unknown': "Combination kind {kind} is not recognised by this program.", // needs-review

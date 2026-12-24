@@ -194,6 +194,7 @@ export const LOAD_CASE_KIND_OPTIONS = [
 export const LOAD_COMBINATION_KIND_OPTIONS = [
   { value: 'fundamental', label: '基本组合' },
   { value: 'characteristic', label: '标准组合' },
+  { value: 'frequent', label: '频遇组合' },
   { value: 'quasi-permanent', label: '准永久组合' },
   { value: 'accidental', label: '偶然组合' },
 ]

@@ -1070,6 +1070,49 @@ test('组合：文档层的 factors 键原样成为 IR 的工况名键，并保�
   ])
 })
 
+test('组合：派生保留 category 与 responseSpectrumRule（不丢字段、非法规则显式失败）', () => {
+  const result = deriveAnalysisModel(
+    frame({
+      ...combined(single(10, '恒载', []), single(11, '风载', [])),
+      loadCombinations: [
+        {
+          name: '频遇地震',
+          kind: 'linear-add',
+          category: 'frequent',
+          responseSpectrumRule: 'srss-0.85',
+          factors: { 恒载: 1.2, 风载: 1.4 },
+        },
+      ],
+    }),
+  )
+  assert.deepEqual(result.model.combinations, [
+    {
+      name: '频遇地震',
+      kind: 'linear-add',
+      category: 'frequent',
+      responseSpectrumRule: 'srss-0.85',
+      factors: { 恒载: 1.2, 风载: 1.4 },
+    },
+  ])
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        frame({
+          ...single(10, '恒载', []),
+          loadCombinations: [
+            {
+              name: '坏规则',
+              kind: 'linear-add',
+              responseSpectrumRule: 'magic' as never,
+              factors: { 恒载: 1 },
+            },
+          ],
+        }),
+      ),
+    /responseSpectrumRule/,
+  )
+})
+
 test('组合：引用不存在的 caseId 时显式失败', () => {
   assert.throws(
     () =>

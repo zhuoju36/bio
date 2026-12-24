@@ -129,8 +129,17 @@
 
 - `kind` 是**数学**种类：`linear-add` / `envelope` / `absolute-add` / `srss`；
   不是规范的“基本 / 标准 / 准永久”分类。
-- `category` 是可选**规范类别**：`fundamental` / `characteristic` / `quasi-permanent` / `other`；
+- `category` 是可选**规范类别**：`fundamental` / `characteristic` / `frequent` / `quasi-permanent` / `other`；
   缺省 = 未分类（不猜 `other`），`clearCategory:true` 可清回未分类。
+- `responseSpectrumRule` 是可选**组合级 RSA 合成规则**（仅含 RSA 来源的 `linear-add` 组合）：
+  `linear-sum-abs`（缺省，`R = Σ|fᵢ|·aᵢ`，保持既有 L1 行为）、`srss`（`R = √Σ(|fᵢ|·aᵢ)²`，
+  每个 RSA 来源必须只含一个方向）或 `srss-0.85`（双向 0.85 SRSS：恰好两个 RSA 来源，
+  一个 X 向、一个 Y 向，`R = max(√(A²+(0.85B)²), √(B²+(0.85A)²))`）。
+  规则只作用于 RSA 幅值半径 `R`，静力 `S` 仍线性叠加并形成 `S ± R` min/max 包络；
+  静力组合 / 非 `linear-add` 写该字段是 error。`clearResponseSpectrumRule:true` 可清回缺省。
+  多方向 RSA 工况的 `combined` 是 L1 幅值和，不能冒充双向 SRSS：请把方向拆成独立 RSA 工况
+  （每工况一个方向）再做 `srss` / `srss-0.85`。
+- `factors` 是“工况名 → 系数”，至少一项；系数必须有限且非零（0 会在结果里静默消失）。
 - `factors` 是“工况名 → 系数”，至少一项；系数必须有限且非零（0 会在结果里静默消失）。
   `linear-add` 引用非线性 / 时程工况是 error（要用 `continuesFrom` 串联）；`srss` 只对模态 / 反应谱有意义。
 - 组合按名字识别，允许改名（旧结果按名字失效）；没有别的实体引用组合，因此删除无引用守卫。

@@ -42,6 +42,7 @@ import {
   CASE_TYPES,
   COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
+  COMBINATION_RESPONSE_SPECTRUM_RULES,
   LOAD_CASE_KINDS,
   STRUCT_MATERIAL_KINDS,
 } from '@building-in-one/bio-struct-analysis'
@@ -1409,6 +1410,13 @@ const COMBINATION_CATEGORY_DESCRIPTION =
   `规范类别（可选，缺省 = 未分类）：${COMBINATION_CATEGORIES.join(' / ')}。` +
   '它与 kind 并列：kind 决定怎么叠加，category 决定按哪一档规范口径出结果。'
 
+const COMBINATION_RESPONSE_SPECTRUM_RULE_DESCRIPTION =
+  `组合级 RSA 合成规则（可选，缺省 = linear-sum-abs）：${COMBINATION_RESPONSE_SPECTRUM_RULES.join(' / ')}。` +
+  '只用于含反应谱来源的 linear-add 组合：linear-sum-abs = Σ|f|·a（旧行为）；' +
+  'srss = √Σ(|f|·a)²（每个 RSA 来源须只含一个方向）；' +
+  'srss-0.85 = 双向 0.85 SRSS，要求恰好两个 RSA 来源（一个 X、一个 Y，均单方向）。' +
+  '多方向 RSA 工况的 combined 是 L1 幅值和，不能冒充双向 SRSS；请把方向拆成独立 RSA 工况。'
+
 function addCombinationTool(deps: StructDefinitionToolDeps): ToolDescriptor {
   return defineTool({
     name: 'struct.add_combination',
@@ -1424,6 +1432,11 @@ function addCombinationTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         type: 'string',
         enum: COMBINATION_CATEGORIES,
         description: COMBINATION_CATEGORY_DESCRIPTION,
+      },
+      responseSpectrumRule: {
+        type: 'string',
+        enum: COMBINATION_RESPONSE_SPECTRUM_RULES,
+        description: COMBINATION_RESPONSE_SPECTRUM_RULE_DESCRIPTION,
       },
       factors: COMBINATION_FACTORS_PARAM,
     },
@@ -1441,6 +1454,9 @@ function addCombinationTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         name: args.name,
         kind: args.kind,
         ...(args.category === undefined ? {} : { category: args.category }),
+        ...(args.responseSpectrumRule === undefined
+          ? {}
+          : { responseSpectrumRule: args.responseSpectrumRule }),
         factors: args.factors,
       }
       const payload = { action: 'create', combination }
@@ -1488,6 +1504,16 @@ function updateCombinationTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         type: 'boolean',
         description: 'true = 清除规范化类别（回到未分类）；与 category 同时给出时以 category 为准',
       },
+      responseSpectrumRule: {
+        type: 'string',
+        enum: COMBINATION_RESPONSE_SPECTRUM_RULES,
+        description: COMBINATION_RESPONSE_SPECTRUM_RULE_DESCRIPTION + ' 省略保持原值。',
+      },
+      clearResponseSpectrumRule: {
+        type: 'boolean',
+        description:
+          'true = 清除 responseSpectrumRule（回到缺省 linear-sum-abs）；与 responseSpectrumRule 同时给出时以 responseSpectrumRule 为准',
+      },
       factors: {
         type: 'object',
         properties: {},
@@ -1524,6 +1550,14 @@ function updateCombinationTool(deps: StructDefinitionToolDeps): ToolDescriptor {
           } else if (args.clearCategory !== true && existing.category !== undefined) {
             combination.category = existing.category
           }
+          if (args.responseSpectrumRule !== undefined) {
+            combination.responseSpectrumRule = args.responseSpectrumRule
+          } else if (
+            args.clearResponseSpectrumRule !== true &&
+            existing.responseSpectrumRule !== undefined
+          ) {
+            combination.responseSpectrumRule = existing.responseSpectrumRule
+          }
           return combinationRequest(analysis, {
             action: 'update',
             combinationName: args.combinationName,
@@ -1537,7 +1571,10 @@ function updateCombinationTool(deps: StructDefinitionToolDeps): ToolDescriptor {
       const stale = resultStaleOf(analysis)
       const fields = Object.keys(args).filter(
         (key) =>
-          key !== 'combinationName' && key !== 'name' && key !== 'clearCategory',
+          key !== 'combinationName' &&
+          key !== 'name' &&
+          key !== 'clearCategory' &&
+          key !== 'clearResponseSpectrumRule',
       )
       return {
         combinationName: value.combinationName,
@@ -2100,6 +2137,9 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
                 name: combination.name,
                 kind: combination.kind,
                 ...(combination.category === undefined ? {} : { category: combination.category }),
+                ...(combination.responseSpectrumRule === undefined
+                  ? {}
+                  : { responseSpectrumRule: combination.responseSpectrumRule }),
                 factors: { ...combination.factors },
               })),
             }

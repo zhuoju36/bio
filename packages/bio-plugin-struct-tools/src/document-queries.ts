@@ -201,6 +201,9 @@ export function sampleDocument(
           name: typeof combination?.name === 'string' ? combination.name : '',
           kind: typeof combination?.kind === 'string' ? combination.kind : '?',
           ...(typeof combination?.category === 'string' ? { category: combination.category } : {}),
+          ...(typeof combination?.responseSpectrumRule === 'string'
+            ? { responseSpectrumRule: combination.responseSpectrumRule }
+            : {}),
           factorCount:
             combination?.factors !== null &&
             combination?.factors !== undefined &&
@@ -284,6 +287,7 @@ export interface DocumentStats {
   readonly combinations: {
     readonly byKind: Readonly<Record<string, number>>
     readonly byCategory: Readonly<Record<string, number>>
+    readonly byResponseSpectrumRule: Readonly<Record<string, number>>
     readonly duplicateNames: readonly string[]
     readonly missingCaseRefs: number
     readonly factorRange: { readonly min: number; readonly max: number } | null
@@ -509,10 +513,14 @@ export function statsDocument(
   let maxFactor: number | null = null
   const combinationKinds: string[] = []
   const combinationCategories: string[] = []
+  const combinationRules: string[] = []
   for (const combination of combinations) {
     if (combination === null || typeof combination !== 'object') continue
     combinationKinds.push(typeof combination.kind === 'string' ? combination.kind : '?')
     if (typeof combination.category === 'string') combinationCategories.push(combination.category)
+    if (typeof combination.responseSpectrumRule === 'string') {
+      combinationRules.push(combination.responseSpectrumRule)
+    }
     const factors = combination.factors
     if (factors === null || factors === undefined || typeof factors !== 'object' || Array.isArray(factors)) continue
     for (const [caseName, rawFactor] of Object.entries(factors)) {
@@ -561,6 +569,7 @@ export function statsDocument(
     combinations: {
       byKind: countBy(combinationKinds),
       byCategory: countBy(combinationCategories),
+      byResponseSpectrumRule: countBy(combinationRules),
       duplicateNames: duplicateNamesOf(
         combinations.map((item) => (typeof item?.name === 'string' ? item.name : '')),
       ),

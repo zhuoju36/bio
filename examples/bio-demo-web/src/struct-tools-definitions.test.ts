@@ -843,6 +843,122 @@ test('组合：新增 → 补丁更新（改名 / 系数 / 规范类别）→ �
   assert.ok(documentOf(harness).loadCombinations.some((item) => item.name === '基本组合2'))
 })
 
+test('B-09 组合工具：schema 带 frequent 与 responseSpectrumRule；可保存 / 更新 / 清除规则', async () => {
+  const plain = createHarness()
+  const addSchema = toolNamed(plain, 'struct.add_combination').parameters as Record<
+    string,
+    { enum?: readonly string[] }
+  >
+  assert.ok(addSchema['category']?.enum?.includes('frequent'), 'category 枚举自动包含 frequent')
+  assert.deepEqual(addSchema['responseSpectrumRule']?.enum, [
+    'linear-sum-abs',
+    'srss',
+    'srss-0.85',
+  ])
+  const updateSchema = toolNamed(plain, 'struct.update_combination').parameters as Record<
+    string,
+    { enum?: readonly string[] }
+  >
+  assert.deepEqual(updateSchema['responseSpectrumRule']?.enum, [
+    'linear-sum-abs',
+    'srss',
+    'srss-0.85',
+  ])
+
+  // 无 RSA 来源却写规则：工具透传到写入口后被拒绝，且不记历史。
+  const rejected = await call(plain, 'struct.add_combination', {
+    name: '纯静力带规则',
+    kind: 'linear-add',
+    responseSpectrumRule: 'srss',
+    factors: { 恒载: 1 },
+  })
+  assert.equal(rejected.ok, false)
+  assert.equal(undoSteps(plain), 0)
+
+  const base = baseDocument()
+  const rsaCase = (name: string, dir: 0 | 1) => ({
+    name,
+    type: 'response-spectrum' as const,
+    spec: {
+      type: 'response-spectrum' as const,
+      modalCase: '模态',
+      spectrumId: 11,
+      combination: 'srss' as const,
+      damping: 0.05,
+      directions: [{ dir }],
+    },
+  })
+  const withRsa: ProjectDocumentV8 = {
+    ...base,
+    nextId: 20,
+    responseSpectra: [
+      {
+        id: 11,
+        name: '测试谱',
+        points: [
+          { period: 0.1, value: 1 },
+          { period: 2, value: 0.5 },
+        ],
+        damping: 0.05,
+        unit: 'm/s²',
+      },
+    ],
+    loadCases: [
+      ...base.loadCases,
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+      },
+      rsaCase('谱X', 0),
+      rsaCase('谱X2', 0),
+      rsaCase('谱Y', 1),
+    ],
+  }
+  const harness = createHarness(withRsa)
+  const created = await call(harness, 'struct.add_combination', {
+    name: '双向地震',
+    kind: 'linear-add',
+    category: 'frequent',
+    responseSpectrumRule: 'srss-0.85',
+    factors: { 谱X: 1.4, 谱Y: 1.19 },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const stored = () =>
+    documentOf(harness).loadCombinations.find((item) => item.name === '双向地震')
+  assert.equal(stored()?.category, 'frequent')
+  assert.equal(stored()?.responseSpectrumRule, 'srss-0.85')
+  assert.equal(undoSteps(harness), 1)
+
+  const updated = await call(harness, 'struct.update_combination', {
+    combinationName: '双向地震',
+    responseSpectrumRule: 'srss',
+  })
+  assert.equal(updated.ok, true)
+  assert.equal(stored()?.responseSpectrumRule, 'srss')
+  assert.equal(stored()?.category, 'frequent', '未给的 category / 规则保持原值')
+  assert.equal(undoSteps(harness), 2)
+
+  const cleared = await call(harness, 'struct.update_combination', {
+    combinationName: '双向地震',
+    clearResponseSpectrumRule: true,
+  })
+  assert.equal(cleared.ok, true)
+  assert.equal(stored()?.responseSpectrumRule, undefined)
+  assert.equal(undoSteps(harness), 3)
+
+  // 同向的两个 X 来源：0.85 拒绝。
+  const sameDirection = await call(harness, 'struct.add_combination', {
+    name: '同向双向',
+    kind: 'linear-add',
+    responseSpectrumRule: 'srss-0.85',
+    factors: { 谱X: 1, 谱X2: 1 },
+  })
+  assert.equal(sameDirection.ok, false)
+  if (!sameDirection.ok) assert.match(sameDirection.error, /不能同向|一个 X 向、一个 Y 向/)
+})
+
 test('组合：非法 kind / 空 factors / 悬空工况引用被拒绝，不记历史', async () => {
   const harness = createHarness()
   const badKind = await call(harness, 'struct.add_combination', {

@@ -21,6 +21,10 @@ import { CASE_TYPE_LABELS } from './case-graph.ts'
 // 构件级能力边界（端部释放 / beta / offsets）必须按**实际求解路径**判，
 // 不能笼统地按"工况 type 是 nonlinear-static"一刀切。
 import { caseAnalysisType } from './model.ts'
+import {
+  documentResponseSpectrumCaseDirections,
+  responseSpectrumRuleIssues,
+} from './combination-response-spectrum-rule.ts'
 import type { AnalysisCase } from './model.ts'
 
 import {
@@ -28,6 +32,7 @@ import {
   COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
   isCombinationCategory,
+  isCombinationResponseSpectrumRule,
   CONVENTIONS,
   DEFAULT_SURFACE_BEHAVIOR,
   DISPLACEMENT_COMPONENT_KEYS,
@@ -4920,7 +4925,22 @@ function checkLoadCasesCombinationsAndGravity<
         'combination-category-unknown',
         `${label} 的规范类别 ${describeValue(category)} 不被本程序识别；` +
           `可用值：${COMBINATION_CATEGORIES.join(' / ')}（或省略表示未分类）。` +
-          '规范类别与叠加方式是两件事：前者是"基本/标准/准永久"，后者是"怎么相加"。',
+          '规范类别与叠加方式是两件事：前者是"基本/标准/频遇/准永久/其它"，后者是"怎么相加"。',
+        'error',
+        subject,
+      )
+    }
+
+    const responseSpectrumRule: unknown = combination.responseSpectrumRule
+    if (
+      responseSpectrumRule !== undefined &&
+      !isCombinationResponseSpectrumRule(responseSpectrumRule)
+    ) {
+      add(
+        'combination-response-spectrum-rule-unknown',
+        `${label} 的 responseSpectrumRule=${describeValue(responseSpectrumRule)} 不被本程序识别；` +
+          '可用值：linear-sum-abs（缺省，L1 幅值和）/ srss / srss-0.85（双向 0.85 SRSS，' +
+          '要求恰好两个单水平方向 RSA 来源）。省略即保持既有 L1 行为。',
         'error',
         subject,
       )
@@ -5011,6 +5031,32 @@ function checkLoadCasesCombinationsAndGravity<
           'error',
           subject,
         )
+      }
+    }
+
+    // 组合级 RSA 合成规则：枚举已在上方报过；其余（kind / 无 RSA / 0.85 的
+    // 来源数与方向）用共享判定，与 IR 校验、store 写入口和运行时同口径。
+    if (
+      responseSpectrumRule === undefined ||
+      isCombinationResponseSpectrumRule(responseSpectrumRule)
+    ) {
+      const spectrumSources = entries.flatMap(([caseName]) => {
+        const referenced = caseByName.get(caseName)
+        if (referenced === undefined || referenced.type !== 'response-spectrum') return []
+        return [
+          {
+            name: caseName,
+            directions: documentResponseSpectrumCaseDirections(referenced.spec),
+          },
+        ]
+      })
+      for (const issue of responseSpectrumRuleIssues(
+        combinationName,
+        combination.kind,
+        responseSpectrumRule,
+        spectrumSources,
+      )) {
+        add(issue.code, issue.message, 'error', subject)
       }
     }
   }

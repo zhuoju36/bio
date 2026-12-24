@@ -15,7 +15,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  COMBINATION_CATEGORY_OPTIONS,
   COMBINATION_DIALOG_ID,
+  COMBINATION_RESPONSE_SPECTRUM_RULE_OPTIONS,
   blankCombinationDraft,
   buildCombinationDefinition,
   combinationDraftErrors,
@@ -276,6 +278,140 @@ test('校验：空分项 / 系数 0 / 工况不存在 / 名称重复都报错', 
     ).message,
     /已被占用/,
   )
+})
+
+/** 带反应谱工况的文档：用于 B-09 的来源方向判定。 */
+function documentWithRsaCases() {
+  const base = v4Document()
+  const rsa = (name, dirs) => ({
+    name,
+    type: 'response-spectrum',
+    spec: {
+      type: 'response-spectrum',
+      modalCase: '模态',
+      combination: 'srss',
+      damping: 0.05,
+      directions: dirs.map((dir) => ({ dir })),
+    },
+  })
+  return v4Document({
+    loadCases: [
+      ...base.loadCases,
+      rsa('谱X', [0]),
+      rsa('谱X2', [0]),
+      rsa('谱Y', [1]),
+      rsa('谱XY', [0, 1]),
+    ],
+  })
+}
+
+test('B-09：responseSpectrumRule / frequent 写入组合定义并保存；0.85 方向不满足就地报错', async () => {
+  const document = documentWithRsaCases()
+  const draft = blankCombinationDraft({
+    name: '双向地震',
+    kind: 'linear-add',
+    category: 'frequent',
+    responseSpectrumRule: 'srss-0.85',
+    factors: [
+      { caseName: '谱X', factor: '1.4' },
+      { caseName: '谱Y', factor: '1.19' },
+    ],
+  })
+  assert.ok(
+    COMBINATION_CATEGORY_OPTIONS.some((option) => option.value === 'frequent'),
+    '规范类别下拉必须有频遇组合',
+  )
+  assert.deepEqual(
+    COMBINATION_RESPONSE_SPECTRUM_RULE_OPTIONS.map((option) => option.value),
+    ['', 'linear-sum-abs', 'srss', 'srss-0.85'],
+  )
+  assert.deepEqual(combinationDraftErrors(draft, document), [])
+  assert.deepEqual(buildCombinationDefinition(draft), {
+    name: '双向地震',
+    kind: 'linear-add',
+    category: 'frequent',
+    responseSpectrumRule: 'srss-0.85',
+    factors: { 谱X: 1.4, 谱Y: 1.19 },
+  })
+
+  // 多方向 RSA 工况（combined 是 L1 幅值和）不能冒充 srss / 0.85 的来源。
+  const multi = blankCombinationDraft({
+    name: '多方向',
+    kind: 'linear-add',
+    responseSpectrumRule: 'srss',
+    factors: [{ caseName: '谱XY', factor: '1' }],
+  })
+  assert.match(
+    combinationDraftErrors(multi, document).find((error) => error.field === 'responseSpectrumRule')
+      ?.message ?? '',
+    /多个方向|拆成独立/,
+  )
+  const sameDirection = blankCombinationDraft({
+    name: '同向',
+    kind: 'linear-add',
+    responseSpectrumRule: 'srss-0.85',
+    factors: [
+      { caseName: '谱X', factor: '1.4' },
+      { caseName: '谱X2', factor: '1.19' },
+    ],
+  })
+  assert.match(
+    combinationDraftErrors(sameDirection, document).find(
+      (error) => error.field === 'responseSpectrumRule',
+    )?.message ?? '',
+    /不能同向|一个 X/,
+  )
+  const noRsa = blankCombinationDraft({
+    name: '纯静力',
+    kind: 'linear-add',
+    responseSpectrumRule: 'srss',
+    factors: [{ caseName: '恒载', factor: '1' }],
+  })
+  assert.match(
+    combinationDraftErrors(noRsa, document).find((error) => error.field === 'responseSpectrumRule')
+      ?.message ?? '',
+    /没有反应谱工况/,
+  )
+
+  const doc = createStubDocument()
+  const source = createSource(document)
+  const { api, host } = makeApi(doc, source)
+  openCombinationDialog(api, { source })
+  const record = host.last()
+  byClass(record.root, 'combination-name').value = '双向地震'
+  byClass(record.root, 'combination-name').dispatch('input')
+  const category = byClass(record.root, 'combination-category')
+  category.value = 'frequent'
+  category.dispatch('change')
+  const rule = byClass(record.root, 'combination-response-spectrum-rule')
+  rule.value = 'srss-0.85'
+  rule.dispatch('change')
+  byClass(record.root, 'combination-add').dispatch('click')
+  const xSelect = byClass(record.root, 'combination-factor-case-0')
+  xSelect.value = '谱X'
+  xSelect.dispatch('change')
+  const xFactor = byClass(record.root, 'combination-factor-value-0')
+  xFactor.value = '1.4'
+  xFactor.dispatch('input')
+  byClass(record.root, 'combination-add').dispatch('click')
+  const ySelect = byClass(record.root, 'combination-factor-case-1')
+  ySelect.value = '谱Y'
+  ySelect.dispatch('change')
+  const yFactor = byClass(record.root, 'combination-factor-value-1')
+  yFactor.value = '1.19'
+  yFactor.dispatch('input')
+  byClass(record.footer, 'combination-ok').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.saveCombination[0], {
+    action: 'create',
+    combination: {
+      name: '双向地震',
+      kind: 'linear-add',
+      category: 'frequent',
+      responseSpectrumRule: 'srss-0.85',
+      factors: { 谱X: 1.4, 谱Y: 1.19 },
+    },
+  })
 })
 
 /* ─────────────────────────── 对话框 ─────────────────────────── */

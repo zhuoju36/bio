@@ -280,3 +280,50 @@ test('失败：畸形输入（非对象 / 缺 factors）逐条报问题，不抛
     /definitions\[0\] 必须是荷载组合对象[\s\S]*definitions\[1\]\.factors 必须是/,
   )
 })
+
+/* ───────────── B-09：频遇类别与组合级 RSA 合成规则 ───────────── */
+
+test('B-09：frequent 类别可写入；无 RSA 来源却写 responseSpectrumRule 被拒绝', () => {
+  const store = StructModelStore.from(baseDocument())
+  store.addCombination({
+    name: '频遇组合',
+    kind: 'linear-add',
+    category: 'frequent',
+    factors: { 恒载: 1.3, 活载: 1.5 },
+  })
+  assert.equal(store.getCombination('频遇组合')?.category, 'frequent')
+
+  assert.throws(
+    () =>
+      store.addCombination({
+        name: '纯静力带规则',
+        kind: 'linear-add',
+        responseSpectrumRule: 'srss',
+        factors: { 恒载: 1 },
+      }),
+    /没有反应谱来源|RSA/,
+  )
+  assert.throws(
+    () =>
+      store.addCombination({
+        name: '坏规则',
+        kind: 'linear-add',
+        responseSpectrumRule: 'magic' as never,
+        factors: { 恒载: 1 },
+      }),
+    /不被本程序识别|可用值/,
+  )
+  assert.throws(
+    () =>
+      store.addCombinations([
+        {
+          name: '批量坏规则',
+          kind: 'linear-add',
+          responseSpectrumRule: 'magic' as never,
+          factors: { 恒载: 1 },
+        },
+      ]),
+    /批量新建荷载组合被拒绝/,
+  )
+  assert.equal(store.getCombination('批量坏规则'), undefined, '批量入口同样整批拒绝')
+})

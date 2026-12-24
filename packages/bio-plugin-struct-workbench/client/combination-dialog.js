@@ -66,9 +66,25 @@ export const COMBINATION_CATEGORY_OPTIONS = Object.freeze([
   { value: '', get label() { return t('workbench.combination.category.uncategorized') } },
   { value: 'fundamental', get label() { return t('workbench.fundamental') } },
   { value: 'characteristic', get label() { return t('workbench.characteristic') } },
+  { value: 'frequent', get label() { return t('workbench.frequent') } },
   { value: 'quasi-permanent', get label() { return t('workbench.quasi-permanent') } },
   { value: 'other', get label() { return t('workbench.combination.category.other') } },
 ])
+
+/** 组合级 RSA 合成规则（`DocumentLoadCombination.responseSpectrumRule`）。`''` = 未声明（缺省 L1）。 */
+export const COMBINATION_RESPONSE_SPECTRUM_RULE_OPTIONS = Object.freeze([
+  { value: '', get label() { return t('workbench.combination.rule.default') } },
+  { value: 'linear-sum-abs', get label() { return t('workbench.combination.rule.linear-sum-abs') } },
+  { value: 'srss', get label() { return t('workbench.combination.rule.srss') } },
+  { value: 'srss-0.85', get label() { return t('workbench.combination.rule.srss-0.85') } },
+])
+
+/** 反应谱合成规则显示名（用于校验与列表）。 */
+export const COMBINATION_RESPONSE_SPECTRUM_RULE_LABELS = Object.freeze({
+  get 'linear-sum-abs'() { return t('workbench.combination.rule.linear-sum-abs') },
+  get srss() { return t('workbench.combination.rule.srss') },
+  get 'srss-0.85'() { return t('workbench.combination.rule.srss-0.85') },
+})
 
 /** 组合种类显示名（与已移除的右栏荷载面板的旧 v3 标签不是一回事：这里只认 v4 数学种类）。 */
 export const COMBINATION_KIND_LABELS = Object.freeze({
@@ -82,6 +98,7 @@ export const COMBINATION_KIND_LABELS = Object.freeze({
 export const COMBINATION_CATEGORY_LABELS = Object.freeze({
   get fundamental() { return t('workbench.fundamental') },
   get characteristic() { return t('workbench.characteristic') },
+  get frequent() { return t('workbench.frequent') },
   get 'quasi-permanent'() { return t('workbench.quasi-permanent') },
   get other() { return t('workbench.combination.category.other') },
 })
@@ -93,6 +110,8 @@ export function blankCombinationDraft(overrides = {}) {
     kind: 'linear-add',
     /** `''` = 未分类（文档里不写 category）。 */
     category: '',
+    /** `''` = 未声明 responseSpectrumRule（文档里不写该字段 = 缺省 L1）。 */
+    responseSpectrumRule: '',
     /** `[{ caseName, factor }]`；factor 是字符串。 */
     factors: [],
     ...overrides,
@@ -112,6 +131,8 @@ export function draftFromCombination(combination) {
     name: typeof combination?.name === 'string' ? combination.name : '',
     kind: typeof combination?.kind === 'string' ? combination.kind : 'linear-add',
     category: typeof combination?.category === 'string' ? combination.category : '',
+    responseSpectrumRule:
+      typeof combination?.responseSpectrumRule === 'string' ? combination.responseSpectrumRule : '',
     factors: rows,
   })
 }
@@ -125,6 +146,20 @@ function casesByName(document) {
     if (typeof loadCase.name === 'string' && loadCase.name !== '') map.set(loadCase.name, loadCase)
   }
   return map
+}
+
+/** 文档层 RSA 工况的方向表：缺省 directions = 仅 X（与派生同口径）。 */
+function caseDirections(loadCase) {
+  const spec = loadCase?.spec
+  if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) return []
+  if (!Object.hasOwn(spec, 'directions') || spec.directions === undefined) return [0]
+  if (!Array.isArray(spec.directions)) return []
+  const dirs = []
+  for (const entry of spec.directions) {
+    const dir = entry?.dir
+    if (dir === 0 || dir === 1 || dir === 2) dirs.push(dir)
+  }
+  return dirs
 }
 
 /** 有限数解析（空串 / 非数 → `undefined`）。 */
@@ -169,6 +204,16 @@ export function combinationDraftErrors(draft, document, options = {}) {
     push(
       'category',
       t('workbench.combination.category-unknown', { category: JSON.stringify(category) }),
+    )
+  }
+  const responseSpectrumRule = draft?.responseSpectrumRule
+  const ruleDeclared = responseSpectrumRule !== '' && responseSpectrumRule !== undefined
+  const ruleValid =
+    !ruleDeclared || Object.hasOwn(COMBINATION_RESPONSE_SPECTRUM_RULE_LABELS, responseSpectrumRule)
+  if (ruleDeclared && !ruleValid) {
+    push(
+      'responseSpectrumRule',
+      t('workbench.combination.rule-unknown', { rule: JSON.stringify(responseSpectrumRule) }),
     )
   }
 
@@ -250,6 +295,70 @@ export function combinationDraftErrors(draft, document, options = {}) {
       )
     }
   }
+
+  // 组合级 RSA 合成规则：只用于含 RSA 的 linear-add；srss 要求来源单方向，
+  // srss-0.85 还要求恰好两个来源、一个 X 一个 Y。与文档校验同口径。
+  if (ruleDeclared && ruleValid) {
+    if (kind !== 'linear-add') {
+      push(
+        'responseSpectrumRule',
+        t('workbench.combination.rule-not-linear-add', { rule: String(responseSpectrumRule) }),
+      )
+    }
+    const rsaCases = []
+    const seenRsa = new Set()
+    for (const row of rows) {
+      const caseName = String(row?.caseName ?? '').trim()
+      if (seenRsa.has(caseName)) continue
+      const referenced = known.get(caseName)
+      if (referenced?.type === 'response-spectrum') {
+        seenRsa.add(caseName)
+        rsaCases.push({ caseName, directions: caseDirections(referenced) })
+      }
+    }
+    if (rsaCases.length === 0) {
+      push(
+        'responseSpectrumRule',
+        t('workbench.combination.rule-without-response-spectrum', {
+          rule: String(responseSpectrumRule),
+        }),
+      )
+    }
+    if (kind === 'linear-add' && rsaCases.length > 0) {
+      if (responseSpectrumRule === 'srss' || responseSpectrumRule === 'srss-0.85') {
+        for (const rsaCase of rsaCases) {
+          if (rsaCase.directions.length !== 1) {
+            push(
+              'responseSpectrumRule',
+              t('workbench.combination.rule-direction-single', {
+                rule: String(responseSpectrumRule),
+                case: JSON.stringify(rsaCase.caseName),
+              }),
+            )
+          }
+        }
+      }
+      if (responseSpectrumRule === 'srss-0.85') {
+        if (rsaCases.length !== 2) {
+          push(
+            'responseSpectrumRule',
+            t('workbench.combination.rule-source-count', { count: String(rsaCases.length) }),
+          )
+        } else {
+          const dirs = rsaCases.map((rsaCase) => rsaCase.directions)
+          if (dirs.every((item) => item.length === 1)) {
+            const pair = dirs.map((item) => item[0])
+            if (!pair.every((dir) => dir === 0 || dir === 1) || pair[0] === pair[1]) {
+              push(
+                'responseSpectrumRule',
+                t('workbench.combination.rule-direction-pair'),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
   return errors
 }
 
@@ -267,6 +376,9 @@ export function buildCombinationDefinition(draft) {
     name: String(draft.name ?? '').trim(),
     kind: draft.kind,
     ...(draft.category === '' || draft.category === undefined ? {} : { category: draft.category }),
+    ...(draft.responseSpectrumRule === '' || draft.responseSpectrumRule === undefined
+      ? {}
+      : { responseSpectrumRule: draft.responseSpectrumRule }),
     factors,
   }
 }
@@ -364,6 +476,14 @@ export function openCombinationDialog(api, options = {}) {
     })),
     value: draft.category,
   })
+  const responseSpectrumRuleSelect = kit.select({
+    className: 'combination-response-spectrum-rule',
+    options: COMBINATION_RESPONSE_SPECTRUM_RULE_OPTIONS.map((option) => ({
+      value: option.value,
+      label: option.label,
+    })),
+    value: draft.responseSpectrumRule,
+  })
   root.append(
     kit.field({ label: t('workbench.name'), control: nameInput, row: true }).element,
     kit.field({
@@ -374,6 +494,11 @@ export function openCombinationDialog(api, options = {}) {
     kit.field({
       label: t('workbench.combination.dialog.category'),
       control: categorySelect,
+      row: true,
+    }).element,
+    kit.field({
+      label: t('workbench.combination.dialog.rule'),
+      control: responseSpectrumRuleSelect,
       row: true,
     }).element,
   )
@@ -558,6 +683,7 @@ export function openCombinationDialog(api, options = {}) {
     nameInput.setValue('')
     kindSelect.setValue('linear-add')
     categorySelect.setValue('')
+    responseSpectrumRuleSelect.setValue('')
     renderFactors()
     renderList()
     refresh()
@@ -581,6 +707,7 @@ export function openCombinationDialog(api, options = {}) {
     nameInput.setValue(draft.name)
     kindSelect.setValue(draft.kind)
     categorySelect.setValue(draft.category)
+    responseSpectrumRuleSelect.setValue(draft.responseSpectrumRule)
     renderFactors()
     renderList()
     refresh()
@@ -592,6 +719,7 @@ export function openCombinationDialog(api, options = {}) {
       name: nameInput.value,
       kind: kindSelect.value,
       category: categorySelect.value,
+      responseSpectrumRule: responseSpectrumRuleSelect.value,
     }
   }
 
@@ -676,6 +804,7 @@ export function openCombinationDialog(api, options = {}) {
     nameInput.setInvalid(messageOfField.has('name'))
     kindSelect.setInvalid(messageOfField.has('kind'))
     categorySelect.setInvalid(messageOfField.has('category'))
+    responseSpectrumRuleSelect.setInvalid(messageOfField.has('responseSpectrumRule'))
     for (const [field, controls] of invalidTargets) {
       if (!messageOfField.has(field)) continue
       for (const control of controls) control.setInvalid(true)
@@ -703,6 +832,11 @@ export function openCombinationDialog(api, options = {}) {
   })
   categorySelect.native.addEventListener('change', () => {
     draft.category = categorySelect.value
+    dirty = true
+    refresh()
+  })
+  responseSpectrumRuleSelect.native.addEventListener('change', () => {
+    draft.responseSpectrumRule = responseSpectrumRuleSelect.value
     dirty = true
     refresh()
   })
@@ -753,6 +887,7 @@ export function openCombinationDialog(api, options = {}) {
     nameInput.setValue(draft.name)
     kindSelect.setValue(draft.kind)
     categorySelect.setValue(draft.category)
+    responseSpectrumRuleSelect.setValue(draft.responseSpectrumRule)
     renderFactors()
     renderList()
     refresh()
@@ -847,6 +982,7 @@ export function openCombinationDialog(api, options = {}) {
           nameInput.setValue(draft.name)
           kindSelect.setValue(draft.kind)
           categorySelect.setValue(draft.category)
+          responseSpectrumRuleSelect.setValue(draft.responseSpectrumRule)
         } else if (editingName !== undefined) {
           // 当前组合被外部删掉了：退回新建状态，不把旧草稿说成仍存在。
           editingName = undefined
@@ -854,6 +990,7 @@ export function openCombinationDialog(api, options = {}) {
           nameInput.setValue(draft.name)
           kindSelect.setValue(draft.kind)
           categorySelect.setValue(draft.category)
+          responseSpectrumRuleSelect.setValue(draft.responseSpectrumRule)
         }
       }
       renderFactors()

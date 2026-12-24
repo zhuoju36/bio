@@ -46,6 +46,12 @@
  */
 
 import type { DocumentLoadCombination } from './document.ts'
+import {
+  COMBINATION_RESPONSE_SPECTRUM_RULES,
+  isCombinationResponseSpectrumRule,
+  type CombinationResponseSpectrumRule,
+} from './document.ts'
+import { responseSpectrumRuleIssues } from './combination-response-spectrum-rule.ts'
 import type {
   CaseResult,
   ElementEndDisplacements,
@@ -77,9 +83,21 @@ function ownEntry<T>(record: Readonly<Record<string, T>>, name: string): T | und
  *         （说明结果不是同一模型的同一次求解）。
  */
 export function combineCaseResults(
-  combination: Pick<DocumentLoadCombination, 'name' | 'kind' | 'factors'>,
+  combination: Pick<
+    DocumentLoadCombination,
+    'name' | 'kind' | 'factors' | 'responseSpectrumRule'
+  >,
   results: Readonly<Record<string, CaseResult>>,
 ): CaseResult {
+  // responseSpectrumRule 只定义在含 RSA 的 linear-add 组合上；静力组合若带着
+  // 它走到这里（绕过文档校验），显式拒绝而不是静默忽略。
+  if (combination.responseSpectrumRule !== undefined) {
+    throw new Error(
+      `组合「${combination.name}」声明了 responseSpectrumRule=${String(combination.responseSpectrumRule)}，` +
+        '但这里没有反应谱来源：该规则只用于含 RSA 的 linear-add 组合（min = S ± R）；' +
+        '纯静力组合请删除该字段。',
+    )
+  }
   const entries = Object.entries(combination.factors)
   if (entries.length === 0) {
     throw new Error(
@@ -520,6 +538,172 @@ function envelopeTriple(
   return { min, max, governing }
 }
 
+/** 组合级 RSA 幅值半径的合成规则；缺省与旧结果一致 = L1 幅值和。 */
+function responseSpectrumRuleOf(
+  combination: Pick<DocumentLoadCombination, 'name' | 'kind' | 'factors' | 'responseSpectrumRule'>,
+): CombinationResponseSpectrumRule | undefined {
+  const raw: unknown = combination.responseSpectrumRule
+  if (raw === undefined) return undefined
+  if (!isCombinationResponseSpectrumRule(raw)) {
+    throw new Error(
+      `组合「${combination.name}」的 responseSpectrumRule=${String(raw)} 不被本程序识别；` +
+        `可用值：${COMBINATION_RESPONSE_SPECTRUM_RULES.join(' / ')}（省略 = linear-sum-abs）。`,
+    )
+  }
+  return raw
+}
+
+/** 从 RSA 结果里读方向：优先 byDirection，旧结果退回 directionalFactors。 */
+function responseSpectrumOutcomeDirections(spectrum: SpectrumOutcome): readonly number[] {
+  const byDirection = Array.isArray(spectrum.byDirection) ? spectrum.byDirection : []
+  if (byDirection.length > 0) {
+    return byDirection
+      .map((entry) => entry.dir)
+      .filter((dir): dir is 0 | 1 | 2 => dir === 0 || dir === 1 || dir === 2)
+  }
+  const directionalFactors = Array.isArray(spectrum.directionalFactors)
+    ? spectrum.directionalFactors
+    : []
+  if (directionalFactors.length > 0) {
+    return directionalFactors
+      .map((entry) => entry.dir)
+      .filter((dir): dir is 0 | 1 | 2 => dir === 0 || dir === 1 || dir === 2)
+  }
+  return []
+}
+
+interface ResponseSpectrumRadiusEntry {
+  readonly name: string
+  readonly factor: number
+  readonly directions: readonly number[]
+}
+
+/**
+ * 逐量（位移 / 反力 / 端力）累计 RSA 来源的幅值贡献，再按组合级规则合成半径。
+ *
+ * 三套量共用同一个累加器与同一套规则，避免"位移按 SRSS、反力按 L1"这类
+ * 静默分叉；缺项由调用方在覆盖不完整时整量省略，本类只在数据齐全时合成。
+ */
+class ResponseSpectrumRadiusAccumulator {
+  readonly #rule: CombinationResponseSpectrumRule
+  readonly #combinationName: string
+  readonly #entries: readonly ResponseSpectrumRadiusEntry[]
+  readonly #contributions = new Map<string, Float64Array>()
+  #size: number | undefined
+
+  constructor(
+    rule: CombinationResponseSpectrumRule,
+    combinationName: string,
+    entries: readonly ResponseSpectrumRadiusEntry[],
+  ) {
+    this.#rule = rule
+    this.#combinationName = combinationName
+    this.#entries = entries
+  }
+
+  /** 已收到的最长 / 首份幅值长度；`undefined` = 还没有任何可用来源。 */
+  get size(): number | undefined {
+    return this.#size
+  }
+
+  add(name: string, values: Float64Array, label: string): void {
+    const entry = this.#entries.find((candidate) => candidate.name === name)
+    if (entry === undefined) {
+      throw new Error(
+        `组合「${this.#combinationName}」的 RSA 来源「${name}」不在组合分项清单里：内部状态不一致。`,
+      )
+    }
+    if (this.#size === undefined) {
+      this.#size = values.length
+    } else if (values.length !== this.#size) {
+      throw new Error(
+        `反应谱工况「${name}」的${label}长度 ${values.length} 与其它 RSA 来源的 ` +
+          `${this.#size} 不一致：无法按分量合成。`,
+      )
+    }
+    const scale = Math.abs(entry.factor)
+    const contribution = new Float64Array(values.length)
+    for (let index = 0; index < values.length; index++) {
+      contribution[index] = scale * (values[index] ?? 0)
+    }
+    this.#contributions.set(name, contribution)
+  }
+
+  /**
+   * 按规则把各来源的 `|f_i|·a_i` 合成半径。
+   *
+   * `linear-sum-abs` 与旧实现同一累加顺序（逐来源 `+`），保证缺省组合数值
+   * 逐位不变；`srss` 对平方和开方；`srss-0.85` 按规范取两式较大者。
+   */
+  finalize(): Float64Array {
+    if (this.#size === undefined) {
+      throw new Error(
+        `组合「${this.#combinationName}」没有可用的 RSA 幅值：无法合成半径。`,
+      )
+    }
+    const size = this.#size
+    if (this.#rule === 'srss-0.85') {
+      const axis = (dir: 0 | 1): ResponseSpectrumRadiusEntry | undefined =>
+        this.#entries.find(
+          (entry) => entry.directions.length === 1 && entry.directions[0] === dir,
+        )
+      const xEntry = axis(0)
+      const yEntry = axis(1)
+      const xContribution = xEntry === undefined ? undefined : this.#contributions.get(xEntry.name)
+      const yContribution = yEntry === undefined ? undefined : this.#contributions.get(yEntry.name)
+      if (xEntry === undefined || yEntry === undefined || xContribution === undefined || yContribution === undefined) {
+        throw new Error(
+          `组合「${this.#combinationName}」使用 srss-0.85，但缺少可用的 X / Y 单方向 RSA 来源：` +
+            '无法形成双向 0.85 SRSS；请检查该规则的来源方向并要求恰好两个水平方向。',
+        )
+      }
+      const radius = new Float64Array(size)
+      for (let index = 0; index < size; index++) {
+        const a = xContribution[index] ?? 0
+        const b = yContribution[index] ?? 0
+        const first = Math.sqrt(a * a + (0.85 * b) * (0.85 * b))
+        const second = Math.sqrt(b * b + (0.85 * a) * (0.85 * a))
+        radius[index] = Math.max(first, second)
+      }
+      return radius
+    }
+    if (this.#rule === 'srss') {
+      const radius = new Float64Array(size)
+      for (const entry of this.#entries) {
+        const contribution = this.#contributions.get(entry.name)
+        if (contribution === undefined) {
+          throw new Error(
+            `组合「${this.#combinationName}」的 RSA 来源「${entry.name}」缺少幅值：` +
+              '无法按 srss 合成半径。',
+          )
+        }
+        for (let index = 0; index < size; index++) {
+          const value = contribution[index] ?? 0
+          radius[index] = (radius[index] ?? 0) + value * value
+        }
+      }
+      for (let index = 0; index < size; index++) {
+        radius[index] = Math.sqrt(radius[index] ?? 0)
+      }
+      return radius
+    }
+    const radius = new Float64Array(size)
+    for (const entry of this.#entries) {
+      const contribution = this.#contributions.get(entry.name)
+      if (contribution === undefined) {
+        throw new Error(
+          `组合「${this.#combinationName}」的 RSA 来源「${entry.name}」缺少幅值：` +
+            '无法按线性幅值和合成半径。',
+        )
+      }
+      for (let index = 0; index < size; index++) {
+        radius[index] = (radius[index] ?? 0) + (contribution[index] ?? 0)
+      }
+    }
+    return radius
+  }
+}
+
 /** 追加一条包络缺项（同一 quantity/reason/source 只保留一份）。 */
 function pushEnvelopeOmission(
   target: EnvelopeOmission[],
@@ -553,17 +737,23 @@ function assertAmplitudeVector(
 /**
  * 把含 RSA 的 `linear-add` 组合合成为逐分量 `min/max/governing` 包络。
  *
- * 公式（ADR-0075 决策 2）：
+ * 公式（ADR-0075 决策 2；B-09 起按 `responseSpectrumRule` 选择半径规则）：
  *  - `S`：所有非 RSA 来源按 `linear-add` 的静力线性组合；
- *  - `R = Σ |factor_i| · M_i`（多个 RSA 来源按幅值相加，形成保守区间）；
+ *  - `R`：缺省 / `linear-sum-abs` = `Σ |factor_i| · M_i`（L1 幅值和）；
+ *    `srss` = `√Σ (|factor_i| · M_i)²`（要求每个 RSA 来源单方向）；
+ *    `srss-0.85` = 双向 0.85 SRSS（恰好两个来源，一个 X、一个 Y）；
  *  - `min = S − R`，`max = S + R`；RSA-only 时 `S = 0`，即 `−R / +R`；
  *  - `governing` 逐分量取 `|min|` 与 `|max|` 的较大者，相等取 `max`。
  *
- * 只允许 `linear-add`；其它 kind 显式失败。缺逐模力/反力（或静态来源缺相应
- * 字段）时，该响应量整量省略并写入 `omissions`，不按 0 补。
+ * 位移 / 反力幅值 / 端力幅值三套共用同一个半径累加器与同一条规则。只允许
+ * `linear-add`；其它 kind 显式失败。缺逐模力/反力（或静态来源缺相应字段）时，
+ * 该响应量整量省略并写入 `omissions`，不按 0 补。
  */
 export function combineCaseResultsWithResponseSpectrum(
-  combination: Pick<DocumentLoadCombination, 'name' | 'kind' | 'factors'>,
+  combination: Pick<
+    DocumentLoadCombination,
+    'name' | 'kind' | 'factors' | 'responseSpectrumRule'
+  >,
   sources: ResponseSpectrumCombinationSources,
 ): EnvelopeCaseResult {
   if (combination.kind !== 'linear-add') {
@@ -618,7 +808,27 @@ export function combineCaseResultsWithResponseSpectrum(
       `组合「${combination.name}」没有反应谱来源：本函数只用于含 RSA 的 linear-add 包络组合。`,
     )
   }
-  const spectrumFactorByName = new Map(spectrumEntries)
+  // 组合级合成规则：缺省 = L1 幅值和（旧行为）。显式规则在文档校验已把关，
+  // 这里再判一次，避免绕过校验器的调用把 srss / 0.85 静默当成 L1。
+  const declaredRule = responseSpectrumRuleOf(combination)
+  const radiusEntries: ResponseSpectrumRadiusEntry[] = spectrumEntries.map(
+    ([name, factor]) => ({
+      name,
+      factor,
+      directions: responseSpectrumOutcomeDirections(sources.spectra[name]!),
+    }),
+  )
+  const ruleIssues = responseSpectrumRuleIssues(
+    combination.name,
+    combination.kind,
+    declaredRule,
+    radiusEntries.map((entry) => ({ name: entry.name, directions: entry.directions })),
+  )
+  if (ruleIssues.length > 0) {
+    throw new Error(ruleIssues.map((issue) => issue.message).join('\n'))
+  }
+  const responseSpectrumRule: CombinationResponseSpectrumRule =
+    declaredRule ?? 'linear-sum-abs'
 
   /* ── S：非 RSA 来源的线性叠加 ── */
   let staticCombined: CaseResult | undefined
@@ -660,7 +870,12 @@ export function combineCaseResultsWithResponseSpectrum(
 
   /* ── 位移幅值 R ── */
   let displacementRadius: Float64Array | undefined
-  for (const [name, factor] of spectrumEntries) {
+  const displacementAccumulator = new ResponseSpectrumRadiusAccumulator(
+    responseSpectrumRule,
+    combination.name,
+    radiusEntries,
+  )
+  for (const [name] of spectrumEntries) {
     const spectrum = sources.spectra[name]!
     const values = spectrum.combined
     if (values === undefined) {
@@ -669,19 +884,10 @@ export function combineCaseResultsWithResponseSpectrum(
       )
     }
     assertAmplitudeVector(values, `反应谱工况「${name}」的 combined 位移幅值`)
-    if (displacementRadius === undefined) {
-      displacementRadius = new Float64Array(values.length)
-    } else if (values.length !== displacementRadius.length) {
-      throw new Error(
-        `反应谱工况「${name}」的 combined 长度 ${values.length} 与其它 RSA 来源的 ` +
-          `${displacementRadius.length} 不一致：无法按分量叠加。`,
-      )
-    }
-    const scale = Math.abs(factor)
-    for (let index = 0; index < values.length; index++) {
-      displacementRadius[index] =
-        (displacementRadius[index] ?? 0) + scale * (values[index] ?? 0)
-    }
+    displacementAccumulator.add(name, values, ' combined 位移幅值')
+  }
+  if (displacementAccumulator.size !== undefined) {
+    displacementRadius = displacementAccumulator.finalize()
   }
 
   const staticMissing = (field: 'displacements' | 'reactions' | 'localEndForces'): string[] =>
@@ -728,6 +934,11 @@ export function combineCaseResultsWithResponseSpectrum(
   let governingReactions: Float64Array | undefined
   let reactionRadius: Float64Array | undefined
   let rsaReactionCoverage = true
+  const reactionAccumulator = new ResponseSpectrumRadiusAccumulator(
+    responseSpectrumRule,
+    combination.name,
+    radiusEntries,
+  )
   for (const [name] of spectrumEntries) {
     const amplitude = sources.spectra[name]!.amplitude as SpectrumAmplitude | undefined
     if (amplitude === undefined) {
@@ -763,22 +974,10 @@ export function combineCaseResultsWithResponseSpectrum(
       amplitude.reactions,
       `反应谱工况「${name}」的正幅值反力`,
     )
-    if (reactionRadius === undefined) {
-      reactionRadius = new Float64Array(amplitude.reactions.length)
-    } else if (amplitude.reactions.length !== reactionRadius.length) {
-      throw new Error(
-        `反应谱工况「${name}」的反力幅值长度 ${amplitude.reactions.length} 与其它 RSA 来源的 ` +
-          `${reactionRadius.length} 不一致：无法按分量叠加。`,
-      )
-    }
-    const factor = spectrumFactorByName.get(name) ?? 0
-    const scale = Math.abs(factor)
-    for (let index = 0; index < amplitude.reactions.length; index++) {
-      reactionRadius[index] =
-        (reactionRadius[index] ?? 0) + scale * (amplitude.reactions[index] ?? 0)
-    }
+    reactionAccumulator.add(name, amplitude.reactions, '反力幅值')
   }
-  if (reactionRadius !== undefined && rsaReactionCoverage) {
+  if (reactionAccumulator.size !== undefined && rsaReactionCoverage) {
+    reactionRadius = reactionAccumulator.finalize()
     const missingStaticReactions = staticMissing('reactions')
     for (const name of missingStaticReactions) {
       pushEnvelopeOmission(omissions, {
@@ -805,7 +1004,7 @@ export function combineCaseResultsWithResponseSpectrum(
         })
       }
     }
-  } else if (reactionRadius !== undefined && !rsaReactionCoverage) {
+  } else if (reactionAccumulator.size !== undefined && !rsaReactionCoverage) {
     pushEnvelopeOmission(omissions, {
       quantity: 'reactions',
       reason:
@@ -820,6 +1019,11 @@ export function combineCaseResultsWithResponseSpectrum(
   let endForceRadius: Float64Array | undefined
   let endForceReference: ElementLocalEndForces | undefined
   let rsaEndForceCoverage = true
+  const endForceAccumulator = new ResponseSpectrumRadiusAccumulator(
+    responseSpectrumRule,
+    combination.name,
+    radiusEntries,
+  )
   for (const [name] of spectrumEntries) {
     const amplitude = sources.spectra[name]!.amplitude as SpectrumAmplitude | undefined
     if (amplitude === undefined) {
@@ -848,7 +1052,6 @@ export function combineCaseResultsWithResponseSpectrum(
     )
     if (endForceReference === undefined) {
       endForceReference = amplitude.endForces
-      endForceRadius = new Float64Array(amplitude.endForces.values.length)
     } else {
       assertSameCsrLayout(
         combination.name,
@@ -864,20 +1067,11 @@ export function combineCaseResultsWithResponseSpectrum(
         )
       }
     }
-    const factor = spectrumFactorByName.get(name) ?? 0
-    const scale = Math.abs(factor)
-    if (endForceRadius === undefined) {
-      throw new Error(
-        `反应谱工况「${name}」的端力幅值无法初始化半径：内部状态不一致。`,
-      )
-    }
-    for (let index = 0; index < amplitude.endForces.values.length; index++) {
-      endForceRadius[index] =
-        (endForceRadius[index] ?? 0) + scale * (amplitude.endForces.values[index] ?? 0)
-    }
+    endForceAccumulator.add(name, amplitude.endForces.values, '端力幅值')
   }
 
-  if (endForceRadius !== undefined && rsaEndForceCoverage) {
+  if (endForceAccumulator.size !== undefined && rsaEndForceCoverage) {
+    endForceRadius = endForceAccumulator.finalize()
     const missingStaticEndForces = staticMissing('localEndForces')
     for (const name of missingStaticEndForces) {
       pushEnvelopeOmission(omissions, {
@@ -933,7 +1127,7 @@ export function combineCaseResultsWithResponseSpectrum(
       maxEndForces = make(triple.max)
       governingEndForces = make(triple.governing)
     }
-  } else if (endForceRadius !== undefined && !rsaEndForceCoverage) {
+  } else if (endForceAccumulator.size !== undefined && !rsaEndForceCoverage) {
     pushEnvelopeOmission(omissions, {
       quantity: 'end-forces',
       reason:

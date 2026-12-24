@@ -1,10 +1,15 @@
 import {
+  normalizeResponseSpectrumDirections,
+  responseSpectrumRuleIssues,
+} from './combination-response-spectrum-rule.ts'
+import {
   LOCAL_AXES_TOLERANCE,
   MAX_MODAL_COUNT,
   SPECTRUM_METHODS,
   COMBINATION_KINDS,
   isCaseType,
   isCombinationKind,
+  isCombinationResponseSpectrumRule,
   isLocalAxesShape,
   isNotImplementedCaseType,
   localAxesResiduals,
@@ -991,6 +996,20 @@ export function validateAnalysisModel(
       )
     }
 
+    const responseSpectrumRule: unknown = combination.responseSpectrumRule
+    if (
+      responseSpectrumRule !== undefined &&
+      !isCombinationResponseSpectrumRule(responseSpectrumRule)
+    ) {
+      add(
+        'combination-response-spectrum-rule-unknown',
+        `荷载组合 ${name} 的 responseSpectrumRule=${describeValue(responseSpectrumRule)} 不被本程序识别；` +
+          '可用值：linear-sum-abs（缺省，L1 幅值和）/ srss / srss-0.85（双向 0.85 SRSS，' +
+          '要求恰好两个单水平方向 RSA 来源）。',
+        name,
+      )
+    }
+
     // 外部 JSON 可能把 factors 写成 null / 数组 / 标量。先做对象守卫：
     // 直接 `Object.keys(null)` 会抛 TypeError，而校验器承诺"报问题并继续"。
     const rawFactors: unknown = combination.factors
@@ -1071,6 +1090,29 @@ export function validateAnalysisModel(
             '请改用 linear-add / envelope，或改引用模态工况。',
           name,
         )
+      }
+    }
+
+    // 组合级 RSA 合成规则：与文档校验 / store / 运行时同一份判定。
+    // 枚举非法时上面已报 unknown；这里只对缺省或合法值检查上下文与方向。
+    if (
+      responseSpectrumRule === undefined ||
+      isCombinationResponseSpectrumRule(responseSpectrumRule)
+    ) {
+      const spectrumSources = factorCaseNames.flatMap((caseName) => {
+        if (caseTypeByName.get(caseName) !== 'response-spectrum') return []
+        const directions = normalizeResponseSpectrumDirections(
+          analysisOptionsByCase.get(caseName)?.responseSpectrum?.directions,
+        )
+        return [{ name: caseName, directions }]
+      })
+      for (const issue of responseSpectrumRuleIssues(
+        name,
+        combination.kind,
+        responseSpectrumRule,
+        spectrumSources,
+      )) {
+        add(issue.code, issue.message, name)
       }
     }
   }

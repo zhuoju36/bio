@@ -83,6 +83,32 @@ test('inputHash：组合的 kind 参与哈希（叠加方式本身是输入）',
   assert.notEqual(hashAnalysisModel(withLinear), hashAnalysisModel(withEnvelope))
 })
 
+test('inputHash：组合的 responseSpectrumRule 参与哈希（B-09）', () => {
+  const model = modelWith({
+    name: '恒载',
+    type: 'linear-static',
+    spec: { type: 'linear-static' },
+    forces: [{ node: 1, dof: 2, value: -1000 }],
+  })
+  const withRule = (rule?: 'linear-sum-abs' | 'srss' | 'srss-0.85') =>
+    ({
+      ...model,
+      combinations: [
+        {
+          name: 'C',
+          kind: 'linear-add',
+          ...(rule === undefined ? {} : { responseSpectrumRule: rule }),
+          factors: { 恒载: 1 },
+        },
+      ],
+    }) as AnalysisModel
+  const unset = hashAnalysisModel(withRule())
+  const l1 = hashAnalysisModel(withRule('linear-sum-abs'))
+  const srss = hashAnalysisModel(withRule('srss'))
+  const bidi = hashAnalysisModel(withRule('srss-0.85'))
+  assert.equal(new Set([unset, l1, srss, bidi]).size, 4, '缺省 / L1 / SRSS / 0.85 必须是四个不同哈希')
+})
+
 test('inputHash：组合的规范类别 category 参与哈希（P3 新增字段）', () => {
   const model = modelWith({
     name: '恒载',
