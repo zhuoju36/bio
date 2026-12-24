@@ -16,6 +16,7 @@ import type {
   LoadCase,
   Point3,
   Restraint,
+  SolveResult,
   SpectrumDirectionInput,
   SpectrumOutcome,
   SurfaceLoad,
@@ -6187,6 +6188,281 @@ test('反应谱：模态的 massParticipation 由参与系数归一化得到', a
   assert.deepEqual(x?.ratios, [0.5, 0.5], 'm_eff / totalMass = 1/2')
   const y = result.modal?.massParticipation?.find((entry) => entry.direction === 1)
   assert.deepEqual(y?.ratios, [0, 0], 'Y 向没有质量参与')
+})
+
+/* ────────────────────────── B-06 模态结果复用 ────────────────────────── */
+
+function modeVector12(entries: readonly (readonly [number, number])[]): Float64Array {
+  const values = new Float64Array(12)
+  for (const [index, value] of entries) values[index] = value
+  return values
+}
+
+function threeDirectionModeForces(): FemrsModeForces {
+  const perMode = [
+    modeVector12([[0, 1], [1, 0.5], [6, -1]]),
+    modeVector12([[0, 2], [2, 3], [6, 1]]),
+    modeVector12([[0, 0.5], [1, -1], [6, 2]]),
+  ]
+  const modeElementForces = new Float64Array(36)
+  for (let mode = 0; mode < perMode.length; mode += 1) {
+    modeElementForces.set(perMode[mode]!, mode * 12)
+  }
+  const modeReactions = new Float64Array(36)
+  for (let mode = 0; mode < 3; mode += 1) {
+    modeReactions[mode * 12 + mode] = 10 + mode
+  }
+  return {
+    included: true,
+    elementForcesAvailable: true,
+    reactionsAvailable: true,
+    elementIds: Uint32Array.from([1]),
+    elementForceOffsets: Uint32Array.from([0, 12]),
+    modeElementForces,
+    modeElementForceOffsets: Uint32Array.from([0, 12, 24, 36]),
+    modeReactions,
+    reactionDofs: Uint32Array.from([0, 1, 2]),
+    omittedReactionDofs: Uint32Array.from([]),
+    omitted: [],
+    numModes: 3,
+  }
+}
+
+/**
+ * 三个方向各有一阶参与的模态夹具：第 1/2/3 阶分别只在 X/Y/Z 方向有 Γ=1。
+ *
+ * 这样三个 RSA 工况各自应只在自己的方向上产生位移幅值，便于验证复用的
+ * 模态结果仍按方向正确组合。
+ */
+function threeDirectionModalResult(includeModeForces = true): FemrsModalResult {
+  const modeX = modeVector12([[0, 1]])
+  const modeY = modeVector12([[1, 1]])
+  const modeZ = modeVector12([[2, 1]])
+  const base: FemrsModalResult = {
+    frequencies: Float64Array.from([1, 2, 3]),
+    eigenvalues: Float64Array.from(
+      [1, 2, 3].map((frequency) => (2 * Math.PI * frequency) ** 2),
+    ),
+    modes: [modeX, modeY, modeZ],
+    iterations: 4,
+    converged: true,
+    participation: {
+      factors: Float64Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1]),
+      effectiveMass: Float64Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1]),
+      cumulativeRatio: Float64Array.from([1, 1, 1]),
+      cumulativeRatios: Float64Array.from([1, 0, 0, 1, 1, 0, 1, 1, 1]),
+      totalMass: Float64Array.from([1, 1, 1]),
+      numModes: 3,
+      numDirs: 3,
+    },
+  }
+  return includeModeForces ? { ...base, modeForces: threeDirectionModeForces() } : base
+}
+
+interface SpectrumCaseEntry {
+  readonly name: string
+  readonly dir: 0 | 1 | 2
+  readonly maxModes: number
+  readonly massSource?: AnalysisCase['massSource']
+}
+
+function multiSpectrumModel(options: {
+  readonly modalNumModes: number
+  readonly cases: readonly SpectrumCaseEntry[]
+}): AnalysisModel {
+  const base = modalModel()
+  const modalCase: AnalysisCase = {
+    name: '模态',
+    type: 'modal',
+    spec: { type: 'modal', numModes: options.modalNumModes, massSource: 'dead', method: 'eigen' },
+  }
+  const directionSpectrum = {
+    points: DEFAULT_SPECTRUM_DIRECTION.spectrum.points,
+    interpolation: 'linear' as const,
+    kind: 'acceleration' as const,
+  }
+  return {
+    ...base,
+    cases: [
+      modalCase,
+      ...options.cases.map(
+        (entry): AnalysisCase => ({
+          name: entry.name,
+          type: 'response-spectrum',
+          spec: {
+            type: 'response-spectrum',
+            modalCase: '模态',
+            spectrum: {
+              kind: 'inline',
+              points: DEFAULT_SPECTRUM_DIRECTION.spectrum.points,
+              interpolation: 'linear',
+              valueKind: 'acceleration',
+            },
+            combination: 'srss',
+            damping: 0.05,
+            maxModes: entry.maxModes,
+            directions: [{ dir: entry.dir, spectrum: directionSpectrum, factor: 1 }],
+          },
+          ...(entry.massSource === undefined ? {} : { massSource: entry.massSource }),
+        }),
+      ),
+    ],
+  }
+}
+
+function threeDirectionExpectedQ(direction: 0 | 1 | 2): number {
+  const frequency = direction + 1
+  const period = 1 / frequency
+  const sa = 2 + (0.5 - 2) * ((period - 0.1) / (2 - 0.1))
+  return sa / (2 * Math.PI * frequency) ** 2
+}
+
+function assertDirectionResults(
+  result: SolveResult,
+  entries: readonly SpectrumCaseEntry[],
+): void {
+  for (const entry of entries) {
+    const outcome = result.cases[entry.name]
+    assert.equal(outcome?.kind, 'response-spectrum', `工况 ${entry.name} 应返回反应谱结果`)
+    if (outcome?.kind !== 'response-spectrum') continue
+    const spectrum = outcome.responseSpectrum
+    assert.equal(spectrum.byDirection.length, 1)
+    assert.equal(spectrum.byDirection[0]?.dir, entry.dir)
+    const expected = threeDirectionExpectedQ(entry.dir)
+    assert.ok(
+      Math.abs((spectrum.combined[entry.dir] ?? Number.NaN) - expected) < 1e-12,
+      `工况 ${entry.name} 方向 ${entry.dir} 的位移幅值应来自同一份模态结果`,
+    )
+  }
+}
+
+const threeDirectionCases: readonly SpectrumCaseEntry[] = [
+  { name: 'RS-X', dir: 0, maxModes: 3 },
+  { name: 'RS-Y', dir: 1, maxModes: 3 },
+  { name: 'RS-Z', dir: 2, maxModes: 3 },
+]
+
+test('B-06 模态复用：模态工况 + 3 个同阶 RSA 只调 1 次内核 modal，结果与手算一致', async () => {
+  const { module, models } = makeFakeModule({
+    modalWithForces: threeDirectionModalResult(),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = multiSpectrumModel({
+    modalNumModes: 3,
+    cases: threeDirectionCases,
+  })
+
+  const result = await solver.solve(model)
+  assert.equal(models.length, 1, '模态工况的结果被 3 个 RSA 复用，不再重建模型 / 调用内核')
+  assert.deepEqual(models[0]!.modalCalls, [], '有逐模力入口时不应退回 solveModal')
+  assert.deepEqual(models[0]!.modalWithForcesCalls, [3], '整次求解只解 1 次模态（带逐模力）')
+  assertDirectionResults(result, threeDirectionCases)
+
+  // 缓存是"一次顶层求解内"的：第二次 solve 不能复用上一次的结果。
+  const replay = await solver.solve(model)
+  assert.equal(models.length, 2, '缓存不得跨 solve() 调用残留')
+  assert.deepEqual(models[1]!.modalWithForcesCalls, [3])
+  assertDirectionResults(replay, threeDirectionCases)
+})
+
+test('B-06 模态复用：模态工况阶数不同不复用，3 个同阶 RSA 之间复用', async () => {
+  const modalResult = threeDirectionModalResult()
+  const { module, models } = makeFakeModule({
+    modal: modalResult,
+    modalWithForces: modalResult,
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = multiSpectrumModel({
+    modalNumModes: 5,
+    cases: threeDirectionCases,
+  })
+
+  const result = await solver.solve(model)
+  assert.equal(models.length, 2, '模态工况（5 阶）与 RSA（3 阶）之间不得复用')
+  assert.deepEqual(models[0]!.modalCalls, [5], '阶数不同的模态工况保持普通 solveModal')
+  assert.deepEqual(models[0]!.modalWithForcesCalls, [])
+  assert.deepEqual(models[1]!.modalCalls, [])
+  assert.deepEqual(models[1]!.modalWithForcesCalls, [3], '3 个同阶 RSA 共用 1 次带力模态')
+  assertDirectionResults(result, threeDirectionCases)
+})
+
+test('B-06 模态复用：未收敛状态随缓存保留，每个复用它的 RSA 都给出未收敛 warning', async () => {
+  const modalResult: FemrsModalResult = {
+    ...threeDirectionModalResult(),
+    converged: false,
+  }
+  const { module, models } = makeFakeModule({ modalWithForces: modalResult })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const entries = threeDirectionCases.slice(0, 2)
+  const model = multiSpectrumModel({ modalNumModes: 3, cases: entries })
+
+  const result = await solver.solve(model)
+  assert.equal(models.length, 1)
+  assert.deepEqual(models[0]!.modalWithForcesCalls, [3])
+  for (const entry of entries) {
+    const outcome = result.cases[entry.name]
+    assert.equal(outcome?.kind, 'response-spectrum')
+    if (outcome?.kind !== 'response-spectrum') continue
+    assert.ok(
+      outcome.responseSpectrum.warnings.some((warning) => warning.includes('未收敛')),
+      `工况 ${entry.name} 必须如实继承缓存的 converged=false`,
+    )
+  }
+})
+
+test('B-06 模态复用：有效质量源不同不复用，相同质量源仍复用', async () => {
+  const addedMass: AnalysisCase['massSource'] = {
+    selfWeight: false,
+    nodalMasses: [{ node: 1, values: [1, 0, 0, 0, 0, 0] }],
+  }
+  const { module, models } = makeFakeModule({
+    modalWithForces: threeDirectionModalResult(),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const entries: readonly SpectrumCaseEntry[] = [
+    { name: 'RS-X', dir: 0, maxModes: 3 },
+    { name: 'RS-Y-mass', dir: 1, maxModes: 3, massSource: addedMass },
+    { name: 'RS-Z-mass', dir: 2, maxModes: 3, massSource: addedMass },
+  ]
+  const model = multiSpectrumModel({ modalNumModes: 3, cases: entries })
+
+  const result = await solver.solve(model)
+  // 模态工况与 RS-X 同源 → 带力模态可复用；RS-Y-mass 换了有效质量源必须
+  // 重新装配 / 求模态；RS-Z-mass 与 RS-Y-mass 同源 → 再复用一次。
+  assert.equal(models.length, 2)
+  assert.deepEqual(models[0]!.modalWithForcesCalls, [3])
+  assert.deepEqual(models[1]!.modalWithForcesCalls, [3])
+  assertDirectionResults(result, entries)
+})
+
+test('B-06 模态复用：旧内核无逐模力结果不被缓存，omissions 语义保持不变', async () => {
+  const { module, models } = makeFakeModule({
+    modal: threeDirectionModalResult(false),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = multiSpectrumModel({
+    modalNumModes: 3,
+    cases: threeDirectionCases,
+  })
+
+  const result = await solver.solve(model)
+  assert.equal(models.length, 4, '无逐模力的回退结果不能冒充带力结果复用')
+  for (const modelRun of models) {
+    assert.deepEqual(modelRun.modalCalls, [3])
+    assert.deepEqual(modelRun.modalWithForcesCalls, [])
+  }
+  for (const entry of threeDirectionCases) {
+    const outcome = result.cases[entry.name]
+    assert.equal(outcome?.kind, 'response-spectrum')
+    if (outcome?.kind !== 'response-spectrum') continue
+    const amplitude = outcome.responseSpectrum.byDirection[0]?.amplitude
+    assert.equal(amplitude?.endForces, undefined, '缺逐模力不得补空表或零表')
+    assert.equal(amplitude?.reactions, undefined)
+    for (const quantity of ['end-forces', 'reactions'] as const) {
+      const omission = amplitude?.omissions.find((item) => item.quantity === quantity)
+      assert.ok(omission, `工况 ${entry.name} 应有 ${quantity} 显式缺项`)
+    }
+  }
 })
 
 /* ────────────────────────── 时程分析（T-timehistory） ────────────────────────── */
