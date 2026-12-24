@@ -208,3 +208,108 @@ test('判据条件：稳定/强度/宽厚比/长细比各有明确阈值或公�
     /λ/,
   )
 })
+
+test('B-14 审计：轴心角色 auto S5 不把截面分类闸门标成 skipped（仍走 7.x）', () => {
+  const base = memberOf()
+  const axialCheck = {
+    id: 'gb50017-2017.7.2.1',
+    label: '轴心受压构件整体稳定',
+    provision: 'GB 50017-2017 7.2.1',
+    mandatory: [],
+    status: 'pass' as const,
+    dc: 0.3,
+    demand: 100,
+    capacity: 300,
+    inputs: {},
+  }
+  const member = {
+    ...base,
+    role: 'chord',
+    sectionClass: 'S5',
+    governing: {
+      ...base.governing,
+      checkId: axialCheck.id,
+      checkLabel: axialCheck.label,
+      provision: axialCheck.provision,
+      dc: axialCheck.dc,
+    },
+    stations: [
+      {
+        station: 0,
+        ratio: 0,
+        combinations: [
+          {
+            combination: '基本组合',
+            seismic: false,
+            gammaRE: 1,
+            N: -100,
+            Mx: 0,
+            My: 0,
+            Vy: 0,
+            Vz: 0,
+            T: 0,
+            checks: [axialCheck],
+            dc: 0.3,
+            governingCheckId: axialCheck.id,
+          },
+        ],
+      },
+    ],
+  } as unknown as SteelMemberResult
+  const flow = buildSteelVerificationFlow(member, DESIGN, 4)
+  const classification = flow.nodes.find((node) => node.id === 'classification')
+  assert.equal(classification?.status, 'pass', '轴心 auto S5 不应被标成 skipped')
+  assert.match(classification?.summary ?? '', /S5.*第 7 章/)
+  assert.equal(classification?.reason, null)
+  assert.ok(
+    flow.nodes.some((node) => node.id === `check:${axialCheck.id}`),
+    '7.x 判据节点仍应出现',
+  )
+})
+
+test('B-14 审计：显著弯矩的 S5 站仍把截面分类闸门标成 skipped（8.4.x 处理）', () => {
+  const base = memberOf()
+  const s5Check = {
+    id: 'gb50017-2017.8.4.1',
+    label: '截面分类 S5',
+    provision: 'GB 50017-2017 8.4.1 / 8.4.2',
+    mandatory: [],
+    status: 'skipped' as const,
+    dc: null,
+    inputs: {},
+    reason: '截面宽厚比达到 S5：首版显式跳过。',
+  }
+  const member = {
+    ...base,
+    role: 'brace',
+    sectionClass: 'S5',
+    governing: null,
+    stations: [
+      {
+        station: 0,
+        ratio: 0,
+        combinations: [
+          {
+            combination: '基本组合',
+            seismic: false,
+            gammaRE: 1,
+            N: -100,
+            Mx: 50,
+            My: 0,
+            Vy: 0,
+            Vz: 0,
+            T: 0,
+            checks: [s5Check],
+            dc: null,
+            governingCheckId: null,
+          },
+        ],
+      },
+    ],
+  } as unknown as SteelMemberResult
+  const flow = buildSteelVerificationFlow(member, DESIGN, 4)
+  const classification = flow.nodes.find((node) => node.id === 'classification')
+  assert.equal(classification?.status, 'skipped')
+  assert.match(classification?.reason ?? '', /8\.4\.2/)
+  assert.ok(flow.nodes.some((node) => node.id === `check:${s5Check.id}`))
+})

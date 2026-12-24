@@ -18,7 +18,8 @@
  *
  *  - 只做 `kind === 'frame'` 的构件；
  *  - 只做双轴对称截面（H / 箱形 / 方管 / 圆管），`beta ≠ 0`、变截面（taper）、
- *    单轴对称、S5 截面、非钢材料、未知牌号一律整根跳过并给原因；
+ *    单轴对称、显式 S5 截面、非钢材料、未知牌号一律整根跳过并给原因；自动分类
+ *    S5 的轴心角色仍按第 7 章验算（见 evaluateBranch），不短接；
  *  - 节点/连接、抗剪/抗扭/疲劳/冷弯/二阶/性能化不在本模块（见 `checks.ts` 文件头）。
  */
 
@@ -1656,7 +1657,14 @@ function runSteelDesignInternal(
       // 表 3.5.1 的压弯柱/受弯梁限值不直接决定轴心构件的局部稳定，
       // 7.3.1 / 7.4.6 才是轴心构件的适用判据（B-14 审计修订）。
       const axialRole = context.role === 'chord' || context.role === 'brace'
-      if (stationClass === 'S5' && !axialRole) {
+      // 例外只对"纯轴心站"：若该站弯矩不可忽略（>5% 轴向应力），即使角色
+      // 是 chord/brace 也不能绕过 S5 的有效截面要求进入 8.x 按全截面算。
+      const bendingStress =
+        Math.abs(forces.Mx) / context.section.Wx + Math.abs(forces.My) / context.section.Wy
+      const axialStress = Math.abs(forces.N) / context.section.A
+      const hasSignificantBending = bendingStress > 1e-9 && bendingStress > 0.05 * axialStress
+      const axialStationNeedsS5 = axialRole && !hasSignificantBending
+      if (stationClass === 'S5' && !axialStationNeedsS5) {
         return {
           branch,
           forces,
@@ -1880,7 +1888,8 @@ function runSteelDesignInternal(
     `求解结果绑定：inputHash=${run.inputHash}；结果只读当前工作台的最近一次成功求解，不重新求解。`,
     '设计参数存插件 sidecar（按文档 guid），基础文档 schema/版本未改；禁用本插件后基础建模/分析/结果不受影响。',
     `首版范围：${STEEL_STRENGTH_SOURCE}；只做 H/箱形/方管/圆管、双轴对称、常截面、beta=0；` +
-      'S1–S4 可用，S5 显式拒绝。',
+      'S1–S4 可用；压弯/受弯构件 S5 显式拒绝（需 8.4.2 有效截面法）；轴心角色（chord/brace）' +
+      '自动分类 S5 仅展示分类、仍按 7.x 验算；纯轴心不套 8.x，显著弯矩仍补 8.x（并保留 S5 的 8.4.x 处理）。',
     '未验算项（显式不适用）：节点/连接、抗剪/抗扭/疲劳、冷弯、直接分析法二阶、性能化设计、' +
       '圆管双向压弯 8.2.4、单轴对称 8.2.1-4、变截面；层间位移为体系级，单列为 systemChecks skipped。',
     '强度验算按毛截面（An=A、Wn=W）；有螺栓孔等净截面削弱时必须另行按净截面复核（GB 55006-2021 4.1.5）。',

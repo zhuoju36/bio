@@ -52,7 +52,8 @@ const DESIGN_FIELDS = {
   sectionClass: {
     type: 'string',
     enum: [...SECTION_CLASSES, 'auto'],
-    description: '截面板件宽厚比等级；auto = 按表 3.5.1 自动判定；S5 首版拒绝',
+    description:
+      '截面板件宽厚比等级；auto = 按表 3.5.1 自动判定；压弯/受弯 S5 首版拒绝（轴心角色 auto S5 仅展示分类、仍按 7.x 验算）',
   },
   stabilityCurveX: {
     type: 'string',
@@ -355,7 +356,7 @@ export function steelTools(deps: SteelToolsDeps): readonly ToolDescriptor[] {
           '圆管双向压弯 GB 50017-2017 8.2.4',
           '单轴对称截面 8.2.1-4',
           '变截面（taper）与 beta≠0',
-          'S5 薄壁截面（8.4.2 有效截面法）',
+          '压弯/受弯 S5 薄壁截面（8.4.2 有效截面法）；轴心角色 auto S5 仍按 7.x 验算',
           '层间位移等体系级验算（单列为 skipped）',
         ],
         runIsUserOnly: true,

@@ -184,27 +184,20 @@ try {
   /* ── M0：独立 Ribbon + 客户端模块 ─────────────────────────── */
   await page.goto(BASE, { waitUntil: 'domcontentloaded' })
   await waitUntil(async () => (await page.locator('.bio-shell-ribbon').count()) === 1, '外壳就绪')
+  // 当前外壳把钢结构/混凝土等专业分组收敛在共享「构件设计」页签；用稳定
+  // 的 data-tab id 定位，不再依赖已移除的独立「钢结构/混凝土」顶层页签。
+  // 页面标题会随 i18n/主题变化，tab id 才是稳定契约。
+  const MEMBER_DESIGN_TAB = 'member-design'
   await waitUntil(
-    async () => {
-      const titles = await page.locator('.bio-shell-ribbon-tab').allTextContents()
-      return titles.includes('钢结构') && titles.includes('混凝土')
-    },
-    '钢结构 / 混凝土页签加载',
+    async () => (await page.locator(`.bio-shell-ribbon-tab[data-tab="${MEMBER_DESIGN_TAB}"]`).count()) === 1,
+    '构件设计页签加载',
     30000,
   )
   const tabs = await page.locator('.bio-shell-ribbon-tab').allTextContents()
-  expect(tabs.includes('钢结构'), 'M0 独立 Ribbon「钢结构」存在', tabs.join(' / '))
-  const steelTabIndex = tabs.indexOf('钢结构')
-  // P327：钢结构(1000) → 混凝土(1001) 是两个专业页签；P313 的「工具」页已删除。
-  expect(
-    steelTabIndex > 0 &&
-      tabs.indexOf('混凝土') === steelTabIndex + 1 &&
-      !tabs.includes('工具'),
-    'M0/P313 页签顺序：平台页签 → 钢结构 → 混凝土，且没有「工具」页',
-    tabs.join(' / '),
-  )
-  // P349 + P360：五个对象页签在「视图」与「荷载」之间；空「指定」页不渲染。
-  const objectTitles = ['节点', '框架', '面', '体块', '连接']
+  expect(tabs.includes('构件设计'), 'M0 共享「构件设计」页签存在', tabs.join(' / '))
+  expect(!tabs.includes('工具'), 'M0/P313 「工具」页已删除', tabs.join(' / '))
+  // P349 + P360：六个对象页签在「视图」与「荷载」之间；空「指定」页不渲染。
+  const objectTitles = ['节点', '框架与索', '面', '体块', '连接']
   const viewAt = tabs.indexOf('视图')
   const loadAt = tabs.indexOf('荷载')
   expect(
@@ -216,7 +209,7 @@ try {
   )
   expect(!tabs.includes('指定'), 'P349 空「指定」页签已消失', tabs.join(' / '))
 
-  await page.locator('.bio-shell-ribbon-tab', { hasText: '钢结构' }).click()
+  await page.locator(`.bio-shell-ribbon-tab[data-tab="${MEMBER_DESIGN_TAB}"]`).click()
   await wait(300)
   await page.screenshot({ path: resolve(HERE, 'p296-ribbon.png') })
   const commandIds = await page
@@ -261,9 +254,11 @@ try {
 
   await page.locator('.bio-shell-ribbon-button[data-command="steel.preferences"]').click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 1, '首选项对话框')
-  expect((await page.locator('.bio-steel-field').count()) >= 15, 'M1 首选项表单字段 ≥15')
+  expect((await page.locator('.bio-steel-dialog-shell .bio-form-row').count()) >= 15, 'M1 首选项表单字段 ≥15')
   await page.screenshot({ path: resolve(HERE, 'p296-preferences.png') })
-  const kxField = page.locator('.bio-steel-field', { hasText: '默认 Kx' }).locator('input')
+  const kxField = page
+    .locator('.bio-steel-dialog-shell .bio-form-row', { hasText: 'Kx（强轴）' })
+    .locator('input')
   await kxField.fill('1.15')
   await page.getByRole('button', { name: '保存' }).click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 0, '保存首选项')
@@ -303,7 +298,7 @@ try {
   const headers = await overrideDialog.locator('thead th').allTextContents()
   expect(headers.includes('默认') && headers.includes('设计组') && headers.includes('构件覆盖') && headers.includes('生效') && headers.includes('来源'), 'M1 覆盖项表含 默认/组/覆盖/生效/来源 五列', headers.join('|'))
   expect((await overrideDialog.locator('tbody tr').count()) >= 17, 'M1 覆盖字段行 ≥17')
-  const overrideKx = overrideDialog.locator('tr', { hasText: 'Kx（强轴计算长度系数）' }).locator('input')
+  const overrideKx = overrideDialog.locator('tbody tr', { hasText: 'Kx' }).first().locator('input')
   await overrideKx.fill('1.4')
   await overrideDialog.getByRole('button', { name: '保存', exact: true }).click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog-shell').count()) === 0, '保存覆盖项')
@@ -330,7 +325,7 @@ try {
   expect(true, 'M2 打开 steel-frame 夹具（3 根 H 型钢框架构件）')
 
   // P331：没有求解结果时「运行验算」禁用；没有验算结果时「D/C 云图」禁用。
-  await page.locator('.bio-shell-ribbon-tab', { hasText: '钢结构' }).click()
+  await page.locator(`.bio-shell-ribbon-tab[data-tab="${MEMBER_DESIGN_TAB}"]`).click()
   await wait(200)
   const runButton = page.locator('.bio-shell-ribbon-button[data-command="steel.run"]')
   const cloudButton = page.locator('.bio-shell-ribbon-button[data-command="steel.cloud"]')
@@ -352,7 +347,7 @@ try {
   }, 'UI 求解完成', 90000)
   expect(true, 'M2 真机 femrs 求解完成')
 
-  await page.locator('.bio-shell-ribbon-tab', { hasText: '钢结构' }).click()
+  await page.locator(`.bio-shell-ribbon-tab[data-tab="${MEMBER_DESIGN_TAB}"]`).click()
   await waitUntil(async () => (await runButton.getAttribute('aria-disabled')) === 'false', '求解后运行验算可用')
   expect(true, 'P331 求解后「运行验算」解除禁用')
   await runButton.click()
@@ -585,8 +580,12 @@ try {
   expect((await structState()) !== null, 'M5 禁用后基础结构 /api/struct/state 仍正常')
   await page.reload({ waitUntil: 'domcontentloaded' })
   await waitUntil(async () => (await page.locator('.bio-shell-ribbon').count()) === 1, '禁用后页面加载')
-  const tabsAfterDisable = await page.locator('.bio-shell-ribbon-tab').allTextContents()
-  expect(!tabsAfterDisable.includes('钢结构'), 'M5 禁用后 Ribbon 无「钢结构」残留')
+  await page.locator(`.bio-shell-ribbon-tab[data-tab="${MEMBER_DESIGN_TAB}"]`).click()
+  await wait(300)
+  const steelButtonsAfterDisable = await page
+    .locator('.bio-shell-ribbon-button[data-command^="steel."]')
+    .count()
+  expect(steelButtonsAfterDisable === 0, 'M5 禁用后 Ribbon 无 steel.* 命令残留', String(steelButtonsAfterDisable))
   const rightTabsAfterDisable = await page.locator('.bio-slot-right .bio-tab').allTextContents()
   expect(!rightTabsAfterDisable.some((text) => text.includes('钢结构')), 'M5 禁用后右栏无钢结构残留', rightTabsAfterDisable.join(' / '))
   let enabled = await postJson('/api/plugins/toggle', {
@@ -609,8 +608,15 @@ try {
   }, '插件重新启用')
   await page.reload({ waitUntil: 'domcontentloaded' })
   await waitUntil(async () => (await page.locator('.bio-shell-ribbon').count()) === 1, '重新启用后页面加载')
-  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'), '重新启用后页签恢复')
-  expect((await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'), 'M5 重新启用后 Ribbon 恢复')
+  await page.locator(`.bio-shell-ribbon-tab[data-tab="${MEMBER_DESIGN_TAB}"]`).click()
+  await waitUntil(
+    async () => (await page.locator('.bio-shell-ribbon-button[data-command^="steel."]').count()) >= 7,
+    '重新启用后 steel.* 命令恢复',
+  )
+  expect(
+    (await page.locator('.bio-shell-ribbon-button[data-command^="steel."]').count()) >= 7,
+    'M5 重新启用后钢结构命令恢复',
+  )
   const sidecarText = readFileSync(sidecarFile, 'utf8')
   expect(sidecarText.includes('"formatVersion": 1'), 'M5 重新启用后 sidecar 参数仍在（未污染文档）')
 

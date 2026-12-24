@@ -549,10 +549,13 @@ test('B-14：构件角色可由覆盖项显式指定；auto 对纯轴心受力�
   assert.equal(explicitBeam.role, 'brace')
 })
 
-test('B-14：纯轴组合 + 弯曲主导组合不能被 auto 误判为轴心构件（逐站/组合判定）', () => {
-  // C1：纯轴心受拉（N=+300 kN，M=0）；C2：纯弯（N=0，Mx=100 kN·m）。
+test('B-14：纯轴组合 + 微小弯曲主导组合不能被 auto 误判为轴心构件（逐站/组合判定）', () => {
+  // C1：纯轴心受拉（N=+300 kN，M=0）；C2：N=0、Mx=1 kN·m。
+  // 弯矩取 1 kN·m（不是 100）：旧实现按跨组合 maxAxial/maxBending 比较时，
+  // 会把这一微小弯曲也吞进 5% 判据而误判 chord；新实现逐站/组合检查必判 beam。
+  // 该用例在旧实现下会失败，不是"旧实现也能过"的空断言。
   const axialTension = [-300e3, 0, 0, 0, 0, 0, 300e3, 0, 0, 0, 0, 0] as const
-  const bendingOnly = [0, 0, 0, 0, 0, -100e3, 0, 0, 0, 0, 0, 100e3] as const
+  const bendingOnly = [0, 0, 0, 0, 0, -1e3, 0, 0, 0, 0, 0, 1e3] as const
   const result = runSteelDesign(
     fakeAnalysis({ run: testRun('hash-steel-1', undefined, axialTension, bendingOnly) }),
     STATE,
@@ -561,6 +564,35 @@ test('B-14：纯轴组合 + 弯曲主导组合不能被 auto 误判为轴心构�
   assert.ok(beam !== undefined)
   assert.equal(beam.role, 'beam', '任一站/组合弯曲主导就保持梁角色')
   assert.ok(!beam.warnings.some((text) => /自动判定/.test(text)))
+})
+
+test('B-14 审计：显式 chord/brace + 显著弯矩 + 截面 S5 不得绕过 8.4.x 按全截面算', () => {
+  // N=-300 kN 且 Mx=50 kN·m（弯曲应力远大于轴向应力的 5%），显式 brace；
+  // 设计截面用薄壁 H（翼缘/腹板宽厚比达到 S5，sectionClass 仍为 auto）。
+  const beamCompressionMoment = [300e3, 0, 0, 0, 0, -50e3, -300e3, 0, 0, 0, 0, 50e3] as const
+  const result = runSteelDesign(
+    fakeAnalysis({ run: testRun('hash-steel-1', undefined, beamCompressionMoment) }),
+    {
+      ...STATE,
+      memberOverrides: {
+        '2': {
+          memberRole: 'brace',
+          designSection: { shape: 'h', params: { h: 0.4, b: 0.4, tw: 0.008, tf: 0.01 } },
+        },
+      },
+    },
+  )
+  const member = result.members.find((candidate) => candidate.memberId === 2)
+  assert.ok(member !== undefined)
+  assert.equal(member.role, 'brace')
+  assert.equal(member.sectionClass, 'S5', '薄壁截面应自动分类到 S5')
+  const ids = member.stations.flatMap((station) =>
+    station.combinations.flatMap((combination) => combination.checks.map((check) => check.id)),
+  )
+  assert.ok(ids.includes('gb50017-2017.8.4.1'), '显著弯矩的 S5 站必须保留 8.4.x 处理')
+  assert.ok(!ids.some((id) => id.startsWith('gb50017-2017.8.1.')), '不得按全截面做 8.1.1')
+  assert.ok(!ids.some((id) => id.startsWith('gb50017-2017.8.2.')), '不得按全截面做 8.2.x')
+  assert.ok(!ids.includes('gb50017-2017.7.2.1'), 'S5 短接时不应再输出 7.x 结论')
 })
 
 test('B-14：轴心受压构件的 auto 角色走 7.2.1 稳定、7.3.1 局部稳定与 7.4.6 长细比', () => {
