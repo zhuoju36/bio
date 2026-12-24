@@ -2,6 +2,9 @@ import {
   CASE_TYPE_LABELS,
   DEFAULT_ARCLENGTH,
   DEFAULT_MODAL_COUNT,
+  DEFAULT_MODAL_OPTIONS,
+  MAX_MODAL_ITER,
+  MAX_MODAL_SUBSPACE_EXTRA,
   DEFAULT_NONLINEAR,
   DEFAULT_PDELTA,
   CABLE_ELEMENT_TYPE,
@@ -1028,8 +1031,28 @@ function modalReuseKeyOf(
   inputHash: string,
   requestedModes: number,
   massSource: CaseMassSource | undefined,
+  modalOptions: AnalysisOptions['modal'],
 ): string {
-  return `${inputHash}|${requestedModes}|${effectiveMassSourceKeyOf(massSource)}`
+  return (
+    `${inputHash}|${requestedModes}|${effectiveMassSourceKeyOf(massSource)}|` +
+    modalSolverOptionsKeyOf(modalOptions)
+  )
+}
+
+/**
+ * 模态子空间迭代参数的稳定键（B-06）。
+ *
+ * 缺省值按 {@link DEFAULT_MODAL_OPTIONS} 归一化：`tolerance: undefined` 与
+ * 显式写 `1e-10` 对内核是同一个请求，必须得到同一个键；不同容差 / 迭代上限 /
+ * 子空间维数则必须得到不同键，否则模态 seed 结果会被错误复用给另一组参数
+ * 的反应谱——频率与组合幅值都会悄悄对不上。
+ */
+function modalSolverOptionsKeyOf(options: AnalysisOptions['modal']): string {
+  return JSON.stringify({
+    tolerance: options?.tolerance ?? DEFAULT_MODAL_OPTIONS.tolerance,
+    maxIter: options?.maxIter ?? DEFAULT_MODAL_OPTIONS.maxIter,
+    subspaceExtra: options?.subspaceExtra ?? DEFAULT_MODAL_OPTIONS.subspaceExtra,
+  })
 }
 
 /**
@@ -1099,6 +1122,14 @@ function modalForceSeedCaseNamesOf(
       spectrumOptions.maxModes ?? rsaOptions.numModes ?? DEFAULT_MODAL_COUNT
     const modalModes = analysisOptionsOf(modalCase).numModes ?? DEFAULT_MODAL_COUNT
     if (requestedModes !== modalModes) continue
+    // 参数不同的模态结果不能互相充当 seed：反应谱必须用与所引用模态工况
+    // 完全相同的一组收敛参数，否则复用的频率 / 振型与它自己重算的结果不同。
+    if (
+      modalSolverOptionsKeyOf(rsaOptions.modal) !==
+      modalSolverOptionsKeyOf(analysisOptionsOf(modalCase).modal)
+    ) {
+      continue
+    }
     if (
       effectiveMassSourceKeyOf(loadCase.massSource) !==
       effectiveMassSourceKeyOf(modalCase.massSource)
@@ -3001,6 +3032,7 @@ export class FemrsSolver implements StructSolverService {
     }
     this.#assertMass(model, '模态分析')
     const numModes = this.#numModes(model)
+    const modalOptions = this.#modalSolverOptions(model)
     const scope = this.#currentModalReuse()
     const modalCaseName = model.loadCases[0]?.name
     // 只有被某条 RSA 以相同阶数 / 有效质量源引用的模态工况才顺带请求逐模力：
@@ -3024,6 +3056,7 @@ export class FemrsSolver implements StructSolverService {
         analysis: 'modal',
         numModes,
         ...(includeModeForces ? { includeModeForces: true } : {}),
+        ...modalOptions,
       },
     })
     if (outcome.analysis !== 'modal') {
@@ -3035,7 +3068,12 @@ export class FemrsSolver implements StructSolverService {
     if (includeModeForces) {
       if (scope !== undefined && result.modeForces?.included === true) {
         scope.entries.set(
-          modalReuseKeyOf(scope.inputHash, numModes, massSource),
+          modalReuseKeyOf(
+            scope.inputHash,
+            numModes,
+            massSource,
+            model.analysisOptions?.modal,
+          ),
           result,
         )
       }
@@ -3089,6 +3127,7 @@ export class FemrsSolver implements StructSolverService {
 
     // maxModes 显式给出时才是请求阶数；否则按 numModes（派生写缺省模态数）。
     const requestedModes = spectrumOptions.maxModes ?? this.#numModes(model)
+    const modalOptions = this.#modalSolverOptions(model)
 
     // 谱组合不需要荷载（传 undefined 表示不施加任何荷载）。
     const massSource = model.loadCases[0]?.massSource
@@ -3096,7 +3135,12 @@ export class FemrsSolver implements StructSolverService {
     const reuseKey =
       scope === undefined
         ? undefined
-        : modalReuseKeyOf(scope.inputHash, requestedModes, massSource)
+        : modalReuseKeyOf(
+            scope.inputHash,
+            requestedModes,
+            massSource,
+            model.analysisOptions?.modal,
+          )
     const cached =
       scope !== undefined && reuseKey !== undefined ? scope.entries.get(reuseKey) : undefined
 
@@ -3118,7 +3162,12 @@ export class FemrsSolver implements StructSolverService {
 
       const modalOutcome = await backend.solve({
         program: femrsModel.program,
-        call: { analysis: 'modal', numModes: requestedModes, includeModeForces: true },
+        call: {
+          analysis: 'modal',
+          numModes: requestedModes,
+          includeModeForces: true,
+          ...modalOptions,
+        },
       })
       if (modalOutcome.analysis !== 'modal') {
         throw new Error('femrs 模态求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
@@ -4078,6 +4127,64 @@ export class FemrsSolver implements StructSolverService {
       )
     }
     return raw
+  }
+
+  /**
+   * 模态子空间迭代参数（B-06）：`analysisOptions.modal`，缺省见
+   * {@link DEFAULT_MODAL_OPTIONS}。
+   *
+   * IR 校验已拦非法值；这里再兜一层，因为调用方可能绕开校验直接解 IR。
+   * 与 `#numModes` 不同，缺省时返回**空对象**——不把默认值显式写进调用，
+   * 才能保证"用户没给参数"的路径与既有默认调用逐位一致。
+   */
+  #modalSolverOptions(model: CaseSolveView): {
+    readonly tolerance?: number
+    readonly maxIter?: number
+    readonly subspaceExtra?: number
+  } {
+    const raw = model.analysisOptions?.modal
+    if (raw === undefined) return {}
+    const tolerance = raw.tolerance
+    if (
+      tolerance !== undefined &&
+      (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0)
+    ) {
+      throw new Error(
+        `analysisOptions.modal.tolerance=${String(tolerance)} 非法：必须是正的有限数` +
+          `（缺省 ${DEFAULT_MODAL_OPTIONS.tolerance}）。`,
+      )
+    }
+    const maxIter = raw.maxIter
+    if (
+      maxIter !== undefined &&
+      (typeof maxIter !== 'number' ||
+        !Number.isInteger(maxIter) ||
+        maxIter < 1 ||
+        maxIter > MAX_MODAL_ITER)
+    ) {
+      throw new Error(
+        `analysisOptions.modal.maxIter=${String(maxIter)} 非法：必须是 1–${MAX_MODAL_ITER} 的整数` +
+          `（缺省 ${DEFAULT_MODAL_OPTIONS.maxIter}）。`,
+      )
+    }
+    const subspaceExtra = raw.subspaceExtra
+    if (
+      subspaceExtra !== undefined &&
+      (typeof subspaceExtra !== 'number' ||
+        !Number.isInteger(subspaceExtra) ||
+        subspaceExtra < 0 ||
+        subspaceExtra > MAX_MODAL_SUBSPACE_EXTRA)
+    ) {
+      throw new Error(
+        `analysisOptions.modal.subspaceExtra=${String(subspaceExtra)} 非法：必须是 ` +
+          `0–${MAX_MODAL_SUBSPACE_EXTRA} 的整数（缺省 ${DEFAULT_MODAL_OPTIONS.subspaceExtra}）。`,
+      )
+    }
+    return {
+      ...(tolerance === undefined ? {} : { tolerance }),
+      ...(maxIter === undefined ? {} : { maxIter }),
+      ...(subspaceExtra === undefined ? {} : { subspaceExtra }),
+    }
   }
 
   /**

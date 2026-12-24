@@ -23,6 +23,7 @@
  *    同样为 `undefined`，适配层现有的「缺入口就显式失败」分支照样生效。
  */
 
+import { analysisOptionsOf } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisModel, AnalysisType } from '@building-in-one/bio-struct-analysis'
 import type {
   FemrsArcLengthResult,
@@ -101,6 +102,17 @@ export type FemrsSolveCall =
   | {
       readonly analysis: 'modal'
       readonly numModes: number
+      /**
+       * 模态子空间迭代的显式收敛参数（B-06）；缺省 = 内核 `ModalOptions::default()`。
+       *
+       * 只有用户至少显式给出其中一项时才出现。WASM 侧需要产物提供
+       * `solveModalWithOptions` / `solveModalWithForcesWithOptions`；旧产物缺入口时
+       * 后端必须显式失败（不能静默忽略用户参数）。原生 sidecar 的 `tol` / `maxIter`
+       * 旧版本已支持，`subspaceExtra` 则要求握手声明 `modal.solver-options`。
+       */
+      readonly tolerance?: number
+      readonly maxIter?: number
+      readonly subspaceExtra?: number
       /**
        * **请求逐模端力 / 支座反力**（ADR-0075；响应谱路径用）。
        *
@@ -481,6 +493,24 @@ export function deriveFemrsRequirements(
       // 让 auto 路由在旧原生缺少该能力时回退到支持它的 WASM；显式
       // native 仍允许旧内核降级为显式 omissions（见 selectFemrsBackend）。
       features.add('modal.mode-forces')
+    }
+    // B-06：`subspaceExtra` 是协议 v2 新增的 modal 选项字段。旧 sidecar 的
+    // `ModalOptionsDto` 是 `deny_unknown_fields`，盲发会让整次求解报
+    // `invalid_options`；所以只在用户显式请求该项时要求能力位。
+    // `tol` / `maxIter` 旧 sidecar 已支持（沿用旧字段，不额外要求能力）。
+    if (
+      (analysis === 'modal' || analysis === 'response-spectrum') &&
+      (model.cases ?? []).some((loadCase) => {
+        if (loadCase.type !== 'modal' && loadCase.type !== 'response-spectrum') return false
+        try {
+          return analysisOptionsOf(loadCase, model.cases).modal?.subspaceExtra !== undefined
+        } catch {
+          // 畸形 spec 由校验器显式报告；这里不为它抛能力推导异常。
+          return false
+        }
+      })
+    ) {
+      features.add('modal.solver-options')
     }
     if (
       !staged &&

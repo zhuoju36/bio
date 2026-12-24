@@ -199,7 +199,8 @@ Rust 侧允许按 `analysis` 名字分派到**内核入口**（v1 已经这么�
     "analysis":["linear","modal","buckling","pdelta"],
     "elements":["frame3d","shell4","link"],
     "features":[
-      "gravity","modal.participation","frame3d.releases","frame3d.udl",
+      "gravity","modal.participation","modal.mode-forces","modal.solver-options",
+      "frame3d.releases","frame3d.udl",
       "frame3d.ramp","frame3d.offsets","frame3d.iyz","frame3d.shear-areas",
       "shell4.pressure","shell4.membrane-load","mpc","node-local-axes",
       "springs","prescribed-displacement","result.element-forces",
@@ -437,7 +438,7 @@ v1 的 `bench` 与 `batch_solve` 不属于 Bio 求解路径：M1 不把它们纳
 | 模型/分析事实 | 需要的 tag |
 |---|---|
 | `linear` | `linear`（有自重时加 `gravity`） |
-| `modal` | `modal`；反应谱还要 `modal.participation` |
+| `modal` | `modal`；反应谱还要 `modal.participation`；显式 `subspaceExtra` 还要 `modal.solver-options`（`tolerance` / `maxIter` 是旧字段，不额外要求） |
 | `buckling` / `p-delta` | `buckling` / `pdelta` |
 | 单元 `frame3d` | `frame3d`；有释放 → `frame3d.releases`；有 udl/ramp → `frame3d.udl`/`frame3d.ramp`；有偏移 → `frame3d.offsets`；有 Iyz → `frame3d.iyz`；有限剪切面积 → `frame3d.shear-areas` |
 | 单元 `shell4` | `shell4`；有压力 → `shell4.pressure`；有膜荷载 → `shell4.membrane-load` |
@@ -451,7 +452,8 @@ v1 的 `bench` 与 `batch_solve` 不属于 Bio 求解路径：M1 不把它们纳
   用测试钉住（见 §5.4）。若实际程序需要未声明的能力，后端以 `unsupported_feature`
   显式失败，不允许运行时偷偷换后端。
 - `response-spectrum` 的需求是 `modal` + `modal.participation`（不含 sidecar 的
-  `response-spectrum` 能力，因为它不是内核入口）。
+  `response-spectrum` 能力，因为它不是内核入口）；反应谱的模态收敛参数从所引用
+  `modalCase` 继承，能力需求也按该模态工况上的显式参数推导。
 - 结果能力也必须参与路由：不能让原生"能算但少返回端力"却成功返回一个没有端力的结果。
   以 `Femrs*Result` 与 `solver.ts` 实际读取的字段为准（M1 四个分析必须结果字段 parity）。
 

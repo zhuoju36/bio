@@ -1207,7 +1207,9 @@ function addLoadCaseTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         properties: {},
         description:
           '该类型专属参数（必须与 type 一致，校验器报 case-spec-type-mismatch）。' +
-          '例如 linear-static 写 { "type":"linear-static" }；模态写 { "type":"modal","count":6 }。' +
+          '例如 linear-static 写 { "type":"linear-static" }；模态写 ' +
+          '{ "type":"modal","numModes":6,"method":"eigen" }，可选 tolerance / maxIter / subspaceExtra ' +
+          '（子空间迭代收敛参数，缺省 1e-10 / 100 / 8；反应谱继承其 modalCase 的这组参数）。' +
           '省略时端点补 linear-static 的缺省 spec；type 不是 linear-static 时必须显式给 spec。',
       },
       loads: {
@@ -1268,6 +1270,8 @@ function updateLoadCaseTool(deps: StructDefinitionToolDeps): ToolDescriptor {
       '修改一条**荷载工况**（补丁语义：缺键保持原值；给 loads / spec 时是完整替换）。' +
       '**不支持改名**：工况名是组合 / 续算链 / 结果的键，要改名请新建一条、把引用改过去、再删除旧的。' +
       'name 参数只用于回显，给不同的名字会被端点拒绝。成功恰好记 1 步历史。' +
+      '模态工况的 spec 若含 tolerance / maxIter / subspaceExtra，更新时是完整替换：' +
+      '这三个可选收敛参数也要一并给出，否则会被整体替换成缺省（走内核默认 1e-10 / 100 / 8）。' +
       '改工况会让结果过期，需要重新 struct.run。',
     parameters: {
       caseName: { type: 'string', required: true, description: '要修改的工况名（定位键）' },

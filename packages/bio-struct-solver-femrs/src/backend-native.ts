@@ -189,15 +189,29 @@ const FEMRS_STAGED_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
  */
 function optionsOf(
   call: FemrsSolveRequest['call'],
-  options: { readonly includeModeForces?: boolean } = {},
+  options: {
+    readonly includeModeForces?: boolean
+    /** 握手声明了 `modal.solver-options` 时才允许下发 `subspaceExtra`（B-06）。 */
+    readonly modalSolverOptions?: boolean
+  } = {},
 ): Readonly<Record<string, unknown>> {
   switch (call.analysis) {
     case 'linear':
       return call.gravity === undefined ? {} : { gravity: call.gravity }
-    case 'modal':
-      return options.includeModeForces === true
-        ? { numModes: call.numModes, includeModeForces: true }
-        : { numModes: call.numModes }
+    case 'modal': {
+      // `tol` / `maxIter` 是协议 v2 一开始就有的字段（旧 sidecar 已支持）；
+      // `subspaceExtra` 是 B-06 新增字段，旧 sidecar 的 DTO 是
+      // `deny_unknown_fields`，只能在能力位声明后下发。缺能力的调用方由
+      // `FemrsNativeBackend.solve` 提前显式拒绝，不会走到这里盲发。
+      const out: Record<string, unknown> = { numModes: call.numModes }
+      if (options.includeModeForces === true) out['includeModeForces'] = true
+      if (call.tolerance !== undefined) out['tol'] = call.tolerance
+      if (call.maxIter !== undefined) out['maxIter'] = call.maxIter
+      if (options.modalSolverOptions === true && call.subspaceExtra !== undefined) {
+        out['subspaceExtra'] = call.subspaceExtra
+      }
+      return out
+    }
     case 'buckling':
       return { numModes: call.numModes }
     case 'p-delta':
@@ -537,6 +551,22 @@ export class FemrsNativeBackend implements FemrsBackend {
         `原生 femrs sidecar 未声明分析能力 ${protocolAnalysis}（握手 capabilities.analysis）。`,
       )
     }
+    const features = info.capabilities?.features ?? []
+    // B-06：`subspaceExtra` 是新增的 modal 选项字段；旧 sidecar 的选项结构是
+    // deny_unknown_fields，盲发会让整次求解报 invalid_options。缺能力时在
+    // 建模型之前显式失败，绝不静默忽略用户参数。
+    if (
+      call.analysis === 'modal' &&
+      call.subspaceExtra !== undefined &&
+      !features.includes('modal.solver-options')
+    ) {
+      throw new FemrsBackendError(
+        'unsupported_feature',
+        '原生 femrs sidecar 不支持模态参数 subspaceExtra：握手 capabilities.features ' +
+          '未声明 modal.solver-options（旧 sidecar 的 ModalOptionsDto 不认该字段）。' +
+          '请升级 sidecar，或去掉 spec.subspaceExtra 后重试；不会静默忽略该参数。',
+      )
+    }
 
     const wireOps = program.ops.map((op) => wireOp(op, program.kind))
     await this.#releasePending()
@@ -568,11 +598,14 @@ export class FemrsNativeBackend implements FemrsBackend {
       const includeModeForces =
         call.analysis === 'modal' &&
         call.includeModeForces === true &&
-        (info.capabilities?.features ?? []).includes('modal.mode-forces')
+        features.includes('modal.mode-forces')
       opened = await client.solve({
         modelId,
         analysis: protocolAnalysis,
-        options: optionsOf(call, { includeModeForces }),
+        options: optionsOf(call, {
+          includeModeForces,
+          modalSolverOptions: features.includes('modal.solver-options'),
+        }),
       })
       const result = await reconstructResult(call.analysis, opened, client)
       // 保留模型与结果句柄，供本次求解后的派生查询（solid-stresses / tension-membrane）。

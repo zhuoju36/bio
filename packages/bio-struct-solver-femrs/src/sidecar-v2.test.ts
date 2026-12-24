@@ -31,6 +31,10 @@ interface FakeSidecarConfig {
   readonly elements?: readonly string[]
   /** 握手是否声明 `modal.mode-forces`（新 sidecar 0.3.2+）。 */
   readonly modalModeForces?: boolean
+  /** 握手是否声明 `modal.solver-options`（支持 subspaceExtra 的新 sidecar，B-06）。 */
+  readonly modalSolverOptions?: boolean
+  /** 期望收到的 modal 求解选项（缺项 / 值不对就报 invalid_options，证明参数确实下发）。 */
+  readonly expectedModalOptions?: Readonly<Record<string, unknown>>
   /** 故意返回错位的逐模偏移（检验适配层不按错位下标读取）。 */
   readonly badModeForceOffsets?: boolean
 }
@@ -42,6 +46,7 @@ function fakeSidecarScript(config: FakeSidecarConfig = {}): string {
     maxResultValuesPerRead: 4,
     elements: ['frame3d', 'shell4', 'link'],
     modalModeForces: false,
+    modalSolverOptions: false,
     badModeForceOffsets: false,
     ...config,
   }
@@ -83,7 +88,7 @@ function fakeSidecarScript(config: FakeSidecarConfig = {}): string {
     '      capabilities: {',
     "        analysis: ['linear', 'modal'],",
     '        elements: cfg.elements,',
-    "        features: ['result.element-forces', 'result.auto-constrained', 'result.auto-local-axes', 'result.mass', 'frame3d.density', 'modal.participation'].concat(cfg.modalModeForces ? ['modal.mode-forces'] : []),",
+    "        features: ['result.element-forces', 'result.auto-constrained', 'result.auto-local-axes', 'result.mass', 'frame3d.density', 'modal.participation'].concat(cfg.modalModeForces ? ['modal.mode-forces'] : []).concat(cfg.modalSolverOptions ? ['modal.solver-options'] : []),",
     '        limits: { maxOpsPerChunk: cfg.maxOpsPerChunk, maxResultValuesPerRead: cfg.maxResultValuesPerRead },',
     '      },',
     '    });',
@@ -151,6 +156,20 @@ function fakeSidecarScript(config: FakeSidecarConfig = {}): string {
     '      return;',
     '    }',
     "    if (req.analysis === 'modal') {",
+    "      if (cfg.expectedModalOptions) {",
+    "        for (const [key, expected] of Object.entries(cfg.expectedModalOptions)) {",
+    "          if (!req.options || req.options[key] !== expected) {",
+    "            fail('invalid_options', 'modal option ' + key + ' expected ' + JSON.stringify(expected) + ', got ' + JSON.stringify(req.options && req.options[key]));",
+    "            return;",
+    "          }",
+    "        }",
+    "      }",
+    "      if (req.options && Object.prototype.hasOwnProperty.call(req.options, 'subspaceExtra')) {",
+    "        if (!cfg.modalSolverOptions) {",
+    "          fail('invalid_options', \"invalid options for analysis 'modal': unknown field subspaceExtra\");",
+    "          return;",
+    "        }",
+    "      }",
     "      if (req.options && Object.prototype.hasOwnProperty.call(req.options, 'includeModeForces')) {",
     "        if (!cfg.modalModeForces) {",
     "          fail('invalid_options', \"invalid options for analysis 'modal': unknown field includeModeForces\");",
@@ -317,6 +336,21 @@ function modalBeamModel(): AnalysisModel {
         spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
       },
     ],
+  }
+}
+
+/** 梁 + 模态工况 + 显式的模态收敛参数（B-06）。 */
+function modalBeamModelWithOptions(options: {
+  readonly tolerance?: number
+  readonly maxIter?: number
+  readonly subspaceExtra?: number
+}): AnalysisModel {
+  const base = modalBeamModel()
+  const first = base.cases?.[0]
+  if (first === undefined || first.type !== 'modal') throw new Error('modalBeamModel 缺少模态工况')
+  return {
+    ...base,
+    cases: [{ ...first, spec: { ...first.spec, ...options } }],
   }
 }
 
@@ -627,6 +661,88 @@ test('S1 原生后端（旧 sidecar 缺 modal.mode-forces）：不发 includeMod
     }
     // 位移幅值仍正常给出（降级只影响逐模力，不让整条 RSA 失败）。
     assert.ok((outcome.responseSpectrum.combined[0] ?? 0) > 0)
+  } finally {
+    await native.close()
+  }
+})
+
+test('S1 原生后端（新 sidecar 特性 modal.solver-options）：tol / maxIter / subspaceExtra 确实下发', async () => {
+  const native = new FemrsNativeBackend({
+    binaryPath: process.execPath,
+    args: [
+      '-e',
+      fakeSidecarScript({
+        modalSolverOptions: true,
+        expectedModalOptions: {
+          numModes: 3,
+          tol: 1e-8,
+          maxIter: 120,
+          subspaceExtra: 12,
+        },
+      }),
+    ],
+    handshakeTimeoutMs: 2_000,
+    requestTimeoutMs: 5_000,
+  })
+  try {
+    const solver = new FemrsSolver({ backends: [native] })
+    const outcome = await solver.solveCase(
+      modalBeamModelWithOptions({ tolerance: 1e-8, maxIter: 120, subspaceExtra: 12 }),
+      '模态',
+    )
+    assert.equal(outcome.kind, 'modal')
+  } finally {
+    await native.close()
+  }
+})
+
+test('S1 原生后端（旧 sidecar 已支持 tol / maxIter）：无需新能力位即可下发', async () => {
+  // 旧 sidecar 的 ModalOptionsDto 一直有 tol / maxIter（只缺 subspaceExtra）；
+  // 因此只请求这两项时不应要求 modal.solver-options，也不应因此回退 / 失败。
+  const native = new FemrsNativeBackend({
+    binaryPath: process.execPath,
+    args: [
+      '-e',
+      fakeSidecarScript({
+        expectedModalOptions: { numModes: 3, tol: 1e-8, maxIter: 120 },
+      }),
+    ],
+    handshakeTimeoutMs: 2_000,
+    requestTimeoutMs: 5_000,
+  })
+  try {
+    const solver = new FemrsSolver({ backends: [native] })
+    const outcome = await solver.solveCase(
+      modalBeamModelWithOptions({ tolerance: 1e-8, maxIter: 120 }),
+      '模态',
+    )
+    assert.equal(outcome.kind, 'modal')
+  } finally {
+    await native.close()
+  }
+})
+
+test('S1 原生后端（旧 sidecar 缺 modal.solver-options）：请求 subspaceExtra 显式失败且不盲发', async () => {
+  // 假 sidecar 模拟旧产物：未声明 modal.solver-options，且 ModalOptionsDto 的
+  // deny_unknown_fields 会拒绝 subspaceExtra。适配层必须在能力检查 / 发请求
+  // 之前显式失败，不能盲发让旧内核报 invalid_options，也不能静默忽略参数。
+  const native = new FemrsNativeBackend({
+    binaryPath: process.execPath,
+    args: ['-e', fakeSidecarScript()],
+    handshakeTimeoutMs: 2_000,
+    requestTimeoutMs: 5_000,
+  })
+  try {
+    const solver = new FemrsSolver({ backends: [native] })
+    await assert.rejects(
+      () => solver.solveCase(modalBeamModelWithOptions({ subspaceExtra: 8 }), '模态'),
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        assert.doesNotMatch(message, /invalid_options/)
+        assert.match(message, /modal\.solver-options/)
+        return true
+      },
+    )
   } finally {
     await native.close()
   }

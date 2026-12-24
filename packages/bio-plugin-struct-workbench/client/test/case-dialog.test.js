@@ -254,6 +254,33 @@ test('buildCaseDefinition：模态写出 numModes / 质量源 / 方法，不认�
   )
 })
 
+test('模态：对话框保存原样保留 tolerance / maxIter / subspaceExtra（B-06）', () => {
+  const draft = draftFromCase({
+    name: '模态 6 阶',
+    type: 'modal',
+    spec: {
+      type: 'modal',
+      numModes: 6,
+      method: 'eigen',
+      tolerance: 1e-7,
+      maxIter: 250,
+      subspaceExtra: 12,
+    },
+  })
+  assert.deepEqual(buildCaseDefinition(draft), {
+    name: '模态 6 阶',
+    type: 'modal',
+    spec: {
+      type: 'modal',
+      numModes: 6,
+      method: 'eigen',
+      tolerance: 1e-7,
+      maxIter: 250,
+      subspaceExtra: 12,
+    },
+  })
+})
+
 test('非线性类型（P5.2b）：material 写进 spec，geometric（缺省）不写；旧文档保存逐位不变', () => {
   const material = draftFromCase({
     name: '材料非线性',

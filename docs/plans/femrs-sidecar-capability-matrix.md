@@ -1,5 +1,11 @@
 # 原生 femrs sidecar 与 BiO 求解器能力对齐矩阵（M0）
 
+> **后续更新（B-06）**：本文是 M0 基线审计。B-06 后 sidecar 新增能力位
+> `modal.solver-options` 与 modal 选项 `subspaceExtra`；`tol` / `maxIter` 沿用
+> 旧字段。Bio 只在握手声明该能力时下发 `subspaceExtra`，旧能力显式失败；
+> `tolerance` / `maxIter` / `subspaceExtra` 已进入模态工况文档、IR 与输入哈希。
+> 旧条目里的“缺 capacity”描述仍保留为当时基线，不代表当前实现状态。
+
 > 交付物：M0 能力对齐矩阵。  
 > 审计基线：bio `main` @ `1e16c2b5`；fem-rs `main` @ `4119d83`。  
 > 方法：只读源码审计；**未运行数值对拍或性能基准，未改动任何求解代码**。  

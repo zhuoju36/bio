@@ -163,6 +163,14 @@ interface RecordedCorotationalTruss {
   density: number | undefined
 }
 
+/** 一次 `solveModalWithOptions` / `solveModalWithForcesWithOptions` 的参数记录。 */
+interface RecordedModalOptionsCall {
+  numModes: number
+  tolerance: number
+  maxIter: number
+  subspaceExtra: number
+}
+
 /** 一次 `solveNonlinear` 调用的参数记录。 */
 interface RecordedNonlinearCall {
   loadSteps: number
@@ -258,6 +266,10 @@ interface RecordedModel {
   modalCalls: number[]
   /** `solveModalWithForces` 收到的模态数（按调用顺序；旧产物没有该入口）。 */
   modalWithForcesCalls: number[]
+  /** `solveModalWithOptions` 收到的参数（按调用顺序；旧产物没有该入口）。 */
+  modalWithOptionsCalls: RecordedModalOptionsCall[]
+  /** `solveModalWithForcesWithOptions` 收到的参数（按调用顺序）。 */
+  modalWithForcesWithOptionsCalls: RecordedModalOptionsCall[]
   /** `solveBuckling` 收到的模态数（按调用顺序）。 */
   bucklingCalls: number[]
   /** `solveNonlinear` 收到的参数（按调用顺序）。 */
@@ -305,6 +317,13 @@ function makeFakeModule(
      * WASM 产物（反应谱应回退 `solveModal` 并给出显式 omissions）。
      */
     readonly modalWithForces?: FemrsModalResult
+    /**
+     * 是否暴露可配置模态收敛参数的新入口（B-06）；缺省 `true`。
+     *
+     * `false` 模拟旧 femrs WASM 产物：`solveModalWithOptions` /
+     * `solveModalWithForcesWithOptions` 不存在，用户请求参数时必须显式失败。
+     */
+    readonly withModalOptions?: boolean
     /** `solveBuckling` 的返回值；缺省时调用会抛。 */
     readonly buckling?: FemrsBucklingResult
     /** `solveTransient` 的返回值；缺省时调用会抛。 */
@@ -489,6 +508,8 @@ function makeFakeModule(
     gravity: number | undefined
     modalCalls: number[] = []
     modalWithForcesCalls: number[] = []
+    modalWithOptionsCalls: RecordedModalOptionsCall[] = []
+    modalWithForcesWithOptionsCalls: RecordedModalOptionsCall[] = []
     bucklingCalls: number[] = []
     nonlinearCalls: RecordedNonlinearCall[] = []
     arcLengthCalls: RecordedArcLengthCall[] = []
@@ -547,6 +568,12 @@ function makeFakeModule(
         // 方法不存在，而不是抛错；反应谱应回退 solveModal 并给出显式 omissions。
         ;(this as unknown as { solveModalWithForces?: unknown }).solveModalWithForces =
           undefined
+      }
+      if (options.withModalOptions === false) {
+        // 模拟 B-06 之前的 WASM 产物：没有可配置模态参数的入口。
+        const older = this as unknown as Record<string, unknown>
+        older['solveModalWithOptions'] = undefined
+        older['solveModalWithForcesWithOptions'] = undefined
       }
       if (options.withSolidElements === false) {
         // 模拟早于 P5.1、没有实体单元构造入口的产物。
@@ -1032,6 +1059,49 @@ function makeFakeModule(
       if (options.modalWithForces === undefined) {
         throw new Error(
           '替身模块没有配置逐模力模态结果：适配层不应在旧产物上调用 solveModalWithForces',
+        )
+      }
+      return options.autoLocalAxes === undefined
+        ? options.modalWithForces
+        : {
+            ...options.modalWithForces,
+            autoLocalAxisNodes: options.autoLocalAxes.nodes,
+            autoLocalAxes: options.autoLocalAxes.axes,
+          }
+    }
+    solveModalWithOptions(
+      numModes: number,
+      tolerance: number,
+      maxIter: number,
+      subspaceExtra: number,
+    ): FemrsModalResult {
+      this.modalWithOptionsCalls.push({ numModes, tolerance, maxIter, subspaceExtra })
+      if (options.modal === undefined) {
+        throw new Error('替身模块没有配置模态结果：适配层不应调用 solveModalWithOptions')
+      }
+      return options.autoLocalAxes === undefined
+        ? options.modal
+        : {
+            ...options.modal,
+            autoLocalAxisNodes: options.autoLocalAxes.nodes,
+            autoLocalAxes: options.autoLocalAxes.axes,
+          }
+    }
+    solveModalWithForcesWithOptions(
+      numModes: number,
+      tolerance: number,
+      maxIter: number,
+      subspaceExtra: number,
+    ): FemrsModalResult {
+      this.modalWithForcesWithOptionsCalls.push({
+        numModes,
+        tolerance,
+        maxIter,
+        subspaceExtra,
+      })
+      if (options.modalWithForces === undefined) {
+        throw new Error(
+          '替身模块没有配置逐模力模态结果：适配层不应调用 solveModalWithForcesWithOptions',
         )
       }
       return options.autoLocalAxes === undefined
@@ -5290,6 +5360,38 @@ function modalModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
   }
 }
 
+/** 模态夹具 + 显式的模态收敛参数（B-06）。 */
+function modalModelWithSolverOptions(options: {
+  readonly tolerance?: number
+  readonly maxIter?: number
+  readonly subspaceExtra?: number
+}): AnalysisModel {
+  const base = modalModel()
+  const first = base.cases?.[0]
+  if (first === undefined || first.type !== 'modal') throw new Error('modalModel 缺少模态工况')
+  return {
+    ...base,
+    cases: [{ ...first, spec: { ...first.spec, ...options } }],
+  }
+}
+
+/** 反应谱夹具 + 显式的模态收敛参数（挂在它所引用的模态工况上，B-06）。 */
+function spectrumModelWithSolverOptions(options: {
+  readonly tolerance?: number
+  readonly maxIter?: number
+  readonly subspaceExtra?: number
+}): AnalysisModel {
+  const base = spectrumModel()
+  return {
+    ...base,
+    cases: (base.cases ?? []).map((loadCase) =>
+      loadCase.type === 'modal'
+        ? { ...loadCase, spec: { ...loadCase.spec, ...options } }
+        : loadCase,
+    ),
+  }
+}
+
 /**
  * 在柱夹具上加一条屈曲工况：参考工况是同一个模型里的线性静力工况（显式名字）。
  *
@@ -6176,6 +6278,9 @@ test('模态：普通 modal 分析仍走 solveModal（不请求逐模力），�
   const result = await solver.solve(modalModel()).then(toLegacyResult)
   assert.deepEqual(models[0]!.modalCalls, [3], '普通模态仍走 solveModal')
   assert.deepEqual(models[0]!.modalWithForcesCalls, [], '普通模态不请求逐模力')
+  // B-06：没有显式模态参数时，绝不能改走携带参数的新入口——默认调用逐位不变。
+  assert.deepEqual(models[0]!.modalWithOptionsCalls, [])
+  assert.deepEqual(models[0]!.modalWithForcesWithOptionsCalls, [])
   assert.ok(result.modal)
 })
 
@@ -6273,12 +6378,24 @@ interface SpectrumCaseEntry {
 function multiSpectrumModel(options: {
   readonly modalNumModes: number
   readonly cases: readonly SpectrumCaseEntry[]
+  /** 显式模态收敛参数（B-06）；只写实际给出的字段。 */
+  readonly modalSolverOptions?: {
+    readonly tolerance?: number
+    readonly maxIter?: number
+    readonly subspaceExtra?: number
+  }
 }): AnalysisModel {
   const base = modalModel()
   const modalCase: AnalysisCase = {
     name: '模态',
     type: 'modal',
-    spec: { type: 'modal', numModes: options.modalNumModes, massSource: 'dead', method: 'eigen' },
+    spec: {
+      type: 'modal',
+      numModes: options.modalNumModes,
+      massSource: 'dead',
+      method: 'eigen',
+      ...(options.modalSolverOptions ?? {}),
+    },
   }
   const directionSpectrum = {
     points: DEFAULT_SPECTRUM_DIRECTION.spectrum.points,
@@ -6503,6 +6620,123 @@ test('B-06 模态复用：只解 RSA 时依赖闭包含模态工况，仍只调�
   assert.equal(models.length, 1, '闭合里的模态工况应带逐模力，供 RS-X 复用')
   assert.deepEqual(models[0]!.modalCalls, [])
   assert.deepEqual(models[0]!.modalWithForcesCalls, [3])
+})
+
+test('B-06 模态参数：模态工况与复用它的 RSA 使用同一组显式参数（参数确实到达内核调用）', async () => {
+  const params = { tolerance: 1e-8, maxIter: 150, subspaceExtra: 20 }
+  const { module, models } = makeFakeModule({
+    modal: threeDirectionModalResult(false),
+    modalWithForces: threeDirectionModalResult(),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = multiSpectrumModel({
+    modalNumModes: 3,
+    cases: threeDirectionCases,
+    modalSolverOptions: params,
+  })
+
+  const result = await solver.solve(model)
+  assert.equal(models.length, 1, '模态工况的带力结果被 3 个 RSA 复用，只解 1 次模态')
+  assert.deepEqual(
+    models[0]!.modalWithForcesWithOptionsCalls,
+    [{ numModes: 3, ...params }],
+    '模态工况（seed）必须经可配置入口、带完整参数求解',
+  )
+  assert.deepEqual(models[0]!.modalWithForcesCalls, [], '不得退回忽略参数的 solveModalWithForces')
+  assert.deepEqual(models[0]!.modalCalls, [], '不得退回忽略参数的 solveModal')
+  assertDirectionResults(result, threeDirectionCases)
+})
+
+test('B-06 模态参数：续算型 RSA 自行求模态时也继承同一组参数，参数不同不复用缓存', async () => {
+  // 两个模态工况（阶数与容差都不同）+ 两条各自引用它们的 RSA：
+  // 两条 RSA 的请求阶数（3）都不同于所引用模态工况（5 / 6），因此都必须
+  // 自行内部求模态；此时缓存键若不包含容差，第二条 RSA 会错误复用第一条的
+  // 模态结果，装配次数会少 1 次。
+  const base = multiSpectrumModel({
+    modalNumModes: 5,
+    cases: [{ name: 'RS-A', dir: 0, maxModes: 3 }],
+    modalSolverOptions: { tolerance: 1e-8 },
+  })
+  const rsaA = (base.cases ?? []).find((loadCase) => loadCase.name === 'RS-A')
+  if (rsaA === undefined) throw new Error('夹具缺少 RS-A')
+  const rsaSpec = rsaA.spec
+  if (rsaSpec.type !== 'response-spectrum') throw new Error('夹具 RS-A 不是反应谱')
+  const firstDirection = rsaSpec.directions?.[0]
+  if (firstDirection === undefined) throw new Error('夹具 RS-A 缺少方向')
+  const cases: AnalysisCase[] = [
+    ...(base.cases ?? []),
+    {
+      name: '模态B',
+      type: 'modal',
+      spec: {
+        type: 'modal',
+        numModes: 6,
+        massSource: 'dead',
+        method: 'eigen',
+        tolerance: 1e-6,
+      },
+    },
+    {
+      name: 'RS-B',
+      type: 'response-spectrum',
+      spec: {
+        ...rsaSpec,
+        modalCase: '模态B',
+        maxModes: 3,
+        directions: [{ ...firstDirection, dir: 1 }],
+      },
+    },
+  ]
+  const { module, models } = makeFakeModule({
+    modal: threeDirectionModalResult(false),
+    modalWithForces: threeDirectionModalResult(),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve({ ...base, cases })
+
+  assert.equal(models.length, 4, '两个模态工况 + 两条 RSA 各自内部求模态，各建 1 次模型')
+  const optionCalls = models.flatMap((modelRun) => modelRun.modalWithOptionsCalls)
+  assert.deepEqual(
+    optionCalls.map((call) => ({ numModes: call.numModes, tolerance: call.tolerance })).sort(
+      (left, right) => left.numModes - right.numModes,
+    ),
+    [
+      { numModes: 5, tolerance: 1e-8 },
+      { numModes: 6, tolerance: 1e-6 },
+    ],
+    '两个模态工况各自带着自己的容差走可配置入口',
+  )
+  const rsaInternalCalls = models.flatMap(
+    (modelRun) => modelRun.modalWithForcesWithOptionsCalls,
+  )
+  assert.deepEqual(
+    rsaInternalCalls
+      .map((call) => ({ numModes: call.numModes, tolerance: call.tolerance }))
+      .sort((left, right) => left.tolerance - right.tolerance),
+    [
+      { numModes: 3, tolerance: 1e-8 },
+      { numModes: 3, tolerance: 1e-6 },
+    ],
+    '两条 RSA 的内部模态求解分别继承所引用模态工况的参数，且不互相复用',
+  )
+})
+
+test('B-06 模态参数：旧 WASM 缺可配置入口时显式失败（不静默忽略参数）', async () => {
+  const { module } = makeFakeModule({
+    modal: threeDirectionModalResult(false),
+    modalWithForces: threeDirectionModalResult(),
+    withModalOptions: false,
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () => solver.solve(modalModelWithSolverOptions({ tolerance: 1e-8 })),
+    /不支持模态求解参数（tolerance）.*solveModalWithOptions/s,
+  )
+  await assert.rejects(
+    () => solver.solveCase(spectrumModelWithSolverOptions({ tolerance: 1e-8 }), '反应谱'),
+    /不支持模态求解参数（tolerance）.*solveModalWithForcesWithOptions/s,
+  )
 })
 
 test('模态 seed 依赖闭包：同一工况的多条依赖边（continuesFrom + modalCase）都保留', () => {

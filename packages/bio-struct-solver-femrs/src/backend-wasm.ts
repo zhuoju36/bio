@@ -8,6 +8,7 @@
  */
 
 import {
+  FemrsBackendError,
   FemrsQueryUnavailableError,
   createModelRecorder,
   createStagedModelRecorder,
@@ -31,6 +32,7 @@ import type {
   FemrsStagedResult,
   FemrsStaticResult,
 } from './module.ts'
+import { DEFAULT_MODAL_OPTIONS } from '@building-in-one/bio-struct-analysis'
 
 export interface WasmFemrsBackendOptions {
   /** 与 `FemrsSolverOptions.load` 同义：加载 femrs WASM 模块。 */
@@ -209,6 +211,54 @@ function solveModalOf(
   model: FemrsModel,
   call: Extract<FemrsSolveRequest['call'], { readonly analysis: 'modal' }>,
 ): FemrsModalResult {
+  const optionFields = [
+    call.tolerance === undefined ? undefined : 'tolerance',
+    call.maxIter === undefined ? undefined : 'maxIter',
+    call.subspaceExtra === undefined ? undefined : 'subspaceExtra',
+  ].filter((field): field is string => field !== undefined)
+  if (optionFields.length > 0) {
+    // 用户显式给了模态收敛参数：必须有可承载这些参数的新入口。旧产物缺入口时
+    // **显式失败**，不能悄悄退回 solveModal（那会算出与用户参数不同的结果）。
+    const tolerance = call.tolerance ?? DEFAULT_MODAL_OPTIONS.tolerance
+    const maxIter = call.maxIter ?? DEFAULT_MODAL_OPTIONS.maxIter
+    const subspaceExtra = call.subspaceExtra ?? DEFAULT_MODAL_OPTIONS.subspaceExtra
+    if (call.includeModeForces === true) {
+      const withForces = (model as unknown as {
+        readonly solveModalWithForcesWithOptions?: (
+          numModes: number,
+          tolerance: number,
+          maxIter: number,
+          subspaceExtra: number,
+        ) => FemrsModalResult
+      }).solveModalWithForcesWithOptions
+      if (typeof withForces !== 'function') {
+        throw new FemrsBackendError(
+          'unsupported_feature',
+          `femrs WASM 产物不支持模态求解参数（${optionFields.join(' / ')}）：` +
+            '缺少 solveModalWithForcesWithOptions 入口（旧产物也不支持这些参数）。' +
+            '请升级 WASM 产物，或去掉这些模态参数后重试；不会静默忽略参数。',
+        )
+      }
+      return withForces.call(model, call.numModes, tolerance, maxIter, subspaceExtra)
+    }
+    const withOptions = (model as unknown as {
+      readonly solveModalWithOptions?: (
+        numModes: number,
+        tolerance: number,
+        maxIter: number,
+        subspaceExtra: number,
+      ) => FemrsModalResult
+    }).solveModalWithOptions
+    if (typeof withOptions !== 'function') {
+      throw new FemrsBackendError(
+        'unsupported_feature',
+        `femrs WASM 产物不支持模态求解参数（${optionFields.join(' / ')}）：` +
+          '缺少 solveModalWithOptions 入口（旧产物也不支持这些参数）。' +
+          '请升级 WASM 产物，或去掉这些模态参数后重试；不会静默忽略参数。',
+      )
+    }
+    return withOptions.call(model, call.numModes, tolerance, maxIter, subspaceExtra)
+  }
   if (call.includeModeForces === true) {
     const withForces = (model as unknown as {
       readonly solveModalWithForces?: (numModes: number) => FemrsModalResult
