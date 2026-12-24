@@ -19,6 +19,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
 
 import { newGuid } from '@building-in-one/bio-core'
@@ -41,8 +42,15 @@ import {
   solveRequest,
   solveResponseOf,
 } from './solve.ts'
-import { parseSolveWorkerInput } from './solve-worker-protocol.ts'
-import { SOLVE_CANCELLED, SOLVE_TIMEOUT } from './solve-worker-protocol.ts'
+import {
+  parseSolveWorkerInput,
+  parseSolveWorkerTimeoutMs,
+  SOLVE_CANCELLED,
+  SOLVE_TIMEOUT,
+  SOLVE_WORKER_DEFAULT_TIMEOUT_MS,
+  SOLVE_WORKER_TIMEOUT_ENV,
+  SOLVE_WORKER_TIMEOUT_MS,
+} from './solve-worker-protocol.ts'
 import { SolveWorkerError, SolveWorkerRegistry } from './solve-worker-runner.ts'
 import { FEMRS_PATH, FEMRS_SKIP } from './struct-wiring-test-helpers.ts'
 import type { SerializedCaseOutcome } from './serialized-result.ts'
@@ -470,4 +478,46 @@ test('workerData 畸形输入：报可操作错误而不是 TypeError', () => {
       }),
     /specializationIds/,
   )
+})
+
+test('整批超时解析：缺省 / 非法 / 非正数回退默认值，超大值钳到计时器上限', () => {
+  assert.equal(SOLVE_WORKER_DEFAULT_TIMEOUT_MS, 600_000)
+  assert.equal(parseSolveWorkerTimeoutMs(undefined), 600_000)
+  for (const raw of ['', '   ', 'abc', 'NaN', 'Infinity', '-1', '0', '0.5']) {
+    assert.equal(
+      parseSolveWorkerTimeoutMs(raw),
+      600_000,
+      `非法值 ${JSON.stringify(raw)} 必须回退默认 10 分钟`,
+    )
+  }
+  assert.equal(parseSolveWorkerTimeoutMs('250'), 250)
+  assert.equal(parseSolveWorkerTimeoutMs(' 300 '), 300)
+  assert.equal(parseSolveWorkerTimeoutMs('1000.9'), 1_000)
+  assert.equal(parseSolveWorkerTimeoutMs('999999999999999999999'), 2_147_483_647)
+  assert.equal(parseSolveWorkerTimeoutMs('42', 1_000), 42)
+  assert.equal(parseSolveWorkerTimeoutMs('bad', 1_000), 1_000)
+  assert.equal(
+    SOLVE_WORKER_TIMEOUT_MS,
+    parseSolveWorkerTimeoutMs(
+      process.env[SOLVE_WORKER_TIMEOUT_ENV],
+      SOLVE_WORKER_DEFAULT_TIMEOUT_MS,
+    ),
+    '模块常量必须来自同一套环境变量解析',
+  )
+})
+
+test('整批超时环境变量：BIO_SOLVE_WORKER_TIMEOUT_MS 覆盖默认值，非法值回退', () => {
+  // `SOLVE_WORKER_TIMEOUT_MS` 在模块加载时读取一次；只能在独立子进程里验证
+  // 环境变量确实生效，而不是改完 env 再导入同一进程里的模块缓存。
+  const moduleUrl = new URL('./solve-worker-protocol.ts', import.meta.url).href
+  const script =
+    `const m = await import(${JSON.stringify(moduleUrl)});` +
+    "process.stdout.write(String(m.SOLVE_WORKER_TIMEOUT_MS))"
+  const readTimeout = (value: string): string =>
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...process.env, [SOLVE_WORKER_TIMEOUT_ENV]: value },
+      encoding: 'utf8',
+    }).trim()
+  assert.equal(readTimeout('12345'), '12345')
+  assert.equal(readTimeout('not-a-number'), '600000')
 })
