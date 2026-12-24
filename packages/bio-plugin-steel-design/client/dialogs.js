@@ -9,6 +9,7 @@
 import { steelApi } from './api.js'
 import { STEEL_HELP } from './help.js'
 import {
+  MEMBER_ROLES,
   SEISMIC_CATEGORIES,
   SEISMIC_GRADES,
   SECTION_CLASSES,
@@ -639,6 +640,13 @@ const FIELD_DEFS = [
   { key: 'stabilityCurveX', label: '稳定曲线（强轴）', kind: 'enum', options: ['auto', ...STABILITY_CURVES] },
   { key: 'stabilityCurveY', label: '稳定曲线（弱轴）', kind: 'enum', options: ['auto', ...STABILITY_CURVES] },
   { key: 'seismicGrade', label: '抗震等级', kind: 'enum', options: [...SEISMIC_GRADES] },
+  {
+    key: 'memberRole',
+    label: '受力角色',
+    description: '梁/柱/弦杆/支撑（auto = 按几何与轴力弯矩占比自动判定）',
+    kind: 'enum',
+    options: ['auto', ...MEMBER_ROLES],
+  },
   { key: 'dcLimit', label: 'D/C 限值', kind: 'number', min: 0.5, max: 1 },
   { key: 'designSection', label: '设计截面', kind: 'json' },
 ]
@@ -651,6 +659,7 @@ function preferenceValue(preferences, key) {
   if (key === 'stabilityCurveX') return preferences.stabilityCurveX
   if (key === 'stabilityCurveY') return preferences.stabilityCurveY
   if (key === 'seismicGrade') return preferences.seismicGrade
+  if (key === 'memberRole') return 'auto'
   if (key === 'dcLimit') return preferences.dcLimit
   if (key === 'Kx') return preferences.defaultKx
   if (key === 'Ky') return preferences.defaultKy

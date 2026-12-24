@@ -35,6 +35,11 @@ test('钢结构参数说明引用真实规范条文，Kz/Lz 如实标注仅记�
   assert.match(STEEL_HELP.stabilityCurveX.clause, /表 7\.2\.1/)
   assert.match(STEEL_HELP.considerSeismic.clause, /表 5\.4\.2/)
   assert.match(STEEL_HELP.highRise.clause, /JGJ 99-2015 7\.3\.9/)
+  assert.match(STEEL_HELP.memberRole.meaning, /7\.1\.1|7\.2\.1/)
+  assert.match(STEEL_HELP.memberRole.meaning, /7\.4\.6/)
+  assert.match(STEEL_HELP.memberRole.impact, /8\.2\.5|8\.3\.2/)
+  assert.match(STEEL_HELP.memberRole.impact, /7\.4\.6/)
+  assert.match(STEEL_HELP.seismicGrade.impact, /含地震作用/)
   // 首版不验算的参数不能假装有验算条文。
   assert.match(STEEL_HELP.Kz.clause, /仅记录|无对应验算/)
   assert.match(STEEL_HELP.Lz.clause, /仅记录|无对应验算/)

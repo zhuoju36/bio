@@ -1,11 +1,13 @@
 /**
  * 抗震构造宽厚比（GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1）单测。
  *
- * 钉住三条 P321 修复：
- *  1. 梁腹板限值 `(β − η·ρ)·εk` 随轴压比 ρ 变负时**判 fail**，不能因为
- *     `web / webLimit < flange / flangeLimit` 就选翼缘、把腹板静默放行；
- *  2. 承载力 ≤ 0 不得 skipped（跳过会让构造强条从结果里消失）；
- *  3. 翼缘 / 腹板**分别**判定：任一部分超限即 fail，`inputs` 保留两个 D/C。
+ * 钉住 B-14 修订后的口径：
+ *  1. 8.3.2 只在**含地震作用的组合**里施加；非地震组合不产生该判据；
+ *  2. 梁腹板限值 `(β − η·ρ)·εk` 随轴压比 ρ 变小到 ≤0 时，公式已超出
+ *     表 8.3.2 适用范围：显式 skipped（outOfDomain），不再用 MAX_VALUE
+ *     哨兵硬判 fail；翼缘本身超限时结论仍为 fail；
+ *  3. 翼缘 / 腹板**分别**判定：任一部分超限即 fail，`inputs` 保留两个 D/C；
+ *  4. 轴心角色（弦杆/支撑）不套用梁柱 8.3.2 公式。
  *
  * 用 Q235（fy=235 MPa ⇒ εk=1）让限值就是表 8.3.2 的整数，避免测试自己
  * 复算一套 εk 而掩盖公式错误。
@@ -55,7 +57,7 @@ function sectionOf(options: {
 }
 
 function contextOf(options: {
-  readonly role: 'column' | 'beam'
+  readonly role: 'column' | 'beam' | 'chord' | 'brace'
   readonly shape: 'h' | 'box' | 'ring'
   readonly flangeRatio?: number
   readonly webRatio?: number
@@ -65,6 +67,8 @@ function contextOf(options: {
   readonly seismicGrade?: SeismicGrade
   readonly strength?: SteelStrength
   readonly dcLimit?: number
+  /** 组合是否含地震作用；本文件测 8.3.2，默认 true。 */
+  readonly seismic?: boolean
 }): CheckContext {
   const strength = options.strength ?? STRENGTH
   return {
@@ -106,7 +110,7 @@ function contextOf(options: {
     },
     beta: { mx: 1, my: 1, tx: 1, ty: 1, source: '测试' },
     combination: 'C1',
-    seismic: false,
+    seismic: options.seismic ?? true,
     considerSeismic: false,
     spanLoadKind: 'none',
   }
@@ -141,7 +145,7 @@ test('抗震宽厚比（H 梁）：翼缘与腹板都小 → pass，两个 D/C �
   assert.equal(result.inputs['webOver'], false)
 })
 
-test('抗震宽厚比（H 梁）：轴压比 ρ=0.6 使腹板限值恰好为 0 → fail，不得 skipped', () => {
+test('抗震宽厚比（H 梁）：轴压比 ρ=0.6 使腹板限值恰好为 0 → 超出适用域，显式 skipped', () => {
   const result = seismicWidthThicknessCheck(
     contextOf({
       role: 'beam',
@@ -152,14 +156,16 @@ test('抗震宽厚比（H 梁）：轴压比 ρ=0.6 使腹板限值恰好为 0 �
     }),
   )
   assert.ok(result !== undefined)
-  assert.equal(result.status, 'fail', '限值为 0 是明确不满足，不是跳过')
-  assert.equal(result.capacity, 0)
-  assert.ok((result.dc ?? 0) > 1, `D/C 必须体现不满足，实际 ${String(result.dc)}`)
-  assert.equal(result.inputs['governingRatio'], 'H 梁腹板 h0/tw', '控制项必须是腹板，不能选翼缘')
-  assert.match(result.reason ?? '', /适用范围|无法满足/)
+  assert.equal(result.status, 'skipped', '公式越界不是承载力不足，不能拿 MAX_VALUE 哨兵判 fail')
+  assert.equal(result.dc, null)
+  assert.equal(result.outOfDomain, true)
+  assert.equal(result.inputs['webLimit'], 0)
+  assert.equal(result.inputs['webDc'], null)
+  assert.equal(result.inputs['flangeOver'], false)
+  assert.match(result.reason ?? '', /适用范围/)
 })
 
-test('抗震宽厚比（H 梁）：轴压比 ρ=0.8 使腹板限值为负 → fail，且不选翼缘', () => {
+test('抗震宽厚比（H 梁）：轴压比 ρ=0.8 使腹板限值为负 → 超出适用域 skipped，不拿哨兵判 fail', () => {
   const result = seismicWidthThicknessCheck(
     contextOf({
       role: 'beam',
@@ -170,13 +176,32 @@ test('抗震宽厚比（H 梁）：轴压比 ρ=0.8 使腹板限值为负 → fa
     }),
   )
   assert.ok(result !== undefined)
-  assert.equal(result.status, 'fail')
-  assert.ok((result.capacity ?? 1) < 0, `capacity=${String(result.capacity)}`)
-  assert.equal(result.inputs['governingRatio'], 'H 梁腹板 h0/tw')
-  // 翼缘 D/C 只有 2/9，若旧逻辑按"翼缘 D/C 更大"选翼缘就会误判为 pass。
+  assert.equal(result.status, 'skipped')
+  assert.equal(result.dc, null)
+  assert.equal(result.outOfDomain, true)
+  assert.ok((result.inputs['webLimit'] as number) < 0)
+  // 翼缘 D/C 只有 2/9，没有被腹板的负限值带成 fail，也不能被静默放过。
   assert.ok((result.inputs['flangeDc'] as number) < 1)
   assert.equal(result.inputs['flangeOver'], false)
-  assert.equal(result.inputs['webOver'], true)
+  assert.equal(result.inputs['webDc'], null)
+  assert.match(result.reason ?? '', /适用范围/)
+})
+
+test('抗震宽厚比：ρ 越界但翼缘本身超限 → 结论明确的翼缘 fail，不因腹板越界整条跳过', () => {
+  const result = seismicWidthThicknessCheck(
+    contextOf({
+      role: 'beam',
+      shape: 'h',
+      flangeRatio: 20,
+      webRatio: 10,
+      N: beamNForRho(0.8),
+    }),
+  )
+  assert.ok(result !== undefined)
+  assert.equal(result.status, 'fail')
+  assert.equal(result.inputs['governingRatio'], 'H 梁翼缘 b/t')
+  assert.equal(result.inputs['flangeOver'], true)
+  assert.equal(result.inputs['webDc'], null)
 })
 
 test('抗震宽厚比（H 梁）：腹板独立判定的边界——翼缘超限、腹板通过', () => {
@@ -222,7 +247,7 @@ test('抗震宽厚比（H 柱）：翼缘/腹板分别判定，任一项超限�
   assert.equal(webFail.inputs['governingRatio'], 'H 柱腹板 h0/tw')
 })
 
-test('抗震宽厚比（箱形梁）：轴压比使腹板限值 ≤ 0 时同样 fail，不跳过', () => {
+test('抗震宽厚比（箱形梁）：轴压比使腹板限值 ≤ 0 时显式 skipped（超出适用域）', () => {
   const result = seismicWidthThicknessCheck(
     contextOf({
       role: 'beam',
@@ -233,9 +258,29 @@ test('抗震宽厚比（箱形梁）：轴压比使腹板限值 ≤ 0 时同样 
     }),
   )
   assert.ok(result !== undefined)
-  assert.equal(result.status, 'fail')
-  assert.ok((result.capacity ?? 1) <= 0)
-  assert.equal(result.inputs['governingRatio'], '箱形梁腹板 h0/tw')
+  assert.equal(result.status, 'skipped')
+  assert.equal(result.dc, null)
+  assert.equal(result.outOfDomain, true)
+  assert.ok((result.inputs['webLimit'] as number) <= 0)
+  assert.equal(result.inputs['flangeOver'], false)
+})
+
+test('抗震宽厚比：只在含地震作用的组合里施加（非地震组合不产生判据）', () => {
+  const result = seismicWidthThicknessCheck(
+    contextOf({ role: 'beam', shape: 'h', flangeRatio: 5, webRatio: 30, seismic: false }),
+  )
+  assert.equal(result, undefined)
+})
+
+test('抗震宽厚比：轴心角色（弦杆/支撑）不套用梁柱 8.3.2，显式 skipped 说明', () => {
+  for (const role of ['chord', 'brace'] as const) {
+    const result = seismicWidthThicknessCheck(
+      contextOf({ role, shape: 'h', flangeRatio: 5, webRatio: 30 }),
+    )
+    assert.ok(result !== undefined)
+    assert.equal(result.status, 'skipped')
+    assert.match(result.reason ?? '', /轴心|桁架|支撑/)
+  }
 })
 
 test('抗震宽厚比（圆管）：径厚比判据保留，限值正常时 D/C 正确', () => {

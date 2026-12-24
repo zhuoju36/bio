@@ -4,7 +4,8 @@
  * 图**不是**通用静态流程，也不是只画走过的节点：
  *  - 输入：三层继承后的截面/材料/抗震/组合参数；
  *  - 内力：控制站 × 控制组合的 N/Mx/My/Vy/Vz/T（结果里的真实值）；
- *  - 截面分类闸门：S1–S4 放行，S5 跳过（7.4.2 有效截面法未实现）；
+ *  - 截面分类闸门：S1–S4 放行；S5 的压弯/受弯（或轴心角色有显著弯矩）跳过
+ *    （8.4.2 有效截面法未实现）；纯轴心角色 auto S5 仅展示分类、仍走第 7 章；
  *  - 每条判据一个判定节点：条件（如 `D/C ≤ 1.0`、`λ ≤ 150`）+ 规范条文；
  *  - 控制 D/C → 结论（通过 / 不通过）。
  *
@@ -222,25 +223,41 @@ export function buildSteelVerificationFlow(
     active: forces !== null,
   }
 
-  const classificationActive = forces !== null && member.sectionClass !== 'S5'
+  const allChecks = allChecksOf(member)
+  // S5 是否被 8.4.x 短路要看**是否出现 8.4.1**（不是"有没有 7.x"）：
+  // 同一构件可能部分站/组合是纯轴心（7.x 照常）而另一部分带显著弯矩
+  // （8.4.1 skipped）；只要出现 8.4.1，分类闸门就应显示 skipped，7.x 与
+  // 8.4.1 子节点各自保留真实状态。
+  const s5ShortCircuited =
+    member.sectionClass === 'S5' &&
+    allChecks.some((check) => check.id === 'gb50017-2017.8.4.1')
+  const classificationActive = forces !== null && !s5ShortCircuited
   const classification: SteelFlowNode = {
     id: 'classification',
     kind: 'classification',
     label: '截面分类闸门',
-    condition: '宽厚比 b/t ≤ 表 3.5.1 限值；S5 不按全截面验算',
+    condition: s5ShortCircuited
+      ? '宽厚比 b/t ≤ 表 3.5.1 限值；S5 不按全截面验算'
+      : member.sectionClass === 'S5'
+        ? '宽厚比 b/t 达到表 3.5.1 的 S5；纯轴心角色仍按第 7 章验算（不按全截面做 8.x）'
+        : '宽厚比 b/t ≤ 表 3.5.1 限值；S5 不按全截面验算',
     provision: 'GB 50017-2017 3.5.1 / 表 3.5.1',
-    status: member.sectionClass === 'S5' ? 'skipped' : 'pass',
+    status: s5ShortCircuited ? 'skipped' : 'pass',
     dc: null,
-    reason:
-      member.sectionClass === 'S5'
-        ? '截面宽厚比达到 S5：8.4.2 有效截面法首版未实现，已显式跳过（不按全截面算）。'
-        : null,
-    summary: `截面分类 ${member.sectionClass}`,
+    reason: s5ShortCircuited
+      ? allChecks.some((check) => check.id.startsWith('gb50017-2017.7.'))
+        ? '本构件部分站/组合达到 S5 且存在显著弯矩（或为压弯/受弯）：该部分按 8.4.2 有效截面法处理，首版显式跳过（不按全截面算）；纯轴心站仍按第 7 章验算。'
+        : '截面宽厚比达到 S5（压弯/受弯或轴心角色有显著弯矩）：8.4.2 有效截面法首版未实现，已显式跳过（不按全截面算）。'
+      : null,
+    summary:
+      member.sectionClass === 'S5' && !s5ShortCircuited
+        ? `截面分类 S5（纯轴心角色继续第 7 章验算）`
+        : `截面分类 ${member.sectionClass}`,
     active: classificationActive,
   }
 
   const checkNodes: SteelFlowNode[] = []
-  for (const check of allChecksOf(member)) {
+  for (const check of allChecks) {
     const inPath = checksInPath.get(check.id)
     if (inPath !== undefined) {
       // 控制组合里被显式跳过的判据：留在图上、灰显并给原因，不算"实际路径"。
@@ -274,7 +291,7 @@ export function buildSteelVerificationFlow(
   }
 
   const governingCheck =
-    governing === null ? null : allChecksOf(member).find((check) => check.id === governing.checkId) ?? null
+    governing === null ? null : allChecks.find((check) => check.id === governing.checkId) ?? null
   const controlActive = governing !== null && governingCheck?.status !== 'skipped'
   const control: SteelFlowNode = {
     id: 'control',

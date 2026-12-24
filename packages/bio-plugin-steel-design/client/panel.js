@@ -44,6 +44,8 @@ import {
   dcTone,
   formatDc,
   formatNumber,
+  formatSummary,
+  responseSummaryOf,
   statusLabel,
 } from './logic.js'
 import { createRunProgressDialog } from './progress-dialog.js'
@@ -101,13 +103,7 @@ function summaryLine(meta) {
       ? '上一次验算结果已过期（文档/求解/设计参数变了），请重新点 Ribbon「运行验算」。'
       : '尚未运行验算：请先在「分析」页完成求解，再点 Ribbon「运行验算」。'
   }
-  const summary = meta.summary
-  if (summary === null || typeof summary !== 'object') return `构件 ${meta.memberCount ?? '—'} 根`
-  return (
-    `构件 ${summary.memberCount} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
-    `通过 ${summary.passCount} / 失败 ${summary.failCount} / 跳过 ${summary.skipCount} · ` +
-    `最大 D/C ${formatDc(summary.maxDc)}`
-  )
+  return formatSummary(meta.summary, meta.memberCount)
 }
 
 /**
@@ -117,44 +113,107 @@ function summaryLine(meta) {
  * 自动关闭并 toast 成功/失败；成功后自动尝试切到三维 D/C 云图。
  */
 export async function runSteelDesign(api, options = {}) {
-  const { memberCount = null, progress: withProgress = true, ...runOptions } = options
-  const progress = withProgress === true ? createRunProgressDialog(api, { memberCount }) : null
-  try {
-    const response = await steelApi.run(runOptions)
-    const message = `钢结构验算完成：${summaryTextOf(response.result)}`
-    // 先广播：结果对话框/provider 都是这条事件的订阅者。
-    window.dispatchEvent(new CustomEvent(STEEL_CHANGED_EVENT, { detail: { source: 'run' } }))
-    if (progress !== null) progress.success(message)
-    else api.notify?.(message, response.result.summary.failCount > 0 ? 'warn' : 'info')
-    // P333：验算成功自动触发 D/C 云图（三维 resultColor）。
-    // 先等 provider 把新结果刷进缓存，否则切过去会闪一条"暂无结果"。
-    await waitForCloudReady(api, STEEL_UTILIZATION_PROVIDER_ID)
-    const switched = switchToCloudView(api, STEEL_UTILIZATION_PROVIDER_ID)
-    if (!switched) {
-      api.notify?.(
-        '已完成验算，但当前宿主不支持三维 D/C 云图；可在结果对话框「D/C 统计」查看分布。',
-        'warn',
-      )
+  const {
+    memberCount = null,
+    progress: withProgress = true,
+    allowLargePrompt = true,
+    ...runOptions
+  } = options
+  let allowLarge = runOptions.allowLarge === true
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const progress = withProgress === true ? createRunProgressDialog(api, { memberCount }) : null
+    try {
+      const response = await steelApi.run({
+        ...runOptions,
+        ...(allowLarge ? { allowLarge: true } : {}),
+      })
+      const summary = responseSummaryOf(response)
+      const message = `钢结构验算完成：${summaryTextOf(summary)}`
+      // 先广播：结果对话框/provider 都是这条事件的订阅者。
+      window.dispatchEvent(new CustomEvent(STEEL_CHANGED_EVENT, { detail: { source: 'run' } }))
+      if (progress !== null) progress.success(message)
+      else
+        api.notify?.(
+          message,
+          (summary?.failedMemberCount ?? summary?.failCount ?? 0) > 0 ? 'warn' : 'info',
+        )
+      // P333：验算成功自动触发 D/C 云图（三维 resultColor）。
+      // 先等 provider 把新结果刷进缓存，否则切过去会闪一条"暂无结果"。
+      await waitForCloudReady(api, STEEL_UTILIZATION_PROVIDER_ID)
+      const switched = switchToCloudView(api, STEEL_UTILIZATION_PROVIDER_ID)
+      if (!switched) {
+        api.notify?.(
+          '已完成验算，但当前宿主不支持三维 D/C 云图；可在结果对话框「D/C 统计」查看分布。',
+          'warn',
+        )
+      }
+      return { ok: true, summary, result: response.result, cloud: switched }
+    } catch (error) {
+      // B-13：默认范围超限时服务端给 413 + 可操作收窄方式；只有用户明确
+      // 确认"仍要全量"才带 allowLarge 重试一次（不静默降级、不自动全量）。
+      if (
+        error?.code === 'steel-scope-too-large' &&
+        !allowLarge &&
+        allowLargePrompt === true &&
+        attempt === 0
+      ) {
+        progress?.close()
+        const confirm = confirmOf(api)
+        if (confirm !== null) {
+          let accepted = false
+          try {
+            accepted = await confirm(
+              `${error.message}\n\n仍要显式全量运行吗？可能耗时数分钟并占用大量服务端内存。`,
+            )
+          } catch {
+            accepted = false
+          }
+          if (accepted === true) {
+            allowLarge = true
+            continue
+          }
+        }
+      }
+      const detail = error instanceof Error ? error.message : String(error)
+      const message = `钢结构验算失败：${detail}`
+      if (progress !== null) progress.fail(message)
+      else api.notify?.(message, 'error')
+      return { ok: false, message }
     }
-    return { ok: true, result: response.result, cloud: switched }
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    const message = `钢结构验算失败：${detail}`
-    if (progress !== null) progress.fail(message)
-    else api.notify?.(message, 'error')
-    return { ok: false, message }
   }
+  return { ok: false, message: '钢结构验算失败：范围确认后仍未完成。' }
 }
 
-/** `runSteelDesign` 的摘要：不依赖 logic.summaryText 的 result 形状猜测。 */
-function summaryTextOf(result) {
-  const summary = result?.summary
-  if (summary === undefined) return '无汇总'
-  return (
-    `构件 ${summary.memberCount} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
-    `通过 ${summary.passCount} / 失败 ${summary.failCount} / 跳过 ${summary.skipCount} · ` +
-    `最大 D/C ${formatDc(summary.maxDc)}`
-  )
+/**
+ * 宿主确认能力（P155 口径）：优先 `api.ui.confirm`（消息对话框，参数是
+ * `{ id, title, message, confirmLabel, cancelLabel, tone }` 对象），其次保留
+ * 旧宿主 `api.confirm(message)` 兜底；都没有则不提供。
+ *
+ * 不能把字符串直接传给 `api.ui.confirm`：生产宿主要求选项对象，传字符串会
+ * 被当成无效参数，导致全量运行确认框永远不出现（B-13 审计修订）。
+ */
+function confirmOf(api) {
+  if (api !== null && typeof api === 'object') {
+    if (api.ui !== null && typeof api.ui === 'object' && typeof api.ui.confirm === 'function') {
+      return (message) =>
+        api.ui.confirm({
+          id: 'bio-steel.run.allow-large',
+          title: '全量运行确认',
+          message,
+          confirmLabel: '全量运行',
+          cancelLabel: '取消',
+          tone: 'danger',
+        })
+    }
+    if (typeof api.confirm === 'function') return (message) => api.confirm(message)
+  }
+  return null
+}
+
+/** `runSteelDesign` 的摘要（B-14 构件级主指标）。 */
+function summaryTextOf(summary) {
+  if (summary === null || summary === undefined) return '无汇总'
+  return formatSummary(summary)
 }
 
 /**
@@ -860,6 +919,13 @@ export async function openMemberDetailDialog(api, memberId) {
   if (detail.resultReady !== true) {
     content.append(
       el('div', { class: 'bio-steel-note', text: '还没有可用的验算结果：设计输入/截面材料长度仍可查看，但判据与 D/C 需要先运行验算。' }),
+    )
+  } else if (typeof detail.recomputeError === 'string' && detail.recomputeError !== '') {
+    content.append(
+      el('div', {
+        class: 'bio-steel-error',
+        text: `该构件的逐判据明细重算失败：${detail.recomputeError}。整体结果摘要仍有效；请检查当前求解/派生模型状态后重试。`,
+      }),
     )
   } else if (member === null) {
     content.append(

@@ -10,8 +10,11 @@
  * | 压弯平面内稳定 | 8.2.1-1 | H/箱形/圆管单向压弯 |
  * | 压弯平面外稳定 | 8.2.1-3 | H/箱形/圆管单向压弯 |
  * | 双向压弯稳定 | 8.2.5-1 / -2 | 双轴对称 H/箱形 |
- * | 轴压局部稳定（构造） | 7.3.1 | 弯矩很小的轴压构件 |
- * | 抗震宽厚比构造 | GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1 | 抗震等级 ≠ 非抗震 |
+ * | 轴压局部稳定（构造） | 7.3.1 | 弯矩很小的轴压构件 / 显式轴心角色 |
+ * | 轴心受拉强度 | 7.1.1 | 桁架弦杆 / 支撑（memberRole=chord/brace） |
+ * | 轴心受压整体稳定 | 7.2.1 | 桁架弦杆 / 支撑（受压） |
+ * | 受压容许长细比 | 7.4.6 | 桁架弦杆 / 支撑（受压） |
+ * | 抗震宽厚比构造 | GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1 | 抗震等级 ≠ 非抗震且组合含地震作用 |
  * | 高层柱长细比 | JGJ 99-2015 7.3.9 | `highRise` 且为柱 |
  * | 层间位移（体系） | JGJ 99-2015 / GB 55002-2021 表 4.0.9 | **首版不验算，显式 skipped** |
  *
@@ -34,7 +37,13 @@
 
 import type { DesignSectionGeometry } from './sections.ts'
 import type { SteelStrength } from './materials.ts'
-import type { DesignSectionShape, SectionClass, SeismicGrade, StabilityCurve } from './types.ts'
+import type {
+  DesignSectionShape,
+  MemberRole as DomainMemberRole,
+  SectionClass,
+  SeismicGrade,
+  StabilityCurve,
+} from './types.ts'
 import type { SteelCheckResult } from './types.ts'
 import {
   eulerParameter,
@@ -45,8 +54,11 @@ import {
   stabilityCoefficient,
 } from './stability.ts'
 
-/** 构件角色：柱（竖向压弯）或梁（其余）。 */
-export type MemberRole = 'column' | 'beam'
+/**
+ * 构件受力角色（B-14）：柱/梁走第 8 章压弯，弦杆/支撑按轴心受力构件。
+ * 与领域类型同一组取值；这里导出便于 checks 内部使用。
+ */
+export type MemberRole = DomainMemberRole
 
 /** 一条判据的输入（与 UI/报告无关的纯数据）。 */
 export interface CheckMember {
@@ -182,8 +194,10 @@ function makeResult(options: {
         mandatory: options.mandatory,
         status: 'fail',
         // 有限的大数而不是 Infinity：Infinity 经 JSON 会变成 null，界面/报告
-        // 会把"明确不满足"退化成"没有 D/C"，这里必须保住它参与控制项比较。
+        // 会把"明确不满足"退化成"没有 D/C"。这是历史哨兵；B-14 起汇总
+        // 必须把它排除在 maxDc 之外并记入 outOfDomainCount。
         dc: Number.MAX_VALUE,
+        outOfDomain: true,
         demand,
         capacity,
         ...unitField,
@@ -589,7 +603,10 @@ export function compressionBendingChecks(context: CheckContext): SteelCheckResul
 }
 
 /** 轴压局部稳定（GB 50017-2017 7.3.1）：只在弯矩很小时作为构造判据。 */
-export function axialLocalStabilityCheck(context: CheckContext): SteelCheckResult | undefined {
+export function axialLocalStabilityCheck(
+  context: CheckContext,
+  forceForAxialRole = false,
+): SteelCheckResult | undefined {
   const { member, forces, combination } = context
   if (forces.N >= 0) return undefined
   const bendingStress =
@@ -597,8 +614,9 @@ export function axialLocalStabilityCheck(context: CheckContext): SteelCheckResul
   const axialStress = -forces.N / member.section.A
   if (axialStress <= 0) return undefined
   // 只在弯曲应力小于轴向应力的 5% 时按「轴压构件」套 7.3.1；否则 8.4.1 的
-  // S4 截面要求才是适用条文（压弯构件）。
-  if (bendingStress > 0.05 * axialStress) return undefined
+  // S4 截面要求才是适用条文（压弯构件）。显式轴心角色（弦杆/支撑）由调用方
+  // 传 forceForAxialRole=true：它们就该按轴压构件的局部稳定控制。
+  if (!forceForAxialRole && bendingStress > 0.05 * axialStress) return undefined
   const epsilon = Math.sqrt((235e6) / member.strength.fy)
   const lambda = Math.min(100, Math.max(30, Math.max(member.lambdaX, member.lambdaY)))
   const inputs = {
@@ -662,15 +680,15 @@ export function axialLocalStabilityCheck(context: CheckContext): SteelCheckResul
 /**
  * 翼缘 / 腹板抗震宽厚比：**分别判定**，取控制者写进一条结果。
  *
- * 为什么要分别算而不是先比 `flangeDc >= webDc` 再取：
- *  - 腹板限值 `(β − η·ρ)·εk` 随轴压比 ρ 减小，ρ 足够大时会变成 **0 或负数**；
- *    旧实现把 `web / webLimit` 先算出负数，再与正的 `flangeDc` 比较，
- *    于是"腹板必然不满足"被当成"翼缘控制、腹板通过"静默放行。
- *  - 分别判定后，任一部分超限即 fail；`inputs` 同时保留 `flangeDc`/`webDc`
- *    与两部分各自的超限标记，报告可复核，不是只留一个"控制项"。
- *
- * 限值 ≤ 0 交给 {@link makeResult} 的 `capacityNonPositive: 'fail'`：构造要求
- * 无法满足是 fail，不是 skipped。
+ * B-14 口径（与旧实现的关键区别）：
+ *  - 只在**含地震作用的组合**里施加（`context.seismic`）。GB 50011 表 8.3.2
+ *    的抗震构造要求，不能拿纯重力/风/雪组合的内力去套梁的带轴压比折减公式；
+ *  - 梁腹板限值 `(β − η·ρ)·εk` 随轴压比 ρ 减小，ρ 足够大时限值会 ≤ 0。
+ *    此时公式已超出表 8.3.2 的适用范围：不再用 `Number.MAX_VALUE` 哨兵硬判
+ *    fail，而是**显式 skipped**并在 `inputs` 记下 ρ、限值与适用域说明；若另一
+ *    部分（如翼缘）本身超限，仍按超限判 fail（结论确定的部分不丢）；
+ *  - 分别判定后，任一部分超限即 fail；`inputs` 保留 `flangeDc`/`webDc`
+ *    与两部分各自的超限标记，报告可复核。
  */
 function flangeWebSeismicWidthThickness(options: {
   readonly context: CheckContext
@@ -682,44 +700,107 @@ function flangeWebSeismicWidthThickness(options: {
   readonly flangeLimit: number
   readonly webLimit: number
   readonly inputs: Readonly<Record<string, unknown>>
-  readonly capacityReason: string
+  /** 适用域说明（例如轴压比超出表 8.3.2 公式范围）。 */
+  readonly outOfDomainReason?: string
 }): SteelCheckResult {
   const { context, flange, web, flangeLimit, webLimit } = options
   const { member } = context
-  // 限值 ≤ 0 时 D/C 记为 MAX_VALUE（有限大数）：Infinity 经 JSON 变 null，
-  // 会让报告里"明确不满足"退化成"没有 D/C"。
-  const flangeDc = flangeLimit > 0 ? flange / flangeLimit : Number.MAX_VALUE
-  const webDc = webLimit > 0 ? web / webLimit : Number.MAX_VALUE
-  const webGoverns = webDc >= flangeDc
-  const governingPart = webGoverns ? options.webPart : options.flangePart
-  const demand = webGoverns ? web : flange
-  const capacity = webGoverns ? webLimit : flangeLimit
-  const flangeOver = flangeDc > member.dcLimit
-  const webOver = webDc > member.dcLimit
+  const flangeEvaluable = flangeLimit > 0
+  const webEvaluable = webLimit > 0
+  const flangeDc = flangeEvaluable ? flange / flangeLimit : null
+  const webDc = webEvaluable ? web / webLimit : null
+  const flangeOver = flangeDc !== null && flangeDc > member.dcLimit
+  const webOver = webDc !== null && webDc > member.dcLimit
   const overParts = [flangeOver ? options.flangePart : undefined, webOver ? options.webPart : undefined]
     .filter((part): part is string => part !== undefined)
     .join('、')
+  const baseInputs: Readonly<Record<string, unknown>> = {
+    ...options.inputs,
+    flangeDc,
+    webDc,
+    flangeOver,
+    webOver,
+    flangeLimit,
+    webLimit,
+    flangeEvaluable,
+    webEvaluable,
+  }
+  if (overParts !== '') {
+    // 有确定超限的部分：按控制部分给 D/C。若另一部分公式越界，仍在 inputs
+    // 与 reason 里标明，避免把"另一部分算不了"静默藏起来。
+    const webGoverns =
+      webOver && webDc !== null && (flangeDc === null || webDc >= (flangeDc ?? Number.NEGATIVE_INFINITY))
+    const governingPart = webGoverns ? options.webPart : options.flangePart
+    const demand = webGoverns ? web : flange
+    const capacity = webGoverns ? webLimit : flangeLimit
+    const skippedPart = !flangeEvaluable
+      ? options.flangePart
+      : !webEvaluable
+        ? options.webPart
+        : undefined
+    return makeResult({
+      id: 'gb50011-2010.8.3.2',
+      label: options.label,
+      provision: 'GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1',
+      mandatory: ['GB 55002-2021 9.0.3'],
+      demand,
+      capacity,
+      dcLimit: member.dcLimit,
+      inputs: {
+        ...baseInputs,
+        governingRatio: governingPart,
+        ...(skippedPart === undefined ? {} : { outOfDomainPart: skippedPart }),
+        ...(options.outOfDomainReason === undefined ? {} : { outOfDomainReason: options.outOfDomainReason }),
+      },
+      reasonWhenOver:
+        `${overParts} 超过 ${member.seismicGrade} 的限值` +
+        '（GB 50011-2010 表 8.3.2 / JGJ 99-2015 表 7.4.1）。' +
+        (skippedPart === undefined
+          ? ''
+          : `注意：${skippedPart} 的限值 ≤ 0，已在公式适用范围外，未据此下结论。`),
+    })
+  }
+  if (!flangeEvaluable || !webEvaluable) {
+    const parts = [flangeEvaluable ? undefined : options.flangePart, webEvaluable ? undefined : options.webPart]
+      .filter((part): part is string => part !== undefined)
+      .join('、')
+    return {
+      id: 'gb50011-2010.8.3.2',
+      label: options.label,
+      provision: 'GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1',
+      mandatory: ['GB 55002-2021 9.0.3'],
+      status: 'skipped',
+      dc: null,
+      outOfDomain: true,
+      unit: '1',
+      inputs: {
+        ...baseInputs,
+        outOfDomainPart: parts,
+        ...(options.outOfDomainReason === undefined ? {} : { outOfDomainReason: options.outOfDomainReason }),
+      },
+      reason:
+        options.outOfDomainReason ??
+        `${parts} 的抗震构造宽厚比限值 ≤ 0：已超出 GB 50011-2010 表 8.3.2 公式的适用范围，` +
+          '跳过该部分而不是拿哨兵 D/C 硬判 fail。请按规范适用域改用合适的截面/构件类型，' +
+          '或把该构件按轴心受压构件（弦杆/支撑）验算。',
+    }
+  }
+  const webGoverns = (webDc ?? 0) >= (flangeDc ?? 0)
   return makeResult({
     id: 'gb50011-2010.8.3.2',
     label: options.label,
     provision: 'GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1',
     mandatory: ['GB 55002-2021 9.0.3'],
-    demand,
-    capacity,
+    demand: webGoverns ? web : flange,
+    capacity: webGoverns ? webLimit : flangeLimit,
     dcLimit: member.dcLimit,
     inputs: {
-      ...options.inputs,
-      governingRatio: governingPart,
-      flangeDc,
-      webDc,
-      flangeOver,
-      webOver,
+      ...baseInputs,
+      governingRatio: webGoverns ? options.webPart : options.flangePart,
     },
     reasonWhenOver:
-      `${overParts || governingPart} 超过 ${member.seismicGrade} 的限值` +
+      `${overParts || (webGoverns ? options.webPart : options.flangePart)} 超过 ${member.seismicGrade} 的限值` +
       '（GB 50011-2010 表 8.3.2 / JGJ 99-2015 表 7.4.1）。',
-    capacityNonPositive: 'fail',
-    reasonWhenCapacityNonPositive: options.capacityReason,
   })
 }
 
@@ -727,10 +808,37 @@ function flangeWebSeismicWidthThickness(options: {
 export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckResult | undefined {
   const { member, forces, combination } = context
   if (member.seismicGrade === '非抗震') return undefined
+  // B-14：抗震构造宽厚比只在**含地震作用**的组合里施加。非地震组合
+  // （纯重力/风/雪）没有抗震效应，不能拿其轴压比去套梁的 8.3.2 公式。
+  if (!context.seismic) return undefined
   const gradeIndex = (['一级', '二级', '三级', '四级'] as const).indexOf(
     member.seismicGrade as '一级' | '二级' | '三级' | '四级',
   )
   if (gradeIndex < 0) return undefined
+  // 桁架弦杆/支撑按轴心构件验算（B-14）：8.3.2 的梁柱公式不适用，显式
+  // skipped 并说明，避免网架斜腹杆被当成梁算侧向弯扭稳定。
+  if (member.role === 'chord' || member.role === 'brace') {
+    return {
+      id: 'gb50011-2010.8.3.2',
+      label: '抗震构造宽厚比（轴心构件不适用）',
+      provision: 'GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1',
+      mandatory: ['GB 55002-2021 9.0.3'],
+      status: 'skipped',
+      dc: null,
+      unit: '1',
+      inputs: {
+        combination,
+        seismicGrade: member.seismicGrade,
+        role: member.role,
+        provisionBasis: 'GB 50011-2010 表 8.3.2 针对框架梁、柱；桁架弦杆/支撑按轴心受力构件',
+      },
+      reason:
+        `构件角色为 ${member.role === 'chord' ? '桁架弦杆' : '支撑'}：GB 50011-2010 8.3.2 的抗震构造` +
+        '宽厚比（含梁腹板轴压比折减）针对框架梁、柱，不能直接套在轴心受力构件上。' +
+        '已按 GB 50017 轴心构件验算；请按 GB 50011 对桁架/支撑的专门条文另行复核，' +
+        '或在构件覆盖项把 memberRole 改回 beam/column（需有依据）。',
+    }
+  }
   const epsilon = Math.sqrt((235e6) / member.strength.fy)
   const isColumn = member.role === 'column'
   const inputs: Record<string, unknown> = {
@@ -738,6 +846,7 @@ export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckRes
     seismicGrade: member.seismicGrade,
     epsilonK: epsilon,
     provisionBasis: 'GB 50011-2010 表 8.3.2 / JGJ 99-2015 表 7.4.1',
+    combinationHasSeismic: true,
   }
   if (member.shape === 'ring') {
     const limits = [50, 55, 60, 70] as const
@@ -755,10 +864,6 @@ export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckRes
       reasonWhenOver:
         `圆管 D/t = ${ratio.toFixed(2)} 超过 ${member.seismicGrade} 的限值 ${limit.toFixed(2)}` +
         '（GB 50011-2010 表 8.3.2 / JGJ 99-2015 表 7.4.1）。',
-      capacityNonPositive: 'fail',
-      reasonWhenCapacityNonPositive:
-        `圆管径厚比限值 ${limit.toFixed(2)} ≤ 0（εk=${epsilon.toFixed(3)}）：` +
-        '抗震构造要求已无法满足，按 fail 处理而不是跳过。',
     })
   }
   if (isColumn) {
@@ -779,14 +884,7 @@ export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckRes
         web,
         flangeLimit,
         webLimit,
-        inputs: {
-          ...inputs,
-          flangeLimit,
-          webLimit,
-        },
-        capacityReason:
-          `H 柱腹板 h0/tw 的限值 ${webLimit.toFixed(2)} ≤ 0（εk=${epsilon.toFixed(3)}）：` +
-          '抗震构造宽厚比公式给不出正限值，按不满足处理（fail），不是跳过。',
+        inputs: { ...inputs, flangeLimit, webLimit },
       })
     }
     const flange = member.section.flangeRatio ?? 0
@@ -803,10 +901,6 @@ export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckRes
       dcLimit: member.dcLimit,
       inputs: { ...inputs, ratio: '箱形柱壁板 b/t（取翼缘/腹板较大者）', limit, flangeRatio: flange, webRatio: web },
       reasonWhenOver: `箱形柱壁板 b/t = ${demand.toFixed(2)} 超过限值 ${limit.toFixed(2)}。`,
-      capacityNonPositive: 'fail',
-      reasonWhenCapacityNonPositive:
-        `箱形柱壁板限值 ${limit.toFixed(2)} ≤ 0（εk=${epsilon.toFixed(3)}）：` +
-        '抗震构造要求已无法满足，按 fail 处理而不是跳过。',
     })
   }
   // 梁
@@ -820,6 +914,11 @@ export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckRes
   const [base, coefficient] = webFactors[gradeIndex]!
   const webLimit = (base - coefficient * rho) * epsilon
   const web = member.section.webRatio ?? 0
+  const outOfDomainReason =
+    `梁腹板 h0/tw 的限值 (${base} − ${coefficient}·ρ)·εk = ${webLimit.toFixed(2)} ≤ 0` +
+    `（ρ=${rho.toFixed(4)}，εk=${epsilon.toFixed(3)}）：轴压比已超出 GB 50011-2010 表 8.3.2 ` +
+    '公式的适用范围，不再用哨兵 D/C 硬判 fail；该部分显式 skipped。' +
+    '请减小轴压比、改用轴心构件角色（弦杆/支撑），或按规范适用域另行处理。'
   if (member.shape === 'h') {
     const flange = member.section.flangeRatio ?? 0
     const flangeLimit = [9, 9, 10, 11][gradeIndex]! * epsilon
@@ -839,11 +938,7 @@ export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckRes
         flangeLimit,
         webLimit,
       },
-      capacityReason:
-        `H 梁腹板 h0/tw 的限值 (${base} − ${coefficient}·ρ)·εk = ${webLimit.toFixed(2)} ≤ 0` +
-        `（ρ=${rho.toFixed(4)}，εk=${epsilon.toFixed(3)}）：` +
-        '轴压比已超出 GB 50011-2010 表 8.3.2 公式的适用范围，抗震构造宽厚比无法满足，' +
-        '按 fail 处理（不是跳过）。请减小轴压比或改用更有利的截面。',
+      ...(webLimit > 0 ? {} : { outOfDomainReason }),
     })
   }
   const boxFlange = [30, 30, 32, 36][gradeIndex]! * epsilon
@@ -864,11 +959,7 @@ export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckRes
       flangeLimit: boxFlange,
       webLimit,
     },
-    capacityReason:
-      `箱形梁腹板 h0/tw 的限值 (${base} − ${coefficient}·ρ)·εk = ${webLimit.toFixed(2)} ≤ 0` +
-      `（ρ=${rho.toFixed(4)}，εk=${epsilon.toFixed(3)}）：` +
-      '轴压比已超出 GB 50011-2010 表 8.3.2 公式的适用范围，抗震构造宽厚比无法满足，' +
-      '按 fail 处理（不是跳过）。请减小轴压比或改用更有利的截面。',
+    ...(webLimit > 0 ? {} : { outOfDomainReason }),
   })
 }
 
@@ -956,10 +1047,157 @@ export function driftNotice(highRise: boolean): SteelCheckResult {
   }
 }
 
-/** 把一条站的全部适用判据跑一遍（顺序即结果表与报告顺序）。 */
+/** 轴心受力角色（桁架弦杆 / 支撑）——按第 7 章，而不是第 8 章压弯。 */
+function isAxialRole(role: MemberRole): boolean {
+  return role === 'chord' || role === 'brace'
+}
+
+/** 轴心受拉构件强度（GB 50017-2017 7.1.1）。 */
+export function axialTensionStrengthCheck(context: CheckContext): SteelCheckResult {
+  const { member, forces, combination, seismic, considerSeismic } = context
+  const gamma = gammaREFor('strength', considerSeismic, seismic)
+  return makeResult({
+    id: 'gb50017-2017.7.1.1',
+    label: '轴心受拉构件强度',
+    provision: 'GB 50017-2017 7.1.1',
+    mandatory: ['GB 55006-2021 4.1.5', 'GB 55002-2021 4.0.5'],
+    demand: forces.N / member.section.A,
+    capacity: member.strength.f / gamma.gammaRE,
+    dcLimit: member.dcLimit,
+    inputs: {
+      combination,
+      N: forces.N,
+      A: member.section.A,
+      An: member.section.A,
+      f: member.strength.f,
+      gammaRE: gamma.gammaRE,
+      gammaREBasis: gamma.basis,
+      formula: 'N/(An·f) ≤ 1（首版按毛截面 An=A）',
+      netSectionNote: '首版按毛截面；有螺栓孔削弱时须按净截面复核（GB 55006-2021 4.1.5）',
+    },
+  })
+}
+
+/**
+ * 轴心受压构件整体稳定（GB 50017-2017 7.2.1）。
+ *
+ * 双轴对称截面取 φ = min(φx, φy)；L0x/L0y 用构件自己的 K/L（与压弯同一套
+ * 计算长度输入），不把梁的 βm/φb 塞进轴心稳定公式。
+ */
+export function axialCompressionChecks(context: CheckContext): SteelCheckResult[] {
+  const { member, forces, combination, seismic, considerSeismic } = context
+  const Nc = -forces.N
+  if (Nc <= 0) return []
+  const gamma = gammaREFor('stability', considerSeismic, seismic)
+  const phiX = stabilityCoefficient(member.lambdaX, member.strength.fy, member.elasticModulus, member.curveX)
+  const phiY = stabilityCoefficient(member.lambdaY, member.strength.fy, member.elasticModulus, member.curveY)
+  const useX = phiX.phi <= phiY.phi
+  const phi = useX ? phiX : phiY
+  return [
+    makeResult({
+      id: 'gb50017-2017.7.2.1',
+      label: '轴心受压构件整体稳定',
+      provision: 'GB 50017-2017 7.2.1',
+      mandatory: ['GB 55006-2021 4.1.6', 'GB 55002-2021 4.0.5'],
+      demand: Nc / (phi.phi * member.section.A),
+      capacity: member.strength.f / gamma.gammaRE,
+      dcLimit: member.dcLimit,
+      inputs: {
+        combination,
+        N: forces.N,
+        A: member.section.A,
+        lambdaX: member.lambdaX,
+        lambdaY: member.lambdaY,
+        l0x: member.L0x,
+        l0y: member.L0y,
+        phiX: phiX.phi,
+        phiY: phiY.phi,
+        phi: phi.phi,
+        governingAxis: useX ? 'x（强轴）' : 'y（弱轴）',
+        curveX: member.curveX,
+        curveY: member.curveY,
+        f: member.strength.f,
+        gammaRE: gamma.gammaRE,
+        gammaREBasis: gamma.basis,
+        formula: 'N/(φ·A·f) ≤ 1（φ = min(φx, φy)）',
+      },
+    }),
+  ]
+}
+
+/**
+ * 轴心受压构件容许长细比（GB 50017-2017 7.4.6）。
+ *
+ * 表 7.4.6：轴心受压柱、桁架中的压杆 150；支撑 200。条注：当杆件内力
+ * 设计值不大于承载能力的 50% 时容许值可取 200。受拉构件表 7.4.7 首版不在
+ * 此判据实现（不拿受压限值套受拉构件）。
+ */
+export function axialSlendernessCheck(context: CheckContext): SteelCheckResult | undefined {
+  const { member, forces, combination } = context
+  if (forces.N >= 0) return undefined
+  const Nc = -forces.N
+  const phiX = stabilityCoefficient(member.lambdaX, member.strength.fy, member.elasticModulus, member.curveX)
+  const phiY = stabilityCoefficient(member.lambdaY, member.strength.fy, member.elasticModulus, member.curveY)
+  const phi = Math.min(phiX.phi, phiY.phi)
+  if (!(phi > 0)) return undefined
+  const utilization = Nc / (phi * member.section.A * member.strength.f)
+  const baseLimit = member.role === 'brace' ? 200 : 150
+  const limit = utilization <= 0.5 ? 200 : baseLimit
+  const lambda = Math.max(member.lambdaX, member.lambdaY)
+  return makeResult({
+    id: 'gb50017-2017.7.4.6',
+    label: '轴心受压构件容许长细比',
+    provision: 'GB 50017-2017 7.4.6',
+    mandatory: [],
+    demand: lambda,
+    capacity: limit,
+    dcLimit: member.dcLimit,
+    inputs: {
+      combination,
+      role: member.role,
+      lambdaX: member.lambdaX,
+      lambdaY: member.lambdaY,
+      lambda,
+      limit,
+      formula: member.role === 'brace' ? '支撑：λ ≤ 200' : '桁架压杆：λ ≤ 150',
+      utilizationRelaxation:
+        utilization <= 0.5
+          ? '内力不大于承载能力的 50%，按 7.4.6 条注容许值取 200'
+          : '内力大于承载能力的 50%，取表 7.4.6 基本容许值',
+      utilization,
+    },
+    reasonWhenOver:
+      `λ = ${lambda.toFixed(1)} 超过容许长细比 ${limit}（GB 50017-2017 7.4.6；` +
+      `${member.role === 'brace' ? '支撑' : '桁架压杆'}；利用率 ${utilization.toFixed(3)}）。`,
+  })
+}
+
+/**
+ * 把一条站的全部适用判据跑一遍（顺序即结果表与报告顺序）。
+ *
+ * B-14：显式 `chord`/`brace` 按轴心受力构件（7.1.1 / 7.2.1 / 7.3.1 / 7.4.6）
+ * 验算；弯矩不可忽略时仍补第 8 章压弯/拉弯，不因角色别名丢掉弯矩效应。
+ */
 export function runChecksForStation(context: CheckContext): SteelCheckResult[] {
   const results: SteelCheckResult[] = []
-  if (context.forces.N >= 0) {
+  const { member, forces } = context
+  const bendingStress =
+    Math.abs(forces.Mx) / member.section.Wx + Math.abs(forces.My) / member.section.Wy
+  const axialStress = Math.abs(forces.N) / member.section.A
+  const hasSignificantBending = bendingStress > 1e-9 && bendingStress > 0.05 * axialStress
+  if (isAxialRole(member.role)) {
+    if (forces.N >= 0) {
+      results.push(axialTensionStrengthCheck(context))
+      if (hasSignificantBending) results.push(strengthCheck(context))
+    } else {
+      results.push(...axialCompressionChecks(context))
+      const local = axialLocalStabilityCheck(context, true)
+      if (local !== undefined) results.push(local)
+      const slenderness = axialSlendernessCheck(context)
+      if (slenderness !== undefined) results.push(slenderness)
+      if (hasSignificantBending) results.push(...compressionBendingChecks(context))
+    }
+  } else if (forces.N >= 0) {
     results.push(strengthCheck(context))
   } else {
     results.push(...compressionBendingChecks(context))
@@ -972,6 +1210,7 @@ export function runChecksForStation(context: CheckContext): SteelCheckResult[] {
   if (highRise !== undefined) results.push(highRise)
   return results
 }
+
 
 /** 由端弯矩自动算 β（8.2.1-5 / -12）；覆盖值优先。 */
 export function momentFactorsOf(options: {

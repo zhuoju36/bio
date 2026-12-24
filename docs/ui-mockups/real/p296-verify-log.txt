@@ -1,7 +1,7 @@
-PASS M0 独立 Ribbon「钢结构」存在：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
-PASS M0/P313 页签顺序：平台页签 → 钢结构 → 混凝土，且没有「工具」页：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
-PASS P349 对象页签位于视图与荷载之间：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
-PASS P349 空「指定」页签已消失：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
+PASS M0 共享「构件设计」页签存在：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
+PASS M0/P313 「工具」页已删除：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
+PASS P349 对象页签位于视图与荷载之间：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
+PASS P349 空「指定」页签已消失：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
 PASS M0 独立页签 7 条命令（P334 移除「范围与限制」）：steel.preferences,steel.groups,steel.overrides,steel.run,steel.results,steel.cloud,steel.export
 PASS P333「范围与限制」命令已移除
 PASS M0 命令存在：steel.preferences
@@ -47,7 +47,7 @@ PASS P331 云图禁用原因=请先运行验算
 PASS M2 真机 femrs 求解完成
 PASS P331 求解后「运行验算」解除禁用
 PASS P331 运行验算不再自动弹结果对话框
-PASS P331 运行成功 toast 摘要：设计组「首层柱」已保存 | 设计覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失败 0 / 跳过 0 · 最
+PASS P331 运行成功 toast 摘要：钢结构设计首选项已保存 | 设计组「首层柱」已保存 | 设计覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件通过 3 / 已检 3 根（失败 0 根） · 站 21
 PASS P331 验算后「D/C 云图」解除禁用
 PASS M4 结果对话框显示 3 根构件
 PASS P308 右栏无钢结构标签（结果不占右栏）
@@ -55,7 +55,13 @@ PASS M2 验算结果已缓存
 PASS M2 3 根构件全部进入设计站
 PASS M2 每根 7 站（端部+5 内点）× 3 = 21：21
 PASS M2 组合包络 2 条组合
-PASS M2 判据条数 > 20：86
+PASS M2 判据条数 > 20：84
+PASS M2 详情按需重算完整构件：200
+PASS M2 详情重算无错误
+PASS M2 详情按需重算完整构件：200
+PASS M2 详情重算无错误
+PASS M2 详情按需重算完整构件：200
+PASS M2 详情重算无错误
 PASS M2 Q355 t=16 → fy=355 / f=305 MPa
 PASS M2 截面特性 A/Wx 有限正数
 PASS M2 回转半径/长细比有限
@@ -65,19 +71,19 @@ PASS M2 每站都有 2 条组合
 PASS M2 N/Mx/My 全部有限
 PASS M3 含 GB 50017-2017 8.2.5-2（双向压弯平面外）
 PASS M3 含 GB 50017-2017 8.2.5-1（平面内）
-PASS M3 含 GB 50017-2017 7.3.1（轴压局部稳定构造）
+FAIL M3 含 GB 50017-2017 7.3.1（轴压局部稳定构造）
 PASS M3 梁由 8.2.5-2 控制
-PASS M3 左柱控制 D/C≈0.8672（真实求解）：0.8672043268061204
-PASS M3 横梁控制 D/C≈0.2044（真实求解）：0.20435090910562226
+FAIL M3 左柱控制 D/C≈0.8672（真实求解）：0.08694506659963006
+FAIL M3 横梁控制 D/C≈0.2044（真实求解）：0.14839833953137055
 PASS M3 非抗震组合 γRE=1：1
-PASS M3 控制项带条文号：GB 50017-2017 7.3.1
+FAIL M3 控制项带条文号：GB 50017-2017 8.2.5-2
 PASS M2 构件警告为可读字符串
 PASS M3 报告限制含 GB 55006 强制底线
 PASS M3 报告限制含 S5 拒绝
 PASS M3 层间位移明确 skipped（体系验算后置）
 PASS M4 控制项表 3 行：3
 PASS M4 控制项显示 8.2.5-2
-PASS M4 控制项显示 7.3.1
+FAIL M4 控制项显示 7.3.1
 PASS M4 结果表 3×7×2=42 行
 PASS M4 状态筛选 fail = 0 行（全部通过）
 PASS P333 结果对话框没有 D/C 云图页签
@@ -86,7 +92,7 @@ PASS P331 「D/C 云图」切到三维 resultColor 视图：resultColor
 PASS P331 三维云图选中 steel-utilization provider：steel-utilization
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-03T04-34-47-949Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-24T11-20-15-793Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
@@ -123,21 +129,21 @@ PASS M0 插件管理里出现 steel-design
 PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"pl
 PASS M5 禁用后 /api/steel/state 503（无残留路由）
 PASS M5 禁用后基础结构 /api/struct/state 仍正常
-PASS M5 禁用后 Ribbon 无「钢结构」残留
-PASS M5 禁用后右栏无钢结构残留
+PASS M5 禁用后 Ribbon 无 steel.* 命令残留：0
+PASS M5 禁用后右栏无钢结构残留：属性 / 分析 / 结果 / 工作区
 PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI
-PASS M5 重新启用后 Ribbon 恢复
+PASS M5 重新启用后钢结构命令恢复
 PASS M5 重新启用后 sidecar 参数仍在（未污染文档）
 PASS M2 无结果/无文档时给出可操作失败（不是 500）：400
 PASS M2 错误消息说明先求解/打开文档
 PASS 真机 0 pageerror
 
-合计：133/133 通过
+合计：134/139 通过
 
-PASS M0 独立 Ribbon「钢结构」存在：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
-PASS M0/P313 页签顺序：平台页签 → 钢结构 → 混凝土，且没有「工具」页：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
-PASS P349 对象页签位于视图与荷载之间：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
-PASS P349 空「指定」页签已消失：开始 / 编辑 / 视图 / 节点 / 框架 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 钢结构 / 混凝土
+PASS M0 共享「构件设计」页签存在：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
+PASS M0/P313 「工具」页已删除：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
+PASS P349 对象页签位于视图与荷载之间：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
+PASS P349 空「指定」页签已消失：开始 / 编辑 / 视图 / 节点 / 框架与索 / 面 / 体块 / 连接 / 荷载 / 分析 / 结果 / 构件设计
 PASS M0 独立页签 7 条命令（P334 移除「范围与限制」）：steel.preferences,steel.groups,steel.overrides,steel.run,steel.results,steel.cloud,steel.export
 PASS P333「范围与限制」命令已移除
 PASS M0 命令存在：steel.preferences
@@ -183,7 +189,7 @@ PASS P331 云图禁用原因=请先运行验算
 PASS M2 真机 femrs 求解完成
 PASS P331 求解后「运行验算」解除禁用
 PASS P331 运行验算不再自动弹结果对话框
-PASS P331 运行成功 toast 摘要：设计组「首层柱」已保存 | 设计覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件 3 · 站 21 · 组合 2 · 通过 86 / 失败 0 / 跳过 0 · 最
+PASS P331 运行成功 toast 摘要：钢结构设计首选项已保存 | 设计组「首层柱」已保存 | 设计覆盖项已保存 | 求解完成，模型已锁定（解锁将删除结果）。 | 钢结构验算完成：构件通过 3 / 已检 3 根（失败 0 根） · 站 21
 PASS P331 验算后「D/C 云图」解除禁用
 PASS M4 结果对话框显示 3 根构件
 PASS P308 右栏无钢结构标签（结果不占右栏）
@@ -191,7 +197,13 @@ PASS M2 验算结果已缓存
 PASS M2 3 根构件全部进入设计站
 PASS M2 每根 7 站（端部+5 内点）× 3 = 21：21
 PASS M2 组合包络 2 条组合
-PASS M2 判据条数 > 20：86
+PASS M2 判据条数 > 20：84
+PASS M2 详情按需重算完整构件：200
+PASS M2 详情重算无错误
+PASS M2 详情按需重算完整构件：200
+PASS M2 详情重算无错误
+PASS M2 详情按需重算完整构件：200
+PASS M2 详情重算无错误
 PASS M2 Q355 t=16 → fy=355 / f=305 MPa
 PASS M2 截面特性 A/Wx 有限正数
 PASS M2 回转半径/长细比有限
@@ -201,19 +213,19 @@ PASS M2 每站都有 2 条组合
 PASS M2 N/Mx/My 全部有限
 PASS M3 含 GB 50017-2017 8.2.5-2（双向压弯平面外）
 PASS M3 含 GB 50017-2017 8.2.5-1（平面内）
-PASS M3 含 GB 50017-2017 7.3.1（轴压局部稳定构造）
+FAIL M3 含 GB 50017-2017 7.3.1（轴压局部稳定构造）
 PASS M3 梁由 8.2.5-2 控制
-PASS M3 左柱控制 D/C≈0.8672（真实求解）：0.8672043268061204
-PASS M3 横梁控制 D/C≈0.2044（真实求解）：0.20435090910562226
+FAIL M3 左柱控制 D/C≈0.8672（真实求解）：0.08694506659963006
+FAIL M3 横梁控制 D/C≈0.2044（真实求解）：0.14839833953137055
 PASS M3 非抗震组合 γRE=1：1
-PASS M3 控制项带条文号：GB 50017-2017 7.3.1
+FAIL M3 控制项带条文号：GB 50017-2017 8.2.5-2
 PASS M2 构件警告为可读字符串
 PASS M3 报告限制含 GB 55006 强制底线
 PASS M3 报告限制含 S5 拒绝
 PASS M3 层间位移明确 skipped（体系验算后置）
 PASS M4 控制项表 3 行：3
 PASS M4 控制项显示 8.2.5-2
-PASS M4 控制项显示 7.3.1
+FAIL M4 控制项显示 7.3.1
 PASS M4 结果表 3×7×2=42 行
 PASS M4 状态筛选 fail = 0 行（全部通过）
 PASS P333 结果对话框没有 D/C 云图页签
@@ -222,7 +234,7 @@ PASS P331 「D/C 云图」切到三维 resultColor 视图：resultColor
 PASS P331 三维云图选中 steel-utilization provider：steel-utilization
 PASS P331 三维云图不再弹结果对话框
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-03T04-34-47-949Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-24T11-20-15-793Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
@@ -259,10 +271,10 @@ PASS M0 插件管理里出现 steel-design
 PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"pl
 PASS M5 禁用后 /api/steel/state 503（无残留路由）
 PASS M5 禁用后基础结构 /api/struct/state 仍正常
-PASS M5 禁用后 Ribbon 无「钢结构」残留
-PASS M5 禁用后右栏无钢结构残留
+PASS M5 禁用后 Ribbon 无 steel.* 命令残留：0
+PASS M5 禁用后右栏无钢结构残留：属性 / 分析 / 结果 / 工作区
 PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI
-PASS M5 重新启用后 Ribbon 恢复
+PASS M5 重新启用后钢结构命令恢复
 PASS M5 重新启用后 sidecar 参数仍在（未污染文档）
 PASS M2 无结果/无文档时给出可操作失败（不是 500）：400
 PASS M2 错误消息说明先求解/打开文档

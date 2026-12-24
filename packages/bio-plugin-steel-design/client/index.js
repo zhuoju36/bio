@@ -69,6 +69,19 @@ function showResults(api, tab) {
   }
 }
 
+/** 当前视口选中的构件 id（去重、正整数；无选择返回空数组）。 */
+function selectedMemberIdsOf(api) {
+  const selection = api?.structSelection
+  if (selection === null || typeof selection !== 'object' || typeof selection.members !== 'function') return []
+  try {
+    const members = selection.members()
+    if (!Array.isArray(members)) return []
+    return [...new Set(members.filter((id) => Number.isInteger(id) && id >= 1))]
+  } catch {
+    return []
+  }
+}
+
 export default {
   id: PLUGIN_ID,
   apply(api) {
@@ -173,8 +186,13 @@ export default {
       // 完成自动关闭并 toast；成功后自动切到三维 D/C 云图（无 provider/旧宿主
       // 退回提示）。不再自动弹结果对话框。
       run: async () => {
+        // B-13：默认运行优先只算当前选中的构件；没有选区才走全模型（届时服务端
+        // 若判定规模超限会返回 413 并给出收窄方式，用户可显式确认全量）。
+        const selected = selectedMemberIdsOf(api)
+        const total = Array.isArray(designState.get()?.members) ? designState.get().members.length : null
         await runSteelDesign(api, {
-          memberCount: Array.isArray(designState.get()?.members) ? designState.get().members.length : null,
+          memberCount: selected.length > 0 ? selected.length : total,
+          ...(selected.length > 0 ? { memberIds: selected } : {}),
         })
         // 验算结束立刻刷新禁用态（成功事件也会触发一次；在飞去重）。
         void designState.refresh()

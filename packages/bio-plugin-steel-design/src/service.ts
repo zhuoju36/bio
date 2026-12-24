@@ -20,7 +20,13 @@ import { join, resolve } from 'node:path'
 import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
-import { memberSummaries, runSteelDesign, SteelDesignError } from './design.ts'
+import {
+  memberSummaries,
+  resultOverviewOf,
+  runSteelDesign,
+  runSteelDesignCompact,
+  SteelDesignError,
+} from './design.ts'
 import { buildSteelVerificationFlow } from './flow.ts'
 import type { RunDesignOptions, SteelAnalysisPort } from './design.ts'
 import {
@@ -53,6 +59,8 @@ import type {
   DesignGroup,
   ResolvedMemberDesign,
   SteelDesignResult,
+  SteelDesignResultOverview,
+  SteelMemberResult,
   SteelPreferences,
   SteelSidecar,
   SteelStateSnapshot,
@@ -85,7 +93,14 @@ interface CachedResult {
    */
   readonly designKey: string
   readonly result: SteelDesignResult
+  /** HTTP 轻量结果：只带构件控制项，避免每次 state 都重新映射全量明细。 */
+  readonly overview: SteelDesignResultOverview
+  /** 本次运行的原始范围（详情按需重算要沿用同样的组合子集）。 */
+  readonly runOptions: RunDesignOptions
 }
+
+/** 详情重算缓存上限：只缓存最近看过的少数构件，不随模型规模增长。 */
+const DETAIL_CACHE_LIMIT = 32
 
 /** 设计输入指纹：sidecar 三层参数 + 文档里影响验算的牌号/截面/构件定义。 */
 function designKeyOf(document: ProjectDocumentV8, state: SteelSidecar): string {
@@ -121,6 +136,8 @@ export class SteelDesignService {
   readonly #now: () => Date
   #cachedState: { readonly guid: string; readonly state: SteelSidecar; readonly issues: readonly string[] } | undefined
   #cachedResult: CachedResult | undefined
+  /** 详情按需重算的 LRU（键含 inputHash + 设计指纹 + 构件 id）。 */
+  readonly #detailCache = new Map<string, SteelMemberResult>()
 
   constructor(options: SteelDesignServiceOptions) {
     this.#analysis = options.analysis
@@ -151,12 +168,14 @@ export class SteelDesignService {
   /** 读取/刷新当前文档的 sidecar 状态。 */
   #state(): { readonly state: SteelSidecar; readonly issues: readonly string[] } {
     const guid = this.#document().guid
-    if (this.#cachedState?.guid === guid) {
-      return { state: this.#cachedState.state, issues: this.#cachedState.issues }
+    const cachedState = this.#cachedState
+    if (cachedState !== undefined && cachedState.guid === guid) {
+      return { state: cachedState.state, issues: cachedState.issues }
     }
     const read = readSidecar(guid, { dataDir: this.#dataDir, warn: (message) => console.warn(message) })
-    this.#cachedState = { guid, state: cloneSidecar(read.sidecar), issues: read.issues }
-    return { state: this.#cachedState.state, issues: this.#cachedState.issues }
+    const next = { guid, state: cloneSidecar(read.sidecar), issues: read.issues }
+    this.#cachedState = next
+    return { state: next.state, issues: next.issues }
   }
 
   /** 保存状态（内存 + 磁盘；先写盘成功再更新内存，避免“界面已改、重启丢失”）。 */
@@ -177,13 +196,12 @@ export class SteelDesignService {
     const currentHash = analysis?.inputHash
     const currentDesignKey = designKeyOf(document, state)
     const cached = this.#cachedResult
-    const result =
+    const valid =
       cached !== undefined &&
       cached.documentGuid === document.guid &&
       currentHash === cached.inputHash &&
       cached.designKey === currentDesignKey
-        ? cached.result
-        : null
+    const result = valid ? cached.overview : null
     return {
       documentGuid: document.guid,
       documentName: document.name,
@@ -194,12 +212,17 @@ export class SteelDesignService {
       members: memberSummaries(document, state),
       analysisReady: analysis !== undefined,
       result,
-      resultStale: cached !== undefined && result === null,
+      resultStale: cached !== undefined && !valid,
       issues,
     }
   }
 
-  /** 最近一次成功验算（未过期时）。 */
+  /** 最近一次成功验算的 HTTP 轻量结果（未过期时）。 */
+  overview(): SteelDesignResultOverview | null {
+    return this.snapshot().result
+  }
+
+  /** 最近一次成功验算的**紧凑内部结果**（未过期时；查询/报告/详情使用）。 */
   result(): SteelDesignResult | null {
     const document = this.#document()
     const { state } = this.#state()
@@ -229,7 +252,9 @@ export class SteelDesignService {
       view,
       documentGuid: snapshot.documentGuid,
       documentName: snapshot.documentName,
-      result: snapshot.result,
+      // 查询要站×组合行；内部紧凑结果仍保留它们（只是不带判据明细），
+      // 而 snapshot().result 是纯控制项摘要（B-13）。
+      result: this.result(),
       resultStale: snapshot.resultStale,
       members: snapshot.members,
       issues: snapshot.issues,
@@ -289,8 +314,13 @@ export class SteelDesignService {
   detail(memberId: number): SteelMemberDetail {
     const snapshot = this.snapshot()
     const design = this.resolveMember(memberId)
-    const result = snapshot.result
-    const member = result?.members.find((candidate) => candidate.memberId === memberId) ?? null
+    // 常驻的是紧凑结果（没有逐判据明细）。详情只针对一根构件，按需重算
+    // 并放进有上限的 LRU；语义与旧版「打开结果里的该构件」一致。
+    const result = this.result()
+    const compactMember = result?.members.find((candidate) => candidate.memberId === memberId) ?? null
+    const recomputed =
+      compactMember === null ? { member: null, error: null } : this.#fullMemberOf(memberId)
+    const member = recomputed.member
     const summary = snapshot.members.find((candidate) => candidate.id === memberId) ?? null
     const skipped = result?.skippedMembers.find((candidate) => candidate.memberId === memberId) ?? null
     return {
@@ -306,7 +336,61 @@ export class SteelDesignService {
       memberSummary: summary,
       skipped,
       flow: member === null ? null : buildSteelVerificationFlow(member, design, member.length),
+      recomputeError: recomputed.error,
     }
+  }
+
+  /**
+   * 详情用：按单根构件重算完整判据（带 LRU 上限）。
+   *
+   * 失败交回明确原因，不吞成 `member: null`——否则前端会把"重算失败"
+   * 误显示成"该构件没有验算结果"。
+   */
+  #fullMemberOf(memberId: number): {
+    readonly member: SteelMemberResult | null
+    readonly error: string | null
+  } {
+    const cached = this.#cachedResult
+    if (cached === undefined) {
+      return { member: null, error: '没有可用的验算结果缓存，无法按需重算该构件。' }
+    }
+    const key = `${cached.inputHash}|${cached.designKey}|${memberId}`
+    const hit = this.#detailCache.get(key)
+    if (hit !== undefined) {
+      // 命中后移到队尾（Map 插入顺序即 LRU 顺序）。
+      this.#detailCache.delete(key)
+      this.#detailCache.set(key, hit)
+      return { member: hit, error: null }
+    }
+    const { state } = this.#state()
+    let full: SteelDesignResult
+    try {
+      full = runSteelDesign(this.#analysis, state, {
+        ...cached.runOptions,
+        memberIds: [memberId],
+        // 单根构件重算不触发全量保护（用户已经看过该构件的结果）。
+        allowLarge: true,
+      })
+    } catch (error) {
+      return {
+        member: null,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+    const member = full.members.find((candidate) => candidate.memberId === memberId) ?? null
+    if (member === null) {
+      return {
+        member: null,
+        error: `构件 ${memberId} 未能在当前求解结果上重算出完整判据（可能已不满足首版适用范围）。`,
+      }
+    }
+    this.#detailCache.set(key, member)
+    while (this.#detailCache.size > DETAIL_CACHE_LIMIT) {
+      const oldest = this.#detailCache.keys().next().value
+      if (oldest === undefined) break
+      this.#detailCache.delete(oldest)
+    }
+    return { member, error: null }
   }
 
   /** 更新首选项（整份或部分字段；合并后校验）。 */
@@ -453,13 +537,18 @@ export class SteelDesignService {
   run(options: RunDesignOptions = {}): SteelDesignResult {
     const document = this.#document()
     const { state } = this.#state()
-    const result = runSteelDesign(this.#analysis, state, options)
+    // 默认路径逐构件折叠：不把全部构件×站×组合的完整判据/inputs 常驻内存（B-13）。
+    const result = runSteelDesignCompact(this.#analysis, state, options)
     this.#cachedResult = {
       documentGuid: document.guid,
       inputHash: result.inputHash,
       designKey: designKeyOf(document, state),
       result,
+      overview: resultOverviewOf(result),
+      runOptions: { ...options },
     }
+    // 新结果是新身份；旧详情缓存即使键不同也不该继续占内存。
+    this.#detailCache.clear()
     return result
   }
 

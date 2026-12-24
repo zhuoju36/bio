@@ -24,6 +24,7 @@
 
 import {
   DESIGN_SECTION_SHAPES,
+  MEMBER_ROLES,
   SEISMIC_CATEGORIES,
   SEISMIC_GRADES,
   SECTION_CLASSES,
@@ -37,6 +38,7 @@ import type {
   DesignFields,
   DesignGroup,
   MemberOverrides,
+  MemberRoleChoice,
   ResolvedField,
   ResolvedMemberDesign,
   SeismicCategory,
@@ -392,6 +394,7 @@ export function validateDesignFields(
     ['stabilityCurveX', [...STABILITY_CURVES, 'auto']],
     ['stabilityCurveY', [...STABILITY_CURVES, 'auto']],
     ['seismicGrade', [...SEISMIC_GRADES]],
+    ['memberRole', [...MEMBER_ROLES, 'auto']],
   ] as const
   for (const [key, allowed] of enumKeys) {
     const raw = value[key]
@@ -404,6 +407,7 @@ export function validateDesignFields(
     if (key === 'sectionClass') fields.sectionClass = raw as SectionClass | 'auto'
     else if (key === 'stabilityCurveX') fields.stabilityCurveX = raw as StabilityCurve | 'auto'
     else if (key === 'stabilityCurveY') fields.stabilityCurveY = raw as StabilityCurve | 'auto'
+    else if (key === 'memberRole') fields.memberRole = raw as MemberRoleChoice
     else fields.seismicGrade = raw as SeismicGrade
   }
   if (Object.hasOwn(value, 'designSection')) {
@@ -551,6 +555,12 @@ const FIELD_DEFINITIONS: readonly FieldDefinition[] = [
     defaultOf: (p) => p.seismicGrade,
     fromFields: (f) => f.seismicGrade,
   },
+  {
+    field: 'memberRole',
+    label: '受力角色（梁/柱/弦杆/支撑）',
+    defaultOf: () => 'auto' satisfies MemberRoleChoice,
+    fromFields: (f) => f.memberRole,
+  },
   { field: 'dcLimit', label: 'D/C 限值', defaultOf: (p) => p.dcLimit, fromFields: (f) => f.dcLimit },
 ]
 
@@ -633,6 +643,7 @@ export function resolveMemberDesign(
     designSection: (effective['designSection'] as SteelSectionSpec | null) ?? null,
     seismicGrade: effective['seismicGrade'] as SeismicGrade,
     dcLimit: effective['dcLimit'] as number,
+    memberRole: (effective['memberRole'] as MemberRoleChoice | null) ?? 'auto',
     sources,
     fields,
   }

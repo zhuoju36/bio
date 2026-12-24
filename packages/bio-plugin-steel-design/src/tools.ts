@@ -22,6 +22,7 @@ import type { ToolDescriptor, ValueSpec } from '@building-in-one/bio-sdk'
 
 import type { SteelDesignService } from './service.ts'
 import {
+  MEMBER_ROLES,
   SEISMIC_CATEGORIES,
   SEISMIC_GRADES,
   SECTION_CLASSES,
@@ -51,7 +52,8 @@ const DESIGN_FIELDS = {
   sectionClass: {
     type: 'string',
     enum: [...SECTION_CLASSES, 'auto'],
-    description: '截面板件宽厚比等级；auto = 按表 3.5.1 自动判定；S5 首版拒绝',
+    description:
+      '截面板件宽厚比等级；auto = 按表 3.5.1 自动判定；压弯/受弯 S5 首版拒绝（轴心角色 auto S5 仅展示分类、仍按 7.x 验算）',
   },
   stabilityCurveX: {
     type: 'string',
@@ -64,6 +66,12 @@ const DESIGN_FIELDS = {
     description: '弱轴稳定曲线；auto = 按截面形式给保守默认',
   },
   seismicGrade: { type: 'string', enum: [...SEISMIC_GRADES], description: '抗震等级（构造限值）' },
+  memberRole: {
+    type: 'string',
+    enum: ['auto', ...MEMBER_ROLES],
+    description:
+      '受力角色：column/beam 按压弯/拉弯（第 8 章）；chord/brace 按轴心受力构件（7.1.1/7.2.1/7.3.1/7.4.6）；auto = 按几何与逐站/组合轴力弯矩占比判定',
+  },
   dcLimit: { type: 'number', minimum: 0.5, maximum: 1, description: 'D/C 限值（0.5–1.0，不得比规范更松）' },
   designSection: {
     type: 'object',
@@ -277,6 +285,7 @@ export function steelTools(deps: SteelToolsDeps): readonly ToolDescriptor[] {
       name: 'steel.set_member_override',
       description:
         '设置一个构件的设计覆盖项（K/L、Cb/Cm、β、截面分类、设计截面、抗震等级、D/C 限值）。' +
+        '字段包含受力角色 memberRole（auto/column/beam/chord/brace；弦杆/支撑按第 7 章轴心构件）；' +
         '只合并给出的字段；`null` 表示显式恢复自动。写插件 sidecar，需要用户确认。',
       parameters: {
         memberId: { type: 'number', integer: true, minimum: 1, required: true, description: '构件 id' },
@@ -315,6 +324,7 @@ export function steelTools(deps: SteelToolsDeps): readonly ToolDescriptor[] {
             'stabilityCurveY',
             'designSection',
             'seismicGrade',
+            'memberRole',
             'dcLimit',
           ],
           description: '只清除这个字段（缺省 = 清除全部）',
@@ -346,7 +356,7 @@ export function steelTools(deps: SteelToolsDeps): readonly ToolDescriptor[] {
           '圆管双向压弯 GB 50017-2017 8.2.4',
           '单轴对称截面 8.2.1-4',
           '变截面（taper）与 beta≠0',
-          'S5 薄壁截面（8.4.2 有效截面法）',
+          '压弯/受弯 S5 薄壁截面（8.4.2 有效截面法）；轴心角色 auto S5 仍按 7.x 验算',
           '层间位移等体系级验算（单列为 skipped）',
         ],
         runIsUserOnly: true,
