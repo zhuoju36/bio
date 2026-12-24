@@ -712,9 +712,9 @@ export function draftFromCase(loadCase) {
     legacyMassSource:
       typeof spec.massSource === 'string' ? spec.massSource : defaults.legacyMassSource,
     method: typeof spec.method === 'string' ? spec.method : defaults.method,
-    modalTolerance: textOf(spec.tolerance, ''),
-    modalMaxIter: textOf(spec.maxIter, ''),
-    modalSubspaceExtra: textOf(spec.subspaceExtra, ''),
+    modalTolerance: type === 'modal' ? textOf(spec.tolerance, '') : '',
+    modalMaxIter: type === 'modal' ? textOf(spec.maxIter, '') : '',
+    modalSubspaceExtra: type === 'modal' ? textOf(spec.subspaceExtra, '') : '',
     referenceCase: typeof spec.referenceCase === 'string' ? spec.referenceCase : '',
     linearity: typeof spec.linearity === 'string' ? spec.linearity : defaults.linearity,
     thMethod: typeof spec.method === 'string' ? spec.method : defaults.thMethod,
@@ -726,8 +726,14 @@ export function draftFromCase(loadCase) {
     timeHistoryLoads: timeHistoryLoadRowsOf(spec.timeHistoryLoads),
     groundMotionFunction: groundMotionFunctionDraftOf(spec.groundMotionFunction),
     numSteps: textOf(spec.numSteps, defaults.numSteps),
-    tolerance: textOf(spec.tolerance, defaults.tolerance),
-    maxIterations: textOf(spec.maxIterations, defaults.maxIterations),
+    // tolerance/maxIterations 是 nonlinear 的参数；modal 的同名 tolerance 属于
+    // 另一套语义。按打开时的类型回填，避免两种类型间切换时把对方的值带过去。
+    tolerance:
+      type === 'nonlinear-static' ? textOf(spec.tolerance, defaults.tolerance) : defaults.tolerance,
+    maxIterations:
+      type === 'nonlinear-static'
+        ? textOf(spec.maxIterations, defaults.maxIterations)
+        : defaults.maxIterations,
     loadApplication:
       typeof spec.loadApplication === 'string' ? spec.loadApplication : defaults.loadApplication,
     solution: typeof spec.solution === 'string' ? spec.solution : defaults.solution,

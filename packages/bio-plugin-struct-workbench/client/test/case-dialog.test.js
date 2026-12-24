@@ -321,6 +321,45 @@ test('模态：收敛参数留空恢复内核默认，非法值由界面前置�
       .filter((field) => field.startsWith('spec.')),
     ['spec.tolerance', 'spec.maxIter', 'spec.subspaceExtra'],
   )
+
+  // 两种类型的 tolerance 语义不同：按打开时的类型回填，切换时不能串用。
+  const nonlinear = draftFromCase({
+    name: '非线性',
+    type: 'nonlinear-static',
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 20,
+      tolerance: 1e-6,
+      maxIterations: 50,
+      loadApplication: 'full',
+    },
+  })
+  assert.equal(nonlinear.params.modalTolerance, '')
+  assert.equal(nonlinear.params.modalMaxIter, '')
+  assert.equal(nonlinear.params.modalSubspaceExtra, '')
+  const modalDraft = draftFromCase({
+    name: '模态',
+    type: 'modal',
+    spec: { type: 'modal', numModes: 6, method: 'eigen', tolerance: 1e-7 },
+  })
+  assert.equal(modalDraft.params.modalTolerance, '1e-7')
+  assert.equal(modalDraft.params.tolerance, '1e-6', '非线性容差不应拿到模态的 1e-7')
+
+  const atLimits = draftFromCase({
+    name: '模态上限',
+    type: 'modal',
+    spec: {
+      type: 'modal',
+      numModes: 6,
+      method: 'eigen',
+      maxIter: 10_000,
+      subspaceExtra: 0,
+    },
+  })
+  assert.equal(atLimits.params.modalMaxIter, '10000')
+  assert.equal(atLimits.params.modalSubspaceExtra, '0')
+  assert.equal(buildCaseDefinition(atLimits).spec.maxIter, 10_000)
+  assert.equal(buildCaseDefinition(atLimits).spec.subspaceExtra, 0)
 })
 
 test('非线性类型（P5.2b）：material 写进 spec，geometric（缺省）不写；旧文档保存逐位不变', () => {
@@ -471,7 +510,7 @@ test('对话框：预填文档里的工况，类型参数随类型切换重建',
   assert.equal(maybeClass(record.root, 'case-param-spec-numModes'), undefined)
   assert.match(byClass(record.root, 'case-params-note').textContent, /线性静力没有专属参数/)
 
-  // 切到模态：出现阶数 / 质量源 / 方法。
+  // 切到模态：出现阶数 / 质量源 / 方法 / 收敛参数。
   const typeSelect = byClass(record.root, 'case-type')
   typeSelect.value = 'modal'
   typeSelect.dispatch('change')
@@ -671,6 +710,13 @@ test('对话框：模态收敛参数非法时阻止保存，清空后恢复默�
   maxIter.dispatch('input')
   assert.equal(byClass(record.footer, 'case-ok').disabled, true)
   assert.match(byClass(record.root, 'case-error').textContent, /最大迭代/)
+
+  maxIter.value = '250'
+  maxIter.dispatch('input')
+  subspaceExtra.value = '1001'
+  subspaceExtra.dispatch('input')
+  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
+  assert.match(byClass(record.root, 'case-error').textContent, /额外维数/)
 
   maxIter.value = ''
   maxIter.dispatch('input')
