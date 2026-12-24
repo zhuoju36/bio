@@ -6,11 +6,13 @@ import {
   CONVENTIONS,
   FORMAT_VERSION,
   FORMAT_VERSION_COORDINATE,
+  StructSpecializationRegistry,
   documentV8FromCoordinates,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
   DocumentLoadCase,
+  DocumentRegistries,
   CoordinateMemberV8,
   LoadPatternV7,
   StructMaterial,
@@ -1502,6 +1504,53 @@ test('open：strict 也返回打开时的问题清单（只可能剩 warning）'
   )
 })
 
+test('open：传入真实特化注册表后，已装配的 storey 分组与 multistory 不再误报', () => {
+  // 夹具本身声明了 `specializations: ['multistory']` 且带 storey 分组。
+  const source = baseDocument()
+  const specializations = new StructSpecializationRegistry()
+  specializations.register({
+    id: 'multistory',
+    label: '多高层',
+    groupKinds: [
+      {
+        kind: 'storey',
+        label: '楼层',
+        attributes: {},
+        resolve: () => [],
+      },
+    ],
+  })
+  const registries: DocumentRegistries = { specializations }
+
+  const withoutRegistries = StructModelStore.open(source, { mode: 'strict' })
+  assert.ok(
+    withoutRegistries.issues.some((issue) => issue.code === 'group-kind-unknown'),
+    '默认空注册表下未装配的 storey 种类才会报 group-kind-unknown',
+  )
+  assert.ok(
+    withoutRegistries.issues.some((issue) => issue.code === 'specialization-missing'),
+    '默认空注册表下 multistory 会被报成 specialization-missing',
+  )
+
+  const withRegistries = StructModelStore.open(source, { mode: 'strict', registries })
+  assert.equal(
+    withRegistries.issues.some((issue) => issue.code === 'group-kind-unknown'),
+    false,
+    '已装配 multistory 后 storey 分组不应再降级报告',
+  )
+  assert.equal(
+    withRegistries.issues.some((issue) => issue.code === 'specialization-missing'),
+    false,
+    '已装配 multistory 后不应再报特化缺失',
+  )
+  assert.equal(withRegistries.analysisBlocked, false)
+  assert.deepEqual(
+    withRegistries.store.documentV8(),
+    withoutRegistries.store.documentV8(),
+    '注册表只影响校验上下文，不改写文档',
+  )
+})
+
 test('open：editable 下 derive 显式失败，消息含"只能编辑"与全部 error 码', () => {
   const source = baseDocument()
   const broken = {
@@ -1583,6 +1632,16 @@ test('open：选项不是对象时给出可操作错误，而不是原生 TypeEr
   )
 })
 
+test('open：registries 形状不合法时给出可操作错误，而不是在校验器里抛原生 TypeError', () => {
+  assert.throws(
+    () =>
+      StructModelStore.open(baseDocument(), {
+        registries: null as unknown as DocumentRegistries,
+      }),
+    /打开选项 registries 必须是/,
+  )
+})
+
 /* ─────────────────────────── 荷载条目 CRUD（下标寻址） ─────────────────────────── */
 
 /**
@@ -1595,4 +1654,3 @@ test('open：选项不是对象时给出可操作错误，而不是原生 TypeEr
  */
 
 /* ───────────── 删除构件的引用清单与级联删除（P52） ───────────── */
-

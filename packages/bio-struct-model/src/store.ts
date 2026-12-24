@@ -39,6 +39,7 @@ import type {
   AnalysisConfig,
   AxisIssue,
   DocumentIssue,
+  DocumentRegistries,
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentMemberV8,
@@ -4502,6 +4503,36 @@ export interface OpenOptions {
    *   该模式下 `derive()` 必须显式失败（见 `StructModelStore.derive`）。
    */
   readonly mode?: 'strict' | 'editable'
+  /**
+   * 打开校验用的注册表（特化插件等）。
+   *
+   * 不传时沿用 `validateDocumentForOpen` 的默认空注册表（现有调用不受影响）；
+   * 宿主已经装配了特化插件时**必须**传入真实实例，否则校验会把
+   * `storey` 分组和 `specializations: ['multistory']` 误报成
+   * `group-kind-unknown` / `specialization-missing`，误导用户去装配已有插件。
+   */
+  readonly registries?: DocumentRegistries
+}
+
+/**
+ * 运行时校验打开选项里的注册表形状。
+ *
+ * 只挡 `null` / 缺方法这类会让校验器抛原生 TypeError 的坏值；正常路径不做额外复制。
+ */
+function isDocumentRegistries(value: unknown): value is DocumentRegistries {
+  if (!isRecord(value)) return false
+  const specializations: unknown = value['specializations']
+  if (!isRecord(specializations)) return false
+  const registry = specializations as {
+    readonly has?: unknown
+    readonly findGroupKind?: unknown
+    readonly groupKinds?: unknown
+  }
+  return (
+    typeof registry.has === 'function' &&
+    typeof registry.findGroupKind === 'function' &&
+    typeof registry.groupKinds === 'function'
+  )
 }
 
 /**
@@ -4995,7 +5026,15 @@ export class StructModelStore {
           "'strict'（缺省，存在 error 时拒绝）与 'editable'（允许打开、禁止分析）。",
       )
     }
-    return StructModelStore.#openWith(document, DEFAULT_RULES, mode)
+    const registries = options.registries
+    // 传进来的对象来自运行时，先挡掉 null / 缺方法，避免校验器读注册表时抛原生 TypeError。
+    if (registries !== undefined && !isDocumentRegistries(registries)) {
+      throw new Error(
+        `打开选项 registries 必须是 { specializations: StructSpecializationRegistry }（实际 ${describeValue(registries)}）；` +
+          '请传入已装配的特化注册表，或省略该参数使用默认空注册表。',
+      )
+    }
+    return StructModelStore.#openWith(document, DEFAULT_RULES, mode, registries)
   }
 
   /**
@@ -5008,11 +5047,12 @@ export class StructModelStore {
     document: unknown,
     rules: DerivationRules,
     mode: 'strict' | 'editable',
+    registries?: DocumentRegistries,
   ): OpenResult {
     // 打开只接受 v7（ADR-0056）：v4 / v5 / v6 文件在 `assertOpenable` 处显式拒绝，
     // 不再有"打开时自动迁移"这条路径。
     assertOpenable(document)
-    const issues = validateDocumentForOpen(document)
+    const issues = validateDocumentForOpen(document, registries)
     const errors = issues.filter((issue) => issue.severity === 'error')
 
     if (mode === 'strict') {
