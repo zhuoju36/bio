@@ -55,6 +55,8 @@ import {
 let cancelled = false
 /** 当前求解服务（含原生 femrs 子进程）；信号 / 退出路径必须关闭它，避免孤儿。 */
 let activeService: SolveService | undefined
+/** 最近一次上报给主进程的 native 状态快照（避免重复的 native-status 消息）。 */
+let lastNativeStatusJson = ''
 
 /**
  * 保护协议通道。
@@ -80,6 +82,9 @@ function installProtocolGuards(): void {
 /** SIGTERM/SIGINT：直接退出，绝不在取消之后再写 result。 */
 function installSignalHandlers(): void {
   const exitNow = (): void => {
+    // 取消前先上报当前 native 状态（含可能刚重启的 PID）；父进程随后按
+    // SIGTERM 清理，需要最后一个非 null PID 兜底。
+    postNativeStatusIfChanged()
     cancelled = true
     // 先关闭原生 femrs 子进程（可能正在阻塞求解，shutdown 会超时后强杀），
     // 再退出；父进程另有宽限期后 SIGKILL 的兜底（并在收到 ready.native.pid 时
@@ -196,8 +201,24 @@ function writeLog(message: SolveSidecarMessage): void {
   }
 }
 
+/** 原生 sidecar 自动重启后 PID / session 变化时，把当前状态回传主进程。 */
+function postNativeStatusIfChanged(): void {
+  const service = activeService
+  if (service === undefined) return
+  try {
+    const native = service.nativeStatus
+    const snapshot = JSON.stringify(native)
+    if (snapshot === lastNativeStatusJson) return
+    lastNativeStatusJson = snapshot
+    writeLog({ type: 'native-status', native })
+  } catch {
+    // 状态回传是观测 / 清理辅助，失败不影响求解结论。
+  }
+}
+
 /** 发一条可操作错误，冲刷后正常退出（错误本身已通过协议送达）。 */
 async function failWith(code: string, error: unknown): Promise<void> {
+  postNativeStatusIfChanged()
   try {
     await writeMessage({ type: 'error', code, message: messageOf(error) })
   } catch (writeError) {
@@ -238,13 +259,15 @@ async function main(): Promise<void> {
     return
   }
   activeService = service
+  const initialNative = service.nativeStatus
+  lastNativeStatusJson = JSON.stringify(initialNative)
 
   // ready 之后才 open：主进程用 loadMs 区分"内核没装好"与"文档算不了"。
   try {
     await writeMessage({
       type: 'ready',
       loadMs: performance.now() - startedAt,
-      native: service.nativeStatus,
+      native: initialNative,
     })
   } catch (error) {
     // 父进程已经关闭管道：没有接收方，直接退出。
@@ -266,6 +289,7 @@ async function main(): Promise<void> {
       ...(request.caseName === undefined ? {} : { caseName: request.caseName }),
       onLog: (entry) => {
         writeLog({ type: 'log', entry })
+        postNativeStatusIfChanged()
       },
     })
   } catch (error) {
@@ -281,6 +305,7 @@ async function main(): Promise<void> {
   }
 
   try {
+    postNativeStatusIfChanged()
     await writeMessage({ type: 'result', run })
   } catch (error) {
     console.error(`[solve-sidecar] 写结果失败：${messageOf(error)}`)

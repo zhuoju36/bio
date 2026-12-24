@@ -50,6 +50,7 @@ import {
 } from './sidecar-v2-protocol.ts'
 import type {
   FemrsV2Column,
+  FemrsV2Ready,
   FemrsV2ResultOpen,
   FemrsV2WireOp,
 } from './sidecar-v2-protocol.ts'
@@ -365,6 +366,12 @@ interface PendingNativeSolve {
   readonly modelId: string
   readonly resultId: string
   readonly analysis: string
+  /**
+   * 产出这些句柄的 sidecar 握手对象。**按对象身份**比对：超时 / 崩溃后
+   * `FemrsSidecarV2Client` 会丢弃旧会话并在下一次请求拉起新进程，旧句柄在
+   * 新会话里没有意义，必须清空而不是发过去换一个误导性的远端错误。
+   */
+  readonly session: FemrsV2Ready | null
 }
 
 export class FemrsNativeBackend implements FemrsBackend {
@@ -373,6 +380,8 @@ export class FemrsNativeBackend implements FemrsBackend {
   readonly #options: FemrsNativeBackendOptions
   #client: FemrsSidecarV2Client | undefined
   #info: FemrsBackendInfo | undefined
+  /** 写入当前 `#info` 的握手对象；自动重启后新握手对象与它不同。 */
+  #infoSession: FemrsV2Ready | null = null
   #ready: Promise<FemrsBackendInfo> | undefined
   /** 当前保留的求解结果（供派生查询）；下一次求解 / close 时释放。 */
   #pending: PendingNativeSolve | undefined
@@ -388,7 +397,12 @@ export class FemrsNativeBackend implements FemrsBackend {
   }
 
   async ensureReady(): Promise<FemrsBackendInfo> {
-    if (this.#info !== undefined) return this.#info
+    if (this.#info !== undefined) {
+      // 上一次 solve 期间可能已经自动重启过 sidecar：把 info / pid 刷新到
+      // 当前会话，不能继续返回首次握手时的旧 PID。
+      this.#syncInfoWithSession()
+      return this.#info
+    }
     if (this.#failure !== undefined) throw this.#failure
     if (this.#ready !== undefined) return this.#ready
     this.#ready = (async () => {
@@ -396,6 +410,7 @@ export class FemrsNativeBackend implements FemrsBackend {
       try {
         const ready = await client.ensureStarted()
         this.#client = client
+        this.#infoSession = ready
         const capabilities: FemrsCapabilities = { ...ready.capabilities }
         const info: FemrsBackendInfo = {
           kind: 'native',
@@ -423,6 +438,23 @@ export class FemrsNativeBackend implements FemrsBackend {
     }
   }
 
+  /** 当前握手对象与 `#info` 不同时刷新 info（会话自动重启后的 kernel / pid）。 */
+  #syncInfoWithSession(): void {
+    const info = this.#info
+    const ready = this.#client?.lastHandshake ?? null
+    if (info === undefined || ready === null || ready === this.#infoSession) return
+    this.#infoSession = ready
+    this.#info = {
+      kind: info.kind,
+      kernelVersion: ready.kernelVersion,
+      protocolVersion: ready.protocolVersion,
+      ...(ready.pid === undefined ? {} : { pid: ready.pid }),
+      ...(ready.sessionId === undefined ? {} : { sessionId: ready.sessionId }),
+      ...(ready.threads === undefined ? {} : { threads: ready.threads }),
+      capabilities: { ...ready.capabilities },
+    }
+  }
+
   createModel(ndf: number): FemrsBackendModel {
     // 原生后端只记录程序；模型在 solve 时按协议分块发送并构建。
     return createModelRecorder(ndf)
@@ -437,16 +469,18 @@ export class FemrsNativeBackend implements FemrsBackend {
    * 能力摘要、记录子进程 PID（强制终止时兜底清理）与握手失败原因。
    */
   status(): FemrsNativeBackendStatus {
+    this.#syncInfoWithSession()
+    const ready = this.#client?.lastHandshake ?? null
     const info = this.#info
     const failure = this.#failure
     return {
       binaryPath: this.#options.binaryPath,
-      ready: info !== undefined,
-      pid: info?.pid ?? this.#client?.lastHandshake?.pid ?? null,
-      protocolVersion: info?.protocolVersion ?? this.#client?.lastHandshake?.protocolVersion ?? null,
-      kernelVersion: info?.kernelVersion ?? this.#client?.lastHandshake?.kernelVersion ?? null,
-      sessionId: info?.sessionId ?? this.#client?.lastHandshake?.sessionId ?? null,
-      capabilities: info?.capabilities ?? null,
+      ready: ready !== null,
+      pid: ready?.pid ?? null,
+      protocolVersion: ready?.protocolVersion ?? info?.protocolVersion ?? null,
+      kernelVersion: ready?.kernelVersion ?? info?.kernelVersion ?? null,
+      sessionId: ready?.sessionId ?? null,
+      capabilities: ready === null ? null : { ...ready.capabilities },
       error: failure === undefined ? null : failure.message,
       errorCode:
         failure instanceof FemrsBackendError ? failure.code : failure === undefined ? null : 'sidecar-start-failed',
@@ -459,8 +493,17 @@ export class FemrsNativeBackend implements FemrsBackend {
     this.#pending = undefined
     const client = this.#client
     if (client === undefined) return
+    // 会话已经换了（超时 / 崩溃后自动重启）：旧句柄在新进程里不存在，发
+    // release 只会白启动一个 sidecar；直接丢弃即可。
+    if (!this.#sessionMatches(client, pending)) return
     await client.releaseResult(pending.resultId).catch(() => {})
+    // releaseResult 自身超时同样会废弃会话；不能把旧 modelId 发进新会话。
+    if (!this.#sessionMatches(client, pending)) return
     await client.releaseModel(pending.modelId).catch(() => {})
+  }
+
+  #sessionMatches(client: FemrsSidecarV2Client, pending: PendingNativeSolve): boolean {
+    return pending.session !== null && client.lastHandshake === pending.session
   }
 
   async solve(request: FemrsSolveRequest): Promise<FemrsSolveOutcome> {
@@ -501,11 +544,18 @@ export class FemrsNativeBackend implements FemrsBackend {
     const maxOpsPerChunk = client.maxOpsPerChunk
     let modelId: string | undefined
     let opened: FemrsV2ResultOpen | undefined
+    let solveSession: FemrsV2Ready | null = null
     try {
       modelId = await client.beginModel(
         program.ndf,
         program.kind === 'staged' ? { program: 'staged' } : {},
       )
+      // 记下产出 modelId 的会话；下面若超时 / 崩溃导致自动重启，catch 里
+      // 不能拿旧句柄去新会话上 release（旧进程已杀，远端也没有这些句柄）。
+      solveSession = client.lastHandshake
+      // beginModel 内部可能刚把上一个失效会话换成新进程：立即把 info / pid
+      // 同步到当前握手，供 status() / 下一次 ensureReady 使用。
+      this.#syncInfoWithSession()
       let index = 0
       for (let offset = 0; offset < wireOps.length; offset += maxOpsPerChunk) {
         const chunk = wireOps.slice(offset, offset + maxOpsPerChunk)
@@ -526,14 +576,24 @@ export class FemrsNativeBackend implements FemrsBackend {
       })
       const result = await reconstructResult(call.analysis, opened, client)
       // 保留模型与结果句柄，供本次求解后的派生查询（solid-stresses / tension-membrane）。
-      this.#pending = { program, modelId, resultId: opened.resultId, analysis: protocolAnalysis }
+      this.#pending = {
+        program,
+        modelId,
+        resultId: opened.resultId,
+        analysis: protocolAnalysis,
+        session: client.lastHandshake,
+      }
       return { analysis: call.analysis, result } as FemrsSolveOutcome
     } catch (error) {
-      if (opened !== undefined) {
-        await client.releaseResult(opened.resultId).catch(() => {})
-      }
-      if (modelId !== undefined) {
-        await client.releaseModel(modelId).catch(() => {})
+      if (solveSession !== null && client.lastHandshake === solveSession) {
+        if (opened !== undefined) {
+          await client.releaseResult(opened.resultId).catch(() => {})
+        }
+        // 前一次 release 自身也可能超时并废弃会话：再核对一次，不能把 modelId
+        // 发进自动重启后的新进程。
+        if (modelId !== undefined && client.lastHandshake === solveSession) {
+          await client.releaseModel(modelId).catch(() => {})
+        }
       }
       throw normalizeNativeError(error)
     }
@@ -546,12 +606,26 @@ export class FemrsNativeBackend implements FemrsBackend {
     if (client === undefined || pending === undefined || pending.program !== request.program) {
       throw new FemrsBackendError(
         'invalid_query',
-        '当前原生 femrs 会话里没有这次求解对应的结果句柄（可能已释放或来自别的后端）。',
+        '当前原生 femrs 会话里没有这次求解对应的结果句柄（可能已释放、所属 sidecar 会话已因' +
+          '请求超时 / 子进程崩溃而重启，或来自别的后端）。请重新执行 solve（或重新求解该工况）' +
+          '后再查询。',
+      )
+    }
+    if (!this.#sessionMatches(client, pending)) {
+      // 句柄属于已废弃的旧会话：先清掉，下一次 query 明确报没有句柄；
+      // 下一次 solve 会自动重启 sidecar 并重建模型。
+      this.#pending = undefined
+      throw new FemrsBackendError(
+        'invalid_query',
+        '这次求解的 model / result 句柄属于已经失效的 femrs sidecar 会话' +
+          '（请求超时或子进程崩溃后会话已重启）：旧句柄已丢弃，不能在新会话上继续查询。' +
+          '请重新执行 solve（或重新求解该工况）后再查询。',
       )
     }
     const shapeRequest =
       request.kind === 'catenary-shape' ? catenaryShapeQueryOf(request) : undefined
     let opened: FemrsV2ResultOpen
+    let querySession: FemrsV2Ready | null = null
     try {
       opened = await client.query({
         modelId: pending.modelId,
@@ -559,7 +633,11 @@ export class FemrsNativeBackend implements FemrsBackend {
         kind: request.kind,
         ...(shapeRequest === undefined ? {} : { args: shapeRequest.args }),
       })
+      querySession = client.lastHandshake
     } catch (error) {
+      // 查询本身超时 / 会话崩溃同样会让 pending 里的句柄失效；此时立即清掉，
+      // 避免下一次 query 把旧 modelId/resultId 发给自动重启的新进程。
+      if (!this.#sessionMatches(client, pending)) this.#pending = undefined
       throw normalizeNativeError(error)
     }
     try {
@@ -590,9 +668,17 @@ export class FemrsNativeBackend implements FemrsBackend {
       }
       return { kind: request.kind, values }
     } catch (error) {
+      // 重建结果列时的分块 `result.read` 也可能超时并废弃会话。
+      if (!this.#sessionMatches(client, pending)) this.#pending = undefined
       throw normalizeNativeError(error)
     } finally {
-      await client.releaseResult(opened.resultId).catch(() => {})
+      // 分块 read 超时会把整条会话判死；只有会话仍是产出 opened 的那一条时才
+      // release，否则会把旧 resultId 发进自动重启的新进程。
+      if (querySession !== null && client.lastHandshake === querySession) {
+        await client.releaseResult(opened.resultId).catch(() => {})
+      }
+      // release 自己超时同样会废弃会话；别把旧句柄留给下一次 query。
+      if (!this.#sessionMatches(client, pending)) this.#pending = undefined
     }
   }
 
@@ -603,6 +689,7 @@ export class FemrsNativeBackend implements FemrsBackend {
       await this.#releasePending()
       this.#client = undefined
       this.#info = undefined
+      this.#infoSession = null
       this.#ready = undefined
       this.#failure = undefined
       if (client !== undefined) await client.shutdown()

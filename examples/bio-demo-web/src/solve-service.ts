@@ -230,7 +230,11 @@ export async function createSolveService(options: {
     service,
     specializationIds: specializations.list().map((spec) => spec.id),
     kernelVersion,
-    nativeStatus: native === undefined ? UNCONFIGURED_NATIVE_STATUS : nativeStatusOf(native.status()),
+    // 动态读取：原生 sidecar 请求超时后会自动重启，PID / session 随之变化；
+    // 这里不能固化成创建服务时的那一份快照。
+    get nativeStatus() {
+      return native === undefined ? UNCONFIGURED_NATIVE_STATUS : nativeStatusOf(native.status())
+    },
     close: async () => {
       await native?.close()
     },

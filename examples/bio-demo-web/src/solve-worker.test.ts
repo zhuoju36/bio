@@ -19,7 +19,12 @@
  */
 
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 
 import { newGuid } from '@building-in-one/bio-core'
 import type { DocumentV8CoordinateSource, GroupV7, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
@@ -41,8 +46,15 @@ import {
   solveRequest,
   solveResponseOf,
 } from './solve.ts'
-import { parseSolveWorkerInput } from './solve-worker-protocol.ts'
-import { SOLVE_CANCELLED, SOLVE_TIMEOUT } from './solve-worker-protocol.ts'
+import {
+  parseSolveWorkerInput,
+  parseSolveWorkerTimeoutMs,
+  SOLVE_CANCELLED,
+  SOLVE_TIMEOUT,
+  SOLVE_WORKER_DEFAULT_TIMEOUT_MS,
+  SOLVE_WORKER_TIMEOUT_ENV,
+  SOLVE_WORKER_TIMEOUT_MS,
+} from './solve-worker-protocol.ts'
 import { SolveWorkerError, SolveWorkerRegistry } from './solve-worker-runner.ts'
 import { FEMRS_PATH, FEMRS_SKIP } from './struct-wiring-test-helpers.ts'
 import type { SerializedCaseOutcome } from './serialized-result.ts'
@@ -470,4 +482,150 @@ test('workerData 畸形输入：报可操作错误而不是 TypeError', () => {
       }),
     /specializationIds/,
   )
+})
+
+test('整批超时解析：缺省 / 非法 / 非正数回退默认值，超大值钳到计时器上限', () => {
+  assert.equal(SOLVE_WORKER_DEFAULT_TIMEOUT_MS, 600_000)
+  assert.equal(parseSolveWorkerTimeoutMs(undefined), 600_000)
+  for (const raw of ['', '   ', 'abc', 'NaN', 'Infinity', '-1', '0', '0.5']) {
+    assert.equal(
+      parseSolveWorkerTimeoutMs(raw),
+      600_000,
+      `非法值 ${JSON.stringify(raw)} 必须回退默认 10 分钟`,
+    )
+  }
+  assert.equal(parseSolveWorkerTimeoutMs('250'), 250)
+  assert.equal(parseSolveWorkerTimeoutMs(' 300 '), 300)
+  assert.equal(parseSolveWorkerTimeoutMs('1000.9'), 1_000)
+  assert.equal(parseSolveWorkerTimeoutMs('999999999999999999999'), 2_147_483_647)
+  assert.equal(parseSolveWorkerTimeoutMs('42', 1_000), 42)
+  assert.equal(parseSolveWorkerTimeoutMs('bad', 1_000), 1_000)
+  assert.equal(
+    SOLVE_WORKER_TIMEOUT_MS,
+    parseSolveWorkerTimeoutMs(
+      process.env[SOLVE_WORKER_TIMEOUT_ENV],
+      SOLVE_WORKER_DEFAULT_TIMEOUT_MS,
+    ),
+    '模块常量必须来自同一套环境变量解析',
+  )
+})
+
+test('整批超时环境变量：BIO_SOLVE_WORKER_TIMEOUT_MS 覆盖默认值，非法值回退', () => {
+  // `SOLVE_WORKER_TIMEOUT_MS` 在模块加载时读取一次；只能在独立子进程里验证
+  // 环境变量确实生效，而不是改完 env 再导入同一进程里的模块缓存。
+  const moduleUrl = new URL('./solve-worker-protocol.ts', import.meta.url).href
+  const script =
+    `const m = await import(${JSON.stringify(moduleUrl)});` +
+    "process.stdout.write(String(m.SOLVE_WORKER_TIMEOUT_MS))"
+  const readTimeout = (value: string): string =>
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...process.env, [SOLVE_WORKER_TIMEOUT_ENV]: value },
+      encoding: 'utf8',
+    }).trim()
+  assert.equal(readTimeout('12345'), '12345')
+  assert.equal(readTimeout('not-a-number'), '600000')
+})
+
+test('原生 PID 更新：worker 重报 native-status 时 runner 更新 nativePid 并通知宿主', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-worker-pid-'))
+  const scriptPath = join(dir, 'fake-worker.mjs')
+  writeFileSync(
+    scriptPath,
+    `
+import { parentPort } from 'node:worker_threads'
+const native = (pid) => ({
+  configured: true, binaryPath: '/fake/femrs', ready: true, pid,
+  protocolVersion: 2, kernelVersion: 'fake', sessionId: 's-' + pid,
+  capabilities: { analysis: ['linear'], elements: ['frame3d'], features: [] },
+  error: null, errorCode: null,
+})
+parentPort.on('message', (message) => {
+  if (message && message.type === 'shutdown') {
+    parentPort.postMessage({ type: 'shutdown-ack' })
+  }
+})
+parentPort.postMessage({ type: 'ready', loadMs: 1, native: native(111) })
+parentPort.postMessage({ type: 'native-status', native: native(222) })
+parentPort.postMessage({ type: 'result', run: { fake: true } })
+`,
+    'utf8',
+  )
+  const registry = new SolveWorkerRegistry({ workerScript: pathToFileURL(scriptPath) })
+  const nativePids: (number | null)[] = []
+  try {
+    const job = registry.start(
+      {
+        document: buildWorkspace('portal-frame').document,
+        workspaceId: 'pid-test',
+        femrsModule: '/unused.js',
+        specializationIds: ['multistory'],
+      },
+      {
+        onNative: (status) => {
+          nativePids.push(status.pid)
+        },
+      },
+    )
+    await job.promise
+    assert.deepEqual(nativePids, [111, 222], '宿主必须收到重启后的最新 native PID')
+    assert.equal(registry.activeCount, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('原生 PID：native-status 的 pid=null 不清空清理标志，仍必须 shutdown 并回收 worker', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-worker-pid-null-'))
+  const scriptPath = join(dir, 'fake-worker.mjs')
+  const shutdownMarker = join(dir, 'shutdown.marker')
+  writeFileSync(
+    scriptPath,
+    `
+import { parentPort } from 'node:worker_threads'
+import { writeFileSync } from 'node:fs'
+const native = (pid) => ({
+  configured: true, binaryPath: '/fake/femrs', ready: pid !== null, pid,
+  protocolVersion: 2, kernelVersion: 'fake', sessionId: pid === null ? null : 's-' + pid,
+  capabilities: { analysis: ['linear'], elements: ['frame3d'], features: [] },
+  error: null, errorCode: null,
+})
+parentPort.on('message', (message) => {
+  if (message && message.type === 'shutdown') {
+    writeFileSync(${JSON.stringify(shutdownMarker)}, '1')
+    parentPort.postMessage({ type: 'shutdown-ack' })
+  }
+})
+parentPort.postMessage({ type: 'ready', loadMs: 1, native: native(111) })
+parentPort.postMessage({ type: 'native-status', native: native(null) })
+parentPort.postMessage({ type: 'result', run: { fake: true } })
+`,
+    'utf8',
+  )
+  const registry = new SolveWorkerRegistry({ workerScript: pathToFileURL(scriptPath) })
+  const nativePids: (number | null)[] = []
+  try {
+    const job = registry.start(
+      {
+        document: buildWorkspace('portal-frame').document,
+        workspaceId: 'pid-null-test',
+        femrsModule: '/unused.js',
+        specializationIds: ['multistory'],
+      },
+      {
+        onNative: (status) => {
+          nativePids.push(status.pid)
+        },
+      },
+    )
+    await job.promise
+    assert.deepEqual(nativePids, [111, null], '宿主仍应收到 pid=null 的状态更新')
+    assert.equal(
+      existsSync(shutdownMarker),
+      true,
+      '即使最后一个 native 状态是 pid=null，也必须向 worker 发 shutdown 回收原生子进程',
+    )
+    assert.equal(registry.activeCount, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

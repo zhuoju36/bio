@@ -69,6 +69,13 @@ export type SolveWorkerMessage =
     }
   /** 一条求解日志（与 `service.run({onLog})` 的条目同形）。 */
   | { readonly type: 'log'; readonly entry: SolveLogEntry }
+  /**
+   * 原生后端会话状态更新（sidecar 超时自动重启后 PID / session 变化）。
+   *
+   * 主线程据此更新 `record.nativePid` 与宿主诊断状态；不能只依赖 `ready`
+   * 里的首次握手快照，否则强制清理会去杀已经退出的旧 pid。
+   */
+  | { readonly type: 'native-status'; readonly native: SolveNativeStatus }
   /** 一次完整求解的 `AnalysisRun`（结构化克隆）。 */
   | { readonly type: 'result'; readonly run: AnalysisRun }
   /** 宿主收到主线程的 `shutdown` 请求并已关闭原生子进程（取消 / 收起前握手）。 */
@@ -121,14 +128,44 @@ export interface SolveNativeStatus {
   readonly errorCode: string | null
 }
 
+/** 整批求解超时的环境变量入口（毫秒）。 */
+export const SOLVE_WORKER_TIMEOUT_ENV = 'BIO_SOLVE_WORKER_TIMEOUT_MS'
+/** 未配置 / 配置非法时的整批求解超时（10 分钟）。 */
+export const SOLVE_WORKER_DEFAULT_TIMEOUT_MS = 10 * 60 * 1000
+/** Node `setTimeout` 可接受的最大延迟；更大的值会被当成 1ms，等于立刻超时。 */
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
 /**
- * 一次求解的最长墙钟时间（10 分钟）。
+ * 解析整批求解超时（毫秒）。
+ *
+ * 缺省 / 空串 / 非有限数 / 小于 1 一律回退默认 10 分钟；超过 Node 计时器上限时
+ * 钳到上限。必须显式处理非法值：`Number('abc')` 是 NaN，传给 `setTimeout` 会
+ * 按 0ms 处理，等于整批求解立刻超时，而不是"不设超时"。
+ */
+export function parseSolveWorkerTimeoutMs(
+  raw: string | undefined,
+  fallbackMs = SOLVE_WORKER_DEFAULT_TIMEOUT_MS,
+): number {
+  if (raw === undefined) return fallbackMs
+  const trimmed = raw.trim()
+  if (trimmed === '') return fallbackMs
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed) || parsed < 1) return fallbackMs
+  return Math.min(Math.floor(parsed), MAX_TIMER_DELAY_MS)
+}
+
+/**
+ * 一次求解的最长墙钟时间（默认 10 分钟，可由 `BIO_SOLVE_WORKER_TIMEOUT_MS` 覆盖）。
  *
  * 为什么不是"无限等"：worker 里的 WASM 求解不会自己看 clock，卡住（病态模型 /
  * 内核 bug）时主线程的取消是唯一出口。超时只终止 worker，不改任何结果语义；
  * 大模型（网架 / 大跨度）在验收里以分钟计，10 分钟留足余量。
+ *
+ * 环境变量在模块加载时读取一次：主线程与 sidecar runner 都从这里取默认值。
  */
-export const SOLVE_WORKER_TIMEOUT_MS = 10 * 60 * 1000
+export const SOLVE_WORKER_TIMEOUT_MS = parseSolveWorkerTimeoutMs(
+  process.env[SOLVE_WORKER_TIMEOUT_ENV],
+)
 
 /**
  * 运行时复核求解输入（worker 的 `workerData` / sidecar 的 JSON 请求）。

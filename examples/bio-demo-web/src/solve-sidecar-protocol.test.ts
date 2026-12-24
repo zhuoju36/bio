@@ -214,6 +214,47 @@ test('响应：ready / log / error 的结构校验', () => {
   }
 })
 
+test('响应：native-status 与 ready.native 同形校验（含 pid=null）', () => {
+  const native = {
+    configured: true,
+    binaryPath: '/fake/femrs',
+    ready: true,
+    pid: 123,
+    protocolVersion: 2,
+    kernelVersion: 'fake',
+    sessionId: 's-123',
+    capabilities: {
+      analysis: ['linear'],
+      elements: ['frame3d'],
+      features: [],
+    },
+    error: null,
+    errorCode: null,
+  }
+  assert.deepEqual(parseSolveMessage({ type: 'native-status', native }), {
+    type: 'native-status',
+    native,
+  })
+  const dead = { ...native, ready: false, pid: null, sessionId: null }
+  assert.deepEqual(parseSolveMessage({ type: 'native-status', native: dead }), {
+    type: 'native-status',
+    native: dead,
+  })
+  assert.deepEqual(parseSolveMessage({ type: 'ready', loadMs: 1, native }), {
+    type: 'ready',
+    loadMs: 1,
+    native,
+  })
+  assert.throws(
+    () => parseSolveMessage({ type: 'native-status' }),
+    /native-status\.native/,
+  )
+  assert.throws(
+    () => parseSolveMessage({ type: 'native-status', native: { ...native, pid: 0 } }),
+    /native-status\.native\.pid/,
+  )
+})
+
 test('响应行：非 JSON / 未知标记 / 未知数组类型 / 超长行都报协议错误', () => {
   assert.throws(() => parseSolveSidecarLine('{'), /不是合法 NDJSON/)
   assert.throws(() => parseSolveSidecarLine('   '), /空行/)

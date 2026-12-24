@@ -37,6 +37,7 @@ import {
   TET4_ELEMENT_TYPE,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   checkTypeSupport,
+  buildCaseGraphFrom,
   isCableElementType,
   frameAxes,
   hashAnalysisModel,
@@ -990,6 +991,126 @@ function caseSolveView(model: AnalysisModel, loadCase: AnalysisCase): CaseSolveV
 }
 
 /**
+ * 一次顶层求解（`solve`）内的模态结果缓存。
+ *
+ * 反应谱由 TS 侧按模态结果组合；同一模型里多个方向 / 多条谱工况的模态部分
+ * 完全相同。缓存以**当前顶层求解的输入哈希**为作用域，条目键再区分请求阶数
+ * 与有效质量源——阶数或质量源不同的结果绝不复用。
+ */
+interface ModalReuseScope {
+  readonly inputHash: string
+  /** key = inputHash + 请求阶数 + 有效质量源；value = 含逐模力的内核原始模态结果。 */
+  readonly entries: Map<string, FemrsModalResult>
+  /**
+   * 可以顺带请求逐模力的模态工况：被某条 RSA 以**相同请求阶数 / 有效质量源**
+   * 引用，算出来的模态结果能直接供该 RSA 复用。没有这种引用时不为模态工况
+   * 多算逐模力，保持普通模态分析的既有开销与行为。
+   */
+  readonly modeForceSeedCases: ReadonlySet<string>
+}
+
+/**
+ * 有效质量源的稳定键。
+ *
+ * 缺省质量源与显式 `{ selfWeight: true, nodalMasses: [] }` 质量矩阵相同，必须
+ * 视为同源；`nodalMasses` 已按结点求和，这里再按结点排序，避免等价质量源
+ * 只因条目顺序不同而错过复用。
+ */
+function effectiveMassSourceKeyOf(massSource: CaseMassSource | undefined): string {
+  const selfWeight = massSource?.selfWeight !== false
+  const nodalMasses = [...(massSource?.nodalMasses ?? [])]
+    .map((entry) => ({ node: entry.node, values: [...entry.values] }))
+    .sort((left, right) => left.node - right.node)
+  return JSON.stringify({ selfWeight, nodalMasses })
+}
+
+function modalReuseKeyOf(
+  inputHash: string,
+  requestedModes: number,
+  massSource: CaseMassSource | undefined,
+): string {
+  return `${inputHash}|${requestedModes}|${effectiveMassSourceKeyOf(massSource)}`
+}
+
+/**
+ * 找出"被 RSA 以相同阶数 / 有效质量源引用"的模态工况名。
+ *
+ * 只有命中这里的模态工况才额外请求 `includeModeForces`，让它算出的结果
+ * 可直接喂给引用它的 RSA；阶数或质量源不一致时保持普通的 `solveModal`
+ * （不请求逐模力），避免为不会被复用的结果增加开销。
+ */
+/**
+ * 请求工况及其依赖闭包（供模态 seed 限定与回归测试）。
+ *
+ * `buildCaseGraphFrom` 对**每一条依赖边**产出一个同名 node（例如同时有
+ * `continuesFrom` 与 `modalCase` 时有两个 node）；这里必须按 name 合并所有
+ * `dependsOn`，不能用后一个 node 覆盖前一个。
+ */
+export function caseDependencyClosureOf(
+  model: AnalysisModel,
+  requestedCaseNames: readonly string[],
+): ReadonlySet<string> {
+  const graph = buildCaseGraphFrom(model.cases, model.combinations)
+  const dependencies = new Map<string, Set<string>>()
+  for (const node of graph.nodes) {
+    if (node.kind !== 'case') continue
+    const set = dependencies.get(node.name) ?? new Set<string>()
+    for (const dependency of node.dependsOn) set.add(dependency)
+    dependencies.set(node.name, set)
+  }
+  const closure = new Set<string>()
+  const pending = [...requestedCaseNames]
+  while (pending.length > 0) {
+    const name = pending.pop()
+    if (name === undefined || closure.has(name)) continue
+    closure.add(name)
+    for (const dependency of dependencies.get(name) ?? []) {
+      if (!closure.has(dependency)) pending.push(dependency)
+    }
+  }
+  return closure
+}
+
+function modalForceSeedCaseNamesOf(
+  model: AnalysisModel,
+  requestedCaseNames?: readonly string[],
+): ReadonlySet<string> {
+  const cases = model.cases ?? []
+  // 只统计本次实际会执行的工况（含依赖闭包）：`solve({caseName:'模态'})` 时
+  // 模型里即使存在同阶 RSA，也不该为模态工况白算逐模力。
+  const requested =
+    requestedCaseNames === undefined
+      ? undefined
+      : caseDependencyClosureOf(model, requestedCaseNames)
+  const modalCases = new Map<string, AnalysisCase>()
+  for (const loadCase of cases) {
+    if (loadCase.type === 'modal') modalCases.set(loadCase.name, loadCase)
+  }
+  const names = new Set<string>()
+  for (const loadCase of cases) {
+    if (requested !== undefined && !requested.has(loadCase.name)) continue
+    if (loadCase.type !== 'response-spectrum') continue
+    const modalCase = modalCases.get(loadCase.spec.modalCase)
+    if (modalCase === undefined) continue
+    const rsaOptions = analysisOptionsOf(loadCase, cases)
+    const spectrumOptions = rsaOptions.responseSpectrum
+    if (spectrumOptions === undefined) continue
+    const requestedModes =
+      spectrumOptions.maxModes ?? rsaOptions.numModes ?? DEFAULT_MODAL_COUNT
+    const modalModes = analysisOptionsOf(modalCase).numModes ?? DEFAULT_MODAL_COUNT
+    if (requestedModes !== modalModes) continue
+    if (
+      effectiveMassSourceKeyOf(loadCase.massSource) !==
+      effectiveMassSourceKeyOf(modalCase.massSource)
+    ) {
+      continue
+    }
+    names.add(modalCase.name)
+  }
+  return names
+}
+
+/**
  * femrs 求解器适配。
  *
  * 它做三件事：
@@ -1045,6 +1166,12 @@ export class FemrsSolver implements StructSolverService {
   /** `solve()` / `solveChain()` / `solveStaged()` 在本次顶层调用中钉住的后端选择。 */
   #pinned: FemrsBackendSelection | undefined
   #lastSelection: FemrsBackendSelection | undefined
+  /** 最近一次 `#preflight` 算出的模型输入哈希（缓存作用域匹配用）。 */
+  #lastInputHash: string | undefined
+  /** 仅在一次 `solve()` 顶层调用期间存在；直接 `solveCase` 不复用缓存。 */
+  #modalReuse: ModalReuseScope | undefined
+  /** 顶层 `solve()` 的运行令牌：模态缓存作用域与后端选择都是实例级状态。 */
+  #solveInProgress = false
 
   /** 求解器版本，加载模块后才有确定值。 */
   get solverVersion(): string {
@@ -1142,27 +1269,55 @@ export class FemrsSolver implements StructSolverService {
    * 调用方以为"没有工况"，所以必须抛。
    */
   async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
-    // 与重构前一致：哈希（纯 CPU）必须先于内核加载。`runAnalysis` 也会再算一次
-    // （同一个纯函数）；这里提前一次是为了让"IR 不可哈希"在启动原生 sidecar /
-    // 加载 WASM 之前失败。
-    hashAnalysisModel(model)
-    // 一次顶层求解只选一个后端，并在整个 `runAnalysis` 期间钉住：组合若跨内核
-    // 混算，数值口径与溯源都不可解释（见设计文档 §4.2）。
-    const selection = await this.#selectBackend(model, this.#analysesOfModel(model))
-    return this.#withPinnedSelection(selection, async () => {
-      const result = await runAnalysis(this, model, options)
-      if (Object.keys(result.cases).length === 0 && Object.keys(result.combinations).length === 0) {
-        const first = Object.values(result.problems)[0]
-        if (first !== undefined) throw new Error(first.message)
-      }
-      // 编排层只知道 solverId / solverVersion / inputHash；**适配层自己的**溯源
-      // （派生指纹、代码哈希）只有这里知道。丢掉了就再也没处补：
-      // provenance 的用途正是"这份结果由哪个实现、哪份派生算的"。
-      return {
-        ...result,
-        provenance: this.#provenance(result.provenance.inputHash, result.provenance.elementTypes),
-      }
-    })
+    if (this.#solveInProgress) {
+      throw new Error(
+        'femrs 求解器不支持并发 solve()：上一次顶层求解尚未结束。' +
+          '请等待它完成后再发起，或为并发请求使用独立的 FemrsSolver 实例。',
+      )
+    }
+    this.#solveInProgress = true
+    try {
+      // 与重构前一致：哈希（纯 CPU）必须先于内核加载。`runAnalysis` 也会再算一次
+      // （同一个纯函数）；这里提前一次是为了让"IR 不可哈希"在启动原生 sidecar /
+      // 加载 WASM 之前失败。
+      const inputHash = hashAnalysisModel(model)
+      // 一次顶层求解只选一个后端，并在整个 `runAnalysis` 期间钉住：组合若跨内核
+      // 混算，数值口径与溯源都不可解释（见设计文档 §4.2）。
+      const selection = await this.#selectBackend(model, this.#analysesOfModel(model))
+      return await this.#withPinnedSelection(selection, async () => {
+        // 模态缓存只在本次顶层求解内有效：不跨 `solve()` 调用、不跨模型 / 哈希。
+        const previousModalReuse = this.#modalReuse
+        this.#modalReuse = {
+          inputHash,
+          entries: new Map(),
+          modeForceSeedCases: modalForceSeedCaseNamesOf(
+            model,
+            options.caseName === undefined ? undefined : [options.caseName],
+          ),
+        }
+        try {
+          const result = await runAnalysis(this, model, options)
+          if (
+            Object.keys(result.cases).length === 0 &&
+            Object.keys(result.combinations).length === 0
+          ) {
+            const first = Object.values(result.problems)[0]
+            if (first !== undefined) throw new Error(first.message)
+          }
+          // 编排层只知道 solverId / solverVersion / inputHash；**适配层自己的**溯源
+          // （派生指纹、代码哈希）只有这里知道。丢掉了就再也没处补：
+          // provenance 的用途正是"这份结果由哪个实现、哪份派生算的"。
+          return {
+            ...result,
+            provenance: this.#provenance(result.provenance.inputHash, result.provenance.elementTypes),
+          }
+        } finally {
+          this.#modalReuse = previousModalReuse
+        }
+      })
+    } finally {
+      this.#solveInProgress = false
+    }
   }
 
   /**
@@ -1287,6 +1442,7 @@ export class FemrsSolver implements StructSolverService {
     assertNoPlateMembraneNodeAxes(model, '分析')
     // 先算哈希：IR 里若混入 Map/Date/类实例，立刻失败，而不是算完才发现。
     const inputHash = hashAnalysisModel(model)
+    this.#lastInputHash = inputHash
     const selection = await this.#selectBackend(model, analyses, options)
     const info = await selection.backend.ensureReady()
     this.#lastSelection = selection
@@ -2776,6 +2932,16 @@ export class FemrsSolver implements StructSolverService {
     }
   }
 
+  /**
+   * 当前参与复用的模态缓存作用域；直接 `solveCase` 或当前工况哈希与作用域
+   * 不一致时返回 `undefined`（不复用，也不写入）。
+   */
+  #currentModalReuse(): ModalReuseScope | undefined {
+    const scope = this.#modalReuse
+    if (scope === undefined) return undefined
+    return this.#lastInputHash === scope.inputHash ? scope : undefined
+  }
+
   /** 在本次顶层求解期间钉住后端选择（`solve` / `solveChain` / `solveStaged`）。 */
   async #withPinnedSelection<T>(
     selection: FemrsBackendSelection,
@@ -2835,6 +3001,14 @@ export class FemrsSolver implements StructSolverService {
     }
     this.#assertMass(model, '模态分析')
     const numModes = this.#numModes(model)
+    const scope = this.#currentModalReuse()
+    const modalCaseName = model.loadCases[0]?.name
+    // 只有被某条 RSA 以相同阶数 / 有效质量源引用的模态工况才顺带请求逐模力：
+    // 这份结果随后可直接供那些 RSA 复用；普通模态工况保持不请求逐模力的旧开销。
+    const includeModeForces =
+      scope !== undefined &&
+      modalCaseName !== undefined &&
+      scope.modeForceSeedCases.has(modalCaseName)
 
     const femrsModel = backend.createModel(model.dofs)
     // 模态不需要荷载（传 undefined 表示不施加任何单元荷载）。
@@ -2846,12 +3020,27 @@ export class FemrsSolver implements StructSolverService {
 
     const outcome = await backend.solve({
       program: femrsModel.program,
-      call: { analysis: 'modal', numModes },
+      call: {
+        analysis: 'modal',
+        numModes,
+        ...(includeModeForces ? { includeModeForces: true } : {}),
+      },
     })
     if (outcome.analysis !== 'modal') {
       throw new Error('femrs 模态求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
     }
-    return modalOutcomeOf(outcome.result)
+    const result = outcome.result
+    // 只把"确实带逐模力"的结果放进缓存；includeModeForces 请求在旧内核上
+    // 可能退化成无逐模力结果，那种结果不能冒充可复用给 RSA 的带力模态结果。
+    if (includeModeForces) {
+      if (scope !== undefined && result.modeForces?.included === true) {
+        scope.entries.set(
+          modalReuseKeyOf(scope.inputHash, numModes, massSource),
+          result,
+        )
+      }
+    }
+    return modalOutcomeOf(result)
   }
 
   /**
@@ -2901,26 +3090,51 @@ export class FemrsSolver implements StructSolverService {
     // maxModes 显式给出时才是请求阶数；否则按 numModes（派生写缺省模态数）。
     const requestedModes = spectrumOptions.maxModes ?? this.#numModes(model)
 
-    const femrsModel = backend.createModel(model.dofs)
     // 谱组合不需要荷载（传 undefined 表示不施加任何荷载）。
     const massSource = model.loadCases[0]?.massSource
-    this.#buildGeometry(femrsModel, model, undefined, 'linear', undefined, massSource)
-    this.#applyNodalMasses(femrsModel, model, '反应谱分析')
-    this.#applyRestraints(
-      femrsModel,
-      model,
-      'linear',
-      rejectNodeAxes('反应谱分析（response-spectrum，内部先解模态）'),
-    )
+    const scope = this.#currentModalReuse()
+    const reuseKey =
+      scope === undefined
+        ? undefined
+        : modalReuseKeyOf(scope.inputHash, requestedModes, massSource)
+    const cached =
+      scope !== undefined && reuseKey !== undefined ? scope.entries.get(reuseKey) : undefined
 
-    const modalOutcome = await backend.solve({
-      program: femrsModel.program,
-      call: { analysis: 'modal', numModes: requestedModes, includeModeForces: true },
-    })
-    if (modalOutcome.analysis !== 'modal') {
-      throw new Error('femrs 模态求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+    let rawResult: FemrsModalResult
+    if (cached !== undefined) {
+      // 同一模型里相同请求阶数 / 有效质量源的 RSA 直接复用首次的模态结果：
+      // 不再重建几何/质量，也不再启动或调用内核。
+      rawResult = cached
+    } else {
+      const femrsModel = backend.createModel(model.dofs)
+      this.#buildGeometry(femrsModel, model, undefined, 'linear', undefined, massSource)
+      this.#applyNodalMasses(femrsModel, model, '反应谱分析')
+      this.#applyRestraints(
+        femrsModel,
+        model,
+        'linear',
+        rejectNodeAxes('反应谱分析（response-spectrum，内部先解模态）'),
+      )
+
+      const modalOutcome = await backend.solve({
+        program: femrsModel.program,
+        call: { analysis: 'modal', numModes: requestedModes, includeModeForces: true },
+      })
+      if (modalOutcome.analysis !== 'modal') {
+        throw new Error('femrs 模态求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
+      }
+      rawResult = modalOutcome.result
+      // 只缓存"确实带逐模力"的结果；旧内核回退 `solveModal` 得到的
+      // 无逐模力结果不能冒充带力结果复用（那会掩盖 omissions 的来源）。
+      if (
+        scope !== undefined &&
+        reuseKey !== undefined &&
+        rawResult.modeForces?.included === true
+      ) {
+        scope.entries.set(reuseKey, rawResult)
+      }
     }
-    const modal = modalOutcomeOf(modalOutcome.result)
+    const modal = modalOutcomeOf(rawResult)
     if (modal.participation === undefined) {
       throw new Error(
         '内核没有返回模态参与系数（solveModal().participation）：' +
@@ -2932,7 +3146,7 @@ export class FemrsSolver implements StructSolverService {
     // 逐模端力 / 反力（ADR-0075）：内核只在 0.3.2+（WASM `solveModalWithForces` /
     // sidecar `modal.mode-forces`）提供；旧内核由下面映射成显式 omissions，位移
     // 幅值照常给出，不因缺逐模力而失败，也不补零。
-    const modeForces = spectrumModeForcesOf(modalOutcome.result, model)
+    const modeForces = spectrumModeForcesOf(rawResult, model)
     const outcome = computeSpectrumResponse(modal, spectrumOptions, modeForces)
     // 特征值迭代未收敛时，频率/振型精度不足，但结果仍有参考价值：
     // 不隐藏，也不静默当成已收敛（与 modal 摘要的口径一致）。

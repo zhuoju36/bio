@@ -104,6 +104,24 @@ async function main(): Promise<void> {
     post({ type: 'error', code, message: messageOf(error) })
     return
   }
+  const initialNative = service.nativeStatus
+  let lastNativeStatusJson = JSON.stringify(initialNative)
+  /**
+   * 原生 sidecar 超时后会在下一次请求时自动重启；PID / session 随之变化。
+   * 每次状态变化都回传主线程，避免 `record.nativePid` 永远停留在首次 ready
+   * 的旧进程上（超时强杀时会杀错 / 杀不到当前 sidecar）。
+   */
+  const postNativeStatusIfChanged = (): void => {
+    try {
+      const native = service.nativeStatus
+      const snapshot = JSON.stringify(native)
+      if (snapshot === lastNativeStatusJson) return
+      lastNativeStatusJson = snapshot
+      post({ type: 'native-status', native })
+    } catch {
+      // 状态回传是观测 / 清理辅助，失败不影响求解结论。
+    }
+  }
   // 主线程取消 / 结束时先请 worker 关闭原生子进程（在 worker 内 kill + reap），
   // 避免直接 terminate 线程把 ChildProcess 句柄拆掉后留下僵尸 / 孤儿。
   let shuttingDown = false
@@ -114,6 +132,7 @@ async function main(): Promise<void> {
       (message as { type?: unknown }).type === 'shutdown'
     ) {
       shuttingDown = true
+      postNativeStatusIfChanged()
       void service
         .close()
         .catch(() => {})
@@ -127,7 +146,7 @@ async function main(): Promise<void> {
     }
   })
   try {
-  post({ type: 'ready', loadMs: performance.now() - startedAt, native: service.nativeStatus })
+    post({ type: 'ready', loadMs: performance.now() - startedAt, native: initialNative })
 
     // `open()` 拒绝 = 文档层面算不了（版本门已在主线程过；这里再挡一次不自洽）。
     try {
@@ -142,15 +161,20 @@ async function main(): Promise<void> {
     try {
       run = await service.service.run({
         ...(input.caseName === undefined ? {} : { caseName: input.caseName }),
-        onLog: postLog,
+        onLog: (entry) => {
+          postLog(entry)
+          postNativeStatusIfChanged()
+        },
       })
     } catch (error) {
       if (shuttingDown) return
+      postNativeStatusIfChanged()
       post({ type: 'error', code: SOLVE_WORKER_SOLVE_FAILED, message: messageOf(error) })
       return
     }
 
     if (shuttingDown) return
+    postNativeStatusIfChanged()
     post({ type: 'result', run })
   } finally {
     // 正常结束 / 失败都先关闭原生子进程；强制 terminate 由主线程按 ready.native.pid 兜底。
