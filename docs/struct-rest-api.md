@@ -54,9 +54,11 @@ POST /api/struct/combinations/recompute
 
 - 结果里带 `runSummary`（顶层与 `run.runSummary` 同源）：
   `{ totalCases, solvedCases, failedCases, notRunCases, skippedCombinations, complete }`。
-- `/api/solve` 与 `/api/solve/stream` 的 `result` 也带本批次的 `complete` / `runSummary`；
-  局部 `caseName` 只覆盖本批次时通常为 `complete:false`，工作台合并后的当前结果以
-  `/api/struct/state` 的 `runSummary` 为准（`adoptRun` 合并同一 inputHash 的旧批次）。
+- `/api/solve` 与 `/api/solve/stream` 的 `result` 也带 `complete` / `runSummary`，口径是
+  **合并后的当前结果**（服务端传 `adoptRun` 合并同一 inputHash 旧批次后的结果，与
+  `/api/struct/state` 一致）；局部 `caseName` 求解若其它工况尚未算，仍可以是
+  `complete:false`。合并范围超过最后一次 `caseName` 时 `caseName` 会被清空
+  （合并结果含 A+B 时不再称"只解了 B"）。
 - `run.complete` 与 `runSummary.complete` 表达"这次算完了多少"；`stale` 仍只表达
   "是否对应当前模型输入"。两者正交：部分失败的运行也可以 `stale:false`；
   客户端状态栏按 `complete` 显示「尚未求解 / 部分完成 / 已求解（结果最新）」。
@@ -65,8 +67,11 @@ POST /api/struct/combinations/recompute
 
 ## 4. 求解错误码（流式与非流式一致）
 
-`/api/solve` 与 `/api/solve/stream` 在写响应头之前完成参数 / 工况引用 / 文档打开校验；失败返回
-4xx JSON（流式不再先回 200 再在末行报错）。
+`/api/solve` 与 `/api/solve/stream` 在写响应头之前完成**请求级**校验（参数 / 工况引用 /
+文档能否打开）；这些失败返回 4xx JSON、错误体与非流式一致。注意：worker / sidecar 内
+的求解失败、IR 校验失败等发生在写头之后 / 流内，`/api/solve/stream` 仍是 HTTP **200** +
+NDJSON 末行 `{type:'error'}`（消费方必须以最后一行为准，不能只看 HTTP 200）；只有请求级
+校验失败才是 4xx。
 
 | `error.code` | 含义 | 典型 HTTP |
 |---|---|---|
@@ -79,7 +84,7 @@ POST /api/struct/combinations/recompute
 | `document-invalid` | 文档层打开 / 校验失败 | 422 |
 | `solve-failed` | 其他求解失败（兜底） | 422 |
 
-流式端点仍以最后一行的 `type` 为准；消费方不能只看 HTTP 200，也不要提前关闭连接
+流式端点以最后一行的 `type` 为准；消费方不能只看 HTTP 200，也不要提前关闭连接
 （`response.on('close')` 会取消后台求解）。
 
 ## 5. 宿主级求解开关（B-12①）
@@ -92,8 +97,8 @@ POST /api/struct/combinations/recompute
   `persistSolvedRun` 落盘；并发求解同样 409（`solve-in-progress`），请求连接关闭同样取消后台
   求解，结果同样持久化。工具结果摘要由这份后端 `run` 生成（不在主线程重算）。
   工具网关路径**不接受 `solverId`**：后端协议没有该入口，会显式返回可读错误，不会静默改选求解器。
-  请求体/返回的 `complete` / `runSummary` 描述本次批次；工作台合并后的当前结果看
-  `/api/struct/state`。
+  返回的 `complete` / `runSummary` 与 `/api/struct/state` 同口径（合并后的当前结果）；
+  `struct.run` 的 `cases` / `skippedCombinations` 仍描述本次返回的求解结果。
 - **`struct.run_staged`** 与 `/api/solve/staged` 一样在主线程执行阶段求解（既有端点语义），
   同样受并发 409 守卫；阶段结果不落盘（与既有 `/api/solve/staged` 一致）。
 - 开关只放开"经工具网关可调用"，不改变文档检查、结果校验与错误语义；关闭时行为与旧版逐字一致。

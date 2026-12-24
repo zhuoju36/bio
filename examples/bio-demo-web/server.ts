@@ -45,7 +45,7 @@ import type {} from '@building-in-one/bio-plugin-python-sandbox'
 import { pluginContext } from '@building-in-one/bio-sdk'
 import type { SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 import { structTools } from '@building-in-one/bio-plugin-struct-tools'
-import { runTool, validateArgs } from '@building-in-one/bio-core'
+import { runTool } from '@building-in-one/bio-core'
 import type { BioProfile } from '@building-in-one/bio-core'
 import { createFileStore } from '@building-in-one/bio-settings'
 import { createManifoldMeshKernel } from '@building-in-one/bio-mesh-manifold'
@@ -275,10 +275,11 @@ import {
 } from './src/solve.ts'
 import type { PreparedSolveRequest } from './src/solve.ts'
 import { solveFailureCode } from './src/solve-errors.ts'
+import { solveToolAnalysisView } from './src/solve-tool-backend.ts'
 import {
-  runSolveToolViaBackend,
-  solveToolAnalysisView,
-} from './src/solve-tool-backend.ts'
+  cancelSolveJobOnResponseClose,
+  handleAgentSolveToolCall,
+} from './src/solve-tool-gateway.ts'
 import {
   defaultStateWorkspace,
   prioritizeActiveWorkspace,
@@ -4342,77 +4343,43 @@ async function handleRequest(
       }
       // B-12①（审计修订）：开关打开后的 `struct.run` 不能就在主线程调
       // `ctx.structAnalysis.run()`——那会绕过 /api/solve 的 worker/sidecar 后端、
-      // 并发 409、取消与结果落盘。这里改走同一条合法求解管线，再把后端算出的
-      // 本批次结果交给工具层生成摘要（不重复求解、不伪造）。
-      // 参数先按工具 schema 校验：非法参数不启动昂贵后端，让后面的 runTool
-      // 直接返回参数错误（工具网关的领域失败仍是 200 + issues）。
-      const solveArgsValid =
-        allowAgentSolve &&
-        (resolved.name === 'struct.run' || resolved.name === 'struct.run_staged') &&
-        validateArgs(resolved.tool.parameters, resolved.args).ok
-      if (solveArgsValid && resolved.name === 'struct.run') {
-        if (respondSolveInProgress(response, '求解')) return
-        const service = host.ctx.structAnalysis
-        const result = await runSolveToolViaBackend(
-          {
-            service,
-            prepare: (document, caseName) =>
-              prepareSolveRequest(service, {
-                document,
-                ...(caseName === undefined ? {} : { caseName }),
-              }),
-            start: (prepared) => startBackendSolve(prepared),
-            persist: (run) => resultPersistence.persistSolvedRun(service, run),
-            onRun: (run) => {
-              lastSolvedProvenance = run.result.provenance
-            },
-            onJob: (job) => {
-              response.on('close', () => {
-                if (response.writableEnded) return
-                void job.cancel(
-                  `客户端在工具求解结束前断开了连接：已终止后台求解（${solveRuntimeProcessLabel(solveRuntime)}）。`,
-                )
-              })
-            },
-          },
-          resolved.args,
-        )
-        if (!result.ok) {
-          json(
+      // 并发 409、取消与结果落盘。分支判定在 `src/solve-tool-gateway.ts`：
+      // `struct.run` 走同一条合法求解管线，再把后端算出的本批次结果交给工具层
+      // 生成摘要（不重复求解、不伪造）；`struct.run_staged` 补并发守卫。
+      const agentSolve = await handleAgentSolveToolCall({
+        allowAgentSolve,
+        name: resolved.name,
+        args: resolved.args,
+        parameters: resolved.tool.parameters,
+        service: host.ctx.structAnalysis,
+        isSolving: () =>
+          solveBackend.isRunning() || host.ctx.structAnalysis.solving === true,
+        prepare: (document, caseName) =>
+          prepareSolveRequest(host.ctx.structAnalysis, {
+            document,
+            ...(caseName === undefined ? {} : { caseName }),
+          }),
+        start: (prepared) => startBackendSolve(prepared),
+        persist: (run) =>
+          resultPersistence.persistSolvedRun(host.ctx.structAnalysis, run),
+        onRun: (run) => {
+          lastSolvedProvenance = run.result.provenance
+        },
+        onJob: (job) =>
+          cancelSolveJobOnResponseClose(
             response,
-            200,
-            toGatewayResponse(resolved.name, { ok: false, error: result.message }),
-          )
-          return
-        }
-        const runToolDescriptor = structTools({
-          analysis: solveToolAnalysisView(service, result.run),
-        }).find((candidate) => candidate.name === 'struct.run')
-        if (runToolDescriptor === undefined) {
-          json(
-            response,
-            200,
-            toGatewayResponse(resolved.name, {
-              ok: false,
-              error:
-                'struct.run 工具描述缺失：当前工具表与宿主不一致，无法生成求解结果摘要。' +
-                '请确认已装配 @building-in-one/bio-plugin-struct-tools。',
-            }),
-          )
-          return
-        }
-        const outcome = await runTool(runToolDescriptor, resolved.args, {
-          callId: `http-tool-${++toolCallSequence}`,
-          caller: 'agent',
-          confirmed: false,
-        })
-        json(response, 200, toGatewayResponse(resolved.name, outcome))
+            job,
+            `客户端在工具求解结束前断开了连接：已终止后台求解（${solveRuntimeProcessLabel(solveRuntime)}）。`,
+          ),
+        solveToolDescriptor: (run, service) =>
+          structTools({ analysis: solveToolAnalysisView(service, run) }).find(
+            (candidate) => candidate.name === 'struct.run',
+          ),
+        callId: `http-tool-${++toolCallSequence}`,
+      })
+      if (agentSolve.handled) {
+        json(response, agentSolve.status ?? 200, agentSolve.body)
         return
-      }
-      // `struct.run_staged` 与 `/api/solve/staged` 一样在主线程跑阶段求解（既有
-      // 端点语义；阶段结果不落盘），但至少补上与 HTTP 端点一致的并发守卫。
-      if (solveArgsValid && resolved.name === 'struct.run_staged') {
-        if (respondSolveInProgress(response, '求解')) return
       }
       const executeTool = () =>
         runTool(resolved.tool, resolved.args, {

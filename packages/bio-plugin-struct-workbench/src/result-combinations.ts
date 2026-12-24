@@ -101,34 +101,64 @@ export function recomputeRunCombinations(
   run: AnalysisRun,
   model: AnalysisModel,
 ): CombinationRecomputeOutcome {
+  const statuses = run.result.statuses ?? {}
+  const outcomes = run.result.cases ?? {}
+  const problems = Object.create(null) as Record<string, CaseProblem>
+  for (const [name, value] of Object.entries(run.result.problems ?? {})) {
+    problems[name] = value
+  }
+
+  // 已完成的工况不应留下问题记录；组合的诊断不能被"工况 finished"的清理误删
+  // （与求解管线的收尾口径一致）。这一步必须在非叠加分析类型的提前返回之前做：
+  // 模态 / 时程等重跑成功后，上一轮失败留下的 problem 也要清掉。
+  for (const [name, status] of Object.entries(statuses)) {
+    if (status === 'finished' && problems[name]?.code !== 'combination-skipped') {
+      delete problems[name]
+    }
+  }
+
   if (!combinationsExpectedOf(run)) {
-    return { run, added: [], skipped: [], changed: false }
+    const changed = !sameProblems(run.result.problems ?? {}, problems)
+    if (!changed) return { run, added: [], skipped: [], changed: false }
+    return {
+      run: {
+        ...run,
+        result: { ...run.result, problems },
+      },
+      added: [],
+      skipped: [],
+      changed: true,
+    }
   }
 
   const combinations = Object.create(null) as Record<string, CaseResult | EnvelopeCaseResult>
   for (const [name, value] of Object.entries(run.result.combinations ?? {})) {
     combinations[name] = value
   }
-  const problems = Object.create(null) as Record<string, CaseProblem>
-  for (const [name, value] of Object.entries(run.result.problems ?? {})) {
-    problems[name] = value
-  }
-  const statuses = run.result.statuses ?? {}
-  const outcomes = run.result.cases ?? {}
 
   const added: string[] = []
   const skipped: SkippedCombination[] = []
+  let combinationChanged = false
   for (const combination of model.combinations ?? []) {
     const name = combination.name
-    if (Object.hasOwn(combinations, name)) continue
+    const previousCombination = Object.hasOwn(combinations, name) ? combinations[name] : undefined
+    const existed = previousCombination !== undefined
+
+    const skip = (reason: string): void => {
+      if (existed) {
+        delete combinations[name]
+        combinationChanged = true
+      }
+      problems[name] = problemOf('combination-skipped', reason)
+      skipped.push({ name, reason })
+    }
 
     if (combination.kind === 'srss') {
-      const message =
+      skip(
         `组合 ${JSON.stringify(name)} 的 kind=srss：SRSS 只对模态结果有意义，` +
-        '不能按 `CaseResult`（时域 / 静力量）合成；反应谱当前只允许参与 linear-add ' +
-        '（ADR-0075），srss 引用 RSA 的语义尚未定义。请改用 linear-add / absolute-add / envelope。'
-      problems[name] = problemOf('combination-skipped', message)
-      skipped.push({ name, reason: message })
+          '不能按 `CaseResult`（时域 / 静力量）合成；反应谱当前只允许参与 linear-add ' +
+          '（ADR-0075），srss 引用 RSA 的语义尚未定义。请改用 linear-add / absolute-add / envelope。',
+      )
       continue
     }
 
@@ -190,37 +220,30 @@ export function recomputeRunCombinations(
         '反应谱只能以 linear-add 的幅值包络参与，不能当静力结果）。'
     }
     if (skipReason !== undefined) {
-      problems[name] = problemOf('combination-skipped', skipReason)
-      skipped.push({ name, reason: skipReason })
+      skip(skipReason)
       continue
     }
 
     try {
-      if (Object.keys(spectrumSources).length > 0) {
-        combinations[name] = combineCaseResultsWithResponseSpectrum(combination, {
-          staticResults: staticSources,
-          spectra: spectrumSources,
-        })
-      } else {
-        combinations[name] = combineCaseResults(combination, staticSources)
+      const computed =
+        Object.keys(spectrumSources).length > 0
+          ? combineCaseResultsWithResponseSpectrum(combination, {
+              staticResults: staticSources,
+              spectra: spectrumSources,
+            })
+          : combineCaseResults(combination, staticSources)
+      if (problems[name]?.code === 'combination-skipped') delete problems[name]
+      if (!existed) {
+        combinations[name] = computed
+        added.push(name)
+      } else if (!sameResultValue(previousCombination, computed)) {
+        // 来源工况被重新求解过时，旧组合的数值要跟着更新（按当前 cases 重算）。
+        combinations[name] = computed
+        combinationChanged = true
       }
-      added.push(name)
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      problems[name] = problemOf('combination-skipped', message)
-      skipped.push({ name, reason: message })
+      skip(error instanceof Error ? error.message : String(error))
     }
-  }
-
-  // 已完成的工况不应留下问题记录；组合的诊断不能被"工况 finished"的清理误删
-  // （与求解管线的收尾口径一致）。
-  for (const [name, status] of Object.entries(statuses)) {
-    if (status === 'finished' && problems[name]?.code !== 'combination-skipped') {
-      delete problems[name]
-    }
-  }
-  for (const name of added) {
-    if (problems[name]?.code === 'combination-skipped') delete problems[name]
   }
 
   // skippedCombinations 也要跟着结果更新：已经补算出来的不能再报"跳过"。
@@ -243,6 +266,7 @@ export function recomputeRunCombinations(
   // `skipped` 里，但结果内容与上次完全相同——不能因此反复发事件 / 落盘。
   const changed =
     added.length > 0 ||
+    combinationChanged ||
     !sameProblems(run.result.problems ?? {}, problems) ||
     !sameSkipped(run.skippedCombinations ?? [], nextSkipped)
   if (!changed) {
@@ -261,6 +285,49 @@ export function recomputeRunCombinations(
   const nextRun: AnalysisRun =
     nextSkipped.length === 0 ? withoutSkippedCombinations(base) : { ...base, skippedCombinations: nextSkipped }
   return { run: nextRun, added, skipped, changed }
+}
+
+/**
+ * 结构相等（用于判断重算后的组合是否真的变了）。
+ *
+ * 结果里既有普通数组、嵌套对象，也有 Float64Array / Uint32Array 等 TypedArray；
+ * 逐项比较字节/元素，避免把"来源工况更新后组合重算出的同值"误报为变化。
+ */
+function sameResultValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a === 'number' && typeof b === 'number') {
+    return Number.isNaN(a) && Number.isNaN(b)
+  }
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+  const aView = ArrayBuffer.isView(a)
+  const bView = ArrayBuffer.isView(b)
+  if (aView || bView) {
+    if (!aView || !bView) return false
+    const aBytes = new Uint8Array(a.buffer, a.byteOffset, a.byteLength)
+    const bBytes = new Uint8Array(b.buffer, b.byteOffset, b.byteLength)
+    if (aBytes.length !== bBytes.length) return false
+    for (let index = 0; index < aBytes.length; index += 1) {
+      if (aBytes[index] !== bBytes[index]) return false
+    }
+    return true
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let index = 0; index < a.length; index += 1) {
+      if (!sameResultValue(a[index], b[index])) return false
+    }
+    return true
+  }
+  const aRecord = a as Record<string, unknown>
+  const bRecord = b as Record<string, unknown>
+  const aKeys = Object.keys(aRecord)
+  const bKeys = Object.keys(bRecord)
+  if (aKeys.length !== bKeys.length) return false
+  for (const key of aKeys) {
+    if (!Object.hasOwn(bRecord, key)) return false
+    if (!sameResultValue(aRecord[key], bRecord[key])) return false
+  }
+  return true
 }
 
 /** 两份问题表是否逐条相同（状态 / 原因码 / 消息）。 */

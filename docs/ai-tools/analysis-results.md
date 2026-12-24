@@ -26,7 +26,7 @@
 ## 3. 求解（默认由用户触发；宿主开关允许时 AI 可调用）
 
 - **默认**：`struct.run` / `struct.run_staged` 不在 AI 工具表，直调 403 `tool-solve-user-only`；此时请用户点击求解。
-- **受控自动求解**：宿主设置 `BIO_ALLOW_AGENT_SOLVE=1` 后，这两个工具出现在工具表并可调用。`struct.run` 经工具网关时**走与 `/api/solve` 相同的求解后端管线**（prepare → worker/sidecar → adoptRun 合并 → 落盘），因此并发求解同样 409、客户端断开同样取消后台任务、结果同样持久化；返回的 `complete` / `runSummary` 描述**本次请求批次**，工作台合并后的当前结果看 `/api/struct/state` 的 `runSummary` / `struct.query_result`。
+- **受控自动求解**：宿主设置 `BIO_ALLOW_AGENT_SOLVE=1` 后，这两个工具出现在工具表并可调用。`struct.run` 经工具网关时**走与 `/api/solve` 相同的求解后端管线**（prepare → worker/sidecar → adoptRun 合并 → 落盘），因此并发求解同样 409、客户端断开同样取消后台任务、结果同样持久化；输出带 `complete` / `runSummary`（与 `struct.query_result`、`/api/struct/state` 同口径：**合并后的当前结果**，按 `adoptRun` 合并同一 inputHash 旧批次后计数）；`cases` / `skippedCombinations` 仍描述本次返回的求解结果。部分 `caseName` 求解里其它工况没算时 `complete:false`——不能只看 `stale:false`。
 - 通过工具网关的 `struct.run` **不支持 `solverId`**（后端协议没有该入口，会显式失败，不会静默换求解器）；`caseName` 支持。`struct.run_staged` 与 `/api/solve/staged` 一样在主线程跑阶段求解（并发同样 409；阶段结果不落盘）。
 - 默认解全部工况与组合；`caseName` 只调试单个工况（拼错会列出可用名称）。
 - 返回 `inputHash`、派生指纹、分析类型，以及各工况摘要：静力给最大位移/反力/内力极值；模态给频率；屈曲给因子；时程给 dt/steps/峰值；非线性给载荷因子/收敛/迭代；反应谱给质量参与、合成最大位移**幅值**以及正幅值端力/反力的极值（标明“幅值、无符号”；缺逐模力能力时由 `amplitude.omissions` 写清原因，不补 0）；施工阶段由用户触发阶段化求解。
@@ -38,7 +38,7 @@
 
 ## 4. 读取结果（`struct.query_result`）
 
-- 先看：有没有结果、`stale` 是否过期、`analysisBlocked`（文档有 error 时禁止分析）、`inputHash`、耗时、求解器。
+- 先看：有没有结果、`stale` 是否过期、`complete` / `runSummary`（覆盖度：solved/failed/notRun/skippedCombinations）、`analysisBlocked`（文档有 error 时禁止分析）、`inputHash`、耗时、求解器。`stale=false` 不等于算完了——部分失败同样 `stale=false`，必须看 `complete` / `runSummary`。
 - **过期只报 `stale=true`，不返回旧数值**；默认请用户点击求解；宿主允许自动求解时，可调用 `struct.run` 重算后再读（不能拿旧数值凑合）。
 - `analysisBlocked=true` 时修文档后需要重新打开文档才恢复（不是改完立刻可算）。
 - 逐项明细：结果视图或 `struct.export_results`。静力结果是位移/端力/反力/平衡四表；独立 RSA 是位移/端力/反力**幅值**表（幅值、无符号，不算平衡）；含 RSA 的组合是逐分量 min/max/governing 包络表。包络不完整会返回 `envelope-incomplete`，不截断、不补 0（见 `import-export`）。

@@ -13,6 +13,8 @@
  */
 
 import assert from 'node:assert/strict'
+import { runTool } from '@building-in-one/bio-core'
+import { structTools } from '@building-in-one/bio-plugin-struct-tools'
 import { caseResultOf } from '@building-in-one/bio-struct-analysis'
 import { test } from 'node:test'
 
@@ -679,11 +681,9 @@ test('求解流程：open 保留结果，连续 caseName 求解合并并补算�
   openSolveDocument(service, preparedSecond, undefined)
   const second = await service.run({ caseName: '风载' })
   assert.deepEqual(Object.keys(second.result.cases), ['风载'], '返回值仍只含本批次')
-  const batchResponse = solveResponseOf(preparedSecond, second)
-  assert.equal(batchResponse.complete, false, '响应 complete 描述本次批次（只解了风载）')
-  assert.equal(batchResponse.runSummary?.totalCases, 2)
 
-  // result()/state 是合并后的当前结果：两份工况都在，跨批次组合已补算。
+  // result()/state 是合并后的当前结果：两份工况都在，跨批次组合已补算；
+  // 合并范围超过最后一批 caseName，因此 caseName 被清空，不能把 A+B 说成只解了 B。
   const cached = service.result()
   assert.ok(cached !== undefined)
   assert.deepEqual(Object.keys(cached.result.cases).sort(), ['恒载', '风载'])
@@ -691,12 +691,44 @@ test('求解流程：open 保留结果，连续 caseName 求解合并并补算�
   assert.equal(cached.result.statuses['风载'], 'finished')
   assert.deepEqual(Object.keys(cached.result.combinations), ['基本组合'])
   assert.equal(cached.complete, true)
+  assert.equal(cached.caseName, undefined)
+
+  // /api/solve 响应用合并口径（server 传 adopted；主线程 solveRequest 也取 result()）。
+  const mergedResponse = solveResponseOf(preparedSecond, cached)
+  assert.equal(mergedResponse.complete, true)
+  assert.equal(mergedResponse.runSummary?.solvedCases, 2)
+  assert.equal(mergedResponse.runSummary?.totalCases, 2)
 
   const snapshot = buildStructSnapshot(service)
   assert.deepEqual(Object.keys(snapshot.run?.result.cases ?? {}).sort(), ['恒载', '风载'])
   assert.deepEqual(Object.keys(snapshot.run?.result.combinations ?? {}), ['基本组合'])
   assert.equal(snapshot.runSummary?.complete, true)
   assert.equal(snapshot.run?.complete, true)
+  assert.equal(snapshot.run?.caseName, undefined)
+
+  // query_result 按 runSummary 报告覆盖/完整度，不把合并结果误称"只解了最后一工况"。
+  const queryTool = structTools({ analysis: service }).find(
+    (tool) => tool.name === 'struct.query_result',
+  )
+  assert.ok(queryTool !== undefined)
+  if (queryTool === undefined) return
+  const queryOutcome = await runTool(queryTool, {}, {
+    callId: 'query-after-merge',
+    caller: 'agent',
+  })
+  assert.equal(queryOutcome.ok, true)
+  if (queryOutcome.ok) {
+    const value = queryOutcome.value as {
+      readonly complete?: unknown
+      readonly runSummary?: { readonly solvedCases?: unknown; readonly totalCases?: unknown }
+      readonly note?: unknown
+    }
+    assert.equal(value.complete, true)
+    assert.equal(value.runSummary?.solvedCases, 2)
+    assert.equal(value.runSummary?.totalCases, 2)
+    assert.doesNotMatch(String(value.note), /只解了工况/)
+    assert.match(String(value.note), /完整/)
+  }
 })
 
 test('求解：请求里的 caseName 原样传给编排层的 run({ caseName })', async () => {

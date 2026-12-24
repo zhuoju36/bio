@@ -127,6 +127,7 @@ export function solveToolAnalysisView(
   // 会暴露（这里不是假装实现了完整服务面）。
   return {
     run: async () => run,
+    runSummary: () => service.runSummary?.(),
     get stale() {
       return service.stale
     },

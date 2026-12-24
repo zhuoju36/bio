@@ -94,3 +94,37 @@ test('mergeRuns：新结果真正失败（could-not-start）不被旧 finished �
   assert.equal(merged.result.statuses['恒载'], 'could-not-start')
   assert.equal(merged.result.problems['恒载']?.code, 'predecessor-not-finished')
 })
+
+test('mergeRuns：合并范围超过本次 caseName 时清空 caseName；只合并本批次时保留', () => {
+  const previous = run('same', { 恒载: staticCase(1) }, {
+    combinations: { 恒载组合: { displacements: new Float64Array([1]) } },
+    statuses: { 恒载: 'finished' },
+  })
+  const next = run('same', { 风载: staticCase(2) }, {
+    statuses: { 风载: 'finished', 恒载: 'not-run' },
+  })
+  const merged = mergeRuns(previous, { ...next, caseName: '风载' })
+  assert.equal(merged.caseName, undefined, '合并结果含 A+B，不能再称"只解了风载"')
+  assert.deepEqual(Object.keys(merged.result.cases).sort(), ['恒载', '风载'])
+  assert.deepEqual(Object.keys(merged.result.combinations), ['恒载组合'])
+
+  // 只保留本批次能覆盖的内容时 caseName 保留。
+  const same = mergeRuns(run('same', { 风载: staticCase(2) }), { ...next, caseName: '风载' })
+  assert.equal(same.caseName, '风载')
+})
+
+test('mergeRuns：旧成功 + 新失败 → 丢弃旧 case 与旧组合，状态保留失败', () => {
+  const previous = run('same', { 恒载: staticCase(1) }, {
+    combinations: { 恒载组合: { displacements: new Float64Array([1]) } },
+    statuses: { 恒载: 'finished' },
+  })
+  const next = run('same', {}, {
+    statuses: { 恒载: 'not-finished' },
+    problems: { 恒载: { status: 'not-finished', code: 'solve-failed', message: '求解失败' } },
+  })
+  const merged = mergeRuns(previous, next)
+  assert.deepEqual(Object.keys(merged.result.cases), [], '失败的工况不能保留旧数值')
+  assert.deepEqual(Object.keys(merged.result.combinations), [], '旧组合不再可信（交给 recompute 重建）')
+  assert.equal(merged.result.statuses['恒载'], 'not-finished')
+  assert.equal(merged.result.problems['恒载']?.code, 'solve-failed')
+})

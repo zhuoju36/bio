@@ -102,13 +102,13 @@ export interface SolveResponse extends SerializedSolveResult {
   /** 与 `provenance.inputHash` 同源，但这里是**完整**派生 IR 的哈希。 */
   readonly inputHash: string
   /**
-   * 本批次结果的完整性（B-07）：与 `AnalysisRun.complete` 同值，按当前模型声明
-   * 计数。局部 `caseName` 求解只覆盖本批次，因此通常为 false；界面要判断
-   * "当前工作台结果是否完整"应读 `/api/struct/state` 的 `runSummary`
-   *（adoptRun 合并旧批次后的口径）。这里的字段回答"这次响应对应的批次"。
+   * 当前结果的完整性（B-07）：与 `AnalysisRun.complete` 同值，按当前模型声明
+   * 计数。响应里的是**合并口径**（adoptRun 合并同一 inputHash 的旧批次后的
+   * 当前结果），与 `/api/struct/state` 的 `runSummary` 一致；局部 `caseName`
+   * 求解后如果别的批次还没算，这里仍可能是 false。
    */
   readonly complete?: boolean
-  /** 本批次的完整性汇总（solvedCases / failedCases / skippedCombinations / complete）。 */
+  /** 当前结果的完整性汇总（solvedCases / failedCases / skippedCombinations / complete），合并口径。 */
   readonly runSummary?: RunSummary
   /**
    * 本次结果默认展示的工况名。
@@ -408,7 +408,9 @@ export async function solveRequest(
     ...(request.caseName === undefined ? {} : { caseName: request.caseName }),
     ...(context.onLog === undefined ? {} : { onLog: context.onLog }),
   })
-  return solveResponseOf(input, run)
+  // 响应统一报**当前合并结果**（与 server 的 adopted 同口径）：局部求解后
+  // result() 已含旧批次；拿不到就退回本次 run。
+  return solveResponseOf(input, service.result() ?? run)
 }
 
 /**

@@ -33,7 +33,7 @@
 - 几何移动与旋转：`struct.translate_members`（整体或指定构件平移；可选 `mode` 联动/拆开）、`struct.move_joint`（移动一个节点 joint，所有引用一起动）、`struct.rotate_members`（绕任意轴旋转，角度用度）。
 - 构件：`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`。
 - 荷载：`struct.add_load`、`struct.update_load`（补丁语义改一条荷载，含面荷载 `transfer` 导荷）、`struct.add_span_point_load`（跨内集中力，自动打断构件）、`struct.remove_load`。
-- 求解/验算/结果：`struct.check`、`struct.capacity`、`struct.query_result`（**默认求解只由用户点击/命令触发，AI 不调用求解工具**；宿主显式设置 `BIO_ALLOW_AGENT_SOLVE=1` 后，可经工具网关调用 `struct.run` / `struct.run_staged` 做受控自动求解，走正式求解后端）。
+- 求解/验算/结果：`struct.check`、`struct.capacity`、`struct.query_result`（**默认求解只由用户点击/命令触发，AI 不调用求解工具**；宿主显式设置 `BIO_ALLOW_AGENT_SOLVE=1` 后，可经工具网关调用 `struct.run` / `struct.run_staged` 做受控自动求解，走正式求解后端）。`struct.query_result` / `struct.run` 会给出 `complete` / `runSummary`：`stale=false` 不代表算完了，必须看失败/未运行工况与缺失组合。
 - 历史：`struct.undo`、`struct.redo`。
 - 项目与导出：`struct.create_workspace`（新建磁盘项目，不自动打开）、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`。
 - 模型锁：`struct.set_model_lock`（锁定）、`struct.unlock_model`（解锁；有可用结果时先删除结果）。
