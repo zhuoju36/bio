@@ -3,7 +3,7 @@
  *
  * | 页 | 命令 | 行为 |
  * |---|---|---|
- * | 视图 | `struct.view.*` ×33 | 3 个图层开关（标签 / 网格 / 轴线）/ 显示·隐藏选中构件 3 条 / 着色 4 条 / 节点、框架与索、面、体块四个对象视图组（节点组含支座标记开关）/ 3 个相机预设 / 缩放 / **投影（透视 ⇄ 轴测）** / **还原视图**；工作平面在「建模」页 3 条 |
+ * | 视图 | `struct.view.*` ×34 | 3 个图层开关（标签 / 网格 / 轴线）/ 显示·隐藏选中构件 3 条 / 着色 4 条 / 节点、框架与索、面、体块四个对象视图组（节点组含支座标记开关）/ 3 个相机预设 / 缩放 / **投影（透视 ⇄ 轴测）** / **截图（PNG）** / **还原视图**；工作平面在「建模」页 3 条 |
  * | 结果 | `struct.result.deformation`（**按钮**，order 10） | **变形族入口**：位移与模态/屈曲共用变形视图，旧 `mode` 仅作兼容别名；恒可用 |
  * | 结果 | `struct.result.mode-order`（下拉，order 12，`mode-commands.js`） | **统一「阶次 / 步」下拉**：按当前工况列出变形步 / 振型 / 屈曲模态 / 非线性荷载步 |
  * | 结果 | `struct.result.moment-mv|moment-mw|shear-v|shear-w|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_w` + `checked()` 勾选 |
@@ -178,6 +178,10 @@ const ICONS = {
     '<path d="M12 3l8 4v10l-8 4-8-4V7z"/><path d="M4 7l8 4 8-4M12 11v10"/>',
   ),
   zoom: svg('<circle cx="10" cy="10" r="5"/><path d="M14 14l6 6M8 10h4M10 8v4"/>'),
+  // 「截图」：相机轮廓 + 快门圆。
+  camera: svg(
+    '<path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>',
+  ),
   // 「还原视图」：一个"回到原始盒子"的箭头 + 复位点，与「缩放到全部」区分。
   reset: svg(
     '<path d="M4 4h16v16H4z"/><path d="M4 12h16M12 4v16"/>' +
@@ -723,6 +727,47 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   }
 
   /**
+   * 「截图」：保存当前三维视口为 PNG。
+   *
+   * 实际捕获在视口实例里完成（它拥有 wrapper / 画布 / DOM 叠加层），功能区
+   * 只负责触发与回执；这样命令表单测不需要 WebGL，截图失败也永远有 toast。
+   * 视口里的 `captureScreenshot()` 返回 Promise，空闲时是 null。
+   */
+  const screenshot = {
+    id: 'struct.view.screenshot',
+    title: () => t('struct.view.screenshot'),
+    tab: VIEW_TAB,
+    group: 'view',
+    groupLabel: () => t('struct.group.view'),
+    order: 35,
+    size: 'small',
+    icon: ICONS.camera,
+    hint: t('struct.view.screenshot.hint'),
+    async run() {
+      const task = viewport.captureScreenshot?.()
+      if (task === null || task === undefined || typeof task.then !== 'function') {
+        return say(t('struct.view.screenshot.not-mounted'), 'warn')
+      }
+      try {
+        const result = await task
+        return say(
+          result?.includedOverlays === false
+            ? t('struct.view.screenshot.doneBasic', { filename: result.filename })
+            : t('struct.view.screenshot.done', { filename: result?.filename ?? '' }),
+          result?.includedOverlays === false ? 'warn' : 'info',
+        )
+      } catch (error) {
+        return say(
+          t('struct.view.screenshot.failed', {
+            reason: error instanceof Error ? error.message : String(error),
+          }),
+          'error',
+        )
+      }
+    },
+  }
+
+  /**
    * 「还原视图」（P304）：**大按钮**，快捷键 F4。
    *
    * 语义是"回到原始结构"：清掉荷载、变形、内力图、云图、振型、屈曲、时程
@@ -1056,6 +1101,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     zoomFit,
     // 投影（透视 ⇄ 轴测）：与相机预设同一组，紧跟「缩放到全部」。
     projection,
+    // 当前三维视口截图（PNG）。
+    screenshot,
     resetView,
     workplaneXy,
     workplaneYz,

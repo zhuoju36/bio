@@ -127,7 +127,7 @@ function textOf(node) {
   return String(node.textContent ?? '')
 }
 
-test('页签与命令清单：开始页文件组 4 个 + 链接组 3 个 + 查看页 14 个，没有建模/荷载/分析命令', async () => {
+test('页签与命令清单：开始页文件组 4 个 + 链接组 3 个 + 查看页 15 个，没有建模/荷载/分析命令', async () => {
   const { store } = await openOne()
   const commands = createBimRibbonCommands({ store, api: {} })
   assert.equal(BIM_RIBBON_TAB.id, 'bim')
@@ -156,6 +156,7 @@ test('页签与命令清单：开始页文件组 4 个 + 链接组 3 个 + 查�
       'bim.show-all',
       'bim.zoom-selection',
       'bim.zoom-all',
+      'bim.screenshot',
     ],
   )
   const fileGroup = commands.filter(
@@ -189,8 +190,8 @@ test('页签与命令清单：开始页文件组 4 个 + 链接组 3 个 + 查�
   )
   assert.equal(
     commands.filter((command) => command.tab === BIM_RIBBON_TAB_ID).length,
-    14,
-    '「查看」只剩碰撞 2 条 + 显示/选择 12 条',
+    15,
+    '「查看」只剩碰撞 2 条 + 显示/选择 13 条',
   )
   assert.ok(
     Math.max(...fileGroup.map((command) => command.order)) < 90 &&
@@ -688,6 +689,20 @@ test('隐藏选中 / 缩放到选择：落到所属链接与已注册视口', as
   store.dispose()
 })
 
+test('截图：没有视口根节点时给出可操作提示', async () => {
+  const { store, notifications } = await openOne()
+  const commands = createBimRibbonCommands({
+    store,
+    api: { notify: (message, kind) => notifications.push({ message, kind }) },
+  })
+  const command = commandById(commands, 'bim.screenshot')
+  assert.equal(command.enabled(), true)
+  await command.run()
+  assert.match(notifications.at(-1).message, /视口尚未挂载/)
+  assert.equal(notifications.at(-1).kind, 'warn')
+  store.dispose()
+})
+
 test('「选择」组：全选/反选跨链接，可用性读可见/选中状态', async () => {
   const { store, notifications } = await openTwo()
   const commands = createBimRibbonCommands({
@@ -804,7 +819,7 @@ test('按属性着色：对话框读属性目录、显示当前规则，应用�
   store.dispose()
 })
 
-test('registerBimRibbon：注册一个页签 + 二十一个命令，注销时全部释放', async () => {
+test('registerBimRibbon：注册一个页签 + 二十二个命令，注销时全部释放', async () => {
   const { store } = await openOne()
   const registered = { tabs: [], commands: [], disposed: 0 }
   const api = {
@@ -822,7 +837,7 @@ test('registerBimRibbon：注册一个页签 + 二十一个命令，注销时全
   const off = registerBimRibbon(api, store)
   assert.equal(registered.tabs.length, 1)
   assert.equal(registered.tabs[0].id, 'bim')
-  assert.equal(registered.commands.length, 21)
+  assert.equal(registered.commands.length, 22)
   assert.equal(
     registered.commands.filter((command) => command.tab === BIM_FILE_TAB_ID).length,
     7,
@@ -830,10 +845,10 @@ test('registerBimRibbon：注册一个页签 + 二十一个命令，注销时全
   )
   assert.equal(
     registered.commands.filter((command) => command.tab === BIM_RIBBON_TAB_ID).length,
-    14,
+    15,
   )
   off()
-  assert.equal(registered.disposed, 22)
+  assert.equal(registered.disposed, 23)
   store.dispose()
 })
 

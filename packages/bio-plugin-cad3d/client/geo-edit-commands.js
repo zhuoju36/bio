@@ -21,6 +21,7 @@
  * | `cad3d.snap.grid` | 切换网格间距 1 m ↔ 0.1 m | 同上 |
  * | `cad3d.view.zoom-extents` | 缩放全图 | 视口已挂载 |
  * | `cad3d.view.top/front/right` | 顶/前/右标准视图 | 视口已挂载 |
+ * | `cad3d.view.screenshot` | 保存当前三维视图 PNG | 视口已挂载 |
  *
  * C1 起变换命令（移动/旋转/缩放/复制）把“选中 ≥1 个可编辑、且不是标注”写进
  * `selection` 元数据：无预设时先在命令行里选对象（`awaitSelection`），预选满足
@@ -66,6 +67,8 @@ const ICONS = {
   'view-top': svg('<path d="M4 8l8-4 8 4-8 4-8-4z"/><path d="M4 8v8l8 4 8-4V8"/><path d="M12 12v8"/>'),
   'view-front': svg('<path d="M4 6h16v12H4z"/><path d="M4 6l4-2h12l-4 2M20 6v12l-4 2M4 18l4 2"/>'),
   'view-right': svg('<path d="M8 5l8-2 4 3-8 2-4-3z"/><path d="M8 5v14l8 2V7M20 6v14l-8 2"/>'),
+  'view-screenshot':
+    svg('<path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>'),
 }
 
 /** 编辑命令的统一状态门槛：忙/未加载。 */
@@ -164,6 +167,7 @@ export function clearSelectionReason(state) {
  *   viewTop: () => object,
  *   viewFront: () => object,
  *   viewRight: () => object,
+ *   screenshot: () => Promise<object>|object,
  * }} options.actions
  */
 export function createGeoEditCommands({
@@ -364,6 +368,14 @@ export function createGeoEditCommands({
       'view-right',
       () => actions.viewRight(),
       '从 +X 看 YZ 平面',
+    ),
+    viewCommand(
+      'cad3d.view.screenshot',
+      '截图',
+      640,
+      'view-screenshot',
+      () => actions.screenshot(),
+      '保存当前三维视图为 PNG（含当前视角、坐标轴与视口叠加层；不含侧栏与功能区）',
     ),
   ]
 }

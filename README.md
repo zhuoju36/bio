@@ -93,7 +93,7 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
 | **插件与自更新体系** | 内置版本检查/一键升级/快照回滚、外部用户插件安装/更新/卸载、`bio plugin` CLI 与设置页按需「发现插件」目录 |
 | **二维 CAD 制图** | `bio-draft` + `draft-rs`（WASM）：曲线/圆/弧/多段线/填充、对象捕捉、交点打断、窗口/交叉框选、图层行内编辑、DXF 导入导出 |
 | **三维 CAD / 网格 / SDF** | OCCT WASM（与可选原生 OCCT 7.9.1 Sidecar）、NURBS / B-Rep 布尔与抽壳/混接/偏移、Gumball、Manifold 网格布尔与 QuadRemesh、libfive SDF、`STEP / IGES / .3dm / glTF` 交换 |
-| **三维视口** | CAD3D / 结构 / BIM 共用用户级背景颜色设置（默认 / 自定义、预设 / 取色器 / hex、即时生效）；浅色背景自动切换图例与 HUD 的明暗对比度，网格 / 坐标轴保留原配色；偏好仅存本机，不写项目文档 |
+| **三维视口** | CAD3D / 结构 / BIM 共用用户级背景颜色设置（默认 / 自定义、预设 / 取色器 / hex、即时生效）；浅色背景自动切换图例与 HUD 的明暗对比度，网格 / 坐标轴保留原配色；偏好仅存本机，不写项目文档；支持保存当前视口 PNG 截图（含图例/提示等叠加层，见 [说明](docs/viewport-screenshot.md)） |
 | **结构建模与有限元** | 线性静力、重力、模态、屈曲、反应谱、时程、几何非线性、弧长法、P-Δ、线性/非线性施工阶段；桁架/框架（含变截面）/壳/索/体块单元；全局单位换算、解析内力图与结果持久化 |
 | **结构规范设计插件** | **钢结构**（`bio-plugin-steel-design`，GB 50017 / JGJ 99）、**混凝土**（`bio-plugin-concrete-design`，GB 50010 / GB 55008 / GB/T 50011 / JGJ 3）、**铝合金**（`bio-plugin-aluminum-design`，GB 50429）与 **木结构**（`bio-plugin-timber-design`，GB 50005）：设计组、覆盖项、3D D/C 利用率云图及 CSV/Markdown/HTML 报告 |
 

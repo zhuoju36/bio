@@ -197,23 +197,23 @@ test('布局：11 个页签，顺序固定，SDF 在网格之后、注释页 4 �
 })
 
 test('布局：全部命令全局唯一，每条只属于一个组', () => {
-  assert.equal(RIBBON_COMMAND_COUNT, 227)
+  assert.equal(RIBBON_COMMAND_COUNT, 228)
   const ids = [...RIBBON_LAYOUT.keys()]
-  assert.equal(new Set(ids).size, 227)
+  assert.equal(new Set(ids).size, 228)
   for (const [id, entry] of RIBBON_LAYOUT) {
     assert.equal(typeof entry.tab, 'string', id)
     assert.equal(typeof entry.group, 'string', id)
     assert.equal(typeof entry.groupLabel, 'string', id)
     assert.ok(Number.isFinite(entry.order), id)
   }
-  // CAD 插件实际注册 224 条；其余 3 条是宿主（文件/系统组）命令。
+  // CAD 插件实际注册 225 条；其余 3 条是宿主（文件/系统组）命令。
   const host = ids.filter((id) => RIBBON_LAYOUT.get(id)?.host === true)
   assert.deepEqual(host.sort(), [
     'bio.file.new-project',
     'bio.file.settings',
     'bio.profile.switch',
   ])
-  assert.equal(ids.length - host.length, 224)
+  assert.equal(ids.length - host.length, 225)
 })
 
 test('布局：每页分组标题与顺序符合产品定义', () => {
@@ -382,6 +382,7 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.view.top',
       'cad3d.view.front',
       'cad3d.view.right',
+      'cad3d.view.screenshot',
     ],
     'view/cad3d-view-named': [
       'cad3d.view.save',
@@ -607,17 +608,17 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
 
   // 所有命令恰好一次：按组值求和 = 全部 CAD 命令。
   const all = Object.values(expected).flat()
-  assert.equal(all.length, 227)
-  assert.equal(new Set(all).size, 227)
+  assert.equal(all.length, 228)
+  assert.equal(new Set(all).size, 228)
 })
 
 test('布局覆盖：全部 CAD 命令换到新页签，model 页不再出现', () => {
   const commands = cadCommands()
-  assert.equal(commands.length, 224)
-  assert.equal(new Set(commands.map((command) => command.id)).size, 224)
+  assert.equal(commands.length, 225)
+  assert.equal(new Set(commands.map((command) => command.id)).size, 225)
 
   const laidOut = applyCadRibbonLayout(commands)
-  assert.equal(laidOut.length, 224)
+  assert.equal(laidOut.length, 225)
   assert.deepEqual(
     laidOut.map((command) => command.id),
     commands.map((command) => command.id),

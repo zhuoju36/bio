@@ -42,6 +42,7 @@ import {
   createViewportBackgroundController,
   createViewportHost,
   readViewportBackgroundPreference,
+  saveViewportScreenshot,
   sectionPlaneFromDirection,
   subscribeViewportBackgroundPreference,
 } from '@building-in-one/bio-viewport'
@@ -129,7 +130,7 @@ export function createSolidViewportPanel(session, options = {}) {
             container: root,
             // CAD 图纸单位：内核不换算，只作为 provider 上下文的稳定值。
             units: { length: 'mm' },
-            rendererOptions: { antialias: true },
+            rendererOptions: { antialias: true, preserveDrawingBuffer: true },
             cameraOptions: {
               fov: 45,
               near: 0.05,
@@ -153,7 +154,10 @@ export function createSolidViewportPanel(session, options = {}) {
       let renderer = viewportHost?.renderer ?? null
       if (renderer === null) {
         try {
-          renderer = new THREE.WebGLRenderer({ antialias: true })
+          renderer = new THREE.WebGLRenderer({
+            antialias: true,
+            preserveDrawingBuffer: true,
+          })
         } catch (error) {
           notice.hidden = false
           notice.textContent = `无法创建三维画布：${
@@ -1286,6 +1290,8 @@ export function createSolidViewportPanel(session, options = {}) {
 
       const view = {
         fit,
+        /** 保存当前三维视口（画面 + 坐标轴/提示等 DOM 叠加层）为 PNG。 */
+        screenshot: () => saveViewportScreenshot(root, { filenamePrefix: 'cad3d' }),
         /** 顶/前/右/等轴标准视图；未知名字返回 null。 */
         setView,
         /** 当前相机状态（验收脚本判断标准视图是否生效；P212 起含 fov/zoom/投影）。 */

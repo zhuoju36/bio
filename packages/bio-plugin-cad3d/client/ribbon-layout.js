@@ -9,7 +9,7 @@
  *    地方能回答"一张表里到底有多少条命令、每条在哪一页"——漏一条、重复一条
  *    都不会被立刻发现。
  *
- * 所以这里用一张**声明式**表描述整个 CAD 功能区（208 条命令 = 205 条 CAD 命令
+ * 所以这里用一张**声明式**表描述整个 CAD 功能区（228 条命令 = 225 条 CAD 命令
  * + 3 条宿主命令），`index.js` 在注册前用 {@link applyCadRibbonLayout} 覆盖
  * 命令描述符上的布局字段。命令对象本身（enabled / run / hint）不变，旧命令表
  * 的单测也就不受布局调整影响。
@@ -214,6 +214,7 @@ const LAYOUT = [
       'cad3d.view.top',
       'cad3d.view.front',
       'cad3d.view.right',
+      'cad3d.view.screenshot',
     ],
   },
   {
@@ -672,7 +673,7 @@ export const RIBBON_LAYOUT = (() => {
   return layout
 })()
 
-/** 布局覆盖的命令总数（210 = 207 条 CAD + 3 条宿主）。 */
+/** 布局覆盖的命令总数（228 = 225 条 CAD + 3 条宿主）。 */
 export const RIBBON_COMMAND_COUNT = RIBBON_LAYOUT.size
 
 /**

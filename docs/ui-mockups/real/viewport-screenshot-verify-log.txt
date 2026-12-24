@@ -1,0 +1,41 @@
+
+── struct（struct）──
+PASS struct 视口根节点可见
+PASS struct 视图页存在截图命令
+PASS struct 截图命令当前可用：false
+PASS struct 截图文件名带前缀与时间戳：BiO-struct-20261224-083644.png
+PASS struct 下载文件是 PNG
+PASS struct 截图尺寸 = 视口 CSS 尺寸 × DPR：902×555 vs 902×555
+PASS struct 截图不是空图：81679
+PASS struct DOM 叠加层进入截图：255,0,0,255
+PASS struct 截图成功回执：截图已保存：BiO-struct-20261224-083644.png
+PASS struct 未走叠加层降级路径
+PASS struct 0 pageerror / 0 非预期 console error
+
+── cad3d（modeling）──
+PASS cad3d 视口根节点可见
+PASS cad3d 视图页存在截图命令
+PASS cad3d 截图命令当前可用：false
+PASS cad3d 截图文件名带前缀与时间戳：BiO-cad3d-20261224-083655.png
+PASS cad3d 下载文件是 PNG
+PASS cad3d 截图尺寸 = 视口 CSS 尺寸 × DPR：902×555 vs 902×555
+PASS cad3d 截图不是空图：81614
+PASS cad3d DOM 叠加层进入截图：255,0,0,255
+PASS cad3d 截图成功回执：截图已保存：BiO-cad3d-20261224-083655.png
+PASS cad3d 未走叠加层降级路径
+PASS cad3d 0 pageerror / 0 非预期 console error
+
+── bim（bim）──
+PASS bim 视口根节点可见
+PASS bim 视图页存在截图命令
+PASS bim 截图命令当前可用：false
+PASS bim 截图文件名带前缀与时间戳：BiO-bim-20261224-083707.png
+PASS bim 下载文件是 PNG
+PASS bim 截图尺寸 = 视口 CSS 尺寸 × DPR：902×555 vs 902×555
+PASS bim 截图不是空图：79322
+PASS bim DOM 叠加层进入截图：255,0,0,255
+PASS bim 截图成功回执：截图已保存：BiO-bim-20261224-083707.png
+PASS bim 未走叠加层降级路径
+PASS bim 0 pageerror / 0 非预期 console error
+
+合计：33/33 通过

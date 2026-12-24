@@ -106,6 +106,10 @@ function makeCommands(state, overrides = {}) {
       },
       viewFront: () => ({ ok: true }),
       viewRight: () => ({ ok: true }),
+      screenshot: async () => {
+        calls.push('screenshot')
+        return { ok: true, filename: 'BiO-cad3d-test.png' }
+      },
     },
   })
   return { commands, calls, notices }
@@ -117,7 +121,7 @@ function commandOf(commands, id) {
   return command
 }
 
-test('命令清单：编辑 7 条 + 捕捉 4 条 + 视图 4 条，分组与顺序稳定', () => {
+test('命令清单：编辑 7 条 + 捕捉 4 条 + 视图 5 条，分组与顺序稳定', () => {
   const { commands } = makeCommands(makeState())
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -137,6 +141,7 @@ test('命令清单：编辑 7 条 + 捕捉 4 条 + 视图 4 条，分组与顺�
       'cad3d.view.top',
       'cad3d.view.front',
       'cad3d.view.right',
+      'cad3d.view.screenshot',
     ],
   )
   for (const command of commands) {
@@ -147,11 +152,17 @@ test('命令清单：编辑 7 条 + 捕捉 4 条 + 视图 4 条，分组与顺�
   }
   assert.deepEqual(
     commands.map((command) => command.order),
-    [500, 510, 520, 530, 540, 550, 560, 570, 572, 574, 575, 600, 610, 620, 630],
+    [500, 510, 520, 530, 540, 550, 560, 570, 572, 574, 575, 600, 610, 620, 630, 640],
   )
   assert.deepEqual(
     commands.filter((command) => command.group === 'cad3d-view').map((command) => command.id),
-    ['cad3d.view.zoom-extents', 'cad3d.view.top', 'cad3d.view.front', 'cad3d.view.right'],
+    [
+      'cad3d.view.zoom-extents',
+      'cad3d.view.top',
+      'cad3d.view.front',
+      'cad3d.view.right',
+      'cad3d.view.screenshot',
+    ],
   )
   for (const command of commands) {
     assert.equal(command.groupLabel, command.group === 'cad3d-view' ? '视图' : '编辑')
@@ -172,9 +183,15 @@ test('捕捉/视图命令：开关动作被调用、视口未挂载时视图命�
   await commandOf(commands, 'cad3d.snap.oneshot').run()
   assert.ok(calls.includes('snapSettings') && calls.includes('snapOneShot'))
 
-  // 视口未挂载：四条视图命令都禁用，并说明原因。
+  // 视口未挂载：五条视图命令都禁用，并说明原因。
   const noView = makeCommands(state, { view: null })
-  for (const id of ['cad3d.view.zoom-extents', 'cad3d.view.top', 'cad3d.view.front', 'cad3d.view.right']) {
+  for (const id of [
+    'cad3d.view.zoom-extents',
+    'cad3d.view.top',
+    'cad3d.view.front',
+    'cad3d.view.right',
+    'cad3d.view.screenshot',
+  ]) {
     const command = commandOf(noView.commands, id)
     assert.equal(command.enabled(), false)
     assert.equal(command.disabledReason(), '三维视口尚未就绪。')
@@ -184,6 +201,8 @@ test('捕捉/视图命令：开关动作被调用、视口未挂载时视图命�
   assert.equal(zoom.enabled(), true)
   await commandOf(commands, 'cad3d.view.top').run()
   assert.ok(calls.includes('viewTop'))
+  await commandOf(commands, 'cad3d.view.screenshot').run()
+  assert.ok(calls.includes('screenshot'))
 })
 
 test('启用规则：空文档/未加载/忙/无选择各给可操作原因', () => {

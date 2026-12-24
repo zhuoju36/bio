@@ -132,6 +132,10 @@ const INLINE_STYLE_WHITELIST = new Map([
     'packages/bio-viewport/src/overlay.ts',
     '浮层槽位的显隐/坐标/toast 透明度是运行时生命周期（不是主题样式）；颜色全部走 CSS 变量',
   ],
+  [
+    'packages/bio-viewport/src/screenshot.ts',
+    '截图克隆节点的宽高/定位与隐藏下载链接来自运行时视口测量；不含调色值，颜色仍由被克隆的 CSS 变量提供',
+  ],
   ['packages/bio-plugin-cad/client/viewport.js', 'CAD 画布/HUD 的尺寸与绝对定位'],
   ['packages/bio-plugin-cad/client/context-menu.js', '右键菜单弹层坐标'],
   [

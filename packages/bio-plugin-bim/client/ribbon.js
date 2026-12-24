@@ -8,7 +8,7 @@
  * | 开始 | 文件 | 新建、打开、保存、另存为 |
  * | 开始 | 链接 | 导入 IFC、卸载 IFC、对齐… |
  * | 查看 | 碰撞 | 碰撞检查…（选两个链接 + clearance）、清除结果 |
- * | 查看 | 显示 | 楼层过滤、剖切…、关闭剖切、按属性着色…、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部 |
+ * | 查看 | 显示 | 楼层过滤、剖切…、关闭剖切、按属性着色…、隔离选中、隐藏选中、显示全部、缩放到选择、缩放到全部、截图 |
  * | 查看 | 选择 | 全选、反选、取消选择（候选集 = 当前可见构件） |
  *
  * 「对齐…」是 M2 的每链接坐标对齐：同一个对话框里选链接 + 填平移/旋转/缩放，
@@ -60,6 +60,7 @@ import {
 import { CLASH_PANEL_ID } from './clash-panel.js'
 import { BIM_DISCIPLINES, DEFAULT_PROJECT_NAME } from './project-store.js'
 import { disciplineLabel, projectFilterText } from '@building-in-one/bio-bim-view'
+import { saveViewportScreenshot } from '@building-in-one/bio-viewport'
 import { formatSectionCut } from './section-cut.js'
 import { selectionText } from './selection-messages.js'
 
@@ -195,6 +196,10 @@ const ICON_ZOOM =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><path d="M9 9h6v6H9z"/></svg>'
+const ICON_SCREENSHOT =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/></svg>'
 // 选择组图标：全选（虚线框 + 勾）、反选（双向箭头）、取消（框 + 斜杠）。
 const ICON_SELECT_ALL =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
@@ -847,6 +852,40 @@ export function createBimRibbonCommands({ store, api }) {
       disabledReason: disabledOpen,
       run: () => {
         store.fitAll()
+      },
+    },
+    {
+      id: 'bim.screenshot',
+      tab: BIM_RIBBON_TAB_ID,
+      group: 'view',
+      groupLabel: '显示',
+      title: '截图',
+      order: 45,
+      size: 'small',
+      icon: ICON_SCREENSHOT,
+      hint: '保存当前三维视图为 PNG（含当前视角、状态与视口叠加层；不含侧栏与功能区）',
+      enabled: hasLinks,
+      disabledReason: disabledOpen,
+      run: async () => {
+        const root = store.getViewportRoot?.() ?? null
+        if (root === null) {
+          api?.notify?.('截图失败：三维视口尚未挂载。', 'warn')
+          return
+        }
+        try {
+          const result = await saveViewportScreenshot(root, { filenamePrefix: 'bim' })
+          api?.notify?.(
+            result.includedOverlays === false
+              ? `截图已保存（仅三维画面，叠加层降级）：${result.filename}`
+              : `截图已保存：${result.filename}`,
+            result.includedOverlays === false ? 'warn' : 'info',
+          )
+        } catch (error) {
+          api?.notify?.(
+            `截图失败：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
       },
     },
   ]

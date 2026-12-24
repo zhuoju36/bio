@@ -77,6 +77,7 @@ import {
   orthographicFrustum,
   pickScreenBox,
   readViewportBackgroundPreference,
+  saveViewportScreenshot,
   snapKindLabel,
   subscribeViewportBackgroundPreference,
 } from '@building-in-one/bio-viewport'
@@ -526,6 +527,15 @@ export const viewportCommands = {
   },
   fit() {
     return activeViewportCommands?.fit() ?? false
+  },
+  /**
+   * 保存当前三维视口（WebGL 画面 + DOM 图例/HUD/提示）为 PNG。
+   *
+   * @returns {Promise<{filename:string,width:number,height:number,includedOverlays:boolean}>|null}
+   *   视口未挂载时 null；捕获失败时 Promise reject（调用方负责 toast）。
+   */
+  captureScreenshot() {
+    return activeViewportCommands?.captureScreenshot?.() ?? null
   },
   /**
    * 切换三维视图投影（`perspective` 透视 / `orthographic` 轴测）。
@@ -980,7 +990,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         ? createViewportHost({
             container: wrapper,
             units: { length: 'm', force: 'kN' },
-            rendererOptions: { antialias: true },
+            rendererOptions: { antialias: true, preserveDrawingBuffer: true },
             // **必须在构造 OrbitControls 之前**给 Z-up：OrbitControls 在构造
             // 时用 camera.up 缓存旋转基（_quat），之后再改 camera.up 不会更新，
             // 右键旋转会绕世界 Y 轴而不是 Z 轴。
@@ -988,7 +998,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             autoStart: true,
           })
         : null
-    const renderer = viewportHost?.renderer ?? new THREE.WebGLRenderer({ antialias: true })
+    const renderer =
+      viewportHost?.renderer ??
+      new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
     if (viewportHost === null) {
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
       renderer.domElement.tabIndex = 0
@@ -12808,6 +12820,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const detachViewportCommands = setViewportCommands({
       preset: (preset) => applyPreset(preset),
       fit: () => fitToView('all', true),
+      captureScreenshot: () => saveViewportScreenshot(wrapper, { filenamePrefix: 'struct' }),
       setProjection: (mode) => setProjection(mode),
       cycleWorkplane: () => cycleWorkplane(),
       setWorkplane: (axis) => {

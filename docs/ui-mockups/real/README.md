@@ -1,5 +1,7 @@
 # 真实界面截图
 
+> **2026-12-24 视口截图**：新增 `viewport-screenshot-acceptance.mjs`（struct / CAD3D / BIM 三端真实下载；DOM 图例/提示叠加层进入 PNG 校验）。真机 **33/33**，证据见 `viewport-screenshot-verify-log.txt`，说明见 [`docs/viewport-screenshot.md`](../../viewport-screenshot.md)。
+
 > **截图不入库**：本目录的 `*.png` 由验收脚本运行时生成，已在 `.gitignore` 中忽略
 > （历史提交中的旧截图保留在 git 历史里，不再新增）。验收结果以脚本 PASS/FAIL
 > 与 `*-verify-log.txt` 为准；需要在本地/CI 查看截图时重跑对应 `pXXX-acceptance.mjs`。

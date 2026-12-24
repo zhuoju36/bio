@@ -830,6 +830,7 @@ export function createViewportPanel(store, api) {
           console.warn('[bio-plugin-bim] 初始化拾取器失败', error)
         }
         unregisterViewport = store.registerViewport({
+          root,
           fitAll: fit,
           fitElement,
           getCamera,

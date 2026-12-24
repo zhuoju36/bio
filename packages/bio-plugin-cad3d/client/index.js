@@ -8708,6 +8708,26 @@ export default {
         notify('已缩放到全部可见对象。', 'info')
         return { ok: true }
       },
+      screenshot: async () => {
+        if (view === null || typeof view.screenshot !== 'function') {
+          return { ok: false, message: '三维视口尚未就绪。' }
+        }
+        try {
+          const result = await view.screenshot()
+          notify(
+            result?.includedOverlays === false
+              ? `截图已保存（仅三维画面，叠加层降级）：${result.filename}`
+              : `截图已保存：${result?.filename ?? ''}`,
+            result?.includedOverlays === false ? 'warn' : 'info',
+          )
+          return { ok: true, filename: result?.filename ?? '', width: result?.width, height: result?.height }
+        } catch (error) {
+          return {
+            ok: false,
+            message: `截图失败：${error instanceof Error ? error.message : String(error)}`,
+          }
+        }
+      },
       viewTop: () => setStandardView('top'),
       viewFront: () => setStandardView('front'),
       viewRight: () => setStandardView('right'),

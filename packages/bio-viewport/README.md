@@ -32,6 +32,10 @@ BiO 三维视口**内核**。Phase 1 起提供真实 three 宿主，Phase 2 起�
   `to top` 渐变）+ `colorbar.ts`（DOM 渲染、dataset 定位器、增量写入）
 - **浮层**：`overlay.ts` —— HUD 槽、顶部 toast 槽、右键菜单槽的通用宿主与
   生命周期；toast 时序 3600 + 250ms，颜色全部走 CSS 变量
+- **视口截图**：`screenshot.ts` —— `captureViewportScreenshot` / `saveViewportScreenshot`
+  把视口根节点的 WebGL 画布与 DOM 叠加层（图例/提示/HUD）合成 PNG 并下载；
+  支持 DPR 倍率、文件名前缀与「仅画布」降级。使用截图的视口须在创建 renderer 时
+  开启 `preserveDrawingBuffer`（结构 / CAD3D / BIM 已开启）。
 - **只读网格快照 / 视口服务**（M0，[ADR-0064](../../docs/adr/0064-arch-scheme-sunlight-analysis.md)）：
   `scene-mesh.ts` 的 `SceneMeshSource` / `SceneMeshSnapshot` 契约（世界坐标
   `Float32Array` / `Uint32Array`，**零 three 依赖**）与 `createSceneMeshRegistry()`
@@ -64,6 +68,26 @@ Phase 1–5 性能对比见
 Phase 2–4 验收见 [`p347-acceptance.md`](../../docs/ui-mockups/real/p347-acceptance.md)、
 [`p348-acceptance.md`](../../docs/ui-mockups/real/p348-acceptance.md)、
 [`p350-verify-log.txt`](../../docs/ui-mockups/real/p350-verify-log.txt)。
+
+## 视口截图
+
+```ts
+import { captureViewportScreenshot, saveViewportScreenshot } from '@building-in-one/bio-viewport'
+
+// 只取像素（上传、剪贴板或测试）
+const result = await captureViewportScreenshot(viewportRoot, {
+  filenamePrefix: 'struct',
+})
+// result: { blob, filename, width, height, includedOverlays }
+
+// 捕获并触发浏览器下载
+await saveViewportScreenshot(viewportRoot, { filenamePrefix: 'struct' })
+```
+
+`root` 是视口的 DOM 根节点（含 WebGL canvas 与图例/HUD 等 DOM 叠加层）；输出
+包含根节点内可见内容，不含侧栏/功能区。`includedOverlays: false` 表示
+`foreignObject` 栅格化失败后降级为只保存画布，调用方应向用户说明。
+结构 / CAD3D / BIM 的命令入口见 [`docs/viewport-screenshot.md`](../../docs/viewport-screenshot.md)。
 
 ## M0：跨插件视口桥（ADR-0064）
 

@@ -1997,6 +1997,11 @@ export function createProjectStore(options = {}) {
       : null
   }
 
+  /** 主视口根节点（插件功能区截图用）；视口未挂载时为 null。 */
+  function getViewportRoot() {
+    return viewport !== null && viewport.root !== undefined ? viewport.root : null
+  }
+
   /** 某个链接的过滤视图（供该链接的 provider 使用）。 */
   function getLinkView(linkId) {
     const entry = entryOf(linkId)
@@ -2132,6 +2137,7 @@ export function createProjectStore(options = {}) {
     registerViewport,
     fitAll,
     fitSelected,
+    getViewportRoot,
     getCamera,
     getViewportDebug,
     getElementScreenPoint,

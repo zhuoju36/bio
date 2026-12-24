@@ -93,6 +93,20 @@ export type {
 export { createViewportHost, fitDistance } from './host/viewport-host.ts'
 export type { ViewportHostInternals } from './host/viewport-host.ts'
 
+/* ── 视口截图（浏览器 DOM + WebGL 合成） ─────────────────────────────── */
+
+export type {
+  ViewportScreenshot,
+  ViewportScreenshotOptions,
+} from './screenshot.ts'
+
+export {
+  captureViewportScreenshot,
+  sanitizeScreenshotPrefix,
+  saveViewportScreenshot,
+  viewportScreenshotFilename,
+} from './screenshot.ts'
+
 /* ── Phase 2：picker / selection / hidden filter ───────────────────────── */
 
 export type {

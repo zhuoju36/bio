@@ -124,6 +124,13 @@ export const structMessages = {
     'struct.view.projection.toast': '投影：{mode}',
     'struct.view.projection.hint': '在透视与轴测（正交 / 平行投影）之间切换，保持观察方向与目标点',
     'struct.view.projection.not-mounted': '投影未切换（视口尚未挂载）',
+    'struct.view.screenshot': '截图',
+    'struct.view.screenshot.hint':
+      '保存当前三维视图为 PNG（含当前视角、结果图例/提示等视口叠加层；不含右侧面板与功能区）',
+    'struct.view.screenshot.done': '截图已保存：{filename}',
+    'struct.view.screenshot.doneBasic': '截图已保存（仅三维画面，叠加层降级）：{filename}',
+    'struct.view.screenshot.failed': '截图失败：{reason}',
+    'struct.view.screenshot.not-mounted': '截图失败：三维视图尚未挂载',
     'struct.view.zoomFit': '缩放到全部',
     'struct.view.workplane': '工作平面：{label}',
     'struct.view.workplane.not-mounted': '工作平面未切换（视口尚未挂载）',
@@ -1007,6 +1014,13 @@ export const structMessages = {
     'struct.view.projection.toast': 'Projection: {mode}', // needs-review
     'struct.view.projection.hint': 'Switch between perspective and orthographic (parallel) projection while keeping the view direction and target', // needs-review
     'struct.view.projection.not-mounted': 'Projection unchanged (viewport is not mounted)', // needs-review
+    'struct.view.screenshot': 'Screenshot', // needs-review
+    'struct.view.screenshot.hint':
+      'Save the current 3D view as PNG (camera, result legend/overlays included; side panel and ribbon excluded)', // needs-review
+    'struct.view.screenshot.done': 'Screenshot saved: {filename}', // needs-review
+    'struct.view.screenshot.doneBasic': 'Screenshot saved (3D canvas only; overlays unavailable): {filename}', // needs-review
+    'struct.view.screenshot.failed': 'Screenshot failed: {reason}', // needs-review
+    'struct.view.screenshot.not-mounted': 'Screenshot failed: 3D viewport is not mounted', // needs-review
     'struct.view.zoomFit': 'Zoom to fit', // needs-review
     'struct.view.workplane': 'Work plane: {label}', // needs-review
     'struct.view.workplane.not-mounted': 'Work plane unchanged (viewport is not mounted)', // needs-review
