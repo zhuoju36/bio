@@ -521,6 +521,8 @@ export async function documentSaveAsResponse(options: {
   readonly workspaceIdForPath?: (path: string) => string | undefined
   /** 新 guid 生成器（测试注入；缺省 bio-core `newGuid`）。 */
   readonly makeGuid?: () => string
+  /** 宿主特化注册表（B-05 / ADR-0079 A-18）：另存为校验与打开使用同一套注册表。 */
+  readonly registries?: DocumentRegistries | undefined
 }): Promise<ApiResponse> {
   if (options.document === null || options.document === undefined) {
     return documentMissingForSave('另存为')
@@ -539,7 +541,7 @@ export async function documentSaveAsResponse(options: {
 
   let validationIssues: readonly DocumentIssue[] = []
   try {
-    const report = validateProjectDocumentV8(options.document)
+    const report = validateProjectDocumentV8(options.document, options.registries)
     validationIssues = report.issues
   } catch (error) {
     return errorResponse(

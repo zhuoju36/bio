@@ -42,6 +42,7 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
+  DocumentRegistries,
   Joint,
   Point3,
   ProjectDocumentV8,
@@ -241,6 +242,8 @@ export interface DxfImportRequestOptions {
   readonly opener: DxfOpener
   /** 服务端模型锁。 */
   readonly locked?: boolean
+  /** 宿主特化注册表（B-05 / ADR-0079 A-18）。 */
+  readonly registries?: DocumentRegistries | undefined
   /**
    * **写入前一刻**的回调：拿到即将被改的那份文档快照（深副本由服务面给）。
    *
@@ -852,7 +855,7 @@ export async function dxfImportRequest(
   // 只用 v7 会放过"引用了不存在的截面"，然后在写入阶段才炸。
   let validation: { readonly ok: boolean; readonly issues: readonly DocumentIssue[] }
   try {
-    const issues = validateDocumentForOpen(candidate.document)
+    const issues = validateDocumentForOpen(candidate.document, options.registries)
     validation = { ok: !issues.some((issue) => issue.severity === 'error'), issues }
   } catch (error) {
     return failureResponse(

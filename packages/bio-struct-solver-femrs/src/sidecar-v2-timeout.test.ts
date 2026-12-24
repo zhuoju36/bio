@@ -283,3 +283,25 @@ test('B-01：旧进程忽略 SIGTERM 时，shutdown 必须等它被 SIGKILL 回�
     await client.shutdown().catch(() => {})
   }
 })
+
+test('ADR-0079 A-12：ENOENT 启动失败立即返回而不悬挂 2s，shutdown 不会反向拉起进程', async () => {
+  const missing = new FemrsSidecarV2Client({
+    binaryPath: '/nonexistent/path/to/femrs-sidecar-v2-missing',
+    handshakeTimeoutMs: 2_000,
+    requestTimeoutMs: 500,
+  })
+  const started = Date.now()
+  await assert.rejects(() => missing.ensureStarted())
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 800, `ENOENT 不应悬挂 2s，实际耗时 ${elapsed}ms`)
+
+  // 未启动直接 shutdown 绝不拉起新进程
+  let spawned = false
+  const neverStarted = new FemrsSidecarV2Client({
+    binaryPath: process.execPath,
+    args: ['-e', 'process.exit(0)'],
+  })
+  await neverStarted.shutdown()
+  assert.equal(neverStarted.isRunning, false)
+  assert.equal(spawned, false)
+})

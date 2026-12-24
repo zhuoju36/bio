@@ -1652,6 +1652,7 @@ const structProjectToolHandles = structProjectTools({
   session: () => documentSession,
   projects: () => workspaceProjects,
   roots: () => workspaceRoots,
+  registries: () => validationRegistriesFromContext(host.ctx),
 }).map((tool) => host.bio.tools.register(tool))
 
 /**
@@ -4395,6 +4396,14 @@ async function handleRequest(
       })
       if (agentSolve.handled) {
         json(response, agentSolve.status ?? 200, agentSolve.body)
+        return
+      }
+      // 写类结构 AI 工具在后台 worker/sidecar 求解期间禁止并发修改当前文档（ADR-0079 A-16）。
+      if (
+        resolved.name.startsWith('struct.') &&
+        resolved.tool.effect !== 'read' &&
+        respondSolveInProgress(response, `执行工具 ${resolved.name}`)
+      ) {
         return
       }
       const executeTool = () =>
@@ -8146,6 +8155,7 @@ async function handleRequest(
           allowIssues: isRecord(payload) && payload['allowIssues'] === true,
           workspaceIdForPath: (path) =>
             workspaceIdForLocalFilePath(workspaceRoots.roots(), path),
+          registries: validationRegistriesFromContext(host.ctx),
           })
         : await documentSaveResponse({
             document,
@@ -8528,6 +8538,7 @@ async function handleRequest(
         ...(service === undefined ? {} : { service }),
         opener: createDxfOpener(),
         locked: documentSession.locked,
+        registries: validationRegistriesFromContext(host.ctx),
         ...(wantsWrite
           ? {
               onWillWrite: (documentV7) => {
@@ -8622,6 +8633,7 @@ async function handleRequest(
         ...(service === undefined ? {} : { service }),
         locked: documentSession.locked,
         solving: solveBackend.isRunning() || host.ctx.structAnalysis?.solving === true,
+        registries: validationRegistriesFromContext(host.ctx),
         ...(wantsWrite
           ? {
               onWillReplace: (
@@ -10283,8 +10295,19 @@ async function handleRequest(
         })
         return
       }
+      // 读完请求体后同步复检求解锁，消除 await readBody 期间的 TOCTOU 竞态（ADR-0079 A-16）。
+      if (respondSolveInProgress(response, generating ? '生成荷载组合' : '补算荷载组合')) return
       if (generating) {
+        const dryRun = isRecord(payload) && payload['dryRun'] === true
+        const previous = dryRun ? undefined : readWorkbenchDocument(host.ctx)
         const result = combinationGenerateRequest(host.ctx.structAnalysis, payload)
+        const addedCount =
+          isRecord(result.body) && Array.isArray(result.body['added'])
+            ? result.body['added'].length
+            : 0
+        if (result.status === 200 && !dryRun && addedCount > 0) {
+          recordEditRequest(documentSession, url.pathname, payload, previous, true)
+        }
         json(response, result.status, result.body)
         return
       }
@@ -10521,6 +10544,7 @@ async function handleRequest(
         json(response, 400, { error: '请求体不是合法 JSON' })
         return
       }
+      if (respondSolveInProgress(response, '求解')) return
 
       let prepared: PreparedSolveRequest
       let job: SolveBackendJob
@@ -10607,6 +10631,7 @@ async function handleRequest(
         json(response, 400, { error: '请求体不是合法 JSON' })
         return
       }
+      if (respondSolveInProgress(response, '求解')) return
       let prepared: PreparedSolveRequest
       try {
         // 与 `/api/solve` 同一条文档解析/严格打开路径：阶段求解也必须落在
@@ -10757,6 +10782,7 @@ async function handleRequest(
         json(response, 400, { error: '请求体不是合法 JSON' })
         return
       }
+      if (respondSolveInProgress(response, '求解')) return
       // B-12②：请求级校验（参数 / 工况引用 / 文档能否打开）必须在写 200 头之前
       // 完成——失败时返回与非流式 `/api/solve` 一致的 4xx + JSON，脚本用
       // `raise_for_status()` 就能立刻捕获，而不是拿到 200 再去解析末行。

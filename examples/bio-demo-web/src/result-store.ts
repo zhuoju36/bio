@@ -71,7 +71,7 @@ import { promisify } from 'node:util'
 import { gunzip, gzip } from 'node:zlib'
 import { deserialize, serialize } from 'node:v8'
 
-import { mergeRuns } from '@building-in-one/bio-plugin-struct-workbench'
+import { mergeRuns, pruneResolvedProblems } from '@building-in-one/bio-plugin-struct-workbench'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 // 合并规则已下沉到工作台包（B-03）：内存 `adoptRun` 与磁盘结果缓存必须共用
@@ -482,7 +482,7 @@ export async function saveRunFragment(options: SaveRunFragmentOptions): Promise<
   await mkdir(guidDir, { recursive: true })
   await assertSafeResultFile(filePath)
   const previous = await readRunFile(filePath, { guid, inputHash }, options.warn)
-  const merged = previous === null ? run : mergeRuns(previous, run)
+  const merged = previous === null ? run : pruneResolvedProblems(mergeRuns(previous, run))
   const encoded = encodeRunFile(merged, guid, inputHash)
   // 压缩放最后：v8 序列化已经是内存里的一份拷贝，压缩再复制一份是不可避免的
   // 峰值；不要在压缩之前再拼一次大 Buffer（header 很小，concat 一次即可）。

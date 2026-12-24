@@ -87,7 +87,7 @@ async function main(): Promise<void> {
     return
   }
 
-  let service: SolveService
+  let service: SolveService | undefined
   try {
     service = await createSolveService({
       modulePath: input.femrsModule,
@@ -97,6 +97,9 @@ async function main(): Promise<void> {
     })
     assertSolveSpecializations(service, input.specializationIds)
   } catch (error) {
+    if (service !== undefined) {
+      await service.close().catch(() => {})
+    }
     const code =
       typeof (error as { code?: unknown }).code === 'string'
         ? String((error as { code: string }).code)

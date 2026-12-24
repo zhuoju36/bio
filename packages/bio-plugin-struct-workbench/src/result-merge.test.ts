@@ -13,7 +13,7 @@ import type {
 
 import type { AnalysisRun } from './services.ts'
 import { recomputeRunCombinations } from './result-combinations.ts'
-import { mergeRuns, mergeRunsDetailed } from './result-merge.ts'
+import { mergeRuns, mergeRunsDetailed, pruneResolvedProblems } from './result-merge.ts'
 import { summarizeRun } from './run-summary.ts'
 
 function run(
@@ -217,4 +217,26 @@ test('mergeRunsDetailed(keepUnchangedCombinationsOnFailure)：失败时保留旧
   assert.deepEqual(Object.keys(result.run.result.combinations), ['C2'], '只移除引用失败工况 A 的 C1')
   assert.equal(result.run.result.problems['C2'], undefined, '不受影响的 C2 保持可用')
   assert.equal(result.run.result.problems['C1']?.code, 'combination-skipped')
+})
+
+test('ADR-0079 A-17：pruneResolvedProblems 清理 mergeRuns 后已成功工况和已补算组合的旧 problems，防止写盘复活', () => {
+  const previous = run('same', {}, {
+    statuses: { A: 'not-finished' },
+    problems: {
+      A: { status: 'not-finished', code: 'solve-failed', message: '首次失败' },
+      C1: { status: 'not-run', code: 'combination-skipped', message: '缺工况 A' },
+    },
+  })
+  const next = run(
+    'same',
+    { A: staticCase(1) },
+    {
+      combinations: { C1: { displacements: new Float64Array([1]) } },
+      statuses: { A: 'finished' },
+    },
+  )
+  const merged = pruneResolvedProblems(mergeRuns(previous, next))
+  assert.equal(merged.result.statuses['A'], 'finished')
+  assert.equal(merged.result.problems['A'], undefined, '已成功工况的历史失败记录必须清除')
+  assert.equal(merged.result.problems['C1'], undefined, '已补算组合的 combination-skipped 必须清除')
 })

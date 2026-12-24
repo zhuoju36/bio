@@ -104,6 +104,7 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
+  DocumentRegistries,
   DocumentRigidLinkV7,
   DocumentMemberReleases,
   DocumentMemberSurface,
@@ -189,6 +190,8 @@ export interface StructEditService {
    * 紧接着的画布刷新不再重算 10 万构件（1.84 s）。
    */
   derivation?(): DerivationResult
+  /** 宿主文档校验注册表（B-05 / ADR-0079 A-18）。 */
+  validationRegistries?(): DocumentRegistries | undefined
 }
 
 /**
@@ -475,8 +478,11 @@ function previewDocument(
  * 新实体会让"哪一根是刚画的"更难定位，而用户应该先通过定义/文件页把文档修好。
  * 这里列出全部 error 的 code + message，而不是一句"文档无效"。
  */
-function documentErrorsOf(document: ProjectDocumentV8): readonly StructEditIssue[] {
-  const report = validateProjectDocumentV8(document)
+function documentErrorsOf(
+  document: ProjectDocumentV8,
+  registries?: DocumentRegistries,
+): readonly StructEditIssue[] {
+  const report = validateProjectDocumentV8(document, registries)
   return report.issues
     .filter((candidate) => candidate.severity === 'error')
     .map((candidate) =>
@@ -491,7 +497,7 @@ function documentErrorsOf(document: ProjectDocumentV8): readonly StructEditIssue
 /** 编辑**之后**再校验一次，把文档当前问题（含 warning）随成功响应带出。 */
 function documentIssuesAfter(service: StructEditService): readonly StructEditIssue[] {
   try {
-    const report = validateProjectDocumentV8(service.document())
+    const report = validateProjectDocumentV8(service.document(), service.validationRegistries?.())
     return report.issues.map((candidate: DocumentIssue) =>
       issue(
         candidate.code,
@@ -2274,7 +2280,7 @@ export function membersRequest(service: StructEditService, payload: unknown): St
     }
   }
 
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -2569,7 +2575,7 @@ export function membersBatchUpdateRequest(
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -2655,7 +2661,7 @@ export function membersBatchPatchRequest(
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -2787,7 +2793,7 @@ export function membersReverseRequest(
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -2903,7 +2909,7 @@ export function membersBatchRemoveRequest(
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -3857,7 +3863,7 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -4915,7 +4921,7 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -6178,7 +6184,7 @@ export function membersBatchCreateRequest(
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -6408,7 +6414,7 @@ export function createMember(
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -6592,7 +6598,7 @@ export function solidMemberCreateRequest(
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
-  const documentErrors = documentErrorsOf(document)
+  const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
   if (documentErrors.length > 0) {
     return fail([
       issue(
@@ -7437,7 +7443,7 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
         ),
       ])
     }
-    const documentErrors = documentErrorsOf(document)
+    const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
     if (documentErrors.length > 0) {
       return fail([
         issue(

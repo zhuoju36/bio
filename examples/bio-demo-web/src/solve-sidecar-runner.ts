@@ -30,7 +30,12 @@ import { fileURLToPath } from 'node:url'
 
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
-import { SolveBackendError, killNativeProcessBestEffort, nextSolveJobId } from './solve-backend.ts'
+import {
+  SolveBackendError,
+  killNativeProcessBestEffort,
+  nextSolveJobId,
+  readProcessIdentity,
+} from './solve-backend.ts'
 import type { SolveBackendHooks, SolveBackendJob } from './solve-backend.ts'
 import { resolvePackageRoot, resolveSiblingScript } from './runtime-paths.ts'
 import {
@@ -80,6 +85,8 @@ interface SidecarRecord {
   readySeen: boolean
   /** 原生 femrs 子进程 PID（`ready.native` 报告；强制终止时兜底清理）。 */
   nativePid: number | null
+  /** 登记 `nativePid` 时的进程启动身份指纹，防 PID 复用误杀（ADR-0079 A-14）。 */
+  nativeIdentity: string | null
   settled: boolean
   cleanup: (() => void) | undefined
   job: SolveBackendJob
@@ -206,6 +213,7 @@ export class SolveSidecarBackend {
       stderrChars: 0,
       readySeen: false,
       nativePid: null,
+      nativeIdentity: null,
       settled: false,
       cleanup: undefined,
       job: undefined as unknown as SolveBackendJob,
@@ -257,7 +265,10 @@ export class SolveSidecarBackend {
       // 流程也接住，强杀时才能拿到最新 PID；pid=null 只表示当前会话暂无活动
       // 进程，不能用它覆盖最后一次已知 PID。
       if (message.type === 'native-status') {
-        if (message.native.pid !== null) record.nativePid = message.native.pid
+        if (message.native.pid !== null) {
+          record.nativePid = message.native.pid
+          record.nativeIdentity = readProcessIdentity(message.native.pid)
+        }
         try {
           hooks.onNative?.(message.native)
         } catch (error) {
@@ -270,7 +281,10 @@ export class SolveSidecarBackend {
         case 'ready':
           record.readySeen = true
           if (message.native !== undefined) {
-            if (message.native.pid !== null) record.nativePid = message.native.pid
+            if (message.native.pid !== null) {
+              record.nativePid = message.native.pid
+              record.nativeIdentity = readProcessIdentity(message.native.pid)
+            }
             try {
               hooks.onNative?.(message.native)
             } catch (error) {
@@ -488,8 +502,8 @@ export class SolveSidecarBackend {
         await Promise.race([record.closed, delay(this.#killGraceMs)])
       }
     }
-    // 求解 sidecar 正常退出会关闭原生后端；这里兜底 SIGKILL / 崩溃 / 超时路径。
-    await killNativeProcessBestEffort(record.nativePid)
+    // 按登记时的进程启动身份指纹兜底清理：若原进程仍残留则精准杀掉；若原进程已退出且 PID 被 OS 复用则绝不误杀（ADR-0079 A-14）。
+    await killNativeProcessBestEffort(record.nativePid, undefined, record.nativeIdentity)
     record.cleanup?.()
     record.cleanup = undefined
   }

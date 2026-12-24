@@ -519,6 +519,10 @@ export class StructWorkbench implements StructAnalysisService {
     })
   }
 
+  validationRegistries(): { readonly specializations: StructSpecializationRegistry } {
+    return { specializations: this.#specializations }
+  }
+
   /**
    * 当前文档是否只能编辑、不能分析。
    *
@@ -988,17 +992,20 @@ export class StructWorkbench implements StructAnalysisService {
       nextProblems[name] = problem
     }
 
-    const nextRun: AnalysisRun = {
-      ...run,
-      result: {
-        ...run.result,
-        cases: nextCases,
-        combinations: nextCombinations,
-        statuses: nextStatuses,
-        problems: nextProblems,
+    const nextRun = annotateRun(
+      {
+        ...run,
+        result: {
+          ...run.result,
+          cases: nextCases,
+          combinations: nextCombinations,
+          statuses: nextStatuses,
+          problems: nextProblems,
+        },
+        // 单工况求解的标记只描述"上一轮请求"，删结果不改变它；保留原值。
       },
-      // 单工况求解的标记只描述"上一轮请求"，删结果不改变它；保留原值。
-    }
+      model,
+    )
     this.#lastRun = nextRun
     this.#deps.emitResultChanged(nextRun)
     return nextRun

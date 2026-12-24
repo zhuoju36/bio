@@ -7,6 +7,7 @@ import type {
   CombinationGeneratorRegistry,
   CombinationGeneratorSpec,
   DocumentIssue,
+  DocumentRegistries,
   DocumentValidationReport,
   ElementLocalEndForces,
   LibraryRegistry,
@@ -899,6 +900,9 @@ export interface StructAnalysisService {
    * 是否禁用"求解 / 验算"，不必自己数 error。
    */
   open(document: ProjectDocument | ProjectDocumentV8, options?: OpenDocumentOptions): void
+
+  /** 当前宿主装配的文档校验注册表（含已注册特化）；供编辑 / 导入 / 另存为与打开保持同口径（ADR-0079 A-18）。 */
+  validationRegistries?(): DocumentRegistries
 
   /**
    * 当前文档是否**只能编辑、不能分析**。

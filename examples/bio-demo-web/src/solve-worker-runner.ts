@@ -39,7 +39,12 @@ import {
 } from './solve-worker-protocol.ts'
 import type { SolveWorkerInput, SolveWorkerMessage } from './solve-worker-protocol.ts'
 
-import { SolveBackendError, killNativeProcessBestEffort, nextSolveJobId } from './solve-backend.ts'
+import {
+  SolveBackendError,
+  killNativeProcessBestEffort,
+  nextSolveJobId,
+  readProcessIdentity,
+} from './solve-backend.ts'
 import type { SolveBackendHooks, SolveBackendJob } from './solve-backend.ts'
 import { resolveSiblingScript } from './runtime-paths.ts'
 
@@ -58,10 +63,14 @@ interface JobRecord {
   settled: boolean
   cancelled: boolean
   timedOut: boolean
-  /** 原生 femrs 子进程 PID（`ready.native` 报告；强制终止时兜底清理）。 */
+  /** 原生 femrs 子进程 PID（`ready.native` 报告；仅异常强杀时兜底清理）。 */
   nativePid: number | null
+  /** 登记 `nativePid` 时的进程启动身份指纹，防 PID 复用误杀（ADR-0079 A-14）。 */
+  nativeIdentity: string | null
   /** 是否配置了原生后端；决定清理时是否需要向 worker 发 shutdown 握手。 */
   nativeConfigured: boolean
+  /** worker 已确认干净关闭原生后端（`shutdown-ack` 或正常 exit=0）：跳过按 PID 强杀防误杀复用进程。 */
+  nativeCleanlyClosed: boolean
   /** 等待 worker 关闭原生子进程后的 `shutdown-ack`（取消 / 结束握手）。 */
   shutdownAck: (() => void) | undefined
   cleanup: (() => void) | undefined
@@ -149,7 +158,9 @@ export class SolveWorkerRegistry {
       cancelled: false,
       timedOut: false,
       nativePid: null,
+      nativeIdentity: null,
       nativeConfigured: false,
+      nativeCleanlyClosed: false,
       shutdownAck: undefined,
       cleanup: undefined,
       job: undefined as unknown as SolveBackendJob,
@@ -186,6 +197,7 @@ export class SolveWorkerRegistry {
 
     worker.on('message', (message: SolveWorkerMessage) => {
       if (message.type === 'shutdown-ack') {
+        record.nativeCleanlyClosed = true
         record.shutdownAck?.()
         return
       }
@@ -193,9 +205,11 @@ export class SolveWorkerRegistry {
       // 清理流程也要接住，否则强杀时用的还是旧 pid。
       if (message.type === 'native-status') {
         if (message.native.configured) record.nativeConfigured = true
-        // pid=null 只表示当前会话暂无活动进程（例如刚被废弃、等待重启）；
-        // 保留最后一次非 null PID 供兜底清理，新的非 null PID 仍会更新。
-        if (message.native.pid !== null) record.nativePid = message.native.pid
+        if (message.native.pid !== null) {
+          record.nativePid = message.native.pid
+          record.nativeIdentity = readProcessIdentity(message.native.pid)
+          record.nativeCleanlyClosed = false
+        }
         try {
           hooks.onNative?.(message.native)
         } catch (error) {
@@ -208,7 +222,10 @@ export class SolveWorkerRegistry {
         case 'ready':
           if (message.native !== undefined) {
             if (message.native.configured) record.nativeConfigured = true
-            if (message.native.pid !== null) record.nativePid = message.native.pid
+            if (message.native.pid !== null) {
+              record.nativePid = message.native.pid
+              record.nativeIdentity = readProcessIdentity(message.native.pid)
+            }
             try {
               hooks.onNative?.(message.native)
             } catch (error) {
@@ -336,12 +353,17 @@ export class SolveWorkerRegistry {
       console.warn('[bio-demo] 终止求解 worker 时出错（可能已经退出）', messageOf(error))
     }
     try {
-      await record.exited
+      const exitCode = await record.exited
+      if (exitCode === 0 && !record.cancelled && !record.timedOut) {
+        record.nativeCleanlyClosed = true
+      }
     } catch {
       // exit 监听自身不会 reject；留一个兜底分支，避免清理被异常打断。
     }
-    // worker 正常结束会先 close 原生后端；这里兜底 terminate / 崩溃 / 超时路径。
-    await killNativeProcessBestEffort(record.nativePid)
+    // 正常退出且收到 shutdown-ack 时已自行 close/reap 原生后端；其余路径按进程身份指纹兜底清理，杜绝 PID 复用误杀。
+    if (!record.nativeCleanlyClosed) {
+      await killNativeProcessBestEffort(record.nativePid, undefined, record.nativeIdentity)
+    }
     record.cleanup?.()
     record.cleanup = undefined
   }

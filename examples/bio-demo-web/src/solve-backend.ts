@@ -25,6 +25,7 @@
  * 形状，`/api/solve/cancel` 与流式端点就要写两份。
  */
 
+import { readFileSync } from 'node:fs'
 import type { AnalysisRun, SolveLogEntry } from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { SolveNativeStatus, SolveWorkerInput } from './solve-worker-protocol.ts'
@@ -182,11 +183,40 @@ function wait(ms: number): Promise<void> {
   })
 }
 
+/**
+ * 读取进程启动身份指纹（Linux `/proc/<pid>/stat` 第 22 字段 `starttime`）。
+ *
+ * 用于强杀原生子进程前核验目标进程仍是当初登记的那一个，防止原进程早已退出、
+ * OS 将同一整型 PID 复用给无关进程后遭到误杀（ADR-0079 A-14）。
+ * 非 Linux 平台或进程已退出时返回 `null`。
+ */
+export function readProcessIdentity(pid: number | null): string | null {
+  if (pid === null || !Number.isInteger(pid) || pid <= 0) return null
+  if (process.platform !== 'linux') return null
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    // 进程名 comm 可能包含空格和括号，因此从最后一个 ')' 之后切字段。
+    const closeParen = stat.lastIndexOf(')')
+    if (closeParen < 0) return null
+    const fields = stat.slice(closeParen + 2).trim().split(/\s+/)
+    // ')' 后第 1 项为 field #3 (state)，第 20 项（下标 19）为 field #22 (starttime)。
+    const startTime = fields[19]
+    return typeof startTime === 'string' && startTime.length > 0 ? startTime : null
+  } catch {
+    return null
+  }
+}
+
 export async function killNativeProcessBestEffort(
   pid: number | null,
   subject = '原生 femrs 子进程',
+  expectedIdentity: string | null = null,
 ): Promise<void> {
   if (pid === null || !Number.isInteger(pid) || pid <= 0) return
+  if (expectedIdentity !== null) {
+    const currentIdentity = readProcessIdentity(pid)
+    if (currentIdentity === null || currentIdentity !== expectedIdentity) return
+  }
   try {
     process.kill(pid, 'SIGTERM')
   } catch (error) {
@@ -198,8 +228,10 @@ export async function killNativeProcessBestEffort(
   // 等它真的退出（最多 1 秒），再 SIGKILL 兜底；父进程结算前不能只"发过信号"。
   for (let attempt = 0; attempt < 50; attempt += 1) {
     if (!processAlive(pid)) return
+    if (expectedIdentity !== null && readProcessIdentity(pid) !== expectedIdentity) return
     await wait(20)
   }
+  if (expectedIdentity !== null && readProcessIdentity(pid) !== expectedIdentity) return
   try {
     process.kill(pid, 'SIGKILL')
   } catch (error) {

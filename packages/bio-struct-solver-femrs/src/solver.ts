@@ -1299,22 +1299,46 @@ export class FemrsSolver implements StructSolverService {
    * `problems`——失败不中断整批（ADR-0024 §2），但"一条都没成"返回空结果会让
    * 调用方以为"没有工况"，所以必须抛。
    */
-  async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
+  async #withExclusiveSolve<T>(entryName: string, fn: () => Promise<T>): Promise<T> {
     if (this.#solveInProgress) {
       throw new Error(
-        'femrs 求解器不支持并发 solve()：上一次顶层求解尚未结束。' +
+        `femrs 求解器不支持并发 ${entryName}()：上一次顶层求解尚未结束。` +
           '请等待它完成后再发起，或为并发请求使用独立的 FemrsSolver 实例。',
       )
     }
     this.#solveInProgress = true
     try {
+      return await fn()
+    } finally {
+      this.#solveInProgress = false
+    }
+  }
+
+  /** 按本次请求的目标工况依赖闭包收窄能力推导视图，避免单工况求解被其它工况特性阻塞。 */
+  #capabilityScopeModel(model: AnalysisModel, caseName: string | undefined): AnalysisModel {
+    if (caseName === undefined || model.cases === undefined || model.cases.length === 0) {
+      return model
+    }
+    const hasCase = model.cases.some((candidate) => candidate.name === caseName)
+    if (!hasCase) return model
+    const closure = caseDependencyClosureOf(model, [caseName])
+    const scopedCases = model.cases.filter((candidate) => closure.has(candidate.name))
+    return scopedCases.length === 0 ? model : { ...model, cases: scopedCases }
+  }
+
+  async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
+    return this.#withExclusiveSolve('solve', async () => {
       // 与重构前一致：哈希（纯 CPU）必须先于内核加载。`runAnalysis` 也会再算一次
       // （同一个纯函数）；这里提前一次是为了让"IR 不可哈希"在启动原生 sidecar /
       // 加载 WASM 之前失败。
       const inputHash = hashAnalysisModel(model)
       // 一次顶层求解只选一个后端，并在整个 `runAnalysis` 期间钉住：组合若跨内核
       // 混算，数值口径与溯源都不可解释（见设计文档 §4.2）。
-      const selection = await this.#selectBackend(model, this.#analysesOfModel(model))
+      const capabilityModel = this.#capabilityScopeModel(model, options.caseName)
+      const selection = await this.#selectBackend(
+        capabilityModel,
+        this.#analysesOfModel(capabilityModel),
+      )
       return await this.#withPinnedSelection(selection, async () => {
         // 模态缓存只在本次顶层求解内有效：不跨 `solve()` 调用、不跨模型 / 哈希。
         const previousModalReuse = this.#modalReuse
@@ -1326,8 +1350,22 @@ export class FemrsSolver implements StructSolverService {
             options.caseName === undefined ? undefined : [options.caseName],
           ),
         }
+        // 编排层通过 `solveCase` / `solveChain` 回调当前求解器；这里走私有内部实现，
+        // 既避免与外层 `#solveInProgress` 自锁，又保证外部并发调用公有入口被拦截。
+        const solverSelf = this
+        const internalDriver: Parameters<typeof runAnalysis>[0] = {
+          solverId: this.solverId,
+          get solverVersion() {
+            return solverSelf.solverVersion
+          },
+          supportedTypes: this.supportedTypes,
+          solve: (m: AnalysisModel, o?: SolveOptions) => this.solve(m, o),
+          solveCase: (m: AnalysisModel, c: string, o?: SolveOptions) =>
+            this.#solveCaseInternal(m, c, o),
+          solveChain: (i: ChainSolveInput, o?: SolveOptions) => this.#solveChainInternal(i, o),
+        }
         try {
-          const result = await runAnalysis(this, model, options)
+          const result = await runAnalysis(internalDriver, model, options)
           if (
             Object.keys(result.cases).length === 0 &&
             Object.keys(result.combinations).length === 0
@@ -1346,9 +1384,7 @@ export class FemrsSolver implements StructSolverService {
           this.#modalReuse = previousModalReuse
         }
       })
-    } finally {
-      this.#solveInProgress = false
-    }
+    })
   }
 
   /**
@@ -1371,6 +1407,16 @@ export class FemrsSolver implements StructSolverService {
    * 会把"为什么算不了"抹掉。
    */
   async solveCase(
+    model: AnalysisModel,
+    caseName: string,
+    options: SolveOptions = {},
+  ): Promise<CaseOutcome> {
+    return this.#withExclusiveSolve('solveCase', () =>
+      this.#solveCaseInternal(model, caseName, options),
+    )
+  }
+
+  async #solveCaseInternal(
     model: AnalysisModel,
     caseName: string,
     _options: SolveOptions = {},
@@ -1446,7 +1492,9 @@ export class FemrsSolver implements StructSolverService {
       assertNoPrescribedDisplacements(loadCase, `分析类型 ${prescribedPath}`)
     }
 
-    const { backend } = await this.#preflight(model, [caseAnalysisType(loadCase)])
+    const { backend } = await this.#preflight(model, [caseAnalysisType(loadCase)], {
+      capabilityModel: this.#capabilityScopeModel(model, caseName),
+    })
     const view = caseSolveView(model, loadCase)
     return this.#solveOneCase(backend, view)
   }
@@ -1463,7 +1511,7 @@ export class FemrsSolver implements StructSolverService {
   async #preflight(
     model: AnalysisModel,
     analyses: readonly AnalysisType[],
-    options: { readonly staged?: boolean } = {},
+    options: { readonly staged?: boolean; readonly capabilityModel?: AnalysisModel } = {},
   ): Promise<{ readonly backend: FemrsBackend; readonly inputHash: string }> {
     // 实体 + 结点局部轴互斥：必须在内核装配前拒绝，否则内核会把一条
     // "P4.1 纯板/纯膜"的文案抛给实体模型的用户。
@@ -1474,7 +1522,11 @@ export class FemrsSolver implements StructSolverService {
     // 先算哈希：IR 里若混入 Map/Date/类实例，立刻失败，而不是算完才发现。
     const inputHash = hashAnalysisModel(model)
     this.#lastInputHash = inputHash
-    const selection = await this.#selectBackend(model, analyses, options)
+    const selection = await this.#selectBackend(
+      options.capabilityModel ?? model,
+      analyses,
+      options,
+    )
     const info = await selection.backend.ensureReady()
     this.#lastSelection = selection
     this.#version = info.kernelVersion
@@ -1634,6 +1686,15 @@ export class FemrsSolver implements StructSolverService {
    * 初始转动时，阶段端力与实际安装几何存在已知偏差（见 `canMapStagedEndForces`）。
    */
   async solveStaged(
+    input: StagedSolveInput,
+    options: SolveOptions = {},
+  ): Promise<StagedSolveResult> {
+    return this.#withExclusiveSolve('solveStaged', () =>
+      this.#solveStagedInternal(input, options),
+    )
+  }
+
+  async #solveStagedInternal(
     input: StagedSolveInput,
     _options: SolveOptions = {},
   ): Promise<StagedSolveResult> {
@@ -2081,6 +2142,15 @@ export class FemrsSolver implements StructSolverService {
    * 所以 `springForces` 缺失与"没有弹簧"一致，`mass` 则请从模型 / 一次性分析读。
    */
   async solveChain(
+    input: ChainSolveInput,
+    options: SolveOptions = {},
+  ): Promise<ChainSolveResult> {
+    return this.#withExclusiveSolve('solveChain', () =>
+      this.#solveChainInternal(input, options),
+    )
+  }
+
+  async #solveChainInternal(
     input: ChainSolveInput,
     _options: SolveOptions = {},
   ): Promise<ChainSolveResult> {
@@ -4143,7 +4213,7 @@ export class FemrsSolver implements StructSolverService {
     readonly subspaceExtra?: number
   } {
     const raw = model.analysisOptions?.modal
-    if (raw === undefined) return {}
+    if (raw === undefined || raw === null) return {}
     const tolerance = raw.tolerance
     if (
       tolerance !== undefined &&
