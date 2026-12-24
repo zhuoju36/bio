@@ -373,8 +373,8 @@ try {
     await wait(500)
   }
   await queryResults()
-  await waitUntil(async () => (await resultsDialog.innerText()).includes('构件 3'), '结果对话框显示 3 根构件')
-  expect((await resultsDialog.innerText()).includes('构件 3'), 'M4 结果对话框显示 3 根构件')
+  await waitUntil(async () => (await resultsDialog.innerText()).includes('已检 3 根'), '结果对话框显示 3 根构件')
+  expect((await resultsDialog.innerText()).includes('已检 3 根'), 'M4 结果对话框显示 3 根构件')
   expect((await page.locator('.bio-slot-right .bio-tab', { hasText: '钢结构' }).count()) === 0, 'P308 右栏无钢结构标签（结果不占右栏）')
 
   const runState = await steelState()
@@ -383,15 +383,29 @@ try {
   expect(runState.result.summary.stationCount === 21, 'M2 每根 7 站（端部+5 内点）× 3 = 21', String(runState.result.summary.stationCount))
   expect(runState.result.combinations.length === 2, 'M2 组合包络 2 条组合')
   expect(runState.result.summary.checkCount > 20, 'M2 判据条数 > 20', String(runState.result.summary.checkCount))
-  expect(runState.result.members.every((member) => member.fy === 355e6 && member.f === 305e6), 'M2 Q355 t=16 → fy=355 / f=305 MPa')
-  expect(runState.result.members.every((member) => Number.isFinite(member.A) && member.A > 0 && Number.isFinite(member.Wx) && member.Wx > 0), 'M2 截面特性 A/Wx 有限正数')
-  expect(runState.result.members.every((member) => Number.isFinite(member.ix) && member.ix > 0 && Number.isFinite(member.lambdaX)), 'M2 回转半径/长细比有限')
-  expect(runState.result.members.every((member) => ['S1', 'S2', 'S3', 'S4'].includes(member.sectionClass)), 'M2 截面分类 S1–S4（S5 首版拒绝）')
-  expect(runState.result.members.every((member) => member.stations.length === 7), 'M2 每根构件 7 站')
-  expect(runState.result.members.every((member) => member.stations.every((station) => station.combinations.length === 2)), 'M2 每站都有 2 条组合')
-  expect(runState.result.members.every((member) => member.stations.every((station) => station.combinations.every((combo) => Number.isFinite(combo.N) && Number.isFinite(combo.Mx) && Number.isFinite(combo.My)))), 'M2 N/Mx/My 全部有限')
-  const allCheckIds = new Set()
+  // B-13：state.result 是轻量 overview（无 stations/checks/A/Wx 等）；逐构件
+  // 明细必须走 /api/steel/detail 按需重算（组合子集沿用原运行范围）。
+  const steelDetails = []
   for (const member of runState.result.members) {
+    const detailResponse = await getJson(`/api/steel/detail?memberId=${member.memberId}`)
+    expect(
+      detailResponse.status === 200 && detailResponse.json?.detail?.member !== null,
+      'M2 详情按需重算完整构件',
+      String(detailResponse.status),
+    )
+    expect(detailResponse.json.detail.recomputeError === null, 'M2 详情重算无错误')
+    steelDetails.push(detailResponse.json.detail)
+  }
+  const detailMembers = steelDetails.map((detail) => detail.member)
+  expect(detailMembers.every((member) => member.fy === 355e6 && member.f === 305e6), 'M2 Q355 t=16 → fy=355 / f=305 MPa')
+  expect(detailMembers.every((member) => Number.isFinite(member.A) && member.A > 0 && Number.isFinite(member.Wx) && member.Wx > 0), 'M2 截面特性 A/Wx 有限正数')
+  expect(detailMembers.every((member) => Number.isFinite(member.ix) && member.ix > 0 && Number.isFinite(member.lambdaX)), 'M2 回转半径/长细比有限')
+  expect(runState.result.members.every((member) => ['S1', 'S2', 'S3', 'S4'].includes(member.sectionClass)), 'M2 截面分类 S1–S4（S5 首版拒绝）')
+  expect(detailMembers.every((member) => member.stations.length === 7), 'M2 每根构件 7 站')
+  expect(detailMembers.every((member) => member.stations.every((station) => station.combinations.length === 2)), 'M2 每站都有 2 条组合')
+  expect(detailMembers.every((member) => member.stations.every((station) => station.combinations.every((combo) => Number.isFinite(combo.N) && Number.isFinite(combo.Mx) && Number.isFinite(combo.My)))), 'M2 N/Mx/My 全部有限')
+  const allCheckIds = new Set()
+  for (const member of detailMembers) {
     for (const station of member.stations) {
       for (const combo of station.combinations) for (const check of combo.checks) allCheckIds.add(check.id)
     }

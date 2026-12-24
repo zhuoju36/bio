@@ -319,3 +319,21 @@ test('B-14：memberRole 覆盖 / 设计组字段可保存并校验；非法值�
     cleanup()
   }
 })
+
+test('B-13 审计：详情按需重算失败要返回明确原因，不伪装成「没有验算结果」', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const analysis = fakeAnalysis()
+    const service = new SteelDesignService({ analysis, dataDir: dir })
+    service.run()
+    // 结果缓存仍有效（inputHash/设计指纹未变），但单构件重算所需的派生模型没了。
+    analysis.derivedValue = undefined
+    const detail = service.detail(1)
+    assert.equal(detail.resultReady, true, '整体结果仍有效')
+    assert.equal(detail.member, null)
+    assert.match(detail.recomputeError ?? '', /派不出可分析模型|缺少|派生/, '返回可操作的重算失败原因')
+    assert.equal(detail.skipped, null, '不是被整根跳过的构件')
+  } finally {
+    cleanup()
+  }
+})

@@ -180,6 +180,7 @@ function csvOf(result: SteelDesignResult, units: ReportUnits): string {
       '构件',
       '构件通过',
       '构件失败',
+      '未检构件',
       '站数',
       '组合数',
       '判据',
@@ -199,6 +200,7 @@ function csvOf(result: SteelDesignResult, units: ReportUnits): string {
       result.summary.memberCount,
       result.summary.passedMemberCount,
       result.summary.failedMemberCount,
+      Math.max(0, result.summary.memberCount - result.summary.checkedMemberCount),
       result.summary.stationCount,
       result.summary.combinationCount,
       result.summary.checkCount,
@@ -229,8 +231,11 @@ function markdownOf(result: SteelDesignResult, units: ReportUnits): string {
   lines.push('| 项目 | 值 |')
   lines.push('|---|---|')
   lines.push(`| 构件数 | ${result.summary.memberCount} |`)
-  lines.push(`| 有可用判据的构件 | ${result.summary.checkedMemberCount} |`)
-  lines.push(`| 构件级通过 / 失败 | ${result.summary.passedMemberCount} / ${result.summary.failedMemberCount} |`)
+  lines.push(
+    `| 构件级通过 / 失败（分母=已检 ${result.summary.checkedMemberCount} 根） | ` +
+      `${result.summary.passedMemberCount} / ${result.summary.failedMemberCount}` +
+      `（未检 ${Math.max(0, result.summary.memberCount - result.summary.checkedMemberCount)} 根；总 ${result.summary.memberCount} 根） |`,
+  )
   lines.push(`| 越界（不参与最大 D/C）判据条数 | ${result.summary.outOfDomainCount} |`)
   lines.push(`| 站数 | ${result.summary.stationCount} |`)
   lines.push(`| 组合数 | ${result.summary.combinationCount} |`)
@@ -364,7 +369,7 @@ function htmlOf(result: SteelDesignResult, units: ReportUnits): string {
 <table><tbody>
 <tr><th>构件数</th><td>${result.summary.memberCount}</td><th>站数</th><td>${result.summary.stationCount}</td></tr>
 <tr><th>组合数</th><td>${result.summary.combinationCount}</td><th>判据条数</th><td>${result.summary.checkCount}</td></tr>
-<tr><th>构件级通过 / 失败</th><td>${result.summary.passedMemberCount} / ${result.summary.failedMemberCount}</td><th>最大 D/C</th><td>${result.summary.maxDc === null ? '—' : number(result.summary.maxDc, 4)}${result.summary.maxDcMemberId === null ? '' : `（构件 ${result.summary.maxDcMemberId}，组合 ${escapeHtml(result.summary.maxDcCombination ?? '—')}）`}</td></tr>
+<tr><th>构件级通过 / 失败（分母=已检 ${result.summary.checkedMemberCount} 根）</th><td>${result.summary.passedMemberCount} / ${result.summary.failedMemberCount}（未检 ${Math.max(0, result.summary.memberCount - result.summary.checkedMemberCount)} 根）</td><th>最大 D/C</th><td>${result.summary.maxDc === null ? '—' : number(result.summary.maxDc, 4)}${result.summary.maxDcMemberId === null ? '' : `（构件 ${result.summary.maxDcMemberId}，组合 ${escapeHtml(result.summary.maxDcCombination ?? '—')}）`}</td></tr>
 <tr><th>判据级通过 / 失败 / 跳过</th><td>${result.summary.passCount} / ${result.summary.failCount} / ${result.summary.skipCount}</td><th>越界判据条数</th><td>${result.summary.outOfDomainCount}</td></tr>
 </tbody></table>
 <h2>控制项（每根构件）</h2>

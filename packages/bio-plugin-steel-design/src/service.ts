@@ -318,7 +318,9 @@ export class SteelDesignService {
     // 并放进有上限的 LRU；语义与旧版「打开结果里的该构件」一致。
     const result = this.result()
     const compactMember = result?.members.find((candidate) => candidate.memberId === memberId) ?? null
-    const member = compactMember === null ? null : this.#fullMemberOf(memberId)
+    const recomputed =
+      compactMember === null ? { member: null, error: null } : this.#fullMemberOf(memberId)
+    const member = recomputed.member
     const summary = snapshot.members.find((candidate) => candidate.id === memberId) ?? null
     const skipped = result?.skippedMembers.find((candidate) => candidate.memberId === memberId) ?? null
     return {
@@ -334,20 +336,31 @@ export class SteelDesignService {
       memberSummary: summary,
       skipped,
       flow: member === null ? null : buildSteelVerificationFlow(member, design, member.length),
+      recomputeError: recomputed.error,
     }
   }
 
-  /** 详情用：按单根构件重算完整判据（带 LRU 上限）。 */
-  #fullMemberOf(memberId: number): SteelMemberResult | null {
+  /**
+   * 详情用：按单根构件重算完整判据（带 LRU 上限）。
+   *
+   * 失败交回明确原因，不吞成 `member: null`——否则前端会把"重算失败"
+   * 误显示成"该构件没有验算结果"。
+   */
+  #fullMemberOf(memberId: number): {
+    readonly member: SteelMemberResult | null
+    readonly error: string | null
+  } {
     const cached = this.#cachedResult
-    if (cached === undefined) return null
+    if (cached === undefined) {
+      return { member: null, error: '没有可用的验算结果缓存，无法按需重算该构件。' }
+    }
     const key = `${cached.inputHash}|${cached.designKey}|${memberId}`
     const hit = this.#detailCache.get(key)
     if (hit !== undefined) {
       // 命中后移到队尾（Map 插入顺序即 LRU 顺序）。
       this.#detailCache.delete(key)
       this.#detailCache.set(key, hit)
-      return hit
+      return { member: hit, error: null }
     }
     const { state } = this.#state()
     let full: SteelDesignResult
@@ -358,18 +371,26 @@ export class SteelDesignService {
         // 单根构件重算不触发全量保护（用户已经看过该构件的结果）。
         allowLarge: true,
       })
-    } catch {
-      return null
+    } catch (error) {
+      return {
+        member: null,
+        error: error instanceof Error ? error.message : String(error),
+      }
     }
     const member = full.members.find((candidate) => candidate.memberId === memberId) ?? null
-    if (member === null) return null
+    if (member === null) {
+      return {
+        member: null,
+        error: `构件 ${memberId} 未能在当前求解结果上重算出完整判据（可能已不满足首版适用范围）。`,
+      }
+    }
     this.#detailCache.set(key, member)
     while (this.#detailCache.size > DETAIL_CACHE_LIMIT) {
       const oldest = this.#detailCache.keys().next().value
       if (oldest === undefined) break
       this.#detailCache.delete(oldest)
     }
-    return member
+    return { member, error: null }
   }
 
   /** 更新首选项（整份或部分字段；合并后校验）。 */

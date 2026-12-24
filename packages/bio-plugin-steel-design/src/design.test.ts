@@ -469,6 +469,15 @@ test('B-13：默认范围保护在 构件×组合 超限时抛 413 级错误；a
   assert.equal(full.summary.memberCount, 2)
 })
 
+test('B-13：范围保护按 站×组合 估算，阈值边界（714×100 站通过、715×100 站触发）', () => {
+  const pass = runSteelDesign(fakeAnalysis({ document: testScaledDocument(714, 100) }), STATE)
+  assert.equal(pass.summary.memberCount, 2, '低于阈值时应正常进入计算（夹具只有前两根有单元）')
+  assert.throws(
+    () => runSteelDesign(fakeAnalysis({ document: testScaledDocument(715, 100) }), STATE),
+    (error: unknown) => error instanceof SteelDesignScopeError && /站-组合/.test(error.message),
+  )
+})
+
 /* ───────────────────────── B-14 口径 ───────────────────────── */
 
 test('B-14：汇总区分构件级失败与判据条目失败；越界哨兵不参与 maxDc', () => {
@@ -540,22 +549,54 @@ test('B-14：构件角色可由覆盖项显式指定；auto 对纯轴心受力�
   assert.equal(explicitBeam.role, 'brace')
 })
 
+test('B-14：纯轴组合 + 弯曲主导组合不能被 auto 误判为轴心构件（逐站/组合判定）', () => {
+  // C1：纯轴心受拉（N=+300 kN，M=0）；C2：纯弯（N=0，Mx=100 kN·m）。
+  const axialTension = [-300e3, 0, 0, 0, 0, 0, 300e3, 0, 0, 0, 0, 0] as const
+  const bendingOnly = [0, 0, 0, 0, 0, -100e3, 0, 0, 0, 0, 0, 100e3] as const
+  const result = runSteelDesign(
+    fakeAnalysis({ run: testRun('hash-steel-1', undefined, axialTension, bendingOnly) }),
+    STATE,
+  )
+  const beam = result.members.find((member) => member.memberId === 2)
+  assert.ok(beam !== undefined)
+  assert.equal(beam.role, 'beam', '任一站/组合弯曲主导就保持梁角色')
+  assert.ok(!beam.warnings.some((text) => /自动判定/.test(text)))
+})
+
 test('B-14：轴心受压构件的 auto 角色走 7.2.1 稳定、7.3.1 局部稳定与 7.4.6 长细比', () => {
   // 梁改为纯轴心受压（N=-300 kN，弯矩 0）。
   const beamCompression = [300e3, 0, 0, 0, 0, 0, -300e3, 0, 0, 0, 0, 0] as const
   const result = runSteelDesign(
     fakeAnalysis({ run: testRun('hash-steel-1', undefined, beamCompression) }),
-    // 该 H 截面按纯压分类已接近 S5（首版显式拒绝）；这里显式定 S3，专测轴心判据。
-    { ...STATE, memberOverrides: { '2': { sectionClass: 'S3' } } },
+    STATE,
   )
   const beam = result.members.find((member) => member.memberId === 2)
   assert.ok(beam !== undefined)
   assert.equal(beam.role, 'chord')
-  const ids = beam.stations.flatMap((station) =>
+  // 该 H 截面按纯压分类为 S5；轴心角色不得因此短接 7.x 检查。
+  assert.equal(beam.sectionClass, 'S5', '表 3.5.1 分类仍可展示')
+  const comboIds = beam.stations.flatMap((station) =>
     station.combinations.flatMap((combination) => combination.checks.map((check) => check.id)),
   )
-  assert.ok(ids.includes('gb50017-2017.7.2.1'), '轴心受压整体稳定')
-  assert.ok(ids.includes('gb50017-2017.7.3.1'), '轴压局部稳定')
-  assert.ok(ids.includes('gb50017-2017.7.4.6'), '受压容许长细比')
-  assert.ok(!ids.some((id) => id.startsWith('gb50017-2017.8.2.')), '不套梁/压弯稳定')
+  assert.ok(!comboIds.includes('gb50017-2017.8.4.1'), '轴心角色不应只剩 8.4.1 skipped 短路')
+  assert.ok(comboIds.includes('gb50017-2017.7.2.1'), '轴心受压整体稳定')
+  assert.ok(comboIds.includes('gb50017-2017.7.3.1'), '轴压局部稳定')
+  assert.ok(comboIds.includes('gb50017-2017.7.4.6'), '受压容许长细比')
+  assert.ok(!comboIds.some((id) => id.startsWith('gb50017-2017.8.2.')), '不套梁/压弯稳定')
+
+  // 显式 memberRole=brace 同样不因 S5 短接（sectionClass 仍为 auto）。
+  const explicit = runSteelDesign(
+    fakeAnalysis({ run: testRun('hash-steel-1', undefined, beamCompression) }),
+    { ...STATE, memberOverrides: { '2': { memberRole: 'brace' } } },
+  )
+  const brace = explicit.members.find((member) => member.memberId === 2)
+  assert.ok(brace !== undefined)
+  assert.equal(brace.role, 'brace')
+  assert.equal(brace.sectionClass, 'S5')
+  const braceIds = brace.stations.flatMap((station) =>
+    station.combinations.flatMap((combination) => combination.checks.map((check) => check.id)),
+  )
+  assert.ok(braceIds.includes('gb50017-2017.7.2.1'))
+  assert.ok(braceIds.includes('gb50017-2017.7.3.1'))
+  assert.ok(braceIds.includes('gb50017-2017.7.4.6'))
 })

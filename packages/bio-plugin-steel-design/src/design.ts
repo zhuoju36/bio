@@ -131,13 +131,18 @@ export class SteelDesignError extends Error {
 }
 
 /**
- * 默认范围上限：构件数 × 组合数（B-13）。
+ * 默认范围上限：**站 × 组合**（B-13，审计修订）。
  *
- * 4277 根 × 45 组合 ≈ 19.2 万，已超过该值——默认 Ribbon 必须引导用户选择
- * 构件或分批组合，而不是让一次点击阻塞主线程、占用数 GB 内存。
+ * 只有构件数×组合数不够——每根构件沿杆长有多个站位（默认每单元 7 站），
+ * 真正的结果行数是 Σ(构件站数) × 组合数。4277 根 × 45 组合 × 约 7 站
+ * ≈ 135 万，远超该值；默认 Ribbon 必须引导用户选择构件或分批组合，而不是
+ * 让一次点击阻塞主线程、占用数 GB 内存。
  * 这个上限是**输入规模**的上限，不是按结果字节猜的；它不禁止显式全量。
  */
-export const STEEL_DEFAULT_MAX_SCOPE_UNITS = 150_000
+export const STEEL_DEFAULT_MAX_SCOPE_UNITS = 500_000
+
+/** 每个 frame3d 单元的默认采样站数（端部 + 5 内点；与 stations.ts 一致）。 */
+const STATIONS_PER_ELEMENT = 7
 
 /** 范围超限：HTTP 映射 413，带可操作的收窄方式。 */
 export class SteelDesignScopeError extends SteelDesignError {
@@ -1220,14 +1225,19 @@ function runSteelDesignInternal(
         '面/体块构件请用对应规范或后续版本。',
     )
   }
-  // 默认范围保护（B-13）：估算「构件 × 组合」规模，超限时返回可操作的 413，
+  // 默认范围保护（B-13）：估算「站 × 组合」规模，超限时返回可操作的 413，
   // 不把整模型一次硬算到内存耗尽。全量入口是显式 allowLarge（见 RunDesignOptions）。
-  const scopeUnits = frameMembers.length * requested.length
+  const stationEstimate = frameMembers.reduce((total, member) => {
+    const elementIds = derived.memberToElements.get(member.id)
+    const elementCount = elementIds !== undefined && elementIds.length > 0 ? elementIds.length : 1
+    return total + elementCount * STATIONS_PER_ELEMENT
+  }, 0)
+  const scopeUnits = stationEstimate * requested.length
   if (options.allowLarge !== true && scopeUnits > STEEL_DEFAULT_MAX_SCOPE_UNITS) {
     throw new SteelDesignScopeError(
-      `本次验算范围过大：${frameMembers.length} 根构件 × ${requested.length} 条组合 = ${scopeUnits} 个构件-组合，` +
-        `超过默认上限 ${STEEL_DEFAULT_MAX_SCOPE_UNITS}。为避免服务端内存/主线程被占满，默认运行没有继续。可选：` +
-        '① 在三维视口选中要验算的构件后重试（请求 memberIds，只算选中构件）；' +
+      `本次验算范围过大：${frameMembers.length} 根构件（约 ${stationEstimate} 个站）× ${requested.length} 条组合 = ` +
+        `${scopeUnits} 个站-组合，超过默认上限 ${STEEL_DEFAULT_MAX_SCOPE_UNITS}。为避免服务端内存/主线程被占满，` +
+        '默认运行没有继续。可选：① 在三维视口选中要验算的构件后重试（请求 memberIds，只算选中构件）；' +
         '② 用 combinationNames 分批验算组合；' +
         '③ 若确需全量，显式传 allowLarge:true（会占用大量内存与时间，可能阻塞其它请求）。',
     )
@@ -1567,27 +1577,31 @@ function runSteelDesignInternal(
     // 水平弦杆/斜腹杆被当成受弯梁套用侧向稳定与梁的抗震构造公式。
     // 显式 memberRole 永远优先；这里只在 auto 时做，并在 warnings 里说明。
     if (context.roleChoice === 'auto' && context.role === 'beam') {
-      let maxAxial = 0
-      let maxBending = 0
+      // 必须逐（站、组合）判定：任一方位/组合是弯曲主导，就不能把它当轴心
+      // 构件（跨组合取最大值会把"纯轴组合+弯曲主导组合"误判为轴心，B-14）。
+      let sawSignificantAxial = false
+      let allAxial = true
       for (const record of stationRecords.values()) {
         for (const forces of record.byCombination.values()) {
-          maxAxial = Math.max(
-            maxAxial,
-            Math.abs(forces.N) / (context.section.A * context.strength.f),
-          )
-          maxBending = Math.max(
-            maxBending,
+          const axialRatio = Math.abs(forces.N) / (context.section.A * context.strength.f)
+          const bendingRatio =
             (Math.abs(forces.Mx) / context.section.Wx + Math.abs(forces.My) / context.section.Wy) /
-              context.strength.f,
-          )
+            context.strength.f
+          if (axialRatio > 0.02) sawSignificantAxial = true
+          if (bendingRatio > 0.05 * axialRatio) {
+            allAxial = false
+            break
+          }
         }
+        if (!allAxial) break
       }
-      if (maxAxial > 0.02 && maxBending <= 0.05 * maxAxial) {
+      if (allAxial && sawSignificantAxial) {
         const axialRole: MemberRole = isDiagonal(context.points) ? 'brace' : 'chord'
         context = { ...context, role: axialRole }
         memberWarnings.push(
           `受力角色自动判定为 ${axialRole === 'brace' ? '支撑/腹杆' : '桁架弦杆'}：` +
-            '各组合弯曲应力均不超过轴向应力的 5%，按 GB 50017 轴心受力构件（7.1.1 / 7.2.1 / 7.4.6）验算。' +
+            '每个站/组合的弯曲应力均不超过轴向应力的 5%，且至少一组存在可观的轴力，' +
+            '按 GB 50017 轴心受力构件（7.1.1 / 7.2.1 / 7.3.1 / 7.4.6）验算。' +
             '如判定不符合实际，请在构件覆盖项/设计组设置 memberRole（auto/column/beam/chord/brace）。',
         )
       }
@@ -1638,7 +1652,11 @@ function runSteelDesignInternal(
         stationClass = classification.sectionClass
       }
       memberClass = worseClass(memberClass, stationClass)
-      if (stationClass === 'S5') {
+      // 轴心角色（弦杆/支撑）不因表 3.5.1 的 S5 分类短接 7.x 检查：
+      // 表 3.5.1 的压弯柱/受弯梁限值不直接决定轴心构件的局部稳定，
+      // 7.3.1 / 7.4.6 才是轴心构件的适用判据（B-14 审计修订）。
+      const axialRole = context.role === 'chord' || context.role === 'brace'
+      if (stationClass === 'S5' && !axialRole) {
         return {
           branch,
           forces,
@@ -1870,9 +1888,12 @@ function runSteelDesignInternal(
       '稳定取 0.80、强度取 0.75（两本规范不一致时取更严者），依据写在每条判据 inputs 里。',
     '抗震构造宽厚比（GB 50011-2010 8.3.2）只在含地震作用的组合里施加；梁腹板限值随轴压比' +
       '降到 ≤0 时已超出表 8.3.2 公式适用域，显式 skipped 并记 outOfDomain，不用哨兵 D/C 硬判 fail。',
-    '受力角色：column/beam 按 GB 50017 第 8 章压弯/拉弯；chord/brace 按轴心受力构件（7.1.1 / 7.2.1 / 7.4.6）。' +
-      'auto 先按几何判柱/梁，若全部组合弯曲应力均不超过轴向应力的 5% 则自动判为弦杆/支撑并写入 warnings；' +
-      '可在设计组或构件覆盖项用 memberRole 显式指定。',
+    '受力角色：column/beam 按 GB 50017 第 8 章压弯/拉弯；chord/brace 按轴心受力构件（7.1.1 / 7.2.1 / 7.3.1 / 7.4.6）。' +
+      'auto 先按几何判柱/梁，若每个站/组合的弯曲应力均不超过轴向应力的 5% 且至少一组轴力可观，' +
+      '则自动判为弦杆/支撑并写入 warnings；可在设计组或构件覆盖项用 memberRole 显式指定。' +
+      '轴心角色不因表 3.5.1 的 S5 分类短接 7.x 检查。',
+    '7.4.6 未覆盖：跨度≥60m 桁架的受压弦杆/端压杆/直接承受动力荷载的受压腹杆，其长细比不宜大于 120；' +
+      '首版没有跨度/桁架类型数据，chord 统一按 150、brace 按 200（利用率≤50% 可按条注取 200），需另行复核。',
     ...(envelopeCombinationNames.length === 0
       ? []
       : [

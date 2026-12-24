@@ -257,10 +257,13 @@ test('B-14：摘要主指标是构件级通过/失败，判据条数只作次要
     maxDcCombination: 'C2',
   }
   const text = formatSummary(summary)
-  assert.match(text, /构件通过 3866 \/ 共 4277 根（失败 411 根）/, '主指标必须是构件数')
+  assert.match(text, /构件通过 3866 \/ 已检 4277 根（失败 411 根）/, '主指标是构件数，分母=已检')
   assert.match(text, /判据通过 3631371 \/ 失败 51224/)
   assert.match(text, /越界判据 28/)
   assert.match(text, /最大 D\/C 1\.7900/)
+  // 有整根跳过/未检查构件时，分母不能拿 memberCount 冒充已检数。
+  const withUnchecked = formatSummary({ ...summary, memberCount: 100, checkedMemberCount: 90, passedMemberCount: 85, failedMemberCount: 5 })
+  assert.match(withUnchecked, /构件通过 85 \/ 已检 90 根（失败 5 根，未检 10 根）/)
   // 旧服务端没有 failedMemberCount：不得把 failCount（条目数）冒充构件失败数。
   const legacy = formatSummary({ ...summary, failedMemberCount: undefined, failedCheckEntryCount: undefined, passedMemberCount: undefined })
   assert.doesNotMatch(legacy, /构件通过 .*失败 51224 根/)

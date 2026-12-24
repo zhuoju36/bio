@@ -160,12 +160,13 @@ export function testRun(
   inputHash = 'hash-steel-1',
   column: LocalTuple = C1_COLUMN,
   beam: LocalTuple = C1_BEAM,
+  beamC2: LocalTuple = C2_BEAM,
 ): SteelAnalysisRun {
   const result: SolveResult = {
     cases: {},
     combinations: {
       C1: { localEndForces: endForcesTable(column, beam) },
-      C2: { localEndForces: endForcesTable(C2_COLUMN, C2_BEAM) },
+      C2: { localEndForces: endForcesTable(C2_COLUMN, beamC2) },
     },
     provenance: { solverId: 'test', inputHash, elapsedMs: 1, ranAt: new Date(0).toISOString() },
     statuses: {},

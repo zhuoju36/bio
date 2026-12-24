@@ -184,13 +184,28 @@ export async function runSteelDesign(api, options = {}) {
   return { ok: false, message: '钢结构验算失败：范围确认后仍未完成。' }
 }
 
-/** 宿主确认能力：优先 `api.confirm`，其次 `api.ui.confirm`；都没有则不提供。 */
+/**
+ * 宿主确认能力（P155 口径）：优先 `api.ui.confirm`（消息对话框，参数是
+ * `{ id, title, message, confirmLabel, cancelLabel, tone }` 对象），其次保留
+ * 旧宿主 `api.confirm(message)` 兜底；都没有则不提供。
+ *
+ * 不能把字符串直接传给 `api.ui.confirm`：生产宿主要求选项对象，传字符串会
+ * 被当成无效参数，导致全量运行确认框永远不出现（B-13 审计修订）。
+ */
 function confirmOf(api) {
   if (api !== null && typeof api === 'object') {
-    if (typeof api.confirm === 'function') return (message) => api.confirm(message)
     if (api.ui !== null && typeof api.ui === 'object' && typeof api.ui.confirm === 'function') {
-      return (message) => api.ui.confirm(message)
+      return (message) =>
+        api.ui.confirm({
+          id: 'bio-steel.run.allow-large',
+          title: '全量运行确认',
+          message,
+          confirmLabel: '全量运行',
+          cancelLabel: '取消',
+          tone: 'danger',
+        })
     }
+    if (typeof api.confirm === 'function') return (message) => api.confirm(message)
   }
   return null
 }
@@ -904,6 +919,13 @@ export async function openMemberDetailDialog(api, memberId) {
   if (detail.resultReady !== true) {
     content.append(
       el('div', { class: 'bio-steel-note', text: '还没有可用的验算结果：设计输入/截面材料长度仍可查看，但判据与 D/C 需要先运行验算。' }),
+    )
+  } else if (typeof detail.recomputeError === 'string' && detail.recomputeError !== '') {
+    content.append(
+      el('div', {
+        class: 'bio-steel-error',
+        text: `该构件的逐判据明细重算失败：${detail.recomputeError}。整体结果摘要仍有效；请检查当前求解/派生模型状态后重试。`,
+      }),
     )
   } else if (member === null) {
     content.append(

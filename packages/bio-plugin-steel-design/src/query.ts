@@ -225,6 +225,13 @@ export interface SteelMemberDetail {
   readonly skipped: SkippedMember | null
   /** 完整验算流程图 + 实际路径；没有构件结果时为 null。 */
   readonly flow: SteelVerificationFlow | null
+  /**
+   * 单构件详情按需重算失败的原因；`null` = 未尝试或重算成功。
+   *
+   * 与「构件不在结果里 / 被整根跳过」（`member === null` 且 `recomputeError === null`）
+   * 区分：重算失败是服务端/模型状态问题，不是"该构件没有验算结果"。
+   */
+  readonly recomputeError: string | null
 }
 
 /** 视图归一化：未知值按 `filters`（只给元数据，绝不默认拉全量行）。 */

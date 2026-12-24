@@ -242,6 +242,14 @@ export function formatSummary(summary, fallbackMemberCount) {
   }
   const memberCount =
     typeof summary.memberCount === 'number' ? summary.memberCount : fallbackMemberCount ?? '—'
+  // 分母用「有可用判据的构件」（checkedMemberCount），不能拿 memberCount
+  // 冒充——后者含整根跳过/不可判定构件，会把"未检"误算成通过或失败（B-14）。
+  const checkedCount =
+    typeof summary.checkedMemberCount === 'number' ? summary.checkedMemberCount : memberCount
+  const uncheckedCount =
+    typeof memberCount === 'number' && typeof checkedCount === 'number'
+      ? Math.max(0, memberCount - checkedCount)
+      : 0
   const failedMembers =
     typeof summary.failedMemberCount === 'number' ? summary.failedMemberCount : null
   const passedMembers =
@@ -259,7 +267,8 @@ export function formatSummary(summary, fallbackMemberCount) {
   const main =
     failedMembers === null
       ? `构件 ${memberCount}`
-      : `构件通过 ${passedMembers ?? '—'} / 共 ${memberCount} 根（失败 ${failedMembers} 根）`
+      : `构件通过 ${passedMembers ?? '—'} / 已检 ${checkedCount} 根（失败 ${failedMembers} 根` +
+        `${uncheckedCount > 0 ? `，未检 ${uncheckedCount} 根` : ''}）`
   const outOfDomain =
     typeof summary.outOfDomainCount === 'number' && summary.outOfDomainCount > 0
       ? ` · 越界判据 ${summary.outOfDomainCount}`
