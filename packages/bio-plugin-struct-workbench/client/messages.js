@@ -2292,6 +2292,9 @@ export const workbenchMessages = {
     'workbench.case.spec.max-iterations': "迭代上限必须是 ≥ 1 的正整数。",
     'workbench.case.spec.num-modes': "模态阶数必须是 ≥ 1 的正整数。",
     'workbench.case.spec.num-modes-max': "模态阶数不能超过 {max}。",
+    'workbench.case.spec.modal-tolerance': "特征值收敛容差必须为空，或为 > 0 的有限数。",
+    'workbench.case.spec.modal-max-iter': "最大迭代次数必须为空，或为 1–{max} 的整数。",
+    'workbench.case.spec.modal-subspace-extra': "子空间额外维数必须为空，或为 0–{max} 的整数。",
     'workbench.case.spec.buckling-modes': "屈曲阶数必须是 ≥ 1 的正整数。",
     'workbench.case.spec.buckling-modes-max': "屈曲阶数不能超过 {max}。",
     'workbench.case.spec.reference-required': "屈曲必须给参考工况：屈曲因子 = 临界荷载 ÷ 参考工况荷载。",
@@ -2354,7 +2357,11 @@ export const workbenchMessages = {
     'workbench.case.dialog.num-modes': "模态阶数",
     'workbench.case.dialog.mass-source': "质量源",
     'workbench.case.dialog.method': "提取方法",
+    'workbench.case.dialog.modal-tolerance': "特征值收敛容差（留空=1e-10）",
+    'workbench.case.dialog.modal-max-iter': "最大迭代次数（留空=100）",
+    'workbench.case.dialog.modal-subspace-extra': "子空间额外维数（留空=8）",
     'workbench.case.dialog.modal-note': "模态是整体特征值分析：它不按荷载工况给出位移结果。",
+    'workbench.case.dialog.modal-convergence-note': "三项收敛参数留空时使用内核默认；密集模态可把特征值容差放宽到 1e-6~1e-8。",
     'workbench.case.dialog.buckling-modes': "屈曲阶数",
     'workbench.case.dialog.reference': "参考工况",
     'workbench.case.dialog.reference-note': "屈曲因子 = 临界荷载 ÷ 参考工况荷载。参考工况必须是线性静力或非线性静力。",
@@ -5414,6 +5421,9 @@ export const workbenchMessages = {
     'workbench.case.spec.max-iterations': "The iteration cap must be an integer ≥ 1.", // needs-review
     'workbench.case.spec.num-modes': "The mode count must be an integer ≥ 1.", // needs-review
     'workbench.case.spec.num-modes-max': "The mode count cannot exceed {max}.", // needs-review
+    'workbench.case.spec.modal-tolerance': "The eigenvalue convergence tolerance must be blank or a finite number > 0.", // needs-review
+    'workbench.case.spec.modal-max-iter': "The maximum iteration count must be blank or an integer from 1 to {max}.", // needs-review
+    'workbench.case.spec.modal-subspace-extra': "The subspace extra dimension must be blank or an integer from 0 to {max}.", // needs-review
     'workbench.case.spec.buckling-modes': "The buckling mode count must be an integer ≥ 1.", // needs-review
     'workbench.case.spec.buckling-modes-max': "The buckling mode count cannot exceed {max}.", // needs-review
     'workbench.case.spec.reference-required': "Buckling requires a reference case: buckling factor = critical load ÷ load in the reference case.", // needs-review
@@ -5476,7 +5486,11 @@ export const workbenchMessages = {
     'workbench.case.dialog.num-modes': "Mode count", // needs-review
     'workbench.case.dialog.mass-source': "Mass source", // needs-review
     'workbench.case.dialog.method': "Extraction method", // needs-review
+    'workbench.case.dialog.modal-tolerance': "Eigenvalue convergence tolerance (blank=1e-10)", // needs-review
+    'workbench.case.dialog.modal-max-iter': "Maximum iterations (blank=100)", // needs-review
+    'workbench.case.dialog.modal-subspace-extra': "Subspace extra dimension (blank=8)", // needs-review
     'workbench.case.dialog.modal-note': "Modal is a global eigenvalue analysis: it does not produce displacement results per load case.", // needs-review
+    'workbench.case.dialog.modal-convergence-note': "Leave a convergence field blank to use the kernel default; for densely spaced modes the eigenvalue tolerance can be relaxed to 1e-6–1e-8.", // needs-review
     'workbench.case.dialog.buckling-modes': "Buckling mode count", // needs-review
     'workbench.case.dialog.reference': "Reference case", // needs-review
     'workbench.case.dialog.reference-note': "Buckling factor = critical load ÷ load in the reference case. The reference case must be linear-static or nonlinear-static.", // needs-review

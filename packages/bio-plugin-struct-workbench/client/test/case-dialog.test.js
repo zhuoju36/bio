@@ -281,6 +281,87 @@ test('模态：对话框保存原样保留 tolerance / maxIter / subspaceExtra�
   })
 })
 
+test('模态：收敛参数留空恢复内核默认，非法值由界面前置校验拒绝（B-06）', () => {
+  const draft = draftFromCase({
+    name: '模态 6 阶',
+    type: 'modal',
+    spec: {
+      type: 'modal',
+      numModes: 6,
+      method: 'eigen',
+      tolerance: 1e-7,
+      maxIter: 250,
+      subspaceExtra: 12,
+    },
+  })
+  draft.params.modalTolerance = ''
+  draft.params.modalMaxIter = ''
+  draft.params.modalSubspaceExtra = ''
+  assert.deepEqual(buildCaseDefinition(draft).spec, {
+    type: 'modal',
+    numModes: 6,
+    method: 'eigen',
+  })
+
+  const invalid = draftFromCase({
+    name: '模态 6 阶',
+    type: 'modal',
+    spec: {
+      type: 'modal',
+      numModes: 6,
+      method: 'eigen',
+      tolerance: 0,
+      maxIter: 10_001,
+      subspaceExtra: 1_001,
+    },
+  })
+  assert.deepEqual(
+    caseDraftErrors(invalid, v4Document())
+      .map((error) => error.field)
+      .filter((field) => field.startsWith('spec.')),
+    ['spec.tolerance', 'spec.maxIter', 'spec.subspaceExtra'],
+  )
+
+  // 两种类型的 tolerance 语义不同：按打开时的类型回填，切换时不能串用。
+  const nonlinear = draftFromCase({
+    name: '非线性',
+    type: 'nonlinear-static',
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 20,
+      tolerance: 1e-6,
+      maxIterations: 50,
+      loadApplication: 'full',
+    },
+  })
+  assert.equal(nonlinear.params.modalTolerance, '')
+  assert.equal(nonlinear.params.modalMaxIter, '')
+  assert.equal(nonlinear.params.modalSubspaceExtra, '')
+  const modalDraft = draftFromCase({
+    name: '模态',
+    type: 'modal',
+    spec: { type: 'modal', numModes: 6, method: 'eigen', tolerance: 1e-7 },
+  })
+  assert.equal(modalDraft.params.modalTolerance, '1e-7')
+  assert.equal(modalDraft.params.tolerance, '1e-6', '非线性容差不应拿到模态的 1e-7')
+
+  const atLimits = draftFromCase({
+    name: '模态上限',
+    type: 'modal',
+    spec: {
+      type: 'modal',
+      numModes: 6,
+      method: 'eigen',
+      maxIter: 10_000,
+      subspaceExtra: 0,
+    },
+  })
+  assert.equal(atLimits.params.modalMaxIter, '10000')
+  assert.equal(atLimits.params.modalSubspaceExtra, '0')
+  assert.equal(buildCaseDefinition(atLimits).spec.maxIter, 10_000)
+  assert.equal(buildCaseDefinition(atLimits).spec.subspaceExtra, 0)
+})
+
 test('非线性类型（P5.2b）：material 写进 spec，geometric（缺省）不写；旧文档保存逐位不变', () => {
   const material = draftFromCase({
     name: '材料非线性',
@@ -429,7 +510,7 @@ test('对话框：预填文档里的工况，类型参数随类型切换重建',
   assert.equal(maybeClass(record.root, 'case-param-spec-numModes'), undefined)
   assert.match(byClass(record.root, 'case-params-note').textContent, /线性静力没有专属参数/)
 
-  // 切到模态：出现阶数 / 质量源 / 方法。
+  // 切到模态：出现阶数 / 质量源 / 方法 / 收敛参数。
   const typeSelect = byClass(record.root, 'case-type')
   typeSelect.value = 'modal'
   typeSelect.dispatch('change')
@@ -437,6 +518,9 @@ test('对话框：预填文档里的工况，类型参数随类型切换重建',
   // 新 UI 的默认是「默认（材料密度）」：下拉值为空，不写 legacy / 命名源。
   assert.equal(byClass(record.root, 'case-param-spec-massSourceName').value, '')
   assert.equal(byClass(record.root, 'case-param-spec-method').value, 'eigen')
+  assert.equal(byClass(record.root, 'case-param-spec-tolerance').value, '')
+  assert.equal(byClass(record.root, 'case-param-spec-maxIter').value, '')
+  assert.equal(byClass(record.root, 'case-param-spec-subspaceExtra').value, '')
 })
 
 test('对话框：「继续自」下拉只列已存在工况并排除自己，线性静力下单选被禁用', () => {
@@ -551,6 +635,105 @@ test('对话框：模态阶数非法时红框 + 禁用确定；改回正整数�
   numModes.value = '6'
   numModes.dispatch('input')
   assert.equal(byClass(record.footer, 'case-ok').disabled, false)
+})
+
+test('对话框：模态收敛参数可编辑、清空并回写 spec（B-06）', async () => {
+  const document = v4Document()
+  const modal = document.loadCases[2]
+  const withConvergence = {
+    ...modal,
+    spec: {
+      ...modal.spec,
+      tolerance: 1e-7,
+      maxIter: 250,
+      subspaceExtra: 12,
+    },
+  }
+  const doc = createStubDocument()
+  const source = createSource(document)
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, case: withConvergence })
+  const record = host.last()
+
+  const tolerance = byClass(record.root, 'case-param-spec-tolerance')
+  const maxIter = byClass(record.root, 'case-param-spec-maxIter')
+  const subspaceExtra = byClass(record.root, 'case-param-spec-subspaceExtra')
+  assert.equal(Number(tolerance.value), 1e-7)
+  assert.equal(maxIter.value, '250')
+  assert.equal(subspaceExtra.value, '12')
+
+  tolerance.value = '1e-8'
+  tolerance.dispatch('input')
+  maxIter.value = '300'
+  maxIter.dispatch('input')
+  subspaceExtra.value = '16'
+  subspaceExtra.dispatch('input')
+  byClass(record.footer, 'case-ok').dispatch('click')
+  await flush()
+
+  assert.equal(source.calls.saveCase.length, 1)
+  assert.deepEqual(source.calls.saveCase[0].loadCase.spec, {
+    type: 'modal',
+    numModes: 6,
+    massSource: 'dead',
+    method: 'eigen',
+    tolerance: 1e-8,
+    maxIter: 300,
+    subspaceExtra: 16,
+  })
+})
+
+test('对话框：模态收敛参数非法时阻止保存，清空后恢复默认（B-06）', async () => {
+  const document = v4Document()
+  const modal = document.loadCases[2]
+  const withConvergence = {
+    ...modal,
+    spec: { ...modal.spec, tolerance: 1e-7, maxIter: 250, subspaceExtra: 12 },
+  }
+  const doc = createStubDocument()
+  const source = createSource(document)
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, case: withConvergence })
+  const record = host.last()
+  const tolerance = byClass(record.root, 'case-param-spec-tolerance')
+  const maxIter = byClass(record.root, 'case-param-spec-maxIter')
+  const subspaceExtra = byClass(record.root, 'case-param-spec-subspaceExtra')
+
+  tolerance.value = '0'
+  tolerance.dispatch('input')
+  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
+  assert.match(byClass(record.root, 'case-error').textContent, /收敛容差/)
+
+  tolerance.value = '1e-7'
+  tolerance.dispatch('input')
+  maxIter.value = '10001'
+  maxIter.dispatch('input')
+  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
+  assert.match(byClass(record.root, 'case-error').textContent, /最大迭代/)
+
+  maxIter.value = '250'
+  maxIter.dispatch('input')
+  subspaceExtra.value = '1001'
+  subspaceExtra.dispatch('input')
+  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
+  assert.match(byClass(record.root, 'case-error').textContent, /额外维数/)
+
+  maxIter.value = ''
+  maxIter.dispatch('input')
+  subspaceExtra.value = ''
+  subspaceExtra.dispatch('input')
+  tolerance.value = ''
+  tolerance.dispatch('input')
+  assert.equal(byClass(record.footer, 'case-ok').disabled, false)
+  byClass(record.footer, 'case-ok').dispatch('click')
+  await flush()
+  assert.equal(source.calls.saveCase.length, 1)
+  assert.deepEqual(source.calls.saveCase[0].loadCase.spec, {
+    type: 'modal',
+    numModes: 6,
+    massSource: 'dead',
+    method: 'eigen',
+  })
 })
 
 test('对话框：屈曲参考工况可以键入不存在的名字，校验拒绝并给出「不在当前文档中」', async () => {
