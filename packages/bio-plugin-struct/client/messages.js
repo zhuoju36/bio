@@ -713,6 +713,11 @@ export const structMessages = {
     'struct.viewport.view.stress': "应力 / 利用率",
     'struct.viewport.view.none': "原始",
     'struct.viewport.workplane.title': "工作平面上的世界坐标",
+    'struct.viewport.axesToggle': "轴网",
+    'struct.viewport.axesToggle.show': "显示轴网",
+    'struct.viewport.axesToggle.hide': "隐藏轴网",
+    'struct.viewport.axesToggle.shown': "已显示轴网",
+    'struct.viewport.axesToggle.hidden': "已隐藏轴网",
     'struct.viewport.workplane.xz': "世界 XZ（立面）",
     'struct.viewport.workplane.yz': "世界 YZ（侧立面）",
     'struct.viewport.workplane.xy': "世界 XY（Z = {z}）",
@@ -1347,6 +1352,11 @@ export const structMessages = {
     'struct.viewport.view.stress': "Stress / utilization", // needs-review
     'struct.viewport.view.none': "Original", // needs-review
     'struct.viewport.workplane.title': "World coordinates on the work plane", // needs-review
+    'struct.viewport.axesToggle': "Axis grid", // needs-review
+    'struct.viewport.axesToggle.show': "Show axis grid", // needs-review
+    'struct.viewport.axesToggle.hide': "Hide axis grid", // needs-review
+    'struct.viewport.axesToggle.shown': "Axis grid shown", // needs-review
+    'struct.viewport.axesToggle.hidden': "Axis grid hidden", // needs-review
     'struct.viewport.workplane.xz': "World XZ (elevation)", // needs-review
     'struct.viewport.workplane.yz': "World YZ (side elevation)", // needs-review
     'struct.viewport.workplane.xy': "World XY (Z = {z})", // needs-review

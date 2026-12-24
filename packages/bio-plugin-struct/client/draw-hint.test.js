@@ -161,7 +161,7 @@ test('没有底部提示条实例：给出可操作错误（而不是静默把�
 
 /* ─────────────── 源码断言：视口真的把两个实例接上了 ─────────────── */
 
-test('viewport.js：底部行含坐标读数、命令 HUD 与独立 .bio-vhint 实例', () => {
+test('viewport.js：底部行含坐标读数、轴网开关、命令 HUD 与独立 .bio-vhint 实例', () => {
   const source = readFileSync(join(CLIENTS, 'viewport.js'), 'utf8')
 
   // 底部行：与坐标读数同一行、左右各留 12px、8px 间距、在画布之上但可穿透。
@@ -184,7 +184,7 @@ test('viewport.js：底部行含坐标读数、命令 HUD 与独立 .bio-vhint �
 
   // 命令 HUD（.bio-vprompt）也放进底部行，与坐标读数、建模提示条同一行；
   // 它不再自己 absolute 贴在画布顶部。
-  assert.match(source, /bottomRow\.append\(cursorReadout, promptBar, hintHost\)/)
+  assert.match(source, /bottomRow\.append\(cursorReadout, axisToggle, promptBar, hintHost\)/)
   assert.doesNotMatch(source, /top:48px;height:32px;display:none;/)
   assert.match(source, /promptBar\.style\.cssText = 'flex:1 1 auto;min-width:0;display:none;height:32px;'/)
 
@@ -197,6 +197,12 @@ test('viewport.js：底部行含坐标读数、命令 HUD 与独立 .bio-vhint �
   )
   assert.match(source, /cursorReadout\.style\.cssText =\s*'flex:0 0 auto;/)
   assert.match(source, /min-width:9ch;text-align:right;/)
+
+  // 三维视图内的轴网显隐开关：与坐标读数同一底部行，读写 store.showAxes。
+  assert.match(source, /className = 'bio-vaxes-toggle'/)
+  assert.match(source, /bottomRow\.append\(cursorReadout, axisToggle, promptBar, hintHost\)/)
+  assert.match(source, /axisToggle\.setAttribute\('aria-pressed'/)
+  assert.match(source, /store\.setShowAxes\?\.\(next\)/)
 
   // 路由：点画两处落到 drawPromptBar，命令 HUD 仍是另一条通道。
   assert.match(
