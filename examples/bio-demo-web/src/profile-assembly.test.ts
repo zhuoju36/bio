@@ -126,6 +126,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       'bio-plugin-concrete-design',
       'bio-plugin-aluminum-design',
       'bio-plugin-timber-design',
+      'bio-plugin-struct-drawings',
       'bio-plugin-files',
     ])
     for (const id of [

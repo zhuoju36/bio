@@ -173,6 +173,14 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
           client: './client/index.js',
         },
         {
+          id: 'bio-plugin-struct-drawings',
+          entry: '@building-in-one/bio-plugin-struct-drawings',
+          name: '结构制图',
+          trustLevel: 'official',
+          requires: ['bio-plugin-struct-workbench'],
+          client: './client/index.js',
+        },
+        {
           id: 'bio-plugin-files',
           entry: '@building-in-one/bio-plugin-files',
           name: '文件管理器',

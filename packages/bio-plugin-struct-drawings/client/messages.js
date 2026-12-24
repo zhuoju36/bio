@@ -1,0 +1,194 @@
+/**
+ * 结构制图插件的客户端词条（命名空间 `struct-drawings`）。
+ *
+ * 中文是源（与界面设计一致），英文为同义译文。单位符号与图面固定工程文案
+ * （如比例/日期）不在这里翻译——图纸本身固定为中文工程图。
+ */
+
+import { registerCatalog } from '@building-in-one/bio-i18n'
+
+/** 词条：locale → key → 文案。 */
+export const drawingsMessages = {
+  'zh-CN': {
+    'drawings.tab': '绘图',
+    'drawings.command.title': '结构体系构成图…',
+    'drawings.command.hint':
+      '按显式编组分层轴测绘制结构体系构成图（中心线/真实截面外轮廓），导出 A3 SVG/DXF/PNG（只读当前项目，不写文档）',
+    'drawings.group.composition': '体系构成',
+    'drawings.empty.title': '暂无可用绘图命令',
+    'drawings.empty.hint': '当前宿主没有功能区命令 API；结构制图命令可能不可用。',
+
+    'drawings.dialog.title': '结构体系构成图',
+    'drawings.dialog.group-section': '编组（仅显式编组）',
+    'drawings.dialog.group-hint':
+      '默认不选；按勾选顺序自下而上组成 A/B/C… 层序。重叠构件归属层序靠下的编组，不会重复绘制。',
+    'drawings.dialog.group-total': '模型共 {count} 个构件',
+    'drawings.dialog.group-count': '{total} 个构件 · 框架 {frame}',
+    'drawings.dialog.group-nonframe': '跳过 {count} 个非框架',
+    'drawings.dialog.group-disabled': '无框架构件',
+    'drawings.dialog.loading-groups': '正在读取编组…',
+    'drawings.dialog.empty-groups': '当前项目没有显式编组。',
+    'drawings.dialog.empty-frame-groups': '当前项目的显式编组没有框架构件（本版本只绘制框架）。',
+    'drawings.dialog.selected-title': '层序（自下而上）',
+    'drawings.dialog.selected-empty': '未选择编组',
+    'drawings.dialog.selected-hint': '列表自下而上；A 为最下层。上下移动调整层序。',
+    'drawings.dialog.move-up': '上移',
+    'drawings.dialog.move-down': '下移',
+    'drawings.dialog.remove': '移除',
+
+    'drawings.dialog.view-title': '视角与表达',
+    'drawings.dialog.expression': '表达方式',
+    'drawings.dialog.expression.centerline': '中心线',
+    'drawings.dialog.expression.outline': '真实截面外轮廓',
+    'drawings.dialog.expression-hint':
+      '外轮廓按 12 条盒体棱线投影、未消隐；模型没有绕杆轴转角，按水平/竖向局部轴取方。',
+    'drawings.dialog.azimuth': '方位角 (°)',
+    'drawings.dialog.elevation': '俯角 (°)',
+    'drawings.dialog.spacing': '层间间距 (m)',
+    'drawings.dialog.view-hint':
+      '默认方位角 40° 可避开 45° 网格重叠；俯角 35.3° 为正交轴测。层间位移为制图表达，不代表真实标高或安装顺序。',
+    'drawings.dialog.preset.recommended': '推荐 40°',
+    'drawings.dialog.preset.isometric': '等轴测 45°',
+
+    'drawings.dialog.sheet-title': '图面信息',
+    'drawings.dialog.title-label': '图名',
+    'drawings.dialog.number-label': '图号',
+    'drawings.dialog.date-label': '日期',
+    'drawings.dialog.png-dpi': 'PNG 分辨率',
+    'drawings.dialog.drawn-by': '绘制',
+    'drawings.dialog.drawn-by-value': 'BiO 自动生成',
+    'drawings.dialog.sheet-hint':
+      '导出型工具：每次打开读取当前项目，不写项目文档、不保存图定义；编组选择每次默认全部不选。',
+
+    'drawings.dialog.generate': '生成预览',
+    'drawings.dialog.export.dxf': '导出 DXF',
+    'drawings.dialog.export.png': '导出 PNG',
+    'drawings.dialog.export.svg': '导出 SVG',
+    'drawings.dialog.close': '关闭',
+
+    'drawings.dialog.status.loading': '正在读取当前结构项目…',
+    'drawings.dialog.status.ready': '已读取；请选择编组。',
+    'drawings.dialog.status.generating': '正在生成图纸…',
+    'drawings.dialog.status.generated': '预览已生成。',
+    'drawings.dialog.status.stale': '参数已修改，导出时会自动重新生成。',
+    'drawings.dialog.status.exporting-png': '正在生成 PNG（{dpi} dpi）…',
+    'drawings.dialog.status.exported': '已导出 {name}',
+    'drawings.dialog.loading-preview': '正在读取当前结构项目…',
+    'drawings.dialog.empty-preview': '请选择编组并点击「生成预览」。',
+    'drawings.dialog.preview-alt': '结构体系构成图预览',
+
+    'drawings.dialog.error.title': '生成失败',
+    'drawings.dialog.error.no-document':
+      '当前没有打开的结构项目。请先在结构工作台打开或新建项目。',
+    'drawings.dialog.error.no-fetch': '当前运行环境没有 fetch，无法读取结构项目。',
+    'drawings.dialog.error.no-selection': '请至少选择一个编组。',
+    'drawings.dialog.error.no-groups': '当前项目没有显式编组。',
+    'drawings.dialog.error.no-frame-groups': '当前项目的显式编组没有框架构件（本版本只绘制框架）。',
+    'drawings.dialog.error.azimuth': '方位角应在 0–360°。',
+    'drawings.dialog.error.elevation': '俯角应在 0–89°。',
+    'drawings.dialog.error.spacing': '层间间距应在 0–1000 m。',
+    'drawings.dialog.error.no-dialog':
+      '当前宿主没有对话框能力（openDialogShell / openDialog），无法打开结构体系构成图。',
+    'drawings.dialog.error.download': '导出失败：{reason}',
+    'drawings.dialog.error.png': '生成 PNG 失败：{reason}',
+    'drawings.dialog.error.read': '读取当前结构项目失败：{message}',
+    'drawings.dialog.error.document-invalid':
+      '文档格式无法识别（缺少 joints / members / groups）。',
+    'drawings.dialog.diagnostics': '生成提示',
+    'drawings.dialog.summary':
+      '已绘制 {groups} 个编组、{members} 根构件；中心线总长 {length}；跳过非框架 {nonFrame} 根，重叠去重 {duplicates} 根。',
+    'drawings.dialog.busy': '正在处理…',
+  },
+  'en-US': {
+    'drawings.tab': 'Drawings',
+    'drawings.command.title': 'Structural System Composition…',
+    'drawings.command.hint':
+      'Draw an exploded axonometric composition from explicit groups (centerlines or true section outlines) and export A3 SVG/DXF/PNG. Read-only; never writes the project.',
+    'drawings.group.composition': 'Composition',
+    'drawings.empty.title': 'No drawing commands available',
+    'drawings.empty.hint': 'This host has no ribbon command API; the composition command may be unavailable.',
+
+    'drawings.dialog.title': 'Structural System Composition',
+    'drawings.dialog.group-section': 'Groups (explicit only)',
+    'drawings.dialog.group-hint':
+      'Nothing is selected by default. The checked order becomes the bottom-to-top layer order A/B/C… Shared members belong to the lower group and are drawn once.',
+    'drawings.dialog.group-total': '{count} members in the model',
+    'drawings.dialog.group-count': '{total} members · {frame} frame',
+    'drawings.dialog.group-nonframe': '{count} non-frame skipped',
+    'drawings.dialog.group-disabled': 'No frame members',
+    'drawings.dialog.loading-groups': 'Loading groups…',
+    'drawings.dialog.empty-groups': 'This project has no explicit groups.',
+    'drawings.dialog.empty-frame-groups': 'The explicit groups have no frame members (this version draws frames only).',
+    'drawings.dialog.selected-title': 'Layer order (bottom → top)',
+    'drawings.dialog.selected-empty': 'No groups selected',
+    'drawings.dialog.selected-hint': 'The list reads bottom to top; A is the lowest layer. Move up/down to reorder.',
+    'drawings.dialog.move-up': 'Up',
+    'drawings.dialog.move-down': 'Down',
+    'drawings.dialog.remove': 'Remove',
+
+    'drawings.dialog.view-title': 'View and representation',
+    'drawings.dialog.expression': 'Representation',
+    'drawings.dialog.expression.centerline': 'Centerlines',
+    'drawings.dialog.expression.outline': 'True section outlines',
+    'drawings.dialog.expression-hint':
+      'Outlines project 12 box edges with no hidden-line removal. The model has no twist angle, so local horizontal/vertical axes are used.',
+    'drawings.dialog.azimuth': 'Azimuth (°)',
+    'drawings.dialog.elevation': 'Elevation (°)',
+    'drawings.dialog.spacing': 'Layer spacing (m)',
+    'drawings.dialog.view-hint':
+      'The default 40° azimuth avoids the 45° grid overlap; 35.3° elevation gives an axonometric view. Exploded spacing is a drafting convention, not real elevation or erection order.',
+    'drawings.dialog.preset.recommended': 'Recommended 40°',
+    'drawings.dialog.preset.isometric': 'Isometric 45°',
+
+    'drawings.dialog.sheet-title': 'Sheet information',
+    'drawings.dialog.title-label': 'Drawing title',
+    'drawings.dialog.number-label': 'Drawing no.',
+    'drawings.dialog.date-label': 'Date',
+    'drawings.dialog.png-dpi': 'PNG resolution',
+    'drawings.dialog.drawn-by': 'Drawn by',
+    'drawings.dialog.drawn-by-value': 'Auto-generated by BiO',
+    'drawings.dialog.sheet-hint':
+      'Export-only tool: each open reads the current project, never writes document fields and does not store drawing definitions. Group selection starts empty every time.',
+
+    'drawings.dialog.generate': 'Generate preview',
+    'drawings.dialog.export.dxf': 'Export DXF',
+    'drawings.dialog.export.png': 'Export PNG',
+    'drawings.dialog.export.svg': 'Export SVG',
+    'drawings.dialog.close': 'Close',
+
+    'drawings.dialog.status.loading': 'Loading the current structural project…',
+    'drawings.dialog.status.ready': 'Loaded. Select groups to draw.',
+    'drawings.dialog.status.generating': 'Generating drawing…',
+    'drawings.dialog.status.generated': 'Preview generated.',
+    'drawings.dialog.status.stale': 'Parameters changed; export will regenerate automatically.',
+    'drawings.dialog.status.exporting-png': 'Generating PNG ({dpi} dpi)…',
+    'drawings.dialog.status.exported': 'Exported {name}',
+    'drawings.dialog.loading-preview': 'Loading the current structural project…',
+    'drawings.dialog.empty-preview': 'Select groups and click “Generate preview”.',
+    'drawings.dialog.preview-alt': 'Structural system composition preview',
+
+    'drawings.dialog.error.title': 'Generation failed',
+    'drawings.dialog.error.no-document':
+      'No structural project is open. Open or create one in the structural workbench first.',
+    'drawings.dialog.error.no-fetch': 'This environment has no fetch; the project cannot be read.',
+    'drawings.dialog.error.no-selection': 'Select at least one group.',
+    'drawings.dialog.error.no-groups': 'This project has no explicit groups.',
+    'drawings.dialog.error.no-frame-groups': 'The explicit groups have no frame members (this version draws frames only).',
+    'drawings.dialog.error.azimuth': 'Azimuth must be between 0° and 360°.',
+    'drawings.dialog.error.elevation': 'Elevation must be between 0° and 89°.',
+    'drawings.dialog.error.spacing': 'Layer spacing must be between 0 and 1000 m.',
+    'drawings.dialog.error.no-dialog':
+      'This host has no dialog API (openDialogShell / openDialog); the composition window cannot open.',
+    'drawings.dialog.error.download': 'Export failed: {reason}',
+    'drawings.dialog.error.png': 'PNG generation failed: {reason}',
+    'drawings.dialog.error.read': 'Failed to read the structural project: {message}',
+    'drawings.dialog.error.document-invalid':
+      'Unrecognized document shape (missing joints / members / groups).',
+    'drawings.dialog.diagnostics': 'Generation notes',
+    'drawings.dialog.summary':
+      'Drew {groups} groups and {members} members; centerline length {length}; skipped {nonFrame} non-frame, removed {duplicates} overlapping members.',
+    'drawings.dialog.busy': 'Working…',
+  },
+}
+
+registerCatalog('struct-drawings', drawingsMessages)

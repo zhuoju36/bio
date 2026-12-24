@@ -86,6 +86,7 @@
     "@building-in-one/bio-plugin-site": "workspace:*",
     "@building-in-one/bio-plugin-steel-design": "workspace:*",
     "@building-in-one/bio-plugin-struct": "workspace:*",
+    "@building-in-one/bio-plugin-struct-drawings": "workspace:*",
     "@building-in-one/bio-plugin-struct-tools": "workspace:*",
     "@building-in-one/bio-plugin-sunlight": "workspace:*",
     "@building-in-one/bio-plugin-timber-design": "workspace:*",

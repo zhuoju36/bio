@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import plugin, {
+  DRAWINGS_COMMAND_IDS,
+  DRAWINGS_TAB,
+  DRAWINGS_TAB_ID,
+  PLUGIN_ID,
+  createDrawingsCommands,
+} from '../index.js'
+
+function createFakeApi() {
+  const tabs = []
+  const commands = []
+  const notifications = []
+  const disposed = []
+  const api = {
+    notify(message, kind) {
+      notifications.push({ message, kind })
+    },
+    registerRibbonTab(tab) {
+      tabs.push(tab)
+      return () => {
+        disposed.push(`tab:${tab.id}`)
+      }
+    },
+    registerRibbonCommand(command) {
+      commands.push(command)
+      return () => {
+        disposed.push(`command:${command.id}`)
+      }
+    },
+  }
+  return { api, tabs, commands, notifications, disposed }
+}
+
+test('装配：注册「绘图」Ribbon 页签（不与既有页签冲突）与结构体系构成图命令', () => {
+  assert.equal(PLUGIN_ID, 'bio-plugin-struct-drawings')
+  assert.equal(DRAWINGS_TAB_ID, 'drawings')
+  assert.equal(DRAWINGS_TAB.id, 'drawings')
+  assert.equal(DRAWINGS_TAB.title(), '绘图')
+  assert.equal(typeof DRAWINGS_TAB.empty.title, 'function')
+  assert.equal(typeof DRAWINGS_TAB.empty.hint, 'function')
+  assert.equal(DRAWINGS_TAB.order, 94)
+  for (const taken of [91, 92, 93, 95]) {
+    assert.notEqual(DRAWINGS_TAB.order, taken, `页签 order 不能复用既有 ${taken}`)
+  }
+
+  const harness = createFakeApi()
+  const dispose = plugin.apply(harness.api)
+  assert.equal(typeof dispose, 'function')
+  assert.equal(harness.tabs.length, 1)
+  assert.equal(harness.tabs[0].id, 'drawings')
+  assert.equal(harness.commands.length, 1)
+  const command = harness.commands[0]
+  assert.equal(command.id, DRAWINGS_COMMAND_IDS.systemComposition)
+  assert.equal(command.id, 'drawings.system-composition')
+  assert.equal(command.tab, 'drawings')
+  assert.equal(command.group, 'drawings-composition')
+  assert.equal(command.groupLabel(), '体系构成')
+  assert.match(command.title(), /结构体系构成图/)
+  assert.equal(typeof command.hint, 'string')
+  assert.equal(typeof command.run, 'function')
+
+  // 没有对话框能力的宿主：命令给出可读提示，不抛异常。
+  command.run()
+  assert.equal(harness.notifications.length, 1)
+  assert.match(harness.notifications[0].message, /没有对话框能力/)
+  assert.equal(harness.notifications[0].kind, 'error')
+
+  dispose()
+  assert.deepEqual(harness.disposed, ['command:drawings.system-composition', 'tab:drawings'])
+})
+
+test('旧宿主：没有功能区 API 时各给一次可读提示，不抛异常', () => {
+  const notifications = []
+  const api = {
+    notify(message, kind) {
+      notifications.push({ message, kind })
+    },
+  }
+  const dispose = plugin.apply(api)
+  assert.equal(typeof dispose, 'function')
+  assert.equal(notifications.length, 2)
+  assert.ok(notifications.every((item) => item.kind === 'warn'))
+  assert.match(notifications[0].message, /registerRibbonTab/)
+  assert.match(notifications[1].message, /registerRibbonCommand/)
+  dispose()
+
+  assert.throws(() => plugin.apply(null), /facade must be an object/)
+})
+
+test('createDrawingsCommands：命令描述符是稳定对象，run 可由测试读取', () => {
+  const commands = createDrawingsCommands({ notify() {} })
+  assert.equal(commands.length, 1)
+  assert.equal(commands[0].order, 10)
+  assert.equal(commands[0].size, 'small')
+  assert.equal(commands[0].groupLabel(), '体系构成')
+  assert.equal(typeof commands[0].run, 'function')
+})
