@@ -511,7 +511,7 @@ test('B-09 IR 校验：组合级 RSA 合成规则与来源方向在同一套判�
     ruleCodesOf(
       withCases([
         { name: '正交', kind: 'linear-add', factors: { 反应谱: 1, 反应谱Y: 1 }, responseSpectrumRule: 'srss' },
-        { name: '双向', kind: 'linear-add', factors: { 反应谱: 1.4, 反应谱Y: 1.19 }, responseSpectrumRule: 'srss-0.85' },
+        { name: '双向', kind: 'linear-add', factors: { 反应谱: 1.4, 反应谱Y: 1.4 }, responseSpectrumRule: 'srss-0.85' },
       ]),
     ),
     [],
@@ -537,6 +537,28 @@ test('B-09 IR 校验：组合级 RSA 合成规则与来源方向在同一套判�
     { name: '静力', kind: 'linear-add', factors: { 恒载: 1 }, responseSpectrumRule: 'srss' },
   ]
   assert.ok(ruleCodesOf(noRsa).includes('combination-response-spectrum-rule-without-response-spectrum'))
+  const preReduced = withCases([
+    { name: '预折减', kind: 'linear-add', factors: { 反应谱: 1.4, 反应谱Y: 1.19 }, responseSpectrumRule: 'srss-0.85' },
+  ])
+  assert.ok(ruleCodesOf(preReduced).includes('combination-response-spectrum-rule-factor-pair'))
+})
+
+test('B-09 IR 校验：组合规范类别枚举与文档层对齐（频遇合法、未知拒绝）', () => {
+  const valid = mutable(validModel())
+  valid.combinations = [
+    { name: '频遇', kind: 'linear-add', category: 'frequent', factors: { 恒载: 1 } },
+    { name: '未知类别', kind: 'linear-add', category: 'ultimate' as never, factors: { 恒载: 1 } },
+  ]
+  const codesOf = codes(validateAnalysisModel(valid, types()).issues)
+  assert.ok(codesOf.includes('combination-category-unknown'), JSON.stringify(codesOf))
+  assert.equal(
+    validateAnalysisModel(
+      { ...valid, combinations: valid.combinations.filter((item) => item.name === '频遇') },
+      types(),
+    ).issues.some((issue) => issue.code === 'combination-category-unknown'),
+    false,
+    'frequent 是合法类别，不能误报',
+  )
 })
 
 test('组合的 factors 不是对象时报问题而不是抛 TypeError', () => {

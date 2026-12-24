@@ -1137,7 +1137,7 @@ test('B-09 组合：responseSpectrumRule 与 frequent 类别经工作台保存 /
       kind: 'linear-add',
       category: 'frequent',
       responseSpectrumRule: 'srss-0.85',
-      factors: { 谱X: 1.4, 谱Y: 1.19 },
+      factors: { 谱X: 1.4, 谱Y: 1.4 },
     },
   })
   assert.deepEqual(created, { ok: true, action: 'create', combinationName: '双向地震' })
@@ -1153,7 +1153,7 @@ test('B-09 组合：responseSpectrumRule 与 frequent 类别经工作台保存 /
       kind: 'linear-add',
       category: 'frequent',
       responseSpectrumRule: 'srss',
-      factors: { 谱X: 1.4, 谱Y: 1.19 },
+      factors: { 谱X: 1.4, 谱Y: 1.4 },
     },
   })
   assert.equal(updated.ok, true)
@@ -1174,13 +1174,28 @@ test('B-09 组合：responseSpectrumRule 与 frequent 类别经工作台保存 /
     assert.equal(badShape.error.field, 'combination.responseSpectrumRule')
   }
 
+  const preReduced = combinationRequest(service, {
+    action: 'create',
+    combination: {
+      name: '预折减',
+      kind: 'linear-add',
+      responseSpectrumRule: 'srss-0.85',
+      factors: { 谱X: 1.4, 谱Y: 1.19 },
+    },
+  })
+  assert.equal(preReduced.ok, false)
+  if (!preReduced.ok) {
+    assert.equal(preReduced.error.code, 'combination-invalid')
+    assert.match(preReduced.error.message, /同一基准系数|不要先把 0\.85 乘进 factors/)
+  }
+
   const badPair = combinationRequest(service, {
     action: 'create',
     combination: {
       name: '同向双向',
       kind: 'linear-add',
       responseSpectrumRule: 'srss-0.85',
-      factors: { 谱X: 1.4, 谱X2: 1.19 },
+      factors: { 谱X: 1.4, 谱X2: 1.4 },
     },
   })
   // 两个来源都是 X 向：0.85 要求一个 X、一个 Y，不能同向。

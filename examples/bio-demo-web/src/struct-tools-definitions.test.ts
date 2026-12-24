@@ -921,7 +921,7 @@ test('B-09 组合工具：schema 带 frequent 与 responseSpectrumRule；可保�
     kind: 'linear-add',
     category: 'frequent',
     responseSpectrumRule: 'srss-0.85',
-    factors: { 谱X: 1.4, 谱Y: 1.19 },
+    factors: { 谱X: 1.4, 谱Y: 1.4 },
   })
   assert.equal(created.ok, true)
   if (!created.ok) return
@@ -957,6 +957,16 @@ test('B-09 组合工具：schema 带 frequent 与 responseSpectrumRule；可保�
   })
   assert.equal(sameDirection.ok, false)
   if (!sameDirection.ok) assert.match(sameDirection.error, /不能同向|一个 X 向、一个 Y 向/)
+
+  // 1.19 已含 0.85，会让规则再乘一次：必须拒绝并提示 factors 未折减。
+  const preReduced = await call(harness, 'struct.add_combination', {
+    name: '预折减',
+    kind: 'linear-add',
+    responseSpectrumRule: 'srss-0.85',
+    factors: { 谱X: 1.4, 谱Y: 1.19 },
+  })
+  assert.equal(preReduced.ok, false)
+  if (!preReduced.ok) assert.match(preReduced.error, /同一基准系数|不要先把 0\.85 乘进 factors/)
 })
 
 test('组合：非法 kind / 空 factors / 悬空工况引用被拒绝，不记历史', async () => {

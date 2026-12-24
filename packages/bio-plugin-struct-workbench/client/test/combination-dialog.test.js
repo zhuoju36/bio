@@ -314,7 +314,7 @@ test('B-09：responseSpectrumRule / frequent 写入组合定义并保存；0.85 
     responseSpectrumRule: 'srss-0.85',
     factors: [
       { caseName: '谱X', factor: '1.4' },
-      { caseName: '谱Y', factor: '1.19' },
+      { caseName: '谱Y', factor: '1.4' },
     ],
   })
   assert.ok(
@@ -331,7 +331,7 @@ test('B-09：responseSpectrumRule / frequent 写入组合定义并保存；0.85 
     kind: 'linear-add',
     category: 'frequent',
     responseSpectrumRule: 'srss-0.85',
-    factors: { 谱X: 1.4, 谱Y: 1.19 },
+    factors: { 谱X: 1.4, 谱Y: 1.4 },
   })
 
   // 多方向 RSA 工况（combined 是 L1 幅值和）不能冒充 srss / 0.85 的来源。
@@ -352,7 +352,7 @@ test('B-09：responseSpectrumRule / frequent 写入组合定义并保存；0.85 
     responseSpectrumRule: 'srss-0.85',
     factors: [
       { caseName: '谱X', factor: '1.4' },
-      { caseName: '谱X2', factor: '1.19' },
+      { caseName: '谱X2', factor: '1.4' },
     ],
   })
   assert.match(
@@ -360,6 +360,21 @@ test('B-09：responseSpectrumRule / frequent 写入组合定义并保存；0.85 
       (error) => error.field === 'responseSpectrumRule',
     )?.message ?? '',
     /不能同向|一个 X/,
+  )
+  const preReduced = blankCombinationDraft({
+    name: '预折减',
+    kind: 'linear-add',
+    responseSpectrumRule: 'srss-0.85',
+    factors: [
+      { caseName: '谱X', factor: '1.4' },
+      { caseName: '谱Y', factor: '1.19' },
+    ],
+  })
+  assert.match(
+    combinationDraftErrors(preReduced, document).find(
+      (error) => error.field === 'responseSpectrumRule',
+    )?.message ?? '',
+    /同一基准系数|不要写成 1\.4 \/ 1\.19/,
   )
   const noRsa = blankCombinationDraft({
     name: '纯静力',
@@ -398,7 +413,7 @@ test('B-09：responseSpectrumRule / frequent 写入组合定义并保存；0.85 
   ySelect.value = '谱Y'
   ySelect.dispatch('change')
   const yFactor = byClass(record.root, 'combination-factor-value-1')
-  yFactor.value = '1.19'
+  yFactor.value = '1.4'
   yFactor.dispatch('input')
   byClass(record.footer, 'combination-ok').dispatch('click')
   await flush()
@@ -409,7 +424,7 @@ test('B-09：responseSpectrumRule / frequent 写入组合定义并保存；0.85 
       kind: 'linear-add',
       category: 'frequent',
       responseSpectrumRule: 'srss-0.85',
-      factors: { 谱X: 1.4, 谱Y: 1.19 },
+      factors: { 谱X: 1.4, 谱Y: 1.4 },
     },
   })
 })

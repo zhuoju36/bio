@@ -133,13 +133,19 @@
   缺省 = 未分类（不猜 `other`），`clearCategory:true` 可清回未分类。
 - `responseSpectrumRule` 是可选**组合级 RSA 合成规则**（仅含 RSA 来源的 `linear-add` 组合）：
   `linear-sum-abs`（缺省，`R = Σ|fᵢ|·aᵢ`，保持既有 L1 行为）、`srss`（`R = √Σ(|fᵢ|·aᵢ)²`，
-  每个 RSA 来源必须只含一个方向）或 `srss-0.85`（双向 0.85 SRSS：恰好两个 RSA 来源，
-  一个 X 向、一个 Y 向，`R = max(√(A²+(0.85B)²), √(B²+(0.85A)²))`）。
+  每个 RSA 来源必须只含一个方向；两个方向的权重按用户给的 factors 原样使用）或
+  `srss-0.85`（双向 0.85 SRSS：恰好两个 RSA 来源，一个 X 向、一个 Y 向）。
+  对 `srss-0.85`，`A=|f_x|·a_x`、`B=|f_y|·a_y`，`R = max(√(A²+(0.85B)²), √(B²+(0.85A)²))`。
+  **`factors` 是未折减的方向幅值，0.85 由规则自身施加；两个水平方向必须使用同一基准系数**
+  （基准 1.4 应写 `{X:1.4, Y:1.4}`，不要先把 0.85 乘进去写成 `{X:1.4, Y:1.19}`——后者会被
+  规则再乘一次 0.85，被显式拒绝）。
   规则只作用于 RSA 幅值半径 `R`，静力 `S` 仍线性叠加并形成 `S ± R` min/max 包络；
   静力组合 / 非 `linear-add` 写该字段是 error。`clearResponseSpectrumRule:true` 可清回缺省。
   多方向 RSA 工况的 `combined` 是 L1 幅值和，不能冒充双向 SRSS：请把方向拆成独立 RSA 工况
-  （每工况一个方向）再做 `srss` / `srss-0.85`。
-- `factors` 是“工况名 → 系数”，至少一项；系数必须有限且非零（0 会在结果里静默消失）。
+  （每工况一个方向）再做 `srss` / `srss-0.85`。对需要方向的 `srss` / `srss-0.85`，来源方向取自
+  文档 `spec.directions`；运行时同时核对结果的 `byDirection` 与 `directionalFactors`，两者不一致
+  （含 `byDirection` 不完整）时显式拒绝，两者都缺失的旧结果会报 direction-unknown，均需重新求解
+  该 RSA 工况，不能靠猜方向继续组合。缺省 L1 组合不要求方向元数据。
 - `factors` 是“工况名 → 系数”，至少一项；系数必须有限且非零（0 会在结果里静默消失）。
   `linear-add` 引用非线性 / 时程工况是 error（要用 `continuesFrom` 串联）；`srss` 只对模态 / 反应谱有意义。
 - 组合按名字识别，允许改名（旧结果按名字失效）；没有别的实体引用组合，因此删除无引用守卫。

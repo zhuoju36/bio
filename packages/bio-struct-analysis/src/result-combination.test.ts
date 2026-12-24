@@ -187,11 +187,16 @@ function spectrumOutcome(overrides: {
   readonly combined?: readonly number[]
   readonly amplitude?: SpectrumAmplitude
   readonly directions?: readonly (0 | 1 | 2)[]
+  readonly byDirectionDirs?: readonly (0 | 1 | 2)[]
   readonly useByDirection?: boolean
 } = {}): SpectrumOutcome {
   const directions = overrides.directions ?? [0]
   const directionalFactors = directions.map((dir) => ({ dir, factor: 1 as const }))
-  const byDirection = directions.map((dir) => ({ dir }) as unknown as SpectrumOutcome['byDirection'][number])
+  const byDirectionDirs =
+    overrides.byDirectionDirs ?? (overrides.useByDirection === true ? directions : [])
+  const byDirection = byDirectionDirs.map(
+    (dir) => ({ dir }) as unknown as SpectrumOutcome['byDirection'][number],
+  )
   return {
     method: 'SRSS',
     dampingRatio: 0.05,
@@ -199,7 +204,7 @@ function spectrumOutcome(overrides: {
     massRatioByDir: [1, 0, 0],
     targetMassRatio: 0.9,
     periodRange: { min: 1, max: 1 },
-    byDirection: overrides.useByDirection === true ? byDirection : [],
+    byDirection,
     combined: Float64Array.from(overrides.combined ?? [0]),
     directionalFactors,
     warnings: [],
@@ -423,7 +428,8 @@ test('B-09 数学：同一对 X/Y 来源下 L1 / SRSS / 双向 0.85 的半径不
     reactions: Float64Array.from(values),
     omissions: [],
   })
-  // 组合系数：f_x = 2（幅值 3/4/0），f_y = -0.5（幅值 4/3/8）→ A=[6,8,0], B=[2,1.5,4]。
+  // 组合系数：两个方向同一基准 |f| = 2（符号不同不影响包络）；
+  // 幅值 X=3/4/0、Y=4/3/8 → A=[6,8,0]、B=[8,6,16]。
   const spectra = {
     谱X: spectrumOutcome({ combined: [3, 4, 0], directions: [0], amplitude: amplitude([3, 4, 0]) }),
     谱Y: spectrumOutcome({ combined: [4, 3, 8], directions: [1], amplitude: amplitude([4, 3, 8]) }),
@@ -433,22 +439,22 @@ test('B-09 数学：同一对 X/Y 来源下 L1 / SRSS / 双向 0.85 的半径不
     reactions: Float64Array.from([10, 20, 30]),
     localEndForces: amplitudeTable([10, 20, 30]),
   }
-  const factors = { 恒载: 1.2, 谱X: 2, 谱Y: -0.5 }
+  const factors = { 恒载: 1.2, 谱X: 2, 谱Y: -2 }
   const run = (responseSpectrumRule?: 'linear-sum-abs' | 'srss' | 'srss-0.85') =>
     combineCaseResultsWithResponseSpectrum(
       { name: '地震', kind: 'linear-add', factors, ...(responseSpectrumRule === undefined ? {} : { responseSpectrumRule }) },
       { staticResults: { 恒载: staticResult }, spectra },
     )
-  // S = 1.2×[10,20,30] = [12,24,36]；A+B = [8,9.5,4]（L1 半径）。
+  // S = 1.2×[10,20,30] = [12,24,36]；A+B = [14,14,16]（L1 半径）。
   const l1 = run()
-  assert.deepEqual(Array.from(l1.min.displacements ?? []), [4, 14.5, 32])
-  assert.deepEqual(Array.from(l1.max.displacements ?? []), [20, 33.5, 40])
+  assert.deepEqual(Array.from(l1.min.displacements ?? []), [-2, 10, 20])
+  assert.deepEqual(Array.from(l1.max.displacements ?? []), [26, 38, 52])
   // 显式 linear-sum-abs 与缺省逐位一致。
   assert.deepEqual(run('linear-sum-abs'), l1)
 
-  // SRSS 半径：√(A²+B²) = [√40, √66.25, 4]。
+  // SRSS 半径：√(A²+B²) = [10, 10, 16]。
   const srss = run('srss')
-  const srssRadius = [Math.sqrt(40), Math.sqrt(66.25), 4]
+  const srssRadius = [10, 10, 16]
   close(srss.max.displacements?.[0], 12 + srssRadius[0]!, 1e-12, 'srss 位移 0')
   close(srss.max.displacements?.[1], 24 + srssRadius[1]!, 1e-12, 'srss 位移 1')
   close(srss.max.displacements?.[2], 36 + srssRadius[2]!, 1e-12, 'srss 位移 2')
@@ -456,11 +462,12 @@ test('B-09 数学：同一对 X/Y 来源下 L1 / SRSS / 双向 0.85 的半径不
   close(srss.max.reactions?.[0], 12 + srssRadius[0]!, 1e-12, 'srss 反力 0')
   close(srss.max.localEndForces?.values[1], 24 + srssRadius[1]!, 1e-12, 'srss 端力 1')
 
-  // 0.85 半径：max(√(A²+(0.85B)²), √(B²+(0.85A)²))。
+  // 0.85 半径：max(√(A²+(0.85B)²), √(B²+(0.85A)²))，
+  // factors 是未折减的基准系数，0.85 由规则自身施加。
   const expected85 = [
-    Math.max(Math.sqrt(6 * 6 + (0.85 * 2) ** 2), Math.sqrt(2 * 2 + (0.85 * 6) ** 2)),
-    Math.max(Math.sqrt(8 * 8 + (0.85 * 1.5) ** 2), Math.sqrt(1.5 * 1.5 + (0.85 * 8) ** 2)),
-    Math.max(Math.sqrt((0.85 * 4) ** 2), Math.sqrt(4 * 4)),
+    Math.max(Math.sqrt(6 * 6 + (0.85 * 8) ** 2), Math.sqrt(8 * 8 + (0.85 * 6) ** 2)),
+    Math.max(Math.sqrt(8 * 8 + (0.85 * 6) ** 2), Math.sqrt(6 * 6 + (0.85 * 8) ** 2)),
+    Math.max(Math.sqrt((0.85 * 16) ** 2), Math.sqrt(16 * 16)),
   ]
   const bidi = run('srss-0.85')
   for (let index = 0; index < expected85.length; index++) {
@@ -476,6 +483,32 @@ test('B-09 数学：同一对 X/Y 来源下 L1 / SRSS / 双向 0.85 的半径不
   // 三种规则结果互不相等（L1 ≠ SRSS ≠ 0.85）：srss-0.85 必须真的按规范取大者。
   assert.notDeepEqual(bidi.max.displacements, l1.max.displacements)
   assert.notDeepEqual(bidi.max.displacements, srss.max.displacements)
+})
+
+test('B-09 数学：srss-0.85 的 factors 是未折减基准；{1.4,1.4} 精确值，1.4/1.19 被拒绝', () => {
+  const amplitude = (values: readonly number[]) => ({
+    reactions: Float64Array.from(values),
+    omissions: [],
+  })
+  const x = spectrumOutcome({ combined: [1, 2], directions: [0], amplitude: amplitude([1, 2]) })
+  const y = spectrumOutcome({ combined: [1, 2], directions: [1], amplitude: amplitude([1, 2]) })
+  const combine = (factors: Record<string, number>) =>
+    combineCaseResultsWithResponseSpectrum(
+      { name: '双向', kind: 'linear-add', factors, responseSpectrumRule: 'srss-0.85' },
+      { staticResults: {}, spectra: { X: x, Y: y } },
+    )
+
+  // A = B = 1.4×[1,2]；R = A·√(1+0.85²)（0.85 只在规则里施加一次）。
+  const scale = 1.4 * Math.sqrt(1 + 0.85 ** 2)
+  const envelope = combine({ X: 1.4, Y: 1.4 })
+  close(envelope.max.displacements?.[0], scale, 1e-12, '1.4/1.4 位移 0')
+  close(envelope.max.displacements?.[1], 2 * scale, 1e-12, '1.4/1.4 位移 1')
+  close(envelope.max.reactions?.[0], scale, 1e-12, '1.4/1.4 反力 0')
+  // 1.4/1.19（1.19 已含 0.85）会让规则再乘一次 0.85，显式拒绝并提示写法。
+  assert.throws(
+    () => combine({ X: 1.4, Y: 1.19 }),
+    /同一基准系数|不要先把 0\.85 乘进 factors/,
+  )
 })
 
 test('B-09 数学：单向 RSA 时 SRSS 与 L1 相同；byDirection 也可判定方向', () => {
@@ -538,6 +571,36 @@ test('B-09 校验：非法规则 / 非 linear-add / 无 RSA / 0.85 来源与方�
   assert.throws(() => combine('srss-0.85', { X: 1, X2: 1, Y: 1 }, { X: x, X2: x, Y: y }), /恰好两个 RSA 来源/)
   assert.throws(() => combine('srss-0.85', { X: 1, X2: 1 }, { X: x, X2: x }), /不能同向|一个 X 向、一个 Y 向/)
   assert.throws(() => combine('srss-0.85', { X: 1, Z: 1 }, { X: x, Z: z }), /只允许一个 X 向与一个 Y 向|水平/)
+  // 0.85 的两方向必须取同一基准系数（不要先把 0.85 乘进 factors）。
+  assert.throws(
+    () => combine('srss-0.85', { X: 1.4, Y: 1.19 }, { X: x, Y: y }),
+    /同一基准系数|不要先把 0\.85 乘进 factors/,
+  )
+  // 旧结果两份方向元数据都缺失：direction-unknown（提示重算）。
+  const noDirection = spectrumOutcome({ combined: [1], directions: [] })
+  assert.throws(
+    () => combine('srss', { N: 1 }, { N: noDirection }),
+    /缺少可判定的方向信息|重新求解/,
+  )
+  // 两份方向元数据不一致：显式拒绝，不静默取其中一个。
+  const inconsistent = spectrumOutcome({
+    combined: [1],
+    directions: [0, 1],
+    byDirectionDirs: [0],
+  })
+  assert.throws(
+    () => combine('srss', { I: 1 }, { I: inconsistent }),
+    /方向信息不一致|重新求解/,
+  )
+  // 方向元数据不一致时，即使缺省 L1 规则也显式拒绝（不静默取一份）。
+  assert.throws(
+    () =>
+      combineCaseResultsWithResponseSpectrum(
+        { name: '缺省 L1', kind: 'linear-add', factors: { I: 1 } },
+        { staticResults: {}, spectra: { I: inconsistent } },
+      ),
+    /方向信息不一致|重新求解/,
+  )
 })
 
 test('B-09 runs：srss / 0.85 下缺反力/端力仍整量省略并写 omissions（不按 0 补）', () => {

@@ -313,7 +313,11 @@ export function combinationDraftErrors(draft, document, options = {}) {
       const referenced = known.get(caseName)
       if (referenced?.type === 'response-spectrum') {
         seenRsa.add(caseName)
-        rsaCases.push({ caseName, directions: caseDirections(referenced) })
+        rsaCases.push({
+          caseName,
+          directions: caseDirections(referenced),
+          factor: numberFromText(row?.factor),
+        })
       }
     }
     if (rsaCases.length === 0) {
@@ -352,6 +356,27 @@ export function combinationDraftErrors(draft, document, options = {}) {
               push(
                 'responseSpectrumRule',
                 t('workbench.combination.rule-direction-pair'),
+              )
+            }
+          }
+          // factors 是未折减基准系数：两个方向必须同一基准，不能先把 0.85 乘进
+          // 其中一个方向（1.4 / 1.19 会被规则再乘一次 0.85）。
+          const factorPair = rsaCases.map((rsaCase) => rsaCase.factor)
+          if (
+            factorPair.length === 2 &&
+            factorPair.every((value) => typeof value === 'number' && Number.isFinite(value))
+          ) {
+            const [first, second] = factorPair
+            if (
+              Math.abs(Math.abs(first) - Math.abs(second)) >
+              1e-12 * Math.max(1, Math.abs(first), Math.abs(second))
+            ) {
+              push(
+                'responseSpectrumRule',
+                t('workbench.combination.rule-factor-pair', {
+                  first: String(Math.abs(first)),
+                  second: String(Math.abs(second)),
+                }),
               )
             }
           }
@@ -498,6 +523,7 @@ export function openCombinationDialog(api, options = {}) {
     }).element,
     kit.field({
       label: t('workbench.combination.dialog.rule'),
+      hint: t('workbench.combination.rule.hint'),
       control: responseSpectrumRuleSelect,
       row: true,
     }).element,

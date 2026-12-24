@@ -15,6 +15,8 @@ import {
 /** 一个被组合引用的 RSA 来源及其方向（0=X / 1=Y / 2=Z）。 */
 export interface ResponseSpectrumRuleSource {
   readonly name: string
+  /** 组合对该来源的方向系数（未折减的基准系数；0.85 由规则自身施加，不要先乘入）。 */
+  readonly factor?: number
   /**
    * 该来源包含的方向。
    *
@@ -186,6 +188,30 @@ export function responseSpectrumRuleIssues(
             `${label} 使用 srss-0.85（双向 0.85 SRSS），但两个 RSA 来源都是 ` +
             `${DIR_LABELS[dirs[0] ?? 0]} 向：必须一个 X 向、一个 Y 向，不能同向。` +
             '请把另一水平方向也建成独立 RSA 工况，并让组合只引用这两条。',
+        })
+      }
+    }
+    // factors 是**未折减**的方向幅值；0.85 由规则自身施加。两个水平方向
+    // 必须取同一基准系数，否则等于把 0.85 预先塞进一个方向的 factors，规则
+    // 会再乘一次，结果系统性偏小。允许 ± 号不同（绝对值按系数参与包络）。
+    if (sources.length === 2) {
+      const first = sources[0]?.factor
+      const second = sources[1]?.factor
+      if (
+        typeof first === 'number' &&
+        typeof second === 'number' &&
+        Number.isFinite(first) &&
+        Number.isFinite(second) &&
+        Math.abs(Math.abs(first) - Math.abs(second)) >
+          1e-12 * Math.max(1, Math.abs(first), Math.abs(second))
+      ) {
+        issues.push({
+          code: 'combination-response-spectrum-rule-factor-pair',
+          message:
+            `${label} 使用 srss-0.85（双向 0.85 SRSS），但两个 RSA 来源的系数 ` +
+            `|f| 分别为 ${Math.abs(first)} 与 ${Math.abs(second)}：双向水平地震的两个方向` +
+            '必须使用同一基准系数，且 factors 是**未折减**的方向幅值——0.85 由规则自身施加，' +
+            '请不要先把 0.85 乘进 factors（例如基准 1.4 应写 {X: 1.4, Y: 1.4}，而不是 {X: 1.4, Y: 1.19}）。',
         })
       }
     }

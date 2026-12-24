@@ -553,23 +553,56 @@ function responseSpectrumRuleOf(
   return raw
 }
 
-/** 从 RSA 结果里读方向：优先 byDirection，旧结果退回 directionalFactors。 */
-function responseSpectrumOutcomeDirections(spectrum: SpectrumOutcome): readonly number[] {
-  const byDirection = Array.isArray(spectrum.byDirection) ? spectrum.byDirection : []
-  if (byDirection.length > 0) {
-    return byDirection
-      .map((entry) => entry.dir)
-      .filter((dir): dir is 0 | 1 | 2 => dir === 0 || dir === 1 || dir === 2)
+/** 从 byDirection / directionalFactors 数组里取合法方向编号（去重前的原值）。 */
+function responseSpectrumDirectionList(entries: unknown): readonly number[] {
+  if (!Array.isArray(entries)) return []
+  return entries
+    .map((entry) =>
+      typeof entry === 'object' && entry !== null
+        ? (entry as { readonly dir?: unknown }).dir
+        : undefined,
+    )
+    .filter((dir): dir is 0 | 1 | 2 => dir === 0 || dir === 1 || dir === 2)
+}
+
+/**
+ * 严格读取一个 RSA 结果的方向信息：`byDirection` 与 `directionalFactors`
+ * 是同一份方向表的两个回写，**都应存在且一致**。
+ *
+ * - 两者都缺失 / 都为空 → 返回空数组（调用方对需要方向的规则会报
+ *   direction-unknown 并要求重算旧结果）；
+ * - 只有一个存在 → 用那一个（兼容只回写了一份的旧结果）；
+ * - 两个都在但不一致（含 `byDirection` 不完整）→ **显式失败**，不静默取
+ *   其中一个：方向表决定 0.85 的 A/B 配对，猜错会把双向地震算成单方向。
+ */
+function responseSpectrumOutcomeDirections(
+  spectrum: SpectrumOutcome,
+  combinationName: string,
+  sourceName: string,
+): readonly number[] {
+  const byDirection = responseSpectrumDirectionList(spectrum.byDirection)
+  const directionalFactors = responseSpectrumDirectionList(spectrum.directionalFactors)
+  const unique = (values: readonly number[]): readonly number[] =>
+    [...new Set(values)].sort((left, right) => left - right)
+  const bySet = unique(byDirection)
+  const factorSet = unique(directionalFactors)
+  if (bySet.length === 0 && factorSet.length === 0) return []
+  if (bySet.length === 0) return factorSet
+  if (factorSet.length === 0) return bySet
+  const consistent =
+    bySet.length === factorSet.length &&
+    bySet.every((dir, index) => dir === factorSet[index])
+  if (!consistent) {
+    const label = (values: readonly number[]): string =>
+      values.length === 0 ? '（空）' : values.map((dir) => ['X', 'Y', 'Z'][dir] ?? String(dir)).join('、')
+    throw new Error(
+      `组合「${combinationName}」的 RSA 来源「${sourceName}」结果方向信息不一致：` +
+        `byDirection=${label(bySet)}，directionalFactors=${label(factorSet)}。` +
+        '方向表决定 srss / srss-0.85 的来源配对；不一致（含 byDirection 不完整）时无法安全合成。' +
+        '请重新求解该 RSA 工况以生成一致的 byDirection / directionalFactors，再使用该组合。',
+    )
   }
-  const directionalFactors = Array.isArray(spectrum.directionalFactors)
-    ? spectrum.directionalFactors
-    : []
-  if (directionalFactors.length > 0) {
-    return directionalFactors
-      .map((entry) => entry.dir)
-      .filter((dir): dir is 0 | 1 | 2 => dir === 0 || dir === 1 || dir === 2)
-  }
-  return []
+  return bySet
 }
 
 interface ResponseSpectrumRadiusEntry {
@@ -815,14 +848,21 @@ export function combineCaseResultsWithResponseSpectrum(
     ([name, factor]) => ({
       name,
       factor,
-      directions: responseSpectrumOutcomeDirections(sources.spectra[name]!),
+      // 方向元数据两份都在但不一致时必须显式失败（结果不可信）；两者都缺失
+      // 时返回空数组，缺省 L1 组合照旧继续算，需要方向的规则再由共享校验报
+      // direction-unknown 并提示重算。
+      directions: responseSpectrumOutcomeDirections(sources.spectra[name]!, combination.name, name),
     }),
   )
   const ruleIssues = responseSpectrumRuleIssues(
     combination.name,
     combination.kind,
     declaredRule,
-    radiusEntries.map((entry) => ({ name: entry.name, directions: entry.directions })),
+    radiusEntries.map((entry) => ({
+      name: entry.name,
+      factor: entry.factor,
+      directions: entry.directions,
+    })),
   )
   if (ruleIssues.length > 0) {
     throw new Error(ruleIssues.map((issue) => issue.message).join('\n'))

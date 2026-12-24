@@ -5040,12 +5040,13 @@ function checkLoadCasesCombinationsAndGravity<
       responseSpectrumRule === undefined ||
       isCombinationResponseSpectrumRule(responseSpectrumRule)
     ) {
-      const spectrumSources = entries.flatMap(([caseName]) => {
+      const spectrumSources = entries.flatMap(([caseName, factor]) => {
         const referenced = caseByName.get(caseName)
         if (referenced === undefined || referenced.type !== 'response-spectrum') return []
         return [
           {
             name: caseName,
+            ...(typeof factor === 'number' ? { factor } : {}),
             directions: documentResponseSpectrumCaseDirections(referenced.spec),
           },
         ]

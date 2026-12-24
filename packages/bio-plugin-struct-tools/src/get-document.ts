@@ -218,6 +218,7 @@ export interface DocumentSummary {
     readonly name: string
     readonly kind: string
     readonly category?: string
+    readonly responseSpectrumRule?: string
     readonly factorCount: number
   }[]
   readonly joints?: {

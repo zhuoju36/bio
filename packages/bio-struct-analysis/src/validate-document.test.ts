@@ -4943,7 +4943,7 @@ function ruleCodes(document: ProjectDocument): readonly string[] {
 test('B-09 文档校验：合法的 srss / srss-0.85 / 频遇类别不误报', () => {
   const document = rsaCombinationDocument([
     { name: '正交', kind: 'linear-add', category: 'frequent', factors: { 谱X: 1, 谱Y: 1, 谱Z: 1 }, responseSpectrumRule: 'srss' },
-    { name: '双向', kind: 'linear-add', category: 'frequent', factors: { 谱X: 1.4, 谱Y: 1.19 }, responseSpectrumRule: 'srss-0.85' },
+    { name: '双向', kind: 'linear-add', category: 'frequent', factors: { 谱X: 1.4, 谱Y: 1.4 }, responseSpectrumRule: 'srss-0.85' },
   ])
   const report = validateProjectDocument(document, baseRegistries())
   assert.deepEqual(
@@ -4995,6 +4995,12 @@ test('B-09 文档校验：srss-0.85 的来源数 / 方向 / 多方向 L1 冒充�
     { name: '多方向冒充', kind: 'linear-add', factors: { 谱XY: 1 }, responseSpectrumRule: 'srss' },
   ])
   assert.ok(ruleCodes(multi).includes('combination-response-spectrum-rule-direction-multi'))
+
+  // factors 是未折减基准系数：1.19 已含 0.85，会被规则再乘一次，必须显式拒绝。
+  const preReduced = rsaCombinationDocument([
+    { name: '预折减', kind: 'linear-add', factors: { 谱X: 1.4, 谱Y: 1.19 }, responseSpectrumRule: 'srss-0.85' },
+  ])
+  assert.ok(ruleCodes(preReduced).includes('combination-response-spectrum-rule-factor-pair'))
 
   const multi85 = rsaCombinationDocument([
     { name: '多方向冒充85', kind: 'linear-add', factors: { 谱XY: 1, 谱Y: 1 }, responseSpectrumRule: 'srss-0.85' },

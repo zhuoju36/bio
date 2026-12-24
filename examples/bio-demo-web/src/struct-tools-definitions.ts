@@ -1413,8 +1413,10 @@ const COMBINATION_CATEGORY_DESCRIPTION =
 const COMBINATION_RESPONSE_SPECTRUM_RULE_DESCRIPTION =
   `组合级 RSA 合成规则（可选，缺省 = linear-sum-abs）：${COMBINATION_RESPONSE_SPECTRUM_RULES.join(' / ')}。` +
   '只用于含反应谱来源的 linear-add 组合：linear-sum-abs = Σ|f|·a（旧行为）；' +
-  'srss = √Σ(|f|·a)²（每个 RSA 来源须只含一个方向）；' +
-  'srss-0.85 = 双向 0.85 SRSS，要求恰好两个 RSA 来源（一个 X、一个 Y，均单方向）。' +
+  'srss = √Σ(|f|·a)²（每个 RSA 来源须只含一个方向，两方向权重按用户给的 factors 原样使用）；' +
+  'srss-0.85 = 双向 0.85 SRSS，要求恰好两个 RSA 来源（一个 X、一个 Y，均单方向），' +
+  '**0.85 由规则自身施加，factors 必须填未折减的方向幅值且两方向取同一基准系数**' +
+  '（基准 1.4 应写 {X:1.4, Y:1.4}，不要先把 0.85 乘进去写成 {X:1.4, Y:1.19}）。' +
   '多方向 RSA 工况的 combined 是 L1 幅值和，不能冒充双向 SRSS；请把方向拆成独立 RSA 工况。'
 
 function addCombinationTool(deps: StructDefinitionToolDeps): ToolDescriptor {

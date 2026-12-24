@@ -10456,7 +10456,14 @@ export class StructModelStore {
     const sources = Object.keys(factors).flatMap((caseName) => {
       const loadCase = this.getCase(caseName)
       if (loadCase === undefined || loadCase.type !== 'response-spectrum') return []
-      return [{ name: caseName, directions: documentResponseSpectrumCaseDirections(loadCase.spec) }]
+      const factor = factors[caseName]
+      return [
+        {
+          name: caseName,
+          ...(typeof factor === 'number' ? { factor } : {}),
+          directions: documentResponseSpectrumCaseDirections(loadCase.spec),
+        },
+      ]
     })
     const combinationName = typeof definition.name === 'string' ? definition.name : '?'
     return responseSpectrumRuleIssues(combinationName, definition.kind, rule, sources).map(

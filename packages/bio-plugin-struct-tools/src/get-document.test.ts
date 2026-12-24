@@ -188,6 +188,33 @@ test('摘要：文档标识、单位、计数与构件清单（joint id，不是
   ])
 })
 
+test('B-09 摘要：组合的 responseSpectrumRule 与 frequent 类别原样带出', () => {
+  const summary = summarizeDocument(
+    document({
+      loadCombinations: [
+        {
+          name: '双向地震',
+          kind: 'linear-add',
+          category: 'frequent',
+          responseSpectrumRule: 'srss-0.85',
+          factors: { 恒载: 1.4 },
+        },
+        { name: '默认组合', kind: 'linear-add', factors: { 恒载: 1 } },
+      ],
+    }),
+  )
+  assert.deepEqual(summary.combinations, [
+    {
+      name: '双向地震',
+      kind: 'linear-add',
+      category: 'frequent',
+      responseSpectrumRule: 'srss-0.85',
+      factorCount: 1,
+    },
+    { name: '默认组合', kind: 'linear-add', factorCount: 1 },
+  ])
+})
+
 test('摘要：缺省不返回 joints / 支座 / 荷载明细（各自按 include 请求）', () => {
   const summary = summarizeDocument(document())
   assert.equal(summary.joints, undefined)

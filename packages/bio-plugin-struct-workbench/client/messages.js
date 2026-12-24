@@ -2463,6 +2463,8 @@ export const workbenchMessages = {
     'workbench.combination.rule.linear-sum-abs': "线性幅值和（L1）",
     'workbench.combination.rule.srss': "平方和开方（SRSS）",
     'workbench.combination.rule.srss-0.85': "双向 0.85 SRSS",
+    'workbench.combination.rule.hint': "含 RSA 的 linear-add 组合如何合成多来源幅值；0.85 由规则自身施加，factors 填未折减的基准系数（不要先把 0.85 乘进去），双向两个方向必须同基准。",
+    'workbench.combination.rule-factor-pair': "双向 0.85 SRSS 要求两个水平方向取同一基准系数：当前 |f| 为 {first} 与 {second}。factors 是未折减的方向幅值，0.85 由规则自身施加；基准 1.4 应写 1.4 / 1.4，不要写成 1.4 / 1.19。",
     'workbench.combination.rule-unknown': "反应谱合成规则 {rule} 不被本程序识别。",
     'workbench.combination.rule-not-linear-add': "反应谱合成规则 {rule} 只用于 linear-add 组合。",
     'workbench.combination.rule-without-response-spectrum': "选择了反应谱合成规则 {rule}，但组合里没有反应谱工况。",
@@ -5587,6 +5589,8 @@ export const workbenchMessages = {
     'workbench.combination.rule.linear-sum-abs': "Linear sum of magnitudes (L1)", // needs-review
     'workbench.combination.rule.srss': "Square root of sum of squares (SRSS)", // needs-review
     'workbench.combination.rule.srss-0.85': "Bidirectional 0.85 SRSS", // needs-review
+    'workbench.combination.rule.hint': "How a linear-add combination with RSA sources combines magnitudes; 0.85 is applied by the rule itself, so factors are unreduced base coefficients (do not pre-multiply 0.85), and both horizontal directions must share one base coefficient.", // needs-review
+    'workbench.combination.rule-factor-pair': "Bidirectional 0.85 SRSS requires the same base coefficient in both horizontal directions: |f| is {first} and {second}. Factors are unreduced direction magnitudes and 0.85 is applied by the rule; a base 1.4 should be written 1.4 / 1.4, not 1.4 / 1.19.", // needs-review
     'workbench.combination.rule-unknown': "Response-spectrum combination rule {rule} is not recognised by this program.", // needs-review
     'workbench.combination.rule-not-linear-add': "Response-spectrum combination rule {rule} applies only to linear-add combinations.", // needs-review
     'workbench.combination.rule-without-response-spectrum': "Response-spectrum combination rule {rule} is set, but this combination has no response-spectrum case.", // needs-review

@@ -6,8 +6,10 @@ import {
   LOCAL_AXES_TOLERANCE,
   MAX_MODAL_COUNT,
   SPECTRUM_METHODS,
+  COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
   isCaseType,
+  isCombinationCategory,
   isCombinationKind,
   isCombinationResponseSpectrumRule,
   isLocalAxesShape,
@@ -996,6 +998,16 @@ export function validateAnalysisModel(
       )
     }
 
+    const category: unknown = combination.category
+    if (category !== undefined && !isCombinationCategory(category)) {
+      add(
+        'combination-category-unknown',
+        `荷载组合 ${describeValue(name)} 的规范类别 ${describeValue(category)} 不被本程序识别；` +
+          `可用值：${COMBINATION_CATEGORIES.join(' / ')}（或省略表示未分类）。`,
+        name,
+      )
+    }
+
     const responseSpectrumRule: unknown = combination.responseSpectrumRule
     if (
       responseSpectrumRule !== undefined &&
@@ -1104,7 +1116,14 @@ export function validateAnalysisModel(
         const directions = normalizeResponseSpectrumDirections(
           analysisOptionsByCase.get(caseName)?.responseSpectrum?.directions,
         )
-        return [{ name: caseName, directions }]
+        const factor = factors[caseName]
+        return [
+          {
+            name: caseName,
+            ...(typeof factor === 'number' ? { factor } : {}),
+            directions,
+          },
+        ]
       })
       for (const issue of responseSpectrumRuleIssues(
         name,
