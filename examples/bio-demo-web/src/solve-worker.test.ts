@@ -20,7 +20,7 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -568,6 +568,62 @@ parentPort.postMessage({ type: 'result', run: { fake: true } })
     )
     await job.promise
     assert.deepEqual(nativePids, [111, 222], '宿主必须收到重启后的最新 native PID')
+    assert.equal(registry.activeCount, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('原生 PID：native-status 的 pid=null 不清空清理标志，仍必须 shutdown 并回收 worker', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-worker-pid-null-'))
+  const scriptPath = join(dir, 'fake-worker.mjs')
+  const shutdownMarker = join(dir, 'shutdown.marker')
+  writeFileSync(
+    scriptPath,
+    `
+import { parentPort } from 'node:worker_threads'
+import { writeFileSync } from 'node:fs'
+const native = (pid) => ({
+  configured: true, binaryPath: '/fake/femrs', ready: pid !== null, pid,
+  protocolVersion: 2, kernelVersion: 'fake', sessionId: pid === null ? null : 's-' + pid,
+  capabilities: { analysis: ['linear'], elements: ['frame3d'], features: [] },
+  error: null, errorCode: null,
+})
+parentPort.on('message', (message) => {
+  if (message && message.type === 'shutdown') {
+    writeFileSync(${JSON.stringify(shutdownMarker)}, '1')
+    parentPort.postMessage({ type: 'shutdown-ack' })
+  }
+})
+parentPort.postMessage({ type: 'ready', loadMs: 1, native: native(111) })
+parentPort.postMessage({ type: 'native-status', native: native(null) })
+parentPort.postMessage({ type: 'result', run: { fake: true } })
+`,
+    'utf8',
+  )
+  const registry = new SolveWorkerRegistry({ workerScript: pathToFileURL(scriptPath) })
+  const nativePids: (number | null)[] = []
+  try {
+    const job = registry.start(
+      {
+        document: buildWorkspace('portal-frame').document,
+        workspaceId: 'pid-null-test',
+        femrsModule: '/unused.js',
+        specializationIds: ['multistory'],
+      },
+      {
+        onNative: (status) => {
+          nativePids.push(status.pid)
+        },
+      },
+    )
+    await job.promise
+    assert.deepEqual(nativePids, [111, null], '宿主仍应收到 pid=null 的状态更新')
+    assert.equal(
+      existsSync(shutdownMarker),
+      true,
+      '即使最后一个 native 状态是 pid=null，也必须向 worker 发 shutdown 回收原生子进程',
+    )
     assert.equal(registry.activeCount, 0)
   } finally {
     rmSync(dir, { recursive: true, force: true })

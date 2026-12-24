@@ -60,6 +60,8 @@ interface JobRecord {
   timedOut: boolean
   /** 原生 femrs 子进程 PID（`ready.native` 报告；强制终止时兜底清理）。 */
   nativePid: number | null
+  /** 是否配置了原生后端；决定清理时是否需要向 worker 发 shutdown 握手。 */
+  nativeConfigured: boolean
   /** 等待 worker 关闭原生子进程后的 `shutdown-ack`（取消 / 结束握手）。 */
   shutdownAck: (() => void) | undefined
   cleanup: (() => void) | undefined
@@ -147,6 +149,7 @@ export class SolveWorkerRegistry {
       cancelled: false,
       timedOut: false,
       nativePid: null,
+      nativeConfigured: false,
       shutdownAck: undefined,
       cleanup: undefined,
       job: undefined as unknown as SolveBackendJob,
@@ -189,7 +192,10 @@ export class SolveWorkerRegistry {
       // 原生 sidecar 自动重启后的 PID / session 更新：即使本次求解已经进入
       // 清理流程也要接住，否则强杀时用的还是旧 pid。
       if (message.type === 'native-status') {
-        record.nativePid = message.native.pid
+        if (message.native.configured) record.nativeConfigured = true
+        // pid=null 只表示当前会话暂无活动进程（例如刚被废弃、等待重启）；
+        // 保留最后一次非 null PID 供兜底清理，新的非 null PID 仍会更新。
+        if (message.native.pid !== null) record.nativePid = message.native.pid
         try {
           hooks.onNative?.(message.native)
         } catch (error) {
@@ -201,7 +207,8 @@ export class SolveWorkerRegistry {
       switch (message.type) {
         case 'ready':
           if (message.native !== undefined) {
-            record.nativePid = message.native.pid
+            if (message.native.configured) record.nativeConfigured = true
+            if (message.native.pid !== null) record.nativePid = message.native.pid
             try {
               hooks.onNative?.(message.native)
             } catch (error) {
@@ -302,7 +309,7 @@ export class SolveWorkerRegistry {
     // 拆掉，主进程收不到 exit（子进程可能变成僵尸）。所以当 worker 报告过
     // native PID 时，先请它 `close()` 原生后端（在 worker 内 kill + reap），
     // 等 `shutdown-ack`（或 worker 自行退出），再 terminate。
-    if (record.nativePid !== null && record.worker.threadId !== -1) {
+    if (record.nativeConfigured && record.worker.threadId !== -1) {
       await new Promise<void>((resolveShutdown) => {
         let done = false
         const finish = (): void => {
