@@ -313,3 +313,71 @@ test('B-14 审计：显著弯矩的 S5 站仍把截面分类闸门标成 skipped
   assert.match(classification?.reason ?? '', /8\.4\.2/)
   assert.ok(flow.nodes.some((node) => node.id === `check:${s5Check.id}`))
 })
+
+test('B-14 审计：同一构件同时出现 7.2.1 与 8.4.1 时分类闸门 skipped，子节点状态不丢', () => {
+  const base = memberOf()
+  const axialCheck = {
+    id: 'gb50017-2017.7.2.1',
+    label: '轴心受压构件整体稳定',
+    provision: 'GB 50017-2017 7.2.1',
+    mandatory: [],
+    status: 'pass' as const,
+    dc: 0.3,
+    demand: 100,
+    capacity: 300,
+    inputs: {},
+  }
+  const s5Check = {
+    id: 'gb50017-2017.8.4.1',
+    label: '截面分类 S5',
+    provision: 'GB 50017-2017 8.4.1 / 8.4.2',
+    mandatory: [],
+    status: 'skipped' as const,
+    dc: null,
+    inputs: {},
+    reason: '轴心角色在带显著弯矩的站达到 S5：首版显式跳过。',
+  }
+  const member = {
+    ...base,
+    role: 'chord',
+    sectionClass: 'S5',
+    governing: {
+      ...base.governing,
+      station: 0,
+      checkId: axialCheck.id,
+      checkLabel: axialCheck.label,
+      provision: axialCheck.provision,
+      dc: axialCheck.dc,
+    },
+    stations: [
+      {
+        station: 0,
+        ratio: 0,
+        combinations: [
+          {
+            combination: '基本组合',
+            seismic: false,
+            gammaRE: 1,
+            N: -100,
+            Mx: 50,
+            My: 0,
+            Vy: 0,
+            Vz: 0,
+            T: 0,
+            checks: [axialCheck, s5Check],
+            dc: 0.3,
+            governingCheckId: axialCheck.id,
+          },
+        ],
+      },
+    ],
+  } as unknown as SteelMemberResult
+  const flow = buildSteelVerificationFlow(member, DESIGN, 4)
+  const classification = flow.nodes.find((node) => node.id === 'classification')
+  assert.equal(classification?.status, 'skipped', '混合 S5 应显示 skipped（按出现 8.4.1 判断）')
+  assert.match(classification?.reason ?? '', /部分站|显著弯矩|8\.4\.2/)
+  const axialNode = flow.nodes.find((node) => node.id === `check:${axialCheck.id}`)
+  const s5Node = flow.nodes.find((node) => node.id === `check:${s5Check.id}`)
+  assert.equal(axialNode?.status, 'pass', '7.x 子节点保留真实通过状态')
+  assert.equal(s5Node?.status, 'skipped', '8.4.1 子节点保留真实跳过状态')
+})

@@ -224,11 +224,13 @@ export function buildSteelVerificationFlow(
   }
 
   const allChecks = allChecksOf(member)
-  // 轴心角色 auto S5 仍会产生 7.x 判据；只有 S5 且没有 7.x 才是被 8.4.x
-  // 短接的站（压弯/受弯，或轴心角色带显著弯矩）。据此让分类节点如实显示。
+  // S5 是否被 8.4.x 短路要看**是否出现 8.4.1**（不是"有没有 7.x"）：
+  // 同一构件可能部分站/组合是纯轴心（7.x 照常）而另一部分带显著弯矩
+  // （8.4.1 skipped）；只要出现 8.4.1，分类闸门就应显示 skipped，7.x 与
+  // 8.4.1 子节点各自保留真实状态。
   const s5ShortCircuited =
     member.sectionClass === 'S5' &&
-    !allChecks.some((check) => check.id.startsWith('gb50017-2017.7.'))
+    allChecks.some((check) => check.id === 'gb50017-2017.8.4.1')
   const classificationActive = forces !== null && !s5ShortCircuited
   const classification: SteelFlowNode = {
     id: 'classification',
@@ -243,7 +245,9 @@ export function buildSteelVerificationFlow(
     status: s5ShortCircuited ? 'skipped' : 'pass',
     dc: null,
     reason: s5ShortCircuited
-      ? '截面宽厚比达到 S5（或轴心角色有显著弯矩）：8.4.2 有效截面法首版未实现，已显式跳过（不按全截面算）。'
+      ? allChecks.some((check) => check.id.startsWith('gb50017-2017.7.'))
+        ? '本构件部分站/组合达到 S5 且存在显著弯矩（或为压弯/受弯）：该部分按 8.4.2 有效截面法处理，首版显式跳过（不按全截面算）；纯轴心站仍按第 7 章验算。'
+        : '截面宽厚比达到 S5（压弯/受弯或轴心角色有显著弯矩）：8.4.2 有效截面法首版未实现，已显式跳过（不按全截面算）。'
       : null,
     summary:
       member.sectionClass === 'S5' && !s5ShortCircuited
