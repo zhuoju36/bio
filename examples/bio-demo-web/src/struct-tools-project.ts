@@ -620,7 +620,8 @@ function openProjectTool(deps: StructProjectToolDeps): ToolDescriptor {
           issueCount: {
             type: 'number',
             required: true,
-            description: '打开决策口径（空特化注册表）的问题条数；0 表示没有 error/warning',
+            description:
+              '打开决策口径（打开时刻的宿主特化注册表快照）的问题条数；0 表示没有 error/warning',
           },
           clearedHistory: {
             type: 'boolean',

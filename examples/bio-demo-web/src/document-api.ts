@@ -306,19 +306,20 @@ export function validateDocumentRequest(
   raw: unknown,
   registries?: DocumentRegistries,
 ): DocumentValidationResult {
+  let document: ProjectDocumentV8
   try {
-    // 只接受 v8；再用打开路径的校验器给出完整问题清单。
-    const document = normalizeOpenDocument(raw)
-    const issues = validateDocumentForOpen(document, registries)
-    return {
-      ok: !issues.some((issue) => issue.severity === 'error'),
-      issues: serializeDocumentIssues(issues),
-    }
+    // 只接受 v8（版本门）；后续校验器/注册表的异常不能在这里被当成版本问题。
+    document = normalizeOpenDocument(raw)
   } catch {
     // 版本门就拒绝了：对**原始值**跑 v8 校验以给出具体问题（非对象 → document-malformed，
     // 版本不对 → format-version-unsupported），而不是只剩一句"打不开"。
     const report = validateProjectDocumentV8(raw as ProjectDocumentV8)
     return { ok: false, issues: serializeDocumentIssues(report.issues) }
+  }
+  const issues = validateDocumentForOpen(document, registries)
+  return {
+    ok: !issues.some((issue) => issue.severity === 'error'),
+    issues: serializeDocumentIssues(issues),
   }
 }
 

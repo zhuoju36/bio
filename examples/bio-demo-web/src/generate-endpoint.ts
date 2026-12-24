@@ -48,8 +48,8 @@ import type {
   FrameGenerationReport,
 } from '@building-in-one/bio-struct-model'
 import { generateFrame, previewFrameGeneration, StructModelStore } from '@building-in-one/bio-struct-model'
-import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
-import { validateProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import type { DocumentRegistries, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import { validateDocumentForOpen } from '@building-in-one/bio-struct-analysis'
 
 import { normalizeOpenDocument } from './document.ts'
 
@@ -98,8 +98,8 @@ export interface GenerateSuccess {
   /**
    * 生成结果是否"只能编辑、不能分析"。
    *
-   * 口径与打开文档一致：用**空特化注册表**校验，存在 `error` 级问题才为
-   * `true`。生成器正常工作时恒为 `false`；留这个字段是为了让调用方在
+ * 口径与打开文档一致：用调用方传入的宿主特化注册表校验（未传时为空表），
+ * 存在 `error` 级问题才为 `true`。生成器正常工作时恒为 `false`；留这个字段是为了让调用方在
    * "生成成功但文档仍有问题"时不必重新打开一次才知道。
    */
   readonly analysisBlocked: boolean
@@ -135,6 +135,13 @@ export interface GenerateContext {
    * 只在 `append` 且请求没带 `document` 时调用。
    */
   readonly currentDocument?: () => ProjectDocumentV8 | undefined
+  /**
+   * 生成结果的分析禁令要用的宿主特化注册表。
+   *
+   * 与打开文档共用同一张活表：装了 multistory 后，生成结果里插件特有的
+   * error 也必须进入分析禁令；不能再用空的默认注册表算。
+   */
+  readonly registries?: DocumentRegistries
 }
 
 /** 普通对象守卫（请求体来自 JSON，运行时不可信）。 */
@@ -331,13 +338,16 @@ function openBase(
 }
 
 /**
- * 生成结果的分析禁令（与打开文档同一口径：空特化注册表、只认 `error`）。
+ * 生成结果的分析禁令（与打开文档同一口径：宿主特化注册表、只认 `error`）。
  *
  * 校验器承诺对畸形输入报问题而不抛，所以这里不包 try/catch——包了只会把
  * "校验器坏了"变成静默的 `true`。真出现畸形文档时，会得到一条条 issue。
  */
-function decideAnalysisBlocked(document: ProjectDocumentV8): boolean {
-  return validateProjectDocumentV8(document).issues.some(
+function decideAnalysisBlocked(
+  document: ProjectDocumentV8,
+  registries?: DocumentRegistries,
+): boolean {
+  return validateDocumentForOpen(document, registries).some(
     (issue) => issue.severity === 'error',
   )
 }
@@ -467,7 +477,7 @@ export function generateRequest(
     mode,
     document,
     report,
-    analysisBlocked: decideAnalysisBlocked(document),
+    analysisBlocked: decideAnalysisBlocked(document, context.registries),
   }
 }
 

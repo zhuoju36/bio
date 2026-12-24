@@ -12,16 +12,18 @@
  *
  * | 字段 | 口径 | 回答 |
  * |---|---|---|
- * | `issues` | 打开决策：**空特化注册表** | 打开那一刻凭什么判定"能不能分析" |
- * | `documentIssues` | 展示：当前 profile **注入的特化注册表** | 这份文档现在有哪些问题 |
+ * | `issues` | 打开决策：**打开时刻**的宿主特化注册表 | 打开那一刻凭什么判定"能不能分析" |
+ * | `documentIssues` | 展示：**当前** profile 注入的特化注册表 | 这份文档现在有哪些问题 |
  *
- * 两者平时一致，但"装了特化插件后才暴露的问题"（例如分组 `attributes` 的
- * 类型错误、或反过来 `specialization-missing` 的消失）只出现在展示口径。
- * 把 `analysisBlocked` 算成"`documentIssues` 里有没有 error"会让"没装插件"
- * 变成"文档坏了"；反过来用打开口径做展示，又会让装了插件后能解释的问题被吞掉。
+ * 两者在打开时共用同一张宿主注册表；差异只来自打开后的注册表变化
+ * （特化插件后装/卸载）或编辑：`documentIssues` 按当前注册表重算，而
+ * `analysisBlocked` 是打开那一刻的快照。把 `analysisBlocked` 算成
+ * "`documentIssues` 里有没有 error" 会让后装插件误改打开判定；反过来用
+ * 打开时的清单做展示，又会吞掉后装插件才解释得了的 error。
  *
- * `issues` 优先复用服务在 `open` 时已经算过的 `openIssues()`（同一份空注册表
- * 决策清单）；服务实现不提供该出口、或读取失败时才在这里按空注册表重新校验。
+ * `issues` 优先复用服务在 `open` 时已经算过的 `openIssues()`（同一份宿主注册表
+ * 决策清单）；服务实现不提供该出口、或读取失败时才在这里按调用方传入的
+ * 宿主注册表重新校验（未传时为兼容无工作台 profile 使用空注册表）。
  * 这里**只做诊断**，不参与判定：能不能打开、`analysisBlocked` 是什么，一律由
  * `service.open` / `service.analysisBlocked()` 决定——两份判定迟早分叉。
  *
@@ -89,9 +91,9 @@ export interface OpenSuccess {
    * 这与快照、事件两条通道同一规则：宁可让用户重新打开文档，也不误放求解。
    */
   readonly analysisBlocked: boolean
-  /** 打开决策口径的问题清单（与宿主装配的特化注册表一致）。 */
+  /** 打开决策口径的问题清单（打开时刻的宿主特化注册表快照）。 */
   readonly issues: readonly DocumentIssue[]
-  /** 展示口径的问题清单（workbench 注入的特化注册表）。 */
+  /** 展示口径的问题清单（当前 workbench 注入的特化注册表）。 */
   readonly documentIssues: readonly DocumentIssue[]
 }
 

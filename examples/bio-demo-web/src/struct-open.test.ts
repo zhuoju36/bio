@@ -249,6 +249,42 @@ test('open：已注入特化时，打开判定与展示口径都不再误报缺�
   )
 })
 
+test('open：失败回退的 issues 同样使用传入的宿主特化注册表', () => {
+  const specializations = new StructSpecializationRegistry()
+  specializations.register(MULTISTORY_SPECIALIZATION)
+  const workbench = createWorkbench(specializations)
+  const document: ProjectDocumentV8 = {
+    ...portalFrame(),
+    nextId: 100,
+    specializations: [MULTISTORY_SPECIALIZATION.id],
+    groups: [
+      {
+        id: 99,
+        kind: 'storey',
+        name: '1F',
+        attributes: { elevation: '不是数字' },
+      },
+    ],
+  }
+
+  const bare = expectFailure(
+    openRequest(workbench, { document, mode: 'strict' }),
+  )
+  assert.equal(
+    hasCode(bare.issues, 'group-attributes-invalid'),
+    false,
+    '没传注册表时回退清单不知道插件规则，这是对照，证明下面不是恒真',
+  )
+
+  const wired = expectFailure(
+    openRequest(workbench, { document, mode: 'strict' }, {}, { specializations }),
+  )
+  assert.ok(
+    hasCode(wired.issues, 'group-attributes-invalid'),
+    `传入注册表后，失败回退也必须看到 group-attributes-invalid，实际：${JSON.stringify(wired.issues)}`,
+  )
+})
+
 test('open：响应是 JSON 安全的普通数据（可直接 json() 写出）', () => {
   const attempt = openRequest(createWorkbench(), {
     document: documentWithInvalidMaterial(),

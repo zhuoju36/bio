@@ -344,6 +344,80 @@ test('document/validate：宿主传入特化注册表后，已装配的 multisto
   )
 })
 
+test('document/validate：没有宿主注册表时按空表降级，不抛错也不冒充插件规则', () => {
+  const document = {
+    ...portalFrame(),
+    nextId: 100,
+    specializations: [MULTISTORY_SPECIALIZATION.id],
+    groups: [
+      {
+        id: 99,
+        kind: 'storey',
+        name: '1F',
+        attributes: { elevation: '不是数字' },
+      },
+    ],
+  }
+  const response = documentValidateResponse(JSON.stringify({ document }))
+  assert.equal(response.status, 200)
+  const payload = bodyOf(response)
+  const codes = (payload['issues'] as { code: string }[]).map((issue) => issue.code)
+  assert.ok(
+    codes.includes('group-kind-unknown') || codes.includes('specialization-missing'),
+    `空注册表应如实降级，实际：${JSON.stringify(codes)}`,
+  )
+  assert.equal(
+    codes.includes('group-attributes-invalid'),
+    false,
+    '没有特化注册表不可能知道 storey 属性的插件规则',
+  )
+})
+
+test('document/open：失败回退的 issues 也使用传入的宿主特化注册表', () => {
+  const specializations = new StructSpecializationRegistry()
+  specializations.register(MULTISTORY_SPECIALIZATION)
+  const document = {
+    ...portalFrame(),
+    nextId: 100,
+    specializations: [MULTISTORY_SPECIALIZATION.id],
+    groups: [
+      {
+        id: 99,
+        kind: 'storey',
+        name: '1F',
+        attributes: { elevation: '不是数字' },
+      },
+    ],
+  }
+  // 失败路径不依赖完整服务：只需 open 抛错，随后 openRequest 重新校验原始文档。
+  const service = {
+    open() {
+      throw new Error('stub-open-failed')
+    },
+  } as unknown as Parameters<typeof documentOpenResponse>[0]
+
+  const bare = bodyOf(
+    documentOpenResponse(service, JSON.stringify({ document: document })),
+  )
+  const bareCodes = (bare['issues'] as { code: string }[]).map((issue) => issue.code)
+  assert.equal(
+    bareCodes.includes('group-attributes-invalid'),
+    false,
+    '没传注册表时回退清单不知道插件规则',
+  )
+
+  const wired = bodyOf(
+    documentOpenResponse(service, JSON.stringify({ document: document }), undefined, {
+      specializations,
+    }),
+  )
+  const wiredCodes = (wired['issues'] as { code: string }[]).map((issue) => issue.code)
+  assert.ok(
+    wiredCodes.includes('group-attributes-invalid'),
+    `传入注册表后，document/open 的失败回退也必须看到 group-attributes-invalid，实际：${JSON.stringify(wiredCodes)}`,
+  )
+})
+
 test('document/validate：坏文档 → 200 + ok:false + issues（不是 400）', () => {
   const response = documentValidateResponse(
     JSON.stringify({ document: documentWithInvalidMaterial() }),
