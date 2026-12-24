@@ -121,11 +121,12 @@
   可保存但运行会被显式拒绝。
 - **模态工况**（`type:'modal'`）的 `spec`：`{ "type":"modal", "numModes":6, "method":"eigen" }`
   （`numModes` 必填、`method` 为 `'eigen'` / `'ritz'`）。另可选三个子空间迭代收敛参数：
-  `tolerance`（正的有限数，缺省 `1e-10`）、`maxIter`（≥1 的整数，缺省 `100`）、
-  `subspaceExtra`（≥0 的整数，缺省 `8`）。三项都进输入哈希，改任一项会让旧模态 / 反应谱结果过期；
+  `tolerance`（正的有限数，缺省 `1e-10`）、`maxIter`（1–10000 的整数，缺省 `100`）、
+  `subspaceExtra`（0–1000 的整数，缺省 `8`）。三项都进输入哈希，改任一项会让旧模态 / 反应谱结果过期；
   默认容差与 femrs `ModalOptions::default()` 一致，不会静默放宽。反应谱工况不重复声明这三项，
-  继承其所引用 `modalCase` 的参数（包括 RSA 自行内部求模态时）。旧内核 / 旧 WASM 不支持这些参数时
-  显式失败，不会静默忽略。
+  继承其所引用 `modalCase` 的参数（包括 RSA 自行内部求模态时）；把三项写到反应谱工况的 spec 上会被校验拒绝
+  （不生效，不静默忽略）。`subspace_extra` / `max_iter` 这类 snake_case 写法也会被显式拒绝。旧内核 / 旧 WASM
+  不支持这些参数时显式失败，不会静默忽略。
 - `loads` 是 `{ pattern: 样式名, factor?: 系数 }` 数组（按**名字**引用，不是 id）；
   `factor` 缺省 1，必须有限且非零。
 - **不支持改名**：`update_load_case` 的 `name` 只用于回显，传不同名字会被拒绝；要改名请新建 + 改引用 + 删除旧工况。

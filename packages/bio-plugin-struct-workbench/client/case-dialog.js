@@ -1397,6 +1397,9 @@ function specFromDraft(draft, document) {
         numModes,
         ...massSourceFields,
         method: params.method === 'ritz' ? 'ritz' : 'eigen',
+        // B-06：模态收敛参数当前不在对话框里编辑；保存时原样带回，
+        // 否则 update 的整体替换会把用户通过文档 / AI 工具写好的三项静默丢掉。
+        ...preserve(['tolerance', 'maxIter', 'subspaceExtra']),
       }
     }
     case 'buckling': {

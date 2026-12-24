@@ -1574,9 +1574,9 @@ export interface AnalysisOptions {
   readonly modal?: {
     /** 特征值相对收敛容差，正的有限数；缺省 1e-10。 */
     readonly tolerance?: number
-    /** 最大子空间迭代次数，≥ 1 的整数；缺省 100。 */
+    /** 最大子空间迭代次数，1–10000 的整数；缺省 100。 */
     readonly maxIter?: number
-    /** 子空间额外维数（`p = q + extra`），≥ 0 的整数；缺省 8。 */
+    /** 子空间额外维数（`p = q + extra`），0–1000 的整数；缺省 8。 */
     readonly subspaceExtra?: number
   }
   /**

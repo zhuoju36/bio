@@ -6020,9 +6020,11 @@ test('模态收敛参数：合法值不报问题；非法 tolerance / maxIter / 
     [{ maxIter: 0 }, /spec\.maxIter/],
     [{ maxIter: 1.5 }, /spec\.maxIter/],
     [{ maxIter: Number.NaN }, /spec\.maxIter/],
+    [{ maxIter: 10_001 }, /spec\.maxIter/],
     [{ subspaceExtra: -1 }, /spec\.subspaceExtra/],
     [{ subspaceExtra: 1.5 }, /spec\.subspaceExtra/],
     [{ subspaceExtra: Number.NaN }, /spec\.subspaceExtra/],
+    [{ subspaceExtra: 1_001 }, /spec\.subspaceExtra/],
   ]
   for (const [spec, pattern] of badCases) {
     const issues = issuesOf(modalOptionsDocument(spec))
@@ -6032,4 +6034,80 @@ test('模态收敛参数：合法值不报问题；非法 tolerance / maxIter / 
     )
     assert.equal(issue?.severity, 'error', `${JSON.stringify(spec)} 应报 case-field-invalid`)
   }
+})
+
+test('模态收敛参数：snake_case 拼写与反应谱 spec 上的重复声明都显式拒绝（不静默忽略）', () => {
+  const snake = issuesOf(modalOptionsDocument({ subspace_extra: 12, max_iter: 250 }))
+  assert.ok(
+    snake.some(
+      (issue) =>
+        issue.code === 'case-field-invalid' && /spec\.subspace_extra/.test(issue.message),
+    ),
+  )
+  assert.ok(
+    snake.some(
+      (issue) => issue.code === 'case-field-invalid' && /spec\.max_iter/.test(issue.message),
+    ),
+  )
+
+  const base = massSourceDocument()
+  const withRsa = {
+    ...base,
+    loadCases: (base.loadCases ?? []).map((loadCase) =>
+      loadCase.name === '模态'
+        ? {
+            name: '模态',
+            type: 'modal',
+            spec: {
+              type: 'modal',
+              numModes: 3,
+              method: 'eigen',
+              tolerance: 1e-7,
+              maxIter: 250,
+              subspaceExtra: 12,
+            } as never,
+          }
+        : loadCase,
+    ),
+  }
+  const document = {
+    ...withRsa,
+    responseSpectra: [
+      {
+        id: 1,
+        name: '谱',
+        points: [
+          { period: 0.1, value: 2 },
+          { period: 1, value: 0.5 },
+        ],
+        damping: 0.05,
+        unit: 'm/s²',
+      },
+    ],
+    loadCases: [
+      ...(withRsa.loadCases ?? []),
+      {
+        name: '反应谱-重复参数',
+        type: 'response-spectrum',
+        spec: {
+          type: 'response-spectrum',
+          modalCase: '模态',
+          spectrumId: 1,
+          combination: 'srss',
+          damping: 0.05,
+          tolerance: 1e-6,
+          subspaceExtra: 4,
+        } as never,
+      },
+    ],
+  } as ProjectDocument
+  const issues = issuesOf(document)
+  assert.ok(
+    issues.some(
+      (issue) =>
+        issue.code === 'case-field-invalid' &&
+        /反应谱不重复声明模态收敛参数/.test(issue.message),
+    ),
+    '反应谱 spec 上写模态参数必须报错而非静默忽略',
+  )
 })

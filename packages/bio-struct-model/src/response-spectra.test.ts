@@ -231,3 +231,56 @@ test('派生：反应谱 maxModes 缺省沿用 modalCase.numModes；显式 maxMo
   assert.equal(options.numModes, undefined, '显式 maxModes 时不再注入 numModes，避免阶数冲突警告')
   assert.equal(options.responseSpectrum?.maxModes, 5)
 })
+
+test('B-06 派生：模态收敛参数进入 IR，反应谱继承，并改变 inputHash', () => {
+  const withOptions = StructModelStore.from(baseDocument())
+  const id = withOptions.addResponseSpectrum(spectrumDefinition())
+  withOptions.addCase({
+    ...MODAL,
+    spec: {
+      ...MODAL.spec,
+      tolerance: 1e-7,
+      maxIter: 250,
+      subspaceExtra: 12,
+    },
+  } as DocumentLoadCase)
+  withOptions.addCase(spectrumCase(id))
+  const derived = deriveAnalysisModelV8(withOptions.documentV8())
+
+  const modalCase = derived.model.cases?.find((item) => item.type === 'modal')
+  assert.ok(modalCase, '派生 IR 应保留模态工况')
+  const modalSpec = modalCase.spec as {
+    tolerance?: number
+    maxIter?: number
+    subspaceExtra?: number
+  }
+  assert.equal(modalSpec.tolerance, 1e-7, '派生不能丢掉文档里的模态 tolerance')
+  assert.equal(modalSpec.maxIter, 250)
+  assert.equal(modalSpec.subspaceExtra, 12)
+  assert.deepEqual(analysisOptionsOf(modalCase).modal, {
+    tolerance: 1e-7,
+    maxIter: 250,
+    subspaceExtra: 12,
+  })
+
+  const responseCase = derived.model.cases?.find(
+    (item) => item.type === 'response-spectrum',
+  )
+  assert.ok(responseCase, '派生 IR 应保留反应谱工况')
+  assert.deepEqual(analysisOptionsOf(responseCase, derived.model.cases).modal, {
+    tolerance: 1e-7,
+    maxIter: 250,
+    subspaceExtra: 12,
+  })
+
+  const base = StructModelStore.from(baseDocument())
+  const baseId = base.addResponseSpectrum(spectrumDefinition())
+  base.addCase(MODAL)
+  base.addCase(spectrumCase(baseId))
+  const baseDerived = deriveAnalysisModelV8(base.documentV8())
+  assert.notEqual(
+    hashAnalysisModel(baseDerived.model),
+    hashAnalysisModel(derived.model),
+    '文档层模态收敛参数必须改变派生 IR 的 inputHash',
+  )
+})

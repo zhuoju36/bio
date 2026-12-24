@@ -3070,8 +3070,10 @@ test('分析选项：模态收敛参数非法逐项报 error（tolerance / maxIt
     [{ tolerance: Number.POSITIVE_INFINITY }, 'analysis-options-modal-tolerance-invalid'],
     [{ maxIter: 0 }, 'analysis-options-modal-max-iter-invalid'],
     [{ maxIter: 1.5 }, 'analysis-options-modal-max-iter-invalid'],
+    [{ maxIter: 10_001 }, 'analysis-options-modal-max-iter-invalid'],
     [{ subspaceExtra: -1 }, 'analysis-options-modal-subspace-extra-invalid'],
     [{ subspaceExtra: 1.5 }, 'analysis-options-modal-subspace-extra-invalid'],
+    [{ subspaceExtra: 1_001 }, 'analysis-options-modal-subspace-extra-invalid'],
   ]
   for (const [options, expectedCode] of badCases) {
     const model = foreign<AnalysisModel>({

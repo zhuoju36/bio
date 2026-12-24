@@ -48,6 +48,8 @@ import {
   LOAD_DIRECTIONS,
   MATERIAL_KINDS,
   MAX_MODAL_COUNT,
+  MAX_MODAL_ITER,
+  MAX_MODAL_SUBSPACE_EXTRA,
   MAX_TIME_SERIES_POINTS,
   MEMBER_ENDS,
   MEMBER_KINDS,
@@ -6801,23 +6803,47 @@ function checkCaseSpec(
         checkPositiveNumberField(spec['tolerance'], 'spec.tolerance', caseLabel, subject, add)
       }
       if (spec['maxIter'] !== undefined) {
-        checkPositiveIntegerField(spec['maxIter'], 'spec.maxIter', caseLabel, subject, add)
+        checkPositiveIntegerField(
+          spec['maxIter'],
+          'spec.maxIter',
+          caseLabel,
+          subject,
+          add,
+          MAX_MODAL_ITER,
+        )
       }
       const subspaceExtra: unknown = spec['subspaceExtra']
       if (
         subspaceExtra !== undefined &&
         (typeof subspaceExtra !== 'number' ||
           !Number.isInteger(subspaceExtra) ||
-          subspaceExtra < 0)
+          subspaceExtra < 0 ||
+          subspaceExtra > MAX_MODAL_SUBSPACE_EXTRA)
       ) {
         add(
           'case-field-invalid',
           `${caseLabel} 的 spec.subspaceExtra=${describeValue(subspaceExtra)} ` +
-            '必须是 ≥ 0 的整数（子空间额外维数 p = q + extra；0 表示不加维数，' +
-            '负数 / 小数 / NaN 没有意义）。',
+            `必须是 0–${MAX_MODAL_SUBSPACE_EXTRA} 的整数（子空间额外维数 p = q + extra；` +
+            '0 表示不加维数，负数 / 小数 / NaN / 超过上限都不接受）。',
           'error',
           subject,
         )
+      }
+      // 只接受 camelCase 的字段名；snake_case 写法会被当成未知字段静默丢掉，
+      // 用户以为参数生效、实际仍走内核默认。这里显式拒绝并给出正确拼写。
+      for (const [wrong, right] of [
+        ['subspace_extra', 'subspaceExtra'],
+        ['max_iter', 'maxIter'],
+      ] as const) {
+        if (spec[wrong] !== undefined) {
+          add(
+            'case-field-invalid',
+            `${caseLabel} 的 spec.${wrong} 是未知字段；请改用 spec.${right}（camelCase）。` +
+              '未知字段不会生效，模态求解会继续用内核默认值。',
+            'error',
+            subject,
+          )
+        }
       }
       const massSource: unknown = spec['massSource']
       if (
@@ -6851,6 +6877,25 @@ function checkCaseSpec(
 
     case 'response-spectrum': {
       requireCaseOfType(spec['modalCase'], 'spec.modalCase', ['modal'])
+      // 反应谱的模态收敛参数由所引用 modalCase 继承；写在本工况 spec 上
+      // 不会生效。静默忽略会让"我明明改了容差"变成最难查的一类问题。
+      for (const field of [
+        'tolerance',
+        'maxIter',
+        'subspaceExtra',
+        'max_iter',
+        'subspace_extra',
+      ] as const) {
+        if (spec[field] !== undefined) {
+          add(
+            'case-field-invalid',
+            `${caseLabel} 的 spec.${field} 不会生效：反应谱不重复声明模态收敛参数，` +
+              '请把它写到所引用 modalCase 的 spec 上（反应谱会继承同一组参数）。',
+            'error',
+            subject,
+          )
+        }
+      }
       checkMassSourceName()
       const combination: unknown = spec['combination']
       if (combination !== 'cqc' && combination !== 'srss' && combination !== 'abs') {

@@ -170,3 +170,44 @@ test('B-06：auto 在旧原生缺 modal.solver-options 且 WASM 支持时回退 
   assert.equal(selection.backend.kind, 'wasm')
   assert.match(selection.fallback?.reason ?? '', /modal\.solver-options/)
 })
+
+test('B-06：显式 native 缺 modal.solver-options 时在选择层显式失败（不降级 / 不盲发）', async () => {
+  const model: AnalysisModel = {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [1, 0, 0] },
+    ],
+    elements: [],
+    restraints: [],
+    cases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: {
+          type: 'modal',
+          numModes: 3,
+          massSource: 'dead',
+          method: 'eigen',
+          subspaceExtra: 8,
+        },
+      },
+    ],
+  }
+  const requirement = deriveFemrsRequirements(model, ['modal'])
+  const native = fakeBackend(
+    'native',
+    capabilitiesFrom(requirement, ['modal.solver-options']),
+  )
+  const wasm = fakeBackend('wasm', capabilitiesFrom(requirement))
+
+  await assert.rejects(
+    () =>
+      selectFemrsBackend({
+        backends: [native, wasm],
+        policy: 'native',
+        requirement,
+      }),
+    /缺少本次求解需要的能力.*modal\.solver-options/,
+  )
+})

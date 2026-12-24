@@ -4186,14 +4186,14 @@ export interface ModalCaseSpec {
    */
   readonly tolerance?: number
   /**
-   * 最大子空间迭代次数（可选，≥ 1 的整数；缺省 `100`）。
+   * 最大子空间迭代次数（可选，1–{@link MAX_MODAL_ITER} 的整数；缺省 `100`）。
    *
    * 迭代次数用尽时内核返回最后一轮结果并置 `converged = false`，不会报错；
    * 因此它同样是结果口径的一部分，进输入哈希 / IR。
    */
   readonly maxIter?: number
   /**
-   * 子空间额外维数（可选，≥ 0 的整数；缺省 `8`，即 `p = q + extra`）。
+   * 子空间额外维数（可选，0–{@link MAX_MODAL_SUBSPACE_EXTRA} 的整数；缺省 `8`，即 `p = q + extra`）。
    *
    * 越大每步越贵、通常收敛越快；只有显式给出时才下发。进输入哈希 / IR。
    */
@@ -4822,6 +4822,17 @@ export type AnalysisType = (typeof ANALYSIS_TYPES)[number]
  * 挡住"手滑填 10000 阶"把一次求解变成几分钟/几 GB，而不是替用户判断够不够。
  */
 export const MAX_MODAL_COUNT = 200
+
+/**
+ * 模态子空间迭代参数的上限（B-06）。
+ *
+ * 与 {@link MAX_MODAL_COUNT} 同口径：上限是挡住"手滑填一个天文数字"把一次
+ * 求解变成无限循环 / 几 GB 子空间，而不是替用户判断参数够不够。两者都远
+ * 小于 WASM / sidecar 的 u32 / usize 表示范围，避免跨后端截断或回绕。
+ */
+export const MAX_MODAL_ITER = 10_000
+/** `subspaceExtra` 的上限（`p = q + extra`，q ≤ {@link MAX_MODAL_COUNT}）。 */
+export const MAX_MODAL_SUBSPACE_EXTRA = 1_000
 
 /** 质量源。模态 / 地震分析要用。 */
 export type MassSource = 'dead' | 'dead+live'

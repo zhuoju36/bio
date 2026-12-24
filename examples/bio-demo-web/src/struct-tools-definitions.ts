@@ -1270,6 +1270,8 @@ function updateLoadCaseTool(deps: StructDefinitionToolDeps): ToolDescriptor {
       '修改一条**荷载工况**（补丁语义：缺键保持原值；给 loads / spec 时是完整替换）。' +
       '**不支持改名**：工况名是组合 / 续算链 / 结果的键，要改名请新建一条、把引用改过去、再删除旧的。' +
       'name 参数只用于回显，给不同的名字会被端点拒绝。成功恰好记 1 步历史。' +
+      '模态工况的 spec 若含 tolerance / maxIter / subspaceExtra，更新时是完整替换：' +
+      '这三个可选收敛参数也要一并给出，否则会被整体替换成缺省（走内核默认 1e-10 / 100 / 8）。' +
       '改工况会让结果过期，需要重新 struct.run。',
     parameters: {
       caseName: { type: 'string', required: true, description: '要修改的工况名（定位键）' },

@@ -3,6 +3,8 @@ import {
   DEFAULT_ARCLENGTH,
   DEFAULT_MODAL_COUNT,
   DEFAULT_MODAL_OPTIONS,
+  MAX_MODAL_ITER,
+  MAX_MODAL_SUBSPACE_EXTRA,
   DEFAULT_NONLINEAR,
   DEFAULT_PDELTA,
   CABLE_ELEMENT_TYPE,
@@ -4155,10 +4157,13 @@ export class FemrsSolver implements StructSolverService {
     const maxIter = raw.maxIter
     if (
       maxIter !== undefined &&
-      (typeof maxIter !== 'number' || !Number.isInteger(maxIter) || maxIter < 1)
+      (typeof maxIter !== 'number' ||
+        !Number.isInteger(maxIter) ||
+        maxIter < 1 ||
+        maxIter > MAX_MODAL_ITER)
     ) {
       throw new Error(
-        `analysisOptions.modal.maxIter=${String(maxIter)} 非法：必须是 ≥ 1 的整数` +
+        `analysisOptions.modal.maxIter=${String(maxIter)} 非法：必须是 1–${MAX_MODAL_ITER} 的整数` +
           `（缺省 ${DEFAULT_MODAL_OPTIONS.maxIter}）。`,
       )
     }
@@ -4167,11 +4172,12 @@ export class FemrsSolver implements StructSolverService {
       subspaceExtra !== undefined &&
       (typeof subspaceExtra !== 'number' ||
         !Number.isInteger(subspaceExtra) ||
-        subspaceExtra < 0)
+        subspaceExtra < 0 ||
+        subspaceExtra > MAX_MODAL_SUBSPACE_EXTRA)
     ) {
       throw new Error(
-        `analysisOptions.modal.subspaceExtra=${String(subspaceExtra)} 非法：必须是 ≥ 0 的整数` +
-          `（缺省 ${DEFAULT_MODAL_OPTIONS.subspaceExtra}）。`,
+        `analysisOptions.modal.subspaceExtra=${String(subspaceExtra)} 非法：必须是 ` +
+          `0–${MAX_MODAL_SUBSPACE_EXTRA} 的整数（缺省 ${DEFAULT_MODAL_OPTIONS.subspaceExtra}）。`,
       )
     }
     return {

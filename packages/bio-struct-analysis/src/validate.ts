@@ -1,6 +1,8 @@
 import {
   LOCAL_AXES_TOLERANCE,
   MAX_MODAL_COUNT,
+  MAX_MODAL_ITER,
+  MAX_MODAL_SUBSPACE_EXTRA,
   SPECTRUM_METHODS,
   COMBINATION_KINDS,
   isCaseType,
@@ -1685,13 +1687,16 @@ function checkModalOptions(
   const maxIter = record['maxIter']
   if (
     maxIter !== undefined &&
-    (typeof maxIter !== 'number' || !Number.isInteger(maxIter) || maxIter < 1)
+    (typeof maxIter !== 'number' ||
+      !Number.isInteger(maxIter) ||
+      maxIter < 1 ||
+      maxIter > MAX_MODAL_ITER)
   ) {
     add(
       'analysis-options-modal-max-iter-invalid',
-      `analysisOptions.modal.maxIter 必须是 ≥ 1 的整数（实际 ${describeValue(maxIter)}）：` +
+      `analysisOptions.modal.maxIter 必须是 1–${MAX_MODAL_ITER} 的整数（实际 ${describeValue(maxIter)}）：` +
         '它是子空间迭代的最大次数；0 / 负数 / 小数 / NaN 会让内核一次都不迭代，' +
-        '或无法判定何时停止。',
+        '或无法判定何时停止；超过上限的大值会让一次求解变成长时间占用。',
       'analysisOptions',
     )
   }
@@ -1700,12 +1705,13 @@ function checkModalOptions(
     subspaceExtra !== undefined &&
     (typeof subspaceExtra !== 'number' ||
       !Number.isInteger(subspaceExtra) ||
-      subspaceExtra < 0)
+      subspaceExtra < 0 ||
+      subspaceExtra > MAX_MODAL_SUBSPACE_EXTRA)
   ) {
     add(
       'analysis-options-modal-subspace-extra-invalid',
-      `analysisOptions.modal.subspaceExtra 必须是 ≥ 0 的整数（实际 ${describeValue(subspaceExtra)}）：` +
-        '它是子空间额外维数（p = q + extra）；0 表示不加维数，负数 / 小数 / NaN 没有意义。',
+      `analysisOptions.modal.subspaceExtra 必须是 0–${MAX_MODAL_SUBSPACE_EXTRA} 的整数（实际 ${describeValue(subspaceExtra)}）：` +
+        '它是子空间额外维数（p = q + extra）；0 表示不加维数，负数 / 小数 / NaN / 超过上限都不接受。',
       'analysisOptions',
     )
   }
