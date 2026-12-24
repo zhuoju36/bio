@@ -36,7 +36,7 @@ import type {
 } from './module.ts'
 import { createNodeLoader } from './node-loader.ts'
 import { createModelRecorder, createStagedModelRecorder, deriveFemrsRequirements } from './backend.ts'
-import type { FemrsBackend, FemrsOp } from './backend.ts'
+import type { FemrsBackend, FemrsBackendInfo, FemrsOp } from './backend.ts'
 import { FemrsSolver, gravityElementFilterOf } from './solver.ts'
 import { materialOf, rectSurfaceSection, toLegacyResult } from './test-support.ts'
 import type { LegacySolveResult } from './test-support.ts'
@@ -6463,6 +6463,68 @@ test('B-06 模态复用：旧内核无逐模力结果不被缓存，omissions �
       assert.ok(omission, `工况 ${entry.name} 应有 ${quantity} 显式缺项`)
     }
   }
+})
+
+test('B-06 模态复用：只解模态且模型存在同阶 RSA 时，模态仍不请求逐模力', async () => {
+  const { module, models } = makeFakeModule({
+    modal: threeDirectionModalResult(false),
+    modalWithForces: threeDirectionModalResult(),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = multiSpectrumModel({
+    modalNumModes: 3,
+    cases: threeDirectionCases,
+  })
+
+  const result = await solver.solve(model, { caseName: '模态' })
+  assert.deepEqual(Object.keys(result.cases), ['模态'])
+  assert.equal(models.length, 1)
+  assert.deepEqual(models[0]!.modalCalls, [3], '只求模态时不应为同阶 RSA 预支逐模力')
+  assert.deepEqual(models[0]!.modalWithForcesCalls, [])
+})
+
+test('B-06 模态复用：只解 RSA 时依赖闭包含模态工况，仍只调用 1 次带力 modal', async () => {
+  const { module, models } = makeFakeModule({
+    modal: threeDirectionModalResult(false),
+    modalWithForces: threeDirectionModalResult(),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = multiSpectrumModel({
+    modalNumModes: 3,
+    cases: threeDirectionCases,
+  })
+
+  const result = await solver.solve(model, { caseName: 'RS-X' })
+  assert.equal(result.cases['RS-X']?.kind, 'response-spectrum')
+  assert.equal(models.length, 1, '闭合里的模态工况应带逐模力，供 RS-X 复用')
+  assert.deepEqual(models[0]!.modalCalls, [])
+  assert.deepEqual(models[0]!.modalWithForcesCalls, [3])
+})
+
+test('并发：同一 solver 实例的 solve() 尚未结束时再次调用给出可操作错误', async () => {
+  let failGate: ((reason: Error) => void) | undefined
+  const gate = new Promise<FemrsBackendInfo>((_resolve, reject) => {
+    failGate = reject
+  })
+  const backend: FemrsBackend = {
+    kind: 'wasm',
+    ensureReady: () => gate,
+    createModel: () => {
+      throw new Error('并发用例结束：不需要真正建模')
+    },
+    solve: () => {
+      throw new Error('并发用例结束：不需要真正求解')
+    },
+  }
+  const solver = new FemrsSolver({ backends: [backend], backendPolicy: 'wasm' })
+  const first = solver.solve(beamAlongX())
+  await assert.rejects(
+    () => solver.solve(beamAlongX()),
+    /不支持并发 solve\(\)/,
+    '进行中的 solve() 必须显式拒绝并发调用，而不是共享实例级模态缓存 / 后端状态',
+  )
+  failGate?.(new Error('并发用例结束'))
+  await assert.rejects(first, /并发用例结束/)
 })
 
 /* ────────────────────────── 时程分析（T-timehistory） ────────────────────────── */

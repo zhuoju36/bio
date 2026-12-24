@@ -37,6 +37,7 @@ import {
   TET4_ELEMENT_TYPE,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   checkTypeSupport,
+  buildCaseGraphFrom,
   isCableElementType,
   frameAxes,
   hashAnalysisModel,
@@ -1038,14 +1039,47 @@ function modalReuseKeyOf(
  * 可直接喂给引用它的 RSA；阶数或质量源不一致时保持普通的 `solveModal`
  * （不请求逐模力），避免为不会被复用的结果增加开销。
  */
-function modalForceSeedCaseNamesOf(model: AnalysisModel): ReadonlySet<string> {
+function caseDependencyClosureOf(
+  model: AnalysisModel,
+  requestedCaseNames: readonly string[],
+): ReadonlySet<string> {
+  const graph = buildCaseGraphFrom(model.cases, model.combinations)
+  const dependencies = new Map<string, readonly string[]>()
+  for (const node of graph.nodes) {
+    if (node.kind !== 'case') continue
+    dependencies.set(node.name, node.dependsOn)
+  }
+  const closure = new Set<string>()
+  const pending = [...requestedCaseNames]
+  while (pending.length > 0) {
+    const name = pending.pop()
+    if (name === undefined || closure.has(name)) continue
+    closure.add(name)
+    for (const dependency of dependencies.get(name) ?? []) {
+      if (!closure.has(dependency)) pending.push(dependency)
+    }
+  }
+  return closure
+}
+
+function modalForceSeedCaseNamesOf(
+  model: AnalysisModel,
+  requestedCaseNames?: readonly string[],
+): ReadonlySet<string> {
   const cases = model.cases ?? []
+  // 只统计本次实际会执行的工况（含依赖闭包）：`solve({caseName:'模态'})` 时
+  // 模型里即使存在同阶 RSA，也不该为模态工况白算逐模力。
+  const requested =
+    requestedCaseNames === undefined
+      ? undefined
+      : caseDependencyClosureOf(model, requestedCaseNames)
   const modalCases = new Map<string, AnalysisCase>()
   for (const loadCase of cases) {
     if (loadCase.type === 'modal') modalCases.set(loadCase.name, loadCase)
   }
   const names = new Set<string>()
   for (const loadCase of cases) {
+    if (requested !== undefined && !requested.has(loadCase.name)) continue
     if (loadCase.type !== 'response-spectrum') continue
     const modalCase = modalCases.get(loadCase.spec.modalCase)
     if (modalCase === undefined) continue
@@ -1127,6 +1161,8 @@ export class FemrsSolver implements StructSolverService {
   #lastInputHash: string | undefined
   /** 仅在一次 `solve()` 顶层调用期间存在；直接 `solveCase` 不复用缓存。 */
   #modalReuse: ModalReuseScope | undefined
+  /** 顶层 `solve()` 的运行令牌：模态缓存作用域与后端选择都是实例级状态。 */
+  #solveInProgress = false
 
   /** 求解器版本，加载模块后才有确定值。 */
   get solverVersion(): string {
@@ -1224,41 +1260,55 @@ export class FemrsSolver implements StructSolverService {
    * 调用方以为"没有工况"，所以必须抛。
    */
   async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
-    // 与重构前一致：哈希（纯 CPU）必须先于内核加载。`runAnalysis` 也会再算一次
-    // （同一个纯函数）；这里提前一次是为了让"IR 不可哈希"在启动原生 sidecar /
-    // 加载 WASM 之前失败。
-    const inputHash = hashAnalysisModel(model)
-    // 一次顶层求解只选一个后端，并在整个 `runAnalysis` 期间钉住：组合若跨内核
-    // 混算，数值口径与溯源都不可解释（见设计文档 §4.2）。
-    const selection = await this.#selectBackend(model, this.#analysesOfModel(model))
-    return this.#withPinnedSelection(selection, async () => {
-      // 模态缓存只在本次顶层求解内有效：不跨 `solve()` 调用、不跨模型 / 哈希。
-      const previousModalReuse = this.#modalReuse
-      this.#modalReuse = {
-        inputHash,
-        entries: new Map(),
-        modeForceSeedCases: modalForceSeedCaseNamesOf(model),
-      }
-      try {
-        const result = await runAnalysis(this, model, options)
-        if (
-          Object.keys(result.cases).length === 0 &&
-          Object.keys(result.combinations).length === 0
-        ) {
-          const first = Object.values(result.problems)[0]
-          if (first !== undefined) throw new Error(first.message)
+    if (this.#solveInProgress) {
+      throw new Error(
+        'femrs 求解器不支持并发 solve()：上一次顶层求解尚未结束。' +
+          '请等待它完成后再发起，或为并发请求使用独立的 FemrsSolver 实例。',
+      )
+    }
+    this.#solveInProgress = true
+    try {
+      // 与重构前一致：哈希（纯 CPU）必须先于内核加载。`runAnalysis` 也会再算一次
+      // （同一个纯函数）；这里提前一次是为了让"IR 不可哈希"在启动原生 sidecar /
+      // 加载 WASM 之前失败。
+      const inputHash = hashAnalysisModel(model)
+      // 一次顶层求解只选一个后端，并在整个 `runAnalysis` 期间钉住：组合若跨内核
+      // 混算，数值口径与溯源都不可解释（见设计文档 §4.2）。
+      const selection = await this.#selectBackend(model, this.#analysesOfModel(model))
+      return await this.#withPinnedSelection(selection, async () => {
+        // 模态缓存只在本次顶层求解内有效：不跨 `solve()` 调用、不跨模型 / 哈希。
+        const previousModalReuse = this.#modalReuse
+        this.#modalReuse = {
+          inputHash,
+          entries: new Map(),
+          modeForceSeedCases: modalForceSeedCaseNamesOf(
+            model,
+            options.caseName === undefined ? undefined : [options.caseName],
+          ),
         }
-        // 编排层只知道 solverId / solverVersion / inputHash；**适配层自己的**溯源
-        // （派生指纹、代码哈希）只有这里知道。丢掉了就再也没处补：
-        // provenance 的用途正是"这份结果由哪个实现、哪份派生算的"。
-        return {
-          ...result,
-          provenance: this.#provenance(result.provenance.inputHash, result.provenance.elementTypes),
+        try {
+          const result = await runAnalysis(this, model, options)
+          if (
+            Object.keys(result.cases).length === 0 &&
+            Object.keys(result.combinations).length === 0
+          ) {
+            const first = Object.values(result.problems)[0]
+            if (first !== undefined) throw new Error(first.message)
+          }
+          // 编排层只知道 solverId / solverVersion / inputHash；**适配层自己的**溯源
+          // （派生指纹、代码哈希）只有这里知道。丢掉了就再也没处补：
+          // provenance 的用途正是"这份结果由哪个实现、哪份派生算的"。
+          return {
+            ...result,
+            provenance: this.#provenance(result.provenance.inputHash, result.provenance.elementTypes),
+          }
+        } finally {
+          this.#modalReuse = previousModalReuse
         }
-      } finally {
-        this.#modalReuse = previousModalReuse
-      }
-    })
+      })
+    } finally {
+      this.#solveInProgress = false
+    }
   }
 
   /**
