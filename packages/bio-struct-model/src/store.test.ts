@@ -1642,6 +1642,35 @@ test('open：registries 形状不合法时给出可操作错误，而不是在�
   )
 })
 
+test('open：registries 为空对象或分别缺 has / findGroupKind / groupKinds 时均显式拒绝', () => {
+  const cases: readonly { readonly label: string; readonly registries: unknown }[] = [
+    { label: '空 registries', registries: {} },
+    { label: '空 specializations', registries: { specializations: {} } },
+    {
+      label: '缺 has',
+      registries: { specializations: { findGroupKind: () => undefined, groupKinds: () => [] } },
+    },
+    {
+      label: '缺 findGroupKind',
+      registries: { specializations: { has: () => false, groupKinds: () => [] } },
+    },
+    {
+      label: '缺 groupKinds',
+      registries: { specializations: { has: () => false, findGroupKind: () => undefined } },
+    },
+  ]
+  for (const { label, registries } of cases) {
+    assert.throws(
+      () =>
+        StructModelStore.open(baseDocument(), {
+          registries: registries as unknown as DocumentRegistries,
+        }),
+      /打开选项 registries 必须是/,
+      label,
+    )
+  }
+})
+
 /* ─────────────────────────── 荷载条目 CRUD（下标寻址） ─────────────────────────── */
 
 /**

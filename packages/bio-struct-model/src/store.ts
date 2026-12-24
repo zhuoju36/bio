@@ -4517,9 +4517,11 @@ export interface OpenOptions {
 /**
  * 运行时校验打开选项里的注册表形状。
  *
- * 只挡 `null` / 缺方法这类会让校验器抛原生 TypeError 的坏值；正常路径不做额外复制。
+ * 只校验校验器实际使用的 `specializations.has` / `findGroupKind` / `groupKinds`
+ * 三个方法是否存在，挡住 `null` / 缺方法这类会让校验器抛原生 TypeError 的坏值；
+ * 不复制注册表，也不承诺它具备 `StructSpecializationRegistry` 的其它行为。
  */
-function isDocumentRegistries(value: unknown): value is DocumentRegistries {
+function hasValidatorRegistryMethods(value: unknown): boolean {
   if (!isRecord(value)) return false
   const specializations: unknown = value['specializations']
   if (!isRecord(specializations)) return false
@@ -5013,22 +5015,23 @@ export class StructModelStore {
    */
   static open(document: unknown, options: OpenOptions = {}): OpenResult {
     // 第二参数来自运行时调用方，先挡掉 `null` / 标量，避免在 `options.mode` 上抛原生 TypeError。
-    if (!isRecord(options)) {
+    const rawOptions: unknown = options
+    if (!isRecord(rawOptions)) {
       throw new Error(
-        `打开选项必须是对象（实际 ${describeValue(options)}）；` +
+        `打开选项必须是对象（实际 ${describeValue(rawOptions)}）；` +
           "请传入 { mode: 'strict' | 'editable' }，或省略该参数。",
       )
     }
-    const mode: unknown = options['mode'] ?? 'strict'
+    const mode: unknown = rawOptions['mode'] ?? 'strict'
     if (mode !== 'strict' && mode !== 'editable') {
       throw new Error(
         `打开模式 ${describeValue(mode)} 不受支持；可用值：` +
           "'strict'（缺省，存在 error 时拒绝）与 'editable'（允许打开、禁止分析）。",
       )
     }
-    const registries = options.registries
+    const registries: DocumentRegistries | undefined = options.registries
     // 传进来的对象来自运行时，先挡掉 null / 缺方法，避免校验器读注册表时抛原生 TypeError。
-    if (registries !== undefined && !isDocumentRegistries(registries)) {
+    if (registries !== undefined && !hasValidatorRegistryMethods(registries)) {
       throw new Error(
         `打开选项 registries 必须是 { specializations: StructSpecializationRegistry }（实际 ${describeValue(registries)}）；` +
           '请传入已装配的特化注册表，或省略该参数使用默认空注册表。',
