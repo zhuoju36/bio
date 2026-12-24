@@ -63,7 +63,7 @@ import type {
 
 import { createLoadsRequestApi } from './loads.ts'
 import { recomputeRunCombinations } from './result-combinations.ts'
-import { mergeRuns } from './result-merge.ts'
+import { mergeRunsDetailed } from './result-merge.ts'
 import { annotateRun, summarizeRun } from './run-summary.ts'
 import type {
   AnalysisRun,
@@ -819,8 +819,15 @@ export class StructWorkbench implements StructAnalysisService {
     // 工况，直接覆盖会让先前算好的工况在内存里掉回 `not-run`，而磁盘上它们
     // 还在。合并后再补算依赖已满足的组合（跨批次组合也因此能补齐）。
     const model = this.#currentDerived().model
-    const merged = this.#lastRun === undefined ? run : mergeRuns(this.#lastRun, run)
-    const recomputed = recomputeRunCombinations(merged, model).run
+    const merge =
+      this.#lastRun === undefined
+        ? { run, changedCases: [] as readonly string[] }
+        : mergeRunsDetailed(this.#lastRun, run, {
+            keepUnchangedCombinationsOnFailure: true,
+          })
+    const recomputed = recomputeRunCombinations(merge.run, model, {
+      changedCases: merge.changedCases,
+    }).run
     const annotated = annotateRun(recomputed, model)
     this.#lastRun = annotated
     // 这里的模型就是当前文档的派生结果（inputHash 已校验一致），
@@ -2267,12 +2274,20 @@ export class StructWorkbench implements StructAnalysisService {
     // B-03：返回值仍是**本次求解**（单工况 `caseName` 只含本批次，调用方靠它
     // 区分批次）；但结果缓存必须与磁盘同口径合并同一 inputHash 的旧结果，
     // 否则 `run({caseName})` 会把先前算好的工况从内存里抹掉。
-    const merged = this.#lastRun === undefined ? run : mergeRuns(this.#lastRun, run)
+    const merge =
+      this.#lastRun === undefined
+        ? { run, changedCases: [] as readonly string[] }
+        : mergeRunsDetailed(this.#lastRun, run, {
+            keepUnchangedCombinationsOnFailure: true,
+          })
+    const merged = merge.run
     // 状态表非空才自动补算跨批次组合：没有状态表的旧求解器 / 测试替身无法
     // 判断"哪些工况算完了"，误补会把没算的工况当完成（由显式 recompute 兜底）。
+    // 增量模式只重验来源与本批 changedCases 有交集的已有组合；首次无合并时
+    // changedCases 为空（已有组合信任，只补缺失组合）。
     const recomputed =
       Object.keys(merged.result.statuses ?? {}).length > 0
-        ? recomputeRunCombinations(merged, model)
+        ? recomputeRunCombinations(merged, model, { changedCases: merge.changedCases })
         : { run: merged, changed: false }
     const cacheBase = recomputed.run
     let cached: AnalysisRun

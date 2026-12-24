@@ -127,3 +127,78 @@ test('来源工况失败：已有组合被移除并写 combination-skipped', () 
     ['组合'],
   )
 })
+
+test('增量重算：changedCases 之外的已有组合不访问来源 case（不重复合成）', () => {
+  let readA = 0
+  let readB = 0
+  const counting = (value: number, onRead: () => void): CaseOutcome => {
+    const result: { displacements?: Float64Array } = {}
+    Object.defineProperty(result, 'displacements', {
+      enumerable: true,
+      get() {
+        onRead()
+        return new Float64Array([value])
+      },
+    })
+    return { kind: 'static', result }
+  }
+  const base = run(
+    { A: counting(1, () => (readA += 1)), B: counting(2, () => (readB += 1)) },
+    {
+      result: {
+        statuses: { A: 'finished', B: 'finished' },
+        combinations: {
+          C1: { displacements: new Float64Array([1]) },
+          C2: { displacements: new Float64Array([2]) },
+        },
+      },
+    },
+  )
+  const model = modelWith([
+    { name: 'C1', kind: 'linear-add', factors: { A: 1 } },
+    { name: 'C2', kind: 'linear-add', factors: { B: 1 } },
+  ])
+  // 先全量重算一次得到"已接受"的组合结果（含端力省略说明等字段），再清计数，
+  // 验证增量模式只会触碰 A 对应的 C1。
+  const normalized = recomputeRunCombinations(base, model)
+  readA = 0
+  readB = 0
+  const result = recomputeRunCombinations(normalized.run, model, { changedCases: ['A'] })
+  assert.ok(readA > 0, '来源 A 变了，C1 需要重算')
+  assert.equal(readB, 0, '来源 B 没变，C2 必须被信任、不读取其 case 结果')
+  assert.equal(result.changed, false, 'C1 重算结果同值、C2 跳过 → 无变化')
+})
+
+test('首次无合并（changedCases 为空）：已有组合信任，只补缺失组合', () => {
+  let readA = 0
+  let readB = 0
+  const counting = (value: number, onRead: () => void): CaseOutcome => {
+    const result: { displacements?: Float64Array } = {}
+    Object.defineProperty(result, 'displacements', {
+      enumerable: true,
+      get() {
+        onRead()
+        return new Float64Array([value])
+      },
+    })
+    return { kind: 'static', result }
+  }
+  const base = run(
+    { A: counting(1, () => (readA += 1)), B: counting(2, () => (readB += 1)) },
+    {
+      result: {
+        statuses: { A: 'finished', B: 'finished' },
+        combinations: { C1: { displacements: new Float64Array([1]) } },
+      },
+    },
+  )
+  const model = modelWith([
+    { name: 'C1', kind: 'linear-add', factors: { A: 1 } },
+    { name: 'C2', kind: 'linear-add', factors: { B: 1 } },
+  ])
+  const result = recomputeRunCombinations(base, model, { changedCases: [] })
+  assert.equal(readA, 0, '已有组合 C1 被信任，不读来源 A')
+  assert.ok(readB > 0, '缺失的 C2 必须补算')
+  assert.deepEqual(result.added, ['C2'])
+  assert.equal(result.changed, true)
+})

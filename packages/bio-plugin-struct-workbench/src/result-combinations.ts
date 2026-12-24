@@ -93,13 +93,26 @@ function effectiveStatus(
 }
 
 /**
- * 为 `run` 补算所有"引用工况已全部完成"但结果里还没有的组合。
+ * 补算 / 重验组合的选项。
+ *
+ * `changedCases` 给定时只重验"来源与这些工况有交集"的已有组合（增量）；不给
+ * 时重验全部已有组合（显式 `recomputeCombinations()` 的全量入口）。缺失组合
+ * 无论哪种模式都会补算——跨批次组合正是这么来的。
+ */
+export interface CombinationRecomputeOptions {
+  readonly changedCases?: readonly string[]
+}
+
+/**
+ * 为 `run` 补算所有"引用工况已全部完成"但结果里还没有的组合，并按来源状态
+ * 重验 / 重算受影响的已有组合。
  *
  * 纯函数：不修改传入的 run，返回新对象；调用方负责把它写回缓存并落盘。
  */
 export function recomputeRunCombinations(
   run: AnalysisRun,
   model: AnalysisModel,
+  options: CombinationRecomputeOptions = {},
 ): CombinationRecomputeOutcome {
   const statuses = run.result.statuses ?? {}
   const outcomes = run.result.cases ?? {}
@@ -139,10 +152,20 @@ export function recomputeRunCombinations(
   const added: string[] = []
   const skipped: SkippedCombination[] = []
   let combinationChanged = false
+  const changedCases = options.changedCases === undefined ? undefined : new Set(options.changedCases)
   for (const combination of model.combinations ?? []) {
     const name = combination.name
     const previousCombination = Object.hasOwn(combinations, name) ? combinations[name] : undefined
     const existed = previousCombination !== undefined
+    // 增量模式（run/adoptRun）：来源工况没变的已有组合直接信任——批量求解
+    // 不应每次都把所有组合重新合成（45 组合 × 6 万 DOF 是实打实的 CPU）。
+    if (
+      existed &&
+      changedCases !== undefined &&
+      !Object.keys(combination.factors).some((caseName) => changedCases.has(caseName))
+    ) {
+      continue
+    }
 
     const skip = (reason: string): void => {
       if (existed) {

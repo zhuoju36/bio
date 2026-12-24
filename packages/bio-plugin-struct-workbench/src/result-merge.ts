@@ -21,8 +21,9 @@
  *    combinations（合并时不知道每条组合引用了哪些工况，宁可交给 recompute
  *    按来源状态重建，也不能留下引用了失败工况的旧数值）；
  *  - 合并范围**超过本次 `caseName`**（结果里出现了本批次之外的 case / 组合 /
- *    状态 / 问题）时清空 `caseName`：否则界面会把"A+B 的合并结果"说成
- *    "只解了最后一批 B"；
+ *    状态；问题清单不参与这个判断——旧失败 problem 可能在重跑成功后才清理，
+ *    不能因此把"只解了屈曲参考工况"的 `caseName` 清掉）时清空 `caseName`；
+ *    否则界面会把"A+B 的合并结果"说成"只解了最后一批 B"；
  *  - 顶层字段（`solverId` / `elapsedMs` / `ranAt` / `skippedCombinations` /
  *    `warnings` / provenance）取**新**结果：它们描述"最近一次求解"；`caseName`
  *    按上面规则保留或清空。
@@ -58,14 +59,45 @@ function unionByName<T>(previous: unknown, next: Readonly<Record<string, T>>): R
   return merged
 }
 
+/** `mergeRunsDetailed` 的结果：合并后的 run + 本批被替换 / 失效的工况名。 */
+export interface MergeRunsResult {
+  readonly run: AnalysisRun
+  /**
+   * 本批**来源发生变化**的工况名（新结果里产出了 case 的工况 + 本批真正失败的
+   * 工况）。调用方据此只重算受影响的已有组合，避免每次批量求解都全量合成。
+   */
+  readonly changedCases: readonly string[]
+}
+
 /**
  * 合并两次求解：只合四张按名字索引的表，顶层字段取新结果。
  *
  * 见文件头。`inputHash` 不同时直接返回新结果，不做任何跨输入混合。
  */
 export function mergeRuns(previous: AnalysisRun, next: AnalysisRun): AnalysisRun {
-  if (!isRunLike(previous) || !isRunLike(next)) return next
-  if (previous.inputHash !== next.inputHash) return next
+  return mergeRunsDetailed(previous, next).run
+}
+
+/** 详细合并的选项。 */
+export interface MergeRunsDetailedOptions {
+  /**
+   * 出现真正失败时，是否保留旧组合交给调用方按来源状态移除。
+   *
+   * 纯合并（磁盘结果缓存）不知道组合引用了谁，失败时只能把旧组合整体丢掉；
+   * 编排层（adoptRun / run 缓存）有 IR，能把失败工况交给增量 recompute 精确
+   * 移除受影响的组合，其余组合不必重算、也不应被丢弃。
+   */
+  readonly keepUnchangedCombinationsOnFailure?: boolean
+}
+
+/** 合并的详细版本：同时回答"本批哪些工况来源变了"（增量组合重算用）。 */
+export function mergeRunsDetailed(
+  previous: AnalysisRun,
+  next: AnalysisRun,
+  options: MergeRunsDetailedOptions = {},
+): MergeRunsResult {
+  if (!isRunLike(previous) || !isRunLike(next)) return { run: next, changedCases: [] }
+  if (previous.inputHash !== next.inputHash) return { run: next, changedCases: [] }
   const previousResult: Record<string, unknown> = isRecord(previous.result) ? previous.result : {}
   const nextCases = next.result.cases ?? {}
   const nextCombinations = next.result.combinations ?? {}
@@ -87,23 +119,26 @@ export function mergeRuns(previous: AnalysisRun, next: AnalysisRun): AnalysisRun
   }
   // 组合的引用关系只有 IR 知道；出现真正失败时丢掉全部旧组合，由 recompute
   // 按当前工况状态重建（它会把不依赖失败工况、来源已完成的组合补回来）。
-  const previousCombinations = failedNames.size === 0 && isRecord(previousResult['combinations'])
-    ? previousResult['combinations']
-    : {}
+  const previousCombinations =
+    (failedNames.size === 0 || options.keepUnchangedCombinationsOnFailure === true) &&
+    isRecord(previousResult['combinations'])
+      ? previousResult['combinations']
+      : {}
 
   // 部分工况求解的 statuses 里，**没跑**的工况会被标成 `not-run`；
   // 直接按"新覆盖旧"会让保留下来的旧结果在界面上变成"未运行"。
   // 判据不是"状态名相同"，而是"这次结果到底有没有产出它"：新结果的
-  // cases/combinations 里没有该名字、且新状态只是 `not-run`，就保留旧的
-  // `finished`。真正失败（could-not-start / not-finished）不保留，因为那表达的
-  // 是"算过但没成"，必须让用户看到。
+  // cases/combinations 里没有该名字、且新状态只是 `not-run`，就保留旧状态。
+  // 保留的不只是 `finished`：上一轮真正失败（could-not-start / not-finished）
+  // 的工况这次没跑，也不能被 `not-run` 抹掉，否则 failedCases 变 0 而旧的
+  // problem 还在（问题记录与状态表自相矛盾）。
   const previousStatuses = isRecord(previousResult['statuses']) ? previousResult['statuses'] : {}
   for (const [name, previousStatus] of Object.entries(previousStatuses)) {
-    if (previousStatus !== 'finished') continue
+    if (previousStatus === 'not-run') continue
     if (statuses[name] !== 'not-run') continue
     if (Object.hasOwn(nextCases, name) || Object.hasOwn(nextCombinations, name)) continue
-    // 断言说明：previousStatus 来自我们自己写出的结果（状态表值），已判等
-    // 'finished'；与 next.result.statuses 的 CaseStatus 同域。
+    // 断言说明：previousStatus 来自我们自己写出的结果（状态表值），已排
+    // 'not-run'；与 next.result.statuses 的 CaseStatus 同域。
     statuses[name] = previousStatus as (typeof statuses)[string]
   }
 
@@ -120,13 +155,20 @@ export function mergeRuns(previous: AnalysisRun, next: AnalysisRun): AnalysisRun
       problems: mergedProblems,
     },
   }
-  if (next.caseName === undefined) return merged
-  const coversMore =
-    hasExtraKeys(mergedCases, nextCases) ||
-    hasExtraKeys(mergedCombinations, nextCombinations) ||
-    hasExtraKeys(statuses, nextStatuses) ||
-    hasExtraKeys(mergedProblems, nextProblems)
-  return coversMore ? withoutCaseName(merged) : merged
+  // 本批被替换的工况：出现了新 case，或本批真正失败（旧组合被丢弃 / 需要移除）。
+  const changedCases = new Set<string>([
+    ...Object.keys(nextCases),
+    ...failedNames,
+  ])
+  const finalRun =
+    next.caseName === undefined
+      ? merged
+      : hasExtraKeys(mergedCases, nextCases) ||
+          hasExtraKeys(mergedCombinations, nextCombinations) ||
+          hasExtraKeys(statuses, nextStatuses)
+        ? withoutCaseName(merged)
+        : merged
+  return { run: finalRun, changedCases: [...changedCases] }
 }
 
 /** `merged` 是否含有 `next` 里没有的键（合并范围超出本批次）。 */

@@ -4,10 +4,17 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { CaseOutcome, CaseStatus, SolveResult } from '@building-in-one/bio-struct-analysis'
+import type {
+  AnalysisModel,
+  CaseOutcome,
+  CaseStatus,
+  SolveResult,
+} from '@building-in-one/bio-struct-analysis'
 
 import type { AnalysisRun } from './services.ts'
-import { mergeRuns } from './result-merge.ts'
+import { recomputeRunCombinations } from './result-combinations.ts'
+import { mergeRuns, mergeRunsDetailed } from './result-merge.ts'
+import { summarizeRun } from './run-summary.ts'
 
 function run(
   inputHash: string,
@@ -127,4 +134,87 @@ test('mergeRuns：旧成功 + 新失败 → 丢弃旧 case 与旧组合，状态
   assert.deepEqual(Object.keys(merged.result.combinations), [], '旧组合不再可信（交给 recompute 重建）')
   assert.equal(merged.result.statuses['恒载'], 'not-finished')
   assert.equal(merged.result.problems['恒载']?.code, 'solve-failed')
+})
+
+
+test('mergeRuns：旧失败状态不被后续 not-run 抹掉，problem 保留且 failedCases 正确', () => {
+  const previous = run('same', {}, {
+    statuses: { 恒载: 'not-finished' },
+    problems: { 恒载: { status: 'not-finished', code: 'solve-failed', message: '上一轮失败' } },
+  })
+  const next = run('same', { 风载: staticCase(2) }, {
+    statuses: { 恒载: 'not-run', 风载: 'finished' },
+  })
+  const merged = mergeRuns(previous, next)
+  assert.equal(merged.result.statuses['恒载'], 'not-finished', '没跑的旧失败不能被 not-run 覆盖')
+  assert.equal(merged.result.problems['恒载']?.code, 'solve-failed')
+  // 断言说明：summarizeRun 只读 model.cases 与 run 的状态表；这里只构造 cases 一项。
+  const model = { cases: [{ name: '恒载' }], combinations: [] } as unknown as AnalysisModel
+  const summary = summarizeRun(merged, model)
+  assert.equal(summary.failedCases, 1)
+  assert.equal(summary.notRunCases, 0, '旧失败仍在，不能算成"没跑"')
+})
+
+test('caseName：旧 problem 不参与 coverage；单工况成功重跑后 caseName 保留（buckling 参考工况不变）', () => {
+  const previous = run('same', {}, {
+    statuses: { 恒载: 'not-finished' },
+    problems: { 恒载: { status: 'not-finished', code: 'solve-failed', message: '上一轮失败' } },
+  })
+  const next = {
+    ...run('same', { 恒载: staticCase(1) }, { statuses: { 恒载: 'finished' }, problems: {} }),
+    analysisType: 'buckling' as const,
+    caseName: '恒载',
+  }
+  const merged = mergeRuns(previous, next)
+  assert.equal(merged.caseName, '恒载', '旧 problem 不能让 caseName 被误清')
+  assert.equal(merged.analysisType, 'buckling')
+  assert.equal(merged.result.problems['恒载']?.code, 'solve-failed', 'problem 留给 recompute 清理')
+
+  // 断言说明：recompute 对非叠加分析只读 combinations（这里空）；
+  // 清理 finished 工况的旧 problem 后 caseName 仍保留（屈曲参考工况不被改）。
+  const cleaned = recomputeRunCombinations(merged, { combinations: [] } as unknown as AnalysisModel)
+  assert.equal(cleaned.run.result.problems['恒载'], undefined)
+  assert.equal(cleaned.run.caseName, '恒载')
+})
+
+test('mergeRunsDetailed：changedCases 只含本批产出或失败的工况', () => {
+  const previous = run('same', { 恒载: staticCase(1) })
+  const next = run('same', { 风载: staticCase(2) }, {
+    statuses: { 风载: 'finished', 恒载: 'not-run' },
+  })
+  assert.deepEqual([...mergeRunsDetailed(previous, next).changedCases].sort(), ['风载'])
+
+  const failed = run('same', {}, {
+    statuses: { 恒载: 'not-finished' },
+    problems: { 恒载: { status: 'not-finished', code: 'solve-failed', message: '失败' } },
+  })
+  assert.deepEqual(mergeRunsDetailed(previous, failed).changedCases, ['恒载'])
+})
+
+test('mergeRunsDetailed(keepUnchangedCombinationsOnFailure)：失败时保留旧组合，交给增量 recompute 精确移除', () => {
+  const previous = run('same', { A: staticCase(1), B: staticCase(2) }, {
+    combinations: {
+      C1: { displacements: new Float64Array([1]) },
+      C2: { displacements: new Float64Array([2]) },
+    },
+    statuses: { A: 'finished', B: 'finished' },
+  })
+  const next = run('same', {}, {
+    statuses: { A: 'not-finished' },
+    problems: { A: { status: 'not-finished', code: 'solve-failed', message: '失败' } },
+  })
+  const detailed = mergeRunsDetailed(previous, next, { keepUnchangedCombinationsOnFailure: true })
+  assert.deepEqual(detailed.changedCases, ['A'])
+  assert.deepEqual(Object.keys(detailed.run.result.combinations).sort(), ['C1', 'C2'])
+  // 断言说明：recompute 只用 combinations 的 name/kind/factors。
+  const model = {
+    combinations: [
+      { name: 'C1', kind: 'linear-add', factors: { A: 1 } },
+      { name: 'C2', kind: 'linear-add', factors: { B: 1 } },
+    ],
+  } as unknown as AnalysisModel
+  const result = recomputeRunCombinations(detailed.run, model, { changedCases: detailed.changedCases })
+  assert.deepEqual(Object.keys(result.run.result.combinations), ['C2'], '只移除引用失败工况 A 的 C1')
+  assert.equal(result.run.result.problems['C2'], undefined, '不受影响的 C2 保持可用')
+  assert.equal(result.run.result.problems['C1']?.code, 'combination-skipped')
 })
