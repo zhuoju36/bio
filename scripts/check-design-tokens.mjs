@@ -159,6 +159,8 @@ const STYLE_TAG_WHITELIST = new Set([
   'packages/bio-plugin-aluminum-design/client/ui.js',
   // 木结构对话框同理：优先 injectStylesOnce，旧宿主/测试才退化为 <style>。
   'packages/bio-plugin-timber-design/client/ui.js',
+  // 结构制图对话框同理：优先 injectStylesOnce，旧宿主/测试才退化为 <style>。
+  'packages/bio-plugin-struct-drawings/client/ui.js',
 ])
 
 /** 扫描目录（相对仓库根）；packages 只取每个包的 src/client。 */

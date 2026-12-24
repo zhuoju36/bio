@@ -297,6 +297,18 @@ const STRUCT_LAYER = {
       // 共享 Ribbon「构件设计」页签的木结构分组 + 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
       client: './client/index.js',
     },
+    {
+      id: 'bio-plugin-struct-drawings',
+      entry: '@building-in-one/bio-plugin-struct-drawings',
+      name: '结构制图',
+      trustLevel: 'official' as const,
+      // 导出型工具：Ribbon「绘图」页签 +「结构体系构成图」对话框。只读
+      // `/api/struct/document.json` 并在浏览器内生成/下载 A3 SVG/DXF/PNG，
+      // 不注册服务端能力、不写项目文档。缺工作台时没有文档可读，因此声明
+      // 硬依赖（装配报告可读，而不是点了才 409）。
+      requires: ['bio-plugin-struct-workbench'],
+      client: './client/index.js',
+    },
     FILES_MANIFEST,
   ],
 }

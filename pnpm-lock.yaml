@@ -186,6 +186,9 @@ importers:
       '@building-in-one/bio-plugin-struct':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct
+      '@building-in-one/bio-plugin-struct-drawings':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-struct-drawings
       '@building-in-one/bio-plugin-struct-tools':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-tools
@@ -661,6 +664,12 @@ importers:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
 
+  packages/bio-plugin-struct-drawings:
+    dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
+
   packages/bio-plugin-struct-multistory:
     dependencies:
       '@building-in-one/bio-sdk':
@@ -979,6 +988,9 @@ importers:
       '@building-in-one/bio-plugin-struct':
         specifier: workspace:*
         version: link:../bio-plugin-struct
+      '@building-in-one/bio-plugin-struct-drawings':
+        specifier: workspace:*
+        version: link:../bio-plugin-struct-drawings
       '@building-in-one/bio-plugin-struct-multistory':
         specifier: workspace:*
         version: link:../bio-plugin-struct-multistory
