@@ -1,6 +1,6 @@
 {
   "name": "@building-in-one/bio-suite-cad",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "publishConfig": {
     "access": "public"
   },
