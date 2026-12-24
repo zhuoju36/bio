@@ -1088,6 +1088,124 @@ test('组合：规范类别 category 可与 kind 并列写入，未知类别被�
   }
 })
 
+test('B-09 组合：responseSpectrumRule 与 frequent 类别经工作台保存 / 回写；0.85 方向不满足拒绝', () => {
+  const rsaCase = (name: string, dir: 0 | 1) => ({
+    name,
+    type: 'response-spectrum' as const,
+    spec: {
+      type: 'response-spectrum' as const,
+      modalCase: '模态',
+      spectrumId: 11,
+      combination: 'srss' as const,
+      damping: 0.05,
+      directions: [{ dir }],
+    },
+  })
+  const base = baseDocument()
+  const service = createServiceFrom({
+    ...base,
+    nextId: 20,
+    responseSpectra: [
+      {
+        id: 11,
+        name: '测试谱',
+        points: [
+          { period: 0.1, value: 1 },
+          { period: 2, value: 0.5 },
+        ],
+        damping: 0.05,
+        unit: 'm/s²',
+      },
+    ],
+    loadCases: [
+      ...base.loadCases,
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+      },
+      rsaCase('谱X', 0),
+      rsaCase('谱X2', 0),
+      rsaCase('谱Y', 1),
+    ],
+  } as unknown as DocumentV8CoordinateSource)
+
+  const created = combinationRequest(service, {
+    action: 'create',
+    combination: {
+      name: '双向地震',
+      kind: 'linear-add',
+      category: 'frequent',
+      responseSpectrumRule: 'srss-0.85',
+      factors: { 谱X: 1.4, 谱Y: 1.4 },
+    },
+  })
+  assert.deepEqual(created, { ok: true, action: 'create', combinationName: '双向地震' })
+  const stored = service.store.getCombination('双向地震')
+  assert.equal(stored?.category, 'frequent')
+  assert.equal(stored?.responseSpectrumRule, 'srss-0.85')
+
+  const updated = combinationRequest(service, {
+    action: 'update',
+    combinationName: '双向地震',
+    combination: {
+      name: '双向地震',
+      kind: 'linear-add',
+      category: 'frequent',
+      responseSpectrumRule: 'srss',
+      factors: { 谱X: 1.4, 谱Y: 1.4 },
+    },
+  })
+  assert.equal(updated.ok, true)
+  assert.equal(service.store.getCombination('双向地震')?.responseSpectrumRule, 'srss')
+
+  const badShape = combinationRequest(service, {
+    action: 'create',
+    combination: {
+      name: '坏规则',
+      kind: 'linear-add',
+      responseSpectrumRule: 'magic',
+      factors: { 谱X: 1 },
+    },
+  })
+  assert.equal(badShape.ok, false)
+  if (!badShape.ok) {
+    assert.equal(badShape.error.code, 'combination-invalid')
+    assert.equal(badShape.error.field, 'combination.responseSpectrumRule')
+  }
+
+  const preReduced = combinationRequest(service, {
+    action: 'create',
+    combination: {
+      name: '预折减',
+      kind: 'linear-add',
+      responseSpectrumRule: 'srss-0.85',
+      factors: { 谱X: 1.4, 谱Y: 1.19 },
+    },
+  })
+  assert.equal(preReduced.ok, false)
+  if (!preReduced.ok) {
+    assert.equal(preReduced.error.code, 'combination-invalid')
+    assert.match(preReduced.error.message, /同一基准系数|不要先把 0\.85 乘进 factors/)
+  }
+
+  const badPair = combinationRequest(service, {
+    action: 'create',
+    combination: {
+      name: '同向双向',
+      kind: 'linear-add',
+      responseSpectrumRule: 'srss-0.85',
+      factors: { 谱X: 1.4, 谱X2: 1.4 },
+    },
+  })
+  // 两个来源都是 X 向：0.85 要求一个 X、一个 Y，不能同向。
+  assert.equal(badPair.ok, false)
+  if (!badPair.ok) {
+    assert.equal(badPair.error.code, 'combination-invalid')
+    assert.match(badPair.error.message, /不能同向|一个 X 向、一个 Y 向/)
+  }
+})
+
 /* ───────────── 校验前置：候选文档不允许引入新的 error ───────────── */
 
 test('新建工况：参考工况不存在 / 阶数非正整数 / 混类续算被拒绝；线性↔线性续算放行（P4）', () => {

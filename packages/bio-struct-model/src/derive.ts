@@ -51,7 +51,9 @@ import {
   groupMembershipOf,
   hashStagedAnalysis,
   isCaseType,
+  isCombinationCategory,
   isCombinationKind,
+  isCombinationResponseSpectrumRule,
   isGroundMotionDof,
   isCableKind,
   isCableElementType,
@@ -10975,9 +10977,39 @@ function deriveCombinations(
       )
     }
 
+    // 规范类别与 RSA 合成规则都是**影响结果的输入**（类别决定规范口径，
+    // 规则决定幅值半径怎么合成），派生不能把它们丢掉——否则 IR / inputHash
+    // 与文档分叉，改字段不会让旧结果过期。
+    const rawCategory: unknown = combination['category']
+    if (rawCategory !== undefined && !isCombinationCategory(rawCategory)) {
+      throw new Error(
+        `combination-category-invalid: 荷载组合 ${JSON.stringify(name)} 的规范类别 ` +
+          `${describeValue(rawCategory)} 不被识别；不声明类别请省略该字段。`,
+      )
+    }
+    const rawResponseSpectrumRule: unknown = combination['responseSpectrumRule']
+    if (
+      rawResponseSpectrumRule !== undefined &&
+      !isCombinationResponseSpectrumRule(rawResponseSpectrumRule)
+    ) {
+      throw new Error(
+        `combination-response-spectrum-rule-invalid: 荷载组合 ${JSON.stringify(name)} 的 ` +
+          `responseSpectrumRule=${describeValue(rawResponseSpectrumRule)} 不被识别；` +
+          '可用值：linear-sum-abs / srss / srss-0.85。',
+      )
+    }
+
     // Object.fromEntries 用 DefineOwnProperty 写入，工况名恰好是 `__proto__` 时
     // 也不会改到原型链；普通对象字面量赋值做不到这一点。
-    combinations.push({ name, kind, factors: Object.fromEntries(factors) })
+    combinations.push({
+      name,
+      kind,
+      ...(rawCategory === undefined ? {} : { category: rawCategory }),
+      ...(rawResponseSpectrumRule === undefined
+        ? {}
+        : { responseSpectrumRule: rawResponseSpectrumRule }),
+      factors: Object.fromEntries(factors),
+    })
   }
 
   return combinations

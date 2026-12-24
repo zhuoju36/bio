@@ -422,6 +422,7 @@ const LOAD_CASE_KIND_LABELS = {
 const LOAD_COMBINATION_KIND_LABELS = {
   fundamental: 'workbench.fundamental',
   characteristic: 'workbench.characteristic',
+  frequent: 'workbench.frequent',
   'quasi-permanent': 'workbench.quasi-permanent',
   accidental: 'workbench.accidental',
 }

@@ -4890,6 +4890,125 @@ test('组合缺少规范类别：不报问题（未分类是合法状态）', ()
   )
 })
 
+/* ─────────────── B-09：组合级 RSA 合成规则与频遇类别 ─────────────── */
+
+function rsaCombinationDocument(combinations: readonly unknown[]): ProjectDocument {
+  const directionSpec = (directions: readonly number[]) => ({
+    type: 'response-spectrum',
+    modalCase: '模态',
+    spectrumId: 5,
+    combination: 'srss',
+    damping: 0.05,
+    directions: directions.map((dir) => ({ dir })),
+  })
+  return {
+    ...baseDocument(),
+    nextId: 6,
+    responseSpectra: [
+      {
+        id: 5,
+        name: '测试谱',
+        points: [
+          { period: 0.1, value: 1 },
+          { period: 2, value: 0.5 },
+        ],
+        damping: 0.05,
+        unit: 'm/s²',
+      },
+    ],
+    loadCases: [
+      ...baseDocument().loadCases,
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+      },
+      { name: '谱X', type: 'response-spectrum', spec: directionSpec([0]) },
+      { name: '谱XX', type: 'response-spectrum', spec: directionSpec([0]) },
+      { name: '谱Y', type: 'response-spectrum', spec: directionSpec([1]) },
+      { name: '谱Z', type: 'response-spectrum', spec: directionSpec([2]) },
+      { name: '谱XY', type: 'response-spectrum', spec: directionSpec([0, 1]) },
+      { name: '谱YY', type: 'response-spectrum', spec: directionSpec([1]) },
+    ],
+    loadCombinations: combinations,
+  } as unknown as ProjectDocument
+}
+
+function ruleCodes(document: ProjectDocument): readonly string[] {
+  return validateProjectDocument(document, baseRegistries())
+    .issues.filter((issue) => issue.code.startsWith('combination-response-spectrum-rule'))
+    .map((issue) => issue.code)
+}
+
+test('B-09 文档校验：合法的 srss / srss-0.85 / 频遇类别不误报', () => {
+  const document = rsaCombinationDocument([
+    { name: '正交', kind: 'linear-add', category: 'frequent', factors: { 谱X: 1, 谱Y: 1, 谱Z: 1 }, responseSpectrumRule: 'srss' },
+    { name: '双向', kind: 'linear-add', category: 'frequent', factors: { 谱X: 1.4, 谱Y: 1.4 }, responseSpectrumRule: 'srss-0.85' },
+  ])
+  const report = validateProjectDocument(document, baseRegistries())
+  assert.deepEqual(
+    report.issues.filter((issue) => issue.code.startsWith('combination-response-spectrum-rule')).map((issue) => issue.code),
+    [],
+  )
+  assert.equal(report.issues.some((issue) => issue.code === 'combination-category-unknown'), false)
+  assert.equal(
+    report.issues.some((issue) => issue.subject === '正交' && issue.code === 'combination-response-spectrum-rule-not-linear-add'),
+    false,
+  )
+})
+
+test('B-09 文档校验：非法规则 / 非 linear-add / 无 RSA 显式报错', () => {
+  const unknown = rsaCombinationDocument([
+    { name: '未知规则', kind: 'linear-add', factors: { 谱X: 1 }, responseSpectrumRule: 'magic' },
+  ])
+  assert.ok(ruleCodes(unknown).includes('combination-response-spectrum-rule-unknown'))
+
+  const notLinear = rsaCombinationDocument([
+    { name: '非线性', kind: 'envelope', factors: { 谱X: 1 }, responseSpectrumRule: 'srss' },
+  ])
+  assert.ok(ruleCodes(notLinear).includes('combination-response-spectrum-rule-not-linear-add'))
+  assert.ok(ruleCodes(notLinear).includes('combination-response-spectrum-rule-source-count') === false)
+
+  const noRsa = rsaCombinationDocument([
+    { name: '纯静力', kind: 'linear-add', factors: { 恒载: 1 }, responseSpectrumRule: 'srss' },
+  ])
+  assert.ok(ruleCodes(noRsa).includes('combination-response-spectrum-rule-without-response-spectrum'))
+})
+
+test('B-09 文档校验：srss-0.85 的来源数 / 方向 / 多方向 L1 冒充都给出可操作错误', () => {
+  const three = rsaCombinationDocument([
+    { name: '三个方向', kind: 'linear-add', factors: { 谱X: 1, 谱Y: 1, 谱Z: 1 }, responseSpectrumRule: 'srss-0.85' },
+  ])
+  assert.ok(ruleCodes(three).includes('combination-response-spectrum-rule-source-count'))
+
+  const sameDir = rsaCombinationDocument([
+    { name: '同向', kind: 'linear-add', factors: { 谱X: 1, 谱XX: 1 }, responseSpectrumRule: 'srss-0.85' },
+  ])
+  assert.ok(ruleCodes(sameDir).includes('combination-response-spectrum-rule-direction-pair'))
+
+  const vertical = rsaCombinationDocument([
+    { name: '含竖向', kind: 'linear-add', factors: { 谱X: 1, 谱Z: 1 }, responseSpectrumRule: 'srss-0.85' },
+  ])
+  assert.ok(ruleCodes(vertical).includes('combination-response-spectrum-rule-direction-type'))
+
+  const multi = rsaCombinationDocument([
+    { name: '多方向冒充', kind: 'linear-add', factors: { 谱XY: 1 }, responseSpectrumRule: 'srss' },
+  ])
+  assert.ok(ruleCodes(multi).includes('combination-response-spectrum-rule-direction-multi'))
+
+  // factors 是未折减基准系数：1.19 已含 0.85，会被规则再乘一次，必须显式拒绝。
+  const preReduced = rsaCombinationDocument([
+    { name: '预折减', kind: 'linear-add', factors: { 谱X: 1.4, 谱Y: 1.19 }, responseSpectrumRule: 'srss-0.85' },
+  ])
+  assert.ok(ruleCodes(preReduced).includes('combination-response-spectrum-rule-factor-pair'))
+
+  const multi85 = rsaCombinationDocument([
+    { name: '多方向冒充85', kind: 'linear-add', factors: { 谱XY: 1, 谱Y: 1 }, responseSpectrumRule: 'srss-0.85' },
+  ])
+  const codes = ruleCodes(multi85)
+  assert.ok(codes.includes('combination-response-spectrum-rule-direction-multi'))
+})
+
 /* ───────────── 时程荷载的施加点：必须锚在构件端点（target）───────────── */
 
 /**

@@ -453,7 +453,12 @@ test('荷载样式 / 工况 / 组合：create 与 remove → undo/redo', () => {
 
   const combinationPayload = {
     action: 'create',
-    combination: { name: '测试组合', kind: 'linear-add', factors: { 恒载: 1 } },
+    combination: {
+      name: '测试组合',
+      kind: 'linear-add',
+      category: 'frequent',
+      factors: { 恒载: 1 },
+    },
   }
   expectUndoRedo('组合 create', '/api/struct/load-combinations', combinationPayload, (service) =>
     combinationRequest(service, combinationPayload),

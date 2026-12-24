@@ -218,6 +218,7 @@ export interface DocumentSummary {
     readonly name: string
     readonly kind: string
     readonly category?: string
+    readonly responseSpectrumRule?: string
     readonly factorCount: number
   }[]
   readonly joints?: {
@@ -365,6 +366,9 @@ export function summarizeDocument(
       name: combination.name,
       kind: combination.kind,
       ...(combination.category === undefined ? {} : { category: combination.category }),
+      ...(combination.responseSpectrumRule === undefined
+        ? {}
+        : { responseSpectrumRule: combination.responseSpectrumRule }),
       factorCount: Object.keys(combination.factors ?? {}).length,
     })),
     ...(include.includes('joints') ? { joints: summarizeJoints(document) } : {}),

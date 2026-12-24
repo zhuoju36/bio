@@ -201,8 +201,15 @@
     `moving-load`、`steady-state`、`psd`、`hyperstatic`。
   - 模型级旧的 `analysisConfig.type` 已删除；每条工况自带分析类型和参数。
 - `LoadCombination`：`name`、`kind`（`linear-add` / `envelope` / `absolute-add` / `srss`）、
-  `category?`（`fundamental` / `characteristic` / `quasi-permanent` / `other`）、
-  `factors`（`工况名 → 系数`，至少一项）。RSA 目前只能进入 `linear-add`。
+  `category?`（`fundamental` / `characteristic` / `frequent` / `quasi-permanent` / `other`）、
+  `responseSpectrumRule?`（`linear-sum-abs` / `srss` / `srss-0.85`，缺省 = `linear-sum-abs`）、
+  `factors`（`工况名 → 系数`，至少一项）。RSA 目前只能进入 `linear-add`；组合级规则只对含 RSA
+  的 `linear-add` 有效，`srss` / `srss-0.85` 要求每个 RSA 来源只含一个方向，`srss-0.85` 还要求
+  恰好两个来源分别为 X 与 Y、且两个方向使用同一基准系数；`factors` 是**未折减**的方向幅值，
+  0.85 由规则自身施加（不要预乘 0.85）。来源方向由文档 `spec.directions` 决定，运行时还会
+  核对结果 `byDirection` / `directionalFactors` 一致，不一致时显式拒绝；`srss` / `srss-0.85`
+  缺少方向信息的旧结果也需重新求解 RSA 工况（缺省 L1 不要求方向元数据）。
+  该字段与 `category` 一样进 IR 与 `inputHash`。
 
 #### AnalysisConfig、轴线和可选库
 

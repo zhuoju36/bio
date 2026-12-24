@@ -44,6 +44,7 @@ export * from './element-span-loads.ts'
 export * from './stress.ts'
 export * from './solvers.ts'
 export * from './document.ts'
+export * from './combination-response-spectrum-rule.ts'
 export * from './axis.ts'
 export { documentV8FromCoordinates } from './construct-document-v8.ts'
 export type {

@@ -4,9 +4,13 @@ import type { CommandEntry } from '@building-in-one/bio-core'
 import {
   COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
+  COMBINATION_RESPONSE_SPECTRUM_RULES,
   CONVENTIONS,
   FORMAT_VERSION,
   isCombinationCategory,
+  isCombinationResponseSpectrumRule,
+  documentResponseSpectrumCaseDirections,
+  responseSpectrumRuleIssues,
   NODE_SNAP_TOLERANCE,
   SUPPORT_PRESETS,
   supportPresetFixed,
@@ -10279,6 +10283,7 @@ export class StructModelStore {
     }
     this.#assertCombinationCategory(definition)
     this.#assertCombinationFactors(definition.factors)
+    this.#assertCombinationResponseSpectrumRule(definition)
 
     this.#runCommand(
       defineCommand(`新建荷载组合 ${name}`, () => {
@@ -10374,6 +10379,7 @@ export class StructModelStore {
       }
 
       problems.push(...this.#combinationFactorProblems(definition.factors, position))
+      problems.push(...this.#combinationResponseSpectrumRuleProblems(definition, position))
     }
 
     if (problems.length > 0) {
@@ -10419,6 +10425,50 @@ export class StructModelStore {
           '不声明类别请省略该字段（= 未分类），不要写空字符串。',
       )
     }
+  }
+
+  /** 组合级 RSA 合成规则：枚举 + 上下文 / 来源方向（与文档校验、运行时同一份判定）。 */
+  #assertCombinationResponseSpectrumRule(definition: DocumentLoadCombination): void {
+    const problems = this.#combinationResponseSpectrumRuleProblems(definition, 'combination')
+    if (problems.length > 0) throw new Error(problems.join('\n'))
+  }
+
+  /** 组合级 RSA 合成规则的问题清单（单条 / 批量入口共用）。 */
+  #combinationResponseSpectrumRuleProblems(
+    definition: {
+      readonly name?: unknown
+      readonly kind?: unknown
+      readonly responseSpectrumRule?: unknown
+      readonly factors?: unknown
+    },
+    position: string,
+  ): readonly string[] {
+    const rule: unknown = definition.responseSpectrumRule
+    if (rule === undefined) return []
+    if (!isCombinationResponseSpectrumRule(rule)) {
+      return [
+        `${position}.responseSpectrumRule=${String(rule)} 不被本程序识别；` +
+          `可用值：${COMBINATION_RESPONSE_SPECTRUM_RULES.join(' / ')}（省略 = linear-sum-abs）。`,
+      ]
+    }
+    const factors =
+      isRecord(definition.factors) ? definition.factors : ({} as Record<string, unknown>)
+    const sources = Object.keys(factors).flatMap((caseName) => {
+      const loadCase = this.getCase(caseName)
+      if (loadCase === undefined || loadCase.type !== 'response-spectrum') return []
+      const factor = factors[caseName]
+      return [
+        {
+          name: caseName,
+          ...(typeof factor === 'number' ? { factor } : {}),
+          directions: documentResponseSpectrumCaseDirections(loadCase.spec),
+        },
+      ]
+    })
+    const combinationName = typeof definition.name === 'string' ? definition.name : '?'
+    return responseSpectrumRuleIssues(combinationName, definition.kind, rule, sources).map(
+      (issue) => issue.message,
+    )
   }
 
   /** 组合分项的问题清单（批量入口用；单条入口仍走 `#assertCombinationFactors`）。 */
@@ -10467,6 +10517,7 @@ export class StructModelStore {
       )
     }
     this.#assertCombinationCategory(definition)
+    this.#assertCombinationResponseSpectrumRule(definition)
     const duplicate = this.getCombination(definition.name)
     if (duplicate !== undefined && definition.name !== name) {
       throw new Error(

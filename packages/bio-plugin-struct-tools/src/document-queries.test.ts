@@ -24,6 +24,7 @@ import {
 } from './get-document.ts'
 import {
   SAMPLE_COUNT_MAX,
+  SAMPLE_FIELDS,
   getDocumentSampleTool,
   getDocumentStatsTool,
   queryDocument,
@@ -285,6 +286,58 @@ test('query：members 筛选/分页，joints 给 id + 坐标，loads 按样式�
     limit: 1,
   })
   assert.equal((desc.items[0] as { id: number }).id, 2)
+})
+
+test('B-09 query/sample：组合 responseSpectrumRule 可见、可按它筛选，stats 按规则聚合', () => {
+  const doc = baseDocument({
+    loadCombinations: [
+      {
+        name: '双向',
+        kind: 'linear-add',
+        category: 'frequent',
+        responseSpectrumRule: 'srss-0.85',
+        factors: { 恒载: 1.4 },
+      },
+      { name: '正交', kind: 'linear-add', responseSpectrumRule: 'srss', factors: { 恒载: 1 } },
+      { name: '默认', kind: 'linear-add', factors: { 恒载: 1 } },
+    ],
+  })
+  assert.ok(SAMPLE_FIELDS.combinations.includes('responseSpectrumRule'))
+  const sample = sampleDocument(doc)
+  assert.equal(
+    sample.samples.combinations.find((item) => item.name === '双向')?.responseSpectrumRule,
+    'srss-0.85',
+  )
+  const summary = summarizeDocument(doc)
+  assert.equal(
+    summary.combinations.find((item) => item.name === '双向')?.responseSpectrumRule,
+    'srss-0.85',
+  )
+  assert.equal(summary.combinations.find((item) => item.name === '双向')?.category, 'frequent')
+
+  const stats = statsDocument(doc)
+  assert.equal(stats.combinations.byResponseSpectrumRule['srss-0.85'], 1)
+  assert.equal(stats.combinations.byResponseSpectrumRule['srss'], 1)
+  assert.equal(stats.combinations.byCategory['frequent'], 1)
+
+  const filtered = queryDocument(doc, {
+    collection: 'combinations',
+    where: { responseSpectrumRule: 'srss-0.85' },
+  })
+  assert.equal(filtered.total, 1)
+  assert.equal((filtered.items[0] as { name: string }).name, '双向')
+  assert.equal(
+    (filtered.items[0] as { responseSpectrumRule?: string }).responseSpectrumRule,
+    'srss-0.85',
+  )
+  const all = queryDocument(doc, { collection: 'combinations' })
+  assert.equal(all.total, 3)
+  assert.equal(
+    (all.items.find((item) => (item as { name: string }).name === '默认') as {
+      responseSpectrumRule?: string
+    }).responseSpectrumRule,
+    undefined,
+  )
 })
 
 test('query：supports 从结点属性读（无支座 id），rigid-links 给 joint id，不再有 nodes 集合', () => {
