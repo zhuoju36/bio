@@ -20,7 +20,11 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 
 import { newGuid } from '@building-in-one/bio-core'
 import type { DocumentV8CoordinateSource, GroupV7, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
@@ -520,4 +524,52 @@ test('整批超时环境变量：BIO_SOLVE_WORKER_TIMEOUT_MS 覆盖默认值，�
     }).trim()
   assert.equal(readTimeout('12345'), '12345')
   assert.equal(readTimeout('not-a-number'), '600000')
+})
+
+test('原生 PID 更新：worker 重报 native-status 时 runner 更新 nativePid 并通知宿主', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-worker-pid-'))
+  const scriptPath = join(dir, 'fake-worker.mjs')
+  writeFileSync(
+    scriptPath,
+    `
+import { parentPort } from 'node:worker_threads'
+const native = (pid) => ({
+  configured: true, binaryPath: '/fake/femrs', ready: true, pid,
+  protocolVersion: 2, kernelVersion: 'fake', sessionId: 's-' + pid,
+  capabilities: { analysis: ['linear'], elements: ['frame3d'], features: [] },
+  error: null, errorCode: null,
+})
+parentPort.on('message', (message) => {
+  if (message && message.type === 'shutdown') {
+    parentPort.postMessage({ type: 'shutdown-ack' })
+  }
+})
+parentPort.postMessage({ type: 'ready', loadMs: 1, native: native(111) })
+parentPort.postMessage({ type: 'native-status', native: native(222) })
+parentPort.postMessage({ type: 'result', run: { fake: true } })
+`,
+    'utf8',
+  )
+  const registry = new SolveWorkerRegistry({ workerScript: pathToFileURL(scriptPath) })
+  const nativePids: (number | null)[] = []
+  try {
+    const job = registry.start(
+      {
+        document: buildWorkspace('portal-frame').document,
+        workspaceId: 'pid-test',
+        femrsModule: '/unused.js',
+        specializationIds: ['multistory'],
+      },
+      {
+        onNative: (status) => {
+          nativePids.push(status.pid)
+        },
+      },
+    )
+    await job.promise
+    assert.deepEqual(nativePids, [111, 222], '宿主必须收到重启后的最新 native PID')
+    assert.equal(registry.activeCount, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

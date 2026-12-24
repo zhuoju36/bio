@@ -186,6 +186,17 @@ export class SolveWorkerRegistry {
         record.shutdownAck?.()
         return
       }
+      // 原生 sidecar 自动重启后的 PID / session 更新：即使本次求解已经进入
+      // 清理流程也要接住，否则强杀时用的还是旧 pid。
+      if (message.type === 'native-status') {
+        record.nativePid = message.native.pid
+        try {
+          hooks.onNative?.(message.native)
+        } catch (error) {
+          console.warn('[bio-demo] 求解 worker 原生后端状态更新回调失败（不影响求解）', error)
+        }
+        return
+      }
       if (record.settled) return
       switch (message.type) {
         case 'ready':

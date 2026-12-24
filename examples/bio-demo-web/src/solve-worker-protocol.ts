@@ -69,6 +69,13 @@ export type SolveWorkerMessage =
     }
   /** 一条求解日志（与 `service.run({onLog})` 的条目同形）。 */
   | { readonly type: 'log'; readonly entry: SolveLogEntry }
+  /**
+   * 原生后端会话状态更新（sidecar 超时自动重启后 PID / session 变化）。
+   *
+   * 主线程据此更新 `record.nativePid` 与宿主诊断状态；不能只依赖 `ready`
+   * 里的首次握手快照，否则强制清理会去杀已经退出的旧 pid。
+   */
+  | { readonly type: 'native-status'; readonly native: SolveNativeStatus }
   /** 一次完整求解的 `AnalysisRun`（结构化克隆）。 */
   | { readonly type: 'result'; readonly run: AnalysisRun }
   /** 宿主收到主线程的 `shutdown` 请求并已关闭原生子进程（取消 / 收起前握手）。 */
