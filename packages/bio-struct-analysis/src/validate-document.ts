@@ -160,6 +160,7 @@ import {
   SURFACE_SOLVER_PLANARITY_TOLERANCE,
   describeSurfacePlanarity,
   inspectSurface,
+  surfacePlanarity,
   surfacePlanarityExceedsModelingTolerance,
   surfacePlanarityExceedsSolverTolerance,
 } from './surface-quality.ts'
@@ -490,6 +491,91 @@ function checkDocumentSpectrumSpec(raw: unknown, path: string, add: AddIssue): v
       )
     }
   }
+}
+
+/**
+ * `spec.directions[].spectrum` 的合法性（与顶层 `spec.spectrum` 同一套口径）。
+ *
+ * 为什么方向谱要单独校验：`directions[].spectrum` 曾是校验盲区——文档校验
+ * 只查 `dir` / `factor`，省略或写错谱都能 0 error 通过，真正求解前才在 IR
+ * 校验报 `undefined`（见 B-04）。这里把两种已存在的文档写法都接住：
+ *  - IR 形状 `{ points, kind: 'acceleration' | 'displacement', interpolation? }`
+ *    （`SpectrumDirectionInput` 的类型定义，新文档推荐）；
+ *  - legacy 文档内联谱 `{ kind: 'inline', valueKind, points, interpolation? }`
+ *    （与顶层 `spec.spectrum` 同形；派生转 IR 时由 `model.ts` 规范化）。
+ *
+ * `reference` 指向具名谱函数（谱函数注册表尚未落地）：方向谱在派生层没有
+ * 解析入口，这里直接报 error，避免"校验通过、求解才发现解析不了"。
+ */
+function checkDirectionSpectrum(
+  raw: unknown,
+  path: string,
+  subject: string,
+  add: AddIssue,
+): void {
+  if (!isRecord(raw)) {
+    add(
+      'case-spectrum-invalid',
+      `${path} 必须是对象：{ points, kind: 'acceleration'|'displacement', interpolation? }，` +
+        `或 legacy 内联谱 { kind: 'inline', valueKind, points }（实际 ${describeValue(raw)}）。`,
+      'error',
+      subject,
+    )
+    return
+  }
+  const kind = raw['kind']
+  if (kind === 'acceleration' || kind === 'displacement') {
+    checkDocumentSpectrumSpec(raw, path, add)
+    return
+  }
+  if (kind === 'inline') {
+    const valueKind: unknown = raw['valueKind']
+    if (valueKind !== 'acceleration' && valueKind !== 'displacement') {
+      add(
+        'case-spectrum-invalid',
+        `${path}.valueKind=${describeValue(valueKind)} 非法：只接受 'acceleration'（伪加速度谱，m/s²）` +
+          "或 'displacement'（位移谱，m）。量纲判断错会让响应差一个 ω² 因子。",
+        'error',
+        subject,
+      )
+      return
+    }
+    checkDocumentSpectrumSpec(
+      { points: raw['points'], kind: valueKind, interpolation: raw['interpolation'] },
+      path,
+      add,
+    )
+    return
+  }
+  if (kind === 'reference') {
+    const name: unknown = raw['name']
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      add(
+        'case-spectrum-invalid',
+        `${path}.name 必须是非空谱函数名（谱函数注册表按它解析）。`,
+        'error',
+        subject,
+      )
+      return
+    }
+    add(
+      'case-spectrum-direction-reference-unsupported',
+      `${path} 引用具名谱函数 ${JSON.stringify(name)}，但谱函数注册表尚未落地，` +
+        '方向谱在求解前无法解析。请把该方向写成内联点列 ' +
+        "{ points, kind: 'acceleration' | 'displacement', interpolation? }，" +
+        '或删除该方向的 spectrum，让它继承顶层 spec.spectrumId 的命名谱。',
+      'error',
+      subject,
+    )
+    return
+  }
+  add(
+    'case-spectrum-invalid',
+    `${path}.kind=${describeValue(kind)} 非法：只接受 'acceleration' / 'displacement'` +
+      "（IR 谱形状）或 legacy 'inline' 内联谱。",
+    'error',
+    subject,
+  )
 }
 
 /**
@@ -2887,8 +2973,126 @@ function isLoadOnlyDocumentMember(member: DocumentMember): boolean {
   return isSurfaceKind(member.kind) && surfaceBehaviorOf(member) === 'none'
 }
 
+/** 虚面导荷切分用的边几何（与 derive.ts 的 `FaceEdge` 同形，多带单位轴）。 */
+interface LoadOnlySplitEdge {
+  readonly start: Point3
+  readonly end: Point3
+  readonly length: number
+  readonly axis: readonly [number, number, number]
+}
+
+/** 按角点顺序造边；退化（零长度 / 非有限）返回 `undefined`（由其它校验项报错）。 */
+function loadOnlyFaceEdges(corners: readonly Point3[]): readonly LoadOnlySplitEdge[] | undefined {
+  const count = corners.length
+  if (count !== 3 && count !== 4) return undefined
+  const edges: LoadOnlySplitEdge[] = []
+  for (let index = 0; index < count; index += 1) {
+    const start = corners[index]
+    const end = corners[(index + 1) % count]
+    if (start === undefined || end === undefined) return undefined
+    const dx = end[0] - start[0]
+    const dy = end[1] - start[1]
+    const dz = end[2] - start[2]
+    const length = Math.hypot(dx, dy, dz)
+    if (!Number.isFinite(length) || length <= 0) return undefined
+    edges.push({ start, end, length, axis: [dx / length, dy / length, dz / length] })
+  }
+  return edges
+}
+
 /**
- * 双向板虚面导荷会在哪些框架构件上**切分**（构件 id 集合）。
+ * 单向（`distribution:'one-way'`）虚面各边的内部折点参数。
+ *
+ * 必须与 `derive.ts` 的 `oneWayTransferProfiles` 同口径：沿面局部 1 轴（`u`）
+ * 的条带法会在**其它角点的局部 `v` 坐标落在该边 `v` 区间内**时切一个折点
+ * （例如梯形长边在 t=0.75 处被切成两段）。矩形 / 部分三角形的角点 `v` 只有
+ * 两个端点值，自然没有内部折点。这里复刻同一套判定：
+ *  - 局部轴取 `surfacePlanarity` 的 `e1` 与 `e3 × e1`（与 derive 完全一致）；
+ *  - `|Δv| ≤ 1e-12` 的边（平行于局部 `u`）不产生单向条带，跳过；
+ *  - 只保留 0 < t < 1 的折点；角点 `v` 在边区间容差内（1e-12）才计入；
+ *  - 四边形要求凸（派生对凹四边形显式失败）；非平面 / 退化面跳过，
+ *    由派生与其它校验项报错，校验器不抢着报第二条噪音。
+ *
+ * @returns 每条边上的内部折点参数（按角点边顺序）；整面不可判定时 `undefined`
+ */
+function oneWayInternalSplitParams(
+  corners: readonly Point3[],
+  edges: readonly LoadOnlySplitEdge[],
+): readonly (readonly number[])[] | undefined {
+  const planarity = surfacePlanarity(corners)
+  if (planarity === undefined) return undefined
+  if (surfacePlanarityExceedsSolverTolerance(planarity)) return undefined
+  const origin = corners[0]
+  if (origin === undefined) return undefined
+  const u = planarity.e1
+  const w = planarity.e3
+  const v: readonly [number, number, number] = [
+    w[1] * u[2] - w[2] * u[1],
+    w[2] * u[0] - w[0] * u[2],
+    w[0] * u[1] - w[1] * u[0],
+  ]
+  const projected = corners.map((point) => {
+    const dx = point[0] - origin[0]
+    const dy = point[1] - origin[1]
+    const dz = point[2] - origin[2]
+    return [
+      dx * u[0] + dy * u[1] + dz * u[2],
+      dx * v[0] + dy * v[1] + dz * v[2],
+    ] as const
+  })
+  // 凸性：与 derive.transferCorners 同一判据（四角面转角异号即非凸）。
+  if (projected.length === 4) {
+    const [p0, p1, p2] = corners
+    if (p0 === undefined || p1 === undefined || p2 === undefined) return undefined
+    const scale =
+      Math.hypot(p0[0] - p1[0], p0[1] - p1[1], p0[2] - p1[2]) *
+      Math.hypot(p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2])
+    const tolerance2d = Math.max(scale, 1) * 1e-12
+    let sign = 0
+    for (let index = 0; index < projected.length; index += 1) {
+      const a = projected[index]
+      const b = projected[(index + 1) % projected.length]
+      const c = projected[(index + 2) % projected.length]
+      if (a === undefined || b === undefined || c === undefined) continue
+      const turn = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+      if (Math.abs(turn) <= tolerance2d) continue
+      const current = Math.sign(turn)
+      if (sign === 0) sign = current
+      else if (current !== sign) return undefined
+    }
+  }
+
+  const tolerance = 1e-12
+  const params: number[][] = []
+  for (let edgeIndex = 0; edgeIndex < corners.length; edgeIndex += 1) {
+    const edge = edges[edgeIndex]
+    const start = projected[edgeIndex]
+    const end = projected[(edgeIndex + 1) % projected.length]
+    if (edge === undefined || start === undefined || end === undefined) {
+      params.push([])
+      continue
+    }
+    const deltaV = end[1] - start[1]
+    // 平行于局部 u 的边不承担单向条带（derive 同样跳过）。
+    if (Math.abs(deltaV) <= tolerance || !(edge.length > 0)) {
+      params.push([])
+      continue
+    }
+    const vMin = Math.min(start[1], end[1])
+    const vMax = Math.max(start[1], end[1])
+    const ts = new Set<number>()
+    for (const point of projected) {
+      if (point[1] < vMin - tolerance || point[1] > vMax + tolerance) continue
+      const t = (point[1] - start[1]) / deltaV
+      if (t > 0 && t < 1) ts.add(t)
+    }
+    params.push([...ts].sort((left, right) => left - right))
+  }
+  return params
+}
+
+/**
+ * 虚面导荷（双向 / 单向）会在哪些框架构件上**切分**（构件 id 集合）。
  *
  * ## 为什么校验器也要知道
  *
@@ -2900,17 +3104,21 @@ function isLoadOnlyDocumentMember(member: DocumentMember): boolean {
  *
  * 依赖方向是 `bio-struct-model` → `bio-struct-analysis`（契约包不能反向依赖
  * 派生实现）。校验器必须在派生之前给出可操作的文档问题，因此这里只复刻
- * **判定所必需**的一段：矩形虚面的边长比 + 45° 折点落在哪些覆盖构件内。
+ * **判定所必需**的一段：矩形双向板的边长比 + 45° 折点、以及单向条带法
+ * （含非矩形凸面）的内部折点落在哪些覆盖构件内。
  * 它与 `derive.ts` 的 `planLoadOnlySplits` 口径一致：
  *
  *  - 只看被**工况引用的样式**里的面荷载（未被引用的样式不参与派生）；
- *  - 只对 `surface.behavior = 'none'` 且 `b/a < 2`（双向板）的矩形虚面；
+ *  - 目标为 `frames` 的双向（含旧 `auto`）矩形虚面按 45° 屈服线切分；
+ *  - 显式 `one-way` 按面局部条带法切分（梯形等非矩形凸面也会有内部折点）；
  *  - 折点 ∈ {0,1} 端点不计；与端点落在结点容差内的折点也不计；
  *  - 覆盖件 = 两端都落在该边直线与线段范围内的 frame 构件。
  *
- * 非矩形 / 退化虚面在这里**跳过**（由派生与其它校验项显式报错），校验器不
- * 抢着报第二条噪音。`derive.test.ts` 有一条对照测试：对同一份文档，本集合
- * 与派生实际切分计划一致（防止两边漂移）。
+ * 非矩形双向面的一般几何（三角形形心 / 四边形最近边划分）暂未在这里复刻：
+ * 原口径只覆盖矩形双向板，改动范围限制在单向补齐，避免悄悄改变既有判定。
+ * 无法判定的面（非平面 / 退化 / 非凸四边形 / 角点数不为 3 或 4）在这里跳过，
+ * 由派生与其它校验项显式报错，校验器不抢着报第二条噪音。`derive.test.ts` 有
+ * 一条对照测试：对同一份文档，本集合与派生实际切分计划一致（防止两边漂移）。
  *
  * @returns 会被虚面导荷折点切段的 frame 构件 id
  */
@@ -2944,10 +3152,11 @@ function doubleDirectionLoadOnlySplitMembers<
    * 真正被工况引用、目标为 `frames`、可能切分边梁的面 id → 分配模式。
    *
    * 顶层与施工阶段的样式引用同口径；`target='shell' / 'joints'` 不切分边梁。
-   * `one-way` 不在这里扩大量化（它可能只形成均布荷载），交给派生层按真实几何
-   * 判断；`auto` 矩形沿用旧自动单 / 双向，显式 `two-way` 即使 b/a≥2 也不退回单向。
+   * `auto` 矩形沿用旧自动单 / 双向，显式 `two-way` 即使 b/a≥2 也不退回单向；
+   * 显式 `one-way` 也必须纳入——梯形等非矩形凸面按条带法会在边内部产生折点
+   * （例如 t=0.75），不纳入就会出现"派生切段、校验说 segments 不冲突"。
    */
-  const referencedFaces = new Map<number, Set<'auto' | 'two-way'>>()
+  const referencedFaces = new Map<number, Set<'auto' | 'two-way' | 'one-way'>>()
   const refSources: { readonly refs: unknown }[] = []
   for (const loadCase of loadCases) {
     if (!isRecord(loadCase)) continue
@@ -2963,38 +3172,43 @@ function doubleDirectionLoadOnlySplitMembers<
       }
     }
   }
+  // 同一样式被多个工况 / 施工阶段重复引用时只扫描一次：切分计划只取决于
+  // 唯一被引用的虚面几何与分配模式，重复引用不应重复遍历样式内全部荷载。
+  const referencedPatternNames = new Set<string>()
   for (const source of refSources) {
     for (const ref of source.refs as readonly unknown[]) {
       if (!isRecord(ref)) continue
       const patternName: unknown = ref['pattern']
-      if (typeof patternName !== 'string') continue
-      const pattern = patternByName.get(patternName)
-      if (pattern === undefined) continue
-      const loads: unknown = pattern.loads
-      if (!Array.isArray(loads)) continue
-      for (const load of loads) {
-        if (!isRecord(load) || load['kind'] !== 'surface') continue
-        const memberId: unknown = load['member']
-        if (typeof memberId !== 'number' || !Number.isInteger(memberId)) continue
-        const face = memberById.get(memberId)
-        if (face === undefined) continue
-        const transfer: unknown = load['transfer']
-        let targetFrames: boolean
-        if (isRecord(transfer)) {
-          targetFrames = transfer['target'] === 'frames'
-        } else if (transfer === undefined) {
-          targetFrames = isLoadOnlyDocumentMember(face as unknown as DocumentMember)
-        } else {
-          continue
-        }
-        if (!targetFrames) continue
-        const distribution = isRecord(transfer) ? transfer['distribution'] : undefined
-        if (distribution === 'one-way') continue
-        const mode = distribution === 'two-way' ? 'two-way' : 'auto'
-        const modes = referencedFaces.get(memberId) ?? new Set<'auto' | 'two-way'>()
-        modes.add(mode)
-        referencedFaces.set(memberId, modes)
+      if (typeof patternName === 'string') referencedPatternNames.add(patternName)
+    }
+  }
+  for (const patternName of referencedPatternNames) {
+    const pattern = patternByName.get(patternName)
+    if (pattern === undefined) continue
+    const loads: unknown = pattern.loads
+    if (!Array.isArray(loads)) continue
+    for (const load of loads) {
+      if (!isRecord(load) || load['kind'] !== 'surface') continue
+      const memberId: unknown = load['member']
+      if (typeof memberId !== 'number' || !Number.isInteger(memberId)) continue
+      const face = memberById.get(memberId)
+      if (face === undefined) continue
+      const transfer: unknown = load['transfer']
+      let targetFrames: boolean
+      if (isRecord(transfer)) {
+        targetFrames = transfer['target'] === 'frames'
+      } else if (transfer === undefined) {
+        targetFrames = isLoadOnlyDocumentMember(face as unknown as DocumentMember)
+      } else {
+        continue
       }
+      if (!targetFrames) continue
+      const distribution = isRecord(transfer) ? transfer['distribution'] : undefined
+      const mode =
+        distribution === 'two-way' ? 'two-way' : distribution === 'one-way' ? 'one-way' : 'auto'
+      const modes = referencedFaces.get(memberId) ?? new Set<'auto' | 'two-way' | 'one-way'>()
+      modes.add(mode)
+      referencedFaces.set(memberId, modes)
     }
   }
 
@@ -3011,34 +3225,82 @@ function doubleDirectionLoadOnlySplitMembers<
   }
   if (frameMembers.length === 0) return split
 
+  /**
+   * 把一条边上的内部折点参数落到**覆盖它的框架构件**上。
+   *
+   * 与 derive.planLoadOnlySplits 的两段判定一致：先按 `projectOnEdge` 把构件
+   * 两端投到边上（垂直距离 ≤ 结点容差、参数在 [0,1] 容差内），再把折点参数
+   * `t` 按构件自身的 `from→to` 映射成 `u`；落在构件端点容差内的折点会并成
+   * 同一个结点，提前丢弃（否则会算出一个零长度单元）。
+   */
+  const addEdgeSplits = (edge: LoadOnlySplitEdge, inner: readonly number[]): void => {
+    if (inner.length === 0) return
+    for (const member of frameMembers) {
+      const points = member.points
+      const first = points[0]
+      const last = points[1]
+      if (first === undefined || last === undefined) continue
+      const tTolerance = tolerance / edge.length
+      const project = (point: Point3): number | undefined => {
+        const dx = point[0] - edge.start[0]
+        const dy = point[1] - edge.start[1]
+        const dz = point[2] - edge.start[2]
+        const along = dx * edge.axis[0] + dy * edge.axis[1] + dz * edge.axis[2]
+        const perpendicularDistance = Math.hypot(
+          dx - along * edge.axis[0],
+          dy - along * edge.axis[1],
+          dz - along * edge.axis[2],
+        )
+        if (perpendicularDistance > tolerance) return undefined
+        const t = along / edge.length
+        if (t < -tTolerance || t > 1 + tTolerance) return undefined
+        return t
+      }
+      const firstParam = project(first)
+      const lastParam = project(last)
+      if (firstParam === undefined || lastParam === undefined) continue
+      const from = Math.max(0, Math.min(1, firstParam))
+      const to = Math.max(0, Math.min(1, lastParam))
+      const span = to - from
+      if (span === 0) continue
+      const coveredLength = edge.length * Math.abs(span)
+      const uTolerance = tolerance / coveredLength
+      for (const t of inner) {
+        const u = (t - from) / span
+        if (u <= uTolerance || u >= 1 - uTolerance) continue
+        split.add(member.id)
+      }
+    }
+  }
+
   for (const [faceId, modes] of referencedFaces) {
     const face = memberById.get(faceId)
     if (face === undefined) continue
-    const corners: unknown = memberCornersOf(face)
-    if (!Array.isArray(corners) || corners.length !== 4) continue
-    const c: unknown[] = corners
-    if (!c.every(isPoint3)) continue
-    const [p0, p1, p2, p3] = c as [Point3, Point3, Point3, Point3]
+    const rawCorners: unknown = memberCornersOf(face)
+    if (!Array.isArray(rawCorners)) continue
+    const cornerList: unknown[] = rawCorners
+    if (cornerList.length !== 3 && cornerList.length !== 4) continue
+    if (!cornerList.every(isPoint3)) continue
+    const corners = cornerList as readonly Point3[]
+    const edges = loadOnlyFaceEdges(corners)
+    if (edges === undefined) continue
 
-    const edges: { start: Point3; end: Point3; length: number; axis: [number, number, number] }[] = []
-    let degenerate = false
-    for (const [start, end] of [
-      [p0, p1],
-      [p1, p2],
-      [p2, p3],
-      [p3, p0],
-    ] as const) {
-      const dx = end[0] - start[0]
-      const dy = end[1] - start[1]
-      const dz = end[2] - start[2]
-      const length = Math.hypot(dx, dy, dz)
-      if (!Number.isFinite(length) || length <= 0) {
-        degenerate = true
-        break
+    // 显式 one-way：按条带法的真实几何取内部折点。即便 face 是矩形（通常无内部
+    // 折点）也走同一套判定，避免"矩形=无折点"的拍脑袋假设在梯形上失效。
+    if (modes.has('one-way')) {
+      const params = oneWayInternalSplitParams(corners, edges)
+      if (params !== undefined) {
+        for (const [index, inner] of params.entries()) {
+          const edge = edges[index]
+          if (edge !== undefined) addEdgeSplits(edge, inner)
+        }
       }
-      edges.push({ start, end, length, axis: [dx / length, dy / length, dz / length] })
     }
-    if (degenerate) continue
+
+    // auto / two-way：沿用既有矩形 45° 屈服线口径；非矩形两向面的一般几何
+    // 暂未在复刻（原口径只覆盖矩形，避免悄悄改变既有判定）。
+    if (!modes.has('auto') && !modes.has('two-way')) continue
+    if (edges.length !== 4) continue
     const [e0, e1, e2, e3] = edges
     if (e0 === undefined || e1 === undefined || e2 === undefined || e3 === undefined) continue
 
@@ -3073,42 +3335,7 @@ function doubleDirectionLoadOnlySplitMembers<
       } else {
         continue
       }
-      for (const member of frameMembers) {
-        const points = member.points
-        const first = points[0]
-        const last = points[1]
-        if (first === undefined || last === undefined) continue
-        const tTolerance = tolerance / edge.length
-        const project = (point: Point3): number | undefined => {
-          const dx = point[0] - edge.start[0]
-          const dy = point[1] - edge.start[1]
-          const dz = point[2] - edge.start[2]
-          const along = dx * edge.axis[0] + dy * edge.axis[1] + dz * edge.axis[2]
-          const perpendicularDistance = Math.hypot(
-            dx - along * edge.axis[0],
-            dy - along * edge.axis[1],
-            dz - along * edge.axis[2],
-          )
-          if (perpendicularDistance > tolerance) return undefined
-          const t = along / edge.length
-          if (t < -tTolerance || t > 1 + tTolerance) return undefined
-          return t
-        }
-        const firstParam = project(first)
-        const lastParam = project(last)
-        if (firstParam === undefined || lastParam === undefined) continue
-        const from = Math.max(0, Math.min(1, firstParam))
-        const to = Math.max(0, Math.min(1, lastParam))
-        const span = to - from
-        if (span === 0) continue
-        const coveredLength = edge.length * Math.abs(span)
-        const uTolerance = tolerance / coveredLength
-        for (const t of inner) {
-          const u = (t - from) / span
-          if (u <= uTolerance || u >= 1 - uTolerance) continue
-          split.add(member.id)
-        }
-      }
+      addEdgeSplits(edge, inner)
     }
   }
   return split
@@ -3996,7 +4223,7 @@ function checkMemberBehavioralAttributes(
           add(
             'member-segments-load-only-split-conflict',
             `构件 ${formatScalar(member.id)} 同时声明了 segments=${formatScalar(rawSegments)}，` +
-              '却参与双向板虚面导荷切分（45° 屈服线折点会把它切成 2–3 段）：' +
+              '却参与虚面导荷切分（双向板 45° 屈服线 / 单向条带法的内部折点会把构件切成多段）：' +
               '虚面导荷已自带分段，本期不支持再叠加构件级细分' +
               '（叠加会让段数相乘、荷载折点与单元边界错位）。' +
               '请先只保留一种：删除 segments（让虚面按折点切分），' +
@@ -6769,6 +6996,31 @@ function checkCaseSpec(
                 subject,
               )
             }
+            // 方向谱：给了就必须是合法形状；省略时只有在顶层给了命名谱引用
+            // （`spec.spectrumId`）才允许，由派生转 IR 时补全。两者都没有
+            // 就必须报 error——否则文档校验 0 error、求解前 IR 才报 undefined。
+            const entrySpectrum: unknown = entry['spectrum']
+            if (entrySpectrum === undefined) {
+              if (spectrumId === undefined) {
+                add(
+                  'case-spectrum-direction-missing',
+                  `${caseLabel} 的 spec.directions[${index}] 没有 spectrum，且工况也没有 ` +
+                    'spec.spectrumId（命名谱引用）：无法确定该方向用哪条谱。' +
+                    '请给该方向写内联谱 { points, kind, interpolation? }，或给顶层 ' +
+                    'spec.spectrumId（到「定义 → 反应谱」选一条命名谱）让省略 spectrum 的方向继承它。' +
+                    '若只想算 X 向，请整段省略 directions。',
+                  'error',
+                  subject,
+                )
+              }
+            } else {
+              checkDirectionSpectrum(
+                entrySpectrum,
+                `${caseLabel} 的 spec.directions[${index}].spectrum`,
+                subject,
+                add,
+              )
+            }
           }
         }
       }
@@ -9353,6 +9605,116 @@ function checkPositiveDimension(
   return false
 }
 
+/**
+ * v8 材料单位量级防呆表（ADR-0059；B-11）。
+ *
+ * 文档层材料用**工程单位**：`elastic.E` 与 `design` 强度是 **kPa**，
+ * `elastic.density` 是重度 **kN/m³**（不是质量密度 kg/m³）。这两条与文档顶层
+ * `units: 'SI'` 的直觉相反，误填后模型仍能算通、结果整体差 1～2 个数量级——
+ * 最危险的一类无声错误。这里只拦**数量级明确错了**的值：
+ *  - E ≥ 1e9 kPa（比任何工程材料高一到三个数量级，几乎一定是按 Pa 填的）；
+ *  - density 落在该 kind 的 kg/m³ 区间（例如混凝土 1500～9000）；
+ *  - design 强度达到该 kind 的 Pa 量级阈值（例如钢 fy=3.55e8 而非 3.55e5）。
+ *
+ * 范围刻意收窄：`other` 完全不检查；合法工程材料（含高强混凝土 / 高强钢 /
+ * 硬木）都远低于这些阈值；E 低于 1e9 但量级偏大的值不报，避免误伤非常规材料。
+ */
+interface MaterialUnitGuard {
+  /** 该 kind 的 E 在 kPa 下的常见量级（只用于提示）。 */
+  readonly eTypicalKpa: string
+  /** density 误按 kg/m³ 填入时会落到的区间（识别用）。 */
+  readonly densityKgPerM3Range: readonly [number, number]
+  /** 该 kind 的正确重度参考（kN/m³，只用于提示）。 */
+  readonly densityTypicalKnm3: number
+  /** design 强度疑似按 Pa 填入的阈值（kPa）。 */
+  readonly designStrengthPaSuspectKpa: number
+  /** 该 kind 的 design 强度常见量级（kPa，只用于提示）。 */
+  readonly designStrengthTypicalKpa: string
+}
+
+const MATERIAL_UNIT_GUARDS: Readonly<
+  Record<Exclude<StructMaterial['kind'], 'other'>, MaterialUnitGuard>
+> = {
+  concrete: {
+    eTypicalKpa: '约 2.0e7～4.5e7（C20～C80）',
+    densityKgPerM3Range: [1500, 9000],
+    densityTypicalKnm3: 25,
+    designStrengthPaSuspectKpa: 1e6,
+    designStrengthTypicalKpa: '约 1e3～1e5',
+  },
+  steel: {
+    eTypicalKpa: '约 2.0e8～2.1e8',
+    densityKgPerM3Range: [6000, 9000],
+    densityTypicalKnm3: 78.5,
+    designStrengthPaSuspectKpa: 1e7,
+    designStrengthTypicalKpa: '约 2e5～1e6',
+  },
+  rebar: {
+    eTypicalKpa: '约 2.0e8～2.1e8',
+    densityKgPerM3Range: [6000, 9000],
+    densityTypicalKnm3: 78.5,
+    designStrengthPaSuspectKpa: 1e7,
+    designStrengthTypicalKpa: '约 2e5～1e6',
+  },
+  aluminum: {
+    eTypicalKpa: '约 7.0e7',
+    densityKgPerM3Range: [2000, 3600],
+    densityTypicalKnm3: 27,
+    designStrengthPaSuspectKpa: 1e7,
+    designStrengthTypicalKpa: '约 1e5～5e5',
+  },
+  timber: {
+    eTypicalKpa: '约 9e6～1.2e7',
+    densityKgPerM3Range: [300, 1200],
+    densityTypicalKnm3: 5,
+    designStrengthPaSuspectKpa: 1e6,
+    designStrengthTypicalKpa: '约 1e3～1e5',
+  },
+}
+
+/** 单位防呆用的材料种类标签（只用于错误文案）。 */
+const MATERIAL_KIND_UNIT_LABELS: Readonly<
+  Record<Exclude<StructMaterial['kind'], 'other'>, string>
+> = {
+  concrete: '混凝土',
+  steel: '钢材',
+  rebar: '钢筋',
+  aluminum: '铝合金',
+  timber: '木材',
+}
+
+/** E 疑似按 Pa 填入的阈值：kPa 下任何工程材料都不可能达到 1 TPa（=1e9 kPa）。 */
+const MATERIAL_ELASTIC_PA_SCALE_KPA = 1e9
+
+/** design 强度疑似按 Pa 填入的固定字段清单（与 `StructMaterial['design']` 同步）。 */
+const MATERIAL_DESIGN_STRENGTH_KEYS = [
+  'fc',
+  'ft',
+  'fy',
+  'fu',
+  'fcu',
+  'ft0',
+  'fc0',
+  'fm',
+  'fv',
+] as const
+
+/** 取某材料种类对应的单位防呆配置；`other` / 未知种类返回 `undefined`（不误伤）。 */
+function materialUnitGuardOf(
+  kind: unknown,
+): { readonly guard: MaterialUnitGuard; readonly kindLabel: string } | undefined {
+  if (
+    kind !== 'concrete' &&
+    kind !== 'steel' &&
+    kind !== 'rebar' &&
+    kind !== 'aluminum' &&
+    kind !== 'timber'
+  ) {
+    return undefined
+  }
+  return { guard: MATERIAL_UNIT_GUARDS[kind], kindLabel: MATERIAL_KIND_UNIT_LABELS[kind] }
+}
+
 /** 检查 v8 材料对象（ADR-0059 §1）。 */
 function checkStructMaterial(
   material: StructMaterial,
@@ -9373,6 +9735,7 @@ function checkStructMaterial(
       `${subjectBase}.kind`,
     )
   }
+  const unitProfile = materialUnitGuardOf(kind)
 
   const elastic: unknown = material['elastic']
   if (!isRecord(elastic)) {
@@ -9404,6 +9767,46 @@ function checkStructMaterial(
         `${subjectBase}.elastic.density`,
       )
     }
+    // 量级防呆：只在数值本身合法（有限、正）时判断，避免与上面的
+    // `material-elastic-invalid` 重复刷屏。E 的阈值对全部 kind 都是 1e9 kPa
+    // （1 TPa），density 按 kind 各自的 kg/m³ 区间识别。
+    if (unitProfile !== undefined) {
+      const { guard, kindLabel } = unitProfile
+      if (
+        typeof elastic['E'] === 'number' &&
+        Number.isFinite(elastic['E']) &&
+        elastic['E'] >= MATERIAL_ELASTIC_PA_SCALE_KPA
+      ) {
+        const E = elastic['E']
+        add(
+          'material-elastic-E-pa-suspect',
+          `${label} 的 elastic.E=${formatNumber(E)} 疑似按 Pa 填入：文档层 E 的单位是 kPa` +
+            `（ADR-0059，${kindLabel}常见量级 ${guard.eTypicalKpa} kPa）。` +
+            `请改为 ${formatNumber(E / 1000)} kPa（Pa ÷ 1000）；否则刚度、周期与内力会整体差 1000 倍。`,
+          'error',
+          `${subjectBase}.elastic.E`,
+        )
+      }
+      const densityValue = elastic['density']
+      if (
+        typeof densityValue === 'number' &&
+        Number.isFinite(densityValue) &&
+        densityValue >= guard.densityKgPerM3Range[0] &&
+        densityValue <= guard.densityKgPerM3Range[1]
+      ) {
+        const suggested = (densityValue * 9.80665) / 1000
+        add(
+          'material-elastic-density-kg-suspect',
+          `${label} 的 elastic.density=${formatNumber(densityValue)} 疑似按 kg/m³（质量密度）填入：` +
+            `文档层 density 的单位是 kN/m³（重度，ADR-0059），${kindLabel}常见重度约 ` +
+            `${formatNumber(guard.densityTypicalKnm3)} kN/m³。若该值确实是 kg/m³，换算后约为 ` +
+            `${formatNumber(suggested)} kN/m³（质量密度 × 9.80665 ÷ 1000）；` +
+            '当前数值会让自重 / 质量放大近 100 倍。',
+          'error',
+          `${subjectBase}.elastic.density`,
+        )
+      }
+    }
     const alpha: unknown = elastic['alpha']
     if (alpha !== undefined && (typeof alpha !== 'number' || !Number.isFinite(alpha) || alpha < 0)) {
       add(
@@ -9425,13 +9828,27 @@ function checkStructMaterial(
         `${subjectBase}.design`,
       )
     } else {
-      for (const key of ['fc', 'ft', 'fy', 'fu', 'fcu', 'ft0', 'fc0', 'fm', 'fv'] as const) {
+      for (const key of MATERIAL_DESIGN_STRENGTH_KEYS) {
         const value: unknown = design[key]
         if (value === undefined) continue
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
           add(
             'material-design-invalid',
             `${label} 的 design.${key}=${describeValue(value)} 必须是有限非负数（kPa）。`,
+            'error',
+            `${subjectBase}.design.${key}`,
+          )
+        } else if (
+          value > 0 &&
+          unitProfile !== undefined &&
+          value >= unitProfile.guard.designStrengthPaSuspectKpa
+        ) {
+          add(
+            'material-design-strength-pa-suspect',
+            `${label} 的 design.${key}=${formatNumber(value)} 疑似按 Pa 填入：design 强度的单位是 kPa` +
+              `（ADR-0059，${unitProfile.kindLabel}常见量级 ${unitProfile.guard.designStrengthTypicalKpa} kPa）。` +
+              `请改为 ${formatNumber(value / 1000)} kPa（Pa ÷ 1000）；` +
+              '否则规范验算会用到放大约 1000 倍的强度。',
             'error',
             `${subjectBase}.design.${key}`,
           )
