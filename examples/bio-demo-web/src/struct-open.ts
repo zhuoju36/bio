@@ -33,6 +33,7 @@
  */
 
 import type {
+  DocumentRegistries,
   DocumentIssue,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
@@ -88,7 +89,7 @@ export interface OpenSuccess {
    * 这与快照、事件两条通道同一规则：宁可让用户重新打开文档，也不误放求解。
    */
   readonly analysisBlocked: boolean
-  /** 打开决策口径的问题清单（空特化注册表）。 */
+  /** 打开决策口径的问题清单（与宿主装配的特化注册表一致）。 */
   readonly issues: readonly DocumentIssue[]
   /** 展示口径的问题清单（workbench 注入的特化注册表）。 */
   readonly documentIssues: readonly DocumentIssue[]
@@ -156,13 +157,17 @@ function parseMode(raw: unknown): OpenMode | undefined {
 }
 
 /**
- * 打开决策口径的问题清单（空特化注册表）。
+ * 打开决策口径的问题清单。
  *
- * 与 `StructModelStore.open` 内部调用 `validateProjectDocument` 时用同一组参数；
+ * 与 `StructModelStore.open` 内部调用 `validateProjectDocument` 时用同一组参数
+ * （宿主装配的特化注册表由调用方传入；未传时沿用空注册表，兼容旧调用）；
  * 校验器承诺不抛异常，所以畸形文档也会得到 `document-malformed` 一类条目，
  * 而不是让 400 响应失去诊断信息。
  */
-function collectDecisionIssues(raw: unknown): readonly DocumentIssue[] {
+function collectDecisionIssues(
+  raw: unknown,
+  registries?: DocumentRegistries,
+): readonly DocumentIssue[] {
   // 非对象直接交给 v7 校验器报 `document-malformed`：`validateDocumentForOpen`
   // 会先读 `formatVersion` 判版本，对 null / 数组会抛（它不是畸形输入入口）。
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -186,7 +191,7 @@ function collectDecisionIssues(raw: unknown): readonly DocumentIssue[] {
   // 断言只用于过类型检查，不改变运行时的守卫行为。
   // 打开边界要同时看 v7 契约与仍只有 v6 实现的内容层规则（材料 E、荷载 /
   // 工况 / 组合等）；只跑 v7 校验器会让这些 error 在 issues 里消失。
-  return validateDocumentForOpen(raw as unknown as ProjectDocumentV8)
+  return validateDocumentForOpen(raw as unknown as ProjectDocumentV8, registries)
 }
 
 /**
@@ -202,6 +207,7 @@ export function openRequest(
   service: StructAnalysisService,
   request: OpenRequestBody,
   observer: OpenObserver = {},
+  registries?: DocumentRegistries,
 ): OpenAttempt {
   const mode = parseMode(request.mode)
   if (mode === undefined) {
@@ -235,7 +241,7 @@ export function openRequest(
       error: messageOf(error),
       // 文档还没通过版本门：校验**原始请求值**来给出诊断（非对象 / 版本不对
       // 会分别得到 document-malformed / format-version-unsupported）。
-      issues: serializeDocumentIssues(collectDecisionIssues(request.document)),
+      issues: serializeDocumentIssues(collectDecisionIssues(request.document, registries)),
     }
   }
 
@@ -247,7 +253,7 @@ export function openRequest(
     return {
       ok: false,
       error: messageOf(error),
-      issues: serializeDocumentIssues(collectDecisionIssues(loaded)),
+      issues: serializeDocumentIssues(collectDecisionIssues(loaded, registries)),
     }
   }
 
@@ -281,10 +287,10 @@ export function openRequest(
       issues = serializeDocumentIssues(service.openIssues())
     } catch (error) {
       console.warn('[bio-demo] 读取打开决策清单失败，回退重新校验：', error)
-      issues = serializeDocumentIssues(collectDecisionIssues(loaded))
+      issues = serializeDocumentIssues(collectDecisionIssues(loaded, registries))
     }
   } else {
-    issues = serializeDocumentIssues(collectDecisionIssues(loaded))
+    issues = serializeDocumentIssues(collectDecisionIssues(loaded, registries))
   }
 
   return {

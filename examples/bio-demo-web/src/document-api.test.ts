@@ -22,6 +22,7 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
+import { MULTISTORY_SPECIALIZATION } from '@building-in-one/bio-plugin-struct-multistory'
 
 import { DocumentSession } from './current-document.ts'
 import {
@@ -318,6 +319,29 @@ test('document/validate：合法文档 → { ok: true, issues: [] }，且不打�
   assert.deepEqual(payload['issues'], [])
   // 只校验不打开：工作台仍处于"从未 open"状态。
   assert.throws(() => workbench.document(), /尚未|没有|not open|open/i)
+})
+
+test('document/validate：宿主传入特化注册表后，已装配的 multistory 不再报缺特化', () => {
+  const document = {
+    ...portalFrame(),
+    specializations: [MULTISTORY_SPECIALIZATION.id],
+  }
+  const bare = bodyOf(documentValidateResponse(JSON.stringify({ document })))
+  assert.ok(
+    (bare['issues'] as { code: string }[]).some((issue) => issue.code === 'specialization-missing'),
+    '未传注册表时仍应如实报缺特化，证明上面的对照不是恒真',
+  )
+
+  const specializations = new StructSpecializationRegistry()
+  specializations.register(MULTISTORY_SPECIALIZATION)
+  const wired = bodyOf(
+    documentValidateResponse(JSON.stringify({ document }), { specializations }),
+  )
+  assert.equal(
+    (wired['issues'] as { code: string }[]).some((issue) => issue.code === 'specialization-missing'),
+    false,
+    '传入宿主注册表后不应再误报 spec',
+  )
 })
 
 test('document/validate：坏文档 → 200 + ok:false + issues（不是 400）', () => {

@@ -7932,14 +7932,19 @@ async function handleRequest(
         typeof payload.workspace === 'string' && payload.workspace !== ''
           ? payload.workspace
           : undefined
-      const attempt = openRequest(host.ctx.structAnalysis, payload, {
-        opened: (document) => {
-          // 先判断"是不是换了工作区"再记账：`recordOpen` 会把归属改成新工作区，
-          // 之后就分不清"刷新重开同一工作区"与"真的切了工作区"。
-          releaseLockAfterDocumentReplaced(requestedWorkspace)
-          documentSession.recordOpen(previous, document, requestedWorkspace)
+      const attempt = openRequest(
+        host.ctx.structAnalysis,
+        payload,
+        {
+          opened: (document) => {
+            // 先判断"是不是换了工作区"再记账：`recordOpen` 会把归属改成新工作区，
+            // 之后就分不清"刷新重开同一工作区"与"真的切了工作区"。
+            releaseLockAfterDocumentReplaced(requestedWorkspace)
+            documentSession.recordOpen(previous, document, requestedWorkspace)
+          },
         },
-      })
+        { specializations: host.ctx.structSpecializations },
+      )
       // 打开成功后按**当前派生 hash** 恢复持久化结果（P150）：重启 / 重新打开
       // 项目后不点求解也能看到上次结果。恢复必须发生在响应之前——客户端随后
       // 拉 `/api/struct/state` 时工作台里已经有 run。失败只 warning，不破坏打开。
@@ -8054,8 +8059,12 @@ async function handleRequest(
       }
       const opened =
         sourceText === null
-          ? documentOpenResponse(host.ctx.structAnalysis, body, observer)
-          : documentOpenFromSourceResponse(host.ctx.structAnalysis, sourceText, observer)
+          ? documentOpenResponse(host.ctx.structAnalysis, body, observer, {
+              specializations: host.ctx.structSpecializations,
+            })
+          : documentOpenFromSourceResponse(host.ctx.structAnalysis, sourceText, observer, {
+              specializations: host.ctx.structSpecializations,
+            })
       // 文件页打开与 `/api/struct/open` 同一条恢复契约（P150）：响应前恢复，
       // 保证随后拉状态的面板能看到结果。
       if (opened.status === 200) {
@@ -8065,9 +8074,14 @@ async function handleRequest(
       return
     }
 
-    // 只校验不打开：不需要能力检查（纯校验器 + 空特化注册表），也不改任何状态。
+    // 只校验不打开：不需要能力检查（纯校验器 + 宿主特化注册表），也不改任何状态。
     if (url.pathname === '/api/struct/document/validate' && request.method === 'POST') {
-      respond(response, documentValidateResponse(await readBody(request)))
+      respond(
+        response,
+        documentValidateResponse(await readBody(request), {
+          specializations: host.ctx.structSpecializations,
+        }),
+      )
       return
     }
 

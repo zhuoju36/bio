@@ -1087,42 +1087,20 @@ test('编辑产生的 warning 也在 issues 里，severity 原样保留', () => 
   )
 })
 
-/**
- * 只破坏 `findGroupKind` 的特化注册表；其余方法转发真实实例。
- *
- * 断言说明：`StructSpecializationRegistry` 带原生私有字段，结构替身无法在类型上
- * 满足它；这里要验的恰恰是"校验器违约抛错"这条防御路径，只能显式构造。
- */
-function brokenSpecializationRegistry(): StructSpecializationRegistry {
-  const real = new StructSpecializationRegistry()
-  return {
-    register: real.register.bind(real),
-    get: real.get.bind(real),
-    has: real.has.bind(real),
-    list: real.list.bind(real),
-    findGroupKind: () => {
-      throw new Error('注册表计算失败')
-    },
-    groupKinds: real.groupKinds.bind(real),
-  } as unknown as StructSpecializationRegistry
-}
-
 test('校验器自身抛错时：编辑仍成功，事件如实报"无法判断"，不冒充文档没问题', () => {
-  // 带一个分组才会走到 findGroupKind；打开时 store 用的是自己的空注册表，
-  // 所以 open 本身仍能成功（group-kind-unknown 只是 warning）。
-  const { workbench, documentChanged } = createHarness({
-    specializations: brokenSpecializationRegistry(),
-  })
+  // 打开时注册表必须正常（B-05 起打开判定也使用它）；先正常打开，
+  // 再让注册表开始抛错，验证编辑路径仍把异常折成"无法判断"。
+  const specializations = new StructSpecializationRegistry()
+  const { workbench, documentChanged } = createHarness({ specializations })
   workbench.open(
     beamDocument({
       nextId: 5,
       groups: [{ id: 4, name: '一层', kind: 'storey', attributes: {} }],
     }),
   )
-
-  const opened = documentChanged.at(-1)
-  assert.equal(opened?.issues[0]?.code, 'document-validation-failed')
-  assert.equal(opened?.issues[0]?.severity, 'error')
+  ;(specializations as unknown as { findGroupKind: () => never }).findGroupKind = () => {
+    throw new Error('注册表计算失败')
+  }
 
   // 校验器坏了不能让"编辑成功"变成"编辑失败"：改动已经写进命令栈。
   assert.doesNotThrow(() => {
@@ -3518,7 +3496,7 @@ test('open editable：校验器报出的 document-malformed 也在文件层白�
   )
 })
 
-test('open 决策与展示是两个口径：注入特化后展示的 error 不影响 analysisBlocked', () => {
+test('open 决策与展示使用同一注册表：插件特有的 error 也禁止分析', () => {
   const specializations = new StructSpecializationRegistry()
   specializations.register({
     id: 'multistory',
@@ -3534,8 +3512,8 @@ test('open 决策与展示是两个口径：注入特化后展示的 error 不�
   })
   const { workbench, documentChanged } = createHarness({ specializations })
   const base = beamDocument()
-  // 空特化注册表校验时只看到"未注册的 storey 分组"（warning）；
-  // 注入特化后，attributes 的类型不符才成为 error。
+  // 注入特化后，attributes 的类型不符成为 error；B-05 起打开判定也用它，
+  // 因此 editable 打开必须记录 analysisBlocked。
   const document: ProjectDocumentV8 = {
     ...base,
     // 分组 id 10 高于默认 nextId=4；水位太低本身就是内容层 error，会污染本用例。
@@ -3555,14 +3533,14 @@ test('open 决策与展示是两个口径：注入特化后展示的 error 不�
 
   assert.equal(
     workbench.analysisBlocked(),
-    false,
-    '打开决策用 store 的空注册表校验：内容层没有 error 就不禁止分析',
+    true,
+    '打开决策用同一张特化注册表：插件特有的内容层 error 必须禁止分析',
   )
-  assert.equal(documentChanged.at(-1)?.analysisBlocked, false)
+  assert.equal(documentChanged.at(-1)?.analysisBlocked, true)
   assert.equal(
     workbench.documentIssues().some((issue) => issue.code === 'group-attributes-invalid'),
     true,
-    '展示用注入的特化注册表：装了插件才暴露的 error 必须如实列出',
+    '装了插件才暴露的 error 必须在展示清单里如实列出',
   )
 })
 
