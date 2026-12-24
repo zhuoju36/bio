@@ -28,6 +28,7 @@
     "dist",
     "README.md",
     "client",
+    "!client/test",
     "LICENSE",
     "LICENSE-MIT",
     "LICENSE-APACHE",

@@ -755,11 +755,13 @@ export function createViewportPanel(store, api) {
          * 自定义时用全局纯色覆盖。tone 按**实际底色**亮度给，浅色画布下
          * 状态标签/提示不会糊在浅底上；只改背景，不重建 IFC 场景。
          */
-        const defaultBackground = tokenColor(root, '--bio-bg', BACKGROUND_FALLBACK)
-        const defaultBackgroundCss =
-          typeof defaultBackground === 'string' && defaultBackground !== ''
-            ? defaultBackground
+        const currentDefaultBackground = () => tokenColor(root, '--bio-bg', BACKGROUND_FALLBACK)
+        const currentDefaultBackgroundCss = () => {
+          const background = currentDefaultBackground()
+          return typeof background === 'string' && background !== ''
+            ? background
             : `#${BACKGROUND_FALLBACK.toString(16).padStart(6, '0')}`
+        }
         backgroundController = createViewportBackgroundController({
           scene: host.scene,
           renderer: host.renderer ?? null,
@@ -768,13 +770,19 @@ export function createViewportPanel(store, api) {
           defaults: {
             createSceneBackground: () =>
               new THREE.Color(tokenColor(root, '--bio-bg', BACKGROUND_FALLBACK)),
-            clearColor: defaultBackground,
-            cssBackground: defaultBackgroundCss,
-            tone: viewportBackgroundTone(
-              `#${readTokenColor(root, '--bio-bg', BACKGROUND_FALLBACK)
-                .toString(16)
-                .padStart(6, '0')}`,
-            ),
+            get clearColor() {
+              return currentDefaultBackground()
+            },
+            get cssBackground() {
+              return currentDefaultBackgroundCss()
+            },
+            get tone() {
+              return viewportBackgroundTone(
+                `#${readTokenColor(root, '--bio-bg', BACKGROUND_FALLBACK)
+                  .toString(16)
+                  .padStart(6, '0')}`,
+              )
+            },
           },
           requestRender: () => host?.requestRender?.(),
         })

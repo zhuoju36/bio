@@ -50,6 +50,14 @@ export const DEFAULT_VIEW = Object.freeze({
 /* ─────────────────────────── 数值/文案小工具 ─────────────────────────── */
 
 function finiteNumber(value, fallback) {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'boolean' ||
+    (typeof value === 'string' && value.trim() === '')
+  ) {
+    return fallback
+  }
   const number = typeof value === 'number' ? value : Number(value)
   return Number.isFinite(number) ? number : fallback
 }
@@ -332,13 +340,33 @@ function sectionBoxFor(sectionId, sectionById, cache, unitScale) {
     height = 0.2
   } else {
     shape = typeof part.shape === 'string' ? part.shape : ''
-    const rawWidth = finiteNumber(part.width, NaN)
-    const rawHeight = finiteNumber(part.height, NaN)
+    let rawWidth = NaN
+    let rawHeight = NaN
+    if (shape === 'I' || shape === 'tee' || shape === 'channel' || shape === 'zed') {
+      rawWidth = finiteNumber(part.flangeWidth ?? part.width, NaN)
+      rawHeight = finiteNumber(part.height, NaN)
+    } else if (shape === 'circle-tube') {
+      const rawOuter = finiteNumber(
+        part.outer ?? part.diameter ?? part.outerDiameter ?? part.outer_diameter ?? part.d,
+        NaN,
+      )
+      rawWidth = rawOuter
+      rawHeight = rawOuter
+    } else if (shape === 'rect-tube') {
+      rawWidth = finiteNumber(part.outer ?? part.width, NaN)
+      rawHeight = finiteNumber(part.height ?? part.outer, NaN)
+    } else if (shape === 'angle') {
+      rawWidth = finiteNumber(part.legB ?? part.width, NaN)
+      rawHeight = finiteNumber(part.legA ?? part.height, NaN)
+    } else {
+      rawWidth = finiteNumber(part.width, NaN)
+      rawHeight = finiteNumber(part.height, NaN)
+    }
     if (Number.isFinite(rawWidth) && rawWidth > 0) width = rawWidth * unitScale
     if (Number.isFinite(rawHeight) && rawHeight > 0) height = rawHeight * unitScale
     if (!(width > 0) && !(height > 0)) {
       const rawDiameter = finiteNumber(
-        part.diameter ?? part.outerDiameter ?? part.outer_diameter ?? part.d,
+        part.outer ?? part.diameter ?? part.outerDiameter ?? part.outer_diameter ?? part.d,
         NaN,
       )
       if (Number.isFinite(rawDiameter) && rawDiameter > 0) {
@@ -361,7 +389,7 @@ function sectionBoxFor(sectionId, sectionById, cache, unitScale) {
       fallback = true
       reason = reason || 'missing-height'
     }
-    if (shape !== 'box') {
+    if (shape !== 'box' && shape !== 'rect-tube') {
       fallback = true
       reason = reason || 'non-box'
     }
@@ -580,7 +608,7 @@ export function prepareLayers(document, groupOrder, options = {}) {
         continue
       }
       const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
-      if (!(length > 1e-9)) {
+      if (!Number.isFinite(length) || !(length > 1e-9)) {
         groupStats.invalidDropped += 1
         if (invalidIds.length < 4) invalidIds.push(memberKey)
         continue
@@ -904,44 +932,6 @@ export function layoutComposition(prepared, options = {}) {
     }
   }
 
-  const count = layers.length
-  // 3 组时保持样张的 44 mm 行区；8 组起按 6.5 mm/行向下扩展，但最多上移 128 mm，
-  // 超高数量时继续压缩行高而不是把画图区挤没。
-  const rowsHeight = count <= 7 ? 44 : Math.min(count * 6.5, 128)
-  const tableTop = 408 - 18 - rowsHeight
-  const rowHeight = rowsHeight / count
-  const rowFont = Math.min(2.2, Math.max(1.0, rowHeight * 0.42))
-
-  const stats = {
-    ...totals,
-    projectName,
-    title,
-    drawingNo,
-    date,
-    expression,
-    azimuth: view.azimuth,
-    elevation: view.elevation,
-    spacing: view.spacing,
-    tableTop,
-    rowHeight,
-    noteLines: 0,
-    scale: 0,
-    layers: [],
-  }
-
-  const noteLines = noteParagraphs(stats).flatMap((paragraph) =>
-    wrapText(paragraph, NOTE_WIDTH, NOTE_FONT),
-  )
-  stats.noteLines = noteLines.length
-  const noteBottom = tableTop - 4
-  const noteTop = noteBottom - Math.max(0, noteLines.length - 1) * NOTE_LINE_HEIGHT
-  const region = {
-    x: 32,
-    y: 34,
-    width: 159,
-    height: Math.max(30, noteTop - 5.8 - 34),
-  }
-
   /* ── 投影：每组保持同一全局 u 原点；v 方向按组爆炸堆叠 ── */
   const projected = layers.map((layer) => {
     const lines = []
@@ -984,6 +974,51 @@ export function layoutComposition(prepared, options = {}) {
       meta: { title, drawingNo, date, projectName, expression, view },
       stats: null,
     }
+  }
+
+  const validLayers = valid.map((item) => item.layer)
+  const validTotals = {
+    ...totals,
+    drawnMembers: validLayers.reduce((sum, layer) => sum + layer.stats.drawnCount, 0),
+    totalLengthM: validLayers.reduce((sum, layer) => sum + layer.stats.lengthM, 0),
+  }
+
+  const count = validLayers.length
+  // 3 组时保持样张的 44 mm 行区；8 组起按 6.5 mm/行向下扩展，但最多上移 128 mm，
+  // 超高数量时继续压缩行高而不是把画图区挤没。
+  const rowsHeight = count <= 7 ? 44 : Math.min(count * 6.5, 128)
+  const tableTop = 408 - 18 - rowsHeight
+  const rowHeight = rowsHeight / count
+  const rowFont = Math.min(2.2, Math.max(1.0, rowHeight * 0.42))
+
+  const stats = {
+    ...validTotals,
+    projectName,
+    title,
+    drawingNo,
+    date,
+    expression,
+    azimuth: view.azimuth,
+    elevation: view.elevation,
+    spacing: view.spacing,
+    tableTop,
+    rowHeight,
+    noteLines: 0,
+    scale: 0,
+    layers: [],
+  }
+
+  const noteLines = noteParagraphs(stats).flatMap((paragraph) =>
+    wrapText(paragraph, NOTE_WIDTH, NOTE_FONT),
+  )
+  stats.noteLines = noteLines.length
+  const noteBottom = tableTop - 4
+  const noteTop = noteBottom - Math.max(0, noteLines.length - 1) * NOTE_LINE_HEIGHT
+  const region = {
+    x: 32,
+    y: 34,
+    width: 159,
+    height: Math.max(30, noteTop - 5.8 - 34),
   }
 
   const globalUMin = Math.min(...valid.map((item) => item.bbox.uMin))
@@ -1078,8 +1113,8 @@ export function layoutComposition(prepared, options = {}) {
   }
 
   const orderLabel =
-    count > 1 ? `${layers[0].label}→${layers[count - 1].label}` : layers[0].label
-  const tableHeading = `编组统计（层序自下而上 ${orderLabel}；选中共 ${formatInteger(totals.drawnMembers)} 根，中心线总长约 ${formatLength(totals.totalLengthM)}）`
+    count > 1 ? `${validLayers[0].label}→${validLayers[count - 1].label}` : validLayers[0].label
+  const tableHeading = `编组统计（层序自下而上 ${orderLabel}；选中共 ${formatInteger(validTotals.drawnMembers)} 根，中心线总长约 ${formatLength(validTotals.totalLengthM)}）`
   addFitText(14, tableTop + 6.8, tableHeading, 158, 2.8, { bold: true, minSize: 2.1 })
   const headerY = tableTop + 15.1
   addFitText(13.5, headerY, '编号', 7.5, 2.2, { bold: true, minSize: 1.8 })
@@ -1088,7 +1123,7 @@ export function layoutComposition(prepared, options = {}) {
   addFitText(83.5, headerY, '原标高(m)', 17.5, 2.2, { bold: true, minSize: 1.8 })
   addFitText(103.5, headerY, '主要截面', 70, 2.2, { bold: true, minSize: 1.8 })
 
-  layers.forEach((layer, index) => {
+  validLayers.forEach((layer, index) => {
     const top = tableTop + 18 + rowHeight * index
     const baseline = top + rowHeight / 2 + rowFont * 0.35
     addFitText(13.5, baseline, layer.label, 7.5, Math.max(rowFont, 2.4), {

@@ -10,7 +10,7 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** 去掉文件名里的非法字符；保留中文与常用符号。 */
+/** 去掉文件名里的非法字符；保留中文与常用符号，超长截断时保留扩展名。 */
 export function sanitizeFileName(value, fallback = 'drawing') {
   const raw = typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value)
   const cleaned = raw
@@ -19,8 +19,15 @@ export function sanitizeFileName(value, fallback = 'drawing') {
     .replace(/[<>:"/\\|?*]+/g, '_')
     .replace(/\s+/g, ' ')
     .replace(/^[\s.]+|[\s.]+$/g, '')
-    .slice(0, 160)
-  return cleaned === '' ? fallback : cleaned
+  if (cleaned === '') return fallback
+  if (cleaned.length <= 160) return cleaned
+  const match = cleaned.match(/(\.[A-Za-z0-9]{1,12})$/)
+  if (match !== null && match.index !== undefined && match.index > 0) {
+    const ext = match[1]
+    const stem = cleaned.slice(0, Math.max(1, 160 - ext.length)).replace(/[\s.]+$/g, '')
+    return `${stem || fallback}${ext}`
+  }
+  return cleaned.slice(0, 160)
 }
 
 /**

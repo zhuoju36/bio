@@ -21,8 +21,9 @@ test('BIM 视口：接入共享背景 controller，default 跟随 --bio-bg，卸
     /createSceneBackground: \(\) =>\s*\n\s*new THREE\.Color\(tokenColor\(root, '--bio-bg', BACKGROUND_FALLBACK\)\)/,
     'default 必须仍跟随界面主题 --bio-bg',
   )
-  assert.match(source, /cssBackground: defaultBackgroundCss/)
-  assert.match(source, /tone: viewportBackgroundTone\(/)
+  assert.match(source, /get clearColor\(\) \{/)
+  assert.match(source, /get cssBackground\(\) \{/)
+  assert.match(source, /get tone\(\) \{\s*\n\s*return viewportBackgroundTone\(/)
   assert.match(source, /backgroundController\.apply\(readViewportBackgroundPreference\(\)\)/)
   assert.match(source, /subscribeViewportBackgroundPreference\(\(preference\) => \{/)
   assert.match(source, /unsubscribeBackground\(\)/)

@@ -4178,9 +4178,7 @@ export function openLoadEditorDialog(api, options = {}) {
       ['load.q2', lineQ2Input],
       ['load.at', spanAtInput],
       ['load.spanDistance', spanDistanceInput],
-      ['load.transfer.target', transferTargetSelect],
       ['load.transfer.distribution', transferDistributionSelect],
-      ['load.transfer', transferTargetSelect],
     ])
     for (const [key, input] of strainSurfaceInputs) {
       fields.set(`load.${key}`, input)
@@ -4204,6 +4202,9 @@ export function openLoadEditorDialog(api, options = {}) {
       firstByField.get('load.q') ?? firstByField.get('load.components') ?? ''
     valueInput.setInvalid(valueError !== '')
     valueRow.setError(valueError)
+    const transferTargetError =
+      firstByField.get('load.transfer.target') ?? firstByField.get('load.transfer') ?? ''
+    transferTargetSelect.setInvalid(transferTargetError !== '')
     styleField.setError(firstByField.get('patternId') ?? '')
     directionRow.setError(firstByField.get('load.direction') ?? '')
     dtUniformRow.setError(firstByField.get('load.dtUniform') ?? '')
@@ -4247,6 +4248,8 @@ export function openLoadEditorDialog(api, options = {}) {
       firstByField.get('load.components') ?? '',
       firstByField.get('load.at') ?? '',
       firstByField.get('load.spanDistance') ?? '',
+      firstByField.get('load.transfer.target') ?? '',
+      firstByField.get('load.transfer') ?? '',
     ]) {
       if (rowMessage !== '') paintedMessages.add(rowMessage)
     }

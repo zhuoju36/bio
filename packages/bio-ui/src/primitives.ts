@@ -1454,10 +1454,16 @@ export function ColorInput(
       if (patch.onInput !== undefined) state.onInput = patch.onInput
       if (patch.onChange !== undefined) state.onChange = patch.onChange
       if (patch.value !== undefined) {
-        // 显式传入的值是权威的：即使与当前颜色相同，也清掉非法草稿与错误。
+        // 显式传入的值是权威的：原先为非法草稿或被清空时强制覆写；合法态仅在
+        // 语义变化时写回，避免“输入大写 Hex → onChange → 订阅回写”打断光标与大小写。
+        const wasInvalid = invalid
         current = normalizeColorInputValue(patch.value)
         invalid = false
-        hexInput.update({ value: current ?? '' })
+        if (wasInvalid || current === null) {
+          hexInput.update({ value: current ?? '' })
+        } else {
+          syncDraft(current)
+        }
         syncPickerColor()
       }
       syncLabels()

@@ -123,6 +123,9 @@ export function openSystemCompositionDialog(api, options = {}) {
   let uiReady = false
   let closed = false
 
+  let disposeStyles = null
+  let inputVersion = 0
+
   const handle = openHostDialog(api, {
     id: COMPOSITION_DIALOG_ID,
     title: t('drawings.dialog.title'),
@@ -141,6 +144,15 @@ export function openSystemCompositionDialog(api, options = {}) {
           // 关闭时保存失败不打断用户。
         }
       }
+      if (typeof disposeStyles === 'function') {
+        const dispose = disposeStyles
+        disposeStyles = null
+        try {
+          dispose()
+        } catch {
+          // 清理失败不影响关闭。
+        }
+      }
     },
   })
   if (handle === null || handle === undefined) {
@@ -157,7 +169,7 @@ export function openSystemCompositionDialog(api, options = {}) {
     notify(api, t('drawings.dialog.error.no-dialog'), 'error')
     return null
   }
-  ensureStyles(api, DRAWINGS_STYLES, doc)
+  disposeStyles = ensureStyles(api, DRAWINGS_STYLES, doc)
 
   const make = (tag, props = {}, children = []) => el(doc, tag, props, children)
 
@@ -708,9 +720,12 @@ export function openSystemCompositionDialog(api, options = {}) {
   /* ─────────────────────────── 设置读写 ─────────────────────────── */
 
   function readSettingsInputs() {
-    const azimuth = Number(azimuthInput.value)
-    const elevation = Number(elevationInput.value)
-    const spacing = Number(spacingInput.value)
+    const rawAzimuth = String(azimuthInput.value ?? '').trim()
+    const rawElevation = String(elevationInput.value ?? '').trim()
+    const rawSpacing = String(spacingInput.value ?? '').trim()
+    const azimuth = rawAzimuth === '' ? NaN : Number(rawAzimuth)
+    const elevation = rawElevation === '' ? NaN : Number(rawElevation)
+    const spacing = rawSpacing === '' ? NaN : Number(rawSpacing)
     if (!Number.isFinite(azimuth) || azimuth < 0 || azimuth > 360) {
       return { ok: false, error: t('drawings.dialog.error.azimuth') }
     }
@@ -740,6 +755,7 @@ export function openSystemCompositionDialog(api, options = {}) {
   }
 
   function inputChanged() {
+    inputVersion += 1
     state.stale = true
     if (state.error !== '' && state.document !== null) setError('')
     if (state.built !== null) setStatus(t('drawings.dialog.status.stale'))
@@ -752,7 +768,7 @@ export function openSystemCompositionDialog(api, options = {}) {
   /* ─────────────────────────── 生成与导出 ─────────────────────────── */
 
   async function generate() {
-    if (state.busy) return null
+    if (state.busy || closed) return null
     setError('')
     if (state.document === null) {
       setError(t('drawings.dialog.error.no-document'))
@@ -767,29 +783,40 @@ export function openSystemCompositionDialog(api, options = {}) {
       setError(read.error)
       return null
     }
-    state.settings = read.settings
-    state.date = dateInput.value || todayDate(dateNow())
+    const startedVersion = inputVersion
+    const snapshotDoc = state.document
+    const snapshotOrder = [...state.layerOrder]
+    const snapshotSettings = { ...read.settings }
+    const snapshotDate = dateInput.value || todayDate(dateNow())
+    state.settings = snapshotSettings
+    state.date = snapshotDate
     state.busy = true
     setStatus(t('drawings.dialog.status.generating'))
     updateButtons()
     await yieldToUi()
+    if (closed) {
+      state.busy = false
+      return null
+    }
     try {
       const result = buildSystemComposition({
-        document: state.document,
-        groupOrder: state.layerOrder,
-        expression: normalizeExpression(state.settings.expression),
-        azimuth: state.settings.azimuth,
-        elevation: state.settings.elevation,
-        spacing: state.settings.spacing,
-        title: state.settings.title,
-        drawingNo: state.settings.drawingNo,
-        date: state.date,
+        document: snapshotDoc,
+        groupOrder: snapshotOrder,
+        expression: normalizeExpression(snapshotSettings.expression),
+        azimuth: snapshotSettings.azimuth,
+        elevation: snapshotSettings.elevation,
+        spacing: snapshotSettings.spacing,
+        title: snapshotSettings.title,
+        drawingNo: snapshotSettings.drawingNo,
+        date: snapshotDate,
       })
+      if (closed) return null
       state.diagnostics = result.diagnostics ?? []
       renderDiagnostics()
+      const unchanged = inputVersion === startedVersion
       if (result.ok !== true) {
         state.built = null
-        state.stale = false
+        state.stale = !unchanged
         renderSummary()
         const message = result.error ?? t('drawings.dialog.error.no-selection')
         setError(message)
@@ -798,17 +825,20 @@ export function openSystemCompositionDialog(api, options = {}) {
         return null
       }
       state.built = result
-      state.stale = false
-      state.date = result.stats.date ?? state.date
+      state.stale = !unchanged
+      state.date = result.stats.date ?? snapshotDate
       preview.innerHTML = result.svg
       renderSummary()
-      setStatus(t('drawings.dialog.status.generated'))
+      setStatus(
+        unchanged ? t('drawings.dialog.status.generated') : t('drawings.dialog.status.stale'),
+      )
       setError('')
-      saveSettings(storage, state.settings)
+      saveSettings(storage, snapshotSettings)
       return result
     } catch (error) {
+      if (closed) return null
       state.built = null
-      state.stale = false
+      state.stale = inputVersion !== startedVersion
       const message = messageOf(error)
       setError(message)
       setStatus(message)
@@ -817,7 +847,7 @@ export function openSystemCompositionDialog(api, options = {}) {
       return null
     } finally {
       state.busy = false
-      updateButtons()
+      if (!closed) updateButtons()
     }
   }
 
@@ -826,8 +856,8 @@ export function openSystemCompositionDialog(api, options = {}) {
     return await generate()
   }
 
-  function exportFileName(extension, dpi) {
-    const settingsValue = state.settings
+  function exportFileName(extension, dpi, settingsSnapshot = state.settings, dateSnapshot = state.date) {
+    const settingsValue = settingsSnapshot
     const parts = [
       state.document?.name ?? '',
       settingsValue.title ?? DEFAULT_DRAWING_NAME,
@@ -837,17 +867,21 @@ export function openSystemCompositionDialog(api, options = {}) {
       `el${formatAngle(settingsValue.elevation)}`,
     ]
     if (dpi !== undefined) parts.push(`${dpi}dpi`)
-    parts.push(state.date)
-    return `${sanitizeFileName(parts.filter((part) => String(part).trim() !== '').join('-'), 'system-composition')}.${extension}`
+    parts.push(dateSnapshot)
+    const rawStem = parts.filter((part) => String(part).trim() !== '').join('-')
+    const ext = `.${extension}`
+    return sanitizeFileName(`${rawStem}${ext}`, `system-composition${ext}`)
   }
 
   async function deliver(blob, fileName) {
+    if (closed) return false
     let result
     try {
       result = await download({ blob, fileName })
     } catch (error) {
       result = { ok: false, reason: messageOf(error) }
     }
+    if (closed) return false
     if (result !== null && typeof result === 'object' && result.ok === false) {
       const message = t('drawings.dialog.error.download', {
         reason: result.reason ?? '',
@@ -856,8 +890,12 @@ export function openSystemCompositionDialog(api, options = {}) {
       setStatus(message)
       return false
     }
+    const savedName =
+      result !== null && typeof result === 'object' && typeof result.fileName === 'string'
+        ? result.fileName
+        : fileName
     setError('')
-    const message = t('drawings.dialog.status.exported', { name: fileName })
+    const message = t('drawings.dialog.status.exported', { name: savedName })
     setStatus(message)
     notify(api, message, 'info')
     return true
@@ -865,7 +903,7 @@ export function openSystemCompositionDialog(api, options = {}) {
 
   async function exportDxf() {
     const built = await ensureBuilt()
-    if (built === null || built === undefined) return
+    if (built === null || built === undefined || closed) return
     if (typeof BlobCtor !== 'function') {
       setError(t('drawings.dialog.error.download', { reason: 'Blob' }))
       return
@@ -876,7 +914,7 @@ export function openSystemCompositionDialog(api, options = {}) {
 
   async function exportSvg() {
     const built = await ensureBuilt()
-    if (built === null || built === undefined) return
+    if (built === null || built === undefined || closed) return
     if (typeof BlobCtor !== 'function') {
       setError(t('drawings.dialog.error.download', { reason: 'Blob' }))
       return
@@ -887,28 +925,34 @@ export function openSystemCompositionDialog(api, options = {}) {
 
   async function exportPng() {
     const built = await ensureBuilt()
-    if (built === null || built === undefined) return
+    if (built === null || built === undefined || closed) return
     if (state.busy) return
+    const dpiSnapshot = state.settings.pngDpi
+    const settingsSnapshot = { ...state.settings }
+    const dateSnapshot = state.date
+    const targetFileName = exportFileName('png', dpiSnapshot, settingsSnapshot, dateSnapshot)
     state.busy = true
     setError('')
-    setStatus(t('drawings.dialog.status.exporting-png', { dpi: state.settings.pngDpi }))
+    setStatus(t('drawings.dialog.status.exporting-png', { dpi: dpiSnapshot }))
     updateButtons()
     try {
-      const blob = await renderPng(built.svg, { dpi: state.settings.pngDpi })
+      const blob = await renderPng(built.svg, { dpi: dpiSnapshot })
+      if (closed) return
       if (typeof BlobCtor === 'function' && blob instanceof BlobCtor) {
-        await deliver(blob, exportFileName('png', state.settings.pngDpi))
+        await deliver(blob, targetFileName)
       } else if (blob !== null && typeof blob === 'object') {
-        await deliver(blob, exportFileName('png', state.settings.pngDpi))
+        await deliver(blob, targetFileName)
       } else {
         setError(t('drawings.dialog.error.png', { reason: '没有生成 PNG 数据' }))
       }
     } catch (error) {
+      if (closed) return
       const message = t('drawings.dialog.error.png', { reason: messageOf(error) })
       setError(message)
       setStatus(message)
     } finally {
       state.busy = false
-      updateButtons()
+      if (!closed) updateButtons()
     }
   }
 
@@ -988,6 +1032,7 @@ export function openSystemCompositionDialog(api, options = {}) {
       }
       updateButtons()
     } catch (error) {
+      if (closed) return
       state.loading = false
       state.document = null
       state.groups = []

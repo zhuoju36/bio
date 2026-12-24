@@ -30,6 +30,14 @@ export const DEFAULT_SETTINGS = Object.freeze({
 })
 
 function numberInRange(value, fallback, min, max) {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'boolean' ||
+    (typeof value === 'string' && value.trim() === '')
+  ) {
+    return fallback
+  }
   const number = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(number)) return fallback
   return Math.min(max, Math.max(min, number))

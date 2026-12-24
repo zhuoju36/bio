@@ -399,3 +399,71 @@ test('对话框：下载失败/PNG 失败/宿主没有对话框时的可读错�
   assert.match(notifications[0].message, /没有对话框能力/)
   assert.equal(notifications[0].kind, 'error')
 })
+
+test('ADR-0079 A-04：空数值输入报错、关闭时释放样式引用计数、导出 PNG 快照 DPI', async () => {
+  let styleDisposed = 0
+  let resolvePng = null
+  const downloaded = []
+  const doc = createStubDocument()
+  const host = {
+    body: doc.createElement('div'),
+    root: doc.createElement('div'),
+    onClose: null,
+    close() {
+      this.onClose?.()
+    },
+  }
+  host.root.append(host.body)
+  const api = {
+    injectStylesOnce() {
+      return () => {
+        styleDisposed += 1
+      }
+    },
+    openDialogShell(options) {
+      host.onClose = options.onClose
+      return host
+    },
+    notify() {},
+  }
+  const storage = memoryStorage()
+  openSystemCompositionDialog(api, {
+    fetch: async () => jsonResponse(createFixtureDocument()),
+    storage,
+    renderPng: () =>
+      new Promise((resolve) => {
+        resolvePng = resolve
+      }),
+    download: async (payload) => {
+      downloaded.push(payload.fileName)
+      return { ok: true, fileName: payload.fileName }
+    },
+  })
+  await waitFor(() => findByData(host.root, 'groupCheckbox', '6011').length === 1)
+  checkGroup(host.root, '6011')
+
+  // 清空方位角不应被当成 0 写进 storage
+  const azInput = inputsOf(host.root, 'azimuth')[0]
+  azInput.value = ''
+  azInput.dispatch('input')
+  inputsOf(host.root, 'generate')[0].click()
+  assert.ok(await waitFor(() => inputsOf(host.root, 'error')[0].hidden === false))
+  const savedAfterEmpty = JSON.parse(storage.getItem('bio.struct-drawings.settings.v1'))
+  assert.equal(savedAfterEmpty.azimuth, 40)
+
+  // 恢复合法值生成，开始按 200 dpi 导出 PNG，中途切换 DPI 为 300，最终落盘名仍应为 200dpi
+  azInput.value = '40'
+  azInput.dispatch('input')
+  inputsOf(host.root, 'generate')[0].click()
+  assert.ok(await waitFor(() => inputsOf(host.root, 'summary')[0].hidden === false))
+  inputsOf(host.root, 'export-png')[0].click()
+  assert.ok(await waitFor(() => typeof resolvePng === 'function'))
+  const dpi300 = inputsOf(host.root, 'png-dpi').find((btn) => btn.getAttribute('data-value') === '300')
+  dpi300.click()
+  resolvePng(new Blob(['PNG'], { type: 'image/png' }))
+  assert.ok(await waitFor(() => downloaded.length === 1))
+  assert.match(downloaded[0], /200dpi/)
+
+  host.close()
+  assert.equal(styleDisposed, 1)
+})

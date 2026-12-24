@@ -84,14 +84,16 @@ export function el(doc, tag, props = {}, children = []) {
   return node
 }
 
-/** 注入一次样式；宿主没有 `injectStylesOnce` 时退化为 `<style>`（旧宿主/测试）。 */
+/** 注入一次样式并返回清理句柄；宿主没有 `injectStylesOnce` 时退化为 `<style>`（旧宿主/测试）。 */
 export function ensureStyles(api, styles, doc = globalThis.document) {
-  if (doc === null || doc === undefined) return
+  if (doc === null || doc === undefined) return () => {}
   if (typeof api?.injectStylesOnce === 'function') {
-    api.injectStylesOnce(STYLE_ID, styles, { doc })
-    return
+    const dispose = api.injectStylesOnce(STYLE_ID, styles, { doc })
+    return typeof dispose === 'function' ? dispose : () => {}
   }
-  if (typeof doc.getElementById === 'function' && doc.getElementById(STYLE_ID) !== null) return
+  if (typeof doc.getElementById === 'function' && doc.getElementById(STYLE_ID) !== null) {
+    return () => {}
+  }
   const style = doc.createElement('style')
   style.id = STYLE_ID
   style.textContent = styles
@@ -99,6 +101,7 @@ export function ensureStyles(api, styles, doc = globalThis.document) {
   if (parent !== null && parent !== undefined && typeof parent.append === 'function') {
     parent.append(style)
   }
+  return () => {}
 }
 
 /**

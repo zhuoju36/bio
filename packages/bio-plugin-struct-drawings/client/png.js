@@ -80,7 +80,11 @@ export async function svgToPngBlob(svg, options = {}) {
   let image = null
   try {
     const svgBlob = new BlobCtor([svg], { type: 'image/svg+xml;charset=utf-8' })
-    if (urlApi !== null && typeof urlApi === 'object' && typeof urlApi.createObjectURL === 'function') {
+    if (
+      urlApi !== null &&
+      (typeof urlApi === 'object' || typeof urlApi === 'function') &&
+      typeof urlApi.createObjectURL === 'function'
+    ) {
       objectUrl = urlApi.createObjectURL(svgBlob)
     }
     const source =
@@ -114,7 +118,7 @@ export async function svgToPngBlob(svg, options = {}) {
     })
     return blob
   } catch (error) {
-    throw new Error(`生成 PNG 失败：${messageOf(error)}`)
+    throw error instanceof Error ? error : new Error(messageOf(error))
   } finally {
     if (image !== null) {
       try {
