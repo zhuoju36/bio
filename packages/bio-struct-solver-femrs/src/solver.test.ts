@@ -37,7 +37,11 @@ import type {
 import { createNodeLoader } from './node-loader.ts'
 import { createModelRecorder, createStagedModelRecorder, deriveFemrsRequirements } from './backend.ts'
 import type { FemrsBackend, FemrsBackendInfo, FemrsOp } from './backend.ts'
-import { FemrsSolver, gravityElementFilterOf } from './solver.ts'
+import {
+  FemrsSolver,
+  caseDependencyClosureOf,
+  gravityElementFilterOf,
+} from './solver.ts'
 import { materialOf, rectSurfaceSection, toLegacyResult } from './test-support.ts'
 import type { LegacySolveResult } from './test-support.ts'
 
@@ -6499,6 +6503,24 @@ test('B-06 模态复用：只解 RSA 时依赖闭包含模态工况，仍只调�
   assert.equal(models.length, 1, '闭合里的模态工况应带逐模力，供 RS-X 复用')
   assert.deepEqual(models[0]!.modalCalls, [])
   assert.deepEqual(models[0]!.modalWithForcesCalls, [3])
+})
+
+test('模态 seed 依赖闭包：同一工况的多条依赖边（continuesFrom + modalCase）都保留', () => {
+  const base = multiSpectrumModel({
+    modalNumModes: 3,
+    cases: threeDirectionCases,
+  })
+  const cases: AnalysisCase[] = (base.cases ?? []).map((loadCase) =>
+    loadCase.name === 'RS-X'
+      ? { ...loadCase, continuesFrom: 'RS-Y' }
+      : loadCase,
+  )
+  const closure = caseDependencyClosureOf({ ...base, cases }, ['RS-X'])
+  assert.deepEqual(
+    [...closure].sort(),
+    ['RS-X', 'RS-Y', '模态'].sort(),
+    'RS-X 同时有 continuesFrom:RS-Y 与 modalCase:模态，两条边都必须进入闭包',
+  )
 })
 
 test('并发：同一 solver 实例的 solve() 尚未结束时再次调用给出可操作错误', async () => {

@@ -1039,15 +1039,24 @@ function modalReuseKeyOf(
  * 可直接喂给引用它的 RSA；阶数或质量源不一致时保持普通的 `solveModal`
  * （不请求逐模力），避免为不会被复用的结果增加开销。
  */
-function caseDependencyClosureOf(
+/**
+ * 请求工况及其依赖闭包（供模态 seed 限定与回归测试）。
+ *
+ * `buildCaseGraphFrom` 对**每一条依赖边**产出一个同名 node（例如同时有
+ * `continuesFrom` 与 `modalCase` 时有两个 node）；这里必须按 name 合并所有
+ * `dependsOn`，不能用后一个 node 覆盖前一个。
+ */
+export function caseDependencyClosureOf(
   model: AnalysisModel,
   requestedCaseNames: readonly string[],
 ): ReadonlySet<string> {
   const graph = buildCaseGraphFrom(model.cases, model.combinations)
-  const dependencies = new Map<string, readonly string[]>()
+  const dependencies = new Map<string, Set<string>>()
   for (const node of graph.nodes) {
     if (node.kind !== 'case') continue
-    dependencies.set(node.name, node.dependsOn)
+    const set = dependencies.get(node.name) ?? new Set<string>()
+    for (const dependency of node.dependsOn) set.add(dependency)
+    dependencies.set(node.name, set)
   }
   const closure = new Set<string>()
   const pending = [...requestedCaseNames]
