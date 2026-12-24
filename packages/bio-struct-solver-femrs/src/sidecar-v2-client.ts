@@ -6,6 +6,8 @@
  *  - 模型：`model.begin` → 多个 `model.extend` → `model.commit`；
  *  - 求解：`solve` → `result.open`；结果列用 `result.read` 分块拉取并解码；
  *  - 释放：`result.release` / `model.release`；关闭：`shutdown` → `bye`。
+ *  - 单请求超时意味着整条串行通道已不可信：废弃整个会话（杀子进程、拒绝所有
+ *    在途请求），下一次请求自动拉起全新的 sidecar；旧帧不会进入新会话。
  *
  * 服务端按收到顺序串行处理命令；本客户端不做并发多路复用。请求带 `id` 仅用于
  * 日志与错误关联。
@@ -36,6 +38,36 @@ import type {
 
 type JsonRecord = Record<string, unknown>
 
+/** sidecar 单请求超时的环境变量入口（毫秒）。 */
+export const FEMRS_SIDECAR_TIMEOUT_ENV = 'BIO_FEMRS_SIDECAR_TIMEOUT_MS'
+/** 未配置 / 配置非法时的单请求超时（120s）。 */
+const FEMRS_SIDECAR_DEFAULT_TIMEOUT_MS = 120_000
+/** Node `setTimeout` 可接受的最大延迟；更大的值会被当成 1ms，等于立刻超时。 */
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+/**
+ * 解析 sidecar 单请求超时（毫秒）。
+ *
+ * 缺省 / 空串 / 非有限数 / 小于 1 一律回退默认值；超过 Node 计时器上限时钳到
+ * 上限。必须显式处理非法值：`Number('abc')` 是 NaN，传给 `setTimeout` 会按 0ms
+ * 处理，等于每个请求立刻超时，必须避免。
+ */
+export function parseFemrsSidecarTimeoutMs(
+  raw: string | undefined,
+  fallbackMs = FEMRS_SIDECAR_DEFAULT_TIMEOUT_MS,
+): number {
+  if (raw === undefined) return fallbackMs
+  const trimmed = raw.trim()
+  if (trimmed === '') return fallbackMs
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed) || parsed < 1) return fallbackMs
+  return Math.min(Math.floor(parsed), MAX_TIMER_DELAY_MS)
+}
+
+function childHasExited(child: ChildProcessWithoutNullStreams): boolean {
+  return child.exitCode !== null || child.signalCode !== null
+}
+
 export interface FemrsSidecarV2ClientOptions {
   readonly binaryPath: string
   /**
@@ -45,6 +77,7 @@ export interface FemrsSidecarV2ClientOptions {
   readonly args?: readonly string[]
   readonly clientId?: string
   readonly handshakeTimeoutMs?: number
+  /** 单请求超时（毫秒）；缺省读 `BIO_FEMRS_SIDECAR_TIMEOUT_MS`，未设 / 非法为 120s。 */
   readonly requestTimeoutMs?: number
   /** 单条 `model.extend` 最多带多少个 op（缺省用握手 `limits.maxOpsPerChunk`）。 */
   readonly maxOpsPerChunk?: number
@@ -98,6 +131,8 @@ export class FemrsSidecarV2Client {
   #stderrTail = ''
   #nextId = 1
   #disposed = false
+  /** 最近一次被废弃子进程的退出 Promise；供 `shutdown` 等待回收。 */
+  #termination: Promise<void> | null = null
   readonly #pending = new Map<string, PendingCall>()
 
   constructor(options: FemrsSidecarV2ClientOptions) {
@@ -105,7 +140,9 @@ export class FemrsSidecarV2Client {
     this.#binaryPath = options.binaryPath
     this.#args = options.args ?? ['--sidecar-v2']
     this.#handshakeTimeoutMs = options.handshakeTimeoutMs ?? 5_000
-    this.#requestTimeoutMs = options.requestTimeoutMs ?? 120_000
+    this.#requestTimeoutMs =
+      options.requestTimeoutMs ??
+      parseFemrsSidecarTimeoutMs(process.env[FEMRS_SIDECAR_TIMEOUT_ENV])
   }
 
   get isRunning(): boolean {
@@ -156,14 +193,21 @@ export class FemrsSidecarV2Client {
     this.#stderrTail = ''
 
     child.stderr.on('data', (chunk: Buffer) => {
+      // 旧会话被废弃后它仍可能吐几帧 stderr；不能污染新会话的排障尾巴。
+      if (this.#child !== child) return
       this.#stderrTail = (this.#stderrTail + chunk.toString('utf8')).slice(-2048)
     })
 
     child.on('error', (error) => {
+      // 已废弃的旧子进程事件不能结束当前（可能已经是新的）会话。
+      if (this.#child !== child) return
       this.#fail(new FemrsBackendError('sidecar-start-failed', `femrs sidecar 启动失败：${messageOf(error)}`))
     })
 
     child.on('exit', (code, signal) => {
+      // 超时 / 协议错误已经主动废弃了它：这次退出是预期回收，不得再 `#fail`
+      // 一次去误伤之后拉起的新会话。
+      if (this.#child !== child) return
       const tail = this.#stderrTail.trim()
       this.#fail(
         new FemrsBackendError(
@@ -174,14 +218,20 @@ export class FemrsSidecarV2Client {
       )
     })
 
-    this.#reader = createInterface({ input: child.stdout })
-    this.#reader.on('line', (line) => {
+    const reader = createInterface({ input: child.stdout })
+    this.#reader = reader
+    reader.on('line', (line) => {
+      // 旧 reader 已关闭但事件可能已排队；旧会话的迟到帧绝不能进入新会话。
+      if (this.#reader !== reader) return
       const trimmed = line.trim()
       if (trimmed !== '') this.#handleLine(trimmed)
     })
 
     const handshake = new Promise<FemrsV2Ready>((resolve, reject) => {
+      let waiter: HandshakeWaiter | undefined
       const timer = setTimeout(() => {
+        // 只有仍属于本次握手的计时器才能结算；被 `#fail` / 新会话替换后忽略。
+        if (this.#handshakeWaiter !== waiter) return
         this.#handshakeWaiter = null
         reject(
           new FemrsBackendError(
@@ -191,7 +241,8 @@ export class FemrsSidecarV2Client {
           ),
         )
       }, this.#handshakeTimeoutMs)
-      this.#handshakeWaiter = { resolve, reject, timer }
+      waiter = { resolve, reject, timer }
+      this.#handshakeWaiter = waiter
     })
 
     // 客户端先行：先发 hello，服务端再回 ready。
@@ -309,55 +360,85 @@ export class FemrsSidecarV2Client {
   /** 结束当前会话并拒绝所有在途请求。 */
   #fail(error: Error): void {
     const handshake = this.#handshakeWaiter
+    this.#handshakeWaiter = null
+    const calls = [...this.#pending.values()]
+    this.#pending.clear()
+    this.#ready = null
+    const reader = this.#reader
+    this.#reader = null
+    reader?.close()
+    const child = this.#child
+    this.#child = null
+    if (child !== null) this.#discardChild(child)
+    // 先摘掉状态再 reject：调用方在 catch 里重新发起请求时，`ensureStarted`
+    // 必须看到的是"没有旧会话"，而不是仍在收尾的半截状态。
     if (handshake !== null) {
-      this.#handshakeWaiter = null
       clearTimeout(handshake.timer)
       handshake.reject(error)
     }
-    for (const [id, call] of this.#pending) {
-      this.#pending.delete(id)
+    for (const call of calls) {
       clearTimeout(call.timer)
       call.reject(error)
     }
-    this.#ready = null
-    this.#reader?.close()
-    this.#reader = null
-    const child = this.#child
-    this.#child = null
-    if (child !== null) {
+  }
+
+  /**
+   * 废弃一个已从缓存摘除的子进程：先 SIGTERM，1s 后仍在则 SIGKILL。
+   *
+   * 不在这里等待退出：超时路径必须立刻把 `sidecar-timeout` 交给调用方，且下一次
+   * `ensureStarted` 应能马上拉起新进程。需要等待回收的调用（例如 `shutdown`）
+   * 通过 `#termination` 拿到退出 Promise。
+   */
+  #discardChild(child: ChildProcessWithoutNullStreams): void {
+    try {
+      child.stdin.end()
+    } catch {
+      // ignore
+    }
+    if (!child.killed) {
       try {
-        child.stdin.end()
+        child.kill()
       } catch {
         // ignore
       }
-      if (!child.killed) {
-        try {
-          child.kill()
-        } catch {
-          // ignore
-        }
-      }
     }
-  }
-
-  async #terminate(): Promise<void> {
-    const child = this.#child
-    this.#fail(new FemrsBackendError('sidecar-crashed', 'femrs sidecar 会话已结束。'))
-    if (child === null || child.exitCode !== null) return
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
+    if (childHasExited(child)) return
+    const termination = new Promise<void>((resolve) => {
+      let finished = false
+      let forceTimer: ReturnType<typeof setTimeout> | undefined
+      let giveUpTimer: ReturnType<typeof setTimeout> | undefined
+      const finish = (): void => {
+        if (finished) return
+        finished = true
+        if (forceTimer !== undefined) clearTimeout(forceTimer)
+        if (giveUpTimer !== undefined) clearTimeout(giveUpTimer)
+        resolve()
+      }
+      forceTimer = setTimeout(() => {
         try {
           child.kill('SIGKILL')
         } catch {
           // ignore
         }
-        resolve()
+        // SIGKILL 之后等不到 exit（例如事件已错过）也不能把 `close()` 永久挂住。
+        giveUpTimer = setTimeout(finish, 1_000)
+        giveUpTimer.unref?.()
       }, 1_000)
-      child.once('exit', () => {
-        clearTimeout(timer)
-        resolve()
-      })
+      forceTimer.unref?.()
+      child.once('exit', finish)
     })
+    // 串起来：连续重建会话时，`shutdown` 必须等到**每一个**被废弃的子进程都
+    // 回收完，而不是只等到最近一个。前一个仍是未决 Promise 时不能丢。
+    const previous = this.#termination
+    this.#termination =
+      previous === null ? termination : Promise.all([previous, termination]).then(() => undefined)
+  }
+
+  async #terminate(): Promise<void> {
+    this.#fail(new FemrsBackendError('sidecar-crashed', 'femrs sidecar 会话已结束。'))
+    const termination = this.#termination
+    if (termination !== null) await termination
+    if (this.#termination === termination) this.#termination = null
   }
 
   async #request(payload: JsonRecord, timeoutMs = this.#requestTimeoutMs): Promise<JsonRecord> {
@@ -370,14 +451,23 @@ export class FemrsSidecarV2Client {
     const line = `${JSON.stringify({ ...payload, id })}\n`
     return new Promise<JsonRecord>((resolveCall, rejectCall) => {
       const timer = setTimeout(() => {
-        this.#pending.delete(id)
-        rejectCall(
-          new FemrsBackendError('sidecar-timeout', `femrs sidecar 请求超时（${timeoutMs} ms，id=${id}）。`),
+        // 响应或别的失败已先结算了它：计时器只是迟到，不能误杀当前会话。
+        if (!this.#pending.has(id)) return
+        const error = new FemrsBackendError(
+          'sidecar-timeout',
+          `femrs sidecar 请求超时（${timeoutMs} ms，id=${id}）。`,
         )
+        // 超时只 reject 一个 Promise 是不够的：同一条 stdin/stdout 通道上还排着
+        // 后续请求，旧内核仍在同步计算并会继续吐帧。整个会话在这里判死，下一次
+        // `ensureStarted` 自动拉起全新子进程，旧帧不会再进入新会话。
+        this.#fail(error)
       }, timeoutMs)
       this.#pending.set(id, { resolve: resolveCall, reject: rejectCall, timer })
       child.stdin.write(line, 'utf8', (error) => {
         if (error) {
+          // 写失败时请求可能已被超时 / 会话终止的 `#fail` 拒绝；只在仍挂在
+          // `#pending` 时结算，避免用较弱的写错误覆盖 `sidecar-timeout` 根因。
+          if (!this.#pending.has(id)) return
           this.#pending.delete(id)
           clearTimeout(timer)
           rejectCall(error)
