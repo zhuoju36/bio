@@ -578,6 +578,108 @@ test('歧义名按更具体规则归类：教学楼、厨房其他、办公走�
   assert.match(noteText, /样式 屋面活载（活载）：[^\n]*ψq=0\.6（缺省[^\n]*GE 组合值系数=0/)
 })
 
+test('一般资料档案室/资料档案室按 0.7/0.5/GE 0.5；书库/档案库仍为 0.8 档', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const general = pattern(2, '一般资料档案室', 'live')
+  const material = pattern(3, '资料档案室', 'live')
+  const archive = pattern(4, '档案库', 'live')
+  const stack = pattern(5, '书库', 'live')
+  const patterns = [dead, general, material, archive, stack]
+  const mapping = new Map([
+    [1, 11],
+    [2, 12],
+    [3, 13],
+    [4, 14],
+    [5, 15],
+  ])
+
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({ patterns, cases: [...casesFor(patterns), spectrumCase('反应谱 X')] }),
+  )
+
+  const [quasiPermanent] = find(result.combinations, '准永久组合')
+  assert.ok(quasiPermanent)
+  assert.deepEqual(factorsOf(quasiPermanent, mapping), {
+    '1': 1,
+    '2': 0.5, // 一般资料档案室：ψq=0.5
+    '3': 0.5, // 资料档案室：ψq=0.5
+    '4': 0.8, // 档案库：ψq=0.8
+    '5': 0.8, // 书库：ψq=0.8
+  })
+
+  // ψc：档案库主导时，一般资料档案室/资料档案室按 0.7 伴随，书库按 0.9。
+  const archiveLed = find(result.combinations, '标准组合').find(
+    (item) => item.name === '标准组合：档案库 主导',
+  )
+  assert.ok(archiveLed, `实际名称：${JSON.stringify(find(result.combinations, '标准组合').map((item) => item.name))}`)
+  assert.deepEqual(factorsOf(archiveLed, mapping), {
+    '1': 1,
+    '2': 0.7,
+    '3': 0.7,
+    '4': 1,
+    '5': 0.9,
+  })
+
+  const [seismic] = find(result.combinations, '抗震基本组合')
+  assert.ok(seismic)
+  assert.deepEqual(seismic.factors, {
+    '工况 1': 1.3,
+    '工况 2': 0.65, // 1.3×GE 0.5
+    '工况 3': 0.65, // 1.3×GE 0.5
+    '工况 4': 1.04, // 1.3×GE 0.8
+    '工况 5': 1.04, // 1.3×GE 0.8
+    '反应谱 X': 1.4,
+  })
+
+  const noteText = result.notes.join('\n')
+  assert.match(noteText, /样式 一般资料档案室（活载）：[^\n]*ψq=0\.5（按名称推断/)
+  assert.match(noteText, /样式 资料档案室（活载）：[^\n]*ψq=0\.5（按名称推断/)
+  assert.match(noteText, /样式 档案库（活载）：[^\n]*ψq=0\.8（按名称推断/)
+  assert.match(noteText, /样式 书库（活载）：[^\n]*ψq=0\.8（按名称推断/)
+})
+
+test('裸档案室类别未明：ψq 缺省 0.6、ψc 缺省 0.7，GE 无法归类且提示类别标签', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const bare = pattern(2, '档案室', 'live')
+  const archive = pattern(3, '档案库', 'live')
+  const patterns = [dead, bare, archive]
+  const mapping = new Map([
+    [1, 11],
+    [2, 12],
+    [3, 13],
+  ])
+
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({ patterns, cases: [...casesFor(patterns), spectrumCase('反应谱 X')] }),
+  )
+
+  const [quasiPermanent] = find(result.combinations, '准永久组合')
+  assert.ok(quasiPermanent)
+  assert.deepEqual(factorsOf(quasiPermanent, mapping), {
+    '1': 1,
+    '2': 0.6, // 裸档案室：ψq 缺省
+    '3': 0.8,
+  })
+
+  // ψc：档案库主导时，裸档案室按缺省 0.7 伴随。
+  const archiveLed = find(result.combinations, '标准组合').find(
+    (item) => item.name === '标准组合：档案库 主导',
+  )
+  assert.ok(archiveLed)
+  assert.deepEqual(factorsOf(archiveLed, mapping), { '1': 1, '2': 0.7, '3': 1 })
+
+  assert.equal(
+    find(result.combinations, '抗震基本组合').length,
+    0,
+    '裸档案室 GE 无法归类 → 全部抗震组合跳过',
+  )
+  const noteText = result.notes.join('\n')
+  assert.match(noteText, /样式 档案室（活载）：[^\n]*ψq=0\.6（缺省/)
+  assert.match(noteText, /样式 档案室 的「档案室」类别未明/)
+  assert.match(noteText, /\[类别=一般资料档案室\] 或 \[类别=档案库\]/)
+  assert.match(noteText, /样式 档案室（活载）：[^\n]*GE 组合值系数无法确定（GB 50011 表 5\.1\.3 无法按样式名归类/)
+})
+
 test('显式 ψ 标签覆盖缺省/类别；[类别=...] 可给无类别词的样式定类', () => {
   const dead = pattern(1, '恒载', 'dead')
   const kitchen = pattern(2, '厨房（餐厅） [ψq=0.5]', 'live')

@@ -268,6 +268,13 @@ const CATEGORY = {
     psiQ: 0.8,
     ge: 0.8,
   },
+  archiveAmbiguous: {
+    key: 'archive-ambiguous',
+    label: '档案室（一般资料档案室/档案库未明）',
+    psiC: 0.7,
+    psiQ: undefined,
+    ge: undefined,
+  },
   storageRoom: {
     key: 'storage-room',
     label: '贮藏室',
@@ -305,7 +312,7 @@ const CATEGORY = {
   },
   meeting: {
     key: 'meeting',
-    label: '会议/教室/餐厅/门诊',
+    label: '会议/教室/餐厅/一般资料档案室/门诊',
     psiC: 0.7,
     psiQ: 0.5,
     ge: 0.5,
@@ -348,7 +355,8 @@ interface KeywordRule {
  * 被"书库"先截走，"医院门诊室"不会被"门诊"先截走。
  */
 const FLOOR_RULES: readonly KeywordRule[] = [
-  { category: CATEGORY.archive, keywords: ['密集柜书库', '档案库', '档案室', '书库'] },
+  { category: CATEGORY.archive, keywords: ['密集柜书库', '档案库', '书库'] },
+  { category: CATEGORY.archiveAmbiguous, keywords: ['档案室'] },
   { category: CATEGORY.storageRoom, keywords: ['贮藏室'] },
   { category: CATEGORY.machineRoom, keywords: ['通风机房', '电梯机房'] },
   { category: CATEGORY.dense, keywords: ['看台', '礼堂', '剧场', '影院', '运动场', '舞厅'] },
@@ -369,6 +377,8 @@ const FLOOR_RULES: readonly KeywordRule[] = [
       '医院门诊室',
       '会议室',
       '教学楼',
+      '一般资料档案室',
+      '资料档案室',
       '实验室',
       '试验室',
       '阅览室',
@@ -512,7 +522,7 @@ function inferGeCoefficient(
   if (includesAny(normalized, ['按实际', '实际计算'])) {
     return { value: 1, label: '按实际计算' }
   }
-  if (includesAny(normalized, ['密集柜书库', '书库', '档案库', '档案室'])) {
+  if (includesAny(normalized, ['密集柜书库', '书库', '档案库'])) {
     return { value: 0.8, label: '书库/档案库' }
   }
   if (category === undefined || category.ge === undefined) return undefined
@@ -706,6 +716,13 @@ function effectivePsi(
     if (category !== undefined) {
       psiC = category.psiC
       if (category.psiQ !== undefined) psiQ = category.psiQ
+    }
+    if (category?.key === 'archive-ambiguous') {
+      notes.push(
+        `样式 ${name} 的「档案室」类别未明：GB 50009 表 5.1.1 第 2 项“一般资料档案室”为 ` +
+          'ψc=0.7/ψq=0.5，第 6 项“档案库”为 ψc=0.9/ψq=0.8；ψq 未显式覆盖时走缺省，' +
+          'GE 未显式给出 [ψge=...] 时无法归类（抗震组合跳过），请用 [类别=一般资料档案室] 或 [类别=档案库] 明确。',
+      )
     }
   } else {
     if (overrides.category !== undefined) {
