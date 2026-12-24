@@ -88,10 +88,42 @@ function casesFor(patterns: readonly LoadPattern[]): DocumentLoadCase[] {
   return patterns.map((item) => singleCase(item))
 }
 
+/** 反应谱工况：自动组合只读工况类型与名字，不需要完整谱定义。 */
+function spectrumCase(name: string): DocumentLoadCase {
+  return {
+    name,
+    type: 'response-spectrum',
+    spec: {
+      type: 'response-spectrum',
+      modalCase: '模态工况',
+      spectrumId: 1,
+      combination: 'cqc',
+      damping: 0.05,
+    },
+  }
+}
+
+/** 带地面运动的时程工况：抗震组合不支持，但必须显式说明。 */
+function groundMotionCase(name: string): DocumentLoadCase {
+  return {
+    name,
+    type: 'time-history',
+    spec: {
+      type: 'time-history',
+      linearity: 'linear',
+      method: 'modal',
+      modalCase: '模态工况',
+      dt: 0.01,
+      steps: 10,
+      groundMotionFunction: { dof: 'UX', function: '地震波' },
+    },
+  }
+}
+
 /** 规范组合的类别住在**名字**里（基本/标准/准永久），kind 只是叠加方式。 */
 function find(
   combinations: readonly DocumentLoadCombination[],
-  namePrefix: '基本组合' | '标准组合' | '准永久组合',
+  namePrefix: '基本组合' | '标准组合' | '准永久组合' | '抗震基本组合',
 ): readonly DocumentLoadCombination[] {
   return combinations.filter((combination) => combination.name.startsWith(namePrefix))
 }
@@ -352,10 +384,13 @@ test('雪载进入基本组合（ψc=0.7），但标准/准永久组合如实说
     result.notes.some((note) => /标准组合.*未纳入雪载/.test(note)),
     `实际 notes：${JSON.stringify(result.notes)}`,
   )
-  assert.ok(result.notes.some((note) => /准永久组合本期只含恒载与活载/.test(note)))
+  assert.ok(
+    result.notes.some((note) => /准永久组合只含恒载与活载/.test(note)),
+    `实际 notes：${JSON.stringify(result.notes)}`,
+  )
 })
 
-test('多个活载样式：无法确定主导活载 → 标准组合跳过，准永久组合把每个活载都按 ψq 计入', () => {
+test('多个活载样式：标准组合按每个活载逐一主导，准永久组合按各自 ψq 叠加', () => {
   const dead = pattern(1, '恒载', 'dead')
   const liveA = pattern(2, '活载 A', 'live')
   const liveB = pattern(3, '活载 B', 'live')
@@ -370,14 +405,29 @@ test('多个活载样式：无法确定主导活载 → 标准组合跳过，准
     document({ patterns, cases: casesFor(patterns) }),
   )
 
-  assert.equal(find(result.combinations, '标准组合').length, 0)
-  assert.ok(result.notes.some((note) => /有 2 个活载样式/.test(note)))
+  const standards = find(result.combinations, '标准组合')
+  assert.deepEqual(
+    standards.map((item) => item.name),
+    ['标准组合：活载 A 主导', '标准组合：活载 B 主导'],
+    '每个活载各主导一条标准组合，主导活载取 1.0',
+  )
+  const aLed = standards[0]
+  assert.ok(aLed)
+  assert.deepEqual(factorsOf(aLed, mapping), {
+    '1': 1,
+    '2': 1,
+    '3': 0.7, // 伴随活载 ψc=0.7
+  })
+  const bLed = standards[1]
+  assert.ok(bLed)
+  assert.deepEqual(factorsOf(bLed, mapping), { '1': 1, '3': 1, '2': 0.7 })
 
+  // 准永久组合没有"主导活载"：每个活载都乘自己的 ψq（缺省 0.6）。
   const [quasiPermanent] = find(result.combinations, '准永久组合')
   assert.ok(quasiPermanent)
   assert.deepEqual(factorsOf(quasiPermanent, mapping), { '1': 1, '2': 0.6, '3': 0.6 })
 
-  // 两个活载各主导一条基本组合；另一条活载按伴随系数 1.05 进入。
+  // 基本组合仍按每个可变样式逐一主导；伴随活载取 1.5×ψc=1.05。
   const fundamentals = find(result.combinations, '基本组合')
   assert.deepEqual(
     fundamentals.map((item) => item.name),
@@ -388,25 +438,318 @@ test('多个活载样式：无法确定主导活载 → 标准组合跳过，准
   assert.deepEqual(factorsOf(liveALed, mapping), { '1': 1.3, '2': 1.5, '3': 1.05 })
 })
 
-test('不认识的样式种类（地震/温度）不参与，但必须记 notes 说出来', () => {
+test('准永久 ψq 按常见类别区分，未识别类别回落到缺省 0.6', () => {
   const dead = pattern(1, '恒载', 'dead')
-  const live = pattern(2, '活载', 'live')
-  const seismic = pattern(3, '地震', 'seismic')
-  const patterns = [dead, live, seismic]
+  const hotel = pattern(2, '楼面活载-旅馆', 'live')
+  const meeting = pattern(3, '楼面活载-会议', 'live')
+  const dense = pattern(4, '楼面活载-密集走廊', 'live')
+  const stand = pattern(5, '楼面活载-看台', 'live')
+  const kitchen = pattern(6, '楼面活载-厨房', 'live')
+  const unknown = pattern(7, '设备活载', 'live')
+  const patterns = [dead, hotel, meeting, dense, stand, kitchen, unknown]
+  const mapping = new Map([
+    [1, 11],
+    [2, 12],
+    [3, 13],
+    [4, 14],
+    [5, 15],
+    [6, 16],
+    [7, 17],
+  ])
+
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({ patterns, cases: casesFor(patterns) }),
+  )
+
+  const [quasiPermanent] = find(result.combinations, '准永久组合')
+  assert.ok(quasiPermanent)
+  assert.deepEqual(factorsOf(quasiPermanent, mapping), {
+    '1': 1,
+    '2': 0.4, // 旅馆
+    '3': 0.5, // 会议
+    '4': 0.3, // 密集走廊
+    '5': 0.3, // 看台
+    '6': 0.7, // 厨房（餐厅）
+    '7': 0.6, // 未识别类别：缺省
+  })
+
+  // 标准组合按主导活载逐一枚举；厨房主导时其余活载按 ψc=0.7 伴随。
+  const kitchenLed = find(result.combinations, '标准组合').find(
+    (item) => item.name === '标准组合：楼面活载-厨房 主导',
+  )
+  assert.ok(kitchenLed, `实际名称：${JSON.stringify(find(result.combinations, '标准组合').map((item) => item.name))}`)
+  assert.deepEqual(factorsOf(kitchenLed, mapping), {
+    '1': 1,
+    '2': 0.7,
+    '3': 0.7,
+    '4': 0.7,
+    '5': 0.7,
+    '6': 1,
+    '7': 0.7,
+  })
+
+  const kitchenFundamental = find(result.combinations, '基本组合').find(
+    (item) => item.name === '基本组合：楼面活载-厨房 主导',
+  )
+  assert.ok(kitchenFundamental)
+  assert.deepEqual(factorsOf(kitchenFundamental, mapping), {
+    '1': 1.3,
+    '2': 1.05,
+    '3': 1.05,
+    '4': 1.05,
+    '5': 1.05,
+    '6': 1.5,
+    '7': 1.05,
+  })
+})
+
+test('显式 ψ 标签覆盖缺省/类别；[类别=...] 可给无类别词的样式定类', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const kitchen = pattern(2, '厨房 [ψq=0.5]', 'live')
+  const tagged = pattern(3, 'LL-1 [类别=旅馆]', 'live')
+  const meeting = pattern(4, '会议 [ψc=0.9]', 'live')
+  const patterns = [dead, kitchen, tagged, meeting]
+  const mapping = new Map([
+    [1, 11],
+    [2, 12],
+    [3, 13],
+    [4, 14],
+  ])
+
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({ patterns, cases: casesFor(patterns) }),
+  )
+
+  const [quasiPermanent] = find(result.combinations, '准永久组合')
+  assert.ok(quasiPermanent)
+  assert.deepEqual(factorsOf(quasiPermanent, mapping), {
+    '1': 1,
+    '2': 0.5, // [ψq=0.5] 压过"厨房"推断的 0.7
+    '3': 0.4, // [类别=旅馆]
+    '4': 0.5, // 会议
+  })
+
+  const standards = find(result.combinations, '标准组合')
+  const kitchenLed = standards.find((item) => item.name === '标准组合：厨房 [ψq=0.5] 主导')
+  assert.ok(kitchenLed)
+  assert.deepEqual(factorsOf(kitchenLed, mapping), {
+    '1': 1,
+    '2': 1,
+    '3': 0.7,
+    '4': 0.9, // [ψc=0.9]
+  })
+  const taggedLed = standards.find((item) => item.name === '标准组合：LL-1 [类别=旅馆] 主导')
+  assert.ok(taggedLed)
+  assert.deepEqual(factorsOf(taggedLed, mapping), { '1': 1, '3': 1, '2': 0.7, '4': 0.9 })
+
+  const meetingFundamental = find(result.combinations, '基本组合').find(
+    (item) => item.name === '基本组合：会议 [ψc=0.9] 主导',
+  )
+  assert.ok(meetingFundamental)
+  assert.deepEqual(factorsOf(meetingFundamental, mapping), {
+    '1': 1.3,
+    '2': 1.05,
+    '3': 1.05,
+    '4': 1.5,
+  })
+})
+
+test('非法 ψ 覆盖记 notes 并回退；[ψq=0] 的样式不进入准永久组合', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const broken = pattern(2, '活载 [ψq=abc]', 'live')
+  const zero = pattern(3, '活载 [ψq=0]', 'live')
+  const patterns = [dead, broken, zero]
+  const mapping = new Map([
+    [1, 11],
+    [2, 12],
+    [3, 13],
+  ])
 
   const result = GB50068_AUTO_GENERATOR.generate(
     document({ patterns, cases: casesFor(patterns) }),
   )
 
   assert.ok(
-    result.notes.some((note) => /地震（seismic，id 3）/.test(note)),
+    result.notes.some((note) => /系数覆盖.*ψq=abc.*已忽略/.test(note)),
     `实际 notes：${JSON.stringify(result.notes)}`,
   )
+  const [quasiPermanent] = find(result.combinations, '准永久组合')
+  assert.ok(quasiPermanent)
+  assert.deepEqual(factorsOf(quasiPermanent, mapping), {
+    '1': 1,
+    '2': 0.6, // 非法覆盖被忽略，回落到缺省
+  })
+})
+
+/* ─────────────────────────── 抗震基本组合 ─────────────────────────── */
+
+test('抗震基本组合（反应谱）：γG(GE)=1.3 + γEh=1.4，重力代表值含活载 ψge', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const live = pattern(2, '楼面活载-旅馆', 'live')
+  const patterns = [dead, live]
+
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({
+      patterns,
+      cases: [...casesFor(patterns), spectrumCase('反应谱 X')],
+    }),
+  )
+
+  const seismic = find(result.combinations, '抗震基本组合')
+  assert.equal(seismic.length, 1, '反应谱只生成一条：方向 ± 由结果层的 S−R / S+R 包络负责')
+  const combination = seismic[0]
+  assert.ok(combination)
+  assert.equal(combination.name, '抗震基本组合：反应谱 X（反应谱）')
+  assert.equal(combination.kind, 'linear-add')
+  assert.equal(combination.category, 'fundamental')
+  assert.deepEqual(combination.factors, {
+    '工况 1': 1.3, // γG(GE)
+    '工况 2': 0.52, // 1.3×ψq(旅馆=0.4)
+    '反应谱 X': 1.4, // γEh
+  })
+
+  const nonSeismic = result.combinations.filter((item) => !item.name.startsWith('抗震基本组合'))
   assert.ok(
-    result.combinations.every((combination) =>
-      Object.keys(combination.factors).every((caseName) => caseName !== '工况 13'),
-    ),
-    '不认识的种类不能被静默塞进组合',
+    nonSeismic.every((item) => !Object.hasOwn(item.factors, '反应谱 X')),
+    '反应谱不能被静默塞进非抗震组合',
+  )
+  assert.ok(result.notes.some((note) => /γG\(GE\)=1\.3/.test(note)))
+  assert.ok(result.notes.some((note) => /γEh=1\.4/.test(note)))
+  assert.ok(result.notes.some((note) => /GB 50011-2010 2024 年版表 5\.4\.1/.test(note)))
+  assert.ok(result.notes.some((note) => /S−R \/ S\+R/.test(note)))
+})
+
+test('抗震重力代表值 ψge 可单独覆盖，不影响准永久 ψq', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const live = pattern(2, '楼面活载-旅馆 [ψge=0.5]', 'live')
+  const patterns = [dead, live]
+  const mapping = new Map([
+    [1, 11],
+    [2, 12],
+  ])
+
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({
+      patterns,
+      cases: [...casesFor(patterns), spectrumCase('反应谱 X')],
+    }),
+  )
+
+  const [seismic] = find(result.combinations, '抗震基本组合')
+  assert.ok(seismic)
+  assert.deepEqual(seismic.factors, {
+    '工况 1': 1.3,
+    '工况 2': 0.65, // 1.3×ψge；ψge 被 [ψge=0.5] 覆盖
+    '反应谱 X': 1.4,
+  })
+
+  const [quasiPermanent] = find(result.combinations, '准永久组合')
+  assert.ok(quasiPermanent)
+  assert.deepEqual(factorsOf(quasiPermanent, mapping), { '1': 1, '2': 0.4 })
+})
+
+test('抗震基本组合（seismic 样式）：生成 ±1.4 两条，重力代表值用 ψge', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const live = pattern(2, '楼面活载-旅馆', 'live')
+  const earthquake = pattern(3, '地震作用', 'seismic')
+  const patterns = [dead, live, earthquake]
+
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({ patterns, cases: casesFor(patterns) }),
+  )
+
+  const seismic = find(result.combinations, '抗震基本组合')
+  assert.deepEqual(
+    seismic.map((item) => item.name),
+    ['抗震基本组合：地震作用 正向', '抗震基本组合：地震作用 反向'],
+  )
+  const positive = seismic[0]
+  const negative = seismic[1]
+  assert.ok(positive)
+  assert.ok(negative)
+  assert.deepEqual(positive.factors, {
+    '工况 1': 1.3,
+    '工况 2': 0.52,
+    '工况 3': 1.4,
+  })
+  assert.deepEqual(negative.factors, {
+    '工况 1': 1.3,
+    '工况 2': 0.52,
+    '工况 3': -1.4,
+  })
+  assert.equal(positive.category, 'fundamental')
+  assert.equal(negative.category, 'fundamental')
+
+  const nonSeismic = result.combinations.filter((item) => !item.name.startsWith('抗震基本组合'))
+  assert.ok(
+    nonSeismic.every((item) => !Object.hasOwn(item.factors, '工况 3')),
+    '地震样式不能混进非抗震组合',
+  )
+  assert.ok(result.notes.some((note) => /地震样式/.test(note)))
+})
+
+test('地震样式缺单样式工况：记 notes，不生成抗震组合', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const live = pattern(2, '活载', 'live')
+  const earthquake = pattern(3, '地震', 'seismic')
+  const patterns = [dead, live, earthquake]
+
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({ patterns, cases: casesFor([dead, live]) }),
+  )
+
+  assert.ok(
+    result.notes.some((note) => /没有与地震样式 地震（id 3）一一对应的工况/.test(note)),
+    `实际 notes：${JSON.stringify(result.notes)}`,
+  )
+  assert.equal(find(result.combinations, '抗震基本组合').length, 0)
+})
+
+test('含地面运动的时程工况：不静默跳过，写 notes 且不伪造抗震组合', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const live = pattern(2, '活载', 'live')
+  const patterns = [dead, live]
+
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({
+      patterns,
+      cases: [...casesFor(patterns), groundMotionCase('时程地震')],
+    }),
+  )
+
+  assert.ok(
+    result.notes.some((note) => /时程工况「时程地震」含地面运动/.test(note)),
+    `实际 notes：${JSON.stringify(result.notes)}`,
+  )
+  assert.equal(find(result.combinations, '抗震基本组合').length, 0)
+  assert.ok(find(result.combinations, '基本组合').length > 0, '非抗震组合照常生成')
+})
+
+test('地震样式只进入抗震组合；温度等不认识的种类不参与且记 notes', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const live = pattern(2, '活载', 'live')
+  const seismic = pattern(3, '地震', 'seismic')
+  const temperature = pattern(4, '温度', 'temperature')
+  const patterns = [dead, live, seismic, temperature]
+
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({ patterns, cases: casesFor(patterns) }),
+  )
+
+  assert.ok(
+    result.notes.some((note) => /温度（temperature，id 4）/.test(note)),
+    `实际 notes：${JSON.stringify(result.notes)}`,
+  )
+  assert.equal(
+    find(result.combinations, '抗震基本组合').length,
+    2,
+    '地震样式进入 ±1.4 两条抗震组合',
+  )
+  assert.ok(
+    result.combinations
+      .filter((item) => !item.name.startsWith('抗震基本组合'))
+      .every((item) => !Object.hasOwn(item.factors, '工况 3') && !Object.hasOwn(item.factors, '工况 4')),
+    '地震/温度样式不能被静默塞进非抗震组合',
   )
 })
 
@@ -446,15 +789,19 @@ test('notes 里写明用了哪一组系数，并声明"是常用值不是规范�
   assert.match(declaration, /ψc\(活\)=0\.7/)
   assert.match(declaration, /ψc\(风\)=0\.6/)
   assert.match(declaration, /ψq\(活\)=0\.6/)
+  assert.match(declaration, /γG\(GE\)=1\.3/)
+  assert.match(declaration, /γEh=1\.4/)
+  assert.match(declaration, /GB 50011-2010 2024 年版表 5\.4\.1/)
   assert.match(declaration, /不是规范表/)
-  assert.match(declaration, /按工程类别\/地区取值请用规范插件后续版本/)
+  assert.match(declaration, /\[ψq=0\.4\]/)
+  assert.match(declaration, /\[类别=旅馆\]/)
 })
 
 test('生成器元数据：id / label / 规范版本稳定（调用方按 id 取用）', () => {
   assert.equal(GB50068_AUTO_GENERATOR.id, GB50068_AUTO_GENERATOR_ID)
   assert.equal(GB50068_AUTO_GENERATOR.id, 'gb50068-auto')
-  assert.equal(GB50068_AUTO_GENERATOR.code, 'GB 50068-2018')
-  assert.equal(GB50068_AUTO_GENERATOR.codeVersion, '2018')
+  assert.equal(GB50068_AUTO_GENERATOR.code, 'GB 50068-2018 / GB 50011-2010（2024 年版）')
+  assert.equal(GB50068_AUTO_GENERATOR.codeVersion, '2018 / 2024')
   assert.match(GB50068_AUTO_GENERATOR.label, /自动组合/)
 })
 
@@ -467,7 +814,10 @@ test('插件：装载后登记进 ctx.structCombinationGenerators，dispose 时�
   assert.equal(ctx.structCombinationGenerators.has(GB50068_AUTO_GENERATOR_ID), false)
   const plugin = await ctx.plugin(NormCnCombinationPlugin)
 
-  assert.equal(ctx.structCombinationGenerators.get(GB50068_AUTO_GENERATOR_ID)?.code, 'GB 50068-2018')
+  assert.equal(
+    ctx.structCombinationGenerators.get(GB50068_AUTO_GENERATOR_ID)?.code,
+    'GB 50068-2018 / GB 50011-2010（2024 年版）',
+  )
   assert.deepEqual(
     ctx.structAnalysis.combinationGenerators().map((item) => item.id),
     [GB50068_AUTO_GENERATOR_ID],
