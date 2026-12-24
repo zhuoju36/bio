@@ -22,6 +22,7 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
+import { MULTISTORY_SPECIALIZATION } from '@building-in-one/bio-plugin-struct-multistory'
 
 import { DocumentSession } from './current-document.ts'
 import {
@@ -318,6 +319,103 @@ test('document/validate：合法文档 → { ok: true, issues: [] }，且不打�
   assert.deepEqual(payload['issues'], [])
   // 只校验不打开：工作台仍处于"从未 open"状态。
   assert.throws(() => workbench.document(), /尚未|没有|not open|open/i)
+})
+
+test('document/validate：宿主传入特化注册表后，已装配的 multistory 不再报缺特化', () => {
+  const document = {
+    ...portalFrame(),
+    specializations: [MULTISTORY_SPECIALIZATION.id],
+  }
+  const bare = bodyOf(documentValidateResponse(JSON.stringify({ document })))
+  assert.ok(
+    (bare['issues'] as { code: string }[]).some((issue) => issue.code === 'specialization-missing'),
+    '未传注册表时仍应如实报缺特化，证明上面的对照不是恒真',
+  )
+
+  const specializations = new StructSpecializationRegistry()
+  specializations.register(MULTISTORY_SPECIALIZATION)
+  const wired = bodyOf(
+    documentValidateResponse(JSON.stringify({ document }), { specializations }),
+  )
+  assert.equal(
+    (wired['issues'] as { code: string }[]).some((issue) => issue.code === 'specialization-missing'),
+    false,
+    '传入宿主注册表后不应再误报 spec',
+  )
+})
+
+test('document/validate：没有宿主注册表时按空表降级，不抛错也不冒充插件规则', () => {
+  const document = {
+    ...portalFrame(),
+    nextId: 100,
+    specializations: [MULTISTORY_SPECIALIZATION.id],
+    groups: [
+      {
+        id: 99,
+        kind: 'storey',
+        name: '1F',
+        attributes: { elevation: '不是数字' },
+      },
+    ],
+  }
+  const response = documentValidateResponse(JSON.stringify({ document }))
+  assert.equal(response.status, 200)
+  const payload = bodyOf(response)
+  const codes = (payload['issues'] as { code: string }[]).map((issue) => issue.code)
+  assert.ok(
+    codes.includes('group-kind-unknown') || codes.includes('specialization-missing'),
+    `空注册表应如实降级，实际：${JSON.stringify(codes)}`,
+  )
+  assert.equal(
+    codes.includes('group-attributes-invalid'),
+    false,
+    '没有特化注册表不可能知道 storey 属性的插件规则',
+  )
+})
+
+test('document/open：失败回退的 issues 也使用传入的宿主特化注册表', () => {
+  const specializations = new StructSpecializationRegistry()
+  specializations.register(MULTISTORY_SPECIALIZATION)
+  const document = {
+    ...portalFrame(),
+    nextId: 100,
+    specializations: [MULTISTORY_SPECIALIZATION.id],
+    groups: [
+      {
+        id: 99,
+        kind: 'storey',
+        name: '1F',
+        attributes: { elevation: '不是数字' },
+      },
+    ],
+  }
+  // 失败路径不依赖完整服务：只需 open 抛错，随后 openRequest 重新校验原始文档。
+  const service = {
+    open() {
+      throw new Error('stub-open-failed')
+    },
+  } as unknown as Parameters<typeof documentOpenResponse>[0]
+
+  const bare = bodyOf(
+    documentOpenResponse(service, JSON.stringify({ document: document })),
+  )
+  const bareCodes = (bare['issues'] as { code: string }[]).map((issue) => issue.code)
+  assert.equal(
+    bareCodes.includes('group-attributes-invalid'),
+    false,
+    '没传注册表时回退清单不知道插件规则',
+  )
+
+  const wired = bodyOf(
+    documentOpenResponse(service, JSON.stringify({ document: document }), undefined, {
+      specializations,
+    }),
+  )
+  const wiredCodes = (wired['issues'] as { code: string }[]).map((issue) => issue.code)
+  assert.ok(
+    wiredCodes.includes('group-attributes-invalid'),
+    `传入注册表后，document/open 的失败回退也必须看到 group-attributes-invalid，实际：${JSON.stringify(wiredCodes)}`,
+  )
 })
 
 test('document/validate：坏文档 → 200 + ok:false + issues（不是 400）', () => {

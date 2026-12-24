@@ -71,10 +71,12 @@
   `true`。否则"当前能不能分析"会出现第二个判定口径（编辑后的重校验），两套判定
   迟早分叉。要恢复分析必须**重新打开**：
   `open(document(), { mode: 'editable' })`（`document()` 返回可重开的深副本）。
-- 展示口径与决策口径**不是同一份清单**：`analysisBlocked` 用打开时的空特化注册表
-  校验（内容层是否 error）；事件与 `documentIssues()` 里的 `issues` 用当前注入的
-  特化注册表现算（展示口径）。"装了特化插件后多出来的 error"只影响展示，
-  不会把 `analysisBlocked` 改成 `true`。
+- 展示口径与决策口径**不是同一时刻的清单**：`analysisBlocked` 用打开时注入的宿主
+  特化注册表校验（内容层是否 error）；打开/编辑后的校验（事件与
+  `documentIssues()`）用**当时**注入的特化注册表，`check()` 总是用当前表。
+  打开后特化插件后装/卸载或编辑都可能令两者不同——后装插件特有的 error 只进入
+  展示/`check()`，不会追溯改变打开时冻结的 `analysisBlocked`；要按新插件重新判定
+  必须重新打开文档。
 - `analysisBlocked` 是给**消费方**的决策字段：界面据此禁用"求解 / 验算"按钮，
   不要自己数 `issues` 里有多少条 `error`（那会与打开判定分叉）。
 
@@ -170,7 +172,7 @@ JSON 序列化，**判定全部交给编排层**：
   "ok": true,
   "mode": "strict" | "editable",
   "analysisBlocked": true,        // editable 且打开时有内容层 error
-  "issues": [ /* 打开决策口径：空特化注册表 */ ],
+  "issues": [ /* 打开时刻的宿主特化注册表快照 */ ],
   "documentIssues": [ /* 展示口径：当前 profile 注入的特化注册表 */ ]
 }
 // 400：请求不可解释 / 文件层 error / strict 下的内容层 error
@@ -186,9 +188,9 @@ JSON 序列化，**判定全部交给编排层**：
 - 内容层 error 在 `editable` 下 → **200 + `analysisBlocked: true`**，`issues`
   带全部 error；这正是"坏文档能进编辑器修"的入口；
 - `issues` 与 `documentIssues` 是**两个口径**（见上文 `analysisBlocked` 一节）：
-  前者回答"打开那一刻凭什么判定能不能分析"，后者回答"这份文档现在有哪些问题"。
-  客户端**不得**用 `documentIssues` 里的 error 自行推断可算性，只能读
-  `analysisBlocked`；
+  前者是打开时刻的决策快照，后者回答"这份文档现在有哪些问题"。两者在打开时一致，
+  差异来自后装/卸载特化插件或编辑；客户端**不得**用 `documentIssues` 里的 error
+  自行推断可算性，只能读 `analysisBlocked`；
 - `POST /api/solve` **不因这个端点放宽**：求解是"这份文档能不能算"的最终判定，
   坏文档在那里必须被拒绝。
 

@@ -33,7 +33,7 @@ const NODE_COUNT = 2521
 const UPPER_NODE_COUNT = 1225
 const SUPPORT_COUNT = 4
 
-/** 校验口径与工作台打开时一致：空特化注册表（本算例没有特化分组）。 */
+/** 本测试工作台没有特化插件：用空注册表校验（本算例没有特化分组）。 */
 function validate(document: ProjectDocumentV8) {
   const issues = validateDocumentForOpen(document)
   return { ok: !issues.some((issue) => issue.severity === 'error'), issues }

@@ -16,10 +16,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { StructSpecializationRegistry } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { MULTISTORY_SPECIALIZATION } from '@building-in-one/bio-plugin-struct-multistory'
 
 import { generateRequest, NEW_DOCUMENT_NAME, previewGenerationRequest } from './generate-endpoint.ts'
 import type { GenerateFailure, GenerateSuccess, PreviewSuccess } from './generate-endpoint.ts'
+import { buildWorkspace } from './model.ts'
 
 /** 任务里的示例参数：4×3 轴网（X 三跨 6 m / Y 两跨 5 m）× 3 层，层高 3.6 m。 */
 function baseOptions(): Record<string, unknown> {
@@ -128,6 +131,38 @@ test('append：在已有文档上追加（构件叠加两份），身份与旧�
   assert.match(appended.report.notes.join('\n'), /跳过这些支座/)
   // `from` 是严格打开：已有文档没有被端点就地改写（请求体里的对象只读）。
   assert.equal(before.members.length, 87)
+})
+
+test('append：传入宿主特化注册表后，插件特有的 error 进入 analysisBlocked', () => {
+  const base = buildWorkspace('portal-frame').document
+  const document = {
+    ...base,
+    nextId: 100,
+    specializations: [MULTISTORY_SPECIALIZATION.id],
+    groups: [
+      {
+        id: 99,
+        kind: 'storey',
+        name: '1F',
+        attributes: { elevation: '不是数字' },
+      },
+    ],
+  }
+  const specializations = new StructSpecializationRegistry()
+  specializations.register(MULTISTORY_SPECIALIZATION)
+
+  const bare = expectSuccess(
+    generateRequest({ document, options: baseOptions(), mode: 'append' }),
+  )
+  assert.equal(bare.analysisBlocked, false, '未传注册表时仍是空表降级')
+
+  const wired = expectSuccess(
+    generateRequest(
+      { document, options: baseOptions(), mode: 'append' },
+      { registries: { specializations } },
+    ),
+  )
+  assert.equal(wired.analysisBlocked, true, '宿主注册表能识别 group-attributes-invalid')
 })
 
 test('append：没给 document 时用 context.currentDocument（已打开文档）', () => {

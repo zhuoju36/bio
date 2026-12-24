@@ -1335,13 +1335,6 @@ const FILE_LEVEL_ERROR_CODES: ReadonlySet<string> = new Set([
   'units-unsupported',
 ])
 
-/**
- * 打开路径的文档校验：返回**全部**问题（含 warning），本身不抛异常。
- *
- * 与 `assertOpenable` 分工：那个只回答"这份数据像不像我们的文档"（对象根 /
- * 版本 / 单位 / 集合形状），这里跑业务自洽。注册表与 `from` 的历史行为一致：
- * 内置特化一个都不装，没装配的项目特化只报 warning（ADR-0017 §五）。
- */
 /** 严格打开的拒绝消息（`from` 的历史文案，逐字保留）。 */
 function consistencyError(errors: readonly DocumentIssue[]): Error {
   return new Error(

@@ -431,11 +431,13 @@ export class StructWorkbench implements StructAnalysisService {
    */
   #documentIssues: readonly DocumentIssue[] = []
   /**
-   * **打开那一刻**的问题清单（`StructModelStore.open` 的 `issues`，空特化注册表口径）。
+   * **打开那一刻**的问题清单（`StructModelStore.open` 的 `issues`，打开时刻
+   * 注入的特化注册表口径）。
    *
    * 与 {@link #documentIssues} 是两个口径，不能互相替代：
-   *  - 这份决定 `analysisBlocked` 与"为什么不能分析"的 error 清单（决策）；
-   *  - `#documentIssues` 用注入的特化注册表现算，供事件与 `documentIssues()` 展示。
+   *  - 这份决定 `analysisBlocked` 与"为什么不能分析"的 error 清单（打开时快照）；
+   *  - `#documentIssues` 用**当前**注入的特化注册表现算，供事件与
+   *    `documentIssues()` 展示。打开后特化插件后装/卸载时两者会不同。
    *
    * 保存打开时的快照，而不是每次重新校验：重新校验会得出"编辑后是否已经修好"的
    * 第二个结论，与"要不要恢复分析"变成两套真相（见 `StructModelStore.open`）。
@@ -459,13 +461,19 @@ export class StructWorkbench implements StructAnalysisService {
     // 打开决策交给 store：strict（缺省）等价于旧的 `from`，错误消息逐字不变；
     // editable 允许内容层 error，但分析禁令随结果一起返回。
     // 文件层 error（malformed / format-version / units）在 editable 下仍由 store 拒绝。
-    const result = StructModelStore.open(document, options)
+    const result = StructModelStore.open(document, {
+      ...(options.mode === undefined ? {} : { mode: options.mode }),
+      // 打开判定必须和展示口径使用同一张活的特化注册表：否则装好了
+      // multistory 也仍会报 specialization-missing / group-kind-unknown。
+      registries: { specializations: this.#specializations },
+    })
 
-    // 展示口径：在**新** store 上用注入的特化注册表再算一次。
+    // 展示口径：在**新** store 上用当前注入的特化注册表再算一次。
     // 必须在整体替换状态之前算：事件里的 issues 与 `documentIssues()` 必须描述
     // 同一份文档，不能一份是新的、一份还没算。
-    // 注意不能拿 `result.issues` 冒充它：那份用空注册表校验，"缺特化插件"等
-    // 与当前 profile 有关的 warning / 诊断只有装了插件才算得准。
+    // 这里仍走 `#collectIssues`（而不是直接复用 `result.issues`）：它同时维护
+    // 文档校验缓存，并把校验器自身抛错折成 `document-validation-failed`；两处
+    // 使用同一张宿主注册表，不是两套口径。
     const issues = this.#collectIssues(result.store)
 
     this.#store = result.store
@@ -502,7 +510,8 @@ export class StructWorkbench implements StructAnalysisService {
     // 换文档是**整体替换**：上一份文档的结果已无归属，所以 invalidated 不是
     // 新文档的失效面，而是空集——旧文档的 `member:12` 对新文档没有意义。
     // `analysisBlocked` 取 store 的打开判定（不是从 `issues` 数 error）：
-    // 展示清单可能因为特化插件而多出 error，那些不影响"打开时是否已坏"。
+    // 展示清单可能在此后因为特化插件后装/卸载而多出或丢掉 error，那些不影响
+    // 打开时刻已冻结的判定。
     this.#deps.emitDocumentChanged({
       invalidated: [],
       issues,

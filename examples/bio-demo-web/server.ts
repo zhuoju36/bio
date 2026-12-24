@@ -386,6 +386,7 @@ import {
 import type { ApiResponse } from './src/document-api.ts'
 import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
+import { validationRegistriesFromContext } from './src/validation-registries.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
 import {
   collectStructStateCacheKey,
@@ -7867,9 +7868,10 @@ async function handleRequest(
     // `/api/solve` 恒严格打开（求解是"这份文档能不能算"的最终判定）；
     // 坏文档要能进编辑器修，就必须有第二个入口。这里**不**放宽 solve。
     //
-    // 响应同时给两个问题口径：`issues` 是打开决策（空特化注册表），
-    // `documentIssues` 是展示（当前 profile 注入的特化注册表）。二者语义不同，
-    // 客户端不能用前者里的 error 推断可算性，详见 src/struct-open.ts。
+    // 响应同时给两个问题口径：`issues` 是打开时刻的决策（打开时宿主特化注册表
+    // 的快照），`documentIssues` 是展示（当前 profile 注入的特化注册表）。打开后
+    // 特化插件后装/卸载时二者会不同；客户端不能用后者里的 error 反推可算性，
+    // 详见 src/struct-open.ts。
     //
     // 状态码口径：
     //  - 200：打开成功（editable 下内容层 error 也算成功，`analysisBlocked: true`）；
@@ -7932,14 +7934,19 @@ async function handleRequest(
         typeof payload.workspace === 'string' && payload.workspace !== ''
           ? payload.workspace
           : undefined
-      const attempt = openRequest(host.ctx.structAnalysis, payload, {
-        opened: (document) => {
-          // 先判断"是不是换了工作区"再记账：`recordOpen` 会把归属改成新工作区，
-          // 之后就分不清"刷新重开同一工作区"与"真的切了工作区"。
-          releaseLockAfterDocumentReplaced(requestedWorkspace)
-          documentSession.recordOpen(previous, document, requestedWorkspace)
+      const attempt = openRequest(
+        host.ctx.structAnalysis,
+        payload,
+        {
+          opened: (document) => {
+            // 先判断"是不是换了工作区"再记账：`recordOpen` 会把归属改成新工作区，
+            // 之后就分不清"刷新重开同一工作区"与"真的切了工作区"。
+            releaseLockAfterDocumentReplaced(requestedWorkspace)
+            documentSession.recordOpen(previous, document, requestedWorkspace)
+          },
         },
-      })
+        validationRegistriesFromContext(host.ctx),
+      )
       // 打开成功后按**当前派生 hash** 恢复持久化结果（P150）：重启 / 重新打开
       // 项目后不点求解也能看到上次结果。恢复必须发生在响应之前——客户端随后
       // 拉 `/api/struct/state` 时工作台里已经有 run。失败只 warning，不破坏打开。
@@ -8054,8 +8061,18 @@ async function handleRequest(
       }
       const opened =
         sourceText === null
-          ? documentOpenResponse(host.ctx.structAnalysis, body, observer)
-          : documentOpenFromSourceResponse(host.ctx.structAnalysis, sourceText, observer)
+          ? documentOpenResponse(
+              host.ctx.structAnalysis,
+              body,
+              observer,
+              validationRegistriesFromContext(host.ctx),
+            )
+          : documentOpenFromSourceResponse(
+              host.ctx.structAnalysis,
+              sourceText,
+              observer,
+              validationRegistriesFromContext(host.ctx),
+            )
       // 文件页打开与 `/api/struct/open` 同一条恢复契约（P150）：响应前恢复，
       // 保证随后拉状态的面板能看到结果。
       if (opened.status === 200) {
@@ -8065,9 +8082,12 @@ async function handleRequest(
       return
     }
 
-    // 只校验不打开：不需要能力检查（纯校验器 + 空特化注册表），也不改任何状态。
+    // 只校验不打开：不需要能力检查（纯校验器 + 宿主特化注册表），也不改任何状态。
     if (url.pathname === '/api/struct/document/validate' && request.method === 'POST') {
-      respond(response, documentValidateResponse(await readBody(request)))
+      respond(
+        response,
+        documentValidateResponse(await readBody(request), validationRegistriesFromContext(host.ctx)),
+      )
       return
     }
 
@@ -10177,7 +10197,9 @@ async function handleRequest(
       // `append` 缺省追加到**当前已打开文档**：只有 HTTP 层知道进程内工作台的
       // 状态，所以把读取方式注入纯函数，而不是让 src/generate-endpoint.ts 反向
       // 依赖服务面。
+      const validationRegistries = validationRegistriesFromContext(host.ctx)
       const attempt = generateRequest(payload, {
+        ...(validationRegistries === undefined ? {} : { registries: validationRegistries }),
         currentDocument: () => {
           try {
             // 生成器只消费 v7；`document()` 就是唯一出口。

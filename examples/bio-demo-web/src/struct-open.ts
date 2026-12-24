@@ -12,16 +12,18 @@
  *
  * | 字段 | 口径 | 回答 |
  * |---|---|---|
- * | `issues` | 打开决策：**空特化注册表** | 打开那一刻凭什么判定"能不能分析" |
- * | `documentIssues` | 展示：当前 profile **注入的特化注册表** | 这份文档现在有哪些问题 |
+ * | `issues` | 打开决策：**打开时刻**的宿主特化注册表 | 打开那一刻凭什么判定"能不能分析" |
+ * | `documentIssues` | 展示：**当前** profile 注入的特化注册表 | 这份文档现在有哪些问题 |
  *
- * 两者平时一致，但"装了特化插件后才暴露的问题"（例如分组 `attributes` 的
- * 类型错误、或反过来 `specialization-missing` 的消失）只出现在展示口径。
- * 把 `analysisBlocked` 算成"`documentIssues` 里有没有 error"会让"没装插件"
- * 变成"文档坏了"；反过来用打开口径做展示，又会让装了插件后能解释的问题被吞掉。
+ * 两者在打开时共用同一张宿主注册表；差异只来自打开后的注册表变化
+ * （特化插件后装/卸载）或编辑：`documentIssues` 按当前注册表重算，而
+ * `analysisBlocked` 是打开那一刻的快照。把 `analysisBlocked` 算成
+ * "`documentIssues` 里有没有 error" 会让后装插件误改打开判定；反过来用
+ * 打开时的清单做展示，又会吞掉后装插件才解释得了的 error。
  *
- * `issues` 优先复用服务在 `open` 时已经算过的 `openIssues()`（同一份空注册表
- * 决策清单）；服务实现不提供该出口、或读取失败时才在这里按空注册表重新校验。
+ * `issues` 优先复用服务在 `open` 时已经算过的 `openIssues()`（同一份宿主注册表
+ * 决策清单）；服务实现不提供该出口、或读取失败时才在这里按调用方传入的
+ * 宿主注册表重新校验（未传时为兼容无工作台 profile 使用空注册表）。
  * 这里**只做诊断**，不参与判定：能不能打开、`analysisBlocked` 是什么，一律由
  * `service.open` / `service.analysisBlocked()` 决定——两份判定迟早分叉。
  *
@@ -33,6 +35,7 @@
  */
 
 import type {
+  DocumentRegistries,
   DocumentIssue,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
@@ -88,9 +91,9 @@ export interface OpenSuccess {
    * 这与快照、事件两条通道同一规则：宁可让用户重新打开文档，也不误放求解。
    */
   readonly analysisBlocked: boolean
-  /** 打开决策口径的问题清单（空特化注册表）。 */
+  /** 打开决策口径的问题清单（打开时刻的宿主特化注册表快照）。 */
   readonly issues: readonly DocumentIssue[]
-  /** 展示口径的问题清单（workbench 注入的特化注册表）。 */
+  /** 展示口径的问题清单（当前 workbench 注入的特化注册表）。 */
   readonly documentIssues: readonly DocumentIssue[]
 }
 
@@ -156,13 +159,17 @@ function parseMode(raw: unknown): OpenMode | undefined {
 }
 
 /**
- * 打开决策口径的问题清单（空特化注册表）。
+ * 打开决策口径的问题清单。
  *
- * 与 `StructModelStore.open` 内部调用 `validateProjectDocument` 时用同一组参数；
+ * 与 `StructModelStore.open` 内部调用 `validateProjectDocument` 时用同一组参数
+ * （宿主装配的特化注册表由调用方传入；未传时沿用空注册表，兼容旧调用）；
  * 校验器承诺不抛异常，所以畸形文档也会得到 `document-malformed` 一类条目，
  * 而不是让 400 响应失去诊断信息。
  */
-function collectDecisionIssues(raw: unknown): readonly DocumentIssue[] {
+function collectDecisionIssues(
+  raw: unknown,
+  registries?: DocumentRegistries,
+): readonly DocumentIssue[] {
   // 非对象直接交给 v7 校验器报 `document-malformed`：`validateDocumentForOpen`
   // 会先读 `formatVersion` 判版本，对 null / 数组会抛（它不是畸形输入入口）。
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -186,7 +193,7 @@ function collectDecisionIssues(raw: unknown): readonly DocumentIssue[] {
   // 断言只用于过类型检查，不改变运行时的守卫行为。
   // 打开边界要同时看 v7 契约与仍只有 v6 实现的内容层规则（材料 E、荷载 /
   // 工况 / 组合等）；只跑 v7 校验器会让这些 error 在 issues 里消失。
-  return validateDocumentForOpen(raw as unknown as ProjectDocumentV8)
+  return validateDocumentForOpen(raw as unknown as ProjectDocumentV8, registries)
 }
 
 /**
@@ -202,6 +209,7 @@ export function openRequest(
   service: StructAnalysisService,
   request: OpenRequestBody,
   observer: OpenObserver = {},
+  registries?: DocumentRegistries,
 ): OpenAttempt {
   const mode = parseMode(request.mode)
   if (mode === undefined) {
@@ -235,7 +243,7 @@ export function openRequest(
       error: messageOf(error),
       // 文档还没通过版本门：校验**原始请求值**来给出诊断（非对象 / 版本不对
       // 会分别得到 document-malformed / format-version-unsupported）。
-      issues: serializeDocumentIssues(collectDecisionIssues(request.document)),
+      issues: serializeDocumentIssues(collectDecisionIssues(request.document, registries)),
     }
   }
 
@@ -247,7 +255,7 @@ export function openRequest(
     return {
       ok: false,
       error: messageOf(error),
-      issues: serializeDocumentIssues(collectDecisionIssues(loaded)),
+      issues: serializeDocumentIssues(collectDecisionIssues(loaded, registries)),
     }
   }
 
@@ -281,10 +289,10 @@ export function openRequest(
       issues = serializeDocumentIssues(service.openIssues())
     } catch (error) {
       console.warn('[bio-demo] 读取打开决策清单失败，回退重新校验：', error)
-      issues = serializeDocumentIssues(collectDecisionIssues(loaded))
+      issues = serializeDocumentIssues(collectDecisionIssues(loaded, registries))
     }
   } else {
-    issues = serializeDocumentIssues(collectDecisionIssues(loaded))
+    issues = serializeDocumentIssues(collectDecisionIssues(loaded, registries))
   }
 
   return {

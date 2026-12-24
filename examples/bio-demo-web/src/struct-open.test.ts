@@ -227,25 +227,61 @@ test('open：格式版本不受支持 → 400，issues 报 format-version-unsupp
 
 /* ─────────────────────── 两个口径：语义不同 ─────────────────────── */
 
-test('open：issues（打开判定）与 documentIssues（展示）是两个口径，不能互相代替', () => {
+test('open：已注入特化时，打开判定与展示口径都不再误报缺特化', () => {
   // 文档声明了 multistory 特化：
-  //  - 打开判定用**空**特化注册表 → 报 specialization-missing warning；
-  //  - 演示 profile 注入了 multistory → 展示口径不再报这条。
-  // 若某天有人把 analysisBlocked 算成"展示清单里有没有 error"，这份差异
-  // 就会让"没装插件"被误判成"文档坏了"；这条用例把两个口径钉住。
+  //  - workbench 注入的 multistory 注册表现在也用于打开判定（B-05）；
+  //  - 两个口径都不应再报 specialization-missing。
+  // 这条用例同时把两条出口钉住：任一出口回到空注册表都会失败。
   const workbench = createWorkbenchWithMultistory()
   const result = expectOk(
     openRequest(workbench, { document: documentDeclaringMultistory(), mode: 'strict' }),
   )
 
-  assert.ok(
+  assert.equal(
     hasCode(result.issues, 'specialization-missing'),
-    `打开决策口径应看到缺少特化的 warning，实际：${JSON.stringify(result.issues)}`,
+    false,
+    `打开决策口径不应再报缺特化（已注入），实际：${JSON.stringify(result.issues)}`,
   )
   assert.equal(
     hasCode(result.documentIssues, 'specialization-missing'),
     false,
     `展示口径不应再报缺特化（已注入），实际：${JSON.stringify(result.documentIssues)}`,
+  )
+})
+
+test('open：失败回退的 issues 同样使用传入的宿主特化注册表', () => {
+  const specializations = new StructSpecializationRegistry()
+  specializations.register(MULTISTORY_SPECIALIZATION)
+  const workbench = createWorkbench(specializations)
+  const document: ProjectDocumentV8 = {
+    ...portalFrame(),
+    nextId: 100,
+    specializations: [MULTISTORY_SPECIALIZATION.id],
+    groups: [
+      {
+        id: 99,
+        kind: 'storey',
+        name: '1F',
+        attributes: { elevation: '不是数字' },
+      },
+    ],
+  }
+
+  const bare = expectFailure(
+    openRequest(workbench, { document, mode: 'strict' }),
+  )
+  assert.equal(
+    hasCode(bare.issues, 'group-attributes-invalid'),
+    false,
+    '没传注册表时回退清单不知道插件规则，这是对照，证明下面不是恒真',
+  )
+
+  const wired = expectFailure(
+    openRequest(workbench, { document, mode: 'strict' }, {}, { specializations }),
+  )
+  assert.ok(
+    hasCode(wired.issues, 'group-attributes-invalid'),
+    `传入注册表后，失败回退也必须看到 group-attributes-invalid，实际：${JSON.stringify(wired.issues)}`,
   )
 })
 
