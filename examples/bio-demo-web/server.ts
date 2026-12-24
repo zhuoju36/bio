@@ -536,6 +536,8 @@ console.log(
 let lastSolvedProvenance: Provenance | undefined
 /** 最近一次求解宿主上报的原生 femrs 后端状态（含 PID / 协议版本 / 能力）。 */
 let lastNativeStatus: SolveNativeStatus | undefined
+/** 是否见过原生后端 READY：用于区分"首次握手失败"与"已就绪会话被废弃/重启中"。 */
+let nativeReadySeen = false
 const resultPersistence = createResultPersistence({
   resultsRoot: resolveResultsRoot(DATA_DIR),
   quota: resolveResultQuota(),
@@ -2834,12 +2836,25 @@ function startBackendSolve(
       onNative: (status) => {
         lastNativeStatus = status
         if (status.configured) {
-          console.log(
-            status.ready
-              ? `[bio-demo] 原生 femrs 后端：协议 v${String(status.protocolVersion)}，` +
-                  `内核 ${status.kernelVersion ?? 'unknown'}，pid ${String(status.pid)}`
-              : `[bio-demo] 原生 femrs 后端未就绪：${status.error ?? '未知原因'}（本次求解回退 WASM）`,
-          )
+          if (status.ready) {
+            nativeReadySeen = true
+            console.log(
+              `[bio-demo] 原生 femrs 后端：协议 v${String(status.protocolVersion)}，` +
+                `内核 ${status.kernelVersion ?? 'unknown'}，pid ${String(status.pid)}`,
+            )
+          } else if (nativeReadySeen) {
+            // 原生会话请求超时 / 崩溃后的自动重启中间态：不是"本次回退 WASM"。
+            console.log(
+              '[bio-demo] 原生 femrs 后端会话已废弃 / 等待下一次请求重启（当前无活动 pid）' +
+                (status.error === null ? '' : `：${status.error}`),
+            )
+          } else {
+            // 首次握手失败；是否有 WASM 回退由本次结果 provenance 决定，这里不武断宣称。
+            console.log(
+              `[bio-demo] 原生 femrs 后端首次握手未成功：${status.error ?? '未知原因'}` +
+                '（是否回退 WASM 以求解结果 provenance 为准）',
+            )
+          }
         }
         try {
           hooks.onNative?.(status)

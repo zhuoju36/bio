@@ -11,6 +11,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -105,6 +106,25 @@ switch (${JSON.stringify(mode)}) {
     result()
     setInterval(() => {}, 1000)
     break
+  case 'native-status-null': {
+    const native = (pid) => ({
+      configured: true,
+      binaryPath: '/fake/femrs',
+      ready: pid !== null,
+      pid,
+      protocolVersion: 2,
+      kernelVersion: 'fake',
+      sessionId: pid === null ? null : 's-' + pid,
+      capabilities: { analysis: ['linear'], elements: ['frame3d'], features: [] },
+      error: null,
+      errorCode: null,
+    })
+    const nativePid = Number(process.env.SOLVE_SIDECAR_TEST_NATIVE_PID)
+    line({ type: 'ready', loadMs: 1, native: native(nativePid) })
+    line({ type: 'native-status', native: native(null) })
+    result()
+    process.exit(0)
+  }
   default:
     process.stderr.write('unknown fake mode: ' + ${JSON.stringify(mode)} + '\\n')
     process.exit(90)
@@ -219,6 +239,35 @@ test('ready / log / result：日志与就绪转发，结算后登记表归零', 
   assert.equal(ready[0]?.loadMs, 1)
   assert.deepEqual(logs, ['开始求解'])
   assert.equal(await job.cancel('已经结束'), false, '已结束的 job 取消必须返回 false')
+})
+
+test('native-status：pid=null 不覆盖最后非 null PID，兜底仍清理旧原生子进程', async (t) => {
+  const nativeChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore',
+  })
+  try {
+    const nativePid = nativeChild.pid
+    assert.ok(typeof nativePid === 'number', '假原生子进程必须有 PID')
+    const fake = createFakeSidecar(t, 'native-status-null')
+    const backend = new SolveSidecarBackend({
+      sidecarScript: fake.script,
+      env: { ...process.env, SOLVE_SIDECAR_TEST_NATIVE_PID: String(nativePid) },
+    })
+    const statuses: (number | null)[] = []
+    const job = backend.start(solveInput(), {
+      onNative: (status) => statuses.push(status.pid),
+    })
+    await job.promise
+    assert.deepEqual(statuses, [nativePid, null], '宿主仍应收到 pid=null 的状态更新')
+    assert.equal(
+      await waitForGone(nativePid),
+      true,
+      'native-status 报 pid=null 后仍须按最后非 null PID 兜底清理旧原生进程',
+    )
+    assert.equal(backend.activeCount, 0)
+  } finally {
+    if (nativeChild.exitCode === null) nativeChild.kill('SIGKILL')
+  }
 })
 
 test('子进程 error 消息：原 code 与可操作消息原样交给 HTTP 层', async (t) => {

@@ -245,19 +245,32 @@ export class SolveSidecarBackend {
     }
 
     const handleLine = (line: string): void => {
-      if (record.settled) return
       let message: SolveSidecarMessage
       try {
         message = parseSolveSidecarLine(line)
       } catch (error) {
+        if (record.settled) return
         fail(protocolError(record, error))
         return
       }
+      // 原生 sidecar 重启后的 PID / session 更新：即使本次求解已经进入清理
+      // 流程也接住，强杀时才能拿到最新 PID；pid=null 只表示当前会话暂无活动
+      // 进程，不能用它覆盖最后一次已知 PID。
+      if (message.type === 'native-status') {
+        if (message.native.pid !== null) record.nativePid = message.native.pid
+        try {
+          hooks.onNative?.(message.native)
+        } catch (error) {
+          console.warn('[bio-demo] sidecar 原生后端状态更新回调失败（不影响求解）', messageOf(error))
+        }
+        return
+      }
+      if (record.settled) return
       switch (message.type) {
         case 'ready':
           record.readySeen = true
           if (message.native !== undefined) {
-            record.nativePid = message.native.pid
+            if (message.native.pid !== null) record.nativePid = message.native.pid
             try {
               hooks.onNative?.(message.native)
             } catch (error) {
@@ -291,7 +304,6 @@ export class SolveSidecarBackend {
     let stdoutBuffer = ''
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
-      if (record.settled) return
       stdoutBuffer += chunk
       if (stdoutBuffer.length > SOLVE_SIDECAR_MAX_LINE_CHARS) {
         stdoutBuffer = ''

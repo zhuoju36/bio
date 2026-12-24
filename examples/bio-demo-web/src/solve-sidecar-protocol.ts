@@ -84,6 +84,13 @@ export type SolveSidecarMessage =
     }
   /** 一条求解日志（与 `service.run({onLog})` 的条目同形）。 */
   | { readonly type: 'log'; readonly entry: SolveLogEntry }
+  /**
+   * 原生后端会话状态更新（sidecar 超时自动重启后 PID / session 变化）。
+   *
+   * 与 worker 的 `native-status` 同义；主进程据此更新 `record.nativePid`
+   * 与宿主诊断，不能只依赖 `ready` 的首次握手快照。
+   */
+  | { readonly type: 'native-status'; readonly native: SolveNativeStatus }
   /** 一次完整求解的 `AnalysisRun`（TypedArray 已由本模块编解码）。 */
   | { readonly type: 'result'; readonly run: AnalysisRun }
   /** 可操作失败；`code` 是稳定英文标识，`message` 是中文原文。 */
@@ -328,10 +335,10 @@ function parseRun(value: unknown): AnalysisRun {
   return value as unknown as AnalysisRun
 }
 
-/** 校验原生后端状态消息（`ready.native`）；字段缺失/类型错按协议错误处理。 */
-function parseNativeStatus(value: unknown): SolveNativeStatus {
+/** 校验原生后端状态消息；字段缺失/类型错按协议错误处理。 */
+function parseNativeStatus(value: unknown, where = 'ready.native'): SolveNativeStatus {
   if (!isRecord(value)) {
-    throw new Error('sidecar 的 ready.native 必须是对象或省略。')
+    throw new Error(`sidecar 的 ${where} 必须是对象或省略。`)
   }
   const configured = value['configured']
   const binaryPath = value['binaryPath']
@@ -344,36 +351,36 @@ function parseNativeStatus(value: unknown): SolveNativeStatus {
   const error = value['error']
   const errorCode = value['errorCode']
   if (typeof configured !== 'boolean' || typeof ready !== 'boolean') {
-    throw new Error('sidecar 的 ready.native.configured / ready 必须是布尔值。')
+    throw new Error(`sidecar 的 ${where}.configured / ready 必须是布尔值。`)
   }
   if (binaryPath !== null && typeof binaryPath !== 'string') {
-    throw new Error('sidecar 的 ready.native.binaryPath 必须是字符串或 null。')
+    throw new Error(`sidecar 的 ${where}.binaryPath 必须是字符串或 null。`)
   }
   if (pid !== null && (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0)) {
-    throw new Error('sidecar 的 ready.native.pid 必须是正整数或 null。')
+    throw new Error(`sidecar 的 ${where}.pid 必须是正整数或 null。`)
   }
   if (
     protocolVersion !== null &&
     (typeof protocolVersion !== 'number' || !Number.isInteger(protocolVersion))
   ) {
-    throw new Error('sidecar 的 ready.native.protocolVersion 必须是整数或 null。')
+    throw new Error(`sidecar 的 ${where}.protocolVersion 必须是整数或 null。`)
   }
   if (kernelVersion !== null && typeof kernelVersion !== 'string') {
-    throw new Error('sidecar 的 ready.native.kernelVersion 必须是字符串或 null。')
+    throw new Error(`sidecar 的 ${where}.kernelVersion 必须是字符串或 null。`)
   }
   if (sessionId !== null && typeof sessionId !== 'string') {
-    throw new Error('sidecar 的 ready.native.sessionId 必须是字符串或 null。')
+    throw new Error(`sidecar 的 ${where}.sessionId 必须是字符串或 null。`)
   }
   if (error !== null && typeof error !== 'string') {
-    throw new Error('sidecar 的 ready.native.error 必须是字符串或 null。')
+    throw new Error(`sidecar 的 ${where}.error 必须是字符串或 null。`)
   }
   if (errorCode !== null && typeof errorCode !== 'string') {
-    throw new Error('sidecar 的 ready.native.errorCode 必须是字符串或 null。')
+    throw new Error(`sidecar 的 ${where}.errorCode 必须是字符串或 null。`)
   }
   let parsedCapabilities: SolveNativeStatus['capabilities'] = null
   if (capabilities !== null) {
     if (!isRecord(capabilities)) {
-      throw new Error('sidecar 的 ready.native.capabilities 必须是对象或 null。')
+      throw new Error(`sidecar 的 ${where}.capabilities 必须是对象或 null。`)
     }
     const lists: Record<'analysis' | 'elements' | 'features', readonly string[]> = {
       analysis: [],
@@ -383,7 +390,7 @@ function parseNativeStatus(value: unknown): SolveNativeStatus {
     for (const key of ['analysis', 'elements', 'features'] as const) {
       const list = capabilities[key]
       if (!Array.isArray(list) || list.some((entry) => typeof entry !== 'string')) {
-        throw new Error(`sidecar 的 ready.native.capabilities.${key} 必须是字符串数组。`)
+        throw new Error(`sidecar 的 ${where}.capabilities.${key} 必须是字符串数组。`)
       }
       lists[key] = list as readonly string[]
     }
@@ -447,6 +454,11 @@ export function parseSolveMessage(value: unknown): SolveSidecarMessage {
     }
     case 'log':
       return { type: 'log', entry: parseLogEntry(value['entry']) }
+    case 'native-status':
+      return {
+        type: 'native-status',
+        native: parseNativeStatus(value['native'], 'native-status.native'),
+      }
     case 'result':
       return { type: 'result', run: parseRun(value['run']) }
     case 'error': {
@@ -462,7 +474,7 @@ export function parseSolveMessage(value: unknown): SolveSidecarMessage {
     }
     default:
       throw new Error(
-        `sidecar 输出了未知消息类型「${String(type)}」：只允许 ready / log / result / error。` +
+        `sidecar 输出了未知消息类型「${String(type)}」：只允许 ready / log / native-status / result / error。` +
           '如果这是依赖里的 console.log，请改到 stderr（stdout 只走协议）。',
       )
   }
