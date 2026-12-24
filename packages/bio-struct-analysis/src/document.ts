@@ -4258,11 +4258,12 @@ export interface ResponseSpectrumCaseSpec {
   /**
    * 多方向合成（可选）；同一方向不得重复。
    *
-   * 每个方向可以不写 `spectrum`：此时由顶层 {@link spectrumId} 解析出的命名谱
-   * 补全（派生转 IR 时完成）。显式给了 `spectrum` 时按显式值优先——允许同一
-   * 条工况里"X 向用命名谱、Y 向用另一条内联谱"。若既没有 `spectrumId`、某个
-   * 方向也没有 `spectrum`，校验器报 `case-spectrum-direction-missing`，不静默
-   * 生成空谱。
+   * 每个方向可以不写 `spectrum`：此时由顶层谱来源补全（派生转 IR 时完成）——
+   * 新式文档取 {@link spectrumId} 解析出的命名谱，legacy v6 文档取顶层
+   * inline {@link spectrum}。显式给了 `spectrum` 时按显式值优先——允许同一
+   * 条工况里"X 向用命名谱、Y 向用另一条内联谱"。若顶层没有可继承的谱来源、
+   * 某个方向也没有 `spectrum`，校验器报 `case-spectrum-direction-missing`，
+   * 不静默生成空谱。
    */
   readonly directions?: readonly DocumentSpectrumDirectionInput[]
   /**
@@ -5114,10 +5115,12 @@ export interface DocumentSpectrumDirectionInput {
   /** 激励方向：0 = X，1 = Y，2 = Z。 */
   readonly dir: 0 | 1 | 2
   /**
-   * 该方向的谱；省略时继承顶层 `spec.spectrumId` 解析出的谱。
+   * 该方向的谱；省略时继承顶层谱来源（`spec.spectrumId` 解析出的命名谱，
+   * 或 legacy v6 文档的顶层 inline `spec.spectrum`）。
    *
-   * `spectrumId` 与 `spectrum` 同时存在时显式 `spectrum` 优先；两者都没有
-   * 时文档校验报 `case-spectrum-direction-missing`。
+   * 顶层 `spectrumId` 与方向 `spectrum` 同时存在时显式 `spectrum` 优先；
+   * 两者都没有、且顶层也没有 legacy inline `spec.spectrum` 时，文档校验报
+   * `case-spectrum-direction-missing`。
    */
   readonly spectrum?: ResponseSpectrumSpec | SpectrumInput
   /**

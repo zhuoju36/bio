@@ -464,7 +464,7 @@ test('矩形 two-way 原行为不变：显式 two-way + 边梁 segments>1 仍报
   assert.equal(issue?.severity, 'error')
 })
 
-test('同一双向板样式被多个工况重复引用：切分集合与冲突构件不变', () => {
+test('同一双向板样式被多个工况重复引用：切分集合与冲突构件语义不变', () => {
   const base = virtualFaceDocument({
     width: 4,
     height: 4,
@@ -499,6 +499,6 @@ test('同一双向板样式被多个工况重复引用：切分集合与冲突�
   assert.deepEqual(
     conflictMemberIds(repeated),
     conflictMemberIds(base),
-    '重复引用同一样式只应重复扫描，不应改变切分集合',
+    '重复引用同一样式不应改变切分集合（语义不变）',
   )
 })

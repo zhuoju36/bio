@@ -563,7 +563,8 @@ function checkDirectionSpectrum(
       `${path} 引用具名谱函数 ${JSON.stringify(name)}，但谱函数注册表尚未落地，` +
         '方向谱在求解前无法解析。请把该方向写成内联点列 ' +
         "{ points, kind: 'acceleration' | 'displacement', interpolation? }，" +
-        '或删除该方向的 spectrum，让它继承顶层 spec.spectrumId 的命名谱。',
+        '或删除该方向的 spectrum，让它继承顶层 spec.spectrumId 的命名谱' +
+        '（legacy v6 文档可继承顶层 inline spec.spectrum）。',
       'error',
       subject,
     )
@@ -3117,8 +3118,9 @@ function oneWayInternalSplitParams(
  * 非矩形双向面的一般几何（三角形形心 / 四边形最近边划分）暂未在这里复刻：
  * 原口径只覆盖矩形双向板，改动范围限制在单向补齐，避免悄悄改变既有判定。
  * 无法判定的面（非平面 / 退化 / 非凸四边形 / 角点数不为 3 或 4）在这里跳过，
- * 由派生与其它校验项显式报错，校验器不抢着报第二条噪音。`derive.test.ts` 有
- * 一条对照测试：对同一份文档，本集合与派生实际切分计划一致（防止两边漂移）。
+ * 由派生与其它校验项显式报错，校验器不抢着报第二条噪音。与派生实际切分计划
+ * 的跨包对照测试必须放在 `bio-struct-model` 侧（依赖方向：model 依赖 analysis）；
+ * 本包的测试只锁定文档校验侧的判定，不包含该对照。
  *
  * @returns 会被虚面导荷折点切段的 frame 构件 id
  */
@@ -6850,6 +6852,14 @@ function checkCaseSpec(
       //  - legacy `spec.spectrum`：内联点列 / 具名谱函数引用（旧文档，打开时迁移）。
       const spectrumId: unknown = spec['spectrumId']
       const spectrum: unknown = spec['spectrum']
+      // 方向省略 `spectrum` 时能继承的顶层谱来源：
+      //  - 新式 `spec.spectrumId`（v8 文档唯一接受的写法）；
+      //  - legacy v6 文档的顶层 inline `spec.spectrum`：派生转 IR 时
+      //    `analysisOptionsOf` 会把它作为 inline 谱补进方向。校验器必须
+      //    与模型层同口径，否则 v6 兼容文档会"校验拒绝、派生能算"。
+      // `reference` 谱函数在派生层无法解析，不作为可继承来源。
+      const hasInheritableSpectrumSource =
+        spectrumId !== undefined || (isRecord(spectrum) && spectrum['kind'] === 'inline')
       if (spectrumId !== undefined && spectrum !== undefined) {
         add(
           'case-spectrum-conflict',
@@ -6946,6 +6956,15 @@ function checkCaseSpec(
             'error',
             subject,
           )
+        } else if (directions.length === 0) {
+          add(
+            'case-spectrum-directions-empty',
+            `${caseLabel} 的 spec.directions 是空数组：至少给一条方向谱；` +
+              '只想算 X 向请整段省略 directions，不要写空数组。' +
+              '空数组在 IR 校验 / 求解阶段会被拒绝，这里提前报出来。',
+            'error',
+            subject,
+          )
         } else {
           const seenDirections = new Set<number>()
           for (const [index, entry] of directions.entries()) {
@@ -6996,18 +7015,21 @@ function checkCaseSpec(
                 subject,
               )
             }
-            // 方向谱：给了就必须是合法形状；省略时只有在顶层给了命名谱引用
-            // （`spec.spectrumId`）才允许，由派生转 IR 时补全。两者都没有
-            // 就必须报 error——否则文档校验 0 error、求解前 IR 才报 undefined。
+            // 方向谱：给了就必须是合法形状；省略时只有在顶层有可继承的谱来源
+            // （`spec.spectrumId` 或 legacy v6 顶层 inline `spec.spectrum`）才允许，
+            // 由派生转 IR 时补全。两者都没有就必须报 error——否则文档校验 0 error、
+            // 求解前 IR 才报 undefined。
             const entrySpectrum: unknown = entry['spectrum']
             if (entrySpectrum === undefined) {
-              if (spectrumId === undefined) {
+              if (!hasInheritableSpectrumSource) {
                 add(
                   'case-spectrum-direction-missing',
-                  `${caseLabel} 的 spec.directions[${index}] 没有 spectrum，且工况也没有 ` +
-                    'spec.spectrumId（命名谱引用）：无法确定该方向用哪条谱。' +
+                  `${caseLabel} 的 spec.directions[${index}] 没有 spectrum，工况也没有可继承的 ` +
+                    '顶层谱来源（spec.spectrumId 命名谱，或 legacy v6 的顶层 inline spec.spectrum）：' +
+                    '无法确定该方向用哪条谱。' +
                     '请给该方向写内联谱 { points, kind, interpolation? }，或给顶层 ' +
-                    'spec.spectrumId（到「定义 → 反应谱」选一条命名谱）让省略 spectrum 的方向继承它。' +
+                    'spec.spectrumId（到「定义 → 反应谱」选一条命名谱）让省略 spectrum 的方向继承它；' +
+                    'legacy v6 文档也可用顶层 inline spec.spectrum 兜底。' +
                     '若只想算 X 向，请整段省略 directions。',
                   'error',
                   subject,
@@ -9782,7 +9804,8 @@ function checkStructMaterial(
           'material-elastic-E-pa-suspect',
           `${label} 的 elastic.E=${formatNumber(E)} 疑似按 Pa 填入：文档层 E 的单位是 kPa` +
             `（ADR-0059，${kindLabel}常见量级 ${guard.eTypicalKpa} kPa）。` +
-            `请改为 ${formatNumber(E / 1000)} kPa（Pa ÷ 1000）；否则刚度、周期与内力会整体差 1000 倍。`,
+            `请改为 ${formatNumber(E / 1000)} kPa（Pa ÷ 1000）；否则刚度 / 位移约差 1000 倍、` +
+            '周期约差 √1000 倍（约 31.6 倍），不同材料间相对刚度变化还会改变内力重分布。',
           'error',
           `${subjectBase}.elastic.E`,
         )
@@ -9801,7 +9824,7 @@ function checkStructMaterial(
             `文档层 density 的单位是 kN/m³（重度，ADR-0059），${kindLabel}常见重度约 ` +
             `${formatNumber(guard.densityTypicalKnm3)} kN/m³。若该值确实是 kg/m³，换算后约为 ` +
             `${formatNumber(suggested)} kN/m³（质量密度 × 9.80665 ÷ 1000）；` +
-            '当前数值会让自重 / 质量放大近 100 倍。',
+            '当前数值会让按 kN/m³ 解释的自重 / 质量高出约两个数量级（几十到数百倍）。',
           'error',
           `${subjectBase}.elastic.density`,
         )

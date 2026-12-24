@@ -1275,7 +1275,8 @@ export function analysisOptionsOf(
  * 把文档层反应谱方向表规范成 IR 方向表。
  *
  * 为什么必须在这里补全而不是让 IR 校验兜底：文档允许 `directions[].spectrum`
- * 省略（继承顶层 `spectrumId` 指向的命名谱），而 IR / 求解器只认带谱的方向。
+ * 省略（继承顶层谱来源：新式文档的 `spectrumId` 命名谱，或 legacy v6 文档的
+ * 顶层 inline `spec.spectrum`），而 IR / 求解器只认带谱的方向。
  * 若把省略项原样透传，文档校验会通过、求解前 IR 校验才报
  * `analysis-options-response-spectrum-spec-invalid`——正是 ADR-0024 要消灭的
  * "校验通过、求解才失败"。显式 `spectrum` 优先于顶层谱：同一工况可以给 X 向
