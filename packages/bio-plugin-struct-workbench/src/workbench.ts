@@ -2264,16 +2264,34 @@ export class StructWorkbench implements StructAnalysisService {
     )
 
     store.clearInvalidation()
-    // 直接 `run()` 的结果就是**本次求解**：单工况 `caseName` 求解只返回本批次
-    // 的工况（调用方按 `caseName` 区分批次）。跨批次的合并与组合补算发生在
-    // 外部结果登记（`adoptRun`，server 的 worker 路径）——那是持久化与界面
-    // 共享的结果槽，不能只留最后一批（B-03）。
-    const annotated = annotateRun(run, model)
-    this.#lastRun = annotated
+    // B-03：返回值仍是**本次求解**（单工况 `caseName` 只含本批次，调用方靠它
+    // 区分批次）；但结果缓存必须与磁盘同口径合并同一 inputHash 的旧结果，
+    // 否则 `run({caseName})` 会把先前算好的工况从内存里抹掉。
+    const merged = this.#lastRun === undefined ? run : mergeRuns(this.#lastRun, run)
+    // 状态表非空才自动补算跨批次组合：没有状态表的旧求解器 / 测试替身无法
+    // 判断"哪些工况算完了"，误补会把没算的工况当完成（由显式 recompute 兜底）。
+    const recomputed =
+      Object.keys(merged.result.statuses ?? {}).length > 0
+        ? recomputeRunCombinations(merged, model)
+        : { run: merged, changed: false }
+    const cacheBase = recomputed.run
+    let cached: AnalysisRun
+    let returned: AnalysisRun
+    if (cacheBase === run) {
+      // 完整求解且没有旧批次可合并 / 组合无需补算：结果槽就是本批次。
+      // 缓存与返回值用同一个对象，保持 `result() === run` 的对象身份契约。
+      cached = annotateRun(run, model)
+      returned = cached
+    } else {
+      cached = annotateRun(cacheBase, model)
+      // 返回值只含本批次（完整性仍按当前模型声明标注，部分求解 complete=false）。
+      returned = annotateRun(run, model)
+    }
+    this.#lastRun = cached
     this.#lastRunModel = model
     // 先缓存再通知：订阅方在事件里调用 result() 时不应看到 undefined。
-    this.#deps.emitResultChanged(annotated)
-    return annotated
+    this.#deps.emitResultChanged(cached)
+    return returned
   }
 
   /* ───────────────────── 施工阶段：逐阶段求解 ───────────────────── */

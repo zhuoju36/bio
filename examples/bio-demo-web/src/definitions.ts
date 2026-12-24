@@ -705,7 +705,15 @@ export function materialDefinitionRequest(
   let targetId =
     (typeof rawId === 'string' && rawId.length > 0) ? rawId : undefined
   if (targetId === undefined && typeof rawName === 'string' && rawName.trim() !== '') {
-    targetId = materials.find((item) => item.name.trim() === rawName.trim())?.id
+    const name = rawName.trim()
+    targetId = materials.find((item) => item.name.trim() === name)?.id
+    if (targetId === undefined) {
+      return fail(
+        'material-not-found',
+        `材料「${name}」不在当前文档中（可能已删除或名称拼错）：请先读取材料清单确认真实名称。`,
+        'name',
+      )
+    }
   }
   if (action !== 'create' && targetId === undefined) {
     return fail(
@@ -972,7 +980,15 @@ export function sectionDefinitionRequest(
   const rawName = action === 'update' || action === 'delete' ? payload['name'] : undefined
   let targetId = sectionIdOf(rawId)
   if (targetId === undefined && typeof rawName === 'string' && rawName.trim() !== '') {
-    targetId = sections.find((item) => item.name.trim() === rawName.trim())?.id
+    const name = rawName.trim()
+    targetId = sections.find((item) => item.name.trim() === name)?.id
+    if (targetId === undefined) {
+      return fail(
+        'section-not-found',
+        `${categoryLabel}「${name}」不在当前文档中（可能已删除、名称拼错，或它是另一类截面）。`,
+        'name',
+      )
+    }
   }
   if (action !== 'create' && targetId === undefined) {
     return fail(

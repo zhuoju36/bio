@@ -16,6 +16,7 @@ import type {
 
 import {
   combinationGenerateRequest,
+  combinationGeneratorsRequest,
   combinationRecomputeRequest,
 } from './struct-combinations-api.ts'
 
@@ -82,6 +83,24 @@ function sampleRun(summary: AnalysisRun['runSummary']): AnalysisRun {
     ...(summary === undefined ? {} : { complete: summary.complete, runSummary: summary }),
   }
 }
+
+test('generators：列出已登记生成器（前端生成入口据此选 id）', () => {
+  const result = combinationGeneratorsRequest({
+    combinationGenerators: () => [GENERATOR],
+  })
+  assert.equal(result.status, 200)
+  assert.deepEqual(result.body, {
+    ok: true,
+    generators: [
+      {
+        id: GENERATOR_ID,
+        label: 'GB 50068 自动组合',
+        code: 'GB 50068-2018',
+        codeVersion: '2018',
+      },
+    ],
+  })
+})
 
 test('generate：缺 generatorId / dryRun 非布尔 → 400 invalid-request', () => {
   const service = generateService({ added: [], skipped: [], notes: [] })

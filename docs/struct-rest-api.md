@@ -18,7 +18,8 @@
 
 - 响应里的 `action` 仍统一报规范词（`remove` / `delete`）；别名只影响入参。
 - `name` 按**当前文档**解析成实体 id；解析不到时按原错误码显式失败（`pattern-missing` /
-  `case-missing` / `combination-missing` / `material-not-found` / `section-not-found`），不会猜。
+  `case-missing` / `combination-missing` / `material-not-found` / `section-not-found`），
+  `field` 指到 `name` 且消息带实际名称（例如「材料「不存在的材料」不在当前文档中」），不会猜。
 - 材料 / 截面的请求体形状不变（`material` 嵌套 `elastic` / `design`，`section` 嵌套 `parts`）；
   别名只改主键与动作词。
 - 同名的旧写法继续可用；这是**向下兼容**，不是两套语义。
@@ -26,6 +27,9 @@
 ## 2. 组合生成与补算（B-10 / B-03）
 
 ```
+GET  /api/struct/combinations/generators
+→ 200 { ok:true, generators:[{id,label,code,codeVersion}] }
+
 POST /api/struct/combinations/generate
   { "generatorId": "gb50068-auto", "dryRun": true }   // dryRun 可省略 = 实际写入
 → 200 { ok:true, generatorId, dryRun, added:[…], skipped:[{name,reason}], notes:[…] }
@@ -35,6 +39,7 @@ POST /api/struct/combinations/recompute
 → 200 { ok:true, added:[…], skipped:[…], changed, runSummary? }
 ```
 
+- `generators`：只读列出当前 profile 已登记的生成器；前端「生成组合」入口据此选 id，不写死。
 - `generate`：`dryRun:true` 只预览（生成器、契约校验、重名过滤都照做），**不写文档**；
   缺省 / `false` 时走一次可撤销编辑写入（整个生成占 1 步历史）。生成器 id 未知 →
   `404 combination-generator-not-found`（消息列出当前可用 id）；生成器报 `problems` 或
@@ -49,6 +54,9 @@ POST /api/struct/combinations/recompute
 
 - 结果里带 `runSummary`（顶层与 `run.runSummary` 同源）：
   `{ totalCases, solvedCases, failedCases, notRunCases, skippedCombinations, complete }`。
+- `/api/solve` 与 `/api/solve/stream` 的 `result` 也带本批次的 `complete` / `runSummary`；
+  局部 `caseName` 只覆盖本批次时通常为 `complete:false`，工作台合并后的当前结果以
+  `/api/struct/state` 的 `runSummary` 为准（`adoptRun` 合并同一 inputHash 的旧批次）。
 - `run.complete` 与 `runSummary.complete` 表达"这次算完了多少"；`stale` 仍只表达
   "是否对应当前模型输入"。两者正交：部分失败的运行也可以 `stale:false`；
   客户端状态栏按 `complete` 显示「尚未求解 / 部分完成 / 已求解（结果最新）」。
@@ -77,8 +85,18 @@ POST /api/struct/combinations/recompute
 ## 5. 宿主级求解开关（B-12①）
 
 - 默认：`struct.run` / `struct.run_staged` 不出现在 `/api/tools`，直调返回 `403 tool-solve-user-only`。
-- 设置环境变量 `BIO_ALLOW_AGENT_SOLVE=1` 后：这两个工具进入 AI 工具表、可经
-  `POST /api/tools/call` 走正式工具契约执行（只认字面量 `1`；其他值按关闭处理）。
-- 开关只放开"可调用"，不改变确认闸门（求解工具是 `read`）、文档检查、结果校验与错误语义；
-  关闭时行为与旧版逐字一致。
-- 工具参数仍与 `struct.run` 工具 schema 一致（`solverId?`、`caseName?`）。
+- 设置环境变量 `BIO_ALLOW_AGENT_SOLVE=1`（只认字面量 `1`）后：这两个工具进入 AI 工具表、可经
+  `POST /api/tools/call` 调用。
+- **`struct.run` 经工具网关时走与 `/api/solve` 相同的正式求解后端管线**：
+  `prepareSolveRequest`（含 caseName 校验）→ 启动 worker / sidecar → `adoptRun` 合并 →
+  `persistSolvedRun` 落盘；并发求解同样 409（`solve-in-progress`），请求连接关闭同样取消后台
+  求解，结果同样持久化。工具结果摘要由这份后端 `run` 生成（不在主线程重算）。
+  工具网关路径**不接受 `solverId`**：后端协议没有该入口，会显式返回可读错误，不会静默改选求解器。
+  请求体/返回的 `complete` / `runSummary` 描述本次批次；工作台合并后的当前结果看
+  `/api/struct/state`。
+- **`struct.run_staged`** 与 `/api/solve/staged` 一样在主线程执行阶段求解（既有端点语义），
+  同样受并发 409 守卫；阶段结果不落盘（与既有 `/api/solve/staged` 一致）。
+- 开关只放开"经工具网关可调用"，不改变文档检查、结果校验与错误语义；关闭时行为与旧版逐字一致。
+- 通过 `POST /api/tools/call` 调用时返回工具网关标准体（成功 `{ok:true,name,result,content}`，
+  领域失败 `{ok:false,name,error:{code:'tool-failed',message}}`，HTTP 仍 200）；并发拒绝等
+  请求级失败才返回 4xx。

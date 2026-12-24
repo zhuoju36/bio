@@ -1625,14 +1625,14 @@ function generateCombinationsTool(deps: StructDefinitionToolDeps): ToolDescripto
       '用已登记的组合生成器（规范插件提供，如 gb50068-auto）按当前文档自动生成**荷载组合**并写入' +
       '（一次可撤销编辑：整个生成只占 1 步历史）。生成器只读文档里的荷载样式 / 工况，' +
       '不触发求解；与文档已有组合同名的跳过不覆盖；生成器返回 problems 时整批拒绝、一条都不写。' +
-      '返回新增 / 跳过 / 说明；生成器列表用只读工具 struct.list_combination_generators 查。' +
+      '返回新增 / 跳过 / 说明；生成器 id 由规范插件登记，未知 id 的错误响应会列出当前可用 id。' +
       '成功恰好记 1 步历史；没有新增时不记历史。',
     parameters: {
       generatorId: {
         type: 'string',
         required: true,
         description:
-          '组合生成器 id（例如 gb50068-auto）；先用 struct.list_combination_generators 查当前 profile 可用 id',
+          '组合生成器 id（例如 gb50068-auto）；当前 profile 可用 id 见生成失败响应的可用列表（或规范插件的生成器清单）',
       },
     },
     output: {

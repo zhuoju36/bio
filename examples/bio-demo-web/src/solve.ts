@@ -8,6 +8,7 @@ import type {
 // 所以这里只表达"我要的是编排服务"，不引入对工作台实现的运行时依赖。
 import type {
   AnalysisRun,
+  RunSummary,
   SolveLogEntry,
   SolveLogSink,
   StructAnalysisService,
@@ -100,6 +101,15 @@ export interface SolveResponse extends SerializedSolveResult {
   readonly solverId: string
   /** 与 `provenance.inputHash` 同源，但这里是**完整**派生 IR 的哈希。 */
   readonly inputHash: string
+  /**
+   * 本批次结果的完整性（B-07）：与 `AnalysisRun.complete` 同值，按当前模型声明
+   * 计数。局部 `caseName` 求解只覆盖本批次，因此通常为 false；界面要判断
+   * "当前工作台结果是否完整"应读 `/api/struct/state` 的 `runSummary`
+   *（adoptRun 合并旧批次后的口径）。这里的字段回答"这次响应对应的批次"。
+   */
+  readonly complete?: boolean
+  /** 本批次的完整性汇总（solvedCases / failedCases / skippedCombinations / complete）。 */
+  readonly runSummary?: RunSummary
   /**
    * 本次结果默认展示的工况名。
    *
@@ -330,7 +340,12 @@ export function openSolveDocument(
 ): void {
   // 打开的是**文档**：工作台自己派生 IR、算 inputHash、选求解器。
   // 调用方手里的 `input.analysis` 只用于界面显示（节点表 / 自由度），不参与求解。
-  service.open(input.document)
+  //
+  // B-03：求解前打开同一份输入时必须保留已有结果槽——否则 `open()` 会先清空
+  // `#lastRun`，随后 `adoptRun` 就没有旧结果可合并，局部 `caseName` 求解的分批
+  // 结果在内存里永远只剩最后一批。是否有效仍由 `inputHash` 判定：文档变了就
+  // 自然过期，不会把旧模型的结果贴到新模型上。
+  service.open(input.document, { preserveResults: true })
   // 工作区入口打开的文档要回写会话归属：下一次 `/api/state` 才能把工作台里
   // 这份文档认成"当前工作区的那一份"（否则会退回夹具，画布与结果又分叉）。
   if (input.fromWorkspace) session?.noteOpened(input.document, input.workspaceId)
@@ -365,6 +380,8 @@ export function solveResponseOf(
     elapsedMs: run.elapsedMs,
     solverId: run.solverId,
     inputHash: run.inputHash,
+    ...(run.complete === undefined ? {} : { complete: run.complete }),
+    ...(run.runSummary === undefined ? {} : { runSummary: run.runSummary }),
     ...result,
     notes: input.notes,
   }

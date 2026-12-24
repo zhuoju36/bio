@@ -1380,15 +1380,19 @@ export function patternRequest(service: LoadService, payload: unknown): PatternM
   // 主键别名：`id` 等价于 `patternId`，`name` 按当前文档的样式名解析成 id。
   // 只做入参归一化，内部仍以数字 id 寻址（结果/持久化的键）。
   const rawPatternId = payload['patternId'] ?? payload['id']
+  const rawName = payload['name']
   let patternId: number | undefined = isEntityId(rawPatternId) ? rawPatternId : undefined
-  if (patternId === undefined) {
-    const name = payload['name']
-    if (isNonEmptyString(name)) {
-      const byName = current.document.patterns.find(
-        (candidate) => candidate.name.trim() === name.trim(),
+  if (patternId === undefined && isNonEmptyString(rawName)) {
+    const name = rawName.trim()
+    const byName = current.document.patterns.find((candidate) => candidate.name.trim() === name)
+    if (byName === undefined) {
+      return fail(
+        'pattern-missing',
+        `荷载样式「${name}」不存在：请先刷新荷载面板（GET /api/struct/loads）确认真实名称。`,
+        'name',
       )
-      patternId = byName?.id
     }
+    patternId = byName.id
   }
   if (!isEntityId(patternId)) {
     return fail(

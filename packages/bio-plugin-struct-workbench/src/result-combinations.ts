@@ -239,7 +239,17 @@ export function recomputeRunCombinations(
     if (!listed.has(entry.name)) nextSkipped.push(entry)
   }
 
-  const changed = added.length > 0 || skipped.length > 0
+  // 无变化就不算 changed：第二次连续补算时，仍然缺失的组合会再次出现在
+  // `skipped` 里，但结果内容与上次完全相同——不能因此反复发事件 / 落盘。
+  const changed =
+    added.length > 0 ||
+    !sameProblems(run.result.problems ?? {}, problems) ||
+    !sameSkipped(run.skippedCombinations ?? [], nextSkipped)
+  if (!changed) {
+    // 无变化时返回**原对象**：调用方据此判断"结果槽没变"（不发事件、不落盘），
+    // 也让"首次完整求解"的 `result() === run` 对象身份契约继续成立。
+    return { run, added: [], skipped, changed: false }
+  }
   const base: AnalysisRun = {
     ...run,
     result: {
@@ -251,6 +261,43 @@ export function recomputeRunCombinations(
   const nextRun: AnalysisRun =
     nextSkipped.length === 0 ? withoutSkippedCombinations(base) : { ...base, skippedCombinations: nextSkipped }
   return { run: nextRun, added, skipped, changed }
+}
+
+/** 两份问题表是否逐条相同（状态 / 原因码 / 消息）。 */
+function sameProblems(
+  previous: Readonly<Record<string, CaseProblem>>,
+  next: Readonly<Record<string, CaseProblem>>,
+): boolean {
+  const previousKeys = Object.keys(previous)
+  if (previousKeys.length !== Object.keys(next).length) return false
+  for (const name of previousKeys) {
+    const before = previous[name]
+    const after = next[name]
+    if (before === undefined || after === undefined) return false
+    if (
+      before.status !== after.status ||
+      before.code !== after.code ||
+      before.message !== after.message
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/** 两份跳过组合表是否逐条相同（名字 + 原因）。 */
+function sameSkipped(
+  previous: readonly SkippedCombination[],
+  next: readonly SkippedCombination[],
+): boolean {
+  if (previous.length !== next.length) return false
+  for (let index = 0; index < previous.length; index += 1) {
+    const before = previous[index]
+    const after = next[index]
+    if (before === undefined || after === undefined) return false
+    if (before.name !== after.name || before.reason !== after.reason) return false
+  }
+  return true
 }
 
 /**

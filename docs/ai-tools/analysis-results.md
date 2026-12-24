@@ -1,6 +1,6 @@
 # 分析与结果：工况类型、能力边界、读取与过期
 
-> 先 `struct.query_result` 判断有没有可用结果；**求解由用户点击/命令触发（AI 不调用）**，结果按 inputHash 绑定，过期数值一律不得引用。
+> 先 `struct.query_result` 判断有没有可用结果；**默认求解由用户点击/命令触发（AI 不调用）**；宿主显式启用 `BIO_ALLOW_AGENT_SOLVE=1` 时，AI 可经工具网关调用 `struct.run` / `struct.run_staged` 做受控自动求解（走正式求解后端，见 §3）。结果按 inputHash 绑定，过期数值一律不得引用。
 
 ## 1. 工况类型（文档层 CaseType）
 
@@ -23,9 +23,12 @@
 - **刚性连接 MPC**：只支持线性静力类路径；非线性/模态/屈曲/时程/阶段拒绝。
 - 具体能不能算以**当前求解器与 IR 校验的显式拒绝**为准；失败信息会点名单元/工况与替代路径。
 
-## 3. 求解（只能由用户触发，AI 不调用）
+## 3. 求解（默认由用户触发；宿主开关允许时 AI 可调用）
 
-- 默认解全部工况与组合；`caseName` 只调试单个工况（拼错会列出可用名称）；`solverId` 用于对拍。
+- **默认**：`struct.run` / `struct.run_staged` 不在 AI 工具表，直调 403 `tool-solve-user-only`；此时请用户点击求解。
+- **受控自动求解**：宿主设置 `BIO_ALLOW_AGENT_SOLVE=1` 后，这两个工具出现在工具表并可调用。`struct.run` 经工具网关时**走与 `/api/solve` 相同的求解后端管线**（prepare → worker/sidecar → adoptRun 合并 → 落盘），因此并发求解同样 409、客户端断开同样取消后台任务、结果同样持久化；返回的 `complete` / `runSummary` 描述**本次请求批次**，工作台合并后的当前结果看 `/api/struct/state` 的 `runSummary` / `struct.query_result`。
+- 通过工具网关的 `struct.run` **不支持 `solverId`**（后端协议没有该入口，会显式失败，不会静默换求解器）；`caseName` 支持。`struct.run_staged` 与 `/api/solve/staged` 一样在主线程跑阶段求解（并发同样 409；阶段结果不落盘）。
+- 默认解全部工况与组合；`caseName` 只调试单个工况（拼错会列出可用名称）。
 - 返回 `inputHash`、派生指纹、分析类型，以及各工况摘要：静力给最大位移/反力/内力极值；模态给频率；屈曲给因子；时程给 dt/steps/峰值；非线性给载荷因子/收敛/迭代；反应谱给质量参与、合成最大位移**幅值**以及正幅值端力/反力的极值（标明“幅值、无符号”；缺逐模力能力时由 `amplitude.omissions` 写清原因，不补 0）；施工阶段由用户触发阶段化求解。
 - **混合静力 + RSA 模型**：`analysisType` 可能是 `linear`（主分析类型不唯一），反应谱摘要仍在 `responseSpectra` 里给出（单数 `responseSpectrum` 只在主导分析类型是反应谱时出现），不会被 `cases` / 静力摘要吞掉。
 - **含 RSA 的 `linear-add` 组合**：`envelopes` 逐项给出 `min`/`max`/`governing` 三分支的逐分量极值、分项来源与缺项，并明确标注这是组合包络（不是普通静力组合，`governing` 不代表单一时刻）。`staticCasesOf` 不会把它当单值静力组合读取。
@@ -36,7 +39,7 @@
 ## 4. 读取结果（`struct.query_result`）
 
 - 先看：有没有结果、`stale` 是否过期、`analysisBlocked`（文档有 error 时禁止分析）、`inputHash`、耗时、求解器。
-- **过期只报 `stale=true`，不返回旧数值**；要数值就请用户点击求解；AI 不得自己重算。
+- **过期只报 `stale=true`，不返回旧数值**；默认请用户点击求解；宿主允许自动求解时，可调用 `struct.run` 重算后再读（不能拿旧数值凑合）。
 - `analysisBlocked=true` 时修文档后需要重新打开文档才恢复（不是改完立刻可算）。
 - 逐项明细：结果视图或 `struct.export_results`。静力结果是位移/端力/反力/平衡四表；独立 RSA 是位移/端力/反力**幅值**表（幅值、无符号，不算平衡）；含 RSA 的组合是逐分量 min/max/governing 包络表。包络不完整会返回 `envelope-incomplete`，不截断、不补 0（见 `import-export`）。
 - **实体应力**：线性静力与材料非线性（`hex8-j2`）的非线性静力/弧长末态会带 `solidStresses`；
@@ -66,9 +69,10 @@
 - 没有可用结果（含 stale）时直接解锁、不删东西；求解进行中拒绝解锁（不清结果、不动锁）。
 - 两个工具都是 `irreversible`（不在 `struct.undo` 里），需要用户确认；解锁后要数值必须请用户重新求解，要验算重新 `struct.check`。
 
-## 8. 施工阶段求解（只能由用户触发）
+## 8. 施工阶段求解（默认由用户触发；宿主开关允许时 AI 可调用）
 
 - 逐阶段解增量问题并累加阶段末总量；与一次性求解结果分槽缓存、互不顶替。
+- 宿主设置 `BIO_ALLOW_AGENT_SOLVE=1` 时 `struct.run_staged` 可经工具网关调用（与 `/api/solve/staged` 同一入口、同样受并发 409 守卫；阶段结果不落盘）；默认仍 403，需要用户点击。
 - 只支持 `linear` 路径；没有施工阶段或类型不对会显式失败（非线性阶段化未实现）。
 - 只支持 2 结点杆系单元（框架/桁架/索）；壳/实体阶段化未实现，会在派生入口点名拒绝。
 - 阶段只能“激活”，拆除（deactivateGroups）当前内核不支持；不要用“近似不激活”替代。

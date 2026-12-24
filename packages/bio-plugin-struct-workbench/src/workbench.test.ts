@@ -1247,7 +1247,13 @@ test('clearResults：删掉全部已完成工况结果并丢掉结果槽，幂�
   solvers.register(solver)
   workbench.open(loadedDocument())
   const run = await workbench.run()
-  assert.equal(workbench.result(), run)
+  const cached = workbench.result()
+  assert.ok(cached !== undefined)
+  assert.deepEqual(
+    Object.keys(cached.result.cases).sort(),
+    Object.keys(run.result.cases).sort(),
+    '缓存保留本批次计算出的工况',
+  )
 
   const eventsBefore = resultChanged.length
   assert.equal(workbench.clearResults(), 2, '两条已完成工况都应计入 cleared')
@@ -1416,7 +1422,7 @@ test('adoptRun 与磁盘同口径合并：局部结果不丢旧工况，并补�
 })
 
 test('recomputeCombinations 用已有工况结果手动补算组合（B-03）', async () => {
-  const { workbench, solvers } = createHarness()
+  const { workbench, solvers, resultChanged } = createHarness()
   const solver = fakeSolver()
   solvers.register(solver)
   workbench.open(loadedDocument())
@@ -1424,15 +1430,24 @@ test('recomputeCombinations 用已有工况结果手动补算组合（B-03）', 
   // 替身求解器不返回状态表，因此编排层不会自动补算（避免把未知状态当完成）。
   assert.deepEqual(Object.keys(run.result.combinations), [])
 
+  const eventsBefore = resultChanged.length
   const recomputed = workbench.recomputeCombinations()
   assert.deepEqual(recomputed.added, ['恒载组合'])
   assert.deepEqual(Object.keys(recomputed.run.result.combinations), ['恒载组合'])
   assert.equal(recomputed.changed, true)
+  assert.equal(resultChanged.length, eventsBefore + 1, '有变化才发一次结果事件')
   assert.deepEqual(
     recomputed.skipped.map((item) => item.name),
     ['基本组合'],
     '缺风载的组合必须跳过并留下原因',
   )
+
+  // 连续第二次：仍然缺风载（skipped 列表相同）、没有新增组合 → changed=false，
+  // 不发事件（server 也不会重复落盘）。
+  const again = workbench.recomputeCombinations()
+  assert.deepEqual(again.added, [])
+  assert.equal(again.changed, false)
+  assert.equal(resultChanged.length, eventsBefore + 1, '无变化不发结果事件')
 })
 
 test('caseName 不存在时显式失败，列出可用工况且不调用求解器', async () => {

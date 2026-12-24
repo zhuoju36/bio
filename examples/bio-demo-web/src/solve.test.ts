@@ -24,12 +24,13 @@ import {
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@building-in-one/bio-struct-analysis'
-import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8, SolveResult } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import { summarizeMemberForcesAcrossCases } from '@building-in-one/bio-plugin-struct-workbench/client/tables.js'
 
 import { buildWorkspace } from './model.ts'
-import { prepareSolveRequest, solveRequest } from './solve.ts'
+import { buildStructSnapshot } from './struct-snapshot.ts'
+import { openSolveDocument, prepareSolveRequest, solveRequest, solveResponseOf } from './solve.ts'
 import type { SerializedCaseOutcome, SerializedCaseResult } from './serialized-result.ts'
 import {
   FEMRS_PATH,
@@ -120,7 +121,7 @@ test('求解：请求里 mode="editable" 不会放宽坏文档，仍然被严格
   assert.equal(workbench.analysisBlocked(), false, '拒绝后不应留下"只能编辑"状态')
 })
 
-test('求解：mode="editable" 被忽略——open() 收到的 options 是 undefined，响应记一条 note', async () => {
+test('求解：mode="editable" 被忽略——open() 只带 preserveResults（仍 strict），响应记一条 note', async () => {
   const openOptions: unknown[] = []
   const service = fakeAnalysisService({
     open: (_document, options) => {
@@ -136,8 +137,8 @@ test('求解：mode="editable" 被忽略——open() 收到的 options 是 undef
 
   assert.deepEqual(
     openOptions,
-    [undefined],
-    '求解路径必须用缺省（strict）打开；给 open() 传 editable 等于把禁令带进求解',
+    [{ preserveResults: true }],
+    '求解路径必须用 strict 打开（没有 mode:editable）；preserveResults 只用于 B-03 合并旧结果',
   )
   assert.equal(response.notes.length, 1)
   assert.match(response.notes[0] ?? '', /editable/)
@@ -629,6 +630,73 @@ test('prepareSolveRequest：不存在的 caseName 在写流头之前就失败（
       return true
     },
   )
+})
+
+test('求解流程：open 保留结果，连续 caseName 求解合并并补算组合（B-03 端到端）', async () => {
+  const solvers = new StructSolverRegistryImpl()
+  const partialResult = (requested: string): SolveResult => ({
+    cases:
+      requested === '恒载'
+        ? { 恒载: { kind: 'static', result: { displacements: new Float64Array([1]) } } }
+        : { 风载: { kind: 'static', result: { displacements: new Float64Array([2]) } } },
+    combinations: {},
+    statuses:
+      requested === '恒载'
+        ? { 恒载: 'finished', 风载: 'not-run' }
+        : { 恒载: 'not-run', 风载: 'finished' },
+    problems: {},
+    provenance: {
+      solverId: 'fake',
+      solverVersion: '1.0.0-test',
+      inputHash: 'fake',
+      elementTypes: ['frame3d'],
+      timestamp: '2026-01-01T00:00:00.000Z',
+    },
+  })
+  solvers.register({
+    solverId: 'fake',
+    solverVersion: '1.0.0-test',
+    supportedTypes: ['frame3d'],
+    solve: async (_model, options) => partialResult(options?.caseName ?? '恒载'),
+  })
+  const service = new StructWorkbench({
+    solvers,
+    specializations: new StructSpecializationRegistry(),
+    metrics: new MetricRegistry(),
+    checks: new CheckRegistry(),
+    libraries: new LibraryRegistryImpl(),
+    emitDocumentChanged: () => {},
+    emitResultChanged: () => {},
+  })
+  const document = buildWorkspace('portal-frame').document
+
+  // 与 server 的求解链路一致：prepare → openSolveDocument → run({caseName})。
+  openSolveDocument(service, prepareSolveRequest(service, { document, caseName: '恒载' }), undefined)
+  const first = await service.run({ caseName: '恒载' })
+  assert.deepEqual(Object.keys(first.result.cases), ['恒载'], '返回值只含本批次')
+
+  const preparedSecond = prepareSolveRequest(service, { document, caseName: '风载' })
+  openSolveDocument(service, preparedSecond, undefined)
+  const second = await service.run({ caseName: '风载' })
+  assert.deepEqual(Object.keys(second.result.cases), ['风载'], '返回值仍只含本批次')
+  const batchResponse = solveResponseOf(preparedSecond, second)
+  assert.equal(batchResponse.complete, false, '响应 complete 描述本次批次（只解了风载）')
+  assert.equal(batchResponse.runSummary?.totalCases, 2)
+
+  // result()/state 是合并后的当前结果：两份工况都在，跨批次组合已补算。
+  const cached = service.result()
+  assert.ok(cached !== undefined)
+  assert.deepEqual(Object.keys(cached.result.cases).sort(), ['恒载', '风载'])
+  assert.equal(cached.result.statuses['恒载'], 'finished')
+  assert.equal(cached.result.statuses['风载'], 'finished')
+  assert.deepEqual(Object.keys(cached.result.combinations), ['基本组合'])
+  assert.equal(cached.complete, true)
+
+  const snapshot = buildStructSnapshot(service)
+  assert.deepEqual(Object.keys(snapshot.run?.result.cases ?? {}).sort(), ['恒载', '风载'])
+  assert.deepEqual(Object.keys(snapshot.run?.result.combinations ?? {}), ['基本组合'])
+  assert.equal(snapshot.runSummary?.complete, true)
+  assert.equal(snapshot.run?.complete, true)
 })
 
 test('求解：请求里的 caseName 原样传给编排层的 run({ caseName })', async () => {

@@ -30,6 +30,7 @@ import { STRUCT_EVENTS } from './services.ts'
 import type {
   AnalysisRun,
   CombinationGenerationResult,
+  CombinationRecomputeResult,
   FrameGenerationOptions,
   FrameGenerationReport,
   FillPlasticHingesOptions,
@@ -42,6 +43,7 @@ import type {
   RunChecksOptions,
   RunOptions,
   RunStagedOptions,
+  RunSummary,
   StagedAnalysisRun,
   StructAnalysisService,
   StructChecksService,
@@ -465,6 +467,14 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.adoptRun(run)
   }
 
+  runSummary(): RunSummary | undefined {
+    return this.impl.runSummary()
+  }
+
+  recomputeCombinations(): CombinationRecomputeResult {
+    return this.impl.recomputeCombinations()
+  }
+
   deleteCaseResults(caseNames: readonly string[]): AnalysisRun {
     return this.impl.deleteCaseResults(caseNames)
   }
@@ -505,8 +515,11 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.combinationGenerators()
   }
 
-  generateCombinations(generatorId: string): CombinationGenerationResult {
-    return this.impl.generateCombinations(generatorId)
+  generateCombinations(
+    generatorId: string,
+    options?: { readonly dryRun?: boolean },
+  ): CombinationGenerationResult {
+    return this.impl.generateCombinations(generatorId, options)
   }
 
   generateFrame(options: FrameGenerationOptions): FrameGenerationReport {

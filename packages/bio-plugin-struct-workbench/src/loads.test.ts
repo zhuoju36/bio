@@ -821,6 +821,13 @@ test('样式 / 工况 / 组合端点兼容 delete 动作别名与 id/name 主键
   assert.deepEqual(removedByAlias, { ok: true, action: 'remove', patternId: created.patternId })
   const removedById = patternRequest(service, { action: 'delete', id: created.patternId })
   assert.equal(removedById.ok, false, '已经删掉的样式再删应显式报 missing')
+  const missingByName = patternRequest(service, { action: 'delete', name: '不存在的样式' })
+  assert.equal(missingByName.ok, false)
+  if (!missingByName.ok) {
+    assert.equal(missingByName.error.code, 'pattern-missing')
+    assert.equal(missingByName.error.field, 'name')
+    assert.match(missingByName.error.message, /不存在的样式/)
+  }
 
   // 组合：name 作为 combinationName 的别名；先建一条再删（工况还在）。
   const comboCreated = combinationRequest(service, {

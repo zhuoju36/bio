@@ -73,7 +73,7 @@ export function combinationGenerateRequest(
       status: 400,
       body: errorBody(
         'invalid-request',
-        '缺少 generatorId：需要 {"generatorId":"gb50068-auto"}（可用生成器见 GET /api/tools 之外的本页响应/工作台组合生成器表）。',
+        '缺少 generatorId：需要 {"generatorId":"gb50068-auto"}；可用生成器列表见 GET /api/struct/combinations/generators。',
         'generatorId',
       ),
     }
@@ -116,6 +116,32 @@ export function combinationGenerateRequest(
       skipped: generated.skipped,
       notes: generated.notes,
     },
+  }
+}
+
+
+/**
+ * `GET /api/struct/combinations/generators`：当前 profile 已登记的生成器清单。
+ *
+ * 只读，不需要锁定/求解守卫；前端「生成组合」入口据此列出可选生成器，
+ * 而不是写死 `gb50068-auto`。
+ */
+export function combinationGeneratorsRequest(
+  service: Pick<StructAnalysisService, 'combinationGenerators'>,
+): CombinationEndpointResult {
+  try {
+    const generators = service.combinationGenerators().map((spec) => ({
+      id: spec.id,
+      label: spec.label,
+      code: spec.code,
+      codeVersion: spec.codeVersion,
+    }))
+    return { status: 200, body: { ok: true, generators } }
+  } catch (error) {
+    return {
+      status: 500,
+      body: errorBody('combination-generators-failed', messageOf(error)),
+    }
   }
 }
 

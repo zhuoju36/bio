@@ -44,7 +44,8 @@ import type { PythonSandboxService } from '@building-in-one/bio-plugin-python-sa
 import type {} from '@building-in-one/bio-plugin-python-sandbox'
 import { pluginContext } from '@building-in-one/bio-sdk'
 import type { SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
-import { runTool } from '@building-in-one/bio-core'
+import { structTools } from '@building-in-one/bio-plugin-struct-tools'
+import { runTool, validateArgs } from '@building-in-one/bio-core'
 import type { BioProfile } from '@building-in-one/bio-core'
 import { createFileStore } from '@building-in-one/bio-settings'
 import { createManifoldMeshKernel } from '@building-in-one/bio-mesh-manifold'
@@ -275,12 +276,17 @@ import {
 import type { PreparedSolveRequest } from './src/solve.ts'
 import { solveFailureCode } from './src/solve-errors.ts'
 import {
+  runSolveToolViaBackend,
+  solveToolAnalysisView,
+} from './src/solve-tool-backend.ts'
+import {
   defaultStateWorkspace,
   prioritizeActiveWorkspace,
   activeDiskWorkspaceOf,
 } from './src/workspace-default.ts'
 import {
   combinationGenerateRequest,
+  combinationGeneratorsRequest,
   combinationRecomputeRequest,
 } from './src/struct-combinations-api.ts'
 import { projectStagedRun, stagedCaseNamesOf } from './src/staged-run-projection.ts'
@@ -4320,8 +4326,9 @@ async function handleRequest(
         return
       }
       // **每次调用都重新校验**：即使 GET 刚刚列过，也不能把"客户端看到过"当成授权。
+      const allowAgentSolve = allowAgentSolveFromEnv()
       const resolved = resolveToolCall(payload, host.bio.tools.list(), capabilities, {
-        allowAgentSolve: allowAgentSolveFromEnv(),
+        allowAgentSolve,
       })
       if (!resolved.ok) {
         json(response, resolved.status, {
@@ -4332,6 +4339,80 @@ async function handleRequest(
           },
         })
         return
+      }
+      // B-12①（审计修订）：开关打开后的 `struct.run` 不能就在主线程调
+      // `ctx.structAnalysis.run()`——那会绕过 /api/solve 的 worker/sidecar 后端、
+      // 并发 409、取消与结果落盘。这里改走同一条合法求解管线，再把后端算出的
+      // 本批次结果交给工具层生成摘要（不重复求解、不伪造）。
+      // 参数先按工具 schema 校验：非法参数不启动昂贵后端，让后面的 runTool
+      // 直接返回参数错误（工具网关的领域失败仍是 200 + issues）。
+      const solveArgsValid =
+        allowAgentSolve &&
+        (resolved.name === 'struct.run' || resolved.name === 'struct.run_staged') &&
+        validateArgs(resolved.tool.parameters, resolved.args).ok
+      if (solveArgsValid && resolved.name === 'struct.run') {
+        if (respondSolveInProgress(response, '求解')) return
+        const service = host.ctx.structAnalysis
+        const result = await runSolveToolViaBackend(
+          {
+            service,
+            prepare: (document, caseName) =>
+              prepareSolveRequest(service, {
+                document,
+                ...(caseName === undefined ? {} : { caseName }),
+              }),
+            start: (prepared) => startBackendSolve(prepared),
+            persist: (run) => resultPersistence.persistSolvedRun(service, run),
+            onRun: (run) => {
+              lastSolvedProvenance = run.result.provenance
+            },
+            onJob: (job) => {
+              response.on('close', () => {
+                if (response.writableEnded) return
+                void job.cancel(
+                  `客户端在工具求解结束前断开了连接：已终止后台求解（${solveRuntimeProcessLabel(solveRuntime)}）。`,
+                )
+              })
+            },
+          },
+          resolved.args,
+        )
+        if (!result.ok) {
+          json(
+            response,
+            200,
+            toGatewayResponse(resolved.name, { ok: false, error: result.message }),
+          )
+          return
+        }
+        const runToolDescriptor = structTools({
+          analysis: solveToolAnalysisView(service, result.run),
+        }).find((candidate) => candidate.name === 'struct.run')
+        if (runToolDescriptor === undefined) {
+          json(
+            response,
+            200,
+            toGatewayResponse(resolved.name, {
+              ok: false,
+              error:
+                'struct.run 工具描述缺失：当前工具表与宿主不一致，无法生成求解结果摘要。' +
+                '请确认已装配 @building-in-one/bio-plugin-struct-tools。',
+            }),
+          )
+          return
+        }
+        const outcome = await runTool(runToolDescriptor, resolved.args, {
+          callId: `http-tool-${++toolCallSequence}`,
+          caller: 'agent',
+          confirmed: false,
+        })
+        json(response, 200, toGatewayResponse(resolved.name, outcome))
+        return
+      }
+      // `struct.run_staged` 与 `/api/solve/staged` 一样在主线程跑阶段求解（既有
+      // 端点语义；阶段结果不落盘），但至少补上与 HTTP 端点一致的并发守卫。
+      if (solveArgsValid && resolved.name === 'struct.run_staged') {
+        if (respondSolveInProgress(response, '求解')) return
       }
       const executeTool = () =>
         runTool(resolved.tool, resolved.args, {
@@ -10149,14 +10230,16 @@ async function handleRequest(
     //   用已有工况结果补算组合（不调用求解器）；成功且结果变化时按现有口径
     //   落盘，重启/重开后仍能恢复补算出的组合。
     if (
+      url.pathname === '/api/struct/combinations/generators' ||
       url.pathname === '/api/struct/combinations/generate' ||
       url.pathname === '/api/struct/combinations/recompute'
     ) {
-      if (request.method !== 'POST') {
+      const listing = url.pathname === '/api/struct/combinations/generators'
+      if (request.method !== (listing ? 'GET' : 'POST')) {
         json(response, 405, {
           error: {
             code: 'method-not-allowed',
-            message: `${url.pathname} 只接受 POST。`,
+            message: `${url.pathname} 只接受 ${listing ? 'GET' : 'POST'}。`,
             field: 'method',
           },
         })
@@ -10168,10 +10251,15 @@ async function handleRequest(
             code: 'capability-missing',
             message:
               `当前 profile（${profileId}）没有装配结构工作台` +
-              '（bio-plugin-struct-workbench），无法生成或补算组合。',
+              '（bio-plugin-struct-workbench），无法生成、补算或列出组合生成器。',
             field: 'document',
           },
         })
+        return
+      }
+      if (listing) {
+        const result = combinationGeneratorsRequest(host.ctx.structAnalysis)
+        json(response, result.status, result.body)
         return
       }
       const generating = url.pathname === '/api/struct/combinations/generate'

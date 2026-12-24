@@ -1080,6 +1080,8 @@ function createJsonRequester(baseUrl, fetchImpl, options = {}) {
  * POST /api/struct/patterns          → { action, patternId }
  * POST /api/struct/load-cases        → { action, caseName }        （v4 按名字识别）
  * POST /api/struct/load-combinations → { action, combinationName }
+ * GET  /api/struct/combinations/generators → { generators:[{id,label,…}] }
+ * POST /api/struct/combinations/generate   → { generatorId, dryRun? } → { added, skipped, notes }
  * POST /api/struct/case-results      → { action:'remove', caseName }（不是文档编辑）
  * ```
  *
@@ -1212,6 +1214,53 @@ export function attachLoadCommands(source, options = {}) {
   }
 
   /**
+   * 当前 profile 已登记的组合生成器（只读；B-10）。
+   *
+   * 返回数组而不是 `{ok,payload}`：工作台客户端 `readCombinationGenerators`
+   * 直接消费清单；读不到时返回 `undefined`，由界面的 prompt/错误提示决定
+   * 下一步，而不是把装配缺失伪装成空清单。
+   */
+  async function combinationGenerators() {
+    const result = await requestJson('/api/struct/combinations/generators', {
+      headers: { accept: 'application/json' },
+    })
+    if (!result.ok) return undefined
+    const generators = result.payload?.generators
+    return Array.isArray(generators) ? generators : undefined
+  }
+
+  /**
+   * 用规范插件的生成器生成并写入荷载组合（一次可撤销编辑）。
+   *
+   * 服务端 `generate` 在失败（未知生成器 / 生成器 problems / 契约错误）时回
+   * 4xx，这里原样返回 `{ok:false,error}`；成功只转出客户端需要的
+   * `added / skipped / notes`（`dryRun` 预览只给脚本/测试用，界面生成走实际写入）。
+   */
+  async function generateCombinations(generatorId, options = {}) {
+    if (typeof generatorId !== 'string' || generatorId === '') {
+      return {
+        ok: false,
+        error: {
+          code: 'generator-id-missing',
+          message: '缺少组合生成器 id：请先在生成器清单里选一个。',
+        },
+      }
+    }
+    const result = await postJson('/api/struct/combinations/generate', {
+      generatorId,
+      ...(options.dryRun === true ? { dryRun: true } : {}),
+    })
+    if (!result.ok) return result
+    return {
+      ok: true,
+      ...(result.payload?.dryRun === true ? { dryRun: true } : {}),
+      added: result.payload?.added ?? [],
+      skipped: result.payload?.skipped ?? [],
+      notes: result.payload?.notes ?? [],
+    }
+  }
+
+  /**
    * 删除单条工况结果（工况树右键「删除结果」）。
    *
    * 不是文档编辑：服务端只改缓存里的 `AnalysisRun` 并按依赖图级联失效下游，
@@ -1245,6 +1294,8 @@ export function attachLoadCommands(source, options = {}) {
     saveCase,
     saveCombination,
     deleteCaseResult,
+    combinationGenerators,
+    generateCombinations,
   })) {
     Object.defineProperty(source, name, {
       value: fn,

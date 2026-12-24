@@ -375,6 +375,16 @@ test('定义端点兼容 remove 动作别名与 name 主键别名（B-12③）',
     id: createdMaterial.id,
   })
   assert.equal(service.document().materials.some((item) => item.id === createdMaterial.id), false)
+  const missingMaterial = materialDefinitionRequest(service, {
+    action: 'delete',
+    name: '不存在的材料',
+  })
+  assert.equal(missingMaterial.ok, false)
+  if (!missingMaterial.ok) {
+    assert.equal(missingMaterial.error.code, 'material-not-found')
+    assert.equal(missingMaterial.error.field, 'name')
+    assert.match(missingMaterial.error.message, /不存在的材料/)
+  }
 
   const createdSection = sectionDefinitionRequest(service, 'frame', createSectionBody())
   assert.ok(createdSection.ok)
@@ -393,6 +403,16 @@ test('定义端点兼容 remove 动作别名与 name 主键别名（B-12③）',
     service.document().frameSections.some((item) => item.id === createdSection.id),
     false,
   )
+  const missingSection = sectionDefinitionRequest(service, 'frame', {
+    action: 'delete',
+    name: '不存在的截面',
+  })
+  assert.equal(missingSection.ok, false)
+  if (!missingSection.ok) {
+    assert.equal(missingSection.error.code, 'section-not-found')
+    assert.equal(missingSection.error.field, 'name')
+    assert.match(missingSection.error.message, /不存在的截面/)
+  }
 })
 
 /* ─────────────────────────── 截面编辑 ─────────────────────────── */
