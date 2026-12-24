@@ -3,13 +3,15 @@ import { test } from 'node:test'
 
 import { newGuid, runTool, validateValue } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@building-in-one/bio-sdk'
-import { CheckRegistry, CONVENTIONS, FORMAT_VERSION_COORDINATE, LibraryRegistryImpl, MetricRegistry, StructSpecializationRegistry, StructSolverRegistryImpl } from '@building-in-one/bio-struct-analysis'
+import { CheckRegistry, CombinationGeneratorRegistryImpl, CONVENTIONS, FORMAT_VERSION_COORDINATE, LibraryRegistryImpl, MetricRegistry, StructSpecializationRegistry, StructSolverRegistryImpl } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   ArcLengthOutcome,
   BucklingOutcome,
   CaseOutcome,
   CaseResult,
+  CombinationGeneration,
+  CombinationGeneratorSpec,
   ModalOutcome,
   NonlinearOutcome,
   PDeltaOutcome,
@@ -430,6 +432,7 @@ function fakeAnalysis(run: AnalysisRun): StructAnalysisService {
 interface Harness {
   readonly analysis: StructWorkbench
   readonly checks: CheckRegistry
+  readonly combinationGenerators: CombinationGeneratorRegistryImpl
   readonly solver: FakeSolver
   readonly tools: readonly ToolDescriptor[]
 }
@@ -449,6 +452,7 @@ function createHarness(
   const checks = new CheckRegistry()
   const capacities = new PlasticHingeCapacityRegistryImpl()
   for (const provider of capacityProviders) capacities.register(provider)
+  const combinationGenerators = new CombinationGeneratorRegistryImpl()
 
   const analysis = new StructWorkbench({
     solvers,
@@ -457,11 +461,12 @@ function createHarness(
     checks,
     libraries: new LibraryRegistryImpl(),
     plasticHingeCapacities: capacities,
+    combinationGenerators,
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
 
-  return { analysis, checks, solver, tools: structTools({ analysis }) }
+  return { analysis, checks, combinationGenerators, solver, tools: structTools({ analysis }) }
 }
 
 /* ────────────────────────────── 工具调用 ────────────────────────────── */
@@ -849,6 +854,7 @@ test('工具表：按 id 提供服务端只读工具（含文档摘要）', () =
       'struct.capacity',
       'struct.run_staged',
       'struct.validate',
+      'struct.list_combination_generators',
     ],
     '顺序是稳定的：工具定义一变动，模型侧 KV 缓存从第一个变化处失效（ADR-0016 §七）',
   )
@@ -863,11 +869,11 @@ test('工具表：按 id 提供服务端只读工具（含文档摘要）', () =
   assert.deepEqual(toolNamed(tools, 'struct.validate').parameters, {}, '校验当前文档不需要参数')
 })
 
-test('工具表：全部工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
+test('工具表：读工具不需要用户确认（impact=read 时不走确认闸门）', async () => {
   const harness = createHarness()
   harness.analysis.open(beamDocument())
 
-  // caller=agent 且没有 confirmed：若 impact 是 irreversible，runTool 会在闸门处拒绝。
+  // caller=agent 且没有 confirmed：read 工具必须直接执行；写工具的确认在下方单独断言。
   const outcome = await call(harness.tools, 'struct.run', {}, { callId: 'c1', caller: 'agent' })
   assert.equal(outcome.ok, true)
 })
@@ -3873,4 +3879,63 @@ test('struct.validate：没有打开文档时给出可操作错误，而不是"�
   if (outcome.ok) return
   assert.match(outcome.error, /没有打开的结构文档/u)
   assert.match(outcome.error, /struct\.open/u)
+})
+
+/* ─────────────────── 自动组合生成（B-10） ─────────────────── */
+
+/** 一个固定返回结果的组合生成器替身；生成逻辑本身的语义由 workbench 测试覆盖。 */
+function stubCombinationGenerator(
+  id: string,
+  produce: CombinationGeneration,
+): CombinationGeneratorSpec {
+  return {
+    id,
+    label: 'GB 50068 自动组合',
+    code: 'GB 50068-2018',
+    codeVersion: '2018',
+    generate: () => produce,
+  }
+}
+
+function generationOf(
+  overrides: Partial<CombinationGeneration> = {},
+): CombinationGeneration {
+  return { combinations: [], notes: [], problems: [], ...overrides }
+}
+
+test('struct.list_combination_generators：只读列出已登记生成器，空表说明缺插件', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+  const before = harness.analysis.document()
+
+  // 空表：不是"不需要组合"，而是没有装配提供生成器的规范插件。
+  const empty = await call(harness.tools, 'struct.list_combination_generators', {})
+  assert.equal(empty.ok, true, empty.ok ? '' : empty.error)
+  if (!empty.ok) return
+  const emptyValue = empty.value as Record<string, unknown>
+  assert.equal(emptyValue['count'], 0)
+  assert.deepEqual(emptyValue['generators'], [])
+  assert.match(String(emptyValue['note']), /没有登记任何自动组合生成器/)
+  assert.match(String(emptyValue['note']), /bio-plugin-norm-cn/)
+
+  harness.combinationGenerators.register(
+    stubCombinationGenerator('gb50068-auto', generationOf()),
+  )
+  // 生成器是活表：后登记后立刻可见（与 workbench 契约一致）。
+  const listed = await call(harness.tools, 'struct.list_combination_generators', {})
+  assert.equal(listed.ok, true, listed.ok ? '' : listed.error)
+  if (!listed.ok) return
+  const value = listed.value as Record<string, unknown>
+  assert.equal(value['count'], 1)
+  assert.deepEqual(value['generators'], [
+    {
+      id: 'gb50068-auto',
+      label: 'GB 50068 自动组合',
+      code: 'GB 50068-2018',
+      codeVersion: '2018',
+    },
+  ])
+  assert.match(String(value['note']), /已登记 1 个自动组合生成器/)
+  // 只读：文档不变。
+  assert.deepEqual(harness.analysis.document(), before)
 })

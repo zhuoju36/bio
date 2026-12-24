@@ -20,8 +20,13 @@
  * ## 这些工具都是 `impact: 'read'`
  *
  * 它们不改文档：`run` 是幂等重算（结果不入文档，ADR-0017 §一），
- * `check` 只读结果，`query_result` 只读状态，`validate` 只读文档自洽性。
+ * `check` 只读结果，`query_result` 只读状态，`validate` 只读文档自洽性，
+ * `list_combination_generators` 只读生成器注册表。
  * 因此**都不需要确认闸门**——确认只该为"用户拿不回来的操作"而弹（ADR-0016 §八）。
+ *
+ * 自动组合的**写入口不在本工具表**：它必须与宿主的 `DocumentSession` 共享撤销
+ * 历史（一次 undo 能撤回整套生成），而本包拿不到宿主会话；因此由宿主登记，
+ * 本包只提供只读的生成器清单。
  *
  * ## 一条刻意的取舍：不返回原始数组，但**分平动/转动**
  *
@@ -91,6 +96,7 @@ import type {
   CheckResult,
   CheckSummary,
   CaseResult,
+  CombinationGeneratorSpec,
   DocumentIssue,
   ElementLocalEndForces,
   EnvelopeCaseResult,
@@ -4431,6 +4437,74 @@ function validateTool(deps: StructToolDeps): ToolDescriptor {
   })
 }
 
+/* ────────────────── struct.list_combination_generators ────────────────── */
+
+/**
+ * 只读：已登记的自动组合生成器。
+ *
+ * 生成器由规范插件后装载、后登记，是**活表**（见 workbench 的
+ * `combinationGenerators()`）。没有这个读工具，调用方只能靠"故意传错 id 让报错
+ * 列出可用项"来发现 id——把错误路径当发现路径用。它不碰文档，因此是 `read`。
+ */
+function listCombinationGeneratorsTool(deps: StructToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.list_combination_generators',
+    impact: 'read',
+    description:
+      '列出当前 profile 已登记的自动组合生成器（id、显示名、规范与版本）。只读，' +
+      '不生成、不写文档。自动组合生成使用的 generatorId 必须取这里的 id；' +
+      '空表表示没有装配提供生成器的规范插件（如 @building-in-one/bio-plugin-norm-cn），' +
+      '不是"当前模型不需要组合"。',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          count: { type: 'number', integer: true, required: true, description: '已登记的生成器数量' },
+          generators: {
+            type: 'array',
+            required: true,
+            description: '已登记生成器（注册顺序）',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', required: true, description: '生成器 id，供自动组合生成使用' },
+                label: { type: 'string', required: true, description: '显示名' },
+                code: { type: 'string', required: true, description: '规范标识' },
+                codeVersion: { type: 'string', required: true, description: '规范版本/修订号' },
+              },
+            },
+          },
+          note: { type: 'string', required: true, description: '一句话结论；空表时说明缺什么插件' },
+        },
+      },
+      render: (_args, value) => {
+        const lines: string[] = [value.note]
+        for (const generator of value.generators) {
+          lines.push(`- ${generator.id}：${generator.label}（${generator.code} ${generator.codeVersion}）`)
+        }
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    execute() {
+      const generators: readonly CombinationGeneratorSpec[] = deps.analysis.combinationGenerators()
+      return {
+        count: generators.length,
+        generators: generators.map((generator) => ({
+          id: generator.id,
+          label: generator.label,
+          code: generator.code,
+          codeVersion: generator.codeVersion,
+        })),
+        note:
+          generators.length === 0
+            ? '当前 profile 没有登记任何自动组合生成器：请装配提供生成器的规范插件（如 @building-in-one/bio-plugin-norm-cn）。'
+            : `当前 profile 已登记 ${generators.length} 个自动组合生成器。`,
+      }
+    },
+  })
+}
+
 /* ────────────────────────────── 组装 ────────────────────────────── */
 
 /**
@@ -4452,5 +4526,6 @@ export function structTools(deps: StructToolDeps): readonly ToolDescriptor[] {
     capacityTool(deps),
     runStagedTool(deps),
     validateTool(deps),
+    listCombinationGeneratorsTool(deps),
   ]
 }
