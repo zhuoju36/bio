@@ -17,11 +17,18 @@
  *     为什么不能拿旧结果凑合；编排层拒绝的消息**原样透传**（并发、工况名拼错、
  *     未登记的验算 id 都已自带修法，改写只会丢信息）。
  *
- * ## 这些工具都是 `impact: 'read'`
+ * ## 影响面：读工具不需要确认，自动组合生成需要
  *
- * 它们不改文档：`run` 是幂等重算（结果不入文档，ADR-0017 §一），
- * `check` 只读结果，`query_result` 只读状态，`validate` 只读文档自洽性。
- * 因此**都不需要确认闸门**——确认只该为"用户拿不回来的操作"而弹（ADR-0016 §八）。
+ * 除 `struct.generate_combinations` 外都只读：`run` 是幂等重算（结果不入文档，
+ * ADR-0017 §一），`check` 只读结果，`query_result` 只读状态，`validate` 只读
+ * 文档自洽性，`list_combination_generators` 只读注册表——都**不需要确认闸门**。
+ *
+ * `struct.generate_combinations` 会新增文档里的荷载组合。它走 workbench 的一次
+ * 可撤销编辑，但**本包的工具表拿不到宿主的 `DocumentSession`**，这一步不会被
+ * 记成宿主的 `struct.undo`；若标 `reversible`，AI 运行时会自动应用，用户事后
+ * 没法从应用里撤回。因此按 ADR-0016 §八"用户拿不回来就要确认"，标为
+ * `irreversible` 走确认闸门：未确认时 `runTool` 拒绝且文档不变。等宿主把
+ * 生成动作接进自己的撤销栈后，才可以把它改回 `reversible`。
  *
  * ## 一条刻意的取舍：不返回原始数组，但**分平动/转动**
  *
@@ -91,6 +98,7 @@ import type {
   CheckResult,
   CheckSummary,
   CaseResult,
+  CombinationGeneratorSpec,
   DocumentIssue,
   ElementLocalEndForces,
   EnvelopeCaseResult,
@@ -99,6 +107,7 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
+  CombinationGenerationResult,
   StagedAnalysisRun,
   StagedStageResult,
   StructAnalysisService,
@@ -4431,6 +4440,182 @@ function validateTool(deps: StructToolDeps): ToolDescriptor {
   })
 }
 
+/* ────────────────── struct.list_combination_generators ────────────────── */
+
+/**
+ * 只读：已登记的自动组合生成器。
+ *
+ * 生成器由规范插件后装载、后登记，是**活表**（见 workbench 的
+ * `combinationGenerators()`）。没有这个读工具，调用方只能靠"故意传错 id 让报错
+ * 列出可用项"来发现 id——把错误路径当发现路径用。它不碰文档，因此是 `read`。
+ */
+function listCombinationGeneratorsTool(deps: StructToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.list_combination_generators',
+    impact: 'read',
+    description:
+      '列出当前 profile 已登记的自动组合生成器（id、显示名、规范与版本）。只读，' +
+      '不生成、不写文档。`struct.generate_combinations` 的 generatorId 必须取这里的 id；' +
+      '空表表示没有装配提供生成器的规范插件（如 @building-in-one/bio-plugin-norm-cn），' +
+      '不是"当前模型不需要组合"。',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          count: { type: 'number', integer: true, required: true, description: '已登记的生成器数量' },
+          generators: {
+            type: 'array',
+            required: true,
+            description: '已登记生成器（注册顺序）',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', required: true, description: '生成器 id，传给 struct.generate_combinations' },
+                label: { type: 'string', required: true, description: '显示名' },
+                code: { type: 'string', required: true, description: '规范标识' },
+                codeVersion: { type: 'string', required: true, description: '规范版本/修订号' },
+              },
+            },
+          },
+          note: { type: 'string', required: true, description: '一句话结论；空表时说明缺什么插件' },
+        },
+      },
+      render: (_args, value) => {
+        const lines: string[] = [value.note]
+        for (const generator of value.generators) {
+          lines.push(`- ${generator.id}：${generator.label}（${generator.code} ${generator.codeVersion}）`)
+        }
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    execute() {
+      const generators: readonly CombinationGeneratorSpec[] = deps.analysis.combinationGenerators()
+      return {
+        count: generators.length,
+        generators: generators.map((generator) => ({
+          id: generator.id,
+          label: generator.label,
+          code: generator.code,
+          codeVersion: generator.codeVersion,
+        })),
+        note:
+          generators.length === 0
+            ? '当前 profile 没有登记任何自动组合生成器：请装配提供生成器的规范插件（如 @building-in-one/bio-plugin-norm-cn）。'
+            : `当前 profile 已登记 ${generators.length} 个自动组合生成器。`,
+      }
+    },
+  })
+}
+
+/* ──────────────────── struct.generate_combinations ──────────────────── */
+
+/**
+ * 受控写操作：按规范自动生成荷载组合。
+ *
+ * **为什么标 `irreversible` 而不是 `reversible`**：写入本身走 workbench 的一次
+ * `edit()`，但本包拿不到宿主的 `DocumentSession`，这一步不会出现在宿主的
+ * `struct.undo` 里；标成可逆会让 AI 运行时自动应用、用户却撤不回来。确认闸门
+ * 是当前所有权下唯一能保证"不静默写"的手段（见文件头）。
+ *
+ * **不提供 dryRun**：workbench 没有不写入的预览入口，若在工具层复制一遍
+ * 生成/校验/重名过滤，就会造出第二份与写入不一致的规则。因此工具如实返回
+ * `added` / `skipped` / `notes`，并明确"写入即生效"——不假装能预览。
+ */
+function generateCombinationsTool(deps: StructToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.generate_combinations',
+    impact: 'irreversible',
+    description:
+      '用已登记的自动组合生成器（generatorId 见 struct.list_combination_generators）' +
+      '按规范生成荷载组合并**立即写入当前文档**。这是写操作：调用前必须由用户确认' +
+      '（未确认会被闸门拦下，文档不变）。**不支持 dryRun 预览**——写入即生效。' +
+      '生成器 problems 非空时整批拒绝、一条都不写；与已有组合或同批重名会跳过且不覆盖。' +
+      '返回 added（实际写入的组合名）/ skipped（跳过项与原因）/ notes（生成器的说明）；' +
+      '写入不会自动求解，已有结果会过期，需要用户重新 struct.run。' +
+      'generatorId 未登记会失败并列出可用 id。',
+    parameters: {
+      generatorId: {
+        type: 'string',
+        required: true,
+        description:
+          '自动组合生成器 id（先用 struct.list_combination_generators 查看已登记的 id，' +
+          '例如 gb50068-auto）；拼错会失败并列出可用 id',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          generatorId: { type: 'string', required: true, description: '本次使用的生成器 id' },
+          added: {
+            type: 'array',
+            required: true,
+            items: { type: 'string' },
+            description: '实际写入文档的组合名（按写入顺序）',
+          },
+          skipped: {
+            type: 'array',
+            required: true,
+            description: '生成器建议了但没有写入的组合及原因（重名等）；跳过不等于失败',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string', required: true, description: '被跳过的组合名' },
+                reason: { type: 'string', required: true, description: '为什么没写入' },
+              },
+            },
+          },
+          notes: {
+            type: 'array',
+            required: true,
+            items: { type: 'string' },
+            description: '生成器的说明（少了哪类组合、用了哪组系数）；原样转述',
+          },
+          resultStale: {
+            type: 'boolean',
+            required: true,
+            description: '写入后求解结果是否已过期；没有结果时为 false',
+          },
+          note: { type: 'string', required: true, description: '一句话结论（写了多少条 / 为什么没写）' },
+        },
+      },
+      render: (_args, value) => {
+        const lines: string[] = [value.note]
+        if (value.added.length > 0) {
+          lines.push(`- 已写入：${value.added.join('、')}`)
+        }
+        for (const item of value.skipped) {
+          lines.push(`- 跳过「${item.name}」：${item.reason}`)
+        }
+        for (const item of value.notes) {
+          lines.push(`- 说明：${item}`)
+        }
+        if (value.resultStale) {
+          lines.push('- 旧求解结果已因本次写入而过期；需要用户重新求解后再读结果/验算。')
+        }
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    execute(args) {
+      const generatorId = args.generatorId
+      const result: CombinationGenerationResult = deps.analysis.generateCombinations(generatorId)
+      const resultStale = deps.analysis.stale
+      const added = [...result.added]
+      const skipped = result.skipped.map((item) => ({ name: item.name, reason: item.reason }))
+      const notes = [...result.notes]
+      const skippedNote = skipped.length === 0 ? '' : `，跳过 ${skipped.length} 条（见 skipped）`
+      const note =
+        added.length > 0
+          ? `生成器「${generatorId}」已写入 ${added.length} 条荷载组合${skippedNote}。` +
+            '写入不会自动求解；' +
+            (resultStale ? '旧结果已过期，需要用户重新求解。' : '当前没有可复用的有效结果。')
+          : `生成器「${generatorId}」没有写入任何组合${skippedNote}；文档未改变，原因见 skipped / notes。`
+      return { generatorId, added, skipped, notes, resultStale, note }
+    },
+  })
+}
+
 /* ────────────────────────────── 组装 ────────────────────────────── */
 
 /**
@@ -4452,5 +4637,7 @@ export function structTools(deps: StructToolDeps): readonly ToolDescriptor[] {
     capacityTool(deps),
     runStagedTool(deps),
     validateTool(deps),
+    listCombinationGeneratorsTool(deps),
+    generateCombinationsTool(deps),
   ]
 }

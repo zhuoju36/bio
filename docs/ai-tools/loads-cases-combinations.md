@@ -1,6 +1,6 @@
 # 荷载、工况与组合：方向、单位与温度 α 缺省链
 
-> 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。
+> 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，或按已登记的规范生成器自动生成组合；删除仍被引用的对象会被拒绝。
 
 ## 1. 三层对象
 
@@ -135,7 +135,17 @@
   `linear-add` 引用非线性 / 时程工况是 error（要用 `continuesFrom` 串联）；`srss` 只对模态 / 反应谱有意义。
 - 组合按名字识别，允许改名（旧结果按名字失效）；没有别的实体引用组合，因此删除无引用守卫。
 
-### 6.4 共同约定
+### 6.4 自动生成组合（`struct.list_combination_generators` / `struct.generate_combinations`）
+
+- 先 `struct.list_combination_generators` 拿已登记的生成器 id（例如 `gb50068-auto`）；空表说明当前 profile 没有装配提供生成器的规范插件（如 `bio-plugin-norm-cn`），不是“当前模型不需要组合”。
+- `struct.generate_combinations { generatorId }` 调用工作台的自动组合生成：按该生成器的规范**生成并立即写入**当前文档的荷载组合。
+- **不支持 dryRun 预览**：工作台没有不写入的预览入口，工具也不会复制一套生成/校验规则去“假装预览”。调用即写入，返回 `added`（实际写入的组合名）/ `skipped`（跳过项与原因）/ `notes`（生成器说明，原样转述）。
+- **是写操作，需要用户确认**：`struct.generate_combinations` 标为 `irreversible`（这一步不在宿主 `struct.undo` 里），AI 面板不会自动应用；未确认的调用会被确认闸门拦下且文档不变。
+- 生成器 `problems` 非空（例如“没有任何恒载样式”）→ **整批拒绝、一条都不写**，错误原样列出全部原因；与已有组合同名、或同一批内重名 → 跳过（`skipped`）不覆盖，跳过不等于失败。
+- 写入不会自动求解；已有结果会过期，先请用户重新求解，再用 `struct.query_result` / `struct.check` 读结果。
+- 生成器只产出文档层荷载组合；`gb50068-auto` 当前不含抗震组合与包络，缺口会写在 `notes` 里，不要把它当作设计包络的全部。
+
+### 6.5 共同约定
 
 - 每次写**恰好记 1 步历史**（失败 / 无变化不记），应用内 Ctrl+Z 与 `struct.undo` 共用同一份历史。
 - 写后旧求解结果过期；要读结果/验算前先请用户点击求解。
@@ -161,4 +171,4 @@
 
 ## 相关工具（真实名）
 
-`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.list_response_spectra`、`struct.add_response_spectrum`、`struct.update_response_spectrum`、`struct.delete_response_spectrum`、`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.update_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.query_result`、`struct.check`
+`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.list_response_spectra`、`struct.add_response_spectrum`、`struct.update_response_spectrum`、`struct.delete_response_spectrum`、`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.update_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.list_combination_generators`、`struct.generate_combinations`、`struct.query_result`、`struct.check`
