@@ -15,7 +15,7 @@
  * 荷载样式  [恒载样式 ×1.0] [+ 添加]
  * 初始条件  (•) 从零开始  ( ) 继承认工况 [— ▾]
  * ── 类型参数（随类型切换）──
- * 模态：阶数 / 质量源 / 方法    屈曲：阶数 / 参考工况
+ * 模态：阶数 / 质量源 / 方法 / 收敛参数    屈曲：阶数 / 参考工况
  * 时程：线性性 / 方法 / dt / steps       非线性：步数 / 容差 / 迭代 / 加载 / 策略
  * 反应谱：模态工况 / 组合 / 阻尼 / 谱点列
  * 施工阶段：阶段序列（JSON）
@@ -90,6 +90,10 @@ export const CASE_DIALOG_ID = 'struct-workbench.case'
 
 /** 与 `document.ts` 的 `MAX_MODAL_COUNT` 同值：界面提示用，服务端才是权威。 */
 export const MAX_MODAL_COUNT = 200
+
+/** B-06 模态收敛参数的界面提示上限（与 document.ts 的常量同值）。 */
+export const MAX_MODAL_ITER = 10_000
+export const MAX_MODAL_SUBSPACE_EXTRA = 1_000
 
 /** 工况类型（顺序与 `CASE_TYPES` 一致）。未实现类型**可见但禁用**。 */
 export const CASE_TYPE_OPTIONS = Object.freeze([
@@ -235,6 +239,10 @@ function blankParams() {
     /** 旧文档的 legacy 值（'dead' | 'dead+live'）：只在打开旧文档时回填。 */
     legacyMassSource: '',
     method: 'eigen',
+    /** B-06 模态收敛参数；空串 = 使用内核默认（不写 spec 字段）。 */
+    modalTolerance: '',
+    modalMaxIter: '',
+    modalSubspaceExtra: '',
     referenceCase: '',
     linearity: 'linear',
     thMethod: 'direct',
@@ -704,6 +712,9 @@ export function draftFromCase(loadCase) {
     legacyMassSource:
       typeof spec.massSource === 'string' ? spec.massSource : defaults.legacyMassSource,
     method: typeof spec.method === 'string' ? spec.method : defaults.method,
+    modalTolerance: textOf(spec.tolerance, ''),
+    modalMaxIter: textOf(spec.maxIter, ''),
+    modalSubspaceExtra: textOf(spec.subspaceExtra, ''),
     referenceCase: typeof spec.referenceCase === 'string' ? spec.referenceCase : '',
     linearity: typeof spec.linearity === 'string' ? spec.linearity : defaults.linearity,
     thMethod: typeof spec.method === 'string' ? spec.method : defaults.thMethod,
@@ -797,6 +808,13 @@ function positiveIntegerFromText(text) {
   const value = numberFromText(text)
   if (value === undefined) return undefined
   return Number.isInteger(value) && value >= 1 ? value : undefined
+}
+
+/** 非负整数解析；非法返回 `undefined`。 */
+function nonNegativeIntegerFromText(text) {
+  const value = numberFromText(text)
+  if (value === undefined) return undefined
+  return Number.isInteger(value) && value >= 0 ? value : undefined
 }
 
 /** 解析谱点列文本；返回 `{ points }` 或 `{ error }`。 */
@@ -1349,6 +1367,36 @@ function massSourceSpecFields(params) {
   return {}
 }
 
+/** B-06：模态收敛三项 → spec 的可选字段（留空 = 不写，使用内核默认）。 */
+function modalConvergenceFields(params) {
+  const fields = {}
+  const toleranceText = String(params?.modalTolerance ?? '').trim()
+  if (toleranceText !== '') {
+    const tolerance = numberFromText(toleranceText)
+    if (tolerance === undefined || !(tolerance > 0)) {
+      throw new Error('buildCaseDefinition：模态收敛容差非法，调用方必须先跑 caseDraftErrors。')
+    }
+    fields.tolerance = tolerance
+  }
+  const maxIterText = String(params?.modalMaxIter ?? '').trim()
+  if (maxIterText !== '') {
+    const maxIter = positiveIntegerFromText(maxIterText)
+    if (maxIter === undefined || maxIter > MAX_MODAL_ITER) {
+      throw new Error('buildCaseDefinition：模态最大迭代次数非法，调用方必须先跑 caseDraftErrors。')
+    }
+    fields.maxIter = maxIter
+  }
+  const subspaceExtraText = String(params?.modalSubspaceExtra ?? '').trim()
+  if (subspaceExtraText !== '') {
+    const extra = nonNegativeIntegerFromText(subspaceExtraText)
+    if (extra === undefined || extra > MAX_MODAL_SUBSPACE_EXTRA) {
+      throw new Error('buildCaseDefinition：模态子空间额外维数非法，调用方必须先跑 caseDraftErrors。')
+    }
+    fields.subspaceExtra = extra
+  }
+  return fields
+}
+
 /** 按类型构造 spec；同类型编辑时把本窗口不编辑的字段原样带回。 */
 function specFromDraft(draft, document) {
   const params = draft.params ?? blankParams()
@@ -1397,9 +1445,7 @@ function specFromDraft(draft, document) {
         numModes,
         ...massSourceFields,
         method: params.method === 'ritz' ? 'ritz' : 'eigen',
-        // B-06：模态收敛参数当前不在对话框里编辑；保存时原样带回，
-        // 否则 update 的整体替换会把用户通过文档 / AI 工具写好的三项静默丢掉。
-        ...preserve(['tolerance', 'maxIter', 'subspaceExtra']),
+        ...modalConvergenceFields(params),
       }
     }
     case 'buckling': {
@@ -1751,6 +1797,32 @@ export function caseDraftErrors(draft, document, options = {}) {
         push('spec.numModes', t('workbench.case.spec.num-modes'))
       } else if (modes > MAX_MODAL_COUNT) {
         push('spec.numModes', t('workbench.case.spec.num-modes-max', { max: MAX_MODAL_COUNT }))
+      }
+      const toleranceText = String(params.modalTolerance ?? '').trim()
+      if (toleranceText !== '') {
+        const tolerance = numberFromText(toleranceText)
+        if (tolerance === undefined || !(tolerance > 0)) {
+          push('spec.tolerance', t('workbench.case.spec.modal-tolerance'))
+        }
+      }
+      const maxIterText = String(params.modalMaxIter ?? '').trim()
+      if (maxIterText !== '') {
+        const maxIter = positiveIntegerFromText(maxIterText)
+        if (maxIter === undefined || maxIter > MAX_MODAL_ITER) {
+          push('spec.maxIter', t('workbench.case.spec.modal-max-iter', { max: MAX_MODAL_ITER }))
+        }
+      }
+      const subspaceExtraText = String(params.modalSubspaceExtra ?? '').trim()
+      if (subspaceExtraText !== '') {
+        const extra = nonNegativeIntegerFromText(subspaceExtraText)
+        if (extra === undefined || extra > MAX_MODAL_SUBSPACE_EXTRA) {
+          push(
+            'spec.subspaceExtra',
+            t('workbench.case.spec.modal-subspace-extra', {
+              max: MAX_MODAL_SUBSPACE_EXTRA,
+            }),
+          )
+        }
       }
       validateMassSourceSelection(params, document, push)
       break
@@ -2650,14 +2722,15 @@ export function openCaseDialog(api, options = {}) {
     const paramKey = (field) => field.replace(/^spec\./, '')
     const classNameOf = (field) => `case-param-${field.replace(/[^a-z0-9]+/gi, '-')}`
 
-    const addNumber = (field, label, value, unit) => {
+    const addNumber = (field, label, value, unit, paramKeyOverride) => {
+      const key = paramKeyOverride ?? paramKey(field)
       const input = kit.number({ className: classNameOf(field), value })
       bindInvalid(field, input)
       input.native.addEventListener('input', () => {
-        draft.params[paramKey(field)] = input.value
+        draft.params[key] = input.value
         refresh()
       })
-      paramControls[paramKey(field)] = input
+      paramControls[key] = input
       const row = kit.field({ label, row: true, control: input, unit, className: 'case-param-row' })
       add(row.element)
       return input
@@ -3195,7 +3268,33 @@ export function openCaseDialog(api, options = {}) {
           MODAL_METHOD_OPTIONS,
           draft.params.method,
         )
-        paramsNote.textContent = t('workbench.case.dialog.modal-note') + ' ' + t('workbench.case.mass.note')
+        addNumber(
+          'spec.tolerance',
+          t('workbench.case.dialog.modal-tolerance'),
+          draft.params.modalTolerance,
+          undefined,
+          'modalTolerance',
+        )
+        addNumber(
+          'spec.maxIter',
+          t('workbench.case.dialog.modal-max-iter'),
+          draft.params.modalMaxIter,
+          undefined,
+          'modalMaxIter',
+        )
+        addNumber(
+          'spec.subspaceExtra',
+          t('workbench.case.dialog.modal-subspace-extra'),
+          draft.params.modalSubspaceExtra,
+          undefined,
+          'modalSubspaceExtra',
+        )
+        paramsNote.textContent =
+          t('workbench.case.dialog.modal-note') +
+          ' ' +
+          t('workbench.case.mass.note') +
+          ' ' +
+          t('workbench.case.dialog.modal-convergence-note')
         break
       case 'buckling':
         addNumber(
