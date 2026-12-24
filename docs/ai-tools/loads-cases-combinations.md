@@ -135,6 +135,21 @@
   `linear-add` 引用非线性 / 时程工况是 error（要用 `continuesFrom` 串联）；`srss` 只对模态 / 反应谱有意义。
 - 组合按名字识别，允许改名（旧结果按名字失效）；没有别的实体引用组合，因此删除无引用守卫。
 
+### 6.3.1 按规范生成组合（`struct.generate_combinations`）
+
+- `struct.generate_combinations { generatorId }` 用**已登记的组合生成器**按当前文档批量生成并写入组合；
+  生成器由规范插件提供（例如装配 `bio-plugin-norm-cn` 后的 `gb50068-auto`），本工具不内置任何规范系数。
+  生成器 id 先用工具包里的只读生成器列表工具确认（该列表不写文档）。
+- 生成器只读文档里的荷载样式 / 工况，**不触发求解**；与文档已有组合同名的跳过不覆盖；生成器返回
+  `problems`（例如缺恒载样式）时**整批拒绝、一条都不写**，错误原文会列出原因与修法。
+- 整个生成是**一次可撤销编辑**：成功恰好记 1 步历史（`recorded:true`、`canUndo:true`），一次 `struct.undo`
+  即可把本次新增的组合全部撤回；没有新增（全被跳过）时不记历史。
+- 返回 `added`（实际写入的组合名，按写入顺序）、`skipped`（跳过项与原因）、`notes`（生成器说明）、
+  `staleBefore` / `resultStale`（写入前 / 写入后结果是否过期）。`staleBefore:true` 表示结果在本次写入前
+  就已过期，不要把它归因于本次写入；写入后若结果过期，读结果 / 验算前请用户重新求解。
+- 写入前先确认当前文档已有该生成器需要的荷载（如恒载样式、对应工况）；生成器缺输入时会整批拒绝，
+  不会生成半套组合。
+
 ### 6.4 共同约定
 
 - 每次写**恰好记 1 步历史**（失败 / 无变化不记），应用内 Ctrl+Z 与 `struct.undo` 共用同一份历史。
@@ -161,4 +176,4 @@
 
 ## 相关工具（真实名）
 
-`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.list_response_spectra`、`struct.add_response_spectrum`、`struct.update_response_spectrum`、`struct.delete_response_spectrum`、`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.update_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.query_result`、`struct.check`
+`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.generate_combinations`、`struct.list_response_spectra`、`struct.add_response_spectrum`、`struct.update_response_spectrum`、`struct.delete_response_spectrum`、`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.update_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.query_result`、`struct.check`

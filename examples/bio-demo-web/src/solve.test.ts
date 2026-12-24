@@ -29,7 +29,7 @@ import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
 import { summarizeMemberForcesAcrossCases } from '@building-in-one/bio-plugin-struct-workbench/client/tables.js'
 
 import { buildWorkspace } from './model.ts'
-import { solveRequest } from './solve.ts'
+import { prepareSolveRequest, solveRequest } from './solve.ts'
 import type { SerializedCaseOutcome, SerializedCaseResult } from './serialized-result.ts'
 import {
   FEMRS_PATH,
@@ -612,6 +612,24 @@ test(
 )
 
 /* ────────────────── P3：「运行选中工况」直通编排层 ────────────────── */
+
+test('prepareSolveRequest：不存在的 caseName 在写流头之前就失败（B-12②）', () => {
+  const service = fakeAnalysisService()
+  const document = buildWorkspace('portal-frame').document
+  // 存在：放行并原样记录 caseName。
+  const prepared = prepareSolveRequest(service, { document, caseName: '恒载' })
+  assert.equal(prepared.caseName, '恒载')
+  // 不存在：纯参数校验失败，消息列出可用工况（HTTP 层据此回 4xx + case-not-found）。
+  assert.throws(
+    () => prepareSolveRequest(service, { document, caseName: '不存在的工况' }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /不存在，无法只解该工况/)
+      assert.match(error.message, /恒载/)
+      return true
+    },
+  )
+})
 
 test('求解：请求里的 caseName 原样传给编排层的 run({ caseName })', async () => {
   const runOptions: unknown[] = []

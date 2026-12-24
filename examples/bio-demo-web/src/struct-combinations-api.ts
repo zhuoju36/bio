@@ -1,0 +1,170 @@
+/**
+ * 自动组合生成 / 组合补算的 REST 判定（B-10 / B-03）。
+ *
+ * HTTP 层只做请求体解析与响应帧；"生成器存不存在、参数对不对、错误码是什么"
+ * 在这里判定，便于用 Node 测试钉住（不启动服务）。
+ *
+ * 端点：
+ *  - `POST /api/struct/combinations/generate` `{ generatorId, dryRun? }`
+ *    → 200 `{ ok, generatorId, dryRun, added, skipped, notes }`；
+ *  - `POST /api/struct/combinations/recompute` `{}`
+ *    → 200 `{ ok, added, skipped, changed, runSummary }`。
+ */
+
+import type {
+  AnalysisRun,
+  CombinationGenerationResult,
+  CombinationRecomputeResult,
+  StructAnalysisService,
+  RunSummary,
+} from '@building-in-one/bio-plugin-struct-workbench'
+
+/** 一次端点判定的结果（HTTP 状态 + 响应体，可选携带需落盘的结果）。 */
+export interface CombinationEndpointResult {
+  readonly status: number
+  readonly body: unknown
+  /** 结果缓存有变化时需要调用方落盘（当前只有补算组合会给出）。 */
+  readonly persistRun?: AnalysisRun
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message
+  try {
+    return String(error)
+  } catch {
+    return '未知错误'
+  }
+}
+
+function errorBody(code: string, message: string, field?: string): unknown {
+  return {
+    error: {
+      code,
+      message,
+      ...(field === undefined ? {} : { field }),
+    },
+  }
+}
+
+/**
+ * 解析 `POST /api/struct/combinations/generate`。
+ *
+ * `dryRun` 缺省 false；只接受布尔值（`"true"` 字符串不猜）。
+ * 生成器 id 未登记时返回 404 + 可用列表——比让它跑到 workbench 里再抛一个
+ * 无码错误更可操作。
+ */
+export function combinationGenerateRequest(
+  service: Pick<StructAnalysisService, 'generateCombinations' | 'combinationGenerators'>,
+  payload: unknown,
+): CombinationEndpointResult {
+  if (!isRecord(payload)) {
+    return {
+      status: 400,
+      body: errorBody('invalid-request', '请求体必须是 JSON 对象：{"generatorId":"gb50068-auto","dryRun":true}。', 'body'),
+    }
+  }
+  const generatorId = payload['generatorId']
+  if (typeof generatorId !== 'string' || generatorId.trim() === '') {
+    return {
+      status: 400,
+      body: errorBody(
+        'invalid-request',
+        '缺少 generatorId：需要 {"generatorId":"gb50068-auto"}（可用生成器见 GET /api/tools 之外的本页响应/工作台组合生成器表）。',
+        'generatorId',
+      ),
+    }
+  }
+  const dryRun = payload['dryRun']
+  if (dryRun !== undefined && typeof dryRun !== 'boolean') {
+    return {
+      status: 400,
+      body: errorBody('invalid-request', `dryRun 必须是布尔值，实际 ${JSON.stringify(dryRun)}。`, 'dryRun'),
+    }
+  }
+  const available = service.combinationGenerators().map((spec) => spec.id)
+  if (!available.includes(generatorId)) {
+    return {
+      status: 404,
+      body: errorBody(
+        'combination-generator-not-found',
+        `没有 id 为 ${JSON.stringify(generatorId)} 的组合生成器；当前 profile 已登记：` +
+          `${available.length === 0 ? '（无，请装配规范插件，如 bio-plugin-norm-cn）' : available.join('、')}。`,
+        'generatorId',
+      ),
+    }
+  }
+  let generated: CombinationGenerationResult
+  try {
+    generated = service.generateCombinations(generatorId, { dryRun: dryRun === true })
+  } catch (error) {
+    return {
+      status: 422,
+      body: errorBody('combination-generation-failed', messageOf(error)),
+    }
+  }
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      generatorId,
+      dryRun: dryRun === true,
+      added: generated.added,
+      skipped: generated.skipped,
+      notes: generated.notes,
+    },
+  }
+}
+
+/** 组合补算结果 → 响应体（也供测试直接断言）。 */
+export function combinationRecomputeBody(result: CombinationRecomputeResult): {
+  readonly added: readonly string[]
+  readonly skipped: CombinationRecomputeResult['skipped']
+  readonly changed: boolean
+  readonly runSummary?: RunSummary
+} {
+  return {
+    added: result.added,
+    skipped: result.skipped,
+    changed: result.changed,
+    ...(result.run.runSummary === undefined ? {} : { runSummary: result.run.runSummary }),
+  }
+}
+
+/**
+ * `POST /api/struct/combinations/recompute`。
+ *
+ * 服务端 `adoptRun` 已在每次局部求解后自动补算；本端点供脚本 / UI 显式重算
+ * （例如老结果没有组合、或想确认状态）。没有结果 / 结果过期是**状态问题**
+ * 而不是请求格式错误，用 409 + 可操作说明。
+ */
+export function combinationRecomputeRequest(
+  service: Pick<StructAnalysisService, 'recomputeCombinations'>,
+): CombinationEndpointResult {
+  if (typeof service.recomputeCombinations !== 'function') {
+    return {
+      status: 503,
+      body: errorBody(
+        'capability-missing',
+        '当前结构工作台没有组合补算能力（recomputeCombinations 不存在）；请升级工作台插件。',
+      ),
+    }
+  }
+  let result: CombinationRecomputeResult
+  try {
+    result = service.recomputeCombinations()
+  } catch (error) {
+    return {
+      status: 409,
+      body: errorBody('result-unavailable', messageOf(error)),
+    }
+  }
+  return {
+    status: 200,
+    body: { ok: true, ...combinationRecomputeBody(result) },
+    ...(result.changed ? { persistRun: result.run } : {}),
+  }
+}

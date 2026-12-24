@@ -1605,6 +1605,142 @@ function deleteCombinationTool(deps: StructDefinitionToolDeps): ToolDescriptor {
   })
 }
 
+/**
+ * 按规范插件的生成器自动生成荷载组合（B-10 宿主写工具）。
+ *
+ * 为什么放在宿主而不是 `bio-plugin-struct-tools`：生成组合是**文档写操作**，
+ * 必须与界面撤销/重做共享 `DocumentSession` 历史（每次成功写入恰好 +1 步，
+ * 失败 / 无变化不记）。工具包里只能标 `irreversible` 或丢掉历史，前者会被
+ * AI 面板的安全闸门拒绝、后者让用户无法撤销一次批量建模。因此与
+ * `struct.add_combination` 一样落在宿主，复用 `runEdit`。
+ *
+ * 生成器本身是纯函数（只读文档、不写），由规范插件登记进
+ * `structCombinationGenerators`；本工具不实现任何规范系数。
+ */
+function generateCombinationsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.generate_combinations',
+    impact: 'reversible',
+    description:
+      '用已登记的组合生成器（规范插件提供，如 gb50068-auto）按当前文档自动生成**荷载组合**并写入' +
+      '（一次可撤销编辑：整个生成只占 1 步历史）。生成器只读文档里的荷载样式 / 工况，' +
+      '不触发求解；与文档已有组合同名的跳过不覆盖；生成器返回 problems 时整批拒绝、一条都不写。' +
+      '返回新增 / 跳过 / 说明；生成器列表用只读工具 struct.list_combination_generators 查。' +
+      '成功恰好记 1 步历史；没有新增时不记历史。',
+    parameters: {
+      generatorId: {
+        type: 'string',
+        required: true,
+        description:
+          '组合生成器 id（例如 gb50068-auto）；先用 struct.list_combination_generators 查当前 profile 可用 id',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          generatorId: { type: 'string', required: true, description: '实际使用的生成器 id' },
+          added: {
+            type: 'array',
+            required: true,
+            items: { type: 'string' },
+            description: '本次写入的组合名（按写入顺序）',
+          },
+          skipped: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string', required: true },
+                reason: { type: 'string', required: true },
+              },
+            },
+            description: '被跳过（未写入）的组合及原因（重名等）',
+          },
+          notes: {
+            type: 'array',
+            required: true,
+            items: { type: 'string' },
+            description: '生成器返回的说明（缺什么、用了哪组系数）',
+          },
+          recorded: {
+            type: 'boolean',
+            required: true,
+            description: '本次是否真的记了一步历史（无变化 / 失败时为 false）',
+          },
+          canUndo: {
+            type: 'boolean',
+            required: true,
+            description: '现在是否可撤销（应用内 Ctrl+Z 与 struct.undo 共用同一份历史）',
+          },
+          staleBefore: {
+            type: 'boolean',
+            required: true,
+            description: '写入前求解结果是否已过期（用于区分"本来就过期"与"因本次写入过期"）',
+          },
+          resultStale: {
+            type: 'boolean',
+            required: true,
+            description: '写入后求解结果是否已过期（过期需重新 struct.run）',
+          },
+          note: { type: 'string', required: true, description: '一句话结论' },
+        },
+      },
+      render: (_args, value) => [
+        { type: 'text', text: `生成荷载组合（${String(value.generatorId)}）；${String(value.note)}` },
+      ],
+    },
+    execute(args) {
+      // 写入前先记一次，文案才能区分"本来就过期"与"因本次写入而过期"。
+      const staleBefore = resultStaleOf(requireAnalysis(deps))
+      const { value, recorded, session } = runEdit(
+        deps,
+        `生成荷载组合（${args.generatorId}）`,
+        (analysis) => {
+          try {
+            const generated = analysis.generateCombinations(args.generatorId)
+            return { ok: true as const, generated }
+          } catch (error) {
+            return {
+              ok: false as const,
+              message: error instanceof Error ? error.message : String(error),
+            }
+          }
+        },
+        (outcome) => (outcome.ok ? '' : outcome.message),
+      )
+      if (!value.ok) throw new ToolDomainError(value.message)
+      const generated = value.generated
+      const staleAfter = resultStaleOf(requireAnalysis(deps))
+      const addedText =
+        generated.added.length === 0
+          ? `没有生成新组合（${generated.skipped.length} 条被跳过）`
+          : `已生成 ${generated.added.length} 条荷载组合：${generated.added.join('、')}` +
+            (generated.skipped.length === 0 ? '' : `；跳过 ${generated.skipped.length} 条`)
+      const historyText = recorded
+        ? `；已记 1 步历史（可撤销${session.historyState().undoLabel === undefined ? '' : `：${session.historyState().undoLabel}`}）`
+        : '；文档没有变化，未记历史'
+      const staleText = staleBefore
+        ? '；写入前结果已过期（本次写入未使其恢复），需要重新 struct.run'
+        : staleAfter
+          ? '；旧结果已因本次写入而过期，需要重新 struct.run'
+          : ''
+      return {
+        generatorId: args.generatorId,
+        added: generated.added,
+        skipped: generated.skipped,
+        notes: generated.notes,
+        recorded,
+        canUndo: session.historyState().canUndo,
+        staleBefore,
+        resultStale: staleAfter,
+        note: `${addedText}${historyText}${staleText}`,
+      }
+    },
+  })
+}
+
 /* ────────────────────────────── 只读清单 ────────────────────────────── */
 
 /**
@@ -2002,6 +2138,7 @@ export function structDefinitionTools(
     addCombinationTool(deps),
     updateCombinationTool(deps),
     deleteCombinationTool(deps),
+    generateCombinationsTool(deps),
     ...structResponseSpectrumTools(deps),
   ]
 }
@@ -2024,6 +2161,7 @@ export const STRUCT_DEFINITION_TOOL_NAMES = [
   'struct.add_combination',
   'struct.update_combination',
   'struct.delete_combination',
+  'struct.generate_combinations',
   'struct.list_response_spectra',
   'struct.add_response_spectrum',
   'struct.update_response_spectrum',

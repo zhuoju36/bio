@@ -233,7 +233,7 @@ test('打开：清空 → 取完整文档 → editable 打开 → 重读快照�
   const status = log.statuses[log.statuses.length - 1]
   assert.ok(status !== undefined)
   assert.match(status, /派生 default\/v31/)
-  assert.match(status, /求解 24 ms/)
+  assert.match(status, /已求解（结果最新，耗时 24 ms）/)
   assert.match(status, /⚠ 0 个提示/)
   assert.doesNotMatch(status, /只能编辑/)
   // 成功时不应有错误通知；横幅被清空（null）。
@@ -607,7 +607,7 @@ test('状态文案：派生指纹 / 求解耗时 / 提示数 / 只能编辑 / �
       fingerprint: 'default/v31',
       run: { elapsedMs: 70, derivedFingerprint: 'default/v31' },
     }),
-    '派生 default/v31 · 求解 70 ms · ⚠ 0 个提示',
+    '派生 default/v31 · 已求解（结果最新，耗时 70 ms） · ⚠ 0 个提示',
   )
 
   assert.equal(
@@ -632,7 +632,7 @@ test('状态文案：派生指纹 / 求解耗时 / 提示数 / 只能编辑 / �
       fingerprint: undefined,
       run: { elapsedMs: 2, derivedFingerprint: 'default/v26' },
     }),
-    /^派生 default\/v26 · 求解 2 ms · ⚠ 1 个提示$/,
+    /^派生 default\/v26 · 已求解（结果最新，耗时 2 ms） · ⚠ 1 个提示$/,
   )
 
   // 读不到问题清单 ≠ 没有问题：显示"提示未知"，不显示"0 个提示"。
@@ -658,6 +658,47 @@ test('状态文案：派生指纹 / 求解耗时 / 提示数 / 只能编辑 / �
       run: undefined,
     }),
     /^结构工作台：未打开文档（快照尚未载入）$/,
+  )
+})
+
+test('状态文案：部分完成（有失败工况 / 缺失组合）与已求解三态可区分（B-07）', () => {
+  const partial = describeWorkbenchStatus({
+    hasDocument: true,
+    documentError: null,
+    analysisBlocked: false,
+    issues: [],
+    fingerprint: 'default/v31',
+    run: {
+      elapsedMs: 70,
+      derivedFingerprint: 'default/v31',
+      complete: false,
+      runSummary: {
+        totalCases: 3,
+        solvedCases: 1,
+        failedCases: 1,
+        notRunCases: 1,
+        skippedCombinations: 2,
+        complete: false,
+      },
+    },
+  })
+  assert.match(partial, /部分完成/)
+  assert.match(partial, /失败 1 个工况/)
+  assert.match(partial, /未解 1 个工况/)
+  assert.match(partial, /缺 2 个组合/)
+  assert.doesNotMatch(partial, /已求解（结果最新/)
+
+  // 旧结果没有 complete 字段时按"已求解"处理，不把读不到误报成不完整。
+  assert.match(
+    describeWorkbenchStatus({
+      hasDocument: true,
+      documentError: null,
+      analysisBlocked: false,
+      issues: [],
+      fingerprint: 'default/v31',
+      run: { elapsedMs: 5, derivedFingerprint: 'default/v31' },
+    }),
+    /已求解（结果最新/,
   )
 })
 
@@ -779,7 +820,7 @@ test('状态读取：真实 StructSnapshot 形状能被读出文档/结果/问�
   assert.equal(reading.analysisBlocked, false)
   assert.equal(reading.fingerprint, 'default/v31')
   assert.equal(reading.issues?.length, 0)
-  assert.equal(describeWorkbenchStatus(reading), '派生 default/v31 · 求解 70 ms · ⚠ 0 个提示')
+  assert.equal(describeWorkbenchStatus(reading), '派生 default/v31 · 已求解（结果最新，耗时 70 ms） · ⚠ 0 个提示')
 })
 
 
@@ -798,14 +839,14 @@ test('状态栏文案：切到英文后派生/耗时/提示数/只能编辑都�
   try {
     assert.equal(
       describeWorkbenchStatus(reading),
-      'Edit only · Derived default/v31 · Solved in 70 ms · ⚠ 0 issues',
+      'Edit only · Derived default/v31 · Solved (up to date, 70 ms) · ⚠ 0 issues',
     )
   } finally {
     setLocale('zh-CN')
   }
   assert.equal(
     describeWorkbenchStatus(reading),
-    '只能编辑 · 派生 default/v31 · 求解 70 ms · ⚠ 0 个提示',
+    '只能编辑 · 派生 default/v31 · 已求解（结果最新，耗时 70 ms） · ⚠ 0 个提示',
   )
 })
 

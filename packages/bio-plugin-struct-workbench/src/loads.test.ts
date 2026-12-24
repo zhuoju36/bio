@@ -781,7 +781,7 @@ test('样式信封：名称 / 自重系数 / loads 形状都带 field', () => {
     assert.match(badLoads.error.message, /loads 必须是数组/)
   }
 
-  const badAction = patternRequest(service, { action: 'delete', patternId: 10 })
+  const badAction = patternRequest(service, { action: 'purge', patternId: 10 })
   assert.equal(badAction.ok, false)
   if (!badAction.ok) {
     assert.equal(badAction.error.field, 'action')
@@ -798,6 +798,44 @@ test('样式信封：名称 / 自重系数 / loads 形状都带 field', () => {
     assert.equal(missingPattern.error.code, 'pattern-missing')
     assert.equal(missingPattern.error.field, 'patternId')
   }
+})
+
+test('样式 / 工况 / 组合端点兼容 delete 动作别名与 id/name 主键别名（B-12③）', () => {
+  const service = createService()
+  // 主键别名：pattern 用 id（而不是 patternId）；动作别名 delete→remove。
+  // 恒载样式仍被工况引用，所以先走 update（用 name 定位）再删。
+  const updated = patternRequest(service, {
+    action: 'update',
+    name: '恒载',
+    pattern: { name: '恒载', kind: 'dead', loads: [] },
+  })
+  assert.deepEqual(updated, { ok: true, action: 'update', patternId: 10 })
+
+  const created = patternRequest(service, {
+    action: 'create',
+    pattern: { name: '待删别名', kind: 'live', loads: [] },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const removedByAlias = patternRequest(service, { action: 'delete', name: '待删别名' })
+  assert.deepEqual(removedByAlias, { ok: true, action: 'remove', patternId: created.patternId })
+  const removedById = patternRequest(service, { action: 'delete', id: created.patternId })
+  assert.equal(removedById.ok, false, '已经删掉的样式再删应显式报 missing')
+
+  // 组合：name 作为 combinationName 的别名；先建一条再删（工况还在）。
+  const comboCreated = combinationRequest(service, {
+    action: 'create',
+    combination: { name: '标准组合', kind: 'linear-add', factors: { 恒载: 1 } },
+  })
+  assert.equal(comboCreated.ok, true)
+  const comboRemoved = combinationRequest(service, { action: 'delete', name: '标准组合' })
+  assert.deepEqual(comboRemoved, { ok: true, action: 'remove', combinationName: '标准组合' })
+
+  // 工况：name / id 作为 caseName 的别名，delete 作为 remove 的别名。
+  const caseUpdated = caseRequest(service, { action: 'update', name: '恒载', loadCase: { name: '恒载' } })
+  assert.equal(caseUpdated.ok, true)
+  const caseRemoved = caseRequest(service, { action: 'delete', id: '恒载' })
+  assert.deepEqual(caseRemoved, { ok: true, action: 'remove', caseName: '恒载' })
 })
 
 test('新建样式：其中的每条荷载都走与 addLoad 相同的入口守卫（field 指到下标）', () => {

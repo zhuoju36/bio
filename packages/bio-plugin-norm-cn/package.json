@@ -20,6 +20,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./combinations": {
+      "types": "./dist/combinations.d.ts",
+      "default": "./dist/combinations.js"
     }
   },
   "files": [

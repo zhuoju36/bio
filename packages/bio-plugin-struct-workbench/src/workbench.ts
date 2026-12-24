@@ -62,11 +62,15 @@ import type {
 } from '@building-in-one/bio-struct-model'
 
 import { createLoadsRequestApi } from './loads.ts'
+import { recomputeRunCombinations } from './result-combinations.ts'
+import { mergeRuns } from './result-merge.ts'
+import { annotateRun, summarizeRun } from './run-summary.ts'
 import type {
   AnalysisRun,
   StructLoadsRequestApi,
   CombinationGenerationResult,
   CombinationSkip,
+  CombinationRecomputeResult,
   FillPlasticHingesOptions,
   FillPlasticHingesResult,
   OpenDocumentOptions,
@@ -79,6 +83,7 @@ import type {
   PlasticHingeProposalsOptions,
   RunChecksOptions,
   RunOptions,
+  RunSummary,
   RunStagedOptions,
   SkippedCombination,
   SolveLogEntry,
@@ -810,15 +815,59 @@ export class StructWorkbench implements StructAnalysisService {
           '通常是求解期间文档被改过；请基于当前文档重新求解。',
       )
     }
-    // 与 `#execute` 的缓存段同形：只写结果槽，不发 document-changed。
-    // 同时清空可能残留的旧 `#lastRunModel`，确保 `deleteCaseResults()`
-    // 总是回退到当前文档的新派生模型，而不是误用上一份工程的过期模型。
-    this.#lastRun = run
-    this.#lastRunModel = undefined
+    // 与磁盘结果缓存同一套合并规则（B-03）：局部求解的结果只带本次算出的
+    // 工况，直接覆盖会让先前算好的工况在内存里掉回 `not-run`，而磁盘上它们
+    // 还在。合并后再补算依赖已满足的组合（跨批次组合也因此能补齐）。
+    const model = this.#currentDerived().model
+    const merged = this.#lastRun === undefined ? run : mergeRuns(this.#lastRun, run)
+    const recomputed = recomputeRunCombinations(merged, model).run
+    const annotated = annotateRun(recomputed, model)
+    this.#lastRun = annotated
+    // 这里的模型就是当前文档的派生结果（inputHash 已校验一致），
+    // 交给 `deleteCaseResults()` 不会误用上一份工程的过期模型。
+    this.#lastRunModel = model
     this.#requireStore().clearInvalidation()
     // 先缓存再通知：订阅方在事件里调用 `result()` 时不应看到 undefined。
-    this.#deps.emitResultChanged(run)
-    return run
+    this.#deps.emitResultChanged(annotated)
+    return annotated
+  }
+
+  runSummary(): RunSummary | undefined {
+    if (this.#analysisBlocked) return undefined
+    const run = this.result()
+    if (run === undefined) return undefined
+    const derived = this.derivedModel()
+    if (derived === undefined) return undefined
+    return summarizeRun(run, derived.model)
+  }
+
+  /**
+   * 用已有工况结果补算组合（B-03）。服务端 `adoptRun` 已自动做同一件事；
+   * 这里是显式重算入口（REST `POST /api/struct/combinations/recompute`）。
+   */
+  recomputeCombinations(): CombinationRecomputeResult {
+    this.#assertNotRunning('补算荷载组合')
+    this.#requireStore()
+    if (this.#analysisBlocked) throw this.#analysisBlockedError()
+    const run = this.result()
+    if (run === undefined) {
+      throw new Error(
+        this.stale
+          ? '结果已过期（当前文档派生出的 inputHash 与它不一致），不能补算组合：请先重新 run()，或把文档改回与结果一致的状态。'
+          : '还没有成功求解过，没有工况结果可补算组合：请先调用 run() 完成至少一条工况。',
+      )
+    }
+    const model = this.#lastRunModel ?? this.#currentDerived().model
+    const outcome = recomputeRunCombinations(run, model)
+    const annotated = annotateRun(outcome.run, model)
+    const changed = outcome.changed
+    if (changed) {
+      this.#lastRun = annotated
+      this.#lastRunModel = model
+      this.#requireStore().clearInvalidation()
+      this.#deps.emitResultChanged(annotated)
+    }
+    return { run: annotated, added: outcome.added, skipped: outcome.skipped, changed }
   }
 
   get stale(): boolean {
@@ -1267,7 +1316,10 @@ export class StructWorkbench implements StructAnalysisService {
    *  4. 重名过滤（已有 + 批内）→ `skipped`，不覆盖；
    *  5. 通过之后才在**一次** `edit()` 里写入，命令栈只 +1。
    */
-  generateCombinations(generatorId: string): CombinationGenerationResult {
+  generateCombinations(
+    generatorId: string,
+    options: { readonly dryRun?: boolean } = {},
+  ): CombinationGenerationResult {
     this.#assertNotRunning('生成荷载组合')
     const spec = this.#requireCombinationGenerator(generatorId)
     const store = this.#requireStore()
@@ -1332,6 +1384,12 @@ export class StructWorkbench implements StructAnalysisService {
       }
       batchNames.add(combination.name)
       accepted.push(combination)
+    }
+
+    if (options.dryRun === true) {
+      // 预览：生成器、契约校验、重名过滤全部照做，但不写文档、不占撤销步、
+      // 不发 document-changed。`added` 是"将要写入"的名字，供调用方确认后再 apply。
+      return { added: accepted.map((combination) => combination.name), skipped, notes: generation.notes, dryRun: true }
     }
 
     if (accepted.length === 0) {
@@ -2206,11 +2264,16 @@ export class StructWorkbench implements StructAnalysisService {
     )
 
     store.clearInvalidation()
-    this.#lastRun = run
+    // 直接 `run()` 的结果就是**本次求解**：单工况 `caseName` 求解只返回本批次
+    // 的工况（调用方按 `caseName` 区分批次）。跨批次的合并与组合补算发生在
+    // 外部结果登记（`adoptRun`，server 的 worker 路径）——那是持久化与界面
+    // 共享的结果槽，不能只留最后一批（B-03）。
+    const annotated = annotateRun(run, model)
+    this.#lastRun = annotated
     this.#lastRunModel = model
     // 先缓存再通知：订阅方在事件里调用 result() 时不应看到 undefined。
-    this.#deps.emitResultChanged(run)
-    return run
+    this.#deps.emitResultChanged(annotated)
+    return annotated
   }
 
   /* ───────────────────── 施工阶段：逐阶段求解 ───────────────────── */

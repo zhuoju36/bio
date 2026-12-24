@@ -584,6 +584,7 @@ test('集成：Host + PythonSandboxPlugin 生命周期及 Worker stub 跨 await 
       structAnalysis: true,
       ai: true,
       viewport3d: true,
+      normCn: false,
     }
     const payload = {
       name: 'python.run_analysis',

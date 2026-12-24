@@ -270,6 +270,19 @@ export function prepareSolveRequest(
 ): PreparedSolveRequest {
   const resolved = resolveInput(service, request, context.session, context.workspaceRoot)
 
+  // B-12②：工况引用是**纯参数校验**，在流式端点写 200 头之前就要失败。
+  // 放在 prepare 里让 `/api/solve` 与 `/api/solve/stream` 共用同一判据与同一
+  // 错误消息（`solveFailureCode` 会把它归为 `case-not-found`）。
+  if (request.caseName !== undefined) {
+    const names = (resolved.analysis.cases ?? []).map((loadCase) => loadCase.name)
+    if (!names.includes(request.caseName)) {
+      throw new Error(
+        `工况 ${JSON.stringify(request.caseName)} 不存在，无法只解该工况。` +
+          `当前模型有 ${names.length} 个工况：${names.map((name) => JSON.stringify(name)).join('、') || '（空）'}。`,
+      )
+    }
+  }
+
   logSafely(context.onLog, {
     at: new Date().toISOString(),
     level: 'info',
