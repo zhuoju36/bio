@@ -277,7 +277,12 @@ export function governingRowOf(member: SteelMemberResult): SteelGoverningRow {
     checkLabel: governing === null ? null : governing.checkLabel,
     provision: governing === null ? null : governing.provision,
     dc: governing === null ? null : finiteOrNull(governing.dc),
-    status: rowStatus(governing === null ? null : governing.dc),
+    status:
+      governing === null
+        ? 'skipped'
+        : governing.status === undefined
+          ? rowStatus(governing.dc)
+          : governing.status,
   }
 }
 
@@ -312,7 +317,12 @@ export function stationRowsOf(member: SteelMemberResult): SteelStationRow[] {
         checkId: governing === null ? null : governing.id,
         checkLabel: governing === null ? null : governing.label,
         provision: governing === null ? null : governing.provision,
-        status: rowStatus(governing === null ? null : governing.dc),
+        status:
+          governing === null
+            ? 'skipped'
+            : governing.status === undefined
+              ? rowStatus(governing.dc)
+              : governing.status,
         seismic: combination.seismic === true,
         gammaRE: combination.gammaRE,
       })
@@ -716,17 +726,54 @@ function orderStatuses(statuses: readonly string[]): string[] {
 }
 
 function governingCheckOf(combination: {
-  readonly checks?: readonly { readonly dc: number | null }[]
-}): { readonly dc: number | null; readonly id: string; readonly label: string; readonly provision: string } | null {
-  let best: { readonly dc: number | null; readonly id: string; readonly label: string; readonly provision: string } | null = null
+  readonly checks?: readonly {
+    readonly dc: number | null
+    readonly id?: string
+    readonly label?: string
+    readonly provision?: string
+    readonly status?: CheckStatus
+  }[]
+  readonly governingCheck?: {
+    readonly dc: number | null
+    readonly id: string
+    readonly label: string
+    readonly provision: string
+    readonly status: CheckStatus
+  }
+}): {
+  readonly dc: number | null
+  readonly id: string
+  readonly label: string
+  readonly provision: string
+  readonly status?: CheckStatus
+} | null {
+  // 紧凑结果（B-13）没有 checks，只有控制判据摘要。
+  if (combination.governingCheck !== undefined) {
+    const compact = combination.governingCheck
+    return {
+      dc: compact.dc,
+      id: compact.id,
+      label: compact.label,
+      provision: compact.provision,
+      status: compact.status,
+    }
+  }
+  let best: {
+    readonly dc: number | null
+    readonly id: string
+    readonly label: string
+    readonly provision: string
+    readonly status?: CheckStatus
+  } | null = null
   for (const check of combination.checks ?? []) {
     if (typeof check.dc !== 'number' || !Number.isFinite(check.dc)) continue
     if (best === null || check.dc > (best.dc ?? -Infinity)) {
       best = {
         dc: check.dc,
-        id: (check as { readonly id?: string }).id ?? '',
-        label: (check as { readonly label?: string }).label ?? '',
-        provision: (check as { readonly provision?: string }).provision ?? '',
+        id: check.id ?? '',
+        label: check.label ?? '',
+        provision: check.provision ?? '',
+        ...(check.status === undefined ? {} : { status: check.status }),
       }
     }
   }

@@ -64,15 +64,20 @@ import {
 import type { SamplingOutcome, SectionEndForces } from './stations.ts'
 import type {
   CheckStatus,
+  CombinationGoverningCheck,
   DesignFields,
   DesignSectionShape,
   GoverningCheck,
+  MemberRole,
+  MemberRoleChoice,
   SectionClass,
   SkippedMember,
   StabilityCurve,
   SteelDesignResult,
+  SteelDesignResultOverview,
   SteelDesignSummary,
   SteelMemberResult,
+  SteelResultMemberOverview,
   SteelSectionSpec,
   StationCombinationResult,
   SteelCheckResult,
@@ -111,11 +116,38 @@ export interface RunDesignOptions {
   readonly memberIds?: readonly number[]
   /** 只验算这些组合（缺省 = 文档全部组合）。 */
   readonly combinationNames?: readonly string[]
+  /**
+   * 显式确认超出默认范围的**全量运行**（B-13）。
+   *
+   * 默认请求在「构件数 × 组合数」超过 {@link STEEL_DEFAULT_MAX_SCOPE_UNITS}
+   * 时返回可操作的 413，而不是硬算到 OOM。只有用户明确要求全量时才传 true。
+   */
+  readonly allowLarge?: boolean
 }
 
 /** 验算入口失败：可操作错误。 */
 export class SteelDesignError extends Error {
   override readonly name = 'SteelDesignError'
+}
+
+/**
+ * 默认范围上限：构件数 × 组合数（B-13）。
+ *
+ * 4277 根 × 45 组合 ≈ 19.2 万，已超过该值——默认 Ribbon 必须引导用户选择
+ * 构件或分批组合，而不是让一次点击阻塞主线程、占用数 GB 内存。
+ * 这个上限是**输入规模**的上限，不是按结果字节猜的；它不禁止显式全量。
+ */
+export const STEEL_DEFAULT_MAX_SCOPE_UNITS = 150_000
+
+/** 范围超限：HTTP 映射 413，带可操作的收窄方式。 */
+export class SteelDesignScopeError extends SteelDesignError {
+  readonly code = 'steel-scope-too-large'
+  readonly status = 413
+}
+
+/** 越界哨兵判定（B-14）：非有限或 ≥1e12 的 D/C 不参与 maxDc。 */
+export function isOutOfDomainDc(value: number | null | undefined): boolean {
+  return typeof value === 'number' && (!Number.isFinite(value) || value >= 1e12)
 }
 
 /** 单构件上下文（与组合无关）。 */
@@ -124,7 +156,9 @@ interface MemberContext {
   /** 两端点（米）；由 v7 的 `member.joints` + `joints[].coords` 解析一次。 */
   readonly points: readonly [Point3, Point3]
   readonly name: string
-  readonly role: 'column' | 'beam'
+  readonly role: MemberRole
+  /** 覆盖字段原始取值（auto / 显式），供自动判定与提示。 */
+  readonly roleChoice: MemberRoleChoice
   readonly section: DesignSectionGeometry
   readonly strength: SteelStrength
   readonly gradeName: string
@@ -260,13 +294,23 @@ function lengthOf(coords: JointCoordinates, member: DocumentMemberV8): number | 
   return lengthOfPoints(memberEndPointsOf(coords, member))
 }
 
-function roleOf(coords: JointCoordinates, member: DocumentMemberV8): 'column' | 'beam' {
-  const points = memberEndPointsOf(coords, member)
+function geometryRoleOf(points: readonly [Point3, Point3] | undefined): 'column' | 'beam' {
   if (points === undefined) return 'beam'
   const [a, b] = points
   const dz = Math.abs(b[2] - a[2])
   const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
   return length > 0 && dz / length >= 0.9 ? 'column' : 'beam'
+}
+
+/** 构件是否明显斜向（可能是桁架腹杆/支撑）——用于给自动角色提示。 */
+function isDiagonal(points: readonly [Point3, Point3] | undefined): boolean {
+  if (points === undefined) return false
+  const [a, b] = points
+  const dz = Math.abs(b[2] - a[2])
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+  if (!(length > 0)) return false
+  const ratio = dz / length
+  return ratio > 0.2 && ratio < 0.9
 }
 
 /** 截面解析结果（缓存里也只存这一份只读数据）。 */
@@ -458,7 +502,7 @@ function elementGeometryOf(
 /** 由站应力状态判定截面等级。 */
 function classificationAt(
   shape: DesignSectionShape,
-  role: 'column' | 'beam',
+  role: MemberRole,
   section: DesignSectionGeometry,
   strength: SteelStrength,
   forces: CheckStationForces,
@@ -470,7 +514,9 @@ function classificationAt(
   const sigmaMin = axial - bending
   return classifySection({
     shape,
-    role,
+    // 表 3.5.1 只区分「压弯柱 / 受弯梁」；轴心角色按柱（受压为主）的
+    // 板件限值分类，不拿梁的限值放宽容许宽厚比。
+    role: role === 'beam' ? 'beam' : 'column',
     ...(section.flangeRatio === undefined ? {} : { flangeRatio: section.flangeRatio }),
     ...(section.webRatio === undefined ? {} : { webRatio: section.webRatio }),
     ...(section.diameterRatio === undefined ? {} : { diameterRatio: section.diameterRatio }),
@@ -616,7 +662,15 @@ function prepareMember(
         '首版未实现；请改用 S1–S4 截面，或等后续版本。',
     }
   }
-  const role = roleOf(coords, member)
+  const roleChoice: MemberRoleChoice = resolved.memberRole
+  const geometryRole = geometryRoleOf(points)
+  const role: MemberRole = roleChoice === 'auto' ? geometryRole : roleChoice
+  if (roleChoice === 'auto' && role === 'beam' && isDiagonal(points)) {
+    warnings.push(
+      '斜向构件按梁（第 8 章压弯）验算；若它是桁架腹杆/支撑，请在构件覆盖项或设计组把 memberRole ' +
+        '设为 brace/chord，否则会套用梁的侧向稳定与抗震构造公式（B-14）。',
+    )
+  }
   const l0x = resolved.Kx * (resolved.Lx > 0 ? resolved.Lx : length)
   const l0y = resolved.Ky * (resolved.Ly > 0 ? resolved.Ly : length)
   if (!Number.isFinite(l0x) || l0x <= 0 || !Number.isFinite(l0y) || l0y <= 0) {
@@ -638,6 +692,7 @@ function prepareMember(
       points,
       name: member.name ?? `构件 ${member.id}`,
       role,
+      roleChoice,
       section: sectionResult.section,
       strength,
       gradeName: steel.grade,
@@ -872,49 +927,186 @@ function mergeEnvelopeChecks(
   return { checks, governing }
 }
 
-/** 汇总。 */
-function summarize(
-  members: readonly SteelMemberResult[],
-  combinationCount: number,
-): SteelDesignSummary {
-  let checkCount = 0
-  let passCount = 0
-  let failCount = 0
-  let skipCount = 0
-  let stationCount = 0
-  let maxDc: number | null = null
-  let maxDcMemberId: number | null = null
-  let maxDcCombination: string | null = null
-  for (const member of members) {
-    for (const station of member.stations) {
-      stationCount++;
-      for (const combination of station.combinations) {
-        for (const check of combination.checks) {
-          checkCount++;
-          if (check.status === 'pass') passCount++;
-          else if (check.status === 'fail') failCount++;
-          else skipCount++;
-          if (check.dc !== null && (maxDc === null || check.dc > maxDc)) {
-            maxDc = check.dc
-            maxDcMemberId = member.memberId
-            maxDcCombination = combination.combination
+/** 汇总累加器：按构件逐根累加，避免先保留全部完整结果再汇总（B-13）。 */
+interface SummaryAccumulator {
+  readonly combinationCount: number
+  stationCount: number
+  checkCount: number
+  passCount: number
+  failCount: number
+  skipCount: number
+  outOfDomainCount: number
+  memberCount: number
+  checkedMemberCount: number
+  passedMemberCount: number
+  failedMemberCount: number
+  maxDc: number | null
+  maxDcMemberId: number | null
+  maxDcCombination: string | null
+}
+
+function createSummaryAccumulator(combinationCount: number): SummaryAccumulator {
+  return {
+    combinationCount,
+    stationCount: 0,
+    checkCount: 0,
+    passCount: 0,
+    failCount: 0,
+    skipCount: 0,
+    outOfDomainCount: 0,
+    memberCount: 0,
+    checkedMemberCount: 0,
+    passedMemberCount: 0,
+    failedMemberCount: 0,
+    maxDc: null,
+    maxDcMemberId: null,
+    maxDcCombination: null,
+  }
+}
+
+/** 累加一根完整构件结果（**必须在折叠成紧凑结果之前**调用，才看得到全部判据）。 */
+function accumulateMemberSummary(acc: SummaryAccumulator, member: SteelMemberResult): void {
+  acc.memberCount += 1
+  let failedMember = false
+  for (const station of member.stations) {
+    acc.stationCount += 1
+    for (const combination of station.combinations) {
+      for (const check of combination.checks) {
+        acc.checkCount += 1
+        if (check.status === 'pass') acc.passCount += 1
+        else if (check.status === 'fail') {
+          acc.failCount += 1
+          failedMember = true
+        } else acc.skipCount += 1
+        // 越界哨兵（Number.MAX_VALUE / Infinity / 非有限）不参与 maxDc，
+        // 单独计数（B-14）。显式 outOfDomain 的跳过判据也计入。
+        if (check.outOfDomain === true || isOutOfDomainDc(check.dc)) {
+          acc.outOfDomainCount += 1
+          continue
+        }
+        if (check.dc !== null && Number.isFinite(check.dc)) {
+          if (acc.maxDc === null || check.dc > acc.maxDc) {
+            acc.maxDc = check.dc
+            acc.maxDcMemberId = member.memberId
+            acc.maxDcCombination = combination.combination
           }
         }
       }
     }
   }
+  if (member.governing !== null) acc.checkedMemberCount += 1
+  if (failedMember) acc.failedMemberCount += 1
+  else if (member.governing !== null) acc.passedMemberCount += 1
+}
+
+function finishSummary(acc: SummaryAccumulator): SteelDesignSummary {
   return {
-    memberCount: members.length,
-    checkedMemberCount: members.filter((member) => member.governing !== null).length,
-    stationCount,
-    combinationCount,
-    checkCount,
-    passCount,
-    failCount,
-    skipCount,
-    maxDc,
-    maxDcMemberId,
-    maxDcCombination,
+    memberCount: acc.memberCount,
+    checkedMemberCount: acc.checkedMemberCount,
+    passedMemberCount: acc.passedMemberCount,
+    failedMemberCount: acc.failedMemberCount,
+    failedCheckEntryCount: acc.failCount,
+    stationCount: acc.stationCount,
+    combinationCount: acc.combinationCount,
+    checkCount: acc.checkCount,
+    passCount: acc.passCount,
+    failCount: acc.failCount,
+    skipCount: acc.skipCount,
+    outOfDomainCount: acc.outOfDomainCount,
+    maxDc: acc.maxDc,
+    maxDcMemberId: acc.maxDcMemberId,
+    maxDcCombination: acc.maxDcCombination,
+  }
+}
+
+/** 对完整构件列表求汇总（测试与需要一次性汇总的调用方使用）。 */
+export function summarizeMemberResults(
+  members: readonly SteelMemberResult[],
+  combinationCount: number,
+): SteelDesignSummary {
+  const acc = createSummaryAccumulator(combinationCount)
+  for (const member of members) accumulateMemberSummary(acc, member)
+  return finishSummary(acc)
+}
+
+/** 紧凑结果共享的空判据数组（避免为每行分配一个空数组）。 */
+const EMPTY_CHECKS: readonly SteelCheckResult[] = Object.freeze([])
+
+/** 从完整组合记录里取出控制判据摘要（与查询的「最大有限 D/C」同口径）。 */
+function governingCheckOfCombination(
+  combination: StationCombinationResult,
+): CombinationGoverningCheck | undefined {
+  let best: SteelCheckResult | undefined
+  for (const check of combination.checks) {
+    if (typeof check.dc !== 'number' || !Number.isFinite(check.dc)) continue
+    if (best === undefined || (best.dc !== null && check.dc > (best.dc ?? Number.NEGATIVE_INFINITY))) {
+      best = check
+    }
+  }
+  if (best === undefined) return undefined
+  return {
+    id: best.id,
+    label: best.label,
+    provision: best.provision,
+    status: best.status,
+    dc: best.dc,
+  }
+}
+
+/**
+ * 把一根完整构件结果折叠成紧凑结果（B-13）。
+ *
+ * 去掉每个站×组合的全部判据对象与 `inputs`（数 GB 的来源），只保留：
+ *  - 构件元数据 / 控制项；
+ *  - 站×组合的内力、D/C、控制判据摘要。
+ *
+ * `/api/steel/query` 的结果表、`/api/steel/report` 都只依赖这些字段；
+ * 逐判据明细由 `/api/steel/detail` 按单根构件重算（见 service.ts）。
+ */
+function compactMember(member: SteelMemberResult): SteelMemberResult {
+  return {
+    ...member,
+    stations: member.stations.map((station) => ({
+      ...station,
+      combinations: station.combinations.map((combination) => {
+        const governing = governingCheckOfCombination(combination)
+        return {
+          ...combination,
+          checks: EMPTY_CHECKS,
+          ...(governing === undefined ? {} : { governingCheck: governing }),
+        }
+      }),
+    })),
+  }
+}
+
+/** 完整结果 → HTTP 轻量结果（只带构件控制项，不含站×组合明细）。 */
+export function resultOverviewOf(result: SteelDesignResult): SteelDesignResultOverview {
+  const members: SteelResultMemberOverview[] = result.members.map((member) => ({
+    memberId: member.memberId,
+    name: member.name,
+    ...(member.groupName === undefined ? {} : { groupName: member.groupName }),
+    role: member.role,
+    sectionLabel: member.sectionLabel,
+    grade: member.grade,
+    sectionClass: member.sectionClass,
+    lambdaX: member.lambdaX,
+    lambdaY: member.lambdaY,
+    points: member.points,
+    governing: member.governing,
+    warnings: member.warnings,
+  }))
+  return {
+    documentGuid: result.documentGuid,
+    inputHash: result.inputHash,
+    generatedAt: result.generatedAt,
+    preferences: result.preferences,
+    summary: result.summary,
+    combinations: result.combinations,
+    systemChecks: result.systemChecks,
+    skippedMembers: result.skippedMembers,
+    notes: result.notes,
+    members,
   }
 }
 
@@ -935,15 +1127,42 @@ function foldChecks(
 }
 
 /**
- * 跑一次设计验算。
+ * 跑一次设计验算（完整结果）。
+ *
+ * 直接调用方（测试/详情重算）拿到完整逐站×组合×判据；HTTP 服务面用
+ * {@link runSteelDesignCompact}，不把完整结果常驻内存（B-13）。
  *
  * @throws {@link SteelDesignError} 未打开文档 / 没有有效求解结果 / 没有组合 /
- *         派生模型缺失 / 没有任何可验算构件（每种都给可操作原因）。
+ *         派生模型缺失 / 没有任何可验算构件（每种都给可操作原因）；
+ *         {@link SteelDesignScopeError} 默认范围超限（可用 `allowLarge` 显式全量）。
  */
 export function runSteelDesign(
   analysis: SteelAnalysisPort,
   state: SteelSidecar,
   options: RunDesignOptions = {},
+): SteelDesignResult {
+  return runSteelDesignInternal(analysis, state, options, false)
+}
+
+/**
+ * 紧凑结果版本（B-13，服务面默认使用）。
+ *
+ * 计算过程逐构件折叠：任何时刻只保留一根完整构件 + 已折叠的构件摘要，
+ * 不会为全部构件×站×组合长期保留完整 `checks`/`inputs`。
+ */
+export function runSteelDesignCompact(
+  analysis: SteelAnalysisPort,
+  state: SteelSidecar,
+  options: RunDesignOptions = {},
+): SteelDesignResult {
+  return runSteelDesignInternal(analysis, state, options, true)
+}
+
+function runSteelDesignInternal(
+  analysis: SteelAnalysisPort,
+  state: SteelSidecar,
+  options: RunDesignOptions,
+  compact: boolean,
 ): SteelDesignResult {
   let document: ProjectDocumentV8
   try {
@@ -999,6 +1218,18 @@ export function runSteelDesign(
     throw new SteelDesignError(
       '文档里没有可验算的框架构件（kind=frame）：钢结构设计只做一维框架构件；' +
         '面/体块构件请用对应规范或后续版本。',
+    )
+  }
+  // 默认范围保护（B-13）：估算「构件 × 组合」规模，超限时返回可操作的 413，
+  // 不把整模型一次硬算到内存耗尽。全量入口是显式 allowLarge（见 RunDesignOptions）。
+  const scopeUnits = frameMembers.length * requested.length
+  if (options.allowLarge !== true && scopeUnits > STEEL_DEFAULT_MAX_SCOPE_UNITS) {
+    throw new SteelDesignScopeError(
+      `本次验算范围过大：${frameMembers.length} 根构件 × ${requested.length} 条组合 = ${scopeUnits} 个构件-组合，` +
+        `超过默认上限 ${STEEL_DEFAULT_MAX_SCOPE_UNITS}。为避免服务端内存/主线程被占满，默认运行没有继续。可选：` +
+        '① 在三维视口选中要验算的构件后重试（请求 memberIds，只算选中构件）；' +
+        '② 用 combinationNames 分批验算组合；' +
+        '③ 若确需全量，显式传 allowLarge:true（会占用大量内存与时间，可能阻塞其它请求）。',
     )
   }
   const highRise = state.preferences.highRise
@@ -1070,6 +1301,7 @@ export function runSteelDesign(
   const sectionCache: SectionCache = new Map()
   const skippedMembers: SkippedMember[] = []
   const members: SteelMemberResult[] = []
+  const summaryAcc = createSummaryAccumulator(requested.length)
   for (const member of frameMembers) {
     const memberWarnings: string[] = []
     const prepared = prepareMember(documentIndex, jointCoords, member, state, memberWarnings, highRise, sectionCache)
@@ -1077,7 +1309,7 @@ export function runSteelDesign(
       skippedMembers.push({ memberId: member.id, name: member.name ?? `构件 ${member.id}`, reason: prepared.reason })
       continue
     }
-    const context = prepared.context
+    let context = prepared.context
     const elementIds = derived.memberToElements.get(member.id)
     if (elementIds === undefined || elementIds.length === 0) {
       skippedMembers.push({
@@ -1330,6 +1562,36 @@ export function runSteelDesign(
       })
       continue
     }
+    // 自动角色判定（B-14）：几何上不是柱的构件，如果全组合内力都呈明显
+    // 轴心受力（弯曲应力不超过轴向应力的 5%），按桁架弦杆/支撑验算，避免
+    // 水平弦杆/斜腹杆被当成受弯梁套用侧向稳定与梁的抗震构造公式。
+    // 显式 memberRole 永远优先；这里只在 auto 时做，并在 warnings 里说明。
+    if (context.roleChoice === 'auto' && context.role === 'beam') {
+      let maxAxial = 0
+      let maxBending = 0
+      for (const record of stationRecords.values()) {
+        for (const forces of record.byCombination.values()) {
+          maxAxial = Math.max(
+            maxAxial,
+            Math.abs(forces.N) / (context.section.A * context.strength.f),
+          )
+          maxBending = Math.max(
+            maxBending,
+            (Math.abs(forces.Mx) / context.section.Wx + Math.abs(forces.My) / context.section.Wy) /
+              context.strength.f,
+          )
+        }
+      }
+      if (maxAxial > 0.02 && maxBending <= 0.05 * maxAxial) {
+        const axialRole: MemberRole = isDiagonal(context.points) ? 'brace' : 'chord'
+        context = { ...context, role: axialRole }
+        memberWarnings.push(
+          `受力角色自动判定为 ${axialRole === 'brace' ? '支撑/腹杆' : '桁架弦杆'}：` +
+            '各组合弯曲应力均不超过轴向应力的 5%，按 GB 50017 轴心受力构件（7.1.1 / 7.2.1 / 7.4.6）验算。' +
+            '如判定不符合实际，请在构件覆盖项/设计组设置 memberRole（auto/column/beam/chord/brace）。',
+        )
+      }
+    }
     const stationResults: SteelStationResult[] = []
     let memberClass: SectionClass = context.resolved.sectionClass === 'auto' ? 'S1' : context.resolved.sectionClass
     let governing: GoverningCheck | null = null
@@ -1477,6 +1739,7 @@ export function runSteelDesign(
                 checkId: check.id,
                 checkLabel: check.label,
                 provision: check.provision,
+                status: check.status,
                 dc: check.dc,
                 demand: { value: check.demand ?? Number.NaN },
                 capacity: { value: check.capacity ?? Number.NaN },
@@ -1529,6 +1792,7 @@ export function runSteelDesign(
               checkId: check.id,
               checkLabel: check.label,
               provision: check.provision,
+              status: check.status,
               dc: check.dc,
               demand: { value: check.demand ?? Number.NaN },
               capacity: { value: check.capacity ?? Number.NaN },
@@ -1546,7 +1810,7 @@ export function runSteelDesign(
     }
     const finalWarnings = [...memberWarnings]
     for (const failure of comboFailures) finalWarnings.push(failure)
-    members.push({
+    const memberResult: SteelMemberResult = {
       memberId: member.id,
       name: context.name,
       ...(context.resolved.groupName === undefined ? {} : { groupName: context.resolved.groupName }),
@@ -1556,6 +1820,7 @@ export function runSteelDesign(
       ],
       shape: context.section.shape,
       sectionLabel: context.section.label,
+      role: context.role,
       grade: context.gradeName as import('./types.ts').SteelGrade,
       thicknessMm: context.section.thicknessMm,
       fy: context.strength.fy,
@@ -1576,7 +1841,10 @@ export function runSteelDesign(
       governing,
       stations: stationResults,
       warnings: finalWarnings,
-    })
+    }
+    // 汇总必须在折叠前累加，紧凑结果里看不到非控制判据（B-13/B-14）。
+    accumulateMemberSummary(summaryAcc, memberResult)
+    members.push(compact ? compactMember(memberResult) : memberResult)
   }
   if (members.length === 0) {
     throw new SteelDesignError(
@@ -1585,7 +1853,7 @@ export function runSteelDesign(
         '。请修正材料/截面/beta/变截面等，或等后续版本实现。',
     )
   }
-  const summary = summarize(members, requested.length)
+  const summary = finishSummary(summaryAcc)
   const systemChecks = [driftNotice(highRise)]
   const notes = [
     `规范依据：GB 50017-2017（含 2019-07 勘误）表 4.4.1 强度、第 8 章压弯/拉弯；` +
@@ -1600,6 +1868,11 @@ export function runSteelDesign(
     '强度验算按毛截面（An=A、Wn=W）；有螺栓孔等净截面削弱时必须另行按净截面复核（GB 55006-2021 4.1.5）。',
     '抗震调整：只在组合被识别为含地震作用且首选项「考虑抗震调整」打开时乘 γRE；' +
       '稳定取 0.80、强度取 0.75（两本规范不一致时取更严者），依据写在每条判据 inputs 里。',
+    '抗震构造宽厚比（GB 50011-2010 8.3.2）只在含地震作用的组合里施加；梁腹板限值随轴压比' +
+      '降到 ≤0 时已超出表 8.3.2 公式适用域，显式 skipped 并记 outOfDomain，不用哨兵 D/C 硬判 fail。',
+    '受力角色：column/beam 按 GB 50017 第 8 章压弯/拉弯；chord/brace 按轴心受力构件（7.1.1 / 7.2.1 / 7.4.6）。' +
+      'auto 先按几何判柱/梁，若全部组合弯曲应力均不超过轴向应力的 5% 则自动判为弦杆/支撑并写入 warnings；' +
+      '可在设计组或构件覆盖项用 memberRole 显式指定。',
     ...(envelopeCombinationNames.length === 0
       ? []
       : [

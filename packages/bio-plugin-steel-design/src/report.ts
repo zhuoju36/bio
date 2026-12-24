@@ -89,14 +89,18 @@ function rowsOf(result: SteelDesignResult): readonly Row[] {
   for (const member of result.members) {
     for (const station of member.stations) {
       for (const combination of station.combinations) {
-        const governing = combination.checks.reduce<null | (typeof combination.checks)[number]>(
-          (best, check) => {
-            if (check.dc === null) return best
-            if (best === null) return check
-            return check.dc > (best.dc ?? -Infinity) ? check : best
-          },
-          null,
-        )
+        // 紧凑结果（B-13）只带控制判据摘要；完整结果仍从 checks 求控制项。
+        const governing =
+          combination.governingCheck ?? (() => {
+            let best: (typeof combination.checks)[number] | null = null
+            for (const check of combination.checks) {
+              if (check.dc === null || !Number.isFinite(check.dc)) continue
+              if (best === null || check.dc > (best.dc ?? -Infinity)) best = check
+            }
+            return best === null
+              ? null
+              : { id: best.id, provision: best.provision, status: best.status, dc: best.dc }
+          })()
         rows.push({
           member,
           station: station.station,
@@ -174,12 +178,15 @@ function csvOf(result: SteelDesignResult, units: ReportUnits): string {
   lines.push(
     [
       '构件',
+      '构件通过',
+      '构件失败',
       '站数',
       '组合数',
       '判据',
       '通过',
       '失败',
       '跳过',
+      '越界判据',
       '最大D/C',
       '控制构件',
       '控制组合',
@@ -190,12 +197,15 @@ function csvOf(result: SteelDesignResult, units: ReportUnits): string {
   lines.push(
     [
       result.summary.memberCount,
+      result.summary.passedMemberCount,
+      result.summary.failedMemberCount,
       result.summary.stationCount,
       result.summary.combinationCount,
       result.summary.checkCount,
       result.summary.passCount,
       result.summary.failCount,
       result.summary.skipCount,
+      result.summary.outOfDomainCount,
       result.summary.maxDc === null ? '' : number(result.summary.maxDc, 4),
       result.summary.maxDcMemberId ?? '',
       result.summary.maxDcCombination ?? '',
@@ -220,6 +230,8 @@ function markdownOf(result: SteelDesignResult, units: ReportUnits): string {
   lines.push('|---|---|')
   lines.push(`| 构件数 | ${result.summary.memberCount} |`)
   lines.push(`| 有可用判据的构件 | ${result.summary.checkedMemberCount} |`)
+  lines.push(`| 构件级通过 / 失败 | ${result.summary.passedMemberCount} / ${result.summary.failedMemberCount} |`)
+  lines.push(`| 越界（不参与最大 D/C）判据条数 | ${result.summary.outOfDomainCount} |`)
   lines.push(`| 站数 | ${result.summary.stationCount} |`)
   lines.push(`| 组合数 | ${result.summary.combinationCount} |`)
   lines.push(`| 判据条数 | ${result.summary.checkCount} |`)
@@ -352,7 +364,8 @@ function htmlOf(result: SteelDesignResult, units: ReportUnits): string {
 <table><tbody>
 <tr><th>构件数</th><td>${result.summary.memberCount}</td><th>站数</th><td>${result.summary.stationCount}</td></tr>
 <tr><th>组合数</th><td>${result.summary.combinationCount}</td><th>判据条数</th><td>${result.summary.checkCount}</td></tr>
-<tr><th>通过 / 失败 / 跳过</th><td>${result.summary.passCount} / ${result.summary.failCount} / ${result.summary.skipCount}</td><th>最大 D/C</th><td>${result.summary.maxDc === null ? '—' : number(result.summary.maxDc, 4)}${result.summary.maxDcMemberId === null ? '' : `（构件 ${result.summary.maxDcMemberId}，组合 ${escapeHtml(result.summary.maxDcCombination ?? '—')}）`}</td></tr>
+<tr><th>构件级通过 / 失败</th><td>${result.summary.passedMemberCount} / ${result.summary.failedMemberCount}</td><th>最大 D/C</th><td>${result.summary.maxDc === null ? '—' : number(result.summary.maxDc, 4)}${result.summary.maxDcMemberId === null ? '' : `（构件 ${result.summary.maxDcMemberId}，组合 ${escapeHtml(result.summary.maxDcCombination ?? '—')}）`}</td></tr>
+<tr><th>判据级通过 / 失败 / 跳过</th><td>${result.summary.passCount} / ${result.summary.failCount} / ${result.summary.skipCount}</td><th>越界判据条数</th><td>${result.summary.outOfDomainCount}</td></tr>
 </tbody></table>
 <h2>控制项（每根构件）</h2>
 <table><thead><tr><th>构件</th><th>名称</th><th>截面</th><th>牌号</th><th>截面分类</th><th>λx / λy</th><th>控制站(${unitLabels(units).length})</th><th>组合</th><th>控制判据</th><th>条文</th><th>D/C</th></tr></thead><tbody>

@@ -299,3 +299,23 @@ test('服务面：保存同一组首选项不会误判过期（指纹按规范�
     cleanup()
   }
 })
+
+test('B-14：memberRole 覆盖 / 设计组字段可保存并校验；非法值被拒绝', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const service = new SteelDesignService({ analysis: fakeAnalysis(), dataDir: dir })
+    assert.equal(service.resolveMember(1).memberRole, 'auto', '缺省由设计站自动判定')
+    service.setMemberOverride(1, { memberRole: 'brace' })
+    assert.equal(service.resolveMember(1).memberRole, 'brace')
+    assert.equal(service.resolveMember(1).sources['memberRole'], 'override')
+    assert.throws(
+      () => service.setMemberOverride(1, { memberRole: 'truss' }),
+      (error: unknown) => error instanceof SteelDesignError && /memberRole/.test(error.message),
+    )
+    service.saveGroup({ id: 'g1', name: '支撑组', memberIds: [2], overrides: { '2': { memberRole: 'chord' } } })
+    assert.equal(service.resolveMember(2).memberRole, 'chord')
+    assert.equal(service.resolveMember(2).sources['memberRole'], 'group')
+  } finally {
+    cleanup()
+  }
+})

@@ -12,9 +12,18 @@ export function formatNumber(value, digits = 3) {
   return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : '—'
 }
 
-/** D/C 展示：4 位小数；null/NaN 写 `—`。 */
+/**
+ * D/C 展示（B-14）：普通值 4 位小数；非有限/越界哨兵禁止 `.toFixed(4)`。
+ *
+ * `Number.MAX_VALUE.toFixed(4)` 会生成 309 位十进制数字——既污染摘要行也
+ * 让用户误以为那是真实 D/C。1e9 及以上标成「越界」，1e6 及以上用科学计数法。
+ */
 export function formatDc(value) {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(4) : '—'
+  if (typeof value !== 'number' || Number.isNaN(value)) return '—'
+  if (!Number.isFinite(value)) return '越界'
+  if (Math.abs(value) >= 1e9) return '越界'
+  if (Math.abs(value) >= 1e6) return value.toExponential(2)
+  return value.toFixed(4)
 }
 
 /** 三态中文。 */
@@ -220,15 +229,65 @@ export function dcColor(value) {
   return 'var(--bio-muted)'
 }
 
-/** 摘要行文本。 */
-export function summaryText(result) {
-  if (result === null || typeof result !== 'object' || result.summary === undefined) return '尚未运行验算'
-  const summary = result.summary
+/**
+ * 摘要文本（B-14）：主指标是**构件级**通过/失败，判据条目数只作次要说明。
+ *
+ * 旧服务端可能没有 `failedMemberCount` / `failedCheckEntryCount`：退回
+ * `memberCount` + 判据条数展示，绝不把 `failCount`（条目数）说成构件失败数。
+ */
+export function formatSummary(summary, fallbackMemberCount) {
+  if (summary === null || typeof summary !== 'object') {
+    const count = typeof fallbackMemberCount === 'number' ? fallbackMemberCount : '—'
+    return `构件 ${count} 根`
+  }
+  const memberCount =
+    typeof summary.memberCount === 'number' ? summary.memberCount : fallbackMemberCount ?? '—'
+  const failedMembers =
+    typeof summary.failedMemberCount === 'number' ? summary.failedMemberCount : null
+  const passedMembers =
+    typeof summary.passedMemberCount === 'number'
+      ? summary.passedMemberCount
+      : failedMembers === null
+        ? null
+        : typeof summary.checkedMemberCount === 'number'
+          ? summary.checkedMemberCount - failedMembers
+          : null
+  const failedEntries =
+    typeof summary.failedCheckEntryCount === 'number'
+      ? summary.failedCheckEntryCount
+      : summary.failCount
+  const main =
+    failedMembers === null
+      ? `构件 ${memberCount}`
+      : `构件通过 ${passedMembers ?? '—'} / 共 ${memberCount} 根（失败 ${failedMembers} 根）`
+  const outOfDomain =
+    typeof summary.outOfDomainCount === 'number' && summary.outOfDomainCount > 0
+      ? ` · 越界判据 ${summary.outOfDomainCount}`
+      : ''
   return (
-    `构件 ${summary.memberCount} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
-    `通过 ${summary.passCount} / 失败 ${summary.failCount} / 跳过 ${summary.skipCount} · ` +
+    `${main} · 站 ${summary.stationCount} · 组合 ${summary.combinationCount} · ` +
+    `判据通过 ${summary.passCount} / 失败 ${failedEntries} / 跳过 ${summary.skipCount}${outOfDomain} · ` +
     `最大 D/C ${formatDc(summary.maxDc)}`
   )
+}
+
+/**
+ * 运行响应里的摘要（B-13）：服务端现在直接返回 `summary`，不依赖巨型
+ * `result`；旧响应（只有 `result.summary`）仍可兼容读取。
+ */
+export function responseSummaryOf(response) {
+  if (response === null || typeof response !== 'object') return null
+  if (response.summary !== undefined && response.summary !== null) return response.summary
+  if (response.result !== null && typeof response.result === 'object') {
+    return response.result.summary ?? null
+  }
+  return null
+}
+
+/** 摘要行文本（从 result 取 summary；result 可以是旧完整结果或轻量结果）。 */
+export function summaryText(result) {
+  if (result === null || typeof result !== 'object' || result.summary === undefined) return '尚未运行验算'
+  return formatSummary(result.summary)
 }
 
 /** 把云图线转成 SVG path 的 d 属性（相对 0–1 坐标，由调用方缩放）。 */

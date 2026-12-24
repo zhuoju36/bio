@@ -122,6 +122,13 @@ export const STEEL_HELP = Object.freeze({
     impact:
       '打开且组合含地震作用时：强度 γRE = 0.75、稳定 γRE = 0.80；R 折减 → D/C 增大。非地震组合或关闭时 γRE = 1。',
   }),
+  memberRole: Object.freeze({
+    clause: 'GB 50017-2017 第 7 章（轴心受力） / 第 8 章（压弯/拉弯）',
+    meaning:
+      '受力角色：column/beam 按压弯/拉弯（第 8 章）；chord/brace 按轴心受力构件（7.1.1 / 7.2.1 / 7.4.6）；auto 由设计站按几何与轴力/弯矩占比判定。',
+    impact:
+      '设为 chord/brace 后不再套用梁的 8.2.5 侧向稳定与 8.3.2 梁抗震宽厚比公式；自动判定会在结果 warnings 里写明。改错角色会漏算弯矩，请按实际受力确认。',
+  }),
   highRise: Object.freeze({
     clause: 'JGJ 99-2015 7.3.9 / 7.4.1',
     meaning: '高层钢结构开关；写入报告并追加高层构造检查。',

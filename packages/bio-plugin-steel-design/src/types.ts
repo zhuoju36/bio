@@ -65,6 +65,19 @@ export type StabilityCurve = (typeof STABILITY_CURVES)[number]
 export const DESIGN_SECTION_SHAPES = ['h', 'box', 'ring', 'tee', 'channel', 'angle', 'zed'] as const
 export type DesignSectionShape = (typeof DESIGN_SECTION_SHAPES)[number]
 
+/**
+ * 构件的**受力角色**（B-14）。
+ *
+ * `column` / `beam` 走 GB 50017 第 8 章压弯/拉弯；`chord` / `brace` 是
+ * 桁架弦杆/支撑，按轴心受力构件（7.1.1 / 7.2.1）验算，不能拿 `dz/L≥0.9`
+ * 把它们误判为梁。`auto` 只用于覆盖字段的默认值：几何竖向判柱、其余判梁，
+ * 再由设计站按实际轴力/弯矩占比识别明显的轴心构件。
+ */
+export const MEMBER_ROLES = ['column', 'beam', 'chord', 'brace'] as const
+export type MemberRole = (typeof MEMBER_ROLES)[number]
+/** 覆盖字段取值：`auto` = 由设计站判定。 */
+export type MemberRoleChoice = MemberRole | 'auto'
+
 /* ───────────────────────────── 截面 ───────────────────────────── */
 
 /**
@@ -162,6 +175,8 @@ export interface DesignFields {
   readonly designSection?: SteelSectionSpec | null
   readonly seismicGrade?: SeismicGrade
   readonly dcLimit?: number
+  /** 受力角色覆盖；缺省 = auto（几何 + 轴力/弯矩占比判定）。 */
+  readonly memberRole?: MemberRoleChoice
 }
 
 /** 设计组。`overrides` 的键是构件 id 的字符串形式（JSON 键只能是字符串）。 */
@@ -227,6 +242,7 @@ export interface ResolvedMemberDesign {
   readonly designSection: SteelSectionSpec | null
   readonly seismicGrade: SeismicGrade
   readonly dcLimit: number
+  readonly memberRole: MemberRoleChoice
   /** 每个字段的来源（键与 {@link DesignFields} 同名）。 */
   readonly sources: Readonly<Record<string, DesignFieldSource>>
   /** UI 表格：三层取值与生效值。 */
@@ -257,6 +273,14 @@ export interface SteelCheckResult {
   readonly status: CheckStatus
   /** 需求/能力比；`skipped` 时为 null（不补 0）。 */
   readonly dc: number | null
+  /**
+   * 该判据超出规范公式适用域（B-14）。
+   *
+   * `dc` 仍可能是历史哨兵 `Number.MAX_VALUE`（有限大数，用于让"明确不满足"
+   * 不因 JSON 把 Infinity 变 null 而退化）；汇总 `maxDc` 必须排除它，
+   * 另记 `summary.outOfDomainCount`。界面格式化见 `formatDc`。
+   */
+  readonly outOfDomain?: boolean
   /** 需求（应力/宽厚比等，单位见 inputs）；skipped 时缺省。 */
   readonly demand?: number
   /** 能力（应力/限值等）；skipped 时缺省。 */
@@ -306,6 +330,23 @@ export interface StationCombinationResult {
   readonly dc: number | null
   /** 控制判据 id；无可用判据时为 null。 */
   readonly governingCheckId: string | null
+  /**
+   * 紧凑结果里的控制判据摘要（B-13）。
+   *
+   * 服务端常驻结果不再保留全部 `checks[].inputs`（完整结果里仍保留）；
+   * 查询/报告需要控制判据的 id/label/provision/status 时从这里取。
+   * 完整结果不写该字段，`checks` 齐全。
+   */
+  readonly governingCheck?: CombinationGoverningCheck
+}
+
+/** 紧凑结果里的控制判据摘要。 */
+export interface CombinationGoverningCheck {
+  readonly id: string
+  readonly label: string
+  readonly provision: string
+  readonly status: CheckStatus
+  readonly dc: number | null
 }
 
 /** 一个站的验算结果（跨组合）。 */
@@ -326,6 +367,8 @@ export interface SteelMemberResult {
   readonly points: readonly [readonly [number, number, number], readonly [number, number, number]]
   readonly shape: DesignSectionShape
   readonly sectionLabel: string
+  /** 实际采用（或自动判定）的受力角色（B-14）。 */
+  readonly role: MemberRole
   readonly grade: SteelGrade
   readonly thicknessMm: number
   /** 屈服强度（Pa，规范表值）。 */
@@ -364,6 +407,8 @@ export interface GoverningCheck {
   readonly checkId: string
   readonly checkLabel: string
   readonly provision: string
+  /** 控制判据的三态结论（B-14：构件级失败/通过口径与判据条目对齐）。 */
+  readonly status?: CheckStatus
   readonly dc: number
   readonly demand: Readonly<Record<string, number>>
   readonly capacity: Readonly<Record<string, number>>
@@ -375,12 +420,21 @@ export interface GoverningCheck {
 export interface SteelDesignSummary {
   readonly memberCount: number
   readonly checkedMemberCount: number
+  /** 构件级通过数（有可用判据且没有任何失败判据的构件）。 */
+  readonly passedMemberCount: number
+  /** 构件级失败数（至少一条判据 fail 的构件）——不把判据条数冒充构件数（B-14）。 */
+  readonly failedMemberCount: number
+  /** 判据条目级失败数（= 旧 `failCount`，保留兼容与明细口径）。 */
+  readonly failedCheckEntryCount: number
   readonly stationCount: number
   readonly combinationCount: number
   readonly checkCount: number
+  /** 判据条目级通过/失败/跳过（旧字段；统计的是条目，不是构件）。 */
   readonly passCount: number
   readonly failCount: number
   readonly skipCount: number
+  /** 超出规范公式适用域、不参与 `maxDc` 的判据条数（B-14）。 */
+  readonly outOfDomainCount: number
   readonly maxDc: number | null
   readonly maxDcMemberId: number | null
   readonly maxDcCombination: string | null
@@ -411,6 +465,45 @@ export interface SteelDesignResult {
   readonly notes: readonly string[]
 }
 
+/* ─────────────────────────── 轻量结果（HTTP） ─────────────────────────── */
+
+/** 轻量结果里的一根构件：只带云图/列表需要的控制项，不含站×组合明细。 */
+export interface SteelResultMemberOverview {
+  readonly memberId: number
+  readonly name: string
+  readonly groupName?: string
+  readonly role: MemberRole
+  readonly sectionLabel: string
+  readonly grade: SteelGrade
+  readonly sectionClass: SectionClass
+  readonly lambdaX: number
+  readonly lambdaY: number
+  readonly points: readonly [readonly [number, number, number], readonly [number, number, number]]
+  readonly governing: GoverningCheck | null
+  /** 该构件的警告（角色自动判定说明、组合采样失败等）；AI 工具会展示。 */
+  readonly warnings: readonly string[]
+}
+
+/**
+ * 轻量结果（B-13）：`GET /api/steel/state`、`/run`、`/result` 的 `result`。
+ *
+ * 不再内嵌每构件×每站×每组合的判据与 `inputs`——那是数 GB 的根源。
+ * 需要完整站/组合/判据时走 `/api/steel/query` 分页或 `/api/steel/detail`
+ * 单构件按需重算；需要全量文本走 `/api/steel/report`。
+ */
+export interface SteelDesignResultOverview {
+  readonly documentGuid: string
+  readonly inputHash: string
+  readonly generatedAt: string
+  readonly preferences: SteelPreferences
+  readonly summary: SteelDesignSummary
+  readonly combinations: readonly string[]
+  readonly systemChecks: readonly SteelCheckResult[]
+  readonly skippedMembers: readonly SkippedMember[]
+  readonly notes: readonly string[]
+  readonly members: readonly SteelResultMemberOverview[]
+}
+
 /* ─────────────────────────── 状态快照（HTTP） ─────────────────────────── */
 
 /** `GET /api/steel/state` 的载荷：参数 + 可选结果摘要。 */
@@ -430,7 +523,11 @@ export interface SteelStateSnapshot {
    * 禁用并提示先完成结构求解（P331），而不是让用户点了再看报错。
    */
   readonly analysisReady: boolean
-  readonly result: SteelDesignResult | null
+  /**
+   * 未过期的验算结果**轻量摘要**（B-13）：不再携带整份逐站明细。
+   * 需要明细走 `/api/steel/query` / `/api/steel/detail`。
+   */
+  readonly result: SteelDesignResultOverview | null
   /** 结果是否因文档/求解结果变化而失效（有旧结果时为 true）。 */
   readonly resultStale: boolean
   /** sidecar 校验问题（坏文件/字段缺失时仍返回可用默认值 + 问题清单）。 */

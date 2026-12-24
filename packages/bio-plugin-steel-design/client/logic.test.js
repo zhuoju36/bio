@@ -13,12 +13,21 @@ import {
   flattenRows,
   formatDc,
   formatNumber,
+  formatSummary,
   memberGoverningRows,
   projectCloud,
+  responseSummaryOf,
   statusLabel,
   summaryText,
 } from './logic.js'
-import { SECTION_CLASSES, SEISMIC_GRADES, STEEL_GRADES, STABILITY_CURVES, STRUCTURAL_SYSTEMS } from './messages.js'
+import {
+  MEMBER_ROLES,
+  SECTION_CLASSES,
+  SEISMIC_GRADES,
+  STEEL_GRADES,
+  STABILITY_CURVES,
+  STRUCTURAL_SYSTEMS,
+} from './messages.js'
 
 const CHECK = {
   id: 'gb50017-2017.8.2.5-2',
@@ -216,5 +225,67 @@ test('客户端枚举常量与服务端取值一致（改一处漏一处会在�
   assert.deepEqual(SEISMIC_GRADES, ['一级', '二级', '三级', '四级', '非抗震'])
   assert.deepEqual(SECTION_CLASSES, ['S1', 'S2', 'S3', 'S4', 'S5'])
   assert.deepEqual(STABILITY_CURVES, ['a', 'b', 'c', 'd'])
+  assert.deepEqual(MEMBER_ROLES, ['column', 'beam', 'chord', 'brace'])
   assert.deepEqual(STEEL_GRADES, ['Q235', 'Q355', 'Q390', 'Q420'])
+})
+
+test('B-14：formatDc 不把 Number.MAX_VALUE / 非有限值格式化成 309 位数字', () => {
+  assert.equal(formatDc(Number.MAX_VALUE), '越界')
+  assert.equal(formatDc(Number.POSITIVE_INFINITY), '越界')
+  assert.equal(formatDc(Number.NaN), '—')
+  assert.equal(formatDc(1e12), '越界')
+  assert.match(formatDc(1234567.89), /^1\.23e\+6$/)
+  assert.equal(formatDc(0.5), '0.5000')
+})
+
+test('B-14：摘要主指标是构件级通过/失败，判据条数只作次要说明', () => {
+  const summary = {
+    memberCount: 4277,
+    checkedMemberCount: 4277,
+    passedMemberCount: 3866,
+    failedMemberCount: 411,
+    failedCheckEntryCount: 51224,
+    stationCount: 12,
+    combinationCount: 45,
+    checkCount: 3631371,
+    passCount: 3631371,
+    failCount: 51224,
+    skipCount: 0,
+    outOfDomainCount: 28,
+    maxDc: 1.79,
+    maxDcMemberId: 7,
+    maxDcCombination: 'C2',
+  }
+  const text = formatSummary(summary)
+  assert.match(text, /构件通过 3866 \/ 共 4277 根（失败 411 根）/, '主指标必须是构件数')
+  assert.match(text, /判据通过 3631371 \/ 失败 51224/)
+  assert.match(text, /越界判据 28/)
+  assert.match(text, /最大 D\/C 1\.7900/)
+  // 旧服务端没有 failedMemberCount：不得把 failCount（条目数）冒充构件失败数。
+  const legacy = formatSummary({ ...summary, failedMemberCount: undefined, failedCheckEntryCount: undefined, passedMemberCount: undefined })
+  assert.doesNotMatch(legacy, /构件通过 .*失败 51224 根/)
+  assert.match(legacy, /判据通过/)
+})
+
+test('B-13：run 响应直接消费 summary（不依赖巨型 result）；旧响应可回退', () => {
+  const summary = {
+    memberCount: 2,
+    checkedMemberCount: 2,
+    passedMemberCount: 1,
+    failedMemberCount: 1,
+    failedCheckEntryCount: 3,
+    stationCount: 2,
+    combinationCount: 1,
+    checkCount: 5,
+    passCount: 2,
+    failCount: 3,
+    skipCount: 0,
+    outOfDomainCount: 0,
+    maxDc: 1.2,
+  }
+  assert.deepEqual(responseSummaryOf({ summary }), summary)
+  assert.deepEqual(responseSummaryOf({ result: { summary } }), summary)
+  assert.equal(responseSummaryOf({}), null)
+  assert.equal(responseSummaryOf(null), null)
+  assert.match(formatSummary(responseSummaryOf({ summary })), /失败 1 根/)
 })

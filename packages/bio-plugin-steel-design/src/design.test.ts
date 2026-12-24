@@ -18,7 +18,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { runSteelDesign, SteelDesignError } from './design.ts'
+import {
+  runSteelDesign,
+  runSteelDesignCompact,
+  SteelDesignError,
+  SteelDesignScopeError,
+  summarizeMemberResults,
+} from './design.ts'
 import { computeDesignSection } from './sections.ts'
 import { emptySidecar } from './sidecar.ts'
 import {
@@ -29,6 +35,7 @@ import {
   testDocumentWithEnvelope,
   testEnvelopeRun,
   testRun,
+  testScaledDocument,
 } from './test-support.ts'
 
 const STATE = emptySidecar('test-steel-doc')
@@ -418,4 +425,137 @@ test('回归：梯形 ElementLoad（load-only 面导荷）驱动梁验算，不�
     beam.warnings.some((warning) => warning.includes('组合 C1') && warning.includes('不自洽')),
     false,
   )
+})
+
+/* ───────────────────────── B-13 结果体积/范围保护 ───────────────────────── */
+
+test('B-13：紧凑结果丢掉逐站判据与 inputs，只留控制判据摘要（完整结果仍可供详情重算）', () => {
+  const full = runSteelDesign(fakeAnalysis(), STATE)
+  const compact = runSteelDesignCompact(fakeAnalysis(), STATE)
+  const fullMember = full.members.find((member) => member.memberId === 1)
+  const compactMember = compact.members.find((member) => member.memberId === 1)
+  assert.ok(fullMember !== undefined && compactMember !== undefined)
+  const fullCombo = fullMember.stations[0]?.combinations[0]
+  const compactCombo = compactMember.stations[0]?.combinations[0]
+  assert.ok(fullCombo !== undefined && compactCombo !== undefined)
+  assert.ok(fullCombo.checks.length > 0, '完整结果要有判据')
+  assert.equal(compactCombo.checks.length, 0, '紧凑结果不保留判据数组')
+  assert.ok(compactCombo.governingCheck !== undefined, '紧凑结果要有控制判据摘要')
+  assert.equal(
+    compactCombo.governingCheck?.id,
+    compactMember.governing?.checkId,
+    '控制判据摘要与构件控制项一致',
+  )
+  assert.ok(compactMember.governing !== null, '构件控制项保留')
+  assert.ok(
+    JSON.stringify(compact).length < JSON.stringify(full).length,
+    '紧凑结果序列化体积必须小于完整结果',
+  )
+  assert.equal(fullMember.role, compactMember.role)
+})
+
+test('B-13：默认范围保护在 构件×组合 超限时抛 413 级错误；allowLarge 才放行', () => {
+  const document = testScaledDocument(1501, 100) // 150,100 > 150,000
+  assert.throws(
+    () => runSteelDesign(fakeAnalysis({ document }), STATE),
+    (error: unknown) =>
+      error instanceof SteelDesignScopeError &&
+      /范围过大/.test(error.message) &&
+      /memberIds/.test(error.message) &&
+      /allowLarge/.test(error.message),
+  )
+  // 显式全量放行范围保护；本夹具只有前两根构件能出结果，其余因无派生单元跳过。
+  const full = runSteelDesign(fakeAnalysis({ document }), STATE, { allowLarge: true })
+  assert.equal(full.summary.memberCount, 2)
+})
+
+/* ───────────────────────── B-14 口径 ───────────────────────── */
+
+test('B-14：汇总区分构件级失败与判据条目失败；越界哨兵不参与 maxDc', () => {
+  // 只构造 summarizeMemberResults 读取的字段，避免复制整份结果类型。
+  const member = {
+    memberId: 1,
+    name: '测试构件',
+    stations: [
+      {
+        station: 0,
+        ratio: 0,
+        combinations: [
+          {
+            combination: 'C1',
+            checks: [
+              { id: 'a', label: 'a', provision: 'p', mandatory: [], status: 'pass', dc: 0.5, inputs: {} },
+              { id: 'b', label: 'b', provision: 'p', mandatory: [], status: 'fail', dc: 1.2, inputs: {} },
+              {
+                id: 'c',
+                label: 'c',
+                provision: 'p',
+                mandatory: [],
+                status: 'fail',
+                dc: Number.MAX_VALUE,
+                outOfDomain: true,
+                inputs: {},
+              },
+              { id: 'd', label: 'd', provision: 'p', mandatory: [], status: 'skipped', dc: null, inputs: {} },
+            ],
+          },
+        ],
+      },
+    ],
+    governing: { checkId: 'b', dc: 1.2 },
+  } as unknown as import('./types.ts').SteelMemberResult
+  const summary = summarizeMemberResults([member], 1)
+  assert.equal(summary.memberCount, 1)
+  assert.equal(summary.failedMemberCount, 1, '至少一条判据 fail 的构件只有 1 根')
+  assert.equal(summary.failedCheckEntryCount, 2, '判据条目失败数仍是 2（含越界条目）')
+  assert.equal(summary.failCount, summary.failedCheckEntryCount)
+  assert.equal(summary.outOfDomainCount, 1, 'MAX_VALUE 哨兵单列')
+  assert.equal(summary.maxDc, 1.2, 'maxDc 不得被 MAX_VALUE 污染')
+  assert.equal(summary.checkedMemberCount, 1)
+  assert.equal(summary.passedMemberCount, 0, '有 fail 判据的构件不计入通过')
+  assert.equal(summary.checkCount, 4)
+})
+
+test('B-14：构件角色可由覆盖项显式指定；auto 对纯轴心受力构件按弦杆/支撑判定', () => {
+  // 梁改为纯轴心受拉（N=+300 kN，弯矩 0）。
+  const beamTension = [-300e3, 0, 0, 0, 0, 0, 300e3, 0, 0, 0, 0, 0] as const
+  const auto = runSteelDesign(fakeAnalysis({ run: testRun('hash-steel-1', undefined, beamTension) }), STATE)
+  const autoBeam = auto.members.find((member) => member.memberId === 2)
+  assert.ok(autoBeam !== undefined)
+  assert.equal(autoBeam.role, 'chord', '水平、纯轴心的构件应自动识别为桁架弦杆')
+  assert.ok(autoBeam.warnings.some((text) => /自动判定/.test(text)))
+  const autoChecks = autoBeam.stations.flatMap((station) =>
+    station.combinations.flatMap((combination) => combination.checks.map((check) => check.id)),
+  )
+  assert.ok(autoChecks.includes('gb50017-2017.7.1.1'), '轴心受拉按 7.1.1')
+  assert.ok(!autoChecks.some((id) => id.startsWith('gb50017-2017.8.2.')), '不得再套梁的压弯稳定')
+
+  // 显式 memberRole=brace 优先于自动判定。
+  const explicit = runSteelDesign(fakeAnalysis({ run: testRun('hash-steel-1', undefined, beamTension) }), {
+    ...STATE,
+    memberOverrides: { '2': { memberRole: 'brace' } },
+  })
+  const explicitBeam = explicit.members.find((member) => member.memberId === 2)
+  assert.ok(explicitBeam !== undefined)
+  assert.equal(explicitBeam.role, 'brace')
+})
+
+test('B-14：轴心受压构件的 auto 角色走 7.2.1 稳定、7.3.1 局部稳定与 7.4.6 长细比', () => {
+  // 梁改为纯轴心受压（N=-300 kN，弯矩 0）。
+  const beamCompression = [300e3, 0, 0, 0, 0, 0, -300e3, 0, 0, 0, 0, 0] as const
+  const result = runSteelDesign(
+    fakeAnalysis({ run: testRun('hash-steel-1', undefined, beamCompression) }),
+    // 该 H 截面按纯压分类已接近 S5（首版显式拒绝）；这里显式定 S3，专测轴心判据。
+    { ...STATE, memberOverrides: { '2': { sectionClass: 'S3' } } },
+  )
+  const beam = result.members.find((member) => member.memberId === 2)
+  assert.ok(beam !== undefined)
+  assert.equal(beam.role, 'chord')
+  const ids = beam.stations.flatMap((station) =>
+    station.combinations.flatMap((combination) => combination.checks.map((check) => check.id)),
+  )
+  assert.ok(ids.includes('gb50017-2017.7.2.1'), '轴心受压整体稳定')
+  assert.ok(ids.includes('gb50017-2017.7.3.1'), '轴压局部稳定')
+  assert.ok(ids.includes('gb50017-2017.7.4.6'), '受压容许长细比')
+  assert.ok(!ids.some((id) => id.startsWith('gb50017-2017.8.2.')), '不套梁/压弯稳定')
 })

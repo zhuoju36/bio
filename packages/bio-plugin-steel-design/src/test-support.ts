@@ -174,6 +174,30 @@ export function testRun(
   return { inputHash, result }
 }
 
+/**
+ * 规模夹具：`memberCount` 根 frame 构件（全部复用最小模型的两结点与同一截面）
+ * × `combinationCount` 条组合。只用于触发默认范围保护（B-13），不真的求解。
+ */
+export function testScaledDocument(memberCount: number, combinationCount: number): ProjectDocumentV8 {
+  const base = testDocument()
+  const template = base.members[0]
+  if (template === undefined) throw new Error('testDocument 必须至少有一根构件')
+  const members: DocumentMemberV8[] = Array.from({ length: memberCount }, (_, index) => ({
+    ...template,
+    id: index + 1,
+    name: `构件-${index + 1}`,
+  }))
+  return {
+    ...base,
+    members,
+    loadCombinations: Array.from({ length: combinationCount }, (_, index) => ({
+      name: `C${index + 1}`,
+      kind: 'linear-add' as const,
+      factors: { L1: 1 },
+    })),
+  } as unknown as ProjectDocumentV8
+}
+
 /** 带一条含反应谱包络组合 E1 的文档（C1/C2 仍保留，用于对比普通静力组合）。 */
 export function testDocumentWithEnvelope(): ProjectDocumentV8 {
   const document = testDocument()

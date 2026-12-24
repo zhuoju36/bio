@@ -11,7 +11,7 @@
  * AI 工具表（`tools.ts`）没有对应工具；AI 只能查已运行的结果。
  */
 
-import { SteelDesignError } from './design.ts'
+import { SteelDesignError, SteelDesignScopeError } from './design.ts'
 import { normalizeView } from './query.ts'
 import type { SteelDesignService } from './service.ts'
 import type { ReportFormat } from './report.ts'
@@ -111,7 +111,8 @@ export function handleSteelApi(
     }
     if (pathname === '/api/steel/result') {
       if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/steel/result 只接受 GET', 'method')
-      const result = service.result()
+      // 只返回轻量结果（每构件控制项）；站×组合明细走 /query，单构件判据走 /detail。
+      const result = service.overview()
       if (result === null) {
         return failure(
           409,
@@ -249,7 +250,16 @@ export function handleSteelApi(
       const record = body === undefined || body === null ? {} : readRecord(body, 'body')
       const memberIds = record['memberIds']
       const combinationNames = record['combinationNames']
-      const options: { memberIds?: readonly number[]; combinationNames?: readonly string[] } = {}
+      const allowLarge = record['allowLarge']
+      if (allowLarge !== undefined && typeof allowLarge !== 'boolean') {
+        return failure(400, 'steel-allow-large-invalid', 'allowLarge 必须是布尔值', 'allowLarge')
+      }
+      const options: {
+        memberIds?: readonly number[]
+        combinationNames?: readonly string[]
+        allowLarge?: boolean
+      } = {}
+      if (allowLarge === true) options.allowLarge = true
       if (memberIds !== undefined) {
         if (!Array.isArray(memberIds) || memberIds.some((id) => typeof id !== 'number' || !Number.isInteger(id) || id < 1)) {
           return failure(400, 'steel-member-ids-invalid', 'memberIds 必须是正整数数组', 'memberIds')
@@ -263,7 +273,10 @@ export function handleSteelApi(
         options.combinationNames = combinationNames as string[]
       }
       const result = service.run(options)
-      return ok({ result, state: service.snapshot() })
+      const state = service.snapshot()
+      // B-13：run 响应只给 summary + 轻量 result + state；不再序列化整份
+      // 逐站×组合×判据结果（那曾超过 V8 单字符串上限并触发 OOM）。
+      return ok({ summary: result.summary, result: state.result, state })
     }
     if (pathname === '/api/steel/report') {
       if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/steel/report 只接受 GET', 'method')
@@ -297,6 +310,9 @@ export function handleSteelApi(
         'overrides/set、overrides/clear、member、run、report。',
     )
   } catch (error) {
+    if (error instanceof SteelDesignScopeError) {
+      return failure(error.status, error.code, error.message)
+    }
     if (error instanceof SteelDesignError) {
       return failure(400, 'steel-design-error', error.message)
     }

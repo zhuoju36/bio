@@ -10,7 +10,7 @@ import { test } from 'node:test'
 
 import { handleSteelApi } from './http.ts'
 import { SteelDesignService } from './service.ts'
-import { fakeAnalysis } from './test-support.ts'
+import { fakeAnalysis, testScaledDocument } from './test-support.ts'
 
 function withService(run: (service: SteelDesignService) => void): void {
   const dir = mkdtempSync(join(tmpdir(), 'bio-steel-http-'))
@@ -186,4 +186,54 @@ test('GET /api/steel/detail：一根构件的设计参数 + 计算过程；错�
     assert.equal(get(service, '/api/steel/detail', 'memberId=0').status, 400)
     assert.equal(get(service, '/api/steel/detail').status, 400)
   })
+})
+
+test('B-13：run/state/result 只返回轻量结果，明细仍可从 query/detail 取', () => {
+  withService((service) => {
+    const ran = post(service, '/api/steel/run', {})
+    assert.equal(ran.status, 200)
+    const body = ran.json as any
+    assert.ok(body.summary !== undefined, '响应直接带 summary')
+    assert.equal(typeof body.summary.failedMemberCount, 'number')
+    assert.equal(typeof body.summary.failedCheckEntryCount, 'number')
+    assert.equal(body.result.members.length, 2)
+    assert.equal(body.result.members[0].stations, undefined, '轻量结果不得内嵌站×组合明细')
+    assert.equal(JSON.stringify(body.result).includes('"stations"'), false)
+    assert.equal(body.state.result.members[0].stations, undefined, 'state 同样不携带巨型 result')
+    assert.equal(JSON.stringify(body.state).includes('"stations"'), false)
+    const light = get(service, '/api/steel/result')
+    assert.equal(light.status, 200)
+    assert.equal(JSON.stringify((light.json as any).result).includes('"stations"'), false)
+
+    // 分页查询与单构件详情仍可用（详情按需重算完整判据）。
+    const stations = (get(service, '/api/steel/query', 'view=stations&limit=5').json as any).query
+    assert.ok(stations.rows.length > 0)
+    assert.equal(typeof stations.rows[0].checkId, 'string')
+    const detail = get(service, '/api/steel/detail', 'memberId=1')
+    assert.equal(detail.status, 200)
+    const member = (detail.json as any).detail.member
+    assert.ok(member.stations.length > 0)
+    assert.ok(member.stations[0].combinations[0].checks.length > 0, '详情返回完整判据')
+    assert.equal((detail.json as any).detail.summary.memberCount, 2, '详情摘要仍是整体结果汇总')
+  })
+})
+
+test('B-13：范围超限返回 413 + 可操作原因；allowLarge 类型非法 400', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-steel-http-large-'))
+  try {
+    const service = new SteelDesignService({
+      analysis: fakeAnalysis({ document: testScaledDocument(1501, 100) }),
+      dataDir: dir,
+    })
+    const tooLarge = post(service, '/api/steel/run', {})
+    assert.equal(tooLarge.status, 413)
+    const error = (tooLarge.json as any).error
+    assert.equal(error.code, 'steel-scope-too-large')
+    assert.match(error.message, /范围过大/)
+    assert.match(error.message, /memberIds/)
+    assert.match(error.message, /allowLarge/)
+    assert.equal(post(service, '/api/steel/run', { allowLarge: 'yes' }).status, 400)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
