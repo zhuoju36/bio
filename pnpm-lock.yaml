@@ -1001,8 +1001,8 @@ importers:
         specifier: ^0.1.0
         version: 0.1.0
       '@building-in-one/fem-wasm':
-        specifier: ^0.3.5
-        version: 0.3.5
+        specifier: ^0.3.6
+        version: 0.3.6
 
   packages/bio-ui:
     dependencies:
@@ -1044,8 +1044,8 @@ packages:
   '@building-in-one/draft-wasm@0.1.0':
     resolution: {integrity: sha512-2AdgXMJyGlftZEGPjLgiGAOu6o0JUBqN6q95NuIxub6PeHMlvdgQJXkzAfJhrdaYsLqbKjf173iyurr9iawVQg==}
 
-  '@building-in-one/fem-wasm@0.3.5':
-    resolution: {integrity: sha512-FGC88qOarba4o7ZrXS03sFYqscsCT7lIiB3y+d7kajX9RZlwzdOoBi83hO6/YfOXp+UgbOxQJ4KW2fBYgSXbOQ==}
+  '@building-in-one/fem-wasm@0.3.6':
+    resolution: {integrity: sha512-/h8N7a5DPZwqr3Op46G+cZpuJ8xqzfPIe5sBy4VK3c8LJf16PVcMla0qktTQqVv1/Jriw4yJWS3sCQxXa6EplA==}
 
   '@cordisjs/fs-node@0.1.0':
     resolution: {integrity: sha512-+RjwvBl/qe2L+fnY7PlHbETuyxI663bzTINyQ9V6nj1aCuCiGjldwyDTmVd82m628EUT99PjHGCadLHZEVPMeQ==}
@@ -1735,7 +1735,7 @@ snapshots:
 
   '@building-in-one/draft-wasm@0.1.0': {}
 
-  '@building-in-one/fem-wasm@0.3.5': {}
+  '@building-in-one/fem-wasm@0.3.6': {}
 
   '@cordisjs/fs-node@0.1.0(@cordisjs/fs@2.0.0-rc.0)(cordis@4.0.0-rc.13)':
     dependencies:
