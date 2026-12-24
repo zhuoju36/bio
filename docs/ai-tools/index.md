@@ -8,13 +8,13 @@
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
-| [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 54 |
+| [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 56 |
 | [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 50 |
 | [几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 / 镜像复制 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`，按平面反射副本用 `struct.mirror_copy`（都是新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 16 |
 | [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料（mat）与四族截面（frame / surface / solid / cable），也能建 frame 构件、面构件、体块（solid）与索（cable）构件；体块与索的几何也按 `joints` 表达。 | 22 |
-| [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，还能查看已登记的自动组合生成器；删除仍被引用的对象会被拒绝。 | 29 |
+| [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，还能查看已登记的自动组合生成器；删除仍被引用的对象会被拒绝。 | 30 |
 | [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 当前 v9 文档里节点是持久实体：支座锚在 **joint id**、结点荷载锚 joint、Link / 刚性连接两端也按 joint id；三类边界条件与节点都有 AI 增改删工具，先查引用再写，一次调用一步 undo。 | 21 |
-| [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果；**求解由用户点击/命令触发（AI 不调用）**，结果按 inputHash 绑定，过期数值一律不得引用。 | 16 |
+| [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果；**默认求解由用户点击/命令触发（AI 不调用）**；宿主显式启用 `BIO_ALLOW_AGENT_SOLVE=1` 时，AI 可经工具网关调用 `struct.run` / `struct.run_staged` 做受控自动求解（走正式求解后端，见 §3）。结果按 inputHash 绑定，过期数值一律不得引用。 | 18 |
 | [编组与施工阶段：显式集合与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点 **joint id**）；施工阶段按组展开时只激活构件，含连接/节点成员的组会被拒绝。AI 能增改删编组与编辑阶段。 | 14 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 16 |
@@ -32,7 +32,7 @@
 | [建筑体块：楼层表、业态、窗墙比与 arch_mass.* 工具](arch-mass.md) | 体块插件（`bio-plugin-arch-mass`）面向"建筑方案"：把场景里的体块标注成建筑单体（业态/计容/窗墙比/是否逐层切片），维护项目层表与正交轴网，并用 M0 水平剖切内核给出**逐层面积**与**体形系数**。`arch_mass.*` 工具读写这些语义，指标插件的精确面积也来自这里；口径是 **mm、Z 向上**，逐层面积来自**三角网格切片**（不是 AABB 估算），体形系数 = 外表面积 / 体积（1/m，只对闭合体块有效）。 | 10 |
 | [BIM 查看：只读 IFC 查询、楼层隔离、按属性着色与测量（bim.* 工具）](bim-viewer.md) | BIM 查看器（`bim` profile / `bio-plugin-bim`）只做 IFC 的**渲染与查看**：真相是外部 IFC 文件，不是项目文档。`bim.*` 五条工具全部是只读查询/查看状态工具——不写 IFC、不做建模或求解、不派生分析模型；`isolate_storey` 与 `color_by_property` 只改视图配置（随项目文档持久化；当前选择仍是会话状态），不调用保存、不产生 undo。 | 5 |
 
-## 工具 → 主题（342 个）
+## 工具 → 主题（343 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -40,11 +40,11 @@
 | `struct.get_document_sample` | read | 看文档规模与前 N 个样本（默认 10、上限 20）：各类计数、节点 joint / 构件 / 样式 / 工况 / 组合样本、字段特征、荷载与组合规模 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
 | `struct.get_document_stats` | read | 按类型统计当前文档：joint 数 / 构件 byKind（含 link） / 长度范围 / 包围盒 / 缺截面材料、荷载 byKind/方向/样式与 q 范围、工况按类型与… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
 | `struct.query_document` | read | 按集合筛选/排序/分页读取少量对象：collection = members / joints / loads / patterns / cases / combinatio… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
-| `struct.run` | read | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | [members-sections-materials](members-sections-materials.md)、[steel-design](steel-design.md)、[concrete-design](concrete-design.md)、[aluminum-design](aluminum-design.md)、[timber-design](timber-design.md) |
+| `struct.run` | read | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | [overview](overview.md)、[members-sections-materials](members-sections-materials.md)、[analysis-results](analysis-results.md)、[steel-design](steel-design.md)、[concrete-design](concrete-design.md)、[aluminum-design](aluminum-design.md)、[timber-design](timber-design.md) |
 | `struct.check` | read | 对最近一次成功求解结果跑规范验算，返回三态结论（通过/不通过/跳过）与逐条判据的作用/抗力/单位/工况 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
-| `struct.query_result` | read | 查当前结果状态：有没有可用结果、是否已过期（stale）、文档是否只能编辑（analysisBlocked + error 数）、inputHash/耗时/求解器 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[analysis-results](analysis-results.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
+| `struct.query_result` | read | 查当前结果状态：有没有可用结果、是否已过期（stale）、文档是否只能编辑（analysisBlocked + error 数）、inputHash/耗时/求解器，以及结果完… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[analysis-results](analysis-results.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.capacity` | read | 只读：返回规范插件给每根梁/柱算出的塑性铰容量提案（两端 my/mz，N·m）与与文档已有容量的一致性（unset/differs/consistent），以及拿不到提案的原因 | [overview](overview.md)、[analysis-results](analysis-results.md) |
-| `struct.run_staged` | read | 对当前已打开的结构项目做**逐阶段（施工阶段）**求解（ADR-0022）：每个阶段解一次增量问题并把增量累加成阶段末总量（新结点的刚体延伸、端力按单元累加都在编排层完成） | internal（施工阶段求解只能由用户点击/命令触发；AI 不调用，用户求解后只读已有结果） |
+| `struct.run_staged` | read | 对当前已打开的结构项目做**逐阶段（施工阶段）**求解（ADR-0022）：每个阶段解一次增量问题并把增量累加成阶段末总量（新结点的刚体延伸、端力按单元累加都在编排层完成） | [overview](overview.md)、[analysis-results](analysis-results.md) |
 | `struct.validate` | read | 只读校验**当前已打开**的结构文档：按当前装配的特化插件现算问题清单，返回 error / warning 计数与前若干条 issues（code / severity /… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[analysis-results](analysis-results.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.list_combination_generators` | read | 列出当前 profile 已登记的自动组合生成器（id、显示名、规范与版本） | [loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.get_member` | read | 读取**单个构件**的完整定义（截面 / 材料 / **joints 节点 id** / beta / 释放 / 细分 / 面行为）；joints 是构件引用的节点身份（有序… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
@@ -100,6 +100,7 @@
 | `struct.add_combination` | reversible | 新建一条**荷载组合**（按名字识别；工况引用与系数在写入前校验） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md) |
 | `struct.update_combination` | reversible | 修改一条**荷载组合**（补丁语义：缺键保持原值；给 factors 时是完整替换） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.delete_combination` | reversible | 删除一条**荷载组合**（没有别的实体引用组合，因此无删除守卫） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
+| `struct.generate_combinations` | reversible | 用已登记的组合生成器（规范插件提供，如 gb50068-auto）按当前文档自动生成**荷载组合**并写入（一次可撤销编辑：整个生成只占 1 步历史） | [loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.list_response_spectra` | read | 列出文档的**命名反应谱库**：id / 名称 / 单位 / 阻尼 / 点列，以及被哪些反应谱工况引用 | [loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.add_response_spectrum` | reversible | 新建一条**命名反应谱**，返回 id | [loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.update_response_spectrum` | reversible | 修改一条命名反应谱（补丁语义：缺键保持原值；给 points 时是**完整替换**） | [loads-cases-combinations](loads-cases-combinations.md) |

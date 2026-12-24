@@ -1343,11 +1343,14 @@ export function patternRequest(service: LoadService, payload: unknown): PatternM
   if (!isRecord(payload)) {
     return fail('request-invalid', '请求体必须是 JSON 对象。', 'body')
   }
-  const action = payload['action']
+  // `delete` 与 `remove` 是同一动作的两种写法（B-12③）：脚本习惯不同，
+  // 宿主不应因此拒绝一个语义明确的请求。返回体仍统一报 `remove`。
+  const rawAction = payload['action']
+  const action = rawAction === 'delete' ? 'remove' : rawAction
   if (action !== 'create' && action !== 'update' && action !== 'remove') {
     return fail(
       'action-invalid',
-      `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
+      `action=${describeValue(action)} 不受支持；可用值：create / update / remove（delete 是 remove 的别名）。`,
       'action',
     )
   }
@@ -1374,11 +1377,27 @@ export function patternRequest(service: LoadService, payload: unknown): PatternM
     return { ok: true, action: 'create', patternId: createdId }
   }
 
-  const patternId = payload['patternId']
+  // 主键别名：`id` 等价于 `patternId`，`name` 按当前文档的样式名解析成 id。
+  // 只做入参归一化，内部仍以数字 id 寻址（结果/持久化的键）。
+  const rawPatternId = payload['patternId'] ?? payload['id']
+  const rawName = payload['name']
+  let patternId: number | undefined = isEntityId(rawPatternId) ? rawPatternId : undefined
+  if (patternId === undefined && isNonEmptyString(rawName)) {
+    const name = rawName.trim()
+    const byName = current.document.patterns.find((candidate) => candidate.name.trim() === name)
+    if (byName === undefined) {
+      return fail(
+        'pattern-missing',
+        `荷载样式「${name}」不存在：请先刷新荷载面板（GET /api/struct/loads）确认真实名称。`,
+        'name',
+      )
+    }
+    patternId = byName.id
+  }
   if (!isEntityId(patternId)) {
     return fail(
       'pattern-invalid',
-      `patternId=${describeValue(patternId)} 不是正整数：update / remove 必须指明样式编号。`,
+      `patternId=${describeValue(rawPatternId)} 不是正整数（也可用 id 或 name 指明样式）：update / remove 必须指明样式。`,
       'patternId',
     )
   }
@@ -1573,11 +1592,12 @@ function readCaseDefinition(
 /** 一条工况编辑请求。 */
 export function caseRequest(service: LoadService, payload: unknown): CaseMutation {
   if (!isRecord(payload)) return fail('request-invalid', '请求体必须是 JSON 对象。', 'body')
-  const action = payload['action']
+  const rawAction = payload['action']
+  const action = rawAction === 'delete' ? 'remove' : rawAction
   if (action !== 'create' && action !== 'update' && action !== 'remove') {
     return fail(
       'action-invalid',
-      `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
+      `action=${describeValue(action)} 不受支持；可用值：create / update / remove（delete 是 remove 的别名）。`,
       'action',
     )
   }
@@ -1615,11 +1635,12 @@ export function caseRequest(service: LoadService, payload: unknown): CaseMutatio
     }
   }
 
-  const caseName = payload['caseName']
+  // 主键别名：`name` / `id` 等价于 `caseName`（工况按名字寻址，没有实体 id）。
+  const caseName = payload['caseName'] ?? payload['name'] ?? payload['id']
   if (!isNonEmptyString(caseName)) {
     return fail(
       'case-invalid',
-      `caseName=${describeValue(caseName)} 必须是非空工况名：update / remove 必须指明工况。`,
+      `caseName=${describeValue(caseName)} 必须是非空工况名（也可用 name 或 id）：update / remove 必须指明工况。`,
       'caseName',
     )
   }
@@ -2426,11 +2447,12 @@ function readCombinationDefinition(
 /** 一条组合编辑请求。 */
 export function combinationRequest(service: LoadService, payload: unknown): CombinationMutation {
   if (!isRecord(payload)) return fail('request-invalid', '请求体必须是 JSON 对象。', 'body')
-  const action = payload['action']
+  const rawAction = payload['action']
+  const action = rawAction === 'delete' ? 'remove' : rawAction
   if (action !== 'create' && action !== 'update' && action !== 'remove') {
     return fail(
       'action-invalid',
-      `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
+      `action=${describeValue(action)} 不受支持；可用值：create / update / remove（delete 是 remove 的别名）。`,
       'action',
     )
   }
@@ -2455,11 +2477,13 @@ export function combinationRequest(service: LoadService, payload: unknown): Comb
     }
     return { ok: true, action: 'create', combinationName: parsed.definition.name }
   }
-  const combinationName = payload['combinationName']
+  // 主键别名：`name` / `id` 等价于 `combinationName`（组合按名字寻址）。
+  const combinationName =
+    payload['combinationName'] ?? payload['name'] ?? payload['id']
   if (!isNonEmptyString(combinationName)) {
     return fail(
       'combination-invalid',
-      `combinationName=${describeValue(combinationName)} 必须是非空组合名：update / remove 必须指明组合。`,
+      `combinationName=${describeValue(combinationName)} 必须是非空组合名（也可用 name 或 id）：update / remove 必须指明组合。`,
       'combinationName',
     )
   }

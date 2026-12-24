@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/@building-in-one/bio?color=cb3837&label=npm)](https://www.npmjs.com/package/@building-in-one/bio)
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D24%20LTS-brightgreen)]()
-[![ai-tools](https://img.shields.io/badge/AI%20tools-341%20registered-informational)](docs/ai-tools/index.md)
+[![ai-tools](https://img.shields.io/badge/AI%20tools-342%20registered-informational)](docs/ai-tools/index.md)
 [![coverage](https://img.shields.io/badge/coverage-90.3%25-yellowgreen)](docs/coverage.md)
 
 <p align="center">
@@ -193,6 +193,8 @@ bio/
 完整架构与真机 Chromium 验收日志见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 与 [`docs/ui-mockups/real/`](docs/ui-mockups/real/)。
 
 「打开 / 导入」的统一文件来源契约（上传 / 本机路径双模、能力检测与路径安全层）见 [`docs/file-io-contract.md`](docs/file-io-contract.md)。
+
+结构工作台 REST API 速查（CRUD 别名、组合生成 / 补算、求解错误码、`BIO_ALLOW_AGENT_SOLVE` 宿主开关）见 [`docs/struct-rest-api.md`](docs/struct-rest-api.md)。
 
 </details>
 

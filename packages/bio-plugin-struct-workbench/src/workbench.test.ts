@@ -1247,7 +1247,13 @@ test('clearResults：删掉全部已完成工况结果并丢掉结果槽，幂�
   solvers.register(solver)
   workbench.open(loadedDocument())
   const run = await workbench.run()
-  assert.equal(workbench.result(), run)
+  const cached = workbench.result()
+  assert.ok(cached !== undefined)
+  assert.deepEqual(
+    Object.keys(cached.result.cases).sort(),
+    Object.keys(run.result.cases).sort(),
+    '缓存保留本批次计算出的工况',
+  )
 
   const eventsBefore = resultChanged.length
   assert.equal(workbench.clearResults(), 2, '两条已完成工况都应计入 cleared')
@@ -1361,6 +1367,87 @@ test('caseName 只解指定工况：过滤掉引用其他工况的组合并如�
   // inputHash 绑定**完整**派生 IR：单工况与完整求解是同一份输入的两种算法。
   assert.equal(full.inputHash, run.inputHash)
   assert.equal(full.caseName, undefined, '完整求解不记 caseName')
+})
+
+test('adoptRun 与磁盘同口径合并：局部结果不丢旧工况，并补齐组合（B-03）', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solve: async (_model, options) => ({
+      cases: { 恒载: { kind: 'static', result: { displacements: new Float64Array([1]) } } },
+      combinations: {},
+      statuses: { 恒载: 'finished', 风载: 'not-run' },
+      problems: {},
+      provenance: {
+        solverId: 'fake',
+        solverVersion: '9.9.9-test',
+        inputHash: 'partial-input',
+        elementTypes: ['frame3d'],
+        timestamp: new Date(0).toISOString(),
+      },
+    }),
+  })
+  solvers.register(solver)
+  workbench.open(loadedDocument())
+  const first = await workbench.run({ caseName: '恒载' })
+
+  // 模拟 worker 回传的局部结果：只含风载，恒载被标成 not-run。
+  const partial: AnalysisRun = {
+    solverId: 'worker',
+    inputHash: first.inputHash,
+    dofs: first.dofs,
+    derivedFingerprint: first.derivedFingerprint,
+    result: {
+      cases: { 风载: { kind: 'static', result: { displacements: new Float64Array([3]) } } },
+      combinations: {},
+      statuses: { 恒载: 'not-run', 风载: 'finished' },
+      problems: {},
+      provenance: { ...first.result.provenance, solverId: 'worker' },
+    },
+    elapsedMs: 5,
+    ranAt: new Date(1_000).toISOString(),
+  }
+  const adopted = workbench.adoptRun(partial)
+
+  assert.deepEqual(Object.keys(adopted.result.cases).sort(), ['恒载', '风载'])
+  assert.equal(adopted.result.statuses['恒载'], 'finished')
+  assert.deepEqual(
+    Object.keys(adopted.result.combinations).sort(),
+    ['基本组合', '恒载组合'],
+    'adoptRun 合并后应补算跨批次组合',
+  )
+  assert.equal(adopted.complete, true)
+  // 顶层字段描述最近一次求解，取新结果。
+  assert.equal(adopted.elapsedMs, 5)
+  assert.equal(workbench.result()?.result.statuses['恒载'], 'finished')
+})
+
+test('recomputeCombinations 用已有工况结果手动补算组合（B-03）', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = fakeSolver()
+  solvers.register(solver)
+  workbench.open(loadedDocument())
+  const run = await workbench.run()
+  // 替身求解器不返回状态表，因此编排层不会自动补算（避免把未知状态当完成）。
+  assert.deepEqual(Object.keys(run.result.combinations), [])
+
+  const eventsBefore = resultChanged.length
+  const recomputed = workbench.recomputeCombinations()
+  assert.deepEqual(recomputed.added, ['恒载组合'])
+  assert.deepEqual(Object.keys(recomputed.run.result.combinations), ['恒载组合'])
+  assert.equal(recomputed.changed, true)
+  assert.equal(resultChanged.length, eventsBefore + 1, '有变化才发一次结果事件')
+  assert.deepEqual(
+    recomputed.skipped.map((item) => item.name),
+    ['基本组合'],
+    '缺风载的组合必须跳过并留下原因',
+  )
+
+  // 连续第二次：仍然缺风载（skipped 列表相同）、没有新增组合 → changed=false，
+  // 不发事件（server 也不会重复落盘）。
+  const again = workbench.recomputeCombinations()
+  assert.deepEqual(again.added, [])
+  assert.equal(again.changed, false)
+  assert.equal(resultChanged.length, eventsBefore + 1, '无变化不发结果事件')
 })
 
 test('caseName 不存在时显式失败，列出可用工况且不调用求解器', async () => {

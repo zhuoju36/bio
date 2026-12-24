@@ -78,6 +78,8 @@ const STRUCT_REPORT = report([
   'bio-plugin-struct-multistory',
   'bio-plugin-struct',
   'bio-plugin-struct-tools',
+  'bio-plugin-norm-cn',
+  'bio-plugin-norm-cn-combinations',
   'bio-plugin-steel-design',
   'bio-plugin-concrete-design',
   'bio-plugin-aluminum-design',
@@ -246,6 +248,7 @@ test('切换成功：dispose → resetSession → apply(target)，active/能力/
     structAnalysis: false,
     ai: true,
     viewport3d: false,
+    normCn: false,
   })
   assert.deepEqual(
     active.active.clientModules.map((item) => item.id),
@@ -494,6 +497,7 @@ test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三�
     structAnalysis: false,
     ai: true,
     viewport3d: true,
+    normCn: false,
   })
   assert.equal(store.read(), 'arch-scheme', '成功切换必须持久化选择')
   assert.deepEqual(
@@ -629,6 +633,8 @@ test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', (
     'bio-plugin-struct-multistory',
     'bio-plugin-struct',
     'bio-plugin-struct-tools',
+    'bio-plugin-norm-cn',
+    'bio-plugin-norm-cn-combinations',
     'bio-plugin-steel-design',
     'bio-plugin-concrete-design',
     'bio-plugin-aluminum-design',
@@ -659,6 +665,7 @@ test('能力由装配报告推导，不访问运行时', () => {
     structAnalysis: false,
     ai: true,
     viewport3d: false,
+    normCn: false,
   })
   assert.deepEqual(capabilitiesOf(report([])), NO_CAPABILITIES)
   assert.deepEqual(
@@ -671,6 +678,7 @@ test('能力由装配报告推导，不访问运行时', () => {
       structAnalysis: true,
       ai: true,
       viewport3d: true,
+      normCn: true,
     },
   )
   assert.deepEqual(
@@ -683,6 +691,7 @@ test('能力由装配报告推导，不访问运行时', () => {
       structAnalysis: false,
       ai: true,
       viewport3d: true,
+      normCn: false,
     },
   )
 })

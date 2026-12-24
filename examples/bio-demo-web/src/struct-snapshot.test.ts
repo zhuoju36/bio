@@ -220,6 +220,41 @@ test('快照：文档/结果/规格/判据都在，形状与客户端期望一�
   assert.equal(snapshot.checksError, null)
 })
 
+test('快照：runSummary / complete 随结果下发，stale 时清空（B-07）', () => {
+  const summary = {
+    totalCases: 2,
+    solvedCases: 1,
+    failedCases: 0,
+    notRunCases: 1,
+    skippedCombinations: 1,
+    complete: false,
+  }
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      result: () => sampleRun(),
+      runSummary: () => summary,
+      stale: false,
+    }),
+  )
+  assert.deepEqual(snapshot.runSummary, summary)
+  assert.deepEqual(snapshot.run?.runSummary, summary)
+  assert.equal(snapshot.run?.complete, false)
+  assertJsonSafe(snapshot)
+  assert.deepEqual(throughJson(snapshot).runSummary, summary, 'JSON 往返后仍保留（客户端要读）')
+
+  const edited = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      result: () => sampleRun(),
+      runSummary: () => summary,
+      stale: true,
+    }),
+  )
+  assert.equal(edited.run, undefined)
+  assert.equal(edited.runSummary, undefined, '结果过期时不能继续下发完整性结论')
+})
+
 test('快照：analysisBlocked 与服务同值，JSON 往返后仍是 true（刷新页面不丢"只能编辑"）', () => {
   const editable = buildStructSnapshot(
     fakeAnalysisService({

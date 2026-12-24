@@ -71,7 +71,12 @@ import { promisify } from 'node:util'
 import { gunzip, gzip } from 'node:zlib'
 import { deserialize, serialize } from 'node:v8'
 
+import { mergeRuns } from '@building-in-one/bio-plugin-struct-workbench'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
+
+// 合并规则已下沉到工作台包（B-03）：内存 `adoptRun` 与磁盘结果缓存必须共用
+// 同一套 inputHash 校验与 `not-run` 保留口径。这里保留同名导出以兼容旧调用方。
+export { mergeRuns }
 
 /** 文件魔数（第一行）。改格式时必须换它，旧读取方会明确拒绝而不是误读。 */
 export const RESULT_STORE_MAGIC = 'BIORS1'
@@ -324,69 +329,6 @@ function isRunLike(value: unknown): value is AnalysisRun {
   if (typeof value['inputHash'] !== 'string' || value['inputHash'] === '') return false
   const result = value['result']
   return isRecord(result)
-}
-
-/**
- * 同名键 union：先放旧值、再放新值（新 run 覆盖同名）。
- *
- * 用 `Object.create(null)` 避免工况名 `__proto__` / `constructor` 触发原型链
- * 行为（工况名来自用户文档，不可信）。
- */
-function unionByName<T>(previous: unknown, next: Readonly<Record<string, T>>): Record<string, T> {
-  const merged = Object.create(null) as Record<string, T>
-  if (isRecord(previous)) {
-    for (const [name, value] of Object.entries(previous)) {
-      // 旧文件可能是旧版本写的；值形状不做深校验，读取方按已有结果处理。
-      merged[name] = value as T
-    }
-  }
-  for (const [name, value] of Object.entries(next)) merged[name] = value
-  return merged
-}
-
-/**
- * 合并两次求解：只合四张按工况名索引的表，顶层与 provenance 取新 run。
- *
- * 见文件头的"一个 inputHash 一个文件"说明。`inputHash` 不同时**拒绝合并**，
- * 直接返回新 run：不同输入的结果混在一份文件里会让"这份结果对应哪份模型"
- * 无法判定，比丢一份旧结果危险。
- */
-export function mergeRuns(previous: AnalysisRun, next: AnalysisRun): AnalysisRun {
-  if (!isRunLike(previous) || !isRunLike(next)) return next
-  if (previous.inputHash !== next.inputHash) return next
-  const previousResult: Record<string, unknown> = isRecord(previous.result) ? previous.result : {}
-  const nextCases = next.result.cases ?? {}
-  const nextCombinations = next.result.combinations ?? {}
-  const statuses = unionByName(previousResult['statuses'], next.result.statuses ?? {})
-
-  // 部分工况求解的 statuses 里，**没跑**的工况会被求解器标成 `not-run`；
-  // 直接按"新覆盖旧"会让保留下来的旧结果在界面上变成"未运行"。
-  // 判据不是"状态名相同"，而是"这次 run 到底有没有产出它的结果"：
-  // 新 run 的 cases/combinations 里没有该名字、且新状态只是 `not-run`，
-  // 就保留旧的 `finished`。真正失败（could-not-start / not-finished）不保留，
-  // 因为那表达的是"算过但没成"，必须让用户看到。
-  const previousStatuses = isRecord(previousResult['statuses'])
-    ? previousResult['statuses']
-    : {}
-  for (const [name, previousStatus] of Object.entries(previousStatuses)) {
-    if (previousStatus !== 'finished') continue
-    if (statuses[name] !== 'not-run') continue
-    if (Object.hasOwn(nextCases, name) || Object.hasOwn(nextCombinations, name)) continue
-    // 断言说明：previousStatus 来自我们自己写出的 v8 结果（状态表值），
-    // 已判等 'finished'；与 next.result.statuses 的 CaseStatus 同域。
-    statuses[name] = previousStatus as (typeof statuses)[string]
-  }
-
-  return {
-    ...next,
-    result: {
-      ...next.result,
-      cases: unionByName(previousResult['cases'], nextCases),
-      combinations: unionByName(previousResult['combinations'], nextCombinations),
-      statuses,
-      problems: unionByName(previousResult['problems'], next.result.problems ?? {}),
-    },
-  }
 }
 
 /** 写格式化：header 一行 JSON + v8 序列化正文，再 gzip。 */

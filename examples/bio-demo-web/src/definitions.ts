@@ -683,11 +683,13 @@ export function materialDefinitionRequest(
   if (!isRecord(payload)) {
     return fail('invalid-request', '请求体必须是对象。', 'body')
   }
-  const action = payload['action']
+  // `remove` 与 `delete` 是同一动作的两种写法（B-12③），返回体统一报 `delete`。
+  const rawAction = payload['action']
+  const action = rawAction === 'remove' ? 'delete' : rawAction
   if (action !== 'create' && action !== 'update' && action !== 'delete') {
     return fail(
       'action-invalid',
-      `action 必须是 create / update / delete 之一，实际 ${describeValue(action)}。`,
+      `action 必须是 create / update / delete 之一（remove 是 delete 的别名），实际 ${describeValue(action)}。`,
       'action',
     )
   }
@@ -696,13 +698,27 @@ export function materialDefinitionRequest(
   if (!document.ok) return { ok: false, error: document.error }
   const materials = document.document.materials
 
-  const rawTargetId = action === 'update' || action === 'delete' ? payload['id'] : undefined
-  const targetId =
-    (typeof rawTargetId === 'string' && rawTargetId.length > 0) ? rawTargetId : undefined
+  // 主键别名：`id` 优先；只给 `name` 时按当前文档的材料名解析成 id。
+  // 注意不能把 name 当成 id（`id ?? name` 会让材料名变成不存在的 id）。
+  const rawId = action === 'update' || action === 'delete' ? payload['id'] : undefined
+  const rawName = action === 'update' || action === 'delete' ? payload['name'] : undefined
+  let targetId =
+    (typeof rawId === 'string' && rawId.length > 0) ? rawId : undefined
+  if (targetId === undefined && typeof rawName === 'string' && rawName.trim() !== '') {
+    const name = rawName.trim()
+    targetId = materials.find((item) => item.name.trim() === name)?.id
+    if (targetId === undefined) {
+      return fail(
+        'material-not-found',
+        `材料「${name}」不在当前文档中（可能已删除或名称拼错）：请先读取材料清单确认真实名称。`,
+        'name',
+      )
+    }
+  }
   if (action !== 'create' && targetId === undefined) {
     return fail(
       'id-invalid',
-      `${action === 'delete' ? '删除' : '更新'}材料需要非空字符串 id（如 mat-1），实际 ${describeValue(rawTargetId)}。`,
+      `${action === 'delete' ? '删除' : '更新'}材料需要非空字符串 id（如 mat-1）或材料名 name，实际 ${describeValue(rawId ?? rawName)}。`,
       'id',
     )
   }
@@ -923,11 +939,13 @@ export function sectionDefinitionRequest(
   if (!isRecord(payload)) {
     return fail('invalid-request', '请求体必须是对象。', 'body')
   }
-  const action = payload['action']
+  // `remove` 与 `delete` 是同一动作的两种写法（B-12③），返回体统一报 `delete`。
+  const rawAction = payload['action']
+  const action = rawAction === 'remove' ? 'delete' : rawAction
   if (action !== 'create' && action !== 'update' && action !== 'delete') {
     return fail(
       'action-invalid',
-      `action 必须是 create / update / delete 之一，实际 ${describeValue(action)}。`,
+      `action 必须是 create / update / delete 之一（remove 是 delete 的别名），实际 ${describeValue(action)}。`,
       'action',
     )
   }
@@ -956,12 +974,26 @@ export function sectionDefinitionRequest(
           ? '索截面'
           : '体块截面'
 
-  const rawTargetId = action === 'update' || action === 'delete' ? payload['id'] : undefined
-  const targetId = sectionIdOf(rawTargetId)
+  // 主键别名：`id` 优先；只给 `name` 时在同一类截面里按名字解析成 id。
+  // 不能把 name 当成 id（`id ?? name` 会把显示名当实体 id 查不到）。
+  const rawId = action === 'update' || action === 'delete' ? payload['id'] : undefined
+  const rawName = action === 'update' || action === 'delete' ? payload['name'] : undefined
+  let targetId = sectionIdOf(rawId)
+  if (targetId === undefined && typeof rawName === 'string' && rawName.trim() !== '') {
+    const name = rawName.trim()
+    targetId = sections.find((item) => item.name.trim() === name)?.id
+    if (targetId === undefined) {
+      return fail(
+        'section-not-found',
+        `${categoryLabel}「${name}」不在当前文档中（可能已删除、名称拼错，或它是另一类截面）。`,
+        'name',
+      )
+    }
+  }
   if (action !== 'create' && targetId === undefined) {
     return fail(
       'id-invalid',
-      `${action === 'delete' ? '删除' : '更新'}${categoryLabel}需要非空字符串 id（如 sec-1），实际 ${describeValue(rawTargetId)}。`,
+      `${action === 'delete' ? '删除' : '更新'}${categoryLabel}需要非空字符串 id（如 sec-1）或名称 name，实际 ${describeValue(rawId ?? rawName)}。`,
       'id',
     )
   }

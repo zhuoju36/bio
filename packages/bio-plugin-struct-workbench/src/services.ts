@@ -271,6 +271,47 @@ export interface CombinationGenerationResult {
   readonly skipped: readonly CombinationSkip[]
   /** 生成器返回的说明（缺少什么、用了哪组系数）；原样转述，不改写。 */
   readonly notes: readonly string[]
+  /**
+   * 本次只是预览（`dryRun: true`）：`added` 是**将要写入**的组合名，文档没有变化。
+   * 非 dryRun 时缺省，避免把"真的写入了"与"可以写入"混成同一份记录。
+   */
+  readonly dryRun?: boolean
+}
+
+/**
+ * 求解结果相对**当前模型声明**的完整性汇总（B-07）。
+ *
+ * `stale` 回答"结果还对不对应当前输入"，本结构回答"这次到底算完了多少"。
+ * 两者必须分开看：部分失败的运行同样可以 `stale:false`。
+ */
+export interface RunSummary {
+  /** 模型声明的工况总数。 */
+  readonly totalCases: number
+  /** 状态为 `finished` 的工况数。 */
+  readonly solvedCases: number
+  /** 状态为 `not-finished` / `could-not-start` 等失败态的工况数。 */
+  readonly failedCases: number
+  /** 本轮没有跑的工况数（局部求解的其余工况）。 */
+  readonly notRunCases: number
+  /** 按组合叠加的分析类型下，模型声明了但结果里缺失的组合数。 */
+  readonly skippedCombinations: number
+  /**
+   * 是否完整：没有失败 / 未运行的工况，且（按组合叠加时）没有缺失的组合。
+   * 不含"结果是否过期"——那是 `stale` 的职责。
+   */
+  readonly complete: boolean
+}
+
+/** 一次补算荷载组合的结果（B-03）。 */
+export interface CombinationRecomputeResult {
+  /** 补算后的结果（含合并的旧工况与新增组合）。 */
+  readonly run: AnalysisRun
+  /** 本次新算出的组合名（按模型顺序）。 */
+  readonly added: readonly string[]
+  /** 仍未算出的组合及原因（`combination-skipped` 等）。 */
+  readonly skipped: readonly SkippedCombination[]
+  /** 结果是否有实际变化（用于决定是否发事件 / 落盘）。 */
+  readonly changed: boolean
 }
 
 /* ─────────────────── 塑性铰容量提案（规范插件提供） ─────────────────── */
@@ -567,6 +608,22 @@ export interface AnalysisRun {
    * "没有需要提示的东西"和"提示列表为空"是两件事。
    */
   readonly warnings?: readonly string[]
+  /**
+   * 这次结果是否**完整**（B-07）：模型声明的工况全部完成，且按组合叠加的分析
+   * 类型没有缺失组合。与 {@link stale} 正交——部分失败的结果可以既完整标记为
+   * `false`、又因为模型没变而 `stale:false`。
+   *
+   * 可选：旧结果文件 / 测试替身可能没有；读取方应退回 `runSummary.complete`，
+   * 再退回旧的 `skippedCombinations` 判据，而不是把缺失当成 `true`。
+   */
+  readonly complete?: boolean
+  /**
+   * 完整性汇总（`solvedCases` / `failedCases` / `skippedCombinations` / `complete`）。
+   *
+   * 写在此处的取值来自**合并后**的结果，保证 `/api/struct/state` 与导出读到的
+   * 是同一份口径，而不是某一次局部求解的瞬时结论。
+   */
+  readonly runSummary?: RunSummary
 }
 
 /** 施工阶段的一次求解选项（ADR-0022 §五 / §七，T2）。 */
@@ -1075,6 +1132,30 @@ export interface StructAnalysisService {
   adoptRun(run: AnalysisRun): AnalysisRun
 
   /**
+   * 当前结果的完整性汇总（B-07）；没有可用结果时返回 `undefined`。
+   *
+   * `stale` 回答"结果还对不对应当前输入"，本方法回答"这次算完了多少"。
+   * 口径与写进 {@link AnalysisRun.runSummary} 的完全一致，按当前模型声明计数。
+   * 可选：只提供最小查询面的测试替身可以不实现；调用方应退回
+   * `run.runSummary` / `run.complete`。
+   */
+  runSummary?(): RunSummary | undefined
+
+  /**
+   * 用**已有工况结果**补算所有依赖已满足的荷载组合（B-03）。
+   *
+   * 只做纯代数叠加，不调用求解器；组合规则与求解管线同一套（`srss`、
+   * 非线性来源、反应谱包络等仍按原口径跳过并写 `combination-skipped`）。
+   * 结果写回结果缓存并发 `struct/result-changed`；不修改文档、不进撤销栈。
+   *
+   * 典型用途：分批 `caseName` 求解后，把跨批次的组合补齐；服务端在
+   * `adoptRun` 合并后已自动调用同一实现，本方法是显式重算入口。
+   *
+   * @throws 没有结果 / 结果已过期 / 正在求解时抛出可操作错误。
+   */
+  recomputeCombinations?(): CombinationRecomputeResult
+
+  /**
    * 删除若干工况的结果，并**级联**把依赖它们的下游置 `not-run`
    * （ADR-0024 §2 执行规则 4）。
    *
@@ -1339,7 +1420,10 @@ export interface StructAnalysisService {
    * @throws 未打开文档、正在计算、`generatorId` 未登记、`problems` 非空、
    *         或生成器返回值违反契约。`problems` 非空时文档**没有任何变化**。
    */
-  generateCombinations(generatorId: string): CombinationGenerationResult
+  generateCombinations(
+    generatorId: string,
+    options?: { readonly dryRun?: boolean },
+  ): CombinationGenerationResult
 
   /**
    * 按**轴网 + 层高**生成规则框架（**一次可撤销编辑**）。

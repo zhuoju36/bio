@@ -24,9 +24,11 @@
  *    AI 循环需要看到并自我修正的**领域结果**，返回 200 + `{ok:false}`；
  *    只有"请求本身不成立"（未知工具、越权、非对象参数、未确认的变更操作）
  *    才是 4xx。
- * 4. **求解只由用户触发**：`struct.run` / `struct.run_staged` 不进 AI 工具表；
+ * 4. **求解默认只由用户触发**：`struct.run` / `struct.run_staged` 不进 AI 工具表；
  *    即使请求里直接写真实名也返回 403 `tool-solve-user-only`，不执行求解。
  *    用户点「求解」/ F5 与命令行求解走 `/api/solve*`，不经过本网关。
+ *    部署方显式设置 `BIO_ALLOW_AGENT_SOLVE=1` 时放开这两个工具（受控自动求解，
+ *    见 {@link allowAgentSolveFromEnv}）；默认行为不变。
  *
  * ## 归属（owner）与标题
  *
@@ -79,6 +81,33 @@ const NAMESPACE_CAPABILITY: Readonly<Record<string, keyof ProfileCapabilities>> 
  */
 const solveToolBlocked = (name: string): boolean => isAiSolveTool(name)
 
+/**
+ * 宿主级开关（B-12①）：允许 Agent 经正式工具契约调用求解工具。
+ *
+ * 默认关闭：AI 不得自行触发昂贵 / 可能卡死的计算，`struct.run` /
+ * `struct.run_staged` 继续隐藏并 403。部署方显式设置 `BIO_ALLOW_AGENT_SOLVE=1`
+ * 后，这两个工具进入工具表并可调用——受控自动求解（脚本 / MCP）因此不必绕到
+ * 宿主私有 HTTP。打开的是"可调用"，不改变求解器、检查与结果校验的任何语义；
+ * 开关关闭时行为与旧版逐字一致。
+ */
+export const ALLOW_AGENT_SOLVE_ENV = 'BIO_ALLOW_AGENT_SOLVE'
+
+/** 解析宿主级开关；只认字面量 `1`（拼错 / 其他值都按关闭处理，安全方向）。 */
+export function allowAgentSolveFromEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return env[ALLOW_AGENT_SOLVE_ENV] === '1'
+}
+
+/** 工具网关的可选宿主配置。 */
+export interface ToolGatewayOptions {
+  /**
+   * 是否允许 Agent 调用求解工具（来自 {@link allowAgentSolveFromEnv}）。
+   * 缺省 false，保持"求解只由用户触发"。
+   */
+  readonly allowAgentSolve?: boolean
+}
+
 /** `/api/tools` 返回的一条服务端工具。 */
 export interface ServerToolInfo {
   readonly name: string
@@ -121,12 +150,13 @@ export function toolAvailableInProfile(
 export function listServerTools(
   tools: readonly ToolDescriptor[],
   capabilities: ProfileCapabilities,
+  options: ToolGatewayOptions = {},
 ): readonly ServerToolInfo[] {
   return tools
     .filter((tool) => toolAvailableInProfile(tool, capabilities))
     // 求解工具从 AI 工具表里**删除**：模型看不到，就不会在 schema 层面被
     // 引导去“先跑一遍”。策略层与 resolveToolCall 仍会按真实名兜底。
-    .filter((tool) => !solveToolBlocked(tool.name))
+    .filter((tool) => options.allowAgentSolve === true || !solveToolBlocked(tool.name))
     .map((tool) => ({
       name: tool.name,
       title: tool.name,
@@ -178,6 +208,7 @@ export function resolveToolCall(
   payload: unknown,
   tools: readonly ToolDescriptor[],
   capabilities: ProfileCapabilities,
+  options: ToolGatewayOptions = {},
 ): ResolvedToolCall {
   if (!isRecord(payload)) {
     return {
@@ -210,7 +241,7 @@ export function resolveToolCall(
       field: 'name',
     }
   }
-  if (solveToolBlocked(toolName)) {
+  if (options.allowAgentSolve !== true && solveToolBlocked(toolName)) {
     // 即使调用方拿到了真实名（旧对话 / 脚本 / 被改过的客户端），也不执行：
     // 求解必须由用户点击 / 命令触发，AI 只做求解前建模与求解后数据处理。
     return {

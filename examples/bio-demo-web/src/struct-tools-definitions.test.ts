@@ -21,6 +21,7 @@ import { newGuid, runTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
+  CombinationGeneratorRegistryImpl,
   CONVENTIONS,
   LibraryRegistryImpl,
   MetricRegistry,
@@ -125,17 +126,20 @@ interface Harness {
   readonly workbench: StructWorkbench
   readonly session: DocumentSession
   readonly tools: readonly ToolDescriptor[]
+  readonly generators: CombinationGeneratorRegistryImpl
   readonly documentChangedCount: () => number
 }
 
 function createHarness(document: ProjectDocumentV8 = baseDocument()): Harness {
   let documentChanged = 0
+  const generators = new CombinationGeneratorRegistryImpl()
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
     specializations: new StructSpecializationRegistry(),
     metrics: new MetricRegistry(),
     checks: new CheckRegistry(),
     libraries: new LibraryRegistryImpl(),
+    combinationGenerators: generators,
     emitDocumentChanged: () => {
       documentChanged += 1
     },
@@ -146,6 +150,7 @@ function createHarness(document: ProjectDocumentV8 = baseDocument()): Harness {
   return {
     workbench,
     session,
+    generators,
     tools: structDefinitionTools({
       analysis: () => workbench,
       session: () => session,
@@ -197,7 +202,7 @@ function openStore(document: ProjectDocumentV8): StructModelStore {
   return StructModelStore.from(document)
 }
 
-test('工具表：20 个定义层工具，顺序稳定；2 个只读 + 18 个可逆', () => {
+test('工具表：21 个定义层工具，顺序稳定；2 个只读 + 19 个可逆', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => tool.name),
@@ -207,7 +212,7 @@ test('工具表：20 个定义层工具，顺序稳定；2 个只读 + 18 个可
     harness.tools.map((tool) => tool.impact),
     [
       'read',
-      ...Array.from({ length: 15 }, () => 'reversible' as const),
+      ...Array.from({ length: 16 }, () => 'reversible' as const),
       'read',
       ...Array.from({ length: 3 }, () => 'reversible' as const),
     ],
@@ -230,6 +235,7 @@ test('工具表：20 个定义层工具，顺序稳定；2 个只读 + 18 个可
     'struct.add_combination',
     'struct.update_combination',
     'struct.delete_combination',
+    'struct.generate_combinations',
     'struct.list_response_spectra',
     'struct.add_response_spectrum',
     'struct.update_response_spectrum',
@@ -861,6 +867,63 @@ test('组合：非法 kind / 空 factors / 悬空工况引用被拒绝，不记�
   assert.equal(undoSteps(harness), 0)
 })
 
+test('struct.generate_combinations：一次写入记 1 步，undo 后组合消失、文档回到调用前（B-10）', async () => {
+  const harness = createHarness()
+  harness.generators.register({
+    id: 'gb50068-auto',
+    label: '测试生成器',
+    code: 'GB 50068-2018',
+    codeVersion: '2018',
+    generate: () => ({
+      combinations: [
+        { name: '生成组合1', kind: 'linear-add', factors: { 恒载: 1.3 } },
+        { name: '生成组合2', kind: 'linear-add', factors: { 恒载: 1.0 } },
+      ],
+      notes: ['用了 1.3 / 1.5'],
+      problems: [],
+    }),
+  })
+  const before = documentOf(harness)
+  const beforeNames = before.loadCombinations.map((item) => item.name)
+  const result = await call(harness, 'struct.generate_combinations', {
+    generatorId: 'gb50068-auto',
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.deepEqual(result.value.added, ['生成组合1', '生成组合2'])
+  assert.deepEqual(result.value.skipped, [])
+  assert.deepEqual(result.value.notes, ['用了 1.3 / 1.5'])
+  assert.equal(result.value.recorded, true)
+  assert.equal(result.value.canUndo, true)
+  assert.equal(result.value.staleBefore, false, '没有结果时不把"未求解"说成过期')
+  assert.equal(result.value.resultStale, false)
+  assert.match(String(result.value.note), /已记 1 步历史/)
+  assert.equal(undoSteps(harness), 1, '一次生成恰好 1 步撤销')
+  assert.deepEqual(
+    documentOf(harness).loadCombinations.map((item) => item.name),
+    [...beforeNames, '生成组合1', '生成组合2'],
+  )
+
+  undo(harness)
+  assert.deepEqual(
+    documentOf(harness).loadCombinations.map((item) => item.name),
+    beforeNames,
+    'undo 后本次生成的组合消失',
+  )
+  assert.deepEqual(documentOf(harness), before, 'undo 后文档与调用前一致')
+  assert.equal(undoSteps(harness), 0)
+})
+
+test('struct.generate_combinations：未知生成器拒绝且不记历史', async () => {
+  const harness = createHarness()
+  const failed = await call(harness, 'struct.generate_combinations', {
+    generatorId: '不存在的生成器',
+  })
+  assert.equal(failed.ok, false)
+  if (!failed.ok) assert.match(failed.error, /未登记/)
+  assert.equal(undoSteps(harness), 0, '失败不能占撤销步')
+})
+
 /* ────────────────────────── 锁定 / 服务缺失 ────────────────────────── */
 
 test('锁定：定义写工具全部拒绝，只读清单仍可用；文档与历史都不变', async () => {
@@ -882,6 +945,7 @@ test('锁定：定义写工具全部拒绝，只读清单仍可用；文档与�
     ['struct.add_combination', { name: 'X', kind: 'linear-add', factors: { 恒载: 1 } }],
     ['struct.update_combination', { combinationName: '基本组合' }],
     ['struct.delete_combination', { combinationName: '基本组合' }],
+    ['struct.generate_combinations', { generatorId: 'gb50068-auto' }],
   ]
   for (const [name, args] of writes) {
     const rejected = await call(harness, name, args)

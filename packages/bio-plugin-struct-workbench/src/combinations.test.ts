@@ -200,6 +200,42 @@ test('generateCombinations：写入后组合数正确、id 顺序与生成顺序
   assert.deepEqual(documentChanged.at(-1)?.issues, [])
 })
 
+test('generateCombinations：dryRun 只预览不写文档、不占撤销步（B-10）', () => {
+  const { workbench, generators, documentChanged } = harness()
+  generators.register(
+    stubGenerator(
+      'gb50068-auto',
+      generation({
+        combinations: [combination('基本组合 1'), combination('标准组合', 'envelope')],
+        notes: ['预览说明'],
+      }),
+    ),
+  )
+  workbench.open(document())
+  const eventsAfterOpen = documentChanged.length
+  const before = workbench.document().loadCombinations.map((item) => item.name)
+
+  const preview = workbench.generateCombinations('gb50068-auto', { dryRun: true })
+
+  assert.equal(preview.dryRun, true)
+  assert.deepEqual(preview.added, ['基本组合 1', '标准组合'], 'added 是"将要写入"的组合')
+  assert.deepEqual(preview.notes, ['预览说明'])
+  assert.deepEqual(
+    workbench.document().loadCombinations.map((item) => item.name),
+    before,
+    'dryRun 不能改文档',
+  )
+  assert.equal(documentChanged.length, eventsAfterOpen, 'dryRun 不发编辑事件、不占撤销步')
+
+  // 预览之后真正 apply：写入同一批组合，返回体不带 dryRun。
+  const applied = workbench.generateCombinations('gb50068-auto')
+  assert.equal(applied.dryRun, undefined)
+  assert.deepEqual(
+    workbench.document().loadCombinations.map((item) => item.name),
+    ['基本组合 1', '标准组合'],
+  )
+})
+
 test('generateCombinations：一次 undo 把整套组合与 nextId 一起撤销', () => {
   const { workbench, generators } = harness()
   generators.register(

@@ -596,6 +596,15 @@ interface RunOutput {
     | 'response-spectrum'
   readonly caseName?: string
   readonly skippedCombinations?: readonly { readonly name: string; readonly reason: string }[]
+  readonly complete?: boolean
+  readonly runSummary?: {
+    readonly totalCases: number
+    readonly solvedCases: number
+    readonly failedCases: number
+    readonly notRunCases: number
+    readonly skippedCombinations: number
+    readonly complete: boolean
+  }
   readonly cases: readonly RunCase[]
   readonly modal?: ModalSummary
   readonly buckling?: { readonly factors: readonly number[] }
@@ -755,6 +764,15 @@ interface QueryOutput {
   readonly solverId?: string
   readonly ranAt?: string
   readonly caseName?: string
+  readonly complete?: boolean
+  readonly runSummary?: {
+    readonly totalCases: number
+    readonly solvedCases: number
+    readonly failedCases: number
+    readonly notRunCases: number
+    readonly skippedCombinations: number
+    readonly complete: boolean
+  }
 }
 
 function asRun(value: unknown): RunOutput {
@@ -2333,6 +2351,35 @@ test('struct.query_result：有结果时给出 inputHash/elapsedMs/solverId', as
   assert.equal(value.solverId, run.solverId)
   assert.equal(value.ranAt, run.ranAt)
   assert.match(value.note, /有可用结果/)
+})
+
+test('struct.query_result：部分失败后按 runSummary 报告不完整（complete=false + 计数）', async () => {
+  const harness = createHarness()
+  const partial = makeResult({ 恒载: DEAD_CASE })
+  harness.solver.result = {
+    ...partial,
+    statuses: { 恒载: 'not-finished', 风载: 'could-not-start' },
+    problems: {
+      恒载: { status: 'not-finished', code: 'solve-failed', message: '求解器未收敛' },
+      风载: { status: 'could-not-start', code: 'predecessor-not-finished', message: '前置未完成' },
+    },
+  }
+  harness.analysis.open(beamDocument())
+  const runValue = asRun(okValue(await call(harness.tools, 'struct.run', {}), 'struct.run'))
+  assert.equal(runValue.complete, false, 'struct.run 输出带 complete')
+  assert.equal(runValue.runSummary?.failedCases, 2, 'struct.run 输出带 runSummary 计数')
+
+  const value = asQuery(
+    okValue(await call(harness.tools, 'struct.query_result', {}), 'struct.query_result'),
+  )
+  assert.equal(value.hasResult, true, '有可用结果不代表结果完整')
+  assert.equal(value.stale, false)
+  assert.equal(value.complete, false, '部分失败不能只看 stale=false')
+  assert.equal(value.runSummary?.solvedCases, 0)
+  assert.equal(value.runSummary?.failedCases, 2)
+  assert.equal(value.runSummary?.complete, false)
+  assert.match(String(value.note), /不完整/)
+  assert.match(String(value.note), /失败 2/)
 })
 
 test('struct.query_result：结果过期时 stale=true，且不给旧数值', async () => {

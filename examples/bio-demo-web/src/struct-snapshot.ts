@@ -40,6 +40,7 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
+  RunSummary,
   SkippedCombination,
   StructAnalysisService,
 } from '@building-in-one/bio-plugin-struct-workbench'
@@ -86,6 +87,13 @@ export interface SerializedAnalysisRun {
    * **累计**结果。它与 `stagedResult()` 的阶段缓存同源，但不回写一次性结果槽。
    */
   readonly stages?: readonly string[]
+  /**
+   * 完整性标记（B-07）：与 `AnalysisRun.complete` 同值，随结果一起下发，
+   * 客户端状态栏据此区分"部分完成"与"已求解（结果最新）"。
+   */
+  readonly complete?: boolean
+  /** 完整性汇总（`solvedCases` / `failedCases` / `skippedCombinations` / `complete`）。 */
+  readonly runSummary?: RunSummary
 }
 
 /**
@@ -195,6 +203,13 @@ export interface StructSnapshot {
   readonly derivationError: string | null
   /** 结果是否过期。过期时 `run` 一定为 `undefined`。 */
   readonly stale: boolean
+  /**
+   * 结果完整性汇总（B-07，`GET /api/struct/state` 顶层字段）。
+   *
+   * 与 `run.runSummary` 同源；`undefined` = 没有可用结果（未求解 / 过期 / 读不到）。
+   * `stale` 只表达"是否对应当前输入"，本字段表达"算完了多少"——两者分开看。
+   */
+  readonly runSummary?: RunSummary
   /** 已登记的验算规格（元数据）；`undefined` = 读不到。 */
   readonly checkSpecs: readonly SerializedCheckSpec[] | undefined
   /** 对最近一次结果跑出的判据；`undefined` = 未执行（没有结果/过期/读取失败）。 */
@@ -253,6 +268,8 @@ export function serializeAnalysisRun(
             reason: skipped.reason,
           })),
         }),
+    ...(run.complete === undefined ? {} : { complete: run.complete }),
+    ...(run.runSummary === undefined ? {} : { runSummary: run.runSummary }),
   }
 }
 
@@ -401,9 +418,23 @@ export function buildStructSnapshot(
   } catch (error) {
     resultError = messageOf(error)
   }
+  // 完整性汇总（B-07）：由服务面按**当前模型声明**计数，口径与写进 run 的
+  // `runSummary` 相同。读不到 / 没有结果时不编造。
+  let runSummary: RunSummary | undefined
   if (rawRun !== undefined) {
     try {
-      run = serializeAnalysisRun(rawRun, document ?? undefined)
+      runSummary = service.runSummary?.()
+    } catch {
+      runSummary = undefined
+    }
+  }
+  if (rawRun !== undefined) {
+    try {
+      const withSummary: AnalysisRun =
+        runSummary === undefined
+          ? rawRun
+          : { ...rawRun, complete: runSummary.complete, runSummary }
+      run = serializeAnalysisRun(withSummary, document ?? undefined)
     } catch (error) {
       // 结果存在但形状坏掉：如实报告，不给界面一份半截结果。
       resultError = messageOf(error)
@@ -445,6 +476,7 @@ export function buildStructSnapshot(
     resultError ??= '结果已过期：当前文档派生出的 inputHash 与最近一次求解不一致，界面不显示旧数值。'
     run = undefined
   }
+  if (run === undefined || stale) runSummary = undefined
 
   let checkSpecs: readonly SerializedCheckSpec[] | undefined
   try {
@@ -479,6 +511,7 @@ export function buildStructSnapshot(
     derivationError: derivationError ?? null,
     run,
     resultError,
+    ...(runSummary === undefined ? {} : { runSummary }),
     stale,
     checkSpecs,
     checks,

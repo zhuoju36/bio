@@ -71,6 +71,14 @@ export interface ProfileCapabilities {
    * 薄插件禁用时视口仍工作；此字段只回答"装配报告里有没有这一项"。
    */
   readonly viewport3d: boolean
+  /**
+   * 是否装配了中国建筑规范验算插件（`bio-plugin-norm-cn`，B-10）。
+   *
+   * 供脚本 / 界面在调用 `struct.check` 之前判断"规范插件装了没有"：
+   * 没装时 `struct.check` 会返回 `verdict:'none'` 并提示缺插件，而不是
+   * 把它们混成"验算不通过"。
+   */
+  readonly normCn: boolean
 }
 
 /** 全部能力为 false：`active = null` 期间 HTTP 层的兜底值。 */
@@ -81,6 +89,7 @@ export const NO_CAPABILITIES: ProfileCapabilities = {
   structAnalysis: false,
   ai: false,
   viewport3d: false,
+  normCn: false,
 }
 
 /**
@@ -97,6 +106,7 @@ const CAPABILITY_PLUGIN: Readonly<Record<keyof ProfileCapabilities, string>> = {
   structAnalysis: 'bio-plugin-struct-workbench',
   ai: 'bio-plugin-ai',
   viewport3d: 'bio-plugin-viewport',
+  normCn: 'bio-plugin-norm-cn',
 }
 
 /** 一个客户端模块：`id` 是插件 id，`client` 是浏览器侧入口 URL。 */
@@ -131,6 +141,7 @@ export function capabilitiesOf(report: ApplyReport): ProfileCapabilities {
     structAnalysis: has('structAnalysis'),
     ai: has('ai'),
     viewport3d: has('viewport3d'),
+    normCn: has('normCn'),
   }
 }
 

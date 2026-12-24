@@ -17,6 +17,8 @@ import type { ToolDescriptor } from '@building-in-one/bio-core'
 
 import type { ProfileCapabilities } from './profile-switch.ts'
 import {
+  ALLOW_AGENT_SOLVE_ENV,
+  allowAgentSolveFromEnv,
   listServerTools,
   resolveToolCall,
   toGatewayResponse,
@@ -94,6 +96,7 @@ const CAPS_STRUCT: ProfileCapabilities = {
   structAnalysis: true,
   ai: true,
   viewport3d: true,
+  normCn: false,
 }
 
 const CAPS_CAD_ONLY: ProfileCapabilities = {
@@ -103,6 +106,7 @@ const CAPS_CAD_ONLY: ProfileCapabilities = {
   structAnalysis: false,
   ai: true,
   viewport3d: false,
+  normCn: false,
 }
 
 const TOOLS: readonly ToolDescriptor[] = [
@@ -149,6 +153,41 @@ test('调用：求解工具直调 403 tool-solve-user-only，原因可读且不�
     assert.match(resolved.message, /AI 只做求解前建模与求解后数据处理/)
     assert.match(resolved.message, /不得伪造求解结果/)
   }
+})
+
+test('宿主开关 BIO_ALLOW_AGENT_SOLVE=1：求解工具进入列表并可调用，默认仍 403（B-12①）', () => {
+  assert.equal(allowAgentSolveFromEnv({}), false, '默认关闭')
+  assert.equal(allowAgentSolveFromEnv({ [ALLOW_AGENT_SOLVE_ENV]: 'true' }), false, '只认字面量 1')
+  assert.equal(allowAgentSolveFromEnv({ [ALLOW_AGENT_SOLVE_ENV]: '1' }), true)
+
+  const listed = listServerTools(TOOLS, CAPS_STRUCT, { allowAgentSolve: true })
+  const names = listed.map((tool) => tool.name)
+  assert.ok(names.includes('struct.run'), '开关打开后求解工具应进入工具表')
+  assert.ok(names.includes('struct.run_staged'))
+  // 其余过滤边界不变（客户端工具 / 无头 CAD 仍不暴露）。
+  assert.equal(names.includes('cad.list_drawings'), false)
+
+  const resolved = resolveToolCall(
+    { name: 'struct.run', arguments: { caseName: '恒载' } },
+    TOOLS,
+    CAPS_STRUCT,
+    { allowAgentSolve: true },
+  )
+  assert.equal(resolved.ok, true, '开关打开后应走正式工具契约执行')
+  if (resolved.ok) {
+    assert.equal(resolved.name, 'struct.run')
+    assert.deepEqual(resolved.args, { caseName: '恒载' })
+    assert.equal(resolved.confirmed, false, '求解工具是 read，不需要确认闸门')
+  }
+
+  // 默认（不传 options）仍保持旧行为：隐藏 + 403。
+  assert.equal(
+    listServerTools(TOOLS, CAPS_STRUCT).some((tool) => tool.name === 'struct.run'),
+    false,
+  )
+  const blocked = resolveToolCall({ name: 'struct.run', arguments: {} }, TOOLS, CAPS_STRUCT)
+  assert.equal(blocked.ok, false)
+  if (!blocked.ok) assert.equal(blocked.code, 'tool-solve-user-only')
 })
 
 test('过滤：cad-only 没有任何 struct 工具（即使注册表里还残留）', () => {

@@ -70,7 +70,32 @@
  * 不需要起 HTTP 服务或浏览器。
  */
 
-import { t } from '@building-in-one/bio-i18n'
+import { registerCatalog, t } from '@building-in-one/bio-i18n'
+/**
+ * 求解状态栏词条（B-07）。注册在应用自己的 catalog 下，而不是往平台包塞词条：
+ * 这三态是 demo 状态栏的展示口径。
+ */
+const WORKSPACE_STATUS_MESSAGES = {
+  'zh-CN': {
+    'status.solvedLatest': '已求解（结果最新，耗时 {ms} ms）',
+    'status.partialWith': '部分完成（{details}）',
+    'status.partiallySolved': '部分完成',
+    'status.partialFailed': '失败 {count} 个工况',
+    'status.partialNotRun': '未解 {count} 个工况',
+    'status.partialSkippedCombinations': '缺 {count} 个组合',
+  },
+  'en-US': {
+    'status.solvedLatest': 'Solved (up to date, {ms} ms)',
+    'status.partialWith': 'Partially solved ({details})',
+    'status.partiallySolved': 'Partially solved',
+    'status.partialFailed': '{count} failed case(s)',
+    'status.partialNotRun': '{count} not run',
+    'status.partialSkippedCombinations': '{count} missing combination(s)',
+  },
+}
+
+registerCatalog('demo-workspace-open', WORKSPACE_STATUS_MESSAGES)
+
 
 /**
  * 这个演示里打开工作台用的两个端点与打开模式。
@@ -498,6 +523,50 @@ function elapsedMsOf(run) {
 }
 
 /**
+ * 求解状态文案（B-07）。
+ *
+ * 只显示"耗时"会把"部分工况失败、组合缺失"的部分结果说成与完整求解同一种
+ * 状态。这里显式区分三态：
+ *  - 从未求解 → "尚未求解"；
+ *  - `complete === false`（或旧宿主给 `runSummary.complete === false`）→
+ *    "部分完成"并列出失败 / 未解 / 缺失组合数；
+ *  - 其余 → "已求解（结果最新）"。
+ *
+ * 旧结果没有 `complete` 字段时按已求解处理（不把读不到误报成不完整）。
+ *
+ * @param {unknown} run
+ * @returns {string}
+ */
+function solveStatusText(run) {
+  const elapsed = elapsedMsOf(run)
+  if (elapsed === undefined) return t('status.notSolved')
+  const record = run !== null && typeof run === 'object' ? /** @type {Record<string, unknown>} */ (run) : {}
+  const summary =
+    record.runSummary !== null && typeof record.runSummary === 'object'
+      ? /** @type {Record<string, unknown>} */ (record.runSummary)
+      : undefined
+  const explicitComplete =
+    record.complete === false || (summary !== undefined && summary.complete === false)
+      ? false
+      : true
+  if (explicitComplete) return t('status.solvedLatest', { ms: elapsed })
+  /** @type {string[]} */
+  const details = []
+  const count = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+  const failedCases = summary === undefined ? 0 : count(summary.failedCases)
+  const notRunCases = summary === undefined ? 0 : count(summary.notRunCases)
+  const skippedCombinations = summary === undefined ? 0 : count(summary.skippedCombinations)
+  if (failedCases > 0) details.push(t('status.partialFailed', { count: failedCases }))
+  if (notRunCases > 0) details.push(t('status.partialNotRun', { count: notRunCases }))
+  if (skippedCombinations > 0) {
+    details.push(t('status.partialSkippedCombinations', { count: skippedCombinations }))
+  }
+  return details.length === 0
+    ? t('status.partiallySolved')
+    : t('status.partialWith', { details: details.join(' · ') })
+}
+
+/**
  * 一行状态栏文案。
  *
  * 分段固定为：`派生 <指纹> · 求解 <n> ms（或"尚未求解"） · ⚠ <n> 个提示`，
@@ -518,11 +587,8 @@ export function describeWorkbenchStatus(reading) {
       : reading.run !== null && typeof reading.run === 'object' && typeof reading.run.derivedFingerprint === 'string'
         ? reading.run.derivedFingerprint
         : undefined
-  const elapsed = elapsedMsOf(reading.run)
   const parts = [t('status.derived', { fingerprint: fingerprint ?? '—' })]
-  parts.push(
-    elapsed === undefined ? t('status.notSolved') : t('status.solveMs', { ms: elapsed }),
-  )
+  parts.push(solveStatusText(reading.run))
   parts.push(
     Array.isArray(reading.issues)
       ? t('status.issueCount', { count: reading.issues.length })

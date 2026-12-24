@@ -490,3 +490,81 @@ test('已提供但不符合库注册表形状的 ctx.structLibraries：装配期
     /structLibraries 已提供，但不符合 LibraryRegistry 形状/,
   )
 })
+
+test('插件壳转发：generateCombinations dryRun、recomputeCombinations、runSummary（审计修订）', async () => {
+  const ctx = new Context()
+  const fiber = await ctx.plugin(structWorkbenchPlugin)
+  const solver: StructSolverService = {
+    ...fakeSolver(),
+    solve: async (): Promise<SolveResult> => ({
+      cases: { 恒载: { kind: 'static', result: { displacements: new Float64Array([0]) } } },
+      combinations: {},
+      statuses: { 恒载: 'finished' },
+      problems: {},
+      provenance: {
+        solverId: 'fake',
+        solverVersion: '0.0.0-test',
+        inputHash: 'fake',
+        elementTypes: ['frame3d'],
+        timestamp: new Date(0).toISOString(),
+      },
+    }),
+  }
+  ctx.structSolvers.register(solver)
+  const generator = ctx.structCombinationGenerators.register({
+    id: 'probe-gen',
+    label: '测试生成器',
+    code: 'TEST-1',
+    codeVersion: '1',
+    generate: () => ({
+      combinations: [{ name: '生成组合', kind: 'linear-add', factors: { 恒载: 1 } }],
+      notes: [],
+      problems: [],
+    }),
+  })
+  ctx.structAnalysis.open(
+    beamDocument({
+      patterns: [{ id: 5, name: '恒载', kind: 'dead', loads: [] }],
+      loadCases: [
+        {
+          name: '恒载',
+          type: 'linear-static',
+          loads: [{ pattern: '恒载', factor: 1 }],
+          spec: { type: 'linear-static' },
+        },
+      ],
+      loadCombinations: [],
+    }),
+  )
+
+  // 插件壳必须把 options 透传给工作台：dryRun 只预览、不能写文档。
+  const preview = ctx.structAnalysis.generateCombinations('probe-gen', { dryRun: true })
+  assert.deepEqual(preview.added, ['生成组合'])
+  assert.equal(preview.dryRun, true)
+  assert.deepEqual(
+    ctx.structAnalysis.document().loadCombinations.map((item) => item.name),
+    [],
+    '插件壳丢了 options 会让 dryRun 真的写入',
+  )
+
+  ctx.structAnalysis.generateCombinations('probe-gen')
+  assert.deepEqual(
+    ctx.structAnalysis.document().loadCombinations.map((item) => item.name),
+    ['生成组合'],
+  )
+
+  const run = await ctx.structAnalysis.run()
+  assert.equal(run.result.statuses['恒载'], 'finished')
+  const summary = ctx.structAnalysis.runSummary?.()
+  assert.ok(summary !== undefined, '插件壳必须转发 runSummary()')
+  assert.equal(summary.totalCases, 1)
+  assert.equal(summary.solvedCases, 1)
+  assert.equal(summary.complete, true)
+  assert.equal(typeof ctx.structAnalysis.recomputeCombinations, 'function')
+  const recomputed = ctx.structAnalysis.recomputeCombinations?.()
+  assert.ok(recomputed !== undefined, '插件壳必须转发 recomputeCombinations()')
+  assert.equal(recomputed.changed, false, 'run() 已自动补算，显式重算应无变化')
+
+  generator()
+  await fiber.dispose()
+})

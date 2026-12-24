@@ -105,6 +105,7 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
+  RunSummary,
   StagedAnalysisRun,
   StagedStageResult,
   StructAnalysisService,
@@ -2590,6 +2591,56 @@ const CHECK_ITEM_FIELDS = {
 
 /* ────────────────────────────── struct.run ────────────────────────────── */
 
+/** `AnalysisRun.runSummary` / `runSummary()` 的输出 schema（B-07）。 */
+const RUN_SUMMARY_PROPERTIES = {
+  totalCases: { type: 'number', integer: true, required: true, description: '模型声明的工况总数' },
+  solvedCases: { type: 'number', integer: true, required: true, description: '已完成工况数' },
+  failedCases: { type: 'number', integer: true, required: true, description: '失败工况数（not-finished / could-not-start）' },
+  notRunCases: { type: 'number', integer: true, required: true, description: '未运行工况数（局部求解的其余工况）' },
+  skippedCombinations: {
+    type: 'number',
+    integer: true,
+    required: true,
+    description: '按组合叠加的分析类型下，模型声明但结果里缺失的组合数',
+  },
+  complete: { type: 'boolean', required: true, description: '是否完整（没有失败/未运行工况与缺失组合）' },
+} as const
+
+/** 结果完整性字段（两个工具共用）。 */
+const COMPLETE_FIELD = {
+  type: 'boolean',
+  description:
+    '结果是否完整（B-07）：所有声明工况完成且（按组合叠加时）没有缺失组合。' +
+    '与 stale 正交：部分失败的结果可以 stale=false 但 complete=false',
+} as const
+
+/**
+ * 取**当前结果**的完整性汇总：优先问服务面（真实工作台会按合并后的当前结果回答），
+ * 缺失时退回 run 自带（旧结果 / 测试替身）。这样 AI 工具看到的完整性始终与
+ * `/api/struct/state` 的 `runSummary`、`struct.query_result` 同口径。
+ */
+function runSummaryOf(analysis: StructAnalysisService, run: AnalysisRun): RunSummary | undefined {
+  if (typeof analysis.runSummary === 'function') {
+    try {
+      const summary = analysis.runSummary()
+      if (summary !== undefined) return summary
+    } catch {
+      // 读不到完整性不改变主流程：退回 run 自带字段。
+    }
+  }
+  return run.runSummary
+}
+
+/** 完整度人读说明（query_result 的 note 用）。 */
+function describeRunCoverage(summary: RunSummary | undefined): string {
+  if (summary === undefined) return ''
+  const parts = [`已解 ${summary.solvedCases}/${summary.totalCases} 工况`]
+  if (summary.failedCases > 0) parts.push(`失败 ${summary.failedCases}`)
+  if (summary.notRunCases > 0) parts.push(`未运行 ${summary.notRunCases}`)
+  if (summary.skippedCombinations > 0) parts.push(`缺 ${summary.skippedCombinations} 个组合`)
+  return `；完整性：${parts.join('，')}${summary.complete ? '（完整）' : '（不完整）'}`
+}
+
 function runTool(deps: StructToolDeps): ToolDescriptor {
   return defineTool({
     name: 'struct.run',
@@ -2661,6 +2712,14 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
                 reason: { type: 'string', required: true },
               },
             },
+          },
+          complete: COMPLETE_FIELD,
+          runSummary: {
+            type: 'object',
+            description:
+              '当前工作台结果的完整性汇总（B-07，合并口径；与 query_result/state 同口径）；' +
+              '部分失败 / 缺组合时 complete=false，不能只看 stale',
+            properties: RUN_SUMMARY_PROPERTIES,
           },
           cases: {
             type: 'array',
@@ -3074,6 +3133,8 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       const run = await deps.analysis.run(args)
       const cases = summarizeCases(run)
       const stale = deps.analysis.stale
+      const summary = runSummaryOf(deps.analysis, run)
+      const complete = summary?.complete ?? run.complete
       const analysisType = runAnalysisType(run)
       const modal = modalSummaryOf(run, analysisType)
       const buckling = bucklingSummaryOf(run, analysisType)
@@ -3097,6 +3158,8 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
         ...(run.skippedCombinations === undefined
           ? {}
           : { skippedCombinations: run.skippedCombinations }),
+        ...(complete === undefined ? {} : { complete }),
+        ...(summary === undefined ? {} : { runSummary: summary }),
         ...(modal === undefined ? {} : { modal }),
         ...(buckling === undefined ? {} : { buckling }),
         ...(timeHistory === undefined ? {} : { timeHistory }),
@@ -3629,10 +3692,12 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
     impact: 'read',
     description:
       '查当前结果状态：有没有可用结果、是否已过期（stale）、文档是否只能编辑' +
-      '（analysisBlocked + error 数）、inputHash/耗时/求解器。' +
+      '（analysisBlocked + error 数）、inputHash/耗时/求解器，以及结果完整性' +
+      '（complete + runSummary：已解/失败/未运行工况与缺失组合数）。' +
       '不知道要不要重新 struct.run、或想确认上次算的是哪份输入时先调它。' +
       'analysisBlocked=true 时界面应禁用求解/验算（修好后需重新打开文档才恢复）；' +
-      '结果过期时只报 stale=true，**不返回旧数值**。',
+      '结果过期时只报 stale=true，**不返回旧数值**；' +
+      'stale=false 不等于算完了——部分失败的结果同样 stale=false，必须看 complete/runSummary。',
     parameters: {},
     output: {
       schema: {
@@ -3669,6 +3734,13 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
           solverId: { type: 'string', description: '可用结果的求解器 id' },
           ranAt: { type: 'string', description: '可用结果的求解完成时刻（ISO-8601）' },
           caseName: { type: 'string', description: '可用结果只解了某个工况时原样给出' },
+          complete: COMPLETE_FIELD,
+          runSummary: {
+            type: 'object',
+            description:
+              '当前可用结果的完整性汇总（B-07，合并口径）：solved/failed/notRun/skippedCombinations/complete',
+            properties: RUN_SUMMARY_PROPERTIES,
+          },
         },
       },
       render: (_args, value) => [{ type: 'text', text: value.note }],
@@ -3696,6 +3768,8 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
       // 因此不会出现"读到结果却报过期"的自相矛盾组合。
       const run = analysis.result()
       if (run !== undefined) {
+        const summary = runSummaryOf(analysis, run)
+        const complete = summary?.complete ?? run.complete
         const caseName = run.caseName === undefined ? '' : `，本次只解了工况「${run.caseName}」`
         return {
           hasResult: true,
@@ -3704,12 +3778,15 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
           errorCount,
           note:
             `有可用结果：求解器 ${run.solverId}，耗时 ${run.elapsedMs} ms，` +
-            `inputHash ${run.inputHash}${caseName}。`,
+            `inputHash ${run.inputHash}${caseName}` +
+            `${describeRunCoverage(summary)}。`,
           inputHash: run.inputHash,
           elapsedMs: run.elapsedMs,
           solverId: run.solverId,
           ranAt: run.ranAt,
           ...(run.caseName === undefined ? {} : { caseName: run.caseName }),
+          ...(complete === undefined ? {} : { complete }),
+          ...(summary === undefined ? {} : { runSummary: summary }),
         }
       }
 

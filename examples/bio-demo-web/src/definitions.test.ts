@@ -359,6 +359,62 @@ test('材料：畸形请求报可操作错误，不抛异常', () => {
   }
 })
 
+test('定义端点兼容 remove 动作别名与 name 主键别名（B-12③）', () => {
+  const { service } = createHarness()
+  const createdMaterial = materialDefinitionRequest(service, createMaterialBody())
+  assert.ok(createdMaterial.ok)
+  if (!createdMaterial.ok) return
+  const materialByName = materialDefinitionRequest(service, {
+    action: 'remove',
+    name: 'C40',
+  })
+  assert.deepEqual(materialByName, {
+    ok: true,
+    kind: 'material',
+    action: 'delete',
+    id: createdMaterial.id,
+  })
+  assert.equal(service.document().materials.some((item) => item.id === createdMaterial.id), false)
+  const missingMaterial = materialDefinitionRequest(service, {
+    action: 'delete',
+    name: '不存在的材料',
+  })
+  assert.equal(missingMaterial.ok, false)
+  if (!missingMaterial.ok) {
+    assert.equal(missingMaterial.error.code, 'material-not-found')
+    assert.equal(missingMaterial.error.field, 'name')
+    assert.match(missingMaterial.error.message, /不存在的材料/)
+  }
+
+  const createdSection = sectionDefinitionRequest(service, 'frame', createSectionBody())
+  assert.ok(createdSection.ok)
+  if (!createdSection.ok) return
+  const sectionByName = sectionDefinitionRequest(service, 'frame', {
+    action: 'remove',
+    name: '300×700',
+  })
+  assert.deepEqual(sectionByName, {
+    ok: true,
+    kind: 'section',
+    action: 'delete',
+    id: createdSection.id,
+  })
+  assert.equal(
+    service.document().frameSections.some((item) => item.id === createdSection.id),
+    false,
+  )
+  const missingSection = sectionDefinitionRequest(service, 'frame', {
+    action: 'delete',
+    name: '不存在的截面',
+  })
+  assert.equal(missingSection.ok, false)
+  if (!missingSection.ok) {
+    assert.equal(missingSection.error.code, 'section-not-found')
+    assert.equal(missingSection.error.field, 'name')
+    assert.match(missingSection.error.message, /不存在的截面/)
+  }
+})
+
 /* ─────────────────────────── 截面编辑 ─────────────────────────── */
 
 test('截面：create 矩形 400×400，参数与公式对拍（A=0.16 m²、Iu=Iv=2.1333e-3 m⁴）', () => {

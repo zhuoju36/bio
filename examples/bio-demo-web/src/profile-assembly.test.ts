@@ -120,6 +120,8 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       'bio-plugin-struct-multistory',
       'bio-plugin-struct',
       'bio-plugin-struct-tools',
+      'bio-plugin-norm-cn',
+      'bio-plugin-norm-cn-combinations',
       'bio-plugin-steel-design',
       'bio-plugin-concrete-design',
       'bio-plugin-aluminum-design',
@@ -133,6 +135,8 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       'bio-plugin-library-cn',
       'bio-plugin-struct-multistory',
       'bio-plugin-struct-solver-femrs',
+      'bio-plugin-norm-cn',
+      'bio-plugin-norm-cn-combinations',
       'bio-plugin-steel-design',
       'bio-plugin-concrete-design',
       'bio-plugin-aluminum-design',
@@ -182,6 +186,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       structAnalysis: true,
       ai: true,
       viewport3d: true,
+      normCn: true,
     })
 
     // 提取：不是"方法存在"，而是真的能提取一次（定义引用齐全）。
@@ -235,6 +240,7 @@ test('装配：cad-only 仍然装出 CAD（不因 struct 去 CAD 而回退）', 
       structAnalysis: false,
       ai: true,
       viewport3d: false,
+      normCn: false,
       // 二维图纸不需要三维视口：cad-only 不装薄插件。
     })
     // 能力不是只看清单：CAD 服务真的装着（构造器已经读过一次 draft-io 版本）。
@@ -285,6 +291,7 @@ test('装配：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD 
       structAnalysis: false,
       ai: true,
       viewport3d: true,
+      normCn: false,
     })
     // 服务端入口是最小插件：不注册 ctx.cad3d、也不要求内核已加载。
     assert.equal(host.ctx.cad, undefined)
@@ -320,6 +327,7 @@ test('装配：禁用视口薄插件不破坏 struct（库直连回退），view
       structAnalysis: true,
       ai: true,
       viewport3d: false,
+      normCn: true,
     })
     // 回退不是"少一个插件但什么都不能用"：结构提取与编排服务照常可用。
     assert.equal(typeof host.ctx.struct.extract, 'function')

@@ -59,6 +59,7 @@ const FULL_STRUCT_CAPS: ProfileCapabilities = {
   structAnalysis: true,
   ai: true,
   viewport3d: true,
+  normCn: false,
 }
 
 function emptyStructDocument(): DocumentV8CoordinateSource {

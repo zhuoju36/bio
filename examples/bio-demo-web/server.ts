@@ -44,6 +44,7 @@ import type { PythonSandboxService } from '@building-in-one/bio-plugin-python-sa
 import type {} from '@building-in-one/bio-plugin-python-sandbox'
 import { pluginContext } from '@building-in-one/bio-sdk'
 import type { SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
+import { structTools } from '@building-in-one/bio-plugin-struct-tools'
 import { runTool } from '@building-in-one/bio-core'
 import type { BioProfile } from '@building-in-one/bio-core'
 import { createFileStore } from '@building-in-one/bio-settings'
@@ -62,6 +63,7 @@ import { PluginCatalogClient, SuiteCatalogClient } from './src/plugin-catalog.ts
 import type { UserPluginAppliedEvent, UserPluginAppliedOutcome } from './src/user-plugin-controller.ts'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
+  allowAgentSolveFromEnv,
   listServerTools,
   resolveToolCall,
   toGatewayResponse,
@@ -272,6 +274,22 @@ import {
   solveResponseOf,
 } from './src/solve.ts'
 import type { PreparedSolveRequest } from './src/solve.ts'
+import { solveFailureCode } from './src/solve-errors.ts'
+import { solveToolAnalysisView } from './src/solve-tool-backend.ts'
+import {
+  cancelSolveJobOnResponseClose,
+  handleAgentSolveToolCall,
+} from './src/solve-tool-gateway.ts'
+import {
+  defaultStateWorkspace,
+  prioritizeActiveWorkspace,
+  activeDiskWorkspaceOf,
+} from './src/workspace-default.ts'
+import {
+  combinationGenerateRequest,
+  combinationGeneratorsRequest,
+  combinationRecomputeRequest,
+} from './src/struct-combinations-api.ts'
 import { projectStagedRun, stagedCaseNamesOf } from './src/staged-run-projection.ts'
 import {
   SOLVE_CANCELLED,
@@ -2745,20 +2763,27 @@ function respondBackendSolveError(
     return
   }
   if (error instanceof SolveBackendError) {
+    // 稳定错误码：后端已带码时保留，`solve-failed` 再按消息细分常见失败
+    // （B-12②：case-not-found / analysis-model-invalid / modal-not-converged /
+    // sidecar-timeout）。状态码随细分后的码走，超时不再被误报成 422。
+    const code = solveFailureCode(error)
     const status =
-      error.code === SOLVE_WORKER_WASM_MISSING ||
-      error.code === SOLVE_SIDECAR_MISSING ||
-      error.code === SOLVE_SIDECAR_START_FAILED
+      code === SOLVE_WORKER_WASM_MISSING ||
+      code === SOLVE_SIDECAR_MISSING ||
+      code === SOLVE_SIDECAR_START_FAILED
         ? 503
-        : error.code === SOLVE_TIMEOUT
+        : code === SOLVE_TIMEOUT || code === 'sidecar-timeout'
           ? 504
-          : error.code === SOLVE_CANCELLED
+          : code === SOLVE_CANCELLED
             ? 409
-            : error.code === SOLVE_WORKER_DOCUMENT_INVALID ||
-                error.code === SOLVE_WORKER_SOLVE_FAILED
+            : code === SOLVE_WORKER_DOCUMENT_INVALID ||
+                code === SOLVE_WORKER_SOLVE_FAILED ||
+                code === 'case-not-found' ||
+                code === 'analysis-model-invalid' ||
+                code === 'modal-not-converged'
               ? 422
               : 500
-    json(response, status, { error: { code: error.code, message: error.message } })
+    json(response, status, { error: { code, message: error.message } })
     return
   }
   // 非后端错误（打开文档失败 / 会话归属 / 序列化…）：沿用 422 口径。
@@ -2892,7 +2917,12 @@ function respondSolveError(
     return
   }
   json(response, fallbackStatus, {
-    error: error instanceof Error ? error.message : String(error),
+    // 非后端错误（参数 / 工况引用 / 打开文档失败）同样补稳定码；认不出时
+    // 退 `solve-failed`，脚本至少能按一个码分支，而不是只能匹配中文消息。
+    error: {
+      code: solveFailureCode(error),
+      message: error instanceof Error ? error.message : String(error),
+    },
   })
 }
 
@@ -4279,7 +4309,9 @@ async function handleRequest(
         })
         return
       }
-      const tools = listServerTools(host.bio.tools.list(), capabilities)
+      const tools = listServerTools(host.bio.tools.list(), capabilities, {
+        allowAgentSolve: allowAgentSolveFromEnv(),
+      })
       json(response, 200, { ok: true, profile: profileId, tools })
       return
     }
@@ -4310,7 +4342,10 @@ async function handleRequest(
         return
       }
       // **每次调用都重新校验**：即使 GET 刚刚列过，也不能把"客户端看到过"当成授权。
-      const resolved = resolveToolCall(payload, host.bio.tools.list(), capabilities)
+      const allowAgentSolve = allowAgentSolveFromEnv()
+      const resolved = resolveToolCall(payload, host.bio.tools.list(), capabilities, {
+        allowAgentSolve,
+      })
       if (!resolved.ok) {
         json(response, resolved.status, {
           error: {
@@ -4319,6 +4354,46 @@ async function handleRequest(
             ...(resolved.field === undefined ? {} : { field: resolved.field }),
           },
         })
+        return
+      }
+      // B-12①（审计修订）：开关打开后的 `struct.run` 不能就在主线程调
+      // `ctx.structAnalysis.run()`——那会绕过 /api/solve 的 worker/sidecar 后端、
+      // 并发 409、取消与结果落盘。分支判定在 `src/solve-tool-gateway.ts`：
+      // `struct.run` 走同一条合法求解管线，再把后端算出的本批次结果交给工具层
+      // 生成摘要（不重复求解、不伪造）；`struct.run_staged` 补并发守卫。
+      const agentSolve = await handleAgentSolveToolCall({
+        allowAgentSolve,
+        name: resolved.name,
+        args: resolved.args,
+        parameters: resolved.tool.parameters,
+        service: host.ctx.structAnalysis,
+        isSolving: () =>
+          solveBackend.isRunning() || host.ctx.structAnalysis.solving === true,
+        prepare: (document, caseName) =>
+          prepareSolveRequest(host.ctx.structAnalysis, {
+            document,
+            ...(caseName === undefined ? {} : { caseName }),
+          }),
+        start: (prepared) => startBackendSolve(prepared),
+        persist: (run) =>
+          resultPersistence.persistSolvedRun(host.ctx.structAnalysis, run),
+        onRun: (run) => {
+          lastSolvedProvenance = run.result.provenance
+        },
+        onJob: (job) =>
+          cancelSolveJobOnResponseClose(
+            response,
+            job,
+            `客户端在工具求解结束前断开了连接：已终止后台求解（${solveRuntimeProcessLabel(solveRuntime)}）。`,
+          ),
+        solveToolDescriptor: (run, service) =>
+          structTools({ analysis: solveToolAnalysisView(service, run) }).find(
+            (candidate) => candidate.name === 'struct.run',
+          ),
+        callId: `http-tool-${++toolCallSequence}`,
+      })
+      if (agentSolve.handled) {
+        json(response, agentSolve.status ?? 200, agentSolve.body)
         return
       }
       const executeTool = () =>
@@ -4535,7 +4610,9 @@ async function handleRequest(
       const base = isRecord(payload) ? payload : {}
       // 预览不是执行：`confirmed:true` 只用于绕过"变更类必须先确认"这道闸门，
       // 让只读的 preview 能拿到参数；工具的执行体不会被调用。
-      const resolved = resolveToolCall({ ...base, confirmed: true }, host.bio.tools.list(), capabilities)
+      const resolved = resolveToolCall({ ...base, confirmed: true }, host.bio.tools.list(), capabilities, {
+        allowAgentSolve: allowAgentSolveFromEnv(),
+      })
       if (!resolved.ok) {
         json(response, resolved.status, {
           error: {
@@ -4694,8 +4771,19 @@ async function handleRequest(
             (error instanceof Error ? error.message : String(error)),
         )
       }
+      // B-12④：新浏览器没有最近记录时会以列表第一项作为默认工作区。服务端
+      // 当前打开的磁盘项目应排在最前，否则根 URL 会落回 portal-frame 示例，
+      // 与已打开的项目 / 结果对不上。夹具仍保留在列表里（"示例库"入口）。
+      const listed = prioritizeActiveWorkspace(
+        [...listWorkspaces(), ...projects],
+        (item) =>
+          item !== null && typeof item === 'object'
+            ? Object.getOwnPropertyDescriptor(item, 'id')?.value
+            : undefined,
+        activeDiskWorkspaceOf(documentSession.active),
+      )
       json(response, 200, {
-        workspaces: [...listWorkspaces(), ...projects],
+        workspaces: listed,
         ...(warnings.length === 0 ? {} : { warnings }),
       })
       return
@@ -10115,6 +10203,79 @@ async function handleRequest(
       return
     }
 
+    // ── 自动组合生成 / 组合补算（B-10 / B-03） ─────────────────────
+    //
+    // `POST /api/struct/combinations/generate { generatorId, dryRun? }`
+    //   dryRun=true 只预览（校验生成器/契约/重名，不写文档）；缺省 false 时
+    //   通过 workbench 的一次可撤销编辑写入。生成器 id 未知返回 404 + 可用列表。
+    // `POST /api/struct/combinations/recompute`
+    //   用已有工况结果补算组合（不调用求解器）；成功且结果变化时按现有口径
+    //   落盘，重启/重开后仍能恢复补算出的组合。
+    if (
+      url.pathname === '/api/struct/combinations/generators' ||
+      url.pathname === '/api/struct/combinations/generate' ||
+      url.pathname === '/api/struct/combinations/recompute'
+    ) {
+      const listing = url.pathname === '/api/struct/combinations/generators'
+      if (request.method !== (listing ? 'GET' : 'POST')) {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: `${url.pathname} 只接受 ${listing ? 'GET' : 'POST'}。`,
+            field: 'method',
+          },
+        })
+        return
+      }
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法生成、补算或列出组合生成器。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (listing) {
+        const result = combinationGeneratorsRequest(host.ctx.structAnalysis)
+        json(response, result.status, result.body)
+        return
+      }
+      const generating = url.pathname === '/api/struct/combinations/generate'
+      // 生成组合是文档编辑（可撤销）：锁定态拒绝；补算组合只改结果缓存，
+      // 不碰文档，因此锁定态也允许（与删除工况结果同一口径）。
+      if (generating && respondModelLocked(response, documentSession, '生成荷载组合', 422)) {
+        return
+      }
+      if (respondSolveInProgress(response, generating ? '生成荷载组合' : '补算荷载组合')) return
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body.trim() === '' ? {} : JSON.parse(body)
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      if (generating) {
+        const result = combinationGenerateRequest(host.ctx.structAnalysis, payload)
+        json(response, result.status, result.body)
+        return
+      }
+      const result = combinationRecomputeRequest(host.ctx.structAnalysis)
+      // 补算改了结果就必须落盘：否则进程重启后补算出的组合会消失，
+      // 磁盘与内存再次分叉（B-03 要消灭的正是两套真相）。
+      if (result.persistRun !== undefined) {
+        await resultPersistence.persistSolvedRun(host.ctx.structAnalysis, result.persistRun)
+      }
+      json(response, result.status, result.body)
+      return
+    }
+
     // ── 荷载 / 荷载样式：编辑端点（手动建模的最后一个缺口） ───────────
     //
     // 此前用户只能在轴网生成时勾"楼板 + 恒载"造荷载，给已有模型补一条风荷载
@@ -10289,7 +10450,14 @@ async function handleRequest(
         })
         return
       }
-      const workspaceId = url.searchParams.get('workspace') ?? 'portal-frame'
+      // B-12④：不带 `?workspace=` 时优先回到服务端**当前打开的磁盘工作区**，
+      // 而不是固定示例夹具——新浏览器打开根 URL 应看到用户正在做的项目。
+      // 没有磁盘项目打开（或只开了夹具 / 生成文档）时仍退回 `portal-frame`，
+      // 保持原有"示例库"入口的行为。
+      const workspaceId = defaultStateWorkspace(
+        url.searchParams.get('workspace'),
+        documentSession.active,
+      )
       // 响应构造放在 `src/state.ts`：完整文档（`projectDocument`）与显示摘要
       // 各是什么口径、为什么两个都要，注释在那边。这里只负责 HTTP 帧。
       //
@@ -10365,11 +10533,13 @@ async function handleRequest(
         const run = await job.promise
         lastSolvedProvenance = run.result.provenance
         // 把后端的结果登记进主线程的工作台（按 inputHash 校验归属）。
-        host.ctx.structAnalysis.adoptRun(run)
+        // 局部求解会与同一 inputHash 的旧结果合并、并补算依赖已满足的组合
+        // （B-03）；落盘与响应都用合并后的结果，保证内存 / 磁盘 / 返回值一致。
+        const adopted = host.ctx.structAnalysis.adoptRun(run)
         // P150：求解成功即落盘（服务端权威）。保存失败只 warning，不改变本次
         // 求解响应——结果仍在内存与响应里，只是重启后不能恢复。
-        await resultPersistence.persistSolvedRun(host.ctx.structAnalysis, run)
-        const solved = solveResponseOf(prepared, run)
+        await resultPersistence.persistSolvedRun(host.ctx.structAnalysis, adopted)
+        const solved = solveResponseOf(prepared, adopted)
         // 求解响应可能很大（网架 8.8 MB）；只在这里做传输压缩，其它端点
         // 仍走 `json()`——压缩只影响字节，解压后就是同一个 JSON。
         const encoded = encodeSolveResponse(solved, request.headers['accept-encoding'])
@@ -10565,22 +10735,13 @@ async function handleRequest(
         json(response, 400, { error: '请求体不是合法 JSON' })
         return
       }
-      response.writeHead(200, {
-        'content-type': 'application/x-ndjson; charset=utf-8',
-        'cache-control': 'no-store',
-        // 反向代理不要缓冲：日志要边算边到（演示页直连也不受影响）。
-        'x-accel-buffering': 'no',
-      })
-      let connected = true
-      let job: SolveBackendJob | undefined
-      const writeLine = (line: unknown): void => {
-        if (!connected || response.writableEnded) return
-        response.write(`${JSON.stringify(line)}\n`)
-      }
+      // B-12②：请求级校验（参数 / 工况引用 / 文档能否打开）必须在写 200 头之前
+      // 完成——失败时返回与非流式 `/api/solve` 一致的 4xx + JSON，脚本用
+      // `raise_for_status()` 就能立刻捕获，而不是拿到 200 再去解析末行。
+      // 首行 start 之前仍要缓冲日志，避免 start 被日志挤到第二行。
+      let buffered: SolveLogEntry[] = []
       let prepared: PreparedSolveRequest
       try {
-        // 请求级日志先缓冲：首行必须是 `start`（客户端靠它拿 solveId 取消）。
-        const buffered: SolveLogEntry[] = []
         prepared = prepareSolveRequest(
           host.ctx.structAnalysis,
           solveRequestOfPayload(payload),
@@ -10593,27 +10754,45 @@ async function handleRequest(
           },
         )
         openSolveDocument(host.ctx.structAnalysis, prepared, documentSession)
-        job = startBackendSolve(prepared, {
-          onLog: (entry) => {
-            writeLine({ type: 'log', ...entry })
-          },
-        })
-        // 首行 start → 冲掉缓冲的请求级日志 → 之后的日志按到达顺序写。
-        // 这三步在同一段同步代码里，后端的日志事件不可能插进来。
-        writeLine({ type: 'start', solveId: job.solveId })
-        for (const entry of buffered) writeLine({ type: 'log', ...entry })
       } catch (error) {
-        writeLine({
-          type: 'error',
-          error: {
-            ...(error instanceof SolveBackendError ? { code: error.code } : {}),
-            message: error instanceof Error ? error.message : String(error),
-          },
-        })
-        connected = false
-        if (!response.writableEnded) response.end()
+        respondBackendSolveError(response, error)
         return
       }
+      // 启动后端的同步失败（如缺 femrs 内核）也走 4xx/5xx JSON，而不是先写 200。
+      let job: SolveBackendJob
+      const earlyLogs: SolveLogEntry[] = []
+      let streaming = false
+      let connected = false
+      const writeLine = (line: unknown): void => {
+        if (!connected || response.writableEnded) return
+        response.write(`${JSON.stringify(line)}\n`)
+      }
+      try {
+        job = startBackendSolve(prepared, {
+          onLog: (entry) => {
+            // 头还没写出来前先攒着；否则日志会抢在 start 前面。
+            if (streaming) writeLine({ type: 'log', ...entry })
+            else earlyLogs.push(entry)
+          },
+        })
+      } catch (error) {
+        respondBackendSolveError(response, error)
+        return
+      }
+      response.writeHead(200, {
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'no-store',
+        // 反向代理不要缓冲：日志要边算边到（演示页直连也不受影响）。
+        'x-accel-buffering': 'no',
+      })
+      connected = true
+      streaming = true
+      // 首行 start → 冲掉缓冲的请求级日志 → 再发启动期间攒下的日志。
+      // 这几步在同一段同步代码里，后端的日志事件不可能插进来。
+      writeLine({ type: 'start', solveId: job.solveId })
+      for (const entry of buffered) writeLine({ type: 'log', ...entry })
+      for (const entry of earlyLogs) writeLine({ type: 'log', ...entry })
+      buffered = []
 
       const activeJob = job
       response.on('close', () => {
@@ -10629,12 +10808,14 @@ async function handleRequest(
         lastSolvedProvenance = run.result.provenance
         // 先登记进主线程工作台再写结果行：客户端收到结果后立刻读 `/api/state`
         // 时，快照里必须已经有这次结果（否则会看到"结果已过期/没有结果"）。
-        host.ctx.structAnalysis.adoptRun(run)
+        // `adoptRun` 会与同一 inputHash 的旧结果合并并补算跨批次组合（B-03），
+        // 后续落盘 / 响应都必须用这份合并后的结果。
+        const adopted = host.ctx.structAnalysis.adoptRun(run)
         // P150：流式端点也是真实 UI 的求解入口（solve-dialog 走这里），
         // 必须与 `/api/solve` 一样先落盘再回结果行；否则界面求解成功但重启后
         // 结果丢失（p150 首版只覆盖非流式端点，真实流程漏了）。
-        await resultPersistence.persistSolvedRun(host.ctx.structAnalysis, run)
-        writeLine({ type: 'result', result: solveResponseOf(prepared, run) })
+        await resultPersistence.persistSolvedRun(host.ctx.structAnalysis, adopted)
+        writeLine({ type: 'result', result: solveResponseOf(prepared, adopted) })
       } catch (error) {
         if (error instanceof SolveBackendError && error.code === SOLVE_CANCELLED) {
           // 取消是**用户意图**，不是失败：单独一行，客户端据此解除阻塞并显示"已取消"。
@@ -10643,11 +10824,9 @@ async function handleRequest(
           writeLine({
             type: 'error',
             error: {
-              ...(error instanceof SolveBackendError
-                ? { code: error.code }
-                : isSolveInProgressError(error)
-                  ? { code: 'solve-in-progress' }
-                  : {}),
+              code: isSolveInProgressError(error)
+                ? 'solve-in-progress'
+                : solveFailureCode(error),
               message: error instanceof Error ? error.message : String(error),
             },
           })

@@ -227,6 +227,29 @@ const STRUCT_LAYER = {
       capabilities: ['struct.tools'],
     },
     {
+      id: 'bio-plugin-norm-cn',
+      entry: '@building-in-one/bio-plugin-norm-cn',
+      name: '中国建筑规范验算',
+      trustLevel: 'official' as const,
+      // 整体指标（层间位移角等）与 GB 组合生成器（gb50068-auto）；只登记进
+      // workbench 的注册表，不写文档（ADR-0018）。
+      capabilities: ['struct.norm-cn'],
+      requires: ['bio-plugin-struct-workbench'],
+    },
+    {
+      id: 'bio-plugin-norm-cn-combinations',
+      // norm-cn 的组合生成器与验算插件同包、以命名导出提供；应用侧 adapter 补
+      // 默认导出（与 femrs 求解器同一模式）。只依赖 workbench 的
+      // `structCombinationGenerators` 槽位（ADR-0020）。
+      entry: import.meta.url.endsWith('.ts')
+        ? './src/norm-cn-combinations-plugin.ts'
+        : './dist/src/norm-cn-combinations-plugin.js',
+      name: '规范荷载组合生成器',
+      trustLevel: 'official' as const,
+      capabilities: ['struct.norm-cn.combinations'],
+      requires: ['bio-plugin-struct-workbench'],
+    },
+    {
       id: 'bio-plugin-steel-design',
       entry: '@building-in-one/bio-plugin-steel-design',
       name: '钢结构设计',

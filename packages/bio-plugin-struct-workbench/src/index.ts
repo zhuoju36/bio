@@ -30,6 +30,7 @@ import { STRUCT_EVENTS } from './services.ts'
 import type {
   AnalysisRun,
   CombinationGenerationResult,
+  CombinationRecomputeResult,
   FrameGenerationOptions,
   FrameGenerationReport,
   FillPlasticHingesOptions,
@@ -42,6 +43,7 @@ import type {
   RunChecksOptions,
   RunOptions,
   RunStagedOptions,
+  RunSummary,
   StagedAnalysisRun,
   StructAnalysisService,
   StructChecksService,
@@ -62,6 +64,10 @@ import { StructWorkbench } from './workbench.ts'
 export * from './services.ts'
 // 荷载 / 模板样式编辑端点（HTTP 无关的纯函数，见 src/loads.ts）。
 export * from './loads.ts'
+// 结果合并与完整性口径（B-03 / B-07）：内存 `adoptRun` 与磁盘结果缓存共用。
+export * from './result-merge.ts'
+export * from './result-combinations.ts'
+export * from './run-summary.ts'
 export { StructWorkbench } from './workbench.ts'
 export type { WorkbenchDeps } from './workbench.ts'
 
@@ -461,6 +467,14 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.adoptRun(run)
   }
 
+  runSummary(): RunSummary | undefined {
+    return this.impl.runSummary()
+  }
+
+  recomputeCombinations(): CombinationRecomputeResult {
+    return this.impl.recomputeCombinations()
+  }
+
   deleteCaseResults(caseNames: readonly string[]): AnalysisRun {
     return this.impl.deleteCaseResults(caseNames)
   }
@@ -501,8 +515,11 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.combinationGenerators()
   }
 
-  generateCombinations(generatorId: string): CombinationGenerationResult {
-    return this.impl.generateCombinations(generatorId)
+  generateCombinations(
+    generatorId: string,
+    options?: { readonly dryRun?: boolean },
+  ): CombinationGenerationResult {
+    return this.impl.generateCombinations(generatorId, options)
   }
 
   generateFrame(options: FrameGenerationOptions): FrameGenerationReport {

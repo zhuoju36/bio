@@ -33,7 +33,7 @@
 - 几何移动与旋转：`struct.translate_members`（整体或指定构件平移；可选 `mode` 联动/拆开）、`struct.move_joint`（移动一个节点 joint，所有引用一起动）、`struct.rotate_members`（绕任意轴旋转，角度用度）。
 - 构件：`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`。
 - 荷载：`struct.add_load`、`struct.update_load`（补丁语义改一条荷载，含面荷载 `transfer` 导荷）、`struct.add_span_point_load`（跨内集中力，自动打断构件）、`struct.remove_load`。
-- 求解/验算/结果：`struct.check`、`struct.capacity`、`struct.query_result`（**求解本身只由用户点击/命令触发，AI 不调用求解工具**）。
+- 求解/验算/结果：`struct.check`、`struct.capacity`、`struct.query_result`（**默认求解只由用户点击/命令触发，AI 不调用求解工具**；宿主显式设置 `BIO_ALLOW_AGENT_SOLVE=1` 后，可经工具网关调用 `struct.run` / `struct.run_staged` 做受控自动求解，走正式求解后端）。`struct.query_result` / `struct.run` 会给出 `complete` / `runSummary`：`stale=false` 不代表算完了，必须看失败/未运行工况与缺失组合。
 - 历史：`struct.undo`、`struct.redo`。
 - 项目与导出：`struct.create_workspace`（新建磁盘项目，不自动打开）、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`。
 - 模型锁：`struct.set_model_lock`（锁定）、`struct.unlock_model`（解锁；有可用结果时先删除结果）。
@@ -42,7 +42,7 @@
 
 1. `struct.query_result`：有没有结果、是否过期、能否分析。避免引用旧数值。用户说“选中的”时先 `struct.query_selection` 取真实 id，再用编辑工具；要改变选择用 `struct.select_objects`。
 2. **先看规模再读对象**：大文档先 `struct.get_document_sample` 看计数/前 N 个样本/字段特征，再用 `struct.get_document_stats` 看分组/范围/异常，最后用 `struct.query_document` 按特征筛选。小文档才用 `struct.get_document`：构件 id、工况/组合清单、各类计数；需要时用 `include` 附加节点/支座/荷载汇总。文档超过 **500 构件或 1000 条荷载**时 `struct.get_document` 会拒绝并提示这三个入口，不要循环分页绕过。
-3. 改完模型或打开一份坏文档后，用 `struct.validate` 看**现在**还有没有 error（返回 issues 与计数）；有 error 时不要求解（求解由用户触发）。
+3. 改完模型或打开一份坏文档后，用 `struct.validate` 看**现在**还有没有 error（返回 issues 与计数）；有 error 时不要求解（默认求解由用户触发；宿主允许自动求解时也只修好后再调用 `struct.run`）。
 4. 要改定义（材料/截面/样式/工况/组合）时先 `struct.list_definitions` 拿真实 id / 名字 / 参数，不要猜 id 或尺寸。
 5. 按目标再用 `struct.get_member` / `struct.list_joints` / `struct.list_loads` 拿准确旧值与坐标。
 6. 写之前想清楚“一条命令 = 一步撤销”；批量与整体操作优先用专用批量工具。
@@ -61,7 +61,7 @@
 - 用逐根 `struct.update_member` 拼“整体平移/节点移动”：会碎成 N 步历史，且共享节点会被拆开。见 `geometry-move`。
 - 编造 id / 坐标 / 工况名：先 `struct.get_document_sample` / `struct.query_document` / 对应查询工具，不要猜；大文档不要一上来读整份。
 - 用 `struct.get_document` 读 9800 构件：会被拒绝；先 sample/stats，再让用户给出按什么特征/分组看。
-- 改完直接引用旧结果：先请用户点击求解重算，再读结果；AI 不自己调用求解工具。
+- 改完直接引用旧结果：默认先请用户点击求解重算，再读结果；宿主允许自动求解时，可调用 `struct.run` 重算后再读（不能用旧数值凑合）。
 - 凭记忆断言“满足规范”：必须调用 `struct.check` 并读到 pass/skipped 的真实结论。
 
 ## 相关工具（真实名）

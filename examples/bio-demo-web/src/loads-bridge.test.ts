@@ -109,6 +109,72 @@ test('荷载命令：GET /api/struct/loads 返回 patterns；写命令打到对�
   assert.match(requestAt(requests, 4).url, /\/api\/struct\/load-combinations$/)
 })
 
+test('组合生成命令：生成器清单 GET、generate 请求体与返回字段（B-10）', async () => {
+  const generators = [
+    { id: 'gb50068-auto', label: 'GB 50068 自动组合', code: 'GB 50068-2018', codeVersion: '2018' },
+  ]
+  const { fetchImpl, requests } = createFetch((url, init) => {
+    if (url.endsWith('/api/struct/combinations/generators')) {
+      return jsonResponse(200, { ok: true, generators })
+    }
+    if (url.endsWith('/api/struct/combinations/generate')) {
+      const body = JSON.parse(String(init?.body ?? '{}'))
+      return jsonResponse(200, {
+        ok: true,
+        generatorId: body.generatorId,
+        dryRun: body.dryRun === true,
+        added: ['基本组合'],
+        skipped: [{ name: '标准组合', reason: '重名' }],
+        notes: ['按 GB 50068'],
+      })
+    }
+    return jsonResponse(404, { error: { message: 'unexpected' } })
+  })
+  const source = attachLoadCommands(createBaseSource(), { fetch: fetchImpl })
+
+  assert.deepEqual(await source.combinationGenerators(), generators)
+  assert.match(requestAt(requests, 0).url, /\/api\/struct\/combinations\/generators$/)
+
+  const generated = await source.generateCombinations('gb50068-auto')
+  assert.deepEqual(generated, {
+    ok: true,
+    added: ['基本组合'],
+    skipped: [{ name: '标准组合', reason: '重名' }],
+    notes: ['按 GB 50068'],
+  })
+  const request = requestAt(requests, 1)
+  assert.match(request.url, /\/api\/struct\/combinations\/generate$/)
+  assert.equal(request.init?.method, 'POST')
+  assert.deepEqual(bodyOf(request), { generatorId: 'gb50068-auto' })
+
+  // dryRun 预览只透传、不改变字段形状；缺 generatorId 时不发请求。
+  const preview = await source.generateCombinations('gb50068-auto', { dryRun: true })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.dryRun, true)
+  assert.deepEqual(bodyOf(requestAt(requests, 2)), { generatorId: 'gb50068-auto', dryRun: true })
+  const missing = await source.generateCombinations('')
+  assert.equal(missing.ok, false)
+  assert.equal(requests.length, 3, '缺少 generatorId 不应发请求')
+})
+
+test('组合生成命令：服务端 4xx error 原样透出，清单读不到返回 undefined', async () => {
+  const error = {
+    code: 'combination-generation-failed',
+    message: '生成器无法生成组合：缺少恒载样式',
+  }
+  const { fetchImpl } = createFetch((url) =>
+    url.endsWith('/api/struct/combinations/generators')
+      ? jsonResponse(500, { error: { code: 'boom', message: '列表读失败' } })
+      : jsonResponse(422, { error }),
+  )
+  const source = attachLoadCommands(createBaseSource(), { fetch: fetchImpl })
+  assert.equal(await source.combinationGenerators(), undefined, '读不到清单时让调用方退回 prompt/报错')
+  assert.deepEqual(await source.generateCombinations('gb50068-auto'), {
+    ok: false,
+    error: { ...error, field: 'body' },
+  })
+})
+
 test('荷载命令：服务端 400 的 error 原样透出（消息与 field 都不改写）', async () => {
   const error = {
     code: 'load-target-missing',
@@ -175,6 +241,8 @@ test('HTTP 数据源：同一个 api.structWorkbench 同时提供只读快照与
   assert.equal(typeof source.saveCase, 'function')
   assert.equal(typeof source.saveCombination, 'function')
   assert.equal(typeof source.loads, 'function')
+  assert.equal(typeof source.combinationGenerators, 'function', '生成组合入口要能列生成器')
+  assert.equal(typeof source.generateCombinations, 'function', '生成组合入口要能调用 generate')
   assert.equal(typeof source.clearResults, 'function', '解锁模型要能清空全部结果')
 })
 
