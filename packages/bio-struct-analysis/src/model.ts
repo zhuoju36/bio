@@ -16,6 +16,9 @@ import type {
   CaseType,
   DocumentLoadCombination,
   LocalAxes,
+  ResponseSpectrumCaseSpec,
+  ResponseSpectrumSpec,
+  SpectrumDirectionInput,
   SpectrumCombineOptions,
   TimeSeriesPoint,
 } from './document.ts'
@@ -1248,8 +1251,7 @@ export function analysisOptionsOf(
           // 的提示，而"没给"在 v4 里根本表达不出来。所以只在实际生效的组合方式下转写，
           // 数值语义不变（求解器对 SRSS / ABS 不读它）。
           ...(spec.combination === 'cqc' ? { dampingRatio: spec.damping } : {}),
-          directions:
-            spec.directions === undefined ? [{ dir: 0, spectrum: inline }] : spec.directions,
+          directions: responseSpectrumDirectionsOf(spec, inline),
           // v4 的文档 spec 把这两个"谱用了多少阶"的输入还给了工况（它们决定结果）：
           // 只在实际给出时转写，缺省由求解器按 maxModes ?? 模态阶数 / 0.90 截断。
           ...(spec.maxModes === undefined ? {} : { maxModes: spec.maxModes }),
@@ -1267,6 +1269,74 @@ export function analysisOptionsOf(
     case 'hyperstatic':
       return {}
   }
+}
+
+/**
+ * 把文档层反应谱方向表规范成 IR 方向表。
+ *
+ * 为什么必须在这里补全而不是让 IR 校验兜底：文档允许 `directions[].spectrum`
+ * 省略（继承顶层谱来源：新式文档的 `spectrumId` 命名谱，或 legacy v6 文档的
+ * 顶层 inline `spec.spectrum`），而 IR / 求解器只认带谱的方向。
+ * 若把省略项原样透传，文档校验会通过、求解前 IR 校验才报
+ * `analysis-options-response-spectrum-spec-invalid`——正是 ADR-0024 要消灭的
+ * "校验通过、求解才失败"。显式 `spectrum` 优先于顶层谱：同一工况可以给 X 向
+ * 换一条不同的内联谱，不能因为顶层有 `spectrumId` 就把它覆盖掉。
+ *
+ * `directions` 整段省略时保持既有行为：只生成 dir=0（X 向）的一条方向。
+ */
+function responseSpectrumDirectionsOf(
+  spec: ResponseSpectrumCaseSpec,
+  inline: ResponseSpectrumSpec,
+): readonly SpectrumDirectionInput[] {
+  // IR 可能来自手改 JSON：`directions` 不是数组时保留原值，让 IR 校验器报
+  // `analysis-options-response-spectrum-directions-invalid`，不在映射层抛 TypeError。
+  const rawDirections: unknown = spec.directions
+  if (rawDirections === undefined) return [{ dir: 0, spectrum: inline }]
+  if (!Array.isArray(rawDirections)) {
+    return rawDirections as unknown as readonly SpectrumDirectionInput[]
+  }
+  return rawDirections.map((rawEntry) => {
+    if (typeof rawEntry !== 'object' || rawEntry === null || Array.isArray(rawEntry)) {
+      // 非对象条目同理留给 IR 校验报 `direction-invalid`。
+      return rawEntry as unknown as SpectrumDirectionInput
+    }
+    const entry: Record<string, unknown> = { ...(rawEntry as Record<string, unknown>) }
+    const explicit = entry['spectrum']
+    entry['spectrum'] = explicit === undefined ? inline : toIrResponseSpectrumSpec(explicit)
+    // 断言说明：`dir` / `factor` 的合法性由 IR 校验器逐项报告；这里只搬运形状，
+    // 保留坏值（不猜默认值）才能让坏输入继续被显式拒绝。
+    return entry as unknown as SpectrumDirectionInput
+  })
+}
+
+/**
+ * 文档层方向谱 → IR 谱。
+ *
+ * IR 形状直接透传；legacy 文档内联谱（`kind: 'inline'` + `valueKind`）转成
+ * IR 的 `{ points, kind, interpolation? }`，与顶层 `spec.spectrum` 的规范化
+ * 同一口径。`reference` 需要谱函数注册表（尚未落地），文档校验会先报
+ * `case-spectrum-direction-reference-unsupported`；这里保留原值，使绕过文档
+ * 校验的手改 IR 在 IR 校验时显式报 kind 非法，而不是被猜成另一条谱。
+ */
+function toIrResponseSpectrumSpec(raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw
+  const record: Record<string, unknown> = raw as Record<string, unknown>
+  const kind = record['kind']
+  if (kind === 'acceleration' || kind === 'displacement') return raw
+  if (kind === 'inline') {
+    // legacy 文档谱（`kind:'inline'` + `valueKind`）→ IR 形状，与顶层
+    // `spec.spectrum` 的规范化同一口径。
+    return {
+      points: record['points'],
+      kind: record['valueKind'],
+      ...(record['interpolation'] === undefined
+        ? {}
+        : { interpolation: record['interpolation'] }),
+    }
+  }
+  // `reference` 需要谱函数注册表（尚未落地），文档校验会先拒绝；这里原样透传，
+  // 让绕过文档校验的手改 IR 在 IR 校验时显式报 kind 非法，不猜另一条谱。
+  return raw
 }
 
 /**

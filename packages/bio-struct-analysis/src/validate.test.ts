@@ -1105,6 +1105,17 @@ test('反应谱校验：组合方法 / 谱数据 / 方向 / 阶数 / 目标比�
       code: 'analysis-options-response-spectrum-directions-empty',
     },
     {
+      // 模型层（analysisOptionsOf）对坏条目原样透传，合法性由 IR 校验在此兜底。
+      label: 'directions 含 null 条目',
+      value: responseSpectrumModel({ directions: [null] }),
+      code: 'analysis-options-response-spectrum-direction-invalid',
+    },
+    {
+      label: 'directions 含非对象条目',
+      value: responseSpectrumModel({ directions: [42] }),
+      code: 'analysis-options-response-spectrum-direction-invalid',
+    },
+    {
       label: 'dir 越界',
       value: responseSpectrumModel({ directions: [{ dir: 3, spectrum: validSpectrum() }] }),
       code: 'analysis-options-response-spectrum-dir-invalid',

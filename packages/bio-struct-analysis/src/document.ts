@@ -4255,8 +4255,17 @@ export interface ResponseSpectrumCaseSpec {
   readonly combination: CaseSpectrumCombination
   /** 模态阻尼比，`0 ≤ ζ < 1`；CQC 的相关性系数用它。 */
   readonly damping: number
-  /** 多方向合成（可选）；同一方向不得重复。 */
-  readonly directions?: readonly SpectrumDirectionInput[]
+  /**
+   * 多方向合成（可选）；同一方向不得重复。
+   *
+   * 每个方向可以不写 `spectrum`：此时由顶层谱来源补全（派生转 IR 时完成）——
+   * 新式文档取 {@link spectrumId} 解析出的命名谱，legacy v6 文档取顶层
+   * inline {@link spectrum}。显式给了 `spectrum` 时按显式值优先——允许同一
+   * 条工况里"X 向用命名谱、Y 向用另一条内联谱"。若顶层没有可继承的谱来源、
+   * 某个方向也没有 `spectrum`，校验器报 `case-spectrum-direction-missing`，
+   * 不静默生成空谱。
+   */
+  readonly directions?: readonly DocumentSpectrumDirectionInput[]
   /**
    * 最多用多少阶（可选）。显式给出时就是**请求阶数**，且不再按参与比自动截断。
    *
@@ -5085,6 +5094,39 @@ export interface SpectrumDirectionInput {
    *
    * 用绝对值无法表达的规则（如"主方向 ±30% 交替取包络"）不在这里表达：
    * 那是规范后处理，属于规范插件。
+   */
+  readonly factor?: number
+}
+
+/**
+ * 文档层的一个方向谱（`ResponseSpectrumCaseSpec.directions[]`）。
+ *
+ * 与 IR 层 {@link SpectrumDirectionInput} 的区别只有 `spectrum` 可省略：
+ * 文档里省略时由顶层 `spec.spectrumId` 解析出的命名谱补全；派生转 IR 时
+ * 必须变成带谱的 {@link SpectrumDirectionInput}，IR / 求解器不接受空谱。
+ *
+ * `spectrum` 同时接受两种内联写法，避免历史文档打开时"校验能过、求解才报"：
+ *  - IR 形状 `{ points, kind: 'acceleration' | 'displacement', interpolation? }`
+ *    （`SpectrumDirectionInput` 的类型定义，新文档推荐）；
+ *  - legacy 文档谱 `{ kind: 'inline', valueKind, points, interpolation? }`
+ *    （与顶层 `spec.spectrum` 同形，派生转 IR 时规范化）。
+ */
+export interface DocumentSpectrumDirectionInput {
+  /** 激励方向：0 = X，1 = Y，2 = Z。 */
+  readonly dir: 0 | 1 | 2
+  /**
+   * 该方向的谱；省略时继承顶层谱来源（`spec.spectrumId` 解析出的命名谱，
+   * 或 legacy v6 文档的顶层 inline `spec.spectrum`）。
+   *
+   * 顶层 `spectrumId` 与方向 `spectrum` 同时存在时显式 `spectrum` 优先；
+   * 两者都没有、且顶层也没有 legacy inline `spec.spectrum` 时，文档校验报
+   * `case-spectrum-direction-missing`。
+   */
+  readonly spectrum?: ResponseSpectrumSpec | SpectrumInput
+  /**
+   * 多方向合成系数；缺省 1（不改变该方向的量值）。
+   *
+   * 与 IR 层同一语义：必须 ≥ 0（ADR-0075）。文档层允许省略，IR 层按 1 处理。
    */
   readonly factor?: number
 }

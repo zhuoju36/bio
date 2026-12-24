@@ -203,15 +203,19 @@ test('taper + segments=1：不触发冲突（1 与省略等价）', () => {
 
 /* ───────────────────────── 与双向板虚面导荷互斥 ───────────────────────── */
 
-/** 矩形虚面 + 四条边上的梁；`b/a >= 2` 为单向板（不切分），否则双向板。 */
+/**
+ * 矩形虚面 + 四条边上的梁；`b/a >= 2` 为自动单向板（不切分），否则双向板。
+ * `distribution` 可显式指定单向 / 双向（ADR-0077 按荷载指派）。
+ */
 function virtualFaceDocument(options: {
   readonly width: number
     readonly height: number
     readonly segments?: number
     readonly withCase?: boolean
     readonly stageOnly?: boolean
+    readonly distribution?: 'one-way' | 'two-way'
   }): ProjectDocument {
-  const { width, height, segments, withCase = true, stageOnly = false } = options
+  const { width, height, segments, withCase = true, stageOnly = false, distribution } = options
   const face: DocumentMember = {
     id: 20,
     kind: 'surface',
@@ -265,7 +269,17 @@ function virtualFaceDocument(options: {
       id: 30,
       name: '楼面恒载',
       kind: 'dead',
-      loads: [{ kind: 'surface', member: 20, direction: 'global-Z', q: -10_000 }],
+      loads: [
+        {
+          kind: 'surface',
+          member: 20,
+          direction: 'global-Z',
+          q: -10_000,
+          ...(distribution === undefined
+            ? {}
+            : { transfer: { target: 'frames' as const, distribution } }),
+        },
+      ],
     },
   ]
   return documentOf([face, ...edges], {
@@ -322,5 +336,169 @@ test('虚面未被任何工况引用：不参与导荷切分，边上 segments>1
   assert.deepEqual(
     segmentsIssues(virtualFaceDocument({ width: 4, height: 4, segments: 2, withCase: false })),
     [],
+  )
+})
+
+/* ─────────────── 单向（one-way）条带法内部折点（B-02） ─────────────── */
+
+/**
+ * 非矩形凸虚面（梯形）+ 四条边上的梁；`segmentsOn` 指定哪些边梁声明 segments>1。
+ *
+ * 角点 `[(0,0),(4,0),(4,4),(1,3)]` 在局部 `v`（Y）轴下：边 11（(4,0)→(4,4)）
+ * 的 `v` 区间含角点 `(1,3)`，所以 one-way 条带法在 t=0.75 处给边 11 一个内部折点；
+ * 其余三条边的 `v` 区间只含端点，不产生内部折点。
+ */
+function oneWayTrapezoidDocument(
+  options: { readonly segmentsOn?: readonly number[] } = {},
+): ProjectDocument {
+  const segmentIds = new Set(options.segmentsOn ?? [])
+  const face: DocumentMember = {
+    id: 20,
+    kind: 'surface',
+    surface: { behavior: 'none' },
+    points: [
+      [0, 0, 0],
+      [4, 4, 0],
+    ],
+    corners: [
+      [0, 0, 0],
+      [4, 0, 0],
+      [4, 4, 0],
+      [1, 3, 0],
+    ],
+    sectionId: 4,
+    materialId: 2,
+  }
+  const withSegments = (id: number, points: [[number, number, number], [number, number, number]]): DocumentMember =>
+    frame({
+      id,
+      points,
+      ...(segmentIds.has(id) ? { segments: 2 } : {}),
+    })
+  const edges: readonly DocumentMember[] = [
+    withSegments(10, [
+      [0, 0, 0],
+      [4, 0, 0],
+    ]),
+    withSegments(11, [
+      [4, 0, 0],
+      [4, 4, 0],
+    ]),
+    withSegments(12, [
+      [4, 4, 0],
+      [1, 3, 0],
+    ]),
+    withSegments(13, [
+      [1, 3, 0],
+      [0, 0, 0],
+    ]),
+  ]
+  const patterns: readonly LoadPattern[] = [
+    {
+      id: 30,
+      name: '楼面恒载',
+      kind: 'dead',
+      loads: [
+        {
+          kind: 'surface',
+          member: 20,
+          direction: 'global-Z',
+          q: -10_000,
+          transfer: { target: 'frames', distribution: 'one-way' },
+        },
+      ],
+    },
+  ]
+  return documentOf([face, ...edges], {
+    frameSections: [FRAME_SECTION],
+    surfaceSections: [SHELL_SECTION],
+    patterns,
+    loadCases: [caseOf('楼面恒载')],
+  })
+}
+
+test('非矩形 one-way（梯形，边 11 内部折点 t=0.75）+ 边梁 segments>1 → 报切分冲突', () => {
+  const issues = segmentsIssues(oneWayTrapezoidDocument({ segmentsOn: [11] }))
+  const conflict = issues.find(
+    (candidate) => candidate.code === 'member-segments-load-only-split-conflict',
+  )
+  assert.equal(conflict?.severity, 'error')
+  assert.equal(conflict?.subject, 11, '只有带内部折点的边 11 应被标记')
+  assert.match(conflict?.message ?? '', /虚面导荷|单向/)
+})
+
+test('非矩形 one-way：只标记确有内部折点的边梁，其余边 segments>1 不报冲突', () => {
+  // 边 10 / 12 / 13 没有内部折点，即使声明 segments 也不应报冲突。
+  assert.deepEqual(segmentsIssues(oneWayTrapezoidDocument({ segmentsOn: [10, 12, 13] })), [])
+  // 四条边都声明 segments：仍只有边 11 被标记（集合不因边上无折点而扩大）。
+  const all = segmentsIssues(oneWayTrapezoidDocument({ segmentsOn: [10, 11, 12, 13] }))
+  assert.deepEqual(
+    all.map((issue) => issue.subject),
+    [11],
+  )
+})
+
+test('矩形 one-way 无内部折点：边梁 segments>1 不报切分冲突', () => {
+  assert.deepEqual(
+    segmentsIssues(
+      virtualFaceDocument({
+        width: 4,
+        height: 4,
+        segments: 2,
+        distribution: 'one-way',
+      }),
+    ),
+    [],
+  )
+})
+
+test('矩形 two-way 原行为不变：显式 two-way + 边梁 segments>1 仍报切分冲突', () => {
+  const issue = segmentsIssues(
+    virtualFaceDocument({
+      width: 4,
+      height: 4,
+      segments: 2,
+      distribution: 'two-way',
+    }),
+  ).find((candidate) => candidate.code === 'member-segments-load-only-split-conflict')
+  assert.equal(issue?.severity, 'error')
+})
+
+test('同一双向板样式被多个工况重复引用：切分集合与冲突构件语义不变', () => {
+  const base = virtualFaceDocument({
+    width: 4,
+    height: 4,
+    segments: 2,
+    distribution: 'two-way',
+  })
+  const firstCase = base.loadCases[0]
+  assert.ok(firstCase)
+  const repeated: ProjectDocument = {
+    ...base,
+    loadCases: [
+      firstCase,
+      {
+        name: '工况 2',
+        type: 'linear-static',
+        loads: [{ pattern: '楼面恒载', factor: 1 }],
+        spec: { type: 'linear-static' },
+      },
+      {
+        name: '工况 3',
+        type: 'linear-static',
+        loads: [{ pattern: '楼面恒载', factor: 2 }],
+        spec: { type: 'linear-static' },
+      },
+    ],
+  }
+  const conflictMemberIds = (document: ProjectDocument): readonly number[] =>
+    issuesOf(document)
+      .filter((issue) => issue.code === 'member-segments-load-only-split-conflict')
+      .map((issue) => Number(issue.subject))
+      .sort((left, right) => left - right)
+  assert.deepEqual(
+    conflictMemberIds(repeated),
+    conflictMemberIds(base),
+    '重复引用同一样式不应改变切分集合（语义不变）',
   )
 })

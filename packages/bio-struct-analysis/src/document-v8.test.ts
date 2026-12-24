@@ -293,6 +293,21 @@ function constructedDoc(): ProjectDocumentV8 {
   return documentV8FromCoordinates(fixture()).document
 }
 
+/** B-11 单位防呆测试用：追加一条材料（不参与截面引用，只测材料校验）。 */
+function unitGuardMaterial(
+  kind: 'concrete' | 'steel' | 'rebar' | 'aluminum' | 'timber' | 'other',
+  elastic: { readonly E: number; readonly density: number },
+  design?: NonNullable<ProjectDocumentV8['materials'][number]['design']>,
+): ProjectDocumentV8['materials'][number] {
+  return {
+    id: `mat-unit-${kind}`,
+    name: `单位防呆 ${kind}`,
+    kind,
+    elastic: { E: elastic.E, nu: 0.3, density: elastic.density },
+    ...(design === undefined ? {} : { design }),
+  }
+}
+
 function withMembers(
   doc: ProjectDocumentV8,
   patch: (member: DocumentMemberV8) => DocumentMemberV8,
@@ -652,6 +667,158 @@ test('v8 校验：材料 id 唯一 / kind 合法 / elastic 数值有限', () => 
   const report = v8Report(badE)
   const issue = report.issues.find((candidate) => candidate.code === 'material-elastic-invalid')
   assert.equal(issue?.subject, 'materials[0].elastic.E')
+})
+
+test('B-11：E 按 Pa 填入（≥1e9 kPa）报 error；other 不误伤', () => {
+  const base = constructedDoc()
+  const suspects = [
+    ['concrete', 3e10],
+    ['steel', 2.06e11],
+    ['rebar', 2e11],
+    ['aluminum', 7e10],
+    ['timber', 1e10],
+  ] as const
+  const document: ProjectDocumentV8 = {
+    ...base,
+    materials: [
+      ...base.materials,
+      ...suspects.map(([kind, E]) => unitGuardMaterial(kind, { E, density: 24 })),
+      // other 不按任何单位防呆口径拦截（自定义材料可能来自别的单位体系）。
+      unitGuardMaterial('other', { E: 3e10, density: 2500 }),
+    ],
+  }
+  const report = v8Report(document)
+  const issues = report.issues.filter((issue) => issue.code === 'material-elastic-E-pa-suspect')
+  assert.equal(
+    issues.length,
+    suspects.length,
+    `应报 ${suspects.length} 条 E 量级错误，实际：${report.issues.map((i) => i.code).join('、')}`,
+  )
+  assert.ok(issues.every((issue) => issue.severity === 'error'))
+
+  // 基材 3 条之后依次追加：concrete=3、steel=4、rebar=5、aluminum=6、timber=7、other=8。
+  assert.equal(
+    report.issues.some(
+      (issue) => issue.code === 'material-elastic-E-pa-suspect' && issue.subject === 'materials[8].elastic.E',
+    ),
+    false,
+    'other 的 E 不应被单位防呆拦截',
+  )
+  const steelIssue = issues.find((issue) => issue.subject === 'materials[4].elastic.E')
+  assert.ok(steelIssue)
+  assert.match(steelIssue.message, /206000000000/, '消息必须给出实际值')
+  assert.match(steelIssue.message, /206000000/, '消息必须给出 ÷1000 后的建议值')
+  assert.match(steelIssue.message, /kPa/)
+  assert.match(steelIssue.message, /ADR-0059/)
+})
+
+test('B-11：density 按 kg/m³ 填入（重度字段）报 error；other 不误伤', () => {
+  const base = constructedDoc()
+  const suspects = [
+    ['concrete', 2500],
+    ['steel', 7850],
+    ['rebar', 7850],
+    ['aluminum', 2700],
+    ['timber', 500],
+  ] as const
+  const document: ProjectDocumentV8 = {
+    ...base,
+    materials: [
+      ...base.materials,
+      ...suspects.map(([kind, density]) => unitGuardMaterial(kind, { E: 3e7, density })),
+      unitGuardMaterial('other', { E: 3e7, density: 2500 }),
+    ],
+  }
+  const report = v8Report(document)
+  const issues = report.issues.filter(
+    (issue) => issue.code === 'material-elastic-density-kg-suspect',
+  )
+  assert.equal(
+    issues.length,
+    suspects.length,
+    `应报 ${suspects.length} 条 density 量级错误，实际：${report.issues.map((i) => i.code).join('、')}`,
+  )
+  assert.ok(issues.every((issue) => issue.severity === 'error'))
+  assert.equal(
+    report.issues.some(
+      (issue) =>
+        issue.code === 'material-elastic-density-kg-suspect' &&
+        issue.subject === 'materials[8].elastic.density',
+    ),
+    false,
+    'other 的 density 不应被单位防呆拦截',
+  )
+  const concreteIssue = issues.find(
+    (issue) => issue.subject === 'materials[3].elastic.density',
+  )
+  assert.ok(concreteIssue)
+  assert.match(concreteIssue.message, /2500/, '消息必须给出实际值')
+  assert.match(concreteIssue.message, /24\.5166/, '消息必须给出 kg/m³ → kN/m³ 的换算值')
+  assert.match(concreteIssue.message, /kg\/m³/)
+  assert.match(concreteIssue.message, /kN\/m³/)
+  assert.match(concreteIssue.message, /ADR-0059/)
+  // 合法重度（基材 concrete 24 / steel 78.5 / rebar 78.5）不得被误报。
+  assert.equal(
+    issues.some((issue) =>
+      /^materials\[[0-2]\]\.elastic\.density$/.test(String(issue.subject ?? '')),
+    ),
+    false,
+  )
+})
+
+test('B-11：design 强度按 Pa 填入报 error；合法 kPa 值不误伤', () => {
+  const base = constructedDoc()
+  const suspectDocument: ProjectDocumentV8 = {
+    ...base,
+    materials: [
+      ...base.materials,
+      unitGuardMaterial('concrete', { E: 3e7, density: 25 }, { fc: 1.43e7 }),
+      unitGuardMaterial('steel', { E: 2.06e8, density: 78.5 }, { fy: 3.55e8 }),
+      unitGuardMaterial('timber', { E: 1e7, density: 5 }, { fm: 1.7e7 }),
+      // other 不检查。
+      unitGuardMaterial('other', { E: 3e7, density: 25 }, { fy: 3.55e8 }),
+    ],
+  }
+  const suspectReport = v8Report(suspectDocument)
+  const suspectIssues = suspectReport.issues.filter(
+    (issue) => issue.code === 'material-design-strength-pa-suspect',
+  )
+  assert.equal(
+    suspectIssues.length,
+    3,
+    `应报 3 条 design 强度量级错误，实际：${suspectReport.issues.map((i) => i.code).join('、')}`,
+  )
+  assert.ok(suspectIssues.every((issue) => issue.severity === 'error'))
+  assert.match(suspectIssues[0]!.message, /kPa/)
+  assert.match(suspectIssues[0]!.message, /ADR-0059/)
+  assert.match(suspectIssues[0]!.message, /÷ 1000|Pa/)
+
+  const legalDocument: ProjectDocumentV8 = {
+    ...base,
+    materials: [
+      ...base.materials,
+      unitGuardMaterial('concrete', { E: 3e7, density: 25 }, { fc: 1.43e4 }),
+      unitGuardMaterial('steel', { E: 2.06e8, density: 78.5 }, { fy: 3.55e5 }),
+      unitGuardMaterial('timber', { E: 1e7, density: 5 }, { fm: 1.7e4 }),
+      unitGuardMaterial('aluminum', { E: 7e7, density: 27 }, { fy: 2.4e5 }),
+    ],
+  }
+  const legalReport = v8Report(legalDocument)
+  assert.equal(
+    legalReport.issues.some((issue) => issue.code === 'material-design-strength-pa-suspect'),
+    false,
+    '合法 kPa 设计强度不应被误报',
+  )
+  assert.equal(
+    legalReport.issues.some((issue) => issue.code === 'material-elastic-E-pa-suspect'),
+    false,
+    '合法 kPa 弹性模量不应被误报',
+  )
+  assert.equal(
+    legalReport.issues.some((issue) => issue.code === 'material-elastic-density-kg-suspect'),
+    false,
+    '合法重度不应被误报',
+  )
 })
 
 test('v8 校验：timber 材料、顺纹设计强度与 role=other 兼容', () => {
