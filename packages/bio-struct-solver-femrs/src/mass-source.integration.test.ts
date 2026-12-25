@@ -566,15 +566,35 @@ test(
   '集成：转动附加质量进入质量矩阵 → 扭转频率 ∝ 1/√J；材料密度不含转动惯量',
   { skip: SKIP },
   async (t) => {
-    // 无转动惯量：材料密度只给平动质量，扭转自由度无质量，内核报 0 阶频率。
-    const withoutInertia = await solver()
-      .solveCase(torsionalModel({ withDensity: true }), '模态')
-      .then((outcome) => (outcome.kind === 'modal' ? [...outcome.modal.frequencies] : []))
-    assert.equal(withoutInertia.length, 1)
-    assert.ok(
-      Math.abs(withoutInertia[0] ?? Number.NaN) < 1e-12,
-      `材料密度的 lumped mass 只含平动，扭转自由度无质量时内核给出 0；实际 ${withoutInertia[0]}`,
-    )
+    // 无转动惯量：材料密度只给平动质量，唯一自由的扭转自由度 RX 上质量为 0。
+    // fem-rs >= 0.3.7（ADR-0079）显式拒绝零质量自由自由度模态（自由自由度上无有效质量）；
+    // 旧版内核（<= 0.3.6）则给出 0 Hz 频率。两种结果均证明材料密度不贡献转动惯量。
+    let withoutInertiaError: unknown
+    let withoutInertia: number[] | undefined
+    try {
+      withoutInertia = await solver()
+        .solveCase(torsionalModel({ withDensity: true }), '模态')
+        .then((outcome) => (outcome.kind === 'modal' ? [...outcome.modal.frequencies] : []))
+    } catch (error) {
+      withoutInertiaError = error
+    }
+    if (withoutInertiaError !== undefined) {
+      const msg =
+        withoutInertiaError instanceof Error
+          ? withoutInertiaError.message
+          : String(withoutInertiaError)
+      assert.match(
+        msg,
+        /自由自由度上无有效质量/,
+        `扭转自由度无质量时内核应报零质量错误，实际错误：${msg}`,
+      )
+    } else {
+      assert.equal(withoutInertia?.length, 1)
+      assert.ok(
+        Math.abs(withoutInertia?.[0] ?? Number.NaN) < 1e-12,
+        `材料密度的 lumped mass 只含平动，扭转自由度无质量时旧内核应给出 0；实际 ${withoutInertia?.[0]}`,
+      )
+    }
 
     const frequencyOf = async (rX: number): Promise<number> =>
       firstFrequency(torsionalModel({ withDensity: false, rX }))

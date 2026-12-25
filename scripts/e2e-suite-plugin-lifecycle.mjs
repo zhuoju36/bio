@@ -1136,7 +1136,19 @@ function findPackageRoot(resolvedEntry, expectedName) {
   return undefined
 }
 
-function resolvePackageFrom(requireFromFile, packageName, expectedRootName = packageName) {
+function packageRootNameOf(specifier) {
+  if (specifier.startsWith('@')) {
+    const parts = specifier.split('/')
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier
+  }
+  return specifier.split('/')[0]
+}
+
+function resolvePackageFrom(
+  requireFromFile,
+  packageName,
+  expectedRootName = packageRootNameOf(packageName),
+) {
   const require = createRequire(requireFromFile)
   const resolved = require.resolve(packageName)
   const root = findPackageRoot(resolved, expectedRootName)
