@@ -655,7 +655,7 @@ test('ADR-0079 A-22：srss 拒绝同方向重复 RSA 来源；validateCombinatio
           spectrumId: 1,
           combination: 'cqc',
           damping: 0.05,
-          directions: [{ dir: 0, scale: 1 }],
+          directions: [{ dir: 0, factor: 1 }],
         },
       },
       {
@@ -667,7 +667,7 @@ test('ADR-0079 A-22：srss 拒绝同方向重复 RSA 来源；validateCombinatio
           spectrumId: 1,
           combination: 'cqc',
           damping: 0.05,
-          directions: [{ dir: 0, scale: 1 }],
+          directions: [{ dir: 0, factor: 1 }],
         },
       },
     ],

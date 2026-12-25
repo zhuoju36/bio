@@ -802,7 +802,16 @@ test('ADR-0079 A-25：抗震柱受剪剪跨比 λ 不受 γRE,comp/γRE,shear �
   const doc = {
     ...baseDoc,
     loadCases: [
-      { name: 'E1', type: 'response-spectrum' as const, spec: { type: 'response-spectrum' as const } },
+      {
+        name: 'E1',
+        type: 'response-spectrum' as const,
+        spec: {
+          type: 'response-spectrum' as const,
+          modalCase: 'M',
+          combination: 'cqc' as const,
+          damping: 0.05,
+        },
+      },
     ],
     loadCombinations: [{ name: 'C1', kind: 'linear-add' as const, factors: { E1: 1.4 } }],
   }
@@ -814,9 +823,10 @@ test('ADR-0079 A-25：抗震柱受剪剪跨比 λ 不受 γRE,comp/γRE,shear �
       cases: [{ name: 'E1', type: 'response-spectrum', spec: { type: 'response-spectrum' } }],
     },
   } as unknown as typeof baseDerived
+  const baseState = state()
   const result = runConcreteDesign(
     fakeAnalysis({ document: doc, run: testRun('hash-seismic-lambda', seismicCol), derived }),
-    state({ preferences: { seismicGrade: 'two' } }),
+    { ...baseState, preferences: { ...baseState.preferences, seismicGrade: '二级' } },
     { memberIds: [1] },
   )
   const shear = findCheck(result, 1, 'gb50010-2010.6.3.12-shear')

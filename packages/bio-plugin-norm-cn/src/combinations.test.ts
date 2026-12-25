@@ -1159,9 +1159,12 @@ test('ADR-0079 A-26：基本组合按 GB 50009 5.3.1 互斥屋面活荷载与雪
     name: '反应谱 Z',
     type: 'response-spectrum',
     spec: {
+      type: 'response-spectrum',
       modalCase: 'MODAL',
-      spectrum: 'S1',
-      directions: [{ dir: 2, scale: 1 }],
+      spectrumId: 1,
+      combination: 'cqc',
+      damping: 0.05,
+      directions: [{ dir: 2, factor: 1 }],
     },
   }
   const result = GB50068_AUTO_GENERATOR.generate(

@@ -1161,7 +1161,7 @@ function adoptInstalledSuiteFemrsPath(): void {
     if (!found) continue
     femrsPath = found
     process.env['FEMRS_MODULE'] = found
-    console.log(`[bio-demo] 从已安装套件发现 femrs WASM 内核：${found}`)
+    console.log(`[bio-demo] 从已安装套件发现 femrs 内核：${found}`)
     return
   }
 }

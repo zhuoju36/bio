@@ -1835,21 +1835,23 @@ test('ADR-0079 A-19：钝角三角形形心投影越界时双向导荷合力精�
 
 test('ADR-0079 A-20：nonlinear-static 共旋框架在单向/双向面导荷下均可正常派生且合力守恒', () => {
   const base = virtualSlabModel()
-  const oneWayResult = deriveAnalysisModel({
-    ...base,
-    analysisType: 'nonlinear-static',
-    ...surfaceCase(-10_000, {
-      transfer: { target: 'frames', distribution: 'one-way' },
+  const oneWayResult = deriveAnalysisModel(
+    withCaseAnalysis({
+      ...base,
+      ...surfaceCase(-10_000, {
+        transfer: { target: 'frames', distribution: 'one-way' },
+      }),
     }),
-  })
+  )
   relative(globalResultant(oneWayResult, base, 2), -10_000 * 24, 1e-9, '共旋框架单向导荷合力')
-  const twoWayResult = deriveAnalysisModel({
-    ...base,
-    analysisType: 'nonlinear-static',
-    ...surfaceCase(-10_000, {
-      transfer: { target: 'frames', distribution: 'two-way' },
+  const twoWayResult = deriveAnalysisModel(
+    withCaseAnalysis({
+      ...base,
+      ...surfaceCase(-10_000, {
+        transfer: { target: 'frames', distribution: 'two-way' },
+      }),
     }),
-  })
+  )
   relative(globalResultant(twoWayResult, base, 2), -10_000 * 24, 1e-9, '共旋框架双向折点切分导荷合力')
 })
 
