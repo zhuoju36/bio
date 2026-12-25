@@ -302,29 +302,92 @@ export function designRectColumnSym(input: ColumnDesignInput): ColumnOutcome {
     return large()
   }
 
-  // 小偏心：6.2.17-8 求 ξ，6.2.17-7 求 As。
+  // 小偏心（N > ξb·α1·fc·b·h0）：优先按 GB 50010-2010 6.2.17-8 / 6.2.17-7 计算；
+  // 但当 6.2.17-8 分母穿零/变号（Ne < 0.43·α1·fc·b·h0²）或 ξ 越界时，禁止误回退大偏心，
+  // 改用 6.2.17-1 / 6.2.17-2 精确联立平衡方程并施加全截面轴力平衡下限（ADR-0079 A-23）。
+  const xiMax = h / h0
+  const solveSmallExact = (): { readonly xi: number; readonly asEach: number } => {
+    const sigmaS = (xiVal: number): number => {
+      const linear = fy * ((xiVal - beta1) / (xiB - beta1))
+      return Math.max(-fy, Math.min(fy, linear))
+    }
+    const asFromAxial = (xiVal: number): number => {
+      const denom = fy - sigmaS(xiVal)
+      if (!(denom > 1e-9)) return Number.POSITIVE_INFINITY
+      return (N - alpha1 * fc * b * xiVal * h0) / denom
+    }
+    const momentResidual = (xiVal: number): number => {
+      const asVal = Math.max(0, asFromAxial(xiVal))
+      return (
+        alpha1 * fc * b * xiVal * (1 - 0.5 * xiVal) * h0 * h0 +
+        fy * asVal * (h0 - as) -
+        N * e
+      )
+    }
+    const xiZeroSteel = N / (alpha1 * fc * b * h0)
+    const upperXi = Math.min(xiMax, Math.max(xiB + 1e-9, xiZeroSteel))
+    if (momentResidual(upperXi) >= 0) {
+      // 轴力或纯混凝土已满足弯矩要求：取 upperXi 处满足轴力与弯矩双平衡的最小配筋。
+      const asAxial = Math.max(0, asFromAxial(upperXi))
+      const asMoment = Math.max(
+        0,
+        (N * e - upperXi * (1 - 0.5 * upperXi) * alpha1 * fc * b * h0 * h0) / (fy * (h0 - as)),
+      )
+      return { xi: upperXi, asEach: Math.max(asAxial, asMoment) }
+    }
+    let lo = xiB + 1e-12
+    let hi = upperXi
+    for (let iter = 0; iter < 64; iter += 1) {
+      const mid = (lo + hi) / 2
+      if (momentResidual(mid) > 0) lo = mid
+      else hi = mid
+    }
+    const xiSolved = (lo + hi) / 2
+    const asAxial = Math.max(0, asFromAxial(xiSolved))
+    const asMoment = Math.max(
+      0,
+      (N * e - xiSolved * (1 - 0.5 * xiSolved) * alpha1 * fc * b * h0 * h0) / (fy * (h0 - as)),
+    )
+    return { xi: xiSolved, asEach: Math.max(asAxial, asMoment) }
+  }
+
+  // 全截面受压轴力平衡下限（x = h, σs = -fy）：N ≤ α1·fc·b·h + 2·fy·As。
+  const asFullSectionAxialMin = Math.max(0, (N - alpha1 * fc * b * h) / (2 * fy))
   const numeratorXi = N - xiB * alpha1 * fc * b * h0
   const denominatorXi =
     (N * e - 0.43 * alpha1 * fc * b * h0 * h0) / ((beta1 - xiB) * (h0 - as)) +
     alpha1 * fc * b * h0
-  if (!Number.isFinite(denominatorXi) || denominatorXi === 0) {
-    return { ok: false, reason: '6.2.17-8 的 ξ 分母为 0/非有限数，无法求解' }
-  }
-  let xi = numeratorXi / denominatorXi + xiB
+
+  let xi: number
   let xiCapped = false
-  if (!Number.isFinite(xi)) {
-    return { ok: false, reason: '6.2.17-8 解出的 ξ 非有限数' }
+  let asRaw: number
+  if (!Number.isFinite(denominatorXi) || denominatorXi <= 0) {
+    const exact = solveSmallExact()
+    xi = exact.xi
+    xiCapped = xi >= xiMax - 1e-12
+    asRaw = Math.max(exact.asEach, asFullSectionAxialMin)
+  } else {
+    xi = numeratorXi / denominatorXi + xiB
+    if (!Number.isFinite(xi) || xi < xiB) {
+      // 6.2.17-8 近似式在边界处失真时绝不回退大偏心，改走 6.2.17-1/-2 精确联立解。
+      const exact = solveSmallExact()
+      xi = exact.xi
+      xiCapped = xi >= xiMax - 1e-12
+      asRaw = Math.max(exact.asEach, asFullSectionAxialMin)
+    } else if (xi > beta1) {
+      xi = beta1
+      xiCapped = true
+      const asByMoment =
+        (N * e - xi * (1 - 0.5 * xi) * alpha1 * fc * b * h0 * h0) / (fy * (h0 - as))
+      const exact = solveSmallExact()
+      asRaw = Math.max(asByMoment, exact.asEach, asFullSectionAxialMin)
+    } else {
+      asRaw = Math.max(
+        (N * e - xi * (1 - 0.5 * xi) * alpha1 * fc * b * h0 * h0) / (fy * (h0 - as)),
+        asFullSectionAxialMin,
+      )
+    }
   }
-  if (xi > beta1) {
-    xi = beta1
-    xiCapped = true
-  }
-  if (xi < xiB) {
-    // 数值上落回大偏心范围：用大偏心式重算，避免小偏心公式在边界外给出虚假结果。
-    return large()
-  }
-  const asRaw =
-    (N * e - xi * (1 - 0.5 * xi) * alpha1 * fc * b * h0 * h0) / (fy * (h0 - as))
   return {
     ok: true,
     asEach: Math.max(0, asRaw),
@@ -440,13 +503,23 @@ function columnCapacityAtFixedEccentricity(input: {
   }
   if (feasible(upper)) return { ok: true, N: upper }
   let low = 0
-  let high = upper
-  const iterations = 40
-  for (let index = 0; index < iterations; index++) {
+  // 极小轴压（大偏心距 e0）时先按纯弯极限承载力上界收缩初始区间，避免 40 次线性二分精度丢失或归零（ADR-0079 A-23）。
+  const h0Eff = depth - asMm / 1000
+  const pureFlexureUpper = fy * asProvided * h0Eff + 0.5 * alpha1 * fc * width * h0Eff * h0Eff
+  let high = e0 > 0 ? Math.min(upper, (pureFlexureUpper * 2) / e0) : upper
+  if (!(high > 0) || !Number.isFinite(high)) high = upper
+  // 若上界估得过紧（feasible(high) 仍为 true），倍增回到可行/不可行跨界区间。
+  while (high < upper && feasible(high)) {
+    low = high
+    high = Math.min(upper, high * 2)
+  }
+  const maxIterations = 80
+  for (let index = 0; index < maxIterations; index++) {
     const mid = (low + high) / 2
-    if (!(mid > 0)) break
+    if (!(mid > 0) || mid === low || mid === high) break
     if (feasible(mid)) low = mid
     else high = mid
+    if (low > 0 && high - low <= 1e-11 * high) break
   }
   if (!(low > 0) || !Number.isFinite(low)) {
     return { ok: false, reason: '在 [0, Nu0] 内找不到满足假定配筋的单轴受压承载力' }

@@ -1586,12 +1586,13 @@ function runSteelDesignInternal(
       let allAxial = true
       for (const record of stationRecords.values()) {
         for (const forces of record.byCombination.values()) {
-          const axialRatio = Math.abs(forces.N) / (context.section.A * context.strength.f)
-          const bendingRatio =
-            (Math.abs(forces.Mx) / context.section.Wx + Math.abs(forces.My) / context.section.Wy) /
-            context.strength.f
+          const axialStress = Math.abs(forces.N) / context.section.A
+          const bendingStress =
+            Math.abs(forces.Mx) / context.section.Wx + Math.abs(forces.My) / context.section.Wy
+          const axialRatio = axialStress / context.strength.f
           if (axialRatio > 0.02) sawSignificantAxial = true
-          if (bendingRatio > 0.05 * axialRatio) {
+          // 与 checks.ts:1187 同口径：加入 1e-9 Pa 绝对噪声底限，避免零力/数值舍入噪声误判为受弯。
+          if (bendingStress > 1e-9 && bendingStress > 0.05 * axialStress) {
             allAxial = false
             break
           }
@@ -1756,7 +1757,7 @@ function runSteelDesignInternal(
             governingCheckId: outcome.governingCheckId,
           })
           for (const check of outcome.checks) {
-            if (check.dc === null || !Number.isFinite(check.dc)) continue
+            if (check.dc === null || check.outOfDomain === true || isOutOfDomainDc(check.dc)) continue
             if (governing === null || check.dc > governing.dc) {
               governing = {
                 memberId: member.id,
@@ -1803,7 +1804,7 @@ function runSteelDesignInternal(
           governingCheckId: folded.governingCheckId,
         })
         for (const check of merged.checks) {
-          if (check.dc === null || !Number.isFinite(check.dc)) continue
+          if (check.dc === null || check.outOfDomain === true || isOutOfDomainDc(check.dc)) continue
           if (governing === null || check.dc > governing.dc) {
             const branchOutcome = outcomes.find(
               (outcome) => outcome.branch === check.envelopeBranch,

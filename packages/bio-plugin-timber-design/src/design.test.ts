@@ -315,3 +315,34 @@ test('回归：梯形 ElementLoad（load-only 面导荷）驱动梁验算，不�
     false,
   )
 })
+
+test('ADR-0079 A-27：木结构包络组合站级判据 inputs.envelope.branches 记录各分支 forces', () => {
+  const result = runTimberDesign(
+    fakeAnalysis({ document: testDocumentWithEnvelope(), run: testEnvelopeRun() }),
+    state(),
+  )
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  const envelopeCombo = column.stations
+    .flatMap((station) => station.combinations)
+    .find((combo) => combo.combination === 'E1')
+  assert.ok(envelopeCombo !== undefined)
+  const checkWithEnvelope = envelopeCombo.checks.find(
+    (entry) => (entry.inputs as Record<string, unknown>)['envelope'] !== undefined,
+  )
+  assert.ok(checkWithEnvelope !== undefined)
+  const envelope = (checkWithEnvelope!.inputs as {
+    readonly envelope: {
+      readonly branches: readonly {
+        readonly branch: string
+        readonly forces?: { readonly N: number; readonly Mx: number; readonly My: number; readonly Vy: number; readonly Vz: number }
+      }[]
+    }
+  }).envelope
+  assert.equal(envelope.branches.length, 2)
+  for (const branch of envelope.branches) {
+    assert.ok(branch.forces !== undefined, `分支 ${branch.branch} 应携带 forces 溯源`)
+    assert.equal(typeof branch.forces!.N, 'number')
+    assert.equal(typeof branch.forces!.Mx, 'number')
+  }
+})

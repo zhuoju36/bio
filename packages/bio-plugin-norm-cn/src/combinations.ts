@@ -493,6 +493,8 @@ function inferLiveCategory(text: string): LoadCategory | undefined {
   if (name.length === 0) return undefined
   if (includesAny(name, ['走廊', '门厅'])) return inferCorridor(name)
   if (includesAny(name, ['楼梯', '楼梯间'])) return inferStair(name)
+  // 机房类（如"屋面电梯机房""屋面通风机房"）属于独立设备间活载，优先于泛屋面规则。
+  if (includesAny(name, ['通风机房', '电梯机房'])) return CATEGORY.machineRoom
   if (includesAny(name, ['屋面', '屋顶'])) return inferRoof(name)
   if (includesAny(name, ['厨房'])) return inferKitchen(name)
   return matchLongestKeyword(name, FLOOR_RULES)
@@ -514,9 +516,19 @@ function inferGeCoefficient(
   name: string,
   kind: VariableKind,
   category: LoadCategory | undefined,
+  categorySource?: 'name' | 'tag',
 ): GeInference | undefined {
   if (kind === 'wind') return undefined
   if (kind === 'snow') return { value: 0.5, label: '雪荷载' }
+  // 显式 [类别=...] 标签优先于样式名里的模糊词（例如"屋面设备 [类别=旅馆]"不应被"屋面"截成 GE=0）。
+  if (categorySource === 'tag') {
+    if (category === undefined || category.ge === undefined) return undefined
+    return { value: category.ge, label: category.label }
+  }
+  // 屋面电梯/通风机房等显式设备间类别保留自身 GE（0.5），不按屋面均布活荷载归零。
+  if (category?.key === 'machine-room' && category.ge !== undefined) {
+    return { value: category.ge, label: category.label }
+  }
   const normalized = normalizeCategoryText(name)
   if (includesAny(normalized, ['屋面', '屋顶'])) {
     return { value: 0, label: '屋面活荷载（不计入 GE）' }
@@ -536,6 +548,8 @@ interface PatternPsi {
   readonly psiC: number
   readonly psiQ: number | undefined
   readonly psiGe: number | undefined
+  /** 是否属于屋面活荷载（GB 50009 5.3.1 / GB 55001 4.2.5：不与雪荷载同时组合）。 */
+  readonly isRoofLive: boolean
 }
 
 /** 样式名标签解析出来的覆盖（只含合法项）。 */
@@ -738,7 +752,7 @@ function effectivePsi(
   if (overrides.psiQ !== undefined) psiQ = overrides.psiQ
 
   // ψge 独立于 ψq：GB 50011 表 5.1.3 的归类结果，没有就留 undefined。
-  const geInference = inferGeCoefficient(name, kind, category)
+  const geInference = inferGeCoefficient(name, kind, category, categorySource)
   let psiGe: number | undefined = geInference?.value
   let geExplicit = false
   if (overrides.psiGe !== undefined) {
@@ -793,7 +807,12 @@ function effectivePsi(
   const kindLabel = kind === 'live' ? '活载' : kind === 'wind' ? '风载' : '雪载'
   notes.push(`样式 ${name}（${kindLabel}）：${psiSummary}；${geNote}。`)
 
-  return { psiC, psiQ, psiGe }
+  return {
+    psiC,
+    psiQ,
+    psiGe,
+    isRoofLive: kind === 'live' && (category?.key.startsWith('roof-') ?? false),
+  }
 }
 
 /** 组合名（带主导样式名，便于用户核对"哪条是哪条"）。 */
@@ -951,8 +970,13 @@ class CombinationBuilder {
   addCase(caseName: string, factor: number): this {
     if (factor === 0) return this
     // 同一工况被两个样式映射到时系数相加：v9 的组合是"工况名 → 系数"，
-    // 重复键会互相覆盖，所以必须先合并。
-    this.#factors[caseName] = (this.#factors[caseName] ?? 0) + factor
+    // 重复键会互相覆盖，所以必须先合并并按 1e-10 舍入，抵消归零时删键。
+    const next = roundCoefficient((this.#factors[caseName] ?? 0) + factor)
+    if (next === 0) {
+      delete this.#factors[caseName]
+    } else {
+      this.#factors[caseName] = next
+    }
     return this
   }
 
@@ -965,6 +989,20 @@ class CombinationBuilder {
   get factors(): Readonly<Record<string, number>> {
     return this.#factors
   }
+}
+
+/** 提取反应谱工况方向表（与 bio-struct-analysis/documentResponseSpectrumCaseDirections 同口径）。 */
+function rsaCaseDirections(spec: unknown): readonly number[] {
+  if (!isRecord(spec)) return []
+  const directions = spec['directions']
+  if (directions === undefined) return [0]
+  if (!Array.isArray(directions) || directions.length === 0) return []
+  const dirs: number[] = []
+  for (const entry of directions) {
+    const dir = isRecord(entry) ? entry['dir'] : undefined
+    if (dir === 0 || dir === 1 || dir === 2) dirs.push(dir)
+  }
+  return dirs
 }
 
 /** 缺失样式的可读清单。 */
@@ -1024,12 +1062,13 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
 
   // 反应谱与本生成器支持的抗震样式都从工况里识别；含地面运动的时程工况
   // 不支持参与 linear-add，但必须留下说明，不能看起来像"文档里没有地震"。
-  const rsaCaseNames: string[] = []
+  const rsaCases: { readonly name: string; readonly hasVertical: boolean }[] = []
   const timeHistorySeismicNames: string[] = []
   for (const loadCase of safeLoadCases) {
     if (loadCase.type === 'response-spectrum') {
       if (typeof loadCase.name === 'string' && loadCase.name.trim().length > 0) {
-        rsaCaseNames.push(loadCase.name)
+        const dirs = rsaCaseDirections(loadCase.spec)
+        rsaCases.push({ name: loadCase.name, hasVertical: dirs.includes(2) })
       } else {
         notes.push('存在没有名称的反应谱工况，无法在组合中引用它，已跳过该工况。')
       }
@@ -1048,6 +1087,8 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
       }
     }
   }
+  const rsaCaseNames = rsaCases.map((entry) => entry.name)
+  const verticalRsaNames = rsaCases.filter((entry) => entry.hasVertical).map((entry) => entry.name)
   for (const caseName of timeHistorySeismicNames) {
     notes.push(
       `时程工况「${caseName}」含地面运动（地震作用）：当前抗震基本组合只支持反应谱工况与 seismic 荷载样式；` +
@@ -1138,12 +1179,31 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
   }
 
   // ── 1. 基本组合：每个可变样式各主导一条 ─────────────────────────
-  for (const leading of variables) {
+  // GB 50009-2012 §5.3.1 / GB 55001-2021 §4.2.5：屋面均布活荷载不与雪荷载同时组合。
+  const isRoofLive = (pattern: LoadPatternV7): boolean =>
+    psiByPattern.get(pattern.id)?.isRoofLive === true
+  const hasRoofLive = variables.some(isRoofLive)
+  const hasSnow = variables.some((pattern) => pattern.kind === 'snow')
+  const hasRoofSnowExclusion = hasRoofLive && hasSnow
+  if (hasRoofSnowExclusion) {
+    notes.push(
+      '基本组合已按 GB 50009 5.3.1 / GB 55001 4.2.5 对屋面活荷载与雪荷载做互斥处理（不同时组合）：' +
+        '屋面活主导时不计雪、雪主导时不计屋面活；其他可变荷载主导时拆为「伴随屋面活」与「伴随雪」两条组合。',
+    )
+  }
+
+  const buildFundamental = (
+    name: string,
+    leading: LoadPatternV7 & { readonly kind: VariableKind },
+    exclude: 'none' | 'snow' | 'roof-live',
+  ): void => {
     const builder = new CombinationBuilder(caseOf)
     for (const pattern of dead) builder.add(pattern, PERMANENT_FACTOR)
     builder.add(leading, VARIABLE_FACTOR)
     for (const other of variables) {
       if (other.id === leading.id) continue
+      if (exclude === 'snow' && other.kind === 'snow') continue
+      if (exclude === 'roof-live' && isRoofLive(other)) continue
       const psi = psiByPattern.get(other.id)
       if (psi === undefined) continue
       builder.add(other, coefficientProduct(VARIABLE_FACTOR, psi.psiC))
@@ -1151,19 +1211,32 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
 
     if (builder.missing.length > 0) {
       notes.push(
-        `跳过基本组合「${fundamentalName(leading)}」：它引用的样式 ` +
+        `跳过基本组合「${name}」：它引用的样式 ` +
           `${describeMissing(builder.missing)} 没有单样式工况，缺任何一项都会让组合不完整。`,
       )
-      continue
+      return
     }
     push({
-      name: fundamentalName(leading),
+      name,
       kind: 'linear-add',
       // 规范类别：生成器知道这条属于哪种组合——不写的话文档层只会给 warning，
       // 出计算书时无法声明依据（P3 新增字段）。
       category: 'fundamental',
       factors: builder.factors,
     })
+  }
+
+  for (const leading of variables) {
+    if (hasRoofSnowExclusion && isRoofLive(leading)) {
+      buildFundamental(fundamentalName(leading), leading, 'snow')
+    } else if (hasRoofSnowExclusion && leading.kind === 'snow') {
+      buildFundamental(fundamentalName(leading), leading, 'roof-live')
+    } else if (hasRoofSnowExclusion) {
+      buildFundamental(`${fundamentalName(leading)}（伴随屋面活）`, leading, 'snow')
+      buildFundamental(`${fundamentalName(leading)}（伴随雪）`, leading, 'roof-live')
+    } else {
+      buildFundamental(fundamentalName(leading), leading, 'none')
+    }
   }
 
   // ── 2. 标准组合：每个活载样式各主导一条 ────────────────────────
@@ -1275,10 +1348,24 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
   }
   if (rsaCaseNames.length > 0 && canGenerateSeismic) {
     notes.push(
-      '抗震基本组合（反应谱）：反应谱工况按 γEh=1.4 参与 linear-add；结果层对含 RSA 的组合取 ' +
-        'S−R / S+R 包络，因此不再另建负方向组合。若把 X/Y 方向拆成多条反应谱工况，' +
-        '本生成器不会自动施加 0.85/0.3 等方向组合系数；如需双向 0.85 SRSS / 正交 SRSS，' +
+      '抗震基本组合（反应谱）：反应谱工况按 γEh=1.4（竖向地震工况对应 γEv=1.4）参与 linear-add；结果层对含 RSA 的组合取 ' +
+        'S−R / S+R 包络，因此不再另建负方向组合。若把 X/Y/Z 方向拆成多条反应谱工况，' +
+        '本生成器不会自动施加 0.85/0.3/0.4 等方向组合系数；如需双向 0.85 SRSS / 正交 SRSS，' +
         '请在组合上显式写 responseSpectrumRule（srss-0.85 / srss，来源须为单方向 RSA 工况），或人工后处理。',
+    )
+    if (verticalRsaNames.length > 0) {
+      notes.push(
+        `检测到含竖向（Z 向）激励的反应谱工况（${verticalRsaNames.join('、')}）：` +
+          '该工况按单向竖向地震分项系数 γEv=1.4 生成独立抗震基本组合，请勿与水平地震分项系数 γEh 混同；' +
+          '若需按 GB 50011 5.4.1 同时计入水平与竖向地震（1.3GE + 1.4Eh + 0.5×1.4Ev 等），请人工补充多维地震组合。',
+      )
+    }
+  }
+  if (variables.length > 0 || (hasSeismicActions && canGenerateSeismic)) {
+    notes.push(
+      '未自动生成的组合口径提示：对结构有利的永久荷载组合（如抗倾覆/抗拔/风控 1.0D + 1.5W，或抗震 1.0GE + 1.4E，' +
+        'GB 50068 8.2.4 / GB 50011 5.4.1）以及风荷载主导的标准组合（1.0D + 1.0W + ψc·L）本期未自动生成，' +
+        '存在抗拔/倾覆/风控位移验算需求时请人工补充。',
     )
   }
   if (seismic.length > 0 && canGenerateSeismic) {

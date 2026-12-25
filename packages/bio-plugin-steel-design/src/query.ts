@@ -28,6 +28,7 @@
  * 与 D/C 云图、`summary.maxDc` 同一口径。
  */
 
+import { isOutOfDomainDc } from './design.ts'
 import type {
   CheckStatus,
   DesignGroup,
@@ -396,7 +397,13 @@ export function facetsOf(result: SteelDesignResult | null): SteelQueryFacets {
     sections.add(member.sectionLabel)
     groups.add(groupLabelOf(member))
     const governing = member.governing
-    statuses.add(rowStatus(governing === null ? null : governing.dc))
+    statuses.add(
+      governing === null
+        ? 'skipped'
+        : governing.status === undefined
+          ? rowStatus(governing.dc)
+          : governing.status,
+    )
   }
   return {
     materials: [...materials],
@@ -543,7 +550,7 @@ export function dcStatsOf(rows: readonly SteelGoverningRow[]): SteelDcStats {
   const points: SteelDcPoint[] = []
   let overLimitCount = 0
   for (const row of rows) {
-    if (typeof row.dc !== 'number' || !Number.isFinite(row.dc)) continue
+    if (typeof row.dc !== 'number' || isOutOfDomainDc(row.dc)) continue
     values.push(row.dc)
     if (row.dc > 1) overLimitCount += 1
     if (points.length < STEEL_STATS_POINT_LIMIT) {

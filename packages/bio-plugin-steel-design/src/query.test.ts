@@ -12,6 +12,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { runSteelDesign } from './design.ts'
+import { buildReport } from './report.ts'
 import {
   STEEL_QUERY_DEFAULT_LIMIT,
   STEEL_QUERY_MAX_LIMIT,
@@ -285,4 +286,73 @@ test('P340 构件查询 ids：载入已有设计组时已选构件仍可取到�
   const selected = buildSteelMemberQuery(memberQueryInput({ view: 'rows', filters: { ids: [3] } }))
   assert.deepEqual(selected.rows.map((row) => row.id), [3])
   assert.equal(selected.total, 1)
+})
+
+test('ADR-0079 A-27：facetsOf 尊重自定义 dcLimit 下的 governing.status，dcStatsOf 过滤越界哨兵', () => {
+  const baseResult = resultOf()
+  const customFailResult = {
+    ...baseResult,
+    members: baseResult.members.map((member, index) =>
+      index === 0 && member.governing !== null
+        ? { ...member, governing: { ...member.governing, dc: 0.85, status: 'fail' as const } }
+        : member,
+    ),
+  }
+  const facets = facetsOf(customFailResult)
+  assert.ok(facets.statuses.includes('fail'), 'dc=0.85 但 status=fail（dcLimit<1）时 facets 必须包含 fail')
+
+  const stats = dcStatsOf([
+    {
+      memberId: 1,
+      name: 'M1',
+      section: 'H400',
+      material: 'Q355',
+      group: '（未编组）',
+      sectionClass: 'S1',
+      lambdaX: 30,
+      lambdaY: 40,
+      station: 0,
+      combination: 'C1',
+      checkId: 'c1',
+      checkLabel: '强度',
+      provision: 'p1',
+      dc: 0.5,
+      status: 'pass',
+    },
+    {
+      memberId: 2,
+      name: 'M2',
+      section: 'H400',
+      material: 'Q355',
+      group: '（未编组）',
+      sectionClass: 'S1',
+      lambdaX: 30,
+      lambdaY: 40,
+      station: 0,
+      combination: 'C1',
+      checkId: 'c1',
+      checkLabel: '稳定',
+      provision: 'p1',
+      dc: Number.MAX_VALUE,
+      status: 'fail',
+    },
+  ])
+  assert.equal(stats.checkedCount, 1)
+  assert.equal(stats.mean, 0.5)
+  assert.equal(stats.max, 0.5)
+
+  const html = buildReport(customFailResult, 'html').content
+  assert.match(html, /class="fail">0\.8500<\/td>/, 'HTML 控制项应按 governing.status===fail 标红')
+
+  const oodResult = {
+    ...baseResult,
+    members: baseResult.members.map((member, index) =>
+      index === 0 && member.governing !== null
+        ? { ...member, governing: { ...member.governing, dc: Number.MAX_VALUE, status: 'fail' as const } }
+        : member,
+    ),
+  }
+  const md = buildReport(oodResult, 'markdown').content
+  assert.match(md, /\| 越界 \|/, '越界 D/C 必须渲染为「越界」而非 309 位大数')
+  assert.equal(md.includes('1797693134862315'), false)
 })

@@ -1,6 +1,6 @@
 # ADR-0079：v0.1.11+ 与 fem-rs 0.3.6 跨仓代码审计缺陷定性与分批修复契约
 
-- **状态**：提议（按 4 批次推进修复）
+- **状态**：已实施（Batch 1–4 全部落地）
 - **日期**：2026-12-25
 - **影响**：`fem-rs`（`fem-core`、`fem-wasm`、`fem-cli` sidecar v2、`docs/sidecar-protocol-v2.md`）、`bio-struct-analysis`、`bio-struct-model`、`bio-struct-solver-femrs`、`bio-plugin-norm-cn`、`bio-plugin-{steel,concrete,aluminum,timber}-design`、`bio-plugin-struct-workbench`、`bio-plugin-struct-drawings`、`bio-plugin-bim`、`bio-viewport`、`bio-ui`、`examples/bio-demo-web`、`docs/legal/publish-intent.json`。**不改变文档格式版本，不改变已验证的基础线性静力/模态/RSA 数值公式。**
 - **关联**：[ADR-0075](0075-response-spectrum-envelope-and-modal-forces.md)（反应谱包络与逐模内力）、[ADR-0076](0076-post-rsa-audit-remediation.md)（第 3 批后审计修复）、[ADR-0077](0077-general-surface-load-transfer.md)（通用面导荷）
@@ -113,15 +113,10 @@
 
 ## 实施计划与验收标准
 
-1. **Batch 1（P0 止血 + 构成图插件 + 视口 UI，A-01 ~ A-06）**：
-   - 修复反应谱工况保存崩溃、`struct-drawings` PNG/截面/竞态/样式泄漏/文件名、`bim` 主题恢复默认与 4 项 Low。
-   - 验收：`bio-plugin-struct-workbench`、`bio-plugin-struct-drawings`、`bio-plugin-bim`、`bio-viewport`、`bio-ui` 相关单测全绿，`check-legal.mjs` 通过。
-2. **Batch 2（`fem-rs` + `bio` 求解器与宿主生命周期，A-07 ~ A-18）**：
-   - 跨仓先修 `fem-rs`（`modal.rs`、`sidecar_v2`、`fem-wasm`）跑 `cargo test`，再修 `bio-struct-solver-femrs`、`bio-plugin-struct-workbench` 与 `examples/bio-demo-web` 并跑对应单测。
-3. **Batch 3（几何派生 + B-09 + 性能索引，A-19 ~ A-22）**：
-   - 修复钝角三角形双向导荷、非线性框架 `elementRatios`、`createSpanLoadIndex` 索引化及 B-09/校验器一致性，补齐回归与性能基准测试。
-4. **Batch 4（中国规范与四大设计插件，A-23 ~ A-27）**：
-   - 修复混凝土小偏心/二阶效应/抗震剪跨比、`norm-cn` 组合口径、`steel-design` 流程图/报告保护与 `timber-design` 对齐，四插件全套单测全绿。
+1. **Batch 1（P0 止血 + 构成图插件 + 视口 UI，A-01 ~ A-06）**：**已落地**（`bio` `5716e216`，119/119 JS 测试 + TS 测试 + `check-legal.mjs` 通过）。
+2. **Batch 2（`fem-rs` + `bio` 求解器与宿主生命周期，A-07 ~ A-18）**：**已落地**（`fem-rs` `af34dc8`，`fem-core`/`fem-cli`/`fem-wasm` 82/82 通过；`bio` `a43e1438`，392/392 测试通过）。
+3. **Batch 3（几何派生 + B-09 + 性能索引，A-19 ~ A-22）**：**已落地**（`bio` `e6321c2e`，592/592 测试通过）。
+4. **Batch 4（中国规范与四大设计插件，A-23 ~ A-27）**：**已落地**（本次提交，四插件 TS 编译与 141/141 服务端单测 + 58/58 钢结构客户端单测全部通过）。
 
 ---
 

@@ -231,7 +231,10 @@ export function buildSteelVerificationFlow(
   const s5ShortCircuited =
     member.sectionClass === 'S5' &&
     allChecks.some((check) => check.id === 'gb50017-2017.8.4.1')
-  const classificationActive = forces !== null && !s5ShortCircuited
+  // 当控制站/组合存在实际执行（非 skipped）的判据（例如轴心角色 7.x）时，
+  // 分类闸门仍需保持 active 以连通 input → forces → classification → check → control 路径。
+  const hasActiveCheckInPath = [...checksInPath.values()].some((check) => check.status !== 'skipped')
+  const classificationActive = forces !== null && (!s5ShortCircuited || hasActiveCheckInPath)
   const classification: SteelFlowNode = {
     id: 'classification',
     kind: 'classification',
@@ -291,7 +294,11 @@ export function buildSteelVerificationFlow(
   }
 
   const governingCheck =
-    governing === null ? null : allChecks.find((check) => check.id === governing.checkId) ?? null
+    governing === null
+      ? null
+      : (checksInPath.get(governing.checkId) ??
+        allChecks.find((check) => check.id === governing.checkId) ??
+        null)
   const controlActive = governing !== null && governingCheck?.status !== 'skipped'
   const control: SteelFlowNode = {
     id: 'control',

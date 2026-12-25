@@ -847,7 +847,8 @@ function columnChecks(context: CheckContext): StationOutcome {
             asProvidedCapacity: capacity.asProvided,
             note:
               '双向偏压采用承载力复核口径：asRequired/asRequiredTotal 为 null，' +
-              'D/C=NDesign/Nu，不是"As 需求比"；Nux/Nuy 按 6.2.17 在固定 e0 下用假定实配 As 反算。',
+              'D/C=NDesign/Nu，不是"As 需求比"；Nux/Nuy 按 6.2.17 在固定 e0 下用假定实配 As 反算。' +
+              '注：GB 50010 6.2.21 假定全部纵筋对称集中于两对边，四周均匀配筋柱应按 GB 50010 6.2.19 复核。',
           },
           ...(status === 'fail'
             ? {
@@ -1079,7 +1080,8 @@ function columnChecks(context: CheckContext): StationOutcome {
   const strongShear = designShear({
     role: 'column',
     V: VDesign,
-    M: MDesign,
+    // 剪跨比 λ = M/(V·h0) 必须用同一套承载力抗震调整系数，防止混用 γRE,comp(0.75/0.80) 与 γRE,shear(0.85) 人为缩小 λ（ADR-0079 A-25）。
+    M: gammaShear * Math.abs(Mx),
     N: NCompression,
     b,
     h0,
@@ -1094,7 +1096,7 @@ function columnChecks(context: CheckContext): StationOutcome {
       ? designShear({
           role: 'column',
           V: VyDesign,
-          M: MyDesign,
+          M: gammaShear * Math.abs(My),
           N: NCompression,
           b: h,
           h0: h0Weak,

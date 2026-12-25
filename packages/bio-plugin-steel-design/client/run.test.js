@@ -165,3 +165,23 @@ test('B-13 audit: 旧宿主 api.confirm(message) 兜底仍可确认全量重试'
     globals.restore()
   }
 })
+
+test('ADR-0079 A-27：存在失败构件时 notify 使用 warn 级别（不静默降成 info）', async () => {
+  const globals = withBrowserGlobals()
+  const notifications = []
+  try {
+    const failedSummary = { ...SUMMARY, passedMemberCount: 1, failedMemberCount: 1, failCount: 1 }
+    globalThis.fetch = async () =>
+      jsonResponse(200, { ok: true, summary: failedSummary, result: { summary: failedSummary }, state: {} })
+    const api = {
+      notify(message, tone) {
+        notifications.push({ message, tone })
+      },
+    }
+    const outcome = await runSteelDesign(api, { progress: false })
+    assert.equal(outcome.ok, true)
+    assert.equal(notifications[0]?.tone, 'warn')
+  } finally {
+    globals.restore()
+  }
+})

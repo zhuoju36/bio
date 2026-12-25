@@ -131,12 +131,9 @@ export async function runSteelDesign(api, options = {}) {
       const message = `钢结构验算完成：${summaryTextOf(summary)}`
       // 先广播：结果对话框/provider 都是这条事件的订阅者。
       window.dispatchEvent(new CustomEvent(STEEL_CHANGED_EVENT, { detail: { source: 'run' } }))
-      if (progress !== null) progress.success(message)
-      else
-        api.notify?.(
-          message,
-          (summary?.failedMemberCount ?? summary?.failCount ?? 0) > 0 ? 'warn' : 'info',
-        )
+      const tone = (summary?.failedMemberCount ?? summary?.failCount ?? 0) > 0 ? 'warn' : 'info'
+      if (progress !== null) progress.success(message, tone)
+      else api.notify?.(message, tone)
       // P333：验算成功自动触发 D/C 云图（三维 resultColor）。
       // 先等 provider 把新结果刷进缓存，否则切过去会闪一条"暂无结果"。
       await waitForCloudReady(api, STEEL_UTILIZATION_PROVIDER_ID)

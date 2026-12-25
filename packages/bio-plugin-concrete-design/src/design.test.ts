@@ -780,3 +780,55 @@ test('回归：梯形 ElementLoad 来自派生模型 → 梁不再因端力不�
     false,
   )
 })
+
+test('ADR-0079 A-25：抗震柱受剪剪跨比 λ 不受 γRE,comp/γRE,shear 失真，且 6.2.21 披露两对边配筋前提', () => {
+  // 3m 柱端力闭合：N=-800kN, Vz=150kN, Vy=20kN, Mx: 150→600kN·m, My: 60→0kN·m；
+  // i 端物理剪跨比 M/(V*h0)=150/(150*0.46)=2.1739（在 [1.5, 3.0] 内），且 M1/M2=0.25 满足 6.2.3 豁免。
+  const seismicCol: LocalTuple = [
+    800e3,
+    150e3,
+    20e3,
+    0,
+    -60e3,
+    -150e3,
+    -800e3,
+    -150e3,
+    -20e3,
+    0,
+    0,
+    600e3,
+  ]
+  const baseDoc = testDocument({ combinations: ['C1'] })
+  const doc = {
+    ...baseDoc,
+    loadCases: [
+      { name: 'E1', type: 'response-spectrum' as const, spec: { type: 'response-spectrum' as const } },
+    ],
+    loadCombinations: [{ name: 'C1', kind: 'linear-add' as const, factors: { E1: 1.4 } }],
+  }
+  const baseDerived = testDerived()
+  const derived = {
+    ...baseDerived,
+    model: {
+      ...baseDerived.model,
+      cases: [{ name: 'E1', type: 'response-spectrum', spec: { type: 'response-spectrum' } }],
+    },
+  } as unknown as typeof baseDerived
+  const result = runConcreteDesign(
+    fakeAnalysis({ document: doc, run: testRun('hash-seismic-lambda', seismicCol), derived }),
+    state({ preferences: { seismicGrade: 'two' } }),
+    { memberIds: [1] },
+  )
+  const shear = findCheck(result, 1, 'gb50010-2010.6.3.12-shear')
+  assert.ok(shear !== undefined)
+  const shearInputs = shear!.inputs as { readonly lambda?: number; readonly lambdaStrong?: number }
+  const expectedLambda = 150e3 / (150e3 * 0.46)
+  const actualLambda = shearInputs.lambdaStrong ?? shearInputs.lambda ?? 0
+  assert.ok(
+    Math.abs(actualLambda - expectedLambda) < 1e-4,
+    `抗震剪跨比 λ=${actualLambda} 应接近物理值 ${expectedLambda}（而非乘以 γRE,comp/γRE,shear）`,
+  )
+  const biaxial = findCheck(result, 1, 'gb50010-2010.6.2.21')
+  assert.ok(biaxial !== undefined)
+  assert.match(String((biaxial!.inputs as Record<string, unknown>)['note'] ?? ''), /6\.2\.19/)
+})

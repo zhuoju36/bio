@@ -236,3 +236,64 @@ test('双向偏压 6.2.21：N≤0 显式拒绝；M=0 可取轴压承载力；非
   })
   assert.equal(invalid.ok, false)
 })
+
+test('ADR-0079 A-23：高强混凝土+HPB300 小偏压 denominatorXi≤0 仍走小偏压且满足全截面轴压平衡', () => {
+  // C60 (fc=27.5MPa, alpha1=0.98, beta1=0.78) + HPB300 (fy=270MPa, xiB=0.576)：
+  // 2*xiB - beta1 = 0.372 > 0，而对更极端高强/高轴压 N=7000kN（> alpha1*fc*b*h=6737.5kN）必须满足全截面轴压平衡。
+  const highAxial = designRectColumnSym({
+    N: 7000e3,
+    M: 120e3,
+    b: 0.5,
+    h: 0.5,
+    asMm: 40,
+    fc: 27.5e6,
+    fy: 270e6,
+    alpha1: 0.98,
+    beta1: 0.78,
+    xiB: 0.576,
+  })
+  assert.equal(highAxial.ok, true)
+  if (highAxial.ok) {
+    assert.equal(highAxial.mode, 'small')
+    const axialCapacity = 0.98 * 27.5e6 * 0.5 * 0.5 + 2 * 270e6 * highAxial.asEach
+    assert.ok(axialCapacity >= 7000e3 - 1, `轴压承载力 ${axialCapacity} 不足 N=7000kN`)
+  }
+  // 极端小偏压下 xiB < beta1/2 时 denominatorXi < 0：严禁静默回退大偏压。
+  const negDenom = designRectColumnSym({
+    N: 3200e3,
+    M: 80e3,
+    b: 0.5,
+    h: 0.5,
+    asMm: 40,
+    fc: C30.fc,
+    fy: HRB400.fy,
+    alpha1: 1,
+    beta1: 0.8,
+    xiB: 0.35,
+  })
+  assert.equal(negDenom.ok, true)
+  if (negDenom.ok) {
+    assert.equal(negDenom.mode, 'small', 'denominatorXi<=0 时不得静默回退到 large 分支')
+  }
+})
+
+test('ADR-0079 A-23：极小轴力近纯弯双向偏压 6.2.21 二分收紧上界仍收敛，不误报 skipped', () => {
+  const result = verifyRectColumnBiaxial({
+    N: 1e-3,
+    Mx: 100e3,
+    My: 50e3,
+    asProvided: 0.0025,
+    b: 0.5,
+    h: 0.5,
+    asMm: 40,
+    fc: C30.fc,
+    fy: HRB400.fy,
+    alpha1,
+    beta1,
+    xiB,
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.reason)
+  if (result.ok) {
+    assert.ok(Number.isFinite(result.Nu) && result.Nu > 0)
+  }
+})
