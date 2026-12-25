@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { combinationFrameSpanLoad } from './element-span-loads.ts'
+import { combinationFrameSpanLoad, createSpanLoadIndex } from './element-span-loads.ts'
 import type { ProjectDocumentV8 } from './document.ts'
 import type { AnalysisModel } from './model.ts'
 
@@ -121,4 +121,20 @@ test('envelope / absolute-add / srss 显式拒绝；组合缺失保留 warning +
   assert.equal(absent.failure, undefined)
   assert.equal(absent.load.explicit, false)
   assert.match(absent.warnings.join('；'), /不在文档 loadCombinations/)
+})
+
+test('ADR-0079 A-21：createSpanLoadIndex 查询结果与全扫逐位一致且覆盖大表性能', () => {
+  const loads = Array.from({ length: 2000 }, (_, i) => ({
+    element: i + 1,
+    components: [100, -1000 - i, -2000, 0, 0, 0] as readonly number[],
+    ramp: [200, -1500 - i, -2500, 0, 0, 0] as readonly number[],
+  }))
+  const doc = combinationDocument('linear-add', { D: 1.3 })
+  const model = modelWithCases([staticCase('D', loads)])
+  const index = createSpanLoadIndex(doc, model)
+  for (const id of [1, 500, 1999, 2000, 9999]) {
+    const direct = combinationFrameSpanLoad(doc, model, id, 'C')
+    const indexed = combinationFrameSpanLoad(doc, model, id, 'C', index)
+    assert.deepEqual(indexed, direct)
+  }
 })

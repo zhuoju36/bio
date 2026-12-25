@@ -24,6 +24,7 @@
  */
 
 import {
+  createSpanLoadIndex,
   frameAxes,
   isEnvelopeCaseResult,
   localBasisEndForces,
@@ -1309,6 +1310,7 @@ function runSteelDesignInternal(
   )
   // 单元几何（长度 + 局部轴）只算一次；同一单元在不同组合下完全相同。
   const geometryOf = elementGeometryIndex(derived.model)
+  const spanLoadIndex = createSpanLoadIndex(document, derived.model)
   const sectionCache: SectionCache = new Map()
   const skippedMembers: SkippedMember[] = []
   const members: SteelMemberResult[] = []
@@ -1397,7 +1399,7 @@ function runSteelDesignInternal(
               branchFailure = geometry.reason
               break
             }
-            const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
+            const loads = combinationLineLoads(document, derived.model, elementId, combinationName, spanLoadIndex)
             if (loads.failure !== undefined) {
               branchFailure = loads.failure
               break
@@ -1477,7 +1479,7 @@ function runSteelDesignInternal(
               branchFailure = geometry.reason
               break
             }
-            const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
+            const loads = combinationLineLoads(document, derived.model, elementId, combinationName, spanLoadIndex)
             if (loads.failure !== undefined) {
               // 组合语义不支持线荷载还原：显式跳过该组合，不把非线性的端力组合
               // 与线性累加的线荷载拼成一条假平衡曲线。

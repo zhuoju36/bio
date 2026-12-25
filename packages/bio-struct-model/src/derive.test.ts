@@ -1800,6 +1800,59 @@ test('导荷：三角虚面自动双向（形心划分）并守恒，三角面�
   }
 })
 
+test('ADR-0079 A-19：钝角三角形形心投影越界时双向导荷合力精确守恒（每边 q·A/3）', () => {
+  const base = virtualSlabModel()
+  // A(0,0,0), B(2,0,0), C(5,3,0)：面积 = 3 m²，形心 G=(7/3, 1) 越过边 AB 终点 x=2。
+  const corners: readonly [Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [2, 0, 0],
+    [5, 3, 0],
+  ]
+  const model: StructModel = {
+    ...base,
+    members: [
+      { ...base.members[0]!, points: [corners[0], corners[2]], corners },
+      ...[0, 1, 2].map((index) => ({
+        id: index + 2,
+        kind: 'frame' as const,
+        sectionId: 'sec-5',
+        points: [corners[index]!, corners[(index + 1) % 3]!],
+      })),
+    ],
+  }
+  const result = deriveAnalysisModel({
+    ...model,
+    ...surfaceCase(-10_000, {
+      transfer: { target: 'frames', distribution: 'two-way' },
+    }),
+  })
+  relative(globalResultant(result, model, 2), -10_000 * 3, 1e-9, '钝角三角形双向导荷总合力')
+  for (const memberId of [2, 3, 4]) {
+    const only = { ...model, members: model.members.filter((member) => member.id === memberId) }
+    relative(globalResultant(result, only, 2), -10_000, 1e-9, `钝角三角边 member ${memberId} 承担 q·A/3`)
+  }
+})
+
+test('ADR-0079 A-20：nonlinear-static 共旋框架在单向/双向面导荷下均可正常派生且合力守恒', () => {
+  const base = virtualSlabModel()
+  const oneWayResult = deriveAnalysisModel({
+    ...base,
+    analysisType: 'nonlinear-static',
+    ...surfaceCase(-10_000, {
+      transfer: { target: 'frames', distribution: 'one-way' },
+    }),
+  })
+  relative(globalResultant(oneWayResult, base, 2), -10_000 * 24, 1e-9, '共旋框架单向导荷合力')
+  const twoWayResult = deriveAnalysisModel({
+    ...base,
+    analysisType: 'nonlinear-static',
+    ...surfaceCase(-10_000, {
+      transfer: { target: 'frames', distribution: 'two-way' },
+    }),
+  })
+  relative(globalResultant(twoWayResult, base, 2), -10_000 * 24, 1e-9, '共旋框架双向折点切分导荷合力')
+})
+
 test('导荷：三角形显式 one-way 沿局部 1 轴，与 1 轴平行的边不承载', () => {
   const base = virtualSlabModel()
   const corners: readonly [Point3, Point3, Point3] = [

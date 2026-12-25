@@ -33,6 +33,7 @@
  */
 
 import {
+  createSpanLoadIndex,
   frameAxes,
   isEnvelopeCaseResult,
   localBasisEndForces,
@@ -1098,6 +1099,7 @@ export function runConcreteDesign(
   )
   // 单元几何（长度 + 局部轴）只算一次；同一单元在不同组合下完全相同。
   const geometryOf = elementGeometryIndex(derived.model)
+  const spanLoadIndex = createSpanLoadIndex(document, derived.model)
   const skippedMembers: SkippedMember[] = []
   const members: ConcreteMemberResult[] = []
   for (const member of frameMembers) {
@@ -1183,7 +1185,7 @@ export function runConcreteDesign(
               branchFailure = geometry.reason
               break
             }
-            const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
+            const loads = combinationLineLoads(document, derived.model, elementId, combinationName, spanLoadIndex)
             if (loads.failure !== undefined) {
               branchFailure = loads.failure
               break
@@ -1297,7 +1299,7 @@ export function runConcreteDesign(
             branchFailure = geometry.reason
             break
           }
-          const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
+          const loads = combinationLineLoads(document, derived.model, elementId, combinationName, spanLoadIndex)
           if (loads.failure !== undefined) {
             branchFailure = loads.failure
             break
