@@ -5,7 +5,7 @@
 （wasm）、`bio-3dm-native`（C++ sidecar）、`--write-doc` 写回
 关联：ADR-0061（类型化曲线）/ ADR-0060（B-Rep 存储）、
 [P237/B1 块契约](../../packages/bio-geo/src/blocks.test.ts)、
-[P251 块编辑与 3dm 映射](../p251-block-edit.md)
+[P251 块编辑与 3dm 映射](../archive/deliveries/p251-block-edit.md)
 
 ## 背景
 

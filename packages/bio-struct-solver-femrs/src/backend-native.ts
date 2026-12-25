@@ -412,8 +412,18 @@ export class FemrsNativeBackend implements FemrsBackend {
 
   async ensureReady(): Promise<FemrsBackendInfo> {
     if (this.#info !== undefined) {
-      // 上一次 solve 期间可能已经自动重启过 sidecar：把 info / pid 刷新到
-      // 当前会话，不能继续返回首次握手时的旧 PID。
+      // 超时 / 崩溃废弃旧会话后 client.lastHandshake 为 null：立即拉起新进程
+      // 再同步 info / pid，避免继续返回已死进程的旧 PID 或让 auto 策略误判存活。
+      if (
+        this.#client !== undefined &&
+        (!this.#client.isRunning || this.#client.lastHandshake === null)
+      ) {
+        try {
+          await this.#client.ensureStarted()
+        } catch (error) {
+          throw normalizeNativeError(error)
+        }
+      }
       this.#syncInfoWithSession()
       return this.#info
     }
@@ -571,7 +581,6 @@ export class FemrsNativeBackend implements FemrsBackend {
     const wireOps = program.ops.map((op) => wireOp(op, program.kind))
     await this.#releasePending()
 
-    const maxOpsPerChunk = client.maxOpsPerChunk
     let modelId: string | undefined
     let opened: FemrsV2ResultOpen | undefined
     let solveSession: FemrsV2Ready | null = null
@@ -580,52 +589,57 @@ export class FemrsNativeBackend implements FemrsBackend {
         program.ndf,
         program.kind === 'staged' ? { program: 'staged' } : {},
       )
-      // 记下产出 modelId 的会话；下面若超时 / 崩溃导致自动重启，catch 里
-      // 不能拿旧句柄去新会话上 release（旧进程已杀，远端也没有这些句柄）。
+      // 记下产出 modelId 的会话；下面若超时 / 崩溃，所有句柄类 RPC 绑定此会话
+      // 立即报 sidecar-crashed，绝不向重启后的新进程发送旧句柄。
       solveSession = client.lastHandshake
-      // beginModel 内部可能刚把上一个失效会话换成新进程：立即把 info / pid
-      // 同步到当前握手，供 status() / 下一次 ensureReady 使用。
+      // beginModel 内部可能刚把上一个失效会话换成新进程：先同步握手再读
+      // maxOpsPerChunk 与 features，避免沿用旧值或硬编码 fallback。
       this.#syncInfoWithSession()
+      const maxOpsPerChunk = client.maxOpsPerChunk
+      const liveFeatures = this.#info?.capabilities?.features ?? features
       let index = 0
       for (let offset = 0; offset < wireOps.length; offset += maxOpsPerChunk) {
         const chunk = wireOps.slice(offset, offset + maxOpsPerChunk)
-        await client.extendModel(modelId, index, chunk)
+        await client.extendModel(modelId, index, chunk, solveSession)
         index += 1
       }
-      await client.commitModel(modelId)
+      await client.commitModel(modelId, solveSession)
       // 只有握手特性位声明了 modal.mode-forces 才敢把 includeModeForces 发出去：
       // 旧 sidecar 的选项结构 deny_unknown_fields，盲发会让旧内核直接报错。
       const includeModeForces =
         call.analysis === 'modal' &&
         call.includeModeForces === true &&
-        features.includes('modal.mode-forces')
-      opened = await client.solve({
-        modelId,
-        analysis: protocolAnalysis,
-        options: optionsOf(call, {
-          includeModeForces,
-          modalSolverOptions: features.includes('modal.solver-options'),
-        }),
-      })
-      const result = await reconstructResult(call.analysis, opened, client)
+        liveFeatures.includes('modal.mode-forces')
+      opened = await client.solve(
+        {
+          modelId,
+          analysis: protocolAnalysis,
+          options: optionsOf(call, {
+            includeModeForces,
+            modalSolverOptions: liveFeatures.includes('modal.solver-options'),
+          }),
+        },
+        solveSession,
+      )
+      const result = await reconstructResult(call.analysis, opened, client, solveSession)
       // 保留模型与结果句柄，供本次求解后的派生查询（solid-stresses / tension-membrane）。
       this.#pending = {
         program,
         modelId,
         resultId: opened.resultId,
         analysis: protocolAnalysis,
-        session: client.lastHandshake,
+        session: solveSession,
       }
       return { analysis: call.analysis, result } as FemrsSolveOutcome
     } catch (error) {
       if (solveSession !== null && client.lastHandshake === solveSession) {
         if (opened !== undefined) {
-          await client.releaseResult(opened.resultId).catch(() => {})
+          await client.releaseResult(opened.resultId, solveSession).catch(() => {})
         }
         // 前一次 release 自身也可能超时并废弃会话：再核对一次，不能把 modelId
         // 发进自动重启后的新进程。
         if (modelId !== undefined && client.lastHandshake === solveSession) {
-          await client.releaseModel(modelId).catch(() => {})
+          await client.releaseModel(modelId, solveSession).catch(() => {})
         }
       }
       throw normalizeNativeError(error)
@@ -660,12 +674,15 @@ export class FemrsNativeBackend implements FemrsBackend {
     let opened: FemrsV2ResultOpen
     let querySession: FemrsV2Ready | null = null
     try {
-      opened = await client.query({
-        modelId: pending.modelId,
-        fromResultId: pending.resultId,
-        kind: request.kind,
-        ...(shapeRequest === undefined ? {} : { args: shapeRequest.args }),
-      })
+      opened = await client.query(
+        {
+          modelId: pending.modelId,
+          fromResultId: pending.resultId,
+          kind: request.kind,
+          ...(shapeRequest === undefined ? {} : { args: shapeRequest.args }),
+        },
+        pending.session,
+      )
       querySession = client.lastHandshake
     } catch (error) {
       // 查询本身超时 / 会话崩溃同样会让 pending 里的句柄失效；此时立即清掉，
@@ -677,13 +694,13 @@ export class FemrsNativeBackend implements FemrsBackend {
       let values: unknown
       switch (request.kind) {
         case 'solid-stresses':
-          values = await reconstructSolidStressQuery(opened, client)
+          values = await reconstructSolidStressQuery(opened, client, querySession)
           break
         case 'tension-membrane':
-          values = await reconstructTensionMembraneQuery(opened, client)
+          values = await reconstructTensionMembraneQuery(opened, client, querySession)
           break
         case 'catenary':
-          values = await reconstructCatenaryQuery(opened, client)
+          values = await reconstructCatenaryQuery(opened, client, querySession)
           break
         case 'catenary-shape':
           if (shapeRequest === undefined) {
@@ -696,6 +713,7 @@ export class FemrsNativeBackend implements FemrsBackend {
             opened,
             client,
             shapeRequest.pointsPerElement,
+            querySession,
           )
           break
       }
@@ -776,6 +794,7 @@ function columnDescriptor(
 function makeColumnReader(
   opened: FemrsV2ResultOpen,
   client: FemrsSidecarV2Client,
+  expectedSession?: FemrsV2Ready | null,
 ): ColumnReader {
   const cache = new Map<string, Promise<Float64Array | Uint32Array>>()
   const read = (
@@ -786,7 +805,7 @@ function makeColumnReader(
     if (column === undefined) return undefined
     let pending = cache.get(name)
     if (pending === undefined) {
-      pending = client.readColumn(opened.resultId, column)
+      pending = client.readColumn(opened.resultId, column, expectedSession)
       cache.set(name, pending)
     }
     return pending
@@ -1023,8 +1042,9 @@ async function reconstructResult(
   analysis: FemrsSolveRequest['call']['analysis'],
   opened: FemrsV2ResultOpen,
   client: FemrsSidecarV2Client,
+  expectedSession?: FemrsV2Ready | null,
 ): Promise<AnyFemrsResult> {
-  const reader = makeColumnReader(opened, client)
+  const reader = makeColumnReader(opened, client, expectedSession)
   switch (analysis) {
     case 'linear':
       return reconstructLinear(opened, reader)
@@ -1656,8 +1676,9 @@ async function reconstructStaged(
 async function reconstructSolidStressQuery(
   opened: FemrsV2ResultOpen,
   client: FemrsSidecarV2Client,
+  expectedSession?: FemrsV2Ready | null,
 ): Promise<readonly FemrsSolidStress[]> {
-  const reader = makeColumnReader(opened, client)
+  const reader = makeColumnReader(opened, client, expectedSession)
   const elementIds = await u32Reader(reader, 'elementIds')
   const pointOffsets = await u32Reader(reader, 'pointOffsets')
   const xi = await f64Reader(reader, 'xi')
@@ -1765,8 +1786,9 @@ async function reconstructSolidStressQuery(
 async function reconstructTensionMembraneQuery(
   opened: FemrsV2ResultOpen,
   client: FemrsSidecarV2Client,
+  expectedSession?: FemrsV2Ready | null,
 ): Promise<readonly FemrsTensionMembraneResult[]> {
-  const reader = makeColumnReader(opened, client)
+  const reader = makeColumnReader(opened, client, expectedSession)
   const elementIds = await u32Reader(reader, 'elementIds')
   const nx = await f64Reader(reader, 'nx')
   const ny = await f64Reader(reader, 'ny')
@@ -1823,8 +1845,9 @@ interface NativeCatenaryShape {
 async function reconstructCatenaryQuery(
   opened: FemrsV2ResultOpen,
   client: FemrsSidecarV2Client,
+  expectedSession?: FemrsV2Ready | null,
 ): Promise<readonly FemrsCatenaryResult[]> {
-  const reader = makeColumnReader(opened, client)
+  const reader = makeColumnReader(opened, client, expectedSession)
   const elementIds = await u32Reader(reader, 'elementIds')
   const endForce1 = await f64Reader(reader, 'endForce1')
   const endForce2 = await f64Reader(reader, 'endForce2')
@@ -1867,8 +1890,9 @@ async function reconstructCatenaryShapeQuery(
   opened: FemrsV2ResultOpen,
   client: FemrsSidecarV2Client,
   pointsPerElement: number,
+  expectedSession?: FemrsV2Ready | null,
 ): Promise<readonly NativeCatenaryShape[]> {
-  const reader = makeColumnReader(opened, client)
+  const reader = makeColumnReader(opened, client, expectedSession)
   const elementIds = await u32Reader(reader, 'elementIds')
   const pointOffsets = await u32Reader(reader, 'pointOffsets')
   const points = await f64Reader(reader, 'points')

@@ -68,6 +68,7 @@ import type {
   ComputedSection,
   DocumentIssue,
   DocumentMemberV8,
+  DocumentRegistries,
   FrameSection,
   GroupV7,
   Joint,
@@ -3482,6 +3483,8 @@ export interface S2kImportRequestOptions {
   readonly locked?: boolean
   /** 求解在途（只拦 apply）。 */
   readonly solving?: boolean
+  /** 宿主特化注册表（B-05 / ADR-0079 A-18）。 */
+  readonly registries?: DocumentRegistries | undefined
   /**
    * 写入前一刻的回调：`(candidate, previous)`。
    *
@@ -3742,7 +3745,7 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
   try {
     // v7 校验器管 joint / 拓扑 / 双水位线；内容层（截面 / 材料引用）只有 v6
     // 校验器有，`validateDocumentForOpen` 一次跑两个并按 signature 去重。
-    const issues = validateDocumentForOpen(plan.document)
+    const issues = validateDocumentForOpen(plan.document, options.registries)
     validation = { ok: !issues.some((issue) => issue.severity === 'error'), issues }
   } catch (error) {
     return failureResponse(

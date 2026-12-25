@@ -174,5 +174,5 @@ Rhino `openNURBS` 的 `ON_Mesh` **并不在面表 `m_F` 里直接存 n-gon**—�
 - [ADR-0015：客户端插件——界面也归插件](0015-client-side-plugins.md)
 - [ADR-0062：3dm 数据级兼容](0062-r5-3dm-blocks-groups-userdata.md)（3dm 读写口径）
 - [ADR-0063：几何格式与协议两阶段演进](0063-geom-format-and-protocol-two-stage-evolution.md)（BIOF `--frame` 传输）
-- [P288：QuadRemesh 最小可用产品](../p288-quadremesh-product.md)（quad 元数据与 wasm 后端）
-- [P252：四边重网格选型](../p252-quadremesh-decision.md)、[P260：质量探针](../p260-quadremesh-spike.md)
+- [P288：QuadRemesh 最小可用产品](../archive/deliveries/p288-quadremesh-product.md)（quad 元数据与 wasm 后端）
+- [P252：四边重网格选型](../archive/deliveries/p252-quadremesh-decision.md)、[P260：质量探针](../archive/deliveries/p260-quadremesh-spike.md)

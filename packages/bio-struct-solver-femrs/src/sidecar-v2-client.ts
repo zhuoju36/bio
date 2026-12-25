@@ -65,7 +65,7 @@ export function parseFemrsSidecarTimeoutMs(
 }
 
 function childHasExited(child: ChildProcessWithoutNullStreams): boolean {
-  return child.exitCode !== null || child.signalCode !== null
+  return child.pid === undefined || child.exitCode !== null || child.signalCode !== null
 }
 
 export interface FemrsSidecarV2ClientOptions {
@@ -196,6 +196,17 @@ export class FemrsSidecarV2Client {
       // 旧会话被废弃后它仍可能吐几帧 stderr；不能污染新会话的排障尾巴。
       if (this.#child !== child) return
       this.#stderrTail = (this.#stderrTail + chunk.toString('utf8')).slice(-2048)
+    })
+
+    child.stdin.on('error', (error) => {
+      // 子进程在写入瞬间退出/OOM 会产生 EPIPE；未挂 error 监听会变成未捕获异常崩溃进程。
+      if (this.#child !== child) return
+      this.#fail(
+        new FemrsBackendError(
+          'sidecar-crashed',
+          `femrs sidecar stdin 写入失败：${messageOf(error)}`,
+        ),
+      )
     })
 
     child.on('error', (error) => {
@@ -441,11 +452,13 @@ export class FemrsSidecarV2Client {
     if (this.#termination === termination) this.#termination = null
   }
 
-  async #request(payload: JsonRecord, timeoutMs = this.#requestTimeoutMs): Promise<JsonRecord> {
-    await this.ensureStarted()
-    const child = this.#child
-    if (child === null || child.exitCode !== null || child.killed) {
-      throw new FemrsBackendError('sidecar-crashed', 'femrs sidecar 进程未运行。')
+  #sendOnLiveChild(
+    child: ChildProcessWithoutNullStreams,
+    payload: JsonRecord,
+    timeoutMs: number,
+  ): Promise<JsonRecord> {
+    if (childHasExited(child) || child.killed) {
+      return Promise.reject(new FemrsBackendError('sidecar-crashed', 'femrs sidecar 进程未运行。'))
     }
     const id = `req-${this.#nextId++}`
     const line = `${JSON.stringify({ ...payload, id })}\n`
@@ -474,6 +487,34 @@ export class FemrsSidecarV2Client {
         }
       })
     })
+  }
+
+  async #request(
+    payload: JsonRecord,
+    timeoutMs = this.#requestTimeoutMs,
+    expectedSession?: FemrsV2Ready | null,
+  ): Promise<JsonRecord> {
+    if (expectedSession !== undefined) {
+      if (
+        expectedSession === null ||
+        this.#ready !== expectedSession ||
+        this.#child === null ||
+        childHasExited(this.#child) ||
+        this.#child.killed
+      ) {
+        throw new FemrsBackendError(
+          'sidecar-crashed',
+          'femrs sidecar 会话已变更或已退出，不能向新进程发送旧会话句柄。',
+        )
+      }
+      return this.#sendOnLiveChild(this.#child, payload, timeoutMs)
+    }
+    await this.ensureStarted()
+    const child = this.#child
+    if (child === null || childHasExited(child) || child.killed) {
+      throw new FemrsBackendError('sidecar-crashed', 'femrs sidecar 进程未运行。')
+    }
+    return this.#sendOnLiveChild(child, payload, timeoutMs)
   }
 
   #expect(frame: JsonRecord, type: string): JsonRecord {
@@ -515,14 +556,19 @@ export class FemrsSidecarV2Client {
     modelId: string,
     index: number,
     ops: readonly FemrsV2WireOp[],
+    expectedSession?: FemrsV2Ready | null,
   ): Promise<number> {
     const frame = this.#expect(
-      await this.#request({
-        type: 'model.extend',
-        modelId,
-        index,
-        ops,
-      }),
+      await this.#request(
+        {
+          type: 'model.extend',
+          modelId,
+          index,
+          ops,
+        },
+        this.#requestTimeoutMs,
+        expectedSession,
+      ),
       'model.ack',
     )
     if (frame['modelId'] !== modelId || frame['index'] !== index) {
@@ -535,9 +581,9 @@ export class FemrsSidecarV2Client {
     return typeof applied === 'number' && Number.isFinite(applied) ? applied : ops.length
   }
 
-  async commitModel(modelId: string): Promise<void> {
+  async commitModel(modelId: string, expectedSession?: FemrsV2Ready | null): Promise<void> {
     const frame = this.#expect(
-      await this.#request({ type: 'model.commit', modelId }),
+      await this.#request({ type: 'model.commit', modelId }, this.#requestTimeoutMs, expectedSession),
       'model.committed',
     )
     if (frame['modelId'] !== modelId) {
@@ -548,9 +594,9 @@ export class FemrsSidecarV2Client {
     }
   }
 
-  async releaseModel(modelId: string): Promise<void> {
+  async releaseModel(modelId: string, expectedSession?: FemrsV2Ready | null): Promise<void> {
     const frame = this.#expect(
-      await this.#request({ type: 'model.release', modelId }),
+      await this.#request({ type: 'model.release', modelId }, this.#requestTimeoutMs, expectedSession),
       'model.released',
     )
     if (frame['modelId'] !== modelId) {
@@ -562,46 +608,64 @@ export class FemrsSidecarV2Client {
   }
 
   /** 求解并返回结果句柄 / 列清单。 */
-  async solve(request: {
-    readonly modelId: string
-    readonly analysis: string
-    readonly options: Readonly<Record<string, unknown>>
-  }): Promise<FemrsV2ResultOpen> {
-    const frame = await this.#request({
-      type: 'solve',
-      modelId: request.modelId,
-      analysis: request.analysis,
-      options: request.options,
-    })
+  async solve(
+    request: {
+      readonly modelId: string
+      readonly analysis: string
+      readonly options: Readonly<Record<string, unknown>>
+    },
+    expectedSession?: FemrsV2Ready | null,
+  ): Promise<FemrsV2ResultOpen> {
+    const frame = await this.#request(
+      {
+        type: 'solve',
+        modelId: request.modelId,
+        analysis: request.analysis,
+        options: request.options,
+      },
+      this.#requestTimeoutMs,
+      expectedSession,
+    )
     return parseFemrsV2ResultOpen(frame)
   }
 
   /** 派生查询（`query`），返回同形的 `result.open`。 */
-  async query(request: {
-    readonly modelId: string
-    readonly fromResultId: string
-    readonly kind: 'solid-stresses' | 'tension-membrane' | 'catenary' | 'catenary-shape'
-    readonly args?: Readonly<Record<string, unknown>>
-  }): Promise<FemrsV2ResultOpen> {
-    const frame = await this.#request({
-      type: 'query',
-      modelId: request.modelId,
-      fromResultId: request.fromResultId,
-      kind: request.kind,
-      ...(request.args === undefined ? {} : { args: request.args }),
-    })
+  async query(
+    request: {
+      readonly modelId: string
+      readonly fromResultId: string
+      readonly kind: 'solid-stresses' | 'tension-membrane' | 'catenary' | 'catenary-shape'
+      readonly args?: Readonly<Record<string, unknown>>
+    },
+    expectedSession?: FemrsV2Ready | null,
+  ): Promise<FemrsV2ResultOpen> {
+    const frame = await this.#request(
+      {
+        type: 'query',
+        modelId: request.modelId,
+        fromResultId: request.fromResultId,
+        kind: request.kind,
+        ...(request.args === undefined ? {} : { args: request.args }),
+      },
+      this.#requestTimeoutMs,
+      expectedSession,
+    )
     return parseFemrsV2ResultOpen(frame)
   }
 
   /** 拉取并重组一列（按 `maxResultValuesPerRead` 分块）。 */
-  async readColumn(resultId: string, column: FemrsV2Column): Promise<Float64Array | Uint32Array> {
+  async readColumn(
+    resultId: string,
+    column: FemrsV2Column,
+    expectedSession?: FemrsV2Ready | null,
+  ): Promise<Float64Array | Uint32Array> {
     const total = column.length
     if (column.dtype === 'f64') {
       const output = new Float64Array(total)
       let offset = 0
       while (offset < total) {
         const count = Math.min(this.maxResultValuesPerRead, total - offset)
-        const values = await this.#readChunk(resultId, column, offset, count)
+        const values = await this.#readChunk(resultId, column, offset, count, expectedSession)
         output.set(values as Float64Array, offset)
         offset += count
       }
@@ -611,7 +675,7 @@ export class FemrsSidecarV2Client {
     let offset = 0
     while (offset < total) {
       const count = Math.min(this.maxResultValuesPerRead, total - offset)
-      const values = await this.#readChunk(resultId, column, offset, count)
+      const values = await this.#readChunk(resultId, column, offset, count, expectedSession)
       output.set(values as Uint32Array, offset)
       offset += count
     }
@@ -623,15 +687,20 @@ export class FemrsSidecarV2Client {
     column: FemrsV2Column,
     offset: number,
     count: number,
+    expectedSession?: FemrsV2Ready | null,
   ): Promise<Float64Array | Uint32Array> {
     const frame = parseFemrsV2Data(
-      await this.#request({
-        type: 'result.read',
-        resultId,
-        column: column.name,
-        offset,
-        count,
-      }),
+      await this.#request(
+        {
+          type: 'result.read',
+          resultId,
+          column: column.name,
+          offset,
+          count,
+        },
+        this.#requestTimeoutMs,
+        expectedSession,
+      ),
     )
     if (
       frame.resultId !== resultId ||
@@ -648,9 +717,9 @@ export class FemrsSidecarV2Client {
     return decodeFemrsV2ColumnData(frame, column.dtype)
   }
 
-  async releaseResult(resultId: string): Promise<void> {
+  async releaseResult(resultId: string, expectedSession?: FemrsV2Ready | null): Promise<void> {
     const frame = this.#expect(
-      await this.#request({ type: 'result.release', resultId }),
+      await this.#request({ type: 'result.release', resultId }, this.#requestTimeoutMs, expectedSession),
       'result.released',
     )
     if (frame['resultId'] !== resultId) {
@@ -664,22 +733,19 @@ export class FemrsSidecarV2Client {
   /** 优雅关闭：先发 `shutdown`，等 `bye`（超时则终止进程）。 */
   async shutdown(): Promise<void> {
     if (this.#shutdownPromise !== null) return this.#shutdownPromise
+    // 入口立即标记 disposed，防止关闭窗口内被并发请求或内部路径反向拉起新进程。
+    this.#disposed = true
     this.#shutdownPromise = (async () => {
       const child = this.#child
-      if (child === null || childHasExited(child)) {
-        this.#disposed = true
-        // 即使当前没有活动 child，也可能有一个刚因超时被废弃、正在等 SIGKILL
-        // 的旧进程：shutdown 必须等它真正退出后才 resolve，不能缓存一个立即
-        // 完成的 Promise。
-        await this.#terminate()
-        return
+      if (child !== null && !childHasExited(child) && !child.killed && this.#ready !== null) {
+        try {
+          await this.#sendOnLiveChild(child, { type: 'shutdown' }, 1_000)
+        } catch {
+          // shutdown 失败（例如对端已崩溃）时仍然强制清理。
+        }
       }
-      try {
-        await this.#request({ type: 'shutdown' }, 1_000)
-      } catch {
-        // shutdown 失败（例如对端已崩溃）时仍然强制清理。
-      }
-      this.#disposed = true
+      // 即使当前没有活动 child，也可能有一个刚因超时被废弃、正在等 SIGKILL
+      // 的旧进程：shutdown 必须等它真正退出后才 resolve。
       await this.#terminate()
     })()
     return this.#shutdownPromise

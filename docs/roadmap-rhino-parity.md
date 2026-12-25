@@ -2,7 +2,7 @@
 
 > 状态：**规划（2026-11-28；M1a/M1b/M2a、P171 图层、M3 曲面第一批已落地；M2b 内核已落地）**
 > 关联：[ADR-0054](adr/0054-occt-wasm-first-3d-cad-kernel.md)（OCCT wasm 内核）、
-> [p8.1 建筑方案 profile](p8.1-arch-scheme-profile.md)（现状与 P168）、
+> [p8.1 建筑方案 profile](archive/deliveries/p8.1-arch-scheme-profile.md)（现状与 P168）、
 > [ARCHITECTURE.md §8](ARCHITECTURE.md)（总路线图）、
 > [struct-roadmap.md](struct-roadmap.md)（完成判据与波次协作的写法）。
 >
@@ -94,18 +94,18 @@ SubD/QuadRemesh、渲染/出图、插件脚本生态、IFC 交换（P3 另立）
 > 进度（2026-11-29）：**M1–M8 核心链路均已落地**。
 > M1a（p169 61/61）、M1b 内核 + M2a 曲线（p170 58/58）、
 > P171 图层（41/41）、M2b 曲线编辑内核（样条/求交/分割/修剪/偏移）、
-> M3 曲面第一批（[p172-surfaces.md](p172-surfaces.md)，42/42）已落地。
-> M2b UI（偏移/修剪/分割/求交）已完成（p174 54/54）；M5a 网格基础已完成（[p175-mesh-foundation.md](p175-mesh-foundation.md)，46 tests）；
-> M4 B-rep 内核（[p178-brep.md](p178-brep.md)）与 M5b 网格文档层（[p179-mesh-document.md](p179-mesh-document.md)）已完成内核/文档层；M4/M5 的 HTTP 路由已完成（[p180-solid-mesh-api.md](p180-solid-mesh-api.md)）；M4 内核+UI（[p181-brep-ui.md](p181-brep-ui.md)）、M5b 网格 UI、M6 3dm 库（[p182-3dm.md](p182-3dm.md)）已完成；M6 3dm（[p182-3dm.md](p182-3dm.md)）、M7 交互（[p184-interaction.md](p184-interaction.md)，79/79）、M8 AI 工具/脚本（[p185-ai-script.md](p185-ai-script.md)，63/63）、M7 CPlane/命令行（[p186-cplane.md](p186-cplane.md)，85/85）已完成。
-> **剩余明确缺口**：M6 的 DWG 3D（无许可库）/3MF；SubD（可选）；控制点阶段 A（[p205-controlpoints-a.md](p205-controlpoints-a.md)，100/100）、剪贴板（[p210-clipboard.md](p210-clipboard.md)，76/76）、镜像/阵列（[p211-mirror-array.md](p211-mirror-array.md)，56/56）、编组/命名视图（[p212-group-views.md](p212-group-views.md)，86/86）已完成；真 NURBS 曲线内核/文档/UI（[p207-nurbs-kernel.md](p207-nurbs-kernel.md)、[p208-nurbs-doc.md](p208-nurbs-doc.md)、[p209-nurbs-ui.md](p209-nurbs-ui.md)，72/72）已完成；曲面控制点受 OCCT 绑定限制。
-> Gumball 第二版（[p195-gumball2.md](p195-gumball2.md)，55/55）、Osnap 全类型（[p197-osnap2.md](p197-osnap2.md)，57/57）、CPlane 三点/命名（[p198-cplane2.md](p198-cplane2.md)，60/60）、命令行第二版（[p199-commandline2.md](p199-commandline2.md)，74/74）、选择过滤器/隐藏隔离/子对象（[p200-selection2.md](p200-selection2.md)，93/93）已完成。
-> M5c 各向同性重网格（[p193-remesh.md](p193-remesh.md)、[p201-remesh-ui.md](p201-remesh-ui.md)）与 M8 AI 工具阶段 1/2/3（[p194-ai-tools-phase1.md](p194-ai-tools-phase1.md) 29、[p202-ai-tools-phase2.md](p202-ai-tools-phase2.md) 43、[p203-ai-tools-phase3.md](p203-ai-tools-phase3.md) 52 工具）与**真实模型端到端**（[p204-ai-e2e.md](p204-ai-e2e.md)，DeepSeek 建线/读回填 13/13）已完成。
-> M3 曲面缝合/按平面修剪（[p191-surface-edit.md](p191-surface-edit.md)、[p192-surface-edit-ui.md](p192-surface-edit-ui.md)，69/69）已完成；
-> S3 按曲线修剪 / Join / Untrim（[p244-surface-trim.md](p244-surface-trim.md)，56/56）已完成；M1–M8 主链路全部收口。
-> S4 高级曲面编辑（[p257-surface-advanced.md](p257-surface-advanced.md)）已落地 OffsetSrf / Shell / Flip / EdgeSrf / Rebuild / 接缝检查；NetworkSrf 由 [p274-network-surface.md](p274-network-surface.md) 原生落地；BlendSrf / FilletSrf / MatchSrf 只登记 native-only 能力契约，未伪造。
-> S5 曲面控制网/分析（[p258-surface-net.md](p258-surface-net.md)）已落地原生控制网（读/显示/极点拖动/SetPole/重建未修剪面）与只读分析（曲率/拔模角/断面/面积体积）；无 sidecar binary 时明确禁用并显示原因，控制网不写文档。
-> M2b 连接/投影已完成（[p190-join-project.md](p190-join-project.md)，43/43）。
-> glTF/GLB（[p187-gltf.md](p187-gltf.md)）、M7 分析/显示（[p188-analysis.md](p188-analysis.md)，77/77）、M8 客户端 AI 工具（[p189-ai-client-tools.md](p189-ai-client-tools.md)，67/67）已完成。
+> M3 曲面第一批（[p172-surfaces.md](archive/deliveries/p172-surfaces.md)，42/42）已落地。
+> M2b UI（偏移/修剪/分割/求交）已完成（p174 54/54）；M5a 网格基础已完成（[p175-mesh-foundation.md](archive/deliveries/p175-mesh-foundation.md)，46 tests）；
+> M4 B-rep 内核（[p178-brep.md](archive/deliveries/p178-brep.md)）与 M5b 网格文档层（[p179-mesh-document.md](archive/deliveries/p179-mesh-document.md)）已完成内核/文档层；M4/M5 的 HTTP 路由已完成（[p180-solid-mesh-api.md](archive/deliveries/p180-solid-mesh-api.md)）；M4 内核+UI（[p181-brep-ui.md](archive/deliveries/p181-brep-ui.md)）、M5b 网格 UI、M6 3dm 库（[p182-3dm.md](archive/deliveries/p182-3dm.md)）已完成；M6 3dm（[p182-3dm.md](archive/deliveries/p182-3dm.md)）、M7 交互（[p184-interaction.md](archive/deliveries/p184-interaction.md)，79/79）、M8 AI 工具/脚本（[p185-ai-script.md](archive/deliveries/p185-ai-script.md)，63/63）、M7 CPlane/命令行（[p186-cplane.md](archive/deliveries/p186-cplane.md)，85/85）已完成。
+> **剩余明确缺口**：M6 的 DWG 3D（无许可库）/3MF；SubD（可选）；控制点阶段 A（[p205-controlpoints-a.md](archive/deliveries/p205-controlpoints-a.md)，100/100）、剪贴板（[p210-clipboard.md](archive/deliveries/p210-clipboard.md)，76/76）、镜像/阵列（[p211-mirror-array.md](archive/deliveries/p211-mirror-array.md)，56/56）、编组/命名视图（[p212-group-views.md](archive/deliveries/p212-group-views.md)，86/86）已完成；真 NURBS 曲线内核/文档/UI（[p207-nurbs-kernel.md](archive/deliveries/p207-nurbs-kernel.md)、[p208-nurbs-doc.md](archive/deliveries/p208-nurbs-doc.md)、[p209-nurbs-ui.md](archive/deliveries/p209-nurbs-ui.md)，72/72）已完成；曲面控制点受 OCCT 绑定限制。
+> Gumball 第二版（[p195-gumball2.md](archive/deliveries/p195-gumball2.md)，55/55）、Osnap 全类型（[p197-osnap2.md](archive/deliveries/p197-osnap2.md)，57/57）、CPlane 三点/命名（[p198-cplane2.md](archive/deliveries/p198-cplane2.md)，60/60）、命令行第二版（[p199-commandline2.md](archive/deliveries/p199-commandline2.md)，74/74）、选择过滤器/隐藏隔离/子对象（[p200-selection2.md](archive/deliveries/p200-selection2.md)，93/93）已完成。
+> M5c 各向同性重网格（[p193-remesh.md](archive/deliveries/p193-remesh.md)、[p201-remesh-ui.md](archive/deliveries/p201-remesh-ui.md)）与 M8 AI 工具阶段 1/2/3（[p194-ai-tools-phase1.md](archive/deliveries/p194-ai-tools-phase1.md) 29、[p202-ai-tools-phase2.md](archive/deliveries/p202-ai-tools-phase2.md) 43、[p203-ai-tools-phase3.md](archive/deliveries/p203-ai-tools-phase3.md) 52 工具）与**真实模型端到端**（[p204-ai-e2e.md](archive/deliveries/p204-ai-e2e.md)，DeepSeek 建线/读回填 13/13）已完成。
+> M3 曲面缝合/按平面修剪（[p191-surface-edit.md](archive/deliveries/p191-surface-edit.md)、[p192-surface-edit-ui.md](archive/deliveries/p192-surface-edit-ui.md)，69/69）已完成；
+> S3 按曲线修剪 / Join / Untrim（[p244-surface-trim.md](archive/deliveries/p244-surface-trim.md)，56/56）已完成；M1–M8 主链路全部收口。
+> S4 高级曲面编辑（[p257-surface-advanced.md](archive/deliveries/p257-surface-advanced.md)）已落地 OffsetSrf / Shell / Flip / EdgeSrf / Rebuild / 接缝检查；NetworkSrf 由 [p274-network-surface.md](archive/deliveries/p274-network-surface.md) 原生落地；BlendSrf / FilletSrf / MatchSrf 只登记 native-only 能力契约，未伪造。
+> S5 曲面控制网/分析（[p258-surface-net.md](archive/deliveries/p258-surface-net.md)）已落地原生控制网（读/显示/极点拖动/SetPole/重建未修剪面）与只读分析（曲率/拔模角/断面/面积体积）；无 sidecar binary 时明确禁用并显示原因，控制网不写文档。
+> M2b 连接/投影已完成（[p190-join-project.md](archive/deliveries/p190-join-project.md)，43/43）。
+> glTF/GLB（[p187-gltf.md](archive/deliveries/p187-gltf.md)）、M7 分析/显示（[p188-analysis.md](archive/deliveries/p188-analysis.md)，77/77）、M8 客户端 AI 工具（[p189-ai-client-tools.md](archive/deliveries/p189-ai-client-tools.md)，67/67）已完成。
 
 ```
 M1 底座 ──┬─ M2 曲线 ── M3 曲面 ── M4 B-rep
@@ -350,7 +350,7 @@ M4 的圆角/抽壳依赖 M3 的曲面；M5/M6 与 M2–M4 文件不重叠，可
 - 复用：结构侧的文档/事务/撤销（`bio-struct-model` 的 store 与快照思路）、
   CAD2D 的捕捉/夹点/框选实现、cad3d 的视口/会话/命令表。
 - 文档：每个里程碑新增 `docs/pXXX-*.md` + `docs/ui-mockups/real/pXXX-acceptance.mjs`；
-  [p8.1](p8.1-arch-scheme-profile.md) 的“后续”改为指向本路线图；
+  [p8.1](archive/deliveries/p8.1-arch-scheme-profile.md) 的“后续”改为指向本路线图；
   [ARCHITECTURE.md §8](ARCHITECTURE.md) 增加一行“三维几何对象层（规划中）”链接。
 - P168 先行：现有实体的 AI 工具面可独立做，不依赖 M1，也不改变本路线图顺序。
 

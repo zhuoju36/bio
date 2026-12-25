@@ -68,7 +68,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'n
 
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
-import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import type { DocumentRegistries, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
 import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
@@ -109,6 +109,8 @@ export interface StructProjectToolDeps {
   readonly session: () => DocumentSession
   /** 工作区根解析器（磁盘项目 id → 根 + 相对路径）。 */
   readonly projects: () => WorkspaceProjectResolver | undefined
+  /** 宿主文档校验注册表（B-05 / ADR-0079 A-18）。 */
+  readonly registries?: () => DocumentRegistries | undefined
   /**
    * 工作区**根注册表**（新建项目要按根 id 解析出真实目录）。
    *
@@ -683,6 +685,7 @@ function openProjectTool(deps: StructProjectToolDeps): ToolDescriptor {
           opened: (document) =>
             session.recordOpen(previous, document, canonicalId, { clear: true }),
         },
+        deps.registries?.(),
       )
       if (!attempt.ok) {
         const issues = attempt.issues

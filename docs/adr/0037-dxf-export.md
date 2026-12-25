@@ -254,4 +254,4 @@ LINE / LWPOLYLINE 当线段，3DFACE 只会进 `skipped`；导出一旦写 3DFAC
   （命令注册 9 条、payload / 下载 / 无对话框）；
 - 真机验收：`docs/ui-mockups/real/p117-acceptance.mjs`（**109/109 PASS**，
   截图 p117-01…05，日志 `p117-verify-log.txt`）；
-- 交付说明：[P6.4 DXF 导出交付](../p6.4-dxf-export-delivery.md)。
+- 交付说明：[P6.4 DXF 导出交付](../archive/deliveries/p6.4-dxf-export-delivery.md)。

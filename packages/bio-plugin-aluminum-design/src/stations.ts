@@ -45,6 +45,7 @@
 import type {
   AnalysisModel,
   ProjectDocumentV8,
+  SpanLoadIndex,
 } from '@building-in-one/bio-struct-analysis'
 import { combinationFrameSpanLoad } from '@building-in-one/bio-struct-analysis'
 
@@ -318,8 +319,9 @@ export function combinationLineLoads(
   model: Pick<AnalysisModel, 'cases'>,
   elementId: number,
   combinationName: string,
+  index?: SpanLoadIndex,
 ): CombinationLoadResult {
-  return combinationFrameSpanLoad(document, model, elementId, combinationName)
+  return combinationFrameSpanLoad(document, model, elementId, combinationName, index)
 }
 
 /** 采样失败：可操作原因。 */

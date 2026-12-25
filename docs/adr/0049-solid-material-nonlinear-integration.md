@@ -196,6 +196,6 @@ IR 校验再按**单元类型 × 分析类型**判一次（手写 IR 绕过派�
 
 - [ADR-0030](0030-solid-elements.md)：P5.1 实体（hex8 / tet4）契约与能力边界
 - [ADR-0040](0040-solid-p5.2-integration.md)：P5.2 几何非线性实体 / 面压力 / 温度 / MPC
-- [P5.2b 交付说明](../p5.2b-material-nonlinear-delivery.md)
+- [P5.2b 交付说明](../archive/deliveries/p5.2b-material-nonlinear-delivery.md)
 - BiO 侧实体能力清单：[docs/solid-elements.md](../solid-elements.md)
 - 内核文档：`femrs/docs/solid-elements.md` §9（J2 本构与基准）

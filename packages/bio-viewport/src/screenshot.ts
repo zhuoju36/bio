@@ -229,20 +229,26 @@ async function rasterizeSvg(
   width: number,
   height: number,
 ): Promise<HTMLCanvasElement> {
-  const image = new Image()
+  const ImageCtor = (window as Window & typeof globalThis).Image ?? Image
+  const image = new ImageCtor()
   const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`
-  await new Promise<void>((resolve, reject) => {
-    image.onload = () => resolve()
-    image.onerror = () => reject(new Error('视口叠加层无法栅格化。'))
-    image.src = url
-  })
-  const out = doc.createElement('canvas')
-  out.width = width
-  out.height = height
-  const context = out.getContext('2d')
-  if (context === null) throw new Error('浏览器没有可用的 2D 画布上下文。')
-  context.drawImage(image, 0, 0, width, height)
-  return out
+  try {
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve()
+      image.onerror = () => reject(new Error('视口叠加层无法栅格化。'))
+      image.src = url
+    })
+    const out = doc.createElement('canvas')
+    out.width = width
+    out.height = height
+    const context = out.getContext('2d')
+    if (context === null) throw new Error('浏览器没有可用的 2D 画布上下文。')
+    context.drawImage(image, 0, 0, width, height)
+    return out
+  } finally {
+    image.onload = null
+    image.onerror = null
+  }
 }
 
 /**
@@ -322,8 +328,13 @@ export async function captureViewportScreenshot(
     svg.appendChild(foreign)
     const svgText = new XMLSerializer().serializeToString(svg)
     const raster = await rasterizeSvg(doc, window, svgText, width, height)
-    const blob = await blobFromCanvas(raster, window)
-    return { blob, filename, width, height, includedOverlays: true }
+    try {
+      const blob = await blobFromCanvas(raster, window)
+      return { blob, filename, width, height, includedOverlays: true }
+    } finally {
+      raster.width = 0
+      raster.height = 0
+    }
   } catch (error) {
     mainError = error
     // 降级不能把错误吞掉：若画布也读不出（WebGL 被清空/污染），finally 抛主错误。

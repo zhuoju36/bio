@@ -172,6 +172,6 @@ P7.5 / P7.9 给了移动、旋转与节点移动，但**不能"再放一份相�
 ## 关联
 
 - 设计：[geometry-transform-design.md](../architecture/geometry-transform-design.md) §10、§12
-- 交付说明：[docs/p7.10-copy-array-delivery.md](../p7.10-copy-array-delivery.md)
+- 交付说明：[docs/p7.10-copy-array-delivery.md](../archive/deliveries/p7.10-copy-array-delivery.md)
 - 验收：`docs/ui-mockups/real/p132-acceptance.mjs`（复制 / 阵列真机）
 - AI 手册：`docs/ai-tools/geometry-move.md` §6–§7

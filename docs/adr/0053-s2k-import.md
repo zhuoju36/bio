@@ -7,7 +7,7 @@
   [ADR-0045](0045-frame-surface-sections-split.md)（框架 / 面截面两个集合、共享 id 空间）、
   [ADR-0031](0031-dxf-import.md)（DXF 导入的"预览 / 应用两阶段 + 写入前校验候选文档"范式）、
   [ADR-0035](0035-generic-explicit-groups.md)（通用显式编组：成员挂对象侧）
-- 设计：[docs/p7.17-sap2000-s2k-import.md](../p7.17-sap2000-s2k-import.md)
+- 设计：[docs/p7.17-sap2000-s2k-import.md](../archive/deliveries/p7.17-sap2000-s2k-import.md)
 - 交付：`examples/bio-demo-web/src/s2k-import.ts`（解析 / 映射 / 请求）、
   `examples/bio-demo-web/server.ts`（`POST /api/struct/import-s2k`）、
   `packages/bio-plugin-struct-workbench/client/s2k-import-dialog.js` + `file-commands.js`（文件页命令与对话框）、

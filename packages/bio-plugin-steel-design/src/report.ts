@@ -9,7 +9,11 @@
  * 导出逐字一致）。单位只在导出这一层换算，结果数据本身仍是 SI。
  */
 
+import { isOutOfDomainDc } from './design.ts'
 import type { SteelDesignResult, SteelMemberResult } from './types.ts'
+
+/** 逐站明细表的导出行数上限（防超大模型 allowLarge 导出 OOM；构件级控制项表不受此限）。 */
+export const STEEL_REPORT_MAX_STATION_ROWS = 20_000
 
 /** 报告格式。 */
 export type ReportFormat = 'csv' | 'markdown' | 'html'
@@ -63,6 +67,10 @@ function number(value: number, digits = 4): string {
   return Number.isFinite(value) ? value.toFixed(digits) : 'NaN'
 }
 
+function dcText(value: number, digits = 4): string {
+  return isOutOfDomainDc(value) ? '越界' : number(value, digits)
+}
+
 function engineering(value: number, digits = 3): string {
   return Number.isFinite(value) ? value.toFixed(digits) : 'NaN'
 }
@@ -84,22 +92,37 @@ interface Row {
   readonly gammaRE: number
 }
 
-function rowsOf(result: SteelDesignResult): readonly Row[] {
+interface RowsSlice {
+  readonly rows: readonly Row[]
+  readonly totalRows: number
+  readonly truncated: boolean
+}
+
+function rowsOf(result: SteelDesignResult, maxRows = STEEL_REPORT_MAX_STATION_ROWS): RowsSlice {
   const rows: Row[] = []
+  let totalRows = 0
   for (const member of result.members) {
     for (const station of member.stations) {
       for (const combination of station.combinations) {
-        // 紧凑结果（B-13）只带控制判据摘要；完整结果仍从 checks 求控制项。
+        totalRows += 1
+        if (rows.length >= maxRows) continue
+        // 紧凑结果（B-13）只带控制判据摘要；完整结果仍从 checks 求控制项（优先域内有限 D/C）。
         const governing =
           combination.governingCheck ?? (() => {
             let best: (typeof combination.checks)[number] | null = null
+            let fallback: (typeof combination.checks)[number] | null = null
             for (const check of combination.checks) {
               if (check.dc === null || !Number.isFinite(check.dc)) continue
+              if (check.outOfDomain === true || isOutOfDomainDc(check.dc)) {
+                if (fallback === null) fallback = check
+                continue
+              }
               if (best === null || check.dc > (best.dc ?? -Infinity)) best = check
             }
-            return best === null
+            const chosen = best ?? fallback
+            return chosen === null
               ? null
-              : { id: best.id, provision: best.provision, status: best.status, dc: best.dc }
+              : { id: chosen.id, provision: chosen.provision, status: chosen.status, dc: chosen.dc }
           })()
         rows.push({
           member,
@@ -119,7 +142,7 @@ function rowsOf(result: SteelDesignResult): readonly Row[] {
       }
     }
   }
-  return rows
+  return { rows, totalRows, truncated: totalRows > rows.length }
 }
 
 function csvCell(value: string | number | null): string {
@@ -148,7 +171,8 @@ function csvOf(result: SteelDesignResult, units: ReportUnits): string {
     'γRE',
   ]
   const lines = [header.map(csvCell).join(',')]
-  for (const row of rowsOf(result)) {
+  const slice = rowsOf(result)
+  for (const row of slice.rows) {
     lines.push(
       [
         row.member.memberId,
@@ -161,7 +185,7 @@ function csvOf(result: SteelDesignResult, units: ReportUnits): string {
         number(row.N * unitFactors(units).force, 2),
         number(row.Mx * unitFactors(units).moment, 3),
         number(row.My * unitFactors(units).moment, 3),
-        row.dc === null ? '' : number(row.dc, 4),
+        row.dc === null ? '' : dcText(row.dc, 4),
         row.checkId,
         row.provision,
         row.status,
@@ -170,6 +194,13 @@ function csvOf(result: SteelDesignResult, units: ReportUnits): string {
       ]
         .map(csvCell)
         .join(','),
+    )
+  }
+  if (slice.truncated) {
+    lines.push(
+      csvCell(
+        `注：逐站明细共 ${slice.totalRows} 行，为防止超大报告内存溢出已截断至前 ${slice.rows.length} 行；请按设计组/组合分批导出。`,
+      ),
     )
   }
   // 汇总行（放在末尾，便于 Excel 里筛选后仍能看到总览）。
@@ -208,7 +239,7 @@ function csvOf(result: SteelDesignResult, units: ReportUnits): string {
       result.summary.failCount,
       result.summary.skipCount,
       result.summary.outOfDomainCount,
-      result.summary.maxDc === null ? '' : number(result.summary.maxDc, 4),
+      result.summary.maxDc === null ? '' : dcText(result.summary.maxDc, 4),
       result.summary.maxDcMemberId ?? '',
       result.summary.maxDcCombination ?? '',
     ]
@@ -242,7 +273,7 @@ function markdownOf(result: SteelDesignResult, units: ReportUnits): string {
   lines.push(`| 判据条数 | ${result.summary.checkCount} |`)
   lines.push(`| 通过 / 失败 / 跳过 | ${result.summary.passCount} / ${result.summary.failCount} / ${result.summary.skipCount} |`)
   lines.push(
-    `| 最大 D/C | ${result.summary.maxDc === null ? '—' : number(result.summary.maxDc, 4)}` +
+    `| 最大 D/C | ${result.summary.maxDc === null ? '—' : dcText(result.summary.maxDc, 4)}` +
       `${result.summary.maxDcMemberId === null ? '' : `（构件 ${result.summary.maxDcMemberId}，组合 ${result.summary.maxDcCombination ?? '—'}）`} |`,
   )
   lines.push('')
@@ -260,7 +291,7 @@ function markdownOf(result: SteelDesignResult, units: ReportUnits): string {
     const g = member.governing
     lines.push(
       `| ${member.memberId} ${member.name} | ${member.sectionLabel} | ${member.grade} | ${number(g.station * unitFactors(units).length, 3)} | ` +
-        `${g.combination} | ${g.checkLabel} (\`${g.checkId}\`) | ${g.provision} | ${number(g.dc, 4)} |`,
+        `${g.combination} | ${g.checkLabel} (\`${g.checkId}\`) | ${g.provision} | ${dcText(g.dc, 4)} |`,
     )
   }
   lines.push('')
@@ -287,13 +318,20 @@ function markdownOf(result: SteelDesignResult, units: ReportUnits): string {
       `Mx(${unitLabels(units).moment}) | My(${unitLabels(units).moment}) | D/C | 控制判据 | 条文 | 状态 |`,
   )
   lines.push('|---|---|---|---|---|---|---|---|---|---|')
-  for (const row of rowsOf(result)) {
+  const slice = rowsOf(result)
+  for (const row of slice.rows) {
     lines.push(
       `| ${row.member.memberId} | ${number(row.station * unitFactors(units).length, 3)} | ${row.combination} | ` +
         `${number(row.N * unitFactors(units).force, 2)} | ` +
         `${number(row.Mx * unitFactors(units).moment, 3)} | ${number(row.My * unitFactors(units).moment, 3)} | ` +
-        `${row.dc === null ? '—' : number(row.dc, 4)} | ` +
+        `${row.dc === null ? '—' : dcText(row.dc, 4)} | ` +
         `${row.checkId ?? '—'} | ${row.provision ?? '—'} | ${row.status} |`,
+    )
+  }
+  if (slice.truncated) {
+    lines.push('')
+    lines.push(
+      `> 注：逐站明细共 ${slice.totalRows} 行，为防止超大报告内存溢出已截断至前 ${slice.rows.length} 行；请按设计组或组合分批导出完整明细。`,
     )
   }
   lines.push('')
@@ -313,7 +351,7 @@ function escapeHtml(text: string): string {
 }
 
 function htmlOf(result: SteelDesignResult, units: ReportUnits): string {
-  const rows = rowsOf(result)
+  const slice = rowsOf(result)
   const memberRows = result.members
     .map((member) => {
       const g = member.governing
@@ -322,11 +360,11 @@ function htmlOf(result: SteelDesignResult, units: ReportUnits): string {
         `<td>${member.grade}</td><td>${member.sectionClass}</td><td>${number(member.lambdaX, 1)} / ${number(member.lambdaY, 1)}</td>` +
         `<td>${g === null ? '—' : number(g.station * unitFactors(units).length, 3)}</td><td>${g === null ? '—' : escapeHtml(g.combination)}</td>` +
         `<td>${g === null ? '—' : escapeHtml(g.checkLabel)}</td><td>${g === null ? '—' : escapeHtml(g.provision)}</td>` +
-        `<td class="${g !== null && g.dc > 1 ? 'fail' : 'ok'}">${g === null ? '—' : number(g.dc, 4)}</td></tr>`
+        `<td class="${g !== null && g.status === 'fail' ? 'fail' : 'ok'}">${g === null ? '—' : dcText(g.dc, 4)}</td></tr>`
       )
     })
     .join('\n')
-  const stationRows = rows
+  const stationRows = slice.rows
     .map(
       (row) =>
         `<tr class="${row.status === 'fail' ? 'fail' : row.status === 'skipped' ? 'skip' : ''}">` +
@@ -335,10 +373,13 @@ function htmlOf(result: SteelDesignResult, units: ReportUnits): string {
         `<td>${number(row.N * unitFactors(units).force, 2)}</td>` +
         `<td>${number(row.Mx * unitFactors(units).moment, 3)}</td>` +
         `<td>${number(row.My * unitFactors(units).moment, 3)}</td>` +
-        `<td>${row.dc === null ? '—' : number(row.dc, 4)}</td><td>${row.checkId ?? '—'}</td><td>${row.provision ?? '—'}</td>` +
+        `<td>${row.dc === null ? '—' : dcText(row.dc, 4)}</td><td>${row.checkId ?? '—'}</td><td>${row.provision ?? '—'}</td>` +
         `<td>${row.status}</td></tr>`,
     )
     .join('\n')
+  const truncationNotice = slice.truncated
+    ? `<p class="meta">注：逐站明细共 ${slice.totalRows} 行，为防止超大报告内存溢出已截断至前 ${slice.rows.length} 行；请按设计组或组合分批导出完整明细。</p>`
+    : ''
   const skipped = result.skippedMembers
     .map((entry) => `<li>构件 ${entry.memberId} ${escapeHtml(entry.name)}：${escapeHtml(entry.reason)}</li>`)
     .join('\n')
@@ -369,7 +410,7 @@ function htmlOf(result: SteelDesignResult, units: ReportUnits): string {
 <table><tbody>
 <tr><th>构件数</th><td>${result.summary.memberCount}</td><th>站数</th><td>${result.summary.stationCount}</td></tr>
 <tr><th>组合数</th><td>${result.summary.combinationCount}</td><th>判据条数</th><td>${result.summary.checkCount}</td></tr>
-<tr><th>构件级通过 / 失败（分母=已检 ${result.summary.checkedMemberCount} 根）</th><td>${result.summary.passedMemberCount} / ${result.summary.failedMemberCount}（未检 ${Math.max(0, result.summary.memberCount - result.summary.checkedMemberCount)} 根）</td><th>最大 D/C</th><td>${result.summary.maxDc === null ? '—' : number(result.summary.maxDc, 4)}${result.summary.maxDcMemberId === null ? '' : `（构件 ${result.summary.maxDcMemberId}，组合 ${escapeHtml(result.summary.maxDcCombination ?? '—')}）`}</td></tr>
+<tr><th>构件级通过 / 失败（分母=已检 ${result.summary.checkedMemberCount} 根）</th><td>${result.summary.passedMemberCount} / ${result.summary.failedMemberCount}（未检 ${Math.max(0, result.summary.memberCount - result.summary.checkedMemberCount)} 根）</td><th>最大 D/C</th><td>${result.summary.maxDc === null ? '—' : dcText(result.summary.maxDc, 4)}${result.summary.maxDcMemberId === null ? '' : `（构件 ${result.summary.maxDcMemberId}，组合 ${escapeHtml(result.summary.maxDcCombination ?? '—')}）`}</td></tr>
 <tr><th>判据级通过 / 失败 / 跳过</th><td>${result.summary.passCount} / ${result.summary.failCount} / ${result.summary.skipCount}</td><th>越界判据条数</th><td>${result.summary.outOfDomainCount}</td></tr>
 </tbody></table>
 <h2>控制项（每根构件）</h2>
@@ -382,6 +423,7 @@ ${skipped === '' ? '' : `<h2>整根跳过的构件</h2><ul>${skipped}</ul>`}
 <table><thead><tr><th>构件</th><th>站(${unitLabels(units).length})</th><th>组合</th><th>N(${unitLabels(units).force})</th><th>Mx(${unitLabels(units).moment})</th><th>My(${unitLabels(units).moment})</th><th>D/C</th><th>控制判据</th><th>条文</th><th>状态</th></tr></thead><tbody>
 ${stationRows}
 </tbody></table>
+${truncationNotice}
 <h2>依据与限制（原样保留）</h2><ul>${notes}</ul>
 </div></body></html>
 `

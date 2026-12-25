@@ -338,3 +338,46 @@ test('A3 与标签/长度格式化', () => {
   assert.equal(layerLabel(26), 'AA')
   assert.equal(DEFAULT_DRAWING_NO, 'S-COMP-01')
 })
+
+test('ADR-0079 A-03：v8 标准截面字段（flangeWidth / outer / legA / legB）外轮廓尺寸准确', () => {
+  const document = {
+    name: '钢截面测试',
+    units: { length: 'm' },
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [10, 0, 0] },
+      { id: 3, coords: [0, 5, 0] },
+      { id: 4, coords: [10, 5, 0] },
+      { id: 5, coords: [0, 10, 0] },
+      { id: 6, coords: [10, 10, 0] },
+      { id: 7, coords: [0, 15, 0] },
+      { id: 8, coords: [10, 15, 0] },
+    ],
+    frameSections: [
+      { id: 'sec-i', name: 'H600x250', family: 'frame', kind: 'uniform', parts: [{ shape: 'I', height: 0.6, flangeWidth: 0.25 }] },
+      { id: 'sec-p', name: 'P1000', family: 'frame', kind: 'uniform', parts: [{ shape: 'circle-tube', outer: 1.0 }] },
+      { id: 'sec-b', name: 'B400x300', family: 'frame', kind: 'uniform', parts: [{ shape: 'rect-tube', outer: 0.3, height: 0.4 }] },
+      { id: 'sec-l', name: 'L200x120', family: 'frame', kind: 'uniform', parts: [{ shape: 'angle', legA: 0.2, legB: 0.12 }] },
+    ],
+    members: [
+      { id: 101, kind: 'frame', joints: [1, 2], sectionId: 'sec-i', groupIds: [1] },
+      { id: 102, kind: 'frame', joints: [3, 4], sectionId: 'sec-p', groupIds: [1] },
+      { id: 103, kind: 'frame', joints: [5, 6], sectionId: 'sec-b', groupIds: [1] },
+      { id: 104, kind: 'frame', joints: [7, 8], sectionId: 'sec-l', groupIds: [1] },
+    ],
+    groups: [{ id: 1, kind: 'group', name: '钢梁', membership: 'explicit' }],
+  }
+  const result = buildSystemComposition({
+    document,
+    groupOrder: [1],
+    expression: 'outline',
+    date: '2026-12-25',
+  })
+  assert.equal(result.ok, true)
+  const fallback = new Map(result.stats.fallbackSections.map((entry) => [entry.name, entry.reason]))
+  // H600x250 / P1000 / L200x120 不应落入 missing-width 或 missing-size，B400x300 为 rect-tube 不算 fallback
+  assert.equal(fallback.get('H600x250'), 'non-box')
+  assert.equal(fallback.get('P1000'), 'non-box')
+  assert.equal(fallback.has('B400x300'), false)
+  assert.equal(fallback.get('L200x120'), 'non-box')
+})

@@ -4,7 +4,7 @@
 > 本机 16 核）。K3 已在其上接出**完整 `SolidKernel` 核心**（body 构造/布尔/
 > 变换/网格/查询/BREP·STL IO/dispose）以及控制网/未修剪面，见
 > [native-occt-k3.md](native-occt-k3.md) 与
-> [p263-native-solid-kernel.md](p263-native-solid-kernel.md)；本页写清 sidecar
+> [p263-native-solid-kernel.md](archive/deliveries/p263-native-solid-kernel.md)；本页写清 sidecar
 > 交付了什么、怎么复现、协议是什么、许可边界在哪。
 
 - 代码：`native/occt-sidecar/**`（C++ sidecar）+
@@ -132,13 +132,13 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 | `readSurfaceControlNet` | `{sessionId, surfaceId}` | `controlNet` |
 | `setSurfacePole` | `{sessionId, surfaceId, u, v, point}` | 重建后的 `controlNet` |
 | `rebuildFace` | `{sessionId, surfaceId, tolerance?, deflection?}` | 网格化结果 + `faceId` |
-| `meshToBrep` | `{sessionId, mesh:{positions,indices}, mergeCoplanar?, tolerance?, deflection?}` | 多面 B-Rep 快照（P262，见 [p262-mesh-to-nurbs.md](p262-mesh-to-nurbs.md)） |
-| `filletBrepEdges` | `{sessionId, bytesBase64, radius, edgeIndices?/edgeSelectors?/selectAll?, deflection?}` | 新 BRep 快照（P269，见 [p269-polysurface-fillet.md](p269-polysurface-fillet.md)） |
-| `untrimBrepFace` | `{sessionId, bytesBase64, faceId, tolerance?, deflection?}` | 新 BRep 快照 + 目标面号/自然 UV 界/壳开闭（P307，见 [p307-face-untrim.md](p307-face-untrim.md)） |
-| `blendBrepEdges` | `{sessionId, bytesBase64, continuity:'G1'\|'G2', radius\|radiusLaw, edgeIndices?/edgeSelectors?/selectAll?, angularTolerance?, deflection?}` | 边混接新 BRep 快照（P305，见 [p305-blend.md](p305-blend.md)） |
-| `blendBrepSurfaces` | `{sessionId, bytesBase64, continuity:'G0'\|'G1', output:'shell'\|'face', edgeIndices?/edgeSelectors?（恰好 2 条）, tolerance?, deflection?}` | 面混接快照（P305，见 [p305-blend.md](p305-blend.md)） |
-| `networkSurface` | `{sessionId, curves[2..4][points], uCount?, tolerance?, deflection?}` | B 样条面 BRep 快照（P274，见 [p274-network-surface.md](p274-network-surface.md)） |
-| `matchSurface` | `{sessionId, source, target, sourceSide, targetSide, continuity, samples?, deflection?}` | 匹配后的极点/快照/实测偏差（P306，见 [p306-match-srf.md](p306-match-srf.md)） |
+| `meshToBrep` | `{sessionId, mesh:{positions,indices}, mergeCoplanar?, tolerance?, deflection?}` | 多面 B-Rep 快照（P262，见 [p262-mesh-to-nurbs.md](archive/deliveries/p262-mesh-to-nurbs.md)） |
+| `filletBrepEdges` | `{sessionId, bytesBase64, radius, edgeIndices?/edgeSelectors?/selectAll?, deflection?}` | 新 BRep 快照（P269，见 [p269-polysurface-fillet.md](archive/deliveries/p269-polysurface-fillet.md)） |
+| `untrimBrepFace` | `{sessionId, bytesBase64, faceId, tolerance?, deflection?}` | 新 BRep 快照 + 目标面号/自然 UV 界/壳开闭（P307，见 [p307-face-untrim.md](archive/deliveries/p307-face-untrim.md)） |
+| `blendBrepEdges` | `{sessionId, bytesBase64, continuity:'G1'\|'G2', radius\|radiusLaw, edgeIndices?/edgeSelectors?/selectAll?, angularTolerance?, deflection?}` | 边混接新 BRep 快照（P305，见 [p305-blend.md](archive/deliveries/p305-blend.md)） |
+| `blendBrepSurfaces` | `{sessionId, bytesBase64, continuity:'G0'\|'G1', output:'shell'\|'face', edgeIndices?/edgeSelectors?（恰好 2 条）, tolerance?, deflection?}` | 面混接快照（P305，见 [p305-blend.md](archive/deliveries/p305-blend.md)） |
+| `networkSurface` | `{sessionId, curves[2..4][points], uCount?, tolerance?, deflection?}` | B 样条面 BRep 快照（P274，见 [p274-network-surface.md](archive/deliveries/p274-network-surface.md)） |
+| `matchSurface` | `{sessionId, source, target, sourceSide, targetSide, continuity, samples?, deflection?}` | 匹配后的极点/快照/实测偏差（P306，见 [p306-match-srf.md](archive/deliveries/p306-match-srf.md)） |
 | `createBody` | `{sessionId, kind, size, position?}` | `{bodyId, faceCount, mass}`（K3） |
 | `booleanBody` | `{sessionId, op, a, b}` | `{bodyId, faceCount, mass}`（K3） |
 | `transformBody` | `{sessionId, bodyId, translate?, rotate?, scale?}` | `{bodyId, faceCount, mass}`（K3） |
@@ -385,7 +385,7 @@ await client.close()
   按 64 Mi 单行反推为 900,000（`exportBody.maxTriangles` 只能更低）；
 - 已知限制：`deflection` 没有下限，极小值会在三角数检查之前让 BRepMesh 先
   消耗大量内存；客户端默认不传 `deflection`。见
-  [p322-io-resource-limits.md](p322-io-resource-limits.md) §4。
+  [p322-io-resource-limits.md](archive/deliveries/p322-io-resource-limits.md) §4。
 - K2 不解析 STEP/IGES/STL 等外部文件（没有文件解析攻击面）；
 - 进程以非 root 用户运行（Dockerfile），崩溃由父进程隔离/重启。
 

@@ -66,6 +66,30 @@ export interface CombinationSpanLoadResult {
   readonly failure?: string
 }
 
+interface IndexedElementLoadEntry {
+  readonly index: number
+  readonly raw: Readonly<Record<string, unknown>>
+}
+
+interface IndexedCaseLoads {
+  readonly raw: Readonly<Record<string, unknown>>
+  readonly invalidError?: string
+  readonly byElement: ReadonlyMap<number, readonly IndexedElementLoadEntry[]>
+}
+
+/**
+ * 跨间分布荷载 $O(1)$ 查询索引（ADR-0079 A-21）。
+ *
+ * 设计插件在构件 × 组合 × 单元循环外构建一次并复用，避免每次调用线性扫描
+ * 整张 `document.loadCombinations`、`model.cases` 与 `loadCase.elementLoads`
+ * 带来的 $O(E^2 \cdot C)$ 性能瓶颈。
+ */
+export interface SpanLoadIndex {
+  readonly casesValid: boolean
+  readonly combinationByName: ReadonlyMap<string, ProjectDocumentV8['loadCombinations'][number]>
+  readonly caseByName: ReadonlyMap<string, IndexedCaseLoads>
+}
+
 const COMPONENT_COUNT = FRAME3D_LOAD_COMPONENTS.length
 const AXIAL_COMPONENT = 0
 const TRANSVERSE_V_COMPONENT = 1
@@ -87,6 +111,77 @@ function findCase(
   return undefined
 }
 
+function indexCaseElementLoads(
+  caseName: string,
+  loadCase: Readonly<Record<string, unknown>>,
+): IndexedCaseLoads {
+  const byElement = new Map<number, IndexedElementLoadEntry[]>()
+  const rawLoads: unknown = loadCase['elementLoads']
+  if (rawLoads === undefined) {
+    return { raw: loadCase, byElement }
+  }
+  if (!Array.isArray(rawLoads)) {
+    return {
+      raw: loadCase,
+      invalidError: `工况 ${JSON.stringify(caseName)} 的 elementLoads 不是数组（${String(rawLoads)}）：无法读取单元分布荷载。`,
+      byElement,
+    }
+  }
+  for (const [index, rawLoad] of rawLoads.entries()) {
+    const label = `工况 ${JSON.stringify(caseName)} 的 elementLoads[${index}]`
+    if (!isRecord(rawLoad)) {
+      return {
+        raw: loadCase,
+        invalidError: `${label} 不是对象（${String(rawLoad)}）：无法读取单元分布荷载。`,
+        byElement,
+      }
+    }
+    const element = rawLoad['element']
+    if (typeof element !== 'number' || !Number.isInteger(element)) {
+      return {
+        raw: loadCase,
+        invalidError: `${label} 的 element=${String(element)} 不是整数单元 id。`,
+        byElement,
+      }
+    }
+    let list = byElement.get(element)
+    if (list === undefined) {
+      list = []
+      byElement.set(element, list)
+    }
+    list.push({ index, raw: rawLoad })
+  }
+  return { raw: loadCase, byElement }
+}
+
+/**
+ * 为一次批量设计验算预构建 `combinationName` 与 `(caseName, elementId)` 的 $O(1)$ 查找表。
+ */
+export function createSpanLoadIndex(
+  document: Pick<ProjectDocumentV8, 'loadCombinations'>,
+  model: Pick<AnalysisModel, 'cases'>,
+): SpanLoadIndex {
+  const combinationByName = new Map<string, ProjectDocumentV8['loadCombinations'][number]>()
+  if (Array.isArray(document.loadCombinations)) {
+    for (const candidate of document.loadCombinations) {
+      if (typeof candidate?.name === 'string' && !combinationByName.has(candidate.name)) {
+        combinationByName.set(candidate.name, candidate)
+      }
+    }
+  }
+  const casesValid = Array.isArray(model.cases)
+  const caseByName = new Map<string, IndexedCaseLoads>()
+  if (casesValid) {
+    for (const candidate of model.cases as readonly unknown[]) {
+      if (!isRecord(candidate)) continue
+      const name = candidate['name']
+      if (typeof name !== 'string' || caseByName.has(name)) continue
+      caseByName.set(name, indexCaseElementLoads(name, candidate))
+    }
+  }
+  return { casesValid, combinationByName, caseByName }
+}
+
 /**
  * 求某 `linear-add` 组合作用在某框架单元上的局部跨间荷载。
  *
@@ -94,20 +189,23 @@ function findCase(
  * @param model    派生后的分析模型，提供各工况真正施加的 `elementLoads`。
  * @param elementId 目标框架单元（必须是当前构件的一个分段单元）。
  * @param combinationName 组合名。
+ * @param index    可选预构建索引（来自 {@link createSpanLoadIndex}），将单次查询降至 $O(1)$。
  */
 export function combinationFrameSpanLoad(
   document: Pick<ProjectDocumentV8, 'loadCombinations'>,
   model: Pick<AnalysisModel, 'cases'>,
   elementId: number,
   combinationName: string,
+  index?: SpanLoadIndex,
 ): CombinationSpanLoadResult {
   const warnings: string[] = []
   const empty = emptyFrameSpanLoad()
   const fail = (reason: string): CombinationSpanLoadResult => ({ load: empty, warnings, failure: reason })
 
-  const combination = document.loadCombinations.find(
-    (candidate) => candidate.name === combinationName,
-  )
+  const combination =
+    index !== undefined
+      ? index.combinationByName.get(combinationName)
+      : document.loadCombinations.find((candidate) => candidate.name === combinationName)
   if (combination === undefined) {
     return {
       load: empty,
@@ -141,7 +239,8 @@ export function combinationFrameSpanLoad(
     )
   }
   const factors = Object.entries(rawFactors)
-  if (factors.length > 0 && !Array.isArray(model.cases)) {
+  const casesValid = index !== undefined ? index.casesValid : Array.isArray(model.cases)
+  if (factors.length > 0 && !casesValid) {
     return fail(
       `组合 ${JSON.stringify(combinationName)} 引用了工况，但派生模型没有可用的工况表（AnalysisModel.cases）：` +
         '无法确定求解时实际施加的单元分布荷载，也不会退回按文档荷载样式猜测。请重新派生 / 求解。',
@@ -164,7 +263,9 @@ export function combinationFrameSpanLoad(
       )
     }
     const factor: number = rawFactor
-    const loadCase = findCase(model.cases ?? [], caseName)
+    const indexedCase = index !== undefined ? index.caseByName.get(caseName) : undefined
+    const loadCase =
+      index !== undefined ? indexedCase?.raw : findCase(model.cases ?? [], caseName)
     if (loadCase === undefined) {
       return fail(
         `组合 ${JSON.stringify(combinationName)} 引用的工况 ${JSON.stringify(caseName)} 不在派生模型的工况表里：` +
@@ -195,24 +296,37 @@ export function combinationFrameSpanLoad(
       )
     }
 
-    const rawLoads: unknown = loadCase['elementLoads']
-    if (rawLoads === undefined) continue
-    if (!Array.isArray(rawLoads)) {
-      return fail(
-        `工况 ${JSON.stringify(caseName)} 的 elementLoads 不是数组（${String(rawLoads)}）：无法读取单元分布荷载。`,
-      )
+    let entries: readonly IndexedElementLoadEntry[]
+    if (indexedCase !== undefined) {
+      if (indexedCase.invalidError !== undefined) {
+        return fail(indexedCase.invalidError)
+      }
+      entries = indexedCase.byElement.get(elementId) ?? []
+    } else {
+      const rawLoads: unknown = loadCase['elementLoads']
+      if (rawLoads === undefined) continue
+      if (!Array.isArray(rawLoads)) {
+        return fail(
+          `工况 ${JSON.stringify(caseName)} 的 elementLoads 不是数组（${String(rawLoads)}）：无法读取单元分布荷载。`,
+        )
+      }
+      const matched: IndexedElementLoadEntry[] = []
+      for (const [loadIndex, rawLoad] of rawLoads.entries()) {
+        const label = `工况 ${JSON.stringify(caseName)} 的 elementLoads[${loadIndex}]`
+        if (!isRecord(rawLoad)) {
+          return fail(`${label} 不是对象（${String(rawLoad)}）：无法读取单元分布荷载。`)
+        }
+        const element = rawLoad['element']
+        if (typeof element !== 'number' || !Number.isInteger(element)) {
+          return fail(`${label} 的 element=${String(element)} 不是整数单元 id。`)
+        }
+        if (element === elementId) matched.push({ index: loadIndex, raw: rawLoad })
+      }
+      entries = matched
     }
 
-    for (const [index, rawLoad] of rawLoads.entries()) {
-      const label = `工况 ${JSON.stringify(caseName)} 的 elementLoads[${index}]`
-      if (!isRecord(rawLoad)) {
-        return fail(`${label} 不是对象（${String(rawLoad)}）：无法读取单元分布荷载。`)
-      }
-      const element = rawLoad['element']
-      if (typeof element !== 'number' || !Number.isInteger(element)) {
-        return fail(`${label} 的 element=${String(element)} 不是整数单元 id。`)
-      }
-      if (element !== elementId) continue
+    for (const { index: loadIndex, raw: rawLoad } of entries) {
+      const label = `工况 ${JSON.stringify(caseName)} 的 elementLoads[${loadIndex}]`
 
       const rawComponents: unknown = rawLoad['components']
       if (!Array.isArray(rawComponents) || rawComponents.length !== COMPONENT_COUNT) {

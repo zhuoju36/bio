@@ -1135,6 +1135,55 @@ test('插件：与验算插件相互独立——只装组合插件时验算表�
   await workbench.dispose()
 })
 
+test('ADR-0079 A-26：屋面电梯机房与显式 [类别=...] 标签不被屋面规则归零 GE', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const machine = pattern(2, '屋面电梯机房', 'live')
+  const tagged = pattern(3, '屋面改造荷载 [类别=旅馆]', 'live')
+  const patterns = [dead, machine, tagged]
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({ patterns, cases: [...casesFor(patterns), spectrumCase('反应谱 X')] }),
+  )
+  const [seismic] = find(result.combinations, '抗震基本组合')
+  assert.ok(seismic)
+  assert.equal(seismic.factors['工况 2'], 0.65, '屋面电梯机房 GE 应取 0.5（1.3×0.5=0.65）')
+  assert.equal(seismic.factors['工况 3'], 0.65, '显式 [类别=旅馆] 应覆盖样式名里的“屋面”词')
+})
+
+test('ADR-0079 A-26：基本组合按 GB 50009 5.3.1 互斥屋面活荷载与雪荷载，且竖向 RSA 与缺失口径留 notes', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const floor = pattern(2, '楼面活载-办公', 'live')
+  const roof = pattern(3, '上人屋面活载', 'live')
+  const snow = pattern(4, '雪荷载', 'snow')
+  const patterns = [dead, floor, roof, snow]
+  const verticalRsa: DocumentLoadCase = {
+    name: '反应谱 Z',
+    type: 'response-spectrum',
+    spec: {
+      modalCase: 'MODAL',
+      spectrum: 'S1',
+      directions: [{ dir: 2, scale: 1 }],
+    },
+  }
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({ patterns, cases: [...casesFor(patterns), verticalRsa] }),
+  )
+  const fundamentals = result.combinations.filter(
+    (combo) => combo.category === 'fundamental' && combo.name.startsWith('基本组合：'),
+  )
+  for (const combo of fundamentals) {
+    assert.ok(
+      !(combo.factors['工况 3'] !== undefined && combo.factors['工况 4'] !== undefined),
+      `组合「${combo.name}」不得同时包含屋面活荷载与雪荷载`,
+    )
+  }
+  assert.ok(fundamentals.some((c) => c.name === '基本组合：楼面活载-办公 主导（伴随屋面活）'))
+  assert.ok(fundamentals.some((c) => c.name === '基本组合：楼面活载-办公 主导（伴随雪）'))
+  const noteText = result.notes.join('\n')
+  assert.match(noteText, /GB 50009 5\.3\.1/)
+  assert.match(noteText, /竖向（Z 向）激励.*γEv=1\.4/)
+  assert.match(noteText, /1\.0D \+ 1\.5W/)
+})
+
 /* ─────────────────────────── 工具 ─────────────────────────── */
 
 /** 递归冻结：任何写操作都会在非严格模式下静默失败、严格模式下抛 TypeError。 */

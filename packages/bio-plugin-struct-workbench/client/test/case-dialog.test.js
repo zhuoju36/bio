@@ -1144,3 +1144,36 @@ test('对话框：未保存修改保护关闭与列表切换，且接入 focusIn
   assert.equal(record.isClosed(), true)
   assert.equal(confirms.length, 2)
 })
+
+test('buildCaseDefinition：反应谱工况可正常构建 spec 且不抛 ReferenceError（ADR-0079 A-01）', () => {
+  const document = {
+    loadCases: [{ name: 'Modal1', type: 'modal', spec: { type: 'modal', modes: 6 } }],
+    responseSpectra: [{ id: 1, name: '地震谱', points: [{ t: 0, a: 1 }, { t: 1, a: 0.5 }] }],
+    massSources: [{ id: 10, name: '默认质量源' }],
+  }
+  const draft = draftFromCase({
+    name: 'EX',
+    type: 'response-spectrum',
+    spec: {
+      type: 'response-spectrum',
+      modalCase: 'Modal1',
+      spectrumId: 1,
+      combination: 'cqc',
+      damping: 0.05,
+      directions: [{ dir: 0, scale: 1 }],
+    },
+  })
+  assert.deepEqual(caseDraftErrors(draft, document), [])
+  const built = buildCaseDefinition(draft, document)
+  assert.equal(built.name, 'EX')
+  assert.equal(built.type, 'response-spectrum')
+  assert.equal(built.spec.modalCase, 'Modal1')
+  assert.equal(built.spec.spectrumId, 1)
+  assert.equal(built.spec.damping, 0.05)
+  assert.deepEqual(built.spec.directions, [{ dir: 0, scale: 1 }])
+
+  // 非法 massSourceName 应在 caseDraftErrors 中被拦截而非在 buildCaseDefinition 崩溃
+  draft.params.massSourceName = '不存在的质量源'
+  const badErrors = caseDraftErrors(draft, document)
+  assert.ok(badErrors.some((error) => error.field === 'spec.massSourceName'))
+})

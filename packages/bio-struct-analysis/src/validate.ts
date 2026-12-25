@@ -1709,7 +1709,7 @@ function checkModalOptions(
   declaredType: string | undefined,
   add: AddIssue,
 ): void {
-  if (raw === undefined || raw === null) return
+  if (raw === undefined) return
   if (declaredType !== 'modal' && declaredType !== 'response-spectrum') {
     add(
       'analysis-options-modal-ignored',
@@ -1721,7 +1721,7 @@ function checkModalOptions(
     )
     return
   }
-  if (typeof raw !== 'object' || Array.isArray(raw)) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     add(
       'analysis-options-modal-invalid',
       `analysisOptions.modal 必须是对象（实际 ${describeValue(raw)}）：` +

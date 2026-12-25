@@ -12,7 +12,7 @@
 - **P273 修订（2026-11-30）**：逐条提案/确认已被取消——写工具自动应用，
   安全边界改为“只文档层 + 每条写一条 undo + 拒绝不可恢复操作”；计划仍是
   “先批准后执行”，但批准后写任务同样自动应用。上下文预算/动态刷新/轮末
-  diff 摘要与会话按 profile 隔离见 [`docs/p273-ai-context-auto-apply.md`](../p273-ai-context-auto-apply.md)。
+  diff 摘要与会话按 profile 隔离见 [`docs/p273-ai-context-auto-apply.md`](../archive/deliveries/p273-ai-context-auto-apply.md)。
 
 ## 背景
 
@@ -251,7 +251,7 @@ type Plan = {
 ## 附录 A：真实 provider 兼容性（2026-11-27 实测，DeepSeek `deepseek-flash`）
 
 真实模型验证（脚本 `docs/ui-mockups/real/p124-real-*.mjs`，报告
-[`docs/p10-real-provider-validation.md`](../p10-real-provider-validation.md)）确认
+[`docs/p10-real-provider-validation.md`](../archive/deliveries/p10-real-provider-validation.md)）确认
 D1–D7 的协议与状态机成立，同时暴露了四条只有真实模型才会出现的兼容性问题。
 本附录把它们钉成实现约束；与正文冲突时，以本附录为准。
 

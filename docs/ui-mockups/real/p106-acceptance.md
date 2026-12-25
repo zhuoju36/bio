@@ -67,7 +67,7 @@
 
 两条分支的滚动帧与选择中位同量级；首轮 ~1s 是冷启动（100k 整树重算 + 属性面板 +
 视口选择事件），非 P2b 引入。Node 侧（DOM 替身）挂载 40.4ms、滚动 0.01ms/帧、
-50 次选择 33.64ms/次。详见 [`docs/design-system-p2b.md`](../../design-system-p2b.md)。
+50 次选择 33.64ms/次。详见 [`docs/design-system-p2b.md`](../../archive/design-system/design-system-p2b.md)。
 
 ## 说明 / 遗留
 

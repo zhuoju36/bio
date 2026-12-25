@@ -8028,28 +8028,68 @@ function twoWayTransferProfiles(
       profiles.push(undefined)
       continue
     }
-    let cell: readonly TransferPoint2[]
     if (points.length === 3) {
-      cell = [edgeStart, edgeEnd, centroid]
-    } else {
-      let clipped: TransferPoint2[] = points.map((point) => [point[0], point[1]] as const)
-      const nE = inward
-      const startE = edgeStart
-      for (let otherIndex = 0; otherIndex < points.length; otherIndex += 1) {
-        if (otherIndex === edgeIndex) continue
-        const otherStart = points[otherIndex]
-        const nF = normals[otherIndex]
-        if (otherStart === undefined || nF === undefined) continue
-        // d_e(p) = nE·(p−startE), d_f(p) = nF·(p−startF)；d_e−d_f ≤ 0
-        const a = nE[0] - nF[0]
-        const b = nE[1] - nF[1]
-        const c = -nE[0] * startE[0] - nE[1] * startE[1] + nF[0] * otherStart[0] + nF[1] * otherStart[1]
-        clipped = clipTransferPolygon(clipped, a, b, c)
-        if (clipped.length === 0) break
+      // SAP 三角形双向：形心将三角形分为三个等面积子三角形（各 A/3）。
+      // 当钝角三角形形心在某条短边上的投影 t_G 越出 [0, 1] 时，正交射线裁剪会截断
+      // 悬出面积导致合力不守恒（ADR-0079 A-19）；此时将三角形图式峰值连续贴到近端
+      // (t=0 或 t=1)，保持非负线性分布、面积严格等于 L·h_G/2 = A/3 且在端点处连续。
+      const dx = edgeEnd[0] - edgeStart[0]
+      const dy = edgeEnd[1] - edgeStart[1]
+      const length = Math.hypot(dx, dy)
+      if (!(length > 0)) {
+        profiles.push(undefined)
+        continue
       }
-      cell = clipped
+      const rx = centroid[0] - edgeStart[0]
+      const ry = centroid[1] - edgeStart[1]
+      const height = rx * inward[0] + ry * inward[1]
+      if (!(height > 1e-12)) {
+        profiles.push(undefined)
+        continue
+      }
+      const tCentroid = (rx * dx + ry * dy) / (length * length)
+      const peak = height * scale
+      if (tCentroid <= 1e-12) {
+        profiles.push(
+          transferProfileFromSamples([
+            { t: 0, value: peak },
+            { t: 1, value: 0 },
+          ]),
+        )
+      } else if (tCentroid >= 1 - 1e-12) {
+        profiles.push(
+          transferProfileFromSamples([
+            { t: 0, value: 0 },
+            { t: 1, value: peak },
+          ]),
+        )
+      } else {
+        profiles.push(
+          transferProfileFromSamples([
+            { t: 0, value: 0 },
+            { t: tCentroid, value: peak },
+            { t: 1, value: 0 },
+          ]),
+        )
+      }
+      continue
     }
-    profiles.push(transferProfileFromCell(edge, edgeStart, edgeEnd, inward, cell, scale))
+    let clipped: TransferPoint2[] = points.map((point) => [point[0], point[1]] as const)
+    const nE = inward
+    const startE = edgeStart
+    for (let otherIndex = 0; otherIndex < points.length; otherIndex += 1) {
+      if (otherIndex === edgeIndex) continue
+      const otherStart = points[otherIndex]
+      const nF = normals[otherIndex]
+      if (otherStart === undefined || nF === undefined) continue
+      // d_e(p) = nE·(p−startE), d_f(p) = nF·(p−startF)；d_e−d_f ≤ 0
+      const a = nE[0] - nF[0]
+      const b = nE[1] - nF[1]
+      const c = -nE[0] * startE[0] - nE[1] * startE[1] + nF[0] * otherStart[0] + nF[1] * otherStart[1]
+      clipped = clipTransferPolygon(clipped, a, b, c)
+      if (clipped.length === 0) break
+    }
+    profiles.push(transferProfileFromCell(edge, edgeStart, edgeEnd, inward, clipped, scale))
   }
   return profiles
 }
@@ -13277,13 +13317,18 @@ function deriveInternal(
             '请先只保留一种：删除 segments（让虚面按折点切分），或让这块虚面改由其它构件承担导荷后再细分。',
         )
       }
-      if (type !== 'frame3d') {
+      if (type === 'frame3d-plastic') {
         throw new Error(
           `load-only-ramp-element-type-unsupported: 构件 ${member.id}（${member.kind}）被虚面按` +
-            `真实折线（三角形 / 梯形）分布导荷，但派生规则把它派生为 ${type}（不是线性 frame3d）；` +
-            '梯形 / 三角形线荷载只有线性 frame3d 有"两端集度"入口（femrs setFrameLoad），' +
-            '共旋 / 集中塑性铰单元根本没有分布荷载入口（nonlinear-static 的 IR 校验也会拒绝单元荷载）。' +
-            '请改用 linear 分析，或把面荷载换成结点集中力。',
+            '真实折线（三角形 / 梯形）分布导荷需要按折点分段，但该构件派生为 frame3d-plastic：' +
+            '集中塑性铰单元只建在构件两端，不支持按折点分段。请去掉塑性铰改用弹性/共旋框架，或将面导荷改为节点集中力。',
+        )
+      }
+      if (type !== 'frame3d' && type !== 'frame3d-corotational') {
+        throw new Error(
+          `load-only-ramp-element-type-unsupported: 构件 ${member.id}（${member.kind}）被虚面按` +
+            `真实折线（三角形 / 梯形）分布导荷，但派生规则把它派生为 ${type}（不支持框架折线分布荷载）；` +
+            '请改用框架单元（frame3d / frame3d-corotational），或把面荷载换成结点集中力。',
         )
       }
       const section = resolveFrameSection(member, frameSections)
@@ -13569,9 +13614,11 @@ function deriveInternal(
     const nodeIds = memberNodeIds(member, corners === undefined ? memberPointsOrThrow(member) : corners)
 
     elementId += 1
-    // frame3d 单段构件：整个构件就是这一个单元，参数区间 [0, 1]。
-    // 壳 / Link 不参与虚面导荷（壳没有两端集度入口），因此不记录。
-    if (type === 'frame3d') elementRatios.set(elementId, [0, 1])
+    // 框架单段构件（线性 / 共旋 / 集中塑性铰）：整个构件就是这一个单元，参数区间 [0, 1]（ADR-0079 A-20）。
+    // 壳 / Link / 桁架不参与虚面框架导荷，因此不记录。
+    if (type === 'frame3d' || type === 'frame3d-corotational' || type === 'frame3d-plastic') {
+      elementRatios.set(elementId, [0, 1])
+    }
     const elementProps = elementPropsFor(
       member,
       section,

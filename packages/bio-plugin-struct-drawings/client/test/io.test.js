@@ -253,3 +253,44 @@ test('PNG：整页 SVG 通过 canvas 绘制，按 200 dpi 输出完整 A3 像素
     /Image/,
   )
 })
+
+test('ADR-0079 A-02 / A-04：URL 构造函数走 createObjectURL，超长文件名截断保留扩展名', async () => {
+  let usedObjectUrl = false
+  let revokedUrl = null
+  function FakeUrlCtor() {}
+  FakeUrlCtor.createObjectURL = () => {
+    usedObjectUrl = true
+    return 'blob:ctor-svg'
+  }
+  FakeUrlCtor.revokeObjectURL = (url) => {
+    revokedUrl = url
+  }
+  const documentRef = {
+    createElement() {
+      return {
+        width: 0,
+        height: 0,
+        getContext() {
+          return { fillStyle: '', fillRect() {}, drawImage() {} }
+        },
+        toBlob(callback) {
+          callback(new Blob(['PNG'], { type: 'image/png' }))
+        },
+      }
+    },
+  }
+  await svgToPngBlob('<svg xmlns="http://www.w3.org/2000/svg"></svg>', {
+    dpi: 150,
+    documentRef,
+    ImageCtor: FakeImage,
+    BlobCtor: Blob,
+    urlApi: FakeUrlCtor,
+  })
+  assert.equal(usedObjectUrl, true)
+  assert.equal(revokedUrl, 'blob:ctor-svg')
+
+  const longName = `${'甲'.repeat(180)}.png`
+  const sanitized = sanitizeFileName(longName)
+  assert.ok(sanitized.length <= 160)
+  assert.ok(sanitized.endsWith('.png'))
+})

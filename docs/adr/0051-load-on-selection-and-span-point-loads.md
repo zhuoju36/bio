@@ -152,7 +152,7 @@ interface LineLoad {
 
 ## 关联
 
-- 设计文档：[P6.5](../p6.5-load-on-selection.md)、[P6.6](../p6.6-span-point-load.md)
-- 交付说明：[p6.5-p6.6-loads-delivery.md](../p6.5-p6.6-loads-delivery.md)
+- 设计文档：[P6.5](../archive/deliveries/p6.5-load-on-selection.md)、[P6.6](../archive/deliveries/p6.6-span-point-load.md)
+- 交付说明：[p6.5-p6.6-loads-delivery.md](../archive/deliveries/p6.5-p6.6-loads-delivery.md)
 - 验收：`docs/ui-mockups/real/p135-acceptance.mjs`（38/38）、
   `p136-acceptance.mjs`（37/37）

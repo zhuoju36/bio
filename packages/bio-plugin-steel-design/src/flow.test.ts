@@ -380,4 +380,71 @@ test('B-14 审计：同一构件同时出现 7.2.1 与 8.4.1 时分类闸门 ski
   const s5Node = flow.nodes.find((node) => node.id === `check:${s5Check.id}`)
   assert.equal(axialNode?.status, 'pass', '7.x 子节点保留真实通过状态')
   assert.equal(s5Node?.status, 'skipped', '8.4.1 子节点保留真实跳过状态')
+  assert.equal(classification?.active, true, '控制站有实际执行的 7.x 判据时，分类闸门应保持 active 连通路径')
+  assert.ok(flow.path.includes('classification'))
+})
+
+test('ADR-0079 A-27：不同站同一判据先 pass 后 fail 时，控制节点必须取控制站的 fail 状态', () => {
+  const base = memberOf()
+  const passStrength = { ...CHECK_STRENGTH, status: 'pass' as const, dc: 0.4 }
+  const failStrength = { ...CHECK_STRENGTH, status: 'fail' as const, dc: 1.25 }
+  const member = {
+    ...base,
+    governing: {
+      ...base.governing,
+      station: 3,
+      ratio: 0.5,
+      combination: '基本组合',
+      checkId: failStrength.id,
+      checkLabel: failStrength.label,
+      provision: failStrength.provision,
+      status: 'fail' as const,
+      dc: 1.25,
+    },
+    stations: [
+      {
+        station: 0,
+        ratio: 0,
+        combinations: [
+          {
+            combination: '基本组合',
+            seismic: false,
+            gammaRE: 1,
+            N: -10,
+            Mx: 10,
+            My: 0,
+            Vy: 0,
+            Vz: 0,
+            T: 0,
+            checks: [passStrength],
+            dc: 0.4,
+            governingCheckId: passStrength.id,
+          },
+        ],
+      },
+      {
+        station: 3,
+        ratio: 0.5,
+        combinations: [
+          {
+            combination: '基本组合',
+            seismic: false,
+            gammaRE: 1,
+            N: -10,
+            Mx: 200,
+            My: 0,
+            Vy: 0,
+            Vz: 0,
+            T: 0,
+            checks: [failStrength],
+            dc: 1.25,
+            governingCheckId: failStrength.id,
+          },
+        ],
+      },
+    ],
+  } as unknown as SteelMemberResult
+  const flow = buildSteelVerificationFlow(member, DESIGN, 4)
+  assert.equal(flow.nodes.find((node) => node.id === 'control')?.status, 'fail')
+  assert.equal(flow.nodes.find((node) => node.id === 'conclusion')?.status, 'fail')
 })

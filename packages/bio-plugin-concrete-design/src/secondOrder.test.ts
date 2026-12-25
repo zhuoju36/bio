@@ -150,3 +150,26 @@ test('矩形柱两主轴分别计算：强轴/弱轴系数不同，并保留端�
   })
   assert.equal(invalid.ok, false)
 })
+
+test('ADR-0079 A-24：柱端弯矩为 0 但有跨间横向荷载时按 Cm=1 与跨中最大弯矩放大，细长纯压柱不静默豁免', () => {
+  const withSpanLoad = secondOrderForColumn({
+    N: 800e3,
+    strong: { M1: 0, M2: 0, hasSpanLoad: true, maxSpanMoment: 200e3 },
+    weak: { M1: 0, M2: 0 },
+    b: 0.5,
+    h: 0.5,
+    as: 0.04,
+    lc: 10,
+    fc,
+    basis: 'static',
+  })
+  assert.equal(withSpanLoad.ok, true)
+  if (!withSpanLoad.ok) return
+  assert.equal(withSpanLoad.application.strong.exempt, false)
+  assert.equal(withSpanLoad.application.strong.Cm, 1)
+  assert.ok(withSpanLoad.application.strong.factor > 1.1)
+  assert.equal(withSpanLoad.application.weak.exempt, false, '细长纯压轴不得静默豁免')
+  assert.ok((withSpanLoad.application.weak.etaNs ?? 0) > 1)
+  assert.equal(withSpanLoad.application.weak.factor, 1)
+  assert.match(withSpanLoad.application.note, /计算长度 lc=10\.000 m/)
+})

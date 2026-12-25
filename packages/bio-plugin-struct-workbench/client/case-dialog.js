@@ -1504,7 +1504,6 @@ function specFromDraft(draft, document) {
       }
     }
     case 'response-spectrum': {
-      validateMassSourceSelection(params, document, push)
       const damping = numberFromText(params.damping)
       if (damping === undefined) {
         throw new Error('buildCaseDefinition：阻尼比非法，调用方必须先跑 caseDraftErrors。')
@@ -1874,6 +1873,7 @@ export function caseDraftErrors(draft, document, options = {}) {
       break
     }
     case 'time-history': {
+      validateMassSourceSelection(params, document, push)
       const dt = numberFromText(params.dt)
       if (dt === undefined || !(dt > 0)) {
         push('spec.dt', t('workbench.case.spec.dt'))
@@ -1942,6 +1942,7 @@ export function caseDraftErrors(draft, document, options = {}) {
       break
     }
     case 'response-spectrum': {
+      validateMassSourceSelection(params, document, push)
       const modalCase = String(params.modalCase ?? '').trim()
       if (modalCase === '') {
         push('spec.modalCase', t('workbench.case.spec.spectrum-modal-required'))

@@ -3306,21 +3306,152 @@ function doubleDirectionLoadOnlySplitMembers<
       }
     }
 
-    // auto / two-way：沿用既有矩形 45° 屈服线口径；非矩形两向面的一般几何
-    // 暂未在复刻（原口径只覆盖矩形，避免悄悄改变既有判定）。
+    // auto / two-way：矩形沿用 45° 屈服线；三角形与非矩形凸四边形走与 derive.twoWayTransferProfiles
+    // 同源的几何折点提取，消除文档校验器与派生层在非矩形双向板上的口径分叉（ADR-0079 A-22）。
     if (!modes.has('auto') && !modes.has('two-way')) continue
-    if (edges.length !== 4) continue
+
+    const twoWayGeneral = (): void => {
+      const origin = corners[0]
+      const firstEdge = edges[0]
+      if (origin === undefined || firstEdge === undefined) return
+      const u = firstEdge.axis
+      // 平面法向 w 与面内正交轴 v
+      let w: Point3 | undefined
+      for (let idx = 2; idx < corners.length; idx += 1) {
+        const candidate = corners[idx]
+        if (candidate === undefined) continue
+        const dx = candidate[0] - origin[0]
+        const dy = candidate[1] - origin[1]
+        const dz = candidate[2] - origin[2]
+        const cx = u[1] * dz - u[2] * dy
+        const cy = u[2] * dx - u[0] * dz
+        const cz = u[0] * dy - u[1] * dx
+        const len = Math.hypot(cx, cy, cz)
+        if (len > 1e-12) {
+          w = [cx / len, cy / len, cz / len]
+          break
+        }
+      }
+      if (w === undefined) return
+      const v: Point3 = [
+        w[1] * u[2] - w[2] * u[1],
+        w[2] * u[0] - w[0] * u[2],
+        w[0] * u[1] - w[1] * u[0],
+      ]
+      const pts2: readonly (readonly [number, number])[] = corners.map((corner) => {
+        const dx = corner[0] - origin[0]
+        const dy = corner[1] - origin[1]
+        const dz = corner[2] - origin[2]
+        return [dx * u[0] + dy * u[1] + dz * u[2], dx * v[0] + dy * v[1] + dz * v[2]] as const
+      })
+      if (pts2.length === 3) {
+        const cx = (pts2[0]![0] + pts2[1]![0] + pts2[2]![0]) / 3
+        const cy = (pts2[0]![1] + pts2[1]![1] + pts2[2]![1]) / 3
+        for (let edgeIndex = 0; edgeIndex < 3; edgeIndex += 1) {
+          const edge = edges[edgeIndex]
+          const s = pts2[edgeIndex]
+          const e = pts2[(edgeIndex + 1) % 3]
+          if (edge === undefined || s === undefined || e === undefined) continue
+          const dx = e[0] - s[0]
+          const dy = e[1] - s[1]
+          const len2 = dx * dx + dy * dy
+          if (!(len2 > 0)) continue
+          const tG = ((cx - s[0]) * dx + (cy - s[1]) * dy) / len2
+          if (tG > 1e-12 && tG < 1 - 1e-12) addEdgeSplits(edge, [tG])
+        }
+        return
+      }
+      let area2 = 0
+      for (let i = 0; i < pts2.length; i += 1) {
+        const a = pts2[i]!
+        const b = pts2[(i + 1) % pts2.length]!
+        area2 += a[0] * b[1] - a[1] * b[0]
+      }
+      const orient = area2 >= 0 ? 1 : -1
+      const normals: (readonly [number, number])[] = pts2.map((s, i) => {
+        const e = pts2[(i + 1) % pts2.length]!
+        const dx = e[0] - s[0]
+        const dy = e[1] - s[1]
+        const len = Math.hypot(dx, dy)
+        return len === 0 ? ([0, 0] as const) : ([(-dy / len) * orient, (dx / len) * orient] as const)
+      })
+      const clipHalf = (
+        poly: readonly (readonly [number, number])[],
+        a: number,
+        b: number,
+        c: number,
+      ): (readonly [number, number])[] => {
+        const out: (readonly [number, number])[] = []
+        for (let i = 0; i < poly.length; i += 1) {
+          const cur = poly[i]!
+          const prev = poly[(i + poly.length - 1) % poly.length]!
+          const cv = a * cur[0] + b * cur[1] + c
+          const pv = a * prev[0] + b * prev[1] + c
+          const ci = cv <= 1e-12
+          const pi = pv <= 1e-12
+          if (ci !== pi) {
+            const denom = pv - cv
+            if (Math.abs(denom) > 1e-18) {
+              const f = pv / denom
+              out.push([prev[0] + (cur[0] - prev[0]) * f, prev[1] + (cur[1] - prev[1]) * f] as const)
+            }
+          }
+          if (ci) out.push(cur)
+        }
+        return out
+      }
+      for (let edgeIndex = 0; edgeIndex < edges.length; edgeIndex += 1) {
+        const edge = edges[edgeIndex]
+        const s = pts2[edgeIndex]
+        const e = pts2[(edgeIndex + 1) % pts2.length]
+        const nE = normals[edgeIndex]
+        if (edge === undefined || s === undefined || e === undefined || nE === undefined) continue
+        let cell: (readonly [number, number])[] = pts2.map((p) => [p[0], p[1]] as const)
+        for (let otherIndex = 0; otherIndex < pts2.length; otherIndex += 1) {
+          if (otherIndex === edgeIndex) continue
+          const oS = pts2[otherIndex]!
+          const nF = normals[otherIndex]!
+          const a = nE[0] - nF[0]
+          const b = nE[1] - nF[1]
+          const c = -nE[0] * s[0] - nE[1] * s[1] + nF[0] * oS[0] + nF[1] * oS[1]
+          cell = clipHalf(cell, a, b, c)
+          if (cell.length === 0) break
+        }
+        if (cell.length < 3) continue
+        const dx = e[0] - s[0]
+        const dy = e[1] - s[1]
+        const len2 = dx * dx + dy * dy
+        if (!(len2 > 0)) continue
+        const inner: number[] = []
+        for (const vertex of cell) {
+          const t = ((vertex[0] - s[0]) * dx + (vertex[1] - s[1]) * dy) / len2
+          if (t > 1e-12 && t < 1 - 1e-12 && !inner.some((existing) => Math.abs(existing - t) <= 1e-9)) {
+            inner.push(t)
+          }
+        }
+        if (inner.length > 0) addEdgeSplits(edge, inner)
+      }
+    }
+
+    if (edges.length !== 4) {
+      twoWayGeneral()
+      continue
+    }
     const [e0, e1, e2, e3] = edges
     if (e0 === undefined || e1 === undefined || e2 === undefined || e3 === undefined) continue
 
     // 矩形判定 + 短边 a / 长边 b（与 derive.faceShortLongAxes 同一公式）。
     if (Math.abs(e0.length - e2.length) > tolerance || Math.abs(e1.length - e3.length) > tolerance) {
+      twoWayGeneral()
       continue
     }
     const perpendicular = Math.abs(
       e0.axis[0] * e1.axis[0] + e0.axis[1] * e1.axis[1] + e0.axis[2] * e1.axis[2],
     )
-    if (perpendicular > tolerance / Math.max(e0.length, e1.length)) continue
+    if (perpendicular > tolerance / Math.max(e0.length, e1.length)) {
+      twoWayGeneral()
+      continue
+    }
     const pairA = (e0.length + e2.length) / 2
     const pairB = (e1.length + e3.length) / 2
     const a = Math.min(pairA, pairB)

@@ -12,6 +12,7 @@
  */
 
 import {
+  createSpanLoadIndex,
   frameAxes,
   isEnvelopeCaseResult,
   localBasisEndForces,
@@ -869,6 +870,7 @@ export function runAluminumDesign(
     (name) => combinationSources.get(name)?.kind === 'envelope',
   )
   const geometryOf = elementGeometryIndex(derived.model)
+  const spanLoadIndex = createSpanLoadIndex(document, derived.model)
   const sectionCache: SectionCache = new Map()
   const skippedMembers: SkippedMember[] = []
   const members: AluminumMemberResult[] = []
@@ -955,7 +957,7 @@ export function runAluminumDesign(
               branchFailure = geometry.reason
               break
             }
-            const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
+            const loads = combinationLineLoads(document, derived.model, elementId, combinationName, spanLoadIndex)
             if (loads.failure !== undefined) {
               branchFailure = loads.failure
               break
@@ -1026,7 +1028,7 @@ export function runAluminumDesign(
               branchFailure = geometry.reason
               break
             }
-            const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
+            const loads = combinationLineLoads(document, derived.model, elementId, combinationName, spanLoadIndex)
             if (loads.failure !== undefined) {
               branchFailure = loads.failure
               break

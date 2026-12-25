@@ -51,7 +51,18 @@
 import { createDisposable } from '@building-in-one/bio-core'
 import type { Disposable } from '@building-in-one/bio-core'
 
-import { COMBINATION_KINDS } from './document.ts'
+import {
+  COMBINATION_CATEGORIES,
+  COMBINATION_KINDS,
+  COMBINATION_RESPONSE_SPECTRUM_RULES,
+  isCombinationCategory,
+  isCombinationResponseSpectrumRule,
+} from './document.ts'
+import {
+  documentResponseSpectrumCaseDirections,
+  responseSpectrumRuleIssues,
+} from './combination-response-spectrum-rule.ts'
+import type { ResponseSpectrumRuleSource } from './combination-response-spectrum-rule.ts'
 import type {
   DocumentLoadCombination,
   DocumentLoadCase,
@@ -231,15 +242,17 @@ export function validateCombinationGeneration(
   }
 
   const cases = Array.isArray(document?.loadCases) ? document.loadCases : []
-  const caseNames = new Set(
-    cases
-      .map((loadCase) => loadCase.name)
-      .filter((name): name is string => typeof name === 'string' && name.length > 0),
-  )
+  const caseByName = new Map<string, DocumentLoadCase>()
+  for (const loadCase of cases) {
+    if (typeof loadCase?.name === 'string' && loadCase.name.length > 0 && !caseByName.has(loadCase.name)) {
+      caseByName.set(loadCase.name, loadCase)
+    }
+  }
+  const caseNames = new Set(caseByName.keys())
 
   if (Array.isArray(combinations)) {
     for (const [index, combination] of combinations.entries()) {
-      problems.push(...combinationProblems(combination, index, caseNames))
+      problems.push(...combinationProblems(combination, index, caseNames, caseByName))
     }
   }
 
@@ -251,6 +264,7 @@ function combinationProblems(
   combination: unknown,
   index: number,
   caseNames: ReadonlySet<string>,
+  caseByName: ReadonlyMap<string, DocumentLoadCase>,
 ): readonly string[] {
   const position = `combinations[${index}]`
   if (typeof combination !== 'object' || combination === null || Array.isArray(combination)) {
@@ -271,6 +285,20 @@ function combinationProblems(
   ) {
     problems.push(
       `${position}.kind 必须是 ${COMBINATION_KINDS.join(' / ')} 之一（实际 ${describeValue(kind)}）。`,
+    )
+  }
+
+  const category = record['category']
+  if (category !== undefined && !isCombinationCategory(category)) {
+    problems.push(
+      `${position}.category 必须是 ${COMBINATION_CATEGORIES.join(' / ')} 之一（实际 ${describeValue(category)}）。`,
+    )
+  }
+
+  const rule = record['responseSpectrumRule']
+  if (rule !== undefined && !isCombinationResponseSpectrumRule(rule)) {
+    problems.push(
+      `${position}.responseSpectrumRule 必须是 ${COMBINATION_RESPONSE_SPECTRUM_RULES.join(' / ')} 之一（实际 ${describeValue(rule)}）。`,
     )
   }
 
@@ -307,6 +335,29 @@ function combinationProblems(
         `${factorPosition}=0 等于不参与组合，会在结果里静默消失；` +
           '不参与的工况应当从 factors 里删掉。',
       )
+    }
+  }
+
+  if (rule !== undefined && isCombinationResponseSpectrumRule(rule)) {
+    const rsaSources: ResponseSpectrumRuleSource[] = []
+    for (const [caseName, coefficient] of entries) {
+      const loadCase = caseByName.get(caseName)
+      if (loadCase?.type !== 'response-spectrum') continue
+      const directions = documentResponseSpectrumCaseDirections(loadCase.spec)
+      rsaSources.push({
+        name: caseName,
+        ...(typeof coefficient === 'number' ? { factor: coefficient } : {}),
+        directions,
+      })
+    }
+    const label = typeof name === 'string' && name.trim() !== '' ? `组合「${name}」` : position
+    for (const ruleIssue of responseSpectrumRuleIssues(
+      label,
+      typeof kind === 'string' ? kind : undefined,
+      rule,
+      rsaSources,
+    )) {
+      problems.push(`${position}.responseSpectrumRule（${ruleIssue.code}）：${ruleIssue.message}`)
     }
   }
 

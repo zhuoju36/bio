@@ -15,7 +15,7 @@
   `NativeOcctKernelFactory.create()`
 - 前置：K2 的 [native-occt-sidecar.md](native-occt-sidecar.md)（协议、构建、
   许可）与 ADR-0054（wasm 优先、native 按需）
-- 实测报告：[p263-native-solid-kernel.md](p263-native-solid-kernel.md)
+- 实测报告：[p263-native-solid-kernel.md](archive/deliveries/p263-native-solid-kernel.md)
 - 验收：`docs/ui-mockups/real/p263-acceptance.mjs`
 
 ---

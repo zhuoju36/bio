@@ -1257,3 +1257,31 @@ test('FormRow：help 触发 tooltip/aria，labelWidth 固定标签列，width �
   assert.equal(hasClass(root, 'bio-ui-form-row--fixed-label'), false)
   assert.equal(root.style.getPropertyValue('--bio-form-width'), '')
 })
+
+test('ColorInput.update：合法态大小写等价回写不打断大写 Hex 输入，非法草稿仍强制清掉（ADR-0079 A-06）', (t) => {
+  const harness = createHarness(t)
+  const changes: string[] = []
+  const color = ColorInput(
+    {
+      label: '背景色',
+      value: '#112233',
+      onChange(next) {
+        changes.push(next)
+        // 模拟订阅者同步回写规范后的小写值
+        color.update({ value: next })
+      },
+    },
+    harness.options,
+  )
+  const input = stub(color.input)
+  input.value = '#FF00AA'
+  input.dispatch('input')
+  assert.deepEqual(changes, ['#ff00aa'])
+  assert.equal(input.value, '#FF00AA', '大小写等价回写不应强改用户输入')
+
+  // 输入非法草稿后，外部显式 update 仍应清掉非法文本
+  input.value = 'bad-color'
+  input.dispatch('input')
+  color.update({ value: '#ff00aa' })
+  assert.equal(input.value, '#ff00aa')
+})

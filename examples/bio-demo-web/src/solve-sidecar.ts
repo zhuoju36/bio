@@ -249,6 +249,8 @@ async function main(): Promise<void> {
         ? {}
         : { sidecarBinaryPath: request.femrsSidecarBin }),
     })
+    // 立即登记为 activeService，避免 assertSolveSpecializations 失败时泄漏已启动的原生子进程。
+    activeService = service
     assertSolveSpecializations(service, request.specializationIds, '求解 sidecar')
   } catch (error) {
     const code =
@@ -258,7 +260,6 @@ async function main(): Promise<void> {
     await failWith(code, error)
     return
   }
-  activeService = service
   const initialNative = service.nativeStatus
   lastNativeStatusJson = JSON.stringify(initialNative)
 

@@ -22,6 +22,7 @@
  */
 
 import {
+  createSpanLoadIndex,
   frameAxes,
   isEnvelopeCaseResult,
   localBasisEndForces,
@@ -697,11 +698,17 @@ function chooseWorseCheck(
   return best
 }
 
+interface EnvelopeCheckCandidate {
+  readonly branch: EnvelopeBranchName
+  readonly check: TimberCheckResult
+  readonly forces?: StationForceRecord
+}
+
 function withEnvelopeBranch(
   check: TimberCheckResult,
   name: string,
   branch: EnvelopeBranchName,
-  candidates: readonly { readonly branch: EnvelopeBranchName; readonly check: TimberCheckResult }[],
+  candidates: readonly EnvelopeCheckCandidate[],
 ): TimberCheckResult {
   return {
     ...check,
@@ -715,6 +722,17 @@ function withEnvelopeBranch(
           branch: candidate.branch,
           status: candidate.check.status,
           dc: candidate.check.dc,
+          ...(candidate.forces === undefined
+            ? {}
+            : {
+                forces: {
+                  N: candidate.forces.N,
+                  Mx: candidate.forces.Mx,
+                  My: candidate.forces.My,
+                  Vy: candidate.forces.Vy,
+                  Vz: candidate.forces.Vz,
+                },
+              }),
         })),
       },
     },
@@ -727,13 +745,11 @@ function mergeEnvelopeCheckLists(
   branches: readonly {
     readonly branch: EnvelopeBranchName
     readonly checks: readonly TimberCheckResult[]
+    readonly forces?: StationForceRecord
   }[],
 ): readonly TimberCheckResult[] {
   const order: string[] = []
-  const groups = new Map<
-    string,
-    { readonly branch: EnvelopeBranchName; readonly check: TimberCheckResult }[]
-  >()
+  const groups = new Map<string, EnvelopeCheckCandidate[]>()
   for (const branch of branches) {
     for (const check of branch.checks) {
       let group = groups.get(check.id)
@@ -742,7 +758,11 @@ function mergeEnvelopeCheckLists(
         groups.set(check.id, group)
         order.push(check.id)
       }
-      group.push({ branch: branch.branch, check })
+      group.push({
+        branch: branch.branch,
+        check,
+        ...(branch.forces === undefined ? {} : { forces: branch.forces }),
+      })
     }
   }
   return order.map((id) => {
@@ -797,7 +817,11 @@ function mergeEnvelopeChecks(
   }
   const checks = mergeEnvelopeCheckLists(
     name,
-    envelopeOutcomes.map((outcome) => ({ branch: outcome.branch, checks: outcome.checks })),
+    envelopeOutcomes.map((outcome) => ({
+      branch: outcome.branch,
+      checks: outcome.checks,
+      forces: outcome.forces,
+    })),
   )
   return { checks, governing }
 }
@@ -1026,6 +1050,7 @@ export function runTimberDesign(
     (name) => combinationSources.get(name)?.kind === 'envelope',
   )
   const geometryOf = elementGeometryIndex(derived.model)
+  const spanLoadIndex = createSpanLoadIndex(document, derived.model)
   const characteristicNames = new Set(
     document.loadCombinations
       .filter((combination) => combination.category === 'characteristic')
@@ -1116,7 +1141,7 @@ export function runTimberDesign(
               branchFailure = geometry.reason
               break
             }
-            const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
+            const loads = combinationLineLoads(document, derived.model, elementId, combinationName, spanLoadIndex)
             if (loads.failure !== undefined) {
               branchFailure = loads.failure
               break
@@ -1190,7 +1215,7 @@ export function runTimberDesign(
               branchFailure = geometry.reason
               break
             }
-            const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
+            const loads = combinationLineLoads(document, derived.model, elementId, combinationName, spanLoadIndex)
             if (loads.failure !== undefined) {
               branchFailure = loads.failure
               break

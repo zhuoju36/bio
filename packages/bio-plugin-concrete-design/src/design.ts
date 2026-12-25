@@ -33,6 +33,7 @@
  */
 
 import {
+  createSpanLoadIndex,
   frameAxes,
   isEnvelopeCaseResult,
   localBasisEndForces,
@@ -760,6 +761,7 @@ function skipCategoryOfReason(reason: string): ConcreteSkipCategory {
 /** 判据 id → 摘要原因分类；只收会让人"没有得到结论"的跳过。 */
 const CHECK_SKIP_CATEGORIES: Readonly<Record<string, ConcreteSkipCategory>> = {
   'concrete.biaxial': 'biaxial',
+  'gb50010-2010.6.2.21': 'biaxial',
   'concrete.column-tension': 'column-tension',
   'concrete.beam-axial-tension': 'beam-axial-tension',
   'concrete.check-error': 'check-error',
@@ -1098,6 +1100,7 @@ export function runConcreteDesign(
   )
   // 单元几何（长度 + 局部轴）只算一次；同一单元在不同组合下完全相同。
   const geometryOf = elementGeometryIndex(derived.model)
+  const spanLoadIndex = createSpanLoadIndex(document, derived.model)
   const skippedMembers: SkippedMember[] = []
   const members: ConcreteMemberResult[] = []
   for (const member of frameMembers) {
@@ -1183,7 +1186,7 @@ export function runConcreteDesign(
               branchFailure = geometry.reason
               break
             }
-            const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
+            const loads = combinationLineLoads(document, derived.model, elementId, combinationName, spanLoadIndex)
             if (loads.failure !== undefined) {
               branchFailure = loads.failure
               break
@@ -1242,13 +1245,33 @@ export function runConcreteDesign(
                   break
                 }
                 // 包络下 M1/M2 的符号/比值不唯一；按最不利单曲率 +1 保守取
-                // （M1=M2=各支端弯矩绝对值最大者），压力取该分支端部最大受压值。
-                const m2x = Math.max(Math.abs(startStation.Mx), Math.abs(endStation.Mx))
-                const m2y = Math.max(Math.abs(startStation.My), Math.abs(endStation.My))
+                // （M1=M2=各支端弯矩绝对值最大者），压力取该分支端部最大受压值；
+                // 若存在横向跨间荷载，同步传入 hasSpanLoad 与沿杆最大弯矩以防低估。
+                let m2x = Math.max(Math.abs(startStation.Mx), Math.abs(endStation.Mx))
+                let m2y = Math.max(Math.abs(startStation.My), Math.abs(endStation.My))
+                let hasStrongSpanLoad = false
+                let hasWeakSpanLoad = false
+                for (const entry of elementSamples) {
+                  const load = entry.sample.inferredLoad
+                  if (Math.abs(load.qv1) > 1e-9 || Math.abs(load.qv2) > 1e-9) hasStrongSpanLoad = true
+                  if (Math.abs(load.qw1) > 1e-9 || Math.abs(load.qw2) > 1e-9) hasWeakSpanLoad = true
+                  for (const station of entry.sample.stations) {
+                    if (Math.abs(station.Mx) > m2x) m2x = Math.abs(station.Mx)
+                    if (Math.abs(station.My) > m2y) m2y = Math.abs(station.My)
+                  }
+                }
                 const outcome = secondOrderForColumn({
                   N: Math.max(0, -startStation.N, -endStation.N),
-                  strong: { M1: m2x, M2: m2x },
-                  weak: { M1: m2y, M2: m2y },
+                  strong: {
+                    M1: m2x,
+                    M2: m2x,
+                    ...(hasStrongSpanLoad ? { hasSpanLoad: true, maxSpanMoment: m2x } : {}),
+                  },
+                  weak: {
+                    M1: m2y,
+                    M2: m2y,
+                    ...(hasWeakSpanLoad ? { hasSpanLoad: true, maxSpanMoment: m2y } : {}),
+                  },
                   b: context.section.b,
                   h: context.section.h,
                   as: context.resolved.asMm / 1000,
@@ -1297,7 +1320,7 @@ export function runConcreteDesign(
             branchFailure = geometry.reason
             break
           }
-          const loads = combinationLineLoads(document, derived.model, elementId, combinationName)
+          const loads = combinationLineLoads(document, derived.model, elementId, combinationName, spanLoadIndex)
           if (loads.failure !== undefined) {
             branchFailure = loads.failure
             break
@@ -1329,10 +1352,31 @@ export function runConcreteDesign(
         // 归一化并按两主轴分别判定豁免/放大。轴压力按两端最大受压值取。
         let secondOrder: SecondOrderApplication | undefined
         if (context.role === 'column') {
+          let maxAbsMx = Math.max(Math.abs(first.end.i.Mw), Math.abs(last.end.j.Mw))
+          let maxAbsMy = Math.max(Math.abs(first.end.i.Mv), Math.abs(last.end.j.Mv))
+          let hasStrongSpanLoad = false
+          let hasWeakSpanLoad = false
+          for (const entry of elementSamples) {
+            const load = entry.sample.inferredLoad
+            if (Math.abs(load.qv1) > 1e-9 || Math.abs(load.qv2) > 1e-9) hasStrongSpanLoad = true
+            if (Math.abs(load.qw1) > 1e-9 || Math.abs(load.qw2) > 1e-9) hasWeakSpanLoad = true
+            for (const station of entry.sample.stations) {
+              if (Math.abs(station.Mx) > maxAbsMx) maxAbsMx = Math.abs(station.Mx)
+              if (Math.abs(station.My) > maxAbsMy) maxAbsMy = Math.abs(station.My)
+            }
+          }
           const outcome = secondOrderForColumn({
             N: Math.max(0, -first.end.i.N, -last.end.j.N),
-            strong: { M1: first.end.i.Mw, M2: last.end.j.Mw },
-            weak: { M1: first.end.i.Mv, M2: last.end.j.Mv },
+            strong: {
+              M1: first.end.i.Mw,
+              M2: last.end.j.Mw,
+              ...(hasStrongSpanLoad ? { hasSpanLoad: true, maxSpanMoment: maxAbsMx } : {}),
+            },
+            weak: {
+              M1: first.end.i.Mv,
+              M2: last.end.j.Mv,
+              ...(hasWeakSpanLoad ? { hasSpanLoad: true, maxSpanMoment: maxAbsMy } : {}),
+            },
             b: context.section.b,
             h: context.section.h,
             as: context.resolved.asMm / 1000,

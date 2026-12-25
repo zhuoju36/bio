@@ -78,6 +78,41 @@ export function mergeRuns(previous: AnalysisRun, next: AnalysisRun): AnalysisRun
   return mergeRunsDetailed(previous, next).run
 }
 
+/**
+ * 清理已被成功工况或已补算组合修复的历史 `problems`（ADR-0079 A-17）。
+ *
+ * 内存侧由 `recomputeRunCombinations` 负责清理，但磁盘落盘（`saveRunFragment`）
+ * 直接对磁盘旧文件与新结果做 `mergeRuns`，若不清理会导致重启恢复后旧失败记录
+ * 与 `combination-skipped` “复活”。
+ */
+export function pruneResolvedProblems(run: AnalysisRun): AnalysisRun {
+  const problems = run.result.problems
+  if (!isRecord(problems)) return run
+  const statuses = isRecord(run.result.statuses) ? run.result.statuses : {}
+  const combinations = isRecord(run.result.combinations) ? run.result.combinations : {}
+  let changed = false
+  const nextProblems = Object.create(null) as Record<string, (typeof problems)[string]>
+  for (const [name, problem] of Object.entries(problems)) {
+    if (statuses[name] === 'finished' && problem.code !== 'combination-skipped') {
+      changed = true
+      continue
+    }
+    if (Object.hasOwn(combinations, name) && problem.code === 'combination-skipped') {
+      changed = true
+      continue
+    }
+    nextProblems[name] = problem
+  }
+  if (!changed) return run
+  return {
+    ...run,
+    result: {
+      ...run.result,
+      problems: nextProblems,
+    },
+  }
+}
+
 /** 详细合并的选项。 */
 export interface MergeRunsDetailedOptions {
   /**

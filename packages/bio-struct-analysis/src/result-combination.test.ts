@@ -629,3 +629,65 @@ test('B-09 runs：srss / 0.85 下缺反力/端力仍整量省略并写 omissions
   assert.ok(envelope.omissions.some((item) => item.quantity === 'reactions'))
   assert.ok(envelope.omissions.some((item) => item.quantity === 'end-forces'))
 })
+
+test('ADR-0079 A-22：srss 拒绝同方向重复 RSA 来源；validateCombinationGeneration 校验 category 与 responseSpectrumRule', async () => {
+  const { responseSpectrumRuleIssues } = await import('./combination-response-spectrum-rule.ts')
+  const { validateCombinationGeneration } = await import('./combinations.ts')
+
+  const dupIssues = responseSpectrumRuleIssues('组合「同向SRSS」', 'linear-add', 'srss', [
+    { name: 'EX1', factor: 1, directions: [0] },
+    { name: 'EX2', factor: 1, directions: [0] },
+  ])
+  assert.ok(
+    dupIssues.some((issue) => issue.code === 'combination-response-spectrum-rule-direction-duplicate'),
+    'srss 不允许两个同向 RSA 按正交合成',
+  )
+
+  const doc = {
+    loadCases: [
+      { name: 'DL', type: 'linear-static', loads: [] },
+      {
+        name: 'EX1',
+        type: 'response-spectrum',
+        spec: {
+          type: 'response-spectrum',
+          modalCase: 'M',
+          spectrumId: 1,
+          combination: 'cqc',
+          damping: 0.05,
+          directions: [{ dir: 0, scale: 1 }],
+        },
+      },
+      {
+        name: 'EX2',
+        type: 'response-spectrum',
+        spec: {
+          type: 'response-spectrum',
+          modalCase: 'M',
+          spectrumId: 1,
+          combination: 'cqc',
+          damping: 0.05,
+          directions: [{ dir: 0, scale: 1 }],
+        },
+      },
+    ],
+  } as Parameters<typeof validateCombinationGeneration>[1]
+  const problems = validateCombinationGeneration(
+    {
+      combinations: [
+        {
+          name: '坏组合',
+          kind: 'linear-add',
+          category: 'unknown-category',
+          responseSpectrumRule: 'srss',
+          factors: { EX1: 1, EX2: 1 },
+        },
+      ],
+      notes: [],
+      problems: [],
+    },
+    doc,
+  )
+  assert.ok(problems.some((p) => p.includes('category')))
+  assert.ok(problems.some((p) => p.includes('combination-response-spectrum-rule-direction-duplicate')))
+})

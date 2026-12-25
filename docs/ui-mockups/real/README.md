@@ -56,7 +56,7 @@
 `main@73cf5ab`，端口 5299，1440×900）：token 抽取后主界面（左树/画布/右栏/底栏/
 AI 条/状态栏）与设置「显示 / AI / 根目录」页配色、密度不变；与 P95 图逐像素比对，
 设置面板内仅 3 / 8 像素抗锯齿差异，差异集中在背景右栏工作区路径文本。控制台
-0 error。token/注入器/检查脚本/基线明细见 [`docs/design-system-p0.md`](../../design-system-p0.md)。
+0 error。token/注入器/检查脚本/基线明细见 [`docs/design-system-p0.md`](../../archive/design-system/design-system-p0.md)。
 
 `p106-*.png` + `p106-acceptance.md` + `p106-acceptance.mjs` + `p106-verify-log.txt`
 —— 设计系统 **P2b（模型树 + 对话框壳/按钮 + 求解日志迁移到 bio-ui 原语/token）**
@@ -68,7 +68,7 @@ detached worktree + 5148）：对话框标题栏 ✕ 改原语 `IconButton`，fo
 10 万构件行数/滚动帧不变（选择中位 279.8 → 280.6 ms）。真机 **53 / 53**，控制台
 0 error；全仓测试 src 2909 / test 289 / workbench 857 / demo 642，i18n 66.5%，
 check:styles 1129 → 978（−151），新增 0。明细见验收文档与
-[`docs/design-system-p2b.md`](../../design-system-p2b.md)。
+[`docs/design-system-p2b.md`](../../archive/design-system/design-system-p2b.md)。
 
 `p104-*.png` + `p104-acceptance.md` + `p104-acceptance.mjs` + `p104-verify-log.txt`
 —— **模型锁客户端与服务端同步**的验收（分支 `feat-lock-sync`，基线
@@ -113,7 +113,7 @@ token 由 `tokensCss()` 注入（页面无裸色/内联样式）。真机 **46 /
 disabled/loading 不回调、password reveal、校验态切换、Select/Checkbox/Switch、
 Card/Toolbar/组合示例、Tab 焦点环，控制台 0 error、0 个 4xx/5xx。4 张图分别是
 按钮、字段、卡片/状态、通栏深色组合。明细见
-[`docs/design-system-p1a.md`](../../design-system-p1a.md)。
+[`docs/design-system-p1a.md`](../../archive/design-system/design-system-p1a.md)。
 
 `p95-settings-*.png` + `p95-settings-visual.md`
 —— 设置对话框视觉改版的验收（分支 `feat-settings-visual`，基线 `main@30b0e46`，

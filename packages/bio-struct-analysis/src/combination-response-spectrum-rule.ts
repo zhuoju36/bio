@@ -155,6 +155,28 @@ export function responseSpectrumRuleIssues(
     }
   }
 
+  if (rule === 'srss') {
+    // 正交独立 SRSS 假设各方向分量互为正交方向；同方向多个 RSA 工况按 SRSS 合成在物理上重复计数（ADR-0079 A-22）。
+    const seenByDir = new Map<number, string>()
+    for (const source of sources) {
+      if (source.directions === undefined || source.directions.length !== 1) continue
+      const dir = source.directions[0]
+      if (dir === undefined) continue
+      const previous = seenByDir.get(dir)
+      if (previous !== undefined) {
+        issues.push({
+          code: 'combination-response-spectrum-rule-direction-duplicate',
+          message:
+            `${label} 使用 srss（正交方向 SRSS），但 RSA 来源「${previous}」与「${source.name}」` +
+            `均为 ${DIR_LABELS[dir] ?? String(dir)} 向：正交 SRSS 要求各来源方向互异（X / Y / Z 至多各一条）。` +
+            '请去掉同向重复来源，或拆分为独立组合。',
+        })
+      } else {
+        seenByDir.set(dir, source.name)
+      }
+    }
+  }
+
   if (rule === 'srss-0.85') {
     if (sources.length !== 2) {
       issues.push({

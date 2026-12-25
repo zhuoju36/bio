@@ -3,7 +3,7 @@
 - 日期：2026-11-27
 - 分支：`feat-p6-dxf`（基于 `main` 6928737；worktree `bio-wt/p6-dxf`）
 - 契约：[ADR-0031](../adr/0031-dxf-import.md)
-- 交付说明：[docs/p6.1-dxf-import-delivery.md](../p6.1-dxf-import-delivery.md)
+- 交付说明：[docs/archive/deliveries/p6.1-dxf-import-delivery.md](../../archive/deliveries/p6.1-dxf-import-delivery.md)
 - 上游内核：`draft-rs` 的 `pkg/draft_io.js`（wasm；**draft-rs 未修改**）
 
 ## 1. 复现命令
