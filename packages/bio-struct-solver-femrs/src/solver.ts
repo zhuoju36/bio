@@ -1203,6 +1203,8 @@ export class FemrsSolver implements StructSolverService {
   #modalReuse: ModalReuseScope | undefined
   /** 顶层 `solve()` 的运行令牌：模态缓存作用域与后端选择都是实例级状态。 */
   #solveInProgress = false
+  /** 顶层 `solve()` 调编排层回调 `this.solveCase` / `this.solveChain` 时的同步重入令牌。 */
+  #reentrantChildPermit = false
 
   /** 求解器版本，加载模块后才有确定值。 */
   get solverVersion(): string {
@@ -1350,9 +1352,17 @@ export class FemrsSolver implements StructSolverService {
             options.caseName === undefined ? undefined : [options.caseName],
           ),
         }
-        // 编排层通过 `solveCase` / `solveChain` 回调当前求解器；这里走私有内部实现，
-        // 既避免与外层 `#solveInProgress` 自锁，又保证外部并发调用公有入口被拦截。
+        // 编排层通过 `this.solveCase` / `this.solveChain` 回调当前求解器（保留实例/测试覆盖钩子），
+        // 仅在同步分派瞬间授予一次性重入令牌，既不自锁又拦截一切外部并发调用。
         const solverSelf = this
+        const invokeChild = <T>(call: () => Promise<T>): Promise<T> => {
+          this.#reentrantChildPermit = true
+          try {
+            return call()
+          } finally {
+            this.#reentrantChildPermit = false
+          }
+        }
         const internalDriver: Parameters<typeof runAnalysis>[0] = {
           solverId: this.solverId,
           get solverVersion() {
@@ -1361,8 +1371,9 @@ export class FemrsSolver implements StructSolverService {
           supportedTypes: this.supportedTypes,
           solve: (m: AnalysisModel, o?: SolveOptions) => this.solve(m, o),
           solveCase: (m: AnalysisModel, c: string, o?: SolveOptions) =>
-            this.#solveCaseInternal(m, c, o),
-          solveChain: (i: ChainSolveInput, o?: SolveOptions) => this.#solveChainInternal(i, o),
+            invokeChild(() => this.solveCase(m, c, o)),
+          solveChain: (i: ChainSolveInput, o?: SolveOptions) =>
+            invokeChild(() => this.solveChain(i, o)),
         }
         try {
           const result = await runAnalysis(internalDriver, model, options)
@@ -1411,6 +1422,10 @@ export class FemrsSolver implements StructSolverService {
     caseName: string,
     options: SolveOptions = {},
   ): Promise<CaseOutcome> {
+    if (this.#reentrantChildPermit) {
+      this.#reentrantChildPermit = false
+      return this.#solveCaseInternal(model, caseName, options)
+    }
     return this.#withExclusiveSolve('solveCase', () =>
       this.#solveCaseInternal(model, caseName, options),
     )
@@ -2145,6 +2160,10 @@ export class FemrsSolver implements StructSolverService {
     input: ChainSolveInput,
     options: SolveOptions = {},
   ): Promise<ChainSolveResult> {
+    if (this.#reentrantChildPermit) {
+      this.#reentrantChildPermit = false
+      return this.#solveChainInternal(input, options)
+    }
     return this.#withExclusiveSolve('solveChain', () =>
       this.#solveChainInternal(input, options),
     )
