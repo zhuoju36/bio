@@ -54,8 +54,14 @@ export function resolveOptionalNpmEntry(
   }
 }
 
+const FEMRS_NATIVE_PACKAGE_BY_TARGET: Readonly<Record<string, string>> = Object.freeze({
+  'linux-x64': '@building-in-one/fem-native-linux-x64',
+  'win32-x64': '@building-in-one/fem-native-win32-x64',
+  'darwin-arm64': '@building-in-one/fem-native-darwin-arm64',
+})
+
 /**
- * 解析随包分发的 WASM 内核环境变量补丁：仅在用户未显式设置时注入。
+ * 解析随包分发的内核环境变量补丁（原生 femrs sidecar + 可选 WASM）：仅在用户未显式设置时注入。
  */
 export function resolveBundledWasmEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -63,6 +69,17 @@ export function resolveBundledWasmEnv(
 ): Record<string, string> {
   const extra: Record<string, string> = {}
 
+  if (!env['FEMRS_SIDECAR_BIN']?.trim()) {
+    const pkgName = FEMRS_NATIVE_PACKAGE_BY_TARGET[`${process.platform}-${process.arch}`]
+    if (pkgName !== undefined) {
+      const pkgJson = resolveOptionalNpmEntry(`${pkgName}/package.json`, fromUrl)
+      if (pkgJson !== undefined) {
+        const binName = process.platform === 'win32' ? 'femrs.exe' : 'femrs'
+        const binPath = join(dirname(pkgJson), 'bin', binName)
+        if (existsSync(binPath)) extra['FEMRS_SIDECAR_BIN'] = binPath
+      }
+    }
+  }
   if (!env['FEMRS_MODULE']?.trim()) {
     const fem = resolveOptionalNpmEntry('@building-in-one/fem-wasm', fromUrl)
     if (fem !== undefined) extra['FEMRS_MODULE'] = fem

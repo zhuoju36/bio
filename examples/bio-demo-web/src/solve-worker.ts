@@ -90,7 +90,7 @@ async function main(): Promise<void> {
   let service: SolveService | undefined
   try {
     service = await createSolveService({
-      modulePath: input.femrsModule,
+      ...(input.femrsModule === undefined ? {} : { modulePath: input.femrsModule }),
       ...(input.femrsSidecarBin === undefined
         ? {}
         : { sidecarBinaryPath: input.femrsSidecarBin }),

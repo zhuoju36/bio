@@ -8,7 +8,7 @@
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — 平台整体分层与核心设计
 - [terminology.md](terminology.md) — 统一术语口径（含「结点 / 节点」约定，受 `scripts/check-joint-node-wording.mjs` 校验）
-- [adr/](adr/README.md) — 架构决策记录（ADR-0001 ~ ADR-0079）
+- [adr/](adr/README.md) — 架构决策记录（ADR-0001 ~ ADR-0080）
 - [architecture/](architecture/) — 架构专题文档
 - [legal/](legal/) — 许可决策、标准数据与发布清单（受 `scripts/check-legal.mjs` 校验）
 

@@ -804,13 +804,18 @@ if (femrsPath) {
 
 /**
  * 原生 femrs sidecar 二进制（`femrs --sidecar-v2`）：启动时按
- * `femrsSidecarBin` 配置 / `FEMRS_SIDECAR_BIN` / 默认安装目录解析一次。
- * 未找到（null）时求解宿主只走 WASM，行为与之前一致；找到了则交给
- * worker / 求解 sidecar 里的 `FemrsSolver` 做 native-first（能力不足 / 握手
- * 失败在求解开始前回退 WASM，并在 provenance 记录原因）。
+ * `femrsSidecarBin` 配置 / `FEMRS_SIDECAR_BIN` / 默认安装目录 / npm 平台包解析。
+ * 找到后即允许原生优先求解（未安装可选 WASM 时亦可独立工作，见 ADR-0080）；
+ * 若同时安装了 WASM，则在握手失败或能力不足时回退 WASM 并在 provenance 记录原因。
  */
-const femrsSidecarResolution = resolveFemrsSidecarBinary()
-const femrsSidecarPath = femrsSidecarResolution.binaryPath
+let femrsSidecarResolution = resolveFemrsSidecarBinary()
+let femrsSidecarPath = femrsSidecarResolution.binaryPath
+if (femrsSidecarPath !== null) {
+  process.env['FEMRS_SIDECAR_BIN'] = femrsSidecarPath
+  console.log(
+    `[bio-demo] 检测到原生 femrs sidecar（${femrsSidecarResolution.source}）：${femrsSidecarPath}`,
+  )
+}
 
 /**
  * 几何内核（draft-geom）：**可选**。
@@ -1135,17 +1140,28 @@ let installedSuiteState = loadInstalledSuites({
  * 套件安装刷新时都要从套件安装目录补查一次内核路径。
  */
 function adoptInstalledSuiteFemrsPath(): void {
-  if (femrsPath) return
   const roots = [
     ...installedSuiteState.suites.map((suite) => suite.rootDir),
     installedSuiteState.suitesDir,
   ]
+  if (femrsSidecarPath === null && roots.length > 0) {
+    const resolved = resolveFemrsSidecarBinary({ searchDirs: roots })
+    if (resolved.binaryPath !== null) {
+      femrsSidecarResolution = resolved
+      femrsSidecarPath = resolved.binaryPath
+      process.env['FEMRS_SIDECAR_BIN'] = resolved.binaryPath
+      console.log(
+        `[bio-demo] 从已安装套件发现原生 femrs sidecar（${resolved.source}）：${resolved.binaryPath}`,
+      )
+    }
+  }
+  if (femrsPath) return
   for (const root of roots) {
     const found = resolveOptionalPackageEntryFromDir('@building-in-one/fem-wasm', root)
     if (!found) continue
     femrsPath = found
     process.env['FEMRS_MODULE'] = found
-    console.log(`[bio-demo] 从已安装套件发现 femrs 内核：${found}`)
+    console.log(`[bio-demo] 从已安装套件发现 femrs WASM 内核：${found}`)
     return
   }
 }
@@ -1169,12 +1185,13 @@ function adoptInstalledSuiteDraftKernelPaths(): void {
     console.log(`[bio-demo] 从已安装套件发现 draft-wasm/geom 内核：${adopted.geom}`)
   }
 }
-if (!femrsPath) {
-  // 允许无 femrs WASM 启动（Option A：三维建模 / 建筑方案 / 图纸 / 结构建模与钢结构面板照常可用；
-  // 真正触发结构求解时再通过 FEMRS_MODULE 给出明确缺失提示）。
+if (!femrsPath && femrsSidecarPath === null) {
+  // 允许无 femrs 内核启动（Option A：三维建模 / 建筑方案 / 图纸 / 结构建模与钢结构面板照常可用；
+  // 真正触发结构求解时再通过 FEMRS_SIDECAR_BIN / FEMRS_MODULE 给出明确缺失提示）。
   console.warn(
-    '[bio-server] 未检测到 femrs WASM 产物：三维建模与建筑方案可正常使用；' +
-      '如需结构有限元求解，请设置 FEMRS_MODULE 环境变量指向 femrs.js 或安装 @building-in-one/fem-wasm。',
+    '[bio-server] 未检测到 femrs 原生 sidecar 或可选 WASM 产物：三维建模与建筑方案可正常使用；' +
+      '如需结构有限元求解，请安装原生侧车包 @building-in-one/fem-native-*（或设置 FEMRS_SIDECAR_BIN），' +
+      '或按需安装可选 WASM 回退包 @building-in-one/fem-wasm（FEMRS_MODULE）。',
   )
 }
 function refreshInstalledSuiteState(): void {
@@ -2841,11 +2858,12 @@ function startBackendSolve(
     readonly onNative?: (status: SolveNativeStatus) => void
   } = {},
 ): SolveBackendJob {
-  if (!femrsPath) {
+  if (!femrsPath && femrsSidecarPath === null) {
     throw new SolveBackendError(
       SOLVE_WORKER_WASM_MISSING,
-      '未检测到 femrs WASM 内核（未配置 FEMRS_MODULE）。' +
-        '三维建模与建筑方案可正常使用；如需结构求解，请设置 FEMRS_MODULE 环境变量指向 femrs.js 或安装 @building-in-one/fem-wasm。',
+      '未检测到 femrs 求解内核（未找到原生 sidecar，也未配置可选 WASM 内核 FEMRS_MODULE）。' +
+        '三维建模与建筑方案可正常使用；如需结构求解，请安装对应平台的 @building-in-one/fem-native-*（或设置 FEMRS_SIDECAR_BIN），' +
+        '或按需安装可选 WASM 回退包 @building-in-one/fem-wasm。',
     )
   }
   return solveBackend.start(
@@ -2853,8 +2871,8 @@ function startBackendSolve(
       document: prepared.document,
       workspaceId: prepared.workspaceId,
       ...(prepared.caseName === undefined ? {} : { caseName: prepared.caseName }),
-      // `femrsPath` 在启动时已确定；为空时后端会给出可操作消息（不静默）。
-      femrsModule: femrsPath ?? '',
+      // 原生 sidecar 与可选 WASM 至少存在其一（ADR-0080）。
+      ...(femrsPath ? { femrsModule: femrsPath } : {}),
       ...(femrsSidecarPath === null ? {} : { femrsSidecarBin: femrsSidecarPath }),
       specializationIds: activeSpecializationIds(),
     },

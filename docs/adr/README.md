@@ -88,3 +88,4 @@
 | [0077](0077-general-surface-load-transfer.md) | 通用面荷载导荷：荷载指派级目标、三角形/四边形、到框架/节点与轴向分布荷载 | 已接受；P3 核心 + P4 UI/AI/校验/文档已实现（S2K 面积导荷未纳入；任意四边形双向的精确 SAP 对拍留 P5） | 2026-12-23 |
 | [0078](0078-headless-ai-api-and-skills.md) | 无头（Headless）服务端模式：AI API（HTTP/OpenAPI + MCP）、HeadlessPolicy 与自动生成 Skills | 提议（待评审后按 M1–M3 实施） | 2026-12-23 |
 | [0079](0079-v0111-femrs036-audit-remediation.md) | v0.1.11+ 与 fem-rs 0.3.6 跨仓代码审计缺陷定性与 4 批次修复契约（反应谱对话框、构成图插件、求解器生命周期、几何导荷、规范与设计插件） | 已实施（Batch 1–4 全部落地） | 2026-12-25 |
+| [0080](0080-femrs-native-default-and-optional-wasm.md) | fem-rs 原生 Sidecar 默认 npm 平台包分发（`optionalDependencies`）与 WASM 可选化（`optional peerDependencies` + 运行时解耦） | 实施中（阶段 1 已落地；待 `fem-rs` 发原生包后切阶段 2 依赖） | 2026-12-25 |

@@ -848,6 +848,7 @@ export async function selectFemrsBackend(options: {
     'sidecar-missing',
     `没有可用的 femrs 内核后端` +
       (fallbackReason === undefined ? '。' : `（${fallbackReason}）。`) +
-      '请配置 WASM 内核或原生 femrs sidecar。',
+      '请安装/配置原生 femrs sidecar（@building-in-one/fem-native-* 或 FEMRS_SIDECAR_BIN），' +
+      '或按需安装可选 WASM 回退包 @building-in-one/fem-wasm（FEMRS_MODULE）。',
   )
 }

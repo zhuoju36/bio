@@ -39,8 +39,8 @@ export interface SolveWorkerInput {
   readonly workspaceId: string
   /** 只解这一条工况；缺省 = 全部工况（口径与 `run()` 一致）。 */
   readonly caseName?: string
-  /** femrs 的 Node 目标产物路径（主线程探测 / `FEMRS_MODULE` 决定）。 */
-  readonly femrsModule: string
+  /** femrs 的 Node 目标 WASM 产物路径（可选：已提供原生 femrsSidecarBin 时可省略，ADR-0080）。 */
+  readonly femrsModule?: string
   /**
    * 原生 femrs sidecar 二进制路径（`femrs --sidecar-v2`）；缺省 / 空 = 不启用
    * 原生后端（只走 WASM）。主线程按插件配置 / `FEMRS_SIDECAR_BIN` / 默认安装
@@ -192,12 +192,13 @@ export function parseSolveWorkerInput(value: unknown, subject = '求解 worker')
   if (typeof workspaceId !== 'string' || workspaceId === '') {
     throw new Error(`${subject} 没有收到 workspaceId（非空字符串）：无法把日志归到某个工作区。`)
   }
-  const femrsModule = record['femrsModule']
-  if (typeof femrsModule !== 'string' || femrsModule === '') {
-    throw new Error(
-      `${subject} 没有收到 femrsModule：主线程应传入 femrs.js 的绝对路径` +
-      '。',
-    )
+  const rawModule = record['femrsModule']
+  let femrsModule: string | undefined
+  if (rawModule !== undefined && rawModule !== null) {
+    if (typeof rawModule !== 'string') {
+      throw new Error(`${subject} 收到的 femrsModule 必须是字符串或省略。`)
+    }
+    if (rawModule.trim() !== '') femrsModule = rawModule
   }
   const rawSidecar = record['femrsSidecarBin']
   let femrsSidecarBin: string | undefined
@@ -206,6 +207,11 @@ export function parseSolveWorkerInput(value: unknown, subject = '求解 worker')
       throw new Error(`${subject} 收到的 femrsSidecarBin 必须是字符串或省略。`)
     }
     if (rawSidecar.trim() !== '') femrsSidecarBin = rawSidecar
+  }
+  if (femrsModule === undefined && femrsSidecarBin === undefined) {
+    throw new Error(
+      `${subject} 没有收到 femrsModule 或 femrsSidecarBin：主线程应至少传入原生 sidecar 二进制路径或 femrs.js 绝对路径。`,
+    )
   }
   const caseName = record['caseName']
   if (caseName !== undefined && (typeof caseName !== 'string' || caseName === '')) {
@@ -236,7 +242,7 @@ export function parseSolveWorkerInput(value: unknown, subject = '求解 worker')
     document: document as ProjectDocumentV8,
     workspaceId,
     ...(caseName === undefined ? {} : { caseName }),
-    femrsModule,
+    ...(femrsModule === undefined ? {} : { femrsModule }),
     ...(femrsSidecarBin === undefined ? {} : { femrsSidecarBin }),
     specializationIds,
   }

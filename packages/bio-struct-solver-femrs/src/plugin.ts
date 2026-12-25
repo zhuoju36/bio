@@ -136,10 +136,7 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
 
   private readonly solver: FemrsSolver
   private readonly nativeBackend: FemrsNativeBackend | null
-  private readonly sidecarResolution: {
-    readonly source: 'config' | 'env' | 'cache' | 'missing'
-    readonly binaryPath: string | null
-  }
+  private readonly sidecarResolution: ReturnType<typeof resolveFemrsSidecarBinary>
   private sidecarClient: FemrsSidecarClient | null = null
 
   /** 求解器版本要等内核加载后才有确定值，因此透传 getter 而不是缓存。 */
@@ -172,31 +169,31 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
   constructor(ctx: Context, config: FemrsSolverPluginConfig = {}) {
     super(ctx, 'femrsSolver')
 
-    // 路径由配置或环境给出：平台不硬编码对 femrs 仓库的依赖（同 CAD 插件的做法）。
+    // 路径由配置或环境给出：原生 sidecar 与可选 WASM 至少提供一个即可登记（ADR-0080）。
     // 用 || 而不是 ??：schema 的默认值是空串，空串必须视为「未设置」才能回退到环境变量。
     const modulePath = config.femrsModule || process.env['FEMRS_MODULE']
-    if (modulePath === undefined || modulePath === '') {
-      throw new Error(
-        '缺少求解内核：请在设置里填写「求解内核」，' +
-          '或联系管理员完成安装。' +
-          '求解器插件没有内核无法登记——静默装载一个算不了的求解器，' +
-          '只会让用户在下一次 run 时收到更难懂的失败。',
-      )
-    }
 
     this.sidecarResolution = resolveFemrsSidecarBinary({
       ...(config.femrsSidecarBin ? { configBinaryPath: config.femrsSidecarBin } : {}),
     })
-    // S1：检测到原生二进制时接入协议 v2 后端（auto = native-first）。握手失败 /
-    // 能力不足只在求解开始前回退 WASM，并在 provenance 记录原因；显式 native
-    // 策略（直接构造 FemrsSolver 时）不回退。桌面仍保留 WASM 作为保证集。
+    // S1 / ADR-0080：检测到原生二进制时接入协议 v2 后端（auto = native-first）。
+    // 仅有原生后端、未安装可选 WASM 时同样允许登记；两者同时缺失才拒绝登记。
     this.nativeBackend =
       this.sidecarResolution.binaryPath === null
         ? null
         : new FemrsNativeBackend({ binaryPath: this.sidecarResolution.binaryPath })
     const backends: FemrsBackend[] = []
     if (this.nativeBackend !== null) backends.push(this.nativeBackend)
-    backends.push(new WasmFemrsBackend({ load: createNodeLoader({ modulePath }) }))
+    if (modulePath !== undefined && modulePath !== '') {
+      backends.push(new WasmFemrsBackend({ load: createNodeLoader({ modulePath }) }))
+    }
+    if (backends.length === 0) {
+      throw new Error(
+        '缺少求解内核：未检测到原生 femrs sidecar（@building-in-one/fem-native-* / FEMRS_SIDECAR_BIN）' +
+          '且未配置可选 WASM 内核（@building-in-one/fem-wasm / FEMRS_MODULE）。' +
+          '请在设置里填写内核路径，或安装原生 sidecar / 可选 @building-in-one/fem-wasm。',
+      )
+    }
     this.solver = new FemrsSolver({
       backends,
       ...(config.femrsBackendPolicy === undefined

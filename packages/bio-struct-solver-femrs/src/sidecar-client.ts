@@ -10,11 +10,27 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 /** 环境变量名：指向原生 `femrs` 可执行文件。 */
 export const FEMRS_SIDECAR_BIN_ENV = 'FEMRS_SIDECAR_BIN'
+
+/** 平台目标（`<platform>-<arch>`）对应的原生 npm 包名（ADR-0080）。 */
+export const FEMRS_NATIVE_PACKAGE_BY_TARGET: Readonly<Record<string, string>> = Object.freeze({
+  'linux-x64': '@building-in-one/fem-native-linux-x64',
+  'win32-x64': '@building-in-one/fem-native-win32-x64',
+  'darwin-arm64': '@building-in-one/fem-native-darwin-arm64',
+})
+
+/** 返回当前平台对应的原生 `femrs` npm 包名；不支持的目标（如 darwin-x64）返回 null。 */
+export function femrsNativePackageName(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string | null {
+  return FEMRS_NATIVE_PACKAGE_BY_TARGET[`${platform}-${arch}`] ?? null
+}
 
 export interface FemrsSidecarHandshake {
   readonly protocolVersion: number
@@ -101,15 +117,15 @@ export interface FemrsSidecarClientOptions {
 
 export interface FemrsSidecarStatus {
   readonly available: boolean
-  readonly source: 'config' | 'env' | 'cache' | 'missing'
+  readonly source: 'config' | 'env' | 'cache' | 'npm' | 'missing'
   readonly binaryPath: string | null
   readonly running: boolean
   readonly handshake: FemrsSidecarHandshake | null
 }
 
-function isExecutableFile(filePath: string): boolean {
+function isExecutableFile(filePath: string, platform: NodeJS.Platform = process.platform): boolean {
   try {
-    accessSync(filePath, process.platform === 'win32' ? constants.F_OK : constants.X_OK)
+    accessSync(filePath, platform === 'win32' ? constants.F_OK : constants.X_OK)
     return true
   } catch {
     return false
@@ -134,13 +150,64 @@ export function resolveDefaultFemrsSidecarPath(options: {
   return join(home, '.bio', 'runtime', 'femrs', binName)
 }
 
-/** 按优先级探测可用的原生 `femrs` 可执行文件（配置 → `FEMRS_SIDECAR_BIN` → 默认缓存）。 */
+/** 从已安装的 `@building-in-one/fem-native-<platform>-<arch>` npm 平台包解析原生二进制路径。 */
+export function resolveNpmFemrsSidecarBinary(options: {
+  readonly platform?: NodeJS.Platform
+  readonly arch?: string
+  readonly searchDirs?: readonly string[]
+  readonly fromUrl?: string
+} = {}): string | null {
+  const platform = options.platform ?? process.platform
+  const arch = options.arch ?? process.arch
+  const pkgName = femrsNativePackageName(platform, arch)
+  if (pkgName === null) return null
+
+  const binName = platform === 'win32' ? 'femrs.exe' : 'femrs'
+  const tryResolveFrom = (req: NodeRequire): string | null => {
+    try {
+      const pkgJsonPath = req.resolve(`${pkgName}/package.json`)
+      const binPath = join(dirname(pkgJsonPath), 'bin', binName)
+      if (isExecutableFile(binPath, platform)) return binPath
+    } catch {
+      // 该解析根未安装对应平台包，继续尝试其他候选目录。
+    }
+    try {
+      const mod = req(pkgName) as { readonly binaryPath?: unknown }
+      if (typeof mod?.binaryPath === 'string' && isExecutableFile(mod.binaryPath, platform)) {
+        return mod.binaryPath
+      }
+    } catch {
+      // 同上。
+    }
+    return null
+  }
+
+  for (const dir of options.searchDirs ?? []) {
+    const trimmed = dir.trim()
+    if (!trimmed) continue
+    const absDir = resolve(trimmed)
+    const directBin = join(absDir, 'node_modules', ...pkgName.split('/'), 'bin', binName)
+    if (isExecutableFile(directBin, platform)) return directBin
+    const fromDir = tryResolveFrom(createRequire(join(absDir, 'package.json')))
+    if (fromDir !== null) return fromDir
+  }
+
+  const fromDefault = tryResolveFrom(createRequire(options.fromUrl ?? import.meta.url))
+  if (fromDefault !== null) return fromDefault
+  return null
+}
+
+/** 按优先级探测可用的原生 `femrs` 可执行文件（配置 → `FEMRS_SIDECAR_BIN` → 默认缓存 → npm 平台包）。 */
 export function resolveFemrsSidecarBinary(options: {
   readonly configBinaryPath?: string
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly platform?: NodeJS.Platform
+  readonly arch?: string
   readonly homeDir?: string
-} = {}): { readonly source: 'config' | 'env' | 'cache' | 'missing'; readonly binaryPath: string | null } {
+  readonly searchDirs?: readonly string[]
+  readonly fromUrl?: string
+} = {}): { readonly source: 'config' | 'env' | 'cache' | 'npm' | 'missing'; readonly binaryPath: string | null } {
+  const platform = options.platform ?? process.platform
   const env = options.env ?? process.env
   const candidates: { source: 'config' | 'env' | 'cache'; path: string }[] = []
   const cfg = options.configBinaryPath?.trim()
@@ -150,15 +217,24 @@ export function resolveFemrsSidecarBinary(options: {
   candidates.push({
     source: 'cache',
     path: resolveDefaultFemrsSidecarPath({
-      ...(options.platform === undefined ? {} : { platform: options.platform }),
+      platform,
       ...(options.homeDir === undefined ? {} : { homeDir: options.homeDir }),
       env,
     }),
   })
   for (const item of candidates) {
-    if (isExecutableFile(item.path)) {
+    if (isExecutableFile(item.path, platform)) {
       return { source: item.source, binaryPath: item.path }
     }
+  }
+  const npmBin = resolveNpmFemrsSidecarBinary({
+    platform,
+    ...(options.arch === undefined ? {} : { arch: options.arch }),
+    ...(options.searchDirs === undefined ? {} : { searchDirs: options.searchDirs }),
+    ...(options.fromUrl === undefined ? {} : { fromUrl: options.fromUrl }),
+  })
+  if (npmBin !== null) {
+    return { source: 'npm', binaryPath: npmBin }
   }
   return { source: 'missing', binaryPath: null }
 }

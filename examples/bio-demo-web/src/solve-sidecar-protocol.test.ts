@@ -52,6 +52,19 @@ test('请求：编码 → 解析后文档 / 工况 / 特化原样保留', () => 
   assert.equal(parsed.caseName, undefined)
 })
 
+test('ADR-0080：仅提供原生 femrsSidecarBin（无可选 femrsModule）时请求合法且往返保真', () => {
+  const base = requestRecord()
+  const nativeOnly = {
+    document: base.document,
+    workspaceId: base.workspaceId,
+    femrsSidecarBin: '/opt/femrs/bin/femrs',
+    specializationIds: base.specializationIds,
+  }
+  const parsed = parseSolveSidecarRequestLine(encodeSolveSidecarRequest(nativeOnly, 'solve-native-only'))
+  assert.equal(parsed.femrsModule, undefined)
+  assert.equal(parsed.femrsSidecarBin, '/opt/femrs/bin/femrs')
+})
+
 test('请求：caseName 可选，非法空串显式拒绝', () => {
   const record = requestRecord()
   const parsed = parseSolveSidecarRequest({ ...record, caseName: '恒载' })

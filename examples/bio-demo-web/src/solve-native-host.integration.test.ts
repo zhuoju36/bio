@@ -143,6 +143,42 @@ test(
   },
 )
 
+test(
+  'ADR-0080 宿主真机（纯原生无 WASM）：省略 femrsModule 仅传 femrsSidecarBin 完成求解与清理',
+  { skip: NATIVE_BINARY === undefined },
+  async () => {
+    const document = buildWorkspace('portal-frame').document
+    const service = await createSolveService({ sidecarBinaryPath: NATIVE_BINARY! })
+    const registry = new SolveWorkerRegistry()
+    try {
+      const prepared = prepareSolveRequest(service.service, { document })
+      openSolveDocument(service.service, prepared, undefined)
+      let native: SolveNativeStatus | undefined
+      const job = registry.start(
+        {
+          document: prepared.document,
+          workspaceId: prepared.workspaceId,
+          femrsSidecarBin: NATIVE_BINARY!,
+          specializationIds: ['multistory'],
+        },
+        {
+          onNative: (status) => {
+            if (status.ready) native = status
+          },
+        },
+      )
+      const run = await job.promise
+      assert.equal(native?.configured, true)
+      assert.equal(native?.ready, true)
+      assert.equal(run.result.provenance.backend, 'native')
+      await waitUntilDead(native!.pid!)
+      assert.equal(registry.activeCount, 0)
+    } finally {
+      await service.close()
+    }
+  },
+)
+
 /** 假宿主脚本（worker / sidecar 共用）：spawn 一个"原生子进程"并上报其 PID 后挂起。 */
 function hangingHostSource(kind: 'worker' | 'sidecar'): string {
   const announce =

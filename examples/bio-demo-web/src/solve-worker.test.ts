@@ -629,3 +629,14 @@ parentPort.postMessage({ type: 'result', run: { fake: true } })
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('ADR-0080：createSolveService 缺原生且缺 WASM 显式失败；仅原生握手失败时提示可选 fem-wasm', async () => {
+  await assert.rejects(
+    () => createSolveService({}),
+    /未配置求解内核.*fem-native|fem-wasm/,
+  )
+  await assert.rejects(
+    () => createSolveService({ sidecarBinaryPath: '/no/such/femrs-native-bin' }),
+    /原生 femrs sidecar 启动\/握手失败.*@building-in-one\/fem-wasm/,
+  )
+})

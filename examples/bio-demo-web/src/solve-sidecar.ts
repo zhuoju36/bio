@@ -244,7 +244,7 @@ async function main(): Promise<void> {
   let service: SolveService
   try {
     service = await createSolveService({
-      modulePath: request.femrsModule,
+      ...(request.femrsModule === undefined ? {} : { modulePath: request.femrsModule }),
       ...(request.femrsSidecarBin === undefined
         ? {}
         : { sidecarBinaryPath: request.femrsSidecarBin }),

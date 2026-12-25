@@ -172,31 +172,49 @@ function nativeStatusOf(status: FemrsNativeBackendStatus): SolveNativeStatus {
  * WASM 初始化（那会把"环境没装好"伪装成"模型算不了"）。
  */
 export async function createSolveService(options: {
-  readonly modulePath: string
-  /** 原生 sidecar 二进制；null / 缺省 = 不启用 native（保持只走 WASM）。 */
+  /** 可选 WASM 产物路径；当已提供 `sidecarBinaryPath` 时可省略（ADR-0080）。 */
+  readonly modulePath?: string | null
+  /** 原生 sidecar 二进制；null / 缺省 = 不启用 native（仅走 WASM）。 */
   readonly sidecarBinaryPath?: string | null
-  /** 后端策略；缺省 auto（native-first，失败/能力不足在求解前回退 WASM）。 */
+  /** 后端策略；缺省 auto（native-first，失败/能力不足且有 WASM 时在求解前回退 WASM）。 */
   readonly backendPolicy?: FemrsBackendPolicy
 }): Promise<SolveService> {
-  const kernel = await loadFemrsModule(options.modulePath)
+  const normalizedModulePath = options.modulePath?.trim() || undefined
+  const normalizedSidecarPath = options.sidecarBinaryPath?.trim() || undefined
+  if (normalizedModulePath === undefined && normalizedSidecarPath === undefined) {
+    throw new SolveKernelUnavailableError(
+      '未配置求解内核：未检测到原生 femrs sidecar（@building-in-one/fem-native-* / FEMRS_SIDECAR_BIN），' +
+        '且未安装可选 WASM 内核（@building-in-one/fem-wasm / FEMRS_MODULE）。',
+    )
+  }
+
+  const kernel =
+    normalizedModulePath === undefined ? undefined : await loadFemrsModule(normalizedModulePath)
 
   const native =
-    options.sidecarBinaryPath === undefined || options.sidecarBinaryPath === null
+    normalizedSidecarPath === undefined
       ? undefined
-      : new FemrsNativeBackend({ binaryPath: options.sidecarBinaryPath })
+      : new FemrsNativeBackend({ binaryPath: normalizedSidecarPath })
   if (native !== undefined) {
     // 启动期先握手一次：既让"内核在不在 / 协议版本 / 能力"能在 ready 时报告，
-    // 也拿到原生子进程 PID 供宿主被强制终止时兜底清理。握手失败**不**让求解
-    // 环境启动失败：auto 策略会回退 WASM 并在 provenance 记录原因。
+    // 也拿到原生子进程 PID 供宿主被强制终止时兜底清理。
+    // 若同时有 WASM 回退，握手失败不阻断启动（auto 会回退 WASM）；若无 WASM 回退，
+    // 则立刻抛出可操作错误并提示按需安装 @building-in-one/fem-wasm。
     try {
       await native.ensureReady()
-    } catch {
-      // 失败原因保存在 native.status()；下面照常登记 WASM fallback。
+    } catch (error) {
+      if (kernel === undefined) {
+        await native.close().catch(() => {})
+        throw new SolveKernelUnavailableError(
+          `原生 femrs sidecar 启动/握手失败（${normalizedSidecarPath}）：${messageOf(error)}。` +
+            '当前未安装可选 WASM 回退包；请检查原生二进制权限/完整性，或按需执行 `npm i @building-in-one/fem-wasm`。',
+        )
+      }
     }
   }
   const backends: FemrsBackend[] = []
   if (native !== undefined) backends.push(native)
-  backends.push(new WasmFemrsBackend({ load: async () => kernel }))
+  if (kernel !== undefined) backends.push(new WasmFemrsBackend({ load: async () => kernel }))
 
   const solvers = new StructSolverRegistryImpl()
   solvers.register(
@@ -220,10 +238,14 @@ export async function createSolveService(options: {
   })
 
   let kernelVersion = 'unknown'
-  try {
-    kernelVersion = kernel.version()
-  } catch {
-    // 内核没导出可用版本时保留 'unknown'：版本只是日志信息，不该让启动失败。
+  if (native !== undefined && native.status().ready && native.status().kernelVersion) {
+    kernelVersion = native.status().kernelVersion!
+  } else if (kernel !== undefined) {
+    try {
+      kernelVersion = kernel.version()
+    } catch {
+      // 内核没导出可用版本时保留 'unknown'：版本只是日志信息，不该让启动失败。
+    }
   }
 
   return {

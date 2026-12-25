@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
@@ -7,6 +7,7 @@ import { describe, it } from 'node:test'
 import {
   FEMRS_SIDECAR_BIN_ENV,
   FemrsSidecarClient,
+  femrsNativePackageName,
   resolveDefaultFemrsSidecarPath,
   resolveFemrsSidecarBinary,
 } from './sidecar-client.ts'
@@ -66,6 +67,52 @@ describe('resolveFemrsSidecarBinary', () => {
       })
       assert.equal(found.source, 'env')
       assert.equal(found.binaryPath, bin)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('ADR-0080: resolves @building-in-one/fem-native-<platform>-<arch> from searchDirs as source=npm', () => {
+    assert.equal(femrsNativePackageName('linux', 'x64'), '@building-in-one/fem-native-linux-x64')
+    assert.equal(femrsNativePackageName('win32', 'x64'), '@building-in-one/fem-native-win32-x64')
+    assert.equal(femrsNativePackageName('darwin', 'arm64'), '@building-in-one/fem-native-darwin-arm64')
+    assert.equal(femrsNativePackageName('darwin', 'x64'), null)
+
+    const dir = mkdtempSync(join(tmpdir(), 'bio-femrs-npm-'))
+    const pkgDir = join(dir, 'node_modules', '@building-in-one', 'fem-native-linux-x64')
+    const binDir = join(pkgDir, 'bin')
+    const bin = join(binDir, 'femrs')
+    try {
+      mkdirSync(binDir, { recursive: true })
+      writeFileSync(
+        join(pkgDir, 'package.json'),
+        JSON.stringify({ name: '@building-in-one/fem-native-linux-x64', version: '0.3.7' }),
+      )
+      writeFileSync(bin, '#!/bin/sh\nexit 0\n', 'utf8')
+      chmodSync(bin, 0o755)
+
+      const fromNpm = resolveFemrsSidecarBinary({
+        platform: 'linux',
+        arch: 'x64',
+        env: {},
+        homeDir: dir,
+        searchDirs: [dir],
+      })
+      assert.equal(fromNpm.source, 'npm')
+      assert.equal(fromNpm.binaryPath, bin)
+
+      const overrideBin = join(dir, 'custom-femrs')
+      writeFileSync(overrideBin, '#!/bin/sh\nexit 0\n', 'utf8')
+      chmodSync(overrideBin, 0o755)
+      const fromEnv = resolveFemrsSidecarBinary({
+        platform: 'linux',
+        arch: 'x64',
+        env: { [FEMRS_SIDECAR_BIN_ENV]: overrideBin },
+        homeDir: dir,
+        searchDirs: [dir],
+      })
+      assert.equal(fromEnv.source, 'env')
+      assert.equal(fromEnv.binaryPath, overrideBin)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
