@@ -4401,7 +4401,7 @@ async function handleRequest(
       // 写类结构 AI 工具在后台 worker/sidecar 求解期间禁止并发修改当前文档（ADR-0079 A-16）。
       if (
         resolved.name.startsWith('struct.') &&
-        resolved.tool.effect !== 'read' &&
+        resolved.tool.impact !== 'read' &&
         respondSolveInProgress(response, `执行工具 ${resolved.name}`)
       ) {
         return

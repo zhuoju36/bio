@@ -11085,12 +11085,9 @@ function memberMaterialInfosV8(
 
 export function validateProjectDocumentV8(
   doc: ProjectDocumentV8,
+  registries: DocumentRegistries = { specializations: new StructSpecializationRegistry() },
 ): DocumentValidationReport {
-  return validateProjectDocumentV8Core(
-    doc,
-    { specializations: new StructSpecializationRegistry() },
-    false,
-  )
+  return validateProjectDocumentV8Core(doc, registries, false)
 }
 
 function validateProjectDocumentV8Core(
