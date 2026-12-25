@@ -5,6 +5,8 @@
  * solverId 拒绝、非法参数不启动后端。
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { test } from 'node:test'
 
 import type { ToolDescriptor } from '@building-in-one/bio-core'
@@ -229,4 +231,64 @@ test('连接关闭取消：writableEnded=false 时触发 job.cancel；已完成�
   endedListener?.()
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(cancelsEnded, [], '响应已经结束时关闭事件不取消已完成的求解')
+})
+
+test('solveToolDescriptor 支持异步按需加载；server.ts 不得静态导入 devDependencies 里的可选插件', async () => {
+  const document = documentOf()
+  const run = sampleRun({ complete: true })
+  const service = fakeAnalysisService({
+    document: () => document,
+    adoptRun: () => run,
+    stale: false,
+  })
+  const tool = structRunTool(service)
+  const prepared = prepareSolveRequest(service, { document })
+
+  const result = await handleAgentSolveToolCall({
+    allowAgentSolve: true,
+    name: 'struct.run',
+    args: {},
+    parameters: tool.parameters,
+    service,
+    isSolving: () => false,
+    prepare: () => prepared,
+    start: () => jobOf(Promise.resolve(run)),
+    persist: async () => {},
+    solveToolDescriptor: async (value, svc) =>
+      structTools({ analysis: solveToolAnalysisView(svc, value) }).find(
+        (candidate) => candidate.name === 'struct.run',
+      ),
+    callId: 'tool-async',
+  })
+  assert.equal(result.handled, true)
+  assert.equal(result.status, 200)
+  const body = result.body as { readonly ok: boolean; readonly name: string }
+  assert.equal(body.ok, true)
+  assert.equal(body.name, 'struct.run')
+
+  // 回归护栏：桌面端打包（pnpm deploy --prod）与独立 npm 安装不会带 devDependencies，
+  // server.ts 任何非 `import type` 的静态包导入都必须声明在 dependencies 里。
+  const pkgRoot = resolve(import.meta.dirname, '..')
+  const pkgJson = JSON.parse(readFileSync(resolve(pkgRoot, 'package.json'), 'utf8')) as {
+    dependencies?: Record<string, string>
+    devDependencies?: Record<string, string>
+  }
+  const deps = new Set(Object.keys(pkgJson.dependencies ?? {}))
+  const devDeps = new Set(Object.keys(pkgJson.devDependencies ?? {}))
+  const serverSource = readFileSync(resolve(pkgRoot, 'server.ts'), 'utf8')
+  const violations: string[] = []
+  const importPattern = /(?:^|\n)import\s+(?!type\b)[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/g
+  for (const match of serverSource.matchAll(importPattern)) {
+    const spec = match[1]!
+    if (spec.startsWith('.') || spec.startsWith('/') || spec.startsWith('node:')) continue
+    const parts = spec.split('/')
+    const pkgName = spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!
+    if (!deps.has(pkgName)) {
+      const lineNo = serverSource.slice(0, match.index ?? 0).split('\n').length
+      violations.push(
+        `server.ts:${lineNo} 静态导入 ${spec}（不在 dependencies，devDependencies=${devDeps.has(pkgName)}）`,
+      )
+    }
+  }
+  assert.deepEqual(violations, [], `server.ts 存在会破坏桌面端/独立 npm 安装的静态导入：\n${violations.join('\n')}`)
 })

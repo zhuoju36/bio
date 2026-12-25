@@ -41,8 +41,11 @@ export interface AgentSolveToolCall {
   readonly persist: (run: AnalysisRun) => Promise<unknown>
   readonly onJob?: (job: SolveBackendJob) => void
   readonly onRun?: (run: AnalysisRun) => void
-  /** 用预计算 run 构造 `struct.run` 工具体（摘要由它生成）。 */
-  readonly solveToolDescriptor: (run: AnalysisRun, service: StructAnalysisService) => ToolDescriptor | undefined
+  /** 用预计算 run 构造 `struct.run` 工具体（摘要由它生成，支持按需异步加载插件模块）。 */
+  readonly solveToolDescriptor: (
+    run: AnalysisRun,
+    service: StructAnalysisService,
+  ) => ToolDescriptor | undefined | Promise<ToolDescriptor | undefined>
   readonly callId: string
 }
 
@@ -90,7 +93,7 @@ export async function handleAgentSolveToolCall(
       body: toGatewayResponse(call.name, { ok: false, error: outcome.message }),
     }
   }
-  const descriptor = call.solveToolDescriptor(outcome.run, call.service)
+  const descriptor = await call.solveToolDescriptor(outcome.run, call.service)
   if (descriptor === undefined) {
     return {
       handled: true,

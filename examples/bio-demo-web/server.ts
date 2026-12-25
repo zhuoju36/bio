@@ -11,7 +11,8 @@ import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, w
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { cpus, homedir, loadavg } from 'node:os'
 
 import {
@@ -43,15 +44,19 @@ import { resolveFemrsSidecarBinary } from '@building-in-one/bio-struct-solver-fe
 import type { PythonSandboxService } from '@building-in-one/bio-plugin-python-sandbox'
 import type {} from '@building-in-one/bio-plugin-python-sandbox'
 import { pluginContext } from '@building-in-one/bio-sdk'
-import type { SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
-import { structTools } from '@building-in-one/bio-plugin-struct-tools'
-import { runTool } from '@building-in-one/bio-core'
-import type { BioProfile } from '@building-in-one/bio-core'
+import type { AnalysisRun, SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
+import { composeProfile, runTool } from '@building-in-one/bio-core'
+import type { BioProfile, ToolDescriptor } from '@building-in-one/bio-core'
 import { createFileStore } from '@building-in-one/bio-settings'
 import { createManifoldMeshKernel } from '@building-in-one/bio-mesh-manifold'
 import { createSdfKernel } from '@building-in-one/bio-sdf'
 import { createHost, createPlatformIfcProfileSetup } from '@building-in-one/bio-host'
-import { createProfileRuntime, installLoader, resolvePluginClient } from '@building-in-one/bio-host'
+import {
+  createProfileRuntime,
+  installLoader,
+  resolvePluginClient,
+  resolvePluginEntry,
+} from '@building-in-one/bio-host'
 import { createSettingsFromRuntime } from '@building-in-one/bio-host'
 import type { DiscoveredSuiteBundle } from '@building-in-one/bio-host'
 import { RESTART_EXIT_CODE } from '@building-in-one/bio-updater'
@@ -3290,6 +3295,57 @@ const suiteCatalogClient = new SuiteCatalogClient({
     : {}),
 })
 
+type StructToolsFactory = (deps: {
+  readonly analysis: StructAnalysisService
+}) => readonly ToolDescriptor[]
+
+/**
+ * 动态按需加载 `@building-in-one/bio-plugin-struct-tools` 并构造 `struct.run` 工具描述。
+ *
+ * 该包属于结构专业套件（在 `examples/bio-demo-web/package.json` 里是 `devDependencies`），
+ * 不能在 `server.ts` 顶层静态导入——否则桌面端（`pnpm deploy --prod`）与独立 npm
+ * 安装的 `@building-in-one/bio-server` 在未安装结构套件时启动即抛 `ERR_MODULE_NOT_FOUND`。
+ *
+ * 解析顺序：优先使用当前激活 profile 中 `bio-plugin-struct-tools` 清单项的 `entry`
+ * （用户从 `~/.bio/suites/` 安装的结构套件已将其解析为 `file://` URL），再退回按包名在
+ * 宿主根目录下解析（monorepo 开发环境）。
+ */
+async function resolveStructRunToolDescriptor(
+  run: AnalysisRun,
+  service: StructAnalysisService,
+): Promise<ToolDescriptor | undefined> {
+  const activeProfile = switchController.active?.active.profile
+  const manifest =
+    activeProfile === undefined
+      ? undefined
+      : composeProfile(activeProfile).manifests.find(
+          (plugin) => plugin.id === 'bio-plugin-struct-tools',
+        )
+  const entry = manifest?.entry ?? '@building-in-one/bio-plugin-struct-tools'
+  let specifier: string
+  try {
+    specifier = resolvePluginEntry(entry, HERE)
+  } catch {
+    return undefined
+  }
+  const importTarget = specifier.startsWith('file:')
+    ? specifier
+    : isAbsolute(specifier)
+      ? pathToFileURL(specifier).href
+      : specifier
+  try {
+    const loaded = (await import(importTarget)) as {
+      readonly structTools?: StructToolsFactory
+    }
+    if (typeof loaded.structTools !== 'function') return undefined
+    return loaded
+      .structTools({ analysis: solveToolAnalysisView(service, run) })
+      .find((candidate) => candidate.name === 'struct.run')
+  } catch {
+    return undefined
+  }
+}
+
 async function handleRequest(
   request: import('node:http').IncomingMessage,
   response: import('node:http').ServerResponse,
@@ -4407,9 +4463,7 @@ async function handleRequest(
             `客户端在工具求解结束前断开了连接：已终止后台求解（${solveRuntimeProcessLabel(solveRuntime)}）。`,
           ),
         solveToolDescriptor: (run, service) =>
-          structTools({ analysis: solveToolAnalysisView(service, run) }).find(
-            (candidate) => candidate.name === 'struct.run',
-          ),
+          resolveStructRunToolDescriptor(run, service),
         callId: `http-tool-${++toolCallSequence}`,
       })
       if (agentSolve.handled) {
