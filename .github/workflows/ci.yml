@@ -37,6 +37,9 @@ jobs:
       - name: Typecheck & repository checks
         run: pnpm run typecheck
 
+      - name: Verify server runtime import boundary (src & dist)
+        run: node scripts/check-server-runtime-imports.mjs --require-dist
+
       - name: Verify AI tools manual sync
         run: pnpm run check:ai-tools
 
@@ -198,3 +201,37 @@ jobs:
         if: always()
         shell: bash
         run: rm -rf .ui-e2e-tmp
+
+  desktop-stage-smoke:
+    name: Desktop Stage & Startup Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace
+        run: pnpm run build
+
+      - name: Verify desktop packaging script unit tests
+        run: node --test packages/bio-desktop/scripts/stage-desktop.test.mjs
+
+      - name: Stage desktop resources (pnpm deploy --prod)
+        run: node packages/bio-desktop/scripts/stage-desktop.mjs
+
+      - name: Boot staged server & verify default modeling suite
+        run: |
+          node packages/bio-desktop/scripts/smoke-desktop-package.mjs \
+            --resources packages/bio-desktop/stage/resources

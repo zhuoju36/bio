@@ -79,49 +79,36 @@ jobs:
             --publish never \
             -c.electronVersion="${ELECTRON_VER}" 2>&1 | tee ../../nightly-desktop-build.log
 
-      - name: Verify packaged desktop resources
+      - name: Verify & smoke-test packaged desktop app
         shell: bash
         run: |
           set -euo pipefail
-          node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const releaseRoot = path.resolve("packages/bio-desktop/release");
-            const resDirs = [];
-            function findRes(dir, depth) {
-              if (depth > 4 || !fs.existsSync(dir)) return;
-              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-                if (!entry.isDirectory()) continue;
-                const full = path.join(dir, entry.name);
-                if (entry.name === "resources" || entry.name === "Resources") {
-                  resDirs.push(full);
-                } else {
-                  findRes(full, depth + 1);
-                }
-              }
-            }
-            findRes(releaseRoot, 0);
-            if (resDirs.length === 0) {
-              throw new Error("No unpacked resources directory found under " + releaseRoot);
-            }
-            const required = [
-              "server/dist/server.js",
-              "server/node_modules/@building-in-one/bio-draft/package.json",
-              "server/node_modules/@building-in-one/bio-core/package.json",
-              "server/node_modules/npm/bin/npm-cli.js",
-              "bundled-suites/node_modules/@building-in-one/bio-suite-modeling/bundle.json",
-              "bundled-suites/node_modules/@building-in-one/bio-suite-modeling/node_modules/@building-in-one/bio-plugin-cad3d/package.json",
-            ];
-            for (const resDir of resDirs) {
-              for (const rel of required) {
-                const target = path.join(resDir, rel);
-                if (!fs.existsSync(target)) {
-                  throw new Error("Missing packaged desktop resource: " + target);
-                }
-              }
-              console.log("[verify-resources] OK:", resDir);
-            }
-          '
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            INSTALLER="$(ls packages/bio-desktop/release/BiO-*-win-x64.exe 2>/dev/null | head -n 1 || true)"
+            if [ -z "$INSTALLER" ]; then
+              echo "ERROR: No Windows NSIS installer found under packages/bio-desktop/release/"
+              ls -la packages/bio-desktop/release/
+              exit 1
+            fi
+            echo "Running Windows NSIS silent install + Electron server startup smoke: $INSTALLER"
+            node packages/bio-desktop/scripts/smoke-desktop-package.mjs \
+              --nsis-installer "$INSTALLER"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            APP_DIR="$(find packages/bio-desktop/release -maxdepth 3 -type d -name 'BiO.app' | head -n 1 || true)"
+            if [ -z "$APP_DIR" ]; then
+              echo "ERROR: No macOS BiO.app bundle found under packages/bio-desktop/release/"
+              ls -la packages/bio-desktop/release/
+              exit 1
+            fi
+            echo "Running macOS packaged Electron server startup smoke: $APP_DIR"
+            node packages/bio-desktop/scripts/smoke-desktop-package.mjs \
+              --resources "$APP_DIR/Contents/Resources" \
+              --exec-path "$APP_DIR/Contents/MacOS/BiO" \
+              --electron-run-as-node
+          else
+            echo "Unsupported OS for desktop smoke: ${{ runner.os }}"
+            exit 1
+          fi
 
       - name: Upload build log on failure
         if: failure()
