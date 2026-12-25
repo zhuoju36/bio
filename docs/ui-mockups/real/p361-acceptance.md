@@ -35,7 +35,7 @@
 
 ## 已知边界
 
-见 [`docs/p361-local-axes.md`](../../p361-local-axes.md)：结果/变形视图不画局部轴；
+见 [`docs/p361-local-axes.md`](../../archive/deliveries/p361-local-axes.md)：结果/变形视图不画局部轴；
 实体与支座局部轴互斥（数据层既有门禁）；短线 1 px 无文字标签。
 
 ## 回归（本轮真机重跑）

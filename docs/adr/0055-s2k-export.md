@@ -6,7 +6,7 @@
   [ADR-0037](0037-dxf-export.md)（DXF 导出：只读命令 + 直接下载的范式）、
   [ADR-0045](0045-frame-surface-sections-split.md)（框架 / 面截面两个集合）、
   [ADR-0035](0035-generic-explicit-groups.md)（通用显式编组：成员挂对象侧）
-- 设计：[docs/p7.18-sap2000-s2k-export.md](../p7.18-sap2000-s2k-export.md)
+- 设计：[docs/p7.18-sap2000-s2k-export.md](../archive/deliveries/p7.18-sap2000-s2k-export.md)
 - 交付：`examples/bio-demo-web/src/s2k-export.ts`（纯函数 / 请求）、
   `examples/bio-demo-web/src/s2k-import.ts`（新增 Rectangular / Circle / I-Wide Flange 读回）、
   `examples/bio-demo-web/server.ts`（`POST /api/struct/export-s2k`）、

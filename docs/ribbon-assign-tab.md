@@ -3,7 +3,7 @@
 > **状态：已实现，P349 起被按对象拆页签的方案取代**
 > （P7.3.2，见 [`assign-tab.md`](assign-tab.md)：命令清单、批量事务口径、
 > 验收结果与后续项；P349 的页签拆分见
-> [`p349-object-ribbon-tabs.md`](p349-object-ribbon-tabs.md)）。
+> [`p349-object-ribbon-tabs.md`](archive/deliveries/p349-object-ribbon-tabs.md)）。
 >
 > 用户要求（P7.3.2）：在「定义」与「荷载」之间新增 **指定** 标签页，按对象
 > 分组（节点 / 框架 / 连接 / 面 / 体块）集中放置属性指定命令；框架端部释放、

@@ -82,7 +82,7 @@ membrane4-corotational   4 结点，E/ν/thickness；只收面内牵引；无温
 
 > **补充（P287）**：平面性判据与阈值收进 `bio-struct-analysis/src/surface-quality.ts`
 > 单一实现；派生 / IR / 内核保持 1e-9，**建模（创建 / 改角点）改为 5e-10**（更严），
-> 完整壳仍只 warning、允许投影。见 [P287](../p287-surface-quality.md)。
+> 完整壳仍只 warning、允许投影。见 [P287](../archive/deliveries/p287-surface-quality.md)。
 
 `buckling` / `time-history` / `response-spectrum` / `staged-construction` 在
 `declaredAnalysisType` 里会被收敛成 `linear`，所以派生层另按**原始工况类型**

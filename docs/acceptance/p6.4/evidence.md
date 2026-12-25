@@ -2,7 +2,7 @@
 
 - 分支：`feat-dxf-export`（worktree `bio-wt/dxf-export`，基于 `main` **f9fa242**）
 - 契约：[ADR-0037](../adr/0037-dxf-export.md)
-- 交付说明：[P6.4 DXF 导出交付](../../p6.4-dxf-export-delivery.md)
+- 交付说明：[P6.4 DXF 导出交付](../../archive/deliveries/p6.4-dxf-export-delivery.md)
 - 真机验收：[p117-acceptance.mjs](../../ui-mockups/real/p117-acceptance.mjs) +
   截图 p117-01…05 + [p117-verify-log.txt](../../ui-mockups/real/p117-verify-log.txt)
 

@@ -9,7 +9,7 @@
 > 边界与后续项，不重复设计理由）。
 >
 > 状态：**已实现**（分支 `feat-assign-tab`，P7.3.2）；**P349 起页签结构被
-> 按对象拆页签取代**（见 [`p349-object-ribbon-tabs.md`](p349-object-ribbon-tabs.md)）：
+> 按对象拆页签取代**（见 [`p349-object-ribbon-tabs.md`](archive/deliveries/p349-object-ribbon-tabs.md)）：
 > 本文的组 / 命令 / 对话框内容仍然有效，但命令的 tab 从 `assign` 改到
 > `nodes` / `frames` / `surfaces` / `solids` / `links`，`assign` 页签在 struct
 > profile 下为空并自动隐藏。
