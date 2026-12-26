@@ -164,7 +164,7 @@ export class SystemUpdateController {
         ok: false,
         status: 400,
         code: 'desktop-managed-update',
-        message: '桌面应用本体由安装包 / Nightly Releases 管理，不支持在应用内通过 npm 覆盖核心文件；专业套件与插件仍可按需安装。',
+        message: '桌面应用本体由桌面安装包 / 应用内更新管理，不支持通过 npm 覆盖核心文件；专业套件与插件仍可按需安装。',
       }
     }
     if (this.#applying) {
@@ -233,7 +233,7 @@ export class SystemUpdateController {
         ok: false,
         status: 400,
         code: 'desktop-managed-update',
-        message: '桌面应用本体不支持应用内 npm 回滚，请重新运行对应版本的桌面安装包。',
+        message: '桌面应用本体不支持通过 npm 回滚，请重新安装对应版本的桌面安装包。',
       }
     }
     if (this.#applying) {

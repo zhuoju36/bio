@@ -35,4 +35,32 @@ const fileDialog = {
   },
 }
 
-contextBridge.exposeInMainWorld('__BIO_HOST__', { fileDialog })
+// 桌面应用本体更新：仅暴露状态查询、检查/下载/安装与偏好切换，
+// 不向页面暴露 Electron 的 autoUpdater 或任意 IPC 通道。
+const desktopUpdaterChannels = {
+  getState: 'bio:desktop-updater:get-state',
+  check: 'bio:desktop-updater:check',
+  download: 'bio:desktop-updater:download',
+  install: 'bio:desktop-updater:install',
+  setAutoCheck: 'bio:desktop-updater:set-auto-check',
+  openReleasePage: 'bio:desktop-updater:open-release-page',
+  state: 'bio:desktop-updater:state',
+}
+
+const desktopUpdater = {
+  getState: () => ipcRenderer.invoke(desktopUpdaterChannels.getState),
+  check: () => ipcRenderer.invoke(desktopUpdaterChannels.check),
+  download: () => ipcRenderer.invoke(desktopUpdaterChannels.download),
+  install: () => ipcRenderer.invoke(desktopUpdaterChannels.install),
+  setAutoCheck: (enabled) =>
+    ipcRenderer.invoke(desktopUpdaterChannels.setAutoCheck, enabled === true),
+  openReleasePage: () => ipcRenderer.invoke(desktopUpdaterChannels.openReleasePage),
+  onState: (listener) => {
+    if (typeof listener !== 'function') return () => {}
+    const handler = (_event, state) => listener(state)
+    ipcRenderer.on(desktopUpdaterChannels.state, handler)
+    return () => ipcRenderer.removeListener(desktopUpdaterChannels.state, handler)
+  },
+}
+
+contextBridge.exposeInMainWorld('__BIO_HOST__', { fileDialog, desktopUpdater })

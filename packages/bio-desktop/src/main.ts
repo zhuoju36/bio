@@ -32,6 +32,11 @@ import {
   installMicrophonePermissions,
   type MicrophoneSessionLike,
 } from './microphone-permissions.ts'
+import {
+  DESKTOP_UPDATE_RELEASE_URL,
+  DESKTOP_UPDATER_CHANNELS,
+  DesktopUpdaterController,
+} from './desktop-updater.ts'
 
 interface ElectronAppLike {
   requestSingleInstanceLock(): boolean
@@ -39,6 +44,7 @@ interface ElectronAppLike {
   whenReady(): Promise<void>
   on(event: string, listener: (...args: unknown[]) => void): void
   getVersion?(): string
+  isPackaged?: boolean
 }
 
 interface ElectronBrowserWindowLike {
@@ -49,6 +55,7 @@ interface ElectronBrowserWindowLike {
   on(event: string, listener: () => void): void
   webContents: {
     id: number
+    send(channel: string, ...args: unknown[]): void
     setWindowOpenHandler(
       handler: (details: { url: string }) => { action: 'allow' | 'deny' },
     ): void
@@ -103,6 +110,7 @@ const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).r
 
 let mainWindow: ElectronBrowserWindowLike | null = null
 let serverController: DesktopServerController | null = null
+let desktopUpdater: DesktopUpdaterController | null = null
 let shuttingDown = false
 
 /** 只接受主窗口发来的 IPC；iframe / 其它 webContents 不能唤起原生对话框。 */
@@ -148,6 +156,35 @@ function registerFileDialogHandlers(): void {
   })
 }
 
+/**
+ * 桌面本体更新 IPC：只接受主窗口请求，所有状态都走同一个控制器，
+ * 避免渲染进程直接接触文件系统或 Electron 的 autoUpdater。
+ */
+function registerDesktopUpdaterHandlers(updater: DesktopUpdaterController): void {
+  const register = (
+    channel: string,
+    handler: (...args: unknown[]) => unknown,
+  ): void => {
+    electron.ipcMain.handle(channel, async (event, ...args) => {
+      if (!isTrustedSender(event) || mainWindow === null) return null
+      return handler(...args)
+    })
+  }
+
+  register(DESKTOP_UPDATER_CHANNELS.getState, () => updater.getState())
+  register(DESKTOP_UPDATER_CHANNELS.check, () => updater.check())
+  register(DESKTOP_UPDATER_CHANNELS.download, () => updater.download())
+  register(DESKTOP_UPDATER_CHANNELS.install, () => updater.install())
+  register(DESKTOP_UPDATER_CHANNELS.openReleasePage, async () => {
+    await electron.shell.openExternal(DESKTOP_UPDATE_RELEASE_URL)
+    return { ok: true }
+  })
+  register(DESKTOP_UPDATER_CHANNELS.setAutoCheck, (...args) => {
+    const enabled = args[0]
+    return typeof enabled === 'boolean' ? updater.setAutoCheck(enabled) : updater.getState()
+  })
+}
+
 function isAllowedExternalUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl)
@@ -189,11 +226,17 @@ async function createMainWindow(baseUrl: string): Promise<void> {
   await win.loadURL(baseUrl)
 }
 
+async function stopLocalServer(): Promise<void> {
+  const controller = serverController
+  serverController = null
+  if (controller !== null) await controller.stop()
+}
+
 async function shutdownAndQuit(): Promise<void> {
   if (shuttingDown) return
   shuttingDown = true
   try {
-    await serverController?.stop()
+    await stopLocalServer()
   } finally {
     electron.app.quit()
   }
@@ -248,6 +291,35 @@ if (!gotLock) {
       ...(resourcesPath !== undefined ? { resourcesPath } : {}),
     })
 
+    const updateFeedUrl = process.env['BIO_DESKTOP_UPDATE_FEED_URL']?.trim()
+    desktopUpdater = new DesktopUpdaterController({
+      currentVersion: desktopVersion,
+      platform: process.platform,
+      isPackaged: electron.app.isPackaged === true,
+      prefsPath: join(dataDir, 'update-prefs.json'),
+      defaultAutoCheck: process.env['BIO_AUTO_UPDATE_CHECK'] !== '0',
+      ...(updateFeedUrl ? { feedUrl: updateFeedUrl } : {}),
+      onBeforeInstall: async () => {
+        if (shuttingDown) return
+        shuttingDown = true
+        try {
+          await stopLocalServer()
+        } catch (error) {
+          // 更新器随后会退出应用；清理失败不应阻止安装包接管。
+          console.error('[bio-desktop] 更新前停止本地服务失败：', error)
+        }
+      },
+      sendState: (state) => {
+        if (mainWindow === null) return
+        try {
+          mainWindow.webContents.send(DESKTOP_UPDATER_CHANNELS.state, state)
+        } catch {
+          // 窗口正在关闭时（例如安装更新），忽略最后一次状态广播。
+        }
+      },
+    })
+    registerDesktopUpdaterHandlers(desktopUpdater)
+
     const port = await pickAvailableLoopbackPort(DEFAULT_DESKTOP_PORT)
     serverController = startDesktopServerController({
       serverEntry,
@@ -290,5 +362,6 @@ if (!gotLock) {
           }),
     })
     await createMainWindow(serverController.baseUrl)
+    desktopUpdater.autoCheckIfEnabled()
   })
 }

@@ -244,11 +244,13 @@ registerCatalog('demo-settings-sections', {
     // ── 版本与更新（系统级分区） ──
     'demo.settings.updates.title': '版本与更新',
     'demo.settings.updates.description':
-      '查看当前 BiO 版本、检查 npm 最新发布、安全安装更新或在必要时回滚与平滑重启。',
+      '查看当前 BiO 版本、检查桌面本体或专业套件更新，并在需要时安装或重启。',
     'demo.settings.updates.current': '当前版本',
     'demo.settings.updates.latest': '最新版本',
     'demo.settings.updates.checkedAt': '上次检查',
     'demo.settings.updates.autoCheck': '启动时自动检查更新（仅匿名请求 npm 版本号，零遥测）',
+    'demo.settings.updates.autoCheckDesktop':
+      '启动时自动检查桌面本体更新（仅匿名请求 GitHub 发布信息，零遥测）',
     'demo.settings.updates.checkBtn': '检查更新',
     'demo.settings.updates.applyBtn': '立即更新',
     'demo.settings.updates.rollbackBtn': '回滚到上一版本',
@@ -261,7 +263,27 @@ registerCatalog('demo-settings-sections', {
       '发现跨主版本更新 v{latest}（当前 v{current}），建议先备份工程再升级。',
     'demo.settings.updates.disabled': '自动检查已关闭；可随时点击「检查更新」手动查询。',
     'demo.settings.updates.desktopManaged':
-      '桌面端本体由安装包 / Nightly Releases 分发；专业套件与外部插件可直接在设置页按需安装。',
+      '桌面本体更新由应用内更新接管；专业套件与外部插件仍由各自入口按需安装。',
+    'demo.settings.updates.desktopIdle':
+      '尚未检查桌面本体更新；点击「检查更新」查询官方 Nightly 发布。',
+    'demo.settings.updates.downloadBtn': '下载更新',
+    'demo.settings.updates.installBtn': '退出并安装',
+    'demo.settings.updates.downloading': '正在下载桌面更新：{percent}%',
+    'demo.settings.updates.downloaded':
+      '新版本 v{version} 已下载完成，点击「退出并安装」即可生效。',
+    'demo.settings.updates.installing': '正在退出并安装桌面更新…',
+    'demo.settings.updates.confirmInstallTitle': '退出并安装桌面更新',
+    'demo.settings.updates.confirmInstall':
+      '即将退出 BiO 并安装 v{latest}（当前 v{current}）。请先保存工程；安装完成后应用会自动重新启动。确定继续吗？',
+    'demo.settings.updates.confirmInstallOk': '退出并安装',
+    'demo.settings.updates.releaseBtn': '打开发布页',
+    'demo.settings.updates.updateError': '更新失败：{message}',
+    'demo.settings.updates.desktopUnsupportedPlatform':
+      '当前桌面构建不支持应用内自动更新（仅 Windows x64 / macOS arm64 安装包支持）。',
+    'demo.settings.updates.desktopUnsupportedDevelopment':
+      '源码运行不支持应用内更新；请使用官方桌面安装包。',
+    'demo.settings.updates.desktopUnsupportedComponent':
+      '桌面更新组件缺失，请重新安装最新桌面安装包。',
     'demo.settings.updates.checkError': '检查失败：{message}',
     'demo.settings.updates.confirmApplyTitle': '安装版本更新',
     'demo.settings.updates.confirmApply':
@@ -527,12 +549,14 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.suites.catalog.col.action': 'Status / Action',
     'demo.settings.updates.title': 'Version & Updates',
     'demo.settings.updates.description':
-      'Inspect the installed BiO version, check npm releases, install updates safely, or roll back and restart.',
+      'Inspect the installed BiO version, check for desktop or suite updates, and install or restart when needed.',
     'demo.settings.updates.current': 'Current version',
     'demo.settings.updates.latest': 'Latest version',
     'demo.settings.updates.checkedAt': 'Last checked',
     'demo.settings.updates.autoCheck':
       'Check for updates automatically on startup (anonymous npm version check, zero telemetry)',
+    'demo.settings.updates.autoCheckDesktop':
+      'Check for desktop updates automatically on startup (anonymous GitHub release metadata request, zero telemetry)',
     'demo.settings.updates.checkBtn': 'Check for updates',
     'demo.settings.updates.applyBtn': 'Update now',
     'demo.settings.updates.rollbackBtn': 'Roll back',
@@ -546,7 +570,27 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.updates.disabled':
       'Automatic update check is disabled. Click "Check for updates" anytime.',
     'demo.settings.updates.desktopManaged':
-      'Desktop core binaries are distributed via desktop installers / Nightly Releases; suites and plugins remain installable on demand here.',
+      'Desktop core updates are handled in-app; suites and plugins remain installable from their own sections.',
+    'demo.settings.updates.desktopIdle':
+      'No desktop update check yet. Click "Check for updates" to query official Nightly releases.',
+    'demo.settings.updates.downloadBtn': 'Download update',
+    'demo.settings.updates.installBtn': 'Quit and install',
+    'demo.settings.updates.downloading': 'Downloading desktop update: {percent}%',
+    'demo.settings.updates.downloaded':
+      'Version v{version} has been downloaded. Click "Quit and install" to apply it.',
+    'demo.settings.updates.installing': 'Quitting and installing desktop update…',
+    'demo.settings.updates.confirmInstallTitle': 'Quit and install desktop update',
+    'demo.settings.updates.confirmInstall':
+      'BiO will quit and install v{latest} (current v{current}). Save your projects first; the app will relaunch after installation. Continue?',
+    'demo.settings.updates.confirmInstallOk': 'Quit and install',
+    'demo.settings.updates.releaseBtn': 'Open release page',
+    'demo.settings.updates.updateError': 'Update failed: {message}',
+    'demo.settings.updates.desktopUnsupportedPlatform':
+      'In-app auto-update is unavailable for this desktop build (Windows x64 / macOS arm64 installers only).',
+    'demo.settings.updates.desktopUnsupportedDevelopment':
+      'Source runs cannot update in place; use an official desktop installer.',
+    'demo.settings.updates.desktopUnsupportedComponent':
+      'The desktop update component is missing. Reinstall the latest desktop installer.',
     'demo.settings.updates.checkError': 'Update check failed: {message}',
     'demo.settings.updates.confirmApplyTitle': 'Install update',
     'demo.settings.updates.confirmApply':
@@ -3873,6 +3917,318 @@ export function createSuiteManagerSection() {
 }
 
 /**
+ * Electron 桌面安装版的「版本与更新」分支。
+ *
+ * 应用本体的检查、下载与退出安装由主进程 / electron-updater 负责；
+ * 这个分支只订阅主进程状态，不再调用服务端的 npm 更新接口。
+ */
+function renderDesktopUpdatesSection(container, context, desktopUpdater) {
+  const { Button, Card, StatusChip, Switch } = context.ui
+  const doc = container.ownerDocument ?? globalThis.document
+  const card = Card({})
+  container.append(card.element)
+
+  const table = doc.createElement('table')
+  table.className = 'bio-table'
+  table.dataset.role = 'updates-info-table'
+  const tbody = doc.createElement('tbody')
+  table.append(tbody)
+
+  const makeRow = (labelKey) => {
+    const tr = doc.createElement('tr')
+    const th = doc.createElement('th')
+    th.textContent = t(labelKey)
+    const td = doc.createElement('td')
+    td.textContent = t('demo.settings.updates.none')
+    tr.append(th, td)
+    tbody.append(tr)
+    return td
+  }
+
+  const currentCell = makeRow('demo.settings.updates.current')
+  const latestCell = makeRow('demo.settings.updates.latest')
+  const checkedCell = makeRow('demo.settings.updates.checkedAt')
+
+  const prefRow = doc.createElement('div')
+  prefRow.className = 'bio-settings-statusline'
+  const autoLabel = doc.createElement('span')
+  autoLabel.className = 'bio-muted'
+  autoLabel.textContent = t('demo.settings.updates.autoCheckDesktop')
+  const autoSwitch = Switch({
+    checked: true,
+    ariaLabel: t('demo.settings.updates.autoCheckDesktop'),
+    onChange: (checked) => {
+      void toggleAutoCheck(checked)
+    },
+  })
+  autoSwitch.element.dataset.role = 'updates-auto-check'
+  prefRow.append(autoSwitch.element, autoLabel)
+
+  const status = StatusChip({ text: t('demo.settings.updates.loading'), tone: 'muted' })
+  status.element.dataset.role = 'updates-status'
+
+  const checkBtn = Button({
+    label: t('demo.settings.updates.checkBtn'),
+    variant: 'secondary',
+    size: 'sm',
+    onClick: () => {
+      void runCheck()
+    },
+  })
+  checkBtn.element.dataset.role = 'updates-check-btn'
+
+  const applyBtn = Button({
+    label: t('demo.settings.updates.downloadBtn'),
+    variant: 'primary',
+    size: 'sm',
+    onClick: () => {
+      void runApply()
+    },
+  })
+  applyBtn.element.dataset.role = 'updates-apply-btn'
+  applyBtn.element.hidden = true
+
+  const releaseBtn = Button({
+    label: t('demo.settings.updates.releaseBtn'),
+    variant: 'secondary',
+    size: 'sm',
+    onClick: () => {
+      void openReleasePage()
+    },
+  })
+  releaseBtn.element.dataset.role = 'updates-release-btn'
+
+  const actions = doc.createElement('div')
+  actions.className = 'bio-settings-statusline'
+  actions.append(checkBtn.element, applyBtn.element, releaseBtn.element)
+
+  const statusLine = doc.createElement('div')
+  statusLine.className = 'bio-settings-statusline'
+  statusLine.append(status.element)
+
+  card.body.append(table, prefRow, actions, statusLine)
+
+  let disposed = false
+  let busy = false
+  let currentState = null
+  let unsubscribe = () => {}
+
+  const setStatus = (text, tone = 'muted') => status.update({ text, tone, title: text })
+
+  const syncButtons = () => {
+    const state = currentState
+    const phase = state?.phase
+    const blocked = busy || phase === 'checking' || phase === 'downloading' || phase === 'installing'
+    const supported = state?.supported !== false
+    checkBtn.update({ disabled: blocked || !supported || phase === 'downloaded' })
+    applyBtn.update({ disabled: blocked })
+    autoSwitch.update({ disabled: blocked || !supported })
+    releaseBtn.update({ disabled: phase === 'installing' })
+  }
+
+  const setBusy = (next) => {
+    busy = next
+    syncButtons()
+  }
+
+  const unsupportedMessage = (reason) => {
+    if (reason === 'development') {
+      return t('demo.settings.updates.desktopUnsupportedDevelopment')
+    }
+    if (reason === 'component-missing') {
+      return t('demo.settings.updates.desktopUnsupportedComponent')
+    }
+    return t('demo.settings.updates.desktopUnsupportedPlatform')
+  }
+
+  const renderState = (data) => {
+    if (data === null || data === undefined) return
+    currentState = data
+    const phase = data.phase
+    const downloaded = data.downloaded === true
+    currentCell.textContent = data.currentVersion ? `v${data.currentVersion}` : t('demo.settings.updates.none')
+    latestCell.textContent = data.latestVersion ? `v${data.latestVersion}` : t('demo.settings.updates.none')
+    checkedCell.textContent = data.checkedAt ? String(data.checkedAt) : t('demo.settings.updates.none')
+    if (typeof data.autoCheckEnabled === 'boolean') {
+      autoSwitch.update({ checked: data.autoCheckEnabled })
+    }
+
+    const showApply =
+      phase !== 'installing' &&
+      (downloaded || (data.hasUpdate === true && data.latestVersion && phase !== 'downloading'))
+    applyBtn.element.hidden = !showApply
+    applyBtn.update({
+      label: t(
+        downloaded
+          ? 'demo.settings.updates.installBtn'
+          : 'demo.settings.updates.downloadBtn',
+      ),
+    })
+
+    if (data.error) {
+      setStatus(t('demo.settings.updates.updateError', { message: data.error }), 'error')
+    } else if (phase === 'unsupported') {
+      setStatus(unsupportedMessage(data.unsupportedReason), 'warn')
+    } else if (phase === 'checking') {
+      setStatus(t('demo.settings.updates.checking'), 'muted')
+    } else if (phase === 'available' && data.latestVersion) {
+      setStatus(
+        t('demo.settings.updates.available', {
+          latest: data.latestVersion,
+          current: data.currentVersion,
+        }),
+        'ok',
+      )
+    } else if (phase === 'downloading') {
+      setStatus(
+        t('demo.settings.updates.downloading', { percent: data.progressPercent ?? 0 }),
+        'muted',
+      )
+    } else if (phase === 'downloaded') {
+      setStatus(
+        t('demo.settings.updates.downloaded', {
+          version: data.latestVersion ?? data.currentVersion,
+        }),
+        'ok',
+      )
+    } else if (phase === 'installing') {
+      setStatus(t('demo.settings.updates.installing'), 'muted')
+    } else if (phase === 'up-to-date') {
+      setStatus(t('demo.settings.updates.upToDate', { version: data.currentVersion }), 'ok')
+    } else if (phase === 'idle' && data.autoCheckEnabled === false) {
+      setStatus(t('demo.settings.updates.disabled'), 'muted')
+    } else {
+      setStatus(t('demo.settings.updates.desktopIdle'), 'muted')
+    }
+    syncButtons()
+  }
+
+  const failStatus = (error) => {
+    setStatus(
+      t('demo.settings.updates.updateError', {
+        message: error instanceof Error ? error.message : String(error),
+      }),
+      'error',
+    )
+  }
+
+  const load = async () => {
+    try {
+      const data = await desktopUpdater.getState()
+      if (!disposed) renderState(data)
+    } catch (error) {
+      if (!disposed) failStatus(error)
+    }
+  }
+
+  const runCheck = async () => {
+    if (busy) return
+    setBusy(true)
+    setStatus(t('demo.settings.updates.checking'), 'muted')
+    try {
+      const data = await desktopUpdater.check()
+      if (!disposed) renderState(data)
+    } catch (error) {
+      if (!disposed) failStatus(error)
+    } finally {
+      if (!disposed) setBusy(false)
+    }
+  }
+
+  const runApply = async () => {
+    if (busy || currentState === null) return
+    const state = currentState
+    if (state.downloaded === true) {
+      const confirmFn = context.ui?.confirm
+      if (typeof confirmFn === 'function') {
+        const ok = await confirmFn({
+          title: t('demo.settings.updates.confirmInstallTitle'),
+          message: t('demo.settings.updates.confirmInstall', {
+            current: state.currentVersion,
+            latest: state.latestVersion ?? '',
+          }),
+          confirmLabel: t('demo.settings.updates.confirmInstallOk'),
+          cancelLabel: t('demo.settings.updates.confirmCancel'),
+          tone: 'danger',
+        })
+        if (!ok) return
+      }
+      setBusy(true)
+      setStatus(t('demo.settings.updates.installing'), 'muted')
+      try {
+        const data = await desktopUpdater.install()
+        if (!disposed) renderState(data)
+      } catch (error) {
+        if (!disposed) failStatus(error)
+      } finally {
+        if (!disposed) setBusy(false)
+      }
+      return
+    }
+    if (state.hasUpdate !== true) return
+    setBusy(true)
+    setStatus(t('demo.settings.updates.downloading', { percent: 0 }), 'muted')
+    try {
+      const data = await desktopUpdater.download()
+      if (!disposed) renderState(data)
+    } catch (error) {
+      if (!disposed) failStatus(error)
+    } finally {
+      if (!disposed) setBusy(false)
+    }
+  }
+
+  const toggleAutoCheck = async (enabled) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const data = await desktopUpdater.setAutoCheck(enabled)
+      if (!disposed) renderState(data)
+    } catch (error) {
+      if (!disposed) {
+        autoSwitch.update({ checked: !enabled })
+        failStatus(error)
+      }
+    } finally {
+      if (!disposed) setBusy(false)
+    }
+  }
+
+  const openReleasePage = async () => {
+    if (disposed) return
+    try {
+      await desktopUpdater.openReleasePage()
+    } catch (error) {
+      if (!disposed) failStatus(error)
+    }
+  }
+
+  if (typeof desktopUpdater.onState === 'function') {
+    const stop = desktopUpdater.onState((state) => {
+      if (!disposed) renderState(state)
+    })
+    if (typeof stop === 'function') unsubscribe = stop
+  }
+  syncButtons()
+  void load()
+
+  return () => {
+    disposed = true
+    unsubscribe()
+    checkBtn.destroy()
+    applyBtn.destroy()
+    releaseBtn.destroy()
+    autoSwitch.destroy()
+    status.destroy()
+    statusLine.remove()
+    actions.remove()
+    prefRow.remove()
+    table.remove()
+    card.destroy()
+  }
+}
+
+/**
  * 系统级「版本与更新」设置分区（Phase 1）：
  * 展示当前版本 vs 最新版本、自动检查开关、手动检查、SSE 进度安装、回滚与平滑重启。
  */
@@ -3886,6 +4242,10 @@ export function createUpdatesSection(options = {}) {
     group: 'project',
     icon: '↻',
     render(container, context) {
+      const desktopUpdater = globalThis.__BIO_HOST__?.desktopUpdater
+      if (desktopUpdater !== undefined && typeof desktopUpdater.getState === 'function') {
+        return renderDesktopUpdatesSection(container, context, desktopUpdater)
+      }
       const { Button, Card, StatusChip, Switch } = context.ui
       const doc = container.ownerDocument ?? globalThis.document
       const card = Card({})

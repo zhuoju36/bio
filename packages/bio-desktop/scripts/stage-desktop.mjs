@@ -2,14 +2,24 @@
 /**
  * 打包准备脚本：
  *  1. 清理并生成 `packages/bio-desktop/stage/` 暂存目录；
- *  2. 装配极简 Electron 主进程壳子到 `stage/app/`（`dist/` + `build/` + 无 workspace 依赖的 `package.json`）；
+ *  2. 装配极简 Electron 主进程壳子到 `stage/app/`（`dist/` + `build/` + 扁平化的本体更新依赖）；
  *  3. 通过 `pnpm deploy --prod --legacy` 展平并部署 `@building-in-one/bio-server` 到 `stage/resources/server/`；
  *  4. 同样方式预置默认三维建模套件 `@building-in-one/bio-suite-modeling` 到 `stage/resources/bundled-suites/`，
  *     保证无网首次双开即可直接工作，同时后续仍可在「设置 → 专业套件」按需增删更新。
  */
 
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -101,6 +111,7 @@ writeFileSync(
       author: pkg.author,
       type: 'module',
       main: 'dist/main.js',
+      dependencies: pkg.dependencies,
     },
     null,
     2,
@@ -169,6 +180,31 @@ const sanitizeAndVerifyStageDir = (stageDir, requiredRelativeFiles) => {
     }
   }
 }
+
+console.log('[bio-desktop] 装配桌面壳运行时依赖（electron-updater）→ stage/app/node_modules')
+const shellDeployRoot = mkdtempSync(join(tmpdir(), 'bio-desktop-shell-'))
+try {
+  const shellDeployStage = join(shellDeployRoot, 'app')
+  runPnpm([
+    '--config.node-linker=hoisted',
+    '--filter',
+    '@building-in-one/bio-desktop',
+    'deploy',
+    '--prod',
+    '--legacy',
+    shellDeployStage,
+  ])
+  cpSync(join(shellDeployStage, 'node_modules'), join(appStage, 'node_modules'), {
+    recursive: true,
+  })
+} finally {
+  rmSync(shellDeployRoot, { recursive: true, force: true })
+}
+sanitizeAndVerifyStageDir(appStage, [
+  join('dist', 'main.js'),
+  join('dist', 'preload.cjs'),
+  join('node_modules', 'electron-updater', 'package.json'),
+])
 
 console.log('[bio-desktop] 部署展平 @building-in-one/bio-server → stage/resources/server')
 runPnpm([

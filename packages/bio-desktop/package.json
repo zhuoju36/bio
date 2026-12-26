@@ -6,6 +6,10 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "main": "dist/main.js",
+  "files": [
+    "dist",
+    "build"
+  ],
   "author": "BiO Contributors",
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-preload.mjs",
@@ -13,6 +17,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "stage": "node scripts/stage-desktop.mjs"
   },
-  "dependencies": {},
-  "devDependencies": {}
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  }
 }

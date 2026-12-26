@@ -13,6 +13,7 @@ import '@building-in-one/bio-plugin-ai/client/messages.js'
 import {
   createPluginSettingsSections,
   createPythonSandboxSection,
+  createUpdatesSection,
 } from '../public/settings-sections.js'
 import { createSettingsTestUi, TestElement } from './settings-test-ui.js'
 
@@ -385,5 +386,152 @@ test('Python 沙箱分区：首屏状态与下载按钮使用注入的 Button/St
     globalThis.fetch = originalFetch
     globals.document = originalDocument
     globals.window = originalWindow
+  }
+})
+
+interface DesktopUpdateFixture {
+  supported: boolean
+  currentVersion: string
+  latestVersion: string | null
+  hasUpdate: boolean
+  downloaded: boolean
+  phase: string
+  progressPercent: number | null
+  checkedAt: string | null
+  error: string | null
+  autoCheckEnabled: boolean
+  unsupportedReason: string | null
+}
+
+test('桌面本体更新分区：检查 → 下载 → 退出并安装，并持久化自动检查偏好', async () => {
+  const { doc, ui, dialogs } = createSettingsTestUi()
+  const globals = globalThis as unknown as {
+    document: unknown
+    window: unknown
+    __BIO_HOST__?: unknown
+  }
+  const originalDocument = globals.document
+  const originalWindow = globals.window
+  const originalHost = globals.__BIO_HOST__
+  globals.document = doc
+  globals.window = { dispatchEvent: () => {} }
+
+  let state: DesktopUpdateFixture = {
+    supported: true,
+    currentVersion: '0.1.11-nightly.20261225',
+    latestVersion: null,
+    hasUpdate: false,
+    downloaded: false,
+    phase: 'idle',
+    progressPercent: null,
+    checkedAt: null,
+    error: null,
+    autoCheckEnabled: true,
+    unsupportedReason: null,
+  }
+  const listeners = new Set<(next: DesktopUpdateFixture) => void>()
+  let releasePageCalls = 0
+  const publish = (patch: Partial<DesktopUpdateFixture>): void => {
+    state = { ...state, ...patch }
+    for (const listener of listeners) listener(state)
+  }
+  const desktopUpdater = {
+    getState: async () => state,
+    check: async () => {
+      publish({ phase: 'checking' })
+      publish({
+        phase: 'available',
+        latestVersion: '0.1.11-nightly.20261226',
+        hasUpdate: true,
+        checkedAt: '2026-12-27T01:00:00.000Z',
+      })
+      return state
+    },
+    download: async () => {
+      publish({ phase: 'downloading', progressPercent: 42 })
+      publish({ phase: 'downloaded', downloaded: true, progressPercent: 100 })
+      return state
+    },
+    install: async () => {
+      publish({ phase: 'installing' })
+      return state
+    },
+    setAutoCheck: async (enabled: boolean) => {
+      publish({ autoCheckEnabled: enabled })
+      return state
+    },
+    openReleasePage: async () => {
+      releasePageCalls += 1
+      return { ok: true }
+    },
+    onState: (listener: (next: DesktopUpdateFixture) => void) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+  globals.__BIO_HOST__ = { desktopUpdater }
+
+  try {
+    const section = createUpdatesSection()
+    const container = doc.createElement('div')
+    const unmount = section.render(container as never, { ui } as never)
+    const status = all(container).find((element) => data(element, 'role') === 'updates-status')
+    assert.ok(status, '应有桌面更新状态 chip')
+    await waitFor(() => status.textContent.includes('尚未检查桌面本体更新'), '首屏空闲状态')
+    assert.equal(status.title, status.textContent, '状态 chip 的 title 应提供完整文案')
+    assert.match(container.textContent, /v0\.1\.11-nightly\.20261225/u)
+
+    const autoSwitch = all(container).find(
+      (element) => data(element, 'role') === 'updates-auto-check',
+    )
+    assert.ok(autoSwitch, '应有自动检查开关')
+    assert.equal(autoSwitch.getAttribute('aria-checked'), 'true')
+    autoSwitch.dispatch('click')
+    await waitFor(() => state.autoCheckEnabled === false, '关闭自动检查')
+    assert.equal(autoSwitch.getAttribute('aria-checked'), 'false')
+
+    const releaseBtn = all(container).find(
+      (element) => data(element, 'role') === 'updates-release-btn',
+    )
+    assert.ok(releaseBtn, '应有打开发布页的手动兜底入口')
+    releaseBtn.dispatch('click')
+    await waitFor(() => releasePageCalls === 1, '打开发布页')
+
+    const checkBtn = all(container).find((element) => data(element, 'role') === 'updates-check-btn')
+    const applyBtn = all(container).find((element) => data(element, 'role') === 'updates-apply-btn')
+    assert.ok(checkBtn, '应有检查更新按钮')
+    assert.ok(applyBtn, '应有下载/安装按钮')
+    assert.equal(applyBtn.hidden, true, '未发现更新时隐藏下载/安装按钮')
+
+    checkBtn.dispatch('click')
+    await waitFor(() => applyBtn.hidden === false, '发现更新后显示下载按钮')
+    assert.equal(applyBtn.textContent, '下载更新')
+    assert.match(status.textContent, /发现新版本 v0\.1\.11-nightly\.20261226/u)
+    assert.equal(dialogs.length, 0, '下载前不应弹退出确认')
+
+    applyBtn.dispatch('click')
+    await waitFor(() => applyBtn.textContent === '退出并安装', '下载完成后切换为安装按钮')
+    assert.match(status.textContent, /已下载完成/u)
+
+    applyBtn.dispatch('click')
+    await waitFor(() => dialogs.length === 1, '安装前请求退出确认')
+    assert.match(String(dialogs[0]?.message), /退出 BiO 并安装 v0\.1\.11-nightly\.20261226/u)
+    await waitFor(() => state.phase === 'installing', '确认后进入安装状态')
+    assert.match(status.textContent, /正在退出并安装桌面更新/u)
+    assert.equal(applyBtn.hidden, true, '安装中隐藏按钮')
+
+    unmount()
+    assert.equal(listeners.size, 0, '卸载后取消状态订阅')
+    assert.equal(container.children.length, 0, '卸载后 DOM 清空')
+  } finally {
+    globals.document = originalDocument
+    globals.window = originalWindow
+    if (originalHost === undefined) {
+      Reflect.deleteProperty(globals, '__BIO_HOST__')
+    } else {
+      globals.__BIO_HOST__ = originalHost
+    }
   }
 })

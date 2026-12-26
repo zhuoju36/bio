@@ -22,10 +22,11 @@ extraResources:
 artifactName: '${productName}-${version}-${os}-${arch}.${ext}'
 
 publish:
-  - provider: github
-    owner: zhuoju36
-    repo: bio
-    releaseType: prerelease
+  # 桌面端应用更新直接读取滚动 Pre-release `nightly-desktop` 中的
+  # electron-builder 通用清单（latest*.yml）。滚动 tag 不是合法 semver，
+  # 不能用 GitHub provider；发布仍由 nightly-desktop.yml 手动创建 Pre-release。
+  - provider: generic
+    url: https://github.com/zhuoju36/bio/releases/download/nightly-desktop/
 
 mac:
   icon: build/icon.png

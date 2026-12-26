@@ -1432,6 +1432,10 @@ ${TOAST_STYLES}
   font-size: var(--bio-font-sm);
 }
 
+.bio-settings .bio-ui-btn[hidden] {
+  display: none;
+}
+
 .bio-settings .bio-muted {
   font-size: var(--bio-font-xs);
 }

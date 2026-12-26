@@ -129,6 +129,15 @@ test('设置表单与原语紧凑口径：28px 控件、32px 行高、粘性表�
   )
 })
 
+test('设置页按钮：display:inline-flex 不能吞掉 hidden 状态', () => {
+  // 「版本与更新」会根据平台/更新阶段隐藏“下载/退出安装”按钮；.bio-ui-btn
+  // 自身是 inline-flex，必须让 [hidden] 明确回到 display:none。
+  assert.match(
+    settingsSection,
+    /\.bio-settings \.bio-ui-btn\[hidden\]\s*\{[^}]*display:\s*none/,
+  )
+})
+
 // ── 右侧栏固定高度（P7.12） ────────────────────────────────────
 
 const stackSection = SHELL_STYLES.slice(

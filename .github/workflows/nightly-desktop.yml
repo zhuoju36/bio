@@ -126,6 +126,7 @@ jobs:
             packages/bio-desktop/release/*.exe
             packages/bio-desktop/release/*.dmg
             packages/bio-desktop/release/*.zip
+            packages/bio-desktop/release/*.blockmap
             packages/bio-desktop/release/latest*.yml
           if-no-files-found: ignore
 
@@ -166,6 +167,10 @@ jobs:
           NOTES=$(cat <<EOF
           自动构建时间：$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z')
           对应提交：${{ github.sha }}
+
+          > 桌面端可在「设置 → 版本与更新」检查并安装本体更新。
+          > Windows 安装包可直接由应用内下载并退出安装；macOS 自动更新要求
+          > 应用具有稳定代码签名，当前未签名 Nightly 请下载 DMG 手动替换。
 
           > 注意：Nightly 预览包当前未附加商业代码签名证书：
           > - macOS 首次打开若遇拦截可执行 \`xattr -cr /Applications/BiO.app\`；

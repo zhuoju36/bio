@@ -90,3 +90,4 @@
 | [0079](0079-v0111-femrs036-audit-remediation.md) | v0.1.11+ 与 fem-rs 0.3.6 跨仓代码审计缺陷定性与 4 批次修复契约（反应谱对话框、构成图插件、求解器生命周期、几何导荷、规范与设计插件） | 已实施（Batch 1–4 全部落地） | 2026-12-25 |
 | [0080](0080-femrs-native-default-and-optional-wasm.md) | fem-rs 原生 Sidecar 默认 npm 平台包分发（`optionalDependencies`）与 WASM 可选化（`optional peerDependencies` + 运行时解耦） | 实施中（阶段 1 已落地；待 `fem-rs` 发原生包后切阶段 2 依赖） | 2026-12-25 |
 | [0081](0081-ai-image-input.md) | AI 助手图片输入：附件引用 + 服务端内容寻址存储 + 最后一跳转 `image_url` content parts；限 PNG/JPEG/WebP/GIF、10 MB、4 张、4096 px；仅队长普通对话；补充输入框粘贴/AI 面板拖放 | 已实施（MVP + 粘贴/拖放） | 2026-12-26 |
+| [0082](0082-desktop-app-in-place-update.md) | Electron 桌面安装版本体更新：`electron-updater` + Nightly `latest*.yml` generic feed；主进程状态机、受控 IPC、设置页桌面分支；Windows 自动安装，macOS 需稳定签名，Linux/源码不支持 | 已实现（待 Windows/macOS 实机验收；macOS 待签名） | 2026-12-27 |
