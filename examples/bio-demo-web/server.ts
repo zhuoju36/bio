@@ -95,6 +95,23 @@ import {
   selectDraftBlocks,
 } from './src/draft-blocks.ts'
 import { checkLocalMutationRequest } from './src/local-request-guard.ts'
+import {
+  checkHeadlessBearerAuth,
+  classifyHeadlessBlockedRoute,
+  isLoopbackBindHost,
+  publicHeadlessPolicySummary,
+  resolveHeadlessPolicy,
+  stripHeadlessExcludedPlugins,
+  type HeadlessPolicy,
+} from './src/headless.ts'
+import { HeadlessJobManager, type HeadlessJobStatus } from './src/headless-jobs.ts'
+import {
+  HeadlessSessionManager,
+  SESSION_ID_HEADER,
+  resolveRequestSessionId,
+  type HeadlessSessionStateSnapshot,
+  type SessionSwapHooks,
+} from './src/headless-sessions.ts'
 import { finishResponseQuietly, writeJsonResponse } from './src/http-reply.ts'
 
 import { caseResultsSuccess, parseCaseResultsRequest } from './src/case-results.ts'
@@ -102,6 +119,7 @@ import { createResultPersistence } from './src/result-persistence.ts'
 import { resolveResultQuota, resolveResultsRoot } from './src/result-store.ts'
 import { defaultDerivationResultCache } from './src/derivation-cache.ts'
 import { buildHealthResponse } from './src/health.ts'
+import { buildOpenApiDocument } from './src/openapi.ts'
 import { createRequestActivityTracker } from './src/request-activity.ts'
 import { listWorkspaces } from './src/model.ts'
 import {
@@ -1141,7 +1159,18 @@ const SOLID_MAX_BODY_BYTES = Math.ceil(SOLID_MAX_IMPORT_BYTES / 3) * 4 + 1024 * 
 // 写死的旧版本号——health / 更新检查必须看到真实版本。
 const BIO_SERVER_VERSION = readPackageVersion(HERE)
 
-const runnableBuiltInProfiles = filterRunnableBuiltInProfiles(PROFILES, [HERE])
+let headlessPolicy: HeadlessPolicy
+try {
+  headlessPolicy = resolveHeadlessPolicy(process.env)
+} catch (error) {
+  console.error(`[bio-headless] ${error instanceof Error ? error.message : String(error)}`)
+  process.exit(1)
+}
+
+const builtInProfileCandidates = headlessPolicy.enabled
+  ? PROFILES.map(stripHeadlessExcludedPlugins)
+  : PROFILES
+const runnableBuiltInProfiles = filterRunnableBuiltInProfiles(builtInProfileCandidates, [HERE])
 const BUILTIN_PROFILE_IDS = new Set(runnableBuiltInProfiles.map((candidate) => candidate.id))
 let installedSuiteState = loadInstalledSuites({
   extraPluginRoots: [HERE],
@@ -1319,10 +1348,15 @@ let pluginOverrides: PluginOverrides = EMPTY_PLUGIN_OVERRIDES
  * 里的**基础**对象重新组合并过滤，不能在已过滤的 profile 上再删/加——被删掉的
  * manifest 拿不回来。
  */
-const startupProfile = applyOverrides(
-  withUserPlugins(profile),
-  disabledIdsForProfile(pluginOverrides, profile.id),
-).profile
+function prepareRuntimeProfile(base: BioProfile): BioProfile {
+  const filtered = applyOverrides(
+    withUserPlugins(base),
+    disabledIdsForProfile(pluginOverrides, base.id),
+  ).profile
+  return headlessPolicy.enabled ? stripHeadlessExcludedPlugins(filtered) : filtered
+}
+
+const startupProfile = prepareRuntimeProfile(profile)
 
 // ── 启动预检：当前 profile 需要 CAD 吗？ ─────────────────────
 //
@@ -1463,6 +1497,64 @@ let detachStructEvents: (() => void) | undefined
  * 因此换实例即等效于整体清空。
  */
 let documentSession = new DocumentSession()
+const headlessJobManager = new HeadlessJobManager()
+const headlessSessionManager = new HeadlessSessionManager(documentSession)
+
+function captureActiveSessionSnapshot(): HeadlessSessionStateSnapshot {
+  const service = currentStructAnalysis()
+  let structDocument: ProjectDocumentV8 | undefined
+  let structAnalysisRun: AnalysisRun | undefined
+  let structOpenMode: 'strict' | 'editable' | undefined
+  if (service !== undefined) {
+    try {
+      structDocument = service.document()
+      structAnalysisRun = service.result()
+      structOpenMode = service.analysisBlocked() ? 'editable' : 'strict'
+    } catch {
+      // 当前会话尚未打开结构文档
+    }
+  }
+  return {
+    documentSession,
+    ...(structDocument !== undefined ? { structDocument } : {}),
+    ...(structAnalysisRun !== undefined ? { structAnalysisRun } : {}),
+    ...(structOpenMode !== undefined ? { structOpenMode } : {}),
+    ...(lastSolvedProvenance !== undefined ? { lastSolvedProvenance } : {}),
+  }
+}
+
+const sessionSwapHooks: SessionSwapHooks = {
+  isBusy: () =>
+    solveBackend.isRunning() ||
+    currentStructAnalysis()?.solving === true ||
+    headlessJobManager.hasActiveJob(),
+  captureCurrent: captureActiveSessionSnapshot,
+  restoreTarget: (snapshot) => {
+    documentSession = snapshot.documentSession
+    lastSolvedProvenance = snapshot.lastSolvedProvenance
+    const service = currentStructAnalysis()
+    if (service === undefined) return
+    if (snapshot.structDocument !== undefined) {
+      try {
+        service.open(
+          snapshot.structDocument,
+          snapshot.structOpenMode === 'editable' ? { mode: 'editable' } : undefined,
+        )
+        if (snapshot.structAnalysisRun !== undefined && !service.analysisBlocked()) {
+          try {
+            service.adoptRun(snapshot.structAnalysisRun)
+          } catch {
+            // 旧缓存与当前文档不匹配时安全跳过
+          }
+        }
+      } catch {
+        service.closeDocument?.()
+      }
+    } else {
+      service.closeDocument?.()
+    }
+  },
+}
 
 // ── 求解后端选择（P164 阶段 A）────────────────────────────────
 //
@@ -1789,6 +1881,7 @@ const switchController = new ProfileSwitchController({
   store: activeProfileStore,
   getProfiles: allProfiles,
   resolveClientDir: (manifest) => {
+    if (headlessPolicy.enabled) return undefined
     try {
       const path = resolvePluginClient(manifest, HERE)
       return path === undefined ? undefined : dirname(path)
@@ -1807,6 +1900,7 @@ const switchController = new ProfileSwitchController({
     requestActivity.hasActiveMutations(),
   resetSession: () => {
     documentSession = new DocumentSession()
+    headlessSessionManager.resetAllForProfileSwitch(documentSession)
     benchModelCache.clear()
     benchGeometryCache.clear()
   },
@@ -1814,8 +1908,7 @@ const switchController = new ProfileSwitchController({
   // 目标 profile 也要套用**它自己的**插件开关：从 cad-only 切回 struct 时，
   // struct 上次关掉的插件不能因为换了一次专业就复活。永远从 `PROFILES` 里的
   // 基础对象过滤，不能在已经过滤过的 active.profile 上再删/加。
-  resolveProfile: (base) =>
-    applyOverrides(withUserPlugins(base), disabledIdsForProfile(pluginOverrides, base.id)).profile,
+  resolveProfile: (base) => prepareRuntimeProfile(base),
   // 切换前预检：目标 profile 需要 CAD 时先校验 DRAFT_MODULE，失败直接 4xx。
   // 这里**在 dispose 之前**返回，控制器的状态机不会 publish null；成功时把
   // 解析到的路径写回 DRAFT_MODULE（别名场景），再交给 apply。
@@ -1913,6 +2006,7 @@ function shutdown(): void {
   if (solveBackend.isRunning()) {
     void solveBackend.cancel('服务正在关闭，终止在途求解任务。').catch(() => {})
   }
+  void headlessJobManager.cancelAll('服务正在关闭，终止在途异步任务。').catch(() => {})
   void nativeSurfaceService.close().catch(() => {})
   void pythonSandboxCoordinator.dispose().catch(() => {})
   void currentPythonSandbox()?.dispose().catch(() => {})
@@ -3251,10 +3345,10 @@ async function applyInstalledSuiteChange(
   if (changedId !== undefined && changedId === activeProfile.id) {
     const base = activeBaseProfile()
     if (base === undefined) return { reload: false, restartRequired: true }
-    const filtered = applyOverrides(base, disabledIdsForProfile(pluginOverrides, base.id))
+    const prepared = prepareRuntimeProfile(base)
     let reconfig
     try {
-      reconfig = await switchController.reconfigure(filtered.profile, { confirm: true })
+      reconfig = await switchController.reconfigure(prepared, { confirm: true })
     } finally {
       await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
     }
@@ -3413,19 +3507,49 @@ async function handleRequest(
     return
   }
 
-  // 本地变更接口的来源守卫：Host / Origin / Sec-Fetch-Site / Content-Type。
-  // 只对变更类 /api/* 生效；GET 与 curl（不带 Origin/Sec-Fetch）保持可用。
-  const localGuard = checkLocalMutationRequest({
-    method: request.method,
-    pathname: url.pathname,
-    headers: request.headers,
-  })
-  if (!localGuard.ok) {
-    json(response, localGuard.status, {
-      error: { code: localGuard.code, message: localGuard.message },
-    })
-    return
+  if (headlessPolicy.enabled) {
+    const blockedRoute = classifyHeadlessBlockedRoute(url.pathname)
+    if (blockedRoute !== null) {
+      json(response, blockedRoute.status, {
+        error: { code: blockedRoute.code, message: blockedRoute.message },
+      })
+      return
+    }
+    const auth = checkHeadlessBearerAuth(
+      { method: request.method, pathname: url.pathname, headers: request.headers },
+      headlessPolicy,
+    )
+    if (!auth.ok) {
+      response.setHeader('www-authenticate', 'Bearer realm="bio-headless"')
+      json(response, auth.status, {
+        error: { code: auth.code, message: auth.message },
+      })
+      return
+    }
   }
+
+  // 本地变更接口的来源守卫：Host / Origin / Sec-Fetch-Site / Content-Type。
+  // 只对回环绑定生效；headless 绑定非回环地址时已由上面的强制 Bearer Token 鉴权保护。
+  if (!headlessPolicy.enabled || isLoopbackBindHost(headlessPolicy.host)) {
+    const localGuard = checkLocalMutationRequest({
+      method: request.method,
+      pathname: url.pathname,
+      headers: request.headers,
+    })
+    if (!localGuard.ok) {
+      json(response, localGuard.status, {
+        error: { code: localGuard.code, message: localGuard.message },
+      })
+      return
+    }
+  }
+
+  const currentToolGatewayOptions = () => ({
+    allowAgentSolve: headlessPolicy.allowSolve || allowAgentSolveFromEnv(),
+    confirmPolicy: headlessPolicy.confirmPolicy,
+    headless: headlessPolicy.enabled,
+    pythonSandboxEnabled: headlessPolicy.enabled && currentPythonSandbox() !== undefined,
+  })
 
   try {
     // ── 健康检查与系统更新端点（供 CLI / 桌面端 / 设置页调用）────
@@ -3441,8 +3565,361 @@ async function handleRequest(
           profile: activeBaseProfile()?.id ?? null,
           derivation: defaultDerivationResultCache.stats,
           validation: currentStructAnalysis()?.validationCacheStats?.(),
+          ...(headlessPolicy.enabled
+            ? { headlessPolicy: publicHeadlessPolicySummary(headlessPolicy) }
+            : {}),
         }),
       )
+      return
+    }
+
+    // ── 多会话隔离管理端点（ADR-0078 M3：/api/sessions）────
+    if (url.pathname === '/api/sessions') {
+      if (request.method === 'GET') {
+        json(response, 200, {
+          ok: true,
+          activeSessionId: headlessSessionManager.activeSessionId,
+          sessions: headlessSessionManager.list(captureActiveSessionSnapshot()),
+        })
+        return
+      }
+      if (request.method === 'POST') {
+        const raw = await readBody(request)
+        let payload: unknown = {}
+        try {
+          payload = raw.trim() === '' ? {} : JSON.parse(raw)
+        } catch {
+          json(response, 400, {
+            error: { code: 'invalid-json', message: '请求体不是合法 JSON。', field: 'body' },
+          })
+          return
+        }
+        if (!isRecord(payload)) {
+          json(response, 400, {
+            error: { code: 'invalid-parameter', message: '请求体必须是 JSON 对象。', field: 'body' },
+          })
+          return
+        }
+        const created = headlessSessionManager.create({
+          ...(typeof payload['id'] === 'string' ? { id: payload['id'] } : {}),
+          ...(typeof payload['label'] === 'string' ? { label: payload['label'] } : {}),
+        })
+        if (!created.ok) {
+          json(response, created.status, {
+            error: { code: created.code, message: created.message },
+          })
+          return
+        }
+        json(response, 201, { ok: true, session: created.session })
+        return
+      }
+      json(response, 405, {
+        error: { code: 'method-not-allowed', message: '/api/sessions 只接受 GET / POST。', field: 'method' },
+      })
+      return
+    }
+
+    if (url.pathname.startsWith('/api/sessions/')) {
+      const targetSessionId = decodeURIComponent(url.pathname.slice('/api/sessions/'.length))
+      if (request.method === 'GET') {
+        const found = headlessSessionManager.get(targetSessionId, captureActiveSessionSnapshot())
+        if (found === undefined) {
+          json(response, 404, {
+            error: { code: 'session-not-found', message: `会话不存在：${targetSessionId}。` },
+          })
+          return
+        }
+        json(response, 200, { ok: true, session: found })
+        return
+      }
+      if (request.method === 'DELETE') {
+        const removed = headlessSessionManager.delete(targetSessionId, sessionSwapHooks)
+        if (!removed.ok) {
+          json(response, removed.status, {
+            error: { code: removed.code, message: removed.message },
+          })
+          return
+        }
+        json(response, 200, {
+          ok: true,
+          deletedId: removed.deletedId,
+          activeSessionId: removed.activeSessionId,
+        })
+        return
+      }
+      json(response, 405, {
+        error: { code: 'method-not-allowed', message: '/api/sessions/:id 只接受 GET / DELETE。', field: 'method' },
+      })
+      return
+    }
+
+    // ── 异步长任务只读查询与取消端点（ADR-0078 M3：不阻塞求解中轮询与中止）────
+    if (url.pathname === '/api/jobs' && request.method === 'GET') {
+      const statusParam = url.searchParams.get('status')?.trim()
+      const allowedStatuses = new Set(['queued', 'running', 'succeeded', 'failed', 'cancelled'])
+      if (statusParam && !allowedStatuses.has(statusParam)) {
+        json(response, 400, {
+          error: {
+            code: 'invalid-parameter',
+            message: `非法 status 过滤值：${statusParam}（允许：queued | running | succeeded | failed | cancelled）。`,
+            field: 'status',
+          },
+        })
+        return
+      }
+      const sessionFilter = url.searchParams.get('sessionId')?.trim() || undefined
+      json(response, 200, {
+        ok: true,
+        jobs: headlessJobManager.list({
+          ...(statusParam ? { status: statusParam as HeadlessJobStatus } : {}),
+          ...(sessionFilter ? { sessionId: sessionFilter } : {}),
+        }),
+      })
+      return
+    }
+
+    if (url.pathname.startsWith('/api/jobs/')) {
+      const rest = url.pathname.slice('/api/jobs/'.length)
+      if (rest.endsWith('/cancel')) {
+        if (request.method !== 'POST') {
+          json(response, 405, {
+            error: { code: 'method-not-allowed', message: '/api/jobs/:id/cancel 只接受 POST。', field: 'method' },
+          })
+          return
+        }
+        const jobId = decodeURIComponent(rest.slice(0, -'/cancel'.length))
+        const raw = await readBody(request)
+        let reason: string | undefined
+        if (raw.trim() !== '') {
+          try {
+            const parsed = JSON.parse(raw) as unknown
+            if (isRecord(parsed) && typeof parsed['reason'] === 'string' && parsed['reason'].trim() !== '') {
+              reason = parsed['reason'].trim()
+            }
+          } catch {
+            // 取消理由可省略；坏 JSON 不阻断取消意图
+          }
+        }
+        const cancelled = await headlessJobManager.cancel(jobId, reason)
+        if (!cancelled.ok) {
+          json(response, cancelled.status, {
+            error: { code: cancelled.code, message: cancelled.message },
+            ...(cancelled.job !== undefined ? { job: cancelled.job } : {}),
+          })
+          return
+        }
+        json(response, 200, { ok: true, job: cancelled.job })
+        return
+      }
+      if (request.method === 'GET') {
+        const jobId = decodeURIComponent(rest)
+        const job = headlessJobManager.get(jobId)
+        if (job === undefined) {
+          json(response, 404, {
+            error: { code: 'job-not-found', message: `任务不存在：${jobId}。` },
+          })
+          return
+        }
+        json(response, 200, { ok: true, job })
+        return
+      }
+      json(response, 405, {
+        error: { code: 'method-not-allowed', message: '/api/jobs/:id 只接受 GET（取消请用 POST /api/jobs/:id/cancel）。', field: 'method' },
+      })
+      return
+    }
+
+    // ── 请求级会话激活（X-Bio-Session-Id；缺省走 default，与既有单会话完全兼容）────
+    if (url.pathname.startsWith('/api/')) {
+      const parsedSession = resolveRequestSessionId(request.headers)
+      if (!parsedSession.ok) {
+        json(response, parsedSession.status, {
+          error: { code: parsedSession.code, message: parsedSession.message },
+        })
+        return
+      }
+      const activated = headlessSessionManager.activate(parsedSession.sessionId, sessionSwapHooks)
+      if (!activated.ok) {
+        json(response, activated.status, {
+          error: { code: activated.code, message: activated.message },
+        })
+        return
+      }
+      if (headlessPolicy.enabled || request.headers[SESSION_ID_HEADER] !== undefined) {
+        response.setHeader(SESSION_ID_HEADER, activated.sessionId)
+      }
+    }
+
+    // ── 异步长任务提交端点（ADR-0078 M3：POST /api/jobs，返回 202 Accepted）────
+    if (url.pathname === '/api/jobs') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: '/api/jobs 只接受 GET / POST。', field: 'method' },
+        })
+        return
+      }
+      const raw = await readBody(request)
+      let payload: unknown
+      try {
+        payload = raw.trim() === '' ? {} : JSON.parse(raw)
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON。', field: 'body' },
+        })
+        return
+      }
+      if (!isRecord(payload)) {
+        json(response, 400, {
+          error: { code: 'invalid-parameter', message: '请求体必须是 JSON 对象。', field: 'body' },
+        })
+        return
+      }
+      const kind = payload['kind']
+      const activeSessionId = headlessSessionManager.activeSessionId
+
+      if (kind === 'solve') {
+        if (!capabilities.structAnalysis) {
+          json(response, 503, {
+            error: {
+              code: 'struct-analysis-unavailable',
+              message: `当前 profile（${profileId}）没有装配结构工作台，无法提交求解任务。`,
+            },
+          })
+          return
+        }
+        if (respondSolveInProgress(response, '提交异步求解任务')) return
+        let prepared: PreparedSolveRequest
+        try {
+          prepared = prepareSolveRequest(
+            host.ctx.structAnalysis,
+            solveRequestOfPayload(payload as {
+              workspace?: string
+              sections?: Record<string, string>
+              document?: unknown
+              mode?: unknown
+              caseName?: unknown
+            }),
+            { session: documentSession, workspaceRoot: workspaceProjects },
+          )
+          openSolveDocument(host.ctx.structAnalysis, prepared, documentSession)
+        } catch (error) {
+          respondBackendSolveError(response, error)
+          return
+        }
+        const job = headlessJobManager.submit({
+          kind: 'solve',
+          sessionId: activeSessionId,
+          label:
+            typeof payload['caseName'] === 'string' && payload['caseName'].trim() !== ''
+              ? `solve:${payload['caseName'].trim()}`
+              : 'solve',
+          run: async (ctx) => {
+            const solveJob = startBackendSolve(prepared)
+            ctx.onCancel(async (reason) => {
+              await solveJob.cancel(reason)
+            })
+            const run = await solveJob.promise
+            lastSolvedProvenance = run.result.provenance
+            const adopted = host.ctx.structAnalysis.adoptRun(run)
+            await resultPersistence.persistSolvedRun(host.ctx.structAnalysis, adopted)
+            return solveResponseOf(prepared, adopted)
+          },
+        })
+        response.setHeader('location', `/api/jobs/${encodeURIComponent(job.id)}`)
+        json(response, 202, { ok: true, job })
+        return
+      }
+
+      if (kind === 'tool') {
+        const gatewayOptions = currentToolGatewayOptions()
+        const resolved = resolveToolCall(
+          payload,
+          host.bio.tools.list(),
+          capabilities,
+          gatewayOptions,
+        )
+        if (!resolved.ok) {
+          json(response, resolved.status, {
+            error: {
+              code: resolved.code,
+              message: resolved.message,
+              ...(resolved.field === undefined ? {} : { field: resolved.field }),
+            },
+          })
+          return
+        }
+        if (
+          resolved.name.startsWith('struct.') &&
+          resolved.tool.impact !== 'read' &&
+          respondSolveInProgress(response, `异步执行工具 ${resolved.name}`)
+        ) {
+          return
+        }
+        const transientSelection =
+          resolved.name.startsWith('python.') && payload['selection'] !== undefined
+            ? payload['selection']
+            : undefined
+        const job = headlessJobManager.submit({
+          kind: 'tool',
+          sessionId: activeSessionId,
+          label: resolved.name,
+          run: async (ctx) => {
+            const agentSolve = await handleAgentSolveToolCall({
+              allowAgentSolve: gatewayOptions.allowAgentSolve,
+              name: resolved.name,
+              args: resolved.args,
+              parameters: resolved.tool.parameters,
+              service: host.ctx.structAnalysis,
+              isSolving: () =>
+                solveBackend.isRunning() || host.ctx.structAnalysis.solving === true,
+              prepare: (document, caseName) =>
+                prepareSolveRequest(host.ctx.structAnalysis, {
+                  document,
+                  ...(caseName === undefined ? {} : { caseName }),
+                }),
+              start: (prepared) => startBackendSolve(prepared),
+              persist: (run) =>
+                resultPersistence.persistSolvedRun(host.ctx.structAnalysis, run),
+              onRun: (run) => {
+                lastSolvedProvenance = run.result.provenance
+              },
+              onJob: (solveJob) => {
+                ctx.onCancel(async (reason) => {
+                  await solveJob.cancel(reason)
+                })
+              },
+              solveToolDescriptor: (run, service) =>
+                resolveStructRunToolDescriptor(run, service),
+              callId: `async-job-${ctx.jobId}`,
+            })
+            if (agentSolve.handled) {
+              return agentSolve.body
+            }
+            const exec = () =>
+              runTool(resolved.tool, resolved.args, {
+                callId: `async-job-${ctx.jobId}`,
+                caller: 'agent',
+                confirmed: resolved.confirmed,
+              })
+            const outcome =
+              transientSelection !== undefined
+                ? await runWithPythonSelection(transientSelection, exec)
+                : await exec()
+            return toGatewayResponse(resolved.name, outcome)
+          },
+        })
+        response.setHeader('location', `/api/jobs/${encodeURIComponent(job.id)}`)
+        json(response, 202, { ok: true, job })
+        return
+      }
+
+      json(response, 400, {
+        error: {
+          code: 'invalid-job-kind',
+          message: 'POST /api/jobs 必须指定 kind: "solve" 或 "tool"。',
+          field: 'kind',
+        },
+      })
       return
     }
 
@@ -3628,6 +4105,16 @@ async function handleRequest(
         })
         return
       }
+      if (headlessPolicy.enabled && !headlessPolicy.allowProfileSwitch) {
+        json(response, 403, {
+          error: {
+            code: 'headless-profile-switch-disabled',
+            message:
+              '当前 Headless 实例已禁用运行时套件切换（--no-profile-switch / BIO_HEADLESS_ALLOW_PROFILE_SWITCH=0）。',
+          },
+        })
+        return
+      }
       const body = await readBody(request)
       let payload: unknown
       try {
@@ -3675,6 +4162,19 @@ async function handleRequest(
         })
       } finally {
         await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
+      }
+      if (headlessPolicy.enabled && result.status === 200 && isRecord(result.body)) {
+        const nextTools = listServerTools(
+          host.bio.tools.list(),
+          capabilities,
+          currentToolGatewayOptions(),
+        )
+        json(response, result.status, {
+          ...result.body,
+          toolCount: nextTools.length,
+          hint: '套件已切换，请重新调用 GET /api/tools 获取当前工作台可用工具表。',
+        })
+        return
       }
       json(response, result.status, result.body)
       return
@@ -4240,6 +4740,17 @@ async function handleRequest(
         })
         return
       }
+      if (headlessPolicy.enabled && !headlessPolicy.allowSuiteManage && action !== 'check-updates') {
+        json(response, 403, {
+          error: {
+            code: 'headless-suite-manage-disabled',
+            message:
+              `Headless 模式默认禁止通过 HTTP 执行${targetLabel}${action}操作；` +
+              '请使用 CLI（`bio suite install`）预装，或在受控环境下显式开启 `--allow-suite-manage`（BIO_HEADLESS_ALLOW_SUITE_MANAGE=1）。',
+          },
+        })
+        return
+      }
       const raw = await readBody(request)
       let payload: unknown
       try {
@@ -4433,10 +4944,50 @@ async function handleRequest(
         })
         return
       }
-      const tools = listServerTools(host.bio.tools.list(), capabilities, {
-        allowAgentSolve: allowAgentSolveFromEnv(),
-      })
+      const tools = listServerTools(
+        host.bio.tools.list(),
+        capabilities,
+        currentToolGatewayOptions(),
+      )
       json(response, 200, { ok: true, profile: profileId, tools })
+      return
+    }
+
+    if (url.pathname === '/api/openapi.json') {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/openapi.json 只接受 GET。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const activeProfile = switchController.active?.active.profile
+      const tools = listServerTools(
+        host.bio.tools.list(),
+        capabilities,
+        currentToolGatewayOptions(),
+      )
+      const serverUrl = `${url.protocol}//${url.host}`
+      const doc = buildOpenApiDocument({
+        version: BIO_SERVER_VERSION,
+        serverUrl,
+        profile: {
+          id: activeProfile?.id ?? profileId,
+          name: activeProfile?.name ?? profileId,
+          ...(activeProfile?.description === undefined
+            ? {}
+            : { description: activeProfile.description }),
+        },
+        capabilities,
+        tools,
+        ...(headlessPolicy.enabled
+          ? { headlessPolicy: publicHeadlessPolicySummary(headlessPolicy) }
+          : {}),
+      })
+      json(response, 200, doc)
       return
     }
 
@@ -4466,10 +5017,14 @@ async function handleRequest(
         return
       }
       // **每次调用都重新校验**：即使 GET 刚刚列过，也不能把"客户端看到过"当成授权。
-      const allowAgentSolve = allowAgentSolveFromEnv()
-      const resolved = resolveToolCall(payload, host.bio.tools.list(), capabilities, {
-        allowAgentSolve,
-      })
+      const gatewayOptions = currentToolGatewayOptions()
+      const allowAgentSolve = gatewayOptions.allowAgentSolve
+      const resolved = resolveToolCall(
+        payload,
+        host.bio.tools.list(),
+        capabilities,
+        gatewayOptions,
+      )
       if (!resolved.ok) {
         json(response, resolved.status, {
           error: {
@@ -4561,7 +5116,7 @@ async function handleRequest(
         return
       }
       const result = pythonSandboxStatusResponse(currentPythonSandbox(), {
-        aiEnabled: capabilities.ai,
+        aiEnabled: capabilities.ai || headlessPolicy.enabled,
         profileId,
       })
       json(response, result.status, result.body)
@@ -4615,7 +5170,7 @@ async function handleRequest(
         return
       }
       const result = pythonSandboxClearCacheResponse(currentPythonSandbox(), {
-        aiEnabled: capabilities.ai,
+        aiEnabled: capabilities.ai || headlessPolicy.enabled,
         profileId,
       })
       json(response, result.status, result.body)
@@ -4634,7 +5189,7 @@ async function handleRequest(
         return
       }
       const statusCheck = pythonSandboxStatusResponse(currentPythonSandbox(), {
-        aiEnabled: capabilities.ai,
+        aiEnabled: capabilities.ai || headlessPolicy.enabled,
         profileId,
       })
       if (statusCheck.status !== 200) {
@@ -11473,8 +12028,19 @@ const server = createServer(async (request, response) => {
   }
 })
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`BiO 最小 UI 已启动: http://127.0.0.1:${PORT}`)
+const listenHost = headlessPolicy.enabled ? headlessPolicy.host : '127.0.0.1'
+server.listen(PORT, listenHost, () => {
+  if (headlessPolicy.enabled) {
+    const publicPolicy = publicHeadlessPolicySummary(headlessPolicy)
+    console.log(
+      `BiO Headless HTTP 服务已启动: http://${listenHost}:${PORT} ` +
+        `(auth=${publicPolicy.authRequired ? 'bearer' : 'none'}, ` +
+        `allowSolve=${publicPolicy.allowSolve}, confirmPolicy=${publicPolicy.confirmPolicy}, ` +
+        `allowProfileSwitch=${publicPolicy.allowProfileSwitch}, allowSuiteManage=${publicPolicy.allowSuiteManage})`,
+    )
+  } else {
+    console.log(`BiO 最小 UI 已启动: http://127.0.0.1:${PORT}`)
+  }
   console.log(`求解结果目录: ${resolveResultsRoot(DATA_DIR)}`)
   // 启动时按配额清一次旧结果（每 guid 保留 N 个 inputHash、全局字节上限）。
   // 异步执行：GC 失败不该阻塞监听，也不该让服务起不来（失败在门面里 warning）。

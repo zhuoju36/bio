@@ -483,6 +483,10 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.clearResults()
   }
 
+  closeDocument(): void {
+    this.impl.closeDocument()
+  }
+
   stagedResult(): StagedAnalysisRun | undefined {
     return this.impl.stagedResult()
   }

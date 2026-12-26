@@ -4115,3 +4115,25 @@ test('校验缓存：后装载特化插件使文档校验失效（活表契约�
   )
   dispose()
 })
+
+test('closeDocument：清空当前文档与缓存，未打开时幂等，可重新 open（ADR-0078 M3）', async () => {
+  const { workbench } = createHarness()
+  // 未打开文档时幂等
+  workbench.closeDocument()
+  assert.equal(workbench.revision(), undefined)
+
+  workbench.open(beamDocument())
+  assert.ok(workbench.revision() !== undefined)
+  assert.ok(workbench.derivedModel() !== undefined)
+
+  workbench.closeDocument()
+  assert.equal(workbench.revision(), undefined)
+  assert.equal(workbench.derivedModel(), undefined)
+  assert.equal(workbench.result(), undefined)
+  assert.equal(workbench.analysisBlocked(), false)
+  assert.throws(() => workbench.document(), /尚未打开|没有打开/)
+
+  // 关闭后可以再次正常打开新文档
+  workbench.open(beamDocument())
+  assert.ok(workbench.revision() !== undefined)
+})

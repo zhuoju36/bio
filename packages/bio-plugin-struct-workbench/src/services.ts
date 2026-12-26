@@ -1201,6 +1201,12 @@ export interface StructAnalysisService {
   clearResults(): number
 
   /**
+   * 关闭当前已打开文档并清空文档级缓存与结果槽（多会话隔离切到空白会话用，ADR-0078 M3）。
+   * 正在求解时拒绝；未打开文档时幂等返回。
+   */
+  closeDocument?(): void
+
+  /**
    * 是否正在求解（有 pending 的 `run` / `runStaged`）。
    *
    * 只读观测位，给宿主在写路由上做**前置 409** 用：服务自己的写入口已经会
