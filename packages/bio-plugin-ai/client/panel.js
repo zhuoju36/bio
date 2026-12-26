@@ -24,8 +24,10 @@ import { subscribeLocale, t } from './i18n.js'
 import {
   AI_IMAGE_ACCEPT,
   AI_IMAGE_DEFAULT_LIMITS,
+  imageFilesFromTransfer,
   imageUrlOf,
   normalizeImageAttachments,
+  transferHasImage,
   uploadImageFile,
   validateImageFile,
 } from './images.js'
@@ -857,10 +859,8 @@ export function createAssistantPanel(options = {}) {
         bubble.append(grid)
       }
 
-      async function onImageFiles() {
-        const files = imageInput.files === undefined ? [] : Array.from(imageInput.files)
-        imageInput.value = ''
-        if (files.length === 0 || disposed) return
+      function addImageFiles(files) {
+        if (!Array.isArray(files) || files.length === 0 || disposed) return
         if (busy) {
           appendNotice(t('ai.image.busy'), 'is-warn')
           return
@@ -915,6 +915,63 @@ export function createAssistantPanel(options = {}) {
           if (typeof input.focus === 'function') input.focus()
         }
       }
+
+      async function onImageFiles() {
+        const files = imageInput.files === undefined ? [] : Array.from(imageInput.files)
+        imageInput.value = ''
+        addImageFiles(files)
+      }
+
+      /**
+       * 拖放图片：只在 AI 面板内部接管图片文件。
+       *
+       * 全局 `window` 的拖放监听在冒泡阶段负责“打开项目/文件”；这里对图片
+       * `preventDefault + stopPropagation`，避免把图片当项目文件打开；非图片
+       * 文件不拦截，仍走原有全局逻辑。
+       */
+      function onImageDragOver(event) {
+        if (disposed) return
+        const transfer = event?.dataTransfer
+        if (!transferHasImage(transfer)) return
+        event.preventDefault?.()
+        event.stopPropagation?.()
+        try {
+          if (transfer !== null && typeof transfer === 'object') {
+            transfer.dropEffect = 'copy'
+          }
+        } catch {
+          // 某些环境 dropEffect 只读
+        }
+      }
+
+      function onImageDrop(event) {
+        if (disposed) return
+        const transfer = event?.dataTransfer
+        if (!transferHasImage(transfer)) return
+        event.preventDefault?.()
+        event.stopPropagation?.()
+        const files = imageFilesFromTransfer(transfer)
+        if (files.length === 0) {
+          appendNotice(t('ai.image.drop-failed'), 'is-warn')
+          return
+        }
+        addImageFiles(files)
+      }
+
+      function onImagePaste(event) {
+        if (disposed) return
+        const files = imageFilesFromTransfer(event?.clipboardData)
+        if (files.length === 0) return
+        // 有图片就按图片粘贴处理；普通文字粘贴不拦截，保持输入框原行为。
+        event.preventDefault?.()
+        event.stopPropagation?.()
+        addImageFiles(files)
+      }
+
+      root.addEventListener('dragenter', onImageDragOver)
+      root.addEventListener('dragover', onImageDragOver)
+      root.addEventListener('drop', onImageDrop)
+      input.addEventListener('paste', onImagePaste)
 
       const sessionClient =
         sessionOption ??

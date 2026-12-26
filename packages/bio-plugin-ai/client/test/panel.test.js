@@ -158,6 +158,15 @@ const imageFile = (overrides = {}) => ({
   size: 123,
   ...overrides,
 })
+const transferOf = (files) => ({
+  files,
+  items: files.map((file) => ({
+    kind: 'file',
+    type: file.type,
+    getAsFile: () => file,
+  })),
+  types: ['Files'],
+})
 
 /* ────────────────────────────── 描述符 ────────────────────────────── */
 
@@ -2796,4 +2805,91 @@ test('图片恢复：快照里的图片-only 消息渲染缩略图；点击打�
 
   document.dispatch('keydown', { key: 'Escape' })
   assert.match(preview.className, /is-hidden/u)
+})
+
+test('图片输入：输入框粘贴图片进入待发送托盘，普通文本粘贴不拦截', async () => {
+  const { container } = mountPanel({
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true, images: IMAGE_STATUS }),
+    storage: createMemoryStorage(),
+  })
+  await flush()
+
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const pending = findByClass(container, 'bio-ai-pending')[0]
+  const pasted = input.dispatch('paste', {
+    clipboardData: { files: [imageFile({ name: 'clipboard.png' })], items: [] },
+  })
+  await flush()
+  assert.equal(pasted.defaultPrevented, true, '图片粘贴应被面板接管')
+  assert.doesNotMatch(pending.className, /is-hidden/u)
+  assert.match(pending.textContent, /clipboard\.png/u)
+
+  const textPasted = input.dispatch('paste', {
+    clipboardData: { files: [], items: [{ kind: 'string', type: 'text/plain' }] },
+  })
+  assert.notEqual(textPasted.defaultPrevented, true, '普通文本粘贴交给浏览器/输入框处理')
+})
+
+test('图片输入：拖入图片由 AI 面板接管，非图片拖放不拦截', async () => {
+  const { container } = mountPanel({
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true, images: IMAGE_STATUS }),
+    storage: createMemoryStorage(),
+  })
+  await flush()
+
+  const root = findByClass(container, 'bio-ai-assistant')[0]
+  const pending = findByClass(container, 'bio-ai-pending')[0]
+  const imageTransfer = transferOf([imageFile({ name: 'drag.png' })])
+  let stopped = 0
+  const over = root.dispatch('dragover', {
+    dataTransfer: imageTransfer,
+    stopPropagation: () => {
+      stopped += 1
+    },
+  })
+  assert.equal(over.defaultPrevented, true)
+  assert.equal(stopped, 1, '必须阻止冒泡到 window 的全局拖放逻辑')
+
+  const drop = root.dispatch('drop', {
+    dataTransfer: imageTransfer,
+    stopPropagation: () => {
+      stopped += 1
+    },
+  })
+  await flush()
+  assert.equal(drop.defaultPrevented, true)
+  assert.equal(stopped, 2)
+  assert.doesNotMatch(pending.className, /is-hidden/u)
+  assert.match(pending.textContent, /drag\.png/u)
+
+  const jsonTransfer = transferOf([
+    { name: 'project.json', type: 'application/json', size: 10 },
+  ])
+  const jsonOver = root.dispatch('dragover', { dataTransfer: jsonTransfer })
+  assert.notEqual(jsonOver.defaultPrevented, true, '非图片拖放仍留给全局打开逻辑')
+  const jsonDrop = root.dispatch('drop', { dataTransfer: jsonTransfer })
+  assert.notEqual(jsonDrop.defaultPrevented, true)
+  assert.doesNotMatch(pending.textContent, /project\.json/u)
+})
+
+test('图片输入：拖放只有图片类型但取不到文件时给出可读提示', async () => {
+  const { container } = mountPanel({
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true, images: IMAGE_STATUS }),
+    storage: createMemoryStorage(),
+  })
+  await flush()
+
+  const root = findByClass(container, 'bio-ai-assistant')[0]
+  const drop = root.dispatch('drop', {
+    dataTransfer: {
+      files: [],
+      items: [{ kind: 'file', type: 'image/png', getAsFile: () => null }],
+    },
+  })
+  await flush()
+  assert.equal(drop.defaultPrevented, true)
+  assert.match(container.textContent, /无法读取拖放的图片/u)
 })

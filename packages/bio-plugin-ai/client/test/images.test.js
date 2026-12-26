@@ -3,9 +3,12 @@ import { test } from 'node:test'
 
 import {
   AI_IMAGE_DEFAULT_LIMITS,
+  imageFilesFromTransfer,
   imageUrlOf,
+  isImageFileLike,
   normalizeImageAttachment,
   normalizeImageAttachments,
+  transferHasImage,
   uploadImageFile,
   validateImageFile,
 } from '../images.js'
@@ -57,6 +60,54 @@ test('选图校验：类型 / 空文件 / 大小；File.type 缺失时按扩展�
     validateImageFile(fileOf({ size: AI_IMAGE_DEFAULT_LIMITS.maxBytes + 1 })).code,
     'too-large',
   )
+})
+
+test('拖放/剪贴板：只识别图片文件；文件列表优先，items 兜底', () => {
+  const png = fileOf()
+  const svg = { name: 'diagram.svg', type: 'image/svg+xml', size: 10 }
+  const json = { name: 'project.json', type: 'application/json', size: 10 }
+  const renamedPng = { name: 'shot.PNG', type: '', size: 10 }
+  assert.equal(isImageFileLike(png), true)
+  assert.equal(isImageFileLike(svg), true)
+  assert.equal(isImageFileLike(json), false)
+  assert.equal(isImageFileLike(renamedPng), true, 'File.type 缺失时按扩展名兜底')
+
+  const fromFiles = {
+    files: [json, png, svg],
+    items: [{ kind: 'file', type: 'image/png', getAsFile: () => png }],
+  }
+  assert.equal(transferHasImage(fromFiles), true)
+  assert.deepEqual(imageFilesFromTransfer(fromFiles), [png, svg], '非图片文件不混入')
+
+  const fromItemsOnly = {
+    files: [],
+    items: [
+      { kind: 'string', type: 'text/plain' },
+      { kind: 'file', type: 'image/png', getAsFile: () => png },
+    ],
+  }
+  assert.equal(transferHasImage(fromItemsOnly), true)
+  assert.deepEqual(imageFilesFromTransfer(fromItemsOnly), [png])
+
+  // dragover 阶段只有 items.type，getAsFile 可能还没就绪；只要类型是图片就接管。
+  const pendingGet = {
+    files: [],
+    items: [{ kind: 'file', type: 'image/png', getAsFile: () => null }],
+  }
+  assert.equal(transferHasImage(pendingGet), true)
+  assert.deepEqual(imageFilesFromTransfer(pendingGet), [])
+
+  const extensionOnlyItem = {
+    files: [],
+    items: [{ kind: 'file', type: '', getAsFile: () => renamedPng }],
+  }
+  assert.equal(transferHasImage(extensionOnlyItem), true)
+  assert.deepEqual(imageFilesFromTransfer(extensionOnlyItem), [renamedPng])
+
+  const textOnly = { files: [], items: [{ kind: 'string', type: 'text/plain' }] }
+  assert.equal(transferHasImage(textOnly), false)
+  assert.deepEqual(imageFilesFromTransfer(textOnly), [])
+  assert.equal(transferHasImage(null), false)
 })
 
 test('上传：原始字节 + octet-stream，文件名编码进 query；成功/错误都返回稳定形状', async () => {

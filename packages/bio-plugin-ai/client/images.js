@@ -3,6 +3,7 @@
  *
  * 这一层不接触 DOM（除了 `File`/`Blob` 按需取字段），因此 runtime、
  * context-budget 与 Node 单测都能直接导入；上传函数再按需调用注入的 fetch。
+ * 同时负责从 DataTransfer / clipboardData 里识别图片文件（供粘贴与拖放复用）。
  *
  * 会话/历史里始终只保存 `{id,mime,name,size,width,height}` 这类**引用**，
  * 原始字节通过 `GET /api/ai/images/:id` 加载，base64 只在服务端供应商请求里出现。
@@ -120,6 +121,92 @@ function inferMimeFromName(name) {
   if (lower.endsWith('.webp')) return 'image/webp'
   if (lower.endsWith('.gif')) return 'image/gif'
   return ''
+}
+
+const IMAGE_NAME_PATTERN = /\.(?:png|jpe?g|webp|gif|svg)$/iu
+
+/**
+ * 拖放/剪贴板里的文件是否“看起来像图片”。
+ *
+ * 这里故意比 `validateImageFile` 宽：SVG / BMP 等也先由 AI 面板接管，
+ * 再给出可读的“只支持…”提示；否则它们会被全局拖放逻辑当成项目文件打开，
+ * 错误更不直观。真正允许上传的类型仍由 `validateImageFile` 限定四种位图。
+ */
+export function isImageFileLike(file) {
+  if (file === null || typeof file !== 'object' || Array.isArray(file)) return false
+  const type = typeof file.type === 'string' ? file.type.toLowerCase() : ''
+  if (type.startsWith('image/')) return true
+  return typeof file.name === 'string' && IMAGE_NAME_PATTERN.test(file.name)
+}
+
+/**
+ * DataTransfer / clipboardData 是否含图片文件（用于 dragover 判定能否接管）。
+ *
+ * 不能只看 `files`：dragover 阶段某些浏览器只暴露 `items[].type`，
+ * 且 `getAsFile()` 可能要到 drop 才拿得到；这里按“文件或 items 的 image/*”
+ * 做判定，真正取文件仍走 `imageFilesFromTransfer`。
+ */
+export function transferHasImage(transfer) {
+  if (transfer === null || typeof transfer !== 'object') return false
+  const files = transfer.files
+  if (files !== null && files !== undefined) {
+    for (let index = 0; index < (files.length ?? 0); index += 1) {
+      if (isImageFileLike(files[index])) return true
+    }
+  }
+  const items = transfer.items
+  if (items !== null && items !== undefined) {
+    for (let index = 0; index < (items.length ?? 0); index += 1) {
+      const item = items[index]
+      if (item === null || typeof item !== 'object') continue
+      if (item.kind !== 'file') continue
+      const type = typeof item.type === 'string' ? item.type.toLowerCase() : ''
+      if (type.startsWith('image/')) return true
+      let file = null
+      try {
+        file = typeof item.getAsFile === 'function' ? item.getAsFile() : null
+      } catch {
+        file = null
+      }
+      if (file !== null && isImageFileLike(file)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * 从 DataTransfer / clipboardData 取图片文件（过滤掉非图片文件）。
+ *
+ * 优先用 `files`（drop / paste 时已就绪）；没有图片文件时再遍历
+ * `items[].getAsFile()`（部分浏览器只在这里提供剪贴板图片）。非图片文件
+ * 不返回，调用方据此把“全局打开文件”的原行为留给非图片拖放。
+ */
+export function imageFilesFromTransfer(transfer) {
+  if (transfer === null || typeof transfer !== 'object') return []
+  const out = []
+  const files = transfer.files
+  if (files !== null && files !== undefined) {
+    for (let index = 0; index < (files.length ?? 0); index += 1) {
+      const file = files[index]
+      if (isImageFileLike(file)) out.push(file)
+    }
+  }
+  if (out.length > 0) return out
+  const items = transfer.items
+  if (items !== null && items !== undefined) {
+    for (let index = 0; index < (items.length ?? 0); index += 1) {
+      const item = items[index]
+      if (item === null || typeof item !== 'object' || item.kind !== 'file') continue
+      let file = null
+      try {
+        file = typeof item.getAsFile === 'function' ? item.getAsFile() : null
+      } catch {
+        file = null
+      }
+      if (file !== null && isImageFileLike(file)) out.push(file)
+    }
+  }
+  return out
 }
 
 /**

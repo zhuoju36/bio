@@ -1,6 +1,6 @@
-# ADR-0081：AI 助手的图片输入（MVP）
+# ADR-0081：AI 助手的图片输入
 
-- **状态**：已实施（MVP：队长普通对话；计划模式 / 角色协作 / 队列附图不做）
+- **状态**：已实施（MVP：队长普通对话；已补充输入框粘贴 / AI 面板拖放；计划模式 / 角色协作 / 队列附图不做）
 - **日期**：2026-12-26
 - **影响**：`bio-plugin-ai`（服务端类型/配置、客户端面板/运行时/上下文预算）、`examples/bio-demo-web`（图片存储/上传/读取路由、chat 消息解析与转换、会话快照）。**不改变工具循环、工具 schema、求解与既有文本对话协议。**
 - **关联**：[ADR-0016](0016-llm-as-caller.md)（模型是一等调用方）、[ADR-0039](0039-ai-session-runtime-and-roles.md)（会话/运行时/计划）、[ADR-0078](0078-headless-ai-api-and-skills.md)（无头 AI 接口）
@@ -21,8 +21,9 @@
 直接把 base64 塞进消息会让每轮请求、会话 JSON、事件日志都重复携带整张图；
 需要把 **“会话里的图片引用”** 与 **“发给模型时的图片数据”** 分层。
 
-本 ADR 只覆盖第一批：**普通对话（队长）附图**；不做截图当前视图、粘贴/拖放、
-图片 GC、EXIF 清理、客户端重采样，也不支持计划模式/角色/队列附图。
+本 ADR 的第一批覆盖**普通对话（队长）附图**；第二阶段已补充输入框粘贴与
+AI 面板拖放（见 §8）。仍不做截图当前视图、图片 GC、EXIF 清理、客户端重采样，
+也不支持计划模式/角色/队列附图。
 
 ---
 
@@ -140,6 +141,20 @@ interface ChatMessage {
 - 结构/建筑方案/三维建模领域段同步口径；保留“不要用截图估算尺寸”的约束。
 - 图片显示只渲染用户自己的附件，不加载模型回复里的外部图片链接。
 
+### 8. 第二批补充：粘贴与拖放（2026-12-26）
+
+- **输入框粘贴**：`input` 的 `paste` 事件从 `clipboardData` 取图片文件；有图片则
+  `preventDefault` 并进入待发送托盘，普通文本粘贴不拦截，保持输入框原行为。
+  兼容只在 `items[].getAsFile()` 提供图片的浏览器。
+- **AI 面板拖放**：在 `.bio-ai-assistant` 根节点监听 `dragenter` / `dragover` / `drop`。
+  仅当 `DataTransfer` 含图片文件（`files` 或 `items[].type` 为 `image/*`）时
+  `preventDefault + stopPropagation`，避免冒泡到 `window` 的全局“拖放打开项目”逻辑；
+  非图片拖放完全不拦截，仍按现有行为打开项目/文件。
+- 拖放/粘贴只识别图片；SVG 等非白名单图片也由 AI 面板接管后给出“只支持 PNG/JPEG/WebP/GIF”
+  的可读错误，而不是被当成项目文件打开。真正上传仍复用选图的校验、4 张上限、忙碌/计划模式提示，
+  仍然**发送时才上传**。
+- 服务端协议、存储与供应商调用不变；因此不需要为这次客户端增强重启服务端。
+
 ---
 
 ## 备选方案与权衡
@@ -166,7 +181,10 @@ interface ChatMessage {
 - `examples/bio-demo-web/src/ai-sessions.test.ts`：快照保留 user 附件、畸形附件忽略。
 - `packages/bio-plugin-ai/client/test/{images,context-budget,runtime,panel}.test.js`：
   客户端校验/上传、图片成本与图片-only 摘要、运行时引用传递与计划/运行中拒绝、
-  选图/托盘/上传失败/`/clear`/恢复/预览。
+  选图/托盘/上传失败/`/clear`/恢复/预览、粘贴/拖放接管与非图片文件放行。
 - `packages/bio-plugin-ai/src/*.test.ts`：图片 content parts 原样发送、400/415 图片错误映射、
   假 provider 的多模态文字匹配。
 - 真实链路验证：5199 的 `/api/ai/chat` 接受 `image_url`（DeepSeek Flash 返回 200）。
+- 真实 Chromium（Playwright，临时 5400 + fake provider）：粘贴与拖放均进入待发送托盘、
+  2 张图片发送后显示缩略图；拖放事件在 `.bio-ai-assistant` 被接管，`window` 未收到
+  `dragenter` / `dragover` / `drop`，未触发全局“拖放打开项目”。

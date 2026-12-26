@@ -41,7 +41,7 @@ export const aiMessages = {
     'ai.voice.error.failed': '语音输入失败：{message}',
     // 图片输入（MVP：普通对话；发送时才上传，会话只存附件引用）
     'ai.image.button': '图片',
-    'ai.image.add-aria': '添加图片（会发送给模型提供方）',
+    'ai.image.add-aria': '添加图片（也支持拖入或粘贴，会发送给模型提供方）',
     'ai.image.checking': '正在检查图片输入能力…',
     'ai.image.unavailable': '图片输入不可用',
     'ai.image.plan-mode': '计划模式暂不支持图片；关闭计划模式后再试。',
@@ -59,6 +59,7 @@ export const aiMessages = {
     'ai.image.uploading': '正在上传图片…',
     'ai.image.upload-failed': '图片上传失败：{message}',
     'ai.image.upload-failed-unknown': '未知错误',
+    'ai.image.drop-failed': '无法读取拖放的图片，请重新拖入。',
     'ai.image.preview-close': '关闭',
     'ai.no-tools': '没有可调用的工具',
     'ai.selected-members': '选中 {count} 构件',
@@ -162,7 +163,8 @@ export const aiMessages = {
     'ai.voice.error.failed': 'Voice input failed: {message}', // needs-review
     // Image input (MVP: regular conversation; upload at send time, references only)
     'ai.image.button': 'Image', // needs-review
-    'ai.image.add-aria': 'Add images (sent to the model provider)', // needs-review
+    'ai.image.add-aria':
+      'Add images (drag in or paste too; sent to the model provider)', // needs-review
     'ai.image.checking': 'Checking image input capability…', // needs-review
     'ai.image.unavailable': 'Image input unavailable', // needs-review
     'ai.image.plan-mode':
@@ -182,6 +184,7 @@ export const aiMessages = {
     'ai.image.uploading': 'Uploading images…', // needs-review
     'ai.image.upload-failed': 'Image upload failed: {message}', // needs-review
     'ai.image.upload-failed-unknown': 'Unknown error', // needs-review
+    'ai.image.drop-failed': 'Could not read the dropped images; please drop them again.', // needs-review
     'ai.image.preview-close': 'Close', // needs-review
     'ai.no-tools': 'No tools available', // needs-review
     'ai.selected-members': '{count} members selected', // needs-review
