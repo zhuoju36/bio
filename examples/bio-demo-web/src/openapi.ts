@@ -230,6 +230,43 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
         },
       },
     },
+    SessionSummary: {
+      type: 'object',
+      required: ['id', 'active', 'createdAt', 'lastAccessedAt', 'hasDocument'],
+      properties: {
+        id: { type: 'string' },
+        label: { type: 'string' },
+        active: { type: 'boolean' },
+        createdAt: { type: 'string' },
+        lastAccessedAt: { type: 'string' },
+        hasDocument: { type: 'boolean' },
+        documentGuid: { type: 'string' },
+      },
+    },
+    JobSnapshot: {
+      type: 'object',
+      required: ['id', 'kind', 'status', 'sessionId', 'label', 'createdAt'],
+      properties: {
+        id: { type: 'string' },
+        kind: { type: 'string', enum: ['solve', 'tool'] },
+        status: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed', 'cancelled'] },
+        sessionId: { type: 'string' },
+        label: { type: 'string' },
+        createdAt: { type: 'string' },
+        startedAt: { type: 'string' },
+        finishedAt: { type: 'string' },
+        elapsedMs: { type: 'number' },
+        result: {},
+        error: {
+          type: 'object',
+          properties: {
+            code: { type: 'string' },
+            message: { type: 'string' },
+            issues: { type: 'array', items: { type: 'string' } },
+          },
+        },
+      },
+    },
   }
 
   const toolCallVariants: JsonSchema[] = []
@@ -386,6 +423,15 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
           owner: t.owner,
         })),
         ...protectedMeta,
+        parameters: [
+          {
+            name: 'X-Bio-Session-Id',
+            in: 'header',
+            required: false,
+            description: '可选多会话隔离 ID（默认 default；先通过 POST /api/sessions 创建）',
+            schema: { type: 'string' },
+          },
+        ],
         requestBody: {
           required: true,
           content: {
@@ -412,9 +458,188 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
             content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
           },
           '404': {
-            description: '未知工具名',
+            description: '未知工具名或会话不存在',
             content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
           },
+          '409': {
+            description: '求解进行中或无法跨会话切换',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+          },
+        },
+      },
+    },
+    '/api/sessions': {
+      get: {
+        operationId: 'listSessions',
+        summary: '列出所有多会话隔离槽位与当前激活会话',
+        ...protectedMeta,
+        responses: {
+          '200': {
+            description: '会话清单',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['ok', 'activeSessionId', 'sessions'],
+                  properties: {
+                    ok: { type: 'boolean', const: true },
+                    activeSessionId: { type: 'string' },
+                    sessions: { type: 'array', items: { $ref: '#/components/schemas/SessionSummary' } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      post: {
+        operationId: 'createSession',
+        summary: '创建一个新的隔离文档会话（后续请求头携带 X-Bio-Session-Id 使用）',
+        ...protectedMeta,
+        requestBody: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string', description: '可选自定义 ID（1–64 位字母数字_-）' },
+                  label: { type: 'string', description: '可选会话备注名' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '201': { description: '会话创建成功', content: { 'application/json': { schema: { type: 'object' } } } },
+          '409': { description: '会话已存在或数量达上限', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+        },
+      },
+    },
+    '/api/sessions/{id}': {
+      get: {
+        operationId: 'getSession',
+        summary: '查询单个隔离会话摘要',
+        ...protectedMeta,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '200': { description: '会话详情', content: { 'application/json': { schema: { type: 'object' } } } },
+          '404': { description: '会话不存在', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+        },
+      },
+      delete: {
+        operationId: 'deleteSession',
+        summary: '删除一个隔离会话（默认会话 default 不可删除）',
+        ...protectedMeta,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '200': { description: '删除成功', content: { 'application/json': { schema: { type: 'object' } } } },
+          '400': { description: '试图删除 default 会话', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+          '404': { description: '会话不存在', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+          '409': { description: '会话求解进行中', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+        },
+      },
+    },
+    '/api/jobs': {
+      get: {
+        operationId: 'listJobs',
+        summary: '列出异步任务（支持按 status / sessionId 过滤）',
+        ...protectedMeta,
+        parameters: [
+          { name: 'status', in: 'query', required: false, schema: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed', 'cancelled'] } },
+          { name: 'sessionId', in: 'query', required: false, schema: { type: 'string' } },
+        ],
+        responses: {
+          '200': {
+            description: '任务列表',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['ok', 'jobs'],
+                  properties: {
+                    ok: { type: 'boolean', const: true },
+                    jobs: { type: 'array', items: { $ref: '#/components/schemas/JobSnapshot' } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      post: {
+        operationId: 'submitJob',
+        summary: '提交异步长任务（kind: "solve" | "tool"），立刻返回 202 Accepted 与 job.id',
+        ...protectedMeta,
+        parameters: [
+          {
+            name: 'X-Bio-Session-Id',
+            in: 'header',
+            required: false,
+            schema: { type: 'string' },
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['kind'],
+                properties: {
+                  kind: { type: 'string', enum: ['solve', 'tool'] },
+                  name: { type: 'string', description: 'kind=tool 时的工具名' },
+                  arguments: { type: 'object', description: 'kind=tool 时的工具参数' },
+                  confirmed: { type: 'boolean', description: 'kind=tool 时的顶层确认标记' },
+                  workspace: { type: 'string', description: 'kind=solve 时的可选工作区名' },
+                  caseName: { type: 'string', description: 'kind=solve 时的可选单工况名' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '202': {
+            description: '任务已入队/启动；轮询 GET /api/jobs/{id} 获取最终结果',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['ok', 'job'],
+                  properties: {
+                    ok: { type: 'boolean', const: true },
+                    job: { $ref: '#/components/schemas/JobSnapshot' },
+                  },
+                },
+              },
+            },
+          },
+          '409': { description: '已有求解在途', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+        },
+      },
+    },
+    '/api/jobs/{id}': {
+      get: {
+        operationId: 'getJob',
+        summary: '查询异步任务状态与执行结果',
+        ...protectedMeta,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '200': { description: '任务快照', content: { 'application/json': { schema: { type: 'object' } } } },
+          '404': { description: '任务不存在', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+        },
+      },
+    },
+    '/api/jobs/{id}/cancel': {
+      post: {
+        operationId: 'cancelJob',
+        summary: '取消运行中的异步任务（同步终止底层 worker / native sidecar 子进程）',
+        ...protectedMeta,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '200': { description: '已取消', content: { 'application/json': { schema: { type: 'object' } } } },
+          '404': { description: '任务不存在', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+          '409': { description: '任务已处于终态', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
         },
       },
     },

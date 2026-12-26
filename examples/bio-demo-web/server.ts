@@ -104,6 +104,14 @@ import {
   stripHeadlessExcludedPlugins,
   type HeadlessPolicy,
 } from './src/headless.ts'
+import { HeadlessJobManager, type HeadlessJobStatus } from './src/headless-jobs.ts'
+import {
+  HeadlessSessionManager,
+  SESSION_ID_HEADER,
+  resolveRequestSessionId,
+  type HeadlessSessionStateSnapshot,
+  type SessionSwapHooks,
+} from './src/headless-sessions.ts'
 import { finishResponseQuietly, writeJsonResponse } from './src/http-reply.ts'
 
 import { caseResultsSuccess, parseCaseResultsRequest } from './src/case-results.ts'
@@ -1479,6 +1487,64 @@ let detachStructEvents: (() => void) | undefined
  * 因此换实例即等效于整体清空。
  */
 let documentSession = new DocumentSession()
+const headlessJobManager = new HeadlessJobManager()
+const headlessSessionManager = new HeadlessSessionManager(documentSession)
+
+function captureActiveSessionSnapshot(): HeadlessSessionStateSnapshot {
+  const service = currentStructAnalysis()
+  let structDocument: ProjectDocumentV8 | undefined
+  let structAnalysisRun: AnalysisRun | undefined
+  let structOpenMode: 'strict' | 'editable' | undefined
+  if (service !== undefined) {
+    try {
+      structDocument = service.document()
+      structAnalysisRun = service.result()
+      structOpenMode = service.analysisBlocked() ? 'editable' : 'strict'
+    } catch {
+      // 当前会话尚未打开结构文档
+    }
+  }
+  return {
+    documentSession,
+    ...(structDocument !== undefined ? { structDocument } : {}),
+    ...(structAnalysisRun !== undefined ? { structAnalysisRun } : {}),
+    ...(structOpenMode !== undefined ? { structOpenMode } : {}),
+    ...(lastSolvedProvenance !== undefined ? { lastSolvedProvenance } : {}),
+  }
+}
+
+const sessionSwapHooks: SessionSwapHooks = {
+  isBusy: () =>
+    solveBackend.isRunning() ||
+    currentStructAnalysis()?.solving === true ||
+    headlessJobManager.hasActiveJob(),
+  captureCurrent: captureActiveSessionSnapshot,
+  restoreTarget: (snapshot) => {
+    documentSession = snapshot.documentSession
+    lastSolvedProvenance = snapshot.lastSolvedProvenance
+    const service = currentStructAnalysis()
+    if (service === undefined) return
+    if (snapshot.structDocument !== undefined) {
+      try {
+        service.open(
+          snapshot.structDocument,
+          snapshot.structOpenMode === 'editable' ? { mode: 'editable' } : undefined,
+        )
+        if (snapshot.structAnalysisRun !== undefined && !service.analysisBlocked()) {
+          try {
+            service.adoptRun(snapshot.structAnalysisRun)
+          } catch {
+            // 旧缓存与当前文档不匹配时安全跳过
+          }
+        }
+      } catch {
+        service.closeDocument?.()
+      }
+    } else {
+      service.closeDocument?.()
+    }
+  },
+}
 
 // ── 求解后端选择（P164 阶段 A）────────────────────────────────
 //
@@ -1786,6 +1852,7 @@ const switchController = new ProfileSwitchController({
     requestActivity.hasActiveMutations(),
   resetSession: () => {
     documentSession = new DocumentSession()
+    headlessSessionManager.resetAllForProfileSwitch(documentSession)
     benchModelCache.clear()
     benchGeometryCache.clear()
   },
@@ -1891,6 +1958,7 @@ function shutdown(): void {
   if (solveBackend.isRunning()) {
     void solveBackend.cancel('服务正在关闭，终止在途求解任务。').catch(() => {})
   }
+  void headlessJobManager.cancelAll('服务正在关闭，终止在途异步任务。').catch(() => {})
   void nativeSurfaceService.close().catch(() => {})
   void pythonSandboxCoordinator.dispose().catch(() => {})
   void currentPythonSandbox()?.dispose().catch(() => {})
@@ -3454,6 +3522,356 @@ async function handleRequest(
             : {}),
         }),
       )
+      return
+    }
+
+    // ── 多会话隔离管理端点（ADR-0078 M3：/api/sessions）────
+    if (url.pathname === '/api/sessions') {
+      if (request.method === 'GET') {
+        json(response, 200, {
+          ok: true,
+          activeSessionId: headlessSessionManager.activeSessionId,
+          sessions: headlessSessionManager.list(captureActiveSessionSnapshot()),
+        })
+        return
+      }
+      if (request.method === 'POST') {
+        const raw = await readBody(request)
+        let payload: unknown = {}
+        try {
+          payload = raw.trim() === '' ? {} : JSON.parse(raw)
+        } catch {
+          json(response, 400, {
+            error: { code: 'invalid-json', message: '请求体不是合法 JSON。', field: 'body' },
+          })
+          return
+        }
+        if (!isRecord(payload)) {
+          json(response, 400, {
+            error: { code: 'invalid-parameter', message: '请求体必须是 JSON 对象。', field: 'body' },
+          })
+          return
+        }
+        const created = headlessSessionManager.create({
+          ...(typeof payload['id'] === 'string' ? { id: payload['id'] } : {}),
+          ...(typeof payload['label'] === 'string' ? { label: payload['label'] } : {}),
+        })
+        if (!created.ok) {
+          json(response, created.status, {
+            error: { code: created.code, message: created.message },
+          })
+          return
+        }
+        json(response, 201, { ok: true, session: created.session })
+        return
+      }
+      json(response, 405, {
+        error: { code: 'method-not-allowed', message: '/api/sessions 只接受 GET / POST。', field: 'method' },
+      })
+      return
+    }
+
+    if (url.pathname.startsWith('/api/sessions/')) {
+      const targetSessionId = decodeURIComponent(url.pathname.slice('/api/sessions/'.length))
+      if (request.method === 'GET') {
+        const found = headlessSessionManager.get(targetSessionId, captureActiveSessionSnapshot())
+        if (found === undefined) {
+          json(response, 404, {
+            error: { code: 'session-not-found', message: `会话不存在：${targetSessionId}。` },
+          })
+          return
+        }
+        json(response, 200, { ok: true, session: found })
+        return
+      }
+      if (request.method === 'DELETE') {
+        const removed = headlessSessionManager.delete(targetSessionId, sessionSwapHooks)
+        if (!removed.ok) {
+          json(response, removed.status, {
+            error: { code: removed.code, message: removed.message },
+          })
+          return
+        }
+        json(response, 200, {
+          ok: true,
+          deletedId: removed.deletedId,
+          activeSessionId: removed.activeSessionId,
+        })
+        return
+      }
+      json(response, 405, {
+        error: { code: 'method-not-allowed', message: '/api/sessions/:id 只接受 GET / DELETE。', field: 'method' },
+      })
+      return
+    }
+
+    // ── 异步长任务只读查询与取消端点（ADR-0078 M3：不阻塞求解中轮询与中止）────
+    if (url.pathname === '/api/jobs' && request.method === 'GET') {
+      const statusParam = url.searchParams.get('status')?.trim()
+      const allowedStatuses = new Set(['queued', 'running', 'succeeded', 'failed', 'cancelled'])
+      if (statusParam && !allowedStatuses.has(statusParam)) {
+        json(response, 400, {
+          error: {
+            code: 'invalid-parameter',
+            message: `非法 status 过滤值：${statusParam}（允许：queued | running | succeeded | failed | cancelled）。`,
+            field: 'status',
+          },
+        })
+        return
+      }
+      const sessionFilter = url.searchParams.get('sessionId')?.trim() || undefined
+      json(response, 200, {
+        ok: true,
+        jobs: headlessJobManager.list({
+          ...(statusParam ? { status: statusParam as HeadlessJobStatus } : {}),
+          ...(sessionFilter ? { sessionId: sessionFilter } : {}),
+        }),
+      })
+      return
+    }
+
+    if (url.pathname.startsWith('/api/jobs/')) {
+      const rest = url.pathname.slice('/api/jobs/'.length)
+      if (rest.endsWith('/cancel')) {
+        if (request.method !== 'POST') {
+          json(response, 405, {
+            error: { code: 'method-not-allowed', message: '/api/jobs/:id/cancel 只接受 POST。', field: 'method' },
+          })
+          return
+        }
+        const jobId = decodeURIComponent(rest.slice(0, -'/cancel'.length))
+        const raw = await readBody(request)
+        let reason: string | undefined
+        if (raw.trim() !== '') {
+          try {
+            const parsed = JSON.parse(raw) as unknown
+            if (isRecord(parsed) && typeof parsed['reason'] === 'string' && parsed['reason'].trim() !== '') {
+              reason = parsed['reason'].trim()
+            }
+          } catch {
+            // 取消理由可省略；坏 JSON 不阻断取消意图
+          }
+        }
+        const cancelled = await headlessJobManager.cancel(jobId, reason)
+        if (!cancelled.ok) {
+          json(response, cancelled.status, {
+            error: { code: cancelled.code, message: cancelled.message },
+            ...(cancelled.job !== undefined ? { job: cancelled.job } : {}),
+          })
+          return
+        }
+        json(response, 200, { ok: true, job: cancelled.job })
+        return
+      }
+      if (request.method === 'GET') {
+        const jobId = decodeURIComponent(rest)
+        const job = headlessJobManager.get(jobId)
+        if (job === undefined) {
+          json(response, 404, {
+            error: { code: 'job-not-found', message: `任务不存在：${jobId}。` },
+          })
+          return
+        }
+        json(response, 200, { ok: true, job })
+        return
+      }
+      json(response, 405, {
+        error: { code: 'method-not-allowed', message: '/api/jobs/:id 只接受 GET（取消请用 POST /api/jobs/:id/cancel）。', field: 'method' },
+      })
+      return
+    }
+
+    // ── 请求级会话激活（X-Bio-Session-Id；缺省走 default，与既有单会话完全兼容）────
+    if (url.pathname.startsWith('/api/')) {
+      const parsedSession = resolveRequestSessionId(request.headers)
+      if (!parsedSession.ok) {
+        json(response, parsedSession.status, {
+          error: { code: parsedSession.code, message: parsedSession.message },
+        })
+        return
+      }
+      const activated = headlessSessionManager.activate(parsedSession.sessionId, sessionSwapHooks)
+      if (!activated.ok) {
+        json(response, activated.status, {
+          error: { code: activated.code, message: activated.message },
+        })
+        return
+      }
+      if (headlessPolicy.enabled || request.headers[SESSION_ID_HEADER] !== undefined) {
+        response.setHeader(SESSION_ID_HEADER, activated.sessionId)
+      }
+    }
+
+    // ── 异步长任务提交端点（ADR-0078 M3：POST /api/jobs，返回 202 Accepted）────
+    if (url.pathname === '/api/jobs') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: '/api/jobs 只接受 GET / POST。', field: 'method' },
+        })
+        return
+      }
+      const raw = await readBody(request)
+      let payload: unknown
+      try {
+        payload = raw.trim() === '' ? {} : JSON.parse(raw)
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON。', field: 'body' },
+        })
+        return
+      }
+      if (!isRecord(payload)) {
+        json(response, 400, {
+          error: { code: 'invalid-parameter', message: '请求体必须是 JSON 对象。', field: 'body' },
+        })
+        return
+      }
+      const kind = payload['kind']
+      const activeSessionId = headlessSessionManager.activeSessionId
+
+      if (kind === 'solve') {
+        if (!capabilities.structAnalysis) {
+          json(response, 503, {
+            error: {
+              code: 'struct-analysis-unavailable',
+              message: `当前 profile（${profileId}）没有装配结构工作台，无法提交求解任务。`,
+            },
+          })
+          return
+        }
+        if (respondSolveInProgress(response, '提交异步求解任务')) return
+        let prepared: PreparedSolveRequest
+        try {
+          prepared = prepareSolveRequest(
+            host.ctx.structAnalysis,
+            solveRequestOfPayload(payload as {
+              workspace?: string
+              sections?: Record<string, string>
+              document?: unknown
+              mode?: unknown
+              caseName?: unknown
+            }),
+            { session: documentSession, workspaceRoot: workspaceProjects },
+          )
+          openSolveDocument(host.ctx.structAnalysis, prepared, documentSession)
+        } catch (error) {
+          respondBackendSolveError(response, error)
+          return
+        }
+        const job = headlessJobManager.submit({
+          kind: 'solve',
+          sessionId: activeSessionId,
+          label:
+            typeof payload['caseName'] === 'string' && payload['caseName'].trim() !== ''
+              ? `solve:${payload['caseName'].trim()}`
+              : 'solve',
+          run: async (ctx) => {
+            const solveJob = startBackendSolve(prepared)
+            ctx.onCancel(async (reason) => {
+              await solveJob.cancel(reason)
+            })
+            const run = await solveJob.promise
+            lastSolvedProvenance = run.result.provenance
+            const adopted = host.ctx.structAnalysis.adoptRun(run)
+            await resultPersistence.persistSolvedRun(host.ctx.structAnalysis, adopted)
+            return solveResponseOf(prepared, adopted)
+          },
+        })
+        response.setHeader('location', `/api/jobs/${encodeURIComponent(job.id)}`)
+        json(response, 202, { ok: true, job })
+        return
+      }
+
+      if (kind === 'tool') {
+        const gatewayOptions = currentToolGatewayOptions()
+        const resolved = resolveToolCall(
+          payload,
+          host.bio.tools.list(),
+          capabilities,
+          gatewayOptions,
+        )
+        if (!resolved.ok) {
+          json(response, resolved.status, {
+            error: {
+              code: resolved.code,
+              message: resolved.message,
+              ...(resolved.field === undefined ? {} : { field: resolved.field }),
+            },
+          })
+          return
+        }
+        if (
+          resolved.name.startsWith('struct.') &&
+          resolved.tool.impact !== 'read' &&
+          respondSolveInProgress(response, `异步执行工具 ${resolved.name}`)
+        ) {
+          return
+        }
+        const transientSelection =
+          resolved.name.startsWith('python.') && payload['selection'] !== undefined
+            ? payload['selection']
+            : undefined
+        const job = headlessJobManager.submit({
+          kind: 'tool',
+          sessionId: activeSessionId,
+          label: resolved.name,
+          run: async (ctx) => {
+            const agentSolve = await handleAgentSolveToolCall({
+              allowAgentSolve: gatewayOptions.allowAgentSolve,
+              name: resolved.name,
+              args: resolved.args,
+              parameters: resolved.tool.parameters,
+              service: host.ctx.structAnalysis,
+              isSolving: () =>
+                solveBackend.isRunning() || host.ctx.structAnalysis.solving === true,
+              prepare: (document, caseName) =>
+                prepareSolveRequest(host.ctx.structAnalysis, {
+                  document,
+                  ...(caseName === undefined ? {} : { caseName }),
+                }),
+              start: (prepared) => startBackendSolve(prepared),
+              persist: (run) =>
+                resultPersistence.persistSolvedRun(host.ctx.structAnalysis, run),
+              onRun: (run) => {
+                lastSolvedProvenance = run.result.provenance
+              },
+              onJob: (solveJob) => {
+                ctx.onCancel(async (reason) => {
+                  await solveJob.cancel(reason)
+                })
+              },
+              solveToolDescriptor: (run, service) =>
+                resolveStructRunToolDescriptor(run, service),
+              callId: `async-job-${ctx.jobId}`,
+            })
+            if (agentSolve.handled) {
+              return agentSolve.body
+            }
+            const exec = () =>
+              runTool(resolved.tool, resolved.args, {
+                callId: `async-job-${ctx.jobId}`,
+                caller: 'agent',
+                confirmed: resolved.confirmed,
+              })
+            const outcome =
+              transientSelection !== undefined
+                ? await runWithPythonSelection(transientSelection, exec)
+                : await exec()
+            return toGatewayResponse(resolved.name, outcome)
+          },
+        })
+        response.setHeader('location', `/api/jobs/${encodeURIComponent(job.id)}`)
+        json(response, 202, { ok: true, job })
+        return
+      }
+
+      json(response, 400, {
+        error: {
+          code: 'invalid-job-kind',
+          message: 'POST /api/jobs 必须指定 kind: "solve" 或 "tool"。',
+          field: 'kind',
+        },
+      })
       return
     }
 

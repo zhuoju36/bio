@@ -1019,6 +1019,29 @@ export class StructWorkbench implements StructAnalysisService {
    * `modalCase` / 组合分项）只在那边实现了一份。这里如果手动清 `cases`，就会
    * 出现"删了结果、状态表还写着 finished"的第二套口径。
    */
+  /** 关闭当前已打开文档并清空文档级缓存与结果槽（ADR-0078 M3 多会话隔离用）。 */
+  closeDocument(): void {
+    this.#assertNotRunning('关闭当前文档')
+    this.#store = undefined
+    this.#lastRun = undefined
+    this.#lastRunModel = undefined
+    this.#lastStagedRun = undefined
+    this.#derived = undefined
+    this.#derivedDirty = true
+    this.#derivedRevision = undefined
+    this.#readDerived = undefined
+    this.#readDerivedRevision = undefined
+    this.#inputHash = undefined
+    this.#inputHashRevision = undefined
+    this.#stagedInputHash = undefined
+    this.#stagedInputHashRevision = undefined
+    this.#documentValidations = []
+    this.#analysisValidations = []
+    this.#documentIssues = []
+    this.#openIssues = []
+    this.#analysisBlocked = false
+  }
+
   clearResults(): number {
     this.#assertNotRunning('清空求解结果')
     this.#requireStore()

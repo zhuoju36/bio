@@ -127,6 +127,11 @@ test('buildOpenApiDocument：编译工具 schema、随 profile 与策略变化�
   assert.equal(toolCallReq.oneOf?.length, 2)
   assert.ok('/api/solve' in doc.paths)
   assert.ok('/api/struct/state' in doc.paths)
+  assert.ok('/api/sessions' in doc.paths)
+  assert.ok('/api/sessions/{id}' in doc.paths)
+  assert.ok('/api/jobs' in doc.paths)
+  assert.ok('/api/jobs/{id}' in doc.paths)
+  assert.ok('/api/jobs/{id}/cancel' in doc.paths)
   assert.equal('/api/suites/install' in doc.paths, false, '未开启 allowSuiteManage 时不暴露 suite install 路径')
 
   // 切换到非结构 profile 后，struct 专用端点消失，toolCount 实时归零。

@@ -35,6 +35,8 @@ bio serve --headless --host 0.0.0.0 --port 5199 --token "$BIO_HEADLESS_TOKEN" --
 | `GET /api/tools` | 获取当前激活 profile 暴露的服务端工具清单 |
 | `GET /api/openapi.json` | 获取当前激活 profile 的 OpenAPI 3.1.0 Schema（切换套件后实时更新） |
 | `POST /api/tools/call` | 执行服务端工具：`{"name":"...","arguments":{},"confirmed":true}` |
+| `GET / POST /api/sessions`、`DELETE /api/sessions/:id` | 多会话隔离管理；在请求头带 `X-Bio-Session-Id: <id>` 切换独立文档与历史 |
+| `POST / GET /api/jobs`、`GET /api/jobs/:id`、`POST /api/jobs/:id/cancel` | 异步长任务（`kind: "solve" \| "tool"`，立即返回 202，避免长求解超时断开） |
 
 ## 3. 调用约定与错误处理
 
@@ -49,8 +51,11 @@ export BIO_URL=http://127.0.0.1:5199
 export BIO_HEADLESS_TOKEN=your-secret   # 未设 token 时可省略
 python3 skills/bio-headless/scripts/bio_call.py health
 python3 skills/bio-headless/scripts/bio_call.py switch struct --confirm
-python3 skills/bio-headless/scripts/bio_call.py tools
-python3 skills/bio-headless/scripts/bio_call.py call struct.validate "{}"
+python3 skills/bio-headless/scripts/bio_call.py session-new agent-1
+python3 skills/bio-headless/scripts/bio_call.py --session agent-1 tools
+python3 skills/bio-headless/scripts/bio_call.py --session agent-1 call struct.validate "{}"
+python3 skills/bio-headless/scripts/bio_call.py --session agent-1 job-solve
+python3 skills/bio-headless/scripts/bio_call.py job <job_id>
 ```
 
 ## 5. 专业领域 Skill 索引

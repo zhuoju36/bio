@@ -1,6 +1,6 @@
 # ADR-0078：无头（Headless）服务端模式——原生 HTTP AI API（OpenAPI）与 Skills 体系
 
-- **状态**：实施中（M1 & M2 已落地；M3 `bio-server` 抽离与多会话按期推进）
+- **状态**：已实施（M1 原生 HTTP 无头模式 + M2 OpenAPI 3.1 & 自动 Skills + M3 异步 `/api/jobs` & `X-Bio-Session-Id` 多会话隔离均已落地；Docker 镜像按决策暂缓）
 - **日期**：2026-12-23（2026-12-26 评审修订：聚焦原生 HTTP 无头服务，暂不做 MCP；明确支持动态套件切换、并剔除内置 AI 助手避免递归调用）
 - **影响**：`bio-cli`、`examples/bio-demo-web`（新增 `src/headless.ts`、改造 `src/tool-gateway.ts` / `src/health.ts` / `server.ts`）、`scripts/gen-ai-tools-manual.mjs`、新增 `skills/` 自动生成产物（M2）及 `packages/bio-server`（M3）。**不改变文档格式版本 `v9`，不影响既有桌面版与浏览器交互模式的安全边界。**
 - **关联**：[ADR-0012](0012-discipline-profiles.md)（Profile 装配）、[ADR-0014](0014-loader-as-runtime-engine.md)（Cordis 运行时）、[ADR-0016](0016-llm-as-caller.md)（LLM 是一等调用方）、[ADR-0034](0034-solve-worker.md)（求解 Worker 隔离）、[ADR-0071](0071-modular-suite-installation-and-dynamic-profiles.md)（按需套件安装与动态 Profile）、[ADR-0080](0080-femrs-native-default-and-optional-wasm.md)（原生 `femrs` Sidecar 默认分发）
@@ -107,4 +107,4 @@ Headless 模式下，BiO 定位为**供外部 AI 调用的工程计算与建模�
 | --- | --- | --- |
 | **M1** | `bio serve --headless` / `bio --headless`、`HeadlessPolicy`（`--host` / `--token` / `--workspace-root` / `--allow-solve` / `--confirm-policy` / `--[no-]profile-switch` / `--allow-suite-manage`）、剥离内置 AI 与前端静态托管、解耦 `python.*`、补齐 `aluminum`/`timber` 与 `tool-requires-viewport`、`/api/health` 策略摘要 | 无前端、无 `/api/ai/*` 即可启动；支持动态 `POST /api/profile/switch`；非回环无 Token 拒绝启动；确认策略与求解开关单测与真机 HTTP 冒烟通过 |
 | **M2** | `GET /api/openapi.json`、`gen-ai-tools-manual.mjs --emit-skills` 产出 `skills/bio-headless/` + `skills/bio-struct/` 并接入 `pnpm check:ai-tools` | OpenAPI 随动态切套件实时变化并通过校验；Skills 与工具清单零漂移 |
-| **M3** | 抽离纯服务端 `packages/bio-server`、`sessionId` 多会话隔离、异步 Job API（`/api/jobs`）、无 Electron 最小 Docker 镜像（配原生 `femrs` sidecar） | `bio-headless` 零前端依赖独立构建运行；多会话互不串文档；长求解不触发客户端超时 |
+| **M3** | `sessionId` 多会话隔离（`X-Bio-Session-Id` + `/api/sessions` + `closeDocument`）、异步 Job API（`POST / GET /api/jobs`、`POST /api/jobs/:id/cancel`）；Docker 镜像暂缓 | 多会话互不串文档（求解中 409 守卫）；异步求解/工具 202 立即返回、支持轮询与真实子进程取消 |
