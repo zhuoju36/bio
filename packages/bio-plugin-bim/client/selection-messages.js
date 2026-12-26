@@ -48,6 +48,10 @@ export const SELECTION_MESSAGES = Object.freeze({
     'selection.ribbon.noSelection': '当前没有选中的构件',
     'selection.ribbon.selected': '已选中 {count} 个可见构件',
     'selection.ribbon.inverted': '反选后选中 {count} 个可见构件',
+    /** 视口右键菜单（顺序与结构视口一致）。 */
+    'selection.menu.invert': '反选',
+    'selection.menu.isolate': '隔离选中',
+    'selection.menu.hideSelected': '隐藏选中',
   }),
   'en-US': Object.freeze({
     'selection.count': '{count} elements selected',
@@ -70,6 +74,9 @@ export const SELECTION_MESSAGES = Object.freeze({
     'selection.ribbon.noSelection': 'No elements selected',
     'selection.ribbon.selected': '{count} visible elements selected',
     'selection.ribbon.inverted': 'Inverted: {count} visible elements selected',
+    'selection.menu.invert': 'Invert selection',
+    'selection.menu.isolate': 'Isolate selected',
+    'selection.menu.hideSelected': 'Hide selected',
   }),
 })
 

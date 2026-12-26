@@ -270,6 +270,17 @@ export const BIM_STYLES = `
   font-size: var(--bio-font-xs);
   pointer-events: none;
 }
+/* 视口右键菜单项：底/边框/定位由共享 .bio-vcontext-menu 槽提供。 */
+.bio-bim-menu-item {
+  padding: 7px 10px;
+  border-radius: var(--bio-radius-md);
+  color: var(--bio-viewport-menu-item, var(--bio-text));
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bio-bim-menu-item:hover {
+  background: var(--bio-viewport-menu-item-hover, var(--bio-hover));
+}
 /*
  * 框选矩形：颜色/线型只由 class 决定（token），几何由视口面板按指针坐标
  * 写 left/top/width/height。窗口=accent 蓝实线；交叉=ok 绿虚线。

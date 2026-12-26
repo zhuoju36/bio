@@ -25,6 +25,7 @@
 import * as THREE from 'three'
 import {
   DEFAULT_SECTION_COLORS,
+  createMenuSlot,
   createPicker,
   createViewportBackgroundController,
   createViewportHost,
@@ -51,6 +52,7 @@ import {
 } from './section-cut.js'
 import { selectionBoxModeLabel, selectionText } from './selection-messages.js'
 import { createViewportSection } from './viewport-section.js'
+import { viewMenuFor } from './viewport-menu.js'
 
 export const VIEWPORT_PANEL_ID = 'bio-plugin-bim.viewport'
 
@@ -154,6 +156,12 @@ export function createViewportPanel(store, api) {
       boxOverlay.append(boxLabel)
       boxOverlay.style.setProperty('display', 'none')
       root.append(boxOverlay)
+      // 共享右键菜单槽：只负责定位/显隐，菜单项由视口按「当前动作」重建。
+      const contextMenu = createMenuSlot({
+        parent: root,
+        document: doc,
+        className: 'bio-vcontext-menu bio-bim-context-menu',
+      })
       container.append(root)
 
       let host = null
@@ -475,6 +483,7 @@ export function createViewportPanel(store, api) {
       // `pointerDown` 上，pointerup 一次结算；不在 pointermove 里改变选择，
       // 避免拖动过程中反复 emit 让属性面板闪。
       let pointerDown = null
+      let rightDragActive = false
 
       /**
        * 跨链接拾取最近命中。
@@ -798,7 +807,7 @@ export function createViewportPanel(store, api) {
         }
 
         // Rhino 式鼠标：左键留给选择，右键旋转、中键平移、滚轮缩放；同时
-        // 拦住画布右键菜单（OrbitControls 自己不会阻止 contextmenu）。
+        // 拦住浏览器原生右键菜单。右键未拖动时由 pointerup 弹出自定义视图菜单。
         disposeMouseControls = applyRhinoMouseControls(host.controls, host.domElement ?? canvasHost)
 
         // 场景灯光/格网由面板持有：provider 只负责 IFC 网格，换 provider 时
@@ -1033,26 +1042,96 @@ export function createViewportPanel(store, api) {
           y: Number(event?.clientY) - rect.top,
         }
       }
+      const hideContextMenu = () => {
+        contextMenu.hide()
+      }
+      const runViewMenuAction = (action) => {
+        if (action === 'invert-selection') {
+          const count = store.invertVisibleSelection()
+          if (count === 0) {
+            api?.notify?.(selectionText('selection.ribbon.noVisible', {}, { doc }), 'warn')
+            return
+          }
+          api?.notify?.(selectionText('selection.ribbon.inverted', { count }, { doc }), 'info')
+          return
+        }
+        if (action === 'isolate-selection') {
+          store.isolateSelected()
+          return
+        }
+        if (action === 'hide-selected') store.hideSelected()
+      }
+      const buildContextMenu = () => {
+        const menu = contextMenu.element
+        menu.replaceChildren()
+        for (const item of viewMenuFor()) {
+          const button = doc.createElement('div')
+          button.className = 'bio-bim-menu-item'
+          button.textContent = selectionText(item.labelKey, {}, { doc })
+          button.dataset.action = item.action
+          button.addEventListener('click', () => {
+            hideContextMenu()
+            runViewMenuAction(item.action)
+          })
+          menu.append(button)
+        }
+      }
+      /**
+       * 右键点击（未拖拽）才弹菜单；拖拽仍由 OrbitControls 旋转。
+       *
+       * 位置先按指针坐标夹在视口内，再按实际菜单尺寸做底/右边回收，避免
+       * 靠近窗口角落时菜单被 overflow:hidden 裁掉。
+       */
+      const showContextMenu = (event) => {
+        buildContextMenu()
+        const rect = root.getBoundingClientRect?.() ?? canvasRect()
+        const pointX = Number(event?.clientX) - rect.left
+        const pointY = Number(event?.clientY) - rect.top
+        const x = Math.max(
+          4,
+          Math.min(Number.isFinite(pointX) ? pointX : 4, Math.max(4, rect.width - 172)),
+        )
+        const y = Math.max(
+          4,
+          Math.min(Number.isFinite(pointY) ? pointY : 4, Math.max(4, rect.height - 120)),
+        )
+        contextMenu.showAt(x, y)
+        const bounds = contextMenu.element.getBoundingClientRect?.()
+        if (bounds === undefined || bounds === null) return
+        if (bounds.bottom > rect.bottom - 4) {
+          contextMenu.element.style.setProperty('top', `${Math.max(4, rect.height - bounds.height - 4)}px`)
+        }
+        if (bounds.right > rect.right - 4) {
+          contextMenu.element.style.setProperty('left', `${Math.max(4, rect.width - bounds.width - 4)}px`)
+        }
+      }
       const onPointerDown = (event) => {
+        const button = typeof event?.button === 'number' ? event.button : 0
+        if (button !== 0 && button !== 2) return
+        hideContextMenu()
         if (providers.size === 0) return
-        if (typeof event?.button === 'number' && event.button !== 0) return
         const point = localPointOf(event)
         if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+        rightDragActive = false
         pointerDown = {
           startX: point.x,
           startY: point.y,
           x: point.x,
           y: point.y,
+          button,
           dragging: false,
           shiftKey: event?.shiftKey === true,
           ctrlKey: event?.ctrlKey === true,
           metaKey: event?.metaKey === true,
         }
-        // 捕获指针：拖出画布再松手也能结算，不会留下半截矩形。
-        try {
-          root.setPointerCapture?.(event?.pointerId)
-        } catch {
-          // 假 DOM / 老浏览器没有指针捕获：不捕获也能用（只是拖出画布会丢 up）。
+        if (button === 0) {
+          // 捕获指针：拖出画布再松手也能结算，不会留下半截矩形。右键不抢捕获：
+          // 右键拖拽的捕获与旋转由 OrbitControls 处理。
+          try {
+            root.setPointerCapture?.(event?.pointerId)
+          } catch {
+            // 假 DOM / 老浏览器没有指针捕获：不捕获也能用（只是拖出画布会丢 up）。
+          }
         }
       }
       const onPointerMove = (event) => {
@@ -1061,6 +1140,16 @@ export function createViewportPanel(store, api) {
         if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
         pointerDown.x = point.x
         pointerDown.y = point.y
+        if (pointerDown.button === 2) {
+          if (
+            rightDragActive !== true &&
+            (Math.abs(point.x - pointerDown.startX) > BOX_DRAG_THRESHOLD ||
+              Math.abs(point.y - pointerDown.startY) > BOX_DRAG_THRESHOLD)
+          ) {
+            rightDragActive = true
+          }
+          return
+        }
         if (
           pointerDown.dragging !== true &&
           (Math.abs(point.x - pointerDown.startX) > BOX_DRAG_THRESHOLD ||
@@ -1074,6 +1163,18 @@ export function createViewportPanel(store, api) {
         const start = pointerDown
         pointerDown = null
         hideBoxOverlay()
+        if (start !== null && start.button === 2) {
+          const point = localPointOf(event)
+          const dragged =
+            rightDragActive ||
+            (Number.isFinite(point.x) &&
+              Number.isFinite(point.y) &&
+              (Math.abs(point.x - start.startX) > BOX_DRAG_THRESHOLD ||
+                Math.abs(point.y - start.startY) > BOX_DRAG_THRESHOLD))
+          rightDragActive = false
+          if (providers.size > 0 && !dragged) showContextMenu(event)
+          return
+        }
         try {
           root.releasePointerCapture?.(event?.pointerId)
         } catch {
@@ -1113,8 +1214,27 @@ export function createViewportPanel(store, api) {
       }
       const onPointerCancel = () => {
         pointerDown = null
+        rightDragActive = false
         hideBoxOverlay()
       }
+      const onDocumentPointerDown = (event) => {
+        if (!contextMenu.element.contains(event.target)) hideContextMenu()
+      }
+      const onDocumentKeyDown = (event) => {
+        if (event.key === 'Escape') hideContextMenu()
+      }
+      const stopMenuPointer = (event) => {
+        event.stopPropagation?.()
+      }
+      const onMenuContextMenu = (event) => {
+        event.preventDefault?.()
+        event.stopPropagation?.()
+      }
+      contextMenu.element.addEventListener('pointerdown', stopMenuPointer)
+      contextMenu.element.addEventListener('pointerup', stopMenuPointer)
+      contextMenu.element.addEventListener('contextmenu', onMenuContextMenu)
+      doc.addEventListener('pointerdown', onDocumentPointerDown, true)
+      doc.addEventListener('keydown', onDocumentKeyDown)
       root.addEventListener('pointerdown', onPointerDown)
       root.addEventListener('pointermove', onPointerMove)
       root.addEventListener('pointerup', onPointerUp)
@@ -1125,6 +1245,12 @@ export function createViewportPanel(store, api) {
         root.removeEventListener('pointermove', onPointerMove)
         root.removeEventListener('pointerup', onPointerUp)
         root.removeEventListener('pointercancel', onPointerCancel)
+        contextMenu.element.removeEventListener('pointerdown', stopMenuPointer)
+        contextMenu.element.removeEventListener('pointerup', stopMenuPointer)
+        contextMenu.element.removeEventListener('contextmenu', onMenuContextMenu)
+        doc.removeEventListener('pointerdown', onDocumentPointerDown, true)
+        doc.removeEventListener('keydown', onDocumentKeyDown)
+        contextMenu.destroy()
         picker?.dispose?.()
         picker = null
         disposeMouseControls()
