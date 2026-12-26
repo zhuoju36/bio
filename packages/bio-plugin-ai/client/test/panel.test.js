@@ -136,6 +136,29 @@ const buttonByText = (root, text) =>
 const buttonIn = (root, act) =>
   collectElements(root, (element) => element.dataset['act'] === act)[0]
 
+const IMAGE_ID = `${'a'.repeat(64)}.png`
+const IMAGE_ATTACHMENT = {
+  id: IMAGE_ID,
+  mime: 'image/png',
+  name: 'shot.png',
+  size: 123,
+  width: 640,
+  height: 480,
+}
+const IMAGE_STATUS = {
+  enabled: true,
+  maxBytes: 10 * 1024 * 1024,
+  maxCount: 4,
+  maxDimension: 4096,
+  accept: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+}
+const imageFile = (overrides = {}) => ({
+  name: 'shot.png',
+  type: 'image/png',
+  size: 123,
+  ...overrides,
+})
+
 /* ────────────────────────────── 描述符 ────────────────────────────── */
 
 test('描述符：id 带命名空间、占 ai 槽位（不再占右栏第 5 个标签）', () => {
@@ -172,15 +195,22 @@ test('布局（P265/2026-12-15）：输入条保留输入框与发送按钮，�
   assert.equal(input.getAttribute('aria-expanded'), 'false')
 
   // 2026-12-15 用户裁决：输入行右侧恢复常驻发送/停止切换按钮；
-  // 语音输入按钮常驻在发送按钮前面；P265 移除的模式/状态按钮与 chip 仍不得恢复。
+  // 图片入口在输入框与语音按钮之间，语音按钮在发送按钮前面；
+  // P265 移除的模式/状态按钮与 chip 仍不得恢复。
   const formButtons = findByTag(form, 'button')
-  assert.equal(formButtons.length, 2, '输入条应有语音与发送/停止两个按钮')
+  assert.equal(formButtons.length, 3, '输入条应有图片、语音与发送/停止三个按钮')
+  const imageButton = formButtons.find((button) => button.dataset['role'] === 'ai-image')
   const voiceButton = formButtons.find((button) => button.dataset['role'] === 'ai-voice')
   const sendButton = formButtons.find((button) => button.dataset['role'] === 'ai-send')
+  assert.ok(imageButton, '输入框与语音之间应有图片按钮')
   assert.ok(voiceButton, '发送按钮前应有语音输入按钮')
   assert.ok(sendButton, '输入条应有发送/停止按钮')
-  assert.equal(formButtons[0], voiceButton, '语音按钮排在发送按钮前面')
-  assert.equal(formButtons[1], sendButton)
+  assert.equal(formButtons[0], imageButton, '图片按钮排在语音按钮前面')
+  assert.equal(formButtons[1], voiceButton, '语音按钮排在发送按钮前面')
+  assert.equal(formButtons[2], sendButton)
+  assert.equal(imageButton.textContent, translate('zh-CN', 'ai.image.button'))
+  assert.match(imageButton.className, /bio-ai-image-btn/)
+  assert.equal(imageButton.disabled, true, '尚未读到图片能力时按钮禁用')
   assert.equal(voiceButton.textContent, translate('zh-CN', 'ai.voice.button'))
   assert.match(voiceButton.className, /bio-ai-voice-btn/)
   assert.equal(voiceButton.disabled, true, '尚未读到语音能力时按钮禁用')
@@ -1494,13 +1524,20 @@ test('布局（P311）：无 drawer head；输入行为前缀/输入框/发送�
   assert.ok(!container.textContent.includes('● 写操作自动应用'), '旧说明文案不残留')
   assert.ok(!container.textContent.includes('收起 ▾'), '收起按钮文案不残留')
 
-  // 2) 输入行：✦ 前缀 → 输入框 → 语音按钮 → 发送/停止按钮 → 斜杠下拉；模型不在输入行。
+  // 2) 输入行：✦ 前缀 → 输入框 → 图片按钮 → 语音按钮 → 发送/停止按钮 → 斜杠下拉；模型不在输入行。
   const form = findByTag(container, 'form')[0]
   const children = form.childNodes.filter((node) => node.nodeType === 1)
   assert.deepEqual(
     children.map((node) => node.className),
-    ['bio-ai-sign', 'bio-ai-input', 'bio-ai-voice-btn', 'bio-ai-send-btn', 'bio-ai-slash-menu is-hidden'],
-    '输入行的可见顺序：前缀 → 输入框 → 语音 → 发送按钮 → 下拉',
+    [
+      'bio-ai-sign',
+      'bio-ai-input',
+      'bio-ai-image-btn',
+      'bio-ai-voice-btn',
+      'bio-ai-send-btn',
+      'bio-ai-slash-menu is-hidden',
+    ],
+    '输入行的可见顺序：前缀 → 输入框 → 图片 → 语音 → 发送按钮 → 下拉',
   )
   assert.equal(children[0].textContent, '✦', 'AI 四角星前缀')
   assert.deepEqual(findByClass(form, 'bio-ai-model'), [], '输入行不再包含模型')
@@ -1509,7 +1546,7 @@ test('布局（P311）：无 drawer head；输入行为前缀/输入框/发送�
   const legal = findByClass(container, 'bio-ai-legal-note')[0]
   assert.equal(
     legal.textContent,
-    '/显示斜杠命令，AI输出可能错误，需人工复核；对话会发送给模型提供方',
+    '/显示斜杠命令，AI输出可能错误，需人工复核；对话与图片会发送给模型提供方',
   )
 
   // 4) 输入框下方脚注行：合规说明 → 上下文占用 → 当前模型（最右）。
@@ -2532,4 +2569,231 @@ test('语音输入：取消后立即重启，旧的异步启动结果不得重�
   assert.equal(voiceButton.dataset['state'], 'recording')
   assert.equal(voiceButton.textContent, translate('zh-CN', 'ai.voice.stop'))
   unmount()
+})
+
+/* ───────────────────────── 图片输入（MVP：普通对话） ───────────────────────── */
+
+test('图片输入：选图进入待发送托盘，发送时才上传；图片-only 可发送并显示缩略图', async () => {
+  const requests = []
+  const uploadCalls = []
+  const { container } = mountPanel({
+    chat: async (request) => {
+      requests.push(request)
+      return textReply('看到了')
+    },
+    uploadImage: async (file) => {
+      uploadCalls.push(file)
+      return { ok: true, image: IMAGE_ATTACHMENT }
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true, images: IMAGE_STATUS }),
+    storage: createMemoryStorage(),
+  })
+  await flush()
+
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const imageButton = findByClass(container, 'bio-ai-image-btn')[0]
+  const fileInput = findByClass(container, 'bio-ai-image-input')[0]
+  const pending = findByClass(container, 'bio-ai-pending')[0]
+  const form = findByTag(container, 'form')[0]
+  assert.equal(imageButton.disabled, false, '读到 images.enabled 后图片按钮可用')
+
+  const file = imageFile()
+  fileInput.files = [file]
+  fileInput.dispatch('change')
+  await flush()
+
+  assert.equal(uploadCalls.length, 0, '选图时不上传（发送时才上传）')
+  assert.doesNotMatch(pending.className, /is-hidden/u)
+  assert.match(pending.textContent, /待发送图片 1\/4/u)
+  assert.match(pending.textContent, /shot\.png/u)
+
+  // 不输入文字直接发送：图片-only 消息也允许。
+  form.dispatch('submit')
+  await flushUntil(() => requests.length === 1, '图片-only 发送')
+  await flush()
+
+  assert.equal(uploadCalls.length, 1)
+  assert.equal(uploadCalls[0], file)
+  assert.match(pending.className, /is-hidden/u, '上传成功并发送后清空托盘')
+  assert.equal(input.value, '')
+
+  const userMessage = requests[0].messages
+    .filter((message) => message.role === 'user')
+    .at(-1)
+  assert.equal(userMessage.content, '')
+  assert.deepEqual(userMessage.attachments, [IMAGE_ATTACHMENT])
+
+  const thumbs = findByClass(container, 'bio-ai-image-thumb')
+  assert.equal(thumbs.length, 1, '用户气泡显示自己的图片附件')
+  assert.equal(thumbs[0].src, `/api/ai/images/${IMAGE_ID}`)
+  assert.equal(thumbs[0].alt, 'shot.png')
+})
+
+test('图片输入：上传失败保留输入与待发送托盘，不发起对话', async () => {
+  const requests = []
+  let uploadCalls = 0
+  const { container } = mountPanel({
+    chat: async (request) => {
+      requests.push(request)
+      return textReply('不应调用')
+    },
+    uploadImage: async () => {
+      uploadCalls += 1
+      return { ok: false, code: 'ai-image-too-large', message: '图片超过单张上限 10 MB。' }
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true, images: IMAGE_STATUS }),
+    storage: createMemoryStorage(),
+  })
+  await flush()
+
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const fileInput = findByClass(container, 'bio-ai-image-input')[0]
+  const pending = findByClass(container, 'bio-ai-pending')[0]
+  const form = findByTag(container, 'form')[0]
+  input.value = '看图'
+  fileInput.files = [imageFile({ name: 'huge.png' })]
+  fileInput.dispatch('change')
+  await flush()
+
+  form.dispatch('submit')
+  await flushUntil(() => uploadCalls === 1, '上传失败')
+  await flush()
+
+  assert.equal(requests.length, 0, '上传失败不能发起模型请求')
+  assert.equal(input.value, '看图', '失败时保留输入框原文')
+  assert.doesNotMatch(pending.className, /is-hidden/u, '失败时保留待发送图片')
+  assert.match(container.textContent, /图片上传失败：图片超过单张上限 10 MB/u)
+})
+
+test('图片输入：计划模式禁用图片按钮并拒绝发送，图片保留在待发送区', async () => {
+  const requests = []
+  let uploadCalls = 0
+  const { container } = mountPanel({
+    chat: async (request) => {
+      requests.push(request)
+      return textReply('不应调用')
+    },
+    uploadImage: async () => {
+      uploadCalls += 1
+      return { ok: true, image: IMAGE_ATTACHMENT }
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true, images: IMAGE_STATUS }),
+    storage: createMemoryStorage(),
+  })
+  await flush()
+
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const imageButton = findByClass(container, 'bio-ai-image-btn')[0]
+  const fileInput = findByClass(container, 'bio-ai-image-input')[0]
+  const pending = findByClass(container, 'bio-ai-pending')[0]
+  const form = findByTag(container, 'form')[0]
+  fileInput.files = [imageFile()]
+  fileInput.dispatch('change')
+  await flush()
+
+  typeInto(input, '/plan')
+  input.dispatch('keydown', { key: 'Enter' })
+  await flush()
+  assert.equal(input.dataset['planMode'], 'on')
+  assert.equal(imageButton.disabled, true, '计划模式下不能继续添加图片')
+
+  typeInto(input, '看图')
+  form.dispatch('submit')
+  await flush()
+  assert.equal(uploadCalls, 0, '计划模式不回退成上传再拒绝')
+  assert.equal(requests.length, 0)
+  assert.match(container.textContent, /计划模式暂不支持图片/u)
+  assert.equal(input.value, '看图', '输入保留，方便关闭计划模式后重发')
+  assert.doesNotMatch(pending.className, /is-hidden/u)
+})
+
+test('图片输入：最多 4 张；/clear 清空待发送图片且不上传', async () => {
+  const requests = []
+  let uploadCalls = 0
+  const { container } = mountPanel({
+    chat: async (request) => {
+      requests.push(request)
+      return textReply('不应调用')
+    },
+    uploadImage: async () => {
+      uploadCalls += 1
+      return { ok: true, image: IMAGE_ATTACHMENT }
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true, images: IMAGE_STATUS }),
+    storage: createMemoryStorage(),
+  })
+  await flush()
+
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const fileInput = findByClass(container, 'bio-ai-image-input')[0]
+  const pending = findByClass(container, 'bio-ai-pending')[0]
+  fileInput.files = Array.from({ length: 5 }, (_, index) =>
+    imageFile({ name: `shot-${index + 1}.png` }),
+  )
+  fileInput.dispatch('change')
+  await flush()
+
+  assert.equal(findByClass(pending, 'bio-ai-pending-item').length, 4, '只保留前 4 张')
+  assert.match(container.textContent, /每条消息最多 4 张图片/u)
+
+  typeInto(input, '/clear')
+  input.dispatch('keydown', { key: 'Enter' })
+  await flush()
+  assert.match(pending.className, /is-hidden/u)
+  assert.equal(findByClass(pending, 'bio-ai-pending-item').length, 0)
+  assert.equal(uploadCalls, 0)
+  assert.equal(requests.length, 0)
+})
+
+test('图片恢复：快照里的图片-only 消息渲染缩略图；点击打开预览、Esc 关闭', async () => {
+  const snapshot = {
+    id: 's-image1234567',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    status: 'idle',
+    interrupted: false,
+    messages: [
+      { role: 'user', content: '', attachments: [IMAGE_ATTACHMENT] },
+      { role: 'assistant', content: '看到了' },
+      { role: 'user', content: '再说一次', attachments: [IMAGE_ATTACHMENT] },
+    ],
+    plan: null,
+    taskStatus: {},
+    lastTurn: null,
+    events: { cursor: 1, trimmedThrough: 0, recent: [] },
+  }
+  const session = {
+    id: snapshot.id,
+    ensure: async () => snapshot,
+    append: async () => null,
+    syncMessages: async () => null,
+    stop: async () => null,
+    plan: async () => ({ ok: true, session: snapshot }),
+  }
+  const { container, document } = mountPanel({
+    session,
+    streamChat: async () => textReply('不应调用'),
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true, images: IMAGE_STATUS }),
+  })
+  await flushUntil(() => container.textContent.includes('看到了'), '恢复带图片的会话')
+
+  const thumbs = findByClass(container, 'bio-ai-image-thumb')
+  assert.equal(thumbs.length, 2, '图片-only 消息也恢复缩略图')
+  assert.equal(thumbs[0].src, `/api/ai/images/${IMAGE_ID}`)
+  assert.match(container.textContent, /再说一次/u)
+
+  const openButton = findByClass(container, 'bio-ai-image-open')[0]
+  click(openButton)
+  const preview = findByClass(container, 'bio-ai-image-preview')[0]
+  assert.doesNotMatch(preview.className, /is-hidden/u)
+  const previewImg = findByClass(container, 'bio-ai-image-preview-img')[0]
+  assert.equal(previewImg.src, `/api/ai/images/${IMAGE_ID}`)
+
+  document.dispatch('keydown', { key: 'Escape' })
+  assert.match(preview.className, /is-hidden/u)
 })

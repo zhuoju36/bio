@@ -12,6 +12,7 @@ import { test } from 'node:test'
 
 import {
   HISTORY_NOTE_TITLE,
+  IMAGE_CHAR_COST,
   TOOL_PRUNE_MARKER,
   TOOL_RESULT_BUDGET,
   boundedToolPayload,
@@ -23,6 +24,7 @@ import {
   extractEntityHints,
   formatContextUsage,
   isContextOverflowError,
+  messagesChars,
   modelHistoryOf,
   normalizeUsageSnapshot,
   trimHistory,
@@ -362,4 +364,31 @@ test('P323 droppedMessages：按原始前缀精确计数（不被畸形消息 / 
   assert.equal(second.status, 'compacted')
   assert.equal(second.droppedTurns, 1)
   assert.equal(second.droppedMessages, 3, '前缀里的畸形消息也属于被省略的原始消息')
+})
+
+/* ───────────────────────── 图片附件与上下文预算 ───────────────────────── */
+
+test('图片附件：计入字符预算；图片-only 轮次摘要有占位；历史保留引用', () => {
+  const id = `${'a'.repeat(64)}.png`
+  const attachment = { id, mime: 'image/png', name: 'shot.png', size: 1 }
+  const imageOnly = { role: 'user', content: '', attachments: [attachment] }
+  assert.equal(messagesChars([imageOnly]), IMAGE_CHAR_COST)
+  assert.equal(messagesChars([imageOnly, { role: 'assistant', content: '看到了' }]), IMAGE_CHAR_COST + 3)
+
+  const twoTurns = [
+    imageOnly,
+    { role: 'assistant', content: '第一张' },
+    { role: 'user', content: '第二轮', attachments: [attachment] },
+    { role: 'assistant', content: '第二张' },
+  ]
+  const trimmed = trimHistory(twoTurns, { maxChars: 5000, minRecentTurns: 1 })
+  assert.equal(trimmed.droppedTurns, 1, '图片按保守字符当量计入后，旧轮会被预算裁掉')
+  assert.match(trimmed.summary, /\[图片\]/u, '图片-only 轮次的主题不能是空串')
+  assert.deepEqual(trimmed.messages[0]?.attachments, [attachment], '保留轮次的附件引用不丢')
+
+  const history = modelHistoryOf(twoTurns, {
+    historyBudget: { maxChars: 100000, minRecentTurns: 1 },
+  })
+  assert.deepEqual(history.messages[0]?.attachments, [attachment])
+  assert.deepEqual(history.messages[2]?.attachments, [attachment])
 })

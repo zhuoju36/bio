@@ -1,7 +1,8 @@
 import { assertAiRequestBaseUrl } from './base-url.ts'
 import type { LookupLike } from './base-url.ts'
+import { describeImageProviderError, messagesHaveImageParts } from './image-errors.ts'
 import { normalizeProviderUsage } from './index.ts'
-import type { ChatMessage, ChatReply, ProviderUsage, ToolCall } from './index.ts'
+import type { ChatReply, ProviderChatMessage, ProviderUsage, ToolCall } from './index.ts'
 
 /**
  * OpenAI 兼容接口的**流式**归一化（`stream: true` + SSE）。
@@ -241,7 +242,7 @@ export async function aggregateChatStream(
 /** 流式错误分类：调用方（客户端/服务端）按 `code` 决定提示，不匹配 message。 */
 export type StreamErrorCode = 'aborted' | 'timeout' | 'rate-limit' | 'server' | 'auth' | 'http'
 
-/** 带分类元数据的错误：message 仍是**供应商原文**，分类只用于提示/重试判断。 */
+/** 带分类元数据的错误：message 通常是供应商原文；图片被拒时是可操作提示。 */
 export interface StreamError extends Error {
   code?: StreamErrorCode
   status?: number
@@ -303,11 +304,19 @@ function errorCodeForStatus(status: number): StreamErrorCode {
 
 /**
  * HTTP 失败错误：message 保持既有格式（`模型接口返回 <status>：<供应商原文>`），
- * 另挂 `status/code/retryable` 供客户端分类提示。**原文不裁剪/不替换**。
+ * 另挂 `status/code/retryable` 供客户端分类提示。带图片的请求收到
+ * 400/422/415 且供应商明确拒绝图片/多模态时，message 换成可操作提示
+ * （见 `image-errors.ts`），其它错误保持原文不裁剪/不替换。
  */
-export function httpStreamError(status: number, detail: string): StreamError {
+export function httpStreamError(
+  status: number,
+  detail: string,
+  hasImages = false,
+): StreamError {
+  const imageHint = hasImages ? describeImageProviderError(status, detail) : undefined
   const error = new Error(
-    detail === '' ? `模型接口返回 ${status}` : `模型接口返回 ${status}：${detail}`,
+    imageHint ??
+      (detail === '' ? `模型接口返回 ${status}` : `模型接口返回 ${status}：${detail}`),
   ) as StreamError
   error.name = 'StreamHttpError'
   error.status = status
@@ -356,7 +365,7 @@ export interface StreamCompletionOptions {
   readonly provider?: string
   /** 可选：顶层 `reasoning_effort`（思考强度）；缺省 = 不发送，由服务商默认。 */
   readonly reasoningEffort?: string
-  readonly request: { readonly messages: readonly ChatMessage[]; readonly tools?: readonly unknown[] }
+  readonly request: { readonly messages: readonly ProviderChatMessage[]; readonly tools?: readonly unknown[] }
   readonly signal?: AbortSignal
   readonly onDelta?: (text: string) => void
   /**
@@ -490,7 +499,11 @@ export async function requestChatCompletionStream(
     // 读错误正文时超时/停止：返回超时/停止，而不是把空正文当服务商错误。
     if (abortedNow(signal)) throw abortError()
     if (abortedNow(combined)) throw timeoutError(timeoutMs)
-    throw httpStreamError(response.status, detail)
+    throw httpStreamError(
+      response.status,
+      detail,
+      messagesHaveImageParts(options.request.messages),
+    )
   }
   if (response.body === undefined || response.body === null) {
     throw new Error('模型接口没有返回流式响应体：请确认该服务商支持 stream:true（OpenAI 兼容 SSE）。')

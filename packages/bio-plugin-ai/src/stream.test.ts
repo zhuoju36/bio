@@ -244,6 +244,36 @@ test('requestChatCompletionStream：HTTP 失败把服务商原文带出来', asy
   )
 })
 
+test('requestChatCompletionStream：含图片的 415 图片错误映射为可操作提示', async () => {
+  const fetchImpl: StreamFetchLike = async () =>
+    ({
+      ok: false,
+      status: 415,
+      text: async () => 'multimodal input is not supported by this model',
+      json: async () => ({}),
+    }) satisfies StreamResponse
+  await assert.rejects(
+    () =>
+      requestChatCompletionStream({
+        baseUrl: 'https://example.test',
+        apiKey: 'secret',
+        model: 'text-only',
+        request: {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } },
+              ],
+            },
+          ],
+        },
+        fetchImpl,
+      }),
+    /当前模型\/接口拒绝了图片输入（HTTP 415）.*支持视觉.*关闭「图片输入」/u,
+  )
+})
+
 test('requestChatCompletionStream：已中止的信号不会再发请求', async () => {
   let called = false
   const controller = new AbortController()

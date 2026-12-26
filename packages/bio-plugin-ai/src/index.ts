@@ -12,6 +12,7 @@ import {
 import type { LookupLike } from './base-url.ts'
 import { createFakeProvider, loadFakeScriptFromFile } from './fake-provider.ts'
 import type { FakeProvider } from './fake-provider.ts'
+import { describeImageProviderError, messagesHaveImageParts } from './image-errors.ts'
 import { requestChatCompletionStream } from './stream.ts'
 
 /**
@@ -77,6 +78,13 @@ export const AI_CONFIG = defineConfig({
       step: 1,
       description:
         '0 = 未指定，由模型元数据自动填入；这是模型的最大上下文档位，不是单次输出长度。',
+    },
+    imageInput: {
+      kind: 'boolean',
+      label: '图片输入',
+      default: true,
+      description:
+        '允许在 AI 对话里上传图片。需要所选模型支持图片输入（当前 DeepSeek Flash 已实测支持）；关闭后隐藏图片入口并拒绝上传请求。',
     },
     apiKey: {
       kind: 'string',
@@ -294,10 +302,48 @@ export interface ToolCall {
   readonly function: { readonly name: string; readonly arguments: string }
 }
 
-/** 一条对话消息。`content` 在只有工具调用时可以是 `null`。 */
+/**
+ * 一条消息里的图片附件引用（会话/历史存的只是引用，不是 base64）。
+ *
+ * 图片原始字节存在服务端 `DATA_DIR/ai-images/`；客户端和会话快照只保留
+ * id 与展示元数据，避免把整张图写进会话 JSON 与每轮请求体。
+ */
+export interface ChatImageAttachment {
+  /** 服务端内容寻址 id：`<sha256>.<ext>`。 */
+  readonly id: string
+  /** 展示用 mime；服务端解析时会以文件实际类型为准。 */
+  readonly mime?: string
+  /** 展示用原始文件名（不参与磁盘路径）。 */
+  readonly name?: string
+  readonly size?: number
+  readonly width?: number
+  readonly height?: number
+}
+
+/** 一条逻辑对话消息（客户端、历史、会话快照用这一层）。 */
 export interface ChatMessage {
   readonly role: ChatRole
   readonly content: string | null
+  /** 只有 user 消息允许带图片引用。 */
+  readonly attachments?: readonly ChatImageAttachment[]
+  readonly tool_calls?: readonly ToolCall[]
+  readonly tool_call_id?: string
+}
+
+/** OpenAI 兼容的多模态 content part（只在发给供应商的请求里出现）。 */
+export type ChatContentPart =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image_url'; readonly image_url: { readonly url: string } }
+
+/**
+ * 供应商请求里的一条消息：content 可能是字符串，也可能是 content parts。
+ *
+ * 会话/历史层不使用这个类型——图片由服务端在调用 AI 插件前从附件引用解析成
+ * `image_url` part，避免 OpenAI 的数组形状渗进裁剪、摘要与持久化代码。
+ */
+export interface ProviderChatMessage {
+  readonly role: ChatRole
+  readonly content: string | null | readonly ChatContentPart[]
   readonly tool_calls?: readonly ToolCall[]
   readonly tool_call_id?: string
 }
@@ -312,9 +358,9 @@ export interface ToolSchema {
   }
 }
 
-/** 一轮请求。 */
+/** 一轮请求（供应商边界；messages 是已解析好的 ProviderChatMessage）。 */
 export interface ChatRequest {
-  readonly messages: readonly ChatMessage[]
+  readonly messages: readonly ProviderChatMessage[]
   /** 模型可调用的工具；省略表示纯对话。 */
   readonly tools?: readonly ToolSchema[]
 }
@@ -432,6 +478,8 @@ export interface AiService {
   readonly reasoningEffort?: string
   /** 当前模型的最大上下文（tokens）；0 = 未指定。 */
   readonly contextWindow?: number
+  /** 是否允许上传图片输入（设置里的「图片输入」开关）。 */
+  readonly imageInput: boolean
   /** 是否配了可用的密钥。 */
   readonly configured: boolean
   /**
@@ -463,7 +511,9 @@ declare module 'cordis' {
   }
 }
 
-interface AiPluginConfig extends AiConnectionConfig {}
+interface AiPluginConfig extends AiConnectionConfig {
+  readonly imageInput?: boolean
+}
 
 /** 供应商返回体的最小形状（只取用到的字段）。 */
 interface ProviderResponse {
@@ -612,6 +662,20 @@ export async function requestChatCompletion(options: CompletionOptions): Promise
   }
   if (!response.ok) {
     const detail = (await response.text()).slice(0, 400)
+    const imageHint = messagesHaveImageParts(request.messages)
+      ? describeImageProviderError(response.status, detail)
+      : undefined
+    if (imageHint !== undefined) {
+      const error = new Error(imageHint) as Error & {
+        status?: number
+        code?: string
+        retryable?: boolean
+      }
+      error.status = response.status
+      error.code = 'image-input-unsupported'
+      error.retryable = false
+      throw error
+    }
     throw new Error(`模型接口返回 ${response.status}：${detail}`)
   }
 
@@ -840,6 +904,7 @@ export default class AiPlugin extends Service implements AiService {
   readonly model: string
   readonly reasoningEffort: string
   readonly contextWindow: number
+  readonly imageInput: boolean
   private readonly baseUrl: string
   private readonly apiKey: string | undefined
   /** baseUrl 安全校验失败的原因；非空时一律拒绝发请求（也下发到状态接口）。 */
@@ -862,6 +927,8 @@ export default class AiPlugin extends Service implements AiService {
     this.model = connection.model
     this.reasoningEffort = connection.reasoningEffort
     this.contextWindow = connection.contextWindow
+    // 未配置时默认开启；设置里显式关闭才关。
+    this.imageInput = config.imageInput !== false
     this.apiKey = connection.apiKey
     this.baseUrlError = connection.baseUrlError
     this.allowLocalInsecure = allowsInsecureBaseUrl(process.env)

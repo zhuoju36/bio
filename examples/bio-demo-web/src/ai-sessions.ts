@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import type { ChatMessage } from '@building-in-one/bio-plugin-ai'
 
+import { parseImageAttachments } from './ai-images.ts'
 import {
   validatePlan,
 } from './ai-plan.ts'
@@ -286,12 +287,17 @@ function normalizeMessages(value: unknown): ChatMessage[] {
     const role = message['role']
     if (role !== 'system' && role !== 'user' && role !== 'assistant' && role !== 'tool') continue
     const content = typeof message['content'] === 'string' ? message['content'] : null
+    // 会话快照只保留附件引用，不存 base64；畸形附件忽略而不是丢掉整条消息。
+    const parsedAttachments = parseImageAttachments(message['attachments'])
+    const attachments =
+      parsedAttachments.ok && role === 'user' ? parsedAttachments.attachments : []
     const toolCalls = Array.isArray(message['tool_calls']) ? message['tool_calls'] : undefined
     const toolCallId =
       typeof message['tool_call_id'] === 'string' ? message['tool_call_id'] : undefined
     out.push({
       role,
       content,
+      ...(attachments.length === 0 ? {} : { attachments }),
       ...(toolCalls === undefined ? {} : { tool_calls: toolCalls as never }),
       ...(toolCallId === undefined ? {} : { tool_call_id: toolCallId }),
     })

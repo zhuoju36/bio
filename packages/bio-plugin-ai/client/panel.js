@@ -21,6 +21,14 @@ import { formatContextUsage } from './context-budget.js'
 import { buildToolCatalog, profileContextOf, readContext, readToolStatus, resolveContextSource } from './context.js'
 import { formatDocumentBrief, readDocumentSnapshot } from './document.js'
 import { subscribeLocale, t } from './i18n.js'
+import {
+  AI_IMAGE_ACCEPT,
+  AI_IMAGE_DEFAULT_LIMITS,
+  imageUrlOf,
+  normalizeImageAttachments,
+  uploadImageFile,
+  validateImageFile,
+} from './images.js'
 import { describeKernelStatus } from './kernel-capabilities.js'
 import { renderMarkdownInto } from './markdown.js'
 import { ROLE_LABELS } from './roles.js'
@@ -229,6 +237,8 @@ export function createAssistantPanel(options = {}) {
         ? globalThis.fetch.bind(globalThis)
         : undefined
   const transcribeOption = typeof options.transcribe === 'function' ? options.transcribe : null
+  const uploadImageOption =
+    typeof options.uploadImage === 'function' ? options.uploadImage : null
   const createVoiceCaptureOption =
     typeof options.createVoiceCapture === 'function' ? options.createVoiceCapture : null
   const voiceSupportedOption =
@@ -296,6 +306,11 @@ export function createAssistantPanel(options = {}) {
       let voiceSessionId = 0
       /** `/api/ai/status` 的 speech 快照；null = 尚未读到。 */
       let speechStatus = null
+      /** `/api/ai/status` 的 images 快照；null = 旧服务端 / 尚未读到 → 禁用入口。 */
+      let imagesStatus = null
+      /** 待发送图片：`{key, file, name, size, previewUrl}`；发送时才上传。 */
+      let pendingImages = []
+      let pendingImageSeq = 0
       let voiceCapture = null
       let voiceAbort = null
       let voiceTimer = null
@@ -310,6 +325,14 @@ export function createAssistantPanel(options = {}) {
       const createVoiceCaptureImpl = createVoiceCaptureOption ?? createBrowserVoiceCapture
       const transcribeImpl =
         transcribeOption ?? ((audio, signal) => transcribeDefault(audio, signal, fetchImpl))
+      /** 图片上传实现：生产走 raw-bytes 端点；测试注入以避免网络。 */
+      const uploadImageImpl =
+        uploadImageOption ??
+        ((file, uploadOptions = {}) =>
+          uploadImageFile(file, {
+            ...(fetchImpl === undefined ? {} : { fetchImpl }),
+            ...(uploadOptions.signal === undefined ? {} : { signal: uploadOptions.signal }),
+          }))
       let history = []
       let catalog = []
       let fallbackSnapshot = null
@@ -437,6 +460,32 @@ export function createAssistantPanel(options = {}) {
       input.dataset['planMode'] = 'off'
       input.dataset['queueMode'] = 'followup'
 
+      /**
+       * 图片入口：用隐藏 `<input type=file>` 选图，桌面壳与 Web 共用；
+       * 选中的文件先留在面板里预览，真正发送时才上传（取消/清空不产生孤儿图）。
+       * 文件 input 不放进 form，避免影响输入行固定控件顺序与表单语义。
+       */
+      const imageInput = el('input', 'bio-ai-image-input is-hidden')
+      imageInput.type = 'file'
+      imageInput.multiple = true
+      imageInput.accept = AI_IMAGE_ACCEPT.join(',')
+      imageInput.dataset['role'] = 'ai-image-input'
+      imageInput.setAttribute('aria-hidden', 'true')
+      imageInput.addEventListener('change', () => {
+        void onImageFiles()
+      })
+
+      const imageButton = el('button', 'bio-ai-image-btn', t('ai.image.button'))
+      imageButton.type = 'button'
+      imageButton.disabled = true
+      imageButton.dataset['role'] = 'ai-image'
+      imageButton.setAttribute('aria-label', t('ai.image.add-aria'))
+      imageButton.title = t('ai.image.checking')
+      imageButton.addEventListener('click', () => {
+        if (imageButton.disabled) return
+        if (typeof imageInput.click === 'function') imageInput.click()
+      })
+
       const slashMenu = el('div', 'bio-ai-slash-menu is-hidden')
       slashMenu.id = `bio-ai-slash-menu-${(slashMenuSerial += 1)}`
       slashMenu.dataset['role'] = 'slash-menu'
@@ -485,7 +534,7 @@ export function createAssistantPanel(options = {}) {
         }
         void send()
       })
-      form.append(inputSign, input, voiceButton, sendButton, slashMenu)
+      form.append(inputSign, input, imageButton, voiceButton, sendButton, slashMenu)
 
       /* ────────────────────── 3. 会话抽屉 ────────────────────── */
 
@@ -505,6 +554,10 @@ export function createAssistantPanel(options = {}) {
       const queueList = el('div', 'bio-ai-queue-list')
       queueBar.append(queueSummary, queueList)
 
+      // 待发送图片托盘：在输入条上方，按发送顺序展示缩略图（发送时才上传）。
+      const pendingTray = el('div', 'bio-ai-pending is-hidden')
+      pendingTray.dataset['role'] = 'ai-pending-images'
+
       const drawerBody = el('div', 'bio-ai-drawer-body')
       /** 对话列 = 状态行 + 对话区：状态不重开一条 head。 */
       const chatColumn = el('div', 'bio-ai-chat-column')
@@ -523,7 +576,7 @@ export function createAssistantPanel(options = {}) {
       const legalNote = el(
         'div',
         'bio-ai-legal-note',
-        '/显示斜杠命令，AI输出可能错误，需人工复核；对话会发送给模型提供方',
+        '/显示斜杠命令，AI输出可能错误，需人工复核；对话与图片会发送给模型提供方',
       )
       legalNote.dataset['role'] = 'ai-legal-note'
       legalNote.setAttribute('role', 'note')
@@ -535,7 +588,7 @@ export function createAssistantPanel(options = {}) {
       const modelLabel = el('span', 'bio-ai-model', '')
       modelLabel.dataset['role'] = 'ai-model'
       foot.append(legalNote, contextMeter, modelLabel)
-      if (options.dock !== true) drawer.append(queueBar, drawerBody, foot)
+      if (options.dock !== true) drawer.append(queueBar, drawerBody, pendingTray, foot)
 
       /* ────────────────────── 2.5 计划面板 ────────────────────── */
       //
@@ -588,12 +641,280 @@ export function createAssistantPanel(options = {}) {
         setHidden(drawer, false)
         // 队列条 / 对话区 / 输入行 / 脚注都在抽屉内，保持同一滚动/高度链；
         // P311 起没有 drawer head，输入行紧贴在脚注上方。
-        drawer.append(queueBar, drawerBody, form, foot)
+        drawer.append(queueBar, drawerBody, pendingTray, form, foot)
         root.append(drawer, planCard)
       } else {
         root.append(form, drawer, planCard)
       }
+      // 图片预览（点击气泡缩略图打开）：简单全屏查看，点「关闭」或 Esc 返回。
+      const imagePreview = el('div', 'bio-ai-image-preview is-hidden')
+      imagePreview.dataset['role'] = 'ai-image-preview'
+      imagePreview.setAttribute('role', 'dialog')
+      imagePreview.setAttribute('aria-modal', 'true')
+      const imagePreviewImg = el('img', 'bio-ai-image-preview-img')
+      imagePreviewImg.alt = ''
+      const imagePreviewName = el('span', 'bio-ai-image-preview-name', '')
+      const imagePreviewClose = el('button', 'bio-ai-image-preview-close', t('ai.image.preview-close'))
+      imagePreviewClose.type = 'button'
+      imagePreviewClose.addEventListener('click', () => closeImagePreview())
+      imagePreview.append(imagePreviewClose, imagePreviewImg, imagePreviewName)
+      root.append(imageInput, imagePreview)
       container.append(root)
+
+      const imageLimitsNow = () => {
+        const source =
+          imagesStatus !== null && typeof imagesStatus === 'object' ? imagesStatus : {}
+        const accept = Array.isArray(source.accept)
+          ? source.accept.filter((item) => typeof item === 'string' && item !== '')
+          : []
+        return {
+          enabled: source.enabled === true,
+          reason: typeof source.reason === 'string' ? source.reason : '',
+          maxBytes:
+            Number.isFinite(source.maxBytes) && source.maxBytes > 0
+              ? source.maxBytes
+              : AI_IMAGE_DEFAULT_LIMITS.maxBytes,
+          maxCount:
+            Number.isInteger(source.maxCount) && source.maxCount > 0
+              ? source.maxCount
+              : AI_IMAGE_DEFAULT_LIMITS.maxCount,
+          maxDimension:
+            Number.isInteger(source.maxDimension) && source.maxDimension > 0
+              ? source.maxDimension
+              : AI_IMAGE_DEFAULT_LIMITS.maxDimension,
+          accept: accept.length === 0 ? AI_IMAGE_ACCEPT : accept,
+        }
+      }
+
+      function createPreviewUrl(file) {
+        try {
+          const api = globalThis.URL
+          if (api !== undefined && typeof api.createObjectURL === 'function') {
+            return api.createObjectURL(file)
+          }
+        } catch {
+          // 测试/旧环境没有 object URL：托盘退化为文件名占位
+        }
+        return ''
+      }
+
+      function revokePreviewUrl(url) {
+        if (typeof url !== 'string' || url === '') return
+        try {
+          const api = globalThis.URL
+          if (api !== undefined && typeof api.revokeObjectURL === 'function') {
+            api.revokeObjectURL(url)
+          }
+        } catch {
+          // 释放失败不影响移除
+        }
+      }
+
+      function refreshImageUi() {
+        const limits = imageLimitsNow()
+        let disabled = false
+        let title = ''
+        if (!limits.enabled) {
+          disabled = true
+          // 服务端/设置关闭时给出真实原因；旧服务端没下发 images 时只禁用。
+          title = limits.reason !== '' ? limits.reason : t('ai.image.unavailable')
+        } else if (runtime.planMode === true) {
+          disabled = true
+          title = t('ai.image.plan-mode')
+        } else if (busy) {
+          disabled = true
+          title = t('ai.image.busy')
+        } else if (voiceState !== 'idle') {
+          disabled = true
+          title = t('ai.image.voice-busy')
+        } else if (pendingImages.length >= limits.maxCount) {
+          disabled = true
+          title = t('ai.image.max-count', { count: limits.maxCount })
+        }
+        imageButton.disabled = disabled
+        imageButton.textContent = t('ai.image.button')
+        imageButton.setAttribute('aria-label', t('ai.image.add-aria'))
+        imageButton.title = title === '' ? t('ai.image.add-aria') : title
+        imageButton.dataset['state'] = disabled ? 'disabled' : 'ready'
+        imageInput.accept = limits.accept.join(',')
+      }
+
+      function renderPendingImages() {
+        const limits = imageLimitsNow()
+        pendingTray.replaceChildren()
+        if (pendingImages.length === 0) {
+          setHidden(pendingTray, true)
+          return
+        }
+        setHidden(pendingTray, false)
+        const head = el(
+          'div',
+          'bio-ai-pending-head',
+          t('ai.image.pending-title', {
+            count: pendingImages.length,
+            max: limits.maxCount,
+          }),
+        )
+        const list = el('div', 'bio-ai-pending-list')
+        for (const item of pendingImages) {
+          const row = el('div', 'bio-ai-pending-item')
+          if (item.previewUrl !== '') {
+            const thumb = el('img', 'bio-ai-pending-thumb')
+            thumb.src = item.previewUrl
+            thumb.alt = item.name
+            row.append(thumb)
+          } else {
+            const placeholder = el('span', 'bio-ai-pending-thumb is-placeholder', '图')
+            placeholder.setAttribute('aria-hidden', 'true')
+            row.append(placeholder)
+          }
+          const name = el('span', 'bio-ai-pending-name', item.name)
+          name.title = item.name
+          const remove = el('button', 'bio-ai-pending-remove', t('ai.image.remove'))
+          remove.type = 'button'
+          remove.disabled = busy
+          remove.dataset['act'] = 'image-remove'
+          remove.setAttribute(
+            'aria-label',
+            t('ai.image.remove-aria', { name: item.name }),
+          )
+          remove.addEventListener('click', () => removePendingImage(item.key))
+          row.append(name, remove)
+          list.append(row)
+        }
+        pendingTray.append(head, list)
+      }
+
+      function removePendingImage(key) {
+        const target = pendingImages.find((item) => item.key === key)
+        if (target === undefined) return
+        pendingImages = pendingImages.filter((item) => item.key !== key)
+        revokePreviewUrl(target.previewUrl)
+        renderPendingImages()
+        refreshImageUi()
+        if (typeof input.focus === 'function') input.focus()
+      }
+
+      function clearPendingImages() {
+        for (const item of pendingImages) revokePreviewUrl(item.previewUrl)
+        pendingImages = []
+        renderPendingImages()
+        refreshImageUi()
+      }
+
+      function applyImageStatus(status) {
+        imagesStatus =
+          status !== null &&
+          typeof status === 'object' &&
+          status.images !== null &&
+          typeof status.images === 'object'
+            ? status.images
+            : null
+        refreshImageUi()
+        renderPendingImages()
+      }
+
+      function openImagePreview(ref) {
+        if (ref === null || typeof ref !== 'object') return
+        imagePreviewImg.src = imageUrlOf(ref.id)
+        imagePreviewImg.alt = typeof ref.name === 'string' && ref.name !== '' ? ref.name : t('ai.image.alt')
+        imagePreviewName.textContent =
+          typeof ref.name === 'string' && ref.name !== '' ? ref.name : ''
+        imagePreview.dataset['imageId'] = ref.id
+        setHidden(imagePreview, false)
+        if (typeof imagePreviewClose.focus === 'function') imagePreviewClose.focus()
+      }
+
+      function closeImagePreview() {
+        setHidden(imagePreview, true)
+        imagePreviewImg.src = ''
+        imagePreviewImg.alt = ''
+        imagePreviewName.textContent = ''
+        imagePreview.dataset['imageId'] = ''
+      }
+
+      function appendAttachmentGrid(bubble, attachments) {
+        const refs = normalizeImageAttachments(attachments)
+        if (refs.length === 0) return
+        const grid = el('div', 'bio-ai-images')
+        for (const ref of refs) {
+          const open = el('button', 'bio-ai-image-open')
+          open.type = 'button'
+          open.dataset['imageId'] = ref.id
+          open.title = ref.name ?? t('ai.image.alt')
+          open.setAttribute(
+            'aria-label',
+            t('ai.image.open-aria', { name: ref.name ?? t('ai.image.alt') }),
+          )
+          const img = el('img', 'bio-ai-image-thumb')
+          img.src = imageUrlOf(ref.id)
+          img.alt = ref.name ?? t('ai.image.alt')
+          img.loading = 'lazy'
+          open.append(img)
+          open.addEventListener('click', () => openImagePreview(ref))
+          grid.append(open)
+        }
+        bubble.append(grid)
+      }
+
+      async function onImageFiles() {
+        const files = imageInput.files === undefined ? [] : Array.from(imageInput.files)
+        imageInput.value = ''
+        if (files.length === 0 || disposed) return
+        if (busy) {
+          appendNotice(t('ai.image.busy'), 'is-warn')
+          return
+        }
+        if (voiceState !== 'idle') {
+          appendNotice(t('ai.image.voice-busy'), 'is-warn')
+          return
+        }
+        if (runtime.planMode === true) {
+          appendNotice(t('ai.image.plan-mode'), 'is-warn')
+          return
+        }
+        const limits = imageLimitsNow()
+        if (!limits.enabled) {
+          appendNotice(limits.reason === '' ? t('ai.image.unavailable') : limits.reason, 'is-warn')
+          return
+        }
+        const errors = []
+        let added = 0
+        for (const file of files) {
+          if (pendingImages.length >= limits.maxCount) {
+            errors.push(t('ai.image.max-count', { count: limits.maxCount }))
+            break
+          }
+          const checked = validateImageFile(file, limits)
+          if (!checked.ok) {
+            if (checked.code === 'unsupported-type') errors.push(t('ai.image.error.type'))
+            else if (checked.code === 'empty') errors.push(t('ai.image.error.empty'))
+            else if (checked.code === 'too-large') {
+              errors.push(
+                t('ai.image.error.too-large', {
+                  mb: Math.round((limits.maxBytes / (1024 * 1024)) * 10) / 10,
+                }),
+              )
+            } else errors.push(checked.message)
+            continue
+          }
+          pendingImages.push({
+            key: ++pendingImageSeq,
+            file,
+            name: checked.name,
+            size: checked.size,
+            previewUrl: createPreviewUrl(file),
+          })
+          added += 1
+        }
+        for (const message of new Set(errors)) appendNotice(message, 'is-warn')
+        if (added > 0) {
+          openDrawer()
+          renderPendingImages()
+          refreshImageUi()
+          if (typeof input.focus === 'function') input.focus()
+        }
+      }
 
       const sessionClient =
         sessionOption ??
@@ -736,17 +1057,26 @@ export function createAssistantPanel(options = {}) {
         const row = el('div', 'bio-ai-msg')
         const avatar = el('div', `bio-ai-av ${role === 'user' ? 'is-me' : 'is-ai'}`, role === 'user' ? '我' : '✦')
         const bubble = el('div', 'bio-ai-bubble')
+        const safeText = typeof text === 'string' ? text : ''
+        const attachments = role === 'user' ? normalizeImageAttachments(options.attachments) : []
         if (options.markdown === true) {
-          renderMarkdownBubble(bubble, text)
+          renderMarkdownBubble(bubble, safeText)
+        } else if (attachments.length > 0) {
+          if (safeText !== '') {
+            const textNode = el('div', 'bio-ai-msg-text', safeText)
+            bubble.append(textNode)
+          }
+          appendAttachmentGrid(bubble, attachments)
         } else {
-          bubble.textContent = text
+          bubble.textContent = safeText
         }
         row.append(avatar, bubble)
         appendChat(row)
         return row
       }
 
-      const appendUser = (text) => appendBubble('user', text)
+      const appendUser = (text, attachments = []) =>
+        appendBubble('user', text, { attachments })
       const appendAssistant = (text, options = {}) => {
         if (typeof text !== 'string' || text === '') return null
         // 助手最终回复走 Markdown；`marker` 的「✓ 已完成」也走同一条路径，
@@ -1062,6 +1392,7 @@ export function createAssistantPanel(options = {}) {
         // AI 运行中发送按钮是「停止」，必须保持可用；只有语音占用输入条
         // （录音 / 转写 / 请求麦克风）时才禁发。
         sendButton.disabled = voiceState !== 'idle'
+        refreshImageUi()
       }
 
       function voiceErrorMessage(error) {
@@ -1386,6 +1717,8 @@ export function createAssistantPanel(options = {}) {
         sendButton.dataset['state'] = value ? 'stop' : 'send'
         sendButton.setAttribute('aria-label', value ? t('ai.stop-aria') : t('ai.send-aria'))
         refreshVoiceUi()
+        refreshImageUi()
+        renderPendingImages()
       }
 
       /* ────────────────────── 排队 / 模式提示 ────────────────────── */
@@ -1407,6 +1740,7 @@ export function createAssistantPanel(options = {}) {
           `；入队模式${composeMode === 'steer' ? '下一步注入' : '结束后发送'}`
         input.setAttribute('aria-description', hint)
         input.title = hint
+        refreshImageUi()
         if (slashOpen) renderSlashMenu()
       }
 
@@ -2010,10 +2344,15 @@ export function createAssistantPanel(options = {}) {
         resetStream()
         const messages = Array.isArray(progress.messages) ? progress.messages : []
         for (const message of messages) {
-          if (typeof message.content !== 'string' || message.content === '') continue
+          const content = typeof message.content === 'string' ? message.content : ''
+          const attachments =
+            message.role === 'user' ? normalizeImageAttachments(message.attachments) : []
+          // 图片-only 消息的 content 是空串，但有附件仍要恢复。
+          if (content === '' && attachments.length === 0) continue
           // 恢复会话时用户消息仍是原文（纯文本），助手历史按 Markdown 重画。
-          appendBubble(message.role === 'user' ? 'user' : 'assistant', message.content, {
+          appendBubble(message.role === 'user' ? 'user' : 'assistant', content, {
             markdown: message.role !== 'user',
+            ...(attachments.length === 0 ? {} : { attachments }),
           })
         }
         if (progress.plan !== undefined && progress.plan !== null) {
@@ -2104,7 +2443,11 @@ export function createAssistantPanel(options = {}) {
             // 新轮次开始：上一轮的撤销按钮立即失效（turnId 已对不上）。
             retireUndoAction()
             if (progress.role === undefined || progress.role === 'planner') {
-              if (typeof progress.text === 'string' && progress.text !== '') appendUser(progress.text)
+              const turnAttachments = normalizeImageAttachments(progress.attachments)
+              const turnText = typeof progress.text === 'string' ? progress.text : ''
+              if (turnText !== '' || turnAttachments.length > 0) {
+                appendUser(turnText, turnAttachments)
+              }
             }
             openDrawer()
             setInputBusy(true)
@@ -2379,6 +2722,7 @@ export function createAssistantPanel(options = {}) {
             statusSnapshot = status
             syncContextWindow(statusSnapshot)
             applySpeechStatus(statusSnapshot)
+            applyImageStatus(statusSnapshot)
           }
           return statusSnapshot
         } catch {
@@ -2449,15 +2793,31 @@ export function createAssistantPanel(options = {}) {
       const send = async () => {
         if (voiceState !== 'idle') return
         const text = input.value.trim()
-        if (text === '') return
+        const hasPendingImages = pendingImages.length > 0
+        if (text === '' && !hasPendingImages) return
         // 斜杠文本永远不发给模型：命令在本地执行，未知命令也只给提示。
+        // `/clear` 会同时清掉待发送图片（见 clearConversation）。
         if (submitSlashCommand()) return
         openDrawer()
 
         // running：不阻塞输入，提交进队列（或识别控制命令直接停止）
         if (busy) {
+          if (hasPendingImages) {
+            appendNotice(t('ai.image.busy'), 'is-warn')
+            return
+          }
           await enqueueOrSend(text)
           return
+        }
+        if (hasPendingImages) {
+          if (runtime.planMode === true) {
+            appendNotice(t('ai.image.plan-mode'), 'is-warn')
+            return
+          }
+          if (imagesStatus === null || imagesStatus.enabled !== true) {
+            appendNotice(t('ai.image.unavailable'), 'is-warn')
+            return
+          }
         }
 
         setInputBusy(true)
@@ -2474,9 +2834,44 @@ export function createAssistantPanel(options = {}) {
             showUnconfigured(status)
             return
           }
-          pushCommand(text)
+
+          // 图片在发送时才上传（MVP 只支持空闲普通对话）；全部成功后才清空
+          // 输入与待发送托盘，任何一张失败都保留原输入，方便直接重试。
+          const attachments = []
+          if (pendingImages.length > 0) {
+            setStatus(t('ai.image.uploading'))
+            setBar('busy', t('ai.image.uploading'))
+            for (const item of [...pendingImages]) {
+              if (token !== sendToken || !busy) return
+              const uploaded = await uploadImageImpl(item.file, { signal: abort.signal })
+              if (uploaded === null || typeof uploaded !== 'object' || uploaded.ok !== true) {
+                appendError(
+                  t('ai.image.upload-failed', {
+                    message:
+                      uploaded !== null &&
+                      typeof uploaded === 'object' &&
+                      typeof uploaded.message === 'string'
+                        ? uploaded.message
+                        : t('ai.image.upload-failed-unknown'),
+                  }),
+                )
+                setBar('failed', t('ai.state.failed'))
+                return
+              }
+              attachments.push(uploaded.image)
+            }
+            // 上传期间用户切到计划模式或点了停止：图片仍留在待发送区。
+            if (token !== sendToken || !busy) return
+            if (runtime.planMode === true) {
+              appendNotice(t('ai.image.plan-mode'), 'is-warn')
+              return
+            }
+          }
+
+          if (text !== '') pushCommand(text)
           input.value = ''
           resetRecall()
+          if (pendingImages.length > 0) clearPendingImages()
           assistantTextSeen = false
           summaryText = null
           resetStream()
@@ -2484,8 +2879,9 @@ export function createAssistantPanel(options = {}) {
           refreshContext()
           // P291：规则包每 turn 刷新（服务端按 mtime+sha256 缓存）；失败保留旧快照。
           await rulesClient.refresh({ signal: abort.signal })
-          await runtime.submit(text)
+          await runtime.submit(text, 'followup', attachments.length === 0 ? {} : { attachments })
         } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') return
           appendError(messageOf(error))
         } finally {
           // P323：followup 可能在 `runtime.submit` 返回前就已经作为新 turn 启动。
@@ -2679,6 +3075,8 @@ export function createAssistantPanel(options = {}) {
         chatLog.replaceChildren()
         history = []
         resetStream()
+        clearPendingImages()
+        closeImagePreview()
         planDraft = null
         planStatusValue = null
         planReviewValue = null
@@ -2880,6 +3278,12 @@ export function createAssistantPanel(options = {}) {
         // 输入框里的 Esc 已经关掉下拉；同一次按键不要再冒泡成"收起抽屉"。
         if (slashEscGuard) {
           slashEscGuard = false
+          return
+        }
+        if (event?.key === 'Escape' && !isHidden(imagePreview)) {
+          event.preventDefault?.()
+          event.stopPropagation?.()
+          closeImagePreview()
           return
         }
         const key = event?.key
@@ -3095,6 +3499,7 @@ export function createAssistantPanel(options = {}) {
        */
       const renderStatus = (status) => {
         applySpeechStatus(status ?? null)
+        applyImageStatus(status ?? null)
         if (status === null || status === undefined) {
           modelLabel.textContent = t('ai.status.proxy-unavailable')
           modelLabel.title = ''
@@ -3235,11 +3640,15 @@ export function createAssistantPanel(options = {}) {
         input.placeholder = t('ai.input-placeholder')
         input.setAttribute('aria-label', t('ai.input-aria'))
         refreshVoiceUi()
+        refreshImageUi()
+        renderPendingImages()
       })
 
       return () => {
         disposed = true
         cancelVoice()
+        clearPendingImages()
+        closeImagePreview()
         unsubscribeLocale()
         // 只中止本地的在途请求，**不调用服务端 stop**：刷新/关页面时服务端会因
         // 连接关闭 abort，而 turn 保持"未结束"——刷新后才能正确标注"上次被中断"。

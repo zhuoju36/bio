@@ -7,6 +7,7 @@ import type {
   ToolSchema,
 } from '@building-in-one/bio-plugin-ai'
 
+import { parseImageAttachments } from './ai-images.ts'
 import { isValidSessionId } from './ai-sessions.ts'
 
 /**
@@ -35,12 +36,22 @@ const ROLES: readonly AiRole[] = ['planner', 'modeler', 'reviewer']
 export type ParsedChatStreamBody =
   | {
       readonly ok: true
-      readonly request: ChatRequest
+      /**
+       * **逻辑消息**：attachments 还是引用。调用方在播给供应商前必须经
+       * `materializeChatMessages` 转成 `ChatRequest`（content parts）。
+       */
+      readonly request: ChatMessagesRequest
       readonly sessionId: string | undefined
       readonly role: AiRole | undefined
       readonly turnId: string | undefined
     }
   | { readonly ok: false; readonly error: string }
+
+/** 客户端可提交的对话请求（图片只带 id 引用，不带 base64/content parts）。 */
+export interface ChatMessagesRequest {
+  readonly messages: readonly ChatMessage[]
+  readonly tools?: readonly ToolSchema[]
+}
 
 /** 是否是普通对象。 */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -73,12 +84,26 @@ export function parseChatStreamBody(raw: string): ParsedChatStreamBody {
     if (role !== 'system' && role !== 'user' && role !== 'assistant' && role !== 'tool') {
       return { ok: false, error: `messages 里有未知 role：${String(role)}` }
     }
-    const content = typeof item['content'] === 'string' ? item['content'] : null
+    // 客户端只能传逻辑消息：图片走 attachments 引用，content 数组（image_url /
+    // base64）由服务端在最后一跳生成，避免浏览器把 base64 塞进会话与每轮请求。
+    const rawContent = item['content']
+    if (rawContent !== undefined && rawContent !== null && typeof rawContent !== 'string') {
+      return { ok: false, error: 'messages.content 必须是字符串或 null；图片请用 attachments 引用' }
+    }
+    const content = typeof rawContent === 'string' ? rawContent : null
+    const parsedAttachments = parseImageAttachments(item['attachments'])
+    if (!parsedAttachments.ok) return { ok: false, error: parsedAttachments.message }
+    if (parsedAttachments.attachments.length > 0 && role !== 'user') {
+      return { ok: false, error: '只有 user 消息可以附带图片' }
+    }
     const toolCalls = Array.isArray(item['tool_calls']) ? item['tool_calls'] : undefined
     const toolCallId = typeof item['tool_call_id'] === 'string' ? item['tool_call_id'] : undefined
     normalized.push({
       role,
       content,
+      ...(parsedAttachments.attachments.length === 0
+        ? {}
+        : { attachments: parsedAttachments.attachments }),
       ...(toolCalls === undefined ? {} : { tool_calls: toolCalls as never }),
       ...(toolCallId === undefined ? {} : { tool_call_id: toolCallId }),
     })

@@ -196,6 +196,15 @@ import {
 } from './src/sdf-api.ts'
 import { aiVerifyResponse } from './src/ai-verify.ts'
 import { createNdjsonWriter, parseChatStreamBody, runChatStream } from './src/ai-chat-stream.ts'
+import {
+  AI_IMAGE_ACCEPT,
+  AI_IMAGE_LIMITS,
+  materializeChatMessages,
+  messagesHaveImages,
+  readAiImage,
+  saveAiImage,
+} from './src/ai-images.ts'
+import type { AiImageFailure } from './src/ai-images.ts'
 import { AiSessionError, AiSessionStore, isValidSessionId, isValidProfileId } from './src/ai-sessions.ts'
 import { aiRulesResponse, createAiRulesLoader } from './src/ai-rules.ts'
 import type { PlanToolInfo } from './src/ai-plan.ts'
@@ -1578,6 +1587,44 @@ function speechStatusOf(): {
     maxDurationSeconds: speech.maxDurationSeconds,
     maxBytes: speech.maxBytes,
   }
+}
+
+/** 图片输入能力快照（不下发密钥；限制与前端校验同源）。 */
+function aiImagesStatusOf(): {
+  readonly enabled: boolean
+  readonly maxBytes: number
+  readonly maxCount: number
+  readonly maxDimension: number
+  readonly accept: readonly string[]
+  readonly reason?: string
+} {
+  const limits = {
+    maxBytes: AI_IMAGE_LIMITS.maxBytes,
+    maxCount: AI_IMAGE_LIMITS.maxCount,
+    maxDimension: AI_IMAGE_LIMITS.maxDimension,
+    accept: AI_IMAGE_ACCEPT,
+  }
+  if (!capabilities.ai) {
+    return { enabled: false, ...limits, reason: `当前 profile（${profileId}）没有装配 AI 插件。` }
+  }
+  if (!host.ctx.ai.imageInput) {
+    return { enabled: false, ...limits, reason: '「图片输入」已在设置中关闭。' }
+  }
+  if (!host.ctx.ai.configured) {
+    return { enabled: false, ...limits, reason: '配置模型 API Key 后才能上传图片。' }
+  }
+  return { enabled: true, ...limits }
+}
+
+/** 图片路由错误帧：`{ok:false,error:{code,message}}`（与文件 IO 端点同形）。 */
+function writeAiImageFailure(
+  response: import('node:http').ServerResponse,
+  failure: AiImageFailure,
+): void {
+  json(response, failure.status, {
+    ok: false,
+    error: { code: failure.code, message: failure.message },
+  })
 }
 
 function isStructSolving(): boolean {
@@ -6475,6 +6522,7 @@ async function handleRequest(
           model: null,
           reason: `当前 profile（${profileId}）没有装配 AI 插件。`,
           speech: speechStatusOf(),
+          images: aiImagesStatusOf(),
         })
         return
       }
@@ -6496,6 +6544,7 @@ async function handleRequest(
         // 手册篇数：面板把它塞进动态上下文（“手册主题：N 个”），不写死静态提示词。
         manualTopics: manualTopicCount(),
         speech: speechStatusOf(),
+        images: aiImagesStatusOf(),
       })
       return
     }
@@ -6574,6 +6623,82 @@ async function handleRequest(
       return
     }
 
+    // 图片输入：浏览器把选中图片的原始字节 POST 上来，服务端嗅探格式/尺寸后
+    // 按 sha256 内容寻址存到 DATA_DIR/ai-images/，只返回附件引用。会话与
+    // 每轮 chat 请求里因此只出现 id，base64 只在服务端拼给供应商时生成。
+    if (url.pathname === '/api/ai/images' && request.method === 'POST') {
+      if (!capabilities.ai) {
+        writeAiImageFailure(response, {
+          ok: false,
+          status: 503,
+          code: 'ai-unavailable',
+          message: `当前 profile（${profileId}）没有装配 AI 插件。`,
+        })
+        return
+      }
+      if (!host.ctx.ai.imageInput) {
+        writeAiImageFailure(response, {
+          ok: false,
+          status: 403,
+          code: 'ai-image-input-disabled',
+          message: '「图片输入」已在设置中关闭；开启后再上传图片。',
+        })
+        return
+      }
+      if (!host.ctx.ai.configured) {
+        writeAiImageFailure(response, {
+          ok: false,
+          status: 502,
+          code: 'ai-not-configured',
+          message: '缺少模型 API Key：请先在设置里配置模型，再上传图片。',
+        })
+        return
+      }
+      let body: Buffer
+      try {
+        body = await readBodyBytes(request, AI_IMAGE_LIMITS.maxBytes)
+      } catch (error) {
+        if (error instanceof RequestBodyTooLargeError) {
+          writeAiImageFailure(response, {
+            ok: false,
+            status: 413,
+            code: 'ai-image-too-large',
+            message: `图片超过单张上限 ${Math.floor(AI_IMAGE_LIMITS.maxBytes / (1024 * 1024))} MB。`,
+          })
+          return
+        }
+        throw error
+      }
+      const name = url.searchParams.get('name')
+      const saved = await saveAiImage({
+        dataDir: DATA_DIR,
+        bytes: new Uint8Array(body),
+        ...(name === null ? {} : { name }),
+      })
+      if (!saved.ok) {
+        writeAiImageFailure(response, saved)
+        return
+      }
+      json(response, 200, { ok: true, image: saved.image })
+      return
+    }
+
+    if (url.pathname.startsWith('/api/ai/images/') && request.method === 'GET') {
+      const id = url.pathname.slice('/api/ai/images/'.length)
+      const image = await readAiImage(DATA_DIR, id)
+      if (!image.ok) {
+        writeAiImageFailure(response, image)
+        return
+      }
+      binary(response, 200, image.bytes, {
+        'content-type': image.mime,
+        'x-content-type-options': 'nosniff',
+        'content-disposition': 'inline',
+        'cache-control': 'private, max-age=86400',
+      })
+      return
+    }
+
     // AI 规则包（P291）：按 profile 选 common + 专业包，带 mtime/sha256 缓存。
     // 规则读取失败不能让 AI 整体不可用：返回空规则 + 可读错误，面板退回“只有
     // 通用规则/领域段”也能工作；但错误必须可见，不能静默假装没有规则。
@@ -6590,21 +6715,40 @@ async function handleRequest(
         json(response, 503, { error: `当前 profile（${profileId}）没有装配 AI 插件。` })
         return
       }
-      let payload: { messages?: unknown; tools?: unknown }
+      let parsed: ReturnType<typeof parseChatStreamBody>
       try {
-        payload = JSON.parse(await readBody(request))
+        parsed = parseChatStreamBody(await readBody(request))
       } catch {
         json(response, 400, { error: '请求体不是合法 JSON' })
         return
       }
-      if (!Array.isArray(payload.messages) || payload.messages.length === 0) {
-        json(response, 400, { error: 'messages 必须是非空数组' })
+      if (!parsed.ok) {
+        json(response, 400, { error: parsed.error })
+        return
+      }
+      if (!host.ctx.ai.imageInput && messagesHaveImages(parsed.request.messages)) {
+        json(response, 403, {
+          error: '「图片输入」已在设置中关闭；开启后再发送图片。',
+          code: 'ai-image-input-disabled',
+        })
+        return
+      }
+      // 逻辑消息（attachments 引用）→ 供应商消息（content parts + data URL）。
+      const materialized = await materializeChatMessages({
+        messages: parsed.request.messages,
+        dataDir: DATA_DIR,
+      })
+      if (!materialized.ok) {
+        json(response, materialized.status, {
+          error: materialized.message,
+          code: materialized.code,
+        })
         return
       }
       try {
         const reply = await host.ctx.ai.chat({
-          messages: payload.messages as never,
-          ...(Array.isArray(payload.tools) ? { tools: payload.tools as never } : {}),
+          messages: materialized.messages,
+          ...(parsed.request.tools === undefined ? {} : { tools: parsed.request.tools }),
         })
         json(response, 200, reply)
       } catch (error) {
@@ -6873,6 +7017,26 @@ async function handleRequest(
         json(response, 404, { error: `会话 ${parsed.sessionId} 不存在；先 POST /api/ai/session。` })
         return
       }
+      if (!host.ctx.ai.imageInput && messagesHaveImages(parsed.request.messages)) {
+        json(response, 403, {
+          error: '「图片输入」已在设置中关闭；开启后再发送图片。',
+          code: 'ai-image-input-disabled',
+        })
+        return
+      }
+      // 必须在 writeHead(200) 之前转成供应商消息：缺图/坏附件要能回正常 HTTP
+      // 错误，而不是流已经开了再写一条 error 事件。
+      const materialized = await materializeChatMessages({
+        messages: parsed.request.messages,
+        dataDir: DATA_DIR,
+      })
+      if (!materialized.ok) {
+        json(response, materialized.status, {
+          error: materialized.message,
+          code: materialized.code,
+        })
+        return
+      }
 
       response.writeHead(200, {
         'content-type': 'application/x-ndjson; charset=utf-8',
@@ -6894,7 +7058,10 @@ async function handleRequest(
       try {
         const outcome = await runChatStream({
           ai: host.ctx.ai,
-          request: parsed.request,
+          request: {
+            messages: materialized.messages,
+            ...(parsed.request.tools === undefined ? {} : { tools: parsed.request.tools }),
+          },
           ...(parsed.role === undefined ? {} : { role: parsed.role }),
           ...(sessionId === undefined ? {} : { sessionId }),
           signal: abort.signal,

@@ -87,6 +87,49 @@ test('会话：创建 → 追加事件 → flush → 新实例加载后事件与
   }
 })
 
+test('会话快照：保留 user 图片附件引用，畸形附件忽略而不丢消息', async () => {
+  const { store, dir, dispose } = await withStore()
+  try {
+    const id = 's-images123456'
+    store.create(id)
+    const imageId = `${'a'.repeat(64)}.png`
+    const attachment = {
+      id: imageId,
+      mime: 'image/png',
+      name: 'shot.png',
+      size: 123,
+      width: 640,
+      height: 480,
+    }
+    const snapshot = store.setMessages(id, [
+      { role: 'user', content: '', attachments: [attachment] },
+      { role: 'assistant', content: '看到了' },
+      { role: 'user', content: '畸形附件也不丢消息', attachments: [{ id: 'bad' }] },
+      { role: 'assistant', content: 'ok', attachments: [attachment] },
+    ])
+    await store.flush()
+
+    const reloaded = new AiSessionStore({ dir, warn: () => {} })
+    await reloaded.load()
+    const restored = reloaded.get(id)
+    assert.ok(restored)
+    assert.deepEqual(restored.messages[0], {
+      role: 'user',
+      content: '',
+      attachments: [attachment],
+    })
+    assert.equal(restored.messages[1]?.attachments, undefined)
+    assert.deepEqual(restored.messages[2], {
+      role: 'user',
+      content: '畸形附件也不丢消息',
+    })
+    assert.equal(restored.messages[3]?.attachments, undefined, 'assistant 消息不保留附件')
+    assert.deepEqual(snapshot.messages, restored.messages)
+  } finally {
+    await dispose()
+  }
+})
+
 test('会话：rules_applied 投影到快照 lastRules（每 turn {id,version,sha256} 可读）', async () => {
   const { store, dir, dispose } = await withStore()
   try {

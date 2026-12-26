@@ -22,6 +22,8 @@
  * （空历史、单条超长、tool_calls 配对）全部跑完。
  */
 
+import { normalizeImageAttachments } from './images.js'
+
 /** DSH `compaction-tool-result-pruner` 的缺省预算（字符 = Unicode code point）。 */
 export const TOOL_RESULT_BUDGET = Object.freeze({
   thresholdChars: 8192,
@@ -29,11 +31,23 @@ export const TOOL_RESULT_BUDGET = Object.freeze({
   tailChars: 1024,
 })
 
+/** 估算 token 的换算比例：4 字符 ≈ 1 token（粗估，不是 tokenizer）。 */
+export const CHARS_PER_TOKEN = 4
+
 /** 历史预算：约 6k token（按 4 字符/token 粗估），保留最近至少 2 轮。 */
 export const HISTORY_BUDGET = Object.freeze({
   maxChars: 24000,
   minRecentTurns: 2,
 })
+
+/**
+ * 一张图片在字符预算里的保守当量（约 1024 tokens × 4 字符/token）。
+ *
+ * 真实图片 token 随分辨率/供应商变化（DeepSeek Flash 的图片会按视觉 token
+ * 计费）；这里只用于**裁剪与占用估算**，后续用服务商返回的 prompt_tokens
+ * 校准。每轮工具调用都会重发历史图片，因此成本不能按 0 计。
+ */
+export const IMAGE_CHAR_COST = 1024 * CHARS_PER_TOKEN
 
 /**
  * 按设置页的模型最大上下文（tokens）生成历史预算。
@@ -66,9 +80,6 @@ export function budgetForContextWindow(contextWindow) {
  */
 export const CONTEXT_USAGE_WARN_PERCENT = 80
 export const CONTEXT_USAGE_DANGER_PERCENT = 100
-
-/** 估算 token 的换算比例：4 字符 ≈ 1 token（粗估，不是 tokenizer）。 */
-export const CHARS_PER_TOKEN = 4
 
 /** 上游实测 prompt_tokens 的默认软上限（超出时自动按真实密度收紧字符预算）。 */
 export const DEFAULT_PROMPT_TOKEN_LIMIT = 12000
@@ -243,6 +254,7 @@ export function boundedToolPayload(payload, budget = TOOL_RESULT_BUDGET) {
 function messageChars(message) {
   if (message === null || typeof message !== 'object') return 0
   let total = codePointLength(message.content)
+  total += normalizeImageAttachments(message.attachments).length * IMAGE_CHAR_COST
   if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
     try {
       total += codePointLength(JSON.stringify(message.tool_calls))
@@ -461,7 +473,12 @@ function splitIntoTurns(messages) {
       current = { messages: [], chars: 0, lead: '' }
       turns.push(current)
       if (message.role === 'user') {
-        current.lead = typeof message.content === 'string' ? message.content : ''
+        const text = typeof message.content === 'string' ? message.content : ''
+        // 图片-only 轮次也要有主题，否则被省略时摘要会出现空主题。
+        current.lead =
+          text.trim() === '' && normalizeImageAttachments(message.attachments).length > 0
+            ? '[图片]'
+            : text
       }
     }
     current.messages.push(message)
@@ -681,7 +698,12 @@ export function modelHistoryOf(messages, options = {}) {
       sourceIndexes.push(sourceIndex)
       continue
     }
-    out.push({ role: 'user', content: typeof message.content === 'string' ? message.content : '' })
+    const attachments = normalizeImageAttachments(message.attachments)
+    out.push({
+      role: 'user',
+      content: typeof message.content === 'string' ? message.content : '',
+      ...(attachments.length === 0 ? {} : { attachments }),
+    })
     sourceIndexes.push(sourceIndex)
   }
   const trimmed = trimHistory(out, historyBudget)

@@ -124,6 +124,32 @@ export const ASSISTANT_STYLES = `
 }
 
 /*
+ * 图片入口：在输入框与语音按钮之间。选图后先进入待发送托盘，发送时才上传；
+ * 尺寸与输入框/发送按钮同高，不把 dock 输入行撑高。
+ */
+.bio-ai-form .bio-ai-image-btn {
+  flex: none;
+  box-sizing: border-box;
+  height: var(--bio-control-ui);
+  padding: 0 7px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-muted);
+  cursor: pointer;
+  font: var(--bio-font-ui) / 1 inherit;
+  white-space: nowrap;
+}
+.bio-ai-form .bio-ai-image-btn:hover:not(:disabled) {
+  border-color: var(--bio-accent-border);
+  color: var(--bio-text);
+}
+.bio-ai-form .bio-ai-image-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/*
  * 语音输入：位于发送按钮之前。尺寸与输入框/发送按钮同为 28px 高，文字
  * 只在「语音 / 结束 / 转写」之间切换；状态色沿用已有错误/强调 token。
  */
@@ -405,6 +431,83 @@ export const ASSISTANT_STYLES = `
   gap: 9px;
 }
 
+/* 待发送图片托盘：缩略图 + 文件名 + 移除；发送成功或 /clear 后清空。 */
+.bio-ai-pending {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  min-width: 0;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border-top: 1px solid var(--bio-line);
+  background: var(--bio-panel);
+}
+.bio-ai-pending.is-hidden {
+  display: none;
+}
+.bio-ai-pending-head {
+  color: var(--bio-text-dim);
+  font: var(--bio-font-ui) / 1.5 ui-sans-serif, system-ui, sans-serif;
+}
+.bio-ai-pending-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--bio-space-1);
+  min-width: 0;
+}
+.bio-ai-pending-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 240px;
+  padding: 2px 4px 2px 2px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: var(--bio-font-ui) / 1.4 ui-sans-serif, system-ui, sans-serif;
+}
+.bio-ai-pending-thumb {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+}
+.bio-ai-pending-thumb.is-placeholder {
+  display: grid;
+  place-items: center;
+  background: var(--bio-chip-bg);
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-ui);
+}
+.bio-ai-pending-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-ai-pending-remove {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  cursor: pointer;
+  font: var(--bio-font-ui) / 1.5 inherit;
+}
+.bio-ai-pending-remove:hover:not(:disabled) {
+  background: var(--bio-hover);
+  color: var(--bio-text);
+}
+.bio-ai-pending-remove:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .bio-ai-msg {
   display: flex;
   /* 人称标记只与气泡第一行对齐；多行正文不把头像拉到整块气泡的垂直中心。 */
@@ -449,6 +552,94 @@ export const ASSISTANT_STYLES = `
 
 .bio-ai-msg.is-error .bio-ai-bubble {
   color: var(--bio-error, #ff6b6b);
+}
+
+/* 用户上传的图片：只渲染自己的附件，模型输出的外链图片仍不加载。 */
+.bio-ai-msg-text {
+  white-space: pre-wrap;
+}
+.bio-ai-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.bio-ai-msg-text + .bio-ai-images {
+  margin-top: 4px;
+}
+.bio-ai-image-open {
+  flex: none;
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  cursor: zoom-in;
+  line-height: 0;
+}
+.bio-ai-image-open:hover {
+  border-color: var(--bio-accent-border);
+}
+.bio-ai-image-thumb {
+  display: block;
+  width: auto;
+  max-width: 160px;
+  height: auto;
+  max-height: 120px;
+  object-fit: contain;
+}
+
+/* 全屏图片预览：仅用于用户自己的附件，点「关闭」返回会话。 */
+.bio-ai-image-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--bio-space-2);
+  padding: var(--bio-space-4);
+  background: var(--bio-bg);
+}
+.bio-ai-image-preview.is-hidden {
+  display: none;
+}
+.bio-ai-image-preview-img {
+  max-width: 100%;
+  max-height: calc(100% - 64px);
+  object-fit: contain;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-field);
+}
+.bio-ai-image-preview-name {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--bio-text-dim);
+  font: var(--bio-font-ui) / 1.5 ui-sans-serif, system-ui, sans-serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-ai-image-preview-close {
+  position: absolute;
+  top: var(--bio-space-2);
+  right: var(--bio-space-2);
+  padding: 5px 12px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  cursor: pointer;
+  font: var(--bio-font-ui) / 1.5 inherit;
+}
+.bio-ai-image-preview-close:hover {
+  border-color: var(--bio-accent-border);
+}
+.bio-ai-image-input {
+  display: none;
 }
 
 /* ── Markdown 正文（P332） ─────────────────────────────────────

@@ -163,6 +163,19 @@ test('假 provider：lastUserText 只取最后一条 user 消息；规则空字�
     '新',
   )
   assert.equal(lastUserText([{ role: 'assistant', content: '只有助手' }]), '')
+  assert.equal(
+    lastUserText([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '看图' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } },
+        ],
+      },
+    ]),
+    '看图',
+    '多模态 content parts 仍按文字部分匹配假脚本',
+  )
   assert.equal(ruleMatches({ steps: [] }, '任意', undefined), true)
   assert.equal(ruleMatches({ steps: [], match: '没有' }, '任意'), false)
 })

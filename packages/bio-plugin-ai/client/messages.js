@@ -39,6 +39,27 @@ export const aiMessages = {
     'ai.voice.error.no-device': '没有找到可用的麦克风。',
     'ai.voice.error.busy': '麦克风被占用或无法读取。',
     'ai.voice.error.failed': '语音输入失败：{message}',
+    // 图片输入（MVP：普通对话；发送时才上传，会话只存附件引用）
+    'ai.image.button': '图片',
+    'ai.image.add-aria': '添加图片（会发送给模型提供方）',
+    'ai.image.checking': '正在检查图片输入能力…',
+    'ai.image.unavailable': '图片输入不可用',
+    'ai.image.plan-mode': '计划模式暂不支持图片；关闭计划模式后再试。',
+    'ai.image.busy': '运行中暂不支持发送图片；等本轮结束后再发（图片不会入队）。',
+    'ai.image.voice-busy': '语音输入期间不能选择图片。',
+    'ai.image.max-count': '每条消息最多 {count} 张图片。',
+    'ai.image.pending-title': '待发送图片 {count}/{max}',
+    'ai.image.remove': '移除',
+    'ai.image.remove-aria': '移除图片 {name}',
+    'ai.image.alt': '图片',
+    'ai.image.open-aria': '查看图片 {name}',
+    'ai.image.error.type': '只支持 PNG / JPEG / WebP / GIF 图片。',
+    'ai.image.error.empty': '图片文件为空。',
+    'ai.image.error.too-large': '图片超过单张上限（{mb} MB）。',
+    'ai.image.uploading': '正在上传图片…',
+    'ai.image.upload-failed': '图片上传失败：{message}',
+    'ai.image.upload-failed-unknown': '未知错误',
+    'ai.image.preview-close': '关闭',
     'ai.no-tools': '没有可调用的工具',
     'ai.selected-members': '选中 {count} 构件',
     // 面板状态（设置保存后由 bio:settings-changed 即时重读）
@@ -139,6 +160,29 @@ export const aiMessages = {
     'ai.voice.error.no-device': 'No microphone found.', // needs-review
     'ai.voice.error.busy': 'The microphone is busy or unreadable.', // needs-review
     'ai.voice.error.failed': 'Voice input failed: {message}', // needs-review
+    // Image input (MVP: regular conversation; upload at send time, references only)
+    'ai.image.button': 'Image', // needs-review
+    'ai.image.add-aria': 'Add images (sent to the model provider)', // needs-review
+    'ai.image.checking': 'Checking image input capability…', // needs-review
+    'ai.image.unavailable': 'Image input unavailable', // needs-review
+    'ai.image.plan-mode':
+      'Images are not supported in plan mode; turn plan mode off and try again.', // needs-review
+    'ai.image.busy':
+      'Images cannot be sent while AI is running; wait for this turn to finish (images are not queued).', // needs-review
+    'ai.image.voice-busy': 'Images cannot be selected during voice input.', // needs-review
+    'ai.image.max-count': 'At most {count} images per message.', // needs-review
+    'ai.image.pending-title': 'Images to send {count}/{max}', // needs-review
+    'ai.image.remove': 'Remove', // needs-review
+    'ai.image.remove-aria': 'Remove image {name}', // needs-review
+    'ai.image.alt': 'Image', // needs-review
+    'ai.image.open-aria': 'View image {name}', // needs-review
+    'ai.image.error.type': 'Only PNG / JPEG / WebP / GIF images are supported.', // needs-review
+    'ai.image.error.empty': 'The image file is empty.', // needs-review
+    'ai.image.error.too-large': 'Image exceeds the size limit ({mb} MB).', // needs-review
+    'ai.image.uploading': 'Uploading images…', // needs-review
+    'ai.image.upload-failed': 'Image upload failed: {message}', // needs-review
+    'ai.image.upload-failed-unknown': 'Unknown error', // needs-review
+    'ai.image.preview-close': 'Close', // needs-review
     'ai.no-tools': 'No tools available', // needs-review
     'ai.selected-members': '{count} members selected', // needs-review
     'ai.status.unconfigured': 'API key not configured (Settings → AI assistant)', // needs-review

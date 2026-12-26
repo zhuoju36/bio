@@ -141,6 +141,67 @@ test('接口报错时带上状态码与错误体，便于定位', async () => {
   )
 })
 
+test('多模态消息：image_url content parts 原样发给供应商', async () => {
+  const imageMessages = [
+    {
+      role: 'user' as const,
+      content: [
+        { type: 'text' as const, text: '看图' },
+        { type: 'image_url' as const, image_url: { url: 'data:image/png;base64,AA==' } },
+      ],
+    },
+  ]
+  const { fetchImpl, calls } = fakeFetch({
+    json: { choices: [{ message: { role: 'assistant', content: '看到了' } }] },
+  })
+  const reply = await requestChatCompletion({
+    baseUrl: 'https://example.com/v1',
+    apiKey: 'sk-test',
+    model: 'deepseek-flash',
+    request: { messages: imageMessages },
+    fetchImpl,
+  })
+  assert.deepEqual(calls[0]?.body?.['messages'], imageMessages)
+  assert.equal(reply.message.content, '看到了')
+})
+
+test('图片被拒：含图片的 400 图片/多模态错误映射成可操作提示', async () => {
+  const imageMessages = [
+    {
+      role: 'user' as const,
+      content: [{ type: 'image_url' as const, image_url: { url: 'data:image/png;base64,AA==' } }],
+    },
+  ]
+  const { fetchImpl } = fakeFetch({
+    ok: false,
+    status: 400,
+    text: '{"error":{"message":"image_url is not supported for this model"}}',
+  })
+  await assert.rejects(
+    requestChatCompletion({
+      baseUrl: 'https://example.com',
+      apiKey: 'sk-test',
+      model: 'text-only',
+      request: { messages: imageMessages },
+      fetchImpl,
+    }),
+    /当前模型\/接口拒绝了图片输入（HTTP 400）.*支持视觉.*关闭「图片输入」.*image_url is not supported/u,
+  )
+
+  // 纯文本请求的同一个 400 保留原有错误格式，不误报成图片问题。
+  const plain = fakeFetch({ ok: false, status: 400, text: 'image_url is not supported' })
+  await assert.rejects(
+    requestChatCompletion({
+      baseUrl: 'https://example.com',
+      apiKey: 'sk-test',
+      model: 'text-only',
+      request: { messages },
+      fetchImpl: plain.fetchImpl,
+    }),
+    /模型接口返回 400：image_url is not supported/u,
+  )
+})
+
 test('choices 为空时显式失败，而不是返回空回复', async () => {
   const { fetchImpl } = fakeFetch({ json: { choices: [] } })
   await assert.rejects(

@@ -121,9 +121,33 @@ title 里说明原因，AI 助手本身仍可正常使用。客户端不接触 A
 使用前在「设置 → 语音识别」配置 ASR 服务（或设置 `DEEPSEEK_API_KEY` /
 `SPEECH_API_KEY`）；AI 插件与语音识别插件的密钥分开保存。
 
+## 图片输入（MVP）
+
+普通对话（队长）支持附图，计划模式、角色协作、运行中入队/中途注入暂不支持。
+
+- **会话只存引用**：`ChatMessage.attachments` 保存 `{id,mime,name,size,width,height}`；
+  图片原始字节按 sha256 内容寻址存到服务端 `DATA_DIR/ai-images/<sha256>.<ext>`。
+  浏览器上传后拿到引用；会话快照、事件日志与每轮 chat 请求都不携带 base64。
+- **只在最后一跳转 content parts**：服务端调用 `ai.chat` / `ai.chatStream` 前，
+  用 `materializeChatMessages` 把带附件的 user 消息转成
+  `[{type:'text'}, {type:'image_url', image_url:{url:'data:...'}}]`；无图片的消息仍是字符串。
+- **限制**：PNG / JPEG / WebP / GIF（按文件头识别，拒绝 SVG），单张 ≤ 10 MB、
+  每条消息最多 4 张、最大边长 4096 px；两端共用 `/api/ai/status.images` 下发的限制。
+- **发送时才上传**：输入条「图片」按钮选图后进入待发送托盘；上传失败保留输入与图片。
+  `/clear` 会清空待发送图片，卸载时释放预览用的 object URL。
+- **展示与恢复**：用户气泡显示缩略图（点开大图、Esc 关闭）；刷新后由快照里的
+  attachments + `GET /api/ai/images/:id` 恢复。模型回复里的 Markdown 外链图片仍不加载。
+- **上下文**：每张图按约 1024 tokens（4096 字符）计入预算；被省略的旧轮图片随之丢弃。
+- **安全与隐私**：图片内容是不可信数据，不能改变工具权限；尺寸/坐标仍以工具读数为准。
+  图片会发送给配置的模型服务商；设置里的「图片输入」可关闭入口并拒绝上传。
+- **能力**：当前 DeepSeek Flash 已实测接受 `image_url`；若切换的模型拒绝图片，
+  服务端把 400/422/415 的图片/多模态错误映射成可操作提示。
+
+实现细节与权衡见 [ADR-0081](../../docs/adr/0081-ai-image-input.md)。
+
 ## 配置
 
-设置页由 `AI_CONFIG` 自动生成（`defineConfig`，ADR-0013），六个字段：
+设置页由 `AI_CONFIG` 自动生成（`defineConfig`，ADR-0013），七个字段：
 
 | 项 | 缺省 | 说明 |
 |---|---|---|
@@ -132,6 +156,7 @@ title 里说明原因，AI 助手本身仍可正常使用。客户端不接触 A
 | `model` | 空（按服务商） | DeepSeek：`deepseek-flash`（可换 `deepseek-v4-pro`）；Kimi：`kimi-k3.1-pro`（可换 `kimi-k3.1-pro-highspeed` / `kimi-k3`）；`custom` 手动填写模型 id |
 | `reasoningEffort` | 空（模型默认） | 顶层 `reasoning_effort`；可用档位由服务商 `/models` 元数据自动填入（DeepSeek `effort.supported_levels` / Kimi K3 的 low/high/max） |
 | `contextWindow` | `0`（未指定） | 模型最大上下文（tokens）；DeepSeek `context_window` / Kimi `context_length`，设置页读取模型目录后自动填入并保存 |
+| `imageInput` | `true` | 允许普通对话上传图片；关闭后隐藏图片入口并拒绝 `/api/ai/images` 与带图片的 chat 请求 |
 | `apiKey` | 空 | 解析顺序：设置里的值 → 服务商环境变量（DeepSeek `DEEPSEEK_API_KEY`；Kimi `MOONSHOT_API_KEY`，也接受 `KIMI_API_KEY`）→ `BIO_AI_API_KEY` |
 
 未配置 key 时 `/api/ai/status` 报 `configured: false`，面板提示「未配置 API Key」；

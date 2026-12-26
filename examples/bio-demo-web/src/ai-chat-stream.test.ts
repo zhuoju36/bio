@@ -62,6 +62,68 @@ test('请求体：合法消息 / tools / role / sessionId 通过；畸形输入�
   }
 })
 
+test('请求体：图片只接受 attachments 引用；content 数组与非法附件被拒绝', () => {
+  const id = `${'a'.repeat(64)}.png`
+  const parsed = parseChatStreamBody(
+    JSON.stringify({
+      messages: [
+        {
+          role: 'user',
+          content: '',
+          attachments: [{ id, mime: 'image/png', name: 'shot.png', size: 1 }],
+        },
+      ],
+    }),
+  )
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.deepEqual(parsed.request.messages[0]?.attachments, [
+    { id, mime: 'image/png', name: 'shot.png', size: 1 },
+  ])
+
+  for (const [raw, pattern] of [
+    [
+      JSON.stringify({
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }],
+          },
+        ],
+      }),
+      /content 必须是字符串或 null/u,
+    ],
+    [
+      JSON.stringify({
+        messages: [{ role: 'assistant', content: 'x', attachments: [{ id }] }],
+      }),
+      /只有 user 消息可以附带图片/u,
+    ],
+    [
+      JSON.stringify({
+        messages: [{ role: 'user', content: 'x', attachments: [{ id: '../../x.png' }] }],
+      }),
+      /attachments\[\]\.id 必须是服务端返回的图片 id/u,
+    ],
+    [
+      JSON.stringify({
+        messages: [
+          {
+            role: 'user',
+            content: 'x',
+            attachments: Array.from({ length: 5 }, () => ({ id })),
+          },
+        ],
+      }),
+      /最多附带 4 张图片/u,
+    ],
+  ] as const) {
+    const result = parseChatStreamBody(raw)
+    assert.equal(result.ok, false, raw)
+    if (!result.ok) assert.match(result.error, pattern)
+  }
+})
+
 test('转发：start → delta → tool_call → step_end → done，生命周期只写一次正文', async () => {
   const events: Array<Record<string, unknown>> = []
   const life: string[] = []

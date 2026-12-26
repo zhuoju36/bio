@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 
-import type { ChatMessage, ChatReply, ChatRequest, ToolCall } from './index.ts'
+import type { ChatReply, ChatRequest, ProviderChatMessage, ToolCall } from './index.ts'
 
 /**
  * 仅用于测试 / 演示的**脚本化假 provider**（`AI_PROVIDER=fake`）。
@@ -131,11 +131,19 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /** 最后一条 user 消息的正文（没有时返回空串）。 */
-export function lastUserText(messages: readonly ChatMessage[]): string {
+export function lastUserText(messages: readonly ProviderChatMessage[]): string {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if (message?.role !== 'user') continue
-    return typeof message.content === 'string' ? message.content : ''
+    if (typeof message.content === 'string') return message.content
+    if (Array.isArray(message.content)) {
+      // 多模态请求的 user content 是 content parts：假脚本仍按文字部分匹配规则。
+      return message.content
+        .filter((part) => part.type === 'text')
+        .map((part) => (part.type === 'text' ? part.text : ''))
+        .join('')
+    }
+    return ''
   }
   return ''
 }

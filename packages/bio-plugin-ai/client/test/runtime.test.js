@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createSessionRuntime } from '../runtime.js'
+import { conversationOf, createSessionRuntime } from '../runtime.js'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
@@ -1707,4 +1707,122 @@ test('M3 python.run_batch_ops undo 对账：失败回滚不记 writesApplied；r
       assert.equal(parsedPayload.result.rolledBack, true, scenario.name)
     }
   }
+})
+
+/* ───────────────────────── 图片附件（MVP：空闲普通对话） ───────────────────────── */
+
+const imageAttachment = {
+  id: `${'a'.repeat(64)}.png`,
+  mime: 'image/png',
+  name: 'shot.png',
+  size: 123,
+  width: 640,
+  height: 480,
+}
+
+test('图片附件：turn_started / 会话快照 / 模型请求 / 历史都只带引用，图片-only 也能跑', async () => {
+  const synced = []
+  const session = {
+    append: async () => null,
+    syncMessages: async (messages) => {
+      synced.push(structuredClone(messages))
+    },
+  }
+  const { runtime, events, requests } = harness({
+    handler: async () => textReply('看到了'),
+    runtimeOptions: { session },
+  })
+  const result = await runtime.submit('', 'followup', { attachments: [imageAttachment] })
+  assert.equal(result.status, 'done')
+
+  const started = events.find((event) => event.type === 'turn_started')
+  assert.deepEqual(started.attachments, [imageAttachment])
+
+  const request = requests[0]?.request
+  // 默认尾随上下文会先插一条 user 数据消息；当前用户消息是最后一条 user。
+  const userMessage = request.messages.filter((message) => message.role === 'user').at(-1)
+  assert.equal(userMessage.content, '')
+  assert.deepEqual(userMessage.attachments, [imageAttachment])
+
+  assert.ok(
+    synced.some((messages) =>
+      messages.some(
+        (message) =>
+          message.role === 'user' &&
+          message.content === '' &&
+          Array.isArray(message.attachments) &&
+          message.attachments[0]?.id === imageAttachment.id,
+      ),
+    ),
+    '同步给会话快照的 user 消息必须保留附件引用（不丢图片-only）',
+  )
+  assert.deepEqual(runtime.history.at(-2)?.attachments, [imageAttachment])
+  assert.equal(runtime.history.at(-2)?.content, '')
+})
+
+test('restore / conversationOf：图片-only 消息不被空 content 过滤掉', () => {
+  assert.deepEqual(
+    conversationOf([
+      { role: 'user', content: '', attachments: [imageAttachment] },
+      { role: 'assistant', content: 'ok' },
+      { role: 'user', content: '', attachments: [{ id: 'bad' }] },
+    ]),
+    [
+      { role: 'user', content: '', attachments: [imageAttachment] },
+      { role: 'assistant', content: 'ok' },
+    ],
+  )
+  const { runtime, events } = harness({ handler: async () => textReply('不应调用') })
+  runtime.restore({
+    messages: [
+      { role: 'user', content: '', attachments: [imageAttachment] },
+      { role: 'assistant', content: '看到了' },
+    ],
+    plan: null,
+    interrupted: false,
+  })
+  const restored = events.find((event) => event.type === 'restored')
+  assert.deepEqual(restored.messages[0], {
+    role: 'user',
+    content: '',
+    attachments: [imageAttachment],
+  })
+  assert.deepEqual(runtime.history[0]?.attachments, [imageAttachment])
+})
+
+test('图片附件：计划模式 / 运行中 / 控制命令都拒绝，且不丢图或入队', async () => {
+  const { runtime, requests } = harness({ handler: async () => textReply('不应调用') })
+  runtime.setPlanMode(true)
+  const planResult = await runtime.submit('看图', 'followup', {
+    attachments: [imageAttachment],
+  })
+  assert.deepEqual(planResult, { status: 'unsupported', reason: 'plan-mode-images' })
+  assert.equal(requests.length, 0)
+  runtime.setPlanMode(false)
+
+  const control = await runtime.submit('停止', 'followup', {
+    attachments: [imageAttachment],
+  })
+  assert.deepEqual(control, { status: 'unsupported', reason: 'control-with-images' })
+
+  let release = () => {}
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const { runtime: busyRuntime, requests: busyRequests } = harness({
+    handler: async () => {
+      await gate
+      return textReply('完成')
+    },
+  })
+  const first = busyRuntime.submit('开始')
+  await waitFor(() => busyRuntime.status === 'running', '第一轮开始')
+  const busy = await busyRuntime.submit('', 'followup', {
+    attachments: [imageAttachment],
+  })
+  assert.deepEqual(busy, { status: 'busy', reason: 'attachments-while-running' })
+  assert.equal(busyRuntime.queue.list().length, 0, '图片不入队')
+  release()
+  await first
+  assert.equal(busyRequests.length, 1)
 })

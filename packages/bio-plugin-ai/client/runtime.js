@@ -60,6 +60,7 @@ import {
   readDocumentSnapshot,
   undoDocumentSteps,
 } from './document.js'
+import { normalizeImageAttachments } from './images.js'
 import { createCommandQueue, isControlCommand } from './queue.js'
 import { buildRulesPrompt, normalizeRuleProfile, rulesRecordOf } from './rules.js'
 import {
@@ -108,8 +109,17 @@ export function conversationOf(messages) {
   if (!Array.isArray(messages)) return []
   return messages
     .filter((message) => message?.role === 'user' || message?.role === 'assistant')
-    .map((message) => ({ role: message.role, content: message.content ?? '' }))
-    .filter((message) => message.content !== '')
+    .map((message) => {
+      const attachments =
+        message.role === 'user' ? normalizeImageAttachments(message.attachments) : []
+      return {
+        role: message.role,
+        content: message.content ?? '',
+        ...(attachments.length === 0 ? {} : { attachments }),
+      }
+    })
+    // 图片-only 消息的 content 是空串，但有附件仍然是一条有效对话。
+    .filter((message) => message.content !== '' || (message.attachments?.length ?? 0) > 0)
 }
 
 /**
@@ -670,7 +680,8 @@ export function createSessionRuntime(options = {}) {
   }
 
   /** 主会话（队长）的一轮：保留 steer / 队列 / 自动应用与轮末摘要。 */
-  const runCaptainTurn = async (text) => {
+  const runCaptainTurn = async (text, attachments = []) => {
+    const imageAttachments = normalizeImageAttachments(attachments)
     const turnRules = rulesForTurn()
     const agent = createAgent({
       chat: (request, chatOptions) =>
@@ -697,16 +708,36 @@ export function createSessionRuntime(options = {}) {
     // "用户说了什么、turn 停在哪里"，而不是只剩一个空的 interrupted 标记。
     // 注意**不能**把它先塞进 state.history：agent.run 会再追加一次当前 user，
     // 历史里就会出现两条同样的指令（刷新恢复时可见）。
-    emit({ type: 'turn_started', turnId, text })
+    emit({
+      type: 'turn_started',
+      turnId,
+      text,
+      ...(imageAttachments.length === 0 ? {} : { attachments: imageAttachments }),
+    })
     append([
-      { type: 'turn_started', data: { turnId, text } },
+      {
+        type: 'turn_started',
+        data: {
+          turnId,
+          text,
+          ...(imageAttachments.length === 0 ? {} : { attachments: imageAttachments }),
+        },
+      },
       { type: 'session_note', data: { text: '队长开始一轮对话' } },
     ])
     recordRulesApplied({ turnId }, turnRules)
-    syncMessages([...state.history, { role: 'user', content: text }])
+    syncMessages([
+      ...state.history,
+      {
+        role: 'user',
+        content: text,
+        ...(imageAttachments.length === 0 ? {} : { attachments: imageAttachments }),
+      },
+    ])
     try {
       const result = await agent.run(text, {
         history: state.history,
+        ...(imageAttachments.length === 0 ? {} : { attachments: imageAttachments }),
         // P311：`/compact` 留下的“哪些旧轮被省略”摘要必须交给下一个 turn，
         // 否则模型会以为对话就是从保留的那几轮开始的。
         ...(state.historySummary === '' ? {} : { historySummary: state.historySummary }),
@@ -715,7 +746,7 @@ export function createSessionRuntime(options = {}) {
         onEvent: (event) => handleAgentEvent(event, { turnId }),
         takeSteers: () => takeSteers(turnId),
       })
-      finishTurn(turnId, result, text)
+      finishTurn(turnId, result, text, imageAttachments)
       return result
     } catch (error) {
       const stopped = stopRequested || (error instanceof Error && error.name === 'AbortError')
@@ -723,7 +754,12 @@ export function createSessionRuntime(options = {}) {
         emit({ type: 'error', message: messageOf(error) })
         append([{ type: 'session_note', data: { text: `turn 失败：${messageOf(error)}` } }])
       }
-      finishTurn(turnId, { status: stopped ? 'stopped' : 'error', messages: [] }, text)
+      finishTurn(
+        turnId,
+        { status: stopped ? 'stopped' : 'error', messages: [] },
+        text,
+        imageAttachments,
+      )
       return { status: stopped ? 'stopped' : 'error', text: messageOf(error), messages: [] }
     } finally {
       if (state.lastTurn?.id === turnId && state.lastTurn.status === 'running') {
@@ -885,7 +921,7 @@ export function createSessionRuntime(options = {}) {
   }
 
   /** turn 收尾：历史、事件、消息同步，然后自动发 followup。 */
-  const finishTurn = (turnId, result, text) => {
+  const finishTurn = (turnId, result, text, attachments = []) => {
     // 旧的 turn 收尾迟到（例如停止后新 turn 已经开跑）：丢掉它的状态写入，
     // 只保留已经 emit 的流式内容，避免把新 turn 的界面冲成"已停止"。
     if (state.lastTurn !== null && state.lastTurn.id !== turnId) return
@@ -899,8 +935,23 @@ export function createSessionRuntime(options = {}) {
       state.history = modelHistoryOf(result.messages, {
         historyBudget: { maxChars: Number.MAX_SAFE_INTEGER, minRecentTurns: 1 },
       }).messages
-    } else if (text !== undefined && state.history.at(-1)?.content !== text) {
-      state.history = [...state.history, { role: 'user', content: text }]
+    } else if (text !== undefined) {
+      const imageAttachments = normalizeImageAttachments(attachments)
+      const last = state.history.at(-1)
+      const lastIds = normalizeImageAttachments(last?.attachments)
+        .map((item) => item.id)
+        .join(',')
+      const nextIds = imageAttachments.map((item) => item.id).join(',')
+      if (last?.role !== 'user' || last.content !== text || lastIds !== nextIds) {
+        state.history = [
+          ...state.history,
+          {
+            role: 'user',
+            content: text,
+            ...(imageAttachments.length === 0 ? {} : { attachments: imageAttachments }),
+          },
+        ]
+      }
     }
     if (state.lastTurn?.id === turnId) {
       state.lastTurn = {
@@ -1018,6 +1069,7 @@ export function createSessionRuntime(options = {}) {
 
   /** 开一轮普通对话。 */
   const startTurn = async (text, options = {}) => {
+    const attachments = normalizeImageAttachments(options?.attachments)
     // P323：压缩正在等语义摘要时先等它落盘，避免新 turn 的写入被压缩结果覆盖。
     await waitForCompaction()
     if (state.status === 'running') {
@@ -1030,7 +1082,7 @@ export function createSessionRuntime(options = {}) {
     const controller = new AbortController()
     abort = controller
     setStatus('running')
-    const promise = runCaptainTurn(text)
+    const promise = runCaptainTurn(text, attachments)
     activeRun = promise
     try {
       return await promise
@@ -1581,11 +1633,20 @@ export function createSessionRuntime(options = {}) {
 
   /* ───────────────────────── 对外动作 ───────────────────────── */
 
-  /** 用户提交一条指令（空闲 = 立刻开 turn；运行中 = 入队 / 控制命令）。 */
-  const submit = async (text, mode = 'followup') => {
+  /**
+   * 用户提交一条指令（空闲 = 立刻开 turn；运行中 = 入队 / 控制命令）。
+   *
+   * `options.attachments` 是本次 user 消息的图片引用。MVP 只支持空闲时
+   * 普通对话附图：运行中不入队、计划模式不支持、斜杠命令不接受图片。
+   */
+  const submit = async (text, mode = 'followup', options = {}) => {
     const content = typeof text === 'string' ? text.trim() : ''
-    if (content === '') return { status: 'empty' }
-    if (isControlCommand(content)) {
+    const attachments = normalizeImageAttachments(options?.attachments)
+    if (content === '' && attachments.length === 0) return { status: 'empty' }
+    if (content !== '' && isControlCommand(content)) {
+      if (attachments.length > 0) {
+        return { status: 'unsupported', reason: 'control-with-images' }
+      }
       if (state.status === 'running') {
         await stop('用户停止')
         return { status: 'interrupted' }
@@ -1594,6 +1655,10 @@ export function createSessionRuntime(options = {}) {
       return { status: 'control-noop' }
     }
     if (state.status === 'running') {
+      if (attachments.length > 0) {
+        // 队列 / 中途注入的协议目前只收文本；附图不静默丢图，直接告诉调用方。
+        return { status: 'busy', reason: 'attachments-while-running' }
+      }
       const item = queue.enqueue(content, mode)
       emit({ type: 'queue_changed', items: queue.list(), summary: queue.summary() })
       append([
@@ -1607,8 +1672,11 @@ export function createSessionRuntime(options = {}) {
     // 计划正在审批 / DAG 执行时不再插一轮普通对话：否则两个执行器会同时
     // 写文档，历史也会与计划摘要交错。调用方（面板）会把它当成忙提示。
     if (planExecutionLock) return { status: 'busy', reason: 'plan-approval' }
-    if (state.planMode) return requestPlan(content)
-    return startTurn(content)
+    if (state.planMode) {
+      if (attachments.length > 0) return { status: 'unsupported', reason: 'plan-mode-images' }
+      return requestPlan(content)
+    }
+    return startTurn(content, { attachments })
   }
 
   /** 停止：abort 在途 step、服务端 abort、计划 halted；已执行的写不回滚。 */
