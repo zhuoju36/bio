@@ -695,7 +695,7 @@ test('文本：同一份文档两次导出逐字节一致（文件头不写时�
 
 /* ─────────────────────────── 形状映射 ─────────────────────────── */
 
-test('截面：ring→Pipe、box→Box/Tube、rect→Rectangular、circle→Circle、等翼缘 h→I/Wide Flange', () => {
+test('截面：ring→Pipe、box→Box/Tube、rect→Rectangular、circle→Circle、等翼缘 h→I/Wide Flange（含 t2b/tfb）', () => {
   const result = documentToS2k(makeDocumentV7())
   const rows = rowsOf(result.text, 'FRAME SECTION PROPERTIES 01')
   const byName = (name: string) => rowBy(rows, 'SectionName', name)
@@ -727,6 +727,10 @@ test('截面：ring→Pipe、box→Box/Tube、rect→Rectangular、circle→Circ
   assert.equal(num(wide, 't2'), 0.2)
   assert.equal(num(wide, 'tw'), 0.008)
   assert.equal(num(wide, 'tf'), 0.012)
+  // SAP 的 I/Wide Flange 行还带下翼缘列；等翼缘截面也必须显式补齐，
+  // 不能只写上翼缘 t2/tf。
+  assert.equal(num(wide, 't2b'), 0.2)
+  assert.equal(num(wide, 'tfb'), 0.012)
 })
 
 test('截面：channel / tee / angle 写 SD Section + 完整特性，并有降级警告', () => {

@@ -1167,7 +1167,9 @@ function shapeParams(
     const tf = numberField(row, 'tf')
     if (!positive(h) || !positive(b) || !positive(tw) || !positive(tf)) return undefined
     if (h - tf - tf <= 0) {
-      // SAP 的 I 形行没有 bb/tb 列：两翼缘等厚，腹板净高 = h − 2·tf。
+      // 当前只读上翼缘 t2/tf（SAP 的下翼缘列 t2b/tfb 尚未读取）；I part
+      // 也只表达等翼缘，腹板净高 = h − 2·tf。下翼缘保真见
+      // docs/plans/struct-v10-asymmetric-i-section.md。
       collector.warn(
         'frame-section-invalid-geometry',
         `工字形截面「${labelOf(row, 'SectionName') ?? '?'}」的腹板净高 h − 2tf = ${h - 2 * tf}（同单位）≤ 0；翼缘厚超过截面高，已跳过该截面。`,

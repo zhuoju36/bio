@@ -59,7 +59,7 @@
 - [ai-rules/](ai-rules/) — AI 规则包
 - [design-ai-provider-presets.md](design-ai-provider-presets.md) — AI 服务商预设设计
 - [design-python-sandbox-pyodide.md](design-python-sandbox-pyodide.md) — Python 沙箱（Pyodide）设计
-- [plans/](plans/) — 进行中的专项计划
+- [plans/](plans/) — 进行中的专项计划（含 [结构文档 v10：工字型不等翼缘保真](plans/struct-v10-asymmetric-i-section.md)）
 
 ## 五、UI 与视口
 

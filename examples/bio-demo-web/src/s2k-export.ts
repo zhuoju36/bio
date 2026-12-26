@@ -47,7 +47,7 @@
  * | `box` | `Box/Tube` | t3=h, t2=b, tw=t, tf=t |
  * | `rect` | `Rectangular` | t3=h, t2=b |
  * | `circle` | `Circle` | t3=d |
- * | 等翼缘 `h` | `I/Wide Flange` | t3=h, t2=b, tw, tf |
+ * | 等翼缘 `h` | `I/Wide Flange` | t3=h, t2=b, tw, tf, t2b=b, tfb=tf |
  *
  * 其余（`channel` / `tee` / `angle` / `zed` / `polygon` / `composite`、
  * 不等翼缘 `h`、原生几何不成立的回退）全部写 `SD Section` + 完整截面特性
@@ -453,6 +453,11 @@ function nativeSectionFields(
       ['t2', scaledText(b, scale.lengthToM)],
       ['tw', scaledText(tw, scale.lengthToM)],
       ['tf', scaledText(tf, scale.lengthToM)],
+      // SAP 的 t2b/tfb 是下翼缘尺寸。当前 I part 只表达等翼缘，所以
+      // 下翼缘必须显式写成与上翼缘相同；不写会让导出的 I 行缺列，
+      // 也让"导出→SAP"看似成功、实际没带下翼缘数据。
+      ['t2b', scaledText(b, scale.lengthToM)],
+      ['tfb', scaledText(tf, scale.lengthToM)],
     ],
   }
 }

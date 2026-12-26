@@ -101,6 +101,10 @@ modulusToPa / lineLoadToNm / …`，把 SI 值**除以**这些因子：
 | `circle` | `Circle` | t3=d |
 | 等翼缘 `h` | `I/Wide Flange` | t3=h, t2=b, tw, tf |
 
+> 2026-12-26 修正：SAP 的 `I/Wide Flange` 行还带下翼缘列 `t2b/tfb`。
+> 导出器现补写 `t2b=t2`、`tfb=tf`（当前 I part 仍只表达等翼缘）；
+> 不等翼缘保真见 [结构文档 v10 升级计划](../plans/struct-v10-asymmetric-i-section.md)。
+
 其余（`channel` / `tee` / `angle` / `zed` / `polygon` / `composite`、
 **不等翼缘 `h`**、原生几何不成立的回退）一律写 `SD Section` +
 完整特性列（`Area/TorsConst/I33/I22/I23/AS2/AS3/S33/S22/Z33/Z22`）。
@@ -230,3 +234,13 @@ P21 之后 v7（joints 一等实体）是唯一文档格式；本 ADR 原文仍�
 
 测试同步覆盖：JOINT 表 / 构件引用 / 支座 / 结点力 / 编组（含 Joint 成员）/
 round-trip 的 joint id 保真。
+
+## 2026-12-26 修正：`I/Wide Flange` 补下翼缘列
+
+原文表格只列了 `t3/t2/tw/tf`，并把“没有 `bb/tb`”视为 SAP 没有下翼缘列；
+但 `bb/tb` 是旧 v7 形状参数名，SAP 对应的下翼缘列是 `t2b/tfb`（见
+`samples/GJY-ZJ.s2k` 的 I 形行）。因此导出器此前遗漏了这两列。
+
+当前修复：等翼缘 I 行显式写 `t2b=t2`、`tfb=tf`，满足 SAP 行完整性；
+导入器仍只读 `t2/tf`，v8/v9 的 I part 也仍只表达等翼缘。不等翼缘在导入 /
+SD Section / 迁移中的丢失，按下个文件版本升级计划处理，不在本轮扩大格式。
