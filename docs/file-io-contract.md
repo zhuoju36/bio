@@ -513,8 +513,9 @@ window.__BIO_HOST__.fileDialog.save({
   （`projectPath=null`，保存先走另存为），IFC 上传落到数据目录后按真实路径进
   链接注册表（同内容重复上传幂等）。
 - 桌面壳：原生对话框返回本机路径，项目打开与 IFC 导入仍走原来的路径流程。
-- 桌面壳「另存为」在 `localFiles=true` 时也走 `api.fileIO.save`（系统保存
-  对话框）；用户选「下载」或 Web 部署（`localFiles=false`）仍按各自既有路径。
+- 「另存为」接入 `api.fileIO.save`：桌面壳弹系统保存对话框（选路径回写服务器
+  项目文档 / 选下载则下载）；Web 部署（`localFiles=false`）直接下载项目文档。
+  旧宿主（没有 `api.fileIO.save`）仍回退到服务器路径输入。
 - 旧客户端的 `{path}` 载荷不经过 `{source}` 适配，既有行为不变。
 
 ## 7. 待办

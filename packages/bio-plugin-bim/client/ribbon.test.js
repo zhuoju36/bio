@@ -652,30 +652,27 @@ test('另存为：桌面壳 localFiles=true 时走系统保存对话框（不弹
   store.dispose()
 })
 
-test('另存为：桌面壳 localFiles=false（Web 部署）时仍走服务器路径输入', async () => {
+test('另存为：Web 部署（localFiles=false）直接下载项目文档，不弹路径对话框', async () => {
   const { store } = await openOne()
   const notifications = []
   const { api, opened } = createDialogApi(notifications)
-  let usedSystemSave = false
+  const saves = []
   api.fileIO = {
-    async capabilities() {
-      return { localFiles: false }
-    },
-    async save() {
-      usedSystemSave = true
-      return null
+    async save(options) {
+      saves.push(options)
+      // 与真实 createFileSaver 的 Web 分支一致：localFiles=false → 下载。
+      return { kind: 'download', name: options.name, wrote: true }
     },
   }
   const commands = createBimRibbonCommands({ store, api })
-  const saving = commandById(commands, 'bim.project-save').run()
-  assert.ok(await waitFor(() => opened.length === 1))
-  assert.equal(usedSystemSave, false)
-  const dialog = opened.at(-1)
-  assert.equal(dialog.options.title, '另存为 BIM 项目')
-  inputsOf(dialog.handle)[0].value = '/tmp/网页另存.biobim.json'
-  buttonsOf(dialog.handle).at(-1).dispatch('click')
-  await saving
-  assert.equal(store.getState().projectPath, '/tmp/网页另存.biobim.json')
+  await commandById(commands, 'bim.project-save').run()
+  assert.equal(opened.length, 0, 'Web 另存为不再弹路径输入')
+  assert.equal(saves.length, 1)
+  assert.equal(saves[0].allowPath, true)
+  assert.equal(saves[0].mime, 'application/json')
+  assert.ok(saves[0].bytes instanceof Uint8Array, '下载需要文档字节')
+  assert.equal(store.getState().projectPath, null, '下载没有服务器磁盘身份')
+  assert.ok(notifications.some((item) => /项目文档已下载/.test(item.message)))
   store.dispose()
 })
 
