@@ -324,6 +324,63 @@ export function createBimRibbonCommands({ store, api }) {
   }
 
   async function saveAs() {
+    const fileIO = api?.fileIO
+    // 桌面壳（localFiles=true）用系统保存对话框；Web 部署没有可写的本机路径，
+    // 继续走原来的服务器路径输入（项目链接引用的是服务端路径）。
+    if (
+      fileIO !== null &&
+      typeof fileIO === 'object' &&
+      typeof fileIO.save === 'function' &&
+      typeof fileIO.capabilities === 'function'
+    ) {
+      let localFiles = false
+      try {
+        const caps = await fileIO.capabilities()
+        localFiles = caps?.localFiles === true
+      } catch {
+        localFiles = false
+      }
+      if (localFiles) {
+        const currentPath = state().projectPath
+        const baseName =
+          typeof currentPath === 'string' && currentPath.trim() !== ''
+            ? (currentPath.trim().split(/[\\/]/u).pop() ?? '')
+            : ''
+        const cleanName =
+          typeof state().name === 'string' ? state().name.trim().replace(/[\\/:*?"<>|]/gu, '_') : ''
+        const suggested =
+          baseName !== ''
+            ? baseName
+            : cleanName !== '' && cleanName !== DEFAULT_PROJECT_NAME
+              ? `${cleanName}.biobim.json`
+              : '项目.biobim.json'
+        const bytes = new TextEncoder().encode(JSON.stringify(store.toDoc(), null, 2))
+        const target = await fileIO.save({
+          name: suggested,
+          bytes,
+          mime: 'application/json',
+          allowPath: true,
+        })
+        if (target === null || target === undefined) return
+        if (target.kind === 'path' && typeof target.path === 'string' && target.path.trim() !== '') {
+          const path = target.path.trim()
+          if (!/\.json$/i.test(path)) {
+            api?.notify?.('项目文件请使用 .json 结尾（推荐 .biobim.json）。', 'error')
+            return
+          }
+          await store.saveProject(path)
+          return
+        }
+        if (target.kind === 'download') {
+          api?.notify?.(
+            '项目文档已下载；它没有关联的服务器磁盘路径，之后「保存」会再次要求另存为。',
+            'info',
+          )
+          return
+        }
+        return
+      }
+    }
     const path = await promptPath(api, {
       id: 'bio-bim-project-save-as',
       title: '另存为 BIM 项目',

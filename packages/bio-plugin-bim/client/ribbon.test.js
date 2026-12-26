@@ -624,6 +624,61 @@ test('保存/另存为：有路径直接保存，没有路径走「另存为」�
   store.dispose()
 })
 
+test('另存为：桌面壳 localFiles=true 时走系统保存对话框（不弹路径输入）', async () => {
+  const { host, store } = await openOne()
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const saves = []
+  api.fileIO = {
+    async capabilities() {
+      return { localFiles: true }
+    },
+    async save(options) {
+      saves.push(options)
+      return { kind: 'path', path: '/tmp/原生另存.biobim.json', name: options.name }
+    },
+  }
+  const commands = createBimRibbonCommands({ store, api })
+  await commandById(commands, 'bim.project-save').run()
+  assert.equal(opened.length, 0, '有系统保存对话框时不再弹手输路径对话框')
+  assert.equal(saves.length, 1)
+  assert.equal(saves[0].allowPath, true)
+  assert.equal(saves[0].mime, 'application/json')
+  assert.equal(saves[0].name, '项目.biobim.json')
+  assert.ok(saves[0].bytes instanceof Uint8Array, '预生成文档字节供「下载」分支使用')
+  assert.equal(store.getState().projectPath, '/tmp/原生另存.biobim.json')
+  assert.equal(store.getState().dirty, false)
+  assert.ok(host.projectFiles.has('/tmp/原生另存.biobim.json'))
+  store.dispose()
+})
+
+test('另存为：桌面壳 localFiles=false（Web 部署）时仍走服务器路径输入', async () => {
+  const { store } = await openOne()
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  let usedSystemSave = false
+  api.fileIO = {
+    async capabilities() {
+      return { localFiles: false }
+    },
+    async save() {
+      usedSystemSave = true
+      return null
+    },
+  }
+  const commands = createBimRibbonCommands({ store, api })
+  const saving = commandById(commands, 'bim.project-save').run()
+  assert.ok(await waitFor(() => opened.length === 1))
+  assert.equal(usedSystemSave, false)
+  const dialog = opened.at(-1)
+  assert.equal(dialog.options.title, '另存为 BIM 项目')
+  inputsOf(dialog.handle)[0].value = '/tmp/网页另存.biobim.json'
+  buttonsOf(dialog.handle).at(-1).dispatch('click')
+  await saving
+  assert.equal(store.getState().projectPath, '/tmp/网页另存.biobim.json')
+  store.dispose()
+})
+
 test('打开项目：对话框输入路径后载入链接与视图', async () => {
   const { host, store } = await openOne()
   await store.saveProject('/tmp/项目.biobim.json')
