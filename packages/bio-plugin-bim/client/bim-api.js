@@ -197,6 +197,22 @@ export function createIfcClient(options = {}) {
         ...(meta.displayName === undefined ? {} : { displayName: meta.displayName }),
       })
     },
+    /**
+     * 用统一文件 IO 的上传来源导入链接（Web 端没有本机路径可选）。
+     *
+     * 宿主在 IO 边界把字节落到数据目录再转成路径，插件仍按真实路径导入；
+     * 同内容重复上传因内容寻址落到同一路径，去重语义与路径导入一致。
+     */
+    addLinkSource(source, meta = {}) {
+      return requester.postJson(IFC_ENDPOINTS.links, {
+        source,
+        // 上传来源没有"先按路径查列表"的机会：宿主落的路径是内容寻址的，
+        // 重复上传同内容应复用已有记录，而不是因默认显示名/专业不同回 409。
+        reuseExisting: true,
+        ...(meta.discipline === undefined ? {} : { discipline: meta.discipline }),
+        ...(meta.displayName === undefined ? {} : { displayName: meta.displayName }),
+      })
+    },
     /** 移除链接：宿主同时关闭该链接的 IFC 会话。 */
     removeLink(id) {
       return requester.deleteJson(IFC_ENDPOINTS.link(id))
@@ -258,6 +274,10 @@ export function createBimProjectClient(options = {}) {
     },
     openProject(path) {
       return requester.postJson(BIM_PROJECT_ENDPOINTS.open, { path })
+    },
+    /** 打开上传的项目文档：宿主解析 `{source}`，响应不带磁盘路径。 */
+    openProjectSource(source) {
+      return requester.postJson(BIM_PROJECT_ENDPOINTS.open, { source })
     },
     probeLinks(links) {
       return requester.postJson(BIM_PROJECT_ENDPOINTS.probe, { links })

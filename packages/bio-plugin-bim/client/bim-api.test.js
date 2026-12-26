@@ -227,6 +227,29 @@ test('项目客户端：save/open/probe 的端点与 body', async () => {
   assert.deepEqual(calls[2].body, { links: [{ path: '/tmp/a.ifc' }] })
 })
 
+test('统一文件 IO：上传来源走 source 字段（链接导入 / 项目打开）', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init?.body ?? '{}') })
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }
+  }
+  const source = { kind: 'upload', name: '建筑.ifc', bytesBase64: 'AAAA' }
+  const ifcClient = createIfcClient({ fetchImpl })
+  await ifcClient.addLinkSource(source, { discipline: 'arch', displayName: '建筑' })
+  assert.equal(calls[0].url, '/api/ifc/links')
+  assert.deepEqual(calls[0].body, {
+    source,
+    reuseExisting: true,
+    discipline: 'arch',
+    displayName: '建筑',
+  })
+
+  const projectClient = createBimProjectClient({ fetchImpl })
+  await projectClient.openProjectSource(source)
+  assert.equal(calls[1].url, '/api/bim/project/open')
+  assert.deepEqual(calls[1].body, { source })
+})
+
 test('业务错误：服务端 error.code 透出到 BimApiError', async () => {
   const client = createIfcClient({
     link: 'lnk-1',

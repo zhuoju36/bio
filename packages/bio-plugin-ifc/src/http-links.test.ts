@@ -124,6 +124,20 @@ test('links：GET 空列表 → POST 导入两条 → GET 两条（不含会话�
     })
     assert.equal(conflict.status, 409)
     assert.equal(conflict.body['error'].code, 'ifc-link-duplicate')
+
+    // 上传来源：同路径已存在时复用已有记录，默认显示名/专业不同也不回 409。
+    const reused = await json(host, 'POST', '/api/ifc/links', {
+      body: {
+        path: arch,
+        discipline: 'mep',
+        displayName: '建筑.ifc',
+        reuseExisting: true,
+      },
+    })
+    assert.equal(reused.status, 200)
+    assert.equal(reused.body['link'].id, 'lnk-1')
+    assert.equal(reused.body['link'].displayName, '建筑', '复用返回已有记录，不覆盖显示名')
+    assert.equal(reused.body['link'].discipline, 'arch', '复用返回已有记录，不覆盖专业')
   } finally {
     host.links.closeAll()
     host.service.dispose()

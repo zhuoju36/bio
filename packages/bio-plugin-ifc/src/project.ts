@@ -147,6 +147,14 @@ export interface BimProjectOpenResult extends BimProjectSaveResult {
   readonly links: readonly BimProjectLinkProbe[]
 }
 
+/** 从上传文本打开项目文档的结果（没有磁盘路径）。 */
+export interface BimProjectTextOpenResult {
+  /** 校验后的项目文档。 */
+  readonly doc: BimProjectDoc
+  /** 每条链接的磁盘探测结果（不打开 IFC 会话）。 */
+  readonly links: readonly BimProjectLinkProbe[]
+}
+
 /** 项目文档路由的业务错误：`code` 稳定，`status` 是 HTTP 建议状态码。 */
 export class BimProjectError extends Error {
   readonly code: string
@@ -522,13 +530,33 @@ export async function openBimProjectDocument(
       422,
     )
   }
+  return { path: target, ...(await openBimProjectText(text, options, target)) }
+}
 
+/**
+ * 从项目文档文本打开（Web 上传来源：客户端把文件字节交给宿主，不落临时文件）。
+ *
+ * 与 `openBimProjectDocument` 读盘之后走**完全相同**的 JSON 解析 / 校验 /
+ * 链接探测；区别只在没有磁盘路径，错误文案里的位置用 `label`（上传文件名）。
+ */
+export async function openBimProjectText(
+  text: unknown,
+  options: BimProjectPathOptions = {},
+  label = '项目文档',
+): Promise<BimProjectTextOpenResult> {
+  if (typeof text !== 'string') {
+    throw new BimProjectError(
+      `项目文档不是文本（${label}）。`,
+      'bim-project-invalid',
+      422,
+    )
+  }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch (error) {
     throw new BimProjectError(
-      `项目文档不是合法 JSON：${target}；${messageOf(error)}。`,
+      `项目文档不是合法 JSON：${label}；${messageOf(error)}。`,
       'bim-project-invalid',
       422,
     )
@@ -537,14 +565,13 @@ export async function openBimProjectDocument(
   const validation = validateBimProjectDoc(parsed, options)
   if (!validation.ok) {
     throw new BimProjectError(
-      `项目文档不合法（${target}）：${formatProblems(validation.problems)}`,
+      `项目文档不合法（${label}）：${formatProblems(validation.problems)}`,
       'bim-project-invalid',
       422,
     )
   }
 
   return {
-    path: target,
     doc: validation.doc,
     links: await probeLinks(validation.doc.links, options),
   }
@@ -644,6 +671,12 @@ export interface BimProjectApiOptions {
  * 处理一个 `/api/bim/project/*` 请求（纯函数，与 HTTP 框架解耦）。
  *
  * 不抛异常：`BimProjectError` 映射成约定状态码，未知异常 500。
+ *
+ * `/open` 接受两种打开来源：
+ *  - `{ path }`：宿主本机 / 工作区内的项目文档路径（原行为）；
+ *  - `{ text, name? }`：统一文件 IO 的上传来源——宿主在 IO 边界把 `{source}`
+ *    解析成文本后传入，避免为打开一份 JSON 落临时文件。`name` 只用于错误文案
+ *    与响应里的显示名，没有磁盘身份（客户端保存时走另存为）。
  */
 export async function handleBimProjectApi(
   options: BimProjectApiOptions,
@@ -674,6 +707,22 @@ export async function handleBimProjectApi(
     }
     if (request.pathname === openPath) {
       const body = readBody(request.body)
+      const text = body['text']
+      if (text !== undefined) {
+        const rawName = body['name']
+        const name =
+          typeof rawName === 'string' && rawName.trim() !== '' ? rawName.trim() : undefined
+        const result = await openBimProjectText(
+          text,
+          options,
+          name === undefined ? '上传的项目文档' : name,
+        )
+        return ok({
+          doc: result.doc,
+          links: result.links,
+          ...(name === undefined ? {} : { name }),
+        })
+      }
       const result = await openBimProjectDocument(body['path'], options)
       return ok({ path: result.path, doc: result.doc, links: result.links })
     }

@@ -304,6 +304,70 @@ test('导入 IFC：对话框填路径/显示名/专业 → 追加链接；同路
   store.dispose()
 })
 
+test('导入 IFC：系统文件选择器选本机路径 → 只填显示名/专业（没有路径输入框）', async () => {
+  const { store } = createStore()
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const pickOptions = []
+  api.fileIO = {
+    async pick(options) {
+      pickOptions.push(options)
+      return { kind: 'path', path: ARCH_PATH, name: '建筑.ifc' }
+    },
+  }
+  const commands = createBimRibbonCommands({ store, api })
+  const running = commandById(commands, 'bim.import').run()
+  assert.ok(await waitFor(() => opened.length === 1))
+  assert.equal(pickOptions.length, 1)
+  assert.equal(pickOptions[0].allowPath, true)
+  const dialog = opened.at(-1)
+  assert.equal(dialog.options.title, '导入 IFC')
+  const inputs = inputsOf(dialog.handle)
+  assert.equal(inputs.length, 1, '只有显示名一个输入框')
+  inputs[0].value = '建筑'
+  const selects = collectElements(dialog.handle.body, (element) => element.tagName === 'SELECT')
+  assert.equal(selects.length, 1)
+  selects[0].value = 'arch'
+  buttonsOf(dialog.handle).at(-1).dispatch('click')
+  await running
+  assert.ok(await waitFor(() => store.getState().links.length === 1))
+  const link = store.getState().links[0]
+  assert.equal(link.path, ARCH_PATH)
+  assert.equal(link.displayName, '建筑')
+  assert.equal(link.discipline, 'arch')
+  store.dispose()
+})
+
+test('导入 IFC：浏览器上传来源 → 宿主按上传来源导入链接', async () => {
+  const { host, store } = createStore()
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  api.fileIO = {
+    async pick() {
+      return { kind: 'upload', name: '建筑.ifc', bytesBase64: 'AAAA' }
+    },
+    toSourcePayload(source) {
+      return { kind: 'upload', name: source.name, bytesBase64: source.bytesBase64 }
+    },
+  }
+  const commands = createBimRibbonCommands({ store, api })
+  const running = commandById(commands, 'bim.import').run()
+  assert.ok(await waitFor(() => opened.length === 1))
+  const dialog = opened.at(-1)
+  inputsOf(dialog.handle)[0].value = '上传建筑'
+  const selects = collectElements(dialog.handle.body, (element) => element.tagName === 'SELECT')
+  selects[0].value = 'arch'
+  buttonsOf(dialog.handle).at(-1).dispatch('click')
+  await running
+  assert.ok(await waitFor(() => store.getState().links.length === 1))
+  const link = store.getState().links[0]
+  assert.equal(link.path, '/tmp/upload/建筑.ifc')
+  assert.equal(link.displayName, '上传建筑')
+  assert.equal(link.discipline, 'arch')
+  assert.ok(host.calls.addLink.some((call) => call.source?.name === '建筑.ifc'))
+  store.dispose()
+})
+
 test('卸载 IFC：对话框列出链接（显示名/专业/路径）；选中后 DELETE 并移除', async () => {
   const { host, store } = await openTwo()
   const notifications = []
@@ -578,6 +642,60 @@ test('打开项目：对话框输入路径后载入链接与视图', async () =>
   assert.ok(await waitFor(() => store.getState().links.length === 1))
   assert.equal(store.getState().projectPath, '/tmp/项目.biobim.json')
   assert.ok(host.calls.open.some((call) => call.path === '/tmp/项目.biobim.json'))
+  store.dispose()
+})
+
+test('打开项目：宿主有 api.fileIO 时用系统文件选择器（不再手输路径）', async () => {
+  const { host, store } = await openOne()
+  await store.saveProject('/tmp/项目.biobim.json')
+  store.newProject()
+
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const pickOptions = []
+  api.fileIO = {
+    async pick(options) {
+      pickOptions.push(options)
+      return { kind: 'path', path: '/tmp/项目.biobim.json', name: '项目.biobim.json' }
+    },
+  }
+  const commands = createBimRibbonCommands({ store, api })
+  await commandById(commands, 'bim.project-open').run()
+  assert.equal(opened.length, 0, '有文件选择器时不再弹手输路径对话框')
+  assert.equal(pickOptions.length, 1)
+  assert.equal(pickOptions[0].allowPath, true)
+  assert.ok(await waitFor(() => store.getState().links.length === 1))
+  assert.equal(store.getState().projectPath, '/tmp/项目.biobim.json')
+  assert.ok(host.calls.open.some((call) => call.path === '/tmp/项目.biobim.json'))
+  store.dispose()
+})
+
+test('打开项目：浏览器上传来源 → 宿主解析文本，没有磁盘路径', async () => {
+  const { host, store } = createStore()
+  const notifications = []
+  const { api, opened } = createDialogApi(notifications)
+  const doc = {
+    kind: 'bim-project',
+    version: 1,
+    name: '上传项目',
+    links: [],
+    view: { hiddenElements: [], hiddenLinks: [], isolatedElement: null, storeyFilters: {}, camera: null },
+  }
+  const bytesBase64 = Buffer.from(JSON.stringify(doc), 'utf8').toString('base64')
+  api.fileIO = {
+    async pick() {
+      return { kind: 'upload', name: '上传项目.biobim.json', bytesBase64 }
+    },
+    toSourcePayload(source) {
+      return { kind: 'upload', name: source.name, bytesBase64: source.bytesBase64 }
+    },
+  }
+  const commands = createBimRibbonCommands({ store, api })
+  await commandById(commands, 'bim.project-open').run()
+  assert.equal(opened.length, 0, '上传来源不弹路径对话框')
+  assert.equal(await waitFor(() => store.getState().name === '上传项目'), true)
+  assert.equal(store.getState().projectPath, null, '上传打开没有磁盘身份，保存会先走另存为')
+  assert.ok(host.calls.open.some((call) => call.source?.name === '上传项目.biobim.json'))
   store.dispose()
 })
 

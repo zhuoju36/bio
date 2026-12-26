@@ -445,6 +445,7 @@ async function handleLinksCollection(
       {
         ...(input.discipline === undefined ? {} : { discipline: input.discipline }),
         ...(input.displayName === undefined ? {} : { displayName: input.displayName }),
+        ...(input.reuseExisting ? { reuseExisting: true } : {}),
       },
     )
     return ok({ link })
@@ -659,11 +660,17 @@ function readClashTransform(raw: unknown, field: string): ClashTransform | undef
   return normalized.transform
 }
 
-/** `POST /api/ifc/links` 的 body：`{path, discipline?, displayName?}`。 */
+/**
+ * `POST /api/ifc/links` 的 body：`{path, discipline?, displayName?, reuseExisting?}`。
+ *
+ * `reuseExisting: true`（上传来源用）：同路径已存在时直接返回已有记录，
+ * 不按显示名/专业判冲突。
+ */
 function readLinkAddInput(body: unknown): {
   readonly path: string
   readonly discipline: IfcLinkDiscipline | undefined
   readonly displayName: string | undefined
+  readonly reuseExisting: boolean
 } {
   if (body === undefined || body === null) {
     throw new IfcApiError(
@@ -704,7 +711,8 @@ function readLinkAddInput(body: unknown): {
     typeof displayNameRaw === 'string' && displayNameRaw.trim() !== ''
       ? displayNameRaw.trim()
       : undefined
-  return { path, discipline, displayName }
+  const reuseExisting = record['reuseExisting'] === true
+  return { path, discipline, displayName, reuseExisting }
 }
 
 /** 链接 id 的路径段：先 URL 解码；非法编码回 400 而不是 500。 */

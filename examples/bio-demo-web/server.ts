@@ -467,6 +467,7 @@ import {
   resolveFileSourceRequest,
 } from './src/file-source.ts'
 import type { FileSink, FileSourceError } from './src/file-source.ts'
+import { persistUploadedIfc } from './src/bim-upload.ts'
 import { respondExportWithSink } from './src/export-target.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { structDefinitionTools } from './src/struct-tools-definitions.ts'
@@ -7692,6 +7693,64 @@ async function handleRequest(
           body = {}
         }
       }
+
+      // ── 统一文件 IO：BIM 打开 / IFC 导入的 `{source}` 折叠（M4）──────────
+      //
+      // 这两个端点是插件自注册路由，此前请求体只认 `{path}`（本机路径），
+      // Web 部署在浏览器里选不到文件。宿主在 IO 边界把 `{source}` 解析成字节：
+      //  - `/api/bim/project/open`：上传来源把文本直接交给插件（不落临时文件，
+      //    也避免把上传内容伪装成本机路径写回）；路径来源交真实路径。
+      //  - `/api/ifc/links`：上传来源内容寻址落到 `DATA_DIR/ifc-uploads/`，再以
+      //    真实路径进插件（链接会话、缓存与探测都以磁盘文件为准）；路径来源
+      //    仍走原来的真实路径。
+      // 旧客户端的 `{path}` 载荷不经过这里，行为逐字不变。
+      if (
+        request.method === 'POST' &&
+        hasFileSource(body) &&
+        (url.pathname === '/api/bim/project/open' || url.pathname === '/api/ifc/links')
+      ) {
+        const resolved = await resolveFileSourceRequest(body, {
+          capabilities: fileIoCapabilities,
+          maxBytes: fileIoCapabilities.maxUploadBytes,
+        })
+        if (resolved.ok !== true) {
+          const frame = fileSourceFailure(resolved.error)
+          json(response, frame.status, frame.body)
+          return
+        }
+        const rest: Record<string, unknown> = { ...body }
+        delete rest['source']
+        if (url.pathname === '/api/bim/project/open') {
+          body =
+            resolved.path === undefined
+              ? { ...rest, text: Buffer.from(resolved.bytes).toString('utf8'), name: resolved.name }
+              : { ...rest, path: resolved.path, name: resolved.name }
+        } else {
+          let persistedPath: string
+          let defaultDisplayName: string
+          if (resolved.path !== undefined) {
+            persistedPath = resolved.path
+            defaultDisplayName = resolved.name
+          } else {
+            const persisted = await persistUploadedIfc({
+              dataDir: DATA_DIR,
+              name: resolved.name,
+              bytes: resolved.bytes,
+            })
+            persistedPath = persisted.path
+            defaultDisplayName = persisted.name
+          }
+          const requestedName = rest['displayName']
+          const displayName = typeof requestedName === 'string' ? requestedName.trim() : ''
+          body = {
+            ...rest,
+            path: persistedPath,
+            // 上传文件的落盘名带内容哈希；用户没填显示名时用原始文件名。
+            ...(displayName === '' ? { displayName: defaultDisplayName } : {}),
+          }
+        }
+      }
+
       const workspaceRoot = workspaceRoots.defaultRoot()?.path
       const routeResult = await pluginHttpRoute.handle({
         method: request.method ?? 'GET',

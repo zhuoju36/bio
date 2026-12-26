@@ -989,6 +989,41 @@ export function createProjectStore(options = {}) {
     }
   }
 
+  /**
+   * 导入上传的 IFC（M4：Web 端浏览器文件选择）。
+   *
+   * `source` 是统一文件 IO 的 upload 载荷；宿主把内容寻址落到数据目录再按
+   * 真实路径进注册表，所以同内容重复上传仍命中"已经在项目里"。其余流程
+   * （显示名/专业覆盖、挂几何、dirty、提示）与路径导入共用 `finishImport`。
+   *
+   * @param {object} source 上传来源
+   * @param {{ displayName?: string, discipline?: string }} [meta]
+   */
+  async function importLinkSource(source, meta = {}) {
+    if (source === null || typeof source !== 'object') {
+      notify('导入 IFC 需要文件。', 'warn')
+      return { added: false, link: null }
+    }
+    commit({ importing: true })
+    try {
+      let link
+      try {
+        const record = await ifcClient.addLinkSource(source, {
+          ...(meta.discipline === undefined ? {} : { discipline: meta.discipline }),
+          ...(meta.displayName === undefined ? {} : { displayName: meta.displayName }),
+        })
+        link = record?.link ?? record
+      } catch (error) {
+        const info = errorOf(error)
+        notify(`导入 IFC 失败：${info.message}`, 'error')
+        return { added: false, link: null, error: info }
+      }
+      return finishImport(link, meta)
+    } finally {
+      commit({ importing: false })
+    }
+  }
+
   async function importLinkInner(text, meta) {
     let link
     try {
@@ -1007,6 +1042,11 @@ export function createProjectStore(options = {}) {
       notify(`导入 IFC 失败：${info.message}`, 'error')
       return { added: false, link: null, error: info }
     }
+    return finishImport(link, meta)
+  }
+
+  /** 导入后半段：校验记录、按本次填写的显示名/专业覆盖、挂到项目。 */
+  async function finishImport(link, meta) {
     if (link === null || typeof link !== 'object' || typeof link.id !== 'string') {
       notify('导入 IFC 失败：服务端没有返回链接记录。', 'error')
       return { added: false, link: null }
@@ -1177,27 +1217,19 @@ export function createProjectStore(options = {}) {
   }
 
   /**
-   * 打开项目文档。
+   * 打开项目文档的公共流程。
    *
-   * 流程：宿主读文档 + 逐链接 stat 探测（不打开 IFC）→ 客户端按探测结果
-   * 处理缺失（`reconnect` 回调让用户改路径）/内容变化（toast 提示重读）→
-   * 按路径挂链接（复用在注册表里的同路径记录，避免重复解析）→ 恢复视图。
-   *
-   * @param {string} path 项目文档路径
-   * @param {{ reconnect?: (context: {link: object, probe: object}) => Promise<string|null> }} [openOptions]
+   * 宿主读文档（或解析上传文本）+ 逐链接 stat 探测（不打开 IFC）→ 客户端按
+   * 探测结果处理缺失（`reconnect` 回调让用户改路径）/内容变化（toast 提示
+   * 重读）→ 按路径挂链接（复用在注册表里的同路径记录，避免重复解析）→
+   * 恢复视图。
    */
-  async function openProject(path, openOptions = {}) {
-    const target = typeof path === 'string' ? path.trim() : ''
-    if (target === '') {
-      notify('请指定项目文件路径。', 'warn')
-      return false
-    }
-    const reconnect = typeof openOptions.reconnect === 'function' ? openOptions.reconnect : null
+  async function openProjectFlow({ request, label, path, reconnect }) {
     openingProject = true
     projectError = null
     commit()
     try {
-      const result = await projectClient.openProject(target)
+      const result = await request()
       const rawDoc = result?.doc
       const normalized = normalizeProjectDoc(rawDoc)
       if (!normalized.ok) {
@@ -1244,14 +1276,15 @@ export function createProjectStore(options = {}) {
       projectError = null
       state = {
         ...state,
-        projectPath: typeof result?.path === 'string' ? result.path : target,
+        // 上传来源没有磁盘路径：projectPath 为 null，保存时先走「另存为」。
+        projectPath: typeof result?.path === 'string' ? result.path : path,
         name: doc.name,
         dirty: false,
         query: '',
         collapsedLinks: new Set(),
       }
       commit()
-      notify(`已打开项目：${state.projectPath}`, 'info')
+      notify(`已打开项目：${state.projectPath ?? label}`, 'info')
       return true
     } catch (error) {
       const info = errorOf(error)
@@ -1263,6 +1296,49 @@ export function createProjectStore(options = {}) {
       openingProject = false
       commit()
     }
+  }
+
+  /**
+   * 打开项目文档（按宿主本机路径）。
+   *
+   * @param {string} path 项目文档路径
+   * @param {{ reconnect?: (context: {link: object, probe: object}) => Promise<string|null> }} [openOptions]
+   */
+  async function openProject(path, openOptions = {}) {
+    const target = typeof path === 'string' ? path.trim() : ''
+    if (target === '') {
+      notify('请指定项目文件路径。', 'warn')
+      return false
+    }
+    return openProjectFlow({
+      request: () => projectClient.openProject(target),
+      label: target,
+      path: target,
+      reconnect: typeof openOptions.reconnect === 'function' ? openOptions.reconnect : null,
+    })
+  }
+
+  /**
+   * 打开上传的项目文档（M4：Web 端浏览器文件选择）。
+   *
+   * `source` 是统一文件 IO 的 upload 载荷（`{kind:'upload', name, bytesBase64}`）；
+   * 宿主校验并解析文本后返回 `{doc, links}`，没有磁盘路径。保存时会先要求
+   * 「另存为」。文档里链接的缺失/变化处理与按路径打开完全一致。
+   *
+   * @param {object} source 上传来源
+   * @param {{ name?: string, reconnect?: (context: {link: object, probe: object}) => Promise<string|null> }} [openOptions]
+   */
+  async function openProjectSource(source, openOptions = {}) {
+    const name =
+      typeof openOptions.name === 'string' && openOptions.name.trim() !== ''
+        ? openOptions.name.trim()
+        : '上传的项目文档'
+    return openProjectFlow({
+      request: () => projectClient.openProjectSource(source),
+      label: name,
+      path: null,
+      reconnect: typeof openOptions.reconnect === 'function' ? openOptions.reconnect : null,
+    })
   }
 
   /**
@@ -2079,8 +2155,10 @@ export function createProjectStore(options = {}) {
       return true
     },
     importLink,
+    importLinkSource,
     unloadLink,
     openProject,
+    openProjectSource,
     saveProject,
     getLinkView,
     setLinkVisible,

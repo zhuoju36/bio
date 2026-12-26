@@ -411,6 +411,38 @@ test('HTTP：save/open/probe 正常往返；缺失/非法/方法错误给稳定�
   }
 })
 
+test('HTTP：open 接受上传文本（{text,name}）——同校验/探测、无磁盘路径、错误文案带上传名', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-bim-project-text-'))
+  try {
+    const doc = sampleDoc(join(dir, 'missing.ifc'))
+    const opened = await json(dir, 'POST', '/api/bim/project/open', {
+      text: JSON.stringify(doc),
+      name: '上传项目.biobim.json',
+    })
+    assert.equal(opened.status, 200)
+    assert.equal(opened.body['ok'], true)
+    assert.equal(opened.body['path'], undefined, '上传文本没有磁盘身份')
+    assert.equal(opened.body['name'], '上传项目.biobim.json')
+    assert.deepEqual(opened.body['doc'], doc)
+    assert.equal(opened.body['links'].length, 2)
+    assert.equal(opened.body['links'][1].status, 'missing')
+
+    const badJson = await json(dir, 'POST', '/api/bim/project/open', {
+      text: '{',
+      name: '坏项目.biobim.json',
+    })
+    assert.equal(badJson.status, 422)
+    assert.equal(badJson.body['error'].code, 'bim-project-invalid')
+    assert.match(badJson.body['error'].message, /坏项目\.biobim\.json/, '错误文案用上传文件名')
+
+    const notText = await json(dir, 'POST', '/api/bim/project/open', { text: [1, 2] })
+    assert.equal(notText.status, 422)
+    assert.equal(notText.body['error'].code, 'bim-project-invalid')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('view 作为不透明 JSON 原样保存与读回（客户端可见性恢复依赖它）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'bio-bim-project-view-'))
   try {

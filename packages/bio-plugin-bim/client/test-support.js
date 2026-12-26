@@ -528,6 +528,13 @@ export function createFakeBimHost(options = {}) {
       calls.addLink.push({ path, meta })
       return { link: addRecord(path, meta) }
     },
+    async addLinkSource(source, meta = {}) {
+      calls.addLink.push({ source, meta })
+      // 模拟宿主的内容寻址落盘：同名上传落到同一路径，重复上传幂等。
+      const name =
+        typeof source?.name === 'string' && source.name !== '' ? source.name : 'upload.ifc'
+      return { link: addRecord(`/tmp/upload/${name}`, meta) }
+    },
     async removeLink(id) {
       calls.removeLink.push(id)
       const entry = [...records.entries()].find(([, record]) => record.id === id)
@@ -571,6 +578,24 @@ export function createFakeBimHost(options = {}) {
       if (dropView) delete doc.view
       const probes = await this.probeLinks(doc.links ?? [])
       return { path: String(path), doc, links: probes.links }
+    },
+    async openProjectSource(source) {
+      calls.open.push({ source })
+      const name =
+        typeof source?.name === 'string' && source.name !== ''
+          ? source.name
+          : 'upload.biobim.json'
+      let doc
+      try {
+        doc = JSON.parse(Buffer.from(String(source?.bytesBase64 ?? ''), 'base64').toString('utf8'))
+      } catch {
+        const error = new Error(`项目文档不是合法 JSON：${name}`)
+        error.code = 'bim-project-invalid'
+        throw error
+      }
+      if (dropView && doc !== null && typeof doc === 'object') delete doc.view
+      const probes = await this.probeLinks(doc.links ?? [])
+      return { name, doc, links: probes.links }
     },
     async probeLinks(links) {
       calls.probe.push(links)

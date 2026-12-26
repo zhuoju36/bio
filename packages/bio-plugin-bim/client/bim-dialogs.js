@@ -229,6 +229,82 @@ export async function promptPath(api, options = {}) {
 }
 
 /**
+ * 用统一文件 IO 选一个文件（M4）。
+ *
+ * 与结构套件的 `struct.file.open` 同一入口：桌面壳走系统原生对话框，Web
+ * 部署走浏览器文件选择框（上传）。旧宿主没有 `api.fileIO.pick` 时返回
+ * `undefined`，调用方回退到原来的手动路径输入。
+ *
+ * @returns {Promise<
+ *   | { kind: 'path', path: string, name: string }
+ *   | { kind: 'upload', source: object, name: string }
+ *   | null
+ *   | undefined
+ * >} `null` = 用户取消；`undefined` = 宿主不支持文件选择
+ */
+export async function pickFileWithHost(api, options = {}) {
+  const fileIO = api?.fileIO
+  if (
+    fileIO === null ||
+    typeof fileIO !== 'object' ||
+    typeof fileIO.pick !== 'function'
+  ) {
+    return undefined
+  }
+  let picked
+  try {
+    picked = await fileIO.pick({
+      accept: typeof options.accept === 'string' ? options.accept : '',
+      title: typeof options.title === 'string' && options.title !== '' ? options.title : '选择文件',
+      allowPath: true,
+    })
+  } catch (error) {
+    api?.notify?.(
+      `选择文件失败：${error instanceof Error ? error.message : String(error)}`,
+      'error',
+    )
+    return null
+  }
+  if (picked === null || picked === undefined) return null
+  const pickedName =
+    typeof picked.name === 'string' && picked.name !== '' ? picked.name : ''
+  if (picked.kind === 'path') {
+    if (typeof picked.path !== 'string' || picked.path.trim() === '') return null
+    const path = picked.path.trim()
+    return {
+      kind: 'path',
+      path,
+      name: pickedName !== '' ? pickedName : (path.split(/[\\/]/u).pop() ?? path),
+    }
+  }
+  if (picked.kind === 'upload') {
+    let source
+    try {
+      source =
+        typeof fileIO.toSourcePayload === 'function'
+          ? fileIO.toSourcePayload(picked)
+          : null
+    } catch (error) {
+      api?.notify?.(
+        `读取所选文件失败：${error instanceof Error ? error.message : String(error)}`,
+        'error',
+      )
+      return null
+    }
+    if (source === null || source === undefined) {
+      api?.notify?.('选中的文件无法转换为可上传的来源。', 'error')
+      return null
+    }
+    return {
+      kind: 'upload',
+      source,
+      name: pickedName !== '' ? pickedName : (typeof source.name === 'string' ? source.name : 'upload.ifc'),
+    }
+  }
+  return null
+}
+
+/**
  * 多字段输入（导入 IFC：路径 + 显示名 + 专业）。
  *
  * @param {{fields: Array<{key:string,label:string,value?:string,placeholder?:string,

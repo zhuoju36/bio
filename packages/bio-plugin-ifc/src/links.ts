@@ -81,6 +81,14 @@ export interface IfcLinkRecord {
 export interface IfcLinkAddOptions {
   readonly discipline?: IfcLinkDiscipline
   readonly displayName?: string
+  /**
+   * 同路径已存在时直接返回已有记录，不校验显示名/专业冲突。
+   *
+   * 给"上传来源"用：Web 端没有本机路径可选，宿主把上传字节内容寻址落盘后
+   * 才得到路径；客户端没法像路径流程那样"先按路径查列表再决定"。重复上传
+   * 同内容应表现为幂等复用，而不是 409。
+   */
+  readonly reuseExisting?: boolean
 }
 
 /** 构造选项。 */
@@ -192,7 +200,10 @@ export class IfcLinkRegistry {
     }
     const absolute = resolve(text)
     const existing = this.#byPath.get(absolute)
-    if (existing !== undefined) return this.#dedupe(existing, options)
+    if (existing !== undefined) {
+      if (options.reuseExisting === true) return this.#recordOf(existing)
+      return this.#dedupe(existing, options)
+    }
 
     const inFlight = this.#openingAdds.get(absolute)
     if (inFlight !== undefined) return inFlight

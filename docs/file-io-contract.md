@@ -1,4 +1,4 @@
-# 统一文件 IO 边界（M0 / M1 / M2 / M3）
+# 统一文件 IO 边界（M0 / M1 / M2 / M3 / M4）
 
 面向「打开 / 导入 / 导出 / 保存」的**统一文件来源与目标契约**：能力检测、本机
 路径安全层、双模端点、文档身份与客户端宿主 `api.fileIO`。
@@ -13,6 +13,10 @@
   `BIO_SERVER_FILES` 演示模式自动提升、二维按本机路径打开、桌面壳原生文件
   对话框（`window.__BIO_HOST__.fileDialog`，Electron 45 真机验收）。
   见 §4.4 / §6.3 / §6.4。
+- **M4（已完成）**：BIM 查看套件的「打开项目」/「导入 IFC」接入统一文件
+  IO（`api.fileIO.pick`）——桌面壳走原生对话框，Web 端走浏览器上传；项目
+  上传文本直接校验打开，IFC 上传内容寻址落到数据目录后按真实路径进链接
+  注册表。见 §6.5。
 
 M1 的 `sink` 与 M0 的 `source` 是**对称的两半**：读与写共用同一份
 `BIO_LOCAL_FILE_ROOTS`、同一套路径安全规则与同一组错误码。
@@ -491,6 +495,25 @@ window.__BIO_HOST__.fileDialog.save({
 | `file-io-m3-acceptance.mjs` | 26/26（最近文件、拖放结构 JSON、工作区根注册、身份合并） |
 | `file-io-m3b-acceptance.mjs` | 18/18（2D 本机 DXF 打开 / 保存回写 / 拖放；3D `.3dm` / `.dxf` 拖放；serverFiles 动态根与自动提升） |
 | `file-io-m3-electron-acceptance.mjs` | 10/10（真实 Electron 45 + GTK：open 取消 / 选中返回路径、save 取消 / 返回建议名路径、openDirectory 取消；preload/IPC 与服务端 roots 校验） |
+
+### 6.5 M4（BIM 查看套件：打开 / 导入）
+
+| 文件 | 变更 |
+| --- | --- |
+| `packages/bio-plugin-ifc/src/project.ts` | `openBimProjectText`（上传文本走同一套 JSON 校验 / 链接探测）；`/api/bim/project/open` 接受 `{text, name}` |
+| `packages/bio-plugin-ifc/src/links.ts` / `http.ts` | `POST /api/ifc/links` 接受 `reuseExisting:true`（上传来源同路径复用已有链接，不因默认显示名/专业不同回 409） |
+| `examples/bio-demo-web/server.ts` | 宿主 IO 边界把 `/api/bim/project/open`、`/api/ifc/links` 的 `{source}` 解析成字节：项目文本直传；IFC 上传内容寻址落到 `DATA_DIR/ifc-uploads/<sha256>-<name>` |
+| `examples/bio-demo-web/src/bim-upload.ts` | 上传 IFC 落盘（文件名安全化、内容寻址、原子写、幂等复用） |
+| `packages/bio-plugin-bim/client/bim-dialogs.js` | `pickFileWithHost`：`api.fileIO.pick` 的 BIM 适配（桌面原生对话框 / 浏览器上传） |
+| `packages/bio-plugin-bim/client/ribbon.js` | 「打开」「导入 IFC」走文件选择器；旧宿主回退手输路径 |
+| `packages/bio-plugin-bim/client/project-store.js` / `bim-api.js` | `openProjectSource` / `importLinkSource`（上传来源）；路径流程不变 |
+| 相关测试 | `project.test.ts`、`http-links.test.ts`、`bim-upload.test.ts`、`bim-api.test.js`、`ribbon.test.js`、`project-store.test.js` |
+
+- Web 部署（`localFiles=false`）：浏览器选择文件后先上传；项目文档无磁盘身份
+  （`projectPath=null`，保存先走另存为），IFC 上传落到数据目录后按真实路径进
+  链接注册表（同内容重复上传幂等）。
+- 桌面壳：原生对话框返回本机路径，项目打开与 IFC 导入仍走原来的路径流程。
+- 旧客户端的 `{path}` 载荷不经过 `{source}` 适配，既有行为不变。
 
 ## 7. 待办
 

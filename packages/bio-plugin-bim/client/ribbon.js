@@ -51,6 +51,7 @@ import {
   clashCheckDialog,
   confirmAction,
   linkTransformDialog,
+  pickFileWithHost,
   propertyColorDialog,
   promptFields,
   promptPath,
@@ -277,6 +278,12 @@ function reconnectPrompt(api) {
   }
 }
 
+/** 宿主是否提供统一文件选择（`api.fileIO.pick`）；旧宿主没有，要回退手输路径。 */
+function hasHostFilePicker(api) {
+  const fileIO = api?.fileIO
+  return fileIO !== null && typeof fileIO === 'object' && typeof fileIO.pick === 'function'
+}
+
 /** 专业下拉选项（导入 IFC 对话框）。 */
 function disciplineOptions() {
   return BIM_DISCIPLINES.map((value) => ({ value, label: disciplineLabel(value) }))
@@ -370,16 +377,32 @@ export function createBimRibbonCommands({ store, api }) {
       enabled: () => !busy(),
       disabledReason: () => (busy() ? '正在打开/导入，请稍候' : ''),
       run: async () => {
-        const path = await promptPath(api, {
-          id: 'bio-bim-project-open',
+        const reconnect = reconnectPrompt(api)
+        if (!hasHostFilePicker(api)) {
+          // 旧宿主没有 api.fileIO：退回手动输入本机路径（原行为）。
+          const path = await promptPath(api, {
+            id: 'bio-bim-project-open',
+            title: '打开 BIM 项目',
+            label: '项目文件路径',
+            placeholder: DEFAULT_PROJECT_PLACEHOLDER,
+            confirmLabel: '打开',
+            hint: '输入宿主本地的 .biobim.json 路径；缺失的链接会逐个询问是否重新链接。',
+          })
+          if (path === null) return
+          await store.openProject(path, { reconnect })
+          return
+        }
+        // M4：新宿主与结构套件的「打开」同一入口（桌面原生对话框 / 浏览器上传）。
+        const picked = await pickFileWithHost(api, {
+          accept: '.json,application/json',
           title: '打开 BIM 项目',
-          label: '项目文件路径',
-          placeholder: DEFAULT_PROJECT_PLACEHOLDER,
-          confirmLabel: '打开',
-          hint: '输入宿主本地的 .biobim.json 路径；缺失的链接会逐个询问是否重新链接。',
         })
-        if (path === null) return
-        await store.openProject(path, { reconnect: reconnectPrompt(api) })
+        if (picked === null || picked === undefined) return
+        if (picked.kind === 'upload') {
+          await store.openProjectSource(picked.source, { name: picked.name, reconnect })
+          return
+        }
+        await store.openProject(picked.path, { reconnect })
       },
     },
     {
@@ -420,10 +443,45 @@ export function createBimRibbonCommands({ store, api }) {
       order: 5,
       size: 'small',
       icon: ICON_IMPORT,
-      hint: '按宿主本地路径导入一个 IFC 链接（同路径去重，追加到项目）',
+      hint: '选择一个 IFC 文件导入为链接（同路径 / 同文件去重，追加到项目）',
       enabled: () => !busy(),
       disabledReason: () => (busy() ? '正在导入，请稍候' : ''),
       run: async () => {
+        if (hasHostFilePicker(api)) {
+          // 先选文件（系统文件管理器 / 浏览器上传），再填链接的显示信息；
+          // 与旧流程相比少一个手输路径字段。取消任何一步都不改动项目。
+          const picked = await pickFileWithHost(api, { accept: '.ifc', title: '导入 IFC' })
+          if (picked === null || picked === undefined) return
+          const values = await promptFields(api, {
+            id: 'bio-bim-import-ifc',
+            title: '导入 IFC',
+            description: `把「${picked.name}」作为链接追加到当前项目；同一文件不会重复导入。`,
+            hint: '显示名留空时用文件名；专业影响链接图标与默认显示。',
+            fields: [
+              { key: 'displayName', label: '显示名', placeholder: '例如：建筑', required: false },
+              {
+                key: 'discipline',
+                label: '专业',
+                value: 'other',
+                options: disciplineOptions(),
+                required: false,
+              },
+            ],
+            confirmLabel: '导入',
+          })
+          if (values === null) return
+          const meta = {
+            ...(values.displayName === '' ? {} : { displayName: values.displayName }),
+            discipline: values.discipline,
+          }
+          if (picked.kind === 'upload') {
+            await store.importLinkSource(picked.source, meta)
+            return
+          }
+          await store.importLink(picked.path, meta)
+          return
+        }
+        // 旧宿主没有 api.fileIO：保留原来的路径输入流程。
         const values = await promptFields(api, {
           id: 'bio-bim-import-ifc',
           title: '导入 IFC',
