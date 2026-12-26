@@ -95,6 +95,15 @@ import {
   selectDraftBlocks,
 } from './src/draft-blocks.ts'
 import { checkLocalMutationRequest } from './src/local-request-guard.ts'
+import {
+  checkHeadlessBearerAuth,
+  classifyHeadlessBlockedRoute,
+  isLoopbackBindHost,
+  publicHeadlessPolicySummary,
+  resolveHeadlessPolicy,
+  stripHeadlessExcludedPlugins,
+  type HeadlessPolicy,
+} from './src/headless.ts'
 import { finishResponseQuietly, writeJsonResponse } from './src/http-reply.ts'
 
 import { caseResultsSuccess, parseCaseResultsRequest } from './src/case-results.ts'
@@ -1131,7 +1140,18 @@ const SOLID_MAX_BODY_BYTES = Math.ceil(SOLID_MAX_IMPORT_BYTES / 3) * 4 + 1024 * 
 // 写死的旧版本号——health / 更新检查必须看到真实版本。
 const BIO_SERVER_VERSION = readPackageVersion(HERE)
 
-const runnableBuiltInProfiles = filterRunnableBuiltInProfiles(PROFILES, [HERE])
+let headlessPolicy: HeadlessPolicy
+try {
+  headlessPolicy = resolveHeadlessPolicy(process.env)
+} catch (error) {
+  console.error(`[bio-headless] ${error instanceof Error ? error.message : String(error)}`)
+  process.exit(1)
+}
+
+const builtInProfileCandidates = headlessPolicy.enabled
+  ? PROFILES.map(stripHeadlessExcludedPlugins)
+  : PROFILES
+const runnableBuiltInProfiles = filterRunnableBuiltInProfiles(builtInProfileCandidates, [HERE])
 const BUILTIN_PROFILE_IDS = new Set(runnableBuiltInProfiles.map((candidate) => candidate.id))
 let installedSuiteState = loadInstalledSuites({
   extraPluginRoots: [HERE],
@@ -1309,10 +1329,15 @@ let pluginOverrides: PluginOverrides = EMPTY_PLUGIN_OVERRIDES
  * 里的**基础**对象重新组合并过滤，不能在已过滤的 profile 上再删/加——被删掉的
  * manifest 拿不回来。
  */
-const startupProfile = applyOverrides(
-  withUserPlugins(profile),
-  disabledIdsForProfile(pluginOverrides, profile.id),
-).profile
+function prepareRuntimeProfile(base: BioProfile): BioProfile {
+  const filtered = applyOverrides(
+    withUserPlugins(base),
+    disabledIdsForProfile(pluginOverrides, base.id),
+  ).profile
+  return headlessPolicy.enabled ? stripHeadlessExcludedPlugins(filtered) : filtered
+}
+
+const startupProfile = prepareRuntimeProfile(profile)
 
 // ── 启动预检：当前 profile 需要 CAD 吗？ ─────────────────────
 //
@@ -1741,6 +1766,7 @@ const switchController = new ProfileSwitchController({
   store: activeProfileStore,
   getProfiles: allProfiles,
   resolveClientDir: (manifest) => {
+    if (headlessPolicy.enabled) return undefined
     try {
       const path = resolvePluginClient(manifest, HERE)
       return path === undefined ? undefined : dirname(path)
@@ -1766,8 +1792,7 @@ const switchController = new ProfileSwitchController({
   // 目标 profile 也要套用**它自己的**插件开关：从 cad-only 切回 struct 时，
   // struct 上次关掉的插件不能因为换了一次专业就复活。永远从 `PROFILES` 里的
   // 基础对象过滤，不能在已经过滤过的 active.profile 上再删/加。
-  resolveProfile: (base) =>
-    applyOverrides(withUserPlugins(base), disabledIdsForProfile(pluginOverrides, base.id)).profile,
+  resolveProfile: (base) => prepareRuntimeProfile(base),
   // 切换前预检：目标 profile 需要 CAD 时先校验 DRAFT_MODULE，失败直接 4xx。
   // 这里**在 dispose 之前**返回，控制器的状态机不会 publish null；成功时把
   // 解析到的路径写回 DRAFT_MODULE（别名场景），再交给 apply。
@@ -3203,10 +3228,10 @@ async function applyInstalledSuiteChange(
   if (changedId !== undefined && changedId === activeProfile.id) {
     const base = activeBaseProfile()
     if (base === undefined) return { reload: false, restartRequired: true }
-    const filtered = applyOverrides(base, disabledIdsForProfile(pluginOverrides, base.id))
+    const prepared = prepareRuntimeProfile(base)
     let reconfig
     try {
-      reconfig = await switchController.reconfigure(filtered.profile, { confirm: true })
+      reconfig = await switchController.reconfigure(prepared, { confirm: true })
     } finally {
       await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
     }
@@ -3365,19 +3390,49 @@ async function handleRequest(
     return
   }
 
-  // 本地变更接口的来源守卫：Host / Origin / Sec-Fetch-Site / Content-Type。
-  // 只对变更类 /api/* 生效；GET 与 curl（不带 Origin/Sec-Fetch）保持可用。
-  const localGuard = checkLocalMutationRequest({
-    method: request.method,
-    pathname: url.pathname,
-    headers: request.headers,
-  })
-  if (!localGuard.ok) {
-    json(response, localGuard.status, {
-      error: { code: localGuard.code, message: localGuard.message },
-    })
-    return
+  if (headlessPolicy.enabled) {
+    const blockedRoute = classifyHeadlessBlockedRoute(url.pathname)
+    if (blockedRoute !== null) {
+      json(response, blockedRoute.status, {
+        error: { code: blockedRoute.code, message: blockedRoute.message },
+      })
+      return
+    }
+    const auth = checkHeadlessBearerAuth(
+      { method: request.method, pathname: url.pathname, headers: request.headers },
+      headlessPolicy,
+    )
+    if (!auth.ok) {
+      response.setHeader('www-authenticate', 'Bearer realm="bio-headless"')
+      json(response, auth.status, {
+        error: { code: auth.code, message: auth.message },
+      })
+      return
+    }
   }
+
+  // 本地变更接口的来源守卫：Host / Origin / Sec-Fetch-Site / Content-Type。
+  // 只对回环绑定生效；headless 绑定非回环地址时已由上面的强制 Bearer Token 鉴权保护。
+  if (!headlessPolicy.enabled || isLoopbackBindHost(headlessPolicy.host)) {
+    const localGuard = checkLocalMutationRequest({
+      method: request.method,
+      pathname: url.pathname,
+      headers: request.headers,
+    })
+    if (!localGuard.ok) {
+      json(response, localGuard.status, {
+        error: { code: localGuard.code, message: localGuard.message },
+      })
+      return
+    }
+  }
+
+  const currentToolGatewayOptions = () => ({
+    allowAgentSolve: headlessPolicy.allowSolve || allowAgentSolveFromEnv(),
+    confirmPolicy: headlessPolicy.confirmPolicy,
+    headless: headlessPolicy.enabled,
+    pythonSandboxEnabled: headlessPolicy.enabled && currentPythonSandbox() !== undefined,
+  })
 
   try {
     // ── 健康检查与系统更新端点（供 CLI / 桌面端 / 设置页调用）────
@@ -3393,6 +3448,9 @@ async function handleRequest(
           profile: activeBaseProfile()?.id ?? null,
           derivation: defaultDerivationResultCache.stats,
           validation: currentStructAnalysis()?.validationCacheStats?.(),
+          ...(headlessPolicy.enabled
+            ? { headlessPolicy: publicHeadlessPolicySummary(headlessPolicy) }
+            : {}),
         }),
       )
       return
@@ -3580,6 +3638,16 @@ async function handleRequest(
         })
         return
       }
+      if (headlessPolicy.enabled && !headlessPolicy.allowProfileSwitch) {
+        json(response, 403, {
+          error: {
+            code: 'headless-profile-switch-disabled',
+            message:
+              '当前 Headless 实例已禁用运行时套件切换（--no-profile-switch / BIO_HEADLESS_ALLOW_PROFILE_SWITCH=0）。',
+          },
+        })
+        return
+      }
       const body = await readBody(request)
       let payload: unknown
       try {
@@ -3627,6 +3695,19 @@ async function handleRequest(
         })
       } finally {
         await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
+      }
+      if (headlessPolicy.enabled && result.status === 200 && isRecord(result.body)) {
+        const nextTools = listServerTools(
+          host.bio.tools.list(),
+          capabilities,
+          currentToolGatewayOptions(),
+        )
+        json(response, result.status, {
+          ...result.body,
+          toolCount: nextTools.length,
+          hint: '套件已切换，请重新调用 GET /api/tools 获取当前工作台可用工具表。',
+        })
+        return
       }
       json(response, result.status, result.body)
       return
@@ -4192,6 +4273,17 @@ async function handleRequest(
         })
         return
       }
+      if (headlessPolicy.enabled && !headlessPolicy.allowSuiteManage && action !== 'check-updates') {
+        json(response, 403, {
+          error: {
+            code: 'headless-suite-manage-disabled',
+            message:
+              `Headless 模式默认禁止通过 HTTP 执行${targetLabel}${action}操作；` +
+              '请使用 CLI（`bio suite install`）预装，或在受控环境下显式开启 `--allow-suite-manage`（BIO_HEADLESS_ALLOW_SUITE_MANAGE=1）。',
+          },
+        })
+        return
+      }
       const raw = await readBody(request)
       let payload: unknown
       try {
@@ -4385,9 +4477,11 @@ async function handleRequest(
         })
         return
       }
-      const tools = listServerTools(host.bio.tools.list(), capabilities, {
-        allowAgentSolve: allowAgentSolveFromEnv(),
-      })
+      const tools = listServerTools(
+        host.bio.tools.list(),
+        capabilities,
+        currentToolGatewayOptions(),
+      )
       json(response, 200, { ok: true, profile: profileId, tools })
       return
     }
@@ -4418,10 +4512,14 @@ async function handleRequest(
         return
       }
       // **每次调用都重新校验**：即使 GET 刚刚列过，也不能把"客户端看到过"当成授权。
-      const allowAgentSolve = allowAgentSolveFromEnv()
-      const resolved = resolveToolCall(payload, host.bio.tools.list(), capabilities, {
-        allowAgentSolve,
-      })
+      const gatewayOptions = currentToolGatewayOptions()
+      const allowAgentSolve = gatewayOptions.allowAgentSolve
+      const resolved = resolveToolCall(
+        payload,
+        host.bio.tools.list(),
+        capabilities,
+        gatewayOptions,
+      )
       if (!resolved.ok) {
         json(response, resolved.status, {
           error: {
@@ -4513,7 +4611,7 @@ async function handleRequest(
         return
       }
       const result = pythonSandboxStatusResponse(currentPythonSandbox(), {
-        aiEnabled: capabilities.ai,
+        aiEnabled: capabilities.ai || headlessPolicy.enabled,
         profileId,
       })
       json(response, result.status, result.body)
@@ -4567,7 +4665,7 @@ async function handleRequest(
         return
       }
       const result = pythonSandboxClearCacheResponse(currentPythonSandbox(), {
-        aiEnabled: capabilities.ai,
+        aiEnabled: capabilities.ai || headlessPolicy.enabled,
         profileId,
       })
       json(response, result.status, result.body)
@@ -4586,7 +4684,7 @@ async function handleRequest(
         return
       }
       const statusCheck = pythonSandboxStatusResponse(currentPythonSandbox(), {
-        aiEnabled: capabilities.ai,
+        aiEnabled: capabilities.ai || headlessPolicy.enabled,
         profileId,
       })
       if (statusCheck.status !== 200) {
@@ -11247,8 +11345,19 @@ const server = createServer(async (request, response) => {
   }
 })
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`BiO 最小 UI 已启动: http://127.0.0.1:${PORT}`)
+const listenHost = headlessPolicy.enabled ? headlessPolicy.host : '127.0.0.1'
+server.listen(PORT, listenHost, () => {
+  if (headlessPolicy.enabled) {
+    const publicPolicy = publicHeadlessPolicySummary(headlessPolicy)
+    console.log(
+      `BiO Headless HTTP 服务已启动: http://${listenHost}:${PORT} ` +
+        `(auth=${publicPolicy.authRequired ? 'bearer' : 'none'}, ` +
+        `allowSolve=${publicPolicy.allowSolve}, confirmPolicy=${publicPolicy.confirmPolicy}, ` +
+        `allowProfileSwitch=${publicPolicy.allowProfileSwitch}, allowSuiteManage=${publicPolicy.allowSuiteManage})`,
+    )
+  } else {
+    console.log(`BiO 最小 UI 已启动: http://127.0.0.1:${PORT}`)
+  }
   console.log(`求解结果目录: ${resolveResultsRoot(DATA_DIR)}`)
   // 启动时按配额清一次旧结果（每 guid 保留 N 个 inputHash、全局字节上限）。
   // 异步执行：GC 失败不该阻塞监听，也不该让服务起不来（失败在门面里 warning）。

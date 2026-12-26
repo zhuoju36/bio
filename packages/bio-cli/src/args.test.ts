@@ -58,9 +58,58 @@ test('非法端口与未知参数返回显式错误', () => {
   assert.equal(missingVal.ok, false)
 })
 
-test('帮助文本包含默认套件 modeling', () => {
+test('帮助文本包含默认套件 modeling 与 headless 选项', () => {
   const help = formatHelpText('0.1.0')
   assert.match(help, /modeling/)
   assert.match(help, /--no-open/)
   assert.match(help, /--no-auto-install/)
+  assert.match(help, /--headless/)
+  assert.match(help, /--confirm-policy/)
+})
+
+test('bio serve --headless：自动关闭打开浏览器，解析策略参数并校验非回环 Token', () => {
+  const local = parseCliArgs(['serve', '--headless', '--profile', 'struct', '--allow-solve'], {})
+  assert.equal(local.ok, true)
+  if (!local.ok) return
+  assert.equal(local.args.headless, true)
+  assert.equal(local.args.openBrowser, false, 'headless 必须始终禁止自动打开浏览器')
+  assert.equal(local.args.profile, 'struct')
+  assert.equal(local.args.host, '127.0.0.1')
+  assert.equal(local.args.allowSolve, true)
+  assert.equal(local.args.confirmPolicy, 'require')
+  assert.equal(local.args.allowProfileSwitch, true)
+  assert.equal(local.args.allowSuiteManage, false)
+
+  // 非回环 host 无 token 直接拒绝。
+  const missingToken = parseCliArgs(['serve', '--headless', '--host', '0.0.0.0'], {})
+  assert.equal(missingToken.ok, false)
+
+  // 完整策略参数覆盖。
+  const full = parseCliArgs(
+    [
+      'serve',
+      '--headless',
+      '--host=0.0.0.0',
+      '--token',
+      'my-secret',
+      '--workspace-root',
+      '/tmp/bio-ws',
+      '--confirm-policy=reversible-auto',
+      '--no-profile-switch',
+      '--allow-suite-manage',
+    ],
+    {},
+  )
+  assert.equal(full.ok, true)
+  if (!full.ok) return
+  assert.equal(full.args.host, '0.0.0.0')
+  assert.equal(full.args.token, 'my-secret')
+  assert.equal(full.args.workspaceRoot, '/tmp/bio-ws')
+  assert.equal(full.args.confirmPolicy, 'reversible-auto')
+  assert.equal(full.args.allowProfileSwitch, false)
+  assert.equal(full.args.allowSuiteManage, true)
+
+  // 非法 confirm-policy 报错。
+  const badPolicy = parseCliArgs(['--headless', '--confirm-policy', 'invalid'], {})
+  assert.equal(badPolicy.ok, false)
 })

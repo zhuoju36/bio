@@ -47,6 +47,10 @@ import type {
 import { AI_SOLVE_BLOCKED_REASON, isAiSolveTool } from '@building-in-one/bio-core'
 
 import type { ProfileCapabilities } from './profile-switch.ts'
+import {
+  HEADLESS_VIEWPORT_ONLY_NAMESPACES,
+  type HeadlessConfirmPolicy,
+} from './headless.ts'
 
 /**
  * 命名空间 → 提供它的 profile 能力。
@@ -68,7 +72,11 @@ const NAMESPACE_CAPABILITY: Readonly<Record<string, keyof ProfileCapabilities>> 
   steel: 'structAnalysis',
   // 混凝土设计工具（P327）：同属 structAnalysis 能力。
   concrete: 'structAnalysis',
-  // Python 沙箱只读计算工具（M1）：随 AI 能力开关暴露。
+  // 铝合金 / 木结构设计工具（ADR-0078 M1 补齐登记）：同属 structAnalysis 能力。
+  aluminum: 'structAnalysis',
+  timber: 'structAnalysis',
+  // Python 沙箱只读计算工具（M1）：交互模式随 AI 能力开关暴露，headless 模式可经
+  // `ToolGatewayOptions.pythonSandboxEnabled` 独立开启（与内置 AI 助手解耦）。
   python: 'ai',
 }
 
@@ -106,6 +114,20 @@ export interface ToolGatewayOptions {
    * 缺省 false，保持"求解只由用户触发"。
    */
   readonly allowAgentSolve?: boolean
+  /**
+   * 变更确认策略（ADR-0078）。缺省 `'require'`，保持交互模式契约不变：
+   *  - `require`：`reversible` 与 `irreversible` 均要求请求体顶层 `confirmed: true`；
+   *  - `reversible-auto`：内存可逆修改自动放行，写盘 `irreversible` 仍需 `confirmed: true`；
+   *  - `all-auto`：全部放行（仅限受控沙箱）。
+   */
+  readonly confirmPolicy?: HeadlessConfirmPolicy
+  /** 是否运行在 headless 模式（对依赖浏览器视口的工具命名空间显式拒绝）。 */
+  readonly headless?: boolean
+  /**
+   * Python 沙箱是否独立可用（ADR-0078：headless 剥离 `bio-plugin-ai` 后
+   * `capabilities.ai` 为 false，由该标记让外部 Agent 仍可调用 `python.*`）。
+   */
+  readonly pythonSandboxEnabled?: boolean
 }
 
 /** `/api/tools` 返回的一条服务端工具。 */
@@ -139,10 +161,18 @@ export function toolOwner(name: string): string {
 export function toolAvailableInProfile(
   tool: ToolDescriptor,
   capabilities: ProfileCapabilities,
+  options: ToolGatewayOptions = {},
 ): boolean {
   if (tool.execution !== 'server') return false
-  const capability = NAMESPACE_CAPABILITY[toolNamespace(tool.name)]
+  const namespace = toolNamespace(tool.name)
+  if (options.headless === true && HEADLESS_VIEWPORT_ONLY_NAMESPACES.has(namespace)) {
+    return false
+  }
+  const capability = NAMESPACE_CAPABILITY[namespace]
   if (capability === undefined) return false
+  if (namespace === 'python' && options.pythonSandboxEnabled === true) {
+    return true
+  }
   return capabilities[capability] === true
 }
 
@@ -153,7 +183,7 @@ export function listServerTools(
   options: ToolGatewayOptions = {},
 ): readonly ServerToolInfo[] {
   return tools
-    .filter((tool) => toolAvailableInProfile(tool, capabilities))
+    .filter((tool) => toolAvailableInProfile(tool, capabilities, options))
     // 求解工具从 AI 工具表里**删除**：模型看不到，就不会在 schema 层面被
     // 引导去“先跑一遍”。策略层与 resolveToolCall 仍会按真实名兜底。
     .filter((tool) => options.allowAgentSolve === true || !solveToolBlocked(tool.name))
@@ -230,6 +260,19 @@ export function resolveToolCall(
     }
   }
   const toolName = name.trim()
+  const requestedNamespace = toolNamespace(toolName)
+
+  if (options.headless === true && HEADLESS_VIEWPORT_ONLY_NAMESPACES.has(requestedNamespace)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'tool-requires-viewport',
+      message:
+        `工具 ${toolName}（命名空间 ${requestedNamespace}）依赖浏览器 3D 视口或前端环境，` +
+        '在 Headless 服务端模式下不可用。',
+      field: 'name',
+    }
+  }
 
   const tool = tools.find((candidate) => candidate.name === toolName)
   if (tool === undefined) {
@@ -256,10 +299,12 @@ export function resolveToolCall(
     return {
       ok: false,
       status: 403,
-      code: 'tool-client-only',
+      code: options.headless === true ? 'tool-requires-viewport' : 'tool-client-only',
       message:
-        `工具 ${toolName} 在客户端执行（浏览器注册表），不经过服务端网关；` +
-        '请由 AI 客户端直接调用它。',
+        options.headless === true
+          ? `工具 ${toolName} 需要在浏览器客户端执行，在 Headless 服务端模式下不可用。`
+          : `工具 ${toolName} 在客户端执行（浏览器注册表），不经过服务端网关；` +
+            '请由 AI 客户端直接调用它。',
       field: 'name',
     }
   }
@@ -275,7 +320,7 @@ export function resolveToolCall(
       field: 'name',
     }
   }
-  if (!toolAvailableInProfile(tool, capabilities)) {
+  if (!toolAvailableInProfile(tool, capabilities, options)) {
     return {
       ok: false,
       status: 403,
@@ -284,11 +329,15 @@ export function resolveToolCall(
       field: 'name',
     }
   }
+  const confirmPolicy = options.confirmPolicy ?? 'require'
+  const explicitConfirmed = payload['confirmed'] === true
+  let effectiveConfirmed = explicitConfirmed
   if (tool.impact === 'irreversible') {
     // 不可逆操作与可逆操作共用同一道确认闸门，错误码也一致：客户端只需要认
     // 一个 `tool-confirmation-required` 就能触发"二次确认"，不必按影响面分叉。
-    const confirmed = payload['confirmed'] === true
-    if (!confirmed) {
+    if (confirmPolicy === 'all-auto') {
+      effectiveConfirmed = true
+    } else if (!explicitConfirmed) {
       return {
         ok: false,
         status: 403,
@@ -300,19 +349,21 @@ export function resolveToolCall(
       }
     }
   }
-  // 可逆操作同样必须由**用户确认过**：确认标志来自请求体顶层（不是 arguments），
-  // 只认字面量 true。模型把 "confirmed": true 写进 arguments 不算——那正是
-  // ADR-0016 §二 要求"确认不能由模型自理"的落点。
-  const confirmed = payload['confirmed'] === true
-  if (tool.impact === 'reversible' && !confirmed) {
-    return {
-      ok: false,
-      status: 403,
-      code: 'tool-confirmation-required',
-      message:
-        `工具 ${toolName} 会修改当前模型（可撤销）：需要用户确认后重试，` +
-        '并在请求体顶层带上 "confirmed": true（不要放进 arguments）。',
-      field: 'confirmed',
+  // 可逆操作同样必须由**用户确认过**（除非 headless 策略显式设为 reversible-auto / all-auto）：
+  // 确认标志来自请求体顶层（不是 arguments），只认字面量 true。
+  if (tool.impact === 'reversible') {
+    if (confirmPolicy === 'reversible-auto' || confirmPolicy === 'all-auto') {
+      effectiveConfirmed = true
+    } else if (!explicitConfirmed) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'tool-confirmation-required',
+        message:
+          `工具 ${toolName} 会修改当前模型（可撤销）：需要用户确认后重试，` +
+          '并在请求体顶层带上 "confirmed": true（不要放进 arguments）。',
+        field: 'confirmed',
+      }
     }
   }
 
@@ -332,9 +383,8 @@ export function resolveToolCall(
     name: toolName,
     args: rawArgs ?? {},
     tool,
-    // 只读工具的确认恒为 false（请求体写了也不影响）；变更类走到这里已经校验过
-    // 顶层 confirmed === true，原样交给执行层作为审计事实。
-    confirmed: tool.impact === 'read' ? false : confirmed,
+    // 只读工具的确认恒为 false；变更类在策略放行或顶层 confirmed === true 后为 true。
+    confirmed: tool.impact === 'read' ? false : effectiveConfirmed,
   }
 }
 

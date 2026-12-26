@@ -122,8 +122,13 @@ async function main(): Promise<void> {
 
   const dataDir = resolve(args.dataDir ?? resolveDefaultDataDir())
   mkdirSync(dataDir, { recursive: true })
+  const workspaceRoot = args.workspaceRoot ? resolve(args.workspaceRoot) : undefined
+  if (workspaceRoot) {
+    mkdirSync(workspaceRoot, { recursive: true })
+  }
 
-  const baseUrl = `http://127.0.0.1:${args.port}`
+  const displayHost = args.headless ? args.host : '127.0.0.1'
+  const baseUrl = `http://${displayHost}:${args.port}`
   let openedOnce = false
   let shuttingDown = false
   let currentChild: ReturnType<typeof spawn> | undefined
@@ -146,10 +151,24 @@ async function main(): Promise<void> {
       PORT: String(args.port),
       BIO_DATA_DIR: dataDir,
       DATA_DIR: dataDir,
+      ...(workspaceRoot ? { BIO_LOCAL_FILE_ROOTS: workspaceRoot } : {}),
+      ...(args.allowSolve ? { BIO_ALLOW_AGENT_SOLVE: '1' } : {}),
+      ...(args.headless
+        ? {
+            BIO_HEADLESS: '1',
+            BIO_HEADLESS_HOST: args.host,
+            BIO_HEADLESS_CONFIRM_POLICY: args.confirmPolicy,
+            BIO_HEADLESS_ALLOW_PROFILE_SWITCH: args.allowProfileSwitch ? '1' : '0',
+            BIO_HEADLESS_ALLOW_SUITE_MANAGE: args.allowSuiteManage ? '1' : '0',
+            ...(args.token ? { BIO_HEADLESS_TOKEN: args.token } : {}),
+          }
+        : {}),
     }
 
     console.log(
-      `[bio] 启动 BiO v${version}（套件：${args.profile}，地址：${baseUrl}，数据目录：${dataDir}）`,
+      args.headless
+        ? `[bio] 启动 BiO Headless v${version}（套件：${args.profile}，地址：${baseUrl}，数据目录：${dataDir}）`
+        : `[bio] 启动 BiO v${version}（套件：${args.profile}，地址：${baseUrl}，数据目录：${dataDir}）`,
     )
 
     const child = spawn(process.execPath, [serverEntry], {

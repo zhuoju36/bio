@@ -26,6 +26,7 @@
 import type { ValidationCacheStats } from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { DerivationResultCacheStats } from './derivation-cache.ts'
+import type { PublicHeadlessPolicy } from './headless.ts'
 
 /** 单级校验缓存的零统计（未装配工作台时使用）。 */
 const ZERO_VALIDATION_TIER = {
@@ -57,6 +58,10 @@ export interface HealthResponse {
   readonly profile: string | null
   /** 进程内派生 / 校验缓存计数（新增字段；老客户端可忽略）。 */
   readonly caches: HealthCaches
+  /** 无头模式标记（仅在 `BIO_HEADLESS=1` 时返回，保持交互模式输出不变）。 */
+  readonly headless?: true
+  /** 无头模式脱敏策略摘要（仅在 `BIO_HEADLESS=1` 时返回，不含 token）。 */
+  readonly headlessPolicy?: PublicHeadlessPolicy
 }
 
 /** 构造健康响应所需的输入（全部由 server.ts 现取）。 */
@@ -69,6 +74,8 @@ export interface HealthInputs {
   readonly derivation: DerivationResultCacheStats
   /** 工作台校验统计；未装配结构工作台时缺省（按零统计返回）。 */
   readonly validation?: ValidationCacheStats | undefined
+  /** 无头模式脱敏策略（仅 headless 模式传入）。 */
+  readonly headlessPolicy?: PublicHeadlessPolicy | undefined
 }
 
 /**
@@ -86,5 +93,8 @@ export function buildHealthResponse(input: HealthInputs): HealthResponse {
       derivation: input.derivation,
       validation: input.validation ?? EMPTY_VALIDATION_CACHE_STATS,
     },
+    ...(input.headlessPolicy !== undefined
+      ? { headless: true as const, headlessPolicy: input.headlessPolicy }
+      : {}),
   }
 }
