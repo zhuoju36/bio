@@ -111,6 +111,7 @@ import { createResultPersistence } from './src/result-persistence.ts'
 import { resolveResultQuota, resolveResultsRoot } from './src/result-store.ts'
 import { defaultDerivationResultCache } from './src/derivation-cache.ts'
 import { buildHealthResponse } from './src/health.ts'
+import { buildOpenApiDocument } from './src/openapi.ts'
 import { createRequestActivityTracker } from './src/request-activity.ts'
 import { listWorkspaces } from './src/model.ts'
 import {
@@ -4483,6 +4484,44 @@ async function handleRequest(
         currentToolGatewayOptions(),
       )
       json(response, 200, { ok: true, profile: profileId, tools })
+      return
+    }
+
+    if (url.pathname === '/api/openapi.json') {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/openapi.json 只接受 GET。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const activeProfile = switchController.active?.active.profile
+      const tools = listServerTools(
+        host.bio.tools.list(),
+        capabilities,
+        currentToolGatewayOptions(),
+      )
+      const serverUrl = `${url.protocol}//${url.host}`
+      const doc = buildOpenApiDocument({
+        version: BIO_SERVER_VERSION,
+        serverUrl,
+        profile: {
+          id: activeProfile?.id ?? profileId,
+          name: activeProfile?.name ?? profileId,
+          ...(activeProfile?.description === undefined
+            ? {}
+            : { description: activeProfile.description }),
+        },
+        capabilities,
+        tools,
+        ...(headlessPolicy.enabled
+          ? { headlessPolicy: publicHeadlessPolicySummary(headlessPolicy) }
+          : {}),
+      })
+      json(response, 200, doc)
       return
     }
 

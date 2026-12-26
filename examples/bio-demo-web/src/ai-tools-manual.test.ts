@@ -133,3 +133,30 @@ test('每个已注册工具在 index 里都有手册归属（不出现“待补�
   const rows = index.split('\n').filter((line) => line.startsWith('| `'))
   assert.equal(rows.length, 343, `工具表应有 343 行，实际 ${rows.length}`)
 })
+
+test('--emit-skills：自动生成 skills/bio-headless 与 skills/bio-struct 且 --check 拦截漂移（ADR-0078 M2）', () => {
+  const docsDir = tempManuals()
+  const skillsDir = mkdtempSync(join(tmpdir(), 'bio-skills-emit-'))
+  try {
+    const gen = runScript(['--emit-skills', '--docs-dir', docsDir, '--skills-dir', skillsDir])
+    assert.equal(gen.status, 0, gen.output)
+    assert.match(gen.stdout, /7 个 Skill 文件/)
+    assert.equal(existsSync(join(skillsDir, 'bio-headless', 'SKILL.md')), true)
+    assert.equal(existsSync(join(skillsDir, 'bio-headless', 'scripts', 'bio_call.py')), true)
+    assert.equal(existsSync(join(skillsDir, 'bio-struct', 'SKILL.md')), true)
+    assert.equal(existsSync(join(skillsDir, 'bio-struct', 'references', 'topics-index.md')), true)
+
+    const checked = runScript(['--check', '--emit-skills', '--docs-dir', docsDir, '--skills-dir', skillsDir])
+    assert.equal(checked.status, 0, checked.output)
+
+    // 手改任一 Skill 文件 → 必须被 --check 拦截。
+    const skillEntry = join(skillsDir, 'bio-headless', 'SKILL.md')
+    writeFileSync(skillEntry, `${readFileSync(skillEntry, 'utf8')}\n手改一行\n`, 'utf8')
+    const drifted = runScript(['--check', '--emit-skills', '--docs-dir', docsDir, '--skills-dir', skillsDir])
+    assert.equal(drifted.status, 1, 'Skill 文件漂移必须失败')
+    assert.match(drifted.output, /skills\/bio-headless\/SKILL\.md 与生成结果不一致（漂移）/)
+  } finally {
+    rmSync(docsDir, { recursive: true, force: true })
+    rmSync(skillsDir, { recursive: true, force: true })
+  }
+})

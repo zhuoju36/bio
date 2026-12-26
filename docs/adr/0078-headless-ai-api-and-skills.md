@@ -1,6 +1,6 @@
 # ADR-0078：无头（Headless）服务端模式——原生 HTTP AI API（OpenAPI）与 Skills 体系
 
-- **状态**：实施中（M1 落地中；M2 OpenAPI + Skills、M3 `bio-server` 抽离按期推进）
+- **状态**：实施中（M1 & M2 已落地；M3 `bio-server` 抽离与多会话按期推进）
 - **日期**：2026-12-23（2026-12-26 评审修订：聚焦原生 HTTP 无头服务，暂不做 MCP；明确支持动态套件切换、并剔除内置 AI 助手避免递归调用）
 - **影响**：`bio-cli`、`examples/bio-demo-web`（新增 `src/headless.ts`、改造 `src/tool-gateway.ts` / `src/health.ts` / `server.ts`）、`scripts/gen-ai-tools-manual.mjs`、新增 `skills/` 自动生成产物（M2）及 `packages/bio-server`（M3）。**不改变文档格式版本 `v9`，不影响既有桌面版与浏览器交互模式的安全边界。**
 - **关联**：[ADR-0012](0012-discipline-profiles.md)（Profile 装配）、[ADR-0014](0014-loader-as-runtime-engine.md)（Cordis 运行时）、[ADR-0016](0016-llm-as-caller.md)（LLM 是一等调用方）、[ADR-0034](0034-solve-worker.md)（求解 Worker 隔离）、[ADR-0071](0071-modular-suite-installation-and-dynamic-profiles.md)（按需套件安装与动态 Profile）、[ADR-0080](0080-femrs-native-default-and-optional-wasm.md)（原生 `femrs` Sidecar 默认分发）

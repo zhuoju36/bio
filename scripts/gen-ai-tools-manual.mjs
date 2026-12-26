@@ -32,12 +32,13 @@
  *   node scripts/gen-ai-tools-manual.mjs --check --docs-dir /tmp/xxx   # 测试用
  */
 
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const DEFAULT_DOCS_DIR = join(ROOT, 'docs', 'ai-tools')
+export const DEFAULT_SKILLS_DIR = join(ROOT, 'skills')
 
 /**
  * 必需主题（任务书口径）。缺一篇就是手册覆盖不全，检查失败。
@@ -184,75 +185,102 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
   ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
+  const tagExecution = (list, execution) =>
+    list.map((tool) => ({
+      name: tool.name,
+      impact: tool.impact,
+      description: tool.description,
+      execution: tool.execution ?? execution,
+    }))
   const tools = [
-    ...structToolsModule.structTools({ analysis: noAnalysis }),
-    ...editModule.structEditTools({ analysis: noAnalysis, session: noSession }),
-    ...definitionsModule.structDefinitionTools({ analysis: noAnalysis, session: noSession }),
-    ...groupsModule.structGroupStageTools({ analysis: noAnalysis, session: noSession }),
-    ...projectModule.structProjectTools({
-      analysis: noAnalysis,
-      session: noSession,
-      projects: () => ({}),
-      roots: () => undefined,
-    }),
-    ...sessionModule.structSessionTools({
-      analysis: noAnalysis,
-      session: noSession,
-      setLock: () => false,
-      clearResults: async () => ({ ok: true, cleared: 0 }),
-      isSolving: () => false,
-    }),
-    ...helpModule.helpTools({ docsDir }),
+    ...tagExecution(structToolsModule.structTools({ analysis: noAnalysis }), 'server'),
+    ...tagExecution(editModule.structEditTools({ analysis: noAnalysis, session: noSession }), 'server'),
+    ...tagExecution(definitionsModule.structDefinitionTools({ analysis: noAnalysis, session: noSession }), 'server'),
+    ...tagExecution(groupsModule.structGroupStageTools({ analysis: noAnalysis, session: noSession }), 'server'),
+    ...tagExecution(
+      projectModule.structProjectTools({
+        analysis: noAnalysis,
+        session: noSession,
+        projects: () => ({}),
+        roots: () => undefined,
+      }),
+      'server',
+    ),
+    ...tagExecution(
+      sessionModule.structSessionTools({
+        analysis: noAnalysis,
+        session: noSession,
+        setLock: () => false,
+        clearResults: async () => ({ ok: true, cleared: 0 }),
+        isSolving: () => false,
+      }),
+      'server',
+    ),
+    ...tagExecution(helpModule.helpTools({ docsDir }), 'server'),
     // 客户端工具工厂的 execute 不会在这里被调用；空 options 只影响工具表本身，
     // 不影响 name/impact/description（手册校验只读这三个字段）。
-    ...cadModule.createCadClientTools({}),
+    ...tagExecution(cadModule.createCadClientTools({}), 'client'),
     // 二维：`cadClientTools({})` 的 execute 不会被调用（只读 name/impact/description）。
-    ...cad2dModule.cadClientTools({}),
-    ...steelToolsModule.steelTools({ service: {} }),
-    ...concreteToolsModule.concreteTools({ service: {} }),
-    ...aluminumToolsModule.aluminumTools({ service: {} }),
-    ...timberToolsModule.timberTools({ service: {} }),
+    ...tagExecution(cad2dModule.cadClientTools({}), 'client'),
+    ...tagExecution(steelToolsModule.steelTools({ service: {} }), 'server'),
+    ...tagExecution(concreteToolsModule.concreteTools({ service: {} }), 'server'),
+    ...tagExecution(aluminumToolsModule.aluminumTools({ service: {} }), 'server'),
+    ...tagExecution(timberToolsModule.timberTools({ service: {} }), 'server'),
     // 日照（ADR-0064 M3）：handler 不会被执行——这里只读 name/impact/description。
     // 工厂要求 viewer-state 实例，给一个"只实现 get()"的替身即可（不会被读）。
-    ...sunlightModule.createSunlightClientTools({ state: { get: () => ({}) } }),
+    ...tagExecution(sunlightModule.createSunlightClientTools({ state: { get: () => ({}) } }), 'client'),
     // 场地（ADR-0065 M2）：handler 不执行；假 session/state/viewport 只满足工厂前置。
-    ...siteModule.createSiteClientTools({
-      session: { get: () => null, readContext: async () => ({ ok: false }) },
-      state: { get: () => ({}), set: () => false },
-      viewport: null,
-    }),
+    ...tagExecution(
+      siteModule.createSiteClientTools({
+        session: { get: () => null, readContext: async () => ({ ok: false }) },
+        state: { get: () => ({}), set: () => false },
+        viewport: null,
+      }),
+      'client',
+    ),
     // 指标（ADR-0067 M2）：handler 不执行；假 live/快照存储只满足工厂前置。
-    ...metricsModule.createMetricsClientTools({
-      live: { getState: () => ({ status: 'idle', result: null, reason: null }), recompute: () => ({ status: 'idle', result: null, reason: null }) },
-      snapshots: {
-        max: 10,
-        list: () => [],
-        get: () => null,
-        save: () => ({ ok: false, reason: '手册生成时不会真的保存快照。' }),
-      },
-    }),
+    ...tagExecution(
+      metricsModule.createMetricsClientTools({
+        live: { getState: () => ({ status: 'idle', result: null, reason: null }), recompute: () => ({ status: 'idle', result: null, reason: null }) },
+        snapshots: {
+          max: 10,
+          list: () => [],
+          get: () => null,
+          save: () => ({ ok: false, reason: '手册生成时不会真的保存快照。' }),
+        },
+      }),
+      'client',
+    ),
     // 体块（ADR-0066 M2）：handler 不执行；假 store 只满足工厂的 `get` 前置。
-    ...archMassModule.createArchMassClientTools({
-      store: { get: () => null, readDocStore: async () => ({ ok: false }) },
-      viewport: null,
-    }),
-    // 轴线（ADR-0070 M3）：handler 不执行；假 store 只满足工厂前置。
-    ...structAxesModule.createAxesAiTools({
-      store: { workspaceId: 'manual', document: {}, refreshDocument: async () => {} },
-    }),
-    // 选择集：handler 不执行；假 store 只满足工厂前置。
-    ...structSelectionModule.createSelectionAiTools({
-      store: { selectedMembers: [], selectedNodes: [], selectedLink: null, selectedAxisIds: [] },
-    }),
-    // BIM 查看（ADR-0058 M3）：handler 不执行；假 store 只满足 `getState` 前置。
-    ...bimToolsModule.createBimClientTools({
-      store: { getState: () => ({ links: [] }) },
-    }),
-  ].map((tool) => ({
-    name: tool.name,
-    impact: tool.impact,
-    description: tool.description,
-  }))
+    ...tagExecution(
+      archMassModule.createArchMassClientTools({
+        store: { get: () => null, readDocStore: async () => ({ ok: false }) },
+        viewport: null,
+      }),
+      'client',
+    ),
+    // 轴线（ADR-0070 M3）：客户端工具表（handler 不执行，只读 name/impact/description）。
+    ...tagExecution(
+      structAxesModule.createAxesAiTools({
+        store: { workspaceId: 'manual', document: {}, refreshDocument: async () => {} },
+      }),
+      'client',
+    ),
+    // 选择集：客户端工具表（handler 不执行，只读 name/impact/description）。
+    ...tagExecution(
+      structSelectionModule.createSelectionAiTools({
+        store: { selectedMembers: [], selectedNodes: [], selectedLink: null, selectedAxisIds: [] },
+      }),
+      'client',
+    ),
+    // BIM 查看（ADR-0058 M3）：客户端只读工具表（handler 不执行；假 store 只满足 `getState` 前置）。
+    ...tagExecution(
+      bimToolsModule.createBimClientTools({
+        store: { getState: () => ({ links: [] }) },
+      }),
+      'client',
+    ),
+  ]
   // 二维/三维 CAD 是并列 profile，同名的两条是同一能力的两种实现；
   // 手册按名字覆盖一次即可，因此这里按名字去重（同 profile 内的重名仍由
   // 注册表自己拦，不归本脚本管）。
@@ -459,15 +487,381 @@ function cell(text) {
   return String(text).replace(/\|/g, '\\|').replace(/\n/g, ' ')
 }
 
+/* ────────────────────────────── Skills 生成（ADR-0078 M2） ────────────────────────────── */
+
+const HEADLESS_STRUCT_NAMESPACES = new Set([
+  'struct',
+  'help',
+  'steel',
+  'concrete',
+  'aluminum',
+  'timber',
+])
+
+const STRUCT_SKILL_TOPIC_GROUPS = {
+  workflow: {
+    title: 'BiO 结构无头工作流与排错参考',
+    topics: ['overview', 'modeling-workflow', 'errors-troubleshooting'],
+  },
+  modeling: {
+    title: 'BiO 结构建模、荷载、支座、阶段与导入导出参考',
+    topics: [
+      'members-sections-materials',
+      'loads-cases-combinations',
+      'supports-links-rigidlinks',
+      'groups-stages',
+      'import-export',
+    ],
+  },
+  'analysis-design': {
+    title: 'BiO 结构分析结果与钢/混/铝/木规范设计参考',
+    topics: [
+      'analysis-results',
+      'steel-design',
+      'concrete-design',
+      'aluminum-design',
+      'timber-design',
+    ],
+  },
+}
+
+function namespaceOfTool(name) {
+  const idx = name.indexOf('.')
+  return idx > 0 ? name.slice(0, idx) : ''
+}
+
+function filterHeadlessStructTools(tools) {
+  return tools.filter((tool) => {
+    if (tool.execution === 'client') return false
+    return HEADLESS_STRUCT_NAMESPACES.has(namespaceOfTool(tool.name))
+  })
+}
+
+function renderTopicBundle(title, topicIds, topicById) {
+  const lines = [
+    `# ${title}（自动生成，请勿手改）`,
+    '',
+    `> 由 \`scripts/gen-ai-tools-manual.mjs --emit-skills\` 从 \`docs/ai-tools/{${topicIds.join(',')}}.md\` 合并生成。`,
+    '> 修改领域说明请直接编辑 `docs/ai-tools/*.md` 后运行 `pnpm docs:ai-tools`。',
+    '',
+  ]
+  for (const id of topicIds) {
+    const topic = topicById.get(id)
+    if (!topic) continue
+    lines.push('---', '', `<!-- source: docs/ai-tools/${id}.md -->`, '', topic.raw.trim(), '')
+  }
+  return `${lines.join('\n').trimEnd()}\n`
+}
+
+function renderHeadlessSkillMd(structToolCount) {
+  return [
+    '---',
+    'name: bio-headless',
+    'description: Use BiO (Building in One) in native HTTP headless mode without UI or built-in AI assistant — start the server, authenticate, dynamically switch discipline suites/profiles, inspect OpenAPI/tools, and invoke server tools safely.',
+    '---',
+    '',
+    '# BiO Headless HTTP API（自动生成，请勿手改）',
+    '',
+    '> 由 `scripts/gen-ai-tools-manual.mjs --emit-skills` 生成（ADR-0078）。',
+    '> Headless 模式仅暴露纯服务端 HTTP API，**不托管前端静态页面（`/` → 404）**，也**不装载内置 AI 助手（`/api/ai/*` → 404）**，避免外部 Agent 嵌套/递归调用。',
+    '',
+    '## 1. 启动无头服务端',
+    '',
+    '```bash',
+    '# 本机回环启动（默认 127.0.0.1:5199，允许动态切换已装套件、允许求解、内存修改自动放行）',
+    'bio serve --headless --profile struct --allow-solve --confirm-policy reversible-auto',
+    '',
+    '# 绑定非回环地址（如容器/局域网）时必须配置 Bearer Token',
+    'bio serve --headless --host 0.0.0.0 --port 5199 --token "$BIO_HEADLESS_TOKEN" --workspace-root /workspace',
+    '```',
+    '',
+    '常用启动策略开关：',
+    '- `--allow-solve`（`BIO_ALLOW_AGENT_SOLVE=1`）：放行 `struct.run` / `struct.run_staged` 经正式求解后端执行（默认关闭，返回 403）。',
+    '- `--confirm-policy require|reversible-auto|all-auto`：变更确认策略（默认 `require`；`reversible-auto` 自动放行内存建模，写盘仍需顶层 `confirmed: true`）。',
+    '- `--no-profile-switch`：禁止运行时 `POST /api/profile/switch`（默认允许在已安装套件间动态切换）。',
+    '- `--allow-suite-manage`：允许 HTTP 触发 `POST /api/suites/{install,update,remove}`（默认关闭，建议先用 `bio suite install` 预装）。',
+    '',
+    '## 2. 核心 HTTP 接口',
+    '',
+    '| 接口 | 说明 |',
+    '| --- | --- |',
+    '| `GET /api/health` | 探活与脱敏策略自省（无需 Token，返回 `headless: true` 与 `headlessPolicy`） |',
+    '| `GET /api/profile` | 查询当前激活的 profile、已装配插件与 `capabilities` |',
+    '| `GET /api/suites` | 列出内置与已安装套件（可切换目标） |',
+    '| `POST /api/profile/switch` | 动态切换套件 `{"profileId":"struct","confirm":true}`；响应带新 `toolCount`，切换后必须重拉 `/api/tools` |',
+    '| `GET /api/tools` | 获取当前激活 profile 暴露的服务端工具清单 |',
+    '| `GET /api/openapi.json` | 获取当前激活 profile 的 OpenAPI 3.1.0 Schema（切换套件后实时更新） |',
+    '| `POST /api/tools/call` | 执行服务端工具：`{"name":"...","arguments":{},"confirmed":true}` |',
+    '',
+    '## 3. 调用约定与错误处理',
+    '',
+    '- 启用了 `--token` 时，除 `GET /api/health` 外所有 `/api/*` 请求均需携带请求头 `Authorization: Bearer <token>`。',
+    '- **领域失败返回 HTTP 200 `{ ok: false, error: { code: "tool-failed", message, issues } }`**，请读取 `issues` 自修正参数重试。',
+    '- **权限/边界拒绝返回 4xx**：`401 headless-unauthorized`、`403 tool-confirmation-required`（需顶层 `confirmed: true`，不能放进 `arguments`）、`403 tool-solve-user-only`、`403 tool-requires-viewport`（依赖浏览器的视口工具在 headless 不可用）、`404 headless-ai-disabled` / `headless-ui-disabled`。',
+    '',
+    '## 4. 零依赖辅助脚本（`scripts/bio_call.py`）',
+    '',
+    '```bash',
+    'export BIO_URL=http://127.0.0.1:5199',
+    'export BIO_HEADLESS_TOKEN=your-secret   # 未设 token 时可省略',
+    'python3 skills/bio-headless/scripts/bio_call.py health',
+    'python3 skills/bio-headless/scripts/bio_call.py switch struct --confirm',
+    'python3 skills/bio-headless/scripts/bio_call.py tools',
+    'python3 skills/bio-headless/scripts/bio_call.py call struct.validate "{}"',
+    '```',
+    '',
+    '## 5. 专业领域 Skill 索引',
+    '',
+    `- **结构工程（${structToolCount} 个无头服务端工具）**：见 [\`../bio-struct/SKILL.md\`](../bio-struct/SKILL.md)（按需读取 \`references/\`，不要一次性注入全部工具）。`,
+    '',
+  ].join('\n')
+}
+
+function renderBioCallPy() {
+  return [
+    '#!/usr/bin/env python3',
+    '"""Zero-dependency HTTP helper for BiO Headless mode (ADR-0078)."""',
+    '',
+    'import json',
+    'import os',
+    'import sys',
+    'import urllib.error',
+    'import urllib.request',
+    '',
+    'BASE_URL = os.environ.get("BIO_URL", "http://127.0.0.1:5199").rstrip("/")',
+    'TOKEN = os.environ.get("BIO_HEADLESS_TOKEN", "").strip()',
+    '',
+    '',
+    'def request(method: str, path: str, body=None):',
+    '    headers = {"Accept": "application/json"}',
+    '    if TOKEN:',
+    '        headers["Authorization"] = f"Bearer {TOKEN}"',
+    '    data = None',
+    '    if body is not None:',
+    '        data = json.dumps(body).encode("utf-8")',
+    '        headers["Content-Type"] = "application/json"',
+    '    req = urllib.request.Request(f"{BASE_URL}{path}", data=data, headers=headers, method=method)',
+    '    try:',
+    '        with urllib.request.urlopen(req, timeout=300) as resp:',
+    '            payload = json.loads(resp.read().decode("utf-8"))',
+    '            return resp.status, payload',
+    '    except urllib.error.HTTPError as exc:',
+    '        raw = exc.read().decode("utf-8", errors="replace")',
+    '        try:',
+    '            payload = json.loads(raw)',
+    '        except Exception:',
+    '            payload = {"error": {"code": f"http-{exc.code}", "message": raw}}',
+    '        return exc.code, payload',
+    '',
+    '',
+    'def usage() -> int:',
+    '    print(',
+    '        "Usage:\\n"',
+    '        "  bio_call.py health\\n"',
+    '        "  bio_call.py profile\\n"',
+    '        "  bio_call.py suites\\n"',
+    '        "  bio_call.py switch <profileId> [--confirm]\\n"',
+    '        "  bio_call.py tools [--owner <namespace>]\\n"',
+    '        "  bio_call.py openapi\\n"',
+    '        "  bio_call.py call <toolName> [jsonArgs] [--confirm]",',
+    '        file=sys.stderr,',
+    '    )',
+    '    return 2',
+    '',
+    '',
+    'def main(argv: list[str]) -> int:',
+    '    if not argv or argv[0] in ("-h", "--help"):',
+    '        return usage()',
+    '    cmd = argv[0]',
+    '    rest = argv[1:]',
+    '    if cmd == "health":',
+    '        status, body = request("GET", "/api/health")',
+    '    elif cmd == "profile":',
+    '        status, body = request("GET", "/api/profile")',
+    '    elif cmd == "suites":',
+    '        status, body = request("GET", "/api/suites")',
+    '    elif cmd == "openapi":',
+    '        status, body = request("GET", "/api/openapi.json")',
+    '    elif cmd == "tools":',
+    '        status, body = request("GET", "/api/tools")',
+    '        if status == 200 and "--owner" in rest:',
+    '            idx = rest.index("--owner")',
+    '            owner = rest[idx + 1] if idx + 1 < len(rest) else ""',
+    '            body["tools"] = [t for t in body.get("tools", []) if t.get("owner") == owner]',
+    '    elif cmd == "switch":',
+    '        if not rest:',
+    '            return usage()',
+    '        payload = {"profileId": rest[0]}',
+    '        if "--confirm" in rest:',
+    '            payload["confirm"] = True',
+    '        status, body = request("POST", "/api/profile/switch", payload)',
+    '    elif cmd == "call":',
+    '        if not rest:',
+    '            return usage()',
+    '        name = rest[0]',
+    '        confirm = "--confirm" in rest[1:]',
+    '        arg_tokens = [a for a in rest[1:] if a != "--confirm"]',
+    '        args = json.loads(arg_tokens[0]) if arg_tokens else {}',
+    '        payload = {"name": name, "arguments": args}',
+    '        if confirm:',
+    '            payload["confirmed"] = True',
+    '        status, body = request("POST", "/api/tools/call", payload)',
+    '    else:',
+    '        return usage()',
+    '',
+    '    print(json.dumps(body, ensure_ascii=False, indent=2))',
+    '    if status >= 400:',
+    '        return 1',
+    '    if isinstance(body, dict) and body.get("ok") is False:',
+    '        return 1',
+    '    return 0',
+    '',
+    '',
+    'if __name__ == "__main__":',
+    '    sys.exit(main(sys.argv[1:]))',
+    '',
+  ].join('\n')
+}
+
+function renderStructSkillMd(structTools) {
+  const byNs = new Map()
+  for (const t of structTools) {
+    const ns = namespaceOfTool(t.name)
+    byNs.set(ns, (byNs.get(ns) ?? 0) + 1)
+  }
+  const nsSummary = [...byNs.entries()].map(([ns, count]) => `\`${ns}.*\` (${count})`).join('、')
+  return [
+    '---',
+    'name: bio-struct',
+    'description: Structural engineering modeling, validation, finite-element solving (femrs native sidecar / optional WASM), result querying, GB code design checks (steel/concrete/aluminum/timber), and S2K/DXF/CSV export via BiO Headless HTTP API.',
+    '---',
+    '',
+    '# BiO 结构工程无头 Skill（自动生成，请勿手改）',
+    '',
+    '> 由 `scripts/gen-ai-tools-manual.mjs --emit-skills` 从工具注册表与 `docs/ai-tools/*.md` 生成（单一真相源）。',
+    '> 连接方式与鉴权请先阅读 [`../bio-headless/SKILL.md`](../bio-headless/SKILL.md)。',
+    '',
+    '## 1. 适用前提与命名空间',
+    '',
+    '- 确保目标 BiO Headless 实例已激活 `struct` profile（必要时先 `POST /api/profile/switch {"profileId":"struct","confirm":true}`）。',
+    `- 当前无头可用结构服务端工具共 **${structTools.length}** 个：${nsSummary}（另有 \`python.*\` 沙箱按运行态暴露；依赖浏览器视口的工具已自动剔除）。`,
+    '- **精确参数与必填项永远以运行期 `GET /api/tools` 或 `GET /api/openapi.json` 为准**，本 Skill 只负责工作流、物理口径与避坑指南。',
+    '',
+    '## 2. 不可违背的工程红线',
+    '',
+    '1. **SI 基准单位**：长度 `m`、力 `N`、应力 `Pa`、质量 `kg`、转角 `rad`（勿将 mm / kN / MPa 数值直接写入）。',
+    '2. **结果不入文档**：编辑模型后旧结果立即过期（`stale: true`），必须重新求解后才能读取内力、反力或运行规范验算。',
+    '3. **求解闸门**：`struct.run` / `struct.run_staged` 仅在服务端开启 `--allow-solve`（`BIO_ALLOW_AGENT_SOLVE=1`）时经 `/api/tools/call` 可用；否则走 `POST /api/solve` 或提示用户求解。',
+    '4. **确认闸门**：`reversible`（改内存文档）与 `irreversible`（写盘/导出）工具的确认取决于 `--confirm-policy`；`require` 模式下必须在请求体顶层传 `"confirmed": true`。',
+    '5. **RSA 包络口径**：含反应谱工况的 `linear-add` 组合结果在 `envelopes` 中以逐分量 `min/max/governing` 表达，绝不能当普通静力叠加解读。',
+    '',
+    '## 3. 标准闭环工作流',
+    '',
+    '1. **建/开项目**：通过 `struct.new_project` / `struct.open` 建立或打开工程，或先 `struct.get_document_stats` 摸清现状。',
+    '2. **建模与定义**：按「材料 → 截面 → 构件/节点 → 支座/连接 → 荷载工况/荷载/组合」顺序调用写工具。',
+    '3. **只读自检**：调用 `struct.validate` 确认 0 条 error（有 `issues` 按提示自修正）。',
+    '4. **有限元求解**：调用 `struct.run`（需 `--allow-solve`）或 `POST /api/solve`（底层优先走 ADR-0080 原生 `femrs --sidecar-v2`）。',
+    '5. **查结果与验算**：调用 `struct.query_result`、组合重算与 `steel.*` / `concrete.*` / `aluminum.*` / `timber.*` 规范设计工具。',
+    '6. **保存与导出**：按需调用 `struct.save` / `struct.export_s2k` / `struct.export_dxf` / `struct.export_csv`（均受 `--workspace-root` 约束）。',
+    '',
+    '## 4. 渐进式参考文档（按需读取）',
+    '',
+    '- [references/topics-index.md](references/topics-index.md) — 全部无头结构工具速查表（按影响面与主题索引）',
+    '- [references/workflow.md](references/workflow.md) — 总览、标准建模工作流与常见错误排错',
+    '- [references/modeling.md](references/modeling.md) — 构件/截面/材料、荷载/工况/组合、支座/连接、分组/阶段与导入导出',
+    '- [references/analysis-design.md](references/analysis-design.md) — 求解结果口径与钢/混/铝/木规范设计插件说明',
+    '',
+  ].join('\n')
+}
+
+function renderStructTopicsIndex({ topics, structTools }) {
+  const topicById = new Map(topics.map((topic) => [topic.id, topic]))
+  const toolNames = new Set(structTools.map((t) => t.name))
+  const structTopicIds = [
+    'overview',
+    'modeling-workflow',
+    'geometry-move',
+    'members-sections-materials',
+    'loads-cases-combinations',
+    'supports-links-rigidlinks',
+    'analysis-results',
+    'groups-stages',
+    'import-export',
+    'errors-troubleshooting',
+    'steel-design',
+    'concrete-design',
+    'aluminum-design',
+    'timber-design',
+  ].filter((id) => topicById.has(id))
+
+  const topicsOfTool = new Map()
+  for (const id of structTopicIds) {
+    for (const name of toolReferences(topicById.get(id)?.raw ?? '')) {
+      if (!toolNames.has(name)) continue
+      const list = topicsOfTool.get(name) ?? []
+      list.push(id)
+      topicsOfTool.set(name, list)
+    }
+  }
+
+  const lines = [
+    '# BiO 结构无头工具索引（自动生成，请勿手改）',
+    '',
+    `> 共收录 **${structTools.length}** 个可在 Headless HTTP 模式下经 \`/api/tools/call\` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。`,
+    '> 精确参数 Schema 请实时查询 `GET /api/tools` 或 `GET /api/openapi.json`。',
+    '',
+    '| 工具名 | 影响面 | 一句话说明 | 关联手册主题 |',
+    '| --- | --- | --- | --- |',
+  ]
+  for (const tool of structTools) {
+    const mapped = topicsOfTool.get(tool.name) ?? []
+    const topicText =
+      mapped.length > 0
+        ? mapped.join('、')
+        : INTERNAL_TOOLS.has(tool.name)
+          ? '需 `--allow-solve` 开启'
+          : '—'
+    lines.push(
+      `| \`${tool.name}\` | ${tool.impact} | ${cell(summarizeDescription(tool.description))} | ${cell(topicText)} |`,
+    )
+  }
+  lines.push('')
+  return lines.join('\n')
+}
+
+/** 生成全部 Skills 产物（相对路径 → 确定性 UTF-8 LF 文本）。 */
+export function renderSkillsFiles({ topics, tools }) {
+  const topicById = new Map(topics.map((topic) => [topic.id, topic]))
+  const structTools = filterHeadlessStructTools(tools)
+  const files = new Map()
+  files.set('bio-headless/SKILL.md', renderHeadlessSkillMd(structTools.length))
+  files.set('bio-headless/scripts/bio_call.py', renderBioCallPy())
+  files.set('bio-struct/SKILL.md', renderStructSkillMd(structTools))
+  files.set('bio-struct/references/topics-index.md', renderStructTopicsIndex({ topics, structTools }))
+  for (const [slug, group] of Object.entries(STRUCT_SKILL_TOPIC_GROUPS)) {
+    files.set(
+      `bio-struct/references/${slug}.md`,
+      renderTopicBundle(group.title, group.topics, topicById),
+    )
+  }
+  return files
+}
+
 /* ────────────────────────────── CLI ────────────────────────────── */
 
 function parseArgs(argv) {
   let check = false
+  let emitSkills = false
   let docsDir = DEFAULT_DOCS_DIR
+  let skillsDir = DEFAULT_SKILLS_DIR
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === '--check') {
       check = true
+      continue
+    }
+    if (arg === '--emit-skills') {
+      emitSkills = true
       continue
     }
     if (arg === '--docs-dir') {
@@ -479,13 +873,24 @@ function parseArgs(argv) {
       index += 1
       continue
     }
-    throw new Error(`未知参数：${arg}。用法：node scripts/gen-ai-tools-manual.mjs [--check] [--docs-dir <dir>]`)
+    if (arg === '--skills-dir') {
+      const value = argv[index + 1]
+      if (value === undefined || value === '' || value.startsWith('--')) {
+        throw new Error('--skills-dir 需要一个目录路径')
+      }
+      skillsDir = resolve(value)
+      index += 1
+      continue
+    }
+    throw new Error(
+      `未知参数：${arg}。用法：node scripts/gen-ai-tools-manual.mjs [--check] [--emit-skills] [--docs-dir <dir>] [--skills-dir <dir>]`,
+    )
   }
-  return { check, docsDir }
+  return { check, emitSkills, docsDir, skillsDir }
 }
 
 async function main() {
-  const { check, docsDir } = parseArgs(process.argv.slice(2))
+  const { check, emitSkills, docsDir, skillsDir } = parseArgs(process.argv.slice(2))
   let tools
   let topics
   try {
@@ -517,6 +922,31 @@ async function main() {
     }
   }
 
+  let skillFileCount = 0
+  if (emitSkills) {
+    const skillFiles = renderSkillsFiles({ topics, tools })
+    skillFileCount = skillFiles.size
+    for (const [relPath, expectedContent] of skillFiles.entries()) {
+      const targetPath = join(skillsDir, relPath)
+      if (!check) {
+        mkdirSync(dirname(targetPath), { recursive: true })
+        writeFileSync(targetPath, expectedContent, 'utf8')
+      } else {
+        let actual = ''
+        try {
+          actual = readFileSync(targetPath, 'utf8')
+        } catch {
+          issues.push(`缺少生成物 skills/${relPath}；请运行 pnpm docs:ai-tools`)
+          continue
+        }
+        const normalized = actual.replace(/\r\n/g, '\n')
+        if (normalized !== expectedContent) {
+          issues.push(`skills/${relPath} 与生成结果不一致（漂移）；请运行 pnpm docs:ai-tools 后提交`)
+        }
+      }
+    }
+  }
+
   if (issues.length > 0) {
     console.error(`[ai-tools-manual] 发现 ${issues.length} 个问题：`)
     for (const issue of issues) console.error(`  - ${issue}`)
@@ -524,7 +954,8 @@ async function main() {
     return
   }
   const mode = check ? '校验通过' : `已生成 ${indexPath}`
-  console.log(`[ai-tools-manual] ${mode}：${tools.length} 个工具 / ${topics.length} 个主题`)
+  const skillSummary = emitSkills ? ` / ${skillFileCount} 个 Skill 文件` : ''
+  console.log(`[ai-tools-manual] ${mode}：${tools.length} 个工具 / ${topics.length} 个主题${skillSummary}`)
 }
 
 // 作为脚本直接运行时才执行；被测试 import 时只暴露函数。
