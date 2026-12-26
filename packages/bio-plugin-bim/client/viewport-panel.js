@@ -1059,7 +1059,11 @@ export function createViewportPanel(store, api) {
           store.isolateSelected()
           return
         }
-        if (action === 'hide-selected') store.hideSelected()
+        if (action === 'hide-selected') {
+          store.hideSelected()
+          return
+        }
+        if (action === 'show-all') store.showAll()
       }
       const buildContextMenu = () => {
         const menu = contextMenu.element

@@ -52,6 +52,7 @@ export const SELECTION_MESSAGES = Object.freeze({
     'selection.menu.invert': '反选',
     'selection.menu.isolate': '隔离选中',
     'selection.menu.hideSelected': '隐藏选中',
+    'selection.menu.showAll': '显示全部',
   }),
   'en-US': Object.freeze({
     'selection.count': '{count} elements selected',
@@ -77,6 +78,7 @@ export const SELECTION_MESSAGES = Object.freeze({
     'selection.menu.invert': 'Invert selection',
     'selection.menu.isolate': 'Isolate selected',
     'selection.menu.hideSelected': 'Hide selected',
+    'selection.menu.showAll': 'Show all',
   }),
 })
 

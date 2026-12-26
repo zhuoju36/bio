@@ -10,7 +10,7 @@ import { test } from 'node:test'
 
 const source = readFileSync(new URL('./viewport-panel.js', import.meta.url), 'utf8')
 
-test('BIM 视口：右键菜单走共享菜单槽并接入三项视图动作', () => {
+test('BIM 视口：右键菜单走共享菜单槽并接入四项视图动作', () => {
   assert.match(source, /createMenuSlot\(/)
   assert.match(source, /className:\s*'bio-vcontext-menu bio-bim-context-menu'/)
   assert.match(source, /import \{ viewMenuFor \} from '\.\/viewport-menu\.js'/)
@@ -31,4 +31,5 @@ test('BIM 视口：菜单动作落到 store 的对应接口', () => {
   assert.match(source, /store\.invertVisibleSelection\(\)/)
   assert.match(source, /store\.isolateSelected\(\)/)
   assert.match(source, /store\.hideSelected\(\)/)
+  assert.match(source, /store\.showAll\(\)/)
 })
