@@ -109,8 +109,17 @@ export const SUITE_DEFS = {
   },
 }
 const ALL_SUITE_IDS = Object.keys(SUITE_DEFS)
-const SUITE_KERNEL_DEPENDENCIES = {
-  struct: '@building-in-one/fem-wasm',
+export const FEMRS_NATIVE_PACKAGES = {
+  'linux-x64': '@building-in-one/fem-native-linux-x64',
+  'win32-x64': '@building-in-one/fem-native-win32-x64',
+  'darwin-arm64': '@building-in-one/fem-native-darwin-arm64',
+}
+const FEMRS_WASM_PACKAGE = '@building-in-one/fem-wasm'
+export function expectedFemrsKernelPackage(
+  platform = process.platform,
+  arch = process.arch,
+) {
+  return FEMRS_NATIVE_PACKAGES[`${platform}-${arch}`] ?? FEMRS_WASM_PACKAGE
 }
 const DRAFT_WASM_PACKAGE = '@building-in-one/draft-wasm'
 
@@ -1263,30 +1272,55 @@ function verifySuiteInstallTree({
     }
   }
 
-  // 4) 已知内核：struct 必须带走 fem-wasm，且文件齐全。
-  const kernelDep = SUITE_KERNEL_DEPENDENCIES[suiteId]
+  // 4) 已知内核（ADR-0080）：struct 默认通过 optionalDependencies 携带当前平台的原生
+  //    femrs sidecar 二进制，并将 @building-in-one/fem-wasm 声明为 optional peerDependency。
   let kernelRoot
+  let kernelBinary
+  let kernelPackageName
   let draftKernelRoots
   if (def.requiresFemrs) {
-    assert.ok(
-      manifest.dependencies && manifest.dependencies['@building-in-one/fem-wasm'],
-      'struct 套件的 package.json 必须声明 @building-in-one/fem-wasm',
+    assert.equal(
+      manifest.dependencies?.['@building-in-one/fem-wasm'],
+      undefined,
+      'struct 套件不应再将 @building-in-one/fem-wasm 放在强依赖 dependencies 中（ADR-0080）',
     )
-  }
-  if (kernelDep !== undefined) {
-    const { resolved, root } = resolvePackageFrom(requireFromSuite, kernelDep)
-    assertPackageInside(suitesDir, kernelDep, root)
-    assert.equal(resolved, join(root, 'femrs.js'), `${kernelDep} 的入口应为 femrs.js`)
-    assert.ok(existsSync(join(root, 'femrs.js')), `${kernelDep} 缺 femrs.js`)
-    assert.ok(existsSync(join(root, 'femrs_bg.wasm')), `${kernelDep} 缺 femrs_bg.wasm`)
-    // 套件安装树本身可以位于 repoRoot 下（CI 的 --temp-root .suite-plugin-e2e-tmp
-    // 用于失败诊断），所以不能用“不在 repoRoot 内”判断隔离。真正需要防的是
-    // 从仓库根 node_modules 借用内核；套件树内解析已由上面的 assertPackageInside 保证。
+    for (const nativePkg of Object.values(FEMRS_NATIVE_PACKAGES)) {
+      assert.ok(
+        manifest.optionalDependencies && manifest.optionalDependencies[nativePkg],
+        `struct 套件的 package.json 必须声明 optionalDependencies.${nativePkg}`,
+      )
+    }
     assert.ok(
-      !isInsideDir(join(repoRoot, 'node_modules'), root),
-      `${kernelDep} 解析到了仓库根 node_modules（${root}），测试隔离失效`,
+      manifest.peerDependencies && manifest.peerDependencies[FEMRS_WASM_PACKAGE],
+      `struct 套件的 package.json 必须声明 optional peerDependency ${FEMRS_WASM_PACKAGE}`,
     )
-    kernelRoot = root
+    assert.equal(
+      manifest.peerDependenciesMeta?.[FEMRS_WASM_PACKAGE]?.optional,
+      true,
+      `${FEMRS_WASM_PACKAGE} 的 peerDependenciesMeta.optional 必须为 true`,
+    )
+
+    const nativePkg = FEMRS_NATIVE_PACKAGES[`${process.platform}-${process.arch}`]
+    if (nativePkg !== undefined) {
+      const { root } = resolvePackageFrom(requireFromSuite, `${nativePkg}/package.json`, nativePkg)
+      assertPackageInside(suitesDir, nativePkg, root)
+      const binName = process.platform === 'win32' ? 'femrs.exe' : 'femrs'
+      const binPath = join(root, 'bin', binName)
+      assert.ok(existsSync(binPath), `${nativePkg} 缺原生二进制：${binPath}`)
+      assert.ok(
+        !isInsideDir(join(repoRoot, 'node_modules'), root),
+        `${nativePkg} 解析到了仓库根 node_modules（${root}），测试隔离失效`,
+      )
+      // 默认安装不应自动拉取可选的 @building-in-one/fem-wasm。
+      const installedWasmDir = resolveDependencyDirectory(requireFromSuite, FEMRS_WASM_PACKAGE)
+      assert.ok(
+        installedWasmDir === undefined || !isInsideDir(suitesDir, installedWasmDir),
+        `ADR-0080：默认安装 struct 套件不应自动把可选 ${FEMRS_WASM_PACKAGE} 安装进 ${suitesDir}（实际发现于 ${installedWasmDir}）`,
+      )
+      kernelRoot = root
+      kernelBinary = binPath
+      kernelPackageName = nativePkg
+    }
   }
 
   // 5) cad / struct 套件必须携带 draft-wasm（io + geom），且从安装树解析。
@@ -1330,8 +1364,8 @@ function verifySuiteInstallTree({
   const kernelSummary = [
     `${entryCount} 个插件入口`,
     `${closureNamesForSuite.length} 个 workspace 依赖`,
-    ...(kernelRoot !== undefined
-      ? [`${kernelDep}@${readJson(join(kernelRoot, 'package.json')).version}`]
+    ...(kernelRoot !== undefined && kernelPackageName !== undefined
+      ? [`${kernelPackageName}@${readJson(join(kernelRoot, 'package.json')).version}`]
       : []),
     ...(draftKernelRoots !== undefined ? [`${DRAFT_WASM_PACKAGE}@${draftKernelRoots.version}`] : []),
   ].join('、')
@@ -1341,6 +1375,8 @@ function verifySuiteInstallTree({
     manifest,
     bundle,
     ...(kernelRoot === undefined ? {} : { kernelRoot }),
+    ...(kernelBinary === undefined ? {} : { kernelBinary }),
+    ...(kernelPackageName === undefined ? {} : { kernelPackageName }),
     ...(draftKernelRoots === undefined ? {} : { draftKernelRoots }),
   }
 }
@@ -1520,6 +1556,7 @@ async function main() {
       ...process.env,
       HOME: tempRoot,
       USERPROFILE: tempRoot,
+      APPDATA: tempRoot,
       npm_config_cache: dirs.npmCache,
       npm_config_registry: registry.baseUrl,
       npm_config_audit: 'false',
@@ -1530,10 +1567,10 @@ async function main() {
       BIO_DATA_DIR: dirs.data,
       BIO_SUITES_DIR: dirs.suites,
       BIO_PLUGINS_DIR: dirs.plugins,
-      // 关键隔离：空串会让 server 跳过显式内核配置与自身解析，
-      // 只从已安装套件补查 fem-wasm / draft-wasm。
+      // 关键隔离：空串 + 隔离 HOME/APPDATA 让 server 跳过宿主环境与用户缓存，
+      // 只从已安装套件补查原生 femrs sidecar / draft-wasm。
       FEMRS_MODULE: '',
-      FEMRS_SIDECAR_BIN: join(tempRoot, 'no-such-femrs-sidecar'),
+      FEMRS_SIDECAR_BIN: '',
       DRAFT_MODULE: '',
       BIO_DRAFT_MODULE: '',
       DRAFT_GEOM_MODULE: '',
@@ -1644,13 +1681,13 @@ async function main() {
     const serverLog = readFileSync(serverLogFiles[0], 'utf8')
     assert.match(
       serverLog,
-      /从已安装套件发现 femrs 内核/,
-      '服务端必须从已安装套件树发现 femrs 内核（FEMRS_MODULE 已清空）',
+      /从已安装套件发现原生 femrs sidecar/,
+      '服务端必须从已安装套件树发现原生 femrs sidecar（FEMRS_SIDECAR_BIN/FEMRS_MODULE 已清空）',
     )
-    assert.ok(bootstrapTree.kernelRoot, 'struct 套件树中应解析出 fem-wasm 内核')
+    assert.ok(bootstrapTree.kernelBinary, 'struct 套件树中应解析出原生 femrs sidecar 二进制')
     assert.ok(
-      serverLog.includes(realpathSync(bootstrapTree.kernelRoot)),
-      `服务端发现的 femrs 内核应来自套件安装树（${bootstrapTree.kernelRoot}）`,
+      serverLog.includes(realpathSync(bootstrapTree.kernelBinary)),
+      `服务端发现的原生 femrs sidecar 应来自套件安装树（${bootstrapTree.kernelBinary}）`,
     )
     assert.match(
       serverLog,
@@ -2044,10 +2081,18 @@ async function main() {
         `本地 registry 未记录 ${pkgName} 的 metadata 请求`,
       )
     }
+    const expectedFemrsPkg = expectedFemrsKernelPackage()
     assert.ok(
-      (registryStats.proxied['@building-in-one/fem-wasm'] ?? 0) > 0,
-      '本地 registry 未代理请求 @building-in-one/fem-wasm（struct 求解内核）',
+      (registryStats.proxied[expectedFemrsPkg] ?? 0) > 0,
+      `本地 registry 未代理请求 ${expectedFemrsPkg}（struct 求解内核）`,
     )
+    if (expectedFemrsPkg !== FEMRS_WASM_PACKAGE) {
+      assert.equal(
+        registryStats.proxied[FEMRS_WASM_PACKAGE] ?? 0,
+        0,
+        `ADR-0080：支持原生 sidecar 的平台默认不应从上游拉取可选 ${FEMRS_WASM_PACKAGE}`,
+      )
+    }
     assert.ok(
       (registryStats.proxied[DRAFT_WASM_PACKAGE] ?? 0) > 0,
       `本地 registry 未代理请求 ${DRAFT_WASM_PACKAGE}（cad/struct 图纸内核）`,

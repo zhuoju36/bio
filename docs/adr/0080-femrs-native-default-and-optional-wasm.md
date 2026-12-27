@@ -1,6 +1,6 @@
 # ADR-0080：fem-rs 原生 Sidecar 默认分发与 WASM 可选化
 
-- **状态**：实施中（阶段 1：`fem-rs` 原生 npm 打包发布链路 + `bio` 运行时解耦与自动发现；阶段 2：原生包发版后切换 `bio-suite-struct` 依赖声明）
+- **状态**：已实施（阶段 1：`fem-rs` 原生 npm 打包发布链路 + `bio` 运行时解耦与自动发现；阶段 2：`fem-rs v0.3.8` 全平台发包并完成 `bio-suite-struct` 依赖与 E2E 切换）
 - **日期**：2026-12-25
 - **影响**：`fem-rs`（`scripts/prepare-native-npm-pkg.mjs`、`.github/workflows/release-native.yml`）、`bio`（`bio-struct-solver-femrs`、`bio-cli`、`examples/bio-demo-web`、`bio-suite-struct`）。**不改变求解数学公式、IR schema、HTTP 契约与 sidecar v2 协议。**
 - **关联**：[ADR-0071](0071-modular-suite-installation-and-dynamic-profiles.md)（专业套件按需安装）、[ADR-0076](0076-post-rsa-audit-remediation.md)（native-first 策略与 macOS x64 退役）、[solve-sidecar.md](../solve-sidecar.md)
@@ -60,11 +60,11 @@
 - **阶段 1（本次落地）**：
   - `fem-rs` 落地 `prepare-native-npm-pkg.mjs` 与 `release-native.yml` 的 `publish-npm-native` 作业；
   - `bio` 落地上述全部运行时解耦、npm 原生包自动发现与单测；`bio-suite-struct/package.json` 暂维持当前 lockfile 可解析状态。
-- **阶段 2（`fem-rs` 发布首个含原生 npm 包的 tag 后）**：
-  - 将 `packages/bio-suite-struct/package.json` 切换为：
-    - `optionalDependencies`: `@building-in-one/fem-native-{linux-x64,win32-x64,darwin-arm64}`（默认按平台安装 1 份原生 sidecar）；
-    - `peerDependencies` + `peerDependenciesMeta.*.optional = true`: `@building-in-one/fem-wasm`（默认不下载，用户/无原生平台按需 `npm i @building-in-one/fem-wasm`）；
-  - 同步刷新 `pnpm-lock.yaml`。
+- **阶段 2（`fem-rs v0.3.8` 已发布全部平台原生包，已落地）**：
+  - 已将 `packages/bio-suite-struct/package.json` 切换为：
+    - `optionalDependencies`: `@building-in-one/fem-native-{linux-x64,win32-x64,darwin-arm64}`（`^0.3.8`，默认按平台安装 1 份原生 sidecar）；
+    - `peerDependencies` + `peerDependenciesMeta.*.optional = true`: `@building-in-one/fem-wasm`（`^0.3.8`，默认不下载，用户/无原生平台按需 `npm i @building-in-one/fem-wasm`）；
+  - 已同步刷新 `pnpm-lock.yaml` 与真实安装生命周期 E2E 断言。
 
 ---
 

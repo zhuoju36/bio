@@ -29,10 +29,13 @@ import { FemrsSolver } from './solver.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 
-// ── WASM：优先刚安装的 @building-in-one/fem-wasm@0.3.2 ────────────────────
+// ── WASM：优先显式 FEMRS_MODULE（如 Cross-Repo WASM Integration），再查已安装 @building-in-one/fem-wasm ──
+const WASM_ENV = process.env['FEMRS_MODULE']?.trim()
 const WASM_CANDIDATES = [
+  ...(WASM_ENV ? [resolve(process.cwd(), WASM_ENV)] : []),
   resolve(HERE, '../../bio-suite-struct/node_modules/@building-in-one/fem-wasm/femrs.js'),
   resolve(process.cwd(), 'packages/bio-suite-struct/node_modules/@building-in-one/fem-wasm/femrs.js'),
+  resolve(HERE, '../node_modules/@building-in-one/fem-wasm/femrs.js'),
   resolve(HERE, '../../../node_modules/@building-in-one/fem-wasm/femrs.js'),
   resolve(process.cwd(), 'node_modules/@building-in-one/fem-wasm/femrs.js'),
 ]
