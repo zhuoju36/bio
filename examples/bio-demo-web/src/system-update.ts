@@ -108,8 +108,23 @@ export class SystemUpdateController {
 
   #writeAutoCheckPref(enabled: boolean): void {
     const p = this.#prefsPath()
+    let existing: Record<string, unknown> = {}
+    try {
+      if (existsSync(p)) {
+        const parsed = JSON.parse(readFileSync(p, 'utf8')) as unknown
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          existing = parsed as Record<string, unknown>
+        }
+      }
+    } catch {
+      // 旧文件损坏时直接重建
+    }
     mkdirSync(dirname(p), { recursive: true })
-    writeFileSync(p, JSON.stringify({ autoCheckEnabled: enabled }, null, 2) + '\n', 'utf8')
+    writeFileSync(
+      p,
+      JSON.stringify({ ...existing, autoCheckEnabled: enabled }, null, 2) + '\n',
+      'utf8',
+    )
   }
 
   hasRollbackSnapshot(): boolean {
@@ -126,7 +141,27 @@ export class SystemUpdateController {
     }
   }
 
+  #desktopManagedStatus(): UpdateStatus {
+    return {
+      enabled: this.#autoCheckEnabled,
+      packageName: this.#packageName,
+      currentVersion: this.#currentVersion,
+      latestVersion: null,
+      hasUpdate: false,
+      isBreaking: false,
+      checkedAt: null,
+      fromCache: true,
+      registry: this.#registry ?? 'https://registry.npmjs.org',
+      error: undefined,
+    }
+  }
+
   async getStatus(force = false): Promise<SystemUpdateView> {
+    if (this.#desktopManaged) {
+      // 桌面端由主进程 desktopUpdater 接管版本检查，服务端不再访问 npm registry（ADR-0083 P1-1 / P2-4）。
+      this.#autoCheckEnabled = this.#readAutoCheckPref(this.#autoCheckEnabled)
+      return this.#toView(this.#desktopManagedStatus())
+    }
     if (!force && this.#cachedStatus !== undefined) {
       return this.#toView(this.#cachedStatus)
     }
@@ -145,6 +180,9 @@ export class SystemUpdateController {
   async setAutoCheck(enabled: boolean): Promise<SystemUpdateView> {
     this.#autoCheckEnabled = enabled
     this.#writeAutoCheckPref(enabled)
+    if (this.#desktopManaged) {
+      return this.#toView(this.#desktopManagedStatus())
+    }
     // 切换后立即刷新内存状态，使 enabled 字段反映最新偏好。
     const status = await this.#checkFn({
       packageName: this.#packageName,

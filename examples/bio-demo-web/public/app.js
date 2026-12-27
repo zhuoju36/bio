@@ -1398,14 +1398,30 @@ const syncUpdateBadge = (data) => {
 
 shell.registerSettingsSection(createPythonSandboxSection())
 shell.registerSettingsSection(createUpdatesSection({ onStatusChange: syncUpdateBadge }))
-fetch('/api/system/update')
-  .then((res) => (res.ok ? res.json() : null))
-  .then((data) => {
+const hostDesktopUpdater = globalThis.__BIO_HOST__?.desktopUpdater
+if (hostDesktopUpdater !== undefined && typeof hostDesktopUpdater.getState === 'function') {
+  // 桌面端由主进程 desktopUpdater 接管版本检查与状态栏角标，不再请求 /api/system/update（npm）（ADR-0083 P1-1）。
+  hostDesktopUpdater.onState?.((data) => {
     if (data) syncUpdateBadge(data)
   })
-  .catch(() => {
-    // 离线或禁用检查时静默忽略，不影响工作台主流程。
-  })
+  hostDesktopUpdater
+    .getState()
+    .then((data) => {
+      if (data) syncUpdateBadge(data)
+    })
+    .catch(() => {
+      // 忽略首次读取失败，不影响工作台启动。
+    })
+} else {
+  fetch('/api/system/update')
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      if (data) syncUpdateBadge(data)
+    })
+    .catch(() => {
+      // 离线或禁用检查时静默忽略，不影响工作台主流程。
+    })
+}
 createPluginSettingsSections()
   .load()
   .then((sections) => {

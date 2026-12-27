@@ -8,7 +8,7 @@
  * - 通过 `ELECTRON_RUN_AS_NODE=1` 以独立子进程拉起 `server.js` 并接管 `exit 75` 平滑重启。
  */
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
@@ -278,7 +278,7 @@ export function startDesktopServerController(options: {
     const child = spawn(execPath, [options.serverEntry], {
       cwd: dirname(options.serverEntry),
       env: childEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     })
     currentChild = child
     child.stdout?.on('data', pushLogs)
@@ -319,23 +319,79 @@ export function startDesktopServerController(options: {
       const child = currentChild
       if (!child || child.exitCode !== null) return
       await new Promise<void>((resolveStop) => {
-        const timer = setTimeout(() => {
-          try {
-            child.kill('SIGKILL')
-          } catch {
-            // 已退出
+        let settled = false
+        let sigtermTimer: ReturnType<typeof setTimeout> | undefined
+        let forceKillTimer: ReturnType<typeof setTimeout> | undefined
+        let postKillTimer: ReturnType<typeof setTimeout> | undefined
+        const finish = () => {
+          if (settled) return
+          settled = true
+          if (sigtermTimer !== undefined) clearTimeout(sigtermTimer)
+          if (forceKillTimer !== undefined) clearTimeout(forceKillTimer)
+          if (postKillTimer !== undefined) clearTimeout(postKillTimer)
+          resolveStop()
+        }
+
+        const killProcessTree = () => {
+          if (child.exitCode !== null) {
+            finish()
+            return
           }
-          resolveStop()
-        }, 4_000)
-        child.once('exit', () => {
-          clearTimeout(timer)
-          resolveStop()
-        })
-        try {
-          child.kill('SIGTERM')
-        } catch {
-          clearTimeout(timer)
-          resolveStop()
+          if (process.platform === 'win32' && child.pid !== undefined) {
+            // Windows 上必须用 /T /F 递归终止子进程树，防止原生 sidecar/worker 锁住安装目录（ADR-0083 P0-2）。
+            spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+              stdio: 'ignore',
+              timeout: 5_000,
+            })
+          } else {
+            try {
+              child.kill('SIGKILL')
+            } catch {
+              // 已退出
+            }
+          }
+          // 强杀后继续等待真实 exit 事件（带有限上限），避免 quitAndInstall() 抢跑未释放句柄。
+          postKillTimer = setTimeout(finish, 1_500)
+          postKillTimer.unref()
+        }
+
+        child.once('exit', finish)
+        forceKillTimer = setTimeout(killProcessTree, 3_500)
+        forceKillTimer.unref()
+
+        // 优先通过 IPC 通知服务端优雅退出（Windows 与 POSIX 均可执行完整 sidecar 清理）。
+        let sentIpc = false
+        if (child.connected) {
+          try {
+            child.send({ type: 'bio:shutdown' })
+            sentIpc = true
+          } catch {
+            // IPC 已断开时退回信号/进程树清理
+          }
+        }
+        if (process.platform !== 'win32') {
+          if (sentIpc) {
+            // 给 IPC 优雅关闭短暂窗口，避免 SIGTERM 抢先杀掉尚未读到 IPC 消息的子进程；
+            // 若子进程未监听 IPC（如测试替身），250ms 后再发 SIGTERM。
+            sigtermTimer = setTimeout(() => {
+              if (child.exitCode === null) {
+                try {
+                  child.kill('SIGTERM')
+                } catch {
+                  // 已退出
+                }
+              }
+            }, 250)
+            sigtermTimer.unref()
+          } else {
+            try {
+              child.kill('SIGTERM')
+            } catch {
+              finish()
+            }
+          }
+        } else if (!sentIpc) {
+          killProcessTree()
         }
       })
     },
