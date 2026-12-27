@@ -70,6 +70,22 @@ const STRUCT_IRREVERSIBLE = defineTool({
   execute: () => ({ ok: true }),
 })
 
+const FILE_LIST = defineTool({
+  name: 'file.list',
+  description: '列当前项目文件',
+  impact: 'read',
+  parameters: {},
+  execute: () => ({ ok: true }),
+})
+
+const FILE_WRITE = defineTool({
+  name: 'file.write',
+  description: '写当前项目文件',
+  impact: 'irreversible',
+  parameters: {},
+  execute: () => ({ ok: true }),
+})
+
 const CAD_SERVER_TOOL = defineTool({
   name: 'cad.list_drawings',
   description: '无头图纸列表',
@@ -118,6 +134,8 @@ const TOOLS: readonly ToolDescriptor[] = [
   CAD_SERVER_TOOL,
   CLIENT_TOOL,
 ]
+
+const TOOLS_WITH_FILE: readonly ToolDescriptor[] = [...TOOLS, FILE_LIST, FILE_WRITE]
 
 test('过滤：struct profile 只列 struct 服务端工具（客户端 CAD / 无头 CAD 都不混进来）', () => {
   const listed = listServerTools(TOOLS, CAPS_STRUCT)
@@ -472,6 +490,135 @@ test('过滤：python.* 工具随 ai 能力暴露；ai:false 时隐藏并 403 to
     assert.equal(denied.code, 'tool-not-in-profile')
     assert.equal(denied.field, 'name')
   }
+})
+
+test('L0：项目上下文只允许 read；写工具 403 tool-read-only', () => {
+  const allowed = resolveToolCall(
+    { name: 'struct.query_result', arguments: {} },
+    TOOLS_WITH_FILE,
+    CAPS_STRUCT,
+    { aiPermissionLevel: 'read' },
+  )
+  assert.equal(allowed.ok, true)
+  if (allowed.ok) assert.equal(allowed.confirmed, false)
+
+  const blocked = resolveToolCall(
+    { name: 'struct.update_member', arguments: {}, confirmed: true },
+    TOOLS_WITH_FILE,
+    CAPS_STRUCT,
+    { aiPermissionLevel: 'read' },
+  )
+  assert.equal(blocked.ok, false)
+  if (!blocked.ok) {
+    assert.equal(blocked.status, 403)
+    assert.equal(blocked.code, 'tool-read-only')
+    assert.match(blocked.message, /L0 只读/)
+  }
+})
+
+test('L1：项目上下文拒绝 file.* 等项目操作（即使 confirmed）', () => {
+  const blocked = resolveToolCall(
+    { name: 'file.list', arguments: {}, confirmed: true },
+    TOOLS_WITH_FILE,
+    CAPS_STRUCT,
+    { aiPermissionLevel: 'edit' },
+  )
+  assert.equal(blocked.ok, false)
+  if (!blocked.ok) {
+    assert.equal(blocked.status, 403)
+    assert.equal(blocked.code, 'tool-project-permission-required')
+    assert.match(blocked.message, /L2 项目受控/)
+  }
+})
+
+test('L2：file.* 即使 impact=read 也必须有顶层 confirmed；带确认才放行并标记 confirmed', () => {
+  const missing = resolveToolCall(
+    { name: 'file.list', arguments: {} },
+    TOOLS_WITH_FILE,
+    CAPS_STRUCT,
+    { aiPermissionLevel: 'project' },
+  )
+  assert.equal(missing.ok, false)
+  if (!missing.ok) {
+    assert.equal(missing.status, 403)
+    assert.equal(missing.code, 'tool-confirmation-required')
+    assert.equal(missing.field, 'confirmed')
+  }
+
+  const allowed = resolveToolCall(
+    { name: 'file.list', arguments: {}, confirmed: true },
+    TOOLS_WITH_FILE,
+    CAPS_STRUCT,
+    { aiPermissionLevel: 'project' },
+  )
+  assert.equal(allowed.ok, true)
+  if (allowed.ok) {
+    assert.equal(allowed.name, 'file.list')
+    assert.equal(allowed.confirmed, true)
+  }
+
+  const write = resolveToolCall(
+    { name: 'file.write', arguments: {}, confirmed: true },
+    TOOLS_WITH_FILE,
+    CAPS_STRUCT,
+    { aiPermissionLevel: 'project' },
+  )
+  assert.equal(write.ok, true)
+  if (write.ok) assert.equal(write.confirmed, true)
+})
+
+test('L2：求解在项目上下文仍受 allowAgentSolve 约束；L1 下环境开关不能越过项目权限', () => {
+  const l2 = resolveToolCall(
+    { name: 'struct.run', arguments: {}, confirmed: true },
+    TOOLS_WITH_FILE,
+    CAPS_STRUCT,
+    { allowAgentSolve: true, aiPermissionLevel: 'project' },
+  )
+  assert.equal(l2.ok, true)
+  if (l2.ok) assert.equal(l2.confirmed, true)
+
+  const noSolve = resolveToolCall(
+    { name: 'struct.run', arguments: {}, confirmed: true },
+    TOOLS_WITH_FILE,
+    CAPS_STRUCT,
+    { allowAgentSolve: false, aiPermissionLevel: 'project' },
+  )
+  assert.equal(noSolve.ok, false)
+  if (!noSolve.ok) {
+    assert.equal(noSolve.code, 'tool-solve-user-only')
+  }
+
+  const l1 = resolveToolCall(
+    { name: 'struct.run', arguments: {}, confirmed: true },
+    TOOLS_WITH_FILE,
+    CAPS_STRUCT,
+    { allowAgentSolve: true, aiPermissionLevel: 'edit' },
+  )
+  assert.equal(l1.ok, false)
+  if (!l1.ok) {
+    assert.equal(l1.code, 'tool-project-permission-required')
+  }
+})
+
+test('file.* 只在 L2 项目上下文暴露；L1 / 没有项目上下文时连列表都不出现', () => {
+  const l1 = listServerTools(TOOLS_WITH_FILE, CAPS_STRUCT, { aiPermissionLevel: 'edit' })
+  assert.equal(l1.some((tool) => tool.name === 'file.list'), false)
+  assert.equal(l1.some((tool) => tool.name === 'file.write'), false)
+  const l2 = listServerTools(TOOLS_WITH_FILE, CAPS_STRUCT, {
+    aiPermissionLevel: 'project',
+  })
+  assert.ok(l2.some((tool) => tool.name === 'file.list'))
+  assert.ok(l2.some((tool) => tool.name === 'file.write'))
+  const noContext = listServerTools(TOOLS_WITH_FILE, CAPS_STRUCT)
+  assert.equal(noContext.some((tool) => tool.name === 'file.list'), false)
+
+  const legacy = resolveToolCall(
+    { name: 'file.list', arguments: {}, confirmed: true },
+    TOOLS_WITH_FILE,
+    CAPS_STRUCT,
+  )
+  assert.equal(legacy.ok, true)
+  if (legacy.ok) assert.equal(legacy.confirmed, false)
 })
 
 test('归属：从点分名字派生 owner；坏名字不抛错', () => {

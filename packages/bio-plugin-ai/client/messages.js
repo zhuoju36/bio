@@ -132,6 +132,49 @@ export const aiMessages = {
     'ai.tool-name.unknown': '未知工具「{name}」。{available}',
     'ai.tool-name.mapping-log': '[bio-ai] 工具函数名映射（模型名 → 真实名）',
     'ai.tool-args.invalid-json': '工具参数不是合法 JSON，请只输出一个 JSON 对象',
+    // ── 项目权限（ADR-0084） ───────────────────────────────────────────
+    'ai.permission.settings.title': 'AI 项目权限',
+    'ai.permission.settings.description':
+      '按当前项目设置 AI 能做什么；工作区只是上层容器，不单独授权。',
+    'ai.permission.level-label': '当前项目权限',
+    'ai.permission.level-read': 'L0 只读',
+    'ai.permission.level-edit': 'L1 安全编辑（默认）',
+    'ai.permission.level-project': 'L2 项目受控',
+    'ai.permission.level-read-hint':
+      '只读当前文档、结果与选择；不写文档、不操作项目文件、不发起求解。',
+    'ai.permission.level-edit-hint':
+      '可撤销的文档编辑自动应用；不读写项目文件、不保存、不发起求解。',
+    'ai.permission.level-project-hint':
+      '项目文件、导入导出/保存与求解每次执行前都会弹出确认；不开放跨项目、shell、网络或 L3。',
+    'ai.permission.project-current': '当前项目：{project}',
+    'ai.permission.no-project':
+      '当前没有打开的磁盘项目。打开项目后可在这里设置 AI 权限；AI 保持默认 L1 安全编辑。',
+    'ai.permission.fixture':
+      '当前工作区是演示夹具，不是磁盘项目；不支持 L2，AI 保持默认 L1。',
+    'ai.permission.loading': '正在读取权限…',
+    'ai.permission.saving': '正在保存…',
+    'ai.permission.scope-note':
+      '授权只绑定当前项目并保存在宿主本机，不写入项目文件；切换项目不会继承。',
+    'ai.permission.l3-note': 'L3 完全访问只在开发者模式提供，不在普通设置页。',
+    'ai.permission.load-failed': '读取 AI 项目权限失败。',
+    'ai.permission.load-failed-detail': '读取 AI 项目权限失败：{error}',
+    'ai.permission.load-invalid': '宿主返回了无法识别的 AI 项目权限状态。',
+    'ai.permission.saving-unavailable': 'AI 项目权限已经不可用（面板或插件已关闭）。',
+    'ai.permission.level-invalid': '未知的 AI 项目权限级别。',
+    'ai.permission.project-only':
+      '只有磁盘项目可以设置 AI 项目权限；夹具与未归档会话保持默认 L1。',
+    'ai.permission.save-no-fetch': '当前环境无法访问宿主，不能保存 AI 项目权限。',
+    'ai.permission.save-failed': '保存 AI 项目权限失败。',
+    'ai.permission.save-failed-detail': '保存 AI 项目权限失败：{error}',
+    'ai.permission.save-invalid': '宿主返回了无法识别的 AI 项目权限状态，未能确认保存。',
+    'ai.permission.confirm-title': '允许 AI 执行项目操作',
+    'ai.permission.confirm-message':
+      'AI 请求执行 {tool}（项目：{project}）。仅本次生效，是否允许？',
+    'ai.permission.confirm-project-fallback': '当前项目',
+    'ai.permission.confirm-args': '参数：{args}',
+    'ai.permission.confirm-note': '需要逐次确认；允许后只执行这一次，拒绝则不执行。',
+    'ai.permission.confirm-allow': '允许本次',
+    'ai.permission.confirm-deny': '拒绝',
   },
   'en-US': {
     'ai.input-placeholder': 'Describe it in natural language…', // needs-review
@@ -252,6 +295,52 @@ export const aiMessages = {
     'ai.tool-name.mapping-log': '[bio-ai] tool function name mapping (model name → canonical name)', // needs-review
     'ai.tool-args.invalid-json':
       'Tool arguments are not valid JSON; output a single JSON object.', // needs-review
+    // ── Project permissions (ADR-0084) ─────────────────────────────
+    'ai.permission.settings.title': 'AI project permissions', // needs-review
+    'ai.permission.settings.description':
+      'Set what the AI may do for the current project. A workspace is only a container; it is not granted separately.', // needs-review
+    'ai.permission.level-label': 'Current project permission', // needs-review
+    'ai.permission.level-read': 'L0 Read-only', // needs-review
+    'ai.permission.level-edit': 'L1 Safe edit (default)', // needs-review
+    'ai.permission.level-project': 'L2 Project-controlled', // needs-review
+    'ai.permission.level-read-hint':
+      'Read the current document, results and selection only; no document writes, project files or solving.', // needs-review
+    'ai.permission.level-edit-hint':
+      'Undoable document edits apply automatically; no project file access, saves or solving.', // needs-review
+    'ai.permission.level-project-hint':
+      'Project files, import/export/save and solving ask for confirmation every time; no cross-project, shell, network or L3.', // needs-review
+    'ai.permission.project-current': 'Current project: {project}', // needs-review
+    'ai.permission.no-project':
+      'No disk project is open. Open a project to configure AI permissions here; the AI stays at the default L1 safe edit.', // needs-review
+    'ai.permission.fixture':
+      'The current workspace is a demo fixture, not a disk project. L2 is unavailable; the AI stays at the default L1.', // needs-review
+    'ai.permission.loading': 'Reading permission…', // needs-review
+    'ai.permission.saving': 'Saving…', // needs-review
+    'ai.permission.scope-note':
+      'The grant is bound to the current project and stored on this host, not in project files. Switching projects does not inherit it.', // needs-review
+    'ai.permission.l3-note':
+      'L3 full access is available only in developer mode, not in the normal settings page.', // needs-review
+    'ai.permission.load-failed': 'Could not read AI project permission.', // needs-review
+    'ai.permission.load-failed-detail': 'Could not read AI project permission: {error}', // needs-review
+    'ai.permission.load-invalid': 'The host returned an unrecognized AI project permission state.', // needs-review
+    'ai.permission.saving-unavailable': 'AI project permissions are no longer available (the panel or plugin is closed).', // needs-review
+    'ai.permission.level-invalid': 'Unknown AI project permission level.', // needs-review
+    'ai.permission.project-only':
+      'Only disk projects can set AI project permissions; fixtures and unfiled sessions stay at default L1.', // needs-review
+    'ai.permission.save-no-fetch': 'The host is unreachable; AI project permission cannot be saved.', // needs-review
+    'ai.permission.save-failed': 'Could not save AI project permission.', // needs-review
+    'ai.permission.save-failed-detail': 'Could not save AI project permission: {error}', // needs-review
+    'ai.permission.save-invalid':
+      'The host returned an unrecognized AI project permission state; the save could not be confirmed.', // needs-review
+    'ai.permission.confirm-title': 'Allow AI project operation', // needs-review
+    'ai.permission.confirm-message':
+      'The AI requests {tool} (project: {project}). This applies only to this call. Allow it?', // needs-review
+    'ai.permission.confirm-project-fallback': 'current project', // needs-review
+    'ai.permission.confirm-args': 'Arguments: {args}', // needs-review
+    'ai.permission.confirm-note':
+      'Confirmation is required every time; allowing runs only this call, denying runs nothing.', // needs-review
+    'ai.permission.confirm-allow': 'Allow this time', // needs-review
+    'ai.permission.confirm-deny': 'Deny', // needs-review
   },
 }
 

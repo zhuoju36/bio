@@ -27,6 +27,8 @@
  * 模型真正缺的是对象关系与边界，不是形容词。
  */
 
+import { isAiPermissionLevel } from '@building-in-one/bio-core'
+
 import { ARCH_DOMAIN_PROMPT, ARCH_SCHEME_PROFILE_ID } from './arch-domain.js'
 import { MODELING_DOMAIN_PROMPT } from './modeling-domain.js'
 import {
@@ -376,6 +378,8 @@ function isCad3dCapability(capability) {
  * @param {string} [parts.rolePrompt] 角色提示（roles.js）
  * @param {string} [parts.dynamicContext] buildDynamicContext 的输出
  * @param {string} [parts.historyNote] 历史压缩摘要（超预算时由运行时给）
+ * @param {'read'|'edit'|'project'} [parts.aiPermissionLevel] 当前项目权限（ADR-0084）；
+ *   L0/L2 会改写与权限冲突的静态规则，L1 保持历史提示词不变
  * @returns {string}
  */
 export function buildDomainSystemPrompt(parts = {}) {
@@ -445,6 +449,115 @@ export const PYTHON_SANDBOX_RULE = [
   '- Python 沙箱仅做前后处理与辅助计算/批量建模，**不可替代** `femrs` 有限元求解或规范验算；若返回 `runtime-unavailable`，如实转述「设置 → Python 沙箱」的指引，绝不编造计算结果。',
 ].join('\n')
 
+/* ────────────────── L0 / L2 权限提示（ADR-0084） ────────────────── */
+
+/**
+ * 当前项目权限的两段提示。
+ *
+ * L1 是默认行为，旧提示词已经准确描述它（文档写可撤销、项目操作拒绝），
+ * 因此不额外插入，保持历史提示词与测试的稳定性；L0/L2 的行为与旧提示词
+ * 冲突，必须同时**改写旧句**并**加入这段优先级说明**。
+ */
+export const AI_PERMISSION_PROMPTS = Object.freeze({
+  read: [
+    '【当前 AI 权限：L0 只读】',
+    '- 只允许读取当前文档、结果与选择；不得调用写工具、项目文件操作或求解工具。',
+    '- 即使工具表里出现写工具或项目工具，也不要调用；只读查询后才能回答。',
+  ].join('\n'),
+  project: [
+    '【当前 AI 权限：L2 项目受控】',
+    '- 文档层可撤销编辑仍自动应用；当前项目的文件读写/管理、导入导出/保存与求解，每次执行前都必须得到用户在宿主确认框中的明确允许。',
+    '- 只有工具表里列出的项目工具才可请求；用户拒绝、停止或权限降级时不得执行，也不得换个名字重试。',
+  ].join('\n'),
+})
+
+const BASE_RULE_3_ORIGINAL =
+  '3. 写工具会**立即执行并落文档**（没有确认卡）：只允许修改文档层（CAD 几何文档 / 结构文档），且每一步都能用文档 undo 撤销；导出、导入、存盘、删除文档、run_script 等会被直接拒绝，不要反复尝试。'
+const BASE_RULE_3_PROJECT =
+  '3. 文档写工具会**立即执行并落文档**（没有确认卡）：只允许修改文档层（CAD 几何文档 / 结构文档），且每一步都能用文档 undo 撤销；项目文件读写、导出、导入、存盘与求解每次都需要用户在确认框中明确允许，未确认或被拒绝时不要反复尝试；删除文档、run_script 等仍会被直接拒绝。'
+const BASE_RULE_3_READ =
+  '3. 当前 AI 权限是 L0 只读：不要调用任何写工具、项目文件操作或求解工具；只做只读查询与回答。'
+const BASE_RULE_8_ORIGINAL =
+  '8. **求解只能由用户点击/命令触发**：求解类工具不在你的工具表里，不得调用、也不得伪造求解结果；需要新结果时说明原因并请用户点击求解。读取已有结果、检查过期、验算与容量可以正常用。'
+const BASE_RULE_8_PROJECT =
+  '8. **求解需要用户逐次确认**：当前权限下求解类工具会出现在工具表中，但只有你发起后用户在确认框中允许才会执行；不得绕过确认、不得在用户拒绝后重试，也不得伪造求解结果。读取已有结果、检查过期、验算与容量可以正常用。'
+const BASE_RULE_8_READ =
+  '8. 当前 L0 只读：求解类工具不在你的工具表里，不得调用，也不得伪造求解结果；读取已有结果、检查过期、验算与容量可以正常用。'
+
+const STRUCT_TOOL_LINE_ORIGINAL =
+  '1. 先只读后写；写工具会立即执行并落文档，必须能一步 undo；导出/导入/存盘/删除文档会被直接拒绝。'
+const STRUCT_TOOL_LINE_PROJECT =
+  '1. 先只读后写；文档写工具会立即执行并落文档，必须能一步 undo；项目文件的导出/导入/存盘需在每次执行前得到用户确认；删除文档、run_script 仍被拒绝。'
+const STRUCT_TOOL_LINE_READ =
+  '1. 当前 L0 只读：不要调用任何写工具、文件操作或求解工具；只做只读查询与回答。'
+const ARCH_TOOL_LINE_ORIGINAL =
+  '1. 先只读后写；写工具会立即执行并落文档，必须能一步 undo。只能修改文档层（cad.*），导出/导入/存盘/删除文档/run_script 会被直接拒绝。'
+const ARCH_TOOL_LINE_PROJECT =
+  '1. 先只读后写；文档写工具会立即执行并落文档，必须能一步 undo。项目文件的导出/导入/存盘需在每次执行前得到用户确认；删除文档/run_script 仍被拒绝。'
+const ARCH_TOOL_LINE_READ =
+  '1. 当前 L0 只读：不要调用任何写工具、文件操作或求解工具；只做只读查询与回答。'
+const MODELING_TOOL_LINE_ORIGINAL =
+  '1. 先只读后写；写工具会立即执行并落文档，必须能一步 undo；导出/导入/存盘/删除文档会被拒绝。'
+const MODELING_TOOL_LINE_PROJECT =
+  '1. 先只读后写；文档写工具会立即执行并落文档，必须能一步 undo；项目文件的导出/导入/存盘需在每次执行前得到用户确认；删除文档仍被拒绝。'
+const MODELING_TOOL_LINE_READ =
+  '1. 当前 L0 只读：不要调用任何写工具、文件操作或求解工具；只做只读查询与回答。'
+const STRUCT_WORKFLOW_SOLVE_ORIGINAL = '**请用户点击求解（AI 不调用求解工具）**'
+const STRUCT_WORKFLOW_SOLVE_PROJECT = '**请求求解（每次都必须经用户确认）**'
+const STRUCT_SOLVE_SECTION_ORIGINAL = [
+  '十五、求解只由用户触发（硬约束）',
+  '1. **求解必须由用户点击/命令触发**：AI 不得调用求解工具（`struct.run` / `struct.run_staged`）。它们不在你的工具表里；即使工具表/旧对话里出现，也必须拒绝调用。',
+  '2. 你可以读取**已有**结果（`struct.query_result`）、检查结果是否过期、准备建模与验算（`struct.check` / `struct.capacity`）；需要新结果时**建议用户点击“求解”（或运行求解命令）**，并说明为什么现在需要重算。',
+  '3. **不得伪造求解结果**：没有真实结果就明说“尚未求解”；不要编造 inputHash、位移、反力、频率、验算结论或“已算过”的说法。工具提示需要重新求解时，把“请用户点击求解”转告用户，不要尝试自己跑。',
+  '4. AI 只做求解前建模与求解后数据处理；用户/命令行的求解入口不受影响。',
+].join('\n')
+const STRUCT_SOLVE_SECTION_PROJECT = [
+  '十五、求解（L2 项目受控，逐次确认）',
+  '1. 当前权限允许 AI **请求**求解，但每一步都必须先得到用户在确认框中的允许；只有工具表中出现 `struct.run` / `struct.run_staged` 时才可调用。用户拒绝、停止或确认窗口未完成时不得执行，也不得绕过工具直接求解。',
+  '2. 你可以读取**已有**结果（`struct.query_result`）、检查结果是否过期、准备建模与验算（`struct.check` / `struct.capacity`）；需要新结果时说明原因并发起求解请求，用户确认后结果才会产生。',
+  '3. **不得伪造求解结果**：没有真实结果就明说“尚未求解”；不要编造 inputHash、位移、反力、频率、验算结论或“已算过”的说法。',
+  '4. AI 只做求解前建模与求解后数据处理；用户/命令行的求解入口不受影响。用户拒绝后不得反复请求同一求解。',
+].join('\n')
+
+function adaptBasePrompt(basePrompt, level) {
+  if (level === 'project') {
+    return basePrompt
+      .replace(BASE_RULE_3_ORIGINAL, BASE_RULE_3_PROJECT)
+      .replace(BASE_RULE_8_ORIGINAL, BASE_RULE_8_PROJECT)
+  }
+  if (level === 'read') {
+    return basePrompt
+      .replace(BASE_RULE_3_ORIGINAL, BASE_RULE_3_READ)
+      .replace(BASE_RULE_8_ORIGINAL, BASE_RULE_8_READ)
+  }
+  return basePrompt
+}
+
+function adaptDomainPrompt(domainPrompt, level) {
+  if (level === 'project') {
+    return domainPrompt
+      .replace(STRUCT_TOOL_LINE_ORIGINAL, STRUCT_TOOL_LINE_PROJECT)
+      .replace(ARCH_TOOL_LINE_ORIGINAL, ARCH_TOOL_LINE_PROJECT)
+      .replace(MODELING_TOOL_LINE_ORIGINAL, MODELING_TOOL_LINE_PROJECT)
+      .replace(STRUCT_WORKFLOW_SOLVE_ORIGINAL, STRUCT_WORKFLOW_SOLVE_PROJECT)
+      .replace(STRUCT_SOLVE_SECTION_ORIGINAL, STRUCT_SOLVE_SECTION_PROJECT)
+  }
+  if (level === 'read') {
+    return domainPrompt
+      .replace(STRUCT_TOOL_LINE_ORIGINAL, STRUCT_TOOL_LINE_READ)
+      .replace(ARCH_TOOL_LINE_ORIGINAL, ARCH_TOOL_LINE_READ)
+      .replace(MODELING_TOOL_LINE_ORIGINAL, MODELING_TOOL_LINE_READ)
+  }
+  return domainPrompt
+}
+
+/** 只有 L0/L2 需要改写静态提示；L1（默认）保持历史提示词不变。 */
+function promptPermissionLevel(source) {
+  const level = source.aiPermissionLevel
+  if (!isAiPermissionLevel(level)) return null
+  return level === 'read' || level === 'project' ? level : null
+}
+
 /**
  * 空段自动省略、顺序固定；buildStructSystemPrompt 与 buildDomainSystemPrompt 共用。
  *
@@ -458,10 +571,19 @@ function cleanPromptText(value) {
 }
 
 function assembleStaticParts(domainPrompt, source) {
+  const level = promptPermissionLevel(source)
+  const basePrompt =
+    level === null
+      ? cleanPromptText(source.basePrompt)
+      : cleanPromptText(adaptBasePrompt(cleanPromptText(source.basePrompt), level))
+  const permissionPrompt = level === null ? '' : AI_PERMISSION_PROMPTS[level]
+  const effectiveDomain =
+    level === null ? domainPrompt : adaptDomainPrompt(domainPrompt, level)
   return [
-    cleanPromptText(source.basePrompt),
+    basePrompt,
+    permissionPrompt,
     cleanPromptText(source.rulesPrompt),
-    domainPrompt,
+    effectiveDomain,
     source.hasPythonSandbox === true ? PYTHON_SANDBOX_RULE : '',
     cleanPromptText(source.rolePrompt),
     UNTRUSTED_DATA_RULE,

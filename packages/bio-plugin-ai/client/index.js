@@ -22,6 +22,8 @@
 import { resolveContextSource } from './context.js'
 import { resolveDocumentSource } from './document.js'
 import { createAssistantPanel } from './panel.js'
+import { createPermissionManager } from './permission-client.js'
+import { createAiPermissionSection } from './permission-section.js'
 import { createSelectionReader } from './selection-source.js'
 import { createLegacyToolsView, createMergedTools } from './tools.js'
 
@@ -42,11 +44,61 @@ export default {
   id: 'bio-plugin-ai',
   apply(api) {
     const abort = new AbortController()
+    const fetchImpl =
+      typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null
+    const readActiveWorkspace = () => {
+      try {
+        return api?.shell?.activeWorkspace ?? null
+      } catch {
+        return null
+      }
+    }
+    const getProjectId = () => {
+      const workspace = readActiveWorkspace()
+      return workspace !== null &&
+        typeof workspace === 'object' &&
+        typeof workspace.id === 'string' &&
+        workspace.id.trim() !== ''
+        ? workspace.id
+        : null
+    }
+    // 权限状态是工具表、面板（确认/当前级别）与设置分区共用的一份状态。
+    const permission = createPermissionManager({ fetch: fetchImpl, getProjectId })
     const mergedTools = createMergedTools({
       registry: clientRegistryOf(api) ?? createLegacyToolsView(),
-      fetch: typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null,
+      fetch: fetchImpl,
       signal: abort.signal,
+      getProjectId,
+      getPermissionLevel: () => permission.getLevel(),
     })
+    // 权限切换（L1/L2）会改变求解工具是否可见；项目切换也会换 projectId。
+    const unsubscribeTools = permission.subscribe(() => {
+      mergedTools.refresh()
+    })
+    const subscribeWorkspaceChange = (handler) => {
+      if (typeof api?.onWorkspaceChange !== 'function') return null
+      try {
+        return api.onWorkspaceChange(handler)
+      } catch {
+        return null
+      }
+    }
+    const unsubscribeWorkspace = subscribeWorkspaceChange(() => {
+      void permission.refresh()
+    })
+    // 设置页的「AI 项目权限」分区；旧宿主没有这个能力时不画假界面。
+    let disposePermissionSection = null
+    if (typeof api?.registerSettingsSection === 'function') {
+      try {
+        const dispose = api.registerSettingsSection(
+          createAiPermissionSection({ permission, getWorkspace: readActiveWorkspace }),
+        )
+        if (typeof dispose === 'function') disposePermissionSection = dispose
+      } catch {
+        // 宿主设置分区注册失败不应阻断 AI 面板本身；权限仍可经由 API 读取。
+        disposePermissionSection = null
+      }
+    }
 
     /**
      * P235：宿主有 `registerDockTab` 时，AI 面板整体搬进底部共享 dock 的
@@ -70,8 +122,18 @@ export default {
     const panel = createAssistantPanel({
       dock: dockSupported,
       resolveSource: () => resolveContextSource(api),
-      getWorkspace: () => api?.shell?.activeWorkspace ?? null,
+      getWorkspace: readActiveWorkspace,
       getTools: () => mergedTools,
+      getPermissionLevel: () => permission.getLevel(),
+      confirmDialog: (() => {
+        try {
+          return typeof api?.ui?.confirm === 'function'
+            ? (dialogOptions) => api.ui.confirm(dialogOptions)
+            : null
+        } catch {
+          return null
+        }
+      })(),
       readKernelStatus,
       // 当前选择：优先统一选择服务 `bio.selection.v1`（2D/3D/结构各自发布），
       // 旧宿主没有 `api.services` 时 reader 自动退回全局 `__structSelection`，
@@ -108,11 +170,37 @@ export default {
       })(),
     })
     const disposePanel = dockSupported ? api.registerDockTab(panel) : api.registerPanel(panel)
+    // 首次读取当前项目权限；项目变化由上面的订阅重新读取。
+    void permission.refresh()
     return () => {
       try {
         abort.abort()
       } catch {
         // 没有 AbortController 的环境：merged.dispose() 已足够阻止后续刷新
+      }
+      if (typeof unsubscribeWorkspace === 'function') {
+        try {
+          unsubscribeWorkspace()
+        } catch {
+          // 卸载失败不影响其它清理
+        }
+      }
+      try {
+        unsubscribeTools()
+      } catch {
+        // 同上
+      }
+      try {
+        permission.dispose()
+      } catch {
+        // 同上
+      }
+      if (disposePermissionSection !== null) {
+        try {
+          disposePermissionSection()
+        } catch {
+          // 同上
+        }
       }
       mergedTools.dispose()
       disposePanel()

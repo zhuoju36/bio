@@ -8,7 +8,8 @@
  * |---|---|---|
  * | `read` | 直接执行，把结果回给模型 | `cad.get_state` · `cad.list_layers` |
  * | `write` | 直接执行（自动应用），每条写必须让文档 store 多一条 undo | `cad.create_line` · `cad.update_layer` · `cad.delete_objects` |
- * | `reject` | **不执行**，把可操作错误回给模型 | `cad.export_3dm` · `cad.import_3dm` · `cad.run_script` · `file.write` |
+ * | `project` | **先由用户逐次确认**，再执行当前项目的 L2 操作 | `struct.save` · `file.write` · `cad.export_dxf` · `struct.run` |
+ * | `reject` | **不执行**，把可操作错误回给模型 | `cad.file_save_as` · `struct.open` · `cad.run_script` |
  *
  * 三条判据，全部宁可拒绝：
  *
@@ -18,23 +19,33 @@
  *    `irreversible`（对通用调用方要求确认），但它走的是**文档 store 的删除
  *    事务**，`undo` 能完整恢复；P273 把它归入“可 undo 的文档写”，并把
  *    `confirmed:true` 由本层显式带给注册表（模型不能自己放行）。
- * 2. **只接受文档命名空间的写。** `cad.*`（几何文档）与 `struct.*`（结构
+ * 2. **L1 只接受文档命名空间的写。** `cad.*`（几何文档）与 `struct.*`（结构
  *    文档）修改的是用户当前打开的文档；`file.*` / `workspace.*` /
- *    `settings.*` 改的是宿主环境，拒绝。
+ *    `settings.*` 改的是宿主环境，L1 拒绝。L2 只按 `ai-policy.ts` 的正面
+ *    清单开放当前项目内的文件、导入导出/保存与求解，并逐次确认。
  * 3. **会话态 / 逃逸口不算文档写。** 视图、B-rep/网格会话结果（不落文档）
  *    以及 `run_script`（可表达任意脚本事务、绕过逐工具参数校验）都拒绝。
  *    **选择集例外**：`cad.select_objects` / `struct.select_objects` 只改会话
  *    选择、不写文档；它们由下面的 `SELECTION_SESSION_TOOLS` 显式放行，
  *    仍不进 write 计数（没有 undo 可对账）。
- * 4. **求解是用户动作。** `struct.run` / `struct.run_staged` 即使声明
- *    `read`（不改文档）也一律拒绝：求解必须由用户点击/命令触发，AI 只做
- *    求解前建模与求解后数据处理。名单见 `bio-core` 的 `ai-policy`。
+ * 4. **求解按权限。** L0/L1 下 `struct.run` / `struct.run_staged` 即使声明
+ *    `read` 也拒绝：求解必须由用户点击/命令触发。L2 下它们进入项目操作
+ *    清单，但每次执行前仍必须得到用户确认；用户拒绝后不得重试。名单见
+ *    `bio-core` 的 `ai-policy`。
  *
  * 这不是“权限系统”（ADR-0016 §二：权限由装载方判定），而是本插件作为
  * **调用方**给自己划的边界：模型能做的事必须能一句话解释、能一步撤销。
  */
 
-import { AI_SOLVE_BLOCKED_REASON, isAiSolveTool } from '@building-in-one/bio-core'
+import {
+  AI_PERMISSION_LEVEL_DEFAULT,
+  AI_PROJECT_PERMISSION_REQUIRED_REASON,
+  AI_READ_ONLY_BLOCKED_REASON,
+  AI_SOLVE_BLOCKED_REASON,
+  isAiPermissionLevel,
+  isAiProjectOperation,
+  isAiSolveTool,
+} from '@building-in-one/bio-core'
 
 /** 允许修改文档的命名空间。 */
 const DOCUMENT_NAMESPACES = ['cad', 'struct']
@@ -174,11 +185,33 @@ function reject(name, reason) {
  *
  * @param {string} name 真实工具名
  * @param {'read'|'reversible'|'irreversible'|undefined} impact 声明的影响面
- * @returns {{access:'read'}|{access:'write'}|{access:'reject',reason:string}}
+ * @param {{level?: 'read'|'edit'|'project'}} [options] 当前项目权限；缺省 L1
+ * @returns {{access:'read'}|{access:'write'}|{access:'project'}|{access:'reject',reason:string}}
  */
-export function classifyToolAccess(name, impact) {
+export function classifyToolAccess(name, impact, options = {}) {
   const toolName = typeof name === 'string' ? name : ''
   if (toolName === '') return reject(toolName, '工具名为空')
+  const level = isAiPermissionLevel(options?.level)
+    ? options.level
+    : AI_PERMISSION_LEVEL_DEFAULT
+  // 项目级操作（当前项目的文件、导入导出/保存、求解）是**正面清单**：
+  //  - 只有 L2 放行，且执行前还要走宿主确认；
+  //  - L0/L1 拒绝；L0/L1 下的求解保留旧的可读原因（用户动作，不是 AI 动作）。
+  // 这一步必须排在名字黑名单 / impact=read 之前，否则 file.read、cad.export_dxf
+  // 这类声明 read 的项目操作会借“只读”绕过 L2。
+  if (isAiProjectOperation(toolName)) {
+    if (level !== 'project') {
+      if (isAiSolveTool(toolName)) return reject(toolName, AI_SOLVE_BLOCKED_REASON)
+      return reject(toolName, AI_PROJECT_PERMISSION_REQUIRED_REASON)
+    }
+    if (impact !== 'read' && impact !== 'reversible' && impact !== 'irreversible') {
+      return reject(
+        toolName,
+        `${toolName} 没有声明可识别的影响面（impact=${String(impact)}）；无法确认操作性质，已拒绝`,
+      )
+    }
+    return { access: 'project' }
+  }
   // 求解是**用户动作**，不是 AI 动作：即使工具声明成 read（不改文档），
   // 也必须在这里拒绝，且要排在最前面——否则最常见的 `struct.run`（read）
   // 会直接放行。工具表里已经不暴露它，这一层是 defense in depth：旧对话 /
@@ -212,7 +245,12 @@ export function classifyToolAccess(name, impact) {
         `${toolName} 写回块定义必须声明 impact='reversible'（一次保存 = 一条 undo）`,
       )
     }
+    if (level === 'read') return reject(toolName, AI_READ_ONLY_BLOCKED_REASON)
     return { access: 'write' }
+  }
+  // L0：除上面显式放行的会话选择 / 块编辑入口外，任何不是 read 的调用都拒绝。
+  if (level === 'read' && impact !== 'read') {
+    return reject(toolName, AI_READ_ONLY_BLOCKED_REASON)
   }
   // 名字黑名单排在 read 之前：`cad.export_dxf` 声明为 read，但它仍然是导出，
   // 不能因为“不写文档”就允许模型/只读角色把整份图纸下载走。

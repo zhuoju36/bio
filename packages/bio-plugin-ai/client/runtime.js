@@ -42,6 +42,11 @@
  * 事件通信（本文件在关键交接处 append）。
  */
 
+import {
+  AI_PERMISSION_LEVEL_DEFAULT,
+  isAiPermissionLevel,
+} from '@building-in-one/bio-core'
+
 import { DEFAULT_SYSTEM_PROMPT, NO_TOOLS_TEXT, createAgent } from './agent.js'
 import {
   TOOL_RESULT_BUDGET,
@@ -131,6 +136,9 @@ export function conversationOf(messages) {
  * @param options.onEvent 界面事件回调
  * @param options.getDocument 只读文档快照源（`() => source`）：轮前/轮后 diff
  *   与写 undo 对账都靠它；没有时摘要退化为“本轮未修改文档”，不编造数量
+ * @param options.getPermissionLevel 当前项目 AI 权限（ADR-0084）；缺省 L1
+ * @param options.confirmProjectOperation 宿主确认入口；L2 项目操作执行前必须
+ *   拿到用户允许，缺失时 fail-closed
  * @param options.maxSteps 主会话单轮 step 上限
  * @param options.roleMaxSteps 角色 turn 的 step 上限
  * @param options.now 时钟（预算）
@@ -164,6 +172,23 @@ export function createSessionRuntime(options = {}) {
    * 两套规则。没有这个源时退化为“没有规则包”，与改造前一致。
    */
   const getRules = typeof options.getRules === 'function' ? options.getRules : undefined
+  const getPermissionLevel =
+    typeof options.getPermissionLevel === 'function'
+      ? options.getPermissionLevel
+      : () => AI_PERMISSION_LEVEL_DEFAULT
+  const confirmProjectOperation =
+    typeof options.confirmProjectOperation === 'function'
+      ? options.confirmProjectOperation
+      : null
+  /** 当前项目权限；失败/未知值回退 L1（不是 L2）。 */
+  const permissionLevelNow = () => {
+    try {
+      const level = getPermissionLevel()
+      return isAiPermissionLevel(level) ? level : AI_PERMISSION_LEVEL_DEFAULT
+    } catch {
+      return AI_PERMISSION_LEVEL_DEFAULT
+    }
+  }
   const maxSteps =
     Number.isInteger(options.maxSteps) && options.maxSteps > 0 ? options.maxSteps : DEFAULT_MAX_STEPS
   const roleMaxSteps =
@@ -548,7 +573,13 @@ export function createSessionRuntime(options = {}) {
   }
 
   /** 角色与队长共用的 agent 提示配置（避免两处各自拼 `contextPlacement`）。 */
-  const buildAgentPromptConfig = ({ getToolsForTurn, basePrompt, rolePrompt, turnRules }) => ({
+  const buildAgentPromptConfig = ({
+    getToolsForTurn,
+    basePrompt,
+    rolePrompt,
+    turnRules,
+    permissionLevelForPrompt = permissionLevelNow,
+  }) => ({
     contextPlacement,
     buildSystemPrompt: (info) => {
       const turnTools = getToolsForTurn()
@@ -559,6 +590,7 @@ export function createSessionRuntime(options = {}) {
         ...(turnRules !== null && turnRules.text !== '' ? { rulesPrompt: turnRules.text } : {}),
         ...(typeof info.summary === 'string' && info.summary !== '' ? { historyNote: info.summary } : {}),
         ...(hasPythonSandboxTool(turnTools) ? { hasPythonSandbox: true } : {}),
+        aiPermissionLevel: permissionLevelForPrompt(),
         dynamicContext: fresh.dynamicContext,
         profile: fresh.profile,
         profileCapabilities: fresh.profileCapabilities,
@@ -599,6 +631,7 @@ export function createSessionRuntime(options = {}) {
         systemPromptFor(
           {
             basePrompt: DEFAULT_SYSTEM_PROMPT,
+            aiPermissionLevel: permissionLevelNow(),
             dynamicContext: fresh.dynamicContext,
             profile: fresh.profile,
             profileCapabilities: fresh.profileCapabilities,
@@ -639,6 +672,7 @@ export function createSessionRuntime(options = {}) {
    */
   const runRoleTurn = async ({ role, userMessage, taskId, autoApplyWrites = false, history = [] }) => {
     const roleTools = createRoleTools(role, toolsNow())
+    const permissionForRole = () => (isReadOnlyRole(role) ? 'read' : permissionLevelNow())
     // 角色 turn 也按同一份规则包：planner / reviewer 不能少了专业安全边界。
     const turnRules = rulesForTurn()
     const agent = createAgent({
@@ -652,7 +686,10 @@ export function createSessionRuntime(options = {}) {
         getToolsForTurn: () => roleTools,
         rolePrompt: roleSystemPrompt(role, toolNamesHint()),
         turnRules,
+        permissionLevelForPrompt: permissionForRole,
       }),
+      getPermissionLevel: permissionForRole,
+      confirmProjectOperation,
       historyBudget: historyBudgetNow(),
       maxSteps: roleMaxSteps,
     })
@@ -695,6 +732,8 @@ export function createSessionRuntime(options = {}) {
         basePrompt: DEFAULT_SYSTEM_PROMPT,
         turnRules,
       }),
+      getPermissionLevel: permissionLevelNow,
+      confirmProjectOperation,
       historyBudget: historyBudgetNow(),
       maxSteps,
     })
@@ -790,7 +829,8 @@ export function createSessionRuntime(options = {}) {
     if (event.type === 'tool_started') {
       // 写操作前记录文档 undo 深度：写成功后对账“是否恰好 +1”，
       // 保证每次写都经过现有 document store 的一条 undo。
-      if (event.readOnly !== true) {
+      // L2 项目操作（保存/导出/求解/文件工具）不是文档 store 的写，不参与对账。
+      if (event.readOnly !== true && event.projectOperation !== true) {
         const snapshot = documentSnapshotNow()
         state.pendingWriteAudit = {
           name: event.name,
@@ -806,6 +846,7 @@ export function createSessionRuntime(options = {}) {
             name: event.name,
             arguments: event.arguments,
             readOnly: event.readOnly === true,
+            ...(event.projectOperation === true ? { projectOperation: true } : {}),
             taskId: context.taskId,
           },
         },
@@ -814,11 +855,16 @@ export function createSessionRuntime(options = {}) {
       return
     }
     if (event.type === 'tool') {
-      if (event.readOnly !== true && event.ok === true && event.cancelled !== true) {
+      if (
+        event.readOnly !== true &&
+        event.projectOperation !== true &&
+        event.ok === true &&
+        event.cancelled !== true
+      ) {
         state.writesApplied += 1
         state.turnWrites += 1
         auditWriteUndo(event, context)
-      } else if (event.readOnly !== true) {
+      } else if (event.readOnly !== true && event.projectOperation !== true) {
         state.pendingWriteAudit = null
       }
       append([
@@ -831,6 +877,7 @@ export function createSessionRuntime(options = {}) {
             message: event.message,
             cancelled: event.cancelled === true,
             rejected: event.rejected === true,
+            ...(event.projectOperation === true ? { projectOperation: true } : {}),
             taskId: context.taskId,
           },
         },

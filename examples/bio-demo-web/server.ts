@@ -83,6 +83,11 @@ import {
 import { createWorkbenchPythonBatchExecutor } from './src/python-batch.ts'
 import { withForcedKeyReentry } from './src/ai-settings.ts'
 import {
+  AI_PERMISSIONS_FILE_NAME,
+  AiPermissionError,
+  AiPermissionStore,
+} from './src/ai-permissions.ts'
+import {
   InvalidJsonBodyError,
   RequestBodyTooLargeError,
   readJsonBody,
@@ -228,6 +233,7 @@ import type { AiImageFailure } from './src/ai-images.ts'
 import { AiSessionError, isValidSessionId, isValidProfileId } from './src/ai-sessions.ts'
 import type { AiSessionStore } from './src/ai-sessions.ts'
 import { AiScopeError, AiScopedSessionManager } from './src/ai-scoped-sessions.ts'
+import { projectFileTools } from './src/project-file-tools.ts'
 import { aiRulesResponse, createAiRulesLoader } from './src/ai-rules.ts'
 import type { PlanToolInfo } from './src/ai-plan.ts'
 import {
@@ -1488,6 +1494,16 @@ const aiSessionScopes = new AiScopedSessionManager({
 })
 await aiSessionScopes.removeLegacyStorage()
 
+/**
+ * AI 项目权限（ADR-0084）：项目 id + canonical 项目目录绑定，只存宿主 DATA_DIR。
+ * 夹具与未归档会话由作用域解析器返回 kind，不写入权限记录。
+ */
+const aiPermissions = new AiPermissionStore({
+  filePath: join(DATA_DIR, AI_PERMISSIONS_FILE_NAME),
+  resolveProject: (projectId) => aiSessionScopes.resolve(projectId),
+  warn: (message) => console.warn(`[bio-demo] ${message}`),
+})
+
 // ── 可变激活态 ────────────────────────────────────────────────
 //
 // 路由不再闭包引用启动时的 profile：`switchController.onChange` 会把最新
@@ -1750,6 +1766,35 @@ function aiScopeFailureOf(
   return { status: error.status, code: error.code, message: error.message }
 }
 
+/** 项目权限错误（含未知项目）→ 路由可直接使用的 4xx/5xx。 */
+function aiPermissionFailureOf(
+  error: unknown,
+): { readonly status: number; readonly code: string; readonly message: string } | null {
+  if (error instanceof AiPermissionError) {
+    return { status: error.status, code: error.code, message: error.message }
+  }
+  return aiScopeFailureOf(error)
+}
+
+/**
+ * 请求里的 `projectId` → 宿主权限状态。
+ *
+ * 没有 projectId 返回 undefined（外部/headless 语义）；空串表示“没有项目”；
+ * 其它非字符串是 400。未知项目由作用域解析器抛错，不能悄悄按默认 L1 处理。
+ */
+function aiPermissionForRequestProject(projectId: unknown) {
+  if (projectId === undefined || projectId === null) return undefined
+  if (typeof projectId !== 'string') {
+    throw new AiPermissionError(
+      'ai-permission-project-invalid',
+      'projectId 必须是字符串；没有项目上下文时不要传该字段。',
+      400,
+    )
+  }
+  if (projectId.trim() === '') return undefined
+  return aiPermissions.get(projectId)
+}
+
 function isStructSolving(): boolean {
   try {
     return solveBackend.isRunning() || host.ctx.structAnalysis.solving === true
@@ -1846,6 +1891,15 @@ const structProjectToolHandles = structProjectTools({
   projects: () => workspaceProjects,
   roots: () => workspaceRoots,
   registries: () => validationRegistriesFromContext(host.ctx),
+}).map((tool) => host.bio.tools.register(tool))
+
+/**
+ * 当前项目文件工具（ADR-0084 L2）：`file.list` / `file.read` / `file.write` /
+ * `file.delete`。项目身份来自宿主网关校验后写进 `ToolExecution.projectId`，
+ * 不由模型参数决定。它们只在 AI 能力下暴露；L2 与逐次确认由网关判定。
+ */
+const projectFileToolHandles = projectFileTools({
+  projects: () => workspaceProjects,
 }).map((tool) => host.bio.tools.register(tool))
 
 /**
@@ -2035,6 +2089,7 @@ function shutdown(exitProcess = false): Promise<void> {
     for (const handle of structDefinitionToolHandles) handle()
     for (const handle of structGroupStageToolHandles) handle()
     for (const handle of structProjectToolHandles) handle()
+    for (const handle of projectFileToolHandles) handle()
     for (const handle of structSessionToolHandles) handle()
     server.close()
     server.closeAllConnections?.()
@@ -5008,10 +5063,30 @@ async function handleRequest(
         })
         return
       }
+      const baseGatewayOptions = currentToolGatewayOptions()
+      let projectPermission: ReturnType<typeof aiPermissionForRequestProject>
+      try {
+        projectPermission = aiPermissionForRequestProject(url.searchParams.get('projectId'))
+      } catch (error) {
+        const failure = aiPermissionFailureOf(error)
+        if (failure !== null) {
+          json(response, failure.status, {
+            error: { code: failure.code, message: failure.message },
+          })
+          return
+        }
+        throw error
+      }
       const tools = listServerTools(
         host.bio.tools.list(),
         capabilities,
-        currentToolGatewayOptions(),
+        projectPermission === undefined
+          ? baseGatewayOptions
+          : {
+              ...baseGatewayOptions,
+              aiPermissionLevel: projectPermission.level,
+              allowAgentSolve: projectPermission.level === 'project',
+            },
       )
       json(response, 200, { ok: true, profile: profileId, tools })
       return
@@ -5081,8 +5156,34 @@ async function handleRequest(
         return
       }
       // **每次调用都重新校验**：即使 GET 刚刚列过，也不能把"客户端看到过"当成授权。
-      const gatewayOptions = currentToolGatewayOptions()
+      const baseGatewayOptions = currentToolGatewayOptions()
+      let projectPermission: ReturnType<typeof aiPermissionForRequestProject>
+      try {
+        const requestProjectId =
+          payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+            ? (payload as Record<string, unknown>)['projectId']
+            : undefined
+        projectPermission = aiPermissionForRequestProject(requestProjectId)
+      } catch (error) {
+        const failure = aiPermissionFailureOf(error)
+        if (failure !== null) {
+          json(response, failure.status, {
+            error: { code: failure.code, message: failure.message },
+          })
+          return
+        }
+        throw error
+      }
+      const gatewayOptions =
+        projectPermission === undefined
+          ? baseGatewayOptions
+          : {
+              ...baseGatewayOptions,
+              aiPermissionLevel: projectPermission.level,
+              allowAgentSolve: projectPermission.level === 'project',
+            }
       const allowAgentSolve = gatewayOptions.allowAgentSolve
+      const executionProjectId = projectPermission?.projectId ?? undefined
       const resolved = resolveToolCall(
         payload,
         host.bio.tools.list(),
@@ -5152,6 +5253,7 @@ async function handleRequest(
           // 确认是**请求体顶层的事实**（用户点过提案），由网关校验后原样带给
           // 执行层；它不会从 `arguments` 里读，模型无法自己放行（ADR-0016 §二）。
           confirmed: resolved.confirmed,
+          ...(executionProjectId === undefined ? {} : { projectId: executionProjectId }),
         })
       const transientSelection =
         resolved.name.startsWith('python.') &&
@@ -7128,6 +7230,73 @@ async function handleRequest(
       } catch (error) {
         json(response, 503, { error: error instanceof Error ? error.message : String(error) })
       }
+      return
+    }
+
+    // ── AI 项目权限（ADR-0084）：按项目 id + canonical 路径存宿主侧 ──
+    if (url.pathname === '/api/ai/permission') {
+      if (request.method === 'GET') {
+        try {
+          const state = aiPermissions.get(url.searchParams.get('projectId'))
+          json(response, 200, { ok: true, ...state })
+        } catch (error) {
+          const failure = aiPermissionFailureOf(error)
+          if (failure !== null) {
+            json(response, failure.status, {
+              error: { code: failure.code, message: failure.message },
+            })
+            return
+          }
+          throw error
+        }
+        return
+      }
+      if (request.method === 'POST') {
+        let payload: unknown
+        try {
+          const body = await readBody(request)
+          payload = body === '' ? {} : JSON.parse(body)
+        } catch (error) {
+          json(response, 400, {
+            error: {
+              code: 'ai-permission-invalid-json',
+              message: `请求体不是合法 JSON：${error instanceof Error ? error.message : String(error)}`,
+            },
+          })
+          return
+        }
+        if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+          json(response, 400, {
+            error: {
+              code: 'ai-permission-body-invalid',
+              message: '请求体必须是 JSON 对象：{"projectId":"…","level":"read|edit|project"}。',
+            },
+          })
+          return
+        }
+        const record = payload as Record<string, unknown>
+        try {
+          const state = aiPermissions.set(record['projectId'], record['level'])
+          json(response, 200, { ok: true, ...state })
+        } catch (error) {
+          const failure = aiPermissionFailureOf(error)
+          if (failure !== null) {
+            json(response, failure.status, {
+              error: { code: failure.code, message: failure.message },
+            })
+            return
+          }
+          throw error
+        }
+        return
+      }
+      json(response, 405, {
+        error: {
+          code: 'method-not-allowed',
+          message: '/api/ai/permission 只接受 GET（读取）与 POST（设置）。',
+          field: 'method',
+        },
+      })
       return
     }
 

@@ -1826,3 +1826,48 @@ test('图片附件：计划模式 / 运行中 / 控制命令都拒绝，且不�
   await first
   assert.equal(busyRequests.length, 1)
 })
+
+test('L2 项目操作：面板确认回调传入运行时的 agent；不参与写计数/undo 对账', async () => {
+  const confirmations = []
+  let step = 0
+  const { runtime, events, requests, tools } = harness({
+    entries: [
+      { name: 'file.list', impact: 'read', description: '列出当前项目目录' },
+      { name: 'struct.update_member', impact: 'reversible' },
+    ],
+    handler: () => {
+      step += 1
+      return step === 1
+        ? callReply(toolCall('c1', 'file_list', {}))
+        : textReply('已列出。')
+    },
+    runtimeOptions: {
+      getPermissionLevel: () => 'project',
+      confirmProjectOperation: async (request) => {
+        confirmations.push(request)
+        return true
+      },
+    },
+  })
+  await runtime.submit('列出项目文件')
+  await runtime.whenSettled()
+  assert.equal(confirmations.length, 1)
+  assert.equal(confirmations[0].name, 'file.list')
+  assert.equal(tools.calls.length, 1)
+  assert.deepEqual(tools.calls[0].options, { confirmed: true })
+  assert.equal(
+    events.some((event) => event.type === 'write_undo_missing'),
+    false,
+    '项目操作不得被当成文档写去对账 undo',
+  )
+  const finished = events.find((event) => event.type === 'turn_finished')
+  assert.equal(finished?.writesApplied, 0)
+  assert.ok(
+    events.some(
+      (event) =>
+        event.type === 'tool' && event.name === 'file.list' && event.projectOperation === true,
+    ),
+  )
+  const system = requests[0]?.request?.messages?.[0]?.content ?? ''
+  assert.match(system, /【当前 AI 权限：L2 项目受控】/)
+})

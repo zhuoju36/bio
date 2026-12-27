@@ -29,6 +29,10 @@
  *    用户点「求解」/ F5 与命令行求解走 `/api/solve*`，不经过本网关。
  *    部署方显式设置 `BIO_ALLOW_AGENT_SOLVE=1` 时放开这两个工具（受控自动求解，
  *    见 {@link allowAgentSolveFromEnv}）；默认行为不变。
+ * 5. **项目级权限（ADR-0084）**：请求带 `projectId` 时，宿主按该项目存储的
+ *    L0/L1/L2 级别判定。L0 只允许 read；L1 拒绝所有项目级操作（文件、导入导出、
+ *    保存、求解）；L2 的项目级操作必须在请求体顶层带 `confirmed: true`，即使
+ *    影响面是 `read`。没有 `projectId` 的外部/headless 调用保持既有环境变量行为。
  *
  * ## 归属（owner）与标题
  *
@@ -44,7 +48,14 @@ import type {
   ToolImpact,
   ToolOutcome,
 } from '@building-in-one/bio-core'
-import { AI_SOLVE_BLOCKED_REASON, isAiSolveTool } from '@building-in-one/bio-core'
+import {
+  AI_READ_ONLY_BLOCKED_REASON,
+  AI_PROJECT_PERMISSION_REQUIRED_REASON,
+  AI_SOLVE_BLOCKED_REASON,
+  isAiProjectOperation,
+  isAiSolveTool,
+} from '@building-in-one/bio-core'
+import type { AiPermissionLevel } from '@building-in-one/bio-core'
 
 import type { ProfileCapabilities } from './profile-switch.ts'
 import {
@@ -78,6 +89,9 @@ const NAMESPACE_CAPABILITY: Readonly<Record<string, keyof ProfileCapabilities>> 
   // Python 沙箱只读计算工具（M1）：交互模式随 AI 能力开关暴露，headless 模式可经
   // `ToolGatewayOptions.pythonSandboxEnabled` 独立开启（与内置 AI 助手解耦）。
   python: 'ai',
+  // 当前项目的文本文件工具（ADR-0084 L2）：只随 AI 能力暴露；是否真的可执行
+  // 还要通过项目权限与宿主确认（见 resolveToolCall）。
+  file: 'ai',
 }
 
 /**
@@ -128,6 +142,13 @@ export interface ToolGatewayOptions {
    * `capabilities.ai` 为 false，由该标记让外部 Agent 仍可调用 `python.*`）。
    */
   readonly pythonSandboxEnabled?: boolean
+  /**
+   * 当前请求所属项目的 AI 权限级别（ADR-0084）。
+   *
+   * 只有宿主在解析并校验 `projectId` 后才传入。缺省表示这次调用没有项目
+   * 上下文（外部/headless / 旧客户端），保持原有行为。
+   */
+  readonly aiPermissionLevel?: AiPermissionLevel
 }
 
 /** `/api/tools` 返回的一条服务端工具。 */
@@ -187,6 +208,12 @@ export function listServerTools(
     // 求解工具从 AI 工具表里**删除**：模型看不到，就不会在 schema 层面被
     // 引导去“先跑一遍”。策略层与 resolveToolCall 仍会按真实名兜底。
     .filter((tool) => options.allowAgentSolve === true || !solveToolBlocked(tool.name))
+    // 项目文件工具只在 L2 项目上下文里可见；L0/L1 连名字都不给模型看，
+    // 避免它在 L1 反复尝试 file.list 这类“看起来只读”的项目操作。
+    .filter(
+      (tool) =>
+        !tool.name.startsWith('file.') || options.aiPermissionLevel === 'project',
+    )
     .map((tool) => ({
       name: tool.name,
       title: tool.name,
@@ -329,6 +356,41 @@ export function resolveToolCall(
       field: 'name',
     }
   }
+  const projectOperation = isAiProjectOperation(toolName)
+  const projectScoped = options.aiPermissionLevel !== undefined
+  if (projectOperation && projectScoped) {
+    if (options.aiPermissionLevel !== 'project') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'tool-project-permission-required',
+        message: `已拒绝调用 ${toolName}：${AI_PROJECT_PERMISSION_REQUIRED_REASON}`,
+        field: 'name',
+      }
+    }
+    // L2 项目操作的确认不能被 confirmPolicy 自动放宽：哪怕影响面是 read
+    //（file.read / file.list / 求解）也必须来自用户的顶层 confirmed:true。
+    if (payload['confirmed'] !== true) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'tool-confirmation-required',
+        message:
+          `工具 ${toolName} 是 L2 项目级操作：每次执行前都需要用户在宿主确认框中允许，` +
+          '并在请求体顶层带上 "confirmed": true（不要放进 arguments）。',
+        field: 'confirmed',
+      }
+    }
+  }
+  if (projectScoped && options.aiPermissionLevel === 'read' && tool.impact !== 'read') {
+    return {
+      ok: false,
+      status: 403,
+      code: 'tool-read-only',
+      message: `已拒绝调用 ${toolName}：${AI_READ_ONLY_BLOCKED_REASON}`,
+      field: 'name',
+    }
+  }
   const confirmPolicy = options.confirmPolicy ?? 'require'
   const explicitConfirmed = payload['confirmed'] === true
   let effectiveConfirmed = explicitConfirmed
@@ -384,7 +446,11 @@ export function resolveToolCall(
     args: rawArgs ?? {},
     tool,
     // 只读工具的确认恒为 false；变更类在策略放行或顶层 confirmed === true 后为 true。
-    confirmed: tool.impact === 'read' ? false : effectiveConfirmed,
+    // L2 项目级 read 操作（file.read / file.list / 求解）也把用户确认事实带下去。
+    confirmed:
+      tool.impact === 'read' && !(projectOperation && projectScoped)
+        ? false
+        : effectiveConfirmed,
   }
 }
 

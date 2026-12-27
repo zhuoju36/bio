@@ -14,7 +14,8 @@
  * |---|---|
  * | `read` | 直接执行，结果回给模型 |
  * | `write`（只限 `cad.*` / `struct.*` 文档层、可 undo） | **直接执行**，每条写必须让文档 store 多一条 undo |
- * | `reject`（导出/导入/存盘/删除文档/会话态/`run_script`） | **不执行**，可操作错误回给模型 |
+ * | `project`（L2：当前项目文件、导入导出/保存、求解） | **先由宿主确认弹窗得到用户允许**，再执行；不进入写计数/undo 对账 |
+ * | `reject`（L0/L1 的项目操作、打开/新建项目、删除文档、会话态/`run_script`） | **不执行**，可操作错误回给模型 |
  *
  * 为什么不再提案：需求要求“用户消息发送后自动落地”。人工确认卡被拿掉之后，
  * 安全性由三件事承担——策略层拒绝不可恢复操作、工具只能改文档层、每条写
@@ -50,7 +51,12 @@
  *    **仍合法的 JSON**，不把原始大 JSON 全塞进历史。
  */
 
-import { isAiSolveTool } from '@building-in-one/bio-core'
+import {
+  AI_PERMISSION_LEVEL_DEFAULT,
+  AI_PROJECT_CONFIRMATION_REQUIRED_REASON,
+  isAiPermissionLevel,
+  isAiSolveTool,
+} from '@building-in-one/bio-core'
 
 import { t } from './i18n.js'
 import {
@@ -586,6 +592,10 @@ function toolMessage(call, outcome, budget = TOOL_RESULT_BUDGET) {
  *   `({step, droppedTurns, historyChars, summary}) => string`。给了它时优先于
  *   `systemPrompt`——动态上下文（文档对象数、选择、锁、工具表）每步刷新，
  *   用户改完文档后的下一步模型就能看到新状态。
+ * @param options.getPermissionLevel 当前项目的 AI 权限级别；缺省 `edit`（L1）。
+ * @param options.confirmProjectOperation 用户确认入口：
+ *   `({name, arguments, impact, description}) => Promise<boolean>`。所有 `project`
+ *   访问都必须先拿到 `true`；没有确认入口时 fail-closed。
  * @param options.toolResultBudget 工具结果预算（默认与 DSH pruner 同口径）。
  * @param options.historyBudget 历史预算（默认约 6k token、至少保留最近 2 轮）。
  */
@@ -611,6 +621,24 @@ export function createAgent(options) {
   const toolBudget = options.toolResultBudget ?? TOOL_RESULT_BUDGET
   const historyBudget = options.historyBudget ?? HISTORY_BUDGET
   const MAX_OVERFLOW_RECOVERIES = 2
+  const getPermissionLevelOption =
+    typeof options.getPermissionLevel === 'function'
+      ? options.getPermissionLevel
+      : () => AI_PERMISSION_LEVEL_DEFAULT
+  const confirmProjectOperation =
+    typeof options.confirmProjectOperation === 'function'
+      ? options.confirmProjectOperation
+      : null
+
+  /** 当前项目权限；读取失败或未知值一律回退 L1（fail-closed，不会自动升到 L2）。 */
+  const permissionLevelNow = () => {
+    try {
+      const level = getPermissionLevelOption()
+      return isAiPermissionLevel(level) ? level : AI_PERMISSION_LEVEL_DEFAULT
+    } catch {
+      return AI_PERMISSION_LEVEL_DEFAULT
+    }
+  }
 
   /** 当前 turn 的状态（停止检查、steer 注入、消息历史都在这里）。 */
   let session = null
@@ -656,13 +684,14 @@ export function createAgent(options) {
   }
 
   /** 统一发 `tool_started`：运行时用它记录写前 undo 深度，界面不再渲染它。 */
-  const emitToolStarted = (state, name, args, readOnly, impact) => {
+  const emitToolStarted = (state, name, args, readOnly, impact, projectOperation = false) => {
     state.onEvent({
       type: 'tool_started',
       name,
       arguments: args,
       readOnly,
       impact,
+      ...(projectOperation ? { projectOperation: true } : {}),
     })
   }
 
@@ -753,6 +782,96 @@ export function createAgent(options) {
   }
 
   /**
+   * 执行一次 L2 项目操作：**先问用户，再执行**。
+   *
+   * 与文档写的区别：
+   *  - 确认来自宿主 `confirmProjectOperation`（真实弹窗），不是模型参数；
+   *  - 用户的确认只覆盖这一次调用；确认后若权限已降级（例如刚切回 L1）也不执行；
+   *  - 不进入 `writesApplied`、不参与 undo 对账——这些操作写的是项目文件 /
+   *    求解，不是文档 store 的一条撤销；
+   *  - 确认入口缺失时 fail-closed，并告诉模型当前环境不能确认。
+   */
+  const invokeProject = async (state, name, args, impact, description) => {
+    const rejected = (message) => {
+      state.onEvent({
+        type: 'tool',
+        name,
+        ok: false,
+        message,
+        arguments: args,
+        impact,
+        readOnly: false,
+        projectOperation: true,
+        rejected: true,
+      })
+      return { ok: false, error: message, rejected: true }
+    }
+    const cancelled = (message) => {
+      state.onEvent({
+        type: 'tool',
+        name,
+        ok: false,
+        message,
+        arguments: args,
+        impact,
+        readOnly: false,
+        projectOperation: true,
+        cancelled: true,
+      })
+      return { ok: false, error: message, cancelled: true }
+    }
+    if (state.signal?.aborted === true) return cancelled('已停止：这次项目操作没有执行')
+    if (permissionLevelNow() !== 'project') {
+      return rejected('项目权限已变化，这次操作没有执行。')
+    }
+    if (confirmProjectOperation === null) {
+      return rejected(
+        `需要用户确认，但当前宿主没有提供确认对话框；这次操作没有执行。${AI_PROJECT_CONFIRMATION_REQUIRED_REASON}`,
+      )
+    }
+    let confirmed
+    try {
+      confirmed = await Promise.race([
+        Promise.resolve().then(() =>
+          confirmProjectOperation({ name, arguments: args, impact, description }),
+        ),
+        abortPromise(state.signal),
+      ])
+    } catch (error) {
+      return rejected(`项目操作确认失败，没有执行：${messageOf(error)}`)
+    }
+    if (confirmed?.aborted === true || state.signal?.aborted === true) {
+      return cancelled('已停止：这次项目操作没有执行')
+    }
+    if (confirmed !== true) {
+      return rejected('用户拒绝了这次项目操作，没有执行。')
+    }
+    // 弹窗期间用户可能把项目权限降回 L1/L0，或切到了另一个项目。
+    if (permissionLevelNow() !== 'project') {
+      return rejected('项目权限已变化，这次操作没有执行。')
+    }
+    emitToolStarted(state, name, args, false, impact, true)
+    const outcome = await callTool(state.tools, name, args, WRITE_CONFIRM_OPTION)
+    if (outcome?.ok === false && outcome.requiresConfirmation === true) {
+      return rejected(`已拒绝：${outcome.error ?? '服务端没有接受这次确认'}`)
+    }
+    const domainOk = outcome.ok === true && outcome.value?.ok !== false
+    state.onEvent({
+      type: 'tool',
+      name,
+      ok: domainOk,
+      message: toHumanText(outcome),
+      arguments: args,
+      impact: isImpact(outcome.impact) ? outcome.impact : impact,
+      readOnly: false,
+      projectOperation: true,
+      ...(outcome?.value !== undefined ? { value: outcome.value } : {}),
+      ...(outcome.cancelled === true ? { cancelled: true } : {}),
+    })
+    return outcome
+  }
+
+  /**
    * 中途中止：为**未执行**的工具调用补上配对的 `role:'tool'` 取消响应。
    *
    * 根因（P323）：assistant 消息里的 `tool_calls` 已经写进历史；停止发生在
@@ -823,7 +942,8 @@ export function createAgent(options) {
 
       const declarations = readDeclarations(state.tools)
       const { impact } = classifyImpact(name, declarations)
-      const access = classifyToolAccess(name, impact)
+      const permissionLevel = permissionLevelNow()
+      const access = classifyToolAccess(name, impact, { level: permissionLevel })
 
       // 安全边界：导出 / 导入 / 删除文档 / 会话态 / run_script 一律不执行。
       // 把“为什么不行 + 可以改用什么”回给模型，由它向用户解释或换工具。
@@ -853,8 +973,8 @@ export function createAgent(options) {
         continue
       }
 
-      // 文档写：先做必填参数校验（空参/缺参/坏类型不落文档，P7.5），
-      // 通过后自动应用——没有提案卡、没有确认弹层。
+      // 文档写与项目操作都先做必填参数校验（空参/缺参/坏类型不落文档，P7.5）；
+      // 通过后文档写自动应用，L2 项目操作先经宿主确认。
       const validation = validateToolArguments(name, parsed.args, declarations)
       if (!validation.ok) {
         const outcome = { ok: false, error: validation.error, issues: validation.issues }
@@ -869,6 +989,25 @@ export function createAgent(options) {
           invalidArguments: true,
         })
         state.messages.push(toolMessage(call, outcome, toolBudget))
+        continue
+      }
+
+      if (access.access === 'project') {
+        const declaration = declarations.find((entry) => entry?.name === name)
+        const description =
+          typeof declaration?.description === 'string' ? declaration.description : ''
+        const outcome = await invokeProject(
+          state,
+          name,
+          parsed.args,
+          impact,
+          description,
+        )
+        state.messages.push(toolMessage(call, outcome, toolBudget))
+        if (state.signal?.aborted === true) {
+          cancelRemainingCalls(state, calls, index + 1)
+          return stoppedResult(state)
+        }
         continue
       }
 
@@ -1173,13 +1312,16 @@ export function createAgent(options) {
         }
       })()
       const onEvent = typeof runOptions.onEvent === 'function' ? runOptions.onEvent : () => {}
-      // 求解工具**永远不进 AI 的 function 表**：合并层与网关已经过滤，这里
-      // 再过滤一次是为了旧宿主 / 测试替身 / 恢复出来的旧工具表。
+      // 求解工具只在 L2 进入 AI 的 function 表：合并层与网关已经按同一权限
+      // 过滤，这里再过滤一次是为了旧宿主 / 测试替身 / 恢复出来的旧工具表。
       // 注意映射表要包含它们：旧对话/脚本若直接回真实名（struct.run），
       // 仍要能反解到真实名，再交给策略层给出**可读的拒绝原因**，而不是
       // 被报成“工具不存在”（那会让人误以为只是拼错名字）。
       const declaredFunctions = readFunctions(tools).filter((fn) => fn.name !== '')
-      const functions = declaredFunctions.filter((fn) => !isAiSolveTool(fn.name))
+      const schemaPermissionLevel = permissionLevelNow()
+      const functions = declaredFunctions.filter(
+        (fn) => schemaPermissionLevel === 'project' || !isAiSolveTool(fn.name),
+      )
 
       // 没有工具时**不调用模型**：一次没有工具可用的模型调用只会换来一段
       // "我无法操作"的文字，既烧额度又不像真的在干活。如实报告即可。

@@ -34,8 +34,10 @@
  */
 
 import {
+  AI_PERMISSION_LEVEL_DEFAULT,
   AI_SOLVE_BLOCKED_REASON,
   argsJsonSchema,
+  isAiPermissionLevel,
   isAiSolveTool,
 } from '@building-in-one/bio-core'
 
@@ -79,6 +81,8 @@ function serverFunction(entry) {
  * @param options.fetch fetch 实现；不给则视为"没有服务端工具"
  * @param options.signal AbortSignal（面板卸载）
  * @param options.url `/api/tools` 地址（测试可注入）
+ * @param options.getProjectId `() => string | null`，当前项目 id（L2 权限与文件/求解工具）
+ * @param options.getPermissionLevel `() => 'read'|'edit'|'project'`，缺省 L1
  * @returns 与工具桥同形的对象：`list()` / `functions()` / `call()`，
  *   另加 `status()` / `subscribe()` / `refresh()`
  */
@@ -98,6 +102,30 @@ export function createMergedTools(options = {}) {
   const callUrl = url.endsWith('/tools') ? `${url}/call` : '/api/tools/call'
   const previewUrl = url.endsWith('/tools') ? `${url}/preview` : '/api/tools/preview'
   const signal = options.signal
+  const getProjectId =
+    typeof options.getProjectId === 'function' ? options.getProjectId : () => null
+  const getPermissionLevel =
+    typeof options.getPermissionLevel === 'function'
+      ? options.getPermissionLevel
+      : () => AI_PERMISSION_LEVEL_DEFAULT
+  const currentProjectId = () => {
+    try {
+      const id = getProjectId()
+      return typeof id === 'string' && id.trim() !== '' ? id : null
+    } catch {
+      return null
+    }
+  }
+  const permissionLevelNow = () => {
+    try {
+      const level = getPermissionLevel()
+      return isAiPermissionLevel(level) ? level : AI_PERMISSION_LEVEL_DEFAULT
+    } catch {
+      return AI_PERMISSION_LEVEL_DEFAULT
+    }
+  }
+  /** 求解工具只在 L2 进入 AI 工具表；L0/L1 继续隐藏并拒绝直调。 */
+  const permissionAllowsSolve = () => permissionLevelNow() === 'project'
 
   /** 服务端工具条目（已按 `/api/tools` 的响应形状归一）。 */
   let serverEntries = []
@@ -105,6 +133,7 @@ export function createMergedTools(options = {}) {
   let issues = []
   let serverLoaded = false
   let loading = false
+  let reloadRequested = false
   let disposed = false
   const listeners = new Set()
 
@@ -156,9 +185,8 @@ export function createMergedTools(options = {}) {
     for (const descriptor of clientList()) {
       const name = typeof descriptor.name === 'string' ? descriptor.name : ''
       if (name === '' || seen.has(name)) continue
-      // 求解工具**不进 AI 工具表**（无论哪一侧声明）：客户端注册表也不该
-      // 能替 AI 绕过这条边界。
-      if (isAiSolveTool(name)) continue
+      // 求解工具只在 L2 项目受控下进入 AI 工具表；L1 默认仍隐藏。
+      if (isAiSolveTool(name) && !permissionAllowsSolve()) continue
       seen.add(name)
       out.push({
         ...descriptor,
@@ -172,7 +200,7 @@ export function createMergedTools(options = {}) {
     for (const entry of serverEntries) {
       const name = typeof entry.name === 'string' ? entry.name : ''
       if (name === '') continue
-      if (isAiSolveTool(name)) continue
+      if (isAiSolveTool(name) && !permissionAllowsSolve()) continue
       if (seen.has(name)) {
         conflicts.push(name)
         continue
@@ -198,7 +226,13 @@ export function createMergedTools(options = {}) {
 
   /** 读 `/api/tools`；失败只记录原因，不抛给 UI 渲染路径。 */
   const loadServerTools = async () => {
-    if (disposed || loading) return
+    if (disposed) return
+    if (loading) {
+      // 项目/权限切换时旧的列表请求可能还在途；记下来，等它结束后再拉一次，
+      // 否则用户刚切到 L2 会一直看不到求解工具。
+      reloadRequested = true
+      return
+    }
     if (fetchImpl === null) {
       serverLoaded = true
       setIssues([
@@ -209,15 +243,26 @@ export function createMergedTools(options = {}) {
       ])
       return
     }
+    const requestProjectId = currentProjectId()
+    const requestLevel = permissionLevelNow()
+    const requestUrl =
+      requestProjectId === null
+        ? url
+        : `${url}${url.includes('?') ? '&' : '?'}projectId=${encodeURIComponent(requestProjectId)}`
     loading = true
     notify()
     try {
-      const response = await fetchImpl(url, {
+      const response = await fetchImpl(requestUrl, {
         headers: { accept: 'application/json' },
         ...(signal === undefined ? {} : { signal }),
       })
       const payload = await response.json().catch(() => null)
       if (disposed) return
+      // 请求发出后项目或权限变了：丢弃旧响应，按当前上下文重新拉一次。
+      if (currentProjectId() !== requestProjectId || permissionLevelNow() !== requestLevel) {
+        reloadRequested = true
+        return
+      }
       if (response?.ok !== true) {
         // 503 profile-switching 是最可能的一种：切换期间整页会重载，这里只需如实说。
         serverEntries = []
@@ -258,7 +303,12 @@ export function createMergedTools(options = {}) {
       ])
     } finally {
       loading = false
-      notify()
+      if (reloadRequested && !disposed) {
+        reloadRequested = false
+        void loadServerTools()
+      } else {
+        notify()
+      }
     }
   }
 
@@ -268,6 +318,7 @@ export function createMergedTools(options = {}) {
       return { ok: false, error: t('ai.tools.no-fetch-call') }
     }
     let response
+    const projectId = currentProjectId()
     try {
       response = await fetchImpl(callUrl, {
         method: 'POST',
@@ -276,6 +327,7 @@ export function createMergedTools(options = {}) {
           name,
           arguments: args ?? {},
           ...(callOptions.confirmed === true ? { confirmed: true } : {}),
+          ...(projectId === null ? {} : { projectId }),
         }),
         ...(signal === undefined ? {} : { signal }),
       })
@@ -343,12 +395,17 @@ export function createMergedTools(options = {}) {
     functions() {
       const bySource = new Map()
       for (const fn of clientFunctions()) {
-        if (typeof fn.name !== 'string' || isAiSolveTool(fn.name)) continue
+        if (
+          typeof fn.name !== 'string' ||
+          (isAiSolveTool(fn.name) && !permissionAllowsSolve())
+        ) {
+          continue
+        }
         bySource.set(fn.name, fn)
       }
       for (const entry of serverEntries) {
         if (typeof entry.name !== 'string') continue
-        if (isAiSolveTool(entry.name)) continue
+        if (isAiSolveTool(entry.name) && !permissionAllowsSolve()) continue
         // 冲突时客户端优先（与 list() 同一取舍）
         if (bySource.has(entry.name)) continue
         bySource.set(entry.name, serverFunction(entry))
@@ -391,9 +448,9 @@ export function createMergedTools(options = {}) {
     },
 
     async call(name, args, callOptions = {}) {
-      // 表里已经过滤掉求解工具；这里再兜一次，保证**直接按键名调用**也读得到
-      // 可读原因，而不是“工具不存在”。真正的执行拦在服务端网关与策略层。
-      if (isAiSolveTool(name)) {
+      // L0/L1 表里已过滤掉求解工具；这里再兜一次，保证直接按键名调用也读到
+      // 可读原因，而不是“工具不存在”。L2 的求解由 agent 先确认再调服务端。
+      if (isAiSolveTool(name) && !permissionAllowsSolve()) {
         return {
           ok: false,
           error: `已拒绝：${AI_SOLVE_BLOCKED_REASON} 本次没有执行求解。`,

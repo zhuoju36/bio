@@ -236,6 +236,75 @@ export function createAssistantPanel(options = {}) {
     typeof options.readStatus === 'function' ? options.readStatus : readStatusDefault
   const openSettings =
     typeof options.openSettings === 'function' ? options.openSettings : null
+  const getPermissionLevel =
+    typeof options.getPermissionLevel === 'function' ? options.getPermissionLevel : () => 'edit'
+  const confirmDialog =
+    typeof options.confirmDialog === 'function' ? options.confirmDialog : null
+  /** 当前项目权限；未知值回退 L1（不是 L2）。 */
+  const permissionLevelNow = () => {
+    try {
+      const level = getPermissionLevel()
+      return level === 'read' || level === 'edit' || level === 'project' ? level : 'edit'
+    } catch {
+      return 'edit'
+    }
+  }
+  const confirmProjectOperation = async (request) => {
+    if (confirmDialog === null) return false
+    if (permissionLevelNow() !== 'project') return false
+    let workspace = null
+    try {
+      workspace = getWorkspace()
+    } catch {
+      workspace = null
+    }
+    const project =
+      workspace !== null &&
+      typeof workspace === 'object' &&
+      typeof workspace.name === 'string' &&
+      workspace.name.trim() !== ''
+        ? workspace.name
+        : typeof workspace?.id === 'string' && workspace.id !== ''
+          ? workspace.id
+          : t('ai.permission.confirm-project-fallback')
+    const rawDescription =
+      typeof request?.description === 'string' ? request.description.trim() : ''
+    const description =
+      rawDescription.length > 800 ? `${rawDescription.slice(0, 800)}…` : rawDescription
+    let argsPreview = ''
+    try {
+      const json = JSON.stringify(request?.arguments ?? {})
+      if (typeof json === 'string') {
+        argsPreview = json.length > 800 ? `${json.slice(0, 800)}…` : json
+      }
+    } catch {
+      argsPreview = ''
+    }
+    const parts = []
+    if (description !== '') parts.push(description)
+    if (argsPreview !== '' && argsPreview !== '{}') {
+      parts.push(t('ai.permission.confirm-args', { args: argsPreview }))
+    }
+    const detail = parts.length === 0 ? t('ai.permission.confirm-note') : parts.join('\n')
+    try {
+      return (
+        (await confirmDialog({
+          id: 'bio-ai.permission-confirm',
+          title: t('ai.permission.confirm-title'),
+          message: t('ai.permission.confirm-message', {
+            tool: typeof request?.name === 'string' ? request.name : '',
+            project,
+          }),
+          detail,
+          confirmLabel: t('ai.permission.confirm-allow'),
+          cancelLabel: t('ai.permission.confirm-deny'),
+          tone: request?.impact === 'irreversible' ? 'danger' : 'default',
+        })) === true
+      )
+    } catch {
+      return false
+    }
+  }
   const fetchImpl =
     typeof options.fetch === 'function'
       ? options.fetch
@@ -1084,6 +1153,8 @@ export function createAssistantPanel(options = {}) {
       const runtime = createSessionRuntime({
         streamChat: streamChatImpl,
         getTools: getToolsForRuntime,
+        getPermissionLevel: permissionLevelNow,
+        confirmProjectOperation,
         // 规则包快照：运行时在 turn 开始时按 profile 拼 system 段并写 turn 记录。
         getRules: () => rulesClient.get(),
         // 只读文档快照：轮末 diff 与写 undo 对账（面板同步用于动态上下文摘要）。

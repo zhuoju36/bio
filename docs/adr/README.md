@@ -92,3 +92,4 @@
 | [0081](0081-ai-image-input.md) | AI 助手图片输入：附件引用 + 服务端内容寻址存储 + 最后一跳转 `image_url` content parts；限 PNG/JPEG/WebP/GIF、10 MB、4 张、4096 px；仅队长普通对话；补充输入框粘贴/AI 面板拖放 | 已实施（MVP + 粘贴/拖放） | 2026-12-26 |
 | [0082](0082-desktop-app-in-place-update.md) | Electron 桌面安装版本体更新：`electron-updater` + Nightly `latest*.yml` generic feed；主进程状态机、受控 IPC、设置页桌面分支；Windows 自动安装，macOS 需稳定签名，Linux/源码不支持 | 已实现（待 Windows/macOS 实机验收；macOS 待签名） | 2026-12-27 |
 | [0083](0083-desktop-update-ai-images-bim-io-audit.md) | 桌面应用内更新、AI 图片输入与 BIM 文件 I/O 审计缺陷定性与 3 批次修复契约（Nightly 通道清单、Windows 进程树与安装恢复、BIM 路径安全边界、AI 跨消息 Base64 上限与会话防锁死） | 已实施（Batch 1–3 全部落地） | 2026-12-27 |
+| [0084](0084-ai-project-permissions.md) | AI 助手项目级权限：L0 只读 / L1 安全编辑 / L2 项目受控（项目文件、导入导出、保存、文件管理与求解逐次确认；不做工作区范围，L3 不进入普通界面） | 已实施（2026-12-27） | 2026-12-27 |

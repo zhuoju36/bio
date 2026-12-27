@@ -62,6 +62,14 @@ export interface ToolExecution {
    * 放进 `args` 里，模型就能自己把自己放行。
    */
   readonly confirmed?: boolean
+  /**
+   * 本次调用所属的**项目 id**（可选，由宿主网关在带项目上下文的请求中传入）。
+   *
+   * 模型参数里可能也有一个同名字段，但工具不得从 `args` 读取它来决定写哪个
+   * 项目；只有宿主在网关解析并验证后放进执行上下文的 projectId 才代表
+   * “用户在哪个项目里发起了这次调用”。供 L2 项目文件工具使用（ADR-0084）。
+   */
+  readonly projectId?: string
 }
 
 /**
