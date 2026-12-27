@@ -37,7 +37,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -70,6 +70,8 @@ export function parseSmokeArgs(argv) {
   const nsisInstaller = get('--nsis-installer')
   const execPath = get('--exec-path')
   const electronRunAsNode = argv.includes('--electron-run-as-node')
+  const verifyUpdater = argv.includes('--verify-updater')
+  const releaseDir = get('--release-dir')
   const timeoutRaw = get('--timeout-ms')
   const timeoutMs = timeoutRaw ? Number(timeoutRaw) : 30_000
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1_000) {
@@ -86,6 +88,8 @@ export function parseSmokeArgs(argv) {
     nsisInstaller: nsisInstaller ? resolve(nsisInstaller) : undefined,
     execPath: execPath ? resolve(execPath) : undefined,
     electronRunAsNode,
+    verifyUpdater,
+    releaseDir: releaseDir ? resolve(releaseDir) : undefined,
     timeoutMs,
   }
 }
@@ -106,6 +110,68 @@ export function verifyPackagedResources(resourcesDir) {
       `[desktop-smoke] 打包资源目录 ${resourcesDir} 缺少必要文件：\n` +
         missing.map((m) => `  - ${m}`).join('\n'),
     )
+  }
+}
+
+/**
+ * 校验桌面更新清单一致性（ADR-0083 P0-1 / P3-1）：
+ *  1. `resources/app-update.yml` 必须存在且固定 `provider: generic`、`channel: latest` 与 `https://` url；
+ *  2. 若传入 `releaseDir`，校验平台对应的 `latest.yml` / `latest-mac.yml` 与 `*.blockmap` 存在，
+ *     且清单中引用的每个安装包文件名都真实存在于 `releaseDir`。
+ */
+export function verifyDesktopUpdateManifest({
+  resourcesDir,
+  releaseDir,
+  platform = process.platform,
+}) {
+  const appUpdatePath = join(resourcesDir, 'app-update.yml')
+  if (!existsSync(appUpdatePath)) {
+    throw new Error(`[desktop-smoke] 缺少桌面更新配置文件：${appUpdatePath}`)
+  }
+  const appUpdateText = readFileSync(appUpdatePath, 'utf8')
+  if (!/^\s*provider:\s*generic\s*$/m.test(appUpdateText)) {
+    throw new Error(`[desktop-smoke] app-update.yml 缺少 provider: generic：\n${appUpdateText}`)
+  }
+  if (!/^\s*channel:\s*latest\s*$/m.test(appUpdateText)) {
+    throw new Error(
+      `[desktop-smoke] app-update.yml 的 channel 必须为 latest（避免 prerelease 推导成 nightly*.yml）：\n${appUpdateText}`,
+    )
+  }
+  if (!/^\s*url:\s*https:\/\//m.test(appUpdateText)) {
+    throw new Error(`[desktop-smoke] app-update.yml 缺少合法的 https:// url：\n${appUpdateText}`)
+  }
+
+  if (releaseDir !== undefined) {
+    const manifestName = platform === 'darwin' ? 'latest-mac.yml' : 'latest.yml'
+    const manifestPath = join(releaseDir, manifestName)
+    if (!existsSync(manifestPath)) {
+      const files = existsSync(releaseDir) ? readdirSync(releaseDir).join(', ') : '(目录不存在)'
+      throw new Error(
+        `[desktop-smoke] 缺少更新清单 ${manifestPath}（现有文件：${files}）`,
+      )
+    }
+    const manifestText = readFileSync(manifestPath, 'utf8')
+    if (!/^\s*version:\s*\S+/m.test(manifestText) || !/^\s*sha512:\s*\S+/m.test(manifestText)) {
+      throw new Error(`[desktop-smoke] ${manifestName} 缺少 version 或 sha512 字段`)
+    }
+    const referenced = new Set()
+    for (const match of manifestText.matchAll(/^\s*(?:-\s*)?(?:url|path):\s*["']?([^"'\r\n]+?)["']?\s*$/gm)) {
+      const fileName = match[1]?.trim()
+      if (fileName) referenced.add(fileName)
+    }
+    if (referenced.size === 0) {
+      throw new Error(`[desktop-smoke] ${manifestName} 未声明任何更新产物路径`)
+    }
+    for (const fileName of referenced) {
+      const target = join(releaseDir, fileName)
+      if (!existsSync(target)) {
+        throw new Error(`[desktop-smoke] ${manifestName} 引用的产物不存在：${target}`)
+      }
+    }
+    const blockmaps = readdirSync(releaseDir).filter((name) => name.endsWith('.blockmap'))
+    if (blockmaps.length === 0) {
+      throw new Error(`[desktop-smoke] 发布目录 ${releaseDir} 缺少 *.blockmap 差分文件`)
+    }
   }
 }
 
@@ -202,10 +268,16 @@ export async function runPackagedServerSmoke({
   resourcesDir,
   execPath = process.execPath,
   electronRunAsNode = false,
+  verifyUpdater = false,
+  releaseDir,
   timeoutMs = 30_000,
 }) {
   verifyPackagedResources(resourcesDir)
   console.log(`[desktop-smoke] 资源完整性校验通过：${resourcesDir}`)
+  if (verifyUpdater) {
+    verifyDesktopUpdateManifest({ resourcesDir, releaseDir })
+    console.log(`[desktop-smoke] 桌面更新清单校验通过（app-update.yml${releaseDir ? ` + ${releaseDir}` : ''}）`)
+  }
 
   const serverEntry = join(resourcesDir, 'server', 'dist', 'server.js')
   const scratchRoot = mkdtempSync(join(tmpdir(), 'bio-desktop-smoke-'))
@@ -341,7 +413,7 @@ export async function runPackagedServerSmoke({
   }
 }
 
-async function runWindowsNsisSmoke(installerExe, timeoutMs) {
+async function runWindowsNsisSmoke(installerExe, { verifyUpdater = false, releaseDir, timeoutMs }) {
   if (process.platform !== 'win32') {
     throw new Error('--nsis-installer 仅支持在 Windows 上运行')
   }
@@ -377,6 +449,8 @@ async function runWindowsNsisSmoke(installerExe, timeoutMs) {
       resourcesDir,
       execPath: appExe,
       electronRunAsNode: true,
+      verifyUpdater,
+      releaseDir,
       timeoutMs,
     })
   } finally {
@@ -396,12 +470,18 @@ async function runWindowsNsisSmoke(installerExe, timeoutMs) {
 async function main() {
   const options = parseSmokeArgs(process.argv.slice(2))
   if (options.nsisInstaller) {
-    await runWindowsNsisSmoke(options.nsisInstaller, options.timeoutMs)
+    await runWindowsNsisSmoke(options.nsisInstaller, {
+      verifyUpdater: options.verifyUpdater,
+      releaseDir: options.releaseDir,
+      timeoutMs: options.timeoutMs,
+    })
   } else {
     await runPackagedServerSmoke({
       resourcesDir: options.resources,
       ...(options.execPath ? { execPath: options.execPath } : {}),
       electronRunAsNode: options.electronRunAsNode,
+      verifyUpdater: options.verifyUpdater,
+      releaseDir: options.releaseDir,
       timeoutMs: options.timeoutMs,
     })
   }

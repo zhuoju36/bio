@@ -153,9 +153,15 @@ test('SystemUpdateController：apply 推送进度并在存在快照时支持 rol
   }
 })
 
-test('SystemUpdateController desktopManaged=true 时标记桌面托管并拒绝 npm 覆盖/回滚', async () => {
+test('SystemUpdateController desktopManaged=true 时标记桌面托管、不请求 npm 且保留偏好文件扩展键', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'bio-sys-update-desktop-'))
   try {
+    writeFileSync(
+      join(dir, 'update-prefs.json'),
+      JSON.stringify({ autoCheckEnabled: false, customKey: 'keep-me' }, null, 2) + '\n',
+      'utf8',
+    )
+    let checkCalls = 0
     const ctrl = new SystemUpdateController({
       currentVersion: '0.1.1',
       dataDir: dir,
@@ -164,10 +170,23 @@ test('SystemUpdateController desktopManaged=true 时标记桌面托管并拒绝 
       desktopManaged: true,
       isBusy: () => false,
       hasUnsavedChanges: () => false,
-      checkFn: async () => makeStatus({ currentVersion: '0.1.1' }),
+      checkFn: async () => {
+        checkCalls += 1
+        return makeStatus({ currentVersion: '0.1.1' })
+      },
     })
     const status = await ctrl.getStatus(true)
     assert.equal(status.desktopManaged, true)
+    assert.equal(status.hasUpdate, false)
+    assert.equal(checkCalls, 0, '桌面托管模式下服务端不应访问 npm registry（ADR-0083 P1-1）')
+
+    await ctrl.setAutoCheck(true)
+    assert.equal(checkCalls, 0)
+    const savedPrefs = JSON.parse(
+      (await import('node:fs')).readFileSync(join(dir, 'update-prefs.json'), 'utf8'),
+    ) as { autoCheckEnabled?: boolean; customKey?: string }
+    assert.equal(savedPrefs.autoCheckEnabled, true)
+    assert.equal(savedPrefs.customKey, 'keep-me', '写入偏好应保留其余字段（ADR-0083 P2-4）')
 
     const applied = await ctrl.apply({ confirm: true })
     assert.equal(applied.ok, false)

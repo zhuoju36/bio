@@ -1993,28 +1993,61 @@ function pluginManagerPayload(base: BioProfile, environment: ProfileEnvironment)
   }
 }
 
-/** 进程退出时解除事件订阅、取消在途求解并释放原生子进程（防孤儿进程与测试泄漏）。 */
-function shutdown(): void {
-  detachStructEvents?.()
-  structEvents.close()
-  for (const handle of structEditToolHandles) handle()
-  for (const handle of structDefinitionToolHandles) handle()
-  for (const handle of structGroupStageToolHandles) handle()
-  for (const handle of structProjectToolHandles) handle()
-  for (const handle of structSessionToolHandles) handle()
-  // 在途求解 worker / sidecar 与原生控制网 sidecar 必须在退出前显式取消与关闭，避免留下孤儿进程。
-  if (solveBackend.isRunning()) {
-    void solveBackend.cancel('服务正在关闭，终止在途求解任务。').catch(() => {})
-  }
-  void headlessJobManager.cancelAll('服务正在关闭，终止在途异步任务。').catch(() => {})
-  void nativeSurfaceService.close().catch(() => {})
-  void pythonSandboxCoordinator.dispose().catch(() => {})
-  void currentPythonSandbox()?.dispose().catch(() => {})
-  server.close()
-  server.closeAllConnections?.()
+/** 进程退出时解除事件订阅、取消在途求解并释放原生子进程（防孤儿进程与 Windows 文件锁）。 */
+let shutdownPromise: Promise<void> | null = null
+function shutdown(exitProcess = false): Promise<void> {
+  if (shutdownPromise !== null) return shutdownPromise
+  shutdownPromise = (async () => {
+    detachStructEvents?.()
+    structEvents.close()
+    for (const handle of structEditToolHandles) handle()
+    for (const handle of structDefinitionToolHandles) handle()
+    for (const handle of structGroupStageToolHandles) handle()
+    for (const handle of structProjectToolHandles) handle()
+    for (const handle of structSessionToolHandles) handle()
+    server.close()
+    server.closeAllConnections?.()
+    // 在途求解 worker / sidecar 与原生控制网 sidecar 必须在退出前等待释放，避免 Windows 孤儿进程锁住安装目录（ADR-0083 P0-2）。
+    const cleanupTasks: Promise<unknown>[] = []
+    if (solveBackend.isRunning()) {
+      cleanupTasks.push(solveBackend.cancel('服务正在关闭，终止在途求解任务。').catch(() => {}))
+    }
+    cleanupTasks.push(
+      headlessJobManager.cancelAll('服务正在关闭，终止在途异步任务。').catch(() => {}),
+      nativeSurfaceService.close().catch(() => {}),
+      pythonSandboxCoordinator.dispose().catch(() => {}),
+    )
+    const sandbox = currentPythonSandbox()
+    if (sandbox) cleanupTasks.push(sandbox.dispose().catch(() => {}))
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      Promise.allSettled(cleanupTasks),
+      new Promise<void>((resolveWait) => {
+        timeoutHandle = setTimeout(resolveWait, 3_000)
+        timeoutHandle.unref()
+      }),
+    ])
+    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle)
+    if (exitProcess) process.exit(0)
+  })()
+  return shutdownPromise
 }
-process.once('SIGINT', shutdown)
-process.once('SIGTERM', shutdown)
+process.once('SIGINT', () => {
+  void shutdown()
+})
+process.once('SIGTERM', () => {
+  void shutdown()
+})
+// Windows 上父进程无法发送 POSIX SIGTERM，通过 Electron/Node IPC 消息触发同一套优雅清理。
+process.on('message', (message: unknown) => {
+  if (
+    message !== null &&
+    typeof message === 'object' &&
+    (message as { type?: unknown }).type === 'bio:shutdown'
+  ) {
+    void shutdown(true)
+  }
+})
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',

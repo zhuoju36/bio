@@ -20,12 +20,16 @@ extraResources:
       - '**/*'
 
 artifactName: '${productName}-${version}-${os}-${arch}.${ext}'
+# 禁止 electron-builder 从 prerelease 后缀（如 -nightly.YYYYMMDD）自动推导 channel，
+# 确保 generic feed、app-update.yml 与 CI 上传产物统一使用 latest.yml / latest-mac.yml（ADR-0083 P0-1）。
+detectUpdateChannel: false
 
 publish:
   # 桌面端应用更新直接读取滚动 Pre-release `nightly-desktop` 中的
   # electron-builder 通用清单（latest*.yml）。滚动 tag 不是合法 semver，
   # 不能用 GitHub provider；发布仍由 nightly-desktop.yml 手动创建 Pre-release。
   - provider: generic
+    channel: latest
     url: https://github.com/zhuoju36/bio/releases/download/nightly-desktop/
 
 mac:

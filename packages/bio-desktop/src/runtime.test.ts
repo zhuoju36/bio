@@ -177,3 +177,52 @@ test('startDesktopServerController 支持 /api/health 就绪探测、exit 75 平
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('startDesktopServerController stop() 通过 IPC bio:shutdown 触发子进程优雅清理（ADR-0083 P0-2）', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-desktop-ipc-stop-'))
+  const shutdownMarker = join(root, 'graceful-shutdown.txt')
+  const serverEntry = join(root, 'ipc-server.mjs')
+  try {
+    writeFileSync(
+      serverEntry,
+      [
+        "import { createServer } from 'node:http'",
+        "import { writeFileSync } from 'node:fs'",
+        `const marker = ${JSON.stringify(shutdownMarker)}`,
+        'const srv = createServer((req, res) => {',
+        "  if (req.url === '/api/health') { res.writeHead(200); res.end('{\"ok\":true}'); return }",
+        '  res.writeHead(404); res.end()',
+        '})',
+        "srv.listen(Number(process.env.PORT), '127.0.0.1')",
+        "process.on('message', (msg) => {",
+        "  if (msg && msg.type === 'bio:shutdown') {",
+        "    writeFileSync(marker, 'ipc-graceful', 'utf8')",
+        '    srv.closeAllConnections?.()',
+        '    srv.close(() => process.exit(0))',
+        '  }',
+        '})',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const port = await pickAvailableLoopbackPort(0)
+    const controller = startDesktopServerController({
+      serverEntry,
+      port,
+      dataDir: root,
+      suitesDir: join(root, 'suites'),
+      desktopVersion: '0.1.1',
+      isElectronRuntime: false,
+      healthTimeoutMs: 5_000,
+    })
+
+    try {
+      assert.equal(await controller.waitReady(), true)
+    } finally {
+      await controller.stop()
+    }
+    assert.equal(readFileSync(shutdownMarker, 'utf8'), 'ipc-graceful')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           BASE_VER="$(node -p "require('./package.json').version")"
-          NIGHTLY_VER="${BASE_VER}-nightly.$(date -u +%Y%m%d)"
+          NIGHTLY_VER="${BASE_VER}-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
           echo "NIGHTLY_VER=${NIGHTLY_VER}" >> "$GITHUB_ENV"
           node packages/bio-desktop/scripts/stage-desktop.mjs --version "$NIGHTLY_VER"
 
@@ -92,7 +92,9 @@ jobs:
             fi
             echo "Running Windows NSIS silent install + Electron server startup smoke: $INSTALLER"
             node packages/bio-desktop/scripts/smoke-desktop-package.mjs \
-              --nsis-installer "$INSTALLER"
+              --nsis-installer "$INSTALLER" \
+              --verify-updater \
+              --release-dir packages/bio-desktop/release
           elif [ "${{ runner.os }}" = "macOS" ]; then
             APP_DIR="$(find packages/bio-desktop/release -maxdepth 3 -type d -name 'BiO.app' | head -n 1 || true)"
             if [ -z "$APP_DIR" ]; then
@@ -104,7 +106,9 @@ jobs:
             node packages/bio-desktop/scripts/smoke-desktop-package.mjs \
               --resources "$APP_DIR/Contents/Resources" \
               --exec-path "$APP_DIR/Contents/MacOS/BiO" \
-              --electron-run-as-node
+              --electron-run-as-node \
+              --verify-updater \
+              --release-dir packages/bio-desktop/release
           else
             echo "Unsupported OS for desktop smoke: ${{ runner.os }}"
             exit 1
@@ -127,8 +131,14 @@ jobs:
             packages/bio-desktop/release/*.dmg
             packages/bio-desktop/release/*.zip
             packages/bio-desktop/release/*.blockmap
-            packages/bio-desktop/release/latest*.yml
-          if-no-files-found: ignore
+          if-no-files-found: error
+
+      - name: Upload desktop updater manifest artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: bio-desktop-dist-manifest-${{ matrix.os }}
+          path: packages/bio-desktop/release/latest*.yml
+          if-no-files-found: error
 
   publish-nightly:
     name: Publish Nightly Pre-release
@@ -183,6 +193,13 @@ jobs:
           git push -f origin "refs/tags/$TAG"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --prerelease --title "$TITLE" --notes "$NOTES"
+            # 清理已被本次新版本替代的历史资产，避免滚动 release 堆积旧安装包与过期清单。
+            EXISTING_ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name' || true)"
+            for old_asset in $EXISTING_ASSETS; do
+              if [ ! -f "release-assets/$old_asset" ]; then
+                gh release delete-asset "$TAG" "$old_asset" --yes || true
+              fi
+            done
           else
             gh release create "$TAG" --prerelease --title "$TITLE" --notes "$NOTES"
           fi

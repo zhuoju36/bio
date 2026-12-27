@@ -473,8 +473,11 @@ test('桌面本体更新分区：检查 → 下载 → 退出并安装，并持�
   }
   globals.__BIO_HOST__ = { desktopUpdater }
 
+  const statusChanges: DesktopUpdateFixture[] = []
   try {
-    const section = createUpdatesSection()
+    const section = createUpdatesSection({
+      onStatusChange: (next: DesktopUpdateFixture) => statusChanges.push(next),
+    })
     const container = doc.createElement('div')
     const unmount = section.render(container as never, { ui } as never)
     const status = all(container).find((element) => data(element, 'role') === 'updates-status')
@@ -514,13 +517,23 @@ test('桌面本体更新分区：检查 → 下载 → 退出并安装，并持�
     applyBtn.dispatch('click')
     await waitFor(() => applyBtn.textContent === '退出并安装', '下载完成后切换为安装按钮')
     assert.match(status.textContent, /已下载完成/u)
+    assert.equal(checkBtn.disabled, false, 'downloaded 态仍允许手动复检更新（ADR-0083 P3-2）')
+    assert.equal(
+      statusChanges.some((item) => item.hasUpdate === true && item.latestVersion === '0.1.11-nightly.20261226'),
+      true,
+      '桌面更新状态变化应透传给 onStatusChange 驱动状态栏角标（ADR-0083 P1-1）',
+    )
 
+    // 双击「退出并安装」在确认弹窗期间应防重入（仅弹一次确认框，ADR-0083 P2-2）
+    applyBtn.dispatch('click')
     applyBtn.dispatch('click')
     await waitFor(() => dialogs.length === 1, '安装前请求退出确认')
+    assert.equal(dialogs.length, 1, '双击不应重复弹出退出确认框')
     assert.match(String(dialogs[0]?.message), /退出 BiO 并安装 v0\.1\.11-nightly\.20261226/u)
     await waitFor(() => state.phase === 'installing', '确认后进入安装状态')
     assert.match(status.textContent, /正在退出并安装桌面更新/u)
     assert.equal(applyBtn.hidden, true, '安装中隐藏按钮')
+    assert.equal(releaseBtn.disabled, false, '安装中打开发布页兜底按钮绝不禁用（ADR-0083 P0-3）')
 
     unmount()
     assert.equal(listeners.size, 0, '卸载后取消状态订阅')

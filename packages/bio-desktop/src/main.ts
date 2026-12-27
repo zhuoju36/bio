@@ -2,6 +2,7 @@
  * BiO Electron 主进程入口。
  */
 
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -33,9 +34,9 @@ import {
   type MicrophoneSessionLike,
 } from './microphone-permissions.ts'
 import {
-  DESKTOP_UPDATE_RELEASE_URL,
   DESKTOP_UPDATER_CHANNELS,
   DesktopUpdaterController,
+  resolveDesktopReleasePageUrl,
 } from './desktop-updater.ts'
 
 interface ElectronAppLike {
@@ -47,6 +48,10 @@ interface ElectronAppLike {
   isPackaged?: boolean
 }
 
+interface ElectronFrameLike {
+  readonly url?: string
+}
+
 interface ElectronBrowserWindowLike {
   loadURL(url: string): Promise<void>
   isMinimized(): boolean
@@ -55,7 +60,9 @@ interface ElectronBrowserWindowLike {
   on(event: string, listener: () => void): void
   webContents: {
     id: number
+    mainFrame?: ElectronFrameLike
     send(channel: string, ...args: unknown[]): void
+    on?(event: string, listener: (...args: unknown[]) => void): void
     setWindowOpenHandler(
       handler: (details: { url: string }) => { action: 'allow' | 'deny' },
     ): void
@@ -72,7 +79,13 @@ interface ElectronModuleLike {
   app: ElectronAppLike
   BrowserWindow: new (options: Record<string, unknown>) => ElectronBrowserWindowLike
   ipcMain: {
-    handle(channel: string, listener: (event: { sender: { id: number } }, ...args: unknown[]) => unknown): void
+    handle(
+      channel: string,
+      listener: (
+        event: { sender: { id: number }; senderFrame?: ElectronFrameLike | null },
+        ...args: unknown[]
+      ) => unknown,
+    ): void
   }
   dialog: {
     showErrorBox(title: string, content: string): void
@@ -109,13 +122,55 @@ const iconPath = join(packageRoot, 'build', 'icon.png')
 const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
 
 let mainWindow: ElectronBrowserWindowLike | null = null
+let mainAppOrigin: string | null = null
 let serverController: DesktopServerController | null = null
 let desktopUpdater: DesktopUpdaterController | null = null
 let shuttingDown = false
 
-/** 只接受主窗口发来的 IPC；iframe / 其它 webContents 不能唤起原生对话框。 */
-function isTrustedSender(event: { sender: { id: number } }): boolean {
-  return mainWindow !== null && event.sender.id === mainWindow.webContents.id
+function originOf(rawUrl: string | undefined): string | null {
+  if (typeof rawUrl !== 'string' || rawUrl === '') return null
+  try {
+    return new URL(rawUrl).origin
+  } catch {
+    return null
+  }
+}
+
+/** 只接受主窗口主帧且与本地应用同源的 IPC；iframe / 外部跳转页不能唤起原生对话框或更新器（ADR-0083 P1-3）。 */
+function isTrustedSender(event: {
+  sender: { id: number }
+  senderFrame?: ElectronFrameLike | null
+}): boolean {
+  if (mainWindow === null || event.sender.id !== mainWindow.webContents.id) return false
+  if (mainWindow.webContents.mainFrame !== undefined && event.senderFrame !== undefined) {
+    if (event.senderFrame !== mainWindow.webContents.mainFrame) return false
+  }
+  if (mainAppOrigin !== null && event.senderFrame?.url !== undefined) {
+    if (originOf(event.senderFrame.url) !== mainAppOrigin) return false
+  }
+  return true
+}
+
+/** 检测 Windows 打包版是否为便携 `.zip` 解压运行（非 NSIS 安装目录，缺少卸载程序）。 */
+function isWindowsPortableBuild(isPackaged: boolean): boolean {
+  if (!isPackaged || process.platform !== 'win32') return false
+  const exeDir = dirname(process.execPath)
+  return !existsSync(join(exeDir, 'Uninstall BiO.exe'))
+}
+
+/** 检测 macOS 打包版是否具有稳定代码签名（ad-hoc / 未签名会被 Squirrel.Mac 拒绝，ADR-0083 P2-1）。 */
+function isMacBundleCodeSigned(isPackaged: boolean): boolean {
+  if (!isPackaged || process.platform !== 'darwin') return true
+  if (process.env['BIO_DESKTOP_ALLOW_UNSIGNED_MAC_UPDATE'] === '1') return true
+  const appBundle = dirname(dirname(dirname(process.execPath)))
+  const result = spawnSync('codesign', ['-dv', appBundle], {
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+  if (result.error || result.status !== 0) return false
+  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
+  if (/Signature=adhoc/i.test(output)) return false
+  return /Authority=/i.test(output)
 }
 
 /**
@@ -160,7 +215,10 @@ function registerFileDialogHandlers(): void {
  * 桌面本体更新 IPC：只接受主窗口请求，所有状态都走同一个控制器，
  * 避免渲染进程直接接触文件系统或 Electron 的 autoUpdater。
  */
-function registerDesktopUpdaterHandlers(updater: DesktopUpdaterController): void {
+function registerDesktopUpdaterHandlers(
+  updater: DesktopUpdaterController,
+  releasePageUrl: string,
+): void {
   const register = (
     channel: string,
     handler: (...args: unknown[]) => unknown,
@@ -176,7 +234,7 @@ function registerDesktopUpdaterHandlers(updater: DesktopUpdaterController): void
   register(DESKTOP_UPDATER_CHANNELS.download, () => updater.download())
   register(DESKTOP_UPDATER_CHANNELS.install, () => updater.install())
   register(DESKTOP_UPDATER_CHANNELS.openReleasePage, async () => {
-    await electron.shell.openExternal(DESKTOP_UPDATE_RELEASE_URL)
+    await electron.shell.openExternal(releasePageUrl)
     return { ok: true }
   })
   register(DESKTOP_UPDATER_CHANNELS.setAutoCheck, (...args) => {
@@ -211,11 +269,24 @@ async function createMainWindow(baseUrl: string): Promise<void> {
     },
   })
 
+  const appOrigin = originOf(baseUrl)
+  mainAppOrigin = appOrigin
+
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (!url.startsWith(baseUrl) && isAllowedExternalUrl(url)) {
+    if (originOf(url) !== appOrigin && isAllowedExternalUrl(url)) {
       void electron.shell.openExternal(url)
     }
     return { action: 'deny' }
+  })
+
+  // 阻止主窗口顶层导航跳转到外部源，避免外部页面获得主帧信任（ADR-0083 P1-3）。
+  win.webContents.on?.('will-navigate', (event: unknown, url: unknown) => {
+    if (typeof url !== 'string' || originOf(url) === appOrigin) return
+    const navEvent = event as { preventDefault?: () => void } | undefined
+    navEvent?.preventDefault?.()
+    if (isAllowedExternalUrl(url)) {
+      void electron.shell.openExternal(url)
+    }
   })
 
   win.on('closed', () => {
@@ -263,6 +334,10 @@ if (!gotLock) {
     void shutdownAndQuit()
   })
 
+  electron.app.on('will-quit', () => {
+    desktopUpdater?.markWillQuit()
+  })
+
   void electron.app.whenReady().then(async () => {
     registerFileDialogHandlers()
     const serverEntry = resolveDesktopServerEntry({
@@ -291,11 +366,35 @@ if (!gotLock) {
       ...(resourcesPath !== undefined ? { resourcesPath } : {}),
     })
 
+    const port = await pickAvailableLoopbackPort(DEFAULT_DESKTOP_PORT)
+    const startServer = (): DesktopServerController =>
+      startDesktopServerController({
+        serverEntry,
+        port,
+        dataDir,
+        suitesDir,
+        desktopVersion,
+        onFatalExit: (code, tailLogs) => {
+          if (shuttingDown) return
+          electron.dialog.showErrorBox(
+            'BiO 本地服务异常退出',
+            `服务端退出码：${code}\n\n${tailLogs || '（无详细日志输出）'}`,
+          )
+          void shutdownAndQuit()
+        },
+      })
+
+    const isPackaged = electron.app.isPackaged === true
     const updateFeedUrl = process.env['BIO_DESKTOP_UPDATE_FEED_URL']?.trim()
+    const releasePageUrl = resolveDesktopReleasePageUrl(
+      process.env['BIO_DESKTOP_UPDATE_RELEASE_URL'],
+    )
     desktopUpdater = new DesktopUpdaterController({
       currentVersion: desktopVersion,
       platform: process.platform,
-      isPackaged: electron.app.isPackaged === true,
+      isPackaged,
+      isPortable: isWindowsPortableBuild(isPackaged),
+      isCodeSigned: isMacBundleCodeSigned(isPackaged),
       prefsPath: join(dataDir, 'update-prefs.json'),
       defaultAutoCheck: process.env['BIO_AUTO_UPDATE_CHECK'] !== '0',
       ...(updateFeedUrl ? { feedUrl: updateFeedUrl } : {}),
@@ -309,6 +408,22 @@ if (!gotLock) {
           console.error('[bio-desktop] 更新前停止本地服务失败：', error)
         }
       },
+      onInstallFailed: async (reason) => {
+        // 安装器未能接管退出：立即复位退出标记并重启本地服务，避免窗口成为僵尸态（ADR-0083 P0-3）。
+        console.error(`[bio-desktop] 桌面更新安装未成功，正在恢复本地服务：${reason}`)
+        shuttingDown = false
+        if (serverController === null) {
+          const restarted = startServer()
+          serverController = restarted
+          const recovered = await restarted.waitReady()
+          if (!recovered && mainWindow !== null) {
+            electron.dialog.showErrorBox(
+              'BiO 更新安装失败',
+              `更新安装失败（${reason}），且恢复本地服务超时。请重新启动 BiO 或前往发布页下载最新安装包。`,
+            )
+          }
+        }
+      },
       sendState: (state) => {
         if (mainWindow === null) return
         try {
@@ -318,24 +433,9 @@ if (!gotLock) {
         }
       },
     })
-    registerDesktopUpdaterHandlers(desktopUpdater)
+    registerDesktopUpdaterHandlers(desktopUpdater, releasePageUrl)
 
-    const port = await pickAvailableLoopbackPort(DEFAULT_DESKTOP_PORT)
-    serverController = startDesktopServerController({
-      serverEntry,
-      port,
-      dataDir,
-      suitesDir,
-      desktopVersion,
-      onFatalExit: (code, tailLogs) => {
-        if (shuttingDown) return
-        electron.dialog.showErrorBox(
-          'BiO 本地服务异常退出',
-          `服务端退出码：${code}\n\n${tailLogs || '（无详细日志输出）'}`,
-        )
-        void shutdownAndQuit()
-      },
-    })
+    serverController = startServer()
 
     const ready = await serverController.waitReady()
     if (!ready) {

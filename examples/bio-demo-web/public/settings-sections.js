@@ -282,6 +282,12 @@ registerCatalog('demo-settings-sections', {
       '当前桌面构建不支持应用内自动更新（仅 Windows x64 / macOS arm64 安装包支持）。',
     'demo.settings.updates.desktopUnsupportedDevelopment':
       '源码运行不支持应用内更新；请使用官方桌面安装包。',
+    'demo.settings.updates.desktopUnsupportedPortable':
+      '当前为 Windows 便携解压版，不支持应用内覆盖安装；请点击「打开发布页」下载新版替换。',
+    'demo.settings.updates.desktopUnsupportedUnsignedMac':
+      '当前 macOS 预览包未附加代码签名，无法应用内自动更新；请点击「打开发布页」下载 DMG 手动替换。',
+    'demo.settings.updates.desktopUnsupportedInvalidConfig':
+      '自定义更新源配置无效（仅支持 https://）；请修正环境变量或点击「打开发布页」手动下载。',
     'demo.settings.updates.desktopUnsupportedComponent':
       '桌面更新组件缺失，请重新安装最新桌面安装包。',
     'demo.settings.updates.checkError': '检查失败：{message}',
@@ -3922,7 +3928,7 @@ export function createSuiteManagerSection() {
  * 应用本体的检查、下载与退出安装由主进程 / electron-updater 负责；
  * 这个分支只订阅主进程状态，不再调用服务端的 npm 更新接口。
  */
-function renderDesktopUpdatesSection(container, context, desktopUpdater) {
+function renderDesktopUpdatesSection(container, context, desktopUpdater, onStatusChange = null) {
   const { Button, Card, StatusChip, Switch } = context.ui
   const doc = container.ownerDocument ?? globalThis.document
   const card = Card({})
@@ -4020,10 +4026,11 @@ function renderDesktopUpdatesSection(container, context, desktopUpdater) {
     const phase = state?.phase
     const blocked = busy || phase === 'checking' || phase === 'downloading' || phase === 'installing'
     const supported = state?.supported !== false
-    checkBtn.update({ disabled: blocked || !supported || phase === 'downloaded' })
+    // 允许 downloaded 态手动复检更新（ADR-0083 P3-2）；发布页兜底按钮永不禁用（ADR-0083 P0-3）。
+    checkBtn.update({ disabled: blocked || !supported })
     applyBtn.update({ disabled: blocked })
     autoSwitch.update({ disabled: blocked || !supported })
-    releaseBtn.update({ disabled: phase === 'installing' })
+    releaseBtn.update({ disabled: false })
   }
 
   const setBusy = (next) => {
@@ -4034,6 +4041,15 @@ function renderDesktopUpdatesSection(container, context, desktopUpdater) {
   const unsupportedMessage = (reason) => {
     if (reason === 'development') {
       return t('demo.settings.updates.desktopUnsupportedDevelopment')
+    }
+    if (reason === 'portable') {
+      return t('demo.settings.updates.desktopUnsupportedPortable')
+    }
+    if (reason === 'unsigned-macos') {
+      return t('demo.settings.updates.desktopUnsupportedUnsignedMac')
+    }
+    if (reason === 'invalid-config') {
+      return t('demo.settings.updates.desktopUnsupportedInvalidConfig')
     }
     if (reason === 'component-missing') {
       return t('demo.settings.updates.desktopUnsupportedComponent')
@@ -4101,6 +4117,7 @@ function renderDesktopUpdatesSection(container, context, desktopUpdater) {
       setStatus(t('demo.settings.updates.desktopIdle'), 'muted')
     }
     syncButtons()
+    onStatusChange?.(data)
   }
 
   const failStatus = (error) => {
@@ -4139,23 +4156,24 @@ function renderDesktopUpdatesSection(container, context, desktopUpdater) {
     if (busy || currentState === null) return
     const state = currentState
     if (state.downloaded === true) {
-      const confirmFn = context.ui?.confirm
-      if (typeof confirmFn === 'function') {
-        const ok = await confirmFn({
-          title: t('demo.settings.updates.confirmInstallTitle'),
-          message: t('demo.settings.updates.confirmInstall', {
-            current: state.currentVersion,
-            latest: state.latestVersion ?? '',
-          }),
-          confirmLabel: t('demo.settings.updates.confirmInstallOk'),
-          cancelLabel: t('demo.settings.updates.confirmCancel'),
-          tone: 'danger',
-        })
-        if (!ok) return
-      }
+      // 在弹窗前即加锁，防止双击弹出多个确认框；并在返回后复查 disposed 与下载态（ADR-0083 P2-2）。
       setBusy(true)
-      setStatus(t('demo.settings.updates.installing'), 'muted')
       try {
+        const confirmFn = context.ui?.confirm
+        if (typeof confirmFn === 'function') {
+          const ok = await confirmFn({
+            title: t('demo.settings.updates.confirmInstallTitle'),
+            message: t('demo.settings.updates.confirmInstall', {
+              current: state.currentVersion,
+              latest: state.latestVersion ?? '',
+            }),
+            confirmLabel: t('demo.settings.updates.confirmInstallOk'),
+            cancelLabel: t('demo.settings.updates.confirmCancel'),
+            tone: 'danger',
+          })
+          if (!ok || disposed || currentState?.downloaded !== true) return
+        }
+        setStatus(t('demo.settings.updates.installing'), 'muted')
         const data = await desktopUpdater.install()
         if (!disposed) renderState(data)
       } catch (error) {
@@ -4244,7 +4262,7 @@ export function createUpdatesSection(options = {}) {
     render(container, context) {
       const desktopUpdater = globalThis.__BIO_HOST__?.desktopUpdater
       if (desktopUpdater !== undefined && typeof desktopUpdater.getState === 'function') {
-        return renderDesktopUpdatesSection(container, context, desktopUpdater)
+        return renderDesktopUpdatesSection(container, context, desktopUpdater, onStatusChange)
       }
       const { Button, Card, StatusChip, Switch } = context.ui
       const doc = container.ownerDocument ?? globalThis.document
