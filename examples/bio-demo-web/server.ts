@@ -217,8 +217,9 @@ import { createNdjsonWriter, parseChatStreamBody, runChatStream } from './src/ai
 import {
   AI_IMAGE_ACCEPT,
   AI_IMAGE_LIMITS,
+  gcAiImages,
+  latestUserMessageHasImages,
   materializeChatMessages,
-  messagesHaveImages,
   readAiImage,
   saveAiImage,
 } from './src/ai-images.ts'
@@ -568,8 +569,9 @@ const fileIoBaseCapabilities = resolveFileCapabilities(process.env, {
   warn: (message) => console.warn(`[bio-demo] 文件 IO：${message}`),
 })
 let fileIoCapabilities = fileIoBaseCapabilities
-// 启动时异步清理异常退出残留的 IFC 上传临时文件（ADR-0083 P1-5）。
+// 启动时异步清理异常退出残留的 IFC 上传临时文件与 AI 孤儿图片（ADR-0083 P1-5 / P2-11）。
 void cleanupStaleIfcUploadTemps(DATA_DIR)
+void gcAiImages({ dataDir: DATA_DIR }).catch(() => {})
 console.log(
   `[bio-demo] 文件 IO：upload=on，localFiles=${fileIoCapabilities.localFiles}` +
     `，roots=${fileIoCapabilities.roots.length} 个` +
@@ -7280,6 +7282,15 @@ async function handleRequest(
     }
 
     if (url.pathname.startsWith('/api/ai/images/') && request.method === 'GET') {
+      if (!capabilities.ai) {
+        writeAiImageFailure(response, {
+          ok: false,
+          status: 503,
+          code: 'ai-unavailable',
+          message: `当前 profile（${profileId}）没有装配 AI 插件。`,
+        })
+        return
+      }
       const id = url.pathname.slice('/api/ai/images/'.length)
       const image = await readAiImage(DATA_DIR, id)
       if (!image.ok) {
@@ -7290,6 +7301,8 @@ async function handleRequest(
         'content-type': image.mime,
         'x-content-type-options': 'nosniff',
         'content-disposition': 'inline',
+        'cross-origin-resource-policy': 'same-origin',
+        'content-security-policy': "default-src 'none'; sandbox",
         'cache-control': 'private, max-age=86400',
       })
       return
@@ -7322,17 +7335,19 @@ async function handleRequest(
         json(response, 400, { error: parsed.error })
         return
       }
-      if (!host.ctx.ai.imageInput && messagesHaveImages(parsed.request.messages)) {
+      if (!host.ctx.ai.imageInput && latestUserMessageHasImages(parsed.request.messages)) {
         json(response, 403, {
           error: '「图片输入」已在设置中关闭；开启后再发送图片。',
           code: 'ai-image-input-disabled',
         })
         return
       }
-      // 逻辑消息（attachments 引用）→ 供应商消息（content parts + data URL）。
+      // 逻辑消息（attachments 引用）→ 供应商消息（content parts + data URL）；
+      // 关闭图片输入时历史轮次自动降级为占位文本，避免锁死整条会话（ADR-0083 P1-7）。
       const materialized = await materializeChatMessages({
         messages: parsed.request.messages,
         dataDir: DATA_DIR,
+        allowHistoricalImages: host.ctx.ai.imageInput,
       })
       if (!materialized.ok) {
         json(response, materialized.status, {
@@ -7348,7 +7363,16 @@ async function handleRequest(
         })
         json(response, 200, reply)
       } catch (error) {
-        json(response, 502, { error: error instanceof Error ? error.message : String(error) })
+        const errObj = error as { status?: unknown; code?: unknown }
+        const status =
+          typeof errObj?.status === 'number' && errObj.status >= 400 && errObj.status <= 599
+            ? errObj.status
+            : 502
+        const code = typeof errObj?.code === 'string' && errObj.code !== '' ? errObj.code : undefined
+        json(response, status, {
+          error: error instanceof Error ? error.message : String(error),
+          ...(code === undefined ? {} : { code }),
+        })
       }
       return
     }
@@ -7613,7 +7637,7 @@ async function handleRequest(
         json(response, 404, { error: `会话 ${parsed.sessionId} 不存在；先 POST /api/ai/session。` })
         return
       }
-      if (!host.ctx.ai.imageInput && messagesHaveImages(parsed.request.messages)) {
+      if (!host.ctx.ai.imageInput && latestUserMessageHasImages(parsed.request.messages)) {
         json(response, 403, {
           error: '「图片输入」已在设置中关闭；开启后再发送图片。',
           code: 'ai-image-input-disabled',
@@ -7621,10 +7645,11 @@ async function handleRequest(
         return
       }
       // 必须在 writeHead(200) 之前转成供应商消息：缺图/坏附件要能回正常 HTTP
-      // 错误，而不是流已经开了再写一条 error 事件。
+      // 错误，而不是流已经开了再写一条 error 事件。关闭图片输入时历史轮次自动降级为文本占位。
       const materialized = await materializeChatMessages({
         messages: parsed.request.messages,
         dataDir: DATA_DIR,
+        allowHistoricalImages: host.ctx.ai.imageInput,
       })
       if (!materialized.ok) {
         json(response, materialized.status, {

@@ -1090,6 +1090,15 @@ function installFileDropOpen() {
     depth = Math.max(0, depth - 1)
     if (depth === 0) hide()
   })
+  // 捕获阶段收起全局遮罩：即便子面板（如 AI 面板拖入无 OS MIME 的 .webp）在冒泡阶段
+  // stopPropagation 接管了 drop，也不会把全屏遮罩永久卡在视口上（ADR-0083 P2-10）。
+  window.addEventListener(
+    'drop',
+    () => {
+      hide()
+    },
+    true,
+  )
   window.addEventListener('drop', (event) => {
     const file = firstDroppedFile(event)
     if (file === null) return

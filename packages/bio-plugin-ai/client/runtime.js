@@ -936,21 +936,26 @@ export function createSessionRuntime(options = {}) {
         historyBudget: { maxChars: Number.MAX_SAFE_INTEGER, minRecentTurns: 1 },
       }).messages
     } else if (text !== undefined) {
-      const imageAttachments = normalizeImageAttachments(attachments)
-      const last = state.history.at(-1)
-      const lastIds = normalizeImageAttachments(last?.attachments)
-        .map((item) => item.id)
-        .join(',')
-      const nextIds = imageAttachments.map((item) => item.id).join(',')
-      if (last?.role !== 'user' || last.content !== text || lastIds !== nextIds) {
-        state.history = [
-          ...state.history,
-          {
-            role: 'user',
-            content: text,
-            ...(imageAttachments.length === 0 ? {} : { attachments: imageAttachments }),
-          },
-        ]
+      // 失败且无助手回复时不再把失败轮次的 attachments 写入历史，避免单次拒图/缺图永久锁死整条会话（ADR-0083 P1-7）。
+      if (status === 'error') {
+        // 保留出错提示事件，不向模型上下文注入中毒的失败用户轮次。
+      } else {
+        const imageAttachments = normalizeImageAttachments(attachments)
+        const last = state.history.at(-1)
+        const lastIds = normalizeImageAttachments(last?.attachments)
+          .map((item) => item.id)
+          .join(',')
+        const nextIds = imageAttachments.map((item) => item.id).join(',')
+        if (last?.role !== 'user' || last.content !== text || lastIds !== nextIds) {
+          state.history = [
+            ...state.history,
+            {
+              role: 'user',
+              content: text,
+              ...(imageAttachments.length === 0 ? {} : { attachments: imageAttachments }),
+            },
+          ]
+        }
       }
     }
     if (state.lastTurn?.id === turnId) {

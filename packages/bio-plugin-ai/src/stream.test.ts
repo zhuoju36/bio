@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import {
   aggregateChatStream,
+  httpStreamError,
   requestChatCompletionStream,
   sseDataLines,
 } from './stream.ts'
@@ -563,4 +564,35 @@ test('超时：读取错误响应体卡住也报 TimeoutError，不把空正文�
       }),
     (error: unknown) => (error as Error).name === 'TimeoutError',
   )
+})
+
+test('ADR-0083 P2-8：httpStreamError 避免 revision/上下文溢出误判，覆盖 DeepSeek/中文/413 并透传 code', () => {
+  // 词边界保护：revision / division 不应被误判为不支持视觉
+  const revErr = httpStreamError(400, 'invalid model revision id', true)
+  assert.equal(revErr.code, 'http')
+  assert.doesNotMatch(revErr.message, /拒绝了图片输入/u)
+
+  // 上下文溢出即使提到 image tokens 也不应被改写为不支持视觉
+  const ctxErr = httpStreamError(400, 'maximum context length exceeded: 120000 image tokens', true)
+  assert.equal(ctxErr.code, 'http')
+  assert.doesNotMatch(ctxErr.message, /拒绝了图片输入/u)
+
+  // DeepSeek 非视觉报错 + 中文拒收报错：命中并设置 code = image-input-unsupported
+  const dsErr = httpStreamError(
+    400,
+    'Failed to deserialize: data did not match any variant of untagged enum ChatCompletionRequestContent',
+    true,
+  )
+  assert.equal(dsErr.code, 'image-input-unsupported')
+  assert.match(dsErr.message, /拒绝了图片输入/u)
+
+  const zhErr = httpStreamError(422, '当前模型不支持多模态输入', true)
+  assert.equal(zhErr.code, 'image-input-unsupported')
+  assert.match(zhErr.message, /拒绝了图片输入/u)
+
+  // HTTP 413 给出缩图/减图/压缩历史指引
+  const payloadErr = httpStreamError(413, 'Request Entity Too Large', true)
+  assert.equal(payloadErr.status, 413)
+  assert.match(payloadErr.message, /HTTP 413/u)
+  assert.match(payloadErr.message, /\/compact/u)
 })

@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
 import {
+  AI_IMAGE_DIR,
   AI_IMAGE_LIMITS,
   aiImageDimensions,
   aiImageDisplayName,
+  gcAiImages,
+  latestUserMessageHasImages,
   materializeChatMessages,
   parseImageAttachments,
   readAiImage,
@@ -289,5 +292,99 @@ test('materialize：assistant 带附件 / 缺图都给可读错误', async () =>
       assert.equal(missing.code, 'ai-image-not-found')
       assert.match(missing.message, /重新选择图片/u)
     }
+  })
+})
+
+test('ADR-0083 Batch 3：跨消息上限 413、单消息去重与 mime 白名单、历史图降级、孤儿 GC 与完整文件头校验', async () => {
+  await withTempDir(async (dir) => {
+    const saved = await saveAiImage({ dataDir: dir, bytes: PNG, name: 'a.png' })
+    assert.equal(saved.ok, true)
+    if (!saved.ok) return
+    const att = saved.image
+
+    // 1. 单消息重复 id 去重 + 非法 mime 按扩展名归一化
+    const deduped = parseImageAttachments([
+      { id: att.id, mime: 'text/evil-bloat', name: 'a.png' },
+      { id: att.id, mime: 'image/png', name: 'dup.png' },
+    ])
+    assert.equal(deduped.ok, true)
+    if (deduped.ok) {
+      assert.equal(deduped.attachments.length, 1)
+      assert.equal(deduped.attachments[0]?.mime, 'image/png')
+    }
+
+    // 2. 跨消息总张数/总字节上限（413 ai-images-payload-too-large）
+    const tooMany = await materializeChatMessages({
+      dataDir: dir,
+      maxTotalImages: 2,
+      messages: [
+        { role: 'user', content: 't1', attachments: [att] },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 't2', attachments: [att] },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 't3', attachments: [att] },
+      ],
+    })
+    assert.equal(tooMany.ok, false)
+    if (!tooMany.ok) {
+      assert.equal(tooMany.status, 413)
+      assert.equal(tooMany.code, 'ai-images-payload-too-large')
+    }
+
+    // 3. 关闭图片输入（allowHistoricalImages: false）与缺失历史图：降级为文本占位，不锁死纯文本续聊
+    const historyMsgs = [
+      { role: 'user' as const, content: '看图', attachments: [att] },
+      { role: 'assistant' as const, content: '好的' },
+      { role: 'user' as const, content: '继续纯文本' },
+    ]
+    assert.equal(latestUserMessageHasImages(historyMsgs), false)
+    const degraded = await materializeChatMessages({
+      dataDir: dir,
+      allowHistoricalImages: false,
+      messages: historyMsgs,
+    })
+    assert.equal(degraded.ok, true)
+    if (degraded.ok) {
+      assert.equal(typeof degraded.messages[0]?.content, 'string')
+      assert.match(String(degraded.messages[0]?.content), /历史图片已省略/u)
+    }
+
+    const missingHist = await materializeChatMessages({
+      dataDir: dir,
+      messages: [
+        { role: 'user', content: '旧图', attachments: [{ id: `${'2'.repeat(64)}.png`, name: 'old.png' }] },
+        { role: 'assistant', content: '收到' },
+        { role: 'user', content: '新问题' },
+      ],
+    })
+    assert.equal(missingHist.ok, true)
+    if (missingHist.ok) {
+      assert.match(String(missingHist.messages[0]?.content), /历史图片已不可用/u)
+    }
+
+    // 4. gcAiImages 保留会话引用的图片、回收孤儿图片
+    const savedOrphan = await saveAiImage({ dataDir: dir, bytes: GIF, name: 'orphan.gif' })
+    assert.equal(savedOrphan.ok, true)
+    if (!savedOrphan.ok) return
+    await mkdir(join(dir, 'ai-sessions'), { recursive: true })
+    await writeFile(
+      join(dir, 'ai-sessions', 's1.json'),
+      JSON.stringify({ messages: [{ role: 'user', attachments: [att] }] }),
+      'utf8',
+    )
+    const gcRes = await gcAiImages({ dataDir: dir, graceMs: 0 })
+    assert.equal(gcRes.removed, 1)
+    assert.deepEqual(await readdir(join(dir, AI_IMAGE_DIR)), [att.id])
+
+    // 5. 严格文件头校验：半截 PNG 签名 / 缺 IHDR / 坏 VP8 同步码均拒绝
+    assert.equal(sniffAiImageMime(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0])), null)
+    const badIhdr = new Uint8Array(PNG)
+    badIhdr[12] = 0x58
+    assert.equal(aiImageDimensions(badIhdr, 'image/png'), null)
+    const badVp8 = new Uint8Array(30)
+    badVp8.set([0x52, 0x49, 0x46, 0x46], 0)
+    badVp8.set([0x57, 0x45, 0x42, 0x50], 8)
+    badVp8.set([0x56, 0x50, 0x38, 0x20], 12)
+    assert.equal(aiImageDimensions(badVp8, 'image/webp'), null)
   })
 })
