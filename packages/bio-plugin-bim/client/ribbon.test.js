@@ -1030,3 +1030,71 @@ test('registerBimRibbon：老宿主没有功能区 API 时提示而不是抛错'
   assert.match(notifications[0].message, /功能区/)
   store.dispose()
 })
+
+test('ADR-0083 P2-6 / P3-4：Web 另存为下载清除 dirty、缺失 .json 自动补后缀、fileIO.save 异常提示且 showAll 无变化不标脏', async () => {
+  const { store, notifications } = await openOne()
+  // 1. 无任何隐藏/隔离时调用 showAll() 不标脏且不触发额外 commit
+  store.markDownloaded()
+  assert.equal(store.getState().dirty, false)
+  let commits = 0
+  const unsub = store.subscribe(() => {
+    commits += 1
+  })
+  store.showAll()
+  assert.equal(commits, 0, '无隐藏/隔离时 showAll 应短路不提交')
+  assert.equal(store.getState().dirty, false, '无隐藏/隔离时 showAll 不应标脏')
+  unsub()
+
+  // 2. Web 下载另存为成功后应清除 dirty
+  store.setLinkVisible(ARCH_ID, false)
+  assert.equal(store.getState().dirty, true)
+  const webCmds = createBimRibbonCommands({
+    store,
+    api: {
+      notify: (message, kind) => notifications.push({ message, kind }),
+      fileIO: {
+        save: async () => ({ kind: 'download' }),
+      },
+    },
+  })
+  await commandById(webCmds, 'bim.project-save-as').run()
+  assert.equal(store.getState().dirty, false, 'Web 下载成功后应清除 dirty')
+
+  // 3. fileIO.save 抛错被捕获为错误提示，不产生未处理 rejection
+  const errCmds = createBimRibbonCommands({
+    store,
+    api: {
+      notify: (message, kind) => notifications.push({ message, kind }),
+      fileIO: {
+        save: async () => {
+          throw new Error('disk full')
+        },
+      },
+    },
+  })
+  await commandById(errCmds, 'bim.project-save-as').run()
+  assert.equal(notifications.at(-1)?.kind, 'error')
+  assert.match(notifications.at(-1)?.message ?? '', /disk full/)
+
+  // 4. 桌面保存路径无 .json 后缀时自动补 .biobim.json
+  const savedPaths = []
+  const origSave = store.saveProject
+  const desktopCmds = createBimRibbonCommands({
+    store: {
+      ...store,
+      saveProject: async (p) => {
+        savedPaths.push(p)
+        return origSave(p)
+      },
+    },
+    api: {
+      notify: (message, kind) => notifications.push({ message, kind }),
+      fileIO: {
+        save: async () => ({ kind: 'path', path: '/tmp/my-building' }),
+      },
+    },
+  })
+  await commandById(desktopCmds, 'bim.project-save-as').run()
+  assert.deepEqual(savedPaths, ['/tmp/my-building.biobim.json'])
+  store.dispose()
+})

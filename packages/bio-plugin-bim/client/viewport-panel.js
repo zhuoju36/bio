@@ -1047,11 +1047,12 @@ export function createViewportPanel(store, api) {
       }
       const runViewMenuAction = (action) => {
         if (action === 'invert-selection') {
-          const count = store.invertVisibleSelection()
-          if (count === 0) {
+          // 先检查当前是否有可见构件；全选后反选得到 0 个选中是合法操作，不能误报「当前没有可见构件」（ADR-0083 P2-7）。
+          if (store.getVisibleElements().length === 0) {
             api?.notify?.(selectionText('selection.ribbon.noVisible', {}, { doc }), 'warn')
             return
           }
+          const count = store.invertVisibleSelection()
           api?.notify?.(selectionText('selection.ribbon.inverted', { count }, { doc }), 'info')
           return
         }
@@ -1065,15 +1066,28 @@ export function createViewportPanel(store, api) {
         }
         if (action === 'show-all') store.showAll()
       }
+      const isViewActionDisabled = (action) => {
+        const cur = store.getState()
+        const hasSel = (cur.selection?.entries?.length ?? 0) > 0
+        if (action === 'isolate-selection' || action === 'hide-selected') return !hasSel
+        if (action === 'invert-selection') return store.getVisibleElements().length === 0
+        return false
+      }
       const buildContextMenu = () => {
         const menu = contextMenu.element
+        menu.setAttribute?.('role', 'menu')
         menu.replaceChildren()
         for (const item of viewMenuFor()) {
-          const button = doc.createElement('div')
+          const button = doc.createElement('button')
+          button.type = 'button'
+          button.setAttribute?.('role', 'menuitem')
           button.className = 'bio-bim-menu-item'
           button.textContent = selectionText(item.labelKey, {}, { doc })
           button.dataset.action = item.action
+          const disabled = isViewActionDisabled(item.action)
+          button.disabled = disabled
           button.addEventListener('click', () => {
+            if (button.disabled) return
             hideContextMenu()
             runViewMenuAction(item.action)
           })
@@ -1123,6 +1137,7 @@ export function createViewportPanel(store, api) {
           x: point.x,
           y: point.y,
           button,
+          pointerId: event?.pointerId,
           dragging: false,
           shiftKey: event?.shiftKey === true,
           ctrlKey: event?.ctrlKey === true,
@@ -1140,6 +1155,13 @@ export function createViewportPanel(store, api) {
       }
       const onPointerMove = (event) => {
         if (pointerDown === null) return
+        if (
+          pointerDown.pointerId !== undefined &&
+          event?.pointerId !== undefined &&
+          event.pointerId !== pointerDown.pointerId
+        ) {
+          return
+        }
         const point = localPointOf(event)
         if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
         pointerDown.x = point.x
@@ -1165,6 +1187,19 @@ export function createViewportPanel(store, api) {
       }
       const onPointerUp = (event) => {
         const start = pointerDown
+        // 多按键/多指并存时只响应与 pointerDown 匹配的 pointerId 与 button，防止误触右键菜单（ADR-0083 P2-7）。
+        if (start !== null) {
+          if (
+            start.pointerId !== undefined &&
+            event?.pointerId !== undefined &&
+            event.pointerId !== start.pointerId
+          ) {
+            return
+          }
+          if (typeof event?.button === 'number' && event.button !== start.button) {
+            return
+          }
+        }
         pointerDown = null
         hideBoxOverlay()
         if (start !== null && start.button === 2) {
@@ -1234,24 +1269,60 @@ export function createViewportPanel(store, api) {
         event.preventDefault?.()
         event.stopPropagation?.()
       }
+      const onRootContextMenu = (event) => {
+        // 统一在 root 层拦截浏览器原生右键菜单，避免 .bio-bim-viewport-empty 覆盖层漏出系统菜单（ADR-0083 P2-7）。
+        event.preventDefault?.()
+      }
+      const onRootWheel = () => {
+        hideContextMenu()
+      }
+      const onWindowReset = () => {
+        pointerDown = null
+        rightDragActive = false
+        hideBoxOverlay()
+        hideContextMenu()
+      }
+      const onMenuKeyDown = (event) => {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+        const items = [...(contextMenu.element.querySelectorAll?.('button:not(:disabled)') ?? [])]
+        if (items.length === 0) return
+        event.preventDefault?.()
+        const idx = items.indexOf(doc.activeElement)
+        const next =
+          event.key === 'ArrowDown'
+            ? items[(idx + 1 + items.length) % items.length]
+            : items[(idx - 1 + items.length) % items.length]
+        next?.focus?.()
+      }
+      const win = doc.defaultView ?? globalThis
       contextMenu.element.addEventListener('pointerdown', stopMenuPointer)
       contextMenu.element.addEventListener('pointerup', stopMenuPointer)
       contextMenu.element.addEventListener('contextmenu', onMenuContextMenu)
+      contextMenu.element.addEventListener('keydown', onMenuKeyDown)
       doc.addEventListener('pointerdown', onDocumentPointerDown, true)
       doc.addEventListener('keydown', onDocumentKeyDown)
+      win?.addEventListener?.('resize', onWindowReset)
+      win?.addEventListener?.('blur', onWindowReset)
+      root.addEventListener('contextmenu', onRootContextMenu)
+      root.addEventListener('wheel', onRootWheel, { passive: true })
       root.addEventListener('pointerdown', onPointerDown)
       root.addEventListener('pointermove', onPointerMove)
       root.addEventListener('pointerup', onPointerUp)
       root.addEventListener('pointercancel', onPointerCancel)
 
       return () => {
+        root.removeEventListener('contextmenu', onRootContextMenu)
+        root.removeEventListener('wheel', onRootWheel)
         root.removeEventListener('pointerdown', onPointerDown)
         root.removeEventListener('pointermove', onPointerMove)
         root.removeEventListener('pointerup', onPointerUp)
         root.removeEventListener('pointercancel', onPointerCancel)
+        win?.removeEventListener?.('resize', onWindowReset)
+        win?.removeEventListener?.('blur', onWindowReset)
         contextMenu.element.removeEventListener('pointerdown', stopMenuPointer)
         contextMenu.element.removeEventListener('pointerup', stopMenuPointer)
         contextMenu.element.removeEventListener('contextmenu', onMenuContextMenu)
+        contextMenu.element.removeEventListener('keydown', onMenuKeyDown)
         doc.removeEventListener('pointerdown', onDocumentPointerDown, true)
         doc.removeEventListener('keydown', onDocumentKeyDown)
         contextMenu.destroy()

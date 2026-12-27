@@ -235,8 +235,9 @@ export function validateImageFile(file, limits = {}) {
     return { ok: false, code: 'invalid-file', message: '没有选择有效的图片文件。' }
   }
   const name = cleanName(file.name)
-  const fileType = typeof file.type === 'string' ? file.type.toLowerCase() : ''
-  const mime = accept.includes(fileType) ? fileType : inferMimeFromName(name)
+  const fileType = typeof file.type === 'string' ? file.type.trim().toLowerCase() : ''
+  // 仅当浏览器 File.type 为空时才按文件名后缀兜底，防止显式不支持的 MIME（如 image/svg+xml 改名 .png）绕过前置校验（ADR-0083 P3-8）。
+  const mime = fileType !== '' ? fileType : inferMimeFromName(name)
   if (!accept.includes(mime)) {
     return {
       ok: false,

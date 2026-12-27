@@ -1,6 +1,6 @@
 # ADR-0083：桌面应用内更新、AI 图片输入与 BIM 文件 I/O 审计缺陷定性与分批修复契约
 
-- **状态**：实施中（Batch 1 已落地；Batch 2–3 待修复）
+- **状态**：已实施（Batch 1–3 全部落地）
 - **日期**：2026-12-27
 - **影响**：`packages/bio-desktop`、`.github/workflows/nightly-desktop.yml`、`examples/bio-demo-web`、`packages/bio-plugin-ai`、`packages/bio-plugin-ifc`、`packages/bio-plugin-bim`、`packages/bio-ui`、`docs/file-io-contract.md`。**不改变结构/BIM 文档持久化格式版本。**
 - **关联**：[ADR-0081](0081-ai-image-input.md)（AI 助手图片输入）、[ADR-0082](0082-desktop-app-in-place-update.md)（桌面应用内本体更新）、[ADR-0055](0055-s2k-export.md)（S2K 导出）、[文件 I/O 契约](../file-io-contract.md)

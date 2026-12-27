@@ -272,14 +272,24 @@ export const BIM_STYLES = `
 }
 /* 视口右键菜单项：底/边框/定位由共享 .bio-vcontext-menu 槽提供。 */
 .bio-bim-menu-item {
+  display: block;
+  width: 100%;
   padding: 7px 10px;
+  border: none;
   border-radius: var(--bio-radius-md);
+  background: transparent;
   color: var(--bio-viewport-menu-item, var(--bio-text));
+  font: inherit;
+  text-align: left;
   white-space: nowrap;
   cursor: pointer;
 }
-.bio-bim-menu-item:hover {
+.bio-bim-menu-item:hover:not(:disabled) {
   background: var(--bio-viewport-menu-item-hover, var(--bio-hover));
+}
+.bio-bim-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 /*
  * 框选矩形：颜色/线型只由 class 决定（token），几何由视口面板按指针坐标

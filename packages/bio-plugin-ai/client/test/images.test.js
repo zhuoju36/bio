@@ -154,6 +154,16 @@ test('上传：原始字节 + octet-stream，文件名编码进 query；成功/�
   assert.equal(network.code, 'network')
 })
 
+test('ADR-0083 P3-8：显式非法 File.type（如 image/svg+xml 改名 .png）不得按后缀兜底放行', () => {
+  const spoofed = validateImageFile(fileOf({ name: 'spoof.png', type: 'image/svg+xml', size: 128 }))
+  assert.equal(spoofed.ok, false)
+  assert.equal(spoofed.code, 'unsupported-type')
+
+  const emptyType = validateImageFile(fileOf({ name: 'real.png', type: '', size: 128 }))
+  assert.equal(emptyType.ok, true)
+  assert.equal(emptyType.mime, 'image/png')
+})
+
 test('上传：AbortError 原样抛出，调用方按停止发送处理', async () => {
   await assert.rejects(
     () =>

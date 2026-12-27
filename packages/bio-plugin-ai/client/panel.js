@@ -33,6 +33,7 @@ import {
 } from './images.js'
 import { describeKernelStatus } from './kernel-capabilities.js'
 import { renderMarkdownInto } from './markdown.js'
+import { isControlCommand } from './queue.js'
 import { ROLE_LABELS } from './roles.js'
 import { createRulesClient } from './rules-client.js'
 import { createSessionRuntime } from './runtime.js'
@@ -374,6 +375,7 @@ export function createAssistantPanel(options = {}) {
       let composeMode = 'followup'
       /** 发送序号：状态探测期间点「停止」会让这一次发送作废，不再起 turn。 */
       let sendToken = 0
+      let activeSendAbort = null
       /** 正在流式输出的气泡；新 step 时清空，避免正文从一个工具断点继续拼。 */
       let streamRow = null
       let streamBubble = null
@@ -991,9 +993,14 @@ export function createAssistantPanel(options = {}) {
 
       function onImagePaste(event) {
         if (disposed) return
-        const files = imageFilesFromTransfer(event?.clipboardData)
+        const clipboard = event?.clipboardData
+        const files = imageFilesFromTransfer(clipboard)
         if (files.length === 0) return
-        // 有图片就按图片粘贴处理；普通文字粘贴不拦截，保持输入框原行为。
+        // Excel / WPS / 富文本剪贴板同时含 text/plain 与 image/png 时保留原生文本粘贴，不误劫持文字（ADR-0083 P2-10）。
+        const plainText =
+          typeof clipboard?.getData === 'function' ? clipboard.getData('text/plain') : ''
+        if (typeof plainText === 'string' && plainText.trim() !== '') return
+        // 纯图片（截图/复制图片）粘贴由面板接管。
         event.preventDefault?.()
         event.stopPropagation?.()
         addImageFiles(files)
@@ -2931,18 +2938,26 @@ export function createAssistantPanel(options = {}) {
             appendNotice(t('ai.image.unavailable'), 'is-warn')
             return
           }
+          if (text !== '' && isControlCommand(text)) {
+            appendNotice('控制指令（如 stop / 取消）不能附带图片，请先移除图片或清空输入框后重试。', 'is-warn')
+            return
+          }
         }
 
         setInputBusy(true)
         setBar('busy', t('ai.state.thinking'))
         const token = ++sendToken
         const projectToken = projectSwitchToken
+        const sendAbort = new AbortController()
+        const onPanelAbort = () => sendAbort.abort()
+        abort.signal.addEventListener('abort', onPanelAbort, { once: true })
+        activeSendAbort = sendAbort
         try {
           const status = await probeStatus()
           // 能力表只在需要时读一次；读不到不阻塞 turn。
           await ensureKernelStatus()
           // 探测期间用户点了「停止」：这次发送作废（不能再起 turn）
-          if (token !== sendToken || !busy) return
+          if (token !== sendToken || !busy || sendAbort.signal.aborted) return
           if (status !== null && status.configured === false) {
             setInputBusy(false)
             showUnconfigured(status)
@@ -2956,8 +2971,10 @@ export function createAssistantPanel(options = {}) {
             setStatus(t('ai.image.uploading'))
             setBar('busy', t('ai.image.uploading'))
             for (const item of [...pendingImages]) {
-              if (token !== sendToken || !busy) return
-              const uploaded = await uploadImageImpl(item.file, { signal: abort.signal })
+              if (token !== sendToken || !busy || sendAbort.signal.aborted) return
+              const uploaded = await uploadImageImpl(item.file, { signal: sendAbort.signal })
+              // 上传期间被停止/取消：立即丢弃迟到的结果或失败，不污染新发送（ADR-0083 P1-8）。
+              if (token !== sendToken || !busy || sendAbort.signal.aborted) return
               if (uploaded === null || typeof uploaded !== 'object' || uploaded.ok !== true) {
                 appendError(
                   t('ai.image.upload-failed', {
@@ -2975,20 +2992,33 @@ export function createAssistantPanel(options = {}) {
               attachments.push(uploaded.image)
             }
             // 上传期间用户切到计划模式或点了停止：图片仍留在待发送区。
-            if (token !== sendToken || !busy) return
+            if (token !== sendToken || !busy || sendAbort.signal.aborted) return
             if (runtime.planMode === true) {
               appendNotice(t('ai.image.plan-mode'), 'is-warn')
               return
             }
           }
 
+          // P291：规则包每 turn 刷新（服务端按 mtime+sha256 缓存）；失败保留旧快照。
+          // 放在清空输入框与提交前刷新，并复查取消态避免停止后仍意外发轮次（ADR-0083 P1-8）。
+          await rulesClient.refresh({ signal: sendAbort.signal })
+          if (token !== sendToken || !busy || sendAbort.signal.aborted || projectSwitching) return
+
           // 会话在发送前才创建：打开面板或只看历史不会在项目里生成空的
           // 会话文件；/clear 之后下一次发送才会新建。
           if (sessionClient !== null && typeof sessionClient.ensure === 'function') {
-            await sessionClient.ensure(abort.signal)
-            if (token !== sendToken || !busy || projectSwitching) return
+            await sessionClient.ensure(sendAbort.signal)
+            if (
+              token !== sendToken ||
+              !busy ||
+              sendAbort.signal.aborted ||
+              projectSwitching
+            ) {
+              return
+            }
           }
 
+          const savedInputText = text
           if (text !== '') pushCommand(text)
           input.value = ''
           resetRecall()
@@ -2998,20 +3028,48 @@ export function createAssistantPanel(options = {}) {
           resetStream()
           setStatus('思考中…')
           refreshContext()
-          // P291：规则包每 turn 刷新（服务端按 mtime+sha256 缓存）；失败保留旧快照。
-          await rulesClient.refresh({ signal: abort.signal })
-          if (token !== sendToken || !busy || projectSwitching) return
-          await runtime.submit(text, 'followup', attachments.length === 0 ? {} : { attachments })
+          const submitted = await runtime.submit(
+            savedInputText,
+            'followup',
+            attachments.length === 0 ? {} : { attachments },
+          )
+          if (
+            submitted !== null &&
+            typeof submitted === 'object' &&
+            (submitted.status === 'busy' || submitted.status === 'unsupported')
+          ) {
+            if (input.value === '') input.value = savedInputText
+            const reason =
+              submitted.reason === 'plan-mode-images'
+                ? t('ai.image.plan-mode')
+                : submitted.reason === 'plan-approval'
+                  ? '当前有计划正在审批或执行，请稍后再发送。'
+                  : submitted.reason === 'control-with-images'
+                    ? '控制指令不能附带图片，请先移除图片。'
+                    : t('ai.image.busy')
+            appendNotice(reason, 'is-warn')
+            return
+          }
         } catch (error) {
-          // 工作区已切换：旧项目这次发送的错误/失败不再写进新项目的对话区。
           if (projectToken !== projectSwitchToken) return
-          if (error instanceof Error && error.name === 'AbortError') return
+          if (
+            sendAbort.signal.aborted ||
+            token !== sendToken ||
+            (error instanceof Error && error.name === 'AbortError')
+          ) {
+            return
+          }
           appendError(messageOf(error))
         } finally {
-          // P323：followup 可能在 `runtime.submit` 返回前就已经作为新 turn 启动。
-          // 这时外层 send 的 finally 不能再把 busy 清成 false——否则界面显示空闲、
-          // `/stop` 也以为没有运行中的 turn，实际模型还在跑。
-          if (projectToken === projectSwitchToken && token === sendToken && runtime.status !== 'running') {
+          abort.signal.removeEventListener('abort', onPanelAbort)
+          if (activeSendAbort === sendAbort) activeSendAbort = null
+          // P323 & ADR-0083 P1-8：仅当前 token 仍是最新发送且运行时空闲时才释放 busy，
+          // 防止前一次被取消的上传收尾把后续新发送的 busy 误翻成 false。
+          if (
+            projectToken === projectSwitchToken &&
+            token === sendToken &&
+            runtime.status !== 'running'
+          ) {
             setInputBusy(false)
           }
           refreshContext()
@@ -3020,6 +3078,12 @@ export function createAssistantPanel(options = {}) {
 
       const stopRun = async () => {
         sendToken += 1
+        try {
+          activeSendAbort?.abort()
+        } catch {
+          // 已经 abort
+        }
+        activeSendAbort = null
         // busy 可能因上面的异步收尾短暂失准；以运行时状态兜底，保证 followup
         // 期间 `/stop` 仍然真的去 abort。
         if (!busy && runtime.status !== 'running') return
@@ -3286,6 +3350,12 @@ export function createAssistantPanel(options = {}) {
         // 才轮到我们，这一步不能只依赖文档切换先发生）。
         sendToken += 1
         try {
+          activeSendAbort?.abort()
+        } catch {
+          // 已经 abort
+        }
+        activeSendAbort = null
+        try {
           // 旧 turn 可能在压缩等待中被拉起：反复收尾直到 clearConversation
           // 能安全复位（最多几次，防止异常时死循环）。
           let cleared = false
@@ -3388,8 +3458,15 @@ export function createAssistantPanel(options = {}) {
                       const role = typeof message?.role === 'string' ? message.role : 'unknown'
                       const content =
                         typeof message?.content === 'string' ? message.content.trim() : ''
-                      if (content === '') return ''
-                      return `[${role}] ${content.slice(0, 400)}`
+                      const imgNames = Array.isArray(message?.attachments)
+                        ? message.attachments
+                            .map((att) => (typeof att?.name === 'string' ? att.name : att?.id))
+                            .filter((n) => typeof n === 'string' && n !== '')
+                        : []
+                      const imgNote = imgNames.length > 0 ? `[图片: ${imgNames.join(', ')}]` : ''
+                      const merged = [content, imgNote].filter((s) => s !== '').join(' ')
+                      if (merged === '') return ''
+                      return `[${role}] ${merged.slice(0, 400)}`
                     })
                     .filter((line) => line !== '')
                     .join('\n')

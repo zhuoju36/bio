@@ -3027,4 +3027,63 @@ test('切换工作区：清空旧会话运行态、按项目恢复会话与图�
   assert.match(container.textContent, /项目A的会话/u)
   assert.doesNotMatch(container.textContent, /项目B的会话/u)
   assert.equal(findByClass(container, 'bio-ai-image-thumb').length, 0)
+  })
+
+test('ADR-0083 P1-8 / P2-9 / P2-10：混合剪贴板保留文本粘贴、控制词附图不上传不清空、停止发送中止在途上传', async () => {
+  let uploadCalls = 0
+  let abortedSignals = 0
+  let releaseUpload = null
+  const { container } = mountPanel({
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true, images: IMAGE_STATUS }),
+    storage: createMemoryStorage(),
+    uploadImage: (_file, opts) => {
+      uploadCalls += 1
+      return new Promise((resolve, reject) => {
+        opts?.signal?.addEventListener('abort', () => {
+          abortedSignals += 1
+          const err = new Error('aborted')
+          err.name = 'AbortError'
+          reject(err)
+        })
+        releaseUpload = resolve
+      })
+    },
+  })
+  await flush()
+
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const pending = findByClass(container, 'bio-ai-pending')[0]
+  const sendBtn = findByClass(container, 'bio-ai-send-btn')[0]
+
+  // 1. 混合剪贴板（Excel/富文本同时带 text/plain 与 image/png）：保留原生文本粘贴
+  const mixed = input.dispatch('paste', {
+    clipboardData: {
+      files: [imageFile({ name: 'cells.png' })],
+      items: [],
+      getData: (type) => (type === 'text/plain' ? 'A1\tB1' : ''),
+    },
+  })
+  await flush()
+  assert.notEqual(mixed.defaultPrevented, true, '带纯文本的混合剪贴板应保留原生粘贴')
+  assert.match(pending.className, /is-hidden/u)
+
+  // 2. 纯图片粘贴 + 控制词 "stop"：不触发上传、不清空待发图片
+  input.dispatch('paste', {
+    clipboardData: { files: [imageFile({ name: 'shot.png' })], items: [] },
+  })
+  await flush()
+  await sendCommand(form, input, 'stop')
+  assert.equal(uploadCalls, 0, '控制词附图不应上传图片')
+  assert.doesNotMatch(pending.className, /is-hidden/u, '控制词被拒后应保留待发图片')
+
+  // 3. 正常发送进入上传后点停止（运行中 sendBtn 切换为停止按钮）：立即 abort 上传信号
+  await sendCommand(form, input, '分析这张图')
+  assert.equal(uploadCalls, 1)
+  click(sendBtn)
+  await flush()
+  assert.equal(abortedSignals, 1, '点停止应立即中止在途图片上传信号')
+  releaseUpload?.({ ok: false, message: 'late' })
+  await flush()
 })

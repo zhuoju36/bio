@@ -182,32 +182,47 @@ function isMacBundleCodeSigned(isPackaged: boolean): boolean {
 function registerFileDialogHandlers(): void {
   electron.ipcMain.handle(FILE_DIALOG_CHANNELS.open, async (event, raw) => {
     if (!isTrustedSender(event) || mainWindow === null) return null
-    const options = buildOpenDialogOptions(raw)
-    const result = await electron.dialog.showOpenDialog(mainWindow, options)
-    if (result.canceled) return null
-    const selected = result.filePaths?.[0]
-    if (typeof selected !== 'string' || selected === '') return null
-    return { kind: 'path', path: selected, name: baseNameOf(selected) }
+    try {
+      const options = buildOpenDialogOptions(raw)
+      const result = await electron.dialog.showOpenDialog(mainWindow, options)
+      if (result.canceled) return null
+      const selected = result.filePaths?.[0]
+      if (typeof selected !== 'string' || selected === '') return null
+      return { kind: 'path', path: selected, name: baseNameOf(selected) }
+    } catch (error) {
+      console.error('[bio-desktop] 打开文件对话框失败：', error)
+      return null
+    }
   })
 
   electron.ipcMain.handle(FILE_DIALOG_CHANNELS.save, async (event, raw) => {
     if (!isTrustedSender(event) || mainWindow === null) return null
-    const options = buildSaveDialogOptions(raw)
-    const result = await electron.dialog.showSaveDialog(mainWindow, options)
-    if (result.canceled) return null
-    const selected = result.filePath
-    if (typeof selected !== 'string' || selected === '') return null
-    return { path: selected }
+    try {
+      const options = buildSaveDialogOptions(raw)
+      const result = await electron.dialog.showSaveDialog(mainWindow, options)
+      if (result.canceled) return null
+      const selected = result.filePath
+      if (typeof selected !== 'string' || selected === '') return null
+      return { path: selected }
+    } catch (error) {
+      console.error('[bio-desktop] 保存文件对话框失败：', error)
+      return null
+    }
   })
 
   electron.ipcMain.handle(FILE_DIALOG_CHANNELS.openDirectory, async (event, raw) => {
     if (!isTrustedSender(event) || mainWindow === null) return null
-    const options = buildOpenDirectoryDialogOptions(raw)
-    const result = await electron.dialog.showOpenDialog(mainWindow, options)
-    if (result.canceled) return null
-    const selected = result.filePaths?.[0]
-    if (typeof selected !== 'string' || selected === '') return null
-    return { path: selected }
+    try {
+      const options = buildOpenDirectoryDialogOptions(raw)
+      const result = await electron.dialog.showOpenDialog(mainWindow, options)
+      if (result.canceled) return null
+      const selected = result.filePaths?.[0]
+      if (typeof selected !== 'string' || selected === '') return null
+      return { path: selected }
+    } catch (error) {
+      console.error('[bio-desktop] 打开目录对话框失败：', error)
+      return null
+    }
   })
 }
 

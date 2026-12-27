@@ -623,6 +623,7 @@ function projectInitialState() {
     status: 'idle',
     error: null,
     projectPath: null,
+    hasOpenedProject: false,
     name: DEFAULT_PROJECT_NAME,
     dirty: false,
     links: [],
@@ -844,6 +845,8 @@ export function createProjectStore(options = {}) {
   }
 
   /** 子 store 变化：更新主选中指针 + 重算项目状态。 */
+  let batchingChildUpdates = false
+
   function onChildChange(linkId) {
     const entry = links.get(linkId)
     if (entry === undefined) return
@@ -859,7 +862,7 @@ export function createProjectStore(options = {}) {
         primary: session.selectedId,
       }
     }
-    commit()
+    if (!batchingChildUpdates) commit()
   }
 
   function releaseEntry(entry) {
@@ -1189,6 +1192,12 @@ export function createProjectStore(options = {}) {
     return base.replace(/\.(biobim\.)?json$/i, '') || DEFAULT_PROJECT_NAME
   }
 
+  /** Web 端通过浏览器下载完成「另存为」后清除脏状态（仍保持 projectPath=null，ADR-0083 P2-6）。 */
+  function markDownloaded() {
+    if (!state.dirty) return
+    commit({ dirty: false })
+  }
+
   /** 保存/另存为：`path` 为空时用当前路径。成功后 dirty = false。 */
   async function saveProject(path) {
     const target = typeof path === 'string' && path.trim() !== '' ? path.trim() : state.projectPath
@@ -1250,7 +1259,11 @@ export function createProjectStore(options = {}) {
       }
       for (const docLink of doc.links) {
         const probe = probes.find((item) => item?.id === docLink.id) ?? null
-        let pathForLink = docLink.path
+        // 优先使用服务端按 workspaceRoot 解析出的绝对路径，避免相对路径在 cwd != workspaceRoot 时打开失败（ADR-0083 P2-5）。
+        let pathForLink =
+          typeof probe?.resolvedPath === 'string' && probe.resolvedPath !== ''
+            ? probe.resolvedPath
+            : docLink.path
         if (probe !== null && probe.status === 'missing') {
           if (reconnect === null) {
             notify(`链接「${docLink.displayName}」的文件不存在（${docLink.path}），已跳过。`, 'warn')
@@ -1276,8 +1289,9 @@ export function createProjectStore(options = {}) {
       projectError = null
       state = {
         ...state,
-        // 上传来源没有磁盘路径：projectPath 为 null，保存时先走「另存为」。
+        // 上传来源没有磁盘路径：projectPath 为 null，保存时先走「另存为」；hasOpenedProject 允许保存空项目（ADR-0083 P2-6）。
         projectPath: typeof result?.path === 'string' ? result.path : path,
+        hasOpenedProject: true,
         name: doc.name,
         dirty: false,
         query: '',
@@ -1736,11 +1750,30 @@ export function createProjectStore(options = {}) {
     }
   }
 
+  function entryHasHiddenOrIsolated(entry) {
+    if (entry.visible === false) return true
+    const s = entry.store.getState()
+    return (
+      s.isolatedId !== null ||
+      s.soloStoreyId !== null ||
+      (s.hiddenStoreys?.size ?? 0) > 0 ||
+      (s.hiddenElements?.size ?? 0) > 0
+    )
+  }
+
   function showAll() {
     if (links.size === 0) return
-    for (const entry of links.values()) {
-      entry.store.showAll()
-      entry.visible = true
+    const toRestore = [...links.values()].filter(entryHasHiddenOrIsolated)
+    // 无任何隐藏/隔离项时短路，避免无谓重建 Set 与把干净项目标脏（ADR-0083 P3-4）。
+    if (toRestore.length === 0) return
+    batchingChildUpdates = true
+    try {
+      for (const entry of toRestore) {
+        entry.visible = true
+        entry.store.showAll()
+      }
+    } finally {
+      batchingChildUpdates = false
     }
     markDirty()
     commit()
@@ -2149,7 +2182,7 @@ export function createProjectStore(options = {}) {
         }
       }
       applyProjectView(value.view)
-      state = { ...state, name: value.name, dirty: false }
+      state = { ...state, name: value.name, hasOpenedProject: true, dirty: false }
       commit()
       notify(`已载入项目「${value.name}」。`, 'info')
       return true
@@ -2160,6 +2193,7 @@ export function createProjectStore(options = {}) {
     openProject,
     openProjectSource,
     saveProject,
+    markDownloaded,
     getLinkView,
     setLinkVisible,
     toggleLinkVisible,

@@ -240,7 +240,14 @@ export async function aggregateChatStream(
 }
 
 /** 流式错误分类：调用方（客户端/服务端）按 `code` 决定提示，不匹配 message。 */
-export type StreamErrorCode = 'aborted' | 'timeout' | 'rate-limit' | 'server' | 'auth' | 'http'
+export type StreamErrorCode =
+  | 'aborted'
+  | 'timeout'
+  | 'rate-limit'
+  | 'server'
+  | 'auth'
+  | 'image-input-unsupported'
+  | 'http'
 
 /** 带分类元数据的错误：message 通常是供应商原文；图片被拒时是可操作提示。 */
 export interface StreamError extends Error {
@@ -320,7 +327,10 @@ export function httpStreamError(
   ) as StreamError
   error.name = 'StreamHttpError'
   error.status = status
-  error.code = errorCodeForStatus(status)
+  error.code =
+    imageHint !== undefined && status !== 413
+      ? 'image-input-unsupported'
+      : errorCodeForStatus(status)
   error.retryable = isRetryableStatus(status)
   return error
 }

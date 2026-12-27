@@ -34,7 +34,7 @@
  * 哈希，记录里的 `sha256` 就保持缺失（探测只需要 size/mtime）。
  */
 
-import { stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 
 import { IfcParseError } from '@building-in-one/bio-ifc'
@@ -198,7 +198,14 @@ export class IfcLinkRegistry {
         400,
       )
     }
-    const absolute = resolve(text)
+    const resolvedInput = resolve(text)
+    // 按 realpath 归一化，避免符号链接指向同一 IFC 时绕过去重、拉起双 Worker 会话（ADR-0083 P2-5）。
+    let absolute: string
+    try {
+      absolute = await realpath(resolvedInput)
+    } catch {
+      absolute = resolvedInput
+    }
     const existing = this.#byPath.get(absolute)
     if (existing !== undefined) {
       if (options.reuseExisting === true) return this.#recordOf(existing)
