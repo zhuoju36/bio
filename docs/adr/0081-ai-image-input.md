@@ -188,3 +188,12 @@ interface ChatMessage {
 - 真实 Chromium（Playwright，临时 5400 + fake provider）：粘贴与拖放均进入待发送托盘、
   2 张图片发送后显示缩略图；拖放事件在 `.bio-ai-assistant` 被接管，`window` 未收到
   `dragenter` / `dragover` / `drop`，未触发全局“拖放打开项目”。
+
+---
+
+## 后续变更（2026-12-27）：图片随项目存储
+
+图片不再统一写 `DATA_DIR/ai-images`，而是随当前工作区存到
+`<项目>/.bio/ai-images/<sha256>.<ext>`（夹具/无工作区仍走
+`DATA_DIR/ai-scopes/`）；上传与读取端点增加 `projectId` 查询参数，展示 URL
+同样携带它。旧 `DATA_DIR/ai-images` 不迁移，进程启动时移除。

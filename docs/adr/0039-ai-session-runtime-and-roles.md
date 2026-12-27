@@ -334,3 +334,17 @@ DEFAULT_SYSTEM_PROMPT（通用规则）
 - 动态上下文由运行时 `getContext` 在每次模型调用前现取，工具目录按**角色过滤后的
   工具表**渲染（planner / reviewer 只看到只读工具），不把工具清单写死进静态文本；
 - 写工具在客户端参数校验之后才进入提案（ADR-0043 D5）；空参调用不会生成确认卡。
+
+---
+
+## 后续变更（2026-12-27）：会话按工作区落在项目目录
+
+原先“客户端把 sessionId 存 localStorage、服务端集中写 `DATA_DIR/ai-sessions`”的
+存储方式已被项目内存储取代。当前会话指针写在
+`<项目>/.bio/ai-current/<profileId>.json`，会话写在
+`<项目>/.bio/ai-sessions/`，图片写在 `<项目>/.bio/ai-images/`；夹具工作区与
+没有工作区时落到 `DATA_DIR/ai-scopes/`。客户端不再把 sessionId 写入
+localStorage，旧 `bio.ai.session.*` 键在挂载时清理；旧集中存储不迁移，启动时
+移除。切换工作区会停止旧 turn、清运行态并从新项目的指针恢复；切换期间旧
+turn 的工具调用会被拒绝。命令历史仍按 profile 存在
+`bio-ai.command-history.v1.<profileId>`。

@@ -49,6 +49,11 @@ test('附件归一化：只保留协议字段，拒绝任意 URL / 路径形状'
     [{ id: IMAGE_ID }, { id: IMAGE_ID }],
   )
   assert.equal(imageUrlOf(IMAGE_ID), `/api/ai/images/${IMAGE_ID}`)
+  assert.equal(
+    imageUrlOf(IMAGE_ID, { projectId: 'default:demo' }),
+    `/api/ai/images/${IMAGE_ID}?projectId=default%3Ademo`,
+  )
+  assert.equal(imageUrlOf(IMAGE_ID, { projectId: null }), `/api/ai/images/${IMAGE_ID}`)
 })
 
 test('选图校验：类型 / 空文件 / 大小；File.type 缺失时按扩展名兜底', () => {
@@ -161,4 +166,19 @@ test('上传：AbortError 原样抛出，调用方按停止发送处理', async 
       }),
     (error) => error?.name === 'AbortError',
   )
+})
+
+test('上传：带 projectId 时查询参数带上工作区，不传时 URL 保持兼容', async () => {
+  const calls = []
+  const fetchImpl = async (url) => {
+    calls.push(url)
+    return jsonResponse(200, {
+      ok: true,
+      image: { id: IMAGE_ID, mime: 'image/png', name: 'shot.png', size: 123 },
+    })
+  }
+  await uploadImageFile(fileOf(), { fetchImpl, name: 'a b.png' })
+  await uploadImageFile(fileOf(), { fetchImpl, name: 'a b.png', projectId: 'default:demo' })
+  assert.equal(calls[0], '/api/ai/images?name=a%20b.png')
+  assert.equal(calls[1], '/api/ai/images?name=a%20b.png&projectId=default%3Ademo')
 })

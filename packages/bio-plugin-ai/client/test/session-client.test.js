@@ -1,141 +1,333 @@
 /**
- * 会话客户端测试：恢复 / 404 新建 / 网络失败降级 / 各端点请求形状。
+ * 会话客户端测试：项目指针恢复 / 404 新建 / 网络失败降级 / 切换与清空的 epoch。
  *
  * 面板刷新依赖这条链路；最关键的行为是**网络坏了也不能把 AI 面板弄坏**，
- * 而且不能把已有会话 id 冲掉。
+ * 而且不能把已有会话/项目指针冲掉。当前会话指针由服务端存在项目目录，
+ * 客户端不再把 id 写进 localStorage。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import {
-  SESSION_STORAGE_KEY,
-  SESSION_STORAGE_KEY_PREFIX,
-  createMemoryStorage,
-  createSessionClient,
-  sessionStorageKey,
-} from '../session-client.js'
+import { clearLegacySessionPointers, createSessionClient } from '../session-client.js'
 
-/** 记录请求、按路由返回预设响应的假 fetch。 */
-function fakeFetch(routes) {
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const jsonResponse = (status, body) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  json: async () => body,
+})
+
+const sessionOf = (id, extra = {}) => ({
+  id,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+  status: 'idle',
+  interrupted: false,
+  messages: [],
+  plan: null,
+  taskStatus: {},
+  lastTurn: null,
+  events: { cursor: 0, trimmedThrough: 0, recent: [] },
+  ...extra,
+})
+
+/** 记录请求并把 URL 解成路径/查询参数；handler 可以返回 Promise 或抛错。 */
+function fakeFetch(handler) {
   const calls = []
   const fetchImpl = async (url, init = {}) => {
     const method = init.method ?? 'GET'
-    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
-    calls.push({ url, method, body })
-    const key = `${method} ${url.split('?')[0]}`
-    const route = routes[key]
-    if (route === undefined) {
-      return {
-        ok: false,
-        status: 404,
-        json: async () => ({ error: `未知路由 ${key}` }),
-      }
+    const body = typeof init.body === 'string' && init.body !== '' ? JSON.parse(init.body) : undefined
+    const parsed = new URL(String(url), 'http://test.local')
+    const call = {
+      url: String(url),
+      method,
+      body,
+      pathname: parsed.pathname,
+      params: parsed.searchParams,
+      init,
     }
-    return { ok: route.status === undefined || route.status < 400, status: route.status ?? 200, json: async () => route.body }
+    calls.push(call)
+    return handler(call)
   }
   return { calls, fetchImpl }
 }
 
-const sessionBody = (id, overrides = {}) => ({
-  session: {
-    id,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    status: 'idle',
-    interrupted: false,
-    messages: [],
-    plan: null,
-    planStatus: null,
-    taskStatus: {},
-    lastTurn: null,
-    events: { cursor: 0, trimmedThrough: 0, recent: [] },
-    ...overrides,
-  },
-})
-
-test('创建会话：存 id 到 storage，adopt 快照', async () => {
-  const storage = createMemoryStorage()
-  const { fetchImpl, calls } = fakeFetch({
-    'POST /api/ai/session': { body: sessionBody('s-created1234') },
-  })
-  const client = createSessionClient({ fetch: fetchImpl, storage })
-  const session = await client.create()
-  assert.equal(session.id, 's-created1234')
-  assert.equal(client.id, 's-created1234')
-  assert.equal(storage.getItem(SESSION_STORAGE_KEY), 's-created1234')
-  assert.equal(calls[0].method, 'POST')
-})
-
-test('恢复：storage 里的 id 先 GET；404 时新建，网络错误保持本地 id 不动', async () => {
-  const storage = createMemoryStorage({ [SESSION_STORAGE_KEY]: 's-saved123456' })
-  const ok = fakeFetch({ 'GET /api/ai/session/s-saved123456': { body: sessionBody('s-saved123456') } })
-  const restored = createSessionClient({ fetch: ok.fetchImpl, storage })
-  assert.equal((await restored.ensure()).id, 's-saved123456')
-
-  const missing = fakeFetch({
-    'GET /api/ai/session/s-saved123456': { status: 404, body: { error: '不存在' } },
-    'POST /api/ai/session': { body: sessionBody('s-new12345678') },
-  })
-  const recreated = createSessionClient({ fetch: missing.fetchImpl, storage })
-  assert.equal((await recreated.ensure()).id, 's-new12345678')
-  assert.equal(recreated.id, 's-new12345678')
-
-  const errors = []
-  const offlineStorage = createMemoryStorage({ [SESSION_STORAGE_KEY]: 's-saved123456' })
-  const client = createSessionClient({
-    fetch: async () => {
-      throw new Error('断网')
+/** 只实现「浏览器 localStorage」需要的那部分枚举接口。 */
+function enumerableStorage(initial = {}) {
+  const values = new Map(Object.entries(initial))
+  return {
+    get length() {
+      return values.size
     },
-    storage: offlineStorage,
-    onError: (message) => errors.push(message),
+    key(index) {
+      return [...values.keys()][index] ?? null
+    },
+    getItem(key) {
+      return values.has(key) ? values.get(key) : null
+    },
+    setItem(key, value) {
+      values.set(key, String(value))
+    },
+    removeItem(key) {
+      values.delete(key)
+    },
+  }
+}
+
+test('ensure：项目里没有当前会话 → 先读指针再创建；请求带 profile + project', async () => {
+  const { calls, fetchImpl } = fakeFetch(({ method, pathname }) => {
+    if (method === 'GET' && pathname === '/api/ai/session-current') {
+      return jsonResponse(200, { session: null })
+    }
+    if (method === 'POST' && pathname === '/api/ai/session') {
+      return jsonResponse(200, { session: sessionOf('s-struct-aaaa1111') })
+    }
+    return jsonResponse(404, { error: 'unexpected' })
+  })
+  const client = createSessionClient({
+    fetch: fetchImpl,
+    profileId: 'struct',
+    projectId: 'default:demo',
+  })
+  assert.equal(client.id, null)
+  const snapshot = await client.ensure()
+  assert.equal(snapshot.id, 's-struct-aaaa1111')
+  assert.equal(client.id, 's-struct-aaaa1111')
+  assert.equal(client.projectId, 'default:demo')
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].method, 'GET')
+  assert.equal(calls[0].pathname, '/api/ai/session-current')
+  assert.equal(calls[0].params.get('profileId'), 'struct')
+  assert.equal(calls[0].params.get('projectId'), 'default:demo')
+  assert.equal(calls[1].method, 'POST')
+  assert.equal(calls[1].pathname, '/api/ai/session')
+  assert.deepEqual(calls[1].body, { profileId: 'struct', projectId: 'default:demo' })
+})
+
+test('restoreCurrent：只读项目指针，不创建空会话', async () => {
+  const { calls, fetchImpl } = fakeFetch(({ method, pathname }) => {
+    if (method === 'GET' && pathname === '/api/ai/session-current') {
+      return jsonResponse(200, { session: null })
+    }
+    throw new Error(`不应调用 ${method} ${pathname}`)
+  })
+  const client = createSessionClient({ fetch: fetchImpl, profileId: 'struct', projectId: 'P' })
+  assert.equal(await client.restoreCurrent(), null)
+  assert.equal(calls.length, 1)
+  assert.equal(client.id, null)
+})
+
+test('restoreCurrent / ensure：从项目指针恢复已有会话，不新建', async () => {
+  const snapshot = sessionOf('s-struct-existing1', { messages: [{ role: 'user', content: '旧消息' }] })
+  const { calls, fetchImpl } = fakeFetch(({ method, pathname }) => {
+    if (method === 'GET' && pathname === '/api/ai/session-current') {
+      return jsonResponse(200, { session: snapshot })
+    }
+    throw new Error('不应创建/读取其它端点')
+  })
+  const client = createSessionClient({ fetch: fetchImpl, profileId: 'struct', projectId: 'P' })
+  assert.equal((await client.restoreCurrent()).id, snapshot.id)
+  assert.equal(client.id, snapshot.id)
+  assert.equal(calls.length, 1)
+})
+
+test('ensure：断网时不新建、不丢已有 id（避免覆盖服务端仍存在的会话）', async () => {
+  const { calls, fetchImpl } = fakeFetch(({ method, pathname }) => {
+    if (method === 'GET' && pathname === '/api/ai/session/s-struct-keep1234') {
+      throw new Error('fetch failed')
+    }
+    throw new Error('断网时不应调用其它端点')
+  })
+  const client = createSessionClient({
+    fetch: fetchImpl,
+    profileId: 'struct',
+    projectId: 'P',
+    sessionId: 's-struct-keep1234',
   })
   assert.equal(await client.ensure(), null)
-  assert.equal(client.id, 's-saved123456', '恢复失败不能把已有 id 清掉')
-  assert.deepEqual(errors, ['断网'])
+  assert.equal(client.id, 's-struct-keep1234')
+  assert.equal(calls.length, 1)
 })
 
-test('事件：after 游标进 query；append 发送 events 数组；plan 带回 issues', async () => {
-  const storage = createMemoryStorage({ [SESSION_STORAGE_KEY]: 's-events12345' })
-  const { fetchImpl, calls } = fakeFetch({
-    'GET /api/ai/session/s-events12345/events': {
-      body: { events: [{ seq: 5, type: 'delta' }], cursor: 5, trimmedThrough: 0, truncated: false },
-    },
-    'POST /api/ai/session/s-events12345/events': { body: { accepted: [{ seq: 6 }], cursor: 6 } },
-    'POST /api/ai/session/s-events12345/plan': {
-      status: 400,
-      body: { error: '计划没有通过校验', code: 'plan-invalid', issues: [{ code: 'x', field: 'tasks', message: '坏' }] },
-    },
+test('ensure：没有当前会话且读指针网络失败时也不新建', async () => {
+  const { calls, fetchImpl } = fakeFetch(({ method, pathname }) => {
+    if (method === 'GET' && pathname === '/api/ai/session-current') throw new Error('offline')
+    throw new Error(`不应调用 ${method} ${pathname}`)
   })
-  const client = createSessionClient({ fetch: fetchImpl, storage })
-  const page = await client.events(4)
-  assert.equal(page.cursor, 5)
-  assert.equal(calls[0].url, '/api/ai/session/s-events12345/events?after=4')
-
-  await client.append([{ type: 'tool_called', data: { name: 'x' } }])
-  assert.deepEqual(calls[1].body, { events: [{ type: 'tool_called', data: { name: 'x' } }] })
-
-  const result = await client.plan('approve', {})
-  assert.equal(result.ok, false)
-  assert.equal(result.status, 400)
-  assert.deepEqual(result.issues, [{ code: 'x', field: 'tasks', message: '坏' }])
-  assert.deepEqual(calls[2].body, { action: 'approve' })
-})
-
-test('stop / messages：端点与请求体正确；reset 清掉本地 id', async () => {
-  const storage = createMemoryStorage({ [SESSION_STORAGE_KEY]: 's-stop1234567' })
-  const { fetchImpl, calls } = fakeFetch({
-    'POST /api/ai/session/s-stop1234567/stop': { body: sessionBody('s-stop1234567', { status: 'stopped' }) },
-    'POST /api/ai/session/s-stop1234567/messages': { body: sessionBody('s-stop1234567') },
-  })
-  const client = createSessionClient({ fetch: fetchImpl, storage })
-  const stopped = await client.stop()
-  assert.equal(stopped.status, 'stopped')
-  assert.deepEqual(calls[0].body, {})
-  await client.syncMessages([{ role: 'user', content: 'hi' }])
-  assert.deepEqual(calls[1].body, { messages: [{ role: 'user', content: 'hi' }] })
-  client.reset()
+  const client = createSessionClient({ fetch: fetchImpl, profileId: 'struct', projectId: 'P' })
+  assert.equal(await client.ensure(), null)
+  assert.equal(calls.length, 1)
   assert.equal(client.id, null)
-  assert.equal(storage.getItem(SESSION_STORAGE_KEY), null)
+})
+
+test('ensure：按 id 恢复 404 时新建设；已有 id 的请求先于新建', async () => {
+  const { calls, fetchImpl } = fakeFetch(({ method, pathname }) => {
+    if (method === 'GET' && pathname === '/api/ai/session/s-struct-gone1234') {
+      return jsonResponse(404, { error: '不存在' })
+    }
+    if (method === 'POST' && pathname === '/api/ai/session') {
+      return jsonResponse(200, { session: sessionOf('s-struct-new12345') })
+    }
+    return jsonResponse(404, { error: 'unexpected' })
+  })
+  const client = createSessionClient({
+    fetch: fetchImpl,
+    profileId: 'struct',
+    projectId: 'P',
+    sessionId: 's-struct-gone1234',
+  })
+  assert.equal((await client.ensure()).id, 's-struct-new12345')
+  assert.deepEqual(
+    calls.map((call) => `${call.method} ${call.pathname}`),
+    ['GET /api/ai/session/s-struct-gone1234', 'POST /api/ai/session'],
+  )
+})
+
+test('reset：先清本地 id，等服务端删除指针落地后 ensure 才新建（不让 DELETE 删掉新指针）', async () => {
+  const resetGate = deferred()
+  let created = 0
+  const { calls, fetchImpl } = fakeFetch(async ({ method, pathname }) => {
+    if (method === 'GET' && pathname === '/api/ai/session-current') {
+      return jsonResponse(200, { session: null })
+    }
+    if (method === 'POST' && pathname === '/api/ai/session') {
+      created += 1
+      return jsonResponse(200, { session: sessionOf(created === 1 ? 's-struct-first111' : 's-struct-second22') })
+    }
+    if (method === 'DELETE' && pathname === '/api/ai/session-current') {
+      await resetGate.promise
+      return jsonResponse(200, { ok: true })
+    }
+    return jsonResponse(404, { error: 'unexpected' })
+  })
+  const client = createSessionClient({ fetch: fetchImpl, profileId: 'struct', projectId: 'P' })
+  await client.ensure()
+  assert.equal(client.id, 's-struct-first111')
+
+  const resetPromise = client.reset()
+  assert.equal(client.id, null)
+  assert.equal(client.snapshot, null)
+  assert.equal(calls.at(-1).method, 'DELETE')
+  assert.equal(calls.at(-1).params.get('projectId'), 'P')
+
+  const next = client.ensure()
+  await flush()
+  assert.equal(
+    calls.filter((call) => call.method === 'POST').length,
+    1,
+    '删除指针未落地前不能创建新会话',
+  )
+  resetGate.resolve()
+  await resetPromise
+  assert.equal((await next).id, 's-struct-second22')
+  assert.equal(calls.filter((call) => call.method === 'GET').length, 1, '清空后直接新建，不再读旧指针')
+  assert.equal(client.id, 's-struct-second22')
+})
+
+test('setProject：在途的旧项目恢复结果不能写回新项目', async () => {
+  const oldGate = deferred()
+  const { calls, fetchImpl } = fakeFetch(async ({ method, pathname, params }) => {
+    if (method === 'GET' && pathname === '/api/ai/session-current') {
+      if (params.get('projectId') === 'A') return oldGate.promise
+      if (params.get('projectId') === 'B') {
+        return jsonResponse(200, { session: sessionOf('s-struct-projectB1') })
+      }
+    }
+    return jsonResponse(404, { error: 'unexpected' })
+  })
+  const client = createSessionClient({ fetch: fetchImpl, profileId: 'struct', projectId: 'A' })
+  const oldEnsure = client.ensure()
+  await flush()
+  client.setProject('B')
+  assert.equal(client.id, null)
+  const newEnsure = client.ensure()
+  assert.equal((await newEnsure).id, 's-struct-projectB1')
+  oldGate.resolve(jsonResponse(200, { session: sessionOf('s-struct-projectA1') }))
+  assert.equal(await oldEnsure, null)
+  assert.equal(client.id, 's-struct-projectB1')
+  assert.equal(client.projectId, 'B')
+  assert.equal(
+    calls.filter((call) => call.method === 'GET').length,
+    2,
+  )
+})
+
+test('setProject：相同 id 不清空当前会话；不同 id 清空并推进 epoch', async () => {
+  const { fetchImpl } = fakeFetch(({ method, pathname }) => {
+    if (method === 'GET' && pathname === '/api/ai/session-current') {
+      return jsonResponse(200, { session: sessionOf('s-struct-keep12345') })
+    }
+    return jsonResponse(404, { error: 'unexpected' })
+  })
+  const client = createSessionClient({ fetch: fetchImpl, profileId: 'struct', projectId: 'A' })
+  await client.ensure()
+  assert.equal(client.id, 's-struct-keep12345')
+  client.setProject('A')
+  assert.equal(client.id, 's-struct-keep12345', '同项目重复通知不应清掉会话')
+  client.setProject('C')
+  assert.equal(client.id, null)
+  assert.equal(client.projectId, 'C')
+})
+
+test('会话端点：events / messages / stop / plan 都带 profile + project', async () => {
+  const id = 's-struct-fixed1234'
+  const { calls, fetchImpl } = fakeFetch(({ method, pathname }) => {
+    if (method === 'GET' && pathname === `/api/ai/session/${id}/events`) {
+      return jsonResponse(200, {
+        events: [],
+        cursor: 0,
+        trimmedThrough: 0,
+        truncated: false,
+      })
+    }
+    if (method === 'POST' && pathname === `/api/ai/session/${id}/messages`) {
+      return jsonResponse(200, { session: sessionOf(id) })
+    }
+    if (method === 'POST' && pathname === `/api/ai/session/${id}/stop`) {
+      return jsonResponse(200, { session: sessionOf(id, { status: 'stopped' }) })
+    }
+    if (method === 'POST' && pathname === `/api/ai/session/${id}/plan`) {
+      return jsonResponse(200, { session: sessionOf(id) })
+    }
+    if (method === 'POST' && pathname === `/api/ai/session/${id}/events`) {
+      return jsonResponse(200, { accepted: [], cursor: 0 })
+    }
+    return jsonResponse(404, { error: 'unexpected' })
+  })
+  const client = createSessionClient({
+    fetch: fetchImpl,
+    profileId: 'struct',
+    projectId: 'project-A',
+    sessionId: id,
+  })
+  await client.events(3)
+  await client.syncMessages([{ role: 'user', content: 'hi' }])
+  await client.stop()
+  await client.append([{ type: 'turn_started' }])
+  const planned = await client.plan('approve', { availableTools: [] })
+  assert.equal(planned.ok, true)
+
+  assert.equal(calls.length, 5)
+  for (const call of calls) {
+    assert.equal(call.params.get('profileId'), 'struct')
+    assert.equal(call.params.get('projectId'), 'project-A')
+  }
+  assert.equal(calls[0].params.get('after'), '3')
+  assert.deepEqual(calls[1].body, { messages: [{ role: 'user', content: 'hi' }] })
+  assert.deepEqual(calls[2].body, {})
+  assert.deepEqual(calls[3].body, { events: [{ type: 'turn_started' }] })
+  assert.deepEqual(calls[4].body, { action: 'approve', availableTools: [] })
 })
 
 test('没有会话时 append/events/plan 不发请求；没有 fetch 时 ensure 返回 null', async () => {
@@ -145,60 +337,39 @@ test('没有会话时 append/events/plan 不发请求；没有 fetch 时 ensure 
       calls += 1
       throw new Error('不该请求')
     },
-    storage: createMemoryStorage(),
+    profileId: 'struct',
   })
   assert.equal(await client.append([{ type: 'x' }]), null)
   assert.equal(await client.events(0), null)
   assert.equal((await client.plan('propose', {})).ok, false)
   assert.equal(calls, 0)
 
-  const offline = createSessionClient({ fetch: null, storage: createMemoryStorage() })
+  const offline = createSessionClient({ fetch: null, profileId: 'struct' })
   assert.equal(await offline.ensure(), null)
 })
 
-test('profile 隔离（P273）：storage 键与创建请求都带 profile，两个专业互不可见', async () => {
-  assert.equal(sessionStorageKey('struct'), `${SESSION_STORAGE_KEY_PREFIX}.struct`)
-  assert.equal(sessionStorageKey('arch-scheme'), `${SESSION_STORAGE_KEY_PREFIX}.arch-scheme`)
-  assert.equal(sessionStorageKey(''), SESSION_STORAGE_KEY)
-  assert.equal(sessionStorageKey('bad profile!'), SESSION_STORAGE_KEY, '非法 id 兜底 default')
+test('旧 localStorage 指针键会被清理，命令历史不受影响', () => {
+  const storage = enumerableStorage({
+    'bio.ai.session': 's-old-default',
+    'bio.ai.session.struct': 's-old-struct',
+    'bio.ai.session.arch-scheme': 's-old-arch',
+    'bio-ai.command-history.v1.struct': '["旧命令"]',
+    'bio.ai.session-not-a-pointer': '保留',
+  })
+  assert.equal(clearLegacySessionPointers(storage), 3)
+  assert.equal(storage.getItem('bio.ai.session'), null)
+  assert.equal(storage.getItem('bio.ai.session.struct'), null)
+  assert.equal(storage.getItem('bio.ai.session.arch-scheme'), null)
+  assert.equal(storage.getItem('bio-ai.command-history.v1.struct'), '["旧命令"]')
+  assert.equal(storage.getItem('bio.ai.session-not-a-pointer'), '保留')
 
-  const storage = createMemoryStorage()
-  const structFetch = fakeFetch({
-    'POST /api/ai/session': { body: sessionBody('s-struct-aaaaaaaa') },
-  })
-  const archFetch = fakeFetch({
-    'POST /api/ai/session': { body: sessionBody('s-arch-scheme-bbbbbbbb') },
-  })
-  const struct = createSessionClient({ fetch: structFetch.fetchImpl, storage, profileId: 'struct' })
-  const arch = createSessionClient({
-    fetch: archFetch.fetchImpl,
-    storage,
-    profileId: 'arch-scheme',
-  })
-  assert.equal(struct.storageKey, `${SESSION_STORAGE_KEY_PREFIX}.struct`)
-  assert.equal(arch.storageKey, `${SESSION_STORAGE_KEY_PREFIX}.arch-scheme`)
-
-  await struct.create()
-  await arch.create()
-  assert.deepEqual(structFetch.calls[0].body, { profileId: 'struct' })
-  assert.deepEqual(archFetch.calls[0].body, { profileId: 'arch-scheme' })
-  assert.equal(storage.getItem(`${SESSION_STORAGE_KEY_PREFIX}.struct`), 's-struct-aaaaaaaa')
+  // 不能枚举的替身 / 隐私模式下不能抛错
   assert.equal(
-    storage.getItem(`${SESSION_STORAGE_KEY_PREFIX}.arch-scheme`),
-    's-arch-scheme-bbbbbbbb',
+    clearLegacySessionPointers({
+      getItem: () => null,
+      removeItem: () => {},
+    }),
+    0,
   )
-
-  // 新客户端的会话请求也带 profile，服务端据此拒绝跨专业 id。
-  const eventsFetch = fakeFetch({
-    'GET /api/ai/session/s-arch-scheme-bbbbbbbb/events': {
-      body: { events: [], cursor: 0, trimmedThrough: 0, truncated: false },
-    },
-  })
-  const resumed = createSessionClient({
-    fetch: eventsFetch.fetchImpl,
-    storage,
-    profileId: 'arch-scheme',
-  })
-  await resumed.ensure()
-  assert.match(eventsFetch.calls[0].url, /profileId=arch-scheme/)
+  assert.equal(clearLegacySessionPointers(null), 0)
 })

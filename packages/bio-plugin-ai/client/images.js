@@ -108,9 +108,19 @@ export function hasImageAttachments(message) {
   )
 }
 
-/** 图片的展示 URL（id 已验证，仍编码以免旧数据里出现异常字符）。 */
-export function imageUrlOf(id) {
-  return `/api/ai/images/${encodeURIComponent(id)}`
+/**
+ * 图片的展示 URL（id 已验证，仍编码以免旧数据里出现异常字符）。
+ *
+ * 图片按工作区存在项目目录；传入 `projectId` 时服务端去对应项目取图，
+ * 不传则回到 unfiled 中央作用域（兼容旧调用与验收脚本）。
+ */
+export function imageUrlOf(id, options = {}) {
+  const base = `/api/ai/images/${encodeURIComponent(id)}`
+  const projectId =
+    options !== null && typeof options === 'object' && typeof options.projectId === 'string'
+      ? options.projectId
+      : ''
+  return projectId === '' ? base : `${base}?projectId=${encodeURIComponent(projectId)}`
 }
 
 /** 从文件名推断类型（浏览器 File.type 为空时兜底）。 */
@@ -274,7 +284,11 @@ export async function uploadImageFile(file, options = {}) {
     return { ok: false, code: 'unsupported', message: '当前环境不支持图片上传。' }
   }
   const name = cleanName(options.name ?? file?.name)
-  const url = `/api/ai/images?name=${encodeURIComponent(name)}`
+  const projectId =
+    typeof options.projectId === 'string' && options.projectId !== '' ? options.projectId : ''
+  const url =
+    `/api/ai/images?name=${encodeURIComponent(name)}` +
+    (projectId === '' ? '' : `&projectId=${encodeURIComponent(projectId)}`)
   let response
   try {
     response = await fetchImpl(url, {

@@ -38,6 +38,7 @@ test('请求体：合法消息 / tools / role / sessionId 通过；畸形输入�
       tools: [{ type: 'function', function: { name: 'x', description: '', parameters: {} } }],
       role: 'planner',
       sessionId: 's-abcdef123456',
+      projectId: 'default:demo',
       turnId: 'turn-1',
     }),
   )
@@ -45,6 +46,7 @@ test('请求体：合法消息 / tools / role / sessionId 通过；畸形输入�
   if (!parsed.ok) return
   assert.equal(parsed.role, 'planner')
   assert.equal(parsed.sessionId, 's-abcdef123456')
+  assert.equal(parsed.projectId, 'default:demo')
   assert.equal(parsed.request.messages.length, 1)
 
   for (const [raw, pattern] of [
@@ -54,6 +56,7 @@ test('请求体：合法消息 / tools / role / sessionId 通过；畸形输入�
     ['{"messages":[{"role":"nobody","content":"x"}]}', /未知 role/],
     ['{"messages":[{"role":"user","content":"x"}],"role":"solver"}', /role 只能是/],
     ['{"messages":[{"role":"user","content":"x"}],"sessionId":"../x"}', /sessionId/],
+    ['{"messages":[{"role":"user","content":"x"}],"projectId":42}', /projectId 必须是字符串/],
     ['{"messages":[{"role":"user","content":"x"}],"tools":{}}', /tools 必须是数组/],
   ] as const) {
     const result = parseChatStreamBody(raw)

@@ -926,6 +926,16 @@ export function createShell(options: ShellOptions): Shell {
   // ── 状态 ────────────────────────────────────────────────────
   let workspaces: WorkspaceInfo[] = [...(options.workspaces ?? [])]
   let activeWorkspace: WorkspaceInfo | null = null
+  /**
+   * 已通知给 onWorkspaceChange 订阅者的工作区 id。
+   *
+   * `setWorkspaces` 选中新活动工作区时，紧接着的 `selectWorkspace` 可能已经
+   * 通知了最终目标（列表加载后直接选 URL 指定的工作区）。用一次微任务合并
+   * 这段同步调用，既补上了“只有 setWorkspaces、没有 selectWorkspace”的首次
+   * 工作区通知，又不会给同一 tick 里的两次操作重复通知/重复打开。
+   */
+  let lastNotifiedWorkspaceId: string | null = null
+  let workspaceNotifyScheduled = false
   /** 窄屏下左栏的临时收起（不写持久化；见 `NARROW_LEFT_MAX_WIDTH`）。 */
   let narrowLeftCollapsed =
     typeof globalThis.innerWidth === 'number' && globalThis.innerWidth < NARROW_LEFT_MAX_WIDTH
@@ -1037,7 +1047,14 @@ export function createShell(options: ShellOptions): Shell {
     workspaceSelect.value = workspace.id
     workspaceSelect.title = workspace.description ?? ''
     for (const slot of Object.values(slots)) remountActive(slot)
+    notifyWorkspace(workspace)
+  }
+
+  /** 通知工作区订阅者；同一活动工作区不重复通知。 */
+  function notifyWorkspace(workspace: WorkspaceInfo): void {
+    if (lastNotifiedWorkspaceId === workspace.id) return
     options.onWorkspaceChange?.(workspace)
+    lastNotifiedWorkspaceId = workspace.id
     for (const handler of [...workspaceHandlers]) {
       try {
         handler(workspace)
@@ -1045,6 +1062,24 @@ export function createShell(options: ShellOptions): Shell {
         console.error(t('bio-ui.shell.10'), error)
       }
     }
+  }
+
+  /**
+   * 列表更新只改了 activeWorkspace 时，补一次工作区通知。
+   *
+   * 推迟到微任务：列表加载后通常立刻 `selectWorkspace(target)`；如果那次
+   * 已经通知了最终目标（`notifyWorkspace` 更新了 lastNotified），这里就跳过。
+   * 若 target 就是 setWorkspaces 选中的第一项、selectWorkspace 因“未变化”
+   * 提前返回，则这里补发该工作区的通知。
+   */
+  const scheduleWorkspaceNotify = (): void => {
+    if (workspaceNotifyScheduled) return
+    workspaceNotifyScheduled = true
+    queueMicrotask(() => {
+      workspaceNotifyScheduled = false
+      if (activeWorkspace === null) return
+      notifyWorkspace(activeWorkspace)
+    })
   }
 
   // ── 可见性 / 布局 ───────────────────────────────────────────
@@ -2148,6 +2183,7 @@ export function createShell(options: ShellOptions): Shell {
 
     setWorkspaces(next) {
       workspaces = [...next]
+      const previousId = activeWorkspace?.id ?? null
       if (!activeWorkspace || !workspaces.some((w) => w.id === activeWorkspace!.id)) {
         activeWorkspace = workspaces[0] ?? null
       }
@@ -2155,6 +2191,10 @@ export function createShell(options: ShellOptions): Shell {
       if (activeWorkspace) {
         for (const slot of Object.values(slots)) remountActive(slot)
       }
+      // 列表更新主动换掉了活动工作区（首次加载 / 当前项目被移除）时，
+      // 补发一次通知。同 tick 内若随后 selectWorkspace 了其它目标，微任务
+      // 会被 lastNotifiedWorkspaceId 去重。
+      if ((activeWorkspace?.id ?? null) !== previousId) scheduleWorkspaceNotify()
     },
 
     selectWorkspace,
@@ -2372,6 +2412,7 @@ export function createShell(options: ShellOptions): Shell {
   }
   for (const slot of Object.values(slots)) renderSlot(slot)
   applyLayout()
+  lastNotifiedWorkspaceId = activeWorkspace?.id ?? null
 
   return shell
 }

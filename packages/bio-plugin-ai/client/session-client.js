@@ -1,73 +1,98 @@
 /**
  * 会话 API 的客户端封装：创建 / 恢复 / 事件回放 / 消息同步 / 停止 / 计划审批。
  *
- * 全部方法**不抛异常**：网络失败返回 `null` 并回调 `onError`，编排层继续在
- * 本地跑（没有服务端会话时队列、工具循环、计划编辑仍然可用）。这是刻意的——
- * 一个可选的"会话持久化"能力不该让 AI 面板整体不可用。
+ * 会话按 **profile + 工作区** 隔离。当前会话的 id 不再存浏览器 localStorage，
+ * 而是由服务端写在项目目录的 `.bio/ai-current/<profileId>.json` 里；客户端
+ * 只通过 `/api/ai/session-current` 读写这个指针。刷新/换浏览器/换机器都以
+ * 项目目录里的指针为准。
  *
- * sessionId 存 localStorage：刷新后先按 id 恢复；服务端 404 就自动新建，
- * 恢复失败（断网）则保持本地会话、不覆盖已有 id。
+ * 全部方法**不抛异常**：网络失败返回 `null` 并回调 `onError`，编排层继续在
+ * 本地跑（没有服务端会话时队列、工具循环、计划编辑仍然可用）。会话是可选的
+ * 持久化能力，不该让 AI 面板整体不可用。
+ *
+ * 切换工作区时 `setProject()` 会推进一代 epoch：
+ * - 旧项目在途请求的响应被丢弃，不能写回新项目的 id/快照；
+ * - 当前 id/快照立即清空；新项目在 `ensure()` / `restoreCurrent()` 时从
+ *   项目里的指针恢复；
+ * - 发送前才惰性创建会话（`ensure()`），打开面板不再生成空会话文件。
  */
 
 /**
- * localStorage 键前缀：**每个 profile 一份**（P273）。
+ * 旧版 localStorage 指针键前缀：`bio.ai.session.<profileId>`。
  *
- * `bio.ai.session.<profileId>`——专业切换时旧会话 id 不会被新专业读到；
- * 没有 profile（旧宿主 / 单测）时用 `bio.ai.session.default`。
+ * 旧会话不迁移，因此挂载面板时用 `clearLegacySessionPointers()` 清掉这些
+ * 遗留键；保留常量是为了让清理逻辑与旧格式同源。
  */
-export const SESSION_STORAGE_KEY_PREFIX = 'bio.ai.session'
-/** 没有 profile 时的键（向后兼容旧宿主与单测）。 */
-export const SESSION_STORAGE_KEY = `${SESSION_STORAGE_KEY_PREFIX}.default`
-
-/** profile id → 归一化键片段（空/非法字符兜底 default）。 */
-export function sessionStorageKey(profileId) {
-  const text = typeof profileId === 'string' ? profileId.trim() : ''
-  if (text === '' || !/^[A-Za-z0-9_-]{1,64}$/.test(text)) return SESSION_STORAGE_KEY
-  return `${SESSION_STORAGE_KEY_PREFIX}.${text}`
-}
-
-/** 默认 storage：localStorage 不可用时返回 null（调用方用内存）。 */
-function defaultStorage() {
-  try {
-    const storage = globalThis.localStorage
-    if (storage !== null && typeof storage?.getItem === 'function') return storage
-  } catch {
-    // 隐私模式 / 沙箱访问 localStorage 会抛
-  }
-  return null
-}
-
-/** 内存 storage 替身（测试 / 没有 localStorage 的环境）。 */
-export function createMemoryStorage(initial = {}) {
-  const values = new Map(Object.entries(initial))
-  return {
-    getItem(key) {
-      return values.has(key) ? values.get(key) : null
-    },
-    setItem(key, value) {
-      values.set(key, String(value))
-    },
-    removeItem(key) {
-      values.delete(key)
-    },
-  }
-}
+export const LEGACY_SESSION_STORAGE_PREFIX = 'bio.ai.session'
 
 /** 异常 → 一行可显示文本。 */
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** 归一化 profile：空值返回 null；保留原值（服务端会做形状校验）。 */
+function normalizeProfileId(value) {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+}
+
+/** 归一化 projectId：空值表示 unfiled；保留原值（不能 trim 真实路径里的空格）。 */
+function normalizeProjectId(value) {
+  return typeof value === 'string' && value.trim() !== '' ? value : null
+}
+
+/**
+ * 清理旧版 localStorage 会话指针（`bio.ai.session` / `bio.ai.session.<profile>`）。
+ *
+ * 只在存储实现支持枚举（浏览器 localStorage）时能清掉所有 profile 的旧键；
+ * 内存替身 / 隐私模式枚举不可用时静默返回 0。返回值是删除的键数量。
+ */
+export function clearLegacySessionPointers(storage) {
+  if (
+    storage === null ||
+    storage === undefined ||
+    typeof storage.getItem !== 'function' ||
+    typeof storage.removeItem !== 'function'
+  ) {
+    return 0
+  }
+  let keys = []
+  try {
+    const length = Number(storage.length)
+    if (Number.isInteger(length) && length > 0 && typeof storage.key === 'function') {
+      for (let index = 0; index < length; index += 1) {
+        const key = storage.key(index)
+        if (
+          typeof key === 'string' &&
+          (key === LEGACY_SESSION_STORAGE_PREFIX || key.startsWith(`${LEGACY_SESSION_STORAGE_PREFIX}.`))
+        ) {
+          keys.push(key)
+        }
+      }
+    }
+  } catch {
+    // 枚举 localStorage 可能抛（隐私模式 / 安全策略）：清不了就算了
+    return 0
+  }
+  let removed = 0
+  for (const key of keys) {
+    try {
+      storage.removeItem(key)
+      removed += 1
+    } catch {
+      // 某个键删不掉不影响其它键
+    }
+  }
+  return removed
+}
+
 /**
  * 造一个会话客户端。
  *
- * @param options.fetch fetch 实现（默认全局 fetch）
- * @param options.storage localStorage 形状（默认全局）
- * @param options.sessionId 显式指定会话（测试 / 恢复）
- * @param options.profileId 当前专业 id（P273）：localStorage 键与会话创建都带它，
- *   保证不同 profile 的会话 id 不互相复用
+ * @param options.fetch fetch 实现（默认全局 fetch；显式 null 表示离线）
+ * @param options.profileId 当前专业 id（P273）：创建会话、读写当前指针都带它
+ * @param options.projectId 当前工作区 id；null/空表示没有工作区（unfiled）
+ * @param options.sessionId 显式指定会话（测试 / 旧调用）
  * @param options.onError `(message) => void`，网络/协议错误
- * @param options.now 时钟（不用，但保留注入点给未来超时）
  */
 export function createSessionClient(options = {}) {
   const fetchImpl =
@@ -78,63 +103,45 @@ export function createSessionClient(options = {}) {
         : typeof globalThis.fetch === 'function'
           ? globalThis.fetch.bind(globalThis)
           : null
-  const storage = options.storage ?? defaultStorage()
   const onError = typeof options.onError === 'function' ? options.onError : () => {}
-  const profileId =
-    typeof options.profileId === 'string' && options.profileId.trim() !== ''
-      ? options.profileId.trim()
-      : null
-  const storageKey = sessionStorageKey(profileId)
-  let currentId = typeof options.sessionId === 'string' ? options.sessionId : null
+  const profileId = normalizeProfileId(options.profileId)
+
+  /** 当前项目；由面板在工作区切换时调用 setProject() 更新。 */
+  let projectId = normalizeProjectId(options.projectId)
+  let currentId = typeof options.sessionId === 'string' && options.sessionId !== '' ? options.sessionId : null
   /** 当前快照（最近一次成功读到/写到的服务端状态）。 */
   let snapshot = null
+  /**
+   * 作用域代次：setProject / reset 都 +1。所有异步响应携带发起时的代次，
+   * 回来时若已过期就直接丢弃，避免旧项目响应污染新项目。
+   */
+  let epoch = 0
+  /**
+   * 刚执行过 `/clear`：本地知道当前指针已被清掉，下一次 ensure 应直接创建
+   * 新会话，而不是先去项目里恢复旧指针（也给 DELETE 留出完成时间）。
+   */
+  let currentKnownCleared = false
+  /** 尚未完成的当前指针删除；ensure 必须等它落地，避免 DELETE 晚于新指针写入。 */
+  let pendingReset = null
 
-  if (currentId === null && storage !== null) {
-    try {
-      const saved = storage.getItem(storageKey)
-      if (typeof saved === 'string' && saved !== '') currentId = saved
-    } catch {
-      // 读不到就当成没有
-    }
-  }
-
-  const remember = (id) => {
-    currentId = id
-    snapshot = null
-    if (storage === null) return
-    try {
-      storage.setItem(storageKey, id)
-    } catch {
-      // 配额满 / 不可写：会话仍在服务端，只是刷新后不能自动恢复
-    }
-  }
-
-  const forget = () => {
-    currentId = null
-    snapshot = null
-    if (storage === null) return
-    try {
-      storage.removeItem(storageKey)
-    } catch {
-      // 同上
-    }
+  /** 给每个会话请求带上当前 profile 与 projectId。 */
+  const withScope = (path) => {
+    const query = []
+    if (profileId !== null) query.push(`profileId=${encodeURIComponent(profileId)}`)
+    if (projectId !== null) query.push(`projectId=${encodeURIComponent(projectId)}`)
+    if (query.length === 0) return path
+    const separator = path.includes('?') ? '&' : '?'
+    return `${path}${separator}${query.join('&')}`
   }
 
   /** 一次 JSON 请求；网络错误返回 `{ok:false, network:true, error}`。 */
-  /** 给每个会话请求带上当前 profile：服务端据此拒绝跨专业的 id。 */
-  const withProfile = (path) => {
-    if (profileId === null) return path
-    const separator = path.includes('?') ? '&' : '?'
-    return `${path}${separator}profileId=${encodeURIComponent(profileId)}`
-  }
-
   const request = async (path, init = {}) => {
     if (fetchImpl === null) {
       return { ok: false, status: 0, network: true, error: '当前环境没有 fetch' }
     }
     const { body, method = 'GET', signal } = init
     try {
-      const response = await fetchImpl(withProfile(path), {
+      const response = await fetchImpl(withScope(path), {
         method,
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -154,12 +161,48 @@ export function createSessionClient(options = {}) {
     }
   }
 
-  const adopt = (payload) => {
+  const isStale = (token) => token !== epoch
+
+  const adopt = (payload, token) => {
+    if (isStale(token)) return null
     const session = payload !== null && typeof payload === 'object' ? payload.session : undefined
     if (session === null || typeof session !== 'object' || typeof session.id !== 'string') return null
     snapshot = session
-    if (currentId !== session.id) remember(session.id)
+    currentId = session.id
+    currentKnownCleared = false
     return session
+  }
+
+  /**
+   * 读项目里的当前指针（不创建会话、不创建 `.bio`）。
+   *
+   * 区分"没有指针"与"网络/服务端错误"：只有 missing 才允许 ensure 新建；
+   * error 时保持现状，避免断网时把既有指针覆盖掉。
+   */
+  const currentDetailed = async (signal) => {
+    const token = epoch
+    if (currentKnownCleared) return { status: 'missing', session: null }
+    // 没有 profile 时服务端没有可用的指针键；直接按“缺失”处理，由 ensure 创建
+    // 一个不带 profile 的旧式会话。面板总会带 profile，这里只照顾旧宿主/脚本。
+    if (profileId === null) return { status: 'missing', session: null }
+    const result = await request('/api/ai/session-current', { signal })
+    if (isStale(token)) return { status: 'stale', session: null }
+    if (!result.ok) {
+      onError(result.error)
+      return { status: 'error', session: null }
+    }
+    const payload = result.payload
+    if (payload === null || typeof payload !== 'object') {
+      onError('当前会话接口返回了无法识别的响应')
+      return { status: 'error', session: null }
+    }
+    if (payload.session === null) return { status: 'missing', session: null }
+    const session = adopt(payload, token)
+    if (session === null) {
+      onError('当前会话接口返回了无法识别的响应')
+      return { status: 'error', session: null }
+    }
+    return { status: 'ok', session }
   }
 
   const client = {
@@ -176,9 +219,9 @@ export function createSessionClient(options = {}) {
       return profileId
     },
 
-    /** 当前 profile 的 localStorage 键（验收/排障用）。 */
-    get storageKey() {
-      return storageKey
+    /** 当前会话绑定的工作区 id；没有工作区为 null。 */
+    get projectId() {
+      return projectId
     },
 
     /** 读取当前快照（不发请求）。 */
@@ -186,18 +229,36 @@ export function createSessionClient(options = {}) {
       return snapshot
     },
 
-    /** 创建新会话（POST /api/ai/session）。 */
+    /**
+     * 切换工作区。
+     *
+     * 当前 id/快照立即作废；在途请求按 epoch 丢弃。新项目在
+     * `restoreCurrent()` 或 `ensure()` 时恢复。同一个 id 重复调用是空操作。
+     */
+    setProject(nextProjectId) {
+      const next = normalizeProjectId(nextProjectId)
+      if (next === projectId) return
+      projectId = next
+      epoch += 1
+      currentId = null
+      snapshot = null
+      currentKnownCleared = false
+    },
+
+    /** 创建新会话（POST /api/ai/session），并让服务端把它设为当前会话。 */
     async create(signal) {
-      const result = await request('/api/ai/session', {
-        method: 'POST',
-        body: profileId === null ? {} : { profileId },
-        signal,
-      })
+      const token = epoch
+      const body = {
+        ...(profileId === null ? {} : { profileId }),
+        ...(projectId === null ? {} : { projectId }),
+      }
+      const result = await request('/api/ai/session', { method: 'POST', body, signal })
+      if (isStale(token)) return null
       if (!result.ok) {
         onError(result.error)
         return null
       }
-      return adopt(result.payload)
+      return adopt(result.payload, token)
     },
 
     /**
@@ -208,13 +269,15 @@ export function createSessionClient(options = {}) {
      */
     async restoreDetailed(id = currentId, signal) {
       if (typeof id !== 'string' || id === '') return { status: 'missing', session: null }
+      const token = epoch
       const result = await request(`/api/ai/session/${encodeURIComponent(id)}`, { signal })
+      if (isStale(token)) return { status: 'stale', session: null }
       if (!result.ok) {
         if (result.status === 404) return { status: 'missing', session: null }
         onError(result.error)
         return { status: 'error', session: null }
       }
-      return { status: 'ok', session: adopt(result.payload) }
+      return { status: 'ok', session: adopt(result.payload, token) }
     },
 
     /** 按 id 恢复（GET /api/ai/session/:id）；失败返回 `null`。 */
@@ -223,16 +286,58 @@ export function createSessionClient(options = {}) {
     },
 
     /**
-     * 保证有一个可用会话：有 id 先恢复，404 则新建；网络失败返回 `null`
-     * （本地照常工作，id 保留）。
+     * 从项目里的当前指针恢复会话（不创建）。
+     *
+     * `/clear` 之后的本地状态已清空；此时返回 null，不把旧指针读回来。
+     */
+    async restoreCurrent(signal) {
+      const before = epoch
+      if (pendingReset !== null) {
+        try {
+          await pendingReset
+        } catch {
+          // 删除失败也继续按本地已清空处理
+        }
+      }
+      if (before !== epoch) return null
+      if (currentKnownCleared) return null
+      return (await currentDetailed(signal)).session
+    },
+
+    /**
+     * 保证有一个可用会话（发送前调用）。
+     *
+     * - 有内存 id：先按 id 恢复；404 新建；断网返回当前快照、不新建。
+     * - 没有内存 id：先读项目指针；有就恢复；指针缺失才新建。读指针失败
+     *   （断网）不新建，避免覆盖服务端仍然存在的当前会话。
+     * - `reset()` 之后：直接新建（等待旧指针删除落地）。
      */
     async ensure(signal) {
+      const before = epoch
+      if (pendingReset !== null) {
+        try {
+          await pendingReset
+        } catch {
+          // 同上：本地已清空，创建新会话会覆盖残留指针
+        }
+      }
+      if (before !== epoch) return null
+
       if (currentId !== null) {
         const restored = await client.restoreDetailed(currentId, signal)
         if (restored.status === 'ok') return restored.session
+        if (restored.status === 'stale') return null
         if (restored.status === 'error') return snapshot
         // missing = 服务端没有这个会话（数据目录换过 / 被清理）：新建
         return client.create(signal)
+      }
+
+      if (!currentKnownCleared) {
+        const current = await currentDetailed(signal)
+        if (current.status === 'stale') return null
+        if (current.status === 'ok') return current.session
+        if (current.status === 'error') return snapshot
+        // missing = 项目里还没有当前会话：新建
       }
       return client.create(signal)
     },
@@ -240,10 +345,13 @@ export function createSessionClient(options = {}) {
     /** 回放事件（GET /api/ai/session/:id/events?after=）。 */
     async events(after = 0, signal) {
       if (currentId === null) return null
+      const token = epoch
+      const id = currentId
       const result = await request(
-        `/api/ai/session/${encodeURIComponent(currentId)}/events?after=${Math.max(0, Math.floor(after))}`,
+        `/api/ai/session/${encodeURIComponent(id)}/events?after=${Math.max(0, Math.floor(after))}`,
         { signal },
       )
+      if (isStale(token)) return null
       if (!result.ok) {
         if (result.status !== 404) onError(result.error)
         return null
@@ -254,10 +362,13 @@ export function createSessionClient(options = {}) {
     /** 追加事件（append-only）。 */
     async append(events) {
       if (currentId === null || !Array.isArray(events) || events.length === 0) return null
-      const result = await request(`/api/ai/session/${encodeURIComponent(currentId)}/events`, {
+      const token = epoch
+      const id = currentId
+      const result = await request(`/api/ai/session/${encodeURIComponent(id)}/events`, {
         method: 'POST',
         body: { events },
       })
+      if (isStale(token)) return null
       if (!result.ok) {
         if (result.status !== 404) onError(result.error)
         return null
@@ -268,38 +379,47 @@ export function createSessionClient(options = {}) {
     /** 同步消息快照（刷新恢复用）。 */
     async syncMessages(messages) {
       if (currentId === null || !Array.isArray(messages)) return null
-      const result = await request(`/api/ai/session/${encodeURIComponent(currentId)}/messages`, {
+      const token = epoch
+      const id = currentId
+      const result = await request(`/api/ai/session/${encodeURIComponent(id)}/messages`, {
         method: 'POST',
         body: { messages },
       })
+      if (isStale(token)) return null
       if (!result.ok) {
         if (result.status !== 404) onError(result.error)
         return null
       }
-      return adopt(result.payload)
+      return adopt(result.payload, token)
     },
 
     /** 停止：abort 服务端在途 provider（本地的 AbortController 由编排层管）。 */
     async stop() {
       if (currentId === null) return null
-      const result = await request(`/api/ai/session/${encodeURIComponent(currentId)}/stop`, {
+      const token = epoch
+      const id = currentId
+      const result = await request(`/api/ai/session/${encodeURIComponent(id)}/stop`, {
         method: 'POST',
         body: {},
       })
+      if (isStale(token)) return null
       if (!result.ok) {
         if (result.status !== 404) onError(result.error)
         return null
       }
-      return adopt(result.payload)
+      return adopt(result.payload, token)
     },
 
     /** 计划审批：propose / approve / return / resume。 */
     async plan(action, payload = {}) {
       if (currentId === null) return { ok: false, error: '还没有会话' }
-      const result = await request(`/api/ai/session/${encodeURIComponent(currentId)}/plan`, {
+      const token = epoch
+      const id = currentId
+      const result = await request(`/api/ai/session/${encodeURIComponent(id)}/plan`, {
         method: 'POST',
         body: { action, ...payload },
       })
+      if (isStale(token)) return { ok: false, status: 0, error: '会话已切换' }
       if (!result.ok) {
         return {
           ok: false,
@@ -308,13 +428,35 @@ export function createSessionClient(options = {}) {
           issues: result.payload?.issues ?? [],
         }
       }
-      const session = adopt(result.payload)
+      const session = adopt(result.payload, token)
       return { ok: true, session }
     },
 
-    /** 清掉本地 id（清空对话 / 新会话）。 */
+    /**
+     * 清空当前会话的指针与本地 id（`/clear` / 新会话）。
+     *
+     * 立即清本地状态并推进 epoch，旧的异步请求响应作废；随后请求服务端删除
+     * 项目里的当前指针。下一次 `ensure()` 会等删除落地后创建新会话。
+     * 返回的 Promise 删除完成时 settle；调用方可不等待，不会抛异常。
+     */
     reset() {
-      forget()
+      epoch += 1
+      currentId = null
+      snapshot = null
+      currentKnownCleared = true
+      if (profileId === null) return Promise.resolve()
+      const deletion = request('/api/ai/session-current', { method: 'DELETE' })
+      const marker = Promise.all([pendingReset ?? Promise.resolve(), deletion]).then(() => undefined)
+      pendingReset = marker
+      void marker.then(
+        () => {
+          if (pendingReset === marker) pendingReset = null
+        },
+        () => {
+          if (pendingReset === marker) pendingReset = null
+        },
+      )
+      return marker
     },
   }
 

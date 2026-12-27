@@ -223,7 +223,9 @@ import {
   saveAiImage,
 } from './src/ai-images.ts'
 import type { AiImageFailure } from './src/ai-images.ts'
-import { AiSessionError, AiSessionStore, isValidSessionId, isValidProfileId } from './src/ai-sessions.ts'
+import { AiSessionError, isValidSessionId, isValidProfileId } from './src/ai-sessions.ts'
+import type { AiSessionStore } from './src/ai-sessions.ts'
+import { AiScopeError, AiScopedSessionManager } from './src/ai-scoped-sessions.ts'
 import { aiRulesResponse, createAiRulesLoader } from './src/ai-rules.ts'
 import type { PlanToolInfo } from './src/ai-plan.ts'
 import {
@@ -1456,14 +1458,24 @@ try {
 }
 
 /**
- * AI 会话与事件日志（ADR-0039）：内存 + `DATA_DIR/ai-sessions/<id>.json` 原子落盘。
- * 启动时加载，进程重启后仍能恢复消息、计划与任务状态（事件按 2 MB 上限裁剪）。
+ * AI 会话与事件日志（ADR-0039）按工作区隔离：
+ *
+ * - 磁盘项目：`<项目>/.bio/ai-sessions`、`<项目>/.bio/ai-images`、
+ *   `<项目>/.bio/ai-current/<profileId>.json`；
+ * - 夹具工作区：`DATA_DIR/ai-scopes/fixture-…`；
+ * - 没有工作区：`DATA_DIR/ai-scopes/unfiled`。
+ *
+ * 会话存储按项目懒加载，只有真正用到 AI 时才建立 `.bio`。旧版集中存储
+ * （`DATA_DIR/ai-sessions` 与 `DATA_DIR/ai-images`）按用户要求不迁移，启动时
+ * 直接移除。新中央兜底在 `DATA_DIR/ai-scopes/` 下，不会被误删。
  */
-const aiSessions = new AiSessionStore({
-  dir: join(DATA_DIR, 'ai-sessions'),
+const aiSessionScopes = new AiScopedSessionManager({
+  dataDir: DATA_DIR,
+  projectAccess: workspaceProjects,
+  fixtureIds: new Set(listWorkspaces().map((workspace) => workspace.id)),
   warn: (message) => console.warn(`[bio-demo] ${message}`),
 })
-await aiSessions.load()
+await aiSessionScopes.removeLegacyStorage()
 
 // ── 可变激活态 ────────────────────────────────────────────────
 //
@@ -1717,6 +1729,14 @@ function writeAiImageFailure(
     ok: false,
     error: { code: failure.code, message: failure.message },
   })
+}
+
+/** 项目作用域错误 → 路由可直接使用的 `{status, code, message}`；其它错误返回 null。 */
+function aiScopeFailureOf(
+  error: unknown,
+): { readonly status: number; readonly code: string; readonly message: string } | null {
+  if (!(error instanceof AiScopeError)) return null
+  return { status: error.status, code: error.code, message: error.message }
 }
 
 function isStructSolving(): boolean {
@@ -7179,8 +7199,9 @@ async function handleRequest(
     }
 
     // 图片输入：浏览器把选中图片的原始字节 POST 上来，服务端嗅探格式/尺寸后
-    // 按 sha256 内容寻址存到 DATA_DIR/ai-images/，只返回附件引用。会话与
-    // 每轮 chat 请求里因此只出现 id，base64 只在服务端拼给供应商时生成。
+    // 按 sha256 内容寻址存到当前项目（或夹具/未归档作用域）的 ai-images/，
+    // 只返回附件引用。会话与每轮 chat 请求里因此只出现 id，base64 只在服务端
+    // 拼给供应商时生成。
     if (url.pathname === '/api/ai/images' && request.method === 'POST') {
       if (!capabilities.ai) {
         writeAiImageFailure(response, {
@@ -7225,8 +7246,34 @@ async function handleRequest(
         throw error
       }
       const name = url.searchParams.get('name')
+      const projectId = url.searchParams.get('projectId')
+      let imagesBaseDir: string | null
+      try {
+        imagesBaseDir = await aiSessionScopes.imagesBaseDir(projectId, { create: true })
+      } catch (error) {
+        const failure = aiScopeFailureOf(error)
+        if (failure !== null) {
+          writeAiImageFailure(response, {
+            ok: false,
+            status: failure.status,
+            code: failure.code,
+            message: failure.message,
+          })
+          return
+        }
+        throw error
+      }
+      if (imagesBaseDir === null) {
+        writeAiImageFailure(response, {
+          ok: false,
+          status: 500,
+          code: 'ai-scope-unavailable',
+          message: '无法创建项目内的 AI 图片目录。',
+        })
+        return
+      }
       const saved = await saveAiImage({
-        dataDir: DATA_DIR,
+        dataDir: imagesBaseDir,
         bytes: new Uint8Array(body),
         ...(name === null ? {} : { name }),
       })
@@ -7240,7 +7287,33 @@ async function handleRequest(
 
     if (url.pathname.startsWith('/api/ai/images/') && request.method === 'GET') {
       const id = url.pathname.slice('/api/ai/images/'.length)
-      const image = await readAiImage(DATA_DIR, id)
+      const projectId = url.searchParams.get('projectId')
+      let imagesBaseDir: string | null
+      try {
+        imagesBaseDir = await aiSessionScopes.imagesBaseDir(projectId, { create: false })
+      } catch (error) {
+        const failure = aiScopeFailureOf(error)
+        if (failure !== null) {
+          writeAiImageFailure(response, {
+            ok: false,
+            status: failure.status,
+            code: failure.code,
+            message: failure.message,
+          })
+          return
+        }
+        throw error
+      }
+      if (imagesBaseDir === null) {
+        writeAiImageFailure(response, {
+          ok: false,
+          status: 404,
+          code: 'ai-image-not-found',
+          message: `图片已不存在（${id}）；请重新选择图片。`,
+        })
+        return
+      }
+      const image = await readAiImage(imagesBaseDir, id)
       if (!image.ok) {
         writeAiImageFailure(response, image)
         return
@@ -7281,17 +7354,42 @@ async function handleRequest(
         json(response, 400, { error: parsed.error })
         return
       }
-      if (!host.ctx.ai.imageInput && messagesHaveImages(parsed.request.messages)) {
+      const chatHasImages = messagesHaveImages(parsed.request.messages)
+      if (!host.ctx.ai.imageInput && chatHasImages) {
         json(response, 403, {
           error: '「图片输入」已在设置中关闭；开启后再发送图片。',
           code: 'ai-image-input-disabled',
         })
         return
       }
+      // 图片字节存在各自项目的 `.bio/ai-images` 下；没有图片时不需要解析
+      // 项目，因此纯文本对话不会因为工作区失效而被打断。
+      let chatImagesBaseDir: string | null = null
+      if (chatHasImages) {
+        try {
+          chatImagesBaseDir = await aiSessionScopes.imagesBaseDir(parsed.projectId, {
+            create: false,
+          })
+        } catch (error) {
+          const failure = aiScopeFailureOf(error)
+          if (failure !== null) {
+            json(response, failure.status, { error: failure.message, code: failure.code })
+            return
+          }
+          throw error
+        }
+        if (chatImagesBaseDir === null) {
+          json(response, 404, {
+            error: '图片已不存在或已被清理；请重新选择图片。',
+            code: 'ai-image-not-found',
+          })
+          return
+        }
+      }
       // 逻辑消息（attachments 引用）→ 供应商消息（content parts + data URL）。
       const materialized = await materializeChatMessages({
         messages: parsed.request.messages,
-        dataDir: DATA_DIR,
+        dataDir: chatImagesBaseDir ?? DATA_DIR,
       })
       if (!materialized.ok) {
         json(response, materialized.status, {
@@ -7362,10 +7460,49 @@ async function handleRequest(
     // 设计取舍：模型返回一次 = 一个 step；step 之间由浏览器决定要不要继续
     // （工具在浏览器 / Node 两侧执行，服务端看不到完整循环）。因此服务端只存
     // 事件与快照，不驱动循环；停止由 `POST .../stop` abort 在途 provider。
-    if (url.pathname === '/api/ai/session' && request.method === 'POST') {
-      let payload: { id?: unknown; profileId?: unknown } = {}
+    //
+    // 会话、图片与当前指针都按 `projectId` 归属到项目目录（见
+    // `src/ai-scoped-sessions.ts`）。不带 projectId 的旧调用仍落到 unfiled
+    // 中央作用域，兼容既有验收脚本；面板会带上当前工作区 id。
+    if (url.pathname === '/api/ai/session-current') {
+      if (request.method !== 'GET' && request.method !== 'DELETE') {
+        json(response, 404, { error: `未知的会话端点：${url.pathname}` })
+        return
+      }
+      const requestedProfile = url.searchParams.get('profileId')
+      if (!isValidProfileId(requestedProfile)) {
+        json(response, 400, { error: 'profileId 形状不合法' })
+        return
+      }
+      const projectId = url.searchParams.get('projectId')
       try {
-        payload = JSON.parse(await readBody(request)) as { id?: unknown; profileId?: unknown }
+        if (request.method === 'GET') {
+          json(response, 200, {
+            session: await aiSessionScopes.current(projectId, requestedProfile),
+          })
+        } else {
+          await aiSessionScopes.clearCurrent(projectId, requestedProfile)
+          json(response, 200, { ok: true })
+        }
+      } catch (error) {
+        const failure = aiScopeFailureOf(error)
+        if (failure !== null) {
+          json(response, failure.status, { error: failure.message, code: failure.code })
+          return
+        }
+        throw error
+      }
+      return
+    }
+
+    if (url.pathname === '/api/ai/session' && request.method === 'POST') {
+      let payload: { id?: unknown; profileId?: unknown; projectId?: unknown } = {}
+      try {
+        payload = JSON.parse(await readBody(request)) as {
+          id?: unknown
+          profileId?: unknown
+          projectId?: unknown
+        }
       } catch {
         json(response, 400, { error: '请求体不是合法 JSON' })
         return
@@ -7374,15 +7511,35 @@ async function handleRequest(
         json(response, 400, { error: 'profileId 只能包含字母、数字、下划线与短横线（1–32 位）' })
         return
       }
+      if (
+        payload.projectId !== undefined &&
+        payload.projectId !== null &&
+        typeof payload.projectId !== 'string'
+      ) {
+        json(response, 400, { error: 'projectId 必须是字符串' })
+        return
+      }
+      const projectId =
+        typeof payload.projectId === 'string'
+          ? payload.projectId
+          : payload.projectId === null
+            ? null
+            : url.searchParams.get('projectId')
       try {
-        const snapshot = aiSessions.create(
-          typeof payload.id === 'string' && payload.id !== '' ? payload.id : undefined,
+        const snapshot = await aiSessionScopes.create(
+          projectId,
           typeof payload.profileId === 'string' ? payload.profileId : undefined,
+          typeof payload.id === 'string' && payload.id !== '' ? payload.id : undefined,
         )
         json(response, 200, { session: snapshot })
       } catch (error) {
         if (error instanceof AiSessionError) {
           json(response, 400, { error: error.message, code: error.code })
+          return
+        }
+        const failure = aiScopeFailureOf(error)
+        if (failure !== null) {
+          json(response, failure.status, { error: failure.message, code: failure.code })
           return
         }
         throw error
@@ -7400,7 +7557,18 @@ async function handleRequest(
         return
       }
       const sessionId = rawId
-      if (!aiSessions.has(sessionId)) {
+      let store: AiSessionStore
+      try {
+        store = await aiSessionScopes.store(url.searchParams.get('projectId'))
+      } catch (error) {
+        const failure = aiScopeFailureOf(error)
+        if (failure !== null) {
+          json(response, failure.status, { error: failure.message, code: failure.code })
+          return
+        }
+        throw error
+      }
+      if (!store.has(sessionId)) {
         json(response, 404, { error: `会话 ${sessionId} 不存在或已过期。` })
         return
       }
@@ -7412,7 +7580,7 @@ async function handleRequest(
           json(response, 400, { error: 'profileId 形状不合法' })
           return
         }
-        const sessionProfile = aiSessions.get(sessionId)?.profileId
+        const sessionProfile = store.get(sessionId)?.profileId
         if (sessionProfile !== undefined && sessionProfile !== requestedProfile) {
           json(response, 404, { error: `会话 ${sessionId} 不存在或已过期。` })
           return
@@ -7420,7 +7588,7 @@ async function handleRequest(
       }
 
       if (action === undefined && request.method === 'GET') {
-        const snapshot = aiSessions.get(sessionId)
+        const snapshot = store.get(sessionId)
         if (snapshot === undefined) {
           json(response, 404, { error: `会话 ${sessionId} 不存在。` })
           return
@@ -7435,7 +7603,7 @@ async function handleRequest(
         json(
           response,
           200,
-          aiSessions.events(
+          store.events(
             sessionId,
             Number.isFinite(after) ? after : 0,
             Number.isFinite(limit) ? limit : 500,
@@ -7456,7 +7624,7 @@ async function handleRequest(
           json(response, 400, { error: 'messages 必须是数组' })
           return
         }
-        json(response, 200, { session: aiSessions.setMessages(sessionId, payload.messages) })
+        json(response, 200, { session: store.setMessages(sessionId, payload.messages) })
         return
       }
 
@@ -7473,8 +7641,8 @@ async function handleRequest(
           return
         }
         try {
-          const accepted = aiSessions.appendClientEvents(sessionId, payload.events)
-          json(response, 200, { accepted, cursor: accepted.at(-1)?.seq ?? aiSessions.events(sessionId, 0).cursor })
+          const accepted = store.appendClientEvents(sessionId, payload.events)
+          json(response, 200, { accepted, cursor: accepted.at(-1)?.seq ?? store.events(sessionId, 0).cursor })
         } catch (error) {
           if (error instanceof AiSessionError) {
             json(response, 400, { error: error.message, code: error.code })
@@ -7486,7 +7654,7 @@ async function handleRequest(
       }
 
       if (action === 'stop' && request.method === 'POST') {
-        json(response, 200, { session: aiSessions.stop(sessionId) })
+        json(response, 200, { session: store.stop(sessionId) })
         return
       }
 
@@ -7517,13 +7685,13 @@ async function handleRequest(
         }
         const result =
           payload.action === 'propose'
-            ? aiSessions.proposePlan(sessionId, payload.plan, tools)
+            ? store.proposePlan(sessionId, payload.plan, tools)
             : payload.action === 'approve'
-              ? aiSessions.approvePlan(sessionId, tools)
+              ? store.approvePlan(sessionId, tools)
               : payload.action === 'return'
-                ? aiSessions.returnPlan(sessionId, payload.reason)
+                ? store.returnPlan(sessionId, payload.reason)
                 : payload.action === 'resume'
-                  ? aiSessions.resumePlan(sessionId)
+                  ? store.resumePlan(sessionId)
                   : null
         if (result === null) {
           json(response, 400, { error: 'action 只能是 propose / approve / return / resume' })
@@ -7568,22 +7736,61 @@ async function handleRequest(
         json(response, 400, { error: parsed.error })
         return
       }
-      if (parsed.sessionId !== undefined && !aiSessions.has(parsed.sessionId)) {
-        json(response, 404, { error: `会话 ${parsed.sessionId} 不存在；先 POST /api/ai/session。` })
-        return
+      const sessionId = parsed.sessionId
+      let sessionStore: AiSessionStore | null = null
+      if (sessionId !== undefined) {
+        try {
+          sessionStore = await aiSessionScopes.store(parsed.projectId)
+        } catch (error) {
+          const failure = aiScopeFailureOf(error)
+          if (failure !== null) {
+            json(response, failure.status, { error: failure.message, code: failure.code })
+            return
+          }
+          throw error
+        }
+        if (!sessionStore.has(sessionId)) {
+          json(response, 404, { error: `会话 ${sessionId} 不存在；先 POST /api/ai/session。` })
+          return
+        }
       }
-      if (!host.ctx.ai.imageInput && messagesHaveImages(parsed.request.messages)) {
+      const activeSession =
+        sessionId !== undefined && sessionStore !== null ? { id: sessionId, store: sessionStore } : null
+      const streamHasImages = messagesHaveImages(parsed.request.messages)
+      if (!host.ctx.ai.imageInput && streamHasImages) {
         json(response, 403, {
           error: '「图片输入」已在设置中关闭；开启后再发送图片。',
           code: 'ai-image-input-disabled',
         })
         return
       }
+      let streamImagesBaseDir: string | null = null
+      if (streamHasImages) {
+        try {
+          streamImagesBaseDir = await aiSessionScopes.imagesBaseDir(parsed.projectId, {
+            create: false,
+          })
+        } catch (error) {
+          const failure = aiScopeFailureOf(error)
+          if (failure !== null) {
+            json(response, failure.status, { error: failure.message, code: failure.code })
+            return
+          }
+          throw error
+        }
+        if (streamImagesBaseDir === null) {
+          json(response, 404, {
+            error: '图片已不存在或已被清理；请重新选择图片。',
+            code: 'ai-image-not-found',
+          })
+          return
+        }
+      }
       // 必须在 writeHead(200) 之前转成供应商消息：缺图/坏附件要能回正常 HTTP
       // 错误，而不是流已经开了再写一条 error 事件。
       const materialized = await materializeChatMessages({
         messages: parsed.request.messages,
-        dataDir: DATA_DIR,
+        dataDir: streamImagesBaseDir ?? DATA_DIR,
       })
       if (!materialized.ok) {
         json(response, materialized.status, {
@@ -7608,8 +7815,7 @@ async function handleRequest(
       }
       response.on('close', onClose)
       request.on('aborted', onClose)
-      if (parsed.sessionId !== undefined) aiSessions.registerStream(parsed.sessionId, abort)
-      const sessionId = parsed.sessionId
+      if (activeSession !== null) activeSession.store.registerStream(activeSession.id, abort)
       try {
         const outcome = await runChatStream({
           ai: host.ctx.ai,
@@ -7618,21 +7824,21 @@ async function handleRequest(
             ...(parsed.request.tools === undefined ? {} : { tools: parsed.request.tools }),
           },
           ...(parsed.role === undefined ? {} : { role: parsed.role }),
-          ...(sessionId === undefined ? {} : { sessionId }),
+          ...(activeSession === null ? {} : { sessionId: activeSession.id }),
           signal: abort.signal,
           emit: (event) => writer.emit(event),
-          ...(sessionId === undefined
+          ...(activeSession === null
             ? {}
             : {
                 lifecycle: {
                   begin: () => {
-                    aiSessions.beginStep(sessionId, parsed.role)
+                    activeSession.store.beginStep(activeSession.id, parsed.role)
                   },
                   delta: (text: string) => {
-                    aiSessions.recordAssistantText(sessionId, parsed.role, text)
+                    activeSession.store.recordAssistantText(activeSession.id, parsed.role, text)
                   },
                   finish: (detail: { finishReason?: string; aborted?: boolean }) => {
-                    aiSessions.finishStep(sessionId, parsed.role, detail)
+                    activeSession.store.finishStep(activeSession.id, parsed.role, detail)
                   },
                 },
               }),
@@ -7642,7 +7848,7 @@ async function handleRequest(
           console.warn(`[bio-demo] AI 流失败：${outcome.error ?? '未知错误'}`)
         }
       } finally {
-        if (sessionId !== undefined) aiSessions.unregisterStream(sessionId, abort)
+        if (activeSession !== null) activeSession.store.unregisterStream(activeSession.id, abort)
         response.off('close', onClose)
         writer.end()
       }

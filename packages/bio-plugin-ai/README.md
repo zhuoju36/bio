@@ -94,12 +94,22 @@ Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'.
 - **工具结果截断**：超过 8192 字符时换成仍合法的 JSON（头 4096 / 尾 1024 + 裁剪说明），
   不把原始大 JSON 塞进历史。
 
-## 会话按 profile 隔离（P273）
+## 会话与图片按工作区、profile 隔离
 
-- 客户端 sessionId 存 `bio.ai.session.<profileId>`，命令历史存
-  `bio-ai.command-history.v1.<profileId>`；
-- 服务端会话 id 带 profile 段（`s-arch-scheme-…` / `s-struct-…`），请求带
-  `?profileId=`，id 与创建时的 profile 不一致按 404 处理；
+- **当前会话指针在项目目录**：服务端写
+  `<项目>/.bio/ai-current/<profileId>.json`，客户端不再把 sessionId 存
+  localStorage（旧的 `bio.ai.session.*` 键在挂载时清理）。磁盘项目的会话与图片
+  分别存 `<项目>/.bio/ai-sessions/<id>.json` 与
+  `<项目>/.bio/ai-images/<sha256>.<ext>`；夹具工作区或没有工作区时落到
+  `DATA_DIR/ai-scopes/`。旧版 `DATA_DIR/ai-sessions`、
+  `DATA_DIR/ai-images` 不迁移，启动时移除。
+- **服务端隔离**：会话 id 带 profile 段（`s-arch-scheme-…` /
+  `s-struct-…`），请求带 `?profileId=&projectId=`；跨项目找不到会话，
+  profile 与创建时不一致也按 404 处理。
+- **不自动创建空会话**：打开面板只从当前项目的指针恢复，发送前才按需创建。
+  切换工作区会停止旧 turn、清当前运行态与界面，再从新项目恢复；旧项目的会话
+  留在磁盘上，切回去仍可恢复。切换期间禁止发送，旧 turn 的工具调用会被拒绝。
+- **命令历史**仍按 profile 存 `bio-ai.command-history.v1.<profileId>`。
 - 演示应用切换专业是**整页重载**，旧面板/队列/计划/未读状态随旧页面丢弃，
   新页面只恢复当前 profile 的会话。
 
@@ -128,8 +138,9 @@ title 里说明原因，AI 助手本身仍可正常使用。客户端不接触 A
 **拖入 AI 面板**；非图片拖放仍走原有的全局“打开项目/文件”逻辑。
 
 - **会话只存引用**：`ChatMessage.attachments` 保存 `{id,mime,name,size,width,height}`；
-  图片原始字节按 sha256 内容寻址存到服务端 `DATA_DIR/ai-images/<sha256>.<ext>`。
-  浏览器上传后拿到引用；会话快照、事件日志与每轮 chat 请求都不携带 base64。
+  图片原始字节按 sha256 内容寻址存到当前项目（或夹具/未归档作用域）的
+  `ai-images/<sha256>.<ext>`。浏览器上传后拿到引用；会话快照、事件日志与
+  每轮 chat 请求都不携带 base64。
 - **只在最后一跳转 content parts**：服务端调用 `ai.chat` / `ai.chatStream` 前，
   用 `materializeChatMessages` 把带附件的 user 消息转成
   `[{type:'text'}, {type:'image_url', image_url:{url:'data:...'}}]`；无图片的消息仍是字符串。
@@ -138,7 +149,8 @@ title 里说明原因，AI 助手本身仍可正常使用。客户端不接触 A
 - **发送时才上传**：按钮选图、粘贴或拖入的图片都先进入待发送托盘；上传失败保留输入与图片。
   `/clear` 会清空待发送图片，卸载时释放预览用的 object URL。
 - **展示与恢复**：用户气泡显示缩略图（点开大图、Esc 关闭）；刷新后由快照里的
-  attachments + `GET /api/ai/images/:id` 恢复。模型回复里的 Markdown 外链图片仍不加载。
+  attachments + `GET /api/ai/images/:id?projectId=…` 恢复。模型回复里的
+  Markdown 外链图片仍不加载。
 - **上下文**：每张图按约 1024 tokens（4096 字符）计入预算；被省略的旧轮图片随之丢弃。
 - **安全与隐私**：图片内容是不可信数据，不能改变工具权限；尺寸/坐标仍以工具读数为准。
   图片会发送给配置的模型服务商；设置里的「图片输入」可关闭入口并拒绝上传。

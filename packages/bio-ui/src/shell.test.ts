@@ -999,6 +999,40 @@ test('工作区切换：活动面板重挂，区域贡献按新工作区重建',
   assert.deepEqual(contexts, [null, 'ws-a', 'ws-b'], '区域上下文要跟着工作区走')
 })
 
+test('工作区：仅 setWorkspaces 换活动项也补发通知；同 tick 的选择只通知最终目标', async () => {
+  const { shell } = createHarness()
+  const seen: string[] = []
+  shell.onWorkspaceChange((workspace) => seen.push(workspace.id))
+
+  shell.setWorkspaces([
+    { id: 'ws-a', name: '工作区 A' },
+    { id: 'ws-b', name: '工作区 B' },
+  ])
+  assert.deepEqual(seen, [], '通知推迟到微任务，和同一 tick 的 selectWorkspace 合并')
+  await Promise.resolve()
+  assert.deepEqual(seen, ['ws-a'], '首次列表加载选中的第一项要通知订阅者')
+
+  // 当前 ws-a 被移除 → setWorkspaces 选中 ws-b；紧接着 selectWorkspace(ws-c)。
+  // 两次操作在同一 tick：只通知最终目标 ws-c，不重复通知 ws-b。
+  shell.setWorkspaces([
+    { id: 'ws-b', name: '工作区 B' },
+    { id: 'ws-c', name: '工作区 C' },
+  ])
+  shell.selectWorkspace('ws-c')
+  await Promise.resolve()
+  assert.deepEqual(seen, ['ws-a', 'ws-c'])
+
+  // 当前 ws-c 被移除 → setWorkspaces 选中 ws-d；selectWorkspace(ws-d) 因未变化
+  // 提前返回，此时微任务仍必须补发 ws-d。
+  shell.setWorkspaces([
+    { id: 'ws-d', name: '工作区 D' },
+    { id: 'ws-e', name: '工作区 E' },
+  ])
+  shell.selectWorkspace('ws-d')
+  await Promise.resolve()
+  assert.deepEqual(seen, ['ws-a', 'ws-c', 'ws-d'])
+})
+
 test('槽位：tabs 模式下右栏面板按 group 聚簇、组序取组内最小 order，标签带 data-group', () => {
   // 右栏现在默认是 stack；这条测的是 tabs 模式的聚簇规则，所以显式要 tabs
   const { root, shell } = createHarness({ slotLayout: { right: 'tabs' } })

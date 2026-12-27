@@ -42,6 +42,7 @@ export type ParsedChatStreamBody =
        */
       readonly request: ChatMessagesRequest
       readonly sessionId: string | undefined
+      readonly projectId: string | undefined
       readonly role: AiRole | undefined
       readonly turnId: string | undefined
     }
@@ -62,8 +63,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * 校验请求体。
  *
  * 与旧 `/api/ai/chat` 同一口径（messages 必须是非空数组），额外接受
- * `sessionId` / `role` / `turnId`——后三者只用于会话事件与假 provider 的脚本
- * 匹配，**不会**透传给真实供应商。
+ * `sessionId` / `projectId` / `role` / `turnId`——它们只用于会话/图片定位、
+ * 会话事件与假 provider 的脚本匹配，**不会**透传给真实供应商。
  */
 export function parseChatStreamBody(raw: string): ParsedChatStreamBody {
   let parsed: unknown
@@ -118,6 +119,10 @@ export function parseChatStreamBody(raw: string): ParsedChatStreamBody {
   if (rawSessionId !== undefined && !isValidSessionId(rawSessionId)) {
     return { ok: false, error: 'sessionId 形状不合法' }
   }
+  const rawProjectId = parsed['projectId']
+  if (rawProjectId !== undefined && rawProjectId !== null && typeof rawProjectId !== 'string') {
+    return { ok: false, error: 'projectId 必须是字符串' }
+  }
   const rawRole = parsed['role']
   if (rawRole !== undefined && !(ROLES as readonly string[]).includes(String(rawRole))) {
     return { ok: false, error: 'role 只能是 planner / modeler / reviewer' }
@@ -136,6 +141,8 @@ export function parseChatStreamBody(raw: string): ParsedChatStreamBody {
         : { tools: tools as readonly ToolSchema[] }),
     },
     sessionId: rawSessionId as string | undefined,
+    projectId:
+      typeof rawProjectId === 'string' && rawProjectId !== '' ? rawProjectId : undefined,
     role: rawRole as AiRole | undefined,
     turnId: rawTurnId as string | undefined,
   }

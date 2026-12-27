@@ -526,7 +526,13 @@ export interface DockTab {
 export interface Shell {
   /** 当前激活的工作区。 */
   readonly activeWorkspace: WorkspaceInfo | null
-  /** 设置工作区列表（保留当前选中，若仍存在）。 */
+  /**
+   * 设置工作区列表（保留当前选中，若仍存在）。
+   *
+   * 当前选中不存在、自动改选第一项时，会在微任务里补发一次
+   * `onWorkspaceChange`；同一 tick 内紧接着的 `selectWorkspace` 若已通知最终
+   * 目标，则不重复通知。
+   */
   setWorkspaces(workspaces: readonly WorkspaceInfo[]): void
   /** 切换到指定工作区（活动面板会重挂，区域贡献随之重建）。 */
   selectWorkspace(id: string): void
@@ -541,6 +547,8 @@ export interface Shell {
    * 订阅工作区切换，返回注销函数。
    *
    * 插件用它拿到"用户换项目了"的通知，不必占用 `createShell` 的选项。
+   * 除 `selectWorkspace` 外，`setWorkspaces` 因列表变化自动更换当前工作区时
+   * 也会通知（同一 tick 内合并，只通知最终目标）。
    */
   onWorkspaceChange(handler: (workspace: WorkspaceInfo) => void): () => void
 

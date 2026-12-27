@@ -1848,8 +1848,11 @@ export function createSessionRuntime(options = {}) {
    *
    * 运行中拒绝：调用方先停止 turn，否则在途 agent 收尾时会把旧历史写回来。
    * 计划模式开关是用户偏好，不随会话清空重置。
+   *
+   * @param {{ sync?: boolean }} [options] `sync:false` 用于切换工作区：只清
+   *   本地运行态，不把空消息写回旧项目的会话（切回去还要能恢复）。
    */
-  const clearConversation = () => {
+  const clearConversation = (options = {}) => {
     if (state.status === 'running') return false
     // 压缩在等语义摘要时清空，摘要回来会把旧历史写回来（等于复活已清空的会话）。
     if (compactionLock !== null) return false
@@ -1874,10 +1877,31 @@ export function createSessionRuntime(options = {}) {
     state.lastTurnUndo = null
     state.mode = 'chat'
     queue.clear()
-    syncMessages([])
+    // 切换工作区时传 `sync:false`：旧项目的会话应原样保留，切回去还能恢复；
+    // 只有用户主动 `/clear` 才把空消息写回当前会话。
+    if (options?.sync !== false) syncMessages([])
     emit({ type: 'conversation_cleared' })
     emit({ type: 'context_usage', ...contextUsageNow() })
     return true
+  }
+
+  /**
+   * 等当前 turn 与在途压缩都收尾（不主动停止）。
+   *
+   * 切换工作区时先 `stop()` 中止旧 turn，再调用它等压缩锁释放，避免新项目
+   * 的历史被旧压缩摘要覆盖。调用方应在 project 切换期间禁止新 turn 启动。
+   */
+  const waitForIdle = async () => {
+    while (activeRun !== null) {
+      const run = activeRun
+      try {
+        await run
+      } catch {
+        // turn 自己已经处理过错误；这里只等它收尾
+      }
+      if (activeRun === run) activeRun = null
+    }
+    await waitForCompaction()
   }
 
   /**
@@ -2158,6 +2182,8 @@ export function createSessionRuntime(options = {}) {
     dispose,
     dismissPlan,
     clearConversation,
+    /** 等当前 turn 与压缩收尾；用于切换工作区前。 */
+    waitForIdle,
     /** P311：用户主动压缩上下文（`/compact`）。同步返回结果，失败零写入。 */
     compact,
     /** DSH：支持异步语义摘要回调的上下文压缩（失败自动回退确定性摘要）。 */

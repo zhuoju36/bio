@@ -36,9 +36,10 @@ import { renderMarkdownInto } from './markdown.js'
 import { ROLE_LABELS } from './roles.js'
 import { createRulesClient } from './rules-client.js'
 import { createSessionRuntime } from './runtime.js'
-import { createSessionClient } from './session-client.js'
+import { clearLegacySessionPointers, createSessionClient } from './session-client.js'
 import { describeChatError, postChatStream } from './stream.js'
 import { ASSISTANT_STYLES } from './styles.js'
+import { guardToolsByProject } from './tools.js'
 import { createBrowserVoiceCapture, isVoiceCaptureSupported } from './voice-input.js'
 
 /** 命令历史：只存用户发过的话，最多 50 条。 */
@@ -179,7 +180,8 @@ function defaultGetSelection() {
  * @param options.chat 旧的非流式注入 `(request, signal) => Promise<reply>`（测试 / 旧宿主）；
  *   给了它时不走 `/api/ai/chat/stream`，流式特性（逐字、停止）退化为整段返回。
  * @param options.streamChat 流式注入 `(request, {signal, onDelta}) => Promise<reply>`
- * @param options.session 会话客户端注入（默认 `/api/ai/session` + localStorage）
+ * @param options.session 会话客户端注入（默认 `/api/ai/session` +
+ *   `/api/ai/session-current`；当前指针由服务端保存在项目目录）
  * @param options.getTools `() => tools | null`，缺省读 `window.__draftTools`
  * @param options.resolveSource `() => 结构数据源 | undefined`
  * @param options.getWorkspace `() => WorkspaceInfo | null`，作为 AI 动态上下文的工作区
@@ -191,7 +193,8 @@ function defaultGetSelection() {
  * @param options.storage localStorage 形状的存储（历史命令）
  * @param options.fetch `/api/struct/state` 兜底快照用的 fetch
  * @param options.historyLimit 命令历史条数上限
- * @param options.onWorkspaceChange `(handler) => dispose`，切换工作区时刷新上下文
+ * @param options.onWorkspaceChange `(handler) => dispose`，切换工作区时刷新上下文并
+ *   切换会话/图片的 projectId；旧 turn 会停止，新项目从自己的当前指针恢复
  * @param options.events 事件源（默认 `globalThis`）；监听 `bio:settings-changed`，
  *   设置保存后**不刷新页面**重读 `/api/ai/status`
  * @param options.openSettings `(sectionId?) => void`，打开平台设置页（AI 分区 id
@@ -284,8 +287,9 @@ export function createAssistantPanel(options = {}) {
        * 当前专业 id（P273）：会话、命令历史都按它隔离。
        *
        * 演示应用的“切换专业”是**整页重载**（见 profile-switch.ts）：新页面用
-       * 新 profile 重新挂载本面板，旧内存状态随之丢弃。这里再按 profile 给
-       * localStorage 键加后缀，保证同一个浏览器里切回来只恢复自己的会话。
+       * 新 profile 重新挂载本面板，旧内存状态随之丢弃。当前指针由服务端按
+       * profile 写进项目目录（`.bio/ai-current/<profile>.json`）；命令历史仍
+       * 按 profile 给 localStorage 键加后缀。
        */
       const mountedProfileId = (() => {
         try {
@@ -298,6 +302,30 @@ export function createAssistantPanel(options = {}) {
       /** 命令历史也按专业隔离：跨专业召回别人的指令没有意义，还会误导。 */
       const historyKey = () => `${HISTORY_KEY}.${mountedProfileId}`
       const storageImpl = storage ?? createMemoryStorage()
+      /**
+       * 当前工作区 id（没有时 null）：会话、图片与当前指针都按它归属到项目。
+       *
+       * 宿主先换工作区再通知面板；工具守卫与项目切换处理器都以这里读到的
+       * 实时 id 为准，而不是切换开始时捕获的旧值。
+       */
+      const projectIdNow = () => {
+        try {
+          const workspace = typeof getWorkspace === 'function' ? getWorkspace() : null
+          const id = workspace !== null && typeof workspace === 'object' ? workspace.id : null
+          return typeof id === 'string' && id !== '' ? id : null
+        } catch {
+          return null
+        }
+      }
+      /**
+       * 旧版会话 id 存在 localStorage；现在改存项目目录。旧会话不迁移，
+       * 挂载时顺手清掉遗留键，避免以后误读。
+       */
+      clearLegacySessionPointers(storageImpl)
+      /** 正在切换项目：期间禁止发送/工具调用，直到新项目的会话恢复完。 */
+      let projectSwitching = false
+      /** 项目切换代次：刷新令牌的异步恢复不能覆盖更新的切换。 */
+      let projectSwitchToken = 0
       const abort = new AbortController()
       let disposed = false
       /** 有 turn 在跑（不是"输入框禁用"）：运行中输入走队列，按钮变"停止"。 */
@@ -330,11 +358,14 @@ export function createAssistantPanel(options = {}) {
       /** 图片上传实现：生产走 raw-bytes 端点；测试注入以避免网络。 */
       const uploadImageImpl =
         uploadImageOption ??
-        ((file, uploadOptions = {}) =>
-          uploadImageFile(file, {
+        ((file, uploadOptions = {}) => {
+          const projectId = projectIdNow()
+          return uploadImageFile(file, {
             ...(fetchImpl === undefined ? {} : { fetchImpl }),
+            ...(projectId === null ? {} : { projectId }),
             ...(uploadOptions.signal === undefined ? {} : { signal: uploadOptions.signal }),
-          }))
+          })
+        })
       let history = []
       let catalog = []
       let fallbackSnapshot = null
@@ -818,7 +849,7 @@ export function createAssistantPanel(options = {}) {
 
       function openImagePreview(ref) {
         if (ref === null || typeof ref !== 'object') return
-        imagePreviewImg.src = imageUrlOf(ref.id)
+        imagePreviewImg.src = imageUrlOf(ref.id, { projectId: projectIdNow() })
         imagePreviewImg.alt = typeof ref.name === 'string' && ref.name !== '' ? ref.name : t('ai.image.alt')
         imagePreviewName.textContent =
           typeof ref.name === 'string' && ref.name !== '' ? ref.name : ''
@@ -849,7 +880,7 @@ export function createAssistantPanel(options = {}) {
             t('ai.image.open-aria', { name: ref.name ?? t('ai.image.alt') }),
           )
           const img = el('img', 'bio-ai-image-thumb')
-          img.src = imageUrlOf(ref.id)
+          img.src = imageUrlOf(ref.id, { projectId: projectIdNow() })
           img.alt = ref.name ?? t('ai.image.alt')
           img.loading = 'lazy'
           open.append(img)
@@ -977,23 +1008,44 @@ export function createAssistantPanel(options = {}) {
         sessionOption ??
         createSessionClient({
           fetch: fetchImpl ?? null,
-          storage: storageImpl,
-          // P273：会话 id / localStorage 键都带 profile；服务端按 profile 对账。
+          // P273：会话按 profile + 工作区隔离；服务端把当前指针写进项目目录。
           profileId: mountedProfileId,
+          projectId: projectIdNow(),
           onError: () => {
             // 会话是可选的持久化能力：失败不打断本地工作（不弹错误）
           },
         })
 
+      /**
+       * 运行时拿到的工具表绑定到本次 turn 启动时的工作区。
+       *
+       * 宿主先换文档、再通知面板停旧 turn；这道守卫填上两者之间的空隙，
+       * 防止旧工作区的工具调用落到新工作区的文档上。
+       */
+      const getToolsForRuntime = () => {
+        let tools = null
+        try {
+          tools = typeof getTools === 'function' ? getTools() : null
+        } catch {
+          return null
+        }
+        return guardToolsByProject(tools, {
+          getProjectId: projectIdNow,
+          isBlocked: () => projectSwitching,
+        })
+      }
+
       /** 流式对话：默认走 `/api/ai/chat/stream`；旧注入的 chat 退化为整段返回。 */
       const streamChatImpl = async (request, streamOptions = {}) => {
         if (streamChatOption !== null) return streamChatOption(request, streamOptions)
         if (chatImpl !== null) return chatImpl(request, abort.signal)
+        const projectId = projectIdNow()
         const body = {
           messages: request.messages,
           ...(request.tools === undefined ? {} : { tools: request.tools }),
           ...(request.role === undefined ? {} : { role: request.role }),
           ...(sessionClient.id === null ? {} : { sessionId: sessionClient.id }),
+          ...(projectId === null ? {} : { projectId }),
         }
         return postChatStream(body, {
           ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
@@ -1024,7 +1076,7 @@ export function createAssistantPanel(options = {}) {
 
       const runtime = createSessionRuntime({
         streamChat: streamChatImpl,
-        getTools,
+        getTools: getToolsForRuntime,
         // 规则包快照：运行时在 turn 开始时按 profile 拼 system 段并写 turn 记录。
         getRules: () => rulesClient.get(),
         // 只读文档快照：轮末 diff 与写 undo 对账（面板同步用于动态上下文摘要）。
@@ -2849,6 +2901,10 @@ export function createAssistantPanel(options = {}) {
 
       const send = async () => {
         if (voiceState !== 'idle') return
+        if (projectSwitching) {
+          appendNotice('正在切换工作区，请稍候再发送。', 'is-warn')
+          return
+        }
         const text = input.value.trim()
         const hasPendingImages = pendingImages.length > 0
         if (text === '' && !hasPendingImages) return
@@ -2880,6 +2936,7 @@ export function createAssistantPanel(options = {}) {
         setInputBusy(true)
         setBar('busy', t('ai.state.thinking'))
         const token = ++sendToken
+        const projectToken = projectSwitchToken
         try {
           const status = await probeStatus()
           // 能力表只在需要时读一次；读不到不阻塞 turn。
@@ -2925,6 +2982,13 @@ export function createAssistantPanel(options = {}) {
             }
           }
 
+          // 会话在发送前才创建：打开面板或只看历史不会在项目里生成空的
+          // 会话文件；/clear 之后下一次发送才会新建。
+          if (sessionClient !== null && typeof sessionClient.ensure === 'function') {
+            await sessionClient.ensure(abort.signal)
+            if (token !== sendToken || !busy || projectSwitching) return
+          }
+
           if (text !== '') pushCommand(text)
           input.value = ''
           resetRecall()
@@ -2936,15 +3000,20 @@ export function createAssistantPanel(options = {}) {
           refreshContext()
           // P291：规则包每 turn 刷新（服务端按 mtime+sha256 缓存）；失败保留旧快照。
           await rulesClient.refresh({ signal: abort.signal })
+          if (token !== sendToken || !busy || projectSwitching) return
           await runtime.submit(text, 'followup', attachments.length === 0 ? {} : { attachments })
         } catch (error) {
+          // 工作区已切换：旧项目这次发送的错误/失败不再写进新项目的对话区。
+          if (projectToken !== projectSwitchToken) return
           if (error instanceof Error && error.name === 'AbortError') return
           appendError(messageOf(error))
         } finally {
           // P323：followup 可能在 `runtime.submit` 返回前就已经作为新 turn 启动。
           // 这时外层 send 的 finally 不能再把 busy 清成 false——否则界面显示空闲、
           // `/stop` 也以为没有运行中的 turn，实际模型还在跑。
-          if (runtime.status !== 'running') setInputBusy(false)
+          if (projectToken === projectSwitchToken && token === sendToken && runtime.status !== 'running') {
+            setInputBusy(false)
+          }
           refreshContext()
         }
       }
@@ -3113,6 +3182,31 @@ export function createAssistantPanel(options = {}) {
       }
 
       /**
+       * 复位对话区的本地展示状态：消息、流式气泡、待发送图片、计划草稿、
+       * 队列与折叠条。不读写服务端会话，供 `/clear` 与切换工作区复用。
+       */
+      const resetConversationView = () => {
+        chatLog.replaceChildren()
+        history = []
+        resetStream()
+        clearPendingImages()
+        closeImagePreview()
+        planDraft = null
+        planStatusValue = null
+        planReviewValue = null
+        planIssuesValue = []
+        reviewLog = []
+        renderPlan()
+        renderQueue([], null)
+        clearBar()
+        assistantTextSeen = false
+        summaryText = null
+        unread = false
+        refreshContextMeter()
+        notifyBadge()
+      }
+
+      /**
        * 清空当前会话：对话、队列、提案/计划草稿与本地会话 id 一起复位。
        *
        * 运行中拒绝清空（先 `/stop`）：把在途 turn 的后续 delta 写进刚清空的
@@ -3129,28 +3223,108 @@ export function createAssistantPanel(options = {}) {
           return
         }
         runtime.clearConversation()
-        chatLog.replaceChildren()
-        history = []
-        resetStream()
-        clearPendingImages()
-        closeImagePreview()
-        planDraft = null
-        planStatusValue = null
-        planReviewValue = null
-        planIssuesValue = []
-        reviewLog = []
-        renderPlan()
-        renderQueue([], null)
+        resetConversationView()
         if (typeof sessionClient?.reset === 'function') sessionClient.reset()
-        clearBar()
-        assistantTextSeen = false
-        summaryText = null
         setStatus('已清空会话')
         input.value = ''
         resetRecall()
         closeSlashMenu()
-        refreshContextMeter()
-        notifyBadge()
+      }
+
+      /** 快照里有没有值得恢复/展示的内容（空会话不触发一次“已恢复”）。 */
+      const sessionSnapshotHasContent = (snapshot) =>
+        snapshot !== null &&
+        typeof snapshot === 'object' &&
+        ((Array.isArray(snapshot.messages) && snapshot.messages.length > 0) ||
+          snapshot.plan !== null ||
+          snapshot.interrupted === true)
+
+      /**
+       * 从当前项目的指针恢复会话。生产客户端有 `restoreCurrent`；测试注入的
+       * 旧会话替身只有 `ensure`，退回它保持兼容。
+       */
+      const restoreProjectSession = async (signal) => {
+        if (typeof sessionClient?.restoreCurrent === 'function') {
+          return sessionClient.restoreCurrent(signal)
+        }
+        if (typeof sessionClient?.ensure === 'function') return sessionClient.ensure(signal)
+        return null
+      }
+
+      /**
+       * 切换工作区：停旧 turn → 清运行态/界面 → 切换会话作用域 → 从新项目的
+       * 当前指针恢复。
+       *
+       * 旧项目的会话保留在磁盘上，切回去仍能恢复；这里只清本地运行态。
+       * 切换期间由 `projectSwitching` 禁止发送与新工具调用，旧 turn 的工具
+       * 守卫也会按工作区 id 拒绝执行。
+       */
+      async function switchProjectSession(nextProjectId) {
+        if (disposed) return
+        const normalized =
+          typeof nextProjectId === 'string' && nextProjectId !== '' ? nextProjectId : null
+        const currentProject =
+          sessionClient !== null &&
+          typeof sessionClient === 'object' &&
+          'projectId' in sessionClient
+            ? typeof sessionClient.projectId === 'string'
+              ? sessionClient.projectId
+              : null
+            : projectIdNow()
+        if (normalized === currentProject) {
+          refreshContext()
+          return
+        }
+        if (sessionClient === null || typeof sessionClient.setProject !== 'function') {
+          refreshContext()
+          return
+        }
+
+        const token = ++projectSwitchToken
+        projectSwitching = true
+        // 让仍在状态探测/上传/规则刷新中的发送作废（宿主 open 之后的回调里
+        // 才轮到我们，这一步不能只依赖文档切换先发生）。
+        sendToken += 1
+        try {
+          // 旧 turn 可能在压缩等待中被拉起：反复收尾直到 clearConversation
+          // 能安全复位（最多几次，防止异常时死循环）。
+          let cleared = false
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            if (runtime.status === 'running') {
+              try {
+                await runtime.stop('切换工作区')
+              } catch {
+                // 停止失败也继续等它收尾；工具守卫会阻止旧工作区的调用
+              }
+            }
+            if (typeof runtime.waitForIdle === 'function') await runtime.waitForIdle()
+            if (disposed || token !== projectSwitchToken) return
+            // 不把空消息同步回旧会话：切回旧项目时要保留原来的对话。
+            cleared = runtime.clearConversation({ sync: false }) !== false
+            if (cleared) break
+          }
+          if (!cleared) {
+            appendNotice('当前会话尚未收尾，暂时不能切换工作区，请稍后再试。', 'is-warn')
+            return
+          }
+
+          sessionClient.setProject(normalized)
+          resetConversationView()
+          setInputBusy(false)
+          input.value = ''
+          resetRecall()
+          closeSlashMenu()
+
+          const snapshot = await restoreProjectSession(abort.signal)
+          if (disposed || token !== projectSwitchToken) return
+          if (sessionSnapshotHasContent(snapshot)) runtime.restore(snapshot)
+          else setStatus('')
+          refreshContext()
+        } catch (error) {
+          if (!disposed && token === projectSwitchToken) appendError(messageOf(error))
+        } finally {
+          if (token === projectSwitchToken) projectSwitching = false
+        }
       }
 
       /** 执行一个斜杠命令；输入框已清空，命令本身不会进入对话/模型上下文。 */
@@ -3509,7 +3683,26 @@ export function createAssistantPanel(options = {}) {
       let disposeWorkspace = () => {}
       if (subscribeWorkspace !== null) {
         try {
-          const off = subscribeWorkspace(refreshContext)
+          const off = subscribeWorkspace((workspace) => {
+            refreshContext()
+            if (disposed) return
+            const workspaceId =
+              workspace !== null &&
+              typeof workspace === 'object' &&
+              typeof workspace.id === 'string' &&
+              workspace.id !== ''
+                ? workspace.id
+                : projectIdNow()
+            const currentActiveId = projectIdNow()
+            // 宿主 open 是串行的：后一次选择可能已经改掉 activeWorkspace，但
+            // 前一次 open 的处理器现在才被调用。旧通知只刷新上下文，不把会话
+            // 切回已经离开的工作区；等最新那次通知再切。
+            if (workspaceId !== null && currentActiveId !== null && workspaceId !== currentActiveId) {
+              return
+            }
+            const nextProjectId = workspaceId ?? currentActiveId
+            void switchProjectSession(nextProjectId)
+          })
           if (typeof off === 'function') disposeWorkspace = off
         } catch {
           // 宿主没实现工作区订阅时上下文只在挂载/轮询点刷新
@@ -3669,19 +3862,17 @@ export function createAssistantPanel(options = {}) {
       void loadStatus()
 
       /**
-       * 会话恢复：有 localStorage id 就 GET 快照；404 自动新建。
+       * 首屏只从项目里的当前指针恢复，不自动创建空会话。
        *
        * 新会话（没有消息/计划/中断标记）不重画对话区——首屏不需要一次
-       * "已恢复"提示。恢复失败（断网）时保持本地工作，不覆盖已有 id。
+       * "已恢复"提示。恢复失败（断网）时保持本地工作；发送前 ensure 会
+       * 在仍没有会话时再按需创建。
        */
+      const initSessionToken = projectSwitchToken
       const initSession = async () => {
-        const snapshot = await sessionClient.ensure(abort.signal)
-        if (disposed || snapshot === null) return
-        const hasContent =
-          (Array.isArray(snapshot.messages) && snapshot.messages.length > 0) ||
-          snapshot.plan !== null ||
-          snapshot.interrupted === true
-        if (hasContent) runtime.restore(snapshot)
+        const snapshot = await restoreProjectSession(abort.signal)
+        if (disposed || initSessionToken !== projectSwitchToken) return
+        if (sessionSnapshotHasContent(snapshot)) runtime.restore(snapshot)
       }
       void initSession()
 

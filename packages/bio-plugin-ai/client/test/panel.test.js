@@ -2893,3 +2893,138 @@ test('图片输入：拖放只有图片类型但取不到文件时给出可读�
   assert.equal(drop.defaultPrevented, true)
   assert.match(container.textContent, /无法读取拖放的图片/u)
 })
+
+test('切换工作区：清空旧会话运行态、按项目恢复会话与图片；不把空消息同步回旧项目', async () => {
+  const snapshotA = {
+    id: 's-struct-projectA1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    status: 'idle',
+    interrupted: false,
+    messages: [
+      { role: 'user', content: '项目A的指令' },
+      { role: 'assistant', content: '项目A的会话' },
+    ],
+    plan: null,
+    taskStatus: {},
+    lastTurn: null,
+    events: { cursor: 1, trimmedThrough: 0, recent: [] },
+  }
+  const snapshotB = {
+    id: 's-struct-projectB1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    status: 'idle',
+    interrupted: false,
+    messages: [
+      { role: 'user', content: '', attachments: [IMAGE_ATTACHMENT] },
+      { role: 'assistant', content: '项目B的会话' },
+    ],
+    plan: null,
+    taskStatus: {},
+    lastTurn: null,
+    events: { cursor: 1, trimmedThrough: 0, recent: [] },
+  }
+  const snapshots = { 'proj-A': snapshotA, 'proj-B': snapshotB }
+  const calls = []
+  let sessionProject = 'proj-A'
+  let sessionId = null
+  let sessionSnapshot = null
+  const session = {
+    get id() {
+      return sessionId
+    },
+    get snapshot() {
+      return sessionSnapshot
+    },
+    get projectId() {
+      return sessionProject
+    },
+    current() {
+      return sessionSnapshot
+    },
+    setProject(next) {
+      calls.push(['setProject', next])
+      sessionProject = next
+      sessionId = null
+      sessionSnapshot = null
+    },
+    async restoreCurrent() {
+      calls.push(['restoreCurrent', sessionProject])
+      const snapshot = snapshots[sessionProject] ?? null
+      sessionSnapshot = snapshot
+      sessionId = snapshot?.id ?? null
+      return snapshot
+    },
+    async ensure() {
+      calls.push(['ensure', sessionProject])
+      return null
+    },
+    async append() {
+      return null
+    },
+    async syncMessages(messages) {
+      calls.push(['syncMessages', messages])
+      return null
+    },
+    async stop() {
+      return null
+    },
+    async plan() {
+      return { ok: true, session: snapshotA }
+    },
+    reset() {
+      calls.push(['reset'])
+      sessionId = null
+      sessionSnapshot = null
+    },
+  }
+
+  let workspace = { id: 'proj-A', name: '项目 A' }
+  let workspaceHandler = null
+  const { container } = mountPanel({
+    session,
+    getWorkspace: () => workspace,
+    onWorkspaceChange: (handler) => {
+      workspaceHandler = handler
+      return () => {
+        workspaceHandler = null
+      }
+    },
+    getTools: () => null,
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  assert.equal(typeof workspaceHandler, 'function')
+  await flushUntil(() => container.textContent.includes('项目A的会话'), '恢复项目 A 的会话')
+  assert.ok(calls.some(([kind, project]) => kind === 'restoreCurrent' && project === 'proj-A'))
+
+  workspace = { id: 'proj-B', name: '项目 B' }
+  workspaceHandler(workspace)
+  await flushUntil(() => container.textContent.includes('项目B的会话'), '恢复项目 B 的会话')
+  await flush()
+  assert.match(container.textContent, /项目B的会话/u)
+  assert.doesNotMatch(container.textContent, /项目A的会话/u)
+  assert.doesNotMatch(container.textContent, /项目A的指令/u)
+  assert.ok(calls.some(([kind, project]) => kind === 'setProject' && project === 'proj-B'))
+  assert.ok(calls.some(([kind, project]) => kind === 'restoreCurrent' && project === 'proj-B'))
+  assert.equal(
+    calls.filter(
+      ([kind, messages]) =>
+        kind === 'syncMessages' && Array.isArray(messages) && messages.length === 0,
+    ).length,
+    0,
+    '切换工作区不能把空消息同步回旧项目的会话',
+  )
+  const thumbs = findByClass(container, 'bio-ai-image-thumb')
+  assert.equal(thumbs.length, 1)
+  assert.equal(thumbs[0].src, `/api/ai/images/${IMAGE_ID}?projectId=proj-B`)
+
+  workspace = { id: 'proj-A', name: '项目 A' }
+  workspaceHandler(workspace)
+  await flushUntil(() => container.textContent.includes('项目A的会话'), '切回项目 A')
+  await flush()
+  assert.match(container.textContent, /项目A的会话/u)
+  assert.doesNotMatch(container.textContent, /项目B的会话/u)
+  assert.equal(findByClass(container, 'bio-ai-image-thumb').length, 0)
+})

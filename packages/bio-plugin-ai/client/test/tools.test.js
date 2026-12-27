@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createMergedTools } from '../tools.js'
+import { createMergedTools, guardToolsByProject } from '../tools.js'
 
 const flush = async () => {
   for (let i = 0; i < 4; i++) await Promise.resolve()
@@ -404,4 +404,63 @@ test('预览：未知工具 / 客户端注册表不支持 / 网络失败都返�
   assert.equal(await tools.preview('struct.not_exists', {}), undefined)
   assert.equal(await tools.preview('cad.get_state', {}), undefined)
   assert.equal(await tools.preview('struct.get_document', {}), undefined)
+})
+
+test('工作区守卫：工具表绑定取得时的工作区；切走后拒绝调用，仍在原项目时透传', async () => {
+  const calls = []
+  const base = {
+    list: () => [{ name: 'cad.create_point' }],
+    functions: () => [{ name: 'cad.create_point' }],
+    async call(name, args) {
+      calls.push({ name, args })
+      return { ok: true, value: { name } }
+    },
+  }
+  let project = 'project-A'
+  let blocked = false
+  const guarded = guardToolsByProject(base, {
+    getProjectId: () => project,
+    isBlocked: () => blocked,
+  })
+
+  assert.deepEqual(guarded.list(), [{ name: 'cad.create_point' }])
+  assert.deepEqual(guarded.functions(), [{ name: 'cad.create_point' }])
+  assert.equal((await guarded.call('cad.create_point', { x: 1 })).ok, true)
+  assert.equal(calls.length, 1)
+
+  project = 'project-B'
+  const rejected = await guarded.call('cad.create_point', { x: 2 })
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.rejected, true)
+  assert.match(rejected.error, /切换工作区/)
+  assert.equal(calls.length, 1, '切走后不能再执行旧工作区的工具')
+
+  project = 'project-A'
+  blocked = true
+  const blockedResult = await guarded.call('cad.create_point', { x: 3 })
+  assert.equal(blockedResult.rejected, true)
+  assert.equal(calls.length, 1, '切换进行中一律拒绝')
+
+  blocked = false
+  assert.equal((await guarded.call('cad.create_point', { x: 4 })).ok, true)
+  assert.equal(calls.length, 2)
+})
+
+test('工作区守卫：空工具表/没有 call 的对象原样返回；守卫自身读不到状态时宁可拒绝', async () => {
+  assert.equal(guardToolsByProject(null), null)
+  const withoutCall = { list: () => [] }
+  assert.equal(guardToolsByProject(withoutCall), withoutCall)
+
+  let projectReads = 0
+  const base = { call: async () => ({ ok: true }) }
+  const guarded = guardToolsByProject(base, {
+    getProjectId: () => {
+      projectReads += 1
+      if (projectReads === 1) return 'A'
+      throw new Error('读不到工作区')
+    },
+  })
+  const result = await guarded.call('x', {})
+  assert.equal(result.rejected, true)
+  assert.match(result.error, /切换工作区/)
 })

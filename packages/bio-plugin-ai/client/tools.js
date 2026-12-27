@@ -517,3 +517,70 @@ export function createLegacyToolsView() {
     },
   }
 }
+
+/**
+ * 把一张工具表绑定到"取得它时的那个工作区"。
+ *
+ * 切换工作区时宿主先换文档、再通知面板停旧 turn；这两步之间旧 turn 仍可能
+ * 再执行一次工具。守卫在每次 `call()` 时比较当前工作区与取得工具表时的
+ * 工作区，不一致就拒绝，避免旧项目的写落到新项目文档。只读的
+ * `list()` / `functions()` / `status()` 等继续透传，工具目录不会因守卫失效。
+ *
+ * @param tools 原工具表（任何形状；非对象原样返回）
+ * @param options.getProjectId `() => string | null`，当前工作区 id
+ * @param options.isBlocked `() => boolean`，项目切换期间返回 true
+ */
+export function guardToolsByProject(tools, options = {}) {
+  if (tools === null || tools === undefined || typeof tools !== 'object') return tools
+  if (typeof tools.call !== 'function') return tools
+  const getProjectId =
+    typeof options.getProjectId === 'function' ? options.getProjectId : () => null
+  const isBlocked = typeof options.isBlocked === 'function' ? options.isBlocked : () => false
+  const normalize = (value) =>
+    typeof value === 'string' && value.trim() !== '' ? value : null
+  let captured = null
+  let capturedOk = false
+  try {
+    captured = normalize(getProjectId())
+    capturedOk = true
+  } catch {
+    captured = null
+    capturedOk = false
+  }
+  const currentProject = () => {
+    try {
+      return { ok: true, value: normalize(getProjectId()) }
+    } catch {
+      return { ok: false, value: null }
+    }
+  }
+  const blockedNow = () => {
+    try {
+      return isBlocked() === true
+    } catch {
+      // 守卫自身读不到状态时宁可拒绝工具调用，也不把写落到不确定的文档上。
+      return true
+    }
+  }
+
+  const rejected = () => ({
+    ok: false,
+    rejected: true,
+    error: '已切换工作区：旧工作区的工具调用已取消，本次没有执行。',
+  })
+
+  return new Proxy(tools, {
+    get(target, property) {
+      if (property === 'call') {
+        return async (name, args, callOptions = {}) => {
+          const current = currentProject()
+          if (blockedNow() || !capturedOk || !current.ok || current.value !== captured) {
+            return rejected()
+          }
+          return target.call(name, args, callOptions)
+        }
+      }
+      return Reflect.get(target, property, target)
+    },
+  })
+}
