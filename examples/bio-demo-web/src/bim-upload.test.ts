@@ -114,8 +114,20 @@ test('checkLocalWritePath 与 checkLocalFilePath：执行 localFiles、roots、m
     const allowedFile = join(allowedDir, 'model.ifc')
     writeFileSync(allowedFile, '1234567890', 'utf8')
 
-    const webCaps: FileCapabilities = { localFiles: false, roots: [], maxUploadBytes: 5 }
-    const desktopCaps: FileCapabilities = { localFiles: true, roots: [allowedDir], maxUploadBytes: 5 }
+    const webCaps: FileCapabilities = {
+      upload: true,
+      localFiles: false,
+      serverFiles: false,
+      roots: [],
+      maxUploadBytes: 5,
+    }
+    const desktopCaps: FileCapabilities = {
+      upload: true,
+      localFiles: true,
+      serverFiles: false,
+      roots: [allowedDir],
+      maxUploadBytes: 5,
+    }
 
     // localFiles=false 必须拒绝写入
     const webWrite = await checkLocalWritePath(join(allowedDir, 'a.biobim.json'), {
