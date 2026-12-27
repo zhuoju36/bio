@@ -479,6 +479,7 @@ export function prepareLayers(document, groupOrder, options = {}) {
   const diagnostics = []
   const layers = []
   const expression = normalizeExpression(options.expression)
+  const overlapOwnerLabel = cleanText(options.overlapOwnerLabel, '层序靠下的编组')
   const requestedIds = Array.isArray(groupOrder) ? groupOrder : []
 
   if (document === null || typeof document !== 'object') {
@@ -686,7 +687,7 @@ export function prepareLayers(document, groupOrder, options = {}) {
         type: 'overlap',
         severity: 'info',
         groupId: group.id,
-        message: `编组「${groupName}」有 ${groupStats.duplicateDropped} 个构件已归属层序靠下的编组，已去重。`,
+        message: `编组「${groupName}」有 ${groupStats.duplicateDropped} 个构件已归属${overlapOwnerLabel}，已去重。`,
       })
     }
     if (groupStats.invalidDropped > 0) {
@@ -1307,9 +1308,14 @@ function svgPathData(lines) {
  */
 export function renderSvg(layout) {
   const meta = layout.meta
-  const stats = layout.stats
-  const titleText = `${meta.title}${meta.expression === EXPRESSION.outline ? '（真实截面外轮廓）' : '（中心线）'}`
-  const desc = `${meta.projectName} 结构体系构成图，${meta.expression === EXPRESSION.outline ? '真实截面外轮廓' : '中心线'}，方位角 ${formatAngle(meta.view.azimuth)}°、俯角 ${formatAngle(meta.view.elevation)}°，A3 竖版黑白线稿，示意不按比例。`
+  const titleText =
+    typeof meta.svgTitle === 'string' && meta.svgTitle !== ''
+      ? meta.svgTitle
+      : `${meta.title}${meta.expression === EXPRESSION.outline ? '（真实截面外轮廓）' : '（中心线）'}`
+  const desc =
+    typeof meta.svgDescription === 'string' && meta.svgDescription !== ''
+      ? meta.svgDescription
+      : `${meta.projectName} 结构体系构成图，${meta.expression === EXPRESSION.outline ? '真实截面外轮廓' : '中心线'}，方位角 ${formatAngle(meta.view.azimuth)}°、俯角 ${formatAngle(meta.view.elevation)}°，A3 竖版黑白线稿，示意不按比例。`
   const parts = []
   parts.push('<?xml version="1.0" encoding="UTF-8"?>')
   parts.push(

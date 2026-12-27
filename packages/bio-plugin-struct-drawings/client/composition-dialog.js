@@ -1,17 +1,21 @@
 /**
- * 「结构体系构成图」对话框。
+ * 「结构体系构成图」/「结构三视图」对话框。
  *
  * 只读当前结构项目（`GET /api/struct/document.json`），在浏览器内生成 A3 图纸，
  * 预览整页 SVG，并真的触发 SVG/DXF/PNG 文件下载。**不写项目文档、不保存图定义**；
- * 编组选择每次默认全部不选，只记忆视角/表达/间距/PNG DPI/图名/图号。
+ * 编组选择每次默认全部不选，只记忆非编组参数。两种图种共用同一套选择与导出
+ * 流程，但各自保存设置、分别注册对话框 id。
  *
  * 依赖全部可注入（fetch/storage/now/download/renderPng），Node 单测用假 DOM
  * 与假 api 走同一份代码；真实浏览器走宿主 facade 的 `openDialogShell`。
  */
 
 import {
+  DEFAULT_AZIMUTH,
   DEFAULT_DRAWING_NAME,
   DEFAULT_DRAWING_NO,
+  DEFAULT_ELEVATION,
+  DEFAULT_SPACING,
   EXPRESSION,
   PNG_DPI_CHOICES,
   buildSystemComposition,
@@ -25,13 +29,26 @@ import {
 } from './composition.js'
 import { downloadBlob, sanitizeFileName } from './download.js'
 import { pngPixelSize, svgToPngBlob } from './png.js'
-import { loadSettings, normalizeSettings, saveSettings } from './settings.js'
+import {
+  loadSettings,
+  loadThreeViewSettings,
+  normalizeSettings,
+  normalizeThreeViewSettings,
+  saveSettings,
+  saveThreeViewSettings,
+} from './settings.js'
 import { t } from './i18n.js'
 import { DRAWINGS_STYLES } from './styles.js'
 import { el, ensureStyles, openHostDialog, setDialogError } from './ui.js'
+import {
+  THREE_VIEW_DRAWING_NAME,
+  THREE_VIEW_DRAWING_NO,
+  buildThreeView,
+} from './three-view.js'
 
 /** 同一动作只开一个窗口（宿主 `openDialog*` 的单实例 id）。 */
 export const COMPOSITION_DIALOG_ID = 'bio-struct-drawings.composition'
+export const THREE_VIEW_DIALOG_ID = 'bio-struct-drawings.three-view'
 
 function findChildWithClass(parent, className) {
   if (parent === null || parent === undefined) return null
@@ -75,7 +92,7 @@ function parseErrorMessage(text, status) {
 }
 
 /**
- * 打开「结构体系构成图」对话框。
+ * 打开「结构体系构成图」或「结构三视图」对话框。
  *
  * @param {object} api 客户端插件 facade（`openDialogShell`/`openDialog`、`notify`、可选 `injectStylesOnce`）
  * @param {{
@@ -85,11 +102,42 @@ function parseErrorMessage(text, status) {
  *   download?: Function,
  *   renderPng?: Function,
  *   BlobCtor?: Function | null,
+ *   mode?: 'composition' | 'threeView',
  * }} [options]
  * @returns {object | null} 对话框句柄；宿主没有对话框能力时返回 null。
  */
 export function openSystemCompositionDialog(api, options = {}) {
   const settings = options !== null && typeof options === 'object' ? options : {}
+  const isThreeView = settings.mode === 'threeView'
+  const mode = isThreeView
+    ? {
+        id: THREE_VIEW_DIALOG_ID,
+        title: t('drawings.threeView.dialog.title'),
+        previewAlt: 'drawings.threeView.preview-alt',
+        noDialogError: 'drawings.threeView.error.no-dialog',
+        groupHint: 'drawings.threeView.group-hint',
+        viewTitle: 'drawings.threeView.view-title',
+        viewHint: 'drawings.threeView.view-hint',
+        loadSettings: loadThreeViewSettings,
+        saveSettings: saveThreeViewSettings,
+        defaultTitle: THREE_VIEW_DRAWING_NAME,
+        defaultDrawingNo: THREE_VIEW_DRAWING_NO,
+        builder: buildThreeView,
+      }
+    : {
+        id: COMPOSITION_DIALOG_ID,
+        title: t('drawings.dialog.title'),
+        previewAlt: 'drawings.dialog.preview-alt',
+        noDialogError: 'drawings.dialog.error.no-dialog',
+        groupHint: 'drawings.dialog.group-hint',
+        viewTitle: 'drawings.dialog.view-title',
+        viewHint: 'drawings.dialog.view-hint',
+        loadSettings,
+        saveSettings,
+        defaultTitle: DEFAULT_DRAWING_NAME,
+        defaultDrawingNo: DEFAULT_DRAWING_NO,
+        builder: buildSystemComposition,
+      }
   const now = settings.now instanceof Date && Number.isFinite(settings.now.getTime()) ? settings.now : new Date()
   const dateNow = () => now
   const fetchImpl =
@@ -103,7 +151,7 @@ export function openSystemCompositionDialog(api, options = {}) {
   const renderPng =
     typeof settings.renderPng === 'function' ? settings.renderPng : svgToPngBlob
   const BlobCtor = settings.BlobCtor === undefined ? globalThis.Blob : settings.BlobCtor
-  const initial = loadSettings(storage)
+  const initial = mode.loadSettings(storage)
 
   const state = {
     document: null,
@@ -127,8 +175,8 @@ export function openSystemCompositionDialog(api, options = {}) {
   let inputVersion = 0
 
   const handle = openHostDialog(api, {
-    id: COMPOSITION_DIALOG_ID,
-    title: t('drawings.dialog.title'),
+    id: mode.id,
+    title: mode.title,
     size: 'xwide',
     width: 1120,
     height: 760,
@@ -139,7 +187,7 @@ export function openSystemCompositionDialog(api, options = {}) {
       if (uiReady) {
         try {
           const read = readSettingsInputs()
-          if (read.ok) saveSettings(storage, read.settings)
+          if (read.ok) mode.saveSettings(storage, read.settings)
         } catch {
           // 关闭时保存失败不打断用户。
         }
@@ -156,7 +204,7 @@ export function openSystemCompositionDialog(api, options = {}) {
     },
   })
   if (handle === null || handle === undefined) {
-    notify(api, t('drawings.dialog.error.no-dialog'), 'error')
+    notify(api, t(mode.noDialogError), 'error')
     return null
   }
   if (findChildWithClass(handle.body, 'bio-drawings-dialog') !== null) {
@@ -166,7 +214,7 @@ export function openSystemCompositionDialog(api, options = {}) {
 
   const doc = handle.root?.ownerDocument ?? globalThis.document
   if (doc === null || doc === undefined || typeof doc.createElement !== 'function') {
-    notify(api, t('drawings.dialog.error.no-dialog'), 'error')
+    notify(api, t(mode.noDialogError), 'error')
     return null
   }
   disposeStyles = ensureStyles(api, DRAWINGS_STYLES, doc)
@@ -206,7 +254,7 @@ export function openSystemCompositionDialog(api, options = {}) {
 
   const preview = make('div', {
     class: 'bio-drawings-preview',
-    'aria-label': t('drawings.dialog.preview-alt'),
+    'aria-label': t(mode.previewAlt),
     'data-role': 'preview',
   })
   const previewPane = make('div', { class: 'bio-drawings-preview-pane' }, [preview])
@@ -240,7 +288,7 @@ export function openSystemCompositionDialog(api, options = {}) {
     min: '0',
     max: '360',
     step: '0.1',
-    value: String(state.settings.azimuth),
+    value: String(state.settings.azimuth ?? DEFAULT_AZIMUTH),
     'data-role': 'azimuth',
     oninput: inputChanged,
   })
@@ -250,7 +298,7 @@ export function openSystemCompositionDialog(api, options = {}) {
     min: '0',
     max: '89',
     step: '0.1',
-    value: String(state.settings.elevation),
+    value: String(state.settings.elevation ?? DEFAULT_ELEVATION),
     'data-role': 'elevation',
     oninput: inputChanged,
   })
@@ -260,7 +308,7 @@ export function openSystemCompositionDialog(api, options = {}) {
     min: '0',
     max: '1000',
     step: '1',
-    value: String(state.settings.spacing),
+    value: String(state.settings.spacing ?? DEFAULT_SPACING),
     'data-role': 'spacing',
     oninput: inputChanged,
   })
@@ -329,40 +377,62 @@ export function openSystemCompositionDialog(api, options = {}) {
     dpiRow.append(button)
   }
 
-  const groupSection = make('section', { class: 'bio-drawings-section' }, [
+  const groupSectionChildren = [
     make('h4', { class: 'bio-drawings-section-title', text: t('drawings.dialog.group-section') }),
-    make('p', { class: 'bio-drawings-hint', text: t('drawings.dialog.group-hint') }),
+    make('p', { class: 'bio-drawings-hint', text: t(mode.groupHint) }),
     groupTotalNode,
     groupListNode,
-    make('h4', { class: 'bio-drawings-section-title', text: t('drawings.dialog.selected-title') }),
-    make('p', { class: 'bio-drawings-hint', text: t('drawings.dialog.selected-hint') }),
-    layerListNode,
-  ])
+  ]
+  if (!isThreeView) {
+    groupSectionChildren.push(
+      make('h4', { class: 'bio-drawings-section-title', text: t('drawings.dialog.selected-title') }),
+      make('p', { class: 'bio-drawings-hint', text: t('drawings.dialog.selected-hint') }),
+      layerListNode,
+    )
+  }
+  const groupSection = make(
+    'section',
+    { class: 'bio-drawings-section' },
+    groupSectionChildren,
+  )
 
-  const viewSection = make('section', { class: 'bio-drawings-section' }, [
-    make('h4', { class: 'bio-drawings-section-title', text: t('drawings.dialog.view-title') }),
+  const viewSectionChildren = [
+    make('h4', { class: 'bio-drawings-section-title', text: t(mode.viewTitle) }),
     make('div', { class: 'bio-drawings-field' }, [
       make('span', { text: t('drawings.dialog.expression') }),
       expressionRow,
     ]),
     make('p', { class: 'bio-drawings-hint', text: t('drawings.dialog.expression-hint') }),
-    make('div', { class: 'bio-drawings-row' }, [
-      make('label', { class: 'bio-drawings-field' }, [
-        make('span', { text: t('drawings.dialog.azimuth') }),
-        azimuthInput,
+  ]
+  if (isThreeView) {
+    viewSectionChildren.push(
+      make('p', { class: 'bio-drawings-hint', text: t(mode.viewHint) }),
+    )
+  } else {
+    viewSectionChildren.push(
+      make('div', { class: 'bio-drawings-row' }, [
+        make('label', { class: 'bio-drawings-field' }, [
+          make('span', { text: t('drawings.dialog.azimuth') }),
+          azimuthInput,
+        ]),
+        make('label', { class: 'bio-drawings-field' }, [
+          make('span', { text: t('drawings.dialog.elevation') }),
+          elevationInput,
+        ]),
       ]),
+      make('div', { class: 'bio-drawings-inline' }, [recommendedButton, isometricButton]),
       make('label', { class: 'bio-drawings-field' }, [
-        make('span', { text: t('drawings.dialog.elevation') }),
-        elevationInput,
+        make('span', { text: t('drawings.dialog.spacing') }),
+        spacingInput,
       ]),
-    ]),
-    make('div', { class: 'bio-drawings-inline' }, [recommendedButton, isometricButton]),
-    make('label', { class: 'bio-drawings-field' }, [
-      make('span', { text: t('drawings.dialog.spacing') }),
-      spacingInput,
-    ]),
-    make('p', { class: 'bio-drawings-hint', text: t('drawings.dialog.view-hint') }),
-  ])
+      make('p', { class: 'bio-drawings-hint', text: t(mode.viewHint) }),
+    )
+  }
+  const viewSection = make(
+    'section',
+    { class: 'bio-drawings-section' },
+    viewSectionChildren,
+  )
 
   const sheetSection = make('section', { class: 'bio-drawings-section' }, [
     make('h4', { class: 'bio-drawings-section-title', text: t('drawings.dialog.sheet-title') }),
@@ -720,6 +790,17 @@ export function openSystemCompositionDialog(api, options = {}) {
   /* ─────────────────────────── 设置读写 ─────────────────────────── */
 
   function readSettingsInputs() {
+    if (isThreeView) {
+      return {
+        ok: true,
+        settings: normalizeThreeViewSettings({
+          expression: state.settings.expression,
+          pngDpi: state.settings.pngDpi,
+          title: titleInput.value,
+          drawingNo: numberInput.value,
+        }),
+      }
+    }
     const rawAzimuth = String(azimuthInput.value ?? '').trim()
     const rawElevation = String(elevationInput.value ?? '').trim()
     const rawSpacing = String(spacingInput.value ?? '').trim()
@@ -751,7 +832,7 @@ export function openSystemCompositionDialog(api, options = {}) {
 
   function persistSettings() {
     const read = readSettingsInputs()
-    if (read.ok) saveSettings(storage, read.settings)
+    if (read.ok) mode.saveSettings(storage, read.settings)
   }
 
   function inputChanged() {
@@ -799,16 +880,20 @@ export function openSystemCompositionDialog(api, options = {}) {
       return null
     }
     try {
-      const result = buildSystemComposition({
+      const result = mode.builder({
         document: snapshotDoc,
         groupOrder: snapshotOrder,
         expression: normalizeExpression(snapshotSettings.expression),
-        azimuth: snapshotSettings.azimuth,
-        elevation: snapshotSettings.elevation,
-        spacing: snapshotSettings.spacing,
         title: snapshotSettings.title,
         drawingNo: snapshotSettings.drawingNo,
         date: snapshotDate,
+        ...(isThreeView
+          ? {}
+          : {
+              azimuth: snapshotSettings.azimuth,
+              elevation: snapshotSettings.elevation,
+              spacing: snapshotSettings.spacing,
+            }),
       })
       if (closed) return null
       state.diagnostics = result.diagnostics ?? []
@@ -833,7 +918,7 @@ export function openSystemCompositionDialog(api, options = {}) {
         unchanged ? t('drawings.dialog.status.generated') : t('drawings.dialog.status.stale'),
       )
       setError('')
-      saveSettings(storage, snapshotSettings)
+      mode.saveSettings(storage, snapshotSettings)
       return result
     } catch (error) {
       if (closed) return null
@@ -860,17 +945,21 @@ export function openSystemCompositionDialog(api, options = {}) {
     const settingsValue = settingsSnapshot
     const parts = [
       state.document?.name ?? '',
-      settingsValue.title ?? DEFAULT_DRAWING_NAME,
-      settingsValue.drawingNo ?? DEFAULT_DRAWING_NO,
+      settingsValue.title ?? mode.defaultTitle,
+      settingsValue.drawingNo ?? mode.defaultDrawingNo,
       settingsValue.expression === EXPRESSION.outline ? 'outline' : 'centerline',
-      `az${formatAngle(settingsValue.azimuth)}`,
-      `el${formatAngle(settingsValue.elevation)}`,
     ]
+    if (!isThreeView) {
+      parts.push(`az${formatAngle(settingsValue.azimuth)}`, `el${formatAngle(settingsValue.elevation)}`)
+    }
     if (dpi !== undefined) parts.push(`${dpi}dpi`)
     parts.push(dateSnapshot)
     const rawStem = parts.filter((part) => String(part).trim() !== '').join('-')
     const ext = `.${extension}`
-    return sanitizeFileName(`${rawStem}${ext}`, `system-composition${ext}`)
+    return sanitizeFileName(
+      `${rawStem}${ext}`,
+      `${isThreeView ? 'three-view' : 'system-composition'}${ext}`,
+    )
   }
 
   async function deliver(blob, fileName) {
@@ -1069,4 +1158,10 @@ export function openSystemCompositionDialog(api, options = {}) {
   void loadDocument()
 
   return handle
+}
+
+/** 打开「结构三视图」对话框（与体系构成共用对话框实现）。 */
+export function openThreeViewDialog(api, options = {}) {
+  const source = options !== null && typeof options === 'object' ? options : {}
+  return openSystemCompositionDialog(api, { ...source, mode: 'threeView' })
 }

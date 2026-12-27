@@ -7,17 +7,22 @@
  * | 贡献 | 内容 |
  * |---|---|
  * | Ribbon 页签 | `drawings`「绘图」，`order: 94`（避开既有的 91/92/93/95 页签） |
- * | 命令 | `drawings.system-composition`「结构体系构成图…」 |
+ * | 命令 | `drawings.system-composition`「结构体系构成图…」、`drawings.three-view`「结构三视图…」 |
  *
- * 命令打开 `composition-dialog.js` 的对话框：每次打开只读当前结构项目
- * （`GET /api/struct/document.json`），在浏览器里生成 A3 图纸并下载 SVG/DXF/PNG。
- * 不注册服务端能力、不开路由、不写项目文档。
+ * 两个命令分别打开 `composition-dialog.js` 的体系构成 / 三视图对话框：每次
+ * 打开只读当前结构项目（`GET /api/struct/document.json`），在浏览器里生成
+ * A3 图纸并下载 SVG/DXF/PNG。不注册服务端能力、不开路由、不写项目文档。
  *
  * 本插件只装配到 struct profile；其它 profile 不加载它。宿主缺少功能区 API 时
  * 各给一次可读提示，不假装注册成功；对话框能力缺失时命令会提示无法打开。
  */
 
-import { COMPOSITION_DIALOG_ID, openSystemCompositionDialog } from './composition-dialog.js'
+import {
+  COMPOSITION_DIALOG_ID,
+  THREE_VIEW_DIALOG_ID,
+  openSystemCompositionDialog,
+  openThreeViewDialog,
+} from './composition-dialog.js'
 import { t } from './i18n.js'
 
 /** 插件 id（与 profile 清单一致）。 */
@@ -49,11 +54,16 @@ export const DRAWINGS_GROUPS = Object.freeze({
     id: 'drawings-composition',
     label: () => t('drawings.group.composition'),
   }),
+  threeView: Object.freeze({
+    id: 'drawings-three-view',
+    label: () => t('drawings.group.threeView'),
+  }),
 })
 
 /** 命令 id（验收/测试按它取按钮）。 */
 export const DRAWINGS_COMMAND_IDS = Object.freeze({
   systemComposition: 'drawings.system-composition',
+  threeView: 'drawings.three-view',
 })
 
 /** 调试/真机验收钩子的全局键（与 `__bioSite` / `__bioArchMass` 同一约定）。 */
@@ -72,6 +82,17 @@ export function createDrawingsCommands(api) {
       order: 10,
       size: 'small',
       run: () => openSystemCompositionDialog(api),
+    },
+    {
+      id: DRAWINGS_COMMAND_IDS.threeView,
+      tab: DRAWINGS_TAB_ID,
+      group: DRAWINGS_GROUPS.threeView.id,
+      groupLabel: DRAWINGS_GROUPS.threeView.label,
+      title: () => t('drawings.command.threeView.title'),
+      hint: t('drawings.command.threeView.hint'),
+      order: 20,
+      size: 'small',
+      run: () => openThreeViewDialog(api),
     },
   ]
 }
@@ -93,7 +114,7 @@ const plugin = {
       if (typeof dispose === 'function') disposers.push(dispose)
     } else {
       notify(
-        '宿主没有 api.registerRibbonTab（旧宿主）：「绘图」页签未注册；结构体系构成图命令仍可能被直接调用。',
+        '宿主没有 api.registerRibbonTab（旧宿主）：「绘图」页签未注册；结构制图命令仍可能被直接调用。',
         'warn',
       )
     }
@@ -105,7 +126,7 @@ const plugin = {
       }
     } else {
       notify(
-        '宿主没有 api.registerRibbonCommand（旧宿主）：「结构体系构成图…」命令未注册。',
+        '宿主没有 api.registerRibbonCommand（旧宿主）：结构制图命令未注册。',
         'warn',
       )
     }
@@ -119,6 +140,9 @@ const plugin = {
           commandId: DRAWINGS_COMMAND_IDS.systemComposition,
           dialogId: COMPOSITION_DIALOG_ID,
           open: () => openSystemCompositionDialog(api),
+          threeViewCommandId: DRAWINGS_COMMAND_IDS.threeView,
+          threeViewDialogId: THREE_VIEW_DIALOG_ID,
+          openThreeView: () => openThreeViewDialog(api),
         }
     if (win !== null && debugHandle !== null) win[DEBUG_KEY] = debugHandle
 

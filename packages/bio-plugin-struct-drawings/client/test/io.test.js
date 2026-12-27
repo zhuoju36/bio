@@ -4,11 +4,16 @@ import { test } from 'node:test'
 import { downloadBlob, sanitizeFileName } from '../download.js'
 import { normalizeDpi, pngPixelSize, svgToPngBlob } from '../png.js'
 import {
+  DEFAULT_THREE_VIEW_SETTINGS,
   DEFAULT_SETTINGS,
   SETTINGS_KEY,
+  THREE_VIEW_SETTINGS_KEY,
   loadSettings,
+  loadThreeViewSettings,
   normalizeSettings,
+  normalizeThreeViewSettings,
   saveSettings,
+  saveThreeViewSettings,
 } from '../settings.js'
 
 function memoryStorage(initial = {}) {
@@ -80,6 +85,64 @@ test('设置：默认值、保存/读取、非法值回退；绝不保存编组�
   assert.equal(loadSettings({ getItem() { throw new Error('privacy') } }).azimuth, 40)
   assert.equal(saveSettings(null, {}), false)
   assert.equal(saveSettings({ setItem() { throw new Error('quota') } }, {}), false)
+})
+
+test('三视图设置：默认值、非法值回退、独立 key 持久化且绝不保存编组', () => {
+  const fresh = loadThreeViewSettings(memoryStorage())
+  assert.deepEqual(fresh, DEFAULT_THREE_VIEW_SETTINGS)
+  assert.deepEqual(fresh, {
+    expression: 'centerline',
+    pngDpi: 200,
+    title: '结构三视图',
+    drawingNo: 'S-3V-01',
+  })
+
+  const storage = memoryStorage()
+  const saved = saveThreeViewSettings(storage, {
+    expression: 'outline',
+    pngDpi: 300,
+    title: ' 我的 三视图 ',
+    drawingNo: 'S-3V-88',
+    groupOrder: ['6011'],
+    azimuth: 12,
+  })
+  assert.equal(saved, true)
+  const stored = storage.getItem(THREE_VIEW_SETTINGS_KEY)
+  assert.ok(stored !== null)
+  assert.ok(!stored.includes('groupOrder'))
+  assert.ok(!stored.includes('6011'))
+  assert.ok(!stored.includes('azimuth'))
+  assert.equal(storage.getItem(SETTINGS_KEY), null)
+  assert.deepEqual(loadThreeViewSettings(storage), {
+    expression: 'outline',
+    pngDpi: 300,
+    title: '我的 三视图',
+    drawingNo: 'S-3V-88',
+  })
+
+  const fallback = normalizeThreeViewSettings({
+    expression: 'weird',
+    pngDpi: 999,
+    title: '   ',
+    drawingNo: '',
+  })
+  assert.equal(fallback.expression, 'centerline')
+  assert.equal(fallback.pngDpi, 200)
+  assert.equal(fallback.title, '结构三视图')
+  assert.equal(fallback.drawingNo, 'S-3V-01')
+  assert.equal(loadThreeViewSettings(null).title, '结构三视图')
+  assert.equal(
+    loadThreeViewSettings({ getItem() { throw new Error('privacy') } }).title,
+    '结构三视图',
+  )
+  assert.equal(saveThreeViewSettings(null, {}), false)
+  assert.equal(saveThreeViewSettings({ setItem() { throw new Error('quota') } }, {}), false)
+  assert.equal(normalizeThreeViewSettings({ title: 'x'.repeat(200) }).title.length, 80)
+
+  // 与体系构成设置分开存储：写入构成图设置不影响三视图设置。
+  assert.equal(saveSettings(storage, { title: '构成图' }), true)
+  assert.equal(loadThreeViewSettings(storage).title, '我的 三视图')
+  assert.equal(loadSettings(storage).title, '构成图')
 })
 
 test('文件名清理：去掉路径/非法字符并限制长度', () => {

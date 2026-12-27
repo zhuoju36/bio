@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { openSystemCompositionDialog } from '../composition-dialog.js'
+import { openSystemCompositionDialog, openThreeViewDialog } from '../composition-dialog.js'
+import { SETTINGS_KEY, THREE_VIEW_SETTINGS_KEY } from '../settings.js'
 import {
   collectElements,
   createStubDocument,
@@ -114,7 +115,9 @@ function createHarness(options = {}) {
     })
 
   const storage = options.storage ?? memoryStorage()
-  const handle = openSystemCompositionDialog(api, {
+  const openDialog =
+    options.mode === 'threeView' ? openThreeViewDialog : openSystemCompositionDialog
+  const handle = openDialog(api, {
     fetch: fetchImpl,
     storage,
     now: options.now ?? new Date(2026, 11, 25),
@@ -466,4 +469,144 @@ test('ADR-0079 A-04：空数值输入报错、关闭时释放样式引用计数�
 
   host.close()
   assert.equal(styleDisposed, 1)
+})
+
+test('三视图对话框：默认图名/图号、无视角与层间距控件，多选编组生成 2×2 预览', async () => {
+  const harness = createHarness({ mode: 'threeView' })
+  assert.ok(harness.handle)
+  assert.ok(await waitFor(() => findByData(harness.root, 'groupCheckbox', '6011').length === 1))
+
+  assert.equal(harness.opened[0].id, 'bio-struct-drawings.three-view')
+  assert.equal(harness.opened[0].title, '结构三视图')
+  assert.equal(inputsOf(harness.root, 'azimuth').length, 0)
+  assert.equal(inputsOf(harness.root, 'elevation').length, 0)
+  assert.equal(inputsOf(harness.root, 'spacing').length, 0)
+  assert.equal(findByData(harness.root, 'role', 'layer-list').length, 0)
+  assert.equal(inputsOf(harness.root, 'title')[0].value, '结构三视图')
+  assert.equal(inputsOf(harness.root, 'drawing-no')[0].value, 'S-3V-01')
+  assert.equal(inputsOf(harness.root, 'date')[0].value, '2026-12-25')
+  assert.match(harness.root.textContent, /视图与表达/)
+  assert.match(harness.root.textContent, /按 2×2 排列/)
+  assert.ok(!harness.root.textContent.includes('层序（自下而上）'))
+  assert.equal(inputsOf(harness.root, 'preview')[0].innerHTML, '')
+  assert.match(inputsOf(harness.root, 'preview')[0].textContent, /请选择编组/)
+
+  checkGroup(harness.root, '6011')
+  checkGroup(harness.root, '6012')
+  inputsOf(harness.root, 'generate')[0].click()
+  assert.ok(await waitFor(() => inputsOf(harness.root, 'summary')[0].hidden === false))
+
+  const summary = inputsOf(harness.root, 'summary')[0].textContent
+  assert.match(summary, /2 个编组/)
+  assert.match(summary, /5 根构件/)
+  assert.match(summary, /重叠去重 1 根/)
+  const preview = inputsOf(harness.root, 'preview')[0].innerHTML
+  assert.ok(preview.startsWith('<?xml'))
+  assert.ok(preview.includes('<svg'))
+  for (const label of ['主视图', '左视图', '俯视图', '轴测图']) {
+    assert.ok(preview.includes(label), `预览缺少 ${label}`)
+  }
+  assert.ok(preview.includes('结构三视图'))
+  assert.ok(preview.includes('中心线'))
+  assert.ok(!preview.includes('结构体系构成图'))
+  assert.ok(!preview.includes('方位角'))
+  assert.equal(inputsOf(harness.root, 'error')[0].hidden, true)
+})
+
+test('三视图对话框：文件名不含视角，设置独立持久化且不覆盖体系构成设置', async () => {
+  const storage = memoryStorage()
+  const harness = createHarness({ mode: 'threeView', storage })
+  await waitFor(() => findByData(harness.root, 'groupCheckbox', '6011').length === 1)
+
+  const title = inputsOf(harness.root, 'title')[0]
+  title.value = '自定义三视图'
+  title.dispatch('input')
+  const number = inputsOf(harness.root, 'drawing-no')[0]
+  number.value = 'S-3V-77'
+  number.dispatch('input')
+  inputsOf(harness.root, 'png-dpi')
+    .find((button) => button.dataset.value === '300')
+    .click()
+  checkGroup(harness.root, '6011')
+  checkGroup(harness.root, '6012')
+  inputsOf(harness.root, 'generate')[0].click()
+  assert.ok(await waitFor(() => inputsOf(harness.root, 'summary')[0].hidden === false))
+
+  inputsOf(harness.root, 'export-dxf')[0].click()
+  assert.ok(await waitFor(() => harness.downloads.length === 1))
+  inputsOf(harness.root, 'export-svg')[0].click()
+  assert.ok(await waitFor(() => harness.downloads.length === 2))
+  inputsOf(harness.root, 'export-png')[0].click()
+  assert.ok(await waitFor(() => harness.downloads.length === 3))
+
+  const [dxf, svg, png] = harness.downloads
+  const stem = '测试工程-自定义三视图-S-3V-77-centerline'
+  assert.equal(dxf.fileName, `${stem}-2026-12-25.dxf`)
+  assert.equal(svg.fileName, `${stem}-2026-12-25.svg`)
+  assert.equal(png.fileName, `${stem}-300dpi-2026-12-25.png`)
+  assert.ok(!/az\d|el\d/.test(dxf.fileName), '三视图文件名不应带方位角/俯角')
+  assert.ok((await dxf.blob.text()).includes('FRONT'))
+  assert.ok((await svg.blob.text()).includes('主视图'))
+  assert.equal(harness.pngCalls.length, 1)
+  assert.equal(harness.pngCalls[0].options.dpi, 300)
+
+  const savedThreeView = JSON.parse(storage.getItem(THREE_VIEW_SETTINGS_KEY))
+  assert.deepEqual(savedThreeView, {
+    expression: 'centerline',
+    pngDpi: 300,
+    title: '自定义三视图',
+    drawingNo: 'S-3V-77',
+  })
+  assert.equal(storage.getItem(SETTINGS_KEY), null)
+
+  // 重新打开三视图：恢复三视图参数，但编组选择仍每次清空。
+  const reopened = createHarness({ mode: 'threeView', storage })
+  await waitFor(() => findByData(reopened.root, 'groupCheckbox', '6011').length === 1)
+  assert.equal(inputsOf(reopened.root, 'title')[0].value, '自定义三视图')
+  assert.equal(inputsOf(reopened.root, 'drawing-no')[0].value, 'S-3V-77')
+  const activeDpi = inputsOf(reopened.root, 'png-dpi').find(
+    (button) => button.dataset.value === '300',
+  )
+  assert.ok(activeDpi.className.includes('is-active'))
+  const checkboxes = collectElements(
+    reopened.root,
+    (element) => element.tagName === 'INPUT' && element.type === 'checkbox',
+  )
+  assert.ok(checkboxes.every((checkbox) => checkbox.checked === false), '编组选择不能记忆')
+
+  // 体系构成仍读自己的默认值，写入也不会覆盖三视图设置。
+  const composition = createHarness({ storage })
+  await waitFor(() => findByData(composition.root, 'groupCheckbox', '6011').length === 1)
+  assert.equal(inputsOf(composition.root, 'title')[0].value, '结构体系构成图')
+  assert.equal(inputsOf(composition.root, 'drawing-no')[0].value, 'S-COMP-01')
+  const compositionTitle = inputsOf(composition.root, 'title')[0]
+  compositionTitle.value = '自定义体系图'
+  compositionTitle.dispatch('input')
+  assert.equal(JSON.parse(storage.getItem(SETTINGS_KEY)).title, '自定义体系图')
+  assert.equal(JSON.parse(storage.getItem(THREE_VIEW_SETTINGS_KEY)).title, '自定义三视图')
+})
+
+test('三视图对话框：无选择时报错，宿主无对话框时给出三视图专用提示', async () => {
+  const harness = createHarness({ mode: 'threeView' })
+  await waitFor(() => findByData(harness.root, 'groupCheckbox', '6011').length === 1)
+
+  inputsOf(harness.root, 'generate')[0].click()
+  assert.ok(await waitFor(() => inputsOf(harness.root, 'error')[0].hidden === false))
+  assert.match(inputsOf(harness.root, 'error')[0].textContent, /请至少选择一个编组/)
+  assert.equal(harness.downloads.length, 0)
+
+  const notifications = []
+  const result = openThreeViewDialog(
+    {
+      notify(message, kind) {
+        notifications.push({ message, kind })
+      },
+    },
+    { fetch: async () => jsonResponse(createFixtureDocument()), storage: memoryStorage() },
+  )
+  assert.equal(result, null)
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0].message, /无法打开结构三视图/)
+  assert.ok(!notifications[0].message.includes('体系构成图'))
+  assert.equal(notifications[0].kind, 'error')
 })

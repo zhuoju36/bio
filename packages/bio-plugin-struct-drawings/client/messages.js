@@ -14,11 +14,24 @@ export const drawingsMessages = {
     'drawings.command.title': '结构体系构成图…',
     'drawings.command.hint':
       '按显式编组分层轴测绘制结构体系构成图（中心线/真实截面外轮廓），导出 A3 SVG/DXF/PNG（只读当前项目，不写文档）',
+    'drawings.command.threeView.title': '结构三视图…',
+    'drawings.command.threeView.hint':
+      '选择显式编组，生成主视图、左视图、俯视图和轴测图，按 2×2 排列导出 A3 SVG/DXF/PNG（只读当前项目，不写文档）',
     'drawings.group.composition': '体系构成',
+    'drawings.group.threeView': '三视图',
     'drawings.empty.title': '暂无可用绘图命令',
     'drawings.empty.hint': '当前宿主没有功能区命令 API；结构制图命令可能不可用。',
 
     'drawings.dialog.title': '结构体系构成图',
+    'drawings.threeView.dialog.title': '结构三视图',
+    'drawings.threeView.preview-alt': '结构三视图预览',
+    'drawings.threeView.group-hint':
+      '默认不选；选择一个或多个显式编组，三视图与轴测图会显示它们的合并结果；重叠构件只绘制一次。',
+    'drawings.threeView.view-title': '视图与表达',
+    'drawings.threeView.view-hint':
+      '自动生成主视图、左视图、俯视图和轴测图，按 2×2 排列：主视图左上、左视图右上、俯视图左下、轴测图右下。',
+    'drawings.threeView.error.no-dialog':
+      '当前宿主没有对话框能力（openDialogShell / openDialog），无法打开结构三视图。',
     'drawings.dialog.group-section': '编组（仅显式编组）',
     'drawings.dialog.group-hint':
       '默认不选；按勾选顺序自下而上组成 A/B/C… 层序。重叠构件归属层序靠下的编组，不会重复绘制。',
@@ -104,11 +117,24 @@ export const drawingsMessages = {
     'drawings.command.title': 'Structural System Composition…',
     'drawings.command.hint':
       'Draw an exploded axonometric composition from explicit groups (centerlines or true section outlines) and export A3 SVG/DXF/PNG. Read-only; never writes the project.',
+    'drawings.command.threeView.title': 'Structural Three-View…',
+    'drawings.command.threeView.hint':
+      'Select explicit groups and generate front, left, top, and axonometric views in a 2×2 A3 layout; export SVG/DXF/PNG. Read-only; never writes the project.',
     'drawings.group.composition': 'Composition',
+    'drawings.group.threeView': 'Three-View',
     'drawings.empty.title': 'No drawing commands available',
     'drawings.empty.hint': 'This host has no ribbon command API; the composition command may be unavailable.',
 
     'drawings.dialog.title': 'Structural System Composition',
+    'drawings.threeView.dialog.title': 'Structural Three-View',
+    'drawings.threeView.preview-alt': 'Structural three-view preview',
+    'drawings.threeView.group-hint':
+      'Nothing is selected by default. Select one or more explicit groups; all views show their combined geometry, with shared members drawn once.',
+    'drawings.threeView.view-title': 'Views & expression',
+    'drawings.threeView.view-hint':
+      'Generates front, left, top, and axonometric views in a 2×2 grid: front top-left, left top-right, top bottom-left, and axonometric bottom-right.',
+    'drawings.threeView.error.no-dialog':
+      'This host has no dialog capability (openDialogShell / openDialog), so the structural three-view dialog cannot open.',
     'drawings.dialog.group-section': 'Groups (explicit only)',
     'drawings.dialog.group-hint':
       'Nothing is selected by default. The checked order becomes the bottom-to-top layer order A/B/C… Shared members belong to the lower group and are drawn once.',
