@@ -3,18 +3,21 @@
  *
  * 三段（都在自己的容器里）：
  *
- * 1. **输入条**（38px，外壳给高度）：输入框 + 发送/停止按钮；`/` 打开命令下拉（P265）；
+ * 1. **输入条**（38px，外壳给高度）：项目权限入口 + 输入框 + 发送/停止按钮；`/` 打开命令下拉（P265）；
  * 2. **会话抽屉**（展开时 340px，`position: fixed` 向上画在条上方）：对话；
  * 3. **计划面板**（仅计划模式）：只读计划、审批、退回、恢复。
  *
- * P273 起**不再有提案卡和确认弹层**：写工具由运行时自动应用（安全边界见
+ * P273 起**文档写不再有提案卡和确认弹层**：写工具由运行时自动应用（安全边界见
  * `document-policy.js`），界面不画逐个工具卡，只在轮末显示一句按对象类型
- * 统计的 diff 结果（`turn_summary`）。运行中只有"处理中…"状态。
+ * 统计的 diff 结果（`turn_summary`）。L2 项目操作仍按 ADR-0084 在对话里放
+ * “等待审批”卡片，逐次由用户允许一次或拒绝。
  *
  * 决策逻辑全在 `agent.js`——这里不判断"该调哪个工具"，也不编造结果。
  * 没有工具时（例如工具插件未装配）如实说"没有可调用的工具"，
  * 不给假按钮、不假装能算。
  */
+
+import { AI_PERMISSION_LEVELS } from '@building-in-one/bio-core'
 
 import { NO_TOOLS_TEXT } from './agent.js'
 import { formatContextUsage } from './context-budget.js'
@@ -57,6 +60,9 @@ const DONE_BADGE_HIDE_MS = 2400
  * 状态接口慢/挂住时按"未知"处理，让模型请求自己去失败并把错误显示出来。
  */
 const STATUS_PROBE_TIMEOUT_MS = 1500
+
+/** 权限级别的触发按钮图标；菜单项也复用同一组符号（与 DSH 的图标位对齐）。 */
+const PERMISSION_ICONS = { read: '○', edit: '✎', project: '⚙' }
 
 /** 状态探测超时的哨兵值（与任何真实 status 对象都不相等）。 */
 const STATUS_PROBE_TIMEOUT = Symbol('ai-status-probe-timeout')
@@ -201,6 +207,10 @@ function defaultGetSelection() {
  * @param options.openSettings `(sectionId?) => void`，打开平台设置页（AI 分区 id
  *   `plugin.bio-plugin-ai`）。没有这个能力时「去设置」按钮不画，改成在错误文案里
  *   写清路径——不给假按钮。
+ * @param options.permission 项目权限管理器（ADR-0084）：输入栏权限入口、设置分区
+ *   与运行时共用；没有时不画输入栏入口。
+ * @param options.createMenu 宿主共享菜单原语（`api.ui.Menu`）；与 `permission`
+ *   一起才构成可用的输入栏权限选择器。
  * @param options.transcribe `(wav, signal) => Promise<{text}>` 语音转写注入；
  *   默认 POST `/api/ai/transcribe`（由独立 ASR 插件/服务端提供）。
  * @param options.createVoiceCapture 浏览器录音控制器工厂（测试/旧宿主注入）；
@@ -236,10 +246,25 @@ export function createAssistantPanel(options = {}) {
     typeof options.readStatus === 'function' ? options.readStatus : readStatusDefault
   const openSettings =
     typeof options.openSettings === 'function' ? options.openSettings : null
+  /**
+   * 项目权限管理器（ADR-0084）：输入栏权限入口、设置页分区与运行时共用。
+   * `createMenu` 是宿主注入的共享菜单原语（`api.ui.Menu`）；旧宿主没有时不画
+   * 输入栏入口，避免放一个点不开的假控件。
+   */
+  const permissionManager =
+    options.permission !== null &&
+    typeof options.permission === 'object' &&
+    typeof options.permission.snapshot === 'function' &&
+    typeof options.permission.subscribe === 'function'
+      ? options.permission
+      : null
+  const createMenuOption = typeof options.createMenu === 'function' ? options.createMenu : null
   const getPermissionLevel =
-    typeof options.getPermissionLevel === 'function' ? options.getPermissionLevel : () => 'edit'
-  const confirmDialog =
-    typeof options.confirmDialog === 'function' ? options.confirmDialog : null
+    typeof options.getPermissionLevel === 'function'
+      ? options.getPermissionLevel
+      : permissionManager !== null && typeof permissionManager.getLevel === 'function'
+        ? () => permissionManager.getLevel()
+        : () => 'edit'
   /** 当前项目权限；未知值回退 L1（不是 L2）。 */
   const permissionLevelNow = () => {
     try {
@@ -249,9 +274,15 @@ export function createAssistantPanel(options = {}) {
       return 'edit'
     }
   }
+  /**
+   * 对话内审批卡的呈现入口：由 mount() 在 DOM 就绪后注入。它在用户点击
+   * “允许一次/拒绝”前一直返回 pending Promise；旧环境/未挂载时为 null，
+   * 此时 fail-closed（不执行）。
+   */
+  let presentApproval = null
   const confirmProjectOperation = async (request) => {
-    if (confirmDialog === null) return false
     if (permissionLevelNow() !== 'project') return false
+    if (typeof presentApproval !== 'function') return false
     let workspace = null
     try {
       workspace = getWorkspace()
@@ -280,30 +311,13 @@ export function createAssistantPanel(options = {}) {
     } catch {
       argsPreview = ''
     }
-    const parts = []
-    if (description !== '') parts.push(description)
-    if (argsPreview !== '' && argsPreview !== '{}') {
-      parts.push(t('ai.permission.confirm-args', { args: argsPreview }))
-    }
-    const detail = parts.length === 0 ? t('ai.permission.confirm-note') : parts.join('\n')
-    try {
-      return (
-        (await confirmDialog({
-          id: 'bio-ai.permission-confirm',
-          title: t('ai.permission.confirm-title'),
-          message: t('ai.permission.confirm-message', {
-            tool: typeof request?.name === 'string' ? request.name : '',
-            project,
-          }),
-          detail,
-          confirmLabel: t('ai.permission.confirm-allow'),
-          cancelLabel: t('ai.permission.confirm-deny'),
-          tone: request?.impact === 'irreversible' ? 'danger' : 'default',
-        })) === true
-      )
-    } catch {
-      return false
-    }
+    return presentApproval({
+      name: typeof request?.name === 'string' ? request.name : '',
+      project,
+      description,
+      argsPreview: argsPreview === '{}' ? '' : argsPreview,
+      impact: typeof request?.impact === 'string' ? request.impact : 'read',
+    })
   }
   const fetchImpl =
     typeof options.fetch === 'function'
@@ -400,6 +414,18 @@ export function createAssistantPanel(options = {}) {
       let disposed = false
       /** 有 turn 在跑（不是"输入框禁用"）：运行中输入走队列，按钮变"停止"。 */
       let busy = false
+      /**
+       * L2 项目操作的待审批请求（ADR-0084）。非 null 时输入框与权限选择器
+       * 暂时锁定；审批卡的用户动作、停止/卸载/权限降级都会把它清空。
+       */
+      let pendingApproval = null
+      /** 输入栏项目权限入口及其宿主菜单；旧宿主没有共享菜单能力时保持 null。 */
+      let permissionButton = null
+      let permissionIcon = null
+      let permissionLabel = null
+      let permissionChevron = null
+      let permissionMenu = null
+      let permissionUnsubscribe = null
       /** 语音输入状态：idle / requesting / recording / transcribing。 */
       let voiceState = 'idle'
       /** 语音会话代次：取消 / 重启后让旧的异步回调失效，避免状态被旧录音改写。 */
@@ -638,7 +664,36 @@ export function createAssistantPanel(options = {}) {
         }
         void send()
       })
-      form.append(inputSign, input, imageButton, voiceButton, sendButton, slashMenu)
+      /*
+       * 当前项目权限入口（ADR-0084 + DSH 体验）：图标 + 短标签 + 下拉，放在输入
+       * 条最左侧。旧宿主不提供共享菜单原语时整块不画，保持原有输入条 DOM。
+       * 菜单本体在下面 appendNotice 之后创建，那里才能使用 openDrawer / appendNotice。
+       */
+      if (permissionManager !== null && createMenuOption !== null) {
+        permissionButton = el('button', 'bio-ai-permission-btn')
+        permissionButton.type = 'button'
+        permissionButton.disabled = true
+        permissionButton.dataset['role'] = 'ai-permission'
+        permissionButton.setAttribute('aria-haspopup', 'menu')
+        permissionButton.setAttribute('aria-expanded', 'false')
+        permissionIcon = el('span', 'bio-ai-permission-icon', PERMISSION_ICONS.edit)
+        permissionIcon.setAttribute('aria-hidden', 'true')
+        permissionLabel = el('span', 'bio-ai-permission-label', t('ai.permission.chip-edit'))
+        permissionChevron = el('span', 'bio-ai-permission-chevron', '▾')
+        permissionChevron.setAttribute('aria-hidden', 'true')
+        permissionButton.append(permissionIcon, permissionLabel, permissionChevron)
+        form.append(
+          permissionButton,
+          inputSign,
+          input,
+          imageButton,
+          voiceButton,
+          sendButton,
+          slashMenu,
+        )
+      } else {
+        form.append(inputSign, input, imageButton, voiceButton, sendButton, slashMenu)
+      }
 
       /* ────────────────────── 3. 会话抽屉 ────────────────────── */
 
@@ -825,6 +880,9 @@ export function createAssistantPanel(options = {}) {
         } else if (runtime.planMode === true) {
           disabled = true
           title = t('ai.image.plan-mode')
+        } else if (pendingApproval !== null) {
+          disabled = true
+          title = t('ai.permission.approval-waiting')
         } else if (busy) {
           disabled = true
           title = t('ai.image.busy')
@@ -1558,6 +1616,9 @@ export function createAssistantPanel(options = {}) {
             typeof speechStatus?.reason === 'string' && speechStatus.reason !== ''
               ? speechStatus.reason
               : t('ai.voice.unavailable')
+        } else if (pendingApproval !== null) {
+          disabled = true
+          title = t('ai.permission.approval-waiting')
         } else if (busy) {
           disabled = true
           title = t('ai.voice.busy')
@@ -1577,8 +1638,8 @@ export function createAssistantPanel(options = {}) {
               ? 'bio-ai-voice-btn is-transcribing'
               : 'bio-ai-voice-btn'
         // AI 运行中发送按钮是「停止」，必须保持可用；只有语音占用输入条
-        // （录音 / 转写 / 请求麦克风）时才禁发。
-        sendButton.disabled = voiceState !== 'idle'
+        // （录音 / 转写 / 请求麦克风）或审批锁定且不在运行时才禁发。
+        sendButton.disabled = voiceState !== 'idle' || (pendingApproval !== null && !busy)
         refreshImageUi()
       }
 
@@ -1896,7 +1957,8 @@ export function createAssistantPanel(options = {}) {
         busy = value
         if (dockMode) dockContext.activity.setRunning('ai', value === true)
         notifyBadge()
-        input.disabled = false
+        // 审批等待期间输入框锁定；运行本身不锁输入（运行中输入走队列）。
+        input.disabled = pendingApproval !== null
         input.setAttribute('aria-busy', value ? 'true' : 'false')
         // 常驻按钮只切换文案/视觉/状态/aria，不再增删 DOM。
         sendButton.textContent = value ? t('ai.stop') : t('ai.send')
@@ -2151,6 +2213,334 @@ export function createAssistantPanel(options = {}) {
         appendChat(row)
         markUnread()
         return row
+      }
+
+      /* ────────────────────── 项目权限入口与 L2 审批卡 ────────────────────── */
+      //
+      // 交互形态参考 DSH：当前会话/项目的权限在输入栏选择；L2 的逐次确认
+      // 不再弹宿主模态框，而是在对话里放一张“等待审批”卡片。授权语义仍是
+      // BiO 自己的：没有“记住我的选择”，也没有默认 L2。
+
+      /** 菜单/触发按钮里显示的当前项目名；没有名字时退回项目 id。 */
+      const permissionProjectLabel = (state) => {
+        let workspace = null
+        try {
+          workspace = getWorkspace()
+        } catch {
+          workspace = null
+        }
+        const id = typeof state.projectId === 'string' && state.projectId !== '' ? state.projectId : null
+        if (
+          id !== null &&
+          workspace !== null &&
+          typeof workspace === 'object' &&
+          workspace.id === id &&
+          typeof workspace.name === 'string' &&
+          workspace.name.trim() !== ''
+        ) {
+          return workspace.name
+        }
+        return id ?? t('ai.permission.confirm-project-fallback')
+      }
+
+      /** 触发按钮的悬停/读屏说明：把不可设置的原因说清楚，不画假可点。 */
+      const permissionTriggerTitle = (state) => {
+        if (!state.loaded) {
+          return typeof state.error === 'string' && state.error !== ''
+            ? state.error
+            : t('ai.permission.loading')
+        }
+        if (state.saving) return t('ai.permission.saving')
+        if (!state.canSetLevel) {
+          if (typeof state.error === 'string' && state.error !== '') return state.error
+          return typeof state.reason === 'string' && state.reason !== ''
+            ? state.reason
+            : t('ai.permission.project-only')
+        }
+        if (typeof state.error === 'string' && state.error !== '') return state.error
+        return t('ai.permission.chip-title', {
+          level: t(`ai.permission.level-${state.level}`),
+          project: permissionProjectLabel(state),
+        })
+      }
+
+      /** 宿主菜单项：项目标题 + L0/L1/L2，带每级说明与勾选。 */
+      const permissionMenuItems = (state) => {
+        const locked = !state.loaded || !state.canSetLevel || state.saving || pendingApproval !== null
+        return [
+          {
+            type: 'header',
+            label: t('ai.permission.project-current', {
+              project: permissionProjectLabel(state),
+            }),
+          },
+          ...AI_PERMISSION_LEVELS.map((level) => {
+            const checked = state.level === level
+            return {
+              id: `ai-permission-${level}`,
+              type: 'checkbox',
+              icon: PERMISSION_ICONS[level] ?? '·',
+              label: t(`ai.permission.level-${level}`),
+              description: t(`ai.permission.level-${level}-hint`),
+              checked,
+              ...(checked ? { shortcut: '✓' } : {}),
+              disabled: locked,
+              onSelect: () => {
+                void choosePermission(level)
+              },
+            }
+          }),
+        ]
+      }
+
+      /** 把 manager 的当前状态画到输入栏触发按钮与菜单上。 */
+      const updatePermissionUi = (state) => {
+        if (disposed || permissionButton === null) return
+        if (permissionIcon !== null) {
+          permissionIcon.textContent = state.loaded
+            ? PERMISSION_ICONS[state.level] ?? '·'
+            : '…'
+        }
+        if (permissionLabel !== null) {
+          permissionLabel.textContent = state.loaded
+            ? t(`ai.permission.chip-${state.level}`)
+            : '…'
+        }
+        const disabled =
+          !state.loaded || !state.canSetLevel || state.saving || pendingApproval !== null
+        permissionButton.disabled = disabled
+        permissionButton.dataset['level'] = state.loaded ? state.level : ''
+        const title = permissionTriggerTitle(state)
+        permissionButton.title = title
+        permissionButton.setAttribute('aria-label', title)
+        if (permissionMenu !== null) {
+          if (disabled && permissionMenu.isOpen === true) permissionMenu.close()
+          permissionMenu.setItems(permissionMenuItems(state))
+          permissionButton.setAttribute(
+            'aria-expanded',
+            permissionMenu.isOpen === true ? 'true' : 'false',
+          )
+        }
+      }
+
+      const refreshPermissionUi = () => {
+        if (permissionManager === null || permissionButton === null) return
+        updatePermissionUi(permissionManager.snapshot())
+        if (
+          permissionMenu !== null &&
+          typeof permissionMenu.element?.setAttribute === 'function'
+        ) {
+          permissionMenu.element.setAttribute('aria-label', t('ai.permission.menu-aria'))
+        }
+      }
+
+      const choosePermission = async (level) => {
+        if (permissionManager === null) return
+        const state = permissionManager.snapshot()
+        if (
+          !state.loaded ||
+          !state.canSetLevel ||
+          state.saving ||
+          pendingApproval !== null ||
+          state.level === level
+        ) {
+          return
+        }
+        try {
+          await permissionManager.setLevel(level)
+        } catch (error) {
+          if (disposed) return
+          const message = error instanceof Error ? error.message : String(error)
+          openDrawer()
+          appendNotice(t('ai.permission.save-failed-detail', { error: message }), 'is-error')
+        }
+      }
+
+      /** 审批锁定改变后同步输入框、语音/图片入口与权限按钮。 */
+      const syncApprovalLock = () => {
+        if (disposed) return
+        input.disabled = pendingApproval !== null
+        refreshPermissionUi()
+        refreshVoiceUi()
+      }
+
+      /**
+       * 结束当前待审批请求。`notice` 为 false 用于停止/卸载/权限降级等
+       * 非用户选择路径，避免在不应说话的时候补一条“已允许/已拒绝”。
+       */
+      const resolvePendingApproval = (allow, options = {}) => {
+        if (pendingApproval === null) return
+        const current = pendingApproval
+        pendingApproval = null
+        current.allowButton.disabled = true
+        current.denyButton.disabled = true
+        current.card.remove()
+        if (options.notice !== false) {
+          appendNotice(
+            t(allow ? 'ai.permission.decision-allow' : 'ai.permission.decision-deny', {
+              tool: current.tool,
+            }),
+            allow ? 'is-plan' : 'is-warn',
+          )
+        }
+        if (!disposed) {
+          syncApprovalLock()
+          if (options.focus === true) input.focus?.()
+        }
+        current.resolve(allow === true)
+      }
+
+      /**
+       * 在对话里放一张等待审批卡片，并返回一个直到用户选择才 resolve 的
+       * Promise。卡片等待期间输入框锁定；按键 Enter 允许一次、Esc 拒绝。
+       */
+      presentApproval = (view) =>
+        new Promise((resolve) => {
+          if (disposed) {
+            resolve(false)
+            return
+          }
+          if (pendingApproval !== null) {
+            resolvePendingApproval(false, { notice: false, focus: false })
+          }
+          const tool =
+            typeof view?.name === 'string' && view.name !== '' ? view.name : '—'
+          const project =
+            typeof view?.project === 'string' && view.project !== ''
+              ? view.project
+              : t('ai.permission.confirm-project-fallback')
+          const card = el('div', 'bio-ai-approval')
+          card.dataset['role'] = 'ai-approval'
+          card.setAttribute('role', 'group')
+          card.setAttribute('aria-label', t('ai.permission.approval-aria'))
+          card.setAttribute('aria-live', 'polite')
+          card.setAttribute('tabindex', '-1')
+          const strip = el('div', 'bio-ai-approval-strip')
+          const dot = el('span', 'bio-ai-approval-dot')
+          dot.setAttribute('aria-hidden', 'true')
+          strip.append(
+            dot,
+            el('span', 'bio-ai-approval-waiting', t('ai.permission.approval-waiting')),
+          )
+          card.append(
+            strip,
+            el('div', 'bio-ai-approval-title', t('ai.permission.confirm-title')),
+            el(
+              'div',
+              'bio-ai-approval-message',
+              t('ai.permission.confirm-message', { tool, project }),
+            ),
+          )
+          const description = typeof view?.description === 'string' ? view.description.trim() : ''
+          if (description !== '') {
+            card.append(el('div', 'bio-ai-approval-description', description))
+          }
+          const argsPreview = typeof view?.argsPreview === 'string' ? view.argsPreview : ''
+          if (argsPreview !== '') {
+            card.append(
+              el(
+                'pre',
+                'bio-ai-approval-args',
+                t('ai.permission.confirm-args', { args: argsPreview }),
+              ),
+            )
+          }
+          if (view?.impact === 'irreversible') {
+            card.append(
+              el('div', 'bio-ai-approval-warning', t('ai.permission.approval-warning')),
+            )
+          }
+          const actions = el('div', 'bio-ai-approval-actions')
+          const denyButton = el('button', 'bio-ai-btn is-ghost', t('ai.permission.confirm-deny'))
+          denyButton.type = 'button'
+          denyButton.dataset['act'] = 'ai-permission-deny'
+          const allowButton = el('button', 'bio-ai-btn is-primary', t('ai.permission.confirm-allow'))
+          allowButton.type = 'button'
+          allowButton.dataset['act'] = 'ai-permission-allow'
+          actions.append(denyButton, allowButton)
+          card.append(
+            actions,
+            el('div', 'bio-ai-approval-note', t('ai.permission.confirm-note')),
+          )
+          denyButton.addEventListener('click', () => {
+            resolvePendingApproval(false, { focus: true })
+          })
+          allowButton.addEventListener('click', () => {
+            resolvePendingApproval(true, { focus: true })
+          })
+          card.addEventListener('keydown', (event) => {
+            if (event?.isComposing === true) return
+            const key = event?.key
+            if (key !== 'Escape' && key !== 'Enter') return
+            const target = event?.target
+            const tag = typeof target?.tagName === 'string' ? target.tagName.toUpperCase() : ''
+            const textControl =
+              tag === 'INPUT' ||
+              tag === 'TEXTAREA' ||
+              tag === 'SELECT' ||
+              target?.isContentEditable === true
+            if (textControl) return
+            // 焦点在按钮上时让回车走浏览器原生 click（拒绝按钮也保持自己的动作）。
+            if (key === 'Enter' && tag === 'BUTTON') return
+            event.preventDefault?.()
+            event.stopPropagation?.()
+            resolvePendingApproval(key === 'Enter', { focus: true })
+          })
+          appendChat(card)
+          openDrawer()
+          pendingApproval = { resolve, card, denyButton, allowButton, tool }
+          syncApprovalLock()
+          card.focus?.()
+        })
+
+      // 输入栏权限入口只有在“宿主共享菜单 + manager”都存在时才存在；审批卡
+      // 本身不依赖菜单，旧宿主 / 单测注入 getPermissionLevel 时也能工作。
+      if (permissionManager !== null && permissionButton !== null && createMenuOption !== null) {
+        try {
+          permissionMenu = createMenuOption({
+            doc,
+            anchor: permissionButton,
+            placement: 'top',
+            ariaLabel: t('ai.permission.menu-aria'),
+            className: 'bio-ai-permission-menu',
+            items: permissionMenuItems(permissionManager.snapshot()),
+            onClose: () => {
+              permissionButton?.setAttribute('aria-expanded', 'false')
+            },
+          })
+        } catch {
+          permissionMenu = null
+        }
+        if (permissionMenu === null) {
+          // 不能放一个点不开的假控件：菜单造不出来就撤回按钮。
+          permissionButton.remove()
+          permissionButton = null
+          permissionIcon = null
+          permissionLabel = null
+          permissionChevron = null
+        } else {
+          permissionButton.addEventListener('click', () => {
+            if (permissionButton === null || permissionMenu === null) return
+            if (permissionButton.disabled) return
+            if (slashOpen) closeSlashMenu()
+            permissionMenu.toggle()
+            permissionButton.setAttribute(
+              'aria-expanded',
+              permissionMenu.isOpen === true ? 'true' : 'false',
+            )
+          })
+        }
+      }
+      if (permissionManager !== null) {
+        permissionUnsubscribe = permissionManager.subscribe((state) => {
+          if (disposed) return
+          if (permissionButton !== null) updatePermissionUi(state)
+          // L2 只能在当前项目内使用：权限降级/切项目后，旧审批卡不能继续等待。
+          if (pendingApproval !== null && state.level !== 'project') {
+            resolvePendingApproval(false, { notice: false, focus: false })
+          }
+        })
+        refreshPermissionUi()
       }
 
       const appendRoleLine = (role, taskId) => {
@@ -2714,6 +3104,7 @@ export function createAssistantPanel(options = {}) {
             }
             break
           case 'turn_finished':
+            resolvePendingApproval(false, { notice: false, focus: false })
             setInputBusy(false)
             // 命令标签里的同一条摘要（P235 的契约：AI 改了什么、怎么撤销，
             // 在共享底栏里也能看到）。只写一句计数，不写工具流水。
@@ -2734,6 +3125,7 @@ export function createAssistantPanel(options = {}) {
             refreshContext()
             break
           case 'stopped':
+            resolvePendingApproval(false, { notice: false, focus: false })
             appendNotice(
               typeof progress.text === 'string' ? progress.text : '已停止。',
               'is-stopped',
@@ -2874,6 +3266,7 @@ export function createAssistantPanel(options = {}) {
             appendError(progress.error ?? '计划解析失败')
             break
           case 'error':
+            resolvePendingApproval(false, { notice: false, focus: false })
             // P354：保留服务端/供应商原文，只在后面补一句可操作提示（超时/限流/鉴权）。
             appendError(describeChatError(progress.message ?? 'AI 出错'))
             break
@@ -2979,6 +3372,8 @@ export function createAssistantPanel(options = {}) {
 
       const send = async () => {
         if (voiceState !== 'idle') return
+        // 审批卡等待期间不允许发起新消息；用户只能拒绝/允许或停止当前 turn。
+        if (pendingApproval !== null) return
         if (projectSwitching) {
           appendNotice('正在切换工作区，请稍候再发送。', 'is-warn')
           return
@@ -3659,6 +4054,14 @@ export function createAssistantPanel(options = {}) {
           slashEscGuard = false
           return
         }
+        // 权限菜单打开时 Esc 只关菜单，不能顺带停掉正在运行的 turn。
+        if (event?.key === 'Escape' && permissionMenu?.isOpen === true) {
+          event.preventDefault?.()
+          event.stopPropagation?.()
+          permissionMenu.close()
+          permissionButton?.setAttribute('aria-expanded', 'false')
+          return
+        }
         if (event?.key === 'Escape' && !isHidden(imagePreview)) {
           event.preventDefault?.()
           event.stopPropagation?.()
@@ -3675,7 +4078,13 @@ export function createAssistantPanel(options = {}) {
         // `/` → 聚焦输入（焦点已经在输入框里时让 `/` 正常输入）。
         // dock 模式下只在 AI 标签激活时抢：命令标签的 Ctrl+L / 普通字符
         // 属于命令栏，AI 不能从另一个标签把焦点夺走。
-        if (key === '/' && !modifier && !inField && (!dockMode || dockContext.isActive())) {
+        if (
+          key === '/' &&
+          !modifier &&
+          !inField &&
+          pendingApproval === null &&
+          (!dockMode || dockContext.isActive())
+        ) {
           event.preventDefault?.()
           focusInput()
           return
@@ -4035,6 +4444,7 @@ export function createAssistantPanel(options = {}) {
         if (disposed) return
         input.placeholder = t('ai.input-placeholder')
         input.setAttribute('aria-label', t('ai.input-aria'))
+        refreshPermissionUi()
         refreshVoiceUi()
         refreshImageUi()
         renderPendingImages()
@@ -4052,6 +4462,30 @@ export function createAssistantPanel(options = {}) {
           runtime.dispose()
         } catch {
           // 运行时可能还没初始化完
+        }
+        // 卸载时静默结束待审批：正在等待用户决定的 L2 调用不能留下悬空 Promise。
+        if (pendingApproval !== null) {
+          const current = pendingApproval
+          pendingApproval = null
+          current.card.remove()
+          current.resolve(false)
+        }
+        presentApproval = null
+        if (permissionUnsubscribe !== null) {
+          try {
+            permissionUnsubscribe()
+          } catch {
+            // 权限订阅注销失败不阻断面板卸载
+          }
+          permissionUnsubscribe = null
+        }
+        if (permissionMenu !== null) {
+          try {
+            permissionMenu.destroy()
+          } catch {
+            // 宿主的共享菜单可能已经随外壳销毁
+          }
+          permissionMenu = null
         }
         rulesClient.dispose()
         try {

@@ -14,7 +14,7 @@
  * |---|---|
  * | `read` | 直接执行，结果回给模型 |
  * | `write`（只限 `cad.*` / `struct.*` 文档层、可 undo） | **直接执行**，每条写必须让文档 store 多一条 undo |
- * | `project`（L2：当前项目文件、导入导出/保存、求解） | **先由宿主确认弹窗得到用户允许**，再执行；不进入写计数/undo 对账 |
+ * | `project`（L2：当前项目文件、导入导出/保存、求解） | **先在对话审批卡得到用户允许**，再执行；不进入写计数/undo 对账 |
  * | `reject`（L0/L1 的项目操作、打开/新建项目、删除文档、会话态/`run_script`） | **不执行**，可操作错误回给模型 |
  *
  * 为什么不再提案：需求要求“用户消息发送后自动落地”。人工确认卡被拿掉之后，
@@ -785,7 +785,7 @@ export function createAgent(options) {
    * 执行一次 L2 项目操作：**先问用户，再执行**。
    *
    * 与文档写的区别：
-   *  - 确认来自宿主 `confirmProjectOperation`（真实弹窗），不是模型参数；
+   *  - 确认来自宿主 `confirmProjectOperation`（对话内审批卡），不是模型参数；
    *  - 用户的确认只覆盖这一次调用；确认后若权限已降级（例如刚切回 L1）也不执行；
    *  - 不进入 `writesApplied`、不参与 undo 对账——这些操作写的是项目文件 /
    *    求解，不是文档 store 的一条撤销；
@@ -826,7 +826,7 @@ export function createAgent(options) {
     }
     if (confirmProjectOperation === null) {
       return rejected(
-        `需要用户确认，但当前宿主没有提供确认对话框；这次操作没有执行。${AI_PROJECT_CONFIRMATION_REQUIRED_REASON}`,
+        `需要用户确认，但当前宿主没有提供审批界面；这次操作没有执行。${AI_PROJECT_CONFIRMATION_REQUIRED_REASON}`,
       )
     }
     let confirmed
@@ -846,7 +846,7 @@ export function createAgent(options) {
     if (confirmed !== true) {
       return rejected('用户拒绝了这次项目操作，没有执行。')
     }
-    // 弹窗期间用户可能把项目权限降回 L1/L0，或切到了另一个项目。
+    // 审批期间用户可能把项目权限降回 L1/L0，或切到了另一个项目。
     if (permissionLevelNow() !== 'project') {
       return rejected('项目权限已变化，这次操作没有执行。')
     }

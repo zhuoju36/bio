@@ -140,12 +140,17 @@ export const aiMessages = {
     'ai.permission.level-read': 'L0 只读',
     'ai.permission.level-edit': 'L1 安全编辑（默认）',
     'ai.permission.level-project': 'L2 项目受控',
+    'ai.permission.chip-read': '只读',
+    'ai.permission.chip-edit': '安全编辑',
+    'ai.permission.chip-project': '项目受控',
+    'ai.permission.chip-title': '项目权限：{level} · 项目：{project}',
+    'ai.permission.menu-aria': '选择当前项目的 AI 权限',
     'ai.permission.level-read-hint':
       '只读当前文档、结果与选择；不写文档、不操作项目文件、不发起求解。',
     'ai.permission.level-edit-hint':
       '可撤销的文档编辑自动应用；不读写项目文件、不保存、不发起求解。',
     'ai.permission.level-project-hint':
-      '项目文件、导入导出/保存与求解每次执行前都会弹出确认；不开放跨项目、shell、网络或 L3。',
+      '项目文件、导入导出/保存与求解每次执行前都会在对话里请你审批；不开放跨项目、shell、网络或 L3。',
     'ai.permission.project-current': '当前项目：{project}',
     'ai.permission.no-project':
       '当前没有打开的磁盘项目。打开项目后可在这里设置 AI 权限；AI 保持默认 L1 安全编辑。',
@@ -173,8 +178,13 @@ export const aiMessages = {
     'ai.permission.confirm-project-fallback': '当前项目',
     'ai.permission.confirm-args': '参数：{args}',
     'ai.permission.confirm-note': '需要逐次确认；允许后只执行这一次，拒绝则不执行。',
-    'ai.permission.confirm-allow': '允许本次',
+    'ai.permission.confirm-allow': '允许一次',
     'ai.permission.confirm-deny': '拒绝',
+    'ai.permission.approval-waiting': '等待审批',
+    'ai.permission.approval-aria': '项目操作审批',
+    'ai.permission.approval-warning': '此操作会写盘或覆盖文件，不能撤销。',
+    'ai.permission.decision-allow': '已允许本次项目操作：{tool}',
+    'ai.permission.decision-deny': '已拒绝本次项目操作：{tool}',
   },
   'en-US': {
     'ai.input-placeholder': 'Describe it in natural language…', // needs-review
@@ -303,12 +313,17 @@ export const aiMessages = {
     'ai.permission.level-read': 'L0 Read-only', // needs-review
     'ai.permission.level-edit': 'L1 Safe edit (default)', // needs-review
     'ai.permission.level-project': 'L2 Project-controlled', // needs-review
+    'ai.permission.chip-read': 'Read only', // needs-review
+    'ai.permission.chip-edit': 'Safe edit', // needs-review
+    'ai.permission.chip-project': 'Project controlled', // needs-review
+    'ai.permission.chip-title': 'Project permission: {level} · project: {project}', // needs-review
+    'ai.permission.menu-aria': 'Choose AI permission for the current project', // needs-review
     'ai.permission.level-read-hint':
       'Read the current document, results and selection only; no document writes, project files or solving.', // needs-review
     'ai.permission.level-edit-hint':
       'Undoable document edits apply automatically; no project file access, saves or solving.', // needs-review
     'ai.permission.level-project-hint':
-      'Project files, import/export/save and solving ask for confirmation every time; no cross-project, shell, network or L3.', // needs-review
+      'Project files, import/export/save and solving ask for your approval in the conversation every time; no cross-project, shell, network or L3.', // needs-review
     'ai.permission.project-current': 'Current project: {project}', // needs-review
     'ai.permission.no-project':
       'No disk project is open. Open a project to configure AI permissions here; the AI stays at the default L1 safe edit.', // needs-review
@@ -339,8 +354,13 @@ export const aiMessages = {
     'ai.permission.confirm-args': 'Arguments: {args}', // needs-review
     'ai.permission.confirm-note':
       'Confirmation is required every time; allowing runs only this call, denying runs nothing.', // needs-review
-    'ai.permission.confirm-allow': 'Allow this time', // needs-review
+    'ai.permission.confirm-allow': 'Allow once', // needs-review
     'ai.permission.confirm-deny': 'Deny', // needs-review
+    'ai.permission.approval-waiting': 'Waiting for approval', // needs-review
+    'ai.permission.approval-aria': 'Project operation approval', // needs-review
+    'ai.permission.approval-warning': 'This operation writes to disk or overwrites files and cannot be undone.', // needs-review
+    'ai.permission.decision-allow': 'Allowed this project operation: {tool}', // needs-review
+    'ai.permission.decision-deny': 'Denied this project operation: {tool}', // needs-review
   },
 }
 

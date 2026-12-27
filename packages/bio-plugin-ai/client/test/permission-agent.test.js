@@ -160,7 +160,7 @@ test('L2：确认入口缺失时 fail-closed，不执行', async () => {
   await agent.run('列出文件', { onEvent: (event) => events.push(event) })
   assert.equal(tools.calls.length, 0)
   const rejected = events.find((event) => event.type === 'tool' && event.rejected === true)
-  assert.match(rejected.message, /没有提供确认对话框/)
+  assert.match(rejected.message, /没有提供审批界面/)
 })
 
 test('L2：确认后权限降级为 L1 时不执行', async () => {

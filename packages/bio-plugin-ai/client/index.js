@@ -124,16 +124,16 @@ export default {
       resolveSource: () => resolveContextSource(api),
       getWorkspace: readActiveWorkspace,
       getTools: () => mergedTools,
-      getPermissionLevel: () => permission.getLevel(),
-      confirmDialog: (() => {
+      // ADR-0084：同一份项目权限状态同时供输入栏入口、设置分区与运行时使用。
+      permission,
+      createMenu: (() => {
         try {
-          return typeof api?.ui?.confirm === 'function'
-            ? (dialogOptions) => api.ui.confirm(dialogOptions)
-            : null
+          return typeof api?.ui?.Menu === 'function' ? api.ui.Menu : null
         } catch {
           return null
         }
       })(),
+      getPermissionLevel: () => permission.getLevel(),
       readKernelStatus,
       // 当前选择：优先统一选择服务 `bio.selection.v1`（2D/3D/结构各自发布），
       // 旧宿主没有 `api.services` 时 reader 自动退回全局 `__structSelection`，

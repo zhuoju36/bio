@@ -184,6 +184,63 @@ export const ASSISTANT_STYLES = `
   cursor: progress;
 }
 
+/*
+ * 项目权限入口（ADR-0084 + DSH 体验）：输入条最左，图标 + 短标签 + 下拉。
+ * 高度与输入框/发送按钮同为 28px；菜单本体由宿主共享菜单原语画在 body，
+ * 这里只约束宽度，菜单项里的说明会换行显示。
+ */
+.bio-ai-form .bio-ai-permission-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  max-width: 170px;
+  height: var(--bio-control-ui);
+  padding: 0 6px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-muted);
+  cursor: pointer;
+  font: var(--bio-font-ui) / 1 inherit;
+  white-space: nowrap;
+}
+.bio-ai-form .bio-ai-permission-btn:hover:not(:disabled),
+.bio-ai-form .bio-ai-permission-btn[aria-expanded='true'] {
+  border-color: var(--bio-accent-border);
+  color: var(--bio-text);
+}
+.bio-ai-form .bio-ai-permission-btn:focus-visible {
+  outline: none;
+  border-color: var(--bio-accent-border);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
+}
+.bio-ai-form .bio-ai-permission-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.bio-ai-permission-icon,
+.bio-ai-permission-chevron {
+  flex: none;
+}
+.bio-ai-permission-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bio-ai-permission-chevron {
+  color: var(--bio-muted);
+  font-size: 0.85em;
+}
+.bio-ai-form .bio-ai-permission-btn[aria-expanded='true'] .bio-ai-permission-chevron {
+  transform: rotate(180deg);
+}
+.bio-ai-permission-menu {
+  min-width: 260px;
+  max-width: 340px;
+}
+
 /* ── 斜杠命令下拉（P265） ───────────────────────────────────────
  *
  * 首字符 / 打开，继续输入过滤；↑↓ 高亮、Enter 执行、Esc 关闭。
@@ -1178,6 +1235,70 @@ export const ASSISTANT_STYLES = `
 .bio-ai-notice.is-plan {
   border-left-color: var(--bio-accent);
   color: var(--bio-accent-text);
+}
+
+/*
+ * L2 对话内审批卡（ADR-0084）：等待态由“等待审批”条 + 说明 + 参数 +
+ * 拒绝/允许一次组成。这里不画通用模态框，审批留在对话上下文里；颜色全部
+ * 走外壳 token，深色/浅色跟随主题。
+ */
+.bio-ai-approval {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  padding: 8px 10px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  font: var(--bio-font-ui) / 1.5 inherit;
+}
+.bio-ai-approval:focus-visible {
+  outline: 2px solid var(--bio-accent-border);
+  outline-offset: 1px;
+}
+.bio-ai-approval-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bio-ai-approval-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bio-warn);
+}
+.bio-ai-approval-waiting,
+.bio-ai-approval-warning {
+  color: var(--bio-warn);
+}
+.bio-ai-approval-title {
+  font-weight: 600;
+}
+.bio-ai-approval-message {
+  color: var(--bio-text);
+}
+.bio-ai-approval-description,
+.bio-ai-approval-note {
+  color: var(--bio-muted);
+}
+.bio-ai-approval-args {
+  margin: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: var(--bio-font-ui) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bio-ai-approval-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .bio-ai-role-line,
