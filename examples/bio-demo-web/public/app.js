@@ -662,13 +662,6 @@ function createFileIOApi() {
     anchor.href = href
     anchor.download = typeof name === 'string' && name !== '' ? name : 'export.bin'
     anchor.className = 'bio-file-io-download'
-    doc.body.append(anchor)
-    anchor.click()
-    try {
-      anchor.remove?.()
-    } catch {
-      // 摘不掉不影响已触发的下载。
-    }
     const revoke = () => {
       try {
         urlApi.revokeObjectURL?.(href)
@@ -676,8 +669,18 @@ function createFileIOApi() {
         // 泄漏一个 blob URL 不影响已触发的下载。
       }
     }
-    if (typeof globalThis.setTimeout === 'function') globalThis.setTimeout(revoke, 1000)
-    else revoke()
+    try {
+      doc.body.append(anchor)
+      anchor.click()
+    } finally {
+      try {
+        anchor.remove?.()
+      } catch {
+        // 摘不掉不影响已触发的下载。
+      }
+      if (typeof globalThis.setTimeout === 'function') globalThis.setTimeout(revoke, 1000)
+      else revoke()
+    }
   }
 
   /**

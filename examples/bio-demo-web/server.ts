@@ -8,7 +8,7 @@
  *  3. 前端只负责画和点，不做任何结构计算。
  */
 import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from 'node:path'
@@ -488,13 +488,19 @@ import {
 import {
   base64JsonBodyLimit,
   checkLocalFilePath,
+  checkLocalWritePath,
+  readFileSource,
   resolveFileCapabilities,
   resolveFileSink,
   resolveFileSinkQuery,
   resolveFileSourceRequest,
 } from './src/file-source.ts'
-import type { FileSink, FileSourceError } from './src/file-source.ts'
-import { persistUploadedIfc } from './src/bim-upload.ts'
+import type { FileCapabilities, FileSink, FileSourceError } from './src/file-source.ts'
+import {
+  IFC_UPLOAD_DIR,
+  cleanupStaleIfcUploadTemps,
+  persistUploadedIfc,
+} from './src/bim-upload.ts'
 import { respondExportWithSink } from './src/export-target.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { structDefinitionTools } from './src/struct-tools-definitions.ts'
@@ -562,6 +568,8 @@ const fileIoBaseCapabilities = resolveFileCapabilities(process.env, {
   warn: (message) => console.warn(`[bio-demo] 文件 IO：${message}`),
 })
 let fileIoCapabilities = fileIoBaseCapabilities
+// 启动时异步清理异常退出残留的 IFC 上传临时文件（ADR-0083 P1-5）。
+void cleanupStaleIfcUploadTemps(DATA_DIR)
 console.log(
   `[bio-demo] 文件 IO：upload=on，localFiles=${fileIoCapabilities.localFiles}` +
     `，roots=${fileIoCapabilities.roots.length} 个` +
@@ -8430,8 +8438,15 @@ async function handleRequest(
     const pluginHttpRoute = host.bio.http.match(url.pathname)
     if (pluginHttpRoute !== undefined) {
       let body: unknown
+      // `/api/ifc/*` 允许上传 maxUploadBytes 的 Base64 JSON，对齐上限避免 192–200 MiB 被误报 413（ADR-0083 P1-4）。
+      const effectiveMaxBodyBytes = url.pathname.startsWith('/api/ifc')
+        ? Math.max(
+            pluginHttpRoute.maxBodyBytes ?? 0,
+            base64JsonBodyLimit(fileIoCapabilities.maxUploadBytes),
+          )
+        : pluginHttpRoute.maxBodyBytes
       if (request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH') {
-        const text = await readBody(request, pluginHttpRoute.maxBodyBytes)
+        const text = await readBody(request, effectiveMaxBodyBytes)
         if (text.trim() !== '') {
           try {
             body = JSON.parse(text)
@@ -8449,71 +8464,214 @@ async function handleRequest(
         }
       }
 
-      // ── 统一文件 IO：BIM 打开 / IFC 导入的 `{source}` 折叠（M4）──────────
-      //
-      // 这两个端点是插件自注册路由，此前请求体只认 `{path}`（本机路径），
-      // Web 部署在浏览器里选不到文件。宿主在 IO 边界把 `{source}` 解析成字节：
-      //  - `/api/bim/project/open`：上传来源把文本直接交给插件（不落临时文件，
-      //    也避免把上传内容伪装成本机路径写回）；路径来源交真实路径。
-      //  - `/api/ifc/links`：上传来源内容寻址落到 `DATA_DIR/ifc-uploads/`，再以
-      //    真实路径进插件（链接会话、缓存与探测都以磁盘文件为准）；路径来源
-      //    仍走原来的真实路径。
-      // 旧客户端的 `{path}` 载荷不经过这里，行为逐字不变。
+      const workspaceRoot = workspaceRoots.defaultRoot()?.path
+      const ifcUploadsDir = resolve(DATA_DIR, IFC_UPLOAD_DIR)
+      const allowedReadRoots = fileIoCapabilities.localFiles
+        ? [...fileIoCapabilities.roots, ifcUploadsDir]
+        : [ifcUploadsDir]
+      const ifcReadCapabilities: FileCapabilities = {
+        ...fileIoCapabilities,
+        localFiles: true,
+        roots: allowedReadRoots,
+      }
+      const IFC_MAX_LOCAL_FILE_BYTES = Math.max(
+        fileIoCapabilities.maxUploadBytes,
+        512 * 1024 * 1024,
+      )
+      const resolveRelativeCandidate = (rawPath: unknown): unknown => {
+        if (typeof rawPath !== 'string') return rawPath
+        const trimmed = rawPath.trim()
+        if (trimmed === '' || isAbsolute(trimmed) || trimmed.includes('\u0000')) return trimmed
+        if (trimmed.split(/[\\/]+/u).includes('..')) return trimmed
+        return workspaceRoot !== undefined ? resolve(workspaceRoot, trimmed) : trimmed
+      }
+      const mapLegacyIfcReadError = (check: {
+        readonly status: number
+        readonly code: string
+        readonly message: string
+      }) => {
+        if (!fileIoCapabilities.localFiles && check.code === 'file-path-outside-roots') {
+          return {
+            status: 403,
+            body: {
+              ok: false,
+              error: {
+                code: 'local-files-unavailable',
+                message: '当前部署禁止直接读取服务器本机路径（localFiles=false）；请通过浏览器上传文件。',
+              },
+            },
+          }
+        }
+        return { status: check.status, body: { ok: false, error: { code: check.code, message: check.message } } }
+      }
+
+      // ── 统一文件 IO 与路径安全收口（ADR-0083 P0-4 / P1-4 / P1-5）──────────
+      // 所有接收路径的 BIM/IFC 路由（包括旧 `{path}` 与 `{source}`）一律经 `fileIoCapabilities`
+      // 校验；本机 IFC 链接走 stat-only 校验不再全量读入主线程内存；上传落盘在路由校验/解析失败时回收。
+      let newlyPersistedIfcPath: string | null = null
       if (
         request.method === 'POST' &&
-        hasFileSource(body) &&
-        (url.pathname === '/api/bim/project/open' || url.pathname === '/api/ifc/links')
+        body !== null &&
+        typeof body === 'object' &&
+        !Array.isArray(body)
       ) {
-        const resolved = await resolveFileSourceRequest(body, {
-          capabilities: fileIoCapabilities,
-          maxBytes: fileIoCapabilities.maxUploadBytes,
-        })
-        if (resolved.ok !== true) {
-          const frame = fileSourceFailure(resolved.error)
-          json(response, frame.status, frame.body)
-          return
-        }
-        const rest: Record<string, unknown> = { ...body }
-        delete rest['source']
+        const record = body as Record<string, unknown>
         if (url.pathname === '/api/bim/project/open') {
-          body =
-            resolved.path === undefined
-              ? { ...rest, text: Buffer.from(resolved.bytes).toString('utf8'), name: resolved.name }
-              : { ...rest, path: resolved.path, name: resolved.name }
-        } else {
-          let persistedPath: string
-          let defaultDisplayName: string
-          if (resolved.path !== undefined) {
-            persistedPath = resolved.path
-            defaultDisplayName = resolved.name
-          } else {
-            const persisted = await persistUploadedIfc({
-              dataDir: DATA_DIR,
-              name: resolved.name,
-              bytes: resolved.bytes,
+          if (hasFileSource(record)) {
+            const read = await readFileSource(record['source'], {
+              capabilities: fileIoCapabilities,
+              maxBytes: fileIoCapabilities.maxUploadBytes,
             })
-            persistedPath = persisted.path
-            defaultDisplayName = persisted.name
+            if (read.ok !== true) {
+              const frame = fileSourceFailure(read.error)
+              json(response, frame.status, frame.body)
+              return
+            }
+            const rest: Record<string, unknown> = { ...record }
+            delete rest['source']
+            body =
+              read.path === undefined
+                ? { ...rest, text: Buffer.from(read.bytes).toString('utf8'), name: read.name }
+                : { ...rest, path: read.path, name: read.name }
+          } else if ((body as Record<string, unknown>)['path'] !== undefined) {
+            const legacyBody = body as Record<string, unknown>
+            const checked = await checkLocalFilePath(resolveRelativeCandidate(legacyBody['path']), {
+              capabilities: fileIoCapabilities,
+              maxBytes: fileIoCapabilities.maxUploadBytes,
+            })
+            if (checked.valid !== true) {
+              json(response, checked.status, {
+                ok: false,
+                error: { code: checked.code, message: checked.message },
+              })
+              return
+            }
+            body = { ...legacyBody, path: checked.realPath }
           }
-          const requestedName = rest['displayName']
-          const displayName = typeof requestedName === 'string' ? requestedName.trim() : ''
-          body = {
-            ...rest,
-            path: persistedPath,
-            // 上传文件的落盘名带内容哈希；用户没填显示名时用原始文件名。
-            ...(displayName === '' ? { displayName: defaultDisplayName } : {}),
+        } else if (url.pathname === '/api/bim/project/save' && record['path'] !== undefined) {
+          const checked = await checkLocalWritePath(resolveRelativeCandidate(record['path']), {
+            capabilities: fileIoCapabilities,
+          })
+          if (checked.ok !== true) {
+            const frame = fileSourceFailure(checked.error)
+            json(response, frame.status, frame.body)
+            return
           }
+          body = { ...record, path: checked.realPath }
+        } else if (url.pathname === '/api/ifc/links') {
+          if (hasFileSource(record)) {
+            const rawSource = record['source']
+            const isPathSource =
+              rawSource !== null &&
+              typeof rawSource === 'object' &&
+              !Array.isArray(rawSource) &&
+              (rawSource as Record<string, unknown>)['kind'] === 'path'
+            const rest: Record<string, unknown> = { ...record }
+            delete rest['source']
+            let persistedPath: string
+            let defaultDisplayName: string
+            if (isPathSource) {
+              const srcObj = rawSource as Record<string, unknown>
+              // 本机路径来源只做 realpath/stat 校验，不把数百 MiB IFC 读入主线程并重编码 Base64（ADR-0083 P1-4）。
+              const checked = await checkLocalFilePath(resolveRelativeCandidate(srcObj['path']), {
+                capabilities: ifcReadCapabilities,
+                maxBytes: IFC_MAX_LOCAL_FILE_BYTES,
+              })
+              if (checked.valid !== true) {
+                const frame = mapLegacyIfcReadError(checked)
+                json(response, frame.status, frame.body)
+                return
+              }
+              persistedPath = checked.realPath
+              const rawName = srcObj['name']
+              defaultDisplayName =
+                typeof rawName === 'string' && rawName.trim() !== ''
+                  ? rawName.trim()
+                  : checked.name
+            } else {
+              const read = await readFileSource(rawSource, {
+                capabilities: fileIoCapabilities,
+                maxBytes: fileIoCapabilities.maxUploadBytes,
+              })
+              if (read.ok !== true) {
+                const frame = fileSourceFailure(read.error)
+                json(response, frame.status, frame.body)
+                return
+              }
+              try {
+                const persisted = await persistUploadedIfc({
+                  dataDir: DATA_DIR,
+                  name: read.name,
+                  bytes: read.bytes,
+                })
+                persistedPath = persisted.path
+                defaultDisplayName = persisted.name
+                if (persisted.created) newlyPersistedIfcPath = persisted.path
+              } catch (error) {
+                json(response, 500, {
+                  ok: false,
+                  error: {
+                    code: 'file-write-failed',
+                    message: `保存上传的 IFC 文件失败：${error instanceof Error ? error.message : String(error)}`,
+                  },
+                })
+                return
+              }
+            }
+            const requestedName = rest['displayName']
+            const displayName = typeof requestedName === 'string' ? requestedName.trim() : ''
+            body = {
+              ...rest,
+              path: persistedPath,
+              ...(displayName === '' ? { displayName: defaultDisplayName } : {}),
+            }
+          } else if ((body as Record<string, unknown>)['path'] !== undefined) {
+            const legacyBody = body as Record<string, unknown>
+            const checked = await checkLocalFilePath(resolveRelativeCandidate(legacyBody['path']), {
+              capabilities: ifcReadCapabilities,
+              maxBytes: IFC_MAX_LOCAL_FILE_BYTES,
+            })
+            if (checked.valid !== true) {
+              const frame = mapLegacyIfcReadError(checked)
+              json(response, frame.status, frame.body)
+              return
+            }
+            body = { ...legacyBody, path: checked.realPath }
+          }
+        } else if (url.pathname === '/api/ifc/open' && record['path'] !== undefined) {
+          const checked = await checkLocalFilePath(resolveRelativeCandidate(record['path']), {
+            capabilities: ifcReadCapabilities,
+            maxBytes: IFC_MAX_LOCAL_FILE_BYTES,
+          })
+          if (checked.valid !== true) {
+            const frame = mapLegacyIfcReadError(checked)
+            json(response, frame.status, frame.body)
+            return
+          }
+          body = { ...record, path: checked.realPath }
         }
       }
 
-      const workspaceRoot = workspaceRoots.defaultRoot()?.path
-      const routeResult = await pluginHttpRoute.handle({
-        method: request.method ?? 'GET',
-        pathname: url.pathname,
-        search: url.searchParams,
-        body,
-        ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
-      })
+      let routeResult
+      try {
+        routeResult = await pluginHttpRoute.handle({
+          method: request.method ?? 'GET',
+          pathname: url.pathname,
+          search: url.searchParams,
+          body,
+          ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+          allowedReadRoots,
+        })
+      } catch (error) {
+        if (newlyPersistedIfcPath !== null) {
+          await rm(newlyPersistedIfcPath, { force: true }).catch(() => {})
+        }
+        throw error
+      }
+      // 校验或 IFC 解析失败时立即回收本次新建的上传文件，不留永久孤儿文件（ADR-0083 P1-5）。
+      if (newlyPersistedIfcPath !== null && routeResult.status >= 400) {
+        await rm(newlyPersistedIfcPath, { force: true }).catch(() => {})
+      }
       if ('binary' in routeResult) {
         binary(response, routeResult.status, routeResult.binary, routeResult.headers ?? {})
       } else {

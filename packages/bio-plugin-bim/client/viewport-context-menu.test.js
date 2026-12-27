@@ -33,3 +33,21 @@ test('BIM 视口：菜单动作落到 store 的对应接口', () => {
   assert.match(source, /store\.hideSelected\(\)/)
   assert.match(source, /store\.showAll\(\)/)
 })
+
+test('BIM 视口：反选前置可见检查、root 原生菜单拦截、多指守卫、滚轮失焦关闭与可访问性（ADR-0083 P2-7 / P3-5）', () => {
+  // 反选前先查可见构件数，避免全选反选得 0 误报「当前没有可见构件」
+  assert.match(source, /if \(store\.getVisibleElements\(\)\.length === 0\)/)
+  // root 层拦截 contextmenu，避免 .bio-bim-viewport-empty 漏出浏览器原生菜单
+  assert.match(source, /root\.addEventListener\('contextmenu', onRootContextMenu\)/)
+  assert.match(source, /root\.removeEventListener\('contextmenu', onRootContextMenu\)/)
+  // wheel / resize / blur 关闭菜单并卸载清理
+  assert.match(source, /root\.addEventListener\('wheel', onRootWheel/)
+  assert.match(source, /win\?\.addEventListener\?\.\('resize', onWindowReset\)/)
+  assert.match(source, /win\?\.addEventListener\?\.\('blur', onWindowReset\)/)
+  // pointerId / button 守卫
+  assert.match(source, /event\.pointerId !== start\.pointerId/)
+  assert.match(source, /event\.button !== start\.button/)
+  // menuitem 按钮与键盘导航
+  assert.match(source, /doc\.createElement\('button'\)/)
+  assert.match(source, /button\.setAttribute\?\.\('role', 'menuitem'\)/)
+})

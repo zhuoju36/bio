@@ -48,7 +48,7 @@
  * 的哈希会让"打开项目"多等几百毫秒。
  */
 
-import { readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { lstat, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import type { IfcApiRequest, IfcJsonResponse } from './http.ts'
@@ -107,6 +107,8 @@ export type BimProjectValidation =
 export interface BimProjectPathOptions {
   /** 工作区根（绝对路径）；相对路径按它解析。缺省 `process.cwd()`。 */
   readonly workspaceRoot?: string
+  /** 允许 `probeLinks` 只读探测的根目录白名单；未提供时不限制（仅单测/兼容旧调用）。 */
+  readonly allowedReadRoots?: readonly string[]
 }
 
 /** 链接探测状态：文件在且记录一致 / 不存在 / 存在但记录对不上。 */
@@ -475,13 +477,40 @@ export async function saveBimProjectDocument(
       422,
     )
   }
+  // 拒绝覆盖符号链接目标，避免借符号链接写到工作区/允许根之外（ADR-0083 P0-4）。
+  try {
+    const existing = await lstat(target)
+    if (existing.isSymbolicLink()) {
+      throw new BimProjectError(
+        `写入目标 ${target} 是符号链接，拒绝覆盖。`,
+        'bim-project-invalid',
+        403,
+      )
+    }
+    if (!existing.isFile()) {
+      throw new BimProjectError(
+        `写入目标 ${target} 不是普通文件，拒绝覆盖。`,
+        'bim-project-invalid',
+        400,
+      )
+    }
+  } catch (error) {
+    if (error instanceof BimProjectError) throw error
+    if (!isNotFoundError(error)) {
+      throw new BimProjectError(
+        `无法检查目标路径状态：${target}；${messageOf(error)}。`,
+        'bim-project-write-failed',
+        422,
+      )
+    }
+  }
   const text = `${JSON.stringify(validation.doc, null, 2)}\n`
   const tmp = join(
     dirname(target),
     `.${basename(target)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   )
   try {
-    await writeFile(tmp, text, 'utf8')
+    await writeFile(tmp, text, { encoding: 'utf8', flag: 'wx' })
     await rename(tmp, target)
   } catch (error) {
     try {
@@ -601,15 +630,59 @@ export async function probeBimProjectLinks(
   return probeLinks(validation.doc.links, options)
 }
 
+function isInsideAllowedRoot(candidate: string, root: string): boolean {
+  const rel = relative(root, candidate)
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
+}
+
+async function normalizeAllowedRoots(roots: readonly string[]): Promise<readonly string[]> {
+  const resolved: string[] = []
+  for (const root of roots) {
+    const abs = resolve(root)
+    try {
+      resolved.push(await realpath(abs))
+    } catch {
+      resolved.push(abs)
+    }
+  }
+  return resolved
+}
+
 async function probeLinks(
   links: readonly BimProjectLink[],
   options: BimProjectPathOptions,
 ): Promise<readonly BimProjectLinkProbe[]> {
+  const allowedRoots =
+    options.allowedReadRoots !== undefined
+      ? await normalizeAllowedRoots(options.allowedReadRoots)
+      : undefined
   const probes: BimProjectLinkProbe[] = []
   for (const link of links) {
     // doc 已经校验过；这里还按工作区根再解析一次，保证 probe 的 resolvedPath
     // 与 save/open 用的是同一套规则。
     const resolvedPath = resolveBimProjectPath(link.path, options.workspaceRoot)
+    if (allowedRoots !== undefined) {
+      // 先词法再 realpath 双重校验：在允许根外时直接拒绝，绝不向调用方泄漏任意服务器文件的 stat 信息（ADR-0083 P0-4）。
+      let realCandidate: string
+      try {
+        realCandidate = await realpath(resolvedPath)
+      } catch {
+        realCandidate = resolvedPath
+      }
+      if (!allowedRoots.some((root) => isInsideAllowedRoot(realCandidate, root))) {
+        probes.push({
+          id: link.id,
+          path: link.path,
+          resolvedPath,
+          exists: false,
+          sizeMatches: 'unknown',
+          mtimeMatches: 'unknown',
+          status: 'missing',
+          error: '路径不在允许访问的目录范围内。',
+        })
+        continue
+      }
+    }
     let info
     try {
       info = await stat(resolvedPath)
@@ -665,6 +738,8 @@ async function probeLinks(
 export interface BimProjectApiOptions {
   /** 工作区根：相对路径的解析基准。server 应传当前 default 根。 */
   readonly workspaceRoot?: string
+  /** 允许探测的根目录白名单（ADR-0083 P0-4）。 */
+  readonly allowedReadRoots?: readonly string[]
 }
 
 /**

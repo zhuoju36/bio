@@ -302,7 +302,8 @@ export function createBimRibbonCommands({ store, api }) {
   const hasLinks = () => state().links.length > 0
   const hasSelection = () => (state().selection?.entries?.length ?? 0) > 0
   const hasVisible = () => store.getVisibleElements().length > 0
-  const canSave = () => hasLinks() || state().projectPath !== null
+  const canSave = () =>
+    hasLinks() || state().projectPath !== null || state().hasOpenedProject === true
   const busy = () => state().status === 'opening' || state().importing === true
   const selectedHidden = () => {
     const selection = state().selection
@@ -343,24 +344,34 @@ export function createBimRibbonCommands({ store, api }) {
           : cleanName !== '' && cleanName !== DEFAULT_PROJECT_NAME
             ? `${cleanName}.biobim.json`
             : '项目.biobim.json'
-      const bytes = new TextEncoder().encode(JSON.stringify(store.toDoc(), null, 2))
-      const target = await fileIO.save({
-        name: suggested,
-        bytes,
-        mime: 'application/json',
-        allowPath: true,
-      })
+      const bytes = new TextEncoder().encode(`${JSON.stringify(store.toDoc(), null, 2)}\n`)
+      let target
+      try {
+        target = await fileIO.save({
+          name: suggested,
+          bytes,
+          mime: 'application/json',
+          allowPath: true,
+        })
+      } catch (error) {
+        api?.notify?.(
+          `另存为失败：${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        )
+        return
+      }
       if (target === null || target === undefined) return
       if (target.kind === 'path' && typeof target.path === 'string' && target.path.trim() !== '') {
-        const path = target.path.trim()
+        let path = target.path.trim()
+        // 部分系统保存对话框（如 Linux GTK）不会自动补扩展名：缺 .json 时自动补齐 .biobim.json（ADR-0083 P2-6）。
         if (!/\.json$/i.test(path)) {
-          api?.notify?.('项目文件请使用 .json 结尾（推荐 .biobim.json）。', 'error')
-          return
+          path = `${path}.biobim.json`
         }
         await store.saveProject(path)
         return
       }
       if (target.kind === 'download') {
+        store.markDownloaded?.()
         api?.notify?.(
           '项目文档已下载；它没有关联的服务器磁盘路径，之后「保存」会再次要求另存为。',
           'info',

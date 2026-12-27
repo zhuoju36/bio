@@ -135,19 +135,26 @@ const plugin: IfcPluginComponent = {
     const disposables: Disposable[] = []
     const bio = ctx.get('bio') as { readonly http?: HttpRouteRegistry } | undefined
     if (bio?.http !== undefined) {
-      const resolveBimHost = (workspaceRoot: string | undefined) =>
-        workspaceRoot === undefined ? { service, links } : { service, links, workspaceRoot }
+      const resolveBimHost = (req: {
+        readonly workspaceRoot?: string
+        readonly allowedReadRoots?: readonly string[]
+      }) => ({
+        service,
+        links,
+        ...(req.workspaceRoot === undefined ? {} : { workspaceRoot: req.workspaceRoot }),
+        ...(req.allowedReadRoots === undefined ? {} : { allowedReadRoots: req.allowedReadRoots }),
+      })
       disposables.push(
         bio.http.register({
           prefixes: ['/api/bim/project', '/api/bim/clash'],
           invalidJsonError: { code: 'ifc-invalid-json', message: '请求体不是合法 JSON。' },
-          handle: (req) => handleBimApi(resolveBimHost(req.workspaceRoot), req),
+          handle: (req) => handleBimApi(resolveBimHost(req), req),
         }),
         bio.http.register({
           prefixes: ['/api/ifc'],
           maxBodyBytes: IFC_OPEN_BODY_LIMIT_BYTES,
           invalidJsonError: { code: 'ifc-invalid-json', message: '请求体不是合法 JSON。' },
-          handle: (req) => handleBimApi(resolveBimHost(req.workspaceRoot), req),
+          handle: (req) => handleBimApi(resolveBimHost(req), req),
         }),
       )
     }

@@ -543,13 +543,13 @@ async function resolveLocalPath(
  */
 export async function checkLocalFilePath(
   rawPath: unknown,
-  options: { readonly capabilities: FileCapabilities },
+  options: { readonly capabilities: FileCapabilities; readonly maxBytes?: number },
 ): Promise<LocalPathCheckResult> {
   const shown = typeof rawPath === 'string' ? rawPath.trim() : ''
   const resolved = await resolveLocalPath(
     rawPath,
     options.capabilities,
-    options.capabilities.maxUploadBytes,
+    options.maxBytes ?? options.capabilities.maxUploadBytes,
   )
   if (resolved.ok) {
     return {
@@ -772,6 +772,81 @@ function writeTargetOf(path: string): ResolvedWriteTarget | FileSourceError {
     return { code: 'file-sink-invalid', status: 400, message: `写入目标 ${path} 不是具体文件名。` }
   }
   return { parent: dirname(path), target: base }
+}
+
+/**
+ * 校验一个本机写入路径是否满足 `fileIoCapabilities` 安全边界（不写盘，ADR-0083 P0-4）：
+ *  1. 必须 `capabilities.localFiles === true`（否则 403 `local-files-unavailable`）；
+ *  2. 拒绝相对路径 / `..` / NUL / 目录结尾；
+ *  3. 父目录 `realpath` 必须落在 `capabilities.roots` 内（403 `file-path-outside-roots`）；
+ *  4. 若目标已存在，拒绝符号链接（403）与目录/设备（400）。
+ */
+export async function checkLocalWritePath(
+  rawPath: unknown,
+  options: { readonly capabilities: FileCapabilities },
+): Promise<
+  | { readonly ok: true; readonly realPath: string }
+  | { readonly ok: false; readonly error: FileSourceError }
+> {
+  if (!options.capabilities.localFiles) {
+    return fileSourceError(
+      'local-files-unavailable',
+      403,
+      '当前部署不支持写入服务器本机路径（localFiles=false）；请使用浏览器下载。',
+    )
+  }
+  if (typeof rawPath !== 'string' || rawPath.trim() === '') {
+    return fileSourceError('file-sink-invalid', 400, '写入路径不能为空。')
+  }
+  const parsed = writeTargetOf(rawPath.trim())
+  if ('code' in parsed) {
+    return { ok: false, error: parsed }
+  }
+  let realParent: string
+  try {
+    realParent = await realpath(parsed.parent)
+  } catch (error) {
+    return fileSourceError(
+      'file-not-found',
+      404,
+      `写入目标的父目录不存在或不可访问：${parsed.parent}（${messageOf(error)}）。`,
+    )
+  }
+  if (!options.capabilities.roots.some((root) => isInsideRoot(realParent, root))) {
+    return fileSourceError(
+      'file-path-outside-roots',
+      403,
+      `写入路径的父目录 ${realParent} 不在允许根内（${options.capabilities.roots.join('、') || '未配置'}）。`,
+    )
+  }
+  const realTarget = join(realParent, parsed.target)
+  try {
+    const info = await lstat(realTarget)
+    if (info.isSymbolicLink()) {
+      return fileSourceError(
+        'file-path-outside-roots',
+        403,
+        `写入目标 ${realTarget} 是符号链接，拒绝覆盖以防写到允许根外。`,
+      )
+    }
+    if (!info.isFile()) {
+      return fileSourceError(
+        'file-not-regular',
+        400,
+        `写入目标 ${realTarget} 不是普通文件（目录或设备不可覆盖）。`,
+      )
+    }
+  } catch (error) {
+    const code = (error as { code?: unknown }).code
+    if (code !== 'ENOENT') {
+      return fileSourceError(
+        'file-write-failed',
+        500,
+        `无法检查写入目标状态：${realTarget}（${messageOf(error)}）。`,
+      )
+    }
+  }
+  return { ok: true, realPath: realTarget }
 }
 
 /** 写同目录临时文件再 `rename`：失败时删掉临时文件，绝不留下半个目标文件。 */

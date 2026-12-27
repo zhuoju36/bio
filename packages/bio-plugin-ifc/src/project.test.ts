@@ -17,6 +17,8 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -480,6 +482,78 @@ test('view 作为不透明 JSON 原样保存与读回（客户端可见性恢复
     })
     assert.equal(badView.status, 422)
     assert.equal(badView.body['error'].code, 'bim-project-invalid')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ADR-0083 P0-4：allowedReadRoots 阻止探测越界服务器文件，save 拒绝覆盖符号链接目标', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-bim-project-sec-'))
+  const allowed = join(dir, 'allowed')
+  const outside = join(dir, 'outside')
+  mkdirSync(allowed, { recursive: true })
+  mkdirSync(outside, { recursive: true })
+  try {
+    const secretIfc = join(outside, 'secret.ifc')
+    writeFileSync(secretIfc, 'ISO-10303-21;', 'utf8')
+    const allowedIfc = join(allowed, 'ok.ifc')
+    writeFileSync(allowedIfc, 'ISO-10303-21;', 'utf8')
+    const symlinkDoc = join(allowed, 'escape.biobim.json')
+    symlinkSync(join(outside, 'target.biobim.json'), symlinkDoc)
+
+    // 1. probe 与文本打开在 allowedReadRoots 之外绝不暴露存在性/大小
+    const res = await handleBimProjectApi(
+      { workspaceRoot: allowed, allowedReadRoots: [allowed] },
+      {
+        method: 'POST',
+        pathname: '/api/bim/project/open',
+        search: new URLSearchParams(),
+        body: {
+          text: JSON.stringify({
+            kind: BIM_PROJECT_KIND,
+            version: BIM_PROJECT_VERSION,
+            name: '上传项目',
+            links: [
+              { id: 'lnk-1', path: secretIfc, displayName: '越界', discipline: 'arch' },
+              { id: 'lnk-2', path: allowedIfc, displayName: '合法', discipline: 'arch' },
+            ],
+          }),
+          name: 'upload.biobim.json',
+        },
+      },
+    )
+    assert.equal(res.status, 200)
+    const probes = (
+      res.json as { links: Array<{ id: string; exists: boolean; status: string; error?: string }> }
+    ).links
+    const p1 = probes.find((p) => p.id === 'lnk-1')
+    const p2 = probes.find((p) => p.id === 'lnk-2')
+    assert.equal(p1?.exists, false)
+    assert.equal(p1?.status, 'missing')
+    assert.match(p1?.error ?? '', /不在允许访问/)
+    assert.equal(p2?.exists, true)
+    assert.equal(p2?.status, 'ok')
+
+    // 2. save 拒绝覆盖符号链接目标
+    const saveSym = await handleBimProjectApi(
+      { workspaceRoot: allowed, allowedReadRoots: [allowed] },
+      {
+        method: 'POST',
+        pathname: '/api/bim/project/save',
+        search: new URLSearchParams(),
+        body: {
+          path: symlinkDoc,
+          doc: {
+            kind: BIM_PROJECT_KIND,
+            version: BIM_PROJECT_VERSION,
+            name: '尝试覆盖符号链接',
+            links: [],
+          },
+        },
+      },
+    )
+    assert.equal(saveSym.status, 403)
+    assert.equal((saveSym.json as { error: { code: string } }).error.code, 'bim-project-invalid')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

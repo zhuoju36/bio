@@ -75,7 +75,11 @@ import type { ClashTransform } from './clash.ts'
 import { encodeGeometryPage, encodeGeometryPageV2 } from './geometry.ts'
 import { isIfcLinkDiscipline } from './links.ts'
 import type { IfcLinkDiscipline, IfcLinkRecord, IfcLinkRegistry } from './links.ts'
-import { BIM_PROJECT_ROUTE_PREFIX, handleBimProjectApi } from './project.ts'
+import {
+  BIM_PROJECT_ROUTE_PREFIX,
+  handleBimProjectApi,
+  resolveBimProjectPath,
+} from './project.ts'
 import {
   IfcApiError,
   IFC_PROPERTY_VALUES_DEFAULT_LIMIT,
@@ -118,6 +122,7 @@ export interface IfcApiHost {
   readonly service: IfcViewerService
   readonly links: IfcLinkRegistry
   readonly workspaceRoot?: string
+  readonly allowedReadRoots?: readonly string[]
 }
 
 /** 兼容两种调用的内部视图：旧宿主只有 `service`。 */
@@ -125,6 +130,7 @@ interface ResolvedApiHost {
   readonly service: IfcViewerService
   readonly links: IfcLinkRegistry | undefined
   readonly workspaceRoot: string | undefined
+  readonly allowedReadRoots: readonly string[] | undefined
 }
 
 /** `POST /api/ifc/open` 请求体上限（base64 文本）；server 读 body 时用它。 */
@@ -163,7 +169,12 @@ export async function handleIfcApi(
     // server 只需要多认一个前缀，不必再装第二个 handler。
     if (isBimProjectRoute(pathname)) {
       return await handleBimProjectApi(
-        host.workspaceRoot === undefined ? {} : { workspaceRoot: host.workspaceRoot },
+        {
+          ...(host.workspaceRoot === undefined ? {} : { workspaceRoot: host.workspaceRoot }),
+          ...(host.allowedReadRoots === undefined
+            ? {}
+            : { allowedReadRoots: host.allowedReadRoots }),
+        },
         request,
       )
     }
@@ -369,9 +380,15 @@ function resolveApiHost(viewer: IfcViewerService | IfcApiHost): ResolvedApiHost 
       service: viewer.service,
       links: viewer.links,
       workspaceRoot: viewer.workspaceRoot,
+      allowedReadRoots: viewer.allowedReadRoots,
     }
   }
-  return { service: viewer, links: undefined, workspaceRoot: undefined }
+  return {
+    service: viewer,
+    links: undefined,
+    workspaceRoot: undefined,
+    allowedReadRoots: undefined,
+  }
 }
 
 function isBimProjectRoute(pathname: string): boolean {
@@ -440,8 +457,10 @@ async function handleLinksCollection(
   if (request.method === 'GET') return ok({ links: links.list() })
   if (request.method === 'POST') {
     const input = readLinkAddInput(request.body)
+    // 相对路径必须按 host.workspaceRoot（与 probeLinks 同口径）解析，不依赖 process.cwd()（ADR-0083 P2-5）。
+    const resolvedLinkPath = resolveBimProjectPath(input.path, host.workspaceRoot)
     const link = await links.add(
-      input.path,
+      resolvedLinkPath,
       {
         ...(input.discipline === undefined ? {} : { discipline: input.discipline }),
         ...(input.displayName === undefined ? {} : { displayName: input.displayName }),

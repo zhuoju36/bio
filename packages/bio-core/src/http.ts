@@ -15,6 +15,8 @@ export interface HttpRouteRequest {
   readonly search: URLSearchParams
   readonly body: unknown
   readonly workspaceRoot?: string
+  /** 宿主允许该请求只读探测/访问的根目录白名单（ADR-0083 P0-4）。 */
+  readonly allowedReadRoots?: readonly string[]
 }
 
 export type HttpRouteResponse =
