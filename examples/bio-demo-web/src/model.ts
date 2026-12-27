@@ -1588,6 +1588,202 @@ const CABLE_DEMO: DocumentWorkspaceDefinition = {
   },
 }
 
+/* ───────────────────────────── 张弦梁 ───────────────────────────── */
+
+/**
+ * 张弦梁（梁-撑-索）示例工作区。
+ *
+ * 受力体系（不是普通桁架）：
+ *  - 上弦梁：两段 `frame`（H 型钢），跨中与竖撑、斜索汇交；左端铰支、
+ *    右端水平滑动（只约束 Y、Z 平动），索的水平分力由上弦梁轴压自平衡；
+ *  - 跨中竖撑：`frame` 圆管，承受上弦传来的竖向力并向索传递压力；
+ *  - 斜拉索：两根 `cable`，从竖撑下端连到梁两端，预应变 −0.04%（约 100 kN/根）。
+ *
+ * ## 当前内核的能力边界（必须如实说明）
+ *
+ * 悬链线索只能在 `nonlinear-static` 上求解；混合了 `frame` / `shell` / 实体的
+ * 非线性静力**没有**内核自重装配路径（校验器 `loadcase-gravity-in-nonlinear`
+ * 会显式拒绝 `gravity ≠ 0`）。因此本示例不设 `gravity`：上弦梁与竖撑的自重
+ * 按等效均布线荷载、两根索的自重按悬链线索线荷载，和恒/活载一样写入
+ * `patterns`（见 `自重（等效荷载）`），总竖向荷载与反力仍然逐项平衡，
+ * 而不是静默丢掉。
+ *
+ * 索预应变写在构件上（内核约定负值 = 预张），所有非线性工况都在预张态上求解。
+ */
+const BEAM_STRING_BEAM_DIMENSIONS = {
+  height: 0.4,
+  flangeWidth: 0.2,
+  webThickness: 0.008,
+  flangeThickness: 0.012,
+} as const
+
+const BEAM_STRING_STRUT_OUTER = 0.18
+const BEAM_STRING_STRUT_THICKNESS = 0.008
+
+const BEAM_STRING_BEAM_SECTION: FrameSection = iFrameSection(
+  'sec-1',
+  'H400×200×8×12',
+  STEEL_Q355_MATERIAL.id,
+  BEAM_STRING_BEAM_DIMENSIONS,
+)
+
+const BEAM_STRING_STRUT_SECTION: FrameSection = ringFrameSection(
+  'sec-2',
+  '圆管 φ180×8',
+  STEEL_Q355_MATERIAL.id,
+  BEAM_STRING_STRUT_OUTER,
+  BEAM_STRING_STRUT_THICKNESS,
+)
+
+const BEAM_STRING_CABLE_SECTION = {
+  id: 'sec-3',
+  name: '斜拉索 φ40',
+  family: 'cable' as const,
+  materialId: CABLE_STEEL.id,
+  area: Math.PI * 0.02 * 0.02,
+}
+
+function beamStringDocument(): ProjectDocumentV8 {
+  const span = 10
+  const strutDepth = 1.2
+  const halfSpan = span / 2
+  const beamZ = strutDepth
+  const cablePrestrain = -0.0004
+  const deadLineLoad = 8_000
+  const liveLineLoad = 6_000
+
+  // 自重等效荷载：全部从材料密度与截面尺寸推导，口径与求解器一致（N/m³ = kN/m³ × 1000）。
+  const steelWeightPerVolume = STEEL_Q355_MATERIAL.elastic.density * 1000
+  const beamArea =
+    2 *
+      BEAM_STRING_BEAM_DIMENSIONS.flangeWidth *
+      BEAM_STRING_BEAM_DIMENSIONS.flangeThickness +
+    (BEAM_STRING_BEAM_DIMENSIONS.height - 2 * BEAM_STRING_BEAM_DIMENSIONS.flangeThickness) *
+      BEAM_STRING_BEAM_DIMENSIONS.webThickness
+  const strutInner = BEAM_STRING_STRUT_OUTER - 2 * BEAM_STRING_STRUT_THICKNESS
+  const strutArea =
+    (Math.PI / 4) * (BEAM_STRING_STRUT_OUTER ** 2 - strutInner ** 2)
+  const beamSelfWeightPerLength = steelWeightPerVolume * beamArea
+  const strutSelfWeightPerLength = steelWeightPerVolume * strutArea
+  const cableSelfWeightPerLength =
+    CABLE_STEEL.elastic.density * 1000 * BEAM_STRING_CABLE_SECTION.area
+
+  return templateDocument('张弦梁（梁-撑-索）', {
+    nextId: 20,
+    nextJointId: 5,
+    joints: [
+      { id: 1, coords: [0, 0, beamZ], support: { preset: 'pinned' } },
+      // 右端水平滑动（uX 自由、uY/uZ 约束）：避免把索的水平推力直接传给支座，
+      // 使上弦梁承担轴压，呈现真正的"梁-撑-索"受力体系。
+      { id: 2, coords: [span, 0, beamZ], support: { preset: 'custom', fixed: 0b110 } },
+      { id: 3, coords: [halfSpan, 0, beamZ] },
+      { id: 4, coords: [halfSpan, 0, beamZ - strutDepth] },
+    ],
+    members: [
+      {
+        id: 1,
+        kind: 'frame',
+        name: '上弦梁左段',
+        sectionId: BEAM_STRING_BEAM_SECTION.id,
+        joints: [1, 3],
+      },
+      {
+        id: 2,
+        kind: 'frame',
+        name: '上弦梁右段',
+        sectionId: BEAM_STRING_BEAM_SECTION.id,
+        joints: [3, 2],
+      },
+      {
+        id: 3,
+        kind: 'frame',
+        name: '跨中竖撑',
+        sectionId: BEAM_STRING_STRUT_SECTION.id,
+        joints: [3, 4],
+      },
+      {
+        id: 4,
+        kind: 'cable',
+        name: '左斜拉索',
+        sectionId: BEAM_STRING_CABLE_SECTION.id,
+        joints: [1, 4],
+        prestrain: cablePrestrain,
+      },
+      {
+        id: 5,
+        kind: 'cable',
+        name: '右斜拉索',
+        sectionId: BEAM_STRING_CABLE_SECTION.id,
+        joints: [4, 2],
+        prestrain: cablePrestrain,
+      },
+    ],
+    frameSections: [BEAM_STRING_BEAM_SECTION, BEAM_STRING_STRUT_SECTION],
+    cableSections: [BEAM_STRING_CABLE_SECTION],
+    materials: [STEEL_Q355_MATERIAL, CABLE_STEEL],
+    patterns: [
+      {
+        id: 10,
+        name: '上弦恒载',
+        kind: 'dead',
+        loads: [
+          { kind: 'line', member: 1, direction: 'gravity', q: deadLineLoad },
+          { kind: 'line', member: 2, direction: 'gravity', q: deadLineLoad },
+        ],
+      },
+      {
+        id: 11,
+        name: '上弦活载',
+        kind: 'live',
+        loads: [
+          { kind: 'line', member: 1, direction: 'gravity', q: liveLineLoad },
+          { kind: 'line', member: 2, direction: 'gravity', q: liveLineLoad },
+        ],
+      },
+      {
+        // 非线性梁-撑-索混合模型没有内核 gravity 装配路径：把全部自重显式折算成
+        // 沿杆长的线荷载；索的线荷载由求解器按悬链线分布荷载施加。
+        id: 12,
+        name: '自重（等效荷载）',
+        kind: 'dead',
+        loads: [
+          { kind: 'line', member: 1, direction: 'gravity', q: beamSelfWeightPerLength },
+          { kind: 'line', member: 2, direction: 'gravity', q: beamSelfWeightPerLength },
+          { kind: 'line', member: 3, direction: 'gravity', q: strutSelfWeightPerLength },
+          { kind: 'line', member: 4, direction: 'gravity', q: cableSelfWeightPerLength },
+          { kind: 'line', member: 5, direction: 'gravity', q: cableSelfWeightPerLength },
+        ],
+      },
+    ],
+    loadCases: [
+      nonlinearCase('预应力 + 自重', [{ pattern: '自重（等效荷载）', factor: 1 }]),
+      nonlinearCase('预应力 + 恒载', [
+        { pattern: '自重（等效荷载）', factor: 1 },
+        { pattern: '上弦恒载', factor: 1 },
+      ]),
+      nonlinearCase('预应力 + 恒载 + 活载', [
+        { pattern: '自重（等效荷载）', factor: 1 },
+        { pattern: '上弦恒载', factor: 1 },
+        { pattern: '上弦活载', factor: 1 },
+      ]),
+    ],
+    loadCombinations: [],
+  })
+}
+
+const BEAM_STRING: DocumentWorkspaceDefinition = {
+  info: {
+    id: 'beam-string',
+    name: '张弦梁（梁-撑-索）',
+    description:
+      '10 m 跨张弦梁：上弦 H400×200×8×12（Q355）两段梁 + 跨中圆管 φ180×8 竖撑 + ' +
+      '两根 φ40 斜拉索（索钢 1670，预应变 −0.04%）；左端铰支、右端水平滑动，竖向恒/活载工况。' +
+      '索要求 nonlinear-static；当前梁-撑-索混合模型的非线性自重没有内核 gravity 装配路径，' +
+      '故自重按等效线荷载显式计入（索按悬链线分布荷载，不静默丢弃），索预张在所有工况生效。',
+  },
+  buildDocument: beamStringDocument,
+}
+
 const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
   PORTAL_FRAME,
   CABLE_DEMO,
@@ -1600,6 +1796,7 @@ const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
   CONCRETE_FRAME,
   CFST_COLUMN,
   SRC_FRAME,
+  BEAM_STRING,
 ]
 
 /** 全部工作区描述。 */
