@@ -20,6 +20,8 @@ export const filesMessages = {
     // ── 面板与操作 ─────────────────────────────────────────────
     'files.panel.title': '工作区',
     'files.refresh': '刷新',
+    'files.show-hidden': '显示隐藏项',
+    'files.hide-hidden': '隐藏隐藏项',
     'files.open-directory': '打开目录…',
     'files.open-directory-title': '选择工作区目录',
     'files.open-directory-added': '已添加工作区根目录：{path}',
@@ -55,6 +57,8 @@ export const filesMessages = {
     // needs-review: 机翻，等译者复核
     'files.panel.title': 'Workspace',
     'files.refresh': 'Refresh',
+    'files.show-hidden': 'Show hidden items',
+    'files.hide-hidden': 'Hide hidden items',
     'files.open-directory': 'Open folder…',
     'files.open-directory-title': 'Choose a workspace folder',
     'files.open-directory-added': 'Workspace root added: {path}',

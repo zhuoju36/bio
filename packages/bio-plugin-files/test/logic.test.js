@@ -20,6 +20,7 @@ import {
   errorText,
   formatSize,
   formatTime,
+  isHiddenEntry,
   parentPathOf,
   pickRootId,
   rootLabel,
@@ -28,6 +29,7 @@ import {
   sortEntries,
   toggleExpanded,
   truncatedText,
+  visibleEntries,
 } from '../client/logic.js'
 import { filesMessages } from '../client/messages.js'
 import filesMessagesDefault from '../client/messages.js'
@@ -69,6 +71,34 @@ test('sortEntries：目录在前、同类按码位（与 locale 无关），不�
   assert.deepEqual(entries.map((entry) => entry.name), ['b', 'a', 'a', 'A', 'z'], '入参顺序不能变')
   assert.equal(compareEntries({ name: 'x', kind: 'dir' }, { name: 'a', kind: 'file' }), -1)
   assert.deepEqual(sortEntries(undefined), [])
+})
+
+test('visibleEntries / isHiddenEntry：默认隐藏 dot 目录和 dot 文件，开关可显示全部', () => {
+  const entries = [
+    { name: '.git', kind: 'dir' },
+    { name: '.env', kind: 'file' },
+    { name: 'src', kind: 'dir' },
+    { name: 'README.md', kind: 'file' },
+  ]
+  assert.deepEqual(
+    visibleEntries(entries).map((entry) => entry.name),
+    ['src', 'README.md'],
+  )
+  assert.deepEqual(
+    visibleEntries(entries, true).map((entry) => entry.name),
+    ['.git', '.env', 'src', 'README.md'],
+  )
+  assert.deepEqual(
+    entries.map((entry) => entry.name),
+    ['.git', '.env', 'src', 'README.md'],
+    '入参顺序与内容不能被修改',
+  )
+  assert.equal(isHiddenEntry({ name: '.git' }), true)
+  assert.equal(isHiddenEntry({ name: '..env' }), true)
+  assert.equal(isHiddenEntry({ name: 'src' }), false)
+  assert.equal(isHiddenEntry({ name: '' }), false)
+  assert.deepEqual(visibleEntries(undefined), [])
+  assert.deepEqual(visibleEntries('nope'), [])
 })
 
 test('parentPathOf / childPath / decorateEntries：相对 POSIX 路径拼接', () => {
@@ -113,6 +143,147 @@ test('buildRows：默认收起，只画根条目', () => {
     ],
   )
   assert.equal(rows[0].expanded, false)
+})
+
+test('buildRows：默认过滤 dot 目录和 dot 文件，showHidden 后恢复显示', () => {
+  const entries = decorateEntries('', [
+    { name: '.git', kind: 'dir', size: 0, mtimeMs: 1 },
+    { name: '.env', kind: 'file', size: 3, mtimeMs: 2 },
+    { name: 'src', kind: 'dir', size: 0, mtimeMs: 3 },
+    { name: 'README.md', kind: 'file', size: 9, mtimeMs: 4 },
+  ])
+  assert.deepEqual(
+    buildRows({ entries }).map((row) => row.path),
+    ['src', 'README.md'],
+  )
+  assert.deepEqual(
+    buildRows({ entries, showHidden: true }).map((row) => row.path),
+    ['.git', 'src', '.env', 'README.md'],
+  )
+})
+
+test('buildRows：切换隐藏项不丢展开集合、子目录缓存、加载/错误/截断状态', () => {
+  const root = decorateEntries('', [
+    { name: '.config', kind: 'dir', size: 0, mtimeMs: 1 },
+    { name: 'src', kind: 'dir', size: 0, mtimeMs: 2 },
+  ])
+  const children = new Map([
+    [
+      '.config',
+      {
+        entries: decorateEntries('.config', [{ name: 'settings.json', kind: 'file' }]),
+        truncated: true,
+      },
+    ],
+    [
+      'src',
+      {
+        entries: decorateEntries('src', [
+          { name: '.cache', kind: 'file' },
+          { name: 'app.js', kind: 'file' },
+        ]),
+        truncated: false,
+      },
+    ],
+  ])
+  const expanded = new Set(['.config', 'src'])
+  const pending = new Set()
+  const errors = new Map()
+
+  const hidden = buildRows({ entries: root, children, expanded, pending, errors })
+  assert.deepEqual(
+    hidden.map((row) => [row.type, row.path]),
+    [
+      ['entry', 'src'],
+      ['entry', 'src/app.js'],
+    ],
+  )
+
+  const shown = buildRows({
+    entries: root,
+    children,
+    expanded,
+    pending,
+    errors,
+    showHidden: true,
+  })
+  assert.deepEqual(
+    shown.map((row) => [row.type, row.path]),
+    [
+      ['entry', '.config'],
+      ['entry', '.config/settings.json'],
+      ['truncated', '.config'],
+      ['entry', 'src'],
+      ['entry', 'src/.cache'],
+      ['entry', 'src/app.js'],
+    ],
+  )
+  assert.equal(shown[0].expanded, true, '隐藏再显示后 .config 仍保持展开')
+  assert.deepEqual([...expanded], ['.config', 'src'], '展开集合不被 buildRows 修改')
+  assert.deepEqual([...children.keys()], ['.config', 'src'], '子目录缓存不能被清空')
+  assert.equal(children.get('.config').entries.length, 1)
+
+  // 加载中 / 错误状态同样只受输出过滤影响；切换显示后仍能从原状态恢复。
+  const stateEntries = decorateEntries('', [
+    { name: '.loading', kind: 'dir' },
+    { name: '.broken', kind: 'dir' },
+  ])
+  const stateExpanded = new Set(['.loading', '.broken'])
+  const statePending = new Set(['.loading'])
+  const failure = new Error('boom')
+  failure.code = 'workspace-read-failed'
+  const stateErrors = new Map([['.broken', failure]])
+  assert.deepEqual(
+    buildRows({
+      entries: stateEntries,
+      expanded: stateExpanded,
+      pending: statePending,
+      errors: stateErrors,
+    }),
+    [],
+    '隐藏目录不渲染，但其加载/错误状态仍留在输入集合里',
+  )
+  assert.deepEqual(
+    buildRows({
+      entries: stateEntries,
+      expanded: stateExpanded,
+      pending: statePending,
+      errors: stateErrors,
+      showHidden: true,
+    }).map((row) => [row.type, row.path]),
+    [
+      ['entry', '.broken'],
+      ['error', '.broken'],
+      ['entry', '.loading'],
+      ['loading', '.loading'],
+    ],
+  )
+  assert.equal(statePending.has('.loading'), true)
+  assert.equal(stateErrors.get('.broken'), failure)
+})
+
+test('buildRows：展开目录的可见子项全被隐藏时显示空提示，截断提示仍保留', () => {
+  const rows = buildRows({
+    entries: decorateEntries('', [{ name: 'sub', kind: 'dir' }]),
+    children: new Map([
+      [
+        'sub',
+        {
+          entries: decorateEntries('sub', [{ name: '.secret', kind: 'file' }]),
+          truncated: true,
+        },
+      ],
+    ]),
+    expanded: new Set(['sub']),
+  })
+  assert.deepEqual(
+    rows.map((row) => [row.type, row.path]),
+    [
+      ['entry', 'sub'],
+      ['empty', 'sub'],
+      ['truncated', 'sub'],
+    ],
+  )
 })
 
 test('buildRows：展开后子项深度 +1，目录先于文件，子项按名字排序', () => {
@@ -275,6 +446,10 @@ test('词条表：中英 key 集合与占位符一致', () => {
   // 用户可见的 500 项上限必须与界面文案同值；服务端常量改了这里也要改。
   assert.match(zh['files.truncated'], /500/)
   assert.match(en['files.truncated'], /500/)
+  assert.equal(zh['files.show-hidden'], '显示隐藏项')
+  assert.equal(zh['files.hide-hidden'], '隐藏隐藏项')
+  assert.equal(en['files.show-hidden'], 'Show hidden items')
+  assert.equal(en['files.hide-hidden'], 'Hide hidden items')
 })
 
 /* ───────────────────────── 工作区根选择 ───────────────────────── */

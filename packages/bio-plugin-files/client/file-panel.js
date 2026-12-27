@@ -2,9 +2,10 @@
  * 右栏「工作区」面板：**只读**展示当前工作区目录下的文件与文件夹。
  *
  * 数据只来自 `GET /api/workspace/files`（见 `examples/bio-demo-web/server.ts`
- * 与 `src/workspace-files.ts`）。面板能做的事只有两件：刷新、展开/收起目录。
- * 没有新建/重命名/删除/上传/下载，没有右键菜单，行上也没有拖拽——这不是
- * "暂时没做"，是本插件的边界。
+ * 与 `src/workspace-files.ts`）。面板能做的事只有三件：刷新、展开/收起目录、
+ * 显示/隐藏名称以 "." 开头的隐藏项（仅客户端过滤当前视图）。没有新建/重命名/
+ * 删除/上传/下载，没有右键菜单，行上也没有拖拽——这不是"暂时没做"，是本插件
+ * 的边界。
  *
  * ## 懒加载与状态
  *
@@ -32,6 +33,7 @@ import {
   rootStatus,
   rootsFromPayload,
   truncatedText,
+  visibleEntries,
 } from './logic.js'
 
 /** 面板 id（`<plugin-id>.<name>`）。 */
@@ -88,6 +90,7 @@ const STYLES = `
   flex: 1 1 auto;
 }
 .bio-files-refresh,
+.bio-files-toggle-hidden,
 .bio-files-retry {
   flex: none;
   height: 22px;
@@ -101,14 +104,32 @@ const STYLES = `
   cursor: pointer;
 }
 .bio-files-refresh:hover,
+.bio-files-toggle-hidden:hover,
 .bio-files-retry:hover {
   background: var(--bio-hover);
   border-color: var(--bio-line-hover);
 }
 .bio-files-refresh:focus-visible,
+.bio-files-toggle-hidden:focus-visible,
 .bio-files-retry:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--bio-focus-ring);
+}
+.bio-files-toggle-hidden {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  padding: 0;
+}
+.bio-files-toggle-hidden svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+.bio-files-toggle-hidden[aria-pressed="true"] {
+  border-color: var(--bio-accent-border);
+  color: var(--bio-accent-text);
 }
 .bio-files-root {
   overflow: hidden;
@@ -195,6 +216,46 @@ function el(doc, tag, className, text) {
   return element
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg'
+
+/**
+ * 隐藏项开关图标：当前隐藏时画斜线眼睛，当前显示时画眼睛。
+ *
+ * 图标是静态内联 SVG，不承载任何用户数据；按钮的语义全部放在 aria-label /
+ * title / aria-pressed 上，颜色跟随按钮的 `color` 与现有 --bio-* token。
+ */
+function hiddenToggleIcon(doc, showHidden) {
+  const svg = doc.createElementNS(SVG_NS, 'svg')
+  svg.setAttribute('data-icon', showHidden ? 'eye' : 'eye-off')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('width', '14')
+  svg.setAttribute('height', '14')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.8')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.setAttribute('focusable', 'false')
+  const shapes = showHidden
+    ? [
+        ['path', { d: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z' }],
+        ['circle', { cx: '12', cy: '12', r: '3' }],
+      ]
+    : [
+        ['path', { d: 'M4 4l16 16' }],
+        ['path', { d: 'M9.9 5.8A10.7 10.7 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17.4 17.4 0 0 1-3 3.8' }],
+        ['path', { d: 'M6.2 7.3A17.6 17.6 0 0 0 2.5 12S6 18.5 12 18.5c1.2 0 2.3-.2 3.3-.6' }],
+        ['path', { d: 'M9.9 9.9a3 3 0 0 0 4.2 4.2' }],
+      ]
+  for (const [tag, attributes] of shapes) {
+    const shape = doc.createElementNS(SVG_NS, tag)
+    for (const [name, value] of Object.entries(attributes)) shape.setAttribute(name, value)
+    svg.append(shape)
+  }
+  return svg
+}
+
 /** 中止异常不是错误：刷新/卸载会主动 abort，不能把它画成失败态。 */
 function isAbortError(error) {
   return error !== null && typeof error === 'object' && error.name === 'AbortError'
@@ -264,6 +325,9 @@ export function createWorkspaceFilesPanel(options = {}) {
         openDirectoryButton.type = 'button'
         openDirectoryButton.dataset.role = 'files-open-directory'
       }
+      const hiddenToggleButton = el(doc, 'button', 'bio-files-toggle-hidden')
+      hiddenToggleButton.type = 'button'
+      hiddenToggleButton.dataset.role = 'files-toggle-hidden'
       const rootPathEl = el(doc, 'div', 'bio-files-root')
       const listEl = el(doc, 'div', 'bio-files-list')
       listEl.setAttribute('role', 'tree')
@@ -271,7 +335,7 @@ export function createWorkspaceFilesPanel(options = {}) {
 
       titleRow.append(titleEl, spacer)
       if (openDirectoryButton !== null) titleRow.append(openDirectoryButton)
-      titleRow.append(refreshButton)
+      titleRow.append(hiddenToggleButton, refreshButton)
       head.append(projectRow, titleRow, rootPathEl)
       rootEl.append(head, listEl, footer)
       container.append(rootEl)
@@ -293,6 +357,11 @@ export function createWorkspaceFilesPanel(options = {}) {
         rootsError: null,
         /** 根列表是否已经请求过：区分"还在读"与"确实一个根都没有"。 */
         rootsLoaded: false,
+        /**
+         * 是否显示名称以 "." 开头的隐藏项。仅当前面板的内存状态：
+         * 默认隐藏，不写 localStorage，也不影响服务端请求。
+         */
+        showHidden: false,
         listing: null,
         loading: false,
         error: null,
@@ -571,6 +640,12 @@ export function createWorkspaceFilesPanel(options = {}) {
         titleEl.textContent = t('files.panel.title')
         refreshButton.textContent = t('files.refresh')
         refreshButton.title = t('files.refresh')
+        const hiddenLabel = t(state.showHidden ? 'files.hide-hidden' : 'files.show-hidden')
+        hiddenToggleButton.title = hiddenLabel
+        hiddenToggleButton.setAttribute('aria-label', hiddenLabel)
+        hiddenToggleButton.setAttribute('aria-pressed', state.showHidden ? 'true' : 'false')
+        hiddenToggleButton.textContent = ''
+        hiddenToggleButton.append(hiddenToggleIcon(doc, state.showHidden))
         if (openDirectoryButton !== null) {
           openDirectoryButton.textContent = t('files.open-directory')
           openDirectoryButton.title = t('files.open-directory-title')
@@ -612,7 +687,16 @@ export function createWorkspaceFilesPanel(options = {}) {
           return
         }
 
-        const status = rootStatus({ listing: state.listing, error: state.error })
+        const status = rootStatus({
+          error: state.error,
+          listing:
+            state.listing === null
+              ? null
+              : {
+                  ...state.listing,
+                  entries: visibleEntries(state.listing.entries, state.showHidden),
+                },
+        })
         if (status.kind === 'error') {
           // 根目录重试等同刷新：先中止任何在飞请求，再重新列根目录。
           listEl.append(errorRow(state.error, 0, () => refresh()))
@@ -624,6 +708,11 @@ export function createWorkspaceFilesPanel(options = {}) {
         }
         if (status.kind === 'empty') {
           listEl.append(noteRow(t('files.empty'), 0))
+          // 可见条目为空不等于服务端没有截断：根目录里可能全是隐藏项，
+          // 隐藏后仍要让用户知道这里还有未返回的内容。
+          if (state.listing.truncated === true) {
+            listEl.append(noteRow(truncatedText(true, t), 0))
+          }
           return
         }
 
@@ -633,6 +722,7 @@ export function createWorkspaceFilesPanel(options = {}) {
           expanded: state.expanded,
           pending: state.pending,
           errors: state.errors,
+          showHidden: state.showHidden,
         })
         for (const row of rows) {
           if (row.type === 'entry') {
@@ -658,6 +748,12 @@ export function createWorkspaceFilesPanel(options = {}) {
       }
 
       refreshButton.addEventListener('click', refresh)
+      hiddenToggleButton.addEventListener('click', () => {
+        // 只切视图开关：expanded / children / pending / errors 原样保留，
+        // 因此隐藏再显示不会丢展开状态或已缓存的子目录。
+        state.showHidden = !state.showHidden
+        render()
+      })
       if (openDirectoryButton !== null && openDirectory !== null) {
         openDirectoryButton.addEventListener('click', () => {
           openDirectoryButton.disabled = true

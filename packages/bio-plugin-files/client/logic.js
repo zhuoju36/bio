@@ -52,6 +52,27 @@ export function sortEntries(entries) {
 }
 
 /**
+ * 名称以 `.` 开头就是隐藏项（目录、文件都算）。
+ *
+ * 这只是面板视图规则：服务端仍然返回全部条目，过滤发生在渲染前的行模型里，
+ * 因此切换显示/隐藏不会改动展开集合、子目录缓存或加载状态。
+ */
+export function isHiddenEntry(entry) {
+  return String(entry?.name ?? '').startsWith('.')
+}
+
+/**
+ * 按「显示隐藏项」开关过滤条目，返回新数组、不改入参也不重排。
+ *
+ * 默认 `showHidden = false`，与面板默认隐藏 dot 条目的行为一致。
+ */
+export function visibleEntries(entries, showHidden = false) {
+  if (!Array.isArray(entries)) return []
+  if (showHidden === true) return [...entries]
+  return entries.filter((entry) => !isHiddenEntry(entry))
+}
+
+/**
  * 大小的人类可读形式：B 取整；KB 及以上保留一位小数、整数时去掉 `.0`。
  *
  * 无效值（`NaN` / `Infinity` / 负数 / 非数字）返回 `—`：面板宁可显示"不知道"，
@@ -167,12 +188,18 @@ export function truncatedText(truncated, translate = t) {
  * 一行：加载中 / 加载失败（可重试）/ 空文件夹 / 已加载。截断提示放在该子目录
  * 所有子项之后。
  *
+ * `showHidden` 默认 false：名称以 `.` 开头的条目（目录和文件）不出现在行里。
+ * 过滤只影响本次输出的行；`children` / `expanded` / `pending` / `errors` 这些
+ * 状态既不被修改也不被清空，所以再次显示时展开态和缓存都还在。展开目录的
+ * 子项全被过滤时与真正的空目录一样显示空提示；截断提示仍然保留。
+ *
  * @param {{
  *   entries?: readonly object[],
  *   children?: Map<string, { entries: readonly object[], truncated: boolean }>,
  *   expanded?: Set<string>,
  *   pending?: Set<string>,
  *   errors?: Map<string, unknown>,
+ *   showHidden?: boolean,
  * }} options
  * @returns {readonly object[]} 行对象；`type` 为 entry/loading/error/empty/truncated
  */
@@ -182,10 +209,11 @@ export function buildRows(options = {}) {
   const expanded = options.expanded instanceof Set ? options.expanded : new Set()
   const pending = options.pending instanceof Set ? options.pending : new Set()
   const errors = options.errors instanceof Map ? options.errors : new Map()
+  const showHidden = options.showHidden === true
   const rows = []
 
   const walk = (list, depth) => {
-    for (const entry of sortEntries(list)) {
+    for (const entry of sortEntries(visibleEntries(list, showHidden))) {
       if (entry === null || typeof entry !== 'object') continue
       const path = typeof entry.path === 'string' ? entry.path : childPath('', entry.name)
       const isDir = entry.kind === 'dir'
@@ -219,12 +247,12 @@ export function buildRows(options = {}) {
         rows.push({ type: 'loading', depth: childDepth, path })
         continue
       }
-      const childEntries = Array.isArray(child.entries) ? child.entries : []
+      const childEntries = visibleEntries(child.entries, showHidden)
       if (childEntries.length === 0) {
         rows.push({ type: 'empty', depth: childDepth, path })
-        continue
+      } else {
+        walk(childEntries, childDepth)
       }
-      walk(childEntries, childDepth)
       if (child.truncated === true) {
         rows.push({ type: 'truncated', depth: childDepth, path })
       }

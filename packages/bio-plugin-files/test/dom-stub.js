@@ -1,0 +1,183 @@
+/**
+ * 最小 DOM 替身（文件面板测试用）。
+ *
+ * 只实现 file-panel.js 实际用到的 API：createElement / createElementNS /
+ * append / replaceChildren / remove / textContent / className / title / type /
+ * dataset / style / setAttribute / getAttribute / addEventListener / dispatch。
+ * 刻意不实现 innerHTML：面板里的文件名与路径都走 textContent。
+ */
+
+class StubText {
+  constructor(text, ownerDocument) {
+    this.nodeType = 3
+    this.text = String(text)
+    this.parentNode = null
+    this.ownerDocument = ownerDocument
+  }
+
+  get textContent() {
+    return this.text
+  }
+
+  set textContent(value) {
+    this.text = String(value)
+  }
+
+  remove() {
+    if (this.parentNode === null) return
+    const siblings = this.parentNode.childNodes
+    const index = siblings.indexOf(this)
+    if (index >= 0) siblings.splice(index, 1)
+    this.parentNode = null
+  }
+}
+
+class StubElement {
+  constructor(tagName, ownerDocument) {
+    this.nodeType = 1
+    this.tagName = String(tagName).toUpperCase()
+    this.ownerDocument = ownerDocument
+    this.parentNode = null
+    this.childNodes = []
+    this.className = ''
+    this.title = ''
+    this.type = ''
+    this.disabled = false
+    this.tabIndex = -1
+    this.dataset = {}
+    this.attributes = {}
+    this.listeners = new Map()
+    this.style = {
+      setProperty(name, value) {
+        this[name] = String(value)
+      },
+      getPropertyValue(name) {
+        return this[name] ?? ''
+      },
+    }
+  }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node === null || node === undefined) continue
+      const child =
+        typeof node === 'string' || typeof node === 'number'
+          ? this.ownerDocument.createTextNode(String(node))
+          : node
+      if (typeof child !== 'object' || child === null) continue
+      child.parentNode = this
+      this.childNodes.push(child)
+    }
+  }
+
+  get children() {
+    return this.childNodes.filter((child) => child.nodeType === 1)
+  }
+
+  replaceChildren(...nodes) {
+    for (const child of this.childNodes) child.parentNode = null
+    this.childNodes = []
+    this.append(...nodes)
+  }
+
+  remove() {
+    if (this.parentNode === null) return
+    const siblings = this.parentNode.childNodes
+    const index = siblings.indexOf(this)
+    if (index >= 0) siblings.splice(index, 1)
+    this.parentNode = null
+  }
+
+  get textContent() {
+    return this.childNodes.map((child) => child.textContent).join('')
+  }
+
+  set textContent(value) {
+    this.replaceChildren()
+    if (value !== '') this.append(this.ownerDocument.createTextNode(String(value)))
+  }
+
+  setAttribute(name, value) {
+    this.attributes[name] = String(value)
+  }
+
+  getAttribute(name) {
+    return this.attributes[name]
+  }
+
+  removeAttribute(name) {
+    delete this.attributes[name]
+  }
+
+  addEventListener(type, handler) {
+    const list = this.listeners.get(type) ?? []
+    list.push(handler)
+    this.listeners.set(type, list)
+  }
+
+  removeEventListener(type, handler) {
+    const list = this.listeners.get(type) ?? []
+    this.listeners.set(
+      type,
+      list.filter((item) => item !== handler),
+    )
+  }
+
+  dispatch(type, extra = {}) {
+    for (const handler of [...(this.listeners.get(type) ?? [])]) {
+      handler({
+        type,
+        target: this,
+        stopPropagation() {},
+        preventDefault() {},
+        ...extra,
+      })
+    }
+  }
+}
+
+class StubDocument {
+  createElement(tagName) {
+    return new StubElement(tagName, this)
+  }
+
+  createElementNS(_namespace, tagName) {
+    return new StubElement(tagName, this)
+  }
+
+  createTextNode(text) {
+    return new StubText(text, this)
+  }
+}
+
+export function createStubDocument() {
+  return new StubDocument()
+}
+
+/** 递归找元素。 */
+export function collectElements(node, predicate, result = []) {
+  if (node === null || node === undefined || node.nodeType !== 1) return result
+  if (predicate(node)) result.push(node)
+  for (const child of node.childNodes) collectElements(child, predicate, result)
+  return result
+}
+
+/** 按 class 找元素（简单包含语义）。 */
+export function findByClass(node, className) {
+  return collectElements(node, (element) =>
+    String(element.className)
+      .split(/\s+/)
+      .filter(Boolean)
+      .includes(className),
+  )
+}
+
+/** 按 dataset 键值找元素。 */
+export function findByData(node, key, value) {
+  return collectElements(node, (element) => element.dataset[key] === value)
+}
+
+/** 点击。 */
+export function click(element) {
+  element.dispatch('click')
+}
