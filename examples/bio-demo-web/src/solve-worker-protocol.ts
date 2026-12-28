@@ -361,10 +361,20 @@ function parseSerializedSpecializations(
             `${subject} 收到的特化 ${id} 的分组种类 ${kind} 的 attributes 必须是对象。`,
           )
         }
+        const parsedAttributes: Record<string, ValueSpec> = {}
+        for (const [attributeKey, attributeSpec] of Object.entries(
+          attributes as Record<string, unknown>,
+        )) {
+          parsedAttributes[attributeKey] = parseSerializedValueSpec(
+            attributeSpec,
+            subject,
+            `特化 ${id} 的分组种类 ${kind} 的 attributes.${attributeKey}`,
+          )
+        }
         groupKinds.push({
           kind,
           label: kindLabel,
-          attributes: attributes as Readonly<Record<string, ValueSpec>>,
+          attributes: parsedAttributes,
         })
       }
     }
@@ -375,4 +385,128 @@ function parseSerializedSpecializations(
     })
   }
   return result
+}
+
+/**
+ * 校验并复制一个 `ValueSpec`（ADR-0085）。
+ *
+ * worker 的文档校验器会按 `GroupKindSpec.attributes` 逐个 `validateValue`；
+ * 只在协议边界检查外层是对象不够（`{ elevation: null }` 会一路穿到校验器）。
+ * 这里递归拒绝缺 type / 未知 type / 错误枚举或子结构，错误消息带完整字段路径。
+ */
+function parseSerializedValueSpec(
+  raw: unknown,
+  subject: string,
+  path: string,
+): ValueSpec {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error(`${subject} 收到的 ${path} 不是合法的 ValueSpec 对象。`)
+  }
+  const record = raw as Record<string, unknown>
+  const type = record['type']
+  if (
+    type !== 'string' &&
+    type !== 'number' &&
+    type !== 'boolean' &&
+    type !== 'array' &&
+    type !== 'object'
+  ) {
+    throw new Error(
+      `${subject} 收到的 ${path}.type=${JSON.stringify(type)} 不受支持；` +
+        'ValueSpec.type 只接受 string / number / boolean / array / object。',
+    )
+  }
+  const description = record['description']
+  if (description !== undefined && typeof description !== 'string') {
+    throw new Error(`${subject} 收到的 ${path}.description 必须是字符串。`)
+  }
+  const required = record['required']
+  if (required !== undefined && typeof required !== 'boolean') {
+    throw new Error(`${subject} 收到的 ${path}.required 必须是布尔值。`)
+  }
+  const common = {
+    ...(description === undefined ? {} : { description }),
+    ...(required === undefined ? {} : { required }),
+  }
+  if (type === 'string') {
+    const rawEnum = record['enum']
+    if (
+      rawEnum !== undefined &&
+      (!Array.isArray(rawEnum) ||
+        rawEnum.some((item) => typeof item !== 'string' || item === ''))
+    ) {
+      throw new Error(`${subject} 收到的 ${path}.enum 必须是非空字符串数组。`)
+    }
+    return {
+      type,
+      ...common,
+      ...(rawEnum === undefined ? {} : { enum: rawEnum as readonly string[] }),
+    }
+  }
+  if (type === 'number') {
+    const rawEnum = record['enum']
+    if (
+      rawEnum !== undefined &&
+      (!Array.isArray(rawEnum) ||
+        rawEnum.some((item) => typeof item !== 'number' || !Number.isFinite(item)))
+    ) {
+      throw new Error(`${subject} 收到的 ${path}.enum 必须是有限数值数组。`)
+    }
+    const integer = record['integer']
+    if (integer !== undefined && typeof integer !== 'boolean') {
+      throw new Error(`${subject} 收到的 ${path}.integer 必须是布尔值。`)
+    }
+    const minimum = record['minimum']
+    if (minimum !== undefined && (typeof minimum !== 'number' || !Number.isFinite(minimum))) {
+      throw new Error(`${subject} 收到的 ${path}.minimum 必须是有限数值。`)
+    }
+    const maximum = record['maximum']
+    if (maximum !== undefined && (typeof maximum !== 'number' || !Number.isFinite(maximum))) {
+      throw new Error(`${subject} 收到的 ${path}.maximum 必须是有限数值。`)
+    }
+    return {
+      type,
+      ...common,
+      ...(integer === undefined ? {} : { integer }),
+      ...(minimum === undefined ? {} : { minimum }),
+      ...(maximum === undefined ? {} : { maximum }),
+      ...(rawEnum === undefined ? {} : { enum: rawEnum as readonly number[] }),
+    }
+  }
+  if (type === 'boolean') return { type, ...common }
+  if (type === 'array') {
+    return {
+      type,
+      ...common,
+      items: parseSerializedValueSpec(record['items'], subject, `${path}.items`),
+    }
+  }
+  const rawProperties = record['properties']
+  if (
+    typeof rawProperties !== 'object' ||
+    rawProperties === null ||
+    Array.isArray(rawProperties)
+  ) {
+    throw new Error(`${subject} 收到的 ${path}.properties 必须是对象。`)
+  }
+  const properties: Record<string, ValueSpec> = {}
+  for (const [propertyKey, propertySpec] of Object.entries(
+    rawProperties as Record<string, unknown>,
+  )) {
+    properties[propertyKey] = parseSerializedValueSpec(
+      propertySpec,
+      subject,
+      `${path}.properties.${propertyKey}`,
+    )
+  }
+  const additionalProperties = record['additionalProperties']
+  if (additionalProperties !== undefined && typeof additionalProperties !== 'boolean') {
+    throw new Error(`${subject} 收到的 ${path}.additionalProperties 必须是布尔值。`)
+  }
+  return {
+    type: 'object',
+    ...common,
+    properties,
+    ...(additionalProperties === undefined ? {} : { additionalProperties }),
+  }
 }

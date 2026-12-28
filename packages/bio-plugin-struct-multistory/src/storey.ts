@@ -740,7 +740,8 @@ export function storeyNodeSets(
   let bottomNodeIds = nodeIdsAtElevation(nodeZById, scopeNodeIds, geometry.elevation, tolerance)
   let bottomSource: 'own' | 'previous-storey' | 'support' = 'own'
   if (bottomNodeIds.length === 0) {
-    // 同塔更低楼层：取标高最大（紧邻）的一层，用它的层顶节点作底参照。
+    // 同塔更低楼层：层顶标高必须与本层层底吻合（ADR-0085 §3.3），再取层顶
+    // 标高最近的一层；错层/缺层不能拿别的标高当层底，否则会按错误层高除。
     const towerKey = storeyTowerKeyOf(group)
     const sameTowerLower = (Array.isArray(allStoreys) ? allStoreys : [])
       .filter(
@@ -750,14 +751,27 @@ export function storeyNodeSets(
           storeyTowerKeyOf(candidate) === towerKey &&
           storeyGeometry(candidate) !== undefined,
       )
-      .map((candidate) => ({
-        group: candidate,
-        geometry: storeyGeometry(candidate) as StoreyGeometry,
-      }))
-      .filter((entry) => entry.geometry.elevation < geometry.elevation)
-      .sort((left, right) => right.geometry.elevation - left.geometry.elevation)
+      .map((candidate) => {
+        const candidateGeometry = storeyGeometry(candidate) as StoreyGeometry
+        return {
+          group: candidate,
+          geometry: candidateGeometry,
+          topElevation: candidateGeometry.elevation + candidateGeometry.height,
+        }
+      })
+      .filter(
+        (entry) =>
+          entry.geometry.elevation < geometry.elevation &&
+          Math.abs(entry.topElevation - geometry.elevation) <= tolerance,
+      )
+      .sort(
+        (left, right) =>
+          Math.abs(left.topElevation - geometry.elevation) -
+            Math.abs(right.topElevation - geometry.elevation) ||
+          right.geometry.elevation - left.geometry.elevation,
+      )
     for (const candidate of sameTowerLower) {
-      const candidateTopElevation = candidate.geometry.elevation + candidate.geometry.height
+      const candidateTopElevation = candidate.topElevation
       const candidateScope = modelNodeIdsForJoints(
         doc,
         model,

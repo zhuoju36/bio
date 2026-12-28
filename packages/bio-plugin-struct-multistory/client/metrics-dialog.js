@@ -223,6 +223,7 @@ export function openStoreyMetricsDialog(api, options = {}) {
         t('multistory.metrics.col.max-disp'),
         t('multistory.metrics.col.avg-disp'),
         t('multistory.metrics.col.ratio'),
+        t('multistory.metrics.col.direction'),
         t('multistory.metrics.col.drift'),
         t('multistory.metrics.col.angle'),
         t('multistory.metrics.col.skipped'),
@@ -232,6 +233,29 @@ export function openStoreyMetricsDialog(api, options = {}) {
     for (const row of rows) {
       const floor = `${row.tower === null ? '' : `${row.tower} / `}${row.name}`
       const reasons = Array.isArray(row.skipped) ? row.skipped.join('；') : ''
+      const directionText =
+        row.displacement === null || row.displacement === undefined
+          ? '—'
+          : ['x', 'y']
+              .map((axis) => {
+                const detail = row.displacement[axis]
+                if (detail === undefined || detail === null) return '—'
+                return t('multistory.metrics.direction.stats', {
+                  label: axis.toUpperCase(),
+                  max: formatMetricNumber(detail.max),
+                  avg: formatMetricNumber(detail.avg),
+                  ratio: detail.ratio === null ? '—' : formatMetricNumber(detail.ratio, 3),
+                })
+              })
+              .join('；')
+      const directionDetails = el(doc2, 'details', { 'data-role': 'direction-details' }, [
+        el(doc2, 'summary', { text: t('multistory.metrics.col.direction') }),
+        el(doc2, 'div', {
+          class: 'bio-multistory-hint',
+          'data-role': 'direction-stats',
+          text: directionText,
+        }),
+      ])
       body.append(
         el(doc2, 'tr', {}, [
           el(doc2, 'td', { text: floor }),
@@ -240,6 +264,7 @@ export function openStoreyMetricsDialog(api, options = {}) {
           el(doc2, 'td', { class: 'is-numeric', text: formatMetricNumber(row.displacement?.combined.max) }),
           el(doc2, 'td', { class: 'is-numeric', text: formatMetricNumber(row.displacement?.combined.avg) }),
           el(doc2, 'td', { class: 'is-numeric', text: formatMetricNumber(row.displacement?.combined.ratio, 3) }),
+          el(doc2, 'td', {}, [directionDetails]),
           el(doc2, 'td', { class: 'is-numeric', text: formatMetricNumber(row.driftRatio, 6) }),
           el(doc2, 'td', {
             class: 'is-numeric',

@@ -155,6 +155,28 @@ test('多高层 Addon 叠加：安装后登记 /api/struct/multistory 与 AI 工
     await runtime.dispose()
     assert.equal(host.bio.http.match('/api/struct/multistory/storeys'), undefined)
     assert.equal(host.bio.tools.get('struct.list_storeys'), undefined)
+
+    // 卸载 Addon 后重新装配纯净 struct profile：路由与 AI 工具必须恢复为不存在。
+    const uninstalledRuntime = createProfileRuntime(host, {
+      root: new URL('..', import.meta.url).pathname,
+    })
+    try {
+      const restored = await uninstalledRuntime.apply(withoutSolver(STRUCT_PROFILE))
+      assert.deepEqual(restored.failed, [], JSON.stringify(restored.failed))
+      assert.equal(host.bio.http.match('/api/struct/multistory/storeys'), undefined)
+      assert.equal(host.bio.tools.get('struct.list_storeys'), undefined)
+      assert.equal(host.bio.tools.get('struct.storey_metrics'), undefined)
+      const restoredCaps = capabilitiesOf(restored)
+      const restoredTools = listServerTools(host.bio.tools.list(), restoredCaps, {
+        headless: true,
+      })
+      assert.equal(
+        restoredTools.some((tool) => tool.name.startsWith('struct.list_storeys')),
+        false,
+      )
+    } finally {
+      await uninstalledRuntime.dispose()
+    }
   } finally {
     await runtime.dispose()
     await host.stop()

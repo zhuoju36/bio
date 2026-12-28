@@ -330,4 +330,34 @@ test('特化描述符（ADR-0085）：纯数据 specializations 经 sidecar 协�
       }),
     /groupKinds 必须是数组/,
   )
+  // attributes 的内层 ValueSpec 也必须在协议边界校验：null / 未知 type /
+  // 坏 properties 不能穿到 worker 的 validateValue 才崩。
+  for (const [badAttributes, pattern] of [
+    [{ elevation: null }, /attributes\.elevation 不是合法的 ValueSpec/],
+    [{ elevation: { type: 'bogus' } }, /attributes\.elevation\.type/],
+    [{ elevation: { type: 'object', properties: null } }, /properties 必须是对象/],
+    [
+      { elevation: { type: 'number', enum: ['not-number'] } },
+      /attributes\.elevation\.enum 必须是有限数值数组/,
+    ],
+    [
+      { elevation: { type: 'array', items: null } },
+      /attributes\.elevation\.items 不是合法的 ValueSpec/,
+    ],
+  ] as const) {
+    assert.throws(
+      () =>
+        parseSolveSidecarRequest({
+          ...record,
+          specializations: [
+            {
+              ...descriptor,
+              groupKinds: [{ ...descriptor.groupKinds[0], attributes: badAttributes }],
+            },
+          ],
+        }),
+      pattern,
+      `畸形 attributes ${JSON.stringify(badAttributes)} 应在协议边界报可读错误`,
+    )
+  }
 })

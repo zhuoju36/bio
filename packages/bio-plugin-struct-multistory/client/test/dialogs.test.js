@@ -103,6 +103,7 @@ const STOREY_GROUPS = [
     memberCount: 1,
     jointCount: 2,
     memberIds: [3],
+    linkIds: [4],
     jointIds: [5, 6],
     suggested: { elevation: 4, height: 4 },
   },
@@ -270,6 +271,18 @@ test('楼层表对话框：按塔号+标高展示，高亮走跨插件窗口事�
   assert.deepEqual(events[0].detail.members, [1, 2])
   assert.deepEqual(events[0].detail.jointIds, [1, 2, 3, 4])
   assert.equal(events[1].type, 'bio:struct-select-request')
+  // 含 link 的楼层：links 单列进 group-highlight，绝不混进 members。
+  rows[1].click()
+  const linkHighlight = events[2]
+  const linkSelect = events[3]
+  assert.equal(linkHighlight.type, 'bio:struct-group-highlight')
+  assert.deepEqual(linkHighlight.detail.members, [3])
+  assert.deepEqual(linkHighlight.detail.links, [4])
+  assert.deepEqual(linkHighlight.detail.jointIds, [5, 6])
+  assert.equal(linkSelect.type, 'bio:struct-select-request')
+  assert.deepEqual(linkSelect.detail.members, [3])
+  assert.deepEqual(linkSelect.detail.nodes, [5, 6])
+  assert.equal(linkSelect.detail.kind, undefined)
 })
 
 test('楼层指标对话框：渲染合向/XY 分向与跳过原因；一键导出 CSV 文本', async () => {
@@ -333,6 +346,10 @@ test('楼层指标对话框：渲染合向/XY 分向与跳过原因；一键导�
   assert.ok(tableText.includes('T1 / T1-1层'))
   assert.ok(tableText.includes('1.500'))
   assert.ok(tableText.includes('1/133'))
+  const direction = findByData(handle.root, 'role', 'direction-stats')[0]
+  assert.ok(direction, '指标表应提供 X/Y 分向可展开详情')
+  assert.match(direction.textContent, /X 分向：最大 0\.0300 \/ 平均 0\.0200 \/ 比值 1\.500/)
+  assert.match(direction.textContent, /Y 分向：最大 0\.0200 \/ 平均 0\.0100 \/ 比值 2\.000/)
 
   const exportButton = findByData(handle.root, 'role', 'export')[0]
   exportButton.click()

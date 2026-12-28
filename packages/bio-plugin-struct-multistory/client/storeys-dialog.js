@@ -748,24 +748,38 @@ export function openStoreyTableDialog(api, options = {}) {
 
   let rows = []
   const highlight = (row) => {
+    const members = Array.isArray(row.memberIds) ? row.memberIds : []
+    const links = Array.isArray(row.linkIds) ? row.linkIds : []
+    const jointIds = Array.isArray(row.jointIds) ? row.jointIds : []
     const detail = {
-      members: Array.isArray(row.memberIds) ? row.memberIds : [],
-      links: [],
-      jointIds: Array.isArray(row.jointIds) ? row.jointIds : [],
+      members,
+      links,
+      jointIds,
     }
     let dispatched = false
     try {
       if (win !== null && typeof win.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         win.dispatchEvent(new CustomEvent('bio:struct-group-highlight', { detail }))
-        win.dispatchEvent(
-          new CustomEvent('bio:struct-select-request', {
-            detail: {
-              members: detail.members,
-              nodes: detail.jointIds,
-              ...(detail.members.length > 0 ? { id: detail.members[0] } : {}),
-            },
-          }),
-        )
+        // 视口的集合选择契约只认识 members（非 link 构件）与 nodes；link 在
+        // group-highlight 里单列高亮。没有构件/节点而恰好一条 link 时按 kind
+        // 'link' 选中它；多条 link 无法一次选中，保持高亮即可。
+        if (members.length > 0 || jointIds.length > 0) {
+          win.dispatchEvent(
+            new CustomEvent('bio:struct-select-request', {
+              detail: {
+                members,
+                nodes: jointIds,
+                ...(members.length > 0 ? { id: members[0] } : {}),
+              },
+            }),
+          )
+        } else if (links.length === 1) {
+          win.dispatchEvent(
+            new CustomEvent('bio:struct-select-request', {
+              detail: { kind: 'link', id: links[0] },
+            }),
+          )
+        }
         dispatched = true
       }
     } catch {
@@ -779,8 +793,9 @@ export function openStoreyTableDialog(api, options = {}) {
       api,
       t('multistory.table.highlighted', {
         name: row.name,
-        members: String(detail.members.length),
-        nodes: String(detail.jointIds.length),
+        members: String(members.length),
+        links: String(links.length),
+        nodes: String(jointIds.length),
       }),
       'info',
     )

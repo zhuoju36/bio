@@ -255,6 +255,56 @@ test('storeyNodeSets：纯楼面（缺层底）只在同塔找更低楼层顶；
   assert.match(t2Upper.bottomProblem ?? '', /同塔/)
 })
 
+test('storeyNodeSets：错层（下层顶与本层层底不吻合）不得借用，即使同塔且有更低楼层', () => {
+  const doc = blankDocument({
+    members: [
+      frame(1, [[0, 0, 0], [0, 0, 3]], [21]),
+      // 本层 elevation=5、height=3，层顶 8；下层却只有 0~3（层顶 3 != 5）。
+      frame(2, [[2, 0, 8], [4, 0, 8]], [22]),
+    ],
+    groups: [
+      explicitGroup(21, 'T1 首层', { elevation: 0, height: 3, tower: 'T1' }),
+      explicitGroup(22, 'T1 错层', { elevation: 5, height: 3, tower: 'T1' }),
+    ],
+  })
+  const model = modelOf(doc)
+  const storeys = storeyGroups(doc)
+  const upper = storeyNodeSets(doc, model, groupOf(doc, 22), storeys)
+  assert.ok(upper)
+  assert.equal(upper.topNodeIds.length, 2)
+  assert.equal(upper.bottomNodeIds.length, 0, '下层顶 3 m 不能当 5 m 层底')
+  assert.match(upper.bottomProblem ?? '', /缺少层底节点/)
+})
+
+test('storeyNodeSets：单塔最底层缺层底时可用标高处支座节点兜底', () => {
+  const doc = blankDocument({
+    members: [
+      // 本层只有标高 8 的楼面水平构件；层底 5 m 没有组内节点。
+      frame(1, [[0, 0, 8], [2, 0, 8]], [31]),
+      // 不在组内的构件在标高 5 m 处带固定支座，作为底参照。
+      frame(2, [[5, 0, 5], [5, 0, 8]]),
+    ],
+    supports: [
+      {
+        id: 1,
+        target: { kind: 'member-end' as const, member: 2, end: 'i' as const },
+        preset: 'fixed' as const,
+      },
+    ],
+    groups: [explicitGroup(31, 'T1 上层', { elevation: 5, height: 3, tower: 'T1' })],
+  })
+  const model = modelOf(doc)
+  const sets = storeyNodeSets(doc, model, groupOf(doc, 31), storeyGroups(doc))
+  assert.ok(sets)
+  assert.equal(sets.topNodeIds.length, 2)
+  assert.equal(sets.bottomSource, 'support')
+  assert.equal(sets.bottomNodeIds.length, 1)
+  const supportNode = doc.joints.find((joint) => joint.support !== undefined)
+  assert.ok(supportNode)
+  assert.deepEqual(sets.bottomNodeIds, [supportNode.id])
+  assert.equal(sets.bottomProblem, undefined)
+})
+
 test('storeyNodeSets：几何非法返回 undefined，非法原因包含具体字段', () => {
   const doc = blankDocument({
     members: [frame(1, [[0, 0, 0], [0, 0, 4]], [11])],

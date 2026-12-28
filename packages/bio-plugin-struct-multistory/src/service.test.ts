@@ -128,6 +128,48 @@ test('set：写入 attributes.storey，保留原 kind/name/color/成员；一步
   assert.deepEqual(store.documentV8().groups, before.groups)
 })
 
+test('list：未指定 attributes.storey 的显式编组仍按显式语义返回成员/节点与建议几何', () => {
+  const { service } = setup()
+  const listed = storeyListRequest(service)
+  assert.equal(listed.ok, true)
+  if (!listed.ok) return
+  const unassigned = listed.explicitGroups.find((entry) => entry.groupId === 11)
+  assert.ok(unassigned)
+  assert.equal(unassigned.storey, null)
+  assert.equal(unassigned.storeyError, null)
+  assert.equal(unassigned.memberCount, 2, '两个 frame 成员必须计入（不能走规则公式返回空）')
+  assert.deepEqual(unassigned.memberIds, [1, 2])
+  assert.deepEqual(unassigned.linkIds, [])
+  assert.equal(unassigned.jointCount, 4)
+  assert.deepEqual(unassigned.suggested, { elevation: 0, height: 4 })
+})
+
+test('list：显式编组的 link 成员单列到 linkIds，memberIds 只放非 link 构件', () => {
+  const doc = blankDocument({
+    members: [
+      frame(1, [[0, 0, 0], [0, 0, 4]], [11]),
+      {
+        id: 2,
+        kind: 'link',
+        points: [[5, 0, 0], [5, 0, 4]],
+        stiffness: [1, 1, 1, 0, 0, 0],
+        groupIds: [11],
+      },
+    ],
+    groups: [explicitGroup(11, '含连接', {})],
+  })
+  const { service } = setup(doc)
+  const listed = storeyListRequest(service)
+  assert.equal(listed.ok, true)
+  if (!listed.ok) return
+  const entry = listed.explicitGroups.find((candidate) => candidate.groupId === 11)
+  assert.ok(entry)
+  assert.deepEqual(entry.memberIds, [1])
+  assert.deepEqual(entry.linkIds, [2])
+  assert.equal(entry.memberCount, 2, '成员总数仍包含 link')
+  assert.ok(entry.jointCount >= 4, '节点集合包含 link 两端')
+})
+
 test('clear：只删除 attributes.storey；成员、颜色、组名全部无损保留', () => {
   const { store, service } = setup()
   const outcome = storeyEditRequest(service, {
@@ -306,7 +348,16 @@ test('HTTP GET /storeys：返回楼层编组与全部显式编组；POST /storey
   const listJson = jsonOf(list) as {
     ok: boolean
     storeys: { groupId: number }[]
-    explicitGroups: { groupId: number; storey: unknown; storeyError: string | null }[]
+    explicitGroups: {
+      groupId: number
+      storey: unknown
+      storeyError: string | null
+      memberCount: number
+      jointCount: number
+      memberIds: number[]
+      linkIds: number[]
+      suggested: unknown
+    }[]
   }
   assert.equal(listJson.ok, true)
   assert.deepEqual(listJson.storeys.map((item) => item.groupId), [12, 13])
@@ -314,6 +365,11 @@ test('HTTP GET /storeys：返回楼层编组与全部显式编组；POST /storey
   const unassigned = listJson.explicitGroups.find((item) => item.groupId === 11)
   assert.equal(unassigned?.storey, null)
   assert.equal(unassigned?.storeyError, null)
+  assert.equal(unassigned?.memberCount, 2)
+  assert.deepEqual(unassigned?.memberIds, [1, 2])
+  assert.deepEqual(unassigned?.linkIds, [])
+  assert.equal(unassigned?.jointCount, 4)
+  assert.deepEqual(unassigned?.suggested, { elevation: 0, height: 4 })
 
   const post = await handleMultistoryHttp(() => service, {
     method: 'POST',

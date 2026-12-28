@@ -60,4 +60,5 @@ python3 skills/bio-headless/scripts/bio_call.py job <job_id>
 
 ## 5. 专业领域 Skill 索引
 
-- **结构工程（134 个无头服务端工具）**：见 [`../bio-struct/SKILL.md`](../bio-struct/SKILL.md)（按需读取 `references/`，不要一次性注入全部工具）。
+- **结构工程（默认 130 个无头服务端工具）**：见 [`../bio-struct/SKILL.md`](../bio-struct/SKILL.md)（按需读取 `references/`，不要一次性注入全部工具）。
+- **多高层结构 Addon（可选，另有 4 个工具）**：默认 `struct` profile 不包含；安装 `@building-in-one/bio-bundle-addon-struct-multistory` 后才会出现在 `GET /api/tools`。

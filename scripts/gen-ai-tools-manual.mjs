@@ -53,6 +53,8 @@ export const REQUIRED_TOPICS = [
   'loads-cases-combinations',
   'supports-links-rigidlinks',
   'analysis-results',
+  // 多高层结构（ADR-0085）：可选官方 Addon，默认 struct 不含；手册必须覆盖。
+  'multistory',
   'groups-stages',
   'import-export',
   'errors-troubleshooting',
@@ -100,6 +102,32 @@ export const INTERNAL_TOOLS = new Map([
   [
     'struct.run_staged',
     '施工阶段求解只能由用户点击/命令触发；AI 不调用，用户求解后只读已有结果',
+  ],
+])
+
+/**
+ * 需要额外安装官方 Addon 后才可用的工具（ADR-0085）。
+ *
+ * 默认 `struct` profile **不包含**这些工具；生成默认 Headless 工具统计与
+ * `bio-struct` Skill 时必须把它们排除，否则会谎报“当前可用工具数”。但它们
+ * 仍保留在手册与工具索引里，并明确标注可用条件。
+ */
+export const OPTIONAL_ADDON_TOOLS = new Map([
+  [
+    'struct.list_storeys',
+    '需安装多高层结构 Addon（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
+  ],
+  [
+    'struct.set_storey_groups',
+    '需安装多高层结构 Addon（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
+  ],
+  [
+    'struct.propose_storeys',
+    '需安装多高层结构 Addon（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
+  ],
+  [
+    'struct.storey_metrics',
+    '需安装多高层结构 Addon（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
   ],
 ])
 
@@ -540,6 +568,16 @@ function namespaceOfTool(name) {
 function filterHeadlessStructTools(tools) {
   return tools.filter((tool) => {
     if (tool.execution === 'client') return false
+    if (OPTIONAL_ADDON_TOOLS.has(tool.name)) return false
+    return HEADLESS_STRUCT_NAMESPACES.has(namespaceOfTool(tool.name))
+  })
+}
+
+/** 可选 Addon 服务端工具（默认 profile 不含；单列进 Skill 但不算默认可用数）。 */
+function filterOptionalAddonStructTools(tools) {
+  return tools.filter((tool) => {
+    if (tool.execution === 'client') return false
+    if (!OPTIONAL_ADDON_TOOLS.has(tool.name)) return false
     return HEADLESS_STRUCT_NAMESPACES.has(namespaceOfTool(tool.name))
   })
 }
@@ -560,7 +598,7 @@ function renderTopicBundle(title, topicIds, topicById) {
   return `${lines.join('\n').trimEnd()}\n`
 }
 
-function renderHeadlessSkillMd(structToolCount) {
+function renderHeadlessSkillMd(structToolCount, optionalAddonToolCount = 0) {
   return [
     '---',
     'name: bio-headless',
@@ -624,7 +662,8 @@ function renderHeadlessSkillMd(structToolCount) {
     '',
     '## 5. 专业领域 Skill 索引',
     '',
-    `- **结构工程（${structToolCount} 个无头服务端工具）**：见 [\`../bio-struct/SKILL.md\`](../bio-struct/SKILL.md)（按需读取 \`references/\`，不要一次性注入全部工具）。`,
+    `- **结构工程（默认 ${structToolCount} 个无头服务端工具）**：见 [\`../bio-struct/SKILL.md\`](../bio-struct/SKILL.md)（按需读取 \`references/\`，不要一次性注入全部工具）。`,
+    `- **多高层结构 Addon（可选，另有 ${optionalAddonToolCount} 个工具）**：默认 \`struct\` profile 不包含；安装 \`@building-in-one/bio-bundle-addon-struct-multistory\` 后才会出现在 \`GET /api/tools\`。`,
     '',
   ].join('\n')
 }
@@ -767,7 +806,7 @@ function renderBioCallPy() {
   ].join('\n')
 }
 
-function renderStructSkillMd(structTools) {
+function renderStructSkillMd(structTools, optionalAddonTools = []) {
   const byNs = new Map()
   for (const t of structTools) {
     const ns = namespaceOfTool(t.name)
@@ -788,7 +827,8 @@ function renderStructSkillMd(structTools) {
     '## 1. 适用前提与命名空间',
     '',
     '- 确保目标 BiO Headless 实例已激活 `struct` profile（必要时先 `POST /api/profile/switch {"profileId":"struct","confirm":true}`）。',
-    `- 当前无头可用结构服务端工具共 **${structTools.length}** 个：${nsSummary}（另有 \`python.*\` 沙箱按运行态暴露；依赖浏览器视口的工具已自动剔除）。`,
+    `- 当前默认无头可用结构服务端工具共 **${structTools.length}** 个：${nsSummary}（另有 \`python.*\` 沙箱按运行态暴露；依赖浏览器视口的工具已自动剔除）。`,
+    `- 多高层结构 Addon（可选，另有 **${optionalAddonTools.length}** 个工具）：默认 \`struct\` profile 不包含；安装 \`@building-in-one/bio-bundle-addon-struct-multistory\` 后，\`struct.list_storeys\` / \`struct.set_storey_groups\` / \`struct.propose_storeys\` / \`struct.storey_metrics\` 才会出现在 \`GET /api/tools\`。手册见 [docs/ai-tools/multistory.md](../../../../docs/ai-tools/multistory.md)。`,
     '- **精确参数与必填项永远以运行期 `GET /api/tools` 或 `GET /api/openapi.json` 为准**，本 Skill 只负责工作流、物理口径与避坑指南。',
     '',
     '## 2. 不可违背的工程红线',
@@ -818,9 +858,10 @@ function renderStructSkillMd(structTools) {
   ].join('\n')
 }
 
-function renderStructTopicsIndex({ topics, structTools }) {
+function renderStructTopicsIndex({ topics, structTools, optionalAddonTools = [] }) {
   const topicById = new Map(topics.map((topic) => [topic.id, topic]))
-  const toolNames = new Set(structTools.map((t) => t.name))
+  const allTools = [...structTools, ...optionalAddonTools]
+  const toolNames = new Set(allTools.map((t) => t.name))
   const structTopicIds = [
     'overview',
     'modeling-workflow',
@@ -829,6 +870,7 @@ function renderStructTopicsIndex({ topics, structTools }) {
     'loads-cases-combinations',
     'supports-links-rigidlinks',
     'analysis-results',
+    'multistory',
     'groups-stages',
     'import-export',
     'errors-troubleshooting',
@@ -851,13 +893,14 @@ function renderStructTopicsIndex({ topics, structTools }) {
   const lines = [
     '# BiO 结构无头工具索引（自动生成，请勿手改）',
     '',
-    `> 共收录 **${structTools.length}** 个可在 Headless HTTP 模式下经 \`/api/tools/call\` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。`,
+    `> 共收录 **${structTools.length}** 个**默认可用**的可在 Headless HTTP 模式下经 \`/api/tools/call\` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。`,
+    `> 另有 **${optionalAddonTools.length}** 个可选 Addon 工具（下表“可用性”列标注）：默认 \`struct\` profile 不包含，需安装 \`@building-in-one/bio-bundle-addon-struct-multistory\` 后才会出现在 \`GET /api/tools\`。`,
     '> 精确参数 Schema 请实时查询 `GET /api/tools` 或 `GET /api/openapi.json`。',
     '',
-    '| 工具名 | 影响面 | 一句话说明 | 关联手册主题 |',
-    '| --- | --- | --- | --- |',
+    '| 工具名 | 影响面 | 可用性 | 一句话说明 | 关联手册主题 |',
+    '| --- | --- | --- | --- | --- |',
   ]
-  for (const tool of structTools) {
+  for (const tool of allTools) {
     const mapped = topicsOfTool.get(tool.name) ?? []
     const topicText =
       mapped.length > 0
@@ -865,8 +908,9 @@ function renderStructTopicsIndex({ topics, structTools }) {
         : INTERNAL_TOOLS.has(tool.name)
           ? '需 `--allow-solve` 开启'
           : '—'
+    const availability = OPTIONAL_ADDON_TOOLS.get(tool.name) ?? '默认'
     lines.push(
-      `| \`${tool.name}\` | ${tool.impact} | ${cell(summarizeDescription(tool.description))} | ${cell(topicText)} |`,
+      `| \`${tool.name}\` | ${tool.impact} | ${cell(availability)} | ${cell(summarizeDescription(tool.description))} | ${cell(topicText)} |`,
     )
   }
   lines.push('')
@@ -877,11 +921,18 @@ function renderStructTopicsIndex({ topics, structTools }) {
 export function renderSkillsFiles({ topics, tools }) {
   const topicById = new Map(topics.map((topic) => [topic.id, topic]))
   const structTools = filterHeadlessStructTools(tools)
+  const optionalAddonTools = filterOptionalAddonStructTools(tools)
   const files = new Map()
-  files.set('bio-headless/SKILL.md', renderHeadlessSkillMd(structTools.length))
+  files.set(
+    'bio-headless/SKILL.md',
+    renderHeadlessSkillMd(structTools.length, optionalAddonTools.length),
+  )
   files.set('bio-headless/scripts/bio_call.py', renderBioCallPy())
-  files.set('bio-struct/SKILL.md', renderStructSkillMd(structTools))
-  files.set('bio-struct/references/topics-index.md', renderStructTopicsIndex({ topics, structTools }))
+  files.set('bio-struct/SKILL.md', renderStructSkillMd(structTools, optionalAddonTools))
+  files.set(
+    'bio-struct/references/topics-index.md',
+    renderStructTopicsIndex({ topics, structTools, optionalAddonTools }),
+  )
   for (const [slug, group] of Object.entries(STRUCT_SKILL_TOPIC_GROUPS)) {
     files.set(
       `bio-struct/references/${slug}.md`,

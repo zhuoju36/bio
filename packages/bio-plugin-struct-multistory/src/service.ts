@@ -18,7 +18,6 @@ import {
   STOREY_ELEVATION_TOLERANCE,
   explicitStoreyJointIds,
   explicitStoreyMemberIds,
-  isExplicitStoreyGroup,
   parseStoreyAttribute,
   proposeExplicitStoreys,
   storeyAttributeOf,
@@ -58,7 +57,10 @@ export interface StoreyListEntry {
   readonly height: number | null
   readonly memberCount: number
   readonly jointCount: number
+  /** 非 link 构件成员（含 frame / surface / solid / cable）。 */
   readonly memberIds: readonly number[]
+  /** link 成员（`members[kind:'link']`）；与 memberIds 分开供视口事件使用。 */
+  readonly linkIds: readonly number[]
   readonly jointIds: readonly number[]
   /** 显式编组按自身节点 Z 范围推算的建议几何（纯楼面会是 height 0）。 */
   readonly suggested: StoreyGeometry | null
@@ -91,15 +93,40 @@ function jointIdsOfMembers(doc: ProjectDocumentV8, memberIds: readonly number[])
   return [...ids].sort((left, right) => left - right)
 }
 
+/** 把成员 id 拆成非 link 构件与 link（视口事件把 links 单列，不能混进 members）。 */
+function splitLinkMembers(
+  doc: ProjectDocumentV8,
+  memberIds: readonly number[],
+): { readonly memberIds: readonly number[]; readonly linkIds: readonly number[] } {
+  const linkIds = new Set<number>()
+  if (Array.isArray(doc.members)) {
+    for (const member of doc.members) {
+      if (member.kind === 'link') linkIds.add(member.id)
+    }
+  }
+  const regular: number[] = []
+  const links: number[] = []
+  for (const id of memberIds) {
+    if (linkIds.has(id)) links.push(id)
+    else regular.push(id)
+  }
+  return { memberIds: regular, linkIds: links }
+}
+
 function storeyEntryOf(doc: ProjectDocumentV8, group: GroupV7): StoreyListEntry {
-  const explicit = isExplicitStoreyGroup(group)
-  const parsed = storeyAttributeOf(group)
-  const unassignedExplicit =
-    storeyFormOf(group) === 'explicit' && !Object.hasOwn(group.attributes ?? {}, 'storey')
+  // 未指定 attributes.storey 的显式编组还不是“楼层编组”，但仍按显式语义给出
+  // 自身成员 / 节点 / 几何推算结果（ADR-0085 §4.2：列表要展示全部显式编组并
+  // 支持一键按 Z 范围推算）。
   const form = storeyFormOf(group)
+  const explicit = form === 'explicit'
+  const parsed = storeyAttributeOf(group)
+  const unassignedExplicit = explicit && !Object.hasOwn(group.attributes ?? {}, 'storey')
   const geometry = storeyGeometry(group)
-  const memberIds = explicit ? explicitStoreyMemberIds(doc, group) : storeyMembers(doc, group)
-  const jointIds = explicit ? explicitStoreyJointIds(doc, group) : jointIdsOfMembers(doc, memberIds)
+  const allMemberIds = explicit ? explicitStoreyMemberIds(doc, group) : storeyMembers(doc, group)
+  const { memberIds, linkIds } = splitLinkMembers(doc, allMemberIds)
+  const jointIds = explicit
+    ? explicitStoreyJointIds(doc, group)
+    : jointIdsOfMembers(doc, allMemberIds)
   return {
     groupId: group.id,
     name: group.name,
@@ -112,9 +139,10 @@ function storeyEntryOf(doc: ProjectDocumentV8, group: GroupV7): StoreyListEntry 
     order: storeyDisplayOrder(group),
     elevation: geometry?.elevation ?? null,
     height: geometry?.height ?? null,
-    memberCount: memberIds.length,
+    memberCount: memberIds.length + linkIds.length,
     jointCount: jointIds.length,
     memberIds,
+    linkIds,
     jointIds,
     suggested: explicit ? (suggestStoreyGeometry(doc, group) ?? null) : null,
   }

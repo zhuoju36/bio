@@ -517,12 +517,16 @@ import {
 } from './src/bim-upload.ts'
 import { respondExportWithSink } from './src/export-target.ts'
 import {
-  readHistoryLabel,
   recordEditRequest,
   recordHistoryStep,
   sameDocument,
   stateWithHistory,
 } from './src/struct-history.ts'
+import {
+  multistoryHistoryLabel,
+  multistoryLockedError,
+  multistoryToolHistoryLabel,
+} from './src/multistory-host.ts'
 import { structDefinitionTools } from './src/struct-tools-definitions.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
 import { structGroupStageTools } from './src/struct-tools-groups.ts'
@@ -5319,15 +5323,7 @@ async function handleRequest(
       let multistoryToolPrevious: ProjectDocumentV8 | undefined
       if (isMultistoryWriteTool) {
         if (documentSession.locked) {
-          json(response, 422, {
-            error: {
-              code: 'model-locked',
-              message:
-                '模型已锁定：解锁后才能指定楼层 / 自动划层。' +
-                '解锁有结果时会先确认删除结果。',
-              field: 'model',
-            },
-          })
+          json(response, 422, { error: multistoryLockedError() })
           return
         }
         multistoryToolPrevious = readWorkbenchDocument(host.ctx)
@@ -5358,7 +5354,7 @@ async function handleRequest(
           recordHistoryStep(
             documentSession,
             multistoryToolPrevious,
-            resolved.name === 'struct.propose_storeys' ? '自动划层' : '指定楼层',
+            multistoryToolHistoryLabel(resolved.name),
             { scope: 'edit' },
           )
         }
@@ -8959,15 +8955,7 @@ async function handleRequest(
         }
         if (request.method !== 'GET') {
           if (documentSession.locked) {
-            json(response, 422, {
-              error: {
-                code: 'model-locked',
-                message:
-                  '模型已锁定：解锁后才能指定楼层 / 自动划层。' +
-                  '解锁有结果时会先确认删除结果。',
-                field: 'model',
-              },
-            })
+            json(response, 422, { error: multistoryLockedError() })
             return
           }
           if (respondSolveInProgress(response, '编辑楼层')) return
@@ -9218,14 +9206,12 @@ async function handleRequest(
       ) {
         const after = readWorkbenchDocument(host.ctx)
         if (after !== undefined && !sameDocument(multistoryPrevious, after)) {
-          const action =
-            body !== null && typeof body === 'object' && !Array.isArray(body)
-              ? (body as Record<string, unknown>)['action']
-              : undefined
-          const label =
-            readHistoryLabel(body) ??
-            (action === 'propose' ? '自动划层' : action === 'set' ? '指定楼层' : '编辑楼层')
-          recordHistoryStep(documentSession, multistoryPrevious, label, { scope: 'edit' })
+          recordHistoryStep(
+            documentSession,
+            multistoryPrevious,
+            multistoryHistoryLabel(body),
+            { scope: 'edit' },
+          )
         }
       }
       if ('binary' in routeResult) {
