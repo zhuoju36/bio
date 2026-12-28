@@ -41,7 +41,8 @@ test('装配：注册「绘图」Ribbon 页签与结构体系构成图 / 结构�
   assert.equal(DRAWINGS_TAB.title(), '绘图')
   assert.equal(typeof DRAWINGS_TAB.empty.title, 'function')
   assert.equal(typeof DRAWINGS_TAB.empty.hint, 'function')
-  assert.equal(DRAWINGS_TAB.order, 94)
+  assert.equal(DRAWINGS_TAB.order, 1001)
+  assert.ok(DRAWINGS_TAB.order > 1000, '「绘图」页签应排在 order 1000 的「构件设计」之后')
   for (const taken of [91, 92, 93, 95]) {
     assert.notEqual(DRAWINGS_TAB.order, taken, `页签 order 不能复用既有 ${taken}`)
   }

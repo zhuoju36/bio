@@ -6,7 +6,7 @@
  *
  * | 贡献 | 内容 |
  * |---|---|
- * | Ribbon 页签 | `drawings`「绘图」，`order: 94`（避开既有的 91/92/93/95 页签） |
+ * | Ribbon 页签 | `drawings`「绘图」，`order: 1001`（排在结构工作台的「构件设计」1000 之后） |
  * | 命令 | `drawings.system-composition`「结构体系构成图…」、`drawings.three-view`「结构三视图…」 |
  *
  * 两个命令分别打开 `composition-dialog.js` 的体系构成 / 三视图对话框：每次
@@ -34,14 +34,13 @@ export const DRAWINGS_TAB_ID = 'drawings'
 /**
  * 「绘图」页签描述。
  *
- * 产品位次：现有官方页签占用了 91（体块）/92（场地）/93（指标）/95（日照），
- * 这里取 94，避免与任何已注册页签冲突；struct profile 只加载本插件，页签在
- * 结构工作台后面出现。
+ * 产品位次：结构工作台以 order 1000 注册「构件设计」，本页签取 1001，
+ * 排在它后面；不再占用此前的 91–95 官方页签槽位。
  */
 export const DRAWINGS_TAB = Object.freeze({
   id: DRAWINGS_TAB_ID,
   title: () => t('drawings.tab'),
-  order: 94,
+  order: 1001,
   empty: {
     title: () => t('drawings.empty.title'),
     hint: () => t('drawings.empty.hint'),
