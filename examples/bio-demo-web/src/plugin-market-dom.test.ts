@@ -1,0 +1,1063 @@
+/**
+ * 设置页「插件市场」分区的 DOM 契约（Node 单测）。
+ *
+ * 市场只做三件事：展示官方 Addon / 官方插件 / 外部用户插件，并把操作转给
+ * 既有 HTTP 路由。这里钉住浏览器侧决策：状态分类、基础套件缺失提示、
+ * 内置插件不出现假卸载、操作后刷新已安装状态，以及空/离线/失败态与设置页注册。
+ */
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+
+import { setLocale } from '@building-in-one/bio-i18n'
+
+import { createPluginMarketSection } from '../public/settings-sections.js'
+import { createSettingsTestUi, TestElement } from './settings-test-ui.js'
+
+const json = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+
+type JsonRecord = Record<string, unknown>
+
+interface MarketState {
+  plugins: JsonRecord[]
+  userPluginErrors: JsonRecord[]
+  builtInProfiles: JsonRecord[]
+  installedSuites: JsonRecord[]
+  availableProfiles: JsonRecord[]
+  suiteErrors: JsonRecord[]
+  profileId: string
+  pluginCatalog: JsonRecord[]
+  suiteCatalog: JsonRecord[]
+}
+
+interface RenderMarketOptions {
+  readonly plugins?: JsonRecord[]
+  readonly userPluginErrors?: JsonRecord[]
+  readonly builtInProfiles?: JsonRecord[]
+  readonly installedSuites?: JsonRecord[]
+  readonly availableProfiles?: JsonRecord[]
+  readonly suiteErrors?: JsonRecord[]
+  readonly profileId?: string
+  readonly pluginCatalog?: JsonRecord[]
+  readonly suiteCatalog?: JsonRecord[]
+  readonly confirmAnswer?: boolean
+  readonly onPluginCatalog?: (url: string, state: MarketState) => Response | undefined
+  readonly onSuiteCatalog?: (url: string, state: MarketState) => Response | undefined
+  readonly onPost?: (url: string, body: JsonRecord, state: MarketState) => Response
+}
+
+interface MarketHarness {
+  readonly container: TestElement
+  readonly unmount: () => void
+  readonly dialogs: { title?: string; message?: string; tone?: string }[]
+  readonly calls: { url: string; method: string; body?: unknown }[]
+  readonly replacedUrls: string[]
+  readonly getReloadCount: () => number
+}
+
+function all(node: TestElement): TestElement[] {
+  const result: TestElement[] = []
+  const visit = (current: TestElement): void => {
+    result.push(current)
+    for (const child of current.children) visit(child as TestElement)
+  }
+  visit(node)
+  return result
+}
+
+const data = (element: TestElement, key: string): string | undefined =>
+  (element.dataset as Record<string, string | undefined>)[key]
+
+const waitFor = async (run: () => boolean, label: string): Promise<void> => {
+  const started = Date.now()
+  while (Date.now() - started < 5000) {
+    if (run()) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error(`等待超时：${label}`)
+}
+
+const byRole = (root: TestElement, role: string): TestElement | undefined =>
+  all(root).find((element) => data(element, 'role') === role)
+
+const marketRows = (root: TestElement, key: 'addonId' | 'pluginId'): TestElement[] =>
+  all(root).filter(
+    (element) => element.tagName === 'TR' && data(element, key) !== undefined,
+  )
+
+const tableByRole = (root: TestElement, role: string): TestElement | undefined =>
+  all(root).find((element) => element.tagName === 'TABLE' && data(element, 'role') === role)
+
+const rowsInTable = (
+  root: TestElement,
+  tableRole: string,
+  key: 'addonId' | 'pluginId',
+): TestElement[] => {
+  const table = tableByRole(root, tableRole)
+  if (table === undefined) return []
+  return all(table).filter(
+    (element) => element.tagName === 'TR' && data(element, key) !== undefined,
+  )
+}
+
+const findAction = (
+  root: TestElement,
+  action: string,
+  attr?: readonly [string, string],
+): TestElement | undefined =>
+  all(root).find(
+    (element) =>
+      element.tagName === 'BUTTON' &&
+      data(element, 'action') === action &&
+      (attr === undefined || data(element, attr[0]) === attr[1]),
+  )
+
+function renderMarket(options: RenderMarketOptions = {}): MarketHarness {
+  const { doc, ui, dialogs } = createSettingsTestUi({
+    answer: options.confirmAnswer ?? true,
+  })
+  const globals = globalThis as unknown as {
+    document: unknown
+    location?: { replace?: (url: string) => void; reload?: () => void } | undefined
+  }
+  const originalDocument = globals.document
+  const originalLocation = globals.location
+  const originalFetch = globalThis.fetch
+
+  const state: MarketState = {
+    plugins: [...(options.plugins ?? [])],
+    userPluginErrors: [...(options.userPluginErrors ?? [])],
+    builtInProfiles: [...(options.builtInProfiles ?? [])],
+    installedSuites: [...(options.installedSuites ?? [])],
+    availableProfiles: [...(options.availableProfiles ?? [])],
+    suiteErrors: [...(options.suiteErrors ?? [])],
+    profileId: options.profileId ?? 'modeling',
+    pluginCatalog: [...(options.pluginCatalog ?? [])],
+    suiteCatalog: [...(options.suiteCatalog ?? [])],
+  }
+
+  const replacedUrls: string[] = []
+  let reloadCount = 0
+  globals.document = doc
+  globals.location = {
+    replace: (url: string) => {
+      replacedUrls.push(url)
+    },
+    reload: () => {
+      reloadCount += 1
+    },
+  }
+
+  const calls: { url: string; method: string; body?: unknown }[] = []
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    const parsedBody =
+      typeof init?.body === 'string' && init.body.trim() !== ''
+        ? (JSON.parse(init.body) as JsonRecord)
+        : undefined
+    calls.push({ url, method, ...(parsedBody !== undefined ? { body: parsedBody } : {}) })
+
+    if (url === '/api/plugins' && method === 'GET') {
+      return json({
+        ok: true,
+        profile: { id: state.profileId, name: '结构设计' },
+        plugins: state.plugins,
+        userPluginsDir: '/home/test/.bio/plugins',
+        userPluginErrors: state.userPluginErrors,
+        disabled: state.plugins
+          .filter((item) => item['enabled'] === false)
+          .map((item) => item['id']),
+        warnings: [],
+      })
+    }
+    if (url === '/api/profile' && method === 'GET') {
+      return json({ profile: { id: state.profileId, name: '结构设计' } })
+    }
+    if (url === '/api/suites' && method === 'GET') {
+      return json({
+        ok: true,
+        suitesDir: '/tmp/bio-suites',
+        builtInProfiles: state.builtInProfiles,
+        installedSuites: state.installedSuites,
+        availableProfiles: state.availableProfiles,
+        errors: state.suiteErrors,
+        warnings: [],
+      })
+    }
+    if (url.startsWith('/api/plugins/catalog') && method === 'GET') {
+      const custom = options.onPluginCatalog?.(url, state)
+      if (custom !== undefined) return custom
+      return json({
+        ok: true,
+        cached: false,
+        stale: false,
+        offline: false,
+        plugins: state.pluginCatalog,
+      })
+    }
+    if (url.startsWith('/api/suites/catalog') && method === 'GET') {
+      const custom = options.onSuiteCatalog?.(url, state)
+      if (custom !== undefined) return custom
+      return json({
+        ok: true,
+        cached: false,
+        stale: false,
+        offline: false,
+        suites: state.suiteCatalog,
+      })
+    }
+    if (url === '/api/health' && method === 'GET') {
+      return json({ ok: true })
+    }
+    if (options.onPost !== undefined) {
+      return options.onPost(url, parsedBody ?? {}, state)
+    }
+    throw new Error(`未预期的请求：${method} ${url}`)
+  }) as typeof fetch
+
+  const section = createPluginMarketSection()
+  const container = doc.createElement('div')
+  const unmount = section.render(container as never, { ui } as never)
+
+  return {
+    container,
+    unmount: () => {
+      unmount()
+      globals.document = originalDocument
+      globals.location = originalLocation
+      globalThis.fetch = originalFetch
+    },
+    dialogs: dialogs as { title?: string; message?: string; tone?: string }[],
+    calls,
+    replacedUrls,
+    getReloadCount: () => reloadCount,
+  }
+}
+
+const builtinAiPlugin = {
+  id: 'bio-plugin-ai',
+  name: 'AI 助手',
+  requires: [],
+  client: true,
+  server: true,
+  enabled: true,
+  source: 'built-in',
+}
+
+const builtinAiCatalogEntry = {
+  id: 'bio-plugin-ai',
+  packageName: '@building-in-one/bio-plugin-ai',
+  name: 'AI 助手',
+  description: '对话式工程副驾驶',
+  category: 'ai',
+  tags: ['ai'],
+  official: true,
+  status: 'available',
+  installed: true,
+  installedSource: 'builtin',
+  enabled: true,
+}
+
+test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /api/suites/{install,update,remove} 流程', async () => {
+  const basePackage = '@building-in-one/bio-suite-struct'
+  const addonPackage = '@building-in-one/bio-bundle-addon-struct-multistory'
+  const harness = renderMarket({
+    plugins: [builtinAiPlugin],
+    pluginCatalog: [],
+    profileId: 'arch-scheme',
+    installedSuites: [
+      {
+        id: 'sunlight',
+        kind: 'addon',
+        name: '日照分析扩展',
+        version: '0.1.0',
+        source: 'user-package',
+        packageName: '@building-in-one/bio-bundle-addon-sunlight',
+      },
+    ],
+    availableProfiles: [{ id: 'arch-scheme', name: '建筑方案' }],
+    suiteCatalog: [
+      {
+        id: 'struct',
+        kind: 'base',
+        packageName: basePackage,
+        name: '结构设计',
+        description: '结构分析套件',
+        official: true,
+        status: 'available',
+        installed: false,
+      },
+      {
+        id: 'arch-scheme',
+        kind: 'base',
+        packageName: '@building-in-one/bio-suite-arch-scheme',
+        name: '建筑方案',
+        description: '建筑方案套件',
+        official: true,
+        status: 'available',
+        installed: true,
+      },
+      {
+        id: 'struct-multistory',
+        kind: 'addon',
+        extends: 'struct',
+        packageName: addonPackage,
+        name: '多高层扩展',
+        description: '多高层结构扩展',
+        official: true,
+        status: 'available',
+        installed: false,
+      },
+      {
+        id: 'sunlight',
+        kind: 'addon',
+        extends: 'arch-scheme',
+        packageName: '@building-in-one/bio-bundle-addon-sunlight',
+        name: '日照分析扩展',
+        description: '日照分析扩展包',
+        official: true,
+        status: 'available',
+        installed: true,
+      },
+    ],
+    onPost: (url, body, state) => {
+      if (url === '/api/suites/install') {
+        if (body['target'] === basePackage) {
+          state.installedSuites.push({
+            id: 'struct',
+            kind: 'base',
+            name: '结构设计',
+            version: '0.1.0',
+            source: 'user-package',
+            packageName: basePackage,
+          })
+          state.availableProfiles.push({ id: 'struct', name: '结构设计' })
+        } else if (body['target'] === addonPackage) {
+          state.installedSuites.push({
+            id: 'struct-multistory',
+            kind: 'addon',
+            extends: 'struct',
+            name: '多高层扩展',
+            version: '0.2.0',
+            source: 'user-package',
+            packageName: addonPackage,
+          })
+        }
+        return json({ ok: true, message: '安装完成。' })
+      }
+      if (url === '/api/suites/check-updates') {
+        return json({
+          ok: true,
+          updates: [
+            {
+              id: 'struct-multistory',
+              packageName: addonPackage,
+              currentVersion: '0.2.0',
+              latestVersion: '0.3.0',
+              hasUpdate: true,
+            },
+          ],
+        })
+      }
+      if (url === '/api/suites/update') {
+        assert.deepEqual(body, { id: 'struct-multistory', confirm: true })
+        state.installedSuites = state.installedSuites.map((suite) =>
+          suite['id'] === 'struct-multistory' ? { ...suite, version: '0.3.0' } : suite,
+        )
+        return json({ ok: true, message: '更新完成。' })
+      }
+      if (url === '/api/suites/remove') {
+        assert.deepEqual(body, { id: 'struct-multistory', confirm: true })
+        state.installedSuites = state.installedSuites.filter(
+          (suite) => suite['id'] !== 'struct-multistory',
+        )
+        return json({ ok: true, message: '卸载完成。' })
+      }
+      throw new Error(`未预期的 POST：${url}`)
+    },
+  })
+
+  const addonRow = (id: string): TestElement | undefined =>
+    marketRows(harness.container, 'addonId').find((row) => data(row, 'addonId') === id)
+
+  try {
+    await waitFor(() => marketRows(harness.container, 'addonId').length === 2, '渲染 Addon 行')
+
+    const multistory = addonRow('struct-multistory')
+    assert.ok(multistory)
+    const multistoryText = multistory.textContent
+    for (const expected of [
+      '多高层扩展',
+      addonPackage,
+      '扩展目标：struct · 结构设计',
+      '未安装',
+      '安装基础套件',
+      '需要基础套件「结构设计」（struct）',
+    ]) {
+      assert.ok(multistoryText.includes(expected), `Addon 行应包含 ${expected}`)
+    }
+    assert.ok(findAction(multistory, 'install-addon'), '未安装时应提供安装按钮')
+    assert.ok(
+      findAction(multistory, 'install-base-suite', ['suiteId', 'struct']),
+      '缺失基础套件时应在市场内提供安装基础套件入口',
+    )
+    assert.equal(findAction(multistory, 'remove-addon'), undefined, '未安装时不应有卸载按钮')
+
+    const sunlight = addonRow('sunlight')
+    assert.ok(sunlight)
+    assert.ok(sunlight.textContent.includes('v0.1.0'), '已安装 Addon 应显示版本')
+    assert.ok(sunlight.textContent.includes('已激活'), '基础套件当前激活时应显示已激活')
+    assert.ok(findAction(sunlight, 'update-addon'), '已安装 npm Addon 应可更新')
+    assert.ok(findAction(sunlight, 'remove-addon'), '已安装 Addon 应可卸载')
+    assert.equal(
+      all(sunlight).some((element) => data(element, 'role') === 'market-addon-base-hint'),
+      false,
+      '基础套件已安装时不应显示缺失提示',
+    )
+
+    // 1. 先装基础套件：同一市场内完成，不需要跳到「专业套件」分区
+    findAction(multistory, 'install-base-suite', ['suiteId', 'struct'])!.dispatch('click')
+    await waitFor(
+      () =>
+        marketRows(harness.container, 'addonId')
+          .find((row) => data(row, 'addonId') === 'struct-multistory')
+          ?.textContent.includes('需要基础套件') === false,
+      '基础套件安装后缺失提示消失',
+    )
+    assert.deepEqual(
+      harness.calls.find(
+        (call) => call.url === '/api/suites/install' && call.method === 'POST',
+      )?.body,
+      { target: basePackage },
+    )
+    const afterBase = addonRow('struct-multistory')!
+    assert.ok(afterBase.textContent.includes('未安装'), '基础套件安装后 Addon 仍待安装')
+    assert.equal(
+      findAction(afterBase, 'install-base-suite'),
+      undefined,
+      '基础套件装好后不再显示基础套件安装按钮',
+    )
+
+    // 2. 安装 Addon；成功后刷新已安装状态
+    findAction(afterBase, 'install-addon')!.dispatch('click')
+    await waitFor(
+      () =>
+        marketRows(harness.container, 'addonId')
+          .find((row) => data(row, 'addonId') === 'struct-multistory')
+          ?.textContent.includes('已安装') === true &&
+        findAction(addonRow('struct-multistory')!, 'remove-addon') !== undefined,
+      'Addon 安装后状态刷新为已安装',
+    )
+    assert.deepEqual(
+      harness.calls.filter((call) => call.url === '/api/suites/install').at(-1)?.body,
+      { target: addonPackage },
+    )
+
+    // 3. 检查更新 → 显示可更新目标版本
+    byRole(harness.container, 'market-addons-check-updates')!.dispatch('click')
+    await waitFor(
+      () => addonRow('struct-multistory')?.textContent.includes('v0.3.0') === true,
+      '检查更新后显示可更新版本',
+    )
+    assert.ok(
+      addonRow('struct-multistory')?.textContent.includes('可更新'),
+      '应显示可更新标记',
+    )
+
+    // 4. 更新：确认后 POST /api/suites/update {id, confirm:true}
+    findAction(addonRow('struct-multistory')!, 'update-addon')!.dispatch('click')
+    await waitFor(
+      () =>
+        !addonRow('struct-multistory')?.textContent.includes('可更新') &&
+        addonRow('struct-multistory')?.textContent.includes('v0.3.0') === true,
+      '更新后版本刷新且可更新标记消失',
+    )
+    assert.equal(harness.dialogs.length, 1, '更新前应弹确认框')
+    assert.match(String(harness.dialogs[0]?.message), /多高层扩展/u)
+
+    // 5. 卸载：danger 确认后刷新列表，回到未安装
+    findAction(addonRow('struct-multistory')!, 'remove-addon')!.dispatch('click')
+    await waitFor(
+      () =>
+        addonRow('struct-multistory')?.textContent.includes('未安装') === true &&
+        findAction(addonRow('struct-multistory')!, 'install-addon') !== undefined,
+      '卸载后刷新为未安装',
+    )
+    assert.equal(harness.dialogs.length, 2, '卸载前应弹确认框')
+    assert.equal(harness.dialogs[1]?.tone, 'danger', '卸载确认使用 danger 语气')
+  } finally {
+    harness.unmount()
+  }
+})
+
+test('官方插件：区分内置/已安装/可安装/coming-soon，内置只切换启停，用户插件可安装/更新/卸载', async () => {
+  const harness = renderMarket({
+    plugins: [
+      builtinAiPlugin,
+      {
+        id: 'bio-plugin-extra',
+        name: '扩展工具集',
+        requires: [],
+        client: true,
+        server: false,
+        enabled: true,
+        source: 'user',
+        pluginSource: 'user-package',
+        packageName: '@acme/bio-plugin-extra',
+        version: '1.0.0',
+      },
+    ],
+    pluginCatalog: [
+      builtinAiCatalogEntry,
+      {
+        id: 'bio-plugin-extra',
+        packageName: '@acme/bio-plugin-extra',
+        name: '扩展工具集',
+        description: '社区扩展插件',
+        category: 'utility',
+        tags: ['community'],
+        official: false,
+        status: 'available',
+        installed: true,
+        installedSource: 'user',
+        installedVersion: '1.0.0',
+        enabled: true,
+      },
+      {
+        id: 'bio-plugin-new',
+        packageName: '@building-in-one/bio-plugin-new',
+        name: '新插件',
+        description: '新功能插件',
+        category: 'feature',
+        tags: ['new'],
+        official: true,
+        status: 'available',
+        installed: false,
+      },
+      {
+        id: 'bio-plugin-soon',
+        packageName: '@building-in-one/bio-plugin-soon',
+        name: '即将推出插件',
+        description: '稍后上线',
+        category: 'feature',
+        tags: [],
+        official: true,
+        status: 'coming-soon',
+        installed: false,
+      },
+    ],
+    onPost: (url, body, state) => {
+      if (url === '/api/plugins/install') {
+        assert.deepEqual(body, { target: '@building-in-one/bio-plugin-new' })
+        state.plugins.push({
+          id: 'bio-plugin-new',
+          name: '新插件',
+          requires: [],
+          client: true,
+          server: false,
+          enabled: true,
+          source: 'user',
+          pluginSource: 'user-package',
+          packageName: '@building-in-one/bio-plugin-new',
+          version: '1.0.0',
+        })
+        return json({ ok: true, message: '安装完成。' })
+      }
+      if (url === '/api/plugins/check-updates') {
+        return json({
+          ok: true,
+          updates: [
+            {
+              id: 'bio-plugin-extra',
+              packageName: '@acme/bio-plugin-extra',
+              currentVersion: '1.0.0',
+              latestVersion: '1.5.0',
+              hasUpdate: true,
+              source: 'user-package',
+            },
+          ],
+        })
+      }
+      if (url === '/api/plugins/update') {
+        assert.deepEqual(body, { id: 'bio-plugin-extra', confirm: true })
+        state.plugins = state.plugins.map((plugin) =>
+          plugin['id'] === 'bio-plugin-extra' ? { ...plugin, version: '1.5.0' } : plugin,
+        )
+        return json({ ok: true, message: '更新完成。' })
+      }
+      if (url === '/api/plugins/remove') {
+        assert.deepEqual(body, { id: 'bio-plugin-extra', confirm: true })
+        state.plugins = state.plugins.filter(
+          (plugin) => plugin['id'] !== 'bio-plugin-extra',
+        )
+        return json({ ok: true, message: '卸载完成。' })
+      }
+      if (url === '/api/plugins/toggle') {
+        assert.deepEqual(body, {
+          id: 'bio-plugin-ai',
+          enabled: false,
+          confirm: true,
+        })
+        return json({ ok: true, reload: true })
+      }
+      throw new Error(`未预期的 POST：${url}`)
+    },
+  })
+
+  const pluginRow = (id: string): TestElement | undefined =>
+    rowsInTable(harness.container, 'market-plugins-table', 'pluginId').find(
+      (row) => data(row, 'pluginId') === id,
+    )
+
+  try {
+    await waitFor(
+      () => rowsInTable(harness.container, 'market-plugins-table', 'pluginId').length === 4,
+      '渲染插件行',
+    )
+
+    const ai = pluginRow('bio-plugin-ai')!
+    assert.ok(ai.textContent.includes('已内置'), '内置插件应显示「已内置」')
+    assert.ok(findAction(ai, 'toggle-plugin'), '内置插件应提供启用/禁用按钮')
+    assert.equal(findAction(ai, 'remove-plugin'), undefined, '内置插件不应出现假卸载')
+    assert.equal(findAction(ai, 'update-plugin'), undefined, '内置插件不提供 npm 更新')
+
+    const extra = pluginRow('bio-plugin-extra')!
+    assert.ok(extra.textContent.includes('已安装'), '已安装用户插件应显示「已安装」')
+    assert.ok(extra.textContent.includes('v1.0.0'), '应显示已安装版本')
+    assert.ok(findAction(extra, 'update-plugin'), '已安装插件应可更新')
+    assert.ok(findAction(extra, 'remove-plugin'), '已安装插件应可卸载')
+
+    const fresh = pluginRow('bio-plugin-new')!
+    assert.ok(fresh.textContent.includes('可安装'), '未安装可用插件应显示「可安装」')
+    assert.ok(findAction(fresh, 'install-plugin'), '未安装插件应提供安装按钮')
+
+    const soon = pluginRow('bio-plugin-soon')!
+    assert.ok(soon.textContent.includes('即将推出'), 'coming-soon 应显示「即将推出」')
+    assert.equal(findAction(soon, 'install-plugin'), undefined, 'coming-soon 不应可安装')
+
+    // 安装官方目录里的插件 → 刷新本地已安装状态
+    findAction(pluginRow('bio-plugin-new')!, 'install-plugin')!.dispatch('click')
+    await waitFor(
+      () =>
+        pluginRow('bio-plugin-new')?.textContent.includes('已安装') === true &&
+        findAction(pluginRow('bio-plugin-new')!, 'remove-plugin') !== undefined,
+      '安装后插件行刷新为已安装',
+    )
+
+    // 检查更新 → 显示目标版本与可更新标记
+    byRole(harness.container, 'market-plugins-check-updates')!.dispatch('click')
+    await waitFor(
+      () => pluginRow('bio-plugin-extra')?.textContent.includes('v1.5.0') === true,
+      '检查插件更新后显示最新版本',
+    )
+    assert.ok(pluginRow('bio-plugin-extra')?.textContent.includes('可更新'))
+
+    // 更新用户插件：带确认，成功后刷新版本
+    findAction(pluginRow('bio-plugin-extra')!, 'update-plugin')!.dispatch('click')
+    await waitFor(
+      () =>
+        !pluginRow('bio-plugin-extra')?.textContent.includes('可更新') &&
+        pluginRow('bio-plugin-extra')?.textContent.includes('v1.5.0') === true,
+      '更新后版本刷新且标记消失',
+    )
+
+    // 卸载用户插件：danger 确认后回到可安装
+    findAction(pluginRow('bio-plugin-extra')!, 'remove-plugin')!.dispatch('click')
+    await waitFor(
+      () =>
+        pluginRow('bio-plugin-extra')?.textContent.includes('可安装') === true &&
+        findAction(pluginRow('bio-plugin-extra')!, 'install-plugin') !== undefined,
+      '卸载后回到可安装状态',
+    )
+    assert.equal(harness.dialogs.length, 2, '更新/卸载各弹一次确认')
+    assert.equal(harness.dialogs[1]?.tone, 'danger', '卸载确认使用 danger 语气')
+    assert.equal(
+      harness.calls.some(
+        (call) =>
+          call.url === '/api/plugins/remove' &&
+          (call.body as JsonRecord | undefined)?.['id'] === 'bio-plugin-ai',
+      ),
+      false,
+      '内置插件永远不应发出卸载请求',
+    )
+
+    // 内置插件：禁用前确认并走 /api/plugins/toggle；reload:true 触发整页重载
+    findAction(pluginRow('bio-plugin-ai')!, 'toggle-plugin')!.dispatch('click')
+    await waitFor(() => harness.replacedUrls.includes('/'), '内置插件切换触发整页重载')
+    assert.equal(harness.dialogs.length, 3, '内置切换前应弹确认框')
+    assert.match(String(harness.dialogs[2]?.message), /重建运行时/u)
+  } finally {
+    harness.unmount()
+  }
+})
+
+test('外部用户插件：安装/检查更新/更新/卸载复用现有流程，restartRequired 显露重启按钮', async () => {
+  const harness = renderMarket({
+    plugins: [
+      {
+        id: 'ext-beam',
+        name: '外部梁插件',
+        requires: [],
+        client: true,
+        server: true,
+        enabled: true,
+        source: 'user',
+        pluginSource: 'user-package',
+        packageName: '@acme/bio-plugin-beam',
+        version: '1.0.0',
+      },
+    ],
+    onPost: (url, body, state) => {
+      if (url === '/api/plugins/install') {
+        assert.deepEqual(body, { target: '@acme/bio-plugin-new' })
+        state.plugins.push({
+          id: 'ext-new',
+          name: '新外部插件',
+          requires: [],
+          client: true,
+          server: false,
+          enabled: true,
+          source: 'user',
+          pluginSource: 'user-package',
+          packageName: '@acme/bio-plugin-new',
+          version: '1.0.0',
+        })
+        return json({
+          ok: true,
+          restartRequired: true,
+          message: '外部插件安装完成，请点击「重启应用生效」。',
+        })
+      }
+      if (url === '/api/plugins/check-updates') {
+        return json({
+          ok: true,
+          updates: [
+            {
+              id: 'ext-beam',
+              packageName: '@acme/bio-plugin-beam',
+              currentVersion: '1.0.0',
+              latestVersion: '1.2.0',
+              hasUpdate: true,
+              source: 'user-package',
+            },
+          ],
+        })
+      }
+      if (url === '/api/plugins/update') {
+        assert.deepEqual(body, { id: 'ext-beam', confirm: true })
+        state.plugins = state.plugins.map((plugin) =>
+          plugin['id'] === 'ext-beam' ? { ...plugin, version: '1.2.0' } : plugin,
+        )
+        return json({ ok: true, message: '外部插件更新完成。' })
+      }
+      if (url === '/api/plugins/remove') {
+        assert.deepEqual(body, { id: 'ext-beam', confirm: true })
+        state.plugins = state.plugins.filter((plugin) => plugin['id'] !== 'ext-beam')
+        return json({ ok: true, message: '外部插件已卸载。' })
+      }
+      if (url === '/api/system/update/restart') {
+        return json({ ok: true, restarting: true }, 202)
+      }
+      throw new Error(`未预期的 POST：${url}`)
+    },
+  })
+
+  const externalTable = (): TestElement | undefined =>
+    all(harness.container).find(
+      (element) =>
+        element.tagName === 'TABLE' && data(element, 'role') === 'market-external-table',
+    )
+  const externalRow = (id: string): TestElement | undefined =>
+    all(externalTable() ?? harness.container).find(
+      (element) => element.tagName === 'TR' && data(element, 'pluginId') === id,
+    )
+
+  try {
+    await waitFor(
+      () => (externalTable()?.textContent ?? '').includes('外部梁插件'),
+      '渲染外部用户插件表',
+    )
+    assert.ok(
+      (externalTable()?.textContent ?? '').includes('@acme/bio-plugin-beam'),
+      '应展示外部插件包名',
+    )
+    assert.ok(
+      (externalTable()?.textContent ?? '').includes('v1.0.0'),
+      '应展示外部插件版本',
+    )
+
+    const restartBtn = byRole(harness.container, 'market-external-restart')!
+    assert.equal(restartBtn.hidden, true, '初始不应显示重启按钮')
+
+    // 安装外部插件（restartRequired → 提示重启并刷新列表）
+    const input = byRole(harness.container, 'market-external-input')!
+    input.value = '@acme/bio-plugin-new'
+    input.dispatch('input')
+    byRole(harness.container, 'market-external-install')!.dispatch('click')
+    await waitFor(
+      () => restartBtn.hidden === false && input.value === '',
+      '安装返回 restartRequired 后清空输入并显露重启按钮',
+    )
+    assert.ok(
+      (externalTable()?.textContent ?? '').includes('新外部插件'),
+      '安装成功后刷新外部插件列表',
+    )
+    const externalStatus = byRole(harness.container, 'market-external-status')!
+    assert.match(externalStatus.textContent, /重启应用生效/u)
+
+    // 检查更新并更新单行
+    byRole(harness.container, 'market-external-check-updates')!.dispatch('click')
+    await waitFor(
+      () => (externalRow('ext-beam')?.textContent ?? '').includes('v1.2.0'),
+      '检查更新后显示可升级版本',
+    )
+    findAction(externalRow('ext-beam')!, 'update-external-plugin')!.dispatch('click')
+    await waitFor(
+      () =>
+        !(externalRow('ext-beam')?.textContent ?? '').includes('可更新') &&
+        (externalRow('ext-beam')?.textContent ?? '').includes('v1.2.0'),
+      '更新后版本刷新且标记消失',
+    )
+
+    // 卸载单行
+    findAction(externalRow('ext-beam')!, 'remove-external-plugin')!.dispatch('click')
+    await waitFor(
+      () => !(externalTable()?.textContent ?? '').includes('外部梁插件'),
+      '卸载后刷新列表',
+    )
+    assert.equal(harness.dialogs.length, 2, '更新与卸载各弹一次确认')
+    assert.equal(harness.dialogs[1]?.tone, 'danger', '卸载使用 danger 确认')
+
+    // 重启按钮走现有重启+健康检查流程
+    restartBtn.dispatch('click')
+    await waitFor(() => harness.getReloadCount() === 1, '健康检查通过后触发整页 reload')
+  } finally {
+    harness.unmount()
+  }
+})
+
+test('空目录、离线缓存与加载失败：状态条和表内说明都给出明确原因与下一步', async () => {
+  const empty = renderMarket({ plugins: [], pluginCatalog: [], suiteCatalog: [] })
+  try {
+    await waitFor(
+      () =>
+        (byRole(empty.container, 'market-addons-status')?.textContent ?? '').includes(
+          '已加载 0 个官方扩展',
+        ),
+      '空闲目录加载完成',
+    )
+    const addonEmpty = all(empty.container).find(
+      (element) => element.tagName === 'TR' && element.textContent.includes('还没有扩展'),
+    )
+    assert.ok(addonEmpty, '空 Addon 目录应给出原因与「专业套件」入口提示')
+    assert.ok(
+      addonEmpty.textContent.includes('专业套件'),
+      '空态应提示下一步入口',
+    )
+    const pluginEmpty = all(empty.container).find(
+      (element) => element.tagName === 'TR' && element.textContent.includes('还没有插件'),
+    )
+    assert.ok(pluginEmpty, '空插件目录应给出原因与「插件管理」入口提示')
+    assert.ok(
+      pluginEmpty.textContent.includes('插件管理'),
+      '空态应提示下一步入口',
+    )
+    assert.ok(
+      (byRole(empty.container, 'market-external-status')?.textContent ?? '').includes(
+        '暂无外部用户插件',
+      ),
+      '外部插件空态应说明可输入包名安装',
+    )
+  } finally {
+    empty.unmount()
+  }
+
+  const offline = renderMarket({
+    plugins: [builtinAiPlugin],
+    pluginCatalog: [],
+    suiteCatalog: [
+      {
+        id: 'struct-multistory',
+        kind: 'addon',
+        extends: 'struct',
+        packageName: '@building-in-one/bio-bundle-addon-struct-multistory',
+        name: '多高层扩展',
+        description: '多高层结构扩展',
+        official: true,
+        status: 'available',
+        installed: false,
+      },
+    ],
+    onSuiteCatalog: (_url, state) =>
+      json({
+        ok: true,
+        cached: true,
+        stale: true,
+        offline: true,
+        message: '拉取最新套件目录失败，当前展示缓存结果。',
+        suites: state.suiteCatalog,
+      }),
+    onPluginCatalog: () =>
+      json({
+        ok: false,
+        offline: true,
+        message: '无法拉取插件目录（网络不可用）；离线时仍可在上方直接输入 npm 包名安装。',
+      }),
+  })
+  try {
+    await waitFor(
+      () => marketRows(offline.container, 'addonId').length === 1,
+      '缓存 Addon 仍应可列出',
+    )
+    const addonStatus = byRole(offline.container, 'market-addons-status')!
+    assert.ok(addonStatus.classList.contains('bio-ui-chip--warn'), '缓存态使用 warn')
+    assert.match(addonStatus.textContent, /缓存扩展目录/u)
+
+    const pluginStatus = byRole(offline.container, 'market-plugins-status')!
+    assert.ok(pluginStatus.classList.contains('bio-ui-chip--warn'), '离线失败使用 warn')
+    assert.match(pluginStatus.textContent, /无法拉取插件目录/u)
+    assert.equal(
+      marketRows(offline.container, 'pluginId').length,
+      0,
+      '插件目录未加载时不渲染伪造的插件行',
+    )
+  } finally {
+    offline.unmount()
+  }
+})
+
+test('加载失败后可重试：刷新按钮重新拉取目录并恢复列表', async () => {
+  let pluginFail = true
+  let suiteFail = true
+  const harness = renderMarket({
+    plugins: [builtinAiPlugin],
+    pluginCatalog: [
+      {
+        ...builtinAiCatalogEntry,
+      },
+    ],
+    suiteCatalog: [
+      {
+        id: 'struct-multistory',
+        kind: 'addon',
+        extends: 'struct',
+        packageName: '@building-in-one/bio-bundle-addon-struct-multistory',
+        name: '多高层扩展',
+        description: '多高层结构扩展',
+        official: true,
+        status: 'available',
+        installed: false,
+      },
+    ],
+    onPluginCatalog: (_url, state) => {
+      if (pluginFail) throw new Error('plugin catalog offline')
+      return json({
+        ok: true,
+        cached: false,
+        stale: false,
+        offline: false,
+        plugins: state.pluginCatalog,
+      })
+    },
+    onSuiteCatalog: (_url, state) => {
+      if (suiteFail) throw new Error('suite catalog offline')
+      return json({
+        ok: true,
+        cached: false,
+        stale: false,
+        offline: false,
+        suites: state.suiteCatalog,
+      })
+    },
+  })
+
+  try {
+    await waitFor(
+      () =>
+        (byRole(harness.container, 'market-plugins-status')?.textContent ?? '').includes(
+          'plugin catalog offline',
+        ),
+      '插件目录失败显示原因',
+    )
+    await waitFor(
+      () =>
+        (byRole(harness.container, 'market-addons-status')?.textContent ?? '').includes(
+          'suite catalog offline',
+        ),
+      'Addon 目录失败显示原因',
+    )
+    assert.ok(
+      byRole(harness.container, 'market-plugins-status')!.classList.contains(
+        'bio-ui-chip--error',
+      ),
+      '加载失败使用 error 语气',
+    )
+
+    // 重试：刷新按钮带 refresh=1 重新请求，成功后恢复列表
+    pluginFail = false
+    suiteFail = false
+    const pluginRefresh = byRole(harness.container, 'market-plugins-refresh')!
+    assert.equal(pluginRefresh.disabled, false, '失败后刷新按钮应可重试')
+    pluginRefresh.dispatch('click')
+    await waitFor(
+      () =>
+        marketRows(harness.container, 'pluginId').length === 1 &&
+        (byRole(harness.container, 'market-plugins-status')?.textContent ?? '').includes(
+          '已加载 1 个目录插件',
+        ),
+      '重试后插件目录恢复',
+    )
+    assert.ok(
+      harness.calls.some((call) => call.url === '/api/plugins/catalog?refresh=1'),
+      '刷新按钮应强制刷新目录',
+    )
+
+    byRole(harness.container, 'market-addons-refresh')!.dispatch('click')
+    await waitFor(
+      () =>
+        marketRows(harness.container, 'addonId').length === 1 &&
+        (byRole(harness.container, 'market-addons-status')?.textContent ?? '').includes(
+          '已加载 1 个官方扩展',
+        ),
+      '重试后 Addon 目录恢复',
+    )
+  } finally {
+    harness.unmount()
+  }
+})
+
+test('设置页注册与 i18n：导出插件市场分区（group=plugins）并由 app.js 注册，中英标题正确', () => {
+  const section = createPluginMarketSection()
+  assert.equal(section.id, 'bio.plugins.market')
+  assert.equal(section.group, 'plugins')
+  assert.equal(section.title, '插件市场')
+  assert.equal(typeof section.description, 'string')
+  assert.ok(section.description.length > 0, '分区应有说明')
+  assert.equal(section.order, 80)
+  assert.equal(section.icon, '◈')
+
+  const appSource = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
+  assert.match(
+    appSource,
+    /createPluginMarketSection\s*,/u,
+    'app.js 应从 settings-sections.js 导入插件市场分区工厂',
+  )
+  assert.match(
+    appSource,
+    /shell\.registerSettingsSection\(\s*createPluginMarketSection\(\)\s*\)/u,
+    'app.js 必须把插件市场注册进设置页',
+  )
+
+  setLocale('en-US')
+  try {
+    const english = createPluginMarketSection()
+    assert.equal(english.title, 'Plugin marketplace')
+  } finally {
+    setLocale('zh-CN')
+  }
+})
