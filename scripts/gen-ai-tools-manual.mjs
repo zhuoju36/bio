@@ -50,6 +50,8 @@ export const REQUIRED_TOPICS = [
   'modeling-workflow',
   'geometry-move',
   'members-sections-materials',
+  // 结构材料统计（ADR-0086）：默认内置插件，按材料汇总/构件明细只读派生体积与质量。
+  'material-takeoff',
   'loads-cases-combinations',
   'supports-links-rigidlinks',
   'analysis-results',
@@ -183,6 +185,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-bim/client/tools.js'),
       // 多高层结构（ADR-0085）：可选 Addon 的服务端工具表（只读 name/impact/description）。
       import('../packages/bio-plugin-struct-multistory/src/tools.ts'),
+      // 结构材料统计（ADR-0086）：默认内置插件服务端工具表。
+      import('../packages/bio-plugin-struct-material-takeoff/src/tools.ts'),
     ])
   } catch (error) {
     throw new Error(
@@ -213,6 +217,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     structSelectionModule,
     bimToolsModule,
     multistoryToolsModule,
+    materialTakeoffToolsModule,
   ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
@@ -314,6 +319,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     // 多高层结构（ADR-0085）：可选官方 Addon。工具只在插件装载时登记；手册生成
     // 不启动 profile，因此直接取工具工厂（不执行 handler）。
     ...tagExecution(multistoryToolsModule.multistoryTools({ analysis: noAnalysis }), 'server'),
+    // 材料统计（ADR-0086）：默认内置；工具只在插件装载时登记，这里只取工厂定义。
+    ...tagExecution(materialTakeoffToolsModule.materialTakeoffTools({ analysis: noAnalysis }), 'server'),
   ]
   // 二维/三维 CAD 是并列 profile，同名的两条是同一能力的两种实现；
   // 手册按名字覆盖一次即可，因此这里按名字去重（同 profile 内的重名仍由
@@ -545,6 +552,7 @@ const STRUCT_SKILL_TOPIC_GROUPS = {
       'supports-links-rigidlinks',
       'groups-stages',
       'import-export',
+      'material-takeoff',
     ],
   },
   'analysis-design': {
@@ -873,6 +881,7 @@ function renderStructTopicsIndex({ topics, structTools, optionalAddonTools = [] 
     'multistory',
     'groups-stages',
     'import-export',
+    'material-takeoff',
     'errors-troubleshooting',
     'steel-design',
     'concrete-design',

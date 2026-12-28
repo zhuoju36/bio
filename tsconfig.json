@@ -134,6 +134,9 @@
       "path": "packages/bio-plugin-struct-drawings"
     },
     {
+      "path": "packages/bio-plugin-struct-material-takeoff"
+    },
+    {
       "path": "packages/bio-plugin-cad3d"
     },
     {

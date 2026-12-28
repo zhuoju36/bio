@@ -34,6 +34,24 @@ test('plugin HTTP routes: steel/concrete/ifc register on host.bio.http and dispo
     const concreteRoute = host.bio.http.match('/api/concrete/preferences')
     assert.ok(concreteRoute, 'concrete plugin should register /api/concrete on host.bio.http')
     assert.equal(host.bio.http.match('/api/ifc/status'), undefined)
+    // ADR-0086：结构材料统计是默认内置插件，路由与三类 AI 工具随 profile 装配。
+    const materialRoute = host.bio.http.match('/api/struct/material-takeoff')
+    assert.ok(materialRoute, 'material-takeoff plugin should register /api/struct/material-takeoff')
+    // 真实 profile 装配下路由能解析到 workbench 服务：无文档时是 400（不是 503 能力缺失）。
+    const materialResponse = await materialRoute.handle({
+      method: 'GET',
+      pathname: '/api/struct/material-takeoff',
+      search: new URLSearchParams(),
+      body: undefined,
+    })
+    assert.equal(materialResponse.status, 400)
+    for (const name of [
+      'struct.material_takeoff',
+      'struct.material_takeoff_detail',
+      'struct.export_material_takeoff',
+    ]) {
+      assert.ok(host.bio.tools.get(name), `默认 struct profile 应登记 AI 工具 ${name}`)
+    }
 
     const steelRes = await steelRoute.handle({
       method: 'GET',
@@ -61,11 +79,16 @@ test('plugin HTTP routes: steel/concrete/ifc register on host.bio.http and dispo
     await runtime.dispose()
     assert.equal(host.bio.http.match('/api/steel/preferences'), undefined)
     assert.equal(host.bio.http.match('/api/concrete/preferences'), undefined)
+    assert.equal(host.bio.http.match('/api/struct/material-takeoff'), undefined)
+    assert.equal(host.bio.tools.get('struct.material_takeoff'), undefined)
+    assert.equal(host.bio.tools.get('struct.material_takeoff_detail'), undefined)
+    assert.equal(host.bio.tools.get('struct.export_material_takeoff'), undefined)
 
     const bimReport = await runtime.apply(BIM_PROFILE)
     assert.equal(bimReport.failed.length, 0)
     assert.ok(host.bio.http.match('/api/ifc/status'))
     assert.ok(host.bio.http.match('/api/bim/project/open'))
+    assert.equal(host.bio.http.match('/api/struct/material-takeoff'), undefined)
     assert.equal(host.bio.http.match('/api/steel/preferences'), undefined)
   } finally {
     await runtime.dispose()
