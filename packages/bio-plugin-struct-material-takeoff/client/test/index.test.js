@@ -10,6 +10,7 @@ import plugin, {
   createMaterialTakeoffCommand,
   materialTakeoffAvailability,
 } from '../index.js'
+import { createStubDocument } from './dom-stub.js'
 
 function createFakeApi(source) {
   const commands = []
@@ -126,4 +127,65 @@ test('materialTakeoffAvailability：直接读取当前文档快照，不用注�
   available = false
   assert.equal(materialTakeoffAvailability(api).enabled, false)
   assert.match(materialTakeoffAvailability(api).reason, /没有可用的项目文档/)
+})
+
+test('卸载插件时关闭仍打开的材料统计对话框', async () => {
+  const doc = createStubDocument()
+  const opened = []
+  const commands = []
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    async text() {
+      return JSON.stringify({
+        ok: true,
+        format: 'json',
+        view: 'both',
+        summary: [],
+        details: [],
+        skipped: [],
+      })
+    },
+  })
+  try {
+    const api = {
+      notify() {},
+      structWorkbench: { document: () => ({ guid: 'g' }) },
+      registerRibbonCommand(command) {
+        commands.push(command)
+        return () => {}
+      },
+      openDialog(options) {
+        const body = doc.createElement('div')
+        doc.documentElement.append(body)
+        const handle = {
+          root: doc.documentElement,
+          body,
+          errors: [],
+          closed: false,
+          setError(message) {
+            handle.errors.push(message)
+          },
+          close() {
+            if (handle.closed) return
+            handle.closed = true
+            options.onClose?.()
+          },
+        }
+        opened.push(handle)
+        return handle
+      },
+    }
+    const dispose = plugin.apply(api)
+    commands[0].run()
+    assert.equal(opened.length, 1)
+    assert.equal(opened[0].closed, false)
+    dispose()
+    assert.equal(opened[0].closed, true, '卸载时对话框必须被关闭 / 清理')
+  } finally {
+    if (previousFetch === undefined) delete globalThis.fetch
+    else globalThis.fetch = previousFetch
+  }
 })

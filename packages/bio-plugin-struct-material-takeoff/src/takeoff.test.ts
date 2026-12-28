@@ -820,3 +820,287 @@ test('畸形文档不抛异常；无文档 / 无工作台给出可操作错误',
     assert.equal(provided.result.meta.documentHash.length, 8)
   }
 })
+
+test('general 等效截面在 uniform / stepped / 组合 / 面入口都显式 skipped，不按等效 A 计入', () => {
+  const base = blankDoc()
+  // 断言说明：general part 只携带显式力学特性（A/I/J），刻意绕过精确的 SectionProperties
+  // 可选字段（如 Wv/Asv）来构造夹具；partGeometry 只读取 A/Iv/Iw/J/Asv/Asw。
+  const generalPart = (id: string, materialId: string, role: SectionPart['role'] = 'other') =>
+    ({
+      id,
+      role,
+      materialId,
+      shape: 'general',
+      A: 0.5,
+      Iv: 1e-4,
+      Iw: 1e-4,
+      J: 1e-4,
+    }) as unknown as SectionPart
+  const doc = withLayout(
+    {
+      ...base,
+      materials: [
+        material('mat-c', 'C30', 'concrete', 25),
+        material('mat-s', 'Q355', 'steel', 78.5),
+      ],
+      frameSections: [
+        {
+          id: 'sec-general',
+          name: '等效截面',
+          family: 'frame',
+          kind: 'uniform',
+          parts: [generalPart('part-g', 'mat-c')],
+        },
+        {
+          id: 'sec-src-general',
+          name: 'SRC + 等效 part',
+          family: 'frame',
+          kind: 'composite',
+          parts: [
+            { id: 'part-c', role: 'concrete', materialId: 'mat-c', shape: 'rect', width: 0.4, height: 0.4 },
+            generalPart('part-g', 'mat-s', 'steel'),
+          ],
+          composite: { type: 'SRC' },
+        },
+        rectFrame('sec-rect', '矩形', 'mat-c', 0.2, 0.4),
+      ],
+      surfaceSections: [
+        {
+          id: 'sec-slab-general',
+          name: '板等效截面',
+          family: 'surface',
+          kind: 'uniform',
+          thickness: 0.2,
+          parts: [generalPart('part-g', 'mat-c', 'concrete')],
+        },
+      ],
+    },
+    {
+      joints: [
+        joint(1, 0, 0, 0),
+        joint(2, 1, 0, 0),
+        joint(3, 0, 2, 0),
+        joint(4, 1, 2, 0),
+        joint(5, 0, 0, 3),
+        joint(6, 2, 0, 3),
+        joint(7, 2, 2, 3),
+        joint(8, 0, 2, 3),
+        joint(9, 0, 4, 0),
+        joint(10, 4, 4, 0),
+      ],
+      members: [
+        member(1, 'frame', [1, 2], { sectionId: 'sec-general' }),
+        member(2, 'frame', [3, 4], { sectionId: 'sec-src-general' }),
+        member(3, 'surface', [5, 6, 7, 8], { sectionId: 'sec-slab-general' }),
+        member(4, 'frame', [9, 10], {
+          taper: {
+            kind: 'stepped',
+            stations: [
+              { at: 0, sectionId: 'sec-rect' },
+              { at: 1, sectionId: 'sec-general' },
+            ],
+          },
+        }),
+      ],
+    },
+  )
+
+  const result = compute(doc)
+  const generalSkips = result.skipped.filter(
+    (item) => item.code === 'section-part-equivalent-unsupported',
+  )
+  assert.equal(generalSkips.length, 4, 'uniform / 组合 / 面 / stepped 四个入口都显式跳过')
+  assert.deepEqual(
+    generalSkips.map((item) => item.memberId).sort((a, b) => (a ?? 0) - (b ?? 0)),
+    [1, 2, 3, 4],
+  )
+  for (const item of generalSkips) {
+    assert.equal(item.partial, false)
+    assert.equal(item.severity, 'error')
+    assert.match(item.message, /general|等效截面/)
+  }
+
+  // 组合截面里的混凝土 part 仍按真实几何计入；general part 不得按 A=0.5 乘长度计入。
+  assert.equal(result.details.length, 1)
+  const only = result.details[0]
+  assert.ok(only)
+  assert.equal(only.memberId, 2)
+  assert.equal(only.materialId, 'mat-c')
+  close(only.volume, 0.4 * 0.4 * 1, '组合截面仅计真实 rect part')
+  assert.equal(result.summary.some((row) => row.materialId === 'mat-s'), false)
+  close(
+    result.summary.find((row) => row.materialId === 'mat-c')?.volume ?? Number.NaN,
+    0.16,
+    'general 等效面积不得静默进入汇总',
+  )
+})
+
+test('面截面多 part 不重复计整块面积：显式 section-part-invalid skipped', () => {
+  const base = blankDoc()
+  const doc = withLayout(
+    {
+      ...base,
+      materials: [material('mat-c', 'C30', 'concrete', 25)],
+      surfaceSections: [
+        {
+          id: 'sec-slab-multipart',
+          name: '多 part 面截面',
+          family: 'surface',
+          kind: 'uniform',
+          thickness: 0.2,
+          parts: [
+            { id: 'part-1', role: 'concrete', materialId: 'mat-c', shape: 'rect', width: 0.2, height: 0.2 },
+            { id: 'part-2', role: 'concrete', materialId: 'mat-c', shape: 'rect', width: 0.2, height: 0.2 },
+          ],
+        },
+        surfaceSection('sec-slab', '板', 'mat-c', 0.2),
+      ],
+    },
+    {
+      joints: [
+        joint(1, 0, 0, 3),
+        joint(2, 4, 0, 3),
+        joint(3, 4, 3, 3),
+        joint(4, 0, 3, 3),
+      ],
+      members: [
+        member(1, 'surface', [1, 2, 3, 4], { sectionId: 'sec-slab-multipart' }),
+        member(2, 'surface', [1, 2, 3, 4], { sectionId: 'sec-slab' }),
+      ],
+    },
+  )
+  const result = compute(doc)
+  assert.equal(result.details.some((row) => row.memberId === 1), false, '多 part 面不产生任何明细')
+  assert.equal(result.details.length, 1, '只有合法单 part 面计入')
+  const valid = result.details[0]
+  assert.ok(valid)
+  assert.equal(valid.memberId, 2)
+  close(valid.volume, 4 * 3 * 0.2, '合法面仍按真实面积 × 厚度计一次')
+  const skips = result.skipped.filter((item) => item.memberId === 1)
+  assert.equal(skips.length, 1)
+  assert.equal(skips[0]?.code, 'section-part-invalid')
+  assert.match(skips[0]?.message ?? '', /恰好有 1 个/)
+  close(
+    result.summary.find((row) => row.materialId === 'mat-c')?.volume ?? Number.NaN,
+    2.4,
+    '多 part 面不得重复计入汇总',
+  )
+})
+
+test('线性变截面形状集合与现有派生对齐：tee/channel/angle/zed/rebar-layer 显式 skipped，stepped 支持', () => {
+  const base = blankDoc()
+  const shapePart = (shape: 'tee' | 'channel' | 'angle' | 'zed'): SectionPart => {
+    switch (shape) {
+      case 'tee':
+        return {
+          id: 'part-1',
+          role: 'other',
+          materialId: 'mat-c',
+          shape,
+          height: 0.4,
+          flangeWidth: 0.2,
+          webThickness: 0.02,
+          flangeThickness: 0.02,
+        }
+      case 'angle':
+        return {
+          id: 'part-1',
+          role: 'other',
+          materialId: 'mat-c',
+          shape,
+          legA: 0.1,
+          legB: 0.1,
+          thickness: 0.01,
+        }
+      case 'channel':
+      case 'zed':
+        return {
+          id: 'part-1',
+          role: 'other',
+          materialId: 'mat-c',
+          shape,
+          height: 0.2,
+          flangeWidth: 0.1,
+          webThickness: 0.01,
+          flangeThickness: 0.01,
+        }
+    }
+  }
+  const rebarPart: SectionPart = {
+    id: 'part-1',
+    role: 'rebar',
+    materialId: 'mat-c',
+    shape: 'rebar-layer',
+    barDiameter: 0.02,
+    barCount: 2,
+    positions: [
+      [0, 0],
+      [0.2, 0],
+    ],
+  }
+  const sections = [
+    ...(['tee', 'channel', 'angle', 'zed'] as const).map((shape) => ({
+      id: `sec-${shape}`,
+      name: shape,
+      family: 'frame' as const,
+      kind: 'uniform' as const,
+      parts: [shapePart(shape)],
+    })),
+    {
+      id: 'sec-rebar',
+      name: 'rebar-layer',
+      family: 'frame' as const,
+      kind: 'uniform' as const,
+      parts: [rebarPart],
+    },
+  ]
+  const linearIds = ['sec-tee', 'sec-channel', 'sec-angle', 'sec-zed', 'sec-rebar']
+  const doc = withLayout(
+    {
+      ...base,
+      materials: [material('mat-c', 'C30', 'concrete', 25)],
+      frameSections: sections,
+    },
+    {
+      joints: [joint(1, 0, 0, 0), joint(2, 4, 0, 0)],
+      members: [
+        ...linearIds.map((sectionId, index) =>
+          member(index + 1, 'frame', [1, 2], {
+            taper: {
+              kind: 'linear',
+              stations: [
+                { at: 0, sectionId },
+                { at: 1, sectionId },
+              ],
+            },
+          }),
+        ),
+        // stepped 仍按区间下侧桩号截面支持 tee（与现有派生一致）。
+        member(6, 'frame', [1, 2], {
+          taper: {
+            kind: 'stepped',
+            stations: [
+              { at: 0, sectionId: 'sec-tee' },
+              { at: 1, sectionId: 'sec-tee' },
+            ],
+          },
+        }),
+      ],
+    },
+  )
+  const result = compute(doc)
+  const linearSkipped = result.skipped.filter(
+    (item) => item.code === 'taper-section-unsupported',
+  )
+  assert.deepEqual(
+    linearSkipped.map((item) => item.memberId).sort((a, b) => (a ?? 0) - (b ?? 0)),
+    [1, 2, 3, 4, 5],
+    'tee/channel/angle/zed/rebar-layer 线性变截面都必须显式未统计',
+  )
+  assert.equal(result.details.length, 1, '只有 stepped tee 产生明细')
+  const stepped = result.details[0]
+  assert.ok(stepped)
+  assert.equal(stepped.memberId, 6)
+  // tee 面积 = bf·tf + (h−tf)·tw = 0.2×0.02 + (0.4−0.02)×0.02 = 0.0116 m²；长度 4。
+  close(stepped.volume, 4 * 0.0116, 'stepped tee 体积')
+})

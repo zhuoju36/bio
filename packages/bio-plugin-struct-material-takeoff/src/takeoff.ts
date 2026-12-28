@@ -552,6 +552,22 @@ function evaluatePart(
       ),
     }
   }
+  // general 是通用 / 等效截面：A/I/J 是力学等效值，不能反推真实材料轮廓。
+  // ADR-0086 §2 明确不允许用等效换算截面替代真实材料面积，因此任何入口
+  // （均匀截面、组合截面、变截面桩号等）都显式未统计，不能乘长度静默计入。
+  if (rawShape === 'general') {
+    return {
+      ok: false,
+      skipped: skippedEntry(
+        context,
+        'section-part-equivalent-unsupported',
+        `截面「${sectionName}」（id ${JSON.stringify(sectionId)}）的 part ${partId} 是 general 等效截面：` +
+          '只有显式 A/I/J 等力学特性，没有可反推的真实材料轮廓；材料统计不能用等效截面面积替代真实材料几何，未统计。' +
+          '请改用具体截面形状的 part，或通过设计插件 / 导入插件还原真实截面轮廓。',
+        { sectionId, partId, partial: false },
+      ),
+    }
+  }
   const rawMaterialId = rawPart['materialId']
   if (typeof rawMaterialId !== 'string' || rawMaterialId === '') {
     return {
@@ -668,45 +684,6 @@ function interpolatePartLinear(
         flangeThickness: lerp(first.flangeThickness, other.flangeThickness),
       }
     }
-    case 'tee': {
-      const other = second as Extract<SectionPart, { shape: 'tee' }>
-      return {
-        ...first,
-        height: lerp(first.height, other.height),
-        flangeWidth: lerp(first.flangeWidth, other.flangeWidth),
-        webThickness: lerp(first.webThickness, other.webThickness),
-        flangeThickness: lerp(first.flangeThickness, other.flangeThickness),
-      }
-    }
-    case 'channel': {
-      const other = second as Extract<SectionPart, { shape: 'channel' }>
-      return {
-        ...first,
-        height: lerp(first.height, other.height),
-        flangeWidth: lerp(first.flangeWidth, other.flangeWidth),
-        webThickness: lerp(first.webThickness, other.webThickness),
-        flangeThickness: lerp(first.flangeThickness, other.flangeThickness),
-      }
-    }
-    case 'angle': {
-      const other = second as Extract<SectionPart, { shape: 'angle' }>
-      return {
-        ...first,
-        legA: lerp(first.legA, other.legA),
-        legB: lerp(first.legB, other.legB),
-        thickness: lerp(first.thickness, other.thickness),
-      }
-    }
-    case 'zed': {
-      const other = second as Extract<SectionPart, { shape: 'zed' }>
-      return {
-        ...first,
-        height: lerp(first.height, other.height),
-        flangeWidth: lerp(first.flangeWidth, other.flangeWidth),
-        webThickness: lerp(first.webThickness, other.webThickness),
-        flangeThickness: lerp(first.flangeThickness, other.flangeThickness),
-      }
-    }
     case 'box': {
       const other = second as Extract<SectionPart, { shape: 'box' }>
       return {
@@ -716,12 +693,23 @@ function interpolatePartLinear(
         wallThickness: lerp(first.wallThickness, other.wallThickness),
       }
     }
-    // general 只有等效特性、没有可插值的截面轮廓；rebar-layer 的位置表插值没有工程含义。
-    case 'general':
-    case 'rebar-layer':
+    // 与现有派生（derive.ts 的 interpolatePart）一致：线性变截面只对
+    // rect / circle / circle-tube / rect-tube / I / box 做尺寸插值；其余形状
+    // （tee / channel / angle / zed / general / rebar-layer）不支持。
+    default:
       return undefined
   }
 }
+
+/** 线性变截面允许尺寸插值的 part 形状（与 @building-in-one/bio-struct-model 派生一致）。 */
+const LINEAR_TAPER_PART_SHAPES: ReadonlySet<SectionPart['shape']> = new Set<SectionPart['shape']>([
+  'rect',
+  'circle',
+  'circle-tube',
+  'rect-tube',
+  'I',
+  'box',
+])
 
 /** 变截面桩号解析：至少 2 个、严格递增、包含 0/1，且只引用非组合单 part 截面。 */
 interface ResolvedTaperStation {
@@ -1177,12 +1165,13 @@ function buildRawTakeoff(doc: ProjectDocumentV8): RawTakeoff {
 
       // linear：同形状同材料同一 part 形状才可按尺寸插值积分；否则未统计。
       const shape = firstValue.part.shape
-      if (shape === 'general' || shape === 'rebar-layer') {
+      if (!LINEAR_TAPER_PART_SHAPES.has(shape)) {
         addGeometrySkip(
           context,
           'taper-section-unsupported',
-          `构件 ${rawId}（frame）的线性变截面含 ${shape} part，无法对截面几何做工程意义的线性插值；未统计。` +
-            '请改用 stepped，或拆成多根常截面构件。',
+          `构件 ${rawId}（frame）的线性变截面 part 形状 ${shape} 不支持尺寸插值；` +
+            '现有派生只支持 rect / circle / circle-tube / rect-tube / I / box 的同形状同材料 part；' +
+            'tee / channel / angle / zed / rebar-layer 等请改用 stepped，或拆成多根常截面构件。未统计。',
           firstStation.sectionId,
         )
         continue
@@ -1331,39 +1320,64 @@ function buildRawTakeoff(doc: ProjectDocumentV8): RawTakeoff {
         )
         continue
       }
-      for (const [partIndex, rawPart] of rawParts.entries()) {
-        if (isRecord(rawPart)) {
-          const rawShape = rawPart['shape']
-          if (rawShape !== 'rect' && rawShape !== 'circle') {
-            skipped.push(
-              skippedEntry(
-                context,
-                'section-part-invalid',
-                `构件 ${rawId}（surface）的面截面「${sectionName}」part[${partIndex + 1}] 的 shape=${describe(rawShape)} 不是 rect / circle；未统计该 part。`,
-                { sectionId },
-              ),
-            )
-            continue
-          }
-        }
-        const evaluated = evaluatePart(index, context, sectionId, sectionName, rawPart, partIndex)
-        if (!evaluated.ok) {
-          skipped.push(evaluated.skipped)
+      if (rawParts.length !== 1) {
+        // v8 面截面按类型恰好 1 个 rect/circle part（厚度 = 该 part 几何 / 截面
+        // thickness）。畸形多 part 不能把同一块面面积按每个 part 重复计入。
+        skipped.push(
+          skippedEntry(
+            context,
+            'section-part-invalid',
+            `构件 ${rawId}（surface）的面截面「${sectionName}」（id ${JSON.stringify(sectionId)}）必须恰好有 1 个 rect / circle part，` +
+              `实际 ${rawParts.length} 个；多 part 不能重复计入整块面面积，未统计。`,
+            { sectionId },
+          ),
+        )
+        continue
+      }
+      const rawPart = rawParts[0]
+      if (isRecord(rawPart)) {
+        const rawShape = rawPart['shape']
+        if (rawShape === 'general') {
+          skipped.push(
+            skippedEntry(
+              context,
+              'section-part-equivalent-unsupported',
+              `构件 ${rawId}（surface）的面截面「${sectionName}」part[1] 是 general 等效截面：` +
+                '没有真实材料轮廓，材料统计不能用等效截面替代真实材料几何，未统计。',
+              { sectionId, partial: false },
+            ),
+          )
           continue
         }
-        const { partId, partRole, material } = evaluated.value
-        addDetail(context, {
-          sectionId,
-          sectionIds: [sectionId],
-          sectionName,
-          partId,
-          partRole,
-          material,
-          length: null,
-          area,
-          volume: area * thickness,
-        })
+        if (rawShape !== 'rect' && rawShape !== 'circle') {
+          skipped.push(
+            skippedEntry(
+              context,
+              'section-part-invalid',
+              `构件 ${rawId}（surface）的面截面「${sectionName}」part[1] 的 shape=${describe(rawShape)} 不是 rect / circle；未统计。`,
+              { sectionId },
+            ),
+          )
+          continue
+        }
       }
+      const evaluated = evaluatePart(index, context, sectionId, sectionName, rawPart, 0)
+      if (!evaluated.ok) {
+        skipped.push(evaluated.skipped)
+        continue
+      }
+      const { partId, partRole, material } = evaluated.value
+      addDetail(context, {
+        sectionId,
+        sectionIds: [sectionId],
+        sectionName,
+        partId,
+        partRole,
+        material,
+        length: null,
+        area,
+        volume: area * thickness,
+      })
       continue
     }
 
@@ -1766,8 +1780,9 @@ function buildSummary(details: readonly MaterialTakeoffDetailRow[]): MaterialTak
 }
 
 const SCOPE_INCLUDED: readonly string[] = [
-  'frame 构件按实际几何长度 × 截面各 part 的真实面积；变截面（taper）按桩号间实际截面分布积分（linear 用尺寸插值精确积分，stepped 取区间下侧桩号截面）。',
-  'surface 构件按三角面 / 四角面的真实几何面积（Newell 面积，非投影面积）× 面截面 thickness；surface.behavior=none 只要面截面与材料有效照常计入。',
+  'frame 构件按实际几何长度 × 截面各 part 的真实面积；变截面（taper）按桩号间实际截面分布积分（linear 仅对现有派生支持的 rect / circle / circle-tube / rect-tube / I / box 同形状同材料 part 做尺寸插值精确积分；stepped 取区间下侧桩号截面）。',
+  'surface 构件按三角面 / 四角面的真实几何面积（Newell 面积，非投影面积）× 面截面 thickness；面截面必须恰好 1 个 rect / circle part，多 part 或其它形状不重复计入整块面积并进入 skipped；surface.behavior=none 只要面截面与材料有效照常计入。',
+  'general 是通用 / 等效截面 part（只有显式 A/I/J 等力学特性，没有真实材料轮廓），不能用等效面积替代真实材料几何：uniform / stepped / 组合等所有入口都显式 skipped（section-part-equivalent-unsupported）。',
   'solid 构件按顶点几何体积（tet4 / hex8，正体积）；cable 构件按 cableSections[].area × 构件长度。',
   '组合截面按 parts[].materialId 拆分为各材料 part 的真实面积；rebar part 按该 part 几何面积计入（首版不生成钢筋根数 / 下料长度 / 箍筋表）。',
   '体积单位 m³；质量单位 t = 体积(m³) × 文档 elastic.density(kN/m³) ÷ 9.80665；重度缺失 / 非法时体积保留、质量不可用并进入 skipped。',
@@ -1788,6 +1803,8 @@ const SCOPE_NOTES: readonly string[] = [
   '汇总的贡献构件数按唯一构件计；一个组合截面构件会为多个材料各贡献一次，因此各材料构件数之和不必等于总构件数。',
   '过滤条件同样作用于汇总与明细（以及未统计列表）；汇总由过滤后的同一份明细聚合，不另行重算。',
   '组筛选只按单个组或“全部”筛选；成员可属于多个组，按组过滤不会重复计数。',
+  '线性变截面仅支持 rect / circle / circle-tube / rect-tube / I / box（与现有派生一致）；tee / channel / angle / zed / rebar-layer 等线性变截面显式 skipped，stepped 支持非组合单 part 截面（general 仍按等效截面跳过）。',
+  'CSV 导出与既有文件导出同口径（UTF-8 BOM + CRLF + RFC 4180，未做公式注入中和）；AI 导出经现有项目文件写入工具 file.write，继承单文件 256KB 上限；明细工具默认 200 行、上限 5000 行。',
 ]
 
 function filtersDescription(filters: MaterialTakeoffFilters): string {

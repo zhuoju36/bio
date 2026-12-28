@@ -80,7 +80,7 @@ export function materialTakeoffAvailability(api) {
 }
 
 /** 承载命令，供测试拿命令描述符与执行入口。 */
-export function createMaterialTakeoffCommand(api) {
+export function createMaterialTakeoffCommand(api, open = () => openMaterialTakeoffDialog(api)) {
   return {
     id: MATERIAL_TAKEOFF_COMMAND_ID,
     tab: MATERIAL_TAKEOFF_COMMAND_TAB,
@@ -93,7 +93,7 @@ export function createMaterialTakeoffCommand(api) {
     size: 'small',
     enabled: () => materialTakeoffAvailability(api).enabled,
     disabledReason: () => materialTakeoffAvailability(api).reason,
-    run: () => openMaterialTakeoffDialog(api),
+    run: () => open(),
   }
 }
 
@@ -108,8 +108,14 @@ const plugin = {
       if (typeof api.notify === 'function') api.notify(message, kind ?? 'info')
     }
     const disposers = []
+    let activeDialog = null
+    const open = () => {
+      const dialog = openMaterialTakeoffDialog(api)
+      if (dialog !== null && dialog !== undefined) activeDialog = dialog
+      return dialog
+    }
     if (typeof api.registerRibbonCommand === 'function') {
-      const dispose = api.registerRibbonCommand(createMaterialTakeoffCommand(api))
+      const dispose = api.registerRibbonCommand(createMaterialTakeoffCommand(api, open))
       if (typeof dispose === 'function') disposers.push(dispose)
     } else {
       notify(
@@ -126,7 +132,7 @@ const plugin = {
             pluginId: PLUGIN_ID,
             commandId: MATERIAL_TAKEOFF_COMMAND_ID,
             group: MATERIAL_TAKEOFF_COMMAND_GROUP,
-            open: () => openMaterialTakeoffDialog(api),
+            open,
           }
     if (win !== null && debugHandle !== null) win[DEBUG_KEY] = debugHandle
 
@@ -139,6 +145,15 @@ const plugin = {
         }
       }
       if (win !== null && win[DEBUG_KEY] === debugHandle) delete win[DEBUG_KEY]
+      // 禁用 / 卸载插件时关闭仍打开的材料统计窗口，避免留下没有命令入口的悬浮窗口。
+      if (activeDialog !== null) {
+        try {
+          activeDialog.destroy?.()
+        } catch (error) {
+          console.error('[bio-plugin-struct-material-takeoff] 关闭材料统计对话框失败', error)
+        }
+        activeDialog = null
+      }
     }
   },
 }

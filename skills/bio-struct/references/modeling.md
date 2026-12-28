@@ -652,10 +652,12 @@
 
 - **计入**：具有有效截面的 `frame` / `surface` / `solid` / `cable`；`link` 是连接刚度抽象，不计入材料。面 `surface.behavior="none"` 只要面截面/材料有效照常计入。
 - **组合截面**：按 `parts[].materialId` 分别计真实几何面积（SRC / CFST 不会用换算截面或参考材料替代）；同一构件会为多个材料各贡献一次，因此各材料构件数之和不必等于总构件数。
-- **杆件几何**：按实际长度 × 截面各 part 真实面积；变截面（`taper`）按桩号间实际截面分布积分（`linear` 尺寸插值积分、`stepped` 取区间下侧桩号截面）；`interiorJoints` / `segments` / `taperSegments` 只是分析离散，**不重复计数**。
+- **杆件几何**：按实际长度 × 截面各 part 真实面积；变截面（`taper`）按桩号间实际截面分布积分（`stepped` 取区间下侧桩号截面；`linear` 只支持与现有派生一致的 `rect` / `circle` / `circle-tube` / `rect-tube` / `I` / `box` 同形状同材料 part，`tee` / `channel` / `angle` / `zed` / `rebar-layer` 等线性变截面显式 skipped）；`interiorJoints` / `segments` / `taperSegments` 只是分析离散，**不重复计数**。
+- **面截面**：必须恰好 1 个 `rect` / `circle` part；多 part 或其它形状显式 skipped，不能把同一块面面积重复计入。
+- **`general` 等效截面**：`general` part 只有显式 `A/I/J` 等等效力学特性、没有真实材料轮廓，任何入口（均匀 / 组合 / 变截面 / 面）都显式 skipped（`section-part-equivalent-unsupported`，`partial:false`），不能按等效面积乘长度计入。
 - **质量单位**：以文档 `material.elastic.density`（kN/m³）为唯一来源，`质量(t) = 体积(m³) × 重度(kN/m³) ÷ 9.80665`；重度缺失/非法时体积仍计入、`massAvailable=false` 且质量不可用，并进入 `skipped`（`severity:"warning"`, `partial:true`）；`density=0` 合法且质量为 0。
 - **过滤与组**：过滤条件同时作用于汇总、明细与未统计列表，汇总由同一份过滤后明细聚合；组过滤只按**单个** `groupId` 或“全部”，成员可属于多个组但不会按组过滤重复计数。楼层只是通用编组的一种用法，工具不依赖 `attributes.storey`。
-- **未统计不是 0**：缺 `sectionId`/截面族不匹配/截面 `parts` 缺失/part 缺材料/材料不存在/截面几何或构件几何非法等都会出现在 `skipped`（带 `code`、构件与原因）；不要把这些构件当成 0 材料，先按原因补定义或修几何再重查。常见码：`member-section-missing`、`section-not-found`、`section-kind-mismatch`、`material-not-found`、`section-part-geometry-invalid`、`member-geometry-invalid`、`member-joint-not-found`、`material-density-missing` / `material-density-invalid`。
+- **未统计不是 0**：缺 `sectionId`/截面族不匹配/截面 `parts` 缺失/part 缺材料/材料不存在/截面几何或构件几何非法等都会出现在 `skipped`（带 `code`、构件与原因）；不要把这些构件当成 0 材料，先按原因补定义或修几何再重查。常见码：`member-section-missing`、`section-not-found`、`section-kind-mismatch`、`material-not-found`、`section-part-invalid`、`section-part-geometry-invalid`、`section-part-equivalent-unsupported`、`taper-section-unsupported`、`member-geometry-invalid`、`member-joint-not-found`、`material-density-missing` / `material-density-invalid`。
 - **不纳入首版**：完整钢筋配料表（根数/下料长度/箍筋表）、模板、脚手架、连接件/节点板/螺栓/焊缝、防火防腐、施工损耗、材料价格/造价、建筑方案体块/IFC/BIM 装饰材料；也不从求解、验算或配筋结果反推数量。范围说明随 `meta.scope` 返回。
 - **需要更多细节时**：先 `struct.material_takeoff_detail` 定位到构件与 part，再到 `struct.get_member` / `struct.get_document` 查看构件定义；修改模型后材料表需重新调用（不缓存为文档真值）。
 
