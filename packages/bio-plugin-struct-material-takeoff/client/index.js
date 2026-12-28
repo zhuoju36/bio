@@ -1,15 +1,20 @@
 /**
  * `@building-in-one/bio-plugin-struct-material-takeoff` 的客户端模块（ADR-0086 §5）。
  *
- * 不新增一级 Ribbon 页签：只在既有 `result`（结果）页签注册 `materials` 分组与
- * 一条命令 `struct.material.takeoff`（「材料统计…」/“Material takeoff…”），
- * 排在现有结果分组之后（output 组 order 40 之后取 50）。
+ * 不新增一级 Ribbon 页签：只在既有 `member-design`（「构件设计」）页签注册
+ * `materials` 分组与一条命令 `struct.material.takeoff`（「材料统计…」/
+ * “Material takeoff…”）。不放在 `result`（结果）页：材料统计不要求先求解，
+ * 而结果页按既有规则在无结果 / 结果过期时禁用。
+ *
+ * 构件设计页现有分组 order：member-steel 10–16 / member-concrete 20–26 /
+ * member-aluminum 30–36 / member-timber 40–46；`materials` 取 50 排在它们
+ * 之后，且与既有命令不冲突（不占用 10–46）。
  *
  * 贡献全部走宿主 facade，不 import `bio-ui`、不 import 其它插件的客户端：
  *
  * | 贡献 | 内容 |
  * |---|---|
- * | Ribbon 命令 | `struct.material.takeoff`（tab `result` / group `materials`） |
+ * | Ribbon 命令 | `struct.material.takeoff`（tab `member-design` / group `materials`） |
  * | 对话框 | `takeoff-dialog.js` 非模态窗口（汇总/明细/过滤/未统计/导出/视口联动） |
  * | 验收钩子 | `window.__bioStructMaterialTakeoff` |
  *
@@ -24,9 +29,12 @@ export const PLUGIN_ID = 'bio-plugin-struct-material-takeoff'
 
 /** 命令 id / 所在页签 / 分组（稳定 id，切语言不变）。 */
 export const MATERIAL_TAKEOFF_COMMAND_ID = 'struct.material.takeoff'
-export const MATERIAL_TAKEOFF_COMMAND_TAB = 'result'
+export const MATERIAL_TAKEOFF_COMMAND_TAB = 'member-design'
 export const MATERIAL_TAKEOFF_COMMAND_GROUP = 'materials'
-/** 排在既有结果分组（output 组 order 40）之后，且不与任何结果命令 order 冲突。 */
+/**
+ * 排在构件设计页既有分组之后（member-steel 10–16 / member-concrete 20–26 /
+ * member-aluminum 30–36 / member-timber 40–46），取 50 且不与既有 order 冲突。
+ */
 export const MATERIAL_TAKEOFF_COMMAND_ORDER = 50
 
 /** 材料统计图标：叠层材料块 + 数量标尺（内联 SVG，跟随 currentColor）。 */
