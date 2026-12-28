@@ -1,6 +1,6 @@
 # ADR-0086：结构材料统计（材料表）——只读派生、默认内置插件与 AI 工具
 
-- **状态**：已接受（待实施）
+- **状态**：已实施
 - **日期**：2026-12-28
 - **影响**：
   - 新增 `@building-in-one/bio-plugin-struct-material-takeoff`（服务端材料派生/HTTP/AI + 客户端 Ribbon/材料统计对话框）
