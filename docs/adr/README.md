@@ -94,3 +94,4 @@
 | [0083](0083-desktop-update-ai-images-bim-io-audit.md) | 桌面应用内更新、AI 图片输入与 BIM 文件 I/O 审计缺陷定性与 3 批次修复契约（Nightly 通道清单、Windows 进程树与安装恢复、BIM 路径安全边界、AI 跨消息 Base64 上限与会话防锁死） | 已实施（Batch 1–3 全部落地） | 2026-12-27 |
 | [0084](0084-ai-project-permissions.md) | AI 助手项目级权限：L0 只读 / L1 安全编辑 / L2 项目受控（项目文件、导入导出、保存、文件管理与求解逐次确认；不做工作区范围，L3 不进入普通界面） | 已实施（2026-12-27） | 2026-12-27 |
 | [0085](0085-struct-multistory-addon-ribbon-and-storey-groups.md) | 多高层可选 Addon 拆分、显式楼层编组指定与独立「多高层」Ribbon（`@building-in-one/bio-bundle-addon-struct-multistory` 默认不安装、求解 Worker 静态依赖解耦、`attributes.storey` 非破坏性指定、M1 位移比与 M2 剪力/刚度比） | 已实施（M1；M2 待实施） | 2026-12-28 |
+| [0086](0086-struct-material-takeoff.md) | 结构材料统计（材料表）：从项目文档只读派生体积/质量，默认内置插件，Ribbon 材料统计、HTTP/CSV 与 AI 工具；首版不含钢筋配料、模板与造价 | 已接受（待实施） | 2026-12-28 |
