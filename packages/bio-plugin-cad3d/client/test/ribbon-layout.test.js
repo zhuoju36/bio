@@ -33,6 +33,8 @@ import { createGeoMirrorArrayCommands } from '../geo-mirror-array-commands.js'
 import { createGeoSelectCommands } from '../geo-select-commands.js'
 import { createGeoSdfCommands } from '../geo-sdf-commands.js'
 import {
+  SURFACE_CREATE_COMMAND_IDS,
+  SURFACE_CREATE_KINDS,
   createGeoSurfaceCommands,
   createGeoSurfaceCreateCommands,
 } from '../geo-surface-commands.js'
@@ -689,6 +691,31 @@ test('布局覆盖：漏命令 / 多命令 / 宿主命令 / 重复 id 都抛错'
     () => applyCadRibbonLayout([...commands, { id: 'bio.file.settings', title: '设置' }]),
     /宿主命令不能由 CAD 插件注册：bio.file.settings/,
   )
+})
+
+test('图标：可见普通 Ribbon 命令都是非空 24×24 内联 SVG，曲面创建每种 kind 都有图标', () => {
+  const laidOut = applyCadRibbonLayout(cadCommands())
+  const buttons = laidOut.filter((command) => command.hidden !== true && command.kind !== 'dropdown')
+  assert.ok(buttons.length > 0, '应至少有一条可见的普通 Ribbon 命令')
+  for (const command of buttons) {
+    assert.equal(typeof command.icon, 'string', `${command.id} 缺 icon（会退化成标题首字）`)
+    assert.ok(command.icon.length > 0, `${command.id} 的 icon 不能为空`)
+    assert.match(command.icon, /^<svg /, `${command.id} 的 icon 必须是内联 SVG`)
+    assert.match(command.icon, /viewBox="0 0 24 24"/, `${command.id} 的 icon 应为 24×24`)
+    assert.match(command.icon, /stroke="currentColor"/, `${command.id} 的 icon 只能用 currentColor`)
+    assert.match(command.icon, /fill="none"/, `${command.id} 的 icon 应为线稿（fill=none）`)
+  }
+  // 曲面创建命令由 SURFACE_CREATE_KINDS 动态 map 生成：每个 kind 都要解析出图标，
+  // 防止 createIcons() 漏键时命令静默拿到 undefined（宿主退化成标题首字）。
+  const byId = new Map(laidOut.map((command) => [command.id, command]))
+  for (const kind of SURFACE_CREATE_KINDS) {
+    const id = SURFACE_CREATE_COMMAND_IDS[kind]
+    const command = byId.get(id)
+    assert.ok(command !== undefined, `缺少曲面创建命令 ${id}`)
+    assert.equal(typeof command.icon, 'string', `${id}（${kind}）缺 icon`)
+    assert.match(command.icon, /^<svg /, `${id}（${kind}）的 icon 必须是内联 SVG`)
+    assert.match(command.icon, /viewBox="0 0 24 24"/, `${id}（${kind}）的 icon 应为 24×24`)
+  }
 })
 
 test('曲面页 Ribbon 收口：冗余旧入口与未绑定占位默认 hidden，仅保留 4 个可见 Rhino 对齐分组', () => {

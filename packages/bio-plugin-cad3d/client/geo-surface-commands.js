@@ -3382,6 +3382,13 @@ export function buildSurfacePreviewSpec(kind, selection, values = {}) {
 
 /* ──────────────── 按曲线创建的命令表（P238） ──────────────── */function createIcons() {
   return {
+    planar: svg(
+      '<path d="M4 16l5-9 11 3-5 9-11-3z"/>' +
+        '<circle cx="4" cy="16" r="1.3" fill="currentColor" stroke="none"/>' +
+        '<circle cx="9" cy="7" r="1.3" fill="currentColor" stroke="none"/>' +
+        '<circle cx="20" cy="10" r="1.3" fill="currentColor" stroke="none"/>' +
+        '<circle cx="15" cy="19" r="1.3" fill="currentColor" stroke="none"/>',
+    ),
     surface: svg('<path d="M4 16l4-9 12 3-4 9-12-3z"/><path d="M8 7l12 3M4 16l12 3"/>'),
     extrude: svg('<path d="M4 15l4-8h9l-4 8H4z"/><path d="M8 7v8M17 7v8M4 15l3-2M17 7l-3 2"/>'),
     revolve: svg('<path d="M12 3v18"/><path d="M7 7c4-2 8-2 10 0M7 17c4 2 8 2 10 0"/><path d="M17 5l2 2-2 2M17 15l2 2-2 2"/>'),
