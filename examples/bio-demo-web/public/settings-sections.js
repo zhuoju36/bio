@@ -276,6 +276,7 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.market.addons.statusNotInstalled': '未安装',
     'demo.settings.market.addons.statusWaitingBase': '等待基础套件',
     'demo.settings.market.addons.statusActive': '已激活',
+    'demo.settings.market.addons.statusBundled': '已内置（随建筑方案套件提供）',
     'demo.settings.market.plugins.title': '官方插件',
     'demo.settings.market.plugins.description':
       '官方插件目录：内置插件只能启用/禁用（不提供假卸载）；已安装的 npm 插件可更新或卸载。',
@@ -649,6 +650,7 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.market.addons.statusNotInstalled': 'Not installed',
     'demo.settings.market.addons.statusWaitingBase': 'Waiting for base suite',
     'demo.settings.market.addons.statusActive': 'Active',
+    'demo.settings.market.addons.statusBundled': 'Built-in (bundled with Architecture Scheme)',
     'demo.settings.market.plugins.title': 'Official plugins',
     'demo.settings.market.plugins.description':
       'Official plugin catalog: built-in plugins can only be enabled/disabled (no fake uninstall); installed npm plugins can be updated or removed.',
@@ -1877,8 +1879,15 @@ async function postManagedPackageAction({
  * 其中一处漏掉。因此把状态仓库、操作工厂与行渲染集中在这里，三个设置分区共用。
  */
 
-/** 官方 Addon npm 包的内置目录兜底（线上 suites.json 只有 base 时仍能发现这些扩展）。 */
-const BUILTIN_OFFICIAL_ADDON_ENTRIES = Object.freeze([
+/**
+ * 官方 Addon 包的内置目录兜底（线上 suites.json 只有 base 时仍能发现这些扩展）。
+ *
+ * 注意：这 4 个 Addon 目前已被内置的 arch-scheme 套件捆绑（`bio-suite-arch-scheme`
+ * 依赖它们，`profiles.ts` 把它们叠加到 `ARCH_SCHEME_BUNDLE` 上），不是可独立
+ * npm 安装的外部 Addon。市场把它们展示为“随建筑方案套件提供”的只读条目，
+ * 不提供安装/更新/卸载；远程目录同 id 条目覆盖元数据但仍按内置捆绑处理。
+ */
+export const OFFICIAL_BUNDLED_ADDON_ENTRIES = Object.freeze([
   {
     id: 'arch-scheme-sunlight',
     packageName: '@building-in-one/bio-bundle-addon-sunlight',
@@ -1945,9 +1954,18 @@ const BUILTIN_OFFICIAL_ADDON_ENTRIES = Object.freeze([
   },
 ])
 
+const OFFICIAL_BUNDLED_ADDON_IDS = new Set(
+  OFFICIAL_BUNDLED_ADDON_ENTRIES.map((entry) => entry.id),
+)
+
+/** 内置 arch-scheme 捆绑的 Addon 不能按外部 npm Addon 安装/卸载。 */
+function isBundledOfficialAddon(item) {
+  return typeof item?.id === 'string' && OFFICIAL_BUNDLED_ADDON_IDS.has(item.id)
+}
+
 /** 远程目录同 id 条目覆盖内置兜底（目录是权威版本）。 */
 function mergeBuiltinOfficialAddons(entries) {
-  const byId = new Map(BUILTIN_OFFICIAL_ADDON_ENTRIES.map((entry) => [entry.id, entry]))
+  const byId = new Map(OFFICIAL_BUNDLED_ADDON_ENTRIES.map((entry) => [entry.id, entry]))
   for (const entry of entries) byId.set(entry.id, entry)
   return [...byId.values()]
 }
@@ -3606,7 +3624,7 @@ export function createPluginManagerSection() {
           stateLoaded: plugins.stateLoaded,
           checkedUpdates: plugins.checkedUpdates,
           query,
-          isBusy: () => busy || catalogLoading,
+          isBusy: () => busy,
           Button,
           StatusChip,
           Toolbar,
@@ -5216,6 +5234,7 @@ export function createPluginMarketSection() {
           const row = doc.createElement('tr')
           row.dataset.addonId = item.id
           const snapshot = suitesStore.catalogSnapshot(item)
+          const bundled = isBundledOfficialAddon(item)
           const base = snapshot.base ?? {
             installed: false,
             packageName: null,
@@ -5255,7 +5274,10 @@ export function createPluginMarketSection() {
           const statusCell = doc.createElement('td')
           let chipText
           let chipTone
-          if (snapshot.installed) {
+          if (bundled) {
+            chipText = t('demo.settings.market.addons.statusBundled')
+            chipTone = 'ok'
+          } else if (snapshot.installed) {
             if (snapshot.source === 'builtin') {
               chipText = t('demo.settings.plugins.catalog.installedBuiltin')
               chipTone = 'ok'
@@ -5279,7 +5301,7 @@ export function createPluginMarketSection() {
           const stateChip = StatusChip({ text: chipText, tone: chipTone })
           addonRowHandles.push(stateChip)
           statusCell.append(stateChip.element)
-          if (hasUpdate) {
+          if (hasUpdate && !bundled) {
             const updateChip = StatusChip({
               text: t('demo.settings.plugins.ext.updateAvailable', {
                 latest: String(updateInfo.latestVersion).replace(/^v/, ''),
@@ -5289,7 +5311,7 @@ export function createPluginMarketSection() {
             addonRowHandles.push(updateChip)
             statusCell.append(updateChip.element)
           }
-          if (!base.installed) {
+          if (!bundled && !base.installed) {
             const hint = doc.createElement('div')
             hint.className = 'bio-muted'
             hint.dataset.role = 'market-addon-base-hint'
@@ -5325,51 +5347,53 @@ export function createPluginMarketSection() {
             barChildren.push(btn.element)
           }
 
-          if (!base.installed && base.packageName && !base.comingSoon) {
-            pushButton(
-              t('demo.settings.market.addons.installBase'),
-              'primary',
-              'install-base-suite',
-              { suiteId: item.extends, packageName: base.packageName },
-              () => {
-                void runSuiteInstall(base.packageName)
-              },
-            )
-          }
+          if (!bundled) {
+            if (!base.installed && base.packageName && !base.comingSoon) {
+              pushButton(
+                t('demo.settings.market.addons.installBase'),
+                'primary',
+                'install-base-suite',
+                { suiteId: item.extends, packageName: base.packageName },
+                () => {
+                  void runSuiteInstall(base.packageName)
+                },
+              )
+            }
 
-          if (snapshot.installed) {
-            if (snapshot.source !== 'user-dropin' && snapshot.source !== 'builtin') {
+            if (snapshot.installed) {
+              if (snapshot.source !== 'user-dropin' && snapshot.source !== 'builtin') {
+                pushButton(
+                  t('demo.settings.suites.updateRowBtn'),
+                  'secondary',
+                  'update-addon',
+                  { suiteId: item.id },
+                  () => {
+                    void runSuiteUpdate(item)
+                  },
+                )
+              }
+              if (snapshot.source !== 'builtin') {
+                pushButton(
+                  t('demo.settings.suites.removeRowBtn'),
+                  'danger',
+                  'remove-addon',
+                  { suiteId: item.id },
+                  () => {
+                    void runSuiteRemove(item)
+                  },
+                )
+              }
+            } else if (item.status !== 'coming-soon') {
               pushButton(
-                t('demo.settings.suites.updateRowBtn'),
-                'secondary',
-                'update-addon',
-                { suiteId: item.id },
+                t('demo.settings.suites.installBtn'),
+                base.installed ? 'primary' : 'secondary',
+                'install-addon',
+                { suiteId: item.id, packageName: item.packageName },
                 () => {
-                  void runSuiteUpdate(item)
+                  void runSuiteInstall(item.packageName)
                 },
               )
             }
-            if (snapshot.source !== 'builtin') {
-              pushButton(
-                t('demo.settings.suites.removeRowBtn'),
-                'danger',
-                'remove-addon',
-                { suiteId: item.id },
-                () => {
-                  void runSuiteRemove(item)
-                },
-              )
-            }
-          } else if (item.status !== 'coming-soon') {
-            pushButton(
-              t('demo.settings.suites.installBtn'),
-              base.installed ? 'primary' : 'secondary',
-              'install-addon',
-              { suiteId: item.id, packageName: item.packageName },
-              () => {
-                void runSuiteInstall(item.packageName)
-              },
-            )
           }
 
           if (barChildren.length > 0) {
@@ -5597,8 +5621,9 @@ export function createPluginMarketSection() {
           } else {
             if (pluginsStore.catalogLoaded) renderPluginRows()
             if (pluginsStore.stateLoaded) {
+              // 保留旧行便于继续操作，但不再用旧 entries 重算成功摘要——
+              // 否则刚写入的 error 摘要会被上一轮计数覆盖。
               renderExternalRows()
-              syncExternalSummary()
             }
           }
         } finally {

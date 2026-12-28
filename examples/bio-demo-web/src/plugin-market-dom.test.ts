@@ -11,7 +11,10 @@ import { test } from 'node:test'
 
 import { setLocale } from '@building-in-one/bio-i18n'
 
-import { createPluginMarketSection } from '../public/settings-sections.js'
+import {
+  OFFICIAL_BUNDLED_ADDON_ENTRIES,
+  createPluginMarketSection,
+} from '../public/settings-sections.js'
 import { createSettingsTestUi, TestElement } from './settings-test-ui.js'
 
 const json = (body: unknown, status = 200): Response =>
@@ -45,6 +48,7 @@ interface RenderMarketOptions {
   readonly pluginCatalog?: JsonRecord[]
   readonly suiteCatalog?: JsonRecord[]
   readonly confirmAnswer?: boolean
+  readonly onPluginsState?: (url: string, state: MarketState) => Response | undefined
   readonly onPluginCatalog?: (url: string, state: MarketState) => Response | undefined
   readonly onSuiteCatalog?: (url: string, state: MarketState) => Response | undefined
   readonly onPost?: (url: string, body: JsonRecord, state: MarketState) => Response
@@ -163,6 +167,8 @@ function renderMarket(options: RenderMarketOptions = {}): MarketHarness {
     calls.push({ url, method, ...(parsedBody !== undefined ? { body: parsedBody } : {}) })
 
     if (url === '/api/plugins' && method === 'GET') {
+      const custom = options.onPluginsState?.(url, state)
+      if (custom !== undefined) return custom
       return json({
         ok: true,
         profile: { id: state.profileId, name: '结构设计' },
@@ -1109,100 +1115,98 @@ test('加载失败后可重试：刷新按钮重新拉取目录并恢复列表',
   }
 })
 
-test('官方 Addon 兜底：远程目录无 addon 时列出内置 Addon 包，可安装；远程同 id 条目覆盖兜底', async () => {
-  const basePackage = '@building-in-one/bio-suite-arch-scheme'
-  const sunlightPackage = '@building-in-one/bio-bundle-addon-sunlight'
-  const harness = renderMarket({
+test('官方 Addon 兜底：arch-scheme 捆绑 Addon 只读展示，无安装/更新/卸载动作', async () => {
+  const bundledIds = [
+    'arch-scheme-sunlight',
+    'arch-scheme-site',
+    'arch-scheme-metrics',
+    'arch-scheme-arch-mass',
+  ]
+  const assertBundledRows = async (
+    harness: MarketHarness,
+    packageOverrideId: string | undefined = undefined,
+  ): Promise<void> => {
+    await waitFor(
+      () => marketRows(harness.container, 'addonId').length === 4,
+      '渲染 4 个内置捆绑 Addon',
+    )
+    for (const id of bundledIds) {
+      const row = marketRows(harness.container, 'addonId').find(
+        (candidate) => data(candidate, 'addonId') === id,
+      )
+      assert.ok(row, `应展示内置捆绑 Addon ${id}`)
+      const text = row.textContent
+      assert.ok(text.includes('已内置'), `${id} 应显示已内置状态`)
+      assert.ok(
+        text.includes('随建筑方案套件提供'),
+        `${id} 应说明随建筑方案套件提供`,
+      )
+      assert.equal(text.includes('未安装'), false, `${id} 不得显示未安装`)
+      assert.equal(text.includes('等待基础套件'), false, `${id} 不得提示等待基础套件`)
+      assert.ok(text.includes('扩展目标：arch-scheme'), `${id} 应显示 extends 目标`)
+      for (const action of [
+        'install-addon',
+        'update-addon',
+        'remove-addon',
+        'install-base-suite',
+      ]) {
+        assert.equal(
+          findAction(row, action),
+          undefined,
+          `${id} 不应提供 ${action} 动作`,
+        )
+      }
+      assert.equal(
+        all(row).some((element) => data(element, 'role') === 'market-addon-base-hint'),
+        false,
+        `${id} 不应提示安装基础套件`,
+      )
+      if (id === packageOverrideId) {
+        assert.ok(text.includes('远程日照'), '远程同 id 条目应覆盖兜底名称')
+        assert.ok(text.includes('@override/bio-bundle-addon-sunlight'))
+      }
+    }
+  }
+
+  // 已安装内置 arch-scheme 的真实状态
+  const installedBase = renderMarket({
     plugins: [builtinAiPlugin],
     pluginCatalog: [],
     profileId: 'arch-scheme',
-    onPost: (url, body, state) => {
-      if (url === '/api/suites/install') {
-        if (body['target'] === basePackage) {
-          state.installedSuites.push({
-            id: 'arch-scheme',
-            kind: 'base',
-            name: '建筑方案',
-            version: '0.1.11',
-            source: 'user-package',
-            packageName: basePackage,
-          })
-          state.availableProfiles.push({ id: 'arch-scheme', name: '建筑方案' })
-        } else if (body['target'] === sunlightPackage) {
-          state.installedSuites.push({
-            id: 'arch-scheme-sunlight',
-            kind: 'addon',
-            extends: 'arch-scheme',
-            name: '日照分析',
-            version: '0.1.11',
-            source: 'user-package',
-            packageName: sunlightPackage,
-          })
-        } else {
-          throw new Error(`未预期的安装目标：${String(body['target'])}`)
-        }
-        return json({ ok: true, message: '安装完成。' })
-      }
-      throw new Error(`未预期的 POST：${url}`)
-    },
+    builtInProfiles: [{ id: 'arch-scheme', name: '建筑方案', installed: true }],
+    availableProfiles: [{ id: 'arch-scheme', name: '建筑方案' }],
   })
-  const addonRow = (id: string): TestElement | undefined =>
-    marketRows(harness.container, 'addonId').find((row) => data(row, 'addonId') === id)
   try {
-    await waitFor(
-      () => addonRow('arch-scheme-sunlight') !== undefined,
-      '远程目录无 addon 时仍渲染兜底 Addon',
-    )
-    for (const id of [
-      'arch-scheme-sunlight',
-      'arch-scheme-site',
-      'arch-scheme-metrics',
-      'arch-scheme-arch-mass',
-    ]) {
-      assert.ok(addonRow(id), `应展示内置兜底 Addon ${id}`)
-    }
-    assert.equal(marketRows(harness.container, 'addonId').length, 4)
-    const sunlight = addonRow('arch-scheme-sunlight')!
+    await assertBundledRows(installedBase)
+    const sunlight = marketRows(installedBase.container, 'addonId').find(
+      (row) => data(row, 'addonId') === 'arch-scheme-sunlight',
+    )!
     assert.ok(sunlight.textContent.includes('日照分析'))
-    assert.ok(sunlight.textContent.includes(sunlightPackage))
-    assert.ok(sunlight.textContent.includes('扩展目标：arch-scheme'))
-    assert.ok(sunlight.textContent.includes('需要基础套件'))
-    assert.ok(
-      findAction(sunlight, 'install-addon', ['suiteId', 'arch-scheme-sunlight']),
-      '兜底 Addon 应可安装',
-    )
-
-    findAction(sunlight, 'install-base-suite', ['suiteId', 'arch-scheme'])!.dispatch('click')
-    await waitFor(
-      () =>
-        all(addonRow('arch-scheme-sunlight')!).some(
-          (element) => data(element, 'role') === 'market-addon-base-hint',
-        ) === false,
-      '安装基础套件后缺失提示消失',
-    )
-    assert.deepEqual(
-      harness.calls.find((call) => call.url === '/api/suites/install')?.body,
-      { target: basePackage },
-      '兜底 Addon 的基础套件应通过官方包名表给出安装目标',
-    )
-
-    findAction(addonRow('arch-scheme-sunlight')!, 'install-addon')!.dispatch('click')
-    await waitFor(
-      () =>
-        addonRow('arch-scheme-sunlight')?.textContent.includes('已激活') === true &&
-        addonRow('arch-scheme-sunlight')?.textContent.includes('v0.1.11') === true &&
-        findAction(addonRow('arch-scheme-sunlight')!, 'remove-addon') !== undefined,
-      '安装兜底 Addon 后状态与版本刷新为已激活',
-    )
-    assert.deepEqual(
-      harness.calls.filter((call) => call.url === '/api/suites/install').at(-1)?.body,
-      { target: sunlightPackage },
-      '兜底 Addon 安装应使用其 npm 包名',
+    assert.ok(sunlight.textContent.includes('@building-in-one/bio-bundle-addon-sunlight'))
+    assert.equal(
+      installedBase.calls.some((call) => call.url === '/api/suites/install'),
+      false,
+      '内置捆绑 Addon 不应触发安装请求',
     )
   } finally {
-    harness.unmount()
+    installedBase.unmount()
   }
 
+  // 没有 arch-scheme 时也不能把这 4 个 Addon 引导到别的 base 安装
+  const missingBase = renderMarket({
+    plugins: [],
+    pluginCatalog: [],
+    profileId: 'modeling',
+    builtInProfiles: [{ id: 'arch-scheme', name: '建筑方案', installed: false }],
+    availableProfiles: [],
+  })
+  try {
+    await assertBundledRows(missingBase)
+  } finally {
+    missingBase.unmount()
+  }
+
+  // 远程目录同 id 条目覆盖元数据，但仍按内置捆绑只读处理
   const override = renderMarket({
     plugins: [],
     pluginCatalog: [],
@@ -1221,26 +1225,50 @@ test('官方 Addon 兜底：远程目录无 addon 时列出内置 Addon 包，�
     ],
   })
   try {
-    await waitFor(
-      () =>
-        marketRows(override.container, 'addonId').some(
-          (row) => data(row, 'addonId') === 'arch-scheme-sunlight',
-        ),
-      '渲染远程覆盖的 Addon',
-    )
-    assert.equal(marketRows(override.container, 'addonId').length, 4, '同 id 远程条目覆盖兜底而非重复')
-    const overwritten = marketRows(override.container, 'addonId').find(
-      (row) => data(row, 'addonId') === 'arch-scheme-sunlight',
-    )!
-    assert.ok(overwritten.textContent.includes('远程日照'))
-    assert.ok(overwritten.textContent.includes('@override/bio-bundle-addon-sunlight'))
-    assert.equal(
-      overwritten.textContent.includes(sunlightPackage),
-      false,
-      '远程同 id 条目应覆盖兜底包名',
-    )
+    await assertBundledRows(override, 'arch-scheme-sunlight')
   } finally {
     override.unmount()
+  }
+})
+
+test('官方 Addon 兜底元数据与各 bundle.json / package.json 对齐', () => {
+  const dirs = ['sunlight', 'site', 'metrics', 'arch-mass']
+  assert.equal(OFFICIAL_BUNDLED_ADDON_ENTRIES.length, dirs.length)
+  for (const dir of dirs) {
+    const bundle = JSON.parse(
+      readFileSync(
+        new URL(`../../../packages/bio-bundle-addon-${dir}/bundle.json`, import.meta.url),
+        'utf8',
+      ),
+    ) as JsonRecord
+    const pkg = JSON.parse(
+      readFileSync(
+        new URL(`../../../packages/bio-bundle-addon-${dir}/package.json`, import.meta.url),
+        'utf8',
+      ),
+    ) as JsonRecord
+    const extendsInfo =
+      typeof bundle['extends'] === 'object' && bundle['extends'] !== null
+        ? (bundle['extends'] as JsonRecord)
+        : null
+    assert.equal(bundle['kind'], 'addon')
+    const entry = OFFICIAL_BUNDLED_ADDON_ENTRIES.find(
+      (candidate) => candidate.packageName === pkg['name'],
+    )
+    assert.ok(entry, `兜底条目应覆盖 ${String(pkg['name'])}`)
+    assert.equal(entry.id, bundle['id'], `${dir} 的 id 应与 bundle.json 一致`)
+    assert.equal(
+      entry.extends,
+      extendsInfo?.['bundle'],
+      `${dir} 的 extends 应与 bundle.json 一致`,
+    )
+    assert.equal(
+      entry.packageName,
+      pkg['name'],
+      `${dir} 的 packageName 应与 package.json 一致`,
+    )
+    assert.equal(entry.kind, 'addon')
+    assert.equal(entry.official, true)
   }
 })
 
@@ -1358,6 +1386,68 @@ test('离线目录失败：市场文案指向真实的外部插件卡片与专�
     assert.ok(pluginStatus.textContent.includes('下方「外部用户插件」卡片'))
     assert.ok(pluginStatus.textContent.includes('刷新目录'))
     assert.doesNotMatch(pluginStatus.textContent, /上方直接输入/u)
+  } finally {
+    harness.unmount()
+  }
+})
+
+test('插件状态刷新失败时保留错误摘要，不被旧 entries 覆盖', async () => {
+  let failState = false
+  const harness = renderMarket({
+    plugins: [
+      builtinAiPlugin,
+      {
+        id: 'ext-beam',
+        name: '外部梁插件',
+        requires: [],
+        client: true,
+        server: false,
+        enabled: true,
+        source: 'user',
+        pluginSource: 'user-package',
+        packageName: '@acme/bio-plugin-beam',
+        version: '1.0.0',
+      },
+    ],
+    pluginCatalog: [],
+    onPluginsState: () =>
+      failState
+        ? json(
+            {
+              ok: false,
+              error: { code: 'state-read-failed', message: '读取插件状态失败' },
+            },
+            500,
+          )
+        : undefined,
+  })
+  try {
+    await waitFor(
+      () =>
+        (byRole(harness.container, 'market-external-status')?.textContent ?? '').includes(
+          '已加载 1 个外部用户插件',
+        ),
+      '初始外部插件摘要加载成功',
+    )
+    failState = true
+    byRole(harness.container, 'market-plugins-refresh')!.dispatch('click')
+    await waitFor(
+      () =>
+        (byRole(harness.container, 'market-external-status')?.textContent ?? '').includes(
+          '读取插件状态失败',
+        ),
+      '状态刷新失败后外部摘要保留错误',
+    )
+    const summary = byRole(harness.container, 'market-external-status')!
+    assert.ok(
+      summary.classList.contains('bio-ui-chip--error'),
+      '状态刷新失败摘要应使用 error 语气',
+    )
+    assert.equal(
+      summary.textContent.includes('已加载 1 个外部用户插件'),
+      false,
+      '旧 entries 的成功计数不得覆盖错误摘要',
+    )
   } finally {
     harness.unmount()
   }
