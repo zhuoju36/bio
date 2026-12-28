@@ -386,7 +386,11 @@ test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /
     marketRows(harness.container, 'addonId').find((row) => data(row, 'addonId') === id)
 
   try {
-    await waitFor(() => marketRows(harness.container, 'addonId').length === 2, '渲染 Addon 行')
+    await waitFor(
+      () =>
+        addonRow('struct-multistory') !== undefined && addonRow('sunlight') !== undefined,
+      '渲染 Addon 行',
+    )
 
     const multistory = addonRow('struct-multistory')
     assert.ok(multistory)
@@ -521,12 +525,23 @@ test('官方插件：区分内置/已安装/可安装/coming-soon，内置只切
         description: '社区扩展插件',
         category: 'utility',
         tags: ['community'],
-        official: false,
+        official: true,
         status: 'available',
         installed: true,
         installedSource: 'user',
         installedVersion: '1.0.0',
         enabled: true,
+      },
+      {
+        id: 'bio-plugin-community',
+        packageName: '@acme/bio-plugin-community',
+        name: '社区插件',
+        description: '目录里的非官方条目不应出现在官方插件卡片',
+        category: 'utility',
+        tags: ['community'],
+        official: false,
+        status: 'available',
+        installed: false,
       },
       {
         id: 'bio-plugin-new',
@@ -639,6 +654,11 @@ test('官方插件：区分内置/已安装/可安装/coming-soon，内置只切
     const soon = pluginRow('bio-plugin-soon')!
     assert.ok(soon.textContent.includes('即将推出'), 'coming-soon 应显示「即将推出」')
     assert.equal(findAction(soon, 'install-plugin'), undefined, 'coming-soon 不应可安装')
+    assert.equal(
+      pluginRow('bio-plugin-community'),
+      undefined,
+      '官方插件卡片只展示 official === true 的目录条目',
+    )
 
     // 安装官方目录里的插件 → 刷新本地已安装状态
     findAction(pluginRow('bio-plugin-new')!, 'install-plugin')!.dispatch('click')
@@ -647,6 +667,14 @@ test('官方插件：区分内置/已安装/可安装/coming-soon，内置只切
         pluginRow('bio-plugin-new')?.textContent.includes('已安装') === true &&
         findAction(pluginRow('bio-plugin-new')!, 'remove-plugin') !== undefined,
       '安装后插件行刷新为已安装',
+    )
+    // 官方插件卡片操作改变了 /api/plugins，外部插件摘要必须同步重算（与插件卡片回执分开）
+    await waitFor(
+      () =>
+        (byRole(harness.container, 'market-external-status')?.textContent ?? '').includes(
+          '已加载 2 个外部用户插件',
+        ),
+      '安装新插件后外部用户插件摘要同步为 2',
     )
 
     // 检查更新 → 显示目标版本与可更新标记
@@ -673,6 +701,13 @@ test('官方插件：区分内置/已安装/可安装/coming-soon，内置只切
         pluginRow('bio-plugin-extra')?.textContent.includes('可安装') === true &&
         findAction(pluginRow('bio-plugin-extra')!, 'install-plugin') !== undefined,
       '卸载后回到可安装状态',
+    )
+    await waitFor(
+      () =>
+        (byRole(harness.container, 'market-external-status')?.textContent ?? '').includes(
+          '已加载 1 个外部用户插件',
+        ),
+      '卸载用户插件后外部摘要同步为 1',
     )
     assert.equal(harness.dialogs.length, 2, '更新/卸载各弹一次确认')
     assert.equal(harness.dialogs[1]?.tone, 'danger', '卸载确认使用 danger 语气')
@@ -756,8 +791,9 @@ test('外部用户插件：安装/检查更新/更新/卸载复用现有流程�
         return json({ ok: true, message: '外部插件更新完成。' })
       }
       if (url === '/api/plugins/remove') {
-        assert.deepEqual(body, { id: 'ext-beam', confirm: true })
-        state.plugins = state.plugins.filter((plugin) => plugin['id'] !== 'ext-beam')
+        const id = body['id']
+        assert.equal(id === 'ext-beam' || id === 'ext-new', true, `意外卸载目标：${String(id)}`)
+        state.plugins = state.plugins.filter((plugin) => plugin['id'] !== id)
         return json({ ok: true, message: '外部插件已卸载。' })
       }
       if (url === '/api/system/update/restart') {
@@ -807,8 +843,15 @@ test('外部用户插件：安装/检查更新/更新/卸载复用现有流程�
       (externalTable()?.textContent ?? '').includes('新外部插件'),
       '安装成功后刷新外部插件列表',
     )
-    const externalStatus = byRole(harness.container, 'market-external-status')!
-    assert.match(externalStatus.textContent, /重启应用生效/u)
+    await waitFor(
+      () =>
+        (byRole(harness.container, 'market-external-status')?.textContent ?? '').includes(
+          '已加载 2 个外部用户插件',
+        ),
+      '安装后外部摘要重算为 2',
+    )
+    const externalReceipt = byRole(harness.container, 'market-external-receipt')!
+    assert.match(externalReceipt.textContent, /重启应用生效/u)
 
     // 检查更新并更新单行
     byRole(harness.container, 'market-external-check-updates')!.dispatch('click')
@@ -816,7 +859,7 @@ test('外部用户插件：安装/检查更新/更新/卸载复用现有流程�
       () => (externalRow('ext-beam')?.textContent ?? '').includes('v1.2.0'),
       '检查更新后显示可升级版本',
     )
-    findAction(externalRow('ext-beam')!, 'update-external-plugin')!.dispatch('click')
+    findAction(externalRow('ext-beam')!, 'update-user-plugin')!.dispatch('click')
     await waitFor(
       () =>
         !(externalRow('ext-beam')?.textContent ?? '').includes('可更新') &&
@@ -825,13 +868,30 @@ test('外部用户插件：安装/检查更新/更新/卸载复用现有流程�
     )
 
     // 卸载单行
-    findAction(externalRow('ext-beam')!, 'remove-external-plugin')!.dispatch('click')
+    findAction(externalRow('ext-beam')!, 'remove-user-plugin')!.dispatch('click')
     await waitFor(
       () => !(externalTable()?.textContent ?? '').includes('外部梁插件'),
       '卸载后刷新列表',
     )
+    await waitFor(
+      () =>
+        (byRole(harness.container, 'market-external-status')?.textContent ?? '').includes(
+          '已加载 1 个外部用户插件',
+        ),
+      '卸载后外部摘要重算为 1',
+    )
     assert.equal(harness.dialogs.length, 2, '更新与卸载各弹一次确认')
     assert.equal(harness.dialogs[1]?.tone, 'danger', '卸载使用 danger 确认')
+
+    // 卸载最后一项后摘要回到空态（回执与摘要分开，摘要必须重算）
+    findAction(externalRow('ext-new')!, 'remove-user-plugin')!.dispatch('click')
+    await waitFor(
+      () =>
+        (byRole(harness.container, 'market-external-status')?.textContent ?? '').includes(
+          '暂无外部用户插件',
+        ),
+      '卸载最后一项后外部摘要回到空态',
+    )
 
     // 重启按钮走现有重启+健康检查流程
     restartBtn.dispatch('click')
@@ -847,17 +907,30 @@ test('空目录、离线缓存与加载失败：状态条和表内说明都给�
     await waitFor(
       () =>
         (byRole(empty.container, 'market-addons-status')?.textContent ?? '').includes(
-          '已加载 0 个官方扩展',
+          '已加载 4 个官方扩展',
         ),
-      '空闲目录加载完成',
+      '远程目录为空时官方 Addon 兜底条目仍应加载',
     )
+    assert.equal(
+      marketRows(empty.container, 'addonId').length,
+      4,
+      '远程 suites.json 无 addon 时应展示 4 个内置兜底 Addon',
+    )
+    const addonSearch = byRole(empty.container, 'market-addons-search')!
+    addonSearch.value = '不存在的扩展名'
+    addonSearch.dispatch('input')
     const addonEmpty = all(empty.container).find(
-      (element) => element.tagName === 'TR' && element.textContent.includes('还没有扩展'),
+      (element) =>
+        element.tagName === 'TR' && element.textContent.includes('没有匹配当前筛选条件的扩展'),
     )
-    assert.ok(addonEmpty, '空 Addon 目录应给出原因与「专业套件」入口提示')
-    assert.ok(
-      addonEmpty.textContent.includes('专业套件'),
-      '空态应提示下一步入口',
+    assert.ok(addonEmpty, '筛选无匹配时应给出明确空态')
+
+    await waitFor(
+      () =>
+        (byRole(empty.container, 'market-plugins-status')?.textContent ?? '').includes(
+          '已加载 0 个目录插件',
+        ),
+      '空插件目录加载完成',
     )
     const pluginEmpty = all(empty.container).find(
       (element) => element.tagName === 'TR' && element.textContent.includes('还没有插件'),
@@ -911,7 +984,7 @@ test('空目录、离线缓存与加载失败：状态条和表内说明都给�
   })
   try {
     await waitFor(
-      () => marketRows(offline.container, 'addonId').length === 1,
+      () => marketRows(offline.container, 'addonId').length >= 5,
       '缓存 Addon 仍应可列出',
     )
     const addonStatus = byRole(offline.container, 'market-addons-status')!
@@ -920,7 +993,12 @@ test('空目录、离线缓存与加载失败：状态条和表内说明都给�
 
     const pluginStatus = byRole(offline.container, 'market-plugins-status')!
     assert.ok(pluginStatus.classList.contains('bio-ui-chip--warn'), '离线失败使用 warn')
-    assert.match(pluginStatus.textContent, /无法拉取插件目录/u)
+    assert.match(pluginStatus.textContent, /下方「外部用户插件」卡片/u)
+    assert.doesNotMatch(
+      pluginStatus.textContent,
+      /上方直接输入|下方输入 npm 包名/u,
+      '离线文案不能指向市场里不存在的输入入口',
+    )
     assert.equal(
       marketRows(offline.container, 'pluginId').length,
       0,
@@ -1020,14 +1098,382 @@ test('加载失败后可重试：刷新按钮重新拉取目录并恢复列表',
     byRole(harness.container, 'market-addons-refresh')!.dispatch('click')
     await waitFor(
       () =>
-        marketRows(harness.container, 'addonId').length === 1 &&
+        marketRows(harness.container, 'addonId').length === 5 &&
         (byRole(harness.container, 'market-addons-status')?.textContent ?? '').includes(
-          '已加载 1 个官方扩展',
+          '已加载 5 个官方扩展',
         ),
       '重试后 Addon 目录恢复',
     )
   } finally {
     harness.unmount()
+  }
+})
+
+test('官方 Addon 兜底：远程目录无 addon 时列出内置 Addon 包，可安装；远程同 id 条目覆盖兜底', async () => {
+  const basePackage = '@building-in-one/bio-suite-arch-scheme'
+  const sunlightPackage = '@building-in-one/bio-bundle-addon-sunlight'
+  const harness = renderMarket({
+    plugins: [builtinAiPlugin],
+    pluginCatalog: [],
+    profileId: 'arch-scheme',
+    onPost: (url, body, state) => {
+      if (url === '/api/suites/install') {
+        if (body['target'] === basePackage) {
+          state.installedSuites.push({
+            id: 'arch-scheme',
+            kind: 'base',
+            name: '建筑方案',
+            version: '0.1.11',
+            source: 'user-package',
+            packageName: basePackage,
+          })
+          state.availableProfiles.push({ id: 'arch-scheme', name: '建筑方案' })
+        } else if (body['target'] === sunlightPackage) {
+          state.installedSuites.push({
+            id: 'arch-scheme-sunlight',
+            kind: 'addon',
+            extends: 'arch-scheme',
+            name: '日照分析',
+            version: '0.1.11',
+            source: 'user-package',
+            packageName: sunlightPackage,
+          })
+        } else {
+          throw new Error(`未预期的安装目标：${String(body['target'])}`)
+        }
+        return json({ ok: true, message: '安装完成。' })
+      }
+      throw new Error(`未预期的 POST：${url}`)
+    },
+  })
+  const addonRow = (id: string): TestElement | undefined =>
+    marketRows(harness.container, 'addonId').find((row) => data(row, 'addonId') === id)
+  try {
+    await waitFor(
+      () => addonRow('arch-scheme-sunlight') !== undefined,
+      '远程目录无 addon 时仍渲染兜底 Addon',
+    )
+    for (const id of [
+      'arch-scheme-sunlight',
+      'arch-scheme-site',
+      'arch-scheme-metrics',
+      'arch-scheme-arch-mass',
+    ]) {
+      assert.ok(addonRow(id), `应展示内置兜底 Addon ${id}`)
+    }
+    assert.equal(marketRows(harness.container, 'addonId').length, 4)
+    const sunlight = addonRow('arch-scheme-sunlight')!
+    assert.ok(sunlight.textContent.includes('日照分析'))
+    assert.ok(sunlight.textContent.includes(sunlightPackage))
+    assert.ok(sunlight.textContent.includes('扩展目标：arch-scheme'))
+    assert.ok(sunlight.textContent.includes('需要基础套件'))
+    assert.ok(
+      findAction(sunlight, 'install-addon', ['suiteId', 'arch-scheme-sunlight']),
+      '兜底 Addon 应可安装',
+    )
+
+    findAction(sunlight, 'install-base-suite', ['suiteId', 'arch-scheme'])!.dispatch('click')
+    await waitFor(
+      () =>
+        all(addonRow('arch-scheme-sunlight')!).some(
+          (element) => data(element, 'role') === 'market-addon-base-hint',
+        ) === false,
+      '安装基础套件后缺失提示消失',
+    )
+    assert.deepEqual(
+      harness.calls.find((call) => call.url === '/api/suites/install')?.body,
+      { target: basePackage },
+      '兜底 Addon 的基础套件应通过官方包名表给出安装目标',
+    )
+
+    findAction(addonRow('arch-scheme-sunlight')!, 'install-addon')!.dispatch('click')
+    await waitFor(
+      () =>
+        addonRow('arch-scheme-sunlight')?.textContent.includes('已激活') === true &&
+        addonRow('arch-scheme-sunlight')?.textContent.includes('v0.1.11') === true &&
+        findAction(addonRow('arch-scheme-sunlight')!, 'remove-addon') !== undefined,
+      '安装兜底 Addon 后状态与版本刷新为已激活',
+    )
+    assert.deepEqual(
+      harness.calls.filter((call) => call.url === '/api/suites/install').at(-1)?.body,
+      { target: sunlightPackage },
+      '兜底 Addon 安装应使用其 npm 包名',
+    )
+  } finally {
+    harness.unmount()
+  }
+
+  const override = renderMarket({
+    plugins: [],
+    pluginCatalog: [],
+    suiteCatalog: [
+      {
+        id: 'arch-scheme-sunlight',
+        kind: 'addon',
+        extends: 'arch-scheme',
+        packageName: '@override/bio-bundle-addon-sunlight',
+        name: '远程日照',
+        description: '远程目录覆盖条目',
+        official: true,
+        status: 'available',
+        installed: false,
+      },
+    ],
+  })
+  try {
+    await waitFor(
+      () =>
+        marketRows(override.container, 'addonId').some(
+          (row) => data(row, 'addonId') === 'arch-scheme-sunlight',
+        ),
+      '渲染远程覆盖的 Addon',
+    )
+    assert.equal(marketRows(override.container, 'addonId').length, 4, '同 id 远程条目覆盖兜底而非重复')
+    const overwritten = marketRows(override.container, 'addonId').find(
+      (row) => data(row, 'addonId') === 'arch-scheme-sunlight',
+    )!
+    assert.ok(overwritten.textContent.includes('远程日照'))
+    assert.ok(overwritten.textContent.includes('@override/bio-bundle-addon-sunlight'))
+    assert.equal(
+      overwritten.textContent.includes(sunlightPackage),
+      false,
+      '远程同 id 条目应覆盖兜底包名',
+    )
+  } finally {
+    override.unmount()
+  }
+})
+
+test('user-dropin 与缺少 npm 包名的已安装插件只保留卸载，不出现更新按钮', async () => {
+  const harness = renderMarket({
+    plugins: [
+      builtinAiPlugin,
+      {
+        id: 'bio-plugin-dropin',
+        name: '本地目录插件',
+        requires: [],
+        client: true,
+        server: false,
+        enabled: true,
+        source: 'user',
+        pluginSource: 'user-dropin',
+      },
+      {
+        id: 'bio-plugin-nopkg',
+        name: '无包名插件',
+        requires: [],
+        client: true,
+        server: false,
+        enabled: true,
+        source: 'user',
+        pluginSource: 'user-package',
+      },
+    ],
+    pluginCatalog: [
+      builtinAiCatalogEntry,
+      {
+        id: 'bio-plugin-dropin',
+        packageName: '@acme/bio-plugin-dropin',
+        name: '本地目录插件',
+        description: '本地解包目录安装',
+        official: true,
+        status: 'available',
+        installed: true,
+        installedSource: 'user-dropin',
+        enabled: true,
+      },
+      {
+        id: 'bio-plugin-nopkg',
+        packageName: '@acme/bio-plugin-nopkg',
+        name: '无包名插件',
+        description: '扫描结果缺少 packageName',
+        official: true,
+        status: 'available',
+        installed: true,
+        installedSource: 'user-package',
+        enabled: true,
+      },
+    ],
+  })
+  const pluginRow = (id: string): TestElement | undefined =>
+    rowsInTable(harness.container, 'market-plugins-table', 'pluginId').find(
+      (row) => data(row, 'pluginId') === id,
+    )
+  try {
+    await waitFor(
+      () =>
+        pluginRow('bio-plugin-dropin') !== undefined &&
+        pluginRow('bio-plugin-nopkg') !== undefined,
+      '渲染 dropin 与无包名插件行',
+    )
+    for (const id of ['bio-plugin-dropin', 'bio-plugin-nopkg']) {
+      const row = pluginRow(id)!
+      assert.ok(row.textContent.includes('已安装'), `${id} 应显示已安装`)
+      assert.equal(
+        findAction(row, 'update-plugin'),
+        undefined,
+        `${id} 不应出现会被 /api/plugins/update 拒绝的更新按钮`,
+      )
+      assert.ok(findAction(row, 'remove-plugin'), `${id} 仍应可卸载`)
+    }
+  } finally {
+    harness.unmount()
+  }
+})
+
+test('离线目录失败：市场文案指向真实的外部插件卡片与专业套件入口', async () => {
+  const harness = renderMarket({
+    plugins: [builtinAiPlugin],
+    pluginCatalog: [],
+    suiteCatalog: [],
+    onSuiteCatalog: () =>
+      json({
+        ok: false,
+        offline: true,
+        message: '无法拉取套件目录；离线时仍可在下方输入 npm 包名或本地目录安装。',
+      }),
+    onPluginCatalog: () =>
+      json({
+        ok: false,
+        offline: true,
+        message: '无法拉取插件目录；离线时仍可在上方直接输入 npm 包名安装。',
+      }),
+  })
+  try {
+    await waitFor(
+      () =>
+        (byRole(harness.container, 'market-addons-status')?.textContent ?? '').includes(
+          '无法拉取官方扩展目录',
+        ),
+      'Addon 离线失败文案',
+    )
+    const addonStatus = byRole(harness.container, 'market-addons-status')!
+    assert.ok(addonStatus.classList.contains('bio-ui-chip--warn'))
+    assert.ok(addonStatus.textContent.includes('「专业套件」分区'))
+    assert.ok(addonStatus.textContent.includes('刷新目录'))
+    assert.doesNotMatch(addonStatus.textContent, /下方输入 npm 包名/u)
+
+    const pluginStatus = byRole(harness.container, 'market-plugins-status')!
+    assert.ok(pluginStatus.classList.contains('bio-ui-chip--warn'))
+    assert.ok(pluginStatus.textContent.includes('下方「外部用户插件」卡片'))
+    assert.ok(pluginStatus.textContent.includes('刷新目录'))
+    assert.doesNotMatch(pluginStatus.textContent, /上方直接输入/u)
+  } finally {
+    harness.unmount()
+  }
+})
+
+test('英文界面列表分隔符按 locale 处理（确认框中的级联列表）', async () => {
+  const { doc, ui, dialogs } = createSettingsTestUi({ answer: true })
+  const globals = globalThis as unknown as {
+    document: unknown
+    location?: unknown
+  }
+  const originalDocument = globals.document
+  const originalLocation = globals.location
+  const originalFetch = globalThis.fetch
+  globals.document = doc
+  globals.location = { replace: () => {}, reload: () => {} }
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    if (url === '/api/plugins' && method === 'GET') {
+      return json({
+        ok: true,
+        profile: { id: 'struct', name: 'Struct' },
+        plugins: [
+          { ...builtinAiPlugin, id: 'a', name: 'Plugin A' },
+          { ...builtinAiPlugin, id: 'b', name: 'Plugin B' },
+          {
+            ...builtinAiPlugin,
+            id: 'c',
+            name: 'Plugin C',
+            requires: ['b'],
+          },
+          {
+            ...builtinAiPlugin,
+            id: 'd',
+            name: 'Plugin D',
+            requires: ['b'],
+          },
+        ],
+        userPluginsDir: '',
+        userPluginErrors: [],
+        warnings: [],
+      })
+    }
+    if (url === '/api/profile' && method === 'GET') {
+      return json({ profile: { id: 'struct', name: 'Struct' } })
+    }
+    if (url === '/api/suites' && method === 'GET') {
+      return json({
+        ok: true,
+        suitesDir: '',
+        builtInProfiles: [],
+        installedSuites: [],
+        availableProfiles: [],
+        errors: [],
+        warnings: [],
+      })
+    }
+    if (url.startsWith('/api/plugins/catalog') && method === 'GET') {
+      return json({
+        ok: true,
+        cached: false,
+        stale: false,
+        offline: false,
+        plugins: [
+          { ...builtinAiCatalogEntry, id: 'b', name: 'Plugin B' },
+          { ...builtinAiCatalogEntry, id: 'c', name: 'Plugin C' },
+          { ...builtinAiCatalogEntry, id: 'd', name: 'Plugin D' },
+        ],
+      })
+    }
+    if (url.startsWith('/api/suites/catalog') && method === 'GET') {
+      return json({
+        ok: true,
+        cached: false,
+        stale: false,
+        offline: false,
+        suites: [],
+      })
+    }
+    throw new Error(`未预期的请求：${method} ${url}`)
+  }) as typeof fetch
+  setLocale('en-US')
+  try {
+    const section = createPluginMarketSection()
+    const container = doc.createElement('div') as unknown as TestElement
+    const unmount = section.render(container as never, { ui } as never)
+    try {
+      await waitFor(
+        () =>
+          rowsInTable(container, 'market-plugins-table', 'pluginId').some(
+            (row) => data(row, 'pluginId') === 'b',
+          ),
+        '渲染内置插件 b',
+      )
+      const toggle = findAction(
+        rowsInTable(container, 'market-plugins-table', 'pluginId').find(
+          (row) => data(row, 'pluginId') === 'b',
+        )!,
+        'toggle-plugin',
+      )!
+      toggle.dispatch('click')
+      await waitFor(() => dialogs.length === 1, '弹出禁用确认框')
+      const message = String(dialogs[0]?.message ?? '')
+      assert.ok(message.includes('Plugin C (c)'), `英文级联项应使用英文括号：${message}`)
+      assert.ok(message.includes('Plugin D (d)'), `英文级联项应包含第二项：${message}`)
+      assert.ok(message.includes(', '), `英文级联列表应使用逗号分隔：${message}`)
+      assert.equal(message.includes('、'), false, '英文界面不应出现中文顿号')
+    } finally {
+      unmount()
+    }
+  } finally {
+    setLocale('zh-CN')
+    globals.document = originalDocument
+    globals.location = originalLocation
+    globalThis.fetch = originalFetch
   }
 })
 
