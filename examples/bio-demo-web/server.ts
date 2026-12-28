@@ -9177,6 +9177,23 @@ async function handleRequest(
         }
       }
 
+      // 材料统计（ADR-0086）的 CSV 导出复用统一文件 I/O：`?format=csv` 正常
+      // 返回 CSV 字节；带 `sink=path&path=` 时由下面的 `respondExportWithSink`
+      // 写盘并回 JSON（路径安全 / 原子写 / 覆盖口径都在既有实现里，插件不另造）。
+      let materialTakeoffSink: FileSink | undefined
+      if (
+        url.pathname === '/api/struct/material-takeoff' &&
+        request.method === 'GET' &&
+        url.searchParams.get('format') === 'csv'
+      ) {
+        const sinkQuery = resolveFileSinkQuery(url.searchParams)
+        if (sinkQuery.ok !== true) {
+          const frame = fileSinkFailure(sinkQuery.error)
+          json(response, frame.status, frame.body)
+          return
+        }
+        materialTakeoffSink = sinkQuery.sink
+      }
       let routeResult
       try {
         routeResult = await pluginHttpRoute.handle({
@@ -9213,6 +9230,24 @@ async function handleRequest(
             { scope: 'edit' },
           )
         }
+      }
+      if (
+        materialTakeoffSink?.kind === 'path' &&
+        routeResult.status === 200 &&
+        'binary' in routeResult
+      ) {
+        const rawView = url.searchParams.get('view')
+        const view = rawView === 'details' || rawView === 'detail' ? 'details' : 'summary'
+        const frame = await respondExportWithSink({
+          sink: materialTakeoffSink,
+          status: routeResult.status,
+          body: { ok: true, format: 'csv', view },
+          bytes: routeResult.binary,
+          filename: `material-takeoff-${view}.csv`,
+          capabilities: fileIoCapabilities,
+        })
+        json(response, frame.status, frame.body)
+        return
       }
       if ('binary' in routeResult) {
         binary(response, routeResult.status, routeResult.binary, routeResult.headers ?? {})
