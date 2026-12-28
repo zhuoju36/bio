@@ -200,6 +200,24 @@ function commandOf(commands, id) {
   return command
 }
 
+/** 普通 Ribbon 按钮都必须有独立的内联 SVG 图标，不能靠宿主退化成标题首字。 */
+function assertRibbonIcons(commands) {
+  const buttons = commands.filter((command) => command.kind !== 'dropdown')
+  assert.ok(buttons.length > 0, '应至少注册一条普通 Ribbon 命令')
+  for (const command of buttons) {
+    assert.equal(typeof command.icon, 'string', `${command.id} 缺 icon（会退化成标题首字）`)
+    assert.match(command.icon, /^<svg /, `${command.id} 的 icon 必须是内联 SVG`)
+    assert.match(command.icon, /viewBox="0 0 24 24"/, `${command.id} 的 icon 应为 24×24`)
+    assert.match(command.icon, /stroke="currentColor"/, `${command.id} 的 icon 只能用 currentColor`)
+    assert.match(command.icon, /aria-hidden="true"/, `${command.id} 的 icon 应 aria-hidden`)
+  }
+  assert.equal(
+    new Set(buttons.map((command) => command.icon)).size,
+    buttons.length,
+    '不同命令不能共用同一个通用图标',
+  )
+}
+
 test('装配面：「指标」页签 order 93 + 三条命令 + 看板面板', () => {
   globalThis.window = {}
   const harness = createFakeApi()
@@ -229,6 +247,7 @@ test('装配面：「指标」页签 order 93 + 三条命令 + 看板面板', ()
     assert.equal(commandOf(harness.commands, METRICS_COMMAND_IDS.dashboard).group, METRICS_GROUPS.dashboard.id)
     assert.equal(commandOf(harness.commands, METRICS_COMMAND_IDS.recompute).group, METRICS_GROUPS.compute.id)
     assert.equal(commandOf(harness.commands, METRICS_COMMAND_IDS.export).group, METRICS_GROUPS.output.id)
+    assertRibbonIcons(harness.commands)
 
     assert.deepEqual(
       harness.registeredPanels.map((panel) => panel.id),

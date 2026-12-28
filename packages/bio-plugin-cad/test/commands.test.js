@@ -18,6 +18,7 @@ import {
   requiredPointsOf,
   resultText,
 } from '../client/commands.js'
+import { ICONS, iconOf } from '../client/icons.js'
 import { TOOLS, requiredPoints } from '../client/tools.js'
 
 const KINDS = new Set(['select', 'session', 'points', 'pointer', 'immediate', 'toggle'])
@@ -30,6 +31,29 @@ test('注册表：每个条目字段完整、kind 合法', () => {
     assert.ok(entry.group.length > 0, `${id} 缺 group`)
     assert.ok(KINDS.has(entry.kind), `${id} 的 kind 非法：${entry.kind}`)
   }
+})
+
+test('注册表：icon 名都在 ICONS 里有真实图形（不会落到占位方框）', () => {
+  for (const [id, entry] of Object.entries(COMMANDS)) {
+    assert.ok(
+      Object.hasOwn(ICONS, entry.icon),
+      `${id} 的 icon 名 ${entry.icon} 不在 ICONS 里（会画出占位方框）`,
+    )
+    assert.equal(typeof ICONS[entry.icon], 'string', `${entry.icon} 图标应为 SVG 字符串`)
+    assert.match(ICONS[entry.icon], /^<svg /, `${entry.icon} 图标应为内联 SVG`)
+  }
+  // 标注/文字样式四枚图标必须齐全且互相可区分（管理与"当前样式"不能共图）。
+  const styleIcons = ['dimStyle', 'dimStyleCurrent', 'textStyle', 'textStyleCurrent']
+  for (const name of styleIcons) {
+    assert.ok(Object.hasOwn(ICONS, name), `缺少样式图标 ${name}`)
+  }
+  assert.equal(
+    new Set(styleIcons.map((name) => ICONS[name])).size,
+    styleIcons.length,
+    '样式管理/当前样式图标不能共用同一图形',
+  )
+  // 未知 id 仍保留虚线方框兜底，与真实图标可区分。
+  assert.match(iconOf('__missing__'), /stroke-dasharray="2 2"/)
 })
 
 test('注册表：执行型条目都有 run，非执行型没有', () => {

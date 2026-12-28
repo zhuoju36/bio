@@ -62,6 +62,40 @@ import { buildMetricsReport } from './metrics-report.js'
 import { downloadReport } from './metrics-download.js'
 import { METRICS_TOOL_NAMES, createMetricsClientTools } from './tools.js'
 
+/**
+ * Ribbon 图标：内联 SVG（24×24、currentColor 描边、不引外部资源）。
+ * 缺少 icon 时宿主会退化为标题首字，按钮看起来像"文字当图标"；这里按
+ * 命令语义各画一个线稿图标，且不依赖图标字体。
+ */
+const svg = (body) =>
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  body +
+  '</svg>'
+
+/** 指标看板：KPI 仪表盘。 */
+const ICON_DASHBOARD = svg(
+  '<path d="M4 17a8 8 0 1 1 16 0"/>' +
+    '<path d="M12 17l4.2-5"/>' +
+    '<circle cx="12" cy="17" r="1.2"/>' +
+    '<path d="M4.5 17h2M17.5 17h2"/>',
+)
+
+/** 立即重算：双箭头循环（重算）。 */
+const ICON_RECOMPUTE = svg(
+  '<path d="M4 12a8 8 0 0 1 13.7-5.7L20 8"/>' +
+    '<path d="M20 3v5h-5"/>' +
+    '<path d="M20 12a8 8 0 0 1-13.7 5.7L4 16"/>' +
+    '<path d="M4 21v-5h5"/>',
+)
+
+/** 导出指标表：表格 + 向右导出箭头。 */
+const ICON_EXPORT = svg(
+  '<rect x="3" y="4" width="11" height="16" rx="1"/>' +
+    '<path d="M3 9h11M8 4v16"/>' +
+    '<path d="M15 12h6M18 9l3 3-3 3"/>',
+)
+
 /** 插件 id（与 profile 清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-metrics'
 
@@ -236,6 +270,7 @@ const plugin = {
         groupLabel: METRICS_GROUPS.dashboard.label,
         title: () => '指标看板',
         hint: '打开实时指标看板：总建面 / 计容 / 基底 / 建筑密度 / 容积率 FAR / 最高高度 / 快照比选',
+        icon: ICON_DASHBOARD,
         order: 10,
         size: 'small',
         run: () => openDashboard(),
@@ -248,6 +283,7 @@ const plugin = {
         // M1 §4：命令标题带 KPI 摘要，状态变化时 refreshRibbon() 重算标题。
         title: () => `立即重算（${kpiSummary(live.getState())}）`,
         hint: '按当前网格与场地上下文立即重算一次（自动重算另有 300 ms 节流）',
+        icon: ICON_RECOMPUTE,
         order: 20,
         size: 'small',
         run: () => {
@@ -276,6 +312,7 @@ const plugin = {
         groupLabel: METRICS_GROUPS.output.label,
         title: () => '导出指标表',
         hint: '导出经济技术指标表（默认 Markdown，文件名带城市与日期）；CSV / HTML 在「指标看板 → 导出」里选格式',
+        icon: ICON_EXPORT,
         order: 30,
         size: 'small',
         run: () => {

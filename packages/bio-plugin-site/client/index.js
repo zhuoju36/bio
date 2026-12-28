@@ -50,6 +50,57 @@ import { cityIdOfContext, createSiteState, describeSiteState } from './site-stat
 import { createSiteClientTools, SITE_TOOL_NAMES } from './tools.js'
 import { SITE_STYLES, SITE_STYLE_ID } from './styles.js'
 
+/**
+ * Ribbon 图标：内联 SVG（24×24、currentColor 描边、不引外部资源）。
+ * 缺少 icon 时宿主会退化为标题首字，按钮看起来像"文字当图标"；这里按
+ * 命令语义各画一个线稿图标，且不依赖图标字体。
+ */
+const svg = (body) =>
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  body +
+  '</svg>'
+
+/** 场地参数：定位针 + 真北罗盘。 */
+const ICON_LOCATE = svg(
+  '<path d="M12 21s6-5.4 6-10a6 6 0 1 0-12 0c0 4.6 6 10 6 10z"/>' +
+    '<path d="M12 8l2.2 2.8L12 14l-2.2-3.2z"/>',
+)
+
+/** 绑红线：闭合用地边界 + 顶点。 */
+const ICON_BOUNDARY = svg(
+  '<path d="M3 8l8-4 8 4v9l-8 4-8-4z"/>' +
+    '<circle cx="3" cy="8" r="1.1" fill="currentColor" stroke="none"/>' +
+    '<circle cx="11" cy="4" r="1.1" fill="currentColor" stroke="none"/>' +
+    '<circle cx="19" cy="8" r="1.1" fill="currentColor" stroke="none"/>' +
+    '<circle cx="19" cy="17" r="1.1" fill="currentColor" stroke="none"/>' +
+    '<circle cx="11" cy="21" r="1.1" fill="currentColor" stroke="none"/>' +
+    '<circle cx="3" cy="17" r="1.1" fill="currentColor" stroke="none"/>',
+)
+
+/** 生成退界线：外红线实线 + 内退界虚线。 */
+const ICON_SETBACK = svg(
+  '<path d="M3 8l8-4 8 4v9l-8 4-8-4z"/>' +
+    '<path d="M7 10l4-2 4 2v5l-4 2-4-2z" stroke-dasharray="2 2"/>',
+)
+
+/** 控高包络：建筑体块 + 上方控高虚线 + 限高箭头。 */
+const ICON_ENVELOPE = svg(
+  '<path d="M4 20h16"/>' +
+    '<path d="M7 20V10h10v10z"/>' +
+    '<path d="M3 6h18" stroke-dasharray="2 3"/>' +
+    '<path d="M12 10V6M9.5 8.5L12 6l2.5 2.5"/>',
+)
+
+/** 场地摘要：文档 + 场地定位针 + 摘要行。 */
+const ICON_REPORT = svg(
+  '<path d="M5 3h9l5 5v13H5z"/>' +
+    '<path d="M14 3v5h5"/>' +
+    '<path d="M12 8.5c1.6 0 2.9 1.3 2.9 2.8 0 2.1-2.9 4.6-2.9 4.6s-2.9-2.5-2.9-4.6c0-1.5 1.3-2.8 2.9-2.8z"/>' +
+    '<circle cx="12" cy="11.4" r="0.9"/>' +
+    '<path d="M8 18h8M8 20.5h5"/>',
+)
+
 /** 插件 id（与 profile 清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-site'
 
@@ -239,6 +290,7 @@ const plugin = {
         groupLabel: SITE_GROUPS.location.label,
         title: () => '场地参数',
         hint: '打开场地参数面板：城市库、经纬度、海拔与真北罗盘',
+        icon: ICON_LOCATE,
         order: 10,
         size: 'small',
         run: () => openSection(SITE_SECTIONS.location),
@@ -250,6 +302,7 @@ const plugin = {
         groupLabel: SITE_GROUPS.boundary.label,
         title: () => '绑红线',
         hint: '在面板里选一条文档闭合曲线作为用地红线，并显示净用地面积',
+        icon: ICON_BOUNDARY,
         order: 20,
         size: 'small',
         run: () => openSection(SITE_SECTIONS.boundary),
@@ -261,6 +314,7 @@ const plugin = {
         groupLabel: SITE_GROUPS.boundary.label,
         title: () => '生成退界线',
         hint: '按默认退距或逐边退距把红线向内偏移，生成退界控制线（自交/尖角有校验）',
+        icon: ICON_SETBACK,
         order: 30,
         size: 'small',
         run: () => openSection(SITE_SECTIONS.setback),
@@ -275,6 +329,7 @@ const plugin = {
           return `控高包络：${on ? '开' : '关'}`
         },
         hint: '显示/隐藏控高包络半透明参考体（需要红线与规划控高）',
+        icon: ICON_ENVELOPE,
         order: 40,
         size: 'small',
         checked: () => state.get().envelopeVisible === true,
@@ -298,6 +353,7 @@ const plugin = {
         groupLabel: SITE_GROUPS.location.label,
         title: () => '场地摘要',
         hint: '只读：城市/经纬度/真北/用地面积/控高/超界体块',
+        icon: ICON_REPORT,
         order: 50,
         size: 'small',
         run: () => {

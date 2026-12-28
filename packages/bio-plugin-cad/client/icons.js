@@ -7,7 +7,25 @@
 
 const svg = (body) =>
   `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ` +
-  `stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`
+  `stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`
+
+/** 标注样式底图：尺寸标注（样式/当前样式共用，靠下方附加符号区分）。 */
+const DIM_STYLE_BASE =
+  '<path d="M4 5v6M20 5v6"/>' +
+  '<path d="M4 8h16"/>' +
+  '<path d="M7 5.5 4 8l3 2.5M17 5.5 20 8l-3 2.5"/>'
+
+/** 文字样式底图：文字 T（样式/当前样式共用，靠下方附加符号区分）。 */
+const TEXT_STYLE_BASE = '<path d="M5 4h14v3M12 4v8M8.5 12h7"/>'
+
+/** 样式参数滑杆（表示"样式管理"）。 */
+const STYLE_SLIDERS =
+  '<path d="M5 16h14M5 20h14"/>' +
+  '<circle cx="9" cy="16" r="1.4"/>' +
+  '<circle cx="15" cy="20" r="1.4"/>'
+
+/** 当前值勾选（表示"当前样式"）。 */
+const STYLE_CURRENT_CHECK = '<path d="M8 17l3 3 5-6"/>'
 
 export const ICONS = {
   // ── 绘制 ────────────────────────────────────────────────
@@ -176,8 +194,16 @@ export const ICONS = {
   dimRadius: svg('<circle cx="12" cy="12" r="8"/><path d="M12 12l5-5"/><path d="M12 12h4v-4"/>'),
   dimDiameter: svg('<circle cx="12" cy="12" r="8"/><path d="M5 19L19 5"/><path d="M5 15l4 4M15 5l4 4"/>'),
   dimAngular: svg('<path d="M4 19l7-12 9 12"/><path d="M8 19a5 5 0 0 1 6 0"/>'),
+  /** 标注样式：尺寸标注 + 样式参数（滑杆） */
+  dimStyle: svg(DIM_STYLE_BASE + STYLE_SLIDERS),
+  /** 当前标注样式：尺寸标注 + 勾选（当前值） */
+  dimStyleCurrent: svg(DIM_STYLE_BASE + STYLE_CURRENT_CHECK),
   /** 文字：T */
   text: svg('<path d="M5 5h14v3M12 5v14M8 19h8"/>'),
+  /** 文字样式：文字 T + 样式参数（滑杆） */
+  textStyle: svg(TEXT_STYLE_BASE + STYLE_SLIDERS),
+  /** 当前文字样式：文字 T + 勾选（当前值） */
+  textStyleCurrent: svg(TEXT_STYLE_BASE + STYLE_CURRENT_CHECK),
   /** 引线：折线 + 文字块 */
   leader: svg('<path d="M3 19l6-8 4 2 6-7"/><circle cx="3" cy="19" r="1.4"/><path d="M14 16h7v4h-7z"/>'),
   /** 布局：页面 + 视口 */

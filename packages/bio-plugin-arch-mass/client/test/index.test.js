@@ -169,6 +169,24 @@ function commandOf(commands, id) {
   return command
 }
 
+/** 普通 Ribbon 按钮都必须有独立的内联 SVG 图标，不能靠宿主退化成标题首字。 */
+function assertRibbonIcons(commands) {
+  const buttons = commands.filter((command) => command.kind !== 'dropdown')
+  assert.ok(buttons.length > 0, '应至少注册一条普通 Ribbon 命令')
+  for (const command of buttons) {
+    assert.equal(typeof command.icon, 'string', `${command.id} 缺 icon（会退化成标题首字）`)
+    assert.match(command.icon, /^<svg /, `${command.id} 的 icon 必须是内联 SVG`)
+    assert.match(command.icon, /viewBox="0 0 24 24"/, `${command.id} 的 icon 应为 24×24`)
+    assert.match(command.icon, /stroke="currentColor"/, `${command.id} 的 icon 只能用 currentColor`)
+    assert.match(command.icon, /aria-hidden="true"/, `${command.id} 的 icon 应 aria-hidden`)
+  }
+  assert.equal(
+    new Set(buttons.map((command) => command.icon)).size,
+    buttons.length,
+    '不同命令不能共用同一个通用图标',
+  )
+}
+
 test('装配面：「体块」页签 order 91 + 四条命令 + 面板 + provider + 服务', async () => {
   installFetch({ userStrings: { [DOC_STORE_KEY]: serializeDocStore(defaultDocStore()) } })
   const services = createFakeServices()
@@ -193,6 +211,7 @@ test('装配面：「体块」页签 order 91 + 四条命令 + 面板 + provider
     assert.equal(commandOf(harness.commands, MASS_COMMAND_IDS.levels).group, 'mass-levels')
     assert.equal(commandOf(harness.commands, MASS_COMMAND_IDS.buildings).group, 'mass-buildings')
     assert.equal(commandOf(harness.commands, MASS_COMMAND_IDS.grids).group, 'mass-grids')
+    assertRibbonIcons(harness.commands)
 
     assert.deepEqual(
       harness.registeredPanels.map((panel) => panel.id),
