@@ -95,10 +95,11 @@
 
 - 作为**独立插件**实现，包名 `@building-in-one/bio-plugin-struct-material-takeoff`，默认加入 `bio-suite-struct` 与内置 struct profile。
 - 不包成可选 Addon（不需要 `bio-bundle-addon-*`、不依赖远程 `bio-site` 目录）；材料表是结构交付的常用能力，应开箱可用。若以后要按需安装，可再提取为 Addon，因此仍保持独立插件边界。
-- Ribbon：不新增一级页签。在现有「结果」页签注册「材料」组和一条命令：
+- Ribbon：不新增一级页签。在现有「构件设计」页签注册「材料」组和一条命令：
   - 命令 id 建议 `struct.material.takeoff`，标题「材料统计…」/“Material takeoff…”；
-  - `tab: 'result'`，`group: 'materials'`，`groupLabel: '材料'`，排在现有结果分组之后，`size: 'small'`；
+  - `tab: 'member-design'`，`group: 'materials'`，`groupLabel: '材料'`，排在现有构件设计分组（最大 order 46）之后，`size: 'small'`；
   - 图标必须是内联 SVG；命令在无可用项目文档时禁用并给出可操作原因；不依赖求解结果。
+  - 不放在「结果」页签：结构工作台按既有需求在无结果或结果过期时禁用该页签，而材料统计不依赖求解；放在有文档即启用的「构件设计」页签下，且保持不新增一级页签。
 - 客户端诊断：不要 `import 'bio-ui'` 或其他插件客户端；遵循现有插件 facade，使用本地 i18n。界面只用 `bio-ui` 原语与 `--bio-*` token，禁止裸色/魔法字号/inline style。
 - 对话框：
   - 显示「按材料汇总 / 按构件明细」、筛选、未统计/警告、范围说明和导出 CSV；
