@@ -166,6 +166,34 @@ test('--emit-skills：自动生成 skills/bio-headless 与 skills/bio-struct 且
       /struct\.list_storeys.*需安装多高层结构 Addon.*multistory/,
       '可选 Addon 工具保留文档入口，且主题映射不能是 —',
     )
+    assert.match(
+      structSkill,
+      /\[docs\/ai-tools\/multistory\.md\]\(\.\.\/\.\.\/docs\/ai-tools\/multistory\.md\)/,
+      'skills/bio-struct 到仓库根是两层 ..，手册链接不能多一层',
+    )
+    assert.doesNotMatch(
+      structSkill,
+      /\(\.\.\/\.\.\/\.\.\/\.\.\/docs\/ai-tools\/multistory\.md\)/,
+      '不能生成解析到仓库外的 ../../../../docs 链接',
+    )
+    // 所有生成的 Markdown 相对链接都必须按其在仓库 skills/ 下的真实位置解析到
+    // 存在的文件（防止模板再引入错误层级）。
+    for (const relPath of [
+      'bio-struct/SKILL.md',
+      'bio-headless/SKILL.md',
+      'bio-struct/references/topics-index.md',
+    ]) {
+      const content = readFileSync(join(skillsDir, relPath), 'utf8')
+      for (const [, link] of content.matchAll(/\]\(([^)]+)\)/g)) {
+        if (link === undefined || /^(?:https?:|#)/.test(link)) continue
+        const target = resolve(REPO, 'skills', relPath, '..', decodeURIComponent(link))
+        assert.equal(
+          existsSync(target),
+          true,
+          `${relPath} 的相对链接 ${link} 应解析到存在的 ${target}`,
+        )
+      }
+    }
 
     const checked = runScript(['--check', '--emit-skills', '--docs-dir', docsDir, '--skills-dir', skillsDir])
     assert.equal(checked.status, 0, checked.output)
