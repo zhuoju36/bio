@@ -1207,6 +1207,11 @@ function adoptInstalledSuiteFemrsPath(): void {
     ...installedSuiteState.suites.map((suite) => suite.rootDir),
     installedSuiteState.suitesDir,
   ]
+  if (femrsSidecarPath !== null && !existsSync(femrsSidecarPath)) {
+    femrsSidecarPath = null
+    femrsSidecarResolution = { source: 'missing', binaryPath: null }
+    delete process.env['FEMRS_SIDECAR_BIN']
+  }
   if (femrsSidecarPath === null && roots.length > 0) {
     const resolved = resolveFemrsSidecarBinary({ searchDirs: roots })
     if (resolved.binaryPath !== null) {

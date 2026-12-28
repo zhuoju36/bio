@@ -200,6 +200,7 @@ const serverEnvBase = (registryUrl) => ({
   ...process.env,
   HOME: dirs.home,
   USERPROFILE: dirs.home,
+  APPDATA: dirs.home,
   XDG_CONFIG_HOME: join(dirs.home, '.config'),
   XDG_CACHE_HOME: join(dirs.home, '.cache'),
   XDG_DATA_HOME: join(dirs.home, '.local', 'share'),
@@ -214,7 +215,7 @@ const serverEnvBase = (registryUrl) => ({
   BIO_SUITES_DIR: dirs.suites,
   BIO_PLUGINS_DIR: dirs.plugins,
   FEMRS_MODULE: '',
-  FEMRS_SIDECAR_BIN: join(tempRoot, 'no-such-femrs-sidecar'),
+  FEMRS_SIDECAR_BIN: '',
   DRAFT_MODULE: '',
   BIO_DRAFT_MODULE: '',
   DRAFT_GEOM_MODULE: '',
@@ -717,9 +718,10 @@ async function main() {
     (stats.tarballs[structDef.packageName] ?? 0) > 0,
     `本地 registry 未记录 ${structDef.packageName} 的 tarball 下载`,
   )
+  const expectedFemrsPkg = harness.expectedFemrsKernelPackage()
   assert.ok(
-    (stats.proxied['@building-in-one/fem-wasm'] ?? 0) > 0,
-    '本地 registry 未代理 fem-wasm',
+    (stats.proxied[expectedFemrsPkg] ?? 0) > 0,
+    `本地 registry 未代理 ${expectedFemrsPkg}`,
   )
   assert.ok(
     (stats.proxied['@building-in-one/draft-wasm'] ?? 0) > 0,

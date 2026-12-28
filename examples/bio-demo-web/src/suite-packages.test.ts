@@ -84,11 +84,39 @@ test('scanSuiteBundles + composeInstalledSuiteProfiles: discovers all 5 official
   }
 })
 
-test('official struct suite carries the femrs WASM kernel it needs to activate', () => {
+test('official struct suite declares native femrs sidecar optionalDependencies and optional WASM peer (ADR-0080)', () => {
   const pkg = JSON.parse(
     readFileSync(join(REPO_ROOT, 'packages', 'bio-suite-struct', 'package.json'), 'utf8'),
-  ) as { dependencies?: Record<string, string> }
-  assert.ok(pkg.dependencies?.['@building-in-one/fem-wasm'], 'struct suite must install fem-wasm')
+  ) as {
+    dependencies?: Record<string, string>
+    optionalDependencies?: Record<string, string>
+    peerDependencies?: Record<string, string>
+    peerDependenciesMeta?: Record<string, { optional?: boolean }>
+  }
+  assert.equal(
+    pkg.dependencies?.['@building-in-one/fem-wasm'],
+    undefined,
+    'struct suite must not force-install @building-in-one/fem-wasm in dependencies',
+  )
+  for (const nativePkg of [
+    '@building-in-one/fem-native-linux-x64',
+    '@building-in-one/fem-native-win32-x64',
+    '@building-in-one/fem-native-darwin-arm64',
+  ]) {
+    assert.ok(
+      pkg.optionalDependencies?.[nativePkg],
+      `struct suite must declare ${nativePkg} in optionalDependencies`,
+    )
+  }
+  assert.ok(
+    pkg.peerDependencies?.['@building-in-one/fem-wasm'],
+    'struct suite must declare @building-in-one/fem-wasm as optional peerDependency',
+  )
+  assert.equal(
+    pkg.peerDependenciesMeta?.['@building-in-one/fem-wasm']?.optional,
+    true,
+    '@building-in-one/fem-wasm peerDependency must be marked optional',
+  )
 })
 
 test('official cad / struct suites carry the draft-wasm kernel they use', () => {

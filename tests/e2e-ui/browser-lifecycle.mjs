@@ -148,6 +148,7 @@ const serverEnvBase = (registryUrl) => ({
   ...process.env,
   HOME: tempRoot,
   USERPROFILE: tempRoot,
+  APPDATA: tempRoot,
   npm_config_cache: dirs.npmCache,
   npm_config_registry: registryUrl,
   npm_config_audit: 'false',
@@ -158,9 +159,9 @@ const serverEnvBase = (registryUrl) => ({
   BIO_DATA_DIR: dirs.data,
   BIO_SUITES_DIR: dirs.suites,
   BIO_PLUGINS_DIR: dirs.plugins,
-  // 关键隔离：空串让服务端不从仓库/环境找内核，只能从已安装套件解析。
+  // 关键隔离：空串 + 隔离 HOME/APPDATA 让服务端不从仓库/环境找内核，只能从已安装套件解析。
   FEMRS_MODULE: '',
-  FEMRS_SIDECAR_BIN: join(tempRoot, 'no-such-femrs-sidecar'),
+  FEMRS_SIDECAR_BIN: '',
   DRAFT_MODULE: '',
   BIO_DRAFT_MODULE: '',
   DRAFT_GEOM_MODULE: '',
@@ -791,9 +792,10 @@ async function main() {
     (stats.tarballs[pluginTarget] ?? 0) > 0,
     `本地 registry 未记录 ${pluginTarget} 的 tarball 下载`,
   )
+  const expectedFemrsPkg = harness.expectedFemrsKernelPackage()
   assert.ok(
-    (stats.proxied['@building-in-one/fem-wasm'] ?? 0) > 0,
-    '本地 registry 未代理 @building-in-one/fem-wasm（struct 求解内核）',
+    (stats.proxied[expectedFemrsPkg] ?? 0) > 0,
+    `本地 registry 未代理 ${expectedFemrsPkg}（struct 求解内核）`,
   )
   assert.ok(
     (stats.proxied['@building-in-one/draft-wasm'] ?? 0) > 0,
