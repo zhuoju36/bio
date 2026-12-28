@@ -12,7 +12,7 @@
 
 ## 客户端
 
-`client/index.js` 不新增一级 Ribbon 页签：在既有 `result`（结果）页签注册 `materials` 分组与命令 `struct.material.takeoff`（「材料统计…」/“Material takeoff…”）。对话框使用宿主非模态对话框壳，通过 `/api/struct/material-takeoff` 读取数据，支持汇总/明细切换、过滤、未统计/警告、刷新、CSV 导出（`api.fileIO.save` 双模）以及点击行经现有 `bio:struct-select-request` 事件联动视口选择。插件卸载 / 禁用时除注销命令与调试钩子外，会关闭仍打开的材料统计对话框。
+`client/index.js` 不新增一级 Ribbon 页签：在既有 `member-design`（「构件设计」）页签注册 `materials` 分组（组标题「材料」）与命令 `struct.material.takeoff`（「材料统计…」/“Material takeoff…”），位于构件设计页现有分组（钢结构 10s / 混凝土 20s / 铝合金 30s / 木结构 40s）之后的 order 50。不放 `result` 页是因为材料统计不要求先求解，而结果页在无结果 / 结果过期时按既有规则禁用。对话框使用宿主非模态对话框壳，通过 `/api/struct/material-takeoff` 读取数据，支持汇总/明细切换、过滤、未统计/警告、刷新、CSV 导出（`api.fileIO.save` 双模）以及点击行经现有 `bio:struct-select-request` 事件联动视口选择。插件卸载 / 禁用时除注销命令与调试钩子外，会关闭仍打开的材料统计对话框。
 
 ## 口径摘要
 

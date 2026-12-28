@@ -38,13 +38,19 @@ function createFakeApi(source) {
   return { api, commands, tabs, notifications, disposed }
 }
 
-test('装配：只注册 result 页签的「材料」组命令，不新增一级 Ribbon 页签', () => {
+test('装配：只注册 member-design（构件设计）页签的「材料」组命令，不新增一级 Ribbon 页签', () => {
   assert.equal(PLUGIN_ID, 'bio-plugin-struct-material-takeoff')
   assert.equal(MATERIAL_TAKEOFF_COMMAND_ID, 'struct.material.takeoff')
-  assert.equal(MATERIAL_TAKEOFF_COMMAND_TAB, 'result')
+  assert.equal(MATERIAL_TAKEOFF_COMMAND_TAB, 'member-design')
   assert.equal(MATERIAL_TAKEOFF_COMMAND_GROUP, 'materials')
-  assert.ok(MATERIAL_TAKEOFF_COMMAND_ORDER > 40, '排在既有结果分组 output(40) 之后')
-  assert.notEqual(MATERIAL_TAKEOFF_COMMAND_ORDER, 41, '不与结果报告占位命令冲突')
+  // 构件设计页现有分组：钢结构 10–16 / 混凝土 20–26 / 铝合金 30–36 / 木结构 40–46。
+  assert.ok(MATERIAL_TAKEOFF_COMMAND_ORDER > 46, '排在构件设计页既有分组之后')
+  assert.equal(MATERIAL_TAKEOFF_COMMAND_ORDER, 50)
+  assert.equal(
+    [10, 16, 20, 26, 30, 36, 40, 46].includes(MATERIAL_TAKEOFF_COMMAND_ORDER),
+    false,
+    '不与构件设计页既有分组 order 冲突',
+  )
 
   const harness = createFakeApi({
     document() {
@@ -57,7 +63,8 @@ test('装配：只注册 result 页签的「材料」组命令，不新增一级
   assert.equal(harness.commands.length, 1)
   const command = harness.commands[0]
   assert.equal(command.id, 'struct.material.takeoff')
-  assert.equal(command.tab, 'result')
+  assert.equal(command.tab, 'member-design')
+  assert.notEqual(command.tab, 'result', '不放按结果状态禁用的结果页')
   assert.equal(command.group, 'materials')
   assert.equal(command.groupLabel(), '材料')
   assert.equal(command.title(), '材料统计…')

@@ -175,7 +175,7 @@
 |---|---|---|
 | 计算书 | 章节 + 公式 + 数值 + 图表 + 结论 + 溯源 | ➖ |
 | 图纸 | 平面/剖面/详图/节点图/加工图 | ➖ |
-| 材料表 | 构件清单、型号、数量、重量 | ✅ 默认内置插件 `@building-in-one/bio-plugin-struct-material-takeoff`（ADR-0086）：只读派生 `frame` / `surface` / `solid` / `cable` 的体积（m³）与质量（t，`elastic.density` kN/m³ ÷ 9.80665），按材料汇总 / 按构件×材料 part 明细，`skipped` 记录缺截面/材料/重度/非法几何；`link` 与钢筋配料、模板、连接件、造价不纳入首版。Ribbon「结果 → 材料统计…」、`/api/struct/material-takeoff`、CSV 与三类 AI 工具共用同一服务；不写回文档 |
+| 材料表 | 构件清单、型号、数量、重量 | ✅ 默认内置插件 `@building-in-one/bio-plugin-struct-material-takeoff`（ADR-0086）：只读派生 `frame` / `surface` / `solid` / `cable` 的体积（m³）与质量（t，`elastic.density` kN/m³ ÷ 9.80665），按材料汇总 / 按构件×材料 part 明细，`skipped` 记录缺截面/材料/重度/非法几何；`link` 与钢筋配料、模板、连接件、造价不纳入首版。Ribbon「构件设计 → 材料统计…」、`/api/struct/material-takeoff`、CSV 与三类 AI 工具共用同一服务；不写回文档 |
 | 修改记录 | 谁改了什么、为什么 | ➖ |
 
 **这类数据全部由前几层生成，不单独维护。** 允许手写计算书，它立刻会和模型脱节。
