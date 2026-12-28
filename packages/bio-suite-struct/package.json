@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "BiO 官方专业套件：结构设计（工作台 + fem-rs 求解 + 多高层特化 + 钢/混规范验算 + 文件管理 + AI 助手）",
+  "description": "BiO 官方专业套件：结构设计（工作台 + fem-rs 求解 + 钢/混规范验算 + 文件管理 + AI 助手；多高层为可选 Addon）",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -45,7 +45,6 @@
     "@building-in-one/bio-plugin-steel-design": "workspace:*",
     "@building-in-one/bio-plugin-struct": "workspace:*",
     "@building-in-one/bio-plugin-struct-drawings": "workspace:*",
-    "@building-in-one/bio-plugin-struct-multistory": "workspace:*",
     "@building-in-one/bio-plugin-struct-tools": "workspace:*",
     "@building-in-one/bio-plugin-struct-workbench": "workspace:*",
     "@building-in-one/bio-plugin-timber-design": "workspace:*",

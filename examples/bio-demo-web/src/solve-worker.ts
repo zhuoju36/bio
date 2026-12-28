@@ -94,6 +94,9 @@ async function main(): Promise<void> {
       ...(input.femrsSidecarBin === undefined
         ? {}
         : { sidecarBinaryPath: input.femrsSidecarBin }),
+      ...(input.specializations === undefined
+        ? {}
+        : { specializations: input.specializations }),
     })
     assertSolveSpecializations(service, input.specializationIds)
   } catch (error) {

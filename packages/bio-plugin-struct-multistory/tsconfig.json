@@ -10,6 +10,7 @@
   "references": [
     { "path": "../bio-sdk" },
     { "path": "../bio-struct-analysis" },
-    { "path": "../bio-plugin-struct-workbench" }
+    { "path": "../bio-plugin-struct-workbench" },
+    { "path": "../bio-struct-model" }
   ]
 }

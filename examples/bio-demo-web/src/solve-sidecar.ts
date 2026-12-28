@@ -248,6 +248,9 @@ async function main(): Promise<void> {
       ...(request.femrsSidecarBin === undefined
         ? {}
         : { sidecarBinaryPath: request.femrsSidecarBin }),
+      ...(request.specializations === undefined
+        ? {}
+        : { specializations: request.specializations }),
     })
     // 立即登记为 activeService，避免 assertSolveSpecializations 失败时泄漏已启动的原生子进程。
     activeService = service

@@ -71,7 +71,7 @@ test(
           workspaceId: prepared.workspaceId,
           femrsModule: FEMRS_PATH!,
           femrsSidecarBin: NATIVE_BINARY!,
-          specializationIds: ['multistory'],
+          specializationIds: [],
         },
         {
           onNative: (status) => {
@@ -119,7 +119,7 @@ test(
           workspaceId: prepared.workspaceId,
           femrsModule: FEMRS_PATH!,
           femrsSidecarBin: NATIVE_BINARY!,
-          specializationIds: ['multistory'],
+          specializationIds: [],
         },
         {
           onNative: (status) => {
@@ -159,7 +159,7 @@ test(
           document: prepared.document,
           workspaceId: prepared.workspaceId,
           femrsSidecarBin: NATIVE_BINARY!,
-          specializationIds: ['multistory'],
+          specializationIds: [],
         },
         {
           onNative: (status) => {

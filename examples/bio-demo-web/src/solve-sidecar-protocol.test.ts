@@ -301,3 +301,33 @@ test('结果：非法 AnalysisRun 骨架不会进入下游（缺 inputHash / cas
     /run\.result\.cases/,
   )
 })
+
+
+test('特化描述符（ADR-0085）：纯数据 specializations 经 sidecar 协议往返保真', () => {
+  const descriptor = {
+    id: 'multistory',
+    label: '多高层',
+    groupKinds: [
+      {
+        kind: 'storey',
+        label: '楼层',
+        attributes: {
+          elevation: { type: 'number' as const, required: true, description: '层底标高（米）' },
+          height: { type: 'number' as const, required: true, description: '层高（米）' },
+        },
+      },
+    ],
+  }
+  const record = { ...requestRecord(), specializations: [descriptor] }
+  const parsed = parseSolveSidecarRequestLine(encodeSolveSidecarRequest(record, record.id))
+  assert.deepEqual(parsed.specializations, [descriptor])
+  // 畸形描述符必须被校验器拒绝（而不是在 worker 构造注册表时崩）。
+  assert.throws(
+    () =>
+      parseSolveSidecarRequest({
+        ...record,
+        specializations: [{ id: 'bad', label: '坏特化', groupKinds: 'not-array' }],
+      }),
+    /groupKinds 必须是数组/,
+  )
+})

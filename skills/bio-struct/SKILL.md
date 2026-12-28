@@ -11,7 +11,7 @@ description: Structural engineering modeling, validation, finite-element solving
 ## 1. 适用前提与命名空间
 
 - 确保目标 BiO Headless 实例已激活 `struct` profile（必要时先 `POST /api/profile/switch {"profileId":"struct","confirm":true}`）。
-- 当前无头可用结构服务端工具共 **130** 个：`struct.*` (84)、`help.*` (2)、`steel.*` (11)、`concrete.*` (11)、`aluminum.*` (11)、`timber.*` (11)（另有 `python.*` 沙箱按运行态暴露；依赖浏览器视口的工具已自动剔除）。
+- 当前无头可用结构服务端工具共 **134** 个：`struct.*` (88)、`help.*` (2)、`steel.*` (11)、`concrete.*` (11)、`aluminum.*` (11)、`timber.*` (11)（另有 `python.*` 沙箱按运行态暴露；依赖浏览器视口的工具已自动剔除）。
 - **精确参数与必填项永远以运行期 `GET /api/tools` 或 `GET /api/openapi.json` 为准**，本 Skill 只负责工作流、物理口径与避坑指南。
 
 ## 2. 不可违背的工程红线

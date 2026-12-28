@@ -60,4 +60,4 @@ python3 skills/bio-headless/scripts/bio_call.py job <job_id>
 
 ## 5. 专业领域 Skill 索引
 
-- **结构工程（130 个无头服务端工具）**：见 [`../bio-struct/SKILL.md`](../bio-struct/SKILL.md)（按需读取 `references/`，不要一次性注入全部工具）。
+- **结构工程（134 个无头服务端工具）**：见 [`../bio-struct/SKILL.md`](../bio-struct/SKILL.md)（按需读取 `references/`，不要一次性注入全部工具）。

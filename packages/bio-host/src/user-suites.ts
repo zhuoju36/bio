@@ -84,12 +84,24 @@ export interface ScanSuiteBundlesResult {
 export interface ComposedSuiteEntry {
   readonly profile: BioProfile
   readonly lock: BioBundleLock
-  readonly baseSuite: DiscoveredSuiteBundle
+  /** 外部安装的 base；叠加到内置 base 时缺省（此时看 {@link builtInBase}）。 */
+  readonly baseSuite?: DiscoveredSuiteBundle
+  /**
+   * 内置 base 的清单（ADR-0085）：当 addon 的 `extends` 命中内置 profile 时，
+   * 宿主用内置 base 的合成清单与已安装 addon 走同一条 `composeBundles` 路径。
+   */
+  readonly builtInBase?: BioBundleManifest
   readonly addons: readonly DiscoveredSuiteBundle[]
 }
 
 export interface ComposeInstalledSuitesOptions {
   readonly builtInProfileIds?: ReadonlySet<string>
+  /**
+   * 内置 base profile 的合成清单（ADR-0085）。调用方把内置 profile 的 layers
+   * 配上官方的 bundle 元数据（id/name/version）传入；只有存在匹配 addon 时
+   * 才会为它产出叠加后的 profile，否则内置 profile 保持原样。
+   */
+  readonly builtInBases?: readonly BioBundleManifest[]
   readonly bioVersion?: string
   readonly warn?: (message: string) => void
 }
@@ -425,8 +437,42 @@ export function composeInstalledSuiteProfiles(
     profiles.push(composed.profile)
   }
 
+  // ADR-0085：addon 也可能扩展**内置** base（源码开发 / Headless / 单测没有外部
+  // base 套件）。用调用方给的内置 base 合成清单走同一条 composeBundles；没有
+  // 匹配 addon 时不产出条目，内置 profile 保持纯净。
+  const builtInIdsProvided = new Set<string>()
+  for (const baseBundle of options.builtInBases ?? []) {
+    if (builtInIdsProvided.has(baseBundle.id)) continue
+    builtInIdsProvided.add(baseBundle.id)
+    const matchingAddons = addonsByTarget.get(baseBundle.id) ?? []
+    if (matchingAddons.length === 0) continue
+    const composed = composeBundles({
+      base: baseBundle,
+      addons: matchingAddons.map((item) => item.bundle),
+      ...(options.bioVersion !== undefined ? { bioVersion: options.bioVersion } : {}),
+    })
+    if (composed.profile === null || composed.lock === null) {
+      const detail = composed.diagnostics.map((d) => d.message).join('；')
+      emitWarn(`内置套件 ${baseBundle.id} 叠加 addon 失败，已跳过：${detail}`)
+      continue
+    }
+    entries.push({
+      profile: composed.profile,
+      lock: composed.lock,
+      builtInBase: baseBundle,
+      addons: matchingAddons,
+    })
+    profiles.push(composed.profile)
+  }
+
   for (const [target, orphans] of addonsByTarget.entries()) {
-    if (baseIds.has(target) || options.builtInProfileIds?.has(target)) continue
+    if (
+      baseIds.has(target) ||
+      builtInIdsProvided.has(target) ||
+      options.builtInProfileIds?.has(target)
+    ) {
+      continue
+    }
     for (const orphan of orphans) {
       emitWarn(
         `Addon 套件 ${orphan.bundle.id} 依赖的基础套件 "${target}" 尚未安装，已暂缓激活。`,

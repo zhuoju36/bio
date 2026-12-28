@@ -1,11 +1,24 @@
 /**
- * `storey` 分组种类 —— 多高层特化的第一项能力。
+ * `storey` 分组种类与楼层编组模型 —— 多高层特化的第一项能力。
  *
  * 按 [ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md) §三，
  * 通用核不认识"楼层"，只认识"分组"；`kind = 'storey'` 的语义、
  * `attributes` 的解释、成员归属全部由本文件负责。核心只负责存与显示。
  *
- * ## 归属规则（决策点，必须与测试一致）
+ * ## 两种楼层编组形态（ADR-0085）
+ *
+ * 1. **显式楼层编组**（推荐）：`membership: 'explicit'` 的通用编组，保留原有
+ *    `kind`（如 `selection`）与其它属性，只额外写入命名空间字段
+ *    `attributes.storey = { elevation, height, tower?, order? }`。成员来自该组
+ *    自身显式关联的构件/连接与 `jointIds`，几何显式给出（可由对话框自动推算）。
+ * 2. **规则楼层编组**（兼容）：旧 `kind = 'storey'` 且 `membership` 省略 /
+ *    `resolved` 的组，几何在 `attributes.elevation / height`，成员由标高带规则
+ *    在全模型派生。行为保持 100% 兼容。
+ *
+ * 取消楼层指定只删除 `attributes.storey`，组名、成员、颜色与施工阶段引用全部
+ * 无损保留；未安装本 Addon 时通用校验器对 explicit 组不报 `group-kind-unknown`。
+ *
+ * ## 规则楼层的归属规则（决策点，必须与测试一致）
  *
  * 构件按**最低控制点标高**（`points[].z` 的最小值）归层，落在哪一层的
  * `[elevation, elevation + height)` 带内就属于哪一层：
@@ -45,13 +58,28 @@
  * - 不在任何层间带内的构件**不归任何楼层**，不强行塞进顶层或底层：
  *   那种构件该由模型检查报告（"该构件不属于任何楼层"），而不是在这里猜。
  *   猜错不会报错，只会让层间指标悄悄算在错误的层上。
+ *
+ * ## 节点作用域（多塔防串层，ADR-0085 §3.3）
+ *
+ * 显式楼层编组的节点集合**只**来自该编组自身：`jointIds` ∪ 该组构件的端点
+ * `joints`，再按 `NODE_SNAP_TOLERANCE` 映射到 `AnalysisModel.nodes`。层顶节点
+ * 是该集合中 `|z - (elevation + height)| <= tol` 的节点；层底节点优先取集合中
+ * `|z - elevation| <= tol` 的节点。若仅选了楼面构件、缺少层底节点，只在
+ * **同一 tower** 内找紧邻下一层的层顶节点作底参照；找不到就显式 skipped，
+ * **绝不退回全模型扫描**，防止多塔同标高互串。旧 resolved 楼层仍保持全模型
+ * 标高带扫描（历史文档与测试 100% 兼容）。
  */
 
+import {
+  NODE_SNAP_TOLERANCE,
+  groupMembershipOf,
+  nodeKey,
+} from '@building-in-one/bio-struct-analysis'
 import type {
+  AnalysisModel,
   DocumentMemberV8,
   GroupKindSpec,
   GroupV7,
-  JsonValue,
   Point3,
   ProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
@@ -85,33 +113,174 @@ export interface StoreyGeometry {
   readonly height: number
 }
 
+/** 显式楼层编组的 `attributes.storey` 契约（ADR-0085 §3.1）。 */
+export interface StoreyAttribute extends StoreyGeometry {
+  /** 可选塔号（如 "T1"、"主楼"），缺省视为默认单塔。 */
+  readonly tower?: string
+  /** 可选层序（用于展示排序；缺省按 tower + elevation 升序）。 */
+  readonly order?: number
+}
+
+/** 解析 `attributes.storey` / 规则楼层属性的结果（不抛异常）。 */
+export type StoreyAttributeParse =
+  | { readonly ok: true; readonly value: StoreyAttribute }
+  | { readonly ok: false; readonly reason: string }
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** 安全读取 `attributes`：坏文档（null / 非对象）退化成空属性，不抛 TypeError。 */
+function attributesOf(group: GroupV7): Readonly<Record<string, unknown>> {
+  return isRecord(group.attributes) ? group.attributes : {}
+}
+
+/** 解析一个楼层属性对象（显式 `attributes.storey` 的值或规则楼层的 attributes）。 */
+export function parseStoreyAttribute(raw: unknown): StoreyAttributeParse {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      reason:
+        '缺少楼层属性对象：需要 elevation（层底标高，m）与 height（层高，m，>= 0），' +
+        '可选 tower（塔号）与 order（层序）。',
+    }
+  }
+  const elevation = raw['elevation']
+  const height = raw['height']
+  if (typeof elevation !== 'number' || !Number.isFinite(elevation)) {
+    return { ok: false, reason: `elevation 必须是有限数值（m），实际 ${describe(raw['elevation'])}。` }
+  }
+  if (typeof height !== 'number' || !Number.isFinite(height)) {
+    return { ok: false, reason: `height 必须是有限数值（m），实际 ${describe(raw['height'])}。` }
+  }
+  if (height < 0) {
+    return { ok: false, reason: `height=${height} m 为负；层高必须 >= 0。` }
+  }
+  const towerRaw = raw['tower']
+  let tower: string | undefined
+  if (towerRaw !== undefined) {
+    if (typeof towerRaw !== 'string') {
+      return { ok: false, reason: `tower 必须是字符串塔号，实际 ${describe(towerRaw)}。` }
+    }
+    if (towerRaw.trim() === '') {
+      return { ok: false, reason: 'tower 不能是空字符串；不需要塔号时省略该字段。' }
+    }
+    tower = towerRaw.trim()
+  }
+  const orderRaw = raw['order']
+  let order: number | undefined
+  if (orderRaw !== undefined) {
+    if (typeof orderRaw !== 'number' || !Number.isFinite(orderRaw)) {
+      return { ok: false, reason: `order 必须是有限数值，实际 ${describe(orderRaw)}。` }
+    }
+    order = orderRaw
+  }
+  return {
+    ok: true,
+    value: {
+      elevation,
+      height,
+      ...(tower === undefined ? {} : { tower }),
+      ...(order === undefined ? {} : { order }),
+    },
+  }
+}
+
+function describe(value: unknown): string {
+  if (value === undefined) return '未给出'
+  if (typeof value === 'number' && Number.isNaN(value)) return 'NaN'
+  try {
+    return JSON.stringify(value) ?? String(value)
+  } catch {
+    return String(value)
+  }
+}
+
+/** 是否是显式楼层编组：explicit 且带有 `attributes.storey` 键（合法或待校验）。 */
+export function isExplicitStoreyGroup(group: GroupV7): boolean {
+  if (group === null || typeof group !== 'object') return false
+  if (groupMembershipOf(group) !== 'explicit') return false
+  return Object.hasOwn(attributesOf(group), 'storey')
+}
+
 /**
- * 从 `Group.attributes` 取一个有限数值。
+ * 读取一个楼层编组的属性；显式与规则两种形态统一到这里。
  *
- * 缺失、`null`、`NaN`、`Infinity`、字符串一律视为"没有"——**不抛异常**。
- * 理由：`resolve()` 会在模型树渲染时被调用，而用户可能正以只读方式打开一份
- * 坏文档（ADR-0017 §五）。属性非法这件事由文档校验器报
- * `group-attributes-invalid`（error，阻止进入计算），这里只负责让界面别崩。
+ * - explicit：必须带 `attributes.storey` 对象；
+ * - resolved（旧规则组）：`attributes.elevation / height`，没有 tower/order。
  */
-function attributeNumber(group: GroupV7, key: string): number | undefined {
-  // 类型上 attributes 不可为 null，但磁盘/网络来的文档不保证；`?? {}` 让坏值退化成
-  // "没有属性"（→ 不归任何构件），而不是 TypeError。
-  const attributes: Readonly<Record<string, JsonValue>> = group.attributes ?? {}
-  const value = attributes[key]
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+export function storeyAttributeOf(group: GroupV7): StoreyAttributeParse {
+  const attributes = attributesOf(group)
+  if (groupMembershipOf(group) === 'explicit') {
+    if (!Object.hasOwn(attributes, 'storey')) {
+      return {
+        ok: false,
+        reason:
+          '显式编组没有 attributes.storey（尚未指定为楼层编组）；请先在「多高层 → 指定楼层」中指定。',
+      }
+    }
+    return parseStoreyAttribute(attributes['storey'])
+  }
+  const parsed = parseStoreyAttribute({
+    elevation: attributes['elevation'],
+    height: attributes['height'],
+  })
+  return parsed
+}
+
+/** 楼层属性非法时的可操作原因（已带"楼层 attributes 非法"前缀）。 */
+export function storeyAttributeProblem(group: GroupV7): string {
+  const parsed = storeyAttributeOf(group)
+  return parsed.ok ? '' : `楼层 attributes 非法：${parsed.reason}`
+}
+
+/** 楼层形态：explicit 或 resolved（旧规则组）。 */
+export function storeyFormOf(group: GroupV7): 'explicit' | 'resolved' {
+  return groupMembershipOf(group) === 'explicit' ? 'explicit' : 'resolved'
 }
 
 /**
  * 读出楼层的层底标高与层高；缺字段或非有限数值时返回 `undefined`。
  *
- * `height` 可以是 0（零高度层，表示"只有一根标高线"）；负数视为非法。
+ * 兼容显式与规则两种形态。`height` 可以是 0（零高度层，表示"只有一根标高线"）；
+ * 负数视为非法。
  */
 export function storeyGeometry(group: GroupV7): StoreyGeometry | undefined {
-  const elevation = attributeNumber(group, 'elevation')
-  const height = attributeNumber(group, 'height')
-  if (elevation === undefined || height === undefined) return undefined
-  if (height < 0) return undefined
-  return { elevation, height }
+  const parsed = storeyAttributeOf(group)
+  return parsed.ok ? { elevation: parsed.value.elevation, height: parsed.value.height } : undefined
+}
+
+/** 楼层塔号；缺省（含规则组）返回 `undefined`。 */
+export function storeyTowerOf(group: GroupV7): string | undefined {
+  const parsed = storeyAttributeOf(group)
+  return parsed.ok ? parsed.value.tower : undefined
+}
+
+/** 用于同塔判定的键：缺省塔号与显式塔号不相等，但所有缺省组彼此同塔。 */
+export function storeyTowerKeyOf(group: GroupV7): string {
+  return storeyTowerOf(group) ?? ''
+}
+
+/** 展示排序值：显式 `storey.order` → 组 order → 标高。 */
+export function storeyDisplayOrder(group: GroupV7): number {
+  const parsed = storeyAttributeOf(group)
+  if (parsed.ok && parsed.value.order !== undefined) return parsed.value.order
+  if (typeof group.order === 'number' && Number.isFinite(group.order)) return group.order
+  const geometry = storeyGeometry(group)
+  return geometry?.elevation ?? 0
+}
+
+/**
+ * 文档里的楼层分组（ADR-0085）：显式带 `attributes.storey` 的组与旧规则
+ * `kind === 'storey'` 组，保持文档顺序（排序由调用方/模型树负责）。
+ */
+export function storeyGroups(doc: ProjectDocumentV8): readonly GroupV7[] {
+  const groups = Array.isArray(doc.groups) ? doc.groups : []
+  return groups.filter((group) =>
+    groupMembershipOf(group) === 'explicit'
+      ? isExplicitStoreyGroup(group)
+      : group.kind === 'storey',
+  )
 }
 
 /**
@@ -189,17 +358,90 @@ export function storeyBandContains(
   return z >= elevation - tolerance && z < elevation + height - tolerance
 }
 
+/** 显式楼层编组显式关联的构件 id（`member.groupIds.includes(group.id)`，含 link）。 */
+export function explicitStoreyMemberIds(
+  doc: ProjectDocumentV8,
+  group: GroupV7,
+): readonly number[] {
+  if (!Array.isArray(doc.members)) return []
+  const ids: number[] = []
+  for (const member of doc.members) {
+    if (Array.isArray(member.groupIds) && member.groupIds.includes(group.id)) ids.push(member.id)
+  }
+  return ids
+}
+
+/**
+ * 显式楼层编组的节点集合：`group.jointIds` ∪ 该组构件/连接端点 `joints`。
+ *
+ * 不扫描全模型——这是多塔同标高防串层的基础（ADR-0085 §3.3）。
+ */
+export function explicitStoreyJointIds(
+  doc: ProjectDocumentV8,
+  group: GroupV7,
+): readonly number[] {
+  const ids = new Set<number>()
+  if (Array.isArray(group.jointIds)) {
+    for (const jointId of group.jointIds) {
+      if (typeof jointId === 'number' && Number.isInteger(jointId) && jointId > 0) ids.add(jointId)
+    }
+  }
+  if (Array.isArray(doc.members)) {
+    for (const member of doc.members) {
+      if (!Array.isArray(member.groupIds) || !member.groupIds.includes(group.id)) continue
+      if (!Array.isArray(member.joints)) continue
+      for (const jointId of member.joints) {
+        if (typeof jointId === 'number' && Number.isInteger(jointId) && jointId > 0) ids.add(jointId)
+      }
+    }
+  }
+  return [...ids].sort((left, right) => left - right)
+}
+
+/**
+ * 由编组包含的所有 joint（含成员端点）的 z 坐标推算楼层几何：
+ * `elevation = min(z)`、`height = max(z) - min(z)`。
+ *
+ * 只对显式/通用编组有意义（规则组本身已有 elevation/height）。没有有限 z 的
+ * 节点时返回 `undefined`；纯楼面编组会得到 `height = 0`，由用户在对话框中填层高。
+ */
+export function suggestStoreyGeometry(
+  doc: ProjectDocumentV8,
+  group: GroupV7,
+): StoreyGeometry | undefined {
+  const joints = jointCoordinatesOf(doc)
+  const jointIds = explicitStoreyJointIds(doc, group)
+  let minimum: number | undefined
+  let maximum: number | undefined
+  for (const jointId of jointIds) {
+    const point = joints.get(jointId)
+    if (point === undefined) continue
+    const z = point[2]
+    if (!Number.isFinite(z)) continue
+    if (minimum === undefined || z < minimum) minimum = z
+    if (maximum === undefined || z > maximum) maximum = z
+  }
+  if (minimum === undefined || maximum === undefined) return undefined
+  return { elevation: minimum, height: maximum - minimum }
+}
+
 /**
  * 某一层的构件 id（按文档顺序）。
  *
+ * 显式楼层：成员取自该组显式关联的构件；规则楼层：由标高带在全模型派生。
  * 这是 `GroupKindSpec.resolve` 的实现，也被层构件数指标复用——两处必须走同一套
  * 规则，否则"模型树里这一层有 12 个构件、指标却说 11 个"。
  */
 export function storeyMembers(doc: ProjectDocumentV8, group: GroupV7): readonly number[] {
   const geometry = storeyGeometry(group)
   if (geometry === undefined) return []
+  if (groupMembershipOf(group) === 'explicit') {
+    if (!isExplicitStoreyGroup(group)) return []
+    return explicitStoreyMemberIds(doc, group)
+  }
   const joints = jointCoordinatesOf(doc)
   const members: number[] = []
+  if (!Array.isArray(doc.members)) return members
   for (const member of doc.members) {
     const z = lowestControlPointElevation(joints, member)
     if (z === undefined) continue
@@ -246,6 +488,87 @@ export function proposeStoreys(doc: ProjectDocumentV8): readonly GroupV7[] {
   }))
 }
 
+/** 显式楼层编组的自动划层方案（ADR-0085 §4，纯数据）。 */
+export interface ExplicitStoreyProposalOptions {
+  /** 标高聚类/归属容差（m）；缺省 1 mm，非法值回退缺省。 */
+  readonly tolerance?: number
+  /** 塔号（可选）；写入 `attributes.storey.tower` 并参与默认命名。 */
+  readonly tower?: string
+  /** 命名前缀（可选）；缺省：有塔号用 `${tower}-`，否则无前缀。 */
+  readonly namePrefix?: string
+}
+
+export interface ProposedExplicitStorey {
+  readonly name: string
+  readonly geometry: StoreyGeometry
+  readonly order: number
+  readonly tower?: string
+  readonly memberIds: readonly number[]
+  readonly jointIds: readonly number[]
+}
+
+/**
+ * 按模型控制点标高聚类生成**显式**楼层编组方案。
+ *
+ * 与旧 `proposeStoreys` 同一套标高带归属规则，但产物可直接落成 explicit 组：
+ * 写入成员/节点与 `attributes.storey`，后续指标走显式作用域（多塔防串层）。
+ * 纯函数，不写文档；调用方在一条事务里创建组并分配 id。
+ */
+export function proposeExplicitStoreys(
+  doc: ProjectDocumentV8,
+  options: ExplicitStoreyProposalOptions = {},
+): readonly ProposedExplicitStorey[] {
+  const tolerance =
+    typeof options.tolerance === 'number' &&
+    Number.isFinite(options.tolerance) &&
+    options.tolerance >= 0
+      ? options.tolerance
+      : STOREY_ELEVATION_TOLERANCE
+  const towerRaw = typeof options.tower === 'string' ? options.tower.trim() : ''
+  const tower = towerRaw === '' ? undefined : towerRaw
+  const levels = proposedLevels(doc, tolerance)
+  if (levels.length === 0) return []
+  const joints = jointCoordinatesOf(doc)
+  const prefix =
+    typeof options.namePrefix === 'string' && options.namePrefix.trim() !== ''
+      ? options.namePrefix
+      : tower === undefined
+        ? ''
+        : `${tower}-`
+  const proposals: ProposedExplicitStorey[] = []
+  for (let index = 0; index < levels.length; index += 1) {
+    const elevation = levels[index]
+    if (elevation === undefined) continue
+    const height = proposedHeight(levels, index)
+    const memberIds: number[] = []
+    const jointIdSet = new Set<number>()
+    if (Array.isArray(doc.members)) {
+      for (const member of doc.members) {
+        const z = lowestControlPointElevation(joints, member)
+        if (z === undefined) continue
+        if (!storeyBandContains(elevation, height, z, tolerance)) continue
+        memberIds.push(member.id)
+        if (Array.isArray(member.joints)) {
+          for (const jointId of member.joints) {
+            if (typeof jointId === 'number' && Number.isInteger(jointId) && jointId > 0) {
+              jointIdSet.add(jointId)
+            }
+          }
+        }
+      }
+    }
+    proposals.push({
+      name: `${prefix}${index + 1}层`,
+      geometry: { elevation, height },
+      order: index + 1,
+      ...(tower === undefined ? {} : { tower }),
+      memberIds,
+      jointIds: [...jointIdSet].sort((left, right) => left - right),
+    })
+  }
+  return proposals
+}
+
 /** 顶层沿用上一层层高；只有一层时给 0。 */
 function proposedHeight(levels: readonly number[], index: number): number {
   const elevation = levels[index]
@@ -258,9 +581,13 @@ function proposedHeight(levels: readonly number[], index: number): number {
 }
 
 /** 聚类后的标高表（升序、去重、容差内合并）。 */
-function proposedLevels(doc: ProjectDocumentV8): readonly number[] {
+function proposedLevels(
+  doc: ProjectDocumentV8,
+  tolerance: number = STOREY_ELEVATION_TOLERANCE,
+): readonly number[] {
   const elevations: number[] = []
   const joints = jointCoordinatesOf(doc)
+  if (!Array.isArray(doc.members)) return []
   for (const member of doc.members) {
     if (member.kind === 'solid') continue
     // 同 storeyMembers：畸形 / 悬空引用退化成"没有控制点"，不抛。
@@ -275,10 +602,235 @@ function proposedLevels(doc: ProjectDocumentV8): readonly number[] {
   for (const z of elevations) {
     const first = levels.at(-1)
     // 与簇首比较而不是与前一个点比较：后者会链式合并（0 / 0.6 / 1.2 mm → 一簇）。
-    if (first === undefined || z - first > STOREY_ELEVATION_TOLERANCE) levels.push(z)
+    if (first === undefined || z - first > tolerance) levels.push(z)
   }
   return levels
 }
+
+/* ─────────────────────────── 分析节点作用域 ─────────────────────────── */
+
+/** 节点集合（按 AnalysisModel node id）与缺项原因。 */
+export interface StoreyNodeSets {
+  readonly form: 'explicit' | 'resolved'
+  readonly geometry: StoreyGeometry
+  readonly tower?: string
+  readonly topNodeIds: readonly number[]
+  readonly bottomNodeIds: readonly number[]
+  /** 显式楼层缺层顶节点时的原因；resolved 恒 undefined（调用方按旧文案）。 */
+  readonly topProblem?: string
+  /** 显式楼层缺层底节点时的原因；resolved 恒 undefined（调用方按旧文案）。 */
+  readonly bottomProblem?: string
+  /** 显式楼层底节点来自哪个参照；用于诊断/测试。 */
+  readonly bottomSource?: 'own' | 'previous-storey' | 'support'
+}
+
+function modelNodesByKey(model: AnalysisModel): ReadonlyMap<string, readonly number[]> {
+  const map = new Map<string, number[]>()
+  if (!Array.isArray(model.nodes)) return map
+  for (const node of model.nodes) {
+    if (node === null || typeof node !== 'object' || !Array.isArray(node.coords)) continue
+    const coords = node.coords
+    if (!Number.isFinite(coords[0]) || !Number.isFinite(coords[1]) || !Number.isFinite(coords[2])) {
+      continue
+    }
+    const key = nodeKey(coords, NODE_SNAP_TOLERANCE)
+    const bucket = map.get(key)
+    if (bucket === undefined) map.set(key, [node.id])
+    else if (!bucket.includes(node.id)) bucket.push(node.id)
+  }
+  return map
+}
+
+/** 把文档 joint id 按 `NODE_SNAP_TOLERANCE` 映射到模型节点 id。 */
+export function modelNodeIdsForJoints(
+  doc: ProjectDocumentV8,
+  model: AnalysisModel,
+  jointIds: readonly number[],
+): readonly number[] {
+  const joints = jointCoordinatesOf(doc)
+  const byKey = modelNodesByKey(model)
+  const result = new Set<number>()
+  for (const jointId of jointIds) {
+    const point = joints.get(jointId)
+    if (point === undefined) continue
+    if (!Number.isFinite(point[0]) || !Number.isFinite(point[1]) || !Number.isFinite(point[2])) {
+      continue
+    }
+    const matches = byKey.get(nodeKey(point, NODE_SNAP_TOLERANCE))
+    if (matches === undefined) continue
+    for (const nodeId of matches) result.add(nodeId)
+  }
+  return [...result].sort((left, right) => left - right)
+}
+
+function modelNodeZById(model: AnalysisModel): ReadonlyMap<number, number> {
+  const map = new Map<number, number>()
+  if (!Array.isArray(model.nodes)) return map
+  for (const node of model.nodes) {
+    if (node === null || typeof node !== 'object' || !Array.isArray(node.coords)) continue
+    map.set(node.id, node.coords[2])
+  }
+  return map
+}
+
+function nodeIdsAtElevation(
+  nodeZById: ReadonlyMap<number, number>,
+  nodeIds: readonly number[],
+  elevation: number,
+  tolerance: number,
+): readonly number[] {
+  const result: number[] = []
+  for (const nodeId of nodeIds) {
+    const z = nodeZById.get(nodeId)
+    if (z === undefined || !Number.isFinite(z)) continue
+    if (Math.abs(z - elevation) <= tolerance) result.push(nodeId)
+  }
+  return result
+}
+
+/** 所有模型节点中，标高接近 `elevation` 的节点 id（旧 resolved 口径）。 */
+function allModelNodeIdsAtElevation(
+  model: AnalysisModel,
+  elevation: number,
+  tolerance: number,
+): readonly number[] {
+  const result: number[] = []
+  if (!Array.isArray(model.nodes)) return result
+  for (const node of model.nodes) {
+    if (node === null || typeof node !== 'object' || !Array.isArray(node.coords)) continue
+    const z = node.coords[2]
+    if (!Number.isFinite(z)) continue
+    if (Math.abs(z - elevation) <= tolerance) result.push(node.id)
+  }
+  return result
+}
+
+/**
+ * 计算一个楼层编组的层顶/层底模型节点集合。
+ *
+ * 几何非法返回 `undefined`（调用方用 {@link storeyAttributeProblem} 给出原因）。
+ * 显式楼层严格限定在自身节点作用域内；只有层底缺失时才在同塔更低楼层找参照。
+ */
+export function storeyNodeSets(
+  doc: ProjectDocumentV8,
+  model: AnalysisModel,
+  group: GroupV7,
+  allStoreys: readonly GroupV7[],
+  tolerance: number = STOREY_ELEVATION_TOLERANCE,
+): StoreyNodeSets | undefined {
+  const parsed = storeyAttributeOf(group)
+  if (!parsed.ok) return undefined
+  const geometry = { elevation: parsed.value.elevation, height: parsed.value.height }
+  if (groupMembershipOf(group) !== 'explicit') {
+    const topElevation = geometry.elevation + geometry.height
+    return {
+      form: 'resolved',
+      geometry,
+      topNodeIds: allModelNodeIdsAtElevation(model, topElevation, tolerance),
+      bottomNodeIds: allModelNodeIdsAtElevation(model, geometry.elevation, tolerance),
+    }
+  }
+
+  const tower = parsed.value.tower
+  const nodeZById = modelNodeZById(model)
+  const scopeJointIds = explicitStoreyJointIds(doc, group)
+  const scopeNodeIds = modelNodeIdsForJoints(doc, model, scopeJointIds)
+  const topElevation = geometry.elevation + geometry.height
+  const topNodeIds = nodeIdsAtElevation(nodeZById, scopeNodeIds, topElevation, tolerance)
+  let bottomNodeIds = nodeIdsAtElevation(nodeZById, scopeNodeIds, geometry.elevation, tolerance)
+  let bottomSource: 'own' | 'previous-storey' | 'support' = 'own'
+  if (bottomNodeIds.length === 0) {
+    // 同塔更低楼层：取标高最大（紧邻）的一层，用它的层顶节点作底参照。
+    const towerKey = storeyTowerKeyOf(group)
+    const sameTowerLower = (Array.isArray(allStoreys) ? allStoreys : [])
+      .filter(
+        (candidate) =>
+          candidate.id !== group.id &&
+          isExplicitStoreyGroup(candidate) &&
+          storeyTowerKeyOf(candidate) === towerKey &&
+          storeyGeometry(candidate) !== undefined,
+      )
+      .map((candidate) => ({
+        group: candidate,
+        geometry: storeyGeometry(candidate) as StoreyGeometry,
+      }))
+      .filter((entry) => entry.geometry.elevation < geometry.elevation)
+      .sort((left, right) => right.geometry.elevation - left.geometry.elevation)
+    for (const candidate of sameTowerLower) {
+      const candidateTopElevation = candidate.geometry.elevation + candidate.geometry.height
+      const candidateScope = modelNodeIdsForJoints(
+        doc,
+        model,
+        explicitStoreyJointIds(doc, candidate.group),
+      )
+      const candidateTop = nodeIdsAtElevation(
+        nodeZById,
+        candidateScope,
+        candidateTopElevation,
+        tolerance,
+      )
+      if (candidateTop.length > 0) {
+        bottomNodeIds = candidateTop
+        bottomSource = 'previous-storey'
+        break
+      }
+    }
+    // 最底层且没有更低楼层：只有在**单塔**（所有楼层都没有/同一塔号）时才允许
+    // 用标高处的支座节点作底参照；多塔下全局扫描会串塔，宁可不给。
+    if (bottomNodeIds.length === 0) {
+      const storeys = Array.isArray(allStoreys) ? allStoreys : []
+      const singleTower =
+        storeys.length > 0 && storeys.every((candidate) => storeyTowerKeyOf(candidate) === towerKey)
+      if (singleTower) {
+        const supportJointIds = (Array.isArray(doc.joints) ? doc.joints : [])
+          .filter((joint) => joint.support !== undefined)
+          .map((joint) => joint.id)
+        const supportNodeIds = modelNodeIdsForJoints(doc, model, supportJointIds)
+        const supportBottom = nodeIdsAtElevation(
+          nodeZById,
+          supportNodeIds,
+          geometry.elevation,
+          tolerance,
+        )
+        if (supportBottom.length > 0) {
+          bottomNodeIds = supportBottom
+          bottomSource = 'support'
+        }
+      }
+    }
+  }
+
+  const base = {
+    form: 'explicit' as const,
+    geometry,
+    ...(tower === undefined ? {} : { tower }),
+    topNodeIds,
+    bottomNodeIds,
+    bottomSource,
+  }
+  if (topNodeIds.length === 0) {
+    return {
+      ...base,
+      topProblem:
+        `显式楼层编组「${group.name}」缺少层顶节点：组内节点中没有标高 ` +
+        `${topElevation} m（±${tolerance} m）的节点；请把该层竖向构件（柱/墙）或层顶节点` +
+        '加入编组，或检查 elevation / height 属性。',
+    }
+  }
+  if (bottomNodeIds.length === 0) {
+    return {
+      ...base,
+      bottomProblem:
+        `显式楼层编组「${group.name}」缺少层底节点：组内节点中没有标高 ` +
+        `${geometry.elevation} m（±${tolerance} m）的节点，同塔` +
+        `${tower === undefined ? '（默认塔）' : `「${tower}」`}内也没有更低楼层的层顶可作底参照；` +
+        '请补充柱/墙等竖向构件、把层底节点加入编组，或检查同塔更低楼层是否已指定。',
+    }
+  }
+  return base
+}
+
+/* ─────────────────────────── 分组种类声明 ─────────────────────────── */
 
 /**
  * `storey` 分组种类。
@@ -287,6 +839,9 @@ function proposedLevels(doc: ProjectDocumentV8): readonly number[] {
  * （`group-attributes-invalid`），界面据此渲染属性表——同一份声明两处用。
  * `height` 没有设 `minimum: 0`：ValueSpec 表达不了"开区间"，
  * 0 在这里是合法值（零高度层），负数由 {@link storeyGeometry} 拒绝。
+ *
+ * 显式楼层编组的 `attributes.storey` 不走本 schema：explicit 组的 attributes
+ * 是通用层自由键值袋（ADR-0035），本插件用 {@link parseStoreyAttribute} 校验。
  */
 export const storeyKind: GroupKindSpec = {
   kind: 'storey',

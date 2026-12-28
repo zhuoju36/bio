@@ -308,3 +308,82 @@ test('scanSuiteBundles: transitive bundle packages pulled in by a suite are not 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('composeInstalledSuiteProfiles: addon extends built-in base uses builtInBases and keeps base layers', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-suites-builtin-base-'))
+  try {
+    const addonDir = join(root, 'struct-multistory')
+    mkdirSync(addonDir, { recursive: true })
+    writeFileSync(join(addonDir, 'addon-plugin.js'), 'export default class AddonPlugin {}\n', 'utf8')
+    writeJson(join(addonDir, 'bundle.json'), {
+      schemaVersion: 1,
+      kind: 'addon',
+      id: 'struct-multistory',
+      name: '多高层结构',
+      version: '0.1.0',
+      publisher: { id: 'community-dev' },
+      extends: { bundle: 'struct', range: '^0.1.0' },
+      order: 10,
+      layers: [
+        {
+          bundle: 'struct-multistory',
+          manifests: [{ id: 'bio-plugin-struct-multistory', entry: './addon-plugin.js' }],
+        },
+      ],
+    })
+    const scanned = scanSuiteBundles(root)
+    assert.equal(scanned.errors.length, 0, JSON.stringify(scanned.errors))
+    assert.equal(scanned.suites.length, 1)
+
+    const builtInBase = {
+      schemaVersion: 1 as const,
+      kind: 'base' as const,
+      id: 'struct',
+      name: '结构设计（内置）',
+      version: '0.1.11',
+      publisher: { id: 'bio', official: true, verified: true },
+      layers: [
+        {
+          bundle: '@building-in-one/bio-bundle-struct',
+          manifests: [
+            {
+              id: 'bio-plugin-struct-workbench',
+              entry: '@building-in-one/bio-plugin-struct-workbench',
+              name: '结构工作台',
+              trustLevel: 'official' as const,
+            },
+          ],
+        },
+      ],
+    }
+    const composed = composeInstalledSuiteProfiles(scanned.suites, {
+      builtInProfileIds: new Set(['struct']),
+      builtInBases: [builtInBase],
+      bioVersion: '0.1.11',
+    })
+    assert.deepEqual(composed.warnings, [])
+    assert.equal(composed.profiles.length, 1)
+    const profile = composed.profiles[0]
+    assert.equal(profile?.id, 'struct')
+    assert.deepEqual(
+      profile?.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
+      ['bio-plugin-struct-workbench', 'bio-plugin-struct-multistory'],
+      'addon 必须叠加在内置 base 层之后',
+    )
+    assert.equal(composed.entries[0]?.baseSuite, undefined)
+    assert.equal(composed.entries[0]?.builtInBase?.id, 'struct')
+    assert.deepEqual(
+      composed.entries[0]?.addons.map((addon) => addon.bundle.id),
+      ['struct-multistory'],
+    )
+
+    // 未提供内置 base 清单时：addon 暂缓激活（不凭空组合），内置 profile 保持纯净。
+    const withoutBases = composeInstalledSuiteProfiles(scanned.suites, {
+      builtInProfileIds: new Set(['struct']),
+      bioVersion: '0.1.11',
+    })
+    assert.equal(withoutBases.profiles.length, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

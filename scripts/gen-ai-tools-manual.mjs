@@ -153,6 +153,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-struct/client/selection-ai-tools.js'),
       // BIM 查看（ADR-0058 M3）：客户端只读工具表（handler 不执行；假 store 只满足工厂前置）。
       import('../packages/bio-plugin-bim/client/tools.js'),
+      // 多高层结构（ADR-0085）：可选 Addon 的服务端工具表（只读 name/impact/description）。
+      import('../packages/bio-plugin-struct-multistory/src/tools.ts'),
     ])
   } catch (error) {
     throw new Error(
@@ -182,6 +184,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     structAxesModule,
     structSelectionModule,
     bimToolsModule,
+    multistoryToolsModule,
   ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
@@ -280,6 +283,9 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       }),
       'client',
     ),
+    // 多高层结构（ADR-0085）：可选官方 Addon。工具只在插件装载时登记；手册生成
+    // 不启动 profile，因此直接取工具工厂（不执行 handler）。
+    ...tagExecution(multistoryToolsModule.multistoryTools({ analysis: noAnalysis }), 'server'),
   ]
   // 二维/三维 CAD 是并列 profile，同名的两条是同一能力的两种实现；
   // 手册按名字覆盖一次即可，因此这里按名字去重（同 profile 内的重名仍由
@@ -517,6 +523,7 @@ const STRUCT_SKILL_TOPIC_GROUPS = {
     title: 'BiO 结构分析结果与钢/混/铝/木规范设计参考',
     topics: [
       'analysis-results',
+      'multistory',
       'steel-design',
       'concrete-design',
       'aluminum-design',

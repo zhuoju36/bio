@@ -2,6 +2,7 @@
  * `bio-demo-web` 服务端外部套件目录发现与动态 Profile 合并（ADR-0071 M1）。
  */
 
+import type { BioBundleManifest } from '@building-in-one/bio-bundle'
 import type { BioProfile } from '@building-in-one/bio-core'
 import {
   composeInstalledSuiteProfiles,
@@ -23,10 +24,41 @@ export interface InstalledSuitesState {
   readonly warnings: readonly string[]
 }
 
+
+/**
+ * 把内置 profile 的 layers 配成合成清单（ADR-0085），供外部 addon `extends`
+ * 匹配。版本用宿主版本：内置 profile 随宿主发布，addon 的 `extends.range`
+ * 校验 base 版本时看到的就是宿主版本。
+ */
+export function builtInBaseBundlesOf(
+  profiles: readonly BioProfile[],
+  version: string,
+): readonly BioBundleManifest[] {
+  return profiles.map((profile) => ({
+    schemaVersion: 1 as const,
+    kind: 'base' as const,
+    id: profile.id,
+    name: profile.name,
+    ...(profile.description === undefined ? {} : { description: profile.description }),
+    version,
+    publisher: { id: 'bio', official: true, verified: true },
+    layers: profile.layers,
+    capabilities: [
+      ...new Set(
+        profile.layers.flatMap((layer) =>
+          layer.manifests.flatMap((manifest) => manifest.capabilities ?? []),
+        ),
+      ),
+    ],
+  }))
+}
+
 export function loadInstalledSuites(options: {
   readonly suitesDir?: string
   readonly extraPluginRoots?: readonly string[]
   readonly builtInProfileIds?: ReadonlySet<string>
+  /** 内置 base profile 的合成清单（ADR-0085）：addon 可叠加到内置 base。 */
+  readonly builtInBases?: readonly BioBundleManifest[]
   readonly bioVersion?: string
   readonly warn?: (message: string) => void
 }): InstalledSuitesState {
@@ -46,6 +78,7 @@ export function loadInstalledSuites(options: {
     ...(options.builtInProfileIds !== undefined
       ? { builtInProfileIds: options.builtInProfileIds }
       : {}),
+    ...(options.builtInBases !== undefined ? { builtInBases: options.builtInBases } : {}),
     ...(options.bioVersion !== undefined ? { bioVersion: options.bioVersion } : {}),
     warn: (message) => {
       warnings.push(message)
@@ -88,8 +121,12 @@ export function mergeProfilesWithInstalledSuites(
   installedProfiles: readonly BioProfile[],
 ): readonly BioProfile[] {
   if (installedProfiles.length === 0) return builtInProfiles
-  const seen = new Set(builtInProfiles.map((p) => p.id))
-  const merged = [...builtInProfiles]
+  const installedById = new Map(installedProfiles.map((profile) => [profile.id, profile]))
+  // ADR-0085：叠加到内置 base 的 addon 产出与内置 profile 同 id 的合成 profile。
+  // 它不是"用外部套件遮蔽内置"——没有 addon 时组合器根本不会产出该 id；所以
+  // 同 id 时用叠加后的 profile 替换内置 base，卸载 addon 后自然回到纯净内置版。
+  const merged = builtInProfiles.map((profile) => installedById.get(profile.id) ?? profile)
+  const seen = new Set(builtInProfiles.map((profile) => profile.id))
   for (const profile of installedProfiles) {
     if (seen.has(profile.id)) continue
     seen.add(profile.id)

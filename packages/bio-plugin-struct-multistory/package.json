@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "多高层特化：storey 分组种类与层指标（ADR-0017 §三§四）",
+  "description": "多高层特化：显式/规则楼层编组、层指标（构件数/层间位移角/层位移比）、独立「多高层」Ribbon、服务端路由与 AI 工具（ADR-0017 §三§四、ADR-0085）",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -20,10 +20,15 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./client": "./client/index.js",
+    "./client/*": "./client/*"
   },
   "files": [
     "dist",
+    "README.md",
+    "client",
+    "!client/test",
     "LICENSE",
     "LICENSE-MIT",
     "LICENSE-APACHE",
@@ -31,15 +36,17 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test src/*.test.ts",
+    "test": "node --test src/*.test.ts client/test/*.test.js",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
+    "@building-in-one/bio-i18n": "workspace:*",
     "@building-in-one/bio-sdk": "workspace:*",
     "@building-in-one/bio-struct-analysis": "workspace:*"
   },
   "devDependencies": {
-    "@building-in-one/bio-plugin-struct-workbench": "workspace:*"
+    "@building-in-one/bio-plugin-struct-workbench": "workspace:*",
+    "@building-in-one/bio-struct-model": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

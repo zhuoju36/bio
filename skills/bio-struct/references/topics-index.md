@@ -1,6 +1,6 @@
 # BiO 结构无头工具索引（自动生成，请勿手改）
 
-> 共收录 **130** 个可在 Headless HTTP 模式下经 `/api/tools/call` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。
+> 共收录 **134** 个可在 Headless HTTP 模式下经 `/api/tools/call` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。
 > 精确参数 Schema 请实时查询 `GET /api/tools` 或 `GET /api/openapi.json`。
 
 | 工具名 | 影响面 | 一句话说明 | 关联手册主题 |
@@ -135,3 +135,7 @@
 | `timber.set_member_override` | irreversible | 设置一个构件的设计覆盖项（K/L/le/侧向支承/组别/受压类别/挠度类别/e0/设计截面/D-C 限值） | timber-design |
 | `timber.clear_member_override` | irreversible | 清除一个构件的覆盖项：给 `field` 只清除该字段（恢复继承），不给则清除全部 | timber-design |
 | `timber.list_supported` | read | 列出首版支持的木材等级/组别、截面形状、已实现与不适用条文 | timber-design |
+| `struct.list_storeys` | read | 列出当前结构文档的全部楼层编组（显式 attributes.storey 与兼容规则 storey 组）：名称、成员/节点数、Z 标高范围、塔号、层序，以及显式编组按节点 Z… | — |
+| `struct.set_storey_groups` | reversible | 把已有显式编组指定/更新/取消为楼层编组（写入或删除 attributes.storey）：每个 assignment 给 groupId 与 elevation/heigh… | — |
+| `struct.propose_storeys` | reversible | 按当前模型节点 Z 标高聚类自动划层：批量创建显式楼层编组（写入 memberIds、jointIds 与 attributes.storey，保留原有显式编组不动） | — |
+| `struct.storey_metrics` | read | 读取按塔号/楼层/工况组织的结构化楼层指标：构件数、标高/层高、层顶节点数、合向与 X/Y 分向最大/平均位移与位移比、层间位移角与 1/θ、跳过原因（未收敛/包络/缺节点/… | — |
