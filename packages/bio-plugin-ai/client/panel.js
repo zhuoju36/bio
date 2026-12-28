@@ -3,7 +3,8 @@
  *
  * 三段（都在自己的容器里）：
  *
- * 1. **输入条**（38px，外壳给高度）：项目权限入口 + 输入框 + 发送/停止按钮；`/` 打开命令下拉（P265）；
+ * 1. **输入条**（38px，外壳给高度）：输入框 + 发送/停止按钮；`/` 打开命令下拉（P265）；
+ *    输入框下方脚注行行首放置当前项目权限入口（与斜杠命令说明同排）；
  * 2. **会话抽屉**（展开时 340px，`position: fixed` 向上画在条上方）：对话；
  * 3. **计划面板**（仅计划模式）：只读计划、审批、退回、恢复。
  *
@@ -207,8 +208,8 @@ function defaultGetSelection() {
  * @param options.openSettings `(sectionId?) => void`，打开平台设置页（AI 分区 id
  *   `plugin.bio-plugin-ai`）。没有这个能力时「去设置」按钮不画，改成在错误文案里
  *   写清路径——不给假按钮。
- * @param options.permission 项目权限管理器（ADR-0084）：输入栏权限入口、设置分区
- *   与运行时共用；没有时不画输入栏入口。
+ * @param options.permission 项目权限管理器（ADR-0084）：脚注行权限入口、设置分区
+ *   与运行时共用；没有时不画脚注行入口。
  * @param options.createMenu 宿主共享菜单原语（`api.ui.Menu`）；与 `permission`
  *   一起才构成可用的输入栏权限选择器。
  * @param options.transcribe `(wav, signal) => Promise<{text}>` 语音转写注入；
@@ -247,9 +248,9 @@ export function createAssistantPanel(options = {}) {
   const openSettings =
     typeof options.openSettings === 'function' ? options.openSettings : null
   /**
-   * 项目权限管理器（ADR-0084）：输入栏权限入口、设置页分区与运行时共用。
+   * 项目权限管理器（ADR-0084）：脚注行权限入口、设置页分区与运行时共用。
    * `createMenu` 是宿主注入的共享菜单原语（`api.ui.Menu`）；旧宿主没有时不画
-   * 输入栏入口，避免放一个点不开的假控件。
+   * 脚注行入口，避免放一个点不开的假控件。
    */
   const permissionManager =
     options.permission !== null &&
@@ -419,7 +420,7 @@ export function createAssistantPanel(options = {}) {
        * 暂时锁定；审批卡的用户动作、停止/卸载/权限降级都会把它清空。
        */
       let pendingApproval = null
-      /** 输入栏项目权限入口及其宿主菜单；旧宿主没有共享菜单能力时保持 null。 */
+      /** 脚注行项目权限入口及其宿主菜单；旧宿主没有共享菜单能力时保持 null。 */
       let permissionButton = null
       let permissionIcon = null
       let permissionLabel = null
@@ -664,36 +665,7 @@ export function createAssistantPanel(options = {}) {
         }
         void send()
       })
-      /*
-       * 当前项目权限入口（ADR-0084 + DSH 体验）：图标 + 短标签 + 下拉，放在输入
-       * 条最左侧。旧宿主不提供共享菜单原语时整块不画，保持原有输入条 DOM。
-       * 菜单本体在下面 appendNotice 之后创建，那里才能使用 openDrawer / appendNotice。
-       */
-      if (permissionManager !== null && createMenuOption !== null) {
-        permissionButton = el('button', 'bio-ai-permission-btn')
-        permissionButton.type = 'button'
-        permissionButton.disabled = true
-        permissionButton.dataset['role'] = 'ai-permission'
-        permissionButton.setAttribute('aria-haspopup', 'menu')
-        permissionButton.setAttribute('aria-expanded', 'false')
-        permissionIcon = el('span', 'bio-ai-permission-icon', PERMISSION_ICONS.edit)
-        permissionIcon.setAttribute('aria-hidden', 'true')
-        permissionLabel = el('span', 'bio-ai-permission-label', t('ai.permission.chip-edit'))
-        permissionChevron = el('span', 'bio-ai-permission-chevron', '▾')
-        permissionChevron.setAttribute('aria-hidden', 'true')
-        permissionButton.append(permissionIcon, permissionLabel, permissionChevron)
-        form.append(
-          permissionButton,
-          inputSign,
-          input,
-          imageButton,
-          voiceButton,
-          sendButton,
-          slashMenu,
-        )
-      } else {
-        form.append(inputSign, input, imageButton, voiceButton, sendButton, slashMenu)
-      }
+      form.append(inputSign, input, imageButton, voiceButton, sendButton, slashMenu)
 
       /* ────────────────────── 3. 会话抽屉 ────────────────────── */
 
@@ -727,9 +699,9 @@ export function createAssistantPanel(options = {}) {
       chatColumn.append(statusRow, chatLog)
       drawerBody.append(chatColumn)
       /*
-       * 输入框下方提示行（P311）：左端是斜杠命令 + 合规说明，右端是上下文
-       * 占用（`12.3k / 24k · 51%`），最右是当前模型。它紧贴输入框，是输入的
-       * 脚注而不是抽屉头。
+       * 输入框下方提示行（P311）：行首是当前项目权限入口（有 manager 且宿主支持
+       * 共享菜单时），随后是斜杠命令 + 合规说明；右端是上下文占用（`12.3k / 24k ·
+       * 51%`），最右是当前模型。它紧贴输入框，是输入的脚注而不是抽屉头。
        */
       const foot = el('div', 'bio-ai-input-foot')
       const legalNote = el(
@@ -746,6 +718,26 @@ export function createAssistantPanel(options = {}) {
       /** 当前模型（P311 从抽屉标题栏移到输入框下方脚注，位于上下文占用右侧）。 */
       const modelLabel = el('span', 'bio-ai-model', '')
       modelLabel.dataset['role'] = 'ai-model'
+      /**
+       * 当前项目权限入口（ADR-0084 + DSH 体验）：图标 + 短标签 + 下拉，放在输入框
+       * 下方脚注行行首，与斜杠命令说明同排。旧宿主不提供共享菜单原语时整块不画，
+       * 保持原有脚注行 DOM。菜单本体在下面 appendNotice 之后创建。
+       */
+      if (permissionManager !== null && createMenuOption !== null) {
+        permissionButton = el('button', 'bio-ai-permission-btn')
+        permissionButton.type = 'button'
+        permissionButton.disabled = true
+        permissionButton.dataset['role'] = 'ai-permission'
+        permissionButton.setAttribute('aria-haspopup', 'menu')
+        permissionButton.setAttribute('aria-expanded', 'false')
+        permissionIcon = el('span', 'bio-ai-permission-icon', PERMISSION_ICONS.edit)
+        permissionIcon.setAttribute('aria-hidden', 'true')
+        permissionLabel = el('span', 'bio-ai-permission-label', t('ai.permission.chip-edit'))
+        permissionChevron = el('span', 'bio-ai-permission-chevron', '▾')
+        permissionChevron.setAttribute('aria-hidden', 'true')
+        permissionButton.append(permissionIcon, permissionLabel, permissionChevron)
+        foot.append(permissionButton)
+      }
       foot.append(legalNote, contextMeter, modelLabel)
       if (options.dock !== true) drawer.append(queueBar, drawerBody, pendingTray, foot)
 
@@ -2293,7 +2285,7 @@ export function createAssistantPanel(options = {}) {
         ]
       }
 
-      /** 把 manager 的当前状态画到输入栏触发按钮与菜单上。 */
+      /** 把 manager 的当前状态画到脚注行触发按钮与菜单上。 */
       const updatePermissionUi = (state) => {
         if (disposed || permissionButton === null) return
         if (permissionIcon !== null) {
@@ -2493,7 +2485,7 @@ export function createAssistantPanel(options = {}) {
           card.focus?.()
         })
 
-      // 输入栏权限入口只有在“宿主共享菜单 + manager”都存在时才存在；审批卡
+      // 脚注行权限入口只有在“宿主共享菜单 + manager”都存在时才存在；审批卡
       // 本身不依赖菜单，旧宿主 / 单测注入 getPermissionLevel 时也能工作。
       if (permissionManager !== null && permissionButton !== null && createMenuOption !== null) {
         try {

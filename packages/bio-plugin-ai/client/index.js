@@ -124,7 +124,7 @@ export default {
       resolveSource: () => resolveContextSource(api),
       getWorkspace: readActiveWorkspace,
       getTools: () => mergedTools,
-      // ADR-0084：同一份项目权限状态同时供输入栏入口、设置分区与运行时使用。
+      // ADR-0084：同一份项目权限状态同时供脚注行权限入口、设置分区与运行时使用。
       permission,
       createMenu: (() => {
         try {

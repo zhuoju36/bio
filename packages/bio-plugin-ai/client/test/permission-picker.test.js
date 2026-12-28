@@ -1,5 +1,5 @@
 /**
- * 输入栏的当前项目权限入口（ADR-0084，参考 DSH 的 composer 权限选择器）。
+ * 输入框下方脚注行的当前项目权限入口（ADR-0084，参考 DSH 的 composer 权限选择器）。
  *
  * 用假的权限 manager 与宿主共享菜单工厂验证：入口只在宿主提供菜单能力时
  * 出现；菜单展示 L0/L1/L2 与说明；选择后立即保存并同步按钮/菜单；夹具与
@@ -154,10 +154,10 @@ function levelItems(menu) {
   return menu.items.slice(1)
 }
 
-test('输入栏：权限入口显示当前级别，菜单包含 L0/L1/L2 与说明', () => {
+test('脚注行：权限入口显示当前级别，菜单包含 L0/L1/L2 与说明', () => {
   const context = mountWithPermission()
   const button = permissionButton(context.container)
-  assert.ok(button, '应创建输入栏权限入口')
+  assert.ok(button, '应创建脚注行权限入口')
   assert.equal(button.disabled, false)
   assert.equal(button.getAttribute('aria-haspopup'), 'menu')
   assert.equal(button.getAttribute('aria-expanded'), 'false')
@@ -197,7 +197,27 @@ test('输入栏：权限入口显示当前级别，菜单包含 L0/L1/L2 与说�
   assert.equal(context.permission.listenerCount(), 0)
 })
 
-test('输入栏：选择 L2 立即保存并刷新按钮与菜单', async () => {
+test('脚注行：权限入口位于斜杠命令说明行首', () => {
+  const context = mountWithPermission()
+  const button = permissionButton(context.container)
+  const form = findByTag(context.container, 'form')[0]
+  const foot = findByClass(context.container, 'bio-ai-input-foot')[0]
+  const legal = findByClass(foot, 'bio-ai-legal-note')[0]
+  assert.ok(button)
+  assert.ok(form)
+  assert.ok(foot)
+  assert.ok(legal)
+  assert.equal(findByClass(form, 'bio-ai-permission-btn').length, 0, '权限入口不应留在输入行')
+  assert.equal(button.parentNode, foot, '权限入口必须位于脚注行')
+  assert.equal(legal.parentNode, foot, '斜杠命令说明必须与权限入口同排')
+  const elements = foot.childNodes.filter((node) => node.nodeType === 1)
+  assert.equal(elements[0], button, '权限入口必须放在脚注行行首')
+  assert.ok(elements.indexOf(button) < elements.indexOf(legal), '权限入口应在斜杠命令说明之前')
+  assert.match(legal.textContent, /^\/显示斜杠命令/)
+  context.unmount()
+})
+
+test('脚注行：选择 L2 立即保存并刷新按钮与菜单', async () => {
   const context = mountWithPermission()
   const button = permissionButton(context.container)
   button.dispatch('click')
@@ -220,7 +240,7 @@ test('输入栏：选择 L2 立即保存并刷新按钮与菜单', async () => {
   context.unmount()
 })
 
-test('输入栏：夹具项目禁用入口并显示原因', () => {
+test('脚注行：夹具项目禁用入口并显示原因', () => {
   const context = mountWithPermission({
     kind: 'fixture',
     canSetLevel: false,
@@ -239,7 +259,7 @@ test('输入栏：夹具项目禁用入口并显示原因', () => {
   context.unmount()
 })
 
-test('输入栏：保存失败保留旧级别并显示错误', async () => {
+test('脚注行：保存失败保留旧级别并显示错误', async () => {
   const context = mountWithPermission()
   context.permission.setFail('当前环境无法访问宿主')
   const button = permissionButton(context.container)

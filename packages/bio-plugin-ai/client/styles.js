@@ -16,7 +16,7 @@
  * | 块 | 高度 | 溢出策略 |
  * |---|---|---|
  * | 输入行 | dock 内 37px（1px 上边框 + 4px + 28px + 4px） | 横向 `flex`：`✦` 前缀 + 输入框 `flex:1;min-width:0` + 语音按钮 + 发送/停止按钮；不再有模式/状态控件/chip/模型 |
- * | 输入脚注 | 一行 11.5px/1.5 | 左端斜杠命令 + 合规说明，右端上下文占用 `12.3k / 24k · 51%`，最右当前模型 |
+ * | 输入脚注 | 一行 11.5px/1.5 | 行首当前项目权限选择（有 manager 时）→ 斜杠命令 + 合规说明，右端上下文占用 `12.3k / 24k · 51%`，最右当前模型 |
  * | 会话抽屉 | 340px（小屏 `55vh`） | 无 drawer head；状态行固定一行，对话区滚动 |
  *
  * P311：模型信息在输入框下方脚注行最右、`✦` 前缀与命令输入框的 `>` 同款；
@@ -185,40 +185,43 @@ export const ASSISTANT_STYLES = `
 }
 
 /*
- * 项目权限入口（ADR-0084 + DSH 体验）：输入条最左，图标 + 短标签 + 下拉。
- * 高度与输入框/发送按钮同为 28px；菜单本体由宿主共享菜单原语画在 body，
- * 这里只约束宽度，菜单项里的说明会换行显示。
+ * 项目权限入口（ADR-0084 + DSH 体验）：输入框下方脚注行行首，图标 + 短标签 + 下拉。
+ * 与斜杠命令说明同排，用紧凑字段样式，不把脚注行撑成输入行的高度；菜单本体由
+ * 宿主共享菜单原语画在 body，这里只约束宽度，菜单项里的说明会换行显示。
  */
-.bio-ai-form .bio-ai-permission-btn {
+.bio-ai-input-foot .bio-ai-permission-btn {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   box-sizing: border-box;
-  max-width: 170px;
-  height: var(--bio-control-ui);
-  padding: 0 6px;
+  max-width: 140px;
+  margin-left: var(--bio-space-2);
+  padding: 0 5px;
   border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-sm);
   background: var(--bio-field);
   color: var(--bio-muted);
   cursor: pointer;
-  font: var(--bio-font-ui) / 1 inherit;
+  font: var(--bio-font-ui) / 1.5 inherit;
   white-space: nowrap;
 }
-.bio-ai-form .bio-ai-permission-btn:hover:not(:disabled),
-.bio-ai-form .bio-ai-permission-btn[aria-expanded='true'] {
+.bio-ai-input-foot .bio-ai-permission-btn:hover:not(:disabled),
+.bio-ai-input-foot .bio-ai-permission-btn[aria-expanded='true'] {
   border-color: var(--bio-accent-border);
   color: var(--bio-text);
 }
-.bio-ai-form .bio-ai-permission-btn:focus-visible {
+.bio-ai-input-foot .bio-ai-permission-btn:focus-visible {
   outline: none;
   border-color: var(--bio-accent-border);
   box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
 }
-.bio-ai-form .bio-ai-permission-btn:disabled {
+.bio-ai-input-foot .bio-ai-permission-btn:disabled {
   opacity: 0.55;
   cursor: default;
+}
+.bio-ai-input-foot .bio-ai-permission-btn + .bio-ai-legal-note {
+  padding-left: 0;
 }
 .bio-ai-permission-icon,
 .bio-ai-permission-chevron {
@@ -233,7 +236,7 @@ export const ASSISTANT_STYLES = `
   color: var(--bio-muted);
   font-size: 0.85em;
 }
-.bio-ai-form .bio-ai-permission-btn[aria-expanded='true'] .bio-ai-permission-chevron {
+.bio-ai-input-foot .bio-ai-permission-btn[aria-expanded='true'] .bio-ai-permission-chevron {
   transform: rotate(180deg);
 }
 .bio-ai-permission-menu {
