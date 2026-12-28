@@ -241,6 +241,68 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.suites.catalog.col.suite': '套件',
     'demo.settings.suites.catalog.col.description': '说明',
     'demo.settings.suites.catalog.col.action': '状态 / 操作',
+    // ── 插件市场（统一入口：官方 Addon、官方插件与外部用户插件） ──
+    'demo.settings.market.title': '插件市场',
+    'demo.settings.market.description':
+      '统一查看、安装、更新和卸载官方扩展（Addon）、官方插件与外部用户插件；基础套件缺失时给出安装入口。',
+    'demo.settings.market.addons.title': '官方扩展（Addon）',
+    'demo.settings.market.addons.description':
+      '官方套件目录中的扩展包（kind=addon）：需要对应的基础套件才能激活；缺失时可在这里直接安装基础套件。',
+    'demo.settings.market.addons.searchPlaceholder': '筛选扩展名称、包名或扩展目标…',
+    'demo.settings.market.addons.refreshBtn': '刷新目录',
+    'demo.settings.market.addons.checkUpdatesBtn': '检查更新',
+    'demo.settings.market.addons.loading': '正在加载官方扩展目录…',
+    'demo.settings.market.addons.loaded': '已加载 {count} 个官方扩展。',
+    'demo.settings.market.addons.loadedStale': '网络不可达，已展示缓存扩展目录（{count} 个扩展）。',
+    'demo.settings.market.addons.empty':
+      '官方套件目录里还没有扩展（Addon）；可到「专业套件」分区安装基础套件，或稍后刷新目录。',
+    'demo.settings.market.addons.emptyMatch': '没有匹配当前筛选条件的扩展。',
+    'demo.settings.market.addons.offline':
+      '无法拉取官方扩展目录（离线或网络不可用）；请检查网络后点击「刷新目录」重试，或到「专业套件」分区安装基础套件。',
+    'demo.settings.market.addons.checking': '正在检查扩展更新…',
+    'demo.settings.market.addons.updatesFound': '发现 {count} 个扩展可更新。',
+    'demo.settings.market.addons.noUpdates': '所有已安装扩展均已是最新版本。',
+    'demo.settings.market.addons.col.addon': '扩展',
+    'demo.settings.market.addons.col.description': '说明',
+    'demo.settings.market.addons.col.extends': '扩展目标',
+    'demo.settings.market.addons.col.status': '状态',
+    'demo.settings.market.addons.col.actions': '操作',
+    'demo.settings.market.addons.extends': '扩展目标：{target}',
+    'demo.settings.market.addons.baseMissing':
+      '需要基础套件「{name}」（{target}）才能激活；请先安装基础套件。',
+    'demo.settings.market.addons.baseMissingManual':
+      '需要基础套件「{target}」，但它尚未安装且市场目录里没有可直接安装的包；请到「专业套件」分区安装。',
+    'demo.settings.market.addons.installBase': '安装基础套件',
+    'demo.settings.market.addons.statusNotInstalled': '未安装',
+    'demo.settings.market.addons.statusWaitingBase': '等待基础套件',
+    'demo.settings.market.addons.statusActive': '已激活',
+    'demo.settings.market.addons.statusBundled': '已内置（随建筑方案套件提供）',
+    'demo.settings.market.plugins.title': '官方插件',
+    'demo.settings.market.plugins.description':
+      '官方插件目录：内置插件只能启用/禁用（不提供假卸载）；已安装的 npm 插件可更新或卸载。',
+    'demo.settings.market.plugins.searchPlaceholder': '筛选插件名称、包名或标签…',
+    'demo.settings.market.plugins.refreshBtn': '刷新目录',
+    'demo.settings.market.plugins.checkUpdatesBtn': '检查更新',
+    'demo.settings.market.plugins.loading': '正在加载官方插件目录…',
+    'demo.settings.market.plugins.loaded': '已加载 {count} 个目录插件。',
+    'demo.settings.market.plugins.loadedStale': '网络不可达，已展示缓存插件目录（{count} 个插件）。',
+    'demo.settings.market.plugins.empty':
+      '官方插件目录里还没有插件；可到「插件管理」分区查看当前 profile 的插件，或稍后刷新目录。',
+    'demo.settings.market.plugins.emptyMatch': '没有匹配当前筛选条件的插件。',
+    'demo.settings.market.plugins.offline':
+      '无法拉取官方插件目录（离线或网络不可用）；请检查网络后点击「刷新目录」重试，或在下方「外部用户插件」卡片按 npm 包名安装/更新。',
+    'demo.settings.market.plugins.checking': '正在检查插件更新…',
+    'demo.settings.market.plugins.updatesFound': '发现 {count} 个插件可更新。',
+    'demo.settings.market.plugins.noUpdates': '所有已安装的 npm 插件均已是最新版本。',
+    'demo.settings.market.plugins.col.plugin': '插件',
+    'demo.settings.market.plugins.col.description': '说明',
+    'demo.settings.market.plugins.col.status': '状态',
+    'demo.settings.market.plugins.col.actions': '操作',
+    'demo.settings.market.plugins.statusInstallable': '可安装',
+    'demo.settings.market.plugins.statusUserDisabled': '已安装（已禁用）',
+    'demo.settings.market.plugins.statusBuiltinDisabled': '已内置（已禁用）',
+    'demo.settings.market.external.description':
+      '与「插件管理」共用同一套外部插件接口：输入 npm 包名安装，已安装插件可检查更新、更新或卸载。',
     // ── 版本与更新（系统级分区） ──
     'demo.settings.updates.title': '版本与更新',
     'demo.settings.updates.description':
@@ -553,6 +615,68 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.suites.catalog.col.suite': 'Suite',
     'demo.settings.suites.catalog.col.description': 'Description',
     'demo.settings.suites.catalog.col.action': 'Status / Action',
+    // ── Plugin marketplace (unified entry for official addons, official plugins, external user plugins) ──
+    'demo.settings.market.title': 'Plugin marketplace',
+    'demo.settings.market.description':
+      'Review, install, update, and remove official addons, official plugins, and external user plugins in one place; missing base suites get an install entry right here.',
+    'demo.settings.market.addons.title': 'Official addons',
+    'demo.settings.market.addons.description':
+      'Addon bundles (kind=addon) from the official suite catalog: they need a matching base suite to activate; install the base suite here when it is missing.',
+    'demo.settings.market.addons.searchPlaceholder': 'Filter by addon name, package, or target…',
+    'demo.settings.market.addons.refreshBtn': 'Refresh catalog',
+    'demo.settings.market.addons.checkUpdatesBtn': 'Check updates',
+    'demo.settings.market.addons.loading': 'Loading official addon catalog…',
+    'demo.settings.market.addons.loaded': '{count} official addon(s) loaded.',
+    'demo.settings.market.addons.loadedStale': 'Offline; showing cached addon catalog ({count} addon(s)).',
+    'demo.settings.market.addons.empty':
+      'The official suite catalog has no addons yet; install a base suite from the "Discipline Suites" section or refresh later.',
+    'demo.settings.market.addons.emptyMatch': 'No addons match the current filter.',
+    'demo.settings.market.addons.offline':
+      'Unable to fetch the official addon catalog (offline or network unavailable). Check your connection and click "Refresh catalog" to retry, or install a base suite from the "Discipline Suites" section.',
+    'demo.settings.market.addons.checking': 'Checking for addon updates…',
+    'demo.settings.market.addons.updatesFound': '{count} addon update(s) available.',
+    'demo.settings.market.addons.noUpdates': 'All installed addons are up to date.',
+    'demo.settings.market.addons.col.addon': 'Addon',
+    'demo.settings.market.addons.col.description': 'Description',
+    'demo.settings.market.addons.col.extends': 'Target',
+    'demo.settings.market.addons.col.status': 'Status',
+    'demo.settings.market.addons.col.actions': 'Actions',
+    'demo.settings.market.addons.extends': 'Target: {target}',
+    'demo.settings.market.addons.baseMissing':
+      'Requires base suite "{name}" ({target}) to activate; install the base suite first.',
+    'demo.settings.market.addons.baseMissingManual':
+      'Requires base suite "{target}", which is not installed and has no installable package in the marketplace catalog; install it from the "Discipline Suites" section.',
+    'demo.settings.market.addons.installBase': 'Install base suite',
+    'demo.settings.market.addons.statusNotInstalled': 'Not installed',
+    'demo.settings.market.addons.statusWaitingBase': 'Waiting for base suite',
+    'demo.settings.market.addons.statusActive': 'Active',
+    'demo.settings.market.addons.statusBundled': 'Built-in (bundled with Architecture Scheme)',
+    'demo.settings.market.plugins.title': 'Official plugins',
+    'demo.settings.market.plugins.description':
+      'Official plugin catalog: built-in plugins can only be enabled/disabled (no fake uninstall); installed npm plugins can be updated or removed.',
+    'demo.settings.market.plugins.searchPlaceholder': 'Filter by plugin name, package, or tag…',
+    'demo.settings.market.plugins.refreshBtn': 'Refresh catalog',
+    'demo.settings.market.plugins.checkUpdatesBtn': 'Check updates',
+    'demo.settings.market.plugins.loading': 'Loading official plugin catalog…',
+    'demo.settings.market.plugins.loaded': '{count} catalog plugin(s) loaded.',
+    'demo.settings.market.plugins.loadedStale': 'Offline; showing cached plugin catalog ({count} plugin(s)).',
+    'demo.settings.market.plugins.empty':
+      'The official plugin catalog has no plugins yet; check the "Plugins" section for the current profile or refresh later.',
+    'demo.settings.market.plugins.emptyMatch': 'No plugins match the current filter.',
+    'demo.settings.market.plugins.offline':
+      'Unable to fetch the official plugin catalog (offline or network unavailable). Check your connection and click "Refresh catalog" to retry, or use the "External user plugins" card below to install/update by npm package name.',
+    'demo.settings.market.plugins.checking': 'Checking for plugin updates…',
+    'demo.settings.market.plugins.updatesFound': '{count} plugin update(s) available.',
+    'demo.settings.market.plugins.noUpdates': 'All installed npm plugins are up to date.',
+    'demo.settings.market.plugins.col.plugin': 'Plugin',
+    'demo.settings.market.plugins.col.description': 'Description',
+    'demo.settings.market.plugins.col.status': 'Status',
+    'demo.settings.market.plugins.col.actions': 'Actions',
+    'demo.settings.market.plugins.statusInstallable': 'Installable',
+    'demo.settings.market.plugins.statusUserDisabled': 'Installed (disabled)',
+    'demo.settings.market.plugins.statusBuiltinDisabled': 'Built-in (disabled)',
+    'demo.settings.market.external.description':
+      'Shares the same external-plugin endpoints as "Plugins": install by npm package name, then check for updates, update, or remove installed plugins.',
     'demo.settings.updates.title': 'Version & Updates',
     'demo.settings.updates.description':
       'Inspect the installed BiO version, check for desktop or suite updates, and install or restart when needed.',
@@ -1458,6 +1582,23 @@ function pluginCascadeFromList(entries, id) {
   return entries.filter((entry) => entry.id !== id && disabled.has(entry.id))
 }
 
+/** 列表/句子分隔符按当前 locale 选择，避免英文界面出现中文顿号与全角分号。 */
+function isEnglishLocale() {
+  return typeof getLocale === 'function' && String(getLocale()).toLowerCase().startsWith('en')
+}
+
+function listSeparator() {
+  return isEnglishLocale() ? ', ' : '、'
+}
+
+function sentenceSeparator() {
+  return isEnglishLocale() ? '; ' : '；'
+}
+
+function formatCascadeItem(item) {
+  return isEnglishLocale() ? `${item.name} (${item.id})` : `${item.name}（${item.id}）`
+}
+
 /** 从错误响应体或 HTTP 状态提取一行可读消息。 */
 function extractErrorMessage(payload, status) {
   if (typeof payload?.error?.message === 'string' && payload.error.message !== '') {
@@ -1727,6 +1868,1448 @@ async function postManagedPackageAction({
   return { ok: false }
 }
 
+/* ────────────────── 插件/套件管理的共享数据与操作 ──────────────────
+ *
+ * 插件管理、专业套件与插件市场是同一批后端接口的三个视图：
+ * `/api/plugins` 的已安装快照、`/api/plugins/catalog` 的官方目录、
+ * `/api/suites` 的套件状态与 `/api/suites/catalog` 的官方套件目录。
+ *
+ * 这些视图的加载、已安装状态推导、行渲染、确认 + SSE + 重启流程如果各写一份，
+ * 任何一条规则（例如 user-dropin 不能按 npm 更新、内置插件不能卸载）都会在
+ * 其中一处漏掉。因此把状态仓库、操作工厂与行渲染集中在这里，三个设置分区共用。
+ */
+
+/**
+ * 官方 Addon 包的内置目录兜底（线上 suites.json 只有 base 时仍能发现这些扩展）。
+ *
+ * 注意：这 4 个 Addon 目前已被内置的 arch-scheme 套件捆绑（`bio-suite-arch-scheme`
+ * 依赖它们，`profiles.ts` 把它们叠加到 `ARCH_SCHEME_BUNDLE` 上），不是可独立
+ * npm 安装的外部 Addon。市场把它们展示为“随建筑方案套件提供”的只读条目，
+ * 不提供安装/更新/卸载；远程目录同 id 条目覆盖元数据但仍按内置捆绑处理。
+ */
+export const OFFICIAL_BUNDLED_ADDON_ENTRIES = Object.freeze([
+  {
+    id: 'arch-scheme-sunlight',
+    packageName: '@building-in-one/bio-bundle-addon-sunlight',
+    name: '日照分析',
+    nameEn: 'Sunlight analysis',
+    description: '建筑方案 addon：太阳位置、「日照」Ribbon 页签、太阳轨迹球与实时阴影。',
+    descriptionEn:
+      'Arch scheme addon: sun position, Sunlight ribbon tab, sun path and real-time shadows.',
+    category: 'addon',
+    tags: ['arch-scheme', 'addon'],
+    official: true,
+    status: 'available',
+    kind: 'addon',
+    extends: 'arch-scheme',
+    installed: false,
+  },
+  {
+    id: 'arch-scheme-site',
+    packageName: '@building-in-one/bio-bundle-addon-site',
+    name: '场地规划',
+    nameEn: 'Site planning',
+    description: '建筑方案 addon：场地 Ribbon 页签、SiteContext 契约、红线绑定与控高包络。',
+    descriptionEn:
+      'Arch scheme addon: Site ribbon tab, SiteContext contract, red-line binding and height envelope.',
+    category: 'addon',
+    tags: ['arch-scheme', 'addon', 'site'],
+    official: true,
+    status: 'available',
+    kind: 'addon',
+    extends: 'arch-scheme',
+    installed: false,
+  },
+  {
+    id: 'arch-scheme-metrics',
+    packageName: '@building-in-one/bio-bundle-addon-metrics',
+    name: '经济技术指标',
+    nameEn: 'Economic & technical metrics',
+    description: '建筑方案 addon：「指标」Ribbon 页签与实时 KPI 看板、快照比选及导出。',
+    descriptionEn:
+      'Arch scheme addon: Metrics ribbon tab, live KPI dashboard, snapshots and export.',
+    category: 'addon',
+    tags: ['arch-scheme', 'addon', 'metrics'],
+    official: true,
+    status: 'available',
+    kind: 'addon',
+    extends: 'arch-scheme',
+    installed: false,
+  },
+  {
+    id: 'arch-scheme-arch-mass',
+    packageName: '@building-in-one/bio-bundle-addon-arch-mass',
+    name: '体块',
+    nameEn: 'Massing',
+    description: '建筑方案 addon：「体块」Ribbon 页签、体块语义、标高与轴网管理及派生楼板线。',
+    descriptionEn:
+      'Arch scheme addon: Massing ribbon tab, massing semantics, level/grid management and derived slab lines.',
+    category: 'addon',
+    tags: ['arch-scheme', 'addon', 'massing'],
+    official: true,
+    status: 'available',
+    kind: 'addon',
+    extends: 'arch-scheme',
+    installed: false,
+  },
+])
+
+const OFFICIAL_BUNDLED_ADDON_IDS = new Set(
+  OFFICIAL_BUNDLED_ADDON_ENTRIES.map((entry) => entry.id),
+)
+
+/** 内置 arch-scheme 捆绑的 Addon 不能按外部 npm Addon 安装/卸载。 */
+function isBundledOfficialAddon(item) {
+  return typeof item?.id === 'string' && OFFICIAL_BUNDLED_ADDON_IDS.has(item.id)
+}
+
+/** 远程目录同 id 条目覆盖内置兜底（目录是权威版本）。 */
+function mergeBuiltinOfficialAddons(entries) {
+  const byId = new Map(OFFICIAL_BUNDLED_ADDON_ENTRIES.map((entry) => [entry.id, entry]))
+  for (const entry of entries) byId.set(entry.id, entry)
+  return [...byId.values()]
+}
+
+async function readResponseJson(response) {
+  try {
+    return await response.json()
+  } catch {
+    return null
+  }
+}
+
+async function fetchPluginsState() {
+  try {
+    const response = await fetch('/api/plugins')
+    const payload = await readResponseJson(response)
+    if (!response.ok || payload?.ok !== true) {
+      return { ok: false, kind: 'http', status: response.status, payload }
+    }
+    return {
+      ok: true,
+      plugins: Array.isArray(payload.plugins) ? payload.plugins : [],
+      userPluginErrors: Array.isArray(payload.userPluginErrors)
+        ? payload.userPluginErrors
+        : [],
+      userPluginsDir:
+        typeof payload.userPluginsDir === 'string' ? payload.userPluginsDir.trim() : '',
+      warnings: Array.isArray(payload.warnings)
+        ? payload.warnings.filter((item) => typeof item === 'string' && item !== '')
+        : [],
+    }
+  } catch (error) {
+    return { ok: false, kind: 'network', error }
+  }
+}
+
+function pluginStateFailureText(result) {
+  if (result.kind === 'network') {
+    return t('demo.settings.plugins.network', { message: messageOf(result.error) })
+  }
+  if (result.status === 503) return t('demo.settings.plugins.unavailable')
+  return t('demo.settings.plugins.failed', {
+    message: extractErrorMessage(result.payload, result.status),
+  })
+}
+
+async function fetchSuitesState() {
+  try {
+    const [suitesRes, profileRes] = await Promise.all([
+      fetch('/api/suites'),
+      fetch('/api/profile').catch(() => null),
+    ])
+    const data = await readResponseJson(suitesRes)
+    if (!suitesRes.ok || data?.ok === false) {
+      return { ok: false, kind: 'http', status: suitesRes.status, payload: data }
+    }
+    let profileLoaded = false
+    let activeProfileId = null
+    if (profileRes && profileRes.ok) {
+      const profileData = await readResponseJson(profileRes)
+      profileLoaded = true
+      activeProfileId = profileData?.profile?.id ?? null
+    }
+    return {
+      ok: true,
+      suitesDir: typeof data.suitesDir === 'string' ? data.suitesDir : '',
+      builtInProfiles: Array.isArray(data.builtInProfiles) ? data.builtInProfiles : [],
+      installedSuites: Array.isArray(data.installedSuites) ? data.installedSuites : [],
+      availableProfiles: Array.isArray(data.availableProfiles) ? data.availableProfiles : [],
+      errors: Array.isArray(data.errors) ? data.errors : [],
+      warnings: Array.isArray(data.warnings) ? data.warnings : [],
+      profileLoaded,
+      activeProfileId,
+    }
+  } catch (error) {
+    return { ok: false, kind: 'network', error }
+  }
+}
+
+function suitesStateFailureText(result) {
+  if (result.kind === 'network') {
+    return t('demo.settings.plugins.network', { message: messageOf(result.error) })
+  }
+  return t('demo.settings.plugins.failed', {
+    message: extractErrorMessage(result.payload, result.status),
+  })
+}
+
+async function fetchCatalogJson(url) {
+  try {
+    const response = await fetch(url)
+    const payload = await readResponseJson(response)
+    return { response, payload }
+  } catch (error) {
+    return { error }
+  }
+}
+
+async function fetchPluginsCatalog(forceRefresh = false) {
+  const result = await fetchCatalogJson(
+    forceRefresh ? '/api/plugins/catalog?refresh=1' : '/api/plugins/catalog',
+  )
+  if ('error' in result) return { ok: false, kind: 'network', error: result.error }
+  const { response, payload } = result
+  if (!response.ok || payload?.ok === false) {
+    return { ok: false, kind: 'http', status: response.status, payload }
+  }
+  return {
+    ok: true,
+    plugins: Array.isArray(payload?.plugins) ? payload.plugins : [],
+    cached: payload?.cached === true,
+    stale: payload?.stale === true,
+    offline: payload?.offline === true,
+  }
+}
+
+async function fetchSuitesCatalog(forceRefresh = false, { includeBuiltinAddons = false } = {}) {
+  const result = await fetchCatalogJson(
+    forceRefresh ? '/api/suites/catalog?refresh=1' : '/api/suites/catalog',
+  )
+  if ('error' in result) return { ok: false, kind: 'network', error: result.error }
+  const { response, payload } = result
+  if (!response.ok || payload?.ok === false) {
+    return { ok: false, kind: 'http', status: response.status, payload }
+  }
+  const suites = Array.isArray(payload?.suites) ? payload.suites : []
+  return {
+    ok: true,
+    suites: includeBuiltinAddons ? mergeBuiltinOfficialAddons(suites) : suites,
+    cached: payload?.cached === true,
+    stale: payload?.stale === true,
+    offline: payload?.offline === true,
+  }
+}
+
+/**
+ * 目录失败的统一文案。
+ *
+ * `offlineText` 由调用方给出：不同分区的布局不同（外部插件输入框所在位置
+ * 不一样），服务端 `payload.message` 里写死的"上方/下方输入包名"只能在
+ * 服务端假设的布局里成立；市场使用自己的中英 i18n 指向真实控件。
+ */
+function catalogFailureText(result, offlineText = undefined) {
+  if (result.kind === 'network') {
+    return {
+      text: t('demo.settings.plugins.network', { message: messageOf(result.error) }),
+      tone: 'error',
+    }
+  }
+  const payload = result.payload
+  const offline = payload?.offline === true
+  if (offline && typeof offlineText === 'string' && offlineText !== '') {
+    return { text: offlineText, tone: 'warn' }
+  }
+  const message =
+    typeof payload?.message === 'string' && payload.message !== ''
+      ? payload.message
+      : t('demo.settings.plugins.failed', {
+          message: extractErrorMessage(payload, result.status),
+        })
+  return { text: message, tone: offline ? 'warn' : 'error' }
+}
+
+async function postManagedCheckUpdates(url) {
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+    const payload = await response.json().catch(() => null)
+    if (!response.ok || payload?.ok === false) {
+      return { ok: false, kind: 'http', status: response.status, payload }
+    }
+    const updates = Array.isArray(payload?.updates)
+      ? payload.updates
+      : Array.isArray(payload?.plugins)
+        ? payload.plugins
+        : Array.isArray(payload?.results)
+          ? payload.results
+          : []
+    return {
+      ok: true,
+      updates,
+      errors: Array.isArray(payload?.errors) ? payload.errors : undefined,
+    }
+  } catch (error) {
+    return { ok: false, kind: 'network', error }
+  }
+}
+
+function checkUpdatesFailureText(result) {
+  if (result.kind === 'network') {
+    return t('demo.settings.plugins.network', { message: messageOf(result.error) })
+  }
+  return t('demo.settings.plugins.failed', {
+    message: extractErrorMessage(result.payload, result.status),
+  })
+}
+
+function findCatalogUpdate(item, updates) {
+  for (const candidate of updates) {
+    if (item.id && candidate.id && candidate.id === item.id) return candidate
+    if (
+      item.packageName &&
+      candidate.packageName &&
+      candidate.packageName === item.packageName
+    ) {
+      return candidate
+    }
+    if (item.id && candidate.packageName && candidate.packageName === item.id) return candidate
+  }
+  return null
+}
+
+function hasAvailableCatalogUpdate(updateInfo) {
+  return (
+    updateInfo?.hasUpdate === true &&
+    typeof updateInfo.latestVersion === 'string' &&
+    updateInfo.latestVersion !== ''
+  )
+}
+
+const MANAGED_UPDATE_ACTION_KEYS = new Set(['id', 'packageName', 'target'])
+
+function forgetCatalogUpdates(updates, item) {
+  const keys = new Set()
+  for (const key of MANAGED_UPDATE_ACTION_KEYS) {
+    if (typeof item[key] === 'string' && item[key] !== '') keys.add(item[key])
+  }
+  return updates.filter(
+    (candidate) =>
+      !(
+        (typeof candidate.id === 'string' && keys.has(candidate.id)) ||
+        (typeof candidate.packageName === 'string' && keys.has(candidate.packageName))
+      ),
+  )
+}
+
+/** 外部用户插件的行模型（插件管理外部卡片与市场外部卡片共用）。 */
+function buildUserPluginRows(entries, userPluginErrors, checkedUpdates) {
+  const rows = []
+  const matchedUpdates = new Set()
+  for (const entry of entries) {
+    if (entry.source !== 'user') continue
+    const updateInfo = findCatalogUpdate(entry, checkedUpdates)
+    if (updateInfo !== null) matchedUpdates.add(updateInfo)
+    const pluginSource = entry.pluginSource ?? updateInfo?.source ?? null
+    rows.push({
+      key: entry.id,
+      target: entry.id || entry.packageName,
+      name: entry.name || entry.id,
+      id: entry.id,
+      packageName: entry.packageName ?? updateInfo?.packageName ?? null,
+      version: entry.version ?? updateInfo?.currentVersion ?? null,
+      enabled: entry.enabled !== false,
+      pluginSource,
+      updateInfo,
+      isError: false,
+      errorReason: null,
+      canUpdate: pluginSource !== 'user-dropin',
+    })
+  }
+  for (const err of userPluginErrors) {
+    const fallbackName = err.id || basenameOf(err.location)
+    const updateInfo = findCatalogUpdate({ id: err.id, packageName: err.packageName }, checkedUpdates)
+    if (updateInfo !== null) matchedUpdates.add(updateInfo)
+    rows.push({
+      key: err.id || fallbackName,
+      target: err.id || err.packageName || fallbackName,
+      name: fallbackName,
+      id: err.id ?? null,
+      packageName: err.packageName ?? null,
+      version: updateInfo?.currentVersion ?? null,
+      enabled: false,
+      pluginSource: null,
+      updateInfo,
+      isError: true,
+      errorReason:
+        err.reason ?? err.message ?? t('demo.settings.plugins.ext.statusError'),
+      canUpdate: false,
+    })
+  }
+  for (const updateInfo of checkedUpdates) {
+    if (matchedUpdates.has(updateInfo)) continue
+    const key = updateInfo.id || updateInfo.packageName || updateInfo.name || 'unknown'
+    const pluginSource = updateInfo.source ?? null
+    rows.push({
+      key,
+      target: updateInfo.id || updateInfo.packageName || key,
+      name: updateInfo.name || updateInfo.id || updateInfo.packageName || key,
+      id: updateInfo.id ?? null,
+      packageName: updateInfo.packageName ?? null,
+      version: updateInfo.currentVersion ?? null,
+      enabled: true,
+      pluginSource,
+      updateInfo,
+      isError: false,
+      errorReason: null,
+      canUpdate: pluginSource !== 'user-dropin',
+    })
+  }
+  return rows
+}
+
+/**
+ * 渲染外部用户插件行。
+ *
+ * 插件管理的「外部用户插件」卡片与市场的「外部用户插件」卡片共用同一行契约
+ * （状态优先级、user-dropin 不可更新、卸载确认）。调用方只负责表头和空态。
+ */
+function renderUserPluginRows({
+  doc,
+  tbody,
+  rows,
+  isBusy,
+  Button,
+  StatusChip,
+  Toolbar,
+  onUpdate,
+  onRemove,
+}) {
+  const handles = []
+  const buttons = []
+  for (const item of rows) {
+    const row = doc.createElement('tr')
+    row.dataset.pluginId = item.key
+
+    const pluginCell = doc.createElement('td')
+    pluginCell.textContent = item.name
+    if (item.id || item.packageName) {
+      const meta = doc.createElement('div')
+      meta.className = 'bio-muted'
+      const code = doc.createElement('code')
+      code.className = 'bio-code'
+      code.textContent = item.id ?? item.packageName
+      meta.append(code)
+      if (item.packageName && item.id && item.packageName !== item.id) {
+        const pkgSpan = doc.createElement('span')
+        pkgSpan.textContent = ` · ${item.packageName}`
+        meta.append(pkgSpan)
+      }
+      pluginCell.append(meta)
+    }
+
+    const versionCell = doc.createElement('td')
+    versionCell.textContent = item.version
+      ? `v${String(item.version).replace(/^v/, '')}`
+      : item.pluginSource === 'user-dropin'
+        ? t('demo.settings.plugins.ext.localDropin')
+        : t('demo.settings.plugins.none')
+    const hasAvailableUpdate = hasAvailableCatalogUpdate(item.updateInfo)
+    if (hasAvailableUpdate) {
+      const badge = doc.createElement('div')
+      badge.className = 'bio-muted'
+      badge.textContent = t('demo.settings.plugins.ext.updateAvailable', {
+        latest: String(item.updateInfo.latestVersion).replace(/^v/, ''),
+      })
+      versionCell.append(badge)
+    }
+
+    const stateCell = doc.createElement('td')
+    let chipProps
+    if (item.isError) {
+      chipProps = { text: t('demo.settings.plugins.ext.statusError'), tone: 'error' }
+    } else if (item.updateInfo?.error) {
+      chipProps = {
+        text: String(item.updateInfo.error),
+        tone: 'error',
+        title: String(item.updateInfo.error),
+      }
+    } else if (!item.enabled) {
+      chipProps = { text: t('demo.settings.plugins.ext.statusDisabled'), tone: 'muted' }
+    } else if (hasAvailableUpdate) {
+      chipProps = {
+        text: t('demo.settings.plugins.ext.updateAvailable', {
+          latest: String(item.updateInfo.latestVersion).replace(/^v/, ''),
+        }),
+        tone: 'info',
+      }
+    } else if (
+      item.pluginSource !== 'user-dropin' &&
+      item.updateInfo &&
+      item.updateInfo.hasUpdate === false
+    ) {
+      chipProps = { text: t('demo.settings.plugins.ext.upToDate'), tone: 'ok' }
+    } else {
+      chipProps = { text: t('demo.settings.plugins.ext.statusOk'), tone: 'ok' }
+    }
+    const stateChip = StatusChip(chipProps)
+    handles.push(stateChip)
+    stateCell.append(stateChip.element)
+    if (item.errorReason) {
+      const detail = doc.createElement('div')
+      detail.className = 'bio-muted'
+      detail.textContent = item.errorReason
+      stateCell.append(detail)
+    }
+
+    const actionCell = doc.createElement('td')
+    const updateLocked = !item.canUpdate
+    const updateRowBtn = Button({
+      label: t('demo.settings.plugins.ext.updateRowBtn'),
+      variant: 'secondary',
+      size: 'sm',
+      disabled: isBusy() || updateLocked,
+      onClick: () => {
+        onUpdate?.(item)
+      },
+    })
+    updateRowBtn.element.dataset.action = 'update-user-plugin'
+    updateRowBtn.element.dataset.pluginId = item.key
+
+    const removeRowBtn = Button({
+      label: t('demo.settings.plugins.ext.removeRowBtn'),
+      variant: 'danger',
+      size: 'sm',
+      disabled: isBusy(),
+      onClick: () => {
+        onRemove?.(item)
+      },
+    })
+    removeRowBtn.element.dataset.action = 'remove-user-plugin'
+    removeRowBtn.element.dataset.pluginId = item.key
+
+    const rowToolbar = Toolbar({ children: [updateRowBtn.element, removeRowBtn.element] })
+    handles.push(updateRowBtn, removeRowBtn, rowToolbar)
+    buttons.push(
+      { handle: updateRowBtn, locked: updateLocked },
+      { handle: removeRowBtn, locked: false },
+    )
+    actionCell.append(rowToolbar.element)
+
+    row.append(pluginCell, versionCell, stateCell, actionCell)
+    tbody.append(row)
+  }
+  return { handles, buttons }
+}
+
+/** 单个插件目录条目的已安装快照（插件管理与市场共用）。 */
+function pluginCatalogInstalledSnapshot(item, entries, stateLoaded) {
+  const local = entries.find((entry) => entry.id === item.id) ?? null
+  const canUpdateFor = (source, pluginSource, packageName) =>
+    source === 'user' &&
+    pluginSource !== 'user-dropin' &&
+    typeof packageName === 'string' &&
+    packageName !== ''
+  if (stateLoaded) {
+    if (local === null) return null
+    const source = local.source === 'user' ? 'user' : 'builtin'
+    const pluginSource =
+      local.pluginSource ?? (source === 'user' ? item.installedSource ?? null : null)
+    // 已安装用户插件的包名必须来自本地扫描结果：没有 packageName 说明它是
+    // 解包/本地目录安装，/api/plugins/update 会拒绝，不能拿目录条目的包名假装可更新。
+    const packageName = source === 'user' ? local.packageName ?? null : null
+    return {
+      local,
+      source,
+      version: local.version ?? null,
+      enabled: local.enabled !== false,
+      pluginSource,
+      packageName,
+      canUpdate: canUpdateFor(source, pluginSource, packageName),
+    }
+  }
+  if (item.installed === true) {
+    const source = item.installedSource === 'builtin' ? 'builtin' : 'user'
+    const pluginSource = item.installedSource ?? null
+    const packageName = source === 'user' ? item.packageName ?? null : null
+    return {
+      local: null,
+      source,
+      version: item.installedVersion ?? null,
+      enabled: item.enabled !== false,
+      pluginSource,
+      packageName,
+      canUpdate: canUpdateFor(source, pluginSource, packageName),
+    }
+  }
+  return null
+}
+
+/** 插件状态仓库：当前 profile 清单 + 插件目录 + 更新检查结果。 */
+function createPluginsStore() {
+  let entries = []
+  let userPluginErrors = []
+  let userPluginsDir = ''
+  let warnings = []
+  let stateLoaded = false
+  let catalogEntries = []
+  let catalogLoaded = false
+  let checkedUpdates = []
+  return {
+    get entries() {
+      return entries
+    },
+    get userPluginErrors() {
+      return userPluginErrors
+    },
+    set userPluginErrors(next) {
+      userPluginErrors = next
+    },
+    get userPluginsDir() {
+      return userPluginsDir
+    },
+    get warnings() {
+      return warnings
+    },
+    get stateLoaded() {
+      return stateLoaded
+    },
+    get catalogEntries() {
+      return catalogEntries
+    },
+    get catalogLoaded() {
+      return catalogLoaded
+    },
+    get checkedUpdates() {
+      return checkedUpdates
+    },
+    async loadState() {
+      const result = await fetchPluginsState()
+      if (!result.ok) return result
+      entries = result.plugins
+      userPluginErrors = result.userPluginErrors
+      userPluginsDir = result.userPluginsDir
+      warnings = result.warnings
+      stateLoaded = true
+      return result
+    },
+    async loadCatalog(forceRefresh = false) {
+      const result = await fetchPluginsCatalog(forceRefresh)
+      if (!result.ok) return result
+      catalogEntries = result.plugins
+      catalogLoaded = true
+      return result
+    },
+    async checkUpdates() {
+      const result = await postManagedCheckUpdates('/api/plugins/check-updates')
+      if (!result.ok) return result
+      checkedUpdates = result.updates
+      if (Array.isArray(result.errors)) userPluginErrors = result.errors
+      return result
+    },
+    applyUpdates(updates, errors = undefined) {
+      checkedUpdates = updates
+      if (Array.isArray(errors)) userPluginErrors = errors
+    },
+    findUpdateFor(item) {
+      return findCatalogUpdate(item, checkedUpdates)
+    },
+    forgetUpdates(item) {
+      checkedUpdates = forgetCatalogUpdates(checkedUpdates, item)
+    },
+    clearUpdates() {
+      checkedUpdates = []
+    },
+    installedSnapshot(item) {
+      return pluginCatalogInstalledSnapshot(item, entries, stateLoaded)
+    },
+    userRows() {
+      return buildUserPluginRows(entries, userPluginErrors, checkedUpdates)
+    },
+  }
+}
+
+async function refreshPluginsData(store, { forceCatalog = false, stateOnly = false } = {}) {
+  const statePromise = store.loadState()
+  const catalogPromise = stateOnly ? Promise.resolve(null) : store.loadCatalog(forceCatalog)
+  const [stateResult, catalogResult] = await Promise.all([statePromise, catalogPromise])
+  return { stateResult, catalogResult }
+}
+
+/** 专业套件状态仓库：已安装套件/工作台/官方目录与更新检查结果。 */
+function createSuitesStore() {
+  let suitesDir = ''
+  let builtInProfiles = []
+  let installedSuites = []
+  let availableProfiles = []
+  let suiteErrors = []
+  let activeProfileId = null
+  let stateLoaded = false
+  let catalogEntries = []
+  let catalogLoaded = false
+  let checkedUpdates = []
+  return {
+    get suitesDir() {
+      return suitesDir
+    },
+    get builtInProfiles() {
+      return builtInProfiles
+    },
+    get installedSuites() {
+      return installedSuites
+    },
+    get availableProfiles() {
+      return availableProfiles
+    },
+    get suiteErrors() {
+      return suiteErrors
+    },
+    set suiteErrors(next) {
+      suiteErrors = next
+    },
+    get activeProfileId() {
+      return activeProfileId
+    },
+    get stateLoaded() {
+      return stateLoaded
+    },
+    get catalogEntries() {
+      return catalogEntries
+    },
+    get catalogLoaded() {
+      return catalogLoaded
+    },
+    get checkedUpdates() {
+      return checkedUpdates
+    },
+    async loadState() {
+      const result = await fetchSuitesState()
+      if (!result.ok) return result
+      suitesDir = result.suitesDir
+      builtInProfiles = result.builtInProfiles
+      installedSuites = result.installedSuites
+      availableProfiles = result.availableProfiles
+      suiteErrors = result.errors
+      if (result.profileLoaded) activeProfileId = result.activeProfileId
+      stateLoaded = true
+      return result
+    },
+    async loadCatalog(forceRefresh = false, options = {}) {
+      const result = await fetchSuitesCatalog(forceRefresh, options)
+      if (!result.ok) return result
+      catalogEntries = result.suites
+      catalogLoaded = true
+      return result
+    },
+    async checkUpdates() {
+      const result = await postManagedCheckUpdates('/api/suites/check-updates')
+      if (!result.ok) return result
+      checkedUpdates = result.updates
+      if (Array.isArray(result.errors)) suiteErrors = result.errors
+      return result
+    },
+    applyUpdates(updates, errors = undefined) {
+      checkedUpdates = updates
+      if (Array.isArray(errors)) suiteErrors = errors
+    },
+    findUpdateFor(item) {
+      return findCatalogUpdate(item, checkedUpdates)
+    },
+    forgetUpdates(item) {
+      checkedUpdates = forgetCatalogUpdates(checkedUpdates, item)
+    },
+    clearUpdates() {
+      checkedUpdates = []
+    },
+    baseInfo(target) {
+      const catalogEntry =
+        catalogEntries.find(
+          (candidate) => candidate.id === target && candidate.kind === 'base',
+        ) ?? null
+      const installedFromState =
+        installedSuites.some((suite) => suite.id === target) ||
+        availableProfiles.some((profile) => profile.id === target) ||
+        builtInProfiles.some((profile) => profile.id === target && profile.installed === true)
+      const installed = stateLoaded
+        ? installedFromState
+        : catalogEntry?.installed === true || installedFromState
+      const mapped = OFFICIAL_SUITE_PACKAGE_BY_ID[target]
+      const packageName =
+        catalogEntry?.packageName ?? (typeof mapped === 'string' ? mapped : null)
+      return {
+        catalogEntry,
+        installed,
+        packageName,
+        name: catalogEntry ? localizedCatalogName(catalogEntry) : target,
+        comingSoon: catalogEntry?.status === 'coming-soon',
+      }
+    },
+    catalogSnapshot(item) {
+      const record = installedSuites.find((suite) => suite.id === item.id) ?? null
+      let installed
+      if (stateLoaded) {
+        installed =
+          record !== null ||
+          (item.kind !== 'addon' &&
+            (availableProfiles.some((profile) => profile.id === item.id) ||
+              builtInProfiles.some(
+                (profile) => profile.id === item.id && profile.installed === true,
+              )))
+      } else {
+        installed = item.installed === true
+      }
+      return {
+        installed,
+        active: item.active === true || activeProfileId === item.id,
+        version: record?.version ?? item.installedVersion ?? null,
+        source: record?.source ?? item.installedSource ?? null,
+        packageName: record?.packageName ?? item.packageName ?? null,
+        updateInfo: findCatalogUpdate(item, checkedUpdates),
+        base: item.kind === 'addon' ? this.baseInfo(item.extends ?? '') : null,
+      }
+    },
+  }
+}
+
+function localizedCatalogName(item) {
+  return typeof getLocale === 'function' &&
+    String(getLocale()).toLowerCase().startsWith('en') &&
+    typeof item?.nameEn === 'string' &&
+    item.nameEn !== ''
+    ? item.nameEn
+    : (item?.name ?? '')
+}
+
+async function refreshSuitesData(
+  store,
+  { forceCatalog = false, stateOnly = false, includeBuiltinAddons = false } = {},
+) {
+  const statePromise = store.loadState()
+  const catalogPromise = stateOnly
+    ? Promise.resolve(null)
+    : store.loadCatalog(forceCatalog, { includeBuiltinAddons })
+  const [stateResult, catalogResult] = await Promise.all([statePromise, catalogPromise])
+  return { stateResult, catalogResult }
+}
+
+/**
+ * 插件目录行渲染（「发现插件」与市场「官方插件」共用）。
+ *
+ * 两个视图的差别只有列数、可执行操作和空态文案；已安装来源/版本/更新标记
+ * 的推导必须共用，否则 user-dropin 等限制只会在其中一个页面生效。
+ */
+function renderPluginCatalogRows({
+  doc,
+  tbody,
+  catalogEntries,
+  stateEntries,
+  stateLoaded,
+  checkedUpdates,
+  query,
+  isBusy,
+  Button,
+  StatusChip,
+  Toolbar,
+  mode,
+  rowDatasetKey,
+  emptyText,
+  emptyMatchText,
+  onInstall,
+  onUpdate,
+  onRemove,
+  onToggle,
+}) {
+  const handles = []
+  const buttons = []
+  const english =
+    typeof getLocale === 'function' && String(getLocale()).toLowerCase().startsWith('en')
+  const trimmedQuery = query.trim().toLowerCase()
+  const filtered = catalogEntries.filter((item) => {
+    if (trimmedQuery === '') return true
+    const haystack = [
+      item.id,
+      item.packageName,
+      item.name,
+      item.nameEn ?? '',
+      item.description,
+      item.descriptionEn ?? '',
+      item.category ?? '',
+      ...(Array.isArray(item.tags) ? item.tags : []),
+    ]
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(trimmedQuery)
+  })
+  if (filtered.length === 0) {
+    const row = doc.createElement('tr')
+    const cell = doc.createElement('td')
+    cell.colSpan = mode === 'market' ? 4 : 3
+    cell.textContent = catalogEntries.length === 0 ? emptyText : emptyMatchText
+    row.append(cell)
+    tbody.append(row)
+    return { handles, buttons }
+  }
+
+  for (const item of filtered) {
+    const row = doc.createElement('tr')
+    row.dataset[rowDatasetKey] = item.id
+    const installed = pluginCatalogInstalledSnapshot(item, stateEntries, stateLoaded)
+    const updateInfo = findCatalogUpdate(item, checkedUpdates)
+    const hasUpdate = hasAvailableCatalogUpdate(updateInfo)
+
+    const nameCell = doc.createElement('td')
+    const titleLine = doc.createElement('div')
+    titleLine.textContent = english && item.nameEn ? item.nameEn : item.name
+    const metaLine = doc.createElement('div')
+    metaLine.className = 'bio-muted'
+    const metaParts = [item.packageName]
+    if (item.official === true) {
+      metaParts.push(t('demo.settings.plugins.catalog.official'))
+    }
+    if (mode === 'market' && installed?.version) {
+      metaParts.push(`v${String(installed.version).replace(/^v/, '')}`)
+    }
+    metaLine.textContent = metaParts.filter(Boolean).join(' · ')
+    nameCell.append(titleLine, metaLine)
+
+    const descCell = doc.createElement('td')
+    descCell.textContent =
+      english && item.descriptionEn ? item.descriptionEn : item.description
+
+    if (mode === 'discover') {
+      const actionCell = doc.createElement('td')
+      if (installed !== null) {
+        const chip = StatusChip({
+          text:
+            installed.source === 'builtin'
+              ? t('demo.settings.plugins.catalog.installedBuiltin')
+              : t('demo.settings.plugins.catalog.installedUser'),
+          tone: 'ok',
+        })
+        handles.push(chip)
+        actionCell.append(chip.element)
+      } else if (item.status === 'coming-soon') {
+        const chip = StatusChip({
+          text: t('demo.settings.plugins.catalog.comingSoon'),
+          tone: 'muted',
+        })
+        handles.push(chip)
+        actionCell.append(chip.element)
+      } else {
+        const btn = Button({
+          label: t('demo.settings.plugins.catalog.installBtn'),
+          variant: 'primary',
+          size: 'sm',
+          disabled: isBusy(),
+          onClick: () => {
+            onInstall?.(item.packageName)
+          },
+        })
+        btn.element.dataset.action = 'install-catalog-plugin'
+        btn.element.dataset.packageName = item.packageName
+        handles.push(btn)
+        buttons.push({ handle: btn, locked: false })
+        actionCell.append(btn.element)
+      }
+      row.append(nameCell, descCell, actionCell)
+      tbody.append(row)
+      continue
+    }
+
+    const statusCell = doc.createElement('td')
+    let chipText
+    let chipTone
+    if (installed !== null) {
+      if (installed.source === 'builtin') {
+        chipText = installed.enabled
+          ? t('demo.settings.plugins.catalog.installedBuiltin')
+          : t('demo.settings.market.plugins.statusBuiltinDisabled')
+        chipTone = installed.enabled ? 'ok' : 'muted'
+      } else {
+        chipText = installed.enabled
+          ? t('demo.settings.plugins.catalog.installedUser')
+          : t('demo.settings.market.plugins.statusUserDisabled')
+        chipTone = installed.enabled ? 'ok' : 'muted'
+      }
+    } else if (item.status === 'coming-soon') {
+      chipText = t('demo.settings.plugins.catalog.comingSoon')
+      chipTone = 'muted'
+    } else {
+      chipText = t('demo.settings.market.plugins.statusInstallable')
+      chipTone = 'info'
+    }
+    const stateChip = StatusChip({ text: chipText, tone: chipTone })
+    handles.push(stateChip)
+    statusCell.append(stateChip.element)
+    if (hasUpdate) {
+      const updateChip = StatusChip({
+        text: t('demo.settings.plugins.ext.updateAvailable', {
+          latest: String(updateInfo.latestVersion).replace(/^v/, ''),
+        }),
+        tone: 'info',
+      })
+      handles.push(updateChip)
+      statusCell.append(updateChip.element)
+    }
+
+    const actionCell = doc.createElement('td')
+    const barChildren = []
+    const pushButton = (label, variant, action, attrs, onClick, locked = false) => {
+      const btn = Button({
+        label,
+        variant,
+        size: 'sm',
+        disabled: isBusy() || locked,
+        onClick,
+      })
+      btn.element.dataset.action = action
+      for (const [key, value] of Object.entries(attrs)) {
+        if (value !== null && value !== undefined) btn.element.dataset[key] = value
+      }
+      handles.push(btn)
+      buttons.push({ handle: btn, locked })
+      barChildren.push(btn.element)
+    }
+    if (installed !== null) {
+      if (installed.source === 'builtin') {
+        const local = installed.local ?? { id: item.id, name: item.name, requires: [] }
+        pushButton(
+          installed.enabled
+            ? t('demo.settings.plugins.disable')
+            : t('demo.settings.plugins.enable'),
+          'secondary',
+          'toggle-plugin',
+          {
+            pluginId: local.id,
+            nextEnabled: installed.enabled ? 'false' : 'true',
+          },
+          () => {
+            onToggle?.({ item, snapshot: installed, local })
+          },
+        )
+      } else {
+        const localId = installed.local?.id ?? item.id
+        if (installed.canUpdate) {
+          pushButton(
+            t('demo.settings.plugins.ext.updateRowBtn'),
+            'secondary',
+            'update-plugin',
+            { pluginId: localId },
+            () => {
+              onUpdate?.({ item, snapshot: installed, localId })
+            },
+          )
+        }
+        pushButton(
+          t('demo.settings.plugins.ext.removeRowBtn'),
+          'danger',
+          'remove-plugin',
+          { pluginId: localId },
+          () => {
+            onRemove?.({ item, snapshot: installed, localId })
+          },
+        )
+      }
+    } else if (item.status !== 'coming-soon') {
+      pushButton(
+        t('demo.settings.plugins.catalog.installBtn'),
+        'primary',
+        'install-plugin',
+        { packageName: item.packageName },
+        () => {
+          onInstall?.(item.packageName)
+        },
+      )
+    }
+    if (barChildren.length > 0) {
+      const bar = Toolbar({ children: barChildren })
+      handles.push(bar)
+      actionCell.append(bar.element)
+    } else {
+      actionCell.textContent = t('demo.settings.plugins.none')
+    }
+    row.append(nameCell, descCell, statusCell, actionCell)
+    tbody.append(row)
+  }
+  return { handles, buttons }
+}
+
+/**
+ * 包管理操作工厂：安装/更新/卸载/检查更新/切换启停/重启的共同序列。
+ *
+ * 三个分区只在界面文案与状态条目标上不同；确认、SSE、409 重放、restartRequired
+ * 与刷新时机必须同源，避免某处忘记过滤已处理更新或忘记显示重启按钮。
+ */
+function createManagedPackageActions({ isDisposed, isBusy, setBusy, confirmFn }) {
+  const confirmWith = async (options, setStatus) => {
+    if (typeof confirmFn !== 'function') {
+      setStatus(t('demo.settings.plugins.no-confirm'), 'error')
+      return false
+    }
+    return confirmFn(options)
+  }
+  const post = (options) =>
+    postManagedPackageAction({
+      ...options,
+      isDisposed,
+      confirmFn,
+    })
+  const install = async ({
+    url,
+    target,
+    emptyText,
+    setStatus,
+    startText,
+    successText,
+    restartText,
+    onRestartRequired,
+    onSuccess,
+    refreshState,
+  }) => {
+    if (isDisposed() || isBusy()) return
+    const trimmed = String(target ?? '').trim()
+    if (trimmed === '') {
+      setStatus(emptyText, 'warn')
+      return
+    }
+    setBusy(true)
+    setStatus(startText, 'muted')
+    let shouldRefresh = false
+    try {
+      const outcome = await post({
+        url,
+        body: { target: trimmed },
+        successText,
+        restartText,
+        setStatus,
+        onRestartRequired,
+      })
+      if (isDisposed()) return
+      if (outcome.ok) {
+        onSuccess?.(outcome)
+        shouldRefresh = outcome.reload !== true
+      }
+    } catch (error) {
+      if (!isDisposed()) {
+        setStatus(
+          t('demo.settings.plugins.network', { message: messageOf(error) }),
+          'error',
+        )
+      }
+    } finally {
+      if (!isDisposed()) setBusy(false)
+    }
+    if (shouldRefresh && !isDisposed()) await refreshState()
+  }
+  const checkUpdates = async ({ url, setStatus, startText, onResult }) => {
+    if (isDisposed() || isBusy()) return null
+    setBusy(true)
+    setStatus(startText, 'muted')
+    try {
+      const result = await postManagedCheckUpdates(url)
+      if (isDisposed()) return null
+      if (!result.ok) {
+        setStatus(checkUpdatesFailureText(result), 'error')
+        return null
+      }
+      onResult?.(result.updates, result)
+      return result
+    } finally {
+      if (!isDisposed()) setBusy(false)
+    }
+  }
+  const mutateConfirmed = async ({
+    requireConfirm = true,
+    confirm,
+    url,
+    body,
+    setStatus,
+    startText,
+    successText,
+    restartText,
+    onRestartRequired,
+    onSuccess,
+    refreshState,
+  }) => {
+    if (isDisposed() || isBusy()) return
+    if (requireConfirm) {
+      const confirmed = await confirmWith(confirm, setStatus)
+      if (!confirmed || isDisposed()) return
+    }
+    setBusy(true)
+    setStatus(startText, 'muted')
+    let shouldRefresh = false
+    try {
+      const outcome = await post({
+        url,
+        body,
+        successText,
+        restartText,
+        setStatus,
+        onRestartRequired,
+      })
+      if (isDisposed()) return
+      if (outcome.ok) {
+        onSuccess?.(outcome)
+        shouldRefresh = outcome.reload !== true
+      }
+    } catch (error) {
+      if (!isDisposed()) {
+        setStatus(
+          t('demo.settings.plugins.network', { message: messageOf(error) }),
+          'error',
+        )
+      }
+    } finally {
+      if (!isDisposed()) setBusy(false)
+    }
+    if (shouldRefresh && !isDisposed()) await refreshState()
+  }
+  const updateAll = async ({
+    url,
+    confirmTitle,
+    confirmMessage,
+    confirmOk,
+    confirmCancel,
+    setStatus,
+    startText,
+    successText,
+    restartText,
+    onRestartRequired,
+    onSuccess,
+    refreshState,
+  }) =>
+    mutateConfirmed({
+      confirm: {
+        title: confirmTitle,
+        message: confirmMessage,
+        confirmLabel: confirmOk,
+        cancelLabel: confirmCancel,
+      },
+      url,
+      body: { confirm: true },
+      setStatus,
+      startText,
+      successText,
+      restartText,
+      onRestartRequired,
+      onSuccess,
+      refreshState,
+    })
+  const updateOne = async ({
+    url,
+    id,
+    name,
+    confirmTitle,
+    confirmMessage,
+    confirmOk,
+    confirmCancel,
+    setStatus,
+    startText,
+    successText,
+    restartText,
+    onRestartRequired,
+    onSuccess,
+    refreshState,
+  }) =>
+    mutateConfirmed({
+      confirm: {
+        title: confirmTitle,
+        message: confirmMessage,
+        confirmLabel: confirmOk,
+        cancelLabel: confirmCancel,
+      },
+      url,
+      body: { id, confirm: true },
+      setStatus,
+      startText,
+      successText,
+      restartText,
+      onRestartRequired,
+      onSuccess,
+      refreshState,
+    })
+  const removeOne = async ({
+    url,
+    id,
+    name,
+    confirmTitle,
+    confirmMessage,
+    confirmOk,
+    confirmCancel,
+    setStatus,
+    startText,
+    successText,
+    restartText,
+    onRestartRequired,
+    onSuccess,
+    refreshState,
+  }) =>
+    mutateConfirmed({
+      confirm: {
+        title: confirmTitle,
+        message: confirmMessage,
+        confirmLabel: confirmOk,
+        cancelLabel: confirmCancel,
+        tone: 'danger',
+      },
+      url,
+      body: { id, confirm: true },
+      setStatus,
+      startText,
+      successText,
+      restartText,
+      onRestartRequired,
+      onSuccess,
+      refreshState,
+    })
+  const toggle = async ({ entry, nextEnabled, cascade, setStatus, refreshState, revert }) => {
+    if (isDisposed() || isBusy()) return
+    const cascadeText =
+      cascade.length === 0
+        ? ''
+        : t('demo.settings.plugins.cascade', {
+            list: cascade.map(formatCascadeItem).join(listSeparator()),
+          })
+    const message = nextEnabled
+      ? t('demo.settings.plugins.confirm-enable', { name: entry.name, id: entry.id })
+      : t('demo.settings.plugins.confirm-disable', {
+          name: entry.name,
+          id: entry.id,
+          cascade: cascadeText,
+        })
+    const confirmed = await confirmWith(
+      {
+        title: nextEnabled
+          ? t('demo.settings.plugins.confirm-enable-title')
+          : t('demo.settings.plugins.confirm-disable-title'),
+        message,
+        ...(cascade.length === 0
+          ? {}
+          : { detail: t('demo.settings.plugins.confirm-cascade-detail') }),
+        confirmLabel: nextEnabled
+          ? t('demo.settings.plugins.confirm-enable-label')
+          : t('demo.settings.plugins.confirm-disable-label'),
+        cancelLabel: t('demo.settings.plugins.confirm-cancel'),
+        tone: nextEnabled ? 'default' : 'danger',
+      },
+      setStatus,
+    )
+    if (!confirmed) {
+      setStatus(t('demo.settings.plugins.cancelled'), 'muted')
+      revert?.()
+      return
+    }
+    setBusy(true)
+    setStatus(t('demo.settings.plugins.applying'), 'muted')
+    try {
+      const response = await fetch('/api/plugins/toggle', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: entry.id, enabled: nextEnabled, confirm: true }),
+      })
+      const payload = await readResponseJson(response)
+      if (isDisposed()) return
+      if (!response.ok) {
+        const message =
+          typeof payload?.error?.message === 'string' && payload.error.message !== ''
+            ? payload.error.message
+            : `HTTP ${response.status}`
+        setStatus(t('demo.settings.plugins.failed', { message }), 'error')
+        revert?.()
+        return
+      }
+      if (payload?.reload === true) {
+        setStatus(t('demo.settings.plugins.reloading'), 'ok')
+        globalThis.location?.replace?.('/')
+        return
+      }
+      setStatus(t('demo.settings.plugins.unchanged'), 'muted')
+      setBusy(false)
+      await refreshState()
+    } catch (error) {
+      if (!isDisposed()) {
+        setStatus(
+          t('demo.settings.plugins.network', { message: messageOf(error) }),
+          'error',
+        )
+        revert?.()
+      }
+    } finally {
+      if (!isDisposed()) setBusy(false)
+    }
+  }
+  const restart = async ({ setStatus }) => {
+    if (isDisposed() || isBusy()) return
+    setBusy(true)
+    await restartServerAndReload({
+      isDisposed,
+      onRestarting: () => setStatus(t('demo.settings.updates.restarting'), 'muted'),
+      onReconnected: () => setStatus(t('demo.settings.updates.reconnected'), 'ok'),
+      onTimeout: () => {
+        setBusy(false)
+        setStatus(t('demo.settings.updates.restartTimeout'), 'warn')
+      },
+    })
+  }
+  const switchProfile = async ({ profile, setStatus }) => {
+    if (isDisposed() || isBusy()) return
+    const confirmed = await confirmWith(
+      {
+        title: t('demo.settings.suites.confirmSwitchTitle'),
+        message: t('demo.settings.suites.confirmSwitch', {
+          name: profile.name || profile.id,
+          id: profile.id,
+        }),
+        confirmLabel: t('demo.settings.suites.confirmSwitchOk'),
+        cancelLabel: t('demo.settings.plugins.confirm-cancel'),
+      },
+      setStatus,
+    )
+    if (!confirmed || isDisposed()) return
+    setBusy(true)
+    setStatus(
+      t('demo.settings.suites.switching', { name: profile.name || profile.id }),
+      'muted',
+    )
+    try {
+      const outcome = await post({
+        url: '/api/profile/switch',
+        body: { profileId: profile.id, confirm: true },
+        successText: t('demo.settings.plugins.reloading'),
+        restartText: t('demo.settings.plugins.reloading'),
+        setStatus,
+      })
+      if (outcome.ok && outcome.reload !== true && !isDisposed()) {
+        setStatus(t('demo.settings.plugins.reloading'), 'ok')
+        globalThis.location?.replace?.('/')
+      }
+    } catch (error) {
+      if (!isDisposed()) {
+        setStatus(
+          t('demo.settings.plugins.network', { message: messageOf(error) }),
+          'error',
+        )
+      }
+    } finally {
+      if (!isDisposed()) setBusy(false)
+    }
+  }
+  return {
+    install,
+    checkUpdates,
+    updateAll,
+    updateOne,
+    removeOne,
+    toggle,
+    restart,
+    switchProfile,
+  }
+}
+
 /**
  * 插件管理分区（**宿主级**，不是某个插件自己的配置）。
  *
@@ -1909,7 +3492,7 @@ export function createPluginManagerSection() {
         ariaLabel: t('demo.settings.plugins.catalog.searchPlaceholder'),
         onInput: (value) => {
           catalogQuery = value
-          if (catalogLoaded) renderCatalog()
+          if (plugins.catalogLoaded) renderCatalog()
         },
       })
       catalogSearchInput.input.dataset.role = 'plugin-catalog-search'
@@ -1919,7 +3502,7 @@ export function createPluginManagerSection() {
         variant: 'secondary',
         size: 'sm',
         onClick: () => {
-          void loadCatalog(catalogLoaded)
+          void loadCatalog(plugins.catalogLoaded)
         },
       })
       catalogLoadBtn.element.dataset.role = 'plugin-catalog-load-btn'
@@ -1959,15 +3542,7 @@ export function createPluginManagerSection() {
       catalogCard.body.append(catalogToolbar.element, catalogTableHost, catalogStatusLine)
       container.append(card.element, extCard.element, catalogCard.element)
 
-      /** 服务端返回的插件清单（含禁用项）；只在这里改，不自行推导 enabled。 */
-      let entries = []
-      /** 外部插件扫描错误清单（若有）。 */
-      let userPluginErrors = []
-      /** 最近一次 check-updates 返回的更新清单（按 id / packageName 匹配）。 */
-      let checkedUpdates = []
-      /** 按需拉取的官方插件目录条目。 */
-      let catalogEntries = []
-      let catalogLoaded = false
+      const plugins = createPluginsStore()
       let catalogLoading = false
       /** 当前表格里的 Switch 句柄（卸载/重绘时销毁，失败时回写 checked）。 */
       let switches = []
@@ -1976,7 +3551,7 @@ export function createPluginManagerSection() {
       let extRowButtons = []
       /** 发现目录表格里的原语句柄（卸载/重绘时销毁）。 */
       let catalogRowHandles = []
-      let catalogInstallButtons = []
+      let catalogActionButtons = []
       let restartRequired = false
       let busy = false
       let disposed = false
@@ -1998,16 +3573,26 @@ export function createPluginManagerSection() {
         for (const item of extRowButtons) {
           item.handle.update({ disabled: next || item.locked })
         }
-        for (const handle of catalogInstallButtons) {
-          handle.update({ disabled: next })
+        for (const item of catalogActionButtons) {
+          item.handle.update({ disabled: next || item.locked })
         }
       }
+
+      const actions = createManagedPackageActions({
+        isDisposed: () => disposed,
+        isBusy: () => busy,
+        setBusy,
+        confirmFn: context.ui?.confirm,
+      })
 
       const clearRows = () => {
         for (const handle of switches) handle.destroy()
         switches = []
         tbody.textContent = ''
       }
+
+      const findSwitch = (id) =>
+        switches.find((handle) => handle.element.dataset.pluginId === id)
 
       const clearUserPluginRows = () => {
         for (const handle of extRowHandles) handle.destroy()
@@ -2019,113 +3604,40 @@ export function createPluginManagerSection() {
       const clearCatalogRows = () => {
         for (const handle of catalogRowHandles) handle.destroy()
         catalogRowHandles = []
-        catalogInstallButtons = []
+        catalogActionButtons = []
         catalogTbody.textContent = ''
       }
 
       const renderCatalog = () => {
         clearCatalogRows()
-        if (!catalogLoaded) {
+        if (!plugins.catalogLoaded) {
           catalogTableHost.hidden = true
           return
         }
-        const isEn = typeof getLocale === 'function' && String(getLocale()).toLowerCase().startsWith('en')
-        const query = (catalogSearchInput.input?.value ?? catalogQuery ?? '').trim().toLowerCase()
-        const installedById = new Map()
-        for (const entry of entries) {
-          installedById.set(entry.id, entry.source === 'user' ? 'user' : 'builtin')
-        }
-
-        const filtered = catalogEntries.filter((item) => {
-          if (query === '') return true
-          const haystack = [
-            item.id,
-            item.packageName,
-            item.name,
-            item.nameEn ?? '',
-            item.description,
-            item.descriptionEn ?? '',
-            item.category ?? '',
-            ...(Array.isArray(item.tags) ? item.tags : []),
-          ]
-            .join(' ')
-            .toLowerCase()
-          return haystack.includes(query)
-        })
-
         catalogTableHost.hidden = false
-        if (filtered.length === 0) {
-          const row = doc.createElement('tr')
-          const cell = doc.createElement('td')
-          cell.colSpan = 3
-          cell.textContent = t('demo.settings.plugins.catalog.emptyMatch')
-          row.append(cell)
-          catalogTbody.append(row)
-          return
-        }
-
-        for (const item of filtered) {
-          const row = doc.createElement('tr')
-          row.dataset.catalogPluginId = item.id
-
-          const nameCell = doc.createElement('td')
-          const titleLine = doc.createElement('div')
-          titleLine.textContent = isEn && item.nameEn ? item.nameEn : item.name
-          const metaLine = doc.createElement('div')
-          metaLine.className = 'bio-muted'
-          metaLine.textContent = item.official
-            ? `${item.packageName} · ${t('demo.settings.plugins.catalog.official')}`
-            : item.packageName
-          nameCell.append(titleLine, metaLine)
-
-          const descCell = doc.createElement('td')
-          descCell.textContent = isEn && item.descriptionEn ? item.descriptionEn : item.description
-
-          const actionCell = doc.createElement('td')
-          const localSource =
-            installedById.get(item.id) ??
-            (item.installed === true
-              ? item.installedSource === 'builtin'
-                ? 'builtin'
-                : 'user'
-              : null)
-          if (localSource !== null) {
-            const chip = StatusChip({
-              text:
-                localSource === 'builtin'
-                  ? t('demo.settings.plugins.catalog.installedBuiltin')
-                  : t('demo.settings.plugins.catalog.installedUser'),
-              tone: 'ok',
-            })
-            catalogRowHandles.push(chip)
-            actionCell.append(chip.element)
-          } else if (item.status === 'coming-soon') {
-            const chip = StatusChip({
-              text: t('demo.settings.plugins.catalog.comingSoon'),
-              tone: 'muted',
-            })
-            catalogRowHandles.push(chip)
-            actionCell.append(chip.element)
-          } else {
-            const btn = Button({
-              label: t('demo.settings.plugins.catalog.installBtn'),
-              variant: 'primary',
-              size: 'sm',
-              disabled: busy,
-              onClick: () => {
-                void runInstall(item.packageName)
-              },
-            })
-            btn.element.dataset.action = 'install-catalog-plugin'
-            btn.element.dataset.packageName = item.packageName
-            catalogRowHandles.push(btn)
-            catalogInstallButtons.push(btn)
-            actionCell.append(btn.element)
-          }
-
-          row.append(nameCell, descCell, actionCell)
-          catalogTbody.append(row)
-        }
+        const query = (catalogSearchInput.input?.value ?? catalogQuery ?? '').trim()
+        const result = renderPluginCatalogRows({
+          doc,
+          tbody: catalogTbody,
+          catalogEntries: plugins.catalogEntries,
+          stateEntries: plugins.entries,
+          stateLoaded: plugins.stateLoaded,
+          checkedUpdates: plugins.checkedUpdates,
+          query,
+          isBusy: () => busy,
+          Button,
+          StatusChip,
+          Toolbar,
+          mode: 'discover',
+          rowDatasetKey: 'catalogPluginId',
+          emptyText: t('demo.settings.plugins.catalog.emptyMatch'),
+          emptyMatchText: t('demo.settings.plugins.catalog.emptyMatch'),
+          onInstall: (packageName) => {
+            void runInstall(packageName)
+          },
+        })
+        catalogRowHandles = result.handles
+        catalogActionButtons = result.buttons
       }
 
       const loadCatalog = async (forceRefresh = false) => {
@@ -2134,40 +3646,28 @@ export function createPluginManagerSection() {
         catalogLoadBtn.update({ disabled: true })
         setCatalogStatus(t('demo.settings.plugins.catalog.loading'), 'muted')
         try {
-          const endpoint = forceRefresh ? '/api/plugins/catalog?refresh=1' : '/api/plugins/catalog'
-          const response = await fetch(endpoint)
-          const payload = await response.json().catch(() => null)
+          const result = await plugins.loadCatalog(forceRefresh)
           if (disposed) return
-          if (!response.ok || payload?.ok === false) {
-            setCatalogStatus(
-              payload?.message ??
-                t('demo.settings.plugins.failed', {
-                  message: extractErrorMessage(payload, response.status),
-                }),
-              payload?.offline === true ? 'warn' : 'error',
-            )
+          if (!result.ok) {
+            const info = catalogFailureText(result)
+            setCatalogStatus(info.text, info.tone)
             return
           }
-          catalogEntries = Array.isArray(payload?.plugins) ? payload.plugins : []
-          catalogLoaded = true
           catalogLoadBtn.update({ label: t('demo.settings.plugins.catalog.refreshBtn') })
           renderCatalog()
-          if (payload?.stale === true) {
+          if (result.stale === true) {
             setCatalogStatus(
-              t('demo.settings.plugins.catalog.loadedStale', { count: catalogEntries.length }),
+              t('demo.settings.plugins.catalog.loadedStale', {
+                count: plugins.catalogEntries.length,
+              }),
               'warn',
             )
           } else {
             setCatalogStatus(
-              t('demo.settings.plugins.catalog.loaded', { count: catalogEntries.length }),
+              t('demo.settings.plugins.catalog.loaded', {
+                count: plugins.catalogEntries.length,
+              }),
               'ok',
-            )
-          }
-        } catch (error) {
-          if (!disposed) {
-            setCatalogStatus(
-              t('demo.settings.plugins.network', { message: messageOf(error) }),
-              'error',
             )
           }
         } finally {
@@ -2176,216 +3676,35 @@ export function createPluginManagerSection() {
         }
       }
 
-      const findSwitch = (id) =>
-        switches.find((handle) => handle.element.dataset.pluginId === id)
-
-      const findUpdateFor = (item) => {
-        for (const candidate of checkedUpdates) {
-          if (item.id && candidate.id && candidate.id === item.id) return candidate
-          if (item.packageName && candidate.packageName && candidate.packageName === item.packageName) {
-            return candidate
-          }
-          if (item.id && candidate.packageName && candidate.packageName === item.id) return candidate
-        }
-        return null
-      }
-
-      /** 组装外部插件子表行（兼容正常用户插件、check-updates 结果与扫描错误）。 */
-      const buildUserPluginRows = () => {
-        const rows = []
-        const matchedUpdates = new Set()
-        for (const entry of entries) {
-          if (entry.source !== 'user') continue
-          const updateInfo = findUpdateFor(entry)
-          if (updateInfo !== null) matchedUpdates.add(updateInfo)
-          const pluginSource = entry.pluginSource ?? updateInfo?.source ?? null
-          rows.push({
-            key: entry.id,
-            target: entry.id || entry.packageName,
-            name: entry.name || entry.id,
-            id: entry.id,
-            packageName: entry.packageName ?? updateInfo?.packageName ?? null,
-            version: entry.version ?? updateInfo?.currentVersion ?? null,
-            enabled: entry.enabled !== false,
-            pluginSource,
-            updateInfo,
-            isError: false,
-            errorReason: null,
-            canUpdate: pluginSource !== 'user-dropin',
-          })
-        }
-        for (const err of userPluginErrors) {
-          const fallbackName = err.id || basenameOf(err.location)
-          const updateInfo = findUpdateFor({ id: err.id, packageName: err.packageName })
-          if (updateInfo !== null) matchedUpdates.add(updateInfo)
-          rows.push({
-            key: err.id || fallbackName,
-            target: err.id || err.packageName || fallbackName,
-            name: fallbackName,
-            id: err.id ?? null,
-            packageName: err.packageName ?? null,
-            version: updateInfo?.currentVersion ?? null,
-            enabled: false,
-            pluginSource: null,
-            updateInfo,
-            isError: true,
-            errorReason: err.reason ?? err.message ?? t('demo.settings.plugins.ext.statusError'),
-            canUpdate: Boolean(err.packageName),
-          })
-        }
-        for (const updateInfo of checkedUpdates) {
-          if (matchedUpdates.has(updateInfo)) continue
-          const key = updateInfo.id || updateInfo.packageName || updateInfo.name || 'unknown'
-          const pluginSource = updateInfo.source ?? null
-          rows.push({
-            key,
-            target: updateInfo.id || updateInfo.packageName || key,
-            name: updateInfo.name || updateInfo.id || updateInfo.packageName || key,
-            id: updateInfo.id ?? null,
-            packageName: updateInfo.packageName ?? null,
-            version: updateInfo.currentVersion ?? null,
-            enabled: true,
-            pluginSource,
-            updateInfo,
-            isError: false,
-            errorReason: null,
-            canUpdate: pluginSource !== 'user-dropin',
-          })
-        }
-        return rows
-      }
-
       /** 重画外部用户插件子表；无外部项、无检查结果且无扫描异常时隐藏。 */
       const renderUserPlugins = () => {
         clearUserPluginRows()
-        const rows = buildUserPluginRows()
+        const rows = plugins.userRows()
         extTableHost.hidden = rows.length === 0
         if (rows.length === 0) return
-
-        for (const item of rows) {
-          const row = doc.createElement('tr')
-          row.dataset.pluginId = item.key
-
-          const pluginCell = doc.createElement('td')
-          pluginCell.textContent = item.name
-          if (item.id || item.packageName) {
-            const meta = doc.createElement('div')
-            meta.className = 'bio-muted'
-            const code = doc.createElement('code')
-            code.className = 'bio-code'
-            code.textContent = item.id ?? item.packageName
-            meta.append(code)
-            if (item.packageName && item.id && item.packageName !== item.id) {
-              const pkgSpan = doc.createElement('span')
-              pkgSpan.textContent = ` · ${item.packageName}`
-              meta.append(pkgSpan)
-            }
-            pluginCell.append(meta)
-          }
-
-          const versionCell = doc.createElement('td')
-          const currentVerText = item.version
-            ? `v${String(item.version).replace(/^v/, '')}`
-            : item.pluginSource === 'user-dropin'
-              ? t('demo.settings.plugins.ext.localDropin')
-              : t('demo.settings.plugins.none')
-          versionCell.textContent = currentVerText
-          const hasAvailableUpdate =
-            item.updateInfo?.hasUpdate === true &&
-            typeof item.updateInfo?.latestVersion === 'string' &&
-            item.updateInfo.latestVersion !== ''
-          if (hasAvailableUpdate) {
-            const badge = doc.createElement('div')
-            badge.className = 'bio-muted'
-            badge.textContent = t('demo.settings.plugins.ext.updateAvailable', {
-              latest: String(item.updateInfo.latestVersion).replace(/^v/, ''),
-            })
-            versionCell.append(badge)
-          }
-
-          const stateCell = doc.createElement('td')
-          let chipProps
-          if (item.isError) {
-            chipProps = { text: t('demo.settings.plugins.ext.statusError'), tone: 'error' }
-          } else if (item.updateInfo?.error) {
-            chipProps = {
-              text: String(item.updateInfo.error),
-              tone: 'error',
-              title: String(item.updateInfo.error),
-            }
-          } else if (!item.enabled) {
-            chipProps = { text: t('demo.settings.plugins.ext.statusDisabled'), tone: 'muted' }
-          } else if (hasAvailableUpdate) {
-            chipProps = {
-              text: t('demo.settings.plugins.ext.updateAvailable', {
-                latest: String(item.updateInfo.latestVersion).replace(/^v/, ''),
-              }),
-              tone: 'info',
-            }
-          } else if (
-            item.pluginSource !== 'user-dropin' &&
-            item.updateInfo &&
-            item.updateInfo.hasUpdate === false
-          ) {
-            chipProps = { text: t('demo.settings.plugins.ext.upToDate'), tone: 'ok' }
-          } else {
-            chipProps = { text: t('demo.settings.plugins.ext.statusOk'), tone: 'ok' }
-          }
-          const stateChip = StatusChip(chipProps)
-          extRowHandles.push(stateChip)
-          stateCell.append(stateChip.element)
-          if (item.errorReason) {
-            const detail = doc.createElement('div')
-            detail.className = 'bio-muted'
-            detail.textContent = item.errorReason
-            stateCell.append(detail)
-          }
-
-          const actionCell = doc.createElement('td')
-          const updateLocked = !item.canUpdate
-          const updateRowBtn = Button({
-            label: t('demo.settings.plugins.ext.updateRowBtn'),
-            variant: 'secondary',
-            size: 'sm',
-            disabled: busy || updateLocked,
-            onClick: () => {
-              void runUpdateOne(item)
-            },
-          })
-          updateRowBtn.element.dataset.action = 'update-user-plugin'
-          updateRowBtn.element.dataset.pluginId = item.key
-
-          const removeRowBtn = Button({
-            label: t('demo.settings.plugins.ext.removeRowBtn'),
-            variant: 'danger',
-            size: 'sm',
-            disabled: busy,
-            onClick: () => {
-              void runRemoveOne(item)
-            },
-          })
-          removeRowBtn.element.dataset.action = 'remove-user-plugin'
-          removeRowBtn.element.dataset.pluginId = item.key
-
-          const rowToolbar = Toolbar({
-            children: [updateRowBtn.element, removeRowBtn.element],
-          })
-          extRowHandles.push(updateRowBtn, removeRowBtn, rowToolbar)
-          extRowButtons.push(
-            { handle: updateRowBtn, locked: updateLocked },
-            { handle: removeRowBtn, locked: false },
-          )
-          actionCell.append(rowToolbar.element)
-
-          row.append(pluginCell, versionCell, stateCell, actionCell)
-          extTbody.append(row)
-        }
+        const result = renderUserPluginRows({
+          doc,
+          tbody: extTbody,
+          rows,
+          isBusy: () => busy,
+          Button,
+          StatusChip,
+          Toolbar,
+          onUpdate: (item) => {
+            void runUpdateOne(item)
+          },
+          onRemove: (item) => {
+            void runRemoveOne(item)
+          },
+        })
+        extRowHandles = result.handles
+        extRowButtons = result.buttons
       }
 
       /** 按当前 `entries` 重画表格（每次都是服务端最新状态）。 */
       const renderRows = () => {
         clearRows()
-        if (entries.length === 0) {
+        if (plugins.entries.length === 0) {
           const row = doc.createElement('tr')
           const cell = doc.createElement('td')
           cell.colSpan = 5
@@ -2394,7 +3713,7 @@ export function createPluginManagerSection() {
           tbody.append(row)
           return
         }
-        for (const entry of entries) {
+        for (const entry of plugins.entries) {
           const row = doc.createElement('tr')
           row.dataset.pluginId = entry.id
           row.dataset.enabled = entry.enabled === true ? 'true' : 'false'
@@ -2454,50 +3773,37 @@ export function createPluginManagerSection() {
         setStatus(t('demo.settings.plugins.loading'))
         clearRows()
         try {
-          const response = await fetch('/api/plugins')
-          let payload = null
-          try {
-            payload = await response.json()
-          } catch {
-            payload = null
-          }
+          const { stateResult } = await refreshPluginsData(plugins, { stateOnly: true })
           if (disposed) return
-          if (!response.ok || payload?.ok !== true) {
-            const message = extractErrorMessage(payload, response.status)
-            setStatus(
-              response.status === 503
-                ? t('demo.settings.plugins.unavailable')
-                : t('demo.settings.plugins.failed', { message }),
-              'error',
-            )
+          if (!stateResult.ok) {
+            setStatus(pluginStateFailureText(stateResult), 'error')
             retry.element.hidden = false
             return
           }
-          entries = Array.isArray(payload.plugins) ? payload.plugins : []
-          userPluginErrors = Array.isArray(payload.userPluginErrors) ? payload.userPluginErrors : []
-          const pluginsDir = typeof payload.userPluginsDir === 'string' ? payload.userPluginsDir.trim() : ''
-          if (pluginsDir !== '') {
-            dirHint.textContent = t('demo.settings.plugins.ext.dirHint', { dir: pluginsDir })
+          if (plugins.userPluginsDir !== '') {
+            dirHint.textContent = t('demo.settings.plugins.ext.dirHint', {
+              dir: plugins.userPluginsDir,
+            })
             dirHint.hidden = false
           } else {
             dirHint.hidden = true
           }
           renderRows()
           renderUserPlugins()
-          if (catalogLoaded) renderCatalog()
+          if (plugins.catalogLoaded) renderCatalog()
           retry.element.hidden = true
-          const warnings = Array.isArray(payload.warnings)
-            ? payload.warnings.filter((item) => typeof item === 'string' && item !== '')
-            : []
-          if (warnings.length > 0) {
+          if (plugins.warnings.length > 0) {
             // 读文件/规范化阶段的告警：原样显示，不在这里改写。
-            setStatus(warnings.join('；'), 'warn')
+            setStatus(plugins.warnings.join(sentenceSeparator()), 'warn')
           } else {
-            setStatus(t('demo.settings.plugins.ready', { count: entries.length }), 'muted')
+            setStatus(
+              t('demo.settings.plugins.ready', { count: plugins.entries.length }),
+              'muted',
+            )
           }
           if (syncExtStatus && !restartRequired) {
-            const userCount = entries.filter((item) => item.source === 'user').length
-            const errorCount = userPluginErrors.length
+            const userCount = plugins.entries.filter((item) => item.source === 'user').length
+            const errorCount = plugins.userPluginErrors.length
             if (errorCount > 0) {
               setExtStatus(
                 t('demo.settings.plugins.ext.loadedWithErrors', {
@@ -2512,15 +3818,6 @@ export function createPluginManagerSection() {
               setExtStatus(t('demo.settings.plugins.ext.ready'), 'muted')
             }
           }
-        } catch (error) {
-          if (disposed) return
-          setStatus(
-            t('demo.settings.plugins.network', {
-              message: error instanceof Error ? error.message : String(error),
-            }),
-            'error',
-          )
-          retry.element.hidden = false
         } finally {
           if (!disposed) setBusy(false)
         }
@@ -2537,376 +3834,137 @@ export function createPluginManagerSection() {
         const revert = () => {
           findSwitch(entry.id)?.update({ checked: entry.enabled === true })
         }
-        const cascade = nextEnabled ? [] : pluginCascadeFromList(entries, entry.id)
-        const cascadeText =
-          cascade.length === 0
-            ? ''
-            : t('demo.settings.plugins.cascade', {
-                list: cascade.map((item) => `${item.name}（${item.id}）`).join('、'),
-              })
-        const message = nextEnabled
-          ? t('demo.settings.plugins.confirm-enable', {
-              name: entry.name,
-              id: entry.id,
-            })
-          : t('demo.settings.plugins.confirm-disable', {
-              name: entry.name,
-              id: entry.id,
-              cascade: cascadeText,
-            })
-
-        // P155：确认走统一消息对话框（深色主题、致命操作红色主操作），
-        // 不再用浏览器原生 confirm。
-        // 确认能力由设置分区上下文注入（bio-ui 统一消息对话框，P155）。
-        const confirmed = await context.ui.confirm({
-          title: nextEnabled
-            ? t('demo.settings.plugins.confirm-enable-title')
-            : t('demo.settings.plugins.confirm-disable-title'),
-          message,
-          ...(cascade.length === 0
-            ? {}
-            : { detail: t('demo.settings.plugins.confirm-cascade-detail') }),
-          confirmLabel: nextEnabled
-            ? t('demo.settings.plugins.confirm-enable-label')
-            : t('demo.settings.plugins.confirm-disable-label'),
-          cancelLabel: t('demo.settings.plugins.confirm-cancel'),
-          tone: nextEnabled ? 'default' : 'danger',
+        const cascade = nextEnabled ? [] : pluginCascadeFromList(plugins.entries, entry.id)
+        await actions.toggle({
+          entry,
+          nextEnabled,
+          cascade,
+          setStatus,
+          revert,
+          refreshState: () => refresh({ syncExtStatus: false }),
         })
-        if (!confirmed) {
-          setStatus(t('demo.settings.plugins.cancelled'), 'muted')
-          revert()
-          return
-        }
-
-        setBusy(true)
-        setStatus(t('demo.settings.plugins.applying'))
-        try {
-          const response = await fetch('/api/plugins/toggle', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            // confirm:true 表示"客户端已经问过用户"；服务端不再二次确认。
-            body: JSON.stringify({ id: entry.id, enabled: nextEnabled, confirm: true }),
-          })
-          let payload = null
-          try {
-            payload = await response.json()
-          } catch {
-            payload = null
-          }
-          if (disposed) return
-          if (!response.ok) {
-            const message =
-              typeof payload?.error?.message === 'string' && payload.error.message !== ''
-                ? payload.error.message
-                : `HTTP ${response.status}`
-            // 409（依赖/最后一个/需要确认）与 500（回滚/持久化）都原样透出。
-            setStatus(t('demo.settings.plugins.failed', { message }), 'error')
-            revert()
-            return
-          }
-          if (payload?.reload === true) {
-            setStatus(t('demo.settings.plugins.reloading'), 'ok')
-            // 整页重载：新页面只按新的 clientModules 装配。旧插件实例/旧界面
-            // 由浏览器整页卸载丢弃——这就是不做"原地热插拔"的产品保证。
-            globalThis.location?.replace?.('/')
-            return
-          }
-          // 幂等：服务端说状态本来就是这样，不重载，重新拉一次以对齐表格。
-          setStatus(t('demo.settings.plugins.unchanged'), 'muted')
-          // 必须先解除 busy：refresh 自己会拒绝在 busy 时重入（防止并发请求）。
-          setBusy(false)
-          void refresh()
-        } catch (error) {
-          if (disposed) return
-          setStatus(
-            t('demo.settings.plugins.network', {
-              message: error instanceof Error ? error.message : String(error),
-            }),
-            'error',
-          )
-          revert()
-        } finally {
-          if (!disposed) setBusy(false)
-        }
       }
 
-      /** 统一处理外部插件安装/更新/卸载（复用公共 helper）。 */
-      const postExternalPluginAction = ({ url, body, successText, restartText }) =>
-        postManagedPackageAction({
-          url,
-          body,
-          successText,
-          restartText,
-          isDisposed: () => disposed,
-          confirmFn: context.ui?.confirm,
-          setStatus: setExtStatus,
-          onRestartRequired: () => {
-            restartRequired = true
-            restartBtn.element.hidden = false
-          },
-        })
+      const showRestart = () => {
+        restartRequired = true
+        restartBtn.element.hidden = false
+      }
 
       const runInstall = async (overrideTarget) => {
-        if (disposed || busy) return
-        const target = (
+        const target =
           typeof overrideTarget === 'string'
             ? overrideTarget
             : (installInput.input?.value ?? installTarget ?? '')
-        ).trim()
-        if (target === '') {
-          setExtStatus(t('demo.settings.plugins.ext.emptyTarget'), 'warn')
-          return
-        }
-        setBusy(true)
-        setExtStatus(t('demo.settings.plugins.ext.installing'), 'muted')
-        let shouldRefresh = false
-        try {
-          const outcome = await postExternalPluginAction({
-            url: '/api/plugins/install',
-            body: { target },
-            successText: t('demo.settings.plugins.ext.installed'),
-            restartText: t('demo.settings.plugins.ext.installedNeedsRestart'),
-          })
-          if (disposed) return
-          if (outcome.ok) {
+        await actions.install({
+          url: '/api/plugins/install',
+          target,
+          emptyText: t('demo.settings.plugins.ext.emptyTarget'),
+          setStatus: setExtStatus,
+          startText: t('demo.settings.plugins.ext.installing'),
+          successText: t('demo.settings.plugins.ext.installed'),
+          restartText: t('demo.settings.plugins.ext.installedNeedsRestart'),
+          onRestartRequired: showRestart,
+          onSuccess: () => {
             if (typeof overrideTarget !== 'string') {
               installTarget = ''
               installInput.update({ value: '' })
             }
-            shouldRefresh = outcome.reload !== true
-          }
-        } catch (error) {
-          if (!disposed) {
-            setExtStatus(
-              t('demo.settings.plugins.network', { message: messageOf(error) }),
-              'error',
-            )
-          }
-        } finally {
-          if (!disposed) setBusy(false)
-        }
-        if (shouldRefresh && !disposed) {
-          await refresh({ syncExtStatus: false })
-        }
+          },
+          refreshState: () => refresh({ syncExtStatus: false }),
+        })
       }
 
       const runCheckUpdates = async () => {
-        if (disposed || busy) return
-        setBusy(true)
-        setExtStatus(t('demo.settings.plugins.ext.checkingUpdates'), 'muted')
-        try {
-          const response = await fetch('/api/plugins/check-updates', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          })
-          const payload = await response.json().catch(() => null)
-          if (disposed) return
-          if (!response.ok || payload?.ok === false) {
-            setExtStatus(
-              t('demo.settings.plugins.failed', {
-                message: extractErrorMessage(payload, response.status),
-              }),
-              'error',
-            )
-            return
-          }
-          const list = Array.isArray(payload?.updates)
-            ? payload.updates
-            : Array.isArray(payload?.plugins)
-              ? payload.plugins
-              : Array.isArray(payload?.results)
-                ? payload.results
-                : []
-          checkedUpdates = list
-          if (Array.isArray(payload?.errors)) {
-            userPluginErrors = payload.errors
-          }
-          renderUserPlugins()
-          const updatableCount = list.filter((item) => item?.hasUpdate === true).length
-          const errorItem = list.find((item) => typeof item?.error === 'string' && item.error !== '')
-          if (updatableCount > 0) {
-            setExtStatus(
-              t('demo.settings.plugins.ext.updatesFound', { count: updatableCount }),
-              'ok',
-            )
-          } else if (errorItem) {
-            setExtStatus(
-              t('demo.settings.plugins.failed', { message: errorItem.error }),
-              'error',
-            )
-          } else {
-            setExtStatus(t('demo.settings.plugins.ext.noUpdates'), 'ok')
-          }
-        } catch (error) {
-          if (!disposed) {
-            setExtStatus(
-              t('demo.settings.plugins.network', { message: messageOf(error) }),
-              'error',
-            )
-          }
-        } finally {
-          if (!disposed) setBusy(false)
+        const result = await actions.checkUpdates({
+          url: '/api/plugins/check-updates',
+          setStatus: setExtStatus,
+          startText: t('demo.settings.plugins.ext.checkingUpdates'),
+          onResult: (list, payload) => {
+            plugins.applyUpdates(list, payload.errors)
+            renderUserPlugins()
+          },
+        })
+        if (disposed || result === null) return
+        const list = result.updates
+        const updatableCount = list.filter((item) => item?.hasUpdate === true).length
+        const errorItem = list.find(
+          (item) => typeof item?.error === 'string' && item.error !== '',
+        )
+        if (updatableCount > 0) {
+          setExtStatus(t('demo.settings.plugins.ext.updatesFound', { count: updatableCount }), 'ok')
+        } else if (errorItem) {
+          setExtStatus(t('demo.settings.plugins.failed', { message: errorItem.error }), 'error')
+        } else {
+          setExtStatus(t('demo.settings.plugins.ext.noUpdates'), 'ok')
         }
-      }
-
-      const confirmExtAction = async (options) => {
-        const confirmFn = context.ui?.confirm
-        if (typeof confirmFn !== 'function') {
-          setExtStatus(t('demo.settings.plugins.no-confirm'), 'error')
-          return false
-        }
-        return confirmFn(options)
       }
 
       const runUpdateAll = async () => {
-        if (disposed || busy) return
-        const confirmed = await confirmExtAction({
-          title: t('demo.settings.plugins.ext.confirmUpdateAllTitle'),
-          message: t('demo.settings.plugins.ext.confirmUpdateAll'),
-          confirmLabel: t('demo.settings.plugins.ext.confirmUpdateOk'),
-          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+        await actions.updateAll({
+          url: '/api/plugins/update',
+          confirmTitle: t('demo.settings.plugins.ext.confirmUpdateAllTitle'),
+          confirmMessage: t('demo.settings.plugins.ext.confirmUpdateAll'),
+          confirmOk: t('demo.settings.plugins.ext.confirmUpdateOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus: setExtStatus,
+          startText: t('demo.settings.plugins.ext.updating'),
+          successText: t('demo.settings.plugins.ext.updated'),
+          restartText: t('demo.settings.plugins.ext.updatedNeedsRestart'),
+          onRestartRequired: showRestart,
+          onSuccess: () => {
+            plugins.clearUpdates()
+          },
+          refreshState: () => refresh({ syncExtStatus: false }),
         })
-        if (!confirmed || disposed) return
-
-        setBusy(true)
-        setExtStatus(t('demo.settings.plugins.ext.updating'), 'muted')
-        let shouldRefresh = false
-        try {
-          const outcome = await postExternalPluginAction({
-            url: '/api/plugins/update',
-            body: { confirm: true },
-            successText: t('demo.settings.plugins.ext.updated'),
-            restartText: t('demo.settings.plugins.ext.updatedNeedsRestart'),
-          })
-          if (disposed) return
-          if (outcome.ok) {
-            checkedUpdates = []
-            shouldRefresh = outcome.reload !== true
-          }
-        } catch (error) {
-          if (!disposed) {
-            setExtStatus(
-              t('demo.settings.plugins.network', { message: messageOf(error) }),
-              'error',
-            )
-          }
-        } finally {
-          if (!disposed) setBusy(false)
-        }
-        if (shouldRefresh && !disposed) {
-          await refresh({ syncExtStatus: false })
-        }
       }
 
       const runUpdateOne = async (item) => {
-        if (disposed || busy) return
-        const confirmed = await confirmExtAction({
-          title: t('demo.settings.plugins.ext.confirmUpdateTitle'),
-          message: t('demo.settings.plugins.ext.confirmUpdateOne', { name: item.name }),
-          confirmLabel: t('demo.settings.plugins.ext.confirmUpdateOk'),
-          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+        await actions.updateOne({
+          url: '/api/plugins/update',
+          id: item.target,
+          name: item.name,
+          confirmTitle: t('demo.settings.plugins.ext.confirmUpdateTitle'),
+          confirmMessage: t('demo.settings.plugins.ext.confirmUpdateOne', { name: item.name }),
+          confirmOk: t('demo.settings.plugins.ext.confirmUpdateOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus: setExtStatus,
+          startText: t('demo.settings.plugins.ext.updating'),
+          successText: t('demo.settings.plugins.ext.updated'),
+          restartText: t('demo.settings.plugins.ext.updatedNeedsRestart'),
+          onRestartRequired: showRestart,
+          onSuccess: () => {
+            plugins.forgetUpdates(item)
+          },
+          refreshState: () => refresh({ syncExtStatus: false }),
         })
-        if (!confirmed || disposed) return
-
-        setBusy(true)
-        setExtStatus(t('demo.settings.plugins.ext.updating'), 'muted')
-        let shouldRefresh = false
-        try {
-          const outcome = await postExternalPluginAction({
-            url: '/api/plugins/update',
-            body: { id: item.target, confirm: true },
-            successText: t('demo.settings.plugins.ext.updated'),
-            restartText: t('demo.settings.plugins.ext.updatedNeedsRestart'),
-          })
-          if (disposed) return
-          if (outcome.ok) {
-            checkedUpdates = checkedUpdates.filter(
-              (candidate) =>
-                candidate.id !== item.id &&
-                candidate.packageName !== item.packageName &&
-                candidate.id !== item.target &&
-                candidate.packageName !== item.target,
-            )
-            shouldRefresh = outcome.reload !== true
-          }
-        } catch (error) {
-          if (!disposed) {
-            setExtStatus(
-              t('demo.settings.plugins.network', { message: messageOf(error) }),
-              'error',
-            )
-          }
-        } finally {
-          if (!disposed) setBusy(false)
-        }
-        if (shouldRefresh && !disposed) {
-          await refresh({ syncExtStatus: false })
-        }
       }
 
       const runRemoveOne = async (item) => {
-        if (disposed || busy) return
-        const confirmed = await confirmExtAction({
-          title: t('demo.settings.plugins.ext.confirmRemoveTitle'),
-          message: t('demo.settings.plugins.ext.confirmRemove', {
+        await actions.removeOne({
+          url: '/api/plugins/remove',
+          id: item.target,
+          name: item.name,
+          confirmTitle: t('demo.settings.plugins.ext.confirmRemoveTitle'),
+          confirmMessage: t('demo.settings.plugins.ext.confirmRemove', {
             name: item.name,
             id: item.id ?? item.target,
           }),
-          confirmLabel: t('demo.settings.plugins.ext.confirmRemoveOk'),
-          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
-          tone: 'danger',
+          confirmOk: t('demo.settings.plugins.ext.confirmRemoveOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus: setExtStatus,
+          startText: t('demo.settings.plugins.ext.removing'),
+          successText: t('demo.settings.plugins.ext.removed'),
+          restartText: t('demo.settings.plugins.ext.removedNeedsRestart'),
+          onRestartRequired: showRestart,
+          onSuccess: () => {
+            plugins.forgetUpdates(item)
+          },
+          refreshState: () => refresh({ syncExtStatus: false }),
         })
-        if (!confirmed || disposed) return
-
-        setBusy(true)
-        setExtStatus(t('demo.settings.plugins.ext.removing'), 'muted')
-        let shouldRefresh = false
-        try {
-          const outcome = await postExternalPluginAction({
-            url: '/api/plugins/remove',
-            body: { id: item.target, confirm: true },
-            successText: t('demo.settings.plugins.ext.removed'),
-            restartText: t('demo.settings.plugins.ext.removedNeedsRestart'),
-          })
-          if (disposed) return
-          if (outcome.ok) {
-            checkedUpdates = checkedUpdates.filter(
-              (candidate) =>
-                candidate.id !== item.id &&
-                candidate.packageName !== item.packageName &&
-                candidate.id !== item.target &&
-                candidate.packageName !== item.target,
-            )
-            shouldRefresh = outcome.reload !== true
-          }
-        } catch (error) {
-          if (!disposed) {
-            setExtStatus(
-              t('demo.settings.plugins.network', { message: messageOf(error) }),
-              'error',
-            )
-          }
-        } finally {
-          if (!disposed) setBusy(false)
-        }
-        if (shouldRefresh && !disposed) {
-          await refresh({ syncExtStatus: false })
-        }
       }
 
       const runRestart = async () => {
-        if (disposed || busy) return
-        setBusy(true)
-        await restartServerAndReload({
-          isDisposed: () => disposed,
-          onRestarting: () => setExtStatus(t('demo.settings.updates.restarting'), 'muted'),
-          onReconnected: () => setExtStatus(t('demo.settings.updates.reconnected'), 'ok'),
-          onTimeout: () => {
-            setBusy(false)
-            setExtStatus(t('demo.settings.updates.restartTimeout'), 'warn')
-          },
-        })
+        await actions.restart({ setStatus: setExtStatus })
       }
 
       void refresh()
@@ -3075,7 +4133,7 @@ export function createSuiteManagerSection() {
         ariaLabel: t('demo.settings.suites.catalog.searchPlaceholder'),
         onInput: (value) => {
           catalogQuery = value
-          if (catalogLoaded) renderCatalog()
+          if (suitesStore.catalogLoaded) renderCatalog()
         },
       })
       catalogSearchInput.input.dataset.role = 'suite-catalog-search'
@@ -3085,7 +4143,7 @@ export function createSuiteManagerSection() {
         variant: 'secondary',
         size: 'sm',
         onClick: () => {
-          void loadCatalog(catalogLoaded)
+          void loadCatalog(suitesStore.catalogLoaded)
         },
       })
       catalogLoadBtn.element.dataset.role = 'suite-catalog-load-btn'
@@ -3125,14 +4183,7 @@ export function createSuiteManagerSection() {
       catalogCard.body.append(catalogToolbar.element, catalogTableHost, catalogStatusLine)
       container.append(suiteCard.element, catalogCard.element)
 
-      let builtInProfiles = []
-      let installedSuites = []
-      let availableProfiles = []
-      let suiteErrors = []
-      let checkedUpdates = []
-      let activeProfileId = null
-      let catalogEntries = []
-      let catalogLoaded = false
+      const suitesStore = createSuitesStore()
       let catalogLoading = false
       let rowHandles = []
       let rowActionButtons = []
@@ -3156,6 +4207,13 @@ export function createSuiteManagerSection() {
         for (const handle of catalogActionButtons) handle.update({ disabled: next })
       }
 
+      const actions = createManagedPackageActions({
+        isDisposed: () => disposed,
+        isBusy: () => busy,
+        setBusy,
+        confirmFn: context.ui?.confirm,
+      })
+
       const clearSuiteRows = () => {
         for (const handle of rowHandles) handle.destroy()
         rowHandles = []
@@ -3170,77 +4228,25 @@ export function createSuiteManagerSection() {
         catalogTbody.textContent = ''
       }
 
-      const confirmSuiteAction = async (options) => {
-        const confirmFn = context.ui?.confirm
-        if (typeof confirmFn !== 'function') {
-          setStatus(t('demo.settings.plugins.no-confirm'), 'error')
-          return false
-        }
-        return confirmFn(options)
-      }
-
-      const findUpdateFor = (item) => {
-        for (const candidate of checkedUpdates) {
-          if (item.id && candidate.id && candidate.id === item.id) return candidate
-          if (item.packageName && candidate.packageName && candidate.packageName === item.packageName) {
-            return candidate
-          }
-        }
-        return null
-      }
-
       const runSwitch = async (targetProfile) => {
-        if (disposed || busy) return
-        const confirmed = await confirmSuiteAction({
-          title: t('demo.settings.suites.confirmSwitchTitle'),
-          message: t('demo.settings.suites.confirmSwitch', {
-            name: targetProfile.name || targetProfile.id,
-            id: targetProfile.id,
-          }),
-          confirmLabel: t('demo.settings.suites.confirmSwitchOk'),
-          cancelLabel: t('demo.settings.plugins.confirm-cancel'),
-        })
-        if (!confirmed || disposed) return
+        await actions.switchProfile({ profile: targetProfile, setStatus })
+      }
 
-        setBusy(true)
-        setStatus(
-          t('demo.settings.suites.switching', { name: targetProfile.name || targetProfile.id }),
-          'muted',
-        )
-        try {
-          const outcome = await postManagedPackageAction({
-            url: '/api/profile/switch',
-            body: { profileId: targetProfile.id, confirm: true },
-            successText: t('demo.settings.plugins.reloading'),
-            restartText: t('demo.settings.plugins.reloading'),
-            isDisposed: () => disposed,
-            confirmFn: context.ui?.confirm,
-            setStatus,
-          })
-          if (outcome.ok && outcome.reload !== true && !disposed) {
-            setStatus(t('demo.settings.plugins.reloading'), 'ok')
-            globalThis.location?.replace?.('/')
-          }
-        } catch (error) {
-          if (!disposed) {
-            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
-          }
-        } finally {
-          if (!disposed) setBusy(false)
-        }
+      const showRestart = () => {
+        restartBtn.element.hidden = false
       }
 
       const renderSuites = () => {
         clearSuiteRows()
         const installedById = new Map()
-        for (const suite of installedSuites) {
+        for (const suite of suitesStore.installedSuites) {
           installedById.set(suite.id, suite)
         }
-        const availableSet = new Set(availableProfiles.map((p) => p.id))
+        const availableSet = new Set(suitesStore.availableProfiles.map((p) => p.id))
         const rows = []
         const seenIds = new Set()
 
-        for (const suite of installedSuites) {
+        for (const suite of suitesStore.installedSuites) {
           seenIds.add(suite.id)
           rows.push({
             id: suite.id,
@@ -3252,15 +4258,15 @@ export function createSuiteManagerSection() {
             packageName: suite.packageName ?? OFFICIAL_SUITE_PACKAGE_BY_ID[suite.id] ?? null,
             version: suite.version ?? null,
             installed: true,
-            active: activeProfileId === suite.id,
+            active: suitesStore.activeProfileId === suite.id,
             canSwitch: (suite.kind || 'base') === 'base' && availableSet.has(suite.id),
             isError: false,
             errorReason: null,
-            updateInfo: findUpdateFor(suite),
+            updateInfo: suitesStore.findUpdateFor(suite),
           })
         }
 
-        for (const builtIn of builtInProfiles) {
+        for (const builtIn of suitesStore.builtInProfiles) {
           if (seenIds.has(builtIn.id)) continue
           seenIds.add(builtIn.id)
           const isInstalled = builtIn.installed !== false && availableSet.has(builtIn.id)
@@ -3274,15 +4280,15 @@ export function createSuiteManagerSection() {
             packageName: OFFICIAL_SUITE_PACKAGE_BY_ID[builtIn.id] ?? null,
             version: null,
             installed: isInstalled,
-            active: activeProfileId === builtIn.id,
-            canSwitch: isInstalled && activeProfileId !== builtIn.id,
+            active: suitesStore.activeProfileId === builtIn.id,
+            canSwitch: isInstalled && suitesStore.activeProfileId !== builtIn.id,
             isError: false,
             errorReason: null,
             updateInfo: null,
           })
         }
 
-        for (const err of suiteErrors) {
+        for (const err of suitesStore.suiteErrors) {
           rows.push({
             id: err.id || basenameOf(err.location),
             name: err.id || basenameOf(err.location),
@@ -3439,17 +4445,14 @@ export function createSuiteManagerSection() {
 
       const renderCatalog = () => {
         clearCatalogRows()
-        if (!catalogLoaded) {
+        if (!suitesStore.catalogLoaded) {
           catalogTableHost.hidden = true
           return
         }
-        const isEn = typeof getLocale === 'function' && String(getLocale()).toLowerCase().startsWith('en')
+        const isEn =
+          typeof getLocale === 'function' && String(getLocale()).toLowerCase().startsWith('en')
         const query = (catalogSearchInput.input?.value ?? catalogQuery ?? '').trim().toLowerCase()
-        const installedIds = new Set()
-        for (const s of installedSuites) installedIds.add(s.id)
-        for (const p of availableProfiles) installedIds.add(p.id)
-
-        const filtered = catalogEntries.filter((item) => {
+        const filtered = suitesStore.catalogEntries.filter((item) => {
           if (query === '') return true
           const haystack = [
             item.id,
@@ -3495,13 +4498,12 @@ export function createSuiteManagerSection() {
           descCell.textContent = isEn && item.descriptionEn ? item.descriptionEn : item.description
 
           const actionCell = doc.createElement('td')
-          const isInstalled = item.installed === true || installedIds.has(item.id)
-          const isActive = item.active === true || activeProfileId === item.id
-          if (isActive) {
+          const snapshot = suitesStore.catalogSnapshot(item)
+          if (snapshot.active) {
             const chip = StatusChip({ text: t('demo.settings.suites.statusActive'), tone: 'ok' })
             catalogRowHandles.push(chip)
             actionCell.append(chip.element)
-          } else if (isInstalled) {
+          } else if (snapshot.installed) {
             if ((item.kind || 'base') === 'base') {
               const btn = Button({
                 label: t('demo.settings.suites.switchBtn'),
@@ -3557,78 +4559,47 @@ export function createSuiteManagerSection() {
         }
       }
 
-      const postSuiteAction = ({ url, body, successText, restartText }) =>
-        postManagedPackageAction({
-          url,
-          body,
-          successText,
-          restartText,
-          isDisposed: () => disposed,
-          confirmFn: context.ui?.confirm,
-          setStatus,
-          onRestartRequired: () => {
-            restartBtn.element.hidden = false
-          },
-        })
-
       const refresh = async ({ syncStatus = true } = {}) => {
         if (disposed) return
         if (syncStatus) setStatus(t('demo.settings.suites.loading'), 'muted')
         try {
-          const [suitesRes, profileRes] = await Promise.all([
-            fetch('/api/suites'),
-            fetch('/api/profile').catch(() => null),
-          ])
+          const { stateResult } = await refreshSuitesData(suitesStore, { stateOnly: true })
           if (disposed) return
-          const suitesData = await suitesRes.json().catch(() => null)
-          if (!suitesRes.ok || suitesData?.ok === false) {
-            setStatus(
-              t('demo.settings.plugins.failed', {
-                message: extractErrorMessage(suitesData, suitesRes.status),
-              }),
-              'error',
-            )
+          if (!stateResult.ok) {
+            setStatus(suitesStateFailureText(stateResult), 'error')
             return
           }
-          if (profileRes && profileRes.ok) {
-            const profileData = await profileRes.json().catch(() => null)
-            activeProfileId = profileData?.profile?.id ?? null
-          }
-          if (typeof suitesData.suitesDir === 'string' && suitesData.suitesDir !== '') {
-            dirHint.textContent = t('demo.settings.suites.dirHint', { dir: suitesData.suitesDir })
+          if (suitesStore.suitesDir !== '') {
+            dirHint.textContent = t('demo.settings.suites.dirHint', {
+              dir: suitesStore.suitesDir,
+            })
             dirHint.hidden = false
+          } else {
+            dirHint.hidden = true
           }
-          builtInProfiles = Array.isArray(suitesData.builtInProfiles) ? suitesData.builtInProfiles : []
-          installedSuites = Array.isArray(suitesData.installedSuites) ? suitesData.installedSuites : []
-          availableProfiles = Array.isArray(suitesData.availableProfiles)
-            ? suitesData.availableProfiles
-            : []
-          suiteErrors = Array.isArray(suitesData.errors) ? suitesData.errors : []
           renderSuites()
-          if (catalogLoaded) renderCatalog()
+          if (suitesStore.catalogLoaded) renderCatalog()
           if (syncStatus) {
-            if (suiteErrors.length > 0) {
+            if (suitesStore.suiteErrors.length > 0) {
               setStatus(
                 t('demo.settings.suites.readyWithErrors', {
-                  total: availableProfiles.length,
-                  errors: suiteErrors.length,
+                  total: suitesStore.availableProfiles.length,
+                  errors: suitesStore.suiteErrors.length,
                 }),
                 'warn',
               )
             } else {
               setStatus(
                 t('demo.settings.suites.ready', {
-                  total: availableProfiles.length,
-                  installed: installedSuites.length,
+                  total: suitesStore.availableProfiles.length,
+                  installed: suitesStore.installedSuites.length,
                 }),
                 'ok',
               )
             }
           }
-        } catch (error) {
-          if (!disposed) {
-            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
-          }
+        } finally {
+          // 读取失败已由状态条呈现；不额外抛错阻塞其他设置分区。
         }
       }
 
@@ -3638,38 +4609,29 @@ export function createSuiteManagerSection() {
         catalogLoadBtn.update({ disabled: true })
         setCatalogStatus(t('demo.settings.suites.catalog.loading'), 'muted')
         try {
-          const endpoint = forceRefresh ? '/api/suites/catalog?refresh=1' : '/api/suites/catalog'
-          const response = await fetch(endpoint)
-          const payload = await response.json().catch(() => null)
+          const result = await suitesStore.loadCatalog(forceRefresh)
           if (disposed) return
-          if (!response.ok || payload?.ok === false) {
-            setCatalogStatus(
-              payload?.message ??
-                t('demo.settings.plugins.failed', {
-                  message: extractErrorMessage(payload, response.status),
-                }),
-              payload?.offline === true ? 'warn' : 'error',
-            )
+          if (!result.ok) {
+            const info = catalogFailureText(result)
+            setCatalogStatus(info.text, info.tone)
             return
           }
-          catalogEntries = Array.isArray(payload?.suites) ? payload.suites : []
-          catalogLoaded = true
           catalogLoadBtn.update({ label: t('demo.settings.suites.catalog.refreshBtn') })
           renderCatalog()
-          if (payload?.stale === true) {
+          if (result.stale === true) {
             setCatalogStatus(
-              t('demo.settings.suites.catalog.loadedStale', { count: catalogEntries.length }),
+              t('demo.settings.suites.catalog.loadedStale', {
+                count: suitesStore.catalogEntries.length,
+              }),
               'warn',
             )
           } else {
             setCatalogStatus(
-              t('demo.settings.suites.catalog.loaded', { count: catalogEntries.length }),
+              t('demo.settings.suites.catalog.loaded', {
+                count: suitesStore.catalogEntries.length,
+              }),
               'ok',
             )
-          }
-        } catch (error) {
-          if (!disposed) {
-            setCatalogStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
           }
         } finally {
           catalogLoading = false
@@ -3678,217 +4640,114 @@ export function createSuiteManagerSection() {
       }
 
       const runInstall = async (overrideTarget) => {
-        if (disposed || busy) return
-        const target = (
+        const target =
           typeof overrideTarget === 'string'
             ? overrideTarget
             : (installInput.input?.value ?? installTarget ?? '')
-        ).trim()
-        if (target === '') {
-          setStatus(t('demo.settings.suites.emptyTarget'), 'warn')
-          return
-        }
-        setBusy(true)
-        setStatus(t('demo.settings.suites.installing'), 'muted')
-        let shouldRefresh = false
-        try {
-          const outcome = await postSuiteAction({
-            url: '/api/suites/install',
-            body: { target },
-            successText: t('demo.settings.suites.installed'),
-            restartText: t('demo.settings.suites.installedNeedsRestart'),
-          })
-          if (disposed) return
-          if (outcome.ok) {
+        await actions.install({
+          url: '/api/suites/install',
+          target,
+          emptyText: t('demo.settings.suites.emptyTarget'),
+          setStatus,
+          startText: t('demo.settings.suites.installing'),
+          successText: t('demo.settings.suites.installed'),
+          restartText: t('demo.settings.suites.installedNeedsRestart'),
+          onRestartRequired: showRestart,
+          onSuccess: () => {
             if (typeof overrideTarget !== 'string') {
               installTarget = ''
               installInput.update({ value: '' })
             }
-            shouldRefresh = outcome.reload !== true
-          }
-        } catch (error) {
-          if (!disposed) {
-            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
-          }
-        } finally {
-          if (!disposed) setBusy(false)
-        }
-        if (shouldRefresh && !disposed) {
-          await refresh({ syncStatus: false })
-        }
+          },
+          refreshState: () => refresh({ syncStatus: false }),
+        })
       }
 
       const runCheckUpdates = async () => {
-        if (disposed || busy) return
-        setBusy(true)
-        setStatus(t('demo.settings.suites.checkingUpdates'), 'muted')
-        try {
-          const response = await fetch('/api/suites/check-updates', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          })
-          const payload = await response.json().catch(() => null)
-          if (disposed) return
-          if (!response.ok || payload?.ok === false) {
-            setStatus(
-              t('demo.settings.plugins.failed', {
-                message: extractErrorMessage(payload, response.status),
-              }),
-              'error',
-            )
-            return
-          }
-          const list = Array.isArray(payload?.updates) ? payload.updates : []
-          checkedUpdates = list
-          if (Array.isArray(payload?.errors)) suiteErrors = payload.errors
-          renderSuites()
-          const updatableCount = list.filter((item) => item?.hasUpdate === true).length
-          if (updatableCount > 0) {
-            setStatus(t('demo.settings.suites.updatesFound', { count: updatableCount }), 'ok')
-          } else {
-            setStatus(t('demo.settings.suites.noUpdates'), 'ok')
-          }
-        } catch (error) {
-          if (!disposed) {
-            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
-          }
-        } finally {
-          if (!disposed) setBusy(false)
+        const result = await actions.checkUpdates({
+          url: '/api/suites/check-updates',
+          setStatus,
+          startText: t('demo.settings.suites.checkingUpdates'),
+          onResult: (list, payload) => {
+            suitesStore.applyUpdates(list, payload.errors)
+            renderSuites()
+          },
+        })
+        if (disposed || result === null) return
+        const updatableCount = result.updates.filter((item) => item?.hasUpdate === true).length
+        if (updatableCount > 0) {
+          setStatus(t('demo.settings.suites.updatesFound', { count: updatableCount }), 'ok')
+        } else {
+          setStatus(t('demo.settings.suites.noUpdates'), 'ok')
         }
       }
 
       const runUpdateAll = async () => {
-        if (disposed || busy) return
-        const confirmed = await confirmSuiteAction({
-          title: t('demo.settings.suites.confirmUpdateAllTitle'),
-          message: t('demo.settings.suites.confirmUpdateAll'),
-          confirmLabel: t('demo.settings.suites.confirmUpdateOk'),
-          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+        await actions.updateAll({
+          url: '/api/suites/update',
+          confirmTitle: t('demo.settings.suites.confirmUpdateAllTitle'),
+          confirmMessage: t('demo.settings.suites.confirmUpdateAll'),
+          confirmOk: t('demo.settings.suites.confirmUpdateOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus,
+          startText: t('demo.settings.suites.updating'),
+          successText: t('demo.settings.suites.updated'),
+          restartText: t('demo.settings.suites.updatedNeedsRestart'),
+          onRestartRequired: showRestart,
+          onSuccess: () => {
+            suitesStore.clearUpdates()
+          },
+          refreshState: () => refresh({ syncStatus: false }),
         })
-        if (!confirmed || disposed) return
-
-        setBusy(true)
-        setStatus(t('demo.settings.suites.updating'), 'muted')
-        let shouldRefresh = false
-        try {
-          const outcome = await postSuiteAction({
-            url: '/api/suites/update',
-            body: { confirm: true },
-            successText: t('demo.settings.suites.updated'),
-            restartText: t('demo.settings.suites.updatedNeedsRestart'),
-          })
-          if (disposed) return
-          if (outcome.ok) {
-            checkedUpdates = []
-            shouldRefresh = outcome.reload !== true
-          }
-        } catch (error) {
-          if (!disposed) {
-            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
-          }
-        } finally {
-          if (!disposed) setBusy(false)
-        }
-        if (shouldRefresh && !disposed) {
-          await refresh({ syncStatus: false })
-        }
       }
 
       const runUpdateOne = async (item) => {
-        if (disposed || busy) return
-        const confirmed = await confirmSuiteAction({
-          title: t('demo.settings.suites.confirmUpdateTitle'),
-          message: t('demo.settings.suites.confirmUpdateOne', { name: item.name }),
-          confirmLabel: t('demo.settings.suites.confirmUpdateOk'),
-          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
+        await actions.updateOne({
+          url: '/api/suites/update',
+          id: item.id,
+          name: item.name,
+          confirmTitle: t('demo.settings.suites.confirmUpdateTitle'),
+          confirmMessage: t('demo.settings.suites.confirmUpdateOne', { name: item.name }),
+          confirmOk: t('demo.settings.suites.confirmUpdateOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus,
+          startText: t('demo.settings.suites.updating'),
+          successText: t('demo.settings.suites.updated'),
+          restartText: t('demo.settings.suites.updatedNeedsRestart'),
+          onRestartRequired: showRestart,
+          onSuccess: () => {
+            suitesStore.forgetUpdates(item)
+          },
+          refreshState: () => refresh({ syncStatus: false }),
         })
-        if (!confirmed || disposed) return
-
-        setBusy(true)
-        setStatus(t('demo.settings.suites.updating'), 'muted')
-        let shouldRefresh = false
-        try {
-          const outcome = await postSuiteAction({
-            url: '/api/suites/update',
-            body: { id: item.id, confirm: true },
-            successText: t('demo.settings.suites.updated'),
-            restartText: t('demo.settings.suites.updatedNeedsRestart'),
-          })
-          if (disposed) return
-          if (outcome.ok) {
-            checkedUpdates = checkedUpdates.filter(
-              (candidate) => candidate.id !== item.id && candidate.packageName !== item.packageName,
-            )
-            shouldRefresh = outcome.reload !== true
-          }
-        } catch (error) {
-          if (!disposed) {
-            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
-          }
-        } finally {
-          if (!disposed) setBusy(false)
-        }
-        if (shouldRefresh && !disposed) {
-          await refresh({ syncStatus: false })
-        }
       }
 
       const runRemoveOne = async (item) => {
-        if (disposed || busy) return
-        const confirmed = await confirmSuiteAction({
-          title: t('demo.settings.suites.confirmRemoveTitle'),
-          message: t('demo.settings.suites.confirmRemove', {
+        await actions.removeOne({
+          url: '/api/suites/remove',
+          id: item.id,
+          name: item.name,
+          confirmTitle: t('demo.settings.suites.confirmRemoveTitle'),
+          confirmMessage: t('demo.settings.suites.confirmRemove', {
             name: item.name,
             id: item.id,
           }),
-          confirmLabel: t('demo.settings.suites.confirmRemoveOk'),
-          cancelLabel: t('demo.settings.plugins.ext.confirmCancel'),
-          tone: 'danger',
+          confirmOk: t('demo.settings.suites.confirmRemoveOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus,
+          startText: t('demo.settings.suites.removing'),
+          successText: t('demo.settings.suites.removed'),
+          restartText: t('demo.settings.suites.removedNeedsRestart'),
+          onRestartRequired: showRestart,
+          onSuccess: () => {
+            suitesStore.forgetUpdates(item)
+          },
+          refreshState: () => refresh({ syncStatus: false }),
         })
-        if (!confirmed || disposed) return
-
-        setBusy(true)
-        setStatus(t('demo.settings.suites.removing'), 'muted')
-        let shouldRefresh = false
-        try {
-          const outcome = await postSuiteAction({
-            url: '/api/suites/remove',
-            body: { id: item.id, confirm: true },
-            successText: t('demo.settings.suites.removed'),
-            restartText: t('demo.settings.suites.removedNeedsRestart'),
-          })
-          if (disposed) return
-          if (outcome.ok) {
-            checkedUpdates = checkedUpdates.filter(
-              (candidate) => candidate.id !== item.id && candidate.packageName !== item.packageName,
-            )
-            shouldRefresh = outcome.reload !== true
-          }
-        } catch (error) {
-          if (!disposed) {
-            setStatus(t('demo.settings.plugins.network', { message: messageOf(error) }), 'error')
-          }
-        } finally {
-          if (!disposed) setBusy(false)
-        }
-        if (shouldRefresh && !disposed) {
-          await refresh({ syncStatus: false })
-        }
       }
 
       const runRestart = async () => {
-        if (disposed || busy) return
-        setBusy(true)
-        await restartServerAndReload({
-          isDisposed: () => disposed,
-          onRestarting: () => setStatus(t('demo.settings.updates.restarting'), 'muted'),
-          onReconnected: () => setStatus(t('demo.settings.updates.reconnected'), 'ok'),
-          onTimeout: () => {
-            setBusy(false)
-            setStatus(t('demo.settings.updates.restartTimeout'), 'warn')
-          },
-        })
+        await actions.restart({ setStatus })
       }
 
       void refresh()
@@ -3923,11 +4782,1172 @@ export function createSuiteManagerSection() {
 }
 
 /**
- * Electron 桌面安装版的「版本与更新」分支。
+ * 插件市场分区（宿主级设置分区）。
  *
- * 应用本体的检查、下载与退出安装由主进程 / electron-updater 负责；
- * 这个分支只订阅主进程状态，不再调用服务端的 npm 更新接口。
+ * 为什么把三类入口放在一张设置页里：用户认知里"装个扩展"是一个动作，
+ * 但后端按来源分成三条互补的链路——官方套件目录里的 Addon（`/api/suites/*`）、
+ * 官方插件目录（`/api/plugins/catalog` + `/api/plugins/*`）、以及直接按 npm 包
+ * 名安装的外部用户插件。市场只负责把它们汇到一个界面，**不新建后端路由**，
+ * 安装/更新/卸载仍走原有的 SSE/确认/重启流程。
+ *
+ * 关键决策：
+ *  - 目录在打开分区时按需加载；失败/离线/缓存/空态都在状态条与表内说明，
+ *    刷新按钮同时承担重试入口，离线时不会静默显示空表；
+ *  - 官方 Addon 的 `extends` 解析到基础套件：基础套件未安装时在行内提示，
+ *    并在市场内直接提供"安装基础套件"按钮（目录缺项时回退到官方包名表）；
+ *  - 内置插件只提供启用/禁用，绝不渲染"卸载"按钮——它属于宿主安装包，
+ *    假卸载会误导用户以为重装即可恢复；
+ *  - 操作完成后只刷新 `/api/plugins` 或 `/api/suites` 的已安装状态，不重复
+ *    拉目录网络；需要重启时在原卡片显露重启按钮。
  */
+export function createPluginMarketSection() {
+  return {
+    id: 'bio.plugins.market',
+    title: t('demo.settings.market.title'),
+    description: t('demo.settings.market.description'),
+    // 插件配置分区是 order 20；市场放在套件管理（85）与插件管理（90）之前，
+    // 让"发现/安装"先于"启用/禁用"。
+    order: 80,
+    group: 'plugins',
+    icon: '◈',
+    render(container, context) {
+      const { Button, Card, Spacer, StatusChip, TextInput, Toolbar } = context.ui
+      const doc = container.ownerDocument ?? globalThis.document
+      const localizedName = (item) =>
+        isEnglishLocale() && typeof item?.nameEn === 'string' && item.nameEn !== ''
+          ? item.nameEn
+          : (item?.name ?? '')
+      const localizedDescription = (item) =>
+        isEnglishLocale() &&
+        typeof item?.descriptionEn === 'string' &&
+        item.descriptionEn !== ''
+          ? item.descriptionEn
+          : (item?.description ?? '')
+
+      // ── 官方 Addon 卡片 ──────────────────────────────────────
+      const addonCard = Card({
+        title: t('demo.settings.market.addons.title'),
+        description: t('demo.settings.market.addons.description'),
+      })
+      addonCard.element.dataset.role = 'market-addons-card'
+
+      let addonQuery = ''
+      const addonSearchInput = TextInput({
+        value: '',
+        placeholder: t('demo.settings.market.addons.searchPlaceholder'),
+        ariaLabel: t('demo.settings.market.addons.searchPlaceholder'),
+        onInput: (value) => {
+          addonQuery = value
+          if (suitesStore.catalogLoaded) renderAddonRows()
+        },
+      })
+      addonSearchInput.input.dataset.role = 'market-addons-search'
+
+      const addonRefreshBtn = Button({
+        label: t('demo.settings.market.addons.refreshBtn'),
+        variant: 'secondary',
+        size: 'sm',
+        onClick: () => {
+          void refreshAddons({ forceCatalog: true })
+        },
+      })
+      addonRefreshBtn.element.dataset.role = 'market-addons-refresh'
+
+      const addonCheckBtn = Button({
+        label: t('demo.settings.market.addons.checkUpdatesBtn'),
+        variant: 'secondary',
+        size: 'sm',
+        onClick: () => {
+          void runSuiteCheckUpdates()
+        },
+      })
+      addonCheckBtn.element.dataset.role = 'market-addons-check-updates'
+
+      const addonRestartBtn = Button({
+        label: t('demo.settings.plugins.ext.restartBtn'),
+        variant: 'primary',
+        size: 'sm',
+        onClick: () => {
+          void actions.restart({ setStatus: setAddonStatus })
+        },
+      })
+      addonRestartBtn.element.dataset.role = 'market-addons-restart'
+      addonRestartBtn.element.hidden = true
+
+      const addonSpacer = Spacer()
+      const addonToolbar = Toolbar({
+        children: [
+          addonSearchInput.element,
+          addonSpacer.element,
+          addonRefreshBtn.element,
+          addonCheckBtn.element,
+          addonRestartBtn.element,
+        ],
+      })
+
+      const addonTableHost = doc.createElement('div')
+      addonTableHost.className = 'bio-scroll-x'
+      addonTableHost.hidden = true
+      const addonTable = doc.createElement('table')
+      addonTable.className = 'bio-table'
+      addonTable.dataset.role = 'market-addons-table'
+      const addonThead = doc.createElement('thead')
+      const addonHeadRow = doc.createElement('tr')
+      for (const col of ['addon', 'description', 'extends', 'status', 'actions']) {
+        const th = doc.createElement('th')
+        th.textContent = t(`demo.settings.market.addons.col.${col}`)
+        addonHeadRow.append(th)
+      }
+      addonThead.append(addonHeadRow)
+      const addonTbody = doc.createElement('tbody')
+      addonTable.append(addonThead, addonTbody)
+      addonTableHost.append(addonTable)
+
+      const addonStatus = StatusChip({
+        text: t('demo.settings.market.addons.loading'),
+        tone: 'muted',
+      })
+      addonStatus.element.dataset.role = 'market-addons-status'
+      const addonStatusLine = doc.createElement('div')
+      addonStatusLine.className = 'bio-settings-statusline'
+      addonStatusLine.append(addonStatus.element)
+
+      addonCard.body.append(addonToolbar.element, addonTableHost, addonStatusLine)
+
+      // ── 官方插件卡片 ─────────────────────────────────────────
+      const pluginCard = Card({
+        title: t('demo.settings.market.plugins.title'),
+        description: t('demo.settings.market.plugins.description'),
+      })
+      pluginCard.element.dataset.role = 'market-plugins-card'
+
+      let pluginQuery = ''
+      const pluginSearchInput = TextInput({
+        value: '',
+        placeholder: t('demo.settings.market.plugins.searchPlaceholder'),
+        ariaLabel: t('demo.settings.market.plugins.searchPlaceholder'),
+        onInput: (value) => {
+          pluginQuery = value
+          if (pluginsStore.catalogLoaded) renderPluginRows()
+        },
+      })
+      pluginSearchInput.input.dataset.role = 'market-plugins-search'
+
+      const pluginRefreshBtn = Button({
+        label: t('demo.settings.market.plugins.refreshBtn'),
+        variant: 'secondary',
+        size: 'sm',
+        onClick: () => {
+          void refreshPlugins({ forceCatalog: true })
+        },
+      })
+      pluginRefreshBtn.element.dataset.role = 'market-plugins-refresh'
+
+      const pluginCheckBtn = Button({
+        label: t('demo.settings.market.plugins.checkUpdatesBtn'),
+        variant: 'secondary',
+        size: 'sm',
+        onClick: () => {
+          void runPluginCheckUpdates('plugin')
+        },
+      })
+      pluginCheckBtn.element.dataset.role = 'market-plugins-check-updates'
+
+      const pluginRestartBtn = Button({
+        label: t('demo.settings.plugins.ext.restartBtn'),
+        variant: 'primary',
+        size: 'sm',
+        onClick: () => {
+          void actions.restart({ setStatus: setPluginStatus })
+        },
+      })
+      pluginRestartBtn.element.dataset.role = 'market-plugins-restart'
+      pluginRestartBtn.element.hidden = true
+
+      const pluginSpacer = Spacer()
+      const pluginToolbar = Toolbar({
+        children: [
+          pluginSearchInput.element,
+          pluginSpacer.element,
+          pluginRefreshBtn.element,
+          pluginCheckBtn.element,
+          pluginRestartBtn.element,
+        ],
+      })
+
+      const pluginTableHost = doc.createElement('div')
+      pluginTableHost.className = 'bio-scroll-x'
+      pluginTableHost.hidden = true
+      const pluginTable = doc.createElement('table')
+      pluginTable.className = 'bio-table'
+      pluginTable.dataset.role = 'market-plugins-table'
+      const pluginThead = doc.createElement('thead')
+      const pluginHeadRow = doc.createElement('tr')
+      for (const col of ['plugin', 'description', 'status', 'actions']) {
+        const th = doc.createElement('th')
+        th.textContent = t(`demo.settings.market.plugins.col.${col}`)
+        pluginHeadRow.append(th)
+      }
+      pluginThead.append(pluginHeadRow)
+      const pluginTbody = doc.createElement('tbody')
+      pluginTable.append(pluginThead, pluginTbody)
+      pluginTableHost.append(pluginTable)
+
+      const pluginStatus = StatusChip({
+        text: t('demo.settings.market.plugins.loading'),
+        tone: 'muted',
+      })
+      pluginStatus.element.dataset.role = 'market-plugins-status'
+      const pluginStatusLine = doc.createElement('div')
+      pluginStatusLine.className = 'bio-settings-statusline'
+      pluginStatusLine.append(pluginStatus.element)
+
+      pluginCard.body.append(pluginToolbar.element, pluginTableHost, pluginStatusLine)
+
+      // ── 外部用户插件卡片 ─────────────────────────────────────
+      const externalCard = Card({
+        title: t('demo.settings.plugins.ext.title'),
+        description: t('demo.settings.market.external.description'),
+      })
+      externalCard.element.dataset.role = 'market-external-card'
+
+      let externalTarget = ''
+      const externalInput = TextInput({
+        value: '',
+        placeholder: t('demo.settings.plugins.ext.installPlaceholder'),
+        ariaLabel: t('demo.settings.plugins.ext.installAria'),
+        onInput: (value) => {
+          externalTarget = value
+        },
+      })
+      externalInput.input.dataset.role = 'market-external-input'
+
+      const externalInstallBtn = Button({
+        label: t('demo.settings.plugins.ext.installBtn'),
+        variant: 'primary',
+        size: 'sm',
+        onClick: () => {
+          void runExternalInstall()
+        },
+      })
+      externalInstallBtn.element.dataset.role = 'market-external-install'
+
+      const externalCheckBtn = Button({
+        label: t('demo.settings.plugins.ext.checkUpdatesBtn'),
+        variant: 'secondary',
+        size: 'sm',
+        onClick: () => {
+          void runPluginCheckUpdates('external')
+        },
+      })
+      externalCheckBtn.element.dataset.role = 'market-external-check-updates'
+
+      const externalRestartBtn = Button({
+        label: t('demo.settings.plugins.ext.restartBtn'),
+        variant: 'primary',
+        size: 'sm',
+        onClick: () => {
+          void actions.restart({ setStatus: setExternalReceipt })
+        },
+      })
+      externalRestartBtn.element.dataset.role = 'market-external-restart'
+      externalRestartBtn.element.hidden = true
+
+      const externalSpacer = Spacer()
+      const externalToolbar = Toolbar({
+        children: [
+          externalInput.element,
+          externalInstallBtn.element,
+          externalSpacer.element,
+          externalCheckBtn.element,
+          externalRestartBtn.element,
+        ],
+      })
+
+      const externalTableHost = doc.createElement('div')
+      externalTableHost.className = 'bio-scroll-x'
+      externalTableHost.hidden = true
+      const externalTable = doc.createElement('table')
+      externalTable.className = 'bio-table'
+      externalTable.dataset.role = 'market-external-table'
+      const externalThead = doc.createElement('thead')
+      const externalHeadRow = doc.createElement('tr')
+      for (const col of ['plugin', 'version', 'status', 'actions']) {
+        const th = doc.createElement('th')
+        th.textContent = t(`demo.settings.plugins.ext.col.${col}`)
+        externalHeadRow.append(th)
+      }
+      externalThead.append(externalHeadRow)
+      const externalTbody = doc.createElement('tbody')
+      externalTable.append(externalThead, externalTbody)
+      externalTableHost.append(externalTable)
+
+      const externalStatus = StatusChip({
+        text: t('demo.settings.plugins.ext.ready'),
+        tone: 'muted',
+      })
+      externalStatus.element.dataset.role = 'market-external-status'
+      // 摘要与动作回执分开：动作完成后摘要必须随已安装状态重算，不能因为
+      // "保留回执"而漏掉新增/卸载的插件数量；回执单独占一个 chip。
+      const externalReceipt = StatusChip({ text: '', tone: 'muted' })
+      externalReceipt.element.dataset.role = 'market-external-receipt'
+      externalReceipt.element.hidden = true
+      const externalStatusLine = doc.createElement('div')
+      externalStatusLine.className = 'bio-settings-statusline'
+      externalStatusLine.append(externalStatus.element, externalReceipt.element)
+
+      externalCard.body.append(
+        externalToolbar.element,
+        externalTableHost,
+        externalStatusLine,
+      )
+
+      container.append(addonCard.element, pluginCard.element, externalCard.element)
+
+      // 三个分区共用同一个仓库实现：已安装状态只从服务端响应推导，不各自维护第二份。
+      const suitesStore = createSuitesStore()
+      const pluginsStore = createPluginsStore()
+      let addonRowHandles = []
+      let addonRowButtons = []
+      let pluginRowHandles = []
+      let pluginRowButtons = []
+      let externalRowHandles = []
+      let externalRowButtons = []
+      let busy = false
+      let addonRefreshing = false
+      let pluginRefreshing = false
+      let disposed = false
+
+      const setAddonStatus = (text, tone = 'muted') => addonStatus.update({ text, tone })
+      const setPluginStatus = (text, tone = 'muted') => pluginStatus.update({ text, tone })
+      const setExternalSummary = (text, tone = 'muted') => {
+        externalStatus.element.hidden = false
+        externalStatus.update({ text, tone })
+      }
+      const setExternalReceipt = (text, tone = 'muted') => {
+        externalReceipt.element.hidden = false
+        externalReceipt.update({ text, tone })
+      }
+
+      const syncControls = () => {
+        const addonLocked = busy || addonRefreshing
+        const pluginLocked = busy || pluginRefreshing
+        addonSearchInput.update({ disabled: addonLocked })
+        addonRefreshBtn.update({ disabled: addonLocked })
+        addonCheckBtn.update({ disabled: addonLocked })
+        addonRestartBtn.update({ disabled: addonLocked })
+        pluginSearchInput.update({ disabled: pluginLocked })
+        pluginRefreshBtn.update({ disabled: pluginLocked })
+        pluginCheckBtn.update({ disabled: pluginLocked })
+        pluginRestartBtn.update({ disabled: pluginLocked })
+        externalInput.update({ disabled: pluginLocked })
+        externalInstallBtn.update({ disabled: pluginLocked })
+        externalCheckBtn.update({ disabled: pluginLocked })
+        externalRestartBtn.update({ disabled: pluginLocked })
+        for (const item of addonRowButtons) {
+          item.handle.update({ disabled: addonLocked || item.locked })
+        }
+        for (const item of pluginRowButtons) {
+          item.handle.update({ disabled: pluginLocked || item.locked })
+        }
+        for (const item of externalRowButtons) {
+          item.handle.update({ disabled: pluginLocked || item.locked })
+        }
+      }
+
+      const actions = createManagedPackageActions({
+        isDisposed: () => disposed,
+        isBusy: () => busy,
+        setBusy: (next) => {
+          busy = next
+          syncControls()
+        },
+        confirmFn: context.ui?.confirm,
+      })
+
+      const clearAddonRows = () => {
+        for (const handle of addonRowHandles) handle.destroy()
+        addonRowHandles = []
+        addonRowButtons = []
+        addonTbody.textContent = ''
+      }
+
+      const clearPluginRows = () => {
+        for (const handle of pluginRowHandles) handle.destroy()
+        pluginRowHandles = []
+        pluginRowButtons = []
+        pluginTbody.textContent = ''
+      }
+
+      const clearExternalRows = () => {
+        for (const handle of externalRowHandles) handle.destroy()
+        externalRowHandles = []
+        externalRowButtons = []
+        externalTbody.textContent = ''
+      }
+
+      const officialPluginEntries = () =>
+        pluginsStore.catalogEntries.filter((item) => item.official === true)
+
+      const renderAddonRows = () => {
+        clearAddonRows()
+        if (!suitesStore.catalogLoaded) {
+          addonTableHost.hidden = true
+          return
+        }
+        const addons = suitesStore.catalogEntries.filter((item) => item.kind === 'addon')
+        const query = (addonSearchInput.input?.value ?? addonQuery ?? '').trim().toLowerCase()
+        const filtered = addons.filter((item) => {
+          if (query === '') return true
+          const snapshot = suitesStore.catalogSnapshot(item)
+          const haystack = [
+            item.id,
+            item.packageName,
+            item.name,
+            item.nameEn ?? '',
+            item.description,
+            item.descriptionEn ?? '',
+            item.extends ?? '',
+            snapshot.base?.name ?? '',
+            snapshot.base?.catalogEntry?.packageName ?? '',
+          ]
+            .join(' ')
+            .toLowerCase()
+          return haystack.includes(query)
+        })
+
+        addonTableHost.hidden = false
+        if (filtered.length === 0) {
+          const row = doc.createElement('tr')
+          const cell = doc.createElement('td')
+          cell.colSpan = 5
+          cell.textContent =
+            addons.length === 0
+              ? t('demo.settings.market.addons.empty')
+              : t('demo.settings.market.addons.emptyMatch')
+          row.append(cell)
+          addonTbody.append(row)
+          return
+        }
+
+        for (const item of filtered) {
+          const row = doc.createElement('tr')
+          row.dataset.addonId = item.id
+          const snapshot = suitesStore.catalogSnapshot(item)
+          const bundled = isBundledOfficialAddon(item)
+          const base = snapshot.base ?? {
+            installed: false,
+            packageName: null,
+            name: item.extends ?? '',
+            comingSoon: false,
+            catalogEntry: null,
+          }
+          const updateInfo = snapshot.updateInfo
+          const hasUpdate = hasAvailableCatalogUpdate(updateInfo)
+
+          const nameCell = doc.createElement('td')
+          const titleLine = doc.createElement('div')
+          titleLine.textContent = localizedName(item)
+          const metaLine = doc.createElement('div')
+          metaLine.className = 'bio-muted'
+          const metaParts = [item.packageName]
+          if (item.official === true) {
+            metaParts.push(t('demo.settings.plugins.catalog.official'))
+          }
+          if (typeof snapshot.version === 'string' && snapshot.version !== '') {
+            metaParts.push(`v${String(snapshot.version).replace(/^v/, '')}`)
+          }
+          metaLine.textContent = metaParts.filter(Boolean).join(' · ')
+          nameCell.append(titleLine, metaLine)
+
+          const descCell = doc.createElement('td')
+          descCell.textContent = localizedDescription(item)
+
+          const targetCell = doc.createElement('td')
+          const targetText = item.extends
+            ? base.name && base.name !== item.extends
+              ? `${item.extends} · ${base.name}`
+              : item.extends
+            : t('demo.settings.plugins.none')
+          targetCell.textContent = t('demo.settings.market.addons.extends', { target: targetText })
+
+          const statusCell = doc.createElement('td')
+          let chipText
+          let chipTone
+          if (bundled) {
+            chipText = t('demo.settings.market.addons.statusBundled')
+            chipTone = 'ok'
+          } else if (snapshot.installed) {
+            if (snapshot.source === 'builtin') {
+              chipText = t('demo.settings.plugins.catalog.installedBuiltin')
+              chipTone = 'ok'
+            } else if (!base.installed) {
+              chipText = t('demo.settings.market.addons.statusWaitingBase')
+              chipTone = 'warn'
+            } else if (suitesStore.activeProfileId === item.extends) {
+              chipText = t('demo.settings.market.addons.statusActive')
+              chipTone = 'ok'
+            } else {
+              chipText = t('demo.settings.suites.statusInstalled')
+              chipTone = 'ok'
+            }
+          } else if (item.status === 'coming-soon') {
+            chipText = t('demo.settings.plugins.catalog.comingSoon')
+            chipTone = 'muted'
+          } else {
+            chipText = t('demo.settings.market.addons.statusNotInstalled')
+            chipTone = 'muted'
+          }
+          const stateChip = StatusChip({ text: chipText, tone: chipTone })
+          addonRowHandles.push(stateChip)
+          statusCell.append(stateChip.element)
+          if (hasUpdate && !bundled) {
+            const updateChip = StatusChip({
+              text: t('demo.settings.plugins.ext.updateAvailable', {
+                latest: String(updateInfo.latestVersion).replace(/^v/, ''),
+              }),
+              tone: 'info',
+            })
+            addonRowHandles.push(updateChip)
+            statusCell.append(updateChip.element)
+          }
+          if (!bundled && !base.installed) {
+            const hint = doc.createElement('div')
+            hint.className = 'bio-muted'
+            hint.dataset.role = 'market-addon-base-hint'
+            hint.dataset.addonId = item.id
+            hint.textContent =
+              base.packageName && !base.comingSoon
+                ? t('demo.settings.market.addons.baseMissing', {
+                    name: base.name,
+                    target: item.extends ?? '',
+                  })
+                : t('demo.settings.market.addons.baseMissingManual', {
+                    target: item.extends ?? '',
+                  })
+            statusCell.append(hint)
+          }
+
+          const actionCell = doc.createElement('td')
+          const barChildren = []
+          const pushButton = (label, variant, action, attrs, onClick, locked = false) => {
+            const btn = Button({
+              label,
+              variant,
+              size: 'sm',
+              disabled: busy || addonRefreshing || locked,
+              onClick,
+            })
+            btn.element.dataset.action = action
+            for (const [key, value] of Object.entries(attrs)) {
+              if (value !== null && value !== undefined) btn.element.dataset[key] = value
+            }
+            addonRowHandles.push(btn)
+            addonRowButtons.push({ handle: btn, locked })
+            barChildren.push(btn.element)
+          }
+
+          if (!bundled) {
+            if (!base.installed && base.packageName && !base.comingSoon) {
+              pushButton(
+                t('demo.settings.market.addons.installBase'),
+                'primary',
+                'install-base-suite',
+                { suiteId: item.extends, packageName: base.packageName },
+                () => {
+                  void runSuiteInstall(base.packageName)
+                },
+              )
+            }
+
+            if (snapshot.installed) {
+              if (snapshot.source !== 'user-dropin' && snapshot.source !== 'builtin') {
+                pushButton(
+                  t('demo.settings.suites.updateRowBtn'),
+                  'secondary',
+                  'update-addon',
+                  { suiteId: item.id },
+                  () => {
+                    void runSuiteUpdate(item)
+                  },
+                )
+              }
+              if (snapshot.source !== 'builtin') {
+                pushButton(
+                  t('demo.settings.suites.removeRowBtn'),
+                  'danger',
+                  'remove-addon',
+                  { suiteId: item.id },
+                  () => {
+                    void runSuiteRemove(item)
+                  },
+                )
+              }
+            } else if (item.status !== 'coming-soon') {
+              pushButton(
+                t('demo.settings.suites.installBtn'),
+                base.installed ? 'primary' : 'secondary',
+                'install-addon',
+                { suiteId: item.id, packageName: item.packageName },
+                () => {
+                  void runSuiteInstall(item.packageName)
+                },
+              )
+            }
+          }
+
+          if (barChildren.length > 0) {
+            const bar = Toolbar({ children: barChildren })
+            addonRowHandles.push(bar)
+            actionCell.append(bar.element)
+          } else {
+            actionCell.textContent = t('demo.settings.plugins.none')
+          }
+
+          row.append(nameCell, descCell, targetCell, statusCell, actionCell)
+          addonTbody.append(row)
+        }
+      }
+
+      const renderPluginRows = () => {
+        clearPluginRows()
+        if (!pluginsStore.catalogLoaded) {
+          pluginTableHost.hidden = true
+          return
+        }
+        pluginTableHost.hidden = false
+        const query = (pluginSearchInput.input?.value ?? pluginQuery ?? '').trim()
+        const result = renderPluginCatalogRows({
+          doc,
+          tbody: pluginTbody,
+          catalogEntries: officialPluginEntries(),
+          stateEntries: pluginsStore.entries,
+          stateLoaded: pluginsStore.stateLoaded,
+          checkedUpdates: pluginsStore.checkedUpdates,
+          query,
+          isBusy: () => busy || pluginRefreshing,
+          Button,
+          StatusChip,
+          Toolbar,
+          mode: 'market',
+          rowDatasetKey: 'pluginId',
+          emptyText: t('demo.settings.market.plugins.empty'),
+          emptyMatchText: t('demo.settings.market.plugins.emptyMatch'),
+          onInstall: (packageName) => {
+            void runPluginInstall(packageName)
+          },
+          onUpdate: ({ item, localId }) => {
+            void runPluginUpdateOne({
+              id: localId,
+              name: localizedName(item),
+              target: localId || item.packageName,
+            })
+          },
+          onRemove: ({ item, localId }) => {
+            void runPluginRemoveOne({
+              id: localId,
+              name: localizedName(item),
+              target: localId || item.packageName,
+            })
+          },
+          onToggle: ({ snapshot, local }) => {
+            void runPluginToggle(local, !snapshot.enabled)
+          },
+        })
+        pluginRowHandles = result.handles
+        pluginRowButtons = result.buttons
+      }
+
+      const renderExternalRows = () => {
+        clearExternalRows()
+        if (!pluginsStore.stateLoaded) {
+          externalTableHost.hidden = true
+          return
+        }
+        externalTableHost.hidden = false
+        const rows = pluginsStore.userRows()
+        if (rows.length === 0) {
+          const row = doc.createElement('tr')
+          const cell = doc.createElement('td')
+          cell.colSpan = 4
+          cell.textContent = t('demo.settings.plugins.ext.ready')
+          row.append(cell)
+          externalTbody.append(row)
+          return
+        }
+        const result = renderUserPluginRows({
+          doc,
+          tbody: externalTbody,
+          rows,
+          isBusy: () => busy || pluginRefreshing,
+          Button,
+          StatusChip,
+          Toolbar,
+          onUpdate: (item) => {
+            void runExternalUpdateOne(item)
+          },
+          onRemove: (item) => {
+            void runExternalRemoveOne(item)
+          },
+        })
+        externalRowHandles = result.handles
+        externalRowButtons = result.buttons
+      }
+
+      const syncExternalSummary = () => {
+        if (!pluginsStore.stateLoaded) return
+        const userCount = pluginsStore.entries.filter((entry) => entry.source === 'user').length
+        const errorCount = pluginsStore.userPluginErrors.length
+        if (errorCount > 0) {
+          setExternalSummary(
+            t('demo.settings.plugins.ext.loadedWithErrors', {
+              count: userCount,
+              errors: errorCount,
+            }),
+            'warn',
+          )
+        } else if (userCount > 0) {
+          setExternalSummary(t('demo.settings.plugins.ext.loaded', { count: userCount }), 'ok')
+        } else {
+          setExternalSummary(t('demo.settings.plugins.ext.ready'), 'muted')
+        }
+      }
+
+      const refreshAddons = async ({
+        forceCatalog = false,
+        stateOnly = false,
+        syncStatus = true,
+      } = {}) => {
+        if (disposed || addonRefreshing) return
+        addonRefreshing = true
+        syncControls()
+        if (syncStatus && !stateOnly) {
+          setAddonStatus(t('demo.settings.market.addons.loading'), 'muted')
+        }
+        try {
+          const { stateResult, catalogResult } = await refreshSuitesData(suitesStore, {
+            forceCatalog,
+            stateOnly,
+            includeBuiltinAddons: true,
+          })
+          if (disposed) return
+          const stateOk = stateResult.ok
+          if (!stateOk) {
+            setAddonStatus(suitesStateFailureText(stateResult), 'error')
+          }
+          if (!stateOnly && catalogResult !== null) {
+            if (!catalogResult.ok) {
+              const info = catalogFailureText(
+                catalogResult,
+                t('demo.settings.market.addons.offline'),
+              )
+              setAddonStatus(info.text, info.tone)
+            } else if (stateOk && syncStatus) {
+              const addonCount = suitesStore.catalogEntries.filter(
+                (item) => item.kind === 'addon',
+              ).length
+              if (catalogResult.stale === true) {
+                setAddonStatus(
+                  t('demo.settings.market.addons.loadedStale', { count: addonCount }),
+                  'warn',
+                )
+              } else {
+                setAddonStatus(
+                  t('demo.settings.market.addons.loaded', { count: addonCount }),
+                  'ok',
+                )
+              }
+            }
+          }
+          if (suitesStore.catalogLoaded || stateOk) renderAddonRows()
+        } finally {
+          addonRefreshing = false
+          if (!disposed) syncControls()
+        }
+      }
+
+      const refreshPlugins = async ({
+        forceCatalog = false,
+        stateOnly = false,
+        syncStatus = true,
+      } = {}) => {
+        if (disposed || pluginRefreshing) return
+        pluginRefreshing = true
+        syncControls()
+        if (syncStatus && !stateOnly) {
+          setPluginStatus(t('demo.settings.market.plugins.loading'), 'muted')
+        }
+        try {
+          const { stateResult, catalogResult } = await refreshPluginsData(pluginsStore, {
+            forceCatalog,
+            stateOnly,
+          })
+          if (disposed) return
+          const stateOk = stateResult.ok
+          if (!stateOk) {
+            const text = pluginStateFailureText(stateResult)
+            setPluginStatus(text, 'error')
+            setExternalSummary(text, 'error')
+          }
+          if (!stateOnly && catalogResult !== null) {
+            if (!catalogResult.ok) {
+              const info = catalogFailureText(
+                catalogResult,
+                t('demo.settings.market.plugins.offline'),
+              )
+              setPluginStatus(info.text, info.tone)
+            } else if (stateOk && syncStatus) {
+              const officialCount = catalogResult.plugins.filter(
+                (item) => item.official === true,
+              ).length
+              if (catalogResult.stale === true) {
+                setPluginStatus(
+                  t('demo.settings.market.plugins.loadedStale', { count: officialCount }),
+                  'warn',
+                )
+              } else {
+                setPluginStatus(
+                  t('demo.settings.market.plugins.loaded', { count: officialCount }),
+                  'ok',
+                )
+              }
+            }
+          }
+          if (stateOk) {
+            renderPluginRows()
+            renderExternalRows()
+            // 摘要始终由服务端状态重算；动作回执走 setExternalReceipt，两者互不覆盖。
+            syncExternalSummary()
+          } else {
+            if (pluginsStore.catalogLoaded) renderPluginRows()
+            if (pluginsStore.stateLoaded) {
+              // 保留旧行便于继续操作，但不再用旧 entries 重算成功摘要——
+              // 否则刚写入的 error 摘要会被上一轮计数覆盖。
+              renderExternalRows()
+            }
+          }
+        } finally {
+          pluginRefreshing = false
+          if (!disposed) syncControls()
+        }
+      }
+
+      const showAddonRestart = () => {
+        addonRestartBtn.element.hidden = false
+      }
+      const showPluginRestart = () => {
+        pluginRestartBtn.element.hidden = false
+      }
+      const showExternalRestart = () => {
+        externalRestartBtn.element.hidden = false
+      }
+
+      const runSuiteInstall = async (target) => {
+        await actions.install({
+          url: '/api/suites/install',
+          target,
+          emptyText: t('demo.settings.suites.emptyTarget'),
+          setStatus: setAddonStatus,
+          startText: t('demo.settings.suites.installing'),
+          successText: t('demo.settings.suites.installed'),
+          restartText: t('demo.settings.suites.installedNeedsRestart'),
+          onRestartRequired: showAddonRestart,
+          refreshState: () => refreshAddons({ stateOnly: true, syncStatus: false }),
+        })
+      }
+
+      const runSuiteUpdate = async (item) => {
+        await actions.updateOne({
+          url: '/api/suites/update',
+          id: item.id,
+          name: localizedName(item),
+          confirmTitle: t('demo.settings.suites.confirmUpdateTitle'),
+          confirmMessage: t('demo.settings.suites.confirmUpdateOne', {
+            name: localizedName(item),
+          }),
+          confirmOk: t('demo.settings.suites.confirmUpdateOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus: setAddonStatus,
+          startText: t('demo.settings.suites.updating'),
+          successText: t('demo.settings.suites.updated'),
+          restartText: t('demo.settings.suites.updatedNeedsRestart'),
+          onRestartRequired: showAddonRestart,
+          onSuccess: () => {
+            suitesStore.forgetUpdates(item)
+          },
+          refreshState: () => refreshAddons({ stateOnly: true, syncStatus: false }),
+        })
+      }
+
+      const runSuiteRemove = async (item) => {
+        await actions.removeOne({
+          url: '/api/suites/remove',
+          id: item.id,
+          name: localizedName(item),
+          confirmTitle: t('demo.settings.suites.confirmRemoveTitle'),
+          confirmMessage: t('demo.settings.suites.confirmRemove', {
+            name: localizedName(item),
+            id: item.id,
+          }),
+          confirmOk: t('demo.settings.suites.confirmRemoveOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus: setAddonStatus,
+          startText: t('demo.settings.suites.removing'),
+          successText: t('demo.settings.suites.removed'),
+          restartText: t('demo.settings.suites.removedNeedsRestart'),
+          onRestartRequired: showAddonRestart,
+          onSuccess: () => {
+            suitesStore.forgetUpdates(item)
+          },
+          refreshState: () => refreshAddons({ stateOnly: true, syncStatus: false }),
+        })
+      }
+
+      const runSuiteCheckUpdates = async () => {
+        const result = await actions.checkUpdates({
+          url: '/api/suites/check-updates',
+          setStatus: setAddonStatus,
+          startText: t('demo.settings.market.addons.checking'),
+          onResult: (list, payload) => {
+            suitesStore.applyUpdates(list, payload.errors)
+            renderAddonRows()
+          },
+        })
+        if (disposed || result === null) return
+        const updatableCount = result.updates.filter((item) => item?.hasUpdate === true).length
+        if (updatableCount > 0) {
+          setAddonStatus(
+            t('demo.settings.market.addons.updatesFound', { count: updatableCount }),
+            'ok',
+          )
+        } else {
+          setAddonStatus(t('demo.settings.market.addons.noUpdates'), 'ok')
+        }
+      }
+
+      const runPluginInstall = async (packageName) => {
+        await actions.install({
+          url: '/api/plugins/install',
+          target: packageName,
+          emptyText: t('demo.settings.plugins.ext.emptyTarget'),
+          setStatus: setPluginStatus,
+          startText: t('demo.settings.plugins.ext.installing'),
+          successText: t('demo.settings.plugins.ext.installed'),
+          restartText: t('demo.settings.plugins.ext.installedNeedsRestart'),
+          onRestartRequired: showPluginRestart,
+          refreshState: () => refreshPlugins({ stateOnly: true, syncStatus: false }),
+        })
+      }
+
+      const runPluginUpdateOne = async (item) => {
+        await actions.updateOne({
+          url: '/api/plugins/update',
+          id: item.target,
+          name: item.name,
+          confirmTitle: t('demo.settings.plugins.ext.confirmUpdateTitle'),
+          confirmMessage: t('demo.settings.plugins.ext.confirmUpdateOne', { name: item.name }),
+          confirmOk: t('demo.settings.plugins.ext.confirmUpdateOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus: setPluginStatus,
+          startText: t('demo.settings.plugins.ext.updating'),
+          successText: t('demo.settings.plugins.ext.updated'),
+          restartText: t('demo.settings.plugins.ext.updatedNeedsRestart'),
+          onRestartRequired: showPluginRestart,
+          onSuccess: () => {
+            pluginsStore.forgetUpdates({
+              id: item.id,
+              packageName: item.target,
+              target: item.target,
+            })
+          },
+          refreshState: () => refreshPlugins({ stateOnly: true, syncStatus: false }),
+        })
+      }
+
+      const runPluginRemoveOne = async (item) => {
+        await actions.removeOne({
+          url: '/api/plugins/remove',
+          id: item.target,
+          name: item.name,
+          confirmTitle: t('demo.settings.plugins.ext.confirmRemoveTitle'),
+          confirmMessage: t('demo.settings.plugins.ext.confirmRemove', {
+            name: item.name,
+            id: item.id ?? item.target,
+          }),
+          confirmOk: t('demo.settings.plugins.ext.confirmRemoveOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus: setPluginStatus,
+          startText: t('demo.settings.plugins.ext.removing'),
+          successText: t('demo.settings.plugins.ext.removed'),
+          restartText: t('demo.settings.plugins.ext.removedNeedsRestart'),
+          onRestartRequired: showPluginRestart,
+          onSuccess: () => {
+            pluginsStore.forgetUpdates({
+              id: item.id,
+              packageName: item.target,
+              target: item.target,
+            })
+          },
+          refreshState: () => refreshPlugins({ stateOnly: true, syncStatus: false }),
+        })
+      }
+
+      const runPluginToggle = async (entry, nextEnabled) => {
+        if (disposed || busy) return
+        const cascade = nextEnabled ? [] : pluginCascadeFromList(pluginsStore.entries, entry.id)
+        await actions.toggle({
+          entry,
+          nextEnabled,
+          cascade,
+          setStatus: setPluginStatus,
+          refreshState: () => refreshPlugins({ stateOnly: true, syncStatus: false }),
+        })
+      }
+
+      const runPluginCheckUpdates = async (source) => {
+        const setCardStatus = source === 'external' ? setExternalReceipt : setPluginStatus
+        const result = await actions.checkUpdates({
+          url: '/api/plugins/check-updates',
+          setStatus: setCardStatus,
+          startText:
+            source === 'external'
+              ? t('demo.settings.plugins.ext.checkingUpdates')
+              : t('demo.settings.market.plugins.checking'),
+          onResult: (list, payload) => {
+            pluginsStore.applyUpdates(list, payload.errors)
+            renderPluginRows()
+            renderExternalRows()
+            syncExternalSummary()
+          },
+        })
+        if (disposed || result === null) return
+        const updatableCount = result.updates.filter((item) => item?.hasUpdate === true).length
+        if (updatableCount > 0) {
+          setCardStatus(
+            source === 'external'
+              ? t('demo.settings.plugins.ext.updatesFound', { count: updatableCount })
+              : t('demo.settings.market.plugins.updatesFound', { count: updatableCount }),
+            'ok',
+          )
+        } else {
+          setCardStatus(
+            source === 'external'
+              ? t('demo.settings.plugins.ext.noUpdates')
+              : t('demo.settings.market.plugins.noUpdates'),
+            'ok',
+          )
+        }
+      }
+
+      const runExternalInstall = async () => {
+        const target = (externalInput.input?.value ?? externalTarget ?? '').trim()
+        await actions.install({
+          url: '/api/plugins/install',
+          target,
+          emptyText: t('demo.settings.plugins.ext.emptyTarget'),
+          setStatus: setExternalReceipt,
+          startText: t('demo.settings.plugins.ext.installing'),
+          successText: t('demo.settings.plugins.ext.installed'),
+          restartText: t('demo.settings.plugins.ext.installedNeedsRestart'),
+          onRestartRequired: showExternalRestart,
+          onSuccess: () => {
+            externalTarget = ''
+            externalInput.update({ value: '' })
+          },
+          refreshState: () => refreshPlugins({ stateOnly: true, syncStatus: false }),
+        })
+      }
+
+      const runExternalUpdateOne = async (item) => {
+        await actions.updateOne({
+          url: '/api/plugins/update',
+          id: item.target,
+          name: item.name,
+          confirmTitle: t('demo.settings.plugins.ext.confirmUpdateTitle'),
+          confirmMessage: t('demo.settings.plugins.ext.confirmUpdateOne', { name: item.name }),
+          confirmOk: t('demo.settings.plugins.ext.confirmUpdateOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus: setExternalReceipt,
+          startText: t('demo.settings.plugins.ext.updating'),
+          successText: t('demo.settings.plugins.ext.updated'),
+          restartText: t('demo.settings.plugins.ext.updatedNeedsRestart'),
+          onRestartRequired: showExternalRestart,
+          onSuccess: () => {
+            pluginsStore.forgetUpdates(item)
+          },
+          refreshState: () => refreshPlugins({ stateOnly: true, syncStatus: false }),
+        })
+      }
+
+      const runExternalRemoveOne = async (item) => {
+        await actions.removeOne({
+          url: '/api/plugins/remove',
+          id: item.target,
+          name: item.name,
+          confirmTitle: t('demo.settings.plugins.ext.confirmRemoveTitle'),
+          confirmMessage: t('demo.settings.plugins.ext.confirmRemove', {
+            name: item.name,
+            id: item.id ?? item.target,
+          }),
+          confirmOk: t('demo.settings.plugins.ext.confirmRemoveOk'),
+          confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
+          setStatus: setExternalReceipt,
+          startText: t('demo.settings.plugins.ext.removing'),
+          successText: t('demo.settings.plugins.ext.removed'),
+          restartText: t('demo.settings.plugins.ext.removedNeedsRestart'),
+          onRestartRequired: showExternalRestart,
+          onSuccess: () => {
+            pluginsStore.forgetUpdates(item)
+          },
+          refreshState: () => refreshPlugins({ stateOnly: true, syncStatus: false }),
+        })
+      }
+
+      // 打开分区时按需加载目录与已安装状态；两个目录互不阻塞（任一失败不影响另一卡片）。
+      void refreshAddons()
+      void refreshPlugins()
+
+      return () => {
+        disposed = true
+        clearAddonRows()
+        clearPluginRows()
+        clearExternalRows()
+        addonSearchInput.destroy()
+        addonRefreshBtn.destroy()
+        addonCheckBtn.destroy()
+        addonRestartBtn.destroy()
+        addonSpacer.destroy()
+        addonToolbar.destroy()
+        addonStatus.destroy()
+        pluginSearchInput.destroy()
+        pluginRefreshBtn.destroy()
+        pluginCheckBtn.destroy()
+        pluginRestartBtn.destroy()
+        pluginSpacer.destroy()
+        pluginToolbar.destroy()
+        pluginStatus.destroy()
+        externalInput.destroy()
+        externalInstallBtn.destroy()
+        externalCheckBtn.destroy()
+        externalRestartBtn.destroy()
+        externalSpacer.destroy()
+        externalToolbar.destroy()
+        externalStatus.destroy()
+        externalReceipt.destroy()
+        addonTableHost.remove()
+        addonStatusLine.remove()
+        pluginTableHost.remove()
+        pluginStatusLine.remove()
+        externalTableHost.remove()
+        externalStatusLine.remove()
+        addonCard.destroy()
+        pluginCard.destroy()
+        externalCard.destroy()
+      }
+    },
+  }
+}
+
 function renderDesktopUpdatesSection(container, context, desktopUpdater, onStatusChange = null) {
   const { Button, Card, StatusChip, Switch } = context.ui
   const doc = container.ownerDocument ?? globalThis.document

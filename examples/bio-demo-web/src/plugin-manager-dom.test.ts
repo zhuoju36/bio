@@ -907,6 +907,20 @@ test('发现插件目录：按需加载、实时搜索筛选与一键安装外�
     assert.ok(rows()[0]!.textContent.includes('已内置'), '内置插件应显示「已内置」')
     assert.ok(rows()[2]!.textContent.includes('即将推出'), 'coming-soon 插件应显示「即将推出」')
 
+    // 目录加载完成后不输入搜索词，安装按钮也必须可用（不能永久停在 catalogLoading 的禁用态）
+    const extraRow = rows().find(
+      (element) => data(element, 'catalogPluginId') === 'bio-plugin-extra',
+    )!
+    const installBeforeSearch = all(extraRow).find(
+      (element) =>
+        element.tagName === 'BUTTON' && data(element, 'action') === 'install-catalog-plugin',
+    )!
+    assert.equal(
+      installBeforeSearch.disabled,
+      false,
+      '目录加载完成后、未输入搜索时安装按钮应可用',
+    )
+
     // 搜索筛选
     searchInput.value = 'community'
     searchInput.dispatch('input')

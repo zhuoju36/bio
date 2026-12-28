@@ -63,6 +63,7 @@ import { createViewportService } from '@building-in-one/bio-viewport'
 import {
   modelSettings,
   createPluginManagerSection,
+  createPluginMarketSection,
   createPluginSettingsSections,
   createPythonSandboxSection,
   createSuiteManagerSection,
@@ -1381,6 +1382,8 @@ shell.registerSettingsSection(
 )
 // 插件管理：宿主级能力（看清单 + 启用/禁用），与下面按插件 schema 派生的
 // 「插件配置」分区是两件事——配置改参数，管理改**装不装**。
+// 插件市场先于「专业套件」「插件管理」展示（order 80）：先发现/安装，再启用/禁用。
+shell.registerSettingsSection(createPluginMarketSection())
 shell.registerSettingsSection(createSuiteManagerSection())
 shell.registerSettingsSection(createPluginManagerSection())
 
