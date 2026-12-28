@@ -46,6 +46,7 @@ import type {} from '@building-in-one/bio-plugin-python-sandbox'
 import { pluginContext } from '@building-in-one/bio-sdk'
 import type { AnalysisRun, SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 import { composeProfile, runTool } from '@building-in-one/bio-core'
+import type { BioBundleManifest } from '@building-in-one/bio-bundle'
 import type { BioProfile, ToolDescriptor } from '@building-in-one/bio-core'
 import { createFileStore } from '@building-in-one/bio-settings'
 import { createManifoldMeshKernel } from '@building-in-one/bio-mesh-manifold'
@@ -283,6 +284,7 @@ import {
   userPluginIdsInProfile,
 } from './src/user-plugins.ts'
 import {
+  builtInBaseBundlesOf,
   evaluateSuiteRemoval,
   filterRunnableBuiltInProfiles,
   loadInstalledSuites,
@@ -316,6 +318,7 @@ import {
   solveResponseOf,
 } from './src/solve.ts'
 import type { PreparedSolveRequest } from './src/solve.ts'
+import type { SerializedStructSpecialization } from './src/solve-worker-protocol.ts'
 import { solveFailureCode } from './src/solve-errors.ts'
 import { solveToolAnalysisView } from './src/solve-tool-backend.ts'
 import {
@@ -339,6 +342,7 @@ import {
   SOLVE_WORKER_DOCUMENT_INVALID,
   SOLVE_WORKER_SOLVE_FAILED,
   SOLVE_WORKER_WASM_MISSING,
+  serializeStructSpecialization,
 } from './src/solve-worker-protocol.ts'
 import type { SolveNativeStatus } from './src/solve-worker-protocol.ts'
 import { SOLVE_SIDECAR_MISSING, SOLVE_SIDECAR_START_FAILED } from './src/solve-sidecar-protocol.ts'
@@ -512,7 +516,17 @@ import {
   persistUploadedIfc,
 } from './src/bim-upload.ts'
 import { respondExportWithSink } from './src/export-target.ts'
-import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
+import {
+  recordEditRequest,
+  recordHistoryStep,
+  sameDocument,
+  stateWithHistory,
+} from './src/struct-history.ts'
+import {
+  multistoryHistoryLabel,
+  multistoryLockedError,
+  multistoryToolHistoryLabel,
+} from './src/multistory-host.ts'
 import { structDefinitionTools } from './src/struct-tools-definitions.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
 import { structGroupStageTools } from './src/struct-tools-groups.ts'
@@ -1191,9 +1205,19 @@ const builtInProfileCandidates = headlessPolicy.enabled
   : PROFILES
 const runnableBuiltInProfiles = filterRunnableBuiltInProfiles(builtInProfileCandidates, [HERE])
 const BUILTIN_PROFILE_IDS = new Set(runnableBuiltInProfiles.map((candidate) => candidate.id))
+/**
+ * 内置 base profile 的合成清单（ADR-0085）：用真实 profile 的 layers 配官方
+ * bundle 元数据，供外部 addon 按 `extends` 叠加。必须用 runnable 的 profile，
+ * 这样本地 adapter 入口（femrs / norm-cn-combinations）与纯净启动一模一样。
+ */
+const builtInBaseBundles: readonly BioBundleManifest[] = builtInBaseBundlesOf(
+  runnableBuiltInProfiles,
+  BIO_SERVER_VERSION,
+)
 let installedSuiteState = loadInstalledSuites({
   extraPluginRoots: [HERE],
   builtInProfileIds: BUILTIN_PROFILE_IDS,
+  builtInBases: builtInBaseBundles,
   bioVersion: BIO_SERVER_VERSION,
   warn: (message) => console.warn(`[bio-demo] ${message}`),
 })
@@ -1267,6 +1291,7 @@ function refreshInstalledSuiteState(): void {
     suitesDir: installedSuiteState.suitesDir,
     extraPluginRoots: [HERE],
     builtInProfileIds: BUILTIN_PROFILE_IDS,
+    builtInBases: builtInBaseBundles,
     bioVersion: BIO_SERVER_VERSION,
     warn: (message) => console.warn(`[bio-demo] ${message}`),
   })
@@ -1642,6 +1667,21 @@ function activeSpecializationIds(): readonly string[] {
     const registry = host.ctx.structSpecializations
     return typeof registry?.list === 'function'
       ? registry.list().map((spec) => spec.id)
+      : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 当前 profile 特化的**纯数据描述符**（ADR-0085）。与 id 列表一起交给
+ * worker / sidecar，让后端不必 import 特化插件也能重建校验元数据。
+ */
+function activeSpecializationDescriptors(): readonly SerializedStructSpecialization[] {
+  try {
+    const registry = host.ctx.structSpecializations
+    return typeof registry?.list === 'function'
+      ? registry.list().map(serializeStructSpecialization)
       : []
   } catch {
     return []
@@ -3146,6 +3186,7 @@ function startBackendSolve(
       ...(femrsPath ? { femrsModule: femrsPath } : {}),
       ...(femrsSidecarPath === null ? {} : { femrsSidecarBin: femrsSidecarPath }),
       specializationIds: activeSpecializationIds(),
+      specializations: activeSpecializationDescriptors(),
     },
     {
       ...(hooks.onLog === undefined ? {} : { onLog: hooks.onLog }),
@@ -3445,6 +3486,22 @@ async function applyUserPluginChange(event: UserPluginAppliedEvent): Promise<Use
 async function applyInstalledSuiteChange(
   event: UserPluginAppliedEvent<DiscoveredSuiteBundle>,
 ): Promise<UserPluginAppliedOutcome> {
+  // addon 的 extends 目标在卸载后从扫描结果里消失：刷新前先认出来，
+  // 否则卸载扩展时无法判断它叠加的是不是当前激活的内置 base（ADR-0085）。
+  const changedSuiteBefore =
+    event.plugin ??
+    installedSuiteState.suites.find(
+      (suite) =>
+        suite.bundle.id === event.removedId ||
+        suite.packageName === event.removedId ||
+        basename(suite.rootDir) === event.removedId,
+    )
+  const addonTarget =
+    changedSuiteBefore?.bundle.extends === undefined
+      ? undefined
+      : typeof changedSuiteBefore.bundle.extends === 'string'
+        ? changedSuiteBefore.bundle.extends
+        : changedSuiteBefore.bundle.extends.bundle
   refreshInstalledSuiteState()
   const activeProfile = switchController.active?.active.profile
   if (activeProfile === undefined) {
@@ -3466,7 +3523,12 @@ async function applyInstalledSuiteChange(
     await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
     return { reload: true, restartRequired: false }
   }
-  if (changedId !== undefined && changedId === activeProfile.id) {
+  // 内置 base 的 addon 安装 / 卸载不改变 base profile 的 id，但会改变它的
+  // 叠加结果：同样需要 reconfigure，让卸载后立即恢复纯净 struct（ADR-0085）。
+  if (
+    (changedId !== undefined && changedId === activeProfile.id) ||
+    addonTarget === activeProfile.id
+  ) {
     const base = activeBaseProfile()
     if (base === undefined) return { reload: false, restartRequired: true }
     const prepared = prepareRuntimeProfile(base)
@@ -3530,6 +3592,7 @@ const userSuiteController = new UserPluginManagerController<DiscoveredSuiteBundl
       suitesDir,
       extraPluginRoots: [HERE],
       builtInProfileIds: BUILTIN_PROFILE_IDS,
+      builtInBases: builtInBaseBundles,
       bioVersion: BIO_SERVER_VERSION,
     })
     return {
@@ -5251,6 +5314,20 @@ async function handleRequest(
       ) {
         return
       }
+      // ADR-0085：多高层写工具（struct.set_storey_groups / struct.propose_storeys）
+      // 与 HTTP 写路由同一契约：锁定态 422、成功变化后与宿主 DocumentSession 共享
+      // 一步可撤销历史。插件拿不到宿主会话，因此在这里包一层。
+      const isMultistoryWriteTool =
+        resolved.name === 'struct.set_storey_groups' ||
+        resolved.name === 'struct.propose_storeys'
+      let multistoryToolPrevious: ProjectDocumentV8 | undefined
+      if (isMultistoryWriteTool) {
+        if (documentSession.locked) {
+          json(response, 422, { error: multistoryLockedError() })
+          return
+        }
+        multistoryToolPrevious = readWorkbenchDocument(host.ctx)
+      }
       const executeTool = () =>
         runTool(resolved.tool, resolved.args, {
           callId: `http-tool-${++toolCallSequence}`,
@@ -5270,6 +5347,18 @@ async function handleRequest(
         transientSelection !== undefined
           ? await runWithPythonSelection(transientSelection, executeTool)
           : await executeTool()
+      // 多高层写工具成功且文档变化：记一步撤销（与编辑路由同一条会话历史）。
+      if (isMultistoryWriteTool && outcome.ok && multistoryToolPrevious !== undefined) {
+        const after = readWorkbenchDocument(host.ctx)
+        if (after !== undefined && !sameDocument(multistoryToolPrevious, after)) {
+          recordHistoryStep(
+            documentSession,
+            multistoryToolPrevious,
+            multistoryToolHistoryLabel(resolved.name),
+            { scope: 'edit' },
+          )
+        }
+      }
       // 领域失败（参数问题 / 未求解 / 结果过期）走 200：AI 循环要读 issues 自修正。
       json(response, 200, toGatewayResponse(resolved.name, outcome))
       return
@@ -8846,6 +8935,33 @@ async function handleRequest(
     // 等均在各自插件 apply(ctx) 时注册到 host.bio.http，卸载时自动移除。
     const pluginHttpRoute = host.bio.http.match(url.pathname)
     if (pluginHttpRoute !== undefined) {
+      // ADR-0085：多高层写路由的模型锁 422、求解中 409 与撤销记账由宿主统一
+      // 负责。插件拿不到宿主 DocumentSession，不能在插件里另造一份锁/历史；
+      // 这里包一层等价于其它 struct 编辑端点（groups / stages）的契约。
+      const isMultistoryRoute = url.pathname.startsWith('/api/struct/multistory')
+      let multistoryPrevious: ProjectDocumentV8 | undefined
+      if (isMultistoryRoute) {
+        if (!capabilities.structAnalysis) {
+          json(response, 503, {
+            error: {
+              code: 'capability-missing',
+              message:
+                `当前 profile（${profileId}）没有装配结构工作台` +
+                '（bio-plugin-struct-workbench），无法处理多高层请求。',
+              field: 'document',
+            },
+          })
+          return
+        }
+        if (request.method !== 'GET') {
+          if (documentSession.locked) {
+            json(response, 422, { error: multistoryLockedError() })
+            return
+          }
+          if (respondSolveInProgress(response, '编辑楼层')) return
+          multistoryPrevious = readWorkbenchDocument(host.ctx)
+        }
+      }
       let body: unknown
       // `/api/ifc/*` 允许上传 maxUploadBytes 的 Base64 JSON，对齐上限避免 192–200 MiB 被误报 413（ADR-0083 P1-4）。
       const effectiveMaxBodyBytes = url.pathname.startsWith('/api/ifc')
@@ -9080,6 +9196,23 @@ async function handleRequest(
       // 校验或 IFC 解析失败时立即回收本次新建的上传文件，不留永久孤儿文件（ADR-0083 P1-5）。
       if (newlyPersistedIfcPath !== null && routeResult.status >= 400) {
         await rm(newlyPersistedIfcPath, { force: true }).catch(() => {})
+      }
+      // 多高层写路由：成功且文档真的变化才记一步撤销（标签按动作）。
+      if (
+        isMultistoryRoute &&
+        request.method !== 'GET' &&
+        routeResult.status < 400 &&
+        multistoryPrevious !== undefined
+      ) {
+        const after = readWorkbenchDocument(host.ctx)
+        if (after !== undefined && !sameDocument(multistoryPrevious, after)) {
+          recordHistoryStep(
+            documentSession,
+            multistoryPrevious,
+            multistoryHistoryLabel(body),
+            { scope: 'edit' },
+          )
+        }
       }
       if ('binary' in routeResult) {
         binary(response, routeResult.status, routeResult.binary, routeResult.headers ?? {})

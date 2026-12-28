@@ -22,8 +22,54 @@
  * 那一步会把类型化数组退化成普通对象，正是响应序列化要避免的形态。
  */
 
-import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocumentV8, StructSpecialization } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisRun, SolveLogEntry } from '@building-in-one/bio-plugin-struct-workbench'
+import type { ValueSpec } from '@building-in-one/bio-sdk'
+
+/**
+ * 分组的属性声明（`ValueSpec` 的纯数据形态；ADR-0085）。
+ *
+ * worker 不 import 特化插件代码，只靠这份元数据重建文档校验所需的
+ * `GroupKindSpec.attributes`。`resolve()` 在 worker 里是空函数：`check()`
+ * 与派生只读元数据，从不调用成员解析（ADR-0017 §一§四不变量）。
+ */
+export interface SerializedGroupKindValidation {
+  readonly kind: string
+  readonly label: string
+  readonly attributes: Readonly<Record<string, ValueSpec>>
+}
+
+/** 特化的纯数据描述符：worker / sidecar 与主线程保持同一份校验元数据。 */
+export interface SerializedStructSpecialization {
+  readonly id: string
+  readonly label: string
+  readonly groupKinds?: readonly SerializedGroupKindValidation[]
+}
+
+/**
+ * 从运行中的特化描述符提取可过线的纯数据。
+ *
+ * 字段是显式挑出来的，而不是 `JSON.parse(JSON.stringify(spec))`：后者会把
+ * `resolve()` / `propose()` 的函数与其它实现细节偷偷带上，边界两侧的
+ * 形状就不再是"只传校验元数据"。
+ */
+export function serializeStructSpecialization(
+  spec: StructSpecialization,
+): SerializedStructSpecialization {
+  return {
+    id: spec.id,
+    label: spec.label,
+    ...(spec.groupKinds === undefined
+      ? {}
+      : {
+          groupKinds: spec.groupKinds.map((groupKind) => ({
+            kind: groupKind.kind,
+            label: groupKind.label,
+            attributes: groupKind.attributes,
+          })),
+        }),
+  }
+}
 
 /** 请求方（主线程）交给 worker 的全部输入。 */
 export interface SolveWorkerInput {
@@ -56,6 +102,14 @@ export interface SolveWorkerInput {
    * （{@link SOLVE_WORKER_SPECIALIZATION_MISSING}），而不是静默降级。
    */
   readonly specializationIds: readonly string[]
+  /**
+   * 与 {@link specializationIds} 并行的**纯数据特化描述符**（ADR-0085）。
+   *
+   * 主线程在求解前从 `ctx.structSpecializations.list()` 实时提取；worker 用它们
+   * 重建 `StructSpecialization`（含 groupKinds 属性声明），使 `check()` 与主线程
+   * 完全一致，而不必在 worker 里静态 import 任何特化插件。
+   */
+  readonly specializations?: readonly SerializedStructSpecialization[]
 }
 
 /** worker → 主线程的消息。 */
@@ -234,6 +288,7 @@ export function parseSolveWorkerInput(value: unknown, subject = '求解 worker')
     }
     specializationIds.push(id)
   }
+  const specializations = parseSerializedSpecializations(record['specializations'], subject)
   return {
     // 运行时已复核是对象；类型断言只为让 `open()` 的签名接受它。
     // 安全性：这份值就是主线程 `normalizeOpenDocument` 的产物（v7）经结构化克隆
@@ -245,5 +300,213 @@ export function parseSolveWorkerInput(value: unknown, subject = '求解 worker')
     ...(femrsModule === undefined ? {} : { femrsModule }),
     ...(femrsSidecarBin === undefined ? {} : { femrsSidecarBin }),
     specializationIds,
+    ...(specializations === undefined ? {} : { specializations }),
+  }
+}
+
+/**
+ * 复核并复制 `specializations` 描述符（ADR-0085）。
+ *
+ * 缺省 / `null` = 没有传描述符（主线程特化列表为空）。畸形项立刻给可操作
+ * 错误，而不是让 worker 构造 `StructSpecialization` 时在 `attributes` 上崩掉。
+ */
+function parseSerializedSpecializations(
+  raw: unknown,
+  subject: string,
+): SerializedStructSpecialization[] | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `${subject} 收到的 specializations 必须是数组（或省略）：` +
+        '它应该是主线程特化注册表的纯数据描述符列表。',
+    )
+  }
+  const result: SerializedStructSpecialization[] = []
+  for (const item of raw as readonly unknown[]) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      throw new Error(`${subject} 收到的 specializations 里有非对象项。`)
+    }
+    const record = item as Record<string, unknown>
+    const id = record['id']
+    if (typeof id !== 'string' || id === '') {
+      throw new Error(`${subject} 收到的 specializations 里有缺少 id 的项。`)
+    }
+    const label = record['label']
+    if (typeof label !== 'string') {
+      throw new Error(`${subject} 收到的特化 ${id} 缺少字符串 label。`)
+    }
+    const rawGroupKinds = record['groupKinds']
+    let groupKinds: SerializedGroupKindValidation[] | undefined
+    if (rawGroupKinds !== undefined) {
+      if (!Array.isArray(rawGroupKinds)) {
+        throw new Error(`${subject} 收到的特化 ${id} 的 groupKinds 必须是数组或省略。`)
+      }
+      groupKinds = []
+      for (const rawKind of rawGroupKinds as readonly unknown[]) {
+        if (typeof rawKind !== 'object' || rawKind === null || Array.isArray(rawKind)) {
+          throw new Error(`${subject} 收到的特化 ${id} 的 groupKinds 里有非对象项。`)
+        }
+        const kindRecord = rawKind as Record<string, unknown>
+        const kind = kindRecord['kind']
+        const kindLabel = kindRecord['label']
+        const attributes = kindRecord['attributes']
+        if (typeof kind !== 'string' || kind === '') {
+          throw new Error(`${subject} 收到的特化 ${id} 的 groupKind 缺少 kind。`)
+        }
+        if (typeof kindLabel !== 'string') {
+          throw new Error(`${subject} 收到的特化 ${id} 的分组种类 ${kind} 缺少 label。`)
+        }
+        if (typeof attributes !== 'object' || attributes === null || Array.isArray(attributes)) {
+          throw new Error(
+            `${subject} 收到的特化 ${id} 的分组种类 ${kind} 的 attributes 必须是对象。`,
+          )
+        }
+        const parsedAttributes: Record<string, ValueSpec> = {}
+        for (const [attributeKey, attributeSpec] of Object.entries(
+          attributes as Record<string, unknown>,
+        )) {
+          parsedAttributes[attributeKey] = parseSerializedValueSpec(
+            attributeSpec,
+            subject,
+            `特化 ${id} 的分组种类 ${kind} 的 attributes.${attributeKey}`,
+          )
+        }
+        groupKinds.push({
+          kind,
+          label: kindLabel,
+          attributes: parsedAttributes,
+        })
+      }
+    }
+    result.push({
+      id,
+      label,
+      ...(groupKinds === undefined ? {} : { groupKinds }),
+    })
+  }
+  return result
+}
+
+/**
+ * 校验并复制一个 `ValueSpec`（ADR-0085）。
+ *
+ * worker 的文档校验器会按 `GroupKindSpec.attributes` 逐个 `validateValue`；
+ * 只在协议边界检查外层是对象不够（`{ elevation: null }` 会一路穿到校验器）。
+ * 这里递归拒绝缺 type / 未知 type / 错误枚举或子结构，错误消息带完整字段路径。
+ */
+function parseSerializedValueSpec(
+  raw: unknown,
+  subject: string,
+  path: string,
+): ValueSpec {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error(`${subject} 收到的 ${path} 不是合法的 ValueSpec 对象。`)
+  }
+  const record = raw as Record<string, unknown>
+  const type = record['type']
+  if (
+    type !== 'string' &&
+    type !== 'number' &&
+    type !== 'boolean' &&
+    type !== 'array' &&
+    type !== 'object'
+  ) {
+    throw new Error(
+      `${subject} 收到的 ${path}.type=${JSON.stringify(type)} 不受支持；` +
+        'ValueSpec.type 只接受 string / number / boolean / array / object。',
+    )
+  }
+  const description = record['description']
+  if (description !== undefined && typeof description !== 'string') {
+    throw new Error(`${subject} 收到的 ${path}.description 必须是字符串。`)
+  }
+  const required = record['required']
+  if (required !== undefined && typeof required !== 'boolean') {
+    throw new Error(`${subject} 收到的 ${path}.required 必须是布尔值。`)
+  }
+  const common = {
+    ...(description === undefined ? {} : { description }),
+    ...(required === undefined ? {} : { required }),
+  }
+  if (type === 'string') {
+    const rawEnum = record['enum']
+    if (
+      rawEnum !== undefined &&
+      (!Array.isArray(rawEnum) ||
+        rawEnum.some((item) => typeof item !== 'string' || item === ''))
+    ) {
+      throw new Error(`${subject} 收到的 ${path}.enum 必须是非空字符串数组。`)
+    }
+    return {
+      type,
+      ...common,
+      ...(rawEnum === undefined ? {} : { enum: rawEnum as readonly string[] }),
+    }
+  }
+  if (type === 'number') {
+    const rawEnum = record['enum']
+    if (
+      rawEnum !== undefined &&
+      (!Array.isArray(rawEnum) ||
+        rawEnum.some((item) => typeof item !== 'number' || !Number.isFinite(item)))
+    ) {
+      throw new Error(`${subject} 收到的 ${path}.enum 必须是有限数值数组。`)
+    }
+    const integer = record['integer']
+    if (integer !== undefined && typeof integer !== 'boolean') {
+      throw new Error(`${subject} 收到的 ${path}.integer 必须是布尔值。`)
+    }
+    const minimum = record['minimum']
+    if (minimum !== undefined && (typeof minimum !== 'number' || !Number.isFinite(minimum))) {
+      throw new Error(`${subject} 收到的 ${path}.minimum 必须是有限数值。`)
+    }
+    const maximum = record['maximum']
+    if (maximum !== undefined && (typeof maximum !== 'number' || !Number.isFinite(maximum))) {
+      throw new Error(`${subject} 收到的 ${path}.maximum 必须是有限数值。`)
+    }
+    return {
+      type,
+      ...common,
+      ...(integer === undefined ? {} : { integer }),
+      ...(minimum === undefined ? {} : { minimum }),
+      ...(maximum === undefined ? {} : { maximum }),
+      ...(rawEnum === undefined ? {} : { enum: rawEnum as readonly number[] }),
+    }
+  }
+  if (type === 'boolean') return { type, ...common }
+  if (type === 'array') {
+    return {
+      type,
+      ...common,
+      items: parseSerializedValueSpec(record['items'], subject, `${path}.items`),
+    }
+  }
+  const rawProperties = record['properties']
+  if (
+    typeof rawProperties !== 'object' ||
+    rawProperties === null ||
+    Array.isArray(rawProperties)
+  ) {
+    throw new Error(`${subject} 收到的 ${path}.properties 必须是对象。`)
+  }
+  const properties: Record<string, ValueSpec> = {}
+  for (const [propertyKey, propertySpec] of Object.entries(
+    rawProperties as Record<string, unknown>,
+  )) {
+    properties[propertyKey] = parseSerializedValueSpec(
+      propertySpec,
+      subject,
+      `${path}.properties.${propertyKey}`,
+    )
+  }
+  const additionalProperties = record['additionalProperties']
+  if (additionalProperties !== undefined && typeof additionalProperties !== 'boolean') {
+    throw new Error(`${subject} 收到的 ${path}.additionalProperties 必须是布尔值。`)
+  }
+  return {
+    type: 'object',
+    ...common,
+    properties,
+    ...(additionalProperties === undefined ? {} : { additionalProperties }),
   }
 }

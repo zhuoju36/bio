@@ -166,7 +166,7 @@ function solveInput() {
     workspaceId: 'portal-frame',
     // 假脚本不加载内核；真机集成测试会换成 FEMRS_PATH。
     femrsModule: '/tmp/p164-fake-femrs.js',
-    specializationIds: ['multistory'],
+    specializationIds: [],
   }
 }
 
@@ -440,7 +440,7 @@ test('真机集成：sidecar 与 worker 的 AnalysisRun 逐位一致', { skip: F
     document: prepared.document,
     workspaceId: prepared.workspaceId,
     femrsModule: FEMRS_PATH,
-    specializationIds: ['multistory'],
+    specializationIds: [],
   }
 
   const worker = new SolveWorkerRegistry()

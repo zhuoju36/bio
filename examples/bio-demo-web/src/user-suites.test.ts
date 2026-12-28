@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { PROFILES } from './profiles.ts'
 import {
+  builtInBaseBundlesOf,
   evaluateSuiteRemoval,
   filterRunnableBuiltInProfiles,
   loadInstalledSuites,
@@ -146,4 +148,78 @@ test('evaluateSuiteRemoval：唯一激活套件不可移除；有其它 profile/
     installedProfileIds: [],
   })
   assert.equal(notInstalled.ok, true)
+})
+
+
+test('BIO_SUITES_DIR addon 叠加内置 struct：安装后 struct 含多高层，卸载后恢复纯净 struct', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-demo-addon-overlay-'))
+  const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)))
+  const addonSrc = join(repoRoot, 'packages', 'bio-bundle-addon-struct-multistory')
+  const appRoot = resolve(fileURLToPath(new URL('..', import.meta.url)))
+  try {
+    const addonDest = join(
+      dir,
+      'node_modules',
+      '@building-in-one',
+      'bio-bundle-addon-struct-multistory',
+    )
+    mkdirSync(addonDest, { recursive: true })
+    for (const file of ['package.json', 'bundle.json']) {
+      cpSync(join(addonSrc, file), join(addonDest, file))
+    }
+
+    const builtInProfileIds = new Set(PROFILES.map((profile) => profile.id))
+    const builtInBases = builtInBaseBundlesOf(PROFILES, '0.1.11')
+    const state = loadInstalledSuites({
+      suitesDir: dir,
+      builtInProfileIds,
+      builtInBases,
+      bioVersion: '0.1.11',
+      extraPluginRoots: [appRoot],
+    })
+    assert.equal(state.errors.length, 0, JSON.stringify(state.errors))
+    assert.equal(state.suites.length, 1)
+    assert.equal(state.profiles.length, 1)
+    const overlay = state.profiles[0]
+    assert.equal(overlay?.id, 'struct')
+    assert.equal(
+      overlay?.layers.some((layer) =>
+        layer.manifests.some((manifest) => manifest.id === 'bio-plugin-struct-multistory'),
+      ),
+      true,
+      '安装 addon 后 struct profile 应叠加多高层特化',
+    )
+    const merged = mergeProfilesWithInstalledSuites(PROFILES, state.profiles)
+    assert.equal(merged.length, PROFILES.length, '叠加不新增同名以外的 profile')
+    const struct = merged.find((profile) => profile.id === 'struct')
+    assert.equal(
+      struct?.layers.some((layer) =>
+        layer.manifests.some((manifest) => manifest.id === 'bio-plugin-struct-multistory'),
+      ),
+      true,
+    )
+
+    // 卸载 addon：扫描不到 addon，合并回到纯净内置 struct。
+    rmSync(dir, { recursive: true, force: true })
+    mkdirSync(dir, { recursive: true })
+    const removed = loadInstalledSuites({
+      suitesDir: dir,
+      builtInProfileIds,
+      builtInBases,
+      bioVersion: '0.1.11',
+      extraPluginRoots: [appRoot],
+    })
+    assert.equal(removed.profiles.length, 0)
+    const restored = mergeProfilesWithInstalledSuites(PROFILES, removed.profiles)
+    const pureStruct = restored.find((profile) => profile.id === 'struct')
+    assert.equal(
+      pureStruct?.layers.some((layer) =>
+        layer.manifests.some((manifest) => manifest.id === 'bio-plugin-struct-multistory'),
+      ),
+      false,
+      '卸载 addon 后不得残留多高层插件',
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

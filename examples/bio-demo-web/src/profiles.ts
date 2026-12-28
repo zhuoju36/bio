@@ -144,10 +144,14 @@ const FILES_MANIFEST = {
 /**
  * 结构专业的装配层（ADR-0017 §四 / §十）。
  *
- * 求解链路已经迁到工作台：**装配根（workbench）+ 求解器（femrs）+ 特化（multistory）**
- * 三者并列，各自只登记自己的能力。装载顺序不是部署方的隐式责任——
- * 求解器与特化都 `inject` workbench 提供的注册表，由 cordis 等注册表就绪；
+ * 求解链路已经迁到工作台：**装配根（workbench）+ 求解器（femrs）**
+ * 并列，各自只登记自己的能力。装载顺序不是部署方的隐式责任——
+ * 求解器 `inject` workbench 提供的注册表，由 cordis 等注册表就绪；
  * 清单里的 `requires` 只让装配报告在缺根时如实失败，而不是装出一个算不了的组合。
+ *
+ * 多高层特化（`bio-plugin-struct-multistory`）**不在默认 struct profile 里**：
+ * 它是可选官方 Addon（`@building-in-one/bio-bundle-addon-struct-multistory`），
+ * 由 `BIO_SUITES_DIR` 叠加到内置 struct base；卸载后恢复纯净结构工作台（ADR-0085）。
  *
  * 旧 `bio-plugin-struct` **没有消失**，但只剩提取（以及它自带的客户端面板）：
  * 按 ADR-0017 §四，提取规则属于特化能力，其契约（`extractor`）尚未落地，
@@ -189,16 +193,6 @@ const STRUCT_LAYER = {
       trustLevel: 'official' as const,
       provides: ['structSolvers'],
       capabilities: ['struct.solve'],
-      requires: ['bio-plugin-struct-workbench'],
-    },
-    {
-      id: 'bio-plugin-struct-multistory',
-      entry: '@building-in-one/bio-plugin-struct-multistory',
-      name: '多高层特化',
-      trustLevel: 'official' as const,
-      // 特化只登记分组种类与体系指标，不参与派生（ADR-0017 §一§四）。
-      provides: ['structSpecializations', 'structMetrics'],
-      capabilities: ['struct.specialization.multistory'],
       requires: ['bio-plugin-struct-workbench'],
     },
     {
@@ -324,7 +318,7 @@ const STRUCT_LAYER = {
 export const STRUCT_PROFILE: BioProfile = {
   id: 'struct',
   name: '结构设计',
-  description: '结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件',
+  description: '结构工作台（femrs 求解）+ AI 助手 + 三维视口；不含 CAD / 图纸插件；多高层可选 Addon 按需叠加',
   // 层顺序与 `modeling` 一致：AI → 命令运行时 → 三维视口 → 专业层。
   // 命令薄插件先装，`bio-plugin-struct` 后装时 `registerProvider` 触发
   // 「命令」标签出现（没有 provider 就不留空 tab）；视口薄插件在结构层之前

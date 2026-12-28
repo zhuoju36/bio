@@ -16,3 +16,29 @@ test('struct suite: manifest valid, composes cleanly, and matches bundle.json', 
   const diskJson = JSON.parse(readFileSync(new URL('../bundle.json', import.meta.url), 'utf8'))
   assert.deepEqual(diskJson, STRUCT_SUITE_BUNDLE)
 })
+
+test('struct suite 默认不装配多高层特化（ADR-0085：多高层是可选 Addon）', () => {
+  const manifests = STRUCT_SUITE_BUNDLE.layers.flatMap((layer) => layer.manifests)
+  assert.equal(
+    manifests.some((manifest) => manifest.id === 'bio-plugin-struct-multistory'),
+    false,
+    '默认 struct 套件不得包含多高层特化清单',
+  )
+  assert.equal(
+    STRUCT_SUITE_BUNDLE.capabilities?.includes('struct.specialization.multistory'),
+    false,
+  )
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+    dependencies?: Record<string, string>
+  }
+  assert.equal(
+    pkg.dependencies?.['@building-in-one/bio-plugin-struct-multistory'],
+    undefined,
+    '默认 struct 套件不得依赖多高层插件',
+  )
+  assert.equal(
+    pkg.dependencies?.['@building-in-one/bio-bundle-addon-struct-multistory'],
+    undefined,
+    'Addon 是单独发布的包，不应反向被 base 套件依赖',
+  )
+})

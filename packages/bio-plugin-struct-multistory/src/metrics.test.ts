@@ -175,8 +175,7 @@ test('member-count：attributes 非法时给 skipped，不把 0 伪装成"这层
     {
       kind: 'skipped',
       target: { kind: 'group', id: 11 },
-      reason:
-        '楼层 attributes 非法：缺 elevation/height、不是有限数值，或层高为负；无法判断该层包含哪些构件',
+      reason: '楼层 attributes 非法：elevation 必须是有限数值（m），实际 未给出。；无法判断该层包含哪些构件',
     },
   ])
 })

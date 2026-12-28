@@ -4,7 +4,7 @@
 > 手册只回答“何时用哪个工具、怎么组合、坑在哪、失败怎么修”；**参数与必填项以工具 schema 为准**，这里不复制参数表。
 > 工具变更必须同步手册并跑 `pnpm check:ai-tools`（`--check` 会校验工具名、主题覆盖与 index 漂移）。
 
-## 主题（23 篇）
+## 主题（24 篇）
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
@@ -15,6 +15,7 @@
 | [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，还能查看已登记的自动组合生成器；删除仍被引用的对象会被拒绝。 | 30 |
 | [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 当前 v9 文档里节点是持久实体：支座锚在 **joint id**、结点荷载锚 joint、Link / 刚性连接两端也按 joint id；三类边界条件与节点都有 AI 增改删工具，先查引用再写，一次调用一步 undo。 | 21 |
 | [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果；**默认求解由用户点击/命令触发（AI 不调用）**；宿主显式启用 `BIO_ALLOW_AGENT_SOLVE=1` 时，AI 可经工具网关调用 `struct.run` / `struct.run_staged` 做受控自动求解（走正式求解后端，见 §3）。结果按 inputHash 绑定，过期数值一律不得引用。 | 18 |
+| [多高层结构：显式楼层编组、自动划层、楼层表与楼层指标](multistory.md) | 多高层是**可选官方 Addon**（默认 `struct` 不含它）：安装 `@building-in-one/bio-bundle-addon-struct-multistory`（`extends: struct`）后才出现 `storey.*` 指标、`struct.*storey*` 工具、「多高层」Ribbon 与 `/api/struct/multistory/*` 路由；未安装时工具不存在、相关文档仍可按通用编组只读打开。 | 4 |
 | [编组与施工阶段：显式集合与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点 **joint id**）；施工阶段按组展开时只激活构件，含连接/节点成员的组会被拒绝。AI 能增改删编组与编辑阶段。 | 14 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 16 |
@@ -32,7 +33,7 @@
 | [建筑体块：楼层表、业态、窗墙比与 arch_mass.* 工具](arch-mass.md) | 体块插件（`bio-plugin-arch-mass`）面向"建筑方案"：把场景里的体块标注成建筑单体（业态/计容/窗墙比/是否逐层切片），维护项目层表与正交轴网，并用 M0 水平剖切内核给出**逐层面积**与**体形系数**。`arch_mass.*` 工具读写这些语义，指标插件的精确面积也来自这里；口径是 **mm、Z 向上**，逐层面积来自**三角网格切片**（不是 AABB 估算），体形系数 = 外表面积 / 体积（1/m，只对闭合体块有效）。 | 10 |
 | [BIM 查看：只读 IFC 查询、楼层隔离、按属性着色与测量（bim.* 工具）](bim-viewer.md) | BIM 查看器（`bim` profile / `bio-plugin-bim`）只做 IFC 的**渲染与查看**：真相是外部 IFC 文件，不是项目文档。`bim.*` 五条工具全部是只读查询/查看状态工具——不写 IFC、不做建模或求解、不派生分析模型；`isolate_storey` 与 `color_by_property` 只改视图配置（随项目文档持久化；当前选择仍是会话状态），不调用保存、不产生 undo。 | 5 |
 
-## 工具 → 主题（343 个）
+## 工具 → 主题（347 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -379,5 +380,9 @@
 | `bim.isolate_storey` | read | 按链接 + 楼层 id 隔离显示（楼层单选，复用 store 现有视图状态）：只显示该楼层的构件；或 clear=true 明确清除该链接的楼层隔离（恢复该链接原本的楼层可见… | [bim-viewer](bim-viewer.md) |
 | `bim.color_by_property` | read | 复用 M2 的按属性着色规则（颜色逻辑在 store/logic 里，本工具不重复实现） | [bim-viewer](bim-viewer.md) |
 | `bim.measure` | read | 只读测量两个端点之间的最近距离（当前项目坐标系，**米**；BIM/IFC 为 Y-up） | [bim-viewer](bim-viewer.md) |
+| `struct.list_storeys` | read | 列出当前结构文档的全部楼层编组（显式 attributes.storey 与兼容规则 storey 组）：名称、成员/节点数、Z 标高范围、塔号、层序，以及显式编组按节点 Z… | [multistory](multistory.md) |
+| `struct.set_storey_groups` | reversible | 把已有显式编组指定/更新/取消为楼层编组（写入或删除 attributes.storey）：每个 assignment 给 groupId 与 elevation/heigh… | [multistory](multistory.md) |
+| `struct.propose_storeys` | reversible | 按当前模型节点 Z 标高聚类自动划层：批量创建显式楼层编组（写入 memberIds、jointIds 与 attributes.storey，保留原有显式编组不动） | [multistory](multistory.md) |
+| `struct.storey_metrics` | read | 读取按塔号/楼层/工况组织的结构化楼层指标：构件数、标高/层高、层顶节点数、合向与 X/Y 分向最大/平均位移与位移比、层间位移角与 1/θ、跳过原因（未收敛/包络/缺节点/… | [multistory](multistory.md) |
 
 > `待补` = 已注册但手册没写到；`--check` 会把它当失败。`internal` = 明确不面向模型（理由见生成脚本）。

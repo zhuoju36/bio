@@ -233,6 +233,7 @@ export function encodeSolveSidecarRequest(input: SolveWorkerInput, id: string): 
     ...(input.femrsModule === undefined ? {} : { femrsModule: input.femrsModule }),
     ...(input.femrsSidecarBin === undefined ? {} : { femrsSidecarBin: input.femrsSidecarBin }),
     specializationIds: input.specializationIds,
+    ...(input.specializations === undefined ? {} : { specializations: input.specializations }),
   }
   return JSON.stringify(request)
 }
@@ -296,6 +297,9 @@ export function parseSolveSidecarRequest(value: unknown): SolveSidecarRequest {
         ? {}
         : { femrsSidecarBin: value['femrsSidecarBin'] }),
       specializationIds: value['specializationIds'],
+      ...(value['specializations'] === undefined
+        ? {}
+        : { specializations: value['specializations'] }),
     },
     '求解 sidecar',
   )

@@ -7,7 +7,8 @@
  *     第一次求解才炸）；
  *  2. 用**同一批注册表类**构造 `StructWorkbench`（不经过 cordis：worker 里没有
  *     插件容器，而 `StructWorkbench` 本来就是可独立驱动的编排实现）；
- *  3. 注册与主线程一致的特化（当前装配里只有 `multistory` 的 `storeyKind`）。
+ *  3. 按主线程随请求传入的纯数据特化描述符重建最小 `StructSpecialization`
+ *     （ADR-0085）：worker 不 import 任何特化插件，`check()` 仍与主线程一致。
  *
  * ## 为什么特化必须与主线程一致
  *
@@ -37,7 +38,6 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type { StructSpecialization } from '@building-in-one/bio-struct-analysis'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
-import { MULTISTORY_SPECIALIZATION } from '@building-in-one/bio-plugin-struct-multistory'
 import {
   FemrsNativeBackend,
   FemrsSolver,
@@ -52,18 +52,34 @@ import type {
 } from '@building-in-one/bio-struct-solver-femrs'
 
 import { SOLVE_WORKER_SPECIALIZATION_MISSING } from './solve-worker-protocol.ts'
-import type { SolveNativeStatus } from './solve-worker-protocol.ts'
+import type { SerializedStructSpecialization, SolveNativeStatus } from './solve-worker-protocol.ts'
 
 /**
- * worker 会登记的特化。
+ * 纯数据特化描述符 → 最小 `StructSpecialization`（ADR-0085）。
  *
- * 只放**已经落地、且影响文档校验**的特化：目前就是多高层的 `storey` 分组种类。
- * 将来有新的特化插件时，这里加一项，`solve-worker.test.ts` 的等价性用例会
- * 通过"主线程 id ⊆ worker 已注册 id"的断言提醒不要漏。
+ * 只保留文档校验所需的 `id` / `label` / `groupKinds[].{kind,label,attributes}`：
+ * `StructWorkbench.check()` 与派生链路从不调用 `GroupKindSpec.resolve()` /
+ * `propose()`（ADR-0017 §一§四不变量），所以这里给空实现即可。这样 worker
+ * 不必执行任意外部插件代码，也能对任意第三方特化得到与主线程相同的诊断。
  */
-export const SOLVE_WORKER_SPECIALIZATIONS: readonly StructSpecialization[] = [
-  MULTISTORY_SPECIALIZATION,
-]
+function specializationFromDescriptor(
+  descriptor: SerializedStructSpecialization,
+): StructSpecialization {
+  return {
+    id: descriptor.id,
+    label: descriptor.label,
+    ...(descriptor.groupKinds === undefined
+      ? {}
+      : {
+          groupKinds: descriptor.groupKinds.map((groupKind) => ({
+            kind: groupKind.kind,
+            label: groupKind.label,
+            attributes: groupKind.attributes,
+            resolve: () => [],
+          })),
+        }),
+  }
+}
 
 /** 求解内核不可用（缺产物 / 不是 Node 目标 / 加载报错）。消息必须可操作。 */
 export class SolveKernelUnavailableError extends Error {
@@ -178,6 +194,11 @@ export async function createSolveService(options: {
   readonly sidecarBinaryPath?: string | null
   /** 后端策略；缺省 auto（native-first，失败/能力不足且有 WASM 时在求解前回退 WASM）。 */
   readonly backendPolicy?: FemrsBackendPolicy
+  /**
+   * 主线程随请求传来的特化描述符（ADR-0085）。缺省 = 空；
+   * 只登记描述符，不 import 任何特化插件实现。
+   */
+  readonly specializations?: readonly SerializedStructSpecialization[]
 }): Promise<SolveService> {
   const normalizedModulePath = options.modulePath?.trim() || undefined
   const normalizedSidecarPath = options.sidecarBinaryPath?.trim() || undefined
@@ -225,7 +246,9 @@ export async function createSolveService(options: {
   )
 
   const specializations = new StructSpecializationRegistry()
-  for (const spec of SOLVE_WORKER_SPECIALIZATIONS) specializations.register(spec)
+  for (const descriptor of options.specializations ?? []) {
+    specializations.register(specializationFromDescriptor(descriptor))
+  }
 
   const service = new StructWorkbench({
     solvers,
@@ -287,8 +310,8 @@ export function assertSolveSpecializations(
         `（${subject} 已登记：${service.specializationIds.join('、') || '（无）'}）。` +
         '这会让求解环境的文档校验与主线程不一致（多出 group-kind-unknown / ' +
         'specialization-missing 警告），不能把结果当作等价。' +
-        '请在 examples/bio-demo-web/src/solve-service.ts 的 ' +
-        'SOLVE_WORKER_SPECIALIZATIONS 里补上对应特化的描述符（或从当前 profile 里移除该特化）。',
+        '请确认主线程把当前 profile 的特化描述符随求解请求传入（' +
+        'SolveWorkerInput.specializations），或从当前 profile 里移除该特化。',
     ),
     { code: SOLVE_WORKER_SPECIALIZATION_MISSING },
   )

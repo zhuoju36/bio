@@ -5,7 +5,7 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
   kind: 'base',
   id: 'struct',
   name: '结构设计',
-  description: '结构工作台（femrs 求解、多高层特化）+ AI 助手 + 三维视口；不含 CAD / 图纸插件',
+  description: '结构工作台（femrs 求解）+ AI 助手 + 三维视口；不含 CAD / 图纸插件与多高层特化（多高层为可选 Addon）',
   version: '0.1.0',
   publisher: {
     id: 'bio',
@@ -88,15 +88,6 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
           trustLevel: 'official',
           provides: ['structSolvers'],
           capabilities: ['struct.solve'],
-          requires: ['bio-plugin-struct-workbench'],
-        },
-        {
-          id: 'bio-plugin-struct-multistory',
-          entry: '@building-in-one/bio-plugin-struct-multistory',
-          name: '多高层特化',
-          trustLevel: 'official',
-          provides: ['structSpecializations', 'structMetrics'],
-          capabilities: ['struct.specialization.multistory'],
           requires: ['bio-plugin-struct-workbench'],
         },
         {
@@ -197,7 +188,6 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
     'viewport3d',
     'struct.analysis',
     'struct.solve',
-    'struct.specialization.multistory',
     'struct.extract',
     'struct.tools',
     'struct.norm-cn',

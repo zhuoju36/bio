@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "kind": "addon",
+  "id": "struct-multistory",
+  "name": "多高层结构",
+  "description": "结构 addon：显式楼层编组、楼层指标与「多高层」Ribbon 页签（ADR-0085 M1）",
+  "version": "0.1.0",
+  "publisher": {
+    "id": "bio",
+    "official": true,
+    "verified": true
+  },
+  "extends": {
+    "bundle": "struct",
+    "range": "^0.1.0"
+  },
+  "order": 10,
+  "layers": [
+    {
+      "bundle": "@building-in-one/bio-bundle-addon-struct-multistory",
+      "manifests": [
+        {
+          "id": "bio-plugin-struct-multistory",
+          "entry": "@building-in-one/bio-plugin-struct-multistory",
+          "name": "多高层结构",
+          "trustLevel": "official",
+          "provides": ["structSpecializations", "structMetrics"],
+          "capabilities": ["struct.specialization.multistory"],
+          "requires": ["bio-plugin-struct-workbench"],
+          "client": "./client/index.js"
+        }
+      ]
+    }
+  ],
+  "capabilities": ["struct.specialization.multistory"],
+  "permissions": ["ui.ribbon", "struct.read", "struct.write"],
+  "engines": {
+    "bio": ">=0.1.0"
+  }
+}

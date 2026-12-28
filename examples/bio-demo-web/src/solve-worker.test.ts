@@ -49,6 +49,7 @@ import {
 import {
   parseSolveWorkerInput,
   parseSolveWorkerTimeoutMs,
+  serializeStructSpecialization,
   SOLVE_CANCELLED,
   SOLVE_TIMEOUT,
   SOLVE_WORKER_DEFAULT_TIMEOUT_MS,
@@ -111,7 +112,8 @@ async function workerResponse(document: ProjectDocumentV8): Promise<{
     document: prepared.document,
     workspaceId: prepared.workspaceId,
     femrsModule: KERNEL!,
-    specializationIds: ['multistory'],
+    specializationIds: [],
+    specializations: [],
   })
   try {
     const run = await job.promise
@@ -296,7 +298,10 @@ test('等价性：框架 + 面 + 体块混合夹具——两条执行路径的�
 
 test('等价性：含 storey 分组的文档——worker 的 check() 与主线程同口径（特化已登记）', { skip: FEMRS_SKIP }, async () => {
   const document = multistoryDocument()
-  const workerEnv = await createSolveService({ modulePath: KERNEL! })
+  const workerEnv = await createSolveService({
+    modulePath: KERNEL!,
+    specializations: [serializeStructSpecialization(MULTISTORY_SPECIALIZATION)],
+  })
   // 直接对 worker 的装配做文档检查：与 `run()` 之前那一步完全同一份实现。
   workerEnv.service.open(document)
   const report = workerEnv.service.check()
@@ -374,6 +379,7 @@ test('特化一致性：worker 少装主线程声明的特化 → 显式失败',
     workspaceId: 'portal-frame',
     femrsModule: KERNEL!,
     specializationIds: [MULTISTORY_SPECIALIZATION.id, 'bridge-p9-not-registered'],
+    specializations: [serializeStructSpecialization(MULTISTORY_SPECIALIZATION)],
   })
   const outcome = await job.promise.then(
     () => ({ ok: true as const }),
@@ -384,7 +390,7 @@ test('特化一致性：worker 少装主线程声明的特化 → 显式失败',
     assert.ok(outcome.error instanceof SolveWorkerError)
     assert.equal(outcome.error.code, 'worker-specialization-missing')
     assert.match(outcome.error.message, /bridge-p9-not-registered/)
-    assert.match(outcome.error.message, /SOLVE_WORKER_SPECIALIZATIONS/, '消息必须指出补哪一处')
+    assert.match(outcome.error.message, /specializations/, '消息必须指出特化描述符入口')
   } finally {
     assert.equal(registry.activeCount, 0)
   }
@@ -407,7 +413,7 @@ test('取消：大模型在途时取消 → solve-cancelled、worker 退出、�
       document: prepared.document,
       workspaceId: prepared.workspaceId,
       femrsModule: KERNEL!,
-      specializationIds: ['multistory'],
+      specializationIds: [],
     },
     { onLog: () => started() },
   )
@@ -449,7 +455,8 @@ test('超时：到点 terminate + solve-timeout + 清理', { skip: FEMRS_SKIP },
     document: buildWorkspace('portal-frame').document,
     workspaceId: 'portal-frame',
     femrsModule: KERNEL!,
-    specializationIds: ['multistory'],
+    specializationIds: [],
+    specializations: [],
   })
   const outcome = await job.promise.then(
     () => ({ ok: true as const }),
@@ -558,7 +565,7 @@ parentPort.postMessage({ type: 'result', run: { fake: true } })
         document: buildWorkspace('portal-frame').document,
         workspaceId: 'pid-test',
         femrsModule: '/unused.js',
-        specializationIds: ['multistory'],
+        specializationIds: [],
       },
       {
         onNative: (status) => {
@@ -609,7 +616,7 @@ parentPort.postMessage({ type: 'result', run: { fake: true } })
         document: buildWorkspace('portal-frame').document,
         workspaceId: 'pid-null-test',
         femrsModule: '/unused.js',
-        specializationIds: ['multistory'],
+        specializationIds: [],
       },
       {
         onNative: (status) => {

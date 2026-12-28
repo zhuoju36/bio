@@ -26,6 +26,9 @@
       "path": "packages/bio-bundle-addon-arch-mass"
     },
     {
+      "path": "packages/bio-bundle-addon-struct-multistory"
+    },
+    {
       "path": "packages/bio-host"
     },
     {

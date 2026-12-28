@@ -101,9 +101,6 @@ importers:
       '@building-in-one/bio-plugin-speech':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-speech
-      '@building-in-one/bio-plugin-struct-multistory':
-        specifier: workspace:*
-        version: link:../../packages/bio-plugin-struct-multistory
       '@building-in-one/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-workbench
@@ -147,6 +144,9 @@ importers:
         specifier: ^0.187.0
         version: 0.187.0
     devDependencies:
+      '@building-in-one/bio-bundle-addon-struct-multistory':
+        specifier: workspace:*
+        version: link:../../packages/bio-bundle-addon-struct-multistory
       '@building-in-one/bio-plugin-aluminum-design':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-aluminum-design
@@ -192,6 +192,9 @@ importers:
       '@building-in-one/bio-plugin-struct-drawings':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-drawings
+      '@building-in-one/bio-plugin-struct-multistory':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-struct-multistory
       '@building-in-one/bio-plugin-struct-tools':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-tools
@@ -296,6 +299,19 @@ importers:
       '@building-in-one/bio-bundle-arch-scheme':
         specifier: workspace:*
         version: link:../bio-bundle-arch-scheme
+
+  packages/bio-bundle-addon-struct-multistory:
+    dependencies:
+      '@building-in-one/bio-bundle':
+        specifier: workspace:*
+        version: link:../bio-bundle
+      '@building-in-one/bio-plugin-struct-multistory':
+        specifier: workspace:*
+        version: link:../bio-plugin-struct-multistory
+    devDependencies:
+      '@building-in-one/bio-suite-struct':
+        specifier: workspace:*
+        version: link:../bio-suite-struct
 
   packages/bio-bundle-addon-sunlight:
     dependencies:
@@ -679,6 +695,9 @@ importers:
 
   packages/bio-plugin-struct-multistory:
     dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
@@ -692,6 +711,9 @@ importers:
       '@building-in-one/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../bio-plugin-struct-workbench
+      '@building-in-one/bio-struct-model':
+        specifier: workspace:*
+        version: link:../bio-struct-model
 
   packages/bio-plugin-struct-tools:
     dependencies:
@@ -998,9 +1020,6 @@ importers:
       '@building-in-one/bio-plugin-struct-drawings':
         specifier: workspace:*
         version: link:../bio-plugin-struct-drawings
-      '@building-in-one/bio-plugin-struct-multistory':
-        specifier: workspace:*
-        version: link:../bio-plugin-struct-multistory
       '@building-in-one/bio-plugin-struct-tools':
         specifier: workspace:*
         version: link:../bio-plugin-struct-tools

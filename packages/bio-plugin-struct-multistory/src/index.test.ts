@@ -68,7 +68,7 @@ function hasMissingSpecialization(ctx: Context): boolean {
 
 /* ─────────────────────────── 登记 ─────────────────────────── */
 
-test('装载后：multistory 特化、storey 分组种类与两个指标都可查', async () => {
+test('装载后：multistory 特化、storey 分组种类与三个指标都可查', async () => {
   const ctx = new Context()
   const workbench = await ctx.plugin(structWorkbenchPlugin)
   const plugin = await ctx.plugin(MultistoryPlugin)
@@ -84,12 +84,13 @@ test('装载后：multistory 特化、storey 分组种类与两个指标都可�
   assert.deepEqual(Object.keys(storeyKind.attributes), ['elevation', 'height'])
   assert.equal(ctx.structMetrics.has('storey.member-count'), true)
   assert.equal(ctx.structMetrics.has('storey.drift-ratio'), true)
+  assert.equal(ctx.structMetrics.has('storey.displacement-ratio'), true)
 
   await plugin.dispose()
   await workbench.dispose()
 })
 
-test('dispose 真注销：特化、分组种类、两个指标都消失，且可重新装载', async () => {
+test('dispose 真注销：特化、分组种类、三个指标都消失，且可重新装载', async () => {
   const ctx = new Context()
   const workbench = await ctx.plugin(structWorkbenchPlugin)
   const plugin = await ctx.plugin(MultistoryPlugin)
@@ -100,11 +101,13 @@ test('dispose 真注销：特化、分组种类、两个指标都消失，且可
   assert.equal(ctx.structSpecializations.findGroupKind('storey'), undefined)
   assert.equal(ctx.structMetrics.has('storey.member-count'), false)
   assert.equal(ctx.structMetrics.has('storey.drift-ratio'), false)
+  assert.equal(ctx.structMetrics.has('storey.displacement-ratio'), false)
 
   // 重新装载不撞"特化已登记/指标已登记"：漏注销会在这里炸出来。
   const again = await ctx.plugin(MultistoryPlugin)
   assert.equal(ctx.structSpecializations.findGroupKind('storey'), storeyKind)
   assert.equal(ctx.structMetrics.has('storey.drift-ratio'), true)
+  assert.equal(ctx.structMetrics.has('storey.displacement-ratio'), true)
 
   await again.dispose()
   await workbench.dispose()
@@ -201,7 +204,59 @@ test('指标登记失败时回滚已登记的特化，不留"特化在、指标�
   assert.equal(ctx.structSpecializations.findGroupKind('storey'), undefined)
   assert.equal(ctx.structMetrics.has('storey.member-count'), true, '占位指标属于调用方，不能被顺手注销')
   assert.equal(ctx.structMetrics.has('storey.drift-ratio'), false)
+  assert.equal(ctx.structMetrics.has('storey.displacement-ratio'), false)
 
   blocker()
+  await workbench.dispose()
+})
+
+
+test('装载后向 bio 门面登记四条 AI 工具与 /api/struct/multistory 路由，dispose 全部移除', async () => {
+  const ctx = new Context()
+  const workbench = await ctx.plugin(structWorkbenchPlugin)
+  const tools: { name: string }[] = []
+  const routes: { prefixes: readonly string[] }[] = []
+  const toolActive = new Set()
+  const routeActive = new Set()
+  ctx.provide('bio', {
+    tools: {
+      register(tool: { name: string }) {
+        tools.push(tool)
+        const entry = { name: tool.name }
+        toolActive.add(entry)
+        return () => toolActive.delete(entry)
+      },
+    },
+    http: {
+      register(descriptor: { prefixes: readonly string[] }) {
+        routes.push(descriptor)
+        routeActive.add(descriptor)
+        return () => routeActive.delete(descriptor)
+      },
+    },
+  })
+  const plugin = await ctx.plugin(MultistoryPlugin)
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    [
+      'struct.list_storeys',
+      'struct.set_storey_groups',
+      'struct.propose_storeys',
+      'struct.storey_metrics',
+    ],
+  )
+  assert.equal(routes.length, 1)
+  assert.deepEqual(routes[0]?.prefixes, ['/api/struct/multistory'])
+  assert.equal(toolActive.size, 4)
+  assert.equal(routeActive.size, 1)
+
+  await plugin.dispose()
+  assert.equal(toolActive.size, 0, '工具必须随插件注销')
+  assert.equal(routeActive.size, 0, 'HTTP 路由必须随插件注销')
+
+  const again = await ctx.plugin(MultistoryPlugin)
+  assert.equal(toolActive.size, 4)
+  assert.equal(routeActive.size, 1)
+  await again.dispose()
   await workbench.dispose()
 })

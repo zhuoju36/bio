@@ -6,7 +6,7 @@
  * 错误输出与 index 写盘。
  *
  * 钉住的决策点：
- *  - `--check` 对当前仓库资料通过（工具 343 / 主题 23）；
+ *  - `--check` 对当前仓库资料通过（工具 347 / 主题 24）；
  *  - 生成模式写 index，且与校验用的期望文本一致；
  *  - 手册引用未注册工具名 → exit 1，并点名工具；
  *  - 缺必需主题 / 缺生成物 index → exit 1，并点名缺什么；
@@ -47,12 +47,12 @@ function runScript(args: readonly string[], cwd = REPO) {
   }
 }
 
-test('--check：当前仓库资料通过（343 工具 / 23 主题）', () => {
+test('--check：当前仓库资料通过（347 工具 / 24 主题）', () => {
   const dir = tempManuals()
   try {
     const result = runScript(['--check', '--docs-dir', dir])
     assert.equal(result.status, 0, result.output)
-    assert.match(result.stdout, /校验通过：343 个工具 \/ 23 个主题/)
+    assert.match(result.stdout, /校验通过：347 个工具 \/ 24 个主题/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -131,7 +131,7 @@ test('每个已注册工具在 index 里都有手册归属（不出现“待补�
   const index = readFileSync(join(REAL_DOCS, 'index.md'), 'utf8')
   assert.doesNotMatch(index, /\*\*待补\*\*/, '已注册工具必须被手册覆盖，或在脚本里登记 internal')
   const rows = index.split('\n').filter((line) => line.startsWith('| `'))
-  assert.equal(rows.length, 343, `工具表应有 343 行，实际 ${rows.length}`)
+  assert.equal(rows.length, 347, `工具表应有 347 行，实际 ${rows.length}`)
 })
 
 test('--emit-skills：自动生成 skills/bio-headless 与 skills/bio-struct 且 --check 拦截漂移（ADR-0078 M2）', () => {
@@ -145,6 +145,55 @@ test('--emit-skills：自动生成 skills/bio-headless 与 skills/bio-struct 且
     assert.equal(existsSync(join(skillsDir, 'bio-headless', 'scripts', 'bio_call.py')), true)
     assert.equal(existsSync(join(skillsDir, 'bio-struct', 'SKILL.md')), true)
     assert.equal(existsSync(join(skillsDir, 'bio-struct', 'references', 'topics-index.md')), true)
+    const structSkill = readFileSync(join(skillsDir, 'bio-struct', 'SKILL.md'), 'utf8')
+    assert.match(
+      structSkill,
+      /默认无头可用结构服务端工具共 \*\*130\*\* 个/,
+      '默认统计不得把可选多高层 Addon 的 4 个工具算进去',
+    )
+    assert.match(
+      structSkill,
+      /多高层结构 Addon（可选，另有 \*\*4\*\* 个工具）/,
+      'Skill 必须说明多高层工具需安装 Addon 后可用',
+    )
+    const topicsIndex = readFileSync(
+      join(skillsDir, 'bio-struct', 'references', 'topics-index.md'),
+      'utf8',
+    )
+    assert.match(topicsIndex, /共收录 \*\*130\*\* 个\*\*默认可用\*\*/)
+    assert.match(
+      topicsIndex,
+      /struct\.list_storeys.*需安装多高层结构 Addon.*multistory/,
+      '可选 Addon 工具保留文档入口，且主题映射不能是 —',
+    )
+    assert.match(
+      structSkill,
+      /\[docs\/ai-tools\/multistory\.md\]\(\.\.\/\.\.\/docs\/ai-tools\/multistory\.md\)/,
+      'skills/bio-struct 到仓库根是两层 ..，手册链接不能多一层',
+    )
+    assert.doesNotMatch(
+      structSkill,
+      /\(\.\.\/\.\.\/\.\.\/\.\.\/docs\/ai-tools\/multistory\.md\)/,
+      '不能生成解析到仓库外的 ../../../../docs 链接',
+    )
+    // 所有生成的 Markdown 相对链接都必须按其在仓库 skills/ 下的真实位置解析到
+    // 存在的文件（防止模板再引入错误层级）。
+    for (const relPath of [
+      'bio-struct/SKILL.md',
+      'bio-headless/SKILL.md',
+      'bio-struct/references/topics-index.md',
+    ]) {
+      const content = readFileSync(join(skillsDir, relPath), 'utf8')
+      for (const [, link] of content.matchAll(/\]\(([^)]+)\)/g)) {
+        if (link === undefined || /^(?:https?:|#)/.test(link)) continue
+        const target = resolve(REPO, 'skills', relPath, '..', decodeURIComponent(link))
+        assert.equal(
+          existsSync(target),
+          true,
+          `${relPath} 的相对链接 ${link} 应解析到存在的 ${target}`,
+        )
+      }
+    }
 
     const checked = runScript(['--check', '--emit-skills', '--docs-dir', docsDir, '--skills-dir', skillsDir])
     assert.equal(checked.status, 0, checked.output)
