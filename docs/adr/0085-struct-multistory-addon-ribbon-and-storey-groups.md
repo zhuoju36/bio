@@ -1,6 +1,6 @@
 # ADR-0085：多高层可选 Addon 拆分、显式楼层编组指定与独立「多高层」Ribbon
 
-- **状态**：已接受（待实施）
+- **状态**：已实施（M1；M2 待实施）
 - **日期**：2026-12-28
 - **影响**：
   - 新增 `@building-in-one/bio-bundle-addon-struct-multistory`（官方 Addon Bundle）
