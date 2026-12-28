@@ -55,6 +55,46 @@ import { createMassState, MASS_SECTIONS } from './mass-state.js'
 import { createArchMassClientTools, ARCH_MASS_TOOL_NAMES } from './tools.js'
 import { MASS_STYLES, MASS_STYLE_ID } from './styles.js'
 
+/**
+ * Ribbon 图标：内联 SVG（24×24、currentColor 描边、不引外部资源）。
+ * 缺少 icon 时宿主会退化为标题首字，按钮看起来像"文字当图标"；这里按
+ * 命令语义各画一个线稿图标，且不依赖图标字体。
+ */
+const svg = (body) =>
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  body +
+  '</svg>'
+
+/** 标高：基准线 + 倒三角标高符号（建筑制图的标高记号）。 */
+const ICON_LEVELS = svg(
+  '<path d="M3 19h18"/>' +
+    '<path d="M8 9h8l-4 10z"/>',
+)
+
+/** 体块标注：建筑体块 + 标签牌。 */
+const ICON_BUILDINGS = svg(
+  '<path d="M3 20V9l5-3 5 3v11z"/>' +
+    '<path d="M13 13h8v5h-8l-2-2.5z"/>' +
+    '<circle cx="17" cy="15.5" r="0.9"/>',
+)
+
+/** 轴网：正交轴线 + 轴号圆圈。 */
+const ICON_GRIDS = svg(
+  '<path d="M5 6v14M11 6v14M17 6v14M3 11h18M3 17h18"/>' +
+    '<circle cx="5" cy="4" r="1.5"/>' +
+    '<circle cx="11" cy="4" r="1.5"/>' +
+    '<circle cx="17" cy="4" r="1.5"/>',
+)
+
+/** 重新读取文档：文档 + 环形重读箭头。 */
+const ICON_SYNC = svg(
+  '<path d="M5 3h8l5 5v13H5z"/>' +
+    '<path d="M13 3v5h5"/>' +
+    '<path d="M14.7 15.5a3.2 3.2 0 1 1-1.08-2.4"/>' +
+    '<path d="M14.7 12.3v2h-2"/>',
+)
+
 /** 插件 id（与 profile 清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-arch-mass'
 
@@ -281,6 +321,7 @@ const plugin = {
         groupLabel: MASS_GROUPS.levels.label,
         title: () => '标高管理',
         hint: '打开体块面板的标高层：增删楼层、改底标高/层高（mm），视口标高线跟随',
+        icon: ICON_LEVELS,
         order: 10,
         size: 'small',
         run: () => openSection(MASS_SECTIONS.levels),
@@ -292,6 +333,7 @@ const plugin = {
         groupLabel: MASS_GROUPS.buildings.label,
         title: () => '体块标注',
         hint: '把场景里的一个 body 标注为建筑体块：业态/计容/窗墙比/是否逐层切片',
+        icon: ICON_BUILDINGS,
         order: 20,
         size: 'small',
         run: () => openSection(MASS_SECTIONS.buildings),
@@ -303,6 +345,7 @@ const plugin = {
         groupLabel: MASS_GROUPS.grids.label,
         title: () => '轴网',
         hint: '设置 X / Y 正交轴线坐标（mm），视口叠加正交轴网',
+        icon: ICON_GRIDS,
         order: 30,
         size: 'small',
         run: () => openSection(MASS_SECTIONS.grids),
@@ -314,6 +357,7 @@ const plugin = {
         groupLabel: MASS_GROUPS.levels.label,
         title: () => '重新读取文档',
         hint: '丢掉会话缓存，重新 GET 文档里的体块语义（不写文档）',
+        icon: ICON_SYNC,
         order: 40,
         size: 'small',
         run: () => {

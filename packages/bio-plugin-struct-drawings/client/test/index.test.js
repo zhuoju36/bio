@@ -34,6 +34,24 @@ function createFakeApi() {
   return { api, tabs, commands, notifications, disposed }
 }
 
+/** 普通 Ribbon 按钮都必须有独立的内联 SVG 图标，不能靠宿主退化成标题首字。 */
+function assertRibbonIcons(commands) {
+  const buttons = commands.filter((command) => command.kind !== 'dropdown')
+  assert.ok(buttons.length > 0, '应至少注册一条普通 Ribbon 命令')
+  for (const command of buttons) {
+    assert.equal(typeof command.icon, 'string', `${command.id} 缺 icon（会退化成标题首字）`)
+    assert.match(command.icon, /^<svg /, `${command.id} 的 icon 必须是内联 SVG`)
+    assert.match(command.icon, /viewBox="0 0 24 24"/, `${command.id} 的 icon 应为 24×24`)
+    assert.match(command.icon, /stroke="currentColor"/, `${command.id} 的 icon 只能用 currentColor`)
+    assert.match(command.icon, /aria-hidden="true"/, `${command.id} 的 icon 应 aria-hidden`)
+  }
+  assert.equal(
+    new Set(buttons.map((command) => command.icon)).size,
+    buttons.length,
+    '不同命令不能共用同一个通用图标',
+  )
+}
+
 test('装配：注册「绘图」Ribbon 页签与结构体系构成图 / 结构三视图命令', () => {
   assert.equal(PLUGIN_ID, 'bio-plugin-struct-drawings')
   assert.equal(DRAWINGS_TAB_ID, 'drawings')
@@ -53,6 +71,7 @@ test('装配：注册「绘图」Ribbon 页签与结构体系构成图 / 结构�
   assert.equal(harness.tabs.length, 1)
   assert.equal(harness.tabs[0].id, 'drawings')
   assert.equal(harness.commands.length, 2)
+  assertRibbonIcons(harness.commands)
   const command = harness.commands[0]
   assert.equal(command.id, DRAWINGS_COMMAND_IDS.systemComposition)
   assert.equal(command.id, 'drawings.system-composition')
@@ -108,6 +127,7 @@ test('旧宿主：没有功能区 API 时各给一次可读提示，不抛异常
 test('createDrawingsCommands：命令描述符是稳定对象，run 可由测试读取', () => {
   const commands = createDrawingsCommands({ notify() {} })
   assert.equal(commands.length, 2)
+  assertRibbonIcons(commands)
   assert.equal(commands[0].order, 10)
   assert.equal(commands[0].size, 'small')
   assert.equal(commands[0].groupLabel(), '体系构成')

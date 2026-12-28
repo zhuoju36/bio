@@ -75,6 +75,48 @@ import { SUNLIGHT_STYLES } from './styles.js'
 import { createSiteDefaultsBridge, createSiteLink } from './site-linkage.js'
 import { t } from './i18n.js'
 
+/**
+ * Ribbon 图标：内联 SVG（24×24、currentColor 描边、不引外部资源）。
+ * 缺少 icon 时宿主会退化为标题首字，按钮看起来像"文字当图标"；这里按
+ * 命令语义各画一个线稿图标，且不依赖图标字体。
+ */
+const svg = (body) =>
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  body +
+  '</svg>'
+
+/** 太阳轨迹：太阳 + 下方轨迹弧线。 */
+const ICON_SUN_PATH = svg(
+  '<path d="M3 20c3-8 15-8 18 0" stroke-dasharray="2 3"/>' +
+    '<circle cx="12" cy="8" r="3"/>' +
+    '<path d="M12 2v1.8M6.9 4.9l1.3 1.3M17.1 4.9l-1.3 1.3"/>',
+)
+
+/** 当前时刻：时钟。 */
+const ICON_NOW = svg(
+  '<circle cx="12" cy="12" r="8"/>' +
+    '<path d="M12 7.5V12l3.5 2"/>',
+)
+
+/** 计算日：日历 + 太阳（预设计算日）。 */
+const ICON_DATE = svg(
+  '<rect x="4" y="5" width="16" height="16" rx="1"/>' +
+    '<path d="M4 10h16M8 3v4M16 3v4"/>' +
+    '<circle cx="12" cy="15.5" r="2.2"/>' +
+    '<path d="M12 11.6v1M12 18.4v1M8.1 15.5h1M14.9 15.5h1"/>',
+)
+
+/** 阴影：太阳 + 建筑体块 + 地面投射的阴影。 */
+const ICON_SHADOW = svg(
+  '<path d="M3 20h18"/>' +
+    '<path d="M7 20V7h7v13z"/>' +
+    '<path d="M14 20l7-4v4z"/>' +
+    '<path d="M16 20l4-2.3"/>' +
+    '<circle cx="4.5" cy="4.5" r="1.7"/>' +
+    '<path d="M4.5 1.3v1M1.5 4.5h1M2.4 2.4l.7.7M6.6 2.4l-.7.7"/>',
+)
+
 /** 插件 id（与 profile 清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-sunlight'
 
@@ -231,6 +273,7 @@ const plugin = {
         groupLabel: SUNLIGHT_GROUPS.time.label,
         title: () => t('sunlight.command.toggle'),
         hint: t('sunlight.command.toggle-hint'),
+        icon: ICON_SUN_PATH,
         order: 10,
         size: 'small',
         checked: () => state.get().pathVisible,
@@ -251,6 +294,7 @@ const plugin = {
         groupLabel: SUNLIGHT_GROUPS.time.label,
         title: () => t('sunlight.command.now'),
         hint: t('sunlight.command.now-hint'),
+        icon: ICON_NOW,
         order: 20,
         size: 'small',
         enabled: () => viewportReady,
@@ -275,6 +319,7 @@ const plugin = {
           return t('sunlight.command.date', { name: preset === null ? t('sunlight.field.custom') : preset.name })
         },
         hint: t('sunlight.command.date-hint'),
+        icon: ICON_DATE,
         order: 30,
         size: 'small',
         enabled: () => viewportReady,
@@ -302,6 +347,7 @@ const plugin = {
           })
         },
         hint: t('sunlight.command.shadow-hint'),
+        icon: ICON_SHADOW,
         order: 40,
         size: 'small',
         checked: () => state.get().shadowEnabled,

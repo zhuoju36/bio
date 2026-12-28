@@ -25,6 +25,33 @@ import {
 } from './composition-dialog.js'
 import { t } from './i18n.js'
 
+/**
+ * Ribbon 图标：内联 SVG（24×24、currentColor 描边、不引外部资源）。
+ * 缺少 icon 时宿主会退化为标题首字，按钮看起来像"文字当图标"；这里按
+ * 命令语义各画一个线稿图标，且不依赖图标字体。
+ */
+const svg = (body) =>
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  body +
+  '</svg>'
+
+/** 结构体系构成图：构件组成/层级树。 */
+const ICON_COMPOSITION = svg(
+  '<rect x="8" y="3" width="8" height="5" rx="1"/>' +
+    '<rect x="3" y="16" width="7" height="5" rx="1"/>' +
+    '<rect x="14" y="16" width="7" height="5" rx="1"/>' +
+    '<path d="M12 8v4M6.5 12h11M6.5 12v4M17.5 12v4"/>',
+)
+
+/** 结构三视图：正视图/侧视图/俯视图 + 对正投影线。 */
+const ICON_THREE_VIEW = svg(
+  '<rect x="3" y="4" width="8" height="6"/>' +
+    '<rect x="14" y="4" width="6" height="6"/>' +
+    '<rect x="3" y="15" width="8" height="6"/>' +
+    '<path d="M11 7h3M7 10v5" stroke-dasharray="2 2"/>',
+)
+
 /** 插件 id（与 profile 清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-struct-drawings'
 
@@ -78,6 +105,7 @@ export function createDrawingsCommands(api) {
       groupLabel: DRAWINGS_GROUPS.composition.label,
       title: () => t('drawings.command.title'),
       hint: t('drawings.command.hint'),
+      icon: ICON_COMPOSITION,
       order: 10,
       size: 'small',
       run: () => openSystemCompositionDialog(api),
@@ -89,6 +117,7 @@ export function createDrawingsCommands(api) {
       groupLabel: DRAWINGS_GROUPS.threeView.label,
       title: () => t('drawings.command.threeView.title'),
       hint: t('drawings.command.threeView.hint'),
+      icon: ICON_THREE_VIEW,
       order: 20,
       size: 'small',
       run: () => openThreeViewDialog(api),
