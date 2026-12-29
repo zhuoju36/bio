@@ -6,7 +6,7 @@
  *
  * 自起演示服务（端口 5436，隔离 /tmp/p296-*，BIO_PROFILE=struct，真 femrs wasm）：
  *
- *  ① M0：独立 Ribbon「钢结构」、7 条命令（P333 移除范围与限制）、独立客户端模块可加载；
+ *  ① M0：独立 Ribbon「钢结构」、8 条命令（P333 移除范围与限制；新增选择组合验算）、独立客户端模块可加载；
  *  ② M1：首选项/设计组/构件覆盖项 UI 与 API 保存、重开、继承表、恢复；
  *  ③ M2/M3：打开 `steel-frame` 夹具 → 求解 → 运行验算；站/组合/截面分类/
  *     GB 50017 判据（7.3.1、8.2.5-2、8.1.1-1）与 D/C；
@@ -215,12 +215,13 @@ try {
   const commandIds = await page
     .locator('.bio-shell-ribbon-button[data-command^="steel."]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
-  expect(commandIds.length === 7, 'M0 独立页签 7 条命令（P334 移除「范围与限制」）', commandIds.join(','))
+  expect(commandIds.length === 8, 'M0 独立页签 8 条命令（P334 移除「范围与限制」；新增选择组合验算）', commandIds.join(','))
   for (const id of [
     'steel.preferences',
     'steel.groups',
     'steel.overrides',
     'steel.run',
+    'steel.run-combinations',
     'steel.results',
     'steel.cloud',
     'steel.export',

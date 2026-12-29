@@ -24,6 +24,7 @@ test('服务面：首选项保存/重开（同一个 dataDir 新建服务仍能�
     const analysis = fakeAnalysis()
     const service = new SteelDesignService({ analysis, dataDir: dir })
     assert.equal(service.snapshot().preferences.defaultKx, 1)
+    assert.deepEqual(service.snapshot().combinations, ['C1', 'C2'])
     service.updatePreferences({ defaultKx: 1.25, dcLimit: 0.9, highRise: true })
     const reopened = new SteelDesignService({ analysis, dataDir: dir })
     const snapshot = reopened.snapshot()

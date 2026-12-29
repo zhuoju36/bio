@@ -211,6 +211,7 @@ export class SteelDesignService {
       groups: state.groups,
       memberOverrides: state.memberOverrides,
       members: memberSummaries(document, state),
+      combinations: (document.loadCombinations ?? []).map((combination) => combination.name),
       analysisReady: analysis !== undefined,
       result,
       resultStale: cached !== undefined && !valid,

@@ -11,6 +11,23 @@ import { ALUMINUM_HELP } from './help.js'
 import { formRow, numberInput, selectInput, suggestLabelWidth, textInput } from './form-kit.js'
 import { addButton, el, errorBox, openDialog, useDialogError } from './ui.js'
 import { forceUnit, formatNumber, lengthUnit } from '../bio-plugin-struct/units.js'
+import { openCombinationPicker } from '../bio-plugin-struct/run-combinations-dialog.js'
+
+/** 选择本次要验算的组合；确认返回组合名数组，取消返回 undefined。 */
+export function openRunCombinationsDialog(api, options = {}) {
+  return openCombinationPicker({
+    api,
+    combinations: options.combinations,
+    prefix: 'bio-aluminum',
+    id: 'bio-aluminum.run-combinations',
+    title: '选择验算组合',
+    el,
+    openDialog,
+    addButton,
+    useDialogError,
+    errorBox,
+  })
+}
 
 /* ───────────────────────────── 首选项 ───────────────────────────── */
 

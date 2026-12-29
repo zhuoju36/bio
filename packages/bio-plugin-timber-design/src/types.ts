@@ -482,6 +482,8 @@ export interface TimberStateSnapshot {
   readonly memberOverrides: MemberOverrides
   /** 构件清单（id/名称/类型/文档截面），给设计组选择用。 */
   readonly members: readonly TimberMemberSummary[]
+  /** 当前文档的组合名（按文档顺序），给「选择组合验算」对话框用。 */
+  readonly combinations: readonly string[]
   /** 当前是否有未过期的结构求解结果。 */
   readonly analysisReady: boolean
   readonly result: TimberDesignResult | null

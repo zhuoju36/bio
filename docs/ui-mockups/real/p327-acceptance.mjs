@@ -206,12 +206,13 @@ try {
   const commandIds = await page
     .locator('.bio-shell-ribbon-button[data-command^="concrete."]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
-  expect(commandIds.length === 7, 'M0 构件设计页签 7 条命令（P334 移除「范围与限制」）', commandIds.join(','))
+  expect(commandIds.length === 8, 'M0 构件设计页签 8 条命令（P334 移除「范围与限制」；新增选择组合验算）', commandIds.join(','))
   for (const id of [
     'concrete.preferences',
     'concrete.groups',
     'concrete.overrides',
     'concrete.run',
+    'concrete.run-combinations',
     'concrete.results',
     'concrete.cloud',
     'concrete.export',

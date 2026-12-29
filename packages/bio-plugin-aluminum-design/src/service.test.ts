@@ -29,6 +29,7 @@ test('服务状态：默认首选项、构件清单、分析就绪、无结果',
   assert.equal(state.preferences.defaultBeta1, 1)
   assert.equal(state.preferences.defaultLx, null)
   assert.equal(state.members.length, 2)
+  assert.deepEqual(state.combinations, ['C1', 'C2'])
   assert.equal(state.analysisReady, true)
   assert.equal(state.result, null)
   assert.equal(state.resultStale, false)

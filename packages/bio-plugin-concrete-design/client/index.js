@@ -7,6 +7,7 @@
  * | `concrete.groups` | 设计组（组名 + 构件集合） |
  * | `concrete.overrides` | 构件覆盖项（三层继承表 + 恢复） |
  * | `concrete.run` | **运行验算**（只由用户点击；进度对话框 + 完成后自动 D/C 云图） |
+ * | `concrete.run-combinations` | **选择组合验算**（只由用户点击；先选组合，再按所选组合运行） |
  * | `concrete.results` | 打开结果对话框（默认控制项；点「查询」才取数） |
  * | `concrete.cloud` | 三维视口 D/C 云图（P331；无 provider/旧宿主给回退提示） |
  * | `concrete.export` | 导出 CSV / Markdown / HTML |
@@ -31,7 +32,13 @@ import {
   createDesignStateCache,
   runDisabledReasonOf,
 } from './command-state.js'
-import { openExportDialog, openGroupsDialog, openMemberPickerDialog, openPreferencesDialog } from './dialogs.js'
+import {
+  openExportDialog,
+  openGroupsDialog,
+  openMemberPickerDialog,
+  openPreferencesDialog,
+  openRunCombinationsDialog,
+} from './dialogs.js'
 import { openConcreteResultsDialog, runConcreteDesign } from './panel.js'
 import { CONCRETE_DC_PROVIDER_ID, registerConcreteDcProvider } from './result-color.js'
 import { ensureStyles } from './ui.js'
@@ -51,6 +58,9 @@ const ICON_OVERRIDE =
 const ICON_RUN =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M7 4l12 8-12 8z"/></svg>'
+const ICON_COMBINATIONS =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M8 6h12M8 12h12M8 18h12"/><path d="M3 6h1M3 12h1M3 18h1"/></svg>'
 const ICON_RESULT =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M4 20V4M4 20h16"/><path d="M7 16v-4M11 16V8M15 16v-6M19 16v-2"/></svg>'
@@ -175,11 +185,45 @@ export default {
       },
     })
     command({
+      id: 'concrete.run-combinations',
+      title: '选择组合验算…',
+      group: 'member-concrete',
+      groupLabel: '混凝土',
+      order: 24,
+      size: 'small',
+      icon: ICON_COMBINATIONS,
+      hint: '选择本次要验算的组合（可多选）；未选组合不参与结果与 D/C 汇总',
+      enabled: () => runDisabledReasonOf(designState.get()) === null,
+      disabledReason: () => runDisabledReasonOf(designState.get()) ?? '',
+      run: async () => {
+        try {
+          const state = await concreteApi.state()
+          const combinations = Array.isArray(state.combinations) ? state.combinations : []
+          if (combinations.length === 0) {
+            api.notify?.('当前文档没有荷载组合，无法选择验算组合。', 'info')
+            return
+          }
+          const selected = await openRunCombinationsDialog(api, { combinations })
+          if (selected === undefined) return
+          await runConcreteDesign(api, {
+            memberCount: Array.isArray(state.members) ? state.members.length : null,
+            combinationNames: selected,
+          })
+          void designState.refresh()
+        } catch (error) {
+          api.notify?.(
+            `选择验算组合失败：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    })
+    command({
       id: 'concrete.results',
       title: '结果',
       group: 'member-concrete',
       groupLabel: '混凝土',
-      order: 24,
+      order: 25,
       size: 'small',
       icon: ICON_RESULT,
       hint: '控制项/结果表/D-C 统计/体系限制；打开不取数，点「查询」后才加载',
@@ -189,7 +233,7 @@ export default {
       id: 'concrete.cloud',
       title: 'D/C 云图',
       group: 'member-concrete',
-      order: 25,
+      order: 26,
       size: 'small',
       icon: ICON_CLOUD,
       // P331：没有未过期的验算结果时禁用（"请先运行验算" / "结果已过期"）。
@@ -211,7 +255,7 @@ export default {
       id: 'concrete.export',
       title: '导出报告',
       group: 'member-concrete',
-      order: 26,
+      order: 27,
       size: 'small',
       icon: ICON_EXPORT,
       hint: 'CSV / Markdown / HTML（含依据、限制、逐站结果）',

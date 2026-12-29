@@ -175,7 +175,7 @@ const PROFILES = [
     section: 'H 400×300×10.0×16.0',
     combo2: '风组合',
     systemText: '层间位移',
-    commands: 7,
+    commands: 8,
   },
   {
     key: 'concrete',
@@ -206,7 +206,7 @@ const PROFILES = [
     section: '矩形 300×600',
     combo2: '地震组合',
     systemText: '二阶效应',
-    commands: 7,
+    commands: 8,
   },
 ]
 

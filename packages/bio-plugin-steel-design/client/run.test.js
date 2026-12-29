@@ -166,6 +166,37 @@ test('B-13 audit: 旧宿主 api.confirm(message) 兜底仍可确认全量重试'
   }
 })
 
+test('runSteelDesign：memberIds 与 combinationNames 原样交给 /api/steel/run', async () => {
+  const globals = withBrowserGlobals()
+  const calls = []
+  try {
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({
+        url: String(url),
+        body: typeof init.body === 'string' ? JSON.parse(init.body) : null,
+      })
+      return jsonResponse(200, {
+        ok: true,
+        summary: SUMMARY,
+        result: { summary: SUMMARY },
+        state: {},
+      })
+    }
+    const api = { notify() {} }
+    const outcome = await runSteelDesign(api, {
+      progress: false,
+      memberIds: [1],
+      memberCount: 1,
+      combinationNames: ['C1', 'C2'],
+    })
+    assert.equal(outcome.ok, true)
+    assert.deepEqual(calls[0].body.memberIds, [1])
+    assert.deepEqual(calls[0].body.combinationNames, ['C1', 'C2'])
+  } finally {
+    globals.restore()
+  }
+})
+
 test('ADR-0079 A-27：存在失败构件时 notify 使用 warn 级别（不静默降成 info）', async () => {
   const globals = withBrowserGlobals()
   const notifications = []

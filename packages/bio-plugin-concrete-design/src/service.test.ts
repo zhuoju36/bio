@@ -36,6 +36,7 @@ test('service：snapshot 返回构件清单 + 默认首选项 + 无结果', () =
     const snapshot = service.snapshot()
     assert.equal(snapshot.documentGuid, 'test-concrete-doc')
     assert.equal(snapshot.members.length, 2)
+    assert.deepEqual(snapshot.combinations, ['C1', 'C2'])
     assert.equal(snapshot.preferences.concreteGrade, 'C30')
     assert.equal(snapshot.analysisReady, true)
     assert.equal(snapshot.result, null)

@@ -24,6 +24,7 @@ test('服务：快照 → 运行验算 → 结果缓存 → 参数修改使结�
   assert.equal(before.preferences.serviceCondition, 'indoor')
   assert.equal(before.preferences.workingLife, '50')
   assert.equal(before.members.length, 2)
+  assert.deepEqual(before.combinations, ['C1', 'C2'])
 
   const result = service.run()
   assert.equal(result.members.length, 2)
