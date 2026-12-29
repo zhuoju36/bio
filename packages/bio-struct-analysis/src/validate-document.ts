@@ -1864,8 +1864,9 @@ function checkStrainLoad(
         `${owner} 的${memberLabel}应变荷载给了标量 eps0，只能施加在框架构件（frame）上，` +
           `该构件是 ${formatScalar(member.kind)}：内核 setElementInitialStrain 只对 ` +
           'Frame2D / Frame3D / Truss / Cable 实现；壳 / 板 / 膜的初始应变要用三分量 ' +
-          'eps（setElementInitialStrain2D）。请改选一根梁 / 柱 / 索，或改用 eps。',
-        'error',
+          'eps（setElementInitialStrain2D）。请改选一根梁 / 柱 / 索，或改用 eps；' +
+          '派生时会自动忽略这条不适用的荷载并给出警告。',
+        'warning',
         subject,
       )
     }
@@ -1910,34 +1911,36 @@ function checkSurfaceStrainTarget(
       'strain-surface-kind-invalid',
       `${owner} 的${memberLabel}应变荷载给了 eps（面内三分量），只能施加在面构件（surface）上，` +
         `该构件是 ${formatScalar(member?.kind)}：面内初始应变作用在壳 / 膜的膜自由度上，` +
-        '梁 / 柱 / 体块没有这种状态量。请改选一块壳 / 板 / 膜，或对梁 / 柱改用 eps0。',
-      'error',
+        '梁 / 柱 / 体块没有这种状态量。请改选一块壳 / 板 / 膜，或对梁 / 柱改用 eps0；' +
+        '派生时会自动忽略这条不适用的荷载并给出警告。',
+      'warning',
       subject,
     )
     return
   }
   const behavior = surfaceBehaviorOf(member)
   if (behavior === 'plate') {
-    add(
-      'strain-surface-plate-unsupported',
-      `${owner} 的${memberLabel}应变荷载的目标是纯弯板（surface.behavior = plate，` +
-        '派生为 plate4 / plate3）：纯弯板**没有膜自由度**，内核 setElementInitialStrain2D ' +
-        '对它显式拒绝。请把该面的刚度行为改成 shell（壳）或 membrane（纯膜），' +
-        '或对别的构件施加应变。',
-      'error',
-      subject,
-    )
+      add(
+        'strain-surface-plate-unsupported',
+        `${owner} 的${memberLabel}应变荷载的目标是纯弯板（surface.behavior = plate，` +
+          '派生为 plate4 / plate3）：纯弯板**没有膜自由度**，内核 setElementInitialStrain2D ' +
+          '对它显式拒绝。请把该面的刚度行为改成 shell（壳）或 membrane（纯膜），' +
+          '或对别的构件施加应变；派生时会自动忽略这条不适用的荷载并给出警告。',
+        'warning',
+        subject,
+      )
     return
   }
   if (behavior === 'none') {
-    add(
-      'strain-surface-none-unsupported',
-      `${owner} 的${memberLabel}应变荷载的目标是只导荷面（surface.behavior = none）：` +
-        '它不派生任何单元，面内初始应变没有承载它的单元。' +
-        '请把该面改成 shell / membrane，或从该工况删除这条应变。',
-      'error',
-      subject,
-    )
+      add(
+        'strain-surface-none-unsupported',
+        `${owner} 的${memberLabel}应变荷载的目标是只导荷面（surface.behavior = none）：` +
+          '它不派生任何单元，面内初始应变没有承载它的单元。' +
+          '请把该面改成 shell / membrane，或从该工况删除这条应变；' +
+          '派生时会自动忽略这条不适用的荷载并给出警告。',
+        'warning',
+        subject,
+      )
   }
 }
 
@@ -2288,8 +2291,9 @@ function checkTemperatureLoad(
         '体块（solid）只支持**均匀升温**——实体温度是 `ε0 = α·Δt·[1,1,1,0,0,0]`，' +
         '没有"沿截面高度"的梯度定义（内核明确拒绝非零梯度）。' +
         '请把 dtGradient 改成 0（或缺省），只保留 dtUniform；' +
-        '需要沿厚度的温度梯度请改用壳 / 板单元。',
-      'error',
+        '需要沿厚度的温度梯度请改用壳 / 板单元；' +
+        '派生时会自动忽略这条不适用的温度荷载并给出警告。',
+      'warning',
       subject,
     )
   }

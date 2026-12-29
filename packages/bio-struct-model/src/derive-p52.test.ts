@@ -256,7 +256,7 @@ test('P5.2 派生：实体端显式绑转动 → warning（不传弯矩），默
 
 /* ─────────────── 实体温度 ─────────────── */
 
-test('P5.2 派生：实体温度只均匀升温；hex8-tl 显式拒绝', () => {
+test('P5.2 派生：实体温度只均匀升温；hex8-tl 自动忽略并警告', () => {
   const derived = deriveAnalysisModel(
     model({
       patterns: [patternWith({ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 })],
@@ -285,5 +285,11 @@ test('P5.2 派生：实体温度只均匀升温；hex8-tl 显式拒绝', () => {
       },
     ] as never,
   })
-  assert.throws(() => deriveAnalysisModel(nonlinear), /solid-temperature-unsupported/)
+  const nonlinearResult = deriveAnalysisModel(nonlinear)
+  const warning = nonlinearResult.warnings.find(
+    (candidate) => candidate.code === 'temperature-load-auto-ignored',
+  )
+  assert.ok(warning !== undefined)
+  assert.match(warning.message, /hex8-tl/)
+  assert.equal(nonlinearResult.model.cases?.[0]?.temperatureLoads?.length ?? 0, 0)
 })

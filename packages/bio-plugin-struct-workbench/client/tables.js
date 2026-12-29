@@ -52,7 +52,7 @@
  * | 标签 | 数据来源 | 读不到时的口径 |
  * |---|---|---|
  * | 结果表 | 结果 `cases`（位移/反力）+ `localEndForces`（最大弯矩） | 显示"尚未求解"，不给 0 |
- * | 校验问题 | 数据源 `documentIssues`（`/api/struct/state` 的 issues） | `—`/"无法读取"，不当作"没有问题" |
+ * | 校验问题 | 数据源 `documentIssues` + 派生自动忽略荷载的 `warnings` | `—`/"无法读取"，不当作"没有问题" |
  * | 消息 | `store.events`（SSE 的 `struct/*` 事件，最近 50 条） | 空态提示订阅路径 |
  *
  * `localEndForces` 是**逐单元**的表，单元 id 不是构件 id。结果表的最大弯矩只做
@@ -65,6 +65,10 @@
  */
 
 import { t } from './i18n.js'
+import {
+  AUTO_IGNORED_LOAD_WARNING_CODES,
+  checkIssueList,
+} from './ignored-load-warnings.js'
 
 import { createLazyArray } from './lazy-array.js'
 import { createPanel } from './panel.js'
@@ -802,6 +806,9 @@ export function issueTarget(issue) {
   const code = typeof issue?.code === 'string' ? issue.code : ''
   const subject = finiteNumber(issue?.subject)
   if (subject === undefined) return undefined
+  // 自动忽略的派生 warning 没有 subject 以外的文档锚点，但 member 已被映射到
+  // subject；点击后跳到该构件。其它未知 / 畸形 code 仍不猜。
+  if (AUTO_IGNORED_LOAD_WARNING_CODES.includes(code)) return { kind: 'member', id: subject }
   for (const [prefix, kind] of ISSUE_OWNER_PREFIXES) {
     if (code.startsWith(prefix)) return { kind, id: subject }
   }
@@ -825,7 +832,7 @@ export function buildIssueTable(view, range) {
     })
   }
 
-  const issues = view?.documentIssues
+  const issues = checkIssueList(view)
   if (issues === undefined) {
     return emptyTableModel(columns, {
       title: t('workbench.cannot-read-check-issues'),
@@ -1748,7 +1755,7 @@ function countIssues(issues) {
 function tablesDockBadge(spec, store, unread) {
   const state = store?.state
   if (spec.id === 'issues') {
-    const issues = state?.documentIssues
+    const issues = checkIssueList(state)
     if (!Array.isArray(issues) || issues.length === 0) return { kind: 'idle' }
     const { errors, warnings } = countIssues(issues)
     // error 用 error 徽标；只有 warning 时用 unread 的绿色计数（不污染状态栏

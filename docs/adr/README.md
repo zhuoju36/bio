@@ -97,3 +97,4 @@
 | [0086](0086-struct-material-takeoff.md) | 结构材料统计（材料表）：从项目文档只读派生体积/质量，默认内置插件，Ribbon 材料统计、HTTP/CSV 与 AI 工具；首版不含钢筋配料、模板与造价 | 已实施 | 2026-12-28 |
 | [0087](0087-ignored-temperature-strain-loads.md) | 显式忽略不适用的温度 / 应变荷载（`ignored`）与设计验算门禁：派生跳过、文档校验 warning、构件设计页签禁用；修正三角面温度 UI 误拦截 | 已实施 | 2026-12-29 |
 | [0088](0088-split-load-ribbon-entries-by-target.md) | 荷载页按目标对象拆分施加入口：框架 / 面 / 体块温度、面温度 / 面应变、合并的面导荷载；不改文档 kind / transfer 字段 | 已实施 | 2026-12-29 |
+| [0089](0089-auto-ignore-incompatible-temperature-strain-loads.md) | 派生自动忽略目标能力不匹配的温度 / 应变荷载：能力问题 warning、数据错误仍硬失败、不写 `ignored`、设计页签继续禁用 | 已实施 | 2026-12-29 |

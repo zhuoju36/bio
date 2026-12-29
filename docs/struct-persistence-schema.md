@@ -195,6 +195,9 @@
     `strain`、`displacement`；不同 `kind` 有不同字段，锚点分别引用 joint 或 member。
   - `temperature` / `strain` 可选 `ignored: true`（缺省 = false）：显式忽略该条荷载，
     不参与工况派生，文档校验给 warning；存在忽略荷载时设计页签禁用（[ADR-0087](adr/0087-ignored-temperature-strain-loads.md)）。
+  - 目标能力不匹配（只导荷面无温度 / 面应变、共旋壳 / 板膜、纯板均匀升温等）在派生期
+    自动跳过并产生 `temperature-load-auto-ignored` / `strain-load-auto-ignored` warning；
+    **不写 `ignored`、不改变文件格式**（[ADR-0089](adr/0089-auto-ignore-incompatible-temperature-strain-loads.md)）。
   - `prestress` / `moving` 目前只有声明、没有求解机制：校验器会在需要分析时显式拒绝。
 - `LoadCase`：`name`、`type`、`loads?`（`{ pattern, factor }[]`）、`continuesFrom?`、
   `spec`（按 `type` 判别的专属参数）。

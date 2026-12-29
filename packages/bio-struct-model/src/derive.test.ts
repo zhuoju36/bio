@@ -1015,6 +1015,133 @@ test('load-only：不派生单元（不进 elements / memberToElements），但�
   assert.equal(result.model.dofs, 6)
 })
 
+test('派生：load-only 虚面上的温度 / 应变荷载自动忽略并逐条警告，合法目标仍生效', () => {
+  const temperature = deriveAnalysisModel(
+    virtualSlabModel({
+      patterns: [
+        {
+          id: 10,
+          name: '全模型温度',
+          kind: 'temperature',
+          loads: [
+            { kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 },
+            { kind: 'temperature', member: 2, dtUniform: 20, alpha: 1.2e-5 },
+          ],
+        },
+      ],
+      loadCases: [
+        {
+          name: '温度',
+          type: 'linear-static',
+          loads: [{ pattern: '全模型温度', factor: 1 }],
+          spec: { type: 'linear-static' },
+        },
+      ],
+    }),
+  )
+  const temperatureWarning = temperature.warnings.find(
+    (warning) => warning.code === 'temperature-load-auto-ignored',
+  )
+  assert.ok(temperatureWarning !== undefined)
+  assert.match(temperatureWarning.message, /样式 全模型温度（id 10）/)
+  assert.match(temperatureWarning.message, /loads\[0\]/)
+  assert.match(temperatureWarning.message, /构件 1/)
+  assert.match(temperatureWarning.message, /只导荷面/)
+  assert.equal(temperature.model.cases?.[0]?.temperatureLoads?.length, 1)
+  assert.equal(
+    temperature.model.cases?.[0]?.temperatureLoads?.[0]?.element,
+    temperature.memberToElements.get(2)?.[0],
+    '同一份样式里合法的框架温度荷载仍应生效',
+  )
+
+  const strain = deriveAnalysisModel(
+    virtualSlabModel({
+      patterns: [
+        {
+          id: 11,
+          name: '全模型应变',
+          kind: 'temperature',
+          loads: [{ kind: 'strain', member: 1, eps0: -1e-4 }],
+        },
+      ],
+      loadCases: [
+        {
+          name: '应变',
+          type: 'linear-static',
+          loads: [{ pattern: '全模型应变', factor: 1 }],
+          spec: { type: 'linear-static' },
+        },
+      ],
+    }),
+  )
+  const strainWarning = strain.warnings.find(
+    (warning) => warning.code === 'strain-load-auto-ignored',
+  )
+  assert.ok(strainWarning !== undefined)
+  assert.match(strainWarning.message, /只导荷面/)
+  assert.equal(strain.model.cases?.[0]?.initialStrainLoads?.length ?? 0, 0)
+})
+
+test('派生：自动忽略不掩盖数据错误（非法温差 / eps 仍硬失败）', () => {
+  const loadCase = (patternName: string) => ({
+    name: '加载',
+    type: 'linear-static' as const,
+    loads: [{ pattern: patternName, factor: 1 }],
+    spec: { type: 'linear-static' as const },
+  })
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        virtualSlabModel({
+          patterns: [
+            {
+              id: 20,
+              name: '非法温度',
+              kind: 'temperature',
+              loads: [{ kind: 'temperature', member: 1, dtUniform: Number.NaN, alpha: 1.2e-5 }],
+            },
+          ],
+          loadCases: [loadCase('非法温度')],
+        }),
+      ),
+    /temperature-dt-invalid/,
+  )
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        virtualSlabModel({
+          patterns: [
+            {
+              id: 21,
+              name: '非法应变',
+              kind: 'temperature',
+              loads: [{ kind: 'strain', member: 1, eps0: Number.NaN }],
+            },
+          ],
+          loadCases: [loadCase('非法应变')],
+        }),
+      ),
+    /strain-eps0-invalid/,
+  )
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        virtualSlabModel({
+          patterns: [
+            {
+              id: 22,
+              name: '非法面应变',
+              kind: 'temperature',
+              loads: [{ kind: 'strain', member: 1, eps: [Number.NaN, 0, 0] }],
+            },
+          ],
+          loadCases: [loadCase('非法面应变')],
+        }),
+      ),
+    /strain-eps-invalid/,
+  )
+})
+
 test('load-only：只被虚面用到的孤立结点被剔除（不带进刚度矩阵）', () => {
   // 只有一根下边梁：其余三个角点没有构件使用。虚面本身不派生单元，所以它们
   // 若保留就是零刚度孤立结点，femrs 会得到奇异矩阵。
@@ -4945,7 +5072,7 @@ test('派生：linear 下板墙仍是线性壳、两种分析类型都不再产�
   )
 })
 
-test('派生：nonlinear-static 下板/墙带温度荷载 → 显式失败，文案点名"共旋壳不支持温度"', () => {
+test('派生：nonlinear-static 下板/墙带温度荷载 → 自动忽略并警告，模型仍派生', () => {
   const document = withCaseAnalysis(
     slabModel({
     analysisConfig: {
@@ -4963,11 +5090,14 @@ test('派生：nonlinear-static 下板/墙带温度荷载 → 显式失败，文
     loadCases: [{ name: '温度', type: 'linear-static', loads: [{ pattern: '整体升温', factor: 1  }], spec: { type: 'linear-static' } }],
     }),
   )
-  assert.throws(
-    () => deriveAnalysisModel(document),
-    /temperature-shell-corotational-unsupported/,
+  const result = deriveAnalysisModel(document)
+  const warning = result.warnings.find(
+    (candidate) => candidate.code === 'temperature-load-auto-ignored',
   )
-  assert.throws(() => deriveAnalysisModel(document), /共旋壳不支持温度荷载/)
+  assert.ok(warning !== undefined, '应产生自动忽略警告')
+  assert.match(warning.message, /共旋壳/)
+  assert.equal(result.model.elements[0]?.type, 'shell4-corotational')
+  assert.equal(result.model.cases?.[0]?.temperatureLoads?.length ?? 0, 0)
 })
 
 test('派生：linear 下同一块板带温度荷载 → 正常派生到线性 shell4', () => {
@@ -5064,15 +5194,18 @@ test('派生：温度与应变并存 → 两个字段各自保留，互不覆盖
   assert.deepEqual(loadCase?.initialStrainLoads, [{ element: 3, eps0: -5e-4 }])
 })
 
-test('派生：nonlinear-static 下梁柱是共旋单元 → 应变显式失败，不静默忽略', () => {
+test('派生：nonlinear-static 下梁柱是共旋单元 → 应变自动忽略并警告', () => {
   const doc = strainDocument([{ kind: 'strain', member: 3, eps0: -5e-4 }], {
     analysis: 'nonlinear-static',
   })
-  assert.throws(() => deriveAnalysisModel(doc), /strain-element-unsupported/)
-  assert.throws(() => deriveAnalysisModel(doc), /setElementInitialStrain/)
+  const result = deriveAnalysisModel(doc)
+  const warning = result.warnings.find((candidate) => candidate.code === 'strain-load-auto-ignored')
+  assert.ok(warning !== undefined)
+  assert.match(warning.message, /没有杆系初始应变入口/)
+  assert.equal(result.model.cases?.[0]?.initialStrainLoads?.length ?? 0, 0)
 })
 
-test('派生：非 frame 构件带应变 → 显式拒绝（strain-element-unsupported）', () => {
+test('派生：非 frame 构件带应变 → 自动忽略并警告（strain-load-auto-ignored）', () => {
   const base = fullDocumentWithPatternKind('temperature')
   const surfaceDoc: TestDocument = {
     ...base,
@@ -5104,7 +5237,11 @@ test('派生：非 frame 构件带应变 → 显式拒绝（strain-element-unsup
       },
     ],
   }
-  assert.throws(() => deriveAnalysisModel(surfaceDoc), /strain-element-unsupported/)
+  const result = deriveAnalysisModel(surfaceDoc)
+  const warning = result.warnings.find((candidate) => candidate.code === 'strain-load-auto-ignored')
+  assert.ok(warning !== undefined)
+  assert.match(warning.message, /shell4/)
+  assert.equal(result.model.cases?.[0]?.initialStrainLoads?.length ?? 0, 0)
 })
 
 /* ────────────── 变截面总段数上限：派生层独立再校验 ────────────── */

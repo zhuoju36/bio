@@ -336,30 +336,37 @@ test('派生：三角膜的面内牵引只写分量 0/1；法向压力显式失�
 
 /* ───────────────────────── 温度 ───────────────────────── */
 
-test('派生：三角板只接受温度梯度、三角膜只接受均匀升温', () => {
+test('派生：三角板只接受温度梯度、三角膜只接受均匀升温；不支持的分量自动忽略并警告', () => {
   const plate = deriveAnalysisModel(
     triangleModel('plate', TRIANGLE, temperatureCase({ dtUniform: 0, dtGradient: 20 })),
   )
   assert.equal(plate.model.cases?.[0]?.temperatureLoads?.[0]?.dtGradient, 20)
-  assert.throws(
-    () => deriveAnalysisModel(triangleModel('plate', TRIANGLE, temperatureCase({ dtUniform: 10 }))),
-    /temperature-plate-uniform-unsupported/,
+  const plateUniform = deriveAnalysisModel(
+    triangleModel('plate', TRIANGLE, temperatureCase({ dtUniform: 10 })),
   )
+  const plateWarning = plateUniform.warnings.find(
+    (candidate) => candidate.code === 'temperature-load-auto-ignored',
+  )
+  assert.ok(plateWarning !== undefined)
+  assert.match(plateWarning.message, /纯弯板/)
+  assert.equal(plateUniform.model.cases?.[0]?.temperatureLoads?.length ?? 0, 0)
 
   const membrane = deriveAnalysisModel(
     triangleModel('membrane', TRIANGLE, temperatureCase({ dtUniform: 10 })),
   )
   assert.equal(membrane.model.cases?.[0]?.temperatureLoads?.[0]?.dtUniform, 10)
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        triangleModel('membrane', TRIANGLE, temperatureCase({ dtUniform: 0, dtGradient: 20 })),
-      ),
-    /temperature-membrane-gradient-unsupported/,
+  const membraneGradient = deriveAnalysisModel(
+    triangleModel('membrane', TRIANGLE, temperatureCase({ dtUniform: 0, dtGradient: 20 })),
   )
+  const membraneWarning = membraneGradient.warnings.find(
+    (candidate) => candidate.code === 'temperature-load-auto-ignored',
+  )
+  assert.ok(membraneWarning !== undefined)
+  assert.match(membraneWarning.message, /纯膜/)
+  assert.equal(membraneGradient.model.cases?.[0]?.temperatureLoads?.length ?? 0, 0)
 })
 
-test('派生：共旋三角板 / 膜任何温度都显式拒绝（点名"共旋版温度未实现"）', () => {
+test('派生：共旋三角板 / 膜任何温度自动忽略并警告（共旋版温度未实现）', () => {
   const temperatureLoad = (load: { readonly dtUniform: number; readonly dtGradient?: number }): Load => ({
     kind: 'temperature',
     member: 1,
@@ -368,33 +375,34 @@ test('派生：共旋三角板 / 膜任何温度都显式拒绝（点名"共旋�
   })
   for (const behavior of ['plate', 'membrane'] as const) {
     for (const load of [{ dtUniform: 10 }, { dtUniform: 0, dtGradient: 20 }]) {
-      assert.throws(
-        () =>
-          deriveAnalysisModel(
-            triangleModel(behavior, TRIANGLE, {
-              patterns: [
-                { id: 10, name: '非线性样式', kind: 'dead', loads: [] },
-                { id: 11, name: '温度样式', kind: 'dead', loads: [temperatureLoad(load)] },
-              ],
-              loadCases: [
-                {
-                  name: '非线性',
-                  type: 'nonlinear-static',
-                  loads: [{ pattern: '非线性样式' }, { pattern: '温度样式' }],
-                  spec: {
-                    type: 'nonlinear-static',
-                    numSteps: 10,
-                    tolerance: 1e-6,
-                    maxIterations: 10,
-                    loadApplication: 'full',
-                  },
-                },
-              ],
-            }),
-          ),
-        /temperature-plate-membrane-corotational-unsupported[\s\S]*共旋版温度未实现/,
-        `${behavior} + 共旋 + 温度必须 fail-closed`,
+      const result = deriveAnalysisModel(
+        triangleModel(behavior, TRIANGLE, {
+          patterns: [
+            { id: 10, name: '非线性样式', kind: 'dead', loads: [] },
+            { id: 11, name: '温度样式', kind: 'dead', loads: [temperatureLoad(load)] },
+          ],
+          loadCases: [
+            {
+              name: '非线性',
+              type: 'nonlinear-static',
+              loads: [{ pattern: '非线性样式' }, { pattern: '温度样式' }],
+              spec: {
+                type: 'nonlinear-static',
+                numSteps: 10,
+                tolerance: 1e-6,
+                maxIterations: 10,
+                loadApplication: 'full',
+              },
+            },
+          ],
+        }),
       )
+      const warning = result.warnings.find(
+        (candidate) => candidate.code === 'temperature-load-auto-ignored',
+      )
+      assert.ok(warning !== undefined, `${behavior} + 共旋 + 温度应产生自动忽略警告`)
+      assert.match(warning.message, /共旋纯板 \/ 膜/)
+      assert.equal(result.model.cases?.[0]?.temperatureLoads?.length ?? 0, 0)
     }
   }
 })

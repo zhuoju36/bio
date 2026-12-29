@@ -17,18 +17,32 @@
  * {@link viewHasResults}（`result-presence.js`）已经把 `stale` 与
  * "结果里到底有没有工况 / 组合 / 模态 / 时程"合成一个结论。再按需求加一条
  * "必须有文档"：结果页签只在有可用结果时启用（无文档也禁用），构件设计页签
- * 在有文档且没有显式忽略的温度 / 应变荷载时启用。
+ * 在有文档且没有“未参与本次派生”的温度 / 应变荷载时启用。
  *
  * ## 为什么构件设计页签会因忽略荷载而禁用
  *
  * 四个设计插件现在共用「构件设计」页签：它包含「首选项 / 设计组 / 构件覆盖项」
- * 等求解前配置，所以通常有文档即保持可点；但文档里有 `ignored: true` 的温度 /
- * 应变荷载时，求解结果必然少算了荷载，本 UI 在这一点上 fail-closed：禁用整个
- * 构件设计页签（其运行验算 / D/C 云图都在该页内），直到用户取消忽略或删除
- * 这些荷载。结果页签仍可看，忽略荷载的 warning 在「校验问题」里持续可见。
+ * 等求解前配置，所以通常有文档即保持可点；但文档里有 `ignored: true` 或
+ * 因目标能力不匹配被派生自动跳过的温度 / 应变荷载时，求解结果必然少算了
+ * 荷载，本 UI 在这一点上 fail-closed：禁用整个构件设计页签（其运行验算 /
+ * D/C 云图都在该页内），直到用户修正 / 忽略 / 删除这些荷载。结果页签仍可看，
+ * 忽略荷载的 warning 在「校验问题」里持续可见。
  */
 
 import { viewHasResults } from './result-presence.js'
+import {
+  AUTO_IGNORED_LOAD_WARNING_CODES,
+  IGNORED_LOAD_WARNING_CODES,
+  MANUAL_IGNORED_LOAD_WARNING_CODES,
+  hasIgnoredLoadWarnings,
+} from './ignored-load-warnings.js'
+
+export {
+  AUTO_IGNORED_LOAD_WARNING_CODES,
+  IGNORED_LOAD_WARNING_CODES,
+  MANUAL_IGNORED_LOAD_WARNING_CODES,
+  hasIgnoredLoadWarnings,
+}
 
 /** 平台内置「结果」页签 id（`bio-ui` 的 `PLATFORM_RIBBON_TABS`）。 */
 export const RESULT_TAB_ID = 'result'
@@ -38,29 +52,12 @@ export const MEMBER_DESIGN_TAB_ID = 'member-design'
 /** 结果类页签（顺序稳定，测试按它断言）。 */
 export const RESULT_TAB_IDS = Object.freeze([RESULT_TAB_ID, MEMBER_DESIGN_TAB_ID])
 
-/** 文档校验中代表"有显式忽略的温度 / 应变荷载"的 warning code。 */
-export const IGNORED_LOAD_WARNING_CODES = Object.freeze([
-  'temperature-load-ignored',
-  'strain-load-ignored',
-])
-
-/** 文档校验问题里是否有显式忽略的温度 / 应变荷载。 */
-export function hasIgnoredLoadWarnings(state) {
-  const issues = state !== null && typeof state === 'object' ? state.documentIssues : undefined
-  if (!Array.isArray(issues)) return false
-  return issues.some(
-    (issue) =>
-      issue !== null &&
-      typeof issue === 'object' &&
-      IGNORED_LOAD_WARNING_CODES.includes(issue.code),
-  )
-}
-
 /**
  * 快照 → 两个页签该不该启用。
  *
- * @param {{document?: unknown, run?: unknown, stale?: unknown, documentIssues?: unknown}|null|undefined} state
- *       工作台 store 快照（`documentIssues` 用于判断是否有 ignored 荷载 warning）
+ * @param {{document?: unknown, run?: unknown, stale?: unknown, documentIssues?: unknown, warnings?: unknown}|null|undefined} state
+ *       工作台 store 快照（`documentIssues` / 派生 `warnings` 用于判断是否有
+ *       显式忽略或自动忽略的荷载 warning）
  * @returns {{enabled: boolean, hasDocument: boolean, hasResults: boolean, hasIgnoredLoads: boolean}}
  */
 export function resultTabsAvailability(state) {
@@ -106,7 +103,7 @@ export function applyResultTabAvailability(ribbon, state) {
   const { enabled, hasDocument, hasIgnoredLoads } = resultTabsAvailability(state)
   const hits = {}
   hits[RESULT_TAB_ID] = ribbon.setTabEnabled(RESULT_TAB_ID, enabled) === true
-  // 有显式忽略的温度 / 应变荷载时结果必然少算：禁用整个构件设计页签。
+  // 有显式或自动忽略的温度 / 应变荷载时结果必然少算：禁用整个构件设计页签。
   // 这是 UI 层针对"设计验算"的总闸；忽略状态本身在「校验问题」里持续可读。
   hits[MEMBER_DESIGN_TAB_ID] =
     ribbon.setTabEnabled(MEMBER_DESIGN_TAB_ID, hasDocument && !hasIgnoredLoads) === true

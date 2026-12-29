@@ -4653,7 +4653,7 @@ test('应变荷载：字段合法（负值 = 预张）→ 无 strain 相关 erro
   )
 })
 
-test('应变荷载：非 frame / 非有限 / 0 → error（文档层只判字段可解释性）', () => {
+test('应变荷载：非 frame → warning（派生自动忽略）；非有限 / 0 → error', () => {
   const base = baseDocument()
   const surfaceDoc: ProjectDocument = imported({
     ...base,
@@ -4676,8 +4676,9 @@ test('应变荷载：非 frame / 非有限 / 0 → error（文档层只判字段
   const notFrame = validateProjectIssues(surfaceDoc, baseRegistries()).find(
     (issue) => issue.code === 'strain-member-not-frame',
   )
-  assert.equal(notFrame?.severity, 'error')
+  assert.equal(notFrame?.severity, 'warning')
   assert.match(notFrame?.message ?? '', /frame/)
+  assert.match(notFrame?.message ?? '', /自动忽略/)
   // 面构件上不给应变入口的原因必须落到内核能力边界（不是"暂未实现 UI"）：
   // setElementInitialStrain 只实现到 Frame2D / Frame3D / Truss / Cable。
   assert.match(notFrame?.message ?? '', /setElementInitialStrain/)
@@ -4708,18 +4709,20 @@ test('面应变荷载：壳 / 膜上的 eps 三分量合法（无量纲，壳单
   }
 })
 
-test('面应变荷载：纯弯板 / 只导荷面 / 框架目标 / 形态混用 → 各自 error', () => {
+test('面应变荷载：纯弯板 / 只导荷面 / 框架目标 → warning（自动忽略）；形态混用仍 error', () => {
   const plate = validateProjectIssues(
     docWithSurfaceLoads([{ kind: 'strain', member: 3, eps: [1e-3, 0, 0] }], 'plate'),
     baseRegistries(),
   ).find((issue) => issue.code === 'strain-surface-plate-unsupported')
-  assert.equal(plate?.severity, 'error')
+  assert.equal(plate?.severity, 'warning')
   assert.match(plate?.message ?? '', /膜自由度|纯弯板/)
+  assert.match(plate?.message ?? '', /自动忽略/)
 
   const none = validateProjectIssues(
     docWithSurfaceLoads([{ kind: 'strain', member: 3, eps: [1e-3, 0, 0] }], 'none'),
     baseRegistries(),
   ).find((issue) => issue.code === 'strain-surface-none-unsupported')
+  assert.equal(none?.severity, 'warning')
   assert.match(none?.message ?? '', /只导荷/)
 
   // eps 给在框架构件上 → 只接受 surface。
@@ -4727,6 +4730,7 @@ test('面应变荷载：纯弯板 / 只导荷面 / 框架目标 / 形态混用 �
     docWithLoads([{ kind: 'strain', member: 1, eps: [1e-3, 0, 0] }]),
     baseRegistries(),
   ).find((issue) => issue.code === 'strain-surface-kind-invalid')
+  assert.equal(frameTarget?.severity, 'warning')
   assert.match(frameTarget?.message ?? '', /surface/)
 
   // eps0 给在面上 → 只接受 frame（仍走 setElementInitialStrain 能力边界）。
@@ -4734,6 +4738,7 @@ test('面应变荷载：纯弯板 / 只导荷面 / 框架目标 / 形态混用 �
     docWithSurfaceLoads([{ kind: 'strain', member: 3, eps0: -1e-4 }], 'shell'),
     baseRegistries(),
   ).find((issue) => issue.code === 'strain-member-not-frame')
+  assert.equal(surfaceTarget?.severity, 'warning')
   assert.match(surfaceTarget?.message ?? '', /setElementInitialStrain2D/)
 
   // 两种形态同时给出 / 都没给 → 判别式缺失。
