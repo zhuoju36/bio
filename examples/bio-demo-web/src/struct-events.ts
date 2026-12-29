@@ -64,6 +64,11 @@ export interface SerializedDocumentChangedPayload {
   readonly invalidated: readonly string[]
   readonly issues: readonly DocumentIssue[]
   readonly analysisBlocked: boolean
+  /**
+   * 服务端明确判定“本次没有改 3D 几何输入”时为 `false`；缺省 = 保守按几何
+   * 可能变化处理。只透传服务端给的布尔值，不在传输层改口径。
+   */
+  readonly geometryChanged?: boolean
 }
 
 /**
@@ -143,6 +148,9 @@ export function serializeDocumentChanged(
     // 或旧版本都可能没有这个字段；缺字段 = "不知道能不能分析"，按 `true` 处理，
     // 让界面禁用求解按钮，而不是把一个坏文档当成可算的（fail-closed）。
     analysisBlocked: payload?.analysisBlocked === false ? false : true,
+    ...(typeof payload?.geometryChanged === 'boolean'
+      ? { geometryChanged: payload.geometryChanged }
+      : {}),
   }
 }
 
@@ -171,6 +179,9 @@ export function parseDocumentChanged(data: unknown): SerializedDocumentChangedPa
       : [],
     issues: serializeDocumentIssues(record['issues']),
     analysisBlocked: record['analysisBlocked'] === false ? false : true,
+    ...(typeof record['geometryChanged'] === 'boolean'
+      ? { geometryChanged: record['geometryChanged'] }
+      : {}),
   }
 }
 

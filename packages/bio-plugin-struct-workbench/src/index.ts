@@ -548,6 +548,10 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
   edit(mutate: (store: StructModelStore) => void): void {
     this.impl.edit(mutate)
   }
+
+  runEditBatch<T>(fn: () => T | Promise<T>): Promise<T> {
+    return this.impl.runEditBatch(fn)
+  }
 }
 
 /**

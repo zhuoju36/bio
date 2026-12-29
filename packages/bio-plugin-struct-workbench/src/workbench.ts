@@ -328,6 +328,47 @@ interface AnalysisValidationEntry {
   readonly issues: readonly ValidationIssue[]
 }
 
+/**
+ * 顶层文档字段里**只影响荷载 / 求解、不影响 3D 几何**的部分。
+ *
+ * `document-changed` 的 `geometryChanged` 用“除这些字段外的顶层引用是否变化”
+ * 来判断。这样不用为每个几何字段列白名单：将来新增的文档字段默认保守地
+ * 当作几何输入，只有明确归入荷载域的字段才允许跳过 `/api/state` 重拉。
+ */
+const NON_GEOMETRY_DOCUMENT_FIELDS = new Set([
+  // 荷载域数据。
+  'patterns',
+  'loadCases',
+  'loadCombinations',
+  // 编号水位线：加荷载样式 / 工况时可能前进，但不改变已经画出来的几何。
+  'nextId',
+  'nextJointId',
+  'nextAxisId',
+])
+
+/**
+ * 两份文档的**几何输入是否可能相同**。
+ *
+ * 依赖 store 的不可变写入约定：未改动的顶层集合保持引用不变，改动过的集合
+ * 换新引用。只比较非荷载字段的引用/标量，O(顶层字段数)，不序列化文档。
+ * 这是给“批量写数千条荷载”这类操作减少无效几何重拉用的；任何无法判定
+ * 的变化都返回 false（保守地重拉几何）。
+ */
+function sameGeometryDocument(before: ProjectDocumentV8, after: ProjectDocumentV8): boolean {
+  if (before === after) return true
+  const left = before as unknown as Record<string, unknown>
+  const right = after as unknown as Record<string, unknown>
+  for (const key of Object.keys(left)) {
+    if (NON_GEOMETRY_DOCUMENT_FIELDS.has(key)) continue
+    if (!Object.is(left[key], right[key])) return false
+  }
+  for (const key of Object.keys(right)) {
+    if (NON_GEOMETRY_DOCUMENT_FIELDS.has(key)) continue
+    if (!(key in left)) return false
+  }
+  return true
+}
+
 export class StructWorkbench implements StructAnalysisService {
   readonly loadsApi: StructLoadsRequestApi = createLoadsRequestApi(this)
   readonly #deps: WorkbenchDeps
@@ -431,6 +472,12 @@ export class StructWorkbench implements StructAnalysisService {
    */
   #documentIssues: readonly DocumentIssue[] = []
   /**
+   * 当前 `#documentIssues` 是否可能是旧的（只发生在通知批次内部：中间编辑
+   * 跳过了逐次校验）。`documentIssues()` 会按需补算一次，保证批次内的工具
+   * 若读取问题清单，不会拿到批次开始时的旧结论。
+   */
+  #documentIssuesDirty = false
+  /**
    * **打开那一刻**的问题清单（`StructModelStore.open` 的 `issues`，打开时刻
    * 注入的特化注册表口径）。
    *
@@ -450,6 +497,17 @@ export class StructWorkbench implements StructAnalysisService {
    * 恢复分析必须重新 `open()`——判据只能有一个时刻、一个口径。
    */
   #analysisBlocked = false
+
+  /**
+   * 通知批次嵌套深度（{@link runEditBatch}）。
+   *
+   * 大于 0 时，内部每一次 `edit()` 仍写 store / 让派生缓存失效，但**不**逐次
+   * 校验、也不逐次发 `document-changed`；最外层批次结束时统一校验并只发一次。
+   * 这样 AI 一次批量脚本写 200 个实体只产生一个界面刷新。
+   */
+  #editBatchDepth = 0
+  /** 最外层通知批次的起点；用于在批次结束时判断几何输入是否变化。 */
+  #editBatchStart: { readonly store: StructModelStore; readonly document: ProjectDocumentV8 } | undefined
 
   constructor(deps: WorkbenchDeps) {
     this.#deps = deps
@@ -494,6 +552,7 @@ export class StructWorkbench implements StructAnalysisService {
     }
     this.#invalidateDerived()
     this.#documentIssues = issues
+    this.#documentIssuesDirty = false
     this.#openIssues = result.issues
     this.#analysisBlocked = result.analysisBlocked
     // `StructModelStore.open` 的构造函数已经完成过一次完整派生（依赖图需要它）。
@@ -512,11 +571,15 @@ export class StructWorkbench implements StructAnalysisService {
     // `analysisBlocked` 取 store 的打开判定（不是从 `issues` 数 error）：
     // 展示清单可能在此后因为特化插件后装/卸载而多出或丢掉 error，那些不影响
     // 打开时刻已冻结的判定。
-    this.#deps.emitDocumentChanged({
-      invalidated: [],
-      issues,
-      analysisBlocked: result.analysisBlocked,
-    })
+    // 批次内的 open 只可能是事务回滚（或壳层批量替换）；事件统一由最外层
+    // runEditBatch() 在结束处发一次，避免回滚本身又触发一轮全量刷新。
+    if (this.#editBatchDepth === 0) {
+      this.#deps.emitDocumentChanged({
+        invalidated: [],
+        issues,
+        analysisBlocked: result.analysisBlocked,
+      })
+    }
   }
 
   validationRegistries(): { readonly specializations: StructSpecializationRegistry } {
@@ -544,7 +607,11 @@ export class StructWorkbench implements StructAnalysisService {
 
   documentIssues(): readonly DocumentIssue[] {
     // 没有文档时返回空数组等于谎称"文档没问题"；与 check()/document() 一样显式失败。
-    this.#requireStore()
+    const store = this.#requireStore()
+    if (this.#documentIssuesDirty) {
+      this.#documentIssues = this.#collectIssues(store)
+      this.#documentIssuesDirty = false
+    }
     return this.#documentIssues
   }
 
@@ -1737,6 +1804,7 @@ export class StructWorkbench implements StructAnalysisService {
       throw new Error(this.#runningMessage())
     }
     const store = this.#requireStore()
+    const before = store.documentV8()
 
     try {
       mutate(store)
@@ -1744,22 +1812,89 @@ export class StructWorkbench implements StructAnalysisService {
       // 即使 mutate 中途抛错，文档也可能已经改了一半：派生缓存必须作废，
       // 订阅方也必须收到通知，否则界面会继续显示基于旧文档的结果。
       this.#invalidateDerived()
-      // 编辑生效后跑一次文档校验，把"改成了什么状态"随事件带出去。
-      // 校验失败**不回滚**：编辑已经写进命令栈，回滚会让"编辑"不可预测，
-      // 也可能与用户刚看到的中间状态对不上；撤销仍是一条命令的事。
-      const issues = this.#collectIssues(store)
-      this.#documentIssues = issues
-      // 失效面直接取 store 的依赖图命名（member:12 / element:3 / result），
-      // 不另造一套：撤销、增量重算与界面定位用的是同一批名字。
-      //
-      // `analysisBlocked` 原样带出打开时的判定：**编辑不会解除分析禁令**。
-      // 消费方收到 false 的 error 已清空的 issues 时，仍必须看这个字段决定
-      // 能不能求解——修好后要重新 open() 才恢复分析。
-      this.#deps.emitDocumentChanged({
-        invalidated: store.affected(),
-        issues,
-        analysisBlocked: this.#analysisBlocked,
-      })
+      // 大批量写入时不在这里逐条校验/发事件；最外层 runEditBatch() 结束时
+      // 一次校验、一个事件。store 与派生缓存已经按每条命令更新过。
+      if (this.#editBatchDepth === 0) {
+        // 编辑生效后跑一次文档校验，把"改成了什么状态"随事件带出去。
+        // 校验失败**不回滚**：编辑已经写进命令栈，回滚会让"编辑"不可预测，
+        // 也可能与用户刚看到的中间状态对不上；撤销仍是一条命令的事。
+        const issues = this.#collectIssues(store)
+        this.#documentIssues = issues
+        this.#documentIssuesDirty = false
+        // 失效面直接取 store 的依赖图命名（member:12 / element:3 / result），
+        // 不另造一套：撤销、增量重算与界面定位用的是同一批名字。
+        //
+        // `analysisBlocked` 原样带出打开时的判定：**编辑不会解除分析禁令**。
+        // 消费方收到 false 的 error 已清空的 issues 时，仍必须看这个字段决定
+        // 能不能求解——修好后要重新 open() 才恢复分析。
+        this.#deps.emitDocumentChanged({
+          invalidated: store.affected(),
+          issues,
+          analysisBlocked: this.#analysisBlocked,
+          // 只有明确判定“除荷载域外没有任何变化”时才发 false；缺省由消费方按
+          // 几何可能变了处理（兼容旧宿主）。
+          ...(sameGeometryDocument(before, store.documentV8()) ? { geometryChanged: false } : {}),
+        })
+      } else {
+        // 批次内先按旧结论供读；真有工具读取 documentIssues() 时按需补算。
+        this.#documentIssuesDirty = true
+      }
+    }
+  }
+
+  /**
+   * 在一个通知批次中执行多次编辑，只发一次 `document-changed`。
+   *
+   * 为什么需要它：AI 的 `python.run_batch_ops` 把一批工具调用收进同一个撤销
+   * 事务，但内部每条工具仍会调 `edit()`；若不合并，74 根构件 / 148 条荷载
+   * 就会产生 222 次事件，每次又让视口重拉 `/api/state`、重建整场景。
+   *
+   * 契约：
+   *  - **不改变撤销语义**：一步撤销仍由调用方（`DocumentSession.runBatchTransaction`）
+   *    负责，本方法只管通知/校验的合并；
+   *  - 批次内 `edit()` 不逐次校验、不发事件；批次结束（成功或抛错）时按最终
+   *    文档校验一次并最多发一个事件；
+   *  - 若最终文档只剩荷载 / 工况 / 组合变化，事件带 `geometryChanged: false`，
+   *    宿主据此跳过 `/api/state` 的全量几何重拉；其他变化保守地不加该字段；
+   *  - 只读 `open()` 的事件在批次内同样被抑制，最外层结束时统一发出；
+   *  - 嵌套调用只由最外层发一次事件；并发调用按到达顺序共用批次，当前
+   *    工作台本身以串行写为主。
+   */
+  async runEditBatch<T>(fn: () => T | Promise<T>): Promise<T> {
+    if (this.#pending !== undefined) {
+      throw new Error(this.#runningMessage())
+    }
+    const store = this.#requireStore()
+    const isOuter = this.#editBatchDepth === 0
+    if (isOuter) {
+      this.#editBatchStart = { store, document: store.documentV8() }
+    }
+    this.#editBatchDepth += 1
+    try {
+      return await fn()
+    } finally {
+      this.#editBatchDepth -= 1
+      if (this.#editBatchDepth === 0) {
+        const start = this.#editBatchStart
+        this.#editBatchStart = undefined
+        if (start !== undefined && this.#store !== undefined) {
+          const currentStore = this.#store
+          const after = currentStore.documentV8()
+          // 没改文档（或外层没有发生任何写入）就不制造事件。回滚会经 open()
+          // 换一份 store/文档，这里会如实发一次“已回到某状态”的通知。
+          if (start.store !== currentStore || after !== start.document) {
+            const issues = this.#collectIssues(currentStore)
+            this.#documentIssues = issues
+            this.#documentIssuesDirty = false
+            this.#deps.emitDocumentChanged({
+              invalidated: currentStore.affected(),
+              issues,
+              analysisBlocked: this.#analysisBlocked,
+              ...(sameGeometryDocument(start.document, after) ? { geometryChanged: false } : {}),
+            })
+          }
+        }
+      }
     }
   }
 

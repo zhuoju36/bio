@@ -21,6 +21,7 @@ import type {
   PythonRunBatchOpsOutput,
 } from '@building-in-one/bio-plugin-python-sandbox'
 import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
+import type { StructDocumentChangedPayload } from '@building-in-one/bio-plugin-struct-workbench'
 import { createHost, pluginContext } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
@@ -88,14 +89,17 @@ function emptyStructDocument(): DocumentV8CoordinateSource {
   }
 }
 
-function createWorkbench(doc: DocumentV8CoordinateSource = emptyStructDocument()): StructWorkbench {
+function createWorkbench(
+  doc: DocumentV8CoordinateSource = emptyStructDocument(),
+  onDocumentChanged: (payload: StructDocumentChangedPayload) => void = () => {},
+): StructWorkbench {
   const workbench = new StructWorkbench({
     solvers: new StructSolverRegistryImpl(),
     specializations: new StructSpecializationRegistry(),
     metrics: new MetricRegistry(),
     checks: new CheckRegistry(),
     libraries: new LibraryRegistryImpl(),
-    emitDocumentChanged: () => {},
+    emitDocumentChanged: onDocumentChanged,
     emitResultChanged: () => {},
   })
   workbench.open(documentV8FromCoordinates(doc).document, { mode: 'editable' })
@@ -125,7 +129,10 @@ function createWorkbenchHarness(options: {
   readonly isSolving?: () => boolean
   readonly extraTools?: readonly ToolDescriptor[]
 } = {}) {
-  const workbench = createWorkbench(options.doc ?? emptyStructDocument())
+  const documentChanged: StructDocumentChangedPayload[] = []
+  const workbench = createWorkbench(options.doc ?? emptyStructDocument(), (payload) => {
+    documentChanged.push(payload)
+  })
   const session = new DocumentSession()
   session.noteOpened(workbench.document(), 'portal-frame')
 
@@ -166,6 +173,7 @@ function createWorkbenchHarness(options: {
     session,
     tools,
     executor,
+    documentChanged,
     setSolving: (next: boolean) => {
       solving = next
     },
@@ -259,6 +267,42 @@ test('DocumentSession.runBatchTransaction：抑制中间记步、失败回滚且
   assert.equal(workbench.document().members.length, 2)
   assert.equal(session.historyState().undoSteps, 1)
   assert.equal(session.historyState().undoLabel, '外层批量')
+})
+
+test('python-batch：一批工具只发一个 document-changed；纯荷载批 geometryChanged=false', async () => {
+  const { executor, workbench, session, documentChanged } = createWorkbenchHarness()
+  documentChanged.length = 0
+
+  const added = await executor({
+    ops: [makeAddMemberOp(0), makeAddMemberOp(1), makeAddMemberOp(2)],
+    label: '批量新增 3 根构件',
+  })
+  assert.equal(added.ok, true)
+  assert.equal(added.appliedCount, 3)
+  assert.equal(documentChanged.length, 1, '3 次内部写入只能产生一个文档事件')
+  assert.equal(
+    'geometryChanged' in (documentChanged[0] ?? {}),
+    false,
+    '改构件时不能声称几何没变',
+  )
+
+  const ids = workbench.document().members.map((member) => member.id)
+  documentChanged.length = 0
+  const loaded = await executor({
+    ops: ids.slice(0, 2).map((member, index) => ({
+      tool: 'struct.add_load',
+      args: {
+        patternId: 2,
+        load: { kind: 'line', member, direction: 'local-v', q: -1000 - index },
+      },
+    })),
+    label: '批量补 2 条荷载',
+  })
+  assert.equal(loaded.ok, true, JSON.stringify(loaded.error))
+  assert.equal(loaded.appliedCount, 2)
+  assert.equal(documentChanged.length, 1, '2 次内部荷载写入只能产生一个文档事件')
+  assert.equal(documentChanged[0]?.geometryChanged, false)
+  assert.equal(session.historyState().undoSteps, 2, '构件批与荷载批各记一步撤销')
 })
 
 test('python-batch 校验：空 ops 引导改用 python.run_analysis，超过 200 条拒绝', async () => {

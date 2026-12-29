@@ -97,6 +97,34 @@ test('事件桥：analysisBlocked=true 经 JSON 往返后仍是 true（只能编
   assert.deepEqual(parsed, { invalidated: [], issues, analysisBlocked: true })
 })
 
+test('事件桥：geometryChanged=false 经 JSON 往返后保留，缺省不伪造该字段', () => {
+  const withFlag = throughWire({
+    invalidated: ['result'],
+    issues: [],
+    analysisBlocked: false,
+    geometryChanged: false,
+  })
+  assert.deepEqual(withFlag, {
+    invalidated: ['result'],
+    issues: [],
+    analysisBlocked: false,
+    geometryChanged: false,
+  })
+
+  const withoutFlag = throughWire({ invalidated: ['result'], issues: [], analysisBlocked: false })
+  assert.equal('geometryChanged' in withoutFlag, false, '缺省表示几何可能变化，不能补 false')
+})
+
+test('事件桥：geometryChanged 非布尔时不采信，宿主按旧行为刷新几何', () => {
+  const parsed = parseDocumentChanged({
+    invalidated: [],
+    issues: [],
+    analysisBlocked: false,
+    geometryChanged: 'false',
+  })
+  assert.equal('geometryChanged' in parsed, false)
+})
+
 test('事件桥：解析时缺 analysisBlocked → fail-closed 为 true，绝不默认 false', () => {
   // 模拟旧版宿主：线上 JSON 里根本没有这个字段。
   const parsed = parseDocumentChanged({ invalidated: ['result'], issues: [] })

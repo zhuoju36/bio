@@ -24,6 +24,7 @@ import {
   attachLockCommands,
   createStructWorkbenchSource,
   parseAnalysisBlocked,
+  documentChangeEffects,
 } from '../public/struct-workbench-bridge.js'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
@@ -92,6 +93,37 @@ test('parseAnalysisBlocked：只有明确的 false 才是"可分析"', () => {
   assert.equal(parseAnalysisBlocked('false'), true, '字符串 "false" 不是布尔 false')
   assert.equal(parseAnalysisBlocked(0), true)
   assert.equal(parseAnalysisBlocked({}), true)
+})
+
+test('documentChangeEffects：geometryChanged=false 只标脏文档，不让视口重拉几何', () => {
+  assert.deepEqual(
+    documentChangeEffects({ invalidated: ['result'], geometryChanged: false }, false),
+    { dirty: true, needsGeometryRefresh: false },
+  )
+  assert.deepEqual(
+    documentChangeEffects({ invalidated: ['result'], geometryChanged: false }, true),
+    { dirty: true, needsGeometryRefresh: false },
+    '即使文档签名变了（例如新增样式），服务端明确说无几何变化也跳过',
+  )
+  assert.deepEqual(
+    documentChangeEffects({ invalidated: ['member:1', 'result'], geometryChanged: false }, false),
+    { dirty: true, needsGeometryRefresh: false },
+    'geometryChanged 是权威字段；不过服务端仍会在几何变化时省略它',
+  )
+})
+
+test('documentChangeEffects：旧宿主 / 缺字段 / 非布尔一律保守刷新几何', () => {
+  for (const geometryChanged of [undefined, true, null, 'false', 0]) {
+    assert.deepEqual(
+      documentChangeEffects({ invalidated: ['result'], geometryChanged }, false),
+      { dirty: true, needsGeometryRefresh: true },
+      `geometryChanged=${String(geometryChanged)} 必须按几何可能变化处理`,
+    )
+  }
+  assert.deepEqual(documentChangeEffects({ invalidated: [], geometryChanged: false }, false), {
+    dirty: false,
+    needsGeometryRefresh: false,
+  })
 })
 
 /* ───────────────────── 快照通道（刷新页面也靠它） ───────────────────── */

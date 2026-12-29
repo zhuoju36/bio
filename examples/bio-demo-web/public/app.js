@@ -74,6 +74,7 @@ import {
   STRUCT_EVENT_NAMES,
   cancelSolveRequest,
   createHttpStructWorkbenchSource,
+  documentChangeEffects,
   runSolveStream,
 } from './struct-workbench-bridge.js'
 import {
@@ -2563,20 +2564,24 @@ async function assemble() {
       syncLockMirror()
       const signature = documentSignature()
       if (signature !== undefined) {
-        const invalidated = Array.isArray(payload?.invalidated) ? payload.invalidated : []
         // 第一次拿到文档时只建基线：载入不是修改。
         const changed = cleanSignature !== undefined && signature !== cleanSignature
-        if (invalidated.length > 0 || changed) {
+        const effects = documentChangeEffects(payload, changed)
+        if (effects.dirty) {
           setUnsaved(true)
           // 文档真的变了 → 视口绘制数据（节点/构件/支座/荷载/连接）可能已变，通知
           // 它重拉 `/api/state`。不能只靠各编辑命令自己广播：移动/旋转/复制/阵列/
           // 镜像/跨内集中力打断等入口漏一条，画布就停在旧几何上（用户已报告）。
-          // 只在 invalidated 非空或签名变化时发：求解后的**上锁**也会发 document-changed
-          // （锁是会话状态、几何没变），无条件刷新会清掉刚算出的解、把结果视图打回原始构架。
-          try {
-            window.dispatchEvent(new CustomEvent('bio:struct-geometry-changed'))
-          } catch {
-            // 自定义事件不可用（极旧宿主）时不影响文档事件本身的处理。
+          // 但也不能无条件刷新：求解后的**上锁**也会发 document-changed（锁是会话
+          // 状态、几何没变）；服务端批量写只改荷载 / 工况 / 组合时还会标
+          // `geometryChanged:false`。这两种都只需刷新文档快照，不该重拉 3.5 MB 的
+          // `/api/state` 并把结果视图打回原始构架。
+          if (effects.needsGeometryRefresh) {
+            try {
+              window.dispatchEvent(new CustomEvent('bio:struct-geometry-changed'))
+            } catch {
+              // 自定义事件不可用（极旧宿主）时不影响文档事件本身的处理。
+            }
           }
         }
         // 事件之后基线跟着走：同一份文档的后续事件靠它判断"这次到底变没变"。

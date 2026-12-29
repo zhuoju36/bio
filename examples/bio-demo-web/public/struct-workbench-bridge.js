@@ -117,6 +117,33 @@ export function parseAnalysisBlocked(value) {
 }
 
 /**
+ * 一条 `struct/document-changed` 对宿主界面的两类影响：是否需要标脏、
+ * 是否需要让 3D 视口重拉 `/api/state`。
+ *
+ * 服务端在批量写操作结束后会明确给出 `geometryChanged: false`（只有荷载 /
+ * 工况 / 组合等非几何字段变了）。此时：
+ *  - 工作台文档快照仍会通过同一条事件刷新（树 / 表格 / 荷载显示据此更新）；
+ *  - 但 `/api/state` 的几何不会变，重拉 3.5 MB + 重建整场景是纯浪费，必须跳过。
+ *
+ * **旧宿主或字段缺失一律保守为“需要刷新几何”**——漏画一根构件比多拉一次
+ * 严重得多。`geometryChanged` 只有字面量 `false` 才被采信。
+ *
+ * @param {object|null|undefined} payload 事件载荷
+ * @param {boolean} signatureChanged 宿主文档签名是否变化（O(1) 标量/长度）
+ * @returns {{dirty:boolean, needsGeometryRefresh:boolean}}
+ */
+export function documentChangeEffects(payload, signatureChanged) {
+  const record =
+    payload !== null && typeof payload === 'object' && !Array.isArray(payload) ? payload : null
+  const invalidated = Array.isArray(record?.invalidated) ? record.invalidated : []
+  const dirty = invalidated.length > 0 || signatureChanged === true
+  return {
+    dirty,
+    needsGeometryRefresh: dirty && record?.geometryChanged !== false,
+  }
+}
+
+/**
  * 解析**历史状态**（`/api/struct/state.history`）。
  *
  * fail-closed：缺字段、非对象、`canUndo` 不是 `true` 一律按"不能撤销 / 重做"，

@@ -48,6 +48,8 @@ export interface PythonBatchAnalysisService {
   ): void
   readonly solving?: boolean
   readonly locked?: boolean
+  /** 结构工作台提供：把内部逐条 `edit()` 的通知合并为一个（旧替身可缺省）。 */
+  runEditBatch?: <T>(fn: () => T | Promise<T>) => Promise<T>
 }
 
 /** `createWorkbenchPythonBatchExecutor` 的依赖注入项。 */
@@ -320,38 +322,46 @@ export function createWorkbenchPythonBatchExecutor(
     let failure: { readonly index: number; readonly tool: string; readonly message: string } | undefined
 
     try {
-      const tx = await session.runBatchTransaction(analysis, txLabel, async () => {
-        for (let i = 0; i < resolvedOps.length; i += 1) {
-          const item = resolvedOps[i]!
-          try {
-            const outcome = await runTool(item.tool, item.args, {
-              callId: `${callIdPrefix}-${currentBatchId}-${i}`,
-              caller: 'agent',
-              confirmed: true,
-            })
-            if (!outcome.ok) {
-              const issuesText =
-                outcome.issues && outcome.issues.length > 0
-                  ? `（${outcome.issues.join('；')}）`
-                  : ''
+      const runTransaction = () =>
+        session.runBatchTransaction(analysis, txLabel, async () => {
+          for (let i = 0; i < resolvedOps.length; i += 1) {
+            const item = resolvedOps[i]!
+            try {
+              const outcome = await runTool(item.tool, item.args, {
+                callId: `${callIdPrefix}-${currentBatchId}-${i}`,
+                caller: 'agent',
+                confirmed: true,
+              })
+              if (!outcome.ok) {
+                const issuesText =
+                  outcome.issues && outcome.issues.length > 0
+                    ? `（${outcome.issues.join('；')}）`
+                    : ''
+                failure = {
+                  index: i,
+                  tool: item.name,
+                  message: `${outcome.error}${issuesText}`,
+                }
+                return false
+              }
+            } catch (error) {
               failure = {
                 index: i,
                 tool: item.name,
-                message: `${outcome.error}${issuesText}`,
+                message: messageOf(error),
               }
               return false
             }
-          } catch (error) {
-            failure = {
-              index: i,
-              tool: item.name,
-              message: messageOf(error),
-            }
-            return false
           }
-        }
-        return true
-      })
+          return true
+        })
+      // 一条命令仍然只记一步撤销（runBatchTransaction 的职责）；这里再把内部
+      // 每一条 `analysis.edit()` 的校验/事件合并成一次。否则 200 条工具调用
+      // 会产生 200 次 document-changed + 视口重拉 /api/state。
+      const tx =
+        typeof analysis.runEditBatch === 'function'
+          ? await analysis.runEditBatch(runTransaction)
+          : await runTransaction()
 
       if (failure !== undefined) {
         return batchFailedResult(ops, failure.message, {
