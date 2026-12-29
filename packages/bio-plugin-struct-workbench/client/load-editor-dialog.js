@@ -3377,7 +3377,7 @@ export function openLoadEditorDialog(api, options = {}) {
   /*
    * 显式忽略（只对温度 / 应变荷载显示）：把它从阻断性的"目标 / 分析类型
    * 不支持"错误降级为文档里可见、可恢复的忽略状态。派生层跳过该条荷载，
-   * 文档校验给出 warning；设计页签在存在忽略荷载时会被禁用。
+   * 文档校验给出 warning；设计验算不再因忽略荷载 warning 被禁用。
    */
   const ignoredCheckbox = kit.checkbox({
     className: 'load-ignored-checkbox',

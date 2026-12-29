@@ -95,7 +95,8 @@
 | [0084](0084-ai-project-permissions.md) | AI 助手项目级权限：L0 只读 / L1 安全编辑 / L2 项目受控（项目文件、导入导出、保存、文件管理与求解逐次确认；不做工作区范围，L3 不进入普通界面） | 已实施（2026-12-27） | 2026-12-27 |
 | [0085](0085-struct-multistory-addon-ribbon-and-storey-groups.md) | 多高层可选 Addon 拆分、显式楼层编组指定与独立「多高层」Ribbon（`@building-in-one/bio-bundle-addon-struct-multistory` 默认不安装、求解 Worker 静态依赖解耦、`attributes.storey` 非破坏性指定、M1 位移比与 M2 剪力/刚度比） | 已实施（M1；M2 待实施） | 2026-12-28 |
 | [0086](0086-struct-material-takeoff.md) | 结构材料统计（材料表）：从项目文档只读派生体积/质量，默认内置插件，Ribbon 材料统计、HTTP/CSV 与 AI 工具；首版不含钢筋配料、模板与造价 | 已实施 | 2026-12-28 |
-| [0087](0087-ignored-temperature-strain-loads.md) | 显式忽略不适用的温度 / 应变荷载（`ignored`）与设计验算门禁：派生跳过、文档校验 warning、构件设计页签禁用；修正三角面温度 UI 误拦截 | 已实施 | 2026-12-29 |
+| [0087](0087-ignored-temperature-strain-loads.md) | 显式忽略不适用的温度 / 应变荷载（`ignored`）：派生跳过、文档校验 warning；原设计页签禁用门禁已由 ADR-0091 取消；修正三角面温度 UI 误拦截 | 已实施 | 2026-12-29 |
 | [0088](0088-split-load-ribbon-entries-by-target.md) | 荷载页按目标对象拆分施加入口：框架 / 面 / 体块温度、面温度 / 面应变、合并的面导荷载；不改文档 kind / transfer 字段 | 已实施 | 2026-12-29 |
-| [0089](0089-auto-ignore-incompatible-temperature-strain-loads.md) | 派生自动忽略目标能力不匹配的温度 / 应变荷载：能力问题 warning、数据错误仍硬失败、不写 `ignored`、设计页签继续禁用 | 已实施 | 2026-12-29 |
+| [0089](0089-auto-ignore-incompatible-temperature-strain-loads.md) | 派生自动忽略目标能力不匹配的温度 / 应变荷载：能力问题 warning、数据错误仍硬失败、不写 `ignored`；原设计页签禁用门禁已由 ADR-0091 取消 | 已实施 | 2026-12-29 |
 | [0090](0090-triangle-load-only.md) | 三角只导荷面：放开文档校验 / 写入守卫 / UI 的三角 `none`，按三角形形心 / 单向条带导荷，并补齐 S2K `Section=None` 往返 | 已实施 | 2026-12-29 |
+| [0091](0091-ignored-loads-do-not-block-design.md) | 忽略荷载（显式 / 自动）不再禁用「构件设计」页签：warning 保留、结果页与运行验算的独立门禁保留 | 已实施 | 2026-12-29 |

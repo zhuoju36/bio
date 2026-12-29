@@ -1213,7 +1213,8 @@ export const workbenchClient = {
     const fileCommands = createFileCommands({ api, source, store })
     registerRibbonCommands(api, fileCommands.commands, { label: '文件', disposers })
 
-    // 需求 9：结果页签与共享构件设计页签按"有没有可用结果/文档"启用或禁用。
+    // 需求 9：结果页签按"有没有可用且未过期的结果"、构件设计页签按"有没有文档"
+    // 启用或禁用；忽略荷载 warning 不再禁用设计页签（ADR-0091）。
     // 判据复用 store 的 `stale` + 结果内容（见 `result-tabs.js`），不另算哈希；
     // 订阅 store 后，求解完成 / 文档编辑 / 切换文档都会自动恢复或重新禁用。
     const resultTabGate = createResultTabGate({ api, store })

@@ -1349,7 +1349,7 @@ function checkLoads(
     // `ignored` 只允许出现在温度 / 应变荷载上；它是**显式**的"不参与计算"，
     // 不是把错误自动降级。字段本身仍要可读、数值仍要合法；被忽略的仅是
     // "目标单元 / 分析类型能不能承受这条荷载"的能力判定。警告让用户始终
-    // 知道有一条荷载没有进入结果（设计页签也会据此禁用）。
+    // 知道有一条荷载没有进入结果；设计验算不再因该 warning 被禁用。
     const rawIgnored: unknown = rawLoad['ignored']
     if (rawIgnored !== undefined && typeof rawIgnored !== 'boolean') {
       add(
@@ -1377,7 +1377,7 @@ function checkLoads(
         `${owner} 第 ${loadIndex + 1} 条${load.kind === 'temperature' ? '温度' : '应变'}荷载` +
           `（构件 ${formatScalar(load.member)}）设置了 ignored=true：` +
           '该条荷载不参与任何工况，派生会跳过它；它仍保存在文档中，' +
-          '取消忽略后重新参与计算。存在已忽略的荷载时，本结果不能用于构件设计验算。',
+          '取消忽略后重新参与计算。设计验算不再因本条被禁用；结果会少算这条荷载，请确认是否接受。',
         'warning',
         subject,
       )
