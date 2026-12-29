@@ -219,6 +219,21 @@ export interface SnapHit {
   readonly label: string
 }
 
+/**
+ * 候选过滤选项。
+ *
+ * 专业层可以在**屏幕半径内**对候选再做一次可见性判断（例如结构专业用不透明
+ * 面板做遮挡）。过滤必须发生在"最近距离"统计之前：被挡住的近候选不能把
+ * 真正可见的远候选挤掉。
+ */
+export interface SnapPickOptions {
+  /**
+   * 返回 `false` 表示该候选当前不可选（被遮挡 / 隐藏等），直接跳过。
+   * 只在候选通过类型开关、投影和屏幕半径后调用，避免为屏幕外候选做昂贵判断。
+   */
+  readonly filter?: (candidate: SnapCandidate) => boolean
+}
+
 /** 是否为合法捕捉类型（用于外部字符串的运行时校验）。 */
 export function isSnapKind(value: unknown): value is SnapKind {
   return typeof value === 'string' && SNAP_KIND_SET.has(value)
@@ -399,6 +414,7 @@ export function pickSnapCandidate(
   project: SnapProject | null | undefined,
   pointer: SnapPointer | null | undefined,
   settings?: SnapSettings | null,
+  options?: SnapPickOptions | null,
 ): SnapHit | null {
   if (!Array.isArray(candidates) || candidates.length === 0) return null
   if (typeof project !== 'function') return null
@@ -436,6 +452,7 @@ export function pickSnapCandidate(
     if (screen === undefined) continue
     const distance = Math.hypot(screen[0] - cursorX, screen[1] - cursorY)
     if (!(distance <= maxDistance)) continue
+    if (typeof options?.filter === 'function' && !options.filter(candidate)) continue
     if (distance < nearestDistance) nearestDistance = distance
     scored.push({ candidate, kind, point, screen, distance })
   }

@@ -238,6 +238,39 @@ test('Picker.nearestObject / pickProviders：provider 提供 pickables 与 resol
   assert.deepEqual(picker.hoverProviders([provider])?.selection, { kind: 'member', id: 7 })
 })
 
+test('Picker.firstHitAlongSegment：最近命中、末端容差、且不改动指针射线', () => {
+  const camera = createCamera()
+  const picker = new Picker({ camera, domElement: fakeCanvas() })
+  picker.setFromNdc(0.5, 0.5)
+  const pointerOrigin = picker.ray.origin.clone()
+  const pointerDirection = picker.ray.direction.clone()
+
+  const near = boxAt(0, 0, 6, 4)
+  const far = boxAt(0, 0, 2, 4)
+  // 相机在 z=10，沿 -Z 到原点：先命中 near（盒子前表面 z=8）。
+  const hit = picker.firstHitAlongSegment([0, 0, 10], [0, 0, 0], [far, near])
+  assert.equal(hit?.object, near, '最近命中优先，与对象传入顺序无关')
+  assert.ok(Math.abs((hit?.distance ?? 0) - 2) < 1e-6, '距离是沿 from→to 线段的距离')
+  assert.ok(Math.abs((hit?.point?.[2] ?? 0) - 8) < 1e-6, '命中点在盒子朝向相机的一面')
+
+  // 末端容差：终点就在近表面时，落在容差内的命中不算遮挡。
+  assert.ok(picker.firstHitAlongSegment([0, 0, 10], [0, 0, 8], [near]))
+  assert.equal(
+    picker.firstHitAlongSegment([0, 0, 10], [0, 0, 8], [near], { endTolerance: 0.5 }),
+    null,
+    '距终点 ≤ endTolerance 的命中被排除',
+  )
+
+  // 空对象 / 零长度线段 / 对象全部在终点之后都不命中。
+  assert.equal(picker.firstHitAlongSegment([0, 0, 10], [0, 0, 0], []), null)
+  assert.equal(picker.firstHitAlongSegment([0, 0, 5], [0, 0, 5], [near]), null)
+  assert.equal(picker.firstHitAlongSegment([0, 0, 1], [0, 0, 0], [near]), null)
+
+  // 遮挡探测使用独立射线，后续仍能复用同一条指针射线比较距离。
+  assert.deepEqual(picker.ray.origin.toArray(), pointerOrigin.toArray())
+  assert.deepEqual(picker.ray.direction.toArray(), pointerDirection.toArray())
+})
+
 test('pickScreenBox：窗口/交叉 + 统一过滤（拾取内核入口）', () => {
   const actors = {
     nodes: [

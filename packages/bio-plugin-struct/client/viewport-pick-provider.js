@@ -58,6 +58,75 @@ export function filterPickableObjects(objects, isSelectable) {
 }
 
 /**
+ * 材质是否会遮挡背后的内容。
+ *
+ * 只看"光学上不透明"：半透面（`transparent: true` / `opacity < 1`）与
+ * 不可见材质都不算遮挡。面网格在结构视口里是单材质，这里仍按数组兼容，
+ * 只要有一个不透明子材质就按不透明处理（宁可保守地挡住，也不让面抢走背后
+ * 不可见节点的吸附）。
+ */
+function isOpaqueMaterial(material) {
+  if (material === null || typeof material !== 'object') return false
+  if (material.visible === false) return false
+  if (material.transparent === true) return false
+  if (typeof material.opacity === 'number' && material.opacity < 0.999) return false
+  return true
+}
+
+/**
+ * 是否是**不透明面**对象（结构面网格，且材质会挡视线）。
+ *
+ * 线框轮廓批次是 `LineSegments`（`userData.wire='plates'`，没有
+ * `userData.plate`），半透面 `userData.translucent=true` 且材质透明，二者都
+ * 不算遮挡；隐藏对象（自身或父级不可见）也不算。
+ *
+ * @param {unknown} object
+ * @returns {boolean}
+ */
+export function isOpaqueSurfaceObject(object) {
+  if (object === null || typeof object !== 'object') return false
+  if (object.visible === false) return false
+  if (object.parent !== null && object.parent !== undefined && object.parent.visible !== true) {
+    return false
+  }
+  if (object.userData?.plate !== true) return false
+  const material = object.material
+  if (Array.isArray(material)) return material.some(isOpaqueMaterial)
+  return isOpaqueMaterial(material)
+}
+
+/**
+ * 从当前面对象里挑出真正会遮挡的面网格（顺序保持不变）。
+ *
+ * @param {readonly unknown[]|null|undefined} objects
+ * @returns {unknown[]}
+ */
+export function filterOpaqueSurfaceObjects(objects) {
+  return (objects ?? []).filter(isOpaqueSurfaceObject)
+}
+
+/**
+ * 两个候选命中取射线距离更近者；同距时保留第一个。
+ *
+ * 结构拾取用它让"框架线 / 轮廓 / 实体"与"填充面"按真实深度竞争：传入的
+ * 对象都带 `{ id, distance }`，缺字段按无穷远处理。第一个参数是框架侧，
+ * 所以等距时保持原有的框架优先。
+ *
+ * @param {{id:number, distance?:number}|null|undefined} first
+ * @param {{id:number, distance?:number}|null|undefined} second
+ * @returns {{id:number, distance?:number}|null}
+ */
+export function chooseNearestMemberHit(first, second) {
+  if (first === null || first === undefined) return second ?? null
+  if (second === null || second === undefined) return first
+  const firstDistance = Number.isFinite(first.distance) ? first.distance : Number.POSITIVE_INFINITY
+  const secondDistance = Number.isFinite(second.distance)
+    ? second.distance
+    : Number.POSITIVE_INFINITY
+  return secondDistance < firstDistance ? second : first
+}
+
+/**
  * 结点 → 连在它上面的构件。
  *
  * 一个节点连多根构件时选**射线离它最近**的那根：用户点的是节点，想要的是

@@ -10,8 +10,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  chooseNearestMemberHit,
   createStructPickProvider,
   filterPickableObjects,
+  filterOpaqueSurfaceObjects,
+  isOpaqueSurfaceObject,
   memberSelectionOf,
   resolveMemberAtNode,
   STRUCT_PICK_PROVIDER_ID,
@@ -109,6 +112,83 @@ test('PickProvider：pickables 每次实时读取（模型换批次后立即生�
 test('filterPickableObjects：没有 memberId 的对象保留给 resolve 判定（与旧口径一致）', () => {
   const proxy = { userData: {}, visible: true, parent: null }
   assert.deepEqual(filterPickableObjects([proxy], () => false), [proxy])
+})
+
+test('isOpaqueSurfaceObject：不透明面才遮挡；半透/线框轮廓/隐藏对象都不算', () => {
+  const opaque = mesh(1, {
+    userData: { memberId: 1, plate: true },
+    material: { transparent: false, opacity: 1 },
+  })
+  const selected = mesh(2, {
+    userData: { memberId: 2, plate: true },
+    material: { transparent: false, opacity: 1 },
+  })
+  const translucent = mesh(3, {
+    userData: { memberId: 3, plate: true, translucent: true },
+    material: { transparent: true, opacity: 0.35 },
+  })
+  const outline = {
+    userData: { wire: 'plates' },
+    visible: true,
+    parent: { visible: true },
+    material: { transparent: false, opacity: 1 },
+  }
+  const hidden = mesh(4, {
+    visible: false,
+    userData: { memberId: 4, plate: true },
+    material: { transparent: false, opacity: 1 },
+  })
+  const parentHidden = mesh(5, {
+    parent: { visible: false },
+    userData: { memberId: 5, plate: true },
+    material: { transparent: false, opacity: 1 },
+  })
+  const noPlate = mesh(6, {
+    userData: { memberId: 6 },
+    material: { transparent: false, opacity: 1 },
+  })
+  const ghost = mesh(7, {
+    userData: { memberId: 7, plate: true },
+    material: { transparent: true, opacity: 0.16, depthWrite: false },
+  })
+
+  assert.equal(isOpaqueSurfaceObject(opaque), true)
+  assert.equal(isOpaqueSurfaceObject(selected), true)
+  assert.equal(isOpaqueSurfaceObject(translucent), false, '半透面能看见背后，不算遮挡')
+  assert.equal(isOpaqueSurfaceObject(outline), false, '线框轮廓不是面内部，不算遮挡')
+  assert.equal(isOpaqueSurfaceObject(hidden), false)
+  assert.equal(isOpaqueSurfaceObject(parentHidden), false)
+  assert.equal(isOpaqueSurfaceObject(noPlate), false)
+  assert.equal(isOpaqueSurfaceObject(ghost), false, '未激活幽灵材质透明')
+  assert.deepEqual(
+    filterOpaqueSurfaceObjects([opaque, translucent, outline, hidden, noPlate, selected]),
+    [opaque, selected],
+    '只保留可见的不透明面，顺序不变',
+  )
+})
+
+test('chooseNearestMemberHit：射线距离近者胜；同距保留框架侧；空值回退', () => {
+  const wire = { id: 1, distance: 10 }
+  const surface = { id: 2, distance: 6 }
+  assert.deepEqual(chooseNearestMemberHit(wire, surface), surface, '近的填充面胜出')
+  assert.deepEqual(
+    chooseNearestMemberHit({ id: 1, distance: 4 }, surface),
+    { id: 1, distance: 4 },
+    '近的框架线胜出',
+  )
+  assert.deepEqual(
+    chooseNearestMemberHit({ id: 1, distance: 5 }, { id: 2, distance: 5 }),
+    { id: 1, distance: 5 },
+    '同距保留第一个（框架侧）',
+  )
+  assert.deepEqual(chooseNearestMemberHit(null, surface), surface)
+  assert.deepEqual(chooseNearestMemberHit(wire, null), wire)
+  assert.equal(chooseNearestMemberHit(null, null), null)
+  assert.deepEqual(
+    chooseNearestMemberHit({ id: 1 }, { id: 2, distance: 9 }),
+    { id: 2, distance: 9 },
+    '缺距离按无穷远处理',
+  )
 })
 
 test('memberSelectionOf：只接受正整数', () => {

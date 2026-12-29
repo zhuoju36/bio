@@ -1356,6 +1356,7 @@ export function snapCandidatesAt({
  *   pointer?: {x:number, y:number, width?:number, height?:number}|null,
  *   size?: {width:number, height:number}|null,
  *   settings?: object|null,
+ *   filter?: (candidate: object) => boolean,  // 屏幕半径内的可选性/遮挡过滤
  * }} [input]
  * @returns {(object & {snapped:true, ref:object|null})|null}
  */
@@ -1373,6 +1374,7 @@ export function pickStructSnap({
   pointer,
   size,
   settings,
+  filter,
 } = {}) {
   const project = createSnapProjector(view, size)
   if (project === null) return null
@@ -1392,7 +1394,13 @@ export function pickStructSnap({
         settings,
       })
   if (list.length === 0) return null
-  const hit = pickSnapCandidate(list, project, normalizedPointer, settings)
+  const hit = pickSnapCandidate(
+    list,
+    project,
+    normalizedPointer,
+    settings,
+    typeof filter === 'function' ? { filter } : undefined,
+  )
   if (hit === null) return null
   const candidate = findHitCandidate(list, hit)
   return {

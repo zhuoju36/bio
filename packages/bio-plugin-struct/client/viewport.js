@@ -92,7 +92,9 @@ import {
   STRUCT_OVERLAY_PROVIDER_ID,
 } from './viewport-overlay-provider.js'
 import {
+  chooseNearestMemberHit,
   createStructPickProvider,
+  filterOpaqueSurfaceObjects,
   resolveMemberAtNode,
   STRUCT_PICK_PROVIDER_ID,
 } from './viewport-pick-provider.js'
@@ -1520,6 +1522,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 实体模式拾取网格；线框模式拾取填充面（板内部没有线，只能靠面）。
       getObjects: () =>
         displayPath(store.displayMode) === 'solid' ? pickables : surfacePickables,
+      isSelectable: (id) => refreshSelectionGate().isSelectableId('member', id),
+    })
+    /**
+     * 仅不透明面的 provider：线框框架下与框架线 / 节点 / 板轮廓按射线距离
+     * 竞争。半透面不参与竞争（能看见背后框架，保持框架可点），单独走
+     * `pickProvider` 的兜底 PickFilledSurfaceHit。
+     *
+     * 不注册进宿主（宿主的多 provider 管线只认结构拾取语义），只复用
+     * `filterPickableObjects` 的可见性 + 可选性闸门。
+     */
+    const opaqueSurfacePickProvider = createStructPickProvider({
+      id: `${STRUCT_PICK_PROVIDER_ID}-opaque-surface`,
+      getObjects: () => filterOpaqueSurfaceObjects(surfacePickables),
       isSelectable: (id) => refreshSelectionGate().isSelectableId('member', id),
     })
     const overlayProvider = createStructOverlayProvider({
@@ -6819,10 +6834,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           for (let index = 0; index < indices.length; index += 2) {
             const a = indices[index] * 3
             const b = indices[index + 1] * 3
+            const from = [positions[a], positions[a + 1], positions[a + 2]]
+            const to = [positions[b], positions[b + 1], positions[b + 2]]
+            trackDepth(from)
+            trackDepth(to)
             plateSegments.push({
               id: wireObjects.plates.segmentIds[Math.floor(index / 2)],
-              from: [positions[a], positions[a + 1], positions[a + 2]],
-              to: [positions[b], positions[b + 1], positions[b + 2]],
+              from,
+              to,
             })
           }
         }
@@ -6904,6 +6923,34 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * 板轮廓批次拾取（与构件线共用 6 px 线阈值）。
+     *
+     * 线框面模式与实体框架 + 线框面模式共用这一条路径；后者由
+     * `pickMemberHitAt` 与实体回合同样按射线距离竞争。批次没有
+     * `userData.memberId`，所以必须经 `segmentIds` 反查板 id。
+     */
+    const pickPlateOutlineHitFromIndex = (
+      index,
+      gate,
+      lineThreshold = currentPickThresholds().line,
+    ) => {
+      const plateHit = nearestScreenSegment(index.plates, cursorOnCanvas(), {
+        radiusPx: index.coarseRadius,
+        ray: picker.ray,
+        threshold: lineThreshold,
+      })
+      if (
+        plateHit !== null &&
+        Number.isFinite(plateHit.id) &&
+        plateHit.id > 0 &&
+        gate.isSelectableId('member', plateHit.id)
+      ) {
+        return { id: plateHit.id, distance: plateHit.rayDistance }
+      }
+      return null
+    }
+
+    /**
      * 线框拾取：返回 `{ id, rayDistance }`（不是裸 id）。
      *
      * `rayDistance` 是沿射线到命中点的距离，用于和轴线命中做"最近者胜"的
@@ -6947,20 +6994,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return { id: memberHit.id, rayDistance: memberHit.rayDistance }
       }
 
-      const plateHit = nearestScreenSegment(index.plates, cursor, {
-        radiusPx: index.coarseRadius,
-        ray: picker.ray,
-        threshold: thresholds.line,
-      })
-      if (
-        plateHit !== null &&
-        Number.isFinite(plateHit.id) &&
-        plateHit.id > 0 &&
-        gate.isSelectableId('member', plateHit.id)
-      ) {
-        return { id: plateHit.id, rayDistance: plateHit.rayDistance }
-      }
-      return null
+      const plateHit = pickPlateOutlineHitFromIndex(index, gate, thresholds.line)
+      return plateHit === null ? null : { id: plateHit.id, rayDistance: plateHit.distance }
     }
 
     /**
@@ -6984,24 +7019,53 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         rayDistanceSqToSegment: (from, to) => picker.rayDistanceSqToSegment(from, to),
       })
 
+    /** provider 命中 → 结构成员命中（统一折算成沿射线距离）。 */
+    const memberHitFromProvider = (hit) => {
+      if (hit === null) return null
+      return {
+        id: hit.selection.id,
+        // three 的 `distance` 是沿射线距离；缺省时按"最靠前"处理，绝不因为
+        // 缺字段把命中丢掉。
+        distance: Number.isFinite(hit.hit.distance) ? hit.hit.distance : 0,
+      }
+    }
+
     /**
-     * 线框框架下的**填充面**拾取（P157）。
+     * 线框框架下所有面的兜底拾取（P157）。
      *
-     * 填充面是 `Mesh`，不进线框拾取索引（那里只有线段/点/轮廓）；不补这一步
-     * "线框框架 + 面填充"时点板面什么都选不中。隐藏模式没有面对象，自然
-     * 返回 null——与"隐藏的面不可拾取"一致（这里再经统一闸门确认一次）。
+     * 填充面是 `Mesh`，不进线框拾取索引（那里只有线段/点/轮廓）；没有框架线 /
+     * 轮廓命中时点板内部只能靠面本身。这里也兜住半透面（半透不参与和框架线
+     * 的距离竞争，但点空白板面仍然可以选中）。隐藏模式没有面对象，自然返回
+     * null——与"隐藏的面不可拾取"一致（这里再经统一闸门确认一次）。
      */
     const pickFilledSurfaceHit = () => {
       // Phase 5：provider 的 `pickables()` 在非实体模式返回 `surfacePickables`，
       // `resolve()` 负责 userData.memberId → 结构选中项与闸门。
-      const hit = picker.pickProviders([pickProvider])
-      if (hit === null) return null
-      return {
-        id: hit.selection.id,
-        // three 的 `distance` 是沿射线距离；缺省时按"最靠前"处理（面命中优先于
-        // 轴线），与"构件优先"的取舍一致，绝不因为缺字段把命中丢掉。
-        distance: Number.isFinite(hit.hit.distance) ? hit.hit.distance : 0,
-      }
+      return memberHitFromProvider(picker.pickProviders([pickProvider]))
+    }
+
+    /**
+     * 只与框架线竞争的不透明面命中。
+     *
+     * 半透面能看见背后框架，保持"框架可点"；不透明填充 / 实体面才会按射线
+     * 距离盖过后面的框架线。`opaqueSurfacePickProvider` 的 pickables 已在
+     * `filterOpaqueSurfaceObjects` 里剔除了半透面、轮廓线和隐藏对象。
+     */
+    const pickOpaqueSurfaceHit = () =>
+      memberHitFromProvider(picker.pickProviders([opaqueSurfacePickProvider]))
+
+    /**
+     * 实体框架 + 线框面模式下的板轮廓命中。
+     *
+     * 轮廓批次是单个 `LineSegments`，没有 `userData.memberId`，provider 的
+     * `resolve()` 认不出它；复用线框拾取索引里的 `plates` 树和 `segmentIds`
+     * 反查。非线框面模式没有批次，直接返回 null（不新增面内部拾取）。
+     */
+    const pickSolidPlateOutlineHit = (gate) => {
+      if (wireObjects.plates === null) return null
+      const index = ensureWirePickIndex()
+      if (index === null) return null
+      return pickPlateOutlineHitFromIndex(index, gate)
     }
 
     /** 把指针事件写进 NDC 并生成射线；画布尺寸非法时返回 false。 */
@@ -7026,21 +7090,31 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (displayPath(store.displayMode) !== 'solid') {
         lastPickKind = 'screen'
         const picked = pickWire(gate)
-        // 轮廓/构件都没命中时再试填充面：板内部没有线，只能靠面本身。
-        const result = picked !== null ? picked : pickFilledSurfaceHit()
+        let result = null
+        if (picked !== null) {
+          // 框架线 / 节点 / 板轮廓与不透明面按射线距离竞争：近者胜出，
+          // 不再无条件框架优先。等距时保留框架侧（`chooseNearestMemberHit`
+          // 的 first 参数是框架命中）。
+          const wireHit = { id: picked.id, distance: picked.rayDistance }
+          result = chooseNearestMemberHit(wireHit, pickOpaqueSurfaceHit())
+        } else {
+          // 没有任何框架/轮廓命中时再试面兜底（含半透面）：板内部没有线，
+          // 只能靠面本身。
+          result = pickFilledSurfaceHit()
+        }
         if (pickTimingEnabled) lastPickMs = performance.now() - pickStarted
-        return result === null ? null : { id: result.id, distance: result.rayDistance ?? result.distance }
+        return result
       }
       lastPickKind = 'object'
       // Phase 5：实体模式也走 provider 路径（pickables → resolve → 结构对象级）。
       // 可见性/闸门在 provider 的 `filterPickableObjects` 里，与旧实现同口径。
-      const hit = picker.pickProviders([pickProvider])
+      const hit = memberHitFromProvider(picker.pickProviders([pickProvider]))
+      // 实体框架 + 线框面：面轮廓批次没有 memberId，provider 解析不了；补一次
+      // 屏幕空间轮廓拾取，再与实体框架 / 填充面按射线距离竞争。
+      const outlineHit = pickSolidPlateOutlineHit(gate)
+      const result = chooseNearestMemberHit(hit, outlineHit)
       if (pickTimingEnabled) lastPickMs = performance.now() - pickStarted
-      if (hit === null) return null
-      return {
-        id: hit.selection.id,
-        distance: Number.isFinite(hit.hit.distance) ? hit.hit.distance : 0,
-      }
+      return result
     }
 
     /** 构件拾取（兼容入口）：只要 id。 */
@@ -7658,6 +7732,46 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * 节点 / 端点吸附的**不透明面遮挡过滤**。
+     *
+     * 只处理会短路射线拾取的 `node` / `endpoint` 候选（`snapPointerAction`
+     * 能解析成 joint 的那些）；被不透明填充 / 实体面挡住的候选直接不参与
+     * 最近距离统计，让后面真正可见的节点仍可吸附。半透面和线框轮廓不遮挡
+     * （没有面网格 / 材质透明），因此"能看见背后节点就能吸附"。
+     *
+     * 同一点的多个候选（结点 + 多根构件的端点共享 joint id）只做一次射线
+     * 求交；射线求交只在候选已经落入屏幕捕捉半径后发生。
+     */
+    const snapOcclusionFilter = () => {
+      const surfacePath = surfaceDisplayPath(store.surfaceDisplayMode)
+      if (surfacePath !== 'filled' && surfacePath !== 'solid') return undefined
+      let occluders = null
+      const blockedJoints = new Map()
+      return (candidate) => {
+        const action = snapPointerAction(candidate)
+        if (action.type !== 'select-node') return true
+        if (occluders === null) occluders = filterOpaqueSurfaceObjects(surfacePickables)
+        if (occluders.length === 0) return true
+        const cached = blockedJoints.get(action.id)
+        if (cached !== undefined) return !cached
+        const point = candidate.point
+        if (!Array.isArray(point) || point.length < 3) return true
+        const dx = point[0] - camera.position.x
+        const dy = point[1] - camera.position.y
+        const dz = point[2] - camera.position.z
+        const length = Math.hypot(dx, dy, dz)
+        if (!(length > 0) || !Number.isFinite(length)) return true
+        // 节点恰好落在面边界 / 面上时，命中距离与节点距离相等；留一个相对
+        // 容差，避免把真正可见的节点误判成被挡住。
+        const endTolerance = Math.max(1e-6, length * 1e-6)
+        const occluded =
+          picker.firstHitAlongSegment(camera.position, point, occluders, { endTolerance }) !== null
+        blockedJoints.set(action.id, occluded)
+        return !occluded
+      }
+    }
+
+    /**
      * 当前光标下的吸附结果（世界米）。
      *
      * 返回形态兼容点画状态机 `clickDraw` / `moveDrawCursor` 的输入契约
@@ -7700,6 +7814,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           height: rect.height,
         },
         settings,
+        filter: snapOcclusionFilter(),
       })
       if (hit !== null) {
         const screen = Array.isArray(hit.screen) ? hit.screen : projectToCanvas(hit.point)
@@ -7725,7 +7840,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 空闲悬停：更新捕捉标记 / 画布上的捕捉标签（绘制态由 `renderDraw` 统一处理）。
      *
      * 不做节流：候选已缓存、投影走矩阵（不分配 Vector3），3000+ 候选在
-     * pointermove 里是毫秒级以内；射线求交才是真正贵的路径，这里不用它。
+     * pointermove 里是毫秒级以内；屏幕捕捉半径内命中的节点 / 端点才做一次
+     * 不透明面遮挡射线（同 joint 去重），不会为每个候选求交。
      */
     const syncHoverSnap = () => {
       if (drawState.mode !== null || pointerDown !== null) {
