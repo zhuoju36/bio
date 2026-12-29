@@ -315,6 +315,23 @@ test('pick 反查来源 ref：端点命中能落到 joint、中点能落到构�
   assert.deepEqual(midpoint.ref, { kind: 'midpoint', memberId: 10 })
 })
 
+test('pickStructSnap 透传候选过滤：挡掉近节点后仍命中后面的可见节点', () => {
+  const candidates = [
+    { kind: 'node', point: [0, 0, 0], id: '1', ref: { kind: 'node', jointId: 1 } },
+    { kind: 'node', point: [0.2, 0, 0], id: '2', ref: { kind: 'node', jointId: 2 } },
+  ]
+  const settings = snapSettingsFromPrefs({ radiusPx: 30 })
+  const hit = pickStructSnap({
+    candidates,
+    view: project,
+    pointer: { x: 0, y: 0 },
+    settings,
+    filter: (candidate) => candidate.id !== '1',
+  })
+  assert.equal(hit?.id, '2')
+  assert.deepEqual(hit?.ref, { kind: 'node', jointId: 2 })
+})
+
 test('snapPointerAction：命中节点 / 端点短路拾取并落到 joint，其余走射线拾取', () => {
   assert.deepEqual(snapPointerAction(null), { type: 'pick' })
   assert.deepEqual(

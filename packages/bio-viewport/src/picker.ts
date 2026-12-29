@@ -47,6 +47,15 @@ export interface PickerOptions {
   readonly domElement?: HTMLElement | null
 }
 
+/** `Picker.firstHitAlongSegment()` 的可选项。 */
+export interface PickerSegmentHitOptions {
+  /**
+   * 线段末端保留距离（世界单位）。距终点 ≤ 此值的命中不算遮挡：
+   * 用于"节点恰好落在面边界/面上"的场景，避免把可见节点当成被挡住。
+   */
+  readonly endTolerance?: number
+}
+
 /** provider 点选的一次命中：原始命中 + 领域解析结果。 */
 export interface PickerProviderHit {
   readonly providerId: string
@@ -284,12 +293,22 @@ export function createScreenSegmentIndex<Id extends number = number>(
  */
 export class Picker {
   private readonly raycaster = new THREE.Raycaster()
+  /**
+   * 沿相机→世界点的线段做遮挡探测的独立射线。
+   *
+   * 与指针射线分开：遮挡查询不能改动 `picker.ray`（后面还要用它和轴线 /
+   * 构件比较距离）。仍然只有本文件创建 `THREE.Raycaster`。
+   */
+  private readonly segmentRaycaster = new THREE.Raycaster()
   private camera: THREE.Camera
   private readonly pointer = new THREE.Vector2()
   private domElement: HTMLElement | null
   /** AABB 粗筛的复用对象（每次 `pickProviders` 复用，避免逐候选分配）。 */
   private readonly boundBox = new THREE.Box3()
   private readonly boundPoint = new THREE.Vector3()
+  private readonly segmentFrom = new THREE.Vector3()
+  private readonly segmentTo = new THREE.Vector3()
+  private readonly segmentDirection = new THREE.Vector3()
 
   constructor(options: PickerOptions) {
     this.camera = options.camera
@@ -398,6 +417,51 @@ export class Picker {
     recursive = false,
   ): THREE.Intersection | null {
     return this.intersectObjects(objects, recursive)[0] ?? null
+  }
+
+  /**
+   * 沿 `from → to` 线段找**最近命中**（不含距终点 `endTolerance` 内的命中）。
+   *
+   * 用途是"节点是否被不透明面挡住"这类可见性判断：调用方只把该算遮挡的
+   * 对象（结构侧的 `userData.plate` 且材质不透明的面网格）传进来，本方法
+   * 不自己猜对象语义。线段方向不要求归一化，`distance` 是沿线段的距离。
+   *
+   * 该查询使用独立的内部 Raycaster，不会改动 `picker.ray`；因此可以在
+   * 一次指针拾取流程里先做遮挡判断，再继续用同一条指针射线比较构件距离。
+   */
+  firstHitAlongSegment(
+    from: THREE.Vector3 | readonly number[],
+    to: THREE.Vector3 | readonly number[],
+    objects: readonly THREE.Object3D[],
+    options: PickerSegmentHitOptions = {},
+  ): PickHit | null {
+    if (objects.length === 0) return null
+    const start = toVector3(from, this.segmentFrom)
+    const end = toVector3(to, this.segmentTo)
+    const direction = this.segmentDirection.subVectors(end, start)
+    const length = direction.length()
+    if (!(length > 0) || !Number.isFinite(length)) return null
+    const requestedTolerance = Number(options.endTolerance)
+    const endTolerance =
+      Number.isFinite(requestedTolerance) && requestedTolerance > 0
+        ? requestedTolerance
+        : 0
+    const far = length - endTolerance
+    if (!(far > 0)) return null
+
+    const candidates: THREE.Object3D[] = []
+    for (const candidate of objects) {
+      if (isObject3D(candidate)) candidates.push(candidate)
+    }
+    if (candidates.length === 0) return null
+
+    const ray = this.segmentRaycaster.ray
+    ray.origin.copy(start)
+    ray.direction.copy(direction).normalize()
+    this.segmentRaycaster.near = 0
+    this.segmentRaycaster.far = far
+    const hit = this.segmentRaycaster.intersectObjects(candidates, false)[0] ?? null
+    return hit === null ? null : toPickHit(hit)
   }
 
   /**

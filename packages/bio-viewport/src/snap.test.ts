@@ -433,6 +433,45 @@ test('命中：project 收到 pointer 的尺寸；数组投影可用；hit 字�
   assert.equal(labelled.label, '节点 N12')
 })
 
+test('options.filter：被挡住的近节点不参与最近距离，后面可见节点仍可命中', () => {
+  const blocked = candidate('node', 0.5, { id: 'blocked' })
+  const visible = candidate('node', 4, { id: 'visible' })
+  const hit = expectHit(
+    pickSnapCandidate(
+      [blocked, visible],
+      identityProject,
+      { x: 0, y: 0 },
+      createSnapSettings(),
+      { filter: (candidate) => candidate.id !== 'blocked' },
+    ),
+  )
+  assert.equal(hit.id, 'visible', '近候选被过滤后，不能把更远的可见候选挤出命中')
+  assert.deepEqual(hit.point, [4, 0, 0])
+})
+
+test('options.filter：只在候选进入屏幕半径后才调用；全部过滤时不命中', () => {
+  const seen: (string | undefined)[] = []
+  const near = candidate('node', 1, { id: 'near' })
+  const far = candidate('node', 100, { id: 'far' })
+  const settings = createSnapSettings()
+  expectHit(
+    pickSnapCandidate([near, far], identityProject, { x: 0, y: 0 }, settings, {
+      filter: (candidate) => {
+        seen.push(candidate.id)
+        return true
+      },
+    }),
+  )
+  assert.deepEqual(seen, ['near'], '屏幕外的 far 不该触发昂贵的可见性判断')
+
+  assert.equal(
+    pickSnapCandidate([near], identityProject, { x: 0, y: 0 }, settings, {
+      filter: () => false,
+    }),
+    null,
+  )
+})
+
 /* ── 网格吸附 ──────────────────────────────────────────────── */
 
 test('网格：1 / 0.1 间距取整、负坐标归一零、返回新数组', () => {
