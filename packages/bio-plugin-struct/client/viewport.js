@@ -4730,6 +4730,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
        * `load.member`），构件看不见后箭头会悬在空中，必须一起隐藏。
        */
       const hidden = hiddenMemberSet()
+      // 温度荷载只参与约束应变，不画箭头；但 4,000+ 条构件各一条，同一条提示
+      // 没有必要重复 push 4,000+ 次（`loadStats.notes` 会被整段复制/诊断读取）。
+      let temperatureNoteAdded = false
 
       for (const entry of expanded.entries) {
         const load = entry.load
@@ -4741,7 +4744,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           loadStats.directions[directionClass] += 1
         }
         if (load.kind === 'temperature') {
-          notes.loads.push('温度荷载以约束应变参与求解，不绘制箭头')
+          if (!temperatureNoteAdded) {
+            notes.loads.push('温度荷载以约束应变参与求解，不绘制箭头')
+            temperatureNoteAdded = true
+          }
           continue
         }
         // 分类开关 / 方向过滤：不画的荷载连标签一起跳过（见上面的 filters 注释）。

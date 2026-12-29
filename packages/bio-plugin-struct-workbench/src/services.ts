@@ -1560,6 +1560,20 @@ export interface StructAnalysisService {
   edit(mutate: (store: StructModelStore) => void): void
 
   /**
+   * 在**一次通知批次**中执行多次编辑：批次内部的 `edit()` 只写文档、不等价于
+   * 逐次界面刷新；最外层结束时统一校验，并**只发一个** `struct/document-changed`。
+   *
+   * 面向“一个用户动作 = 多次底层写入”的批量脚本（如 AI 的
+   * `python.run_batch_ops`）。它**不改变撤销语义**：一步撤销仍由调用方
+   * （`DocumentSession.runBatchTransaction`）负责；本方法只负责校验与事件合并。
+   *
+   * 如果批次最终只有荷载 / 工况 / 组合变化，事件会带 `geometryChanged: false`，
+   * 宿主据此跳过 `/api/state` 的全量几何重拉；其它变化保守地不发该字段。
+   * 只实现单条 `edit()` 的测试替身可以不提供本方法，调用方会退回原路径。
+   */
+  runEditBatch?<T>(fn: () => T | Promise<T>): Promise<T>
+
+  /**
    * 荷载 / 样式 / 工况 / 组合 / 施工阶段请求端点适配器（ADR-0071 M2）：
    * 让服务端与工具层经 `ctx.structAnalysis` 即可调用，无需顶部静态 import 本包。
    */
@@ -1617,6 +1631,15 @@ export interface StructDocumentChangedPayload {
    * 展示口径（最近一次校验时的特化注册表）与打开时刻的快照可能因后装/卸载特化而不同。
    */
   readonly analysisBlocked: boolean
+  /**
+   * 这次事件是否**确定没有改变 3D 几何输入**。
+   *
+   * 只在服务端能确定“仅荷载 / 工况 / 组合等非几何字段变了”时发 `false`；
+   * 几何可能有变化、换文档、或旧宿主不认识该字段时**省略**（不是 `true`）。
+   * 消费方必须保守处理：`false` 才跳过 `/api/state` 重拉；缺省 / 其它值按
+   * “需要刷新几何”执行。这样旧服务端不会让新前端漏画构件。
+   */
+  readonly geometryChanged?: boolean
 }
 
 /** `struct/result-changed` 的载荷。 */

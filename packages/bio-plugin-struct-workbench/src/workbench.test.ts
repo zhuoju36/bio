@@ -897,6 +897,76 @@ test('编辑后 document-changed 的 invalidated 用依赖图命名且非空，�
   )
 })
 
+test('编辑只改荷载：事件带 geometryChanged=false；改几何时不带该字段', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(loadedDocument())
+  documentChanged.length = 0
+
+  workbench.edit((store) =>
+    store.addLoadV7(5, { kind: 'line', member: 1, direction: 'local-v', q: -1000 }),
+  )
+  const loadEvent = documentChanged.at(-1)
+  assert.equal(loadEvent?.geometryChanged, false, '只加荷载不应要求重拉三维几何')
+
+  workbench.edit((store) => {
+    const joint = store.joints()[0]
+    assert.ok(joint !== undefined)
+    store.moveJoint(joint.id, [joint.coords[0] + 0.1, joint.coords[1], joint.coords[2]])
+  })
+  const geometryEvent = documentChanged.at(-1)
+  assert.equal(
+    'geometryChanged' in (geometryEvent ?? {}),
+    false,
+    '移动节点改变了几何输入，不能声称 geometryChanged=false',
+  )
+})
+
+test('runEditBatch：批次内多次 edit 只发一个事件，纯荷载批次 geometryChanged=false', async () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(loadedDocument())
+  documentChanged.length = 0
+
+  await workbench.runEditBatch(() => {
+    for (const q of [-1000, -2000, -3000]) {
+      workbench.edit((store) => store.addLoadV7(5, { kind: 'line', member: 1, direction: 'local-v', q }))
+    }
+  })
+  assert.equal(documentChanged.length, 1, '3 次写入只能产生 1 个事件')
+  assert.equal(documentChanged[0]?.geometryChanged, false)
+  assert.equal(
+    workbench.document().patterns.find((pattern) => pattern.id === 5)?.loads.length,
+    4,
+    '3 条新荷载与原有 1 条都在',
+  )
+})
+
+test('runEditBatch：几何改动仍会发事件，且不标 geometryChanged=false', async () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(loadedDocument())
+  documentChanged.length = 0
+
+  await workbench.runEditBatch(() => {
+    workbench.edit((store) => store.updateMaterial(MATERIAL_ID, { ...MATERIAL }))
+    workbench.edit((store) => store.updateMaterial(MATERIAL_ID, { ...MATERIAL, name: 'C30改' }))
+  })
+  assert.equal(documentChanged.length, 1)
+  assert.equal('geometryChanged' in (documentChanged[0] ?? {}), false)
+  assert.equal(workbench.document().materials.find((m) => m.id === MATERIAL_ID)?.name, 'C30改')
+})
+
+test('runEditBatch：批次中读取 documentIssues() 会按需补算，不返回批次前的旧结论', async () => {
+  const { workbench } = createHarness()
+  workbench.open(loadedDocument())
+
+  await workbench.runEditBatch(() => {
+    workbench.edit((store) => store.updateMaterial(MATERIAL_ID, invalidMaterial()))
+    assert.ok(
+      workbench.documentIssues().some((issue) => issue.code === 'material-elastic-invalid'),
+      '批次内工具若读取问题清单，必须看到刚编辑出的 error',
+    )
+  })
+})
+
 /* ────────────────── 文档校验结果随事件发出（T4e） ────────────────── */
 
 /**
