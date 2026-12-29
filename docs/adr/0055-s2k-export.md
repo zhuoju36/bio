@@ -147,9 +147,19 @@ modulusToPa / lineLoadToNm / …`，把 SI 值**除以**这些因子：
 两条分量荷载，但合力相同）。只支持 `local-y` / `local-z`：`global-*` 与
 `local-x` 整条跳过并计数（文档派生也拒绝这些方向，不静默截断）。
 
-面荷载：`global-Z` → `Dir=Gravity`，`UnifLoad = −q / surfaceLoadToNm2`
-（导入器对 Gravity 取负号）；`local-z` → `CoordSys=Local`、`Dir=3`、
-`UnifLoad = q / surfaceLoadToNm2`。其它方向跳过并计数。
+面荷载支持 `gravity` / `global-Z` / `local-w`：前两者写 `CoordSys=GLOBAL`、
+`Dir=Gravity`（`global-Z` 取反号，导入器两边都读回 `gravity`），后者写
+`CoordSys=Local`、`Dir=3`；其它方向跳过并计数。按 `transfer.target` 分流：
+
+- `shell`（含普通面缺省）→ `AREA LOADS - UNIFORM`；
+- `frames`（含只导荷面缺省）→ `AREA LOADS - UNIFORM TO FRAME`，`DistType` 写
+  SAP 的 `"One way"` / `"Two way"`；
+- `joints`（角点一致节点力）没有对应 SAP 表面积荷载表，显式跳过；
+- 旧文档 `auto` 的映射：矩形、`b/a ≥ 2` 且面积局部 1 轴为短边时写
+  `One way`（与 BiO 的自动单向一致）；其余写 `Two way`。细长矩形但局部 1 轴
+  为长边时 BiO 的自动荷载走长边，而 SAP 的 `One way` 只能沿局部 1 轴分配，
+  因此按 `Two way` 近似并以 `area-load-auto-distribution-approximated`
+  汇总 warning，不逐条刷屏。
 
 节点力六个分量直写 `CoordSys=GLOBAL`。荷载样式只导出
 `dead/live/wind/snow/seismic/temperature`（`DesignType=Dead/Live/Wind/Snow/
@@ -171,8 +181,13 @@ DesignType 没有对应机制，导入器也不接受）。
 
 ### D6 排除项：逐类 warning + 计数，不写"看起来对"的近似
 
-**不导出**：体块（solid）、Link、刚性连接、只导荷面（`surface.behavior='none'`）、
-变截面（taper，不写半截 `Nonprismatic`）、工况 / 组合、孤立节点。
+**不导出**：体块（solid）、Link、刚性连接、变截面（taper，不写半截
+`Nonprismatic`）、工况 / 组合、孤立节点。只导荷面不是排除项：它写
+`AREA SECTION ASSIGNMENTS` 的 `Section=None`、`MatProp=Default`，几何仍进
+`CONNECTIVITY - AREA`；到框架的面荷载写 `AREA LOADS - UNIFORM TO FRAME`。
+到角点的面荷载仍不导出。导入器读 `Section=None` 时恢复
+`surface.behavior='none'` 且不留 `sectionId`；读 U2F 时恢复
+`transfer.target='frames'` 与 `DistType` 对应的 `one-way` / `two-way`。
 
 变截面构件**整根跳过**而不是当常截面写：写常截面会让"看起来正常、刚度不对"，
 这是比"少一根梁"更坏的失败模式。
@@ -229,8 +244,9 @@ P21 之后 v7（joints 一等实体）是唯一文档格式；本 ADR 原文仍�
   但给 `joint-coordinate-duplicate` warning：本仓库重导入按 1 µm 吸附会合并。
 - **`interiorJoints`**（框架中段连接点）本期不拆分构件，保留单根框架并 warning
   `member-interior-joints-not-exported`（SAP 里该点表现为孤立结点、不与杆件相连）。
-- **Link / 体块 / 刚性连接 / 变截面 / 只导荷面** 仍逐类跳过并计数；Link 在 v7
-  里是 `kind:'link'` 构件，由成员循环计数（不再是独立 `document.links` 数组）。
+- **Link / 体块 / 刚性连接 / 变截面** 仍逐类跳过并计数；Link 在 v7 里是
+  `kind:'link'` 构件，由成员循环计数（不再是独立 `document.links` 数组）。
+  只导荷面已按 `Section=None` 导出（见下节修订）。
 
 测试同步覆盖：JOINT 表 / 构件引用 / 支座 / 结点力 / 编组（含 Joint 成员）/
 round-trip 的 joint id 保真。
@@ -244,3 +260,22 @@ round-trip 的 joint id 保真。
 当前修复：等翼缘 I 行显式写 `t2b=t2`、`tfb=tf`，满足 SAP 行完整性；
 导入器仍只读 `t2/tf`，v8/v9 的 I part 也仍只表达等翼缘。不等翼缘在导入 /
 SD Section / 迁移中的丢失，按下个文件版本升级计划处理，不在本轮扩大格式。
+
+## 2026-12-29 修订：只导荷面 `Section=None` 与 Uniform to Frame
+
+SAP2000 的只导荷面积对象是 `AREA SECTION ASSIGNMENTS` 里的
+`Section=None MatProp=Default`：不参与刚度，但保留面积几何，可作为
+`AREA LOADS - UNIFORM TO FRAME` 的导荷载体。导出器据此：
+
+- 只导荷面（`surface.behavior='none'`）不再整面跳过，写入 `CONNECTIVITY - AREA`
+  与 `Section=None` 赋值；`AREA SECTION PROPERTIES` 不新增空截面。
+- 其缺省荷载（无 `transfer`，文档语义为 `frames + auto`）以及显式
+  `transfer.target='frames'` 的荷载写入 `AREA LOADS - UNIFORM TO FRAME`。
+- 普通参与刚度的面仍写 `AREA LOADS - UNIFORM`；`target='shell'` 不会因为
+  导荷面而写成 None 壳。
+- `Section=None` 重导入为只导荷面；U2F 重导入为 `target='frames'`。
+
+真实项目“深圳歌剧院北区”（4,150 构件、1,692 面）验证：1,692 个面全部导出
+（含 294 个 `Section=None`），1,470 条 U2F 行全部重导入；其中 109 条写
+`One way`、1,361 条写 `Two way`（含 87 条长边落在局部 1 轴的 auto 近似）。
+温度荷载、工况、组合、体块、Link、刚性连接、变截面仍在导出范围外。

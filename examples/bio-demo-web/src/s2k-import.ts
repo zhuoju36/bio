@@ -86,6 +86,8 @@ import type {
   SectionRole,
   SurfaceSection,
   SurfaceLoad,
+  SurfaceLoadDistribution,
+  SurfaceLoadTransfer,
   Vector3,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -2445,9 +2447,13 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     }
 
     const assignment = areaAssignmentByName.get(label)
+    let loadOnly = false
     let sectionId: string | undefined
     if (assignment === undefined) {
       areasWithoutSection += 1
+    } else if (assignment.section.trim().toLowerCase() === 'none') {
+      // SAP 的 Area Section=None：不参与刚度、只用于 Uniform to Frame 导荷。
+      loadOnly = true
     } else {
       const section = sectionBuild.surfaceByName.get(assignment.section)
       if (section === undefined) {
@@ -2465,6 +2471,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       // v7 只存拓扑引用；角点顺序沿用 S2K 的 `Joint1…4` 顺序。
       joints: jointIds,
       ...(sectionId === undefined ? {} : { sectionId }),
+      ...(loadOnly ? { surface: { behavior: 'none' as const } } : {}),
     }
     members.push(member)
     memberIdByAreaLabel.set(label, id)
@@ -2822,70 +2829,110 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     collector.warn('frame-load-direction', `${frameLoadCoordSys} 条框架分布荷载的方向不受支持；未导入。`, 'loads')
   }
 
-  // ── 面均布荷载 ──
-  const areaLoads = useTable(parsed, used, 'AREA LOADS - UNIFORM')
+  // ── 面荷载：壳均布 + 导荷到框架（SAP 的 Uniform to Frame）──
   const surfaceByKey = new Map<
     string,
-    { member: number; direction: 'global-Z' | 'local-w' | 'gravity'; q: number }
+    {
+      member: number
+      direction: 'global-Z' | 'local-w' | 'gravity'
+      q: number
+      transfer?: SurfaceLoadTransfer
+    }
   >()
   let areaLoadUnsupported = 0
   let areaLoadUnknownArea = 0
-  for (const row of areaLoads?.rows ?? []) {
-    const areaLabel = labelOf(row, 'Area')
-    if (areaLabel === undefined) continue
-    const patternName = labelOf(row, 'LoadPat')
-    const patternId = patternName === undefined ? undefined : patternIdByName.get(patternName)
-    if (patternId === undefined) {
-      collector.skip(
-        'load-unknown-pattern',
-        '荷载引用的荷载样式不在 LOAD PATTERN DEFINITIONS 里（或该样式未导入）；跳过该条荷载。',
-        `${areaLabel} → ${patternName ?? '?'}`,
-      )
-      continue
+  let areaLoadDistributionUnsupported = 0
+  const areaLoadTables: readonly (readonly [string, 'shell' | 'frames'])[] = [
+    ['AREA LOADS - UNIFORM', 'shell'],
+    ['AREA LOADS - UNIFORM TO FRAME', 'frames'],
+  ]
+  for (const [tableName, target] of areaLoadTables) {
+    const table = useTable(parsed, used, tableName)
+    for (const row of table?.rows ?? []) {
+      const areaLabel = labelOf(row, 'Area')
+      if (areaLabel === undefined) continue
+      const patternName = labelOf(row, 'LoadPat')
+      const patternId = patternName === undefined ? undefined : patternIdByName.get(patternName)
+      if (patternId === undefined) {
+        collector.skip(
+          'load-unknown-pattern',
+          '荷载引用的荷载样式不在 LOAD PATTERN DEFINITIONS 里（或该样式未导入）；跳过该条荷载。',
+          `${areaLabel} → ${patternName ?? '?'}`,
+        )
+        continue
+      }
+      const memberId = memberIdByAreaLabel.get(areaLabel)
+      if (memberId === undefined) {
+        areaLoadUnknownArea += 1
+        collector.skip('area-load-unknown-area', '面荷载引用的面没有导入；跳过。', areaLabel)
+        continue
+      }
+      const coordSys = (labelOf(row, 'CoordSys') ?? 'GLOBAL').toUpperCase()
+      const dir = (labelOf(row, 'Dir') ?? '').trim().toLowerCase()
+      const value = numberField(row, 'UnifLoad')
+      if (!finite(value) || value === 0) {
+        areaLoadUnsupported += 1
+        collector.skip('area-load-unsupported', '面荷载的数值缺失或为 0；跳过。', areaLabel)
+        continue
+      }
+      let direction: 'global-Z' | 'local-w' | 'gravity' | undefined
+      let q = 0
+      if (dir === 'gravity') {
+        // SAP 的 Gravity 是**沿世界重力方向的集度**（正值向下），文档层
+        // `direction: 'gravity'` 同口径（q > 0 向下），直接转写。
+        // 不再伪装成 `global-Z` + 负 q：那样竖墙上的 gravity 会因"法向投影为 0"
+        // 在派生期失败，而重力在竖墙面内是真实存在的面内牵引。
+        direction = 'gravity'
+        q = value * scale.surfaceLoadToNm2
+      } else if (coordSys === 'LOCAL' && dir === '3') {
+        direction = 'local-w'
+        q = value * scale.surfaceLoadToNm2
+      }
+      if (direction === undefined) {
+        areaLoadUnsupported += 1
+        collector.skip(
+          'area-load-unsupported',
+          '面荷载只支持 Dir=Gravity（世界重力方向）与 Local 3（局部法向）；其它方向本期不导入。',
+          areaLabel,
+        )
+        continue
+      }
+      let transfer: SurfaceLoadTransfer | undefined
+      if (target === 'frames') {
+        const rawDistribution = (labelOf(row, 'DistType') ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '')
+        let distribution: SurfaceLoadDistribution
+        if (rawDistribution === '' || rawDistribution === 'auto') {
+          distribution = 'auto'
+        } else if (rawDistribution === 'oneway' || rawDistribution === '1') {
+          distribution = 'one-way'
+        } else if (rawDistribution === 'twoway' || rawDistribution === '2') {
+          distribution = 'two-way'
+        } else {
+          areaLoadDistributionUnsupported += 1
+          collector.skip(
+            'area-load-distribution-unsupported',
+            `面的导荷类型 DistType='${labelOf(row, 'DistType') ?? ''}' 不受支持（支持 One way / Two way）；未导入。`,
+            areaLabel,
+          )
+          continue
+        }
+        transfer = { target: 'frames', distribution }
+      }
+      const key = `${patternId}|${memberId}|${direction}|${
+        transfer === undefined ? 'shell' : `frames|${transfer.distribution ?? 'auto'}`
+      }`
+      const existing = surfaceByKey.get(key)
+      if (existing !== undefined) {
+        existing.q += q
+        continue
+      }
+      surfaceByKey.set(key, {
+        member: memberId,
+        direction,
+        q,
+        ...(transfer === undefined ? {} : { transfer }),
+      })
     }
-    const memberId = memberIdByAreaLabel.get(areaLabel)
-    if (memberId === undefined) {
-      areaLoadUnknownArea += 1
-      collector.skip('area-load-unknown-area', '面荷载引用的面没有导入；跳过。', areaLabel)
-      continue
-    }
-    const coordSys = (labelOf(row, 'CoordSys') ?? 'GLOBAL').toUpperCase()
-    const dir = (labelOf(row, 'Dir') ?? '').trim().toLowerCase()
-    const value = numberField(row, 'UnifLoad')
-    if (!finite(value) || value === 0) {
-      areaLoadUnsupported += 1
-      collector.skip('area-load-unsupported', '面均布荷载的数值缺失或为 0；跳过。', areaLabel)
-      continue
-    }
-    let direction: 'global-Z' | 'local-w' | 'gravity' | undefined
-    let q = 0
-    if (dir === 'gravity') {
-      // SAP 的 Gravity 是**沿世界重力方向的集度**（正值向下），文档层
-      // `direction: 'gravity'` 同口径（q > 0 向下），直接转写。
-      // 不再伪装成 `global-Z` + 负 q：那样竖墙上的 gravity 会因"法向投影为 0"
-      // 在派生期失败，而重力在竖墙面内是真实存在的面内牵引。
-      direction = 'gravity'
-      q = value * scale.surfaceLoadToNm2
-    } else if (coordSys === 'LOCAL' && dir === '3') {
-      direction = 'local-w'
-      q = value * scale.surfaceLoadToNm2
-    }
-    if (direction === undefined) {
-      areaLoadUnsupported += 1
-      collector.skip(
-        'area-load-unsupported',
-        '面均布荷载只支持 Dir=Gravity（世界重力方向）与 Local 3（局部法向）；其它方向本期不导入。',
-        areaLabel,
-      )
-      continue
-    }
-    const key = `${patternId}|${memberId}|${direction}`
-    const existing = surfaceByKey.get(key)
-    if (existing !== undefined) {
-      existing.q += q
-      continue
-    }
-    surfaceByKey.set(key, { member: memberId, direction, q })
   }
   for (const [key, accumulator] of surfaceByKey) {
     // 求和后为 0 = 同一样式上正反两条等值荷载；不写进文档。
@@ -2898,6 +2945,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       member: accumulator.member,
       direction: accumulator.direction,
       q: accumulator.q,
+      ...(accumulator.transfer === undefined ? {} : { transfer: accumulator.transfer }),
     }
     bucket.push(load)
     loadCount += 1
@@ -2905,7 +2953,14 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   if (areaLoadUnsupported > 0) {
     collector.warn(
       'area-load-unsupported',
-      `${areaLoadUnsupported} 条面均布荷载的方向 / 数值不受支持（只支持 Gravity 与 Local 3）；未导入。`,
+      `${areaLoadUnsupported} 条面荷载的方向 / 数值不受支持（只支持 Gravity 与 Local 3）；未导入。`,
+      'loads',
+    )
+  }
+  if (areaLoadDistributionUnsupported > 0) {
+    collector.warn(
+      'area-load-distribution-unsupported',
+      `${areaLoadDistributionUnsupported} 条面的导荷类型 DistType 不受支持（只支持 One way / Two way）；未导入。`,
       'loads',
     )
   }
@@ -3044,7 +3099,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   countTableSkip(parsed, collector, 'CONNECTIVITY - LINK', 'link-not-imported', '连接单元（Link）', 'Link')
   countTableSkip(parsed, collector, 'CABLE SECTION DEFINITIONS', 'cable-not-imported', '索截面', 'CableSect')
   countTableSkip(parsed, collector, 'TENDON SECTION DEFINITIONS', 'tendon-not-imported', '腱截面', 'TendonSect')
-  countTableSkip(parsed, collector, 'AREA LOADS - UNIFORM TO FRAME', 'area-load-to-frame-not-imported', '面的导荷到框架荷载', 'Area')
   countTableSkip(parsed, collector, 'GROUPS 3', 'group-mass-not-imported', '编组的质量 / 重量', 'GroupName')
   countTableSkip(parsed, collector, 'SOLID PROPERTY DEFINITIONS', 'solid-not-imported', '实体属性', 'SolidProp')
   const overwrite = s2kTableOf(parsed, 'OVERWRITES - STEEL DESIGN')
