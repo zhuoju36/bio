@@ -17,7 +17,9 @@
  * | ψc(活) | 默认 0.7 | 活载作为**伴随**可变荷载 / 标准组合里的伴随活载 | GB 50009-2012 表 5.1.1 常见取值 |
  * | ψc(风) | 默认 0.6 | 风作为伴随可变荷载 / 标准组合里的风 | GB 50009-2012 |
  * | ψc(雪) | 默认 0.7 | 雪作为伴随可变荷载（只进非抗震基本组合） | GB 50009-2012 常用 |
+ * | ψc(温度) | 默认 0.6 | 温度作为伴随可变荷载 / 标准组合里的温度 | GB 50009-2012 第 9.1.3 条 |
  * | ψq(活) | 默认 0.6，可按类别覆盖 | 准永久组合里的活载 | GB 50009-2012 表 5.1.1 |
+ * | ψq(温度) | 默认 0.4 | 准永久组合里的温度 | GB 50009-2012 第 9.1.3 条 |
  * | ψge(活/雪) | 楼面 0.5、书库/档案库 0.8、按实际 1.0、屋面 0、雪 0.5 | 抗震基本组合重力荷载代表值 | GB 50011-2010（2024 年版）表 5.1.3，**独立于 ψq** |
  *
  * **这是常用值不是规范表。** 真实工程要按结构类型、工程类别、地区取值：
@@ -51,19 +53,22 @@
  *
  * ## 生成口径
  *
- * 设 D = 全部 `dead` 样式、V = 全部 `live`/`wind`/`snow` 样式：
+ * 设 D = 全部 `dead` 样式、V = 全部 `live`/`wind`/`snow`/`temperature` 样式：
  *
  *  - **基本组合（fundamental）**：每个 V 中的样式 Vₗ 各一条
  *    `1.3·D + 1.5·Vₗ + Σ_{V≠Vₗ} 1.5·ψc(V)·V`；
  *  - **标准组合（characteristic）**：按每个活载样式各主导一条
- *    `1.0·D + 1.0·活ₗ + Σ_{活≠活ₗ} ψc(活)·活 + Σ ψc(风)·风`；
+ *    `1.0·D + 1.0·活ₗ + Σ_{活≠活ₗ} ψc(活)·活 + Σ ψc(风)·风
+ *    + Σ ψc(温度)·温度`；
  *    单活载且风为默认 0.6 时保持原来的名称 `标准组合：恒+活（+0.6 风）`，
  *    单活载且没有风时名称是 `标准组合：恒+活`；
  *    雪荷载本期仍不进入标准组合，会记 `notes`；
  *  - **准永久组合（quasi-permanent）**：`1.0·D + Σ ψq(V)·V`，至少一个活载样式；
- *    缺省只计活载，风/雪只有显式给出 `[ψq=...]` 时才计入；
+ *    缺省计活载与温度（活 ψq=0.6、温度 ψq=0.4），风/雪只有显式给出
+ *    `[ψq=...]` 时才计入；
  *  - **抗震基本组合（fundamental，seismic）**：
  *    `1.3·(D + Σ ψge·(楼面活/屋面活/雪)) + 1.4·V_E`；
+ *    温度不是重力荷载，不进入 GE，也不进入抗震基本组合（与风相同）；
  *    `V_E` 可以是 `response-spectrum` 工况（反应谱），也可以是对应 `seismic`
  *    样式的线性静力工况（等效地震力）。反应谱结果的方向正负包络由结果层对
  *    含 RSA 的 `linear-add` 组合取 `S−R / S+R`（ADR-0075），所以只生成一条；
@@ -85,6 +90,9 @@
  *    施加 0.85 / 0.3 等 GB 50011 方向组合系数；B-09 起可在组合上显式写
  *    `responseSpectrumRule: 'srss-0.85'` / `'srss'` 表达方向组合（需要单方向
  *    RSA 工况），但本生成器不产出该字段，仍需人工补上或后处理；
+ *  - **不做同类样式互斥**：多个风样式或多个温度样式都按独立可变作用参与组合；
+ *    生成器不推断 WIND±X/Y 或 T+/T− 的互斥关系，需要互斥时请拆工况 / 样式或
+ *    在生成后调整组合；
  *  - **不做时程抗震组合**：带地面运动的 `time-history` 工况不能参与 `linear-add`
  *    （时程/非线性结果叠加在物理上无效），会记 `notes` 而不是静默跳过；
  *  - **不做频遇组合 / ψf**：文档契约已提供 `frequent` 类别（B-09），但本生成器
@@ -115,8 +123,8 @@ import type {} from '@building-in-one/bio-plugin-struct-workbench'
 /** 生成器 id（调用方 `generateCombinations('gb50068-auto')`）。 */
 export const GB50068_AUTO_GENERATOR_ID = 'gb50068-auto'
 
-/** 可变荷载种类（参与非抗震组合的三类）。 */
-const VARIABLE_KINDS = ['live', 'wind', 'snow'] as const
+/** 可变作用种类（参与非抗震组合的四类；温度不计入 GE）。 */
+const VARIABLE_KINDS = ['live', 'wind', 'snow', 'temperature'] as const
 type VariableKind = (typeof VARIABLE_KINDS)[number]
 
 /** 非抗震基本组合的分项系数。 */
@@ -132,10 +140,14 @@ const DEFAULT_PSI_C: Readonly<Record<VariableKind, number>> = {
   live: 0.7,
   wind: 0.6,
   snow: 0.7,
+  temperature: 0.6,
 }
 
 /** 缺省 ψq（准永久值系数）；活载无类别信息时偏保守地取住宅/办公常用值 0.6。 */
 const DEFAULT_LIVE_PSI_Q = 0.6
+
+/** 温度作用准永久值系数（GB 50009-2012 第 9.1.3 条）。 */
+const DEFAULT_TEMPERATURE_PSI_Q = 0.4
 
 /**
  * GB 50009-2012 表 5.1.1 的常见楼面/屋面活荷载类别，以及 GB 50011-2010
@@ -519,6 +531,8 @@ function inferGeCoefficient(
   categorySource?: 'name' | 'tag',
 ): GeInference | undefined {
   if (kind === 'wind') return undefined
+  // 温度作用属于间接作用，不计入重力荷载代表值。
+  if (kind === 'temperature') return undefined
   if (kind === 'snow') return { value: 0.5, label: '雪荷载' }
   // 显式 [类别=...] 标签优先于样式名里的模糊词（例如"屋面设备 [类别=旅馆]"不应被"屋面"截成 GE=0）。
   if (categorySource === 'tag') {
@@ -569,8 +583,10 @@ interface ParsedPsiOverrides {
 const COEFFICIENT_NOTE =
   '系数取值（默认值，**不是规范表**）：γG=1.3、γQ=1.5、' +
   'γG(GE)=1.3、γEh=1.4（GB 50011-2010 2024 年版表 5.4.1；旧版 1.2/1.3 不再采用）、' +
-  'ψc(活)=0.7、ψc(风)=0.6、ψc(雪)=0.7、ψq(活)=0.6（缺省）；' +
+  'ψc(活)=0.7、ψc(风)=0.6、ψc(雪)=0.7、ψc(温度)=0.6、ψq(活)=0.6、' +
+  'ψq(温度)=0.4（GB 50009-2012 第 9.1.3 条）；' +
   'GE 组合值系数按 GB 50011 表 5.1.3 独立取值，不沿用 ψq；' +
+  '温度作用不计入 GE，也不进入抗震基本组合；' +
   '可按样式名里的 [ψq=0.4]/[ψc=0.7]/[ψge=0.5] 或 [类别=旅馆] 覆盖；' +
   '频遇组合/ψf 尚未实现（frequent 类别已可用，但本生成器未实现 ψf 取值）；' +
   '按工程类别/地区取精确值时请复核或使用规范插件。'
@@ -689,7 +705,7 @@ function effectivePsi(
   notes: string[],
 ): PatternPsi | undefined {
   if (!isVariableKind(kind)) {
-    notes.push('样式 kind 不是活载/风载/雪载，无法计算 ψ，已跳过。')
+    notes.push('样式 kind 不是活载/风载/雪载/温度，无法计算 ψ，已跳过。')
     return undefined
   }
   if (!isRecord(pattern)) {
@@ -705,7 +721,12 @@ function effectivePsi(
   const overrides = parsePsiOverrides(name, notes)
 
   let psiC = DEFAULT_PSI_C[kind]
-  let psiQ: number | undefined = kind === 'live' ? DEFAULT_LIVE_PSI_Q : undefined
+  let psiQ: number | undefined =
+    kind === 'live'
+      ? DEFAULT_LIVE_PSI_Q
+      : kind === 'temperature'
+        ? DEFAULT_TEMPERATURE_PSI_Q
+        : undefined
   let category: LoadCategory | undefined
   let categorySource: 'name' | 'tag' | undefined
 
@@ -760,6 +781,11 @@ function effectivePsi(
       notes.push(
         `样式 ${name} 是风载，风不计入 GE（GB 50011 表 5.1.3），已忽略 [ψge=...] 覆盖。`,
       )
+    } else if (kind === 'temperature') {
+      notes.push(
+        `样式 ${name} 是温度样式，温度作用不计入 GE（GB 50011 表 5.1.3 是重力荷载代表值），` +
+          '已忽略 [ψge=...] 覆盖。',
+      )
     } else {
       psiGe = overrides.psiGe
       geExplicit = true
@@ -771,11 +797,15 @@ function effectivePsi(
       ? undefined
       : `${categorySource === 'tag' ? '[类别] 指定' : '按名称推断'}「${category.label}」`
   const psiCNote =
-    overrides.psiC !== undefined
-      ? `ψc=${psiC}（显式覆盖）`
-      : categoryText !== undefined
-        ? `ψc=${psiC}（${categoryText}）`
-        : `ψc=${psiC}（缺省）`
+    kind === 'temperature'
+      ? overrides.psiC !== undefined
+        ? `ψc=${psiC}（显式覆盖）`
+        : `ψc=${psiC}（GB 50009-2012 第 9.1.3 条）`
+      : overrides.psiC !== undefined
+        ? `ψc=${psiC}（显式覆盖）`
+        : categoryText !== undefined
+          ? `ψc=${psiC}（${categoryText}）`
+          : `ψc=${psiC}（缺省）`
   const psiQNote =
     overrides.psiQ !== undefined
       ? `ψq=${psiQ}（显式覆盖）`
@@ -786,6 +816,8 @@ function effectivePsi(
   let geNote: string
   if (kind === 'wind') {
     geNote = 'GE 不计入（GB 50011 表 5.1.3 无风荷载项）'
+  } else if (kind === 'temperature') {
+    geNote = 'GE 不计入（温度作用不是重力荷载，不进入抗震基本组合）'
   } else if (geExplicit) {
     geNote = `GE 组合值系数=${psiGe}（[ψge=...] 显式覆盖）`
   } else if (psiGe === undefined) {
@@ -801,10 +833,17 @@ function effectivePsi(
   const psiSummary =
     kind === 'live'
       ? `${psiCNote}、${psiQNote}`
-      : overrides.psiQ !== undefined
-        ? `${psiCNote}；ψq=${psiQ}（显式覆盖，进入准永久组合）`
-        : `${psiCNote}；ψq 不采用（需显式 [ψq=...] 才进入准永久组合）`
-  const kindLabel = kind === 'live' ? '活载' : kind === 'wind' ? '风载' : '雪载'
+      : kind === 'temperature'
+        ? `${psiCNote}；${
+            overrides.psiQ !== undefined
+              ? `ψq=${psiQ}（显式覆盖，进入准永久组合）`
+              : `ψq=${psiQ}（GB 50009-2012 第 9.1.3 条，进入准永久组合）`
+          }`
+        : overrides.psiQ !== undefined
+          ? `${psiCNote}；ψq=${psiQ}（显式覆盖，进入准永久组合）`
+          : `${psiCNote}；ψq 不采用（需显式 [ψq=...] 才进入准永久组合）`
+  const kindLabel =
+    kind === 'live' ? '活载' : kind === 'wind' ? '风载' : kind === 'snow' ? '雪载' : '温度'
   notes.push(`样式 ${name}（${kindLabel}）：${psiSummary}；${geNote}。`)
 
   return {
@@ -885,7 +924,7 @@ function groupPatterns(
         typeof rawId === 'number' && Number.isFinite(rawId) ? `id=${rawId}` : '无有效 id'
       notes.push(
         `patterns[${index}]（${idText}）缺少非空 name，已跳过该样式；` +
-          '活载/风载/雪载样式必须有可读名称，否则无法在 notes 和组合中标识它。',
+          '活载/风载/雪载/温度样式必须有可读名称，否则无法在 notes 和组合中标识它。',
       )
       continue
     }
@@ -920,7 +959,7 @@ function groupPatterns(
 
   if (ignored.length > 0) {
     notes.push(
-      '本期只处理恒载 / 活载 / 风载 / 雪载 / 地震样式；以下样式不参与自动组合：' +
+      '本期只处理恒载 / 活载 / 风载 / 雪载 / 温度 / 地震样式；以下样式不参与自动组合：' +
         ignored
           .map((pattern) => `${pattern.name}（${String(pattern.kind)}，id ${pattern.id}）`)
           .join('、') +
@@ -1026,7 +1065,7 @@ function addGravityRepresentative(
 ): void {
   for (const pattern of dead) builder.add(pattern, SEISMIC_PERMANENT_FACTOR)
   for (const pattern of variables) {
-    if (pattern.kind === 'wind') continue
+    if (pattern.kind === 'wind' || pattern.kind === 'temperature') continue
     const psiGe = psiByPattern.get(pattern.id)?.psiGe
     if (psiGe === undefined) continue
     builder.add(pattern, coefficientProduct(SEISMIC_PERMANENT_FACTOR, psiGe))
@@ -1108,9 +1147,9 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
   }
   if (variables.length === 0 && !hasSeismicIntent) {
     problems.push(
-      '没有可变荷载样式（活载 / 风载 / 雪载），也没有可用于抗震基本组合的反应谱工况或 seismic 样式：' +
+      '没有可变荷载样式（活载 / 风载 / 雪载 / 温度），也没有可用于抗震基本组合的反应谱工况或 seismic 样式：' +
         '只有恒载无法生成承载能力 / 正常使用 / 抗震组合。' +
-        '请先建活载、风载、雪载或地震作用。',
+        '请先建活载、风载、雪载、温度或地震作用。',
     )
   }
   if (problems.length > 0) {
@@ -1119,7 +1158,7 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
 
   if (variables.length === 0 && hasSeismicIntent) {
     notes.push(
-      '没有活载 / 风载 / 雪载样式：未生成非抗震基本组合、标准组合与准永久组合；' +
+      '没有活载 / 风载 / 雪载 / 温度样式：未生成非抗震基本组合、标准组合与准永久组合；' +
         '本次只尝试生成抗震基本组合。',
     )
   }
@@ -1154,6 +1193,15 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
   for (const pattern of variables) {
     const psi = effectivePsi(pattern, pattern.kind, notes)
     if (psi !== undefined) psiByPattern.set(pattern.id, psi)
+  }
+  const temperaturePatterns = variables.filter((pattern) => pattern.kind === 'temperature')
+  if (temperaturePatterns.length > 0) {
+    notes.push(
+      '温度样式 ' +
+        temperaturePatterns.map((pattern) => `${pattern.name}（id ${pattern.id}）`).join('、') +
+        ' 已按可变作用处理（GB 50009-2012 第 9.1.3 条：ψc=0.6、ψq=0.4）；' +
+        '不计入 GE，也不进入抗震基本组合。',
+    )
   }
 
   // GE 无法归类的活载不能拿 ψq 顶着：只要有这种样式，全部抗震组合跳过。
@@ -1246,7 +1294,7 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
   if (livePatterns.length === 0) {
     notes.push(
       '没有活载样式，未生成标准组合（本期标准组合口径为 1.0 恒 + 1.0 主导活载 + ' +
-        '伴随活载/风 ψc，主导可变荷载必须是活载）。',
+        '伴随活载/风/温度 ψc，主导可变荷载必须是活载）。',
     )
   } else {
     for (const leading of livePatterns) {
@@ -1263,6 +1311,12 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
         const psi = psiByPattern.get(wind.id)
         if (psi === undefined) continue
         builder.add(wind, psi.psiC)
+      }
+      // 温度作用按 GB 50009-2012 第 9.1.3 条以 ψc=0.6 作为伴随可变作用进入标准组合。
+      for (const temperature of temperaturePatterns) {
+        const psi = psiByPattern.get(temperature.id)
+        if (psi === undefined) continue
+        builder.add(temperature, psi.psiC)
       }
 
       if (builder.missing.length > 0) {
@@ -1282,7 +1336,7 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
 
     if (snowPatterns.length > 0) {
       notes.push(
-        '标准组合本期口径为 1.0 恒 + 1.0 主导活载 + 伴随活载/风 ψc，**未纳入雪载**：' +
+        '标准组合本期口径为 1.0 恒 + 1.0 主导活载 + 伴随活载/风/温度 ψc，**未纳入雪载**：' +
           `雪样式 ${snowPatterns.map((p) => p.name).join('、')} 需要按规范全量组合时请用后续版本。`,
       )
     }
@@ -1321,7 +1375,7 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
     )
     if (omitted.length > 0) {
       notes.push(
-        '准永久组合只含恒载与活载（以及显式用 [ψq=...] 指定了准永久系数的风/雪样式）：' +
+        '准永久组合只含恒载与活载（以及温度 ψq=0.4，或显式用 [ψq=...] 指定了准永久系数的风/雪样式）：' +
           `${omitted.map((pattern) => pattern.name).join('、')} 的 ψq 按地区/重现期取值，` +
           '未给覆盖时不编（风的 ψq 通常取 0，雪的 ψq 需按雪压分区）。',
       )

@@ -101,3 +101,4 @@
 | [0090](0090-triangle-load-only.md) | 三角只导荷面：放开文档校验 / 写入守卫 / UI 的三角 `none`，按三角形形心 / 单向条带导荷，并补齐 S2K `Section=None` 往返 | 已实施 | 2026-12-29 |
 | [0091](0091-ignored-loads-do-not-block-design.md) | 忽略荷载（显式 / 自动）不再禁用「构件设计」页签：warning 保留、结果页与运行验算的独立门禁保留 | 已实施 | 2026-12-29 |
 | [0092](0092-coalesce-batch-events-and-skip-geometry-refresh.md) | AI 批量写操作按批次合并为一次 `document-changed`；纯荷载 / 工况 / 组合变更通过 `geometryChanged:false` 跳过三维几何重拉；温度提示去重 | 已实施 | 2026-12-29 |
+| [0093](0093-auto-combinations-include-temperature.md) | 自动组合生成器纳入温度样式：基本 / 标准 / 准永久组合按 γQ=1.5、ψc=0.6、ψq=0.4 参与；温度不计入 GE 与抗震基本组合 | 已实施 | 2026-12-29 |
