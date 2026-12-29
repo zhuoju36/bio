@@ -27,14 +27,20 @@ export const workbenchMessages = {
     'workbench.define.combination': '组合',
     'workbench.define.with-count': '{label}（{count}）',
     'workbench.model.grid': '轴网生成',
-    // 荷载页的七条独立入口（同一对话框，类型锁定）。
+    // 荷载页按目标对象拆分的独立入口（同一对话框，类型锁定）。
     'workbench.load.apply': '施加荷载',
     'workbench.load.apply.nodal': '节点荷载',
     'workbench.load.apply.frame': '框架荷载',
+    'workbench.load.apply.frameTemperature': '框架温度荷载',
+    'workbench.load.apply.frameStrain': '框架应变荷载',
     'workbench.load.apply.temperature': '温度荷载',
     'workbench.load.apply.strain': '应变荷载',
     'workbench.load.apply.surface': '面荷载',
+    'workbench.load.apply.surfaceTransfer': '面导荷载',
+    'workbench.load.apply.surfaceTemperature': '面温度荷载',
+    'workbench.load.apply.surfaceStrain': '面应变荷载',
     'workbench.load.apply.face-pressure': '实体面压力',
+    'workbench.load.apply.solidTemperature': '体块温度',
     'workbench.load.apply.displacement': '强制节点位移',
     'workbench.load.apply.span-point': '跨内集中力',
     // 荷载类型的显示名（对话框只读类型行 / 错误文案共用）。
@@ -1670,11 +1676,27 @@ export const workbenchMessages = {
     'workbench.loads.select.line-empty': '没有可施加框架荷载的选中对象：请选中框架构件。',
     'workbench.loads.select.temperature-empty':
       '没有可施加温度荷载的选中对象：请选中框架 / 面构件（或体块做均匀升温）。',
+    'workbench.loads.select.temperature-frame-empty':
+      '没有可施加框架温度荷载的选中对象：请选中框架构件。',
+    'workbench.loads.select.temperature-surface-empty':
+      '没有可施加面温度荷载的选中对象：请选中面构件。',
+    'workbench.loads.select.temperature-solid-empty':
+      '没有可施加体块温度的选中对象：请选中体块构件（只支持均匀升温）。',
     'workbench.loads.select.strain-empty':
       '没有可施加应变荷载的选中对象：应变荷载支持框架构件（标量 ε0）与壳 / 膜面' +
       '（面内三分量 εx/εy/γxy）。纯弯板（behavior = plate）没有膜自由度、' +
       '只导荷面（behavior = none）不派生单元，都不接受面应变。',
+    'workbench.loads.select.strain-frame-empty':
+      '没有可施加框架应变荷载的选中对象：请选中框架构件。',
+    'workbench.loads.select.strain-surface-empty':
+      '没有可施加面应变荷载的选中对象：面应变支持壳 / 膜面；纯弯板（behavior = plate）' +
+      '与只导荷面（behavior = none）不派生膜单元，不接受面应变。',
     'workbench.loads.select.surface-empty': '没有可施加面荷载的选中对象：请选中面构件。',
+    'workbench.loads.select.surface-shell-empty':
+      '没有可施加面荷载的选中对象：请选中壳 / 板 / 膜面；只导荷面没有壳单元，' +
+      '请改用「面导荷载」。',
+    'workbench.loads.select.surface-transfer-empty':
+      '没有可施加面导荷载的选中对象：请选中面构件（含只导荷面）。',
     'workbench.loads.select.face-pressure-empty': '没有可施加面压力的选中对象：请选中体块构件。',
     'workbench.loads.select.displacement-empty':
       '没有可施加强制节点位移的选中对象：请选中框架构件或节点。',
@@ -3429,10 +3451,16 @@ export const workbenchMessages = {
     'workbench.load.apply': 'Apply loads', // needs-review
     'workbench.load.apply.nodal': 'Nodal load', // needs-review
     'workbench.load.apply.frame': 'Frame load', // needs-review
+    'workbench.load.apply.frameTemperature': 'Frame temperature load', // needs-review
+    'workbench.load.apply.frameStrain': 'Frame strain load', // needs-review
     'workbench.load.apply.temperature': 'Temperature load', // needs-review
     'workbench.load.apply.strain': 'Strain load', // needs-review
     'workbench.load.apply.surface': 'Surface load', // needs-review
+    'workbench.load.apply.surfaceTransfer': 'Surface load transfer', // needs-review
+    'workbench.load.apply.surfaceTemperature': 'Surface temperature load', // needs-review
+    'workbench.load.apply.surfaceStrain': 'Surface strain load', // needs-review
     'workbench.load.apply.face-pressure': 'Solid face pressure', // needs-review
+    'workbench.load.apply.solidTemperature': 'Solid temperature', // needs-review
     'workbench.load.apply.displacement': 'Prescribed nodal displacement', // needs-review
     'workbench.load.apply.span-point': 'Span point load', // needs-review
     'workbench.load.type.nodal': 'Nodal load', // needs-review
@@ -4828,9 +4856,23 @@ export const workbenchMessages = {
     'workbench.loads.select.line-empty': 'No selected object can take a frame load: select frame members.', // needs-review
     'workbench.loads.select.temperature-empty':
       'No selected object can take a temperature load: select frame / surface members (or a solid for uniform heating).', // needs-review
+    'workbench.loads.select.temperature-frame-empty':
+      'No selected object can take a frame temperature load: select frame members.', // needs-review
+    'workbench.loads.select.temperature-surface-empty':
+      'No selected object can take a surface temperature load: select surface members.', // needs-review
+    'workbench.loads.select.temperature-solid-empty':
+      'No selected object can take a solid temperature: select solid members (uniform heating only).', // needs-review
     'workbench.loads.select.strain-empty':
       'No selected object can take a strain load: strain loads support frame members (scalar ε0) and shell / membrane surfaces (in-plane εx/εy/γxy). Pure plates (behavior = plate) have no membrane DOFs and load-only surfaces (behavior = none) derive no elements, so neither accepts surface strain.', // needs-review
+    'workbench.loads.select.strain-frame-empty':
+      'No selected object can take a frame strain load: select frame members.', // needs-review
+    'workbench.loads.select.strain-surface-empty':
+      'No selected object can take a surface strain load: shell / membrane surfaces only; pure plates (behavior = plate) and load-only surfaces (behavior = none) derive no membrane elements and do not accept surface strain.', // needs-review
     'workbench.loads.select.surface-empty': 'No selected object can take a surface load: select surface members.', // needs-review
+    'workbench.loads.select.surface-shell-empty':
+      'No selected object can take a surface load: select shell / plate / membrane surfaces; load-only surfaces have no shell element, so use Surface load transfer instead.', // needs-review
+    'workbench.loads.select.surface-transfer-empty':
+      'No selected object can take a surface load transfer: select surface members (including load-only surfaces).', // needs-review
     'workbench.loads.select.face-pressure-empty': 'No selected object can take a face pressure: select solid members.', // needs-review
     'workbench.loads.select.displacement-empty':
       'No selected object can take a prescribed displacement: select frame members or joints.', // needs-review

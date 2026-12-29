@@ -1,7 +1,8 @@
 /**
  * 荷载目标解析：把 store 的**选中对象**映射成文档层能表达的施加目标。
  *
- * 三个组的五条施加入口（节点 / 框架 / 温度 / 应变 / 面荷载）都要回答同一个问题：
+ * 荷载页的各条施加入口（节点 / 框架 / 温度 / 应变 / 面荷载 / 面导荷载 /
+ * 体块温度等）都要回答同一个问题：
  * "用户现在选中的东西，能作为这类荷载的目标吗？" 答案不能靠功能区各自猜：
  *
  *  - 节点荷载 / 强制节点位移**只锚 joint**（ADR-0057）：它们没有位置概念，
@@ -479,6 +480,8 @@ export function countSelection(document, selectionSet) {
  * @param {object | null | undefined} document
  * @param {{members?: readonly number[], nodes?: readonly number[]} | null | undefined} selectionSet
  * @param {string} type 文档荷载类型（`nodal` / `line` / …）或 {@link SPAN_POINT_TYPE}
+ * @param {{ targetScope?: 'frame' | 'surface' | 'solid', surfaceTransferMode?: 'shell' | 'frames-or-joints' }} [options]
+ *        Ribbon 入口的目标范围 / 面导荷模式；编辑既有荷载时不传。
  * @returns {{
  *   targets: { memberIds: number[], surfaceIds: number[], jointIds: number[] },
  *   counts: { frames: number, surfaces: number, solids: number, nodes: number, unknown: number },
@@ -490,7 +493,7 @@ export function countSelection(document, selectionSet) {
  *   reason: string,
  * }}
  */
-export function resolveSelectionTargets(document, selectionSet, type) {
+export function resolveSelectionTargets(document, selectionSet, type, options = {}) {
   const counts = countSelection(document, selectionSet)
   const nodeAnchored = type === 'nodal' || type === 'displacement'
   const targets = { memberIds: [], surfaceIds: [], jointIds: [] }
@@ -527,7 +530,7 @@ export function resolveSelectionTargets(document, selectionSet, type) {
       continue
     }
     // 跨内集中力只作用于框架（要沿杆长打断）；其它类型按种类兼容性判定。
-    const accepts = selectionMemberAccepts(member, type)
+    const accepts = selectionMemberAccepts(member, type, options)
     if (!accepts) {
       skipped += 1
       skippedReasons.push(
@@ -581,7 +584,7 @@ export function resolveSelectionTargets(document, selectionSet, type) {
       ? ''
       : type === SPAN_POINT_TYPE
         ? t('workbench.loads.select.span-point-empty')
-        : noCompatibleSelectionText(type)
+        : noCompatibleSelectionText(type, options)
 
   return {
     targets,
@@ -613,9 +616,10 @@ export function resolveSelectionTargets(document, selectionSet, type) {
  * @param {object | null | undefined} document
  * @param {{members?: readonly unknown[], nodes?: readonly unknown[]} | null | undefined} selectionSet
  * @param {string} type
+ * @param {{ targetScope?: 'frame' | 'surface' | 'solid', surfaceTransferMode?: 'shell' | 'frames-or-joints' }} [options]
  * @returns {number}
  */
-export function countCompatibleSelection(document, selectionSet, type) {
+export function countCompatibleSelection(document, selectionSet, type, options = {}) {
   const nodeAnchored = type === 'nodal' || type === 'displacement'
   if (nodeAnchored) {
     // 构件选择对节点荷载不是目标（原函数计入 skipped，compatible 不变）。
@@ -635,20 +639,68 @@ export function countCompatibleSelection(document, selectionSet, type) {
     if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
     const member = byId.get(id)
     if (member === undefined) continue
-    if (selectionMemberAccepts(member, type)) compatible += 1
+    if (selectionMemberAccepts(member, type, options)) compatible += 1
   }
   return compatible
 }
 
 /** 构件是否是该荷载类型的兼容目标（`resolveSelectionTargets` 与计数路径共用）。 */
-function selectionMemberAccepts(member, type) {
-  return type === SPAN_POINT_TYPE
-    ? member.kind === 'frame'
-    : memberAcceptsLoad(member.kind, type, member)
+function selectionMemberAccepts(member, type, options = {}) {
+  if (type === SPAN_POINT_TYPE) {
+    return member.kind === 'frame' && scopeMatches(member, options.targetScope)
+  }
+  return memberAcceptsScopedLoad(member, type, options)
+}
+
+function scopeMatches(member, targetScope) {
+  return targetScope === undefined || member?.kind === targetScope
+}
+
+/**
+ * 按目标类别 / 面导荷模式过滤后的“构件可施加”判定。
+ *
+ * 文档层 `temperature` / `strain` 同时支持框架、面和体块；Ribbon 现在按目标
+ * 拆成独立入口，因此同一个类型在命令层还要带 `targetScope`：
+ *  - `frame`：框架温度 / 应变；
+ *  - `surface`：面温度 / 面应变；
+ *  - `solid`：体块温度（只均匀升温）。
+ *
+ * `surfaceTransferMode` 只影响 `surface` 荷载的新建入口：
+ *  - `shell`：面自身壳 / 板 / 膜；只导荷（none）没有壳单元，不可选；
+ *  - `frames-or-joints`：导到周边框架 / 角点，任何面都可选（含只导荷面）。
+ * 编辑既有荷载不传这些选项，按原规则显示完整目标。
+ */
+export function memberAcceptsScopedLoad(member, type, options = {}) {
+  if (member === null || member === undefined) return false
+  if (!scopeMatches(member, options.targetScope)) return false
+  if (type === 'surface') {
+    if (options.surfaceTransferMode === 'shell') {
+      return isSurfaceKind(member.kind) && member?.surface?.behavior !== 'none'
+    }
+    if (options.surfaceTransferMode === 'frames-or-joints') {
+      return isSurfaceKind(member.kind)
+    }
+  }
+  return memberAcceptsLoad(member.kind, type, member)
 }
 
 /** "没有兼容对象"的可操作说明（按类型分支，和 old 单目标提示同一套文案）。 */
-export function noCompatibleSelectionText(type) {
+export function noCompatibleSelectionText(type, options = {}) {
+  if (type === 'surface' && options.surfaceTransferMode === 'shell') {
+    return t('workbench.loads.select.surface-shell-empty')
+  }
+  if (type === 'surface' && options.surfaceTransferMode === 'frames-or-joints') {
+    return t('workbench.loads.select.surface-transfer-empty')
+  }
+  if (type === 'temperature') {
+    if (options.targetScope === 'frame') return t('workbench.loads.select.temperature-frame-empty')
+    if (options.targetScope === 'surface') return t('workbench.loads.select.temperature-surface-empty')
+    if (options.targetScope === 'solid') return t('workbench.loads.select.temperature-solid-empty')
+  }
+  if (type === 'strain') {
+    if (options.targetScope === 'frame') return t('workbench.loads.select.strain-frame-empty')
+    if (options.targetScope === 'surface') return t('workbench.loads.select.strain-surface-empty')
+  }
   if (type === SPAN_POINT_TYPE) return t('workbench.loads.select.span-point-empty')
   if (type === 'surface') return t('workbench.loads.select.surface-empty')
   if (type === 'line') return t('workbench.loads.select.line-empty')
