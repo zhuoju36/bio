@@ -4383,6 +4383,82 @@ test('温度荷载：面构件（壳 / 板）字段合法 → 不再要求目标
   )
 })
 
+test('温度 / 应变 ignored：文档校验给 warning；纯板应变不再报目标能力 error', () => {
+  const temperatureIssues = validateProjectIssues(
+    docWithSurfaceLoads(
+      [
+        {
+          kind: 'temperature',
+          member: 3,
+          dtUniform: 20,
+          dtGradient: 0,
+          alpha: 1.2e-5,
+          ignored: true,
+        },
+      ],
+      'plate',
+    ),
+    baseRegistries(),
+  )
+  const temperatureWarning = temperatureIssues.find(
+    (issue) => issue.code === 'temperature-load-ignored',
+  )
+  assert.equal(temperatureWarning?.severity, 'warning')
+  assert.match(temperatureWarning?.message ?? '', /不参与任何工况/)
+  assert.equal(
+    temperatureIssues.some((issue) => issue.code === 'load-ignored-invalid'),
+    false,
+  )
+
+  const strainBefore = validateProjectIssues(
+    docWithSurfaceLoads([{ kind: 'strain', member: 3, eps: [1e-4, 0, 0] }], 'plate'),
+    baseRegistries(),
+  )
+  assert.ok(
+    strainBefore.some((issue) => issue.code === 'strain-surface-plate-unsupported'),
+    '未忽略时纯板表面应变仍应显式拒绝',
+  )
+  const strainAfter = validateProjectIssues(
+    docWithSurfaceLoads(
+      [{ kind: 'strain', member: 3, eps: [1e-4, 0, 0], ignored: true }],
+      'plate',
+    ),
+    baseRegistries(),
+  )
+  assert.equal(
+    strainAfter.some((issue) => issue.code === 'strain-surface-plate-unsupported'),
+    false,
+  )
+  assert.equal(
+    strainAfter.find((issue) => issue.code === 'strain-load-ignored')?.severity,
+    'warning',
+  )
+})
+
+test('ignored 字段只允许温度 / 应变荷载，且必须是布尔值', () => {
+  const onLine = validateProjectIssues(
+    docWithLoads([
+      { kind: 'line', member: 1, direction: 'local-v', q: -1000, ignored: true },
+    ]),
+    baseRegistries(),
+  )
+  assert.ok(
+    onLine.some(
+      (issue) => issue.code === 'load-ignored-unsupported' && issue.severity === 'error',
+    ),
+  )
+  const badType = validateProjectIssues(
+    docWithLoads([
+      { kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5, ignored: 'yes' },
+    ]),
+    baseRegistries(),
+  )
+  assert.ok(
+    badType.some((issue) => issue.code === 'load-ignored-invalid' && issue.severity === 'error'),
+    'ignored 非布尔值必须报 error',
+  )
+})
+
 test('面荷载 transfer：到框架（含单向 / 双向）与到角点的合法设置不报 transfer error', () => {
   const issues = validateProjectIssues(
     docWithSurfaceLoads(

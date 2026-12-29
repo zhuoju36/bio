@@ -575,6 +575,82 @@ test('荷载 v7：面应变 eps 可写 / 回填，纯弯板与框架目标显式
   )
 })
 
+test('ignored 温度 / 应变荷载：显式忽略可写入，非布尔 / 非温度应变拒绝', () => {
+  const store = harness({
+    nextId: 3,
+    nextJointId: 5,
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+      { id: 3, coords: [6, 0, 4] },
+      { id: 4, coords: [0, 0, 4] },
+    ],
+    members: [
+      { id: 1, kind: 'frame', joints: [1, 2], sectionId: 'sec-1' },
+      {
+        id: 2,
+        kind: 'surface',
+        joints: [1, 2, 3, 4],
+        sectionId: 'sec-2',
+        surface: { behavior: 'plate' },
+      },
+    ],
+    surfaceSections: [rectSurfaceSection('sec-2', '板 150', C30.id, 0.15)],
+    patterns: [{ id: 1, name: 'DL', kind: 'dead', loads: [] }],
+  })
+  // 没有 ignored 时纯弯板应变仍在 store 入口拒绝；显式忽略才允许写入。
+  assert.throws(
+    () => store.addLoadV7(1, { kind: 'strain', member: 2, eps: [1e-3, 0, 0] }),
+    /纯弯板/,
+  )
+  assert.equal(
+    store.addLoadV7(1, { kind: 'strain', member: 2, eps: [1e-3, 0, 0], ignored: true }),
+    0,
+  )
+  assert.equal(
+    store.addLoadV7(1, {
+      kind: 'temperature',
+      member: 2,
+      dtUniform: 10,
+      alpha: 1.2e-5,
+      ignored: true,
+    }),
+    1,
+  )
+  assert.equal(
+    store
+      .patternsV8()[0]
+      ?.loads.every(
+        (load) =>
+          (load.kind === 'temperature' || load.kind === 'strain') && load.ignored === true,
+      ),
+    true,
+  )
+
+  assert.throws(
+    () =>
+      store.addLoadV7(1, {
+        kind: 'temperature',
+        member: 1,
+        dtUniform: 10,
+        alpha: 1.2e-5,
+        ignored: 'yes',
+      } as unknown as Parameters<typeof store.addLoadV7>[1]),
+    /必须是布尔值/,
+  )
+  assert.throws(
+    () =>
+      store.addLoadV7(1, {
+        kind: 'line',
+        member: 1,
+        direction: 'local-v',
+        q: -1000,
+        ignored: true,
+      } as unknown as Parameters<typeof store.addLoadV7>[1]),
+    /不支持 ignored/,
+  )
+})
+
 test('编组 v7：jointIds 去重升序；悬空结点 / resolved 组带 jointIds 拒绝', () => {
   const store = harness({ nextId: 3 })
   const id = store.addGroupV8({

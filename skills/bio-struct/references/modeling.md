@@ -153,8 +153,8 @@
 | `line` | `member` + `direction` + `q` / 可选 `q2` | N/m；`q` = i 端集度、`q2` = j 端集度；缺省 q2 = 均布；cable 不支持 q2 |
 | `surface` | `member` + `direction` + `q` + 可选 `transfer` | N/m²；`transfer` 按荷载指派导荷目标 / 分布（见 §5.2） |
 | `face-pressure` | `member`（solid）+ `face` + `q` | N/m²；正 q 沿该面**外法向**（拉为正） |
-| `temperature` | `member` + `dtUniform` / `dtGradient` / `alpha` | K；负值为降温 |
-| `strain` | `member` + `eps0` | 无量纲初始应变；只支持线性 frame |
+| `temperature` | `member` + `dtUniform` / `dtGradient` / `alpha` + 可选 `ignored` | K；负值为降温；`ignored` 见 §5.4 |
+| `strain` | `member` + `eps0` 或 `eps` + 可选 `ignored` | 无量纲初始应变；`eps0` 给线性 frame、`eps=[εx,εy,γxy]` 给壳/膜；`ignored` 见 §5.4 |
 | `displacement` | `joint`（节点 id）+ 分量 | m / rad；工况级强制位移 |
 
 - **重力方向 `gravity`**：力向量 = `q × (0,0,-1)`，`q > 0` 向下，与 `global-Z`
@@ -235,6 +235,16 @@
 - 打断后原 j 端的支座 / 节点荷载 / 强制位移改锚第二段 j 端；线荷载按位置线性
   拆分（均布保持、梯形保持）；编组与施工阶段同时包含两段。
 - 位置用比例而不是距离：不同构件杆长不同，距离换比例请自己按目标构件 L 算。
+
+### 5.4 显式忽略温度 / 应变荷载（`ignored`）
+
+- `temperature` / `strain` 荷载可带 `ignored: true`；缺省 / `false` = 正常参与。它表示用户明确不让这条荷载进入任何工况，不是自动忽略，也不是静默丢弃。
+- 字段仍要合法（数值、成员引用、`ignored` 类型），只有“目标单元 / 分析类型能不能承受”的能力判定被跳过；`ignored` 非布尔或出现在其它荷载种类上会拒绝。
+- 文档校验输出 `temperature-load-ignored` / `strain-load-ignored` warning；派生层跳过该荷载。结果不包含它，**「构件设计」页签在工作台中被禁用**，避免拿少了荷载的结果做设计。
+- `struct.add_load`：`{"kind":"temperature","member":3,"dtUniform":20,"alpha":1.2e-5,"ignored":true}`。
+- `struct.update_load`：`load:{ignored:true}` 设置、`load:{ignored:false}` 或 `clear:["ignored"]` 取消忽略。
+- 三角面（线性 `shell3` / 板 / 膜）的温度入口已开放；共旋三角壳仍不支持温度。纯板均匀升温、纯膜梯度仍分别按能力拒绝；确实不需要时再用 `ignored`。
+- 首版不提供全局自动忽略 / 批量预检；逐条勾选，取消忽略后重新按正常规则校验与派生。
 
 ## 6. 样式、工况、组合的定义编辑
 

@@ -1882,6 +1882,24 @@ function loadRowsOf(patternName: string, load: LoadV7): (readonly unknown[])[] {
       if (typeof load.alpha === 'number') {
         rows.push([patternName, load.member, '温度荷载', 'alpha', load.alpha, '1/K'])
       }
+      if (load.ignored === true) {
+        rows.push([patternName, load.member, '温度荷载', 'ignored', true, '—'])
+      }
+      return rows
+    }
+    case 'strain': {
+      const rows: (readonly unknown[])[] = []
+      if ('eps' in load && Array.isArray(load.eps)) {
+        const [ex, ey, gxy] = load.eps
+        rows.push([patternName, load.member, '应变荷载', 'epsX', ex, '—'])
+        rows.push([patternName, load.member, '应变荷载', 'epsY', ey, '—'])
+        rows.push([patternName, load.member, '应变荷载', 'epsGamma', gxy, '—'])
+      } else if ('eps0' in load) {
+        rows.push([patternName, load.member, '应变荷载', 'eps0', load.eps0, '—'])
+      }
+      if (load.ignored === true) {
+        rows.push([patternName, load.member, '应变荷载', 'ignored', true, '—'])
+      }
       return rows
     }
     default:

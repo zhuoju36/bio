@@ -124,7 +124,7 @@ export { compatibleMembers, memberAcceptsLoad }
  *
  * 五个施加入口各用一个 id：同一 id 重复 `openDialog` 只会把旧窗口提到最前，
  * 不会按新命令重建类型（否则"点节点荷载却看到上次的框架荷载对话框"）。
- * 通用 id 留给底栏荷载表的「编辑」入口。
+ * 通用 id 留给「编辑荷载…」选择器进入的既有荷载编辑入口。
  */
 export const LOAD_DIALOG_IDS = {
   apply: 'struct-workbench.loads.apply',
@@ -136,6 +136,7 @@ export const LOAD_DIALOG_IDS = {
   applyFacePressure: 'struct-workbench.loads.apply.face-pressure',
   applyDisplacement: 'struct-workbench.loads.apply.displacement',
   applySpanPoint: 'struct-workbench.loads.apply.span-point',
+  pick: 'struct-workbench.loads.pick',
   pattern: 'struct-workbench.loads.pattern',
   case: 'struct-workbench.loads.case',
   combination: 'struct-workbench.loads.combination',
@@ -617,6 +618,7 @@ export function draftFromLoad(document, patternId, loadIndex, load) {
       loadIndex,
       type: 'temperature',
       memberId: load.member ?? '',
+      ...(load.ignored === true ? { ignored: true } : {}),
       dtUniform:
         typeof load.dtUniform === 'number' && Number.isFinite(load.dtUniform)
           ? String(load.dtUniform)
@@ -639,6 +641,7 @@ export function draftFromLoad(document, patternId, loadIndex, load) {
         loadIndex,
         type: 'strain',
         memberId: load.member ?? '',
+        ...(load.ignored === true ? { ignored: true } : {}),
         strainForm: 'surface',
         epsX: componentText(load.eps[0]),
         epsY: componentText(load.eps[1]),
@@ -650,6 +653,7 @@ export function draftFromLoad(document, patternId, loadIndex, load) {
       loadIndex,
       type: 'strain',
       memberId: load.member ?? '',
+      ...(load.ignored === true ? { ignored: true } : {}),
       strainForm: 'frame',
       eps0:
         typeof load.eps0 === 'number' && Number.isFinite(load.eps0) ? String(load.eps0) : '',
@@ -726,6 +730,9 @@ export function loadDraftErrors(draft, document, options = {}) {
   const errors = []
   const editing = options.editing === true
   const patterns = Array.isArray(document?.patterns) ? document.patterns : []
+  // 显式忽略的温度 / 应变荷载不再要求目标种类 / 单元能力；字段本身仍照常校验。
+  const ignored =
+    draft.ignored === true && (draft.type === 'temperature' || draft.type === 'strain')
 
   // 跨内集中力（P6.6）没有"文档层荷载 kind"，字段与其它类型完全不同：
   // 位置 + 六分量。目标来自选择（界面另算兼容数），这里只校验可提交性。
@@ -785,25 +792,37 @@ export function loadDraftErrors(draft, document, options = {}) {
       })
     }
   }
-  if (!jointAnchored && member !== undefined && !memberAcceptsLoad(member.kind, draft.type, member)) {
+  if (
+    !ignored &&
+    !jointAnchored &&
+    member !== undefined &&
+    !memberAcceptsLoad(member.kind, draft.type, member)
+  ) {
     const kind = memberKindLabel(member)
     const id = String(member.id)
-    // 面构件的温度被拒有两种"种类对、单元能力不对"的原因：只导荷面不派生单元、
-    // 三角壳内核没有温度入口。它们与"选错了构件种类"的修法不同，文案要分开。
+    // 面构件的温度被拒只有一种"种类对、单元能力不对"的原因：只导荷面不派生
+    // 单元。三角壳的线性温度已接通，不再按角点数拒绝。
     const surfaceBehavior = member.surface?.behavior
-    const cornerCount = Array.isArray(member.corners)
-      ? member.corners.length
-      : Array.isArray(member.joints)
-        ? member.joints.length
-        : undefined
     const temperatureUnsupportedDetail =
       surfaceBehavior === 'none'
         ? `构件 #${id} 是只导荷面（surface.behavior = 'none'），不派生单元；` +
           '温度荷载是单元级约束应变，不能在只导荷面上施加。'
-        : cornerCount === 3
-          ? `构件 #${id} 是三角面（派生 shell3），内核 setShellTemperature 对三角壳报 NOT_IMPLEMENTED；` +
-            '请把该面补成 4 个角点，或改用框架 / 体块。'
-          : undefined
+        : surfaceBehavior === 'tension-membrane'
+          ? `构件 #${id} 是张拉膜（surface.behavior = 'tension-membrane'）：` +
+            '张拉膜当前没有温度入口；请改用壳 / 板 / 膜，或勾选“忽略此荷载”。'
+        : undefined
+    const strainUnsupportedDetail =
+      member.kind === 'surface' && surfaceBehavior === 'plate'
+        ? `构件 #${id} 是纯弯板（surface.behavior = 'plate'）：纯弯板没有膜自由度，` +
+          '面内初始应变没有可承载的单元；请改成壳 / 膜，或勾选“忽略此荷载”。'
+        : member.kind === 'surface' && surfaceBehavior === 'none'
+          ? `构件 #${id} 是只导荷面（surface.behavior = 'none'），不派生单元；` +
+            '面内初始应变没有可承载的单元；请改成壳 / 膜，或勾选“忽略此荷载”。'
+          : member.kind === 'surface' && surfaceBehavior === 'tension-membrane'
+            ? `构件 #${id} 是张拉膜（surface.behavior = 'tension-membrane'）：` +
+              '预张力用面截面的 prestrainX / prestrainY，面内初始应变荷载当前不接到张拉膜；' +
+              '请改用截面预张力，或勾选“忽略此荷载”。'
+            : undefined
     errors.push({
       field: 'load.member',
       message:
@@ -816,8 +835,9 @@ export function loadDraftErrors(draft, document, options = {}) {
                 `温度荷载只能施加在框架构件（frame）、面构件（surface）或体块（solid）上，` +
                   `构件 #${id} 是${kind}。壳 / 板 / 膜的梯度沿板厚（壳法向），体块只支持均匀升温。`
               : draft.type === 'strain'
-                ? `应变荷载只能施加在框架构件（frame）上，构件 #${id} 是${kind}。` +
-                  '内核 setElementInitialStrain 只对杆系（frame3d）实现。'
+                ? strainUnsupportedDetail ??
+                  `应变荷载可用于框架构件（标量 eps0）或壳 / 膜面（面内三分量 eps），构件 #${id} 是${kind}。` +
+                  '请改选框架 / 壳 / 膜，或勾选“忽略此荷载”。'
                 : draft.type === 'displacement'
                   ? `强制节点位移只能施加在框架构件（frame）的端点上，构件 #${id} 是${kind}。` +
                     '壳 / 体块角点的转动自由度与 frame 的全局转角语义不同，不能混用。'
@@ -1243,6 +1263,7 @@ export function buildLoadPayload(draft) {
     return {
       kind: 'temperature',
       member,
+      ...(draft.ignored === true ? { ignored: true } : {}),
       dtUniform,
       ...(dtGradient === 0 ? {} : { dtGradient }),
       ...(alpha === undefined ? {} : { alpha }),
@@ -1258,7 +1279,12 @@ export function buildLoadPayload(draft) {
       }
       // 断言说明：上面的 undefined 检查已保证三分量都是 number；元组长度由
       // STRAIN_SURFACE_DRAFT_KEYS 固定为 3，形状与文档层 `eps` 完全一致。
-      return { kind: 'strain', member, eps: /** @type {[number, number, number]} */ (eps) }
+      return {
+        kind: 'strain',
+        member,
+        ...(draft.ignored === true ? { ignored: true } : {}),
+        eps: /** @type {[number, number, number]} */ (eps),
+      }
     }
     if (draft.strainForm === 'mixed') {
       throw new Error(
@@ -1269,7 +1295,12 @@ export function buildLoadPayload(draft) {
     if (eps0 === undefined) {
       throw new Error('buildLoadPayload：应变 eps0 非法，调用方必须先跑 loadDraftErrors。')
     }
-    return { kind: 'strain', member, eps0 }
+    return {
+      kind: 'strain',
+      member,
+      ...(draft.ignored === true ? { ignored: true } : {}),
+      eps0,
+    }
   }
   if (draft.type === 'displacement') {
     const components = {}
@@ -2286,6 +2317,28 @@ export const DIALOG_FORM_STYLES = `
   background: var(--bio-accent-dim);
   color: var(--bio-accent-text);
 }
+.load-picker-root { display: flex; flex-direction: column; gap: var(--bio-space-2); }
+.load-picker-group { display: flex; flex-direction: column; gap: var(--bio-space-1); }
+.load-picker-group-title {
+  margin: 0;
+  color: var(--bio-muted);
+  font: var(--bio-font-sm) system-ui, sans-serif;
+  font-weight: 600;
+}
+.load-picker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bio-space-2);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-bg);
+}
+.load-picker-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; min-width: 0; }
+.load-picker-kind { color: var(--bio-text); font: var(--bio-font-sm) system-ui, sans-serif; font-weight: 600; }
+.load-picker-target { color: var(--bio-muted); font: var(--bio-font-xs) system-ui, sans-serif; }
+.load-picker-empty { margin: 0; color: var(--bio-muted); font: var(--bio-font-sm) system-ui, sans-serif; }
 `
 
 const dialogStyledDocuments = new WeakSet()
@@ -3303,6 +3356,28 @@ export function openLoadEditorDialog(api, options = {}) {
     className: 'load-type-field',
   })
 
+  /*
+   * 显式忽略（只对温度 / 应变荷载显示）：把它从阻断性的"目标 / 分析类型
+   * 不支持"错误降级为文档里可见、可恢复的忽略状态。派生层跳过该条荷载，
+   * 文档校验给出 warning；设计页签在存在忽略荷载时会被禁用。
+   */
+  const ignoredCheckbox = kit.checkbox({
+    className: 'load-ignored-checkbox',
+    label: t('workbench.loads.ignored-option'),
+    checked: draft.ignored === true,
+    onChange: (checked) => {
+      draft.ignored = checked === true
+      dirty = true
+      refresh()
+    },
+  })
+  const ignoredBlock = kit.block(
+    'load-ignored-block',
+    ignoredCheckbox.element,
+    kit.note('load-ignored-note', t('workbench.loads.ignored-note')),
+  )
+  ignoredBlock.hidden = true
+
   /* ── 分量 / 坐标 ─────────────────────────────────────────── */
   const directionSelect = kit.select({ className: 'load-direction' })
   const coordinateSelect = kit.select({
@@ -3606,6 +3681,7 @@ export function openLoadEditorDialog(api, options = {}) {
     selectionDetail,
     styleField.element,
     typeField.element,
+    ignoredBlock,
     modeField.element,
     modeNote,
     directionRow.element,
@@ -3787,6 +3863,9 @@ export function openLoadEditorDialog(api, options = {}) {
 
   function switchType() {
     if (lockType) return
+    // ignored 只对温度 / 应变荷载有意义：切到其它类型时清掉，避免"隐藏的
+    // ignored 标志"随换类型一起带进别的荷载。
+    if (draft.type !== 'temperature' && draft.type !== 'strain') draft.ignored = false
     // 换类型就是换一种物理量：方向也回到该类型的默认（面 / 框架 → 重力，
     // 结点 → 全局分量）。保留上一类型的"重力"会让结点荷载悄悄变成 `q` 形状。
     draft.coordinate = defaultCoordinateFor(draft.type)
@@ -4155,12 +4234,17 @@ export function openLoadEditorDialog(api, options = {}) {
   function refresh() {
     resolveTargetsNow()
     draft.strainForm = strainFormNow()
+    const ignored =
+      draft.ignored === true && (draft.type === 'temperature' || draft.type === 'strain')
     if (draft.type === 'surface' && draft.transferOrigin === 'new' && draft.transferDirty !== true) {
       draft.transferTarget = defaultTransferTargetNow()
       if (draft.transferTarget !== 'frames') draft.transferDistribution = ''
     }
     const targetProblem =
-      editing === null && resolvedSelection !== null && resolvedSelection.compatible === 0
+      !ignored &&
+      editing === null &&
+      resolvedSelection !== null &&
+      resolvedSelection.compatible === 0
         ? resolvedSelection.reason
         : ''
     const errors = [
@@ -4265,6 +4349,9 @@ export function openLoadEditorDialog(api, options = {}) {
     // 字段按类型互斥显示：框架荷载给分量/坐标系、节点荷载与强制位移给位置、
     // 温度给温差、应变给 ε0。把无关行藏起来而不是禁用，避免用户以为"填了就会生效"。
     const line = draft.type === 'line'
+    // 显式忽略只对温度 / 应变荷载开放；对象类型切换时检查框随类型一起收起 / 回填。
+    ignoredBlock.hidden = draft.type !== 'temperature' && draft.type !== 'strain'
+    ignoredCheckbox.setChecked(draft.ignored === true)
     // 方向行对点 / 线 / 面荷载都可见：重力方向对三类都成立（结点荷载的
     // 「方向」只有 分量 / 重力 两种取值）。温度 / 应变 / 位移没有方向字段。
     directionRow.setVisible(line || draft.type === 'surface' || draft.type === 'nodal')
@@ -4577,6 +4664,121 @@ export function openLoadEditorDialog(api, options = {}) {
   return handle
 }
 
+/**
+ * 打开「编辑荷载」选择器：列出现有荷载，选中后进入既有荷载编辑器。
+ *
+ * 底栏「荷载表」移除后，`openLoadEditorDialog({ initial })` 没有稳定的 UI 入口；
+ * 荷载行又按只读属性展示（用户要求属性面板只读）。本选择器补回"逐条编辑既有
+ * 荷载"的入口，同时不改变属性面板只读的约束。选中后调用方可以写
+ * `store.selectLoad()`，让「删除荷载」等按选中条目工作的命令也有一条入口。
+ */
+export function openLoadPickerDialog(api, options = {}) {
+  if (!canOpenDialog(api)) {
+    throw new Error('openLoadPickerDialog 需要对话框能力（api.openDialogShell / api.openDialog）。')
+  }
+  const source = resolveSource(api, options)
+  if (source === undefined || typeof source.document !== 'function') {
+    api?.notify?.(
+      '编辑荷载：结构工作台数据源没有文档接口（缺 document）。' +
+        '请确认宿主已升级 /api/struct/loads。',
+      'error',
+    )
+    return undefined
+  }
+  let document_
+  try {
+    document_ = source.document()
+  } catch (error) {
+    api?.notify?.(`编辑荷载窗口打不开：${messageOf(error)}`, 'error')
+    return undefined
+  }
+
+  const handle = openWorkbenchDialog(api, {
+    id: LOAD_DIALOG_IDS.pick,
+    title: t('workbench.loads.pick-title'),
+    size: 'wide',
+    height: 580,
+  })
+  const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
+  const kit = createDialogKit(api, doc)
+  const root = el(doc, 'div', 'bio-dialog-form bio-dialog-form--scroll load-picker-root')
+  root.append(kit.note('load-picker-note', t('workbench.loads.pick-note')))
+
+  const patterns = Array.isArray(document_.patterns) ? document_.patterns : []
+  let count = 0
+  for (const pattern of patterns) {
+    const loads = Array.isArray(pattern?.loads) ? pattern.loads : []
+    if (loads.length === 0) continue
+    const group = el(doc, 'section', 'load-picker-group')
+    group.append(
+      el(
+        doc,
+        'h3',
+        'load-picker-group-title',
+        `${String(pattern.name ?? t('workbench.loads.unnamed-pattern'))} #${String(pattern.id ?? '?')}` +
+          ` · ${String(loads.length)} ${t('workbench.loads.pick-count')}`,
+      ),
+    )
+    for (const [loadIndex, load] of loads.entries()) {
+      if (load === null || typeof load !== 'object') continue
+      count += 1
+      const row = el(doc, 'div', 'load-picker-row')
+      const info = el(doc, 'div', 'load-picker-info')
+      const target =
+        load.kind === 'nodal' || load.kind === 'displacement'
+          ? `${t('workbench.loads.pick-joint')} ${String(load.joint ?? '—')}`
+          : `${t('workbench.loads.pick-member')} ${String(load.member ?? '—')}`
+      info.append(
+        el(doc, 'span', 'load-picker-kind', loadTypeLabel(load.kind)),
+        el(
+          doc,
+          'span',
+          'load-picker-target',
+          ` · ${target}${load.ignored === true ? ` · ${t('workbench.loads.pick-ignored')}` : ''}`,
+        ),
+      )
+      const edit = kit.button({
+        label: t('workbench.loads.pick-edit'),
+        className: 'load-picker-edit',
+        variant: 'secondary',
+        size: 'sm',
+        onClick: () => {
+          if (typeof options.onSelect === 'function') {
+            options.onSelect({ patternId: pattern.id, loadIndex, load })
+          }
+          handle.close()
+          openLoadEditorDialog(api, {
+            source,
+            initial: { patternId: pattern.id, loadIndex, load },
+            ...(options.confirm === undefined ? {} : { confirm: options.confirm }),
+            ...(options.onChanged === undefined ? {} : { onChanged: options.onChanged }),
+          })
+        },
+      })
+      row.append(info, edit.element)
+      group.append(row)
+    }
+    root.append(group)
+  }
+  if (count === 0) {
+    root.append(el(doc, 'p', 'load-picker-empty', t('workbench.loads.pick-empty')))
+  }
+  handle.body.append(root)
+  const actions = el(doc, 'div', 'bio-dialog-footer-actions')
+  actions.append(
+    kit.button({
+      label: t('dialog.cancel'),
+      className: 'load-picker-close',
+      variant: 'secondary',
+      size: 'sm',
+      onClick: () => handle.close(),
+    }).element,
+  )
+  handle.footer.append(actions)
+  handle.focusInitial?.()
+  return handle
+}
+
 /* ─────────────────────────── 样式 / 工况 / 组合 ─────────────────────────── */
 
 /**
@@ -4591,9 +4793,9 @@ export function openLoadEditorDialog(api, options = {}) {
  *
  * ## 荷载条目仍不在这里加
  *
- * 条目挂在样式下、按数组下标寻址，逐条编辑在「施加荷载」对话框里做（改一条就
- * 立即看到结果）。这里只改样式本身；`loads` 原样保留，复制由 `copyOf` 传入的
- * 原数组带过去。
+ * 条目挂在样式下、按数组下标寻址，逐条编辑从荷载页「编辑荷载…」选择器进入
+ * 施加对话框（`initial` 路径，改一条立即看到结果）。这里只改样式本身；`loads`
+ * 原样保留，复制由 `copyOf` 传入的原数组带过去。
  *
  * @param {object} api
  * @param {{source?: object, pattern?: object, copyOf?: object,

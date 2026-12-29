@@ -1332,7 +1332,7 @@ function checkLoads(
   let hasTemperature = false
   let hasStrain = false
   let hasExternal = false
-  for (const load of loads) {
+  for (const [loadIndex, load] of loads.entries()) {
     // 运行时可能来自新版本或手改 JSON：`null` / 字符串不是荷载对象。
     // 不先守卫的话，下一行的 `load.kind` 会抛 TypeError——校验器承诺"报问题并继续"。
     const rawLoad: unknown = load
@@ -1345,6 +1345,42 @@ function checkLoads(
         subject,
       )
       continue
+    }
+    // `ignored` 只允许出现在温度 / 应变荷载上；它是**显式**的"不参与计算"，
+    // 不是把错误自动降级。字段本身仍要可读、数值仍要合法；被忽略的仅是
+    // "目标单元 / 分析类型能不能承受这条荷载"的能力判定。警告让用户始终
+    // 知道有一条荷载没有进入结果（设计页签也会据此禁用）。
+    const rawIgnored: unknown = rawLoad['ignored']
+    if (rawIgnored !== undefined && typeof rawIgnored !== 'boolean') {
+      add(
+        'load-ignored-invalid',
+        `${owner} 第 ${loadIndex + 1} 条荷载的 ignored=${describeValue(rawIgnored)} 必须是布尔值；` +
+          '`true` 表示显式忽略，缺省 / `false` 表示正常参与计算。',
+        'error',
+        subject,
+      )
+    }
+    const ignored = rawIgnored === true
+    if (ignored && load.kind !== 'temperature' && load.kind !== 'strain') {
+      add(
+        'load-ignored-unsupported',
+        `${owner} 第 ${loadIndex + 1} 条 ${describeValue(load.kind)} 荷载设置了 ignored=true；` +
+          '目前只有温度荷载与应变荷载支持显式忽略。其它荷载请直接删除 / 修改目标，' +
+          '不要让它们留在文档里。',
+        'error',
+        subject,
+      )
+    }
+    if (ignored && (load.kind === 'temperature' || load.kind === 'strain')) {
+      add(
+        load.kind === 'temperature' ? 'temperature-load-ignored' : 'strain-load-ignored',
+        `${owner} 第 ${loadIndex + 1} 条${load.kind === 'temperature' ? '温度' : '应变'}荷载` +
+          `（构件 ${formatScalar(load.member)}）设置了 ignored=true：` +
+          '该条荷载不参与任何工况，派生会跳过它；它仍保存在文档中，' +
+          '取消忽略后重新参与计算。存在已忽略的荷载时，本结果不能用于构件设计验算。',
+        'warning',
+        subject,
+      )
     }
     // 只有点 / 线 / 面荷载有方向字段。温度 / 应变 / 强制位移 / 面压力的方向
     // 由各自语义决定（温差正负、初应变、面编号），文档里出现 direction 时
@@ -1366,7 +1402,9 @@ function checkLoads(
       )
     }
     if (load.kind === 'temperature') {
-      hasTemperature = true
+      // ignored 的荷载不参与计算，也不应触发"温度 + 外力混用"这类基于
+      // 实际参与荷载的提示；字段本身仍按正常规则校验。
+      if (!ignored) hasTemperature = true
       checkTemperatureLoad(
         load,
         owner,
@@ -1380,8 +1418,17 @@ function checkLoads(
       continue
     }
     if (load.kind === 'strain') {
-      hasStrain = true
-      checkStrainLoad(load, owner, memberIds, memberById, subject, add, context.skipNonPositiveMemberMissing)
+      if (!ignored) hasStrain = true
+      checkStrainLoad(
+        load,
+        owner,
+        memberIds,
+        memberById,
+        subject,
+        add,
+        context.skipNonPositiveMemberMissing,
+        ignored,
+      )
       continue
     }
     if (load.kind === 'displacement') {
@@ -1758,6 +1805,7 @@ function checkStrainLoad(
   subject: number,
   add: AddIssue,
   skipNonPositiveMemberMissing = false,
+  ignored = false,
 ): void {
   // 运行时可能来自手改 JSON：用记录访问，缺字段 / null 也走"报问题并继续"，
   // 不靠类型断言（断言在坏数据上会读出 undefined 再当场抛 TypeError）。
@@ -1798,10 +1846,15 @@ function checkStrainLoad(
       subject,
     )
   } else if (hasEps) {
-    checkSurfaceStrainTarget(load, owner, memberLabel, memberById, subject, add)
+    // ignored 只跳过"目标行为能不能承受"的能力判定；eps 的形状 / 有限性 /
+    // 非零仍在下面照常校验。取消忽略后目标能力检查会重新生效。
+    if (!ignored) {
+      checkSurfaceStrainTarget(load, owner, memberLabel, memberById, subject, add)
+    }
   } else if (hasEps0) {
     const member = memberById.get(load.member)
     if (
+      !ignored &&
       member !== undefined &&
       member.kind !== 'frame' &&
       String(member.kind) !== 'cable'
@@ -3866,6 +3919,11 @@ function checkPatternsAndCollectReferences(
     const loadKinds = { temperature: false, strain: false, external: false }
     for (const load of loads) {
       if (!isRecord(load)) continue
+      // 显式忽略的温度 / 应变荷载不参与任何工况：不要让它们把样式误判成
+      // "含温度 / 含应变"，否则工况类型校验会基于并未施加的荷载报问题。
+      if (load['ignored'] === true && (load.kind === 'temperature' || load.kind === 'strain')) {
+        continue
+      }
       if (load.kind === 'temperature') loadKinds.temperature = true
       else if (load.kind === 'strain') loadKinds.strain = true
       else if (load.kind === 'nodal' || load.kind === 'line' || load.kind === 'surface') {

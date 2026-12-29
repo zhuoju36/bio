@@ -9788,6 +9788,15 @@ function deriveLoadCases(
           )
         }
         const rawKind: unknown = load.kind
+        // 显式忽略的温度 / 应变荷载不参与派生。它们是文档校验已警告
+        // （temperature-load-ignored / strain-load-ignored）的用户选择，
+        // 不是静默丢弃；保留在文档中以便取消忽略后重新参与。
+        if (
+          (load.kind === 'temperature' || load.kind === 'strain') &&
+          load['ignored'] === true
+        ) {
+          continue
+        }
         switch (load.kind) {
           case 'nodal':
             appendNodalLoad(

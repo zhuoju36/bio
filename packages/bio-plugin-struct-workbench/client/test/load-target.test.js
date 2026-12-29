@@ -141,7 +141,7 @@ test('选择快照：温度与应变都接受面构件（应变走面内三分�
   assert.match(noCompatibleSelectionText('strain'), /壳/)
 })
 
-test('温度目标：只导荷面 / 三角壳不算可施加（避免"点了才报派生错误"）', () => {
+test('温度目标：只导荷面不可施加，三角壳可施加（线性 shell3 温度已接通）', () => {
   // 只导荷面（behavior: 'none'）不派生单元：温度是单元级约束应变。
   const loadOnly = documentWithMembers([
     { ...SURFACE, id: 9, surface: { behavior: 'none' } },
@@ -150,7 +150,8 @@ test('温度目标：只导荷面 / 三角壳不算可施加（避免"点了才�
   assert.equal(memberAcceptsLoad('surface', 'temperature', loadOnlyMember), false)
   assert.deepEqual(compatibleMembers(loadOnly, 'temperature'), [])
 
-  // 三角壳：内核 setShellTemperature 走默认实现、报 NOT_IMPLEMENTED。
+  // 三角壳的线性温度已接通：UI 不再按角点数提前拦截；纯板 / 纯膜的分量限制
+  // 仍由派生层按单元类型判断。
   const triangle = documentWithMembers([
     {
       ...SURFACE,
@@ -163,8 +164,8 @@ test('温度目标：只导荷面 / 三角壳不算可施加（避免"点了才�
     },
   ])
   const triangleMember = triangle.members.find((member) => member.id === 9)
-  assert.equal(memberAcceptsLoad('surface', 'temperature', triangleMember), false)
-  assert.deepEqual(compatibleMembers(triangle, 'temperature'), [])
+  assert.equal(memberAcceptsLoad('surface', 'temperature', triangleMember), true)
+  assert.deepEqual(compatibleMembers(triangle, 'temperature').map((member) => member.id), [9])
 
   // 四角壳仍是温度目标（正常入口不能被上面两条过滤器误伤）。
   const square = documentWithMembers([SURFACE])

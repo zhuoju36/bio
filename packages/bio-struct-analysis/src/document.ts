@@ -3122,6 +3122,17 @@ export interface TemperatureLoad {
   readonly kind: 'temperature'
   /** 施加所在的构件 id（梁 / 柱 / 板 / 墙）。 */
   readonly member: number
+  /**
+   * **显式忽略**：`true` 时这条温度荷载不参与任何工况派生 / 求解。
+   *
+   * 只影响温度 / 应变荷载；缺省 = 正常参与。该字段用于把"当前单元无法承受
+   * 这条荷载"从阻断性的派生错误降级为用户明确选择的可恢复状态，而不是
+   * 自动静默丢弃：文档校验会给出 warning，界面显示"已忽略"，结果不再包含
+   * 该条荷载，设计验算入口也会被禁用（避免拿少了荷载的结果去设计）。
+   *
+   * 取消忽略（删除字段或置 `false`）后重新按正常规则校验 / 派生。
+   */
+  readonly ignored?: boolean
   /** 均匀升温 Δt（K）；负值为降温。 */
   readonly dtUniform: number
   /**
@@ -3177,6 +3188,13 @@ export interface StrainLoad {
   readonly kind: 'strain'
   /** 施加所在的构件 id（梁 / 柱）。 */
   readonly member: number
+  /**
+   * **显式忽略**：`true` 时这条应变荷载不参与任何工况派生 / 求解。
+   *
+   * 与 {@link TemperatureLoad.ignored} 同口径；只影响温度 / 应变荷载。
+   * 取消忽略后重新按正常规则校验 / 派生。
+   */
+  readonly ignored?: boolean
   /** 沿杆长均匀的初始（无应力）应变，无量纲；负值 = 预张，正值 = 预压。 */
   readonly eps0: number
 }
@@ -3222,6 +3240,13 @@ export interface SurfaceStrainLoad {
   readonly kind: 'strain'
   /** 施加所在的面构件 id（壳 / 板 / 膜）。 */
   readonly member: number
+  /**
+   * **显式忽略**：`true` 时这条面内初始应变不参与任何工况派生 / 求解。
+   *
+   * 与 {@link TemperatureLoad.ignored} 同口径；只影响温度 / 应变荷载。
+   * 取消忽略后重新按正常规则校验 / 派生。
+   */
+  readonly ignored?: boolean
   /** 面内初始应变 `[εx, εy, γxy]`（无量纲），分量在壳单元局部轴。 */
   readonly eps: readonly [number, number, number]
 }
