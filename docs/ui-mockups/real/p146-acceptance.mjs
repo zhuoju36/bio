@@ -12,7 +12,7 @@
  *
  * 覆盖：
  *   ① HTTP：导入样例（apply）→ 构件 25475；
- *   ② 导出 m：200、19 张表、表 / 行数与 stats 一致、byte 数一致、耗时记入日志；
+ *   ② 导出 m：200、20 张表、表 / 行数与 stats 一致、byte 数一致、耗时记入日志；
  *      taper 构件 52 根按设计跳过（skipped 可见），没有静默丢数据；
  *   ③ **round-trip**：把导出的文本再发给 `/api/struct/import-s2k`（preview）——
  *      节点 / 框架 / 面 / 构件 / 材料 / 截面 / 样式计数与导出 stats 一致，
@@ -251,11 +251,11 @@ try {
   expect(stats.frameSections === 82, '导出 m：框架截面 82', String(stats.frameSections))
   expect(stats.surfaceSections === 5, '导出 m：面截面 5', String(stats.surfaceSections))
   expect(stats.patterns === 6, '导出 m：荷载样式 6', String(stats.patterns))
-  expect(stats.tables === 19, '导出 m：19 张表', String(stats.tables))
+  expect(stats.tables === 20, '导出 m：20 张表', String(stats.tables))
   expect(stats.supports > 0 && stats.supports <= 48, '导出 m：支座 0 < n ≤ 48', String(stats.supports))
   expect(stats.releases > 0 && stats.releases <= 266, '导出 m：释放 0 < n ≤ 266', String(stats.releases))
   expect(stats.localAxes > 0 && stats.localAxes <= 73, '导出 m：β 0 < n ≤ 73', String(stats.localAxes))
-  expect(stats.loads > 0 && stats.loads <= 803, '导出 m：荷载 0 < n ≤ 803', String(stats.loads))
+  expect(stats.loads === 28777, '导出 m：荷载 28777（含 26086 条 U2F）', String(stats.loads))
   expect(
     (body.skipped ?? []).some((group) => group.code === 'frame-taper-not-exported' && group.count === 52),
     '导出 m：52 根 taper 构件跳过并计数',
@@ -271,7 +271,7 @@ try {
   expect(!exportWarningCodes.has('section-name-duplicate'), '导出 m：没有重名截面 warning')
 
   const parsedExport = exporter.parseS2k(body.text)
-  expect(parsedExport.tables.size === 19, '导出 m：parseS2k 读出 19 张表', String(parsedExport.tables.size))
+  expect(parsedExport.tables.size === 20, '导出 m：parseS2k 读出 20 张表', String(parsedExport.tables.size))
   expect(
     exporter.s2kTableOf(parsedExport, 'JOINT COORDINATES')?.rows.length === stats.joints,
     '导出 m：JOINT COORDINATES 行数 = stats.joints',
@@ -461,7 +461,7 @@ try {
   expect(/\.s2k$/.test(download.suggestedFilename()), '下载文件名以 .s2k 结尾', download.suggestedFilename())
   const downloadedText = readFileSync(DOWNLOAD_PATH, 'utf8')
   const downloadedParsed = exporter.parseS2k(downloadedText)
-  expect(downloadedParsed.tables.size === 19, '下载文件可被 parseS2k 解析（19 张表）', String(downloadedParsed.tables.size))
+  expect(downloadedParsed.tables.size === 20, '下载文件可被 parseS2k 解析（20 张表）', String(downloadedParsed.tables.size))
   const downloadedFrames = exporter.s2kTableOf(downloadedParsed, 'CONNECTIVITY - FRAME')?.rows.length
   expect(downloadedFrames === stats.frames, '下载文件框架行数 = 导出 stats', `${downloadedFrames} / ${stats.frames}`)
   await page.waitForTimeout(800)
