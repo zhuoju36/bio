@@ -686,7 +686,7 @@ export const structMessages = {
     'struct.draw.zero-length': "终点与起点重合（长度 0）：请点另一个位置",
     'struct.draw.surface-duplicate': "这个角点与已点的角点落在同一位置（节点容差内）：请点另一个位置",
     'struct.draw.surface-need-three': "面构件至少需要 3 个角点：请继续点取，或按 Esc 取消",
-    'struct.draw.surface-behavior-triangle': "三角面不能使用张拉膜（tension-membrane）或只导荷（none）；请改为壳 / 板 / 膜，或继续点第 4 个角点",
+    'struct.draw.surface-behavior-triangle': "三角面不能使用张拉膜（tension-membrane）；请改为壳 / 板 / 膜 / 只导荷，或继续点第 4 个角点",
     'struct.draw.failed': "操作失败",
     'struct.draw.prompt.node': "点取孤立节点位置（Esc / 右键取消）",
     'struct.draw.prompt.node-hint': "孤立节点只作绘图锚点：不参与分析；连上构件后可到「指定」里给它加支座",
@@ -754,7 +754,7 @@ export const structMessages = {
     'struct.viewport.surface.behavior-plate': "板（plate）",
     'struct.viewport.surface.behavior-membrane': "膜（membrane）",
     'struct.viewport.surface.behavior-tension-membrane': "张拉膜（只拉，tension-membrane）",
-    'struct.viewport.surface.behavior-none': "只导荷（none，仅四角面）",
+    'struct.viewport.surface.behavior-none': "只导荷（none）",
     'struct.viewport.surface.no-document': "结构文档尚未载入，无法创建面构件",
     'struct.viewport.surface.no-defs': "当前文档缺少面截面定义：请先到「编辑」页新建，再回来继续。",
     'struct.viewport.surface.select-defs': "请选择面截面（当前文档缺定义时需先到「编辑」页新建）",
@@ -1326,7 +1326,7 @@ export const structMessages = {
     'struct.draw.zero-length': "The end coincides with the start (zero length): click another position", // needs-review
     'struct.draw.surface-duplicate': "This corner coincides with an already picked corner (within the node tolerance): pick another position", // needs-review
     'struct.draw.surface-need-three': "A surface needs at least 3 corners: keep picking, or press Esc to cancel", // needs-review
-    'struct.draw.surface-behavior-triangle': "A triangular surface cannot use tension-membrane or none; choose shell / plate / membrane, or pick a 4th corner", // needs-review
+    'struct.draw.surface-behavior-triangle': "A triangular surface cannot use tension-membrane; choose shell / plate / membrane / loads-only, or pick a 4th corner", // needs-review
     'struct.draw.failed': "Operation failed", // needs-review
     'struct.draw.prompt.node': "Pick the isolated node position (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.node-hint': "An isolated node is only a drawing anchor: it takes no part in analysis, and a support can be added only after a member connects to it", // needs-review
@@ -1393,7 +1393,7 @@ export const structMessages = {
     'struct.viewport.surface.behavior-plate': "Plate (plate)", // needs-review
     'struct.viewport.surface.behavior-membrane': "Membrane (membrane)", // needs-review
     'struct.viewport.surface.behavior-tension-membrane': "Tension membrane (tension only)", // needs-review
-    'struct.viewport.surface.behavior-none': "Load-only (none; quads only)", // needs-review
+    'struct.viewport.surface.behavior-none': "Load-only (none)", // needs-review
     'struct.viewport.surface.no-document': "The structural document is not loaded; cannot create a surface member", // needs-review
     'struct.viewport.surface.no-defs': "The current document lacks surface section definitions: create them on the Definitions tab first, then come back.", // needs-review
     'struct.viewport.surface.select-defs': "Select a surface section (if the document lacks definitions, create them on the Definitions tab first)", // needs-review

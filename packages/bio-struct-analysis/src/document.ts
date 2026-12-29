@@ -153,12 +153,11 @@ export function isTriangleSurface(corners: unknown): boolean {
 /**
  * 三角面**允许**的面刚度行为。
  *
- * P4.2b 起 `plate` / `membrane` 也有三角版本（`plate3` / `membrane3` 与共旋版），
- * 因此三者都合法。**`none`（只导荷）仍然不支持三角面**：45° 屈服线分配是按
- * 矩形四边推导的，三角面没有对应规则；这个限制与"是否派生单元"无关——`none`
- * 本来就不派生单元，缺的是导荷规则。
+ * P4.2b 起 `plate` / `membrane` 也有三角版本（`plate3` / `membrane3` 与共旋版）；
+ * `none`（只导荷）不派生单元，导荷按三角形形心划分 / 单向条带法，也支持三角面。
+ * 张拉膜（`tension-membrane`）仍只有四角面 TL 膜，不在此列。
  */
-export const TRIANGLE_SURFACE_BEHAVIORS = ['shell', 'plate', 'membrane'] as const
+export const TRIANGLE_SURFACE_BEHAVIORS = ['shell', 'plate', 'membrane', 'none'] as const
 
 /**
  * 结点吸附容差（米）。
@@ -647,11 +646,11 @@ export function surfaceBehaviorOf(member: {
 }
 
 /**
- * 需要**四个角点与面刚度**的构件种类：只有 `surface`。
+ * 需要 **3 / 4 个角点与面刚度**的构件种类：只有 `surface`。
  *
- * 默认派生规则把 `surface`（`behavior: shell`）离散成 `shell4`（4 结点平壳）；
- * `behavior: none` 不派生单元，但导荷同样要靠四个角点定义四条边。这也是唯一一处
- * "种类 → 需要四个角点"的判定，派生层与文档校验器共用，避免两处各写一份而漂移。
+ * 默认派生规则把 `surface`（`behavior: shell`）离散成 `shell4` / `shell3`；
+ * `behavior: none` 不派生单元，但导荷同样要靠 3 / 4 个角点定义边。这也是唯一一处
+ * "种类 → 需要角点"的判定，派生层与文档校验器共用，避免两处各写一份而漂移。
  */
 export const SURFACE_KINDS = ['surface'] as const
 
@@ -918,10 +917,9 @@ export interface DocumentMember {
    * ## 三角面的行为
    *
    * 三角面派生 3 结点单元：`shell` → `shell3`、`plate` → `plate3`、`membrane` →
-   * `membrane3`（分析类型是非线性静力 / 弧长时板 / 膜派共旋三角版）。三者都
-   * 合法（P4.2b，ADR-0046）；**只有 `none`（只导荷）仍然拒绝**——45° 屈服线
-   * 分配按矩形四边推导，三角面没有对应规则。把三角面静默当成四角面（或反过来）
-   * 会得到一套看起来正常、实际不是用户要求的刚度 / 荷载分配。只导荷请用四角面。
+   * `membrane3`（分析类型是非线性静力 / 弧长时板 / 膜派共旋三角版）；`none`
+   * （只导荷）不派生单元，按三角形形心划分 / 单向条带把面荷载传给周边框架或角点。
+   * 张拉膜只支持四角面，三角面仍拒绝。
    *
    * 非面构件**忽略**本字段（校验器报 `member-corners-ignored` warning）：
    * 让一根框架带着无关的角点静默通过，等于给"它可能是面"留下歧义。
@@ -978,10 +976,10 @@ export interface DocumentMember {
    *
    * - **只允许出现在 `kind === 'surface'` 上**：框架 / 体块写了会被文档校验报
    *   `member-surface-behavior-not-applicable`（error），派生也会显式失败；
-   * - `none` 需要四角点 {@link corners} 来定义四条边（导荷必须知道每条边在
+   * - `none` 需要 3 / 4 个角点 {@link corners} 来定义边（导荷必须知道每条边在
    *   哪里），但**不要求**截面 `params.thickness`：它不派生单元，不需要厚度；
-   * - 导荷只支持矩形面（45° 屈服线分布按矩形面推导），非矩形会在派生阶段
-   *   显式失败，而不是套一个错的面积公式；
+   * - 导荷支持平面凸三角 / 四角面（矩形、非矩形、三角形均可）；非凸 / 翘曲
+   *   仍有各自约束，会在派生阶段显式失败，不套错的面积公式；
    * - 导荷路径不成立（边上没有框架、覆盖不连续、斜边不受支持等）时派生显式
    *   失败，**不静默丢荷载**。
    *

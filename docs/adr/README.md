@@ -98,3 +98,4 @@
 | [0087](0087-ignored-temperature-strain-loads.md) | 显式忽略不适用的温度 / 应变荷载（`ignored`）与设计验算门禁：派生跳过、文档校验 warning、构件设计页签禁用；修正三角面温度 UI 误拦截 | 已实施 | 2026-12-29 |
 | [0088](0088-split-load-ribbon-entries-by-target.md) | 荷载页按目标对象拆分施加入口：框架 / 面 / 体块温度、面温度 / 面应变、合并的面导荷载；不改文档 kind / transfer 字段 | 已实施 | 2026-12-29 |
 | [0089](0089-auto-ignore-incompatible-temperature-strain-loads.md) | 派生自动忽略目标能力不匹配的温度 / 应变荷载：能力问题 warning、数据错误仍硬失败、不写 `ignored`、设计页签继续禁用 | 已实施 | 2026-12-29 |
+| [0090](0090-triangle-load-only.md) | 三角只导荷面：放开文档校验 / 写入守卫 / UI 的三角 `none`，按三角形形心 / 单向条带导荷，并补齐 S2K `Section=None` 往返 | 已实施 | 2026-12-29 |

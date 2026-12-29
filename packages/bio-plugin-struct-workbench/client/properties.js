@@ -1964,15 +1964,12 @@ export function buildSurfaceBehaviorEdit(view, member) {
     // 三角形 / 坐标不合法时为 false（不编造朝向）。
     inclined: orientation?.inclined === true,
     locked: !canEditModel(view, 'property-apply'),
-    // 三角面（P4.2b）：shell / plate / membrane 都合法（分别派生 shell3 /
-    // plate3 / membrane3）；只有 `none`（只导荷）仍然拒绝——45° 屈服线按矩形
-    // 四边推导，三角面没有对应规则。下拉里给一个"选了就报错"的选项不是"可编辑"，
-    // 是把文档校验的错误提前变成一个更远的错误。服务端仍会兜底（ADR-0046）。
-    // 三角面：`none`（只导荷）与 `tension-membrane`（张拉膜只有四边形 TL 膜）
-    // 都不可选——选了也一定被校验 / 派生拒绝，不如不给这个选项。
+    // 三角面：shell / plate / membrane / none 都合法（none 按三角形形心划分 /
+    // 单向条带导荷）；`tension-membrane`（张拉膜只有四边形 TL 膜）仍不可选。
+    // 选了也一定被派生拒绝，不如不给这个选项。
     options: triangle
       ? SURFACE_BEHAVIOR_OPTIONS.filter(
-          (behavior) => behavior !== 'none' && behavior !== 'tension-membrane',
+          (behavior) => behavior !== 'tension-membrane',
         )
       : SURFACE_BEHAVIOR_OPTIONS,
     triangle,

@@ -4006,18 +4006,6 @@ function checkMemberSurfaceBehaviorFields(
     )
   }
   const loadOnly = isSurfaceKind(kind) && surfaceBehavior === 'none'
-  if (isSurfaceKind(kind) && cornerCount === 3 && surfaceBehavior === 'none') {
-    add(
-      'member-corners-triangle-behavior-unsupported',
-      `构件 ${formatScalar(memberId)}（${formatScalar(kind)}）的 corners 只有 3 个（三角面），` +
-        '但 surface.behavior=none（只导荷）；只导荷面的 45° 屈服线分配按矩形四边推导，' +
-        '三角面没有对应规则。' +
-        '三角面允许 shell / plate / membrane（分别派生 shell3 / plate3 / membrane3）。' +
-        '请把该面补成 4 个角点（四边形），或把行为改成 shell / plate / membrane。',
-      'error',
-      memberId,
-    )
-  }
   return { surfaceBehavior, loadOnly }
 }
 
@@ -6326,7 +6314,7 @@ export function validateProjectDocument(
     // `surfaceCorners` 保持一致：文档层先报出来，用户不必等点"运行分析"才看到。
     //
     // surface.behavior = 'none' 的面同样需要 corners：它不派生单元，但导荷要由
-    // 四个角点定义四条边，才能把面荷载换算到周边框架上。所以检查保留，只是文案不同。
+    // 3 / 4 个角点定义边，才能把面荷载换算到周边框架或角点上。所以检查保留，只是文案不同。
     if (isSurfaceKind(member.kind)) {
       if (Array.isArray(member.points) && member.points.length >= 2 && member.points.length !== 2) {
         add(
@@ -6345,9 +6333,9 @@ export function validateProjectDocument(
           'member-corners-missing',
           loadOnly
             ? `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）声明了 surface.behavior='none'（只导荷面），` +
-                `但缺少 4 个角点 corners（沿周边顺序的 4 个三维点，米；实际 ${describeValue(corners)}）；` +
-                '导荷需要用四个角点定义四条边、把面荷载换算成周边梁的线荷载，' +
-                'points 只有两个角点推不出另外两个。请显式给出 corners，或把 behavior 改回 shell / plate / membrane。'
+                `但缺少 3 或 4 个角点 corners（沿周边顺序的三维点，米；实际 ${describeValue(corners)}）；` +
+                '导荷需要用 3 / 4 个角点定义边、把面荷载换算成周边梁的线荷载或角点力，' +
+                'points 只有两个角点推不出其余角点。请显式给出 corners，或把 behavior 改回 shell / plate / membrane。'
             : `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）派生为面单元需要 3 或 4 个角点 corners` +
                 `（沿周边顺序，米；实际 ${describeValue(corners)}）：3 个 → shell3 / plate3 / membrane3（三角面），` +
                 '4 个 → shell4 / plate4 / membrane4（四角面）。' +

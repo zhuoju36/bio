@@ -5,6 +5,8 @@
 - **日期**：2026-11-26
 - **影响**：femrs 内核（单元刚度构成、零刚度自由度处理、wasm 导出）、BiO IR 单元类型、派生与校验、适配层、界面解锁、验收基准
 - **关联**：[ADR-0017](0017-struct-core-and-specializations.md)、[ADR-0021](0021-sign-conventions.md) §5.2、[ADR-0025](0025-triangular-shell-element.md)、`docs/struct-data-inventory.md`
+- **2026-12-29 修订**：三角面 + `none`（只导荷）已按 [ADR-0090](0090-triangle-load-only.md)
+  放开；附录 B 中“三角 `none` 仍拒绝”的表述只代表 P4.2b 当时状态。
 
 ---
 

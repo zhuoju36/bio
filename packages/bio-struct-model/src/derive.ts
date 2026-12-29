@@ -929,23 +929,6 @@ function surfaceNoneHasNoElement(member: StructMember): Error {
 }
 
 /**
- * 三角面 + `surface.behavior = 'none'`（只导荷）显式拒绝。
- *
- * P4.2b 起三角板 / 三角膜已有实现（`plate3` / `membrane3` 与共旋版），
- * 但**只导荷**的 45° 屈服线分配按矩形四边推导，三角面没有对应规则。
- * `none` 本来就不派生单元——缺的是导荷规则，不能静默当成"不参与刚度但有荷载"。
- */
-function triangleLoadOnlyUnsupported(member: StructMember): Error {
-  return new Error(
-    `surface-triangle-behavior-unsupported: 构件 ${member.id}（${member.kind}）的 corners 只有 3 个` +
-      '（三角面），但面刚度行为是 none（只导荷）；只导荷面的 45° 屈服线分配按矩形四边推导，' +
-      '三角面没有对应规则。' +
-      '三角面允许 shell / plate / membrane（分别派生 shell3 / plate3 / membrane3）。' +
-      '请把该面补成 4 个角点（四边形），或把行为改成 shell / plate / membrane。',
-  )
-}
-
-/**
  * 体块（solid）在 P5.2 下**仍然不接受**的分析类型（ADR-0040 §2）。
  *
  * 几何非线性（nonlinear-static standard / arc-length）走 `hex8-tl`，由
@@ -2128,15 +2111,13 @@ export const DEFAULT_RULES: DerivationRules = {
     if (isSurfaceKind(member.kind)) {
       // 三角面（3 个 corners）按行为与角点数选单元：shell → shell3、plate →
       // plate3、membrane → membrane3（非线性 / 弧长时板 / 膜派共旋三角版，P4.2b）。
-      // 只有 `none`（只导荷）仍显式 fail-closed——45° 屈服线按矩形四边推导。
+      // `none`（只导荷）不派生单元，正常派生入口会在选型前跳过它；被直接
+      // 调用时由 `case 'none'` 显式拒绝，不伪装成任何刚度单元。
       //
       // 缺 / 畸形 corners（`undefined`）按 4 处理：选型只是给出类型名，
       // `surfaceCorners` 随后会给出可操作错误，不在这里重复裁决。
       const cornerCount = surfaceCornerCount(member.corners) ?? 4
       const behavior = memberSurfaceBehavior(member)
-      if (cornerCount === 3 && behavior === 'none') {
-        throw triangleLoadOnlyUnsupported(member)
-      }
       switch (behavior) {
         case 'shell':
           // 三角面（3 结点）与四角面同一套分析类型选型：linear / modal / 屈曲 /
@@ -6982,7 +6963,7 @@ function unitVector(from: Point3, to: Point3): [number, number, number] {
   if (!Number.isFinite(length) || length <= 0) {
     throw new Error(
       `load-only-edge-degenerate: 虚面边 ${formatPoint(from)} → ${formatPoint(to)} 长度为零；` +
-        '请修正 corners（导荷需要四条非零长度的边）。',
+        '请修正 corners（导荷需要每条边都非零长度）。',
     )
   }
   return [delta[0] / length, delta[1] / length, delta[2] / length]
@@ -12983,10 +12964,10 @@ function deriveInternal(
   const memberById = new Map<number, StructMember>()
   const materialUse = new Map<string, MaterialUsage>()
   /**
-   * `load-only` 虚面的四角点：不派生单元，但导荷要用它定义四条边。
+   * `load-only` 虚面的角点：不派生单元，但导荷要用它定义边。
    *
    * 它**不是**分析模型的一部分（IR 里没有"虚面"），只在本函数内、派生荷载时使用。
-   * 键是构件 id，值为沿周边顺序的四角点。
+   * 键是构件 id，值为沿周边顺序的 3 / 4 个角点。
    */
   const loadOnlyCorners = new Map<number, SurfaceCornerSet>()
 
@@ -13209,7 +13190,7 @@ function deriveInternal(
     // 派生是公开入口，必须在这里显式失败，而不是静默按缺省解释。
     assertMemberKindFields(member)
 
-    // 只导荷的面：不派生单元（不参与刚度），但四角点仍落结点——它们若与周边框架
+    // 只导荷的面：不派生单元（不参与刚度），但角点仍落结点——它们若与周边框架
     // 端点重合会复用同一结点；只属于它的孤立结点在下面统一剔除（见 pruneUnusedNodes）。
     if (isLoadOnlyMember(member)) {
       // 虚面不派生单元，"沿杆长变截面"没有细分语义；静默忽略 taper 会让用户
@@ -13989,7 +13970,7 @@ function deriveInternal(
   }
 
   // ── 剔除孤立结点 ──────────────────────────────────────────────
-  // `load-only` 虚面会落下四角点结点，但只有"边上确实有梁/柱经过"的角点才会被
+  // `load-only` 虚面会落下角点结点，但只有"边上确实有梁/柱经过"的角点才会被
   // 单元用到。只属于虚面的孤立结点没有任何刚度（对角元为 0），带进 femrs 会让
   // 整体刚度矩阵奇异；它们也不承载任何结果，所以这里统一剔除并重排结点 id。
   //

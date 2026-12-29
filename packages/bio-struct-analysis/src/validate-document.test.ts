@@ -2898,8 +2898,8 @@ test('板/墙：corners 是 5 个点（既非三角面也非四角面）时报 m
   assert.ok(codes(issues).includes('member-corners-missing'))
 })
 
-test('板/墙：三角面 + none（只导荷）在文档层仍 fail-closed；plate / membrane 合法（P4.2b）', () => {
-  const triangleSlab = (behavior: 'plate' | 'membrane' | 'none') =>
+test('板/墙：三角面支持 shell / plate / membrane / none（只导荷）', () => {
+  const triangleSlab = (behavior: 'shell' | 'plate' | 'membrane' | 'none') =>
     docWithSlab({
       points: [
         [0, 0, 0],
@@ -2912,24 +2912,13 @@ test('板/墙：三角面 + none（只导荷）在文档层仍 fail-closed；pla
       ],
       surface: { behavior },
     })
-  // 只导荷的 45° 屈服线按矩形四边推导，三角面没有对应规则。
-  for (const behavior of ['none'] as const) {
-    const issues = validateProjectIssues(triangleSlab(behavior), baseRegistries())
-    const issue = issues.find(
-      (candidate) => candidate.code === 'member-corners-triangle-behavior-unsupported',
-    )
-    assert.ok(issue !== undefined, `${behavior} 在三角面上必须报错`)
-    assert.equal(issue?.severity, 'error')
-    assert.match(issue?.message ?? '', /三角面/)
-    assert.match(issue?.message ?? '', /plate3|membrane3/)
-  }
-  // plate / membrane（P4.2b）是合法组合：文档校验不再报"只允许 shell"。
-  for (const behavior of ['plate', 'membrane'] as const) {
+  // 只导荷在三角面上按形心 / 单向条带导荷；文档层不再把它当非法行为。
+  for (const behavior of ['shell', 'plate', 'membrane', 'none'] as const) {
     const issues = validateProjectIssues(triangleSlab(behavior), baseRegistries())
     assert.equal(
       issues.some((candidate) => candidate.code === 'member-corners-triangle-behavior-unsupported'),
       false,
-      `${behavior} 在三角面上不应再报"只允许 shell"`,
+      `${behavior} 在三角面上应合法`,
     )
   }
 })
@@ -3170,7 +3159,7 @@ test('v4 的 behavior 字段残留在 v5 文档：warning（派生会显式失�
   assert.match(issue?.message ?? '', /surface.behavior/)
 })
 
-test('surface.behavior = none：缺 corners 报 member-corners-missing（导荷需要四角点）', () => {
+test('surface.behavior = none：缺 corners 报 member-corners-missing（导荷需要 3 / 4 个角点）', () => {
   const issues = validateProjectIssues(
     docWithSlab({ surface: { behavior: 'none' }, corners: undefined }),
     baseRegistries(),
@@ -3180,7 +3169,7 @@ test('surface.behavior = none：缺 corners 报 member-corners-missing（导荷�
   assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 3)
   assert.match(issue?.message ?? '', /只导荷面/)
-  assert.match(issue?.message ?? '', /四条边/)
+  assert.match(issue?.message ?? '', /3 或 4 个角点/)
   assert.match(issue?.message ?? '', /导荷/)
 })
 

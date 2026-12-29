@@ -1721,6 +1721,22 @@ test('struct.add_surface_member：建三角面、一条 undo、get_member 返回
   assert.equal(readMember['surface'], undefined, '缺省 shell 不是文档字段')
 })
 
+test('struct.add_surface_member：三角面可建只导荷（surface.behavior=none）', async () => {
+  const harness = createHarness(aiSurfaceDocument())
+  const created = await call(harness, 'struct.add_surface_member', {
+    points: AI_SURFACE_TRIANGLE,
+    surfaceSectionId: 'sec-11',
+    surface: { behavior: 'none' },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const id = Number(created.value.id)
+  const member = harness.workbench.document().members.find((candidate) => candidate.id === id)
+  assert.equal(member?.surface?.behavior, 'none')
+  assert.equal(created.value.triangle, true)
+  assert.equal(created.value.cornerCount, 3)
+})
+
 test('struct.add_surface_member：四角面 + plate；退化 / 非共面 / 错误截面零写入不记步', async () => {
   const harness = createHarness(aiSurfaceDocument())
   const created = await call(harness, 'struct.add_surface_member', {

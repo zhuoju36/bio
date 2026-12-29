@@ -87,7 +87,6 @@
 | `member-corners-extreme-angle`（warning） | 相邻边夹角 < 1° 或 > 179°（尖角 / 近共线） | 拉开角点或改用三角面；不阻断建模 / 求解，但结果可信度低 |
 | `member-corners-extreme-edge-ratio`（warning） | 最长边 / 最短边 > 1e4 | 把长条面拆成多块；不阻断，但刚度矩阵条件数差 |
 | `member-section-thickness-missing` | 面截面没有正厚度 | 给面截面补 `params.thickness`，或改用 `behavior:none` |
-| `member-corners-triangle-behavior-unsupported` | 三角面选了只导荷 | 三角面只用 shell / plate / membrane，或补成四角面 |
 | `member-field-unsupported` | 补丁里有不支持的字段 | 按报错列出的可用字段改 |
 | `member-release-invalid` | 端部释放自由度非法 | 只用 ux/uy/uz/rx/ry/rz |
 | `id-invalid` / `ids-invalid` | 构件 id 非法/空数组/重复 | 用正整数、非空、去重 |

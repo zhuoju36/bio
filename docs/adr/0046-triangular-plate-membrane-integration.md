@@ -10,6 +10,8 @@
   [ADR-0038](0038-surface-triangulation.md)（三角面 `shell3` 导入）、
   [ADR-0017](0017-struct-core-and-specializations.md)、
   femrs `docs/plate-membrane.md` §2.3 / §6 / §7.6（内核 P4.2b，`2bcfd0f`）
+- **2026-12-29 修订**：三角面 + `none`（只导荷）已按 [ADR-0090](0090-triangle-load-only.md)
+  放开；本文中“三角 `none` 仍拒绝”的表述只代表 P4.2b 当时状态。
 
 ---
 

@@ -1539,7 +1539,6 @@ function validateDrawableGeometryCoords(
 function parseMemberAttributes(
   raw: Record<string, unknown>,
   validKind: MemberKindV7 | undefined,
-  surfaceCornerCount: number | undefined,
   document: ProjectDocumentV8,
   issues: StructEditIssue[],
 ): Omit<MemberV8Definition, 'joints'> | undefined {
@@ -1684,17 +1683,6 @@ function parseMemberAttributes(
   }
   if (validKind === 'surface') {
     const subject = memberLabel(undefined, 'surface')
-    if (surfaceCornerCount === 3 && behavior === 'none') {
-      issues.push(
-        issue(
-          'member-corners-triangle-behavior-unsupported',
-          `${subject} 只有 3 个角点（三角面），但 surface.behavior=none（只导荷）：` +
-            '只导荷面的 45° 屈服线分配按矩形四边推导，三角面没有对应规则。' +
-            '三角面允许 shell / plate / membrane；只导荷请补成 4 个角点。',
-          'member.surface.behavior',
-        ),
-      )
-    }
     if (surfaceSection !== undefined) {
       surfaceSectionThicknessIssue(surfaceSection, subject, behavior, issues)
     }
@@ -1743,17 +1731,6 @@ function validateMemberGeometryUpdate(
         : (patch['surface'] as DocumentMemberV8['surface'])
       : previous.surface
     const behavior = surfaceValue?.behavior ?? DEFAULT_SURFACE_BEHAVIOR
-    if (coords.length === 3 && behavior === 'none') {
-      issues.push(
-        issue(
-          'member-corners-triangle-behavior-unsupported',
-          `${memberLabel(undefined, 'surface')} 只有 3 个角点（三角面），但 surface.behavior=none（只导荷）：` +
-            '只导荷面的 45° 屈服线分配按矩形四边推导，三角面没有对应规则。' +
-            '三角面允许 shell / plate / membrane；只导荷请补成 4 个角点。',
-          'member.surface.behavior',
-        ),
-      )
-    }
     const sectionId = hasOwn(patch, 'sectionId') ? patch['sectionId'] : previous.sectionId
     const surfaceSection =
       typeof sectionId === 'string'
@@ -1851,7 +1828,7 @@ function parseMemberDefinition(
     geometry = parseFramePairCoords(raw['points'], issues)
   }
 
-  const attributes = parseMemberAttributes(raw, validKind, geometry?.length, document, issues)
+  const attributes = parseMemberAttributes(raw, validKind, document, issues)
   if (issues.length > 0 || geometry === undefined || attributes === undefined) {
     return { ok: false, issues }
   }
@@ -2121,9 +2098,9 @@ function parseMemberUpdate(
 
   // ── 面行为 / 截面厚度的**跨字段**校验 ───────────────────────────────
   // 单字段校验（surface 的形状、sectionId 的类别）分别在上面完成；这里补
-  // "三角面 + none 不支持"与"壳 / 板 / 膜需要正厚度"两条组合规则。只在本次
-  // 真的改了相关字段时检查，避免对旧文档里无关字段的既有瑕疵报派生噪音——
-  // 入口的 `document-invalid` 守卫已经拦下自相矛盾的文档。
+  // "参与刚度的壳 / 板 / 膜需要正厚度"这条组合规则。只在本次真的改了相关
+  // 字段时检查，避免对旧文档里无关字段的既有瑕疵报派生噪音——入口的
+  // `document-invalid` 守卫已经拦下自相矛盾的文档。
   //
   // 角点个数直接读 `previous.joints`：v7 的面构件只存 joint 引用（3 / 4 个），
   // 不需要再把坐标一个个查出来——`kind` 不可改，所以旧构件的角点个数就是
@@ -2142,17 +2119,6 @@ function parseMemberUpdate(
     } else {
       const previousBehavior = previous.surface?.behavior
       behavior = isSurfaceBehavior(previousBehavior) ? previousBehavior : DEFAULT_SURFACE_BEHAVIOR
-    }
-    if (surfaceCornerCount === 3 && behavior === 'none') {
-      issues.push(
-        issue(
-          'member-corners-triangle-behavior-unsupported',
-          `${memberLabel(previous.id, 'surface')} 只有 3 个角点（三角面），但 surface.behavior=none（只导荷）：` +
-            '只导荷面的 45° 屈服线分配按矩形四边推导，三角面没有对应规则。' +
-            '三角面允许 shell / plate / membrane；只导荷请补成 4 个角点。',
-          'member.surface.behavior',
-        ),
-      )
     }
     const nextSectionId = patch.sectionId ?? previous.sectionId
     const section = document.surfaceSections.find((candidate) => candidate.id === nextSectionId)
@@ -6093,7 +6059,7 @@ function parseMemberCreateWithJoints(
   if (validKind !== undefined) {
     validateDrawableGeometryCoords(validKind, coords, 'member.joints', issues)
   }
-  const attributes = parseMemberAttributes(rawMember, validKind, coords.length, document, issues)
+  const attributes = parseMemberAttributes(rawMember, validKind, document, issues)
   if (issues.length > 0 || attributes === undefined) return { ok: false, issues }
   return {
     ok: true,

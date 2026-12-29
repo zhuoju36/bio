@@ -8971,11 +8971,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       )
       const behaviorSelect = window.document.createElement('select')
       applyStyle(behaviorSelect, INPUT_STYLE)
-      // 三角面命令只给可用的三种行为；四角面命令给全部，3 点 Enter 提前成
-      // 三角面时再由 Enter 路径校验 tension-membrane / none 不允许。
+      // 三角面命令给壳 / 板 / 膜 / 只导荷；四角面命令给全部，3 点 Enter 提前成
+      // 三角面时再由 Enter 路径校验 tension-membrane 不允许。
       const behaviors =
         limit === 3
-          ? ['shell', 'plate', 'membrane']
+          ? ['shell', 'plate', 'membrane', 'none']
           : ['shell', 'plate', 'membrane', 'tension-membrane', 'none']
       for (const behavior of behaviors) {
         const option = window.document.createElement('option')
@@ -9052,7 +9052,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** 三角面（3 角点）是否允许该面行为；四角面全允许。 */
     const surfaceBehaviorAllowed = (behavior, cornerCount) =>
-      !(cornerCount === 3 && (behavior === 'tension-membrane' || behavior === 'none'))
+      !(cornerCount === 3 && behavior === 'tension-membrane')
 
     /** 提交面构件创建；成功 / 失败都回到待取角点态，留在原命令继续画。 */
     const submitSurface = async () => {
@@ -9185,10 +9185,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       )
       const behaviorSelect = window.document.createElement('select')
       applyStyle(behaviorSelect, INPUT_STYLE)
-      // 三角面不接受 tension-membrane / none（与服务端校验、手动三角面命令一致）。
-      // 只有四边形候选时才开放全部行为。
+      // 三角面不接受 tension-membrane（与服务端校验、手动三角面命令一致）；
+      // 只导荷可用。只有四边形候选时才开放全部行为。
       const behaviors = hasTriangles
-        ? ['shell', 'plate', 'membrane']
+        ? ['shell', 'plate', 'membrane', 'none']
         : ['shell', 'plate', 'membrane', 'tension-membrane', 'none']
       for (const behavior of behaviors) {
         const option = window.document.createElement('option')
@@ -11634,8 +11634,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 面绘制：3 点后 Enter 完成三角面 / 4 点后 Enter 完成四角面。
         const completed = completeSurfaceDraw(drawState)
         if (completed.effect.type === 'confirm-surface') {
-          // 四角面命令允许 3 点 Enter 提前成三角面；但三角面不接受
-          // tension-membrane / none。保留已点角点，让用户改行为或继续点第 4 点。
+          // 四角面命令允许 3 点 Enter 提前成三角面；三角面不接受
+          // tension-membrane，只导荷可用。保留已点角点，让用户改行为或继续点第 4 点。
           if (
             !surfaceBehaviorAllowed(
               surfacePanelBehavior(),
