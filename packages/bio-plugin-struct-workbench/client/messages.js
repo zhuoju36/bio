@@ -95,6 +95,7 @@ export const workbenchMessages = {
     'workbench.group.assign': '指定',
     // 荷载页「定义」组：荷载样式 / 工况 / 组合 / 生成组合同组，排在最前。
     'workbench.group.load-definition': '定义',
+    'workbench.group.load-edit': '编辑',
     'workbench.group.generate': '轴网',
     'workbench.group.apply': '施加',
     'workbench.group.nodal': '节点荷载',
@@ -485,6 +486,7 @@ export const workbenchMessages = {
     // ── 荷载命令（定义页：样式/生成组合；荷载页：删除） ─────────────
     'workbench.load.style': '荷载样式',
     'workbench.load.generate': '生成组合',
+    'workbench.load.edit': '编辑荷载…',
     'workbench.load.remove': '删除荷载',
 
     // ── 对话框底部（平台 dialog.* 之外的补充） ─────────────────────────
@@ -1582,6 +1584,9 @@ export const workbenchMessages = {
     'workbench.loads.field.dt-gradient': '温度梯度 ΔT',
     'workbench.loads.field.alpha': '线膨胀系数 α',
     'workbench.loads.field.eps0': '初始应变 ε0',
+    'workbench.loads.ignored-option': '忽略此荷载（不参与计算）',
+    'workbench.loads.ignored-note':
+      '勾选后该条温度 / 应变荷载不进入任何工况，派生会跳过它，并在「校验问题」中留下警告。取消勾选后重新参与计算；存在已忽略荷载时「构件设计」页签会被禁用，避免用少了荷载的结果做设计验算。',
     'workbench.loads.field.ux': 'ux（X 向平动）',
     'workbench.loads.field.uy': 'uy（Y 向平动）',
     'workbench.loads.field.uz': 'uz（Z 向平动）',
@@ -2740,16 +2745,28 @@ export const workbenchMessages = {
     'workbench.solve.dialog.fallback-done': "求解已完成（宿主不支持实时日志）。",
     'workbench.solve.dialog.stall': "已超过 {minutes} 分钟没有收到新的求解进度；刷新页面可恢复（服务端可能会算完本次请求）。",
     'workbench.solve.dialog.reopen-unavailable': "上一次求解日志已不在本次会话中（刷新页面会清空）。",
-    'workbench.load.delete-no-selection': "先在底栏「荷载表」里选中一条荷载（每行都有删除按钮）。",
+    'workbench.load.delete-no-selection': "先通过「编辑荷载…」选中一条荷载（选中后可删除）。",
     'workbench.load.delete-no-api': "当前宿主没有提供荷载编辑接口（缺 source.saveLoad），无法删除荷载。",
     'workbench.load.delete-confirm': "确定删除荷载 #{pattern}-{index}？",
     'workbench.load.delete-failed': "删除荷载失败，但服务端没有给出原因。",
     'workbench.load.dialog-failed': "荷载编辑窗口打不开：{message}",
+    'workbench.load.edit-no-api': "当前宿主没有提供编辑荷载所需的数据接口（缺 source.document），无法列出现有荷载。",
+    'workbench.load.edit-dialog-failed': "编辑荷载窗口打不开：{message}",
     'workbench.load.generate-failed': "生成组合失败，但服务端没有给出原因。",
     'workbench.load.generate-title': "生成荷载组合",
     'workbench.load.generate-dialog-failed': "生成组合窗口打不开：{message}",
     'workbench.load.generated': "已生成 {added} 个组合{skipped}",
     'workbench.load.generated-skipped': "，跳过 {count} 个",
+    // ── 编辑既有荷载选择器 ────────────────────────────────────────────
+    'workbench.loads.pick-title': '编辑荷载',
+    'workbench.loads.pick-note':
+      '选择要编辑的既有荷载。勾选「忽略此荷载」后它保留在模型中但不参与计算；取消忽略后重新参与。',
+    'workbench.loads.pick-empty': '当前文档没有可编辑的荷载。',
+    'workbench.loads.pick-count': '条',
+    'workbench.loads.pick-joint': '节点',
+    'workbench.loads.pick-member': '构件',
+    'workbench.loads.pick-ignored': '已忽略',
+    'workbench.loads.pick-edit': '编辑',
     'workbench.load.generate-no-entry': "当前宿主没有提供组合生成入口（数据源缺 source.generateCombinations）：请宿主桥接工作台编排服务的 generateCombinations()。",
     'workbench.load.generate-no-list': "宿主没有提供组合生成器清单，请填写生成器 id（当前规范插件常用 gb50068-auto）：",
     'workbench.load.generate-no-input': "宿主没有提供组合生成器清单（source.combinationGenerators），也没有可用的输入框；无法确定用哪个生成器。",
@@ -3473,6 +3490,7 @@ export const workbenchMessages = {
     'workbench.group.section': 'Sections', // needs-review
     'workbench.group.assign': 'Assign', // needs-review
     'workbench.group.load-definition': 'Definition', // needs-review
+    'workbench.group.load-edit': 'Edit', // needs-review
     'workbench.group.generate': 'Grid', // needs-review
     'workbench.group.apply': 'Apply', // needs-review
     'workbench.group.nodal': 'Nodal loads', // needs-review
@@ -3658,6 +3676,7 @@ export const workbenchMessages = {
 
     'workbench.load.style': 'Load pattern…', // needs-review
     'workbench.load.generate': 'Generate combinations', // needs-review
+    'workbench.load.edit': 'Edit load…', // needs-review
     'workbench.load.remove': 'Delete loads', // needs-review
 
     'workbench.dialog.saving': 'Saving…', // needs-review
@@ -4718,6 +4737,9 @@ export const workbenchMessages = {
     'workbench.loads.field.dt-gradient': 'Temperature gradient ΔT', // needs-review
     'workbench.loads.field.alpha': 'Thermal expansion coefficient α', // needs-review
     'workbench.loads.field.eps0': 'Initial strain ε0', // needs-review
+    'workbench.loads.ignored-option': 'Ignore this load (do not calculate)', // needs-review
+    'workbench.loads.ignored-note':
+      'When checked, this temperature / strain load does not enter any case: derivation skips it and leaves a warning in Checks. Uncheck to include it again. While ignored loads exist, the Member design tab is disabled so results computed without those loads cannot be used for design checks.', // needs-review
     'workbench.loads.field.ux': 'ux (translation X)', // needs-review
     'workbench.loads.field.uy': 'uy (translation Y)', // needs-review
     'workbench.loads.field.uz': 'uz (translation Z)', // needs-review
@@ -5869,16 +5891,27 @@ export const workbenchMessages = {
     'workbench.solve.dialog.fallback-done': "Solve complete (this host does not support live logs).", // needs-review
     'workbench.solve.dialog.stall': "No new solve progress for over {minutes} minutes; refresh the page to recover (the server may still finish this request).", // needs-review
     'workbench.solve.dialog.reopen-unavailable': "The last solve log is no longer in this session (a page refresh clears it).", // needs-review
-    'workbench.load.delete-no-selection': "Select a load in the bottom load table first (every row has a delete button).", // needs-review
+    'workbench.load.delete-no-selection': "Select a load through Edit load… first; it can then be deleted.", // needs-review
     'workbench.load.delete-no-api': "The host provides no load-edit interface (source.saveLoad missing); cannot delete the load.", // needs-review
     'workbench.load.delete-confirm': "Delete load #{pattern}-{index}?", // needs-review
     'workbench.load.delete-failed': "Failed to delete the load, but the server gave no reason.", // needs-review
     'workbench.load.dialog-failed': "Cannot open the load editor: {message}", // needs-review
+    'workbench.load.edit-no-api': "The host does not expose the data interface required to list existing loads (source.document missing).", // needs-review
+    'workbench.load.edit-dialog-failed': "Cannot open the Edit load window: {message}", // needs-review
     'workbench.load.generate-failed': "Failed to generate combinations, but the server gave no reason.", // needs-review
     'workbench.load.generate-title': "Generate load combinations", // needs-review
     'workbench.load.generate-dialog-failed': "Cannot open the combination generator: {message}", // needs-review
     'workbench.load.generated': "Generated {added} combinations{skipped}", // needs-review
     'workbench.load.generated-skipped': " ({count} skipped)", // needs-review
+    'workbench.loads.pick-title': 'Edit load', // needs-review
+    'workbench.loads.pick-note':
+      'Choose an existing load to edit. When “Ignore this load” is checked it stays in the model but does not participate in calculation; uncheck to include it again.', // needs-review
+    'workbench.loads.pick-empty': 'The current document has no loads to edit.', // needs-review
+    'workbench.loads.pick-count': 'load(s)', // needs-review
+    'workbench.loads.pick-joint': 'Joint', // needs-review
+    'workbench.loads.pick-member': 'Member', // needs-review
+    'workbench.loads.pick-ignored': 'ignored', // needs-review
+    'workbench.loads.pick-edit': 'Edit', // needs-review
     'workbench.load.generate-no-entry': "The host provides no combination-generation entry (source.generateCombinations missing): bridge the workbench orchestrator generateCombinations().", // needs-review
     'workbench.load.generate-no-list': "The host provides no combination-generator list; enter a generator id (the current code plugin commonly uses gb50068-auto):", // needs-review
     'workbench.load.generate-no-input': "The host provides neither a combination-generator list (source.combinationGenerators) nor an input box; cannot decide which generator to use.", // needs-review

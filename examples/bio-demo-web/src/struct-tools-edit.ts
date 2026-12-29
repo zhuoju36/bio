@@ -470,10 +470,16 @@ const LOAD_PATCH_PARAM = {
   description:
     '荷载补丁：只给要改的字段，缺键保持原值。可用字段与 add_load 的 load 相同' +
     '（member / direction / q / q2 / transfer / components / joint / dtUniform / dtGradient / ' +
-    'alpha / eps0 / eps / face 等）。不能改 kind（要换类型请 remove_load 后 add_load）。' +
+    'alpha / eps0 / eps / ignored / face 等）。不能改 kind（要换类型请 remove_load 后 add_load）。' +
     '要删除可选字段用顶层 clear（例如 ["transfer"]）。',
   properties: {
     transfer: SURFACE_TRANSFER_PARAM,
+    ignored: {
+      type: 'boolean' as const,
+      description:
+        '仅 temperature / strain：true = 显式忽略该条荷载（不参与任何工况派生，文档校验留 warning，设计页签禁用）；' +
+        '取消忽略用 false 或 clear:["ignored"]。',
+    },
   },
 } as const
 
@@ -491,6 +497,13 @@ export const LOAD_PARAM = {
         '温度 / 应变 / 强制位移 / 面压力没有方向字段，不接受 gravity。',
     },
     transfer: SURFACE_TRANSFER_PARAM,
+    ignored: {
+      type: 'boolean' as const,
+      description:
+        '仅 temperature / strain 荷载支持。true = 显式忽略：该条荷载不参与任何工况派生，' +
+        '文档校验给 warning，结果明确少算这条荷载，且「构件设计」页签会被禁用；' +
+        '缺省 / false = 正常参与。取消忽略后重新按正常规则校验与派生。',
+    },
   },
   description:
     '文档层 Load 对象（联合类型，按 kind 区分）：nodal / line / surface / temperature / ' +
@@ -517,6 +530,8 @@ export const LOAD_PARAM = {
     'q2=0 是三角形，q≠q2 是梯形。方向支持 local-v / local-w / global-X / global-Y / ' +
     'global-Z / gravity：global-* 会按构件局部轴完整投影，横向分量进 qv/qw，' +
     '轴向分量折算成等效端节点力（IR equivalentLoads；与 gravity 同一套静力等效）。' +
+    '温度 / 应变荷载可带 ignored=true 显式忽略（不参与计算，文档校验 warning，设计页签禁用）；' +
+    '取消忽略用 ignored=false 或 clear:["ignored"]；其它荷载不支持 ignored。' +
     '例如 {"kind":"line","member":1,"direction":"local-v","q":-10000,"q2":-20000}。' +
     '校验失败会返回可操作的字段级原因。',
 }
@@ -4377,6 +4392,8 @@ function addLoadTool(deps: StructEditToolDeps): ToolDescriptor {
       '给 member / end / at / position 会被显式拒绝。' +
       '面荷载的 transfer 按 ADR-0077：到框架必须显式 one-way / two-way（auto 只用于旧文档兼容）；' +
       '只导荷虚面不写 transfer 会落到 frames + auto，新写入也要求显式目标 / 分布。' +
+      '温度 / 应变荷载可用 ignored=true 显式忽略（不参与计算，文档校验 warning；设计页签会禁用），' +
+      '但不要把 ignored 当作修复字段错误的通用手段。' +
       '写之前先用 struct.list_loads 确认 patternId、用 struct.list_joints 确认 joint id。',
     parameters: {
       patternId: { type: 'number', integer: true, required: true, description: '荷载样式 id' },
@@ -4460,6 +4477,7 @@ function updateLoadTool(deps: StructEditToolDeps): ToolDescriptor {
       '（例如 clear:["transfer"] 清回旧文档默认）。**不能改 kind**（要换类型请 remove_load 后 add_load）。' +
       '面荷载的 transfer 形状与 add_load 相同；到框架必须显式 one-way / two-way，' +
       'auto 只用于旧文档兼容。先 struct.list_loads 取 patternId + loadIndex；' +
+      '温度 / 应变荷载可用 ignored=true / false 切换显式忽略，或用 clear:["ignored"] 清除；' +
       '一次调用 = 1 步历史，可撤销。',
     parameters: {
       patternId: { type: 'number', integer: true, required: true, description: '荷载样式 id' },

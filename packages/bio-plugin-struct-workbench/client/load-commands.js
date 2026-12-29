@@ -5,6 +5,7 @@
  * |---|---|---|
  * | `struct.load.style` | load | 打开「荷载样式」对话框（旧右栏荷载面板移除后，这里是唯一定义入口） |
  * | `struct.load.generate-combinations` | load | 选生成器 → 调 `source.generateCombinations(id)` → 报生成了几条 |
+ * | `struct.load.edit` | load | 打开既有荷载选择器；选中后进入荷载编辑器（写 `loadSelection`） |
  * | `struct.load.remove` | load | 删除**选中的**那条荷载（独立「卸载」组）；没有选中就提示去哪选 |
  *
  * 工况/组合的「定义」入口只有 `index.js` 的 `struct.define.case` /
@@ -47,7 +48,11 @@ import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { guardModelEdit } from './model-lock.js'
 
-import { createDialogKit, openPatternDialog } from './load-editor-dialog.js'
+import {
+  createDialogKit,
+  openLoadPickerDialog,
+  openPatternDialog,
+} from './load-editor-dialog.js'
 import { requireConfirm } from './dialog-confirm.js'
 
 /** 定义页：荷载样式与生成组合归到这里（与材料/截面/工况/组合同一页）。 */
@@ -72,6 +77,7 @@ const ICONS = {
       'M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
   ),
   unload: svg('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>'),
+  edit: svg('<path d="M4 20h4l11-11-4-4L4 16v4z"/><path d="M13 5l4 4"/>'),
 }
 
 function messageOf(error) {
@@ -179,7 +185,7 @@ function normalizeLoadSelection(selection) {
  *   api: object,
  *   source: object,
  *   store: object,
- *   dialogs?: { openPatternDialog?: Function },
+ *   dialogs?: { openPatternDialog?: Function, openLoadPickerDialog?: Function },
  *   prompt?: (message: string, initial?: string) => unknown,
  * }} options
  * @returns {{ commands: object[], generate: (generatorId?: string) => Promise<boolean> }}
@@ -196,6 +202,7 @@ export function createLoadCommands({
   }
   const dialogFns = {
     openPatternDialog: dialogs?.openPatternDialog ?? openPatternDialog,
+    openLoadPickerDialog: dialogs?.openLoadPickerDialog ?? openLoadPickerDialog,
   }
   // P155：输入框统一走平台消息对话框（api.ui.prompt），不再退回浏览器原生 prompt。
   const promptFn =
@@ -457,6 +464,38 @@ export function createLoadCommands({
     return true
   }
 
+  /**
+   * 逐条编辑既有荷载。
+   *
+   * 选择器只负责"选哪一条"；真正的编辑仍复用施加对话框（`initial` 路径）。
+   * 选中后写 `store.selectLoad`，因此「删除荷载」等依赖 `loadSelection` 的命令
+   * 也重新有了入口。
+   */
+  function editExisting() {
+    if (!guardModelEdit(store?.state, 'dialog-save', notify)) return false
+    if (source === null || typeof source !== 'object' || typeof source.document !== 'function') {
+      notify(t('workbench.load.edit-no-api'), 'error')
+      return false
+    }
+    try {
+      dialogFns.openLoadPickerDialog(api, {
+        source,
+        onChanged: refreshPanels,
+        onSelect: (selection) => {
+          store?.selectLoad?.({
+            kind: 'load',
+            patternId: selection.patternId,
+            loadIndex: selection.loadIndex,
+          })
+        },
+      })
+      return true
+    } catch (error) {
+      notify(t('workbench.load.edit-dialog-failed', { message: messageOf(error) }), 'error')
+      return false
+    }
+  }
+
   const commands = [
     {
       id: 'struct.load.style',
@@ -487,6 +526,21 @@ export function createLoadCommands({
       },
     },
     {
+      id: 'struct.load.edit',
+      title: () => t('workbench.load.edit'),
+      tab: LOAD_TAB,
+      // 一个独立「编辑」组：逐条改既有荷载不属于"定义样式"，也不是"卸载"。
+      // 45 排在三个施加组（20 / 30 / 40）之后、卸载（50）之前。
+      group: 'load-edit',
+      groupLabel: () => t('workbench.group.load-edit'),
+      order: 45,
+      size: 'small',
+      icon: ICONS.edit,
+      run() {
+        editExisting()
+      },
+    },
+    {
       id: 'struct.load.remove',
       title: () => t('workbench.load.remove'),
       tab: LOAD_TAB,
@@ -504,5 +558,5 @@ export function createLoadCommands({
     },
   ]
 
-  return { commands, generate, removeSelected, selectedLoadOf }
+  return { commands, generate, removeSelected, selectedLoadOf, editExisting }
 }

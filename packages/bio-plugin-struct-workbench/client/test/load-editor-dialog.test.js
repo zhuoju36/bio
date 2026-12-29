@@ -31,6 +31,7 @@ import {
   openCaseDialog,
   openCombinationDialog,
   openLoadEditorDialog,
+  openLoadPickerDialog,
   openPatternDialog,
 } from '../load-editor-dialog.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
@@ -405,8 +406,8 @@ test('草稿：温度荷载接受 frame / surface / solid（solid 只均匀升�
   )
   // P16：面构件（壳 / 板 / 膜）也接受温度；梯度沿板厚，不在这里拦。
   assert.deepEqual(loadDraftErrors(draft, surfaceDocument), [])
-  // 但"种类对、单元能力不对"的两类面要给出可操作的拒绝原因：
-  // 只导荷面不派生单元、三角壳内核没有温度入口。
+  // 但"种类对、单元能力不对"的只导荷面要给出可操作的拒绝原因；三角壳的
+  // 线性温度已经接通，不再按角点数拒绝。
   const loadOnlyDocument = {
     ...document,
     members: document.members.map((member) =>
@@ -423,10 +424,7 @@ test('草稿：温度荷载接受 frame / surface / solid（solid 只均匀升�
       member.id === 3 ? { ...member, kind: 'surface', joints: [1, 2, 3] } : member,
     ),
   }
-  assert.match(
-    loadDraftErrors(draft, triangleDocument)[0]?.message ?? '',
-    /三角面/,
-  )
+  assert.deepEqual(loadDraftErrors(draft, triangleDocument), [])
   // 非目标类型（link）仍显式拒绝，并给出可用种类。
   const linkDocument = {
     ...document,
@@ -548,6 +546,46 @@ test('草稿：编辑既有温度 / 应变荷载时回填原文，不丢字段',
     kind: 'strain',
     member: 9,
     eps: [1e-3, -2e-4, 5e-5],
+  })
+})
+
+test('草稿：ignored 荷载回填 / 提交保留 ignored，并在编辑期跳过目标能力错误', () => {
+  const document = sampleDocument()
+  const plateDocument = {
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 3 ? { ...member, kind: 'surface', surface: { behavior: 'plate' } } : member,
+    ),
+  }
+  const temperature = draftFromLoad(null, 40, 0, {
+    kind: 'temperature',
+    member: 3,
+    dtUniform: 20,
+    alpha: 1.2e-5,
+    ignored: true,
+  })
+  assert.equal(temperature.ignored, true)
+  assert.deepEqual(buildLoadPayload(temperature), {
+    kind: 'temperature',
+    member: 3,
+    ignored: true,
+    dtUniform: 20,
+    alpha: 1.2e-5,
+  })
+
+  const strain = draftFromLoad(null, 40, 1, {
+    kind: 'strain',
+    member: 3,
+    eps: [1e-3, 0, 0],
+  })
+  assert.match(loadDraftErrors(strain, plateDocument)[0]?.message ?? '', /纯弯板/)
+  strain.ignored = true
+  assert.deepEqual(loadDraftErrors(strain, plateDocument), [])
+  assert.deepEqual(buildLoadPayload(strain), {
+    kind: 'strain',
+    member: 3,
+    ignored: true,
+    eps: [1e-3, 0, 0],
   })
 })
 
@@ -699,6 +737,66 @@ test('施加荷载：编辑既有荷载用 update + 原下标，且不允许换�
     load: { kind: 'line', member: 3, direction: 'local-v', q: -12_000 },
   })
   assert.equal(record.isClosed(), true, '「确定」保存成功后关窗')
+})
+
+test('施加荷载：编辑型 ignored 应变荷载保留勾选，提交 ignored:true', async () => {
+  const plateDocument = {
+    ...sampleDocument(),
+    members: sampleDocument().members.map((member) =>
+      member.id === 3 ? { ...member, kind: 'surface', surface: { behavior: 'plate' } } : member,
+    ),
+  }
+  const source = createSource(plateDocument)
+  const { api, host } = makeApi(createStubDocument(), source)
+  openLoadEditorDialog(api, {
+    source,
+    initial: {
+      patternId: 40,
+      loadIndex: 0,
+      load: { kind: 'strain', member: 3, eps: [1e-3, 0, 0], ignored: true },
+    },
+  })
+  const record = host.last()
+  const checkbox = byClass(record.root, 'load-ignored-checkbox')
+  assert.equal(byClass(record.root, 'load-ignored-block').hidden, false)
+  assert.equal(checkbox.checked, true, '编辑既有忽略荷载时回填勾选')
+
+  byClass(record.footer, 'load-confirm').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.saveLoad[0], {
+    action: 'update',
+    patternId: 40,
+    loadIndex: 0,
+    load: { kind: 'strain', member: 3, ignored: true, eps: [1e-3, 0, 0] },
+  })
+})
+
+test('编辑荷载选择器：列出现有荷载，点击编辑后打开既有荷载编辑器', () => {
+  const source = createSource(sampleDocument())
+  const { api, host } = makeApi(createStubDocument(), source)
+  const picked = []
+  openLoadPickerDialog(api, {
+    source,
+    onSelect: (selection) => picked.push(selection),
+  })
+  const picker = host.last()
+  assert.equal(picker.options.title, '编辑荷载')
+  assert.ok(
+    findByClass(picker.root, 'load-picker-group-title').some((title) =>
+      title.textContent.includes('恒载样式'),
+    ),
+  )
+  const editButtons = findByClass(picker.root, 'load-picker-edit')
+  assert.ok(editButtons.length >= 1)
+
+  editButtons[0].dispatch('click')
+  assert.equal(picker.isClosed(), true, '选中后关闭选择器')
+  assert.equal(picked.length, 1)
+  assert.equal(picked[0].patternId, 40)
+  assert.equal(picked[0].loadIndex, 0)
+  const editor = host.last()
+  assert.notEqual(editor, picker)
+  assert.equal(editor.options.title, '编辑荷载')
 })
 
 test('施加荷载：服务端错误在 footer 原样显示，窗口不关', async () => {

@@ -102,8 +102,8 @@ export function loadApplyTitle(type) {
  *  - 面荷载：面（含 `behavior: 'none'` 的只导荷面）；
  *  - 温度荷载：框架、面与体块——框架梯度沿截面高度、壳/板梯度沿板厚
  *    （内核 `setElementTemperature` 都接通），体块只支持均匀升温；
- *    **只导荷面**（`behavior: 'none'`）与**三角壳**除外：前者不派生单元，
- *    后者内核 `NOT_IMPLEMENTED`，给了入口也只会派生失败；
+ *    **只导荷面**（`behavior: 'none'`）与**张拉膜**除外：前者不派生单元，
+ *    后者在非线性路径下没有温度入口；三角壳的线性温度已经接通；
  *  - 框架荷载：框架；
  *  - 节点荷载 / 强制节点位移：**不是构件目标**（它们只锚 joint，见
  *    {@link resolveSelectionTargets}），本函数对它们恒返回 false；
@@ -115,8 +115,8 @@ export function loadApplyTitle(type) {
  * 节点荷载仍会求解（派生层支持平动分量），这里只是不提供新的施加入口。
  *
  * 第三个参数 `member` 是可选的：只传 `kind` 的旧调用点（以及"问某种 kind 收不收
- * 某类荷载"的测试）仍按种类判定；传了构件对象时，温度还会看 **面的行为与角点数**
- * ——这两件事只有构件对象上有，单凭 kind 无法判断。
+ * 某类荷载"的测试）仍按种类判定；传了构件对象时，温度还要看**面的行为**
+ * ——只有构件对象上有，单凭 kind 无法判断。
  *
  * @param {string | undefined} kind
  * @param {string} type
@@ -140,15 +140,8 @@ export function memberAcceptsLoad(kind, type, member) {
     // 张拉膜（P4-B）：内核 tension_membrane4 的温度入口显式 NOT_IMPLEMENTED
     // （TL 下温度自由应变的客观性未实现），不给假入口。
     if (member?.surface?.behavior === 'tension-membrane') return false
-    // 三角壳（surface 3 个角点 → shell3）内核 setShellTemperature 走默认实现
-    // 报 NOT_IMPLEMENTED；同样的"目标种类对、单元能力不对"不提供假入口。
-    // v7 构件的角点在 `joints`，v6 形状在 `corners`。
-    const corners = Array.isArray(member?.corners)
-      ? member.corners
-      : Array.isArray(member?.joints)
-        ? member.joints
-        : undefined
-    if (corners !== undefined && corners.length === 3) return false
+    // 三角面（shell3 / plate3 / membrane3）的线性温度能力已经接通；不再按角点数
+    // 提前拦截。真正不支持的纯板 / 纯膜分量（均匀 / 梯度）由派生层按单元类型判断。
     // 没有构件对象（旧调用点）时按种类接受：无法判断行为 / 角点数，
     // 交给派生层在拿到真实构件后显式拒绝。
     return true

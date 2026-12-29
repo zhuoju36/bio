@@ -1015,6 +1015,32 @@ test('resultsCsv：frame3d-plastic 端力从 globalEndForces 回退并保持局�
   )
 })
 
+test('modelCsv：温度 / 应变 ignored 荷载导出 ignored 标记，不静默消失', () => {
+  const base = portalFrame()
+  const memberId = base.members[0]?.id ?? 1
+  const ignoredPattern: ProjectDocumentV8['patterns'][number] = {
+    id: 999,
+    name: '忽略荷载',
+    kind: 'temperature',
+    loads: [
+      { kind: 'temperature', member: memberId, dtUniform: 20, alpha: 1.2e-5, ignored: true },
+      { kind: 'strain', member: memberId, eps0: -1e-4, ignored: true },
+    ],
+  }
+  const document = { ...base, patterns: [...base.patterns, ignoredPattern] }
+  const rows = sectionsOf(modelCsv(document)).get('荷载') ?? []
+  assert.ok(
+    rows.includes(`忽略荷载,${memberId},温度荷载,ignored,true,—`),
+    '温度忽略标记应出现在荷载表',
+  )
+  assert.ok(
+    rows.includes(`忽略荷载,${memberId},应变荷载,ignored,true,—`),
+    '应变忽略标记应出现在荷载表',
+  )
+  assert.ok(rows.some((row) => row.startsWith(`忽略荷载,${memberId},温度荷载,dtUniform,`)))
+  assert.ok(rows.some((row) => row.startsWith(`忽略荷载,${memberId},应变荷载,eps0,`)))
+})
+
 /** 最小 CSV 行解析器：只为断言"转义后列数不变"，不追求通用。 */
 function splitCsvLine(line: string): string[] {
   const fields: string[] = []

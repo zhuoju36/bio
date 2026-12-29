@@ -193,6 +193,8 @@
   `seismic` / `temperature` / `prestress` / `moving`）、`selfWeightMultiplier?`、`loads[]`。
   - `loads` 是判别联合：`nodal`、`line`、`surface`、`face-pressure`、`temperature`、
     `strain`、`displacement`；不同 `kind` 有不同字段，锚点分别引用 joint 或 member。
+  - `temperature` / `strain` 可选 `ignored: true`（缺省 = false）：显式忽略该条荷载，
+    不参与工况派生，文档校验给 warning；存在忽略荷载时设计页签禁用（[ADR-0087](adr/0087-ignored-temperature-strain-loads.md)）。
   - `prestress` / `moving` 目前只有声明、没有求解机制：校验器会在需要分析时显式拒绝。
 - `LoadCase`：`name`、`type`、`loads?`（`{ pattern, factor }[]`）、`continuesFrom?`、
   `spec`（按 `type` 判别的专属参数）。

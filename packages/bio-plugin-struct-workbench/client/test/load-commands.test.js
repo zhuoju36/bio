@@ -135,6 +135,10 @@ function createDialogs() {
         calls.push({ name: 'pattern', options })
         return { hold: true }
       },
+      openLoadPickerDialog(api, options) {
+        calls.push({ name: 'picker', options })
+        return { hold: true }
+      },
     },
   }
 }
@@ -220,14 +224,15 @@ test('selectedLoadOf：优先读专门的 loadSelection，回退兼容通用 sel
 
 /* ────────────────────────────── 注册与对话框 ────────────────────────────── */
 
-test('命令注册：3 条（荷载页定义组样式/生成组合 + 卸载组删除）的 id / tab / group / order', () => {
+test('命令注册：4 条（定义组样式/生成组合 + 编辑组选择器 + 卸载组删除）的 id / tab / group / order', () => {
   const { api } = createApi()
   const { commands } = createLoadCommands({ api, source: {}, store: createStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 3)
+  assert.equal(byId.size, 4)
   const expected = [
     ['struct.load.style', 'load', 'load-definition', 'workbench.group.load-definition', 10],
     ['struct.load.generate-combinations', 'load', 'load-definition', 'workbench.group.load-definition', 13],
+    ['struct.load.edit', 'load', 'load-edit', 'workbench.group.load-edit', 45],
     ['struct.load.remove', 'load', 'unload', 'workbench.group.unload', 50],
   ]
   for (const [id, tab, group, labelKey, order] of expected) {
@@ -369,6 +374,7 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
         'struct.load.apply.strain',
         'struct.load.apply.surface',
         'struct.load.apply.temperature',
+        'struct.load.edit',
         'struct.load.generate-combinations',
         'struct.load.remove',
         'struct.load.style',
@@ -376,8 +382,8 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
     )
     for (const command of loadCommands) {
       assert.ok(
-        ['load-definition', 'nodal', 'frame', 'surface', 'solid', 'unload'].includes(command.group),
-        `荷载页分组只能是定义 / 节点 / 框架 / 面 / 体块 / 卸载，实际「${command.group}」（${command.id}）`,
+        ['load-definition', 'load-edit', 'nodal', 'frame', 'surface', 'solid', 'unload'].includes(command.group),
+        `荷载页分组只能是定义 / 编辑 / 节点 / 框架 / 面 / 体块 / 卸载，实际「${command.group}」（${command.id}）`,
       )
       assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.' + command.group))
       assert.ok(
@@ -440,6 +446,33 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
   }
 })
 
+test('编辑荷载：打开选择器并把选中的条目写进 store.loadSelection', () => {
+  const { api } = createApi()
+  const { calls, dialogs } = createDialogs()
+  const base = createStore()
+  let selected
+  const store = {
+    ...base,
+    selectLoad(selection) {
+      selected = selection
+    },
+  }
+  const source = { document: () => sampleDocument() }
+  const { commands } = createLoadCommands({ api, source, store, dialogs })
+  const command = commands.find((candidate) => candidate.id === 'struct.load.edit')
+  assert.ok(command !== undefined)
+  command.run()
+  assert.equal(calls[0]?.name, 'picker')
+  assert.equal(calls[0].options.source, source)
+  assert.equal(typeof calls[0].options.onChanged, 'function')
+  calls[0].options.onSelect({
+    patternId: 40,
+    loadIndex: 1,
+    load: { kind: 'temperature', member: 3, ignored: true },
+  })
+  assert.deepEqual(selected, { kind: 'load', patternId: 40, loadIndex: 1 })
+})
+
 /* ────────────────────────────── 删除荷载 ────────────────────────────── */
 
 test('删除荷载：没有选中时什么都不删，并提示去哪选', async () => {
@@ -453,7 +486,7 @@ test('删除荷载：没有选中时什么都不删，并提示去哪选', async
   const controller = createLoadCommands({ api, source, store: createStore() })
   assert.equal(await controller.removeSelected(), false)
   assert.deepEqual(calls, [])
-  assert.match(notifications[0].message, /先在底栏「荷载表」里选中一条荷载/)
+  assert.match(notifications[0].message, /先通过「编辑荷载…」选中一条荷载/)
 })
 
 test('删除荷载：有选中时按 patternId + loadIndex 删除并刷新', async () => {

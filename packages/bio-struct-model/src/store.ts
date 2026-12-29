@@ -8547,6 +8547,23 @@ export class StructModelStore {
       )
     }
     const kind = load['kind']
+    // 显式忽略：只对温度 / 应变荷载开放；字段本身仍要能保存（否则取消忽略时
+    // 数据已经坏掉）。目标单元 / 分析类型的能力由派生最终判定，这里跳过的是
+    // 写入阶段的"目标行为能不能承受"前置判定。
+    const rawIgnored = load['ignored']
+    if (rawIgnored !== undefined && typeof rawIgnored !== 'boolean') {
+      throw new Error(
+        `荷载的 ignored=${formatLoadValue(rawIgnored)} 必须是布尔值；` +
+          '`true` 表示显式忽略（不参与计算），缺省 / `false` 表示正常参与计算。',
+      )
+    }
+    const ignored = rawIgnored === true
+    if (ignored && kind !== 'temperature' && kind !== 'strain') {
+      throw new Error(
+        `荷载种类 ${describeValue(kind)} 不支持 ignored=true：目前只有温度荷载与应变荷载可以显式忽略。` +
+          '其它荷载请直接删除或修改目标。',
+      )
+    }
     if (kind === 'nodal') {
       this.#assertLoadMember(load['member'], '结点荷载', memberIndex)
       const end = load['end']
@@ -8678,21 +8695,21 @@ export class StructModelStore {
       }
       if (hasEps) {
         const member = this.#assertLoadMember(load['member'], '应变荷载', memberIndex)
-        if (member.kind !== 'surface') {
+        if (!ignored && member.kind !== 'surface') {
           throw new Error(
             `面应变荷载（eps）只能施加在面构件（surface）上，构件 #${String(member.id)} 是${member.kind}；` +
               '面内初始应变作用在壳 / 膜的膜自由度上，梁 / 柱请改用标量 eps0。',
           )
         }
         const behavior = surfaceBehaviorOf(member)
-        if (behavior === 'plate') {
+        if (!ignored && behavior === 'plate') {
           throw new Error(
             `面应变荷载的目标构件 #${String(member.id)} 是纯弯板（surface.behavior = plate）：` +
               '纯弯板没有膜自由度，内核 setElementInitialStrain2D 显式拒绝。' +
               '请把该面的刚度行为改成 shell / membrane，或改选别的面。',
           )
         }
-        if (behavior === 'none') {
+        if (!ignored && behavior === 'none') {
           throw new Error(
             `面应变荷载的目标构件 #${String(member.id)} 是只导荷面（surface.behavior = none）：` +
               '它不派生单元，面内初始应变没有承载它的单元。请改成 shell / membrane。',
@@ -8724,7 +8741,7 @@ export class StructModelStore {
         return
       }
       const member = this.#assertLoadMember(load['member'], '应变荷载', memberIndex)
-      if (member.kind !== 'frame') {
+      if (!ignored && member.kind !== 'frame') {
         throw new Error(
           `应变荷载的标量 eps0 只能施加在框架构件（frame）上，构件 #${String(member.id)} 是${member.kind}；` +
             '内核只对线性 frame3d 实现 setElementInitialStrain（均匀初始应变）；' +

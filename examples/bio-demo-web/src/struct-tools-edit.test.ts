@@ -843,6 +843,16 @@ test('add_load：load schema 的 direction enum 含 gravity，说明 q>0 向下'
   assert.match(LOAD_PARAM.description, /plate 仍拒绝面内/)
 })
 
+test('add_load：ignored 参数在 AI schema 中可见，仅温度 / 应变荷载使用', () => {
+  const ignored = LOAD_PARAM.properties.ignored
+  assert.ok(ignored !== undefined, 'ignored 字段要能写给 AI')
+  assert.equal(ignored.type, 'boolean')
+  assert.match(ignored.description, /temperature/)
+  assert.match(ignored.description, /strain/)
+  assert.match(ignored.description, /设计/)
+  assert.match(LOAD_PARAM.description, /ignored=true/)
+})
+
 test('add_load：gravity 线荷载 / 结点重力写入文档，方向与 q 原样保留', async () => {
   const harness = createHarness()
   const line = await call(harness, 'struct.add_load', {
@@ -1019,6 +1029,45 @@ test('面荷载 transfer：只导荷虚面 target=shell 被拒绝；update_load 
   })
   assert.equal(changeKind.ok, false)
   if (!changeKind.ok) assert.match(changeKind.error, /kind|不可/)
+})
+
+test('ignored：纯弯板应变加 ignored 可写；取消忽略后重新被拒绝', async () => {
+  const harness = createHarness(aiSurfaceDocument())
+  const created = await call(harness, 'struct.add_surface_member', {
+    points: AI_SURFACE_QUAD,
+    surfaceSectionId: 'sec-11',
+    surface: { behavior: 'plate' },
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error)
+  if (!created.ok) return
+  const memberId = Number(created.value['id'])
+
+  const rejected = await call(harness, 'struct.add_load', {
+    patternId: 10,
+    load: { kind: 'strain', member: memberId, eps: [1e-3, 0, 0] },
+  })
+  assert.equal(rejected.ok, false)
+  if (!rejected.ok) assert.match(rejected.error, /纯弯板/)
+
+  const added = await call(harness, 'struct.add_load', {
+    patternId: 10,
+    load: { kind: 'strain', member: memberId, eps: [1e-3, 0, 0], ignored: true },
+  })
+  assert.equal(added.ok, true, added.ok ? '' : added.error)
+  if (!added.ok) return
+  const loadIndex = Number(added.value['loadIndex'])
+  const stored = harness.workbench.document().patterns[0]?.loads[loadIndex]
+  assert.equal(stored?.kind, 'strain')
+  if (stored?.kind === 'strain') assert.equal(stored.ignored, true)
+
+  const cleared = await call(harness, 'struct.update_load', {
+    patternId: 10,
+    loadIndex,
+    load: {},
+    clear: ['ignored'],
+  })
+  assert.equal(cleared.ok, false, '取消忽略后纯弯板应变必须重新被 store 拒绝')
+  if (!cleared.ok) assert.match(cleared.error, /纯弯板/)
 })
 
 test('add_span_point_load：跨内集中力自动打断，打断 + 荷载一步撤销', async () => {

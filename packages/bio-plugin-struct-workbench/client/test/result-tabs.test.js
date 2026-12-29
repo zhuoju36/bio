@@ -4,7 +4,8 @@
  * 三种状态 → 结果页签与共享「构件设计」页签：
  *  - 没有文档 / 未求解 / 结果 hash 与当前模型不符（快照 `stale`）→ 结果页禁用；
  *  - 有文档 + 有结果且不过期 → 恢复（切到符合时自动恢复）；
- *  - 「构件设计」页签只要求有文档（内含求解前配置），不要求已有结果。
+ *  - 「构件设计」页签要求有文档，且文档校验里没有 ignored 温度 / 应变荷载 warning
+ *    （含求解前配置，不要求已有结果；有忽略荷载时禁用设计验算）。
  *
  * 判据复用 `result-presence.js` 的 `viewHasResults`（`stale` + 结果内容），
  * 不在这里重算 inputHash。
@@ -99,6 +100,7 @@ test('判据：没有文档 / 未求解 / 结果过期 → 禁用；有结果且
     enabled: false,
     hasDocument: false,
     hasResults: true,
+    hasIgnoredLoads: false,
   })
   assert.equal(resultTabsAvailability(undefined).enabled, false)
   assert.equal(resultTabsAvailability(null).enabled, false)
@@ -152,6 +154,36 @@ test('判据：没有文档 / 未求解 / 结果过期 → 禁用；有结果且
     }).enabled,
     true,
   )
+})
+
+test('ignored 荷载 warning：结果页仍可用，构件设计页签 fail-closed', () => {
+  const ignored = solvedState({
+    documentIssues: [
+      {
+        severity: 'warning',
+        code: 'temperature-load-ignored',
+        message: '荷载样式 恒载 第 1 条温度荷载设置了 ignored=true：不参与任何工况。',
+      },
+    ],
+  })
+  const availability = resultTabsAvailability(ignored)
+  assert.equal(availability.enabled, true, '结果仍可查看')
+  assert.equal(availability.hasIgnoredLoads, true)
+
+  const ribbon = fakeRibbon()
+  applyResultTabAvailability(ribbon, ignored)
+  assert.deepEqual(ribbon.calls, [
+    ['result', true],
+    ['member-design', false],
+  ])
+
+  // 警告消失（取消忽略 / 删除荷载）后恢复，不需要重新求解才会放开页签。
+  const ribbon2 = fakeRibbon()
+  applyResultTabAvailability(ribbon2, solvedState({ documentIssues: [] }))
+  assert.deepEqual(ribbon2.calls, [
+    ['result', true],
+    ['member-design', true],
+  ])
 })
 
 test('apply：一次同步结果页签与构件设计页签，命中情况原样返回；旧宿主返回 null', () => {

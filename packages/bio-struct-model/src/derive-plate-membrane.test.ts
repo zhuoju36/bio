@@ -214,6 +214,31 @@ test('派生：纯板只接受温度梯度、纯膜只接受均匀升温，另�
   )
 })
 
+test('派生：ignored 的温度 / 应变荷载不参与计算（不静默丢，文档保留 ignored 状态）', () => {
+  const ignoredTemperature: Load = {
+    kind: 'temperature',
+    member: 1,
+    dtUniform: 10,
+    alpha: 1.2e-5,
+    ignored: true,
+  }
+  const plateTemperature = deriveAnalysisModel(
+    surfaceModel('plate', HORIZONTAL, single(10, '温度', [ignoredTemperature])),
+  )
+  assert.equal(plateTemperature.model.cases?.[0]?.temperatureLoads, undefined)
+
+  const ignoredStrain: Load = {
+    kind: 'strain',
+    member: 1,
+    eps: [1e-3, 0, 0],
+    ignored: true,
+  }
+  const plateStrain = deriveAnalysisModel(
+    surfaceModel('plate', HORIZONTAL, single(10, '应变', [ignoredStrain])),
+  )
+  assert.equal(plateStrain.model.cases?.[0]?.initialStrain2DLoads, undefined)
+})
+
 test('派生：壳（shell4）同时接受均匀升温与梯度，写进 IR temperatureLoads', () => {
   // 面构件的默认行为是 shell：均匀升温 → 面内约束应变；梯度 → 沿板厚曲率。
   // 两者内核 setElementTemperature 都已实现，派生不得把它们误拒。
