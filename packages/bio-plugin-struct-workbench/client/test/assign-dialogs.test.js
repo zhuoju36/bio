@@ -363,6 +363,26 @@ test('面行为对话框：选 plate → 批量写 surface.behavior', async () =
   assert.deepEqual(requests[0].body, { action: 'update', id: 5, member: { surface: { behavior: 'plate' } } })
 })
 
+test('面行为对话框：三角面可选 none，不提供张拉膜，确认写 surface.behavior=none', async () => {
+  const document = surfaceDocument()
+  const surface = document.members.find((member) => member.id === 5)
+  surface.joints = [1, 2, 3]
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openSurfaceBehaviorAssignDialog(api, { view, members: [surface] })
+  const root = host.last().handle.root
+  const options = collectElements(root, (element) => element.tagName === 'OPTION').map(
+    (element) => element.value,
+  )
+  assert.deepEqual(options, ['shell', 'plate', 'membrane', 'none'])
+  const select = byClass(root, 'assign-surface-behavior')
+  select.value = 'none'
+  await confirmDialog(host)
+  await dialog
+  assert.deepEqual(requests[0].body, { action: 'update', id: 5, member: { surface: { behavior: 'none' } } })
+})
+
 test('面厚度对话框：改 200 mm → 写截面定义（不是构件字段）', async () => {
   const document = surfaceDocument('shell')
   const members = document.members.filter((member) => member.kind === 'surface')

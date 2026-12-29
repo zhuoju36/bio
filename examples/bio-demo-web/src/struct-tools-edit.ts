@@ -1135,16 +1135,16 @@ const SURFACE_POINTS_PARAM = {
     '4 个 = 四角面（shell4 / plate4 / membrane4）。角点不得重合、共线或自交；四角面必须共面。',
 }
 
-/** 面刚度行为参数（缺省 shell；三角面不允许 none）。 */
+/** 面刚度行为参数（缺省 shell）。 */
 const SURFACE_BEHAVIOR_PARAM = {
   type: 'object' as const,
   description:
-    '面刚度行为 { behavior }：shell（壳，缺省）/ plate（板）/ membrane（膜）/ none（只导荷，仅四角面）。',
+    '面刚度行为 { behavior }：shell（壳，缺省）/ plate（板）/ membrane（膜）/ none（只导荷）。',
   properties: {
     behavior: {
       type: 'string' as const,
       enum: ['shell' as const, 'plate' as const, 'membrane' as const, 'none' as const],
-      description: '刚度行为；省略 = shell。none 不派生单元、只把面荷载导到周边框架（只支持四角面）',
+      description: '刚度行为；省略 = shell。none 不派生单元、只把面荷载导到周边框架（三角 / 四角均可）',
     },
   },
 }

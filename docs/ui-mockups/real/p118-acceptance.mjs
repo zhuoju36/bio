@@ -1001,14 +1001,15 @@ try {
     .locator('.bio-properties select[data-field="member-surface-behavior"] option')
     .evaluateAll((options) => options.map((option) => option.value))
   if (behaviorOptions.length > 0) {
-    // P4.2b（ADR-0046）：三角面的 plate / membrane 已有 3 结点实现
-    // （plate3 / membrane3），只有只导荷（none）仍按矩形四边推导而拒绝。
+    // P4.2b / 后续修订：三角面支持 shell / plate / membrane / none（只导荷）；
+    // 张拉膜仍只支持四角面。
     expect(
       behaviorOptions.includes('shell') &&
         behaviorOptions.includes('plate') &&
         behaviorOptions.includes('membrane') &&
-        !behaviorOptions.includes('none'),
-      '属性面板：三角面可选 shell / plate / membrane（只导荷仍 fail-closed）',
+        behaviorOptions.includes('none') &&
+        !behaviorOptions.includes('tension-membrane'),
+      '属性面板：三角面可选 shell / plate / membrane / none',
       behaviorOptions.join(','),
     )
   } else {

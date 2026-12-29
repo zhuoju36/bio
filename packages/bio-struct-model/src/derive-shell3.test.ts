@@ -5,7 +5,7 @@
  *
  *  - 3 个 `corners` → `shell3`（3 结点、props = E / ν / thickness / density）；
  *  - 4 个 `corners` 仍走 `shell4`（旧四角面文档的 IR 逐位不变）；
- *  - 三角面 + `none`（只导荷）在派生层显式拒绝；`plate` / `membrane` 的
+ *  - 三角面 + `none`（只导荷）不派生单元，按 3 角点记录结点；`plate` / `membrane` 的
  *    三角版本（P4.2b）见 `derive-triangle-plate-membrane.test.ts`；
  *  - 面荷载 / 自重 / 温度 / 面内初应变写进 IR（与 shell4 同口径）；
  *  - linear / modal / 屈曲 / P-Δ / 时程 / 反应谱 → shell3；

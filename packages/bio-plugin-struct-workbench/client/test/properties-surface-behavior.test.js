@@ -372,10 +372,10 @@ function triangleDocument(behavior) {
   })
 }
 
-test('面行为：三角面给 shell / plate / membrane 三个选项（只导荷仍 fail-closed）', () => {
+test('面行为：三角面给 shell / plate / membrane / none（张拉膜仅四角面）', () => {
   const edit = buildSurfaceBehaviorEdit({}, triangleDocument().members.find((m) => m.id === 3))
   assert.equal(edit.triangle, true)
-  assert.deepEqual(edit.options, ['shell', 'plate', 'membrane'])
+  assert.deepEqual(edit.options, ['shell', 'plate', 'membrane', 'none'])
   assert.equal(edit.value, 'shell')
   // 四角面仍是四个选项：三角面的限制不能扩散到四角面。
   const quad = buildSurfaceBehaviorEdit({}, surfaceDocument().members.find((m) => m.id === 3))

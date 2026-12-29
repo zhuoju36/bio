@@ -1430,7 +1430,7 @@ export async function openCablePrestrainAssignDialog(api, options = {}) {
 
 /* ─────────────────────────── 面行为 / 厚度 ─────────────────────────── */
 
-/** 面行为：shell / plate / membrane / 只导荷（none）；三角面拒绝 none。 */
+/** 面行为：shell / plate / membrane / 只导荷（none）；三角面拒绝张拉膜。 */
 export async function openSurfaceBehaviorAssignDialog(api, options = {}) {
   const view = options.view
   const members = Array.isArray(options.members) ? options.members : []
@@ -1442,7 +1442,7 @@ export async function openSurfaceBehaviorAssignDialog(api, options = {}) {
   // v7：面的角点个数 = `member.joints` 长度。
   const triangle = members.some((member) => Array.isArray(member?.joints) && member.joints.length === 3)
   const optionsList = triangle
-    ? SURFACE_BEHAVIOR_OPTIONS.filter((behavior) => behavior !== 'none')
+    ? SURFACE_BEHAVIOR_OPTIONS.filter((behavior) => behavior !== 'tension-membrane')
     : SURFACE_BEHAVIOR_OPTIONS
   const common = new Set(
     members.map((member) => {
@@ -1492,9 +1492,6 @@ export async function openSurfaceBehaviorAssignDialog(api, options = {}) {
           const behavior = select.value
           if (!SURFACE_BEHAVIOR_OPTIONS.includes(behavior)) {
             return { ok: false, message: t('workbench.properties.surfaceBehavior.invalid') }
-          }
-          if (triangle && behavior === 'none') {
-            return { ok: false, message: t('workbench.assign.surfaceBehavior.triangle-none') }
           }
           return { ok: true, value: behavior }
         },

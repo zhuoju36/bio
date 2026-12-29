@@ -895,7 +895,8 @@ export const workbenchMessages = {
       '非线性静力 / 弧长时板 / 膜用共旋三角版（plate3-corotational / membrane3-corotational）。' +
       '倾斜面允许——内核按面法向自动生成结点局部基（结果里显示「倾斜面自动局部基」）。' +
       '纯板只接受法向压力与温度梯度、纯膜只接受面内牵引与均匀升温，共旋三角版不支持温度。' +
-      '只导荷（none）不支持三角面（45° 屈服线按矩形四边推导）；需要只导荷请把该面补成 4 个角点。',
+      '只导荷（none）不派生单元，按三角形形心划分 / 单向条带把荷载传给周边框架或角点；' +
+      '张拉膜（tension-membrane）只支持四角面，三角面不提供。',
     'workbench.properties.surfaceGeometry.title': '几何（只读）',
     'workbench.properties.surfaceGeometry.shape': '三角面 · {count} 个角点',
     'workbench.properties.surfaceGeometry.shape-triangle': '三角面 · {count} 个角点',
@@ -909,7 +910,7 @@ export const workbenchMessages = {
     'workbench.properties.surfaceBehavior.hint':
       '决定这个面派生什么：壳派生 shell4（三角面派生 shell3）；板派生 plate4 / plate3（纯弯曲，非线性时用共旋 plate4-corotational / plate3-corotational）；膜派生 membrane4 / membrane3（纯面内，非线性时用共旋 membrane4-corotational / membrane3-corotational）；只导荷不派生单元、只把面荷载传给周边框架。' +
       '板 / 膜支持倾斜面（内核按面法向自动生成结点局部基，无需输入；三角面同样适用）；线性 / 模态用线性版，非线性静力 / 弧长用共旋版；屈曲 / 时程 / 施工阶段不支持。' +
-      '三角面允许壳 / 板 / 膜，只导荷仍不支持（导荷规则按矩形四边推导）。',
+      '三角面允许壳 / 板 / 膜 / 只导荷；张拉膜仍只支持四角面。',
     'workbench.properties.surfaceBehavior.save': '应用',
     'workbench.properties.surfaceBehavior.saved': '已保存面行为：{behavior}。',
     'workbench.properties.surfaceBehavior.unchanged': '与当前文档一致，没有改动。',
@@ -3173,8 +3174,6 @@ export const workbenchMessages = {
     'workbench.assign.surfaceBehavior.title': '指定面行为',
     'workbench.assign.surfaceBehavior.value': '面行为',
     'workbench.assign.surfaceBehavior.action': '指定面行为（壳 / 板 / 膜 / 只导荷）',
-    'workbench.assign.surfaceBehavior.triangle-none':
-      '三角面不支持「只导荷」（45° 屈服线按矩形四边推导）；请选壳 / 板 / 膜。',
     'workbench.assign.surfaceBehavior.done': '已对 {count} 个面指定面行为：{behavior}。',
 
     // 面厚度
@@ -4095,7 +4094,8 @@ export const workbenchMessages = {
       'nonlinear static / arc-length uses the corotational triangle variants (plate3-corotational / membrane3-corotational). ' +
       'Inclined planes are allowed — the kernel generates nodal local bases from the surface normal (the results show "inclined-surface automatic local bases"). ' +
       'A pure plate accepts normal pressure and temperature gradient only; a pure membrane accepts in-plane traction and uniform temperature only; the corotational triangle variants do not support temperature. ' +
-      'Loads-only (none) is not supported on triangle surfaces (the 45° yield-line rule assumes four rectangle edges); add a fourth corner for loads-only.', // needs-review
+      'Loads-only (none) derives no element and transfers loads to surrounding frames or corners by triangle-centroid two-way distribution or by one-way strips; ' +
+      'tension membranes still require a quad surface, so that option is not offered for triangles.', // needs-review
     'workbench.properties.surfaceGeometry.title': 'Geometry (read-only)', // needs-review
     'workbench.properties.surfaceGeometry.shape': 'Triangle surface · {count} corners', // needs-review
     'workbench.properties.surfaceGeometry.shape-triangle': 'Triangle surface · {count} corners', // needs-review
@@ -4107,7 +4107,7 @@ export const workbenchMessages = {
       'change the outline in CAD and re-import; the surface mesh editor belongs to P6.3.', // needs-review
     'workbench.properties.surfaceBehavior.title': 'Surface behaviour', // needs-review
     'workbench.properties.surfaceBehavior.hint':
-      'Decides what this surface derives: shell derives shell4 (triangle surfaces derive shell3); plate derives plate4 / plate3 (pure bending, corotational plate4-corotational / plate3-corotational for nonlinear); membrane derives membrane4 / membrane3 (pure in-plane, corotational membrane4-corotational / membrane3-corotational for nonlinear); loads-only derives no element and only transfers surface loads to the surrounding frames. Plate / membrane support inclined planes (the kernel generates nodal local bases automatically; triangle surfaces included); linear / modal use the linear variants, nonlinear static / arc-length use the corotational variants; buckling / time history / staged construction are not supported. Triangle surfaces allow shell / plate / membrane; loads-only is still not supported (the distribution rule assumes four rectangle edges).', // needs-review
+      'Decides what this surface derives: shell derives shell4 (triangle surfaces derive shell3); plate derives plate4 / plate3 (pure bending, corotational plate4-corotational / plate3-corotational for nonlinear); membrane derives membrane4 / membrane3 (pure in-plane, corotational membrane4-corotational / membrane3-corotational for nonlinear); loads-only derives no element and only transfers surface loads to the surrounding frames. Plate / membrane support inclined planes (the kernel generates nodal local bases automatically; triangle surfaces included); linear / modal use the linear variants, nonlinear static / arc-length use the corotational variants; buckling / time history / staged construction are not supported. Triangle surfaces allow shell / plate / membrane / loads-only; tension membranes remain quad-only.', // needs-review
     'workbench.properties.surfaceBehavior.save': 'Apply', // needs-review
     'workbench.properties.surfaceBehavior.saved': 'Surface behaviour saved: {behavior}.', // needs-review
     'workbench.properties.surfaceBehavior.unchanged': 'Already matches the document; nothing changed.', // needs-review
@@ -6338,8 +6338,6 @@ export const workbenchMessages = {
     'workbench.assign.surfaceBehavior.title': 'Assign area behaviour', // needs-review
     'workbench.assign.surfaceBehavior.value': 'Area behaviour', // needs-review
     'workbench.assign.surfaceBehavior.action': 'assign area behaviour (shell / plate / membrane / loads only)', // needs-review
-    'workbench.assign.surfaceBehavior.triangle-none':
-      'Triangular areas do not support "loads only" (the 45-degree yield lines assume four edges); choose shell / plate / membrane.', // needs-review
     'workbench.assign.surfaceBehavior.done': 'Assigned area behaviour {behavior} to {count} areas.', // needs-review
 
     // Area thickness

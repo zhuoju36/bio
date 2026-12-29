@@ -2204,9 +2204,8 @@ test('members batch-create：任一条非法 → 整批零写入、零撤销步'
       {
         kind: 'surface',
         joints: sourceJointIds.slice(0, 3),
-        sectionId: 'sec-11',
+        sectionId: 'sec-1',
         name: '非法三角面',
-        surface: { behavior: 'none' },
       },
     ],
   })
@@ -2220,7 +2219,7 @@ test('members batch-create：任一条非法 → 整批零写入、零撤销步'
   assert.equal(store.commands.size, commandsBefore, '失败不压撤销步')
 })
 
-test('面构件 create：退化 / 重复点 / 非共面 / 自交 / 截面类别 / 材料 / 三角面 none 全部失败零写入', () => {
+test('面构件 create：退化 / 重复点 / 非共面 / 自交 / 截面类别 / 材料全部失败零写入；三角面 none 合法', () => {
   const { service, store } = createHarness(surfaceDocument())
   const cases: readonly { readonly member: Record<string, unknown>; readonly code: string }[] = [
     {
@@ -2253,16 +2252,6 @@ test('面构件 create：退化 / 重复点 / 非共面 / 自交 / 截面类别 
       code: 'section-kind-mismatch',
     },
     {
-      member: {
-        kind: 'surface',
-        corners: TRIANGLE,
-        sectionId: 'sec-11',
-        surface: { behavior: 'none' },
-      },
-      code: 'member-corners-triangle-behavior-unsupported',
-    },
-
-    {
       member: { kind: 'surface', corners: [[0, 0, 0], [1, 0, 0]], sectionId: 'sec-11'},
       code: 'member-corners-missing',
     },
@@ -2275,7 +2264,7 @@ test('面构件 create：退化 / 重复点 / 非共面 / 自交 / 截面类别 
     expectFailure(result, entry.code)
     assert.deepEqual(projectV6(store), before, `${entry.code} 失败不得写文档`)
   }
-  // 只导荷面（none）不派生单元；四角面合法。
+  // 只导荷面（none）不派生单元；四角面与三角面都合法。
   const onlyLoad = createMember(service, store, {
     kind: 'surface',
     corners: QUAD,
@@ -2283,6 +2272,17 @@ test('面构件 create：退化 / 重复点 / 非共面 / 自交 / 截面类别 
     surface: { behavior: 'none' },
   })
   assert.equal(onlyLoad.ok, true, onlyLoad.ok ? '' : JSON.stringify(onlyLoad.issues))
+  const triangleOnlyLoad = createMember(service, store, {
+    kind: 'surface',
+    corners: TRIANGLE,
+    sectionId: 'sec-11',
+    surface: { behavior: 'none' },
+  })
+  assert.equal(
+    triangleOnlyLoad.ok,
+    true,
+    triangleOnlyLoad.ok ? '' : JSON.stringify(triangleOnlyLoad.issues),
+  )
 })
 
 test('面构件 update：面截面 / 材料 / 名称 / 角点 / 面行为；角点同步锚点，一条 undo', () => {
@@ -2330,7 +2330,7 @@ test('面构件 update：面截面 / 材料 / 名称 / 角点 / 面行为；角�
   assert.equal(surfaceOf(store, id), undefined)
 })
 
-test('面构件 update：把三角面改成 none / 换成框架截面 / 非共面角点都失败零写入', () => {
+test('面构件 update：三角面可改 none；换成框架截面 / 非共面角点失败零写入', () => {
   const { service, store } = createHarness(surfaceDocument())
   const created = createMember(service, store, {
     kind: 'surface',
@@ -2340,6 +2340,13 @@ test('面构件 update：把三角面改成 none / 换成框架截面 / 非共�
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
   if (!created.ok) return
   const id = created.id ?? 0
+  const toLoadOnly = membersRequest(service, {
+    action: 'update',
+    id,
+    member: { surface: { behavior: 'none' } },
+  })
+  assert.equal(toLoadOnly.ok, true)
+  assert.equal(store.memberV8(id)?.surface?.behavior, 'none', '三角面可更新为只导荷')
   // 非法几何用例要先建好结点：`before` 必须取在**任何写入之后、断言循环之前**，
   // 否则"失败零写入"比较的是"加了几个结点"的差异。
   const nonPlanarJoints = store
@@ -2364,7 +2371,6 @@ test('面构件 update：把三角面改成 none / 换成框架截面 / 非共�
     .map((joint) => joint.id)
   const before = projectV6(store)
   for (const entry of [
-    { member: { surface: { behavior: 'none' } }, code: 'member-corners-triangle-behavior-unsupported' },
     { member: { sectionId: 'sec-1' }, code: 'section-kind-mismatch' },
     { member: { materialId: 99 }, code: 'member-material-removed' },
     { member: { joints: nonPlanarJoints }, code: 'member-corners-non-planar' },

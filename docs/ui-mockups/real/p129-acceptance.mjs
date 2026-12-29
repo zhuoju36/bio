@@ -7,7 +7,7 @@
  *   ② 三角膜均匀升温全约束 σ = −EαΔt/(1−ν)（CST 解析节点力对拍）；
  *   ③ 三角面非线性（plate3-corotational）悬臂大挠度 = 内核基准 −1.942997 m；
  *   ④ 属性 / 模型树显示 plate3 / membrane3 / plate3-corotational 与倾斜面
- *      autoLocalAxes 提示；三角面的面行为下拉给出 shell / plate / membrane；
+ *      autoLocalAxes 提示；三角面的面行为下拉给出 shell / plate / membrane / none；
  *   ⑤ 四角面（shell4 / plate4 / membrane4）与三角壳（shell3）旧模型回归。
  *
  * 端口 5229（可用 BIO_P129_PORT 覆盖；占用则往后顺延），数据目录
@@ -1015,8 +1015,9 @@ try {
     behaviorOptions.includes('shell') &&
       behaviorOptions.includes('plate') &&
       behaviorOptions.includes('membrane') &&
-      !behaviorOptions.includes('none'),
-    '属性面板：三角面的面行为可选 shell / plate / membrane（只导荷不提供）',
+      behaviorOptions.includes('none') &&
+      !behaviorOptions.includes('tension-membrane'),
+    '属性面板：三角面的面行为可选 shell / plate / membrane / none',
     behaviorOptions.join(','),
   )
   await shot(page, 'p129-02-properties-triangle-plate.png')

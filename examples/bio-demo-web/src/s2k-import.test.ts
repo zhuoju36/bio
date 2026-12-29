@@ -1071,6 +1071,36 @@ test('面：Section=None 导入为只导荷面；UNIFORM TO FRAME 导入 transfe
   assert.deepEqual(local.transfer, { target: 'frames', distribution: 'two-way' })
 })
 
+test('面：三角面 Section=None 导入为 3 角点只导荷面', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    ['AREA SECTION PROPERTIES', ['Section=A1   Material=C30   Thickness=100']],
+    [
+      'JOINT COORDINATES',
+      [
+        'Joint=1   CoordSys=GLOBAL   XorR=0   Y=0   Z=0',
+        'Joint=2   CoordSys=GLOBAL   XorR=6000   Y=0   Z=0',
+        'Joint=3   CoordSys=GLOBAL   XorR=0   Y=4000   Z=0',
+      ],
+    ],
+    ['CONNECTIVITY - AREA', ['Area=1   NumJoints=3   Joint1=1   Joint2=2   Joint3=3']],
+    ['AREA SECTION ASSIGNMENTS', ['Area=1   Section=None   MatProp=Default']],
+  ])
+  const result = plan(text)
+  const surface = result.document.members.find((member) => member.name === 'Area 1')
+  assert.ok(surface !== undefined)
+  assert.equal(surface.kind, 'surface')
+  assert.equal(surface.joints.length, 3)
+  assert.equal(surface.sectionId, undefined)
+  assert.equal(surface.surface?.behavior, 'none')
+  assert.equal(
+    result.report.warnings.some((warning) => warning.code === 'area-section-assignment-missing'),
+    false,
+    'Section=None 是合法赋值，不按缺截面处理',
+  )
+})
+
 /* ───────────────────────── 编组 / 缺表 ───────────────────────── */
 
 test('编组：GROUPS 2 的 Frame / Area / Joint 建 explicit 组；GROUPS 3 不导入', () => {

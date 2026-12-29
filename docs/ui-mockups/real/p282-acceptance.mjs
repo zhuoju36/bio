@@ -7,7 +7,7 @@
  * 自起演示服务（端口 5422，隔离 /tmp/p282-*，BIO_PROFILE=struct）：
  *  ① HTTP `POST /api/struct/members` 创建面构件（3 / 4 角点、面截面、材料、行为），
  *     update / delete 同步，一条 undo；
- *  ② 校验失败零写入：退化 / 非共面 / 自交 / 重复点 / 截面类别 / 材料 / 三角面 none；
+ *  ② 校验失败零写入：退化 / 非共面 / 自交 / 重复点 / 截面类别 / 材料；
  *  ③ 功能区「面构件」组：三角形面 / 四边形面两个命令；
  *  ④ 视口连续点 3 / 4 个角点、实时预览；Esc 取消零写入；3 点自动成三角、
  *     4 点成四边、Enter 完成；完成后选中新面构件；
@@ -327,7 +327,6 @@ try {
     ['自交四角面', { kind: 'surface', corners: [[0, 0, 0], [4, 4, 0], [4, 0, 0], [0, 2, 0]], sectionId: 11, materialId: 1 }],
     ['框架截面给面', { kind: 'surface', corners: TRI_POINTS, sectionId: 1, materialId: 1 }],
     ['材料不存在', { kind: 'surface', corners: TRI_POINTS, sectionId: 11, materialId: 99 }],
-    ['三角面只导荷', { kind: 'surface', corners: TRI_POINTS, sectionId: 11, materialId: 1, surface: { behavior: 'none' } }],
   ]
   for (const [label, member] of failureCases) {
     const rejected = await postJson('/api/struct/members', { action: 'create', member })

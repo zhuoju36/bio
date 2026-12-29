@@ -7,6 +7,8 @@
   `bio-struct-model`（派生）、`bio-struct-solver-femrs`（`addShell3` 映射）、
   `bio-struct-from-draft`（面导入 + 耳切）、`bio-plugin-struct-workbench`（对话框 / 属性 / 树 / 表）
 - 后续：P4.2（三角板 / 膜）、P6.3（带洞区域、面网格编辑器、任意多边形单成员网格）
+- 2026-12-29 修订：三角面 + `none`（只导荷）已按 [ADR-0090](0090-triangle-load-only.md)
+  放开；本文中“三角面 `none` 显式 fail-closed”的表述只代表 P6.2 当时状态。
 
 ## 背景
 

@@ -1222,6 +1222,88 @@ test('只导荷面：Section=None 可单独导出；auto 按局部 1 轴映射 O
   )
 })
 
+test('三角只导荷面：Section=None + U2F 可导出，并 round-trip 回三角只导荷面', () => {
+  const document = makeDocumentV7({
+    members: [
+      {
+        id: 3002,
+        kind: 'surface',
+        name: '三角只导荷面',
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+        corners: [
+          [0, 0, 0],
+          [6, 0, 0],
+          [0, 4, 0],
+        ],
+        surface: { behavior: 'none' },
+      },
+    ],
+    patterns: [
+      {
+        id: 1,
+        name: 'D',
+        kind: 'dead',
+        selfWeightMultiplier: 0,
+        loads: [
+          { kind: 'surface', member: 3002, direction: 'gravity', q: 1000 },
+          {
+            kind: 'surface',
+            member: 3002,
+            direction: 'global-Z',
+            q: -500,
+            transfer: { target: 'frames', distribution: 'one-way' },
+          },
+        ],
+      },
+    ],
+    supports: [],
+    groups: [],
+    links: [],
+    rigidLinks: [],
+    isolatedNodes: [],
+  })
+  const exported = documentToS2k(document)
+  assert.equal(exported.stats.areas, 1)
+  assert.equal(exported.stats.members, 1)
+
+  const connectivity = rowsOf(exported.text, 'CONNECTIVITY - AREA')
+  assert.equal(connectivity.length, 1)
+  const areaRow = connectivity[0]
+  assert.ok(areaRow !== undefined)
+  assert.equal(field(areaRow, 'NumJoints'), '3')
+  assert.equal(field(areaRow, 'Joint4'), undefined)
+  assert.equal(field(rowBy(rowsOf(exported.text, 'AREA SECTION ASSIGNMENTS'), 'Area', '3002'), 'Section'), 'None')
+
+  const toFrame = rowsOf(exported.text, 'AREA LOADS - UNIFORM TO FRAME')
+  assert.equal(toFrame.length, 2)
+  const autoRow = toFrame.find((row) => field(row, 'DistType') === 'Two way')
+  const oneWayRow = toFrame.find((row) => field(row, 'DistType') === 'One way')
+  assert.ok(autoRow !== undefined && oneWayRow !== undefined)
+  assertRel(num(autoRow, 'UnifLoad'), 1000, '三角只导荷面 auto 双向集度')
+  assertRel(num(oneWayRow, 'UnifLoad'), 500, '三角只导荷面显式单向集度')
+
+  const parsed = parseS2k(exported.text)
+  const imported = planS2kImport(parsed, { name: 'triangle-load-only-roundtrip' }).document
+  const surface = imported.members.find((member) => member.kind === 'surface')
+  assert.ok(surface !== undefined)
+  assert.equal(surface.joints.length, 3)
+  assert.equal(surface.surface?.behavior, 'none')
+  assert.equal(surface.sectionId, undefined)
+  const loads = imported.patterns[0]?.loads ?? []
+  assert.equal(loads.length, 2)
+  const autoLoad = loads.find((load) => load.kind === 'surface' && load.transfer?.distribution === 'two-way')
+  const oneWayLoad = loads.find((load) => load.kind === 'surface' && load.transfer?.distribution === 'one-way')
+  assert.ok(autoLoad !== undefined && autoLoad.kind === 'surface')
+  assert.equal(autoLoad.direction, 'gravity')
+  assertRel(autoLoad.q, 1000, '三角只导荷面 auto 重导入集度')
+  assert.ok(oneWayLoad !== undefined && oneWayLoad.kind === 'surface')
+  assert.equal(oneWayLoad.direction, 'gravity')
+  assertRel(oneWayLoad.q, 500, '三角只导荷面显式单向重导入集度')
+})
+
 test('请求：units 非法 400、无 service 503、读不到文档 409、非对象 400', async () => {
   const document = makeDocumentV7()
   const service = { document: () => document }
