@@ -230,6 +230,7 @@ export function encodeSolveSidecarRequest(input: SolveWorkerInput, id: string): 
     document: input.document,
     workspaceId: input.workspaceId,
     ...(input.caseName === undefined ? {} : { caseName: input.caseName }),
+    ...(input.caseNames === undefined ? {} : { caseNames: input.caseNames }),
     ...(input.femrsModule === undefined ? {} : { femrsModule: input.femrsModule }),
     ...(input.femrsSidecarBin === undefined ? {} : { femrsSidecarBin: input.femrsSidecarBin }),
     specializationIds: input.specializationIds,
@@ -292,6 +293,7 @@ export function parseSolveSidecarRequest(value: unknown): SolveSidecarRequest {
       document: value['document'],
       workspaceId: value['workspaceId'],
       ...(value['caseName'] === undefined ? {} : { caseName: value['caseName'] }),
+      ...(value['caseNames'] === undefined ? {} : { caseNames: value['caseNames'] }),
       ...(value['femrsModule'] === undefined ? {} : { femrsModule: value['femrsModule'] }),
       ...(value['femrsSidecarBin'] === undefined
         ? {}

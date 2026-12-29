@@ -410,9 +410,10 @@ export const workbenchMessages = {
     'workbench.recent.no-dialog': '当前宿主没有对话框能力，无法显示最近打开。',
     'workbench.recent.open-failed': '打开最近文件失败：{message}',
 
-    // ── 分析页（6 条命令） ────────────────────────────────────────────
+    // ── 分析页（7 条命令） ────────────────────────────────────────────
     'workbench.analysis.solve': '求解',
     'workbench.analysis.solveCase': '运行选中工况',
+    'workbench.analysis.solveCases': '选择工况求解…',
     'workbench.analysis.solveStaged': '逐阶段求解',
     'workbench.analysis.settings': '求解设置',
     'workbench.analysis.modelCheck': '模型检查',
@@ -2689,6 +2690,29 @@ export const workbenchMessages = {
     'workbench.analysis.staged-solving': "正在逐阶段求解…",
     'workbench.analysis.staged-ms': "逐阶段求解 {ms} ms",
     'workbench.analysis.no-document-staged': "尚未打开项目文档，无法逐阶段求解。",
+    'workbench.analysis.solve-cases-dialog-failed': "打开选择工况窗口失败：{message}",
+    'workbench.analysis.case-selection-conflict':
+      "一次只能选择一种工况范围：不要同时提交单工况与批量选择。",
+    'workbench.analysis.invalid-case-selection':
+      "批量工况选择无效：请至少选择一条工况，且工况名不能为空或重复。",
+    'workbench.analysis.disabled-selecting-cases':
+      "正在选择要运行的工况：请先完成或取消当前选择。",
+    'workbench.run-cases.title': "选择要运行的工况",
+    'workbench.run-cases.lead': "勾选本次要分析的工况；前置工况由服务端按依赖关系自动纳入。",
+    'workbench.run-cases.select-all': "全选",
+    'workbench.run-cases.clear': "清空",
+    'workbench.run-cases.selected-count': "已选 {selected} / {total} 个可运行工况",
+    'workbench.run-cases.confirm': "求解选中工况",
+    'workbench.run-cases.no-document': "尚未打开项目文档，无法选择工况。",
+    'workbench.run-cases.no-cases': "当前文档没有工况，无法选择求解。",
+    'workbench.run-cases.dialog-unavailable':
+      "当前宿主没有对话框能力，无法打开「选择工况求解」窗口。",
+    'workbench.run-cases.disabled-staged':
+      "施工阶段工况需使用「逐阶段求解」，不能在这里批量选择。",
+    'workbench.run-cases.disabled-unimplemented': "该类型工况尚未实现，不能求解。",
+    'workbench.run-cases.disabled-unknown': "未知或无效的工况类型，不能求解。",
+    'workbench.run-cases.disabled-note':
+      "灰色工况不可勾选：施工阶段工况请使用「逐阶段求解」，未实现类型的工况不会运行。",
     'workbench.analysis.no-stages': "当前文档没有施工阶段，未发送逐阶段求解请求。",
     'workbench.analysis.pick-case': "先选中一条工况（在工况树里点一下节点），再运行。",
     'workbench.analysis.case-missing': "工况 {case} 不在当前文档中：请刷新面板后重新选择。",
@@ -3629,6 +3653,7 @@ export const workbenchMessages = {
 
     'workbench.analysis.solve': 'Solve', // needs-review
     'workbench.analysis.solveCase': 'Run selected case', // needs-review
+    'workbench.analysis.solveCases': 'Select Cases to Run…', // needs-review
     'workbench.analysis.solveStaged': 'Staged solve', // needs-review
     'workbench.analysis.settings': 'Solve settings…', // needs-review
     'workbench.analysis.modelCheck': 'Model check', // needs-review
@@ -5856,6 +5881,31 @@ export const workbenchMessages = {
     'workbench.analysis.staged-solving': "Solving stage by stage…", // needs-review
     'workbench.analysis.staged-ms': "Staged solve {ms} ms", // needs-review
     'workbench.analysis.no-document-staged': "No project document is open; cannot solve stage by stage.", // needs-review
+    'workbench.analysis.solve-cases-dialog-failed': "Cannot open the case selection window: {message}", // needs-review
+    'workbench.analysis.case-selection-conflict':
+      "Only one case range can be requested at a time: do not send a single case and a batch selection together.", // needs-review
+    'workbench.analysis.invalid-case-selection':
+      "Invalid case selection: choose at least one case, and case names must be non-empty and unique.", // needs-review
+    'workbench.analysis.disabled-selecting-cases':
+      "Selecting cases to run: finish or cancel the current selection first.", // needs-review
+    'workbench.run-cases.title': "Select Cases to Run", // needs-review
+    'workbench.run-cases.lead':
+      "Check the cases to analyze; prerequisite cases are added automatically by the server.", // needs-review
+    'workbench.run-cases.select-all': "Select all", // needs-review
+    'workbench.run-cases.clear': "Clear", // needs-review
+    'workbench.run-cases.selected-count': "{selected} of {total} runnable cases selected", // needs-review
+    'workbench.run-cases.confirm': "Run selected cases", // needs-review
+    'workbench.run-cases.no-document': "No project document is open; cannot choose cases.", // needs-review
+    'workbench.run-cases.no-cases': "The current document has no load cases to choose from.", // needs-review
+    'workbench.run-cases.dialog-unavailable':
+      "This host has no dialog capability, so the Select Cases to Run window cannot be opened.", // needs-review
+    'workbench.run-cases.disabled-staged':
+      "Staged-construction cases must use Staged solve and cannot be selected for a batch run here.", // needs-review
+    'workbench.run-cases.disabled-unimplemented':
+      "This case type is not implemented yet and cannot be solved.", // needs-review
+    'workbench.run-cases.disabled-unknown': "Unknown or invalid case type; cannot solve.", // needs-review
+    'workbench.run-cases.disabled-note':
+      "Greyed-out cases cannot be checked: use Staged solve for staged-construction cases; unimplemented case types are not run.", // needs-review
     'workbench.analysis.no-stages': "The current document has no construction stages; no staged solve was sent.", // needs-review
     'workbench.analysis.pick-case': "Select a case first (click a node in the case tree), then run.", // needs-review
     'workbench.analysis.case-missing': "Case {case} is not in the current document; refresh the panel and select it again.", // needs-review

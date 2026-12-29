@@ -70,6 +70,13 @@ export interface SolveRequest {
    * **不要**在客户端/端点里自己收集前置——依赖图只有服务端有。
    */
   readonly caseName?: string
+  /**
+   * 批量选择要解的工况（SAP 的 "Set Load Cases to Run"）；省略 = 全部。
+   *
+   * 与 `caseName` 二选一。非空、每项为唯一工况名；前置工况仍由服务端依赖图
+   * 自动纳入。`caseName` 保留给“只跑这一条”的快捷入口。
+   */
+  readonly caseNames?: readonly string[]
 }
 
 /** 响应里关于"算的是哪份文档"的信息。 */
@@ -168,6 +175,58 @@ function logSafely(sink: SolveLogSink | undefined, entry: SolveLogEntry): void {
   }
 }
 
+/**
+ * 校验并归一请求里的工况范围。
+ *
+ * `caseName`（SAP 的 Run This Case）与 `caseNames`（Set Load Cases to Run）互斥；
+ * 批量必须是非空、唯一、存在的工作况名数组。返回原请求中选中的那一种形式，
+ * 让 worker / sidecar / 主线程都拿到同一份已校验的选择。
+ */
+function resolveCaseSelection(
+  request: SolveRequest,
+  availableCases: readonly string[],
+): { readonly caseName?: string; readonly caseNames?: readonly string[] } {
+  if (request.caseName !== undefined && request.caseNames !== undefined) {
+    throw new Error('不能同时指定 caseName 和 caseNames：请只选择一种工况范围。')
+  }
+  const available = (): string =>
+    availableCases.length === 0
+      ? '（空）'
+      : availableCases.map((name) => JSON.stringify(name)).join('、')
+  const missingError = (names: readonly string[]): Error => {
+    const unknown = names.filter((name) => !availableCases.includes(name))
+    if (unknown.length === 0) {
+      return new Error('工况选择包含不存在的工况。')
+    }
+    return new Error(
+      `工况 ${unknown.map((name) => JSON.stringify(name)).join('、')} ` +
+        `不存在，无法只解该工况。当前模型有 ${availableCases.length} 个工况：${available()}。`,
+    )
+  }
+  if (request.caseNames !== undefined) {
+    if (!Array.isArray(request.caseNames) || request.caseNames.length === 0) {
+      throw new Error('caseNames 不能为空：至少选择一条要分析的工况。')
+    }
+    const seen = new Set<string>()
+    for (const name of request.caseNames) {
+      if (typeof name !== 'string' || name === '') {
+        throw new Error('caseNames 的每一项都必须是工况名（非空字符串）。')
+      }
+      if (seen.has(name)) {
+        throw new Error(`caseNames 里有重复工况：${JSON.stringify(name)}。`)
+      }
+      seen.add(name)
+    }
+    if (request.caseNames.some((name) => !availableCases.includes(name))) {
+      throw missingError(request.caseNames)
+    }
+    return { caseNames: request.caseNames }
+  }
+  if (request.caseName !== undefined && !availableCases.includes(request.caseName)) {
+    throw missingError([request.caseName])
+  }
+  return request.caseName === undefined ? {} : { caseName: request.caseName }
+}
 
 /**
  * 求解前的输入：文档 + 供界面显示的 IR + 本次请求的说明。
@@ -197,8 +256,10 @@ export interface PreparedSolveRequest {
    * 把它记成"当前工作区文档"会让 `/api/state` 认错归属。
    */
   readonly fromWorkspace: boolean
-  /** 本次只解这一条工况；缺省 = 全部（worker 启动时需要它）。 */
+  /** 本次只解这一条工况；缺省 = 全部 / 由 `caseNames` 指定（worker 启动时需要它）。 */
   readonly caseName?: string
+  /** 本次批量选择的工况；与 `caseName` 二选一。 */
+  readonly caseNames?: readonly string[]
   /**
    * 响应里的 `notes`（目前只有"忽略 mode=editable"一条）。
    *
@@ -285,15 +346,8 @@ export function prepareSolveRequest(
   // B-12②：工况引用是**纯参数校验**，在流式端点写 200 头之前就要失败。
   // 放在 prepare 里让 `/api/solve` 与 `/api/solve/stream` 共用同一判据与同一
   // 错误消息（`solveFailureCode` 会把它归为 `case-not-found`）。
-  if (request.caseName !== undefined) {
-    const names = (resolved.analysis.cases ?? []).map((loadCase) => loadCase.name)
-    if (!names.includes(request.caseName)) {
-      throw new Error(
-        `工况 ${JSON.stringify(request.caseName)} 不存在，无法只解该工况。` +
-          `当前模型有 ${names.length} 个工况：${names.map((name) => JSON.stringify(name)).join('、') || '（空）'}。`,
-      )
-    }
-  }
+  const availableCases = (resolved.analysis.cases ?? []).map((loadCase) => loadCase.name)
+  const selection = resolveCaseSelection(request, availableCases)
 
   logSafely(context.onLog, {
     at: new Date().toISOString(),
@@ -301,9 +355,13 @@ export function prepareSolveRequest(
     scope: 'request',
     message:
       `收到求解请求：工作区「${resolved.workspaceId}」、文档「${resolved.document.name}」、` +
-      (request.caseName === undefined
-        ? `全部 ${resolved.document.loadCases.length} 个工况。`
-        : `仅工况「${request.caseName}」。`),
+      (selection.caseName !== undefined
+        ? `仅工况「${selection.caseName}」。`
+        : selection.caseNames !== undefined
+          ? `所选 ${selection.caseNames.length} 个工况：` +
+            selection.caseNames.map((name) => `「${name}」`).join('、') +
+            '。'
+          : `全部 ${resolved.document.loadCases.length} 个工况。`),
   })
 
   // 求解入口**不**支持宽松打开：坏文档在这里就该被拒绝，不能"先打开再算"。
@@ -320,7 +378,8 @@ export function prepareSolveRequest(
   return {
     ...resolved,
     notes,
-    ...(request.caseName === undefined ? {} : { caseName: request.caseName }),
+    ...(selection.caseName === undefined ? {} : { caseName: selection.caseName }),
+    ...(selection.caseNames === undefined ? {} : { caseNames: selection.caseNames }),
   }
 }
 
@@ -408,7 +467,8 @@ export async function solveRequest(
   const input = prepareSolveRequest(service, request, context)
   openSolveDocument(service, input, context.session)
   const run = await service.run({
-    ...(request.caseName === undefined ? {} : { caseName: request.caseName }),
+    ...(input.caseName === undefined ? {} : { caseName: input.caseName }),
+    ...(input.caseNames === undefined ? {} : { caseNames: input.caseNames }),
     ...(context.onLog === undefined ? {} : { onLog: context.onLog }),
   })
   // 响应统一报**当前合并结果**（与 server 的 adopted 同口径）：局部求解后

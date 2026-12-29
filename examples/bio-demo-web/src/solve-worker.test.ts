@@ -491,6 +491,35 @@ test('workerData 畸形输入：报可操作错误而不是 TypeError', () => {
   )
 })
 
+test('workerData caseNames：批量选择保留；空 / 重复 / 与 caseName 冲突显式拒绝', () => {
+  const base = {
+    document: {},
+    workspaceId: 'w',
+    femrsModule: '/x.js',
+    specializationIds: [],
+  }
+  const parsed = parseSolveWorkerInput({ ...base, caseNames: ['恒载', '风载'] })
+  assert.deepEqual(parsed.caseNames, ['恒载', '风载'])
+  assert.equal(parsed.caseName, undefined)
+
+  assert.throws(
+    () =>
+      parseSolveWorkerInput({
+        ...base,
+        caseName: '恒载',
+        caseNames: ['风载'],
+      }),
+    /不能同时收到 caseName 和 caseNames/,
+  )
+  for (const caseNames of [[], ['恒载', ''], ['恒载', '恒载'], '恒载', null]) {
+    assert.throws(
+      () => parseSolveWorkerInput({ ...base, caseNames }),
+      /caseNames/,
+      JSON.stringify(caseNames),
+    )
+  }
+})
+
 test('整批超时解析：缺省 / 非法 / 非正数回退默认值，超大值钳到计时器上限', () => {
   assert.equal(SOLVE_WORKER_DEFAULT_TIMEOUT_MS, 600_000)
   assert.equal(parseSolveWorkerTimeoutMs(undefined), 600_000)

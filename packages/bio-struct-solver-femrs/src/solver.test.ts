@@ -2571,6 +2571,36 @@ test('求解：只解指定工况', async () => {
   assert.deepEqual(Object.keys(result.cases), ['活载'])
 })
 
+test('求解：caseNames 批量只解所选工况', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = mutable(beamAlongX())
+  model.cases = [
+    {
+      name: '恒载',
+      type: 'linear-static',
+      spec: { type: 'linear-static' },
+      forces: [{ node: 2, dof: 2, value: -100 }],
+    },
+    {
+      name: '活载',
+      type: 'linear-static',
+      spec: { type: 'linear-static' },
+      forces: [{ node: 2, dof: 2, value: -50 }],
+    },
+    {
+      name: '附加',
+      type: 'linear-static',
+      spec: { type: 'linear-static' },
+      forces: [{ node: 2, dof: 2, value: -25 }],
+    },
+  ]
+
+  const result = await solver.solve(model, { caseNames: ['恒载', '活载'] }).then(toLegacyResult)
+
+  assert.deepEqual(Object.keys(result.cases).sort(), ['恒载', '活载'].sort())
+})
+
 test('求解：指定不存在的工况时显式失败', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })

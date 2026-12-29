@@ -1316,14 +1316,23 @@ export class FemrsSolver implements StructSolverService {
     }
   }
 
-  /** 按本次请求的目标工况依赖闭包收窄能力推导视图，避免单工况求解被其它工况特性阻塞。 */
-  #capabilityScopeModel(model: AnalysisModel, caseName: string | undefined): AnalysisModel {
-    if (caseName === undefined || model.cases === undefined || model.cases.length === 0) {
+  /** 按本次请求的目标工况依赖闭包收窄能力推导视图，避免少量工况的求解被其它工况特性阻塞。 */
+  #capabilityScopeModel(
+    model: AnalysisModel,
+    caseNames: readonly string[] | undefined,
+  ): AnalysisModel {
+    if (
+      caseNames === undefined ||
+      caseNames.length === 0 ||
+      model.cases === undefined ||
+      model.cases.length === 0
+    ) {
       return model
     }
-    const hasCase = model.cases.some((candidate) => candidate.name === caseName)
-    if (!hasCase) return model
-    const closure = caseDependencyClosureOf(model, [caseName])
+    const known = new Set(model.cases.map((candidate) => candidate.name))
+    const requested = caseNames.filter((name) => known.has(name))
+    if (requested.length === 0) return model
+    const closure = caseDependencyClosureOf(model, requested)
     const scopedCases = model.cases.filter((candidate) => closure.has(candidate.name))
     return scopedCases.length === 0 ? model : { ...model, cases: scopedCases }
   }
@@ -1334,9 +1343,11 @@ export class FemrsSolver implements StructSolverService {
       // （同一个纯函数）；这里提前一次是为了让"IR 不可哈希"在启动原生 sidecar /
       // 加载 WASM 之前失败。
       const inputHash = hashAnalysisModel(model)
+      const requestedCaseNames =
+        options.caseNames ?? (options.caseName === undefined ? undefined : [options.caseName])
       // 一次顶层求解只选一个后端，并在整个 `runAnalysis` 期间钉住：组合若跨内核
       // 混算，数值口径与溯源都不可解释（见设计文档 §4.2）。
-      const capabilityModel = this.#capabilityScopeModel(model, options.caseName)
+      const capabilityModel = this.#capabilityScopeModel(model, requestedCaseNames)
       const selection = await this.#selectBackend(
         capabilityModel,
         this.#analysesOfModel(capabilityModel),
@@ -1349,7 +1360,7 @@ export class FemrsSolver implements StructSolverService {
           entries: new Map(),
           modeForceSeedCases: modalForceSeedCaseNamesOf(
             model,
-            options.caseName === undefined ? undefined : [options.caseName],
+            requestedCaseNames,
           ),
         }
         // 编排层通过 `this.solveCase` / `this.solveChain` 回调当前求解器（保留实例/测试覆盖钩子），
@@ -1508,7 +1519,7 @@ export class FemrsSolver implements StructSolverService {
     }
 
     const { backend } = await this.#preflight(model, [caseAnalysisType(loadCase)], {
-      capabilityModel: this.#capabilityScopeModel(model, caseName),
+      capabilityModel: this.#capabilityScopeModel(model, [caseName]),
     })
     const view = caseSolveView(model, loadCase)
     return this.#solveOneCase(backend, view)

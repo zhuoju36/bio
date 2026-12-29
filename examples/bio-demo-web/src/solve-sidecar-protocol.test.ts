@@ -75,6 +75,23 @@ test('请求：caseName 可选，非法空串显式拒绝', () => {
   )
 })
 
+test('请求：caseNames 批量往返保真；与 caseName 冲突显式拒绝', () => {
+  const record = requestRecord()
+  const parsed = parseSolveSidecarRequestLine(
+    encodeSolveSidecarRequest({ ...record, caseNames: ['恒载', '风载'] }, record.id),
+  )
+  assert.deepEqual(parsed.caseNames, ['恒载', '风载'])
+  assert.throws(
+    () =>
+      parseSolveSidecarRequest({
+        ...record,
+        caseName: '恒载',
+        caseNames: ['风载'],
+      }),
+    /不能同时收到 caseName 和 caseNames/,
+  )
+})
+
 test('请求：畸形输入报可操作错误（不是 TypeError）', () => {
   const record = requestRecord()
   const cases: readonly (readonly [string, unknown, RegExp])[] = [

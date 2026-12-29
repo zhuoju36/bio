@@ -292,6 +292,44 @@ function deferCombinationsForLazy(run: AnalysisRun, model: AnalysisModel): Analy
 }
 
 /**
+ * 校验并归一 `RunOptions` 的工况范围（参数形状；名字是否存在要等派生后）。
+ *
+ * 单工况 `caseName` 与批量 `caseNames` 互斥。批量允许多个工况，但要求非空、
+ * 每项都是非空字符串且不重复；顺序按调用方给定（UI 使用文档顺序）。空数组
+ * 必须显式报错，不能被当成"全部"或"一个都不算"。
+ */
+function normalizeRunCaseSelection(options: RunOptions): {
+  readonly caseName?: string
+  readonly caseNames?: readonly string[]
+  readonly selected: readonly string[] | undefined
+} {
+  if (options.caseName !== undefined && options.caseNames !== undefined) {
+    throw new Error('不能同时指定 caseName 和 caseNames：请只选择一种工况范围。')
+  }
+  if (options.caseNames !== undefined) {
+    if (!Array.isArray(options.caseNames) || options.caseNames.length === 0) {
+      throw new Error('caseNames 不能为空：至少选择一条要分析的工况。')
+    }
+    const seen = new Set<string>()
+    for (const name of options.caseNames) {
+      if (typeof name !== 'string' || name === '') {
+        throw new Error('caseNames 的每一项都必须是工况名（非空字符串）。')
+      }
+      if (seen.has(name)) {
+        throw new Error(`caseNames 里有重复工况：${JSON.stringify(name)}。`)
+      }
+      seen.add(name)
+    }
+    const names = [...options.caseNames]
+    return { caseNames: names, selected: names }
+  }
+  if (options.caseName !== undefined) {
+    return { caseName: options.caseName, selected: [options.caseName] }
+  }
+  return { selected: undefined }
+}
+
+/**
  * 工况 → 求解能力类型；畸形 spec 返回 `undefined`（IR 校验会报，这里不抛）。
  */
 function caseAnalysisTypeOfCase(loadCase: AnalysisCase): AnalysisType | undefined {
@@ -2015,15 +2053,20 @@ export class StructWorkbench implements StructAnalysisService {
     // "怎么修、修好后怎么恢复"的可操作消息；也避免"先跑到检查才失败"的部分状态。
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
 
+    const selection = normalizeRunCaseSelection(options)
+
     /** 本次求解的日志出口：只做观测，回调抛错被 `emitSolveLog` 吞掉。 */
     const log = (level: SolveLogEntry['level'], scope: string, message: string): void => {
       emitSolveLog(options.onLog, () => this.#now(), level, scope, message)
     }
     const snapshot = store.documentV8()
     const requestedText =
-      options.caseName === undefined
-        ? `全部 ${(snapshot.loadCases ?? []).length} 个工况`
-        : `仅工况「${options.caseName}」`
+      selection.caseName !== undefined
+        ? `仅工况「${selection.caseName}」`
+        : selection.caseNames !== undefined
+          ? `所选 ${selection.caseNames.length} 个工况：` +
+            selection.caseNames.map((name) => `「${name}」`).join('、')
+          : `全部 ${(snapshot.loadCases ?? []).length} 个工况`
     log('info', 'run', `开始求解：文档「${snapshot.name}」，本次目标 ${requestedText}。`)
 
     // ── 1. 模型检查 ────────────────────────────────────────────
@@ -2098,18 +2141,18 @@ export class StructWorkbench implements StructAnalysisService {
     // 编排层按依赖图只跑这一条（模态不读荷载，但它本来就是一条独立工况）。
     // 旧模型级语义下这两条 guard 拦的是"给模态模型传荷载工况"——那种情况现在
     // 由编排层的"工况不存在"消息直接报出，不需要在这里猜。
-    // 保留的判断只有一条：指定的 caseName 必须真的是一条**工况**（组合不算）。
-    if (options.caseName !== undefined) {
-      const requested = (model.cases ?? []).find((item) => item.name === options.caseName)
-      if (requested === undefined) {
-        const available = (model.cases ?? []).map((item) => JSON.stringify(item.name)).join('、')
-        throw new Error(
-          `工况 ${JSON.stringify(options.caseName)} 不存在，无法只解该工况。` +
-            `当前模型有 ${(model.cases ?? []).length} 个工况：${available || '（空）'}。`,
-        )
-      }
-      // 不再用"主导分析类型"去限制请求：模型里可以同时有线性/模态/屈曲工况，
-      // 运行其中任意一条都是合法请求（它的类型由该工况自己决定）。
+    // 保留的判断只有一条：指定的工况名必须真的是一条**工况**（组合不算）。
+    // 不再用"主导分析类型"去限制请求：模型里可以同时有线性/模态/屈曲工况，
+    // 运行其中任意一条都是合法请求（它的类型由该工况自己决定）。
+    const knownCaseNames = new Set((model.cases ?? []).map((item) => item.name))
+    const unknownCases = (selection.selected ?? []).filter((name) => !knownCaseNames.has(name))
+    if (unknownCases.length > 0) {
+      const available = (model.cases ?? []).map((item) => JSON.stringify(item.name)).join('、')
+      throw new Error(
+        `工况 ${unknownCases.map((name) => JSON.stringify(name)).join('、')} ` +
+          `不存在，无法只解该工况。当前模型有 ${(model.cases ?? []).length} 个工况：` +
+          `${available || '（空）'}。`,
+      )
     }
 
     // ── 4. 只解部分工况时的输入子集 ─────────────────────────────
@@ -2126,7 +2169,7 @@ export class StructWorkbench implements StructAnalysisService {
     // 屈曲的 caseName 含义是"参考荷载工况"，时程 / 非线性 / 弧长法 / P-Δ 的 caseName
     // 含义是"选这一条工况"（非线性、弧长法与 P-Δ 的参考荷载只允许一个工况），
     // 过滤后正好只把它交给求解器。
-    const solverInput = this.#solverInput(model, options.caseName, analysisType)
+    const solverInput = this.#solverInput(model, selection.selected, analysisType)
 
     // ── 5. 输入哈希 ────────────────────────────────────────────
     // 放在求解之前：算不出哈希就没有"结果绑定输入"的依据，
@@ -2160,18 +2203,29 @@ export class StructWorkbench implements StructAnalysisService {
     // 在**交给求解器之前**逐条记开始：内核一次调用解整批工况，编排层没有
     // 更细的逐工况时刻（日志是观测性，不去改求解器）。因此"开始"是真实的
     // 入队时刻，"结束"是内核返回后按结果状态表逐条判定的结论。
-    for (const loadCase of solverInput.model.cases ?? []) {
+    const casesToLog =
+      selection.selected === undefined
+        ? (solverInput.model.cases ?? [])
+        : (solverInput.model.cases ?? []).filter((loadCase) =>
+            selection.selected?.includes(loadCase.name) === true,
+          )
+    for (const loadCase of casesToLog) {
       log(
         'info',
         `case:${loadCase.name}`,
         `工况「${loadCase.name}」（${analysisTypeLabel(caseAnalysisTypeOfCase(loadCase))}）开始。`,
       )
     }
+    const requestedCaseCount =
+      selection.selected === undefined
+        ? (solverInput.model.cases ?? []).length
+        : selection.selected.length
     log(
       'info',
       'solve',
       `交给求解器 ${solver.solverId}：` +
-        `${(solverInput.model.cases ?? []).length} 个工况；` +
+        `本次请求 ${requestedCaseCount} 个工况` +
+        `${selection.selected === undefined ? '' : '（前置工况由编排层自动纳入）'}；` +
         (nonStacking
           ? `${(model.combinations ?? []).length} 个组合不适用于该分析类型（不交给求解器）。`
           : `${(model.combinations ?? []).length} 个组合按需派生（不在求解阶段计算）。`),
@@ -2181,7 +2235,8 @@ export class StructWorkbench implements StructAnalysisService {
       result = await solver.solve(
         solverInput.model,
         {
-          ...(options.caseName === undefined ? {} : { caseName: options.caseName }),
+          ...(selection.caseName === undefined ? {} : { caseName: selection.caseName }),
+          ...(selection.caseNames === undefined ? {} : { caseNames: selection.caseNames }),
           // 工作台路径只解工况；组合在查看/验算时按需合成。
           includeCombinations: false,
         },
@@ -2198,9 +2253,21 @@ export class StructWorkbench implements StructAnalysisService {
     const statuses: Readonly<Record<string, string>> = result.statuses ?? {}
     const problems: Readonly<Record<string, { readonly message?: unknown }>> =
       result.problems ?? {}
+    // 只报告本次请求相关的工况：选中项 + 实际拿到状态/结果的前置工况。
+    // 未选中的其它工况不在这里刷“没有返回结果”的警告——它们本来就不在本次
+    // 请求范围内，否则选择少量工况时结束日志会被无关警告淹没。
+    const reportedNames = new Set<string>(selection.selected ?? [])
+    for (const name of Object.keys(statuses)) reportedNames.add(name)
+    for (const name of Object.keys(result.cases ?? {})) reportedNames.add(name)
+    const casesToReport =
+      selection.selected === undefined
+        ? (solverInput.model.cases ?? [])
+        : (solverInput.model.cases ?? []).filter((loadCase) =>
+            reportedNames.has(loadCase.name),
+          )
     let notRunCases = 0
     let failedCases = 0
-    for (const loadCase of solverInput.model.cases ?? []) {
+    for (const loadCase of casesToReport) {
       const status = statuses[loadCase.name]
       const problemText =
         typeof problems[loadCase.name]?.message === 'string'
@@ -2501,7 +2568,7 @@ export class StructWorkbench implements StructAnalysisService {
       ranAt: new Date(finishedAt).toISOString(),
       // 记录了 caseName 才分得清"完整求解"与"只解了某个工况但没有组合可跳过"——
       // 后者的字段集合否则与完整求解完全一致，界面无法如实标注。
-      ...(options.caseName === undefined ? {} : { caseName: options.caseName }),
+      ...(selection.caseName === undefined ? {} : { caseName: selection.caseName }),
       // 组合是派生结果：线性静力等"可按组合叠加"的类型按需合成；模态/屈曲/
       // 时程/非线性/P-Δ/弧长法下组合本来就不适用，继续把原因写进
       // skippedCombinations（旧的 UI/工具口径不变）。
@@ -3297,9 +3364,10 @@ export class StructWorkbench implements StructAnalysisService {
    * 规则按分析类型分两类（**判定只在这里做一次**，别处不要重复推断）：
    *
    *  - **按组合叠加的类型**（线性静力）：
-   *    - 未给 `caseName`：原样返回完整 IR，不做任何复制（完整求解行为不变）；
-   *    - 给了 `caseName`：只保留该工况，并**滤掉**引用了其他工况的组合——
-   *      它们交出去只会让求解器报"组合引用了未求解的工况"，等于逼用户先删组合。
+   *    - 未选择工况：原样返回完整 IR，不做任何复制（完整求解行为不变）；
+   *    - 选择了工况（单条 `caseName` 或批量 `caseNames`）：**滤掉**引用了
+   *      未选工况的组合——它们交出去只会让求解器报"组合引用了未求解的工况"，
+   *      等于逼用户先删组合。
    *      滤掉的组合连原因一起返回；按需模式下调用方不把求解阶段的组合跳过写入
    *      `AnalysisRun`（组合改由查看/验算时判定），因此 `combinationsDeferred`
    *      结果里 `skippedCombinations` 缺省。
@@ -3311,17 +3379,20 @@ export class StructWorkbench implements StructAnalysisService {
    * `inputHash` 仍按**工况输入**算（见 `#execute`），所以这里的过滤不会影响
    * "结果相对文档是否过期"的判定。
    *
+   * **不裁剪 `cases`**：请求工况的前置（屈曲的 referenceCase、反应谱的 modalCase、
+   * 续算链等）必须随模型一起交给编排层，由它按依赖图自动纳入。
+   *
+   * @param selectedCaseNames `undefined` = 全部工况；否则为已校验存在性的选中工况。
    * @param analysisType 本次求解的分析类型（调用方已归一化：缺省即 linear）。
-   * @throws `caseName` 不存在时抛出，消息列出可用工况——比等内核报"找不到工况"更早、更可操作。
    */
   #solverInput(
     model: AnalysisModel,
-    caseName: string | undefined,
+    selectedCaseNames: readonly string[] | undefined,
     analysisType: AnalysisType | undefined,
   ): SolverInput {
     const combinations = model.combinations ?? []
     const nonStacking = analysisType !== undefined && NON_STACKING_ANALYSIS_TYPES.includes(analysisType)
-    // 不叠加的组合：先全部记成"分析类型不叠加"，再按 caseName 分支补充工况过滤。
+    // 不叠加的组合：先全部记成"分析类型不叠加"，再按选择分支补充工况过滤。
     const skippedCombinations: SkippedCombination[] = nonStacking
       ? combinations.map((combination) => ({
           name: combination.name,
@@ -3329,7 +3400,7 @@ export class StructWorkbench implements StructAnalysisService {
         }))
       : []
 
-    if (caseName === undefined) {
+    if (selectedCaseNames === undefined) {
       if (!nonStacking) return { model, skippedCombinations }
       // 组合对这些分析类型没有作用，摘掉它们再交给求解器：
       // 保留在输入里只会让"实际算了什么"更难核对（求解器反正会忽略）。
@@ -3342,26 +3413,13 @@ export class StructWorkbench implements StructAnalysisService {
       }
     }
 
-    const loadCases = model.cases ?? []
-    const requested = loadCases.find((loadCase) => loadCase.name === caseName)
-    if (requested === undefined) {
-      const available = loadCases.map((loadCase) => JSON.stringify(loadCase.name))
-      const detail =
-        available.length === 0
-          ? '当前模型没有任何荷载工况；请先添加工况，或省略 caseName 解全部工况。'
-          : `当前模型有 ${available.length} 个工况：${available.join('、')}；` +
-            '请检查工况名是否拼错，或省略 caseName 解全部工况。'
-      throw new Error(`工况 ${JSON.stringify(caseName)} 不存在，无法只解该工况。${detail}`)
-    }
-
-    // 只保留"完全由这条工况组成"的组合：其余组合引用了这次不跑的工况，
+    // 只保留"分项全部在本次选择内"的组合：其余组合引用了这次不跑的工况，
     // 编排层不会合成它们，这里先把原因记进 skippedCombinations（结果缺项必须有解释）。
-    // 不裁剪 `cases`：请求工况的前置（屈曲的 referenceCase、反应谱的 modalCase 等）
-    // 必须一起交给编排层，否则"前置自动纳入"就无从发生。
+    const selected = new Set(selectedCaseNames)
     const keptCombinations: DocumentLoadCombination[] = []
     if (!nonStacking) {
       for (const combination of combinations) {
-        const unsolved = Object.keys(combination.factors).filter((name) => name !== caseName)
+        const unsolved = Object.keys(combination.factors).filter((name) => !selected.has(name))
         if (unsolved.length === 0) {
           keptCombinations.push(combination)
           continue

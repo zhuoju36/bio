@@ -1,10 +1,11 @@
 /**
- * 「分析」选项卡的 **5 条真命令 + 1 个明确占位**（`struct.analysis.*`）。
+ * 「分析」选项卡的 **6 条真命令 + 1 个明确占位**（`struct.analysis.*`）。
  *
  * | id | 行为 |
  * |---|---|
  * | `struct.analysis.solve` | 调数据源的 `run()`（缺则 `solve()`），状态栏报耗时与提示数 |
  * | `struct.analysis.solve-case` | 只跑**选中的工况** + 它的前置（`run({caseName})`，ADR-0024 §2） |
+ * | `struct.analysis.solve-cases` | 打开工况表勾选多条，批量 `run({caseNames})`（参考 SAP2000 的 Set Analysis Cases to Run） |
  * | `struct.analysis.solve-staged` | 调 `runStaged()`；文档没有施工阶段时**不发请求** |
  * | `struct.analysis.model-check` | 调数据源的 `check()`（缺则 `documentIssues()`），报 error/warning/info |
  * | `struct.analysis.balance-check` | 有结果时把结果区滚到「整体平衡校核」并 flash |
@@ -43,6 +44,7 @@ import {
 } from './analysis-status.js'
 import { readStages } from './stages.js'
 import { CASE_SET_EVENT } from './case-commands.js'
+import { openCaseRunDialog } from './case-run-dialog.js'
 import { formatDisplayNumber } from './display-number.js'
 import { autoIgnoredLoadIssues } from './ignored-load-warnings.js'
 import { t } from './i18n.js'
@@ -71,6 +73,10 @@ const svg = (body) =>
 
 const ICONS = {
   solve: svg('<path d="M8 5l11 7-11 7z"/>'),
+  cases: svg(
+    '<path d="M8 6h12M8 12h12M8 18h12"/>' +
+      '<path d="M3 6h1M3 12h1M3 18h1"/>',
+  ),
   staged: svg('<path d="M5 5l8 7-8 7z"/><path d="M14 5l8 7-8 7z"/>'),
   settings: svg(
     '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3' +
@@ -425,6 +431,7 @@ export function revealCleanSolve({ api, session, targetWindow, view = 'deformati
  *   statusItem: object,
  *   isRunning: () => boolean,
  *   solve: () => Promise<boolean>,
+ *   solveCases: () => Promise<boolean>,
  *   solveStaged: () => Promise<boolean>,
  *   modelCheck: () => Promise<object | undefined>,
  *   balanceCheck: () => boolean,
@@ -437,6 +444,8 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
 
   /** 求解/逐阶段共用的重入闸门：同一个时刻只允许一个分析请求。 */
   let running = false
+  /** 「选择工况求解…」的弹窗闸门：弹窗还开着时不再开第二个。 */
+  let selectingCases = false
 
   /**
    * 结果视图事件的派发目标（P7.15）。
@@ -605,9 +614,10 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
   /**
    * 求解。
    *
-   * `options.caseName` 给定时只解该工况（数据源把它翻成编排层的 `run({caseName})`，
-   * 前置工况由编排层自动纳入——ADR-0024 §2 执行规则 2）。**不要**在这里自己
-   * 收集前置：依赖图在服务端，客户端再算一遍迟早与它不一致。
+   * `options.caseName` 给定时只解该工况，`options.caseNames` 给定时批量选择
+   * （数据源分别翻成编排层的 `run({caseName})` / `run({caseNames})`；前置工况由
+   * 编排层自动纳入——ADR-0024 §2 执行规则 2）。**不要**在这里自己收集前置：
+   * 依赖图在服务端，客户端再算一遍迟早与它不一致。
    *
    * 失败时**原样**显示服务端消息（不包一层"求解失败："前缀吗？服务端消息本身
    * 已经带原因，加前缀只会让人以为前缀之外还有隐藏细节；这里只补上下文来源）。
@@ -618,6 +628,23 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
       typeof options.caseName === 'string' && options.caseName !== ''
         ? options.caseName
         : undefined
+    if (caseName !== undefined && options.caseNames !== undefined) {
+      notify(t('workbench.analysis.case-selection-conflict'), 'error')
+      return false
+    }
+    let caseNames
+    if (options.caseNames !== undefined) {
+      if (
+        !Array.isArray(options.caseNames) ||
+        options.caseNames.length === 0 ||
+        options.caseNames.some((name) => typeof name !== 'string' || name === '') ||
+        new Set(options.caseNames).size !== options.caseNames.length
+      ) {
+        notify(t('workbench.analysis.invalid-case-selection'), 'error')
+        return false
+      }
+      caseNames = [...options.caseNames]
+    }
     // 施工阶段工况不能走单工况入口：阶段之间的状态传递与安装构形必须由
     // `runStaged()` 一次推进。这里的自动分流只覆盖「用户点的是普通求解」
     // 这一最常见入口；独立的「逐阶段求解」命令仍保留。
@@ -626,15 +653,42 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
     // 或用户明确选中了一条施工阶段工况。混合文档的普通求解仍按原逻辑报
     // 可操作错误，避免把其他工况悄悄漏算。
     const solveDocument = documentOf()
-    const solveCases = Array.isArray(solveDocument?.loadCases) ? solveDocument.loadCases : []
+    const documentCases = Array.isArray(solveDocument?.loadCases)
+      ? solveDocument.loadCases
+      : []
+    if (caseNames !== undefined) {
+      const missing = caseNames.filter(
+        (name) => !documentCases.some((loadCase) => loadCase?.name === name),
+      )
+      if (missing.length > 0) {
+        notify(
+          t('workbench.analysis.case-missing', {
+            case: missing.map((name) => JSON.stringify(name)).join('、'),
+          }),
+          'error',
+        )
+        return false
+      }
+      const staged = caseNames.find((name) =>
+        documentCases.some(
+          (loadCase) =>
+            loadCase?.name === name && loadCase?.type === 'staged-construction',
+        ),
+      )
+      if (staged !== undefined) {
+        notify(t('workbench.run-cases.disabled-staged'), 'error')
+        return false
+      }
+    }
     const selectedCase =
       caseName === undefined
         ? undefined
-        : solveCases.find((loadCase) => loadCase?.name === caseName)
+        : documentCases.find((loadCase) => loadCase?.name === caseName)
     const allCasesStaged =
       caseName === undefined &&
-      solveCases.length > 0 &&
-      solveCases.every((loadCase) => loadCase?.type === 'staged-construction')
+      caseNames === undefined &&
+      documentCases.length > 0 &&
+      documentCases.every((loadCase) => loadCase?.type === 'staged-construction')
     if (allCasesStaged || selectedCase?.type === 'staged-construction') {
       return solveStaged()
     }
@@ -661,6 +715,7 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
         startedAt,
         streamed: streamEntry !== undefined,
         ...(caseName === undefined ? {} : { caseName }),
+        ...(caseNames === undefined ? {} : { caseCount: caseNames.length }),
         ...(cancelEntry === undefined
           ? {}
           : {
@@ -668,9 +723,10 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
             }),
       }),
     )
+    const totalCases = caseNames === undefined ? caseCountOf() : caseNames.length
     store?.beginSolve?.({
       ...(caseName === undefined ? {} : { caseName }),
-      ...(caseCountOf() === null ? {} : { totalCases: caseCountOf() }),
+      ...(totalCases === null ? {} : { totalCases }),
     })
     refreshRibbon()
 
@@ -679,7 +735,14 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
       if (entry === undefined) {
         throw new Error(t('workbench.analysis.no-solve-entry'))
       }
-      return entry.call(caseName === undefined ? undefined : { caseName })
+      return entry.call(
+        caseName === undefined && caseNames === undefined
+          ? undefined
+          : {
+              ...(caseName === undefined ? {} : { caseName }),
+              ...(caseNames === undefined ? {} : { caseNames }),
+            },
+      )
     }
 
     try {
@@ -689,6 +752,7 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
         try {
           returned = await streamEntry.call({
             ...(caseName === undefined ? {} : { caseName }),
+            ...(caseNames === undefined ? {} : { caseNames }),
             onLog: (entryLog) => session.appendLog(entryLog),
             // 首行 `{type:'start', solveId}`：拿到 id 之后取消按钮才可用。
             onStart: (info) => session.setSolveId(info?.solveId),
@@ -801,6 +865,50 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
       return false
     }
     return solve({ caseName })
+  }
+
+  /**
+   * 打开“选择工况求解”对话框，按选择批量求解。
+   *
+   * 一条也选不中时不发请求；对话框取消 / 关闭返回 false。批量执行交给
+   * `solve({caseNames})`，这里只负责收集并校验前端可见的文档工况名。
+   */
+  async function solveCases() {
+    if (running || selectingCases) return false
+    const document = documentOf()
+    if (document === null) {
+      notify(t('workbench.run-cases.no-document'), 'error')
+      return false
+    }
+    const loadCases = Array.isArray(document.loadCases) ? document.loadCases : []
+    if (loadCases.length === 0) {
+      notify(t('workbench.run-cases.no-cases'), 'error')
+      return false
+    }
+    selectingCases = true
+    refreshRibbon()
+    try {
+      let selected
+      try {
+        selected = await openCaseRunDialog(api, {
+          document,
+          run: store?.state?.run,
+        })
+      } catch (error) {
+        notify(
+          t('workbench.analysis.solve-cases-dialog-failed', { message: messageOf(error) }),
+          'error',
+        )
+        return false
+      }
+      if (selected === undefined) return false
+      // 单条走既有 caseName 入口：状态栏仍能显示“正在求解工况 X”。
+      if (selected.length === 1) return solve({ caseName: selected[0] })
+      return solve({ caseNames: selected })
+    } finally {
+      selectingCases = false
+      refreshRibbon()
+    }
   }
 
   /**
@@ -995,12 +1103,29 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
       },
     },
     {
+      id: 'struct.analysis.solve-cases',
+      title: () => t('workbench.analysis.solveCases'),
+      tab: ANALYSIS_TAB,
+      group: 'solve',
+      groupLabel: () => t('workbench.group.solve'),
+      order: 12,
+      icon: ICONS.cases,
+      enabled: () => !running && !selectingCases,
+      disabledReason: () =>
+        running
+          ? t('workbench.analysis.disabled-solving-short')
+          : t('workbench.analysis.disabled-selecting-cases'),
+      run() {
+        void solveCases()
+      },
+    },
+    {
       id: 'struct.analysis.solve-staged',
       title: () => t('workbench.analysis.solveStaged'),
       tab: ANALYSIS_TAB,
       group: 'solve',
       groupLabel: () => t('workbench.group.solve'),
-      order: 12,
+      order: 13,
       icon: ICONS.staged,
       enabled: () => !running,
       disabledReason: () => t('workbench.analysis.disabled-analyzing'),
@@ -1015,7 +1140,7 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
       tab: ANALYSIS_TAB,
       group: 'solve',
       groupLabel: () => t('workbench.group.solve'),
-      order: 13,
+      order: 14,
       size: 'small',
       icon: ICONS.settings,
       planned: t('workbench.analysis.settings-planned'),
@@ -1091,6 +1216,7 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
     isRunning: () => running,
     solve,
     solveCase,
+    solveCases,
     solveStaged,
     modelCheck,
     balanceCheck,

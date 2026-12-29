@@ -291,6 +291,7 @@ async function main(): Promise<void> {
   try {
     run = await service.service.run({
       ...(request.caseName === undefined ? {} : { caseName: request.caseName }),
+      ...(request.caseNames === undefined ? {} : { caseNames: request.caseNames }),
       onLog: (entry) => {
         writeLog({ type: 'log', entry })
         postNativeStatusIfChanged()

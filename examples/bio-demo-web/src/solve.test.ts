@@ -634,6 +634,46 @@ test('prepareSolveRequest：不存在的 caseName 在写流头之前就失败（
   )
 })
 
+test('prepareSolveRequest：caseNames 批量校验（存在性、非空、唯一、与 caseName 互斥）', () => {
+  const service = fakeAnalysisService()
+  const document = buildWorkspace('portal-frame').document
+
+  const prepared = prepareSolveRequest(service, {
+    document,
+    caseNames: ['恒载', '风载'],
+  })
+  assert.deepEqual(prepared.caseNames, ['恒载', '风载'])
+  assert.equal(prepared.caseName, undefined)
+
+  assert.throws(
+    () => prepareSolveRequest(service, { document, caseNames: [] }),
+    /caseNames 不能为空/,
+  )
+  assert.throws(
+    () => prepareSolveRequest(service, { document, caseNames: ['恒载', '恒载'] }),
+    /重复工况/,
+  )
+  assert.throws(
+    () =>
+      prepareSolveRequest(service, {
+        document,
+        caseName: '恒载',
+        caseNames: ['风载'],
+      }),
+    /不能同时指定 caseName 和 caseNames/,
+  )
+  assert.throws(
+    () => prepareSolveRequest(service, { document, caseNames: ['恒载', '不存在'] }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /不存在，无法只解该工况/)
+      assert.match(error.message, /"不存在"/)
+      assert.match(error.message, /恒载/)
+      return true
+    },
+  )
+})
+
 test('求解流程：open 保留结果，连续 caseName 求解合并并补算组合（B-03 端到端）', async () => {
   const solvers = new StructSolverRegistryImpl()
   const partialResult = (requested: string): SolveResult => ({

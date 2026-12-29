@@ -73,6 +73,22 @@ test('solveRequest：不给 onLog 时行为与旧端点逐字一致（run 选项
   assert.deepEqual(captured, {})
 })
 
+test('solveRequest：caseNames 批量透传给 service.run', async () => {
+  let captured: RunOptions | undefined
+  const service = fakeAnalysisService({
+    open: () => {},
+    run: async (options?: RunOptions) => {
+      captured = options
+      return sampleRun()
+    },
+  })
+  await solveRequest(service, {
+    workspace: 'portal-frame',
+    caseNames: ['恒载', '风载'],
+  })
+  assert.deepEqual(captured, { caseNames: ['恒载', '风载'] })
+})
+
 /* ───────────────────── NDJSON：任意分块 ───────────────────── */
 
 function chunkedStream(chunks: readonly string[]): ReadableStream<Uint8Array> {

@@ -2,7 +2,7 @@
  * 求解 worker 的**入口**（P9）：把一次求解从主线程搬进线程。
  *
  * ```
- * workerData: { document, workspaceId, caseName?, femrsModule, specializationIds }
+ * workerData: { document, workspaceId, caseName? / caseNames?, femrsModule, specializationIds }
  *   → 构造最小求解环境（solve-service.ts）
  *   → service.open(document)
  *   → service.run({ onLog })            // 每条日志立刻 postMessage 出去
@@ -167,6 +167,7 @@ async function main(): Promise<void> {
     try {
       run = await service.service.run({
         ...(input.caseName === undefined ? {} : { caseName: input.caseName }),
+        ...(input.caseNames === undefined ? {} : { caseNames: input.caseNames }),
         onLog: (entry) => {
           postLog(entry)
           postNativeStatusIfChanged()

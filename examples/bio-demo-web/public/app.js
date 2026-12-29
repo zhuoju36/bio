@@ -1530,11 +1530,17 @@ let documentDirty = false
  * 这类可操作原因）；调用方（分析命令）原样显示，不改写。
  */
 async function runWorkbenchSolve(source, options = {}) {
-  // 「运行选中工况」/ 工况树右键「运行此工况」：只解这一条（前置由服务端编排层
-  // 自动纳入，ADR-0024 §2）。空字符串 / 非字符串一律按"全部工况"处理。
+  // 「选择工况求解…」走批量 caseNames（空数组也原样发送，让服务端显式拒绝，
+  // 不能退化成"全部"）；「运行选中工况」/ 工况树右键「运行此工况」走单条
+  // caseName（前置由服务端编排层自动纳入，ADR-0024 §2）。空字符串 / 非字符串
+  // caseName 一律按"全部工况"处理。
   const caseName =
     options !== null && typeof options === 'object' && typeof options.caseName === 'string'
       ? options.caseName
+      : undefined
+  const caseNames =
+    options !== null && typeof options === 'object' && Array.isArray(options.caseNames)
+      ? options.caseNames
       : undefined
   let response
   try {
@@ -1545,6 +1551,7 @@ async function runWorkbenchSolve(source, options = {}) {
       body: JSON.stringify({
         ...(currentWorkspace.id === null ? {} : { workspace: currentWorkspace.id }),
         ...(caseName === undefined || caseName === '' ? {} : { caseName }),
+        ...(caseNames === undefined ? {} : { caseNames }),
       }),
     })
   } catch (error) {
@@ -1608,6 +1615,10 @@ async function runWorkbenchSolveStream(source, options = {}) {
     options !== null && typeof options === 'object' && typeof options.caseName === 'string'
       ? options.caseName
       : undefined
+  const caseNames =
+    options !== null && typeof options === 'object' && Array.isArray(options.caseNames)
+      ? options.caseNames
+      : undefined
   const onLog =
     options !== null && typeof options === 'object' && typeof options.onLog === 'function'
       ? options.onLog
@@ -1623,6 +1634,7 @@ async function runWorkbenchSolveStream(source, options = {}) {
       body: {
         ...(currentWorkspace.id === null ? {} : { workspace: currentWorkspace.id }),
         ...(caseName === undefined || caseName === '' ? {} : { caseName }),
+        ...(caseNames === undefined ? {} : { caseNames }),
       },
       ...(onLog === undefined ? {} : { onLog }),
       ...(onStart === undefined ? {} : { onStart }),

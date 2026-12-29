@@ -195,7 +195,26 @@ export async function runAnalysis(
 ): Promise<SolveResult> {
   const cases = model.cases ?? []
   const byName = casesByName(model)
+  if (options.caseName !== undefined && options.caseNames !== undefined) {
+    throw new Error('不能同时指定 caseName 和 caseNames：请只选择一种工况范围。')
+  }
+  if (options.caseNames !== undefined) {
+    if (!Array.isArray(options.caseNames) || options.caseNames.length === 0) {
+      throw new Error('caseNames 不能为空：至少选择一条要分析的工况。')
+    }
+    const seen = new Set<string>()
+    for (const name of options.caseNames) {
+      if (typeof name !== 'string' || name === '') {
+        throw new Error('caseNames 的每一项都必须是工况名（非空字符串）。')
+      }
+      if (seen.has(name)) {
+        throw new Error(`caseNames 里有重复工况：${JSON.stringify(name)}。`)
+      }
+      seen.add(name)
+    }
+  }
   const requested =
+    options.caseNames ??
     options.cases ??
     (options.caseName === undefined ? cases.map((loadCase) => loadCase.name) : [options.caseName])
 

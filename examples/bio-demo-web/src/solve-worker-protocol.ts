@@ -85,6 +85,8 @@ export interface SolveWorkerInput {
   readonly workspaceId: string
   /** 只解这一条工况；缺省 = 全部工况（口径与 `run()` 一致）。 */
   readonly caseName?: string
+  /** 批量选择要解的工况；与 `caseName` 二选一，缺省 = 全部工况。 */
+  readonly caseNames?: readonly string[]
   /** femrs 的 Node 目标 WASM 产物路径（可选：已提供原生 femrsSidecarBin 时可省略，ADR-0080）。 */
   readonly femrsModule?: string
   /**
@@ -271,6 +273,28 @@ export function parseSolveWorkerInput(value: unknown, subject = '求解 worker')
   if (caseName !== undefined && (typeof caseName !== 'string' || caseName === '')) {
     throw new Error(`${subject} 收到的 caseName 必须是非空字符串或省略（当前是空串/非字符串）。`)
   }
+  const rawCaseNames = record['caseNames']
+  let caseNames: string[] | undefined
+  if (rawCaseNames !== undefined) {
+    if (caseName !== undefined) {
+      throw new Error(`${subject} 不能同时收到 caseName 和 caseNames：请只选择一种工况范围。`)
+    }
+    if (!Array.isArray(rawCaseNames) || rawCaseNames.length === 0) {
+      throw new Error(`${subject} 收到的 caseNames 必须是非空字符串数组或省略。`)
+    }
+    const seen = new Set<string>()
+    caseNames = []
+    for (const name of rawCaseNames as readonly unknown[]) {
+      if (typeof name !== 'string' || name === '') {
+        throw new Error(`${subject} 收到的 caseNames 里有非字符串/空串项。`)
+      }
+      if (seen.has(name)) {
+        throw new Error(`${subject} 收到的 caseNames 里有重复工况：${JSON.stringify(name)}。`)
+      }
+      seen.add(name)
+      caseNames.push(name)
+    }
+  }
   const rawIds = record['specializationIds']
   if (!Array.isArray(rawIds)) {
     throw new Error(
@@ -297,6 +321,7 @@ export function parseSolveWorkerInput(value: unknown, subject = '求解 worker')
     document: document as ProjectDocumentV8,
     workspaceId,
     ...(caseName === undefined ? {} : { caseName }),
+    ...(caseNames === undefined ? {} : { caseNames }),
     ...(femrsModule === undefined ? {} : { femrsModule }),
     ...(femrsSidecarBin === undefined ? {} : { femrsSidecarBin }),
     specializationIds,

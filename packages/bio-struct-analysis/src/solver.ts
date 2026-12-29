@@ -28,6 +28,13 @@ export const STRUCT_SOLVER_SLOT = 'structSolver'
 export interface SolveOptions {
   /** 只解指定工况；不指定则解全部工况。 */
   readonly caseName?: string
+  /**
+   * 批量选择要解的工况；缺省 = 全部工况。
+   *
+   * 与 {@link caseName} 二选一。请求的工况会按 case-graph 自动纳入前置工况；
+   * 工作台 / 求解入口会先把名字校验为当前模型里存在的工况。
+   */
+  readonly caseNames?: readonly string[]
   /** 超时（毫秒）。超时应当由宿主强制中断，而不是让求解器自己放弃。 */
   readonly timeoutMs?: number
   /**

@@ -779,6 +779,30 @@ test('编排：请求不存在的工况显式失败（不返回空结果）', as
   )
 })
 
+test('编排：caseNames 批量选择只执行所选工况，且与 caseName 互斥、空数组显式失败', async () => {
+  const solver = new CountingSolver()
+  const model = baseModel([staticCase('A'), staticCase('B'), staticCase('C')])
+  const result = await runAnalysis(solver, model, { caseNames: ['A', 'C'] })
+  assert.deepEqual(solver.calls, ['A', 'C'])
+  assert.equal(result.statuses.A, 'finished')
+  assert.equal(result.statuses.C, 'finished')
+  assert.equal(result.statuses.B, 'not-run', '未选工况不应被本次批量请求执行')
+
+  await assert.rejects(
+    () => runAnalysis(solver, model, { caseName: 'A', caseNames: ['B'] }),
+    /不能同时指定 caseName 和 caseNames/,
+  )
+  await assert.rejects(
+    () => runAnalysis(solver, model, { caseNames: [] }),
+    /caseNames 不能为空/,
+  )
+  await assert.rejects(
+    () => runAnalysis(solver, model, { caseNames: ['A', 'A'] }),
+    /重复工况/,
+  )
+  assert.deepEqual(solver.calls, ['A', 'C'], '参数错误时不调用求解器')
+})
+
 test('编排：状态表初始为全 not-run', () => {
   // 状态表是**空原型**对象（防 `__proto__` 污染），所以不能用 deepEqual 比字面量
   // （Node 的 deepStrictEqual 会比较原型）。按自有键的值比较。

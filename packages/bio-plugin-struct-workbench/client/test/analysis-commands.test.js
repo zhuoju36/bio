@@ -33,7 +33,7 @@ import { CASE_SET_EVENT } from '../case-commands.js'
 import { translate } from '../i18n.js'
 import { resetSolveDialogForTests } from '../solve-dialog.js'
 import { inactiveMemberIds, readStages } from '../stages.js'
-import { createStubDocument } from './dom-stub.js'
+import { click, createStubDocument, findByClass } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
@@ -345,7 +345,7 @@ test('revealBalanceSection：打开结果面板、滚动分区并 flash；找不
 
 /* ────────────────────────────── 注册契约 ────────────────────────────── */
 
-test('命令注册：6 条分析命令的 id / tab / group / order 与骨架占位一致（状态已搬去状态栏）', () => {
+test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占位一致（状态已搬去状态栏）', () => {
   const { api } = createApi()
   const store = createStore()
   const { commands } = createAnalysisCommands({
@@ -354,13 +354,14 @@ test('命令注册：6 条分析命令的 id / tab / group / order 与骨架占�
     store,
   })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 6)
+  assert.equal(byId.size, 7)
   const expected = [
     ['struct.analysis.solve', 'solve', 'workbench.group.solve', 10],
     ['struct.analysis.solve-case', 'solve', 'workbench.group.solve', 11],
-    ['struct.analysis.solve-staged', 'solve', 'workbench.group.solve', 12],
-    ['struct.analysis.settings', 'solve', 'workbench.group.solve', 13],
-    // 检查组 order 1/2 < 求解组 9–13：分析页必须是「检查 → 求解」。
+    ['struct.analysis.solve-cases', 'solve', 'workbench.group.solve', 12],
+    ['struct.analysis.solve-staged', 'solve', 'workbench.group.solve', 13],
+    ['struct.analysis.settings', 'solve', 'workbench.group.solve', 14],
+    // 检查组 order 1/2 < 求解组 10–14：分析页必须是「检查 → 求解」。
     ['struct.analysis.model-check', 'check', 'workbench.group.check', 1],
     ['struct.analysis.balance-check', 'check', 'workbench.group.check', 2],
   ]
@@ -373,7 +374,7 @@ test('命令注册：6 条分析命令的 id / tab / group / order 与骨架占�
     assert.equal(command.groupLabel(), translate('zh-CN', labelKey))
     assert.equal(command.order, order)
   }
-  // 5 条真命令 + 1 个显式占位；求解状态不再是功能区命令。
+  // 6 条真命令 + 1 个显式占位；求解状态不再是功能区命令。
   assert.equal(byId.get('struct.analysis.settings').run, undefined)
   assert.equal(
     byId.get('struct.analysis.settings').planned,
@@ -757,6 +758,133 @@ test('求解 busy：enabled() 为 false，并发调用只发一次请求，结�
   assert.equal(await first, true)
   assert.equal(controller.isRunning(), false)
   assert.equal(solveCommand.enabled(), true)
+})
+
+test('批量求解：caseNames 原样交给 source.run，不派发单工况选择事件', async () => {
+  const { api } = createApi()
+  const store = createStore({ documentIssues: [] })
+  const captured = []
+  const caseEvents = []
+  const target = new EventTarget()
+  target.addEventListener(CASE_SET_EVENT, (event) => caseEvents.push(event.detail))
+  const controller = createAnalysisCommands({
+    api,
+    source: {
+      run(options) {
+        captured.push(options)
+        return { elapsedMs: 8, inputHash: 'batch-hash' }
+      },
+    },
+    store,
+    targetWindow: target,
+  })
+  assert.equal(await controller.solve({ caseNames: ['恒载', '风载'] }), true)
+  assert.deepEqual(captured, [{ caseNames: ['恒载', '风载'] }])
+  assert.deepEqual(caseEvents, [], '批量求解不把其中一条冒充成“当前选中工况”')
+  assert.equal(store.state.analysisStatus.totalCases, 2)
+})
+
+test('批量求解：空数组 / 与 caseName 同时给出都在本地拒绝，不发请求', async () => {
+  const { api, notifications } = createApi()
+  let calls = 0
+  const controller = createAnalysisCommands({
+    api,
+    source: {
+      run() {
+        calls += 1
+        return {}
+      },
+    },
+    store: createStore(),
+  })
+  assert.equal(await controller.solve({ caseNames: [] }), false)
+  assert.equal(await controller.solve({ caseName: '恒载', caseNames: ['风载'] }), false)
+  assert.equal(calls, 0)
+  assert.equal(notifications.length, 2)
+  assert.match(notifications[0].message, /批量工况选择无效/)
+  assert.match(notifications[1].message, /不要同时提交单工况与批量选择/)
+})
+
+test('批量求解：选中施工阶段工况时明确拒绝，不偷偷改走逐阶段', async () => {
+  const { api, notifications } = createApi()
+  let normalCalls = 0
+  let stagedCalls = 0
+  const document = sampleDocument({
+    loadCases: [
+      { name: '恒载', type: 'linear-static', spec: { type: 'linear-static' } },
+      {
+        name: '三阶段施工',
+        type: 'staged-construction',
+        spec: { type: 'staged-construction', stages: [{ name: '一层施工' }] },
+      },
+    ],
+  })
+  const controller = createAnalysisCommands({
+    api,
+    source: {
+      run() {
+        normalCalls += 1
+        return {}
+      },
+      runStaged() {
+        stagedCalls += 1
+        return {}
+      },
+    },
+    store: createStore({ document }),
+  })
+  assert.equal(await controller.solve({ caseNames: ['恒载', '三阶段施工'] }), false)
+  assert.equal(normalCalls, 0)
+  assert.equal(stagedCalls, 0)
+  assert.match(notifications[0].message, /逐阶段求解/)
+})
+
+test('选择工况求解：确认弹窗默认勾选的工况 → 批量 source.run', async () => {
+  const { api, notifications } = createApi()
+  const handles = []
+  const openDialog = {
+    notify: () => {},
+    openDialog(options) {
+      const doc = createStubDocument()
+      const root = doc.createElement('div')
+      const body = doc.createElement('div')
+      const footer = doc.createElement('div')
+      const handle = {
+        options,
+        root,
+        body,
+        footer,
+        close() {
+          options.onClose?.()
+          return true
+        },
+      }
+      handles.push(handle)
+      return handle
+    },
+  }
+  const captured = []
+  const controller = createAnalysisCommands({
+    api: { ...api, openDialog: openDialog.openDialog },
+    source: {
+      run(options) {
+        captured.push(options)
+        return { elapsedMs: 8, inputHash: 'h' }
+      },
+    },
+    store: createStore({ documentIssues: [] }),
+  })
+  const pending = controller.solveCases()
+  const picker = handles[0]
+  assert.ok(picker !== undefined, '应打开工况选择窗口')
+  const confirm = findByClass(picker.footer, 'bio-case-run-confirm')[0]
+  assert.ok(confirm !== undefined)
+  click(confirm)
+  assert.equal(await pending, true)
+  assert.deepEqual(captured, [
+    { caseNames: ['恒载', '风载', '恒载+风载'] },
+  ])
+  assert.deepEqual(notifications, [])
 })
 
 /* ─────────────────────────── 逐阶段求解 ─────────────────────────── */

@@ -1401,6 +1401,64 @@ test('run 的 caseName 原样透传；未指定时不伪造空选项', async () 
   assert.deepEqual(solver.calls[1]?.options, { includeCombinations: false })
 })
 
+test('run 的 caseNames 一次批量透传：工况表不裁剪，组合按所选工况过滤', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solve: async () => ({
+      ...twoCaseResult(),
+      statuses: { 恒载: 'finished', 风载: 'finished' },
+    }),
+  })
+  solvers.register(solver)
+  workbench.open(loadedDocument())
+
+  const run = await workbench.run({ caseNames: ['恒载', '风载'] })
+
+  assert.deepEqual(solver.calls[0]?.options, {
+    caseNames: ['恒载', '风载'],
+    includeCombinations: false,
+  })
+  const input = solver.calls[0]?.model
+  assert.ok(input)
+  assert.deepEqual(
+    input.cases?.map((loadCase) => loadCase.name),
+    ['恒载', '风载'],
+    '批量选择也不能裁剪工况表：前置工况必须随模型一起交给编排层',
+  )
+  assert.deepEqual(
+    input.combinations?.map((combination) => combination.name),
+    ['基本组合', '恒载组合'],
+    '引用已选工况的组合交给求解器，但 includeCombinations=false 时仍不预计算',
+  )
+  assert.equal(run.combinationsDeferred, true)
+  assert.deepEqual(Object.keys(run.result.combinations), [])
+})
+
+test('run 的 caseNames 校验：空数组 / 重复 / 与 caseName 冲突 / 不存在都在求解前拒绝', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver()
+  solvers.register(solver)
+  workbench.open(loadedDocument())
+
+  await assert.rejects(
+    workbench.run({ caseNames: [] }),
+    /caseNames 不能为空/,
+  )
+  await assert.rejects(
+    workbench.run({ caseNames: ['恒载', '恒载'] }),
+    /重复工况/,
+  )
+  await assert.rejects(
+    workbench.run({ caseName: '恒载', caseNames: ['风载'] }),
+    /不能同时指定 caseName 和 caseNames/,
+  )
+  await assert.rejects(
+    workbench.run({ caseNames: ['雪载'] }),
+    /不存在，无法只解该工况/,
+  )
+  assert.equal(solver.calls.length, 0, '参数校验失败时不调用求解器')
+})
+
 /* ────────────────── 只解部分工况：组合按需，不写进主结果 ────────────────── */
 
 test('caseName 只解指定工况：求解输入过滤组合，但主结果不报告组合跳过', async () => {

@@ -3125,7 +3125,9 @@ function respondBackendSolveError(
  * 从请求体里挑出 `prepareSolveRequest` 认的字段。
  *
  * 非字符串 `caseName` 一律不传（由 `prepareSolveRequest` 决定跑全部），不在
- * HTTP 层猜；`mode` 只透传已知的两个值（未知值同样不猜）。
+ * HTTP 层猜；`caseNames` 原样交给 `prepareSolveRequest` 校验（不能在 HTTP 层
+ * 静默丢弃，否则畸形批量选择会退化成"跑全部"）；`mode` 只透传已知的两个值
+ * （未知值同样不猜）。
  */
 function solveRequestOfPayload(payload: {
   workspace?: string
@@ -3133,12 +3135,14 @@ function solveRequestOfPayload(payload: {
   document?: unknown
   mode?: unknown
   caseName?: unknown
+  caseNames?: unknown
 }): {
   workspace?: string
   sections?: Record<string, string>
   document?: unknown
   mode?: 'strict' | 'editable'
   caseName?: string
+  caseNames?: readonly string[]
 } {
   const mode =
     payload.mode === 'editable' || payload.mode === 'strict' ? payload.mode : undefined
@@ -3150,6 +3154,10 @@ function solveRequestOfPayload(payload: {
     ...(typeof payload.caseName === 'string' && payload.caseName !== ''
       ? { caseName: payload.caseName }
       : {}),
+    // 边界断言：运行期形状由 prepareSolveRequest 的 resolveCaseSelection 校验。
+    ...(payload.caseNames === undefined
+      ? {}
+      : { caseNames: payload.caseNames as readonly string[] }),
   }
 }
 
@@ -3183,6 +3191,7 @@ function startBackendSolve(
       document: prepared.document,
       workspaceId: prepared.workspaceId,
       ...(prepared.caseName === undefined ? {} : { caseName: prepared.caseName }),
+      ...(prepared.caseNames === undefined ? {} : { caseNames: prepared.caseNames }),
       // 原生 sidecar 与可选 WASM 至少存在其一（ADR-0080）。
       ...(femrsPath ? { femrsModule: femrsPath } : {}),
       ...(femrsSidecarPath === null ? {} : { femrsSidecarBin: femrsSidecarPath }),
@@ -4017,6 +4026,7 @@ async function handleRequest(
               document?: unknown
               mode?: unknown
               caseName?: unknown
+              caseNames?: unknown
             }),
             { session: documentSession, workspaceRoot: workspaceProjects },
           )
@@ -4029,9 +4039,11 @@ async function handleRequest(
           kind: 'solve',
           sessionId: activeSessionId,
           label:
-            typeof payload['caseName'] === 'string' && payload['caseName'].trim() !== ''
-              ? `solve:${payload['caseName'].trim()}`
-              : 'solve',
+            prepared.caseName !== undefined
+              ? `solve:${prepared.caseName}`
+              : prepared.caseNames !== undefined
+                ? `solve:所选 ${prepared.caseNames.length} 个工况`
+                : 'solve',
           run: async (ctx) => {
             const solveJob = startBackendSolve(prepared)
             ctx.onCancel(async (reason) => {
@@ -12236,6 +12248,7 @@ async function handleRequest(
         document?: unknown
         mode?: unknown
         caseName?: unknown
+        caseNames?: unknown
       }
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
@@ -12323,6 +12336,7 @@ async function handleRequest(
         document?: unknown
         mode?: unknown
         caseName?: unknown
+        caseNames?: unknown
       }
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
@@ -12331,6 +12345,14 @@ async function handleRequest(
         return
       }
       if (respondSolveInProgress(response, '求解')) return
+      if (payload.caseNames !== undefined) {
+        json(response, 400, {
+          error:
+            '逐阶段求解按施工阶段顺序推进，不支持 caseNames 批量选择；' +
+            '请从批量选择中排除施工阶段工况。',
+        })
+        return
+      }
       let prepared: PreparedSolveRequest
       try {
         // 与 `/api/solve` 同一条文档解析/严格打开路径：阶段求解也必须落在
@@ -12474,6 +12496,7 @@ async function handleRequest(
         document?: unknown
         mode?: unknown
         caseName?: unknown
+        caseNames?: unknown
       }
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
