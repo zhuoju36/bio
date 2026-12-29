@@ -186,32 +186,36 @@ test('派生：板的面内牵引 / 膜的法向压力派生期显式失败（�
   )
 })
 
-test('派生：纯板只接受温度梯度、纯膜只接受均匀升温，另一个分量显式失败', () => {
+test('派生：纯板只接受温度梯度、纯膜只接受均匀升温；另一个分量自动忽略并警告', () => {
   // 板 + 梯度：合法（dtUniform = 0）。
   const plate = deriveAnalysisModel(
     surfaceModel('plate', HORIZONTAL, temperatureCase({ dtUniform: 0, dtGradient: 20 })),
   )
   assert.equal(plate.model.cases?.[0]?.temperatureLoads?.[0]?.dtGradient, 20)
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        surfaceModel('plate', HORIZONTAL, temperatureCase({ dtUniform: 10 })),
-      ),
-    /temperature-plate-uniform-unsupported/,
+  const plateUniform = deriveAnalysisModel(
+    surfaceModel('plate', HORIZONTAL, temperatureCase({ dtUniform: 10 })),
   )
+  const plateWarning = plateUniform.warnings.find(
+    (candidate) => candidate.code === 'temperature-load-auto-ignored',
+  )
+  assert.ok(plateWarning !== undefined)
+  assert.match(plateWarning.message, /纯弯板/)
+  assert.equal(plateUniform.model.cases?.[0]?.temperatureLoads?.length ?? 0, 0)
 
   // 膜 + 均匀升温：合法（无梯度）。
   const membrane = deriveAnalysisModel(
     surfaceModel('membrane', HORIZONTAL, temperatureCase({ dtUniform: 10 })),
   )
   assert.equal(membrane.model.cases?.[0]?.temperatureLoads?.[0]?.dtUniform, 10)
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        surfaceModel('membrane', HORIZONTAL, temperatureCase({ dtUniform: 0, dtGradient: 20 })),
-      ),
-    /temperature-membrane-gradient-unsupported/,
+  const membraneGradient = deriveAnalysisModel(
+    surfaceModel('membrane', HORIZONTAL, temperatureCase({ dtUniform: 0, dtGradient: 20 })),
   )
+  const membraneWarning = membraneGradient.warnings.find(
+    (candidate) => candidate.code === 'temperature-load-auto-ignored',
+  )
+  assert.ok(membraneWarning !== undefined)
+  assert.match(membraneWarning.message, /纯膜/)
+  assert.equal(membraneGradient.model.cases?.[0]?.temperatureLoads?.length ?? 0, 0)
 })
 
 test('派生：ignored 的温度 / 应变荷载不参与计算（不静默丢，文档保留 ignored 状态）', () => {
@@ -290,7 +294,7 @@ test('派生：面应变荷载按 memberToElements 展开到壳 / 膜，写进 i
   }
 })
 
-test('派生：面应变乘以样式系数；eps 全 0 / 非有限 / 纯弯板显式失败', () => {
+test('派生：面应变乘以样式系数；eps 全 0 / 非有限仍失败，纯弯板自动忽略并警告', () => {
   const scaled = deriveAnalysisModel(surfaceModel('shell', HORIZONTAL, strainCase([1e-3, 0, 0], 2)))
   assert.equal(scaled.model.cases?.[0]?.initialStrain2DLoads?.[0]?.ex, 2e-3)
   assert.equal(scaled.model.cases?.[0]?.initialStrain2DLoads?.[0]?.ey, 0)
@@ -306,11 +310,16 @@ test('派生：面应变乘以样式系数；eps 全 0 / 非有限 / 纯弯板�
       ),
     /strain-eps-invalid/,
   )
-  // 纯弯板没有膜自由度：派生期显式拒绝并点名原因，不静默当"没有应变"。
-  assert.throws(
-    () => deriveAnalysisModel(surfaceModel('plate', HORIZONTAL, strainCase([1e-3, 0, 0]))),
-    /strain-surface-plate-unsupported[\s\S]*纯弯板/,
+  // 纯弯板没有膜自由度：整条自动忽略并警告，不静默当"没有应变"。
+  const plate = deriveAnalysisModel(
+    surfaceModel('plate', HORIZONTAL, strainCase([1e-3, 0, 0])),
   )
+  const plateWarning = plate.warnings.find(
+    (candidate) => candidate.code === 'strain-load-auto-ignored',
+  )
+  assert.ok(plateWarning !== undefined)
+  assert.match(plateWarning.message, /纯弯板/)
+  assert.equal(plate.model.cases?.[0]?.initialStrain2DLoads?.length ?? 0, 0)
 })
 
 test('派生：面应变进 inputHash（换分量 = 换输入）', () => {
@@ -437,7 +446,7 @@ test('派生：P-Δ / 屈曲 / 时程 / 施工阶段显式拒绝纯板 / 纯膜�
   }
 })
 
-test('派生：共旋板 / 膜 + 任意温度都显式拒绝（共旋版温度未实现）', () => {
+test('派生：共旋板 / 膜 + 任意温度自动忽略并警告（共旋版温度未实现）', () => {
   const nonlinearCase: DocumentLoadCase = {
     name: '非线性温度',
     type: 'nonlinear-static',
@@ -465,10 +474,13 @@ test('派生：共旋板 / 膜 + 任意温度都显式拒绝（共旋版温度�
       ],
       loadCases: [nonlinearCase],
     })
-    assert.throws(
-      () => deriveAnalysisModel(model),
-      /temperature-plate-membrane-corotational-unsupported[\s\S]*共旋版温度未实现/,
+    const result = deriveAnalysisModel(model)
+    const warning = result.warnings.find(
+      (candidate) => candidate.code === 'temperature-load-auto-ignored',
     )
+    assert.ok(warning !== undefined)
+    assert.match(warning.message, /共旋纯板 \/ 膜/)
+    assert.equal(result.model.cases?.[0]?.temperatureLoads?.length ?? 0, 0)
   }
 })
 

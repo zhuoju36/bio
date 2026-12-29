@@ -242,6 +242,30 @@ test('校验问题表：体块诊断码保留原文，title 补人话名与服�
   assert.deepEqual(table.rows[1].selection, { kind: 'member', id: 4 })
 })
 
+test('校验问题表：自动忽略的派生 warning 合并显示，并可跳到对应构件', () => {
+  const table = buildIssueTable({
+    document: sampleDocument(),
+    documentIssues: [],
+    warnings: [
+      {
+        code: 'temperature-load-auto-ignored',
+        severity: 'warning',
+        message: '样式 全模型温度（id 10）loads[0] 在构件 7 上被自动忽略：只导荷面没有派生单元。',
+        member: 7,
+      },
+    ],
+  })
+  assert.equal(table.rows.length, 1)
+  assert.deepEqual(rowOf(table, 0), [
+    t('workbench.warning'),
+    'temperature-load-auto-ignored',
+    '样式 全模型温度（id 10）loads[0] 在构件 7 上被自动忽略：只导荷面没有派生单元。',
+    'member #7',
+  ])
+  assert.deepEqual(table.rows[0].selection, { kind: 'member', id: 7 })
+  assert.match(table.note, /0 条错误、1 条警告/)
+})
+
 test('校验问题表：读不到清单时明确"无法读取"，不显示成"没有问题"', () => {
   const table = buildIssueTable({ document: sampleDocument(), documentIssues: undefined })
   assert.match(table.empty.title, /无法读取校验问题/)

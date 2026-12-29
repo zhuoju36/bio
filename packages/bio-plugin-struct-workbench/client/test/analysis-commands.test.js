@@ -104,6 +104,7 @@ function createStore({
   stale = false,
   selection = null,
   documentIssues,
+  warnings,
 } = {}) {
   const refreshes = { count: 0 }
   // 分析状态机的**命令层替身**：这里只记录迁移（状态机本身在
@@ -123,7 +124,16 @@ function createStore({
     updatedAt: 0,
   }
   const store = {
-    state: { document, run, stale, selection, documentIssues, analysisStatus, solveError: null },
+    state: {
+      document,
+      run,
+      stale,
+      selection,
+      documentIssues,
+      warnings,
+      analysisStatus,
+      solveError: null,
+    },
     refreshes,
     refresh() {
       refreshes.count += 1
@@ -844,6 +854,28 @@ test('模型检查：没有 check 时回退到快照的 documentIssues', async (
     documentIssues: () => [{ severity: 'warning' }],
   }
   const controller = createAnalysisCommands({ api, source, store: createStore() })
+  const counts = await controller.modelCheck()
+  assert.deepEqual(counts, { error: 0, warning: 1, info: 0, other: 0 })
+  assert.match(notifications[0].message, /warning 1/)
+})
+
+test('模型检查：派生自动忽略荷载的 warning 也并入检查结果', async () => {
+  const { api, notifications } = createApi()
+  const source = { check: () => ({ ok: true, issues: [] }) }
+  const controller = createAnalysisCommands({
+    api,
+    source,
+    store: createStore({
+      warnings: [
+        {
+          code: 'temperature-load-auto-ignored',
+          severity: 'warning',
+          message: '样式 T+ 的 loads[0] 在构件 7 上被自动忽略：只导荷面没有派生单元。',
+          member: 7,
+        },
+      ],
+    }),
+  })
   const counts = await controller.modelCheck()
   assert.deepEqual(counts, { error: 0, warning: 1, info: 0, other: 0 })
   assert.match(notifications[0].message, /warning 1/)

@@ -44,6 +44,7 @@ import {
 import { readStages } from './stages.js'
 import { CASE_SET_EVENT } from './case-commands.js'
 import { formatDisplayNumber } from './display-number.js'
+import { autoIgnoredLoadIssues } from './ignored-load-warnings.js'
 import { t } from './i18n.js'
 import {
   createSolveSession,
@@ -920,14 +921,18 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
       notify(t('workbench.analysis.check-not-returned'), 'error')
       return undefined
     }
+    // 派生自动忽略的荷载只存在于 `state.warnings`，不在文档校验报告里；
+    // 模型检查也应把"哪些荷载没参与本次分析"一起报出来，而不是只说校验通过。
+    const autoIssues = autoIgnoredLoadIssues(store?.state)
+    const allIssues = autoIssues.length === 0 ? issues : [...issues, ...autoIssues]
 
-    const counts = countIssueSeverities(issues)
+    const counts = countIssueSeverities(allIssues)
     // 有 error = 红色失败；只有 warning = 黄色降级（检查完成、但需要看一眼）；
     // 无问题才是绿色成功。不能把"有 warning"也刷成红色。
     const kind = counts.error > 0 ? 'error' : counts.warning > 0 ? 'warn' : 'info'
-    notify(formatModelCheckMessage(issues), kind)
+    notify(formatModelCheckMessage(allIssues), kind)
     // 问题清单已在底栏「校验问题」里长期可见；状态栏只报一次汇总。
-    setStatus(formatModelCheckMessage(issues))
+    setStatus(formatModelCheckMessage(allIssues))
     return counts
   }
 

@@ -5923,6 +5923,113 @@ function compositeThermalAlphas(
   }
 }
 
+/**
+ * 温度 / 应变荷载在派生期自动忽略时需要的上下文。
+ *
+ * 能力不匹配（荷载种类与目标单元不兼容）不再让整份模型派生失败：
+ * 跳过该条荷载、记录一条 warning，并在警告里写清"哪个样式、第几条、哪个构件、
+ * 为什么"。上下文由 `deriveLoadCases` 按（工况、样式、loads 下标）构造，
+ * `warned` 用来避免同一工况里同一条荷载被多次展开时刷屏。
+ */
+interface LoadAutoIgnoreContext {
+  readonly caseName: string
+  readonly patternId: number
+  readonly patternName: string
+  readonly loadIndex: number
+  readonly warnings: DerivationWarning[]
+  readonly warned: Set<string>
+}
+
+/** 能力不匹配的荷载：跳过并记录 warning，不修改文档。 */
+function autoIgnoreLoad(
+  context: LoadAutoIgnoreContext,
+  kind: 'temperature' | 'strain',
+  memberId: number,
+  reason: string,
+): void {
+  const key = `${kind}\u0000${context.caseName}\u0000${String(context.patternId)}\u0000${String(context.loadIndex)}`
+  if (context.warned.has(key)) return
+  context.warned.add(key)
+  context.warnings.push({
+    code: `${kind}-load-auto-ignored`,
+    member: memberId,
+    message:
+      `荷载工况 ${context.caseName} 的样式 ${context.patternName}（id ${String(context.patternId)}）` +
+      `loads[${String(context.loadIndex)}]（${kind === 'temperature' ? '温度' : '应变'}荷载）` +
+      `在构件 ${String(memberId)} 上被自动忽略：${reason} ` +
+      '文档中的这条荷载没有被修改；修正目标构件或删除该条荷载后会重新参与派生。',
+  })
+}
+
+/**
+ * 温度荷载的“目标能力”判定。
+ *
+ * 返回 `null` 表示该单元类型（在当前分析类型下）能承受这条温度荷载；
+ * 返回一句可读原因表示应自动忽略。数值、α、截面高度、重复等数据问题
+ * 不在这里处理，仍由调用方硬失败。
+ */
+function temperatureCapabilityIssue(
+  element: AnalysisElement,
+  dtUniform: number,
+  dtGradient: number,
+): string | null {
+  // 几何非线性实体（hex8-tl）没有温度状态量：内核 setSolidTemperature 只覆盖
+  // 线性 hex8 / tet4。温度是约束应变，不能折算成外荷载。
+  if (isHex8TlElementType(element.type)) {
+    return (
+      `构件派生为 ${element.type}（几何非线性实体），hex8-tl 没有温度状态量，` +
+      '只有 linear 分析下的体块才支持温度。'
+    )
+  }
+  if (isSolidElementType(element.type)) {
+    // 线性实体只支持均匀升温：三维体没有沿截面高度的温度梯度定义。
+    if (dtGradient !== 0) {
+      return `实体单元 ${element.type} 只支持均匀升温，不支持温度梯度 dtGradient。`
+    }
+    return null
+  }
+  if (
+    element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id ||
+    element.type === SHELL3_COROTATIONAL_ELEMENT_TYPE.id
+  ) {
+    return `共旋壳 ${element.type} 没有温度入口（共旋壳的温度自由曲率未实现）。`
+  }
+  if (element.type === SHELL4_ELEMENT_TYPE.id || element.type === SHELL3_ELEMENT_TYPE.id) {
+    return null
+  }
+  if (element.type === FRAME3D_ELEMENT_TYPE.id) {
+    return null
+  }
+  if (isCorotationalPlateMembraneElementType(element.type)) {
+    return `共旋纯板 / 膜 ${element.type} 没有温度入口（共旋版的温度自由应变未实现）。`
+  }
+  if (isCableElementType(element.type)) {
+    if (dtGradient !== 0) {
+      return `悬链线索只支持均匀温度，不支持温度梯度 dtGradient。`
+    }
+    return null
+  }
+  if (isPlateElementType(element.type)) {
+    if (dtUniform !== 0) {
+      return (
+        `纯弯板 ${element.type} 没有膜刚度，均匀升温不产生应力 / 内力；` +
+        '纯板只接受温度梯度。'
+      )
+    }
+    return null
+  }
+  if (isMembraneElementType(element.type)) {
+    if (dtGradient !== 0) {
+      return `纯膜 ${element.type} 没有弯曲刚度，不支持温度梯度 dtGradient。`
+    }
+    return null
+  }
+  return (
+    `构件派生为 ${element.type}，该单元类型没有温度入口：` +
+    '内核只对线性 frame3d、线性 shell4 / shell3、纯板（仅梯度）与纯膜（仅均匀升温）实现温度荷载。'
+  )
+}
+
 function appendTemperatureLoad(
   load: TemperatureLoad,
   loadCaseName: string,
@@ -5936,30 +6043,14 @@ function appendTemperatureLoad(
   elementSectionHeight: ReadonlyMap<number, number>,
   temperatures: Map<number, ElementTemperature>,
   temperatureOwners: Map<number, string>,
+  autoIgnore: LoadAutoIgnoreContext,
 ): void {
   const label =
     `荷载工况 ${loadCaseName} 在构件 ${describeValue(load.member)} 上的温度荷载` +
     `（样式 ${patternName}，系数 ${formatNumber(factor)}）`
   const member = requireMember(members, load.member, label)
-  const elementIds = memberToElements.get(member.id)
-  if (elementIds === undefined || elementIds.length === 0) {
-    throw new Error(
-      `temperature-member-not-derived: ${label}：构件 ${member.id}（${member.kind}）没有派生单元。` +
-        '温度荷载只能作用于参与刚度的梁 / 柱（frame3d）或板 / 墙（shell4）；' +
-        '`behavior: load-only` 的虚面不派生单元，杆件也没有"面"可以承受它。' +
-        '请把温度荷载施加到真正的梁 / 柱 / 板 / 墙上。',
-    )
-  }
-
-  const material = materialByMember.get(member.id)
-  if (material === undefined) {
-    throw new Error(
-      `派生内部不一致：构件 ${member.id} 没有登记材料；温度荷载取不到 α。请报告这个缺陷。`,
-    )
-  }
-  // α：荷载显式值优先；没给时，单材料构件取参考材料 alphaT，组合截面按
-  // props.composite 的明细算双等效 α（轴力 / 梯度权重不同，见 compositeThermalAlphas）。
-  // 两者都没有就失败，绝不猜一个热膨胀系数。
+  // 显式 α、温差与样式系数是荷载自身字段：即使目标没有派生单元（下面会
+  // 自动忽略），数值与显式 α 仍必须先校验，不能被自动忽略掩盖。
   const loadAlpha: unknown = load.alpha
   let explicitAlpha: number | undefined
   if (loadAlpha !== undefined) {
@@ -5970,11 +6061,6 @@ function appendTemperatureLoad(
     }
     explicitAlpha = loadAlpha
   }
-  const materialAlpha: unknown = material.alphaT
-  const materialAlphaValue =
-    typeof materialAlpha === 'number' && Number.isFinite(materialAlpha) && materialAlpha > 0
-      ? materialAlpha
-      : undefined
 
   const dtUniformRaw: unknown = load.dtUniform
   if (typeof dtUniformRaw !== 'number' || !Number.isFinite(dtUniformRaw)) {
@@ -6008,6 +6094,48 @@ function appendTemperatureLoad(
         `（Δt=${formatNumber(rawUniform)}、ΔT=${formatNumber(rawGradient)}、系数=${formatNumber(factor)}）；` +
         '请缩小温差或系数。',
     )
+  }
+
+  const elementIds = memberToElements.get(member.id)
+  if (elementIds === undefined || elementIds.length === 0) {
+    autoIgnoreLoad(
+      autoIgnore,
+      'temperature',
+      member.id,
+      `构件 ${member.id}（${member.kind}）没有派生单元（只导荷面不参与刚度）。`,
+    )
+    return
+  }
+
+  const material = materialByMember.get(member.id)
+  if (material === undefined) {
+    throw new Error(
+      `派生内部不一致：构件 ${member.id} 没有登记材料；温度荷载取不到 α。请报告这个缺陷。`,
+    )
+  }
+  // α：荷载显式值优先；没给时，单材料构件取参考材料 alphaT，组合截面按
+  // props.composite 的明细算双等效 α（轴力 / 梯度权重不同，见 compositeThermalAlphas）。
+  // 两者都没有就失败，绝不猜一个热膨胀系数。
+  const materialAlpha: unknown = material.alphaT
+  const materialAlphaValue =
+    typeof materialAlpha === 'number' && Number.isFinite(materialAlpha) && materialAlpha > 0
+      ? materialAlpha
+      : undefined
+
+  // 目标能力预检必须在任何写入之前完成：一条荷载只要有一个单元不支持，就整条
+  // 跳过（不留下半个单元的温度），并只记一条 warning。数值 / 缺 α / 截面高度
+  // / 重复等数据错误不在这里处理，继续由后面的严格校验抛出。
+  for (const elementId of elementIds) {
+    const element = elementById.get(elementId)
+    if (element === undefined) {
+      // 内部映射断裂：交给下面的写路径按原口径显式失败，不伪装成自动忽略。
+      continue
+    }
+    const issue = temperatureCapabilityIssue(element, dtUniform, dtGradient)
+    if (issue !== null) {
+      autoIgnoreLoad(autoIgnore, 'temperature', member.id, issue)
+      return
+    }
   }
 
   for (const elementId of elementIds) {
@@ -6313,6 +6441,7 @@ function appendStrainLoad(
   initialStrainOwners: Map<number, string>,
   initialStrains2D: Map<number, ElementInitialStrain2D>,
   initialStrain2DOwners: Map<number, string>,
+  autoIgnore: LoadAutoIgnoreContext,
 ): void {
   // 运行时来自新版本 / 手改 JSON：用记录访问，同时给出 / 都没给都显式失败。
   const raw = load as unknown as Record<string, unknown>
@@ -6343,6 +6472,7 @@ function appendStrainLoad(
       elementById,
       initialStrains2D,
       initialStrain2DOwners,
+      autoIgnore,
     )
     return
   }
@@ -6356,6 +6486,7 @@ function appendStrainLoad(
     elementById,
     initialStrains,
     initialStrainOwners,
+    autoIgnore,
   )
 }
 
@@ -6370,21 +6501,14 @@ function appendFrameStrainLoad(
   elementById: ReadonlyMap<number, AnalysisElement>,
   initialStrains: Map<number, ElementInitialStrain>,
   initialStrainOwners: Map<number, string>,
+  autoIgnore: LoadAutoIgnoreContext,
 ): void {
   const label =
     `荷载工况 ${loadCaseName} 在构件 ${describeValue(load.member)} 上的应变荷载` +
     `（样式 ${patternName}，系数 ${formatNumber(factor)}）`
   const member = requireMember(members, load.member, label)
-  const elementIds = memberToElements.get(member.id)
-  if (elementIds === undefined || elementIds.length === 0) {
-    throw new Error(
-      `strain-member-not-derived: ${label}：构件 ${member.id}（${member.kind}）没有派生单元。` +
-        '初始应变只能作用于参与刚度的梁 / 柱（线性 frame3d）；' +
-        '`behavior: load-only` 的虚面不派生单元，面构件也没有杆系初应变状态量。' +
-        '请把应变荷载施加到真正的梁 / 柱上。',
-    )
-  }
-
+  // eps0 与系数是荷载自身字段：先于目标能力判定校验，避免自动忽略掩盖
+  // 非法数值。
   const rawEps0: unknown = load.eps0
   if (typeof rawEps0 !== 'number' || !Number.isFinite(rawEps0)) {
     throw new Error(
@@ -6403,6 +6527,32 @@ function appendFrameStrainLoad(
       `load-factor-overflow: ${label} 的应变乘以样式系数后不是有限数值` +
         `（ε0=${formatNumber(rawEps0)}、系数=${formatNumber(factor)}）；请缩小应变或系数。`,
     )
+  }
+
+  const elementIds = memberToElements.get(member.id)
+  if (elementIds === undefined || elementIds.length === 0) {
+    autoIgnoreLoad(
+      autoIgnore,
+      'strain',
+      member.id,
+      `构件 ${member.id}（${member.kind}）没有派生单元（只导荷面不参与刚度）。`,
+    )
+    return
+  }
+
+  // 预检所有单元的目标能力，避免一条荷载在部分单元写入后才因后面的单元失败。
+  for (const elementId of elementIds) {
+    const element = elementById.get(elementId)
+    if (element === undefined) continue
+    if (element.type !== FRAME3D_ELEMENT_TYPE.id && !isCableElementType(element.type)) {
+      autoIgnoreLoad(
+        autoIgnore,
+        'strain',
+        member.id,
+        `构件派生为 ${element.type}，该单元类型没有杆系初始应变入口（仅线性 frame3d / cable）。`,
+      )
+      return
+    }
   }
 
   for (const elementId of elementIds) {
@@ -6453,32 +6603,14 @@ function appendSurfaceStrainLoad(
   elementById: ReadonlyMap<number, AnalysisElement>,
   initialStrains2D: Map<number, ElementInitialStrain2D>,
   initialStrain2DOwners: Map<number, string>,
+  autoIgnore: LoadAutoIgnoreContext,
 ): void {
   const label =
     `荷载工况 ${loadCaseName} 在构件 ${describeValue(load.member)} 上的面应变荷载` +
     `（样式 ${patternName}，系数 ${formatNumber(factor)}）`
   const member = requireMember(members, load.member, label)
-  if (!isSurfaceKind(member.kind)) {
-    throw new Error(
-      `strain-surface-kind-invalid: ${label}：构件 ${member.id} 是 ${member.kind}。` +
-        '面内初始应变 eps 只能作用于面构件（壳 / 膜），梁 / 柱请改用标量 eps0。',
-    )
-  }
-  if (memberSurfaceBehavior(member) === 'none') {
-    throw new Error(
-      `strain-surface-none-unsupported: ${label}：构件 ${member.id} 是只导荷面` +
-        '（surface.behavior = none），不派生单元，面内初始应变没有承载它的单元。' +
-        '请把该面改成 shell / membrane，或删除这条应变。',
-    )
-  }
-  const elementIds = memberToElements.get(member.id)
-  if (elementIds === undefined || elementIds.length === 0) {
-    throw new Error(
-      `strain-member-not-derived: ${label}：构件 ${member.id}（${member.kind}）没有派生单元。` +
-        '面内初始应变只能作用于参与刚度的壳 / 膜单元。',
-    )
-  }
-
+  // eps 与系数是荷载自身字段：先于目标能力判定校验，避免自动忽略掩盖
+  // 非法数值。
   const eps = load.eps
   if (!Array.isArray(eps) || eps.length !== 3) {
     throw new Error(
@@ -6509,6 +6641,62 @@ function appendSurfaceStrainLoad(
       `strain-eps-empty: ${label} 的 eps 三个分量全是 0：这条荷载不产生任何约束应变，` +
         '却会以"施加了初始应变"的身份进入模型。请给出非零分量或删除该条荷载。',
     )
+  }
+
+  if (!isSurfaceKind(member.kind)) {
+    autoIgnoreLoad(
+      autoIgnore,
+      'strain',
+      member.id,
+      `构件 ${member.id} 是 ${member.kind}，面内初始应变 eps 只能作用于面构件（壳 / 膜）。`,
+    )
+    return
+  }
+  if (memberSurfaceBehavior(member) === 'none') {
+    autoIgnoreLoad(
+      autoIgnore,
+      'strain',
+      member.id,
+      `构件 ${member.id} 是只导荷面（surface.behavior = none），不派生单元，` +
+        '面内初始应变没有承载它的单元。',
+    )
+    return
+  }
+  const elementIds = memberToElements.get(member.id)
+  if (elementIds === undefined || elementIds.length === 0) {
+    autoIgnoreLoad(
+      autoIgnore,
+      'strain',
+      member.id,
+      `构件 ${member.id}（${member.kind}）没有派生单元，面内初始应变只能作用于参与刚度的壳 / 膜单元。`,
+    )
+    return
+  }
+
+  // 预检所有单元的目标能力：混用 / 共旋 / 纯板等不支持面内初应变的单元
+  // 整条自动忽略，保证不会先给前面的单元写入再因后面的单元失败。
+  for (const elementId of elementIds) {
+    const element = elementById.get(elementId)
+    if (element === undefined) continue
+    if (isPlateElementType(element.type)) {
+      autoIgnoreLoad(
+        autoIgnore,
+        'strain',
+        member.id,
+        `构件派生为纯弯板 ${element.type}；纯弯板没有膜自由度，不能承受面内初始应变。`,
+      )
+      return
+    }
+    if (!isInitialStrain2DElementType(element.type)) {
+      autoIgnoreLoad(
+        autoIgnore,
+        'strain',
+        member.id,
+        `构件派生为 ${element.type}；该单元类型没有面内初始应变入口` +
+          '（仅线性 shell4 / shell3 / membrane4 / membrane3）。',
+      )
+      return
+    }
   }
 
   for (const elementId of elementIds) {
@@ -9507,6 +9695,8 @@ function deriveLoadCases(
   const infos: DerivationInfo[] = []
   /** 荷载展开的非阻断警告（目前只有 gravity 线荷载的轴向等效）。 */
   const loadWarnings: DerivationWarning[] = []
+  /** 自动忽略荷载的告警去重键（工况 + 样式 + loads 下标）。 */
+  const warnedAutoIgnored = new Set<string>()
   /** 命名质量源（按名字，第一条同名生效；重名由文档校验器报）。 */
   const massSourceByName = new Map<string, MassSourceDef>()
   for (const massSource of massSources) {
@@ -9899,6 +10089,14 @@ function deriveLoadCases(
               elementSectionHeight,
               temperatures,
               temperatureOwners,
+              {
+                caseName: name,
+                patternId,
+                patternName: pattern.name,
+                loadIndex,
+                warnings: loadWarnings,
+                warned: warnedAutoIgnored,
+              },
             )
             break
           case 'strain':
@@ -9914,6 +10112,14 @@ function deriveLoadCases(
               initialStrainOwners,
               initialStrains2D,
               initialStrain2DOwners,
+              {
+                caseName: name,
+                patternId,
+                patternName: pattern.name,
+                loadIndex,
+                warnings: loadWarnings,
+                warned: warnedAutoIgnored,
+              },
             )
             break
           case 'displacement':

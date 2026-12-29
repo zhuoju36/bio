@@ -389,30 +389,34 @@ test('派生 solid：线荷载 / 面荷载 / 温度 / 应变指向体块 → 各
   assert.equal(thermalLoads.length, 1)
   assert.equal(thermalLoads[0]?.dtUniform, 10)
   assert.equal(thermalLoads[0]?.alpha, 1.2e-5)
-  // 梯度对实体没有定义 → 显式拒绝。
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        model({
-          patterns: [
-            patternWith({ kind: 'temperature', member: 1, dtUniform: 10, dtGradient: 5, alpha: 1.2e-5 }),
-          ],
-          loadCases: caseWith('荷载'),
-        }),
-      ),
-    /temperature-solid-gradient-unsupported/,
+  // 梯度对实体没有定义 → 自动忽略并警告，其余模型仍可派生。
+  const gradient = deriveAnalysisModel(
+    model({
+      patterns: [
+        patternWith({ kind: 'temperature', member: 1, dtUniform: 10, dtGradient: 5, alpha: 1.2e-5 }),
+      ],
+      loadCases: caseWith('荷载'),
+    }),
   )
+  const gradientWarning = gradient.warnings.find(
+    (candidate) => candidate.code === 'temperature-load-auto-ignored',
+  )
+  assert.ok(gradientWarning !== undefined)
+  assert.match(gradientWarning.message, /温度梯度/)
+  assert.equal(gradient.model.cases?.[0]?.temperatureLoads?.length ?? 0, 0)
 
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        model({
-          patterns: [patternWith({ kind: 'strain', member: 1, eps0: -1e-3 })],
-          loadCases: caseWith('荷载'),
-        }),
-      ),
-    /strain-element-unsupported[\s\S]*实体/,
+  const strain = deriveAnalysisModel(
+    model({
+      patterns: [patternWith({ kind: 'strain', member: 1, eps0: -1e-3 })],
+      loadCases: caseWith('荷载'),
+    }),
   )
+  const strainWarning = strain.warnings.find(
+    (candidate) => candidate.code === 'strain-load-auto-ignored',
+  )
+  assert.ok(strainWarning !== undefined)
+  assert.match(strainWarning.message, /没有杆系初始应变入口/)
+  assert.equal(strain.model.cases?.[0]?.initialStrainLoads?.length ?? 0, 0)
 })
 
 test('派生 solid：体块端点转动荷载 → solid-rotational-load-unsupported；平动荷载正常', () => {

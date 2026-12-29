@@ -4,8 +4,8 @@
  * 三种状态 → 结果页签与共享「构件设计」页签：
  *  - 没有文档 / 未求解 / 结果 hash 与当前模型不符（快照 `stale`）→ 结果页禁用；
  *  - 有文档 + 有结果且不过期 → 恢复（切到符合时自动恢复）；
- *  - 「构件设计」页签要求有文档，且文档校验里没有 ignored 温度 / 应变荷载 warning
- *    （含求解前配置，不要求已有结果；有忽略荷载时禁用设计验算）。
+ *  - 「构件设计」页签要求有文档，且没有显式 ignored 或派生自动忽略的温度 /
+ *    应变荷载 warning（含求解前配置，不要求已有结果；有忽略荷载时禁用设计验算）。
  *
  * 判据复用 `result-presence.js` 的 `viewHasResults`（`stale` + 结果内容），
  * 不在这里重算 inputHash。
@@ -183,6 +183,29 @@ test('ignored 荷载 warning：结果页仍可用，构件设计页签 fail-clos
   assert.deepEqual(ribbon2.calls, [
     ['result', true],
     ['member-design', true],
+  ])
+})
+
+test('自动忽略的派生 warning：同样禁用构件设计页签，结果页仍可看', () => {
+  const state = solvedState({
+    warnings: [
+      {
+        severity: 'warning',
+        code: 'temperature-load-auto-ignored',
+        message: '样式 温度 的 loads[0] 在构件 7 上被自动忽略：只导荷面没有派生单元。',
+        member: 7,
+      },
+    ],
+  })
+  const availability = resultTabsAvailability(state)
+  assert.equal(availability.enabled, true, '已求解结果仍可查看')
+  assert.equal(availability.hasIgnoredLoads, true)
+
+  const ribbon = fakeRibbon()
+  applyResultTabAvailability(ribbon, state)
+  assert.deepEqual(ribbon.calls, [
+    ['result', true],
+    ['member-design', false],
   ])
 })
 
