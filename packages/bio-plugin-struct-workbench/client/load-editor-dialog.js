@@ -1855,6 +1855,7 @@ export const DIALOG_FORM_STYLES = `
 .bio-ui-input[hidden],
 .bio-ui-select[hidden],
 .bio-ui-checkbox[hidden],
+.bio-form-block[hidden],
 .bio-form-field[hidden] { display: none !important; }
 .bio-form-hidden { display: none !important; }
 .bio-form-preview {
@@ -3139,6 +3140,10 @@ export function createDialogKit(api, doc) {
  *   target?: { kind?: string, id?: number },
  *   initialType?: 'nodal' | 'line' | 'temperature' | 'strain' | 'surface' | 'displacement',
  *   lockType?: boolean,
+ *   targetScope?: 'frame' | 'surface' | 'solid',
+ *   surfaceTransferMode?: 'shell' | 'frames-or-joints',
+ *   dialogId?: string,
+ *   dialogTitle?: string,
  *   initial?: { patternId: number, loadIndex: number, load: object },
  *   displayMode?: () => string,
  *   onChanged?: () => void,
@@ -3189,6 +3194,24 @@ export function openLoadEditorDialog(api, options = {}) {
     ? normalizeLoadType(options.initial.load?.kind) ?? 'line'
     : requestedType ?? 'line'
   const lockType = !editingInitial && options.lockType === true
+  // Ribbon 的每个入口是一个独立命令：对话框标题 / id 不能只按荷载 kind 推导
+  // （否则温度在框架和面两个入口会复用同一个对话框、互相抢焦点）。
+  const dialogId =
+    editingInitial
+      ? LOAD_DIALOG_IDS.apply
+      : lockType
+        ? options.dialogId ?? applyDialogIdFor(initialType)
+        : LOAD_DIALOG_IDS.apply
+  const dialogTitle =
+    editingInitial
+      ? t('workbench.loads.edit-load')
+      : typeof options.dialogTitle === 'string' && options.dialogTitle.trim() !== ''
+        ? options.dialogTitle
+        : requestedType !== undefined
+          ? loadApplyTitle(requestedType)
+          : t('workbench.load.apply')
+  const targetScope = editingInitial ? undefined : options.targetScope
+  const surfaceTransferMode = editingInitial ? undefined : options.surfaceTransferMode
   /**
    * 选择快照（P6.5）：**打开对话框这一刻**的选中对象。之后用户改选择不影响本次，
    * 否则"填表期间点了一下画布"就会把目标换掉。`options.selectionSet` 由命令层
@@ -3236,13 +3259,8 @@ export function openLoadEditorDialog(api, options = {}) {
   const handle = openWorkbenchDialog(api, {
     // 五个施加入口各一个 id：同一 id 的 `openDialog` 只会把旧窗口提到最前，
     // 不会按新命令重建类型。通用 id 留给底栏荷载表的「编辑」入口。
-    id: editing === null && lockType ? applyDialogIdFor(draft.type) : LOAD_DIALOG_IDS.apply,
-    title:
-      editing !== null
-        ? t('workbench.loads.edit-load')
-        : requestedType !== undefined
-          ? loadApplyTitle(requestedType)
-          : t('workbench.load.apply'),
+    id: dialogId,
+    title: dialogTitle,
     ...APPLY_DIALOG_SIZE,
     onBeforeClose: () => {
       if (!dirty || closed) return true
@@ -3892,12 +3910,21 @@ export function openLoadEditorDialog(api, options = {}) {
    * 重新解析 id → 构件；但选中的 id 集合不再跟随视口变化。
    */
   let resolvedSelection = null
+  const targetResolutionOptions = {
+    ...(targetScope === undefined ? {} : { targetScope }),
+    ...(surfaceTransferMode === undefined ? {} : { surfaceTransferMode }),
+  }
   function resolveTargetsNow() {
     if (editing !== null) {
       resolvedSelection = null
       return null
     }
-    resolvedSelection = resolveSelectionTargets(document_, selectionSnapshot, draft.type)
+    resolvedSelection = resolveSelectionTargets(
+      document_,
+      selectionSnapshot,
+      draft.type,
+      targetResolutionOptions,
+    )
     return resolvedSelection
   }
 
@@ -3918,6 +3945,8 @@ export function openLoadEditorDialog(api, options = {}) {
    * 不在这里默认：新写入的到框架必须由用户明确选单向 / 双向。
    */
   function defaultTransferTargetNow() {
+    if (surfaceTransferMode === 'shell') return 'shell'
+    if (surfaceTransferMode === 'frames-or-joints') return 'frames'
     const ids = targetSurfaceIdsNow()
     if (ids.length === 0) return 'shell'
     return ids.some((id) => isSurfaceLoadOnlyMember(membersById(document_).get(id)))
@@ -3934,6 +3963,15 @@ export function openLoadEditorDialog(api, options = {}) {
 
   /** 导荷目标下拉：到壳只因目标含只导荷虚面而禁用（不是藏起来，便于说明原因）。 */
   function transferTargetOptionsNow() {
+    if (surfaceTransferMode === 'shell') {
+      return [{ value: 'shell', label: surfaceTransferTargetLabel('shell') }]
+    }
+    if (surfaceTransferMode === 'frames-or-joints') {
+      return [
+        { value: 'frames', label: surfaceTransferTargetLabel('frames') },
+        { value: 'joints', label: surfaceTransferTargetLabel('joints') },
+      ]
+    }
     return [
       {
         value: 'shell',
@@ -4363,7 +4401,11 @@ export function openLoadEditorDialog(api, options = {}) {
         draft.transferDistribution,
       )
     }
-    transferTargetRow.setVisible(surface)
+    // 「面荷载」入口只施加到面自身（target=shell），目标无需再让用户选；
+    // 「面导荷载」入口在 frames / joints 之间选择；编辑既有荷载时显示全部。
+    transferTargetRow.setVisible(
+      surface && (surfaceTransferMode === undefined || surfaceTransferMode === 'frames-or-joints'),
+    )
     transferDistributionRow.setVisible(surface && draft.transferTarget === 'frames')
     transferNote.hidden = !surface
     // 结点荷载选了重力方向后就不再有"分量"可选：q 是竖向力的大小。

@@ -96,3 +96,4 @@
 | [0085](0085-struct-multistory-addon-ribbon-and-storey-groups.md) | 多高层可选 Addon 拆分、显式楼层编组指定与独立「多高层」Ribbon（`@building-in-one/bio-bundle-addon-struct-multistory` 默认不安装、求解 Worker 静态依赖解耦、`attributes.storey` 非破坏性指定、M1 位移比与 M2 剪力/刚度比） | 已实施（M1；M2 待实施） | 2026-12-28 |
 | [0086](0086-struct-material-takeoff.md) | 结构材料统计（材料表）：从项目文档只读派生体积/质量，默认内置插件，Ribbon 材料统计、HTTP/CSV 与 AI 工具；首版不含钢筋配料、模板与造价 | 已实施 | 2026-12-28 |
 | [0087](0087-ignored-temperature-strain-loads.md) | 显式忽略不适用的温度 / 应变荷载（`ignored`）与设计验算门禁：派生跳过、文档校验 warning、构件设计页签禁用；修正三角面温度 UI 误拦截 | 已实施 | 2026-12-29 |
+| [0088](0088-split-load-ribbon-entries-by-target.md) | 荷载页按目标对象拆分施加入口：框架 / 面 / 体块温度、面温度 / 面应变、合并的面导荷载；不改文档 kind / transfer 字段 | 已实施 | 2026-12-29 |

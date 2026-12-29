@@ -10,9 +10,9 @@
  *     宿主没有清单时退回 prompt；生成后报"已生成 N 个组合"；
  *  4. 畸形清单/选中不猜（`normalizeGenerators` / `selectedLoadOf`）；
  *  5. **定义入口唯一性**：整份工作台注册后，打开样式/工况/组合对话框的命令
- *     各只有一条、全在 `define` 页，`load` 页只剩三条施加 + 卸载；
- *  6. 三条独立施加命令（节点荷载 / 框架荷载 / 面荷载）：标题、顺序、大按钮、
- *     `initialType + lockType` 传参、选中对象透传、锁定态零请求。
+ *     各只有一条、全在 `define` 页，`load` 页只剩按目标拆分的施加命令 + 编辑 + 卸载；
+ *  6. 按目标拆分的施加命令（节点 / 框架 / 面 / 体块）：标题、顺序、大按钮、
+ *     `initialType + lockType`、目标范围与面导荷模式、选中对象透传、锁定态零请求。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -359,7 +359,7 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
     assert.equal(commands.has('struct.load.case'), false)
     assert.equal(commands.has('struct.load.combination'), false)
 
-    // 荷载页：七条施加命令 + 独立卸载组 + 荷载样式/工况/组合定义入口。
+    // 荷载页：十二条施加命令 + 编辑 + 独立卸载组 + 荷载样式/工况/组合定义入口。
     const loadCommands = all.filter((command) => command.tab === 'load')
     assert.deepEqual(
       loadCommands.map((command) => command.id).sort(),
@@ -370,9 +370,13 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
         'struct.load.apply.face-pressure',
         'struct.load.apply.frame',
         'struct.load.apply.nodal',
+        'struct.load.apply.solid.temperature',
         'struct.load.apply.span-point',
         'struct.load.apply.strain',
         'struct.load.apply.surface',
+        'struct.load.apply.surface-transfer',
+        'struct.load.apply.surface.strain',
+        'struct.load.apply.surface.temperature',
         'struct.load.apply.temperature',
         'struct.load.edit',
         'struct.load.generate-combinations',
@@ -391,7 +395,7 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
         `荷载页不应有旧组「${command.group}」（${command.id}）`,
       )
     }
-    // 三个施加组按 节点 → 框架 → 面 排列；每组内按 order 排。
+    // 四个施加组按 节点 → 框架 → 面 → 体块 排列；每组内按 order 排。
     const groupOrder = ['nodal', 'frame', 'surface', 'solid', 'unload']
     const ordered = loadCommands
       .filter((command) => groupOrder.includes(command.group))
@@ -406,20 +410,48 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
         'struct.load.apply.strain',
         'struct.load.apply.span-point',
         'struct.load.apply.surface',
+        'struct.load.apply.surface-transfer',
+        'struct.load.apply.surface.temperature',
+        'struct.load.apply.surface.strain',
         'struct.load.apply.face-pressure',
+        'struct.load.apply.solid.temperature',
         'struct.load.remove',
       ],
     )
-    // 框架组：框架荷载大按钮 + 温度 / 应变 / 跨内集中力为独立小按钮。
+    // 框架组：框架荷载大按钮 + 框架温度 / 框架应变 / 跨内集中力为独立小按钮。
     assert.equal(commands.get('struct.load.apply.frame')?.size, 'large')
     assert.equal(commands.get('struct.load.apply.temperature')?.size, 'small')
     assert.equal(commands.get('struct.load.apply.strain')?.size, 'small')
     assert.equal(commands.get('struct.load.apply.span-point')?.size, 'small')
     assert.deepEqual(
-      ['nodal', 'displacement', 'frame', 'temperature', 'strain', 'span-point', 'surface', 'face-pressure'].map(
-        (type) => commands.get(`struct.load.apply.${type}`)?.title(),
-      ),
-      ['节点荷载', '强制节点位移', '框架荷载', '温度荷载', '应变荷载', '跨内集中力', '面荷载', '实体面压力'],
+      [
+        'struct.load.apply.nodal',
+        'struct.load.apply.displacement',
+        'struct.load.apply.frame',
+        'struct.load.apply.temperature',
+        'struct.load.apply.strain',
+        'struct.load.apply.span-point',
+        'struct.load.apply.surface',
+        'struct.load.apply.surface-transfer',
+        'struct.load.apply.surface.temperature',
+        'struct.load.apply.surface.strain',
+        'struct.load.apply.face-pressure',
+        'struct.load.apply.solid.temperature',
+      ].map((id) => commands.get(id)?.title()),
+      [
+        '节点荷载',
+        '强制节点位移',
+        '框架荷载',
+        '框架温度荷载',
+        '框架应变荷载',
+        '跨内集中力',
+        '面荷载',
+        '面导荷载',
+        '面温度荷载',
+        '面应变荷载',
+        '实体面压力',
+        '体块温度',
+      ],
     )
     for (const command of loadCommands.filter((candidate) => candidate.group !== 'unload')) {
       assert.equal(command.title().length > 0, true)
@@ -676,7 +708,7 @@ test('生成组合：抛错时原样显示异常消息', async () => {
   ])
 })
 
-/* ───────────── 六条独立施加命令（节点 / 强制位移 / 框架 / 温度 / 应变 / 面） ───────────── */
+/* ───────── 十二条按目标拆分的施加命令（节点 / 框架 / 面 / 体块） ───────── */
 
 function applySource() {
   return {
@@ -696,7 +728,7 @@ function applySource() {
   }
 }
 
-test('八条施加命令：标题/分组/大小/类型锁定传参/选择快照透传', () => {
+test('十二条施加命令：标题/分组/大小/类型锁定/目标范围/选择快照透传', () => {
   const { api } = createApi()
   const store = createStore({ selectionSet: { members: [3], nodes: [2] } })
   const source = applySource()
@@ -710,20 +742,62 @@ test('八条施加命令：标题/分组/大小/类型锁定传参/选择快照�
     },
   })
 
-  assert.equal(commands.length, 8)
+  assert.equal(commands.length, 12)
   assert.deepEqual(
     APPLY_LOAD_ENTRIES.map((entry) => entry.type),
-    ['nodal', 'displacement', 'line', 'temperature', 'strain', 'span-point', 'surface', 'face-pressure'],
+    [
+      'nodal',
+      'displacement',
+      'line',
+      'temperature',
+      'strain',
+      'span-point',
+      'surface',
+      'surface',
+      'temperature',
+      'strain',
+      'face-pressure',
+      'temperature',
+    ],
   )
   assert.deepEqual(
     APPLY_LOAD_ENTRIES.map((entry) => entry.group),
-    ['nodal', 'nodal', 'frame', 'frame', 'frame', 'frame', 'surface', 'solid'],
+    [
+      'nodal',
+      'nodal',
+      'frame',
+      'frame',
+      'frame',
+      'frame',
+      'surface',
+      'surface',
+      'surface',
+      'surface',
+      'solid',
+      'solid',
+    ],
   )
   assert.deepEqual(
     commands.map((command) => command.title()),
-    ['节点荷载', '强制节点位移', '框架荷载', '温度荷载', '应变荷载', '跨内集中力', '面荷载', '实体面压力'],
+    [
+      '节点荷载',
+      '强制节点位移',
+      '框架荷载',
+      '框架温度荷载',
+      '框架应变荷载',
+      '跨内集中力',
+      '面荷载',
+      '面导荷载',
+      '面温度荷载',
+      '面应变荷载',
+      '实体面压力',
+      '体块温度',
+    ],
   )
-  assert.deepEqual(commands.map((command) => command.order), [20, 25, 30, 31, 32, 33, 40, 50])
+  assert.deepEqual(
+    commands.map((command) => command.order),
+    [20, 25, 30, 31, 32, 33, 40, 41, 42, 43, 50, 51],
+  )
   assert.deepEqual(commands.map((command) => command.size), [
     'large',
     'large',
@@ -733,17 +807,34 @@ test('八条施加命令：标题/分组/大小/类型锁定传参/选择快照�
     'small',
     'large',
     'small',
+    'small',
+    'small',
+    'small',
+    'small',
   ])
-  assert.equal(new Set(commands.map((command) => command.icon)).size, 8, '八个图标应能区分')
+  assert.equal(new Set(commands.map((command) => command.icon)).size, 12, '十二个图标应能区分')
   for (const command of commands) {
     assert.equal(command.tab, 'load')
     command.run()
   }
 
-  assert.equal(opened.length, 8)
+  assert.equal(opened.length, 12)
   assert.deepEqual(
     opened.map((options) => options.initialType),
-    ['nodal', 'displacement', 'line', 'temperature', 'strain', 'span-point', 'surface', 'face-pressure'],
+    [
+      'nodal',
+      'displacement',
+      'line',
+      'temperature',
+      'strain',
+      'span-point',
+      'surface',
+      'surface',
+      'temperature',
+      'strain',
+      'face-pressure',
+      'temperature',
+    ],
   )
   for (const options of opened) {
     assert.equal(options.lockType, true, '每个入口都必须锁定类型')
@@ -754,6 +845,62 @@ test('八条施加命令：标题/分组/大小/类型锁定传参/选择快照�
     )
     assert.equal(options.source, source)
   }
+  // 同一 kind 的不同入口必须带各自的目标范围；面导荷载再带导荷模式。
+  assert.deepEqual(
+    opened.map((options) => options.targetScope),
+    [
+      undefined,
+      undefined,
+      'frame',
+      'frame',
+      'frame',
+      'frame',
+      'surface',
+      'surface',
+      'surface',
+      'surface',
+      'solid',
+      'solid',
+    ],
+  )
+  assert.deepEqual(
+    opened.map((options) => options.surfaceTransferMode),
+    [
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'shell',
+      'frames-or-joints',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ],
+  )
+  assert.deepEqual(
+    opened.map((options) => options.dialogTitle),
+    commands.map((command) => command.title()),
+  )
+  assert.deepEqual(
+    opened.map((options) => options.dialogId),
+    [
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'struct-workbench.loads.apply.surface-transfer',
+      'struct-workbench.loads.apply.surface-temperature',
+      'struct-workbench.loads.apply.surface-strain',
+      undefined,
+      'struct-workbench.loads.apply.solid-temperature',
+    ],
+  )
   opened[0].onChanged()
   assert.equal(store.refreshes, 1)
 })
@@ -786,15 +933,131 @@ test('命令的 enabled 由当前选择决定：无选择 / 不兼容 → 禁用
     false,
     '选中面时框架荷载禁用',
   )
-  // P16/P19：温度接受面构件（壳 / 板 / 膜）；应变也接受壳 / 膜面（面内三分量，
-  // 内核 setElementInitialStrain2D），纯弯板与只导荷面仍不算目标。
-  const temperature = surface.find((command) => command.id === 'struct.load.apply.temperature')
-  assert.equal(temperature.enabled(), true, '选中面时温度荷载可用')
-  const strain = surface.find((command) => command.id === 'struct.load.apply.strain')
-  assert.equal(strain.enabled(), true, '选中壳 / 膜面时应变荷载可用')
+  // 目标范围拆分后：框架温度 / 框架应变对选中面禁用；面温度 / 面应变 /
+  // 面导荷载对选中面启用。
+  assert.equal(
+    surface.find((command) => command.id === 'struct.load.apply.temperature').enabled(),
+    false,
+    '选中面时框架温度荷载禁用',
+  )
+  assert.equal(
+    surface.find((command) => command.id === 'struct.load.apply.strain').enabled(),
+    false,
+    '选中面时框架应变荷载禁用',
+  )
+  assert.equal(
+    surface.find((command) => command.id === 'struct.load.apply.surface.temperature').enabled(),
+    true,
+    '选中壳 / 板 / 膜面时面温度荷载可用',
+  )
+  assert.equal(
+    surface.find((command) => command.id === 'struct.load.apply.surface.strain').enabled(),
+    true,
+    '选中壳 / 膜面时面应变荷载可用',
+  )
+  assert.equal(
+    surface.find((command) => command.id === 'struct.load.apply.surface-transfer').enabled(),
+    true,
+    '选中面时面导荷载可用',
+  )
+
+  // 选中框架：框架温度 / 框架应变可用；面入口与体块温度不可用。
+  const frameDocument = sampleDocument()
+  const frame = createApplyLoadCommands({
+    api,
+    source: { ...applySource(), document: () => frameDocument },
+    store: createStore({ document: frameDocument, selectionSet: { members: [1], nodes: [] } }),
+    openLoad() {},
+  })
+  assert.equal(
+    frame.find((command) => command.id === 'struct.load.apply.temperature').enabled(),
+    true,
+    '选中框架时框架温度荷载可用',
+  )
+  assert.equal(
+    frame.find((command) => command.id === 'struct.load.apply.strain').enabled(),
+    true,
+    '选中框架时框架应变荷载可用',
+  )
+  assert.equal(
+    frame.find((command) => command.id === 'struct.load.apply.surface.temperature').enabled(),
+    false,
+    '选中框架时面温度荷载禁用',
+  )
+  assert.equal(
+    frame.find((command) => command.id === 'struct.load.apply.surface.strain').enabled(),
+    false,
+    '选中框架时面应变荷载禁用',
+  )
+  assert.equal(
+    frame.find((command) => command.id === 'struct.load.apply.surface-transfer').enabled(),
+    false,
+    '选中框架时面导荷载禁用',
+  )
+  assert.equal(
+    frame.find((command) => command.id === 'struct.load.apply.solid.temperature').enabled(),
+    false,
+    '选中框架时体块温度禁用',
+  )
+
+  // 选中体块：体块温度与实体面压力可用，框架 / 面温度不可用。
+  const solidDocument = documentFor('face-pressure')
+  const solid = createApplyLoadCommands({
+    api,
+    source: { ...applySource(), document: () => solidDocument },
+    store: createStore({ document: solidDocument, selectionSet: { members: [10], nodes: [] } }),
+    openLoad() {},
+  })
+  assert.equal(
+    solid.find((command) => command.id === 'struct.load.apply.solid.temperature').enabled(),
+    true,
+    '选中体块时体块温度可用',
+  )
+  assert.equal(
+    solid.find((command) => command.id === 'struct.load.apply.face-pressure').enabled(),
+    true,
+    '选中体块时实体面压力可用',
+  )
+  assert.equal(
+    solid.find((command) => command.id === 'struct.load.apply.temperature').enabled(),
+    false,
+    '选中体块时框架温度禁用',
+  )
+  assert.equal(
+    solid.find((command) => command.id === 'struct.load.apply.surface.temperature').enabled(),
+    false,
+    '选中体块时面温度禁用',
+  )
 })
 
-test('锁定态：八条施加命令都零请求、不打开对话框、给可读提示', () => {
+test('只导荷面：面荷载置灰并指向面导荷载，面导荷载仍可用', () => {
+  const { api } = createApi()
+  const base = documentFor('surface')
+  const document_ = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 9 ? { ...member, surface: { ...member.surface, behavior: 'none' } } : member,
+    ),
+  }
+  const commands = createApplyLoadCommands({
+    api,
+    source: { ...applySource(), document: () => document_ },
+    store: createStore({ document: document_, selectionSet: { members: [9], nodes: [] } }),
+    openLoad() {},
+  })
+  const byId = new Map(commands.map((command) => [command.id, command]))
+  const surface = byId.get('struct.load.apply.surface')
+  assert.equal(surface.enabled(), false, '只导荷面没有壳单元，面荷载禁用')
+  assert.match(surface.disabledReason(), /面导荷载|只导荷面/)
+  assert.equal(byId.get('struct.load.apply.surface-transfer').enabled(), true)
+  assert.equal(
+    byId.get('struct.load.apply.surface.temperature').enabled(),
+    false,
+    '只导荷面不派生单元，面温度也禁用',
+  )
+})
+
+test('锁定态：十二条施加命令都零请求、不打开对话框、给可读提示', () => {
   const { api, notifications } = createApi()
   const store = createStore({ selectionSet: { members: [1], nodes: [] } })
   store.state.locked = true
@@ -809,7 +1072,7 @@ test('锁定态：八条施加命令都零请求、不打开对话框、给可�
   })
   for (const command of commands) command.run()
   assert.equal(opens, 0, '模型锁定时一条对话框都不开')
-  assert.equal(notifications.length, 8)
+  assert.equal(notifications.length, 12)
   for (const notification of notifications) {
     assert.equal(notification.kind, 'info')
     assert.match(notification.message, /模型已锁定/)
@@ -817,7 +1080,7 @@ test('锁定态：八条施加命令都零请求、不打开对话框、给可�
   }
 })
 
-test('缺荷载接口：六条命令都禁用并说明缺什么', () => {
+test('缺荷载接口：十二条命令都禁用并说明缺什么', () => {
   const { api } = createApi()
   const commands = createApplyLoadCommands({
     api,

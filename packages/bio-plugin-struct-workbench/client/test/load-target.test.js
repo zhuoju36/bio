@@ -20,6 +20,7 @@ import {
   endpointAnchorsAt,
   loadTypeLabel,
   memberAcceptsLoad,
+  memberAcceptsScopedLoad,
   noCompatibleSelectionText,
   resolveLoadTarget,
   resolveNodeTarget,
@@ -170,6 +171,118 @@ test('温度目标：只导荷面不可施加，三角壳可施加（线性 shel
   // 四角壳仍是温度目标（正常入口不能被上面两条过滤器误伤）。
   const square = documentWithMembers([SURFACE])
   assert.deepEqual(compatibleMembers(square, 'temperature').map((member) => member.id), [9])
+})
+
+test('目标范围：框架 / 面 / 体块入口只收对应构件，面导荷入口接受只导荷面', () => {
+  const document = {
+    members: [
+      { id: 1, kind: 'frame', name: 'F1' },
+      { id: 2, kind: 'surface', name: 'S1' },
+      { id: 3, kind: 'surface', name: 'S2', surface: { behavior: 'none' } },
+      { id: 4, kind: 'solid', name: 'T1' },
+      { id: 5, kind: 'surface', name: 'S3', surface: { behavior: 'plate' } },
+    ],
+    joints: [],
+  }
+  const selectionSet = { members: [1, 2, 3, 4, 5], nodes: [] }
+
+  const frameTemperature = resolveSelectionTargets(document, selectionSet, 'temperature', {
+    targetScope: 'frame',
+  })
+  assert.deepEqual(frameTemperature.targets.memberIds, [1])
+  assert.deepEqual(frameTemperature.targets.surfaceIds, [])
+  assert.equal(frameTemperature.compatible, 1)
+  assert.equal(frameTemperature.skipped, 4)
+
+  const surfaceTemperature = resolveSelectionTargets(document, selectionSet, 'temperature', {
+    targetScope: 'surface',
+  })
+  assert.deepEqual(surfaceTemperature.targets.surfaceIds, [2, 5])
+  assert.deepEqual(surfaceTemperature.targets.memberIds, [])
+  assert.equal(surfaceTemperature.compatible, 2)
+  assert.equal(surfaceTemperature.skipped, 3)
+
+  const solidTemperature = resolveSelectionTargets(document, selectionSet, 'temperature', {
+    targetScope: 'solid',
+  })
+  assert.deepEqual(solidTemperature.targets.memberIds, [4])
+  assert.deepEqual(solidTemperature.targets.surfaceIds, [])
+  assert.equal(solidTemperature.compatible, 1)
+
+  const frameStrain = resolveSelectionTargets(document, selectionSet, 'strain', {
+    targetScope: 'frame',
+  })
+  assert.deepEqual(frameStrain.targets.memberIds, [1])
+  assert.equal(frameStrain.compatible, 1)
+
+  const surfaceStrain = resolveSelectionTargets(document, selectionSet, 'strain', {
+    targetScope: 'surface',
+  })
+  assert.deepEqual(surfaceStrain.targets.surfaceIds, [2])
+  assert.equal(surfaceStrain.compatible, 1, '纯弯板与只导荷面不接受面应变')
+
+  const shellSurface = resolveSelectionTargets(document, selectionSet, 'surface', {
+    targetScope: 'surface',
+    surfaceTransferMode: 'shell',
+  })
+  assert.deepEqual(shellSurface.targets.surfaceIds, [2, 5])
+  assert.equal(shellSurface.compatible, 2, '只导荷面没有壳单元，面荷载排除它')
+
+  const transferSurface = resolveSelectionTargets(document, selectionSet, 'surface', {
+    targetScope: 'surface',
+    surfaceTransferMode: 'frames-or-joints',
+  })
+  assert.deepEqual(transferSurface.targets.surfaceIds, [2, 3, 5])
+  assert.equal(transferSurface.compatible, 3, '面导荷载接受只导荷面')
+
+  // 旧调用不带 options 时行为不变：温度仍同时接受框架与面（不含只导荷面）。
+  const legacyTemperature = resolveSelectionTargets(document, selectionSet, 'temperature')
+  assert.deepEqual(legacyTemperature.targets.memberIds, [1, 4])
+  assert.deepEqual(legacyTemperature.targets.surfaceIds, [2, 5])
+  assert.equal(legacyTemperature.compatible, 4)
+
+  // 直接判定也遵循同样的目标范围。
+  assert.equal(
+    memberAcceptsScopedLoad(document.members[1], 'temperature', { targetScope: 'frame' }),
+    false,
+  )
+  assert.equal(
+    memberAcceptsScopedLoad(document.members[1], 'surface', {
+      targetScope: 'surface',
+      surfaceTransferMode: 'shell',
+    }),
+    true,
+  )
+  assert.equal(
+    memberAcceptsScopedLoad(document.members[2], 'surface', {
+      targetScope: 'surface',
+      surfaceTransferMode: 'shell',
+    }),
+    false,
+    '只导荷面没有壳单元',
+  )
+  assert.equal(
+    memberAcceptsScopedLoad(document.members[2], 'surface', {
+      targetScope: 'surface',
+      surfaceTransferMode: 'frames-or-joints',
+    }),
+    true,
+  )
+})
+
+test('目标范围的无兼容文案：按入口给可操作提示', () => {
+  assert.match(noCompatibleSelectionText('surface', { surfaceTransferMode: 'shell' }), /只导荷面/)
+  assert.match(
+    noCompatibleSelectionText('surface', { surfaceTransferMode: 'frames-or-joints' }),
+    /面构件/,
+  )
+  assert.match(noCompatibleSelectionText('temperature', { targetScope: 'frame' }), /框架温度/)
+  assert.match(noCompatibleSelectionText('temperature', { targetScope: 'surface' }), /面温度/)
+  assert.match(noCompatibleSelectionText('temperature', { targetScope: 'solid' }), /体块温度/)
+  assert.match(noCompatibleSelectionText('strain', { targetScope: 'frame' }), /框架应变/)
+  assert.match(noCompatibleSelectionText('strain', { targetScope: 'surface' }), /面应变/)
+  // 不带 options 的旧文案保持原样，避免破坏既有调用方。
+  assert.match(noCompatibleSelectionText('temperature'), /框架 \/ 面构件/)
 })
 
 test('选中节点 + 强制位移：目标是 joint id；面角点 / 构件选择如实拒绝', () => {
@@ -324,6 +437,23 @@ test('countCompatibleSelection：与 resolveSelectionTargets 的 compatible 完�
       countCompatibleSelection(document, selectionSet, type),
       resolved.compatible,
       `${type} 的兼容目标数必须与完整解析一致`,
+    )
+  }
+  const scopedCases = [
+    ['temperature', { targetScope: 'frame' }],
+    ['temperature', { targetScope: 'surface' }],
+    ['temperature', { targetScope: 'solid' }],
+    ['strain', { targetScope: 'frame' }],
+    ['strain', { targetScope: 'surface' }],
+    ['surface', { targetScope: 'surface', surfaceTransferMode: 'shell' }],
+    ['surface', { targetScope: 'surface', surfaceTransferMode: 'frames-or-joints' }],
+  ]
+  for (const [type, options] of scopedCases) {
+    const resolved = resolveSelectionTargets(document, selectionSet, type, options)
+    assert.equal(
+      countCompatibleSelection(document, selectionSet, type, options),
+      resolved.compatible,
+      `${type} ${JSON.stringify(options)} 的兼容目标数必须与完整解析一致`,
     )
   }
   // 畸形输入不抛：与完整解析返回 0 一致。

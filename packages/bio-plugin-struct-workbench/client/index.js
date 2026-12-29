@@ -547,33 +547,33 @@ const loadApplyIcon = (body) =>
   `${body}</svg>`
 
 /**
- * 六条独立施加入口：类型写死在命令上，打开对话框时锁定，不给用户换错的机会。
+ * 十二条独立施加入口：类型 / 目标范围写死在命令上，打开对话框时锁定，不给用户换错的机会。
  *
- * ## 三个组（荷载页）
+ * ## 四个施加组（荷载页）
  *
  * | group | 组名 | 按钮 |
  * |---|---|---|
  * | `nodal` | 节点荷载 | 节点荷载（大）、强制节点位移（大） |
- * | `frame` | 框架荷载 | 框架荷载（大）、温度荷载（小）、应变荷载（小） |
- * | `surface` | 面荷载 | 面荷载（大） |
+ * | `frame` | 框架荷载 | 框架荷载（大）、框架温度荷载（小）、框架应变荷载（小）、跨内集中力（小） |
+ * | `surface` | 面荷载 | 面荷载（大）、面导荷载（小）、面温度荷载（小）、面应变荷载（小） |
+ * | `solid` | 体块荷载 | 实体面压力（小）、体块温度（小） |
  *
  * 强制节点位移与节点荷载**同组**（都是结点自由度上的作用），但它是**独立的
  * 大按钮**：类型由命令锁定为 `displacement`，不会与结点集中力在对话框里互换。
  * 二者物理量不同（m / rad vs N / N·m），共用一个命令会让用户把位移当力填。
  *
- * 框架组里温度 / 应变用**小按钮**：它们与框架荷载共用同一个目标构件，
- * 但物理量不同（K / 无量纲）。大按钮强调"主荷载"，小按钮仍各自独立、可点、
- * 不藏在"框架荷载"的下拉里——类型由命令锁定，避免用户在对话框里换错。
- *
- * 温度按钮**也接受面构件**（P16）：选中壳 / 板 / 膜时它同样可用，目标解析把
- * 面放进 `surfaceIds`。命令仍归在框架组只是因为组标签描述的是"主荷载"位置；
- * 应变按钮**也接受壳 / 膜面**（P19，面内三分量 eps，内核
- * `setElementInitialStrain2D`）；纯弯板与只导荷面仍置灰并给出原因
- * （见 `noCompatibleSelectionText` 的 strain 文案），不做"点了就报错"的假入口。
+ * 文档层的 `temperature` / `strain` 同时支持框架、面和体块；Ribbon 现在按
+ * 目标对象拆成独立入口，并用 `targetScope` 把选择限定在对应构件上：
+ * 框架温度/应变只接受框架，面温度/应变只接受面，体块温度只接受体块。
+ * 面应变仍只接受壳 / 膜面（纯弯板与只导荷面置灰并给出原因）；面荷载入口
+ * 固定导到壳，只导荷面改用「面导荷载」。面导荷载是一条 `surface` 荷载，
+ * 在对话框里选择到框架或到节点；底层文档 kind / transfer 字段不变。
  *
  * 分组顺序由**组内最小 order** 决定（ribbon 的 `orderedGroups`）：节点 20 <
  * 框架 30 < 面 40，因此 order 不能三组都写 20——那样会退化成按组 id 字母序。
- * 组内按钮再按自己的 order 连排（节点 20 / 强制位移 25 / 框架 30 / 温度 31 / 应变 32）。
+ * 组内按钮再按自己的 order 连排（节点 20 / 强制位移 25 / 框架 30 / 框架温度 31 /
+ * 框架应变 32 / 跨内集中力 33 / 面荷载 40 / 面导荷载 41 / 面温度 42 / 面应变 43 /
+ * 面压力 50 / 体块温度 51）。
  *
  * 删除荷载（`load-commands.js` 的 `struct.load.remove`）放在独立的「卸载」组：
  * 它作用于**任意类型**的已选荷载，归进三组任何一组都会暗示"只删这一种"。
@@ -609,6 +609,7 @@ export const APPLY_LOAD_ENTRIES = [
     type: 'line',
     group: 'frame',
     groupLabelKey: 'workbench.group.frame',
+    targetScope: 'frame',
     id: 'struct.load.apply.frame',
     titleKey: 'workbench.load.apply.frame',
     order: 30,
@@ -622,8 +623,9 @@ export const APPLY_LOAD_ENTRIES = [
     type: 'temperature',
     group: 'frame',
     groupLabelKey: 'workbench.group.frame',
+    targetScope: 'frame',
     id: 'struct.load.apply.temperature',
-    titleKey: 'workbench.load.apply.temperature',
+    titleKey: 'workbench.load.apply.frameTemperature',
     order: 31,
     size: 'small',
     // 温度：杆件 + 上下两条不同温度的波纹线（与框架均布箭头明显不同）。
@@ -636,8 +638,9 @@ export const APPLY_LOAD_ENTRIES = [
     type: 'strain',
     group: 'frame',
     groupLabelKey: 'workbench.group.frame',
+    targetScope: 'frame',
     id: 'struct.load.apply.strain',
-    titleKey: 'workbench.load.apply.strain',
+    titleKey: 'workbench.load.apply.frameStrain',
     order: 32,
     size: 'small',
     // 应变：杆件两端箭头朝内（预压）/ 中间标注 ε，与温度区分。
@@ -652,6 +655,7 @@ export const APPLY_LOAD_ENTRIES = [
     type: SPAN_POINT_TYPE,
     group: 'frame',
     groupLabelKey: 'workbench.group.frame',
+    targetScope: 'frame',
     id: 'struct.load.apply.span-point',
     titleKey: 'workbench.load.apply.span-point',
     order: 33,
@@ -666,12 +670,60 @@ export const APPLY_LOAD_ENTRIES = [
     type: 'surface',
     group: 'surface',
     groupLabelKey: 'workbench.group.surface',
+    targetScope: 'surface',
+    surfaceTransferMode: 'shell',
     id: 'struct.load.apply.surface',
     titleKey: 'workbench.load.apply.surface',
     order: 40,
     size: 'large',
     icon: loadApplyIcon(
       '<path d="M3 4h18v16H3z"/><path d="M8 8v8M12 8v8M16 8v8"/>',
+    ),
+  },
+  {
+    // 面导荷载：到框架 / 到节点在对话框里选择；不再把面自身单元和导荷
+    // 混在同一入口。仍是一条 surface 荷载，只是 transfer 目标固定在后两者。
+    type: 'surface',
+    group: 'surface',
+    groupLabelKey: 'workbench.group.surface',
+    targetScope: 'surface',
+    surfaceTransferMode: 'frames-or-joints',
+    id: 'struct.load.apply.surface-transfer',
+    dialogId: 'struct-workbench.loads.apply.surface-transfer',
+    titleKey: 'workbench.load.apply.surfaceTransfer',
+    order: 41,
+    size: 'small',
+    icon: loadApplyIcon(
+      '<path d="M3 4h10v16H3z"/><path d="M13 12h7M17 9l3 3-3 3"/>',
+    ),
+  },
+  {
+    type: 'temperature',
+    group: 'surface',
+    groupLabelKey: 'workbench.group.surface',
+    targetScope: 'surface',
+    id: 'struct.load.apply.surface.temperature',
+    dialogId: 'struct-workbench.loads.apply.surface-temperature',
+    titleKey: 'workbench.load.apply.surfaceTemperature',
+    order: 42,
+    size: 'small',
+    icon: loadApplyIcon(
+      '<path d="M3 4h18v16H3z"/><path d="M7 16c2-3 4-3 6 0s4 3 6 0"/>' +
+        '<path d="M12 6v6M10 8h4"/>',
+    ),
+  },
+  {
+    type: 'strain',
+    group: 'surface',
+    groupLabelKey: 'workbench.group.surface',
+    targetScope: 'surface',
+    id: 'struct.load.apply.surface.strain',
+    dialogId: 'struct-workbench.loads.apply.surface-strain',
+    titleKey: 'workbench.load.apply.surfaceStrain',
+    order: 43,
+    size: 'small',
+    icon: loadApplyIcon(
+      '<path d="M3 4h18v16H3z"/><path d="M7 12h10M9 9l-3 3 3 3M15 9l3 3-3 3"/>',
     ),
   },
   {
@@ -683,6 +735,7 @@ export const APPLY_LOAD_ENTRIES = [
     // 面（壳）荷载。放进独立「体块荷载」组，避免用户误以为可施加到板上。
     group: 'solid',
     groupLabelKey: 'workbench.group.solid',
+    targetScope: 'solid',
     id: 'struct.load.apply.face-pressure',
     titleKey: 'workbench.load.apply.face-pressure',
     order: 50,
@@ -692,10 +745,27 @@ export const APPLY_LOAD_ENTRIES = [
         '<path d="M2 12h2M20 12h2" stroke-dasharray="1 2"/>',
     ),
   },
+  {
+    // 温度原先由框架组承担框架 / 面 / 体块三种目标；现在按目标拆开后，
+    // 体块的均匀温度也需要独立入口，否则会丢掉既有能力。
+    type: 'temperature',
+    group: 'solid',
+    groupLabelKey: 'workbench.group.solid',
+    targetScope: 'solid',
+    id: 'struct.load.apply.solid.temperature',
+    dialogId: 'struct-workbench.loads.apply.solid-temperature',
+    titleKey: 'workbench.load.apply.solidTemperature',
+    order: 51,
+    size: 'small',
+    icon: loadApplyIcon(
+      '<path d="M4 7l8-4 8 4-8 4-8-4z"/><path d="M4 7v9l8 4 8-4V7"/>' +
+        '<path d="M11 15v3M9 16h4"/>',
+    ),
+  },
 ]
 
 /**
- * 造六条「施加荷载」命令（节点 / 强制位移 / 框架 / 温度 / 应变 / 面）。
+ * 按 APPLY_LOAD_ENTRIES 生成「施加荷载」命令（节点 / 框架 / 面 / 体块）。
  *
  * 拆成导出工厂是为了能在客户端测试里**直接验证 run() 的契约**：
  * 打开对话框时传了哪个 `initialType` / `lockType`、目标是否来自 store 选中、
@@ -731,7 +801,7 @@ export function createApplyLoadCommands({
    * 每次调用现算：选择是界面状态、文档会被 AI / 其它面板改，把结果缓存在命令
    * 对象上迟早过期。对畸形选择 / 无文档返回 0（按钮灰着比点开一个空窗口好）。
    */
-  const compatibleCount = (type) => {
+  const compatibleCount = (type, options) => {
     const state = stateStore?.state
     let document_
     try {
@@ -743,9 +813,9 @@ export function createApplyLoadCommands({
     const selectionSet = state?.selectionSet ?? { members: [], nodes: [] }
     // 命令 enabled 只需要兼容目标数：走不生成 skippedReasons 文案的轻量路径
     // （与 resolveSelectionTargets 的 compatible 同语义，见其文档注释）。
-    return countCompatibleSelection(document_, selectionSet, type)
+    return countCompatibleSelection(document_, selectionSet, type, options)
   }
-  const selectionReason = (type) => {
+  const selectionReason = (type, options) => {
     const state = stateStore?.state
     const selectionSet = state?.selectionSet ?? { members: [], nodes: [] }
     const memberCount = Array.isArray(selectionSet.members) ? selectionSet.members.length : 0
@@ -753,61 +823,72 @@ export function createApplyLoadCommands({
     if (memberCount === 0 && nodeCount === 0) {
       return t('workbench.loads.selection.empty')
     }
-    return noCompatibleSelectionText(type)
+    return noCompatibleSelectionText(type, options)
   }
-  return APPLY_LOAD_ENTRIES.map((entry) => ({
-    id: entry.id,
-    title: () => t(entry.titleKey),
-    tab: 'load',
-    group: entry.group,
-    groupLabel: () => t(entry.groupLabelKey),
-    order: entry.order,
-    size: entry.size,
-    icon: entry.icon,
-    enabled: () => canApply && compatibleCount(entry.type) > 0,
-    disabledReason: () =>
-      canApply ? selectionReason(entry.type) : missingReason,
-    run() {
-      if (
-        !guardModelEdit(
-          stateStore?.state,
-          'dialog-save',
-          (message, kind) => api.notify?.(message, kind),
-        )
-      ) {
-        return
-      }
-      try {
-        openLoad(api, {
-          source,
-          initialType: entry.type,
-          lockType: true,
-          // 打开这一刻的**选择快照**：之后视口再点选不影响本次（P6.5 §1）。
-          selectionSet: {
-            members: [...(stateStore?.state?.selectionSet?.members ?? [])],
-            nodes: [...(stateStore?.state?.selectionSet?.nodes ?? [])],
-          },
-          // 旧字段保留给只认单对象的调用方（例如宿主降级版本）。
-          target: stateStore?.state?.selection ?? undefined,
-          onChanged: () => stateStore?.refresh?.(),
-        })
-      } catch (error) {
-        api.notify?.(
-          `${t(entry.titleKey)}窗口打不开：${error instanceof Error ? error.message : String(error)}`,
-          'error',
-        )
-      }
-    },
-  }))
+  return APPLY_LOAD_ENTRIES.map((entry) => {
+    const options = {
+      ...(entry.targetScope === undefined ? {} : { targetScope: entry.targetScope }),
+      ...(entry.surfaceTransferMode === undefined
+        ? {}
+        : { surfaceTransferMode: entry.surfaceTransferMode }),
+    }
+    return {
+      id: entry.id,
+      title: () => t(entry.titleKey),
+      tab: 'load',
+      group: entry.group,
+      groupLabel: () => t(entry.groupLabelKey),
+      order: entry.order,
+      size: entry.size,
+      icon: entry.icon,
+      enabled: () => canApply && compatibleCount(entry.type, options) > 0,
+      disabledReason: () =>
+        canApply ? selectionReason(entry.type, options) : missingReason,
+      run() {
+        if (
+          !guardModelEdit(
+            stateStore?.state,
+            'dialog-save',
+            (message, kind) => api.notify?.(message, kind),
+          )
+        ) {
+          return
+        }
+        try {
+          openLoad(api, {
+            source,
+            initialType: entry.type,
+            lockType: true,
+            ...options,
+            ...(entry.dialogId === undefined ? {} : { dialogId: entry.dialogId }),
+            dialogTitle: t(entry.titleKey),
+            // 打开这一刻的**选择快照**：之后视口再点选不影响本次（P6.5 §1）。
+            selectionSet: {
+              members: [...(stateStore?.state?.selectionSet?.members ?? [])],
+              nodes: [...(stateStore?.state?.selectionSet?.nodes ?? [])],
+            },
+            // 旧字段保留给只认单对象的调用方（例如宿主降级版本）。
+            target: stateStore?.state?.selection ?? undefined,
+            onChanged: () => stateStore?.refresh?.(),
+          })
+        } catch (error) {
+          api.notify?.(
+            `${t(entry.titleKey)}窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    }
+  })
 }
 
 /**
- * 注册六条「施加荷载」命令（荷载页三个组：节点 / 框架 / 面）。
+ * 注册「施加荷载」命令（荷载页的节点 / 框架 / 面 / 体块组）。
  *
  * 骨架占位 `struct.load.apply` 已从 `ribbon-skeleton.js` 删除；若合并到仍有
  * 占位的主分支，`registerRibbonCommands` 会显式报告重复 id，其余命令照常装配。
  *
- * 数据源没有 `saveLoad` / `savePattern` 时六条都禁用并给可操作原因：点开一个
+ * 数据源没有 `saveLoad` / `savePattern` 时这些入口都禁用并给可操作原因：点开一个
  * 永远保存失败的窗口，比按钮灰着更糟。
  */
 function registerApplyLoadCommands(api, source, disposers) {

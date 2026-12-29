@@ -4,8 +4,8 @@
  * 锁的是用户能看见的决策点（不是内部实现）：
  *
  *  - 类型切换只显示该类型真实的字段（框架荷载给分量/坐标系、节点荷载给位置）；
- *  - 三条独立入口（节点荷载 / 框架荷载 / 面荷载）锁定类型：标题对应、没有
- *    可切换的单选按钮、对话框 id 按类型区分；
+ *  - 独立入口（节点 / 框架 / 面 / 体块，温度与应变按目标拆分）锁定类型与目标范围：
+ *    标题对应、没有可切换的单选按钮、对话框 id 按入口区分；
  *  - 目标从选中对象预填：选中框架→框架荷载；选中面→面荷载；选中节点/支座端点
  *    →节点荷载的 member+end（共结点按 member id 最小规范化并提示）；
  *  - 孤立节点 / 中间控制点如实提示"不能施加"，不伪造目标；
@@ -827,7 +827,7 @@ test('施加荷载：没有对话框能力时显式报错，不静默失败', ()
   )
 })
 
-/* ─────────────── 三条独立入口：类型锁定 + 目标预填 ─────────────── */
+/* ─────────────── 独立入口：类型锁定 + 目标预填 ─────────────── */
 
 test('节点荷载入口：标题/对话框 id/只读类型行都对，类型单选不再出现', () => {
   const doc = createStubDocument()
@@ -1036,7 +1036,7 @@ test('面荷载入口：文档没有可施加的面 → 摘要说明原因、提
   assert.equal(byClass(record.footer, 'load-apply').disabled, true)
 })
 
-test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状正确的荷载', async () => {
+test('基础施加入口端到端：节点 / 框架 / 面各提交一条形状正确的荷载', async () => {
   const doc = createStubDocument()
   const source = createSource(sampleDocument())
   const { api, host } = makeApi(doc, source)
@@ -2035,4 +2035,198 @@ test('面荷载编辑器：编辑旧文档无 transfer 的荷载显示派生默�
       q: -20_000,
     },
   })
+})
+
+test('面荷载入口：固定到壳，不显示导荷目标选择；只导荷面提示改用面导荷载', async () => {
+  const doc = createStubDocument()
+  const source = createSource(documentWithSurface())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'surface',
+    lockType: true,
+    targetScope: 'surface',
+    surfaceTransferMode: 'shell',
+    selectionSet: { members: [9], nodes: [] },
+  })
+  let record = host.last()
+  assert.equal(record.options.title, '面荷载')
+  assert.equal(byClass(record.root, 'load-transfer-target-row').hidden, true)
+  assert.equal(byClass(record.root, 'load-transfer-distribution-row').hidden, true)
+  assert.equal(byClass(record.root, 'load-ignored-block').hidden, true)
+
+  byClass(record.root, 'load-value').value = '2'
+  byClass(record.root, 'load-value').dispatch('input')
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'surface',
+    direction: 'gravity',
+    q: 2_000,
+    transfer: { target: 'shell' },
+  })
+  assert.deepEqual(source.calls.applyLoad[0].targets, {
+    memberIds: [],
+    surfaceIds: [9],
+    jointIds: [],
+  })
+
+  // 只导荷面没有壳单元：面荷载入口不应给出假目标，提示改走面导荷载。
+  const onlySource = createSource(documentWithLoadOnlySurface())
+  const only = makeApi(doc, onlySource)
+  openLoadEditorDialog(only.api, {
+    source: onlySource,
+    initialType: 'surface',
+    lockType: true,
+    targetScope: 'surface',
+    surfaceTransferMode: 'shell',
+    selectionSet: { members: [9], nodes: [] },
+  })
+  record = only.host.last()
+  assert.match(byClass(record.root, 'load-selection-summary').textContent, /面导荷载|只导荷面/)
+  assert.equal(byClass(record.footer, 'load-apply').disabled, true)
+})
+
+test('面导荷载入口：只在到框架 / 到节点中选；到节点隐藏分布方式', async () => {
+  const doc = createStubDocument()
+  const source = createSource(documentWithSurface())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'surface',
+    lockType: true,
+    targetScope: 'surface',
+    surfaceTransferMode: 'frames-or-joints',
+    dialogId: 'struct-workbench.loads.apply.surface-transfer',
+    dialogTitle: '面导荷载',
+    selectionSet: { members: [9], nodes: [] },
+  })
+  const record = host.last()
+  assert.equal(record.options.title, '面导荷载')
+  assert.equal(record.options.id, 'struct-workbench.loads.apply.surface-transfer')
+  assert.equal(byClass(record.root, 'load-ignored-block').hidden, true)
+
+  const target = byClass(record.root, 'load-transfer-target')
+  assert.equal(byClass(record.root, 'load-transfer-target-row').hidden, false)
+  assert.deepEqual(
+    target.children.map((option) => option.value),
+    ['frames', 'joints'],
+    '新建面导荷载不再提供到壳选项',
+  )
+  assert.equal(target.value, 'frames')
+  assert.equal(byClass(record.root, 'load-transfer-distribution-row').hidden, false)
+
+  byClass(record.root, 'load-value').value = '2'
+  byClass(record.root, 'load-value').dispatch('input')
+  target.value = 'joints'
+  target.dispatch('change')
+  assert.equal(byClass(record.root, 'load-transfer-distribution-row').hidden, true)
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'surface',
+    direction: 'gravity',
+    q: 2_000,
+    transfer: { target: 'joints' },
+  })
+})
+
+test('独立框架 / 面温度与应变对话框：标题与 id 区分入口', () => {
+  const scenarios = [
+    {
+      type: 'temperature',
+      targetScope: 'frame',
+      title: '框架温度荷载',
+      id: LOAD_DIALOG_IDS.applyTemperature,
+    },
+    {
+      type: 'strain',
+      targetScope: 'frame',
+      title: '框架应变荷载',
+      id: LOAD_DIALOG_IDS.applyStrain,
+    },
+    {
+      type: 'temperature',
+      targetScope: 'surface',
+      title: '面温度荷载',
+      id: 'struct-workbench.loads.apply.surface-temperature',
+    },
+    {
+      type: 'strain',
+      targetScope: 'surface',
+      title: '面应变荷载',
+      id: 'struct-workbench.loads.apply.surface-strain',
+    },
+  ]
+  for (const scenario of scenarios) {
+    const doc = createStubDocument()
+    const source = createSource(documentWithSurface())
+    const { api, host } = makeApi(doc, source)
+    openLoadEditorDialog(api, {
+      source,
+      initialType: scenario.type,
+      lockType: true,
+      targetScope: scenario.targetScope,
+      dialogId: scenario.id,
+      dialogTitle: scenario.title,
+      selectionSet: { members: [], nodes: [] },
+    })
+    const record = host.last()
+    assert.equal(record.options.title, scenario.title)
+    assert.equal(record.options.id, scenario.id)
+    assert.equal(findByClass(record.root, 'load-type-input').length, 0)
+  }
+})
+
+test('面温度入口：框架与面混选时只把面交给对话框，不提示跳过框架', async () => {
+  const doc = createStubDocument()
+  const source = createSource(documentWithSurface())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'temperature',
+    lockType: true,
+    targetScope: 'surface',
+    dialogId: 'struct-workbench.loads.apply.surface-temperature',
+    dialogTitle: '面温度荷载',
+    selectionSet: { members: [1, 9], nodes: [] },
+  })
+  const record = host.last()
+  const summary = byClass(record.root, 'load-selection-summary').textContent
+  assert.match(summary, /本次将施加 1 个温度荷载/)
+  assert.doesNotMatch(summary, /跳过|不兼容/)
+
+  byClass(record.root, 'load-dt-uniform').value = '20'
+  byClass(record.root, 'load-dt-uniform').dispatch('input')
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'temperature',
+    dtUniform: 20,
+  })
+  assert.deepEqual(source.calls.applyLoad[0].targets, {
+    memberIds: [],
+    surfaceIds: [9],
+    jointIds: [],
+  })
+})
+
+test('体块温度入口：标题区分、梯度隐藏并说明只支持均匀升温', () => {
+  const doc = createStubDocument()
+  const source = createSource(documentWithSolid())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'temperature',
+    lockType: true,
+    targetScope: 'solid',
+    dialogId: 'struct-workbench.loads.apply.solid-temperature',
+    dialogTitle: '体块温度',
+    selectionSet: { members: [3], nodes: [] },
+  })
+  const record = host.last()
+  assert.equal(record.options.title, '体块温度')
+  assert.equal(record.options.id, 'struct-workbench.loads.apply.solid-temperature')
+  assert.equal(byClass(record.root, 'load-dt-gradient-row').hidden, true)
+  assert.match(byClass(record.root, 'load-temperature-note').textContent, /均匀升温/)
 })
