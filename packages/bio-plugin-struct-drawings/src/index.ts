@@ -5,7 +5,7 @@
  * 图纸生成、投影、SVG/DXF 序列化、对话框与浏览器下载全部在 `client/` 下
  * （纯 JS，浏览器与 Node 单测同一份实现）。服务端不注册服务、不开 HTTP
  * 路由、不写项目文档：绘图对话框只读取宿主已有的
- * `GET /api/struct/document.json`，在浏览器里生成 A3 图纸并下载。
+ * `GET /api/struct/document.json`，在浏览器里按所选规格/方向生成图纸并下载。
  *
  * 这里只导出稳定契约常量与一个最小的合法 cordis 组件（`apply` 为空）。
  * profile 清单的 `entry` 是**服务端**装载入口，loader 会 `import()` 它并

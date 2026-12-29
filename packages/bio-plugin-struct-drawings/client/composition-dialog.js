@@ -1,7 +1,7 @@
 /**
  * 「结构体系构成图」/「结构三视图」对话框。
  *
- * 只读当前结构项目（`GET /api/struct/document.json`），在浏览器内生成 A3 图纸，
+ * 只读当前结构项目（`GET /api/struct/document.json`），在浏览器内生成所选图纸，
  * 预览整页 SVG，并真的触发 SVG/DXF/PNG 文件下载。**不写项目文档、不保存图定义**；
  * 编组选择每次默认全部不选，只记忆非编组参数。两种图种共用同一套选择与导出
  * 流程，但各自保存设置、分别注册对话框 id。
@@ -17,6 +17,9 @@ import {
   DEFAULT_ELEVATION,
   DEFAULT_SPACING,
   EXPRESSION,
+  ORIENTATION,
+  ORIENTATION_CHOICES,
+  PAGE_SIZE_CHOICES,
   PNG_DPI_CHOICES,
   buildSystemComposition,
   formatAngle,
@@ -25,6 +28,7 @@ import {
   layerLabel,
   listExplicitGroups,
   normalizeExpression,
+  pageForPaper,
   todayDate,
 } from './composition.js'
 import { downloadBlob, sanitizeFileName } from './download.js'
@@ -377,6 +381,50 @@ export function openSystemCompositionDialog(api, options = {}) {
     dpiRow.append(button)
   }
 
+  /* ── 图纸规格 / 方向 ── */
+  const pageSizeButtons = []
+  const pageSizeRow = make('div', { class: 'bio-drawings-segmented' })
+  for (const value of PAGE_SIZE_CHOICES) {
+    const button = make('button', {
+      type: 'button',
+      text: value,
+      'data-role': 'page-size',
+      'data-value': value,
+      onclick: () => {
+        state.settings.pageSize = value
+        updatePageButtons()
+        inputChanged()
+      },
+    })
+    pageSizeButtons.push({ value, button })
+    pageSizeRow.append(button)
+  }
+  const orientationButtons = []
+  const orientationRow = make('div', { class: 'bio-drawings-segmented' })
+  for (const value of ORIENTATION_CHOICES) {
+    const label =
+      value === ORIENTATION.landscape
+        ? t('drawings.dialog.orientation.landscape')
+        : t('drawings.dialog.orientation.portrait')
+    const button = make('button', {
+      type: 'button',
+      text: label,
+      'data-role': 'orientation',
+      'data-value': value,
+      onclick: () => {
+        state.settings.orientation = value
+        updatePageButtons()
+        inputChanged()
+      },
+    })
+    orientationButtons.push({ value, button })
+    orientationRow.append(button)
+  }
+  const pageHintNode = make('div', {
+    class: 'bio-drawings-hint',
+    'data-role': 'page-hint',
+  })
+
   const groupSectionChildren = [
     make('h4', { class: 'bio-drawings-section-title', text: t('drawings.dialog.group-section') }),
     make('p', { class: 'bio-drawings-hint', text: t(mode.groupHint) }),
@@ -457,6 +505,17 @@ export function openSystemCompositionDialog(api, options = {}) {
         dpiHintNode,
       ]),
     ]),
+    make('div', { class: 'bio-drawings-row' }, [
+      make('div', { class: 'bio-drawings-field' }, [
+        make('span', { text: t('drawings.dialog.page-size') }),
+        pageSizeRow,
+      ]),
+      make('div', { class: 'bio-drawings-field' }, [
+        make('span', { text: t('drawings.dialog.orientation') }),
+        orientationRow,
+      ]),
+    ]),
+    pageHintNode,
     make('div', { class: 'bio-drawings-row' }, [
       make('div', { class: 'bio-drawings-field' }, [
         make('span', { text: t('drawings.dialog.drawn-by') }),
@@ -566,13 +625,42 @@ export function openSystemCompositionDialog(api, options = {}) {
     }
   }
 
+  function updatePageButtons() {
+    for (const { value, button } of pageSizeButtons) {
+      const active = value === state.settings.pageSize
+      button.className = active
+        ? 'bio-drawings-btn is-active'
+        : 'bio-drawings-btn'
+      button.setAttribute('aria-pressed', active ? 'true' : 'false')
+    }
+    for (const { value, button } of orientationButtons) {
+      const active = value === state.settings.orientation
+      button.className = active
+        ? 'bio-drawings-btn is-active'
+        : 'bio-drawings-btn'
+      button.setAttribute('aria-pressed', active ? 'true' : 'false')
+    }
+    const page = pageForPaper(state.settings.pageSize, state.settings.orientation)
+    const orientation =
+      page.orientation === ORIENTATION.landscape
+        ? t('drawings.dialog.orientation.landscape')
+        : t('drawings.dialog.orientation.portrait')
+    pageHintNode.textContent = t('drawings.dialog.page-hint', {
+      size: page.size,
+      orientation,
+      width: page.widthMm,
+      height: page.heightMm,
+    })
+  }
+
   function updateDpiButtons() {
     for (const { value, button } of dpiButtons) {
       const active = value === state.settings.pngDpi
       button.className = active ? 'bio-drawings-btn is-active' : 'bio-drawings-btn'
       button.setAttribute('aria-pressed', active ? 'true' : 'false')
     }
-    const { width, height, dpi } = pngPixelSize(state.settings.pngDpi)
+    const page = pageForPaper(state.settings.pageSize, state.settings.orientation)
+    const { width, height, dpi } = pngPixelSize(state.settings.pngDpi, page)
     dpiHintNode.textContent = `${dpi} dpi · ${width} × ${height} px`
   }
 
@@ -796,6 +884,8 @@ export function openSystemCompositionDialog(api, options = {}) {
         settings: normalizeThreeViewSettings({
           expression: state.settings.expression,
           pngDpi: state.settings.pngDpi,
+          pageSize: state.settings.pageSize,
+          orientation: state.settings.orientation,
           title: titleInput.value,
           drawingNo: numberInput.value,
         }),
@@ -824,6 +914,8 @@ export function openSystemCompositionDialog(api, options = {}) {
         elevation,
         spacing,
         pngDpi: state.settings.pngDpi,
+        pageSize: state.settings.pageSize,
+        orientation: state.settings.orientation,
         title: titleInput.value,
         drawingNo: numberInput.value,
       }),
@@ -842,6 +934,7 @@ export function openSystemCompositionDialog(api, options = {}) {
     if (state.built !== null) setStatus(t('drawings.dialog.status.stale'))
     updateButtons()
     updateExpressionButtons()
+    updatePageButtons()
     updateDpiButtons()
     persistSettings()
   }
@@ -884,6 +977,8 @@ export function openSystemCompositionDialog(api, options = {}) {
         document: snapshotDoc,
         groupOrder: snapshotOrder,
         expression: normalizeExpression(snapshotSettings.expression),
+        pageSize: snapshotSettings.pageSize,
+        orientation: snapshotSettings.orientation,
         title: snapshotSettings.title,
         drawingNo: snapshotSettings.drawingNo,
         date: snapshotDate,
@@ -949,6 +1044,10 @@ export function openSystemCompositionDialog(api, options = {}) {
       settingsValue.drawingNo ?? mode.defaultDrawingNo,
       settingsValue.expression === EXPRESSION.outline ? 'outline' : 'centerline',
     ]
+    const page = pageForPaper(settingsValue.pageSize, settingsValue.orientation)
+    if (page.size !== 'A3' || page.orientation !== ORIENTATION.portrait) {
+      parts.push(`${page.size}-${page.orientation}`)
+    }
     if (!isThreeView) {
       parts.push(`az${formatAngle(settingsValue.azimuth)}`, `el${formatAngle(settingsValue.elevation)}`)
     }
@@ -1018,6 +1117,10 @@ export function openSystemCompositionDialog(api, options = {}) {
     if (state.busy) return
     const dpiSnapshot = state.settings.pngDpi
     const settingsSnapshot = { ...state.settings }
+    const pageSnapshot = pageForPaper(
+      settingsSnapshot.pageSize,
+      settingsSnapshot.orientation,
+    )
     const dateSnapshot = state.date
     const targetFileName = exportFileName('png', dpiSnapshot, settingsSnapshot, dateSnapshot)
     state.busy = true
@@ -1025,7 +1128,10 @@ export function openSystemCompositionDialog(api, options = {}) {
     setStatus(t('drawings.dialog.status.exporting-png', { dpi: dpiSnapshot }))
     updateButtons()
     try {
-      const blob = await renderPng(built.svg, { dpi: dpiSnapshot })
+      const blob = await renderPng(built.svg, {
+        dpi: dpiSnapshot,
+        page: pageSnapshot,
+      })
       if (closed) return
       if (typeof BlobCtor === 'function' && blob instanceof BlobCtor) {
         await deliver(blob, targetFileName)
@@ -1068,6 +1174,7 @@ export function openSystemCompositionDialog(api, options = {}) {
     renderSummary()
     renderPlaceholder(t('drawings.dialog.loading-preview'))
     updateExpressionButtons()
+    updatePageButtons()
     updateDpiButtons()
     if (closed) return
 
@@ -1148,6 +1255,7 @@ export function openSystemCompositionDialog(api, options = {}) {
 
   // 初始外观
   updateExpressionButtons()
+  updatePageButtons()
   updateDpiButtons()
   setStatus(t('drawings.dialog.status.loading'))
   updateButtons()

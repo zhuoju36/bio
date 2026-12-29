@@ -2,12 +2,12 @@
  * 结构体系构成图 —— 纯 JS 生成核心。
  *
  * 这个模块**不碰 DOM、不碰网络、不碰宿主**：输入一份结构文档 JSON、编组选择和
- * 视角参数，输出 A3 图面的图元、SVG 字符串、DXF 字符串与统计数据。浏览器里的
+ * 视角参数，输出所选图面的图元、SVG 字符串、DXF 字符串与统计数据。浏览器里的
  * 对话框与 Node 单测共用同一份实现。
  *
  * 版面与投影沿用现有样张的口径：
  *
- *  - A3 竖版 297 × 420 mm，白底黑线；
+ *  - 默认 A3 竖版 297 × 420 mm，白底黑线；图纸规格/方向可选（A4–A0、竖版/横版）；
  *  - 正交轴测：方位角 40°、俯角 35.3°，Z 保持竖向；
  *  - 每组在原始标高投影后按选中顺序（自下而上 A/B/C…）**爆炸展开**，默认
  *    层间间距 30 m（投影单位）；视图自上而下堆叠；
@@ -21,8 +21,97 @@
  * 应用 UI 的文案在 `messages.js` 里走 i18n。
  */
 
-/** A3 竖版；单位 mm。 */
+/** A3 竖版；单位 mm。保留旧常量，默认图纸与既有调用不受影响。 */
 export const A3_PAGE = Object.freeze({ widthMm: 297, heightMm: 420 })
+
+/** 常用 ISO A 系列图纸规格（竖版尺寸，单位 mm）。 */
+export const PAPER_SIZES = Object.freeze({
+  A4: Object.freeze({ widthMm: 210, heightMm: 297 }),
+  A3: A3_PAGE,
+  A2: Object.freeze({ widthMm: 420, heightMm: 594 }),
+  A1: Object.freeze({ widthMm: 594, heightMm: 841 }),
+  A0: Object.freeze({ widthMm: 841, heightMm: 1189 }),
+})
+
+/** 图纸规格选项（从常用小图到施工图大图）。 */
+export const PAGE_SIZE_CHOICES = Object.freeze(['A4', 'A3', 'A2', 'A1', 'A0'])
+
+/** 图纸方向：`portrait` = 竖版，`landscape` = 横版。 */
+export const ORIENTATION = Object.freeze({
+  portrait: 'portrait',
+  landscape: 'landscape',
+})
+export const ORIENTATION_CHOICES = Object.freeze([
+  ORIENTATION.portrait,
+  ORIENTATION.landscape,
+])
+
+export const DEFAULT_PAGE_SIZE = 'A3'
+export const DEFAULT_ORIENTATION = ORIENTATION.portrait
+
+/** 图纸规格名（缺省/未知回退 A3）。 */
+export function normalizePageSize(value) {
+  const text = typeof value === 'string' ? value.trim().toUpperCase() : ''
+  return Object.hasOwn(PAPER_SIZES, text) ? text : DEFAULT_PAGE_SIZE
+}
+
+/** 图纸方向（接受竖版/横版中英文别名；未知回退竖版）。 */
+export function normalizeOrientation(value) {
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (text === 'landscape' || text === '横版' || text === '横向') return ORIENTATION.landscape
+  return ORIENTATION.portrait
+}
+
+/** 按规格与方向给出实际页面尺寸（横版交换宽高）。 */
+export function pageForPaper(size, orientation = ORIENTATION.portrait) {
+  const normalizedSize = normalizePageSize(size)
+  const normalizedOrientation = normalizeOrientation(orientation)
+  const base = PAPER_SIZES[normalizedSize]
+  return Object.freeze({
+    size: normalizedSize,
+    orientation: normalizedOrientation,
+    widthMm:
+      normalizedOrientation === ORIENTATION.landscape ? base.heightMm : base.widthMm,
+    heightMm:
+      normalizedOrientation === ORIENTATION.landscape ? base.widthMm : base.heightMm,
+  })
+}
+
+/** 从构建选项里取出页面：`pageSize`（或 `paperSize`） + `orientation`。 */
+export function normalizePage(input = {}) {
+  const source = input !== null && typeof input === 'object' ? input : {}
+  return pageForPaper(
+    source.pageSize ?? source.paperSize ?? DEFAULT_PAGE_SIZE,
+    source.orientation ?? DEFAULT_ORIENTATION,
+  )
+}
+
+/** 图纸文字（`A3 竖版` / `A3 横版`）；保持旧版默认文案。 */
+export function pageLabel(page) {
+  const normalized = page !== null && typeof page === 'object' ? page : A3_PAGE
+  const size = normalizePageSize(normalized.size)
+  const orientation = normalizeOrientation(normalized.orientation)
+  return `${size} ${orientation === ORIENTATION.landscape ? '横版' : '竖版'}`
+}
+
+/**
+ * 以对应方向的 A3 为基准的版面缩放系数。
+ *
+ * 标题/表格/备注等字号与最小间距按此比例缩放，几何图形仍按实际可用区域
+ * 自适应缩放。A3 竖/横版均为 1，保证既有 A3 版面坐标与线宽不变。
+ */
+export function pageScaleOf(page) {
+  const normalized = page !== null && typeof page === 'object' ? page : A3_PAGE
+  const orientation = normalizeOrientation(normalized.orientation)
+  const width = Number(normalized.widthMm)
+  const height = Number(normalized.heightMm)
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return 1
+  }
+  const referenceWidth = orientation === ORIENTATION.landscape ? 420 : 297
+  const referenceHeight = orientation === ORIENTATION.landscape ? 297 : 420
+  return Math.min(width / referenceWidth, height / referenceHeight)
+}
 
 /** 默认相机（样张口径）。 */
 export const DEFAULT_AZIMUTH = 40
@@ -839,9 +928,6 @@ const TABLE_LINE_WIDTH = 0.18
 const NOTE_LINE_WIDTH = 0.18
 const NOTE_FONT = 2.1
 const NOTE_LINE_HEIGHT = 5.2
-const NOTE_WIDTH = 273
-const GROUP_LABEL_X = 212.5
-const GROUP_LABEL_MAX_WIDTH = 285 - GROUP_LABEL_X
 
 const CENTERLINE_WIDTHS = [0.45, 0.3, 0.2, 0.15, 0.12, 0.1]
 const OUTLINE_WIDTHS = [0.25, 0.18, 0.13, 0.1, 0.08, 0.06]
@@ -910,7 +996,7 @@ function noteParagraphs(stats) {
 }
 
 /**
- * 把准备后的图层排到 A3 图面上。
+ * 把准备后的图层排到所选图面上。
  *
  * @returns 图元集合（lineLayers/circles/texts）+ 统计 + 版面元信息。
  */
@@ -923,12 +1009,24 @@ export function layoutComposition(prepared, options = {}) {
   const drawingNo = cleanTitle(options.drawingNo, DEFAULT_DRAWING_NO)
   const date = cleanDate(options.date, options.now instanceof Date ? options.now : new Date())
   const projectName = cleanText(options.projectName ?? totals.projectName, '未命名项目')
+  const page = normalizePage(options)
+  const pageScale = pageScaleOf(page)
+  const mm = (value) => value * pageScale
+  const pageWidth = page.widthMm
+  const pageHeight = page.heightMm
+  const footerBottom = pageHeight - mm(12)
+  const tableLeft = mm(12)
+  const noteLeft = mm(12)
+  const titleBlockLeft = pageWidth - mm(117)
+  const titleBlockRight = pageWidth - mm(12)
+  const tableRight = titleBlockLeft - mm(5)
 
   if (layers.length === 0) {
     return {
       ok: false,
       error: prepared?.error ?? '没有可绘制的框架构件。',
-      meta: { title, drawingNo, date, projectName, expression, view },
+      page,
+      meta: { title, drawingNo, date, projectName, expression, view, page },
       stats: null,
     }
   }
@@ -972,7 +1070,8 @@ export function layoutComposition(prepared, options = {}) {
     return {
       ok: false,
       error: '没有可绘制的框架构件。',
-      meta: { title, drawingNo, date, projectName, expression, view },
+      page,
+      meta: { title, drawingNo, date, projectName, expression, view, page },
       stats: null,
     }
   }
@@ -987,10 +1086,10 @@ export function layoutComposition(prepared, options = {}) {
   const count = validLayers.length
   // 3 组时保持样张的 44 mm 行区；8 组起按 6.5 mm/行向下扩展，但最多上移 128 mm，
   // 超高数量时继续压缩行高而不是把画图区挤没。
-  const rowsHeight = count <= 7 ? 44 : Math.min(count * 6.5, 128)
-  const tableTop = 408 - 18 - rowsHeight
+  const rowsHeight = count <= 7 ? mm(44) : Math.min(count * mm(6.5), mm(128))
+  const tableTop = footerBottom - mm(18) - rowsHeight
   const rowHeight = rowsHeight / count
-  const rowFont = Math.min(2.2, Math.max(1.0, rowHeight * 0.42))
+  const rowFont = Math.min(mm(2.2), Math.max(mm(1.0), rowHeight * 0.42))
 
   const stats = {
     ...validTotals,
@@ -1010,16 +1109,17 @@ export function layoutComposition(prepared, options = {}) {
   }
 
   const noteLines = noteParagraphs(stats).flatMap((paragraph) =>
-    wrapText(paragraph, NOTE_WIDTH, NOTE_FONT),
+    wrapText(paragraph, pageWidth - mm(24), mm(NOTE_FONT)),
   )
   stats.noteLines = noteLines.length
-  const noteBottom = tableTop - 4
-  const noteTop = noteBottom - Math.max(0, noteLines.length - 1) * NOTE_LINE_HEIGHT
+  const noteBottom = tableTop - mm(4)
+  const noteTop = noteBottom - Math.max(0, noteLines.length - 1) * mm(NOTE_LINE_HEIGHT)
+  const drawingRight = pageWidth - mm(12) - mm(94)
   const region = {
-    x: 32,
-    y: 34,
-    width: 159,
-    height: Math.max(30, noteTop - 5.8 - 34),
+    x: mm(32),
+    y: mm(34),
+    width: drawingRight - mm(32),
+    height: Math.max(mm(30), noteTop - mm(5.8) - mm(34)),
   }
 
   const globalUMin = Math.min(...valid.map((item) => item.bbox.uMin))
@@ -1039,15 +1139,15 @@ export function layoutComposition(prepared, options = {}) {
   const firstBandBottom = region.y + (region.height + contentHeight) / 2
 
   const lineLayers = [
-    { name: 'FRAME', width: FRAME_LINE_WIDTH, cap: 'butt', lines: [] },
-    { name: 'RULE', width: RULE_LINE_WIDTH, cap: 'butt', lines: [] },
-    { name: 'TABLE', width: TABLE_LINE_WIDTH, cap: 'butt', lines: [] },
-    { name: 'NOTE', width: NOTE_LINE_WIDTH, cap: 'butt', lines: [] },
+    { name: 'FRAME', width: mm(FRAME_LINE_WIDTH), cap: 'butt', lines: [] },
+    { name: 'RULE', width: mm(RULE_LINE_WIDTH), cap: 'butt', lines: [] },
+    { name: 'TABLE', width: mm(TABLE_LINE_WIDTH), cap: 'butt', lines: [] },
+    { name: 'NOTE', width: mm(NOTE_LINE_WIDTH), cap: 'butt', lines: [] },
   ]
   const circles = []
   const texts = []
 
-  const addText = (x, y, text, size, options = {}) => {
+  const pushText = (x, y, text, size, options = {}) => {
     const item = {
       x,
       y,
@@ -1061,9 +1161,15 @@ export function layoutComposition(prepared, options = {}) {
     texts.push(item)
     return item
   }
+  const addText = (x, y, text, size, options = {}) => pushText(x, y, text, mm(size), options)
   const addFitText = (x, y, text, maxWidth, size, options = {}) => {
-    const fitted = fitText(text, maxWidth, size, options.minSize ?? size * 0.75)
-    return addText(x, y, fitted.text, fitted.size, options)
+    const fitted = fitText(
+      text,
+      maxWidth,
+      mm(size),
+      mm(options.minSize ?? size * 0.75),
+    )
+    return pushText(x, y, fitted.text, fitted.size, options)
   }
   const addNoteLine = (x1, y1, x2, y2) => {
     lineLayers[3].lines.push([x1, y1, x2, y2])
@@ -1071,94 +1177,115 @@ export function layoutComposition(prepared, options = {}) {
 
   /* ── 图框、页眉与图签线 ── */
   lineLayers[0].lines.push(
-    [8, 8, 289, 8],
-    [289, 8, 289, 412],
-    [289, 412, 8, 412],
-    [8, 412, 8, 8],
+    [mm(8), mm(8), pageWidth - mm(8), mm(8)],
+    [pageWidth - mm(8), mm(8), pageWidth - mm(8), pageHeight - mm(8)],
+    [pageWidth - mm(8), pageHeight - mm(8), mm(8), pageHeight - mm(8)],
+    [mm(8), pageHeight - mm(8), mm(8), mm(8)],
   )
-  lineLayers[1].lines.push([12, 31.5, 285, 31.5])
+  lineLayers[1].lines.push([mm(12), mm(31.5), pageWidth - mm(12), mm(31.5)])
 
-  addFitText(16, 22, title, 250, 7.2, { bold: true, minSize: 5 })
+  const extraWidth = pageWidth - mm(297)
+  addFitText(mm(16), mm(22), title, mm(250) + extraWidth, 7.2, { bold: true, minSize: 5 })
   const subtitle = `${projectName} · 钢结构编组分层轴测示意${expression === EXPRESSION.outline ? '（真实截面外轮廓）' : '（中心线）'}`
-  addFitText(16, 28, subtitle, 235, 3, { minSize: 2.2 })
-  addFitText(284, 17.8, 'A3 竖版 · 黑白工程线稿', 120, 2.8, { anchor: 'end', minSize: 2.2 })
-  addFitText(284, 23.4, date, 120, 2.4, { anchor: 'end', minSize: 2 })
+  addFitText(mm(16), mm(28), subtitle, mm(235) + extraWidth, 3, { minSize: 2.2 })
   addFitText(
-    284,
-    28.8,
+    pageWidth - mm(13),
+    mm(17.8),
+    `${pageLabel(page)} · 黑白工程线稿`,
+    mm(120),
+    2.8,
+    { anchor: 'end', minSize: 2.2 },
+  )
+  addFitText(pageWidth - mm(13), mm(23.4), date, mm(120), 2.4, { anchor: 'end', minSize: 2 })
+  addFitText(
+    pageWidth - mm(13),
+    mm(28.8),
     `方位角 ${formatAngle(view.azimuth)}° / 俯角 ${formatAngle(view.elevation)}°`,
-    120,
+    mm(120),
     2,
     { anchor: 'end', minSize: 1.7 },
   )
 
   /* ── 统计表（动态支持 4 组及以上） ── */
-  const tableLeft = 12
-  const tableRight = 175
-  const tableBottom = 408
+  const tableBottom = footerBottom
   lineLayers[2].lines.push(
     [tableLeft, tableTop, tableRight, tableTop],
     [tableRight, tableTop, tableRight, tableBottom],
     [tableRight, tableBottom, tableLeft, tableBottom],
     [tableLeft, tableBottom, tableLeft, tableTop],
-    [tableLeft, tableTop + 10, tableRight, tableTop + 10],
-    [tableLeft, tableTop + 18, tableRight, tableTop + 18],
+    [tableLeft, tableTop + mm(10), tableRight, tableTop + mm(10)],
+    [tableLeft, tableTop + mm(18), tableRight, tableTop + mm(18)],
   )
   for (let index = 1; index <= count; index += 1) {
     if (index === count) continue
-    const y = tableTop + 18 + rowHeight * index
+    const y = tableTop + mm(18) + rowHeight * index
     lineLayers[2].lines.push([tableLeft, y, tableRight, y])
   }
-  for (const x of [22, 68, 82, 102]) {
-    lineLayers[2].lines.push([x, tableTop + 18, x, tableBottom])
+  for (const offset of [10, 56, 70, 90]) {
+    const x = tableLeft + mm(offset)
+    lineLayers[2].lines.push([x, tableTop + mm(18), x, tableBottom])
   }
 
   const orderLabel =
     count > 1 ? `${validLayers[0].label}→${validLayers[count - 1].label}` : validLayers[0].label
   const tableHeading = `编组统计（层序自下而上 ${orderLabel}；选中共 ${formatInteger(validTotals.drawnMembers)} 根，中心线总长约 ${formatLength(validTotals.totalLengthM)}）`
-  addFitText(14, tableTop + 6.8, tableHeading, 158, 2.8, { bold: true, minSize: 2.1 })
-  const headerY = tableTop + 15.1
-  addFitText(13.5, headerY, '编号', 7.5, 2.2, { bold: true, minSize: 1.8 })
-  addFitText(23.5, headerY, '编组', 43, 2.2, { bold: true, minSize: 1.8 })
-  addFitText(69.5, headerY, '构件数', 12, 2.2, { bold: true, minSize: 1.8 })
-  addFitText(83.5, headerY, '原标高(m)', 17.5, 2.2, { bold: true, minSize: 1.8 })
-  addFitText(103.5, headerY, '主要截面', 70, 2.2, { bold: true, minSize: 1.8 })
+  const colNumberX = tableLeft + mm(1.5)
+  const colGroupX = tableLeft + mm(11.5)
+  const colCountX = tableLeft + mm(57.5)
+  const colElevationX = tableLeft + mm(71.5)
+  const colSectionX = tableLeft + mm(91.5)
+  const colSectionWidth = Math.max(mm(24), tableRight - colSectionX - mm(1.5))
+  addFitText(
+    tableLeft + mm(2),
+    tableTop + mm(6.8),
+    tableHeading,
+    tableRight - mm(17),
+    2.8,
+    { bold: true, minSize: 2.1 },
+  )
+  const headerY = tableTop + mm(15.1)
+  addFitText(colNumberX, headerY, '编号', mm(7.5), 2.2, { bold: true, minSize: 1.8 })
+  addFitText(colGroupX, headerY, '编组', mm(43), 2.2, { bold: true, minSize: 1.8 })
+  addFitText(colCountX, headerY, '构件数', mm(12), 2.2, { bold: true, minSize: 1.8 })
+  addFitText(colElevationX, headerY, '原标高(m)', mm(17.5), 2.2, { bold: true, minSize: 1.8 })
+  addFitText(colSectionX, headerY, '主要截面', colSectionWidth, 2.2, {
+    bold: true,
+    minSize: 1.8,
+  })
 
   validLayers.forEach((layer, index) => {
-    const top = tableTop + 18 + rowHeight * index
+    const top = tableTop + mm(18) + rowHeight * index
     const baseline = top + rowHeight / 2 + rowFont * 0.35
-    addFitText(13.5, baseline, layer.label, 7.5, Math.max(rowFont, 2.4), {
+    addFitText(colNumberX, baseline, layer.label, mm(7.5), Math.max(rowFont, mm(2.4)), {
       minSize: 1.8,
     })
-    addFitText(23.5, baseline, layer.name, 43, rowFont, { minSize: 1.4 })
-    addFitText(69.5, baseline, formatInteger(layer.stats.drawnCount), 12, rowFont, {
+    addFitText(colGroupX, baseline, layer.name, mm(43), rowFont, { minSize: 1.4 })
+    addFitText(colCountX, baseline, formatInteger(layer.stats.drawnCount), mm(12), rowFont, {
       minSize: 1.4,
     })
-    addFitText(83.5, baseline, elevationRangeOf(layer.stats), 17.5, rowFont, {
+    addFitText(colElevationX, baseline, elevationRangeOf(layer.stats), mm(17.5), rowFont, {
       minSize: 1.4,
     })
-    addFitText(103.5, baseline, majorSectionsOf(layer.stats), 70, Math.min(rowFont, 2.0), {
+    addFitText(colSectionX, baseline, majorSectionsOf(layer.stats), colSectionWidth, Math.min(rowFont, mm(2.0)), {
       minSize: 1.3,
     })
   })
 
   /* ── 标题栏 ── */
-  const titleBlockX = 180
-  const titleBlockRight = 285
-  const titleBlockTop = 346
-  const titleBlockBottom = 408
+  const titleBlockTop = footerBottom - mm(62)
+  const titleBlockBottom = footerBottom
   const titleBlockRows = 6
   const titleBlockRowHeight = (titleBlockBottom - titleBlockTop) / titleBlockRows
   lineLayers[2].lines.push(
-    [titleBlockX, titleBlockTop, titleBlockRight, titleBlockTop],
+    [titleBlockLeft, titleBlockTop, titleBlockRight, titleBlockTop],
     [titleBlockRight, titleBlockTop, titleBlockRight, titleBlockBottom],
-    [titleBlockRight, titleBlockBottom, titleBlockX, titleBlockBottom],
-    [titleBlockX, titleBlockBottom, titleBlockX, titleBlockTop],
-    [204, titleBlockTop, 204, titleBlockBottom],
+    [titleBlockRight, titleBlockBottom, titleBlockLeft, titleBlockBottom],
+    [titleBlockLeft, titleBlockBottom, titleBlockLeft, titleBlockTop],
+    [titleBlockLeft + mm(24), titleBlockTop, titleBlockLeft + mm(24), titleBlockBottom],
   )
   for (let index = 1; index < titleBlockRows; index += 1) {
     const y = titleBlockTop + titleBlockRowHeight * index
-    lineLayers[2].lines.push([titleBlockX, y, titleBlockRight, y])
+    lineLayers[2].lines.push([titleBlockLeft, y, titleBlockRight, y])
   }
   const titleBlockDisplayName = /分层轴测/.test(title)
     ? title
@@ -1173,10 +1300,10 @@ export function layoutComposition(prepared, options = {}) {
   ]
   titleBlockRowsData.forEach(([label, value], index) => {
     const top = titleBlockTop + titleBlockRowHeight * index
-    const labelBaseline = top + titleBlockRowHeight / 2 + 0.7
-    const valueBaseline = top + titleBlockRowHeight / 2 + 0.8
-    addFitText(181.5, labelBaseline, label, 20, 2, { minSize: 1.6 })
-    addFitText(205.5, valueBaseline, value, 78, 2.3, { minSize: 1.6 })
+    const labelBaseline = top + titleBlockRowHeight / 2 + mm(0.7)
+    const valueBaseline = top + titleBlockRowHeight / 2 + mm(0.8)
+    addFitText(titleBlockLeft + mm(1.5), labelBaseline, label, mm(20), 2, { minSize: 1.6 })
+    addFitText(titleBlockLeft + mm(25.5), valueBaseline, value, mm(78), 2.3, { minSize: 1.6 })
   })
 
   /* ── 层几何、括号标签、轴三角 ── */
@@ -1192,7 +1319,7 @@ export function layoutComposition(prepared, options = {}) {
     const pageLines = lines.map(([u1, v1, u2, v2]) => [xOf(u1), yOf(v1), xOf(u2), yOf(v2)])
     const bandTop = bandBottom - (vMax - vMin) * scale
     const labelLetter = layer.label
-    const width = groupLineWidth(expression, geometryIndex)
+    const width = mm(groupLineWidth(expression, geometryIndex))
     lineLayers.push({
       name: `${labelLetter}-FRAME`,
       width,
@@ -1201,21 +1328,21 @@ export function layoutComposition(prepared, options = {}) {
     })
 
     const center = (bandTop + bandBottom) / 2
-    addNoteLine(193, bandTop, 197, bandTop)
-    addNoteLine(193, bandBottom, 197, bandBottom)
-    addNoteLine(197, bandTop, 197, bandBottom)
-    addNoteLine(197, center, 202.5, center)
-    circles.push({ cx: 206, cy: center, r: 3.5, layer: 'NOTE' })
-    addText(206, center, labelLetter, 3, {
+    addNoteLine(drawingRight + mm(2), bandTop, drawingRight + mm(6), bandTop)
+    addNoteLine(drawingRight + mm(2), bandBottom, drawingRight + mm(6), bandBottom)
+    addNoteLine(drawingRight + mm(6), bandTop, drawingRight + mm(6), bandBottom)
+    addNoteLine(drawingRight + mm(6), center, drawingRight + mm(11.5), center)
+    circles.push({ cx: drawingRight + mm(15), cy: center, r: mm(3.5), layer: 'NOTE' })
+    addText(drawingRight + mm(15), center, labelLetter, 3, {
       anchor: 'middle',
       dominantBaseline: 'central',
     })
     const labelSize = count <= 4 ? 3 : 2.6
     addFitText(
-      GROUP_LABEL_X,
+      drawingRight + mm(21.5),
       center,
       `${labelLetter}  ${layer.name}  ·  ${formatInteger(layer.stats.drawnCount)} 根`,
-      GROUP_LABEL_MAX_WIDTH,
+      pageWidth - mm(12) - (drawingRight + mm(21.5)),
       labelSize,
       { dominantBaseline: 'central', minSize: 1.8 },
     )
@@ -1232,33 +1359,33 @@ export function layoutComposition(prepared, options = {}) {
   stats.scale = scale
 
   // 轴三角（固定在图面右上，不随几何缩放）。
-  const axisOrigin = { x: 268, y: 52 }
-  const axisLength = 8
+  const axisOrigin = { x: pageWidth - mm(29), y: mm(52) }
+  const axisLength = mm(8)
   for (const axis of cameraAxes(view)) {
     const dx = axis.u
     const dy = -axis.v
     const tipX = axisOrigin.x + dx * axisLength
     const tipY = axisOrigin.y + dy * axisLength
     addNoteLine(axisOrigin.x, axisOrigin.y, tipX, tipY)
-    const baseX = tipX - dx * 1.7
-    const baseY = tipY - dy * 1.7
-    const perpX = -dy * 0.6
-    const perpY = dx * 0.6
+    const baseX = tipX - dx * mm(1.7)
+    const baseY = tipY - dy * mm(1.7)
+    const perpX = -dy * mm(0.6)
+    const perpY = dx * mm(0.6)
     addNoteLine(tipX, tipY, baseX + perpX, baseY + perpY)
     addNoteLine(tipX, tipY, baseX - perpX, baseY - perpY)
-    addText(tipX + dx * 3.2, tipY + dy * 3.2, axis.name, 2, {
+    addText(tipX + dx * mm(3.2), tipY + dy * mm(3.2), axis.name, 2, {
       anchor: 'middle',
       dominantBaseline: 'central',
     })
   }
-  addText(axisOrigin.x, 64, '轴测示意', 2, {
+  addText(axisOrigin.x, mm(64), '轴测示意', 2, {
     anchor: 'middle',
     dominantBaseline: 'central',
   })
 
   /* ── 备注（换行后向上占用图面；表格上移时一起上移） ── */
   noteLines.forEach((line, index) => {
-    addText(12, noteTop + index * NOTE_LINE_HEIGHT, line, NOTE_FONT)
+    addText(noteLeft, noteTop + index * mm(NOTE_LINE_HEIGHT), line, NOTE_FONT)
   })
 
   return {
@@ -1267,6 +1394,7 @@ export function layoutComposition(prepared, options = {}) {
     circles,
     texts,
     stats,
+    page,
     meta: {
       title,
       drawingNo,
@@ -1278,6 +1406,7 @@ export function layoutComposition(prepared, options = {}) {
       tableTop,
       rowHeight,
       noteLines,
+      page,
     },
   }
 }
@@ -1304,10 +1433,14 @@ function svgPathData(lines) {
 }
 
 /**
- * 生成 A3 页面 SVG（整页，含图框/表格/标题栏/备注）。
+ * 生成整页 SVG（含图框/表格/标题栏/备注）；页面尺寸取 `layout.page`。
  */
 export function renderSvg(layout) {
   const meta = layout.meta
+  const page = layout.page ?? meta?.page ?? A3_PAGE
+  const pageWidth = Number(page.widthMm) > 0 ? Number(page.widthMm) : A3_PAGE.widthMm
+  const pageHeight = Number(page.heightMm) > 0 ? Number(page.heightMm) : A3_PAGE.heightMm
+  const pageText = pageLabel(page)
   const titleText =
     typeof meta.svgTitle === 'string' && meta.svgTitle !== ''
       ? meta.svgTitle
@@ -1315,15 +1448,17 @@ export function renderSvg(layout) {
   const desc =
     typeof meta.svgDescription === 'string' && meta.svgDescription !== ''
       ? meta.svgDescription
-      : `${meta.projectName} 结构体系构成图，${meta.expression === EXPRESSION.outline ? '真实截面外轮廓' : '中心线'}，方位角 ${formatAngle(meta.view.azimuth)}°、俯角 ${formatAngle(meta.view.elevation)}°，A3 竖版黑白线稿，示意不按比例。`
+      : `${meta.projectName} 结构体系构成图，${meta.expression === EXPRESSION.outline ? '真实截面外轮廓' : '中心线'}，方位角 ${formatAngle(meta.view.azimuth)}°、俯角 ${formatAngle(meta.view.elevation)}°，${pageText}黑白线稿，示意不按比例。`
   const parts = []
   parts.push('<?xml version="1.0" encoding="UTF-8"?>')
   parts.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" class="bio-drawings-svg" width="297mm" height="420mm" viewBox="0 0 297 420" role="img" aria-labelledby="bio-drawings-title bio-drawings-desc">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" class="bio-drawings-svg" width="${formatNumber(pageWidth, 3)}mm" height="${formatNumber(pageHeight, 3)}mm" viewBox="0 0 ${formatNumber(pageWidth, 3)} ${formatNumber(pageHeight, 3)}" role="img" aria-labelledby="bio-drawings-title bio-drawings-desc">`,
   )
   parts.push(`<title id="bio-drawings-title">${escapeXml(titleText)}</title>`)
   parts.push(`<desc id="bio-drawings-desc">${escapeXml(desc)}</desc>`)
-  parts.push('<rect x="0" y="0" width="297" height="420" fill="white"/>')
+  parts.push(
+    `<rect x="0" y="0" width="${formatNumber(pageWidth, 3)}" height="${formatNumber(pageHeight, 3)}" fill="white"/>`,
+  )
   parts.push(
     '<style>.bio-drawings-svg text { font-family: "WenQuanYi Zen Hei", "SimSun", "Songti SC", "Microsoft YaHei", sans-serif; fill: black; }</style>',
   )
@@ -1333,9 +1468,12 @@ export function renderSvg(layout) {
       `<path id="layer-${escapeXml(layer.name)}" d="${svgPathData(layer.lines)}" fill="none" stroke="black" stroke-width="${formatNumber(layer.width, 2)}" stroke-linecap="${layer.cap ?? 'butt'}" stroke-linejoin="round"/>`,
     )
   }
+  const noteLineWidth =
+    layout.lineLayers.find((layer) => layer.name === 'NOTE')?.width ??
+    pageScaleOf(page) * NOTE_LINE_WIDTH
   for (const circle of layout.circles) {
     parts.push(
-      `<circle cx="${formatNumber(circle.cx)}" cy="${formatNumber(circle.cy)}" r="${formatNumber(circle.r)}" fill="white" stroke="black" stroke-width="${formatNumber(NOTE_LINE_WIDTH, 2)}"/>`,
+      `<circle cx="${formatNumber(circle.cx)}" cy="${formatNumber(circle.cy)}" r="${formatNumber(circle.r)}" fill="white" stroke="black" stroke-width="${formatNumber(noteLineWidth, 2)}"/>`,
     )
   }
   for (const text of layout.texts) {
@@ -1377,7 +1515,7 @@ function dxfNumber(value, digits = 4) {
 }
 
 /**
- * 生成 DXF R2000（AC1015）字符串：模型空间里是 A3 页面坐标（mm，Y 轴向上）。
+ * 生成 DXF R2000（AC1015）字符串：模型空间里是所选页面坐标（mm，Y 轴向上）。
  *
  * 图层：FRAME / RULE / TABLE / NOTE / TEXT 与各组的 `A-FRAME`…（图层线宽
  * 随表达方式区分）。文字用 CN TrueType 样式，保证中文标题/标签可读。
@@ -1394,7 +1532,9 @@ export function renderDxf(layout) {
     nextHandle += 1
     return handle
   }
-  const pageHeight = A3_PAGE.heightMm
+  const page = layout.page ?? layout.meta?.page ?? A3_PAGE
+  const pageWidth = Number(page.widthMm) > 0 ? Number(page.widthMm) : A3_PAGE.widthMm
+  const pageHeight = Number(page.heightMm) > 0 ? Number(page.heightMm) : A3_PAGE.heightMm
   const y = (value) => pageHeight - Number(value)
 
   const lineLayers = layout.lineLayers.map((layer) => ({
@@ -1402,16 +1542,18 @@ export function renderDxf(layout) {
     width: layer.width,
     lines: layer.lines,
   }))
+  const layerByName = new Map(lineLayers.map((layer) => [layer.name, layer]))
+  const baseLayerWidth = (name, fallback) => layerByName.get(name)?.width ?? fallback
   const layerRecords = [
     { name: '0', lineweight: -3 },
-    { name: 'FRAME', lineweight: dxfLineweight(FRAME_LINE_WIDTH) },
-    { name: 'RULE', lineweight: dxfLineweight(RULE_LINE_WIDTH) },
-    { name: 'TABLE', lineweight: dxfLineweight(TABLE_LINE_WIDTH) },
-    { name: 'NOTE', lineweight: dxfLineweight(NOTE_LINE_WIDTH) },
+    { name: 'FRAME', lineweight: dxfLineweight(baseLayerWidth('FRAME', FRAME_LINE_WIDTH)) },
+    { name: 'RULE', lineweight: dxfLineweight(baseLayerWidth('RULE', RULE_LINE_WIDTH)) },
+    { name: 'TABLE', lineweight: dxfLineweight(baseLayerWidth('TABLE', TABLE_LINE_WIDTH)) },
+    { name: 'NOTE', lineweight: dxfLineweight(baseLayerWidth('NOTE', NOTE_LINE_WIDTH)) },
     ...lineLayers
       .filter((layer) => !['FRAME', 'RULE', 'TABLE', 'NOTE'].includes(layer.name))
       .map((layer) => ({ name: layer.name, lineweight: dxfLineweight(layer.width) })),
-    { name: 'TEXT', lineweight: dxfLineweight(NOTE_LINE_WIDTH) },
+    { name: 'TEXT', lineweight: dxfLineweight(baseLayerWidth('NOTE', NOTE_LINE_WIDTH)) },
   ]
   const seenLayerNames = new Set()
   const uniqueLayerRecords = []
@@ -1466,8 +1608,8 @@ export function renderDxf(layout) {
   push(20, '0.0')
   push(30, '0.0')
   push(9, '$EXTMAX')
-  push(10, '297.0')
-  push(20, '420.0')
+  push(10, pageWidth.toFixed(1))
+  push(20, pageHeight.toFixed(1))
   push(30, '0.0')
   push(0, 'ENDSEC')
 
@@ -1842,6 +1984,8 @@ export function renderDxf(layout) {
  *   azimuth?: number,
  *   elevation?: number,
  *   spacing?: number,
+ *   pageSize?: 'A4'|'A3'|'A2'|'A1'|'A0',
+ *   orientation?: 'portrait'|'landscape',
  *   title?: string,
  *   drawingNo?: string,
  *   date?: string,
@@ -1904,6 +2048,7 @@ export function buildSystemComposition(input = {}) {
   }
   return {
     ok: true,
+    page: layout.page,
     svg: renderSvg(layout),
     dxf: renderDxf(layout),
     stats: layout.stats,

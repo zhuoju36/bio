@@ -44,6 +44,8 @@ test('设置：默认值、保存/读取、非法值回退；绝不保存编组�
     elevation: 30,
     spacing: 45,
     pngDpi: 300,
+    pageSize: 'A3',
+    orientation: 'portrait',
     title: '我的构成图',
     drawingNo: 'S-COMP-09',
     groupOrder: ['6011', '6012'],
@@ -60,6 +62,8 @@ test('设置：默认值、保存/读取、非法值回退；绝不保存编组�
     elevation: 30,
     spacing: 45,
     pngDpi: 300,
+    pageSize: 'A3',
+    orientation: 'portrait',
     title: '我的构成图',
     drawingNo: 'S-COMP-09',
   })
@@ -78,6 +82,8 @@ test('设置：默认值、保存/读取、非法值回退；绝不保存编组�
   assert.equal(fallback.elevation, 89)
   assert.equal(fallback.spacing, 0)
   assert.equal(fallback.pngDpi, 200)
+  assert.equal(fallback.pageSize, 'A3')
+  assert.equal(fallback.orientation, 'portrait')
   assert.equal(fallback.title, '结构体系构成图')
   assert.equal(fallback.drawingNo, 'S-COMP-01')
 
@@ -93,6 +99,8 @@ test('三视图设置：默认值、非法值回退、独立 key 持久化且绝
   assert.deepEqual(fresh, {
     expression: 'centerline',
     pngDpi: 200,
+    pageSize: 'A3',
+    orientation: 'portrait',
     title: '结构三视图',
     drawingNo: 'S-3V-01',
   })
@@ -116,6 +124,8 @@ test('三视图设置：默认值、非法值回退、独立 key 持久化且绝
   assert.deepEqual(loadThreeViewSettings(storage), {
     expression: 'outline',
     pngDpi: 300,
+    pageSize: 'A3',
+    orientation: 'portrait',
     title: '我的 三视图',
     drawingNo: 'S-3V-88',
   })

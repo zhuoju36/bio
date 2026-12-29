@@ -136,6 +136,31 @@ test('三视图：真实截面外轮廓把每根构件展开为 12 条棱线投�
   assert.ok(!result.svg.includes('结构体系构成图'))
 })
 
+test('三视图：A4 横版仍为 2×2，页面尺寸与图签/备注随图纸重排', () => {
+  const result = buildThreeView({
+    document: createFixtureDocument(),
+    groupOrder: GROUP_ORDER,
+    pageSize: 'A4',
+    orientation: 'landscape',
+    date: '2026-12-27',
+  })
+  assert.equal(result.ok, true, result.error)
+  assert.equal(result.page.size, 'A4')
+  assert.equal(result.page.orientation, 'landscape')
+  assert.equal(result.page.widthMm, 297)
+  assert.equal(result.page.heightMm, 210)
+  assert.match(result.svg, /width="297mm" height="210mm" viewBox="0 0 297 210"/)
+  assert.match(result.svg, /A4 横版/)
+  assert.ok(!result.svg.includes('A3 竖版'))
+  assert.equal(result.layout.meta.views.length, 4)
+  for (const view of result.layout.meta.views) {
+    assert.ok(view.panel.x >= 0 && view.panel.y >= 0)
+    assert.ok(view.panel.x + view.panel.width <= 297)
+    assert.ok(view.panel.y + view.panel.height <= 210)
+  }
+  assert.match(result.layout.meta.svgDescription, /A4 横版/)
+})
+
 test('三视图：无文档、无编组、只有非框架构件时返回可读错误', () => {
   const noDocument = buildThreeView({ groupOrder: GROUP_ORDER })
   assert.equal(noDocument.ok, false)

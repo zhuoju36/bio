@@ -14,6 +14,9 @@ import {
   layerLabel,
   listExplicitGroups,
   normalizeView,
+  pageForPaper,
+  pageLabel,
+  pageScaleOf,
   prepareLayers,
   projectPoint,
   wrapText,
@@ -337,6 +340,45 @@ test('A3 与标签/长度格式化', () => {
   assert.equal(layerLabel(25), 'Z')
   assert.equal(layerLabel(26), 'AA')
   assert.equal(DEFAULT_DRAWING_NO, 'S-COMP-01')
+})
+
+test('图纸规格/方向：A4 横版按比例重排版面，SVG/DXF 跟随页面尺寸且默认 A3 不变', () => {
+  const document = createFourGroupDocument()
+  const groupOrder = [7000, 7001, 7002, 7003]
+  const a3 = buildSystemComposition({ document, groupOrder, date: '2026-12-25' })
+  assert.equal(a3.ok, true)
+  assert.equal(a3.stats.tableTop, 346, '默认 A3 竖版保持旧版面坐标')
+  assert.equal(a3.page.size, 'A3')
+  assert.equal(a3.page.orientation, 'portrait')
+
+  const a4 = buildSystemComposition({
+    document,
+    groupOrder,
+    pageSize: 'A4',
+    orientation: 'landscape',
+    date: '2026-12-25',
+  })
+  assert.equal(a4.ok, true)
+  assert.equal(a4.page.size, 'A4')
+  assert.equal(a4.page.orientation, 'landscape')
+  assert.equal(a4.page.widthMm, 297)
+  assert.equal(a4.page.heightMm, 210)
+  assert.ok(a4.stats.tableTop < 346, '小图纸的统计表/图签随之重排')
+  assert.match(a4.svg, /width="297mm" height="210mm" viewBox="0 0 297 210"/)
+  assert.match(a4.svg, /A4 横版/)
+  assert.ok(!a4.svg.includes('A3 竖版'))
+  assert.ok(a4.dxf.includes('$EXTMAX'))
+  assert.match(a4.dxf, /\$EXTMAX\n10\n297\.0\n20\n210\.0\n30\n0\.0/)
+
+  assert.deepEqual(pageForPaper('A3', 'landscape'), {
+    size: 'A3',
+    orientation: 'landscape',
+    widthMm: 420,
+    heightMm: 297,
+  })
+  assert.equal(pageLabel(pageForPaper('A4', 'landscape')), 'A4 横版')
+  assert.equal(pageScaleOf(pageForPaper('A3', 'landscape')), 1)
+  assert.ok(pageScaleOf(pageForPaper('A4', 'portrait')) < 1)
 })
 
 test('ADR-0079 A-03：v8 标准截面字段（flangeWidth / outer / legA / legB）外轮廓尺寸准确', () => {

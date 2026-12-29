@@ -1,9 +1,9 @@
 /**
- * A3 页面 SVG → PNG（浏览器 canvas）。
+ * 整页 SVG → PNG（浏览器 canvas）。
  *
- * `svgToPngBlob()` 把**整页** SVG（含图框、统计表、标题栏、备注）按 A3 实际
- * 尺寸和 DPI 画到 canvas，再输出 PNG Blob。像素尺寸按 297 × 420 mm 换算：
- * 200 dpi ≈ 2339 × 3307，300 dpi ≈ 3508 × 4961。
+ * `svgToPngBlob()` 把**整页** SVG（含图框、统计表、标题栏、备注）按所选图纸的
+ * 实际尺寸和 DPI 画到 canvas，再输出 PNG Blob。像素尺寸按页面毫米尺寸换算；
+ * 默认 A3 竖版 200 dpi ≈ 2339 × 3307，300 dpi ≈ 3508 × 4961。
  *
  * 依赖浏览器 DOM / Image / canvas；Node 单测通过注入替身验证尺寸计算与调用
  * 顺序，真实浏览器由对话稿 + Playwright 验证。
@@ -18,7 +18,7 @@ export function normalizeDpi(value) {
   return Math.min(600, Math.max(50, number))
 }
 
-/** A3 在指定 DPI 下的像素尺寸（四舍五入）。 */
+/** 指定页面在给定 DPI 下的像素尺寸（缺省 A3；四舍五入）。 */
 export function pngPixelSize(dpi, page = A3_PAGE) {
   const resolution = normalizeDpi(dpi)
   const widthMm = Number(page?.widthMm) > 0 ? Number(page.widthMm) : A3_PAGE.widthMm

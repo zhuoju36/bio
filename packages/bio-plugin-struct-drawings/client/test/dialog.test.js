@@ -251,6 +251,52 @@ test('对话框：DXF/PNG/SVG 导出真实触发下载（Blob + 文件名）', a
   assert.match(inputsOf(harness.root, 'status')[0].textContent, /已导出/)
 })
 
+test('对话框：切换图纸规格/方向会重排预览，PNG 与持久化跟随所选页面', async () => {
+  const harness = createHarness()
+  await waitFor(() => findByData(harness.root, 'groupCheckbox', '6011').length === 1)
+
+  assert.ok(
+    inputsOf(harness.root, 'page-size')
+      .find((button) => button.dataset.value === 'A3')
+      .className.includes('is-active'),
+  )
+  assert.ok(
+    inputsOf(harness.root, 'orientation')
+      .find((button) => button.dataset.value === 'portrait')
+      .className.includes('is-active'),
+  )
+  assert.match(inputsOf(harness.root, 'page-hint')[0].textContent, /A3 竖版 · 297 × 420 mm/)
+
+  inputsOf(harness.root, 'page-size')
+    .find((button) => button.dataset.value === 'A4')
+    .click()
+  inputsOf(harness.root, 'orientation')
+    .find((button) => button.dataset.value === 'landscape')
+    .click()
+  checkGroup(harness.root, '6011')
+  inputsOf(harness.root, 'generate')[0].click()
+  assert.ok(await waitFor(() => inputsOf(harness.root, 'summary')[0].hidden === false))
+
+  const preview = inputsOf(harness.root, 'preview')[0].innerHTML
+  assert.match(preview, /width="297mm" height="210mm" viewBox="0 0 297 210"/)
+  assert.match(preview, /A4 横版/)
+  assert.match(inputsOf(harness.root, 'page-hint')[0].textContent, /A4 横版 · 297 × 210 mm/)
+
+  inputsOf(harness.root, 'export-png')[0].click()
+  assert.ok(await waitFor(() => harness.downloads.length === 1))
+  assert.ok(harness.downloads[0].fileName.includes('A4-landscape'))
+  assert.equal(harness.pngCalls.length, 1)
+  assert.deepEqual(harness.pngCalls[0].options.page, {
+    size: 'A4',
+    orientation: 'landscape',
+    widthMm: 297,
+    heightMm: 210,
+  })
+  const saved = JSON.parse(harness.storage.getItem(SETTINGS_KEY))
+  assert.equal(saved.pageSize, 'A4')
+  assert.equal(saved.orientation, 'landscape')
+})
+
 test('对话框：参数修改会标记过期，导出前自动重生成；无选择时报错', async () => {
   const harness = createHarness()
   await waitFor(() => findByData(harness.root, 'groupCheckbox', '6011').length === 1)
@@ -554,6 +600,8 @@ test('三视图对话框：文件名不含视角，设置独立持久化且不�
   assert.deepEqual(savedThreeView, {
     expression: 'centerline',
     pngDpi: 300,
+    pageSize: 'A3',
+    orientation: 'portrait',
     title: '自定义三视图',
     drawingNo: 'S-3V-77',
   })

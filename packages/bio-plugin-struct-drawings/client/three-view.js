@@ -1,13 +1,12 @@
 /**
  * 结构三视图生成核心。
  *
- * 输出一张 A3 竖版图纸：主视图、左视图、俯视图、轴测图按 2×2 排列。
+ * 输出一张可指定规格/方向的图纸：主视图、左视图、俯视图、轴测图按 2×2 排列。
  * 三视图与轴测共用同一投影比例；只绘制所选显式编组中的框架构件，
  * 默认按中心线，也可切换为真实截面外轮廓。本模块不写项目文档。
  */
 
 import {
-  A3_PAGE,
   EXPRESSION,
   boxEdges3D,
   cleanDate,
@@ -15,6 +14,9 @@ import {
   formatInteger,
   formatLength,
   normalizeExpression,
+  normalizePage,
+  pageLabel,
+  pageScaleOf,
   prepareLayers,
   projectPoint,
   renderDxf,
@@ -95,57 +97,70 @@ const STROKE = Object.freeze({
   outline: 0.25,
 })
 
-const PAGE = Object.freeze({
-  frameLeft: 8,
-  frameRight: A3_PAGE.widthMm - 8,
-  frameTop: 8,
-  frameBottom: A3_PAGE.heightMm - 8,
-  headerLineY: 31.5,
-  panelLeft: 16,
-  panelRight: 281,
-  panelTop: 36,
-  panelBottom: 336,
-  panelGap: 4,
-  cellPadX: 4,
-  cellTitleBand: 12,
-  cellPadBottom: 5,
-  titleBlockLeft: 180,
-  titleBlockRight: 285,
-  titleBlockTop: 346,
-  titleBlockBottom: 408,
-  titleBlockRows: 6,
-  noteLeft: 12,
-  noteWidth: 163,
-  noteBottom: 408,
-})
-
 const NOTE_FONT = 2.1
 const NOTE_LINE_HEIGHT = 5.2
 
-function panelGrid() {
-  const cellWidth = (PAGE.panelRight - PAGE.panelLeft - PAGE.panelGap) / 2
-  const cellHeight = (PAGE.panelBottom - PAGE.panelTop - PAGE.panelGap) / 2
+function pageLayout(page) {
+  const scale = pageScaleOf(page)
+  const mm = (value) => value * scale
+  const width = page.widthMm
+  const height = page.heightMm
+  const footerBottom = height - mm(12)
+  const titleBlockTop = footerBottom - mm(62)
+  const titleBlockLeft = width - mm(117)
+  return {
+    page,
+    scale,
+    frameLeft: mm(8),
+    frameRight: width - mm(8),
+    frameTop: mm(8),
+    frameBottom: height - mm(8),
+    headerLineY: mm(31.5),
+    panelLeft: mm(16),
+    panelRight: width - mm(16),
+    panelTop: mm(36),
+    panelBottom: titleBlockTop - mm(10),
+    panelGap: mm(4),
+    cellPadX: mm(4),
+    cellTitleBand: mm(12),
+    cellPadBottom: mm(5),
+    titleBlockLeft,
+    titleBlockRight: width - mm(12),
+    titleBlockTop,
+    titleBlockBottom: footerBottom,
+    titleBlockRows: 6,
+    noteLeft: mm(12),
+    noteWidth: titleBlockLeft - mm(5) - mm(12),
+    noteBottom: footerBottom,
+    noteFont: mm(NOTE_FONT),
+    noteLineHeight: mm(NOTE_LINE_HEIGHT),
+  }
+}
+
+function panelGrid(layout) {
+  const cellWidth = (layout.panelRight - layout.panelLeft - layout.panelGap) / 2
+  const cellHeight = (layout.panelBottom - layout.panelTop - layout.panelGap) / 2
   return {
     cellWidth,
     cellHeight,
-    contentWidth: cellWidth - PAGE.cellPadX * 2,
-    contentHeight: cellHeight - PAGE.cellTitleBand - PAGE.cellPadBottom,
+    contentWidth: cellWidth - layout.cellPadX * 2,
+    contentHeight: cellHeight - layout.cellTitleBand - layout.cellPadBottom,
     cells: [
       {
-        x: PAGE.panelLeft,
-        y: PAGE.panelTop,
+        x: layout.panelLeft,
+        y: layout.panelTop,
       },
       {
-        x: PAGE.panelLeft + cellWidth + PAGE.panelGap,
-        y: PAGE.panelTop,
+        x: layout.panelLeft + cellWidth + layout.panelGap,
+        y: layout.panelTop,
       },
       {
-        x: PAGE.panelLeft,
-        y: PAGE.panelTop + cellHeight + PAGE.panelGap,
+        x: layout.panelLeft,
+        y: layout.panelTop + cellHeight + layout.panelGap,
       },
       {
-        x: PAGE.panelLeft + cellWidth + PAGE.panelGap,
-        y: PAGE.panelTop + cellHeight + PAGE.panelGap,
+        x: layout.panelLeft + cellWidth + layout.panelGap,
+        y: layout.panelTop + cellHeight + layout.panelGap,
       },
     ],
   }
@@ -183,7 +198,7 @@ function expressionLabel(expression) {
 }
 
 /**
- * 把准备后的图层排到 A3 图面上。
+ * 把准备后的图层排到所选图面上。
  *
  * @returns 图元集合 + 统计 + 版面元信息。
  */
@@ -195,18 +210,22 @@ export function layoutThreeView(prepared, options = {}) {
   const drawingNo = cleanTitle(options.drawingNo, THREE_VIEW_DRAWING_NO)
   const date = cleanDate(options.date, options.now instanceof Date ? options.now : new Date())
   const projectName = cleanText(options.projectName ?? totals?.projectName, '未命名项目')
+  const page = normalizePage(options)
+  const layout = pageLayout(page)
+  const mm = (value) => value * layout.scale
 
   if (layers.length === 0) {
     return {
       ok: false,
       error: prepared?.error ?? '没有可绘制的框架构件。',
-      meta: { title, drawingNo, date, projectName, expression },
+      page,
+      meta: { title, drawingNo, date, projectName, expression, page },
       stats: null,
     }
   }
 
   const members = layers.flatMap((layer) => layer.members)
-  const grid = panelGrid()
+  const grid = panelGrid(layout)
   const projected = THREE_VIEWS.map((view, index) => ({
     view,
     cell: grid.cells[index],
@@ -224,7 +243,8 @@ export function layoutThreeView(prepared, options = {}) {
     return {
       ok: false,
       error: '没有可绘制的框架构件。',
-      meta: { title, drawingNo, date, projectName, expression },
+      page,
+      meta: { title, drawingNo, date, projectName, expression, page },
       stats: null,
     }
   }
@@ -239,13 +259,13 @@ export function layoutThreeView(prepared, options = {}) {
   if (!Number.isFinite(scale) || !(scale > 0)) scale = 1
 
   const lineLayers = [
-    { name: 'FRAME', width: STROKE.frame, cap: 'butt', lines: [] },
-    { name: 'RULE', width: STROKE.rule, cap: 'butt', lines: [] },
-    { name: 'TABLE', width: STROKE.table, cap: 'butt', lines: [] },
-    { name: 'NOTE', width: STROKE.note, cap: 'butt', lines: [] },
+    { name: 'FRAME', width: mm(STROKE.frame), cap: 'butt', lines: [] },
+    { name: 'RULE', width: mm(STROKE.rule), cap: 'butt', lines: [] },
+    { name: 'TABLE', width: mm(STROKE.table), cap: 'butt', lines: [] },
+    { name: 'NOTE', width: mm(STROKE.note), cap: 'butt', lines: [] },
     ...THREE_VIEWS.map((view) => ({
       name: view.layer,
-      width: expression === EXPRESSION.outline ? STROKE.outline : STROKE.centerline,
+      width: mm(expression === EXPRESSION.outline ? STROKE.outline : STROKE.centerline),
       cap: 'round',
       lines: [],
     })),
@@ -253,7 +273,7 @@ export function layoutThreeView(prepared, options = {}) {
   const circles = []
   const texts = []
 
-  const addText = (x, y, text, size, options = {}) => {
+  const pushText = (x, y, text, size, options = {}) => {
     const item = {
       x,
       y,
@@ -267,9 +287,15 @@ export function layoutThreeView(prepared, options = {}) {
     texts.push(item)
     return item
   }
+  const addText = (x, y, text, size, options = {}) => pushText(x, y, text, mm(size), options)
   const addFitText = (x, y, text, maxWidth, size, options = {}) => {
-    const fitted = fitText(text, maxWidth, size, options.minSize ?? size * 0.75)
-    return addText(x, y, fitted.text, fitted.size, options)
+    const fitted = fitText(
+      text,
+      maxWidth,
+      mm(size),
+      mm(options.minSize ?? size * 0.75),
+    )
+    return pushText(x, y, fitted.text, fitted.size, options)
   }
   const addNoteLine = (x1, y1, x2, y2) => {
     lineLayers[3].lines.push([x1, y1, x2, y2])
@@ -283,32 +309,46 @@ export function layoutThreeView(prepared, options = {}) {
 
   /* ── 图框与页眉 ── */
   lineLayers[0].lines.push(
-    [PAGE.frameLeft, PAGE.frameTop, PAGE.frameRight, PAGE.frameTop],
-    [PAGE.frameRight, PAGE.frameTop, PAGE.frameRight, PAGE.frameBottom],
-    [PAGE.frameRight, PAGE.frameBottom, PAGE.frameLeft, PAGE.frameBottom],
-    [PAGE.frameLeft, PAGE.frameBottom, PAGE.frameLeft, PAGE.frameTop],
+    [layout.frameLeft, layout.frameTop, layout.frameRight, layout.frameTop],
+    [layout.frameRight, layout.frameTop, layout.frameRight, layout.frameBottom],
+    [layout.frameRight, layout.frameBottom, layout.frameLeft, layout.frameBottom],
+    [layout.frameLeft, layout.frameBottom, layout.frameLeft, layout.frameTop],
   )
-  addRuleLine(12, PAGE.headerLineY, 285, PAGE.headerLineY)
+  addRuleLine(
+    mm(12),
+    layout.headerLineY,
+    page.widthMm - mm(12),
+    layout.headerLineY,
+  )
 
-  addFitText(16, 22, title, 250, 7.2, { bold: true, minSize: 5 })
+  const extraWidth = page.widthMm - mm(297)
+  addFitText(mm(16), mm(22), title, mm(250) + extraWidth, 7.2, { bold: true, minSize: 5 })
   addFitText(
-    16,
-    28,
+    mm(16),
+    mm(28),
     `${projectName} · 三视图与轴测（2×2） · ${expressionLabel(expression)}`,
-    235,
+    mm(235) + extraWidth,
     3,
     { minSize: 2.2 },
   )
-  addFitText(284, 17.8, 'A3 竖版 · 黑白工程线稿', 120, 2.8, { anchor: 'end', minSize: 2.2 })
-  addFitText(284, 23.4, date, 120, 2.4, { anchor: 'end', minSize: 2 })
-  addFitText(284, 28.8, '主视图 / 左视图 / 俯视图 / 轴测图', 120, 2, {
+  addFitText(
+    page.widthMm - mm(13),
+    mm(17.8),
+    `${pageLabel(page)} · 黑白工程线稿`,
+    mm(120),
+    2.8,
+    { anchor: 'end', minSize: 2.2 },
+  )
+  addFitText(page.widthMm - mm(13), mm(23.4), date, mm(120), 2.4, {
+    anchor: 'end',
+    minSize: 2,
+  })
+  addFitText(page.widthMm - mm(13), mm(28.8), '主视图 / 左视图 / 俯视图 / 轴测图', mm(120), 2, {
     anchor: 'end',
     minSize: 1.7,
   })
 
   /* ── 2×2 视图区 ── */
-  const contentTopOffset = PAGE.cellTitleBand
-  const contentBottomInset = PAGE.cellPadBottom
   for (const item of valid) {
     const { view, cell, bbox } = item
     addRuleLine(cell.x, cell.y, cell.x + grid.cellWidth, cell.y)
@@ -326,24 +366,24 @@ export function layoutThreeView(prepared, options = {}) {
     )
     addRuleLine(cell.x, cell.y + grid.cellHeight, cell.x, cell.y)
 
-    addText(cell.x + PAGE.cellPadX, cell.y + 7.8, view.title, 3.2, { bold: true })
+    addText(cell.x + layout.cellPadX, cell.y + mm(7.8), view.title, 3.2, { bold: true })
     addFitText(
-      cell.x + grid.cellWidth - PAGE.cellPadX,
-      cell.y + 7.6,
+      cell.x + grid.cellWidth - layout.cellPadX,
+      cell.y + mm(7.6),
       view.hint,
-      grid.cellWidth - 50,
+      grid.cellWidth - mm(50),
       2,
       { anchor: 'end', minSize: 1.6 },
     )
     addNoteLine(
-      cell.x + PAGE.cellPadX,
-      cell.y + 10.2,
-      cell.x + grid.cellWidth - PAGE.cellPadX,
-      cell.y + 10.2,
+      cell.x + layout.cellPadX,
+      cell.y + mm(10.2),
+      cell.x + grid.cellWidth - layout.cellPadX,
+      cell.y + mm(10.2),
     )
 
-    const contentX = cell.x + PAGE.cellPadX
-    const contentY = cell.y + contentTopOffset
+    const contentX = cell.x + layout.cellPadX
+    const contentY = cell.y + layout.cellTitleBand
     const contentWidth = grid.contentWidth
     const contentHeight = grid.contentHeight
     const width = bbox.uMax - bbox.uMin
@@ -379,35 +419,40 @@ export function layoutThreeView(prepared, options = {}) {
 
   /* ── 标题栏 ── */
   const titleBlockRowHeight =
-    (PAGE.titleBlockBottom - PAGE.titleBlockTop) / PAGE.titleBlockRows
+    (layout.titleBlockBottom - layout.titleBlockTop) / layout.titleBlockRows
   addTableLine(
-    PAGE.titleBlockLeft,
-    PAGE.titleBlockTop,
-    PAGE.titleBlockRight,
-    PAGE.titleBlockTop,
+    layout.titleBlockLeft,
+    layout.titleBlockTop,
+    layout.titleBlockRight,
+    layout.titleBlockTop,
   )
   addTableLine(
-    PAGE.titleBlockRight,
-    PAGE.titleBlockTop,
-    PAGE.titleBlockRight,
-    PAGE.titleBlockBottom,
+    layout.titleBlockRight,
+    layout.titleBlockTop,
+    layout.titleBlockRight,
+    layout.titleBlockBottom,
   )
   addTableLine(
-    PAGE.titleBlockRight,
-    PAGE.titleBlockBottom,
-    PAGE.titleBlockLeft,
-    PAGE.titleBlockBottom,
+    layout.titleBlockRight,
+    layout.titleBlockBottom,
+    layout.titleBlockLeft,
+    layout.titleBlockBottom,
   )
   addTableLine(
-    PAGE.titleBlockLeft,
-    PAGE.titleBlockBottom,
-    PAGE.titleBlockLeft,
-    PAGE.titleBlockTop,
+    layout.titleBlockLeft,
+    layout.titleBlockBottom,
+    layout.titleBlockLeft,
+    layout.titleBlockTop,
   )
-  addTableLine(204, PAGE.titleBlockTop, 204, PAGE.titleBlockBottom)
-  for (let index = 1; index < PAGE.titleBlockRows; index += 1) {
-    const y = PAGE.titleBlockTop + titleBlockRowHeight * index
-    addTableLine(PAGE.titleBlockLeft, y, PAGE.titleBlockRight, y)
+  addTableLine(
+    layout.titleBlockLeft + mm(24),
+    layout.titleBlockTop,
+    layout.titleBlockLeft + mm(24),
+    layout.titleBlockBottom,
+  )
+  for (let index = 1; index < layout.titleBlockRows; index += 1) {
+    const y = layout.titleBlockTop + titleBlockRowHeight * index
+    addTableLine(layout.titleBlockLeft, y, layout.titleBlockRight, y)
   }
 
   const titleBlockDisplayName = /三视图/.test(title) ? title : `${title}（三视图）`
@@ -420,19 +465,23 @@ export function layoutThreeView(prepared, options = {}) {
     ['绘制', 'BiO 自动生成'],
   ]
   titleBlockRowsData.forEach(([label, value], index) => {
-    const top = PAGE.titleBlockTop + titleBlockRowHeight * index
-    const labelBaseline = top + titleBlockRowHeight / 2 + 0.7
-    const valueBaseline = top + titleBlockRowHeight / 2 + 0.8
-    addFitText(181.5, labelBaseline, label, 20, 2, { minSize: 1.6 })
-    addFitText(205.5, valueBaseline, value, 78, 2.3, { minSize: 1.6 })
+    const top = layout.titleBlockTop + titleBlockRowHeight * index
+    const labelBaseline = top + titleBlockRowHeight / 2 + mm(0.7)
+    const valueBaseline = top + titleBlockRowHeight / 2 + mm(0.8)
+    addFitText(layout.titleBlockLeft + mm(1.5), labelBaseline, label, mm(20), 2, {
+      minSize: 1.6,
+    })
+    addFitText(layout.titleBlockLeft + mm(25.5), valueBaseline, value, mm(78), 2.3, {
+      minSize: 1.6,
+    })
   })
 
   /* ── 备注：编组、视图方向、表达方式与统计 ── */
   const groupLine = fitText(
     `编组：${layers.map((layer) => layer.name).join('、')}`,
-    PAGE.noteWidth,
-    NOTE_FONT,
-    1.4,
+    layout.noteWidth,
+    layout.noteFont,
+    mm(1.4),
   )
   const fallbackCount = Number(totals?.fallbackSectionCount ?? 0)
   const paragraphs = [
@@ -446,15 +495,16 @@ export function layoutThreeView(prepared, options = {}) {
   const noteEntries = [
     { text: groupLine.text, size: groupLine.size },
     ...paragraphs.flatMap((paragraph) =>
-      wrapText(paragraph, PAGE.noteWidth, NOTE_FONT).map((text) => ({
+      wrapText(paragraph, layout.noteWidth, layout.noteFont).map((text) => ({
         text,
-        size: NOTE_FONT,
+        size: layout.noteFont,
       })),
     ),
   ]
-  const noteTop = PAGE.noteBottom - Math.max(0, noteEntries.length - 1) * NOTE_LINE_HEIGHT
+  const noteTop =
+    layout.noteBottom - Math.max(0, noteEntries.length - 1) * layout.noteLineHeight
   noteEntries.forEach((entry, index) => {
-    addText(PAGE.noteLeft, noteTop + index * NOTE_LINE_HEIGHT, entry.text, entry.size)
+    pushText(layout.noteLeft, noteTop + index * layout.noteLineHeight, entry.text, entry.size)
   })
 
   const meta = {
@@ -464,6 +514,7 @@ export function layoutThreeView(prepared, options = {}) {
     projectName,
     expression,
     view: THREE_VIEW_AXONOMETRIC_VIEW,
+    page,
     scale,
     noteTop,
     views: valid.map((item) => ({
@@ -476,7 +527,7 @@ export function layoutThreeView(prepared, options = {}) {
       bbox: item.bbox,
     })),
     svgTitle: `${title}${expression === EXPRESSION.outline ? '（真实截面外轮廓）' : '（中心线）'}`,
-    svgDescription: `${projectName} 结构三视图，主视图、左视图、俯视图与轴测图按 2×2 排列，${expressionLabel(expression)}，A3 竖版黑白线稿，四视图同比例示意。`,
+    svgDescription: `${projectName} 结构三视图，主视图、左视图、俯视图与轴测图按 2×2 排列，${expressionLabel(expression)}，${pageLabel(page)}黑白线稿，四视图同比例示意。`,
   }
 
   return {
@@ -484,6 +535,7 @@ export function layoutThreeView(prepared, options = {}) {
     lineLayers,
     circles,
     texts,
+    page,
     stats: {
       ...(totals ?? {}),
       title,
@@ -505,6 +557,8 @@ export function layoutThreeView(prepared, options = {}) {
  *   groupOrder?: readonly (string|number)[],
  *   groupIds?: readonly (string|number)[],
  *   expression?: string,
+ *   pageSize?: 'A4'|'A3'|'A2'|'A1'|'A0',
+ *   orientation?: 'portrait'|'landscape',
  *   title?: string,
  *   drawingNo?: string,
  *   date?: string,
@@ -568,6 +622,7 @@ export function buildThreeView(input = {}) {
 
   return {
     ok: true,
+    page: layout.page,
     svg: renderSvg(layout),
     dxf: renderDxf(layout),
     stats: layout.stats,

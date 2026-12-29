@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "结构制图插件：Ribbon「绘图」页签提供「结构体系构成图」与「结构三视图」对话框，按显式编组生成 A3 图，导出 SVG/DXF/PNG（不写项目文档）",
+  "description": "结构制图插件：Ribbon「绘图」页签提供「结构体系构成图」与「结构三视图」对话框，按显式编组生成图纸（可选 A4–A0 与竖版/横版），导出 SVG/DXF/PNG（不写项目文档）",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
