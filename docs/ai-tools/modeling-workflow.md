@@ -65,8 +65,8 @@
 - `struct.list_loads` 先看样式 id 与每条荷载的 `loadIndex`；荷载没有全局 id，按“样式 id + 下标”寻址。
 - `struct.add_load` 追加一条（线荷载可用 `q` / `q2` 表达三角形 / 梯形）；`struct.update_load` 用补丁语义改一条既有荷载（面荷载可改 `transfer` 导荷目标 / 分布，`clear:["transfer"]` 清回旧文档默认；不能改 `kind`）；`struct.add_span_point_load` 在构件跨内施加集中力（自动打断，一步撤销）；`struct.remove_load` 删除一条（后面的条目会前移，**不要缓存下标**）。
 - 面荷载导荷（ADR-0077）：`transfer.target` = `shell` / `frames` / `joints`；只有 `frames` 接受 `distribution`（新写入必须显式 `one-way` / `two-way`，`auto` 仅旧文档兼容）；只导荷虚面不能 `target='shell'`。详见 [loads-cases-combinations](loads-cases-combinations.md) §5.2。
-- 显式忽略（ADR-0087）：温度 / 应变荷载可设 `ignored: true`，派生跳过该条并保留在文档中，文档校验给 warning，工作台「构件设计」页签禁用；`struct.update_load` 可用 `ignored:false` 或 `clear:["ignored"]` 恢复。不要把 ignored 当作用来掩盖字段 / 数值错误的通用手段。
-- 自动忽略（ADR-0089）：温度 / 应变荷载落在无派生单元或单元 / 分析类型不支持的构件上时，派生层**整条跳过并给 `*-load-auto-ignored` warning**（不写 `ignored`、不改文件）；数据错误（数值 / 缺 α / 重复 / 引用等）仍硬失败。存在自动忽略荷载时设计页签禁用。
+- 显式忽略（ADR-0087 / ADR-0091）：温度 / 应变荷载可设 `ignored: true`，派生跳过该条并保留在文档中，文档校验给 warning；忽略荷载不再禁用「构件设计」页签。`struct.update_load` 可用 `ignored:false` 或 `clear:["ignored"]` 恢复。不要把 ignored 当作用来掩盖字段 / 数值错误的通用手段。
+- 自动忽略（ADR-0089 / ADR-0091）：温度 / 应变荷载落在无派生单元或单元 / 分析类型不支持的构件上时，派生层**整条跳过并给 `*-load-auto-ignored` warning**（不写 `ignored`、不改文件）；数据错误（数值 / 缺 α / 重复 / 引用等）仍硬失败。自动忽略 warning 不再禁用设计页签。
 - 温度荷载的 α 缺省链：荷载显式 α → 构件材料 `alphaT` → 显式失败（不猜 0）。见 `loads-cases-combinations`。
 
 ## 7. 工况与组合（AI 可写）

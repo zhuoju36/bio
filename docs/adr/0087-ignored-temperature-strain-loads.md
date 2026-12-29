@@ -5,9 +5,11 @@
 - **影响**：
   - `ProjectDocumentV8` 的 `TemperatureLoad` / `StrainLoad` / `SurfaceStrainLoad` 新增可选 `ignored?: boolean`；不提升文档格式版本（仍为 v9）
   - 文档校验、store 写入守卫与派生层对忽略荷载统一处理；新增 `temperature-load-ignored` / `strain-load-ignored` warning
-  - 工作台荷载编辑器增加忽略勾选；荷载页新增「编辑荷载…」既有荷载选择器（底栏荷载表移除后，既有荷载编辑器原先没有 UI 入口）；存在忽略荷载时「构件设计」页签禁用（基于同一份文档校验 warning）
+  - 工作台荷载编辑器增加忽略勾选；荷载页新增「编辑荷载…」既有荷载选择器（底栏荷载表移除后，既有荷载编辑器原先没有 UI 入口）；存在忽略荷载时曾禁用「构件设计」页签（基于同一份文档校验 warning），**该门禁已由 ADR-0091 取消**
   - 修正三角面温度的 UI 误拦截；线性 `shell3` 温度能力本身早已具备
   - `struct.add_load` / `struct.update_load` 接受 `ignored`；相关 AI 手册、数据清单与测试同步
+
+> **2026-12-29 修订**：忽略荷载不再禁用「构件设计」页签，见 [ADR-0091](0091-ignored-loads-do-not-block-design.md)。本文中设计页签禁用门禁的描述只代表 ADR-0087 当时决策。
 
 ---
 

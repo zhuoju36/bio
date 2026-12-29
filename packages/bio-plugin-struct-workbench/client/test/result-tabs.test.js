@@ -4,8 +4,7 @@
  * 三种状态 → 结果页签与共享「构件设计」页签：
  *  - 没有文档 / 未求解 / 结果 hash 与当前模型不符（快照 `stale`）→ 结果页禁用；
  *  - 有文档 + 有结果且不过期 → 恢复（切到符合时自动恢复）；
- *  - 「构件设计」页签要求有文档，且没有显式 ignored 或派生自动忽略的温度 /
- *    应变荷载 warning（含求解前配置，不要求已有结果；有忽略荷载时禁用设计验算）。
+ *  - 「构件设计」页签只要求有文档，不要求已有结果；忽略荷载 warning 不禁用它。
  *
  * 判据复用 `result-presence.js` 的 `viewHasResults`（`stale` + 结果内容），
  * 不在这里重算 inputHash。
@@ -100,7 +99,6 @@ test('判据：没有文档 / 未求解 / 结果过期 → 禁用；有结果且
     enabled: false,
     hasDocument: false,
     hasResults: true,
-    hasIgnoredLoads: false,
   })
   assert.equal(resultTabsAvailability(undefined).enabled, false)
   assert.equal(resultTabsAvailability(null).enabled, false)
@@ -156,7 +154,7 @@ test('判据：没有文档 / 未求解 / 结果过期 → 禁用；有结果且
   )
 })
 
-test('ignored 荷载 warning：结果页仍可用，构件设计页签 fail-closed', () => {
+test('显式 ignored 荷载 warning：结果页仍可用，构件设计页签仍可用', () => {
   const ignored = solvedState({
     documentIssues: [
       {
@@ -168,16 +166,28 @@ test('ignored 荷载 warning：结果页仍可用，构件设计页签 fail-clos
   })
   const availability = resultTabsAvailability(ignored)
   assert.equal(availability.enabled, true, '结果仍可查看')
-  assert.equal(availability.hasIgnoredLoads, true)
 
   const ribbon = fakeRibbon()
   applyResultTabAvailability(ribbon, ignored)
   assert.deepEqual(ribbon.calls, [
     ['result', true],
-    ['member-design', false],
+    ['member-design', true],
   ])
 
-  // 警告消失（取消忽略 / 删除荷载）后恢复，不需要重新求解才会放开页签。
+  // 没有求解结果时：结果页禁用，但设计页签仍可进入（忽略荷载不阻断）。
+  const noRunRibbon = fakeRibbon()
+  applyResultTabAvailability(noRunRibbon, {
+    document: {},
+    stale: false,
+    run: undefined,
+    documentIssues: ignored.documentIssues,
+  })
+  assert.deepEqual(noRunRibbon.calls, [
+    ['result', false],
+    ['member-design', true],
+  ])
+
+  // 警告消失后行为不变。
   const ribbon2 = fakeRibbon()
   applyResultTabAvailability(ribbon2, solvedState({ documentIssues: [] }))
   assert.deepEqual(ribbon2.calls, [
@@ -186,7 +196,7 @@ test('ignored 荷载 warning：结果页仍可用，构件设计页签 fail-clos
   ])
 })
 
-test('自动忽略的派生 warning：同样禁用构件设计页签，结果页仍可看', () => {
+test('自动忽略的派生 warning：结果页与构件设计页签都仍可用', () => {
   const state = solvedState({
     warnings: [
       {
@@ -199,13 +209,12 @@ test('自动忽略的派生 warning：同样禁用构件设计页签，结果页
   })
   const availability = resultTabsAvailability(state)
   assert.equal(availability.enabled, true, '已求解结果仍可查看')
-  assert.equal(availability.hasIgnoredLoads, true)
 
   const ribbon = fakeRibbon()
   applyResultTabAvailability(ribbon, state)
   assert.deepEqual(ribbon.calls, [
     ['result', true],
-    ['member-design', false],
+    ['member-design', true],
   ])
 })
 

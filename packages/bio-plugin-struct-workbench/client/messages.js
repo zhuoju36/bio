@@ -1593,7 +1593,7 @@ export const workbenchMessages = {
     'workbench.loads.field.eps0': '初始应变 ε0',
     'workbench.loads.ignored-option': '忽略此荷载（不参与计算）',
     'workbench.loads.ignored-note':
-      '勾选后该条温度 / 应变荷载不进入任何工况，派生会跳过它，并在「校验问题」中留下警告。取消勾选后重新参与计算；存在已忽略荷载时「构件设计」页签会被禁用，避免用少了荷载的结果做设计验算。',
+      '勾选后该条温度 / 应变荷载不进入任何工况，派生会跳过它，并在「校验问题」中留下警告。取消勾选后重新参与计算；设计验算仍使用其余荷载的有效结果，不会因存在忽略荷载被禁用。',
     'workbench.loads.field.ux': 'ux（X 向平动）',
     'workbench.loads.field.uy': 'uy（Y 向平动）',
     'workbench.loads.field.uz': 'uz（Z 向平动）',
@@ -4767,7 +4767,7 @@ export const workbenchMessages = {
     'workbench.loads.field.eps0': 'Initial strain ε0', // needs-review
     'workbench.loads.ignored-option': 'Ignore this load (do not calculate)', // needs-review
     'workbench.loads.ignored-note':
-      'When checked, this temperature / strain load does not enter any case: derivation skips it and leaves a warning in Checks. Uncheck to include it again. While ignored loads exist, the Member design tab is disabled so results computed without those loads cannot be used for design checks.', // needs-review
+      'When checked, this temperature / strain load does not enter any case: derivation skips it and leaves a warning in Checks. Uncheck to include it again. Member design still runs on the remaining effective results and is not disabled because ignored loads exist.', // needs-review
     'workbench.loads.field.ux': 'ux (translation X)', // needs-review
     'workbench.loads.field.uy': 'uy (translation Y)', // needs-review
     'workbench.loads.field.uz': 'uz (translation Z)', // needs-review
