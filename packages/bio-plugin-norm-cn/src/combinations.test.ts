@@ -978,19 +978,19 @@ test('含地面运动的时程工况：不静默跳过，写 notes 且不伪造�
   assert.ok(find(result.combinations, '基本组合').length > 0, '非抗震组合照常生成')
 })
 
-test('地震样式只进入抗震组合；温度等不认识的种类不参与且记 notes', () => {
+test('地震样式只进入抗震组合；未知种类不参与且记 notes', () => {
   const dead = pattern(1, '恒载', 'dead')
   const live = pattern(2, '楼面活载-旅馆', 'live')
   const seismic = pattern(3, '地震', 'seismic')
-  const temperature = pattern(4, '温度', 'temperature')
-  const patterns = [dead, live, seismic, temperature]
+  const prestress = pattern(4, '预应力', 'prestress')
+  const patterns = [dead, live, seismic, prestress]
 
   const result = GB50068_AUTO_GENERATOR.generate(
     document({ patterns, cases: casesFor(patterns) }),
   )
 
   assert.ok(
-    result.notes.some((note) => /温度（temperature，id 4）/.test(note)),
+    result.notes.some((note) => /预应力（prestress，id 4）/.test(note)),
     `实际 notes：${JSON.stringify(result.notes)}`,
   )
   assert.equal(
@@ -1002,8 +1002,91 @@ test('地震样式只进入抗震组合；温度等不认识的种类不参与�
     result.combinations
       .filter((item) => !item.name.startsWith('抗震基本组合'))
       .every((item) => !Object.hasOwn(item.factors, '工况 3') && !Object.hasOwn(item.factors, '工况 4')),
-    '地震/温度样式不能被静默塞进非抗震组合',
+    '地震/未知种类不能被静默塞进非抗震组合',
   )
+})
+
+test('温度样式进入基本/标准/准永久组合（ψc=0.6、ψq=0.4），但不是 GE 也不进抗震组合', () => {
+  const dead = pattern(1, '恒载', 'dead')
+  const live = pattern(2, '楼面活载-旅馆', 'live')
+  const seismic = pattern(3, '地震', 'seismic')
+  const plus = pattern(4, 'T+', 'temperature')
+  const minus = pattern(5, 'T-', 'temperature')
+  const patterns = [dead, live, seismic, plus, minus]
+  const mapping = new Map([
+    [1, 11],
+    [2, 12],
+    [3, 13],
+    [4, 14],
+    [5, 15],
+  ])
+
+  const result = GB50068_AUTO_GENERATOR.generate(
+    document({ patterns, cases: casesFor(patterns) }),
+  )
+
+  const fundamentals = find(result.combinations, '基本组合')
+  assert.equal(fundamentals.length, 3, '活载、T+、T- 各主导一条基本组合')
+  const liveLed = fundamentals.find((item) => item.name === '基本组合：楼面活载-旅馆 主导')
+  const plusLed = fundamentals.find((item) => item.name === '基本组合：T+ 主导')
+  const minusLed = fundamentals.find((item) => item.name === '基本组合：T- 主导')
+  assert.ok(liveLed)
+  assert.ok(plusLed)
+  assert.ok(minusLed)
+  assert.deepEqual(factorsOf(liveLed, mapping), {
+    '1': 1.3,
+    '2': 1.5,
+    '4': 0.9, // 温度作为伴随：1.5 × ψc 0.6
+    '5': 0.9,
+  })
+  assert.deepEqual(factorsOf(plusLed, mapping), {
+    '1': 1.3,
+    '2': 1.05,
+    '4': 1.5,
+    '5': 0.9,
+  })
+  assert.deepEqual(factorsOf(minusLed, mapping), {
+    '1': 1.3,
+    '2': 1.05,
+    '4': 0.9,
+    '5': 1.5,
+  })
+
+  const standards = find(result.combinations, '标准组合')
+  assert.equal(standards.length, 1)
+  assert.deepEqual(factorsOf(standards[0]!, mapping), {
+    '1': 1,
+    '2': 1,
+    '4': 0.6,
+    '5': 0.6,
+  })
+
+  const quasi = find(result.combinations, '准永久组合')
+  assert.equal(quasi.length, 1)
+  assert.deepEqual(factorsOf(quasi[0]!, mapping), {
+    '1': 1,
+    '2': 0.4,
+    '4': 0.4,
+    '5': 0.4,
+  })
+
+  const seismicCombinations = find(result.combinations, '抗震基本组合')
+  assert.equal(seismicCombinations.length, 2)
+  for (const combination of seismicCombinations) {
+    const factors = factorsOf(combination, mapping)
+    assert.equal(factors['4'], undefined, '温度不进抗震基本组合')
+    assert.equal(factors['5'], undefined, '温度不进抗震基本组合')
+    assert.equal(factors['1'], 1.3)
+    assert.equal(factors['2'], 0.65, 'GE 中活载按 1.3 × 0.5')
+    assert.equal(Math.abs(factors['3'] ?? 0), 1.4)
+  }
+
+  const noteText = result.notes.join('\n')
+  assert.match(noteText, /温度样式 T\+（id 4）、T-（id 5） 已按可变作用处理/)
+  assert.match(noteText, /GB 50009-2012 第 9\.1\.3 条：ψc=0\.6、ψq=0\.4/)
+  assert.match(noteText, /样式 T\+（温度）：ψc=0\.6（GB 50009-2012 第 9\.1\.3 条）/)
+  assert.match(noteText, /样式 T\+（温度）：[^\n]*ψq=0\.4（GB 50009-2012 第 9\.1\.3 条，进入准永久组合）/)
+  assert.match(noteText, /样式 T\+（温度）：[^\n]*GE 不计入/)
 })
 
 /* ─────────────────────────── 纯函数 / 系数声明 ─────────────────────────── */
@@ -1078,7 +1161,10 @@ test('notes 里写明用了哪一组系数，并声明"是常用值不是规范�
   assert.match(declaration, /γQ=1\.5/)
   assert.match(declaration, /ψc\(活\)=0\.7/)
   assert.match(declaration, /ψc\(风\)=0\.6/)
+  assert.match(declaration, /ψc\(温度\)=0\.6/)
   assert.match(declaration, /ψq\(活\)=0\.6/)
+  assert.match(declaration, /ψq\(温度\)=0\.4/)
+  assert.match(declaration, /温度作用不计入 GE/)
   assert.match(declaration, /γG\(GE\)=1\.3/)
   assert.match(declaration, /γEh=1\.4/)
   assert.match(declaration, /GB 50011-2010 2024 年版表 5\.4\.1/)
