@@ -96,7 +96,7 @@ SAP2000 把这件事分成两类荷载指派：
 - 命名用户坐标系、面积局部轴自定义旋转；
 - `frame3d-corotational` / `frame3d-plastic` 的真实分布荷载内核入口；
 - 现有重力线荷载轴向路径的迁移；
-- S2K 面积导荷的导入/导出（可另立任务）。
+- ~~S2K 面积导荷的导入/导出~~（已由 ADR-0055 的 2026-12-29 修订补齐；`target='joints'` 仍不导出）。
 
 ## 分阶段实施与验收
 
@@ -106,7 +106,7 @@ SAP2000 把这件事分成两类荷载指派：
 | P1 | `fem-rs` frame3d 轴向分布荷载、wasm/native/staged、解析测试 | 已完成：`fem-rs` 提交 `124687f` |
 | P2 | `bio` IR/适配层接通 frame3d 轴向 `qu`/`ramp`，保留共旋/塑性铰等价路径 | 已完成（本轮）：`supportedLoadComponents` 扩为 `[0,1,2]`，线性真实轴向、共旋/塑性铰折算，含 `local-u` 线荷载与测试 |
 | P3 | 荷载指派目标/分布、三角形/四边形、任意朝向、三角化/形心分配、节点导力、缺边折节点、阶段切分修复 | 核心已实现（本轮）：按荷载 `target/distribution`、3/4 角点、单向/双向、到框架/节点、缺边折角点、阶段切分与校验同步；任意四边形双向的精确 SAP 对拍留给 P5 |
-| P4 | 荷载编辑器、AI 工具、校验、错误文案、文档与 S2K（可选） | 已完成（本轮）：工作台按每条面荷载设置 / 显示 `transfer.target` 与 `distribution`（旧文档无字段显示派生默认、不改则不写；只导荷面禁用 shell；新写入到框架强制显式 one-way / two-way）；AI `struct.add_load` / `struct.update_load` / `struct.list_loads` 与手册同步；store / 文档 / 派生三处校验；属性检查器与模型树显示导荷；S2K 面积导荷未纳入（见下） |
+| P4 | 荷载编辑器、AI 工具、校验、错误文案、文档与 S2K（可选） | 已完成（本轮）：工作台按每条面荷载设置 / 显示 `transfer.target` 与 `distribution`（旧文档无字段显示派生默认、不改则不写；只导荷面禁用 shell；新写入到框架强制显式 one-way / two-way）；AI `struct.add_load` / `struct.update_load` / `struct.list_loads` 与手册同步；store / 文档 / 派生三处校验；属性检查器与模型树显示导荷；S2K 面积导荷最初未纳入，已由 ADR-0055 的 2026-12-29 修订补齐 `Section=None` 与 `AREA LOADS - UNIFORM TO FRAME` |
 | P5 | SAP 参考对拍、5199 模型验证、全量测试、跨仓发布/重启 5199 | 依赖 P4；5199 验证用副本/独立端口 |
 
 ### 验收（P3 及以后）
@@ -128,4 +128,4 @@ SAP2000 把这件事分成两类荷载指派：
 ## P4 交付记录（2026-12-23）
 
 - **文档格式版本不升级**：`SurfaceLoad.transfer` 是可选字段，缺省规则（`behavior='none'` → `frames` + `auto`，其余 → `shell`）与 P3 及旧文档完全一致；v9 文档无需迁移，旧文档可原样打开。没有新增必填字段或改默认语义，升级版本号只会制造一次没有信息量的迁移。校验 / 写入守卫对未知枚举、非 `frames` 带 `distribution`、只导荷面选 `shell` 显式报错；`auto` 仍被校验接受（旧文档兼容），但新 UI / AI 写入路径要求 `one-way` / `two-way`。
-- **边界**：S2K 的 `AREA LOADS - UNIFORM TO FRAME` 导入导出仍未实现（§8 首期非目标）；为避免语义误导出，导出时 `target` 不是 `shell` 的面积荷载会跳过并给 warning。任意四边形双向的精确 SAP 对拍仍属 P5。面积局部轴自定义旋转 / 命名用户坐标系仍不在首期。
+- **边界**：原 P4 的 S2K U2F 首期非目标已由 ADR-0055 的 2026-12-29 修订补齐：`AREA LOADS - UNIFORM TO FRAME` 与只导荷面 `Section=None` 现在可导出 / 重导入，`target='joints'` 仍显式跳过。任意四边形双向的精确 SAP 对拍仍属 P5。面积局部轴自定义旋转 / 命名用户坐标系仍不在首期。

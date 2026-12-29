@@ -70,9 +70,11 @@
  *
  * ## 排除项（逐类 warning + 计数）
  *
- * 体块、Link、刚性连接、只导荷面、变截面（taper）、工况 / 组合不在本期
- * 导出；集中塑性铰 / 刚臂偏移 / 支座弹簧 / 沉降 / 局部轴也被跳过并说明。
+ * 体块、Link、刚性连接、变截面（taper）、工况 / 组合不在本期导出；
+ * 集中塑性铰 / 刚臂偏移 / 支座弹簧 / 沉降 / 局部轴也被跳过并说明。
  * **不写"看起来对、实际上丢刚度"的近似**：变截面整根跳过，而不是当常截面写。
+ * 只导荷面按 SAP 的 `Section=None` 导出；其到框架的面荷载写
+ * `AREA LOADS - UNIFORM TO FRAME`，到角点的面荷载仍不支持。
  *
  * ## 行尾与时间戳
  *
@@ -305,6 +307,61 @@ function row(pairs: readonly (readonly [string, string])[]): string {
   return pairs.map(([key, value]) => `${key}=${value}`).join('   ')
 }
 
+type SapAreaDistribution = 'One way' | 'Two way'
+
+/**
+ * 旧文档的 `auto` 在 SAP 里没有同名模式，按 BiO 的自动规则落到 SAP 的两种值：
+ *
+ * - 矩形且 `b/a >= 2`、面积局部 1 轴是短边 → `One way`（沿局部 1 轴，与
+ *   BiO 的自动单向一致）；
+ * - 其余（含非矩形、非细长矩形、三角形）→ `Two way`；
+ * - 细长矩形但局部 1 轴是长边时，BiO 的自动荷载走向是长边，而 SAP 的
+ *   `One way` 只沿局部 1 轴分配；两者无法同时满足，按 `Two way` 近似并
+ *   在导出 warnings 里汇总提示。
+ */
+function autoSapDistribution(corners: readonly Point3[]): {
+  readonly value: SapAreaDistribution
+  readonly approximated: boolean
+} {
+  if (corners.length !== 4) return { value: 'Two way', approximated: false }
+  const p0 = corners[0]
+  const p1 = corners[1]
+  const p2 = corners[2]
+  const p3 = corners[3]
+  if (p0 === undefined || p1 === undefined || p2 === undefined || p3 === undefined) {
+    return { value: 'Two way', approximated: false }
+  }
+  const edge = (start: Point3, end: Point3): Point3 => [
+    end[0] - start[0],
+    end[1] - start[1],
+    end[2] - start[2],
+  ]
+  const length = (vector: Point3): number => Math.hypot(vector[0], vector[1], vector[2])
+  const e0 = edge(p0, p1)
+  const e1 = edge(p1, p2)
+  const e2 = edge(p2, p3)
+  const e3 = edge(p3, p0)
+  const l0 = length(e0)
+  const l1 = length(e1)
+  const l2 = length(e2)
+  const l3 = length(e3)
+  const tolerance = Math.max(l0, l1, l2, l3, 1) * 1e-9
+  if (Math.abs(l0 - l2) > tolerance || Math.abs(l1 - l3) > tolerance) {
+    return { value: 'Two way', approximated: false }
+  }
+  if (l0 === 0 || l1 === 0) return { value: 'Two way', approximated: false }
+  const dot = e0[0] * e1[0] + e0[1] * e1[1] + e0[2] * e1[2]
+  if (Math.abs(dot) > tolerance * Math.max(l0, l1)) {
+    return { value: 'Two way', approximated: false }
+  }
+  const a = Math.min(l0, l1)
+  const b = Math.max(l0, l1)
+  if (b < 2 * a) return { value: 'Two way', approximated: false }
+  return l0 <= l1
+    ? { value: 'One way', approximated: false }
+    : { value: 'Two way', approximated: true }
+}
+
 /* ─────────────────────────── TABLE 文本 ─────────────────────────── */
 
 class S2kWriter {
@@ -520,15 +577,26 @@ interface ExportFrame {
   readonly materialLabel?: string
 }
 
-interface ExportSurface {
+interface ExportSurfaceBase {
   readonly member: DocumentMemberV8
   readonly id: number
   /** `CONNECTIVITY - AREA` 的 `Joint1…4`（文档 joint id 的文本形式）。 */
   readonly joints: readonly string[]
   readonly corners: readonly Point3[]
+}
+
+interface ExportSurfaceShell extends ExportSurfaceBase {
+  readonly loadOnly?: false
   readonly section: SurfaceSection
   readonly materialLabel?: string
 }
+
+interface ExportSurfaceLoadOnly extends ExportSurfaceBase {
+  readonly loadOnly: true
+  readonly section?: undefined
+}
+
+type ExportSurface = ExportSurfaceShell | ExportSurfaceLoadOnly
 
 /**
  * 文档 → `.s2k` 文本 + 统计（**只接受 v8**：joints 一等实体）。
@@ -897,14 +965,6 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
       continue
     }
     if (member.kind === 'surface') {
-      if (member.surface?.behavior === 'none') {
-        collector.skip(
-          'surface-load-only-not-exported',
-          '只导荷面（surface.behavior = none）不是 SAP 的面单元；导荷结果由本仓库派生，s2k 里没有对应表，整面跳过。',
-          memberLabel(member),
-        )
-        continue
-      }
       const refs = member.joints
       if (!Array.isArray(refs) || (refs.length !== 3 && refs.length !== 4)) {
         collector.skip(
@@ -943,6 +1003,19 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
         )
         continue
       }
+      if (member.surface?.behavior === 'none') {
+        // SAP 的 None 面积对象不参与刚度，但保留几何并可作为
+        // Uniform to Frame 的导荷载体；这就是文档层的只导荷面。
+        const loadOnlySurface: ExportSurface = {
+          member,
+          id: member.id,
+          joints: cornerLabels,
+          corners: cornerPoints,
+          loadOnly: true,
+        }
+        exportedSurfaces.push(loadOnlySurface)
+        continue
+      }
       const section = surfaceSectionsInput.find((candidate) => candidate.id === member.sectionId)
       const sectionLabel = member.sectionId === undefined ? undefined : surfaceSectionLabels.get(member.sectionId)
       if (section === undefined || sectionLabel === undefined) {
@@ -978,7 +1051,7 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
     throw new S2kExportError(
       's2k-nothing-to-export',
       '当前模型没有可导出的框架 / 面构件：SAP2000 的 s2k 需要至少一根框架或一个面单元。' +
-        '体块、Link、只导荷面与变截面本期不导出（见 skipped 明细）。',
+        '体块、Link 与变截面本期不导出（见 skipped 明细）。',
       'document',
       skipped,
     )
@@ -1158,6 +1231,9 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
   const jointLoadRows: string[] = []
   const frameLoadRows: string[] = []
   const areaLoadRows: string[] = []
+  const areaLoadToFrameRows: string[] = []
+  const autoDistributionExamples: string[] = []
+  let autoDistributionApproximated = 0
   let loadRows = 0
   for (const pattern of patterns) {
     const patternLabel = patternLabels.get(pattern.id)
@@ -1343,7 +1419,7 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
         if (surface === undefined) {
           collector.skip(
             'area-load-not-exported',
-            '面荷载作用在未导出的面上（只导荷面 / 截面缺失 / 退化面），跳过。',
+            '面荷载作用在未导出的面上（截面缺失 / 退化面），跳过。',
             memberRef(load.member),
           )
           continue
@@ -1352,75 +1428,128 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
           collector.skip('area-load-not-exported', '面荷载集度缺失 / 非有限 / 为 0，跳过。', memberRef(load.member))
           continue
         }
-        // ADR-0077：到框架 / 到角点的面荷载不是 SAP 的 "AREA LOADS - UNIFORM"
-        // （它是壳面均布荷载）；本仓的 s2k 导出没有 Uniform to Frame 表，
-        // 直接按壳荷载写出会改变语义。显式跳过并说明，不静默误导出。
+        // ADR-0077：shell 目标写 AREA LOADS - UNIFORM；frames 目标写
+        // AREA LOADS - UNIFORM TO FRAME；joints 目标（角点一致节点力）尚无
+        // SAP 表对应，显式跳过，避免误当壳荷载。
         const rawTransfer: unknown = (load as unknown as Record<string, unknown>)['transfer']
-        if (rawTransfer !== undefined) {
-          const transferTarget =
-            typeof rawTransfer === 'object' && rawTransfer !== null && !Array.isArray(rawTransfer)
-              ? (rawTransfer as Record<string, unknown>)['target']
-              : undefined
-          if (transferTarget !== 'shell') {
+        let target: 'shell' | 'frames' | 'joints'
+        let rawDistribution: unknown
+        if (rawTransfer === undefined) {
+          // 文档缺省：只导荷面到框架 + auto，参与刚度的面到壳。
+          target = surface.loadOnly === true ? 'frames' : 'shell'
+        } else {
+          if (typeof rawTransfer !== 'object' || rawTransfer === null || Array.isArray(rawTransfer)) {
             collector.skip(
               'area-load-transfer-not-exported',
-              `面荷载导荷目标 target='${String(transferTarget ?? '?')}' 未纳入 s2k 导出` +
-                '（AREA LOADS - UNIFORM TO FRAME 表本期不写）；跳过这条荷载，避免当成壳面荷载误导出。',
+              '面荷载 transfer 不是对象，无法判断导荷目标，跳过这条荷载。',
+              memberRef(load.member),
+            )
+            continue
+          }
+          const record = rawTransfer as Record<string, unknown>
+          const transferTarget = record['target']
+          if (transferTarget !== 'shell' && transferTarget !== 'frames' && transferTarget !== 'joints') {
+            collector.skip(
+              'area-load-transfer-not-exported',
+              `面荷载导荷目标 target='${String(transferTarget ?? '?')}' 无效；跳过这条荷载。`,
+              memberRef(load.member),
+            )
+            continue
+          }
+          target = transferTarget
+          rawDistribution = record['distribution']
+        }
+        if (target === 'joints') {
+          collector.skip(
+            'area-load-transfer-not-exported',
+            "面荷载导荷目标 target='joints'（角点一致节点力）没有对应的 SAP 面积荷载表；跳过这条荷载，不按壳荷载误导出。",
+            memberRef(load.member),
+          )
+          continue
+        }
+        if (target === 'shell' && surface.loadOnly === true) {
+          collector.skip(
+            'area-load-transfer-not-exported',
+            "只导荷面（Section=None）上的面荷载不能以 target='shell' 导出；跳过这条荷载，避免把 None 面当成有刚度壳。",
+            memberRef(load.member),
+          )
+          continue
+        }
+        if (target === 'shell' && rawDistribution !== undefined) {
+          collector.skip(
+            'area-load-transfer-not-exported',
+            "target='shell' 的面荷载不接受 distribution；跳过这条荷载。",
+            memberRef(load.member),
+          )
+          continue
+        }
+        let distribution: 'One way' | 'Two way' | undefined
+        if (target === 'frames') {
+          if (rawDistribution === undefined || rawDistribution === 'auto') {
+            const mapped = autoSapDistribution(surface.corners)
+            distribution = mapped.value
+            if (mapped.approximated) {
+              autoDistributionApproximated += 1
+              if (autoDistributionExamples.length < 5) {
+                autoDistributionExamples.push(`${memberRef(load.member)}/${pattern.name}`)
+              }
+            }
+          } else if (rawDistribution === 'one-way') {
+            distribution = 'One way'
+          } else if (rawDistribution === 'two-way') {
+            distribution = 'Two way'
+          } else {
+            collector.skip(
+              'area-load-transfer-not-exported',
+              `面荷载的 distribution='${String(rawDistribution)}' 无效；跳过这条荷载。`,
               memberRef(load.member),
             )
             continue
           }
         }
+        let coordSys: 'GLOBAL' | 'Local'
+        let dir: 'Gravity' | '3'
+        let magnitude: number
         if (load.direction === 'gravity') {
           // gravity 直接写 `Dir=Gravity`：SAP 的 Gravity 正值向下，与文档层
           // `direction: 'gravity'`（q > 0 向下）同口径，所以原样写 q。
           // 竖墙上的 gravity 也这样导出——重力的面内分量在导入后由派生层
           // 完整投影成 q1/q2（膜荷载），不需要伪装成 global-Z。
-          areaLoadRows.push(
-            row([
-              ['Area', String(surface.id)],
-              ['LoadPat', valueText(patternLabel)],
-              ['CoordSys', 'GLOBAL'],
-              ['Dir', 'Gravity'],
-              ['UnifLoad', scaledText(load.q, scale.surfaceLoadToNm2)],
-            ]),
-          )
-          loadRows += 1
-          continue
-        }
-        if (load.direction === 'global-Z') {
+          coordSys = 'GLOBAL'
+          dir = 'Gravity'
+          magnitude = load.q
+        } else if (load.direction === 'global-Z') {
           // global-Z 的向下荷载（q 为负）写成 SAP Gravity 的正值；导入器现在把
           // Gravity 读回 `gravity`——物理荷载不变，方向名回到"世界重力"。
-          areaLoadRows.push(
-            row([
-              ['Area', String(surface.id)],
-              ['LoadPat', valueText(patternLabel)],
-              ['CoordSys', 'GLOBAL'],
-              ['Dir', 'Gravity'],
-              ['UnifLoad', scaledText(-load.q, scale.surfaceLoadToNm2)],
-            ]),
+          coordSys = 'GLOBAL'
+          dir = 'Gravity'
+          magnitude = -load.q
+        } else if (load.direction === 'local-w') {
+          coordSys = 'Local'
+          dir = '3'
+          magnitude = load.q
+        } else {
+          collector.skip(
+            'area-load-direction-not-exported',
+            '面荷载只支持 gravity（Dir=Gravity）、global-Z（也写 Gravity，符号反解）与 local-w（Local 3）；其它方向本期不导出。',
+            `${memberRef(load.member)}/${load.direction}`,
           )
-          loadRows += 1
           continue
         }
-        if (load.direction === 'local-w') {
-          areaLoadRows.push(
-            row([
-              ['Area', String(surface.id)],
-              ['LoadPat', valueText(patternLabel)],
-              ['CoordSys', 'Local'],
-              ['Dir', '3'],
-              ['UnifLoad', scaledText(load.q, scale.surfaceLoadToNm2)],
-            ]),
-          )
-          loadRows += 1
-          continue
+        const pairs: (readonly [string, string])[] = [
+          ['Area', String(surface.id)],
+          ['LoadPat', valueText(patternLabel)],
+          ['CoordSys', coordSys],
+          ['Dir', dir],
+          ['UnifLoad', scaledText(magnitude, scale.surfaceLoadToNm2)],
+        ]
+        if (target === 'frames') {
+          pairs.push(['DistType', valueText(distribution ?? 'Two way')])
+          areaLoadToFrameRows.push(row(pairs))
+        } else {
+          areaLoadRows.push(row(pairs))
         }
-        collector.skip(
-          'area-load-direction-not-exported',
-          '面均布荷载只支持 gravity（Dir=Gravity）、global-Z（也写 Gravity，符号反解）与 local-w（Local 3）；其它方向本期不导出。',
-          `${memberRef(load.member)}/${load.direction}`,
-        )
+        loadRows += 1
         continue
       }
       collector.skip(
@@ -1429,6 +1558,15 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
         pattern.name,
       )
     }
+  }
+
+  if (autoDistributionApproximated > 0) {
+    collector.warn(
+      'area-load-auto-distribution-approximated',
+      `${autoDistributionApproximated} 条旧文档 auto 面荷载的细长矩形长边落在面积局部 1 轴：` +
+        'BiO 的自动单向荷载走长边，而 SAP 的 One way 只能沿局部 1 轴分配；已按 Two way 近似导出。' +
+        `示例：${autoDistributionExamples.join('、')}。`,
+    )
   }
 
   /* ── 编组 ── */
@@ -1626,6 +1764,13 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
   writer.table(
     'AREA SECTION ASSIGNMENTS',
     exportedSurfaces.map((surface) => {
+      if (surface.loadOnly === true) {
+        return row([
+          ['Area', String(surface.id)],
+          ['Section', 'None'],
+          ['MatProp', 'Default'],
+        ])
+      }
       const sectionLabel = surfaceSectionLabels.get(surface.section.id)
       return row([
         ['Area', String(surface.id)],
@@ -1642,6 +1787,7 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
   writer.table('JOINT LOADS - FORCE', jointLoadRows)
   writer.table('FRAME LOADS - DISTRIBUTED', frameLoadRows)
   writer.table('AREA LOADS - UNIFORM', areaLoadRows)
+  writer.table('AREA LOADS - UNIFORM TO FRAME', areaLoadToFrameRows)
   writer.table('GROUPS 1 - DEFINITIONS', groupDefinitionRows)
   writer.table('GROUPS 2 - ASSIGNMENTS', groupAssignmentRows)
 
@@ -1654,7 +1800,9 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
     '一条文档线荷载在 beta ≠ 0 时可能拆成 Dir=2 / Dir=3 两条 SAP 行；重导入按方向合并后合力与文档一致（单条荷载可能变成两条分量荷载）。',
     '支座直接写 `Joint=<joint id>`；约束掩码不变，重导入后仍锚在同一个 joint 上（不再规范到"最小构件 id / i 端"）。',
     '编组写 GROUPS 2 的 Frame / Area / Joint 成员（v7 的 `groupIds` 与 `jointIds`）；空组与只含未导出构件的归属不写。',
-    '工况 / 组合 / 体块 / Link / 刚性连接 / 变截面 / 只导荷面 / 结构内部连接点不在导出范围（见 skipped / warnings 明细）。',
+    '只导荷面写 `Section=None`；到框架的面荷载写 `AREA LOADS - UNIFORM TO FRAME`（DistType=One way / Two way），重导入恢复 `surface.behavior=none` 与 `transfer.target=frames`。到角点的面荷载不在导出范围。',
+    '旧文档的 `auto` 面荷载没有 SAP 同名模式：细长矩形且局部 1 轴为短边时写 One way，其余自动分配写 Two way；局部 1 轴为长边的细长矩形按 Two way 近似，并在 warnings 中汇总。',
+    '工况 / 组合 / 体块 / Link / 刚性连接 / 变截面 / 结构内部连接点不在导出范围（见 skipped / warnings 明细）。',
   ]
 
   return {

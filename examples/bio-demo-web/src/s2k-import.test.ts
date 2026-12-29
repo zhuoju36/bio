@@ -1004,6 +1004,73 @@ test('荷载：面均布 Gravity → direction=gravity 正集度；Local 3 → l
   assert.ok(result.report.skipped.some((group) => group.code === 'area-load-unsupported'))
 })
 
+test('面：Section=None 导入为只导荷面；UNIFORM TO FRAME 导入 transfer 与 DistType', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    ['AREA SECTION PROPERTIES', ['Section=A1   Material=C30   Thickness=100']],
+    [
+      'JOINT COORDINATES',
+      [
+        'Joint=1   CoordSys=GLOBAL   XorR=0   Y=0   Z=0',
+        'Joint=2   CoordSys=GLOBAL   XorR=6000   Y=0   Z=0',
+        'Joint=3   CoordSys=GLOBAL   XorR=6000   Y=4000   Z=0',
+        'Joint=4   CoordSys=GLOBAL   XorR=0   Y=4000   Z=0',
+      ],
+    ],
+    [
+      'CONNECTIVITY - AREA',
+      [
+        'Area=1   NumJoints=4   Joint1=1   Joint2=2   Joint3=3   Joint4=4',
+        'Area=2   NumJoints=4   Joint1=1   Joint2=2   Joint3=3   Joint4=4',
+      ],
+    ],
+    [
+      'AREA SECTION ASSIGNMENTS',
+      ['Area=1   Section=None   MatProp=Default', 'Area=2   Section=A1   MatProp=Default'],
+    ],
+    ['LOAD PATTERN DEFINITIONS', ['LoadPat=D   DesignType=Dead   SelfWtMult=0']],
+    [
+      'AREA LOADS - UNIFORM TO FRAME',
+      [
+        'Area=1   LoadPat=D   CoordSys=GLOBAL   Dir=Gravity   UnifLoad=0.002   DistType="One way"',
+        'Area=2   LoadPat=D   CoordSys=Local   Dir=3   UnifLoad=0.003   DistType="Two way"',
+      ],
+    ],
+  ])
+  const result = plan(text)
+  const loadOnlyArea = result.document.members.find((member) => member.name === 'Area 1')
+  const shellArea = result.document.members.find((member) => member.name === 'Area 2')
+  assert.ok(loadOnlyArea !== undefined && shellArea !== undefined)
+  assert.equal(loadOnlyArea.sectionId, undefined, 'None 面积对象不带真实截面')
+  assert.equal(loadOnlyArea.surface?.behavior, 'none', 'Section=None ↔ surface.behavior=none')
+  assert.ok(shellArea.sectionId !== undefined, '普通面积对象仍引用已解析的面截面')
+  assert.equal(shellArea.surface, undefined)
+  assert.equal(
+    result.report.warnings.some((warning) => warning.code === 'area-section-assignment-missing'),
+    false,
+    'Section=None 是合法赋值，不应报缺少截面',
+  )
+  assert.equal(
+    result.report.skipped.some((group) => group.code === 'area-load-to-frame-not-imported'),
+    false,
+    'UNIFORM TO FRAME 已解析，不应再整表跳过',
+  )
+
+  const loads = result.document.patterns[0]?.loads ?? []
+  assert.equal(loads.length, 2)
+  const gravity = loads.find((load) => load.kind === 'surface' && load.member === loadOnlyArea.id)
+  const local = loads.find((load) => load.kind === 'surface' && load.member === shellArea.id)
+  assert.ok(gravity !== undefined && gravity.kind === 'surface')
+  assert.equal(gravity.direction, 'gravity')
+  approx(gravity.q, 2000, 'U2F Gravity 面荷载')
+  assert.deepEqual(gravity.transfer, { target: 'frames', distribution: 'one-way' })
+  assert.ok(local !== undefined && local.kind === 'surface')
+  assert.equal(local.direction, 'local-w')
+  approx(local.q, 3000, 'U2F Local 3 面荷载')
+  assert.deepEqual(local.transfer, { target: 'frames', distribution: 'two-way' })
+})
+
 /* ───────────────────────── 编组 / 缺表 ───────────────────────── */
 
 test('编组：GROUPS 2 的 Frame / Area / Joint 建 explicit 组；GROUPS 3 不导入', () => {

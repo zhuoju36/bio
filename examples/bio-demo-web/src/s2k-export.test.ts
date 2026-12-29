@@ -5,7 +5,8 @@
  *
  *  1. 文本格式：表顺序 / 表名 / 列名 / 行数 / 单位（m 与 mm）与数值反算；
  *  2. 映射：材料、五种原生截面与 SD 回退、支座掩码、释放、beta、三类荷载、
- *     编组；体块 / 变截面 / 只导荷面 / Link / 全局方向荷载的 warning + 计数；
+ *     编组；体块 / 变截面 / Link / 全局方向荷载的 warning + 计数，
+ *     以及只导荷面 `Section=None` 与 U2F 荷载；
  *  3. 请求：400 / 409 / 422 / 503、locked=true 仍 200、filename / bytes；
  *  4. **round-trip**：`documentToS2k` → `parseS2k` + `planS2kImport`，逐项对比
  *     坐标、材料、截面形状与特性、支座、释放、beta、荷载、编组。
@@ -317,7 +318,7 @@ const PATTERNS: readonly LoadPattern[] = [
     loads: [
       { kind: 'nodal', member: 1004, end: 'j', components: { fy: 500 } },
       { kind: 'line', member: 1001, direction: 'local-w', q: 100 },
-      // 只导荷面上的面荷载：随面一起跳过。
+      // 只导荷面上的面荷载：写 AREA LOADS - UNIFORM TO FRAME。
       { kind: 'surface', member: 1012, direction: 'global-Z', q: -100 },
     ],
   },
@@ -531,7 +532,7 @@ test('材料：rebar→Rebar、aluminum→Aluminum；timber 写 Other 并明确�
 
 /* ─────────────────────────── 文本格式 ─────────────────────────── */
 
-test('表：19 张表按设计顺序写出，PROGRAM CONTROL 最先，完整表名可被导入器前缀匹配', () => {
+test('表：20 张表按设计顺序写出，PROGRAM CONTROL 最先，完整表名可被导入器前缀匹配', () => {
   const result = documentToS2k(makeDocumentV7())
   const parsed = parseS2k(result.text)
   assert.deepEqual(parsed.tableNames, [
@@ -552,10 +553,11 @@ test('表：19 张表按设计顺序写出，PROGRAM CONTROL 最先，完整表�
     'JOINT LOADS - FORCE',
     'FRAME LOADS - DISTRIBUTED',
     'AREA LOADS - UNIFORM',
+    'AREA LOADS - UNIFORM TO FRAME',
     'GROUPS 1 - DEFINITIONS',
     'GROUPS 2 - ASSIGNMENTS',
   ])
-  assert.equal(result.stats.tables, 19)
+  assert.equal(result.stats.tables, 20)
   assert.equal(parsed.units?.raw, 'N, m, C')
   // 表序 / 表名都要能被导入器（按 `名字 - 后缀` 前缀）读回。
   assert.ok(s2kTableOf(parsed, 'MATERIAL PROPERTIES 01') !== undefined)
@@ -602,8 +604,8 @@ test('单位 m：坐标 / E / 密度 / α / 面积 / 线荷载按 SI 原值写',
   const result = documentToS2k(makeDocumentV7(), { units: 'm' })
   assert.equal(result.stats.joints, 19)
   assert.equal(result.stats.frames, 9)
-  assert.equal(result.stats.areas, 1)
-  assert.equal(result.stats.members, 10)
+  assert.equal(result.stats.areas, 2)
+  assert.equal(result.stats.members, 11)
   assert.equal(result.stats.materials, 2)
   assert.equal(result.stats.frameSections, 8)
   assert.equal(result.stats.surfaceSections, 1)
@@ -611,7 +613,7 @@ test('单位 m：坐标 / E / 密度 / α / 面积 / 线荷载按 SI 原值写',
   assert.equal(result.stats.releases, 1)
   assert.equal(result.stats.localAxes, 1)
   assert.equal(result.stats.patterns, 3)
-  assert.equal(result.stats.loads, 11)
+  assert.equal(result.stats.loads, 12)
   assert.equal(result.stats.groups, 4)
 
   const program = rowsOf(result.text, 'PROGRAM CONTROL')[0]
@@ -990,13 +992,20 @@ test('面荷载：global-Z → Gravity（符号反解）；local-w → Local 3�
   assert.equal(field(local, 'CoordSys'), 'Local')
   assertRel(num(local, 'UnifLoad'), 2000, 'Local 3 面荷载')
   assert.equal(result.skipped.find((group) => group.code === 'area-load-direction-not-exported')?.count, 1)
-  // 只导荷面上的面荷载随面一起跳过。
-  assert.equal(result.skipped.find((group) => group.code === 'area-load-not-exported')?.count, 1)
+  // 只导荷面上的面荷载不再丢：写进 Uniform to Frame，按缺省 auto 几何映射为 Two way。
+  const toFrame = rowsOf(result.text, 'AREA LOADS - UNIFORM TO FRAME')
+  assert.equal(toFrame.length, 1)
+  const toFrameRow = toFrame[0]
+  assert.ok(toFrameRow !== undefined)
+  assert.equal(field(toFrameRow, 'Area'), '1012')
+  assert.equal(field(toFrameRow, 'DistType'), 'Two way')
+  assert.equal(result.skipped.find((group) => group.code === 'area-load-not-exported'), undefined)
 })
 
-test('面荷载 transfer：非 shell 目标跳过并 warning，shell 目标照常导出（不误当壳荷载）', () => {
+test('面荷载 transfer：frames 写 UNIFORM TO FRAME，shell 写 UNIFORM（不互串）', () => {
   const base = makeDocumentV7()
   const baseRows = rowsOf(documentToS2k(base).text, 'AREA LOADS - UNIFORM').length
+  const baseToFrameRows = rowsOf(documentToS2k(base).text, 'AREA LOADS - UNIFORM TO FRAME').length
   const document = {
     ...base,
     patterns: base.patterns.map((pattern) =>
@@ -1026,14 +1035,23 @@ test('面荷载 transfer：非 shell 目标跳过并 warning，shell 目标照�
   }
   const result = documentToS2k(document)
   assert.equal(
-    result.skipped.find((group) => group.code === 'area-load-transfer-not-exported')?.count,
-    1,
-    '到框架的面荷载未纳入 s2k 导出，应跳过并计数',
+    result.skipped.find((group) => group.code === 'area-load-transfer-not-exported'),
+    undefined,
+    '到框架的面荷载现在有对应表，不应再跳过',
   )
+  const toFrame = rowsOf(result.text, 'AREA LOADS - UNIFORM TO FRAME')
+  assert.equal(toFrame.length, baseToFrameRows + 1)
+  const frameLoad = rowBy(toFrame, 'Area', '1011')
+  assert.ok(frameLoad !== undefined)
+  assert.equal(field(frameLoad, 'Area'), '1011')
+  assert.equal(field(frameLoad, 'CoordSys'), 'GLOBAL')
+  assert.equal(field(frameLoad, 'Dir'), 'Gravity')
+  assert.equal(field(frameLoad, 'DistType'), 'One way')
+  assertRel(num(frameLoad, 'UnifLoad'), 3000, '到框架的面荷载')
   assert.equal(
     rowsOf(result.text, 'AREA LOADS - UNIFORM').length,
     baseRows + 1,
-    '到壳的面荷载照常导出；到框架的不按壳荷载误导出',
+    '到壳的面荷载照常导出；到框架的写入 U2F，不按壳荷载误导出',
   )
 })
 
@@ -1078,12 +1096,11 @@ test('编组：GROUPS 1 写全部组名，GROUPS 2 写 Frame / Area / Joint 成�
 
 /* ───────────────────── 排除项 / 错误路径 ───────────────────── */
 
-test('排除项：体块 / 变截面 / 只导荷面 / Link / 刚性连接逐类计数', () => {
+test('排除项：体块 / 变截面 / Link / 刚性连接逐类计数；只导荷面按 None 导出', () => {
   const result = documentToS2k(makeDocumentV7())
   const skipped = new Map(result.skipped.map((group) => [group.code, group.count]))
   assert.equal(skipped.get('member-solid-not-exported'), 1)
   assert.equal(skipped.get('frame-taper-not-exported'), 1)
-  assert.equal(skipped.get('surface-load-only-not-exported'), 1)
   assert.equal(skipped.get('link-not-exported'), 1)
   assert.equal(skipped.get('rigid-link-not-exported'), 1)
   // v7 的孤立结点就是"没有被任何构件引用的 joint"，照常写进 JOINT 表；
@@ -1092,12 +1109,16 @@ test('排除项：体块 / 变截面 / 只导荷面 / Link / 刚性连接逐类�
   assert.ok(result.text.includes('GlobalZ'))
   // 刚臂偏移不是"跳过构件"，而是保留几何 + 明确警告。
   assert.ok(result.warnings.some((warning) => warning.code === 'member-offsets-not-exported'))
-  assert.equal(result.stats.members, 10)
+  assert.equal(result.stats.members, 11)
+  const assignments = rowsOf(result.text, 'AREA SECTION ASSIGNMENTS')
+  const loadOnly = rowBy(assignments, 'Area', '1012')
+  assert.equal(field(loadOnly, 'Section'), 'None')
+  assert.equal(field(loadOnly, 'MatProp'), 'Default')
 })
 
-test('空模型：只有体块 / 只导荷面 → S2kExportError s2k-nothing-to-export（含 skipped）', () => {
+test('空模型：只有体块 / 变截面 → S2kExportError s2k-nothing-to-export（含 skipped）', () => {
   const document = makeDocumentV7({
-    members: MEMBERS.filter((member) => member.id === 1010 || member.id === 1012),
+    members: MEMBERS.filter((member) => member.id === 1009 || member.id === 1010),
     patterns: [],
     groups: [],
     links: [],
@@ -1113,6 +1134,91 @@ test('空模型：只有体块 / 只导荷面 → S2kExportError s2k-nothing-to-
       assert.ok(error.skipped.length >= 2)
       return true
     },
+  )
+})
+
+test('只导荷面：Section=None 可单独导出；auto 按局部 1 轴映射 One way / Two way', () => {
+  const onlyLoadOnly = makeDocumentV7({
+    members: MEMBERS.filter((member) => member.id === 1012),
+    patterns: [
+      {
+        id: 1,
+        name: 'D',
+        kind: 'dead',
+        selfWeightMultiplier: 0,
+        loads: [{ kind: 'surface', member: 1012, direction: 'gravity', q: 5000 }],
+      },
+    ],
+    supports: [],
+    groups: [],
+    links: [],
+    rigidLinks: [],
+    isolatedNodes: [],
+  })
+  const single = documentToS2k(onlyLoadOnly)
+  assert.equal(single.stats.areas, 1)
+  assert.equal(single.stats.members, 1)
+  assert.equal(single.skipped.find((group) => group.code === 'surface-load-only-not-exported'), undefined)
+  assert.equal(field(rowBy(rowsOf(single.text, 'AREA SECTION ASSIGNMENTS'), 'Area', '1012'), 'Section'), 'None')
+  const singleRows = rowsOf(single.text, 'AREA LOADS - UNIFORM TO FRAME')
+  assert.equal(singleRows.length, 1)
+  const singleRow = singleRows[0]
+  assert.ok(singleRow !== undefined)
+  assert.equal(field(singleRow, 'DistType'), 'Two way')
+
+  const loadOnlyDocument = (corners: readonly [Point3, Point3, Point3, Point3]): ProjectDocumentV8 =>
+    makeDocumentV7({
+      members: [
+        {
+          id: 3001,
+          kind: 'surface',
+          name: '只导荷面',
+          points: [corners[0], corners[2]],
+          corners,
+          surface: { behavior: 'none' },
+        },
+      ],
+      patterns: [
+        {
+          id: 1,
+          name: 'D',
+          kind: 'dead',
+          selfWeightMultiplier: 0,
+          loads: [{ kind: 'surface', member: 3001, direction: 'gravity', q: 1000 }],
+        },
+      ],
+      supports: [],
+      groups: [],
+      links: [],
+      rigidLinks: [],
+      isolatedNodes: [],
+    })
+
+  const shortFirst = loadOnlyDocument([
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 6, 0],
+    [0, 6, 0],
+  ])
+  const shortRows = rowsOf(documentToS2k(shortFirst).text, 'AREA LOADS - UNIFORM TO FRAME')
+  const shortRow = shortRows[0]
+  assert.ok(shortRow !== undefined)
+  assert.equal(field(shortRow, 'DistType'), 'One way')
+
+  const longFirst = loadOnlyDocument([
+    [0, 0, 0],
+    [6, 0, 0],
+    [6, 2, 0],
+    [0, 2, 0],
+  ])
+  const approximated = documentToS2k(longFirst)
+  const longRows = rowsOf(approximated.text, 'AREA LOADS - UNIFORM TO FRAME')
+  const longRow = longRows[0]
+  assert.ok(longRow !== undefined)
+  assert.equal(field(longRow, 'DistType'), 'Two way')
+  assert.ok(
+    approximated.warnings.some((warning) => warning.code === 'area-load-auto-distribution-approximated'),
+    '局部 1 轴为长边的自动单向荷载需要明确提示已按 Two way 近似',
   )
 })
 
@@ -1160,12 +1266,12 @@ test('请求：成功 200 返回 text / bytes / filename / stats / bbox；locked
   assert.equal(body.filename, '门式刚架_方案 A.s2k')
   assert.equal(body.bytes, new TextEncoder().encode(body.text).byteLength)
   assert.ok(body.text.startsWith('File 门式刚架_方案 A.s2k was saved on'))
-  assert.equal(body.stats.members, 10)
-  assert.equal(body.stats.tables, 19)
+  assert.equal(body.stats.members, 11)
+  assert.equal(body.stats.tables, 20)
   assert.ok(body.warnings.length > 0)
   assert.ok(body.notes.some((note) => note.includes('SD Section')))
   // 导出文本必须能被本仓库导入器读回（请求层的核心契约）。
-  assert.ok(parseS2k(body.text).tables.size === 19)
+  assert.ok(parseS2k(body.text).tables.size === 20)
 })
 
 test('请求：空模型 422 并带 skipped 明细', async () => {
@@ -1255,6 +1361,10 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
   for (let index = 0; index < 4; index += 1) {
     assertPoint(areaPoints[index], areaOriginalPoints[index] ?? [], `Area 1011 角点 ${index}`)
   }
+  const loadOnlyArea = imported.members.find((member) => member.name === 'Area 1012')
+  assert.ok(loadOnlyArea !== undefined, 'Section=None 的面积对象也应导入')
+  assert.equal(loadOnlyArea.sectionId, undefined, '只导荷面不残留真实面截面')
+  assert.equal(loadOnlyArea.surface?.behavior, 'none', 'Section=None 重导入为只导荷面')
 
   // 材料：v8 口径（E kPa / density kN/m³ / alpha），相对 1e-6。
   for (const original of document.materials) {
@@ -1348,7 +1458,7 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
   // 只比较"本应导出"的荷载：全局方向 / 未导出构件 / 未导出样式的原始条目本来就会被跳过。
   const expectedSet: ExportFilter = {
     frameIds: new Set([1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1013]),
-    surfaceIds: new Set([1011]),
+    surfaceIds: new Set([1011, 1012]),
     patternIds: new Set([1, 2, 3]),
   }
   const originalLine = lineAggregates(document, expectedSet)
