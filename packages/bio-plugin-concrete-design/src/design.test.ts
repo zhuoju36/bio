@@ -550,6 +550,15 @@ test('错误路径：没有求解结果 / 没有组合 / 自由度不是 6', () 
   )
 })
 
+test('按需组合：result() 只含工况时，验算读取 resultWithCombinations 的临时视图', () => {
+  const port = {
+    ...fakeAnalysis({ run: undefined }),
+    resultWithCombinations: () => testRun(),
+  }
+  const result = runConcreteDesign(port, state())
+  assert.ok(result.members.length > 0, '组合按需物化后验算仍有构件结果')
+})
+
 test('默认首选项（非抗震）下不应出现 γRE 折减', () => {
   const result = runConcreteDesign(fakeAnalysis(), state())
   for (const member of result.members) {

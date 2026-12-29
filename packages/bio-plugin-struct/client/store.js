@@ -2778,6 +2778,14 @@ export const store = {
 export const SOLVED_EVENT = 'bio:struct-solved'
 
 /**
+ * 宿主按需算出一条组合后广播的结果（`detail = { name, result }`）。
+ *
+ * 求解响应/快照只带工况；组合结果不在其中。宿主在用户选中某条组合时取回
+ * 单条结果，再用该事件把它合并进视口的结果镜像。
+ */
+export const COMBINATION_RESULT_EVENT = 'bio:struct-combination-result'
+
+/**
  * 工作台切换施工阶段后广播的未激活构件集合。
  *
  * 见 `bio-plugin-struct-workbench/client/store.js` 的同名常量：当前阶段是工作台
@@ -3037,6 +3045,43 @@ export function applySolutionPayload(payload) {
   if (store.resultView === 'frameStress' && store.activeCase() !== null) {
     void store.ensureFrameStress()
   }
+  return true
+}
+
+/**
+ * 把按需取回的一条组合结果合并进当前视口结果（不改文档、不重新求解）。
+ *
+ * 只做为安全形状检查：缺 name/result 的事件忽略；结果键使用
+ * `defineProperty`，组合名来自用户文档，不能让 `__proto__` 改到原型。
+ * 当前选中该组合时 emit，视口的变形/内力图层会随 `caseName` 重建。
+ *
+ * @param {unknown} detail `bio:struct-combination-result` 的 detail
+ * @returns {boolean} 是否合并
+ */
+export function applyCombinationResult(detail) {
+  if (!isRecord(detail)) return false
+  const name = detail.name
+  const result = detail.result
+  if (typeof name !== 'string' || name === '' || !isRecord(result)) return false
+  if (!isRecord(store.solution)) return false
+  const previous = isRecord(store.solution.combinations) ? store.solution.combinations : {}
+  const combinations = {}
+  for (const [key, value] of Object.entries(previous)) {
+    Object.defineProperty(combinations, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+  }
+  Object.defineProperty(combinations, name, {
+    value: result,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  })
+  store.solution = { ...store.solution, combinations }
+  store.emit()
   return true
 }
 
@@ -3331,6 +3376,13 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     store.refreshDocument().catch((error) => {
       console.error('[bio-demo] 求解后重读工作台文档失败', error)
     })
+  })
+
+  // 组合按需结果：宿主取回单条组合后合并进当前结果镜像（不重读整份快照）。
+  window.addEventListener(COMBINATION_RESULT_EVENT, (event) => {
+    if (!applyCombinationResult(event?.detail)) {
+      console.warn('[bio-demo] 忽略畸形的按需组合结果广播', event?.detail)
+    }
   })
 
   // 施工阶段切换：工作台把"未激活构件 id"广播过来，视口画半透明幽灵。

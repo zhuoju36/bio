@@ -139,6 +139,15 @@ test('未求解 / 结果缺失 → 可操作错误；不自行求解', () => {
   )
 })
 
+test('按需组合：result() 只含工况时，验算读取 resultWithCombinations 的临时视图', () => {
+  const port = {
+    ...fakeAnalysis({ run: undefined }),
+    resultWithCombinations: () => testRun(),
+  }
+  const result = runTimberDesign(port, state())
+  assert.ok(result.members.length > 0, '组合按需物化后验算仍有构件结果')
+})
+
 test('β≠0 或变截面显式跳过（不按矩形强算）', () => {
   const betaDoc = testDocument()
   ;(betaDoc.members[1] as { beta?: number }).beta = 0.2

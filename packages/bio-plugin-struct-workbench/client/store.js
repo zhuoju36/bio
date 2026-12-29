@@ -2355,6 +2355,27 @@ export function createWorkbenchStore(options = {}) {
   }
 
   /**
+   * 按需取一条组合结果（不重新求解、不重读整份快照）。
+   *
+   * 数据源把结果合并进本地快照后，这里 refresh 一次让结果面板/表格看到它；
+   * 视口插件另由 `bio:struct-combination-result` 窗口事件接收同一份结果。
+   */
+  async function loadCombinationResult(name) {
+    if (typeof name !== 'string' || name === '') {
+      throw new Error('按需计算组合需要非空组合名。')
+    }
+    if (source === null) {
+      throw new Error('尚未连接结构数据源，无法按需计算组合。')
+    }
+    if (typeof source.combinationResult !== 'function') {
+      throw new Error('当前宿主不支持按需计算组合（缺 combinationResult）。')
+    }
+    const result = await source.combinationResult(name)
+    refresh()
+    return result
+  }
+
+  /**
    * 选中一条荷载（界面状态）。
    *
    * 畸形输入**不写坏状态**：`loadIndex` 必须是自然数（`-1` 会让删除命令删掉
@@ -2781,6 +2802,7 @@ export function createWorkbenchStore(options = {}) {
     selectLoad,
     selectCase,
     setResultCase,
+    loadCombinationResult,
     setCurrentStage,
     /**
      * 同步模型锁到服务端（手动按钮 / 自动锁 / 宿主命令的唯一入口）。

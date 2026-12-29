@@ -154,7 +154,33 @@ test('工具摘要视图：run() 返回后端结果，stale 仍委托真实工�
   const service = fakeAnalysisService({ document: () => document, stale: false })
   const view = solveToolAnalysisView(service, run)
   assert.equal(await view.run(), run)
+  assert.equal(view.resultWithCombinations?.(), run, '旧服务没有按需组合能力时退回已算结果')
   assert.equal(view.stale, false)
+})
+
+test('工具摘要视图：resultWithCombinations 委托真实工作台，按需合成组合', async () => {
+  const document = documentOf()
+  const run = sampleRun()
+  const combined: AnalysisRun = {
+    ...run,
+    result: {
+      ...run.result,
+      combinations: {
+        基本组合: { displacements: new Float64Array([1, 2]) },
+      },
+    },
+  }
+  const service = fakeAnalysisService({
+    document: () => document,
+    stale: false,
+    resultWithCombinations: () => combined,
+  })
+  const view = solveToolAnalysisView(service, run)
+  assert.equal(view.resultWithCombinations?.(), combined)
+  assert.deepEqual(
+    Object.keys(view.resultWithCombinations?.().result.combinations ?? {}),
+    ['基本组合'],
+  )
 })
 
 test('struct.run 工具体经视图使用预计算 run 生成摘要，不会在主线程重算', async () => {

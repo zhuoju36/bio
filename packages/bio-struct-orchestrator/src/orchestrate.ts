@@ -27,6 +27,7 @@ import {
   continuationChainClassOf,
   continuationChainsFrom,
   hashAnalysisModel,
+  hashCaseAnalysisModel,
   invalidateDependents,
   isCaseType,
   isNotImplementedCaseType,
@@ -210,7 +211,10 @@ export async function runAnalysis(
   }
 
   // 早失败：算不出哈希就没有结果绑定的依据（与求解器同一口径）。
-  const inputHash = hashAnalysisModel(model)
+  const inputHash =
+    options.includeCombinations === false
+      ? hashCaseAnalysisModel(model)
+      : hashAnalysisModel(model)
 
   const graph = buildCaseGraphFrom(cases, model.combinations)
   const statuses = statusTableOf(model)
@@ -516,7 +520,11 @@ export async function runAnalysis(
   }
 
   // ── 组合：只引用已完成工况，且只有可叠加的 kind ──────────────────
-  for (const combination of model.combinations ?? []) {
+  // `includeCombinations === false` 时整段跳过：组合是派生结果，由调用方在
+  // 查看/验算时按需合成；求解路径只负责工况。
+  const combinationsToCombine =
+    options.includeCombinations === false ? [] : (model.combinations ?? [])
+  for (const combination of combinationsToCombine) {
     const name = combination.name
     if (combination.kind === 'srss') {
       problems[name] = problemOf(

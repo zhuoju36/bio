@@ -21,7 +21,11 @@ import type {
   SpectrumOutcome,
   StructSolverService,
 } from '@building-in-one/bio-struct-analysis'
-import { isEnvelopeCaseResult } from '@building-in-one/bio-struct-analysis'
+import {
+  hashAnalysisModel,
+  hashCaseAnalysisModel,
+  isEnvelopeCaseResult,
+} from '@building-in-one/bio-struct-analysis'
 
 import {
   CONTINUATION_UNSUPPORTED_MESSAGE,
@@ -550,6 +554,38 @@ test('编排：组合只引用已完成工况；linear-add 叠加、srss 显式�
   assert.equal(combined.reactions?.[2], 2600)
   assert.equal(result.combinations['SRSS'], undefined)
   assert.equal(result.problems['SRSS']?.code, 'combination-skipped')
+})
+
+test('编排：includeCombinations=false 只产工况，provenance 绑定工况哈希', async () => {
+  const model = baseModel(
+    [staticCase('A'), staticCase('B')],
+    [
+      { name: '基本组合', kind: 'linear-add', factors: { A: 1.2, B: 1.4 } },
+      { name: 'SRSS', kind: 'srss', factors: { A: 1 } },
+    ],
+  )
+  const solver = new CountingSolver()
+  const result = await runAnalysis(solver, model, { includeCombinations: false })
+
+  assert.deepEqual(solver.calls, ['A', 'B'])
+  assert.deepEqual(Object.keys(result.cases), ['A', 'B'])
+  assert.deepEqual(
+    Object.keys(result.combinations),
+    [],
+    '跳过的只是组合；求解阶段不合成任何组合',
+  )
+  assert.equal(result.problems['SRSS'], undefined, '组合诊断不在求解阶段产生')
+  assert.equal(
+    result.provenance.inputHash,
+    hashCaseAnalysisModel(model),
+    '按需模式的 provenance 哈希不含组合定义',
+  )
+  assert.notEqual(result.provenance.inputHash, hashAnalysisModel(model))
+
+  // 缺省（直接调用求解器 / 旧调用方）仍保持完整语义，避免破坏兼容。
+  const eager = await runAnalysis(new CountingSolver(), model)
+  assert.ok(eager.combinations['基本组合'] !== undefined, '缺省仍按完整 IR 合成组合')
+  assert.equal(eager.provenance.inputHash, hashAnalysisModel(model))
 })
 
 test('编排：引用了失败工况的组合被跳过并说明原因（不是静默少算）', async () => {

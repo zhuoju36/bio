@@ -80,6 +80,8 @@ export interface SerializedAnalysisRun {
   readonly ranAt: string
   readonly caseName?: string
   readonly skippedCombinations?: readonly SkippedCombination[]
+  /** 组合按需派生：求解结果只含工况，客户端选中组合时再取。 */
+  readonly combinationsDeferred?: boolean
   /**
    * 施工阶段结果的阶段名（按施工顺序）；缺省 = 这条 run 不是阶段结果的展示投影。
    *
@@ -260,6 +262,7 @@ export function serializeAnalysisRun(
     elapsedMs: run.elapsedMs,
     ranAt: run.ranAt,
     ...(run.caseName === undefined ? {} : { caseName: run.caseName }),
+    ...(run.combinationsDeferred === true ? { combinationsDeferred: true } : {}),
     ...(run.skippedCombinations === undefined
       ? {}
       : {

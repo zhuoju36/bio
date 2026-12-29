@@ -133,6 +133,8 @@ export interface ConcreteDerivedModel {
 export interface ConcreteAnalysisPort {
   document(): ProjectDocumentV8
   result(): ConcreteAnalysisRun | undefined
+  /** 按需合成当前组合后的临时结果；缺省时退回 `result()`（旧宿主/测试替身）。 */
+  resultWithCombinations?(): ConcreteAnalysisRun | undefined
   derivedModel(): ConcreteDerivedModel | undefined
 }
 
@@ -990,7 +992,7 @@ export function runConcreteDesign(
       '混凝土验算需要先打开结构文档：' + (error instanceof Error ? error.message : String(error)),
     )
   }
-  const run = analysis.result()
+  const run = analysis.resultWithCombinations?.() ?? analysis.result()
   if (run === undefined) {
     throw new ConcreteDesignError(
       '没有可用的求解结果（或结果已过期）：混凝土验算读的是**分析结果的内力**，' +

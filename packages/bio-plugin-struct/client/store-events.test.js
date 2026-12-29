@@ -47,10 +47,12 @@ import test from 'node:test'
 
 import {
   CASE_CHANGED_EVENT,
+  COMBINATION_RESULT_EVENT,
   RESULTS_CLEARED_EVENT,
   SET_CASE_EVENT,
   SOLVED_EVENT,
   STAGE_INACTIVE_EVENT,
+  applyCombinationResult,
   applyResultsCleared,
   applySetCaseRequest,
   applySolutionPayload,
@@ -152,6 +154,50 @@ test('applySolutionPayload：缺 elapsedMs 时用破折号而不是编造', () =
     true,
   )
   assert.match(store.status, /^求解 — ms$/)
+})
+
+test('applyCombinationResult：合并按需组合进当前结果并 emit，不改工况', () => {
+  resetStore()
+  assert.equal(applySolutionPayload(solutionPayload({ combinations: {} })), true)
+  const previous = store.solution
+  const previousCase = store.caseName
+  let emits = 0
+  const unsubscribe = store.subscribe(() => {
+    emits += 1
+  })
+  try {
+    assert.equal(
+      applyCombinationResult({ name: '基本组合', result: { displacements: [1, 2] } }),
+      true,
+    )
+  } finally {
+    unsubscribe()
+  }
+  assert.deepEqual(store.solution.combinations['基本组合'], { displacements: [1, 2] })
+  assert.notEqual(store.solution.combinations, previous.combinations, '不共用旧组合表')
+  assert.notEqual(store.solution, previous, '替换 solution 以触发视口按新结果重建')
+  assert.equal(store.caseName, previousCase, '加载组合结果不偷偷切换当前工况')
+  assert.equal(emits, 1)
+
+  // 组合名来自用户文档：__proto__ 不得改到组合表原型，也不得污染全局原型。
+  assert.equal(
+    applyCombinationResult({
+      name: '__proto__',
+      result: { kind: 'static', displacements: [3] },
+    }),
+    true,
+  )
+  assert.equal(Object.getPrototypeOf(store.solution.combinations), Object.prototype)
+  assert.equal({}.polluted, undefined)
+  assert.equal(Object.hasOwn(store.solution.combinations, '__proto__'), true)
+
+  for (const bad of [null, undefined, {}, { name: '', result: {} }, { name: 'A', result: null }]) {
+    assert.equal(applyCombinationResult(bad), false, `应拒绝 ${JSON.stringify(bad)}`)
+  }
+})
+
+test('COMBINATION_RESULT_EVENT 与宿主侧同名（拼错事件结果不会到达视口）', () => {
+  assert.equal(COMBINATION_RESULT_EVENT, 'bio:struct-combination-result')
 })
 
 test('applyStageInactiveMembers：只接收有限数字 id；畸形输入清空幽灵', () => {

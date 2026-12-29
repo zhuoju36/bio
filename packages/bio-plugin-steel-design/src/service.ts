@@ -113,6 +113,7 @@ function designKeyOf(document: ProjectDocumentV8, state: SteelSidecar): string {
         materials: document.materials,
         frameSections: document.frameSections,
         members: document.members,
+        loadCombinations: document.loadCombinations,
       }),
     )
     .digest('hex')

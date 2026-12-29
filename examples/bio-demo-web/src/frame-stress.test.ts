@@ -114,6 +114,7 @@ function serviceOf(options: {
   readonly memberToElements?: ReadonlyMap<number, readonly number[]>
   readonly run?: AnalysisRun | undefined
   readonly derived?: boolean
+  readonly combinationResult?: (name: string) => CaseResult
 } = {}): FrameStressService {
   const model = options.model ?? modelOf()
   return {
@@ -122,6 +123,9 @@ function serviceOf(options: {
         ? undefined
         : { model, memberToElements: options.memberToElements ?? new Map([[101, [11, 12]]]) },
     result: () => ('run' in options ? options.run : defaultRun),
+    ...(options.combinationResult === undefined
+      ? {}
+      : { combinationResult: options.combinationResult }),
   }
 }
 
@@ -252,6 +256,35 @@ test('请求 200：没有框架构件时 members=[]，skipped 与 notes 说明�
   assert.equal(body.skipped[0]!.member, 1)
   assert.equal(body.skipped[0]!.element, 21)
   assert.ok(body.notes.some((note) => /没有可给出框架应力/.test(note)))
+})
+
+test('请求 200：结果只含工况时，组合由 combinationResult 按需合成', async () => {
+  const calls: string[] = []
+  const model: AnalysisModel = {
+    ...modelOf(),
+    cases: [{ name: '恒载', type: 'linear-static', spec: { type: 'linear-static' } }],
+    combinations: [
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2 } },
+    ],
+  }
+  const run = runOf({
+    ...solveResult({ 恒载: { kind: 'static', result: CASE } }),
+    combinations: {},
+  })
+  const response = await frameStressRequest({
+    service: serviceOf({
+      model,
+      run,
+      combinationResult: (name) => {
+        calls.push(name)
+        return CASE
+      },
+    }),
+    caseName: '基本组合',
+  })
+  assert.equal(response.status, 200)
+  assert.deepEqual(calls, ['基本组合'])
+  assert.equal(expectOk(response).caseName, '基本组合')
 })
 
 test('请求 503：没有结构工作台', async () => {

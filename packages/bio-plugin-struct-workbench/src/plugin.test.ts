@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { Context, Service } from 'cordis'
@@ -295,9 +298,16 @@ test('femrs 插件 inject 注册表后登记自己，dispose 时注销', async (
 })
 
 test('femrs 插件缺内核路径时显式失败，而不是静默登记一个算不了的求解器', async () => {
-  const saved = process.env['FEMRS_MODULE']
-  delete process.env['FEMRS_MODULE']
+  // 缺内核路径必须**显式**失败。本机可能已经安装/缓存了 femrs sidecar（例如
+  // ~/.bio/runtime/femrs/femrs），直接跑会把"检测到原生内核"当成测试失败；
+  // 用临时 HOME/APPDATA 隔离本机缓存，同时清掉显式路径环境变量，保证本用例
+  // 真正测试"没有任何内核"的分支。
+  const home = mkdtempSync(join(tmpdir(), 'bio-femrs-missing-'))
+  const names = ['FEMRS_MODULE', 'FEMRS_SIDECAR_BIN', 'HOME', 'APPDATA', 'USERPROFILE'] as const
+  const saved = new Map(names.map((name) => [name, process.env[name]]))
   try {
+    for (const name of names.slice(0, 2)) delete process.env[name]
+    for (const name of names.slice(2)) process.env[name] = home
     const ctx = new Context()
     const workbench = await ctx.plugin(structWorkbenchPlugin)
     await assert.rejects(
@@ -309,7 +319,11 @@ test('femrs 插件缺内核路径时显式失败，而不是静默登记一个�
     assert.equal(ctx.structSolvers.get('femrs'), undefined)
     await workbench.dispose()
   } finally {
-    if (saved !== undefined) process.env['FEMRS_MODULE'] = saved
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    rmSync(home, { recursive: true, force: true })
   }
 })
 
@@ -563,7 +577,12 @@ test('插件壳转发：generateCombinations dryRun、recomputeCombinations、ru
   assert.equal(typeof ctx.structAnalysis.recomputeCombinations, 'function')
   const recomputed = ctx.structAnalysis.recomputeCombinations?.()
   assert.ok(recomputed !== undefined, '插件壳必须转发 recomputeCombinations()')
-  assert.equal(recomputed.changed, false, 'run() 已自动补算，显式重算应无变化')
+  // 求解只产工况；显式全量补算才会把组合合成并写回结果缓存。
+  assert.equal(recomputed.changed, true, 'run() 不再自动补算，首次显式补算应产生变化')
+  assert.ok(
+    Object.hasOwn(recomputed.run.result.combinations, '生成组合'),
+    'recomputeCombinations 应合成当前模型声明的组合',
+  )
 
   generator()
   await fiber.dispose()

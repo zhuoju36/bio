@@ -245,17 +245,29 @@ test('真机：门式刚架经 workbench 求解，反力平衡', { skip: SKIP },
     assert.equal(ctx.structAnalysis.result(), run)
     assert.equal(ctx.structAnalysis.stale, false)
 
-    // ── 结果覆盖全部工况与组合 ────────────────────────────────
+    // ── 结果只覆盖工况；组合按需派生 ──────────────────────────
     assert.deepEqual(
-      [...Object.keys(run.result.cases), ...Object.keys(run.result.combinations)].sort(),
-      ['基本组合', '恒载', '风载'].sort(),
-      '未指定 caseName 时应解全部工况与组合（组合在 v4 的 combinations 里）',
+      Object.keys(run.result.cases).sort(),
+      ['恒载', '风载'].sort(),
+      '求解阶段只产工况（组合在查看/验算时按需合成）',
     )
+    assert.deepEqual(
+      Object.keys(run.result.combinations),
+      [],
+      '求解结果不携带整批组合结果',
+    )
+    assert.equal(run.combinationsDeferred, true)
 
     // ── 反力平衡 ──────────────────────────────────────────────
     const dead = reactionsOf(run, '恒载')
     const wind = reactionsOf(run, '风载')
-    const combo = reactionsOf(run, '基本组合')
+    const comboResult = ctx.structAnalysis.combinationResult?.('基本组合')
+    assert.ok(comboResult !== undefined, '组合应按需合成')
+    if (comboResult === undefined || isEnvelopeCaseResult(comboResult)) {
+      throw new Error('测试组合应为普通线性叠加结果')
+    }
+    const combo = comboResult.reactions
+    assert.ok(combo !== undefined, '按需组合应给出反力')
     // 反力数组按**全部结点**给出（4 个结点 × 6 自由度）；未约束结点的分量为 0，
     // 因此下面按自由度跨结点累加就是支座反力之和。
     assert.equal(dead.length, 24, '4 个结点 × 6 自由度')
@@ -283,27 +295,26 @@ test('真机：门式刚架经 workbench 求解，反力平衡', { skip: SKIP },
     assert.ok(close(comboZ, 216_000), `基本组合竖向反力应为 1.2×180000 = 216000 N，实际 ${comboZ}`)
     assert.ok(close(comboX, -28_000), `基本组合水平反力应为 1.4×(-20000) = -28000 N，实际 ${comboX}`)
 
-    // ── caseName 透传到真内核：引用未解工况的组合被跳过并如实记录 ──
-    // 同一份文档（带组合）直接单工况求解：编排层过滤掉"基本组合"，
-    // 而不是把整份模型交给内核去报"组合引用了未求解的工况"。
+    // ── caseName 透传到真内核：组合改为按需，单工况求解不再报告"跳过组合" ──
+    // 同一份文档（带组合）直接单工况求解：组合不会进求解阶段，查看时再按需
+    // 合成（若来源工况未完成，届时显式报告）。
     const single = await ctx.structAnalysis.run({ caseName: '恒载' })
     assert.deepEqual(Object.keys(single.result.cases), ['恒载'])
     assert.ok(
       close(sumReactions(reactionsOf(single, '恒载'), 2), 180_000),
       '按工况单解的结果应与全量求解一致',
     )
-    assert.deepEqual(single.skippedCombinations, [
-      { name: '基本组合', reason: '引用了未求解的工况：风载' },
-    ])
+    assert.equal(single.skippedCombinations, undefined)
+    assert.equal(single.combinationsDeferred, true)
     t.diagnostic(
       `单工况求解：cases=${JSON.stringify(Object.keys(single.result.cases))}；` +
-        `跳过组合=${JSON.stringify(single.skippedCombinations)}；` +
+        `组合按需派生；` +
         `ΣRz=${sumReactions(reactionsOf(single, '恒载'), 2).toFixed(3)} N`,
     )
-    // inputHash 绑定**完整**派生 IR（同一文档 → 与全量求解相同）；
-    // 求解器的 provenance 记录的是过滤后子集的哈希，两者刻意不同（用途不同）。
+    // 一次性结果槽绑定**工况输入**（不含组合），所以单工况与全量求解相同；
+    // 组合被求解阶段过滤不再改变哈希（组合本来就不参与工况结果的有效性）。
     assert.equal(single.inputHash, run.inputHash)
-    assert.notEqual(single.result.provenance.inputHash, single.inputHash)
+    assert.equal(single.result.provenance.inputHash, single.inputHash)
   } finally {
     await femrs.dispose()
     await workbench.dispose()

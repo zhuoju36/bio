@@ -149,6 +149,23 @@ export function recomputeRunCombinations(
     combinations[name] = value
   }
 
+  // 组合定义来自**当前模型**：模型里已删除的组合不能继续留在结果里。旧结果
+  // （例如显式全量补算后用户又删了组合）可能带着它们，按需物化必须裁剪掉。
+  const declaredNames = new Set((model.combinations ?? []).map((combination) => combination.name))
+  let pruned = false
+  for (const name of Object.keys(combinations)) {
+    if (!declaredNames.has(name)) {
+      delete combinations[name]
+      pruned = true
+    }
+  }
+  for (const [name, problem] of Object.entries(problems)) {
+    if (problem.code === 'combination-skipped' && !declaredNames.has(name)) {
+      delete problems[name]
+      pruned = true
+    }
+  }
+
   const added: string[] = []
   const skipped: SkippedCombination[] = []
   let combinationChanged = false
@@ -274,6 +291,8 @@ export function recomputeRunCombinations(
   const skippedByName = new Map(skipped.map((entry) => [entry.name, entry]))
   const nextSkipped: SkippedCombination[] = []
   for (const entry of run.skippedCombinations ?? []) {
+    // 组合已从当前模型删掉：它的"跳过"说明也没有意义了。
+    if (!declaredNames.has(entry.name)) continue
     if (addedSet.has(entry.name)) continue
     // 旧结果的跳过说明可能来自上一次局部求解；补算合并后该组合已经有结果
     // （来自更早批次），不能再把它报成跳过。
@@ -290,6 +309,7 @@ export function recomputeRunCombinations(
   const changed =
     added.length > 0 ||
     combinationChanged ||
+    pruned ||
     !sameProblems(run.result.problems ?? {}, problems) ||
     !sameSkipped(run.skippedCombinations ?? [], nextSkipped)
   if (!changed) {

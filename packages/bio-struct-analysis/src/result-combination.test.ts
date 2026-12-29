@@ -44,6 +44,20 @@ function source(overrides: Partial<CaseResult> = {}): CaseResult {
   }
 }
 
+test('组合就地累加不修改来源数组，结果也与来源不共享内存', () => {
+  const dead = source({ displacements: Float64Array.from([1, 2]) })
+  const wind = source({ displacements: Float64Array.from([3, 4]) })
+  const combined = combineCaseResults(
+    { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
+    { 恒载: dead, 风载: wind },
+  )
+  assert.deepEqual(Array.from(dead.displacements ?? []), [1, 2])
+  assert.deepEqual(Array.from(wind.displacements ?? []), [3, 4])
+  assert.notEqual(combined.displacements, dead.displacements)
+  assert.notEqual(combined.displacements, wind.displacements)
+  assert.deepEqual(Array.from(combined.displacements ?? []), [1.2 + 1.4 * 3, 1.2 * 2 + 1.4 * 4])
+})
+
 test('组合端位移：linear-add 按系数逐位线性合成（与位移/端力同一口径）', () => {
   const dead = endDisplacements(samples(1))
   const wind = endDisplacements(samples(2))

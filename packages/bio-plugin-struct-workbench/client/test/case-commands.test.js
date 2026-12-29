@@ -538,6 +538,122 @@ test('caseEntries：没有状态表（旧宿主）时退回不过滤，不把整
   )
 })
 
+test('caseEntries：combinationsDeferred=true 时文档组合全部可见并标注按需计算', () => {
+  const run = caseRun()
+  const deferred = {
+    ...run,
+    combinationsDeferred: true,
+    result: {
+      ...run.result,
+      combinations: {},
+      statuses: { 恒载: 'finished', 风载: 'finished' },
+      problems: {},
+    },
+  }
+  const entries = caseEntries(deferred, sampleDocument())
+  assert.deepEqual(
+    entries.map((entry) => entry.value),
+    ['恒载', '风载', '基本组合', '标准组合'],
+  )
+  assert.equal(
+    entries[2].label,
+    `基本组合 · ${translate('zh-CN', 'workbench.case.kind.combination-on-demand')}`,
+  )
+  assert.equal(
+    entries[3].label,
+    `标准组合 · ${translate('zh-CN', 'workbench.case.kind.combination-on-demand')}`,
+  )
+
+  // 已经按需取回的组合按普通「组合」标注，不再显示"按需计算"。
+  const loaded = {
+    ...deferred,
+    result: {
+      ...deferred.result,
+      combinations: { 基本组合: { displacements: [0], reactions: [0] } },
+    },
+  }
+  assert.equal(
+    caseEntries(loaded, sampleDocument())[2].label,
+    `基本组合 · ${translate('zh-CN', 'workbench.case.kind.combination')}`,
+  )
+})
+
+/** 轮转一次事件循环，等等待中的组合加载完成。 */
+function flush() {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+test('select：按需组合先取结果再切换；成功前不派发切换事件', async () => {
+  const run = caseRun()
+  const deferred = {
+    ...run,
+    combinationsDeferred: true,
+    result: {
+      ...run.result,
+      combinations: {},
+      statuses: { 恒载: 'finished', 风载: 'finished' },
+      problems: {},
+    },
+  }
+  const { api } = createApi()
+  const window = createWindow()
+  const loaded = []
+  const selected = []
+  const store = {
+    ...createStore({ run: deferred }),
+    setResultCase(value) {
+      selected.push(value)
+    },
+    loadCombinationResult: async (name) => {
+      loaded.push(name)
+      return { displacements: [0], reactions: [0] }
+    },
+  }
+  const controller = createCaseCommands({ api, store, targetWindow: window })
+
+  controller.select('基本组合')
+  assert.deepEqual(loaded, ['基本组合'], '按需组合立即请求结果')
+  assert.equal(window.dispatched.length, 0, '结果未取回前不切换视口')
+
+  await flush()
+  assert.deepEqual(selected, ['基本组合'], '取回后再写本地选择')
+  const changed = window.dispatched.find((event) => event.type === CASE_SET_EVENT)
+  assert.deepEqual(changed?.detail, { caseName: '基本组合' })
+})
+
+test('select：按需组合取结果失败时通知错误，不切换当前工况', async () => {
+  const run = caseRun()
+  const deferred = {
+    ...run,
+    combinationsDeferred: true,
+    result: {
+      ...run.result,
+      combinations: {},
+      statuses: { 恒载: 'finished', 风载: 'finished' },
+      problems: {},
+    },
+  }
+  const { api, notifications } = createApi()
+  const window = createWindow()
+  const store = {
+    ...createStore({ run: deferred }),
+    loadCombinationResult: async () => {
+      throw new Error('组合 "基本组合" 无法合成')
+    },
+  }
+  const controller = createCaseCommands({ api, store, targetWindow: window })
+  controller.select('基本组合')
+  await flush()
+
+  assert.deepEqual(notifications, [{ message: '组合 "基本组合" 无法合成', kind: 'error' }])
+  assert.equal(
+    window.dispatched.some((event) => event.type === CASE_SET_EVENT),
+    false,
+    '加载失败不能把视口切到一个没有结果的组合',
+  )
+  assert.equal(controller.selectedCase, null)
+})
+
 test('结果选择器命令的 tooltip 说明"未完成 / 未运行的工况不在这里"', () => {
   const { api } = createApi()
   const controller = createCaseCommands({

@@ -34,8 +34,12 @@ POST /api/struct/combinations/generate
   { "generatorId": "gb50068-auto", "dryRun": true }   // dryRun 可省略 = 实际写入
 → 200 { ok:true, generatorId, dryRun, added:[…], skipped:[{name,reason}], notes:[…] }
 
+POST /api/struct/combinations/result
+  { "name": "基本组合" }                               // 按需合成一条组合，不写回结果缓存
+→ 200 { ok:true, name, inputHash?, result }
+
 POST /api/struct/combinations/recompute
-  {}                                                  // 用已有工况结果补算组合，不调求解器
+  {}                                                  // 显式全量补算组合，不调求解器（会写回并落盘）
 → 200 { ok:true, added:[…], skipped:[…], changed, runSummary? }
 ```
 
@@ -44,11 +48,17 @@ POST /api/struct/combinations/recompute
   缺省 / `false` 时走一次可撤销编辑写入（整个生成占 1 步历史）。生成器 id 未知 →
   `404 combination-generator-not-found`（消息列出当前可用 id）；生成器报 `problems` 或
   返回值不合契约 → `422 combination-generation-failed`（一条都不写）。
-- `recompute`：已有结果但缺组合（例如老结果、手动导入）时补算；没有结果 / 结果过期 →
+- `result`：查看内力 / 变形时的**单条组合**。只计算请求的一条，不写回主结果、不落盘、
+  不发事件；没有结果 / 结果过期 → `409 combination-result-failed`；组合不存在或无法合成 →
+  `422 combination-result-failed`；服务没有该能力 → `503 capability-missing`。组合定义变化
+  不改变工况结果的 `inputHash`，但会用当前组合定义重新合成。
+- `recompute`：**显式全量**补算（兼容入口，正常查看/验算不需要它）；没有结果 / 结果过期 →
   `409 result-unavailable`；服务没有该能力 → `503 capability-missing`。补算成功且结果变化时
-  服务端会同步落盘结果缓存，重启后仍可恢复。
-- 局部 `caseName` 求解后，宿主**自动**合并同一 `inputHash` 的旧结果并补算依赖已满足的组合；
-  `recompute` 是显式重算入口。
+  服务端会同步落盘结果缓存；但主结果槽仍以工况视图为准（下一次 `run()` / `adoptRun()` 会
+  按当前模型裁剪，避免把整批组合带进状态快照）。
+- 求解只产工况：可按组合叠加的类型在 `run()` 后 `result.combinations` 为空、带
+  `combinationsDeferred:true`；查看走 `result`，验算 / 设计 / CSV 导出走临时物化。
+  局部 `caseName` 求解会合并同一 `inputHash` 的旧工况，但不再自动补算组合。
 
 ## 3. `/api/struct/state`
 
@@ -95,10 +105,11 @@ NDJSON 末行 `{type:'error'}`（消费方必须以最后一行为准，不能�
 - **`struct.run` 经工具网关时走与 `/api/solve` 相同的正式求解后端管线**：
   `prepareSolveRequest`（含 caseName 校验）→ 启动 worker / sidecar → `adoptRun` 合并 →
   `persistSolvedRun` 落盘；并发求解同样 409（`solve-in-progress`），请求连接关闭同样取消后台
-  求解，结果同样持久化。工具结果摘要由这份后端 `run` 生成（不在主线程重算）。
+  求解，结果同样持久化。工具结果摘要由这份后端结果生成（不在主线程重算）；求解只产工况，
+  摘要前按需物化组合（临时视图，不写回主结果）。
   工具网关路径**不接受 `solverId`**：后端协议没有该入口，会显式返回可读错误，不会静默改选求解器。
   返回的 `complete` / `runSummary` 与 `/api/struct/state` 同口径（合并后的当前结果）；
-  `struct.run` 的 `cases` / `skippedCombinations` 仍描述本次返回的求解结果。
+  `skippedCombinations` 如实带出非叠加分析不适用的组合。
 - **`struct.run_staged`** 与 `/api/solve/staged` 一样在主线程执行阶段求解（既有端点语义），
   同样受并发 409 守卫；阶段结果不落盘（与既有 `/api/solve/staged` 一致）。
 - 开关只放开"经工具网关可调用"，不改变文档检查、结果校验与错误语义；关闭时行为与旧版逐字一致。

@@ -281,7 +281,7 @@ header 示例（实际文件是 gzip 二进制）：
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `solverId` | `string` | 实际使用的求解器 id。 |
-| `inputHash` | `string` | 完整派生 IR 的哈希；用于判断结果相对当前文档是否过期。只解部分工况时可能不同于 `result.provenance.inputHash`。 |
+| `inputHash` | `string` | 工况输入（不含 `combinations`）的哈希；用于判断结果相对当前文档是否过期。按需模式下与 `result.provenance.inputHash` 同值。 |
 | `dofs` | `number` | 每个结点的自由度数（2 / 3 / 6）；解释扁平结果数组时必需。 |
 | `analysisType?` | `AnalysisType` | 本次分析类型；缺省视为 `linear`。 |
 | `derivedFingerprint` | `string` | 派生规则指纹；规则变化即使 IR 不变也能识别。 |
@@ -289,20 +289,23 @@ header 示例（实际文件是 gzip 二进制）：
 | `elapsedMs` | `number` | 本次解析/校验/求解耗时。 |
 | `ranAt` | `string` | ISO-8601 完成时间。 |
 | `caseName?` | `string` | 只解了某一条工况时记录其名字；完整求解缺省。 |
-| `skippedCombinations?` | 数组 | 本次跳过的组合及原因；缺省 = 没有跳过项。 |
+| `combinationsDeferred?` | `boolean` | `true` = 求解只产工况，组合待查看 / 验算时按当前定义按需合成；此时 `result.combinations` 通常为空。 |
+| `skippedCombinations?` | 数组 | 非叠加分析（模态 / 屈曲 / 时程 / 非线性 / P-Δ / 弧长法）不适用的组合及原因；缺省 = 没有跳过项。 |
 | `warnings?` | `string[]` | 结果可用但前提被突破的非致命警告；缺省 = 没有警告。 |
 
 结果缓存按工况合并；合并后顶层字段（如 `solverId`、`elapsedMs`、`ranAt`、
 `result.provenance`）取最近一次求解，`cases` / `combinations` / `statuses` / `problems`
 按名字 union。因此持久化文件里的 `AnalysisRun` 可能包含多次求解拼出的工况集合，
-但每个结果条目的 `provenance` 仍指向产生它的那次运行。
+但每个结果条目的 `provenance` 仍指向产生它的那次运行。正常按需路径不把组合写入
+文件；只有显式调用 `POST /api/struct/combinations/recompute` 才会写回组合，下一次
+`run()` / `adoptRun()` 载入工作台时仍会按当前模型裁剪回工况视图。
 
 ### 3.3 `SolveResult`
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `cases` | `Record<string, CaseOutcome>` | **对象**（不是数组），键是工况名；每条带判别 `kind`。 |
-| `combinations` | `Record<string, CaseResult \| EnvelopeCaseResult>` | 键是组合名；RSA 组合给包络结果。 |
+| `combinations` | `Record<string, CaseResult \| EnvelopeCaseResult>` | 键是组合名；RSA 组合给包络结果。按需模式下求解结果为空，查看时由工作台合成。 |
 | `provenance` | `Provenance` | 实际求解器、内核版本、后端、输入哈希等。 |
 | `statuses` | `Record<string, CaseStatus>` | 每条工况的状态：`not-run` / `running` / `finished` / `not-finished` / `could-not-start`。 |
 | `problems` | `Record<string, CaseProblem>` | 对未完成/未启动工况给出机器可读 `code` 和人读 `message`。 |

@@ -58,7 +58,8 @@ function messageOf(error: unknown): string {
  * 走正式求解后端执行一次 `struct.run` 工具请求。
  *
  * 返回的 `run` 只含本批次（与 workbench.run 的返回契约一致）；`adopted` 是
- * `adoptRun` 合并同一 inputHash 旧结果并补算组合后的结果，已落盘。
+ * `adoptRun` 合并同一 inputHash 旧工况后的结果，已落盘。组合按需派生，不写入
+ * `adopted` 的主结果槽。
  */
 export async function runSolveToolViaBackend(
   deps: SolveToolBackendDeps,
@@ -116,8 +117,9 @@ export async function runSolveToolViaBackend(
  *
  * 这样工具层生成摘要（cases / 模态 / 反应谱 / envelopes …）用的是同一份后端
  * 结果，而不是再在主线程重算一遍——既避免双算，也保证摘要与落盘结果同源。
- * 工具体目前只读 `run()` 与 `stale`；视图只声明这两项是刻意的，避免工具层
- * 把别的写入口误用到这个替身上。
+ * 工具体还读 `resultWithCombinations()`：求解只产工况，摘要前按需合成组合；
+ * 真实工作台提供该能力时用它，旧服务 / 测试替身退回预计算 run。视图只声明
+ * 这几项只读能力是刻意的，避免工具层把别的写入口误用到这个替身上。
  */
 export function solveToolAnalysisView(
   service: StructAnalysisService,
@@ -128,6 +130,7 @@ export function solveToolAnalysisView(
   return {
     run: async () => run,
     runSummary: () => service.runSummary?.(),
+    resultWithCombinations: () => service.resultWithCombinations?.() ?? run,
     get stale() {
       return service.stale
     },

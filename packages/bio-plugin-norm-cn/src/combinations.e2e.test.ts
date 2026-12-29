@@ -241,7 +241,15 @@ test('真机：自动组合 → run()，组合结果存在且系数被内核按�
     )
 
     // ── 求解 ──────────────────────────────────────────────────
-    const run = await ctx.structAnalysis.run()
+    const solved = await ctx.structAnalysis.run()
+    assert.deepEqual(
+      Object.keys(solved.result.combinations),
+      [],
+      '求解阶段只产工况，不预置组合结果',
+    )
+    // 查看/验算场景：按需物化当前组合后再对拍数值。
+    const run = ctx.structAnalysis.resultWithCombinations?.()
+    assert.ok(run !== undefined, '工作台应提供 resultWithCombinations')
     assert.equal(run.solverId, 'femrs')
 
     const expectedNames = [
@@ -256,7 +264,7 @@ test('真机：自动组合 → run()，组合结果存在且系数被内核按�
     assert.deepEqual(
       [...Object.keys(run.result.cases), ...Object.keys(run.result.combinations)].sort(),
       [...expectedNames].sort(),
-      '3 个工况 + 4 个生成的组合都要有结果（v4 组合在 combinations 里）',
+      '3 个工况 + 4 个生成的组合（按需物化后在 combinations 里）',
     )
 
     // ── 反力按组合系数叠加 ────────────────────────────────────
@@ -336,7 +344,7 @@ test('真机：自动组合 → run()，组合结果存在且系数被内核按�
   }
 })
 
-test('真机：生成组合后可撤销，撤销后组合与结果一起失效', { skip: SKIP }, async (t) => {
+test('真机：生成组合后可撤销，撤销后组合按需消失但工况结果仍有效', { skip: SKIP }, async (t) => {
   const modulePath = FEMRS_PATH
   if (modulePath === undefined) {
     t.skip('未找到 femrs 产物')
@@ -356,15 +364,35 @@ test('真机：生成组合后可撤销，撤销后组合与结果一起失效',
     const combinationCount = ctx.structAnalysis.document().loadCombinations.length
     assert.equal(combinationCount, 4)
 
-    // 一次撤销把整套组合撤掉：结果随之过期（inputHash 不再匹配）。
+    const before = ctx.structAnalysis.resultWithCombinations?.()
+    assert.ok(before !== undefined, '工作台应提供 resultWithCombinations')
+    assert.equal(
+      Object.keys(before.result.combinations).length,
+      4,
+      '撤销前按需物化应得到 4 条组合',
+    )
+
+    // 一次撤销把整套组合撤掉。组合是按需派生的，不参与工况结果的有效性哈希：
+    // 工况结果仍有效，只是当前文档里已没有组合可合成。
     let undo: (() => boolean) | undefined
     ctx.structAnalysis.edit((editable) => {
       undo = () => editable.undo()
     })
     assert.equal(undo?.(), true)
     assert.equal(ctx.structAnalysis.document().loadCombinations.length, 0, '一次撤销全撤')
-    assert.equal(ctx.structAnalysis.stale, true, '组合没了，结果必须立刻判定过期')
-    assert.equal(ctx.structAnalysis.result(), undefined, '过期结果不返回')
+    assert.equal(ctx.structAnalysis.stale, false, '组合定义变化不使工况结果过期')
+    assert.equal(ctx.structAnalysis.result()?.inputHash, run.inputHash)
+    const after = ctx.structAnalysis.resultWithCombinations?.()
+    assert.ok(after !== undefined, '工作台应提供 resultWithCombinations')
+    assert.deepEqual(
+      Object.keys(after.result.combinations),
+      [],
+      '撤销后没有组合定义，按需物化也不再产生组合',
+    )
+    assert.throws(
+      () => ctx.structAnalysis.combinationResult?.('准永久组合：恒+活'),
+      /不存在/,
+    )
     t.diagnostic(`撤销前组合 ${combinationCount} 条；撤销后 ${ctx.structAnalysis.document().loadCombinations.length} 条，stale=${String(ctx.structAnalysis.stale)}（inputHash=${run.inputHash}）`)
   } finally {
     await combinations.dispose()

@@ -913,13 +913,19 @@ test('struct.run：返回 inputHash 与各工况极值摘要，不吐原始数�
   assert.equal(value.stale, false)
   assert.ok(Number.isFinite(value.elapsedMs) && value.elapsedMs >= 0)
   assert.ok(Number.isFinite(Date.parse(value.ranAt)), `ranAt 应是可解析的 ISO 时刻：${value.ranAt}`)
-  assert.match(value.note, /已求解 2 个工况/)
+  // 求解只产工况；摘要入口按需合成组合后再归纳，因此 note 里也会计入组合。
+  assert.match(value.note, /已求解 3 个工况\/组合/)
   assert.match(value.note, new RegExp(`inputHash ${run.inputHash}`))
+  assert.deepEqual(
+    Object.keys(run.result.combinations),
+    [],
+    '工具读取摘要时按需物化组合，但不得写回主结果缓存',
+  )
 
   assert.deepEqual(
     value.cases.map((item) => item.caseName),
-    ['恒载', '风载'],
-    '工况顺序应原样保留求解结果的键序',
+    ['恒载', '风载', '基本组合'],
+    '工况顺序原样保留，按需合成的组合排在后面',
   )
 
   const dead = value.cases[0]
@@ -2038,9 +2044,15 @@ test('struct.run：只解一个工况时原样记录 caseName，被跳过的组�
     value.cases.map((item) => item.caseName),
     ['恒载'],
   )
-  // 基本组合引用了未解的"风载"：编排层会滤掉它，工具必须原样带出（不静默丢弃）。
+  // 基本组合引用了未解的"风载"：组合按需合成时无法成立，工具必须原样带出
+  // 跳过原因（不静默丢弃）。
   assert.deepEqual(value.skippedCombinations, [
-    { name: '基本组合', reason: '引用了未求解的工况：风载' },
+    {
+      name: '基本组合',
+      reason:
+        '组合 "基本组合" 被跳过：它引用的工况 "风载" 没有完成。' +
+        '组合只允许引用已完成的工况；缺一项就无法给出组合结果。',
+    },
   ])
   assert.match(value.note, /只解了工况「恒载」/)
   assert.match(value.note, /已跳过 1 个荷载组合/)
@@ -2894,16 +2906,26 @@ test('struct.run：独立 RSA 摘要带幅值端力/反力与“幅值、无符�
 })
 
 test('struct.run：混合静力+RSA 模型仍给出 RSA 摘要与逐分量 min/max/governing 包络', async () => {
-  const harness = createHarness()
-  harness.solver.result = legacyResult({
+  const result = legacyResult({
     cases: DEFAULT_CASES,
     responseSpectrum: spectrumWithAmplitude(),
     combinations: { 包络: completeEnvelope() },
   })
-  // 文档只有静力工况：主导分析类型是 linear，但结果里同时有 RSA 与包络组合。
-  harness.analysis.open(beamDocument())
+  // 该用例只钉工具对"结果里同时有 RSA 与包络"的摘要读取；不经过工作台的
+  // 当前模型物化（那条路径会按文档声明裁剪组合），避免让替身造出文档里
+  // 不存在的组合。
+  const run: AnalysisRun = {
+    solverId: 'fake',
+    inputHash: 'mixed-rsa',
+    dofs: 6,
+    derivedFingerprint: 'test/v1',
+    result,
+    elapsedMs: 1,
+    ranAt: new Date(0).toISOString(),
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
 
-  const outcome = await call(harness.tools, 'struct.run', {})
+  const outcome = await call(tools, 'struct.run', {})
   assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
   if (!outcome.ok) return
   const value = asRun(outcome.value)
@@ -2912,7 +2934,7 @@ test('struct.run：混合静力+RSA 模型仍给出 RSA 摘要与逐分量 min/m
   assert.deepEqual(
     value.cases.map((item) => item.caseName),
     ['恒载', '风载'],
-    '静力摘要仍按原样给出',
+    '静力摘要仍按原样给出（替身结果未声明基本组合）',
   )
   assert.equal(value.responseSpectrum, undefined, '主分析类型不是 RSA 时不给单数 responseSpectrum')
   // 关键：不能被 staticCasesOf / analysisType 漏掉。

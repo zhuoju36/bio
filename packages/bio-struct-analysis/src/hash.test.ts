@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { hashAnalysisModel } from './solver.ts'
+import { hashAnalysisModel, hashCaseAnalysisModel } from './solver.ts'
 import type { AnalysisModel } from './model.ts'
 
 /** 一个覆盖全部 IR 字段的最小模型（6 自由度、frame3d）。 */
@@ -94,6 +94,48 @@ test('哈希：对象字面量的键顺序不影响结果', () => {
   }
 
   assert.equal(hashAnalysisModel(reordered), hashAnalysisModel(baseModel()))
+})
+
+test('工况哈希：只由工况输入决定，组合定义变化不影响', () => {
+  const base = baseModel()
+  const changedCombination: AnalysisModel = {
+    ...base,
+    combinations: [
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 2.0, 活载: 0.5 } },
+      { name: '新增组合', kind: 'envelope', factors: { 恒载: 1 } },
+    ],
+  }
+  const { combinations: _combinations, ...caseOnly } = base
+
+  assert.equal(
+    hashCaseAnalysisModel(base),
+    hashAnalysisModel(caseOnly),
+    '工况哈希等价于完全删掉 combinations 后的完整 IR 哈希',
+  )
+  assert.equal(
+    hashCaseAnalysisModel(base),
+    hashCaseAnalysisModel(changedCombination),
+    '改组合系数 / 增删组合不改变工况哈希',
+  )
+  assert.notEqual(
+    hashAnalysisModel(base),
+    hashAnalysisModel(changedCombination),
+    '完整 IR 哈希仍包含组合定义（供 provenance / 显式绑定使用）',
+  )
+
+  const changedCase: AnalysisModel = {
+    ...base,
+    cases: base.cases!.map((loadCase, index) =>
+      index === 0
+        ? { ...loadCase, forces: [{ node: 2, dof: 2, value: -1001 }] }
+        : loadCase,
+    ),
+  }
+  assert.notEqual(
+    hashCaseAnalysisModel(base),
+    hashCaseAnalysisModel(changedCase),
+    '工况输入变化仍必须改变工况哈希',
+  )
 })
 
 test('哈希：initialStrainLoads（ε0）参与哈希，且与 temperatureLoads 互不覆盖', () => {

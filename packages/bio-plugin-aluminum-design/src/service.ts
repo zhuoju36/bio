@@ -98,6 +98,7 @@ function designKeyOf(document: ProjectDocumentV8, state: AluminumSidecar): strin
         materials: document.materials,
         frameSections: document.frameSections,
         members: document.members,
+        loadCombinations: document.loadCombinations,
       }),
     )
     .digest('hex')

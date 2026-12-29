@@ -204,6 +204,55 @@ test('python-context：严格按请求的 scopes 过滤，只计算并包含所�
   assert.deepEqual(empty.units, DEFAULT_PYTHON_UNITS)
 })
 
+test('python-context：results 优先使用按需物化组合的临时结果', async () => {
+  const doc = buildWorkspace('portal-frame').document
+  const base = createSampleRun()
+  const combined: AnalysisRun = {
+    ...base,
+    result: {
+      ...base.result,
+      combinations: {
+        COMBO: {
+          displacements: new Float64Array([1, 2, 3]),
+          reactions: new Float64Array([4, 5, 6]),
+        },
+      },
+    },
+  }
+  let plainCalls = 0
+  let combinedCalls = 0
+  const provider = createWorkbenchPythonContextProvider({
+    analysis: () => ({
+      document: () => doc,
+      result: () => {
+        plainCalls += 1
+        return base
+      },
+      resultWithCombinations: () => {
+        combinedCalls += 1
+        return combined
+      },
+      stale: false,
+      analysisBlocked: () => false,
+    }),
+  })
+
+  const snap = await provider(['results'])
+  const results = snap.results as {
+    readonly result: {
+      readonly cases: Record<string, unknown>
+      readonly combinations: Record<string, unknown>
+    }
+  }
+  assert.equal(combinedCalls, 1)
+  assert.equal(plainCalls, 0, 'results 不应退回只含工况的主结果')
+  assert.deepEqual(Object.keys(results.result.combinations), ['COMBO'])
+  assert.deepEqual(
+    results.result.combinations['COMBO'],
+    { displacements: [1, 2, 3], reactions: [4, 5, 6] },
+  )
+})
+
 test('python-context：打开文档与有效/过期结果的序列化及深拷贝隔离', async () => {
   const doc = structuredClone(buildWorkspace('portal-frame').document)
   const run = createSampleRun()

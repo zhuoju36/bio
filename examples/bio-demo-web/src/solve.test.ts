@@ -682,26 +682,38 @@ test('求解流程：open 保留结果，连续 caseName 求解合并并补算�
   const second = await service.run({ caseName: '风载' })
   assert.deepEqual(Object.keys(second.result.cases), ['风载'], '返回值仍只含本批次')
 
-  // result()/state 是合并后的当前结果：两份工况都在，跨批次组合已补算；
+  // result()/state 是合并后的当前结果：两份工况都在，组合按需派生（不预置）；
   // 合并范围超过最后一批 caseName，因此 caseName 被清空，不能把 A+B 说成只解了 B。
   const cached = service.result()
   assert.ok(cached !== undefined)
   assert.deepEqual(Object.keys(cached.result.cases).sort(), ['恒载', '风载'])
   assert.equal(cached.result.statuses['恒载'], 'finished')
   assert.equal(cached.result.statuses['风载'], 'finished')
-  assert.deepEqual(Object.keys(cached.result.combinations), ['基本组合'])
+  assert.deepEqual(Object.keys(cached.result.combinations), [], '组合不在状态结果里预置')
+  assert.equal(cached.combinationsDeferred, true)
   assert.equal(cached.complete, true)
   assert.equal(cached.caseName, undefined)
+
+  // 查看/验算时才临时物化组合，不写回主结果。
+  const withCombinations = service.resultWithCombinations()
+  assert.deepEqual(Object.keys(withCombinations.result.combinations), ['基本组合'])
+  assert.deepEqual(Object.keys(cached.result.combinations), [], '临时物化不得污染状态结果')
 
   // /api/solve 响应用合并口径（server 传 adopted；主线程 solveRequest 也取 result()）。
   const mergedResponse = solveResponseOf(preparedSecond, cached)
   assert.equal(mergedResponse.complete, true)
+  assert.equal(mergedResponse.combinationsDeferred, true)
   assert.equal(mergedResponse.runSummary?.solvedCases, 2)
   assert.equal(mergedResponse.runSummary?.totalCases, 2)
 
   const snapshot = buildStructSnapshot(service)
   assert.deepEqual(Object.keys(snapshot.run?.result.cases ?? {}).sort(), ['恒载', '风载'])
-  assert.deepEqual(Object.keys(snapshot.run?.result.combinations ?? {}), ['基本组合'])
+  assert.deepEqual(
+    Object.keys(snapshot.run?.result.combinations ?? {}),
+    [],
+    '状态快照只带工况，组合由客户端按需获取',
+  )
+  assert.equal(snapshot.run?.combinationsDeferred, true)
   assert.equal(snapshot.runSummary?.complete, true)
   assert.equal(snapshot.run?.complete, true)
   assert.equal(snapshot.run?.caseName, undefined)

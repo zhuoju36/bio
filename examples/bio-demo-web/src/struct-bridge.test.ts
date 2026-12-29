@@ -20,6 +20,7 @@ import { test } from 'node:test'
 import { createWorkbenchStore } from '@building-in-one/bio-plugin-struct-workbench/client/store.js'
 
 import {
+  COMBINATION_RESULT_EVENT,
   STRUCT_EVENT_NAMES,
   attachLockCommands,
   createStructWorkbenchSource,
@@ -486,4 +487,100 @@ test('桥/requestLock：读取在途时锁写入成功，旧快照的 locked 不
   release!(snapshotWith({ locked: false }))
   await readying
   assert.equal(source.locked, true, '在途旧读取的 locked=false 不能把刚写成功的锁改回去')
+})
+
+/* ────────────────── 按需组合：桥接只请求单条并回填本地快照 ────────────────── */
+
+/** 一份只带工况、组合按需派生的结果快照。 */
+function deferredSnapshot(inputHash = 'hash-1'): Record<string, unknown> {
+  return snapshotWith({
+    document: { name: 'demo', loadCombinations: [{ name: '基本组合' }] },
+    run: {
+      solverId: 'femrs',
+      inputHash,
+      dofs: 6,
+      derivedFingerprint: 'default/v1',
+      result: {
+        cases: { 恒载: { kind: 'static', displacements: [1], reactions: [-1] } },
+        combinations: {},
+        statuses: { 恒载: 'finished' },
+        problems: {},
+        provenance: { solverId: 'femrs', inputHash },
+      },
+      elapsedMs: 5,
+      ranAt: '2026-01-01T00:00:00.000Z',
+      combinationsDeferred: true,
+    },
+  })
+}
+
+test('桥/combinationResult：首次请求宿主、回填本地快照；第二次命中本地缓存', async () => {
+  const calls: string[] = []
+  const result = { displacements: [2], reactions: [-2] }
+  const source = createStructWorkbenchSource({
+    load: async () => deferredSnapshot(),
+    fetchCombination: async (name) => {
+      calls.push(name)
+      return { inputHash: 'hash-1', result }
+    },
+  })
+  await source.ready()
+  assert.deepEqual(Object.keys(source.result().result.combinations), [])
+
+  assert.deepEqual(await source.combinationResult('基本组合'), result)
+  assert.deepEqual(calls, ['基本组合'])
+  assert.deepEqual(source.result().result.combinations['基本组合'], result)
+  assert.equal(source.result().combinationsDeferred, true)
+  assert.equal(source.result().inputHash, 'hash-1')
+
+  assert.deepEqual(await source.combinationResult('基本组合'), result)
+  assert.deepEqual(calls, ['基本组合'], '已缓存的组合不再请求宿主')
+})
+
+test('桥/combinationResult：响应 inputHash 不匹配 → 报错且不污染本地快照', async () => {
+  const source = createStructWorkbenchSource({
+    load: async () => deferredSnapshot('hash-old'),
+    fetchCombination: async () => ({
+      inputHash: 'hash-new',
+      result: { displacements: [9] },
+    }),
+  })
+  await source.ready()
+
+  await assert.rejects(source.combinationResult('基本组合'), /另一份模型|已更新/)
+  assert.deepEqual(Object.keys(source.result().result.combinations), [])
+  assert.equal(source.result().inputHash, 'hash-old')
+})
+
+test('桥/combinationResult：宿主不支持 / 缺输入时显式失败', async () => {
+  const source = createStructWorkbenchSource({ load: async () => deferredSnapshot() })
+  await source.ready()
+  await assert.rejects(source.combinationResult('基本组合'), /不支持按需计算组合/)
+  await assert.rejects(source.combinationResult(''), /非空组合名/)
+})
+
+test('桥/combinationResult：广播 bio:struct-combination-result，视口据此接收', async () => {
+  const globalWithWindow = globalThis as unknown as { window?: unknown }
+  const originalWindow = globalWithWindow.window
+  const dispatched: unknown[] = []
+  globalWithWindow.window = {
+    dispatchEvent(event: unknown) {
+      dispatched.push(event)
+      return true
+    },
+  }
+  try {
+    const result = { displacements: [7] }
+    const source = createStructWorkbenchSource({
+      load: async () => deferredSnapshot('hash-broadcast'),
+      fetchCombination: async () => ({ inputHash: 'hash-broadcast', result }),
+    })
+    await source.ready()
+    await source.combinationResult('基本组合')
+    const event = dispatched[0] as { readonly type?: string; readonly detail?: unknown }
+    assert.equal(event.type, COMBINATION_RESULT_EVENT)
+    assert.deepEqual(event.detail, { name: '基本组合', result })
+  } finally {
+    globalWithWindow.window = originalWindow
+  }
 })

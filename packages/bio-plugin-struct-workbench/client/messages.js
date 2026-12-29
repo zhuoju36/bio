@@ -89,10 +89,11 @@ export const workbenchMessages = {
     'workbench.case.kind.load-case': '工况',
     'workbench.case.kind.combination': '组合',
     'workbench.case.kind.combination-envelope': '组合包络',
+    'workbench.case.kind.combination-on-demand': '组合（按需计算）',
     'workbench.case.kind.response-spectrum': '反应谱',
     'workbench.case.kind.combination-rejected': '组合（未生成：{reason}）',
     'workbench.case.kind.stage': '阶段',
-    'workbench.case.selector-title': '工况 / 组合（只列已完成且有结果的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）',
+    'workbench.case.selector-title': '工况 / 组合（只列已完成且有结果的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因；组合按需计算）',
     'workbench.group.file': '文件',
     'workbench.group.import': '导入',
     'workbench.group.export': '导出',
@@ -3506,10 +3507,11 @@ export const workbenchMessages = {
     'workbench.case.kind.load-case': 'Case', // needs-review
     'workbench.case.kind.combination': 'Combination', // needs-review
     'workbench.case.kind.combination-envelope': 'Combination envelope', // needs-review
+    'workbench.case.kind.combination-on-demand': 'Combination (on demand)', // needs-review
     'workbench.case.kind.response-spectrum': 'Response spectrum', // needs-review
     'workbench.case.kind.combination-rejected': 'Combination (not produced: {reason})', // needs-review
     'workbench.case.kind.stage': 'Stage', // needs-review
-    'workbench.case.selector-title': 'Case / combination (only cases that are finished and have results are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason)', // needs-review
+    'workbench.case.selector-title': 'Case / combination (only cases that are finished and have results are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason; combinations are computed on demand)', // needs-review
     'workbench.group.file': 'File', // needs-review
     'workbench.group.import': 'Import', // needs-review
     'workbench.group.export': 'Export', // needs-review

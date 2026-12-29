@@ -11,7 +11,7 @@ import {
   StructSolverRegistryImpl,
   analysisOptionsOf,
   documentV8FromCoordinates,
-  hashAnalysisModel,
+  hashCaseAnalysisModel,
   staticResultOf,
   firstOutcomeOfKind,
   primaryAnalysisTypeOf,
@@ -235,6 +235,27 @@ function fakeResult(solverId: string): SolveResult {
     cases: { 恒载: { displacements: new Float64Array([0, 0, 0]) } },
     provenance: {
       solverId,
+      solverVersion: '9.9.9-test',
+      inputHash: 'fake-input-hash',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  })
+}
+
+/**
+ * 两条工况都完成的替身结果（位移互不相同，便于核对组合系数）。
+ *
+ * 不带 statuses：与旧求解器/测试替身一致，组合补算器按"结果里有该工况"判定完成。
+ */
+function twoCaseResult(): SolveResult {
+  return legacyResult({
+    cases: {
+      恒载: { displacements: Float64Array.from([1, 2, 3, 0, 0, 0]) },
+      风载: { displacements: Float64Array.from([10, 20, 30, 0, 0, 0]) },
+    },
+    provenance: {
+      solverId: 'fake',
       solverVersion: '9.9.9-test',
       inputHash: 'fake-input-hash',
       elementTypes: ['frame3d'],
@@ -614,7 +635,11 @@ test('run 走完整链：检查 → 派生 → 校验 IR → pick → 求解 →
 
   assert.equal(solver.calls.length, 1, '求解器恰好被调用一次')
   assert.equal(run.solverId, 'fake')
-  assert.match(run.inputHash, /^[0-9a-f]{8}$/, 'inputHash 是 hashAnalysisModel 的 8 位十六进制')
+  assert.match(
+    run.inputHash,
+    /^[0-9a-f]{8}$/,
+    'inputHash 是 hashCaseAnalysisModel 的 8 位十六进制',
+  )
   assert.ok(run.derivedFingerprint.length > 0, '派生规则指纹必须随结果带出')
   assert.equal(run.result.provenance.solverId, 'fake')
   assert.equal(run.elapsedMs, 250, 'elapsedMs 用注入的时钟算，不依赖真实耗时')
@@ -1367,15 +1392,18 @@ test('run 的 caseName 原样透传；未指定时不伪造空选项', async () 
   workbench.open(loadedDocument())
 
   await workbench.run({ caseName: '恒载' })
-  assert.deepEqual(solver.calls[0]?.options, { caseName: '恒载' })
+  assert.deepEqual(solver.calls[0]?.options, {
+    caseName: '恒载',
+    includeCombinations: false,
+  })
 
   await workbench.run()
-  assert.equal(solver.calls[1]?.options, undefined)
+  assert.deepEqual(solver.calls[1]?.options, { includeCombinations: false })
 })
 
-/* ────────────────── 只解部分工况：过滤组合并如实报告 ────────────────── */
+/* ────────────────── 只解部分工况：组合按需，不写进主结果 ────────────────── */
 
-test('caseName 只解指定工况：过滤掉引用其他工况的组合并如实记录', async () => {
+test('caseName 只解指定工况：求解输入过滤组合，但主结果不报告组合跳过', async () => {
   const { workbench, solvers } = createHarness()
   const solver = fakeSolver()
   solvers.register(solver)
@@ -1385,8 +1413,8 @@ test('caseName 只解指定工况：过滤掉引用其他工况的组合并如�
 
   // v4 的 `cases` **不裁剪**：请求工况的前置（屈曲的 referenceCase、反应谱的
   // modalCase、续算链）必须一起交给求解层。本次只解哪一条由 `options.caseName`
-  // 表达；组合仍按"是否只引用被解工况"过滤，避免求解器报"组合引用未解工况"。
-  // 两者合起来才是"只解指定工况"的完整语义。
+  // 表达；求解输入里的组合仍按"是否只引用被解工况"过滤，避免求解器报
+  // "组合引用未解工况"。按需模式下跳过不写进 AnalysisRun（查看时再判定）。
   const input = solver.calls[0]?.model
   assert.ok(input)
   assert.deepEqual(
@@ -1400,26 +1428,27 @@ test('caseName 只解指定工况：过滤掉引用其他工况的组合并如�
     ['恒载组合'],
   )
 
-  // 跳过的组合必须出现在结果里（不静默丢）。
-  assert.deepEqual(run.skippedCombinations, [
-    { name: '基本组合', reason: '引用了未求解的工况：风载' },
-  ])
+  // 组合不再在求解阶段合成/报告跳过：它们是按需派生结果。
+  assert.equal(run.skippedCombinations, undefined)
+  assert.equal(run.combinationsDeferred, true)
+  assert.deepEqual(run.result.combinations, {})
   // 单工况求解必须自报"只解了哪个"：仅仅看其余字段区分不出来。
   assert.equal(run.caseName, '恒载')
 
-  // 未指定 caseName 时行为不变：完整模型、跳过列表缺省。
+  // 未指定 caseName 时完整模型；组合同样不在求解阶段合成。
   const full = await workbench.run()
   assert.equal(full.skippedCombinations, undefined, '完整求解不得出现 skippedCombinations')
+  assert.equal(full.combinationsDeferred, true)
   assert.deepEqual(
     solver.calls[1]?.model.combinations?.map((combination) => combination.name),
     ['基本组合', '恒载组合'],
   )
-  // inputHash 绑定**完整**派生 IR：单工况与完整求解是同一份输入的两种算法。
+  // inputHash 绑定**工况输入**：单工况与完整求解是同一份工况输入的两种算法。
   assert.equal(full.inputHash, run.inputHash)
   assert.equal(full.caseName, undefined, '完整求解不记 caseName')
 })
 
-test('adoptRun 与磁盘同口径合并：局部结果不丢旧工况，并补齐组合（B-03）', async () => {
+test('adoptRun 与磁盘同口径合并：局部结果不丢旧工况，组合按需再算（B-03）', async () => {
   const { workbench, solvers } = createHarness()
   const solver = fakeSolver({
     solve: async (_model, options) => ({
@@ -1453,6 +1482,7 @@ test('adoptRun 与磁盘同口径合并：局部结果不丢旧工况，并补�
       problems: {},
       provenance: { ...first.result.provenance, solverId: 'worker' },
     },
+    combinationsDeferred: true,
     elapsedMs: 5,
     ranAt: new Date(1_000).toISOString(),
   }
@@ -1461,11 +1491,24 @@ test('adoptRun 与磁盘同口径合并：局部结果不丢旧工况，并补�
   assert.deepEqual(Object.keys(adopted.result.cases).sort(), ['恒载', '风载'])
   assert.equal(adopted.result.statuses['恒载'], 'finished')
   assert.deepEqual(
-    Object.keys(adopted.result.combinations).sort(),
-    ['基本组合', '恒载组合'],
-    'adoptRun 合并后应补算跨批次组合',
+    Object.keys(adopted.result.combinations),
+    [],
+    '登记局部结果不自动合成整批组合',
   )
   assert.equal(adopted.complete, true)
+  assert.equal(adopted.combinationsDeferred, true)
+  // 查看/验算时按需物化：跨批次补齐的工况能让两条组合都可合成。
+  const enriched = workbench.resultWithCombinations()
+  assert.deepEqual(
+    Object.keys(enriched.result.combinations).sort(),
+    ['基本组合', '恒载组合'],
+    '按需物化应补齐跨批次组合',
+  )
+  assert.deepEqual(
+    Object.keys(workbench.result()?.result.combinations ?? {}),
+    [],
+    '临时物化不得污染主结果',
+  )
   // 顶层字段描述最近一次求解，取新结果。
   assert.equal(adopted.elapsedMs, 5)
   assert.equal(workbench.result()?.result.statuses['恒载'], 'finished')
@@ -1498,6 +1541,91 @@ test('recomputeCombinations 用已有工况结果手动补算组合（B-03）', 
   assert.deepEqual(again.added, [])
   assert.equal(again.changed, false)
   assert.equal(resultChanged.length, eventsBefore + 1, '无变化不发结果事件')
+})
+
+test('主结果槽只含工况：显式补算后再 run 裁剪；删除组合后临时物化也不带旧组合', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(loadedDocument())
+  await workbench.run()
+
+  // 显式全量补算会写入组合（兼容旧端点），但主结果槽仍应只含工况。
+  const recomputed = workbench.recomputeCombinations()
+  assert.deepEqual(Object.keys(recomputed.run.result.combinations), ['恒载组合'])
+
+  workbench.edit((store) => store.removeCombination('恒载组合'))
+  const materialized = workbench.resultWithCombinations()
+  assert.equal(
+    Object.hasOwn(materialized.result.combinations, '恒载组合'),
+    false,
+    '当前模型已删除的组合不得由临时物化重新带出',
+  )
+
+  await workbench.run()
+  assert.deepEqual(
+    Object.keys(workbench.result()?.result.combinations ?? {}),
+    [],
+    '再次求解后主结果槽必须是纯工况视图',
+  )
+})
+
+test('combinationResult：只合成请求的一条且不写回；改组合不使工况结果过期', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver({ solve: async () => twoCaseResult() }))
+  workbench.open(loadedDocument())
+  const run = await workbench.run()
+
+  const combo = workbench.combinationResult('基本组合')
+  assert.notEqual((combo as { readonly kind?: string }).kind, 'envelope')
+  const displacements = (combo as CaseResult).displacements
+  assert.ok(displacements !== undefined)
+  assert.equal(displacements[0], 15.2, '1.2×1 + 1.4×10 = 15.2')
+  assert.deepEqual(
+    Object.keys(workbench.result()?.result.combinations ?? {}),
+    [],
+    '按需取单条组合不得写回主结果',
+  )
+
+  // 只改组合定义：工况输入哈希不变，已经算好的工况结果仍然有效。
+  workbench.edit((store) => {
+    store.addCombination({ name: '不应计算', kind: 'srss', factors: { 恒载: 1 } })
+    store.updateCombination('基本组合', {
+      name: '基本组合',
+      kind: 'linear-add',
+      factors: { 恒载: 2 },
+    })
+  })
+  assert.equal(workbench.result(), run, '改组合不应使工况结果过期')
+  assert.equal(workbench.stale, false)
+
+  const updated = workbench.combinationResult('基本组合') as CaseResult
+  assert.equal(updated.displacements?.[0], 2, '按当前组合定义重算：2×1 + 0×10 = 2')
+  // 只请求"基本组合"时，模型里另一条不可合成的 srss 组合不应连累它。
+  assert.throws(() => workbench.combinationResult('不应计算'), /srss|SRSS|跳过/)
+  assert.deepEqual(
+    Object.keys(workbench.result()?.result.combinations ?? {}),
+    [],
+    '改组合与按需读取都不改变主结果缓存',
+  )
+})
+
+test('resultWithCombinations 临时物化当前全部组合，不污染主结果', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver({ solve: async () => twoCaseResult() }))
+  workbench.open(loadedDocument())
+  await workbench.run()
+
+  const run = workbench.result()
+  assert.ok(run !== undefined)
+  const materialized = workbench.resultWithCombinations()
+  assert.deepEqual(
+    Object.keys(materialized.result.combinations).sort(),
+    ['基本组合', '恒载组合'],
+  )
+  assert.equal(materialized.inputHash, run.inputHash)
+  assert.notEqual(materialized, run, '物化返回临时视图，不替换缓存对象')
+  assert.deepEqual(Object.keys(run.result.combinations), [], '主结果不被污染')
+  assert.equal(workbench.result(), run)
 })
 
 test('caseName 不存在时显式失败，列出可用工况且不调用求解器', async () => {
@@ -1655,6 +1783,35 @@ test('runChecks 把 inputHash 补进每条结果的 inputs，且保留 spec 自�
   }
   assert.equal(results[0]?.demand, 1 / 600)
   assert.equal(results[1]?.skipReason, '该层顶部没有结点')
+})
+
+test('runChecks 在进入验算时临时合成组合，不写回主结果', async () => {
+  const { workbench, solvers, checks } = createHarness()
+  solvers.register(fakeSolver({ solve: async () => twoCaseResult() }))
+  let seen: SolveResult | undefined
+  checks.register(
+    checkSpec('a.1', (ctx) => {
+      seen = ctx.result
+      return [checkResult('a.1', { caseName: '基本组合' })]
+    }),
+  )
+  workbench.open(loadedDocument())
+  const run = await workbench.run()
+
+  const results = workbench.runChecks()
+  assert.ok(seen !== undefined, '验算应拿到 SolveResult')
+  assert.deepEqual(
+    Object.keys(seen!.combinations).sort(),
+    ['基本组合', '恒载组合'],
+    '验算入口应按需合成当前全部组合',
+  )
+  assert.deepEqual(Object.keys(run.result.combinations), [], '求解结果仍只含工况')
+  assert.deepEqual(
+    Object.keys(workbench.result()?.result.combinations ?? {}),
+    [],
+    '验算的临时物化不得写回主结果',
+  )
+  assert.equal(results[0]?.checkId, 'a.1')
 })
 
 test('checkIds 过滤按注册顺序输出，与清单顺序无关', async () => {
@@ -3791,7 +3948,7 @@ function loggedResult(solverId: string): SolveResult {
   }
 }
 
-test('run onLog：开始→模型→每工况/组合开始→结束条目，顺序与级别稳定', async () => {
+test('run onLog：开始→模型→每工况开始→结束条目，顺序与级别稳定', async () => {
   const { workbench, solvers, advance } = createHarness()
   const solver = fakeSolver({ solve: async () => loggedResult('fake') })
   solvers.register(solver)
@@ -3838,13 +3995,13 @@ test('run onLog：开始→模型→每工况/组合开始→结束条目，顺�
   assert.match(notRun?.message ?? '', /未运行/)
   assert.match(notRun?.message ?? '', /没有荷载/)
 
-  // 组合：有结果 info、没结果 warn（不静默）。
-  const comboDone = logs.find((entry) => entry.scope === 'combination:恒载组合')
-  assert.equal(comboDone?.level, 'info')
-  const comboMissing = logs.find(
-    (entry) => entry.scope === 'combination:基本组合' && entry.message.includes('没有返回结果'),
+  // 组合按需派生：求解阶段不再为组合产生开始/结束日志。
+  assert.equal(
+    logs.some((entry) => entry.scope.startsWith('combination:')),
+    false,
+    '组合不应在求解日志里伪装成已求解工况',
   )
-  assert.equal(comboMissing?.level, 'warn')
+  assert.match(solveEntry.message, /按需派生/)
 
   // 结束条目：含耗时/哈希/未运行数与 warning 计数，级别升为 warn。
   const final = logs.at(-1)
@@ -4017,7 +4174,7 @@ test('resultCacheBinding：返回 guid 与当前 inputHash，与读路径同一�
   assert.ok(binding !== undefined)
   assert.ok(derived !== undefined)
   assert.equal(binding.guid, document.guid)
-  assert.equal(binding.inputHash, hashAnalysisModel(derived.model))
+  assert.equal(binding.inputHash, hashCaseAnalysisModel(derived.model))
 
   // 编辑换 revision：绑定必须跟着换，不能继续用旧 IR 的哈希。
   workbench.edit((store) =>

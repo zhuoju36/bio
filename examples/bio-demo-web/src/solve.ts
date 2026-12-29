@@ -99,8 +99,10 @@ export interface SolveResponse extends SerializedSolveResult {
   /** 编排层的耗时（检查/派生/校验/求解，毫秒）。 */
   readonly elapsedMs: number
   readonly solverId: string
-  /** 与 `provenance.inputHash` 同源，但这里是**完整**派生 IR 的哈希。 */
+  /** 与工作台 `AnalysisRun.inputHash` 同源：**工况输入**的哈希（不含组合定义）。 */
   readonly inputHash: string
+  /** `true` = 本次只产工况；组合待查看 / 验算时按当前定义按需合成。 */
+  readonly combinationsDeferred?: boolean
   /**
    * 当前结果的完整性（B-07）：与 `AnalysisRun.complete` 同值，按当前模型声明
    * 计数。响应里的是**合并口径**（adoptRun 合并同一 inputHash 的旧批次后的
@@ -380,6 +382,7 @@ export function solveResponseOf(
     elapsedMs: run.elapsedMs,
     solverId: run.solverId,
     inputHash: run.inputHash,
+    ...(run.combinationsDeferred === true ? { combinationsDeferred: true } : {}),
     ...(run.complete === undefined ? {} : { complete: run.complete }),
     ...(run.runSummary === undefined ? {} : { runSummary: run.runSummary }),
     ...result,

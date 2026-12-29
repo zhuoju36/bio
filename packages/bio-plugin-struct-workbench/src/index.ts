@@ -10,12 +10,14 @@ import {
 } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
+  CaseResult,
   CheckResult,
   CheckSpec,
   CombinationGeneratorRegistry,
   CombinationGeneratorSpec,
   DocumentIssue,
   DocumentValidationReport,
+  EnvelopeCaseResult,
   LibraryRegistry,
   PickOptions,
   PickResult,
@@ -473,6 +475,14 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
 
   recomputeCombinations(): CombinationRecomputeResult {
     return this.impl.recomputeCombinations()
+  }
+
+  combinationResult(name: string): CaseResult | EnvelopeCaseResult {
+    return this.impl.combinationResult(name)
+  }
+
+  resultWithCombinations(): AnalysisRun {
+    return this.impl.resultWithCombinations()
   }
 
   deleteCaseResults(caseNames: readonly string[]): AnalysisRun {

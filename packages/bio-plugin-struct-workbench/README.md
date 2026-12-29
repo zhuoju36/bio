@@ -91,33 +91,36 @@
 2. **派生**（`StructModelStore.derive`）：失败即停止，消息带原因。
 3. **校验 IR**（`validateAnalysisModel`，不传单元类型注册表）：
    管与类型无关的自洽性；类型能力由求解器自己声明。
-4. **算输入哈希**（`hashAnalysisModel`）：早失败——算不出哈希就没有"结果绑定输入"的依据。
-   哈希的是**完整**派生 IR（结果相对文档的过期判定）。
+4. **算输入哈希**（`hashCaseAnalysisModel`）：早失败——算不出哈希就没有"结果绑定输入"的依据。
+   哈希的是**工况输入**（不含 `combinations`，结果相对文档的过期判定）。
 5. **选求解器**（`structSolvers.pick`）：`no-solver` / `ambiguous` /
    `preferred-unsupported` / `unknown-preferred` 一律转成可操作错误，
    **绝不静默换一个能算的**。
-6. **求解**（`solver.solve`）：`caseName` 原样透传。
-7. **缓存 + 通知**：缓存 `AnalysisRun`，发 `struct/result-changed`。
+6. **求解**（`solver.solve`）：`caseName` 原样透传；可按组合叠加的类型传
+   `includeCombinations: false`，只产工况。
+7. **缓存 + 通知**：缓存只含工况的 `AnalysisRun`，发 `struct/result-changed`。
 
-## 只解部分工况（`caseName`）
+## 只解部分工况与按需组合
 
 文档里带荷载组合是正常状态，所以"只解某个工况"不能要求用户先删组合：
 
 - 工况名不存在 → **显式失败**并列出可用工况（不必等内核报"找不到工况"）；
-- 引用了其他工况的组合 → 编排层**过滤掉**，不交给求解器；
-- 跳过的组合写进 `AnalysisRun.skippedCombinations`（`name` + `reason`），
-  **不静默丢**：界面要能显示"基本组合已跳过：引用了未求解的工况 风载"；
-- 完整求解（未给 `caseName`）时该字段**缺省**，不是空数组；
-- `AnalysisRun.caseName` 记录本次只解了哪个工况（完整求解时缺省）——
-  否则"单工况且没有组合被跳过"的结果与完整求解字段完全一致，界面没法如实标注；
-- `inputHash` 仍绑定完整派生 IR，因此同一文档的单工况与完整求解共享 `inputHash`；
-  求解器 `provenance.inputHash` 记录的是过滤后子集的哈希，两者用途不同。
+- 可按组合叠加的静力 / RSA 结果只产工况：`combinationsDeferred: true`，
+  `result.combinations` 不预置整批组合；能叠加的组合在用户查看时用
+  `combinationResult(name)` 合成单条，验算 / 设计用 `resultWithCombinations()`
+  取临时全量视图，两者都不写回主结果；
+- 非叠加类型（模态 / 屈曲 / 时程 / 非线性 / P-Δ / 弧长法）继续把不适用组合
+  写进 `AnalysisRun.skippedCombinations`（`name` + `reason`），**不静默丢**；
+- `AnalysisRun.caseName` 记录本次只解了哪个工况（完整求解时缺省）；
+- `inputHash` 绑定**工况输入**，因此同一文档的单工况与完整求解共享 `inputHash`，
+  改组合定义/增删组合也不会让工况结果过期；求解器 `provenance.inputHash`
+  在按需模式下与它同值。
 
 ## 结果与过期
 
 结果**不入文档**，按 `inputHash` 绑定派生出的 IR：
 
-- `result()` 只在"重新派生出的 IR 哈希 === 结果绑定的哈希"时返回，否则 `undefined`；
+- `result()` 只在"重新派生出的工况哈希 === 结果绑定的哈希"时返回，否则 `undefined`；
 - `stale` 即"曾经算过、但现在哈希对不上"；从未算过时为 `false`
   （没有旧结果，谈不上过期）；
 - 当前文档派生失败也算过期——证明不了结果还对应当前模型。

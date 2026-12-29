@@ -90,6 +90,8 @@ export interface AluminumDerivedModel {
 export interface AluminumAnalysisPort {
   document(): ProjectDocumentV8
   result(): AluminumAnalysisRun | undefined
+  /** 按需合成当前组合后的临时结果；缺省时退回 `result()`（旧宿主/测试替身）。 */
+  resultWithCombinations?(): AluminumAnalysisRun | undefined
   derivedModel(): AluminumDerivedModel | undefined
 }
 
@@ -772,7 +774,7 @@ export function runAluminumDesign(
       '铝合金验算需要先打开结构文档：' + (error instanceof Error ? error.message : String(error)),
     )
   }
-  const run = analysis.result()
+  const run = analysis.resultWithCombinations?.() ?? analysis.result()
   if (run === undefined) {
     throw new AluminumDesignError(
       '没有可用的求解结果（或结果已过期）：铝合金验算读的是分析结果的内力，' +

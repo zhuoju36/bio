@@ -56,6 +56,7 @@ export const CASE_KIND_LABEL_KEYS = Object.freeze({
   loadCase: 'workbench.case.kind.load-case',
   combination: 'workbench.case.kind.combination',
   combinationEnvelope: 'workbench.case.kind.combination-envelope',
+  combinationOnDemand: 'workbench.case.kind.combination-on-demand',
   responseSpectrum: 'workbench.case.kind.response-spectrum',
   stage: 'workbench.case.kind.stage',
 })
@@ -108,6 +109,7 @@ export function caseEntries(run, document) {
 
   const documentCases = caseNamesOf(document?.loadCases)
   const documentCombinations = caseNamesOf(document?.loadCombinations)
+  const deferred = run?.combinationsDeferred === true
   const documentCaseTypes = new Map()
   for (const loadCase of Array.isArray(document?.loadCases) ? document.loadCases : []) {
     if (isRecord(loadCase) && typeof loadCase.name === 'string' && loadCase.name !== '') {
@@ -144,6 +146,8 @@ export function caseEntries(run, document) {
     // 数组时，`Object.keys` 会把 "0"/"1" 数组下标当工况名混进选择器。
     ...Object.keys(combinationRecord),
     ...rejectedCombinationNames,
+    // 只解工况的按需模式：所有文档组合都应有可见入口，用户选中时再取结果。
+    ...(deferred ? [...documentCombinations] : []),
   ].filter((name) => typeof name === 'string' && name !== '')
 
   const orderedNames = []
@@ -188,6 +192,8 @@ export function caseEntries(run, document) {
       label = `${name} · ${t('workbench.case.kind.combination-rejected', {
         reason: problem.message,
       })}`
+    } else if (deferred && documentCombinations.has(name)) {
+      label = `${name} · ${t(CASE_KIND_LABEL_KEYS.combinationOnDemand)}`
     } else {
       // 有状态表就只列 finished；没有状态表（旧宿主）就不过滤，见文件头。
       if (statuses !== undefined && statuses[name] !== 'finished') continue
@@ -280,6 +286,8 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
    * 已经不存在"的空态里。
    */
   let selectedCase = null
+  /** 组合按需取结果时用来丢弃过期的异步选择（用户又点了别的条目）。 */
+  let selectGeneration = 0
 
   const stateOf = () => store.state
   const currentEntries = () => {
@@ -340,10 +348,7 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
    * 脚本调用一个过期名字时，把它写进 `selectedCase` 会让按钮显示一个
    * 视口根本没有的工况。
    */
-  function select(value) {
-    if (typeof value !== 'string' || value === '') return
-    const entries = currentEntries()
-    if (!entries.some((entry) => entry.value === value)) return
+  function applySelection(value) {
     selectedCase = value
     syncSelectedToStore(value)
     dispatchWindowEvent(
@@ -352,6 +357,55 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
       { caseName: value },
     )
     refreshRibbon()
+  }
+
+  /** 该名字是否是"已声明、但结果尚未按需合成的组合"。 */
+  function needsCombinationFetch(value) {
+    const state = stateOf()
+    const run = state.run
+    if (run === null || run === undefined || run.combinationsDeferred !== true) return false
+    const documentCombinations = caseNamesOf(state.document?.loadCombinations)
+    if (!documentCombinations.has(value)) return false
+    const combinations = run.result?.combinations
+    if (
+      combinations !== null &&
+      combinations !== undefined &&
+      typeof combinations === 'object' &&
+      !Array.isArray(combinations) &&
+      Object.hasOwn(combinations, value)
+    ) {
+      return false
+    }
+    return true
+  }
+
+  function select(value) {
+    if (typeof value !== 'string' || value === '') return
+    const entries = currentEntries()
+    if (!entries.some((entry) => entry.value === value)) return
+    const generation = ++selectGeneration
+    if (!needsCombinationFetch(value)) {
+      applySelection(value)
+      return
+    }
+    if (typeof store.loadCombinationResult !== 'function') {
+      // 旧宿主没有按需接口：保持旧行为（切换后由结果面板给出缺失原因）。
+      applySelection(value)
+      return
+    }
+    Promise.resolve(store.loadCombinationResult(value)).then(
+      () => {
+        if (generation !== selectGeneration) return
+        if (!currentEntries().some((entry) => entry.value === value)) return
+        applySelection(value)
+      },
+      (error) => {
+        if (generation !== selectGeneration) return
+        const message = error instanceof Error ? error.message : String(error)
+        if (typeof api?.notify === 'function') api.notify(message, 'error')
+        else console.warn('[bio-workbench-client] 按需计算组合失败', error)
+      },
+    )
   }
 
   /** 视口确认后同步按钮文字（`bio:struct-case-changed`）。 */

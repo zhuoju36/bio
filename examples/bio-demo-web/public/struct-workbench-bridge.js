@@ -88,6 +88,15 @@ export const STRUCT_EVENT_NAMES = {
   lockChanged: 'struct/lock-changed',
 }
 
+/**
+ * 视口/工作台之间传递"按需算出的单条组合结果"的窗口事件。
+ *
+ * 组合不在求解响应/状态快照里预置；用户选中时才由服务端计算并回填到两个
+ * 客户端 store。载荷只含 `{ name, result }`（与 `run.result.combinations[name]`
+ * 同形），不重复整个结果快照。
+ */
+export const COMBINATION_RESULT_EVENT = 'bio:struct-combination-result'
+
 const KNOWN_EVENTS = [
   STRUCT_EVENT_NAMES.documentChanged,
   STRUCT_EVENT_NAMES.resultChanged,
@@ -179,6 +188,7 @@ export function parseHistoryState(value) {
  *
  * @param {{
  *   load: () => Promise<object>,             // 读一份 `/api/struct/state` 快照
+ *   fetchCombination?: (name: string) => Promise<{ inputHash?: string, result: object }>,
  *   subscribe?: (handlers: {
  *     onEvent: (event: string, payload: object) => void,
  *     onError?: (error: Error) => void,
@@ -191,6 +201,8 @@ export function createStructWorkbenchSource(options) {
   }
 
   const load = options.load
+  const fetchCombination =
+    typeof options.fetchCombination === 'function' ? options.fetchCombination : undefined
   const subscribe = typeof options.subscribe === 'function' ? options.subscribe : undefined
 
   /** event → Set<handler>。 */
@@ -350,6 +362,126 @@ export function createStructWorkbenchSource(options) {
 
   function result() {
     return requireSnapshot().run ?? undefined
+  }
+
+  /**
+   * 把一条按需算出的组合合并进**本地快照**（不改服务端、不落盘）。
+   *
+   * 组合名来自用户文档，赋值用 `defineProperty` 避免 `__proto__` 之类的键
+   * 改到组合表的原型。
+   */
+  function noteCombinationResult(name, result) {
+    let current
+    try {
+      current = requireSnapshot()
+    } catch {
+      return false
+    }
+    const run = current.run
+    if (
+      run === null ||
+      run === undefined ||
+      run.result === null ||
+      run.result === undefined ||
+      typeof run.result !== 'object'
+    ) {
+      return false
+    }
+    const previous =
+      run.result.combinations !== null &&
+      run.result.combinations !== undefined &&
+      typeof run.result.combinations === 'object' &&
+      !Array.isArray(run.result.combinations)
+        ? run.result.combinations
+        : {}
+    const combinations = Object.create(null)
+    for (const [key, value] of Object.entries(previous)) {
+      Object.defineProperty(combinations, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+    Object.defineProperty(combinations, name, {
+      value: result,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+    snapshot = {
+      ...current,
+      run: {
+        ...run,
+        result: { ...run.result, combinations },
+      },
+    }
+    return true
+  }
+
+  /** 通知视口插件合并这条组合结果（跨包窗口事件，不依赖 import）。 */
+  function broadcastCombinationResult(name, result) {
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return false
+    try {
+      const detail = { name, result }
+      const event =
+        typeof CustomEvent === 'function'
+          ? new CustomEvent(COMBINATION_RESULT_EVENT, { detail })
+          : new Event(COMBINATION_RESULT_EVENT)
+      if (typeof CustomEvent !== 'function') event.detail = detail
+      window.dispatchEvent(event)
+      return true
+    } catch (error) {
+      console.warn('[bio-demo] 广播按需组合结果失败', error)
+      return false
+    }
+  }
+
+  /**
+   * 按需取一条组合：先查本地已缓存的组合，否则请求宿主计算当前这一条。
+   * 不重新读整份快照。
+   */
+  async function combinationResult(name) {
+    if (typeof name !== 'string' || name === '') {
+      throw new Error('按需计算组合需要非空组合名。')
+    }
+    const current = requireSnapshot()
+    const run = current.run
+    const combos =
+      run?.result?.combinations !== null &&
+      run?.result?.combinations !== undefined &&
+      typeof run.result.combinations === 'object' &&
+      !Array.isArray(run.result.combinations)
+        ? run.result.combinations
+        : {}
+    if (Object.hasOwn(combos, name)) return combos[name]
+    if (fetchCombination === undefined) {
+      throw new Error('当前宿主不支持按需计算组合（缺 fetchCombination）。')
+    }
+    const loaded = await fetchCombination(name)
+    if (
+      loaded === null ||
+      typeof loaded !== 'object' ||
+      loaded.result === null ||
+      typeof loaded.result !== 'object'
+    ) {
+      throw new Error(`按需计算组合 ${JSON.stringify(name)} 返回了空结果。`)
+    }
+    const latest = requireSnapshot()
+    if (
+      typeof loaded.inputHash === 'string' &&
+      loaded.inputHash !== '' &&
+      latest.run?.inputHash !== loaded.inputHash
+    ) {
+      throw new Error(
+        `组合 ${JSON.stringify(name)} 的计算结果对应另一份模型（结果可能已更新），请重新选择。`,
+      )
+    }
+    if (!noteCombinationResult(name, loaded.result)) {
+      throw new Error('当前没有可用的求解结果，无法加载组合。')
+    }
+    broadcastCombinationResult(name, loaded.result)
+    return loaded.result
   }
 
   /**
@@ -558,6 +690,7 @@ export function createStructWorkbenchSource(options) {
     nodeOrder,
     checkSpecs,
     runChecks,
+    combinationResult,
     on,
     ready,
     reload,
@@ -1892,7 +2025,34 @@ export function createHttpStructWorkbenchSource(options = {}) {
     return () => source.close()
   }
 
-  const source = createStructWorkbenchSource({ load, subscribe })
+  async function fetchCombination(name) {
+    const result = await postJson(
+      fetchImpl,
+      `${baseUrl}/api/struct/combinations/result`,
+      { name },
+      '按需计算荷载组合',
+    )
+    if (!result.ok) throw new Error(result.error.message)
+    const payload = result.payload
+    if (
+      payload === null ||
+      typeof payload !== 'object' ||
+      payload.ok !== true ||
+      payload.name !== name ||
+      payload.result === null ||
+      typeof payload.result !== 'object'
+    ) {
+      throw new Error(`按需计算组合 ${JSON.stringify(name)} 的响应不完整。`)
+    }
+    return {
+      ...(typeof payload.inputHash === 'string' && payload.inputHash !== ''
+        ? { inputHash: payload.inputHash }
+        : {}),
+      result: payload.result,
+    }
+  }
+
+  const source = createStructWorkbenchSource({ load, subscribe, fetchCombination })
   const withDefinitions = attachDefinitionCommands(source, { baseUrl, fetch: fetchImpl })
   // P7.1：通用编组的写命令（显式成员集合；成功后客户端重读快照）。
   const withGroups = attachGroupCommands(withDefinitions, { baseUrl, fetch: fetchImpl })

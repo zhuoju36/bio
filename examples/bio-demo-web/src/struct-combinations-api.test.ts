@@ -7,7 +7,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { CombinationGeneratorSpec } from '@building-in-one/bio-struct-analysis'
+import type {
+  CaseResult,
+  CombinationGeneratorSpec,
+  EnvelopeCaseResult,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
   CombinationGenerationResult,
@@ -18,6 +22,7 @@ import {
   combinationGenerateRequest,
   combinationGeneratorsRequest,
   combinationRecomputeRequest,
+  combinationResultRequest,
 } from './struct-combinations-api.ts'
 
 const GENERATOR_ID = 'gb50068-auto'
@@ -214,4 +219,109 @@ test('recompute：没有结果 / 结果过期 → 409 result-unavailable；能�
   const missing = combinationRecomputeRequest({} as unknown as Pick<StructAnalysisService, 'recomputeCombinations'>)
   assert.equal(missing.status, 503)
   assert.equal(errorOf(missing.body).code, 'capability-missing')
+})
+
+const CASE_RESULT: CaseResult = {
+  displacements: Float64Array.from([0.001, 0.002]),
+  reactions: Float64Array.from([-10, 20]),
+}
+
+test('result：按需合成单条组合，返回 inputHash 与序列化结果（不涉及持久化结果）', () => {
+  const run = sampleRun(undefined)
+  const calls: string[] = []
+  const result = combinationResultRequest(
+    {
+      result: () => run,
+      combinationResult: (name) => {
+        calls.push(name)
+        return name === '包络'
+          ? {
+              kind: 'envelope',
+              min: CASE_RESULT,
+              max: CASE_RESULT,
+              governing: CASE_RESULT,
+              sources: [
+                { name: '恒载', factor: 1, kind: 'static' },
+                { name: '反应谱', factor: 1, kind: 'response-spectrum' },
+              ],
+              omissions: [],
+            } satisfies EnvelopeCaseResult
+          : CASE_RESULT
+      },
+    },
+    { name: '基本组合' },
+  )
+  assert.deepEqual(calls, ['基本组合'])
+  assert.equal(result.status, 200)
+  assert.equal(result.persistRun, undefined, '按需组合不得写回持久化结果')
+  assert.deepEqual(result.body, {
+    ok: true,
+    name: '基本组合',
+    inputHash: run.inputHash,
+    result: {
+      displacements: [0.001, 0.002],
+      reactions: [-10, 20],
+    },
+  })
+  const expectedCase = { displacements: [0.001, 0.002], reactions: [-10, 20] }
+
+  const envelope = combinationResultRequest(
+    {
+      result: () => run,
+      combinationResult: () => ({
+        kind: 'envelope',
+        min: CASE_RESULT,
+        max: CASE_RESULT,
+        governing: CASE_RESULT,
+        sources: [
+          { name: '恒载', factor: 1, kind: 'static' },
+          { name: '反应谱', factor: 1, kind: 'response-spectrum' },
+        ],
+        omissions: [],
+      }),
+    },
+    { name: '包络' },
+  )
+  assert.equal(envelope.status, 200)
+  const body = envelope.body as {
+    readonly result: { readonly kind?: unknown; readonly min?: unknown; readonly max?: unknown }
+  }
+  assert.equal(body.result.kind, 'envelope')
+  assert.deepEqual(body.result.min, expectedCase)
+  assert.ok(body.result.max !== undefined)
+})
+
+test('result：参数错误 400；能力缺失 503；过期 409；组合无法合成 422', () => {
+  const service = {
+    result: () => undefined,
+    combinationResult: () => CASE_RESULT,
+  }
+  assert.equal(combinationResultRequest({} as never, { name: '基本组合' }).status, 503)
+  assert.equal(combinationResultRequest(service, null).status, 400)
+  assert.equal(combinationResultRequest(service, { name: '  ' }).status, 400)
+  assert.equal(combinationResultRequest(service, { name: 3 }).status, 400)
+
+  const expired = combinationResultRequest(
+    {
+      result: () => undefined,
+      combinationResult: () => {
+        throw new Error('结果已过期（当前文档派生出的 inputHash 与它不一致），不能按需计算组合：请先重新 run()。')
+      },
+    },
+    { name: '基本组合' },
+  )
+  assert.equal(expired.status, 409)
+  assert.equal(errorOf(expired.body).code, 'combination-result-failed')
+
+  const missing = combinationResultRequest(
+    {
+      result: () => undefined,
+      combinationResult: () => {
+        throw new Error('荷载组合 "基本组合" 不存在。当前模型的组合：（空）。')
+      },
+    },
+    { name: '基本组合' },
+  )
+  assert.equal(missing.status, 422)
+  assert.match(errorOf(missing.body).message, /不存在/)
 })

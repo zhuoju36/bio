@@ -11,6 +11,7 @@ import {
   StructSolverRegistryImpl,
   documentV8FromCoordinates,
   hashAnalysisModel,
+  hashCaseAnalysisModel,
   hashStagedAnalysis,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -453,7 +454,8 @@ test('阶段缓存：与一次性结果分槽，两种运行模式互不顶替',
   const oneShot = await workbench.run()
   assert.equal(workbench.result(), oneShot)
   assert.equal(workbench.stagedResult(), staged)
-  assert.equal(oneShot.inputHash, hashAnalysisModel(full))
+  // 一次性结果槽绑定工况输入（组合按需派生，不参与过期判定）。
+  assert.equal(oneShot.inputHash, hashCaseAnalysisModel(full))
   assert.notEqual(oneShot.inputHash, staged.inputHash)
 
   // 反过来再跑一次阶段化：**不覆盖**一次性结果槽。

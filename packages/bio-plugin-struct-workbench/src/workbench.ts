@@ -2,6 +2,7 @@ import {
   buildCaseGraphFrom,
   caseAnalysisType,
   hashAnalysisModel,
+  hashCaseAnalysisModel,
   invalidateDependents,
   hashStagedAnalysis,
   firstOutcomeOfKind,
@@ -62,7 +63,7 @@ import type {
 } from '@building-in-one/bio-struct-model'
 
 import { createLoadsRequestApi } from './loads.ts'
-import { recomputeRunCombinations } from './result-combinations.ts'
+import { combinationsExpectedOf, recomputeRunCombinations } from './result-combinations.ts'
 import { mergeRunsDetailed } from './result-merge.ts'
 import { annotateRun, summarizeRun } from './run-summary.ts'
 import type {
@@ -179,12 +180,16 @@ export interface WorkbenchDeps {
 /**
  * 交给求解器的输入。
  *
- * 与派生出的完整 IR 有两处区别，两处都会把"少算了什么"带出来，
- * 供 `AnalysisRun.skippedCombinations` 如实记录：
+ * 与派生出的完整 IR 有两处区别：
  *
- *  - 只解某个工况时，无关的工况与引用它们的组合会被滤掉；
+ *  - 只解某个工况时，引用未求解工况的组合会从求解输入里滤掉（避免求解器报
+ *    "组合引用了未求解的工况"）；按需模式下这些跳过不写进 `AnalysisRun`；
  *  - **不可按组合叠加的分析类型**（{@link NON_STACKING_ANALYSIS_TYPES}）：
- *    组合一律不交给求解器——不管有没有给 `caseName`。
+ *    组合一律不交给求解器——不管有没有给 `caseName`，并写进
+ *    `AnalysisRun.skippedCombinations` 如实记录。
+ *
+ * 可按组合叠加的静力类型通过 `includeCombinations: false` 只产工况；组合由
+ * 查看/验算入口按需合成。
  */
 interface SolverInput {
   readonly model: AnalysisModel
@@ -265,6 +270,25 @@ function analysisTypeLabel(type: AnalysisType | undefined): string {
     default:
       return '未知类型'
   }
+}
+
+/**
+ * 让主结果槽保持"只含工况"：组合按需派生，不随结果缓存/状态快照携带。
+ *
+ * 旧结果（显式 `recomputeCombinations()`、历史 eager 文件、外部 worker）可能
+ * 已经带整批组合；合并进主结果前按当前模型裁剪掉，同时清掉它们对应的
+ * `combination-skipped` 诊断与 `skippedCombinations`。可按组合叠加的静力结果
+ * 标 `combinationsDeferred = true`；模态 / 屈曲 / 时程 / 非线性 / P-Δ / 弧长法
+ * 保持原来的 skippedCombinations 语义，不标按需。
+ */
+function deferCombinationsForLazy(run: AnalysisRun, model: AnalysisModel): AnalysisRun {
+  const analysisType = run.analysisType ?? primaryAnalysisTypeOf(model)
+  if (analysisType !== undefined && NON_STACKING_ANALYSIS_TYPES.includes(analysisType)) {
+    return run
+  }
+  const stripped = recomputeRunCombinations(run, { ...model, combinations: [] }).run
+  if (stripped.combinationsDeferred === true) return stripped
+  return { ...stripped, combinationsDeferred: true }
 }
 
 /**
@@ -897,7 +921,7 @@ export class StructWorkbench implements StructAnalysisService {
     }
     // 与磁盘结果缓存同一套合并规则（B-03）：局部求解的结果只带本次算出的
     // 工况，直接覆盖会让先前算好的工况在内存里掉回 `not-run`，而磁盘上它们
-    // 还在。合并后再补算依赖已满足的组合（跨批次组合也因此能补齐）。
+    // 还在。组合按需派生，这里不自动补算——状态快照不携带整批完整组合结果。
     const model = this.#currentDerived().model
     const merge =
       this.#lastRun === undefined
@@ -905,10 +929,8 @@ export class StructWorkbench implements StructAnalysisService {
         : mergeRunsDetailed(this.#lastRun, run, {
             keepUnchangedCombinationsOnFailure: true,
           })
-    const recomputed = recomputeRunCombinations(merge.run, model, {
-      changedCases: merge.changedCases,
-    }).run
-    const annotated = annotateRun(recomputed, model)
+    // 主结果槽只保留工况；外部/历史结果可能带整批组合，登记时按当前模型裁剪。
+    const annotated = annotateRun(deferCombinationsForLazy(merge.run, model), model)
     this.#lastRun = annotated
     // 这里的模型就是当前文档的派生结果（inputHash 已校验一致），
     // 交给 `deleteCaseResults()` 不会误用上一份工程的过期模型。
@@ -929,8 +951,12 @@ export class StructWorkbench implements StructAnalysisService {
   }
 
   /**
-   * 用已有工况结果补算组合（B-03）。服务端 `adoptRun` 已自动做同一件事；
-   * 这里是显式重算入口（REST `POST /api/struct/combinations/recompute`）。
+   * 用已有工况结果**显式全量**补算组合（B-03）。
+   *
+   * 正常求解/查看/验算都不需要调用它：主结果只含工况，单条查看走
+   * {@link combinationResult}、验算走 {@link resultWithCombinations}。这里保留
+   * 显式重算入口（REST `POST /api/struct/combinations/recompute`），会写回并
+   * 落盘组合；下一次 `run()` / `adoptRun()` 仍会按按需架构裁剪回工况视图。
    */
   recomputeCombinations(): CombinationRecomputeResult {
     this.#assertNotRunning('补算荷载组合')
@@ -944,7 +970,9 @@ export class StructWorkbench implements StructAnalysisService {
           : '还没有成功求解过，没有工况结果可补算组合：请先调用 run() 完成至少一条工况。',
       )
     }
-    const model = this.#lastRunModel ?? this.#currentDerived().model
+    // 组合定义来自**当前**文档；不能沿用求解当时的 #lastRunModel（改组合后
+    // 工况哈希不变，旧模型里的组合定义会过期）。
+    const model = this.#currentDerived().model
     const outcome = recomputeRunCombinations(run, model)
     const annotated = annotateRun(outcome.run, model)
     const changed = outcome.changed
@@ -955,6 +983,71 @@ export class StructWorkbench implements StructAnalysisService {
       this.#deps.emitResultChanged(annotated)
     }
     return { run: annotated, added: outcome.added, skipped: outcome.skipped, changed }
+  }
+
+  /**
+   * 按需合成一条荷载组合，不写回结果缓存。
+   *
+   * 只计算请求的一条：把模型裁成"只有这条组合"再复用组合补算器，避免为了
+   * 看一个组合把 55 条全部算出来。返回的仍是与原先一致的 `CaseResult` /
+   * `EnvelopeCaseResult`；跳过（`srss`、引用未完成工况、非线性源等）时把
+   * 原因作为错误抛给调用方，不伪造空结果。
+   */
+  combinationResult(name: string): CaseResult | EnvelopeCaseResult {
+    this.#assertNotRunning('按需计算荷载组合')
+    this.#requireStore()
+    if (this.#analysisBlocked) throw this.#analysisBlockedError()
+    const run = this.result()
+    if (run === undefined) {
+      throw new Error(
+        this.stale
+          ? '结果已过期（当前文档派生出的 inputHash 与它不一致），不能按需计算组合：请先重新 run()。'
+          : '还没有成功求解过，没有工况结果可合成荷载组合：请先完成至少一条工况求解。',
+      )
+    }
+    if (!combinationsExpectedOf(run)) {
+      throw new Error('当前分析类型不是按荷载组合叠加的静力结果，不能按组合取用。')
+    }
+    const model = this.#currentDerived().model
+    const combination = (model.combinations ?? []).find((item) => item.name === name)
+    if (combination === undefined) {
+      const available = (model.combinations ?? []).map((item) => JSON.stringify(item.name)).join('、')
+      throw new Error(
+        `荷载组合 ${JSON.stringify(name)} 不存在。当前模型的组合：${available || '（空）'}。`,
+      )
+    }
+    const one = recomputeRunCombinations(run, { ...model, combinations: [combination] })
+    const result = one.run.result.combinations?.[name]
+    if (result !== undefined) return result
+    const problem = one.run.result.problems?.[name]
+    throw new Error(
+      problem?.message ??
+        `组合 ${JSON.stringify(name)} 无法合成：引用的工况尚未完成或结果不包含所需分量。`,
+    )
+  }
+
+  /**
+   * 返回一份**临时物化**了当前全部组合的结果视图（用于验算/设计插件）。
+   *
+   * 不写回 `#lastRun`、不落盘、不发事件：它只是按当前工况结果 + 当前组合
+   * 定义算出来给调用方使用的一次性视图。调用方仍需通过 {@link result}
+   * 的有效性检查（哈希不一致会抛错）。
+   */
+  resultWithCombinations(): AnalysisRun {
+    this.#assertNotRunning('按需计算荷载组合')
+    this.#requireStore()
+    if (this.#analysisBlocked) throw this.#analysisBlockedError()
+    const run = this.result()
+    if (run === undefined) {
+      throw new Error(
+        this.stale
+          ? '结果已过期（当前文档派生出的 inputHash 与它不一致），不能计算组合：请先重新 run()。'
+          : '还没有成功求解过，没有工况结果可合成荷载组合：请先完成至少一条工况求解。',
+      )
+    }
+    if (!combinationsExpectedOf(run)) return run
+    const model = this.#currentDerived().model
+    return recomputeRunCombinations(run, model).run
   }
 
   get stale(): boolean {
@@ -1199,6 +1292,9 @@ export class StructWorkbench implements StructAnalysisService {
     // inputHash 校验会先拒绝，不会出现"新映射配旧端力"。
     const derived = this.#currentDerived()
     const model = derived.model
+    // 验算/设计需要组合结果：只在进入验算时一次性合成当前模型声明的组合。
+    // 这是临时视图，不写回主结果、不进状态快照，也不发事件。
+    const checkedResult = this.resultWithCombinations().result
 
     // 同一 id 在一次验算里只算一遍：多条条文常常依赖同一个指标（层间位移角），
     // 重复算会让验算耗时随条文数线性增长。缓存只活在本方法内，不会跨结果留存。
@@ -1206,7 +1302,7 @@ export class StructWorkbench implements StructAnalysisService {
     const ctx: CheckContext = {
       document,
       model,
-      result: run.result,
+      result: checkedResult,
       memberElements: derived.memberToElements,
       metric: (id) => {
         const cached = metrics.get(id)
@@ -1215,7 +1311,7 @@ export class StructWorkbench implements StructAnalysisService {
         // 未登记 → 空数组（不是异常）：spec 自己决定怎么写 skipped，见契约。
         const computed = metricSpec === undefined
           ? []
-          : metricSpec.compute(document, model, run.result)
+          : metricSpec.compute(document, model, checkedResult)
         metrics.set(id, computed)
         return computed
       },
@@ -1996,6 +2092,8 @@ export class StructWorkbench implements StructAnalysisService {
     // ADR-0024：分析类型在**工况**上。`AnalysisRun.analysisType` 是面向摘要的
     // "主导类型"（全线性 → linear；一种非线性 → 它；多种非线性共存 → 缺省）。
     const analysisType: AnalysisType | undefined = primaryAnalysisTypeOf(model)
+    const nonStacking =
+      analysisType !== undefined && NON_STACKING_ANALYSIS_TYPES.includes(analysisType)
     // ADR-0024 之后**分析类型在工况上**，所以"运行某一条模态工况"是合法请求：
     // 编排层按依赖图只跑这一条（模态不读荷载，但它本来就是一条独立工况）。
     // 旧模型级语义下这两条 guard 拦的是"给模态模型传荷载工况"——那种情况现在
@@ -2017,7 +2115,8 @@ export class StructWorkbench implements StructAnalysisService {
     // ── 4. 只解部分工况时的输入子集 ─────────────────────────────
     // 文档里带荷载组合是正常状态。只解某个工况时，把引用了未求解工况的组合
     // 交给求解器只会换来"组合引用了未求解的工况"的报错，等于逼用户先删组合；
-    // 所以这里过滤掉它们，并**如实记进 AnalysisRun.skippedCombinations**（不静默丢）。
+    // 所以这里过滤掉它们。可按组合叠加的类型走按需派生（求解结果不带组合），
+    // 过滤原因不再写进 AnalysisRun；非叠加类型才把跳过原因写进结果。
     //
     // 模态 / 屈曲 / 时程 / 几何非线性静力 / 弧长法 / P-Δ 根本**不按组合叠加**（见
     // NON_STACKING_ANALYSIS_TYPES）：它们的 `cases` 里不会出现组合，所以无论
@@ -2032,10 +2131,11 @@ export class StructWorkbench implements StructAnalysisService {
     // ── 5. 输入哈希 ────────────────────────────────────────────
     // 放在求解之前：算不出哈希就没有"结果绑定输入"的依据，
     // 那种情况下缓存结果等于制造一个无法判定的旧值。
-    // 注意哈希的是**完整**派生 IR（结果相对文档的过期判定），不是下面过滤后的子集。
+    // 注意哈希的是**完整工况输入**（不含组合定义），不是下面过滤后的子集。
+    // 组合按需派生，改组合不应让工况结果过期；完整 IR 哈希在 provenance 里。
     let inputHash: string
     try {
-      inputHash = hashAnalysisModel(model)
+      inputHash = hashCaseAnalysisModel(model)
     } catch (error) {
       throw new Error(
         `分析模型无法计算 inputHash，拒绝求解：${describeError(error)}` +
@@ -2067,21 +2167,24 @@ export class StructWorkbench implements StructAnalysisService {
         `工况「${loadCase.name}」（${analysisTypeLabel(caseAnalysisTypeOfCase(loadCase))}）开始。`,
       )
     }
-    for (const combination of solverInput.model.combinations ?? []) {
-      log('info', `combination:${combination.name}`, `组合「${combination.name}」开始。`)
-    }
     log(
       'info',
       'solve',
       `交给求解器 ${solver.solverId}：` +
-        `${(solverInput.model.cases ?? []).length} 个工况、` +
-        `${(solverInput.model.combinations ?? []).length} 个组合。`,
+        `${(solverInput.model.cases ?? []).length} 个工况；` +
+        (nonStacking
+          ? `${(model.combinations ?? []).length} 个组合不适用于该分析类型（不交给求解器）。`
+          : `${(model.combinations ?? []).length} 个组合按需派生（不在求解阶段计算）。`),
     )
     let result: SolveResult
     try {
       result = await solver.solve(
         solverInput.model,
-        options.caseName === undefined ? undefined : { caseName: options.caseName },
+        {
+          ...(options.caseName === undefined ? {} : { caseName: options.caseName }),
+          // 工作台路径只解工况；组合在查看/验算时按需合成。
+          includeCombinations: false,
+        },
       )
     } catch (error) {
       throw new Error(
@@ -2137,25 +2240,6 @@ export class StructWorkbench implements StructAnalysisService {
         )
       }
     }
-    for (const combination of solverInput.model.combinations ?? []) {
-      if (Object.hasOwn(result.combinations ?? {}, combination.name)) {
-        log('info', `combination:${combination.name}`, `组合「${combination.name}」完成。`)
-      } else {
-        log(
-          'warn',
-          `combination:${combination.name}`,
-          `组合「${combination.name}」没有返回结果：本次结果不包含该组合。`,
-        )
-      }
-    }
-    for (const skipped of solverInput.skippedCombinations) {
-      log(
-        'warn',
-        `combination:${skipped.name}`,
-        `组合「${skipped.name}」已跳过：${skipped.reason}`,
-      )
-    }
-
     // ── 7a. 结果契约：本次分析类型必须返回对应的判别结果 ─────────
     // v4 的结果是逐工况的判别联合（ADR-0024 §1）。求解器没返回对应 kind 时，
     // 编排层读到的是"没有诊断信息"——把它当成功缓存，等于用一份缺结果的模型
@@ -2418,9 +2502,11 @@ export class StructWorkbench implements StructAnalysisService {
       // 记录了 caseName 才分得清"完整求解"与"只解了某个工况但没有组合可跳过"——
       // 后者的字段集合否则与完整求解完全一致，界面无法如实标注。
       ...(options.caseName === undefined ? {} : { caseName: options.caseName }),
-      // 完整求解时字段**缺省**（不是空数组）：'没有跳过任何东西'与
-      // '跳过了但列表为空'是两件事。
-      ...(solverInput.skippedCombinations.length > 0
+      // 组合是派生结果：线性静力等"可按组合叠加"的类型按需合成；模态/屈曲/
+      // 时程/非线性/P-Δ/弧长法下组合本来就不适用，继续把原因写进
+      // skippedCombinations（旧的 UI/工具口径不变）。
+      ...(nonStacking ? {} : { combinationsDeferred: true }),
+      ...(nonStacking && solverInput.skippedCombinations.length > 0
         ? { skippedCombinations: solverInput.skippedCombinations }
         : {}),
       // 结果可用但力学前提被突破时如实带出（缺省 = 没有警告，不是空数组）。
@@ -2432,49 +2518,43 @@ export class StructWorkbench implements StructAnalysisService {
     log(
       failedCases > 0
         ? 'error'
-        : notRunCases + analysisWarnings.length + solverInput.skippedCombinations.length +
-              documentWarnings >
-            0
+        : notRunCases + analysisWarnings.length + documentWarnings > 0
           ? 'warn'
           : 'info',
       'run',
       `求解完成：总耗时 ${run.elapsedMs} ms；结果 inputHash ${run.inputHash.slice(0, 12)}；` +
         `工况完成 ${Object.keys(result.cases ?? {}).length} 项、未运行 ${notRunCases}、失败 ${failedCases}；` +
-        `文档 warning ${documentWarnings}、分析 warning ${analysisWarnings.length}、` +
-        `跳过组合 ${solverInput.skippedCombinations.length}。`,
+        `文档 warning ${documentWarnings}、分析 warning ${analysisWarnings.length}；` +
+        (nonStacking
+          ? `组合不适用（跳过 ${solverInput.skippedCombinations.length} 条）。`
+          : '组合按需派生（本次未合成）。'),
     )
 
     store.clearInvalidation()
     // B-03：返回值仍是**本次求解**（单工况 `caseName` 只含本批次，调用方靠它
     // 区分批次）；但结果缓存必须与磁盘同口径合并同一 inputHash 的旧结果，
     // 否则 `run({caseName})` 会把先前算好的工况从内存里抹掉。
+    // 求解只产工况；第三方求解器若仍返回组合，在进入缓存/合并前先裁剪。
+    const batch = deferCombinationsForLazy(run, model)
     const merge =
       this.#lastRun === undefined
-        ? { run, changedCases: [] as readonly string[] }
-        : mergeRunsDetailed(this.#lastRun, run, {
+        ? { run: batch, changedCases: [] as readonly string[] }
+        : mergeRunsDetailed(this.#lastRun, batch, {
             keepUnchangedCombinationsOnFailure: true,
           })
-    const merged = merge.run
-    // 状态表非空才自动补算跨批次组合：没有状态表的旧求解器 / 测试替身无法
-    // 判断"哪些工况算完了"，误补会把没算的工况当完成（由显式 recompute 兜底）。
-    // 增量模式只重验来源与本批 changedCases 有交集的已有组合；首次无合并时
-    // changedCases 为空（已有组合信任，只补缺失组合）。
-    const recomputed =
-      Object.keys(merged.result.statuses ?? {}).length > 0
-        ? recomputeRunCombinations(merged, model, { changedCases: merge.changedCases })
-        : { run: merged, changed: false }
-    const cacheBase = recomputed.run
+    // 与旧结果合并后也可能带回旧组合；缓存槽同样裁剪为工况视图。
+    const merged = deferCombinationsForLazy(merge.run, model)
     let cached: AnalysisRun
     let returned: AnalysisRun
-    if (cacheBase === run) {
-      // 完整求解且没有旧批次可合并 / 组合无需补算：结果槽就是本批次。
+    if (merged === batch) {
+      // 完整求解且没有旧批次可合并：结果槽就是本批次。
       // 缓存与返回值用同一个对象，保持 `result() === run` 的对象身份契约。
-      cached = annotateRun(run, model)
+      cached = annotateRun(batch, model)
       returned = cached
     } else {
-      cached = annotateRun(cacheBase, model)
+      cached = annotateRun(merged, model)
       // 返回值只含本批次（完整性仍按当前模型声明标注，部分求解 complete=false）。
-      returned = annotateRun(run, model)
+      returned = annotateRun(batch, model)
     }
     this.#lastRun = cached
     this.#lastRunModel = model
@@ -3154,7 +3234,9 @@ export class StructWorkbench implements StructAnalysisService {
       return this.#inputHash
     }
     try {
-      const hash = hashAnalysisModel(this.#currentDerived().model)
+      // 结果槽只绑定工况输入：组合是按需派生的，改组合不应让已经算好的工况过期。
+      // 完整 IR（含组合）的哈希仍由求解 provenance 记录。
+      const hash = hashCaseAnalysisModel(this.#currentDerived().model)
       this.#inputHash = hash
       this.#inputHashRevision = revision
       return hash
@@ -3166,7 +3248,7 @@ export class StructWorkbench implements StructAnalysisService {
   /**
    * 当前文档的阶段输入哈希；算不出来（没有阶段 / 派生失败）时返回 `undefined`。
    *
-   * 与 {@link #currentInputHash} 是**两套哈希**：一次性用 `hashAnalysisModel(完整模型)`，
+   * 与 {@link #currentInputHash} 是**两套哈希**：一次性用 `hashCaseAnalysisModel(工况输入)`，
    * 阶段化用 `hashStagedAnalysis(有序阶段子模型)`。两者刻意不能互相顶替。
    */
   #currentStagedInputHash(): string | undefined {
@@ -3218,13 +3300,15 @@ export class StructWorkbench implements StructAnalysisService {
    *    - 未给 `caseName`：原样返回完整 IR，不做任何复制（完整求解行为不变）；
    *    - 给了 `caseName`：只保留该工况，并**滤掉**引用了其他工况的组合——
    *      它们交出去只会让求解器报"组合引用了未求解的工况"，等于逼用户先删组合。
-   *      滤掉的组合连原因一起返回，由调用方写进 `AnalysisRun.skippedCombinations`。
+   *      滤掉的组合连原因一起返回；按需模式下调用方不把求解阶段的组合跳过写入
+   *      `AnalysisRun`（组合改由查看/验算时判定），因此 `combinationsDeferred`
+   *      结果里 `skippedCombinations` 缺省。
    *  - **不按组合叠加的类型**（{@link NON_STACKING_ANALYSIS_TYPES}，含 arc-length / p-delta）：
    *    组合一律不交给求解器，**无论是否给 `caseName`**；模型里的每条组合都带
    *    {@link NON_STACKING_COMBINATION_REASON} 记进 `skippedCombinations`。
    *    这类分析的结果里本来就不会出现组合，不报告就等于"组合静默消失"。
    *
-   * `inputHash` 仍然按**完整 IR** 算（见 `#execute`），所以这里的过滤不会影响
+   * `inputHash` 仍按**工况输入**算（见 `#execute`），所以这里的过滤不会影响
    * "结果相对文档是否过期"的判定。
    *
    * @param analysisType 本次求解的分析类型（调用方已归一化：缺省即 linear）。

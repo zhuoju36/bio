@@ -30,6 +30,13 @@ export interface SolveOptions {
   readonly caseName?: string
   /** 超时（毫秒）。超时应当由宿主强制中断，而不是让求解器自己放弃。 */
   readonly timeoutMs?: number
+  /**
+   * 是否在求解返回前合成荷载组合（缺省 `true`，兼容直接调用求解器的场景）。
+   *
+   * 工作台/界面路径传 `false`：组合改为按需派生，结果里只带工况，
+   * 避免把每条组合的完整位移/端力栅格塞进求解响应、状态快照与结果文件。
+   */
+  readonly includeCombinations?: boolean
 }
 
 /**
@@ -2015,6 +2022,22 @@ export interface StructSolverService {
  */
 export function hashAnalysisModel(model: AnalysisModel): string {
   return fnv1a(canonicalizeIr(model))
+}
+
+/**
+ * 计算**仅工况结果**的有效性哈希。
+ *
+ * 与 {@link hashAnalysisModel} 的差别只有一处：不包含 `model.combinations`。
+ * 组合是按需派生的后处理结果；生成 / 编辑组合不应让已经算好的工况结果过期，
+ * 否则"只改组合"会迫使全部工况重算。工况、荷载、约束、单元及工况参数仍然
+ * 全部参与哈希，改变它们仍会正确使结果过期。
+ *
+ * 完整 IR 的哈希仍由 {@link hashAnalysisModel} 提供，用于求解 provenance；
+ * 本函数只用于**工况结果缓存的有效性判定**，不替代 provenance。
+ */
+export function hashCaseAnalysisModel(model: AnalysisModel): string {
+  const { combinations: _combinations, ...caseModel } = model
+  return hashAnalysisModel(caseModel)
 }
 
 /**

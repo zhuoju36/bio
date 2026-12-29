@@ -359,18 +359,21 @@ function combineField(
     }
     return first
   }
-  const result = new Float64Array(target.length)
+  // 就地累加：target 是上面首次分配的本组合私有数组，后续来源只读源数组。
+  // 逐元素循环的顺序不变（浮点加法顺序不变，数值逐位一致），但每条组合的
+  // 每个字段从 "每个来源分配一个新数组" 降为一次分配。真正的 SIMD/批处理
+  // 需要内核侧（WASM SIMD / Rust / GPU）实现。
   for (let i = 0; i < target.length; i++) {
     const previous = target[i]!
     const contribution = source[i]! * factor
-    if (kind === 'linear-add') result[i] = previous + contribution
-    else if (kind === 'absolute-add') result[i] = previous + Math.abs(contribution)
+    if (kind === 'linear-add') target[i] = previous + contribution
+    else if (kind === 'absolute-add') target[i] = previous + Math.abs(contribution)
     else {
       // envelope：保留符号地取绝对值更大的值（单支投影，见文件头）。
-      result[i] = Math.abs(contribution) > Math.abs(previous) ? contribution : previous
+      target[i] = Math.abs(contribution) > Math.abs(previous) ? contribution : previous
     }
   }
-  return result
+  return target
 }
 
 /**

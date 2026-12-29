@@ -109,6 +109,8 @@ export interface SteelDerivedModel {
 export interface SteelAnalysisPort {
   document(): ProjectDocumentV8
   result(): SteelAnalysisRun | undefined
+  /** 按需合成当前组合后的临时结果；缺省时退回 `result()`（旧宿主/测试替身）。 */
+  resultWithCombinations?(): SteelAnalysisRun | undefined
   derivedModel(): SteelDerivedModel | undefined
 }
 
@@ -1179,7 +1181,7 @@ function runSteelDesignInternal(
       '钢结构验算需要先打开结构文档：' + (error instanceof Error ? error.message : String(error)),
     )
   }
-  const run = analysis.result()
+  const run = analysis.resultWithCombinations?.() ?? analysis.result()
   if (run === undefined) {
     throw new SteelDesignError(
       '没有可用的求解结果（或结果已过期）：钢结构验算读的是**分析结果的内力**，' +

@@ -35,7 +35,7 @@
  * 长度实际很小）。
  */
 
-import { hashAnalysisModel } from '@building-in-one/bio-struct-analysis'
+import { hashCaseAnalysisModel } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisModel, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisRun, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
@@ -66,9 +66,10 @@ export interface ResultPersistenceService {
   /**
    * 可选：当前文档的持久化结果绑定（guid + inputHash）。
    *
-   * 提供时优先使用；它与 `derivedModel()` / `hashAnalysisModel()` 同源，但会把
-   * 哈希写进工作台的 revision 缓存，随后的 `adoptRun` 可直接命中，避免同一份
-   * 大模型在打开路径上被完整哈希两次。不提供时退回旧路径。
+   * 提供时优先使用；它与 `derivedModel()` / `hashCaseAnalysisModel()` 同源（只含
+   * 工况输入，不含组合定义），但会把哈希写进工作台的 revision 缓存，随后的
+   * `adoptRun` 可直接命中，避免同一份大模型在打开路径上被完整哈希两次。
+   * 不提供时退回旧路径。
    */
   resultCacheBinding?(): { readonly guid: string; readonly inputHash: string } | undefined
 }
@@ -213,7 +214,7 @@ function documentGuidOf(service: Pick<ResultPersistenceService, 'document'>): st
 /**
  * 当前"文档 guid + 派生输入哈希"。
  *
- * 与工作台 `result()` 的判据同源：`inputHash = hashAnalysisModel(derivedModel().model)`。
+ * 与工作台 `result()` 的判据同源：`inputHash = hashCaseAnalysisModel(derivedModel().model)`。
  * 工作台若提供 `resultCacheBinding()`，优先用它（同一判据，但哈希进入工作台
  * 的 revision 缓存，`adoptRun` 不再重复计算）；否则按原路径现算。
  * 派生失败 / 分析被禁止时返回 undefined——此时没有可持久化/可恢复的输入，
@@ -232,7 +233,7 @@ function analysisSnapshotOf(
     const guid = service.document().guid
     const derived = service.derivedModel()
     if (derived === undefined) return undefined
-    return { guid, inputHash: hashAnalysisModel(derived.model) }
+    return { guid, inputHash: hashCaseAnalysisModel(derived.model) }
   } catch {
     return undefined
   }

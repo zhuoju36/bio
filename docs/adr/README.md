@@ -103,3 +103,4 @@
 | [0092](0092-coalesce-batch-events-and-skip-geometry-refresh.md) | AI 批量写操作按批次合并为一次 `document-changed`；纯荷载 / 工况 / 组合变更通过 `geometryChanged:false` 跳过三维几何重拉；温度提示去重 | 已实施 | 2026-12-29 |
 | [0093](0093-auto-combinations-include-temperature.md) | 自动组合生成器纳入温度样式：基本 / 标准 / 准永久组合按 γQ=1.5、ψc=0.6、ψq=0.4 参与；温度不计入 GE 与抗震基本组合 | 已实施 | 2026-12-29 |
 | [0094](0094-struct-pick-occlusion-and-surface-competition.md) | 结构视口拾取按可见性竞争：节点 / 端点吸附加不透明面遮挡过滤；框架线 / 轮廓与不透明面按射线距离竞争；实体框架下补面轮廓拾取；线框 / 隐藏面仍只拾取轮廓 | 已实施 | 2026-12-29 |
+| [0095](0095-lazy-load-combinations.md) | 荷载组合按需计算：求解只产工况、工况哈希与组合定义解耦、查看单条 / 验算临时物化，状态快照不再携带整批组合 | 已实施 | 2026-12-29 |

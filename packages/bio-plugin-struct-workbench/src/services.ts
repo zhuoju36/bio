@@ -1,6 +1,7 @@
 import type {
   AnalysisModel,
   AnalysisType,
+  CaseResult,
   CheckRegistry,
   CheckResult,
   CheckSpec,
@@ -10,6 +11,7 @@ import type {
   DocumentRegistries,
   DocumentValidationReport,
   ElementLocalEndForces,
+  EnvelopeCaseResult,
   LibraryRegistry,
   MetricRegistry,
   ProjectDocument,
@@ -523,17 +525,18 @@ export interface AnalysisRun {
   /** 实际使用的求解器 id（不是调用方请求的那个：`pick` 可能替你选了唯一的候选）。 */
   readonly solverId: string
   /**
-   * 派生出的**完整** IR 的 `hashAnalysisModel`。
+   * 派生出的**工况输入**的 `hashCaseAnalysisModel`（不含 `combinations`）。
    *
    * 这是结果与输入的**唯一绑定**：当前文档重新派生出的哈希与它不一致，
    * 这份结果就必须视为过期。不绑定的话，改了模型之后旧结果会继续显示——
    * 工程软件里被误信的旧结果比报错危险得多（ADR-0017 §一）。
    *
-   * ⚠️ 只解部分工况时它不是"求解器实际收到的输入"的哈希：那种情况下
-   * 求解器收到的是过滤掉无关工况/组合的子集，`result.provenance.inputHash`
-   * 才是那份子集的哈希。两者用途不同——这里判"相对文档是否过期"，
-   * provenance 记"实际算的是哪份输入"；因此改动**被过滤掉的**工况也会让
-   * 本结果过期（偏保守，安全方向）。
+   * 组合是求解后的按需派生结果：生成 / 编辑 / 删除组合不会改变这个哈希，
+   * 也不会让已经算好的工况结果过期；改工况、荷载、约束或单元仍会。
+   *
+   * `result.provenance.inputHash` 在按需模式下与这里同值（求解器收到的也是
+   * 工况输入）；如果某条求解器路径直接调用完整 IR，则 provenance 仍按那份
+   * 输入的完整哈希记录，两者用途不同。
    */
   readonly inputHash: string
   /**
@@ -588,6 +591,14 @@ export interface AnalysisRun {
    * "没有跳过任何东西"与"跳过了但列表为空"是两件事。
    */
   readonly skippedCombinations?: readonly SkippedCombination[]
+  /**
+   * `true` = 本次结果按"只解工况、组合按需派生"生成。
+   *
+   * 此时 `result.combinations` 缺省不完整是**有意如此**，不是漏算：
+   * `summarizeRun()` 不把组合计为 skipped，`complete` 只看工况。旧结果 /
+   * 直接调用求解器的 eager 结果不带此字段（缺省按原口径计算组合完整性）。
+   */
+  readonly combinationsDeferred?: boolean
   /**
    * 本次求解的**非致命**警告：结果仍然返回，但存在用户必须知道的力学前提。
    *
@@ -749,7 +760,7 @@ export interface StagedStageResult {
  *
  * 与 {@link AnalysisRun} 是**两个缓存槽**：
  *
- *  - `AnalysisRun` 绑定 `hashAnalysisModel(完整模型)`（一次性分析）；
+ *  - `AnalysisRun` 绑定 `hashCaseAnalysisModel(模型)`（一次性分析，只含工况输入）；
  *  - `StagedAnalysisRun` 绑定 `hashStagedAnalysis(阶段子模型序列)`（逐阶段分析）。
  *
  * 两种运行模式**不能互相顶替**：同一份文档先算一次性、再算阶段化，各自的结果
@@ -1107,14 +1118,14 @@ export interface StructAnalysisService {
   /**
    * 当前文档的结果缓存绑定：`{ guid, inputHash }`，供结果持久化使用。
    *
-   * `inputHash` 与 {@link result} / `stale` 完全同源（`hashAnalysisModel(完整 IR)`），
+   * `inputHash` 与 {@link result} / `stale` 完全同源（`hashCaseAnalysisModel(工况输入)`），
    * 只是把"读文档 + 派生 + 哈希"收进服务工作台自己的 revision 缓存：打开文档后
    * `restoreForOpen` 先算一次，随后 `adoptRun` 校验同一份结果时直接命中，不必
    * 再把整份 IR 规范化成字符串。8 万构件规模上一次完整哈希约 2 秒级。
    *
    * 文档不可分析 / 派生失败 / guid 缺失时返回 `undefined`（读取结果缓存是增强，
    * 不应因此让打开失败）。可选：不提供时调用方退回"document() + derivedModel() +
-   * hashAnalysisModel"的旧路径，语义相同。
+   * hashCaseAnalysisModel"的旧路径，语义相同。
    */
   resultCacheBinding?(): { readonly guid: string; readonly inputHash: string } | undefined
 
@@ -1161,6 +1172,28 @@ export interface StructAnalysisService {
    * @throws 没有结果 / 结果已过期 / 正在求解时抛出可操作错误。
    */
   recomputeCombinations?(): CombinationRecomputeResult
+
+  /**
+   * **按需**用当前已完成的工况结果合成一条荷载组合（不调用求解器）。
+   *
+   * 与 {@link recomputeCombinations} 的区别：本方法只计算请求的那一条，
+   * 不把结果写回主结果缓存、不发事件、不污染状态快照。查看单条组合时
+   * 使用它；验算等需要全量组合的入口使用
+   * {@link resultWithCombinations}。
+   *
+   * @throws 没有有效结果 / 组合不存在 / 组合不可合成（`combination-skipped`）时
+   *         抛出可操作错误。
+   */
+  combinationResult?(name: string): CaseResult | EnvelopeCaseResult
+
+  /**
+   * 返回一个**临时物化**了当前全部荷载组合的结果视图。
+   *
+   * 组合用当前工况结果 + 当前组合定义合成；不写回 `#lastRun`、不发事件、
+   * 不进入持久化/状态快照。验算和设计插件在运行时使用；找不到有效结果 /
+   * 结果过期时抛出与 {@link result} 同口径的错误。
+   */
+  resultWithCombinations?(): AnalysisRun
 
   /**
    * 删除若干工况的结果，并**级联**把依赖它们的下游置 `not-run`

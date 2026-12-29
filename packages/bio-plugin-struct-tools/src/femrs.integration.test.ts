@@ -463,6 +463,8 @@ test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不�
     const runValue = outcomeValue(runOutcome, 'struct.run') as RunOutput
     const run = ctx.structAnalysis.result()
     assert.ok(run !== undefined, 'struct.run 之后工作台应有结果')
+    const materialized = ctx.structAnalysis.resultWithCombinations?.()
+    assert.ok(materialized !== undefined, '工作台应提供 resultWithCombinations')
 
     assert.equal(runValue.solverId, 'femrs')
     assert.match(runValue.inputHash, /^[0-9a-f]{8}$/)
@@ -478,7 +480,7 @@ test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不�
     // 摘要必须与原始数组一致：工具不得自己造数，也不得错位读取。
     for (const item of runValue.cases) {
       const combination: CaseResult | EnvelopeCaseResult | undefined =
-        run.result.combinations[item.caseName]
+        materialized.result.combinations[item.caseName]
       const raw: CaseResult | undefined =
         staticResultOf(run.result.cases[item.caseName]) ??
         (combination !== undefined && !isEnvelopeCaseResult(combination) ? combination : undefined)
@@ -1123,7 +1125,9 @@ test(
 
       const dead = staticResultOf(run.result.cases['恒载'])?.springForces
       const wind = staticResultOf(run.result.cases['风载'])?.springForces
-      const combinedCombination = run.result.combinations['基本组合']
+      const materialized = ctx.structAnalysis.resultWithCombinations?.()
+      assert.ok(materialized !== undefined, '工作台应提供 resultWithCombinations')
+      const combinedCombination = materialized.result.combinations['基本组合']
       const combined =
         combinedCombination !== undefined && !isEnvelopeCaseResult(combinedCombination)
           ? combinedCombination.springForces

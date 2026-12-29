@@ -286,3 +286,67 @@ test('清空结果命令：响应缺 cleared / 非数字 → 折成 0，不把 N
   const source = createHttpStructWorkbenchSource({ fetch: fetchImpl })
   assert.deepEqual(await source.clearResults(), { ok: true, cleared: 0 })
 })
+
+test('按需组合：HTTP 数据源 POST /api/struct/combinations/result，成功回填、失败透出原因', async () => {
+  const state = {
+    document: { name: 'demo', loadCombinations: [{ name: '基本组合' }, { name: '标准组合' }] },
+    analysisBlocked: false,
+    run: {
+      solverId: 'femrs',
+      inputHash: 'hash-http',
+      dofs: 6,
+      derivedFingerprint: 'default/v1',
+      result: {
+        cases: { 恒载: { kind: 'static', displacements: [1] } },
+        combinations: {},
+        statuses: { 恒载: 'finished' },
+        problems: {},
+        provenance: { solverId: 'femrs', inputHash: 'hash-http' },
+      },
+      elapsedMs: 3,
+      ranAt: '2026-01-01T00:00:00.000Z',
+      combinationsDeferred: true,
+    },
+  }
+  const { fetchImpl, requests } = createFetch((url, init) => {
+    if (url.endsWith('/api/struct/state')) return jsonResponse(200, state)
+    if (url.endsWith('/api/struct/combinations/result')) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { readonly name?: string }
+      if (body.name === '基本组合') {
+        return jsonResponse(200, {
+          ok: true,
+          name: '基本组合',
+          inputHash: 'hash-http',
+          result: { displacements: [2], reactions: [-2] },
+        })
+      }
+      return jsonResponse(422, {
+        error: { code: 'combination-result-failed', message: '组合 "标准组合" 无法合成' },
+      })
+    }
+    return jsonResponse(404, { error: { code: 'not-found', message: url } })
+  })
+  const source = createHttpStructWorkbenchSource({ fetch: fetchImpl })
+  await source.reload()
+
+  const result = await source.combinationResult('基本组合')
+  assert.deepEqual(result, { displacements: [2], reactions: [-2] })
+  assert.deepEqual(source.result().result.combinations['基本组合'], {
+    displacements: [2],
+    reactions: [-2],
+  })
+
+  const request = requestAt(requests, 1)
+  assert.match(request.url, /\/api\/struct\/combinations\/result$/)
+  assert.equal(request.init?.method, 'POST')
+  assert.deepEqual(bodyOf(request), { name: '基本组合' })
+
+  await assert.rejects(source.combinationResult('标准组合'), /无法合成/)
+  const failed = requestAt(requests, 2)
+  assert.deepEqual(bodyOf(failed), { name: '标准组合' })
+  assert.deepEqual(
+    Object.keys(source.result().result.combinations),
+    ['基本组合'],
+    '失败结果不得写进本地组合表',
+  )
+})

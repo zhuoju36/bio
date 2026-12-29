@@ -51,6 +51,7 @@ import {
 import type {
   AnalysisModel,
   CaseResult,
+  EnvelopeCaseResult,
   FrameStressComponentValues,
 } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
@@ -122,6 +123,8 @@ export interface FrameStressService {
       }
     | undefined
   result(): AnalysisRun | undefined
+  /** 按需合成一条组合（求解结果只含工况时使用）；缺省退回结果里的 combinations。 */
+  combinationResult?(name: string): CaseResult | EnvelopeCaseResult
 }
 
 export interface FrameStressReport {
@@ -331,15 +334,19 @@ export async function frameStressRequest(options: {
   const result = run.result
   const cases = isRecordValue(result.cases) ? result.cases : {}
   const combinations = isRecordValue(result.combinations) ? result.combinations : {}
+  const combinationNames = new Set<string>(Object.keys(combinations))
+  for (const combination of derived.model.combinations ?? []) {
+    combinationNames.add(combination.name)
+  }
   const hasCase = Object.hasOwn(cases, caseName)
-  const hasCombination = Object.hasOwn(combinations, caseName)
+  const hasCombination = combinationNames.has(caseName)
   if (!hasCase && !hasCombination) {
     return failure(
       422,
       'frame-stress-case-not-found',
       `结果里没有工况/组合「${caseName}」：可选 ${[
         ...Object.keys(cases),
-        ...Object.keys(combinations),
+        ...combinationNames,
       ].join(' / ') || '（无）'}。请检查工况名是否写错，或先求解该工况。`,
       'case',
     )
@@ -347,8 +354,22 @@ export async function frameStressRequest(options: {
 
   // 同名工况优先：既在 cases 又在 combinations 时按工况导出（老行为是组合
   // 覆盖工况，用户拿到的会是与所选工况无关的那份结果）。
+  let combination: CaseResult | EnvelopeCaseResult | undefined
   if (!hasCase && hasCombination) {
-    const combination = combinations[caseName]
+    combination = combinations[caseName]
+    if (combination === undefined && typeof service.combinationResult === 'function') {
+      try {
+        // 结果只含工况（组合按需派生）：用当前工况结果合成所选的这一条。
+        combination = service.combinationResult(caseName)
+      } catch (error) {
+        return failure(
+          422,
+          'frame-stress-combination-failed',
+          `组合「${caseName}」无法用于框架应力：${messageOf(error)}`,
+          'case',
+        )
+      }
+    }
     if (isEnvelopeCaseResult(combination)) {
       return failure(
         422,
@@ -359,12 +380,20 @@ export async function frameStressRequest(options: {
         'case',
       )
     }
+    if (combination === undefined) {
+      return failure(
+        422,
+        'frame-stress-case-not-found',
+        `结果里没有组合「${caseName}」（组合可能尚未计算，或当前求解器/宿主未提供按需组合）。`,
+        'case',
+      )
+    }
   }
 
   // 静力类工况从 `staticResultOf` 取；普通组合直接是 CaseResult。
   const caseResult: CaseResult | undefined = hasCase
     ? caseResultOf(result, caseName)
-    : (combinations[caseName] as CaseResult | undefined)
+    : (combination as CaseResult | undefined)
   if (caseResult === undefined) {
     return failure(
       422,

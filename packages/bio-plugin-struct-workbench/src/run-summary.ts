@@ -56,7 +56,9 @@ export function summarizeRun(run: AnalysisRun, model: AnalysisModel): RunSummary
   // 把它们也算成缺失会让 complete 永远为 false，反而失去告警价值。
   const declaredCombinations = model.combinations ?? []
   let skippedCombinations = 0
-  if (combinationsExpectedOf(run)) {
+  // 按需派生模式（求解只产工况）：组合尚未合成是**正常状态**，不应计入
+  // skipped，也不能让求解结果的 complete 永远为 false。完整性只看工况。
+  if (run.combinationsDeferred !== true && combinationsExpectedOf(run)) {
     for (const combination of declaredCombinations) {
       if (!Object.hasOwn(run.result.combinations ?? {}, combination.name)) skippedCombinations += 1
     }

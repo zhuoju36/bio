@@ -7,10 +7,13 @@
  * 端点：
  *  - `POST /api/struct/combinations/generate` `{ generatorId, dryRun? }`
  *    → 200 `{ ok, generatorId, dryRun, added, skipped, notes }`；
+ *  - `POST /api/struct/combinations/result` `{ name }`
+ *    → 200 `{ ok, name, inputHash?, result }`；按需合成单条组合，不写回缓存；
  *  - `POST /api/struct/combinations/recompute` `{}`
  *    → 200 `{ ok, added, skipped, changed, runSummary }`。
  */
 
+import { isEnvelopeCaseResult } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
   CombinationGenerationResult,
@@ -18,6 +21,8 @@ import type {
   StructAnalysisService,
   RunSummary,
 } from '@building-in-one/bio-plugin-struct-workbench'
+
+import { serializeCaseResult, serializeEnvelopeCaseResult } from './serialized-result.ts'
 
 /** 一次端点判定的结果（HTTP 状态 + 响应体，可选携带需落盘的结果）。 */
 export interface CombinationEndpointResult {
@@ -192,5 +197,63 @@ export function combinationRecomputeRequest(
     status: 200,
     body: { ok: true, ...combinationRecomputeBody(result) },
     ...(result.changed ? { persistRun: result.run } : {}),
+  }
+}
+
+/**
+ * `POST /api/struct/combinations/result` `{ name }`。
+ *
+ * 查看内力 / 变形时的单条组合：只合成请求的这一条，不写回主结果、不落盘、
+ * 不发事件。与 `recompute`（显式全量补算并交给调用方落盘）是两条不同语义。
+ * 结果过期 / 尚未求解是状态问题（409），组合不存在或无法合成是请求问题（422）。
+ */
+export function combinationResultRequest(
+  service: Pick<StructAnalysisService, 'combinationResult' | 'result'>,
+  payload: unknown,
+): CombinationEndpointResult {
+  if (typeof service.combinationResult !== 'function') {
+    return {
+      status: 503,
+      body: errorBody(
+        'capability-missing',
+        '当前结构工作台没有按需计算组合的能力（combinationResult 不存在）；请升级工作台插件。',
+        'name',
+      ),
+    }
+  }
+  if (!isRecord(payload)) {
+    return {
+      status: 400,
+      body: errorBody('invalid-request', '请求体必须是 JSON 对象：{"name":"基本组合"}。', 'body'),
+    }
+  }
+  const name = payload['name']
+  if (typeof name !== 'string' || name.trim() === '') {
+    return {
+      status: 400,
+      body: errorBody('invalid-request', '缺少组合名：需要 {"name":"基本组合"}。', 'name'),
+    }
+  }
+  try {
+    const result = service.combinationResult(name)
+    const serialized = isEnvelopeCaseResult(result)
+      ? serializeEnvelopeCaseResult(result)
+      : serializeCaseResult(result)
+    const inputHash = service.result()?.inputHash
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        name,
+        ...(typeof inputHash === 'string' ? { inputHash } : {}),
+        result: serialized,
+      },
+    }
+  } catch (error) {
+    const message = messageOf(error)
+    return {
+      status: /过期|还没有成功求解/.test(message) ? 409 : 422,
+      body: errorBody('combination-result-failed', message),
+    }
   }
 }

@@ -97,8 +97,10 @@ async function runDocument(document: ProjectDocumentV8): Promise<SolveResult> {
   assert.ok(FEMRS_PATH !== undefined, 'FEMRS_SKIP 为 false 时模块路径必须存在')
   const workbench = createTestWorkbench(FEMRS_PATH)
   workbench.open(document)
-  const run = await workbench.run()
-  return run.result
+  await workbench.run()
+  // 求解只产工况；数值对拍需要组合，因此在同一会话里临时物化当前组合。
+  // 物化不写回工作台主结果，也不改变求解本身。
+  return workbench.resultWithCombinations().result
 }
 
 /**

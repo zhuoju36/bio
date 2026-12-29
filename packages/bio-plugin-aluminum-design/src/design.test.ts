@@ -97,6 +97,15 @@ test('没有求解结果 / 没有组合 / 空派生模型 → 可操作错误（
   )
 })
 
+test('按需组合：result() 只含工况时，验算读取 resultWithCombinations 的临时视图', () => {
+  const port = {
+    ...fakeAnalysis({ run: undefined }),
+    resultWithCombinations: () => testRun(),
+  }
+  const result = runAluminumDesign(port, STATE)
+  assert.ok(result.members.length > 0, '组合按需物化后验算仍有构件结果')
+})
+
 test('不适用项逐根跳过：beta≠0、变截面、非铝合金材料 → 给出原因', () => {
   const base = testDocument()
   const withBeta = {

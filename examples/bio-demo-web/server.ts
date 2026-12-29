@@ -334,6 +334,7 @@ import {
   combinationGenerateRequest,
   combinationGeneratorsRequest,
   combinationRecomputeRequest,
+  combinationResultRequest,
 } from './src/struct-combinations-api.ts'
 import { projectStagedRun, stagedCaseNamesOf } from './src/staged-run-projection.ts'
 import {
@@ -433,7 +434,7 @@ import type { ApiResponse } from './src/document-api.ts'
 import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { validationRegistriesFromContext } from './src/validation-registries.ts'
-import { buildStructSnapshot } from './src/struct-snapshot.ts'
+import { buildStructSnapshot, serializeAnalysisRun } from './src/struct-snapshot.ts'
 import {
   collectStructStateCacheKey,
   createStructStateResponseCache,
@@ -3382,6 +3383,37 @@ function buildCurrentStructSnapshot() {
   return buildStructSnapshot(host.ctx.structAnalysis, undefined, {
     workspaceId: documentSession.active?.workspaceId ?? '',
   })
+}
+
+/**
+ * CSV 导出专用快照：组合是导出这一"按需使用"场景的一部分。
+ *
+ * 状态/求解响应只带工况；导出结果表时把当前组合临时物化后序列化，避免
+ * 导出悄悄少掉组合。物化不写回工作台缓存，也不改变 `/api/struct/state`。
+ */
+function buildCurrentStructSnapshotForResultsCsv() {
+  const snapshot = buildCurrentStructSnapshot()
+  const service = host.ctx.structAnalysis
+  if (
+    snapshot.stale === true ||
+    snapshot.run === undefined ||
+    service === undefined ||
+    typeof service.resultWithCombinations !== 'function'
+  ) {
+    return snapshot
+  }
+  try {
+    const materialized = service.resultWithCombinations()
+    return {
+      ...snapshot,
+      run: serializeAnalysisRun(
+        { ...materialized, combinationsDeferred: false },
+        readWorkbenchDocument(host.ctx),
+      ),
+    }
+  } catch {
+    return snapshot
+  }
 }
 const structSnapshots = createInFlight(() => buildCurrentStructSnapshot())
 /**
@@ -9819,7 +9851,7 @@ async function handleRequest(
       }
       // 与 `/api/struct/state` 同一份快照：导出的数字必须就是界面正在显示的那一份。
       const result = resultsCsvResponse(
-        buildCurrentStructSnapshot(),
+        buildCurrentStructSnapshotForResultsCsv(),
         url.searchParams.get('case') ?? '',
       )
       if (sinkQuery.sink?.kind === 'path' && result.status === 200) {
@@ -11855,6 +11887,52 @@ async function handleRequest(
       } else {
         json(response, 400, { error: attempt.error })
       }
+      return
+    }
+
+    // ── 按需计算一条荷载组合（查看内力 / 变形）────────────────────────
+    //
+    // 求解结果只含工况；组合在用户选中 / 查看时才合成。只计算请求的一条，
+    // 不写回主结果、不落盘、不发事件——与 `recompute`（显式全量补算并落盘）
+    // 是两条不同的语义。
+    if (url.pathname === '/api/struct/combinations/result') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/struct/combinations/result 只接受 POST。',
+            field: 'name',
+          },
+        })
+        return
+      }
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法按需计算荷载组合。',
+            field: 'name',
+          },
+        })
+        return
+      }
+      if (respondSolveInProgress(response, '按需计算荷载组合')) return
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body.trim() === '' ? {} : JSON.parse(body)
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      if (respondSolveInProgress(response, '按需计算荷载组合')) return
+      const service = host.ctx.structAnalysis
+      const result = combinationResultRequest(service, payload)
+      json(response, result.status, result.body)
       return
     }
 

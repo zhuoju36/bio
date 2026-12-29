@@ -53,6 +53,8 @@ export const DEFAULT_PYTHON_UNITS: Readonly<Record<string, string>> = Object.fre
 export interface PythonContextAnalysisService {
   readonly document?: () => ProjectDocumentV8
   readonly result?: () => AnalysisRun | undefined
+  /** 按需把组合物化后的临时结果；缺省退回 `result()`（旧宿主 / 测试替身）。 */
+  readonly resultWithCombinations?: () => AnalysisRun
   readonly stale?: boolean
   readonly analysisBlocked?: () => boolean
 }
@@ -327,7 +329,12 @@ function buildResultsSnapshot(
   if (doc === undefined || service === undefined) return null
   if (readAnalysisBlocked(service)) return null
   if (readStale(service)) return null
-  const rawRun = safeCall(() => service.result?.())
+  const rawRun = safeCall(() => {
+    if (typeof service.resultWithCombinations === 'function') {
+      return service.resultWithCombinations()
+    }
+    return service.result?.()
+  })
   if (rawRun === undefined) return null
   try {
     const serialized = serializeAnalysisRun(rawRun, doc)

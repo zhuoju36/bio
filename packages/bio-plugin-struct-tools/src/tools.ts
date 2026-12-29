@@ -2658,6 +2658,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       '并带正幅值端力/反力摘要（幅值、无符号）；混合静力+RSA 模型也会在 responseSpectra ' +
       '里给出反应谱摘要（不依赖主导分析类型）。含 RSA 的 linear-add 组合在 envelopes 里给出' +
       '逐分量 min/max/governing 包络摘要，绝不把 governing 当普通静力组合。' +
+      '求解阶段只产工况；返回摘要前按需合成当前组合，不把组合写回缓存。' +
       '弹簧反力与质量摘要的字段缺省表示求解器没导出 springForces / mass，' +
       '不是"模型里没有弹簧 / 质量"；' +
       '改了模型之后旧结果即过期，必须重新调用它；本工具不修改文档，可安全重试。',
@@ -2671,8 +2672,8 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       caseName: {
         type: 'string',
         description:
-          '只解某个工况（调试用）；省略解全部工况与组合。' +
-          '工况名不存在会显式失败并列出可用工况；引用了未解工况的组合会被跳过并如实记录',
+          '只解某个工况（调试用）；省略解全部工况。' +
+          '工况名不存在会显式失败并列出可用工况；组合在查看/验算时按需合成',
       },
     },
     output: {
@@ -2683,7 +2684,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           inputHash: {
             type: 'string',
             required: true,
-            description: '完整派生 IR 的哈希：结果与输入的绑定凭据',
+            description: '工况输入（不含组合定义）的哈希：结果与输入的绑定凭据',
           },
           derivedFingerprint: {
             type: 'string',
@@ -2704,7 +2705,9 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           },
           skippedCombinations: {
             type: 'array',
-            description: '只解部分工况时被跳过的荷载组合；完整求解时省略（不是空数组）',
+            description:
+              '本次结果不适用的荷载组合（如模态/屈曲/非线性/时程等非叠加分析）；' +
+              '普通静力求解不预计算组合，字段缺省（不是空数组）',
             items: {
               type: 'object',
               properties: {
@@ -3130,7 +3133,12 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
     async execute(args) {
       // 编排层的错误（不是唯一入口 / 并发 / 工况名不存在 / 文档有问题）**原样抛出**：
       // 它们已经写清了"缺什么、怎么补"，在这里包一层"内部错误"只会丢掉修法。
-      const run = await deps.analysis.run(args)
+      const executed = await deps.analysis.run(args)
+      // 求解只产工况；本次工具请求的是"结果摘要"，按需把组合合成到临时视图。
+      const run =
+        typeof deps.analysis.resultWithCombinations === 'function'
+          ? deps.analysis.resultWithCombinations()
+          : executed
       const cases = summarizeCases(run)
       const stale = deps.analysis.stale
       const summary = runSummaryOf(deps.analysis, run)
@@ -3729,7 +3737,10 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
               '>0 时求解会被拒绝；它不用于判定 analysisBlocked（两者口径不同）',
           },
           note: { type: 'string', required: true, description: '一句话状态与下一步该做什么' },
-          inputHash: { type: 'string', description: '可用结果的完整派生 IR 哈希' },
+          inputHash: {
+            type: 'string',
+            description: '可用结果的工况输入哈希（不含组合定义；组合按需派生）',
+          },
           elapsedMs: { type: 'number', description: '可用结果的求解耗时（毫秒）' },
           solverId: { type: 'string', description: '可用结果的求解器 id' },
           ranAt: { type: 'string', description: '可用结果的求解完成时刻（ISO-8601）' },
