@@ -502,3 +502,29 @@ test('同一双向板样式被多个工况重复引用：切分集合与冲突�
     '重复引用同一样式不应改变切分集合（语义不变）',
   )
 })
+
+test('虚面导荷切分的空间预筛：AABB 重叠但不在边上的杆、远端杆、超长 always 桶杆均不误判', () => {
+  const base = virtualFaceDocument({ width: 4, height: 4, segments: 2 })
+  const conflictIds = (document: ProjectDocument): readonly number[] =>
+    issuesOf(document)
+      .filter((issue) => issue.code === 'member-segments-load-only-split-conflict')
+      .map((issue) => Number(issue.subject))
+      .sort((left, right) => left - right)
+  const baseIds = conflictIds(base)
+  assert.ok(baseIds.length > 0, '基础双向板周边梁应被识别为切分构件')
+
+  const decoys: readonly DocumentMember[] = [
+    // 1. 远离板区域（包围盒与板完全不相交）
+    frame({ id: 101, points: [[500, 500, 0], [508, 500, 0]], segments: 2 }),
+    // 2. 平面外抬高 2 m：AABB 的 x/y 与面内部重叠，但垂直距离 2 m 远超容差
+    frame({ id: 102, points: [[1, 2, 2], [3, 2, 2]], segments: 2 }),
+    // 3. 超长杆（可能跨格超限进入 always 桶）：AABB 跨全模型但远离任何面边
+    frame({ id: 103, points: [[-2000, 100, 0], [2000, 100, 0]], segments: 2 }),
+  ]
+  const augmented: ProjectDocument = {
+    ...base,
+    members: [...base.members, ...decoys],
+    nextId: 200,
+  }
+  assert.deepEqual(conflictIds(augmented), baseIds)
+})

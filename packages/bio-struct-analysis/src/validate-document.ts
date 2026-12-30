@@ -3046,6 +3046,194 @@ interface LoadOnlySplitEdge {
   readonly axis: readonly [number, number, number]
 }
 
+interface LoadOnlyFrameCoverEntry {
+  readonly id: number
+  readonly points: readonly [Point3, Point3]
+  readonly min: Point3
+  readonly max: Point3
+}
+
+interface LoadOnlyFrameCoverGrid {
+  readonly entries: readonly LoadOnlyFrameCoverEntry[]
+  readonly allIndices: readonly number[]
+  readonly cells: ReadonlyMap<string, readonly number[]>
+  readonly always: readonly number[]
+  readonly cellSize: number
+  readonly origin: Point3
+  readonly gridUsable: boolean
+}
+
+// 与派生层 `FrameCoverIndex`（B-02）一致的空间索引上限：索引只用于包围盒预筛，
+// 超限退回全量扫描，判定结果不受影响。
+const LOAD_ONLY_COVER_MAX_CELLS_PER_ENTRY = 512
+const LOAD_ONLY_COVER_MAX_QUERY_CELLS = 4096
+const LOAD_ONLY_COVER_MAX_INSERTIONS = 200_000
+
+/**
+ * 为双向/单向导荷面切分预检构建边梁包围盒网格。
+ *
+ * 背景：`doubleDirectionLoadOnlySplitMembers` 对每一个被引用面的每条边都要找覆盖
+ * 该边的框架构件。大模型（例如上万根梁 + 数千条双向面荷载）若对每条边都遍历全部
+ * 杆件，内层复杂度是 O(虚面数 × 边数 × 全部杆件数)，单次文档校验可跑到 2~3 分钟
+ * 并占满主线程；派生层早已用 `FrameCoverIndex` 解决了同一问题。
+ */
+function buildLoadOnlyFrameCoverGrid(entries: readonly LoadOnlyFrameCoverEntry[]): LoadOnlyFrameCoverGrid {
+  const allIndices = entries.map((_, index) => index)
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let minZ = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  let maxZ = Number.NEGATIVE_INFINITY
+  let longestSpan = 0
+  for (const entry of entries) {
+    minX = Math.min(minX, entry.min[0])
+    minY = Math.min(minY, entry.min[1])
+    minZ = Math.min(minZ, entry.min[2])
+    maxX = Math.max(maxX, entry.max[0])
+    maxY = Math.max(maxY, entry.max[1])
+    maxZ = Math.max(maxZ, entry.max[2])
+    longestSpan = Math.max(
+      longestSpan,
+      entry.max[0] - entry.min[0],
+      entry.max[1] - entry.min[1],
+      entry.max[2] - entry.min[2],
+    )
+  }
+
+  let gridUsable = false
+  let cellSize = 0
+  let origin: Point3 = [0, 0, 0]
+  const cells = new Map<string, number[]>()
+  let always: number[] = []
+  if (entries.length > 0) {
+    const extent = Math.max(maxX - minX, maxY - minY, maxZ - minZ)
+    if (Number.isFinite(extent) && extent > 0) {
+      cellSize = extent / Math.cbrt(Math.max(entries.length, 1))
+      const longestCell = longestSpan / 8
+      if (longestCell > cellSize) cellSize = longestCell
+      if (!(cellSize > 0) || !Number.isFinite(cellSize)) {
+        cellSize = Math.max(extent, longestSpan, 1)
+      }
+      origin = [minX, minY, minZ]
+      gridUsable = true
+    }
+  }
+
+  if (gridUsable) {
+    let insertions = 0
+    for (const [index, entry] of entries.entries()) {
+      const ix0 = Math.floor((entry.min[0] - origin[0]) / cellSize)
+      const iy0 = Math.floor((entry.min[1] - origin[1]) / cellSize)
+      const iz0 = Math.floor((entry.min[2] - origin[2]) / cellSize)
+      const ix1 = Math.floor((entry.max[0] - origin[0]) / cellSize)
+      const iy1 = Math.floor((entry.max[1] - origin[1]) / cellSize)
+      const iz1 = Math.floor((entry.max[2] - origin[2]) / cellSize)
+      const cellCount = (ix1 - ix0 + 1) * (iy1 - iy0 + 1) * (iz1 - iz0 + 1)
+      if (!Number.isFinite(cellCount) || cellCount > LOAD_ONLY_COVER_MAX_CELLS_PER_ENTRY) {
+        always.push(index)
+        continue
+      }
+      insertions += cellCount
+      if (insertions > LOAD_ONLY_COVER_MAX_INSERTIONS) {
+        return {
+          entries,
+          allIndices,
+          cells: new Map(),
+          always: [],
+          cellSize,
+          origin,
+          gridUsable: false,
+        }
+      }
+      for (let ix = ix0; ix <= ix1; ix += 1) {
+        for (let iy = iy0; iy <= iy1; iy += 1) {
+          for (let iz = iz0; iz <= iz1; iz += 1) {
+            const key = `${String(ix)},${String(iy)},${String(iz)}`
+            const bucket = cells.get(key)
+            if (bucket === undefined) cells.set(key, [index])
+            else bucket.push(index)
+          }
+        }
+      }
+    }
+  }
+
+  return { entries, allIndices, cells, always, cellSize, origin, gridUsable }
+}
+
+/** 查询与边包围盒（外扩 `2 × tolerance`）可能重叠的候选下标（升序 = 原插入顺序）。 */
+function loadOnlyFrameCoverCandidateIndices(
+  grid: LoadOnlyFrameCoverGrid,
+  edge: LoadOnlySplitEdge,
+  tolerance: number,
+): readonly number[] {
+  const start = edge.start
+  const end = edge.end
+  const finiteEdge =
+    Number.isFinite(edge.length) &&
+    edge.length > 0 &&
+    Number.isFinite(tolerance) &&
+    tolerance >= 0 &&
+    Number.isFinite(start[0]) &&
+    Number.isFinite(start[1]) &&
+    Number.isFinite(start[2]) &&
+    Number.isFinite(end[0]) &&
+    Number.isFinite(end[1]) &&
+    Number.isFinite(end[2])
+  if (!grid.gridUsable || !finiteEdge) return grid.allIndices
+
+  const pad = 2 * tolerance
+  const ox = grid.origin[0]
+  const oy = grid.origin[1]
+  const oz = grid.origin[2]
+  const ix0 = Math.floor((Math.min(start[0], end[0]) - pad - ox) / grid.cellSize)
+  const iy0 = Math.floor((Math.min(start[1], end[1]) - pad - oy) / grid.cellSize)
+  const iz0 = Math.floor((Math.min(start[2], end[2]) - pad - oz) / grid.cellSize)
+  const ix1 = Math.floor((Math.max(start[0], end[0]) + pad - ox) / grid.cellSize)
+  const iy1 = Math.floor((Math.max(start[1], end[1]) + pad - oy) / grid.cellSize)
+  const iz1 = Math.floor((Math.max(start[2], end[2]) + pad - oz) / grid.cellSize)
+  const cellCount = (ix1 - ix0 + 1) * (iy1 - iy0 + 1) * (iz1 - iz0 + 1)
+  if (!Number.isFinite(cellCount) || !(cellCount > 0) || cellCount > LOAD_ONLY_COVER_MAX_QUERY_CELLS) {
+    return grid.allIndices
+  }
+
+  const selected = new Set<number>()
+  for (const index of grid.always) selected.add(index)
+  for (let ix = ix0; ix <= ix1; ix += 1) {
+    for (let iy = iy0; iy <= iy1; iy += 1) {
+      for (let iz = iz0; iz <= iz1; iz += 1) {
+        const bucket = grid.cells.get(`${String(ix)},${String(iy)},${String(iz)}`)
+        if (bucket === undefined) continue
+        for (const candidate of bucket) selected.add(candidate)
+      }
+    }
+  }
+  return [...selected].sort((left, right) => left - right)
+}
+
+/** 与原先 `addEdgeSplits` 内联 `project` 完全相同的算术顺序（不每次分配闭包）。 */
+function projectParamOnLoadOnlyEdge(
+  point: Point3,
+  edge: LoadOnlySplitEdge,
+  tolerance: number,
+  tTolerance: number,
+): number | undefined {
+  const dx = point[0] - edge.start[0]
+  const dy = point[1] - edge.start[1]
+  const dz = point[2] - edge.start[2]
+  const along = dx * edge.axis[0] + dy * edge.axis[1] + dz * edge.axis[2]
+  const perpendicularDistance = Math.hypot(
+    dx - along * edge.axis[0],
+    dy - along * edge.axis[1],
+    dz - along * edge.axis[2],
+  )
+  if (perpendicularDistance > tolerance) return undefined
+  const t = along / edge.length
+  if (t < -tTolerance || t > 1 + tTolerance) return undefined
+  return t
+}
+
 /** 按角点顺序造边；退化（零长度 / 非有限）返回 `undefined`（由其它校验项报错）。 */
 function loadOnlyFaceEdges(corners: readonly Point3[]): readonly LoadOnlySplitEdge[] | undefined {
   const count = corners.length
@@ -3279,7 +3467,7 @@ function doubleDirectionLoadOnlySplitMembers<
   }
 
   const split = new Set<number>()
-  const frameMembers: { readonly id: number; readonly points: readonly [Point3, Point3] }[] = []
+  const frameMembers: LoadOnlyFrameCoverEntry[] = []
   for (const member of members) {
     if (!isFrameKind(member.kind)) continue
     const points: unknown = memberPointsOf(member)
@@ -3287,9 +3475,15 @@ function doubleDirectionLoadOnlySplitMembers<
     const first: unknown = points[0]
     const last: unknown = points[1]
     if (!isPoint3(first) || !isPoint3(last)) continue
-    frameMembers.push({ id: member.id, points: [first, last] })
+    frameMembers.push({
+      id: member.id,
+      points: [first, last],
+      min: [Math.min(first[0], last[0]), Math.min(first[1], last[1]), Math.min(first[2], last[2])],
+      max: [Math.max(first[0], last[0]), Math.max(first[1], last[1]), Math.max(first[2], last[2])],
+    })
   }
   if (frameMembers.length === 0) return split
+  const coverGrid = buildLoadOnlyFrameCoverGrid(frameMembers)
 
   /**
    * 把一条边上的内部折点参数落到**覆盖它的框架构件**上。
@@ -3301,29 +3495,19 @@ function doubleDirectionLoadOnlySplitMembers<
    */
   const addEdgeSplits = (edge: LoadOnlySplitEdge, inner: readonly number[]): void => {
     if (inner.length === 0) return
-    for (const member of frameMembers) {
+    // 空间预筛候选保持升序（原 `frameMembers` 顺序），只可能多选、由下方精确判定
+    // 拒绝，不可能漏选：能通过两端 `project` 的端点必落在边包围盒外扩 2×tolerance 内。
+    const indices = loadOnlyFrameCoverCandidateIndices(coverGrid, edge, tolerance)
+    const tTolerance = tolerance / edge.length
+    for (const index of indices) {
+      const member = frameMembers[index]
+      if (member === undefined) continue
       const points = member.points
       const first = points[0]
       const last = points[1]
       if (first === undefined || last === undefined) continue
-      const tTolerance = tolerance / edge.length
-      const project = (point: Point3): number | undefined => {
-        const dx = point[0] - edge.start[0]
-        const dy = point[1] - edge.start[1]
-        const dz = point[2] - edge.start[2]
-        const along = dx * edge.axis[0] + dy * edge.axis[1] + dz * edge.axis[2]
-        const perpendicularDistance = Math.hypot(
-          dx - along * edge.axis[0],
-          dy - along * edge.axis[1],
-          dz - along * edge.axis[2],
-        )
-        if (perpendicularDistance > tolerance) return undefined
-        const t = along / edge.length
-        if (t < -tTolerance || t > 1 + tTolerance) return undefined
-        return t
-      }
-      const firstParam = project(first)
-      const lastParam = project(last)
+      const firstParam = projectParamOnLoadOnlyEdge(first, edge, tolerance, tTolerance)
+      const lastParam = projectParamOnLoadOnlyEdge(last, edge, tolerance, tTolerance)
       if (firstParam === undefined || lastParam === undefined) continue
       const from = Math.max(0, Math.min(1, firstParam))
       const to = Math.max(0, Math.min(1, lastParam))
