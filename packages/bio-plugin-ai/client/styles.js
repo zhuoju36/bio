@@ -610,6 +610,28 @@ export const ASSISTANT_STYLES = `
   overflow-wrap: anywhere;
 }
 
+/* 对话流内的「思考中…」：与普通回复同一行结构（头像 + 气泡），文字用弱色并轻微呼吸提示活动。 */
+.bio-ai-msg.is-thinking .bio-ai-bubble {
+  color: var(--bio-muted);
+  animation: bio-ai-thinking-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes bio-ai-thinking-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bio-ai-msg.is-thinking .bio-ai-bubble {
+    animation: none;
+  }
+}
+
 .bio-ai-msg.is-error .bio-ai-bubble {
   color: var(--bio-error, #ff6b6b);
 }
@@ -1434,6 +1456,23 @@ export const ASSISTANT_STYLES = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+.bio-ai-py-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.bio-ai-py-chevron {
+  flex: none;
+  width: 1em;
+  text-align: center;
+  color: var(--bio-muted);
+}
+.bio-ai-py-body[hidden] {
+  display: none;
 }
 .bio-ai-py-title {
   font-weight: 600;

@@ -3087,3 +3087,154 @@ test('ADR-0083 P1-8 / P2-9 / P2-10：混合剪贴板保留文本粘贴、控制�
   releaseUpload?.({ ok: false, message: 'late' })
   await flush()
 })
+
+test('「思考中…」作为对话流内普通回复行显示：头像+气泡、排在用户消息下方，正文/结束时移除且不残留', async () => {
+  const gate = deferredReply()
+  let chatStarted = false
+  const { container, unmount } = mountPanel({
+    streamChat: async (_request, { onDelta }) => {
+      chatStarted = true
+      await gate.promise
+      onDelta?.('计算完成：')
+      return textReply('计算完成：一切正常。')
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+  })
+
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  input.value = '帮我算一下'
+  form.dispatch('submit')
+
+  await flushUntil(() => {
+    const rows = findByClass(container, 'bio-ai-msg').filter((r) =>
+      r.className.split(/\s+/).includes('is-thinking'),
+    )
+    return chatStarted && rows.length === 1
+  }, '思考中行出现在对话流中')
+
+  const chatLog = findByClass(container, 'bio-ai-chat')[0]
+  const thinkingRows = chatLog.childNodes.filter((n) =>
+    typeof n.className === 'string' && n.className.split(/\s+/).includes('is-thinking'),
+  )
+  assert.equal(thinkingRows.length, 1)
+  const tRow = thinkingRows[0]
+  // 与普通回复同一行 DOM 结构：22px AI 头像 + 气泡
+  assert.equal(tRow.childNodes.length, 2)
+  assert.ok(tRow.childNodes[0].className.includes('bio-ai-av'))
+  assert.ok(tRow.childNodes[0].className.includes('is-ai'))
+  assert.equal(tRow.childNodes[1].className, 'bio-ai-bubble')
+  assert.equal(tRow.childNodes[1].textContent, '思考中…')
+  // 排在用户消息下方（在 chatLog 子节点里索引更靠后）
+  const childIdx = chatLog.childNodes.indexOf(tRow)
+  const userIdx = chatLog.childNodes.findIndex(
+    (n) => typeof n.className === 'string' && n.className.split(/\s+/).includes('bio-ai-msg') && !n.className.includes('is-thinking'),
+  )
+  assert.ok(userIdx >= 0 && childIdx > userIdx, `思考中行应在用户消息下方（userIdx=${userIdx}, thinkingIdx=${childIdx}）`)
+  // 顶部独立状态条隐藏，但文本仍照常更新可读
+  const statusRow = findByClass(container, 'bio-ai-status-row')[0]
+  assert.ok(statusRow.className.split(/\s+/).includes('is-hidden'), '思考中行显示期间顶部状态条不重复显示')
+  assert.equal(findByClass(container, 'bio-ai-status')[0].textContent, '思考中…')
+
+  // 首个 delta 到达后立即替换为正常流式气泡
+  gate.resolve('ignored-by-streamChat')
+  await flushUntil(() => findByClass(container, 'bio-ai-msg').some((r) => (r.textContent ?? '').includes('计算完成')), '正文出现')
+  assert.equal(
+    findByClass(container, 'bio-ai-msg').filter((r) => r.className.split(/\s+/).includes('is-thinking')).length,
+    0,
+    '正文出现后思考中行必须移除',
+  )
+  await flushUntil(
+    () => findByClass(container, 'bio-ai-bubble').some((b) => b.className.includes('is-md')),
+    '轮末 Markdown 完成',
+  )
+  assert.equal(
+    findByClass(container, 'bio-ai-msg').filter((r) => r.className.split(/\s+/).includes('is-thinking')).length,
+    0,
+    '轮次结束后不得残留思考中行',
+  )
+  assert.ok(!statusRow.className.split(/\s+/).includes('is-hidden'), '结束后顶部状态条恢复')
+  assert.equal(findByClass(container, 'bio-ai-status')[0].textContent, '就绪')
+  unmount()
+})
+
+test('Python 卡片整体可折叠：成功默认收起、失败默认展开，头部点击/键盘切换且复制按钮阻止冒泡', async () => {
+  const tools = fakeTools([{ name: 'python.run_analysis', impact: 'read' }], async (_name, args) => {
+    if (args.code.includes('fail_me')) {
+      return {
+        ok: true,
+        value: { ok: false, durationMs: 5, error: { code: 'runtime-error', message: '除零错误' } },
+      }
+    }
+    return {
+      ok: true,
+      value: { ok: true, durationMs: 12, result: { answer: 42 }, stdout: 'hello' },
+    }
+  })
+  const { container } = mountPanel({
+    chat: async () => {
+      if (tools.calls.length === 0) {
+        return callReply(
+          toolCall('p-ok', 'python.run_analysis', { code: 'print(1)' }),
+          toolCall('p-err', 'python.run_analysis', { code: 'fail_me()' }),
+        )
+      }
+      return textReply('已完成两次 Python 调用。')
+    },
+    getTools: () => tools,
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '运行两个脚本')
+
+  const cards = findByClass(container, 'bio-ai-py-card')
+  assert.equal(cards.length, 2)
+  const [okCard, errCard] = cards
+  const okHead = findByClass(okCard, 'bio-ai-py-head')[0]
+  const okBody = findByClass(okCard, 'bio-ai-py-body')[0]
+
+  // 成功卡默认折叠为一行标题，但正文节点仍在 DOM（折叠只是隐藏）
+  assert.ok(okCard.className.split(/\s+/).includes('is-collapsed'))
+  assert.equal(okBody.hidden, true)
+  assert.equal(okHead.getAttribute('aria-expanded'), 'false')
+  assert.equal(findByClass(okCard, 'bio-ai-py-chevron')[0].textContent, '▸')
+  assert.match(okCard.textContent, /Python 计算 · 12 ms/)
+  assert.match(okCard.textContent, /"answer": 42/)
+  assert.match(okCard.textContent, /hello/)
+  assert.equal(findByTag(okCard, 'button').length, 1, '折叠头不用 button，仍只有 1 个复制脚本按钮')
+
+  // 失败卡默认展开错误信息
+  assert.ok(!errCard.className.split(/\s+/).includes('is-collapsed'))
+  assert.equal(findByClass(errCard, 'bio-ai-py-body')[0].hidden, false)
+  assert.equal(findByClass(errCard, 'bio-ai-py-head')[0].getAttribute('aria-expanded'), 'true')
+  assert.match(errCard.textContent, /除零错误/)
+
+  // 点击头部展开成功卡 → 再次点击重新折叠
+  click(okHead)
+  assert.ok(!okCard.className.split(/\s+/).includes('is-collapsed'))
+  assert.equal(okBody.hidden, false)
+  assert.equal(okHead.getAttribute('aria-expanded'), 'true')
+  assert.equal(findByClass(okCard, 'bio-ai-py-chevron')[0].textContent, '▾')
+  okHead.dispatch('keydown', { key: 'Enter', target: okHead })
+  assert.equal(okBody.hidden, true, 'Enter 键可折叠')
+
+  // 点击复制脚本：调用 stopPropagation，不触发头部折叠切换
+  let propagationStopped = false
+  const copyBtn = findByTag(okCard, 'button')[0]
+  copyBtn.dispatch('click', {
+    stopPropagation() {
+      propagationStopped = true
+    },
+  })
+  assert.equal(propagationStopped, true, '复制脚本必须阻止事件冒泡到折叠头')
+  assert.equal(okBody.hidden, true, '点复制脚本不应改变折叠状态')
+
+  // 多轮后对话里不留思考中行
+  assert.equal(
+    findByClass(container, 'bio-ai-msg').filter((r) => r.className.split(/\s+/).includes('is-thinking')).length,
+    0,
+  )
+})

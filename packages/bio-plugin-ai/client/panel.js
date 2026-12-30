@@ -697,6 +697,48 @@ export function createAssistantPanel(options = {}) {
       statusRow.append(statusLabel)
       const chatLog = el('div', 'bio-ai-chat')
       chatColumn.append(statusRow, chatLog)
+
+      /**
+       * 对话流内的「思考中…」提示行：与正常助手回复同一行结构（`bio-ai-msg` +
+       * `bio-ai-av is-ai` 头像 + `bio-ai-bubble` 气泡），排在最新消息下方。
+       *
+       * 显示期间把顶部独立状态条隐藏（`statusLabel` 文本仍照常更新，保留状态读取
+       * 契约与无障碍兜底），避免顶部一条、列表里又一条重复提示。正文开始输出、
+       * 工具卡出现、总结/结束/停止/报错/清空时立即移除，绝不残留过期的思考中行。
+       */
+      let thinkingRow = null
+      let thinkingBubble = null
+      function removeThinkingRow() {
+        if (thinkingRow !== null) thinkingRow.remove()
+        thinkingRow = null
+        thinkingBubble = null
+        setHidden(statusRow, false)
+      }
+      function showThinkingRow(label) {
+        const text = typeof label === 'string' && label !== '' ? label : t('ai.state.thinking')
+        if (thinkingRow !== null && thinkingRow.parentNode !== chatLog) {
+          // 若对话区被整体 replaceChildren 清空过，丢弃旧引用重建。
+          thinkingRow = null
+          thinkingBubble = null
+        }
+        if (thinkingRow === null) {
+          const row = el('div', 'bio-ai-msg is-thinking')
+          row.dataset['thinking'] = 'true'
+          const avatar = el('div', 'bio-ai-av is-ai', '✦')
+          const bubble = el('div', 'bio-ai-bubble', text)
+          bubble.setAttribute('role', 'status')
+          bubble.setAttribute('aria-live', 'polite')
+          row.append(avatar, bubble)
+          thinkingRow = row
+          thinkingBubble = bubble
+        } else if (thinkingBubble !== null) {
+          thinkingBubble.textContent = text
+        }
+        // 移动前必须先 remove（测试替身的 append 不会去重已有子节点）。
+        thinkingRow.remove()
+        appendChat(thinkingRow)
+        setHidden(statusRow, true)
+      }
       drawerBody.append(chatColumn)
       /*
        * 输入框下方提示行（P311）：行首是当前项目权限入口（有 manager 且宿主支持
@@ -1347,14 +1389,14 @@ export function createAssistantPanel(options = {}) {
         }
       }
 
-      const appendPyDetails = (card, role, summaryText, bodyText, asCode = false) => {
+      const appendPyDetails = (container, role, summaryText, bodyText, asCode = false) => {
         const details = el('details', 'bio-ai-py-details')
         details.dataset.role = role
         const summary = el('summary', '', summaryText)
         const pre = el('pre', 'bio-ai-py-pre', asCode ? '' : bodyText)
         if (asCode) pre.append(el('code', '', bodyText))
         details.append(summary, pre)
-        card.append(details)
+        container.append(details)
       }
 
       const buildBatchOpsSummaryText = (val) => {
@@ -1383,6 +1425,10 @@ export function createAssistantPanel(options = {}) {
        * 在 `python.run_analysis` 与 `python.run_batch_ops` 调用完成后共用渲染，
        * 展示耗时、批量写摘要（`appliedCount` / `rejectedOps`）、结构化结果 / stdout /
        * 错误 traceback，以及可折叠源码审查区与「复制脚本」按钮（不使用 `.bio-ai-tool`）。
+       *
+       * 整张卡片可折叠/展开（点击头部或 Enter/Space 切换）：
+       * **成功默认收起为一行标题**（`▸` 箭头），**失败默认展开**（`▾` 箭头）让报错立即可见；
+       * 内部「查看源码 / 查看异常堆栈 / 被拒绝操作」仍为默认收起的 `<details>`。
        */
       const appendPythonSandboxCard = (progress) => {
         const isBatch = progress?.name === 'python.run_batch_ops'
@@ -1412,14 +1458,18 @@ export function createAssistantPanel(options = {}) {
               : 'Python 计算失败'
         if (durationMs !== null) titleText += ` · ${durationMs} ms`
         const titleEl = el('span', 'bio-ai-py-title', titleText)
-        head.append(titleEl)
+        const chevron = el('span', 'bio-ai-py-chevron', ok ? '▸' : '▾')
+        chevron.setAttribute('aria-hidden', 'true')
+        const headLeft = el('div', 'bio-ai-py-head-left')
+        headLeft.append(chevron, titleEl)
 
         const actions = el('div', 'bio-ai-py-actions')
         if (code.trim() !== '') {
           const copyBtn = el('button', 'bio-ai-py-copy', '复制脚本')
           copyBtn.type = 'button'
           copyBtn.dataset.role = 'py-copy-code'
-          copyBtn.addEventListener('click', () => {
+          copyBtn.addEventListener('click', (event) => {
+            event?.stopPropagation?.()
             const clip = globalThis.navigator?.clipboard
             if (clip && typeof clip.writeText === 'function') {
               void Promise.resolve(clip.writeText(code)).then(
@@ -1437,14 +1487,37 @@ export function createAssistantPanel(options = {}) {
           })
           actions.append(copyBtn)
         }
-        head.append(actions)
-        card.append(head)
+        head.append(headLeft, actions)
+
+        const body = el('div', 'bio-ai-py-body')
+        let collapsed = ok
+        const applyCollapsed = (next) => {
+          collapsed = next === true
+          card.className = `bio-ai-py-card${ok ? '' : ' is-error'}${collapsed ? ' is-collapsed' : ''}`
+          body.hidden = collapsed
+          head.setAttribute('aria-expanded', collapsed ? 'false' : 'true')
+          chevron.textContent = collapsed ? '▸' : '▾'
+        }
+        head.setAttribute('role', 'button')
+        head.tabIndex = 0
+        head.title = '点击展开 / 折叠详情'
+        head.addEventListener('click', () => applyCollapsed(!collapsed))
+        head.addEventListener('keydown', (event) => {
+          if (event?.target !== undefined && event.target !== head) return
+          if (event?.key === 'Enter' || event?.key === ' ') {
+            event.preventDefault?.()
+            applyCollapsed(!collapsed)
+          }
+        })
+        applyCollapsed(collapsed)
+
+        card.append(head, body)
 
         const batchSummaryText = buildBatchOpsSummaryText(val)
         if (batchSummaryText !== '') {
           const batchEl = el('div', 'bio-ai-py-note', batchSummaryText)
           batchEl.dataset.role = 'py-batch-summary'
-          card.append(batchEl)
+          body.append(batchEl)
         }
 
         if (!ok) {
@@ -1456,11 +1529,11 @@ export function createAssistantPanel(options = {}) {
                 : 'Python 沙箱执行失败'
           const errEl = el('div', 'bio-ai-py-err', errMsg)
           errEl.dataset.role = 'py-error'
-          card.append(errEl)
+          body.append(errEl)
 
           if (typeof val?.error?.traceback === 'string' && val.error.traceback.trim() !== '') {
             appendPyDetails(
-              card,
+              body,
               'py-traceback-details',
               '查看异常堆栈',
               val.error.traceback.trim(),
@@ -1469,13 +1542,13 @@ export function createAssistantPanel(options = {}) {
         } else if (val && val.result !== undefined) {
           const resPre = el('pre', 'bio-ai-py-pre', formatJsonPreview(val.result))
           resPre.dataset.role = 'py-result'
-          card.append(resPre)
+          body.append(resPre)
         }
 
         const rejectedOps = Array.isArray(val?.rejectedOps) ? val.rejectedOps : []
         if (rejectedOps.length > 0) {
           appendPyDetails(
-            card,
+            body,
             'py-rejected-ops',
             `查看被拒绝操作（${rejectedOps.length}）`,
             formatJsonPreview(rejectedOps),
@@ -1486,22 +1559,22 @@ export function createAssistantPanel(options = {}) {
         if (stdoutText !== '') {
           const outPre = el('pre', 'bio-ai-py-pre', stdoutText)
           outPre.dataset.role = 'py-stdout'
-          card.append(outPre)
+          body.append(outPre)
         }
 
         const stderrText = typeof val?.stderr === 'string' ? val.stderr.trim() : ''
         if (stderrText !== '') {
           const errPre = el('pre', 'bio-ai-py-pre', stderrText)
           errPre.dataset.role = 'py-stderr'
-          card.append(errPre)
+          body.append(errPre)
         }
 
         if (val?.truncated === true) {
-          card.append(el('div', 'bio-ai-py-note', '提示：输出超过 8 KB 上限，已截断。'))
+          body.append(el('div', 'bio-ai-py-note', '提示：输出超过 8 KB 上限，已截断。'))
         }
 
         if (code.trim() !== '') {
-          appendPyDetails(card, 'py-source-details', '查看源码', code, true)
+          appendPyDetails(body, 'py-source-details', '查看源码', code, true)
         }
 
         appendChat(card)
@@ -1521,6 +1594,7 @@ export function createAssistantPanel(options = {}) {
         setStatus(text)
         // 失败必须在折叠条上一眼可见：红字 + 原文放进 title（悬停可读全）
         setBar('failed', t('ai.state.failed'), { title: text })
+        removeThinkingRow()
         return row
       }
 
@@ -2597,6 +2671,7 @@ export function createAssistantPanel(options = {}) {
         streamRow = null
         streamBubble = null
         streamText = ''
+        removeThinkingRow()
       }
 
       const ensureStreamBubble = (role) => {
@@ -2615,6 +2690,7 @@ export function createAssistantPanel(options = {}) {
 
       const appendDelta = (text, role) => {
         if (typeof text !== 'string' || text === '') return
+        removeThinkingRow()
         const bubble = ensureStreamBubble(role)
         streamText += text
         bubble.textContent = streamText
@@ -2624,6 +2700,7 @@ export function createAssistantPanel(options = {}) {
       }
 
       const finalizeAssistant = (text, role) => {
+        removeThinkingRow()
         if (typeof text !== 'string' || text === '') {
           resetStream()
           return
@@ -3022,10 +3099,13 @@ export function createAssistantPanel(options = {}) {
             setInputBusy(true)
             resetStream()
             assistantTextSeen = false
-            setStatus(progress.role === undefined ? '思考中…' : `${ROLE_LABELS[progress.role] ?? progress.role}…`)
+            const turnLabel = progress.role === undefined ? '思考中…' : `${ROLE_LABELS[progress.role] ?? progress.role}…`
+            setStatus(turnLabel)
             setBar('busy', t('ai.state.thinking'))
+            showThinkingRow(turnLabel)
             break
           case 'role_started':
+            removeThinkingRow()
             appendRoleLine(progress.role, progress.taskId)
             setStatus(`${ROLE_LABELS[progress.role] ?? progress.role}工作中…`)
             break
@@ -3034,6 +3114,7 @@ export function createAssistantPanel(options = {}) {
           case 'step':
             setStatus('思考中…')
             setBar('busy', t('ai.state.thinking'))
+            showThinkingRow('思考中…')
             break
           case 'delta':
             // planner / reviewer 的输出是结构化 JSON（计划 / verdict），
@@ -3067,6 +3148,7 @@ export function createAssistantPanel(options = {}) {
           case 'turn_summary':
             // 轮末只显示 diff 计数；不贴工具 JSON、不贴坐标。
             if (typeof progress.text === 'string' && progress.text !== '') {
+              removeThinkingRow()
               appendSummary(progress.text)
               summaryText = progress.text
               // 上一轮的按钮已经过期；有新轮次就禁用旧按钮、再画新的。
@@ -3096,6 +3178,7 @@ export function createAssistantPanel(options = {}) {
             }
             break
           case 'turn_finished':
+            removeThinkingRow()
             resolvePendingApproval(false, { notice: false, focus: false })
             setInputBusy(false)
             // 命令标签里的同一条摘要（P235 的契约：AI 改了什么、怎么撤销，
@@ -3117,6 +3200,7 @@ export function createAssistantPanel(options = {}) {
             refreshContext()
             break
           case 'stopped':
+            removeThinkingRow()
             resolvePendingApproval(false, { notice: false, focus: false })
             appendNotice(
               typeof progress.text === 'string' ? progress.text : '已停止。',
