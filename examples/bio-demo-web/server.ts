@@ -12032,6 +12032,72 @@ async function handleRequest(
       return
     }
 
+    // ── SAP U2F 面导荷转换（ADR-0098）───────────────────────────────
+    //
+    //   POST /api/struct/load-transfer/u2f-convert
+    //        { dryRun?: boolean（缺省 true）, patternNames?: string[], sectionNames?: string[] }
+    //     → 200 { ok:true, dryRun, changed, summary, warnings, applied? }
+    //
+    // dryRun=true（缺省）只算计划不写文档、不受模型锁限制；dryRun=false 走工作台
+    // 一次可撤销事务写入（`loadsApi.u2fConvertRequest`），受模型锁（422）与求解期互斥保护，
+    // 成功后按一次文档编辑登记历史快照（Ctrl+Z 一步回退转换前全部荷载与面行为）。
+    if (url.pathname === '/api/struct/load-transfer/u2f-convert') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法执行 U2F 导荷转换。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/struct/load-transfer/u2f-convert 只接受 POST。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const wantsApply = isRecord(payload) && payload['dryRun'] === false
+      if (wantsApply && respondModelLocked(response, documentSession, 'U2F 导荷转换', 422)) {
+        return
+      }
+      if (wantsApply && respondSolveInProgress(response, 'U2F 导荷转换')) {
+        return
+      }
+      const previous = wantsApply ? readWorkbenchDocument(host.ctx) : undefined
+      const result = host.ctx.structAnalysis.loadsApi!.u2fConvertRequest(payload)
+      const changedApplied =
+        result.ok && result.body['changed'] === true
+      if (wantsApply) {
+        recordEditRequest(
+          documentSession,
+          url.pathname,
+          { ...(isRecord(payload) ? payload : {}), historyLabel: 'U2F 导荷转换' },
+          previous,
+          changedApplied,
+        )
+      }
+      json(response, result.status, result.body)
+      return
+    }
+
     // ── 荷载 / 荷载样式：编辑端点（手动建模的最后一个缺口） ───────────
     //
     // 此前用户只能在轴网生成时勾"楼板 + 恒载"造荷载，给已有模型补一条风荷载

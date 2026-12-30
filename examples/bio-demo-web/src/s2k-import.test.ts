@@ -1714,3 +1714,124 @@ test('非共面四角面自动拆成 2 个共面三角面：同截面/编组继�
   const derived = deriveAnalysisModelV8(withCase, undefined, { skipValidation: true })
   assert.ok(derived.model.nodes.length > 0)
 })
+
+/* ───────────────────────────── S2K u2fMode（ADR-0098 §四.3） ───────────────────────────── */
+
+function u2fFixtureS2k(): string {
+  return s2kOf(
+    [
+      ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+      ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+      ['FRAME SECTION PROPERTIES 01 - GENERAL', SECTION_GENERAL],
+      [
+        'JOINT COORDINATES',
+        [
+          'Joint=1   CoordSys=GLOBAL   XorR=0   Y=0   Z=0',
+          'Joint=2   CoordSys=GLOBAL   XorR=6000   Y=0   Z=0',
+          'Joint=3   CoordSys=GLOBAL   XorR=6000   Y=6000   Z=0',
+          'Joint=4   CoordSys=GLOBAL   XorR=0   Y=6000   Z=0',
+        ],
+      ],
+      [
+        'CONNECTIVITY - FRAME',
+        [
+          'Frame=1   JointI=1   JointJ=2   IsCurved=No   Length=6000',
+          'Frame=2   JointI=3   JointJ=4   IsCurved=No   Length=6000',
+        ],
+      ],
+      [
+        'FRAME SECTION ASSIGNMENTS',
+        [
+          'Frame=1   SectionType=Pipe   AutoSelect=N.A.   AnalSect=P1   DesignSect=P1   MatProp=Default',
+          'Frame=2   SectionType=Pipe   AutoSelect=N.A.   AnalSect=P1   DesignSect=P1   MatProp=Default',
+        ],
+      ],
+      ['AREA SECTION PROPERTIES', ['Section=A-WM1   Material=Q355   Thickness=0.0001']],
+      ['CONNECTIVITY - AREA', ['Area=1   NumJoints=4   Joint1=1   Joint2=2   Joint3=3   Joint4=4']],
+      ['AREA SECTION ASSIGNMENTS', ['Area=1   Section=A-WM1   MatProp=Default']],
+      [
+        'AREA LOADS - UNIFORM TO FRAME',
+        ['Area=1   LoadPat=D   CoordSys=GLOBAL   Dir=Gravity   UnifLoad=0.001   DistType="Two way"'],
+      ],
+      [
+        'AREA LOADS - UNIFORM',
+        ['Area=1   LoadPat=L   CoordSys=GLOBAL   Dir=Gravity   UnifLoad=0.0005'],
+      ],
+      [
+        'LOAD PATTERN DEFINITIONS',
+        ['LoadPat=D   Type="DEAD"   SelfWtMult=0', 'LoadPat=L   Type="LIVE"   SelfWtMult=0'],
+      ],
+    ],
+    { units: 'N, mm, C' },
+  )
+}
+
+test('S2K u2fMode：缺省 false 保持原导入字段（不写 method=u2f、不把面改 behavior=none）', async () => {
+  const harness = createHarness()
+  const res = await request(
+    { action: 'apply', file: { name: 'default.s2k', dataBase64: encodeBase64(u2fFixtureS2k()) } },
+    { service: harness.service },
+  )
+  assert.equal(res.status, 200, JSON.stringify(res.body).slice(0, 400))
+  const doc = harness.current()
+  const face = doc.members.find((m) => m.kind === 'surface') as unknown as { surface?: { behavior?: string } }
+  assert.notEqual(face.surface?.behavior, 'none', '缺省导入不把超薄虚面改成只导荷')
+  const surfLoads = doc.patterns.flatMap((p) => p.loads).filter((l) => l.kind === 'surface')
+  assert.ok(surfLoads.length >= 2)
+  for (const l of surfLoads) {
+    const method = (l as SurfaceLoad).transfer?.method
+    assert.notEqual(method, 'u2f', '缺省导入不写 method=u2f')
+  }
+})
+
+test('S2K u2fMode=true：U2F 与超薄虚面上的 Uniform 荷载一并转 method=u2f，面设 behavior=none 且可派生', async () => {
+  const harness = createHarness()
+  const res = await request(
+    { action: 'apply', u2fMode: true, file: { name: 'u2f.s2k', dataBase64: encodeBase64(u2fFixtureS2k()) } },
+    { service: harness.service },
+  )
+  assert.equal(res.status, 200, JSON.stringify(res.body).slice(0, 400))
+  assert.equal(res.body.ok, true)
+  if (!res.body.ok) assert.fail(`u2fMode apply 应成功：${JSON.stringify(res.body).slice(0, 300)}`)
+  const report = res.body.report
+  assert.ok(report.notes.some((n) => n.includes('U2F')))
+
+  const doc = harness.current()
+  const face = doc.members.find((m) => m.kind === 'surface') as unknown as { surface?: { behavior?: string } }
+  assert.equal(face.surface?.behavior, 'none', '超薄导荷虚面应设为只导荷')
+
+  for (const pName of ['D', 'L']) {
+    const pat = doc.patterns.find((p) => p.name === pName)
+    assert.ok(pat !== undefined)
+    const loads = pat.loads.filter((l) => l.kind === 'surface') as SurfaceLoad[]
+    assert.equal(loads.length, 1, `${pName} 应各有 1 条面荷载`)
+    assert.equal(loads[0]?.transfer?.method, 'u2f')
+    assert.equal(loads[0]?.transfer?.target, 'frames')
+  }
+
+  // 建齐 D、L 两个工况后完整派生应成功（无虚面边覆盖错误）
+  const withCases: ProjectDocumentV8 = {
+    ...doc,
+    loadCases: ['D', 'L'].map((name) => ({
+      name,
+      type: 'linear-static',
+      loads: [{ pattern: name, factor: 1 }],
+      spec: { type: 'linear-static' },
+    })),
+  }
+  const { deriveAnalysisModelV8 } = await import('@building-in-one/bio-struct-model')
+  const derived = deriveAnalysisModelV8(withCases)
+  assert.ok(derived.warnings.some((w) => w.code === 'u2f-load-equivalent'))
+})
+
+test('S2K u2fMode 非布尔值返回 400 且不替换当前文档', async () => {
+  const harness = createHarness()
+  const before = harness.current()
+  const res = await request(
+    { action: 'apply', u2fMode: 'true', file: { name: 'u2f.s2k', dataBase64: encodeBase64(u2fFixtureS2k()) } },
+    { service: harness.service },
+  )
+  assert.equal(res.status, 400)
+  assert.equal(failureOf(res).code, 's2k-u2f-mode-invalid')
+  assert.equal(harness.current(), before, '拒绝时当前文档对象引用不变')
+})

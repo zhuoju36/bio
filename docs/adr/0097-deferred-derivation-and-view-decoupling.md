@@ -1,6 +1,6 @@
 # ADR-0097：文档校验与分析门禁分层、派生/导荷延迟到分析前
 
-- **状态**：已接受（分批实施中，用户已明确批准方向）
+- **状态**：已接受（核心分层已实施并验证；§二.2 调整为保留主线程严格打开，§四 独立预检 AI 工具为后续可选增强）
 - **日期**：2026-12-30
 - **影响**：
   - `bio-struct-analysis` 文档校验选项（新增可选的延迟导荷几何预检开关，默认行为不变）；
@@ -36,9 +36,9 @@
 ### 二、派生与荷载导荷在分析前一次性完成（求解安全不变量不变）
 
 1. 正常求解链路保持 `run()` 的「完整模型检查（含导荷几何预检）→ 完整派生（含导荷）→ IR 校验 → 求解」不变，继续 fail-closed。
-2. `/api/solve` 主线程准备流程轻量化：
-   - 主线程只做请求参数解析、轻量文档版本/字段校验与工作台文档切换（快速打开）；完整分析门禁（导荷切分预检、完整派生、IR 自洽校验）由 worker 内的 `service.open()` + `service.run()` 执行（worker 内跑的就是同一套完整检查与派生，门禁不放松）。
-   - 主线程 `openSolveDocument` 打开文档走编辑快速校验口径（跳过导荷切分预检），因此即使模型有复杂导荷，点【分析】后主线程也不会先卡 2 分钟，完整检查在 worker 里跑（worker 阻塞不影响浏览器交互与取消）。
+2. `/api/solve` 主线程准备流程与 worker 门禁（实施修订）：
+   - 实施核对：`workbench.open()` / `store.open()` 的严格模式校验同时决定 `analysisBlocked` 粘滞标志；若在主线程跳过导荷几何预检打开文档，会改变“打开时文档是否被标记禁止分析”的既有语义。因此**主线程 `openSolveDocument` 与 `open()` 保留严格全量校验不变**，求解门禁由 worker 内 `service.open()` + `service.run()` 独立全量执行（fail-closed 完全不变）。
+   - 实测主线程已不会因导荷预检卡死：① `method: 'u2f'` 荷载在校验器 `doubleDirectionLoadOnlySplitMembers` 中直接跳过（U2F 不切分边梁），转换后模型的导荷切分预检开销归零；② 未转 U2F 的包边导荷预检已有 `ec806d96e` 空间网格索引（全楼预检从 61.7s 降至 ~0.3–0.8s）；③ 编辑事件与 `loadsApi` 写入预检走 `deferLoadTransferGeometry: true` 快速槽（实测汕头站真实模型 6 个工况 `caseRequest` 各 **0.36–0.45s**，原 AI 加 D 工况 161s、加 L 卡死 >9 分钟）；④ 分析前 `check()` 走独立完整校验槽（带完整导荷预检），与编辑快速槽缓存隔离。
 3. 只读 `derivedModel()` 与验算：保持原有口径（文档完整校验无 error + 派生成功 + IR 无 error 才返回），验算插件在分析后调用时按 revision 命中分析时已算好的缓存，不重复派生。
 
 ### 三、三维骨架视图与荷载导荷解耦
@@ -50,12 +50,14 @@
    - 求解隔离：共享 `resolveCurrentDocument` 的 `derived` 仍为 `undefined`，`/api/solve` 主线程轻量准备后由 worker 完整门禁拒绝（或主线程 `prepareSolveRequest` 见到 `derived === undefined` 直接拒绝），骨架兜底几何绝不进入任何求解输入。
 3. 后续演进（独立任务，不在本次破坏结果映射）：视口骨架几何可逐步迁移为纯文档直出显示模型；本次先把“导荷失败不影响骨架显示 + 编辑不跑导荷几何”稳定落地，避免分析前后段数跳变。
 
-### 四、按需主动「导荷/模型预检」通道（第三步）
+### 四、按需主动「导荷/模型预检」通道（后续可选增强，本次未实施独立预检 AI 工具）
 
-1. 新增只读端点 `POST /api/struct/load-transfer/check`（只读、不替换文档、不写撤销栈）与只读 AI 工具 `struct.check_load_transfer`：
-   - 输入可选 `{ caseNames?: string[] }`（缺省检查当前文档全部工况）；返回 `{ ok, documentErrorCount, loadTransferWarnings, derivationOk, derivationError?, elementCount?, nodeCount? }` 与摘要；
-   - 内部运行完整导荷预检（强制 `deferLoadTransferGeometry: false`）+ 候选派生诊断（在独立 worker 或隔离派生调用中执行，结果不写入工作台派生缓存，不把骨架预览 IR 暴露给求解）。
-2. 工具注册遵循 `AGENTS.md` §8：同步工具手册 `docs/ai-tools/*.md`、系统提示词按需补充并通过 `check:ai-tools`。
+本次未新增 `POST /api/struct/load-transfer/check` 与 `struct.check_load_transfer` AI 工具，保持工具手册与权限面最小变更。当前已落地的替代与预检能力：
+- 任意时刻只读 `workbench.check()` 或 `POST /api/struct/open` 后的完整校验报告均走完整校验槽（含全部导荷切分预检）；
+- `/api/state` 始终如实返回 `derivationError`（导荷失败给骨架显示几何但禁止求解）；
+- 用户点击【分析】后由 worker 内完整门禁一次性给出全部导荷/派生错误；
+- U2F 转换预演使用已落地的 `POST /api/struct/load-transfer/u2f-convert`（`dryRun` 缺省 `true`，只返回 `summary`/`warnings`/`errors` 不写文档）。
+如后续确需“不点分析就单独跑一次完整导荷几何预检”的按钮或 AI 只读工具，再按 `AGENTS.md` §8 增补手册与 `check:ai-tools` 校验。
 
 ## 3. 被否方案
 

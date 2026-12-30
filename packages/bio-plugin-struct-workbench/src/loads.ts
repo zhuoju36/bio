@@ -64,6 +64,7 @@ import type {
   StagedConstructionStage,
 } from '@building-in-one/bio-struct-analysis'
 import type { SplitMemberResult, StructModelStore } from '@building-in-one/bio-struct-model'
+import { u2fConvertRequest as runU2fConvertRequest } from './u2f-convert-api.ts'
 
 /**
  * 本模块**真正用到**的服务面（`ctx.structAnalysis` 与测试替身都满足）。
@@ -588,7 +589,10 @@ function newDocumentErrorsV7(
   before: ProjectDocumentV8,
   after: ProjectDocumentV8,
 ): readonly DocumentIssue[] {
-  return addedErrors(before, after, (document) => validateProjectDocumentV8(document).issues)
+  // ADR-0097：编辑写入预检不跑导荷几何预检（由分析门禁统一检查）。
+  return addedErrors(before, after, (document) =>
+    validateProjectDocumentV8(document, undefined, { deferLoadTransferGeometry: true }).issues,
+  )
 }
 
 /**
@@ -602,7 +606,11 @@ function newContentErrorsV7(
   before: ProjectDocumentV8,
   after: ProjectDocumentV8,
 ): readonly DocumentIssue[] {
-  return addedErrors(before, after, (document) => validateDocumentForOpen(document))
+  // ADR-0097：编辑写入预检只查字段/引用/拓扑合法性，导荷切分几何预检推迟到分析门禁
+  // （check() / run() / validateForAnalysis）一次做，避免每加一条工况都重算全楼导荷切分。
+  return addedErrors(before, after, (document) =>
+    validateDocumentForOpen(document, undefined, { deferLoadTransferGeometry: true }),
+  )
 }
 
 /**
@@ -2559,5 +2567,6 @@ export function createLoadsRequestApi(service: LoadService) {
     combinationRequest: (payload: unknown) => combinationRequest(service, payload),
     stageRequest: (payload: unknown) => stageRequest(service, payload),
     stageLockedError: () => stageLockedError(),
+    u2fConvertRequest: (payload: unknown) => runU2fConvertRequest(service, payload),
   }
 }

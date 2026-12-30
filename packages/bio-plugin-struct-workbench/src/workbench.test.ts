@@ -4256,25 +4256,31 @@ test('openIssues：返回打开决策清单；未打开时显式失败', () => {
 
 /* ─────────────── 校验缓存：同一 revision 只校验一次（P6 Phase 0b） ─────────────── */
 
-test('校验缓存：同一 revision 连续 derivedModel 只校验一次（文档 1 次 / IR 1 次）', () => {
+test('校验缓存（ADR-0097 双槽）：open 走编辑快速槽，首次 check 走完整槽一次，随后同 revision 全命中完整槽', () => {
   const { workbench } = createHarness()
   workbench.open(beamDocument())
 
-  // 打开时事件校验已经算过同一份结论：文档校验 1 次、IR 还没校验过。
+  // 打开时事件校验走编辑快速槽（deferLoadTransferGeometry: true）：文档校验 1 次、IR 还没校验过。
   const opened = workbench.validationCacheStats()
-  assert.equal(opened.document.validations, 1, 'open 的事件校验就是这次 revision 的文档校验')
+  assert.equal(opened.document.validations, 1, 'open 的事件校验在快速槽算 1 次')
   assert.equal(opened.analysis.validations, 0, '还没派生就不该校验 IR')
 
-  // check() 是同一 revision：命中缓存，不重新跑 984 ms 的文档校验。
+  // 第一次 check() 必须进独立完整校验槽重算（绝不借用跳过导荷预检的快速槽结论）。
   assert.equal(workbench.check().ok, true)
-  const afterCheck = workbench.validationCacheStats()
-  assert.equal(afterCheck.document.validations, 1, 'check() 命中打开时算出的结论')
-  assert.equal(afterCheck.document.hits, 1)
+  const afterFirstCheck = workbench.validationCacheStats()
+  assert.equal(afterFirstCheck.document.validations, 2, '首次 check() 在完整校验槽独立计算一次')
+  assert.equal(afterFirstCheck.document.hits, opened.document.hits, '完整槽首次计算是 miss 而非 hit')
+
+  // 同一 revision 再次 check() 命中完整槽缓存。
+  assert.equal(workbench.check().ok, true)
+  const afterSecondCheck = workbench.validationCacheStats()
+  assert.equal(afterSecondCheck.document.validations, 2, '第二次 check() 命中完整槽不重算')
+  assert.equal(afterSecondCheck.document.hits, afterFirstCheck.document.hits + 1)
 
   const first = workbench.derivedModel()
   assert.ok(first !== undefined)
   const afterFirst = workbench.validationCacheStats()
-  assert.equal(afterFirst.document.validations, 1, 'derivedModel 不再重复校验文档')
+  assert.equal(afterFirst.document.validations, 2, 'derivedModel 复用完整槽校验结论，不重跑文档校验')
   assert.equal(afterFirst.analysis.validations, 1, 'IR 校验恰好一次')
 
   // 第二次读：两级都命中，`validations` 一个都不增加。
@@ -4282,36 +4288,46 @@ test('校验缓存：同一 revision 连续 derivedModel 只校验一次（文�
   assert.ok(second !== undefined)
   assert.equal(second.model, first.model, '同一 revision 复用同一份 IR')
   const afterSecond = workbench.validationCacheStats()
-  assert.equal(afterSecond.document.validations, 1, '文档校验不得重跑')
+  assert.equal(afterSecond.document.validations, 2, '文档完整校验不得重跑')
   assert.equal(afterSecond.analysis.validations, 1, 'IR 校验不得重跑')
   assert.equal(afterSecond.document.hits, afterFirst.document.hits + 1)
   assert.equal(afterSecond.analysis.hits, afterFirst.analysis.hits + 1)
 })
 
-test('校验缓存：编辑换 revision 后两级校验都重新执行', () => {
+test('校验缓存：编辑换 revision 后快速槽与完整槽各自对新 revision 重算一次', () => {
   const { workbench } = createHarness()
   workbench.open(beamDocument())
   workbench.derivedModel()
   const before = workbench.validationCacheStats()
 
   workbench.edit((store) => store.addJoint([9, 9, 9]))
-  const afterEdit = workbench.derivedModel()
-  assert.ok(afterEdit !== undefined)
+  const afterEditEvent = workbench.validationCacheStats()
+  assert.equal(
+    afterEditEvent.document.validations,
+    before.document.validations + 1,
+    'edit 事件本身在快速校验槽对新 revision 只算 1 次（不跑导荷几何预检）',
+  )
 
+  const afterEditDerived = workbench.derivedModel()
+  assert.ok(afterEditDerived !== undefined)
   const after = workbench.validationCacheStats()
   assert.equal(
     after.document.validations,
-    before.document.validations + 1,
-    '新 revision 的文档必须重新校验',
+    before.document.validations + 2,
+    '新 revision 首次分析读取在完整槽再算 1 次（快速槽 +1、完整槽 +1）',
   )
   assert.equal(
     after.analysis.validations,
     before.analysis.validations + 1,
     '新 revision 的 IR 必须重新校验',
   )
+
+  // 完整槽已为当前 revision 算过：紧接着 check() 直接命中完整槽，不再重算。
+  workbench.check()
+  assert.equal(workbench.validationCacheStats().document.validations, after.document.validations)
 })
 
-test('校验缓存：坏文档（error）结论也被缓存，derivedModel 始终 undefined', () => {
+test('校验缓存：坏文档（error）结论在完整槽也被缓存，derivedModel 始终 undefined', () => {
   const { workbench } = createHarness()
   workbench.open(beamDocument())
   // 负 E 是内容层 error：编辑本身成功，新 revision 的结论是"不能分析"。
@@ -4319,24 +4335,28 @@ test('校验缓存：坏文档（error）结论也被缓存，derivedModel 始�
 
   assert.equal(workbench.derivedModel(), undefined, '文档 error → 只读出口没有可分析模型')
   const first = workbench.validationCacheStats()
-  assert.equal(first.document.validations, 2, 'open + edit 各校验一次（edit 是当前 revision）')
+  assert.equal(
+    first.document.validations,
+    3,
+    'open 快速槽 1 次 + edit 快速槽 1 次 + 当前 revision 完整槽 1 次 = 3 次',
+  )
 
-  assert.equal(workbench.check().ok, false, '缓存的结论仍然是"文档不合法"')
+  assert.equal(workbench.check().ok, false, '完整槽的结论仍然是"文档不合法"')
   assert.equal(workbench.derivedModel(), undefined)
   const second = workbench.validationCacheStats()
-  assert.equal(second.document.validations, 2, '坏文档的 error 结论命中缓存，不得重算')
-  assert.equal(second.document.hits, first.document.hits + 2, 'check() 与 derivedModel 都命中')
+  assert.equal(second.document.validations, 3, '坏文档的完整槽 error 结论命中缓存，不得重算')
+  assert.equal(second.document.hits, first.document.hits + 2, 'check() 与 derivedModel 都命中完整槽')
   assert.equal(second.analysis.validations, 0, '文档层就失败了，IR 校验不该被调用')
 
-  // 修回输入 → 新 revision → 重新校验并恢复可分析模型。
+  // 修回输入 → 新 revision → 快速槽与完整槽各重算一次并恢复可分析模型。
   workbench.edit((store) => store.updateMaterial(MATERIAL_ID, MATERIAL))
   assert.ok(workbench.derivedModel() !== undefined)
   const fixed = workbench.validationCacheStats()
-  assert.equal(fixed.document.validations, 3)
+  assert.equal(fixed.document.validations, 5)
   assert.equal(fixed.analysis.validations, 1)
 })
 
-test('校验缓存：撤销 / 重做（换回旧快照）后重新校验', () => {
+test('校验缓存：撤销 / 重做（换新 revision）后快速槽与完整槽都重新校验', () => {
   const { workbench } = createHarness()
   workbench.open(beamDocument())
   // 撤销栈里保存的是**快照**，这也是 `struct-undo.ts` 恢复文档的方式。
@@ -4355,13 +4375,13 @@ test('校验缓存：撤销 / 重做（换回旧快照）后重新校验', () =>
   const afterUndo = workbench.validationCacheStats()
   assert.equal(
     afterUndo.document.validations,
-    afterEdit.document.validations + 1,
-    '撤销换新 revision，文档必须重新校验',
+    afterEdit.document.validations + 2,
+    '撤销换新 revision：open 快速槽算 1 次、derivedModel 完整槽算 1 次',
   )
   assert.equal(
     afterUndo.analysis.validations,
     afterEdit.analysis.validations + 1,
-    '撤销换新 revision，IR 必须重新校验',
+    '撤销换新 revision，IR 只重新校验 1 次',
   )
   assert.ok(afterUndo.document.validations > afterOpen.document.validations)
 
@@ -4369,8 +4389,103 @@ test('校验缓存：撤销 / 重做（换回旧快照）后重新校验', () =>
   workbench.open(afterChanged, { mode: 'editable', preserveResults: true })
   assert.ok(workbench.derivedModel() !== undefined)
   const afterRedo = workbench.validationCacheStats()
-  assert.equal(afterRedo.document.validations, afterUndo.document.validations + 1)
+  assert.equal(afterRedo.document.validations, afterUndo.document.validations + 2)
   assert.equal(afterRedo.analysis.validations, afterUndo.analysis.validations + 1)
+})
+
+test('校验分层安全底线（ADR-0097）：导荷切分冲突不进编辑快速校验，但 check()/derivedModel() 完整门禁照样拦截', () => {
+  const virtualSection = {
+    id: 'sec-u2f-v',
+    name: '虚面 t=0.1mm',
+    family: 'surface' as const,
+    kind: 'uniform' as const,
+    parts: [
+      { id: 'part-1', role: 'concrete' as const, materialId: MATERIAL_ID, shape: 'rect' as const, width: 0.0001, height: 0.0001 },
+    ],
+    thickness: 0.0001,
+  }
+  const frameAt = (id: number, x0: number, y0: number, x1: number, y1: number, segments?: number) => ({
+    id,
+    kind: 'frame' as const,
+    sectionId: SECTION_ID,
+    points: [
+      [x0, y0, 0],
+      [x1, y1, 0],
+    ] as [number, number, number][],
+    ...(segments === undefined ? {} : { segments }),
+  })
+  const doc = beamDocument({
+    nextId: 40,
+    members: [
+      frameAt(10, 0, 0, 4, 0, 2), // 边梁显式 segments=2，与双向导荷切分冲突
+      frameAt(11, 4, 0, 4, 4),
+      frameAt(12, 4, 4, 0, 4),
+      frameAt(13, 0, 4, 0, 0),
+      {
+        id: 20,
+        kind: 'surface' as const,
+        sectionId: 'sec-u2f-v',
+        surface: { behavior: 'none' as const },
+        points: [
+          [0, 0, 0],
+          [4, 4, 0],
+        ] as [number, number, number][],
+        corners: [
+          [0, 0, 0],
+          [4, 0, 0],
+          [4, 4, 0],
+          [0, 4, 0],
+        ] as [number, number, number][],
+      },
+    ],
+    surfaceSections: [virtualSection],
+    patterns: [
+      {
+        id: 30,
+        name: '双向虚面荷载',
+        kind: 'dead',
+        loads: [
+          {
+            kind: 'surface',
+            member: 20,
+            direction: 'gravity',
+            q: 10000,
+            transfer: { target: 'frames', distribution: 'two-way' },
+          },
+        ],
+      },
+    ],
+    loadCases: [], // 尚未被任何工况引用 → 导荷切分预检本就不触发
+  })
+
+  const { workbench } = createHarness()
+  workbench.open(doc)
+  assert.equal(workbench.check().ok, true, '未引用荷载样式时完整校验通过')
+
+  // 模拟 AI / 用户新增一条引用该双向虚面荷载的工况：编辑本身成功，快速校验不跑导荷切分几何预检。
+  workbench.edit((store) =>
+    store.addCase({
+      name: 'D',
+      type: 'linear-static',
+      loads: [{ pattern: '双向虚面荷载', factor: 1 }],
+      spec: { type: 'linear-static' },
+    } as Parameters<typeof store.addCase>[0]),
+  )
+  assert.ok(
+    !workbench.documentIssues().some((issue) => issue.code === 'member-segments-load-only-split-conflict'),
+    '编辑事件的快速校验槽不应报告导荷切分几何冲突（ADR-0097 延迟到分析前）',
+  )
+
+  // 分析门禁完整校验槽独立重跑完整 validateDocumentForOpen：必须如实抓到导荷切分冲突！
+  const fullReport = workbench.check()
+  assert.equal(fullReport.ok, false, 'check() 必须走完整校验槽报告导荷切分冲突，绝不能借用编辑快速槽缓存')
+  assert.ok(
+    fullReport.issues.some(
+      (issue) => issue.code === 'member-segments-load-only-split-conflict' && issue.severity === 'error',
+    ),
+    'check() 完整报告应包含 member-segments-load-only-split-conflict',
+  )
+  assert.equal(workbench.derivedModel(), undefined, '完整门禁有 error 时 derivedModel() 必须返回 undefined')
 })
 
 test('校验缓存：后装载特化插件使文档校验失效（活表契约不变）', () => {

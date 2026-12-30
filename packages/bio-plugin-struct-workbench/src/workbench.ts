@@ -376,6 +376,8 @@ interface DocumentValidationEntry {
   readonly revision: number
   /** {@link StructWorkbench.#specializationSignature} 的输出。 */
   readonly specializations: string
+  /** `true` = 编辑快速校验（跳过导荷几何预检）；`false` = 完整校验（ADR-0097）。 */
+  readonly deferLoadTransferGeometry: boolean
   readonly report: DocumentValidationReport
 }
 
@@ -3072,21 +3074,15 @@ export class StructWorkbench implements StructAnalysisService {
   }
 
   /**
-   * 一次文档校验，只取问题清单。
+   * 一次文档校验，只取问题清单（供 `open` / `edit` 事件与 `documentIssues()` 使用）。
    *
-   * `open` / `edit` 用它给事件与 `documentIssues()` 提供**同一份**结果；
-   * `check()` 仍走完整报告，因为那里还要 `ok`。校验器契约上不抛异常，
-   * 但这条路径在 `edit()` 的 `finally` 里，真抛了会盖掉 mutate 的原始错误——
-   * 所以这里兜住并把"校验器自己坏了"折叠成一条可操作的问题，而不是让编辑看起来失败。
-   *
-   * **与 `check()` 共用同一份校验缓存**：`edit()` 已经为当前 revision 校验过
-   * 一次（事件里的 issues 就是它），只读出口的 `check()` / `derivedModel()`
-   * 直接命中，不再花近 1 s 重算同一份结论。校验器违约抛错时**不缓存**——
-   * `check()` 下次仍会重新执行并把异常暴露出来（既有契约）。
+   * ADR-0097：编辑事件走 `deferLoadTransferGeometry: true` 的快速校验槽（不跑导荷切分
+   * 几何预检），与 `check()` / `run()` 的完整校验缓存**物理分开**，绝不把跳过导荷预检
+   * 的缓存当成完整校验报告复用。校验器违约抛错时不缓存并折叠成可操作 issue。
    */
   #collectIssues(store: StructModelStore): readonly DocumentIssue[] {
     try {
-      return this.#documentValidation(store).issues
+      return this.#documentValidation(store, true).issues
     } catch (error) {
       // 走到这里说明 validateProjectDocument 违反了自己的"不抛异常"契约。
       // 不静默当成"文档没问题"：那会让损坏的校验器伪装成自洽文档。
@@ -3111,11 +3107,17 @@ export class StructWorkbench implements StructAnalysisService {
    * 失败（校验器抛错）不写缓存、但**计入 miss / validations**：那条路径每次都要
    * 重新尝试，统计必须如实反映"校验器真的被调用了"。
    */
-  #documentValidation(store: StructModelStore): DocumentValidationReport {
+  #documentValidation(
+    store: StructModelStore,
+    deferLoadTransferGeometry = false,
+  ): DocumentValidationReport {
     const revision = store.revision
     const specializations = this.#specializationSignature()
     const index = this.#documentValidations.findIndex(
-      (entry) => entry.revision === revision && entry.specializations === specializations,
+      (entry) =>
+        entry.revision === revision &&
+        entry.specializations === specializations &&
+        entry.deferLoadTransferGeometry === deferLoadTransferGeometry,
     )
     const cached = index === -1 ? undefined : this.#documentValidations[index]
     if (cached !== undefined) {
@@ -3130,14 +3132,16 @@ export class StructWorkbench implements StructAnalysisService {
     this.#documentValidationRuns += 1
     // v7 文档的**打开 / 校验边界**：v7 校验器 + 投影后补齐的内容层规则，
     // 与 `StructModelStore.open` 同一条路径（不再从这里投影 v6 给 v6 校验器）。
-    const issues = validateDocumentForOpen(store.documentV8(), {
-      specializations: this.#specializations,
-    })
+    const issues = validateDocumentForOpen(
+      store.documentV8(),
+      { specializations: this.#specializations },
+      { deferLoadTransferGeometry },
+    )
     const report: DocumentValidationReport = {
       ok: !issues.some((issue) => issue.severity === 'error'),
       issues,
     }
-    this.#documentValidations.push({ revision, specializations, report })
+    this.#documentValidations.push({ revision, specializations, deferLoadTransferGeometry, report })
     while (this.#documentValidations.length > VALIDATION_CACHE_ENTRIES) {
       this.#documentValidations.shift()
     }

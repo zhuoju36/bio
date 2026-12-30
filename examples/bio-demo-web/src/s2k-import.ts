@@ -63,6 +63,7 @@ import {
   createBuiltinSectionShapeRegistry,
   frameAxes,
   nodeKey,
+  planU2fConversion,
   surfacePlanarity,
   surfacePlanarityExceedsSolverTolerance,
   validateDocumentForOpen,
@@ -4057,6 +4058,16 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
       'action',
     )
   }
+  const rawU2fMode = payload['u2fMode']
+  if (rawU2fMode !== undefined && typeof rawU2fMode !== 'boolean') {
+    return failureResponse(
+      400,
+      's2k-u2f-mode-invalid',
+      `u2fMode=${describeValue(rawU2fMode)} 无效：只接受布尔值 true / false（缺省 false 保持原导入行为）。`,
+      'u2fMode',
+    )
+  }
+  const u2fMode = rawU2fMode === true
   const service = options.service
   if (service === undefined) {
     return failureResponse(
@@ -4121,13 +4132,49 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
     )
   }
 
-  const report = plan.report
+  let candidateDocument = plan.document
+  let report = plan.report
+  if (u2fMode) {
+    // 0.5 mm 与导入器 `surface-thickness-tiny` 判据一致：SAP 极薄导荷虚面（0.0001 mm）不再派生假壳刚度
+    const u2fPlan = planU2fConversion(candidateDocument, { thinVirtualThicknessMaxM: 5e-4 })
+    if (!u2fPlan.ok || u2fPlan.document === undefined) {
+      return failureResponse(
+        422,
+        's2k-u2f-convert-failed',
+        `S2K 已解析但 U2F 导荷转换失败，当前文档未被替换：${u2fPlan.errors.join('；')}`,
+        'u2fMode',
+      )
+    }
+    candidateDocument = u2fPlan.document
+    const s = u2fPlan.summary
+    report = {
+      ...report,
+      notes: [
+        ...report.notes,
+        `已按 u2fMode 应用 SAP U2F 导荷转换（ADR-0098）：${s.newlyMethodSetCount} 条导荷面荷载设为 ` +
+          `method='u2f'（${s.alreadyU2fLoadCount} 条原本已是 u2f），${s.setLoadOnlyFaceCount} 个目标面设为只导荷虚面` +
+          `（surface.behavior='none'，不派生假壳刚度）；${s.keptShellFaceIds.length} 个面因另有到壳荷载保留壳刚度。` +
+          (s.thinExtraFaceIds !== undefined && s.thinExtraFaceIds.length > 0
+            ? `另有 ${s.thinExtraFaceIds.length} 个无目标荷载的超薄（≤0.5 mm）导荷虚面也已设为只导荷，避免近零刚度壳进入模型。`
+            : ''),
+      ],
+      warnings: [
+        ...report.warnings,
+        ...u2fPlan.warnings.map((w) => ({
+          code: w.code,
+          message: w.message,
+          field: 'loads.transfer.method',
+        })),
+      ],
+    }
+  }
+  const effectivePlan: S2kImportPlan = { ...plan, document: candidateDocument, report }
   let validationIssues: readonly DocumentIssue[]
   try {
     // preview 与 apply 必须跑同一套候选校验：此前 preview 直接跳过校验返回 ok:true，
     // 用户预览看着正常、点「确认导入」才被几千条校验错误挡回。
     // 校验是纯函数，不写文档、不要求当前已打开文档，preview 不碰 service。
-    validationIssues = validateDocumentForOpen(plan.document, options.registries)
+    validationIssues = validateDocumentForOpen(effectivePlan.document, options.registries)
   } catch (error) {
     return failureResponse(
       422,
@@ -4139,15 +4186,15 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
   const errors = validationIssues.filter((issue) => issue.severity === 'error')
 
   if (action === 'preview') {
-    if (errors.length > 0) return candidateValidationFailure('preview', parsed, plan, errors)
-    const derived = checkCandidateDerivation('preview', plan.document)
+    if (errors.length > 0) return candidateValidationFailure('preview', parsed, effectivePlan, errors)
+    const derived = checkCandidateDerivation('preview', effectivePlan.document)
     if (!derived.ok) return derived.response
     return {
       status: 200,
       body: {
         ok: true,
         action: 'preview',
-        report: mergeReportWarnings(report, derived.warnings),
+        report: mergeReportWarnings(effectivePlan.report, derived.warnings),
         ...(validationIssues.length === 0 ? {} : { issues: issuesOfDocument(validationIssues) }),
       },
     }
@@ -4168,15 +4215,15 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
       'document',
     )
   }
-  if (errors.length > 0) return candidateValidationFailure('apply', parsed, plan, errors)
+  if (errors.length > 0) return candidateValidationFailure('apply', parsed, effectivePlan, errors)
 
-  const derived = checkCandidateDerivation('apply', plan.document)
+  const derived = checkCandidateDerivation('apply', effectivePlan.document)
   if (!derived.ok) return derived.response
-  const applyReport = mergeReportWarnings(report, derived.warnings)
+  const applyReport = mergeReportWarnings(effectivePlan.report, derived.warnings)
 
-  options.onWillReplace?.(plan.document, previous)
+  options.onWillReplace?.(effectivePlan.document, previous)
   try {
-    service.open(plan.document)
+    service.open(effectivePlan.document)
   } catch (error) {
     return failureResponse(
       422,

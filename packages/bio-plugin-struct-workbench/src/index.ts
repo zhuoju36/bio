@@ -66,6 +66,9 @@ import { StructWorkbench } from './workbench.ts'
 export * from './services.ts'
 // 荷载 / 模板样式编辑端点（HTTP 无关的纯函数，见 src/loads.ts）。
 export * from './loads.ts'
+// U2F 导荷转换规划（实现见 bio-struct-analysis）与 HTTP 无关的转换写入端点（ADR-0098）。
+export * from './u2f-convert.ts'
+export * from './u2f-convert-api.ts'
 // 结果合并与完整性口径（B-03 / B-07）：内存 `adoptRun` 与磁盘结果缓存共用。
 export * from './result-merge.ts'
 export * from './result-combinations.ts'

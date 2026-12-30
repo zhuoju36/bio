@@ -1628,6 +1628,12 @@ export interface StructLoadsRequestApi {
   combinationRequest(payload: unknown): { readonly ok: boolean; readonly error?: unknown }
   stageRequest(payload: unknown): { readonly ok: boolean; readonly error?: unknown }
   stageLockedError(): unknown
+  /** SAP U2F 面导荷转换（ADR-0098）：默认 dryRun 只读预演，dryRun=false 走一次可撤销事务写入。 */
+  u2fConvertRequest(payload: unknown): {
+    readonly ok: boolean
+    readonly status: number
+    readonly body: Record<string, unknown>
+  }
 }
 
 /** `struct/document-changed` 的载荷。 */
