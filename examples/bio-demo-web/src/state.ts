@@ -43,6 +43,8 @@
  */
 
 import type { AnalysisModel, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
+import { deriveAnalysisModelV8 } from '@building-in-one/bio-struct-model'
+import type { DerivationResult } from '@building-in-one/bio-struct-model'
 
 import { definitionSummariesOf, sectionMaterialName } from './struct-v8.ts'
 import type { MaterialSummary, SectionSummary } from './struct-v8.ts'
@@ -163,13 +165,17 @@ export interface StateResponse {
   /** 材料摘要（工程单位：E MPa、density kN/m³、强度 MPa），同样只供显示。 */
   readonly materialSummaries: readonly MaterialSummary[]
   /**
-   * 派生失败原因（内容层 error，例如温度荷载缺 alpha 且材料没有 alphaT）。
+   * 派生失败原因（内容层 error，或荷载导荷几何不连续等派生期错误）。
    *
-   * 出现时：`nodes`/`members`/`restraints` 为空、`dofs = 0`、几何不可用，但
-   * `projectDocument` 仍是完整文档 —— 前端据此仍能打开树/表格/荷载编辑让用户
-   * 修正，而不是把整页打不开。没有错误时不出现该键（旧响应逐位不变）。
+   * 出现时 `dofs = 0`（无可用分析结果）、`projectDocument` 仍是完整文档。
+   * 若结构骨架本身可派生，`nodes`/`members` 仍提供**仅供视口显示的骨架几何**
+   * （`displayGeometryFallback: true`，跳过荷载导荷切分）；骨架也无法派生时
+   * `nodes`/`members` 为空。求解路径不经过本响应，仍会显式拒绝派生失败文档。
+   * 没有错误时不出现该键（旧响应逐位不变）。
    */
   readonly derivationError?: string
+  /** 仅当 `derivationError` 存在且本响应提供骨架兜底显示几何时为 `true`。 */
+  readonly displayGeometryFallback?: boolean
 }
 
 /** 端点级的上下文：工作台出口 + 会话归属（测试可缺省）。 */
@@ -429,7 +435,8 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
   const { document, info } = resolved
   const derived = resolved.derived
   if (derived === undefined) {
-    // 读路径降级：文档 + 错误原因，几何为空。分析与求解在派生修好前不可用。
+    // 读路径降级：文档 + 错误原因。分析与求解在派生修好前不可用（求解读共享
+    // `resolveCurrentDocument.derived`，那里仍是 `undefined`，不会拿到这里的兜底 IR）。
     // 工况/组合从**文档**取名字（不依赖 IR），树/表格仍可编辑。
     const loadCases = (Array.isArray(document.loadCases) ? document.loadCases : [])
       .map((item) => (item !== null && typeof item === 'object' ? String(item.name ?? '') : ''))
@@ -437,6 +444,31 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
     const combinations = (Array.isArray(document.loadCombinations) ? document.loadCombinations : [])
       .map((item) => (item !== null && typeof item === 'object' ? String(item.name ?? '') : ''))
       .filter((name) => name !== '')
+    const skeleton = deriveSkeletonForDisplay(document)
+    if (skeleton !== undefined) {
+      // 面导荷 / 温度等荷载相关派生失败不应把 2.6 万根骨架杆件也从三维视图抹掉：
+      // 用不引用工况的同文档副本派生纯骨架几何仅供视口绘制与缩放到全部；
+      // `dofs` 仍为 0、`derivationError` 原样下发，避免任何把骨架当分析结果读的错觉。
+      return {
+        workspace: info,
+        origin: resolved.origin,
+        document: {
+          formatVersion: document.formatVersion,
+          name: document.name,
+          guid: document.guid,
+        },
+        projectDocument: resolved.document,
+        dofs: 0,
+        nodes: annotateJointNodes(skeleton.model.nodes, resolved.document),
+        members: buildStateMembers(skeleton.model, skeleton.memberToElements, resolved.document),
+        restraints: skeleton.model.restraints,
+        loadCases,
+        combinations,
+        ...definitionSummariesOf(resolved.document),
+        derivationError: resolved.derivationError ?? '文档无法派生',
+        displayGeometryFallback: true,
+      }
+    }
     return {
       workspace: info,
       origin: resolved.origin,
@@ -488,5 +520,18 @@ function stateResponseOf(resolved: ResolvedDocument): StateResponse {
     loadCases: (analysis.cases ?? []).map((item) => item.name),
     combinations: (analysis.combinations ?? []).map((item) => item.name),
     ...definitionSummariesOf(resolved.document),
+  }
+}
+
+/** 仅供 `/api/state` 降级显示用的骨架派生（不读共享派生缓存、不写共享缓存）。 */
+function deriveSkeletonForDisplay(document: ProjectDocumentV8): DerivationResult | undefined {
+  try {
+    return deriveAnalysisModelV8(
+      { ...document, loadCases: [], loadCombinations: [] },
+      undefined,
+      { skipValidation: true },
+    )
+  } catch {
+    return undefined
   }
 }

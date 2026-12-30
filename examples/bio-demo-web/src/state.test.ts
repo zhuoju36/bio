@@ -448,7 +448,7 @@ test('state：space-truss（9800 构件 / 2521 结点）每个单元映射到正
   assert.equal(memberIds.size, 9800, '9800 根构件各有且只有一个单元（反查是双射）')
 })
 
-test('派生失败不 500：/api/state 降级返回文档 + derivationError，几何为空但可编辑', () => {
+test('派生失败不 500：荷载相关派生失败时 /api/state 给骨架显示几何 + derivationError（求解仍无 derived）', async () => {
   const base = buildWorkspace('portal-frame').document
   // 复现真实故障链：温度荷载没给 alpha，材料的 elastic.alpha 也缺省
   // → 文档有内容层 error → 派生失败。读路径必须仍能返回文档。
@@ -479,13 +479,46 @@ test('派生失败不 500：/api/state 降级返回文档 + derivationError，�
   assert.equal(response.projectDocument.guid, broken.guid)
   assert.equal(response.projectDocument.materials.length, broken.materials.length)
   assert.ok(response.projectDocument.joints.length > 0)
+  // 骨架可派生：提供仅供视口显示的骨架几何（缩放/显示可用），但 dofs 保持 0 且 derivationError 保留。
+  assert.ok(response.members.length > 0, '骨架可派生时 members 给视口显示几何')
+  assert.ok(response.nodes.length > 0, '骨架可派生时 nodes 给视口显示几何')
+  assert.equal(response.dofs, 0, '无分析结果时 dofs 仍为 0，不假装可算')
+  assert.equal(response.displayGeometryFallback, true)
+  assert.ok(response.loadCases.includes('恒载'), '工况名从文档取，不依赖 IR')
+
+  // 求解路径隔离验证：共享读路径 resolveCurrentDocument.derived 仍为 undefined，求解不会误拿兜底骨架 IR。
+  const { resolveCurrentDocument } = await import('./current-document.ts')
+  const resolved = resolveCurrentDocument(
+    { structAnalysis: { document: () => broken } },
+    'portal-frame',
+  )
+  assert.equal(resolved.derived, undefined, '兜底骨架几何绝不能进入共享派生槽')
+  assert.ok(resolved.derivationError !== undefined)
+
+  // 正常文档不带这两个键（旧响应逐位不变）。
+  const okResponse = buildStateResponse('portal-frame')
+  assert.equal('derivationError' in okResponse, false)
+  assert.equal('displayGeometryFallback' in okResponse, false)
+})
+
+test('派生失败且骨架本身也无法派生：/api/state 仍降级为空几何而不抛错', () => {
+  const base = buildWorkspace('portal-frame').document
+  const firstMember = base.members[0]
+  assert.ok(firstMember !== undefined)
+  const dropJoint = firstMember.joints[0]
+  const broken: ProjectDocumentV8 = {
+    ...base,
+    joints: base.joints.filter((joint) => joint.id !== dropJoint),
+  }
+  const response = buildStateResponse('portal-frame', {
+    workbench: { structAnalysis: { document: () => broken } },
+  })
+  assert.equal(typeof response.derivationError, 'string')
   assert.deepEqual(response.members, [])
   assert.deepEqual(response.nodes, [])
   assert.deepEqual(response.restraints, [])
-  assert.equal(response.dofs, 0, '几何不可用时 dofs 不能假装是 6')
-  assert.ok(response.loadCases.includes('恒载'), '工况名从文档取，不依赖 IR')
-  // 正常文档不带该键（旧响应逐位不变）。
-  assert.equal('derivationError' in buildStateResponse('portal-frame'), false)
+  assert.equal(response.dofs, 0)
+  assert.equal('displayGeometryFallback' in response, false)
 })
 
 test('state：sectionSummaries 覆盖 v8 三族；体块截面只带材料引用（不伪造 parts / 派生量）', () => {
