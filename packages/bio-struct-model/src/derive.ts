@@ -1741,6 +1741,22 @@ function canInterpolateParams(a: FrameSection, b: FrameSection): boolean {
   if (partA.shape === 'rebar-layer') return false
   if (partA.materialId !== partB.materialId) return false
   if (partA.offset !== undefined || partB.offset !== undefined) return false
+  // 只有 `interpolatePart` 的 switch 真正实现了尺寸插值的形状才能走尺寸插值路径。
+  // 此前这里对所有非 `rebar-layer` 的同形状 part 都返回 true，导致 `general`（显式
+  // A/I/J）、`tee`、`channel`、`angle`、`zed` 的同形状变截面掉进 `interpolatePart`
+  // 的 `default: throw`（`taper-section-params-mismatch`），连下方已有的
+  // `interpolateSectionProperties` 特性线性插值兜底都走不到。这些形状返回 false，
+  // 由 `taperSectionAtMidpoint` 转特性插值并给出近似 warning。
+  if (
+    partA.shape !== 'rect' &&
+    partA.shape !== 'circle' &&
+    partA.shape !== 'circle-tube' &&
+    partA.shape !== 'rect-tube' &&
+    partA.shape !== 'I' &&
+    partA.shape !== 'box'
+  ) {
+    return false
+  }
   return true
 }
 
@@ -1902,10 +1918,11 @@ function taperSectionAtMidpoint(
       code,
       member: member.id,
       message:
-        `${label}：两端截面的形状/构成不同（${a.section.kind} / ${b.section.kind}），` +
-        '无法插值尺寸参数，派生改为**线性插值截面特性**（A/Iu/Iv/J）。这是近似：截面特性对尺寸是非线性的，' +
+        `${label}：两端截面不支持尺寸参数插值（零件形状 ` +
+        `${a.section.parts.map((part) => part.shape).join('+')} → ${b.section.parts.map((part) => part.shape).join('+')}），` +
+        '派生改为**线性插值截面特性**（A/Iu/Iv/J）。这是近似：截面特性对尺寸是非线性的，' +
         '插值特性在两端之间会与"真实变截面"有偏差；' +
-        '若两端其实同形状，请把缺失的尺寸补齐以走上尺寸插值的精确路径。',
+        '若两端截面形状支持尺寸插值，请补齐对应尺寸参数以走上尺寸插值路径。',
     })
   }
   return {

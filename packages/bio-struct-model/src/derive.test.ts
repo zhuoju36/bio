@@ -7161,3 +7161,97 @@ test('派生：dofs=3 的转动分量显式拒绝；全零分量显式拒绝', (
   ])
   assert.throws(() => deriveAnalysisModel(empty), /displacement-load-empty/)
 })
+
+test('变截面：general → general（SD/General 显式特性截面）不再进尺寸插值抛错，走特性线性插值兜底', () => {
+  const generalOf = (id: string, name: string, area: number): FrameSection => ({
+    id,
+    name,
+    family: 'frame',
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'concrete',
+        materialId: TAPER_MATERIAL.id,
+        shape: 'general',
+        A: area,
+        Iv: area * 0.02,
+        Iw: area * 0.01,
+        J: area * 0.002,
+        Asv: area * (5 / 6),
+        Asw: area * (5 / 6),
+      },
+    ],
+  })
+  const rootA = 0.24
+  const tipA = 0.12
+  const base = taperedCantilever({
+    taperSegments: 4,
+    taper: {
+      kind: 'linear',
+      stations: [
+        { at: 0, sectionId: 'sec-g-root' },
+        { at: 1, sectionId: 'sec-g-tip' },
+      ],
+    },
+  })
+  const model: StructModel = {
+    ...base,
+    frameSections: [
+      generalOf('sec-g-root', 'General 根部', rootA),
+      generalOf('sec-g-tip', 'General 端部', tipA),
+    ],
+    materials: [TAPER_MATERIAL],
+  }
+  const result = deriveAnalysisModel(model)
+  assert.equal(result.model.elements.length, 4)
+  const propWarnings = result.warnings.filter((w) => w.code === 'taper-section-property-interpolation')
+  assert.equal(propWarnings.length, 1, '特性插值近似 warning 只报一次')
+  for (let index = 0; index < 4; index += 1) {
+    const expectedA = rootA + (tipA - rootA) * midRatio(index, 4)
+    const actualA = Number(result.model.elements[index]?.props?.['A'])
+    assert.ok(Math.abs(actualA - expectedA) < 1e-12, `第 ${index + 1} 段 A=${actualA}，应为线性插值 ${expectedA}`)
+  }
+})
+
+test('变截面：tee → tee 等未实现尺寸插值的形状同样走特性插值兜底，不落 default 抛错', () => {
+  const teeOf = (id: string, name: string, height: number): FrameSection => ({
+    id,
+    name,
+    family: 'frame',
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'concrete',
+        materialId: TAPER_MATERIAL.id,
+        shape: 'tee',
+        height,
+        flangeWidth: 0.2,
+        webThickness: 0.02,
+        flangeThickness: 0.03,
+      },
+    ],
+  })
+  const base = taperedCantilever({
+    taperSegments: 3,
+    taper: {
+      kind: 'linear',
+      stations: [
+        { at: 0, sectionId: 'sec-t-root' },
+        { at: 1, sectionId: 'sec-t-tip' },
+      ],
+    },
+  })
+  const model: StructModel = {
+    ...base,
+    frameSections: [teeOf('sec-t-root', 'T 根', 0.6), teeOf('sec-t-tip', 'T 梢', 0.3)],
+    materials: [TAPER_MATERIAL],
+  }
+  const result = deriveAnalysisModel(model)
+  assert.equal(result.model.elements.length, 3)
+  assert.equal(
+    result.warnings.filter((w) => w.code === 'taper-section-property-interpolation').length,
+    1,
+  )
+})
