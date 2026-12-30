@@ -98,7 +98,10 @@ test('选择工况窗口：列出全部工况，默认只勾选可运行项，�
   assert.match(handle.body.textContent, /未完成/)
   assert.match(handle.body.textContent, /逐阶段求解/)
 
-  // 全选只勾可运行项；清空后确认按钮禁用。
+  // 批量按钮文案与行为：全选 / 全不选 / 反选；全选只勾可运行项，全不选后确认按钮禁用。
+  assert.equal(findByClass(handle.body, 'bio-case-run-select-all')[0].textContent, '全选')
+  assert.equal(findByClass(handle.body, 'bio-case-run-clear')[0].textContent, '全不选')
+  assert.equal(findByClass(handle.body, 'bio-case-run-invert')[0].textContent, '反选')
   click(findByClass(handle.body, 'bio-case-run-select-all')[0])
   assert.deepEqual(
     boxes.map((box) => box.checked),
@@ -177,4 +180,57 @@ test('选择工况窗口：宿主没有对话框能力 / 文档没有工况时�
       }),
     /没有工况/,
   )
+})
+
+test('选择工况窗口：反选只翻转可运行行，禁用行绝不误勾，计数与确认按钮实时同步', async () => {
+  const { api, handles } = fakeDialogApi()
+  const document = sampleDocument({
+    loadCases: [
+      { name: 'A', type: 'linear-static', spec: { type: 'linear-static' } },
+      { name: 'B', type: 'linear-static', spec: { type: 'linear-static' } },
+      { name: 'C', type: 'linear-static', spec: { type: 'linear-static' } },
+      { name: '阶段', type: 'staged-construction', spec: { type: 'staged-construction', stages: [{ name: '一' }] } },
+      { name: '移动', type: 'moving-load', spec: { type: 'moving-load' } },
+    ],
+  })
+  const pending = openCaseRunDialog(api, { document })
+  const handle = handles[0]
+  const boxes = checkboxOf(handle)
+  const invertBtn = findByClass(handle.body, 'bio-case-run-invert')[0]
+  const clearBtn = findByClass(handle.body, 'bio-case-run-clear')[0]
+  const allBtn = findByClass(handle.body, 'bio-case-run-select-all')[0]
+  const confirm = buttonOf(handle, 'bio-case-run-confirm')
+  const countText = () => findByClass(handle.body, 'bio-case-run-count')[0].textContent
+
+  // 默认 3 个可运行项全勾 → 反选全不勾，禁用行始终保持 false。
+  assert.deepEqual(boxes.map((b) => b.checked), [true, true, true, false, false])
+  click(invertBtn)
+  assert.deepEqual(boxes.map((b) => b.checked), [false, false, false, false, false])
+  assert.equal(confirm.disabled, true)
+  assert.match(countText(), /0 \/ 3/)
+
+  // 只勾 A 后反选 → B、C 被勾上，A 取消。
+  boxes[0].checked = true
+  boxes[0].dispatch('change')
+  assert.match(countText(), /1 \/ 3/)
+  click(invertBtn)
+  assert.deepEqual(boxes.map((b) => b.checked), [false, true, true, false, false])
+  assert.equal(confirm.disabled, false)
+  assert.match(countText(), /2 \/ 3/)
+
+  click(confirm)
+  assert.deepEqual(await pending, ['B', 'C'], '反选结果按文档顺序提交')
+
+  // 再开一次验证全选 → 反选 → 全不选连续切换幂等。
+  const pending2 = openCaseRunDialog(api, { document })
+  const handle2 = handles[1]
+  const boxes2 = checkboxOf(handle2)
+  click(findByClass(handle2.body, 'bio-case-run-invert')[0])
+  assert.deepEqual(boxes2.map((b) => b.checked), [false, false, false, false, false])
+  click(findByClass(handle2.body, 'bio-case-run-select-all')[0])
+  assert.deepEqual(boxes2.map((b) => b.checked), [true, true, true, false, false])
+  click(findByClass(handle2.body, 'bio-case-run-clear')[0])
+  assert.deepEqual(boxes2.map((b) => b.checked), [false, false, false, false, false])
+  click(buttonOf(handle2, 'bio-case-run-cancel'))
+  assert.equal(await pending2, undefined)
 })

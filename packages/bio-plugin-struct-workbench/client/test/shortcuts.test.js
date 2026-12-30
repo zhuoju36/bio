@@ -248,3 +248,16 @@ test('文件快捷键：装配错误在绑定时就报错', () => {
   assert.throws(() => bindFileShortcuts({ runCommand: () => {} }), /事件目标/)
   assert.throws(() => bindFileShortcuts({ target: createTarget() }), /runCommand/)
 })
+
+test('SOLVE_COMMAND_ID 指向选择工况命令而非直接全量求解按钮', () => {
+  assert.equal(SOLVE_COMMAND_ID, 'struct.analysis.solve-cases')
+  const queried = []
+  const doc = {
+    querySelector(selector) {
+      queried.push(selector)
+      return { getAttribute: (name) => (name === 'aria-disabled' ? 'false' : null) }
+    },
+  }
+  assert.equal(isCommandDisabled(doc), false)
+  assert.deepEqual(queried, ['[data-command="struct.analysis.solve-cases"]'])
+})

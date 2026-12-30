@@ -1859,7 +1859,7 @@ async function bindF5SolveShortcut() {
     run: () => {
       const button = document.querySelector(`[data-command="${SOLVE_COMMAND_ID}"]`)
       if (button === null) {
-        shell.notify('功能区里没有「求解」命令：请确认结构工作台客户端插件已加载。', 'error')
+        shell.notify('功能区里没有「选择工况求解」命令：请确认结构工作台客户端插件已加载。', 'error')
         return
       }
       // 按钮 click() 会走功能区自己的可用性判定（禁用时不执行命令）。

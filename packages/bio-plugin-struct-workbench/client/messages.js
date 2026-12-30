@@ -2700,7 +2700,8 @@ export const workbenchMessages = {
     'workbench.run-cases.title': "选择要运行的工况",
     'workbench.run-cases.lead': "勾选本次要分析的工况；前置工况由服务端按依赖关系自动纳入。",
     'workbench.run-cases.select-all': "全选",
-    'workbench.run-cases.clear': "清空",
+    'workbench.run-cases.clear': "全不选",
+    'workbench.run-cases.invert': "反选",
     'workbench.run-cases.selected-count': "已选 {selected} / {total} 个可运行工况",
     'workbench.run-cases.confirm': "求解选中工况",
     'workbench.run-cases.no-document': "尚未打开项目文档，无法选择工况。",
@@ -5892,7 +5893,8 @@ export const workbenchMessages = {
     'workbench.run-cases.lead':
       "Check the cases to analyze; prerequisite cases are added automatically by the server.", // needs-review
     'workbench.run-cases.select-all': "Select all", // needs-review
-    'workbench.run-cases.clear': "Clear", // needs-review
+    'workbench.run-cases.clear': "Select none",
+    'workbench.run-cases.invert': "Invert selection",
     'workbench.run-cases.selected-count': "{selected} of {total} runnable cases selected", // needs-review
     'workbench.run-cases.confirm': "Run selected cases", // needs-review
     'workbench.run-cases.no-document': "No project document is open; cannot choose cases.", // needs-review

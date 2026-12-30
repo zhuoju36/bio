@@ -33,8 +33,12 @@ import { CASE_SET_EVENT } from '../case-commands.js'
 import { translate } from '../i18n.js'
 import { resetSolveDialogForTests } from '../solve-dialog.js'
 import { inactiveMemberIds, readStages } from '../stages.js'
-import { click, createStubDocument, findByClass } from './dom-stub.js'
+import { click, createStubDocument, findByClass, findByTag } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
+
+function findAllCheckboxes(root) {
+  return findByTag(root, 'input').filter((input) => input.type === 'checkbox')
+}
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
@@ -345,7 +349,7 @@ test('revealBalanceSection：打开结果面板、滚动分区并 flash；找不
 
 /* ────────────────────────────── 注册契约 ────────────────────────────── */
 
-test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占位一致（状态已搬去状态栏）', () => {
+test('命令注册：5 条分析命令的 id / tab / group / order（Ribbon 不含直接分析按钮，状态已搬去状态栏）', () => {
   const { api } = createApi()
   const store = createStore()
   const { commands } = createAnalysisCommands({
@@ -354,14 +358,12 @@ test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占�
     store,
   })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 7)
+  assert.equal(byId.size, 5)
   const expected = [
-    ['struct.analysis.solve', 'solve', 'workbench.group.solve', 10],
-    ['struct.analysis.solve-case', 'solve', 'workbench.group.solve', 11],
     ['struct.analysis.solve-cases', 'solve', 'workbench.group.solve', 12],
     ['struct.analysis.solve-staged', 'solve', 'workbench.group.solve', 13],
     ['struct.analysis.settings', 'solve', 'workbench.group.solve', 14],
-    // 检查组 order 1/2 < 求解组 10–14：分析页必须是「检查 → 求解」。
+    // 检查组 order 1/2 < 求解组 12–14：分析页必须是「检查 → 求解」。
     ['struct.analysis.model-check', 'check', 'workbench.group.check', 1],
     ['struct.analysis.balance-check', 'check', 'workbench.group.check', 2],
   ]
@@ -374,14 +376,16 @@ test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占�
     assert.equal(command.groupLabel(), translate('zh-CN', labelKey))
     assert.equal(command.order, order)
   }
-  // 6 条真命令 + 1 个显式占位；求解状态不再是功能区命令。
+  // 4 条真命令 + 1 个显式占位；求解状态不再是功能区命令。
   assert.equal(byId.get('struct.analysis.settings').run, undefined)
   assert.equal(
     byId.get('struct.analysis.settings').planned,
     '本轮未实现；可用右上角设置抽屉。',
   )
-  assert.equal(typeof byId.get('struct.analysis.solve').run, 'function')
-  assert.equal(byId.get('struct.analysis.solve').shortcut, 'F5')
+  assert.equal(byId.has('struct.analysis.solve'), false, '分析 Ribbon 不保留直接全量求解按钮')
+  assert.equal(byId.has('struct.analysis.solve-case'), false, '分析 Ribbon 不保留直接运行选中工况按钮')
+  assert.equal(typeof byId.get('struct.analysis.solve-cases').run, 'function')
+  assert.equal(byId.get('struct.analysis.solve-cases').shortcut, 'F5')
   assert.equal(byId.has('struct.analysis.status'), false, '状态项不能继续注册到功能区')
 })
 
@@ -744,7 +748,7 @@ test('求解 busy：enabled() 为 false，并发调用只发一次请求，结�
     },
   }
   const controller = createAnalysisCommands({ api, source, store: createStore() })
-  const solveCommand = controller.commands.find((item) => item.id === 'struct.analysis.solve')
+  const solveCommand = controller.commands.find((item) => item.id === 'struct.analysis.solve-cases')
 
   const first = controller.solve()
   const second = controller.solve()
@@ -1180,16 +1184,79 @@ test('运行选中工况：工况不在文档里 / 没选中时不发请求，�
   assert.deepEqual(calls, [])
 })
 
-test('运行选中工况命令：选中值来自 store.caseSelection，没选中时禁用并给原因', () => {
-  const { api } = createApi()
-  const store = createStore()
-  const { commands } = createAnalysisCommands({ api, source: { run() {} }, store })
-  const command = commands.find((item) => item.id === 'struct.analysis.solve-case')
-  assert.ok(command !== undefined)
-  assert.equal(command.enabled(), false)
-  assert.match(command.disabledReason(), /工况树/)
-  store.state.caseSelection = '恒载'
-  assert.equal(command.enabled(), true)
+test('分析主入口（solve-cases）：先弹工况勾选框不直接求解，全不选/反选可用，确认才提交、取消不跑', async () => {
+  const { api, notifications } = createApi()
+  const handles = []
+  const apiWithDialog = {
+    ...api,
+    openDialog(options) {
+      const doc = createStubDocument()
+      const root = doc.createElement('div')
+      const body = doc.createElement('div')
+      const footer = doc.createElement('div')
+      const handle = {
+        options,
+        root,
+        body,
+        footer,
+        close() {
+          options.onClose?.()
+          return true
+        },
+      }
+      handles.push(handle)
+      return handle
+    },
+  }
+  const captured = []
+  const controller = createAnalysisCommands({
+    api: apiWithDialog,
+    source: {
+      run(options) {
+        captured.push(options)
+        return { elapsedMs: 5, inputHash: 'sel-hash' }
+      },
+    },
+    store: createStore({ documentIssues: [] }),
+  })
+  const ribbonCommand = controller.commands.find((item) => item.id === 'struct.analysis.solve-cases')
+  assert.ok(ribbonCommand !== undefined)
+  assert.equal(ribbonCommand.enabled(), true)
+
+  // 第一次：对话框打开时不发任何求解请求；全不选禁用确认，反选恢复，再勾选 0 号和 2 号后提交。
+  const pending = controller.solveCases()
+  const picker = handles[0]
+  assert.ok(picker !== undefined, '应先打开工况勾选对话框')
+  assert.deepEqual(captured, [], '勾选确认之前不得发起任何求解请求')
+
+  const boxes = findAllCheckboxes(picker.body)
+  assert.equal(boxes.length, 3)
+  click(findByClass(picker.body, 'bio-case-run-clear')[0])
+  assert.deepEqual(boxes.map((b) => b.checked), [false, false, false])
+  assert.equal(findByClass(picker.footer, 'bio-case-run-confirm')[0].disabled, true)
+
+  click(findByClass(picker.body, 'bio-case-run-invert')[0])
+  assert.deepEqual(boxes.map((b) => b.checked), [true, true, true], '全不选后反选应全勾上')
+
+  click(findByClass(picker.body, 'bio-case-run-clear')[0])
+  boxes[0].checked = true
+  boxes[0].dispatch('change')
+  boxes[2].checked = true
+  boxes[2].dispatch('change')
+  const confirm = findByClass(picker.footer, 'bio-case-run-confirm')[0]
+  assert.equal(confirm.disabled, false)
+  click(confirm)
+  assert.equal(await pending, true)
+  assert.deepEqual(captured, [{ caseNames: ['恒载', '恒载+风载'] }], '只提交勾选的工况并保持文档顺序')
+
+  // 第二次：取消对话框不发起求解。
+  const pending2 = controller.solveCases()
+  const picker2 = handles.filter((h) => h.options?.id === 'bio-workbench.run-cases').at(-1)
+  assert.ok(picker2 !== undefined && picker2 !== picker, '第二次应打开新的工况勾选窗口')
+  click(findByClass(picker2.footer, 'bio-case-run-cancel')[0])
+  assert.equal(await pending2, false)
+  assert.equal(captured.length, 1, '取消选择窗口后不得追加求解请求')
+  assert.deepEqual(notifications, [])
 })
 
 

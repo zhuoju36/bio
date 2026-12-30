@@ -1,15 +1,18 @@
 /**
- * 「分析」选项卡的 **6 条真命令 + 1 个明确占位**（`struct.analysis.*`）。
+ * 「分析」选项卡的 **4 条真命令 + 1 个明确占位**（`struct.analysis.*`）。
  *
  * | id | 行为 |
  * |---|---|
- * | `struct.analysis.solve` | 调数据源的 `run()`（缺则 `solve()`），状态栏报耗时与提示数 |
- * | `struct.analysis.solve-case` | 只跑**选中的工况** + 它的前置（`run({caseName})`，ADR-0024 §2） |
- * | `struct.analysis.solve-cases` | 打开工况表勾选多条，批量 `run({caseNames})`（参考 SAP2000 的 Set Analysis Cases to Run） |
+ * | `struct.analysis.solve-cases` | 打开工况表勾选要运行的工况（全选/全不选/反选），确认后批量 `run({caseNames})`（参考 SAP2000 的 Set Analysis Cases to Run）；**F5 也走本入口** |
  * | `struct.analysis.solve-staged` | 调 `runStaged()`；文档没有施工阶段时**不发请求** |
  * | `struct.analysis.model-check` | 调数据源的 `check()`（缺则 `documentIssues()`），报 error/warning/info |
  * | `struct.analysis.balance-check` | 有结果时把结果区滚到「整体平衡校核」并 flash |
  * | `struct.analysis.settings` | **本轮不实现**：注册成显式占位（`planned`），tooltip 说明去向 |
+ *
+ * 普通分析必须先由用户在列表里勾选工况：功能区**不保留**直接全量求解
+ * （`struct.analysis.solve`）与直接运行选中工况（`struct.analysis.solve-case`）
+ * 按钮；`solve()` / `solveCase()` 方法保留在控制器上供内部调用（如工况树右键
+ * 「运行此工况」）。施工阶段工况在普通勾选框里禁用，由专门的「逐阶段求解」推进。
  *
  * 求解状态**不是功能区命令**（P7.14）：`statusItem` 由宿主注册进状态栏
  * （`api.registerStatusItem`），文案/颜色/点击落点与旧胶囊完全一致。
@@ -1070,39 +1073,6 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
 
   const commands = [
     {
-      id: 'struct.analysis.solve',
-      title: () => t('workbench.analysis.solve'),
-      tab: ANALYSIS_TAB,
-      group: 'solve',
-      groupLabel: () => t('workbench.group.solve'),
-      order: 10,
-      icon: ICONS.solve,
-      // 快捷键只作提示；真正的 F5 绑定在宿主 `app.js`（功能区不抢键盘）。
-      shortcut: 'F5',
-      enabled: () => !running,
-      disabledReason: () => t('workbench.analysis.disabled-solving'),
-      run() {
-        void solve()
-      },
-    },
-    {
-      id: 'struct.analysis.solve-case',
-      title: () => t('workbench.analysis.solveCase'),
-      tab: ANALYSIS_TAB,
-      group: 'solve',
-      groupLabel: () => t('workbench.group.solve'),
-      order: 11,
-      icon: ICONS.staged,
-      enabled: () => !running && typeof store?.state?.caseSelection === 'string',
-      disabledReason: () =>
-        running
-          ? t('workbench.analysis.disabled-solving-short')
-          : t('workbench.analysis.disabled-pick-case'),
-      run() {
-        void solveCase(store?.state?.caseSelection)
-      },
-    },
-    {
       id: 'struct.analysis.solve-cases',
       title: () => t('workbench.analysis.solveCases'),
       tab: ANALYSIS_TAB,
@@ -1110,6 +1080,9 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
       groupLabel: () => t('workbench.group.solve'),
       order: 12,
       icon: ICONS.cases,
+      // 快捷键只作提示；真正的 F5 绑定在宿主 `app.js`（功能区不抢键盘），
+      // F5 同样先打开工况选择对话框，不直接全量求解。
+      shortcut: 'F5',
       enabled: () => !running && !selectingCases,
       disabledReason: () =>
         running

@@ -1,9 +1,11 @@
 /**
- * 「选择工况求解…」对话框（参考 SAP2000 的 *Set Analysis Cases to Run*）。
+ * 「选择要运行的工况」对话框（参考 SAP2000 的 *Set Analysis Cases to Run*）。
  *
- * 与既有“求解 / F5 = 全部工况”和“运行选中工况 / 运行此工况”并列的独立入口：
- * 表格列出当前文档的全部工况、类型和最近一次运行状态，用户勾选后一次批量提交。
+ * 普通分析的**统一入口**（分析 Ribbon「选择工况求解…」与 F5 都先打开本窗口）：
+ * 表格列出当前文档的全部工况、类型和最近一次运行状态，工具栏提供
+ * **全选 / 全不选 / 反选** 批量选择按钮，用户勾选后一次批量提交。
  * 施工阶段与未实现类型**可见但禁用**——施工阶段必须用专门的「逐阶段求解」。
+ * 三个批量按钮只作用于可运行行，绝不勾上禁用工况。
  *
  * 返回 `Promise<string[] | undefined>`：确认后给出按文档顺序的工况名，取消 / 关闭
  * 返回 `undefined`。这里只负责收集选择；批量 `caseNames` 的组装与执行由
@@ -256,8 +258,15 @@ export function openCaseRunDialog(api, options = {}) {
     variant: 'secondary',
     onClick: () => setAll(false),
   })
+  const invert = kit.button({
+    label: t('workbench.run-cases.invert'),
+    className: 'bio-case-run-invert',
+    size: 'sm',
+    variant: 'secondary',
+    onClick: () => invertSelection(),
+  })
   const count = kit.element('span', 'bio-case-run-count')
-  toolbar.append(selectAll.element, clear.element, count)
+  toolbar.append(selectAll.element, clear.element, invert.element, count)
   content.append(toolbar)
 
   const scroll = kit.element('div', 'bio-case-run-scroll')
@@ -356,6 +365,15 @@ export function openCaseRunDialog(api, options = {}) {
     for (const row of runnableRows) {
       row.checked = checked
       row.box?.setChecked(checked)
+    }
+    sync()
+  }
+
+  function invertSelection() {
+    for (const row of runnableRows) {
+      const next = row.checked !== true
+      row.checked = next
+      row.box?.setChecked(next)
     }
     sync()
   }

@@ -18,8 +18,14 @@
  * F5（求解）与 Ctrl+Z（撤销）不会被这里盖住——两组监听器各管各的键位。
  */
 
-/** 求解命令 id（与 `analysis-commands.js` 一致）。 */
-export const SOLVE_COMMAND_ID = 'struct.analysis.solve'
+/**
+ * F5 对应的分析命令 id（与 `analysis-commands.js` 一致）。
+ *
+ * 指向「选择工况求解…」（`struct.analysis.solve-cases`）而非直接全量求解：
+ * 每次分析都先让用户在工况列表里勾选要运行的工况。该按钮若被移除/禁用，
+ * `isCommandDisabled` / `app.js` 的 `data-command` 查找都以这个常量为准。
+ */
+export const SOLVE_COMMAND_ID = 'struct.analysis.solve-cases'
 
 /** 文件页三条快捷键对应的命令 id（与 `file-commands.js` 一致）。 */
 export const FILE_COMMAND_IDS = {
@@ -46,11 +52,12 @@ export function isEditableTarget(target) {
 }
 
 /**
- * 功能区里某条命令按钮当前是否禁用（`aria-disabled="true"`）。
+ * 功能区里分析命令按钮当前是否禁用（`aria-disabled="true"`）。
  *
  * 读 DOM 而不是读命令闭包：功能区刷新（`ribbon.refresh()`）之后，`aria-disabled`
  * 才是界面上的真相。按钮不存在返回 `false`（"没找到"不等于"正在运行"——
- * 让 F5 去点击，点击失败会给出提示）。
+ * 让 F5 去点击，点击失败会给出提示）。在工况选择对话框打开期间该按钮禁用，
+ * 因此 `isRunning()` 也会把"正在选工况"视为忙态，避免 F5 重复弹出选择窗口。
  *
  * @param {Document|undefined|null} doc
  * @param {string} commandId
