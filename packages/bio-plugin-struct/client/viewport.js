@@ -18,7 +18,7 @@
  *  - 组：构件 / 板墙 / 未激活幽灵 / 支座 / 荷载 / 标签 / 变形 / 内力旗 / 选中。
  *    选中反馈直接写原批次的顶点色/材质色；线框选中构件/板轮廓另叠一层
  *    3px 实线（无光晕、只含选中集合）；选中节点与实体边线挂在「选中」组。
- *  - 画布底部一行（`.bio-vbottom`）：左侧定宽坐标读数 + 轴网显隐开关 +
+ *  - 画布底部一行（`.bio-vbottom`）：左侧定宽坐标读数 +
  *    32px 命令 HUD（`.bio-vprompt`）+ 建模提示条（`.bio-vhint`，两个
  *    `prompt.js` 实例）。
  *    **点画**的下一步/长度/取消写建模提示条，命令/求解/错误写命令 HUD；
@@ -520,40 +520,6 @@ function concatFloat32(parts) {
 export const STRUCT_AXIS_VIEWPORT_STYLES = `
 .bio-struct-viewport-canvas.bio-struct-axis-drawing {
   cursor: crosshair;
-}
-.bio-vaxes-toggle {
-  pointer-events: auto;
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 9px;
-  border-radius: var(--bio-radius-md);
-  background: var(--bio-panel);
-  border: 1px solid var(--bio-line);
-  color: var(--bio-text);
-  font: 11px/1.4 ui-sans-serif, system-ui, sans-serif;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.bio-vaxes-toggle[aria-pressed="false"] {
-  color: var(--bio-muted);
-}
-.bio-vaxes-toggle:focus-visible {
-  outline: 2px solid var(--bio-text);
-  outline-offset: 1px;
-}
-.bio-vaxes-dot {
-  box-sizing: border-box;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  border: 1px solid currentColor;
-  background: transparent;
-}
-.bio-vaxes-toggle[aria-pressed="true"] .bio-vaxes-dot {
-  background: currentColor;
 }
 `
 
@@ -1146,42 +1112,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     readoutRow.append(readoutUnit)
     cursorReadout.append(readoutRow)
 
-    /**
-     * 三维视图内的轴网显隐开关。
-     *
-     * 与视图页的「轴线」命令共用 `store.showAxes`；只是把入口放到
-     * 画布底部、坐标读数旁，方便在看模型时随手隐藏/显示轴网。开关状态读 store，
-     * 因此 Ribbon 或其它入口改状态后这里会同步；隐藏仍走同一条渲染
-     * 管线（`rebuildAxes` 会跳过整批轴线），不删除数据、不进撤销。
-     */
-    const axisToggle = document.createElement('button')
-    axisToggle.type = 'button'
-    axisToggle.className = 'bio-vaxes-toggle'
-    axisToggle.dataset.role = 'axes-toggle'
-    const axisToggleDot = document.createElement('span')
-    axisToggleDot.className = 'bio-vaxes-dot'
-    axisToggleDot.setAttribute('aria-hidden', 'true')
-    const axisToggleLabel = document.createElement('span')
-    axisToggleLabel.textContent = t('struct.viewport.axesToggle')
-    axisToggle.append(axisToggleDot, axisToggleLabel)
-    const syncAxisToggle = () => {
-      const visible = store.showAxes !== false
-      axisToggle.setAttribute('aria-pressed', visible ? 'true' : 'false')
-      axisToggleLabel.textContent = t('struct.viewport.axesToggle')
-      const action = t(
-        visible ? 'struct.viewport.axesToggle.hide' : 'struct.viewport.axesToggle.show',
-      )
-      axisToggle.title = action
-      axisToggle.setAttribute('aria-label', action)
-    }
-    axisToggle.addEventListener('click', () => {
-      const next = !(store.showAxes !== false)
-      if (store.setShowAxes?.(next) === true) {
-        showToast(t(next ? 'struct.viewport.axesToggle.shown' : 'struct.viewport.axesToggle.hidden'))
-      }
-      syncAxisToggle()
-    })
-    bottomRow.append(cursorReadout, axisToggle, promptBar, hintHost)
+    // 左下角坐标读数旁不再放「轴网」开关（按用户要求移除）；
+    // 轴网显隐仍由 store.showAxes 与视图页「轴线」入口统一控制。
+    bottomRow.append(cursorReadout, promptBar, hintHost)
 
     // 右缘竖直色标（Phase 5 起由 `struct-overlay` provider 在 attach 时建）：
     // DOM/布局仍归 `bio-viewport` 的 `createColorbar`；provider 负责 DOM 的
@@ -12033,7 +11966,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 任何 store 变化都可能改可见性/锁定：让过滤闸门在下次拾取时重建。
       storeEpoch += 1
       if (disposed) return
-      syncAxisToggle()
       // 锁定后立刻退出绘制态：已经进入的绘制会话不能再落点（落点的保存也有
       // 守卫，这里是让界面先回到"看得懂"的状态）。
       if (store.locked === true && drawState.mode !== null) {
@@ -13121,7 +13053,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const unsubscribeLocale = subscribeLocale(() => {
       renderLegend()
       renderNotes()
-      syncAxisToggle()
     })
     sync()
 

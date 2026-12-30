@@ -184,7 +184,7 @@ test('viewport.js：底部行含坐标读数、轴网开关、命令 HUD 与独�
 
   // 命令 HUD（.bio-vprompt）也放进底部行，与坐标读数、建模提示条同一行；
   // 它不再自己 absolute 贴在画布顶部。
-  assert.match(source, /bottomRow\.append\(cursorReadout, axisToggle, promptBar, hintHost\)/)
+  assert.match(source, /bottomRow\.append\(cursorReadout, promptBar, hintHost\)/)
   assert.doesNotMatch(source, /top:48px;height:32px;display:none;/)
   assert.match(source, /promptBar\.style\.cssText = 'flex:1 1 auto;min-width:0;display:none;height:32px;'/)
 
@@ -198,11 +198,11 @@ test('viewport.js：底部行含坐标读数、轴网开关、命令 HUD 与独�
   assert.match(source, /cursorReadout\.style\.cssText =\s*'flex:0 0 auto;/)
   assert.match(source, /min-width:9ch;text-align:right;/)
 
-  // 三维视图内的轴网显隐开关：与坐标读数同一底部行，读写 store.showAxes。
-  assert.match(source, /className = 'bio-vaxes-toggle'/)
-  assert.match(source, /bottomRow\.append\(cursorReadout, axisToggle, promptBar, hintHost\)/)
-  assert.match(source, /axisToggle\.setAttribute\('aria-pressed'/)
-  assert.match(source, /store\.setShowAxes\?\.\(next\)/)
+  // 坐标读数旁的「轴网」开关已按需求移除：底部行只保留坐标读数与两条提示通道，
+  // 轴网显隐仍由 store.showAxes 与视图页「轴线」入口控制。
+  assert.doesNotMatch(source, /bio-vaxes-toggle/)
+  assert.doesNotMatch(source, /dataset\.role = 'axes-toggle'/)
+  assert.doesNotMatch(source, /syncAxisToggle/)
 
   // 路由：点画两处落到 drawPromptBar，命令 HUD 仍是另一条通道。
   assert.match(
