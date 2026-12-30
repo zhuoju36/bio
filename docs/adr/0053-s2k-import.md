@@ -286,3 +286,9 @@ P21 之后 v7（joints 一等实体）是唯一文档格式。本 ADR 原文的�
 - 缺表检查 `expect(...)` 补入 `AREA SECTION ASSIGNMENTS` 与 `FRAME SECTION ASSIGNMENTS`；
   面截面 `Material` 缺失不再走 `invalidThickness += 0` 静默漏建，单独发
   `surface-section-material-missing` warning 并点名面截面。
+- 增补**候选派生门禁**：preview 与 apply 在文档校验 0 error 后，再调
+  `deriveAnalysisModelV8`（与 `/api/state` 同源）确认候选能派生出几何与分析模型；
+  派生抛错返回 `422 s2k-candidate-derivation-failed`（preview 同样拦截），绝不写入
+  工作台把 `/api/state` 变成空几何 + `derivationError`（三维视口空白、缩放到全部
+  报“没有可缩放的模型”）。派生成功产生的 warning（如变截面特性插值近似）合并进
+  `report.warnings`，随导入报告一起展示。

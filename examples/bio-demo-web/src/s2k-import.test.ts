@@ -1579,3 +1579,80 @@ test('面截面：Material 列缺失时显式报 surface-section-material-missin
   assert.equal(preview.status, 422)
   assert.ok(failureOf(preview).message.includes('surface-section-material-missing'))
 })
+
+test('S2K Nonprismatic 两端 General 截面：导入与 preview 成功且报告带特性插值近似 warning', async () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    [
+      'FRAME SECTION PROPERTIES 01 - GENERAL',
+      [
+        'SectionName=G_START   Material=Q355   Shape=General   Area=10000   TorsConst=5000000   I33=200000000   I22=100000000',
+        'SectionName=G_END   Material=Q355   Shape=General   Area=6000   TorsConst=2000000   I33=90000000   I22=45000000',
+        'SectionName=NP_G   Shape=Nonprismatic   Color=White',
+      ],
+    ],
+    ['FRAME SECTION PROPERTIES 05 - NONPRISMATIC', ['SectionName=NP_G   NumSegments=1   SegmentNum=1   StartSect=G_START   EndSect=G_END   LengthType=Variable   VarLength=1   EI33Var=Linear   EI22Var=Linear']],
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+    ['FRAME SECTION ASSIGNMENTS', ['Frame=1   SectionType=Nonprismatic   AutoSelect=N.A.   AnalSect=NP_G   DesignSect=NP_G   MatProp=Default']],
+  ])
+  const harness = createHarness()
+  const apply = await request(
+    { action: 'apply', file: { name: 'gen-taper.s2k', dataBase64: encodeBase64(text) } },
+    { service: harness.service },
+  )
+  assert.equal(apply.status, 200, JSON.stringify(apply.body).slice(0, 400))
+  assert.equal(apply.body.ok, true)
+  if (apply.body.ok) {
+    assert.ok(
+      apply.body.report.warnings.some((w) => w.code === 'taper-section-property-interpolation'),
+      '导入报告应包含派生给出的变截面特性插值 warning',
+    )
+  }
+  // 导入后文档必须真的能派生（与 /api/state 同一条路径）
+  const { deriveAnalysisModelV8 } = await import('@building-in-one/bio-struct-model')
+  const derived = deriveAnalysisModelV8(harness.current(), undefined, { skipValidation: true })
+  assert.ok(derived.model.elements.length > 1, '变截面派生出多段单元')
+})
+
+test('请求：文档校验通过但派生失败的候选在 preview/apply 都被拦下，不替换工作台', async () => {
+  // P1 材料为 Q355，C_END 材料为 C30：变截面两端材料不一致在派生层抛 taper-material-mismatch。
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    [
+      'FRAME SECTION PROPERTIES 01 - GENERAL',
+      [
+        'SectionName=P1   Material=Q355   Shape=Rectangular   t3=400   t2=300   Area=120000   TorsConst=100000000   I33=160000000   I22=90000000',
+        'SectionName=C_END   Material=C30   Shape=Rectangular   t3=300   t2=300   Area=90000   TorsConst=70000000   I33=60000000   I22=60000000',
+        'SectionName=NP_M   Shape=Nonprismatic   Color=White',
+      ],
+    ],
+    ['FRAME SECTION PROPERTIES 05 - NONPRISMATIC', ['SectionName=NP_M   NumSegments=1   SegmentNum=1   StartSect=P1   EndSect=C_END   LengthType=Variable   VarLength=1   EI33Var=Linear   EI22Var=Linear']],
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+    ['FRAME SECTION ASSIGNMENTS', ['Frame=1   SectionType=Nonprismatic   AutoSelect=N.A.   AnalSect=NP_M   DesignSect=NP_M   MatProp=Default']],
+  ])
+  const harness = createHarness()
+  const before = harness.current()
+
+  const apply = await request(
+    { action: 'apply', file: { name: 'mat-taper.s2k', dataBase64: encodeBase64(text) } },
+    { service: harness.service },
+  )
+  assert.equal(apply.status, 422)
+  assert.equal(apply.body.ok, false)
+  assert.equal(apply.body.error?.code, 's2k-candidate-derivation-failed')
+  assert.ok(apply.body.error?.message.includes('taper-material-mismatch'))
+
+  const preview = await request(
+    { action: 'preview', file: { name: 'mat-taper.s2k', dataBase64: encodeBase64(text) } },
+    { service: harness.service },
+  )
+  assert.equal(preview.status, 422)
+  assert.equal(preview.body.ok, false)
+  assert.equal(preview.body.error?.code, 's2k-candidate-derivation-failed')
+  assert.equal(harness.opened().length, 0)
+  assert.equal(harness.current(), before)
+})

@@ -55,6 +55,7 @@
  */
 
 import { newGuid } from '@building-in-one/bio-core'
+import { deriveAnalysisModelV8 } from '@building-in-one/bio-struct-model'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
@@ -3816,6 +3817,73 @@ function candidateValidationFailure(
  *
  * @returns 状态码 + 响应体；**不抛异常**（异常一律折成可读失败）。
  */
+/**
+ * 候选文档派生检查（preview 与 apply 共用）。
+ *
+ * 文档校验（`validateDocumentForOpen`）只查引用与字段合法性，不跑几何/分析派生；
+ * 此前缺少这一步时，`general` 变截面这类“文档校验通过、派生抛错”的模型会成功
+ * 替换进工作台，随后 `/api/state` 返回空几何 + `derivationError`，三维视口空白。
+ */
+function checkCandidateDerivation(
+  action: 'preview' | 'apply',
+  document: ProjectDocumentV8,
+):
+  | { readonly ok: true; readonly warnings: readonly S2kWarning[] }
+  | { readonly ok: false; readonly response: S2kImportResponse } {
+  try {
+    // 上面已跑过 validateDocumentForOpen；派生不再重复跑一遍完整文档校验。
+    const derived = deriveAnalysisModelV8(document, undefined, { skipValidation: true })
+    return {
+      ok: true,
+      warnings: derived.warnings.map((warning) => ({
+        code: warning.code,
+        message: warning.message,
+        ...(warning.member === undefined ? {} : { field: `member:${String(warning.member)}` }),
+      })),
+    }
+  } catch (error) {
+    const reason = messageOf(error)
+    const message =
+      `${action === 'preview' ? '预览未通过' : '导入已取消'}：候选文档通过了文档校验，但结构派生失败` +
+      `（无法生成三维视口几何与分析模型），当前文档没有任何改动。派生原因：${reason}。` +
+      '请按提示修改源模型后重新导出（例如核对变截面两端材料是否一致、主轴转角是否一致、截面是否受支持）。'
+    return {
+      ok: false,
+      response: failureResponse(
+        422,
+        's2k-candidate-derivation-failed',
+        message,
+        'document',
+        [
+          {
+            code: 's2k-candidate-derivation-failed',
+            message: `结构派生失败：${reason}`,
+            field: 'document',
+            severity: 'error',
+          },
+        ],
+      ),
+    }
+  }
+}
+
+/** 把派生产生的 warning（如变截面特性插值近似）合并进导入报告，按 code+message 去重。 */
+function mergeReportWarnings(
+  report: S2kImportReport,
+  extra: readonly S2kWarning[],
+): S2kImportReport {
+  if (extra.length === 0) return report
+  const seen = new Set(report.warnings.map((warning) => `${warning.code}\u0000${warning.message}`))
+  const additions = extra.filter((warning) => {
+    const key = `${warning.code}\u0000${warning.message}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  if (additions.length === 0) return report
+  return { ...report, warnings: [...report.warnings, ...additions] }
+}
+
 export async function s2kImportRequest(options: S2kImportRequestOptions): Promise<S2kImportResponse> {
   const payload = options.payload
   if (!isRecordValue(payload)) {
@@ -3913,12 +3981,14 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
 
   if (action === 'preview') {
     if (errors.length > 0) return candidateValidationFailure('preview', parsed, plan, errors)
+    const derived = checkCandidateDerivation('preview', plan.document)
+    if (!derived.ok) return derived.response
     return {
       status: 200,
       body: {
         ok: true,
         action: 'preview',
-        report,
+        report: mergeReportWarnings(report, derived.warnings),
         ...(validationIssues.length === 0 ? {} : { issues: issuesOfDocument(validationIssues) }),
       },
     }
@@ -3940,6 +4010,10 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
     )
   }
   if (errors.length > 0) return candidateValidationFailure('apply', parsed, plan, errors)
+
+  const derived = checkCandidateDerivation('apply', plan.document)
+  if (!derived.ok) return derived.response
+  const applyReport = mergeReportWarnings(report, derived.warnings)
 
   options.onWillReplace?.(plan.document, previous)
   try {
@@ -3984,7 +4058,7 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
     body: {
       ok: true,
       action,
-      report,
+      report: applyReport,
       applied,
       issues: issuesOfDocument(validationIssues),
       session: {
