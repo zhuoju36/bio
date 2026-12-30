@@ -227,10 +227,10 @@ function registerDefinitionCommands(api, source, disposers) {
     {
       id: 'struct.define.time-function',
       title: definitionTitle('workbench.define.time-function', 'timeFunctions'),
-      tab: 'define',
+      tab: 'load',
       group: 'functions-mass',
       groupLabel: () => t('workbench.group.functions-mass'),
-      order: 30,
+      order: 17,
       icon: SECTION_ICON,
       enabled: canEditTimeFunction,
       disabledReason: () => missingTimeFunctionReason,
@@ -251,10 +251,10 @@ function registerDefinitionCommands(api, source, disposers) {
     {
       id: 'struct.define.mass-source',
       title: definitionTitle('workbench.define.mass-source', 'massSources'),
-      tab: 'define',
+      tab: 'load',
       group: 'functions-mass',
       groupLabel: () => t('workbench.group.functions-mass'),
-      order: 25,
+      order: 15,
       icon: SECTION_ICON,
       enabled: canEditMassSource,
       disabledReason: () => missingMassSourceReason,
@@ -273,16 +273,17 @@ function registerDefinitionCommands(api, source, disposers) {
       },
     },
     {
-      // P315：定义页独立「反应谱」分组，位置在质量源（25）与时程函数（30）
-      // 之间（order 27）。按钮打开**命名反应谱库**（左列表右参数 CRUD）；
-      // 谱数据只在这里定义，反应谱工况按 `spec.spectrumId` 引用。
+      // 「函数与质量源」组（质量源 15 → 反应谱 16 → 时程函数 17）整组放在荷载页
+      // （原在界面标题为「编辑」的 define 页）。组最小 order = 15，组秩排在
+      // 荷载「定义」组（10）之后、节点施加组（20）之前。按钮打开**命名反应谱库**
+      // （左列表右参数 CRUD）；谱数据只在这里定义，反应谱工况按 `spec.spectrumId` 引用。
       // 宿主缺定义端点时禁用并给出可操作原因，不弹一个保存必失败的窗口。
       id: 'struct.define.response-spectrum',
       title: definitionTitle('workbench.define.response-spectrum'),
-      tab: 'define',
+      tab: 'load',
       group: 'functions-mass',
       groupLabel: () => t('workbench.group.functions-mass'),
-      order: 27,
+      order: 16,
       icon: SECTION_ICON,
       hint: t('workbench.define.response-spectrum.hint'),
       enabled: canEditResponseSpectrum,

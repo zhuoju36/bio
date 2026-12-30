@@ -5,8 +5,10 @@
  * |---|---|---|
  * | `struct.load.style` | load | 打开「荷载样式」对话框（旧右栏荷载面板移除后，这里是唯一定义入口） |
  * | `struct.load.generate-combinations` | load | 选生成器 → 调 `source.generateCombinations(id)` → 报生成了几条 |
- * | `struct.load.edit` | load | 打开既有荷载选择器；选中后进入荷载编辑器（写 `loadSelection`） |
  * | `struct.load.remove` | load | 删除**选中的**那条荷载（独立「卸载」组）；没有选中就提示去哪选 |
+ *
+ * 「编辑荷载…」的 Ribbon 按钮（原 `struct.load.edit` 与独占的 `load-edit`「编辑」组）
+ * 已按需求从荷载页移除；既有荷载选择器逻辑仍保留在 `editExisting` 供控制器调用。
  *
  * 工况/组合的「定义」入口只有 `index.js` 的 `struct.define.case` /
  * `struct.define.combination` 两条；这里曾注册过 `struct.load.case` /
@@ -523,21 +525,6 @@ export function createLoadCommands({
       icon: ICONS.settings,
       run() {
         void generate()
-      },
-    },
-    {
-      id: 'struct.load.edit',
-      title: () => t('workbench.load.edit'),
-      tab: LOAD_TAB,
-      // 一个独立「编辑」组：逐条改既有荷载不属于"定义样式"，也不是"卸载"。
-      // 45 排在三个施加组（20 / 30 / 40）之后、卸载（50）之前。
-      group: 'load-edit',
-      groupLabel: () => t('workbench.group.load-edit'),
-      order: 45,
-      size: 'small',
-      icon: ICONS.edit,
-      run() {
-        editExisting()
       },
     },
     {

@@ -224,15 +224,14 @@ test('selectedLoadOf：优先读专门的 loadSelection，回退兼容通用 sel
 
 /* ────────────────────────────── 注册与对话框 ────────────────────────────── */
 
-test('命令注册：4 条（定义组样式/生成组合 + 编辑组选择器 + 卸载组删除）的 id / tab / group / order', () => {
+test('命令注册：3 条（定义组样式/生成组合 + 卸载组删除）的 id / tab / group / order（编辑荷载按钮与组已移除）', () => {
   const { api } = createApi()
   const { commands } = createLoadCommands({ api, source: {}, store: createStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 4)
+  assert.equal(byId.size, 3)
   const expected = [
     ['struct.load.style', 'load', 'load-definition', 'workbench.group.load-definition', 10],
     ['struct.load.generate-combinations', 'load', 'load-definition', 'workbench.group.load-definition', 13],
-    ['struct.load.edit', 'load', 'load-edit', 'workbench.group.load-edit', 45],
     ['struct.load.remove', 'load', 'unload', 'workbench.group.unload', 50],
   ]
   for (const [id, tab, group, labelKey, order] of expected) {
@@ -246,6 +245,9 @@ test('命令注册：4 条（定义组样式/生成组合 + 编辑组选择器 +
   }
   // 生成组合保持 small（与工况/组合的大按钮同组但不抢视觉重量）。
   assert.equal(byId.get('struct.load.generate-combinations').size, 'small')
+  // 「编辑荷载」按钮及独占的「编辑」组不得再出现在荷载页命令里。
+  assert.equal(byId.has('struct.load.edit'), false)
+  assert.equal(commands.some((command) => command.group === 'load-edit'), false)
   // 荷载页不再有"打开定义对话框"的重复入口（唯一入口在 `struct.define.*`）。
   assert.equal(byId.has('struct.load.case'), false)
   assert.equal(byId.has('struct.load.combination'), false)
@@ -359,13 +361,16 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
     assert.equal(commands.has('struct.load.case'), false)
     assert.equal(commands.has('struct.load.combination'), false)
 
-    // 荷载页：十二条施加命令 + 编辑 + 独立卸载组 + 荷载样式/工况/组合定义入口。
+    // 荷载页：十二条施加命令 + 独立卸载组 + 荷载样式/工况/组合定义入口 + 函数与质量源整组。
     const loadCommands = all.filter((command) => command.tab === 'load')
     assert.deepEqual(
       loadCommands.map((command) => command.id).sort(),
       [
         'struct.define.case',
         'struct.define.combination',
+        'struct.define.mass-source',
+        'struct.define.response-spectrum',
+        'struct.define.time-function',
         'struct.load.apply.displacement',
         'struct.load.apply.face-pressure',
         'struct.load.apply.frame',
@@ -378,7 +383,6 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
         'struct.load.apply.surface.strain',
         'struct.load.apply.surface.temperature',
         'struct.load.apply.temperature',
-        'struct.load.edit',
         'struct.load.generate-combinations',
         'struct.load.remove',
         'struct.load.style',
@@ -386,8 +390,8 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
     )
     for (const command of loadCommands) {
       assert.ok(
-        ['load-definition', 'load-edit', 'nodal', 'frame', 'surface', 'solid', 'unload'].includes(command.group),
-        `荷载页分组只能是定义 / 编辑 / 节点 / 框架 / 面 / 体块 / 卸载，实际「${command.group}」（${command.id}）`,
+        ['load-definition', 'functions-mass', 'nodal', 'frame', 'surface', 'solid', 'unload'].includes(command.group),
+        `荷载页分组只能是定义 / 函数与质量源 / 节点 / 框架 / 面 / 体块 / 卸载，实际「${command.group}」（${command.id}）`,
       )
       assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.' + command.group))
       assert.ok(
@@ -395,6 +399,29 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
         `荷载页不应有旧组「${command.group}」（${command.id}）`,
       )
     }
+    // 「编辑荷载」按钮与独占的「编辑」组已移除；「函数与质量源」整组从 define（界面名「编辑」）移到 load。
+    assert.equal(commands.has('struct.load.edit'), false)
+    assert.equal(loadCommands.some((command) => command.group === 'load-edit'), false)
+    assert.equal(all.some((command) => command.tab === 'define' && command.group === 'functions-mass'), false)
+    const massGroup = loadCommands
+      .filter((command) => command.group === 'functions-mass')
+      .sort((left, right) => left.order - right.order)
+    assert.deepEqual(
+      massGroup.map((command) => [command.id, command.order]),
+      [
+        ['struct.define.mass-source', 15],
+        ['struct.define.response-spectrum', 16],
+        ['struct.define.time-function', 17],
+      ],
+    )
+    for (const command of massGroup) {
+      assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.functions-mass'))
+      assert.equal(command.groupLabel(), '函数与质量源')
+    }
+    // 组秩按最小 order 计：定义(10) < 函数与质量源(15) < 节点施加(20)。
+    const minOrderOf = (group) => Math.min(...loadCommands.filter((c) => c.group === group).map((c) => c.order))
+    assert.ok(minOrderOf('load-definition') < minOrderOf('functions-mass'))
+    assert.ok(minOrderOf('functions-mass') < minOrderOf('nodal'))
     // 四个施加组按 节点 → 框架 → 面 → 体块 排列；每组内按 order 排。
     const groupOrder = ['nodal', 'frame', 'surface', 'solid', 'unload']
     const ordered = loadCommands
@@ -490,10 +517,10 @@ test('编辑荷载：打开选择器并把选中的条目写进 store.loadSelect
     },
   }
   const source = { document: () => sampleDocument() }
-  const { commands } = createLoadCommands({ api, source, store, dialogs })
-  const command = commands.find((candidate) => candidate.id === 'struct.load.edit')
-  assert.ok(command !== undefined)
-  command.run()
+  const controller = createLoadCommands({ api, source, store, dialogs })
+  // Ribbon 上的「编辑荷载」按钮已移除，底层选择器函数仍保留在控制器上，直接测其逻辑。
+  assert.equal(controller.commands.some((candidate) => candidate.id === 'struct.load.edit'), false)
+  controller.editExisting()
   assert.equal(calls[0]?.name, 'picker')
   assert.equal(calls[0].options.source, source)
   assert.equal(typeof calls[0].options.onChanged, 'function')
