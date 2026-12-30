@@ -35,7 +35,7 @@ export default {
       createWorkspaceFilesPanel({
         injectStylesOnce:
           typeof api.injectStylesOnce === 'function' ? api.injectStylesOnce : null,
-        // P339：项目（工作区）选择器移到本面板顶部；外壳仍持有唯一一份
+        // P339：项目（工作区）选择器放在本面板路径行下方；外壳仍持有唯一一份
         // `<select>`，面板只提供挂载容器（见 Shell.mountWorkspaceSelect）。
         shell: api.shell,
         // M3：工作区目录入口（宿主没有该能力时面板不显示按钮）。

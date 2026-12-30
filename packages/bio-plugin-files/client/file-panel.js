@@ -68,13 +68,15 @@ const STYLES = `
   padding: 8px 10px 6px;
   border-bottom: 1px solid var(--bio-line, #22303d);
 }
-/* P339：项目（工作区）选择行。选择器本体由外壳注入，类名沿用
-   .bio-workspace-select；这里只负责行距，不复刻外壳的控件样式。 */
+/* P339：项目（工作区）选择行（放在路径行正下方）。选择器本体由外壳注入，
+   类名沿用 .bio-workspace-select；这里只负责行距，不复刻外壳的控件样式。 */
 .bio-files-project-row {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-bottom: 2px;
+}
+.bio-files-project-row:empty {
+  display: none;
 }
 .bio-files-title-row {
   display: flex;
@@ -298,7 +300,7 @@ export function createWorkspaceFilesPanel(options = {}) {
 
       const rootEl = el(doc, 'div', 'bio-files')
       const head = el(doc, 'div', 'bio-files-head')
-      // P339：顶部是项目（工作区）选择；外壳把同一个 `<select>` 挂进来。
+      // P339：项目（工作区）选择放在路径行正下方；外壳把同一个 `<select>` 挂进来。
       // 旧宿主没有 `mountWorkspaceSelect` 时不显示这一行（不是静默失败：
       // 用户仍可从 URL 参数/宿主自己的入口切项目）。
       const projectRow = el(doc, 'div', 'bio-files-project-row')
@@ -336,7 +338,7 @@ export function createWorkspaceFilesPanel(options = {}) {
       titleRow.append(titleEl, spacer)
       if (openDirectoryButton !== null) titleRow.append(openDirectoryButton)
       titleRow.append(hiddenToggleButton, refreshButton)
-      head.append(projectRow, titleRow, rootPathEl)
+      head.append(titleRow, rootPathEl, projectRow)
       rootEl.append(head, listEl, footer)
       container.append(rootEl)
 

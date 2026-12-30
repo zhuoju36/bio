@@ -3,7 +3,8 @@
  *
  * 用 `./dom-stub.js` 的最小 DOM 替身与内存 fetch 替身，不启浏览器、不联网。
  * 覆盖：按钮默认状态、dot 目录/文件过滤、展开态与子目录缓存保留、切换不
- * 触发新的目录请求、locale 切换后 aria-label/title 更新。
+ * 触发新的目录请求、locale 切换后 aria-label/title 更新、头部子节点顺序
+ * （标题行 → 工作区路径行 → 工作区下拉选择行）。
  */
 
 import assert from 'node:assert/strict'
@@ -93,7 +94,7 @@ async function settle() {
 }
 
 async function withPanel(
-  { rootEntries = ROOT_ENTRIES, childrenByPath = {}, rootTruncated = false },
+  { rootEntries = ROOT_ENTRIES, childrenByPath = {}, rootTruncated = false, shell } = {},
   run,
 ) {
   const doc = createStubDocument()
@@ -101,7 +102,10 @@ async function withPanel(
   const { fetch, requests } = createFetchStub(rootEntries, childrenByPath, rootTruncated)
   const originalFetch = globalThis.fetch
   globalThis.fetch = fetch
-  const panel = createWorkspaceFilesPanel({ injectStylesOnce: () => () => {} })
+  const panel = createWorkspaceFilesPanel({
+    injectStylesOnce: () => () => {},
+    ...(shell !== undefined ? { shell } : {}),
+  })
   const unmount = panel.mount(container)
   await settle()
   try {
@@ -287,4 +291,79 @@ test('根目录只含隐藏项时：默认显示空目录，截断提示仍保�
     assert.deepEqual(entryPaths(container), ['.a', '.b'])
     assert.deepEqual(noteTexts(container), ['仅显示前 500 项'])
   })
+})
+
+test('头部 DOM 顺序：路径行在下拉选择行正上方，选择器挂在 projectRow 内', async () => {
+  const mountedContainers = []
+  let detached = false
+  const shell = {
+    mountWorkspaceSelect(container) {
+      mountedContainers.push(container)
+      const select = container.ownerDocument.createElement('select')
+      select.className = 'bio-workspace-select'
+      container.append(select)
+      return () => {
+        detached = true
+        select.remove()
+      }
+    },
+  }
+
+  await withPanel({ shell }, async ({ container }) => {
+    const head = findByClass(container, 'bio-files-head')[0]
+    const titleRow = findByClass(container, 'bio-files-title-row')[0]
+    const rootPathEl = findByClass(container, 'bio-files-root')[0]
+    const projectRow = findByClass(container, 'bio-files-project-row')[0]
+    assert.ok(head && titleRow && rootPathEl && projectRow, '头部各行均应存在')
+
+    assert.deepEqual(head.children, [titleRow, rootPathEl, projectRow])
+    const rootIndex = head.children.indexOf(rootPathEl)
+    const projectIndex = head.children.indexOf(projectRow)
+    assert.ok(rootIndex < projectIndex, '路径行索引小于工作区选择器行索引')
+    assert.equal(projectIndex, rootIndex + 1, '选择器行紧接在路径行正下方')
+    assert.equal(head.children[head.children.length - 1], projectRow, '选择器行是头部最后一个子节点')
+
+    assert.equal(rootPathEl.title, '/tmp/ws', '路径行 title 为当前工作区绝对路径')
+    assert.ok(rootPathEl.textContent.includes('/tmp/ws'), '路径行文案包含工作区路径')
+
+    assert.deepEqual(mountedContainers, [projectRow], 'mountWorkspaceSelect 挂在 projectRow 上')
+    assert.equal(projectRow.children.length, 1)
+    const select = findByClass(projectRow, 'bio-workspace-select')[0]
+    assert.ok(select, 'projectRow 内存在 .bio-workspace-select')
+    assert.equal(select.parentNode, projectRow)
+    assert.equal(select, projectRow.children[0])
+  })
+
+  assert.equal(detached, true, '卸载时调用外壳返回的 detach 归还选择器')
+})
+
+test('头部 DOM 顺序：宿主没有 mountWorkspaceSelect 时不报错且保持标题/路径/选择器行顺序', async () => {
+  const hostCases = [
+    ['未提供 shell', undefined],
+    ['shell 无 mountWorkspaceSelect', {}],
+    ['shell 为 null', null],
+  ]
+  for (const [label, shell] of hostCases) {
+    await withPanel({ shell }, async ({ container }) => {
+      const head = findByClass(container, 'bio-files-head')[0]
+      const rootPathEl = findByClass(container, 'bio-files-root')[0]
+      const projectRow = findByClass(container, 'bio-files-project-row')[0]
+      assert.ok(head && rootPathEl && projectRow, `${label}：头部各节点均正常创建`)
+
+      const rootIndex = head.children.indexOf(rootPathEl)
+      const projectIndex = head.children.indexOf(projectRow)
+      assert.ok(rootIndex >= 0 && projectIndex >= 0, `${label}：路径行与选择器行都在头部内`)
+      assert.ok(rootIndex < projectIndex, `${label}：路径行索引小于选择器行索引`)
+      assert.equal(projectIndex, rootIndex + 1, `${label}：选择器行紧接在路径行正下方`)
+      assert.deepEqual(
+        head.children.map((child) => child.className),
+        ['bio-files-title-row', 'bio-files-root', 'bio-files-project-row'],
+        `${label}：头部子节点顺序为 标题行 → 路径行 → 选择器行`,
+      )
+
+      assert.equal(findByClass(container, 'bio-workspace-select').length, 0, `${label}：不注入选择器`)
+      assert.equal(projectRow.children.length, 0, `${label}：projectRow 为空容器`)
+      assert.equal(rootPathEl.title, '/tmp/ws', `${label}：路径行仍正常显示工作区路径`)
+    })
+  }
 })
