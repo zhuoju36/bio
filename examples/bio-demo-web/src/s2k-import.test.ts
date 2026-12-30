@@ -33,9 +33,12 @@ import {
   validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type {
+  DocumentLoadCase,
   Point3,
   ProjectDocument,
+  LoadV7,
   ProjectDocumentV8,
+  SurfaceLoad,
 } from '@building-in-one/bio-struct-analysis'
 
 import {
@@ -1655,4 +1658,59 @@ test('请求：文档校验通过但派生失败的候选在 preview/apply 都�
   assert.equal(preview.body.error?.code, 's2k-candidate-derivation-failed')
   assert.equal(harness.opened().length, 0)
   assert.equal(harness.current(), before)
+})
+
+test('非共面四角面自动拆成 2 个共面三角面：同截面/编组继承，压力 q 同步复制，后续建工况导荷派生不再报错', async () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    ['AREA SECTION PROPERTIES', ['Section=A1   Material=C30   Thickness=150']],
+    [
+      'JOINT COORDINATES',
+      [
+        'Joint=11   CoordSys=GLOBAL   XorR=0   Y=0   Z=0',
+        'Joint=12   CoordSys=GLOBAL   XorR=6000   Y=0   Z=0',
+        'Joint=13   CoordSys=GLOBAL   XorR=6000   Y=4000   Z=500',
+        'Joint=14   CoordSys=GLOBAL   XorR=0   Y=4000   Z=0',
+      ],
+    ],
+    ['CONNECTIVITY - AREA', ['Area=1   NumJoints=4   Joint1=11   Joint2=12   Joint3=13   Joint4=14']],
+    ['AREA SECTION ASSIGNMENTS', ['Area=1   Section=A1   MatProp=Default']],
+    ['AREA LOADS - UNIFORM', ['Area=1   LoadPat=D   CoordSys=GLOBAL   Dir=Gravity   UnifLoad=0.005']],
+    ['LOAD PATTERN DEFINITIONS', ['LoadPat=D   Type="DEAD"   SelfWtMult=0']],
+  ])
+  // 补面荷载默认 behavior 不必设：直接给显式 transfer 让导荷 target=frames 也覆盖到
+  const mapped = plan(text)
+  const surfaces = mapped.document.members.filter((m) => m.kind === 'surface')
+  assert.equal(surfaces.length, 2, '1 个翘曲四角面拆成 2 个三角面')
+  assert.equal(surfaces[0]?.sectionId, surfaces[1]?.sectionId)
+  assert.equal(surfaces[0]?.joints.length, 3)
+  assert.equal(surfaces[1]?.joints.length, 3)
+  assert.ok(mapped.report.warnings.some((w) => w.code === 'area-warped-quad-triangulated'))
+
+  const harness = createHarness()
+  const apply = await request(
+    { action: 'apply', file: { name: 'warp.s2k', dataBase64: encodeBase64(text) } },
+    { service: harness.service },
+  )
+  assert.equal(apply.status, 200, JSON.stringify(apply.body).slice(0, 400))
+
+  const doc = harness.current()
+  const surfIds = new Set(surfaces.map((m) => m.id))
+  const isSurfaceOnTwin = (l: LoadV7): l is SurfaceLoad =>
+    l.kind === 'surface' && surfIds.has(l.member)
+  const pressureLoads = (doc.patterns ?? []).flatMap((p) => p.loads).filter(isSurfaceOnTwin)
+  assert.equal(pressureLoads.length, 2, '同一压力荷载同步作用于两个三角面')
+  assert.equal(pressureLoads[0]?.q, pressureLoads[1]?.q)
+
+  // 加上引用该样式的荷载工况后，派生不得抛 surface-transfer-face-warped，且有几何
+  const { deriveAnalysisModelV8 } = await import('@building-in-one/bio-struct-model')
+  const patName = doc.patterns.find((p) => p.loads.some((l) => l.kind === 'surface' && surfIds.has(l.member)))?.name
+  assert.ok(patName !== undefined)
+  const withCase: ProjectDocumentV8 = {
+    ...doc,
+    loadCases: [{ name: 'D', type: 'linear-static', loads: [{ pattern: patName, factor: 1 }], spec: { type: 'linear-static' } } as DocumentLoadCase],
+  }
+  const derived = deriveAnalysisModelV8(withCase, undefined, { skipValidation: true })
+  assert.ok(derived.model.nodes.length > 0)
 })

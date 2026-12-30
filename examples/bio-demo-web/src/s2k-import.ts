@@ -63,6 +63,8 @@ import {
   createBuiltinSectionShapeRegistry,
   frameAxes,
   nodeKey,
+  surfacePlanarity,
+  surfacePlanarityExceedsSolverTolerance,
   validateDocumentForOpen,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -2010,6 +2012,137 @@ interface FrameGeometry {
  *
  * @throws {S2kPlanError} 单位缺失 / 不支持、没有任何可导入的构件。
  */
+/** 两点向量叉积（仅用于求三角形法向比较对角线平滑度）。 */
+function crossVec3(a: Point3, b: Point3): Point3 {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ]
+}
+
+/** 两组三角形法向的夹角（弧度，取无向夹角 ∈ [0, π/2]；退化零面积时返回 Infinity）。 */
+function triNormalsAngle(u1: Point3, u2: Point3): number {
+  const l1 = Math.hypot(u1[0], u1[1], u1[2])
+  const l2 = Math.hypot(u2[0], u2[1], u2[2])
+  if (!(l1 > 1e-12) || !(l2 > 1e-12)) return Number.POSITIVE_INFINITY
+  const dot = Math.abs(u1[0] * u2[0] + u1[1] * u2[1] + u1[2] * u2[2]) / (l1 * l2)
+  return Math.acos(Math.min(1, Math.max(0, dot)))
+}
+
+/**
+ * 把超过导荷/壳元平面度容差的非共面四角面拆成两个共面的三角面。
+ *
+ * - 原构件 `id` 保留为三角面 A（引用原 id 的既有荷载/编组自然落到 A 上）；
+ * - 新三角面 B 追加在 `members` 末尾（不改变其它既有构件的数组顺序与 id），继承相同
+ *   `sectionId`、`surface` 行为与 `groupIds`；
+ * - 原面上的压力面荷载（`kind:'surface'`，单位 N/m² 的 `q`）复制同值一份指向 B，
+ *   保证 `q × A₁ + q × A₂` 的总压力与分布方向不变；
+ * - 对角线取两侧三角形法向夹角较小者（更接近共面、法向更平顺），打平固定取 `0–2`。
+ */
+function triangulateWarpedSurfaceMembers(
+  members: readonly DocumentMemberV8[],
+  patterns: readonly LoadPatternV7[],
+  joints: readonly Joint[],
+  firstNewId: number,
+): {
+  readonly members: DocumentMemberV8[]
+  readonly patterns: readonly LoadPatternV7[]
+  readonly nextId: number
+  readonly addedLoadCount: number
+  readonly triangulatedCount: number
+  readonly maxOffPlane: number
+} {
+  const coordByJoint = new Map<number, Point3>()
+  for (const joint of joints) coordByJoint.set(joint.id, joint.coords)
+
+  const kept: DocumentMemberV8[] = []
+  const appended: DocumentMemberV8[] = []
+  /** 原面构件 id → 新三角面 B 的构件 id。 */
+  const replacementByOriginal = new Map<number, number>()
+  let nextNewId = firstNewId
+  let maxOffPlane = 0
+
+  for (const member of members) {
+    if (member.kind !== 'surface' || member.joints.length !== 4) {
+      kept.push(member)
+      continue
+    }
+    const p0 = coordByJoint.get(member.joints[0] ?? -1)
+    const p1 = coordByJoint.get(member.joints[1] ?? -1)
+    const p2 = coordByJoint.get(member.joints[2] ?? -1)
+    const p3 = coordByJoint.get(member.joints[3] ?? -1)
+    if (p0 === undefined || p1 === undefined || p2 === undefined || p3 === undefined) {
+      kept.push(member)
+      continue
+    }
+    const planarity = surfacePlanarity([p0, p1, p2, p3])
+    if (planarity === undefined || !surfacePlanarityExceedsSolverTolerance(planarity)) {
+      kept.push(member)
+      continue
+    }
+
+    const sub = (a: Point3, b: Point3): Point3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    // 对角线 0–2：A=[0,1,2]，B=[0,2,3]；对角线 1–3：A=[0,1,3]，B=[1,2,3]
+    const angle02 = triNormalsAngle(
+      crossVec3(sub(p1, p0), sub(p2, p0)),
+      crossVec3(sub(p2, p0), sub(p3, p0)),
+    )
+    const angle13 = triNormalsAngle(
+      crossVec3(sub(p1, p0), sub(p3, p0)),
+      crossVec3(sub(p2, p1), sub(p3, p1)),
+    )
+    const [j0, j1, j2, j3] = member.joints
+    if (j0 === undefined || j1 === undefined || j2 === undefined || j3 === undefined) {
+      kept.push(member)
+      continue
+    }
+    const useDiagonal02 = angle02 <= angle13
+    const jointsA: readonly number[] = useDiagonal02 ? [j0, j1, j2] : [j0, j1, j3]
+    const jointsB: readonly number[] = useDiagonal02 ? [j0, j2, j3] : [j1, j2, j3]
+
+    kept.push({ ...member, joints: jointsA })
+    appended.push({ ...member, id: nextNewId, name: `${member.name}-T2`, joints: jointsB })
+    replacementByOriginal.set(member.id, nextNewId)
+    nextNewId += 1
+    maxOffPlane = Math.max(maxOffPlane, planarity.offPlaneDistance)
+  }
+
+  if (replacementByOriginal.size === 0) {
+    return {
+      members: [...members],
+      patterns: [...patterns],
+      nextId: firstNewId,
+      addedLoadCount: 0,
+      triangulatedCount: 0,
+      maxOffPlane: 0,
+    }
+  }
+
+  let addedLoadCount = 0
+  const nextPatterns: LoadPatternV7[] = patterns.map((pattern) => {
+    const loads: LoadV7[] = []
+    for (const load of pattern.loads) {
+      loads.push(load)
+      if (load.kind !== 'surface') continue
+      const twinId = replacementByOriginal.get(load.member)
+      if (twinId === undefined) continue
+      loads.push({ ...load, member: twinId })
+      addedLoadCount += 1
+    }
+    return { ...pattern, loads }
+  })
+
+  return {
+    members: [...kept, ...appended],
+    patterns: nextPatterns,
+    nextId: nextNewId,
+    addedLoadCount,
+    triangulatedCount: replacementByOriginal.size,
+    maxOffPlane,
+  }
+}
+
 export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): S2kImportPlan {
   const scale = unitScaleOf(parsed.units)
   const collector = new Collector()
@@ -3171,6 +3304,26 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     groups.map((group) => group.id),
     [],
   ])
+  // 非共面四角面拆成两个三角面（ADR-0077 对翘曲面导荷 fail-closed 的官方建议即“拆成三角形”）：
+  // 在文档/荷载/编组全部按原 Area label 组装完后再做，原构件 id 不变（保留为三角面 A），
+  // 新三角面 B 追加新 id 并同步复制同压力 `q` 的面荷载与 `groupIds`，因此不改变任何既有
+  // 构件编号，也不会让后续创建工况引用这些面导荷载时触发 `surface-transfer-face-warped`。
+  const triangulation = triangulateWarpedSurfaceMembers(
+    membersWithGroups,
+    finalPatterns,
+    jointsWithSupports,
+    maxId + 1,
+  )
+  if (triangulation.triangulatedCount > 0) {
+    collector.warn(
+      'area-warped-quad-triangulated',
+      `${triangulation.triangulatedCount} 个非共面四角面（最大离面距离约 ${triangulation.maxOffPlane.toExponential(2)} m）` +
+        `已沿较平滑的对角线拆成 2 个三角面导入（原构件 id 保留为第一个三角面，新追加 ${triangulation.triangulatedCount} 个三角面构件，` +
+        `id 从 ${maxId + 1} 起，继承同一面截面与编组；相关 ${triangulation.addedLoadCount} 条压力面荷载已按同一 q 值复制到新三角面，总压力不变）。` +
+        '原因：通用导荷对翘曲四边形无唯一平面定义而硬拒绝，三角面三点恒共面可直接导荷。若希望保持四角网格请在 SAP 中先剖分。',
+      'areas',
+    )
+  }
   const documentName = documentNameOf(parsed, options.name)
   const document: ProjectDocumentV8 = {
     formatVersion: FORMAT_VERSION,
@@ -3180,17 +3333,17 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     conventions: CONVENTIONS,
     specializations: options.specializations === undefined ? [] : [...options.specializations],
     codes: options.codes === undefined ? [] : [...options.codes],
-    nextId: maxId + 1,
+    nextId: triangulation.nextId,
     nextJointId,
     joints: jointsWithSupports,
-    members: membersWithGroups,
+    members: triangulation.members,
     frameSections,
     surfaceSections,
     solidSections: [],
     cableSections: [],
     materials: materialBuild.definitions,
     groups,
-    patterns: finalPatterns,
+    patterns: triangulation.patterns,
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
@@ -3199,8 +3352,8 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     },
   }
 
-  const frames = framesCount(membersWithGroups)
-  const importedAreas = membersWithGroups.length - frames
+  const frames = framesCount(triangulation.members)
+  const importedAreas = triangulation.members.length - frames
   if (membersWithGroups.length === 0) {
     throw new S2kPlanError(
       's2k-nothing-to-import',
@@ -3224,6 +3377,12 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
         'Joint 成员写 v7 的 group.jointIds。',
     )
   }
+  if (triangulation.triangulatedCount > 0) {
+    notes.push(
+      `${triangulation.triangulatedCount} 个非共面四角面已拆成 ${triangulation.triangulatedCount * 2} 个三角面（counts.areas/members 含拆分后的三角面数）；` +
+        '面截面与编组同步继承，压力面荷载同 q 值作用于两个三角面。',
+    )
+  }
 
   const report: S2kImportReport = {
     source: parsed.source,
@@ -3234,14 +3393,14 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       mergedPoints,
       frames,
       areas: importedAreas,
-      members: membersWithGroups.length,
+      members: triangulation.members.length,
       materials: materialBuild.definitions.length,
       frameSections: frameSections.length,
       surfaceSections: surfaceSections.length,
       // 语义：带支座节点数（支座不再是独立实体）。
       supports: supportByJoint.size,
-      patterns: finalPatterns.length,
-      loads: loadCount,
+      patterns: triangulation.patterns.length,
+      loads: loadCount + triangulation.addedLoadCount,
       groups: groups.length,
     },
     ...(bbox === undefined ? {} : { bbox }),
