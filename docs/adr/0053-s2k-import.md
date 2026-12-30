@@ -264,3 +264,25 @@ P21 之后 v7（joints 一等实体）是唯一文档格式。本 ADR 原文的�
 
 旧行为（v6 形状 / 最小 member id 规范锚点 / Joint 组丢弃 / 替换清空历史）不再
 使用；`p7.17-sap2000-s2k-import.md` 中对应段落仅作历史记录。
+
+## 2026-12-30 修订：preview 与 apply 同口径候选校验与根因报错
+
+现场反馈：一份含 8,291 个面、17,917 根杆件的模型预览成功，点「确认导入」却报
+`8291 个 member-section-missing`（首条构件 17918），看不到根因。
+
+根因与修订：
+
+- `planS2kImport` 的纯映射契约不变（缺截面赋值/截面定义时保留几何并给 warning）；
+  但 v9 严格导入要求非只导荷面与普通杆件必须引用截面，原 warning 文案
+  “已导入几何，截面留空”与实际必被拒的结果矛盾，已改为如实说明。
+- 原 `preview` 跳过 `validateDocumentForOpen` 直接返回 `ok:true`；现改为
+  **preview 与 apply 跑同一套候选校验**（纯函数、不碰 `service`、不写文档）。
+  候选有 error 时 preview 同样返回 `422 s2k-candidate-invalid`（仍不需要已打开
+  文档，锁定态也允许预览）。
+- 失败响应新增聚合 message 与可选 `summary`（`errorCount` / 按错误码计数与示例 /
+  `missingTables` / `rootCauses`）：当 `AREA SECTION PROPERTIES`、
+  `AREA SECTION ASSIGNMENTS`、框架截面/赋值表或材料 01 表缺失时，首屏直接列出
+  缺失表名与 SAP2000 导出勾选项建议，不再只甩出上万条逐构件 `member-section-missing`。
+- 缺表检查 `expect(...)` 补入 `AREA SECTION ASSIGNMENTS` 与 `FRAME SECTION ASSIGNMENTS`；
+  面截面 `Material` 缺失不再走 `invalidThickness += 0` 静默漏建，单独发
+  `surface-section-material-missing` warning 并点名面截面。

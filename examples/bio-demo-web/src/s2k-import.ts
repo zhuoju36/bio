@@ -1889,6 +1889,8 @@ function buildSections(
   const areaSections = useTable(parsed, used, 'AREA SECTION PROPERTIES')
   let tinyThickness = 0
   let invalidThickness = 0
+  let missingMaterialCount = 0
+  const missingMaterialSectionNames: string[] = []
   for (const row of areaSections?.rows ?? []) {
     const name = labelOf(row, 'Section')
     if (name === undefined || surfaceByName.has(name)) continue
@@ -1901,7 +1903,11 @@ function buildSections(
     if (thicknessM < 5e-4) tinyThickness += 1
     const materialId = materialIdForRow(row)
     if (materialId === undefined) {
-      invalidThickness += 0
+      // 材料缺失不能与厚度非法混为一谈：此前写 `invalidThickness += 0` 会把
+      // 整张面截面静默漏掉、一条 warning 都不发，随后成千上万个引用面全报
+      // `member-section-missing` 而看不到真正原因。
+      missingMaterialCount += 1
+      if (!missingMaterialSectionNames.includes(name)) missingMaterialSectionNames.push(name)
       continue
     }
     const section: SurfaceSection = surfaceSectionOf(
@@ -1923,7 +1929,16 @@ function buildSections(
   if (invalidThickness > 0) {
     collector.warn(
       'surface-section-invalid',
-      `${invalidThickness} 个面截面缺少有效的 Thickness（> 0）；已跳过，引用它们的面构件不留截面。`,
+      `${invalidThickness} 个面截面缺少有效的 Thickness（> 0）；面截面定义未建立，引用它们的面构件将缺少截面（严格导入不接受无截面的结构面，请在 SAP 补齐板厚或设为 Section=None 后重新导出）。`,
+      'sections',
+    )
+  }
+  if (missingMaterialCount > 0) {
+    const sample = missingMaterialSectionNames.slice(0, 8).join('、')
+    const more = missingMaterialSectionNames.length > 8 ? ` 等 ${missingMaterialSectionNames.length} 个` : ''
+    collector.warn(
+      'surface-section-material-missing',
+      `${missingMaterialCount} 个面截面缺少可解析的 Material（Material 列为空或材料未建立）：${sample}${more}；面截面定义未建立，引用它们的面构件将缺少截面（请检查 MATERIAL PROPERTIES 01 / 02 表是否导出及材料 E1 是否有效）。`,
       'sections',
     )
   }
@@ -2390,14 +2405,14 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   if (framesWithoutAssignment > 0) {
     collector.warn(
       'frame-section-assignment-missing',
-      `${framesWithoutAssignment} 根框架没有截面赋值；已导入几何，截面留空。`,
+      `${framesWithoutAssignment} 根框架没有截面赋值（FRAME SECTION ASSIGNMENTS 表缺失、未匹配或截面名为空）。几何已保留，但严格导入要求杆件引用截面，请在 SAP 补齐截面赋值（或检查导出表选项）后重新导出。`,
       'frames',
     )
   }
   if (framesUnknownSection > 0) {
     collector.warn(
       'frame-section-unknown',
-      `${framesUnknownSection} 根框架引用的截面无法解析（形状不支持或表不完整）；已导入几何，截面留空。`,
+      `${framesUnknownSection} 根框架引用的截面无法解析（形状不支持、AutoSelect 或截面表不完整）。几何已保留，但严格导入要求杆件引用截面，请在 SAP 改为具体可导入的截面后重新导出。`,
       'frames',
     )
   }
@@ -2492,7 +2507,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   if (areasWithoutSection > 0) {
     collector.warn(
       'area-section-assignment-missing',
-      `${areasWithoutSection} 个面没有可解析的截面赋值；已导入几何，截面留空（求解前需要指定面截面）。`,
+      `${areasWithoutSection} 个面没有可解析的截面赋值（AREA SECTION ASSIGNMENTS 表缺失、未匹配，或引用的面截面未建立，且未声明 Section=None）。几何已保留；严格导入要求非导荷面必须引用面截面，请在 SAP 补齐面截面赋值/定义（若只是几何或导荷面请设为 Section=None）后重新导出。`,
       'areas',
     )
   }
@@ -3119,7 +3134,9 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   expect('JOINT COORDINATES', members.length > 0)
   expect('MATERIAL PROPERTIES 01', members.length > 0)
   expect('FRAME SECTION PROPERTIES 01', members.some((member) => member.kind === 'frame'))
+  expect('FRAME SECTION ASSIGNMENTS', members.some((member) => member.kind === 'frame'))
   expect('AREA SECTION PROPERTIES', members.some((member) => member.kind === 'surface'))
+  expect('AREA SECTION ASSIGNMENTS', members.some((member) => member.kind === 'surface'))
   expect('LOAD PATTERN DEFINITIONS', true)
   for (const name of missing) {
     collector.warn(
@@ -3521,6 +3538,15 @@ export interface S2kImportFailureBody {
     readonly field: string
   }
   readonly issues?: readonly S2kImportIssue[]
+  /** 候选校验失败时的根因摘要（按错误码聚合 + 表级缺失 / 截面原因线索）。 */
+  readonly summary?: S2kImportFailureSummary
+}
+
+export interface S2kImportFailureSummary {
+  readonly errorCount: number
+  readonly errorCodes: readonly { readonly code: string; readonly count: number; readonly sample: string }[]
+  readonly rootCauses: readonly string[]
+  readonly missingTables: readonly string[]
 }
 
 export type S2kImportStatus = 200 | 400 | 409 | 413 | 422 | 500 | 503
@@ -3584,6 +3610,7 @@ function failureResponse(
   message: string,
   field: string,
   issues?: readonly S2kImportIssue[],
+  summary?: S2kImportFailureSummary,
 ): S2kImportResponse {
   return {
     status,
@@ -3591,6 +3618,7 @@ function failureResponse(
       ok: false,
       error: { code, message, field },
       ...(issues === undefined || issues.length === 0 ? {} : { issues }),
+      ...(summary === undefined ? {} : { summary }),
     },
   }
 }
@@ -3694,6 +3722,96 @@ function issuesOfDocument(issues: readonly DocumentIssue[]): readonly S2kImportI
 }
 
 /**
+ * 把候选校验的 error 聚合成一段可操作的根因说明（preview 与 apply 共用）。
+ *
+ * 为什么要单独做汇总：缺一张 `AREA SECTION PROPERTIES` 或
+ * `AREA SECTION ASSIGNMENTS` 表时，校验器会按构件逐个报出上万条
+ * `member-section-missing`，真正的表级原因藏在 `report.warnings` 里传不到
+ * 对话框；这里把错误码分布、缺表清单和对应的 warning 根因提到首屏 message 里。
+ */
+function candidateValidationFailure(
+  action: 'preview' | 'apply',
+  parsed: S2kParsed,
+  plan: S2kImportPlan,
+  errors: readonly DocumentIssue[],
+): S2kImportResponse {
+  const byCode = new Map<string, { code: string; count: number; sample: string }>()
+  for (const issue of errors) {
+    const existing = byCode.get(issue.code)
+    if (existing === undefined) byCode.set(issue.code, { code: issue.code, count: 1, sample: issue.message })
+    else existing.count += 1
+  }
+  const groups = [...byCode.values()]
+    .sort((left, right) => right.count - left.count || left.code.localeCompare(right.code))
+    .slice(0, 5)
+  const countsText = groups.map((entry) => `${entry.code} ×${entry.count}`).join('、')
+
+  const coreTables = [
+    'MATERIAL PROPERTIES 01',
+    'FRAME SECTION PROPERTIES 01',
+    'FRAME SECTION ASSIGNMENTS',
+    'AREA SECTION PROPERTIES',
+    'AREA SECTION ASSIGNMENTS',
+  ]
+  const missingTables = coreTables.filter((name) => s2kTableOf(parsed, name) === undefined)
+
+  const rootCauseCodes = new Set([
+    's2k-table-missing',
+    'area-section-assignment-missing',
+    'surface-section-material-missing',
+    'surface-section-invalid',
+    'frame-section-assignment-missing',
+    'frame-section-unknown',
+    'frame-section-shape-not-imported',
+    'frame-section-autoselect-not-imported',
+    'taper-section-missing',
+    'material-modulus-missing',
+  ])
+  const rootCauses = plan.report.warnings
+    .filter((warning) => rootCauseCodes.has(warning.code))
+    .slice(0, 5)
+    .map((warning) => {
+      const text = warning.message.replace(/。$/u, '')
+      return `${warning.code}：${text.length > 200 ? `${text.slice(0, 200)}…` : text}`
+    })
+
+  const firstError = errors[0]
+  const sampleText =
+    firstError === undefined
+      ? ''
+      : firstError.message.length > 120
+        ? `${firstError.message.slice(0, 120)}…`
+        : firstError.message
+  const clauses: string[] = [
+    `${action === 'preview' ? '预览未通过校验' : '导入已取消'}：候选模型有 ${errors.length} 个 error，当前文档没有任何改动`,
+    `错误类型：${countsText}${sampleText === '' ? '' : `（首条：${sampleText}）`}`,
+  ]
+  if (missingTables.length > 0) {
+    clauses.push(
+      `源文件缺少 S2K 表：${missingTables.join('、')}（在 SAP2000 导出 .s2k 时请勾选完整的 Model Definition、Assignments 截面赋值与 Section Properties 截面定义，不要只导出部分表或部分选中对象）`,
+    )
+  }
+  if (rootCauses.length > 0) {
+    clauses.push(`根因线索：${rootCauses.join('；')}`)
+  }
+  clauses.push('请按上面的根因补齐源模型截面/材料或重新完整导出 .s2k 后重试')
+
+  return failureResponse(
+    422,
+    's2k-candidate-invalid',
+    clauses.join('；') + '。',
+    'document',
+    issuesOfDocument(errors),
+    {
+      errorCount: errors.length,
+      errorCodes: groups,
+      rootCauses,
+      missingTables,
+    },
+  )
+}
+
+/**
  * 处理一次导入请求（纯异步函数，无 HTTP 依赖）。
  *
  * @returns 状态码 + 响应体；**不抛异常**（异常一律折成可读失败）。
@@ -3777,8 +3895,33 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
   }
 
   const report = plan.report
+  let validationIssues: readonly DocumentIssue[]
+  try {
+    // preview 与 apply 必须跑同一套候选校验：此前 preview 直接跳过校验返回 ok:true，
+    // 用户预览看着正常、点「确认导入」才被几千条校验错误挡回。
+    // 校验是纯函数，不写文档、不要求当前已打开文档，preview 不碰 service。
+    validationIssues = validateDocumentForOpen(plan.document, options.registries)
+  } catch (error) {
+    return failureResponse(
+      422,
+      's2k-candidate-invalid',
+      `候选文档无法校验（${messageOf(error)}），当前文档没有任何改动。`,
+      'document',
+    )
+  }
+  const errors = validationIssues.filter((issue) => issue.severity === 'error')
+
   if (action === 'preview') {
-    return { status: 200, body: { ok: true, action, report } }
+    if (errors.length > 0) return candidateValidationFailure('preview', parsed, plan, errors)
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        action: 'preview',
+        report,
+        ...(validationIssues.length === 0 ? {} : { issues: issuesOfDocument(validationIssues) }),
+      },
+    }
   }
 
   // apply：必须有当前文档（替换语义要求"有东西可替换"），并记录替换前后快照。
@@ -3796,32 +3939,7 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
       'document',
     )
   }
-
-  let validation: { readonly ok: boolean; readonly issues: readonly DocumentIssue[] }
-  try {
-    // v7 校验器管 joint / 拓扑 / 双水位线；内容层（截面 / 材料引用）只有 v6
-    // 校验器有，`validateDocumentForOpen` 一次跑两个并按 signature 去重。
-    const issues = validateDocumentForOpen(plan.document, options.registries)
-    validation = { ok: !issues.some((issue) => issue.severity === 'error'), issues }
-  } catch (error) {
-    return failureResponse(
-      422,
-      's2k-candidate-invalid',
-      `候选文档无法校验（${messageOf(error)}），已取消导入。`,
-      'document',
-    )
-  }
-  const errors = validation.issues.filter((issue) => issue.severity === 'error')
-  if (errors.length > 0) {
-    return failureResponse(
-      422,
-      's2k-candidate-invalid',
-      `导入后有 ${errors.length} 个 error：已取消导入，当前文档没有任何改动。` +
-        '请按下面的问题检查 s2k 文件（常见原因：截面 / 材料引用、面的角点退化、支座目标重复）。',
-      'document',
-      issuesOfDocument(errors),
-    )
-  }
+  if (errors.length > 0) return candidateValidationFailure('apply', parsed, plan, errors)
 
   options.onWillReplace?.(plan.document, previous)
   try {
@@ -3868,7 +3986,7 @@ export async function s2kImportRequest(options: S2kImportRequestOptions): Promis
       action,
       report,
       applied,
-      issues: issuesOfDocument(validation.issues),
+      issues: issuesOfDocument(validationIssues),
       session: {
         undo: 'one-step',
         reason:

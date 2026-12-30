@@ -1462,3 +1462,120 @@ test('常量：64 MB 上限（样例 35 MB 必须能进）', () => {
   assert.equal(MAX_S2K_BYTES, 64 * 1024 * 1024)
   assert.ok(MAX_S2K_BYTES > 35 * 1024 * 1024)
 })
+
+/* ───────────── 2026-12-30：preview 与 apply 同口径校验 + 根因报错 ───────────── */
+
+function areaImportFixture(options: {
+  readonly withAreaSection?: boolean
+  readonly withAssignment?: boolean
+  readonly sectionRows?: readonly string[]
+}): string {
+  const withAreaSection = options.withAreaSection ?? true
+  const withAssignment = options.withAssignment ?? true
+  const sectionRows = options.sectionRows ?? ['Section=A1   Material=C30   Thickness=120']
+  const tables: (readonly [string, readonly string[]])[] = [
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    ['FRAME SECTION PROPERTIES 01 - GENERAL', SECTION_GENERAL],
+    [
+      'JOINT COORDINATES',
+      [
+        ...JOINT_12,
+        'Joint=11   CoordSys=GLOBAL   XorR=0   Y=0   Z=0',
+        'Joint=12   CoordSys=GLOBAL   XorR=2000   Y=0   Z=0',
+        'Joint=13   CoordSys=GLOBAL   XorR=0   Y=2000   Z=0',
+      ],
+    ],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+    ['FRAME SECTION ASSIGNMENTS', FRAME_ASSIGN],
+    ['CONNECTIVITY - AREA', ['Area=1   NumJoints=3   Joint1=11   Joint2=12   Joint3=13']],
+  ]
+  if (withAreaSection) tables.push(['AREA SECTION PROPERTIES', sectionRows])
+  if (withAssignment) {
+    tables.push(['AREA SECTION ASSIGNMENTS', ['Area=1   Section=A1   MatProp=Default']])
+  }
+  return s2kOf(tables)
+}
+
+test('请求：缺 AREA SECTION PROPERTIES 表时 preview 与 apply 都给根因诊断且不写文档', async () => {
+  const text = areaImportFixture({ withAreaSection: false })
+  // 纯映射契约不变：几何保留 + warning，不抛异常。
+  const mapped = plan(text)
+  assert.equal(
+    mapped.document.members.some((member) => member.kind === 'surface'),
+    true,
+  )
+  const planCodes = new Set(mapped.report.warnings.map((warning) => warning.code))
+  assert.ok(planCodes.has('s2k-table-missing'))
+  assert.ok(planCodes.has('area-section-assignment-missing'))
+
+  const harness = createHarness()
+  const before = harness.current()
+
+  const preview = await request(
+    { action: 'preview', file: { name: 'partial.s2k', dataBase64: encodeBase64(text) } },
+    { service: harness.service },
+  )
+  assert.equal(preview.status, 422)
+  assert.equal(failureOf(preview).code, 's2k-candidate-invalid')
+  const previewFailure = failureOf(preview)
+  assert.ok(previewFailure.message.includes('AREA SECTION PROPERTIES'))
+  assert.ok(previewFailure.message.includes('member-section-missing'))
+  assert.ok(previewFailure.message.includes('SAP2000'))
+  assert.ok(previewFailure.message.includes('当前文档没有任何改动'))
+  assert.equal(previewFailure.issues.length, 1)
+  assert.equal(preview.body.ok, false)
+  if (!preview.body.ok) {
+    const summary = preview.body.summary
+    assert.ok(summary !== undefined)
+    assert.equal(summary.errorCount, 1)
+    assert.ok(summary.missingTables.includes('AREA SECTION PROPERTIES'))
+    assert.ok(summary.rootCauses.some((line) => line.includes('area-section-assignment-missing')))
+  }
+
+  const apply = await request(
+    { action: 'apply', file: { name: 'partial.s2k', dataBase64: encodeBase64(text) } },
+    { service: harness.service },
+  )
+  assert.equal(apply.status, 422)
+  const applyFailure = failureOf(apply)
+  assert.equal(applyFailure.code, 's2k-candidate-invalid')
+  assert.ok(applyFailure.message.includes('AREA SECTION PROPERTIES'))
+  assert.equal(applyFailure.message.includes('面的角点退化、支座目标重复'), false)
+
+  assert.equal(harness.opened().length, 0, '失败时不得 open')
+  assert.equal(harness.current(), before, '失败时不得改当前文档')
+})
+
+test('请求：缺 AREA SECTION ASSIGNMENTS 表时 preview 点名缺表', async () => {
+  const text = areaImportFixture({ withAssignment: false })
+  const preview = await request(
+    { action: 'preview', file: { name: 'no-assign.s2k', dataBase64: encodeBase64(text) } },
+    { service: createHarness().service },
+  )
+  assert.equal(preview.status, 422)
+  const failure = failureOf(preview)
+  assert.ok(failure.message.includes('AREA SECTION ASSIGNMENTS'))
+  assert.equal(preview.body.ok, false)
+  if (!preview.body.ok) {
+    assert.ok(preview.body.summary?.missingTables.includes('AREA SECTION ASSIGNMENTS'))
+  }
+})
+
+test('面截面：Material 列缺失时显式报 surface-section-material-missing，不再静默漏建', async () => {
+  const text = areaImportFixture({
+    sectionRows: ['Section=A_NO_MAT   Thickness=120'],
+  })
+  const mapped = plan(text)
+  assert.equal(mapped.document.surfaceSections.length, 0)
+  const warning = mapped.report.warnings.find((entry) => entry.code === 'surface-section-material-missing')
+  assert.ok(warning !== undefined, '必须发面截面材料缺失 warning')
+  assert.ok(warning.message.includes('A_NO_MAT'), 'warning 应点名缺失面截面名')
+
+  const preview = await request(
+    { action: 'preview', file: { name: 'no-mat.s2k', dataBase64: encodeBase64(text) } },
+    { service: createHarness().service },
+  )
+  assert.equal(preview.status, 422)
+  assert.ok(failureOf(preview).message.includes('surface-section-material-missing'))
+})
