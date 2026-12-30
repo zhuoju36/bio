@@ -98,6 +98,8 @@ import {
   STANDARD_GRAVITY,
   validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
+import { computeU2fFaceLoad } from '@building-in-one/bio-load-transfer-u2f'
+import type { U2fPoint3 } from '@building-in-one/bio-load-transfer-u2f'
 import type {
   AnalysisCase,
   AnalysisElement,
@@ -700,6 +702,8 @@ interface ResolvedSurfaceTransfer {
   readonly target: ResolvedSurfaceTarget
   /** 仅 `target='frames'` 有值。 */
   readonly distribution?: ResolvedSurfaceDistribution
+  /** ADR-0098：缺省/`'perimeter'` 为 ADR-0077 包边导荷；`'u2f'` 为节点等效导荷。 */
+  readonly method?: 'perimeter' | 'u2f'
 }
 
 /**
@@ -751,6 +755,19 @@ function resolveSurfaceTransfer(
         '只有到框架的导荷才按单向 / 双向板分配。请删除 distribution。',
     )
   }
+  const rawMethod: unknown = raw['method']
+  if (rawMethod !== undefined && rawMethod !== 'perimeter' && rawMethod !== 'u2f') {
+    throw new Error(
+      `surface-load-transfer-invalid: ${label} 的 transfer.method=${describeValue(rawMethod)} 无效；` +
+        "可用值：'perimeter' / 'u2f'。",
+    )
+  }
+  if (rawMethod === 'u2f' && target !== 'frames') {
+    throw new Error(
+      `surface-load-transfer-invalid: ${label} 的 transfer.method='u2f' 要求 target='frames'` +
+        `（当前 target='${target}'）：U2F 把面压力折算为结构节点力/力偶传给框架体系。`,
+    )
+  }
   if (target === 'shell' && isLoadOnlyMember(member)) {
     throw new Error(
       `surface-load-transfer-invalid: ${label} 选择了 target='shell'，但构件 ${member.id}（${member.kind}）` +
@@ -765,7 +782,11 @@ function resolveSurfaceTransfer(
     )
   }
   return target === 'frames'
-    ? { target, distribution: (rawDistribution as ResolvedSurfaceDistribution | undefined) ?? 'auto' }
+    ? {
+        target,
+        distribution: (rawDistribution as ResolvedSurfaceDistribution | undefined) ?? 'auto',
+        ...(rawMethod === 'u2f' ? { method: 'u2f' as const } : {}),
+      }
     : { target }
 }
 
@@ -8471,7 +8492,8 @@ function planLoadOnlySplits(
         const label =
           `荷载工况 ${describeValue(source.caseName)} 在面构件 ${memberId} 上的面荷载`
         const settings = resolveSurfaceTransfer(face, load as unknown as SurfaceLoad, label)
-        if (settings.target !== 'frames') continue
+        // U2F 节点等效导荷不切分周边梁，也不产生屈服线折点（ADR-0098）。
+        if (settings.target !== 'frames' || settings.method === 'u2f') continue
         // `one-way` 不整类跳过：矩形确实只有 [0,1]，但三角形 / 非矩形四边形的
         // 角点投影会产生内部折点（见 oneWayTransferProfiles）。analysis 分支
         // 950fd90f 已把 one-way 按真实几何纳入 `doubleDirectionLoadOnlySplitMembers`
@@ -8683,6 +8705,19 @@ function surfaceJointWeights(corners: SurfaceCornerSet, memberId: number): reado
  * 矩形 `auto` / 双向沿用旧 45° 图式（保持既有结果逐位不变）；显式 `one-way`
  * 沿面积局部 1 轴；三角形双向按形心划分；任意四边形双向按最近边 / 角平分线。
  */
+/** U2F 派生运行期上下文（承载节点集合惰性构建，跨面累计汇总统计，ADR-0098）。 */
+interface U2fDeriveRuntime {
+  readonly cornerTarget: (faceId: number, cornerIndex: number, point: Point3) => number | null
+  readonly stats: {
+    faceCount: number
+    areaSum: number
+    orphanFaceCount: number
+    orphanCornerCount: number
+    maxShiftDistance: number
+    nonConvexFaceCount: number
+  }
+}
+
 function appendSurfaceTransfer(
   load: SurfaceLoad,
   settings: ResolvedSurfaceTransfer,
@@ -8699,6 +8734,7 @@ function appendSurfaceTransfer(
   tolerance: number,
   dofs: number,
   coverIndex: FrameCoverIndexProvider,
+  u2fRuntime?: U2fDeriveRuntime,
 ): void {
   const label =
     `荷载工况 ${loadCaseName} 在面构件 ${load.member} 上的面荷载（样式 ${patternName}，` +
@@ -8743,6 +8779,49 @@ function appendSurfaceTransfer(
       const value = vector[dof] ?? 0
       if (value !== 0) forces.push({ node, dof, value })
     }
+  }
+
+  if (settings.method === 'u2f') {
+    if (u2fRuntime === undefined) {
+      throw new Error(
+        `u2f-load-transfer-failed: ${label}：内部调用缺少 U2F 运行期上下文，请报告这个缺陷。`,
+      )
+    }
+    if (dofs !== 3 && dofs !== 6) {
+      throw new Error(
+        `u2f-load-transfer-failed: ${label}：U2F 节点等效导荷要求每节点自由度 dofs 为 3 或 6（当前 ${dofs}）。`,
+      )
+    }
+    const points: U2fPoint3[] = corners.map((p) => [p[0], p[1], p[2]])
+    const cornerTargets: (number | null)[] = points.map((point, index) =>
+      u2fRuntime.cornerTarget(face.id, index, point),
+    )
+    const result = computeU2fFaceLoad({
+      memberId: face.id,
+      points,
+      q: scaled,
+      direction: [forceDirection[0], forceDirection[1], forceDirection[2]],
+      cornerTargets,
+      dofs,
+    })
+    if (!result.ok) {
+      throw new Error(
+        `u2f-load-transfer-failed: ${label}（${result.code}）：${result.message}`,
+      )
+    }
+    for (const entry of result.entries) {
+      forces.push({ node: entry.node, dof: entry.dof, value: entry.value })
+    }
+    const stats = u2fRuntime.stats
+    stats.faceCount += 1
+    stats.areaSum += result.stats.area
+    stats.orphanCornerCount += result.stats.orphanCornerCount
+    if (result.stats.orphanCornerCount > 0) stats.orphanFaceCount += 1
+    if (result.stats.maxShiftDistance > stats.maxShiftDistance) {
+      stats.maxShiftDistance = result.stats.maxShiftDistance
+    }
+    if (result.stats.nonConvexWarning === true) stats.nonConvexFaceCount += 1
+    return
   }
 
   if (settings.target === 'joints') {
@@ -9693,6 +9772,44 @@ function deriveLoadCases(
   const infos: DerivationInfo[] = []
   /** 荷载展开的非阻断警告（目前只有 gravity 线荷载的轴向等效）。 */
   const loadWarnings: DerivationWarning[] = []
+  // U2F 节点等效导荷汇总与承载节点集合（ADR-0098）：只有首次遇到 U2F 面才遍历单元表，
+  // 无 U2F 荷载的模型零额外开销。承载节点 = 至少被一个真实结构单元引用的 IR 节点。
+  let u2fAnchorCache: Set<number> | undefined
+  const u2fRuntime: U2fDeriveRuntime = {
+    cornerTarget: (faceId, cornerIndex, point) => {
+      if (u2fAnchorCache === undefined) {
+        const set = new Set<number>()
+        for (const element of elementById.values()) {
+          for (const node of element.nodes) set.add(node)
+        }
+        u2fAnchorCache = set
+      }
+      const anchors = u2fAnchorCache
+      // 孤立角点在派生末尾已被剔除（memberToNodes 已压缩长度、不可按角点下标索引），
+      // 这里按 joint 身份或坐标键查“仍存活且挂在真实结构单元上的节点”。
+      // 查不到即返回 null，交由纯库移轴归并到最近承载角点并用节点力偶补偿，力与力矩均守恒。
+      const jointIds = context.memberJointIds?.get(faceId)
+      if (jointIds !== undefined && context.jointNodes !== undefined && cornerIndex < jointIds.length) {
+        const jointId = jointIds[cornerIndex]
+        const node = jointId === undefined ? undefined : context.jointNodes.get(jointId)
+        return node !== undefined && anchors.has(node) ? node : null
+      }
+      const candidate = context.nodeIndex.get(nodeKey(point, context.tolerance))
+      if (candidate === undefined || !anchors.has(candidate)) return null
+      const coords = nodeCoords.get(candidate)
+      if (coords === undefined) return null
+      const dist = Math.hypot(coords[0] - point[0], coords[1] - point[1], coords[2] - point[2])
+      return dist <= context.tolerance ? candidate : null
+    },
+    stats: {
+      faceCount: 0,
+      areaSum: 0,
+      orphanFaceCount: 0,
+      orphanCornerCount: 0,
+      maxShiftDistance: 0,
+      nonConvexFaceCount: 0,
+    },
+  }
   /** 自动忽略荷载的告警去重键（工况 + 样式 + loads 下标）。 */
   const warnedAutoIgnored = new Set<string>()
   /** 命名质量源（按名字，第一条同名生效；重名由文档校验器报）。 */
@@ -10038,7 +10155,10 @@ function deriveLoadCases(
             } else {
               let corners = loadOnlyCorners.get(load.member)
               if (corners === undefined) {
-                corners = transferCorners(face, context.tolerance)
+                corners =
+                  settings.method === 'u2f'
+                    ? surfaceCorners(face, context.tolerance)
+                    : transferCorners(face, context.tolerance)
               }
               appendSurfaceTransfer(
                 load,
@@ -10056,6 +10176,7 @@ function deriveLoadCases(
                 context.tolerance,
                 dofs,
                 coverIndex,
+                u2fRuntime,
               )
             }
             break
@@ -10261,6 +10382,22 @@ function deriveLoadCases(
     }
     cases.push(withCaseIdentity(payload, analysisCase, massSource))
     if (gravityTotal !== 0) gravityPatternsByCase.set(name, gravitySources)
+  }
+
+  if (u2fRuntime.stats.faceCount > 0) {
+    const s = u2fRuntime.stats
+    loadWarnings.push({
+      code: 'u2f-load-equivalent',
+      message:
+        `U2F 节点等效导荷（ADR-0098）：共 ${s.faceCount} 面次（累计面积 ${s.areaSum.toFixed(3)} m²）` +
+        '按三角剖分守恒权重折算为结构节点集中力/移轴力偶（力与力矩严格守恒，虚面不参与刚度）。' +
+        `其中孤儿角点 ${s.orphanCornerCount} 个（涉及 ${s.orphanFaceCount} 面次），` +
+        `最大移轴距离 ${s.maxShiftDistance.toFixed(4)} m。` +
+        (s.nonConvexFaceCount > 0
+          ? `注意：有 ${s.nonConvexFaceCount} 面次为非凸面，请复核其几何划分。`
+          : '') +
+        '说明：节点等效导荷不模拟虚面传力带的梁跨内局部弯曲分布，整体内力与反力按静力等效平衡。',
+    })
   }
 
   return { cases, gravityPatternsByCase, infos, warnings: loadWarnings }

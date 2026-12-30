@@ -44,6 +44,8 @@ export * from './element-span-loads.ts'
 export * from './stress.ts'
 export * from './solvers.ts'
 export * from './document.ts'
+// SAP 式导荷网格导梁（U2F）纯文档转换规划（ADR-0098 §四.1）。
+export * from './u2f-convert.ts'
 export * from './combination-response-spectrum-rule.ts'
 export * from './axis.ts'
 export { documentV8FromCoordinates } from './construct-document-v8.ts'

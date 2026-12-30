@@ -883,11 +883,16 @@ importers:
         specifier: workspace:*
         version: link:../bio-struct-model
 
+  packages/bio-load-transfer-u2f: {}
+
   packages/bio-struct-model:
     dependencies:
       '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
+      '@building-in-one/bio-load-transfer-u2f':
+        specifier: workspace:*
+        version: link:../bio-load-transfer-u2f
       '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis

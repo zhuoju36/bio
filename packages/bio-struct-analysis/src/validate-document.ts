@@ -28,6 +28,7 @@ import {
 import type { AnalysisCase } from './model.ts'
 
 import {
+  SURFACE_LOAD_TRANSFER_METHODS,
   CASE_TYPES,
   COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
@@ -1284,6 +1285,23 @@ function checkSurfaceTransfer(
       `面荷载 transfer.target=${describeValue(target)} 无效；可用值：${SURFACE_LOAD_TARGETS.join(' / ')}。`,
     )
     return
+  }
+  const rawMethod: unknown = rawTransfer['method']
+  if (rawMethod !== undefined) {
+    if (typeof rawMethod !== 'string' || !(SURFACE_LOAD_TRANSFER_METHODS as readonly string[]).includes(rawMethod)) {
+      fail(
+        `面荷载 transfer.method=${describeValue(rawMethod)} 无效；` +
+          `可用值：${SURFACE_LOAD_TRANSFER_METHODS.join(' / ')}。`,
+      )
+      return
+    }
+    if (rawMethod === 'u2f' && target === 'shell') {
+      fail(
+        `面荷载 transfer.method='u2f' 与 target='shell' 冲突：` +
+          "U2F 是节点等效导荷（面压力折算到结构节点），请把 target 设为 'frames' 或改用普通到壳荷载。",
+      )
+      return
+    }
   }
   const rawDistribution: unknown = rawTransfer['distribution']
   if (rawDistribution !== undefined) {
@@ -3448,6 +3466,8 @@ function doubleDirectionLoadOnlySplitMembers<
       const face = memberById.get(memberId)
       if (face === undefined) continue
       const transfer: unknown = load['transfer']
+      // U2F 节点等效导荷直接把面压力折算成承载节点力，不切分周边梁、不走包边导荷预检（ADR-0098）。
+      if (isRecord(transfer) && transfer['method'] === 'u2f') continue
       let targetFrames: boolean
       if (isRecord(transfer)) {
         targetFrames = transfer['target'] === 'frames'
@@ -11320,14 +11340,21 @@ function memberMaterialInfosV8(
 export function validateProjectDocumentV8(
   doc: ProjectDocumentV8,
   registries: DocumentRegistries = { specializations: new StructSpecializationRegistry() },
+  options?: DocumentValidationOptions,
 ): DocumentValidationReport {
-  return validateProjectDocumentV8Core(doc, registries, false)
+  return validateProjectDocumentV8Core(doc, registries, false, options?.deferLoadTransferGeometry === true)
+}
+
+/** `deferLoadTransferGeometry` 只用于编辑期快速校验（ADR-0097）；默认 false 保持完整校验。 */
+export interface DocumentValidationOptions {
+  readonly deferLoadTransferGeometry?: boolean
 }
 
 function validateProjectDocumentV8Core(
   doc: ProjectDocumentV8,
   registries: DocumentRegistries,
   includeContent: boolean,
+  deferLoadTransferGeometry = false,
 ): DocumentValidationReport {
   const issues: DocumentIssue[] = []
   const add: AddIssue = (code, message, severity, subject) => {
@@ -11788,7 +11815,7 @@ function validateProjectDocumentV8Core(
     }
   }
 
-  const loadOnlySplitMemberIds = includeContent
+  const loadOnlySplitMemberIds = includeContent && !deferLoadTransferGeometry
     ? doubleDirectionLoadOnlySplitMembers(
         members,
         patterns,
@@ -12923,6 +12950,7 @@ const MEMBER_KIND_LIST = MEMBER_KINDS_V7.join(' / ')
 export function validateDocumentForOpen(
   document: ProjectDocumentV8,
   registries: DocumentRegistries = { specializations: new StructSpecializationRegistry() },
+  options?: DocumentValidationOptions,
 ): readonly DocumentIssue[] {
   if (!isRecord(document) || document.formatVersion !== FORMAT_VERSION) {
     return [
@@ -12937,5 +12965,10 @@ export function validateDocumentForOpen(
       },
     ]
   }
-  return validateProjectDocumentV8Core(document, registries, true).issues
+  return validateProjectDocumentV8Core(
+    document,
+    registries,
+    true,
+    options?.deferLoadTransferGeometry === true,
+  ).issues
 }

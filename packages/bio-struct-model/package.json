@@ -31,6 +31,7 @@
   ],
   "dependencies": {
     "@building-in-one/bio-core": "workspace:*",
+    "@building-in-one/bio-load-transfer-u2f": "workspace:*",
     "@building-in-one/bio-struct-analysis": "workspace:*"
   },
   "scripts": {

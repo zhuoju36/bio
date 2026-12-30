@@ -3042,10 +3042,21 @@ export type SurfaceLoadDistribution = 'one-way' | 'two-way' | 'auto'
  * 面荷载的导荷设置；省略时保留旧文档默认：
  * `behavior='none'` → 到框架（`auto`），参与刚度的面 → 到壳。
  */
+export const SURFACE_LOAD_TRANSFER_METHODS = ['perimeter', 'u2f'] as const
+export type SurfaceLoadTransferMethod = (typeof SURFACE_LOAD_TRANSFER_METHODS)[number]
+
 export interface SurfaceLoadTransfer {
   readonly target: SurfaceLoadTarget
   /** 仅 `target='frames'` 允许；`auto` 仅用于旧文档兼容。 */
   readonly distribution?: SurfaceLoadDistribution
+  /**
+   * 导荷算法（ADR-0098），可选，缺省等价 `'perimeter'`：
+   *  - `'perimeter'`：ADR-0077 包边共线梁导荷（`target: 'frames'`）；
+   *  - `'u2f'`：SAP 式导荷网格 U2F 节点等效导荷（配 `target: 'frames'`），把面压力
+   *    按三角剖分精确守恒权重 + 孤儿移轴力偶折算为承载节点力，不要求虚面边共线包边梁，
+   *    也不参与包边切分预检与切分细分。
+   */
+  readonly method?: SurfaceLoadTransferMethod
 }
 
 /** 面荷载（楼面 / 墙面）。 */

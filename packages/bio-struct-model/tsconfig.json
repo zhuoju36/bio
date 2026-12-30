@@ -5,7 +5,11 @@
     "outDir": "dist",
     "rootDir": "src"
   },
-  "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts"],
-  "references": [{ "path": "../bio-core" }, { "path": "../bio-struct-analysis" }]
+  "include": [
+    "src/**/*.ts"
+  ],
+  "exclude": [
+    "src/**/*.test.ts"
+  ],
+  "references": [{ "path": "../bio-core" }, { "path": "../bio-struct-analysis" }, { "path": "../bio-load-transfer-u2f" }]
 }

@@ -53,6 +53,9 @@
       "path": "packages/bio-i18n"
     },
     {
+      "path": "packages/bio-load-transfer-u2f"
+    },
+    {
       "path": "packages/bio-command"
     },
     {
