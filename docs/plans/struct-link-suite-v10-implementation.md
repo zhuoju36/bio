@@ -225,10 +225,10 @@ export interface LinkLocalAxes {
 
 ## 4. 分析类型与 `ke/ce` 规则
 
-- `linear-static` / `modal` / `response-spectrum` / 线性 `time-history`：非线性 Link 按 SAP 规则使用
-  `effectiveStiffness`、`effectiveDamping`（`ce`）；派生/结果记录 `linkEffectiveStiffnessUsed` 警告并标记溯源。
+- `linear-static` / `modal` / `response-spectrum` / 线性 `time-history`（`linearity: 'linear'` 或缺省）：非线性 Link 按 SAP2000 规则使用
+  `effectiveStiffness`、`effectiveDamping`（`ce`）；派生/结果记录 `link-effective-stiffness-used` 警告并在 provenance/UI 标注线性口径，不静默切非线性，也不阻断同一模型中的弹性时程工况。
 - `nonlinear-static`：非线性 Link 用非线性本构（Damper 在静力下无速度项，不产生力，需给说明）。
-- `time-history` 且模型含非线性 Link：必须走 `solveNonlinearTransient`（新增时间积分方式）；用户显式指定线性时程时拒绝。
+- 非线性 `time-history`（`linearity: 'nonlinear'`）：走 `solveNonlinearTransient` 并对 `nonlinear: true` 方向启用非线性本构；中震/大震及减隔震验算的硬门禁由设计/规范插件校验 provenance 实施（见修订后的 ADR-0101 D8）。
 - 1-joint 落地 Link：按 §2.3 规则实现（线性可用节点弹簧或虚拟固定节点；非线性需内核支持）。
 
 ## 5. S2K 映射（v10）
