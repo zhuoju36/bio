@@ -36,6 +36,23 @@ test('服务面：首选项保存/重开（同一个 dataDir 新建服务仍能�
   }
 })
 
+test('服务面：组合列表只保留依赖工况都有运行结果的组合', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const analysis = fakeAnalysis()
+    const base = analysis.runValue
+    assert.ok(base)
+    analysis.runValue = {
+      ...base,
+      result: { ...base.result, statuses: { L1: 'not-run' } },
+    }
+    const service = new SteelDesignService({ analysis, dataDir: dir })
+    assert.deepEqual(service.snapshot().combinations, [])
+  } finally {
+    cleanup()
+  }
+})
+
 test('服务面：设计组保存/删除 + 一个构件只属于一个组 + 构件覆盖解析优先级', () => {
   const { dir, cleanup } = tempDir()
   try {

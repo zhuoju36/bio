@@ -49,6 +49,34 @@ function caseRun() {
   }
 }
 
+/**
+ * 与 sampleDocument 同名组合，但 `factors` 用 v8 的“工况名 → 系数”对象。
+ * sampleDocument 仍保留 v6 的 `{ caseId, factor }[]` 形状，无法按工况名判定
+ * 依赖；后处理依赖过滤的用例显式使用这份 v8 形状文档。
+ */
+function combinationDocument() {
+  const base = sampleDocument()
+  return {
+    ...base,
+    loadCombinations: [
+      {
+        id: 60,
+        name: '基本组合',
+        kind: 'envelope',
+        category: 'fundamental',
+        factors: { 恒载: 1.2, 风载: 1.4 },
+      },
+      {
+        id: 61,
+        name: '标准组合',
+        kind: 'linear-add',
+        category: 'characteristic',
+        factors: { 恒载: 1, 风载: 1 },
+      },
+    ],
+  }
+}
+
 function createStore({ document = sampleDocument(), run, stale = false } = {}) {
   return { state: { document, run, stale } }
 }
@@ -519,18 +547,16 @@ function statusRun() {
   }
 }
 
-test('caseEntries：只列 statuses[name] === "finished" 的工况；组合按"有没有结果"列', () => {
-  const entries = caseEntries(statusRun(), sampleDocument())
-  assert.deepEqual(entries, [
-    { value: '恒载', label: '恒载 · 工况' },
-    { value: '基本组合', label: '基本组合 · 组合' },
-  ])
+test('caseEntries：只列 finished 工况；依赖工况未完成的组合不列', () => {
+  const entries = caseEntries(statusRun(), combinationDocument())
+  // 恒载完成、风载无法启动；基本组合引用风载，不能算可用组合。
+  assert.deepEqual(entries, [{ value: '恒载', label: '恒载 · 工况' }])
 })
 
 test('caseEntries：没有状态表（旧宿主）时退回不过滤，不把整个下拉清空', () => {
   const run = statusRun()
   delete run.result.statuses
-  const entries = caseEntries(run, sampleDocument())
+  const entries = caseEntries(run, combinationDocument())
   // 文档顺序优先：恒载 → 风载；组合不在 loadCases 里，排在最后。
   assert.deepEqual(
     entries.map((entry) => entry.value),
@@ -538,7 +564,7 @@ test('caseEntries：没有状态表（旧宿主）时退回不过滤，不把整
   )
 })
 
-test('caseEntries：combinationsDeferred=true 时文档组合全部可见并按组合标注', () => {
+test('caseEntries：combinationsDeferred=true 且依赖工况都完成时，文档组合可见并按组合标注', () => {
   const run = caseRun()
   const deferred = {
     ...run,
@@ -550,7 +576,7 @@ test('caseEntries：combinationsDeferred=true 时文档组合全部可见并按�
       problems: {},
     },
   }
-  const entries = caseEntries(deferred, sampleDocument())
+  const entries = caseEntries(deferred, combinationDocument())
   assert.deepEqual(
     entries.map((entry) => entry.value),
     ['恒载', '风载', '基本组合', '标准组合'],
@@ -573,8 +599,27 @@ test('caseEntries：combinationsDeferred=true 时文档组合全部可见并按�
     },
   }
   assert.equal(
-    caseEntries(loaded, sampleDocument())[2].label,
+    caseEntries(loaded, combinationDocument())[2].label,
     `基本组合 · ${translate('zh-CN', 'workbench.case.kind.combination')}`,
+  )
+})
+
+test('caseEntries：按需模式下，依赖工况未运行的组合不出现', () => {
+  const run = caseRun()
+  const deferred = {
+    ...run,
+    combinationsDeferred: true,
+    result: {
+      ...run.result,
+      combinations: {},
+      statuses: { 恒载: 'finished', 风载: 'not-run' },
+      problems: {},
+    },
+  }
+  assert.deepEqual(
+    caseEntries(deferred, combinationDocument()).map((entry) => entry.value),
+    ['恒载'],
+    '基本组合 / 标准组合都引用未运行的风载，不进结果选择器',
   )
 })
 
@@ -658,7 +703,7 @@ test('结果选择器命令的 tooltip 说明"未完成 / 未运行的工况不�
   const { api } = createApi()
   const controller = createCaseCommands({
     api,
-    store: createStore({ run: statusRun() }),
+    store: createStore({ run: statusRun(), document: combinationDocument() }),
     targetWindow: createWindow(),
   })
   const title = controller.commands[0].title()
@@ -667,7 +712,7 @@ test('结果选择器命令的 tooltip 说明"未完成 / 未运行的工况不�
   assert.match(title, /工况树/)
   assert.deepEqual(
     controller.options().map((entry) => entry.value),
-    ['恒载', '基本组合'],
+    ['恒载'],
   )
 })
 

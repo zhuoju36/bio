@@ -46,6 +46,21 @@ test('service：snapshot 返回构件清单 + 默认首选项 + 无结果', () =
   }
 })
 
+test('service：组合列表只保留依赖工况都有运行结果的组合', () => {
+  const run = testRun()
+  const { service, cleanup } = serviceWith({
+    run: {
+      ...run,
+      result: { ...run.result, statuses: { L1: 'not-run' } },
+    },
+  })
+  try {
+    assert.deepEqual(service.snapshot().combinations, [])
+  } finally {
+    cleanup()
+  }
+})
+
 test('service：更新首选项写盘 + 校验失败 400 语义', () => {
   const { service, cleanup } = serviceWith()
   try {

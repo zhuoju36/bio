@@ -224,7 +224,7 @@ export default {
           const state = await steelApi.state()
           const combinations = Array.isArray(state.combinations) ? state.combinations : []
           if (combinations.length === 0) {
-            api.notify?.('当前文档没有荷载组合，无法选择验算组合。', 'info')
+            api.notify?.('当前没有可用的荷载组合：请先在文档中定义组合，并确保组合引用的工况都已完成求解。', 'info')
             return
           }
           const selected = await openRunCombinationsDialog(api, { combinations })

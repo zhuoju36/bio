@@ -36,6 +36,18 @@ test('服务状态：默认首选项、构件清单、分析就绪、无结果',
   assert.equal(state.issues.length, 0)
 })
 
+test('服务状态：组合列表只保留依赖工况都有运行结果的组合', () => {
+  const analysis = fakeAnalysis()
+  const base = analysis.runValue
+  assert.ok(base)
+  analysis.runValue = {
+    ...base,
+    result: { ...base.result, statuses: { L1: 'not-run' } },
+  }
+  const service = new AluminumDesignService({ analysis, dataDir: DATA })
+  assert.deepEqual(service.snapshot().combinations, [])
+})
+
 test('运行验算只读结果；结果缓存绑定 inputHash + 设计参数指纹，参数一变即过期', () => {
   const service = serviceOf()
   const result = service.run()

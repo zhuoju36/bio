@@ -312,7 +312,10 @@ export interface AluminumStateSnapshot {
   readonly groups: readonly DesignGroup[]
   readonly memberOverrides: MemberOverrides
   readonly members: readonly AluminumMemberSummary[]
-  /** 当前文档的组合名（按文档顺序），给「选择组合验算」对话框用。 */
+  /**
+   * 当前**可用**的组合名（按文档顺序）：引用的工况都已有运行结果，才出现在
+   * 「选择组合验算」对话框里；依赖工况未运行的组合不列。
+   */
   readonly combinations: readonly string[]
   readonly analysisReady: boolean
   readonly result: AluminumDesignResult | null

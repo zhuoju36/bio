@@ -19,7 +19,8 @@
  * `恒载 · 工况`、`基本组合 · 组合`；文档缺失或名字对不上时只显示名字。
  *
  * **只有 `statuses[name] === 'finished'` 的工况才进列表**：未运行 / 无法启动 /
- * 未完成的工况没有可看的结果。组合没有状态表条目——只有结果表里存在才列。
+ * 未完成的工况没有可看的结果。组合没有状态表条目——有结果才列；按需模式下
+ * 尚未合成但引用的每条工况都已有运行结果的组合也列，依赖未运行工况的不列。
  * 没有状态表时（旧宿主 / 手工夹具）不按状态过滤，避免把整个下拉清空。
  *
  * ## 过期 / 未求解
@@ -111,10 +112,21 @@ export function caseEntries(run, document) {
   const documentCombinations = caseNamesOf(document?.loadCombinations)
   const deferred = run?.combinationsDeferred === true
   const documentCaseTypes = new Map()
+  const combinationFactors = new Map()
   for (const loadCase of Array.isArray(document?.loadCases) ? document.loadCases : []) {
     if (isRecord(loadCase) && typeof loadCase.name === 'string' && loadCase.name !== '') {
       documentCaseTypes.set(loadCase.name, typeof loadCase.type === 'string' ? loadCase.type : undefined)
     }
+  }
+  for (const combination of Array.isArray(document?.loadCombinations)
+    ? document.loadCombinations
+    : []) {
+    if (!isRecord(combination) || typeof combination.name !== 'string' || combination.name === '') {
+      continue
+    }
+    const factors = combination.factors
+    if (!isRecord(factors)) continue
+    combinationFactors.set(combination.name, Object.keys(factors))
   }
   // 施工阶段投影的阶段名：它们不是文档荷载工况（不能给「工况」后缀），而是
   // 每个阶段末累计结果；结果选择器上必须可辨认。
@@ -130,6 +142,21 @@ export function caseEntries(run, document) {
   const combinations = review?.combinations
   const combinationRecord = isRecord(combinations) ? combinations : {}
   const problems = isRecord(review?.problems) ? review.problems : {}
+  const caseHasResult = (name) => {
+    if (statuses !== undefined) return statuses[name] === 'finished' && Object.hasOwn(casesRecord, name)
+    return Object.hasOwn(casesRecord, name)
+  }
+  /**
+   * 组合是否可用：引用的每条工况都必须已有运行结果。
+   *
+   * 文档定义缺失 / factors 不是对象时无法判定依赖，保持旧行为列出（兼容旧宿主
+   * 与手工夹具）；定义存在但没有任何分项时不是可用组合，也不列。
+   */
+  const combinationAvailable = (name) => {
+    const dependencies = combinationFactors.get(name)
+    if (dependencies === undefined) return true
+    return dependencies.length > 0 && dependencies.every(caseHasResult)
+  }
   // 被拒绝 / 未生成的组合（如非 linear-add 引用 RSA）不在 combinations 结果
   // 里，但有 problems 说明；它们也必须在下拉里有可见入口，不能静默消失。
   const rejectedCombinationNames = []
@@ -140,14 +167,17 @@ export function caseEntries(run, document) {
       rejectedCombinationNames.push(name)
     }
   }
-  const resultNames = [
-    ...Object.keys(casesRecord),
+  const combinationNames = [
     // 用已校验为普通对象的 `combinationRecord`：旧结果把 combinations 误存成
     // 数组时，`Object.keys` 会把 "0"/"1" 数组下标当工况名混进选择器。
     ...Object.keys(combinationRecord),
     ...rejectedCombinationNames,
-    // 只解工况的按需模式：所有文档组合都应有可见入口，用户选中时再取结果。
+    // 只解工况的按需模式：文档组合只有依赖工况全部完成时才给可见入口。
     ...(deferred ? [...documentCombinations] : []),
+  ].filter(combinationAvailable)
+  const resultNames = [
+    ...Object.keys(casesRecord),
+    ...combinationNames,
   ].filter((name) => typeof name === 'string' && name !== '')
 
   const orderedNames = []

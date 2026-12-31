@@ -55,6 +55,17 @@ test('服务：快照 → 运行验算 → 结果缓存 → 参数修改使结�
   assert.equal(existsSync(join(dir, 'timber-design', 'test-timber-doc.json')), true)
 })
 
+test('服务：组合列表只保留依赖工况都有运行结果的组合', () => {
+  const { service, analysis } = makeService()
+  const base = analysis.runValue
+  assert.ok(base)
+  analysis.runValue = {
+    ...base,
+    result: { ...base.result, statuses: { D: 'not-run' } },
+  }
+  assert.deepEqual(service.snapshot().combinations, [])
+})
+
 test('服务：参数校验、groups、overrides、三层继承', () => {
   const { service } = makeService()
   assert.throws(() => service.updatePreferences({ gradeGroup: 'C' as 'A' }), /首选项校验失败/)

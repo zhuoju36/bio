@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
+import { availableCombinationNames, canonicalizeIr } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
 import { memberSummaries, runConcreteDesign, ConcreteDesignError } from './design.ts'
@@ -199,7 +199,7 @@ export class ConcreteDesignService {
       groups: state.groups,
       memberOverrides: state.memberOverrides,
       members: memberSummaries(document, state),
-      combinations: (document.loadCombinations ?? []).map((combination) => combination.name),
+      combinations: availableCombinationNames(document.loadCombinations, analysis?.result),
       analysisReady: analysis !== undefined,
       result,
       resultStale: cached !== undefined && result === null,
