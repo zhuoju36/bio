@@ -16,6 +16,7 @@ import {
   decodeU32Base64,
   encodeF64Base64,
   encodeU32Base64,
+  parseFemrsV2BatchOpen,
 } from './sidecar-v2-protocol.ts'
 import { FemrsSidecarV2Client } from './sidecar-v2-client.ts'
 
@@ -457,6 +458,50 @@ test('协议 v2：f64 / u32 base64 编解码保留特殊值与位模式', () => 
   const ints = new Uint32Array([0, 1, 0xffffffff, 4_000_000_000])
   assert.deepEqual(Array.from(decodeU32Base64(encodeU32Base64(ints))), Array.from(ints))
   assert.equal(FEMRS_SIDECAR_V2_PROTOCOL_VERSION, 2)
+})
+
+test('协议 v2：solve.batch 应答解析保留 caseId、顺序与列清单', () => {
+  const parsed = parseFemrsV2BatchOpen({
+    type: 'results.open',
+    kernelVersion: '0.4.1',
+    timingMs: 5.5,
+    results: [
+      {
+        type: 'result.open',
+        caseId: '恒载',
+        resultId: 'r-1',
+        analysis: 'linear',
+        columns: [{ name: 'displacements', dtype: 'f64', length: 2 }],
+        meta: { nDofs: 2, nSystemDofs: 2 },
+      },
+      {
+        type: 'result.open',
+        caseId: '风载',
+        resultId: 'r-2',
+        analysis: 'linear',
+        columns: [],
+        meta: {},
+      },
+    ],
+  })
+  assert.deepEqual(parsed.results.map((entry) => entry.caseId), ['恒载', '风载'])
+  assert.deepEqual(parsed.results.map((entry) => entry.resultId), ['r-1', 'r-2'])
+  assert.equal(parsed.results[0]?.columns[0]?.name, 'displacements')
+  assert.equal(parsed.timingMs, 5.5)
+  assert.equal(parsed.kernelVersion, '0.4.1')
+
+  assert.throws(
+    () =>
+      parseFemrsV2BatchOpen({
+        type: 'results.open',
+        results: [{ type: 'result.open', resultId: 'r-1', columns: [], meta: {} }],
+      }),
+    /caseId/,
+  )
+  assert.throws(
+    () => parseFemrsV2BatchOpen({ type: 'result.open', results: [] }),
+    /results\.open/,
+  )
 })
 
 test('协议 v2：握手版本不匹配显式失败且不保留子进程', async () => {

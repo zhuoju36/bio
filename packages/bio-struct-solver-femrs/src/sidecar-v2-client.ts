@@ -26,10 +26,12 @@ import {
   decodeFemrsV2ColumnData,
   parseFemrsV2Data,
   parseFemrsV2Error,
+  parseFemrsV2BatchOpen,
   parseFemrsV2Ready,
   parseFemrsV2ResultOpen,
 } from './sidecar-v2-protocol.ts'
 import type {
+  FemrsV2BatchOpen,
   FemrsV2Column,
   FemrsV2Ready,
   FemrsV2ResultOpen,
@@ -627,6 +629,49 @@ export class FemrsSidecarV2Client {
       expectedSession,
     )
     return parseFemrsV2ResultOpen(frame)
+  }
+
+  /**
+   * 线性静力批量：一个基模型 + 逐工况荷载 op，返回每工况的 `result.open`。
+   *
+   * 服务端先 `clearLoads` 再重放该工况的 ops；`ops` 只含荷载操作，结构在
+   * `modelId` 上。调用方负责在读取完各工况结果后释放每一个 `resultId` 以及
+   * 基模型（`model.release`）。
+   */
+  async solveBatch(
+    request: {
+      readonly modelId: string
+      readonly analysis: string
+      readonly options: Readonly<Record<string, unknown>>
+      readonly cases: readonly {
+        readonly caseId: string
+        readonly gravity?: number
+        readonly gravityElements?: readonly number[]
+        readonly ops: readonly FemrsV2WireOp[]
+      }[]
+    },
+    expectedSession?: FemrsV2Ready | null,
+  ): Promise<FemrsV2BatchOpen> {
+    const cases = request.cases.map((batchCase) => ({
+      caseId: batchCase.caseId,
+      ops: batchCase.ops,
+      ...(batchCase.gravity === undefined ? {} : { gravity: batchCase.gravity }),
+      ...(batchCase.gravityElements === undefined
+        ? {}
+        : { gravityElements: [...batchCase.gravityElements] }),
+    }))
+    const frame = await this.#request(
+      {
+        type: 'solve.batch',
+        modelId: request.modelId,
+        analysis: request.analysis,
+        options: request.options,
+        cases,
+      },
+      this.#requestTimeoutMs,
+      expectedSession,
+    )
+    return parseFemrsV2BatchOpen(frame)
   }
 
   /** 派生查询（`query`），返回同形的 `result.open`。 */

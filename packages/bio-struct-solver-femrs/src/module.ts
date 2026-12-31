@@ -1459,6 +1459,13 @@ export interface FemrsModel {
    */
   setShellMembraneLoad(id: number, q1: number, q2: number): void
   /**
+   * 设置壳 / 板单元的法向均布压力（N/m²，正沿单元局部 `+n`）。
+   *
+   * `addShell4` / `addShell3` / `addPlate*` 的 `pressure` 参数与这里是同一内核
+   * 状态；本入口用于在单元建好之后（例如批量工况重放荷载时）覆盖该压力。
+   */
+  setElementPressure(id: number, pressure: number): void
+  /**
    * 添加**线性 Link 单元**（两节点、**全局坐标** 6 个对角刚度）。
    *
    * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `add_link` 与

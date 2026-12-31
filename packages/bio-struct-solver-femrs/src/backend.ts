@@ -65,6 +65,8 @@ export interface FemrsCapabilities {
 export interface FemrsCapabilityLimits {
   readonly ndfMax?: number
   readonly maxOpsPerChunk?: number
+  /** `solve.batch` 单个工况允许的最大 op 数；缺省 = 未声明，调用方自行回退。 */
+  readonly maxBatchOpsPerCase?: number
   readonly maxResultValuesPerRead?: number
 }
 
@@ -195,6 +197,49 @@ export interface FemrsSolveRequest {
   readonly call: FemrsSolveCall
 }
 
+/**
+ * 线性静力批量中的一个工况。
+ *
+ * `loadProgram` 只应包含施加本工况荷载的 op（`addLoad` / `setFrameLoad` /
+ * `setElementPressure` / 温度 / 初应变等）；结构仍在 `FemrsLinearBatchRequest.program`
+ * 里。原生 sidecar 会先 `clearLoads` 再重放这些 op，所以每个工况都从干净荷载状态
+ * 开始，不依赖上一个工况残留了什么。
+ */
+export interface FemrsLinearBatchCase {
+  readonly caseId: string
+  readonly loadProgram: FemrsModelProgram
+  /** 本工况重力加速度（m/s²）；缺省 0。 */
+  readonly gravity?: number
+  /**
+   * 本工况参与自重 / 集中质量的单元范围（`LoadCase.gravityElements`）。
+   * 缺省 = 全部单元；空数组 = 全部不参与。
+   */
+  readonly gravityElements?: readonly number[]
+}
+
+/** 一次线性静力批量：一个结构基模型 + 多个工况荷载。 */
+export interface FemrsLinearBatchRequest {
+  readonly program: FemrsModelProgram
+  readonly cases: readonly FemrsLinearBatchCase[]
+}
+
+/**
+ * 批量中的一个已完成线性结果。
+ *
+ * 只承诺线性静力：`solveLinearBatch` 是线性专用优化入口；非线性 / 模态 / 时程
+ * 仍走各自的 `solve`。批量结果不保留查询句柄（`query` 需要按 `resultId` 绑定
+ * 模型荷载状态），需要实体应力 / 悬链线查询的模型不应进入批量路径。
+ */
+export interface FemrsLinearBatchOutcomeCase {
+  readonly caseId: string
+  readonly result: Extract<FemrsSolveOutcome, { readonly analysis: 'linear' }>
+}
+
+/** 线性静力批量结果，按请求里的 case 顺序返回。 */
+export interface FemrsLinearBatchOutcome {
+  readonly cases: readonly FemrsLinearBatchOutcomeCase[]
+}
+
 /** 求解后的派生查询（当前内核有 solidStresses / tensionMembraneResults / catenaryResults）。 */
 export type FemrsQueryKind =
   | 'solid-stresses'
@@ -259,6 +304,13 @@ export interface FemrsBackend {
   createStagedModel?(ndf: number): FemrsBackendStagedModel | undefined
   /** 执行「模型程序 + 求解调用」。 */
   solve(request: FemrsSolveRequest): Promise<FemrsSolveOutcome>
+  /**
+   * 一次分解、多列 RHS 回代的线性静力批量（可选）。
+   *
+   * 仅当握手声明 `linear.batch-rhs` 时才应实现；不支持时缺省本方法，调用方
+   * 回退逐工况 `solve`，不会把批量失败伪装成数值结果。
+   */
+  solveLinearBatch?(request: FemrsLinearBatchRequest): Promise<FemrsLinearBatchOutcome>
   /** 求解后的派生查询。 */
   query?(request: FemrsQueryRequest): Promise<FemrsQueryOutcome>
   /** 释放原生子进程 / 模型 / 结果句柄。 */
@@ -309,6 +361,7 @@ export const FEMRS_MODEL_OPS = [
   'addShell3',
   'addShell3Corotational',
   'addShell4',
+  'setElementPressure',
   'addHex8',
   'addHex8TL',
   'addHex8J2',

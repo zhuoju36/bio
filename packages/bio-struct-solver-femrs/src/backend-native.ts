@@ -25,6 +25,8 @@ import type {
   FemrsOp,
   FemrsQueryOutcome,
   FemrsQueryRequest,
+  FemrsLinearBatchOutcome,
+  FemrsLinearBatchRequest,
   FemrsSolveOutcome,
   FemrsSolveRequest,
 } from './backend.ts'
@@ -49,6 +51,7 @@ import {
   FemrsSidecarV2RemoteError,
 } from './sidecar-v2-protocol.ts'
 import type {
+  FemrsV2BatchOpen,
   FemrsV2Column,
   FemrsV2Ready,
   FemrsV2ResultOpen,
@@ -128,6 +131,7 @@ const FEMRS_MODEL_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
     'prestrainX', 'prestrainY', 'prestrainXY',
   ],
   addShell4Corotational: ['id', 'nodes', 'e', 'nu', 'thickness', 'density', 'pressure'],
+  setElementPressure: ['id', 'pressure'],
   setShellMembraneLoad: ['id', 'q1', 'q2'],
   addLink: ['id', 'n1', 'n2', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6'],
   addLinkEx: ['id', 'n1', 'n2', 'params'],
@@ -681,6 +685,136 @@ export class FemrsNativeBackend implements FemrsBackend {
         }
       }
       throw normalizeNativeError(error)
+    }
+  }
+
+  /**
+   * 线性静力批量：一个基模型 + 逐工况荷载 op，一次分解、多列 RHS 回代。
+   *
+   * 服务端 `solve.batch` 会先对每个 case 清荷载再重放 op；这里负责模型构建、
+   * 能力检查、按 `caseId` 核对结果，并在成功或失败后释放全部结果 / 模型句柄。
+   * 批量结果**不**保留为派生查询的 `#pending`：查询需要按结果句柄绑定模型荷载
+   * 状态，批量里只有最后一个工况可查询；Bio 只在无实体 / 无悬链线的线性模型上
+   * 使用本入口，因此不会走到这些查询。
+   */
+  async solveLinearBatch(
+    request: FemrsLinearBatchRequest,
+  ): Promise<FemrsLinearBatchOutcome> {
+    const info = await this.ensureReady()
+    const client = this.#client
+    if (client === undefined) {
+      throw new FemrsBackendError('sidecar-start-failed', '原生 femrs 后端尚未就绪。')
+    }
+    if (request.program.kind !== 'model') {
+      throw new FemrsBackendError(
+        'unsupported_feature',
+        'solveLinearBatch 只支持普通 model 程序；阶段化 / 续算模型不能批量线性静力。',
+      )
+    }
+    if (!(info.capabilities?.features ?? []).includes('linear.batch-rhs')) {
+      throw new FemrsBackendError(
+        'unsupported_feature',
+        '原生 femrs sidecar 未声明 linear.batch-rhs 能力：不能使用多列 RHS 批量入口。' +
+          '请升级 sidecar，或回退逐工况求解。',
+      )
+    }
+    if (request.cases.length === 0) return { cases: [] }
+
+    const baseWireOps = request.program.ops.map((op) => wireOp(op, request.program.kind))
+    const caseWireOps = request.cases.map((batchCase) => {
+      if (batchCase.loadProgram.kind !== 'model') {
+        throw new FemrsBackendError(
+          'unsupported_feature',
+          `批量工况 ${JSON.stringify(batchCase.caseId)} 的荷载程序不是普通 model 程序。`,
+        )
+      }
+      return batchCase.loadProgram.ops.map((op) =>
+        wireOp(op, batchCase.loadProgram.kind),
+      )
+    })
+
+    await this.#releasePending()
+    let modelId: string | undefined
+    let opened: FemrsV2BatchOpen | undefined
+    let solveSession: FemrsV2Ready | null = null
+    try {
+      modelId = await client.beginModel(request.program.ndf, {})
+      solveSession = client.lastHandshake
+      this.#syncInfoWithSession()
+      const maxOpsPerChunk = client.maxOpsPerChunk
+      const liveFeatures = this.#info?.capabilities?.features ?? []
+      if (!liveFeatures.includes('linear.batch-rhs')) {
+        throw new FemrsBackendError(
+          'unsupported_feature',
+          'femrs sidecar 会话重启后未声明 linear.batch-rhs 能力：批量入口已不可用。',
+        )
+      }
+      let opIndex = 0
+      for (let offset = 0; offset < baseWireOps.length; offset += maxOpsPerChunk) {
+        const chunk = baseWireOps.slice(offset, offset + maxOpsPerChunk)
+        await client.extendModel(modelId, opIndex, chunk, solveSession)
+        opIndex += 1
+      }
+      await client.commitModel(modelId, solveSession)
+      opened = await client.solveBatch(
+        {
+          modelId,
+          analysis: 'linear',
+          options: { solver: 'direct' },
+          cases: request.cases.map((batchCase, index) => ({
+            caseId: batchCase.caseId,
+            ops: caseWireOps[index]!,
+            ...(batchCase.gravity === undefined ? {} : { gravity: batchCase.gravity }),
+            ...(batchCase.gravityElements === undefined
+              ? {}
+              : { gravityElements: batchCase.gravityElements }),
+          })),
+        },
+        solveSession,
+      )
+      if (opened.results.length !== request.cases.length) {
+        throw new FemrsBackendError(
+          'sidecar-protocol-invalid',
+          `solve.batch 返回 ${opened.results.length} 个结果，但请求了 ${request.cases.length} 个工况。`,
+        )
+      }
+      const cases: FemrsLinearBatchOutcome['cases'][number][] = []
+      for (const [index, resultOpen] of opened.results.entries()) {
+        const expectedCase = request.cases[index]!
+        if (resultOpen.caseId !== expectedCase.caseId) {
+          throw new FemrsBackendError(
+            'sidecar-protocol-invalid',
+            `solve.batch 第 ${index} 个结果的 caseId=${JSON.stringify(resultOpen.caseId)}，` +
+              `与请求 ${JSON.stringify(expectedCase.caseId)} 不符（结果尚未使用）。`,
+          )
+        }
+        const result = await reconstructResult(
+          'linear',
+          resultOpen,
+          client,
+          solveSession,
+        )
+        cases.push({
+          caseId: resultOpen.caseId,
+          // `reconstructResult` 的 analysis 参数固定为 'linear'，返回类型联合无法自动收窄。
+          result: { analysis: 'linear', result: result as FemrsStaticResult },
+        })
+      }
+      return { cases }
+    } catch (error) {
+      throw normalizeNativeError(error)
+    } finally {
+      if (solveSession !== null && client.lastHandshake === solveSession) {
+        if (opened !== undefined) {
+          for (const resultOpen of opened.results) {
+            if (client.lastHandshake !== solveSession) break
+            await client.releaseResult(resultOpen.resultId, solveSession).catch(() => {})
+          }
+        }
+        if (modelId !== undefined && client.lastHandshake === solveSession) {
+          await client.releaseModel(modelId, solveSession).catch(() => {})
+        }
+      }
     }
   }
 

@@ -4868,6 +4868,94 @@ function twoCaseModel(): AnalysisModel {
   }
 }
 
+test('线性批量：solve() 用一次 solveLinearBatch 取回多工况并保留组合', async () => {
+  const base = twoCaseModel()
+  const batchRequests: {
+    readonly baseOps: readonly FemrsOp[]
+    readonly caseIds: readonly string[]
+    readonly caseLoadOps: readonly (readonly FemrsOp[])[]
+    readonly gravity: readonly (number | undefined)[]
+  }[] = []
+  const backend: FemrsBackend = {
+    kind: 'native',
+    async ensureReady(): Promise<FemrsBackendInfo> {
+      return {
+        kind: 'native',
+        kernelVersion: '0.4.1',
+        capabilities: {
+          analysis: ['linear'],
+          elements: ['frame3d'],
+          features: [
+            'linear.batch-rhs',
+            'result.element-forces',
+            'result.mass',
+            'result.auto-constrained',
+            'result.auto-local-axes',
+          ],
+        },
+      }
+    },
+    createModel: (ndf) => createModelRecorder(ndf),
+    async solve() {
+      throw new Error('满足批量条件时不应回退逐工况 solve')
+    },
+    async solveLinearBatch(request) {
+      batchRequests.push({
+        baseOps: request.program.ops,
+        caseIds: request.cases.map((batchCase) => batchCase.caseId),
+        caseLoadOps: request.cases.map((batchCase) => batchCase.loadProgram.ops),
+        gravity: request.cases.map((batchCase) => batchCase.gravity),
+      })
+      return {
+        cases: request.cases.map((batchCase, index) => {
+          const dofs = base.nodes.length * base.dofs
+          const displacements = new Float64Array(dofs)
+          // 每个工况给一个不同的标记，确保按 caseId 回填时不会串结果。
+          displacements[0] = index + 1
+          return {
+            caseId: batchCase.caseId,
+            result: {
+              analysis: 'linear' as const,
+              result: {
+                displacements,
+                reactions: new Float64Array(dofs),
+                mass: new Float64Array(dofs),
+                nDofs: dofs,
+                nSystemDofs: dofs,
+              },
+            },
+          }
+        }),
+      }
+    },
+  }
+  const solver = new FemrsSolver({ backends: [backend], backendPolicy: 'native' })
+  const result = await solver.solve(base)
+
+  assert.equal(batchRequests.length, 1, '整次 solve 只应发起一次批量请求')
+  const request = batchRequests[0]!
+  assert.deepEqual(request.caseIds, ['恒载', '风载'])
+  assert.ok(
+    request.baseOps.some((op) => op.op === 'addFrame3D') &&
+      request.baseOps.some((op) => op.op === 'fixNode'),
+    '基模型应包含结构与约束',
+  )
+  assert.ok(
+    !request.baseOps.some((op) => op.op === 'addLoad'),
+    '基模型不能带工况荷载，否则各 case 会从上一工况的荷载开始',
+  )
+  for (const loadOps of request.caseLoadOps) {
+    assert.ok(loadOps.some((op) => op.op === 'addLoad'), '每个 case 的荷载程序应带自己的节点力')
+  }
+  assert.deepEqual(request.gravity, [0, 0])
+
+  assert.equal(result.cases['恒载']?.kind, 'static')
+  assert.equal(result.cases['风载']?.kind, 'static')
+  assert.equal(result.cases['恒载']?.result.displacements?.[0], 1)
+  assert.equal(result.cases['风载']?.result.displacements?.[0], 2)
+  assert.ok(result.combinations['基本组合'] !== undefined, '编排层仍应基于批量结果合成组合')
+})
+
 test('端力：内核的三个数组原样搬进结果，并逐单元标好口径/类型', async () => {
   const values = [0, 0, 1000, 0, -6000, 0, 0, 0, -1000, 0, 0, 0]
   const { module } = makeFakeModule({ endForces: () => singleElementEndForces(values) })

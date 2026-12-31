@@ -139,6 +139,7 @@ import type {
   FemrsNonlinearResult,
   FemrsPDeltaResult,
   FemrsStagedModel,
+  FemrsStaticResult,
   FemrsTransientResult,
 } from './module.ts'
 import {
@@ -151,6 +152,7 @@ import type {
   FemrsBackendModel,
   FemrsBackendPolicy,
   FemrsBackendSelection,
+  FemrsLinearBatchCase,
   FemrsModelProgram,
   FemrsQueryKind,
 } from './backend.ts'
@@ -1267,6 +1269,13 @@ export class FemrsSolver implements StructSolverService {
   #lastInputHash: string | undefined
   /** 仅在一次 `solve()` 顶层调用期间存在；直接 `solveCase` 不复用缓存。 */
   #modalReuse: ModalReuseScope | undefined
+  /**
+   * 本次顶层 `solve()` 预计算的线性静力批量结果（按工况名）。
+   *
+   * 只在 `#withPinnedSelection` 的一次调用内有效；`#solveCaseStatic` 命中它时
+   * 跳过逐工况建模 / 求解。失败 / 不满足条件时为 undefined，自动回到原路径。
+   */
+  #linearBatchResults: ReadonlyMap<string, CaseResult> | undefined
   /** 顶层 `solve()` 的运行令牌：模态缓存作用域与后端选择都是实例级状态。 */
   #solveInProgress = false
   /** 顶层 `solve()` 调编排层回调 `this.solveCase` / `this.solveChain` 时的同步重入令牌。 */
@@ -1421,6 +1430,7 @@ export class FemrsSolver implements StructSolverService {
       return await this.#withPinnedSelection(selection, async () => {
         // 模态缓存只在本次顶层求解内有效：不跨 `solve()` 调用、不跨模型 / 哈希。
         const previousModalReuse = this.#modalReuse
+        const previousLinearBatchResults = this.#linearBatchResults
         this.#modalReuse = {
           inputHash,
           entries: new Map(),
@@ -1440,6 +1450,15 @@ export class FemrsSolver implements StructSolverService {
             this.#reentrantChildPermit = false
           }
         }
+        // 线性静力批量是本次 `solve()` 的优化路径：一旦可用，后面的
+        // `runAnalysis → solveCase` 会直接取走每工况结果，仍由编排层负责依赖图、
+        // 组合与状态表。失败 / 不满足条件时返回 undefined，调用方无感回退逐工况；
+        // 批量本身不改变任何数值口径。
+        this.#linearBatchResults = await this.#prepareLinearBatch(
+          selection.backend,
+          model,
+          requestedCaseNames,
+        )
         const internalDriver: Parameters<typeof runAnalysis>[0] = {
           solverId: this.solverId,
           get solverVersion() {
@@ -1470,6 +1489,7 @@ export class FemrsSolver implements StructSolverService {
           }
         } finally {
           this.#modalReuse = previousModalReuse
+          this.#linearBatchResults = previousLinearBatchResults
         }
       })
     })
@@ -1736,6 +1756,10 @@ export class FemrsSolver implements StructSolverService {
     if (loadCase === undefined) {
       throw new Error('线性静力求解缺少工况：求解视图必须恰好含一条工况。')
     }
+    // 本次顶层 `solve()` 已用多列 RHS 一次算完的工况：直接取结果。校验 / 依赖图 /
+    // 组合仍由 `runAnalysis` 与每工况 `#preflight` 把关；预检失败时这里根本走不到。
+    const cached = this.#linearBatchResults?.get(loadCase.name)
+    if (cached !== undefined) return cached
     return this.#solveCase(backend, view, loadCase)
   }
 
@@ -4710,7 +4734,32 @@ export class FemrsSolver implements StructSolverService {
     if (outcome.analysis !== 'linear') {
       throw new Error('femrs 线性静力求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。')
     }
-    const result = outcome.result
+    return this.#linearCaseResult(
+      backend,
+      femrsModel,
+      model,
+      loadCase,
+      gravityFilter,
+      outcome.result,
+    )
+  }
+
+  /**
+   * 把一个线性静力结果转成 Bio 的 `CaseResult`。
+   *
+   * 单工况 `#solveCase` 与批量 `#prepareLinearBatch` 共用这份收尾，确保两条
+   * 路径的端力口径、缺省字段（`mass` / 端位移 / 弹簧力）、自动约束 / 局部基
+   * 与派生查询完全一致。批量路径传入的 `femrsModel` 是基模型（无本工况荷载），
+   * 但只有无实体 / 无悬链线模型才进入批量，因此这里不会真正发起查询。
+   */
+  async #linearCaseResult(
+    backend: FemrsBackend,
+    femrsModel: FemrsBackendModel,
+    model: AnalysisModel,
+    loadCase: AnalysisCase,
+    gravityFilter: ReadonlySet<number> | undefined,
+    result: FemrsStaticResult,
+  ): Promise<CaseResult> {
 
     // 端力是**可选**的：端力导出晚于本适配层，旧产物（以及单元测试里的替身模块）
     // 没有这三个字段。缺了就当作"该求解器不提供端力"，而不是补一组 0——
@@ -4773,6 +4822,234 @@ export class FemrsSolver implements StructSolverService {
         : { solidStressesSkipped: solidStressResult.skipped }),
       ...catenaryFields,
     }
+  }
+
+  /**
+   * 为本次顶层 `solve()` 预计算线性静力批量；不满足条件或任何一步失败时返回
+   * `undefined`，由调用方自动回退逐工况。这是**优化路径**，不改变数值口径：
+   * 每个 case 的完整荷载状态仍由 `#recordLinearBatchCaseLoads` 记录成独立的
+   * 荷载程序，内核一次分解 + 多列 RHS 回代后，再用同一份 `#linearCaseResult`
+   * 收尾。
+   *
+   * 资格故意保守：只接 `frame3d` / `shell3` / `shell4` 的线性静力、无 MPC、
+   * 无续算链、无工况强制位移、无实体 / 悬链线 / 无索内集中荷载、无实体面压。
+   * 其余模型仍走原路径，避免把"不支持"伪装成"批量算过了"。
+   */
+  async #prepareLinearBatch(
+    backend: FemrsBackend,
+    model: AnalysisModel,
+    requestedCaseNames: readonly string[] | undefined,
+  ): Promise<ReadonlyMap<string, CaseResult> | undefined> {
+    const solveLinearBatch = backend.solveLinearBatch
+    if (solveLinearBatch === undefined) return undefined
+    if ((model.mpcs ?? []).length > 0) return undefined
+    if (model.elements.length === 0) return undefined
+    const batchableElement =
+      (type: string): boolean =>
+        type === FRAME3D_ELEMENT_TYPE.id ||
+        type === SHELL3_ELEMENT_TYPE.id ||
+        type === SHELL4_ELEMENT_TYPE.id
+    if (!model.elements.every((element) => batchableElement(element.type))) return undefined
+
+    try {
+      const allCases = model.cases ?? []
+      const requested = new Set(
+        requestedCaseNames ?? allCases.map((loadCase) => loadCase.name),
+      )
+      // 续算链的链头和链成员都由编排层交给 `solveChain`，不预计算；否则会白算
+      // 一整条链，还可能让 `#linearBatchResults` 与链的真实末态混淆。
+      const chainParticipants = new Set<string>()
+      for (const loadCase of allCases) {
+        if (loadCase.continuesFrom !== undefined) {
+          chainParticipants.add(loadCase.name)
+          chainParticipants.add(loadCase.continuesFrom)
+        }
+      }
+      const elementById = new Map(model.elements.map((element) => [element.id, element]))
+      const eligible = allCases.filter(
+        (loadCase) =>
+          requested.has(loadCase.name) &&
+          !chainParticipants.has(loadCase.name) &&
+          this.#linearBatchCaseEligible(loadCase, elementById),
+      )
+      if (eligible.length < 2) return undefined
+
+      const info = await backend.ensureReady()
+      if (!(info.capabilities?.features ?? []).includes('linear.batch-rhs')) {
+        return undefined
+      }
+
+      // 基模型：结构 + 约束，但不含任何工况荷载。每个 case 的密度过滤由
+      // `LinearCase.gravity_elements` 在内核侧完成，因此这里必须保留全量密度。
+      const base = backend.createModel(model.dofs)
+      this.#buildGeometry(base, model, undefined, 'linear')
+      this.#applyRestraints(base, model, 'linear', NODE_AXES_LINEAR_STATIC)
+
+      const prepared: {
+        readonly caseId: string
+        readonly loadCase: AnalysisCase
+        readonly gravityFilter: ReadonlySet<number> | undefined
+      }[] = []
+      const batchCases: FemrsLinearBatchCase[] = []
+      for (const loadCase of eligible) {
+        const gravityFilter = this.#gravityElementFilter(model, loadCase)
+        const gravityFactor = loadCase.gravity ?? 0
+        const gravityAcceleration =
+          gravityFactor * (this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION)
+        const appliesGravity =
+          gravityFactor !== 0 && (gravityFilter === undefined || gravityFilter.size > 0)
+        const loadModel = backend.createModel(model.dofs)
+        this.#recordLinearBatchCaseLoads(loadModel, model, loadCase)
+        batchCases.push({
+          caseId: loadCase.name,
+          loadProgram: loadModel.program,
+          gravity: appliesGravity ? gravityAcceleration : 0,
+          ...(gravityFilter === undefined
+            ? {}
+            : { gravityElements: [...gravityFilter] }),
+        })
+        prepared.push({ caseId: loadCase.name, loadCase, gravityFilter })
+      }
+
+      // 批量请求一次携带全部工况 op；旧 / 小上限时提前回退，避免把会超限的
+      // 整个批次发出去再被 sidecar 拒绝（逐工况仍能正常算）。
+      const maxBatchOps = info.capabilities?.limits?.maxBatchOpsPerCase
+      if (
+        maxBatchOps !== undefined &&
+        batchCases.some((batchCase) => batchCase.loadProgram.ops.length > maxBatchOps)
+      ) {
+        return undefined
+      }
+
+      const outcome = await solveLinearBatch.call(backend, {
+        program: base.program,
+        cases: batchCases,
+      })
+      if (outcome.cases.length !== prepared.length) return undefined
+      const byCaseId = new Map(
+        outcome.cases.map((entry) => [entry.caseId, entry.result] as const),
+      )
+      const results = new Map<string, CaseResult>()
+      for (const item of prepared) {
+        const batchResult = byCaseId.get(item.caseId)
+        if (batchResult === undefined || batchResult.analysis !== 'linear') return undefined
+        const result = await this.#linearCaseResult(
+          backend,
+          base,
+          model,
+          item.loadCase,
+          item.gravityFilter,
+          batchResult.result,
+        )
+        results.set(item.caseId, result)
+      }
+      return results
+    } catch {
+      // 批量只是加速：任何能力 / 建模 / 协议错误都回退逐工况，后者会给出真正的
+      // 错误与状态；绝不把半成品批量结果写入工况表。
+      return undefined
+    }
+  }
+
+  /** 单个工况是否适合进入线性批量（模型级白名单与链排除在调用方完成）。 */
+  #linearBatchCaseEligible(
+    loadCase: AnalysisCase,
+    elementById: ReadonlyMap<number, AnalysisElement>,
+  ): boolean {
+    if (loadCase.type !== 'linear-static') return false
+    if (loadCase.name.length === 0) return false
+    if (loadCase.continuesFrom !== undefined) return false
+    if (loadCase.gravityElements !== undefined && !Array.isArray(loadCase.gravityElements)) {
+      return false
+    }
+    if ((loadCase.prescribedDisplacements ?? []).length > 0) return false
+    if ((loadCase.elementPointLoads ?? []).length > 0) return false
+    if ((loadCase.facePressures ?? []).length > 0) return false
+    // frame3d 的温度梯度需要 setFrameSectionDepth；它不在批量荷载 op 白名单里，
+    // 也不是可逐工况重置的纯荷载状态（clearLoads 不清它）。这种工况回退逐工况。
+    for (const thermal of loadCase.temperatureLoads ?? []) {
+      const element = elementById.get(thermal.element)
+      if (
+        element?.type === FRAME3D_ELEMENT_TYPE.id &&
+        (thermal.dtGradient ?? 0) !== 0
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+
+  /**
+   * 把一个工况的荷载记录进“纯荷载程序”。
+   *
+   * 基模型已经建好（无单元荷载），这里只追加本工况的荷载 setter 与节点力 /
+   * 温度 / 初应变。frame3d 的 y/z 分量要**总是**写（包括 0），与旧路径
+   * `addFrame3D(..., udlY, udlZ)` 在 `distributed` 存在时把两个方向都写成
+   * `Some(...)` 的状态一致；x 只在非零时写，与旧路径 `applyRampLoads` 一致。
+   *
+   * 写入顺序（单元荷载 → `#applyLoads`）与旧 `#buildGeometry` 后 `#applyLoads`
+   * 的顺序一致；线性静力下两者是独立的单元状态，顺序不影响装配结果。
+   */
+  #recordLinearBatchCaseLoads(
+    femrsModel: FemrsModel,
+    model: AnalysisModel,
+    loadCase: AnalysisCase,
+  ): void {
+    const distributedLoads = elementDistributedLoadByElement(loadCase)
+    const shellSurfaceLoads = elementShellSurfaceLoadByElement(loadCase)
+    const elementById = new Map(model.elements.map((element) => [element.id, element]))
+
+    for (const [elementId, distributed] of distributedLoads) {
+      const element = elementById.get(elementId)
+      if (element?.type !== FRAME3D_ELEMENT_TYPE.id) continue
+      const setFrameLoad = femrsModel.setFrameLoad
+      if (typeof setFrameLoad !== 'function') {
+        throw new Error(
+          'linear-batch-frame-load-kernel-missing: 当前 femrs 产物没有 setFrameLoad，' +
+            '无法记录批量工况的分布荷载。',
+        )
+      }
+      if (distributed.x1 !== 0 || distributed.x2 !== 0) {
+        setFrameLoad.call(femrsModel, elementId, 'x', distributed.x1, distributed.x2)
+      }
+      // y / z 总是写：旧路径在存在 distributed 时由 addFrame3D 同时设定这两个
+      // 方向的 `Option`（包括 (0,0)），与“只写非零分量”在内核里数值等价，
+      // 但保持逐位相同的状态更稳妥。
+      setFrameLoad.call(femrsModel, elementId, 'y', distributed.y1, distributed.y2)
+      setFrameLoad.call(femrsModel, elementId, 'z', distributed.z1, distributed.z2)
+    }
+
+    for (const [elementId, surface] of shellSurfaceLoads) {
+      const element = elementById.get(elementId)
+      if (
+        element === undefined ||
+        (element.type !== SHELL3_ELEMENT_TYPE.id && element.type !== SHELL4_ELEMENT_TYPE.id)
+      ) {
+        continue
+      }
+      if (surface.q3 !== 0) {
+        const setPressure = femrsModel.setElementPressure
+        if (typeof setPressure !== 'function') {
+          throw new Error(
+            'linear-batch-shell-pressure-kernel-missing: 当前 femrs 产物没有 setElementPressure，' +
+              '无法记录批量工况的壳 / 板压力。',
+          )
+        }
+        setPressure.call(femrsModel, elementId, surface.q3)
+      }
+      if (surface.q1 !== 0 || surface.q2 !== 0) {
+        const setMembraneLoad = femrsModel.setShellMembraneLoad
+        if (typeof setMembraneLoad !== 'function') {
+          throw new Error(
+            'linear-batch-shell-membrane-kernel-missing: 当前 femrs 产物没有 setShellMembraneLoad，' +
+              '无法记录批量工况的壳面内荷载。',
+          )
+        }
+        setMembraneLoad.call(femrsModel, elementId, surface.q1, surface.q2)
+      }
+    }
+
+    this.#applyLoads(femrsModel, model, loadCase)
   }
 
   /**

@@ -16,6 +16,7 @@ import type {
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
+  CaseResult,
   ElementLoad,
   Restraint,
 } from '@building-in-one/bio-struct-analysis'
@@ -56,6 +57,53 @@ function nativeHarness(policy: FemrsBackendPolicy = 'native'): NativeHarness {
     solver: new FemrsSolver({ backends, backendPolicy: policy }),
     close: () => native.close(),
   }
+}
+
+/** 递归逐位比较两个结果值：TypedArray 用字节，普通对象逐键，数字区分 -0。 */
+function assertBitsEqual(actual: unknown, expected: unknown, where: string): void {
+  if (ArrayBuffer.isView(actual) || ArrayBuffer.isView(expected)) {
+    assert.ok(ArrayBuffer.isView(actual) && ArrayBuffer.isView(expected), `${where}: 类型不同`)
+    const a = Buffer.from(actual.buffer, actual.byteOffset, actual.byteLength)
+    const b = Buffer.from(expected.buffer, expected.byteOffset, expected.byteLength)
+    assert.equal(a.toString('hex'), b.toString('hex'), `${where}: TypedArray 位模式不同`)
+    return
+  }
+  if (Array.isArray(actual) || Array.isArray(expected)) {
+    assert.ok(Array.isArray(actual) && Array.isArray(expected), `${where}: 类型不同`)
+    assert.equal(actual.length, expected.length, `${where}: 长度不同`)
+    for (let index = 0; index < actual.length; index += 1) {
+      assertBitsEqual(actual[index], expected[index], `${where}[${index}]`)
+    }
+    return
+  }
+  if (
+    actual !== null &&
+    expected !== null &&
+    typeof actual === 'object' &&
+    typeof expected === 'object'
+  ) {
+    const a = actual as Readonly<Record<string, unknown>>
+    const b = expected as Readonly<Record<string, unknown>>
+    assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort(), `${where}: 键集合不同`)
+    for (const key of Object.keys(a)) {
+      assertBitsEqual(a[key], b[key], `${where}.${key}`)
+    }
+    return
+  }
+  assert.ok(Object.is(actual, expected), `${where}: 值不同（${String(actual)} vs ${String(expected)}）`)
+}
+
+/**
+ * 结果对象是适配层直接构造的普通数据对象；这里按自有键递归比较，避免只比对
+ * 已知字段而漏掉以后新增的结果字段。
+ */
+function assertSameCaseResultBits(actual: CaseResult, expected: CaseResult, where: string): void {
+  assert.deepEqual(
+    Object.keys(actual).sort(),
+    Object.keys(expected).sort(),
+    `${where}: CaseResult 键集合不同`,
+  )
+  assertBitsEqual(actual, expected, where)
 }
 
 /** 沿全局 X 的悬臂梁（300×600 矩形截面）。 */
@@ -945,6 +993,122 @@ test('原生 e2e：施工阶段悬链线索（阶段 0 与一次性非线性一�
     )
   } finally {
     await harness.close()
+  }
+})
+
+test('原生 e2e：线性静力批量（frame3d）与逐工况逐位一致', { skip: SKIP }, async () => {
+  if (BINARY === undefined) throw new Error('未找到原生 femrs 二进制')
+  const native = new FemrsNativeBackend({ binaryPath: BINARY })
+  let batchCalls = 0
+  const original = native.solveLinearBatch.bind(native)
+  native.solveLinearBatch = async (request) => {
+    batchCalls += 1
+    return original(request)
+  }
+  const solver = new FemrsSolver({ backends: [native], backendPolicy: 'native' })
+  const base = withDensity(beamAlongX())
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        name: 'A',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        forces: [{ node: 2, dof: 2, value: -1000 }],
+        elementLoads: [{ element: 1, components: [0, -100, 0, 0, 0, 0] }],
+      },
+      {
+        name: 'B',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        gravity: 1,
+        forces: [{ node: 2, dof: 1, value: 500 }],
+        elementLoads: [
+          { element: 1, components: [0, -300, 0, 0, 0, 0], ramp: [0, -100, 0, 0, 0, 0] },
+        ],
+        temperatureLoads: [{ element: 1, dtUniform: 50, alpha: 1.2e-5 }],
+      },
+    ],
+  }
+  try {
+    const batched = await solver.solve(model, { caseNames: ['A', 'B'] })
+    assert.equal(batchCalls, 1, '两个线性静力工况应走一次 solve.batch')
+    for (const name of ['A', 'B']) {
+      const batchOutcome = batched.cases[name]
+      assert.equal(batchOutcome?.kind, 'static', `${name} 应有静力结果`)
+      const single = await solver.solveCase(model, name)
+      assert.equal(single.kind, 'static', `${name} 单工况应有静力结果`)
+      if (batchOutcome?.kind !== 'static' || single.kind !== 'static') {
+        throw new Error(`${name} 的结果不是静力结果`)
+      }
+      assertSameCaseResultBits(batchOutcome.result, single.result, `frame3d/${name}`)
+    }
+  } finally {
+    await native.close()
+  }
+})
+
+test('原生 e2e：线性静力批量（shell3）与逐工况逐位一致', { skip: SKIP }, async () => {
+  if (BINARY === undefined) throw new Error('未找到原生 femrs 二进制')
+  const native = new FemrsNativeBackend({ binaryPath: BINARY })
+  let batchCalls = 0
+  const original = native.solveLinearBatch.bind(native)
+  native.solveLinearBatch = async (request) => {
+    batchCalls += 1
+    return original(request)
+  }
+  const solver = new FemrsSolver({ backends: [native], backendPolicy: 'native' })
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [4, 0, 0] },
+      { id: 3, coords: [0, 3, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'shell3',
+        nodes: [1, 2, 3],
+        props: { E: 200e9, nu: 0.3, thickness: 0.2, density: 7850 },
+      },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+    ],
+    cases: [
+      {
+        name: 'S1',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        elementLoads: [{ element: 1, components: [800, 0, -5000] }],
+      },
+      {
+        name: 'S2',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        gravity: 1,
+        forces: [{ node: 3, dof: 2, value: -1000 }],
+        elementLoads: [{ element: 1, components: [-300, 500, -4000] }],
+      },
+    ],
+  }
+  try {
+    const batched = await solver.solve(model, { caseNames: ['S1', 'S2'] })
+    assert.equal(batchCalls, 1, '两个线性静力工况应走一次 solve.batch')
+    for (const name of ['S1', 'S2']) {
+      const batchOutcome = batched.cases[name]
+      assert.equal(batchOutcome?.kind, 'static', `${name} 应有静力结果`)
+      const single = await solver.solveCase(model, name)
+      assert.equal(single.kind, 'static', `${name} 单工况应有静力结果`)
+      if (batchOutcome?.kind !== 'static' || single.kind !== 'static') {
+        throw new Error(`${name} 的结果不是静力结果`)
+      }
+      assertSameCaseResultBits(batchOutcome.result, single.result, `shell3/${name}`)
+    }
+  } finally {
+    await native.close()
   }
 })
 

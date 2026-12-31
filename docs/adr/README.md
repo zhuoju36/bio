@@ -114,3 +114,4 @@
 | [0100](0100-link-properties-local-axes-and-s2k-contract.md) | Link 属性库、构件字段、局部轴语义、固定自由度约束与 S2K Link 表契约 | 已接受（实施中） | 2026-12-31 |
 | [0101](0101-nonlinear-link-and-nonlinear-time-history.md) | 非线性 Link 本构与非线性时程：`ke/ce` 规则、HHT-α + Newton、子步回退与中震/大震强制门禁 | 已接受（实施中） | 2026-12-31 |
 | [0102](0102-s2k-link-roundtrip-and-acceptance.md) | S2K Link 逐表映射、未知字段 fail-closed 策略、工字型 `t2b/tfb` 与 round-trip 验收基准 | 已接受（实施中） | 2026-12-31 |
+| [0103](0103-linear-batch-native-solver-path.md) | 线性静力批量求解走原生 sidecar 快路径：一次分解 + 多列 RHS，按工况预计算并由同一结果收尾路径恢复，保守资格 + 自动回退 | 已实施 | 2026-12-31 |

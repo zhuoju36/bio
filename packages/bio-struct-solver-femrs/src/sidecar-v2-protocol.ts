@@ -75,6 +75,18 @@ export interface FemrsV2ResultOpen {
   readonly meta: Readonly<Record<string, unknown>>
 }
 
+/** `solve.batch` 的单项结果：普通 `result.open` 字段 + 所属 `caseId`。 */
+export interface FemrsV2BatchResultOpen extends FemrsV2ResultOpen {
+  readonly caseId: string
+}
+
+/** `solve.batch` 应答（一个分解、多列 RHS；逐工况返回结果句柄与列清单）。 */
+export interface FemrsV2BatchOpen {
+  readonly results: readonly FemrsV2BatchResultOpen[]
+  readonly kernelVersion?: string
+  readonly timingMs?: number
+}
+
 export interface FemrsV2DataFrame {
   readonly resultId: string
   readonly column: string
@@ -164,9 +176,15 @@ export function normalizeFemrsV2Capabilities(raw: unknown): FemrsCapabilities {
     const parsed: {
       ndfMax?: number
       maxOpsPerChunk?: number
+      maxBatchOpsPerCase?: number
       maxResultValuesPerRead?: number
     } = {}
-    for (const key of ['ndfMax', 'maxOpsPerChunk', 'maxResultValuesPerRead'] as const) {
+    for (const key of [
+      'ndfMax',
+      'maxOpsPerChunk',
+      'maxBatchOpsPerCase',
+      'maxResultValuesPerRead',
+    ] as const) {
       const value = limitRecord[key]
       if (value === undefined || value === null) continue
       if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
@@ -311,6 +329,43 @@ export function parseFemrsV2ResultOpen(frame: unknown): FemrsV2ResultOpen {
     columns,
     meta: isRecord(record['meta']) ? record['meta'] : {},
     ...(analysis === undefined ? {} : { analysis }),
+    ...(kernelVersion === undefined ? {} : { kernelVersion }),
+    ...(typeof timingMs === 'number' && Number.isFinite(timingMs) ? { timingMs } : {}),
+  }
+}
+
+/**
+ * 解析 `solve.batch` 应答。
+ *
+ * 服务端把每个工况的结果表示成 `result.open` 帧（含 `caseId`）并放在
+ * `results` 数组里；这里复用单结果解析器校验每一列，避免批量路径悄悄放宽
+ * 协议校验。缺少 `caseId`、顺序 / 数量不符由调用方按请求的 case 再核对。
+ */
+export function parseFemrsV2BatchOpen(frame: unknown): FemrsV2BatchOpen {
+  const record = asRecord(frame, 'results.open')
+  if (record['type'] !== 'results.open') {
+    throw new FemrsSidecarV2ProtocolError(
+      'sidecar-protocol-invalid',
+      `期望 results.open 帧，实际 type=${String(record['type'])}。`,
+    )
+  }
+  const rawResults = record['results']
+  if (!Array.isArray(rawResults)) {
+    throw new FemrsSidecarV2ProtocolError(
+      'sidecar-protocol-invalid',
+      'results.open.results 必须是数组。',
+    )
+  }
+  const results = rawResults.map((entry, index) => {
+    const where = `results.open.results[${index}]`
+    const entryRecord = asRecord(entry, where)
+    const caseId = requireString(entryRecord, 'caseId', where)
+    return { ...parseFemrsV2ResultOpen(entry), caseId }
+  })
+  const kernelVersion = optionalString(record, 'kernelVersion', 'results.open')
+  const timingMs = record['timingMs']
+  return {
+    results,
     ...(kernelVersion === undefined ? {} : { kernelVersion }),
     ...(typeof timingMs === 'number' && Number.isFinite(timingMs) ? { timingMs } : {}),
   }
