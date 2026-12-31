@@ -22,9 +22,9 @@
  *
  * ## 锁定 / 求解中
  *
- * 选择存在但会话不可写时同样 disabled：按钮灰掉 + 原因给出解锁路径。
- * `run()` 里再次 `guardModelEdit`——按钮状态是渲染时快照，另一个窗口可能刚
- * 锁定模型（与变换命令同一两层拦截）。
+ * 锁定期间设置类对话框仍可打开查看，保存 / 应用按钮在对话框里禁用；只有直接
+ * 写文档的即时动作（反转节点顺序）继续在入口禁用。求解中则仍在入口等待文档
+ * 冻结结束（`guardDialogEntry`），避免在求解窗口打开会立即改文档的窗口。
  */
 
 import { t } from './i18n.js'
@@ -51,7 +51,8 @@ import {
   submitMemberReverse,
   jointsOfNodes,
 } from './assign-dialogs.js'
-import { blockedNotice, blockedSolvingNotice, canEditModel, guardModelEdit } from './model-lock.js'
+import { guardDialogEntry } from './lock-rules.js'
+import { blockedNotice, blockedSolvingNotice, guardModelEdit } from './model-lock.js'
 import { documentNodesOf, membersById } from './nodes.js'
 import { idListKey } from './selection-key.js'
 
@@ -271,10 +272,11 @@ export function assignSelectionOf(store) {
  * 命令的禁用原因（`undefined` = 可执行）。
  *
  * 顺序：**空选优先**（"先选对象"比"模型锁定"更能告诉用户下一步做什么），
- * 其次锁定 / 求解中。`enabled()` 与 `disabledReason()` 读同一份判断，
- * 避免按钮可用但点下去被另一条规则拦住。
+ * 其次求解中。`enabled()` 与 `disabledReason()` 读同一份判断，避免按钮可用
+ * 但点下去被另一条规则拦住。设置类对话框传 `allowLocked:true`；直接写文档
+ * 的即时动作不传，锁定仍会禁用入口。
  */
-export function assignDisabledReason(store, kind) {
+export function assignDisabledReason(store, kind, options = {}) {
   const state = store?.state ?? {}
   const selection = assignSelectionOf(store)
   const solving = state.solving === true || state.analysisStatus?.phase === 'solving'
@@ -317,16 +319,18 @@ export function assignDisabledReason(store, kind) {
     if (selection.link === undefined) return t('workbench.assign.disabled.link')
   }
   if (solving) return blockedSolvingNotice(EDIT_ACTION)
-  if (state.locked === true) return blockedNotice(EDIT_ACTION)
+  // 设置 / 指定类对话框允许在锁定态打开查看；只有会立即写文档的即时动作
+  // （例如反转节点顺序）才继续在入口按锁定禁用。调用方用 allowLocked 区分。
+  if (options.allowLocked !== true && state.locked === true) return blockedNotice(EDIT_ACTION)
   return undefined
 }
 
-function enabledFor(store, kind) {
-  return () => assignDisabledReason(store, kind) === undefined
+function enabledFor(store, kind, options) {
+  return () => assignDisabledReason(store, kind, options) === undefined
 }
 
-function disabledReasonFor(store, kind) {
-  return () => assignDisabledReason(store, kind) ?? ''
+function disabledReasonFor(store, kind, options) {
+  return () => assignDisabledReason(store, kind, options) ?? ''
 }
 
 /**
@@ -346,10 +350,27 @@ export function createAssignCommands({ api, source, store }) {
 
   /** 统一的 `run`：再判一次锁，然后把快照交给对话框。 */
   const run = (kind, open) => (context) => {
-    if (!guardModelEdit(store?.state, EDIT_ACTION, notify)) return
+    if (!guardDialogEntry(store?.state, EDIT_ACTION, notify)) return
     const selection = assignSelectionOf(store)
-    const view = store?.state
-    const options = { view, document: selection.document, onChanged }
+    // 对话框打开的是快照数据，但"锁 / 求解中"必须实时读 store：用户可能在
+    // 窗口开着时解锁并继续提交；写动作的可用性不能被打开那一刻的旧布尔值钉住。
+    const snapshot = store?.state ?? {}
+    const view =
+      store === null || store === undefined
+        ? snapshot
+        : {
+            ...snapshot,
+            get locked() {
+              return store.state?.locked === true
+            },
+            get solving() {
+              return store.state?.solving === true
+            },
+            get analysisStatus() {
+              return store.state?.analysisStatus
+            },
+          }
+    const options = { view, store, document: selection.document, onChanged }
     if (kind === 'frame') {
       open({ ...options, members: selection.membersOfKinds(['frame']) })
       return
@@ -439,8 +460,8 @@ export function createAssignCommands({ api, source, store }) {
       order: groupFor(spec).order,
       size: isSection ? 'large' : 'small',
       icon: spec.icon,
-      enabled: spec.enabled ?? enabledFor(store, spec.kind),
-      disabledReason: spec.disabledReason ?? disabledReasonFor(store, spec.kind),
+      enabled: spec.enabled ?? enabledFor(store, spec.kind, { allowLocked: true }),
+      disabledReason: spec.disabledReason ?? disabledReasonFor(store, spec.kind, { allowLocked: true }),
       run: spec.run ?? run(spec.kind, spec.open),
     })
   }

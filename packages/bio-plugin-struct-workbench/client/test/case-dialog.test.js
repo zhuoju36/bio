@@ -523,6 +523,36 @@ test('对话框：预填文档里的工况，类型参数随类型切换重建',
   assert.equal(byClass(record.root, 'case-param-spec-subspaceExtra').value, '')
 })
 
+test('对话框：锁定态仍可打开查看，应用 / 确定 / 删除禁用；解锁后恢复', () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const listeners = new Set()
+  const store = {
+    state: { locked: true },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    setLocked(next) {
+      store.state.locked = next
+      for (const listener of [...listeners]) listener()
+    },
+  }
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, store, case: v4Document().loadCases[0] })
+  const record = host.last()
+
+  assert.equal(byClass(record.root, 'case-name').value, '恒载')
+  assert.equal(byClass(record.footer, 'case-apply').disabled, true)
+  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
+  assert.equal(byClass(record.footer, 'case-delete').disabled, true)
+
+  store.setLocked(false)
+  assert.equal(byClass(record.footer, 'case-apply').disabled, false)
+  assert.equal(byClass(record.footer, 'case-ok').disabled, false)
+  assert.equal(byClass(record.footer, 'case-delete').disabled, false)
+})
+
 test('对话框：「继续自」下拉只列已存在工况并排除自己，线性静力下单选被禁用', () => {
   const doc = createStubDocument()
   const source = createSource(v4Document())

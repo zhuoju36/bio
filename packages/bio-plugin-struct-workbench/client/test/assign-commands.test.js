@@ -1,6 +1,6 @@
 /**
  * 对象页签（节点 / 框架 / 面 / 体块 / 连接）命令契约：五组、顺序、选中过滤、
- * 空选 / 锁定禁用原因、run 打开哪个对话框。
+ * 空选 / 求解中禁用原因、锁定态允许打开查看、run 打开哪个对话框。
  *
  * 这些是用户能看见的决策点：按钮在不在、灰不灰、为什么灰、点了开哪个窗口。
  * 数据写入本身由对话框测试与 p137/p349 真机验收覆盖。
@@ -286,7 +286,7 @@ test('指定页：选中节点即可启用节点组（支座 / 局部系 / 弹�
   assert.match(noNode.byId.get('struct.assign.node-axes').disabledReason(), /先选择节点/)
 })
 
-test('指定页：锁定 / 求解中禁用所有写命令，并给出解锁 / 等待原因', () => {
+test('指定页：直接写动作（反转）锁定 / 求解中禁用；求解中对话框命令也禁用', () => {
   for (const overrides of [{ locked: true }, { solving: true }]) {
     const store = createStore({
       selection: { kind: 'member', id: 3 },
@@ -297,6 +297,13 @@ test('指定页：锁定 / 求解中禁用所有写命令，并给出解锁 / �
     assert.ok(reason.length > 0)
     assert.match(reason, /锁定|求解|结束/)
   }
+  // 设置 / 指定类对话框只拦求解中；锁定态仍可打开查看，写按钮在窗口里禁用。
+  const lockedStore = createStore({
+    selection: { kind: 'member', id: 3 },
+    selectionSet: { members: [3], nodes: [] },
+    locked: true,
+  })
+  assert.equal(commandsOf(lockedStore).byId.get('struct.assign.frame-section').enabled(), true)
 })
 
 test('指定页：run 打开对应的对话框（快照选择后传入）', () => {
@@ -312,11 +319,10 @@ test('指定页：run 打开对应的对话框（快照选择后传入）', () =
   byId.get('struct.assign.frame-orientation').run({})
   assert.equal(api.opened[1].id, 'struct.assign.member-orientation')
 
-  // 锁定后 run 再次拦截：不打开任何新窗口，只给通知。
+  // 锁定后仍打开设置窗口；保存按钮由对话框按锁禁用。
   store.state.locked = true
   byId.get('struct.assign.frame-section').run({})
-  assert.equal(api.opened.length, 2, '锁定态不得打开对话框')
-  assert.match(api.messages.at(-1), /锁定/)
+  assert.equal(api.opened.length, 3, '锁定态仍应能打开设置对话框')
 })
 
 test('反转命令：按框架/索、面各自过滤选择；空选 / 锁定给出可读原因', () => {

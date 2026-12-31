@@ -55,7 +55,7 @@ import { createHistoryCommands } from './history-commands.js'
 import { subscribeLocale, t } from './i18n.js'
 import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
-import { createModelLockStatusItem, guardModelEdit, withModelLock } from './model-lock.js'
+import { createModelLockStatusItem, guardDialogEntry, withModelLock } from './model-lock.js'
 import { createSelectionStatusItem } from './selection-status.js'
 import { openLoadEditorDialog } from './load-editor-dialog.js'
 import { createUnitsStatusItem } from './units-status.js'
@@ -212,11 +212,11 @@ function registerDefinitionCommands(api, source, disposers) {
       enabled: canEditMaterial,
       disabledReason: () => missingReason,
       run() {
-        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+        if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
         }
         try {
-          openMaterialDialog(api, { source })
+          openMaterialDialog(api, { source, store })
         } catch (error) {
           api.notify?.(
             `材料定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
@@ -236,11 +236,11 @@ function registerDefinitionCommands(api, source, disposers) {
       enabled: canEditTimeFunction,
       disabledReason: () => missingTimeFunctionReason,
       run() {
-        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+        if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
         }
         try {
-          openTimeFunctionDialog(api, { source, onSaved: () => store.refresh() })
+          openTimeFunctionDialog(api, { source, store, onSaved: () => store.refresh() })
         } catch (error) {
           api.notify?.(
             `时程函数窗口打不开：${error instanceof Error ? error.message : String(error)}`,
@@ -260,11 +260,11 @@ function registerDefinitionCommands(api, source, disposers) {
       enabled: canEditMassSource,
       disabledReason: () => missingMassSourceReason,
       run() {
-        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+        if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
         }
         try {
-          openMassSourceDialog(api, { source, onSaved: () => store.refresh() })
+          openMassSourceDialog(api, { source, store, onSaved: () => store.refresh() })
         } catch (error) {
           api.notify?.(
             `质量源窗口打不开：${error instanceof Error ? error.message : String(error)}`,
@@ -290,11 +290,11 @@ function registerDefinitionCommands(api, source, disposers) {
       enabled: canEditResponseSpectrum,
       disabledReason: () => missingResponseSpectrumReason,
       run() {
-        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+        if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
         }
         try {
-          openResponseSpectrumDialog(api, { source, onSaved: () => store.refresh() })
+          openResponseSpectrumDialog(api, { source, store, onSaved: () => store.refresh() })
         } catch (error) {
           api.notify?.(
             `反应谱库窗口打不开：${error instanceof Error ? error.message : String(error)}`,
@@ -317,11 +317,11 @@ function registerDefinitionCommands(api, source, disposers) {
       disabledReason: () =>
         '当前宿主没有提供 Link 属性编辑接口（缺 /api/struct/definitions/link-property），请在宿主桥接 saveLinkProperty。',
       run() {
-        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+        if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
         }
         try {
-          openLinkPropertyDialog(api, { source, onSaved: () => store.refresh() })
+          openLinkPropertyDialog(api, { source, store, onSaved: () => store.refresh() })
         } catch (error) {
           api.notify?.(
             `Link 属性定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
@@ -352,7 +352,7 @@ function registerDefinitionCommands(api, source, disposers) {
       enabled: canEditSection,
       disabledReason: () => missingReason,
       run() {
-        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+        if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
         }
         try {
@@ -360,6 +360,7 @@ function registerDefinitionCommands(api, source, disposers) {
           // 失败时对话框显式报"注册表不可用"，不是弹一个空表单。
           openSectionDialog(api, {
             source,
+            store,
             shapes: loadSectionShapesFromVendor,
             category: 'frame',
           })
@@ -383,12 +384,13 @@ function registerDefinitionCommands(api, source, disposers) {
       enabled: canEditSection,
       disabledReason: () => missingReason,
       run() {
-        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+        if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
         }
         try {
           openSectionDialog(api, {
             source,
+            store,
             shapes: loadSectionShapesFromVendor,
             category: 'surface',
           })
@@ -413,11 +415,11 @@ function registerDefinitionCommands(api, source, disposers) {
       enabled: canEditSection,
       disabledReason: () => missingReason,
       run() {
-        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+        if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
         }
         try {
-          openSectionDialog(api, { source, category: 'cable' })
+          openSectionDialog(api, { source, store, category: 'cable' })
         } catch (error) {
           api.notify?.(
             `索截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
@@ -441,11 +443,11 @@ function registerDefinitionCommands(api, source, disposers) {
       disabledReason: () =>
         '当前宿主没有提供体块截面编辑接口（缺 /api/struct/definitions/solid-section），请在宿主桥接 saveSolidSection。',
       run() {
-        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+        if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
         }
         try {
-          openSectionDialog(api, { source, category: 'solid' })
+          openSectionDialog(api, { source, store, category: 'solid' })
         } catch (error) {
           api.notify?.(
             `体块截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
@@ -518,12 +520,13 @@ function registerCaseDefinitionCommands(api, source, disposers) {
       disabledReason: () =>
         '当前宿主没有提供工况编辑接口（缺 /api/struct/load-cases），请在宿主桥接该端点。',
       run() {
-        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+        if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
         }
         try {
           openCaseDialog(api, {
             source,
+            store,
             onSaved: () => store.refresh(),
             // 「从当前选择加入激活」需要打开对话框那一刻的选中构件（结构化阶段
             // 编辑器，P7.3）。对话框不订阅后续选择变化：施工阶段是文档编辑，
@@ -552,11 +555,11 @@ function registerCaseDefinitionCommands(api, source, disposers) {
       disabledReason: () =>
         '当前宿主没有提供组合编辑接口（缺 /api/struct/load-combinations），请在宿主桥接该端点。',
       run() {
-        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+        if (!guardDialogEntry(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
           return
         }
         try {
-          openCombinationDialog(api, { source, onSaved: () => store.refresh() })
+          openCombinationDialog(api, { source, store, onSaved: () => store.refresh() })
         } catch (error) {
           api.notify?.(
             `组合定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
@@ -875,7 +878,7 @@ export function createApplyLoadCommands({
         canApply ? selectionReason(entry.type, options) : missingReason,
       run() {
         if (
-          !guardModelEdit(
+          !guardDialogEntry(
             stateStore?.state,
             'dialog-save',
             (message, kind) => api.notify?.(message, kind),
@@ -886,6 +889,7 @@ export function createApplyLoadCommands({
         try {
           openLoad(api, {
             source,
+            store: stateStore,
             initialType: entry.type,
             lockType: true,
             ...options,

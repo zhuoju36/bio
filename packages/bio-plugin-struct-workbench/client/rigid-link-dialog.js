@@ -26,6 +26,7 @@
 
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
+import { bindLockedButton, dialogLockReason, dialogLocked } from './lock-rules.js'
 
 import { createDialogKit, ensureDialogFormStyles, messageOf } from './load-editor-dialog.js'
 import { resolveConfirm } from './dialog-confirm.js'
@@ -129,6 +130,7 @@ export function rigidLinkMaskPayload(value) {
  * @param {object} api 客户端插件 facade（`openDialog` 必需）
  * @param {{
  *   source?: object,
+ *   store?: object,
  *   rigidLink?: object,
  *   onSaved?: (id: number) => void,
  *   confirm?: (message: string) => boolean,
@@ -190,6 +192,7 @@ export function openRigidLinkDialog(api, options = {}) {
   let dirty = false
   let closed = false
   let saving = false
+  let stopSaveLock = () => {}
 
   const handle = openWorkbenchDialog(api, {
     id: RIGID_LINK_DIALOG_ID,
@@ -208,6 +211,7 @@ export function openRigidLinkDialog(api, options = {}) {
       })
     },
     onClose: () => {
+      stopSaveLock()
       closed = true
     },
   })
@@ -287,6 +291,7 @@ export function openRigidLinkDialog(api, options = {}) {
       void save(true)
     },
   })
+  stopSaveLock = bindLockedButton(saveButton, options.store).stop
   footer.append(cancelButton.element, saveButton.element)
   handle.footer.append(footer)
 
@@ -363,6 +368,11 @@ export function openRigidLinkDialog(api, options = {}) {
 
   async function save(closeAfter) {
     if (saving) return false
+    if (dialogLocked(options.store)) {
+      errorLine.element.hidden = false
+      errorLine.update(dialogLockReason(options.store), 'error')
+      return false
+    }
     if (errors().length > 0) {
       refresh()
       return false

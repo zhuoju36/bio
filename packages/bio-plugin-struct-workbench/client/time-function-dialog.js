@@ -365,7 +365,7 @@ export function renderTimeFunctionPreview(doc, host, draft, kit) {
  * 打开时程函数对话框。
  *
  * @param {object} api 客户端插件 facade（必须有 `openDialog`）
- * @param {{source?: object, timeFunction?: object,
+ * @param {{source?: object, store?: object, timeFunction?: object,
  *   confirm?: (message: string) => boolean, onSaved?: () => void}} [options]
  *   `timeFunction` 给出时打开后直接选中该函数（模型树点击行用）。
  */
@@ -402,6 +402,8 @@ export function openTimeFunctionDialog(api, options = {}) {
     ...DIALOG_SIZE,
     listTitle: t('workbench.time-function.list-title'),
     newLabel: t('workbench.time-function.new'),
+    store: options.store,
+    onLockChange: () => refresh(),
     confirm: options.confirm,
     isDirty: () => dirty && !closed,
     onClose: () => {
@@ -579,7 +581,7 @@ export function openTimeFunctionDialog(api, options = {}) {
     frame.setApplyLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
     frame.setConfirmLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     frame.copyButton.disabled = saving
-    frame.deleteButton.disabled = saving || currentId === null
+    frame.deleteButton.disabled = saving || frame.locked || currentId === null
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
     updateUsage()
     renderTimeFunctionPreview(doc, previewHost, draft, kit)

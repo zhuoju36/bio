@@ -31,6 +31,7 @@
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
+import { bindLockedButton } from './lock-rules.js'
 import {
   findJoint,
   jointPointOf,
@@ -410,6 +411,7 @@ export function openTransformDialog(api, options = {}) {
   let handle
   let settled = false
   let applying = false
+  let stopApplyLock = () => {}
   try {
     handle = openWorkbenchDialog(api, {
       id: TRANSFORM_DIALOG_ID,
@@ -420,6 +422,7 @@ export function openTransformDialog(api, options = {}) {
       // 之前 wide 档的 600 高会在预览下面留一大片空白。
       height: 460,
       onClose: () => {
+        stopApplyLock()
         settled = true
         if (previewTimer !== null) {
           clearTimeout(previewTimer)
@@ -611,6 +614,8 @@ export function openTransformDialog(api, options = {}) {
       void apply()
     },
   })
+  // 锁定 / 求解中只禁用提交；参数、页签与预览仍可查看。
+  stopApplyLock = bindLockedButton(applyButton, store).stop
   footer.append(cancelButton.element, applyButton.element)
   handle.footer.append(footer)
 

@@ -21,15 +21,16 @@
  *
  * ## 锁定态
  *
- * 对话框本身不判断锁：命令的 `enabled()` 已经在锁定态禁用入口（并给出解锁
- * 路径）；这里仍可能在打开后被锁（另一个窗口点了锁定），所以提交失败时会原样
- * 显示服务端的 422 文案，而不是假装成功。
+ * 锁定期间仍允许打开对话框查看编组设置；提交按钮随 store 的锁状态禁用并给出
+ * 解锁路径。打开后若在另一个窗口锁定 / 解锁，按钮会在 `watchModelLock` 里跟着
+ * 更新；提交失败（例如服务端刚刚锁定）仍原样显示 422 文案，而不是假装成功。
  */
 
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { GROUP_COLOR_PATTERN, normalizeGroupColorInput } from './group-color.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
+import { bindLockedButton, dialogLockReason, dialogLocked } from './lock-rules.js'
 
 /** 对话框 id：同一动作只开一个窗口（`api.openDialog` 的契约）。 */
 export const GROUP_DIALOG_IDS = Object.freeze({
@@ -200,6 +201,7 @@ async function openGroupDialog(api, options) {
 
   let settled = false
   let resolveDone
+  let stopConfirmLock = () => {}
   const done = new Promise((resolve) => {
     resolveDone = resolve
   })
@@ -216,6 +218,7 @@ async function openGroupDialog(api, options) {
           : DIALOG_SIZE,
       // 关闭时把等待方放行（返回 undefined = 取消），调用方不会永远挂着。
       onClose: () => {
+        stopConfirmLock()
         if (settled) return
         settled = true
         resolveDone(undefined)
@@ -424,12 +427,17 @@ async function openGroupDialog(api, options) {
     },
   })
   confirm.element.dataset.action = `group-${options.mode}-confirm`
+  stopConfirmLock = bindLockedButton(confirm, options.store).stop
   handle.footer.append(cancel.element, confirm.element)
 
   let submitting = false
 
   async function submit() {
     if (submitting || settled) return
+    if (dialogLocked(options.store)) {
+      setStatus(dialogLockReason(options.store))
+      return
+    }
     const group = options.group
     if (nameInput !== null) {
       const name = normalizedName(nameInput.native.value)
@@ -590,6 +598,7 @@ export function openCreateGroupDialog(api, options = {}) {
     mode: 'create',
     title: t('workbench.group.create-title'),
     source: options.source,
+    store: options.store,
     memberIds,
     linkIds,
     jointIds,
@@ -610,6 +619,7 @@ export function openRenameGroupDialog(api, options = {}) {
     mode: 'rename',
     title: t('workbench.group.rename-title'),
     source: options.source,
+    store: options.store,
     group,
     initialName: typeof group?.name === 'string' ? group.name : '',
     lead: t('workbench.group.rename-lead'),
@@ -625,6 +635,7 @@ export function openDeleteGroupDialog(api, options = {}) {
     mode: 'delete',
     title: t('workbench.group.delete-title'),
     source: options.source,
+    store: options.store,
     group,
     lead: t('workbench.group.delete-lead', {
       name: String(group?.name ?? ''),
@@ -643,6 +654,7 @@ export function openAssignGroupDialog(api, options = {}) {
     mode: 'assign',
     title: t('workbench.group.assign-title'),
     source: options.source,
+    store: options.store,
     groups: options.groups ?? [],
     memberIds,
     linkIds,
@@ -663,6 +675,7 @@ export function openUnassignGroupDialog(api, options = {}) {
     mode: 'unassign',
     title: t('workbench.group.unassign-title'),
     source: options.source,
+    store: options.store,
     groups: options.groups ?? [],
     memberIds,
     linkIds,
@@ -689,6 +702,7 @@ export function openGroupColorDialog(api, options = {}) {
       name: String(group?.name ?? ''),
     }),
     source: options.source,
+    store: options.store,
     group,
     initialColor: options.color ?? '',
     // 颜色只影响显示的解释已挂到「显示颜色」标签的「?」上（见 openGroupDialog），

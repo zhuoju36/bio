@@ -68,7 +68,8 @@ import { openS2kImportDialog } from './s2k-import-dialog.js'
 import { openRecentDialog } from './recent-dialog.js'
 import { t } from './i18n.js'
 import { resolveConfirm } from './dialog-confirm.js'
-import { DOCUMENT_REPLACED_EVENT, guardModelEdit } from './model-lock.js'
+import { guardDialogEntry } from './lock-rules.js'
+import { DOCUMENT_REPLACED_EVENT } from './model-lock.js'
 import { isEnvelopeEntry, isResponseSpectrumEntry } from './result-outcomes.js'
 
 /* ─────────────────────────── 常量 ─────────────────────────── */
@@ -2428,9 +2429,9 @@ export function createFileCommands({
 
   /** 库导入（`struct.file.import-library`）：选材料库/截面库，打开对应定义对话框。 */
   async function importLibrary() {
-    // 库导入最终是写定义（saveMaterial / saveSection）：锁定期间先拦在入口，
-    // 不弹"选材料库/截面库"的窗口，更不发写请求。
-    if (!guardModelEdit(store?.state, 'dialog-save', notify)) return false
+    // 锁定期间仍允许打开库选择与定义窗口查看；真正的导入按钮在对话框里
+    // 被禁用，服务面兜底闸门也不发写请求。这里只拦求解中（文档冻结）。
+    if (!guardDialogEntry(store?.state, 'dialog-save', notify)) return false
     try {
       const choice = await chooseLibraryInDialog(api)
       if (choice === undefined) {
@@ -2439,8 +2440,8 @@ export function createFileCommands({
         return false
       }
       try {
-        if (choice === 'material') openMaterial(api, { source, openLibrary: true })
-        else openSection(api, { source, openLibrary: true })
+        if (choice === 'material') openMaterial(api, { source, store, openLibrary: true })
+        else openSection(api, { source, store, openLibrary: true })
       } catch (error) {
         return fail('库导入', t('workbench.file.command-failed', { message: messageOf(error) }))
       }
@@ -2558,11 +2559,11 @@ export function createFileCommands({
    * 导入 DXF（`struct.file.import-dxf`，P6.1）。
    *
    * 与「导入…」（整份文档替换）不同：DXF 导入是**追加**构件 / 连接，文档 guid
-   * 不变、不重新求解。锁定 / 求解中先给可读原因，不打开对话框（对话框里还有
-   * 一层"确认导入禁用"的兜底）；成功后重读快照并只让视口重拉几何。
+   * 不变、不重新求解。锁定期间仍打开对话框预览，只禁用「确认导入」；求解中
+   * 在入口拦下（文档冻结）。成功后重读快照并只让视口重拉几何。
    */
   async function importDxf() {
-    if (!guardModelEdit(store?.state, 'dialog-save', notify)) return false
+    if (!guardDialogEntry(store?.state, 'dialog-save', notify)) return false
     try {
       const result = await openDxfImportDialog({
         api,

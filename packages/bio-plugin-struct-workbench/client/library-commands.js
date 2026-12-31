@@ -18,7 +18,7 @@
  */
 
 import { openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
-import { guardModelEdit } from './model-lock.js'
+import { guardDialogEntry } from './lock-rules.js'
 import { t } from './i18n.js'
 
 /** 24×24 Inline SVG（与骨架的 `library` 图标同形）。 */
@@ -37,6 +37,7 @@ function messageOf(error) {
  * @param {{
  *   api: object,
  *   source: object,
+ *   store?: object,
  *   dialogs?: { openMaterialDialog?: Function, openSectionDialog?: Function },
  * }} options
  * @returns {object[]} `bio-ui` 的 `RibbonCommand` 数组
@@ -77,9 +78,9 @@ export function createLibraryCommands({ api, source, dialogs, store } = {}) {
       enabled: canEditMaterial,
       disabledReason: () => missingReason,
       run() {
-        if (!guardModelEdit(store?.state ?? {}, 'dialog-save', notify)) return
+        if (!guardDialogEntry(store?.state ?? {}, 'dialog-save', notify)) return
         try {
-          openMaterial(api, { source, openLibrary: true })
+          openMaterial(api, { source, store, openLibrary: true })
         } catch (error) {
           api?.notify?.(`材料库窗口打不开：${messageOf(error)}`, 'error')
         }

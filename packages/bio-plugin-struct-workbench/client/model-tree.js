@@ -1526,7 +1526,7 @@ function openDefinitionDialog(kind, view) {
   }
   try {
     if (kind === 'material') {
-      openMaterialDialog(api, { source: view?.source })
+      openMaterialDialog(api, { source: view?.source, store: view?.store ?? view })
     } else {
       const category =
         kind === 'surface-section'
@@ -1538,6 +1538,7 @@ function openDefinitionDialog(kind, view) {
               : 'frame'
       openSectionDialog(api, {
         source: view?.source,
+        store: view?.store ?? view,
         shapes: loadSectionShapesFromVendor,
         category,
       })
@@ -1567,6 +1568,7 @@ function openTimeFunctionTreeDialog(view, timeFunction) {
   try {
     openTimeFunctionDialog(api, {
       source: view?.source,
+      store: view?.store ?? view,
       ...(timeFunction === undefined ? {} : { timeFunction }),
       onSaved: () => view?.ui?.refresh?.(),
     })
@@ -1595,6 +1597,7 @@ function openMassSourceTreeDialog(view, massSource) {
   try {
     openMassSourceDialog(api, {
       source: view?.source,
+      store: view?.store ?? view,
       ...(massSource === undefined ? {} : { massSource }),
       onSaved: () => view?.ui?.refresh?.(),
     })

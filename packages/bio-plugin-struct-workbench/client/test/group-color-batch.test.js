@@ -4,7 +4,7 @@
  * 钉住的决策点：
  *  1. 颜色契约（`group-color.js`）：只认 `#rrggbb`、只认 explicit 组、坏值不抛；
  *  2. 模型树组行带色块（`swatch`；resolve 组 / 未设色不带）；
- *  3. 属性面板显示颜色行与显示颜色入口（锁定时不打开）；
+ *  3. 属性面板显示颜色行与显示颜色入口；
  *  4. 颜色对话框：预设色板 / 自定义 hex / 清空；非法 hex 就地报错且不提交；
  *     提交是**部分补丁**（保留 attributes.note，只换 color）；
  */
@@ -251,11 +251,13 @@ test('新建编组对话框：可选颜色随 create 写入 attributes', async (
 
 /* ───────────────────── 3. 命令 ───────────────────── */
 
-test('命令：编组颜色在锁定态禁用并给出解锁路径；按组赋值不再注册到功能区', () => {
+test('命令：编组颜色在锁定态仍可打开查看；按组赋值不再注册到功能区', () => {
   const harness = createHarness({ locked: true })
+  harness.store.selectGroup(50)
   const command = harness.byId('struct.group.color')
-  assert.equal(command.enabled(), false)
-  assert.match(command.disabledReason(), /解锁/)
+  assert.equal(command.enabled(), true)
+  command.run()
+  assert.ok(harness.host.last(), '锁定态应打开颜色对话框查看')
   assert.equal(harness.hasCommand('struct.group.batch-assign'), false)
 })
 

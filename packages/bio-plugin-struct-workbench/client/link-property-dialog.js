@@ -54,7 +54,7 @@ export function canEditLinkProperty(source) {
  * 打开 Link 属性库对话框。
  *
  * @param {object} api 客户端插件 facade
- * @param {{source?: object, propertyId?: string, confirm?: Function, onSaved?: Function}} [options]
+ * @param {{source?: object, store?: object, propertyId?: string, confirm?: Function, onSaved?: Function}} [options]
  */
 export function openLinkPropertyDialog(api, options = {}) {
   if (!canOpenDialog(api)) {
@@ -86,6 +86,8 @@ export function openLinkPropertyDialog(api, options = {}) {
     ...DIALOG_SIZE,
     listTitle: t('workbench.link-property.list-title'),
     newLabel: t('workbench.link-property.new'),
+    store: options.store,
+    onLockChange: () => refresh(),
     confirm: options.confirm,
     isDirty: () => dirty && !closed,
     onClose: () => {
@@ -533,7 +535,7 @@ export function openLinkPropertyDialog(api, options = {}) {
     frame.setConfirmLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     frame.newButton.disabled = saving
     frame.copyButton.disabled = saving
-    frame.deleteButton.disabled = saving || currentId === null
+    frame.deleteButton.disabled = saving || frame.locked || currentId === null
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
   }
 

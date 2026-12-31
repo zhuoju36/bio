@@ -20,6 +20,7 @@ import { t } from './i18n.js'
 import { requireConfirm, resolveConfirm as resolveConfirmFrom } from './dialog-confirm.js'
 
 import { blockedNotice, canEditModel } from './model-lock.js'
+import { guardDialogEntry } from './lock-rules.js'
 import {
   findDocumentNode,
   jointIdAtPoint,
@@ -176,12 +177,13 @@ function sourceOf(view) {
  * @returns {boolean} 是否成功打开
  */
 export function requestRigidLinkEdit(view, link, targetWindow = defaultWindow()) {
-  if (!canEditModel(view, 'dialog-save')) {
-    try {
-      view?.api?.notify?.(blockedNotice('dialog-save'), 'info')
-    } catch {
-      // 通知条不可用：返回值已经说明没打开。
-    }
+  // 锁定期间仍可打开查看刚性连接设置；保存按钮与写入口会拦。求解中继续
+  // 在入口等待（文档冻结）。
+  if (
+    !guardDialogEntry(view, 'dialog-save', (message, kind) => {
+      view?.api?.notify?.(message, kind)
+    })
+  ) {
     return false
   }
   if (view?.api === null || typeof view?.api?.openDialog !== 'function') {
@@ -190,6 +192,7 @@ export function requestRigidLinkEdit(view, link, targetWindow = defaultWindow())
   }
   const handle = openRigidLinkDialog(view.api, {
     ...(sourceOf(view) === undefined ? {} : { source: sourceOf(view) }),
+    ...(view === undefined || view === null ? {} : { store: view.store ?? view }),
     ...(link === undefined ? {} : { rigidLink: link }),
     onSaved: () => {
       // 保存后通过 document-changed（SSE）重画树 / 属性面板；这里不直接改本地文档。

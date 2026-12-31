@@ -290,6 +290,37 @@ test('材料对话框：v8 字段（E GPa / ρ kN/m³ / grade / design），列�
   assert.equal(isHidden(byClass(handle.root, 'defs-design-fy')), true)
 })
 
+test('材料对话框：锁定态仍可打开查看，保存 / 删除禁用；解锁后恢复', async () => {
+  const doc = createStubDocument()
+  const { source } = createSource(createDefinitionsStore())
+  const listeners = new Set()
+  const store = {
+    state: { locked: true },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    setLocked(next) {
+      store.state.locked = next
+      for (const listener of [...listeners]) listener()
+    },
+  }
+  const { api } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source, store })
+  await flush()
+
+  // 只读内容照常可见：名称 / 类型列表 / 当前数值都在。
+  assert.equal(byClass(handle.root, 'defs-name').value, 'C30')
+  assert.equal(byClass(handle.footer, 'defs-confirm').disabled, true)
+  assert.equal(byClass(handle.footer, 'defs-apply').disabled, true)
+  assert.equal(byClass(handle.root, 'defs-delete').disabled, true)
+  assert.match(byClass(handle.footer, 'defs-lock-note').textContent, /锁定/)
+
+  store.setLocked(false)
+  assert.equal(byClass(handle.footer, 'defs-confirm').disabled, false)
+  assert.equal(byClass(handle.root, 'defs-delete').disabled, false)
+})
+
 test('材料对话框：E 空 / ν=0.5 / ρ 空 → 红框 + 中文错误 + 提交禁用', async () => {
   const doc = createStubDocument()
   const { source } = createSource(createDefinitionsStore())

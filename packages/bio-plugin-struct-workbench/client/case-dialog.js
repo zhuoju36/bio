@@ -54,6 +54,7 @@
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { resolveConfirm } from './dialog-confirm.js'
+import { bindLockedButton, dialogLockReason, dialogLocked } from './lock-rules.js'
 
 import {
   createDialogKit,
@@ -2272,6 +2273,9 @@ export function openCaseDialog(api, options = {}) {
   let cleanSnapshot = null
   let closed = false
   let disposeDocumentChanged = () => {}
+  let stopDeleteLock = () => {}
+  let stopApplyLock = () => {}
+  let stopOkLock = () => {}
 
   const confirmDiscard = () => {
     if (!dirty || closed) return true
@@ -2295,6 +2299,9 @@ export function openCaseDialog(api, options = {}) {
     height: 720,
     onBeforeClose: () => confirmDiscard(),
     onClose: () => {
+      stopDeleteLock()
+      stopApplyLock()
+      stopOkLock()
       closed = true
       disposeDocumentChanged()
       disposeDocumentChanged = () => {}
@@ -2441,6 +2448,10 @@ export function openCaseDialog(api, options = {}) {
       void save(true)
     },
   })
+  // 锁定 / 求解中只禁用写文档的按钮；列表浏览、类型参数与字段仍可查看。
+  stopDeleteLock = bindLockedButton(deleteButton, options.store).stop
+  stopApplyLock = bindLockedButton(applyButton, options.store).stop
+  stopOkLock = bindLockedButton(okButton, options.store).stop
   footerActions.append(
     deleteButton.element,
     cancelButton.element,
@@ -4098,6 +4109,11 @@ export function openCaseDialog(api, options = {}) {
   /** 删除当前工况：被组合 / 续算链引用时服务端拒绝，窗口保持打开说明原因。 */
   async function removeCase() {
     if (editingName === undefined || saving) return
+    if (dialogLocked(options.store)) {
+      footerError.textContent = dialogLockReason(options.store)
+      footerError.hidden = false
+      return
+    }
     const confirm = resolveConfirm(api, options.confirm)
     if (
       confirm !== undefined &&
@@ -4145,6 +4161,11 @@ export function openCaseDialog(api, options = {}) {
 
   async function save(closeAfter) {
     if (saving) return
+    if (dialogLocked(options.store)) {
+      footerError.textContent = dialogLockReason(options.store)
+      footerError.hidden = false
+      return
+    }
     const errors = refresh()
     if (errors.length > 0) return
     saving = true

@@ -29,6 +29,7 @@ import {
   linkPropertyTypeLabel,
 } from './link-property-model.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
+import { guardDialogEntry } from './lock-rules.js'
 import { jointPointOf, memberJointIds, membersById } from './nodes.js'
 import { toDisplayAngle } from './units.js'
 
@@ -317,9 +318,13 @@ function notifyLocked(view, action) {
 }
 
 export function requestLinkEdit(view, link, targetWindow = defaultWindow()) {
-  // 编辑连接要保存到文档：锁定期间先拦住，别打开一个永远存不进去的窗口。
-  if (!canEditModel(view, 'dialog-save')) {
-    notifyLocked(view, 'dialog-save')
+  // 锁定期间仍可打开查看连接设置；视口侧提交按钮会随锁禁用。求解中继续
+  // 在入口等待（文档冻结）。
+  if (
+    !guardDialogEntry(view, 'dialog-save', (message, kind) => {
+      view?.api?.notify?.(message, kind)
+    })
+  ) {
     return false
   }
   const id = finiteNumber(link?.id)

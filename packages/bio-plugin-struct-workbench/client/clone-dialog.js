@@ -23,6 +23,7 @@
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
+import { bindLockedButton } from './lock-rules.js'
 import {
   LENGTH_UNITS,
   convertUnitValue,
@@ -201,6 +202,7 @@ export function openCloneDialog(api, options = {}) {
   let handle
   let settled = false
   let applying = false
+  let stopApplyLock = () => {}
   let previewTimer = null
   try {
     handle = openWorkbenchDialog(api, {
@@ -210,6 +212,7 @@ export function openCloneDialog(api, options = {}) {
       size: 'standard',
       height: 460,
       onClose: () => {
+        stopApplyLock()
         settled = true
         if (previewTimer !== null) {
           clearTimeout(previewTimer)
@@ -353,6 +356,8 @@ export function openCloneDialog(api, options = {}) {
       void apply()
     },
   })
+  // 锁定 / 求解中仍可打开查看参数与预览，只禁用提交。
+  stopApplyLock = bindLockedButton(applyButton, store).stop
   footer.append(cancelButton.element, applyButton.element)
   handle.footer.append(footer)
 

@@ -1084,7 +1084,7 @@ test('只导荷面：面荷载置灰并指向面导荷载，面导荷载仍可�
   )
 })
 
-test('锁定态：十二条施加命令都零请求、不打开对话框、给可读提示', () => {
+test('锁定态：十二条施加命令都打开对话框查看、零写请求', () => {
   const { api, notifications } = createApi()
   const store = createStore({ selectionSet: { members: [1], nodes: [] } })
   store.state.locked = true
@@ -1098,13 +1098,8 @@ test('锁定态：十二条施加命令都零请求、不打开对话框、给�
     },
   })
   for (const command of commands) command.run()
-  assert.equal(opens, 0, '模型锁定时一条对话框都不开')
-  assert.equal(notifications.length, 12)
-  for (const notification of notifications) {
-    assert.equal(notification.kind, 'info')
-    assert.match(notification.message, /模型已锁定/)
-    assert.match(notification.message, /解锁/)
-  }
+  assert.equal(opens, 12, '锁定态仍应打开每条设置窗口查看')
+  assert.equal(notifications.length, 0, '锁定态打开查看不应弹错误提示')
 })
 
 test('缺荷载接口：十二条命令都禁用并说明缺什么', () => {

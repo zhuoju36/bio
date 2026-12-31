@@ -623,7 +623,7 @@ function ensureResponseSpectrumStyles(api, doc) {
  * 打开命名反应谱库对话框。
  *
  * @param {object} api 客户端插件 facade（必须有 `openDialog`）
- * @param {{source?: object, spectrum?: object, confirm?: Function, onSaved?: Function}} [options]
+ * @param {{source?: object, store?: object, spectrum?: object, confirm?: Function, onSaved?: Function}} [options]
  */
 export function openResponseSpectrumDialog(api, options = {}) {
   if (!canOpenDialog(api)) {
@@ -655,6 +655,8 @@ export function openResponseSpectrumDialog(api, options = {}) {
     ...DIALOG_SIZE,
     listTitle: t('workbench.response-spectrum.list-title'),
     newLabel: t('workbench.response-spectrum.new'),
+    store: options.store,
+    onLockChange: () => refresh(),
     confirm: options.confirm,
     isDirty: () => dirty && !closed,
     onClose: () => {
@@ -851,7 +853,7 @@ export function openResponseSpectrumDialog(api, options = {}) {
     frame.setApplyLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
     frame.setConfirmLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     frame.copyButton.disabled = saving
-    frame.deleteButton.disabled = saving || currentId === null
+    frame.deleteButton.disabled = saving || frame.locked || currentId === null
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
     updateUsage()
     // 点列 / 单位变化立即重画曲线（与校验同一个入口，避免两套失效条件）。

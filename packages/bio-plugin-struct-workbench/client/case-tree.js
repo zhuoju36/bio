@@ -52,6 +52,7 @@ import { canOpenDialog } from './dialog-open.js'
 import { resolveConfirm } from './dialog-confirm.js'
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
+import { guardDialogEntry } from './lock-rules.js'
 import { CASE_TYPE_LABELS, openCaseDialog } from './case-dialog.js'
 import { createPanel } from './panel.js'
 import { store as defaultStore } from './store.js'
@@ -360,15 +361,13 @@ function openNodeDialog(view, node) {
     return
   }
   view?.onSelectCase?.(node.name)
-  // 对话框保存本身还有数据源兜底；这里先拦在门口，点编辑时就能看到原因。
-  if (!canEditModel(view, 'dialog-save')) {
-    const message = blockedNotice('dialog-save')
-    notifyError(view, message)
-    return
-  }
+  // 锁定期间仍允许打开工况设置查看字段；保存按钮跟着锁禁用，写请求另有
+  // 服务面兜底闸门与服务端校验。求解中才需要在入口等待（文档冻结）。
+  if (!guardDialogEntry(view, 'dialog-save', (message) => notifyError(view, message))) return
   try {
     openCaseDialog(api, {
       source: view.source,
+      store: view.store ?? view,
       case: node.loadCase,
       onSaved: () => view?.refresh?.(),
       // 结构化阶段编辑器「从当前选择加入激活」的输入（P7.3）。

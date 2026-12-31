@@ -416,7 +416,7 @@ test('命令：镜像复制在「变换」组；空选 / 只选节点时禁用�
   assert.equal(nodeMirror.enabled(), false, '节点不是文档实体，不能镜像复制')
 })
 
-test('命令：选中构件或连接时镜像复制启用；锁定 / 求解中禁用', () => {
+test('命令：选中构件或连接时镜像复制启用；锁定仍可打开；求解中禁用', () => {
   const member = makeCommandHarness({
     ...memberSelection(),
     document: sampleDocument(),
@@ -440,8 +440,7 @@ test('命令：选中构件或连接时镜像复制启用；锁定 / 求解中�
     locked: true,
   })
   const lockedMirror = locked.commands.find((c) => c.id === 'struct.model.transform.mirror')
-  assert.equal(lockedMirror.enabled(), false)
-  assert.match(lockedMirror.disabledReason(), /锁定/)
+  assert.equal(lockedMirror.enabled(), true)
 
   const solving = makeCommandHarness({
     ...memberSelection(),
@@ -455,7 +454,7 @@ test('命令：选中构件或连接时镜像复制启用；锁定 / 求解中�
   )
 })
 
-test('命令：宿主缺 mirror 接口时说明缺哪个端点；run 打开镜像窗口；锁定态 run 被拦', async () => {
+test('命令：宿主缺 mirror 接口时说明缺哪个端点；run 打开镜像窗口；锁定态仍打开查看', async () => {
   const doc = createStubDocument()
   const { api } = makeApi(doc, { document: () => sampleDocument() })
   const store = {
@@ -497,6 +496,6 @@ test('命令：宿主缺 mirror 接口时说明缺哪个端点；run 打开镜�
     store: lockedStore,
   })
   lockedCommands.commands.find((c) => c.id === 'struct.model.transform.mirror').run()
-  assert.equal(locked.host.opened.length, 0, '锁定态不打开窗口')
-  assert.match(locked.notifications[0]?.message ?? '', /锁定/)
+  assert.equal(locked.host.opened.length, 1, '锁定态仍可打开窗口查看参数')
+  assert.equal(locked.host.opened[0].options.title, translate('zh-CN', 'workbench.mirror.title'))
 })

@@ -73,6 +73,7 @@ import {
 } from './definitions-model.js'
 import { createDialogKit, onDocumentChanged } from './load-editor-dialog.js'
 import { resolveConfirm } from './dialog-confirm.js'
+import { dialogLockReason, dialogLocked, watchModelLock } from './lock-rules.js'
 import { sectionPartsOutline } from './section-outline.js'
 import { ensureSectionShapeRegistry } from './section-shape-registry.js'
 import { sectionLabelOf } from './section-summary.js'
@@ -253,6 +254,12 @@ function messageOf(error) {
 export function createDialogFrame(api, options) {
   // P155：确认统一走平台消息对话框（api.ui.confirm），不再退回原生 confirm。
   const confirmFn = resolveConfirm(api, options.confirm)
+  // 锁定 / 求解中仍允许打开定义对话框查看字段；这里只负责让 footer 的提交、
+  // 列表里的删除和导入确认等真正写文档的按钮跟着状态禁用（新建 / 复制只改
+  // 本地草稿，仍可用来查看表单）。
+  const lockContext = options.store
+  let locked = dialogLocked(lockContext)
+  let stopLockWatch = () => {}
   const handle = openWorkbenchDialog(api, {
     id: options.id,
     title: options.title,
@@ -272,7 +279,10 @@ export function createDialogFrame(api, options) {
         confirmLabel: '放弃修改',
       })
     },
-    onClose: options.onClose,
+    onClose: () => {
+      stopLockWatch()
+      options.onClose?.()
+    },
   })
 
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
@@ -344,6 +354,12 @@ export function createDialogFrame(api, options) {
   root.append(listPane, formPane)
   handle.body.append(root)
 
+  const lockNote = kit.element('span', 'defs-lock-note', '')
+  lockNote.hidden = !locked
+  if (locked) {
+    lockNote.textContent = dialogLockReason(lockContext)
+    lockNote.title = lockNote.textContent
+  }
   const footerError = kit.element('span', 'defs-footer-error')
   const cancelControl = kit.button({
     label: t('dialog.cancel'),
@@ -364,6 +380,7 @@ export function createDialogFrame(api, options) {
     variant: 'primary',
   })
   handle.footer.append(
+    lockNote,
     footerError,
     cancelControl.element,
     applyControl.element,
@@ -373,7 +390,7 @@ export function createDialogFrame(api, options) {
   /** 标题旁的"未应用"标记；关掉时传 null。 */
   const dirtyMark = kit.element('span', 'defs-dirty', '未应用')
 
-  return {
+  const frame = {
     handle,
     doc,
     kit,
@@ -387,6 +404,14 @@ export function createDialogFrame(api, options) {
     deleteButton,
     formPane,
     footerError,
+    lockNote,
+    /** 当前是否处于"只能查看"（锁定或求解中）。按钮更新逻辑统一读这里。 */
+    get locked() {
+      return locked
+    },
+    get lockReason() {
+      return locked ? dialogLockReason(lockContext) : ''
+    },
     cancelButton: cancelControl.element,
     applyButton: applyControl.element,
     confirmButton: confirmControl.element,
@@ -401,6 +426,19 @@ export function createDialogFrame(api, options) {
     dirtyMark,
     confirm: confirmFn,
   }
+
+  if (lockContext !== undefined && lockContext !== null) {
+    stopLockWatch = watchModelLock(lockContext, (next) => {
+      locked = next
+      lockNote.textContent = locked ? dialogLockReason(lockContext) : ''
+      lockNote.title = lockNote.textContent
+      lockNote.hidden = !locked
+      // 调用方在打开时还没有定义好 refresh（函数声明会提升，但为稳妥仍由
+      // 调用方通过 onLockChange 传入）。它负责把新锁态合进自己的按钮条件。
+      options.onLockChange?.()
+    })
+  }
+  return frame
 }
 
 /* ─────────────────────────── 通用绘制 ─────────────────────────── */
@@ -430,17 +468,18 @@ export function paintFieldErrors(controls, errors) {
 
 /** 更新"应用/确定"的可用性（非法参数时禁用提交）。 */
 export function setSubmitEnabled(frame, enabled) {
+  const allowed = enabled === true && frame.locked !== true
   // 必须走原语句柄的 `setDisabled`：直接改元素 disabled 会被随后的
   // `setApplyLabel()`（内部 update → syncDisabled）按旧 state 复位。
   if (typeof frame.applyControl?.setDisabled === 'function') {
-    frame.applyControl.setDisabled(!enabled)
+    frame.applyControl.setDisabled(!allowed)
   } else {
-    frame.applyButton.disabled = !enabled
+    frame.applyButton.disabled = !allowed
   }
   if (typeof frame.confirmControl?.setDisabled === 'function') {
-    frame.confirmControl.setDisabled(!enabled)
+    frame.confirmControl.setDisabled(!allowed)
   } else {
-    frame.confirmButton.disabled = !enabled
+    frame.confirmButton.disabled = !allowed
   }
 }
 
@@ -498,7 +537,7 @@ function materialRowDetail(material) {
  * 打开材料定义对话框。
  *
  * @param {object} api 客户端插件 facade
- * @param {{source?: object, confirm?: Function, openLibrary?: boolean}} [options]
+ * @param {{source?: object, store?: object, confirm?: Function, openLibrary?: boolean}} [options]
  * @returns {object | undefined} 平台对话框句柄；宿主不支持编辑时返回 undefined
  */
 export function openMaterialDialog(api, options = {}) {
@@ -529,6 +568,8 @@ export function openMaterialDialog(api, options = {}) {
     ...MATERIAL_DIALOG_SIZE,
     listTitle: '材料',
     newLabel: '+ 新建',
+    store: options.store,
+    onLockChange: () => refresh(),
     confirm: options.confirm,
     isDirty: () => dirty && !closed,
     onClose: () => {
@@ -740,7 +781,7 @@ export function openMaterialDialog(api, options = {}) {
     frame.setApplyLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
     frame.setConfirmLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     frame.copyButton.disabled = saving
-    frame.deleteButton.disabled = saving || currentId === null
+    frame.deleteButton.disabled = saving || frame.locked || currentId === null
     importButton.setDisabled(saving)
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
     renderDesignVisibility()
@@ -951,6 +992,8 @@ export function openMaterialDialog(api, options = {}) {
         void runImport(parseLibraryChoice(picker.value))
       },
     })
+    confirmImport.setDisabled(frame.locked)
+    if (frame.locked) confirmImport.element.title = frame.lockReason
     const cancelImport = kit.button({
       label: t('dialog.cancel'),
       className: 'defs-import-cancel-material',
@@ -1079,7 +1122,7 @@ function draftPartsForPreview(draft) {
  *
  * @param {object} api 客户端插件 facade
  * @param {{
- *   source?: object, shapes?: object[]|object|Function,
+ *   source?: object, store?: object, shapes?: object[]|object|Function,
  *   confirm?: Function, openLibrary?: boolean,
  *   category?: 'frame'|'surface'|'solid',
  * }} [options]
@@ -1159,6 +1202,8 @@ export function openSectionDialog(api, options = {}) {
     ...(surfaceMode ? SURFACE_DIALOG_SIZE : SECTION_DIALOG_SIZE),
     listTitle: t(sectionKindKey),
     newLabel: '+ 新建',
+    store: options.store,
+    onLockChange: () => refresh(),
     confirm: options.confirm,
     isDirty: () => dirty && !closed,
     onClose: () => {
@@ -1592,7 +1637,7 @@ export function openSectionDialog(api, options = {}) {
     frame.setApplyLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
     frame.setConfirmLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     frame.copyButton.disabled = saving
-    frame.deleteButton.disabled = saving || currentId === null
+    frame.deleteButton.disabled = saving || frame.locked || currentId === null
     importButton.setDisabled(saving)
     nameInput.setDisabled(saving)
     frame.newButton.disabled = saving
@@ -2318,6 +2363,8 @@ export function openSectionDialog(api, options = {}) {
         void runImport(parseLibraryChoice(picker.value))
       },
     })
+    confirmImport.setDisabled(frame.locked)
+    if (frame.locked) confirmImport.element.title = frame.lockReason
     const cancelImport = kit.button({
       label: t('dialog.cancel'),
       className: 'defs-import-cancel',

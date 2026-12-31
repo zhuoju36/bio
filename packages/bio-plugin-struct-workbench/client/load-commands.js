@@ -48,6 +48,7 @@
 
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
+import { guardDialogEntry } from './lock-rules.js'
 import { guardModelEdit } from './model-lock.js'
 
 import {
@@ -251,10 +252,11 @@ export function createLoadCommands({
 
   /** 打开一个编辑对话框；失败说清"哪个窗口、为什么"。 */
   const openEditor = (openFn) => {
-    if (!guardModelEdit(store?.state, 'dialog-save', notify)) return false
+    if (!guardDialogEntry(store?.state, 'dialog-save', notify)) return false
     try {
       openFn(api, {
         source,
+        store,
         onSaved: refreshPanels,
       })
       return true
@@ -474,7 +476,7 @@ export function createLoadCommands({
    * 也重新有了入口。
    */
   function editExisting() {
-    if (!guardModelEdit(store?.state, 'dialog-save', notify)) return false
+    if (!guardDialogEntry(store?.state, 'dialog-save', notify)) return false
     if (source === null || typeof source !== 'object' || typeof source.document !== 'function') {
       notify(t('workbench.load.edit-no-api'), 'error')
       return false
@@ -482,6 +484,7 @@ export function createLoadCommands({
     try {
       dialogFns.openLoadPickerDialog(api, {
         source,
+        store,
         onChanged: refreshPanels,
         onSelect: (selection) => {
           store?.selectLoad?.({

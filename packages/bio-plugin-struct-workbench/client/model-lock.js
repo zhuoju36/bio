@@ -3,14 +3,14 @@
  *
  * ## 锁什么、不锁什么
  *
- * 锁上后**所有改文档的入口**失效：属性应用、表格行内写操作、各类定义/工况/
- * 组合/时程对话框保存、树/表删除、撤销/重做、参数化生成。查看类操作一律照常：
- * 选择 / 框选 / 模型树选择、切视图与显示设置、结果视图与云图、求解/重算
- * （不改文档）、导出 CSV / 截图、帮助。
+ * 锁上后**所有改文档的提交动作**失效：属性应用、表格行内写操作、树/表删除、
+ * 撤销/重做、参数化生成。设置类对话框（定义 / 工况 / 组合 / 荷载 / 指定等）
+ * 仍可打开查看已有属性，只把其中保存 / 应用 / 删除 / 导入等真正写文档的
+ * 按钮禁用，并给出解锁路径。查看类操作一律照常：选择 / 框选、切视图与显示
+ * 设置、结果视图与云图、求解/重算、导出 CSV / 截图、帮助。
  *
- * 为什么用**允许清单的反面**（只锁写入口）而不是把所有按钮禁用：锁定不是
- * "界面坏了"。按钮仍然可点，点下去给一句可读的原因——把按钮藏起来或灰掉，
- * 用户只会以为功能缺失（这正是任务里明确禁止的"把锁定实现成删按钮"）。
+ * 为什么锁定不是"把入口删掉"：锁定不是界面坏了。对话框可以照常打开读取，
+ * 写动作按钮就地禁用并说明原因；否则用户连已有材料、截面、工况都看不了。
  *
  * ## 边界（v1 的诚实声明）
  *
@@ -47,11 +47,24 @@
 
 import { announceInfo } from './announce.js'
 import { t } from './i18n.js'
+import {
+  blockedNotice,
+  blockedSolvingNotice,
+  canEditModel,
+} from './lock-rules.js'
 import { viewHasResults } from './result-presence.js'
 import { openUnlockDialog } from './unlock-dialog.js'
 
-/** 锁状态变化事件（工作台 → 视口）。`detail = { locked: boolean }`。 */
-export const LOCK_CHANGED_EVENT = 'bio:struct-lock-changed'
+export {
+  LOCK_CHANGED_EVENT,
+  MODEL_EDIT_ACTIONS,
+  blockedNotice,
+  blockedSolvingNotice,
+  canEditModel,
+  guardDialogEntry,
+  guardModelEdit,
+  isModelEditAction,
+} from './lock-rules.js'
 
 /**
  * 结果被清空事件（工作台 → 视口，`detail = { cleared: number }`）。
@@ -67,103 +80,6 @@ export const DOCUMENT_REPLACED_EVENT = 'bio:document-replaced'
 
 /** 文件页打开 / 导入 / 另存为成功后广播的事件（同样意味着"换了一份模型"）。 */
 export const DOCUMENT_OPENED_EVENT = 'bio:document-opened'
-
-/**
- * 工作台侧**改文档**的动作枚举。
- *
- * 稳定字符串（不翻译、不随界面语言变化），只用于"给用户哪句解释"与测试矩阵。
- * 新增写入口必须在这里加一项，否则 {@link canEditModel} 对未知动作**一律拒绝**
- * （fail-closed：拼错动作名不会悄悄放行）。
- */
-export const MODEL_EDIT_ACTIONS = Object.freeze([
-  'property-apply',
-  'table-edit',
-  'dialog-save',
-  'tree-delete',
-  'undo',
-  'redo',
-  'generate',
-])
-
-const ACTION_LABEL_KEYS = Object.freeze({
-  'property-apply': 'workbench.lock.action.property-apply',
-  'table-edit': 'workbench.lock.action.table-edit',
-  'dialog-save': 'workbench.lock.action.dialog-save',
-  'tree-delete': 'workbench.lock.action.tree-delete',
-  undo: 'workbench.lock.action.undo',
-  redo: 'workbench.lock.action.redo',
-  generate: 'workbench.lock.action.generate',
-})
-
-/** 动作是否属于"改文档"（未知动作返回 false）。 */
-export function isModelEditAction(action) {
-  return typeof action === 'string' && MODEL_EDIT_ACTIONS.includes(action)
-}
-
-/**
- * 当前是否能执行某个改文档动作。
- *
- * `context` 只读 `locked` 与求解状态（工作台 store 快照或 store 本身都行）。
- * 缺字段 / 非布尔 / `null` 一律按**未锁定、未求解**——锁定是显式会话态，
- * 求解由 `analysisStatus.phase === 'solving'` 表达；读不到就按旧行为放行。
- * **未知动作**一律 false：入口拼错时宁可拦住并报出来，也不要静默放行一个
- * 没有文案的写操作。
- *
- * P93：求解期间文档必须保持不变（服务端 `edit()` 本来就会拒绝），客户端在
- * 所有写入口先给一句可读原因，而不是等服务端 409。
- *
- * @param {{locked?: unknown, solving?: unknown, analysisStatus?: {phase?: unknown}}|null|undefined} context
- * @param {string} action
- * @returns {boolean}
- */
-export function canEditModel(context, action) {
-  if (!isModelEditAction(action)) return false
-  if (context?.solving === true || context?.analysisStatus?.phase === 'solving') return false
-  return context?.locked !== true
-}
-
-/** 求解中拦写的可操作文案（与关闭被拦同一口径：等它结束，不承诺取消）。 */
-export function blockedSolvingNotice(action) {
-  const key = isModelEditAction(action)
-    ? ACTION_LABEL_KEYS[action]
-    : 'workbench.lock.action.edit'
-  return t('workbench.lock.blocked-solving', { action: t(key) })
-}
-
-/**
- * 被拦住时的**可操作**文案：说清为什么、去哪里解锁。
- *
- * @param {string} action {@link MODEL_EDIT_ACTIONS} 之一
- * @returns {string}
- */
-export function blockedNotice(action) {
-  const key = isModelEditAction(action)
-    ? ACTION_LABEL_KEYS[action]
-    : 'workbench.lock.action.edit'
-  return t('workbench.lock.blocked', { action: t(key) })
-}
-
-/**
- * 命令入口的统一判定：锁定则提示并返回 false。
- *
- * 按钮**不**被禁用——`run` 照常执行到这里，由本函数给出可读原因。
- *
- * @param {{locked?: unknown}|null|undefined} context
- * @param {string} action
- * @param {(message: string, kind?: string) => void} [notify] 宿主通知条
- * @returns {boolean} true = 可以继续
- */
-export function guardModelEdit(context, action, notify) {
-  if (canEditModel(context, action)) return true
-  const solving = context?.solving === true || context?.analysisStatus?.phase === 'solving'
-  const message = solving ? blockedSolvingNotice(action) : blockedNotice(action)
-  try {
-    if (typeof notify === 'function') notify(message, 'info')
-  } catch {
-    // 提示通道本身失败不能让命令吞掉；返回值仍然告诉调用方"被拦住"。
-  }
-  return false
-}
 
 /* ─────────────── 服务面写方法的兜底闸门 ─────────────── */
 

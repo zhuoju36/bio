@@ -381,11 +381,17 @@ function createCommandHarness({ document = documentWithMembers(), locked = false
   }
 }
 
-test('命令：锁定态禁用并说明解锁路径', () => {
+test('命令：锁定态仍可打开编组设置，提交按钮禁用', () => {
   const harness = createCommandHarness({ locked: true })
   const create = harness.byId('struct.group.create')
-  assert.equal(create.enabled(), false)
-  assert.match(create.disabledReason(), /解锁/)
+  assert.equal(create.enabled(), true)
+  create.run()
+  const dialog = harness.host.last()
+  assert.ok(dialog, '锁定态应打开查看对话框')
+  const confirm = collectElements(dialog.root, (element) =>
+    String(element.className ?? '').split(/\s+/).includes('group-dialog-confirm'),
+  )[0]
+  assert.equal(confirm.disabled, true, '锁定态提交按钮必须禁用')
 
 })
 
@@ -522,13 +528,16 @@ test('命令：重命名 / 删除对话框提交正确的 action / id / name', a
   harness.dispose()
 })
 
-test('命令：锁定态 run 被拦住，零请求（source.saveGroup 一次都不调）', () => {
+test('命令：锁定态仍打开对话框，提交按钮禁用，零请求', () => {
   const harness = createCommandHarness({ locked: true })
   harness.store.selectGroup(50)
   harness.byId('struct.group.delete').run()
-  assert.equal(harness.host.last(), undefined, '锁定态不应打开对话框')
+  assert.ok(harness.host.last(), '锁定态应打开对话框查看')
+  const confirm = collectElements(harness.host.last().root, (element) =>
+    String(element.className ?? '').split(/\s+/).includes('group-dialog-confirm'),
+  )[0]
+  assert.equal(confirm.disabled, true)
   assert.equal(harness.calls.length, 0, '锁定态不应发出任何写请求')
-  assert.ok(harness.notifications.some((item) => /解锁/.test(item.message)))
 })
 
 /* ───────────────── P7.4：编组含连接与节点引用 ───────────────── */

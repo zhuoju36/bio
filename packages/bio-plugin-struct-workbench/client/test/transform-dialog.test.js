@@ -9,7 +9,7 @@
  *  - 影响预览走 `previewTransform`（dryRun），与写入口是两个方法；
  *  - 预览说"会被拒绝"时「应用」禁用；参数非法时不发预览；
  *  - 应用成功才关窗 + 刷新 + 回执；失败原地显示原因；
- *  - 命令：空选禁用并说明、锁定拦截、打开时带初始 tab。
+ *  - 命令：空选禁用并说明、锁定态仍能打开查看、求解中禁用、打开时带初始 tab。
  */
 
 import assert from 'node:assert/strict'
@@ -356,6 +356,32 @@ test('对话框：打开即预演（previewTransform 带 targets），并显示�
   handle.close()
 })
 
+test('对话框：锁定态仍可打开查看，应用禁用；解锁后恢复', async () => {
+  const doc = createStubDocument()
+  const { source } = createTransformSource()
+  const { api, host } = makeApi(doc, source)
+  const listeners = new Set()
+  const store = {
+    state: { ...memberSelection(), locked: true },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    setLocked(next) {
+      store.state.locked = next
+      for (const listener of [...listeners]) listener()
+    },
+  }
+  const handle = openTransformDialog(api, { source, store })
+  await flush(0)
+  assert.equal(byClass(host.last().root, 'transform-apply').disabled, true)
+  assert.notEqual(byClass(host.last().root, 'transform-dx-x').disabled, true)
+
+  store.setLocked(false)
+  assert.notEqual(byClass(host.last().root, 'transform-apply').disabled, true)
+  handle.close()
+})
+
 test('对话框：应用 = transform（写），成功后关窗 + 刷新 + 回执', async () => {
   const doc = createStubDocument()
   const { source, calls } = createTransformSource()
@@ -552,15 +578,14 @@ test('命令：空选禁用并说明原因；选中构件后启用', () => {
   assert.equal(rotateCommand.enabled(), true)
 })
 
-test('命令：锁定 / 求解中禁用（说明去哪里解锁）', () => {
+test('命令：锁定仍可打开；求解中禁用', () => {
   const locked = makeCommandHarness({
     ...memberSelection(),
     document: sampleDocument(),
     locked: true,
   })
   const command = locked.commands[0]
-  assert.equal(command.enabled(), false)
-  assert.match(command.disabledReason(), /锁定/)
+  assert.equal(command.enabled(), true)
 
   const solving = makeCommandHarness({
     ...memberSelection(),
@@ -572,7 +597,7 @@ test('命令：锁定 / 求解中禁用（说明去哪里解锁）', () => {
   assert.match(solving.commands[0].disabledReason(), /求解/)
 })
 
-test('命令：run 打开对应初始 tab；锁定态 run 被拦（不打开窗口）', () => {
+test('命令：run 打开对应初始 tab；锁定态仍打开查看', () => {
   const selected = makeCommandHarness({
     ...memberSelection(),
     document: sampleDocument(),
@@ -589,8 +614,8 @@ test('命令：run 打开对应初始 tab；锁定态 run 被拦（不打开窗�
     locked: true,
   })
   locked.commands[0].run()
-  assert.equal(locked.host.opened.length, 0, '锁定态不打开窗口')
-  assert.match(locked.notifications[0]?.message ?? '', /锁定/)
+  assert.equal(locked.host.opened.length, 1, '锁定态仍可打开窗口查看参数')
+  assert.equal(locked.host.opened[0].options.title, translate('zh-CN', 'workbench.transform.title'))
 })
 
 test('命令：宿主缺 transform 接口时禁用并说明', () => {

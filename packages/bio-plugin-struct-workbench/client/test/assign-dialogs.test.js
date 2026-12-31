@@ -749,7 +749,7 @@ test('对话框：服务端拒绝时原文显示、不关窗、不刷新', async
   assert.equal(changed, 0, '失败不得刷新 / 通知成功')
 })
 
-test('对话框：锁定态确认 → 零写请求，给出解锁路径', async () => {
+test('对话框：锁定态确认禁用、给出解锁路径，零写请求', async () => {
   const document = sampleDocument()
   const members = [document.members[2]]
   const { fetch, requests } = createFetch()
@@ -757,9 +757,9 @@ test('对话框：锁定态确认 → 零写请求，给出解锁路径', async 
   const view = viewOf(document, { fetchBox: { fetch }, locked: true })
   void openMemberSegmentsAssignDialog(api, { view, members })
   byClass(host.last().handle.root, 'assign-segments-input').value = '4'
-  await confirmDialog(host)
+  assert.equal(findAction(host.last().handle.root, 'assign-confirm').disabled, true)
+  assert.match(byClass(host.last().handle.root, 'assign-lock-note').textContent, /锁定/)
   assert.equal(requests.length, 0)
-  assert.match(byClass(host.last().handle.root, 'assign-dialog-error').textContent, /锁定/)
 })
 
 /* ─────────────────────────── 节点坐标（P166） ─────────────────────────── */
@@ -860,16 +860,16 @@ test('节点坐标对话框：服务端拒绝原文显示、不关窗、不刷�
   assert.equal(changed, 0)
 })
 
-test('节点坐标对话框：锁定态确认 → 零写请求，给出解锁路径', async () => {
+test('节点坐标对话框：锁定态确认禁用、给出解锁路径，零写请求', async () => {
   const document = sampleDocument()
   const { fetch, requests } = createFetch()
   const { api, host } = createApi(createStubDocument())
   const view = viewOf(document, { fetchBox: { fetch }, locked: true })
   void openNodeCoordinatesAssignDialog(api, { view, node: { id: 1, point: [0, 0, 0] } })
   byClass(host.last().handle.root, 'assign-node-coordinate-x').value = '1'
-  await confirmDialog(host)
+  assert.equal(findAction(host.last().handle.root, 'assign-confirm').disabled, true)
+  assert.match(byClass(host.last().handle.root, 'assign-lock-note').textContent, /锁定/)
   assert.equal(requests.length, 0)
-  assert.match(byClass(host.last().handle.root, 'assign-dialog-error').textContent, /锁定/)
 })
 
 /* ─────────────────────────── 变截面（P166） ─────────────────────────── */

@@ -162,6 +162,9 @@ export function createPanel(options) {
 
       const viewOf = () => ({
         ...store.state,
+        // 树 / 属性面板里的编辑入口把 store 交给对话框，让对话框订阅锁状态：
+        // 锁定后仍可打开查看，但保存类按钮必须随时跟着锁变化禁用 / 恢复。
+        store,
         // 编辑类面板（荷载 / 表格）要发 HTTP 并让面板重画：数据源与 facade 由
         // 客户端插件在 `apply(api)` 时注入 store，这里只透传，不另造一份引用。
         source: store.source,

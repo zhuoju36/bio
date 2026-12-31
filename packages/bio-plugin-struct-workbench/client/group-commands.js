@@ -3,7 +3,8 @@
  *
  * 从 `index.js` 拆出来是为可测：命令契约（id / tab / enabled / disabledReason /
  * run 的实际请求参数）要能在不起完整客户端插件的情况下断言，否则只能靠真机
- * 验收——锁定态禁用、无选中禁用这类决策点最容易在重构里悄悄失效。
+ * 验收——锁定态仍可打开查看但提交禁用、求解中 / 无选中禁用这类决策点最
+ * 容易在重构里悄悄失效。
  */
 
 import {
@@ -15,7 +16,7 @@ import {
   openUnassignGroupDialog,
 } from './group-dialog.js'
 import { t } from './i18n.js'
-import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
+import { guardDialogEntry, isModelSolving } from './lock-rules.js'
 import { idListKey } from './selection-key.js'
 
 /**
@@ -135,10 +136,11 @@ export function createGroupCommands({ api, source, store }) {
   }
   const disabledReason = () => {
     if (!canSave()) return t('workbench.group.save-unavailable')
-    if (store.state.locked === true) return blockedNotice(editAction)
-    return t('workbench.group.solving-disabled')
+    if (isModelSolving(store.state)) return t('workbench.group.solving-disabled')
+    return undefined
   }
-  const allowed = () => canSave() && canEditModel(store.state, editAction)
+  // 锁定只禁用对话框里的提交，不拦入口；求解中仍等待文档冻结结束。
+  const allowed = () => canSave() && !isModelSolving(store.state)
   const suggestGroupName = () => {
     const used = new Set(documentGroups().map((group) => String(group.name ?? '')))
     // 从 1 起找第一个没被占用的「编组 N」：删掉「编组 2」后再建，用户得到的
@@ -184,10 +186,11 @@ export function createGroupCommands({ api, source, store }) {
       enabled: allowed,
       disabledReason,
       run() {
-        if (!guardModelEdit(store.state, editAction, notify)) return
+        if (!guardDialogEntry(store.state, editAction, notify)) return
         try {
           openCreateGroupDialog(api, {
             source,
+            store,
             memberIds: selectedMemberIds(),
             linkIds: selectedLinkIds(),
             jointIds: selectedJointIds(),
@@ -215,19 +218,18 @@ export function createGroupCommands({ api, source, store }) {
       icon,
       enabled: () => allowed() && selectedGroup() !== undefined,
       disabledReason: () => {
-        if (!canSave() || store.state.locked === true) return disabledReason()
-        return selectedGroup() === undefined
-          ? t('workbench.group.select-first')
-          : t('workbench.group.solving-disabled')
+        if (!canSave()) return disabledReason()
+        if (selectedGroup() === undefined) return t('workbench.group.select-first')
+        return isModelSolving(store.state) ? t('workbench.group.solving-disabled') : undefined
       },
       run() {
-        if (!guardModelEdit(store.state, editAction, notify)) return
+        if (!guardDialogEntry(store.state, editAction, notify)) return
         const group = selectedGroup()
         if (group === undefined) {
           notify(t('workbench.group.select-first'), 'info')
           return
         }
-        openRenameGroupDialog(api, { source, group, onSaved: refreshAfterSave })
+        openRenameGroupDialog(api, { source, store, group, onSaved: refreshAfterSave })
       },
     },
     {
@@ -241,13 +243,12 @@ export function createGroupCommands({ api, source, store }) {
       icon,
       enabled: () => allowed() && selectedGroup() !== undefined,
       disabledReason: () => {
-        if (!canSave() || store.state.locked === true) return disabledReason()
-        return selectedGroup() === undefined
-          ? t('workbench.group.select-first')
-          : t('workbench.group.solving-disabled')
+        if (!canSave()) return disabledReason()
+        if (selectedGroup() === undefined) return t('workbench.group.select-first')
+        return isModelSolving(store.state) ? t('workbench.group.solving-disabled') : undefined
       },
       run() {
-        if (!guardModelEdit(store.state, editAction, notify)) return
+        if (!guardDialogEntry(store.state, editAction, notify)) return
         const group = selectedGroup()
         if (group === undefined) {
           notify(t('workbench.group.select-first'), 'info')
@@ -255,6 +256,7 @@ export function createGroupCommands({ api, source, store }) {
         }
         openDeleteGroupDialog(api, {
           source,
+          store,
           group,
           memberCount: totalCountOf(group.id),
           onSaved: refreshAfterSave,
@@ -272,16 +274,16 @@ export function createGroupCommands({ api, source, store }) {
       icon,
       enabled: () => allowed() && selectedObjectCount() > 0 && documentGroups().length > 0,
       disabledReason: () => {
-        if (!canSave() || store.state.locked === true) return disabledReason()
+        if (!canSave()) return disabledReason()
         if (selectedObjectCount() === 0) return t('workbench.group.select-objects-first')
-        return documentGroups().length === 0
-          ? t('workbench.group.no-groups')
-          : t('workbench.group.solving-disabled')
+        if (documentGroups().length === 0) return t('workbench.group.no-groups')
+        return isModelSolving(store.state) ? t('workbench.group.solving-disabled') : undefined
       },
       run() {
-        if (!guardModelEdit(store.state, editAction, notify)) return
+        if (!guardDialogEntry(store.state, editAction, notify)) return
         openAssignGroupDialog(api, {
           source,
+          store,
           groups: documentGroups().map((group) => ({
             ...group,
             memberCount: totalCountOf(group.id),
@@ -304,13 +306,12 @@ export function createGroupCommands({ api, source, store }) {
       icon,
       enabled: () => allowed() && selectedGroup() !== undefined,
       disabledReason: () => {
-        if (!canSave() || store.state.locked === true) return disabledReason()
-        return selectedGroup() === undefined
-          ? t('workbench.group.select-first')
-          : t('workbench.group.solving-disabled')
+        if (!canSave()) return disabledReason()
+        if (selectedGroup() === undefined) return t('workbench.group.select-first')
+        return isModelSolving(store.state) ? t('workbench.group.solving-disabled') : undefined
       },
       run() {
-        if (!guardModelEdit(store.state, editAction, notify)) return
+        if (!guardDialogEntry(store.state, editAction, notify)) return
         const group = selectedGroup()
         if (group === undefined) {
           notify(t('workbench.group.select-first'), 'info')
@@ -318,6 +319,7 @@ export function createGroupCommands({ api, source, store }) {
         }
         openGroupColorDialog(api, {
           source,
+          store,
           group,
           color: group.attributes?.color,
           onSaved: refreshAfterSave,
@@ -335,14 +337,16 @@ export function createGroupCommands({ api, source, store }) {
       icon,
       enabled: () => allowed() && groupsContainingSelection().length > 0,
       disabledReason: () => {
-        if (!canSave() || store.state.locked === true) return disabledReason()
+        if (!canSave()) return disabledReason()
         if (selectedObjectCount() === 0) return t('workbench.group.select-objects-first')
-        return t('workbench.group.no-member-groups')
+        if (groupsContainingSelection().length === 0) return t('workbench.group.no-member-groups')
+        return isModelSolving(store.state) ? t('workbench.group.solving-disabled') : undefined
       },
       run() {
-        if (!guardModelEdit(store.state, editAction, notify)) return
+        if (!guardDialogEntry(store.state, editAction, notify)) return
         openUnassignGroupDialog(api, {
           source,
+          store,
           groups: groupsContainingSelection(),
           memberIds: selectedMemberIds(),
           linkIds: selectedLinkIds(),

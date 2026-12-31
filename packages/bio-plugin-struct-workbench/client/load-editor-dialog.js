@@ -74,6 +74,12 @@
 
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
+import {
+  bindLockedButton,
+  dialogLockReason,
+  dialogLocked,
+  watchModelLock,
+} from './lock-rules.js'
 import { memberMaterials } from './section-summary.js'
 import { resolveConfirm } from './dialog-confirm.js'
 
@@ -3144,6 +3150,7 @@ export function createDialogKit(api, doc) {
  *   surfaceTransferMode?: 'shell' | 'frames-or-joints',
  *   dialogId?: string,
  *   dialogTitle?: string,
+ *   store?: object,
  *   initial?: { patternId: number, loadIndex: number, load: object },
  *   displayMode?: () => string,
  *   onChanged?: () => void,
@@ -3155,6 +3162,7 @@ export function openLoadEditorDialog(api, options = {}) {
     throw new Error('openLoadEditorDialog 需要对话框能力（api.openDialogShell / api.openDialog）：请在客户端插件 facade 上转发平台对话框能力。')
   }
   const source = resolveSource(api, options)
+  const store = options.store
   if (
     source === undefined ||
     typeof source.document !== 'function' ||
@@ -3255,6 +3263,8 @@ export function openLoadEditorDialog(api, options = {}) {
   let saving = false
   let closed = false
   let dirty = false
+  let stopApplyLock = () => {}
+  let stopConfirmLock = () => {}
 
   const handle = openWorkbenchDialog(api, {
     // 五个施加入口各一个 id：同一 id 的 `openDialog` 只会把旧窗口提到最前，
@@ -3269,6 +3279,8 @@ export function openLoadEditorDialog(api, options = {}) {
       return confirm(t('workbench.loads.confirm-close'))
     },
     onClose: () => {
+      stopApplyLock()
+      stopConfirmLock()
       closed = true
     },
   })
@@ -3283,6 +3295,7 @@ export function openLoadEditorDialog(api, options = {}) {
   const openNewPattern = () => {
     openPatternDialog(api, {
       source,
+      store,
       confirm,
       onSaved: (createdId) => {
         reloadDocument()
@@ -3755,6 +3768,9 @@ export function openLoadEditorDialog(api, options = {}) {
       void save(true)
     },
   })
+  // 锁定 / 求解中只禁用写文档的提交按钮；字段与预览仍可查看。
+  stopApplyLock = bindLockedButton(applyButton, store).stop
+  stopConfirmLock = bindLockedButton(confirmButton, store).stop
   footerActions.append(cancelButton.element, applyButton.element, confirmButton.element)
   handle.footer.append(selectionSummary, footerError, footerActions)
 
@@ -4601,6 +4617,11 @@ export function openLoadEditorDialog(api, options = {}) {
 
   async function save(closeAfter) {
     if (saving) return false
+    if (dialogLocked(store)) {
+      footerError.hidden = false
+      footerError.textContent = dialogLockReason(store)
+      return false
+    }
     const errors = currentErrors()
     const compatible = editing !== null ? 1 : resolvedSelection?.compatible ?? 0
     if (errors.length > 0 || (editing === null && compatible === 0)) {
@@ -4791,6 +4812,7 @@ export function openLoadPickerDialog(api, options = {}) {
           handle.close()
           openLoadEditorDialog(api, {
             source,
+            store: options.store,
             initial: { patternId: pattern.id, loadIndex, load },
             ...(options.confirm === undefined ? {} : { confirm: options.confirm }),
             ...(options.onChanged === undefined ? {} : { onChanged: options.onChanged }),
@@ -4840,7 +4862,7 @@ export function openLoadPickerDialog(api, options = {}) {
  * 原样保留，复制由 `copyOf` 传入的原数组带过去。
  *
  * @param {object} api
- * @param {{source?: object, pattern?: object, copyOf?: object,
+ * @param {{source?: object, store?: object, pattern?: object, copyOf?: object,
  *   onSaved?: (id: number) => void, confirm?: (message: string) => boolean}} [options]
  */
 export function openPatternDialog(api, options = {}) {
@@ -4848,6 +4870,7 @@ export function openPatternDialog(api, options = {}) {
     throw new Error('openPatternDialog 需要对话框能力（api.openDialogShell / api.openDialog）。')
   }
   const source = resolveSource(api, options)
+  const store = options.store
   if (
     source === undefined ||
     typeof source.document !== 'function' ||
@@ -4871,6 +4894,7 @@ export function openPatternDialog(api, options = {}) {
   let dirty = false
   let saving = false
   let closed = false
+  let stopLockWatch = () => {}
   let loadToken = 0
   let disposeDocumentChanged = () => {}
 
@@ -4897,6 +4921,7 @@ export function openPatternDialog(api, options = {}) {
       return confirm('荷载样式有未保存的修改，确定关闭？')
     },
     onClose: () => {
+      stopLockWatch()
       closed = true
       disposeDocumentChanged()
       disposeDocumentChanged = () => {}
@@ -5137,17 +5162,25 @@ export function openPatternDialog(api, options = {}) {
 
   function refresh() {
     const errors = validationErrors()
+    const locked = dialogLocked(store)
     const nameInvalid = errors.some((error) => error.field === 'name')
     const multiplierInvalid = errors.some((error) => error.field === 'multiplier')
     setInvalid(nameInput, nameInvalid)
     setInvalid(multiplierInput, multiplierInvalid)
     errorLine.textContent = errors[0]?.message ?? ''
-    saveButton.disabled = saving || errors.length > 0
-    applyButton.disabled = saving || errors.length > 0
-    deleteButton.disabled = saving || editingId === null
+    saveButton.disabled = locked || saving || errors.length > 0
+    applyButton.disabled = locked || saving || errors.length > 0
+    deleteButton.disabled = locked || saving || editingId === null
+    const lockTitle = locked ? dialogLockReason(store) : ''
+    saveButton.title = lockTitle
+    applyButton.title = lockTitle
+    deleteButton.title = lockTitle
     saveButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
     applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
     deleteButton.hidden = editingId === null
+  }
+  if (store !== undefined && store !== null) {
+    stopLockWatch = watchModelLock(store, refresh)
   }
 
   for (const control of [nameInput, multiplierInput]) {
@@ -5168,6 +5201,11 @@ export function openPatternDialog(api, options = {}) {
 
   async function save(closeAfter) {
     if (saving) return false
+    if (dialogLocked(store)) {
+      footerError.textContent = dialogLockReason(store)
+      refresh()
+      return false
+    }
     const errors = validationErrors()
     if (errors.length > 0) {
       refresh()
@@ -5218,6 +5256,11 @@ export function openPatternDialog(api, options = {}) {
 
   async function remove() {
     if (editingId === null || saving) return
+    if (dialogLocked(store)) {
+      footerError.textContent = dialogLockReason(store)
+      refresh()
+      return
+    }
     const def = definition()
     if (
       confirm !== undefined &&

@@ -325,7 +325,7 @@ function currentDocumentOf(source) {
  * 打开质量源对话框。
  *
  * @param {object} api 客户端插件 facade（必须有 `openDialog`）
- * @param {{source?: object, massSource?: object,
+ * @param {{source?: object, store?: object, massSource?: object,
  *   confirm?: (message: string) => boolean, onSaved?: () => void}} [options]
  *   `massSource` 给出时打开后直接选中该源（模型树点击行用）。
  */
@@ -367,6 +367,8 @@ export function openMassSourceDialog(api, options = {}) {
     ...DIALOG_SIZE,
     listTitle: t('workbench.mass-source.list-title'),
     newLabel: t('workbench.mass-source.new'),
+    store: options.store,
+    onLockChange: () => refresh(),
     confirm: options.confirm,
     isDirty: () => dirty && !closed,
     onClose: () => {
@@ -658,6 +660,9 @@ export function openMassSourceDialog(api, options = {}) {
     fieldsError.textContent = first?.message ?? ''
     fieldsError.hidden = first === undefined
     setSubmitEnabled(frame, errors.length === 0 && !saving)
+    // 删除是立即写文档的动作：锁定 / 求解中与保存一起停用；新建 / 复制
+    // 只改本地草稿，仍允许用于查看默认表单。
+    frame.deleteButton.disabled = saving || frame.locked || currentId === null
     if (currentId !== null) {
       const count = snapshot?.usage?.massSources?.[String(currentId)] ?? 0
       usageText.textContent =

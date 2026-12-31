@@ -9045,7 +9045,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       } finally {
         drawSaving = false
-        if (linkDialogParts !== null) linkDialogParts.footer.confirm.disabled = false
+        if (linkDialogParts !== null) {
+          linkDialogParts.footer.confirm.disabled = store.locked === true
+          linkDialogParts.footer.confirm.title =
+            store.locked === true ? blockedViewportNotice('link') : ''
+        }
       }
     }
 
@@ -9060,13 +9064,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const onLinkEditRequest = (event) => {
       const detail = event?.detail
       if (detail === null || typeof detail !== 'object') return
-      // 连接编辑对话框的保存也走 submitLink 的守卫；这里先拦在门口，
-      // 免得用户面对一个怎么保存都会失败的窗口。
-      if (reportLocked('link')) {
-        detail.handled = true
-        return
-      }
+      // 锁定期间仍打开窗口查看连接设置；保存按钮在 submitLink 守卫之外
+      // 也随锁禁用，写入请求仍会被拦下。
       const handled = openLinkEditDialog(detail.link)
+      if (handled === true && linkDialogParts !== null) {
+        const locked = store.locked === true
+        linkDialogParts.footer.confirm.disabled = locked
+        linkDialogParts.footer.confirm.title = locked ? blockedViewportNotice('link') : ''
+      }
       detail.handled = handled === true
     }
     const onLinkDeleteRequest = (event) => {
@@ -12222,6 +12227,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (store.locked === true && axisDrawState.mode !== null) {
         axisDrawCancel({ silent: true })
         showToast(blockedViewportNotice('draw'), 'warn')
+      }
+      // 读取中的连接设置窗口也要跟着锁状态禁用 / 恢复提交按钮。
+      if (linkDialogParts !== null) {
+        const locked = store.locked === true
+        linkDialogParts.footer.confirm.disabled = locked
+        linkDialogParts.footer.confirm.title = locked ? blockedViewportNotice('link') : ''
       }
       // 通用结果云图：provider 的数据变化**不改 store**（注册表通知会直接调
       // `sync`，见 mount 末尾的订阅），所以必须在这里先解析一次，下游所有

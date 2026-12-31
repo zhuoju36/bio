@@ -9,7 +9,7 @@
  *  - 阵列：线性方向 / 间距、圆形中心 / 轴 / 总角度、`count` **不含原件**、
  *    上限 200 的口径与提示；
  *  - 应用成功才关窗 + 刷新 + 回执；失败原地显示原因；
- *  - 命令：空选 / 只选连接（阵列）/ 锁定 / 宿主缺接口时禁用并说明。
+ *  - 命令：空选 / 只选连接（阵列）/ 求解中 / 宿主缺接口时禁用；锁定仍可打开查看。
  */
 
 import assert from 'node:assert/strict'
@@ -563,7 +563,7 @@ test('命令：选中构件后复制 / 阵列都启用；只选连接时复制�
   assert.match(array.disabledReason(), /选中/)
 })
 
-test('命令：锁定 / 求解中禁用；宿主缺接口时说明缺哪个端点', () => {
+test('命令：锁定仍可打开；求解中禁用；宿主缺接口时说明缺哪个端点', () => {
   const locked = makeCommandHarness({
     ...memberSelection(),
     document: sampleDocument(),
@@ -571,10 +571,8 @@ test('命令：锁定 / 求解中禁用；宿主缺接口时说明缺哪个端�
   })
   const copy = locked.commands.find((c) => c.id === 'struct.model.transform.copy')
   const array = locked.commands.find((c) => c.id === 'struct.model.transform.array')
-  assert.equal(copy.enabled(), false)
-  assert.match(copy.disabledReason(), /锁定/)
-  assert.equal(array.enabled(), false)
-  assert.match(array.disabledReason(), /锁定/)
+  assert.equal(copy.enabled(), true)
+  assert.equal(array.enabled(), true)
 
   const solving = makeCommandHarness({
     ...memberSelection(),
@@ -599,7 +597,7 @@ test('命令：锁定 / 求解中禁用；宿主缺接口时说明缺哪个端�
   assert.match(noArray.disabledReason(), /array/)
 })
 
-test('命令：run 打开复制 / 阵列窗口；锁定态 run 被拦', async () => {
+test('命令：run 打开复制 / 阵列窗口；锁定态仍打开查看', async () => {
   const doc = createStubDocument()
   const { source } = createCopySource()
   const { api, host } = makeApi(doc, source)
@@ -619,6 +617,6 @@ test('命令：run 打开复制 / 阵列窗口；锁定态 run 被拦', async ()
   }
   const created = createTransformCommands({ api: locked.api, source, store: lockedStore })
   created.commands.find((c) => c.id === 'struct.model.transform.array').run()
-  assert.equal(locked.host.opened.length, 0, '锁定态不打开窗口')
-  assert.match(locked.notifications[0]?.message ?? '', /锁定/)
+  assert.equal(locked.host.opened.length, 1, '锁定态仍可打开窗口查看参数')
+  assert.equal(locked.host.opened[0].options.title, translate('zh-CN', 'workbench.array.title'))
 })

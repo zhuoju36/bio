@@ -4,7 +4,7 @@
  *
  * 从 `index.js` 拆出来是为可测：命令契约（id / tab / enabled / disabledReason /
  * run 实际打开的对话框）要能在不起完整客户端插件的情况下断言——"空选禁用"
- * "锁定拦截"这两类决策点最容易在重构里悄悄失效。
+ * "锁定态仍能打开查看、求解中不能打开"这两类决策点最容易在重构里悄悄失效。
  *
  * ## 放在「建模」页的「变换」组
  *
@@ -12,15 +12,15 @@
  * 建模页用户不用先切页；命令只出现在选中构件 / 节点 / 连接之后（空选时禁用
  * 并说明原因，不打开一个不知道怎么用的窗口）。
  *
- * ## 两层拦截
+ * ## 锁定 / 求解中
  *
- * `enabled()` 让按钮灰掉并给出原因（只读宿主 / 空选 / 锁定 / 求解中）；
- * `run()` 仍走 `guardModelEdit` 再挡一次——按钮状态是渲染时的快照，另一个窗口
- * 可能刚锁定模型。两层读的是同一份 store 状态。
+ * 锁定期间仍可打开变换对话框查看参数与预览，只禁用提交按钮；求解中命令在
+ * 入口等待（`guardDialogEntry`）。真正写入由对话框提交按钮、服务面兜底闸门和
+ * 服务端三层保证。
  */
 
 import { t } from './i18n.js'
-import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
+import { guardDialogEntry, isModelSolving } from './lock-rules.js'
 import { documentNodesOf } from './nodes.js'
 import { openArrayDialog } from './array-dialog.js'
 import { openCloneDialog } from './clone-dialog.js'
@@ -169,43 +169,44 @@ export function createTransformCommands({ api, source, store }) {
   const disabledReason = () => {
     if (typeof source?.transform !== 'function') return t('workbench.transform.unavailable')
     if (hasSelection()) {
-      if (store.state.locked === true) return blockedNotice(EDIT_ACTION)
-      return t('workbench.transform.solving-disabled')
+      if (isModelSolving(store.state)) return t('workbench.transform.solving-disabled')
+      return undefined
     }
     return t('workbench.transform.blocked-empty')
   }
-  const allowed = () => canTransform() && canEditModel(store.state, EDIT_ACTION)
-  const copyAllowed = () => canCopy() && canEditModel(store.state, EDIT_ACTION)
-  const arrayAllowed = () => canArray() && canEditModel(store.state, EDIT_ACTION)
-  const mirrorAllowed = () => canMirror() && canEditModel(store.state, EDIT_ACTION)
+  // 锁定只禁用对话框里的提交按钮，不再拦入口；求解中仍需等待文档冻结结束。
+  const allowed = () => canTransform() && !isModelSolving(store.state)
+  const copyAllowed = () => canCopy() && !isModelSolving(store.state)
+  const arrayAllowed = () => canArray() && !isModelSolving(store.state)
+  const mirrorAllowed = () => canMirror() && !isModelSolving(store.state)
 
   const copyDisabledReason = () => {
     if (typeof source?.clone !== 'function') return t('workbench.clone.unavailable')
     if (hasCopySelection()) {
-      if (store.state.locked === true) return blockedNotice(EDIT_ACTION)
-      return t('workbench.transform.solving-disabled')
+      if (isModelSolving(store.state)) return t('workbench.transform.solving-disabled')
+      return undefined
     }
     return t('workbench.clone.blocked-empty')
   }
   const arrayDisabledReason = () => {
     if (typeof source?.array !== 'function') return t('workbench.array.unavailable')
     if (selectedMemberIds().length > 0) {
-      if (store.state.locked === true) return blockedNotice(EDIT_ACTION)
-      return t('workbench.transform.solving-disabled')
+      if (isModelSolving(store.state)) return t('workbench.transform.solving-disabled')
+      return undefined
     }
     return t('workbench.array.blocked-empty')
   }
   const mirrorDisabledReason = () => {
     if (typeof source?.mirror !== 'function') return t('workbench.mirror.unavailable')
     if (hasCopySelection()) {
-      if (store.state.locked === true) return blockedNotice(EDIT_ACTION)
-      return t('workbench.transform.solving-disabled')
+      if (isModelSolving(store.state)) return t('workbench.transform.solving-disabled')
+      return undefined
     }
     return t('workbench.mirror.blocked-empty')
   }
 
   const open = (initial) => {
-    if (!guardModelEdit(store.state, EDIT_ACTION, notify)) return
+    if (!guardDialogEntry(store.state, EDIT_ACTION, notify)) return
     try {
       openTransformDialog(api, { source, store, initial })
     } catch (error) {
@@ -219,7 +220,7 @@ export function createTransformCommands({ api, source, store }) {
   }
 
   const openClone = () => {
-    if (!guardModelEdit(store.state, EDIT_ACTION, notify)) return
+    if (!guardDialogEntry(store.state, EDIT_ACTION, notify)) return
     try {
       openCloneDialog(api, { source, store })
     } catch (error) {
@@ -233,7 +234,7 @@ export function createTransformCommands({ api, source, store }) {
   }
 
   const openArray = () => {
-    if (!guardModelEdit(store.state, EDIT_ACTION, notify)) return
+    if (!guardDialogEntry(store.state, EDIT_ACTION, notify)) return
     try {
       openArrayDialog(api, { source, store })
     } catch (error) {
@@ -247,7 +248,7 @@ export function createTransformCommands({ api, source, store }) {
   }
 
   const openMirror = () => {
-    if (!guardModelEdit(store.state, EDIT_ACTION, notify)) return
+    if (!guardDialogEntry(store.state, EDIT_ACTION, notify)) return
     try {
       openMirrorDialog(api, { source, store })
     } catch (error) {

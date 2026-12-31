@@ -36,6 +36,7 @@ import { t } from './i18n.js'
 import { SURFACE_BEHAVIOR_LABELS } from './labels.js'
 import { createDialogKit } from './load-editor-dialog.js'
 import { findSectionById as findSectionByIdV8, sectionLabelOf } from './section-summary.js'
+import { dialogLockReason, dialogLocked, watchModelLock } from './lock-rules.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { localOffsetToGlobal, memberLocalFrame } from './offsets-local.js'
 import {
@@ -701,6 +702,7 @@ async function openAssignDialog(api, spec) {
   }
   let settled = false
   let resolveDone
+  let stopLockWatch = () => {}
   const done = new Promise((resolve) => {
     resolveDone = resolve
   })
@@ -711,6 +713,7 @@ async function openAssignDialog(api, spec) {
       title: spec.title,
       size: spec.size ?? 'standard',
       onClose: () => {
+        stopLockWatch()
         if (settled) return
         settled = true
         resolveDone(undefined)
@@ -722,6 +725,10 @@ async function openAssignDialog(api, spec) {
   }
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
   const kit = createDialogKit(api, doc)
+  const lockContext = spec.lockContext
+  let locked = dialogLocked(lockContext)
+  const lockNote = kit.note('assign-lock-note', locked ? dialogLockReason(lockContext) : '')
+  lockNote.hidden = !locked
   const root = kit.element('div', 'assign-dialog-root')
   handle.body.append(root)
   // 选择摘要不放标题栏：标题下多一行说明会把标题栏撑高，且"已选 N 个…"是
@@ -744,7 +751,7 @@ async function openAssignDialog(api, spec) {
     statusLine.textContent = text
     statusLine.hidden = text === ''
   }
-  root.append(errorLine, statusLine)
+  root.append(errorLine, statusLine, lockNote)
 
   const fields = spec.render({
     api,
@@ -777,6 +784,7 @@ async function openAssignDialog(api, spec) {
     label: spec.confirmLabel,
     className: 'assign-confirm is-primary',
     variant: 'primary',
+    disabled: locked,
     onClick: () => {
       void submit()
     },
@@ -784,8 +792,21 @@ async function openAssignDialog(api, spec) {
   confirm.element.dataset.action = 'assign-confirm'
   handle.footer.append(leadLine, statusLine, cancel.element, confirm.element)
 
+  if (lockContext !== undefined && lockContext !== null) {
+    stopLockWatch = watchModelLock(lockContext, (next) => {
+      locked = next
+      confirm.setDisabled(locked)
+      lockNote.hidden = !locked
+      lockNote.textContent = locked ? dialogLockReason(lockContext) : ''
+    })
+  }
+
   async function submit() {
     if (submitting || settled) return
+    if (locked) {
+      setError(dialogLockReason(lockContext))
+      return
+    }
     setError('')
     setStatus('')
     const checked = fields.validate()
@@ -810,7 +831,7 @@ async function openAssignDialog(api, spec) {
       setError(t('workbench.assign.failed-with', { message: messageOf(error) }))
     } finally {
       submitting = false
-      confirm.setDisabled(false)
+      confirm.setDisabled(locked)
       handle.setBusy?.(false)
     }
   }
@@ -851,6 +872,7 @@ export async function openMemberReleasesAssignDialog(api, options = {}) {
   const edit = buildMemberReleasesEdit(view, members)
   const boxes = { i: new Map(), j: new Map() }
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.releases,
     title: t('workbench.assign.releases.title'),
     description: lead('框架', ids.length, t('workbench.assign.releases.action')),
@@ -990,6 +1012,7 @@ export async function openMemberOrientationAssignDialog(api, options = {}) {
   const preview = { i: null, j: null }
 
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.orientation,
     title: t('workbench.assign.orientation.title'),
     description: lead('框架', ids.length, t('workbench.assign.orientation.action')),
@@ -1135,6 +1158,7 @@ export async function openMemberSegmentsAssignDialog(api, options = {}) {
   const tapered = members.filter((member) => member?.taper !== undefined)
   const current = members[0]?.segments
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.segments,
     title: t('workbench.assign.segments.title'),
     description: lead('框架', ids.length, t('workbench.assign.segments.action')),
@@ -1249,6 +1273,7 @@ async function openSectionAssignDialog(api, options, spec) {
     }.title`,
   )
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: spec.dialogId,
     title: dialogTitle,
     // `workbench.assign.section.action` 这个 key 在词条表里不存在（历史遗留），
@@ -1373,6 +1398,7 @@ export async function openCablePrestrainAssignDialog(api, options = {}) {
   const ids = members.map((member) => finiteId(member.id)).filter((id) => id !== undefined)
   const current = members.length === 1 ? members[0]?.prestrain : undefined
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.cablePrestrain,
     title: t('workbench.assign.cablePrestrain.title'),
     description: lead('索', ids.length, t('workbench.assign.cablePrestrain.action')),
@@ -1454,6 +1480,7 @@ export async function openSurfaceBehaviorAssignDialog(api, options = {}) {
   )
   const initial = common.size === 1 ? [...common][0] : 'shell'
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.surfaceBehavior,
     title: t('workbench.assign.surfaceBehavior.title'),
     description: lead('面', ids.length, t('workbench.assign.surfaceBehavior.action')),
@@ -1557,6 +1584,7 @@ export async function openSurfaceThicknessAssignDialog(api, options = {}) {
   const skipped = surfaces.length - edits.length
   const first = edits[0]
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.surfaceThickness,
     title: t('workbench.assign.thickness.title'),
     description: lead('面', surfaces.length, t('workbench.assign.thickness.action')),
@@ -1669,6 +1697,7 @@ export async function openNodeCoordinatesAssignDialog(api, options = {}) {
   }
   const origin = [point[0], point[1], point[2]]
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.nodeCoordinates,
     title: t('workbench.assign.nodeCoordinates.title'),
     description: t('workbench.assign.nodeCoordinates.description', {
@@ -1837,6 +1866,7 @@ export async function openFrameTaperAssignDialog(api, options = {}) {
           segments: String(initialSegments),
         })
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.taper,
     title: t('workbench.assign.taper.title'),
     description: lead('框架', ids.length, t('workbench.assign.taper.action')),
@@ -2078,6 +2108,7 @@ export async function openJointCsysAssignDialog(api, options = {}) {
   }
 
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.jointCsys,
     title: t('workbench.assign.jointCsys.title'),
     description: lead('节点', ids.length, t('workbench.assign.jointCsys.action')),
@@ -2231,6 +2262,7 @@ export async function openJointSupportAssignDialog(api, options = {}) {
   let clearCheckbox = null
 
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.jointSupport,
     title: t('workbench.assign.jointSupport.title'),
     description: lead('节点', ids.length, t('workbench.assign.jointSupport.action')),
@@ -2384,6 +2416,7 @@ export async function openJointSpringAssignDialog(api, options = {}) {
   const inputs = []
 
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.jointSpring,
     title: t('workbench.assign.jointSpring.title'),
     description: lead('节点', ids.length, t('workbench.assign.jointSpring.action')),
@@ -2504,6 +2537,7 @@ export async function openLinkStiffnessAssignDialog(api, options = {}) {
   ]
   const inputs = []
   return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
     id: ASSIGN_DIALOG_IDS.linkStiffness,
     title: t('workbench.assign.link.title'),
     description: lead('连接', 1, t('workbench.assign.link.action')),

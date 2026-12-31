@@ -148,6 +148,40 @@ test('组合对话框：左侧列出全部组合，点选回填；取消删除�
   assert.equal(source.calls.saveCombination.length, 0, '取消删除不写服务端')
 })
 
+test('组合对话框：锁定态仍可打开查看，应用 / 确定 / 删除禁用；解锁后恢复', () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const listeners = new Set()
+  const store = {
+    state: { locked: true },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    setLocked(next) {
+      store.state.locked = next
+      for (const listener of [...listeners]) listener()
+    },
+  }
+  const { api, host } = makeApi(doc, source)
+  openCombinationDialog(api, {
+    source,
+    store,
+    combination: v4Document().loadCombinations[0],
+  })
+  const record = host.last()
+
+  assert.equal(byClass(record.root, 'combination-name').value, '基本组合')
+  assert.equal(byClass(record.footer, 'combination-apply').disabled, true)
+  assert.equal(byClass(record.footer, 'combination-ok').disabled, true)
+  assert.equal(byClass(record.footer, 'combination-delete').disabled, true)
+
+  store.setLocked(false)
+  assert.equal(byClass(record.footer, 'combination-apply').disabled, false)
+  assert.equal(byClass(record.footer, 'combination-ok').disabled, false)
+  assert.equal(byClass(record.footer, 'combination-delete').disabled, false)
+})
+
 test('组合对话框：AI 写入后刷新左列表（有草稿时不覆盖右侧）', async () => {
   const doc = createStubDocument()
   const fixture = v4Document()

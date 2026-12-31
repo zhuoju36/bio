@@ -24,6 +24,7 @@
 
 import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
+import { bindLockedButton, dialogLockReason, dialogLocked } from './lock-rules.js'
 
 import { CASE_TYPE_LABELS } from './case-dialog.js'
 import { resolveConfirm } from './dialog-confirm.js'
@@ -450,6 +451,9 @@ export function openCombinationDialog(api, options = {}) {
   let dirty = false
   let closed = false
   let disposeDocumentChanged = () => {}
+  let stopDeleteLock = () => {}
+  let stopApplyLock = () => {}
+  let stopOkLock = () => {}
 
   const handle = openWorkbenchDialog(api, {
     id: COMBINATION_DIALOG_ID,
@@ -466,6 +470,9 @@ export function openCombinationDialog(api, options = {}) {
       return confirm('荷载组合有未保存的修改，确定关闭？')
     },
     onClose: () => {
+      stopDeleteLock()
+      stopApplyLock()
+      stopOkLock()
       closed = true
       disposeDocumentChanged()
       disposeDocumentChanged = () => {}
@@ -592,6 +599,10 @@ export function openCombinationDialog(api, options = {}) {
       void save(true)
     },
   })
+  // 锁定 / 求解中只禁用写文档的按钮；列表与参数仍可查看。
+  stopDeleteLock = bindLockedButton(deleteButton, options.store).stop
+  stopApplyLock = bindLockedButton(applyButton, options.store).stop
+  stopOkLock = bindLockedButton(okButton, options.store).stop
   handle.footer.append(
     footerError,
     deleteButton.element,
@@ -870,6 +881,10 @@ export function openCombinationDialog(api, options = {}) {
   /** 删除当前组合：仍被其他对象引用时服务端拒绝，窗口保持打开显示原因。 */
   async function remove() {
     if (editingName === undefined || saving) return
+    if (dialogLocked(options.store)) {
+      footerError.textContent = dialogLockReason(options.store)
+      return
+    }
     const confirm = resolveConfirm(api, options.confirm)
     if (
       confirm !== undefined &&
@@ -921,6 +936,10 @@ export function openCombinationDialog(api, options = {}) {
 
   async function save(closeAfter) {
     if (saving) return
+    if (dialogLocked(options.store)) {
+      footerError.textContent = dialogLockReason(options.store)
+      return
+    }
     const errors = refresh()
     if (errors.length > 0) return
     saving = true

@@ -609,6 +609,40 @@ test('施加荷载：线荷载默认字段就是线荷载那套（分量 / 坐�
   assert.equal(byClass(record.root, 'load-direction').hidden, true)
 })
 
+test('施加荷载：锁定态仍可打开查看，应用 / 确定禁用；解锁后恢复', () => {
+  const doc = createStubDocument()
+  const { api, host } = makeApi(doc, createSource(sampleDocument()))
+  const listeners = new Set()
+  const store = {
+    state: { locked: true },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    setLocked(next) {
+      store.state.locked = next
+      for (const listener of [...listeners]) listener()
+    },
+  }
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    store,
+    selectionSet: { members: [3], nodes: [] },
+  })
+  const record = host.last()
+  const value = byClass(record.root, 'load-value')
+  value.value = '-10'
+  value.dispatch('input')
+
+  assert.equal(byClass(record.footer, 'load-apply').disabled, true)
+  assert.equal(byClass(record.footer, 'load-confirm').disabled, true)
+  assert.notEqual(value.disabled, true, '字段仍可查看 / 编辑草稿')
+
+  store.setLocked(false)
+  assert.equal(byClass(record.footer, 'load-apply').disabled, false)
+  assert.equal(byClass(record.footer, 'load-confirm').disabled, false)
+})
+
 test('施加荷载：切到集中力只显示位置字段，单位变 kN', () => {
   const doc = createStubDocument()
   const { api, host } = makeApi(doc, createSource(sampleDocument()))
