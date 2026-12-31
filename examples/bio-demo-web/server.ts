@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, w
 import { readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
+import { constants as zlibConstants, createGzip } from 'node:zlib'
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { cpus, homedir, loadavg } from 'node:os'
@@ -118,7 +119,7 @@ import {
   type HeadlessSessionStateSnapshot,
   type SessionSwapHooks,
 } from './src/headless-sessions.ts'
-import { finishResponseQuietly, writeJsonResponse } from './src/http-reply.ts'
+import { acceptsGzip, finishResponseQuietly, writeJsonResponse } from './src/http-reply.ts'
 
 import { caseResultsSuccess, parseCaseResultsRequest } from './src/case-results.ts'
 import { createResultPersistence } from './src/result-persistence.ts'
@@ -435,13 +436,13 @@ import type { ApiResponse } from './src/document-api.ts'
 import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { validationRegistriesFromContext } from './src/validation-registries.ts'
-import { buildStructSnapshot, serializeAnalysisRun } from './src/struct-snapshot.ts'
+import { buildStructSnapshot, serializeAnalysisRun, serializeCheckSpecs } from './src/struct-snapshot.ts'
 import {
   collectStructStateCacheKey,
   createStructStateResponseCache,
   sameStructStateCacheKey,
 } from './src/struct-state-cache.ts'
-import type { StructStateCacheKey } from './src/struct-state-cache.ts'
+import type { StructStateCacheKey, StructStateChecksSnapshot } from './src/struct-state-cache.ts'
 import {
   arrayRequest,
   cloneRequest,
@@ -3434,6 +3435,52 @@ const structSnapshots = createInFlight(() => buildCurrentStructSnapshot())
  * 验算规格（无活表依赖）时缓存；状态一变就清掉。
  */
 const structStateResponseCache = createStructStateResponseCache<object>()
+
+/**
+ * 当前验算输入（规格元数据 + 判据结果），供状态响应缓存的键比较。
+ *
+ * 这里与 `buildStructSnapshot` 采用同一套"何时能跑验算"的判定，避免前后
+ * 口径不同：没有结果 / 结果过期时不调用 `runChecks`，其余错误则作为
+ * `checksError` 进键（错误状态相同仍可复用，恢复后键会变化）。
+ *
+ * 每个状态请求会先算一次这里；缓存命中时这是唯一的验算成本，未命中时
+ * `buildStructSnapshot` 会再算一次（及其结果用于 before/after 键比较）。
+ */
+function structStateChecksSnapshot(
+  service: StructAnalysisService,
+): StructStateChecksSnapshot {
+  let checkSpecs: readonly unknown[] | undefined
+  try {
+    checkSpecs = serializeCheckSpecs(service.checkSpecs())
+  } catch {
+    checkSpecs = undefined
+  }
+
+  let rawRun: AnalysisRun | undefined
+  try {
+    rawRun = service.result()
+  } catch {
+    rawRun = undefined
+  }
+  let checks: readonly unknown[] | undefined
+  let checksError: string | null = null
+  if (rawRun !== undefined) {
+    let stale = true
+    try {
+      stale = service.stale === true
+    } catch {
+      stale = true
+    }
+    if (!stale) {
+      try {
+        checks = service.runChecks()
+      } catch (error) {
+        checksError = error instanceof Error ? error.message : String(error)
+      }
+    }
+  }
+  return { checkSpecs, checks, checksError }
+}
 
 /**
  * 当前打开的项目属于哪个根（不是磁盘项目 / 还没打开时 `undefined`）。
@@ -9404,11 +9451,16 @@ async function handleRequest(
       //
       // 响应对象按状态缓存（见 `src/struct-state-cache.ts`）：打开工作区时同一
       // 状态的请求会串行重复几次；复用一个对象还能让 HTTP 层复用 JSON / gzip。
-      // 只在没有验算规格（活表）且状态键前后一致时缓存，避免遮蔽后装的规范插件。
+      // 验算规格与当前判据也先现读并进键（活表变化会让键不同），状态键前后
+      // 一致时复用同一响应对象，避免重复构建 90 MB 级快照和重新 gzip。
       const service = host.ctx.structAnalysis
       let before: StructStateCacheKey | undefined
       try {
-        before = collectStructStateCacheKey(service, documentSession)
+        before = collectStructStateCacheKey(
+          service,
+          documentSession,
+          structStateChecksSnapshot(service),
+        )
       } catch {
         before = undefined
       }
@@ -9431,7 +9483,11 @@ async function handleRequest(
       // 这份结果记入缓存。响应本身与未加缓存时同一份。
       let after: StructStateCacheKey | undefined
       try {
-        after = collectStructStateCacheKey(service, documentSession)
+        after = collectStructStateCacheKey(service, documentSession, {
+          checkSpecs: payload.checkSpecs,
+          checks: payload.checks,
+          checksError: payload.checksError,
+        })
       } catch {
         after = undefined
       }
@@ -12600,9 +12656,24 @@ async function handleRequest(
       const earlyLogs: SolveLogEntry[] = []
       let streaming = false
       let connected = false
+      /**
+       * 客户端接受 gzip 时，整个 NDJSON 流按 gzip 传输。
+       *
+       * 最终 result 行可能几十 MB（6 工况网架的位移/端力），未压缩在浏览器
+       * 路径上要传十几秒；边算边压缩也兼容"日志先到、结果后到"，每条日志都
+       * 显式 flush，不把求解进度憋到压缩块填满才出现。
+       */
+      let gzipStream: ReturnType<typeof createGzip> | undefined
       const writeLine = (line: unknown): void => {
         if (!connected || response.writableEnded) return
-        response.write(`${JSON.stringify(line)}\n`)
+        const text = `${JSON.stringify(line)}\n`
+        if (gzipStream === undefined) {
+          response.write(text)
+          return
+        }
+        if (gzipStream.destroyed) return
+        gzipStream.write(text)
+        gzipStream.flush(zlibConstants.Z_SYNC_FLUSH)
       }
       try {
         job = startBackendSolve(prepared, {
@@ -12616,14 +12687,27 @@ async function handleRequest(
         respondBackendSolveError(response, error)
         return
       }
+      const compressStream = acceptsGzip(request.headers['accept-encoding'])
       response.writeHead(200, {
         'content-type': 'application/x-ndjson; charset=utf-8',
         'cache-control': 'no-store',
+        vary: 'accept-encoding',
+        ...(compressStream ? { 'content-encoding': 'gzip' } : {}),
         // 反向代理不要缓冲：日志要边算边到（演示页直连也不受影响）。
         'x-accel-buffering': 'no',
       })
       connected = true
       streaming = true
+      if (compressStream) {
+        // 级别 4：75 MB 级求解结果实测只比级别 6 大约 1.8%，压缩 CPU 少约
+        // 1.3 s；省下的时间直接体现在求解结果首字节 / 完成时刻上。
+        gzipStream = createGzip({ level: 4 })
+        gzipStream.on('error', (error) => {
+          connected = false
+          if (!response.destroyed) response.destroy(error)
+        })
+        gzipStream.pipe(response)
+      }
       // 首行 start → 冲掉缓冲的请求级日志 → 再发启动期间攒下的日志。
       // 这几步在同一段同步代码里，后端的日志事件不可能插进来。
       writeLine({ type: 'start', solveId: job.solveId })
@@ -12634,6 +12718,9 @@ async function handleRequest(
       const activeJob = job
       response.on('close', () => {
         connected = false
+        if (gzipStream !== undefined && !gzipStream.destroyed && !response.writableEnded) {
+          gzipStream.destroy()
+        }
         // 客户端断开 → 终止后端（与取消同一条路径，只是没人接收那行 cancelled）。
         void activeJob.cancel(
           `客户端在求解结束前断开了连接：已终止后台求解（${solveRuntimeProcessLabel(solveRuntime)}）。`,
@@ -12670,7 +12757,11 @@ async function handleRequest(
         }
       } finally {
         connected = false
-        if (!response.writableEnded) response.end()
+        if (gzipStream !== undefined) {
+          if (!gzipStream.writableEnded) gzipStream.end()
+        } else if (!response.writableEnded) {
+          response.end()
+        }
       }
       return
     }

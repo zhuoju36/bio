@@ -82,6 +82,11 @@ export interface SerializedResultChangedPayload {
   readonly solverId: string
   readonly dofs: number
   readonly elapsedMs: number
+  /**
+   * 求解完成时刻；用于客户端识别"事件对应的就是手上这份结果"，
+   * 避免为同一次求解再做一次整份快照重读。旧宿主可能没有这个字段。
+   */
+  readonly ranAt?: string
 }
 
 /**
@@ -195,6 +200,7 @@ export function serializeResultChanged(
     solverId: run.solverId,
     dofs: run.dofs,
     elapsedMs: run.elapsedMs,
+    ...(typeof run.ranAt === 'string' && run.ranAt !== '' ? { ranAt: run.ranAt } : {}),
   }
 }
 

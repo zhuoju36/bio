@@ -58,14 +58,18 @@
  * fail-closed：快照缺字段、事件载荷缺字段、值不是
  * 布尔时一律按 `true`（"不知道能不能分析"绝不能当成"可算"）。
  *
- * ## 为什么事件到达时要**先重读快照、再通知面板**
+ * ## 哪些事件要先重读快照
  *
  * 客户端 `store.applyEvent` 收到事件后会立刻 `refresh()` 重读数据源；
  * 如果本适配器还没把新快照装进来，`refresh()` 读到的就是旧数据，
  * 界面会"收到变更却显示旧结果"——这是最危险的一类静默错误。
- * 因此事件处理是串行的：`load()` 成功后才调用面板的 handler。
- * 若 `load()` 失败，**清空快照**再通知：让界面显示"读不到"，
- * 而不是继续展示可能已经过期的数字。
+ * 因此文档变更等需要新文档/结果的事件仍然是"`load()` 成功后才通知"，
+ * 失败时先清空快照，让界面显示"读不到"。
+ *
+ * 两个例外不需要整份快照：
+ *  - `lock-changed` 只带一个布尔值，直接更新内存快照里的 `locked` 再通知；
+ *  - 本端求解期间的结果事件由最终求解响应直接登记（`acceptSolveResult`），
+ *    响应已经带回 cases/statuses，没必要再拉一遍 90 MB 的完整快照。
  *
  * ## 为什么不用 `api.structAnalysis` / `globalThis.__BIO_STRUCT_WORKBENCH__`
  *
@@ -123,6 +127,75 @@ export const LOCK_ENDPOINT = '/api/struct/lock'
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 把一次求解响应折成 `/api/struct/state.run` 的形状。
+ *
+ * 求解响应本来就是 `SerializeSolveResult` 再拼少量元数据；返回 `undefined`
+ * 表示这个宿主还是会漏字段的旧版本，调用方应退回整份快照重读，不能把
+ * 残缺的 run 塞进本地快照。`ranAt` 是新主机与旧主机的版本判据。
+ */
+function serializedRunFromSolveResponse(payload) {
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return undefined
+  if (typeof payload.ranAt !== 'string' || payload.ranAt === '') return undefined
+  if (typeof payload.solverId !== 'string' || payload.solverId === '') return undefined
+  if (typeof payload.inputHash !== 'string' || payload.inputHash === '') return undefined
+  if (typeof payload.derivationFingerprint !== 'string') return undefined
+  if (typeof payload.dofs !== 'number' || typeof payload.elapsedMs !== 'number') return undefined
+  if (
+    payload.cases === null ||
+    typeof payload.cases !== 'object' ||
+    Array.isArray(payload.cases) ||
+    payload.combinations === null ||
+    typeof payload.combinations !== 'object' ||
+    Array.isArray(payload.combinations) ||
+    payload.statuses === null ||
+    typeof payload.statuses !== 'object' ||
+    Array.isArray(payload.statuses) ||
+    payload.problems === null ||
+    typeof payload.problems !== 'object' ||
+    Array.isArray(payload.problems) ||
+    payload.provenance === null ||
+    typeof payload.provenance !== 'object' ||
+    Array.isArray(payload.provenance)
+  ) {
+    return undefined
+  }
+  return {
+    solverId: payload.solverId,
+    inputHash: payload.inputHash,
+    dofs: payload.dofs,
+    derivedFingerprint: payload.derivationFingerprint,
+    result: {
+      cases: payload.cases,
+      combinations: payload.combinations,
+      statuses: payload.statuses,
+      problems: payload.problems,
+      provenance: payload.provenance,
+    },
+    elapsedMs: payload.elapsedMs,
+    ranAt: payload.ranAt,
+    ...(typeof payload.caseName === 'string' && payload.caseName !== ''
+      ? { caseName: payload.caseName }
+      : {}),
+    ...(payload.combinationsDeferred === true ? { combinationsDeferred: true } : {}),
+    ...(Array.isArray(payload.stages) ? { stages: [...payload.stages] } : {}),
+    ...(Array.isArray(payload.skippedCombinations)
+      ? {
+          skippedCombinations: payload.skippedCombinations.map((entry) => ({
+            name: entry?.name,
+            reason: entry?.reason,
+          })),
+        }
+      : {}),
+    ...(payload.complete === true || payload.complete === false
+      ? { complete: payload.complete }
+      : {}),
+    ...(payload.runSummary === null || typeof payload.runSummary !== 'object'
+      ? {}
+      : { runSummary: payload.runSummary }),
+  }
 }
 
 /**
@@ -242,6 +315,26 @@ export function createStructWorkbenchSource(options) {
    */
   let lockGeneration = 0
   let latestLock = false
+  /**
+   * 本端正在求解的层数；期间 SSE `result-changed` 不读整份快照。
+   *
+   * 求解响应本身已经带完整结果，客户端应直接把这份 run 登进快照，而不是
+   * 在求解收尾时再拉一遍 90+ MB 的 `GET /api/struct/state`。非本端发起的
+   * 求解（另一个浏览器 / AI 工具）不计数，仍走原来的整份快照重读。
+   */
+  let localSolveDepth = 0
+  /** 求解期间收到的 result-changed；求解失败/取消时用它补一次正常刷新。 */
+  let suppressedResultChanged
+  /** 本端这一轮求解是否已把结果直接登记进快照。 */
+  let acceptedLocalSolve = false
+  /**
+   * 本地结果代数：在途的旧快照不能把刚登记的新结果覆盖回去。
+   *
+   * 与锁的 `lockGeneration` 同一个思路；以 `ranAt` 比较，若快照里已有更新的
+   * 结果则让服务端为准。
+   */
+  let solveResultGeneration = 0
+  let latestSolvedRun
 
   function requireSnapshot() {
     if (loadError !== null) {
@@ -281,17 +374,41 @@ export function createStructWorkbenchSource(options) {
     }
   }
 
+  /** 比较两个 run 的完成时刻；服务端快照里已有更晚的结果时让位给它。 */
+  function localSolvedRunWins(loadedRun, localRun) {
+    if (loadedRun === null || loadedRun === undefined) return true
+    const loadedAt = typeof loadedRun.ranAt === 'string' ? Date.parse(loadedRun.ranAt) : Number.NaN
+    const localAt = typeof localRun.ranAt === 'string' ? Date.parse(localRun.ranAt) : Number.NaN
+    if (Number.isFinite(loadedAt) && Number.isFinite(localAt)) return localAt >= loadedAt
+    return false
+  }
+
   /** 排队读一次快照；返回本次读取的 promise（失败会 reject，由调用方决定怎么报）。 */
   function enqueueLoad() {
     // 读取开始时记下锁代数；读到一半本端写过锁时，用已确认值覆盖这次读取的
     // `locked`（见 `lockGeneration` 的注释）。读取完成后的新事件不受影响。
     const generation = lockGeneration
+    const solveGeneration = solveResultGeneration
     const run = queue.then(async () => {
       if (disposed) return
       try {
         let next = await load()
         if (lockGeneration !== generation) {
           next = { ...next, locked: latestLock }
+        }
+        // 本地求解结果在读取之后才落地：旧读取不能把新结果擦掉。
+        if (
+          solveGeneration !== solveResultGeneration &&
+          latestSolvedRun !== undefined &&
+          localSolvedRunWins(next.run, latestSolvedRun)
+        ) {
+          next = {
+            ...next,
+            run: latestSolvedRun,
+            runSummary: latestSolvedRun.runSummary,
+            stale: false,
+            resultError: null,
+          }
         }
         snapshot = next
         loadError = null
@@ -307,15 +424,46 @@ export function createStructWorkbenchSource(options) {
     return run
   }
 
-  function handleEvent(event, payload) {
-    if (disposed || !handlers.has(event)) return
+  /** 先装快照、再通知；读失败也通知，由面板显示"读不到"。 */
+  function loadThenDispatch(event, payload) {
     enqueueLoad()
       .then(
         () => dispatch(event, payload),
-        // 读取失败也要通知：面板要显示"读不到快照"，不能继续画旧数字。
         () => dispatch(event, payload),
       )
       .catch(() => {})
+  }
+
+  function handleEvent(event, payload) {
+    if (disposed || !handlers.has(event)) return
+    // 锁是会话级标量：更新快照里的 locked 即可。把锁事件也当成整份快照重读
+    // 会在大模型上白拉 90+ MB；自动锁恰好跟在每次求解结果后面。
+    if (event === STRUCT_EVENT_NAMES.lockChanged) {
+      const locked = payload?.locked
+      if (typeof locked === 'boolean') noteLock(locked)
+      dispatch(event, payload)
+      return
+    }
+    if (event === STRUCT_EVENT_NAMES.resultChanged) {
+      const currentRun = snapshot?.run
+      if (
+        currentRun !== null &&
+        currentRun !== undefined &&
+        typeof payload?.inputHash === 'string' &&
+        typeof payload?.ranAt === 'string' &&
+        payload.inputHash === currentRun.inputHash &&
+        payload.ranAt === currentRun.ranAt
+      ) {
+        // 已经拿到这份结果（典型是本端刚登记完、迟到的同一次 SSE 通知）。
+        return
+      }
+      if (localSolveDepth > 0) {
+        // 求解响应会带回同一份结果；这次不重读快照。若求解失败，结束时再补。
+        suppressedResultChanged = payload
+        return
+      }
+    }
+    loadThenDispatch(event, payload)
   }
 
   function start() {
@@ -682,6 +830,64 @@ export function createStructWorkbenchSource(options) {
     return true
   }
 
+  /** 本端开始一次求解：期间的 `result-changed` 由最终求解响应直接落地。 */
+  function beginSolveTracking() {
+    if (localSolveDepth === 0) {
+      suppressedResultChanged = undefined
+      acceptedLocalSolve = false
+    }
+    localSolveDepth += 1
+    return true
+  }
+
+  /**
+   * 把本端求解响应直接登记进内存快照，并通知工作台 store。
+   *
+   * 成功返回 `true` 时调用方**不需要**再 `reload()`；返回 `false` 表示宿主
+   * 响应缺字段（旧版本）或快照不可用，由调用方退回整份快照重读。
+   */
+  function acceptSolveResult(payload) {
+    const run = serializedRunFromSolveResponse(payload)
+    if (run === undefined) return false
+    if (snapshot === null || loadError !== null) return false
+    snapshot = {
+      ...snapshot,
+      run,
+      stale: false,
+      resultError: null,
+      runSummary: run.runSummary,
+    }
+    solveResultGeneration += 1
+    latestSolvedRun = run
+    acceptedLocalSolve = true
+    suppressedResultChanged = undefined
+    dispatch(STRUCT_EVENT_NAMES.resultChanged, {
+      inputHash: run.inputHash,
+      solverId: run.solverId,
+      dofs: run.dofs,
+      elapsedMs: run.elapsedMs,
+      ranAt: run.ranAt,
+    })
+    return true
+  }
+
+  /**
+   * 本端求解结束（成功或失败）。
+   *
+   * 失败/取消时如果期间压了一条 `result-changed`，补一次正常的“读快照→通知”；
+   * 成功且已 `acceptSolveResult` 的情况不回读。
+   */
+  function endSolveTracking() {
+    if (localSolveDepth > 0) localSolveDepth -= 1
+    if (localSolveDepth > 0) return
+    const suppressed = suppressedResultChanged
+    suppressedResultChanged = undefined
+    if (!acceptedLocalSolve && suppressed !== undefined) {
+      loadThenDispatch(STRUCT_EVENT_NAMES.resultChanged, suppressed)
+    }
+    acceptedLocalSolve = false
+  }
+
   function dispose() {
     if (disposed) return
     disposed = true
@@ -712,6 +918,10 @@ export function createStructWorkbenchSource(options) {
     reset,
     /** 锁写入成功后的内存快照校准（见 `noteLock`；不属于对外数据源契约）。 */
     noteLock,
+    /** 本端求解期间抑制 SSE 全量快照重读，并把求解响应直接登记（见上）。 */
+    beginSolveTracking,
+    acceptSolveResult,
+    endSolveTracking,
     dispose,
     /**
      * 服务端模型锁的只读镜像（`/api/struct/state.locked`）。

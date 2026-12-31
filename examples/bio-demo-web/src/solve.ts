@@ -9,6 +9,7 @@ import type {
 import type {
   AnalysisRun,
   RunSummary,
+  SkippedCombination,
   SolveLogEntry,
   SolveLogSink,
   StructAnalysisService,
@@ -105,6 +106,8 @@ export interface SolveResponse extends SerializedSolveResult {
   readonly derivationFingerprint: string
   /** 编排层的耗时（检查/派生/校验/求解，毫秒）。 */
   readonly elapsedMs: number
+  /** 求解完成时刻（ISO-8601），与工作台缓存里的 `AnalysisRun.ranAt` 同源。 */
+  readonly ranAt: string
   readonly solverId: string
   /** 与工作台 `AnalysisRun.inputHash` 同源：**工况输入**的哈希（不含组合定义）。 */
   readonly inputHash: string
@@ -120,10 +123,20 @@ export interface SolveResponse extends SerializedSolveResult {
   /** 当前结果的完整性汇总（solvedCases / failedCases / skippedCombinations / complete），合并口径。 */
   readonly runSummary?: RunSummary
   /**
+   * 不参与组合叠加的分析类型下，被显式跳过的组合。
+   *
+   * 与 `AnalysisRun.skippedCombinations` 同形；线性静力的组合按需派生，
+   * 不在这里出现。客户端把求解响应直接登记进结果快照时需要它保持与
+   * `/api/struct/state` 的 run 一致。
+   */
+  readonly skippedCombinations?: readonly SkippedCombination[]
+  /**
    * 本次结果默认展示的工况名。
    *
-   * 施工阶段结果的展示投影用最后一个阶段名作为默认；一次性求解缺省（由界面按
-   * 文档工况顺序挑默认）。这里只影响展示选择，不改变结果数组的口径。
+   * 单工况求解时来自 `run.caseName`；施工阶段结果的展示投影用最后一个阶段名
+   * 作为默认；全量一次性求解缺省（由界面按文档工况顺序挑默认）。它同时让
+   * 浏览器把求解响应直接登记为工作台 run，不必为了拿到 `run.caseName` 再读整份
+   * 状态快照。这里只影响展示选择，不改变结果数组的口径。
    */
   readonly caseName?: string
   /**
@@ -440,9 +453,19 @@ export function solveResponseOf(
     nodes: input.analysis.nodes,
     derivationFingerprint: run.derivedFingerprint,
     elapsedMs: run.elapsedMs,
+    ranAt: run.ranAt,
     solverId: run.solverId,
     inputHash: run.inputHash,
+    ...(run.caseName === undefined ? {} : { caseName: run.caseName }),
     ...(run.combinationsDeferred === true ? { combinationsDeferred: true } : {}),
+    ...(run.skippedCombinations === undefined
+      ? {}
+      : {
+          skippedCombinations: run.skippedCombinations.map((skipped) => ({
+            name: skipped.name,
+            reason: skipped.reason,
+          })),
+        }),
     ...(run.complete === undefined ? {} : { complete: run.complete }),
     ...(run.runSummary === undefined ? {} : { runSummary: run.runSummary }),
     ...result,

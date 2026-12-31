@@ -7,13 +7,13 @@
  * 的后续请求拿到的是同一份状态，复用同一个响应对象就能跳过重复构建；HTTP
  * 层也按响应对象缓存 JSON / gzip 字节，因此第二次起连序列化都可复用。
  *
- * ## 只缓存"无验算规格"的状态
+ * ## 验算规格是活表，所以把当前规格与判据写进键
  *
  * `checkSpecs` / `runChecks` 是**活表**：规范插件可能在打开后才注册条文，而且
- * 条文的 `evaluate` 还可能读插件自己的状态。把 `checks` 结果缓存下来会把这些
- * 变化藏起来。没有验算规格时，快照中的 `checks` 恒为空、也不依赖指标注册表；
- * 只要键里的状态没变，缓存不会遮蔽任何活表变化。有规格时这里直接放弃缓存，
- * 保持 `buildStructSnapshot` 每次现读。
+ * 条文的 `evaluate` 还可能读插件自己的状态。调用方每次先现读一份
+ * `checkSpecs` / `runChecks` 结果交给这里；`checksToken` 纳入键后，只有
+ * “当前验算结果与上次完全相同”才命中缓存。这样既不隐藏活表变化，又能跳过
+ * 约 90 MB 文档/结果快照的重复构建与序列化。
  *
  * ## 键覆盖所有会影响响应的便宜状态
  *
@@ -28,7 +28,6 @@ export interface StructStateCacheSource {
   analysisBlocked(): boolean
   result(): unknown
   stagedResult?(): unknown
-  checkSpecs(): readonly unknown[]
 }
 
 /** 响应里会话级字段（历史 / 锁 / 文档身份）的最小形状。 */
@@ -37,6 +36,15 @@ export interface StructStateCacheSession {
   historyState(): unknown
   readonly locked: boolean
   documentIdentity(): unknown
+}
+
+/** 调用方在请求开始时现读的验算输入；缺省时按"不可缓存"处理。 */
+export interface StructStateChecksSnapshot {
+  /** 已序列化的规格元数据；纯元数据，可安全比较。 */
+  readonly checkSpecs: readonly unknown[] | undefined
+  /** 当前判据结果；`undefined` = 尚未执行（没有结果 / 过期 / 读取失败）。 */
+  readonly checks: readonly unknown[] | undefined
+  readonly checksError: string | null
 }
 
 /** 一次 `/api/struct/state` 响应对应的状态快照（用于比较，不是给客户端的数据）。 */
@@ -49,25 +57,24 @@ export interface StructStateCacheKey {
   readonly history: string
   readonly locked: boolean
   readonly documentIdentity: string
-  readonly checkSpecsCount: number
+  /** 规格表签名；`undefined` = 本次没有现读，不能缓存。 */
+  readonly checkSpecsToken: string | undefined
+  /** 判据结果 + checksError 合并的签名；`undefined` = 本次没有现读，不能缓存。 */
+  readonly checksToken: string | undefined
 }
 
 /**
  * 取当前状态键。
  *
- * `checkSpecs()` 读取失败时不计入缓存（`-1`）：读不到活表就不该假设"没有验算"。
- * 其余读取由调用方兜住异常；读状态失败时整条请求仍继续构建快照，只是不缓存。
+ * `checks` 由调用方现读后传入；不传（旧调用 / 脚本）会让这个键不可缓存，
+ * 避免在不观察活表的情况下复用旧响应。其余读取由调用方兜住异常；读状态
+ * 失败时整条请求仍继续构建快照，只是不缓存。
  */
 export function collectStructStateCacheKey(
   service: StructStateCacheSource,
   session: StructStateCacheSession,
+  checks?: StructStateChecksSnapshot,
 ): StructStateCacheKey {
-  let checkSpecsCount = -1
-  try {
-    checkSpecsCount = service.checkSpecs().length
-  } catch {
-    checkSpecsCount = -1
-  }
   return {
     workspaceId: session.active?.workspaceId,
     revision: service.revision?.(),
@@ -77,13 +84,22 @@ export function collectStructStateCacheKey(
     history: JSON.stringify(session.historyState()) ?? 'undefined',
     locked: session.locked,
     documentIdentity: JSON.stringify(session.documentIdentity()) ?? 'undefined',
-    checkSpecsCount,
+    checkSpecsToken:
+      checks === undefined ? undefined : JSON.stringify(checks.checkSpecs ?? null) ?? 'null',
+    checksToken:
+      checks === undefined
+        ? undefined
+        : JSON.stringify([checks.checks ?? null, checks.checksError ?? null]) ?? 'null',
   }
 }
 
-/** 只有已打开文档、且没有任何验算规格时才允许缓存（理由见文件头）。 */
+/** 只有已打开文档、且本次确实现读了验算结果时才允许缓存。 */
 export function isStructStateCacheable(key: StructStateCacheKey): boolean {
-  return key.revision !== undefined && key.checkSpecsCount === 0
+  return (
+    key.revision !== undefined &&
+    key.checkSpecsToken !== undefined &&
+    key.checksToken !== undefined
+  )
 }
 
 /**
@@ -106,7 +122,8 @@ export function sameStructStateCacheKey(
     left.history === right.history &&
     left.locked === right.locked &&
     left.documentIdentity === right.documentIdentity &&
-    left.checkSpecsCount === right.checkSpecsCount
+    left.checkSpecsToken === right.checkSpecsToken &&
+    left.checksToken === right.checksToken
   )
 }
 

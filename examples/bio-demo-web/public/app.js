@@ -1521,15 +1521,69 @@ let documentDirty = false
  * 为什么由宿主提供而不是客户端插件自己 fetch：
  *
  *  - `/api/solve` 是**演示宿主的端点**（服务端另一侧；插件只认 `source.run`）；
- *  - 求解结果必须同时到达**两处**：工作台面板（SSE `struct/result-changed` +
- *    `source.reload()`）和 3D 视口（它的位移/反力来自同一响应）。视口插件与
- *    工作台插件互不依赖，所以这里把响应原样广播成 `bio:struct-solved`，
- *    视口 store 直接落地——**不再为刷新视口求解第二次**。
+ *  - 求解结果必须同时到达**两处**：工作台面板（优先把响应直接登记进本地
+ *    快照，旧宿主才回退 `source.reload()`）和 3D 视口（它的位移/反力来自
+ *    同一响应）。视口插件与工作台插件互不依赖，所以这里把响应原样广播成
+ *    `bio:struct-solved`，视口 store 直接落地——**不再为刷新视口求解第二次**。
  *
  * 失败时抛出的 Error 带**服务端原文**（422 的 `error` 是"构件 #7 的截面不存在"
  * 这类可操作原因）；调用方（分析命令）原样显示，不改写。
  */
-async function runWorkbenchSolve(source, options = {}) {
+/**
+ * 求解落地前的本地跟踪（宿主可选能力）。
+ *
+ * 浏览器里 `source.beginSolveTracking` 会暂时抑制 SSE `result-changed` 触发的
+ * 整份快照重读；求解响应本身带回完整结果，直接登记即可。旧数据源没有这组
+ * 方法时返回 false，仍走原来的 `source.reload()`。
+ */
+function beginLocalSolveTracking(source) {
+  if (source === null || typeof source !== 'object') return false
+  if (typeof source.beginSolveTracking !== 'function') return false
+  try {
+    source.beginSolveTracking()
+    return true
+  } catch (error) {
+    console.warn('[bio] 启动本地求解跟踪失败', error)
+    return false
+  }
+}
+
+function endLocalSolveTracking(source) {
+  if (source === null || typeof source !== 'object') return
+  if (typeof source.endSolveTracking !== 'function') return
+  try {
+    source.endSolveTracking()
+  } catch (error) {
+    console.warn('[bio] 结束本地求解跟踪失败', error)
+  }
+}
+
+/**
+ * 把求解响应登记进工作台快照；不能登记时回退到整份快照重读。
+ *
+ * 成功登记返回 true（调用方不再 `reload()`）。返回 false 表示旧宿主 / 响应
+ * 缺字段 / 快照不可用，此时才走旧的网络重读路径。
+ */
+async function applyLocalSolveResultOrReload(source, payload) {
+  if (source !== null && typeof source === 'object' && typeof source.acceptSolveResult === 'function') {
+    try {
+      if (source.acceptSolveResult(payload) === true) return true
+    } catch (error) {
+      console.warn('[bio] 本地登记求解结果失败，回退整份快照重读', error)
+    }
+  }
+  if (source !== null && typeof source === 'object' && typeof source.reload === 'function') {
+    try {
+      await source.reload()
+    } catch (error) {
+      // 求解已经成功；快照重读失败不改变求解结论。
+      console.error('[bio] 求解后重读工作台快照失败', error)
+    }
+  }
+  return false
+}
+
+async function runWorkbenchSolveInner(options = {}) {
   // 「选择工况求解…」走批量 caseNames（空数组也原样发送，让服务端显式拒绝，
   // 不能退化成"全部"）；「运行选中工况」/ 工况树右键「运行此工况」走单条
   // caseName（前置由服务端编排层自动纳入，ADR-0024 §2）。空字符串 / 非字符串
@@ -1586,16 +1640,19 @@ async function runWorkbenchSolve(source, options = {}) {
   if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
     window.dispatchEvent(new CustomEvent('bio:struct-solved', { detail: payload }))
   }
-  if (typeof source.reload === 'function') {
-    try {
-      await source.reload()
-    } catch (error) {
-      // 求解已经成功；面板随后还会由 SSE 再刷新一次。不把"重读快照失败"
-      // 说成"求解失败"——那会让用户重复求解。
-      console.error('[bio] 求解后重读工作台快照失败', error)
-    }
-  }
   return payload
+}
+
+/** 旧的非流式求解入口：统一包一层本地结果落地与求解跟踪。 */
+async function runWorkbenchSolve(source, options = {}) {
+  const tracked = beginLocalSolveTracking(source)
+  try {
+    const payload = await runWorkbenchSolveInner(options)
+    await applyLocalSolveResultOrReload(source, payload)
+    return payload
+  } finally {
+    if (tracked) endLocalSolveTracking(source)
+  }
 }
 
 /**
@@ -1610,7 +1667,7 @@ async function runWorkbenchSolve(source, options = {}) {
  *  - `stream-unsupported`：宿主还没有这个端点（调用方可回退旧 `run`）；
  *  - `solve-cancelled`：用户在对话框点了取消（不是失败）。
  */
-async function runWorkbenchSolveStream(source, options = {}) {
+async function runWorkbenchSolveStreamInner(options = {}) {
   const caseName =
     options !== null && typeof options === 'object' && typeof options.caseName === 'string'
       ? options.caseName
@@ -1657,18 +1714,23 @@ async function runWorkbenchSolveStream(source, options = {}) {
       '求解流结果缺少 cases 每工况结果对象，视口无法落地结果：服务端与客户端版本可能不一致。',
     )
   }
-  // 与旧 `run` 完全同一套落地：视口事件 + 面板重读快照。
+  // 视口事件先发；工作台快照由外层包装直接登记（旧宿主回退整份重读）。
   if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
     window.dispatchEvent(new CustomEvent('bio:struct-solved', { detail: payload }))
   }
-  if (typeof source.reload === 'function') {
-    try {
-      await source.reload()
-    } catch (error) {
-      console.error('[bio] 求解后重读工作台快照失败', error)
-    }
-  }
   return payload
+}
+
+/** 流式求解入口：与旧入口同一套本地结果落地；日志由 `options.onLog` 持续送出。 */
+async function runWorkbenchSolveStream(source, options = {}) {
+  const tracked = beginLocalSolveTracking(source)
+  try {
+    const payload = await runWorkbenchSolveStreamInner(options)
+    await applyLocalSolveResultOrReload(source, payload)
+    return payload
+  } finally {
+    if (tracked) endLocalSolveTracking(source)
+  }
 }
 
 /**
@@ -1680,7 +1742,7 @@ async function runWorkbenchSolveStream(source, options = {}) {
  * 视口，再重读工作台快照；返回体里同时带 `stages`（阶段名）与默认 `caseName`
  * （最后一个阶段），供结果页的工况选择/默认展示。
  */
-async function runWorkbenchSolveStaged(source) {
+async function runWorkbenchSolveStagedInner() {
   let response
   try {
     response = await fetch('/api/solve/staged', {
@@ -1722,15 +1784,19 @@ async function runWorkbenchSolveStaged(source) {
   if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
     window.dispatchEvent(new CustomEvent('bio:struct-solved', { detail: payload }))
   }
-  if (typeof source.reload === 'function') {
-    try {
-      await source.reload()
-    } catch (error) {
-      // 求解已经成功；快照重读失败不应被当成求解失败。
-      console.error('[bio] 逐阶段求解后重读工作台快照失败', error)
-    }
-  }
   return payload
+}
+
+/** 逐阶段求解入口：阶段结果也由求解响应直接登记，避免再拉整份快照。 */
+async function runWorkbenchSolveStaged(source) {
+  const tracked = beginLocalSolveTracking(source)
+  try {
+    const payload = await runWorkbenchSolveStagedInner()
+    await applyLocalSolveResultOrReload(source, payload)
+    return payload
+  } finally {
+    if (tracked) endLocalSolveTracking(source)
+  }
 }
 
 /**

@@ -1081,6 +1081,23 @@ interface ModalReuseScope {
 }
 
 /**
+ * 一次顶层 `solve()` 内共享的预检结果。
+ *
+ * 批量路径先算完所有工况结果，但 `runAnalysis` **仍会逐工况回调
+ * `solveCase`**；`solveCase` 的 `#preflight` 会再算整模型哈希与 IR 校验。
+ * 6 工况就是 8 次全模型 canonicalize + 6 次 validateAnalysisModel——在
+ * 大模型上比内核本身还贵。这里把同一次顶层求解的哈希 / 类型支持 / IR 校验
+ * 结果复用，每项只算一次；直接的 `solveCase` / `solveChain` 不建立作用域，
+ * 仍然独立校验。
+ */
+interface PreflightMemo {
+  readonly model: AnalysisModel
+  readonly inputHash: string
+  support?: ReturnType<typeof checkTypeSupport>
+  validation?: ReturnType<typeof validateAnalysisModel>
+}
+
+/**
  * 有效质量源的稳定键。
  *
  * 缺省质量源与显式 `{ selfWeight: true, nodalMasses: [] }` 质量矩阵相同，必须
@@ -1267,6 +1284,8 @@ export class FemrsSolver implements StructSolverService {
   #lastSelection: FemrsBackendSelection | undefined
   /** 最近一次 `#preflight` 算出的模型输入哈希（缓存作用域匹配用）。 */
   #lastInputHash: string | undefined
+  /** 仅在一次顶层 `solve()` 期间存在；复用整模型哈希 / 类型支持 / IR 校验。 */
+  #preflightMemo: PreflightMemo | undefined
   /** 仅在一次 `solve()` 顶层调用期间存在；直接 `solveCase` 不复用缓存。 */
   #modalReuse: ModalReuseScope | undefined
   /**
@@ -1431,6 +1450,8 @@ export class FemrsSolver implements StructSolverService {
         // 模态缓存只在本次顶层求解内有效：不跨 `solve()` 调用、不跨模型 / 哈希。
         const previousModalReuse = this.#modalReuse
         const previousLinearBatchResults = this.#linearBatchResults
+        const previousPreflightMemo = this.#preflightMemo
+        this.#preflightMemo = { model, inputHash }
         this.#modalReuse = {
           inputHash,
           entries: new Map(),
@@ -1488,6 +1509,7 @@ export class FemrsSolver implements StructSolverService {
             provenance: this.#provenance(result.provenance.inputHash, result.provenance.elementTypes),
           }
         } finally {
+          this.#preflightMemo = previousPreflightMemo
           this.#modalReuse = previousModalReuse
           this.#linearBatchResults = previousLinearBatchResults
         }
@@ -1610,14 +1632,19 @@ export class FemrsSolver implements StructSolverService {
    * 放在**每条工况求解之前**而不是每批一次：
    *  - `solveCase` 是公开入口，调用方可以只解一条（编排层就是这么用的），
    *    不能依赖"某次 solve() 已经校验过"；
-   *  - 校验是纯 CPU 的线性扫描，相对内核求解可以忽略；
    *  - 早失败：模型不自洽时不应该先跑完一条工况再报。
+   *
+   * 但顶层 `solve()` 内部，`runAnalysis` 会逐工况回调 `solveCase`；大模型上
+   * 整模型 canonicalize/hash 与 IR 校验不是可忽略的线性扫描。`solve()`
+   * 因此建立一次 `#preflightMemo`，让同一次求解内的哈希、类型支持与 IR 校验
+   * 只算一次；公开的直接调用没有这个作用域，仍然独立预检。
    */
   async #preflight(
     model: AnalysisModel,
     analyses: readonly AnalysisType[],
     options: { readonly staged?: boolean; readonly capabilityModel?: AnalysisModel } = {},
   ): Promise<{ readonly backend: FemrsBackend; readonly inputHash: string }> {
+    const memo = this.#preflightMemo?.model === model ? this.#preflightMemo : undefined
     // 实体 + 结点局部轴互斥：必须在内核装配前拒绝，否则内核会把一条
     // "P4.1 纯板/纯膜"的文案抛给实体模型的用户。
     assertNoSolidNodeAxes(model, '分析')
@@ -1625,7 +1652,9 @@ export class FemrsSolver implements StructSolverService {
     // 会互相覆盖；在内核装配前给出可操作消息。
     assertNoPlateMembraneNodeAxes(model, '分析')
     // 先算哈希：IR 里若混入 Map/Date/类实例，立刻失败，而不是算完才发现。
-    const inputHash = hashAnalysisModel(model)
+    // 同一次顶层 solve 的批量结果仍会经 runAnalysis 逐工况回调 solveCase；
+    // 这里复用顶层 solve 已算出的哈希，避免把 90 MB 级模型重复规范化 6 次。
+    const inputHash = memo?.inputHash ?? hashAnalysisModel(model)
     this.#lastInputHash = inputHash
     const selection = await this.#selectBackend(
       options.capabilityModel ?? model,
@@ -1636,14 +1665,17 @@ export class FemrsSolver implements StructSolverService {
     this.#lastSelection = selection
     this.#version = info.kernelVersion
 
-    const support = checkTypeSupport(model, this.#types)
+    const support = memo?.support ?? checkTypeSupport(model, this.#types)
+    if (memo !== undefined && memo.support === undefined) memo.support = support
     if (!support.ok) {
       throw new Error(
         `femrs 不支持这些单元类型: ${support.missing.join(', ')}。` +
           `femrs 当前只提供 ${FEMRS_SUPPORTED_TYPES.join(', ')}。`,
       )
     }
-    const validation = validateAnalysisModel(model, this.#types)
+    const validation =
+      memo?.validation ?? validateAnalysisModel(model, this.#types)
+    if (memo !== undefined && memo.validation === undefined) memo.validation = validation
     const validationErrors = validation.issues.filter((issue) => issue.severity !== 'warning')
     if (validationErrors.length > 0) {
       const detail = validationErrors.map((i) => `${i.code}: ${i.message}`).join('; ')

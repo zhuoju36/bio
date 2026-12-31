@@ -747,9 +747,20 @@ test('求解流程：open 保留结果，连续 caseName 求解合并并补算�
   const document = buildWorkspace('portal-frame').document
 
   // 与 server 的求解链路一致：prepare → openSolveDocument → run({caseName})。
-  openSolveDocument(service, prepareSolveRequest(service, { document, caseName: '恒载' }), undefined)
+  const preparedFirst = prepareSolveRequest(service, { document, caseName: '恒载' })
+  openSolveDocument(service, preparedFirst, undefined)
   const first = await service.run({ caseName: '恒载' })
   assert.deepEqual(Object.keys(first.result.cases), ['恒载'], '返回值只含本批次')
+  const firstResponse = solveResponseOf(preparedFirst, first)
+  assert.equal(firstResponse.caseName, '恒载', '单工况求解响应带 run.caseName，供客户端直接登记')
+  assert.equal(firstResponse.ranAt, first.ranAt)
+  const responseWithSkips = solveResponseOf(preparedFirst, {
+    ...first,
+    skippedCombinations: [{ name: '不适用组合', reason: '分析类型不叠加' }],
+  })
+  assert.deepEqual(responseWithSkips.skippedCombinations, [
+    { name: '不适用组合', reason: '分析类型不叠加' },
+  ])
 
   const preparedSecond = prepareSolveRequest(service, { document, caseName: '风载' })
   openSolveDocument(service, preparedSecond, undefined)
@@ -777,6 +788,8 @@ test('求解流程：open 保留结果，连续 caseName 求解合并并补算�
   const mergedResponse = solveResponseOf(preparedSecond, cached)
   assert.equal(mergedResponse.complete, true)
   assert.equal(mergedResponse.combinationsDeferred, true)
+  assert.equal(mergedResponse.caseName, undefined, '合并多个工况后不能再说成只解了最后一工况')
+  assert.equal(mergedResponse.ranAt, cached.ranAt)
   assert.equal(mergedResponse.runSummary?.solvedCases, 2)
   assert.equal(mergedResponse.runSummary?.totalCases, 2)
 

@@ -977,6 +977,7 @@ test('事件载荷：result-changed 只带元数据，不含 Float64Array 与 re
     solverId: 'stub-solver',
     dofs: 6,
     elapsedMs: 1.5,
+    ranAt: '2026-01-01T00:00:01.000Z',
   })
   assert.equal('result' in serialized.data, false, '事件通道不重复传几百 KB 的位移')
   assertJsonSafe(serialized)
@@ -1079,7 +1080,7 @@ test('事件桥：Cordis 风格事件按名接到 Hub，载荷是序列化元数
   fixture.emitResult({ run: sampleRun() })
   assert.deepEqual(events, [
     'struct/document-changed:{"invalidated":["member:12"],"issues":[],"analysisBlocked":false}',
-    'struct/result-changed:{"inputHash":"0123abcd","solverId":"stub-solver","dofs":6,"elapsedMs":1.5}',
+    'struct/result-changed:{"inputHash":"0123abcd","solverId":"stub-solver","dofs":6,"elapsedMs":1.5,"ranAt":"2026-01-01T00:00:01.000Z"}',
   ])
 
   detach()

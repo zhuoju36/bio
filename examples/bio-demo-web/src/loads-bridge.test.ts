@@ -247,6 +247,14 @@ test('HTTP 数据源：同一个 api.structWorkbench 同时提供只读快照与
   assert.equal(typeof source.clearResults, 'function', '解锁模型要能清空全部结果')
 })
 
+test('HTTP 数据源：保留本地求解结果登记方法（宿主桥接据此跳过整份快照重读）', () => {
+  const { fetchImpl } = createFetch(() => jsonResponse(404, { error: { message: 'unused' } }))
+  const source = createHttpStructWorkbenchSource({ fetch: fetchImpl })
+  assert.equal(typeof source.beginSolveTracking, 'function')
+  assert.equal(typeof source.acceptSolveResult, 'function')
+  assert.equal(typeof source.endSolveTracking, 'function')
+})
+
 test('清空结果命令：POST /api/struct/results/clear，成功回 cleared，失败原样透出', async () => {
   let mode: 'ok' | 'fail' = 'ok'
   const { fetchImpl, requests } = createFetch((url) => {

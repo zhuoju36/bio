@@ -64,11 +64,52 @@ function snapshotWith(overrides: Record<string, unknown> = {}): Record<string, u
   }
 }
 
+/**
+ * 一份与 `solveResponseOf` 同形的求解响应。
+ *
+ * 这是新宿主 `acceptSolveResult` 的输入：cases/statuses/problems/等等在顶层，
+ * `ranAt` 是“响应足以重建 run”的版本判据。
+ */
+function solvePayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    workspaceId: 'ws-1',
+    origin: 'workbench',
+    document: { formatVersion: 10, guid: 'guid-1', name: 'demo' },
+    dofs: 6,
+    nodes: [],
+    derivationFingerprint: 'default/v1',
+    elapsedMs: 12,
+    ranAt: '2026-01-01T00:00:02.000Z',
+    solverId: 'femrs',
+    inputHash: 'hash-1',
+    cases: { 恒载: { kind: 'static', displacements: [1] } },
+    combinations: {},
+    statuses: { 恒载: 'finished' },
+    problems: {},
+    provenance: {
+      solverId: 'femrs',
+      solverVersion: '0.4.1',
+      inputHash: 'hash-1',
+      elementTypes: ['frame3d'],
+      timestamp: '2026-01-01T00:00:02.000Z',
+    },
+    notes: [],
+    complete: true,
+    runSummary: { totalCases: 1, solvedCases: 1, failedCases: 0, notRunCases: 0, skippedCombinations: 0, complete: true },
+    combinationsDeferred: true,
+    ...overrides,
+  }
+}
+
 /** 造一个桥接数据源，并把传输层的事件入口暴露出来（模拟 SSE 收到一条事件）。 */
 function createBridge(load: () => Promise<object>) {
   let transport: BridgeHandlers | undefined
+  let loadCalls = 0
   const source = createStructWorkbenchSource({
-    load,
+    load: async () => {
+      loadCalls += 1
+      return await load()
+    },
     subscribe(handlers: BridgeHandlers) {
       transport = handlers
       return () => {}
@@ -76,6 +117,7 @@ function createBridge(load: () => Promise<object>) {
   })
   return {
     source,
+    loadCalls: () => loadCalls,
     emit(event: string, payload: object) {
       assert.ok(transport !== undefined, '事件通道尚未建立：先 await source.ready()')
       transport.onEvent(event, payload)
@@ -583,4 +625,110 @@ test('桥/combinationResult：广播 bio:struct-combination-result，视口据�
   } finally {
     globalWithWindow.window = originalWindow
   }
+})
+
+test('桥/lock-changed：只更新本地快照，不重读整份状态', async () => {
+  const { source, loadCalls, emit } = createBridge(async () => snapshotWith())
+  await source.ready()
+  const seen: unknown[] = []
+  const off = source.on(STRUCT_EVENT_NAMES.lockChanged, (payload: unknown) => {
+    seen.push(payload)
+  })
+  const before = loadCalls()
+
+  emit(STRUCT_EVENT_NAMES.lockChanged, { locked: true, at: '2026-01-01T00:00:03.000Z' })
+  await flush()
+
+  assert.equal(loadCalls(), before, '锁事件不应该触发 /api/struct/state 重读')
+  assert.equal(source.locked, true)
+  assert.deepEqual(seen, [{ locked: true, at: '2026-01-01T00:00:03.000Z' }])
+  off()
+})
+
+test('桥/本地求解：期间 SSE 结果事件不重读，求解响应直接登记并去重迟到事件', async () => {
+  const { source, loadCalls, emit } = createBridge(async () => snapshotWith())
+  await source.ready()
+  const events: unknown[] = []
+  source.on(STRUCT_EVENT_NAMES.resultChanged, (payload: unknown) => {
+    events.push(payload)
+  })
+  const before = loadCalls()
+  const payload = solvePayload()
+  const resultMeta = {
+    inputHash: 'hash-1',
+    solverId: 'femrs',
+    dofs: 6,
+    elapsedMs: 12,
+    ranAt: payload.ranAt,
+  }
+
+  assert.equal(source.beginSolveTracking(), true)
+  emit(STRUCT_EVENT_NAMES.resultChanged, resultMeta)
+  await flush()
+  assert.equal(loadCalls(), before, '求解期间的 result-changed 不应触发整份快照重读')
+  assert.equal(events.length, 0, '结果由最终求解响应落地，期间先不通知面板')
+
+  assert.equal(source.acceptSolveResult(payload), true)
+  assert.equal(source.result().inputHash, 'hash-1')
+  assert.equal(source.result().ranAt, payload.ranAt)
+  assert.deepEqual(source.result().result.cases['恒载'], { kind: 'static', displacements: [1] })
+  assert.equal(events.length, 1, '登记后通知一次 store')
+  source.endSolveTracking()
+  assert.equal(loadCalls(), before, '登记与结束都不需要重读快照')
+
+  emit(STRUCT_EVENT_NAMES.resultChanged, resultMeta)
+  await flush()
+  assert.equal(loadCalls(), before, '迟到的同一次结果事件按 ranAt 去重')
+  assert.equal(events.length, 1)
+})
+
+test('桥/本地求解：没有拿到结果时，结束时补发被压住的 result-changed', async () => {
+  const { source, loadCalls, emit } = createBridge(async () => snapshotWith())
+  await source.ready()
+  const events: unknown[] = []
+  source.on(STRUCT_EVENT_NAMES.resultChanged, (payload: unknown) => {
+    events.push(payload)
+  })
+  const before = loadCalls()
+  const meta = {
+    inputHash: 'hash-1',
+    solverId: 'femrs',
+    dofs: 6,
+    elapsedMs: 12,
+    ranAt: '2026-01-01T00:00:02.000Z',
+  }
+
+  source.beginSolveTracking()
+  emit(STRUCT_EVENT_NAMES.resultChanged, meta)
+  await flush()
+  assert.equal(loadCalls(), before)
+  source.endSolveTracking()
+  await flush()
+
+  assert.equal(loadCalls(), before + 1, '失败/取消时应补一次正常快照读取')
+  assert.equal(events.length, 1)
+})
+
+test('桥/结果事件：非本端求解的 result-changed 仍会重读快照', async () => {
+  const { source, loadCalls, emit } = createBridge(async () => snapshotWith())
+  await source.ready()
+  const before = loadCalls()
+  emit(STRUCT_EVENT_NAMES.resultChanged, {
+    inputHash: 'other-hash',
+    solverId: 'femrs',
+    dofs: 6,
+    elapsedMs: 7,
+    ranAt: '2026-01-01T00:00:04.000Z',
+  })
+  await flush()
+  assert.equal(loadCalls(), before + 1)
+})
+
+test('桥/本地求解：旧响应缺 ranAt 时拒绝直接登记，交给调用方回退重读', async () => {
+  const { source } = createBridge(async () => snapshotWith())
+  await source.ready()
+  const payload = solvePayload()
+  delete payload['ranAt']
+  assert.equal(source.acceptSolveResult(payload), false)
+  assert.equal(source.result(), undefined)
 })
