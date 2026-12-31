@@ -9,6 +9,9 @@
 > 2026-12-04 起结构文档模型为 **v7**（`joints` 一等实体，[ADR-0056](0056-struct-document-v7-joints-first.md)）；
 > 2026-12-05 已接受 **v8**（材料对象 + 截面 parts 组合，[ADR-0059](0059-section-material-composition-v8.md)），
 > 实施完成后 v7 的 `member.materialId` / 单材料截面口径将被取代且不提供迁移；
+> 2026-12-31 已接受 **v10**（工字型不等翼缘 + Link 属性库，[ADR-0099](0099-document-v10-and-migration.md)、
+> [ADR-0100](0100-link-properties-local-axes-and-s2k-contract.md)）；**仅提供 v9→v10 单向无损迁移**，
+> v8 及更早仍按 [ADR-0021](0021-sign-conventions.md) / [ADR-0056](0056-struct-document-v7-joints-first.md) 拒绝；
 > 更早 ADR 中的 `points` / `corners` / `vertices`、`nodeRefs`、`isolatedNodes`、
 > `member-end`、`snapshot()` 等字段是 v6 口径，已被 ADR-0056 / ADR-0057 取代（重点见
 > [ADR-0042](0042-group-members-links-and-nodes.md)、[ADR-0043](0043-geometry-move-tools-and-struct-prompt.md)、
@@ -107,3 +110,7 @@
 | [0096](0096-bridge-design-suite-architecture.md) | 桥梁设计套件架构、插件边界与仓库归属（路线 A 不 fork 工作台、特化不参与派生、移动荷载/预应力/徐变归通用力学契约层、v9 可选字段兼容、外部 Suite Bundle 分发、代码暂留单仓按可拆仓纪律守边界） | 已接受（实施未排期） | 2026-12-30 |
 | [0097](0097-deferred-derivation-and-view-decoupling.md) | 文档校验与分析门禁分层、派生/导荷延迟到分析前（编辑快速校验跳过导荷切分几何预检、分析完整校验独立缓存、导荷错误不清空三维骨架视图） | 已接受（核心分层已实施） | 2026-12-30 |
 | [0098](0098-sap-u2f-load-transfer-module.md) | SAP 式导荷网格导梁（U2F）节点等效导荷模块（`bio-load-transfer-u2f`、三角剖分精确守恒权重 + 孤儿移轴力偶归并、`transfer.method: 'u2f'`） | 已接受（分批实施中） | 2026-12-30 |
+| [0099](0099-document-v10-and-migration.md) | 结构文档 v10：版本门、唯一白名单 v9→v10 无损迁移、首次保存前只读备份、工字型不等翼缘 | 已接受（实施中） | 2026-12-31 |
+| [0100](0100-link-properties-local-axes-and-s2k-contract.md) | Link 属性库、构件字段、局部轴语义、固定自由度约束与 S2K Link 表契约 | 已接受（实施中） | 2026-12-31 |
+| [0101](0101-nonlinear-link-and-nonlinear-time-history.md) | 非线性 Link 本构与非线性时程：`ke/ce` 规则、HHT-α + Newton、子步回退与中震/大震强制门禁 | 已接受（实施中） | 2026-12-31 |
+| [0102](0102-s2k-link-roundtrip-and-acceptance.md) | S2K Link 逐表映射、未知字段 fail-closed 策略、工字型 `t2b/tfb` 与 round-trip 验收基准 | 已接受（实施中） | 2026-12-31 |

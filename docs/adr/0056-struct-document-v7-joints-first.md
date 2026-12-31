@@ -222,3 +222,9 @@ joint id（`joints` / `joint` / `jointIds` / `masterJoint` / `slaveJoint`）。
   [ADR-0047](0047-geometry-transform-tools.md)（保留为当时的决策记录）
 - 后续（不在本 ADR 范围）：时间序列荷载锚点改 joint。只读消费者迁 v7、删除
   `legacy-view`、AI 只读工具直读 v7、磁盘 `project.json` 只写 v7 均已完成。
+
+## 2026-12-31 修订：v9→v10 唯一白名单迁移
+
+- 本文的 v7 硬切结论不变：v4 / v5 / v6 文件仍拒绝，v6 兼容层与 v6 迁移层不恢复。
+- [ADR-0099](0099-document-v10-and-migration.md) 新增 **v9→v10 单向无损迁移**作为唯一白名单例外；
+  它是 v7 硬切之后的独立升级，不是恢复旧的 v6→v7 迁移链。v8 及更早仍按版本门拒绝。

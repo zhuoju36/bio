@@ -127,3 +127,12 @@
 1. 对应模块全量单测与新增回归单测 100% 通过（覆盖本 ADR 列出的每一项 P0/P1/P2 边界用例）。
 2. `pnpm run typecheck`、`pnpm run check:server-imports`、`pnpm run check:brand`、`pnpm run check:ai-tools` 全绿。
 3. Batch 1 完成后触发一次 Nightly 打包或运行增强后的 `smoke-desktop-package.mjs`，确认 `resources/app-update.yml` 与 `latest*.yml` / `*.blockmap` 一致且无遗漏。
+
+## 2026-12-31 修订：第 4 项 S2K 工字型下翼缘补列已纳入 v10 实施
+
+- 本文背景第 4 项（`122aa7d0`）的等翼缘 `t2b=t2`、`tfb=tf` 最小修复，现由
+  [ADR-0099](0099-document-v10-and-migration.md)（v10 不等翼缘）与
+  [ADR-0102](0102-s2k-link-roundtrip-and-acceptance.md)（`t2b/tfb`、SD Section 单 I、
+  Link 表 round-trip）完整承接；该最小修复作为回归基线保留，不再单独扩展。
+- 本文 Batch 1–3 的审计结论与修复契约不受影响；本文“不改变结构 / BIM 文档持久化格式版本”
+  仅指当时审计的三个批次。v10 格式升级由 ADR-0099 单独决策，旧 v9 程序打开 v10 文件会由版本门拒绝。

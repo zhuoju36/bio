@@ -1,9 +1,9 @@
 # BiO 结构持久化存储 Schema 说明
 
-> 状态：当前实现说明，不是 ADR，也不是机器可读 JSON Schema。字段或校验行为以源码、
+> 状态：当前实现说明（v10 实施中），不是 ADR，也不是机器可读 JSON Schema。字段或校验行为以源码、
 > `validateProjectDocument` 和发布时的 ADR 为准。
 >
-> 编写基线：`bio` main @ `9ef4670e`（2026-12-22）。
+> 编写基线：`bio` main @ `b195a7e06`（2026-12-22 基线，2026-12-31 按 v10 实施契约更新）。
 >
 > 相关文档：[结果持久化](result-persistence.md)、[结构数据清单](struct-data-inventory.md)、
 > [ADR-0017 结构三层数据](adr/0017-struct-core-and-specializations.md)、
@@ -14,6 +14,11 @@
 > [ADR-0072 参照底图](adr/0072-struct-reference-underlay.md)、
 > [ADR-0074 结果视图](adr/0074-struct-result-unified-deformation-view.md)、
 > [ADR-0075 反应谱包络](adr/0075-response-spectrum-envelope-and-modal-forces.md)。
+> v10：[ADR-0099 版本门与迁移](adr/0099-document-v10-and-migration.md)、
+> [ADR-0100 Link 契约](adr/0100-link-properties-local-axes-and-s2k-contract.md)、
+> [ADR-0101 非线性 Link 与时程](adr/0101-nonlinear-link-and-nonlinear-time-history.md)、
+> [ADR-0102 S2K Link 验收](adr/0102-s2k-link-roundtrip-and-acceptance.md)、
+> [v10 实施契约](plans/struct-link-suite-v10-implementation.md)。
 
 ## 1. 范围与结论
 
@@ -21,11 +26,11 @@
 
 | 存储对象 | 位置 | 内容 | 当前形态 |
 |---|---|---|---|
-| 结构工程文档 | 项目目录的 `project.json` | **唯一真相**：几何、材料、截面、支座、荷载、工况、组合、分析设置、轴线等 | JSON，当前 `formatVersion: 9` |
+| 结构工程文档 | 项目目录的 `project.json` | **唯一真相**：几何、材料、截面、Link 属性、支座、荷载、工况、组合、分析设置、轴线等 | JSON，当前 `formatVersion: 10` |
 | 求解结果缓存 | `<BIO_DATA_DIR>/struct-results/`（可由 `BIO_RESULTS_DIR` 覆盖） | 一次成功求解的 `AnalysisRun`，按 `guid + inputHash` 定位 | gzip 包封的 Node `v8` 二进制，不是 JSON |
 | 参照底图 sidecar | 项目目录的 `references.json` 和 `references-files/` | 只读 DXF/DWG 参照的清单、来源、变换、显隐等 | JSON，sidecar `version: 1` |
 
-本文所说的“结构文档”特指当前落盘的 **v9 `ProjectDocument`**。
+本文所说的“结构文档”特指当前落盘的 **v10 `ProjectDocument`**。
 
 需要注意的边界：
 
@@ -42,10 +47,17 @@
 - 一个磁盘项目目录放一个 `project.json`；项目发现规则是目录中存在普通文件 `project.json`。
 - 文件内容就是一个 JSON 对象，顶层即结构文档，没有额外 wrapper。
 - 保存采用同目录临时文件 + `rename` 的原子替换；保存只覆盖当前项目的 `project.json`。
-- **打开只接受 `formatVersion: 9`**。v8 及更早版本直接拒绝，不提供迁移；`bio/v1`
-  符号约定也拒绝，当前约定是 `bio/v2`。这是 ADR-0021 的硬切策略。
+- **打开只接受 `formatVersion: 10`（v10），或经唯一白名单迁移的 `formatVersion: 9`**。
+  v9 在内存中经纯函数 `upgradeV9ToV10` 迁移后按 v10 校验，保存时写 v10；v8 及更早版本、
+  非数字 / 未知版本直接拒绝（`format-version-unsupported`），不提供跨多版本迁移；`bio/v1`
+  符号约定也拒绝，当前约定是 `bio/v2`。这是 ADR-0099 对 ADR-0021/0056 的唯一例外
+  （仅 v9→v10），其“v8 及更早不迁移 / 不恢复 v6 迁移链”的口径不变。
+- **所有打开入口走同一版本门**（项目打开、工作台 store、API、S2K / 文件导入候选、桌面端），
+  不允许旁路迁移或只读展示未经迁移的 v9 内容。
+- 首次把 v9 项目保存为 v10 前，保存路径在同目录保留只读备份 `project.v9.bak.json`
+  （已存在则不覆盖）；迁移本身不写盘，备份由保存路径实施。
 - 当前代码里磁盘文档的类型名仍叫 `ProjectDocumentV8`（历史命名），但它的
-  `formatVersion` 已经是 `9`（`FORMAT_VERSION = 9`）；请不要用类型名判断文件版本。
+  `formatVersion` 已经是 `10`（`FORMAT_VERSION = 10`）；请不要用类型名判断文件版本。
   `FORMAT_VERSION_COORDINATE = 6` 是内部坐标中间形状，不是可打开的文件版本。
 - `units` 当前固定为 `'SI'`。
 
@@ -59,7 +71,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---:|---|
-| `formatVersion` | `9` | 是 | 文档格式版本；打开版本门只认 9。 |
+| `formatVersion` | `10` | 是 | 文档格式版本；打开版本门只认 10 或经白名单迁移的 9。 |
 | `guid` | `string` | 是 | 文档 GUID；结果的 `guid` 也用它绑定项目。 |
 | `name` | `string` | 是 | 文档名。 |
 | `units` | `'SI'` | 是 | 当前固定 SI。 |
@@ -75,6 +87,7 @@
 | `solidSections` | `SolidSection[]` | 是 | 体块截面（`family: 'solid'`），仅携带材料引用。 |
 | `cableSections` | `CableSection[]` | 是 | 索截面（`family: 'cable'`）。 |
 | `materials` | `StructMaterial[]` | 是 | 材料定义（弹性、设计强度、本构等）。 |
+| `linkProperties` | `LinkPropertyDef[]` | 否 | v10 新增 Link 属性库；缺省 = 没有 Link 属性（旧文档仍可打开）；`id` / `name` 唯一，字符串 id 不占 `nextId`。 |
 | `groups` | `Group[]` | 是 | 通用分组；成员语义由 `membership` 决定。 |
 | `rigidLinks` | `RigidLink[]` | 否 | 刚接/刚性连接；缺省 = 没有。 |
 | `patterns` | `LoadPattern[]` | 是 | 荷载样式（施加载荷的复用组）。 |
@@ -99,6 +112,8 @@
 - 截面（`frameSections` / `surfaceSections` / `solidSections` / `cableSections`）
   和材料使用**字符串 id**（如 `sec-1`、`mat-1`）。四类截面共享一个 id 空间，
   `member.sectionId` 只有一个字符串，同一个值不能同时指向两族截面。
+- `linkProperties[]` 也使用字符串 id（如 `linkprop-12`），在属性库内唯一，**不占用数字水位线**；
+  构件通过 `linkPropertyId` 引用它。属性 `name` 同样唯一。
 - 关系字段都按引用类型区分：`members[].joints` 引用 joint id；
   `SectionPart.materialId` / `SolidSection.materialId` / `CableSection.materialId`
   引用 material id；`patterns[].loads[].joint` 或 `.member` 引用对应实体。
@@ -108,7 +123,9 @@
   - `frame`：2 个端点（i → j）；
   - `surface`：3 或 4 个角点，按周边顺序；
   - `solid`：4 或 8 个顶点，4 个为 tet4、8 个为 hex8；
-  - `link`：2 个端点（master → slave）；
+  - `link`：2 个端点（i → j），或 1 个端点 + `linkGround: true`（i 端落地，j 端为地）；
+    1 节点只允许 `linkGround === true`。零长 Link 用两个不同 joint id、相同坐标表达，
+    **派生与导入导出不得合并这两个身份**。
   - `cable`：2 个端点（i → j）。
 
 ### 2.4 关键嵌套结构
@@ -148,15 +165,56 @@
 字段：`id`、`kind`（`frame` / `surface` / `solid` / `link` / `cable`）、`name?`、
 `joints`、`interiorJoints?`（只对 frame 有意义，按 i→j 严格递增）、
 `surface?`（只对 surface，当前含 `behavior?`）、`sectionId?`、
-`stiffness?`（只对 link，6 分量对角刚度）、`prestrain?`（只对 cable）、
-`groupIds?`、`taper?`、`taperSegments?`、`segments?`、`beta?`、`offsets?`、
-`releases?`、`plasticHinge?`。
+`linkPropertyId?`（v10，只对 link，引用 `linkProperties`）、
+`stiffness?`（旧线性简写，只对 link；无 `linkPropertyId` 时允许，迁移后不再写）、
+`prestrain?`（只对 cable）、`groupIds?`、`taper?`、`taperSegments?`、`segments?`、
+`beta?`（v10 对 link 生效；弧度，绕局部 1 轴）、`linkAxes?`（只对 link，`{x,y}` 非零且不平行）、
+`linkGround?`（只对 link，1 节点落地）、`offsets?`、`releases?`、`plasticHinge?`。
 
 约束要点：
 
-- `frame`/`surface`/`solid`/`cable` 必须引用相容的截面族；`link` 不使用截面。
+- `frame`/`surface`/`solid`/`cable` 必须引用相容的截面族；`link` 不使用截面，改用
+  `linkPropertyId`（或兼容的 `stiffness` 简写）。
+- Link 的 `joints` 长度只能是 2，或 1（仅当 `linkGround === true`）；1 节点但 `linkGround` 不为 true
+  是校验错误。2 节点 Link 给 `linkGround` 也是校验错误。
+- `linkPropertyId` 与 `stiffness` 并存时，以 `linkPropertyId` 为准、`stiffness` 被忽略并给 warning；
+  `linkPropertyId` 悬空为硬错误，不能回退到 `stiffness`。
 - 构件没有 `materialId`；材料经截面 parts 或 solid/cable 截面的 `materialId` 间接引用。
 - 两端释放导致机构、变截面参数非法、端部偏移/塑性铰参数越界等，由校验器在派生之前报告。
+
+#### Link 属性库（v10）
+
+```ts
+type LinkPropertyType =
+  | 'linear' | 'coupled-linear'
+  | 'multi-linear-elastic' | 'multi-linear-plastic'
+  | 'gap' | 'hook' | 'damper' | 'plastic-wen'
+  | 'rubber-isolator' | 'high-damping-rubber-isolator'
+  | 'friction-isolator' | 'tc-friction-isolator'
+```
+
+`LinkPropertyDef` 关键字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` / `name` | `string` | 属性 id / 显示名；均唯一。S2K 导入时 `name` 保留 `LinkProp`。 |
+| `type` | `LinkPropertyType` | 上述 12 种之一。 |
+| `mass` / `weight` | `number` | 平动质量（kg）/ 自重（N）；缺省 0。 |
+| `rotInertia` | `[number, number, number]` | 转动惯量（kg·m²）；缺省 `[0,0,0]`。 |
+| `defLength` / `defArea` | `number` | 剪切变形参考长度（m）/ 参考面积（m²）。 |
+| `pDelta` | `[number, number, number, number]` | `[PDM2I, PDM2J, PDM3I, PDM3J]`，SAP 四项；I/J 两端可不同。 |
+| `directions` | `Partial<Record<'U1'..'R3', LinkDirectionalProps>>` | 每个局部自由度的方向属性。 |
+| `coupledStiffness` / `coupledDamping` | `number[36]` | `coupled-linear` 的 6×6 对称矩阵，行主序、局部系。 |
+| `frequencyDependent` | `LinkFrequencyDependentProps` | 频变属性（稳态 / 频域）；`frequencies`（Hz，严格升序）+ 每频率 36 元 `stiffness` / `damping`。 |
+
+`LinkDirectionalProps` 关键字段：`fixed?`（相对变形约束）、`effectiveStiffness`（线性分析代表值，
+必填）、`effectiveDamping?`、`nonlinear?`、`stiffness?`、`damping?`、`dampingExponent?`、
+`curve?`、`hysteresis?`、`opening?`、`yieldStrength?`、`postYieldStiffnessRatio?`、
+`yieldExponent?`、`stiffnessDegradation?`、`strengthDegradation?`、`radius?`、
+`frictionCoefficientSlow/Fast?`、`rateParameter?`、`uplift?`、`upliftClearance?`、
+`tensionStiffness?`、`tensionYieldStrength?`。逐字段含义与约束见
+[ADR-0100](adr/0100-link-properties-local-axes-and-s2k-contract.md) D3；
+`fixed` 用约束实现，不是巨刚度。
 
 #### 截面
 
@@ -170,6 +228,22 @@
 `parts[]` 是判别联合（按 `shape` 区分矩形、圆、管、工字、T、槽、角、Z、箱、
 通用形状、钢筋层等）；每个 part 带 `id`、`role`、`materialId`。截面特性（A、I、J
 等）是**派生值**，不是文档真值；加载/保存时由 parts 重新计算。
+
+工字型 part（`shape: 'I'`）在 v10 中为六个尺寸：
+
+| 字段 | 含义 | 单位 | 对应 SAP |
+|---|---|---|---|
+| `height` | 截面总高 | m | `t3` |
+| `flangeWidth` | **上翼缘**宽 | m | `t2` |
+| `flangeThickness` | **上翼缘**厚 | m | `tf` |
+| `webThickness` | 腹板厚 | m | `tw` |
+| `bottomFlangeWidth` | **下翼缘**宽（v10 必填） | m | `t2b` |
+| `bottomFlangeThickness` | **下翼缘**厚（v10 必填） | m | `tfb` |
+
+几何约束（校验器 / 截面库 / UI / S2K 共用）：六个尺寸均为有限正数；
+`flangeWidth >= webThickness`、`bottomFlangeWidth >= webThickness`；
+`height - flangeThickness - bottomFlangeThickness > 0`。形心、`A/Iv/Iw/J`、剪切面积、
+宽高包络、纤维、`taper` 插值与组合截面均按真实上下翼缘计算；上下相等时与 v9 逐位一致。
 
 #### StructMaterial
 
@@ -230,16 +304,65 @@
 
 这些库的 id 仍按数字实体使用主水位线；同样删除不复用。
 
-### 2.5 校验和版本演进
+### 2.5 S2K 字段对照（v10）
 
-- 打开路径以 `FORMAT_VERSION` 为硬门：只接受 **v9**。没有 v8→v9 或更早的迁移逻辑。
-  需要恢复旧模型时，应按 ADR 的迁移要求重建文档，而不是把旧文件改个版本号。
+| 文档字段 / 对象 | S2K 表 | 列 / 键 | 方向 |
+|---|---|---|---|
+| I part `height` / `flangeWidth` / `flangeThickness` / `webThickness` | `FRAME SECTION PROPERTIES 01 - GENERAL`（`Shape="I/Wide Flange"`） | `t3` / `t2` / `tf` / `tw` | 读 / 写 |
+| I part `bottomFlangeWidth` / `bottomFlangeThickness` | 同上 | `t2b` / `tfb` | 读 / 写（真实上下翼缘；两列都缺按等翼缘兼容 + info warning） |
+| Link 构件连通 / 名称 | `CONNECTIVITY - LINK` | `Link`、`JointI/JointJ`（1 节点用 `Joint`）、`Length`、`CentroidX/Y/Z`、`GUID` | 读 / 写 |
+| Link 构件 → 属性 | `LINK PROPERTY ASSIGNMENTS` | `Link`、`LinkType`、`LinkJoints`、`LinkProp`、`LinkFDProp`、`PropMod` | 读 / 写 |
+| `linkProperties[].name` / `type` | `LINK PROPERTY DEFINITIONS 01 - GENERAL` | `Link`、`LinkType` | 读 / 写 |
+| `linkProperties[].mass` / `weight` / `rotInertia` / `defLength` / `defArea` | 同上 | `Mass`、`Weight`、`RotInert1/2/3`、`DefLength`、`DefArea` | 读 / 写 |
+| `linkProperties[].pDelta` | 同上 | `PDM2I`、`PDM2J`、`PDM3I`、`PDM3J` | 读 / 写（四项，I/J 可不同） |
+| `directions[*].effectiveStiffness` / `effectiveDamping` / `fixed` | `LINK PROPERTY DEFINITIONS 02 - LINEAR` | `DOF`、`Fixed`、`TransKE` / `RotKE`、`TransCE` / `RotCE` | 读 / 写 |
+| `coupledStiffness` / `coupledDamping` | 同上 | `DOF=U1U2` 等对子行、对应 `TransKE/TransCE` | 读 / 写 |
+| `directions[*].stiffness` / 线性的 `damping` / `dampingExponent` 等 | `... 03 - MULTILINEAR` / `04 - DAMPER` / `05 - GAP` / `06 - HOOK` / `07 - RUBBER ISOLATOR` / `08 - SLIDING ISOLATOR` / `09 - PLASTIC (WEN)` / `10 - PLASTIC (KINEMATIC)` | 类型专属列（`TransK`、`TransC`、`CExp`、`curve`、`opening`、`radius`、`Fy` 等） | 读 / 写 |
+| `directions[*].nonlinear` 与非线性参数 | 同上 | `NonLinear`、类型专属参数 | 读 / 写 |
+| `beta` | `LINK LOCAL AXES ASSIGNMENTS 1 - TYPICAL` | `Angle`（度 ↔ 弧度）、`AdvanceAxes` | 读 / 写 |
+| `linkAxes` | `LINK LOCAL AXES ASSIGNMENTS 2 - ADVANCED` | 高级轴参考向量（列名以真实 SAP 导行为准） | 读 / 写（未知时保留可确定的 `beta` + warning） |
+| `linkGround` / 1 节点 Link | `LINK PROPERTY ASSIGNMENTS` + `CONNECTIVITY - LINK` | `LinkJoints=SingleJoint`（导入兼容 `OneJoint`）/ `TwoJoint` + 单 `Joint`；`LinkGround` 由 `joints.length` / 表形态表达 | 读 / 写（导出先写 `SingleJoint`，以目标 SAP 版本真实导出为准） |
+| `frequencyDependent` | `LINK FREQUENCY DEPENDENT PROPERTIES 01 - GENERAL` / `02 - DETAILS` | `Frequency`、`DOF`、每频率 6×6 `TransK/RotK` / `TransC/RotC` | 读 / 写（稳态 / 频域） |
+
+完整逐列映射、`LinkType` 对应、未知字段与 fail-closed 错误码、round-trip 验收见
+[ADR-0100](adr/0100-link-properties-local-axes-and-s2k-contract.md) /
+[ADR-0102](adr/0102-s2k-link-roundtrip-and-acceptance.md)。
+
+### 2.6 v9 → v10 迁移（唯一白名单）
+
+迁移是 `bio-struct-analysis` 的**纯函数**、集中一处、所有打开入口共用（[ADR-0099](adr/0099-document-v10-and-migration.md)）：
+
+1. `formatVersion` 写为 `10`；
+2. 所有 `shape: 'I'` 的框架截面 part 补 `bottomFlangeWidth = flangeWidth`、
+   `bottomFlangeThickness = flangeThickness`（已有则不改）；
+3. 所有 `kind: 'link'` 且没有 `linkPropertyId`、有 `stiffness` 的构件：生成一条 `type: 'linear'`
+   的 `linkProperties` 条目（`id = 'linkprop-<memberId>'`，`name = 'Link <memberId>'`，
+   `directions` 的 `U1..R3` 依次取六个刚度作为 `effectiveStiffness`），给构件写 `linkPropertyId`
+   并删除 `stiffness`；已有属性库则合并，id 冲突用 `linkprop-<memberId>-2` 等确定性后缀；
+4. 其余字段、id、数组顺序原样保留。
+
+约束：
+
+- 不重算几何、不四舍五入、不重排 id / 数组、不一致时只做上面列出的确定性改写；
+- 对已是 v10 的文档幂等；对合法 v9 文档重复应用结果一致；
+- v9 中缺失 / 非正 / 畸形的 I 尺寸不在迁移阶段修复，由 v10 校验器报错；
+- 只在内存中迁移，保存时才写 v10；保存路径首次写 v10 前保留只读备份 `project.v9.bak.json`
+  （已存在不覆盖）；
+- v10 仍接受 `link.stiffness` 作为线性简写（仅当没有 `linkPropertyId`）；两字段并存时
+  `linkPropertyId` 生效、`stiffness` 忽略并给 warning；规范写盘只用 `linkPropertyId` +
+  `linkProperties`。
+
+### 2.7 校验和版本演进
+
+- 打开路径以 `FORMAT_VERSION` 为硬门：只接受 **v10**，或经唯一白名单迁移的 **v9**；
+  没有 v8→v10 或更早的迁移逻辑。需要恢复旧模型时，应按 ADR 的迁移要求重建文档，
+  而不是把旧文件改个版本号。
 - 打开校验除字段形状外还检查引用完整性、id 唯一性、截面/材料引用、支座/约束、
   工况/组合、分析参数、轴线几何等；任何 `error` 都拒绝整份文档。
 - 文档版本和结果文件版本是两套版本：
-  - `project.json` 的 `formatVersion` 当前为 9；
+  - `project.json` 的 `formatVersion` 当前为 10（v9 兼容窗口由上述迁移提供）；
   - 结果缓存的包封 `formatVersion` 当前为 1，另有 `nodeMajor`（§4）。
-- 历史版本见 ADR-0056（v7）、ADR-0059（v8）、ADR-0060（v9）。
+- 历史版本见 ADR-0056（v7）、ADR-0059（v8）、ADR-0060（v9）、ADR-0099（v10 版本门与迁移）。
 - 代码里还保留了 v6 的 `ProjectDocument` 类型（坐标形状构造/只读投影用）；
   **那不是当前可打开的文件格式**。
 
@@ -362,21 +485,24 @@ header 示例（实际文件是 gzip 二进制）：
 以下是为了让读者不踩坑，不是新的设计决策：
 
 - 当前代码类型仍名 `ProjectDocumentV8`（部分源码注释也保留 v8 措辞），但校验与
-  落盘版本是 **v9**；以 `FORMAT_VERSION` 和本文为准。
-- [ARCHITECTURE.md §7.1](ARCHITECTURE.md) 记录当前实现：项目目录里的
-  `project.json` v9 + 结果缓存 + 参照 sidecar；§7.2 的 `.dsp` zip 容器
+  落盘版本是 **v10**；以 `FORMAT_VERSION` 和本文为准。
+- [ARCHITECTURE.md §7.1](ARCHITECTURE.md) 记录实现：项目目录里的
+  `project.json`（当前 v10）+ 结果缓存 + 参照 sidecar；若该处仍写 v9，属版本描述滞后，
+  以本文为准。§7.2 的 `.dsp` zip 容器
   （`disciplines/`、`history/`、`blobs/`）是规划布局，尚未落地。
-- [struct-data-inventory.md](struct-data-inventory.md) 顶层已对齐 v9，但 §2 的
-  逐字段表保留了 v7/v8 演进记录；当前字段以本文为准。
+- [struct-data-inventory.md](struct-data-inventory.md) 顶层需按 v10 同步，§2 的
+  逐字段表保留了 v7/v8 演进记录；当前字段以本文与 ADR-0099 / ADR-0100 为准。
 - 历史 ADR、验收档案、P7 交付记录和
   [schema-v3-joints-refactor-plan.md](schema-v3-joints-refactor-plan.md) 会继续
-  出现 v6 / v7 / v8 版本号，它们是当时语义的记录；当前格式看本文、ADR-0059 /
-  ADR-0060 与代码。
+  出现 v6 / v7 / v8 / v9 版本号，它们是当时语义的记录；当前格式看本文、ADR-0059 /
+  ADR-0060 / ADR-0099 与代码。
 
 ## 6. 权威实现来源
 
 - 文档类型与常量：[document.ts](../packages/bio-struct-analysis/src/document.ts)
   (`FORMAT_VERSION`, `ProjectDocumentV8`, `Joint`, `DocumentMemberV8` 等)
+- v9→v10 迁移：[`upgrade-v10.ts`](../packages/bio-struct-analysis/src/upgrade-v10.ts)
+  （契约建议位置；以 `bio-struct-analysis` 的单一导出纯函数为准）
 - 打开校验：[validate-document.ts](../packages/bio-struct-analysis/src/validate-document.ts)
 - 项目读写与发现：[workspace-projects.ts](../examples/bio-demo-web/src/workspace-projects.ts)
 - 结果文件包封：[result-store.ts](../examples/bio-demo-web/src/result-store.ts)、
@@ -384,4 +510,7 @@ header 示例（实际文件是 gzip 二进制）：
 - 结果类型：[services.ts](../packages/bio-plugin-struct-workbench/src/services.ts)、
   [solver.ts](../packages/bio-struct-analysis/src/solver.ts)
 - 参照 sidecar：[struct-reference-store.ts](../examples/bio-demo-web/src/struct-reference-store.ts)
+- v10 Link 契约与 S2K：[`docs/plans/struct-link-suite-v10-implementation.md`](plans/struct-link-suite-v10-implementation.md)、
+  [ADR-0099](adr/0099-document-v10-and-migration.md)、[ADR-0100](adr/0100-link-properties-local-axes-and-s2k-contract.md)、
+  [ADR-0101](adr/0101-nonlinear-link-and-nonlinear-time-history.md)、[ADR-0102](adr/0102-s2k-link-roundtrip-and-acceptance.md)
 - 历史决策与语义：[ADR 索引](adr/README.md)

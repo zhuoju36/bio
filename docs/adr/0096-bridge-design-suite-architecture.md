@@ -222,3 +222,15 @@
 - 套件与信任边界：[ADR-0071](0071-modular-suite-installation-and-dynamic-profiles.md)、[ADR-0085](0085-struct-multistory-addon-ribbon-and-storey-groups.md)
 - 许可证：[ADR-0004](0004-license-constraints.md)、[ADR-0018](0018-norm-checks-as-plugins.md) §三
 - 文档：[`docs/profiles/bridge-profile-plan.md`](../profiles/bridge-profile-plan.md)（历史 parked 规划，本文取代）、[`docs/architecture/repo-split-strategy.md`](../architecture/repo-split-strategy.md)、[`docs/sap2000-parity.md`](../sap2000-parity.md)、[`rfcs/README.md`](../../rfcs/README.md)
+
+## 2026-12-31 修订：文档升级 v10 与桥梁插件边界
+
+- [ADR-0099](0099-document-v10-and-migration.md) / [ADR-0100](0100-link-properties-local-axes-and-s2k-contract.md)
+  因 **Link 属性库 + 工字型不等翼缘契约**将文档 `FORMAT_VERSION` 升到 10（v9→v10 唯一白名单迁移），
+  不再保持本文 §2 决策 5 的“文档保持 v9”版本号表述。本文的其余结论不变：
+  - 路线 A、不 fork 工作台、特化插件不参与派生、通用力学契约层与特化 / 规范 / 库的职责划分不变；
+  - 桥梁特有的受力参数仍必须进入文档 / IR 的通用契约或可选字段，不加自由 `metadata` 袋、不只存 sidecar；
+  - **v9 可选字段原则本身不变**：后续桥梁字段仍采用向后兼容的可选字段，不因本次升 v10 而改成必填或任意破坏；
+  - `bio-suite-bridge` 的外部 Suite Bundle 分发、包边界与“可独立成仓”纪律不变。
+- 桥梁插件读写文档时必须经过 ADR-0099 的统一版本门；不得自行解析 / 跳过迁移，也不得把 v10 的 Link
+  属性库误当作桥梁专属契约（它是通用力学契约层，[ADR-0100](0100-link-properties-local-axes-and-s2k-contract.md)）。

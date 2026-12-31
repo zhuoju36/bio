@@ -281,3 +281,23 @@ SAP2000 的只导荷面积对象是 `AREA SECTION ASSIGNMENTS` 里的
 三角只导荷面（ADR-0090）同样写 `Section=None` 与 U2F；当前项目的 294 个只导荷面
 均为四角面。
 温度荷载、工况、组合、体块、Link、刚性连接、变截面仍在导出范围外。
+
+## 2026-12-31 修订：v10 Link 导出、下翼缘真实写出与不等翼缘 I
+
+本文 D6 / P23 修订将 Link 列为“仍逐类跳过并计数”，D3 与“2026-12-26 修正”以等翼缘 I 为前提；
+v10 起被以下规则取代：
+
+- **Link 导出**：`kind:'link'` 构件不再跳过；导出 `CONNECTIVITY - LINK`、
+  `LINK PROPERTY ASSIGNMENTS`、`LINK PROPERTY DEFINITIONS 01–10`、
+  `LINK FREQUENCY DEPENDENT PROPERTIES 01/02`、`LINK LOCAL AXES ASSIGNMENTS 1/2`；
+  `linkProperties[].name` → `LinkProp`，`linkPropertyId` / 旧 `stiffness` → 对应属性定义；
+  1 节点 Link 写 `LinkJoints=SingleJoint`、两节点写 `LinkJoints=TwoJoint`（以目标 SAP 版本真实导出为准）+ 单 `Joint`；两节点零长 Link 写两个不同 joint id、同坐标、
+  `Length=0`。`coupled-linear` 按 02 LINEAR 的单 / 双 DOF 行展开；`frequencyDependent` 写频变表。
+- **不等翼缘 I**：`t2/tf` 写 `flangeWidth/flangeThickness`，`t2b/tfb` 写
+  `bottomFlangeWidth/bottomFlangeThickness`；对称截面自然 `t2b=t2`、`tfb=tf`。D3 中“不等翼缘 `h`
+  回退 SD Section”被取消：原生 I part 一律写 `I/Wide Flange` 六列，不再用下翼缘 = 上翼缘的临时修复。
+- **与 ADR-0102 的关系**：逐表映射、未知字段 / 不支持类型的 fail-closed 与 round-trip 验收以
+  [ADR-0102](0102-s2k-link-roundtrip-and-acceptance.md) 为准；尚未核实分表的 HDRB / T/C Friction
+  导出为显式 unsupported（跳过并计数），不得写成 `Linear` 近似。
+- **验收**：导出的 S2K 能被本仓库导入器 round-trip，参数等价；验收基准（CSI Group 6、SDOF、
+  能量 / 滞回、旧模型回归）见 ADR-0102 D6。旧 v9 文档经 ADR-0099 迁移后按本修订导出。

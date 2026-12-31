@@ -292,3 +292,23 @@ P21 之后 v7（joints 一等实体）是唯一文档格式。本 ADR 原文的�
   工作台把 `/api/state` 变成空几何 + `derivationError`（三维视口空白、缩放到全部
   报“没有可缩放的模型”）。派生成功产生的 warning（如变截面特性插值近似）合并进
   `report.warnings`，随导入报告一起展示。
+
+## 2026-12-31 修订：v10 Link 表与工字型 `t2b/tfb` / SD Section 单 I
+
+本文 D7 把 `CONNECTIVITY - LINK`、`LINK PROPERTY DEFINITIONS`、`LINK PROPERTY ASSIGNMENTS`
+列为“明确不导入（计数 + 示例）”，D3 只读 `t2/tf`；v10 起这两条均被取代：
+
+- **Link 全套表导入**：读 `CONNECTIVITY - LINK`、`LINK PROPERTY ASSIGNMENTS`、
+  `LINK PROPERTY DEFINITIONS 01–10`、`LINK FREQUENCY DEPENDENT PROPERTIES 01/02`、
+  `LINK LOCAL AXES ASSIGNMENTS 1/2`；属性写 `linkProperties`，构件写 `linkPropertyId`，
+  1 节点 Link 写 `linkGround: true`（详见 [ADR-0100](0100-link-properties-local-axes-and-s2k-contract.md)、
+  [ADR-0102](0102-s2k-link-roundtrip-and-acceptance.md)）。
+- **零长 Link 双身份**：两节点同坐标的 Link 必须保留两个独立 joint，不参与 1 µm 坐标吸附合并
+  （详见 ADR-0102 D2）；这是上面 P23 修订“1 µm 吸附”的例外。
+- **工字型不等翼缘**：`I/Wide Flange` 读 `t2/tf/tw/t3` 与 `t2b/tfb`；两列都缺按等翼缘 + info warning，
+  只缺一列 / 数值非法按畸形行 warning 并跳过，不猜另一个。SD Section 的单 I 形状读
+  `TopWidth/BotWidth/TopThick/BotThick` 并保真，多形状 / 旋转继续走等效特性 + warning。
+- **失败策略**：未知 LinkType、缺必需分表、非法参数、悬空属性引用为候选文档 error，整份导入拒绝
+  （新增错误码见 ADR-0102 D5）；不得静默按普通线性弹簧导入。已知表未知列仅 warning。
+- `LINK PROPERTY DEFINITIONS` / `LINK PROPERTY ASSIGNMENTS` 不再计入 `skipped`；仅 P23 修订中
+  “Link 在 v7 里是 `kind:'link'` 构件”的身份口径继续成立。

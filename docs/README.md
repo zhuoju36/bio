@@ -8,7 +8,7 @@
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — 平台整体分层与核心设计
 - [terminology.md](terminology.md) — 统一术语口径（含「结点 / 节点」约定，受 `scripts/check-joint-node-wording.mjs` 校验）
-- [adr/](adr/README.md) — 架构决策记录（ADR-0001 ~ ADR-0080）
+- [adr/](adr/README.md) — 架构决策记录（ADR-0001 ~ ADR-0102）
 - [architecture/](architecture/) — 架构专题文档
 - [legal/](legal/) — 许可决策、标准数据与发布清单（受 `scripts/check-legal.mjs` 校验）
 
@@ -59,7 +59,7 @@
 - [ai-rules/](ai-rules/) — AI 规则包
 - [design-ai-provider-presets.md](design-ai-provider-presets.md) — AI 服务商预设设计
 - [design-python-sandbox-pyodide.md](design-python-sandbox-pyodide.md) — Python 沙箱（Pyodide）设计
-- [plans/](plans/) — 进行中的专项计划（含 [结构文档 v10：工字型不等翼缘保真](plans/struct-v10-asymmetric-i-section.md)）
+- [plans/](plans/) — 进行中的专项计划（含 [结构文档 v10：工字型不等翼缘保真](plans/struct-v10-asymmetric-i-section.md)、[结构文档 v10 + Link 能力套件实施契约](plans/struct-link-suite-v10-implementation.md)）
 
 ## 五、UI 与视口
 

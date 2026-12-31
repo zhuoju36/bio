@@ -1,8 +1,12 @@
 # 结构文档 v10 升级计划：工字型不等翼缘保真
 
-> 状态：**计划（未实施）**
-> 日期：2026-12-26
+> 状态：**实施中（2026-12-31）**
+> 日期：2026-12-26（2026-12-31 更新实施范围）
 > 基线：`bio` main `39b0b8ccd` + 本轮 S2K 导出 `t2b/tfb` 最小修复
+> 实施范围备注：v10 文件版本**一并纳入 Link 属性库 / Link 构件字段 / 非线性 Link 与时程 / S2K Link 表**，
+> 本计划的工字型不等翼缘是 v10 的其中一项；字段与迁移的统一口径见
+> [结构文档 v10 + Link 能力套件实施契约](struct-link-suite-v10-implementation.md) 与
+> [ADR-0099](../adr/0099-document-v10-and-migration.md) ~ [ADR-0102](../adr/0102-s2k-link-roundtrip-and-acceptance.md)。
 > 关联：[ADR-0055](../adr/0055-s2k-export.md)（S2K 导出）、
 > [ADR-0053](../adr/0053-s2k-import.md)（S2K 导入）、
 > [ADR-0059](../adr/0059-section-material-composition-v8.md)（v8 材料 / 截面 parts）、

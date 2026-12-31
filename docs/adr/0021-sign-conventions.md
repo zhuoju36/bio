@@ -70,7 +70,7 @@
 
 | 符号 | 含义 | 说明 |
 |---|---|---|
-| **截面轮廓轴 `(v, w)`** | `v` 沿截面高 `h`（`hDir`）、`w` 沿截面宽 `b`（`bDir`） | 当 `β = 0, φp = 0` 时与框架默认局部轴 `(v₀, w₀)` 完全重合；纤维离散 [fiber-section.ts](file:///home/ubuntu/workspace/bio/packages/bio-struct-analysis/src/fiber-section.ts) 直接采用右手 `(v, w)` 坐标，不再混用 `(y, z)` |
+| **截面轮廓轴 `(v, w)`** | `v` 沿截面高 `h`（`hDir`）、`w` 沿截面宽 `b`（`bDir`） | 当 `β = 0, φp = 0` 时与框架默认局部轴 `(v₀, w₀)` 完全重合；纤维离散 [fiber-section.ts](../../packages/bio-struct-analysis/src/fiber-section.ts) 直接采用右手 `(v, w)` 坐标，不再混用 `(y, z)` |
 | **截面主轴 `(v*, w*)`** | 轮廓 `(v, w)` 绕 `u` 旋转 `φp` 后使惯性积归零的正交主轴 | `Iv*`（原 `Iv`）为绕 `v*` 主惯性矩、`Iw*`（原 `Iu`）为绕 `w*` 主惯性矩 |
 | **构件转动角 `β`** | 构件截面在模型中的摆放角，绕 `+u` 右手旋转 | 只旋转截面轮廓摆放方向 `(v, w)` |
 | **合成投影角 `θ`** | `θ = β + φp`（绕 `+u` 同向叠加） | 通过 2×2 张量合同变换得到单元参考轴 `(v₀, w₀)` 下的等效截面性质 **`(Iv, Iw, Ivw)`** |
@@ -137,5 +137,14 @@ $$T_e = \begin{bmatrix} I_v & I_{vw} \\ I_{vw} & I_w \end{bmatrix} = R_2^T \begi
 ## 关联
 - [ADR-0017](0017-struct-core-and-specializations.md) §八（符号约定固定化）
 - [ADR-0018](0018-norm-checks-as-plugins.md)（规范验算消费 `Nu/Vv/Vw/Tu/Mv/Mw`）
-- [ADR-0028](0028-member-kinds-by-dimension.md)（按几何维度命名构件）
-- [ADR-0053](0053-sap2000-s2k-import.md)（SAP2000 `.s2k` 导入口径）
+- [ADR-0028](0028-member-dimension-terminology.md)（按几何维度命名构件）
+- [ADR-0053](0053-s2k-import.md)（SAP2000 `.s2k` 导入口径）
+
+## 2026-12-31 修订：v9→v10 唯一白名单迁移
+
+- [ADR-0099](0099-document-v10-and-migration.md) 将 `FORMAT_VERSION` 从 `9` 升到 **`10`**；
+  `FORMAT_VERSION_COORDINATE = 6`、`CONVENTIONS = 'bio/v2'` 保持不变。
+- 本文“不考虑向下兼容，既有旧模型不提供迁移”继续适用于 **v8 及更早版本**与 **`bio/v1`**；
+  **唯一例外**是 v9→v10 单向无损升级（工字型下翼缘补等值、旧 `link.stiffness` → `linkProperties` +
+  `linkPropertyId`），由 ADR-0099 定义。不得据此恢复 v8 及更早迁移、v6 迁移层或 `bio/v1` 兼容分支。
+- 除该白名单外，v8 及更早文件仍直接 `format-version-unsupported`；旧 v9 程序打开 v10 文件由自身版本门拒绝。
