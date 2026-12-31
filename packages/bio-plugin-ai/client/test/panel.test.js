@@ -550,7 +550,6 @@ test('斜杠：/clear 清空对话与队列；未知命令给提示且不发送'
   await flush()
   assert.equal(findByClass(container, 'bio-ai-msg').length, 0, '对话区必须清空')
   assert.equal(findByClass(container, 'bio-ai-queue-item').length, 0, '队列也要清空')
-  assert.match(container.textContent, /已清空会话/)
   assert.equal(input.value, '')
 
   const before = requests.length
@@ -949,7 +948,7 @@ test('规则包：发送前拉 /api/ai/rules，按 profile 注入 system（P291�
   assert.match(system, /COMMON 规则：先读后写。/)
 })
 
-test('失败：错误原文进红色气泡与状态行（不吞错误）', async () => {
+test('失败：错误原文进红色气泡（不吞错误）', async () => {
   const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
   const { container } = mountPanel({
     chat: async () => {
@@ -968,9 +967,6 @@ test('失败：错误原文进红色气泡与状态行（不吞错误）', async
   )
   assert.ok(errorRow, '失败必须有红色错误气泡')
   assert.match(errorRow.textContent, /AI 代理返回 502：上游模型不可用/, '错误原文不能被吞')
-  const status = findByClass(container, 'bio-ai-status')[0]
-  assert.equal(status.textContent, 'AI 代理返回 502：上游模型不可用', '抽屉状态行保留错误原文')
-  assert.equal(status.title, 'AI 代理返回 502：上游模型不可用', '悬停能看到错误原文')
 })
 
 test('无正文：只有工具调用时补「✓ 已完成」，不是发送后没反应', async () => {
@@ -2355,15 +2351,11 @@ test('语音输入：权限被拒绝时给出可操作提示并回到空闲态',
   assert.equal(fixture.calls.cancel, 1, '启动失败时必须释放 capture')
   assert.equal(voiceButton.dataset['state'], 'idle')
   assert.equal(transcribeCalls.length, 0)
-  assert.equal(
-    findByClass(container, 'bio-ai-status')[0].textContent,
-    translate('zh-CN', 'ai.voice.error.permission'),
-  )
   assert.equal(voiceButton.title, translate('zh-CN', 'ai.voice.error.permission'))
   unmount()
 })
 
-test('语音输入：再次开始录音时，上一次失败提示还原为 AI 状态', async () => {
+test('语音输入：再次开始录音时清除上一次失败提示，进入录音态', async () => {
   let created = 0
   const { container, unmount } = voiceMount({
     fixture: {
@@ -2387,18 +2379,13 @@ test('语音输入：再次开始录音时，上一次失败提示还原为 AI �
   await flush()
   const input = findByClass(container, 'bio-ai-input')[0]
   const voiceButton = findByClass(container, 'bio-ai-voice-btn')[0]
-  const voiceStatus = findByClass(container, 'bio-ai-status')[0]
-  const statusBeforeError = voiceStatus.textContent
   click(voiceButton)
   await flush()
-  assert.equal(
-    voiceStatus.textContent,
-    translate('zh-CN', 'ai.voice.error.permission'),
-  )
+  assert.equal(voiceButton.title, translate('zh-CN', 'ai.voice.error.permission'))
   click(voiceButton)
   await flush()
   assert.equal(voiceButton.dataset['state'], 'recording')
-  assert.equal(voiceStatus.textContent, statusBeforeError, '新录音开始时还原之前的运行状态')
+  assert.equal(voiceButton.title, translate('zh-CN', 'ai.voice.recording-hint'))
   assert.match(findByClass(container, 'bio-ai-model')[0].textContent, /fake-model/)
   input.dispatch('keydown', { key: 'Escape', target: input })
   await flush()
@@ -3132,10 +3119,8 @@ test('「思考中…」作为对话流内普通回复行显示：头像+气泡�
     (n) => typeof n.className === 'string' && n.className.split(/\s+/).includes('bio-ai-msg') && !n.className.includes('is-thinking'),
   )
   assert.ok(userIdx >= 0 && childIdx > userIdx, `思考中行应在用户消息下方（userIdx=${userIdx}, thinkingIdx=${childIdx}）`)
-  // 顶部独立状态条隐藏，但文本仍照常更新可读
-  const statusRow = findByClass(container, 'bio-ai-status-row')[0]
-  assert.ok(statusRow.className.split(/\s+/).includes('is-hidden'), '思考中行显示期间顶部状态条不重复显示')
-  assert.equal(findByClass(container, 'bio-ai-status')[0].textContent, '思考中…')
+  assert.equal(findByClass(container, 'bio-ai-status-row').length, 0, '顶部状态行已移除')
+  assert.equal(findByClass(container, 'bio-ai-status').length, 0, '顶部状态文本已移除')
 
   // 首个 delta 到达后立即替换为正常流式气泡
   gate.resolve('ignored-by-streamChat')
@@ -3154,8 +3139,6 @@ test('「思考中…」作为对话流内普通回复行显示：头像+气泡�
     0,
     '轮次结束后不得残留思考中行',
   )
-  assert.ok(!statusRow.className.split(/\s+/).includes('is-hidden'), '结束后顶部状态条恢复')
-  assert.equal(findByClass(container, 'bio-ai-status')[0].textContent, '就绪')
   unmount()
 })
 

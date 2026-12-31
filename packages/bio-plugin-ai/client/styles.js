@@ -17,7 +17,7 @@
  * |---|---|---|
  * | 输入行 | dock 内 37px（1px 上边框 + 4px + 28px + 4px） | 横向 `flex`：`✦` 前缀 + 输入框 `flex:1;min-width:0` + 语音按钮 + 发送/停止按钮；不再有模式/状态控件/chip/模型 |
  * | 输入脚注 | 一行 11.5px/1.5 | 行首当前项目权限选择（有 manager 时）→ 斜杠命令 + 合规说明，右端上下文占用 `12.3k / 24k · 51%`，最右当前模型 |
- * | 会话抽屉 | 340px（小屏 `55vh`） | 无 drawer head；状态行固定一行，对话区滚动 |
+ * | 会话抽屉 | 340px（小屏 `55vh`） | 无 drawer head、无顶部状态行；对话区滚动 |
  *
  * P311：模型信息在输入框下方脚注行最右、`✦` 前缀与命令输入框的 `>` 同款；
  * 抽屉 head（会话 / 自动应用说明 / 清空 / 收起）已整体移除。
@@ -378,31 +378,7 @@ export const ASSISTANT_STYLES = `
   display: none;
 }
 
-/*
- * P311：整个 drawer head 已移除（会话标题 / 自动应用说明 / 模型 / 清空 /
- * 收起都不再占一条独立行）。运行状态改为 body 顶部的一行：固定一行高，
- * 状态出现/消失时不把对话区顶得跳上跳下。
- */
-.bio-ai-status-row {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--bio-space-2);
-  min-height: calc(var(--bio-font-ui) * 1.5);
-  padding: 0 14px;
-  overflow: hidden;
-  font: var(--bio-font-ui) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-.bio-ai-status {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--bio-muted, #7d8b9a);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 对话列：状态行在上、对话区占满剩余高度（文内滚动）。 */
+/* 对话列：对话区占满剩余高度（文内滚动）。 */
 .bio-ai-chat-column {
   flex: 1 1 auto;
   min-width: 0;

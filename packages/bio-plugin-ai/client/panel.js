@@ -442,9 +442,6 @@ export function createAssistantPanel(options = {}) {
       let voiceAbort = null
       let voiceTimer = null
       let voiceError = ''
-      /** 当前状态区是否正显示语音错误；成功/取消后要还原成 AI 状态。 */
-      let voiceStatusShown = false
-      let voiceStatusBefore = null
       const voiceSupported =
         voiceSupportedOption === null
           ? isVoiceCaptureSupported(globalThis)
@@ -674,11 +671,10 @@ export function createAssistantPanel(options = {}) {
        * P311：整个 drawer head 已移除（「会话」标题、自动应用说明、
        * 状态、模型、清空/收起按钮都不再占一条独立行）。
        *
-       * 仍需要的运行状态保留为 body 顶部的一行 `.bio-ai-status`（p265/p273
-       * 的「思考中… / 处理中 / 已清空会话」仍要能读到）；模型信息在输入框
-       * 下方脚注行；清空走 `/clear`，收起走 Esc / 外壳的 dock 收起。
+       * 顶部状态行已整体移除：运行反馈只留在对话流内（思考中/角色行、错误
+       * 气泡等）与 dock 徽标。模型信息在输入框下方脚注行；清空走 `/clear`，
+       * 收起走 Esc / 外壳的 dock 收起。
        */
-      const statusLabel = el('span', 'bio-ai-status', '')
       // 队列条：running 中输入不阻塞，但用户必须能看到"排了几条、怎么发"。
       const queueBar = el('div', 'bio-ai-queue is-hidden')
       const queueSummary = el('div', 'bio-ai-queue-summary', '')
@@ -690,21 +686,17 @@ export function createAssistantPanel(options = {}) {
       pendingTray.dataset['role'] = 'ai-pending-images'
 
       const drawerBody = el('div', 'bio-ai-drawer-body')
-      /** 对话列 = 状态行 + 对话区：状态不重开一条 head。 */
+      /** 对话列：对话区占满剩余高度（文内滚动）。 */
       const chatColumn = el('div', 'bio-ai-chat-column')
-      const statusRow = el('div', 'bio-ai-status-row')
-      statusRow.dataset['role'] = 'ai-status-row'
-      statusRow.append(statusLabel)
       const chatLog = el('div', 'bio-ai-chat')
-      chatColumn.append(statusRow, chatLog)
+      chatColumn.append(chatLog)
 
       /**
        * 对话流内的「思考中…」提示行：与正常助手回复同一行结构（`bio-ai-msg` +
        * `bio-ai-av is-ai` 头像 + `bio-ai-bubble` 气泡），排在最新消息下方。
        *
-       * 显示期间把顶部独立状态条隐藏（`statusLabel` 文本仍照常更新，保留状态读取
-       * 契约与无障碍兜底），避免顶部一条、列表里又一条重复提示。正文开始输出、
-       * 工具卡出现、总结/结束/停止/报错/清空时立即移除，绝不残留过期的思考中行。
+       * 正文开始输出、工具卡出现、总结/结束/停止/报错/清空时立即移除，绝不
+       * 残留过期的思考中行。
        */
       let thinkingRow = null
       let thinkingBubble = null
@@ -712,7 +704,6 @@ export function createAssistantPanel(options = {}) {
         if (thinkingRow !== null) thinkingRow.remove()
         thinkingRow = null
         thinkingBubble = null
-        setHidden(statusRow, false)
       }
       function showThinkingRow(label) {
         const text = typeof label === 'string' && label !== '' ? label : t('ai.state.thinking')
@@ -737,7 +728,6 @@ export function createAssistantPanel(options = {}) {
         // 移动前必须先 remove（测试替身的 append 不会去重已有子节点）。
         thinkingRow.remove()
         appendChat(thinkingRow)
-        setHidden(statusRow, true)
       }
       drawerBody.append(chatColumn)
       /*
@@ -1591,18 +1581,10 @@ export function createAssistantPanel(options = {}) {
           action.addEventListener('click', options.action.run)
           row.append(action)
         }
-        setStatus(text)
         // 失败必须在折叠条上一眼可见：红字 + 原文放进 title（悬停可读全）
         setBar('failed', t('ai.state.failed'), { title: text })
         removeThinkingRow()
         return row
-      }
-
-      const setStatus = (text) => {
-        // 状态只在 body 顶部一行（P311：不再有 drawer head）；抽屉收起时
-        // dock 标签徽标承担"一眼可见"。
-        statusLabel.textContent = text
-        statusLabel.title = text
       }
 
       /* ──────────────── 语音输入（录音 / 转写 / 插入） ──────────────── */
@@ -1618,28 +1600,12 @@ export function createAssistantPanel(options = {}) {
       }
 
       function showVoiceError(message) {
-        if (!voiceStatusShown) {
-          voiceStatusBefore = {
-            text: statusLabel.textContent,
-            title: statusLabel.title,
-          }
-        }
         voiceError = message
-        voiceStatusShown = true
-        setStatus(message)
       }
 
-      /** 语音错误清掉后，把状态区还原到显示错误前的运行状态。 */
+      /** 语音错误清掉后恢复空闲态；错误提示由语音按钮的 title / aria 承担。 */
       function clearVoiceError() {
-        const wasShown = voiceStatusShown
-        const previous = voiceStatusBefore
         voiceError = ''
-        voiceStatusShown = false
-        voiceStatusBefore = null
-        if (wasShown && !disposed && previous !== null) {
-          statusLabel.textContent = previous.text
-          statusLabel.title = previous.title
-        }
       }
 
       /**
@@ -2126,11 +2092,6 @@ export function createAssistantPanel(options = {}) {
         if (result.status === 'queued') {
           input.value = ''
           resetRecall()
-          setStatus(
-            mode === 'steer'
-              ? '已排队：下一步注入（step 边界）'
-              : '已排队：当前 turn 结束后发送',
-          )
           setBar('busy', t('ai.state.thinking'))
         }
       }
@@ -2903,7 +2864,6 @@ export function createAssistantPanel(options = {}) {
         // P323：连点只发一次批准；运行时另有 planExecutionLock 兜底。
         if (planActionInFlight) return
         planActionInFlight = true
-        setStatus('执行计划…')
         setBar('busy', t('ai.state.executing'))
         setInputBusy(true)
         try {
@@ -2937,7 +2897,6 @@ export function createAssistantPanel(options = {}) {
       const resumePlanFromPanel = async () => {
         if (planActionInFlight) return
         planActionInFlight = true
-        setStatus('恢复计划…')
         setBar('busy', t('ai.state.executing'))
         setInputBusy(true)
         try {
@@ -2959,7 +2918,6 @@ export function createAssistantPanel(options = {}) {
        * 只能自己在输入框里重打一遍，等于退回白点了。
        */
       const revisePlanFromPanel = async () => {
-        setStatus('重生成计划…')
         setBar('busy', t('ai.state.thinking'))
         try {
           const result = await runtime.revisePlan()
@@ -2980,7 +2938,6 @@ export function createAssistantPanel(options = {}) {
         planReviewValue = null
         planIssuesValue = []
         renderPlan()
-        setStatus('已退出协作')
       }
 
       /* ── 恢复会话 ── */
@@ -3009,7 +2966,6 @@ export function createAssistantPanel(options = {}) {
           reviewLog = []
           renderPlan()
         }
-        setStatus('已恢复上次会话')
       }
 
       /* ── 运行时事件 → 界面 ── */
@@ -3100,19 +3056,16 @@ export function createAssistantPanel(options = {}) {
             resetStream()
             assistantTextSeen = false
             const turnLabel = progress.role === undefined ? '思考中…' : `${ROLE_LABELS[progress.role] ?? progress.role}…`
-            setStatus(turnLabel)
             setBar('busy', t('ai.state.thinking'))
             showThinkingRow(turnLabel)
             break
           case 'role_started':
             removeThinkingRow()
             appendRoleLine(progress.role, progress.taskId)
-            setStatus(`${ROLE_LABELS[progress.role] ?? progress.role}工作中…`)
             break
           case 'role_finished':
             break
           case 'step':
-            setStatus('思考中…')
             setBar('busy', t('ai.state.thinking'))
             showThinkingRow('思考中…')
             break
@@ -3137,7 +3090,6 @@ export function createAssistantPanel(options = {}) {
               appendPythonSandboxCard(progress)
             }
             setBar('busy', t('ai.state.processing'))
-            setStatus(t('ai.state.processing'))
             refreshContext()
             break
           case 'write_undo_missing':
@@ -3193,7 +3145,6 @@ export function createAssistantPanel(options = {}) {
               if (!assistantTextSeen && (summaryText === '' || summaryText === null)) {
                 appendAssistant(t('ai.done.plain'), { marker: true })
               }
-              setStatus(progress.status === 'limit' ? '已达到单轮工具调用上限' : '就绪')
               setBar('done', t('ai.state.done'))
             }
             summaryText = null
@@ -3207,7 +3158,6 @@ export function createAssistantPanel(options = {}) {
               'is-stopped',
             )
             setInputBusy(false)
-            setStatus('已停止')
             setBar('done', '已停止')
             if (progress.planStatus === 'halted') {
               appendNotice('计划已停止（halted）。未启动任务保持 pending，可以「继续」或「退出协作」。', 'is-warn')
@@ -3228,7 +3178,6 @@ export function createAssistantPanel(options = {}) {
             reviewLog = []
             renderPlan()
             renderModeHints()
-            setStatus('计划待审批：批准前不会执行任何写入')
             setBar('waiting', '计划待审批')
             break
           case 'plan_review':
@@ -3284,17 +3233,14 @@ export function createAssistantPanel(options = {}) {
             break
           case 'plan_paused':
             appendNotice(`计划已暂停：${progress.reason ?? '任务失败'}`, 'is-warn')
-            setStatus('计划已暂停')
             setBar('failed', '计划已暂停')
             break
           case 'plan_escalated':
             appendNotice(`计划升级，需要你裁决：${progress.reason ?? ''}`, 'is-error')
-            setStatus('计划需要裁决')
             setBar('failed', '计划需裁决')
             break
           case 'plan_done':
             appendNotice(progress.summary ?? '计划已完成。', 'is-done')
-            setStatus('计划已完成')
             setBar('done', t('ai.state.done'))
             break
           case 'plan_returned':
@@ -3395,14 +3341,11 @@ export function createAssistantPanel(options = {}) {
             ? status.reason
             : t('ai.send.unconfigured')
         openDrawer()
-        const hint = t('ai.send.unconfigured-hint')
         appendError(reason, {
           ...(openSettings === null
             ? {}
             : { action: { label: t('ai.send.open-settings'), run: () => openSettings('plugin.bio-plugin-ai') } }),
         })
-        setStatus(reason)
-        statusLabel.title = `${reason}\n${hint}`
         focusInput()
       }
 
@@ -3510,7 +3453,6 @@ export function createAssistantPanel(options = {}) {
           // 输入与待发送托盘，任何一张失败都保留原输入，方便直接重试。
           const attachments = []
           if (pendingImages.length > 0) {
-            setStatus(t('ai.image.uploading'))
             setBar('busy', t('ai.image.uploading'))
             for (const item of [...pendingImages]) {
               if (token !== sendToken || !busy || sendAbort.signal.aborted) return
@@ -3568,7 +3510,6 @@ export function createAssistantPanel(options = {}) {
           assistantTextSeen = false
           summaryText = null
           resetStream()
-          setStatus('思考中…')
           refreshContext()
           const submitted = await runtime.submit(
             savedInputText,
@@ -3831,7 +3772,6 @@ export function createAssistantPanel(options = {}) {
         runtime.clearConversation()
         resetConversationView()
         if (typeof sessionClient?.reset === 'function') sessionClient.reset()
-        setStatus('已清空会话')
         input.value = ''
         resetRecall()
         closeSlashMenu()
@@ -3930,7 +3870,6 @@ export function createAssistantPanel(options = {}) {
           const snapshot = await restoreProjectSession(abort.signal)
           if (disposed || token !== projectSwitchToken) return
           if (sessionSnapshotHasContent(snapshot)) runtime.restore(snapshot)
-          else setStatus('')
           refreshContext()
         } catch (error) {
           if (!disposed && token === projectSwitchToken) appendError(messageOf(error))
