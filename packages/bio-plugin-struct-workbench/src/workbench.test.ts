@@ -4116,6 +4116,35 @@ test('run onLog：开始→模型→每工况开始→结束条目，顺序与�
   assert.doesNotMatch(final?.message ?? '', /按需派生/)
 })
 
+test('run onLog：部分求解时未选中的 not-run 工况不刷警告，也不计入未运行数', async () => {
+  const { workbench, solvers, advance } = createHarness()
+  const solver = fakeSolver({
+    solve: async () => ({
+      ...loggedResult('fake'),
+      problems: {},
+      combinations: {},
+    }),
+  })
+  solvers.register(solver)
+  workbench.open(loadedDocument())
+
+  const logs: SolveLogEntry[] = []
+  const running = workbench.run({
+    caseNames: ['恒载'],
+    onLog: (entry) => logs.push(entry),
+  })
+  advance(40)
+  await running
+
+  // 未选中的风载在状态表里是 not-run，但本次根本没有请求它：不生成结束警告。
+  assert.equal(logs.some((entry) => entry.scope === 'case:风载'), false)
+  const final = logs.at(-1)
+  assert.equal(final?.scope, 'run')
+  assert.equal(final?.level, 'info')
+  assert.match(final?.message ?? '', /未运行 0/)
+  assert.doesNotMatch(final?.message ?? '', /求解器未给出原因/)
+})
+
 test('run onLog：回调抛错不影响求解（观测层失败不改结论）', async () => {
   const { workbench, solvers } = createHarness()
   solvers.register(fakeSolver())

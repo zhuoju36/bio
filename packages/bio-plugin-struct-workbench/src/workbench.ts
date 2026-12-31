@@ -2286,8 +2286,16 @@ export class StructWorkbench implements StructAnalysisService {
     // 只报告本次请求相关的工况：选中项 + 实际拿到状态/结果的前置工况。
     // 未选中的其它工况不在这里刷“没有返回结果”的警告——它们本来就不在本次
     // 请求范围内，否则选择少量工况时结束日志会被无关警告淹没。
+    // 注意：求解器给**全部**声明工况都写了初始状态 `not-run`（未选的也是），
+    // 所以部分求解时不能把所有 statuses 键都当成本次已处理的工况。
     const reportedNames = new Set<string>(selection.selected ?? [])
-    for (const name of Object.keys(statuses)) reportedNames.add(name)
+    if (selection.selected === undefined) {
+      for (const name of Object.keys(statuses)) reportedNames.add(name)
+    } else {
+      for (const [name, status] of Object.entries(statuses)) {
+        if (status !== 'not-run') reportedNames.add(name)
+      }
+    }
     for (const name of Object.keys(result.cases ?? {})) reportedNames.add(name)
     const casesToReport =
       selection.selected === undefined
