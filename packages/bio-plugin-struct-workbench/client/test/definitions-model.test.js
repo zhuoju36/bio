@@ -36,7 +36,7 @@ import {
   validateSectionDraft,
 } from '../definitions-model.js'
 import { setSectionShapeSpecs } from '../section-shape-registry.js'
-import { sectionLabelOf } from '../section-summary.js'
+import { partLabel, sectionLabelOf } from '../section-summary.js'
 
 const analysis = await import('@building-in-one/bio-struct-analysis')
 setSectionShapeSpecs(analysis.createBuiltinSectionShapeRegistry().list())
@@ -471,7 +471,14 @@ function srcDraft() {
   draft.parts[0].materialId = 'mat-c40'
   draft.parts[0].fields = { width: '0.6', height: '0.6' }
   draft.parts[1].materialId = 'mat-q355'
-  draft.parts[1].fields = { height: '0.4', flangeWidth: '0.3', webThickness: '0.012', flangeThickness: '0.02' }
+  draft.parts[1].fields = {
+    height: '0.4',
+    flangeWidth: '0.3',
+    webThickness: '0.012',
+    flangeThickness: '0.02',
+    bottomFlangeWidth: '0.3',
+    bottomFlangeThickness: '0.02',
+  }
   draft.parts[2].materialId = 'mat-hrb400'
   draft.parts[2].fields = { layers: '2', barCount: '4', barDiameter: '0.025', cover: '0.04' }
   return draft
@@ -584,6 +591,8 @@ test('P2-A：SRC 保存 payload 与 v8 契约逐字一致（parts / composite / 
     flangeWidth: 0.3,
     webThickness: 0.012,
     flangeThickness: 0.02,
+    bottomFlangeWidth: 0.3,
+    bottomFlangeThickness: 0.02,
     offset: [0.05, -0.1],
   })
   const rebar = section.parts[2]
@@ -724,4 +733,190 @@ test('P2-A：树 / 表格摘要 `SRC 600×600 · 型钢 Q355 + 混凝土 C40 + �
     sectionLabelOf(cfstResult.values, COMPOSITE_MATERIALS),
     'CFST Φ500 · 钢管 Q355 + 混凝土 C40',
   )
+})
+
+/* ───────────────────── v10：I 截面不等翼缘 ───────────────────── */
+
+/** 一个可保存的 I 截面草稿（默认联动：下翼缘 = 上翼缘）。 */
+function iDraft() {
+  const draft = blankSectionDraft('frame', 'I')
+  draft.name = 'H400'
+  draft.parts[0].materialId = 'mat-2'
+  return draft
+}
+
+test('v10：I 模板默认上下翼缘联动，六个字段齐全并写盘', () => {
+  assert.deepEqual(
+    PART_SHAPE_FIELDS.I.map((field) => field.key),
+    [
+      'height',
+      'flangeWidth',
+      'webThickness',
+      'flangeThickness',
+      'bottomFlangeWidth',
+      'bottomFlangeThickness',
+    ],
+  )
+  const draft = iDraft()
+  assert.equal(draft.parts[0].bottomLinked, true)
+  assert.equal(draft.parts[0].fields.bottomFlangeWidth, draft.parts[0].fields.flangeWidth)
+  assert.equal(draft.parts[0].fields.bottomFlangeThickness, draft.parts[0].fields.flangeThickness)
+
+  const result = validateSectionDraft(draft, { materials: MATERIALS })
+  assert.deepEqual(result.errors, [])
+  const part = result.values.parts[0]
+  assert.equal(part.bottomFlangeWidth, Number(draft.parts[0].fields.flangeWidth))
+  assert.equal(part.bottomFlangeThickness, Number(draft.parts[0].fields.flangeThickness))
+
+  // 联动打开时，即使下翼缘输入框残留了旧值 / 空串，也按上翼缘镜像保存。
+  draft.parts[0].fields.bottomFlangeWidth = ''
+  draft.parts[0].fields.bottomFlangeThickness = '0.099'
+  const mirrored = validateSectionDraft(draft, { materials: MATERIALS })
+  assert.deepEqual(mirrored.errors, [])
+  assert.equal(mirrored.values.parts[0].bottomFlangeWidth, Number(draft.parts[0].fields.flangeWidth))
+  assert.equal(
+    mirrored.values.parts[0].bottomFlangeThickness,
+    Number(draft.parts[0].fields.flangeThickness),
+  )
+})
+
+test('v10：取消联动后可独立编辑下翼缘；摘要显示真实上下翼缘', () => {
+  const draft = iDraft()
+  Object.assign(draft.parts[0].fields, {
+    height: '0.5',
+    flangeWidth: '0.3',
+    flangeThickness: '0.02',
+    webThickness: '0.012',
+    bottomFlangeWidth: '0.2',
+    bottomFlangeThickness: '0.016',
+  })
+  draft.parts[0].bottomLinked = false
+  const result = validateSectionDraft(draft, { materials: MATERIALS })
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(
+    {
+      height: result.values.parts[0].height,
+      topW: result.values.parts[0].flangeWidth,
+      topT: result.values.parts[0].flangeThickness,
+      bottomW: result.values.parts[0].bottomFlangeWidth,
+      bottomT: result.values.parts[0].bottomFlangeThickness,
+    },
+    { height: 0.5, topW: 0.3, topT: 0.02, bottomW: 0.2, bottomT: 0.016 },
+  )
+  // 不等翼缘：摘要必须显示下翼缘；等翼缘仍保持旧格式。
+  assert.equal(partLabel(result.values.parts[0]), 'H 500×300×12×20（下翼缘 200×16）')
+  const equal = validateSectionDraft(iDraft(), { materials: MATERIALS }).values.parts[0]
+  assert.equal(partLabel(equal), 'H 400×200×8×12')
+  // 预览派生按真实下翼缘（与等翼缘结果不同）。
+  const asymmetricA = result.preview.rows.find((row) => row.key === 'A').value
+  const equalDraft = iDraft()
+  Object.assign(equalDraft.parts[0].fields, {
+    height: '0.5',
+    flangeWidth: '0.3',
+    flangeThickness: '0.02',
+    webThickness: '0.012',
+    bottomFlangeWidth: '0.3',
+    bottomFlangeThickness: '0.02',
+  })
+  const equalA = validateSectionDraft(equalDraft, { materials: MATERIALS }).preview.rows.find(
+    (row) => row.key === 'A',
+  ).value
+  assert.ok(asymmetricA < equalA, '下翼缘更窄时面积应更小')
+})
+
+test('v10：六尺寸约束（正有限 / 翼缘宽 ≥ 腹板厚 / 腹板净高 > 0）逐字段报错', () => {
+  const invalidBottomWidth = iDraft()
+  invalidBottomWidth.parts[0].bottomLinked = false
+  invalidBottomWidth.parts[0].fields.bottomFlangeWidth = '0.004'
+  const width = validateSectionDraft(invalidBottomWidth, { materials: MATERIALS })
+  assert.ok(
+    width.errors.some(
+      (error) =>
+        error.field === 'parts.0.bottomFlangeWidth' && /下翼缘宽必须不小于腹板厚/.test(error.message),
+    ),
+  )
+
+  const invalidTopWidth = iDraft()
+  invalidTopWidth.parts[0].fields.flangeWidth = '0.004'
+  invalidTopWidth.parts[0].bottomFlangeWidth = '0.004'
+  const topWidth = validateSectionDraft(invalidTopWidth, { materials: MATERIALS })
+  assert.ok(
+    topWidth.errors.some(
+      (error) => error.field === 'parts.0.flangeWidth' && /上翼缘宽必须不小于腹板厚/.test(error.message),
+    ),
+  )
+
+  const invalidWeb = iDraft()
+  invalidWeb.parts[0].fields.height = '0.05'
+  invalidWeb.parts[0].fields.flangeThickness = '0.02'
+  invalidWeb.parts[0].bottomLinked = false
+  invalidWeb.parts[0].fields.bottomFlangeThickness = '0.04'
+  const web = validateSectionDraft(invalidWeb, { materials: MATERIALS })
+  assert.ok(
+    web.errors.some(
+      (error) =>
+        error.field === 'parts.0.bottomFlangeThickness' &&
+        /h − 上翼缘厚 − 下翼缘厚/.test(error.message),
+    ),
+  )
+
+  for (const [key, value] of [
+    ['bottomFlangeWidth', ''],
+    ['bottomFlangeWidth', '-1'],
+    ['bottomFlangeThickness', '0'],
+    ['bottomFlangeThickness', 'abc'],
+  ]) {
+    const draft = iDraft()
+    draft.parts[0].bottomLinked = false
+    draft.parts[0].fields[key] = value
+    const result = validateSectionDraft(draft, { materials: MATERIALS })
+    assert.ok(
+      result.errors.some((error) => error.field === `parts.0.${key}`),
+      `${key}=${JSON.stringify(value)} 必须报字段级错误`,
+    )
+  }
+})
+
+test('v10：旧 I part（缺下翼缘）打开后按联动 = 上翼缘；不等翼缘重开保留独立状态', () => {
+  const legacy = {
+    id: 'sec-old',
+    name: '旧 H',
+    family: 'frame',
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'steel',
+        materialId: 'mat-2',
+        shape: 'I',
+        height: 0.4,
+        flangeWidth: 0.2,
+        webThickness: 0.008,
+        flangeThickness: 0.012,
+      },
+    ],
+  }
+  const legacyDraft = sectionDraftOf(legacy, 'frame')
+  assert.equal(legacyDraft.parts[0].bottomLinked, true)
+  assert.equal(legacyDraft.parts[0].fields.bottomFlangeWidth, '0.2')
+  assert.equal(legacyDraft.parts[0].fields.bottomFlangeThickness, '0.012')
+  const legacyResult = validateSectionDraft(legacyDraft, { materials: MATERIALS })
+  assert.deepEqual(legacyResult.errors, [])
+  assert.equal(legacyResult.values.parts[0].bottomFlangeWidth, 0.2)
+
+  const asymmetric = {
+    ...legacy,
+    parts: [
+      {
+        ...legacy.parts[0],
+        flangeWidth: 0.3,
+        bottomFlangeWidth: 0.2,
+        bottomFlangeThickness: 0.016,
+      },
+    ],
+  }
+  const asymmetricDraft = sectionDraftOf(asymmetric, 'frame')
+  assert.equal(asymmetricDraft.parts[0].bottomLinked, false)
+  assert.equal(asymmetricDraft.parts[0].fields.bottomFlangeWidth, '0.2')
+  assert.equal(asymmetricDraft.parts[0].fields.bottomFlangeThickness, '0.016')
 })

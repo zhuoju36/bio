@@ -362,6 +362,18 @@ export interface FemrsTransientResult {
   readonly velocities: readonly Float64Array[]
   readonly accelerations: readonly Float64Array[]
   readonly energy: Float64Array
+  /**
+   * 弹簧支座反力历史（`solveNonlinearTransient` 起导出；旧 `solveTransient`
+   * 产物没有该字段）。缺省 = 求解器没有导出，不是"弹簧力为零"。
+   */
+  readonly springForces?: readonly Float64Array[]
+  /**
+   * 非线性时程每步的 Link 局部端力 + 局部相对变形展平（每 Link 18 个值）；
+   * 只有 `solveNonlinearTransient` 导出。缺省 ≠ 没有 Link。
+   */
+  readonly linkForces?: readonly Float64Array[]
+  /** 非线性时程的时间子步二分次数（`solveNonlinearTransient` 导出）。 */
+  readonly cutbacks?: number
 }
 
 /**
@@ -1481,6 +1493,36 @@ export interface FemrsModel {
     k6: number,
   ): void
   /**
+   * **扩展线性 Link**（fem-rs 0.4.0 起；内核 `addLinkEx`）。
+   *
+   * `paramsJson` 是 `{ k:[6], c:[6], beta, axes, mass, rotInertia, weight,
+   * pDelta, coupledStiffness:[36], coupledDamping:[36], fixed, frequencyDependent }`
+   * 的 JSON 字符串（字段名与 `LinkExParams` 的 camelCase 逐项一致，未知字段会被
+   * 内核拒绝）。局部轴 / beta / 质量 / 阻尼 / 耦合 / fixed 都在这里表达。
+   *
+   * **可选**：0.3.x 产物没有该导出。适配层必须能力检测并显式提示升级，绝不能
+   * 用旧 `addLink` 代替（那会丢掉局部轴 / 阻尼 / 耦合 / fixed）。
+   */
+  addLinkEx?(id: number, n1: number, n2: number, paramsJson: string): void
+  /**
+   * **非线性 Link**（fem-rs 0.4.0 起；内核 `addNonlinearLink`）。
+   *
+   * `type` 是 `multi-linear-elastic` / `multi-linear-plastic` / `gap` / `hook` /
+   * `damper` / `plastic-wen` / `rubber-isolator` /
+   * `high-damping-rubber-isolator` / `friction-isolator` /
+   * `tc-friction-isolator`；`paramsJson` 至少含 `directions`（U1..R3 的
+   * `LinkDirectionalProps`）以及 mass / rotInertia / beta / axes / pDelta / weight。
+   * 线性分析仍按 `effectiveStiffness/effectiveDamping` 使用；非线性分析
+   * （`solveNonlinear` / `solveNonlinearTransient`）按逐自由度本构。
+   */
+  addNonlinearLink?(
+    id: number,
+    n1: number,
+    n2: number,
+    type: string,
+    paramsJson: string,
+  ): void
+  /**
    * 设置结点的**局部坐标轴**（ADR-0027；内核 `Model::set_node_axes`）。
    *
    * `axes` 是 9 个数、**行优先**：三行分别是局部 `x / y / z` 轴在全局坐标中的
@@ -1788,6 +1830,26 @@ export interface FemrsModel {
     steps: number,
     rayleighMass: number,
     rayleighStiffness: number,
+  ): FemrsTransientResult
+  /**
+   * **非线性瞬态动力分析**（fem-rs 0.4.0 起；内核 `solveNonlinearTransient`）：
+   * HHT-α（`alpha ∈ [-1/3, 0]`；`alpha = 0` 退化为梯形 Newmark）+ Newton-Raphson，
+   * 不收敛时时间子步二分并 `revert()`，最小步长仍不收敛返回显式错误。
+   *
+   * 荷载复用 `addPattern*` / `setGroundMotion*`；模型含非线性 Link 时必须走本入口
+   *（线性 `solveTransient` 不会调用非线性本构）。结果与 `solveTransient` 兼容，
+   * 另导出 `linkForces` / `cutbacks`。
+   *
+   * **可选**：0.3.x 产物没有该导出。适配层在需要非线性时程时必须显式失败。
+   */
+  solveNonlinearTransient?(
+    dt: number,
+    steps: number,
+    rayleighMass: number,
+    rayleighStiffness: number,
+    alpha: number,
+    maxIter: number,
+    tolerance: number,
   ): FemrsTransientResult
 }
 

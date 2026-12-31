@@ -93,6 +93,9 @@ function v8PartOf(shape, params, materialId, role) {
         flangeWidth: p.b,
         webThickness: p.tw,
         flangeThickness: p.tf,
+        // v10：下翼缘显式必填；旧 v6 形状没有 bb/tb 时按等翼缘补齐。
+        bottomFlangeWidth: p.bb ?? p.b,
+        bottomFlangeThickness: p.tb ?? p.tf,
       }
     case 'tee':
       return {

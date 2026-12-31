@@ -85,6 +85,8 @@ function shapeSpecOf(part: SectionPart): { shape: string; params: Record<string,
           b: part.flangeWidth,
           tw: part.webThickness,
           tf: part.flangeThickness,
+          bb: part.bottomFlangeWidth,
+          tb: part.bottomFlangeThickness,
         },
       }
     case 'tee':
@@ -173,6 +175,8 @@ const SHAPES: readonly SectionPart[] = [
     flangeWidth: 0.3,
     webThickness: 0.01,
     flangeThickness: 0.015,
+    bottomFlangeWidth: 0.3,
+    bottomFlangeThickness: 0.015,
   },
   {
     id: 'p1',
@@ -234,6 +238,73 @@ test('各形状：纤维积出的 A / Iu / Iv 与 compute() 解析值相差 < 1e
     // 边缘包络是真实几何（不是纤维采样点）：rect 的上下边就是 ±h/2。
     assert.equal(section.edges.length, 2, `${part.shape} 应有上下两条边缘`)
   }
+})
+
+test('I 不等翼缘：A / Iv / Iw / 形心与手算解析值一致；等翼缘仍走精确的 h/2', () => {
+  const height = 0.5
+  const topWidth = 0.3
+  const topThickness = 0.02
+  const bottomWidth = 0.15
+  const bottomThickness = 0.03
+  const webThickness = 0.01
+  const webHeight = height - topThickness - bottomThickness
+  const topArea = topWidth * topThickness
+  const bottomArea = bottomWidth * bottomThickness
+  const webArea = webThickness * webHeight
+  const area = topArea + bottomArea + webArea
+  const yTop = height - topThickness / 2
+  const yBottom = bottomThickness / 2
+  const yWeb = bottomThickness + webHeight / 2
+  const centroid = (topArea * yTop + bottomArea * yBottom + webArea * yWeb) / area
+  const Iw =
+    (topWidth * topThickness ** 3) / 12 +
+    topArea * (yTop - centroid) ** 2 +
+    (bottomWidth * bottomThickness ** 3) / 12 +
+    bottomArea * (yBottom - centroid) ** 2 +
+    (webThickness * webHeight ** 3) / 12 +
+    webArea * (yWeb - centroid) ** 2
+  const Iv =
+    (topThickness * topWidth ** 3 + bottomThickness * bottomWidth ** 3 + webHeight * webThickness ** 3) /
+    12
+
+  const part: SectionPart = {
+    id: 'p1',
+    role: 'steel',
+    materialId: 'mat-steel',
+    shape: 'I',
+    height,
+    flangeWidth: topWidth,
+    flangeThickness: topThickness,
+    webThickness,
+    bottomFlangeWidth: bottomWidth,
+    bottomFlangeThickness: bottomThickness,
+  }
+  const section = fiberSection({ section: uniformSection(part), materials: MATERIALS })
+  close(section.area, area, 1e-12, '不等翼缘面积')
+  close(section.Iv, Iv, 1e-12, '不等翼缘 Iv（弱轴）')
+  close(section.Iw, Iw, 1e-12, '不等翼缘 Iw（强轴）')
+  // 形心不再在 h/2：part 平移到自身形心后，包络应为 [-yc, h−yc]。
+  assert.ok(Math.abs(centroid - height / 2) > 1e-6, '夹具必须是不等翼缘（形心偏离 h/2）')
+  const summary = section.parts[0]!
+  close(summary.yMin, -centroid, 1e-12, '形心下缘 = −yc')
+  close(summary.yMax, height - centroid, 1e-12, '形心上缘 = h−yc')
+  // 与 section-shapes 的 h 形状公式（bb / tb）对拍。
+  const computed = computeOf(part)
+  close(section.area, computed.A, 1e-12, '不等翼缘 A vs h 公式')
+  close(section.Iv, computed.Iv, 1e-12, '不等翼缘 Iv vs h 公式')
+  close(section.Iw, computed.Iw, 1e-12, '不等翼缘 Iw vs h 公式')
+
+  // 等翼缘 I：形心走精确的 h/2，与旧实现逐位一致。
+  const symmetric = fiberSection({
+    section: uniformSection({
+      ...part,
+      bottomFlangeWidth: topWidth,
+      bottomFlangeThickness: topThickness,
+    }),
+    materials: MATERIALS,
+  })
+  assert.equal(symmetric.parts[0]!.yMin, -height / 2)
+  assert.equal(symmetric.parts[0]!.yMax, height / 2)
 })
 
 test('主轴斜的截面：纤维的 Iyz 与 compute() 的 principalAngle 对拍', () => {
@@ -300,6 +371,8 @@ test('组合截面（SRC）：面积/形心/惯性矩等于各 part 的平行轴
       flangeWidth: 0.2,
       webThickness: 0.012,
       flangeThickness: 0.02,
+      bottomFlangeWidth: 0.2,
+      bottomFlangeThickness: 0.02,
       offset: [0, 0],
     },
     {

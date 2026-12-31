@@ -532,7 +532,7 @@ test('材料：rebar→Rebar、aluminum→Aluminum；timber 写 Other 并明确�
 
 /* ─────────────────────────── 文本格式 ─────────────────────────── */
 
-test('表：20 张表按设计顺序写出，PROGRAM CONTROL 最先，完整表名可被导入器前缀匹配', () => {
+test('表：24 张表按设计顺序写出，PROGRAM CONTROL 最先，完整表名可被导入器前缀匹配', () => {
   const result = documentToS2k(makeDocumentV7())
   const parsed = parseS2k(result.text)
   assert.deepEqual(parsed.tableNames, [
@@ -540,6 +540,10 @@ test('表：20 张表按设计顺序写出，PROGRAM CONTROL 最先，完整表�
     'JOINT COORDINATES',
     'CONNECTIVITY - FRAME',
     'CONNECTIVITY - AREA',
+    'CONNECTIVITY - LINK',
+    'LINK PROPERTY DEFINITIONS 01 - GENERAL',
+    'LINK PROPERTY DEFINITIONS 02 - LINEAR',
+    'LINK PROPERTY ASSIGNMENTS',
     'MATERIAL PROPERTIES 01 - GENERAL',
     'MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES',
     'FRAME SECTION PROPERTIES 01 - GENERAL',
@@ -557,7 +561,7 @@ test('表：20 张表按设计顺序写出，PROGRAM CONTROL 最先，完整表�
     'GROUPS 1 - DEFINITIONS',
     'GROUPS 2 - ASSIGNMENTS',
   ])
-  assert.equal(result.stats.tables, 20)
+  assert.equal(result.stats.tables, 24)
   assert.equal(parsed.units?.raw, 'N, m, C')
   // 表序 / 表名都要能被导入器（按 `名字 - 后缀` 前缀）读回。
   assert.ok(s2kTableOf(parsed, 'MATERIAL PROPERTIES 01') !== undefined)
@@ -789,10 +793,9 @@ test('截面：原生几何不成立时跳过并计数；非原生形状回退 S
   assert.equal(result.skipped.find((group) => group.code === 'frame-section-not-exported')?.count, 1)
 })
 
-test('截面：不等翼缘 H（bb/tb）在 v8 不可表达 → 适配显式拒绝，不静默当等翼缘', () => {
-  // v8 的 I part 只有等翼缘（上下同宽同厚）。v7 旧插件 / 旧夹具里的 bb / tb
-  // 没有 part 字段可落，迁移适配必须**显式警告并跳过**（而不是悄悄按 b / tf 建
-  // 一个"看起来一样、刚度不同"的截面）。
+test('截面：不等翼缘 H（bb/tb）适配到 v10 I part 的真实下翼缘（不再拒绝 / 不再取平均）', () => {
+  // v10 的 I part 有独立 bottomFlangeWidth / bottomFlangeThickness；v7 旧插件 /
+  // 旧夹具里的 bb / tb 现在应直接落成下翼缘，而不是被拒绝或复制成等翼缘。
   const unequal: FrameSectionDef = {
     id: 22,
     name: 'H-UNEQUAL',
@@ -814,13 +817,18 @@ test('截面：不等翼缘 H（bb/tb）在 v8 不可表达 → 适配显式拒�
       },
     ],
   )
-  assert.equal(adapted.frameSections.length, 0, '不等翼缘截面不产出 v8 截面')
-  assert.ok(
-    adapted.warnings.some((warning) => /不等翼缘/.test(warning)),
-    `适配必须给出可操作警告，实际：${JSON.stringify(adapted.warnings)}`,
-  )
-  // 引用它的构件保留几何但失去 sectionId（打开会报 member-section-missing，可修）。
-  assert.equal(adapted.members[0]?.['sectionId'], undefined)
+  assert.equal(adapted.frameSections.length, 1, '不等翼缘截面应产出 v10 I 截面')
+  const part = adapted.frameSections[0]?.parts[0]
+  assert.equal(part?.shape, 'I')
+  if (part?.shape !== 'I') throw new Error('unreachable')
+  assert.equal(part.height, 0.4)
+  assert.equal(part.flangeWidth, 0.2)
+  assert.equal(part.flangeThickness, 0.012)
+  assert.equal(part.webThickness, 0.008)
+  assert.equal(part.bottomFlangeWidth, 0.25)
+  assert.equal(part.bottomFlangeThickness, 0.016)
+  // 引用它的构件仍保留 sectionId（映射到新截面）。
+  assert.notEqual(adapted.members[0]?.['sectionId'], undefined)
 })
 
 /* ───────────────────── 支座 / 释放 / β ───────────────────── */
@@ -1096,13 +1104,18 @@ test('编组：GROUPS 1 写全部组名，GROUPS 2 写 Frame / Area / Joint 成�
 
 /* ───────────────────── 排除项 / 错误路径 ───────────────────── */
 
-test('排除项：体块 / 变截面 / Link / 刚性连接逐类计数；只导荷面按 None 导出', () => {
+test('排除项：体块 / 变截面 / 刚性连接逐类计数；Link 导出为 LINK 表；只导荷面按 None 导出', () => {
   const result = documentToS2k(makeDocumentV7())
   const skipped = new Map(result.skipped.map((group) => [group.code, group.count]))
   assert.equal(skipped.get('member-solid-not-exported'), 1)
   assert.equal(skipped.get('frame-taper-not-exported'), 1)
-  assert.equal(skipped.get('link-not-exported'), 1)
   assert.equal(skipped.get('rigid-link-not-exported'), 1)
+  // Link 构件 + 只有 stiffness 的旧 Link 合成 linear 属性后导出。
+  assert.equal(skipped.get('link-not-exported'), undefined)
+  assert.equal(result.stats.links, 1)
+  assert.equal(result.stats.linkProperties, 1)
+  assert.equal(rowsOf(result.text, 'CONNECTIVITY - LINK').length, 1)
+  assert.equal(rowsOf(result.text, 'LINK PROPERTY ASSIGNMENTS').length, 1)
   // v7 的孤立结点就是"没有被任何构件引用的 joint"，照常写进 JOINT 表；
   // 不再有 isolated-node-not-exported 这一类跳过。
   assert.equal(skipped.get('isolated-node-not-exported'), undefined)
@@ -1349,11 +1362,12 @@ test('请求：成功 200 返回 text / bytes / filename / stats / bbox；locked
   assert.equal(body.bytes, new TextEncoder().encode(body.text).byteLength)
   assert.ok(body.text.startsWith('File 门式刚架_方案 A.s2k was saved on'))
   assert.equal(body.stats.members, 11)
-  assert.equal(body.stats.tables, 20)
+  assert.equal(body.stats.links, 1)
+  assert.equal(body.stats.tables, 24)
   assert.ok(body.warnings.length > 0)
   assert.ok(body.notes.some((note) => note.includes('SD Section')))
   // 导出文本必须能被本仓库导入器读回（请求层的核心契约）。
-  assert.ok(parseS2k(body.text).tables.size === 20)
+  assert.ok(parseS2k(body.text).tables.size === 24)
 })
 
 test('请求：空模型 422 并带 skipped 明细', async () => {
@@ -1361,6 +1375,7 @@ test('请求：空模型 422 并带 skipped 明细', async () => {
     members: MEMBERS.filter((member) => member.id === 1010),
     patterns: [],
     groups: [],
+    links: [],
   })
   const response = await s2kExportRequest({
     payload: {},
@@ -1384,7 +1399,7 @@ test('round-trip（m）：计数 / 坐标 / 材料 / 截面 / 支座 / 释放 / 
   const { document, exported, imported, report } = roundTrip('m')
 
   // 规模：导入器的 counts 必须等于导出器的 rows 级实体数。
-  assert.equal(imported.members.length, exported.stats.members)
+  assert.equal(imported.members.length, exported.stats.members + exported.stats.links)
   assert.equal(imported.frameSections.length, exported.stats.frameSections)
   assert.equal(imported.surfaceSections.length, exported.stats.surfaceSections)
   assert.equal(imported.materials.length, exported.stats.materials)
@@ -1831,3 +1846,287 @@ function surfaceAggregates(
   }
   return map
 }
+
+/* ───────────────────── Link / 不等翼缘 I round-trip ───────────────────── */
+
+test('round-trip（Link / 不等翼缘 I）：t2b/tfb、Link 表、1-joint SingleJoint、beta 与属性参数', () => {
+  const base = makeDocumentV7()
+  const adapted = adaptLegacyDefinitions(
+    {
+      materials: [Q355],
+      frameSections: [
+        {
+          id: 22,
+          name: 'H-UNEQ',
+          shape: 'h',
+          params: { h: 0.4, b: 0.2, tw: 0.008, tf: 0.012, bb: 0.25, tb: 0.016 },
+        },
+      ],
+      surfaceSections: [],
+    },
+    [],
+  )
+  const unequal = adapted.frameSections[0]
+  assert.ok(unequal !== undefined, '不等翼缘 H 应适配成 v10 I 截面')
+  const j0 = base.joints[0]?.id
+  const j1 = base.joints[1]?.id
+  assert.ok(j0 !== undefined && j1 !== undefined)
+  const zeroMatrix = (): number[] => Array.from({ length: 36 }, () => 0)
+  const fdK1 = zeroMatrix()
+  fdK1[0] = 100_000
+  fdK1[7] = 200_000
+  fdK1[1] = 50_000
+  fdK1[6] = 50_000
+  const fdK2 = zeroMatrix()
+  fdK2[0] = 1_000_000
+  const fdC1 = zeroMatrix()
+  fdC1[0] = 1_000
+  fdC1[7] = 2_000
+  const fdC2 = zeroMatrix()
+  fdC2[0] = 10_000
+  const linkProperties: NonNullable<ProjectDocumentV8['linkProperties']> = [
+    {
+      id: 'linkprop-rigid',
+      name: 'rigid',
+      type: 'linear',
+      mass: 0,
+      weight: 0,
+      rotInertia: [0, 0, 0],
+      defLength: 0.001,
+      defArea: 1e-6,
+      pDelta: [0, 0, 0, 0],
+      frequencyDependent: {
+        frequencies: [1, 10],
+        stiffness: [fdK1, fdK2],
+        damping: [fdC1, fdC2],
+      },
+      directions: {
+        U1: { fixed: true, effectiveStiffness: 0 },
+        U2: { fixed: true, effectiveStiffness: 0 },
+        U3: { fixed: true, effectiveStiffness: 0 },
+        R1: { fixed: true, effectiveStiffness: 0 },
+        R2: { fixed: true, effectiveStiffness: 0 },
+        R3: { fixed: true, effectiveStiffness: 0 },
+      },
+    },
+    {
+      id: 'linkprop-damper',
+      name: 'VDWX',
+      type: 'damper',
+      directions: {
+        U2: {
+          effectiveStiffness: 0,
+          damping: 134005093.75,
+          stiffness: 300000000,
+          dampingExponent: 0.45,
+          nonlinear: true,
+        },
+      },
+    },
+  ]
+  const linkMembers: readonly DocumentMemberV8[] = [
+    {
+      id: 4000,
+      kind: 'link',
+      name: 'Link 4000',
+      joints: [j0, j1],
+      linkPropertyId: 'linkprop-rigid',
+      beta: 0.5,
+    },
+    {
+      id: 4001,
+      kind: 'link',
+      name: 'Link 4001',
+      joints: [j0],
+      linkPropertyId: 'linkprop-rigid',
+      linkGround: true,
+    },
+  ]
+  const document: ProjectDocumentV8 = {
+    ...base,
+    frameSections: [...base.frameSections, unequal],
+    members: [...base.members.filter((member) => member.kind !== 'link'), ...linkMembers],
+    linkProperties,
+  }
+
+  const exported = documentToS2k(document, { units: 'm' })
+  assert.equal(exported.stats.links, 2)
+  assert.equal(exported.stats.linkProperties, 2)
+
+  const unequalRow = rowBy(rowsOf(exported.text, 'FRAME SECTION PROPERTIES 01'), 'SectionName', 'H-UNEQ')
+  assert.equal(field(unequalRow, 'Shape'), 'I/Wide Flange')
+  assert.equal(num(unequalRow, 't2'), 0.2)
+  assert.equal(num(unequalRow, 'tf'), 0.012)
+  assert.equal(num(unequalRow, 't2b'), 0.25)
+  assert.equal(num(unequalRow, 'tfb'), 0.016)
+
+  const connectivity = rowsOf(exported.text, 'CONNECTIVITY - LINK')
+  assert.equal(connectivity.length, 2)
+  const link4000 = rowBy(connectivity, 'Link', '4000')
+  assert.equal(field(link4000, 'JointI'), String(j0))
+  assert.equal(field(link4000, 'JointJ'), String(j1))
+  const link4001 = rowBy(connectivity, 'Link', '4001')
+  assert.equal(field(link4001, 'JointI'), String(j0))
+  assert.equal(field(link4001, 'JointJ'), undefined, '1-joint 不写 JointJ')
+
+  const assignments = rowsOf(exported.text, 'LINK PROPERTY ASSIGNMENTS')
+  const assignment4000 = rowBy(assignments, 'Link', '4000')
+  assert.equal(field(assignment4000, 'LinkJoints'), 'TwoJoint')
+  assert.equal(field(assignment4000, 'LinkProp'), 'rigid')
+  assert.equal(field(assignment4000, 'LinkType'), 'Linear')
+  assert.equal(field(assignment4000, 'LinkFDProp'), 'rigid-FD')
+  const assignment4001 = rowBy(assignments, 'Link', '4001')
+  assert.equal(field(assignment4001, 'LinkJoints'), 'SingleJoint')
+  assert.equal(field(assignment4001, 'LinkProp'), 'rigid')
+
+  const general = rowsOf(exported.text, 'LINK PROPERTY DEFINITIONS 01')
+  assert.ok(general.some((entry) => field(entry, 'Link') === 'rigid' && field(entry, 'LinkType') === 'Linear'))
+  assert.ok(
+    general.some((entry) => field(entry, 'Link') === 'VDWX' && field(entry, 'LinkType') === 'Damper - Exponential'),
+  )
+  const linearRows = rowsOf(exported.text, 'LINK PROPERTY DEFINITIONS 02')
+  assert.equal(linearRows.filter((entry) => field(entry, 'Link') === 'rigid').length, 6)
+  assert.ok(
+    linearRows
+      .filter((entry) => field(entry, 'Link') === 'rigid')
+      .every((entry) => field(entry, 'Fixed') === 'Yes'),
+  )
+  const damperRows = rowsOf(exported.text, 'LINK PROPERTY DEFINITIONS 04')
+  assert.equal(damperRows.length, 1)
+  assert.equal(field(damperRows[0] as S2kRow, 'DOF'), 'U2')
+  assertRel(num(damperRows[0] as S2kRow, 'TransC'), 134005093.75, 'damper TransC')
+  assertRel(num(damperRows[0] as S2kRow, 'TransK'), 300000000, 'damper TransK')
+  assertRel(num(damperRows[0] as S2kRow, 'CExp'), 0.45, 'damper CExp')
+
+  const axesRows = rowsOf(exported.text, 'LINK LOCAL AXES ASSIGNMENTS 1')
+  assert.equal(axesRows.length, 1)
+  assertRel(num(rowBy(axesRows, 'Link', '4000'), 'Angle'), (0.5 * 180) / Math.PI, 'Link beta 导出角')
+
+  const frequencyGeneral = rowsOf(exported.text, 'LINK FREQUENCY DEPENDENT PROPERTIES 01')
+  assert.equal(frequencyGeneral.length, 1)
+  assert.equal(field(frequencyGeneral[0] as S2kRow, 'Link'), 'rigid-FD')
+  const frequencyDetails = rowsOf(exported.text, 'LINK FREQUENCY DEPENDENT PROPERTIES 02')
+  assert.ok(frequencyDetails.length >= 2)
+  const frequency1U1 = frequencyDetails.find(
+    (entry) => field(entry, 'DOF') === 'U1' && num(entry, 'Frequency') === 1,
+  )
+  assert.ok(frequency1U1 !== undefined)
+  assertRel(num(frequency1U1, 'TransK'), 100_000, 'FD TransK')
+  assertRel(num(frequency1U1, 'TransC'), 1_000, 'FD TransC')
+
+  const parsed = parseS2k(exported.text)
+  const imported = planS2kImport(parsed, { name: 'roundtrip-link' }).document
+  const importedLinks = imported.members.filter((member) => member.kind === 'link')
+  assert.equal(importedLinks.length, 2)
+  const imported4000 = importedLinks.find((member) => member.name === 'Link 4000')
+  assert.ok(imported4000 !== undefined)
+  assert.deepEqual(imported4000.joints, [j0, j1])
+  assert.equal(imported4000.linkPropertyId, 'linkprop-rigid')
+  assertRel(imported4000.beta ?? 0, 0.5, '重导入 Link beta')
+  const imported4001 = importedLinks.find((member) => member.name === 'Link 4001')
+  assert.ok(imported4001 !== undefined)
+  assert.deepEqual(imported4001.joints, [j0])
+  assert.equal(imported4001.linkGround, true)
+  assert.equal(imported4001.linkPropertyId, 'linkprop-rigid')
+
+  const importedRigid = imported.linkProperties?.find((property) => property.name === 'rigid')
+  assert.equal(importedRigid?.type, 'linear')
+  assert.equal(importedRigid?.id, 'linkprop-rigid')
+  assert.deepEqual(importedRigid?.frequencyDependent?.frequencies, [1, 10])
+  assertRel(importedRigid?.frequencyDependent?.stiffness[0]?.[0], 100_000, '重导入 FD K11')
+  assertRel(importedRigid?.frequencyDependent?.stiffness[0]?.[7], 200_000, '重导入 FD K22')
+  assertRel(importedRigid?.frequencyDependent?.stiffness[0]?.[1], 50_000, '重导入 FD K12')
+  assertRel(importedRigid?.frequencyDependent?.stiffness[1]?.[0], 1_000_000, '重导入 FD K11 高频')
+  assertRel(importedRigid?.frequencyDependent?.damping[0]?.[0], 1_000, '重导入 FD C11')
+  for (const dof of ['U1', 'U2', 'U3', 'R1', 'R2', 'R3'] as const) {
+    assert.equal(importedRigid?.directions[dof]?.fixed, true)
+    assert.equal(importedRigid?.directions[dof]?.effectiveStiffness, 0)
+  }
+  const importedDamper = imported.linkProperties?.find((property) => property.name === 'VDWX')
+  assert.equal(importedDamper?.type, 'damper')
+  assertRel(importedDamper?.directions.U2?.damping, 134005093.75, '重导入 damper damping')
+  assertRel(importedDamper?.directions.U2?.stiffness, 300000000, '重导入 damper stiffness')
+  assertRel(importedDamper?.directions.U2?.dampingExponent, 0.45, '重导入 damper CExp')
+
+  const importedSection = imported.frameSections.find((section) => section.name === 'H-UNEQ')
+  const importedPart = importedSection?.parts[0]
+  assert.equal(importedPart?.shape, 'I')
+  if (importedPart?.shape !== 'I') throw new Error('H-UNEQ 重导入应为 I part')
+  assertRel(importedPart.flangeWidth, 0.2, '重导入 I 上翼缘宽')
+  assertRel(importedPart.bottomFlangeWidth, 0.25, '重导入 I 下翼缘宽')
+  assertRel(importedPart.flangeThickness, 0.012, '重导入 I 上翼缘厚')
+  assertRel(importedPart.bottomFlangeThickness, 0.016, '重导入 I 下翼缘厚')
+})
+
+test('round-trip（coupled-linear）：02 - LINEAR 耦合对行写 6×6 矩阵并重导入为 coupled-linear', () => {
+  const base = makeDocumentV7()
+  const j0 = base.joints[0]?.id
+  const j1 = base.joints[1]?.id
+  assert.ok(j0 !== undefined && j1 !== undefined)
+  const K = Array.from({ length: 36 }, () => 0)
+  K[0] = 1_000_000
+  K[7] = 2_000_000
+  K[1] = 50_000
+  K[6] = 50_000
+  K[3] = 300
+  K[18] = 300
+  const C = Array.from({ length: 36 }, () => 0)
+  C[0] = 10_000
+  C[1] = 5_000
+  C[6] = 5_000
+  C[3] = 30
+  C[18] = 30
+  const linkProperties: NonNullable<ProjectDocumentV8['linkProperties']> = [
+    {
+      id: 'linkprop-coupled',
+      name: 'COUPLED',
+      type: 'coupled-linear',
+      coupledStiffness: K,
+      coupledDamping: C,
+      directions: {
+        U1: { effectiveStiffness: 1_000_000, effectiveDamping: 10_000 },
+        U2: { effectiveStiffness: 2_000_000 },
+        U3: { fixed: true, effectiveStiffness: 0 },
+        R1: { fixed: true, effectiveStiffness: 0 },
+        R2: { fixed: true, effectiveStiffness: 0 },
+        R3: { fixed: true, effectiveStiffness: 0 },
+      },
+    },
+  ]
+  const document: ProjectDocumentV8 = {
+    ...base,
+    members: [
+      ...base.members.filter((member) => member.kind !== 'link'),
+      {
+        id: 4002,
+        kind: 'link',
+        name: 'Link 4002',
+        joints: [j0, j1],
+        linkPropertyId: 'linkprop-coupled',
+      },
+    ],
+    linkProperties,
+  }
+  const exported = documentToS2k(document, { units: 'm' })
+  assert.equal(exported.stats.links, 1)
+  assert.equal(exported.stats.linkProperties, 1)
+  const general = rowsOf(exported.text, 'LINK PROPERTY DEFINITIONS 01')
+  assert.equal(field(rowBy(general, 'Link', 'COUPLED'), 'LinkType'), 'Linear')
+  const linear = rowsOf(exported.text, 'LINK PROPERTY DEFINITIONS 02')
+  const coupled = linear.filter((entry) => field(entry, 'Link') === 'COUPLED')
+  assert.ok(coupled.some((entry) => field(entry, 'DOF') === 'U1U2' && num(entry, 'TransKE') === 50_000))
+  assert.ok(coupled.some((entry) => field(entry, 'DOF') === 'U1R1' && num(entry, 'TransRotKE') === 300))
+  assert.ok(coupled.some((entry) => field(entry, 'DOF') === 'R1' && field(entry, 'Fixed') === 'Yes'))
+  assert.equal(coupled.length, 6 + 15, '6 个对角行 + 15 个耦合对行')
+
+  const imported = planS2kImport(parseS2k(exported.text), { name: 'roundtrip-coupled' }).document
+  const property = imported.linkProperties?.find((candidate) => candidate.name === 'COUPLED')
+  assert.equal(property?.type, 'coupled-linear')
+  assertRel(property?.coupledStiffness?.[0], 1_000_000, '重导入 U1 对角刚度')
+  assertRel(property?.coupledStiffness?.[7], 2_000_000, '重导入 U2 对角刚度')
+  assertRel(property?.coupledStiffness?.[1], 50_000, '重导入 U1U2 耦合刚度')
+  assertRel(property?.coupledStiffness?.[3], 300, '重导入 U1R1 耦合刚度')
+  assertRel(property?.coupledDamping?.[3], 30, '重导入 U1R1 耦合阻尼')
+  assert.equal(property?.directions.R1?.fixed, true)
+  assert.equal(imported.members.find((member) => member.kind === 'link')?.linkPropertyId, 'linkprop-COUPLED')
+})

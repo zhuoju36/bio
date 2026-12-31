@@ -1104,3 +1104,80 @@ test('线性变截面形状集合与现有派生对齐：tee/channel/angle/zed/r
   // tee 面积 = bf·tf + (h−tf)·tw = 0.2×0.02 + (0.4−0.02)×0.02 = 0.0116 m²；长度 4。
   close(stepped.volume, 4 * 0.0116, 'stepped tee 体积')
 })
+
+test('v10 不等翼缘 I 的线性变截面：上、下翼缘宽与厚都参与插值', () => {
+  const base = blankDoc()
+  const iSection = (
+    id: string,
+    name: string,
+    dimensions: {
+      readonly height: number
+      readonly flangeWidth: number
+      readonly webThickness: number
+      readonly flangeThickness: number
+      readonly bottomFlangeWidth: number
+      readonly bottomFlangeThickness: number
+    },
+  ): FrameSection => ({
+    id,
+    name,
+    family: 'frame',
+    kind: 'uniform',
+    parts: [
+      {
+        id: 'part-1',
+        role: 'other',
+        materialId: 'mat-c',
+        shape: 'I',
+        ...dimensions,
+      },
+    ],
+  })
+  const doc = withLayout(
+    {
+      ...base,
+      materials: [material('mat-c', 'C30', 'concrete', 25)],
+      frameSections: [
+        iSection('sec-i0', 'I0', {
+          height: 0.4,
+          flangeWidth: 0.2,
+          webThickness: 0.01,
+          flangeThickness: 0.02,
+          bottomFlangeWidth: 0.1,
+          bottomFlangeThickness: 0.01,
+        }),
+        iSection('sec-i1', 'I1', {
+          height: 0.4,
+          flangeWidth: 0.2,
+          webThickness: 0.01,
+          flangeThickness: 0.02,
+          bottomFlangeWidth: 0.3,
+          bottomFlangeThickness: 0.03,
+        }),
+      ],
+    },
+    {
+      joints: [joint(1, 0, 0, 0), joint(2, 10, 0, 0)],
+      members: [
+        member(1, 'frame', [1, 2], {
+          sectionId: 'sec-i0',
+          taper: {
+            kind: 'linear',
+            stations: [
+              { at: 0, sectionId: 'sec-i0' },
+              { at: 1, sectionId: 'sec-i1' },
+            ],
+          },
+        }),
+      ],
+    },
+  )
+  const result = compute(doc)
+  assert.equal(result.skipped.length, 0)
+  // 上翼缘不变（0.2×0.02）。下翼缘 b(t)=0.1+0.2t、tb(t)=0.01+0.02t，
+  // 腹板 hw(t)=0.4−0.02−(0.01+0.02t)=0.37−0.02t、tw=0.01。
+  // A(t)=0.004+0.0062+(0.37−0.02t)·0.01+0.004t² = 0.0087+0.0038t+0.004t²。
+  // 积分 0..1 = 0.0087+0.0019+0.004/3；长度 10。
+  const expected = 10 * (0.0087 + 0.0019 + 0.004 / 3)
+  close(detailOf(result, 1, 'mat-c').volume, expected, '上下翼缘都插值的体积')
+})

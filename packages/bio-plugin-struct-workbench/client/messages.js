@@ -629,6 +629,79 @@ export const workbenchMessages = {
     'workbench.link.edit-unavailable': "当前没有连接编辑器（bio-plugin-struct 未装配），无法打开刚度对话框。",
     'workbench.link.delete-unavailable': "当前没有连接编辑器（bio-plugin-struct 未装配），无法删除连接。",
     'workbench.link.missing': "选中的连接 #{id} 不在当前文档中（可能已被删除），请重新选择。",
+    'workbench.link.beta': "β",
+    'workbench.link.link-axes': "显式局部轴",
+    'workbench.link.link-axes-x': "x 轴",
+    'workbench.link.link-axes-y': "y 轴",
+    'workbench.link.link-ground': "落地",
+    'workbench.link.ground-yes': "是（1 节点，j 端接地）",
+    'workbench.link.ground-label': "接地（j 端）",
+    'workbench.link.property': "Link 属性",
+    'workbench.link.property-missing': "属性 #{id}（不在文档中）",
+    'workbench.link.property-legacy-ignored': "旧六刚度简写",
+    'workbench.link.property-legacy-ignored-value': "已忽略（以 Link 属性为准）",
+
+    // ── Link 属性库（v10 / ADR-0100）显示 ─────────────────────────
+    'workbench.link.property.type': "类型",
+    'workbench.link.property.name': "属性名称",
+    'workbench.link.property.id': "属性编号",
+    'workbench.link.property.mass': "质量",
+    'workbench.link.property.weight': "自重",
+    'workbench.link.property.rot-inertia': "转动惯量",
+    'workbench.link.property.def-length': "参考长度",
+    'workbench.link.property.def-area': "参考面积",
+    'workbench.link.property.p-delta': "P-Delta 参数",
+    'workbench.link.property.coupled-stiffness': "耦合刚度矩阵",
+    'workbench.link.property.coupled-damping': "耦合阻尼矩阵",
+    'workbench.link.property.frequency-dependent': "频变属性",
+    'workbench.link.property.matrix-zero': "6×6 矩阵全 0",
+    'workbench.link.property.fixed': "固结",
+    'workbench.link.property.nonlinear': "非线性",
+    'workbench.link.property.type.linear': "线性",
+    'workbench.link.property.type.coupled-linear': "耦合线性",
+    'workbench.link.property.type.multi-linear-elastic': "多线性弹性",
+    'workbench.link.property.type.multi-linear-plastic': "多线性塑性",
+    'workbench.link.property.type.gap': "间隙",
+    'workbench.link.property.type.hook': "钩",
+    'workbench.link.property.type.damper': "黏滞阻尼器",
+    'workbench.link.property.type.plastic-wen': "塑性（Wen）",
+    'workbench.link.property.type.rubber-isolator': "橡胶隔震器",
+    'workbench.link.property.type.high-damping-rubber-isolator': "高阻尼橡胶隔震器",
+    'workbench.link.property.type.friction-isolator': "摩擦摆隔震器",
+    'workbench.link.property.type.tc-friction-isolator': "抗拉摩擦摆隔震器",
+
+    // ── Link 属性库对话框 / 命令 ───────────────────────────────
+    'workbench.define.link-property': "Link 属性",
+    'workbench.group.link-property': "连接属性",
+    'workbench.link-property.dialog-title': "定义 Link 属性",
+    'workbench.link-property.list-title': "Link 属性",
+    'workbench.link-property.new': "+ 新建",
+    'workbench.link-property.empty': "还没有 Link 属性；点「新建」创建第一条。",
+    'workbench.link-property.name': "名称",
+    'workbench.link-property.name-placeholder': "例如：隔震垫 Z 向",
+    'workbench.link-property.type': "类型",
+    'workbench.link-property.select-placeholder': "（不指定）",
+    'workbench.link-property.directions-title': "方向属性（6 个局部自由度）",
+    'workbench.link-property.direction-enabled': "启用方向",
+    'workbench.link-property.effective-stiffness': "有效刚度 ke",
+    'workbench.link-property.effective-damping': "有效阻尼 ce",
+    'workbench.link-property.matrix-help': "6×6 对称矩阵（行主序 36 个数，可用空格 / 换行 / 逗号分隔）。",
+    'workbench.link-property.frequency-help': "频变属性 JSON（steady-state 使用）；留空 = 不定义。",
+    'workbench.link-property.no-source':
+      "当前宿主没有提供 Link 属性编辑接口（缺 /api/struct/definitions/link-property），请先在宿主桥接 saveLinkProperty。",
+    'workbench.link-property.load-failed': "读取 Link 属性失败：{message}",
+    'workbench.link-property.save-failed': "保存 Link 属性失败。",
+    'workbench.link-property.delete-failed': "删除 Link 属性失败。",
+    'workbench.link-property.saved': "已保存 Link 属性「{name}」（#{id}）",
+    'workbench.link-property.deleted': "已删除 Link 属性「{name}」",
+    'workbench.link-property.delete-confirm': "确定删除 Link 属性「{name}」？",
+    'workbench.link-property.delete-title': "删除 Link 属性",
+    'workbench.link-property.delete-detail': "被构件引用的属性不能删除；请先改掉引用。",
+    'workbench.link-property.delete-confirm-label': "删除",
+    'workbench.link-property.discard-confirm': "修改尚未应用，确定放弃？",
+    'workbench.link-property.discard-title': "未应用的修改",
+    'workbench.link-property.discard-detail': "放弃会丢弃本次编辑；已经保存的内容不受影响。",
+    'workbench.link-property.discard-confirm-label': "放弃修改",
 
     // ── 模型树（左栏） ────────────────────────────────────────────────
     'workbench.tree.title': '模型',
@@ -3864,6 +3937,74 @@ export const workbenchMessages = {
     'workbench.link.edit-unavailable': "No link editor is available (bio-plugin-struct is not assembled); cannot open the stiffness dialog.", // needs-review
     'workbench.link.delete-unavailable': "No link editor is available (bio-plugin-struct is not assembled); cannot delete the link.", // needs-review
     'workbench.link.missing': "Selected link #{id} is not in the current document (it may have been deleted); select it again.", // needs-review
+    'workbench.link.beta': "β", // needs-review
+    'workbench.link.link-axes': "Explicit local axes", // needs-review
+    'workbench.link.link-axes-x': "x axis", // needs-review
+    'workbench.link.link-axes-y': "y axis", // needs-review
+    'workbench.link.link-ground': "Grounded", // needs-review
+    'workbench.link.ground-yes': "Yes (1 joint, j end grounded)", // needs-review
+    'workbench.link.ground-label': "Grounded (j end)", // needs-review
+    'workbench.link.property': "Link property", // needs-review
+    'workbench.link.property-missing': "Property #{id} (not in document)", // needs-review
+    'workbench.link.property-legacy-ignored': "Legacy 6-stiffness shorthand", // needs-review
+    'workbench.link.property-legacy-ignored-value': "Ignored (the Link property takes precedence)", // needs-review
+    'workbench.link.property.type': "Type", // needs-review
+    'workbench.link.property.name': "Property name", // needs-review
+    'workbench.link.property.id': "Property ID", // needs-review
+    'workbench.link.property.mass': "Mass", // needs-review
+    'workbench.link.property.weight': "Weight", // needs-review
+    'workbench.link.property.rot-inertia': "Rotational inertia", // needs-review
+    'workbench.link.property.def-length': "Reference length", // needs-review
+    'workbench.link.property.def-area': "Reference area", // needs-review
+    'workbench.link.property.p-delta': "P-Delta parameters", // needs-review
+    'workbench.link.property.coupled-stiffness': "Coupled stiffness matrix", // needs-review
+    'workbench.link.property.coupled-damping': "Coupled damping matrix", // needs-review
+    'workbench.link.property.frequency-dependent': "Frequency-dependent properties", // needs-review
+    'workbench.link.property.matrix-zero': "6×6 matrix is all zeros", // needs-review
+    'workbench.link.property.fixed': "Fixed", // needs-review
+    'workbench.link.property.nonlinear': "Nonlinear", // needs-review
+    'workbench.link.property.type.linear': "Linear", // needs-review
+    'workbench.link.property.type.coupled-linear': "Coupled linear", // needs-review
+    'workbench.link.property.type.multi-linear-elastic': "Multi-linear elastic", // needs-review
+    'workbench.link.property.type.multi-linear-plastic': "Multi-linear plastic", // needs-review
+    'workbench.link.property.type.gap': "Gap", // needs-review
+    'workbench.link.property.type.hook': "Hook", // needs-review
+    'workbench.link.property.type.damper': "Damper", // needs-review
+    'workbench.link.property.type.plastic-wen': "Plastic (Wen)", // needs-review
+    'workbench.link.property.type.rubber-isolator': "Rubber isolator", // needs-review
+    'workbench.link.property.type.high-damping-rubber-isolator': "High-damping rubber isolator", // needs-review
+    'workbench.link.property.type.friction-isolator': "Friction isolator", // needs-review
+    'workbench.link.property.type.tc-friction-isolator': "T/C friction isolator", // needs-review
+    'workbench.define.link-property': "Link properties", // needs-review
+    'workbench.group.link-property': "Link properties", // needs-review
+    'workbench.link-property.dialog-title': "Define Link property", // needs-review
+    'workbench.link-property.list-title': "Link properties", // needs-review
+    'workbench.link-property.new': "+ New", // needs-review
+    'workbench.link-property.empty': "No Link properties yet; click New to create the first one.", // needs-review
+    'workbench.link-property.name': "Name", // needs-review
+    'workbench.link-property.name-placeholder': "e.g. Isolator Z", // needs-review
+    'workbench.link-property.type': "Type", // needs-review
+    'workbench.link-property.select-placeholder': "(not specified)", // needs-review
+    'workbench.link-property.directions-title': "Directional properties (6 local DOFs)", // needs-review
+    'workbench.link-property.direction-enabled': "Enable direction", // needs-review
+    'workbench.link-property.effective-stiffness': "Effective stiffness ke", // needs-review
+    'workbench.link-property.effective-damping': "Effective damping ce", // needs-review
+    'workbench.link-property.matrix-help': "6×6 symmetric matrix (36 row-major numbers; spaces / newlines / commas allowed).", // needs-review
+    'workbench.link-property.frequency-help': "Frequency-dependent properties JSON (used by steady-state); empty = not defined.", // needs-review
+    'workbench.link-property.no-source': "The host does not provide Link property editing (missing /api/struct/definitions/link-property); bridge saveLinkProperty first.", // needs-review
+    'workbench.link-property.load-failed': "Failed to load Link properties: {message}", // needs-review
+    'workbench.link-property.save-failed': "Failed to save the Link property.", // needs-review
+    'workbench.link-property.delete-failed': "Failed to delete the Link property.", // needs-review
+    'workbench.link-property.saved': "Saved Link property \"{name}\" (#{id})", // needs-review
+    'workbench.link-property.deleted': "Deleted Link property \"{name}\"", // needs-review
+    'workbench.link-property.delete-confirm': "Delete Link property \"{name}\"?", // needs-review
+    'workbench.link-property.delete-title': "Delete Link property", // needs-review
+    'workbench.link-property.delete-detail': "A property referenced by a member cannot be deleted; update the reference first.", // needs-review
+    'workbench.link-property.delete-confirm-label': "Delete", // needs-review
+    'workbench.link-property.discard-confirm': "Changes are not applied; discard them?", // needs-review
+    'workbench.link-property.discard-title': "Unapplied changes", // needs-review
+    'workbench.link-property.discard-detail': "Discarding drops this edit; already saved content is unaffected.", // needs-review
+    'workbench.link-property.discard-confirm-label': "Discard", // needs-review
 
     'workbench.tree.title': 'Model', // needs-review
     'workbench.tree.expand-all': 'Expand all', // needs-review

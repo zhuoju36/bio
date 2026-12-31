@@ -278,7 +278,7 @@ function resolveBase(
   if (request.document !== undefined) {
     let loaded: ProjectDocumentV8
     try {
-      // v7 原样接受；v4 / v5 / v6 先过版本门与数据迁移（生成器只消费 v7）。
+      // v10 原样接受；v9 先过版本门与唯一迁移（v8 及更早拒绝；生成器只消费当前格式）。
       loaded = normalizeOpenDocument(request.document)
     } catch (error) {
       return failure('invalid-document', messageOf(error), 'document')

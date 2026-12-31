@@ -254,6 +254,7 @@ test('HTTP 数据源：同时提供只读快照与定义写命令（同一个 ap
   assert.equal(typeof source.saveMaterial, 'function')
   assert.equal(typeof source.saveSection, 'function')
   assert.equal(typeof source.saveSolidSection, 'function', '体块截面能力门靠这个方法探测')
+  assert.equal(typeof source.saveLinkProperty, 'function', 'Link 属性库能力门靠这个方法探测')
   assert.equal(typeof source.importDefinition, 'function')
   // getter 仍由底层数据源提供（不是被展开固化的值）。
   assert.equal(source.stale, true)
@@ -285,4 +286,64 @@ test('定义命令：saveMassSource 打到 /api/struct/definitions/mass-source �
   assert.equal(blocked.ok, false)
   assert.equal(blocked.error.code, 'mass-source-in-use')
   assert.match(blocked.error.message, /2 个工况引用/)
+})
+
+test('定义命令：saveLinkProperty 打到 /api/struct/definitions/link-property，保留写后定义与 issues，错误原样透出', async () => {
+  const linkProperty = {
+    id: 'linkprop-1',
+    name: '隔震垫',
+    type: 'linear',
+    directions: { U1: { effectiveStiffness: 1e6 } },
+  }
+  const issues = [
+    {
+      code: 'member-link-property-stiffness-ignored',
+      message: '构件 2 同时给了 linkPropertyId 与 stiffness：以 linkPropertyId 为准。',
+      field: 'members[1].stiffness',
+      severity: 'warning',
+    },
+  ]
+  const serverError = {
+    code: 'link-property-in-use',
+    message: 'Link 属性「隔震垫」（id linkprop-1）被 2 根 Link 构件引用，不能删除。',
+    field: 'id',
+  }
+  const { fetchImpl, requests } = createFetch((url, init) => {
+    assert.match(url, /\/api\/struct\/definitions\/link-property$/)
+    const body = JSON.parse(String(init?.body))
+    if (body.action === 'delete') return jsonResponse(400, { error: serverError })
+    return jsonResponse(200, {
+      ok: true,
+      kind: 'link-property',
+      action: 'create',
+      id: 'linkprop-1',
+      linkProperty,
+      issues,
+    })
+  })
+  const source = attachDefinitionCommands(createBaseSource(), { fetch: fetchImpl })
+
+  const createPayload = {
+    action: 'create',
+    linkProperty: {
+      name: '隔震垫',
+      type: 'linear',
+      directions: { U1: { effectiveStiffness: 1e6 } },
+    },
+  }
+  const saved = await source.saveLinkProperty(createPayload)
+  assert.deepEqual(saved, {
+    ok: true,
+    kind: 'link-property',
+    action: 'create',
+    id: 'linkprop-1',
+    linkProperty,
+    issues,
+  })
+  assert.equal(requestAt(requests, 0).init?.method, 'POST')
+  assert.deepEqual(JSON.parse(String(requestAt(requests, 0).init?.body)), createPayload)
+
+  const blocked = await source.saveLinkProperty({ action: 'delete', id: 'linkprop-1' })
+  assert.deepEqual(blocked, { ok: false, error: serverError })
+  assert.match(requestAt(requests, 1).url, /\/api\/struct\/definitions\/link-property$/)
 })

@@ -247,6 +247,10 @@ export function partShapeParams(part: SectionPart):
           b: part.flangeWidth,
           tw: part.webThickness,
           tf: part.flangeThickness,
+          // v10：上下翼缘分别给出。形状公式的 `bb/tb` 就是下翼缘宽/厚，
+          // 缺省时才回退到上翼缘；这里显式传入真实下翼缘尺寸（不取平均）。
+          bb: part.bottomFlangeWidth,
+          tb: part.bottomFlangeThickness,
         },
       }
     // T / 槽钢 / Z 形与 H 共用"翼缘 + 腹板"参数口径（v7 形状注册表的
@@ -391,8 +395,8 @@ export function partGeometry(part: SectionPart): {
     )
   }
   const computed = spec.compute(mapped.params)
-  // 形状公式的形心偏移（`h` 的 `bb/tb` 不等翼缘）在 v8 的 IShapePart 里不可
-  // 表达（v8 只给等翼缘 H）；仍按公式结果叠加，避免"公式有偏移、派生当 0"。
+  // 形状公式的形心偏移（`h` 的 `bb/tb` 不等翼缘）按真实上下翼缘计算后叠加，
+  // 不能当成 0：v10 的 I part 显式给出下翼缘尺寸。
   const centroid = computed.centroidOffset ?? [0, 0]
   return {
     geometry: {
@@ -662,7 +666,10 @@ function partExtent(part: SectionPart, axis: 'y' | 'z'): number {
     case 'rect-tube':
       return axis === 'y' ? part.outer : (part.height ?? part.outer)
     case 'I':
-      return axis === 'y' ? part.flangeWidth : part.height
+      // 宽度包络取上下翼缘的较大者（温度梯度 / 绘图都按真实包络）。
+      return axis === 'y'
+        ? Math.max(part.flangeWidth, part.bottomFlangeWidth)
+        : part.height
     case 'tee':
     case 'channel':
     case 'zed':

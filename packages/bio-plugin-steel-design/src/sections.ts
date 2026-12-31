@@ -17,8 +17,9 @@
  * `Iw` 绕 w 轴（沿 b 方向）= 强轴；`Iv` 绕 v 轴（沿 h 方向）= 弱轴。
  * 对双轴对称截面 `W1x = Ww = Iw/(h/2)`、`W1y = Wv = Iv/(b/2)`。
  * 本插件只接受**双轴对称**截面（H 等翼缘、箱形、圆管）；单轴对称/斜主轴
- * 截面在 `memberDesign` 之前显式拒绝，因为 8.2.1-4（单轴对称补充验算）与
- * 主轴投影不在首版范围。
+ * 截面（含上下翼缘不等的 I 截面）在 `memberDesign` 之前显式拒绝，因为
+ * 8.2.1-4（单轴对称补充验算）与主轴投影不在首版范围。几何特性仍按真实的
+ * 上下翼缘计算，绝不用上翼缘冒充下翼缘。
  */
 
 import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
@@ -67,6 +68,10 @@ export interface DesignSectionGeometry {
   readonly webRatio?: number
   /** 圆管径厚比 D/t。 */
   readonly diameterRatio?: number
+  /** 塑性截面模量绕强轴（m³）；H 型钢由形状公式按真实上下翼缘给出。 */
+  readonly plasticModulusW?: number
+  /** 塑性截面模量绕弱轴（m³）；H 型钢由形状公式按真实上下翼缘给出。 */
+  readonly plasticModulusV?: number
 }
 
 /** 截面解析失败：可操作原因（缺什么、支持什么）。 */
@@ -146,6 +151,8 @@ function specOfPart(part: SectionPart, sectionName: string): SteelSectionSpec | 
           b: part.flangeWidth,
           tw: part.webThickness,
           tf: part.flangeThickness,
+          bb: part.bottomFlangeWidth,
+          tb: part.bottomFlangeThickness,
         },
       }
     case 'box':
@@ -235,37 +242,43 @@ export function computeDesignSection(spec: SteelSectionSpec): SectionOutcome {
     if (typeof tf === 'string') return { ok: false, reason: tf }
     const bb = params['bb']
     const tb = params['tb']
-    if (bb !== undefined && bb !== b) {
+    if (bb !== undefined && !positive(bb)) {
+      return { ok: false, reason: `H 型钢下翼缘宽 bb 必须是正的有限数（实际 ${String(bb)}）` }
+    }
+    if (tb !== undefined && !positive(tb)) {
+      return { ok: false, reason: `H 型钢下翼缘厚 tb 必须是正的有限数（实际 ${String(tb)}）` }
+    }
+    const bottomWidth = bb ?? b
+    const bottomThickness = tb ?? tf
+    const singleSymmetric = bottomWidth !== b || bottomThickness !== tf
+    if (tw >= b || tw >= bottomWidth) {
       return {
         ok: false,
         reason:
-          'H 型钢上下翼缘不等宽（bb ≠ b）属于单轴对称截面：首版不实现 ' +
-          'GB 50017-2017 式 8.2.1-4 的补充验算，请改用等翼缘 H 型钢。',
+          `H 型钢腹板厚 tw=${tw} m 不小于翼缘宽 b=${b} m / 下翼缘宽 bb=${bottomWidth} m，几何非法`,
       }
     }
-    if (tb !== undefined && tb !== tf) {
+    if (tf + bottomThickness >= h) {
       return {
         ok: false,
         reason:
-          'H 型钢上下翼缘不等厚（tb ≠ tf）属于单轴对称截面：首版不实现 ' +
-          'GB 50017-2017 式 8.2.1-4 的补充验算，请改用等翼缘 H 型钢。',
+          `H 型钢上、下翼缘厚之和 ${tf + bottomThickness} m 不小于截面高 h=${h} m，几何非法`,
       }
-    }
-    if (tw >= b) {
-      return { ok: false, reason: `H 型钢腹板厚 tw=${tw} m 不小于翼缘宽 b=${b} m，几何非法` }
-    }
-    if (tf * 2 >= h) {
-      return { ok: false, reason: `H 型钢上下翼缘厚之和 ${2 * tf} m 不小于截面高 h=${h} m，几何非法` }
     }
     geometry = {
-      sectionForm: 'doubly-symmetric',
-      label: `H ${(h * 1000).toFixed(0)}×${(b * 1000).toFixed(0)}×${(tw * 1000).toFixed(1)}×${(tf * 1000).toFixed(1)}`,
-      thicknessMm: Math.max(tf, tw) * 1000,
+      sectionForm: singleSymmetric ? 'single-symmetric' : 'doubly-symmetric',
+      label: singleSymmetric
+        ? `H ${(h * 1000).toFixed(0)}×上${(b * 1000).toFixed(0)}×${(tw * 1000).toFixed(1)}×${(tf * 1000).toFixed(1)}` +
+          ` / 下${(bottomWidth * 1000).toFixed(0)}×${(bottomThickness * 1000).toFixed(1)}`
+        : `H ${(h * 1000).toFixed(0)}×${(b * 1000).toFixed(0)}×${(tw * 1000).toFixed(1)}×${(tf * 1000).toFixed(1)}`,
+      thicknessMm: Math.max(tf, bottomThickness, tw) * 1000,
       height: h,
       flangeThickness: tf,
-      flangeRatio: (b - tw) / 2 / tf,
-      webRatio: (h - 2 * tf) / tw,
-      paramsForCompute: { h, b, tw, tf },
+      // 单轴对称时上下翼缘宽厚比不同；整根构件会被显式跳过，这里给出两者较大值，
+      // 避免任何下游用上翼缘冒充受压翼缘。
+      flangeRatio: Math.max((b - tw) / 2 / tf, (bottomWidth - tw) / 2 / bottomThickness),
+      webRatio: (h - tf - bottomThickness) / tw,
+      paramsForCompute: { h, b, tw, tf, bb: bottomWidth, tb: bottomThickness },
     }
   } else if (spec.shape === 'box') {
     const b = requireParam(params, 'b', '箱形')
@@ -377,6 +390,14 @@ export function computeDesignSection(spec: SteelSectionSpec): SectionOutcome {
   const Iy = computed.Iv
   const Wx = computed.Ww
   const Wy = computed.Wv
+  const plasticModulusW =
+    spec.shape === 'h' && typeof computed.WplW === 'number' && Number.isFinite(computed.WplW)
+      ? computed.WplW
+      : undefined
+  const plasticModulusV =
+    spec.shape === 'h' && typeof computed.WplV === 'number' && Number.isFinite(computed.WplV)
+      ? computed.WplV
+      : undefined
   if (!positive(A) || !positive(Ix) || !positive(Iy) || !positive(Wx) || !positive(Wy)) {
     return {
       ok: false,
@@ -403,5 +424,7 @@ export function computeDesignSection(spec: SteelSectionSpec): SectionOutcome {
     ...(geometry.flangeRatio === undefined ? {} : { flangeRatio: geometry.flangeRatio }),
     ...(geometry.webRatio === undefined ? {} : { webRatio: geometry.webRatio }),
     ...(geometry.diameterRatio === undefined ? {} : { diameterRatio: geometry.diameterRatio }),
+    ...(plasticModulusW === undefined ? {} : { plasticModulusW }),
+    ...(plasticModulusV === undefined ? {} : { plasticModulusV }),
   }
 }

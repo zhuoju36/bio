@@ -14,7 +14,7 @@
 | [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料（mat）与四族截面（frame / surface / solid / cable），也能建 frame 构件、面构件、体块（solid）与索（cable）构件；体块与索的几何也按 `joints` 表达。 | 22 |
 | [结构材料统计（材料表）：按材料汇总、按构件明细与 CSV 导出](material-takeoff.md) | 材料统计是当前结构项目文档的**只读派生**：按截面 `parts[].materialId` 统计已建模的 frame / surface / solid / cable 材料体积（m³）与质量（t），不写回文档、不要求先求解；未建模的钢筋配料、模板、连接件与造价不纳入，缺截面/材料/重度/非法几何进结构化 skipped。 | 6 |
 | [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，还能查看已登记的自动组合生成器；删除仍被引用的对象会被拒绝。 | 30 |
-| [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 当前 v9 文档里节点是持久实体：支座锚在 **joint id**、结点荷载锚 joint、Link / 刚性连接两端也按 joint id；三类边界条件与节点都有 AI 增改删工具，先查引用再写，一次调用一步 undo。 | 21 |
+| [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 当前 v10 文档里节点是持久实体：支座锚在 **joint id**、结点荷载锚 joint、Link / 刚性连接两端也按 joint id；Link 另有属性库 `linkProperties`（局部轴 / 落地 / 本构），先查引用再写，一次调用一步 undo。 | 25 |
 | [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果；**默认求解由用户点击/命令触发（AI 不调用）**；宿主显式启用 `BIO_ALLOW_AGENT_SOLVE=1` 时，AI 可经工具网关调用 `struct.run` / `struct.run_staged` 做受控自动求解（走正式求解后端，见 §3）。结果按 inputHash 绑定，过期数值一律不得引用。 | 18 |
 | [多高层结构：显式楼层编组、自动划层、楼层表与楼层指标](multistory.md) | 多高层是**可选官方 Addon**（默认 `struct` 不含它）：安装 `@building-in-one/bio-bundle-addon-struct-multistory`（`extends: struct`）后才出现 `storey.*` 指标、`struct.*storey*` 工具、「多高层」Ribbon 与 `/api/struct/multistory/*` 路由；未安装时工具不存在、相关文档仍可按通用编组只读打开。 | 4 |
 | [编组与施工阶段：显式集合与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点 **joint id**）；施工阶段按组展开时只激活构件，含连接/节点成员的组会被拒绝。AI 能增改删编组与编辑阶段。 | 14 |
@@ -34,7 +34,7 @@
 | [建筑体块：楼层表、业态、窗墙比与 arch_mass.* 工具](arch-mass.md) | 体块插件（`bio-plugin-arch-mass`）面向"建筑方案"：把场景里的体块标注成建筑单体（业态/计容/窗墙比/是否逐层切片），维护项目层表与正交轴网，并用 M0 水平剖切内核给出**逐层面积**与**体形系数**。`arch_mass.*` 工具读写这些语义，指标插件的精确面积也来自这里；口径是 **mm、Z 向上**，逐层面积来自**三角网格切片**（不是 AABB 估算），体形系数 = 外表面积 / 体积（1/m，只对闭合体块有效）。 | 10 |
 | [BIM 查看：只读 IFC 查询、楼层隔离、按属性着色与测量（bim.* 工具）](bim-viewer.md) | BIM 查看器（`bim` profile / `bio-plugin-bim`）只做 IFC 的**渲染与查看**：真相是外部 IFC 文件，不是项目文档。`bim.*` 五条工具全部是只读查询/查看状态工具——不写 IFC、不做建模或求解、不派生分析模型；`isolate_storey` 与 `color_by_property` 只改视图配置（随项目文档持久化；当前选择仍是会话状态），不调用保存、不产生 undo。 | 5 |
 
-## 工具 → 主题（350 个）
+## 工具 → 主题（354 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -74,8 +74,8 @@
 | `struct.rename_joint` | reversible | 设置或清除一个**节点的显示名称**（按 joint id）：名称只用于显示与溯源，不参与计算、不影响任何引用，因此**不让结果过期**（这点与 set_joint_supp… | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.join_joints` | reversible | 把 **source 节点合并进 target 节点**（保留 target 的 id 与坐标，source 删除）：所有对 source 的引用（构件端点 / 内部连接点、… | [geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.split_joint` | reversible | 把一个**共享节点拆成两个同坐标、不同身份**的节点（按 joint id）：用于"两个重合端点必须分开建模"（零长度 Link、只在一侧加支座 / 局部系、解除刚性连接带来… | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
-| `struct.add_link` | reversible | 新建一条 **Link（两点线性弹簧）**：给两个 **joint id** 与 6 个**全局坐标**对角刚度 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
-| `struct.update_link` | reversible | **补丁式**修改一条 Link：只给要改的字段（name / joints / stiffness），省略的键保持原值；要清除名称用 clear:["name"] | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.add_link` | reversible | 新建一条 **Link（连接）**：给 **joint id** 与 linkPropertyId（引用 Link 属性库）或 6 个**全局坐标**兼容对角刚度 stiff… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.update_link` | reversible | **补丁式**修改一条 Link：只给要改的字段（name / joints / stiffness / linkPropertyId / beta / linkAxes /… | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.delete_link` | reversible | 按 id 删除一条 Link | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.add_rigid_link` | reversible | 新建一条**刚性连接（两点 MPC）**：masterJoint / slaveJoint 是 **joint id**，slave 自由度 = master 同名自由度 | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.update_rigid_link` | reversible | **补丁式**修改一条刚性连接：只给要改的字段（name / masterJoint / slaveJoint / dofs），省略的键保持原值；要清除名称用 clear:[… | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
@@ -107,6 +107,10 @@
 | `struct.add_response_spectrum` | reversible | 新建一条**命名反应谱**，返回 id | [loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.update_response_spectrum` | reversible | 修改一条命名反应谱（补丁语义：缺键保持原值；给 points 时是**完整替换**） | [loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.delete_response_spectrum` | reversible | 删除一条命名反应谱 | [loads-cases-combinations](loads-cases-combinations.md) |
+| `struct.list_link_properties` | read | 列出文档里的 **Link 属性库**（v10 / ADR-0100）：id / name / type / directions / 质量 / 耦合矩阵等 | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.add_link_property` | reversible | 新建一条 **Link 属性**（v10：Link 的刚度 / 阻尼 / 非线性本构定义） | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.update_link_property` | reversible | **补丁式**修改一条 Link 属性：linkProperty 里只给要改的顶层字段（省略的键保持原值）；directions 若给出会整体替换（请给完整的 6 自由度映射） | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.delete_link_property` | reversible | 删除一条 **Link 属性** | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.list_groups` | read | 列出当前文档的**显式编组**（id / 名称 / membership / 父组 / 三类成员计数与节点成员 joint id）与**施工阶段计划**（每条 staged-… | [groups-stages](groups-stages.md) |
 | `struct.add_group` | reversible | 新建一个**显式编组**（membership: explicit，用户显式选择集） | [groups-stages](groups-stages.md) |
 | `struct.update_group` | reversible | **补丁式**修改一个显式编组：只给要改的键（name / kind / parentId / order / attributes / jointIds） | [groups-stages](groups-stages.md) |

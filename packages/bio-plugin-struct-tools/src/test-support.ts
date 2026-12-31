@@ -156,6 +156,8 @@ export function iFrameSection(
         flangeWidth: dimensions.flangeWidth,
         webThickness: dimensions.webThickness,
         flangeThickness: dimensions.flangeThickness,
+        bottomFlangeWidth: dimensions.flangeWidth,
+        bottomFlangeThickness: dimensions.flangeThickness,
       },
     ],
   }
@@ -260,6 +262,8 @@ function legacyFrameSectionToV8(
         flangeWidth: value('b'),
         webThickness: value('tw'),
         flangeThickness: value('tf'),
+        bottomFlangeWidth: value('b'),
+        bottomFlangeThickness: value('tf'),
       }
       break
     default:

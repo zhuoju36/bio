@@ -12,13 +12,24 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
 import {
   documentV8FromCoordinates,
+  FORMAT_VERSION,
   STRUCT_MATERIAL_KINDS,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
@@ -40,6 +51,7 @@ import {
 } from './struct-wiring-test-helpers.ts'
 import {
   PROJECT_SCAN_MAX_DEPTH,
+  PROJECT_V9_BACKUP_NAME,
   WorkspaceProjectError,
   createProjectWorkspace,
   discoverProjectWorkspaces,
@@ -77,6 +89,45 @@ async function writeProjectMarker(dir: string, name: string): Promise<void> {
   await writeFile(join(dir, 'project.json'), JSON.stringify({ name }), 'utf8')
 }
 
+/**
+ * 把当前 v10 文档降成一份**真实 v9 形状**的夹具（只用于迁移/备份测试）：
+ * 去掉 I part 的上下翼缘区分字段，并把 `formatVersion` 写成 9。
+ *
+ * 不是产品路径的降级实现：产品不写 v9，这里只是构造"磁盘上遗留的旧文件"。
+ */
+function asV9Document(document: unknown): Record<string, unknown> {
+  const strip = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(strip)
+    if (typeof value !== 'object' || value === null) return value
+    const out: Record<string, unknown> = {}
+    for (const [key, inner] of Object.entries(value)) {
+      if (key === 'bottomFlangeWidth' || key === 'bottomFlangeThickness') continue
+      out[key] = strip(inner)
+    }
+    return out
+  }
+  return { ...(strip(document) as Record<string, unknown>), formatVersion: 9 }
+}
+
+/** 新建一个项目，并把它的 `project.json` 改写成 v9 原文（返回原文文本）。 */
+async function writeV9Project(
+  root: string,
+  name: string,
+): Promise<{
+  readonly created: ReturnType<typeof createProjectWorkspace>
+  readonly dir: string
+  readonly projectFile: string
+  readonly text: string
+}> {
+  const created = createProjectWorkspace(root, { parent: '', name })
+  const dir = join(root, name)
+  const projectFile = join(dir, 'project.json')
+  const current = JSON.parse(await readFile(projectFile, 'utf8')) as unknown
+  const text = `${JSON.stringify(asV9Document(current), null, 2)}\n`
+  await writeFile(projectFile, text, 'utf8')
+  return { created, dir, projectFile, text }
+}
+
 /* ─────────────────────────────── 创建 ─────────────────────────────── */
 
 test('创建：默认模板覆盖六类材料与四类截面，模型为空，并带恒活载样式与工况', async () => {
@@ -89,7 +140,7 @@ test('创建：默认模板覆盖六类材料与四类截面，模型为空，�
 
     const raw = await readFile(join(root, '测试项目', 'project.json'), 'utf8')
     const document = normalizeOpenDocument(JSON.parse(raw))
-    assert.equal(document.formatVersion, 9)
+    assert.equal(document.formatVersion, FORMAT_VERSION)
     assert.equal(document.name, '测试项目')
     assert.equal(document.units, 'SI')
     assert.match(document.guid, /^[0-9A-Za-z_$]{22}$/u)
@@ -374,7 +425,7 @@ test('打开：/api/state 的响应给 fs: 工作区完整文档 + origin=worksp
     const roundTripped = JSON.parse(JSON.stringify(response.projectDocument)) as never
     assert.equal(
       (roundTripped as { readonly formatVersion?: unknown }).formatVersion,
-      9,
+      FORMAT_VERSION,
     )
     assert.doesNotThrow(() => StructModelStore.open(roundTripped))
   } finally {
@@ -564,7 +615,7 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
       readonly formatVersion: number
       readonly members: readonly { readonly releases?: unknown }[]
     }
-    assert.equal(raw.formatVersion, 9, '磁盘 project.json 是 v9')
+    assert.equal(raw.formatVersion, FORMAT_VERSION, '磁盘 project.json 是当前 v10')
     assert.deepEqual(raw.members[0]?.releases, { i: ['rv', 'rw'] }, '写出必须保留 releases')
 
     // 读回同一通道（normalizeOpenDocument）→ 严格打开 → 派生：释放不能在中途丢掉。
@@ -578,6 +629,163 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
     await rm(root, { recursive: true, force: true })
   }
 })
+
+/* ───────────────────── v10 版本门与 v9 保存备份（ADR-0099） ───────────────────── */
+
+test('打开：v9 磁盘项目经打开路径迁移为 v10（I part 下翼缘 = 上翼缘）', async () => {
+  const root = await makeRoot()
+  try {
+    const { created, projectFile, text } = await writeV9Project(root, '旧版项目')
+    assert.match(text, /"formatVersion": 9/u)
+
+    // 唯一迁移入口：v9 → v10。
+    const migrated = normalizeOpenDocument(JSON.parse(text))
+    assert.equal(migrated.formatVersion, FORMAT_VERSION)
+    const hSection = migrated.frameSections.find(
+      (section) => section.name === 'H 400×400×12×20',
+    )
+    const hPart = hSection?.parts[0]
+    assert.ok(hPart?.shape === 'I', '默认模板的 H 截面是 I part')
+    assert.equal(hPart.bottomFlangeWidth, hPart.flangeWidth)
+    assert.equal(hPart.bottomFlangeThickness, hPart.flangeThickness)
+
+    // /api/state 与 /api/struct/open 服务端取正文的路径都走同一道门。
+    const snapshot = resolveCurrentDocument(undefined, created.id, {}, undefined, root)
+    assert.equal(snapshot.document.formatVersion, FORMAT_VERSION)
+    const opened = resolveWorkspaceDocumentForOpen(undefined, created.id, undefined, root)
+    assert.equal(opened?.formatVersion, FORMAT_VERSION)
+
+    // 打开不写盘：v9 源文件在保存前保持原样。
+    assert.equal(await readFile(projectFile, 'utf8'), text)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('保存：v9 磁盘项目首次保存生成只读备份（原始字节），磁盘落 v10；再次保存不覆盖备份', async () => {
+  const root = await makeRoot()
+  try {
+    const { created, dir, projectFile, text } = await writeV9Project(root, 'v9 升级')
+    const opened = normalizeOpenDocument(JSON.parse(text))
+    const session = new DocumentSession()
+    const firstDocument = { ...opened, name: '第一次保存' }
+    session.recordOpen(undefined, firstDocument, created.id)
+
+    const first = saveWorkspaceDocument({
+      root,
+      session,
+      workbench: { structAnalysis: { document: () => firstDocument } },
+    })
+    assert.equal(first.ok && first.saved, true)
+
+    const backupFile = join(dir, PROJECT_V9_BACKUP_NAME)
+    assert.deepEqual(
+      await readFile(backupFile),
+      Buffer.from(text, 'utf8'),
+      '备份必须是磁盘上原来的 v9 字节，不是内存迁移结果',
+    )
+    if (process.platform !== 'win32') {
+      const backupStat = await stat(backupFile)
+      assert.equal(backupStat.mode & 0o222, 0, '备份应设为只读')
+    }
+    const onDisk = JSON.parse(await readFile(projectFile, 'utf8')) as {
+      readonly formatVersion: number
+      readonly name: string
+    }
+    assert.equal(onDisk.formatVersion, FORMAT_VERSION)
+    assert.equal(onDisk.name, '第一次保存')
+
+    // 再次保存改内容：备份仍是第一次保存前的那份 v9 原件。
+    const secondDocument = { ...opened, name: '第二次保存' }
+    const second = saveWorkspaceDocument({
+      root,
+      session,
+      workbench: { structAnalysis: { document: () => secondDocument } },
+    })
+    assert.equal(second.ok && second.saved, true)
+    assert.deepEqual(await readFile(backupFile), Buffer.from(text, 'utf8'))
+    assert.equal(
+      (JSON.parse(await readFile(projectFile, 'utf8')) as { readonly name: string }).name,
+      '第二次保存',
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('保存：已存在的 v9 备份不覆盖（保留最早那份原件）', async () => {
+  const root = await makeRoot()
+  try {
+    const { created, dir, projectFile, text } = await writeV9Project(root, '备份保留')
+    const backupFile = join(dir, PROJECT_V9_BACKUP_NAME)
+    const sentinel = '{"earliest":"v9 backup"}\n'
+    await writeFile(backupFile, sentinel, 'utf8')
+
+    const document = normalizeOpenDocument(JSON.parse(text))
+    const session = new DocumentSession()
+    session.recordOpen(undefined, document, created.id)
+    const outcome = saveWorkspaceDocument({
+      root,
+      session,
+      workbench: { structAnalysis: { document: () => document } },
+    })
+    assert.equal(outcome.ok && outcome.saved, true)
+    assert.equal(await readFile(backupFile, 'utf8'), sentinel, '已存在的备份不能被覆盖')
+    const onDisk = JSON.parse(await readFile(projectFile, 'utf8')) as {
+      readonly formatVersion: number
+    }
+    assert.equal(onDisk.formatVersion, FORMAT_VERSION)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('保存：v10 磁盘项目不产生 v9 备份', async () => {
+  const root = await makeRoot()
+  try {
+    const created = createProjectWorkspace(root, { parent: '', name: '已是v10' })
+    const loaded = readProjectWorkspace(root, created.id)
+    assert.equal((loaded.raw as { readonly formatVersion?: unknown }).formatVersion, FORMAT_VERSION)
+    saveProjectWorkspace(root, created.id, normalizeOpenDocument(loaded.raw))
+    const names = await readdir(join(root, '已是v10'))
+    assert.equal(names.includes(PROJECT_V9_BACKUP_NAME), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test(
+  '保存：v9 备份写失败时显式报错，不写 v10 且 project.json 保持原样',
+  { skip: process.platform === 'win32' || process.getuid?.() === 0 },
+  async () => {
+    const root = await makeRoot()
+    const { created, dir, projectFile, text } = await writeV9Project(root, '备份失败')
+    const document = normalizeOpenDocument(JSON.parse(text))
+    const session = new DocumentSession()
+    session.recordOpen(undefined, document, created.id)
+    // 目录只读：备份写不进去，保存必须显式失败而不是"假成功"。
+    await chmod(dir, 0o555)
+    try {
+      const outcome = saveWorkspaceDocument({
+        root,
+        session,
+        workbench: { structAnalysis: { document: () => document } },
+      })
+      assert.equal(outcome.ok, false)
+      if (outcome.ok) return
+      assert.equal(outcome.status, 500)
+      assert.equal(outcome.code, 'workspace-project-save-failed')
+      assert.match(outcome.message, /project\.v9\.bak\.json/u)
+      assert.match(outcome.message, /未写入 v10/u)
+      assert.equal(await readFile(projectFile, 'utf8'), text, '失败时 project.json 必须原样')
+      const names = await readdir(dir)
+      assert.equal(names.includes(PROJECT_V9_BACKUP_NAME), false, '失败不应留下半份备份')
+    } finally {
+      await chmod(dir, 0o755)
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)
 
 test('保存：非磁盘项目（没有活动工作区 / 夹具 id）→ saved:false，不是错误', async () => {
   const root = await makeRoot()

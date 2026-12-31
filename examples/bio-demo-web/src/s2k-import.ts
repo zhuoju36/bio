@@ -101,6 +101,7 @@ import {
   materialOf,
   surfaceSectionOf,
 } from './struct-v8.ts'
+import { buildS2kLinkLibrary } from './s2k-link.ts'
 
 /* ─────────────────────────── 常量与错误 ─────────────────────────── */
 
@@ -555,7 +556,7 @@ export interface S2kImportCounts {
   readonly mergedPoints: number
   readonly frames: number
   readonly areas: number
-  /** 构件总数（框架 + 面）。 */
+  /** 构件总数（框架 + 面 + Link；Link 也计入 `members`，没有单独的 counts.links）。 */
   readonly members: number
   readonly materials: number
   readonly frameSections: number
@@ -691,6 +692,24 @@ function degenerateCorners(corners: readonly Point3[]): boolean {
 /** 取 `Joint1`…`Joint4` 这些按索引的键（S2K 的键名固定，不按行序猜）。 */
 function jointKeyAt(index: number): string {
   return `Joint${index + 1}`
+}
+
+/**
+ * `LINK PROPERTY ASSIGNMENTS` 的 `LinkJoints` 口径。
+ *
+ * 真实 SAP 样例写 `TwoJoint`；1-joint Link 在不同版本里可能写 `OneJoint` 或
+ * `SingleJoint`（两者都按 1-joint 处理）。**未知值返回 `unknown`**，调用方
+ * 必须显式跳过/告警，不能默认当 TwoJoint。
+ */
+type S2kLinkJointKind = 'one' | 'two' | 'unknown'
+
+function s2kLinkJointKindOf(value: string | undefined): S2kLinkJointKind | undefined {
+  if (value === undefined) return undefined
+  const token = value.trim().toLowerCase().replace(/[\s_-]+/gu, '')
+  if (token === '') return undefined
+  if (token === 'onejoint' || token === 'singlejoint') return 'one'
+  if (token === 'twojoint') return 'two'
+  return 'unknown'
 }
 
 /* ───────────────────────── 材料定义（内部） ───────────────────────── */
@@ -1172,13 +1191,59 @@ function shapeParams(
     const tw = numberField(row, 'tw')
     const tf = numberField(row, 'tf')
     if (!positive(h) || !positive(b) || !positive(tw) || !positive(tf)) return undefined
-    if (h - tf - tf <= 0) {
-      // 当前只读上翼缘 t2/tf（SAP 的下翼缘列 t2b/tfb 尚未读取）；I part
-      // 也只表达等翼缘，腹板净高 = h − 2·tf。下翼缘保真见
-      // docs/plans/struct-v10-asymmetric-i-section.md。
+    const topBottomWidthRaw = field(row, 't2b')
+    const bottomThicknessRaw = field(row, 'tfb')
+    const topBottomWidthPresent =
+      topBottomWidthRaw !== undefined && topBottomWidthRaw.trim() !== ''
+    const bottomThicknessPresent =
+      bottomThicknessRaw !== undefined && bottomThicknessRaw.trim() !== ''
+    const bottomWidth = numberField(row, 't2b')
+    const bottomThickness = numberField(row, 'tfb')
+    let lowerWidth: number
+    let lowerThickness: number
+    if (!topBottomWidthPresent && !bottomThicknessPresent) {
+      // 旧文件（或只导出上翼缘的列）没有 t2b/tfb：按等翼缘兼容，显式告知。
+      lowerWidth = b
+      lowerThickness = tf
+      collector.warn(
+        'frame-section-i-bottom-flange-default',
+        `工字形截面「${labelOf(row, 'SectionName') ?? '?'}」缺少下翼缘列 t2b / tfb；已按等翼缘（下翼缘 = 上翼缘）导入。` +
+          '若原截面上下翼缘不等，请从 SAP 重新导出带 t2b / tfb 的完整表。',
+        'sections',
+      )
+    } else if (
+      !topBottomWidthPresent ||
+      !bottomThicknessPresent ||
+      !positive(bottomWidth) ||
+      !positive(bottomThickness)
+    ) {
+      // 只缺一列 / 数值非法：不猜另一个，按畸形行告警并跳过。
+      collector.warn(
+        'frame-section-i-bottom-flange-incomplete',
+        `工字形截面「${labelOf(row, 'SectionName') ?? '?'}」的下翼缘列不完整或非法` +
+          `（t2b=${topBottomWidthRaw ?? '缺失'}，tfb=${bottomThicknessRaw ?? '缺失'}）；` +
+          '无法确定真实下翼缘尺寸，已跳过该截面（不会猜一个下翼缘）。',
+        'sections',
+      )
+      return undefined
+    } else {
+      lowerWidth = bottomWidth
+      lowerThickness = bottomThickness
+    }
+    if (h - tf - lowerThickness <= 0) {
       collector.warn(
         'frame-section-invalid-geometry',
-        `工字形截面「${labelOf(row, 'SectionName') ?? '?'}」的腹板净高 h − 2tf = ${h - 2 * tf}（同单位）≤ 0；翼缘厚超过截面高，已跳过该截面。`,
+        `工字形截面「${labelOf(row, 'SectionName') ?? '?'}」的腹板净高 h − tf − tfb = ` +
+          `${h - tf - lowerThickness}（同单位）≤ 0；上下翼缘厚之和超过截面高，已跳过该截面。`,
+        'sections',
+      )
+      return undefined
+    }
+    if (b < tw || lowerWidth < tw) {
+      collector.warn(
+        'frame-section-invalid-geometry',
+        `工字形截面「${labelOf(row, 'SectionName') ?? '?'}」的翼缘宽小于腹板厚` +
+          `（t2=${b} / t2b=${lowerWidth} / tw=${tw}）；已跳过该截面。`,
         'sections',
       )
       return undefined
@@ -1188,6 +1253,8 @@ function shapeParams(
       b: b * scale.lengthToM,
       tw: tw * scale.lengthToM,
       tf: tf * scale.lengthToM,
+      bb: lowerWidth * scale.lengthToM,
+      tb: lowerThickness * scale.lengthToM,
     }
   }
   return undefined
@@ -1198,6 +1265,19 @@ interface SectionDesignerEquivalentInfo {
   readonly materialId: string
   readonly materialName?: string
   readonly role: SectionRole
+  /**
+   * 单个 I 形状、无旋转 / 偏移、材料可确定时的**真实几何**（v10 不等翼缘 I）。
+   * 有它时 buildSections 优先建真实 I part，而不是等效 General。
+   */
+  readonly iPart?: {
+    readonly height: number
+    readonly flangeWidth: number
+    readonly flangeThickness: number
+    readonly webThickness: number
+    readonly bottomFlangeWidth: number
+    readonly bottomFlangeThickness: number
+    readonly materialId: string
+  }
 }
 
 /**
@@ -1304,17 +1384,17 @@ function buildSectionDesignerEquivalents(
       ) {
         return undefined
       }
-      const flangeWidth = ((topWidth + botWidth) / 2) * toM
-      const flangeThickness = ((topThick + botThick) / 2) * toM
       width = Math.max(topWidth, botWidth) * toM
       height = rawHeight * toM
       const spec = SECTION_DESIGNER_SHAPE_REGISTRY.get('h')
       if (spec === undefined) return undefined
       computed = spec.compute({
         h: rawHeight * toM,
-        b: flangeWidth,
+        b: topWidth * toM,
+        bb: botWidth * toM,
+        tf: topThick * toM,
+        tb: botThick * toM,
         tw: webThick * toM,
-        tf: flangeThickness,
       })
     }
     const rotation = numberField(row, 'Rotation') ?? 0
@@ -1343,6 +1423,8 @@ function buildSectionDesignerEquivalents(
   const skippedSections: string[] = []
   let nonOrthogonalRotations = 0
   let approximatedShapes = 0
+  const iSectionsPreserved: string[] = []
+  const iSectionsNotPreserved: string[] = []
   for (const row of general.rows) {
     const name = labelOf(row, 'SectionName')
     if (name === undefined || equivalents.has(name)) continue
@@ -1388,21 +1470,6 @@ function buildSectionDesignerEquivalents(
         approximatedShapes += 1
         skippedSections.push(`${name}（shape 材料 ${shapeMaterialName ?? '?'} 缺失）`)
         continue
-      }
-      if (shape.kind === 'I') {
-        const topWidth = numberField(shape.row, 'TopWidth')
-        const botWidth = numberField(shape.row, 'BotWidth')
-        const topThick = numberField(shape.row, 'TopThick')
-        const botThick = numberField(shape.row, 'BotThick')
-        if (
-          positive(topWidth) &&
-          positive(botWidth) &&
-          positive(topThick) &&
-          positive(botThick) &&
-          (Math.abs(topWidth - botWidth) > 1e-9 || Math.abs(topThick - botThick) > 1e-9)
-        ) {
-          approximatedShapes += 1
-        }
       }
       const rotation = numberField(shape.row, 'Rotation') ?? 0
       if (Math.abs(Math.sin((2 * rotation * Math.PI) / 180)) > 1e-9) {
@@ -1456,12 +1523,105 @@ function buildSectionDesignerEquivalents(
       Asw: sumAsw,
       ...(height === undefined || !(height > 0) ? {} : { h: height }),
     }
+    // 单 I 形状保真：只有一个 I 形状、没有旋转 / 偏移，且形状材料可确定时，
+    // 直接生成真实不等翼缘 I part（不再用 TopWidth/BotWidth 平均值）。
+    let iPart: SectionDesignerEquivalentInfo['iPart']
+    if (shapes.some((shape) => shape.kind === 'I')) {
+      const single = shapes.length === 1 ? shapes[0] : undefined
+      if (single === undefined) {
+        iSectionsNotPreserved.push(`${name}（由 ${shapes.length} 个形状组成）`)
+      } else if (single.kind !== 'I') {
+        // shapes.some 为真但唯一形状不是 I 不会发生；保持显式，不静默。
+        iSectionsNotPreserved.push(`${name}（唯一形状不是 I）`)
+      } else {
+        const topWidth = numberField(single.row, 'TopWidth')
+        const botWidth = numberField(single.row, 'BotWidth')
+        const topThick = numberField(single.row, 'TopThick')
+        const botThick = numberField(single.row, 'BotThick')
+        const webThick = numberField(single.row, 'WebThick')
+        const rawHeight = numberField(single.row, 'Height')
+        const rotation = numberField(single.row, 'Rotation') ?? 0
+        const xCenter = numberField(single.row, 'XCenter') ?? 0
+        const yCenter = numberField(single.row, 'YCenter') ?? 0
+        const shapeMaterialName = labelOf(single.row, 'ShapeMat')
+        const shapeMaterialId =
+          shapeMaterialName === undefined ? baseId : materialByName.get(shapeMaterialName)
+        const shapeMaterial =
+          shapeMaterialId === undefined ? undefined : materialById.get(shapeMaterialId)
+        let reason: string | undefined
+        if (
+          !positive(topWidth) ||
+          !positive(botWidth) ||
+          !positive(topThick) ||
+          !positive(botThick) ||
+          !positive(webThick) ||
+          !positive(rawHeight)
+        ) {
+          reason = 'I 形状尺寸缺失 / 非法'
+        } else if (
+          topWidth < webThick ||
+          botWidth < webThick ||
+          rawHeight - topThick - botThick <= 0
+        ) {
+          reason = 'I 形状几何约束不成立'
+        } else if (Math.abs(rotation % 360) > 1e-9) {
+          reason = `I 形状有旋转 ${rotation}°`
+        } else if (Math.abs(xCenter) > 1e-9 || Math.abs(yCenter) > 1e-9) {
+          reason = `I 形状有偏移 (${xCenter}, ${yCenter})`
+        } else if (
+          shapeMaterial === undefined ||
+          !positive(shapeMaterial.elastic.E)
+        ) {
+          reason = `I 形状材料 ${shapeMaterialName ?? '?'} 无法解析`
+        }
+        if (reason !== undefined) {
+          iSectionsNotPreserved.push(`${name}（${reason}）`)
+        } else if (
+          topWidth !== undefined &&
+          botWidth !== undefined &&
+          topThick !== undefined &&
+          botThick !== undefined &&
+          webThick !== undefined &&
+          rawHeight !== undefined &&
+          shapeMaterialId !== undefined
+        ) {
+          iPart = {
+            height: rawHeight * scale.lengthToM,
+            flangeWidth: topWidth * scale.lengthToM,
+            flangeThickness: topThick * scale.lengthToM,
+            webThickness: webThick * scale.lengthToM,
+            bottomFlangeWidth: botWidth * scale.lengthToM,
+            bottomFlangeThickness: botThick * scale.lengthToM,
+            materialId: shapeMaterialId,
+          }
+          iSectionsPreserved.push(name)
+        }
+      }
+    }
     equivalents.set(name, {
       properties,
       materialId: baseId,
       ...(baseName === undefined ? {} : { materialName: baseName }),
       role: defaultRoleOfKind(baseMaterial.kind),
+      ...(iPart === undefined ? {} : { iPart }),
     })
+  }
+
+  if (iSectionsPreserved.length > 0) {
+    collector.warn(
+      'frame-section-sd-i-preserved',
+      `${iSectionsPreserved.length} 个 SD Section 由单个 I 形状组成（无旋转 / 偏移），已按真实上下翼缘几何导入为 I 截面` +
+        `（示例：${iSectionsPreserved.slice(0, 5).join('、')}）；TopWidth / BotWidth / TopThick / BotThick 不再取平均。`,
+      'sections',
+    )
+  }
+  if (iSectionsNotPreserved.length > 0) {
+    collector.warn(
+      'frame-section-sd-i-not-preserved',
+      `${iSectionsNotPreserved.length} 个含 I 形状的 SD Section 未能按真实不等翼缘 I 几何导入` +
+        `（示例：${iSectionsNotPreserved.slice(0, 5).join('、')}）；仍按等效 General 截面导入，上下翼缘的真实轮廓不保真，请核对。`,
+      'sections',
+    )
   }
 
   if (unsupportedShapeTables.size > 0) {
@@ -1535,6 +1695,7 @@ function buildSections(
   /** 在 01 表里出现过的截面名（含本期未导入的形状）：占位创建只针对"完全没定义"的名字。 */
   const definedFrameSectionNames = new Set<string>()
   let sdCount = 0
+  let sdIFidelityCount = 0
   let generalSectionCount = 0
   let propertiesMissing = 0
   let autoSelectSections = 0
@@ -1595,6 +1756,45 @@ function buildSections(
       const explicitProperties = propertiesFromRow(row, scale, { shear: true })
       const explicitMaterialId = materialIdForRow(row)
       const equivalent = sectionDesignerEquivalents.get(name)
+      const iPart = equivalent?.iPart
+      if (iPart !== undefined) {
+        // 单 I 形状的 SD Section 优先建真实 I part：即使 01 表也带了显式
+        // A/J/I，几何保真仍以形状表的真实上下翼缘为准。
+        try {
+          const section = frameSectionFromShape({
+            id: `sec-${String(cursor)}`,
+            name,
+            materialId: iPart.materialId,
+            shape: 'h',
+            params: {
+              h: iPart.height,
+              b: iPart.flangeWidth,
+              bb: iPart.bottomFlangeWidth,
+              tw: iPart.webThickness,
+              tf: iPart.flangeThickness,
+              tb: iPart.bottomFlangeThickness,
+            },
+            role: roleOfMaterial(iPart.materialId),
+          })
+          cursor += 1
+          frameSections.push(section)
+          const sectionMaterial = materials.find((material) => material.id === iPart.materialId)
+          frameByName.set(name, {
+            id: section.id,
+            name,
+            ...(sectionMaterial === undefined ? {} : { materialName: sectionMaterial.name }),
+          })
+          sdIFidelityCount += 1
+          continue
+        } catch (error) {
+          collector.warn(
+            'frame-section-sd-i-preserved-failed',
+            `SD Section「${name}」的单 I 形状无法换算成 v10 I part：` +
+              `${error instanceof Error ? error.message : String(error)}；已回退为等效 General 截面。`,
+            'sections',
+          )
+        }
+      }
       const materialId = explicitMaterialId ?? equivalent?.materialId
       const properties = explicitProperties ?? equivalent?.properties
       if (materialId === undefined || properties === undefined) {
@@ -1803,6 +2003,14 @@ function buildSections(
       `${sdCount} 个 SD Section（Section Designer）已按**等效 General 截面**导入：` +
         '刚度按表内显式特性或 Section Designer 形状（各材料按 E/E_base 折算、按形状位置做平行轴合并）计算；' +
         '它不保留多材料组成、不扣除形状重叠，质量与规范承载力验算不可直接沿用。',
+      'sections',
+    )
+  }
+  if (sdIFidelityCount > 0) {
+    collector.warn(
+      'frame-section-sd-i-imported',
+      `${sdIFidelityCount} 个 SD Section（单个 I 形状、无旋转 / 偏移）已按真实上下翼缘几何导入为 I 截面；` +
+        'TopWidth / BotWidth / TopThick / BotThick 直接落成 flangeWidth / bottomFlangeWidth / flangeThickness / bottomFlangeThickness。',
       'sections',
     )
   }
@@ -2159,6 +2367,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     materialBuild.byName,
     materialBuild.definitions,
   )
+  const linkLibrary = buildS2kLinkLibrary(parsed, scale, used, collector)
 
   // ── 节点坐标 → v7 joints（同一坐标按 1 µm 吸附成一个 joint） ──
   const jointTable = useTable(parsed, used, 'JOINT COORDINATES')
@@ -2644,6 +2853,159 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       'area-section-assignment-missing',
       `${areasWithoutSection} 个面没有可解析的截面赋值（AREA SECTION ASSIGNMENTS 表缺失、未匹配，或引用的面截面未建立，且未声明 Section=None）。几何已保留；严格导入要求非导荷面必须引用面截面，请在 SAP 补齐面截面赋值/定义（若只是几何或导荷面请设为 Section=None）后重新导出。`,
       'areas',
+    )
+  }
+
+  // ── Link 构件 ──
+  //
+  // 构件 id 仍按 frame → area → link 的既有 memberCursor 顺序分配（不直接用
+  // SAP Link 编号），并建立 Link 标签 → 构件 id 的映射。Link 属性通过
+  // `LINK PROPERTY ASSIGNMENTS` 的 LinkProp 引用 v10 的 `linkPropertyId`。
+  const linkConnectivity = useTable(parsed, used, 'CONNECTIVITY - LINK')
+  const linkMemberIdByLabel = new Map<string, number>()
+  let linkUnknownJoint = 0
+  let linkJointsUnknown = 0
+  let linkJointsInconsistent = 0
+  let linksWithoutAssignment = 0
+  let linksUnknownProperty = 0
+  let oneJointLinks = 0
+  for (const row of linkConnectivity?.rows ?? []) {
+    const label = labelOf(row, 'Link')
+    if (label === undefined || linkMemberIdByLabel.has(label)) continue
+    const assignment = linkLibrary.assignments.get(label)
+    const jointI = labelOf(row, 'JointI')
+    const jointJ = labelOf(row, 'JointJ')
+    const declaredKind = s2kLinkJointKindOf(assignment?.linkJoints)
+    if (declaredKind === 'unknown') {
+      linkJointsUnknown += 1
+      collector.skip(
+        'link-joints-unknown',
+        'LINK PROPERTY ASSIGNMENTS 的 LinkJoints 不是 OneJoint / SingleJoint / TwoJoint；跳过该 Link（不按 TwoJoint 猜）。',
+        `${label} (LinkJoints=${assignment?.linkJoints ?? ''})`,
+      )
+      continue
+    }
+    // LinkJoints 未写时按有没有 JointJ 判定；写了 TwoJoint 但 JointJ 为空按
+    // 1-joint 处理并显式告警（源表不一致）。
+    let kind: 'one' | 'two'
+    if (declaredKind === undefined) {
+      kind = jointJ === undefined ? 'one' : 'two'
+    } else if (declaredKind === 'two' && jointJ === undefined) {
+      kind = 'one'
+      linkJointsInconsistent += 1
+      collector.skip(
+        'link-joints-inconsistent',
+        'LinkJoints=TwoJoint 但 CONNECTIVITY - LINK 没有 JointJ；按 1-joint 落地 Link 导入（joints:[i] + linkGround）。',
+        label,
+      )
+    } else {
+      kind = declaredKind
+    }
+
+    if (
+      assignment === undefined ||
+      assignment.linkProp === undefined ||
+      assignment.linkProp.trim() === '' ||
+      assignment.linkProp.trim().toLowerCase() === 'none'
+    ) {
+      linksWithoutAssignment += 1
+      collector.skip(
+        'link-property-assignment-missing',
+        'Link 没有可解析的属性赋值（LINK PROPERTY ASSIGNMENTS 缺行或 LinkProp 为空）；跳过该 Link。',
+        label,
+      )
+      continue
+    }
+    const linkPropertyId = linkLibrary.linkPropertyIdByName.get(assignment.linkProp)
+    if (linkPropertyId === undefined) {
+      linksUnknownProperty += 1
+      collector.skip(
+        'link-property-unknown',
+        'Link 引用的属性未导入（LinkType 不支持 / 属性定义缺失 / 参数不完整）；跳过该 Link。',
+        `${label} → ${assignment.linkProp}`,
+      )
+      continue
+    }
+
+    let jointIds: number[]
+    if (kind === 'one') {
+      const singleLabel = jointI ?? jointJ
+      const singleId = singleLabel === undefined ? undefined : jointIdByLabel.get(singleLabel)
+      if (singleId === undefined) {
+        linkUnknownJoint += 1
+        collector.skip(
+          'link-unknown-joint',
+          '落地 Link 引用的节点不在 JOINT COORDINATES 里；跳过该 Link。',
+          label,
+        )
+        continue
+      }
+      jointIds = [singleId]
+      oneJointLinks += 1
+    } else {
+      const jointIdI = jointI === undefined ? undefined : jointIdByLabel.get(jointI)
+      const jointIdJ = jointJ === undefined ? undefined : jointIdByLabel.get(jointJ)
+      if (jointIdI === undefined || jointIdJ === undefined) {
+        linkUnknownJoint += 1
+        collector.skip(
+          'link-unknown-joint',
+          'Link 引用的节点不在 JOINT COORDINATES 里（导出表不完整）；跳过该 Link。',
+          label,
+        )
+        continue
+      }
+      jointIds = [jointIdI, jointIdJ]
+    }
+
+    const beta = linkLibrary.betaByLink.get(label)
+    const id = memberCursor
+    memberCursor += 1
+    const member: DocumentMemberV8 = {
+      id,
+      kind: 'link',
+      // 名称带来源前缀（与 Frame / Area 一致），方便在树/表格里追溯回 s2k。
+      name: `Link ${label}`,
+      joints: jointIds,
+      linkPropertyId,
+      ...(kind === 'one' ? { linkGround: true } : {}),
+      ...(beta === undefined || beta === 0 ? {} : { beta }),
+    }
+    members.push(member)
+    linkMemberIdByLabel.set(label, id)
+  }
+  if (linkUnknownJoint > 0) {
+    collector.warn(
+      'link-unknown-joint',
+      `${linkUnknownJoint} 根 Link 引用的节点不在 JOINT COORDINATES 里；未导入。`,
+      'links',
+    )
+  }
+  if (linkJointsUnknown > 0) {
+    collector.warn(
+      'link-joints-unknown',
+      `${linkJointsUnknown} 根 Link 的 LinkJoints 值不是 OneJoint / SingleJoint / TwoJoint；未导入（不按 TwoJoint 猜）。`,
+      'links',
+    )
+  }
+  if (linkJointsInconsistent > 0) {
+    collector.warn(
+      'link-joints-inconsistent',
+      `${linkJointsInconsistent} 根 Link 声明 TwoJoint 但缺少 JointJ；已按 1-joint 落地 Link 导入，请核对源表。`,
+      'links',
+    )
+  }
+  if (linksWithoutAssignment > 0) {
+    collector.warn(
+      'link-property-assignment-missing',
+      `${linksWithoutAssignment} 根 Link 没有可解析的属性赋值（LINK PROPERTY ASSIGNMENTS 缺行或 LinkProp 为空）；未导入。`,
+      'links',
+    )
+  }
+  if (linksUnknownProperty > 0) {
+    collector.warn(
+      'link-property-unknown',
+      `${linksUnknownProperty} 根 Link 引用的属性未导入（LinkType 不支持 / 属性定义缺失 / 参数不完整）；未导入。`,
+      'links',
     )
   }
 
@@ -3246,7 +3608,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   countTableSkip(parsed, collector, 'LOAD CASE DEFINITIONS', 'load-case-not-imported', '工况', 'LoadCase')
   countTableSkip(parsed, collector, 'COMBINATION DEFINITIONS', 'combination-not-imported', '荷载组合', 'ComboName')
   countTableSkip(parsed, collector, 'CONSTRAINT DEFINITIONS - DIAPHRAGM', 'diaphragm-not-imported', '隔板约束', 'Constraint')
-  countTableSkip(parsed, collector, 'CONNECTIVITY - LINK', 'link-not-imported', '连接单元（Link）', 'Link')
   countTableSkip(parsed, collector, 'CABLE SECTION DEFINITIONS', 'cable-not-imported', '索截面', 'CableSect')
   countTableSkip(parsed, collector, 'TENDON SECTION DEFINITIONS', 'tendon-not-imported', '腱截面', 'TendonSect')
   countTableSkip(parsed, collector, 'GROUPS 3', 'group-mass-not-imported', '编组的质量 / 重量', 'GroupName')
@@ -3272,6 +3633,15 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   expect('FRAME SECTION ASSIGNMENTS', members.some((member) => member.kind === 'frame'))
   expect('AREA SECTION PROPERTIES', members.some((member) => member.kind === 'surface'))
   expect('AREA SECTION ASSIGNMENTS', members.some((member) => member.kind === 'surface'))
+  expect('CONNECTIVITY - LINK', linkLibrary.assignments.size > 0 && linkConnectivity === undefined)
+  expect(
+    'LINK PROPERTY ASSIGNMENTS',
+    linkConnectivity !== undefined && linkConnectivity.rows.length > 0,
+  )
+  expect(
+    'LINK PROPERTY DEFINITIONS 01',
+    linkConnectivity !== undefined && linkConnectivity.rows.length > 0,
+  )
   expect('LOAD PATTERN DEFINITIONS', true)
   for (const name of missing) {
     collector.warn(
@@ -3347,6 +3717,9 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     patterns: triangulation.patterns,
     loadCases: [],
     loadCombinations: [],
+    ...(linkLibrary.linkProperties.length === 0
+      ? {}
+      : { linkProperties: linkLibrary.linkProperties }),
     analysisConfig: {
       discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
@@ -3354,11 +3727,11 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   }
 
   const frames = framesCount(triangulation.members)
-  const importedAreas = triangulation.members.length - frames
+  const importedAreas = triangulation.members.filter((member) => member.kind === 'surface').length
   if (membersWithGroups.length === 0) {
     throw new S2kPlanError(
       's2k-nothing-to-import',
-      '文件里没有任何可导入的构件：需要 JOINT COORDINATES 与 CONNECTIVITY - FRAME / AREA，' +
+      '文件里没有任何可导入的构件：需要 JOINT COORDINATES 与 CONNECTIVITY - FRAME / AREA / LINK，' +
         '且节点坐标、截面等能被解析。请检查导出时是否勾选了这些表。',
       'file',
     )
@@ -3370,8 +3743,14 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     '文档一律 SI（米 / N / Pa）；数值已按 CurrUnits 换算。',
     '这是一次整份替换：候选文档使用新 guid，导入不会与当前模型合并；Ctrl+Z 一步回到导入前的文档。',
     '节点坐标按 1 µm 吸附成 v7 joints：同一坐标的多条源 joint 合并为一个（counts.mergedPoints 显式计数），构件 / 支座 / 荷载都接到合并后的 joint。',
-    '工况 / 组合 / 隔板 / 连接单元 / 索 / 腱 / 设计属性不在本期范围（见 skipped 明细）。',
+    'Link 构件按 CONNECTIVITY - LINK + LINK PROPERTY ASSIGNMENTS 导入，属性写入 v10 的 linkProperties / linkPropertyId；1-joint（OneJoint / SingleJoint）Link 写 joints:[i] + linkGround:true。',
+    '工况 / 组合 / 隔板 / 索 / 腱 / 设计属性不在本期范围（见 skipped 明细）。',
   ]
+  if (oneJointLinks > 0) {
+    notes.push(
+      `${oneJointLinks} 根 1-joint（落地）Link 已按 joints:[i] + linkGround:true 导入；其局部轴缺省为全局轴（或在 LINK LOCAL AXES ASSIGNMENTS 1 给出 Angle 时按 beta 旋转）。`,
+    )
+  }
   if (groups.length > 0) {
     notes.push(
       '编组按 GROUPS 2 的 Frame / Area / Joint 成员建立（explicit，kind=s2k）；' +
@@ -3433,6 +3812,8 @@ const RECOGNIZED_TABLE_PREFIXES: readonly string[] = [
   'SOLID PROPERTY DEFINITIONS',
   'LINK PROPERTY DEFINITIONS',
   'LINK PROPERTY ASSIGNMENTS',
+  'LINK FREQUENCY DEPENDENT PROPERTIES',
+  'LINK LOCAL AXES ASSIGNMENTS',
   'SECTION DESIGNER PROPERTIES',
   'CABLE SECTION DEFINITIONS',
   'TENDON SECTION DEFINITIONS',

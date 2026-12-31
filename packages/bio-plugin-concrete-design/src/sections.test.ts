@@ -60,7 +60,7 @@ test('resolveRectSection：组合截面显式拒绝', () => {
     composite: { type: 'SRC' },
     parts: [
       { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.4, height: 0.4 },
-      { id: 'part-2', role: 'steel', materialId: 'mat-2', shape: 'I', height: 0.2, flangeWidth: 0.2, webThickness: 0.008, flangeThickness: 0.012 },
+      { id: 'part-2', role: 'steel', materialId: 'mat-2', shape: 'I', height: 0.2, flangeWidth: 0.2, webThickness: 0.008, flangeThickness: 0.012, bottomFlangeWidth: 0.2, bottomFlangeThickness: 0.012 },
     ],
   }
   const outcome = resolveRectSection(composite, undefined)

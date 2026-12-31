@@ -84,7 +84,9 @@ export type MemberRoleChoice = MemberRole | 'auto'
  * 设计截面（覆盖项里的「设计截面」）。
  *
  * `params` 单位**米**，键名与 `bio-struct-analysis` 的形状注册表一致：
- *  - `h`：`{ h, b, tw, tf }`（上下翼缘等宽等高；不等翼缘首版拒绝）；
+ *  - `h`：`{ h, b, tw, tf }`，可选 `bb`（下翼缘宽，缺省 = `b`）、`tb`
+ *    （下翼缘厚，缺省 = `tf`）；不等翼缘 H 的几何特性按真实上下翼缘计算，
+ *    但整体稳定 / 截面分类 / 抗震构造仍属单轴对称，设计流程会显式跳过；
  *  - `box`：`{ b, h, t }`（方管 = `b === h`）；
  *  - `ring`：`{ d, t }`（圆管）；
  *  - `tee`：`{ h, bf, tw, tf }`（T 形，`bf` 是翼缘宽）；

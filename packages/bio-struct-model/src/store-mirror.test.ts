@@ -83,6 +83,8 @@ const H_EQUAL: FrameSection = {
       flangeWidth: 0.2,
       webThickness: 0.008,
       flangeThickness: 0.013,
+      bottomFlangeWidth: 0.2,
+      bottomFlangeThickness: 0.013,
     },
   ],
 }

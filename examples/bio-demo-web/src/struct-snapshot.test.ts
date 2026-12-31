@@ -15,6 +15,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+
 import type {
   BucklingOutcome,
   CaseOutcome,
@@ -190,8 +192,8 @@ test('快照：文档/结果/规格/判据都在，形状与客户端期望一�
   )
 
   assert.equal(snapshot.document?.name, '门式刚架')
-  // 显示路径直接读 v8：快照的文档是 joints 一等实体、材料/截面对象化。
-  assert.equal(snapshot.document?.formatVersion, 9)
+  // 显示路径直接读当前文档：joints 一等实体、材料/截面对象化。
+  assert.equal(snapshot.document?.formatVersion, FORMAT_VERSION)
   assert.ok((snapshot.document?.joints.length ?? 0) > 0)
   assert.ok(snapshot.document?.members.every((member) => Array.isArray(member.joints)))
   assert.equal(snapshot.documentError, null)

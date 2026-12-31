@@ -252,7 +252,9 @@ test('Link：非法坐标（个数不对 / 非三维 / NaN / Infinity）逐条�
   const onePoint = errorMessage(() =>
     addLinkFromPositions(store, newLink({ positions: [[6, 0, 4]] as unknown as readonly [never, never] })),
   )
-  assert.match(onePoint, /需要 2 个 joint/)
+  // v10：1 个 joint 的 Link 只在 linkGround=true（j 端接地）时合法；这里没给
+  // linkGround，按"1-joint 必须显式落地"拒绝。
+  assert.match(onePoint, /1 个 joint.*linkGround 不是 true/)
 
   const flat = errorMessage(() =>
     addLinkFromPositions(store, newLink({ positions: [[6, 0], [6, 0, 3.999]] as unknown as never })),

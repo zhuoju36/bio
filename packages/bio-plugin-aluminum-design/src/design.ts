@@ -424,8 +424,9 @@ function prepareMember(
     return {
       ok: false,
       reason:
-        `构件 ${member.id}：设计截面「${sectionResult.section.label}」不是双轴对称截面；` +
-        'GB 50429-2007 首版只实现双轴对称 H/箱形/圆管，已显式跳过。',
+        `构件 ${member.id}：设计截面「${sectionResult.section.label}」不是双轴对称截面` +
+        (sectionResult.section.sectionForm === 'single-symmetric' ? '（单轴对称，含上下翼缘不等的 H 截面）' : '') +
+        '；GB 50429-2007 首版只实现双轴对称 H/箱形/圆管，已显式跳过，不会用上翼缘冒充全截面。',
     }
   }
   const material = findMaterial(index, member)

@@ -65,6 +65,8 @@ const HW300: SectionLibraryEntry = {
       flangeWidth: 0.3,
       webThickness: 0.01,
       flangeThickness: 0.015,
+      bottomFlangeWidth: 0.3,
+      bottomFlangeThickness: 0.015,
     },
   ],
 }
@@ -432,6 +434,68 @@ test('sectionLibraryEntryProblems：合法条目空清单；参数缺失逐项�
       `问题清单必须点名 ${fragment}：${problems.join(' | ')}`,
     )
   }
+})
+
+test('sectionLibraryEntryProblems：I 截面六尺寸必填且满足腹板净高 / 翼缘宽约束', () => {
+  const part = HW300.parts[0] as unknown as Record<string, unknown>
+  const withPart = (overrides: Record<string, unknown>): SectionLibraryEntry =>
+    ({
+      ...HW300,
+      parts: [{ ...part, ...overrides }],
+    }) as unknown as SectionLibraryEntry
+
+  // 六尺寸齐全、上下翼缘不同的合法 I：通过。
+  assert.deepEqual(
+    sectionLibraryEntryProblems(
+      withPart({ bottomFlangeWidth: 0.15, bottomFlangeThickness: 0.02 }),
+    ),
+    [],
+  )
+
+  // 缺下翼缘宽 / 厚（v9 风格）必须点名。
+  const { bottomFlangeWidth: _missingWidth, ...withoutWidth } = part
+  void _missingWidth
+  const missingWidth = sectionLibraryEntryProblems({
+    ...HW300,
+    parts: [withoutWidth],
+  } as unknown as SectionLibraryEntry)
+  assert.ok(
+    missingWidth.some((problem) => problem.includes('bottomFlangeWidth')),
+    `必须点名 bottomFlangeWidth：${missingWidth.join(' | ')}`,
+  )
+  const { bottomFlangeThickness: _missingThickness, ...withoutThickness } = part
+  void _missingThickness
+  const missingThickness = sectionLibraryEntryProblems({
+    ...HW300,
+    parts: [withoutThickness],
+  } as unknown as SectionLibraryEntry)
+  assert.ok(
+    missingThickness.some((problem) => problem.includes('bottomFlangeThickness')),
+    `必须点名 bottomFlangeThickness：${missingThickness.join(' | ')}`,
+  )
+
+  // 上 / 下翼缘宽 < 腹板厚。
+  const shortTop = sectionLibraryEntryProblems(withPart({ flangeWidth: 0.005 }))
+  assert.ok(
+    shortTop.some((problem) => problem.includes('flangeWidth') && problem.includes('webThickness')),
+    `上翼缘伸不出腹板必须报：${shortTop.join(' | ')}`,
+  )
+  const shortBottom = sectionLibraryEntryProblems(withPart({ bottomFlangeWidth: 0.005 }))
+  assert.ok(
+    shortBottom.some(
+      (problem) => problem.includes('bottomFlangeWidth') && problem.includes('webThickness'),
+    ),
+    `下翼缘伸不出腹板必须报：${shortBottom.join(' | ')}`,
+  )
+
+  // 腹板净高 h − tf − tfb ≤ 0。
+  const overlap = sectionLibraryEntryProblems(
+    withPart({ height: 0.03, flangeThickness: 0.015, bottomFlangeThickness: 0.015 }),
+  )
+  assert.ok(
+    overlap.some((problem) => problem.includes('h − tf − tfb')),
+    `腹板净高 ≤ 0 必须报：${overlap.join(' | ')}`,
+  )
 })
 
 test('sameSectionDefinition：只比构成（kind / parts / composite），name 与 origin 不影响', () => {

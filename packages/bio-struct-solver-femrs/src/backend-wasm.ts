@@ -148,6 +148,31 @@ export class WasmFemrsBackend implements FemrsBackend {
             call.rayleighStiffness,
           ),
         }
+      case 'nonlinear-transient': {
+        // 非线性时程是 fem-rs 0.4.0 的新入口；旧产物缺方法时显式失败，
+        // 绝不退回线性 solveTransient（那会丢掉塑性 / 大位移 / 非线性 Link 本构）。
+        const solveNonlinearTransient = model.solveNonlinearTransient
+        if (typeof solveNonlinearTransient !== 'function') {
+          throw new FemrsBackendError(
+            'unsupported_feature',
+            'femrs WASM 产物没有 solveNonlinearTransient 入口：非线性时程需要 fem-rs 0.4.0+ ' +
+              '（HHT-α + Newton）。请升级并重建 WASM 产物；不会退回线性 solveTransient。',
+          )
+        }
+        return {
+          analysis: call.analysis,
+          result: solveNonlinearTransient.call(
+            model,
+            call.dt,
+            call.steps,
+            call.rayleighMass,
+            call.rayleighStiffness,
+            call.alpha,
+            call.maxIter,
+            call.tolerance,
+          ),
+        }
+      }
     }
   }
 

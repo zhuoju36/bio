@@ -44,6 +44,8 @@ export * from './element-span-loads.ts'
 export * from './stress.ts'
 export * from './solvers.ts'
 export * from './document.ts'
+// v9 → v10 文档迁移（ADR-0099 / ADR-0100）：所有打开入口的唯一迁移实现。
+export { upgradeV9ToV10, migrateDocumentToCurrent } from './upgrade-v10.ts'
 // SAP 式导荷网格导梁（U2F）纯文档转换规划（ADR-0098 §四.1）。
 export * from './u2f-convert.ts'
 export * from './combination-response-spectrum-rule.ts'

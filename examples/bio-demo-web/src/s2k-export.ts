@@ -47,10 +47,10 @@
  * | `box` | `Box/Tube` | t3=h, t2=b, tw=t, tf=t |
  * | `rect` | `Rectangular` | t3=h, t2=b |
  * | `circle` | `Circle` | t3=d |
- * | 等翼缘 `h` | `I/Wide Flange` | t3=h, t2=b, tw, tf, t2b=b, tfb=tf |
+ * | I（含不等翼缘） | `I/Wide Flange` | t3=h, t2=上翼缘宽, tf=上翼缘厚, tw, t2b=下翼缘宽, tfb=下翼缘厚 |
  *
  * 其余（`channel` / `tee` / `angle` / `zed` / `polygon` / `composite`、
- * 不等翼缘 `h`、原生几何不成立的回退）全部写 `SD Section` + 完整截面特性
+ * 原生几何不成立的回退）全部写 `SD Section` + 完整截面特性
  * （`Area/TorsConst/I33/I22/...`）。SD 行的 **`Area/TorsConst/I33/I22` 四项
  * 必须齐全且为正**，否则导入器的 `propertiesFromRow` 会跳过整个截面——那会
  * 让 round-trip 丢截面，所以算不出特性时**跳过该截面并警告**，不写半截行。
@@ -70,11 +70,21 @@
  *
  * ## 排除项（逐类 warning + 计数）
  *
- * 体块、Link、刚性连接、变截面（taper）、工况 / 组合不在本期导出；
+ * 体块、刚性连接、变截面（taper）、工况 / 组合不在本期导出；
  * 集中塑性铰 / 刚臂偏移 / 支座弹簧 / 沉降 / 局部轴也被跳过并说明。
  * **不写"看起来对、实际上丢刚度"的近似**：变截面整根跳过，而不是当常截面写。
  * 只导荷面按 SAP 的 `Section=None` 导出；其到框架的面荷载写
  * `AREA LOADS - UNIFORM TO FRAME`，到角点的面荷载仍不支持。
+ *
+ * ## Link（v10）
+ *
+ * `linkProperties` 写 `LINK PROPERTY DEFINITIONS 01 - GENERAL` 与对应分表
+ * （02 LINEAR / 03 MULTILINEAR / 04 DAMPER / …）；Link 构件写
+ * `CONNECTIVITY - LINK` + `LINK PROPERTY ASSIGNMENTS`。1-joint 落地 Link 写
+ * `LinkJoints=SingleJoint`（真实 SAP 导出的口径；导入端兼容 OneJoint /
+ * SingleJoint），2-joint 写 `TwoJoint`。只有 `stiffness`、没有
+ * `linkPropertyId` 的旧 Link 会合成一条 linear 属性导出。`coupled-linear`
+ * 的 6×6 矩阵写 `02 - LINEAR` 的 `U1U2` / `U1R1` 等耦合对行（与 SAP 导出同口径）。
  *
  * ## 行尾与时间戳
  *
@@ -94,6 +104,9 @@ import type {
   FrameSection,
   GroupV7,
   Joint,
+  LinkDirectionalProps,
+  LinkDof,
+  LinkPropertyDef,
   LoadPatternV7,
   LoadV7,
   StructMaterial,
@@ -164,7 +177,11 @@ export interface S2kExportStats {
   readonly joints: number
   readonly frames: number
   readonly areas: number
-  /** 构件总数（框架 + 面）。 */
+  /** 写出的 Link 行数（`CONNECTIVITY - LINK`，不含在 `members` 里）。 */
+  readonly links: number
+  /** 写出的 Link 属性定义数（`LINK PROPERTY DEFINITIONS 01 - GENERAL`）。 */
+  readonly linkProperties: number
+  /** 构件总数（框架 + 面；Link 单独计在 `links`）。 */
   readonly members: number
   readonly materials: number
   readonly frameSections: number
@@ -495,14 +512,26 @@ function nativeSectionFields(
       ],
     }
   }
-  // I：v8 的 I 是等翼缘；腹板净高必须 > 0。
+  // I：v10 的 I 有独立上下翼缘；写出真实 t2/tf 与 t2b/tfb。
   if (part.shape !== 'I') return undefined
   const h = dim(part.height)
   const b = dim(part.flangeWidth)
   const tw = dim(part.webThickness)
   const tf = dim(part.flangeThickness)
-  if (h === undefined || b === undefined || tw === undefined || tf === undefined) return undefined
-  if (h - tf - tf <= 0) return undefined
+  // 兼容旧内存对象：缺失下翼缘时按等翼缘（只可能是 v10 之前的构造器产出）。
+  const b2 = dim(part.bottomFlangeWidth ?? part.flangeWidth)
+  const tf2 = dim(part.bottomFlangeThickness ?? part.flangeThickness)
+  if (
+    h === undefined ||
+    b === undefined ||
+    tw === undefined ||
+    tf === undefined ||
+    b2 === undefined ||
+    tf2 === undefined
+  ) {
+    return undefined
+  }
+  if (b < tw || b2 < tw || h - tf - tf2 <= 0) return undefined
   return {
     sapShape,
     fields: [
@@ -510,11 +539,8 @@ function nativeSectionFields(
       ['t2', scaledText(b, scale.lengthToM)],
       ['tw', scaledText(tw, scale.lengthToM)],
       ['tf', scaledText(tf, scale.lengthToM)],
-      // SAP 的 t2b/tfb 是下翼缘尺寸。当前 I part 只表达等翼缘，所以
-      // 下翼缘必须显式写成与上翼缘相同；不写会让导出的 I 行缺列，
-      // 也让"导出→SAP"看似成功、实际没带下翼缘数据。
-      ['t2b', scaledText(b, scale.lengthToM)],
-      ['tfb', scaledText(tf, scale.lengthToM)],
+      ['t2b', scaledText(b2, scale.lengthToM)],
+      ['tfb', scaledText(tf2, scale.lengthToM)],
     ],
   }
 }
@@ -597,6 +623,131 @@ interface ExportSurfaceLoadOnly extends ExportSurfaceBase {
 }
 
 type ExportSurface = ExportSurfaceShell | ExportSurfaceLoadOnly
+
+/** Link 属性定义写进哪张 SAP 分表。 */
+type LinkPropertyTableKind =
+  | 'linear'
+  | 'multilinear'
+  | 'damper'
+  | 'gap'
+  | 'hook'
+  | 'rubber'
+  | 'sliding'
+  | 'tc-friction'
+  | 'plastic-wen'
+  | 'plastic-kinematic'
+
+interface ExportLinkProperty {
+  readonly def: LinkPropertyDef
+  readonly label: string
+  readonly sapType: string
+  readonly tableKind: LinkPropertyTableKind
+}
+
+interface ExportLink {
+  readonly member: DocumentMemberV8
+  readonly id: number
+  /** `CONNECTIVITY - LINK` 的 JointI / JointJ（1-joint 时只有 JointI）。 */
+  readonly joints: readonly string[]
+  readonly ground: boolean
+  readonly property: ExportLinkProperty
+  readonly beta?: number
+}
+
+const LINK_DOF_KEYS: readonly LinkDof[] = ['U1', 'U2', 'U3', 'R1', 'R2', 'R3']
+
+function linkHasCurve(def: LinkPropertyDef): boolean {
+  const directions = def.directions
+  if (directions === null || typeof directions !== 'object') return false
+  for (const dof of LINK_DOF_KEYS) {
+    const direction = directions[dof]
+    if (direction === undefined) continue
+    if (Array.isArray(direction.curve) && direction.curve.length > 0) return true
+  }
+  return false
+}
+
+function linkPropertyTableKindOf(def: LinkPropertyDef): LinkPropertyTableKind | undefined {
+  switch (def.type) {
+    case 'linear':
+    case 'coupled-linear':
+      return 'linear'
+    case 'multi-linear-elastic':
+      return 'multilinear'
+    case 'multi-linear-plastic':
+      // 曲线型多线性塑性写 03 - MULTILINEAR（LinkType=MultiLinear Plastic）；
+      // 无曲线的运动强化写 10 - PLASTIC (KINEMATIC)。
+      return linkHasCurve(def) ? 'multilinear' : 'plastic-kinematic'
+    case 'damper':
+      return 'damper'
+    case 'gap':
+      return 'gap'
+    case 'hook':
+      return 'hook'
+    case 'rubber-isolator':
+    case 'high-damping-rubber-isolator':
+      return 'rubber'
+    case 'friction-isolator':
+      return 'sliding'
+    case 'tc-friction-isolator':
+      return 'tc-friction'
+    case 'plastic-wen':
+      return 'plastic-wen'
+    default:
+      return undefined
+  }
+}
+
+function sapLinkTypeOf(def: LinkPropertyDef): string | undefined {
+  switch (def.type) {
+    case 'linear':
+    case 'coupled-linear':
+      return 'Linear'
+    case 'multi-linear-elastic':
+      return 'MultiLinear Elastic'
+    case 'multi-linear-plastic':
+      return linkHasCurve(def) ? 'MultiLinear Plastic' : 'Plastic (Kinematic)'
+    case 'damper':
+      return 'Damper - Exponential'
+    case 'gap':
+      return 'Gap'
+    case 'hook':
+      return 'Hook'
+    case 'rubber-isolator':
+      return 'Rubber Isolator'
+    case 'high-damping-rubber-isolator':
+      return 'High-Damping Rubber Isolator'
+    case 'friction-isolator':
+      return 'Friction Isolator'
+    case 'tc-friction-isolator':
+      return 'T/C Friction Isolator'
+    case 'plastic-wen':
+      return 'Plastic (Wen)'
+    default:
+      return undefined
+  }
+}
+
+function linkDirectionsOf(def: LinkPropertyDef): readonly (readonly [LinkDof, LinkDirectionalProps])[] {
+  const directions = def.directions
+  if (directions === null || typeof directions !== 'object') return []
+  const entries: (readonly [LinkDof, LinkDirectionalProps])[] = []
+  for (const dof of LINK_DOF_KEYS) {
+    const direction = directions[dof]
+    if (direction !== undefined && direction !== null && typeof direction === 'object') {
+      entries.push([dof, direction])
+    }
+  }
+  return entries
+}
+
+function isSixNonnegative(value: unknown): value is readonly number[] {
+  return (
+    Array.isArray(value) &&
+    value.length === 6 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component) && component >= 0)
+  )
+}
 
 /**
  * 文档 → `.s2k` 文本 + 统计（**只接受 v8**：joints 一等实体）。
@@ -801,6 +952,44 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
     )
   }
 
+  /* ── Link 属性定义 ── */
+  const linkPropertiesInput: readonly LinkPropertyDef[] = Array.isArray(document.linkProperties)
+    ? document.linkProperties
+    : []
+  const exportLinkProperties: ExportLinkProperty[] = []
+  const linkPropertyById = new Map<string, ExportLinkProperty>()
+  const usedLinkPropertyLabels = new Set<string>()
+  for (const definition of linkPropertiesInput) {
+    if (definition === null || typeof definition !== 'object') continue
+    const id: unknown = definition.id
+    if (typeof id !== 'string' || id === '') continue
+    if (linkPropertyById.has(id)) continue
+    const tableKind = linkPropertyTableKindOf(definition)
+    const sapType = sapLinkTypeOf(definition)
+    if (tableKind === undefined || sapType === undefined) {
+      collector.skip(
+        'link-property-not-exported',
+        `Link 属性类型 ${String(definition.type)} 没有 SAP 分表列语义（或运行时未知）；整条属性不导出，引用它的 Link 一并跳过。`,
+        typeof definition.name === 'string' ? definition.name : id,
+      )
+      continue
+    }
+    const label = uniqueLabel(
+      nameText(typeof definition.name === 'string' ? definition.name : '', `LP-${id}`),
+      id,
+      usedLinkPropertyLabels,
+      (duplicate) =>
+        collector.warn(
+          'link-property-name-duplicate',
+          `Link 属性名「${duplicate}」重复；已给后出现的那条加「#id」后缀，避免 SAP 里两条属性互相覆盖。`,
+          duplicate,
+        ),
+    )
+    const exportable: ExportLinkProperty = { def: definition, label, sapType, tableKind }
+    exportLinkProperties.push(exportable)
+    linkPropertyById.set(id, exportable)
+  }
+
   /* ── JOINT 表：v7 joints 直出，不按构件端点重编号 ── */
   const jointLabels = new Map<number, string>()
   const jointPointById = new Map<number, Point3>()
@@ -860,15 +1049,132 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
 
   const exportedFrames: ExportFrame[] = []
   const exportedSurfaces: ExportSurface[] = []
+  const exportedLinks: ExportLink[] = []
 
   for (const member of members) {
     if (!isRecordMember(member)) continue
     if (member.kind === 'link') {
-      collector.skip(
-        'link-not-exported',
-        '连接单元（v7 的 link 构件）不在 s2k 导出范围：SAP 的 LINK 表与两端刚度语义需要单独映射，本期整条跳过。',
-        memberLabel(member),
-      )
+      let property =
+        member.linkPropertyId === undefined ? undefined : linkPropertyById.get(member.linkPropertyId)
+      if (member.linkPropertyId !== undefined && property === undefined) {
+        collector.skip(
+          'link-property-not-exported',
+          'Link 引用的 linkPropertyId 不在可导出的 linkProperties 里（类型无 SAP 分表语义 / 属性被跳过）；该 Link 跳过。',
+          `${memberLabel(member)} → ${member.linkPropertyId}`,
+        )
+        continue
+      }
+      if (property === undefined) {
+        // v10 兼容简写：只有 stiffness、没有 linkPropertyId 的手写 / 旧输入。
+        // 合成一条 linear 属性导出，保证重导入后仍有确定的本构。
+        if (
+          !isSixNonnegative(member.stiffness) ||
+          !member.stiffness.some((component) => component > 0)
+        ) {
+          collector.skip(
+            'link-property-missing',
+            'Link 既没有可导出的 linkPropertyId，也没有合法的 6 分量非负刚度 stiffness（全 0 等于不连接）；无法写出 Link 属性，跳过该 Link。',
+            memberLabel(member),
+          )
+          continue
+        }
+        const stiffness = member.stiffness
+        let syntheticId = `linkprop-member-${member.id}`
+        let suffix = 2
+        while (linkPropertyById.has(syntheticId)) {
+          syntheticId = `linkprop-member-${member.id}-${suffix}`
+          suffix += 1
+        }
+        const directions: Partial<Record<LinkDof, LinkDirectionalProps>> = {}
+        for (let index = 0; index < LINK_DOF_KEYS.length; index += 1) {
+          const dof = LINK_DOF_KEYS[index]
+          const value = stiffness[index]
+          if (dof === undefined || value === undefined) continue
+          directions[dof] = { effectiveStiffness: value }
+        }
+        const definition: LinkPropertyDef = {
+          id: syntheticId,
+          name: `Link ${member.id}`,
+          type: 'linear',
+          directions,
+        }
+        const label = uniqueLabel(
+          `Link ${member.id}`,
+          syntheticId,
+          usedLinkPropertyLabels,
+          (duplicate) =>
+            collector.warn(
+              'link-property-name-duplicate',
+              `Link 属性名「${duplicate}」重复；已给后出现的那条加「#id」后缀，避免 SAP 里两条属性互相覆盖。`,
+              duplicate,
+            ),
+        )
+        property = { def: definition, label, sapType: 'Linear', tableKind: 'linear' }
+        exportLinkProperties.push(property)
+        linkPropertyById.set(syntheticId, property)
+      }
+
+      const refs = member.joints
+      if (!Array.isArray(refs)) {
+        collector.skip(
+          'member-geometry-invalid',
+          'Link 的 joints 引用不是数组，无法写进 CONNECTIVITY - LINK；跳过。',
+          memberLabel(member),
+        )
+        continue
+      }
+      const ground = member.linkGround === true
+      if (ground) {
+        if (refs.length !== 1) {
+          collector.skip(
+            'member-geometry-invalid',
+            '1-joint（落地）Link 的 joints 必须恰好 1 个；linkGround=true 与 joints 个数不一致，跳过。',
+            memberLabel(member),
+          )
+          continue
+        }
+      } else if (refs.length !== 2) {
+        collector.skip(
+          'member-geometry-invalid',
+          'Link 的 joints 必须是 1 个（linkGround=true）或 2 个，无法写进 CONNECTIVITY - LINK；跳过。',
+          memberLabel(member),
+        )
+        continue
+      }
+      const linkJointLabels: string[] = []
+      let missingJoint = false
+      for (const jointId of refs) {
+        const label = jointLabels.get(jointId)
+        if (label === undefined) {
+          missingJoint = true
+          break
+        }
+        linkJointLabels.push(label)
+      }
+      if (missingJoint) {
+        collector.skip(
+          'link-unknown-joint',
+          'Link 引用的 joint 不存在 / 坐标非法（见 JOINT 警告），无法写进 CONNECTIVITY - LINK；跳过该 Link。',
+          memberLabel(member),
+        )
+        continue
+      }
+      if (member.linkAxes !== undefined) {
+        collector.warn(
+          'link-axes-not-exported',
+          'Link 的显式局部轴 linkAxes（局部 x / y 向量）没有写入 s2k：SAP 的 LINK LOCAL AXES 高级表语义未在本导出器实现，重导入后只保留 beta / 默认局部轴。',
+          memberLabel(member),
+        )
+      }
+      const beta = finite(member.beta) ? member.beta : undefined
+      exportedLinks.push({
+        member,
+        id: member.id,
+        joints: linkJointLabels,
+        ground,
+        property,
+        ...(beta === undefined ? {} : { beta }),
+      })
       continue
     }
     if (member.kind === 'solid') {
@@ -1046,15 +1352,452 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
   }
 
   const exportedMembers = exportedFrames.length + exportedSurfaces.length
-  if (exportedMembers === 0) {
+  if (exportedMembers === 0 && exportedLinks.length === 0 && exportLinkProperties.length === 0) {
     const skipped = collector.skipped()
     throw new S2kExportError(
       's2k-nothing-to-export',
-      '当前模型没有可导出的框架 / 面构件：SAP2000 的 s2k 需要至少一根框架或一个面单元。' +
-        '体块、Link 与变截面本期不导出（见 skipped 明细）。',
+      '当前模型没有可导出的框架 / 面 / Link 构件或 Link 属性：SAP2000 的 s2k 需要至少一个可写出的对象。' +
+        '体块与变截面本期不导出（见 skipped 明细）。',
       'document',
       skipped,
     )
+  }
+
+  /* ── Link 表（v10 Link 属性 / 连接 / 赋值 / 局部轴 / 频变） ── */
+  const linkRowsByKind: Record<LinkPropertyTableKind, string[]> = {
+    linear: [],
+    multilinear: [],
+    damper: [],
+    gap: [],
+    hook: [],
+    rubber: [],
+    sliding: [],
+    'tc-friction': [],
+    'plastic-wen': [],
+    'plastic-kinematic': [],
+  }
+  const linkGeneralRows: string[] = []
+  const linkFrequencyGeneralRows: string[] = []
+  const linkFrequencyDetailRows: string[] = []
+  const linkFrequencyLabelByPropertyId = new Map<string, string>()
+  for (const property of exportLinkProperties) {
+    const def = property.def
+    const generalPairs: (readonly [string, string])[] = [
+      ['Link', valueText(property.label)],
+      ['LinkType', valueText(property.sapType)],
+    ]
+    const mass = finite(def.mass) && def.mass >= 0 ? def.mass : 0
+    const weight = finite(def.weight) && def.weight >= 0 ? def.weight : 0
+    const inertia = def.rotInertia
+    const inertiaValues =
+      Array.isArray(inertia) && inertia.length === 3 && inertia.every((value) => finite(value))
+        ? (inertia as readonly number[])
+        : [0, 0, 0]
+    generalPairs.push(
+      ['Mass', scaledText(mass, scale.forceToN / scale.lengthToM)],
+      ['Weight', scaledText(weight, scale.forceToN)],
+      ['RotInert1', scaledText(inertiaValues[0] ?? 0, scale.forceToN * scale.lengthToM)],
+      ['RotInert2', scaledText(inertiaValues[1] ?? 0, scale.forceToN * scale.lengthToM)],
+      ['RotInert3', scaledText(inertiaValues[2] ?? 0, scale.forceToN * scale.lengthToM)],
+    )
+    if (finite(def.defLength) && def.defLength > 0) {
+      generalPairs.push(['DefLength', scaledText(def.defLength, scale.lengthToM)])
+    }
+    if (finite(def.defArea) && def.defArea > 0) {
+      generalPairs.push(['DefArea', scaledText(def.defArea, scale.areaToM2)])
+    }
+    const pDelta =
+      Array.isArray(def.pDelta) && def.pDelta.length === 4 && def.pDelta.every((value) => finite(value))
+        ? (def.pDelta as readonly number[])
+        : [0, 0, 0, 0]
+    generalPairs.push(
+      ['PDM2I', numberText(pDelta[0] ?? 0)],
+      ['PDM2J', numberText(pDelta[1] ?? 0)],
+      ['PDM3I', numberText(pDelta[2] ?? 0)],
+      ['PDM3J', numberText(pDelta[3] ?? 0)],
+      ['StiffDFact', '1'],
+    )
+    linkGeneralRows.push(row(generalPairs))
+
+    const propertyDirections = linkDirectionsOf(def)
+    if (
+      property.tableKind === 'linear' &&
+      propertyDirections.some(
+        ([, direction]) =>
+          direction.nonlinear === true ||
+          direction.stiffness !== undefined ||
+          direction.damping !== undefined,
+      )
+    ) {
+      collector.warn(
+        'link-linear-nonlinear-not-exported',
+        'Link 属性是 linear 类型但方向属性带非线性刚度 / 阻尼（nonlinear / stiffness / damping）；SAP 的 02 - LINEAR 只写有效刚度 / 阻尼，非线性参数未导出。',
+        property.label,
+      )
+    }
+
+    // 频变属性（若有）；无效结构显式警告后按无频变导出。
+    const fd = def.frequencyDependent
+    if (
+      fd !== undefined &&
+      !exportedLinks.some((link) => link.property.def.id === def.id)
+    ) {
+      collector.warn(
+        'link-fd-unreferenced',
+        'Link 属性定义了 frequencyDependent，但没有任何 Link 引用它；SAP 的 LINK PROPERTY ASSIGNMENTS 只能通过 LinkFDProp 关联频变属性，重导入后这条未被引用的频变数据会丢失。',
+        property.label,
+      )
+    }
+    if (fd !== undefined) {
+      const frequencies = fd.frequencies
+      const stiffnessRows = fd.stiffness
+      const dampingRows = fd.damping
+      const fdValid =
+        Array.isArray(frequencies) &&
+        frequencies.length > 0 &&
+        Array.isArray(stiffnessRows) &&
+        stiffnessRows.length === frequencies.length &&
+        Array.isArray(dampingRows) &&
+        dampingRows.length === frequencies.length &&
+        frequencies.every(
+          (value, index) =>
+            finite(value) &&
+            value >= 0 &&
+            (index === 0 || (frequencies[index - 1] !== undefined && value > (frequencies[index - 1] as number))),
+        ) &&
+        stiffnessRows.every(
+          (matrix) =>
+            Array.isArray(matrix) &&
+            matrix.length === 36 &&
+            matrix.every((value) => finite(value)),
+        ) &&
+        dampingRows.every(
+          (matrix) =>
+            Array.isArray(matrix) &&
+            matrix.length === 36 &&
+            matrix.every((value) => finite(value)),
+        )
+      if (!fdValid) {
+        collector.warn(
+          'link-fd-invalid',
+          'Link 属性的 frequencyDependent 不是"频率严格升序 + 每频率 36 项刚度 / 阻尼矩阵"的合法结构；已跳过频变导出（Link 本身仍按有效刚度 / 阻尼导出）。',
+          property.label,
+        )
+      } else {
+        const fdLabel = uniqueLabel(
+          `${property.label}-FD`,
+          def.id,
+          usedLinkPropertyLabels,
+          (duplicate) =>
+            collector.warn(
+              'link-fd-name-duplicate',
+              `频变 Link 属性名「${duplicate}」已存在；已给后出现的那条加「#id」后缀。`,
+              duplicate,
+            ),
+        )
+        linkFrequencyLabelByPropertyId.set(def.id, fdLabel)
+        linkFrequencyGeneralRows.push(row([['Link', valueText(fdLabel)]]))
+        for (const [frequencyIndex, frequency] of frequencies.entries()) {
+          const stiffness = stiffnessRows[frequencyIndex] ?? []
+          const damping = dampingRows[frequencyIndex] ?? []
+          for (let left = 0; left < 6; left += 1) {
+            for (let right = left; right < 6; right += 1) {
+              const leftDof = LINK_DOF_KEYS[left]
+              const rightDof = LINK_DOF_KEYS[right]
+              if (leftDof === undefined || rightDof === undefined) continue
+              const token = left === right ? leftDof : `${leftDof}${rightDof}`
+              const leftTrans = left < 3
+              const rightTrans = right < 3
+              const fieldKind =
+                leftTrans && rightTrans ? 'trans' : !leftTrans && !rightTrans ? 'rot' : 'mixed'
+              const stiffnessField =
+                fieldKind === 'trans' ? 'TransK' : fieldKind === 'rot' ? 'RotK' : 'TransRotK'
+              const dampingField =
+                fieldKind === 'trans' ? 'TransC' : fieldKind === 'rot' ? 'RotC' : 'TransRotC'
+              const factor =
+                fieldKind === 'trans'
+                  ? scale.forceToN / scale.lengthToM
+                  : fieldKind === 'rot'
+                    ? scale.forceToN * scale.lengthToM
+                    : scale.forceToN
+              linkFrequencyDetailRows.push(
+                row([
+                  ['Link', valueText(fdLabel)],
+                  ['DOF', token],
+                  ['Frequency', numberText(frequency)],
+                  [stiffnessField, scaledText(stiffness[left * 6 + right] ?? 0, factor)],
+                  [dampingField, scaledText(damping[left * 6 + right] ?? 0, factor)],
+                ]),
+              )
+            }
+          }
+        }
+      }
+    }
+
+    const targetRows = linkRowsByKind[property.tableKind]
+    if (property.tableKind === 'linear' && def.type === 'coupled-linear') {
+      const stiffnessMatrix =
+        Array.isArray(def.coupledStiffness) &&
+        def.coupledStiffness.length === 36 &&
+        def.coupledStiffness.every((value) => finite(value))
+          ? def.coupledStiffness
+          : undefined
+      const dampingMatrix =
+        Array.isArray(def.coupledDamping) &&
+        def.coupledDamping.length === 36 &&
+        def.coupledDamping.every((value) => finite(value))
+          ? def.coupledDamping
+          : undefined
+      if (stiffnessMatrix === undefined) {
+        collector.warn(
+          'link-coupled-matrix-invalid',
+          'coupled-linear Link 属性的 coupledStiffness 不是 36 个有限数；仍按零矩阵写出，重导入后耦合刚度会丢失。',
+          property.label,
+        )
+      }
+      const K = stiffnessMatrix ?? Array.from({ length: 36 }, () => 0)
+      const C = dampingMatrix ?? Array.from({ length: 36 }, () => 0)
+      for (let index = 0; index < 6; index += 1) {
+        const dof = LINK_DOF_KEYS[index]
+        if (dof === undefined) continue
+        const trans = index < 3
+        const factor = trans
+          ? scale.forceToN / scale.lengthToM
+          : scale.forceToN * scale.lengthToM
+        const direction = def.directions?.[dof]
+        const pairs: (readonly [string, string])[] = [
+          ['Link', valueText(property.label)],
+          ['DOF', dof],
+          ['Fixed', direction?.fixed === true ? 'Yes' : 'No'],
+        ]
+        if (direction?.fixed !== true) {
+          pairs.push(
+            [trans ? 'TransKE' : 'RotKE', scaledText(K[index * 6 + index] ?? 0, factor)],
+            [trans ? 'TransCE' : 'RotCE', scaledText(C[index * 6 + index] ?? 0, factor)],
+          )
+        }
+        targetRows.push(row(pairs))
+      }
+      for (let left = 0; left < 6; left += 1) {
+        for (let right = left + 1; right < 6; right += 1) {
+          const leftDof = LINK_DOF_KEYS[left]
+          const rightDof = LINK_DOF_KEYS[right]
+          if (leftDof === undefined || rightDof === undefined) continue
+          const stiffness = K[left * 6 + right] ?? 0
+          const damping = C[left * 6 + right] ?? 0
+          const leftTrans = left < 3
+          const rightTrans = right < 3
+          const fieldKind =
+            leftTrans && rightTrans ? 'trans' : !leftTrans && !rightTrans ? 'rot' : 'mixed'
+          const factor =
+            fieldKind === 'trans'
+              ? scale.forceToN / scale.lengthToM
+              : fieldKind === 'rot'
+                ? scale.forceToN * scale.lengthToM
+                : scale.forceToN
+          targetRows.push(
+            row([
+              ['Link', valueText(property.label)],
+              ['DOF', `${leftDof}${rightDof}`],
+              ['Fixed', 'No'],
+              [
+                fieldKind === 'trans' ? 'TransKE' : fieldKind === 'rot' ? 'RotKE' : 'TransRotKE',
+                scaledText(stiffness, factor),
+              ],
+              [
+                fieldKind === 'trans' ? 'TransCE' : fieldKind === 'rot' ? 'RotCE' : 'TransRotCE',
+                scaledText(damping, factor),
+              ],
+            ]),
+          )
+        }
+      }
+      continue
+    }
+    for (const [dof, direction] of linkDirectionsOf(def)) {
+      if (direction === null || typeof direction !== 'object') continue
+      const trans = dof.startsWith('U')
+      const stiffnessFactor = trans
+        ? scale.forceToN / scale.lengthToM
+        : scale.forceToN * scale.lengthToM
+      const forceFactor = trans ? scale.forceToN : scale.forceToN * scale.lengthToM
+      const displacementFactor = trans ? scale.lengthToM : 1
+      const effectiveStiffnessKey = trans ? 'TransKE' : 'RotKE'
+      const effectiveDampingKey = trans ? 'TransCE' : 'RotCE'
+      const stiffnessKey = trans ? 'TransK' : 'RotK'
+      const dampingKey = trans ? 'TransC' : 'RotC'
+      if (property.tableKind === 'linear') {
+        const pairs: (readonly [string, string])[] = [
+          ['Link', valueText(property.label)],
+          ['DOF', dof],
+          ['Fixed', direction.fixed === true ? 'Yes' : 'No'],
+        ]
+        if (direction.fixed !== true) {
+          pairs.push(
+            [
+              effectiveStiffnessKey,
+              scaledText(direction.effectiveStiffness ?? 0, stiffnessFactor),
+            ],
+            [
+              effectiveDampingKey,
+              scaledText(direction.effectiveDamping ?? 0, stiffnessFactor),
+            ],
+          )
+        }
+        targetRows.push(row(pairs))
+        continue
+      }
+
+      const pairs: (readonly [string, string])[] = [
+        ['Link', valueText(property.label)],
+        ['DOF', dof],
+        ['Fixed', direction.fixed === true ? 'Yes' : 'No'],
+      ]
+      if (direction.fixed !== true) {
+        pairs.push(
+          ['NonLinear', direction.nonlinear === true ? 'Yes' : 'No'],
+          [effectiveStiffnessKey, scaledText(direction.effectiveStiffness ?? 0, stiffnessFactor)],
+        )
+        if (direction.effectiveDamping !== undefined) {
+          pairs.push([effectiveDampingKey, scaledText(direction.effectiveDamping, stiffnessFactor)])
+        }
+        if (direction.stiffness !== undefined) {
+          pairs.push([stiffnessKey, scaledText(direction.stiffness, stiffnessFactor)])
+        }
+        if (direction.damping !== undefined) {
+          pairs.push([dampingKey, scaledText(direction.damping, stiffnessFactor)])
+        }
+        if (direction.dampingExponent !== undefined) {
+          pairs.push(['CExp', numberText(direction.dampingExponent)])
+        }
+        if (direction.opening !== undefined) {
+          pairs.push([
+            trans ? 'TransOpen' : 'RotOpen',
+            scaledText(direction.opening, displacementFactor),
+          ])
+        }
+        if (direction.yieldStrength !== undefined) {
+          pairs.push([
+            trans ? 'TransYield' : 'RotYield',
+            scaledText(direction.yieldStrength, forceFactor),
+          ])
+        }
+        if (direction.postYieldStiffnessRatio !== undefined) {
+          pairs.push(['Ratio', numberText(direction.postYieldStiffnessRatio)])
+        }
+        if (direction.yieldExponent !== undefined) {
+          pairs.push(['YieldExp', numberText(direction.yieldExponent)])
+        }
+        if (direction.radius !== undefined) {
+          pairs.push(['Radius', scaledText(direction.radius, scale.lengthToM)])
+        }
+        if (direction.frictionCoefficientSlow !== undefined) {
+          pairs.push(['Slow', numberText(direction.frictionCoefficientSlow)])
+        }
+        if (direction.frictionCoefficientFast !== undefined) {
+          pairs.push(['Fast', numberText(direction.frictionCoefficientFast)])
+        }
+        if (direction.rateParameter !== undefined) {
+          pairs.push(['Rate', numberText(direction.rateParameter)])
+        }
+        if (direction.uplift === true) {
+          pairs.push([
+            'GapTens',
+            scaledText(direction.upliftClearance ?? 0, scale.lengthToM),
+          ])
+        }
+        if (direction.tensionStiffness !== undefined) {
+          pairs.push(['TransKTens', scaledText(direction.tensionStiffness, stiffnessFactor)])
+        }
+        if (direction.tensionYieldStrength !== undefined) {
+          pairs.push([
+            'TransYieldTens',
+            scaledText(direction.tensionYieldStrength, forceFactor),
+          ])
+        }
+        if (def.type === 'multi-linear-plastic' && direction.hysteresis !== undefined) {
+          pairs.push([
+            'HysType',
+            valueText(
+              direction.hysteresis === 'kinematic'
+                ? 'Kinematic'
+                : direction.hysteresis === 'takeda'
+                  ? 'Takeda'
+                  : 'Pivot',
+            ),
+          ])
+        }
+      }
+
+      if (property.tableKind === 'multilinear') {
+        const curve = direction.curve
+        if (Array.isArray(curve) && curve.length > 0) {
+          for (const [pointIndex, point] of curve.entries()) {
+            targetRows.push(
+              row([
+                ...pairs,
+                ['Point', numberText(pointIndex + 1)],
+                [trans ? 'Force' : 'Moment', scaledText(point.force, forceFactor)],
+                [
+                  trans ? 'Displ' : 'Rotation',
+                  scaledText(point.displacement, displacementFactor),
+                ],
+              ]),
+            )
+          }
+        } else {
+          targetRows.push(row(pairs))
+        }
+      } else {
+        targetRows.push(row(pairs))
+      }
+    }
+  }
+
+  const linkConnectivityRows: string[] = []
+  const linkAssignmentRows: string[] = []
+  const linkLocalAxesRows: string[] = []
+  for (const link of exportedLinks) {
+    const label = String(link.id)
+    const jointI = link.joints[0] ?? ''
+    const jointJ = link.joints[1]
+    const refs = link.member.joints
+    const pointI = refs[0] === undefined ? undefined : jointPointById.get(refs[0])
+    const pointJ = link.ground ? pointI : refs[1] === undefined ? undefined : jointPointById.get(refs[1])
+    const length =
+      pointI !== undefined && pointJ !== undefined
+        ? Math.hypot(pointJ[0] - pointI[0], pointJ[1] - pointI[1], pointJ[2] - pointI[2])
+        : 0
+    const connectivityPairs: (readonly [string, string])[] = [
+      ['Link', label],
+      ['JointI', jointI],
+    ]
+    if (!link.ground && jointJ !== undefined) connectivityPairs.push(['JointJ', jointJ])
+    connectivityPairs.push(['Length', scaledText(length, scale.lengthToM)])
+    linkConnectivityRows.push(row(connectivityPairs))
+    const fdLabel = linkFrequencyLabelByPropertyId.get(link.property.def.id)
+    linkAssignmentRows.push(
+      row([
+        ['Link', label],
+        ['LinkType', valueText(link.property.sapType)],
+        // 真实 SAP 导出以 `TwoJoint` 为准；1-joint 在 SAP 里是 `SingleJoint`
+        // （导入端同时识别 `OneJoint` / `SingleJoint`）。
+        ['LinkJoints', link.ground ? 'SingleJoint' : 'TwoJoint'],
+        ['LinkProp', valueText(link.property.label)],
+        ['LinkFDProp', fdLabel === undefined ? 'None' : valueText(fdLabel)],
+        ['PropMod', '1'],
+      ]),
+    )
+    if (finite(link.beta) && link.beta !== 0) {
+      linkLocalAxesRows.push(
+        row([
+          ['Link', label],
+          ['Angle', numberText((link.beta * 180) / Math.PI)],
+          ['AdvanceAxes', 'No'],
+        ]),
+      )
+    }
   }
 
   const frameById = new Map<number, ExportFrame>()
@@ -1739,6 +2482,42 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
     ),
   )
 
+  const hasLinkData = linkGeneralRows.length > 0 || linkConnectivityRows.length > 0
+  if (hasLinkData) {
+    writer.table('CONNECTIVITY - LINK', linkConnectivityRows)
+    writer.table('LINK PROPERTY DEFINITIONS 01 - GENERAL', linkGeneralRows)
+    const linkTableNames: readonly (readonly [LinkPropertyTableKind, string])[] = [
+      ['linear', 'LINK PROPERTY DEFINITIONS 02 - LINEAR'],
+      ['multilinear', 'LINK PROPERTY DEFINITIONS 03 - MULTILINEAR'],
+      ['damper', 'LINK PROPERTY DEFINITIONS 04 - DAMPER'],
+      ['gap', 'LINK PROPERTY DEFINITIONS 05 - GAP'],
+      ['hook', 'LINK PROPERTY DEFINITIONS 06 - HOOK'],
+      ['rubber', 'LINK PROPERTY DEFINITIONS 07 - RUBBER ISOLATOR'],
+      ['sliding', 'LINK PROPERTY DEFINITIONS 08 - SLIDING ISOLATOR'],
+      ['tc-friction', 'LINK PROPERTY DEFINITIONS 09 - TC SLIDING ISOLATOR'],
+      ['plastic-wen', 'LINK PROPERTY DEFINITIONS 09 - PLASTIC (WEN)'],
+      ['plastic-kinematic', 'LINK PROPERTY DEFINITIONS 10 - PLASTIC (KINEMATIC)'],
+    ]
+    for (const [kind, name] of linkTableNames) {
+      const rows = linkRowsByKind[kind]
+      if (rows.length > 0) writer.table(name, rows)
+    }
+    if (linkFrequencyGeneralRows.length > 0 || linkFrequencyDetailRows.length > 0) {
+      writer.table(
+        'LINK FREQUENCY DEPENDENT PROPERTIES 01 - GENERAL',
+        linkFrequencyGeneralRows,
+      )
+      writer.table(
+        'LINK FREQUENCY DEPENDENT PROPERTIES 02 - DETAILS',
+        linkFrequencyDetailRows,
+      )
+    }
+    writer.table('LINK PROPERTY ASSIGNMENTS', linkAssignmentRows)
+    if (linkLocalAxesRows.length > 0) {
+      writer.table('LINK LOCAL AXES ASSIGNMENTS 1 - TYPICAL', linkLocalAxesRows)
+    }
+  }
+
   writer.table('MATERIAL PROPERTIES 01 - GENERAL', materialGeneralRows)
   writer.table('MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', materialBasicRows)
 
@@ -1796,13 +2575,14 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
     `文件单位 ${units === 'mm' ? 'N, mm, C' : 'N, m, C'}；数值由文档 SI（m / N / Pa）反算，导入器可按同一套因子读回。`,
     '表名 / 列名以本仓库导入器（P7.17，ADR-0053）实际读取的键为准；表名用 SAP 完整名（带 ` - 后缀`），导入器按前缀匹配。',
     'JOINT COORDINATES 直接写文档 v7 的 joints（`Joint` = joint id），构件 / 支座 / 节点荷载 / 编组都按同一个 joint 编号引用；重导入后 joint id 保持不变。',
-    'channel / tee / angle / zed / polygon / composite、不等翼缘 H 与原生几何不成立的回退写成 SD Section：刚度由 Area/TorsConst/I33/I22 保证，重导入后显示形状降级为等效圆（P7.17 的既有行为）。',
+    'channel / tee / angle / zed / polygon / composite 与原生几何不成立的回退写成 SD Section：刚度由 Area/TorsConst/I33/I22 保证，重导入后显示形状降级为等效圆（P7.17 的既有行为）。I/Wide Flange 的上下翼缘写 t2/tf 与 t2b/tfb（不再临时复制上翼缘）。',
     '一条文档线荷载在 beta ≠ 0 时可能拆成 Dir=2 / Dir=3 两条 SAP 行；重导入按方向合并后合力与文档一致（单条荷载可能变成两条分量荷载）。',
     '支座直接写 `Joint=<joint id>`；约束掩码不变，重导入后仍锚在同一个 joint 上（不再规范到"最小构件 id / i 端"）。',
     '编组写 GROUPS 2 的 Frame / Area / Joint 成员（v7 的 `groupIds` 与 `jointIds`）；空组与只含未导出构件的归属不写。',
     '只导荷面写 `Section=None`；到框架的面荷载写 `AREA LOADS - UNIFORM TO FRAME`（DistType=One way / Two way），重导入恢复 `surface.behavior=none` 与 `transfer.target=frames`。到角点的面荷载不在导出范围。',
     '旧文档的 `auto` 面荷载没有 SAP 同名模式：细长矩形且局部 1 轴为短边时写 One way，其余自动分配写 Two way；局部 1 轴为长边的细长矩形按 Two way 近似，并在 warnings 中汇总。',
-    '工况 / 组合 / 体块 / Link / 刚性连接 / 变截面 / 结构内部连接点不在导出范围（见 skipped / warnings 明细）。',
+    'Link 属性写 LINK PROPERTY DEFINITIONS 01 - GENERAL 与对应 02/03/04… 分表，Link 构件写 CONNECTIVITY - LINK + LINK PROPERTY ASSIGNMENTS；1-joint 写 LinkJoints=SingleJoint（真实 SAP 导出以 TwoJoint / SingleJoint 为准，导入端兼容 OneJoint / SingleJoint）。coupled-linear 写 02 - LINEAR 的耦合对行；Link 的显式局部轴 linkAxes（高级轴表）没有导出，见 warnings。',
+    '工况 / 组合 / 体块 / 刚性连接 / 变截面 / 结构内部连接点不在导出范围（见 skipped / warnings 明细）。',
   ]
 
   return {
@@ -1811,6 +2591,8 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
       joints: jointEntries.length,
       frames: exportedFrames.length,
       areas: exportedSurfaces.length,
+      links: exportedLinks.length,
+      linkProperties: linkGeneralRows.length,
       members: exportedMembers,
       materials: materialGeneralRows.length,
       frameSections: frameSectionRows.length,

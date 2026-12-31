@@ -259,6 +259,10 @@ import {
   danglingEndpointWarnings,
   endpointLine,
   isSelfConnection,
+  linkAxesFromInputs,
+  linkAxesFromLink,
+  linkBetaFromInput,
+  linkBetaInputText,
   linkSpringPolyline,
   stiffnessFromInputs,
   stiffnessFromLink,
@@ -8340,6 +8344,112 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const translation = makeStiffnessGroup('translation')
       const rotation = makeStiffnessGroup('rotation')
 
+      const joint1Input = document.createElement('input')
+      joint1Input.type = 'number'
+      joint1Input.step = '1'
+      joint1Input.min = '1'
+      joint1Input.className = 'bio-link-joint-1'
+      applyStyle(joint1Input, INPUT_STYLE)
+      const joint2Input = document.createElement('input')
+      joint2Input.type = 'number'
+      joint2Input.step = '1'
+      joint2Input.min = '1'
+      joint2Input.className = 'bio-link-joint-2'
+      applyStyle(joint2Input, INPUT_STYLE)
+
+      const betaInput = document.createElement('input')
+      betaInput.type = 'number'
+      betaInput.step = 'any'
+      betaInput.className = 'bio-link-beta'
+      betaInput.placeholder = '0'
+      applyStyle(betaInput, INPUT_STYLE)
+
+      const propertySelect = document.createElement('select')
+      propertySelect.className = 'bio-link-property'
+      applyStyle(propertySelect, INPUT_STYLE)
+
+      const propertyNote = document.createElement('div')
+      propertyNote.className = 'bio-link-property-note'
+      applyStyle(
+        propertyNote,
+        'display:none;color:var(--bio-muted);font-size:11px;margin-top:4px;',
+      )
+      propertyNote.textContent = t('struct.link.note.property')
+
+      const groundWrap = document.createElement('label')
+      groundWrap.className = 'bio-link-ground-wrap'
+      applyStyle(groundWrap, 'display:flex;align-items:center;gap:6px;')
+      const groundCheckbox = document.createElement('input')
+      groundCheckbox.type = 'checkbox'
+      groundCheckbox.className = 'bio-link-ground'
+      const groundText = document.createElement('span')
+      groundText.textContent = t('struct.link.field.ground')
+      groundWrap.append(groundCheckbox, groundText)
+
+      const axesGroup = document.createElement('div')
+      axesGroup.className = 'bio-link-axes'
+      applyStyle(axesGroup, 'margin-top:8px;')
+      const axesHeading = document.createElement('div')
+      axesHeading.textContent = t('struct.link.field.axes')
+      applyStyle(axesHeading, 'color:var(--bio-muted);margin-bottom:4px;')
+      axesGroup.append(axesHeading)
+      const axesInputs = { x: [], y: [] }
+      for (const axis of ['x', 'y']) {
+        const axisRow = document.createElement('div')
+        applyStyle(axisRow, 'display:flex;align-items:center;gap:6px;margin-bottom:4px;')
+        const axisLabel = document.createElement('span')
+        axisLabel.textContent = axis.toUpperCase()
+        applyStyle(axisLabel, 'color:var(--bio-muted);width:14px;')
+        axisRow.append(axisLabel)
+        for (let index = 0; index < 3; index += 1) {
+          const input = document.createElement('input')
+          input.type = 'number'
+          input.step = 'any'
+          input.className = `bio-link-axes-${axis}-${String(index)}`
+          input.placeholder = axis
+          applyStyle(input, `${INPUT_STYLE}flex:1 1 0;min-width:0;width:auto;`)
+          axesInputs[axis].push(input)
+          axisRow.append(input)
+        }
+        axesGroup.append(axisRow)
+      }
+
+      const stiffnessInputs = [
+        ...Object.values(translation.inputs),
+        ...Object.values(rotation.inputs),
+      ]
+      const syncPropertyMode = () => {
+        const hasProperty = propertySelect.value !== ''
+        for (const input of stiffnessInputs) input.disabled = hasProperty
+        setDisplay(propertyNote, hasProperty ? 'block' : 'none')
+      }
+      propertySelect.addEventListener('change', syncPropertyMode)
+
+      const updateEndpointLine = (index, idText) => {
+        const line = index === 1 ? endpoint1 : endpoint2
+        const id = Number(idText)
+        if (!Number.isInteger(id) || id <= 0) {
+          line.textContent = endpointLine(index, undefined, undefined)
+          return
+        }
+        line.textContent = endpointLine(
+          index,
+          { kind: 'node', id },
+          jointPointOf(store.document, id),
+        )
+      }
+      const syncGroundMode = () => {
+        const ground = groundCheckbox.checked
+        joint2Input.disabled = ground
+        if (ground) endpoint2.textContent = t('struct.link.endpoint.grounded')
+        else updateEndpointLine(2, joint2Input.value)
+      }
+      groundCheckbox.addEventListener('change', syncGroundMode)
+      joint1Input.addEventListener('input', () => updateEndpointLine(1, joint1Input.value))
+      joint2Input.addEventListener('input', () => {
+        if (!groundCheckbox.checked) updateEndpointLine(2, joint2Input.value)
+      })
+
       const zeroNote = document.createElement('div')
       zeroNote.className = 'bio-link-note-zero'
       zeroNote.style.cssText = 'color:var(--bio-muted);font-size:11px;margin-top:8px;'
@@ -8371,7 +8481,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         title,
         endpoint1,
         endpoint2,
+        makeField(t('struct.link.field.joint1'), joint1Input),
+        makeField(t('struct.link.field.joint2'), joint2Input),
         makeField(t('struct.link.dialog.name'), nameInput),
+        makeField(t('struct.link.field.beta'), betaInput),
+        makeField(t('struct.link.field.property'), propertySelect),
+        propertyNote,
+        makeField(t('struct.link.field.ground'), groundWrap),
+        axesGroup,
         translation.group,
         rotation.group,
         zeroNote,
@@ -8385,6 +8502,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         endpoint1,
         endpoint2,
         nameInput,
+        joint1Input,
+        joint2Input,
+        betaInput,
+        propertySelect,
+        propertyNote,
+        groundCheckbox,
+        axesInputs,
+        syncPropertyMode,
+        syncGroundMode,
         inputs: { ...translation.inputs, ...rotation.inputs },
         selfNote,
         error,
@@ -8410,12 +8536,64 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           ? t('struct.link.dialog.edit', { id: draft.id })
           : t('struct.link.dialog.new')
       linkDialogParts.endpoint1.textContent = endpointLine(1, draft.startRef, draft.positions[0])
-      linkDialogParts.endpoint2.textContent = endpointLine(2, draft.endRef, draft.positions[1])
+      linkDialogParts.endpoint2.textContent =
+        draft.linkGround === true
+          ? t('struct.link.endpoint.grounded')
+          : endpointLine(2, draft.endRef, draft.positions[1])
       linkDialogParts.nameInput.value =
         typeof draft.name === 'string' ? draft.name : ''
+      linkDialogParts.joint1Input.value =
+        Array.isArray(draft.joints) && Number.isInteger(draft.joints[0]) ? String(draft.joints[0]) : ''
+      linkDialogParts.joint2Input.value =
+        Array.isArray(draft.joints) && Number.isInteger(draft.joints[1]) ? String(draft.joints[1]) : ''
+      linkDialogParts.betaInput.value = linkBetaInputText({ beta: draft.beta })
+      const axes = linkAxesFromLink({ linkAxes: draft.linkAxes })
+      for (const axis of ['x', 'y']) {
+        for (let index = 0; index < 3; index += 1) {
+          linkDialogParts.axesInputs[axis][index].value = axes[axis][index] ?? ''
+        }
+      }
+      linkDialogParts.groundCheckbox.checked = draft.linkGround === true
+      // Link 属性下拉：来自当前文档的 `linkProperties`；引用缺失也显式列出。
+      const properties = Array.isArray(store.document?.linkProperties)
+        ? store.document.linkProperties
+        : []
+      const propertyOptions = [{ value: '', label: t('struct.link.field.property-none') }]
+      for (const property of properties) {
+        if (typeof property?.id !== 'string' || property.id === '') continue
+        propertyOptions.push({
+          value: property.id,
+          label: `${String(property.name ?? property.id)}（${String(property.type ?? '')}）`,
+        })
+      }
+      const wantedProperty =
+        typeof draft.linkPropertyId === 'string' ? draft.linkPropertyId : ''
+      if (
+        wantedProperty !== '' &&
+        !propertyOptions.some((option) => option.value === wantedProperty)
+      ) {
+        propertyOptions.push({
+          value: wantedProperty,
+          label: t('struct.link.field.property-missing', { id: wantedProperty }),
+        })
+      }
+      if (typeof linkDialogParts.propertySelect.replaceChildren === 'function') {
+        linkDialogParts.propertySelect.replaceChildren()
+      } else {
+        linkDialogParts.propertySelect.textContent = ''
+      }
+      for (const option of propertyOptions) {
+        const node = document.createElement('option')
+        node.value = option.value
+        node.textContent = option.label
+        linkDialogParts.propertySelect.append(node)
+      }
+      linkDialogParts.propertySelect.value = wantedProperty
       fillLinkStiffness(
         draft.mode === 'edit' ? stiffnessFromLink({ stiffness: draft.stiffness }) : ['0', '0', '0', '0', '0', '0'],
       )
+      linkDialogParts.syncPropertyMode()
+      linkDialogParts.syncGroundMode()
       linkDialogParts.selfNote.style.display = isSelfConnection(draft.positions) ? 'block' : 'none'
       linkDialogParts.error.style.display = 'none'
       linkDialogParts.error.textContent = ''
@@ -8674,22 +8852,37 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 编辑连接是模态操作：先退出正在进行的点画，避免属性浮窗被模态框遮住。
       if (drawState.mode !== null) cancelDraw()
       // v7：Link 是 `members[].kind === 'link'`，两端由 joint id 解析。
-      const points = memberPointList(store.document, link)
-      if (points.length < 2) {
+      // 事件里只带值副本；v10 的 joints / beta / linkAxes / linkGround 以当前
+      // 文档中的成员为准（编辑期间文档不会变）。
+      const documentMember = (Array.isArray(store.document?.members) ? store.document.members : []).find(
+        (candidate) => candidate?.id === link?.id && candidate?.kind === 'link',
+      )
+      const member = documentMember ?? link
+      const joints = Array.isArray(member?.joints) ? member.joints.slice() : []
+      const ground = member?.linkGround === true || joints.length === 1
+      const points = memberPointList(store.document, member)
+      if (ground ? points.length < 1 : points.length < 2) {
         // 连接编辑被拒（端点几何读不到）是一次性回执：短暂 toast，不占常驻
         // 提示条。提示条只留给"命令进行中 / 等下一步输入"。
         showToast(t('struct.link.error.positions'), 'error')
         return false
       }
-      const positions = [points[0], points[points.length - 1]]
+      const positions = ground
+        ? [points[0], undefined]
+        : [points[0], points[points.length - 1]]
       openLinkDialog({
         mode: 'edit',
-        id: Number.isInteger(link?.id) ? link.id : 0,
+        id: Number.isInteger(member?.id) ? member.id : 0,
         positions,
         startRef: resolveLinkPointRef(positions[0]),
-        endRef: resolveLinkPointRef(positions[1]),
-        name: typeof link.name === 'string' ? link.name : '',
-        stiffness: link.stiffness,
+        endRef: ground ? undefined : resolveLinkPointRef(positions[1]),
+        name: typeof member.name === 'string' ? member.name : '',
+        stiffness: member.stiffness,
+        joints,
+        beta: member.beta,
+        linkAxes: member.linkAxes,
+        linkGround: ground,
+        linkPropertyId: member.linkPropertyId,
       })
       return true
     }
@@ -8703,28 +8896,73 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const submitLink = async () => {
       if (reportLocked('link')) return
       if (drawSaving || pendingLink === null || linkDialogParts === null) return
-      const parsed = stiffnessFromInputs(
-        LINK_AXES.map((spec) => linkDialogParts.inputs[spec.axis].value),
-      )
-      if (!parsed.ok) {
-        linkDialogParts.error.textContent = parsed.issues.map((issue) => issue.message).join('\n')
+      const draft = pendingLink
+      const propertyId = String(linkDialogParts.propertySelect.value ?? '')
+      const usesProperty = propertyId !== ''
+      const issues = []
+      let stiffness
+      if (!usesProperty) {
+        const parsed = stiffnessFromInputs(
+          LINK_AXES.map((spec) => linkDialogParts.inputs[spec.axis].value),
+        )
+        if (!parsed.ok) issues.push(...parsed.issues)
+        else stiffness = parsed.stiffness
+      }
+      const betaParsed = linkBetaFromInput(linkDialogParts.betaInput.value)
+      if (!betaParsed.ok) issues.push(...betaParsed.issues)
+      const axesParsed = linkAxesFromInputs({
+        x: linkDialogParts.axesInputs.x.map((input) => input.value),
+        y: linkDialogParts.axesInputs.y.map((input) => input.value),
+      })
+      if (!axesParsed.ok) issues.push(...axesParsed.issues)
+      const ground = linkDialogParts.groundCheckbox.checked
+      const jointInputs = [linkDialogParts.joint1Input, linkDialogParts.joint2Input]
+      const joints = []
+      if (draft.mode === 'edit') {
+        const needed = ground ? 1 : 2
+        for (let index = 0; index < needed; index += 1) {
+          const id = Number(jointInputs[index].value)
+          if (!Number.isInteger(id) || id <= 0) {
+            issues.push({ field: 'joints', message: t('struct.link.error.joints') })
+            break
+          }
+          joints.push(id)
+        }
+      }
+      if (issues.length > 0) {
+        linkDialogParts.error.textContent = issues.map((issue) => issue.message).join('\n')
         linkDialogParts.error.style.display = 'block'
         return
       }
-      const draft = pendingLink
       let body
       try {
-        body =
-          draft.mode === 'edit'
-            ? updateLinkPayload(draft.id, {
-                name: linkDialogParts.nameInput.value,
-                stiffness: parsed.stiffness,
-              })
-            : createLinkPayload({
-                name: linkDialogParts.nameInput.value,
-                jointIds: [],
-                stiffness: parsed.stiffness,
-              })
+        if (draft.mode === 'edit') {
+          const options = { name: linkDialogParts.nameInput.value }
+          if (usesProperty) {
+            options.linkPropertyId = propertyId
+            // 切到属性引用：清掉旧 stiffness 简写（规范写盘只保留 linkPropertyId）。
+            if (Array.isArray(draft.stiffness)) options.stiffness = null
+          } else {
+            options.stiffness = stiffness
+            // 原来是属性引用、现在切回六刚度简写：显式清掉属性引用。
+            if (typeof draft.linkPropertyId === 'string' && draft.linkPropertyId !== '') {
+              options.linkPropertyId = null
+            }
+          }
+          if (draft.beta !== undefined || betaParsed.beta !== 0) options.beta = betaParsed.beta
+          if (axesParsed.linkAxes !== undefined) options.linkAxes = axesParsed.linkAxes
+          else if (draft.linkAxes !== undefined) options.linkAxes = null
+          if (draft.linkGround === true || ground) options.linkGround = ground ? true : null
+          const originalJoints = Array.isArray(draft.joints) ? draft.joints.map(Number) : []
+          const jointsChanged =
+            originalJoints.length !== joints.length ||
+            originalJoints.some((id, index) => id !== joints[index])
+          if (jointsChanged) options.joints = joints
+          body = updateLinkPayload(draft.id, options)
+        } else {
+          // 新建：等两端坐标先落成 joint 后再组请求体（见下方 create 分支）。
+          body = null
+        }
       } catch (error) {
         linkDialogParts.error.textContent =
           error instanceof Error ? error.message : String(error)
@@ -8759,7 +8997,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           body = createLinkPayload({
             name: linkDialogParts.nameInput.value,
             jointIds,
-            stiffness: parsed.stiffness,
+            stiffness,
+            beta: betaParsed.beta,
+            linkAxes: axesParsed.linkAxes,
+            linkGround: ground,
+            linkPropertyId: usesProperty ? propertyId : undefined,
           })
         }
         const result = await postDraw('/api/struct/links', body)

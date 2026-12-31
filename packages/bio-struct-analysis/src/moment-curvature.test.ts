@@ -166,6 +166,8 @@ const SRC_SECTION: FrameSection = {
       flangeWidth: 0.4,
       webThickness: 0.013,
       flangeThickness: 0.021,
+      bottomFlangeWidth: 0.4,
+      bottomFlangeThickness: 0.021,
       offset: [0, 0],
     },
     {

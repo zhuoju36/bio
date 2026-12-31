@@ -6,7 +6,7 @@
  * 错误输出与 index 写盘。
  *
  * 钉住的决策点：
- *  - `--check` 对当前仓库资料通过（工具 350 / 主题 25）；
+ *  - `--check` 对当前仓库资料通过（工具 354 / 主题 25）；
  *  - 生成模式写 index，且与校验用的期望文本一致；
  *  - 手册引用未注册工具名 → exit 1，并点名工具；
  *  - 缺必需主题 / 缺生成物 index → exit 1，并点名缺什么；
@@ -47,12 +47,12 @@ function runScript(args: readonly string[], cwd = REPO) {
   }
 }
 
-test('--check：当前仓库资料通过（350 工具 / 25 主题）', () => {
+test('--check：当前仓库资料通过（354 工具 / 25 主题）', () => {
   const dir = tempManuals()
   try {
     const result = runScript(['--check', '--docs-dir', dir])
     assert.equal(result.status, 0, result.output)
-    assert.match(result.stdout, /校验通过：350 个工具 \/ 25 个主题/)
+    assert.match(result.stdout, /校验通过：354 个工具 \/ 25 个主题/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -131,7 +131,7 @@ test('每个已注册工具在 index 里都有手册归属（不出现“待补�
   const index = readFileSync(join(REAL_DOCS, 'index.md'), 'utf8')
   assert.doesNotMatch(index, /\*\*待补\*\*/, '已注册工具必须被手册覆盖，或在脚本里登记 internal')
   const rows = index.split('\n').filter((line) => line.startsWith('| `'))
-  assert.equal(rows.length, 350, `工具表应有 350 行，实际 ${rows.length}`)
+  assert.equal(rows.length, 354, `工具表应有 354 行，实际 ${rows.length}`)
 })
 
 test('--emit-skills：自动生成 skills/bio-headless 与 skills/bio-struct 且 --check 拦截漂移（ADR-0078 M2）', () => {
@@ -148,7 +148,7 @@ test('--emit-skills：自动生成 skills/bio-headless 与 skills/bio-struct 且
     const structSkill = readFileSync(join(skillsDir, 'bio-struct', 'SKILL.md'), 'utf8')
     assert.match(
       structSkill,
-      /默认无头可用结构服务端工具共 \*\*133\*\* 个/,
+      /默认无头可用结构服务端工具共 \*\*137\*\* 个/,
       '默认统计不得把可选多高层 Addon 的 4 个工具算进去',
     )
     assert.match(
@@ -160,7 +160,7 @@ test('--emit-skills：自动生成 skills/bio-headless 与 skills/bio-struct 且
       join(skillsDir, 'bio-struct', 'references', 'topics-index.md'),
       'utf8',
     )
-    assert.match(topicsIndex, /共收录 \*\*133\*\* 个\*\*默认可用\*\*/)
+    assert.match(topicsIndex, /共收录 \*\*137\*\* 个\*\*默认可用\*\*/)
     assert.match(
       topicsIndex,
       /struct\.list_storeys.*需安装多高层结构 Addon.*multistory/,

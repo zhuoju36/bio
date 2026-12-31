@@ -281,6 +281,51 @@ test('属性：连接只读——没有「编辑刚度…」按钮，只有「�
   )
 })
 
+test('属性：v10 Link 显示 β / 显式局部轴 / 落地 / Link 属性（优先于旧六刚度）', () => {
+  const document = sampleDocumentWithLink()
+  const link = document.members.find((member) => member?.kind === 'link' && member.id === 12)
+  assert.ok(link)
+  Object.assign(link, {
+    beta: Math.PI / 2,
+    linkAxes: { x: [1, 0, 0], y: [0, 1, 0] },
+    linkGround: true,
+    linkPropertyId: 'lp-1',
+  })
+  document.linkProperties = [
+    {
+      id: 'lp-1',
+      name: '隔震垫',
+      type: 'linear',
+      directions: {
+        U1: { effectiveStiffness: 5 },
+        U3: { effectiveStiffness: 1e6, effectiveDamping: 10 },
+        R1: { effectiveStiffness: 0, fixed: true },
+      },
+    },
+  ]
+  const properties = buildProperties({ document, selection: { kind: 'link', id: 12 } })
+  assert.equal(valueOf(properties, t('workbench.link.beta')), '90°')
+  assert.match(valueOf(properties, t('workbench.link.link-axes')), /x 轴 \(1\.000, 0\.000, 0\.000\)/)
+  assert.equal(valueOf(properties, t('workbench.link.link-ground')), '是（1 节点，j 端接地）')
+  assert.equal(valueOf(properties, t('workbench.link.endpoint2')), '接地（j 端）')
+  assert.equal(valueOf(properties, '类型'), '线性')
+  assert.match(valueOf(properties, '方向 U3'), /ke=1e6 N\/m/)
+  assert.match(valueOf(properties, '方向 U3'), /ce=10 N·s\/m/)
+  assert.match(valueOf(properties, '方向 R1'), /固结/)
+  // linkPropertyId 生效：不再把旧 stiffness 六行当权威显示，只明确标注被忽略。
+  assert.equal(properties.rows.some((row) => row.label === '平动 UX'), false)
+  assert.equal(
+    valueOf(properties, t('workbench.link.property-legacy-ignored')),
+    t('workbench.link.property-legacy-ignored-value'),
+  )
+
+  // 悬空属性引用：明确说明不在文档中，不回退到旧刚度。
+  link.linkPropertyId = 'nope'
+  const missing = buildProperties({ document, selection: { kind: 'link', id: 12 } })
+  assert.match(valueOf(missing, t('workbench.link.property')), /属性 #nope（不在文档中）/)
+  assert.equal(missing.rows.some((row) => row.label === '平动 UX'), false)
+})
+
 test('属性：不再提供「去『指定』修改」入口（面板自己不写文档）', () => {
   const view = {
     document: sampleDocument(),

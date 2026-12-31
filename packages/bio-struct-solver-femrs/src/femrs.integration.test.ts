@@ -3354,7 +3354,7 @@ function thermalCfstDocumentV8(options: {
     ],
   }
   return {
-    formatVersion: 9,
+    formatVersion: 10,
     guid: 'thermal-cfst-v8' as ProjectDocumentV8['guid'],
     name: 'CFST 柱温度（双 α）',
     units: 'SI',
@@ -3674,7 +3674,7 @@ function thermalShellDocumentV8(): ProjectDocumentV8 {
     { id: 4, coords: [0, 1, 0] },
   ]
   return {
-    formatVersion: 9,
+    formatVersion: 10,
     guid: 'thermal-shell-v8' as ProjectDocumentV8['guid'],
     name: '单角固定壳温度',
     units: 'SI',

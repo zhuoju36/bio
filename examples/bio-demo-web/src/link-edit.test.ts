@@ -93,6 +93,14 @@ function okResult(result: StructEditResult): Extract<StructEditResult, { ok: tru
   return result
 }
 
+/** 成功响应的实体 id（测试里总是在断言前读它）。 */
+function resultId(result: Extract<StructEditResult, { ok: true }>): number {
+  const id = result.id
+  assert.equal(typeof id, 'number')
+  if (id === undefined) throw new Error('成功响应缺少 id')
+  return id
+}
+
 function failedIssues(result: StructEditResult): readonly StructEditIssue[] {
   assert.equal(result.ok, false, '应当被拒绝，实际成功')
   if (result.ok) return []
@@ -483,4 +491,258 @@ test('Link：求解进行中 edit() 抛错 → 400 并原样带出"与求解互�
   assert.equal(issues[0]?.code, 'create-link-failed')
   assert.match(issues[0]?.message ?? '', /求解进行中/)
   assert.deepEqual(projectV6(store), before, '被求解互斥挡下的请求不得改动文档')
+})
+
+/* ─────────────────────── v10：Link 属性引用 / 局部轴 / 落地 ─────────────────────── */
+
+function addLinearProperty(store: StructModelStore, name = '隔震垫'): string {
+  return store.addLinkProperty({
+    id: '',
+    name,
+    type: 'linear',
+    directions: { U2: { effectiveStiffness: 1e6 } },
+  })
+}
+
+test('Link v10 create：只给 linkPropertyId（无 stiffness）、beta / linkAxes 写入并可撤销', () => {
+  const { service, store } = createHarness()
+  const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
+  const result = okResult(
+    linksRequest(service, {
+      action: 'create',
+      link: {
+        kind: 'link',
+        joints,
+        linkPropertyId: propertyId,
+        beta: 0.25,
+        linkAxes: { x: [1, 0, 0], y: [0, 1, 0] },
+        name: '属性 Link',
+      },
+    }),
+  )
+  const id = resultId(result)
+  const member = store.memberV8(id)
+  assert.equal(member?.kind, 'link')
+  assert.equal(member?.linkPropertyId, propertyId)
+  assert.equal(member?.stiffness, undefined, '没有给 stiffness 时不应凭空写入')
+  assert.equal(member?.beta, 0.25)
+  assert.deepEqual(member?.linkAxes, { x: [1, 0, 0], y: [0, 1, 0] })
+  assert.equal(result.member?.linkPropertyId, propertyId)
+  assert.equal(result.member?.beta, 0.25)
+  assert.deepEqual(result.member?.linkAxes, { x: [1, 0, 0], y: [0, 1, 0] })
+
+  store.undo()
+  assert.equal(store.memberV8(id), undefined)
+})
+
+test('Link v10 create：linkPropertyId 与 stiffness 并存 → 写入两者并带校验 warning', () => {
+  const { service, store } = createHarness()
+  const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
+  const result = okResult(
+    linksRequest(service, {
+      action: 'create',
+      link: { kind: 'link', joints, linkPropertyId: propertyId, stiffness: VALID_STIFFNESS },
+    }),
+  )
+  const member = store.memberV8(resultId(result))
+  assert.equal(member?.linkPropertyId, propertyId)
+  assert.deepEqual(member?.stiffness, VALID_STIFFNESS)
+  const warning = result.issues.find(
+    (issue) => issue.code === 'member-link-property-stiffness-ignored',
+  )
+  assert.ok(warning, `成功响应应带并存 warning：${result.issues.map((issue) => issue.code).join('、')}`)
+  assert.equal(warning.severity, 'warning')
+})
+
+test('Link v10：1-joint 落地 Link 需要 linkGround=true；2-joint 不允许 linkGround=true', () => {
+  const { service, store } = createHarness()
+  const joints = linkJoints(store)
+
+  const ground = okResult(
+    linksRequest(service, {
+      action: 'create',
+      link: { kind: 'link', joints: [joints[0]], stiffness: VALID_STIFFNESS, linkGround: true },
+    }),
+  )
+  const groundId = resultId(ground)
+  assert.equal(store.memberV8(groundId)?.joints.length, 1)
+  assert.equal(store.memberV8(groundId)?.linkGround, true)
+  assert.equal(ground.member?.linkGround, true)
+
+  const notApplicable = expectIssue(
+    linksRequest(service, {
+      action: 'create',
+      link: { kind: 'link', joints, stiffness: VALID_STIFFNESS, linkGround: true },
+    }),
+    'link-ground-not-applicable',
+    '2-joint 落地',
+  )
+  assert.equal(notApplicable.field, 'link.joints')
+
+  const invalidGround = expectIssue(
+    linksRequest(service, {
+      action: 'create',
+      link: { kind: 'link', joints: [joints[0]], stiffness: VALID_STIFFNESS, linkGround: 'yes' },
+    }),
+    'link-ground-invalid',
+    'linkGround 非布尔',
+  )
+  assert.equal(invalidGround.field, 'link.linkGround')
+
+  // 1-joint 但不能清 linkGround（清完既非落地也没有第二端）。
+  const cleared = expectIssue(
+    linksRequest(service, {
+      action: 'update',
+      id: groundId,
+      patch: { linkGround: null },
+    }),
+    'link-joints-count-invalid',
+    '清 linkGround',
+  )
+  assert.equal(cleared.field, 'patch.linkGround')
+})
+
+test('Link v10 update：新字段补丁 + null 清除 + 只给 linkPropertyId 时清 stiffness 仍合法', () => {
+  const { service, store } = createHarness()
+  const joints = linkJoints(store)
+  const propertyId = addLinearProperty(store)
+  const created = okResult(
+    linksRequest(service, {
+      action: 'create',
+      link: { kind: 'link', joints, stiffness: VALID_STIFFNESS, beta: 0.1 },
+    }),
+  )
+
+  const updated = okResult(
+    linksRequest(service, {
+      action: 'update',
+      id: created.id,
+      patch: {
+        linkPropertyId: propertyId,
+        beta: 0.3,
+        linkAxes: { x: [0, 0, 1], y: [0, 1, 0] },
+        stiffness: null,
+      },
+    }),
+  )
+  let member = store.memberV8(resultId(updated))
+  assert.equal(member?.linkPropertyId, propertyId)
+  assert.equal(member?.stiffness, undefined)
+  assert.equal(member?.beta, 0.3)
+  assert.deepEqual(member?.linkAxes, { x: [0, 0, 1], y: [0, 1, 0] })
+
+  const cleared = okResult(
+    linksRequest(service, {
+      action: 'update',
+      id: created.id,
+      patch: { beta: null, linkAxes: null },
+    }),
+  )
+  member = store.memberV8(resultId(cleared))
+  assert.equal(member?.beta, undefined)
+  assert.equal(member?.linkAxes, undefined)
+
+  const required = expectIssue(
+    linksRequest(service, {
+      action: 'update',
+      id: created.id,
+      patch: { linkPropertyId: null },
+    }),
+    'link-stiffness-required',
+    '清掉唯一的 linkPropertyId',
+  )
+  assert.equal(required.field, 'patch.linkPropertyId')
+
+  store.undo()
+  assert.equal(store.memberV8(resultId(created))?.beta, 0.3, '撤销回到清 beta / linkAxes 之前')
+})
+
+test('Link v10：未知 Link 属性 / 畸形 linkAxes / 非有限 beta 都在请求层拒绝且不写文档', () => {
+  const { service, store } = createHarness()
+  const joints = linkJoints(store)
+  const before = projectV6(store)
+
+  const unknownProperty = expectIssue(
+    linksRequest(service, {
+      action: 'create',
+      link: { kind: 'link', joints, linkPropertyId: 'linkprop-404' },
+    }),
+    'link-property-not-found',
+    '未知 Link 属性',
+  )
+  assert.equal(unknownProperty.field, 'link.linkPropertyId')
+
+  const missingDefinition = expectIssue(
+    linksRequest(service, {
+      action: 'create',
+      link: { kind: 'link', joints },
+    }),
+    'link-stiffness-required',
+    '既无属性也无刚度',
+  )
+  assert.equal(missingDefinition.severity, 'error')
+
+  const parallel = expectIssue(
+    linksRequest(service, {
+      action: 'create',
+      link: {
+        kind: 'link',
+        joints,
+        stiffness: VALID_STIFFNESS,
+        linkAxes: { x: [1, 0, 0], y: [2, 0, 0] },
+      },
+    }),
+    'link-axes-invalid',
+    '平行局部轴',
+  )
+  assert.equal(parallel.field, 'link.linkAxes')
+
+  const zeroAxes = expectIssue(
+    linksRequest(service, {
+      action: 'create',
+      link: {
+        kind: 'link',
+        joints,
+        stiffness: VALID_STIFFNESS,
+        linkAxes: { x: [0, 0, 0], y: [0, 1, 0] },
+      },
+    }),
+    'link-axes-invalid',
+    '零向量局部轴',
+  )
+  assert.equal(zeroAxes.field, 'link.linkAxes')
+
+  const badBeta = expectIssue(
+    linksRequest(service, {
+      action: 'create',
+      link: { kind: 'link', joints, stiffness: VALID_STIFFNESS, beta: Number.NaN },
+    }),
+    'link-beta-invalid',
+    'NaN beta',
+  )
+  assert.equal(badBeta.field, 'link.beta')
+
+  const badPropertyId = expectIssue(
+    linksRequest(service, {
+      action: 'create',
+      link: { kind: 'link', joints, linkPropertyId: '' },
+    }),
+    'link-property-id-invalid',
+    '空 linkPropertyId',
+  )
+  assert.equal(badPropertyId.field, 'link.linkPropertyId')
+
+  const badKind = expectIssue(
+    linksRequest(service, {
+      action: 'create',
+      link: { kind: 'frame', joints, stiffness: VALID_STIFFNESS },
+    }),
+    'link-kind-invalid',
+    'kind 非 link',
+  )
+  assert.equal(badKind.field, 'link.kind')
+
+  assert.deepEqual(projectV6(store), before)
 })

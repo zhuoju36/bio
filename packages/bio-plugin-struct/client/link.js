@@ -50,6 +50,12 @@ export const LINK_AXES = Object.freeze([
 /** 刚度分量个数（对话框与服务端契约同值）。 */
 export const LINK_STIFFNESS_COUNT = LINK_AXES.length
 
+/** Link 的 6 个局部自由度（与 v10 `LINK_DOFS` 同序）。 */
+export const LINK_DOFS = Object.freeze(['U1', 'U2', 'U3', 'R1', 'R2', 'R3'])
+
+/** 局部轴基判定容差（与文档校验器 / 内核同量级）。 */
+const LOCAL_AXES_TOLERANCE = 1e-9
+
 /**
  * 跨包窗口事件：工作台（模型树 / 属性面板）请求打开连接的刚度对话框。
  *
@@ -222,6 +228,133 @@ export function stiffnessFromLink(link) {
 }
 
 /**
+ * Link Angle β：输入框按**度**显示（与构件 β 同一工程习惯），文档存弧度。
+ *
+ * 空串 = 0（不旋转）；`NaN` / 非数给明确错误。
+ */
+export function linkBetaFromInput(text) {
+  if (typeof text === 'number') {
+    return Number.isFinite(text)
+      ? { ok: true, beta: text }
+      : { ok: false, issues: [{ field: 'beta', message: t('struct.link.error.beta') }] }
+  }
+  const trimmed = typeof text === 'string' ? text.trim() : ''
+  if (trimmed === '') return { ok: true, beta: 0 }
+  const degrees = Number(trimmed)
+  if (!Number.isFinite(degrees)) {
+    return { ok: false, issues: [{ field: 'beta', message: t('struct.link.error.beta') }] }
+  }
+  return { ok: true, beta: (degrees * Math.PI) / 180 }
+}
+
+/** 文档 β（弧度）→ 输入框的度数文本。 */
+export function linkBetaInputText(link) {
+  const beta = link?.beta
+  if (typeof beta !== 'number' || !Number.isFinite(beta)) return ''
+  const degrees = (beta * 180) / Math.PI
+  const rounded = Math.round(degrees * 1e9) / 1e9
+  return String(Object.is(rounded, -0) ? 0 : rounded)
+}
+
+function pointFromLinkAxesInput(raw) {
+  if (!Array.isArray(raw) || raw.length !== 3) return undefined
+  const point = raw.map((component) => {
+    if (typeof component === 'number') return Number.isFinite(component) ? component : Number.NaN
+    if (typeof component !== 'string') return Number.NaN
+    const trimmed = component.trim()
+    return trimmed === '' ? Number.NaN : Number(trimmed)
+  })
+  return point.every((value) => Number.isFinite(value)) ? point : undefined
+}
+
+/**
+ * Link 显式局部轴输入 → `{x,y}`。
+ *
+ * 6 个输入框全部留空 = 不提供（返回 `{ok:true}`，省略 `linkAxes`）；只填了一部分
+ * / 有非数 / 零向量 / x 与 y 平行都明确报错，不猜一个默认轴。
+ */
+export function linkAxesFromInputs(input) {
+  const xRaw = Array.isArray(input?.x) ? input.x : ['', '', '']
+  const yRaw = Array.isArray(input?.y) ? input.y : ['', '', '']
+  const allEmpty = [...xRaw, ...yRaw].every(
+    (component) => component === undefined || (typeof component === 'string' && component.trim() === ''),
+  )
+  if (allEmpty) return { ok: true }
+  const x = pointFromLinkAxesInput(xRaw)
+  const y = pointFromLinkAxesInput(yRaw)
+  if (x === undefined || y === undefined) {
+    return { ok: false, issues: [{ field: 'linkAxes', message: t('struct.link.error.axes') }] }
+  }
+  const normX = Math.hypot(x[0], x[1], x[2])
+  const normY = Math.hypot(y[0], y[1], y[2])
+  if (!(normX > 0) || !(normY > 0)) {
+    return { ok: false, issues: [{ field: 'linkAxes', message: t('struct.link.error.axes-zero') }] }
+  }
+  const cross = Math.hypot(
+    x[1] * y[2] - x[2] * y[1],
+    x[2] * y[0] - x[0] * y[2],
+    x[0] * y[1] - x[1] * y[0],
+  )
+  if (!(cross > LOCAL_AXES_TOLERANCE * normX * normY)) {
+    return { ok: false, issues: [{ field: 'linkAxes', message: t('struct.link.error.axes-parallel') }] }
+  }
+  return { ok: true, linkAxes: { x, y } }
+}
+
+/** 已有 Link 的 `linkAxes` → 输入框初值（6 个字符串；没有给空串）。 */
+export function linkAxesFromLink(link) {
+  const axes = link?.linkAxes
+  const point = (value) =>
+    Array.isArray(value) && value.length === 3
+      ? value.map((component) =>
+          typeof component === 'number' && Number.isFinite(component) ? String(component) : '',
+        )
+      : ['', '', '']
+  return {
+    x: point(axes?.x),
+    y: point(axes?.y),
+  }
+}
+
+function finiteBeta(value) {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(t('struct.link.error.beta'))
+  }
+  return value
+}
+
+function normalizedAxes(value) {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object') throw new Error(t('struct.link.error.axes'))
+  const x = Array.isArray(value.x) && value.x.length === 3 ? value.x.map(Number) : undefined
+  const y = Array.isArray(value.y) && value.y.length === 3 ? value.y.map(Number) : undefined
+  if (
+    x === undefined ||
+    y === undefined ||
+    !x.every((component) => Number.isFinite(component)) ||
+    !y.every((component) => Number.isFinite(component))
+  ) {
+    throw new Error(t('struct.link.error.axes'))
+  }
+  return { x, y }
+}
+
+function linkJointsOf(jointIds, linkGround) {
+  const expected = linkGround === true ? 1 : 2
+  if (!Array.isArray(jointIds) || jointIds.length !== expected) {
+    throw new Error(
+      linkGround === true ? t('struct.link.error.groundJoints') : t('struct.link.error.positions'),
+    )
+  }
+  const joints = jointIds.map((id) => Number(id))
+  if (!joints.every((id) => Number.isInteger(id) && id > 0)) {
+    throw new Error(t('struct.link.error.positions'))
+  }
+  return joints
+}
+
+/**
  * 新建请求体：`{ action:'create', link:{ name?, joints:[i,j], stiffness } }`。
  *
  * v7 的连接与构件同构：两端是 **joint id**（持久身份），不再收坐标。
@@ -229,22 +362,38 @@ export function stiffnessFromLink(link) {
  *
  * 空名称**省略**（服务端把空串当非法名称；省略才是"可选"的正确表达）。
  */
-export function createLinkPayload({ name, jointIds, stiffness } = {}) {
-  if (!Array.isArray(jointIds) || jointIds.length !== 2) {
-    throw new Error(t('struct.link.error.positions'))
-  }
-  const joints = jointIds.map((id) => Number(id))
-  if (!joints.every((id) => Number.isInteger(id) && id > 0)) {
-    throw new Error(t('struct.link.error.positions'))
-  }
+export function createLinkPayload({
+  name,
+  jointIds,
+  stiffness,
+  beta,
+  linkAxes,
+  linkGround,
+  linkPropertyId,
+} = {}) {
+  const ground = linkGround === true
+  const joints = linkJointsOf(jointIds, ground)
   const trimmed = typeof name === 'string' ? name.trim() : ''
+  const propertyId = typeof linkPropertyId === 'string' ? linkPropertyId.trim() : ''
+  const betaValue = finiteBeta(beta)
+  const axes = normalizedAxes(linkAxes)
+  const link = {
+    ...(trimmed === '' ? {} : { name: trimmed }),
+    joints,
+  }
+  if (propertyId !== '') {
+    // v10 规范方式：引用属性库；构件的 stiffness 简写不再写盘。
+    link.linkPropertyId = propertyId
+  } else {
+    if (!Array.isArray(stiffness)) throw new Error(t('struct.link.error.stiffness-required'))
+    link.stiffness = stiffness.map((value) => value)
+  }
+  if (betaValue !== undefined && betaValue !== 0) link.beta = betaValue
+  if (axes !== undefined) link.linkAxes = axes
+  if (ground) link.linkGround = true
   return {
     action: 'create',
-    link: {
-      ...(trimmed === '' ? {} : { name: trimmed }),
-      joints,
-      stiffness: stiffness.map((value) => value),
-    },
+    link,
   }
 }
 
@@ -254,19 +403,58 @@ export function createLinkPayload({ name, jointIds, stiffness } = {}) {
  * 名称显式给 `null`（服务端语义：清除）而不是空串——空串会被当成"非法名称"
  * 整条 patch 被拒。端点坐标不在编辑对话框里改，所以 patch 不带 positions。
  */
-export function updateLinkPayload(id, { name, stiffness } = {}) {
+export function updateLinkPayload(
+  id,
+  {
+    name,
+    stiffness,
+    joints: jointIds,
+    beta,
+    linkAxes,
+    linkGround,
+    linkPropertyId,
+  } = {},
+) {
   if (!Number.isInteger(id) || id <= 0) {
     throw new Error(t('struct.link.error.idInvalid'))
   }
   const trimmed = typeof name === 'string' ? name.trim() : ''
-  return {
-    action: 'update',
-    id,
-    patch: {
-      name: trimmed === '' ? null : trimmed,
-      stiffness: stiffness.map((value) => value),
-    },
+  const patch = {
+    name: trimmed === '' ? null : trimmed,
   }
+  if (jointIds !== undefined) {
+    patch.joints = linkJointsOf(jointIds, linkGround === true)
+  }
+  if (linkPropertyId !== undefined) {
+    if (linkPropertyId === null) {
+      patch.linkPropertyId = null
+    } else if (typeof linkPropertyId === 'string' && linkPropertyId.trim() !== '') {
+      patch.linkPropertyId = linkPropertyId.trim()
+    } else {
+      throw new Error(t('struct.link.error.property-invalid'))
+    }
+  }
+  // stiffness 显式 null = 清除旧简写（切到 Link 属性时必做，避免并存 warning）。
+  if (stiffness === null) {
+    patch.stiffness = null
+  } else if (linkPropertyId === undefined || linkPropertyId === null || linkPropertyId === '') {
+    if (stiffness !== undefined) {
+      if (!Array.isArray(stiffness)) throw new Error(t('struct.link.error.stiffness-required'))
+      patch.stiffness = stiffness.map((value) => value)
+    } else if (linkPropertyId === undefined) {
+      throw new Error(t('struct.link.error.stiffness-required'))
+    }
+  }
+  if (beta !== undefined) {
+    patch.beta = beta === null ? null : finiteBeta(beta)
+  }
+  if (linkAxes !== undefined) {
+    patch.linkAxes = linkAxes === null ? null : normalizedAxes(linkAxes)
+  }
+  if (linkGround !== undefined) {
+    patch.linkGround = linkGround === null ? null : linkGround === true
+  }
+  return { action: 'update', id, patch }
 }
 
 /* ───────────────────────── 派生 warning（服务端单一口径） ───────────────────────── */

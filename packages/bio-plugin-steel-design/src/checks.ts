@@ -1181,6 +1181,28 @@ export function axialSlendernessCheck(context: CheckContext): SteelCheckResult |
 export function runChecksForStation(context: CheckContext): SteelCheckResult[] {
   const results: SteelCheckResult[] = []
   const { member, forces } = context
+  if (member.section.sectionForm !== 'doubly-symmetric') {
+    return [
+      {
+        id: 'gb50017-2017.section-form-unsupported',
+        label: '截面形式（单轴对称 / 斜主轴）',
+        provision: 'GB 50017-2017 8.2.1-4',
+        mandatory: [],
+        status: 'skipped',
+        dc: null,
+        inputs: {
+          combination: context.combination,
+          sectionForm: member.section.sectionForm,
+          label: member.section.label,
+        },
+        reason:
+          `截面「${member.section.label}」为` +
+          (member.section.sectionForm === 'single-symmetric' ? '单轴对称' : '无对称轴（斜主轴）') +
+          '截面：GB 50017-2017 首版的稳定 / 截面分类 / 抗震构造公式只对双轴对称截面实现，' +
+          '已显式跳过该站判据（几何特性仍按真实几何计算，不会用上翼缘冒充全截面）。',
+      },
+    ]
+  }
   const bendingStress =
     Math.abs(forces.Mx) / member.section.Wx + Math.abs(forces.My) / member.section.Wy
   const axialStress = Math.abs(forces.N) / member.section.A

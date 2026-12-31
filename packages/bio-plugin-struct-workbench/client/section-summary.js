@@ -58,6 +58,14 @@ export function partShapeParams(part) {
           b: part.flangeWidth,
           tw: part.webThickness,
           tf: part.flangeThickness,
+          // v10 不等翼缘：真实下翼缘宽 / 厚（缺省仍由 h 形状公式取 = 上翼缘）。
+          ...(typeof part.bottomFlangeWidth === 'number' && Number.isFinite(part.bottomFlangeWidth)
+            ? { bb: part.bottomFlangeWidth }
+            : {}),
+          ...(typeof part.bottomFlangeThickness === 'number' &&
+          Number.isFinite(part.bottomFlangeThickness)
+            ? { tb: part.bottomFlangeThickness }
+            : {}),
         },
         offset,
       }
@@ -194,6 +202,28 @@ export function partGeometry(part) {
   }
 }
 
+/**
+ * I 截面尺寸标签：等翼缘保持旧格式 `H h×b×tw×tf`；上下翼缘不同时补出
+ * 真实下翼缘（宽 × 厚），不把下翼缘显示成上翼缘。
+ */
+function iSectionLabel(part, mm) {
+  const top = `H ${mm(part.height)}×${mm(part.flangeWidth)}×${mm(part.webThickness)}×${mm(part.flangeThickness)}`
+  const bottomWidth = part.bottomFlangeWidth
+  const bottomThickness = part.bottomFlangeThickness
+  const widthDiffers =
+    typeof bottomWidth === 'number' &&
+    Number.isFinite(bottomWidth) &&
+    bottomWidth !== part.flangeWidth
+  const thicknessDiffers =
+    typeof bottomThickness === 'number' &&
+    Number.isFinite(bottomThickness) &&
+    bottomThickness !== part.flangeThickness
+  if (!widthDiffers && !thicknessDiffers) return top
+  const actualWidth = widthDiffers ? bottomWidth : part.flangeWidth
+  const actualThickness = thicknessDiffers ? bottomThickness : part.flangeThickness
+  return `${top}（下翼缘 ${mm(actualWidth)}×${mm(actualThickness)}）`
+}
+
 /** part 的人读标签（毫米，与模型树 / 属性面板口径一致）。 */
 export function partLabel(part) {
   if (part === null || typeof part !== 'object') return '—'
@@ -208,7 +238,7 @@ export function partLabel(part) {
     case 'rect-tube':
       return `方管 ${mm(part.outer)}×${mm(part.height ?? part.outer)}×${mm(part.thickness)}`
     case 'I':
-      return `H ${mm(part.height)}×${mm(part.flangeWidth)}×${mm(part.webThickness)}×${mm(part.flangeThickness)}`
+      return iSectionLabel(part, mm)
     case 'box':
       return `箱形 ${mm(part.width)}×${mm(part.height)}×${mm(part.wallThickness)}`
     case 'tee':

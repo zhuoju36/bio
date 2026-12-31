@@ -162,6 +162,8 @@ function fixture(options: { readonly tailDifference?: boolean } = {}): DocumentV
             flangeWidth: 0.2,
             webThickness: 0.01,
             flangeThickness: 0.02,
+            bottomFlangeWidth: 0.2,
+            bottomFlangeThickness: 0.02,
           },
         ],
         composite: { type: 'SRC' },
@@ -315,8 +317,8 @@ function withMembers(
   return { ...doc, members: doc.members.map(patch) }
 }
 
-test('版本门禁：FORMAT_VERSION = 9；v8 / v7 / bio/v1 文档在打开边界直接拒绝', () => {
-  assert.equal(FORMAT_VERSION, 9)
+test('版本门禁：FORMAT_VERSION = 10；v9 / v8 / v7 / bio/v1 文档在打开边界直接拒绝', () => {
+  assert.equal(FORMAT_VERSION, 10)
   assert.equal(CONVENTIONS, 'bio/v2')
   const makeLegacyDoc = (version: number, conventions = CONVENTIONS) =>
     ({
@@ -344,7 +346,7 @@ test('版本门禁：FORMAT_VERSION = 9；v8 / v7 / bio/v1 文档在打开边界
       },
     }) as unknown as ProjectDocumentV8
 
-  for (const oldVersion of [7, 8]) {
+  for (const oldVersion of [7, 8, 9]) {
     const oldDoc = makeLegacyDoc(oldVersion)
     const direct = v8Report(oldDoc)
     assert.equal(direct.ok, false)
@@ -977,6 +979,82 @@ test('v8 校验：T / 槽钢 / 角钢 / Z 形 part 合法；壁厚交叠与 poly
   assert.match(polygonIssue.message, /不会静默按矩形 \/ 箱形处理/u)
 })
 
+test('v10 校验：I 截面六尺寸必填 / 正数 / 翼缘≥腹板 / 腹板净高 > 0（不等翼缘合法）', () => {
+  const base = constructedDoc()
+  const frameSection = base.frameSections[0]!
+  const withParts = (parts: ProjectDocumentV8['frameSections'][number]['parts']): ProjectDocumentV8 => ({
+    ...base,
+    frameSections: [{ ...frameSection, parts }, ...base.frameSections.slice(1)],
+  })
+  const steel = { id: 'part-1', role: 'steel' as const, materialId: 'mat-2' }
+  const validI = {
+    ...steel,
+    shape: 'I' as const,
+    height: 0.4,
+    flangeWidth: 0.3,
+    webThickness: 0.01,
+    flangeThickness: 0.02,
+    bottomFlangeWidth: 0.15,
+    bottomFlangeThickness: 0.03,
+  }
+  assert.deepEqual(
+    codesOf(v8Report(withParts([validI]))),
+    [],
+    '六尺寸齐全的不等翼缘 I 应合法',
+  )
+
+  // 缺下翼缘宽 / 厚（v9 旧字段）被拒绝：每个字段都报。
+  const { bottomFlangeWidth: _missingWidth, ...withoutWidth } = validI
+  void _missingWidth
+  const missingWidthCodes = codesOf(v8Report(withParts([withoutWidth] as never)))
+  assert.ok(missingWidthCodes.includes('part-geometry-invalid'))
+  const { bottomFlangeThickness: _missingThickness, ...withoutThickness } = validI
+  void _missingThickness
+  assert.ok(
+    codesOf(v8Report(withParts([withoutThickness] as never))).includes('part-geometry-invalid'),
+  )
+
+  // 六个尺寸任一非正（0 / 负数）都报。
+  for (const field of [
+    'height',
+    'flangeWidth',
+    'webThickness',
+    'flangeThickness',
+    'bottomFlangeWidth',
+    'bottomFlangeThickness',
+  ] as const) {
+    for (const bad of [0, -0.01]) {
+      const codes = codesOf(v8Report(withParts([{ ...validI, [field]: bad }] as never)))
+      assert.ok(
+        codes.includes('part-geometry-invalid'),
+        `${field}=${bad} 必须报 part-geometry-invalid`,
+      )
+    }
+  }
+
+  // 上 / 下翼缘宽必须 ≥ 腹板厚。
+  assert.ok(
+    codesOf(v8Report(withParts([{ ...validI, flangeWidth: 0.005 }] as never))).includes(
+      'part-geometry-invalid',
+    ),
+  )
+  assert.ok(
+    codesOf(v8Report(withParts([{ ...validI, bottomFlangeWidth: 0.005 }] as never))).includes(
+      'part-geometry-invalid',
+    ),
+  )
+
+  // 腹板净高 h − tf − tfb 必须 > 0。
+  const overlap = withParts([
+    { ...validI, height: 0.03, flangeThickness: 0.02, bottomFlangeThickness: 0.015 },
+  ] as never)
+  const overlapIssue = v8Report(overlap).issues.find(
+    (candidate) => candidate.code === 'part-geometry-invalid',
+  )
+  assert.ok(overlapIssue, '腹板净高 ≤ 0 必须报 part-geometry-invalid')
+  assert.match(overlapIssue.message, /h − tf − tfb/u)
+})
+
 test('v8 校验：通用 part 用显式 A/J/Iv/Iw，非正特性被拒', () => {
   const base = constructedDoc()
   const frameSection = base.frameSections[0]!
@@ -1123,6 +1201,8 @@ test('v8 校验：surface 恰好 1 个 rect/circle part，且 thickness 与几�
             flangeWidth: 0.1,
             webThickness: 0.01,
             flangeThickness: 0.01,
+            bottomFlangeWidth: 0.1,
+            bottomFlangeThickness: 0.01,
           },
         ],
       },
@@ -1347,6 +1427,56 @@ test('v8 校验：纯板 / 纯膜 + joint csys → joint-csys-plate-membrane-uns
   }
   const codes = codesInV8(doc)
   assert.ok(codes.includes('joint-csys-plate-membrane-unsupported'), `实际 ${codes.join('、')}`)
+})
+
+test('documentV8FromCoordinates：产出 v10；I part 缺下翼缘按等翼缘补齐，显式下翼缘保留', () => {
+  const base = fixture()
+  const iPartWithoutBottom = {
+    id: 'part-1',
+    role: 'steel',
+    materialId: 'mat-2',
+    shape: 'I',
+    height: 0.4,
+    flangeWidth: 0.25,
+    webThickness: 0.01,
+    flangeThickness: 0.02,
+  }
+  const iPartWithBottom = {
+    ...iPartWithoutBottom,
+    bottomFlangeWidth: 0.15,
+    bottomFlangeThickness: 0.03,
+  }
+  const source = {
+    ...base,
+    frameSections: [
+      ...base.frameSections,
+      {
+        id: 'sec-i1',
+        name: 'I 等翼缘默认',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [iPartWithoutBottom],
+      },
+      {
+        id: 'sec-i2',
+        name: 'I 不等翼缘',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [iPartWithBottom],
+      },
+    ],
+  } as unknown as DocumentV8CoordinateSource
+
+  const result = documentV8FromCoordinates(source)
+  assert.equal(result.document.formatVersion, FORMAT_VERSION)
+  assert.equal(result.document.formatVersion, 10)
+  const sections = new Map(result.document.frameSections.map((section) => [section.id, section]))
+  const defaultedPart = sections.get('sec-i1')!.parts[0] as unknown as Record<string, unknown>
+  assert.equal(defaultedPart['bottomFlangeWidth'], 0.25, '缺下翼缘宽 → 等翼缘默认')
+  assert.equal(defaultedPart['bottomFlangeThickness'], 0.02, '缺下翼缘厚 → 等翼缘默认')
+  const explicitPart = sections.get('sec-i2')!.parts[0] as unknown as Record<string, unknown>
+  assert.equal(explicitPart['bottomFlangeWidth'], 0.15, '显式下翼缘宽不被覆盖')
+  assert.equal(explicitPart['bottomFlangeThickness'], 0.03, '显式下翼缘厚不被覆盖')
 })
 
 test('documentV8FromCoordinates：v6 supports 折叠成 joint.support / joint.csys，产出不再有 supports', () => {

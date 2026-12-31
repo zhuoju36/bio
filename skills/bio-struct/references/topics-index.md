@@ -1,6 +1,6 @@
 # BiO 结构无头工具索引（自动生成，请勿手改）
 
-> 共收录 **133** 个**默认可用**的可在 Headless HTTP 模式下经 `/api/tools/call` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。
+> 共收录 **137** 个**默认可用**的可在 Headless HTTP 模式下经 `/api/tools/call` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。
 > 另有 **4** 个可选 Addon 工具（下表“可用性”列标注）：默认 `struct` profile 不包含，需安装 `@building-in-one/bio-bundle-addon-struct-multistory` 后才会出现在 `GET /api/tools`。
 > 精确参数 Schema 请实时查询 `GET /api/tools` 或 `GET /api/openapi.json`。
 
@@ -42,8 +42,8 @@
 | `struct.rename_joint` | reversible | 默认 | 设置或清除一个**节点的显示名称**（按 joint id）：名称只用于显示与溯源，不参与计算、不影响任何引用，因此**不让结果过期**（这点与 set_joint_supp… | supports-links-rigidlinks |
 | `struct.join_joints` | reversible | 默认 | 把 **source 节点合并进 target 节点**（保留 target 的 id 与坐标，source 删除）：所有对 source 的引用（构件端点 / 内部连接点、… | geometry-move、supports-links-rigidlinks |
 | `struct.split_joint` | reversible | 默认 | 把一个**共享节点拆成两个同坐标、不同身份**的节点（按 joint id）：用于"两个重合端点必须分开建模"（零长度 Link、只在一侧加支座 / 局部系、解除刚性连接带来… | supports-links-rigidlinks |
-| `struct.add_link` | reversible | 默认 | 新建一条 **Link（两点线性弹簧）**：给两个 **joint id** 与 6 个**全局坐标**对角刚度 | overview、modeling-workflow、supports-links-rigidlinks |
-| `struct.update_link` | reversible | 默认 | **补丁式**修改一条 Link：只给要改的字段（name / joints / stiffness），省略的键保持原值；要清除名称用 clear:["name"] | supports-links-rigidlinks |
+| `struct.add_link` | reversible | 默认 | 新建一条 **Link（连接）**：给 **joint id** 与 linkPropertyId（引用 Link 属性库）或 6 个**全局坐标**兼容对角刚度 stiff… | overview、modeling-workflow、supports-links-rigidlinks |
+| `struct.update_link` | reversible | 默认 | **补丁式**修改一条 Link：只给要改的字段（name / joints / stiffness / linkPropertyId / beta / linkAxes /… | supports-links-rigidlinks |
 | `struct.delete_link` | reversible | 默认 | 按 id 删除一条 Link | supports-links-rigidlinks |
 | `struct.add_rigid_link` | reversible | 默认 | 新建一条**刚性连接（两点 MPC）**：masterJoint / slaveJoint 是 **joint id**，slave 自由度 = master 同名自由度 | modeling-workflow、supports-links-rigidlinks |
 | `struct.update_rigid_link` | reversible | 默认 | **补丁式**修改一条刚性连接：只给要改的字段（name / masterJoint / slaveJoint / dofs），省略的键保持原值；要清除名称用 clear:[… | supports-links-rigidlinks |
@@ -75,6 +75,10 @@
 | `struct.add_response_spectrum` | reversible | 默认 | 新建一条**命名反应谱**，返回 id | loads-cases-combinations |
 | `struct.update_response_spectrum` | reversible | 默认 | 修改一条命名反应谱（补丁语义：缺键保持原值；给 points 时是**完整替换**） | loads-cases-combinations |
 | `struct.delete_response_spectrum` | reversible | 默认 | 删除一条命名反应谱 | loads-cases-combinations |
+| `struct.list_link_properties` | read | 默认 | 列出文档里的 **Link 属性库**（v10 / ADR-0100）：id / name / type / directions / 质量 / 耦合矩阵等 | supports-links-rigidlinks |
+| `struct.add_link_property` | reversible | 默认 | 新建一条 **Link 属性**（v10：Link 的刚度 / 阻尼 / 非线性本构定义） | supports-links-rigidlinks |
+| `struct.update_link_property` | reversible | 默认 | **补丁式**修改一条 Link 属性：linkProperty 里只给要改的顶层字段（省略的键保持原值）；directions 若给出会整体替换（请给完整的 6 自由度映射） | supports-links-rigidlinks |
+| `struct.delete_link_property` | reversible | 默认 | 删除一条 **Link 属性** | supports-links-rigidlinks |
 | `struct.list_groups` | read | 默认 | 列出当前文档的**显式编组**（id / 名称 / membership / 父组 / 三类成员计数与节点成员 joint id）与**施工阶段计划**（每条 staged-… | groups-stages |
 | `struct.add_group` | reversible | 默认 | 新建一个**显式编组**（membership: explicit，用户显式选择集） | groups-stages |
 | `struct.update_group` | reversible | 默认 | **补丁式**修改一个显式编组：只给要改的键（name / kind / parentId / order / attributes / jointIds） | groups-stages |

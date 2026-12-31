@@ -9,7 +9,11 @@ import {
   hashAnalysisModel,
 } from '@building-in-one/bio-struct-analysis'
 import { caseResultOf, isEnvelopeCaseResult } from '@building-in-one/bio-struct-analysis'
-import type { AnalysisModel, SolveResult } from '@building-in-one/bio-struct-analysis'
+import type {
+  AnalysisModel,
+  ProjectDocumentV8,
+  SolveResult,
+} from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import { FemrsSolver, createNodeLoader } from '@building-in-one/bio-struct-solver-femrs'
 
@@ -82,15 +86,47 @@ function summarize(result: SolveResult, name: string): {
 
 /* ─────────────────────────── 版本门（无需 femrs） ─────────────────────────── */
 
-test('版本门：v7 文档原样打开', () => {
+/** 去掉 I part 的上下翼缘区分字段并标成 v9：构造一份真实遗留 v9 夹具。 */
+function v9Fixture(document: ProjectDocumentV8): Record<string, unknown> {
+  const clone = JSON.parse(JSON.stringify(document)) as {
+    formatVersion: number
+    frameSections?: { parts?: Record<string, unknown>[] }[]
+  }
+  for (const section of clone.frameSections ?? []) {
+    for (const part of section.parts ?? []) {
+      if (part['shape'] === 'I') {
+        delete part['bottomFlangeWidth']
+        delete part['bottomFlangeThickness']
+      }
+    }
+  }
+  clone.formatVersion = 9
+  return clone as unknown as Record<string, unknown>
+}
+
+test('版本门：当前 v10 文档原样打开', () => {
   const workspace = buildWorkspace('portal-frame')
   const document = normalizeOpenDocument(workspace.document)
 
   assert.equal(document.formatVersion, FORMAT_VERSION)
-  assert.equal(document, workspace.document, 'v7 文档原样返回，不做任何改写')
+  assert.equal(document, workspace.document, '当前文档原样返回，不做任何改写')
 })
 
-test('版本门：v4 / v5 / v6 / v7 文档显式拒绝（不再支持读取）', () => {
+test('版本门：v9 文档经唯一迁移打开为 v10（I part 下翼缘 = 上翼缘）', () => {
+  const current = buildWorkspace('steel-frame').document
+  const v9 = v9Fixture(current)
+  const migrated = normalizeOpenDocument(v9)
+
+  assert.equal(migrated.formatVersion, FORMAT_VERSION)
+  const hPart = migrated.frameSections.find((section) => section.name === 'H400×300×10×16')
+    ?.parts[0]
+  assert.ok(hPart?.shape === 'I', '钢框架夹具是 I 截面')
+  assert.equal(hPart.bottomFlangeWidth, hPart.flangeWidth, 'v9 等翼缘迁移后下翼缘 = 上翼缘')
+  assert.equal(hPart.bottomFlangeThickness, hPart.flangeThickness)
+  assert.equal(normalizeOpenDocument(migrated), migrated, '已是 v10 的文档不再改写')
+})
+
+test('版本门：v8 及更早文档显式拒绝（不做迁移）', () => {
   const current = buildWorkspace('portal-frame')
   const v6Shape = toV6View(current.document)
   for (const version of [4, 5, 6, 7, 8]) {
@@ -99,8 +135,8 @@ test('版本门：v4 / v5 / v6 / v7 文档显式拒绝（不再支持读取）',
       (error: unknown) => {
         assert.ok(error instanceof Error)
         assert.match(error.message, /format-version-unsupported/)
-        assert.match(error.message, /只支持 v9/)
-        assert.match(error.message, /不做 v8 及更早版本迁移/)
+        assert.match(error.message, /只支持 v10/)
+        assert.match(error.message, /v8 及更早版本不做迁移/)
         return true
       },
       `v${version} 文档必须被拒绝`,
@@ -109,14 +145,14 @@ test('版本门：v4 / v5 / v6 / v7 文档显式拒绝（不再支持读取）',
   assert.throws(() => normalizeOpenDocument(null), /document-malformed/)
 })
 
-test('版本门：v3 文档显式拒绝，文案说明只支持 v9', () => {
+test('版本门：v3 文档显式拒绝，文案说明只支持 v10', () => {
   assert.throws(
     // v3 及更早是破坏性变更（ADR-0024），不提供迁移。
     () => normalizeOpenDocument({ ...buildWorkspace('portal-frame').document, formatVersion: 3 }),
     (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /format-version-unsupported/)
-      assert.match(error.message, /只支持 v9/)
+      assert.match(error.message, /只支持 v10/)
       assert.match(error.message, /ADR-0021/)
       return true
     },

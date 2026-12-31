@@ -431,7 +431,19 @@ function sectionBoxFor(sectionId, sectionById, cache, unitScale) {
     shape = typeof part.shape === 'string' ? part.shape : ''
     let rawWidth = NaN
     let rawHeight = NaN
-    if (shape === 'I' || shape === 'tee' || shape === 'channel' || shape === 'zed') {
+    if (shape === 'I') {
+      // v10：上下翼缘可以不同宽；外轮廓包络取两者较大值，不能丢掉下翼缘。
+      const topWidth = finiteNumber(part.flangeWidth ?? part.width, NaN)
+      const bottomWidth = finiteNumber(part.bottomFlangeWidth, NaN)
+      if (Number.isFinite(topWidth) && topWidth > 0 && Number.isFinite(bottomWidth) && bottomWidth > 0) {
+        rawWidth = Math.max(topWidth, bottomWidth)
+      } else if (Number.isFinite(topWidth) && topWidth > 0) {
+        rawWidth = topWidth
+      } else if (Number.isFinite(bottomWidth) && bottomWidth > 0) {
+        rawWidth = bottomWidth
+      }
+      rawHeight = finiteNumber(part.height, NaN)
+    } else if (shape === 'tee' || shape === 'channel' || shape === 'zed') {
       rawWidth = finiteNumber(part.flangeWidth ?? part.width, NaN)
       rawHeight = finiteNumber(part.height, NaN)
     } else if (shape === 'circle-tube') {

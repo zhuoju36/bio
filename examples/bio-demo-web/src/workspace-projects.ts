@@ -9,16 +9,17 @@
  * 里选回来——项目没有"住在磁盘哪个目录"的概念。本模块把这件事补成最小闭环：
  *
  * ```
- * 目录 + project.json（v8 文档）  ←→  工作区 id `fs:<相对路径>`
+ * 目录 + project.json（当前 v10 文档）  ←→  工作区 id `fs:<相对路径>`
  * ```
  *
  * 工作区 id 用**相对 POSIX 路径**而不是绝对路径：id 会出现在 URL、左栏下拉
  * 与求解请求里，绝对路径既泄露机器目录结构，也让"同一份项目换机器打开"失效。
  * 绝对根目录由服务端在每次请求时给出。
  *
- * 磁盘 `project.json` **只写 v8**（材料/截面对象化、joints 一等实体，
- * `formatVersion: 8`）；打开时非 v8 文档由 `normalizeOpenDocument` 显式拒绝
- * （`format-version-unsupported`，ADR-0059）。
+ * 磁盘 `project.json` **只写当前 v10**（材料/截面对象化、joints 一等实体）；
+ * 打开时 v9 经 `normalizeOpenDocument` 唯一迁移为 v10，v8 及更早版本显式拒绝
+ * （`format-version-unsupported`，ADR-0099）。首次把 v9 原文写成 v10 前保留
+ * 只读备份 `project.v9.bak.json`。
  *
  * ## 安全边界（与 `workspace-files.ts` 同一口径，但这里是**写**）
  *
@@ -36,6 +37,7 @@
  */
 
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -59,6 +61,7 @@ import type {
   ProjectDocumentV8,
   SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
+import { migrateDocumentToCurrent } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import {
@@ -72,6 +75,14 @@ import {
 
 /** 项目文件固定名（在目录里就是"这是一个工作区"的标记）。 */
 export const PROJECT_FILE_NAME = 'project.json'
+
+/**
+ * 首次把 v9 项目升级写为 v10 前保留的只读备份（ADR-0099 D3）。
+ *
+ * 只在 `project.json` 仍是 v9 时生成一次；已存在则**不覆盖**，保留最早的
+ * v9 原件。备份内容是从磁盘直接读到的原始字节，不是内存里的迁移结果。
+ */
+export const PROJECT_V9_BACKUP_NAME = 'project.v9.bak.json'
 
 /** 磁盘工作区 id 前缀。 */
 export const WORKSPACE_PROJECT_PREFIX = 'fs:'
@@ -661,8 +672,8 @@ export function createProjectWorkspace(
   const relPath = parentRel === '' ? name : `${parentRel}/${name}`
   const projectFile = join(targetAbsolute, PROJECT_FILE_NAME)
   try {
-    // 磁盘格式就是 v7（ADR-0056 D3）：新建与保存写同一形状，打开时 v4 / v5 / v6
-    // 由 `normalizeOpenDocument` 一次性迁移，不做 v7 → v6 写回。
+    // 新建与保存写同一当前格式（v10）。打开时 v9 由 `normalizeOpenDocument`
+    // 一次性迁移，v8 及更早版本不做迁移。
     writeProjectFile(projectFile, `${JSON.stringify(createEmptyProjectDocument(name), null, 2)}\n`)
   } catch (error) {
     // 清理"刚建的空目录"：只删自己刚创建的这一层，且不递归删别的目录。
@@ -770,11 +781,70 @@ export function readProjectWorkspace(root: string, id: unknown): LoadedProjectWo
 }
 
 /**
+ * 若磁盘上的 `project.json` 仍是 v9，则在写回 v10 前保留只读备份
+ * `project.v9.bak.json`（ADR-0099 D3）。
+ *
+ * 备份必须在替换 `project.json` **之前**完成：先把原始字节完整写成备份，
+ * 成功后才继续写临时文件 + rename。已存在备份时不覆盖（`wx` 排他创建也挡住
+ * 并发保存的竞态）。备份写失败时抛可操作错误，**不**继续写 v10——否则用户会
+ * 以为保存成功，却失去了唯一一份 v9 原件。
+ */
+function preserveV9Backup(
+  realTarget: string,
+  projectFile: string,
+  parsed: unknown,
+): void {
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
+  if ((parsed as { readonly formatVersion?: unknown }).formatVersion !== 9) return
+
+  const backupFile = join(realTarget, PROJECT_V9_BACKUP_NAME)
+  if (existsSync(backupFile)) return
+
+  let original: Buffer
+  try {
+    original = readFileSync(projectFile)
+  } catch (error) {
+    throw new WorkspaceProjectError(
+      'workspace-project-save-failed',
+      `保存前备份 v9 原文失败：无法读取 ${PROJECT_FILE_NAME}（${messageOf(error)}）；` +
+        '未写入 v10，project.json 保持原样，请确认文件权限后重试。',
+      500,
+      PROJECT_V9_BACKUP_NAME,
+    )
+  }
+  try {
+    // `wx`：文件已存在则失败，避免并发保存/外部建法覆盖最早的 v9 备份。
+    writeFileSync(backupFile, original, { flag: 'wx' })
+    // 只读：这是恢复用的原件，正常保存路径不应再改它。
+    chmodSync(backupFile, 0o444)
+  } catch (error) {
+    if (errnoCode(error) === 'EEXIST') return
+    // 清掉可能已写出的半份备份，再报错；不能让下一次保存误以为备份已存在。
+    try {
+      if (existsSync(backupFile)) unlinkSync(backupFile)
+    } catch {
+      // 清理失败不掩盖备份失败的根本原因。
+    }
+    throw new WorkspaceProjectError(
+      'workspace-project-save-failed',
+      `保存前备份 v9 原文失败：无法写入 ${PROJECT_V9_BACKUP_NAME}（${messageOf(error)}）；` +
+        '未写入 v10，project.json 保持原样，请解决备份路径后重试。',
+      500,
+      PROJECT_V9_BACKUP_NAME,
+    )
+  }
+}
+
+/**
  * 把工作台当前文档原子写回项目 `project.json`。
  *
  * 原子性：先写同目录的临时文件（隐藏名，发现扫描不会把它当项目），再 `rename`
  * 覆盖目标。失败时删除临时文件，不留半份 JSON。只允许覆盖**已存在**的项目
  * 文件——路径合法性 + `readProjectWorkspace` 已经保证"这个目录是一个已有项目"。
+ *
+ * 版本门：若磁盘旧文件是 v9，写回前先保留只读备份 `project.v9.bak.json`
+ * （内容为旧文件原始字节，ADR-0099 D3）；传入文档若仍是 v9 形状，先经唯一的
+ * `migrateDocumentToCurrent` 迁移为 v10 再落盘——本程序不写 v9。
  *
  * @returns 相对根目录的项目文件路径（用于界面提示/日志）。
  */
@@ -790,7 +860,15 @@ export function saveProjectWorkspace(
   const realTarget = realpathSync(targetAbsolute)
   const projectFile = join(realTarget, PROJECT_FILE_NAME)
 
-  const text = `${JSON.stringify(document, null, 2)}\n`
+  // v9 → v10 只在这里的磁盘写入边界兜底一次；正常路径已由打开入口迁移。
+  const writeDocument =
+    (document as { readonly formatVersion?: unknown }).formatVersion === 9
+      ? migrateDocumentToCurrent(document)
+      : document
+
+  preserveV9Backup(realTarget, projectFile, loaded.raw)
+
+  const text = `${JSON.stringify(writeDocument, null, 2)}\n`
   const tmpFile = join(
     realTarget,
     `.${PROJECT_FILE_NAME}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,

@@ -175,7 +175,7 @@ function collectDecisionIssues(
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     return validateProjectDocumentV8(raw as unknown as ProjectDocumentV8).issues
   }
-  // 版本门本身也要进 issues：v4 / v5 / v6 不再是"内容有问题的文档"，而是
+  // 版本门本身也要进 issues：v8 及更早不再是"内容有问题的文档"，而是
   // 打开路径根本不接受的格式；只跑内容校验会把它们报成一堆字段级 warning。
   try {
     normalizeOpenDocument(raw)
@@ -232,8 +232,9 @@ export function openRequest(
     }
   }
 
-  // 版本门：**只接受 v8**（ADR-0056）；v4 / v5 / v6 文件已不再支持读取，
-  // `normalizeOpenDocument` 会给出可操作的 `format-version-unsupported`。
+  // 版本门：接受当前 v10，v9 经 `normalizeOpenDocument` 唯一迁移为 v10
+  // （ADR-0099）；v8 及更早不再支持读取，会给出可操作的
+  // `format-version-unsupported`。
   let loaded: ProjectDocumentV8
   try {
     loaded = normalizeOpenDocument(request.document)

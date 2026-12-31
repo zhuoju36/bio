@@ -45,6 +45,7 @@ import { t } from './i18n.js'
 import {
   DESIGN_FIELDS,
   FRAME_TEMPLATES,
+  I_FLANGE_FIELD_PAIRS,
   MATERIAL_KIND_OPTIONS,
   PART_ROLE_LABELS,
   PART_SHAPE_LABELS,
@@ -1601,9 +1602,14 @@ export function openSectionDialog(api, options = {}) {
     surfacePrestrainXInput.setDisabled(saving)
     surfacePrestrainYInput.setDisabled(saving)
     cableAreaInput.setDisabled(saving)
-    for (const control of partControls) {
+    for (const [index, control] of partControls.entries()) {
       control.select.setDisabled(saving)
       for (const input of control.fields.values()) input.setDisabled(saving)
+      if (control.bottomLinked !== undefined) {
+        const linked = draft.parts[index]?.bottomLinked !== false
+        control.bottomLinked.setDisabled(saving)
+        for (const input of control.bottomInputs ?? []) input.setDisabled(saving || linked)
+      }
     }
     for (const child of frame.listNode.children) {
       if (child.tagName === 'BUTTON') child.disabled = saving
@@ -1727,6 +1733,8 @@ export function openSectionDialog(api, options = {}) {
         refresh()
       })
       const fields = new Map()
+      const bottomInputs = new Map()
+      let bottomLinkedControl
       const nodes = [
         kit.field({
           label: '材料',
@@ -1740,6 +1748,48 @@ export function openSectionDialog(api, options = {}) {
         }).element,
       ]
       for (const field of partFieldsOfShape(descriptor.shape)) {
+        const linkedBottomKey =
+          descriptor.shape === 'I'
+            ? I_FLANGE_FIELD_PAIRS.find(([, top]) => top === field.key)?.[0]
+            : undefined
+        const isBottomField =
+          descriptor.shape === 'I' &&
+          I_FLANGE_FIELD_PAIRS.some(([bottom]) => bottom === field.key)
+        if (field.key === 'bottomFlangeWidth' && descriptor.shape === 'I') {
+          bottomLinkedControl = kit.checkbox({
+            className: `defs-part-${String(index)}-bottom-linked`,
+            label: '下翼缘与上翼缘相同（联动）',
+            checked: draftPart.bottomLinked !== false,
+            onChange: (checked) => {
+              const nextFields = { ...(draft.parts[index].fields ?? {}) }
+              if (checked) {
+                for (const [bottom, top] of I_FLANGE_FIELD_PAIRS) {
+                  if (typeof nextFields[top] === 'string') nextFields[bottom] = nextFields[top]
+                  const bottomInput = fields.get(bottom)
+                  if (bottomInput !== undefined && typeof nextFields[bottom] === 'string') {
+                    bottomInput.setValue(nextFields[bottom])
+                  }
+                }
+              }
+              draft.parts[index] = {
+                ...draft.parts[index],
+                bottomLinked: checked,
+                fields: nextFields,
+              }
+              dirty = true
+              refresh()
+            },
+          })
+          nodes.push(
+            kit.field({
+              label: '翼缘联动',
+              control: bottomLinkedControl,
+              row: true,
+              labelWidth: SECTION_LABEL_WIDTH,
+              help: '勾选时下翼缘宽 / 厚自动等于上翼缘；取消后可分别输入（v10 腹板净高 = h − 上翼缘厚 − 下翼缘厚）。',
+            }).element,
+          )
+        }
         const input = kit.number({
           className: `defs-part-field defs-part-${String(index)}-${field.key}`,
           value: draftPart.fields?.[field.key] ?? '',
@@ -1751,10 +1801,16 @@ export function openSectionDialog(api, options = {}) {
             ...draft.parts[index],
             fields: { ...(draft.parts[index].fields ?? {}), [field.key]: input.value },
           }
+          // 联动：上翼缘改动时把下翼缘草稿与输入框同步到同一个值。
+          if (linkedBottomKey !== undefined && draft.parts[index].bottomLinked !== false) {
+            draft.parts[index].fields[linkedBottomKey] = input.value
+            fields.get(linkedBottomKey)?.setValue(input.value)
+          }
           dirty = true
           refresh()
         })
         fields.set(field.key, input)
+        if (isBottomField) bottomInputs.set(field.key, input)
         // 钢筋层数：输入框 + 「－ / ＋」放在同一个 flex 行里（否则按钮会被
         // 表单的行式布局挤到下一行）。
         let control = input
@@ -1881,7 +1937,18 @@ export function openSectionDialog(api, options = {}) {
       }
       card.body.append(...nodes)
       partsHost.append(card.element)
-      partControls.push({ select: materialSelect, fields, offset: offsetControl, rebarTotal })
+      partControls.push({
+        select: materialSelect,
+        fields,
+        offset: offsetControl,
+        rebarTotal,
+        ...(descriptor.shape === 'I'
+          ? {
+              bottomLinked: bottomLinkedControl,
+              bottomInputs: [...bottomInputs.values()],
+            }
+          : {}),
+      })
     }
   }
 

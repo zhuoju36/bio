@@ -163,6 +163,31 @@ test('不支持的截面/牌号显式跳过或拒绝（不按 H 形等效、不�
   )
 })
 
+test('v10 不等翼缘 I：单轴对称显式跳过，不按上翼缘冒充全截面', () => {
+  const base = testDocument()
+  const asymmetric = {
+    ...base,
+    frameSections: base.frameSections.map((section) => ({
+      ...section,
+      parts: section.parts.map((part) =>
+        part.shape === 'I'
+          ? { ...part, bottomFlangeWidth: 0.08, bottomFlangeThickness: 0.008 }
+          : part,
+      ),
+    })),
+  } as unknown as typeof base
+  assert.throws(
+    () => runAluminumDesign(fakeAnalysis({ document: asymmetric }), STATE),
+    (error: unknown) => {
+      assert.ok(error instanceof AluminumDesignError)
+      assert.match(error.message, /全部被跳过/)
+      assert.match(error.message, /单轴对称/)
+      assert.match(error.message, /不会用上翼缘冒充全截面/)
+      return true
+    },
+  )
+})
+
 test('非铝合金材料（kind 不是 aluminum）即使牌号字符串像铝合金也拒绝', () => {
   const base = testDocument()
   const steel = {

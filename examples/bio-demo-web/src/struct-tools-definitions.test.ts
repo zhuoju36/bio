@@ -202,7 +202,7 @@ function openStore(document: ProjectDocumentV8): StructModelStore {
   return StructModelStore.from(document)
 }
 
-test('工具表：21 个定义层工具，顺序稳定；2 个只读 + 19 个可逆', () => {
+test('工具表：25 个定义层工具，顺序稳定；3 个只读 + 22 个可逆', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => tool.name),
@@ -213,6 +213,8 @@ test('工具表：21 个定义层工具，顺序稳定；2 个只读 + 19 个可
     [
       'read',
       ...Array.from({ length: 16 }, () => 'reversible' as const),
+      'read',
+      ...Array.from({ length: 3 }, () => 'reversible' as const),
       'read',
       ...Array.from({ length: 3 }, () => 'reversible' as const),
     ],
@@ -240,6 +242,10 @@ test('工具表：21 个定义层工具，顺序稳定；2 个只读 + 19 个可
     'struct.add_response_spectrum',
     'struct.update_response_spectrum',
     'struct.delete_response_spectrum',
+    'struct.list_link_properties',
+    'struct.add_link_property',
+    'struct.update_link_property',
+    'struct.delete_link_property',
   ]) {
     assert.ok(
       harness.tools.some((tool) => tool.name === name),
@@ -501,6 +507,155 @@ test('截面：新增框架截面 / 更新 part 尺寸（完整替换）→ 与�
   assert.equal(undoSteps(harness), 3)
   undo(harness)
   assert.ok(documentOf(harness).frameSections.some((item) => item.id === sectionId))
+})
+
+test('截面：I 型六尺寸（上下翼缘不同）可经工具写入；省略下翼缘默认同上翼缘', async () => {
+  const harness = createHarness()
+  const created = await call(harness, 'struct.add_section', {
+    category: 'frame',
+    name: '不等翼缘 H',
+    shape: 'I',
+    materialId: 'mat-1',
+    height: 0.5,
+    flangeWidth: 0.2,
+    flangeThickness: 0.02,
+    webThickness: 0.01,
+    bottomFlangeWidth: 0.3,
+    bottomFlangeThickness: 0.03,
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error)
+  if (!created.ok) return
+  const sectionId = created.value.sectionId as string
+  const part = documentOf(harness).frameSections.find((item) => item.id === sectionId)?.parts[0]
+  assert.equal(part?.shape, 'I')
+  if (part?.shape !== 'I') return
+  assert.equal(part.bottomFlangeWidth, 0.3)
+  assert.equal(part.bottomFlangeThickness, 0.03)
+
+  const symmetric = await call(harness, 'struct.add_section', {
+    category: 'frame',
+    name: '对称 H',
+    shape: 'I',
+    materialId: 'mat-1',
+    height: 0.4,
+    flangeWidth: 0.2,
+    flangeThickness: 0.02,
+    webThickness: 0.01,
+  })
+  assert.equal(symmetric.ok, true, symmetric.ok ? '' : symmetric.error)
+  if (!symmetric.ok) return
+  const symmetricPart = documentOf(harness)
+    .frameSections.find((item) => item.id === (symmetric.value.sectionId as string))
+    ?.parts[0]
+  assert.equal(symmetricPart?.shape, 'I')
+  if (symmetricPart?.shape !== 'I') return
+  assert.equal(symmetricPart.bottomFlangeWidth, 0.2)
+  assert.equal(symmetricPart.bottomFlangeThickness, 0.02)
+
+  const updated = await call(harness, 'struct.update_section', {
+    id: sectionId,
+    category: 'frame',
+    shape: 'I',
+    materialId: 'mat-1',
+    height: 0.5,
+    flangeWidth: 0.2,
+    flangeThickness: 0.02,
+    webThickness: 0.01,
+    bottomFlangeWidth: 0.25,
+    bottomFlangeThickness: 0.025,
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
+  const updatedPart = documentOf(harness)
+    .frameSections.find((item) => item.id === sectionId)
+    ?.parts[0]
+  assert.equal(updatedPart?.shape, 'I')
+  if (updatedPart?.shape !== 'I') return
+  assert.equal(updatedPart.bottomFlangeWidth, 0.25)
+  assert.equal(updatedPart.bottomFlangeThickness, 0.025)
+})
+
+test('Link 属性工具：list / add / update（补丁 + clear）/ delete，与 HTTP 同一后端，undo 可回退', async () => {
+  const harness = createHarness()
+  const empty = await call(harness, 'struct.list_link_properties', {})
+  assert.equal(empty.ok, true, empty.ok ? '' : empty.error)
+  if (!empty.ok) return
+  assert.equal(empty.value.count, 0)
+
+  const created = await call(harness, 'struct.add_link_property', {
+    linkProperty: {
+      name: '隔震垫',
+      type: 'linear',
+      weight: 50,
+      directions: { U2: { effectiveStiffness: 1e6 } },
+    },
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error)
+  if (!created.ok) return
+  assert.equal(created.value.linkPropertyId, 'linkprop-1')
+  assert.equal(created.value.name, '隔震垫')
+  assert.equal(created.value.linkPropertyType, 'linear')
+  assert.equal(created.value.recorded, true)
+  assert.equal(undoSteps(harness), 1)
+
+  const listed = await call(harness, 'struct.list_link_properties', {})
+  assert.equal(listed.ok, true)
+  if (!listed.ok) return
+  assert.equal(listed.value.count, 1)
+  const stored = documentOf(harness).linkProperties?.[0]
+  assert.equal(stored?.weight, 50)
+  assert.deepEqual(stored?.directions, { U2: { effectiveStiffness: 1e6 } })
+
+  // 补丁语义：只给的字段改，directions 整体替换，clear 清掉 weight。
+  const updated = await call(harness, 'struct.update_link_property', {
+    id: 'linkprop-1',
+    linkProperty: {
+      mass: 100,
+      directions: {
+        U1: { effectiveStiffness: 2e6 },
+        U2: { effectiveStiffness: 3e6 },
+      },
+    },
+    clear: ['weight'],
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
+  if (!updated.ok) return
+  assert.equal(updated.value.name, '隔震垫')
+  const afterUpdate = documentOf(harness).linkProperties?.[0]
+  assert.equal(afterUpdate?.mass, 100)
+  assert.equal(afterUpdate?.weight, undefined, 'clear 应删掉 weight 键')
+  assert.deepEqual(afterUpdate?.directions, {
+    U1: { effectiveStiffness: 2e6 },
+    U2: { effectiveStiffness: 3e6 },
+  })
+  assert.equal(undoSteps(harness), 2)
+
+  // 重名 / 未知 id 显式拒绝、不记历史。
+  const duplicate = await call(harness, 'struct.add_link_property', {
+    linkProperty: {
+      name: '隔震垫',
+      type: 'linear',
+      directions: { U1: { effectiveStiffness: 1e6 } },
+    },
+  })
+  assert.equal(duplicate.ok, false)
+  if (!duplicate.ok) assert.match(duplicate.error, /已存在/)
+  const missing = await call(harness, 'struct.update_link_property', {
+    id: 'linkprop-404',
+    linkProperty: { mass: 1 },
+  })
+  assert.equal(missing.ok, false)
+  if (!missing.ok) assert.match(missing.error, /不在当前文档中/)
+  assert.equal(undoSteps(harness), 2)
+
+  const deleted = await call(harness, 'struct.delete_link_property', { id: 'linkprop-1' })
+  assert.equal(deleted.ok, true, deleted.ok ? '' : deleted.error)
+  if (!deleted.ok) return
+  assert.equal(deleted.value.recorded, true)
+  assert.equal(documentOf(harness).linkProperties?.length, 0)
+  assert.equal(undoSteps(harness), 3)
+
+  undo(harness)
+  assert.equal(documentOf(harness).linkProperties?.[0]?.name, '隔震垫', '撤销删除恢复属性')
 })
 
 test('截面：面截面单 part + thickness；v6 的 params / 缺厚度都被拒绝，不记历史', async () => {
@@ -1072,6 +1227,12 @@ test('锁定：定义写工具全部拒绝，只读清单仍可用；文档与�
     ['struct.update_combination', { combinationName: '基本组合' }],
     ['struct.delete_combination', { combinationName: '基本组合' }],
     ['struct.generate_combinations', { generatorId: 'gb50068-auto' }],
+    [
+      'struct.add_link_property',
+      { linkProperty: { name: 'X', type: 'linear', directions: { U1: { effectiveStiffness: 1e6 } } } },
+    ],
+    ['struct.update_link_property', { id: 'linkprop-1', linkProperty: { mass: 1 } }],
+    ['struct.delete_link_property', { id: 'linkprop-1' }],
   ]
   for (const [name, args] of writes) {
     const rejected = await call(harness, name, args)
@@ -1080,6 +1241,8 @@ test('锁定：定义写工具全部拒绝，只读清单仍可用；文档与�
   }
   const listed = await call(harness, 'struct.list_definitions', { kind: 'material' })
   assert.equal(listed.ok, true, '只读清单不受锁定影响')
+  const linkProperties = await call(harness, 'struct.list_link_properties', {})
+  assert.equal(linkProperties.ok, true, 'Link 属性只读清单不受锁定影响')
   assert.equal(undoSteps(harness), 0)
 })
 

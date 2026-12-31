@@ -523,8 +523,18 @@ export const structMessages = {
     'struct.link.dialog.edit': '连接 #{id}',
     'struct.link.dialog.properties': '连接属性',
     'struct.link.dialog.name': '名称（可选）',
+    'struct.link.field.joint1': '端点 1（joint id）',
+    'struct.link.field.joint2': '端点 2（joint id）',
+    'struct.link.field.beta': 'Link Angle β（°）',
+    'struct.link.field.property': 'Link 属性',
+    'struct.link.field.axes': '显式局部轴（零长 / 落地 Link）',
+    'struct.link.field.ground': '落地（1 节点，j 端接地）',
+    'struct.link.field.property-none': '（无：使用六刚度简写）',
+    'struct.link.field.property-missing': '已缺失（#{id}）',
+    'struct.link.note.property': '引用 Link 属性时忽略六刚度简写；属性在「Link 属性」对话框中维护。',
     'struct.link.panel.hint': '依次点两个端点创建连接；Esc 或关闭浮窗退出绘制',
     'struct.link.endpoint': '端点 {index}：{target} {point}',
+    'struct.link.endpoint.grounded': '端点 2：接地（j 端）',
     'struct.link.endpoint.node': '节点 #{id}',
     'struct.link.endpoint.isolated': '孤立节点',
     'struct.link.endpoint.member': '构件 #{id} {end} 端',
@@ -544,6 +554,14 @@ export const structMessages = {
     'struct.link.error.count': '刚度必须恰好是 6 个数（UX / UY / UZ / RX / RY / RZ）。',
     'struct.link.error.positions': '连接端点坐标缺失或非法：需要两个三维有限点（米）。',
     'struct.link.error.idInvalid': '连接 id 必须是正整数。',
+    'struct.link.error.beta': 'Link Angle β 必须是有限数（度）。',
+    'struct.link.error.axes': '显式局部轴 x / y 必须是 3 个有限数（方向向量）；全部留空表示不提供。',
+    'struct.link.error.axes-zero': '显式局部轴 x / y 必须是非零方向向量。',
+    'struct.link.error.axes-parallel': '显式局部轴 x 与 y 不能平行（无法确定 z = x × y）。',
+    'struct.link.error.groundJoints': '落地 Link 只能有 1 个 joint（j 端接地）。',
+    'struct.link.error.joints': '端点 joint id 必须是正整数；落地 Link 只需端点 1。',
+    'struct.link.error.stiffness-required': '未引用 Link 属性时必须给出 6 个刚度。',
+    'struct.link.error.property-invalid': 'Link 属性 id 必须是非空字符串或 null（清除引用）。',
     'struct.link.error.saveFailed': '保存连接失败：{reason}',
     'struct.link.error.deleteFailed': '删除连接失败：{reason}',
     'struct.link.created': '已创建连接 #{id}（继续绘制；Esc 或关闭浮窗结束）',
@@ -1176,8 +1194,18 @@ export const structMessages = {
     'struct.link.dialog.edit': 'Link #{id}', // needs-review
     'struct.link.dialog.properties': 'Link properties', // needs-review
     'struct.link.dialog.name': 'Name (optional)', // needs-review
+    'struct.link.field.joint1': 'Endpoint 1 (joint id)', // needs-review
+    'struct.link.field.joint2': 'Endpoint 2 (joint id)', // needs-review
+    'struct.link.field.beta': 'Link Angle β (°)', // needs-review
+    'struct.link.field.property': 'Link property', // needs-review
+    'struct.link.field.axes': 'Explicit local axes (zero-length / grounded link)', // needs-review
+    'struct.link.field.ground': 'Grounded (1 joint, j end grounded)', // needs-review
+    'struct.link.field.property-none': '(none: use 6-stiffness shorthand)', // needs-review
+    'struct.link.field.property-missing': 'Missing (#{id})', // needs-review
+    'struct.link.note.property': 'Six-stiffness shorthand is ignored when a Link property is referenced; edit properties in the "Link property" dialog.', // needs-review
     'struct.link.panel.hint': 'Pick two endpoints to create a link; Esc or close the panel to stop drawing', // needs-review
     'struct.link.endpoint': 'Endpoint {index}: {target} {point}', // needs-review
+    'struct.link.endpoint.grounded': 'Endpoint 2: grounded (j end)', // needs-review
     'struct.link.endpoint.node': 'Joint #{id}', // needs-review
     'struct.link.endpoint.isolated': 'Isolated point', // needs-review
     'struct.link.endpoint.member': 'Member #{id} {end} end', // needs-review
@@ -1198,6 +1226,14 @@ export const structMessages = {
     'struct.link.error.positions':
       'Link endpoint positions are missing or invalid: two finite 3D points (m) are required.', // needs-review
     'struct.link.error.idInvalid': 'Link id must be a positive integer.', // needs-review
+    'struct.link.error.beta': 'Link Angle β must be a finite number (degrees).', // needs-review
+    'struct.link.error.axes': 'Explicit local axes x / y must each be 3 finite direction components; leave all empty to omit.', // needs-review
+    'struct.link.error.axes-zero': 'Explicit local axes x / y must be non-zero direction vectors.', // needs-review
+    'struct.link.error.axes-parallel': 'Explicit local axes x and y must not be parallel (z = x × y is undefined).', // needs-review
+    'struct.link.error.groundJoints': 'A grounded link has exactly 1 joint (j end grounded).', // needs-review
+    'struct.link.error.joints': 'Endpoint joint ids must be positive integers; a grounded link needs endpoint 1 only.', // needs-review
+    'struct.link.error.stiffness-required': 'Six stiffness values are required when no Link property is referenced.', // needs-review
+    'struct.link.error.property-invalid': 'Link property id must be a non-empty string or null (clear reference).', // needs-review
     'struct.link.error.saveFailed': 'Failed to save link: {reason}', // needs-review
     'struct.link.error.deleteFailed': 'Failed to delete link: {reason}', // needs-review
     'struct.link.created': 'Created link #{id} (keep drawing; Esc or close the panel to finish)', // needs-review

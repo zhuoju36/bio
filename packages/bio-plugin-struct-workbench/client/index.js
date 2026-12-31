@@ -47,6 +47,7 @@ import { openCombinationDialog } from './combination-dialog.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { ensureSectionShapeRegistry } from './section-shape-registry.js'
 import { openMassSourceDialog } from './mass-source-dialog.js'
+import { canEditLinkProperty, openLinkPropertyDialog } from './link-property-dialog.js'
 import { openResponseSpectrumDialog } from './response-spectrum-dialog.js'
 import { openTimeFunctionDialog } from './time-function-dialog.js'
 import { createFileCommands } from './file-commands.js'
@@ -297,6 +298,33 @@ function registerDefinitionCommands(api, source, disposers) {
         } catch (error) {
           api.notify?.(
             `反应谱库窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    },
+    {
+      // v10 Link 属性库（ADR-0100）：命名 `linkProperties` 的 CRUD；宿主桥接
+      // `/api/struct/definitions/link-property` 之前按钮禁用并给可操作原因。
+      id: 'struct.define.link-property',
+      title: () => t('workbench.define.link-property'),
+      tab: 'links',
+      group: 'link-property',
+      groupLabel: () => t('workbench.group.link-property'),
+      order: 10,
+      icon: SECTION_ICON,
+      enabled: () => canEditLinkProperty(source),
+      disabledReason: () =>
+        '当前宿主没有提供 Link 属性编辑接口（缺 /api/struct/definitions/link-property），请在宿主桥接 saveLinkProperty。',
+      run() {
+        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+          return
+        }
+        try {
+          openLinkPropertyDialog(api, { source, onSaved: () => store.refresh() })
+        } catch (error) {
+          api.notify?.(
+            `Link 属性定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
             'error',
           )
         }

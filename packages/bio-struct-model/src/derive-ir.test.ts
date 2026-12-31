@@ -1252,6 +1252,8 @@ test('截面：H 型钢的 Asw / Asv 由形状公式给出（翼缘 / 腹板面�
         flangeWidth: 0.3,
         webThickness: 0.01,
         flangeThickness: 0.015,
+        bottomFlangeWidth: 0.3,
+        bottomFlangeThickness: 0.015,
       },
     ],
   }

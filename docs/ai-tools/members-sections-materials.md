@@ -103,6 +103,10 @@
 - 尺寸单位是**米**（`b:0.3` = 300 mm），参数键由 `shape` 决定：
   `rect` b/h、`circle` d、`ring` d/t、`h` h/b/tw/tf、`box` b/h/t、
   `tee` bf/tf/h/tw、`channel` h/b/tw/tf、`angle` a/b/t、`zed` h/b/tw/tf。
+- 工字型 `shape:"I"` 有六个尺寸：`height`、`flangeWidth`（上翼缘宽）、`flangeThickness`（上翼缘厚）、
+  `webThickness`、`bottomFlangeWidth`、`bottomFlangeThickness`；上下翼缘可不同，
+  **省略下翼缘两项 = 同上翼缘**（对称 I）。六尺寸必须满足 `flangeWidth ≥ webThickness`、
+  `bottomFlangeWidth ≥ webThickness`、`height − flangeThickness − bottomFlangeThickness > 0`。
 - 参数键与必填项以工具 schema 的说明为准（来自派生层同一份形状注册表）；未知键会显式拒绝，不要臆造 `t_w`。
 - 更新是**改一条已有定义**（`category` 必须与它同族，不能跨族改）：框架截面换形状时要同时给完整尺寸；面截面改 `thickness`；体块只改 `materialId`；**索截面只改 `materialId` / `area`**（缺键保持原值）。
 - 删除仍被**同族构件**引用的截面会拒绝并给引用数与引用名（框架截面只看框架构件、面截面只看面构件、体块截面只看体块构件、**索截面只看索构件**）；先把那些构件的 `sectionId` 改走。

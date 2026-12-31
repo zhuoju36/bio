@@ -579,11 +579,72 @@ test('截面对话框：AI 写入后列表刷新；注册表由 shapes 参数注
     name: 'AI-截面',
     family: 'frame',
     kind: 'uniform',
-    parts: [{ id: 'part-1', role: 'steel', materialId: 'mat-2', shape: 'I', height: 0.3, flangeWidth: 0.15, webThickness: 0.007, flangeThickness: 0.011 }],
+    parts: [{ id: 'part-1', role: 'steel', materialId: 'mat-2', shape: 'I', height: 0.3, flangeWidth: 0.15, webThickness: 0.007, flangeThickness: 0.011, bottomFlangeWidth: 0.15, bottomFlangeThickness: 0.011 }],
   })
   emitDocumentChanged()
   await flush()
   assert.match(handle.root.textContent, /AI-截面/)
+})
+
+/* ───────────────────── v10：I 截面不等翼缘 ───────────────────── */
+
+test('截面对话框：I 截面下翼缘默认联动、取消联动后独立编辑，保存写全六尺寸', async () => {
+  const doc = createStubDocument()
+  const { source, calls } = createSource(createDefinitionsStore())
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: SHAPES, category: 'frame' })
+  await flush()
+
+  choose(byClass(handle.root, 'defs-template'), 'I')
+  typeInto(byClass(handle.root, 'defs-name'), 'H 不等翼缘')
+  choose(byClass(handle.root, 'defs-part-0-material'), 'mat-2')
+
+  const linked = byClass(handle.root, 'defs-part-0-bottom-linked')
+  assert.equal(linked.checked, true, '新建 I 截面默认联动')
+  const topWidth = byClass(handle.root, 'defs-part-0-flangeWidth')
+  const topThickness = byClass(handle.root, 'defs-part-0-flangeThickness')
+  const bottomWidth = byClass(handle.root, 'defs-part-0-bottomFlangeWidth')
+  const bottomThickness = byClass(handle.root, 'defs-part-0-bottomFlangeThickness')
+  assert.equal(bottomWidth.value, topWidth.value, '下翼缘默认等于上翼缘')
+  assert.equal(bottomWidth.disabled, true, '联动时下翼缘输入只读（由开关控制）')
+
+  typeInto(topWidth, '0.3')
+  typeInto(topThickness, '0.02')
+  assert.equal(bottomWidth.value, '0.3', '联动：上翼缘宽改动同步到下翼缘')
+  assert.equal(bottomThickness.value, '0.02', '联动：上翼缘厚改动同步到下翼缘')
+
+  linked.checked = false
+  linked.dispatch('change')
+  assert.equal(bottomWidth.disabled, false, '取消联动后可独立编辑')
+  typeInto(bottomWidth, '0.2')
+  typeInto(bottomThickness, '0.016')
+  typeInto(byClass(handle.root, 'defs-part-0-height'), '0.5')
+  typeInto(byClass(handle.root, 'defs-part-0-webThickness'), '0.012')
+
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  const part = calls.saveSection[0].section.parts[0]
+  assert.equal(part.shape, 'I')
+  assert.deepEqual(
+    {
+      height: part.height,
+      flangeWidth: part.flangeWidth,
+      flangeThickness: part.flangeThickness,
+      webThickness: part.webThickness,
+      bottomFlangeWidth: part.bottomFlangeWidth,
+      bottomFlangeThickness: part.bottomFlangeThickness,
+    },
+    {
+      height: 0.5,
+      flangeWidth: 0.3,
+      flangeThickness: 0.02,
+      webThickness: 0.012,
+      bottomFlangeWidth: 0.2,
+      bottomFlangeThickness: 0.016,
+    },
+  )
+  assert.equal('bottomLinked' in part, false, '联动开关是界面状态，不写进文档 part')
 })
 
 /* ───────────────────── v8 P2-A：SRC / CFST 编辑器 ───────────────────── */

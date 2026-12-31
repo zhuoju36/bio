@@ -51,6 +51,14 @@ export function legacyShapeOfPart(part) {
           b: part.flangeWidth,
           tw: part.webThickness,
           tf: part.flangeThickness,
+          // v10 不等翼缘：真实下翼缘宽 / 厚（缺省时视口按等翼缘绘制）。
+          ...(typeof part.bottomFlangeWidth === 'number' && Number.isFinite(part.bottomFlangeWidth)
+            ? { bb: part.bottomFlangeWidth }
+            : {}),
+          ...(typeof part.bottomFlangeThickness === 'number' &&
+          Number.isFinite(part.bottomFlangeThickness)
+            ? { tb: part.bottomFlangeThickness }
+            : {}),
         },
       }
     case 'box':

@@ -51,6 +51,8 @@ export function testDocument(): ProjectDocumentV8 {
           flangeWidth: 0.15,
           webThickness: 0.01,
           flangeThickness: 0.012,
+          bottomFlangeWidth: 0.15,
+          bottomFlangeThickness: 0.012,
         },
       ],
     },

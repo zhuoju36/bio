@@ -112,6 +112,10 @@
 - 尺寸单位是**米**（`b:0.3` = 300 mm），参数键由 `shape` 决定：
   `rect` b/h、`circle` d、`ring` d/t、`h` h/b/tw/tf、`box` b/h/t、
   `tee` bf/tf/h/tw、`channel` h/b/tw/tf、`angle` a/b/t、`zed` h/b/tw/tf。
+- 工字型 `shape:"I"` 有六个尺寸：`height`、`flangeWidth`（上翼缘宽）、`flangeThickness`（上翼缘厚）、
+  `webThickness`、`bottomFlangeWidth`、`bottomFlangeThickness`；上下翼缘可不同，
+  **省略下翼缘两项 = 同上翼缘**（对称 I）。六尺寸必须满足 `flangeWidth ≥ webThickness`、
+  `bottomFlangeWidth ≥ webThickness`、`height − flangeThickness − bottomFlangeThickness > 0`。
 - 参数键与必填项以工具 schema 的说明为准（来自派生层同一份形状注册表）；未知键会显式拒绝，不要臆造 `t_w`。
 - 更新是**改一条已有定义**（`category` 必须与它同族，不能跨族改）：框架截面换形状时要同时给完整尺寸；面截面改 `thickness`；体块只改 `materialId`；**索截面只改 `materialId` / `area`**（缺键保持原值）。
 - 删除仍被**同族构件**引用的截面会拒绝并给引用数与引用名（框架截面只看框架构件、面截面只看面构件、体块截面只看体块构件、**索截面只看索构件**）；先把那些构件的 `sectionId` 改走。
@@ -370,7 +374,7 @@
 
 # 支座、连接与刚性连接：自由度掩码与实体边界
 
-> 当前 v9 文档里节点是持久实体：支座锚在 **joint id**、结点荷载锚 joint、Link / 刚性连接两端也按 joint id；三类边界条件与节点都有 AI 增改删工具，先查引用再写，一次调用一步 undo。
+> 当前 v10 文档里节点是持久实体：支座锚在 **joint id**、结点荷载锚 joint、Link / 刚性连接两端也按 joint id；Link 另有属性库 `linkProperties`（局部轴 / 落地 / 本构），先查引用再写，一次调用一步 undo。
 
 ## 1. 支座 Support
 
@@ -382,12 +386,20 @@
 - 局部轴 `axes`：三行必须是右手单位正交基，分别报 `support-axes-*`；纯板/纯膜与用户局部轴互斥（`support-axes-plate-membrane-unsupported`，内核自动局部基）。
 - 预设只表达掩码，不是非线性接触；`one-way` 也只是竖向约束掩码。
 
-## 2. 连接 Link（两点线性弹簧）
+## 2. 连接 Link（v10：属性库 / 局部轴 / 落地）
 
 - 两端是 **joint id**（`joints:[i,j]`，先用 `struct.list_joints` 查）；顺序有意义：内核 `Δ = u₂ − u₁`。
-- 6 个**全局坐标**对角刚度（N/m / N·m/rad），`0` 表示该分量不连接，不是无穷大；全 0 报 `link-stiffness-all-zero`。
-- 不承受任何分布荷载；不能模拟只压/只拉、摩擦、滞回；无质量、不产生自重。
-- 大刚度冒充刚接会恶化条件数：与相邻构件刚度级差建议不超过 3 个数量级；真正刚接请共用节点或刚性连接。
+- **刚度来源二选一**：`linkPropertyId` 引用 `linkProperties` 里的 Link 属性（v10 规范方式），
+  或 `stiffness` 6 个**全局坐标**对角刚度（N/m / N·m/rad，`0` = 该分量不连接，六个全 0 报
+  `link-stiffness-all-zero`）。两者至少给一个；并存时以 `linkPropertyId` 为准，`stiffness` 被忽略并给
+  warning `member-link-property-stiffness-ignored`（不升硬错误）。
+- **落地 Link**：`linkGround:true` 时 `joints` 只给 1 个 joint（该 joint 是 i 端、j 端接地）；
+  1 个 joint 没有 `linkGround:true` 会被拒绝，2 个 joint 带 `linkGround:true` 也会被拒绝。
+- **局部轴**：`linkAxes` 给 `{x:[x,y,z], y:[x,y,z]}` 两个非零、不平行方向向量（零长 / 落地 Link 用）；
+  `beta` 是绕局部 1 轴的转角（弧度，90° 写 1.5707963267948966）。
+- 线性简写 `stiffness` 不承受分布荷载、无质量、无阻尼；只压/只拉、摩擦、滞回、隔震、质量 /
+  P-Delta 等请用 `linkPropertyId` 引用 Link 属性库（见 §4.4）。
+- 大刚度冒充刚接会恶化条件数：真正刚接请共用节点或刚性连接。
 - 两端落在同一个节点时是自连接（`link-self-connection`），刚度贡献为零。
 - 连接参与编组，但**不参与施工阶段**（阶段只激活构件）。
 
@@ -443,21 +455,43 @@
   再对源结点 `set_joint_support` + `remove:true`（两步、各一步撤销）。
 - 工具 DSL 表达不了 `null`：清除用显式 `remove:true`（HTTP 端点用 `support:null` / `csys:null`）。
 
-### 4.3 连接 Link（两点线性弹簧）
+### 4.3 连接 Link（v10：linkPropertyId / 局部轴 / 落地）
 
 | 工具 | 行为 |
 |---|---|
-| `struct.add_link` | 两个 **joint id** + 6 个**全局坐标**对角刚度（`{"joints":[1,2],...}`）；输出带 `joints`。 |
-| `struct.update_link` | 补丁式改 name / joints / stiffness；`clear:["name"]` 清名称。 |
+| `struct.add_link` | `joints` + `linkPropertyId`（引用 `struct.list_link_properties` 的真实 id）或 `stiffness` 兼容简写；可选 `beta` / `linkAxes`；`linkGround:true` 时 `joints` 只给 1 个（j 端接地）。输出带 `joints` / `member`。 |
+| `struct.update_link` | 补丁式改 name / joints / stiffness / linkPropertyId / beta / linkAxes / linkGround；`clear:["name","stiffness","linkPropertyId","beta","linkAxes","linkGround"]` 清可选字段。 |
 | `struct.delete_link` | 按 id 删除；不被其它实体引用，无级联。 |
 
 - 刚度 0 = 该分量不连接；六个全 0 拒绝（`link-stiffness-all-zero`），负值拒绝。
+- 同时给 `linkPropertyId` 与 `stiffness` 时以属性为准并给 warning；清掉唯一属性 / 刚度会被
+  `link-stiffness-required` 拒绝。改 `linkGround` / `joints` 时必须保证 1 joint ↔ linkGround=true、
+  2 joints ↔ 无 linkGround。
 - 端点悬空时文档仍自洽，但成功响应带 `warnings`（`link-dangling-endpoint`）——
   **当场转告用户**，不要等求解报 `MATRIX_SINGULAR`。
-- 两端是同一个 joint 是自连接（直接拒绝）；不能模拟
-  只压/只拉、摩擦、滞回；无质量、不产生自重；不参与施工阶段。
+- 两端是同一个 joint 是自连接（允许，但派生给 warning）；无质量、不产生自重、不参与施工阶段。
 
-### 4.4 刚性连接 RigidLink（MPC）
+### 4.4 Link 属性库（v10 / ADR-0100）
+
+| 工具 | 行为 |
+|---|---|
+| `struct.list_link_properties` | 只读列出 `linkProperties`（id / name / type / directions / 参数）；写 Link 或改属性前先查真实 id。 |
+| `struct.add_link_property` | 新建一条 Link 属性（`linkProperty`：name / type / directions / mass / coupledStiffness…）；id 自动生成 `linkprop-<N>`，name 唯一，定义过 v10 校验器；恰好一步历史。 |
+| `struct.update_link_property` | 补丁式修改顶层字段（省略保持原值；`directions` 给出时整体替换）；`clear` 清 `mass/weight/rotInertia/defLength/defArea/pDelta/directions/coupledStiffness/coupledDamping/frequencyDependent`；id 不变。 |
+| `struct.delete_link_property` | 按 id 删除；仍被 Link 的 `linkPropertyId` 引用时**拒绝**并列出引用构件（先改这些构件）。 |
+
+- 12 种类型：`linear` / `coupled-linear` / `multi-linear-elastic` / `multi-linear-plastic` / `gap` / `hook` /
+  `damper` / `plastic-wen` / `rubber-isolator` / `high-damping-rubber-isolator` / `friction-isolator` /
+  `tc-friction-isolator`。
+- 方向键是 `U1/U2/U3/R1/R2/R3`；每个方向必须给 `effectiveStiffness`（线性分析用），
+  非线性分析用 `stiffness` / `curve` / `opening` / `yieldStrength` / `damping` / `radius` 等；
+  `fixed:true` 表示该自由度相对变形固结（不是把刚度设成大数）。
+- `directions` 至少一个方向（`coupled-linear` 可用 `coupledStiffness` 36 个数 × 6×6 对称矩阵）。
+  `frequencyDependent` 给 `frequencies`（Hz 升序）+ 每频率 36 元素 `stiffness` / `damping`。
+- 属性被 Link 引用后改它会让这些 Link 的结果失效；删除属性前先用 `struct.get_member` /
+  `struct.list_link_properties` 确认引用。
+
+### 4.5 刚性连接 RigidLink（MPC）
 
 | 工具 | 行为 |
 |---|---|
@@ -498,6 +532,7 @@
 `struct.set_joint_support`、`struct.set_joint_csys`、`struct.rename_joint`、
 `struct.join_joints`、`struct.split_joint`、
 `struct.add_link`、`struct.update_link`、`struct.delete_link`、
+`struct.list_link_properties`、`struct.add_link_property`、`struct.update_link_property`、`struct.delete_link_property`、
 `struct.add_rigid_link`、`struct.update_rigid_link`、`struct.delete_rigid_link`、
 `struct.undo`、`struct.redo`
 

@@ -189,3 +189,36 @@ test('normThicknessOf：新形状的厚度口径与 partThickness 一致', () =>
   assert.equal(normThicknessOf('zed', { h: 0.2, b: 0.07, tw: 0.0025, tf: 0.0025 })?.mm, 2.5)
   assert.equal(normThicknessOf('angle', { a: 0.1, b: 0.1, t: 0.01 })?.mm, 10)
 })
+
+test('v10 不等翼缘 I：参数与厚度按真实上下翼缘映射', () => {
+  const section = uniform({
+    id: 'part-1',
+    role: 'steel',
+    materialId: Q355.id,
+    shape: 'I',
+    height: 0.4,
+    flangeWidth: 0.3,
+    webThickness: 0.01,
+    flangeThickness: 0.016,
+    bottomFlangeWidth: 0.15,
+    bottomFlangeThickness: 0.024,
+  })
+  const outcome = normSectionOf(section)
+  assert.equal(outcome.ok, true)
+  if (!outcome.ok) return
+  assert.equal(outcome.section.shape, 'h')
+  assert.deepEqual(outcome.section.params, {
+    h: 0.4,
+    b: 0.3,
+    tw: 0.01,
+    tf: 0.016,
+    bb: 0.15,
+    tb: 0.024,
+  })
+  // 计算点厚度取上/下翼缘与腹板较厚者：下翼缘 24 mm > 上翼缘 16 mm。
+  assert.equal(outcome.section.thicknessMm, 24)
+
+  assert.equal(normThicknessOf('h', outcome.section.params)?.mm, 24)
+  // 等翼缘与旧口径一致。
+  assert.equal(normThicknessOf('h', { h: 0.4, b: 0.3, tw: 0.01, tf: 0.016 })?.mm, 16)
+})

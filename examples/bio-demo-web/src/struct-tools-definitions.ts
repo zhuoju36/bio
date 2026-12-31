@@ -43,12 +43,15 @@ import {
   COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
   COMBINATION_RESPONSE_SPECTRUM_RULES,
+  LINK_DOFS,
+  LINK_PROPERTY_TYPES,
   LOAD_CASE_KINDS,
   STRUCT_MATERIAL_KINDS,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   CableSection,
   FrameSection,
+  LinkPropertyDef,
   SectionPart,
   SolidSection,
   SurfaceSection,
@@ -66,6 +69,7 @@ import {
   materialDefinitionRequest,
   sectionDefinitionRequest,
 } from './definitions.ts'
+import { linkPropertiesSnapshot, linkPropertyRequest } from './link-properties.ts'
 import { describeOperation } from './struct-history.ts'
 import { structResponseSpectrumTools } from './struct-tools-response-spectra.ts'
 import {
@@ -520,15 +524,25 @@ const SECTION_PART_GEOMETRY_PARAMS = {
   outer: { type: 'number' as const, description: 'circle-tube / rect-tube：圆管直径 / 方管外宽（米）' },
   thickness: { type: 'number' as const, description: 'circle-tube / rect-tube：壁厚（米，< outer/2）' },
   wallThickness: { type: 'number' as const, description: 'box：壁厚（米，< min(width,height)/2）' },
-  flangeWidth: { type: 'number' as const, description: 'I：翼缘宽（米）' },
+  flangeWidth: { type: 'number' as const, description: 'I：上翼缘宽（米，= SAP t2）' },
   webThickness: { type: 'number' as const, description: 'I：腹板厚（米）' },
-  flangeThickness: { type: 'number' as const, description: 'I：翼缘厚（米）' },
+  flangeThickness: { type: 'number' as const, description: 'I：上翼缘厚（米，= SAP tf）' },
+  bottomFlangeWidth: {
+    type: 'number' as const,
+    description: 'I：下翼缘宽（米，= SAP t2b）；省略 = 上翼缘宽（对称 I）',
+  },
+  bottomFlangeThickness: {
+    type: 'number' as const,
+    description: 'I：下翼缘厚（米，= SAP tfb）；省略 = 上翼缘厚（对称 I）',
+  },
 } as const
 
 const SECTION_KIND_DESCRIPTION =
   '截面类别：frame（框架截面：均匀单 part 或 composite SRC/CFST）/ surface（面截面：单 rect part + thickness）/ ' +
   'solid（体块截面：只有 materialId）/ cable（索截面：materialId + area，无 I / J / parts / 厚度）。' +
-  'v8 的截面 id 是字符串（sec-N），材料和几何在 part / materialId 里。'
+  'v8 的截面 id 是字符串（sec-N），材料和几何在 part / materialId 里。' +
+  'I 型钢有六个尺寸：height / flangeWidth / flangeThickness / webThickness / ' +
+  'bottomFlangeWidth / bottomFlangeThickness（上下翼缘可不同；后两项省略 = 同上翼缘）。'
 
 /** 截面族的可读名（工具摘要与错误提示共用一份，避免四族各写一遍三元表达式）。 */
 function sectionFamilyLabel(category: 'frame' | 'surface' | 'solid' | 'cable'): string {
@@ -582,6 +596,13 @@ function uniformPartFromArgs(raw: Record<string, unknown>): SectionPart {
         flangeWidth: need('flangeWidth'),
         webThickness: need('webThickness'),
         flangeThickness: need('flangeThickness'),
+        // v10 不等翼缘：下翼缘缺省 = 上翼缘（旧调用只给四尺寸仍是合法对称 I）。
+        bottomFlangeWidth:
+          raw['bottomFlangeWidth'] === undefined ? need('flangeWidth') : need('bottomFlangeWidth'),
+        bottomFlangeThickness:
+          raw['bottomFlangeThickness'] === undefined
+            ? need('flangeThickness')
+            : need('bottomFlangeThickness'),
       }
     case 'box':
       return {
@@ -2155,6 +2176,500 @@ function listDefinitionsTool(deps: StructDefinitionToolDeps): ToolDescriptor {
   })
 }
 
+/* ────────────────────────────── Link 属性库（v10） ────────────────────────────── */
+
+/** 一个局部自由度的方向属性（`LinkDirectionalProps`）。 */
+const LINK_DIRECTION_PARAM = {
+  type: 'object' as const,
+  description:
+    '一个局部自由度的方向属性：线性分析用 effectiveStiffness / effectiveDamping；' +
+    'fixed=true 表示该自由度相对变形固结（不是把刚度设成大数）；非线性类型用非线性参数。',
+  properties: {
+    fixed: { type: 'boolean' as const, description: 'true = 该自由度相对变形固结（SAP Fixed=Yes）' },
+    effectiveStiffness: {
+      type: 'number' as const,
+      required: true as const,
+      description:
+        '线性有效刚度：平动 N/m、转动 N·m/rad；非负有限数（该方向出现时必填）',
+    },
+    effectiveDamping: {
+      type: 'number' as const,
+      description: '线性有效阻尼：平动 N·s/m、转动 N·m·s/rad；缺省 0',
+    },
+    nonlinear: {
+      type: 'boolean' as const,
+      description: 'true = 非线性分析使用非线性本构（线性分析仍用 effective*）',
+    },
+    stiffness: {
+      type: 'number' as const,
+      description: '非线性初始 / 弹性刚度 k（平动 N/m、转动 N·m/rad）；缺省取 effectiveStiffness',
+    },
+    damping: {
+      type: 'number' as const,
+      description: 'Damper 黏滞系数 C（N·(s/m)^α 或 N·m·(s/rad)^α）；仅 Damper 类',
+    },
+    dampingExponent: { type: 'number' as const, description: 'Damper 速度指数 α（0 < α ≤ 2，缺省 1）' },
+    curve: {
+      type: 'array' as const,
+      description:
+        'multi-linear-elastic / multi-linear-plastic 力-位移曲线点（位移严格升序，至少 1 点）',
+      items: {
+        type: 'object' as const,
+        properties: {
+          displacement: { type: 'number' as const, required: true as const, description: '位移（m）或转角（rad）' },
+          force: { type: 'number' as const, required: true as const, description: '力（N）或弯矩（N·m）' },
+        },
+      },
+    },
+    hysteresis: {
+      type: 'string' as const,
+      enum: ['kinematic', 'takeda', 'pivot'] as const,
+      description: 'multi-linear-plastic 滞回模型',
+    },
+    opening: {
+      type: 'number' as const,
+      description: 'Gap / Hook 初始开口（U: m；R: rad），非负',
+    },
+    yieldStrength: { type: 'number' as const, description: '屈服强度 Fy（N 或 N·m），非负' },
+    postYieldStiffnessRatio: { type: 'number' as const, description: '屈服后刚度比 α，非负' },
+    yieldExponent: { type: 'number' as const, description: 'Plastic (Wen) 屈服指数 n（正，缺省 1）' },
+    stiffnessDegradation: { type: 'number' as const, description: '刚度退化参数（缺省 0）' },
+    strengthDegradation: { type: 'number' as const, description: '强度退化参数（缺省 1）' },
+    radius: { type: 'number' as const, description: '摩擦摆滑动面半径（正）；仅 friction / tc-friction 类' },
+    frictionCoefficientSlow: { type: 'number' as const, description: '慢摩擦系数（非负）' },
+    frictionCoefficientFast: { type: 'number' as const, description: '快摩擦系数（非负）' },
+    rateParameter: { type: 'number' as const, description: '摩擦系数随速度变化的速率参数' },
+    uplift: { type: 'boolean' as const, description: '是否允许上拔（摩擦摆类）' },
+    upliftClearance: { type: 'number' as const, description: '上拔间隙' },
+    tensionStiffness: { type: 'number' as const, description: '抗拉刚度（T/C 摩擦摆）' },
+    tensionYieldStrength: { type: 'number' as const, description: '抗拉屈服强度（T/C 摩擦摆）' },
+  },
+} as const
+
+/** 6 个局部自由度的方向属性映射。 */
+const LINK_DIRECTIONS_PARAM = {
+  type: 'object' as const,
+  description:
+    `按 ${LINK_DOFS.join(' / ')} 索引的方向属性；省略某自由度 = 该自由度没有属性；` +
+    '启用类型至少需要 1 个方向（coupled-linear 除外，可用 coupledStiffness）。' +
+    '每个方向的单位：平动刚度 N/m、转动刚度 N·m/rad。',
+  properties: {
+    U1: LINK_DIRECTION_PARAM,
+    U2: LINK_DIRECTION_PARAM,
+    U3: LINK_DIRECTION_PARAM,
+    R1: LINK_DIRECTION_PARAM,
+    R2: LINK_DIRECTION_PARAM,
+    R3: LINK_DIRECTION_PARAM,
+  },
+} as const
+
+/** 频变属性（steady-state 用）。 */
+const LINK_FREQUENCY_DEPENDENT_PARAM = {
+  type: 'object' as const,
+  description:
+    '频变属性：frequencies（Hz，严格升序）；stiffness / damping 每个频率一个 36 元素 6×6 行主序矩阵（局部系）。',
+  properties: {
+    frequencies: {
+      type: 'array' as const,
+      required: true as const,
+      items: { type: 'number' as const },
+      description: '频率列表（Hz，严格升序）',
+    },
+    stiffness: {
+      type: 'array' as const,
+      required: true as const,
+      items: { type: 'array' as const, items: { type: 'number' as const } },
+      description: '每个频率一个 36 元素 6×6 行主序刚度矩阵',
+    },
+    damping: {
+      type: 'array' as const,
+      required: true as const,
+      items: { type: 'array' as const, items: { type: 'number' as const } },
+      description: '每个频率一个 36 元素 6×6 行主序阻尼矩阵',
+    },
+  },
+} as const
+
+const LINK_PROPERTY_NAME_PARAM = {
+  type: 'string' as const,
+  description: 'Link 属性名称（非空且文档内唯一）',
+}
+
+const LINK_PROPERTY_TYPE_PARAM = {
+  type: 'string' as const,
+  enum: LINK_PROPERTY_TYPES,
+  description: `Link 属性类型：${LINK_PROPERTY_TYPES.join(' / ')}`,
+}
+
+/** Link 属性除 name / type 外的可选顶层字段（创建与补丁共用）。 */
+const LINK_PROPERTY_OPTIONAL_FIELDS = {
+    mass: { type: 'number' as const, description: '平动质量（kg，缺省 0）' },
+    weight: { type: 'number' as const, description: '自重（N，缺省 0）' },
+    rotInertia: {
+      type: 'array' as const,
+      items: { type: 'number' as const },
+      description: '转动惯量 [rx,ry,rz]（kg·m²，缺省 [0,0,0]）',
+    },
+    defLength: { type: 'number' as const, description: '剪切变形参考长度 DefLength（m，正）' },
+    defArea: { type: 'number' as const, description: '参考面积 DefArea（m²，正）' },
+    pDelta: {
+      type: 'array' as const,
+      items: { type: 'number' as const },
+      description: 'P-Delta 参数 [PDM2I,PDM2J,PDM3I,PDM3J]（4 个数）',
+    },
+    directions: LINK_DIRECTIONS_PARAM,
+    coupledStiffness: {
+      type: 'array' as const,
+      items: { type: 'number' as const },
+      description: 'coupled-linear：6×6 对称刚度矩阵（36 个数，行主序，局部系）',
+    },
+    coupledDamping: {
+      type: 'array' as const,
+      items: { type: 'number' as const },
+      description: 'coupled-linear：6×6 对称阻尼矩阵（36 个数，行主序）',
+    },
+    frequencyDependent: LINK_FREQUENCY_DEPENDENT_PARAM,
+} as const
+
+/** Link 属性定义（`LinkPropertyDef`；id 由服务端生成 / 保持）。 */
+const LINK_PROPERTY_PARAM = {
+  type: 'object' as const,
+  required: true as const,
+  description:
+    'Link 属性定义：{"name":"隔震垫","type":"linear","directions":{"U1":{"effectiveStiffness":1e6},…}}。' +
+    'name 唯一；type 见枚举；directions 按 U1/U2/U3/R1/R2/R3。' +
+    '非线性类型各自读取 curve / opening / yieldStrength / radius 等字段；' +
+    'coupled-linear 用 coupledStiffness（36 个数，6×6 对称，行主序）。',
+  properties: {
+    name: { ...LINK_PROPERTY_NAME_PARAM, required: true as const },
+    type: { ...LINK_PROPERTY_TYPE_PARAM, required: true as const },
+    ...LINK_PROPERTY_OPTIONAL_FIELDS,
+  },
+} as const
+
+/** 更新 Link 属性时的顶层字段子集（所有字段均可省略）。 */
+const LINK_PROPERTY_PATCH_PARAM = {
+  type: 'object' as const,
+  description:
+    '要修改的顶层字段子集：name / type / mass / directions / coupledStiffness / …；省略 = 保持原值；' +
+    'directions 给出时整体替换（请给完整的 6 自由度映射）。',
+  properties: {
+    name: LINK_PROPERTY_NAME_PARAM,
+    type: LINK_PROPERTY_TYPE_PARAM,
+    ...LINK_PROPERTY_OPTIONAL_FIELDS,
+  },
+} as const
+
+/** 更新时可清除的可选顶层字段（name / type 不可清除）。 */
+const LINK_PROPERTY_CLEARABLE = [
+  'mass',
+  'weight',
+  'rotInertia',
+  'defLength',
+  'defArea',
+  'pDelta',
+  'directions',
+  'coupledStiffness',
+  'coupledDamping',
+  'frequencyDependent',
+] as const
+
+const LINK_PROPERTY_CLEAR_PARAM = {
+  type: 'array' as const,
+  items: { type: 'string' as const, enum: LINK_PROPERTY_CLEARABLE },
+  description: '要清除的可选顶层字段（等价于定义里不出现该键）；name / type 不可清除',
+} as const
+
+/** Link 属性输出字段。 */
+const LINK_PROPERTY_OUTPUT_FIELDS = {
+  linkPropertyId: {
+    type: 'string' as const,
+    required: true as const,
+    description: 'Link 属性 id（v10 字符串，如 linkprop-1）',
+  },
+  name: { type: 'string' as const, description: 'Link 属性名（delete 时取操作前文档）' },
+  linkPropertyType: { type: 'string' as const, description: 'Link 属性类型（linear / damper / …）' },
+} as const
+
+const LINK_PROPERTY_OUTPUT = {
+  type: 'object' as const,
+  properties: { ...MUTATION_SUMMARY_FIELDS, ...LINK_PROPERTY_OUTPUT_FIELDS },
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function linkPropertyFailureText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function listLinkPropertiesTool(deps: StructDefinitionToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.list_link_properties',
+    impact: 'read',
+    description:
+      '列出文档里的 **Link 属性库**（v10 / ADR-0100）：id / name / type / directions / 质量 / 耦合矩阵等。' +
+      '写 Link 或改 Link 属性前先用它确认真实 id 与当前定义；只读，可安全重试。' +
+      'Link 构件的 linkPropertyId 引用这里的 id（不是名字）。',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          count: { type: 'number', required: true },
+          linkProperties: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', required: true },
+                name: { type: 'string', required: true },
+                type: { type: 'string', required: true },
+              },
+            },
+          },
+        },
+      },
+      render: (_args, value) => [
+        {
+          type: 'text',
+          text:
+            value.count === 0
+              ? '文档里还没有 Link 属性（linkProperties 为空）。'
+              : `Link 属性 ${String(value.count)} 条：` +
+                (value.linkProperties as readonly { id: string; name: string; type: string }[])
+                  .map((property) => `${property.id}「${property.name}」${property.type}`)
+                  .join('、'),
+        },
+      ],
+    },
+    execute() {
+      const analysis = requireAnalysis(deps)
+      let properties: readonly LinkPropertyDef[]
+      try {
+        properties = linkPropertiesSnapshot(analysis)
+      } catch (error) {
+        throw new ToolDomainError(
+          `还没有打开项目文档：${linkPropertyFailureText(error)}。请先打开一个工作区。`,
+        )
+      }
+      return {
+        count: properties.length,
+        linkProperties: properties.map((property) => ({ ...property })),
+      }
+    },
+  })
+}
+
+function addLinkPropertyTool(deps: StructDefinitionToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.add_link_property',
+    impact: 'reversible',
+    description:
+      '新建一条 **Link 属性**（v10：Link 的刚度 / 阻尼 / 非线性本构定义）。' +
+      'id 由服务端生成（linkprop-<N>），name 必须唯一；定义用 v10 校验器检查。' +
+      '新建后还要用 struct.add_link / struct.update_link 的 linkPropertyId 引用它。' +
+      '成功恰好记 1 步历史。',
+    parameters: {
+      linkProperty: LINK_PROPERTY_PARAM,
+    },
+    output: {
+      schema: LINK_PROPERTY_OUTPUT,
+      render: (_args, value) => [
+        {
+          type: 'text',
+          text:
+            `已新建 Link 属性「${String(value.name ?? '')}」（id ${String(value.linkPropertyId)}，` +
+            `${String(value.linkPropertyType ?? '?')}）；${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      const raw = args.linkProperty as unknown as Record<string, unknown>
+      const payload = { action: 'create' as const, linkProperty: raw }
+      const { value, recorded, session } = runEdit(
+        deps,
+        `新建 Link 属性「${String(raw['name'] ?? '')}」`,
+        (analysis) => linkPropertyRequest(analysis, payload),
+        failureText,
+      )
+      if (!value.ok) throw new ToolDomainError('Link 属性新建被拒绝。')
+      const analysis = requireAnalysis(deps)
+      return {
+        linkPropertyId: value.id,
+        name: value.linkProperty.name,
+        linkPropertyType: value.linkProperty.type,
+        action: 'create' as const,
+        recorded,
+        canUndo: session.historyState().canUndo,
+        resultStale: resultStaleOf(analysis),
+        fields: Object.keys(raw),
+        note: mutationNote(
+          session,
+          `已新建 Link 属性「${value.linkProperty.name}」（id ${value.id}，${value.linkProperty.type}）`,
+          recorded,
+          resultStaleOf(analysis),
+        ),
+      }
+    },
+  })
+}
+
+function updateLinkPropertyTool(deps: StructDefinitionToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.update_link_property',
+    impact: 'reversible',
+    description:
+      '**补丁式**修改一条 Link 属性：linkProperty 里只给要改的顶层字段（省略的键保持原值）；' +
+      'directions 若给出会整体替换（请给完整的 6 自由度映射）。要清除可选顶层字段用 clear' +
+      `（${LINK_PROPERTY_CLEARABLE.join(' / ')}）。合并后的整条定义会重新校验；id 保持不变。` +
+      '成功恰好记 1 步历史；引用它的 Link 结果会失效。',
+    parameters: {
+      id: {
+        type: 'string' as const,
+        required: true as const,
+        description: 'Link 属性 id（linkprop-N；先用 struct.list_link_properties 查）',
+      },
+      linkProperty: LINK_PROPERTY_PATCH_PARAM,
+      clear: LINK_PROPERTY_CLEAR_PARAM,
+    },
+    output: {
+      schema: LINK_PROPERTY_OUTPUT,
+      render: (_args, value) => [
+        {
+          type: 'text',
+          text:
+            `已修改 Link 属性「${String(value.name ?? '')}」（id ${String(value.linkPropertyId)}，` +
+            `${String(value.linkPropertyType ?? '?')}）；${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      const patch = isPlainRecord(args.linkProperty) ? args.linkProperty : {}
+      const clear = Array.isArray(args.clear) ? args.clear : []
+      if (Object.keys(patch).length === 0 && clear.length === 0) {
+        throw new ToolDomainError(
+          '至少给 linkProperty（要改的字段）或 clear（要清除的字段）之一。',
+        )
+      }
+      for (const field of clear) {
+        if (Object.hasOwn(patch, field)) {
+          throw new ToolDomainError(
+            `clear 里的 ${field} 与 linkProperty 里的同名字段冲突：要么给新值，要么清除。`,
+          )
+        }
+      }
+      const payloadId = args.id
+      const { value, recorded, session } = runEdit(
+        deps,
+        `修改 Link 属性 #${payloadId}`,
+        (analysis) => {
+          const existing = (analysis.document().linkProperties ?? []).find(
+            (property) => property.id === payloadId,
+          )
+          if (existing === undefined) {
+            throw new ToolDomainError(
+              `Link 属性 id ${payloadId} 不在当前文档中（可能已被删除）。` +
+                '请先用 struct.list_link_properties 查真实 id。',
+            )
+          }
+          const merged: Record<string, unknown> = { ...existing }
+          for (const [key, fieldValue] of Object.entries(patch)) {
+            if (fieldValue !== undefined) merged[key] = fieldValue
+          }
+          for (const field of clear) delete merged[field]
+          return linkPropertyRequest(analysis, {
+            action: 'update',
+            id: payloadId,
+            linkProperty: merged,
+          })
+        },
+        failureText,
+      )
+      if (!value.ok) throw new ToolDomainError('Link 属性更新被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const fields = [
+        ...Object.keys(patch),
+        ...clear.filter((field) => !Object.hasOwn(patch, field)),
+      ]
+      return {
+        linkPropertyId: value.id,
+        name: value.linkProperty.name,
+        linkPropertyType: value.linkProperty.type,
+        action: 'update' as const,
+        recorded,
+        canUndo: session.historyState().canUndo,
+        resultStale: resultStaleOf(analysis),
+        fields,
+        note: mutationNote(
+          session,
+          `已更新 Link 属性「${value.linkProperty.name}」（id ${value.id}` +
+            `${fields.length === 0 ? '' : `，字段：${fields.join('、')}`}）`,
+          recorded,
+          resultStaleOf(analysis),
+        ),
+      }
+    },
+  })
+}
+
+function deleteLinkPropertyTool(deps: StructDefinitionToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.delete_link_property',
+    impact: 'reversible',
+    description:
+      '删除一条 **Link 属性**。仍被 Link 构件 linkPropertyId 引用时**拒绝删除**并列出引用构件（不级联）；' +
+      '请先把这些构件改到别的属性 / stiffness 简写，再删除。成功恰好记 1 步历史。',
+    parameters: {
+      id: {
+        type: 'string' as const,
+        required: true as const,
+        description: 'Link 属性 id（linkprop-N；先用 struct.list_link_properties 查）',
+      },
+    },
+    output: {
+      schema: LINK_PROPERTY_OUTPUT,
+      render: (_args, value) => [
+        {
+          type: 'text',
+          text:
+            `已删除 Link 属性「${String(value.name ?? '')}」（id ${String(value.linkPropertyId)}）；` +
+            `${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      const payload = { action: 'delete' as const, id: args.id }
+      const { value, recorded, session } = runEdit(
+        deps,
+        `删除 Link 属性 #${args.id}`,
+        (analysis) => linkPropertyRequest(analysis, payload),
+        failureText,
+      )
+      if (!value.ok) throw new ToolDomainError('Link 属性删除被拒绝。')
+      const analysis = requireAnalysis(deps)
+      return {
+        linkPropertyId: value.id,
+        name: value.linkProperty.name,
+        linkPropertyType: value.linkProperty.type,
+        action: 'delete' as const,
+        recorded,
+        canUndo: session.historyState().canUndo,
+        resultStale: resultStaleOf(analysis),
+        fields: ['linkProperty'],
+        note: mutationNote(
+          session,
+          `已删除 Link 属性「${value.linkProperty.name}」（id ${value.id}）`,
+          recorded,
+          resultStaleOf(analysis),
+        ),
+      }
+    },
+  })
+}
+
 /* ────────────────────────────── 组装 ────────────────────────────── */
 
 /**
@@ -2186,6 +2701,10 @@ export function structDefinitionTools(
     deleteCombinationTool(deps),
     generateCombinationsTool(deps),
     ...structResponseSpectrumTools(deps),
+    listLinkPropertiesTool(deps),
+    addLinkPropertyTool(deps),
+    updateLinkPropertyTool(deps),
+    deleteLinkPropertyTool(deps),
   ]
 }
 
@@ -2212,4 +2731,8 @@ export const STRUCT_DEFINITION_TOOL_NAMES = [
   'struct.add_response_spectrum',
   'struct.update_response_spectrum',
   'struct.delete_response_spectrum',
+  'struct.list_link_properties',
+  'struct.add_link_property',
+  'struct.update_link_property',
+  'struct.delete_link_property',
 ] as const

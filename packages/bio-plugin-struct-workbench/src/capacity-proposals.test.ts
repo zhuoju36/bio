@@ -58,6 +58,8 @@ const SECTION: FrameSection = {
       flangeWidth: 0.3,
       webThickness: 0.01,
       flangeThickness: 0.015,
+      bottomFlangeWidth: 0.3,
+      bottomFlangeThickness: 0.015,
     },
   ],
 }

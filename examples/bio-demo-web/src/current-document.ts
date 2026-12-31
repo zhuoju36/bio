@@ -1100,7 +1100,8 @@ function resolveDiskProjectDocument(
     }
   }
 
-  // 磁盘写 v7；旧 v4 / v5 / v6 文件在这里显式拒绝（`format-version-unsupported`）。
+  // 磁盘写当前 v10；v9 在这里经 `normalizeOpenDocument` 迁移，v8 及更早显式
+  // 拒绝（`format-version-unsupported`）。
   const document = normalizeOpenDocument(loaded.raw)
   const store = StructModelStore.from(document)
   const derived = store.derive()

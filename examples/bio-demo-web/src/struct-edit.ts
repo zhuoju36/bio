@@ -5045,6 +5045,16 @@ export interface MemberV7Info {
   readonly kind: string
   readonly joints: readonly number[]
   readonly name?: string
+  /** Link 专用：引用的 Link 属性 id（v10）。 */
+  readonly linkPropertyId?: string
+  /** Link 专用：兼容简写刚度（仅在没有 linkPropertyId 时生效）。 */
+  readonly stiffness?: readonly number[]
+  /** Link 专用：绕局部 1 轴的转角（弧度）。 */
+  readonly beta?: number
+  /** Link 专用：显式局部轴（零长 / 落地 Link）。 */
+  readonly linkAxes?: { readonly x: readonly number[]; readonly y: readonly number[] }
+  /** Link 专用：1-joint 落地 Link（j 端接地）。 */
+  readonly linkGround?: boolean
 }
 
 /** joints 端点的编辑动作。 */
@@ -5147,6 +5157,17 @@ function memberV7Info(member: DocumentMemberV8): MemberV7Info {
     kind: member.kind,
     joints: [...member.joints],
     ...(member.name === undefined ? {} : { name: member.name }),
+    ...(member.kind !== 'link'
+      ? {}
+      : {
+          ...(member.linkPropertyId === undefined ? {} : { linkPropertyId: member.linkPropertyId }),
+          ...(member.stiffness === undefined ? {} : { stiffness: [...member.stiffness] }),
+          ...(member.beta === undefined ? {} : { beta: member.beta }),
+          ...(member.linkAxes === undefined
+            ? {}
+            : { linkAxes: { x: [...member.linkAxes.x], y: [...member.linkAxes.y] } }),
+          ...(member.linkGround === undefined ? {} : { linkGround: member.linkGround }),
+        }),
   }
 }
 
@@ -7179,8 +7200,28 @@ export function nodesRequest(service: StructEditService, payload: unknown): Stru
  * 换算（那会让端点身份变成按坐标合并出来的新身份）。
  * ═════════════════════════════════════════════════════════════════════════════ */
 
-/** Link 允许的字段（创建 / 补丁共用；旧的 positions 单独识别并 4xx）。 */
-const LINK_DEFINITION_FIELDS = ['kind', 'joints', 'stiffness', 'name'] as const
+/** Link 允许的字段（创建用；旧的 positions 单独识别并 4xx）。 */
+const LINK_DEFINITION_FIELDS = [
+  'kind',
+  'joints',
+  'stiffness',
+  'linkPropertyId',
+  'beta',
+  'linkAxes',
+  'linkGround',
+  'name',
+] as const
+
+/** Link 补丁允许的字段（`kind` 不可改；其余新字段与创建共用语义）。 */
+const LINK_PATCH_FIELDS = [
+  'joints',
+  'stiffness',
+  'linkPropertyId',
+  'beta',
+  'linkAxes',
+  'linkGround',
+  'name',
+] as const
 
 /** 6 个非负有限刚度；逐分量列问题，全 0 单独拒绝。 */
 function parseLinkStiffness(
@@ -7254,7 +7295,8 @@ function parseLinkStiffness(
 }
 
 /**
- * 连接的两端 joint id：恰 2 个、存在。
+ * 连接的两端 joint id：通常 2 个、存在；`linkGround === true` 时允许 1 个
+ *（该 joint 是 i 端，j 端接地，ADR-0100 §2.3）。
  *
  * 与构件 / 编组共用 `parseEntityIdList`：个数检查排在存在性之前（三个 id 的
  * 请求应报"个数不对"，而不是两条"节点不存在"），错误码与文案保持连接端点
@@ -7265,12 +7307,54 @@ function parseLinkJoints(
   raw: unknown,
   document: ProjectDocumentV8,
   field: string,
-): { readonly ok: true; readonly joints: readonly [number, number] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  linkGround: boolean | undefined,
+): { readonly ok: true; readonly joints: readonly number[] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
   const byId = new Map(document.joints.map((joint) => [joint.id, joint] as const))
+  if (Array.isArray(raw)) {
+    const count = raw.length
+    if (linkGround === true && count === 2) {
+      return {
+        ok: false,
+        issues: [
+          issue(
+            'link-ground-not-applicable',
+            `${field} 有 2 个 joint 却给了 linkGround=true：linkGround 只用于 1 个 joint 的落地 Link` +
+              '（此时 j 端自动接地）。请删除 linkGround，或删掉 j 端 joint 并保留 i 端。',
+            field,
+          ),
+        ],
+      }
+    }
+    if (count === 1 && linkGround !== true) {
+      return {
+        ok: false,
+        issues: [
+          issue(
+            'link-joints-count-invalid',
+            `${field} 只有 1 个 joint id：只有 linkGround=true 的落地 Link 才允许 1 个 joint` +
+              '（该 joint 为 i 端，j 端接地）；否则必须恰有 2 个 joint id（连接的两端）。',
+            field,
+          ),
+        ],
+      }
+    }
+    if (count !== 1 && count !== 2) {
+      return {
+        ok: false,
+        issues: [
+          issue(
+            'link-joints-count-invalid',
+            `${field} 必须恰有 2 个 joint id（连接的两端；linkGround=true 时允许 1 个），` +
+              `实际 ${count} 个。`,
+            field,
+          ),
+        ],
+      }
+    }
+  }
   const parsed = parseEntityIdList<StructEditIssue>(raw, {
     field,
     exists: (id) => byId.has(id),
-    exactLength: 2,
     onNotArray: (value) =>
       issue(
         'joint-ids-invalid',
@@ -7290,19 +7374,172 @@ function parseLinkJoints(
         `${field}[${index}]=${id} 不在当前文档中；请先 POST /api/struct/joints 建点。`,
         `${field}[${index}]`,
       ),
-    onLength: (ids) =>
-      issue(
-        'link-joints-count-invalid',
-        `${field} 必须恰有 2 个 joint id（连接的两端），实际 ${ids.length} 个：${ids.join(', ')}。`,
-        field,
-      ),
   })
   if (!parsed.ok) return parsed
-  const [firstId, secondId] = parsed.ids
-  if (firstId === undefined || secondId === undefined) {
-    return { ok: false, issues: [issue('link-joints-count-invalid', `${field} 缺少两端。`, field)] }
+  return { ok: true, joints: parsed.ids }
+}
+
+/** `linkGround`：布尔；`null` 清除；缺键 = 保持原值。 */
+function parseLinkGround(
+  raw: Record<string, unknown>,
+  field: string,
+  issues: StructEditIssue[],
+): FieldOutcome<boolean> {
+  if (!hasOwn(raw, 'linkGround')) return { kind: 'absent' }
+  const value = raw['linkGround']
+  if (value === null) return { kind: 'clear' }
+  if (typeof value !== 'boolean') {
+    issues.push(
+      issue(
+        'link-ground-invalid',
+        `${field}=${describeValue(value)} 非法：linkGround 必须是布尔值（true = 1 个 joint 的落地 Link，j 端接地）。`,
+        field,
+      ),
+    )
+    return { kind: 'absent' }
   }
-  return { ok: true, joints: [firstId, secondId] }
+  return { kind: 'value', value }
+}
+
+/** `linkPropertyId`：非空字符串；`null` 清除；缺键 = 保持原值。 */
+function parseLinkPropertyId(
+  raw: Record<string, unknown>,
+  field: string,
+  issues: StructEditIssue[],
+): FieldOutcome<string> {
+  if (!hasOwn(raw, 'linkPropertyId')) return { kind: 'absent' }
+  const value = raw['linkPropertyId']
+  if (value === null) return { kind: 'clear' }
+  if (typeof value !== 'string' || value.trim() === '') {
+    issues.push(
+      issue(
+        'link-property-id-invalid',
+        `${field}=${describeValue(value)} 非法：linkPropertyId 必须是 doc.linkProperties[].id 的非空字符串` +
+          '（如 linkprop-1）；null = 清除引用。',
+        field,
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  return { kind: 'value', value }
+}
+
+/** `beta`（Link Angle，弧度）：有限数；`null` 清除；缺键 = 保持原值。 */
+function parseLinkBeta(
+  raw: Record<string, unknown>,
+  field: string,
+  issues: StructEditIssue[],
+): FieldOutcome<number> {
+  if (!hasOwn(raw, 'beta')) return { kind: 'absent' }
+  const value = raw['beta']
+  if (value === null) return { kind: 'clear' }
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    issues.push(
+      issue(
+        'link-beta-invalid',
+        `${field}=${describeValue(value)} 非法：Link 的 beta 必须是有限数（弧度，绕局部 1 轴；` +
+          '90° 应写 1.5707963267948966）；NaN / Infinity 会让局部轴变成 NaN。',
+        field,
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  return { kind: 'value', value }
+}
+
+/** `linkAxes`：`{ x:[x,y,z], y:[x,y,z] }`，两向量非零且不平行；`null` 清除。 */
+function parseLinkAxes(
+  raw: Record<string, unknown>,
+  field: string,
+  issues: StructEditIssue[],
+): FieldOutcome<{ readonly x: Point3; readonly y: Point3 }> {
+  if (!hasOwn(raw, 'linkAxes')) return { kind: 'absent' }
+  const value = raw['linkAxes']
+  if (value === null) return { kind: 'clear' }
+  const vector = (input: unknown): Point3 | undefined => {
+    if (!Array.isArray(input) || input.length !== 3) return undefined
+    const [x, y, z] = input
+    if (
+      typeof x !== 'number' ||
+      !Number.isFinite(x) ||
+      typeof y !== 'number' ||
+      !Number.isFinite(y) ||
+      typeof z !== 'number' ||
+      !Number.isFinite(z)
+    ) {
+      return undefined
+    }
+    return [x, y, z]
+  }
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'link-axes-invalid',
+        `${field}=${describeValue(value)} 非法：必须是 { x:[x,y,z], y:[x,y,z] } 对象（方向向量）。`,
+        field,
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  const x = vector(value['x'])
+  const y = vector(value['y'])
+  if (x === undefined || y === undefined) {
+    issues.push(
+      issue(
+        'link-axes-invalid',
+        `${field} 的 x / y 必须是 3 个有限数（方向向量）；实际 x=${describeValue(value['x'])}、` +
+          `y=${describeValue(value['y'])}。`,
+        field,
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  const normX = Math.hypot(x[0], x[1], x[2])
+  const normY = Math.hypot(y[0], y[1], y[2])
+  if (!(normX > 0) || !(normY > 0)) {
+    issues.push(
+      issue(
+        'link-axes-invalid',
+        `${field} 的 x / y 必须是非零方向向量；实际 |x|=${normX}、|y|=${normY}。`,
+        field,
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  const crossNorm = Math.hypot(
+    x[1] * y[2] - x[2] * y[1],
+    x[2] * y[0] - x[0] * y[2],
+    x[0] * y[1] - x[1] * y[0],
+  )
+  if (!(crossNorm > LOCAL_AXES_TOLERANCE * normX * normY)) {
+    issues.push(
+      issue(
+        'link-axes-invalid',
+        `${field} 的 x 与 y 平行（|x×y|/(|x||y|)=${crossNorm / (normX * normY)}）：` +
+          '无法确定局部 z = x × y 的方向。请给出两个不共线的方向向量。',
+        field,
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  return { kind: 'value', value: { x, y } }
+}
+
+/** linkPropertyId 引用必须存在于当前文档的 `linkProperties`。 */
+function linkPropertyReferenceIssue(
+  document: ProjectDocumentV8,
+  propertyId: string,
+  field: string,
+): StructEditIssue | undefined {
+  const properties = Array.isArray(document.linkProperties) ? document.linkProperties : []
+  if (properties.some((property) => property.id === propertyId)) return undefined
+  return issue(
+    'link-property-not-found',
+    `${field}=${JSON.stringify(propertyId)} 不在当前文档的 linkProperties 中；` +
+      `可用属性：${properties.map((property) => property.id).join(' / ') || '（空）'}。` +
+      '请先新建 Link 属性（POST /api/struct/definitions/link-property 或 struct.add_link_property）。',
+    field,
+  )
 }
 
 /** 连接创建 / 补丁里出现的字段；`positions` 是已删除的 v6 几何。 */
@@ -7409,6 +7646,15 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
         ),
       ])
     }
+    if (rawLink['kind'] !== undefined && rawLink['kind'] !== 'link') {
+      return fail([
+        issue(
+          'link-kind-invalid',
+          `连接定义里 kind=${describeValue(rawLink['kind'])}；Link 的 kind 固定为 "link"。`,
+          'link.kind',
+        ),
+      ])
+    }
     const documentErrors = documentErrorsOf(document, service.validationRegistries?.())
     if (documentErrors.length > 0) {
       return fail([
@@ -7421,23 +7667,61 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
         ...documentErrors,
       ])
     }
-    const joints = parseLinkJoints(rawLink['joints'], document, 'link.joints')
+    const fieldIssues: StructEditIssue[] = []
+    const linkGround = parseLinkGround(rawLink, 'link.linkGround', fieldIssues)
+    const beta = parseLinkBeta(rawLink, 'link.beta', fieldIssues)
+    const linkPropertyId = parseLinkPropertyId(rawLink, 'link.linkPropertyId', fieldIssues)
+    const linkAxes = parseLinkAxes(rawLink, 'link.linkAxes', fieldIssues)
+    if (fieldIssues.length > 0) return fail(fieldIssues)
+    const joints = parseLinkJoints(
+      rawLink['joints'],
+      document,
+      'link.joints',
+      linkGround.kind === 'value' ? linkGround.value : undefined,
+    )
     if (!joints.ok) return fail(joints.issues)
-    const stiffness = parseLinkStiffness(rawLink['stiffness'], 'link.stiffness')
-    if (!stiffness.ok) return fail(stiffness.issues)
+    const hasStiffness = rawLink['stiffness'] !== undefined
+    if (!hasStiffness && linkPropertyId.kind !== 'value') {
+      return fail([
+        issue(
+          'link-stiffness-required',
+          'Link 至少需要 linkPropertyId（引用 linkProperties 里的属性）或 stiffness' +
+            '（6 个兼容对角刚度，N/m、N·m/rad）之一；两者都没有时这条连接没有任何刚度定义。',
+          'link',
+        ),
+      ])
+    }
+    let stiffness: SixDof | undefined
+    if (hasStiffness) {
+      const parsed = parseLinkStiffness(rawLink['stiffness'], 'link.stiffness')
+      if (!parsed.ok) return fail(parsed.issues)
+      stiffness = parsed.stiffness
+    }
+    if (linkPropertyId.kind === 'value') {
+      const referenceIssue = linkPropertyReferenceIssue(
+        document,
+        linkPropertyId.value,
+        'link.linkPropertyId',
+      )
+      if (referenceIssue !== undefined) return fail([referenceIssue])
+    }
     const name = rawLink['name']
     if (name !== undefined && (typeof name !== 'string' || name.trim() === '')) {
       return fail([issue('link-name-invalid', `连接名称必须是非空字符串（实际 ${describeValue(name)}）。`, 'link.name')])
     }
+    const definition: Record<string, unknown> = { kind: 'link', joints: joints.joints }
+    // 并存时两个字段都写入：契约以 linkPropertyId 为准并让 v10 校验器
+    // 产出 `member-link-property-stiffness-ignored` warning（不升硬错误）。
+    if (stiffness !== undefined) definition['stiffness'] = stiffness
+    if (linkPropertyId.kind === 'value') definition['linkPropertyId'] = linkPropertyId.value
+    if (beta.kind === 'value') definition['beta'] = beta.value
+    if (linkAxes.kind === 'value') definition['linkAxes'] = linkAxes.value
+    if (linkGround.kind === 'value') definition['linkGround'] = linkGround.value
+    if (typeof name === 'string') definition['name'] = name
     let createdId = 0
     try {
       service.edit((store) => {
-        createdId = store.addMemberV8({
-          kind: 'link',
-          joints: joints.joints,
-          stiffness: stiffness.stiffness,
-          ...(typeof name === 'string' ? { name } : {}),
-        } as MemberV8Definition)
+        createdId = store.addMemberV8(definition as unknown as MemberV8Definition)
       })
     } catch (error) {
       return fail([issue('create-link-failed', messageOf(error), 'link')])
@@ -7464,36 +7748,122 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
       return fail([
         issue(
           'link-patch-empty',
-          '连接补丁没有给出任何要修改的字段；请至少给 joints / stiffness / name 之一（name:null 清名）。',
+          '连接补丁没有给出任何要修改的字段；请至少给 joints / stiffness / linkPropertyId / ' +
+            'beta / linkAxes / linkGround / name 之一（可选字段用 null 清除）。',
           'patch',
         ),
       ])
     }
+    if (Object.hasOwn(rawPatch, 'kind')) {
+      return fail([
+        issue(
+          'link-kind-immutable',
+          'Link 的 kind 固定为 "link"，不能通过补丁修改；要换种类请删除后重建。',
+          'patch.kind',
+        ),
+      ])
+    }
     const unknown = Object.keys(rawPatch).filter(
-      (key) => key !== 'joints' && key !== 'stiffness' && key !== 'name',
+      (key) => !(LINK_PATCH_FIELDS as readonly string[]).includes(key),
     )
     if (unknown.length > 0) {
       return fail([
         issue(
           'link-patch-unknown-field',
           `连接补丁含未知字段 ${unknown.map((key) => JSON.stringify(key)).join('、')}；` +
-            '可用字段：joints / stiffness / name。',
+            `可用字段：${LINK_PATCH_FIELDS.join(' / ')}。`,
           `patch.${unknown[0] ?? ''}`,
         ),
       ])
     }
+    const fieldIssues: StructEditIssue[] = []
+    const linkGround = parseLinkGround(rawPatch, 'patch.linkGround', fieldIssues)
+    const beta = parseLinkBeta(rawPatch, 'patch.beta', fieldIssues)
+    const linkPropertyId = parseLinkPropertyId(rawPatch, 'patch.linkPropertyId', fieldIssues)
+    const linkAxes = parseLinkAxes(rawPatch, 'patch.linkAxes', fieldIssues)
+    if (fieldIssues.length > 0) return fail(fieldIssues)
     const patch: Record<string, unknown> = {}
     let joints: readonly number[] | undefined
+    const effectiveLinkGround =
+      linkGround.kind === 'value'
+        ? linkGround.value
+        : linkGround.kind === 'clear'
+          ? undefined
+          : existing.linkGround
     if (rawPatch['joints'] !== undefined) {
-      const parsed = parseLinkJoints(rawPatch['joints'], document, 'patch.joints')
+      const parsed = parseLinkJoints(
+        rawPatch['joints'],
+        document,
+        'patch.joints',
+        effectiveLinkGround,
+      )
       if (!parsed.ok) return fail(parsed.issues)
       patch['joints'] = parsed.joints
       joints = parsed.joints
     }
+    const effectiveJoints = joints ?? existing.joints
+    if (effectiveJoints.length === 2 && effectiveLinkGround === true) {
+      return fail([
+        issue(
+          'link-ground-not-applicable',
+          '这条 Link 有 2 个 joint 却带有 linkGround=true：linkGround 只用于 1 个 joint 的落地 Link' +
+            '（j 端自动接地）。请用 {"linkGround":null} 清除它，或删掉 j 端 joint 并保留 i 端。',
+          Object.hasOwn(rawPatch, 'linkGround') ? 'patch.linkGround' : 'patch.joints',
+        ),
+      ])
+    }
+    if (effectiveJoints.length === 1 && effectiveLinkGround !== true) {
+      return fail([
+        issue(
+          'link-joints-count-invalid',
+          '这条 Link 只有 1 个 joint：必须同时 linkGround=true（该 joint 为 i 端，j 端接地）；' +
+            '否则必须恰有 2 个 joint id。',
+          Object.hasOwn(rawPatch, 'joints') ? 'patch.joints' : 'patch.linkGround',
+        ),
+      ])
+    }
+    let effectiveStiffness: SixDof | undefined = existing.stiffness
     if (rawPatch['stiffness'] !== undefined) {
-      const parsed = parseLinkStiffness(rawPatch['stiffness'], 'patch.stiffness')
-      if (!parsed.ok) return fail(parsed.issues)
-      patch['stiffness'] = parsed.stiffness
+      if (rawPatch['stiffness'] === null) {
+        patch['stiffness'] = null
+        effectiveStiffness = undefined
+      } else {
+        const parsed = parseLinkStiffness(rawPatch['stiffness'], 'patch.stiffness')
+        if (!parsed.ok) return fail(parsed.issues)
+        patch['stiffness'] = parsed.stiffness
+        effectiveStiffness = parsed.stiffness
+      }
+    }
+    if (linkPropertyId.kind === 'value') patch['linkPropertyId'] = linkPropertyId.value
+    else if (linkPropertyId.kind === 'clear') patch['linkPropertyId'] = null
+    if (beta.kind === 'value') patch['beta'] = beta.value
+    else if (beta.kind === 'clear') patch['beta'] = null
+    if (linkAxes.kind === 'value') patch['linkAxes'] = linkAxes.value
+    else if (linkAxes.kind === 'clear') patch['linkAxes'] = null
+    if (linkGround.kind === 'value') patch['linkGround'] = linkGround.value
+    else if (linkGround.kind === 'clear') patch['linkGround'] = null
+    const effectivePropertyId =
+      linkPropertyId.kind === 'value'
+        ? linkPropertyId.value
+        : linkPropertyId.kind === 'clear'
+          ? undefined
+          : existing.linkPropertyId
+    if (effectivePropertyId !== undefined) {
+      const referenceIssue = linkPropertyReferenceIssue(
+        document,
+        effectivePropertyId,
+        'patch.linkPropertyId',
+      )
+      if (referenceIssue !== undefined) return fail([referenceIssue])
+    } else if (effectiveStiffness === undefined) {
+      return fail([
+        issue(
+          'link-stiffness-required',
+          '清除 linkPropertyId 后这条 Link 既没有 Link 属性也没有 stiffness（6 个兼容对角刚度）：' +
+            '请同时给出 stiffness，或改引用到另一条 Link 属性。',
+          Object.hasOwn(rawPatch, 'linkPropertyId') ? 'patch.linkPropertyId' : 'patch.stiffness',
+        ),
+      ])
     }
     if (Object.hasOwn(rawPatch, 'name')) {
       const name = rawPatch['name']

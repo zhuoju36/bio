@@ -233,7 +233,7 @@ export function boxFrameSection(
   }
 }
 
-/** 等翼缘 I 形框架截面（uniform 单 part）。 */
+/** I 形框架截面（uniform 单 part）；下翼缘缺省 = 上翼缘（等翼缘）。 */
 export function iFrameSection(
   id: string,
   name: string,
@@ -243,6 +243,8 @@ export function iFrameSection(
     readonly flangeWidth: number
     readonly webThickness: number
     readonly flangeThickness: number
+    readonly bottomFlangeWidth?: number
+    readonly bottomFlangeThickness?: number
   },
   role: SectionRole = 'steel',
 ): FrameSection {
@@ -261,6 +263,8 @@ export function iFrameSection(
         flangeWidth: dimensions.flangeWidth,
         webThickness: dimensions.webThickness,
         flangeThickness: dimensions.flangeThickness,
+        bottomFlangeWidth: dimensions.bottomFlangeWidth ?? dimensions.flangeWidth,
+        bottomFlangeThickness: dimensions.bottomFlangeThickness ?? dimensions.flangeThickness,
       },
     ],
   }
@@ -409,6 +413,9 @@ export function srcFrameSection(options: {
       flangeWidth: options.steelFlangeWidth,
       webThickness: options.steelWebThickness,
       flangeThickness: options.steelFlangeThickness,
+      // SRC 的钢骨按等翼缘 I（下翼缘 = 上翼缘）：v10 I part 的两个下翼缘字段必填。
+      bottomFlangeWidth: options.steelFlangeWidth,
+      bottomFlangeThickness: options.steelFlangeThickness,
     },
   ]
   if (options.rebar !== undefined) {
@@ -478,22 +485,25 @@ export function frameSectionFromShape(options: {
     case 'box':
       return boxFrameSection(id, name, materialId, need('b'), need('h'), need('t'), role)
     case 'h': {
-      // v8 的 I part 只有一档翼缘宽 / 厚（上下翼缘对称）。v7 的 bb / tb 是
-      // "下翼缘更宽 / 更厚"的旋钮，part 里没有对应字段——**显式拒绝**，绝不
-      // 静默丢掉不等翼缘信息（"看起来导进去了、实际刚度是另一根梁"最危险）。
+      // v7 的 bb / tb 是下翼缘宽 / 厚；v10 的 I part 有独立的
+      // bottomFlangeWidth / bottomFlangeThickness。缺省时按等翼缘（下 = 上），
+      // 不再拒绝不等翼缘。
       const upperFlangeWidth = need('b')
       const upperFlangeThickness = need('tf')
-      const lowerFlangeWidth = params['bb'] ?? upperFlangeWidth
-      const lowerFlangeThickness = params['tb'] ?? upperFlangeThickness
-      if (
-        Math.abs(lowerFlangeWidth - upperFlangeWidth) > 1e-9 ||
-        Math.abs(lowerFlangeThickness - upperFlangeThickness) > 1e-9
-      ) {
+      const lowerFlangeWidth = params['bb'] === undefined ? upperFlangeWidth : need('bb')
+      const lowerFlangeThickness = params['tb'] === undefined ? upperFlangeThickness : need('tb')
+      const height = need('h')
+      const webThickness = need('tw')
+      if (upperFlangeWidth < webThickness || lowerFlangeWidth < webThickness) {
         throw new Error(
-          `截面「${name}」是不等翼缘 H（b=${upperFlangeWidth} / bb=${lowerFlangeWidth}、` +
-            `tf=${upperFlangeThickness} / tb=${lowerFlangeThickness}）；` +
-            'v8 的 I part 只表达等翼缘（上下同宽同厚），无法保真换算。' +
-            '请改建成等翼缘 H，或直接用 SD / 等效特性表达。',
+          `截面「${name}」是不等翼缘 I（b=${upperFlangeWidth} / bb=${lowerFlangeWidth}、` +
+            `tw=${webThickness}）；翼缘宽必须不小于腹板厚。`,
+        )
+      }
+      if (height - upperFlangeThickness - lowerFlangeThickness <= 0) {
+        throw new Error(
+          `截面「${name}」的腹板净高 h − tf − tb = ` +
+            `${height - upperFlangeThickness - lowerFlangeThickness} ≤ 0（翼缘厚超过截面高）。`,
         )
       }
       return iFrameSection(
@@ -501,10 +511,12 @@ export function frameSectionFromShape(options: {
         name,
         materialId,
         {
-          height: need('h'),
+          height,
           flangeWidth: upperFlangeWidth,
-          webThickness: need('tw'),
+          webThickness,
           flangeThickness: upperFlangeThickness,
+          bottomFlangeWidth: lowerFlangeWidth,
+          bottomFlangeThickness: lowerFlangeThickness,
         },
         role,
       )

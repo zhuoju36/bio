@@ -26,8 +26,8 @@ import type {
 } from './document.ts'
 
 test('格式版本与约定版本是固定常量', () => {
-  // v9：SAP2000 (u, v, w) 局部轴对齐（ADR-0021）。
-  assert.equal(FORMAT_VERSION, 9)
+  // v10：工字型不等翼缘 + Link 属性库（ADR-0099 / ADR-0100）。
+  assert.equal(FORMAT_VERSION, 10)
   assert.equal(CONVENTIONS, 'bio/v2')
 })
 
@@ -309,4 +309,3 @@ test('sectionHeight：composite / 缺参数 / 畸形输入返回 undefined，不
     'properties 畸形时退回形状参数，而不是崩掉',
   )
 })
-

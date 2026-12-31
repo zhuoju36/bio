@@ -24,6 +24,7 @@ import { test } from 'node:test'
 
 import {
   CheckRegistry,
+  FORMAT_VERSION,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
@@ -72,6 +73,24 @@ function createWorkbenchWithMultistory(): StructWorkbench {
 /** 合法的门式刚架文档。 */
 function portalFrame(): ProjectDocumentV8 {
   return buildWorkspace('portal-frame').document
+}
+
+/** 一份真实遗留 v9 形状的文档：当前钢框架夹具去掉 I part 下翼缘字段并标 v9。 */
+function legacyV9Document(): Record<string, unknown> {
+  const clone = JSON.parse(JSON.stringify(buildWorkspace('steel-frame').document)) as {
+    formatVersion: number
+    frameSections?: { parts?: Record<string, unknown>[] }[]
+  }
+  for (const section of clone.frameSections ?? []) {
+    for (const part of section.parts ?? []) {
+      if (part['shape'] === 'I') {
+        delete part['bottomFlangeWidth']
+        delete part['bottomFlangeThickness']
+      }
+    }
+  }
+  clone.formatVersion = 9
+  return clone as unknown as Record<string, unknown>
 }
 
 /**
@@ -321,14 +340,27 @@ test('端到端：editable 打开坏文档 → 快照 analysisBlocked=true → s
   )
 })
 
-test('open：v4 / v5 / v6 文档一律 400（不再支持读取）', () => {
+test('open：v9 文档经打开入口迁移为 v10（I part 下翼缘 = 上翼缘）', () => {
+  const workbench = createWorkbench()
+  const opened = expectOk(openRequest(workbench, { document: legacyV9Document() }))
+  assert.equal(opened.analysisBlocked, false, '迁移后的合法 v9 文档应可分析')
+  const document = workbench.document()
+  assert.equal(document.formatVersion, FORMAT_VERSION)
+  const hPart = document.frameSections.find((section) => section.name === 'H400×300×10×16')
+    ?.parts[0]
+  assert.ok(hPart?.shape === 'I')
+  assert.equal(hPart.bottomFlangeWidth, hPart.flangeWidth)
+  assert.equal(hPart.bottomFlangeThickness, hPart.flangeThickness)
+})
+
+test('open：v8 及更早文档一律 400（不再支持读取）', () => {
   // 用 v7 → v6 只读投影造出旧形状（仅测试：产品路径不产生 v6 文档）。
   const current = toV6View(portalFrame())
-  for (const version of [4, 5, 6]) {
+  for (const version of [4, 5, 6, 8]) {
     const legacy = { ...current, formatVersion: version } as unknown as ProjectDocument
     const failure = expectFailure(openRequest(createWorkbench(), { document: legacy }))
     assert.match(failure.error, /format-version-unsupported/)
-    assert.match(failure.error, /只支持 v9/)
+    assert.match(failure.error, /只支持 v10/)
     assert.ok(
       hasCode(failure.issues, 'format-version-unsupported'),
       `v${version} 的 issues 必须点名 format-version-unsupported`,

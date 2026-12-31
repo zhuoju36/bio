@@ -167,7 +167,7 @@ test('求解：未传 mode / 显式 mode="strict" 时 notes 为空（不制造�
   assert.deepEqual(explicitStrict.notes, [], '显式 strict 与缺省同义，不需要说明')
 })
 
-test('求解：显式提交 v8 文档原样接受（打开只接受当前格式）', async () => {
+test('求解：显式提交当前 v10 文档原样接受（打开只接受当前格式或可迁移的 v9）', async () => {
   const opened: unknown[] = []
   const service = fakeAnalysisService({
     open: (document) => {
@@ -176,23 +176,57 @@ test('求解：显式提交 v8 文档原样接受（打开只接受当前格式�
     run: async () => sampleRun(),
   })
 
-  const v8 = buildWorkspace('portal-frame').document
-  const fromV8 = await solveRequest(service, { document: v8 })
-  assert.equal(fromV8.document.formatVersion, FORMAT_VERSION, 'v9 文档不该被降级成旧视图')
-  const openedV8 = opened.at(-1) as ProjectDocumentV8
-  assert.equal(openedV8.formatVersion, FORMAT_VERSION, '工作台打开的就是调用方提交的 v9 文档')
-  assert.equal(openedV8.joints.length, v8.joints.length)
-  assert.ok(Array.isArray(openedV8.members))
+  const v10 = buildWorkspace('portal-frame').document
+  const fromV10 = await solveRequest(service, { document: v10 })
+  assert.equal(fromV10.document.formatVersion, FORMAT_VERSION, '当前文档不该被降级成旧视图')
+  const openedV10 = opened.at(-1) as ProjectDocumentV8
+  assert.equal(openedV10.formatVersion, FORMAT_VERSION, '工作台打开的就是调用方提交的 v10 文档')
+  assert.equal(openedV10.joints.length, v10.joints.length)
+  assert.ok(Array.isArray(openedV10.members))
   // Link 已并入 members；调用方不再需要 toV6View 投影。
-  assert.equal('links' in openedV8, false)
+  assert.equal('links' in openedV10, false)
 
-  // 旧版本（v4 / v5 / v6 / v7 / v8）不再迁移：求解入口显式拒绝，不送进求解器。
+  // v8 及更早版本不再迁移：求解入口显式拒绝，不送进求解器。
   await assert.rejects(
     solveRequest(service, {
-      document: { ...v8, formatVersion: 8 } as unknown as ProjectDocumentV8,
+      document: { ...v10, formatVersion: 8 } as unknown as ProjectDocumentV8,
     }),
-    /format-version-unsupported|只支持 v9/,
+    /format-version-unsupported|只支持 v10/,
   )
+})
+
+test('求解：显式提交 v9 文档经唯一迁移按 v10 打开（I part 下翼缘补齐）', async () => {
+  const opened: unknown[] = []
+  const service = fakeAnalysisService({
+    open: (document) => {
+      opened.push(document)
+    },
+    run: async () => sampleRun(),
+  })
+
+  const current = JSON.parse(JSON.stringify(buildWorkspace('steel-frame').document)) as {
+    formatVersion: number
+    frameSections?: { parts?: Record<string, unknown>[] }[]
+  }
+  for (const section of current.frameSections ?? []) {
+    for (const part of section.parts ?? []) {
+      if (part['shape'] === 'I') {
+        delete part['bottomFlangeWidth']
+        delete part['bottomFlangeThickness']
+      }
+    }
+  }
+  current.formatVersion = 9
+
+  const response = await solveRequest(service, { document: current })
+  assert.equal(response.document.formatVersion, FORMAT_VERSION)
+  const given = opened.at(-1) as ProjectDocumentV8
+  assert.equal(given.formatVersion, FORMAT_VERSION)
+  const hPart = given.frameSections.find((section) => section.name === 'H400×300×10×16')
+    ?.parts[0]
+  assert.ok(hPart?.shape === 'I')
+  assert.equal(hPart.bottomFlangeWidth, hPart.flangeWidth)
+  assert.equal(hPart.bottomFlangeThickness, hPart.flangeThickness)
 })
 
 test('求解：note 只在响应里说明一次，不改变文档/结果字段', async () => {

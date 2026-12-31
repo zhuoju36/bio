@@ -69,3 +69,29 @@ test('viewport.js：模态叠加检查 modesOmitted；surfaceSections 有数组�
   const autoPanel = sourceBlock(text, 'const openAutoSurfacePanel = (found) => {', 'const runAutoSurface = () => {')
   assert.match(autoPanel, /const surfaceSections = Array\.isArray\(project\.surfaceSections\)/)
 })
+
+test('viewport.js：连接编辑对话框有 β / linkAxes / linkGround / linkPropertyId / 端点 joint 输入，并随 payload 发送', () => {
+  const text = source()
+  const dialog = sourceBlock(text, 'const buildLinkDialog = () => {', 'const openLinkDialog = (draft) => {')
+  for (const marker of [
+    'bio-link-beta',
+    'bio-link-property',
+    'bio-link-ground',
+    'bio-link-axes-',
+    'bio-link-joint-1',
+    'bio-link-joint-2',
+  ]) {
+    assert.ok(dialog.includes(marker), `连接编辑对话框缺少 ${marker}`)
+  }
+  const open = sourceBlock(text, 'const openLinkEditDialog = (link) => {', 'const submitLink = async () => {')
+  assert.match(open, /linkPropertyId: member\.linkPropertyId/)
+  assert.match(open, /linkAxes: member\.linkAxes/)
+  assert.match(open, /linkGround: ground/)
+  assert.match(open, /joints,/)
+  const submit = sourceBlock(text, 'const submitLink = async () => {', 'const onLinkEditRequest =')
+  assert.match(submit, /linkBetaFromInput\(/)
+  assert.match(submit, /linkAxesFromInputs\(/)
+  assert.match(submit, /options\.linkPropertyId/)
+  assert.match(submit, /options\.joints = joints/)
+  assert.match(submit, /options\.linkGround = ground/)
+})

@@ -14,6 +14,11 @@ import test from 'node:test'
 import {
   LINK_DELETE_EVENT,
   LINK_EDIT_EVENT,
+  linkAxesText,
+  linkBetaText,
+  linkGroundText,
+  linkPropertyBriefText,
+  linkPropertyRowsOf,
   linkStiffnessRows,
   linkStiffnessSummary,
   linkTreeDetail,
@@ -126,6 +131,65 @@ test('linkTreeLabel：缺 id 不显示 #undefined', () => {
   assert.equal(linkTreeLabel({}), '连接 #?')
 })
 
+test('v10 Link 字段显示：β 用度、显式局部轴、1-joint 落地', () => {
+  assert.equal(linkBetaText({ beta: Math.PI / 2 }), '90°')
+  assert.equal(linkBetaText({}), '0°')
+  assert.equal(
+    linkAxesText({ linkAxes: { x: [1, 0, 0], y: [0, 1, 0] } }),
+    'x 轴 (1.000, 0.000, 0.000) · y 轴 (0.000, 1.000, 0.000)',
+  )
+  assert.equal(linkAxesText({}), undefined)
+  assert.equal(linkGroundText({ joints: [1], linkGround: true }), '是（1 节点，j 端接地）')
+  assert.equal(linkGroundText({ joints: [1, 2] }), undefined)
+})
+
+test('linkPropertyRowsOf：linkPropertyId 解析 document.linkProperties（linear / fixed / 耦合矩阵）', () => {
+  const link = sampleLink({ linkPropertyId: 'lp-1' })
+  const document = {
+    ...linkDocument(link),
+    linkProperties: [
+      {
+        id: 'lp-1',
+        name: '弹簧',
+        type: 'linear',
+        directions: {
+          U1: { effectiveStiffness: 5, effectiveDamping: 2 },
+          U3: { effectiveStiffness: 1e6 },
+          R1: { effectiveStiffness: 0, fixed: true },
+        },
+      },
+      {
+        id: 'lp-2',
+        name: '耦合',
+        type: 'coupled-linear',
+        directions: {},
+        coupledStiffness: Array.from({ length: 36 }, (_, index) => (index === 0 ? 1e6 : 0)),
+      },
+    ],
+  }
+  const rows = linkPropertyRowsOf(document, link)
+  const labels = rows.map((row) => row.label)
+  assert.ok(labels.includes('类型'))
+  assert.ok(labels.includes('属性编号'))
+  assert.ok(labels.includes('方向 U1'))
+  assert.ok(labels.includes('方向 R1'))
+  assert.equal(rows.find((row) => row.label === '类型').value, '线性')
+  assert.match(rows.find((row) => row.label === '方向 U1').value, /ke=5 N\/m/)
+  assert.match(rows.find((row) => row.label === '方向 U1').value, /ce=2 N·s\/m/)
+  assert.match(rows.find((row) => row.label === '方向 R1').value, /固结/)
+  assert.match(rows.find((row) => row.label === '方向 R1').value, /N·m\/rad/)
+  // 旧文档没有 linkPropertyId：调用方继续显示六刚度。
+  assert.equal(linkPropertyRowsOf(document, sampleLink()), undefined)
+
+  const coupledRows = linkPropertyRowsOf(document, sampleLink({ linkPropertyId: 'lp-2' }))
+  assert.match(coupledRows.find((row) => row.label === '耦合刚度矩阵').value, /K11=1e6/)
+  // 悬空引用如实显示"不在文档中"，不回退到 stiffness。
+  const missing = linkPropertyRowsOf(document, sampleLink({ linkPropertyId: 'nope' }))
+  assert.match(missing[0].value, /属性 #nope（不在文档中）/)
+  assert.match(linkPropertyBriefText(document, sampleLink({ linkPropertyId: 'lp-1' })), /弹簧（线性）/)
+  assert.match(linkTreeDetail(document, document.members[0]), /Link 属性：弹簧（线性）/)
+})
+
 test('悬空告警：只过滤服务端 warnings 里属于该 Link 的 link-dangling-endpoint', () => {
   const warnings = [
     danglingWarning(12),
@@ -171,6 +235,27 @@ test('requestLinkEdit：派发 bio:struct-link-edit；接住返回 true', () => 
   // 传出去的是值副本：接收方改不动面板里的 Link。
   target.events[0].detail.link.stiffness[2] = 0
   assert.equal(validStiffness[2], 1e6)
+})
+
+test('requestLinkEdit：v10 字段（β / linkAxes / linkGround / linkPropertyId）随值副本传给视口', () => {
+  const target = fakeWindow()
+  const link = sampleLink({
+    joints: [1],
+    linkGround: true,
+    beta: 0.25,
+    linkAxes: { x: [1, 0, 0], y: [0, 1, 0] },
+    linkPropertyId: 'lp-1',
+  })
+  const document = linkDocument(link)
+  assert.equal(requestLinkEdit({ document }, document.members[0], target), true)
+  const sent = target.events[0].detail.link
+  assert.equal(sent.beta, 0.25)
+  assert.deepEqual(sent.linkAxes, { x: [1, 0, 0], y: [0, 1, 0] })
+  assert.equal(sent.linkGround, true)
+  assert.equal(sent.linkPropertyId, 'lp-1')
+  // 副本深拷贝：修改事件里的方向向量不污染文档。
+  sent.linkAxes.x[0] = 9
+  assert.equal(link.linkAxes.x[0], 1)
 })
 
 test('requestLinkEdit：没有视口接住 → 返回 false 并提示原因（不静默）', () => {

@@ -931,12 +931,42 @@ function libraryPartGeometryProblems(part: Record<string, unknown>, label: strin
       }
       break
     }
-    case 'I':
-      positive('height')
-      positive('flangeWidth')
-      positive('webThickness')
-      positive('flangeThickness')
+    case 'I': {
+      // v10 不等翼缘：六个尺寸全部必填 / 有限正数；与校验器同一组约束
+      // （上翼缘 flangeWidth / flangeThickness，下翼缘 bottomFlangeWidth /
+      // bottomFlangeThickness）。
+      const height = positive('height')
+      const flangeWidth = positive('flangeWidth')
+      const webThickness = positive('webThickness')
+      const flangeThickness = positive('flangeThickness')
+      const bottomFlangeWidth = positive('bottomFlangeWidth')
+      const bottomFlangeThickness = positive('bottomFlangeThickness')
+      if (
+        height !== undefined &&
+        flangeThickness !== undefined &&
+        bottomFlangeThickness !== undefined &&
+        !(height - flangeThickness - bottomFlangeThickness > 0)
+      ) {
+        problems.push(
+          `${label} 的 h − tf − tfb 必须大于 0（上下翼缘厚之和达到 / 超过截面高，腹板净高为 0 / 负）`,
+        )
+      }
+      if (
+        flangeWidth !== undefined &&
+        webThickness !== undefined &&
+        !(flangeWidth >= webThickness)
+      ) {
+        problems.push(`${label}.flangeWidth 必须不小于 webThickness（上翼缘伸不出腹板）`)
+      }
+      if (
+        bottomFlangeWidth !== undefined &&
+        webThickness !== undefined &&
+        !(bottomFlangeWidth >= webThickness)
+      ) {
+        problems.push(`${label}.bottomFlangeWidth 必须不小于 webThickness（下翼缘伸不出腹板）`)
+      }
       break
+    }
     case 'tee':
     case 'channel':
     case 'zed': {

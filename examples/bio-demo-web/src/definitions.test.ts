@@ -544,16 +544,63 @@ test('截面：几何不成立（腹板净高 ≤ 0）由 compute() 拦下，消
           flangeWidth: 0.2,
           webThickness: 0.01,
           flangeThickness: 0.3,
+          bottomFlangeWidth: 0.2,
+          bottomFlangeThickness: 0.3,
         },
       ],
     },
   })
   assert.equal(result.ok, false)
   if (result.ok) return
-  assert.equal(result.error.code, 'section-geometry-invalid')
-  assert.equal(result.error.field, 'section.parts')
-  assert.match(result.error.message, /截面参数不成立/)
+  // v10 起工字型几何约束（腹板净高 h − tf − tfb > 0）由校验器直接报出，
+  // 不再等形状公式抛错；错误码 / 字段指向具体尺寸。
+  assert.equal(result.error.code, 'part-geometry-invalid')
+  assert.equal(result.error.field, 'section.parts[0].bottomFlangeThickness')
   assert.match(result.error.message, /腹板净高/)
+})
+
+test('截面：工字型只给上翼缘四尺寸（旧客户端）→ 下翼缘默认等于上翼缘', () => {
+  const { service } = createHarness()
+  const steel = materialDefinitionRequest(service, {
+    action: 'create',
+    material: {
+      name: 'Q355',
+      kind: 'steel',
+      grade: 'Q355',
+      elastic: { E: 2.06e8, nu: 0.3, density: 78.5 },
+      design: { fy: 3.55e5 },
+    },
+  })
+  assert.equal(steel.ok, true)
+  if (!steel.ok) return
+  const result = sectionDefinitionRequest(service, 'frame', {
+    action: 'create',
+    section: {
+      name: '对称 H',
+      family: 'frame',
+      kind: 'uniform',
+      parts: [
+        {
+          id: 'part-1',
+          role: 'steel',
+          materialId: steel.id,
+          shape: 'I',
+          height: 0.4,
+          flangeWidth: 0.2,
+          webThickness: 0.01,
+          flangeThickness: 0.02,
+        },
+      ],
+    },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.error.message)
+  if (!result.ok) return
+  const section = requireSection(service, result.id)
+  const part = section.parts[0]
+  assert.equal(part?.shape, 'I')
+  if (part?.shape !== 'I') return
+  assert.equal(part.bottomFlangeWidth, 0.2)
+  assert.equal(part.bottomFlangeThickness, 0.02)
 })
 
 test('截面：删除被引用的截面 → 拒绝且带引用数', () => {
@@ -788,7 +835,7 @@ test('对话框模型：v8 矩形 400×400 的预览与派生值对拍', async (
   // （第三方工作区 P2-A 增加了方钢管混凝土模板；数字随模板表升到 13。）
   assert.equal(model.FRAME_TEMPLATES.length, 13)
   assert.equal(model.partFieldsOfShape('rect').length, 2, '矩形只有宽 / 高两个字段')
-  assert.equal(model.partFieldsOfShape('I').length, 4, 'H 型钢 4 个字段')
+  assert.equal(model.partFieldsOfShape('I').length, 6, 'H 型钢 6 个字段（上/下翼缘宽厚）')
 
   const materials = [
     { id: 'mat-1', name: 'C30', kind: 'concrete', elastic: { E: 3e7, nu: 0.2, density: 24.516625 } },

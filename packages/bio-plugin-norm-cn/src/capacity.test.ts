@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { createBuiltinSectionShapeRegistry } from '@building-in-one/bio-struct-analysis'
 import type { FrameSection, StructMaterial } from '@building-in-one/bio-struct-analysis'
 
 import {
@@ -11,6 +12,7 @@ import {
   shearCapacity,
   shearCapacityOutcome,
 } from './capacity.ts'
+import { steelStrength } from './strengths.ts'
 import { iFrameSection, materialOf, rectFrameSection } from './test-support.ts'
 
 /**
@@ -36,6 +38,8 @@ const HW300: FrameSection = iFrameSection('sec-11', 'HW300×300', 'mat-2', {
 
 const RECT_20x100: FrameSection = rectFrameSection('sec-12', '板 20×100', 'mat-3', 0.02, 0.1)
 
+const REGISTRY = createBuiltinSectionShapeRegistry()
+
 function relative(actual: number, expected: number, tolerance: number, label: string): void {
   const error = Math.abs((actual - expected) / expected)
   assert.ok(
@@ -52,6 +56,50 @@ test('Q355 + HW300×300：M_pl,w = WplW·fy = 1.46475e-3 × 3.55e8 = 5.1998625e5
   // WplV = 2×[tf·b²/4] + hw·tw²/4 = 2×0.015×0.3²/4 + 0.27×0.01²/4 = 6.8175e-4 m³
   relative(capacity.my, 6.8175e-4 * 3.55e8, 1e-12, 'my')
   relative(capacity.mz, 5.1998625e5, 1e-12, 'mz')
+})
+
+test('v10 不等翼缘 I：M_pl 与弹性模量按真实上下翼缘（不用上翼缘冒充）', () => {
+  const dimensions = {
+    height: 0.4,
+    flangeWidth: 0.3,
+    webThickness: 0.01,
+    flangeThickness: 0.016,
+    bottomFlangeWidth: 0.15,
+    bottomFlangeThickness: 0.024,
+  }
+  const section = iFrameSection('sec-asym', 'H400 上300×16 / 下150×24', 'mat-2', dimensions)
+  const params = {
+    h: dimensions.height,
+    b: dimensions.flangeWidth,
+    tw: dimensions.webThickness,
+    tf: dimensions.flangeThickness,
+    bb: dimensions.bottomFlangeWidth,
+    tb: dimensions.bottomFlangeThickness,
+  }
+  const computed = REGISTRY.get('h')!.compute(params)
+  const strength = steelStrength('Q355', 24)
+  assert.ok(strength)
+  const plastic = plasticMomentCapacity(section, STEEL, 'Q355')
+  assert.ok(plastic)
+  relative(plastic.mz, computed.WplW! * strength.fy, 1e-12, 'mz（真实上下翼缘）')
+  relative(plastic.my, computed.WplV! * strength.fy, 1e-12, 'my（真实上下翼缘）')
+
+  const elastic = elasticMomentCapacity(section, STEEL, 'Q355')
+  assert.ok(elastic)
+  relative(elastic.mz, computed.Ww! * strength.f, 1e-12, 'M_e（真实 Ww）')
+  // 厚度分组取较厚的下翼缘 24 mm（fy 仍为 Q355 的 355 MPa 档内）。
+  const outcome = plasticMomentCapacityOutcome(section, STEEL, 'Q355')
+  assert.equal(outcome.available, true)
+  if (outcome.available) assert.equal(outcome.inputs['thicknessMm'], 24)
+
+  // 只用上翼缘的等翼缘截面结果必须不同。
+  const topOnly = REGISTRY.get('h')!.compute({
+    h: dimensions.height,
+    b: dimensions.flangeWidth,
+    tw: dimensions.webThickness,
+    tf: dimensions.flangeThickness,
+  })
+  assert.ok(Math.abs(computed.Ww! - topOnly.Ww!) > 1e-9)
 })
 
 test('容量输入快照记录表号、牌号、厚度分组与 fy（计算书可复算）', () => {
@@ -129,6 +177,8 @@ const SRC: FrameSection = {
       flangeWidth: 0.2,
       webThickness: 0.02,
       flangeThickness: 0.02,
+      bottomFlangeWidth: 0.2,
+      bottomFlangeThickness: 0.02,
     },
   ],
 }

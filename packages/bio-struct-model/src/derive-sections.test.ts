@@ -20,6 +20,7 @@ import type {
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'
+import { frameSectionGeometry, resolveStructMaterial } from './section-props.ts'
 import { materialOf, rectFrameSection } from './test-support.ts'
 
 const REGISTRY = createBuiltinSectionShapeRegistry()
@@ -147,9 +148,11 @@ test('均匀截面：每种 part 的 A/Iu/Iv/J/As 与 v7 形状公式一致（�
         flangeWidth: 0.3,
         webThickness: 0.01,
         flangeThickness: 0.015,
+        bottomFlangeWidth: 0.3,
+        bottomFlangeThickness: 0.015,
       },
       shape: 'h',
-      params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
+      params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015, bb: 0.3, tb: 0.015 },
     },
     {
       label: 'box → box',
@@ -462,6 +465,8 @@ test('组合截面：换算截面 A/Iu/Iv/J 与手算 n_i 加权一致（E_ref =
         flangeWidth: 0.4,
         webThickness: 0.013,
         flangeThickness: 0.021,
+        bottomFlangeWidth: 0.4,
+        bottomFlangeThickness: 0.021,
       },
     ],
   }
@@ -507,4 +512,148 @@ test('显式失败：parts 为空 / 材料悬空 / part 几何缺失 / 未知 sh
 test('确定性：同一份截面两次派生得到逐位相同的 props', () => {
   const section = rectFrameSection('sec-1', '矩形', C30.id, 0.3, 0.6)
   assert.deepEqual(propsOf(section), propsOf(section))
+})
+
+test('不等翼缘工字型：形心 / A / Iv / Iw / J / 剪切面积按真实上下翼缘计算', () => {
+  const h = 0.4
+  const b = 0.3
+  const tf = 0.02
+  const bb = 0.1
+  const tb = 0.01
+  const tw = 0.012
+  const section = uniform('sec-1', {
+    id: 'part-1',
+    role: 'steel',
+    materialId: STEEL.id,
+    shape: 'I',
+    height: h,
+    flangeWidth: b,
+    flangeThickness: tf,
+    webThickness: tw,
+    bottomFlangeWidth: bb,
+    bottomFlangeThickness: tb,
+  })
+  const material = resolveStructMaterial(STEEL)
+  const geometry = frameSectionGeometry(section, new Map([[material.id, material]]))
+  const hw = h - tf - tb
+  const topArea = b * tf
+  const bottomArea = bb * tb
+  const webArea = hw * tw
+  const A = topArea + bottomArea + webArea
+  const yTop = h - tf / 2
+  const yBottom = tb / 2
+  const yWeb = tb + hw / 2
+  const yc = (topArea * yTop + bottomArea * yBottom + webArea * yWeb) / A
+  const rectI = (width: number, height: number): number => (width * height ** 3) / 12
+  const Iw =
+    rectI(b, tf) +
+    topArea * (yTop - yc) ** 2 +
+    rectI(bb, tb) +
+    bottomArea * (yBottom - yc) ** 2 +
+    rectI(tw, hw) +
+    webArea * (yWeb - yc) ** 2
+  const Iv = (tf * b ** 3 + tb * bb ** 3 + hw * tw ** 3) / 12
+  const J = (b * tf ** 3 + bb * tb ** 3 + hw * tw ** 3) / 3
+  close(geometry.A, A, '不等翼缘 A')
+  close(geometry.Iv, Iv, '不等翼缘 Iv')
+  close(geometry.Iw, Iw, '不等翼缘 Iw')
+  close(geometry.J, J, '不等翼缘 J')
+  close(geometry.Asv, webArea, '不等翼缘 Asv（腹板）')
+  close(geometry.Asw, topArea + bottomArea, '不等翼缘 Asw（上下翼缘）')
+  assert.ok(geometry.centroidOffset !== undefined, '不等翼缘形心不在 h/2')
+  close(geometry.centroidOffset![0], 0, '形心 w 偏移')
+  close(geometry.centroidOffset![1], yc - h / 2, '形心 v 偏移')
+
+  // 对称 I（下翼缘 = 上翼缘）与 v9 一致：形心仍在 h/2（不写偏移）。
+  const symmetric = uniform('sec-2', {
+    id: 'part-1',
+    role: 'steel',
+    materialId: STEEL.id,
+    shape: 'I',
+    height: h,
+    flangeWidth: b,
+    flangeThickness: tf,
+    webThickness: tw,
+    bottomFlangeWidth: b,
+    bottomFlangeThickness: tf,
+  })
+  const symmetricGeometry = frameSectionGeometry(
+    symmetric,
+    new Map([[material.id, material]]),
+  )
+  assert.equal(symmetricGeometry.centroidOffset, undefined)
+})
+
+test('不等翼缘 taper：段中点同时插值上下翼缘宽 / 厚', () => {
+  const part = (
+    b: number,
+    tf: number,
+    bb: number,
+    tb: number,
+    h: number,
+    tw: number,
+  ): SectionPart => ({
+    id: 'part-1',
+    role: 'steel',
+    materialId: STEEL.id,
+    shape: 'I',
+    height: h,
+    flangeWidth: b,
+    flangeThickness: tf,
+    webThickness: tw,
+    bottomFlangeWidth: bb,
+    bottomFlangeThickness: tb,
+  })
+  const root = uniform('sec-1', part(0.3, 0.02, 0.12, 0.01, 0.4, 0.012))
+  const tip = uniform('sec-2', part(0.2, 0.012, 0.07, 0.006, 0.3, 0.008))
+  const model: StructModel = {
+    name: '不等翼缘变截面',
+    frameSections: [root, tip],
+    surfaceSections: [],
+    solidSections: [],
+    materials: [STEEL],
+    members: [
+      {
+        id: 1,
+        kind: 'frame',
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 'sec-1' },
+            { at: 1, sectionId: 'sec-2' },
+          ],
+        },
+        taperSegments: 4,
+      } as never,
+    ],
+  }
+  const result = deriveAnalysisModel(model)
+  const materials = new Map([[STEEL.id, resolveStructMaterial(STEEL)]])
+  for (const [index, element] of result.model.elements.entries()) {
+    const at = (index + 0.5) / 4
+    const lerp = (a: number, b: number): number => a + (b - a) * at
+    const midpoint = uniform(
+      'tmp',
+      part(
+        lerp(0.3, 0.2),
+        lerp(0.02, 0.012),
+        lerp(0.12, 0.07),
+        lerp(0.01, 0.006),
+        lerp(0.4, 0.3),
+        lerp(0.012, 0.008),
+      ),
+    )
+    const expected = frameSectionGeometry(midpoint, materials)
+    const props = element.props ?? {}
+    close(props['A'], expected.A, `第 ${index + 1} 段 A`)
+    close(props['Iv'], expected.Iv, `第 ${index + 1} 段 Iv`)
+    close(props['Iw'], expected.Iw, `第 ${index + 1} 段 Iw`)
+    close(props['J'], expected.J, `第 ${index + 1} 段 J`)
+    close(props['Asv'], expected.Asv, `第 ${index + 1} 段 Asv`)
+    close(props['Asw'], expected.Asw, `第 ${index + 1} 段 Asw`)
+  }
 })

@@ -682,6 +682,8 @@ function interpolatePartLinear(
         flangeWidth: lerp(first.flangeWidth, other.flangeWidth),
         webThickness: lerp(first.webThickness, other.webThickness),
         flangeThickness: lerp(first.flangeThickness, other.flangeThickness),
+        bottomFlangeWidth: lerp(first.bottomFlangeWidth, other.bottomFlangeWidth),
+        bottomFlangeThickness: lerp(first.bottomFlangeThickness, other.bottomFlangeThickness),
       }
     }
     case 'box': {

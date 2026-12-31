@@ -245,7 +245,7 @@ test('打开：清空 → 取完整文档 → editable 打开 → 重读快照�
 })
 
 test('打开磁盘项目：按 workspace 由服务端取正文，不再 POST 十几 MB 的 projectDocument', async () => {
-  const document = { formatVersion: 9, name: '大型磁盘项目', members: [] }
+  const document = { formatVersion: 10, name: '大型磁盘项目', members: [] }
   const { impl, calls } = makeFetch({
     state: () =>
       jsonResponse({
@@ -291,7 +291,7 @@ test('打开磁盘项目：按 workspace 由服务端取正文，不再 POST 十
 })
 
 test('打开磁盘项目：服务端按 workspace 打开失败时回退到上传已读到的正文', async () => {
-  const document = { formatVersion: 9, name: '回退磁盘项目', members: [] }
+  const document = { formatVersion: 10, name: '回退磁盘项目', members: [] }
   const { impl, calls } = makeFetch({
     state: () =>
       jsonResponse({

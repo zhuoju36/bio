@@ -396,7 +396,7 @@ test('ADR-0079 A-03：v8 标准截面字段（flangeWidth / outer / legA / legB�
       { id: 8, coords: [10, 15, 0] },
     ],
     frameSections: [
-      { id: 'sec-i', name: 'H600x250', family: 'frame', kind: 'uniform', parts: [{ shape: 'I', height: 0.6, flangeWidth: 0.25 }] },
+      { id: 'sec-i', name: 'H600x250', family: 'frame', kind: 'uniform', parts: [{ shape: 'I', height: 0.6, flangeWidth: 0.25, bottomFlangeWidth: 0.25, bottomFlangeThickness: 0.016 }] },
       { id: 'sec-p', name: 'P1000', family: 'frame', kind: 'uniform', parts: [{ shape: 'circle-tube', outer: 1.0 }] },
       { id: 'sec-b', name: 'B400x300', family: 'frame', kind: 'uniform', parts: [{ shape: 'rect-tube', outer: 0.3, height: 0.4 }] },
       { id: 'sec-l', name: 'L200x120', family: 'frame', kind: 'uniform', parts: [{ shape: 'angle', legA: 0.2, legB: 0.12 }] },
@@ -422,4 +422,42 @@ test('ADR-0079 A-03：v8 标准截面字段（flangeWidth / outer / legA / legB�
   assert.equal(fallback.get('P1000'), 'non-box')
   assert.equal(fallback.has('B400x300'), false)
   assert.equal(fallback.get('L200x120'), 'non-box')
+})
+
+test('v10 不等翼缘 I：外轮廓包络宽度取上下翼缘较大者，不丢下翼缘', () => {
+  const document = {
+    name: '不等翼缘',
+    units: 'SI',
+    joints: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [5, 0, 0] },
+    ],
+    frameSections: [
+      {
+        id: 'sec-asym',
+        name: 'H500 上200 / 下300',
+        family: 'frame',
+        kind: 'uniform',
+        parts: [
+          {
+            shape: 'I',
+            height: 0.5,
+            flangeWidth: 0.2,
+            webThickness: 0.01,
+            flangeThickness: 0.012,
+            bottomFlangeWidth: 0.3,
+            bottomFlangeThickness: 0.02,
+          },
+        ],
+      },
+    ],
+    members: [{ id: 1, kind: 'frame', joints: [1, 2], sectionId: 'sec-asym', groupIds: [1] }],
+    groups: [{ id: 1, kind: 'group', name: '梁', membership: 'explicit' }],
+  }
+  const prepared = prepareLayers(document, [1], { expression: 'outline' })
+  assert.equal(prepared.ok, true)
+  const drawn = prepared.layers[0]?.members[0]
+  assert.ok(drawn !== undefined)
+  assert.equal(drawn.width, 0.3, '宽度应取下翼缘 0.3 m 而非上翼缘 0.2 m')
+  assert.equal(drawn.height, 0.5)
 })

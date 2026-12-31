@@ -53,6 +53,8 @@ const I_SECTION = {
       flangeWidth: 0.3,
       webThickness: 0.01,
       flangeThickness: 0.015,
+      bottomFlangeWidth: 0.3,
+      bottomFlangeThickness: 0.015,
     },
   ],
 }
@@ -99,7 +101,7 @@ test('legacySectionOf：uniform part → 视口形状 / 参数；组合 / 体块
   assert.deepEqual(legacySectionOf(RECT), { ...RECT, shape: 'rect', params: { b: 0.3, h: 0.6 } })
   const h = legacySectionOf(I_SECTION)
   assert.equal(h.shape, 'h')
-  assert.deepEqual(h.params, { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 })
+  assert.deepEqual(h.params, { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015, bb: 0.3, tb: 0.015 })
   const general = legacySectionOf(GENERAL)
   assert.equal(general.shape, 'circle', 'General 视口只能用等面积圆占位')
   assert.ok(Math.abs(general.params.d - 2 * Math.sqrt(0.18 / Math.PI)) < 1e-12)
@@ -179,4 +181,58 @@ test('板厚：v8 面截面顶层 thickness 优先于兜底', () => {
     source: 'section',
   })
   assert.equal(plateThickness({}, [], undefined).source, 'fallback')
+})
+
+test('legacySectionOf：v10 不等翼缘 I 传真实下翼缘 bb / tb；等翼缘也保留六尺寸', () => {
+  const asymmetric = {
+    ...I_SECTION,
+    parts: [
+      {
+        ...I_SECTION.parts[0],
+        flangeWidth: 0.3,
+        flangeThickness: 0.02,
+        bottomFlangeWidth: 0.2,
+        bottomFlangeThickness: 0.016,
+      },
+    ],
+  }
+  const mapped = legacySectionOf(asymmetric)
+  assert.equal(mapped.shape, 'h')
+  assert.deepEqual(mapped.params, {
+    h: 0.3,
+    b: 0.3,
+    tw: 0.01,
+    tf: 0.02,
+    bb: 0.2,
+    tb: 0.016,
+  })
+  const profile = buildSectionProfile(asymmetric)
+  assert.equal(profile.issue, null)
+  assert.equal(profile.profile.shape, 'h')
+  // 名义宽度取上下翼缘较大者，不默认取上翼缘。
+  assert.deepEqual(nominalSectionSize(asymmetric), { b: 0.3, h: 0.3 })
+  const widerBottom = {
+    ...asymmetric,
+    parts: [{ ...asymmetric.parts[0], bottomFlangeWidth: 0.36 }],
+  }
+  assert.deepEqual(nominalSectionSize(widerBottom), { b: 0.36, h: 0.3 })
+
+  const equal = {
+    ...I_SECTION,
+    parts: [
+      {
+        ...I_SECTION.parts[0],
+        bottomFlangeWidth: 0.3,
+        bottomFlangeThickness: 0.015,
+      },
+    ],
+  }
+  assert.deepEqual(legacySectionOf(equal).params, {
+    h: 0.3,
+    b: 0.3,
+    tw: 0.01,
+    tf: 0.015,
+    bb: 0.3,
+    tb: 0.015,
+  })
 })

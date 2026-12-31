@@ -70,20 +70,27 @@ import type { ReleaseDof } from './model.ts'
  * 构件删除 `materialId`、`sectionId` 改为字符串。**不提供 v7 → v8 迁移**：
  * 读到 v7 及更早版本直接显式拒绝（`format-version-unsupported`）。
  *
- * **当前打开格式只接受 {@link FORMAT_VERSION_V8}**。上面各段历史只解释字段为什么
- * 长这样；对应的自动迁移已删除。
+ * `9 → 10`：**工字型不等翼缘 + Link 属性库**（ADR-0099 / ADR-0100）。
+ * `IShapePart` 增加必填的 `bottomFlangeWidth` / `bottomFlangeThickness`；
+ * Link 构件新增 `linkPropertyId` / `linkAxes` / `linkGround`，顶层新增可选的
+ * `linkProperties`。**v9 → v10 提供单向无损迁移**（`upgradeV9ToV10` /
+ * `migrateDocumentToCurrent`）：v9 的 I part 没有下翼缘信息，等价于上下翼缘相同；
+ * v8 及更早仍显式拒绝（`format-version-unsupported`）。
+ *
+ * **当前打开格式只接受 {@link FORMAT_VERSION}**。上面各段历史只解释字段为什么
+ * 长这样；v9 的迁移由迁移入口显式执行，v8 及更早的自动迁移已删除。
  */
 export const FORMAT_VERSION_COORDINATE = 6
 
-export const FORMAT_VERSION = 9
+export const FORMAT_VERSION = 10
 
 /**
- * v8 文档格式版本（**当前唯一可打开的格式**）。
+ * 文档格式版本（**当前唯一可打开的文件格式**）。
  *
  * v6 {@link ProjectDocument} 只是打开路径内部的坐标构造 / 只读投影形状，
  * 不是可打开的文件版本。
  */
-// (v9 removed FORMAT_VERSION_V8; use FORMAT_VERSION = 9)
+// (v9 removed FORMAT_VERSION_V8; v10 removed the old v8-only naming from messages)
 
 /** 普通对象守卫（外部文档 / 磁盘 JSON 运行时不可信）。 */
 function isRecordValue(value: unknown): value is Record<string, unknown> {
@@ -286,7 +293,7 @@ export function normalizeNodeRefs(
  * 种类决定派生时的离散化方式，但**不是**分析单元类型（ADR-0007）。
  *
  * 旧值（`beam/column/brace/wall/slab/foundation/truss`）**不保留任何别名**：
- * v4 文件已不再支持读取；打开路径只接受 v8 文档。
+ * v4 文件已不再支持读取；打开路径只接受当前版本（v10）文档。
  */
 export const MEMBER_KINDS = ['frame', 'surface', 'solid'] as const
 
@@ -2023,9 +2030,15 @@ export interface TubePart extends SectionPartBase {
 export interface IShapePart extends SectionPartBase {
   readonly shape: 'I'
   readonly height: number
+  /** **上翼缘宽**（= SAP `t2`），单位米。 */
   readonly flangeWidth: number
-  readonly webThickness: number
+  /** **上翼缘厚**（= SAP `tf`），单位米。 */
   readonly flangeThickness: number
+  readonly webThickness: number
+  /** **下翼缘宽**（= SAP `t2b`），单位米；v10 起必填。 */
+  readonly bottomFlangeWidth: number
+  /** **下翼缘厚**（= SAP `tfb`），单位米；v10 起必填。 */
+  readonly bottomFlangeThickness: number
 }
 
 /**
@@ -2426,6 +2439,142 @@ export function supportPresetFixed(preset: SupportPreset): number | undefined {
  * 给弹簧刚度（N/m、N·m/rad）与沉降（m、rad）共用。
  */
 export type SixDof = readonly [number, number, number, number, number, number]
+
+/* ─────────────────────────── Link 属性库（v10 / ADR-0100） ─────────────────────────── */
+
+/**
+ * Link 属性类型枚举（SAP `LinkType` 的全套映射）。
+ *
+ * `linear` / `coupled-linear` 是线性类型；其余为非线性本构类型：
+ * 线性分析 / 模态 / 反应谱 / 线性时程按 SAP 规则使用 `effectiveStiffness` 与
+ * `effectiveDamping`，非线性分析（`nonlinear: true`）使用非线性参数。
+ */
+export const LINK_PROPERTY_TYPES = [
+  'linear',
+  'coupled-linear',
+  'multi-linear-elastic',
+  'multi-linear-plastic',
+  'gap',
+  'hook',
+  'damper',
+  'plastic-wen',
+  'rubber-isolator',
+  'high-damping-rubber-isolator',
+  'friction-isolator',
+  'tc-friction-isolator',
+] as const
+
+export type LinkPropertyType = (typeof LINK_PROPERTY_TYPES)[number]
+
+/** Link 的 6 个局部自由度（SAP 的 U1/U2/U3/R1/R2/R3 顺序）。 */
+export const LINK_DOFS = ['U1', 'U2', 'U3', 'R1', 'R2', 'R3'] as const
+
+export type LinkDof = (typeof LINK_DOFS)[number]
+
+/** 多线性力-位移曲线的一个点（位移 m / rad，力 N / N·m）。 */
+export interface LinkCurvePoint {
+  readonly displacement: number
+  readonly force: number
+}
+
+/**
+ * 单个局部自由度上的 Link 方向属性（SAP `01 - GENERAL` / `02 - LINEAR` 等表）。
+ *
+ * `effectiveStiffness` 必填：线性分析 / 模态 / 反应谱 / 线性时程一律使用它；
+ * `effectiveDamping` 缺省 0。`nonlinear: true` 时非线性分析使用 `stiffness` /
+ * `damping` / `curve` 等非线性参数（线性分析仍用 `effective*`）。
+ */
+export interface LinkDirectionalProps {
+  /** SAP Fixed=Yes：该自由度相对变形被固结（内核按强约束实现，不能假装 k=0）。 */
+  readonly fixed?: boolean
+  /** 线性有效刚度（SAP Effective Stiffness；线性分析/模态/反应谱/线性时程使用）。 */
+  readonly effectiveStiffness: number
+  /** 线性有效阻尼（SAP Effective Damping；缺省 0）。 */
+  readonly effectiveDamping?: number
+  /** SAP Nonlinear=Yes：非线性分析使用非线性本构（线性分析仍用 effective*）。 */
+  readonly nonlinear?: boolean
+  /** 非线性初始/弹性刚度 k（缺省取 effectiveStiffness）。 */
+  readonly stiffness?: number
+  /** Damper 黏滞系数 C（N·(s/m)^α 或 N·m·(s/rad)^α）。 */
+  readonly damping?: number
+  /** Damper 速度指数 α（缺省 1）。 */
+  readonly dampingExponent?: number
+  /** multi-linear-elastic / multi-linear-plastic 曲线点列（位移严格升序）。 */
+  readonly curve?: readonly LinkCurvePoint[]
+  /** multi-linear-plastic 滞回模型。 */
+  readonly hysteresis?: 'kinematic' | 'takeda' | 'pivot'
+  /** Gap / Hook 初始开口（U: m；R: rad）。 */
+  readonly opening?: number
+  /** 塑性类型：屈服强度 Fy（N 或 N·m）。 */
+  readonly yieldStrength?: number
+  /** 塑性类型：屈服后刚度比 α。 */
+  readonly postYieldStiffnessRatio?: number
+  /** Plastic (Wen)：屈服指数 n（缺省 1）。 */
+  readonly yieldExponent?: number
+  /** 滞回退化参数（缺省 0/1，按类型文档）。 */
+  readonly stiffnessDegradation?: number
+  readonly strengthDegradation?: number
+  /** 摩擦摆隔震参数（friction-isolator / tc-friction-isolator）。 */
+  readonly radius?: number
+  readonly frictionCoefficientSlow?: number
+  readonly frictionCoefficientFast?: number
+  readonly rateParameter?: number
+  readonly uplift?: boolean
+  readonly upliftClearance?: number
+  /** T/C 摩擦摆 / 抗拉参数。 */
+  readonly tensionStiffness?: number
+  readonly tensionYieldStrength?: number
+}
+
+/** 频变属性（steady-state 使用）：频率严格升序，每个频率给 6×6 行主序矩阵。 */
+export interface LinkFrequencyDependentProps {
+  readonly frequencies: readonly number[]
+  readonly stiffness: readonly (readonly number[])[]
+  readonly damping: readonly (readonly number[])[]
+}
+
+/**
+ * 一条 Link 属性定义（顶层 `linkProperties` 的元素）。
+ *
+ * `id` / `name` 文档内唯一；`directions` 按 {@link LINK_DOFS} 的 6 个局部自由度
+ * 写方向属性。`coupled-linear` 使用 6×6 对称刚度 / 阻尼矩阵（行主序 36 个数）。
+ */
+export interface LinkPropertyDef {
+  readonly id: string
+  readonly name: string
+  readonly type: LinkPropertyType
+  /** 平动质量 kg（SAP Mass）。缺省 0。 */
+  readonly mass?: number
+  /** 自重 N（SAP Weight）。缺省 0。 */
+  readonly weight?: number
+  /** 转动惯量 [rx, ry, rz] kg·m²。缺省 [0,0,0]。 */
+  readonly rotInertia?: readonly [number, number, number]
+  /** 剪切变形参考长度 DefLength（m）。 */
+  readonly defLength?: number
+  /** 参考面积 DefArea（m²）。 */
+  readonly defArea?: number
+  /** P-Delta 参数 [PDM2I, PDM2J, PDM3I, PDM3J]。 */
+  readonly pDelta?: readonly [number, number, number, number]
+  /** 6 个局部自由度上的方向属性。 */
+  readonly directions: Partial<Record<LinkDof, LinkDirectionalProps>>
+  /** coupled-linear：6×6 对称刚度矩阵（行主序 36 个数，局部系）。 */
+  readonly coupledStiffness?: readonly number[]
+  /** coupled-linear：6×6 对称阻尼矩阵（行主序 36 个数）。 */
+  readonly coupledDamping?: readonly number[]
+  /** 频变属性（steady-state 使用）。 */
+  readonly frequencyDependent?: LinkFrequencyDependentProps
+}
+
+/**
+ * Link 构件的显式局部轴（零长 / 落地 Link）：给局部 x、y 方向向量，
+ * 右手 z = x × y（内核负责正交化）。
+ */
+export interface LinkLocalAxes {
+  /** 局部 1（u）轴方向向量（非零）。 */
+  readonly x: Point3
+  /** 局部 2（v）轴方向向量（非零，且与 x 不平行）。 */
+  readonly y: Point3
+}
 
 /**
  * 局部轴基的判定容差：单位性、正交性、右手性**共用同一个** 1e-9。
@@ -5588,8 +5737,9 @@ export type MemberKindV8 = MemberKindV7
  *
  * 与 v6 的几何字段一一对应：frame `points` 2 个；surface `corners` 3 / 4 个；
  * solid `vertices` 4（tet4）/ 8（hex8），**6 是计划 §3 预留的楔形顶点数**
- * （当前派生层尚未接通，见 `SOLID_VERTEX_COUNTS`）；link `positions` 2 个；
- * cable 2 个（与 frame 同拓扑、不同单元）。
+ * （当前派生层尚未接通，见 `SOLID_VERTEX_COUNTS`）；link 2 个（零长 / 两结点），
+ * 或 1 个（落地 Link，仅当 `linkGround === true`）；cable 2 个（与 frame 同拓扑、
+ * 不同单元）。
  *
  * 写成一张表而不是散落在校验器 / 迁移 / 视图里的三元表达式：个数漂移会变成
  * "校验说 4 点、视图按 8 点投影"这种两侧都自洽、合起来错的结果。
@@ -5598,7 +5748,7 @@ export const MEMBER_JOINT_COUNTS_V7: Readonly<Record<MemberKindV7, readonly numb
   frame: [2],
   surface: [3, 4],
   solid: [4, 6, 8],
-  link: [2],
+  link: [1, 2],
   cable: [2],
 }
 
@@ -5663,6 +5813,9 @@ export interface DocumentMemberV8 {
    * solid 是 `vertices`（4 → tet4、8 → hex8，顺序即内核结点顺序）；
    * link 是 `positions`（`[0]` = master、`[1]` = slave，与
    * {@link DocumentRigidLink.positions} 同序）；cable 是 i→j 两端。
+   *
+   * v10 起 link 允许 1 个 joint（落地 Link）：该 joint 是 i 端、j 端接地，
+   * 此时必须 `linkGround === true`（见 {@link DocumentMemberV8.linkGround}）。
    */
   readonly joints: readonly number[]
   /**
@@ -5694,8 +5847,29 @@ export interface DocumentMemberV8 {
   /**
    * Link 的两结点之间 6 个对角刚度（**全局坐标**，N/m / N·m/rad）；
    * 只有 `kind: 'link'` 允许出现，语义与 {@link DocumentLink.stiffness} 相同。
+   *
+   * **v10 兼容简写**：仅为没有 `linkPropertyId` 的 Link 保留（手写 / 测试输入）。
+   * 规范写盘使用 `linkPropertyId` + `linkProperties`；若两者同时存在，以
+   * `linkPropertyId` 为准、忽略 `stiffness` 并给 warning（校验器与派生同口径）。
    */
   readonly stiffness?: SixDof
+  /**
+   * 引用的 Link 属性（`linkProperties[].id`）；只有 `kind: 'link'` 允许出现。
+   *
+   * 与 `stiffness` 相比它是 v10 的规范方式：可表达非线性 / 耦合 / 隔震属性，
+   * 并由多个 Link 共享。迁移把旧的 `stiffness` 包装成一条 `linear` 属性。
+   */
+  readonly linkPropertyId?: string
+  /**
+   * Link 的显式局部轴（零长 / 落地 Link）：给局部 x、y 方向向量，右手
+   * z = x × y。2 结点非零长 Link 忽略它（局部轴由杆轴确定）。
+   */
+  readonly linkAxes?: LinkLocalAxes
+  /**
+   * 1 结点落地 Link：`joints` 长度 1（该 joint 为 i 端，j 端接地）。
+   * 只有 `kind: 'link'` 允许出现；1 个 joint 时必须为 true，2 个 joint 时不能为 true。
+   */
+  readonly linkGround?: boolean
   /**
    * 索的**均匀初始（无应力）应变** `ε0`（无量纲）；只有 `kind: 'cable'` 允许出现。
    *
@@ -5709,6 +5883,13 @@ export interface DocumentMemberV8 {
   readonly taper?: MemberTaperV8
   readonly taperSegments?: number
   readonly segments?: number
+  /**
+   * 绕构件自身轴的转角（弧度，右手定则、正方向 i→j）。
+   *
+   * 框架与 Link 都生效：框架按截面朝向旋转；Link 在局部 1 轴旋转
+   * （2 结点非零长：local 1 = unit(p2−p1)；零长 / 落地：local 1 由 {@link linkAxes}
+   * 给出，缺省全局 X）。
+   */
   readonly beta?: number
   readonly offsets?: MemberEndOffsets
   readonly releases?: DocumentMemberReleases
@@ -5873,8 +6054,9 @@ export interface StructAxis {
  *    构件不再有 `materialId`。
  *
  * 字段的物理含义、单位与约束直接沿用 v6（同一份 ADR-0017/0028/0045），
- * 这里不重复抄写。v8 是**当前唯一文档出口**；v6 类型只作为坐标形状构造 /
- * 只读投影的输入形状保留，v8 文件已在打开边界直接拒绝（不做迁移）。
+ * 这里不重复抄写。类型名 `ProjectDocumentV8` 是历史遗留，当前持久化版本为
+ * {@link FORMAT_VERSION}（v10）；v9 经迁移入口单向升级，v8 及更早文件在打开
+ * 边界直接拒绝（不做迁移）。v6 类型只作为坐标形状构造 / 只读投影的输入形状保留。
  */
 export interface ProjectDocumentV8 {
   readonly formatVersion: typeof FORMAT_VERSION
@@ -5917,6 +6099,12 @@ export interface ProjectDocumentV8 {
    */
   readonly cableSections: readonly CableSection[]
   readonly materials: readonly StructMaterial[]
+  /**
+   * Link 属性定义（v10 / ADR-0100）。**可选**：没有 Link 属性的旧文档仍可打开
+   * （缺省 = 没有属性定义）；`kind: 'link'` 构件用 {@link DocumentMemberV8.linkPropertyId}
+   * 引用它。`id` / `name` 文档内唯一。
+   */
+  readonly linkProperties?: readonly LinkPropertyDef[]
   readonly groups: readonly GroupV7[]
   /** 刚性连接（可选；缺省 = 没有）。 */
   readonly rigidLinks?: readonly DocumentRigidLinkV7[]

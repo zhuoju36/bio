@@ -124,3 +124,44 @@ test('全部判据只引用 GB 50429，不复用 GB 50017 钢材条文', () => {
   assert.ok(checks.every((check) => check.provision.includes('GB 50429-2007')))
   assert.ok(checks.every((check) => check.mandatory.every((clause) => clause.includes('GB 50429-2007'))))
 })
+
+test('v10 不等翼缘 I：几何按真实上下翼缘计算，单轴对称显式跳过判据', () => {
+  const params = { h: 0.3, b: 0.2, tw: 0.01, tf: 0.015, bb: 0.12, tb: 0.02 }
+  const section = computeDesignSection({ shape: 'h', params })
+  assert.equal(section.ok, true)
+  if (!section.ok) return
+  assert.equal(section.sectionForm, 'single-symmetric')
+
+  const h = 0.3
+  const b = 0.2
+  const tf = 0.015
+  const bb = 0.12
+  const tb = 0.02
+  const tw = 0.01
+  const hw = h - tf - tb
+  const A = b * tf + bb * tb + hw * tw
+  const Iy = (tf * b ** 3 + tb * bb ** 3 + hw * tw ** 3) / 12
+  const close = (actual: number, expected: number, label: string): void => {
+    assert.ok(Math.abs(actual - expected) <= 1e-12 * Math.max(1, Math.abs(expected)), label)
+  }
+  close(section.A, A, 'A')
+  close(section.Iy, Iy, 'Iy')
+  assert.equal(section.thicknessMm, 20)
+  assert.ok(section.warpingConstant > 0)
+  // 等翼缘退化：b³·tf·h0²/24
+  const sym = computeDesignSection({ shape: 'h', params: { h, b, tw, tf } })
+  assert.equal(sym.ok, true)
+  if (sym.ok) {
+    close(sym.warpingConstant, (b ** 3 * tf * (h - tf) ** 2) / 24, 'warping')
+    close(sym.torsionConstant, (2 * b * tf ** 3 + (h - 2 * tf) * tw ** 3) / 3, 'torsion')
+  }
+
+  const member = memberOf('h', params)
+  const checks = runChecksForStation(contextOf(member, -100e3, 20e3, 0))
+  assert.equal(checks.length, 1)
+  assert.equal(checks[0]?.id, 'gb50429-2007.section-form-unsupported')
+  assert.equal(checks[0]?.status, 'skipped')
+  assert.equal(checks[0]?.dc, null)
+  assert.match(checks[0]?.reason ?? '', /单轴对称/)
+  assert.match(checks[0]?.reason ?? '', /不会用上翼缘冒充全截面/)
+})

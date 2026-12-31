@@ -1605,6 +1605,29 @@ export function attachDefinitionCommands(source, options = {}) {
     }
   }
 
+  /**
+   * 保存一条 Link 属性（v10 / ADR-0100）。
+   *
+   * `POST /api/struct/definitions/link-property` 的成功响应带
+   * `{ kind:'link-property', action, id, linkProperty, issues }`；失败与其它
+   * 定义命令同形（`{ ok:false, error }`，不抛异常）。这里保留写后的定义与
+   * 整份文档校验 `issues`，供 `link-property-dialog` / AI 工具当场刷新与提示。
+   */
+  async function saveLinkProperty(payload) {
+    const result = await postJson('/api/struct/definitions/link-property', payload)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      kind: result.payload?.kind ?? 'link-property',
+      action: result.payload?.action,
+      id: result.payload?.id,
+      ...(result.payload?.linkProperty === undefined
+        ? {}
+        : { linkProperty: result.payload.linkProperty }),
+      ...(result.payload?.issues === undefined ? {} : { issues: result.payload.issues }),
+    }
+  }
+
   async function importDefinition(payload) {
     const result = await postJson('/api/struct/definitions/import', payload)
     if (!result.ok) return result
@@ -1620,6 +1643,7 @@ export function attachDefinitionCommands(source, options = {}) {
     saveTimeFunction,
     saveMassSource,
     saveResponseSpectrum,
+    saveLinkProperty,
     importDefinition,
   })) {
     Object.defineProperty(source, name, {

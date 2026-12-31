@@ -244,6 +244,20 @@ interface RecordedModel {
   /** 壳相关内核调用的顺序（`addShell4` / `setShellMembraneLoad`）。 */
   shellCallOrder: string[]
   links: { id: number; n1: number; n2: number; k: readonly number[] }[]
+  /** `addLinkEx` 收到的扩展 Link（params 为解析后的 JSON）。 */
+  linkExs: { id: number; n1: number; n2: number; params: unknown }[]
+  /** `addNonlinearLink` 收到的非线性 Link。 */
+  nonlinearLinks: { id: number; n1: number; n2: number; type: string; params: unknown }[]
+  /** `solveNonlinearTransient` 收到的参数。 */
+  nonlinearTransientCalls: {
+    dt: number
+    steps: number
+    rayleighMass: number
+    rayleighStiffness: number
+    alpha: number
+    maxIter: number
+    tolerance: number
+  }[]
   nodes: number[]
   fixed: Map<number, number[]>
   /** `setConstraint` 收到的指定位移（按调用顺序）。 */
@@ -328,6 +342,14 @@ function makeFakeModule(
     readonly buckling?: FemrsBucklingResult
     /** `solveTransient` 的返回值；缺省时调用会抛。 */
     readonly transient?: FemrsTransientResult
+    /** `solveNonlinearTransient` 的返回值；缺省时调用会抛。 */
+    readonly nonlinearTransient?: FemrsTransientResult
+    /** 是否提供 `addLinkEx`；缺省 `true`（模拟 0.4.0+）。 */
+    readonly withLinkEx?: boolean
+    /** 是否提供 `addNonlinearLink`；缺省 `true`。 */
+    readonly withNonlinearLink?: boolean
+    /** 是否提供 `solveNonlinearTransient`；缺省 `true`。 */
+    readonly withNonlinearTransient?: boolean
     /** `solveNonlinear` 的返回值；缺省时调用会抛（说明适配层不该走那条路）。 */
     readonly nonlinear?: FemrsNonlinearResult
     /** `solveArcLength` 的返回值；缺省时调用会抛（说明适配层不该走那条路）。 */
@@ -494,6 +516,17 @@ function makeFakeModule(
     membraneLoads: RecordedMembraneLoad[] = []
     shellCallOrder: string[] = []
     links: { id: number; n1: number; n2: number; k: readonly number[] }[] = []
+    linkExs: { id: number; n1: number; n2: number; params: unknown }[] = []
+    nonlinearLinks: { id: number; n1: number; n2: number; type: string; params: unknown }[] = []
+    nonlinearTransientCalls: {
+      dt: number
+      steps: number
+      rayleighMass: number
+      rayleighStiffness: number
+      alpha: number
+      maxIter: number
+      tolerance: number
+    }[] = []
     nodes: number[] = []
     fixed = new Map<number, number[]>()
     constraints: { node: number; comp: number; value: number }[] = []
@@ -583,6 +616,16 @@ function makeFakeModule(
       if (options.withJ2Element === false) {
         // 模拟早于 P5.2b、没有 J2 构造入口的产物。
         ;(this as unknown as { addHex8J2?: unknown }).addHex8J2 = undefined
+      }
+      if (options.withLinkEx === false) {
+        ;(this as unknown as { addLinkEx?: unknown }).addLinkEx = undefined
+      }
+      if (options.withNonlinearLink === false) {
+        ;(this as unknown as { addNonlinearLink?: unknown }).addNonlinearLink = undefined
+      }
+      if (options.withNonlinearTransient === false) {
+        ;(this as unknown as { solveNonlinearTransient?: unknown }).solveNonlinearTransient =
+          undefined
       }
       if (options.withTrianglePlateMembrane === false) {
         // 模拟早于 P4.2b、没有三角板 / 膜构造入口的产物。
@@ -988,6 +1031,24 @@ function makeFakeModule(
     ): void {
       this.links.push({ id, n1, n2, k: [k1, k2, k3, k4, k5, k6] })
     }
+    addLinkEx(id: number, n1: number, n2: number, paramsJson: string): void {
+      this.linkExs.push({ id, n1, n2, params: JSON.parse(paramsJson) })
+    }
+    addNonlinearLink(
+      id: number,
+      n1: number,
+      n2: number,
+      type: string,
+      paramsJson: string,
+    ): void {
+      this.nonlinearLinks.push({
+        id,
+        n1,
+        n2,
+        type,
+        params: JSON.parse(paramsJson),
+      })
+    }
     fixNode(node: number, comps: number[]): void {
       this.fixed.set(node, comps)
     }
@@ -1159,6 +1220,31 @@ function makeFakeModule(
         )
       }
       return options.transient
+    }
+    solveNonlinearTransient(
+      dt: number,
+      steps: number,
+      rayleighMass: number,
+      rayleighStiffness: number,
+      alpha: number,
+      maxIter: number,
+      tolerance: number,
+    ): FemrsTransientResult {
+      this.nonlinearTransientCalls.push({
+        dt,
+        steps,
+        rayleighMass,
+        rayleighStiffness,
+        alpha,
+        maxIter,
+        tolerance,
+      })
+      if (options.nonlinearTransient === undefined) {
+        throw new Error(
+          '替身模块没有配置非线性时程结果：适配层不应调用 solveNonlinearTransient',
+        )
+      }
+      return options.nonlinearTransient
     }
     solveNonlinear(
       loadSteps: number,
@@ -12309,4 +12395,219 @@ test('非线性静力：只有 stepLoadFactors 没有 stepDisplacements 时显�
     solver.solve(nonlinearCantileverModel()),
     /stepLoadFactors \/ stepDisplacements 必须成对出现/,
   )
+})
+
+/* ─────────────────── v10 Link（addLinkEx / addNonlinearLink / 非线性时程） ─────────────────── */
+
+function linkOnlyModel(props: Record<string, unknown>): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [0, 0, 1] },
+    ],
+    elements: [{ id: 1, type: 'link', nodes: [1, 2], props }],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    cases: [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        forces: [{ node: 2, dof: 2, value: 1000 }],
+      },
+    ],
+  }
+}
+
+function extendedLinearLinkProps(): Record<string, unknown> {
+  return {
+    k1: 1e6,
+    k2: 2e6,
+    k3: 3e6,
+    k4: 1e4,
+    k5: 0,
+    k6: 0,
+    c1: 20,
+    c2: 0,
+    c3: 0,
+    c4: 0,
+    c5: 0,
+    c6: 0,
+    linkPropertyId: 'p',
+    linkPropertyType: 'linear',
+    directions: { U1: { effectiveStiffness: 1e6 } },
+    beta: 0.2,
+    axes: [
+      [0, 1, 0],
+      [0, 0, 1],
+      [1, 0, 0],
+    ],
+    mass: 12,
+    rotInertia: [1, 2, 3],
+    pDelta: [0, 0, 0, 0],
+    fixed: [false, true, false, false, false, false],
+  }
+}
+
+function nonlinearLinkProps(): Record<string, unknown> {
+  return {
+    k1: 1e6,
+    k2: 0,
+    k3: 0,
+    k4: 0,
+    k5: 0,
+    k6: 0,
+    c1: 0,
+    c2: 0,
+    c3: 0,
+    c4: 0,
+    c5: 0,
+    c6: 0,
+    linkPropertyId: 'nl',
+    linkPropertyType: 'multi-linear-plastic',
+    directions: {
+      U1: {
+        effectiveStiffness: 1e6,
+        nonlinear: true,
+        stiffness: 1e6,
+        curve: [
+          { displacement: 0, force: 0 },
+          { displacement: 0.01, force: 10000 },
+        ],
+      },
+    },
+  }
+}
+
+test('v10 Link：扩展属性走 addLinkEx（旧 addLink 不再被调用），参数原样进 JSON', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(linkOnlyModel(extendedLinearLinkProps())).then(toLegacyResult)
+  assert.deepEqual(models[0]!.links, [], '扩展 Link 不能走旧 addLink')
+  assert.equal(models[0]!.linkExs.length, 1)
+  const call = models[0]!.linkExs[0]!
+  assert.equal(call.id, 1)
+  const params = call.params as Record<string, unknown>
+  assert.deepEqual(params['k'], [1e6, 2e6, 3e6, 1e4, 0, 0])
+  assert.deepEqual(params['c'], [20, 0, 0, 0, 0, 0])
+  assert.equal(params['beta'], 0.2)
+  assert.deepEqual(params['axes'], [
+    [0, 1, 0],
+    [0, 0, 1],
+    [1, 0, 0],
+  ])
+  assert.equal(params['mass'], 12)
+  assert.deepEqual(params['rotInertia'], [1, 2, 3])
+  assert.deepEqual(params['pDelta'], [0, 0, 0, 0])
+  assert.deepEqual(params['fixed'], [false, true, false, false, false, false])
+})
+
+test('v10 Link：非线性工况走 addNonlinearLink，送完整 directions', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model: AnalysisModel = {
+    ...nonlinearCantileverModel(),
+    elements: [{ id: 1, type: 'link', nodes: [1, 2], props: nonlinearLinkProps() }],
+  }
+  await solver.solve(model).then(toLegacyResult)
+  assert.deepEqual(models[0]!.links, [], '非线性 Link 不能走旧 addLink')
+  assert.deepEqual(models[0]!.linkExs, [], '非线性工况不能把本构降级成线性 addLinkEx')
+  assert.equal(models[0]!.nonlinearLinks.length, 1)
+  const call = models[0]!.nonlinearLinks[0]!
+  assert.equal(call.type, 'multi-linear-plastic')
+  assert.equal(call.n1, 1)
+  assert.equal(call.n2, 2)
+  const params = call.params as Record<string, unknown>
+  const directions = params['directions'] as Record<string, Record<string, unknown>>
+  assert.equal(directions['U1']!['nonlinear'], true)
+  assert.deepEqual(directions['U1']!['curve'], [
+    { displacement: 0, force: 0 },
+    { displacement: 0.01, force: 10000 },
+  ])
+})
+
+test('v10 Link：线性工况（含线性时程）对非线性属性用 effective 走 addLinkEx', async () => {
+  // 线性静力：非线性属性但工况是 linear-static → effective 刚度。
+  {
+    const { module, models } = makeFakeModule()
+    const solver = new FemrsSolver({ load: () => module as never })
+    await solver.solve(linkOnlyModel(nonlinearLinkProps())).then(toLegacyResult)
+    assert.deepEqual(models[0]!.nonlinearLinks, [])
+    assert.equal(models[0]!.linkExs.length, 1)
+    const params = models[0]!.linkExs[0]!.params as Record<string, unknown>
+    assert.deepEqual(params['k'], [1e6, 0, 0, 0, 0, 0])
+  }
+  // 线性时程：含非线性 Link 仍走 solveTransient + effective（绝不进入本构）。
+  {
+    const base = timeHistoryModel()
+    const model: AnalysisModel = {
+      ...base,
+      elements: [
+        ...(base.elements ?? []),
+        { id: 99, type: 'link', nodes: [1, 2], props: nonlinearLinkProps() },
+      ],
+    }
+    const { module, models } = makeFakeModule({ transient: fakeTransient() })
+    const solver = new FemrsSolver({ load: () => module as never })
+    await solver.solve(model).then(toLegacyResult)
+    assert.deepEqual(models[0]!.nonlinearLinks, [], '线性时程绝不能走 addNonlinearLink')
+    assert.equal(models[0]!.linkExs.length, 1)
+    assert.equal(models[0]!.transientCalls.length, 1)
+    assert.deepEqual(models[0]!.nonlinearTransientCalls, [])
+    const params = models[0]!.linkExs[0]!.params as Record<string, unknown>
+    assert.deepEqual(params['k'], [1e6, 0, 0, 0, 0, 0])
+  }
+})
+
+test('v10 Link：linearity=nonlinear 时程走 solveNonlinearTransient', async () => {
+  const base = timeHistoryModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: base.cases!.map((loadCase) =>
+      loadCase.type === 'time-history'
+        ? {
+            ...loadCase,
+            spec: { ...loadCase.spec, linearity: 'nonlinear' as const },
+          }
+        : loadCase,
+    ),
+  }
+  const { module, models } = makeFakeModule({ nonlinearTransient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(model).then(toLegacyResult)
+  assert.deepEqual(models[0]!.transientCalls, [], '非线性时程不能退回线性 solveTransient')
+  assert.equal(models[0]!.nonlinearTransientCalls.length, 1)
+  assert.equal(models[0]!.nonlinearTransientCalls[0]!.dt, 0.01)
+  assert.equal(models[0]!.nonlinearTransientCalls[0]!.steps, 2)
+  assert.equal(models[0]!.nonlinearTransientCalls[0]!.alpha, -0.05)
+  assert.equal(models[0]!.nonlinearTransientCalls[0]!.maxIter, 30)
+  assert.equal(models[0]!.nonlinearTransientCalls[0]!.tolerance, 1e-8)
+})
+
+test('v10 Link：内核缺 addLinkEx / solveNonlinearTransient 时显式失败并提示升级', async () => {
+  {
+    const { module } = makeFakeModule({ withLinkEx: false })
+    const solver = new FemrsSolver({ load: () => module as never })
+    await assert.rejects(
+      solver.solve(linkOnlyModel(extendedLinearLinkProps())),
+      /addLinkEx/,
+    )
+  }
+  {
+    const base = timeHistoryModel()
+    const model: AnalysisModel = {
+      ...base,
+      cases: base.cases!.map((loadCase) =>
+        loadCase.type === 'time-history'
+          ? {
+              ...loadCase,
+              spec: { ...loadCase.spec, linearity: 'nonlinear' as const },
+            }
+          : loadCase,
+      ),
+    }
+    const { module } = makeFakeModule({ withNonlinearTransient: false })
+    const solver = new FemrsSolver({ load: () => module as never })
+    await assert.rejects(solver.solve(model), /solveNonlinearTransient/)
+  }
 })

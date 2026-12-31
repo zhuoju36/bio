@@ -411,7 +411,7 @@ function requireOffset(part: SectionPart): readonly [number, number] {
  * | shape | 拆法 | 原始形心 y（自底边） |
  * |---|---|---|
  * | `rect` / `box` / `rect-tube` | 1 或 4 条矩形 | `h/2` |
- * | `I` | 上下翼缘 + 腹板 | `h/2`（v8 只允许等翼缘） |
+ * | `I` | 上下翼缘（各自宽 / 厚）+ 腹板 | 等翼缘 `h/2`；不等翼缘按面积一次矩 |
  * | `tee` | 翼缘 + 腹板 | `[bf·tf·(h−tf/2) + hw·tw·(hw/2)] / A` |
  * | `channel` | 上下翼缘 + 腹板（腹板在 z=0 侧） | `h/2` |
  * | `angle` | 水平肢 + 竖肢（外角在原点） | `[a·t·(a/2) + (b−t)·t·(t/2)] / A` |
@@ -483,20 +483,45 @@ function partBands(part: SectionPart): PartBands | undefined {
       const flangeWidth = requirePositive(label, 'flangeWidth', part.flangeWidth)
       const webThickness = requirePositive(label, 'webThickness', part.webThickness)
       const flangeThickness = requirePositive(label, 'flangeThickness', part.flangeThickness)
-      const webHeight = height - 2 * flangeThickness
+      const bottomFlangeWidth = requirePositive(
+        label,
+        'bottomFlangeWidth',
+        part.bottomFlangeWidth,
+      )
+      const bottomFlangeThickness = requirePositive(
+        label,
+        'bottomFlangeThickness',
+        part.bottomFlangeThickness,
+      )
+      const webHeight = height - flangeThickness - bottomFlangeThickness
       if (webHeight <= 0) {
         throw new Error(
-          `${label} 的腹板净高 h − 2·tf = ${webHeight.toFixed(6)} m ≤ 0：翼缘厚超过截面高。`,
+          `${label} 的腹板净高 h − tf − tfb = ${webHeight.toFixed(6)} m ≤ 0：上下翼缘厚之和超过截面高。`,
         )
       }
+      const topFlangeArea = flangeWidth * flangeThickness
+      const bottomFlangeArea = bottomFlangeWidth * bottomFlangeThickness
+      const webArea = webThickness * webHeight
+      const area = topFlangeArea + bottomFlangeArea + webArea
+      // 上下翼缘完全相同（v9 的等翼缘 I）时沿用精确的 h/2，保证与旧实现逐位一致；
+      // 不等翼缘按各板件面积一次矩求真实形心。
+      const symmetric =
+        flangeWidth === bottomFlangeWidth && flangeThickness === bottomFlangeThickness
+      const centroidY = symmetric
+        ? height / 2
+        : (bottomFlangeArea * (bottomFlangeThickness / 2) +
+            webArea * (bottomFlangeThickness + webHeight / 2) +
+            topFlangeArea * (height - flangeThickness / 2)) /
+          area
+      const halfWidth = Math.max(flangeWidth, bottomFlangeWidth) / 2
       return {
         bands: [
           {
             kind: 'rect',
             y0: 0,
-            y1: flangeThickness,
-            z0: -flangeWidth / 2,
-            z1: flangeWidth / 2,
+            y1: bottomFlangeThickness,
+            z0: -bottomFlangeWidth / 2,
+            z1: bottomFlangeWidth / 2,
           },
           {
             kind: 'rect',
@@ -507,17 +532,17 @@ function partBands(part: SectionPart): PartBands | undefined {
           },
           {
             kind: 'rect',
-            y0: flangeThickness,
+            y0: bottomFlangeThickness,
             y1: height - flangeThickness,
             z0: -webThickness / 2,
             z1: webThickness / 2,
           },
         ],
-        centroid: { y: height / 2, z: 0 },
+        centroid: { y: centroidY, z: 0 },
         yMin: 0,
         yMax: height,
-        zMin: -flangeWidth / 2,
-        zMax: flangeWidth / 2,
+        zMin: -halfWidth,
+        zMax: halfWidth,
       }
     }
     case 'tee': {

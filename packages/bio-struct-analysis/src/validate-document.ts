@@ -42,6 +42,8 @@ import {
   GROUND_MOTION_DOFS,
   isMemberJointCountValid,
   isMemberKindV7,
+  LINK_DOFS,
+  LINK_PROPERTY_TYPES,
   MEMBER_KINDS_V7,
   memberJointCountsOf,
   SECTION_PART_SHAPES,
@@ -135,6 +137,7 @@ import type {
   GroupV7,
   Joint,
   JointSupport,
+  LinkPropertyDef,
   LoadPatternV7,
   LocalAxes,
   ProjectDocumentV8,
@@ -4639,11 +4642,12 @@ function checkMemberBehavioralAttributes(
       : '几何非线性分析（nonlinear-static）'
   const plasticHingeActive = checkMemberPlasticHinge(member, analysisType, add)
   if (member.beta !== undefined) {
-    if (!isFrameKind(member.kind)) {
+    if (!isFrameKind(member.kind) && (member.kind as string) !== 'link') {
       add(
         'member-beta-not-applicable',
         `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）给出了 beta（绕自身轴转角），` +
-          '但只有框架有"绕杆轴转"的自由度；面的朝向由四个角点的顺序决定，体块的朝向由 vertices 的结点顺序决定。' +
+          '但只有框架与 Link 有"绕杆轴 / 局部 1 轴转"的语义；面的朝向由四个角点的顺序决定，' +
+          '体块的朝向由 vertices 的结点顺序决定。' +
           '静默忽略会让用户以为截面已经转过。请改用 corners 的顺序表达朝向，或删除 beta。',
         'error',
         member.id,
@@ -4657,7 +4661,12 @@ function checkMemberBehavioralAttributes(
         'error',
         member.id,
       )
-    } else if (member.beta !== 0 && nonlinearAnalysis && !plasticHingeActive) {
+    } else if (
+      member.beta !== 0 &&
+      nonlinearAnalysis &&
+      !plasticHingeActive &&
+      isFrameKind(member.kind)
+    ) {
       add(
         'member-beta-nonlinear',
         `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在${nonlinearLabel}下给出了 beta=${formatScalar(member.beta)}；` +
@@ -5546,7 +5555,7 @@ export function validateProjectDocument(
   }
 
   // ── 格式版本：v6 校验器只认**坐标形状合同的版本号** ─────────────────
-  // 打开路径已只接受 v7（`format-version-unsupported` 拒绝 v4 / v5 / v6）；
+  // 打开路径已只接受当前版本 v10（v9 经迁移入口升级，v8 及更早拒绝）；
   // 这里的 v6 形状是**内存里的中间形状**（v7 → 只读投影、最小模型构造），
   // 不来自文件。校验器不做迁移，保持纯只读；格式不对就直接返回。
   if (doc.formatVersion !== FORMAT_VERSION_COORDINATE) {
@@ -5554,7 +5563,7 @@ export function validateProjectDocument(
       'format-version-unsupported',
       `文档格式版本 ${formatScalar(doc.formatVersion)} 不受支持（坐标中间形状只认 v${FORMAT_VERSION_COORDINATE}）。` +
         `持久化文件打开路径只接受 v${FORMAT_VERSION}（ADR-0021），` +
-        'v8 及更早版本已不再支持打开。',
+        `v9 需经迁移入口升级到 v${FORMAT_VERSION}，v8 及更早版本已不再支持打开。`,
       'error',
       'formatVersion',
     )
@@ -10585,12 +10594,72 @@ function checkSectionPart(
       }
       break
     }
-    case 'I':
-      checkPositiveDimension(geometry['height'], 'part-geometry-invalid', `${label} 的 height`, `${partPath}.height`, add)
-      checkPositiveDimension(geometry['flangeWidth'], 'part-geometry-invalid', `${label} 的 flangeWidth`, `${partPath}.flangeWidth`, add)
-      checkPositiveDimension(geometry['webThickness'], 'part-geometry-invalid', `${label} 的 webThickness`, `${partPath}.webThickness`, add)
-      checkPositiveDimension(geometry['flangeThickness'], 'part-geometry-invalid', `${label} 的 flangeThickness`, `${partPath}.flangeThickness`, add)
+    case 'I': {
+      // v10 不等翼缘：六个尺寸全部必填 / 有限正数，且满足几何约束
+      // （flangeWidth / bottomFlangeWidth ≥ webThickness，腹板净高 > 0）。
+      // 上翼缘沿用 flangeWidth / flangeThickness（= SAP t2 / tf），下翼缘是
+      // bottomFlangeWidth / bottomFlangeThickness（= SAP t2b / tfb）。
+      const heightOk = checkPositiveDimension(geometry['height'], 'part-geometry-invalid', `${label} 的 height`, `${partPath}.height`, add)
+      const flangeWidthOk = checkPositiveDimension(geometry['flangeWidth'], 'part-geometry-invalid', `${label} 的 flangeWidth`, `${partPath}.flangeWidth`, add)
+      const webThicknessOk = checkPositiveDimension(geometry['webThickness'], 'part-geometry-invalid', `${label} 的 webThickness`, `${partPath}.webThickness`, add)
+      const flangeThicknessOk = checkPositiveDimension(geometry['flangeThickness'], 'part-geometry-invalid', `${label} 的 flangeThickness`, `${partPath}.flangeThickness`, add)
+      const bottomFlangeWidthOk = checkPositiveDimension(
+        geometry['bottomFlangeWidth'],
+        'part-geometry-invalid',
+        `${label} 的 bottomFlangeWidth`,
+        `${partPath}.bottomFlangeWidth`,
+        add,
+      )
+      const bottomFlangeThicknessOk = checkPositiveDimension(
+        geometry['bottomFlangeThickness'],
+        'part-geometry-invalid',
+        `${label} 的 bottomFlangeThickness`,
+        `${partPath}.bottomFlangeThickness`,
+        add,
+      )
+      if (flangeWidthOk && webThicknessOk) {
+        const flangeWidth = geometry['flangeWidth'] as number
+        const webThickness = geometry['webThickness'] as number
+        if (!(flangeWidth >= webThickness)) {
+          add(
+            'part-geometry-invalid',
+            `${label} 的 flangeWidth=${flangeWidth} 必须不小于 webThickness=${webThickness}：` +
+              '上翼缘伸不出腹板，翼缘宽厚比与面积都会失去几何意义。',
+            'error',
+            `${partPath}.flangeWidth`,
+          )
+        }
+      }
+      if (bottomFlangeWidthOk && webThicknessOk) {
+        const bottomFlangeWidth = geometry['bottomFlangeWidth'] as number
+        const webThickness = geometry['webThickness'] as number
+        if (!(bottomFlangeWidth >= webThickness)) {
+          add(
+            'part-geometry-invalid',
+            `${label} 的 bottomFlangeWidth=${bottomFlangeWidth} 必须不小于 webThickness=${webThickness}：` +
+              '下翼缘伸不出腹板，翼缘宽厚比与面积都会失去几何意义。',
+            'error',
+            `${partPath}.bottomFlangeWidth`,
+          )
+        }
+      }
+      if (heightOk && flangeThicknessOk && bottomFlangeThicknessOk) {
+        const height = geometry['height'] as number
+        const flangeThickness = geometry['flangeThickness'] as number
+        const bottomFlangeThickness = geometry['bottomFlangeThickness'] as number
+        const webNet = height - flangeThickness - bottomFlangeThickness
+        if (!(webNet > 0)) {
+          add(
+            'part-geometry-invalid',
+            `${label} 的腹板净高 h − tf − tfb=${webNet} 必须大于 0：` +
+              '上、下翼缘厚度之和达到 / 超过截面高，腹板净高为 0 / 负，几何不成立（翼缘与腹板交叠）。',
+            'error',
+            `${partPath}.bottomFlangeThickness`,
+          )
+        }
+      }
       break
+    }
     case 'tee':
     case 'channel':
     case 'zed': {
@@ -11252,7 +11321,8 @@ function checkCableSection(
 }
 
 /**
- * 校验 **v8 文档**（joints 一等实体 + 材料对象 / 截面 parts 组合）。
+ * 校验**当前版本（v10）文档**（joints 一等实体 + 材料对象 / 截面 parts 组合 +
+ * Link 属性库 / 工字型不等翼缘）。
  *
  * 检查范围（对应 ADR-0059 P1 的 Gate）：
  *  - 引用完整性：members / 荷载 / groups / rigidLinks 引用的 joint 必须存在，
@@ -11337,6 +11407,797 @@ function memberMaterialInfosV8(
   return []
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+ * v10 Link 属性库校验（ADR-0100）
+ *
+ * 一条 Link 属性是「类型 + 6 个局部自由度的方向属性 +（按类型）耦合矩阵 /
+ * 频变矩阵」。校验按**定义级**（`linkProperties` 的条目）和**引用级**
+ * （构件 `linkPropertyId`）两层做：定义级把每一条能报的问题报全，引用级只查
+ * 引用是否存在。所有字段访问都有守卫——畸形文档不会抛 TypeError。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/** 有限数（或按范围要求的有限数）检查；`undefined` 视为未给出，由 `required` 决定。 */
+function checkLinkScalar(
+  value: unknown,
+  label: string,
+  subject: string,
+  add: AddIssue,
+  rule: { readonly kind: 'finite' | 'nonnegative' | 'positive'; readonly required?: boolean },
+): boolean {
+  if (value === undefined) {
+    if (rule.required === true) {
+      add('link-property-value-invalid', `${label} 必填，实际 undefined。`, 'error', subject)
+      return false
+    }
+    return true
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    add(
+      'link-property-value-invalid',
+      `${label}=${describeValue(value)} 必须是有限数。`,
+      'error',
+      subject,
+    )
+    return false
+  }
+  if (rule.kind === 'nonnegative' && value < 0) {
+    add('link-property-value-invalid', `${label}=${value} 必须 ≥ 0。`, 'error', subject)
+    return false
+  }
+  if (rule.kind === 'positive' && !(value > 0)) {
+    add('link-property-value-invalid', `${label}=${value} 必须 > 0。`, 'error', subject)
+    return false
+  }
+  return true
+}
+
+/** 可选布尔字段。 */
+function checkLinkBoolean(
+  value: unknown,
+  label: string,
+  subject: string,
+  add: AddIssue,
+): boolean {
+  if (value === undefined) return true
+  if (typeof value !== 'boolean') {
+    add('link-property-value-invalid', `${label}=${describeValue(value)} 必须是布尔值。`, 'error', subject)
+    return false
+  }
+  return true
+}
+
+/**
+ * 一条 Link 曲线的点列：非空、每点 `{displacement, force}` 有限、位移严格升序。
+ * 返回点数；形状非法时返回 `undefined`（已经报错）。
+ */
+function checkLinkCurve(
+  value: unknown,
+  label: string,
+  subject: string,
+  add: AddIssue,
+): number | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    add(
+      'link-property-curve-invalid',
+      `${label} 必须是非空点列 [{ displacement, force }, …]（位移严格升序），实际 ${describeValue(value)}。`,
+      'error',
+      subject,
+    )
+    return undefined
+  }
+  let previous: number | undefined
+  let valid = true
+  for (const [pointIndex, point] of value.entries()) {
+    const pointLabel = `${label}[${pointIndex}]`
+    if (!isRecord(point)) {
+      add(
+        'link-property-curve-invalid',
+        `${pointLabel}=${describeValue(point)} 必须是 { displacement, force } 对象。`,
+        'error',
+        `${subject}[${pointIndex}]`,
+      )
+      valid = false
+      continue
+    }
+    const displacement: unknown = point['displacement']
+    const force: unknown = point['force']
+    if (!isFiniteNumber(displacement) || !isFiniteNumber(force)) {
+      add(
+        'link-property-curve-invalid',
+        `${pointLabel} 的 displacement=${describeValue(displacement)}、force=${describeValue(force)} 必须都是有限数。`,
+        'error',
+        `${subject}[${pointIndex}]`,
+      )
+      valid = false
+      continue
+    }
+    if (previous !== undefined && !(displacement > previous)) {
+      add(
+        'link-property-curve-invalid',
+        `${pointLabel} 的 displacement=${displacement} 没有严格大于前一点 ${previous}：` +
+          '曲线位移必须严格升序，否则力-位移映射不是单值函数。',
+        'error',
+        `${subject}[${pointIndex}]`,
+      )
+      valid = false
+    }
+    previous = displacement
+  }
+  return valid ? value.length : undefined
+}
+
+/**
+ * 6×6 对称矩阵（行主序 36 个数）：长度 / 有限 / 对称逐项检查。
+ * 对称判据用相对容差 1e-9（与局部轴容差同量级），避免把浮点舍入差异当错误。
+ */
+function checkLinkMatrix(
+  value: unknown,
+  label: string,
+  subject: string,
+  add: AddIssue,
+): boolean {
+  if (!Array.isArray(value) || value.length !== 36) {
+    add(
+      'link-property-matrix-invalid',
+      `${label} 必须是 6×6 行主序的 36 个数，实际 ${describeValue(value)}。`,
+      'error',
+      subject,
+    )
+    return false
+  }
+  const nonFinite = value.findIndex((entry) => !isFiniteNumber(entry))
+  if (nonFinite >= 0) {
+    add(
+      'link-property-matrix-nonfinite',
+      `${label}[${nonFinite}]=${describeValue(value[nonFinite])} 不是有限数；NaN / Infinity 会污染整体刚度。`,
+      'error',
+      subject,
+    )
+    return false
+  }
+  const matrix = value as readonly number[]
+  for (let row = 0; row < 6; row += 1) {
+    for (let column = row + 1; column < 6; column += 1) {
+      const a = matrix[row * 6 + column] ?? 0
+      const b = matrix[column * 6 + row] ?? 0
+      if (Math.abs(a - b) > 1e-9 * Math.max(1, Math.abs(a), Math.abs(b))) {
+        add(
+          'link-property-matrix-asymmetric',
+          `${label} 不对称：第 (${row + 1},${column + 1}) 项 ${a} ≠ 第 (${column + 1},${row + 1}) 项 ${b}；` +
+            '6×6 耦合矩阵必须对称（K = Kᵀ）。',
+          'error',
+          subject,
+        )
+        return false
+      }
+    }
+  }
+  return true
+}
+
+/** 频变属性：频率严格升序，每个频率的刚度 / 阻尼都是 36 项对称矩阵。 */
+function checkLinkFrequencyDependent(
+  value: unknown,
+  label: string,
+  subject: string,
+  add: AddIssue,
+): void {
+  if (value === undefined) return
+  if (!isRecord(value)) {
+    add(
+      'link-property-frequency-invalid',
+      `${label} 必须是 { frequencies, stiffness, damping } 对象，实际 ${describeValue(value)}。`,
+      'error',
+      subject,
+    )
+    return
+  }
+  const frequencies: unknown = value['frequencies']
+  if (!Array.isArray(frequencies) || frequencies.length === 0) {
+    add(
+      'link-property-frequency-invalid',
+      `${label}.frequencies 必须是非空频率数组（Hz，严格升序），实际 ${describeValue(frequencies)}。`,
+      'error',
+      `${subject}.frequencies`,
+    )
+    return
+  }
+  let previous: number | undefined
+  for (const [index, frequency] of frequencies.entries()) {
+    if (!isFiniteNumber(frequency) || frequency < 0) {
+      add(
+        'link-property-frequency-invalid',
+        `${label}.frequencies[${index}]=${describeValue(frequency)} 必须是非负有限数（Hz）。`,
+        'error',
+        `${subject}.frequencies[${index}]`,
+      )
+      continue
+    }
+    if (previous !== undefined && !(frequency > previous)) {
+      add(
+        'link-property-frequency-invalid',
+        `${label}.frequencies[${index}]=${frequency} 没有严格大于前一个频率 ${previous}：频率必须严格升序。`,
+        'error',
+        `${subject}.frequencies[${index}]`,
+      )
+    }
+    previous = frequency
+  }
+  const count = frequencies.length
+  for (const key of ['stiffness', 'damping'] as const) {
+    const rows: unknown = value[key]
+    if (!Array.isArray(rows) || rows.length !== count) {
+      add(
+        'link-property-frequency-invalid',
+        `${label}.${key} 必须是长度为 ${count} 的数组（每个频率一个 6×6 矩阵），实际 ${describeValue(rows)}。`,
+        'error',
+        `${subject}.${key}`,
+      )
+      continue
+    }
+    for (const [index, row] of rows.entries()) {
+      checkLinkMatrix(
+        row,
+        `${label}.${key}[${index}]`,
+        `${subject}.${key}[${index}]`,
+        add,
+      )
+    }
+  }
+}
+
+/**
+ * Link 显式局部轴：`{ x, y }` 各 3 个有限数、非零、且不平行（z = x × y 不为零）。
+ * 正交化由内核完成；文档层只拦"轴退化 / 平行"这种无法确定局部基的输入。
+ */
+function checkLinkLocalAxes(
+  value: unknown,
+  label: string,
+  subject: string | number | undefined,
+  add: AddIssue,
+): void {
+  if (value === undefined) return
+  if (!isRecord(value)) {
+    add(
+      'member-link-axes-invalid',
+      `${label}=${describeValue(value)} 必须是 { x: [x,y,z], y: [x,y,z] } 对象。`,
+      'error',
+      subject,
+    )
+    return
+  }
+  const x: unknown = value['x']
+  const y: unknown = value['y']
+  if (!isPoint3(x) || !isPoint3(y)) {
+    add(
+      'member-link-axes-invalid',
+      `${label} 的 x / y 必须是 3 个有限数（方向向量）；实际 x=${describeValue(x)}、y=${describeValue(y)}。`,
+      'error',
+      subject,
+    )
+    return
+  }
+  const normX = Math.hypot(x[0], x[1], x[2])
+  const normY = Math.hypot(y[0], y[1], y[2])
+  if (!(normX > 0) || !(normY > 0)) {
+    add(
+      'member-link-axes-invalid',
+      `${label} 的 x / y 必须是非零方向向量；实际 |x|=${formatNumber(normX)}、|y|=${formatNumber(normY)}。`,
+      'error',
+      subject,
+    )
+    return
+  }
+  const crossX = x[1] * y[2] - x[2] * y[1]
+  const crossY = x[2] * y[0] - x[0] * y[2]
+  const crossZ = x[0] * y[1] - x[1] * y[0]
+  const crossNorm = Math.hypot(crossX, crossY, crossZ)
+  if (!(crossNorm > LOCAL_AXES_TOLERANCE * normX * normY)) {
+    add(
+      'member-link-axes-invalid',
+      `${label} 的 x 与 y 平行（|x×y|/(|x||y|)=${formatNumber(crossNorm / (normX * normY))}）：` +
+        '无法确定局部 z = x × y 的方向。请给出两个不共线的方向向量。',
+      'error',
+      subject,
+    )
+  }
+}
+
+/**
+ * 校验顶层 `linkProperties`，返回 id → 定义（第一个合法定义生效，供构件引用检查）。
+ * 这会报告所有定义级问题，不因某条定义坏了就跳过其它条目。
+ */
+function checkLinkPropertyDefinitions(
+  definitions: readonly unknown[],
+  add: AddIssue,
+): ReadonlyMap<string, LinkPropertyDef> {
+  const byId = new Map<string, LinkPropertyDef>()
+  const definedIds = new Set<string>()
+  const definedNames = new Set<string>()
+  for (const [index, rawDefinition] of definitions.entries()) {
+    const definitionLabel = `Link 属性[${index}]`
+    const definitionSubject = `linkProperties[${index}]`
+    if (!isRecord(rawDefinition)) {
+      add(
+        'link-property-invalid',
+        `${definitionLabel} 必须是对象，实际 ${describeValue(rawDefinition)}；已跳过该条。`,
+        'error',
+        definitionSubject,
+      )
+      continue
+    }
+    const id: unknown = rawDefinition['id']
+    if (typeof id !== 'string' || id.length === 0) {
+      add(
+        'link-property-id-invalid',
+        `${definitionLabel} 的 id=${describeValue(id)} 必须是非空字符串（如 linkprop-1）。`,
+        'error',
+        `${definitionSubject}.id`,
+      )
+    } else {
+      if (definedIds.has(id)) {
+        add(
+          'link-property-id-duplicate',
+          `Link 属性 id=${JSON.stringify(id)} 重复；id 必须文档内唯一。`,
+          'error',
+          `${definitionSubject}.id`,
+        )
+      } else {
+        definedIds.add(id)
+        byId.set(id, rawDefinition as unknown as LinkPropertyDef)
+      }
+    }
+    const name: unknown = rawDefinition['name']
+    if (typeof name !== 'string' || name.length === 0) {
+      add(
+        'link-property-name-invalid',
+        `${definitionLabel} 的 name=${describeValue(name)} 必须是非空字符串。`,
+        'error',
+        `${definitionSubject}.name`,
+      )
+    } else if (definedNames.has(name)) {
+      add(
+        'link-property-name-duplicate',
+        `Link 属性 name=${JSON.stringify(name)} 重复；name 必须文档内唯一。`,
+        'error',
+        `${definitionSubject}.name`,
+      )
+    } else {
+      definedNames.add(name)
+    }
+
+    const label = `${definitionLabel}（${JSON.stringify(id)}）`
+    const type: unknown = rawDefinition['type']
+    const typeValid = includesValue(LINK_PROPERTY_TYPES, type)
+    if (!typeValid) {
+      add(
+        'link-property-type-invalid',
+        `${label} 的 type=${describeValue(type)} 不是 ${LINK_PROPERTY_TYPES.join(' / ')} 之一。`,
+        'error',
+        `${definitionSubject}.type`,
+      )
+    }
+
+    // ── 顶层通用数值字段 ──────────────────────────────────────────
+    checkLinkScalar(rawDefinition['mass'], `${label} 的 mass`, `${definitionSubject}.mass`, add, {
+      kind: 'nonnegative',
+    })
+    checkLinkScalar(rawDefinition['weight'], `${label} 的 weight`, `${definitionSubject}.weight`, add, {
+      kind: 'nonnegative',
+    })
+    checkLinkScalar(
+      rawDefinition['defLength'],
+      `${label} 的 defLength`,
+      `${definitionSubject}.defLength`,
+      add,
+      { kind: 'positive' },
+    )
+    checkLinkScalar(
+      rawDefinition['defArea'],
+      `${label} 的 defArea`,
+      `${definitionSubject}.defArea`,
+      add,
+      { kind: 'positive' },
+    )
+    const rotInertia: unknown = rawDefinition['rotInertia']
+    if (rotInertia !== undefined) {
+      if (
+        !Array.isArray(rotInertia) ||
+        rotInertia.length !== 3 ||
+        !rotInertia.every((component) => isFiniteNumber(component))
+      ) {
+        add(
+          'link-property-value-invalid',
+          `${label} 的 rotInertia=${describeValue(rotInertia)} 必须是 3 个有限数 [rx, ry, rz]（kg·m²）。`,
+          'error',
+          `${definitionSubject}.rotInertia`,
+        )
+      }
+    }
+    const pDelta: unknown = rawDefinition['pDelta']
+    if (pDelta !== undefined) {
+      if (
+        !Array.isArray(pDelta) ||
+        pDelta.length !== 4 ||
+        !pDelta.every((component) => isFiniteNumber(component))
+      ) {
+        add(
+          'link-property-value-invalid',
+          `${label} 的 pDelta=${describeValue(pDelta)} 必须是 4 个有限数 [PDM2I, PDM2J, PDM3I, PDM3J]。`,
+          'error',
+          `${definitionSubject}.pDelta`,
+        )
+      }
+    }
+
+    // ── 方向属性 ────────────────────────────────────────────────
+    const rawDirections: unknown = rawDefinition['directions']
+    let directionCount = 0
+    if (!isRecord(rawDirections)) {
+      add(
+        'link-property-direction-invalid',
+        `${label} 的 directions=${describeValue(rawDirections)} 必须是按 ${LINK_DOFS.join(' / ')} 索引的对象。`,
+        'error',
+        `${definitionSubject}.directions`,
+      )
+    } else {
+      for (const key of Object.keys(rawDirections)) {
+        if (!(LINK_DOFS as readonly string[]).includes(key)) {
+          add(
+            'link-property-direction-invalid',
+            `${label} 的 directions 含未知自由度 ${JSON.stringify(key)}；只能是 ${LINK_DOFS.join(' / ')}。`,
+            'error',
+            `${definitionSubject}.directions.${key}`,
+          )
+        }
+      }
+      for (const dof of LINK_DOFS) {
+        const rawDirection: unknown = rawDirections[dof]
+        if (rawDirection === undefined) continue
+        directionCount += 1
+        const directionLabel = `${label} 的 directions.${dof}`
+        const directionSubject = `${definitionSubject}.directions.${dof}`
+        if (!isRecord(rawDirection)) {
+          add(
+            'link-property-direction-invalid',
+            `${directionLabel}=${describeValue(rawDirection)} 必须是对象。`,
+            'error',
+            directionSubject,
+          )
+          continue
+        }
+        const effectiveStiffness: unknown = rawDirection['effectiveStiffness']
+        if (!isFiniteNumber(effectiveStiffness) || effectiveStiffness < 0) {
+          add(
+            'link-property-direction-invalid',
+            `${directionLabel}.effectiveStiffness=${describeValue(effectiveStiffness)} 必填且必须是非负有限数。`,
+            'error',
+            `${directionSubject}.effectiveStiffness`,
+          )
+        }
+        checkLinkScalar(
+          rawDirection['effectiveDamping'],
+          `${directionLabel}.effectiveDamping`,
+          `${directionSubject}.effectiveDamping`,
+          add,
+          { kind: 'nonnegative' },
+        )
+        checkLinkBoolean(
+          rawDirection['fixed'],
+          `${directionLabel}.fixed`,
+          `${directionSubject}.fixed`,
+          add,
+        )
+        checkLinkBoolean(
+          rawDirection['nonlinear'],
+          `${directionLabel}.nonlinear`,
+          `${directionSubject}.nonlinear`,
+          add,
+        )
+        checkLinkScalar(
+          rawDirection['stiffness'],
+          `${directionLabel}.stiffness`,
+          `${directionSubject}.stiffness`,
+          add,
+          { kind: 'nonnegative' },
+        )
+        checkLinkScalar(
+          rawDirection['damping'],
+          `${directionLabel}.damping`,
+          `${directionSubject}.damping`,
+          add,
+          { kind: 'nonnegative' },
+        )
+        checkLinkScalar(
+          rawDirection['dampingExponent'],
+          `${directionLabel}.dampingExponent`,
+          `${directionSubject}.dampingExponent`,
+          add,
+          { kind: 'positive' },
+        )
+        const rawCurve: unknown = rawDirection['curve']
+        const curveCount =
+          rawCurve === undefined
+            ? undefined
+            : checkLinkCurve(rawCurve, `${directionLabel}.curve`, `${directionSubject}.curve`, add)
+        const hysteresis: unknown = rawDirection['hysteresis']
+        if (
+          hysteresis !== undefined &&
+          !includesValue(['kinematic', 'takeda', 'pivot'] as const, hysteresis)
+        ) {
+          add(
+            'link-property-value-invalid',
+            `${directionLabel}.hysteresis=${describeValue(hysteresis)} 必须是 kinematic / takeda / pivot 之一。`,
+            'error',
+            `${directionSubject}.hysteresis`,
+          )
+        }
+        checkLinkScalar(
+          rawDirection['opening'],
+          `${directionLabel}.opening`,
+          `${directionSubject}.opening`,
+          add,
+          { kind: 'finite' },
+        )
+        checkLinkScalar(
+          rawDirection['yieldStrength'],
+          `${directionLabel}.yieldStrength`,
+          `${directionSubject}.yieldStrength`,
+          add,
+          { kind: 'positive' },
+        )
+        checkLinkScalar(
+          rawDirection['postYieldStiffnessRatio'],
+          `${directionLabel}.postYieldStiffnessRatio`,
+          `${directionSubject}.postYieldStiffnessRatio`,
+          add,
+          { kind: 'nonnegative' },
+        )
+        checkLinkScalar(
+          rawDirection['yieldExponent'],
+          `${directionLabel}.yieldExponent`,
+          `${directionSubject}.yieldExponent`,
+          add,
+          { kind: 'positive' },
+        )
+        checkLinkScalar(
+          rawDirection['stiffnessDegradation'],
+          `${directionLabel}.stiffnessDegradation`,
+          `${directionSubject}.stiffnessDegradation`,
+          add,
+          { kind: 'nonnegative' },
+        )
+        checkLinkScalar(
+          rawDirection['strengthDegradation'],
+          `${directionLabel}.strengthDegradation`,
+          `${directionSubject}.strengthDegradation`,
+          add,
+          { kind: 'nonnegative' },
+        )
+        checkLinkScalar(
+          rawDirection['radius'],
+          `${directionLabel}.radius`,
+          `${directionSubject}.radius`,
+          add,
+          { kind: 'positive' },
+        )
+        checkLinkScalar(
+          rawDirection['frictionCoefficientSlow'],
+          `${directionLabel}.frictionCoefficientSlow`,
+          `${directionSubject}.frictionCoefficientSlow`,
+          add,
+          { kind: 'nonnegative' },
+        )
+        checkLinkScalar(
+          rawDirection['frictionCoefficientFast'],
+          `${directionLabel}.frictionCoefficientFast`,
+          `${directionSubject}.frictionCoefficientFast`,
+          add,
+          { kind: 'nonnegative' },
+        )
+        checkLinkScalar(
+          rawDirection['rateParameter'],
+          `${directionLabel}.rateParameter`,
+          `${directionSubject}.rateParameter`,
+          add,
+          { kind: 'nonnegative' },
+        )
+        checkLinkBoolean(
+          rawDirection['uplift'],
+          `${directionLabel}.uplift`,
+          `${directionSubject}.uplift`,
+          add,
+        )
+        checkLinkScalar(
+          rawDirection['upliftClearance'],
+          `${directionLabel}.upliftClearance`,
+          `${directionSubject}.upliftClearance`,
+          add,
+          { kind: 'nonnegative' },
+        )
+        checkLinkScalar(
+          rawDirection['tensionStiffness'],
+          `${directionLabel}.tensionStiffness`,
+          `${directionSubject}.tensionStiffness`,
+          add,
+          { kind: 'nonnegative' },
+        )
+        checkLinkScalar(
+          rawDirection['tensionYieldStrength'],
+          `${directionLabel}.tensionYieldStrength`,
+          `${directionSubject}.tensionYieldStrength`,
+          add,
+          { kind: 'positive' },
+        )
+
+        // 按类型的**关键字段存在性**要求（给出稳定错误码，不静默按缺省 0 算）。
+        const requireDirectionField = (
+          field: string,
+          reason: string,
+          check: (value: unknown) => boolean,
+        ): void => {
+          const fieldValue: unknown = rawDirection[field]
+          if (fieldValue === undefined) {
+            add(
+              'link-property-type-field-missing',
+              `${directionLabel} 缺少 ${field}：${reason}`,
+              'error',
+              `${directionSubject}.${field}`,
+            )
+            return
+          }
+          if (!check(fieldValue)) {
+            add(
+              'link-property-value-invalid',
+              `${directionLabel}.${field}=${describeValue(fieldValue)} 不满足 ${typeValid ? (type as string) : '该'} 类型的取值范围。`,
+              'error',
+              `${directionSubject}.${field}`,
+            )
+          }
+        }
+        if (typeValid) {
+          switch (type) {
+            case 'multi-linear-elastic':
+            case 'multi-linear-plastic':
+              if (rawCurve === undefined) {
+                add(
+                  'link-property-type-field-missing',
+                  `${directionLabel} 缺少 curve：${type} 需要至少 2 个点的位移-力曲线。`,
+                  'error',
+                  `${directionSubject}.curve`,
+                )
+              } else if (curveCount !== undefined && curveCount < 2) {
+                add(
+                  'link-property-curve-invalid',
+                  `${directionLabel}.curve 只有 ${curveCount} 个点：${type} 至少需要 2 个点。`,
+                  'error',
+                  `${directionSubject}.curve`,
+                )
+              }
+              break
+            case 'gap':
+            case 'hook':
+              requireDirectionField(
+                'stiffness',
+                `${type} 需要非线性刚度 stiffness（初始/弹性刚度 k）`,
+                (value) => isFiniteNumber(value) && value >= 0,
+              )
+              requireDirectionField(
+                'opening',
+                `${type} 需要初始开口 opening（U: m；R: rad）`,
+                (value) => isFiniteNumber(value),
+              )
+              break
+            case 'damper':
+              requireDirectionField(
+                'damping',
+                'damper 需要黏滞系数 damping',
+                (value) => isFiniteNumber(value) && value >= 0,
+              )
+              break
+            case 'plastic-wen':
+              requireDirectionField(
+                'yieldStrength',
+                'plastic-wen 需要屈服强度 yieldStrength（>0）',
+                (value) => isFiniteNumber(value) && value > 0,
+              )
+              break
+            case 'friction-isolator':
+            case 'tc-friction-isolator':
+              requireDirectionField(
+                'radius',
+                `${type} 需要摩擦摆半径 radius（>0）`,
+                (value) => isFiniteNumber(value) && value > 0,
+              )
+              if (
+                rawDirection['frictionCoefficientSlow'] === undefined &&
+                rawDirection['frictionCoefficientFast'] === undefined
+              ) {
+                add(
+                  'link-property-type-field-missing',
+                  `${directionLabel} 缺少 frictionCoefficientSlow / frictionCoefficientFast：` +
+                    `${type} 至少需要一个摩擦系数。`,
+                  'error',
+                  `${directionSubject}.frictionCoefficientSlow`,
+                )
+              }
+              break
+            default:
+              break
+          }
+        }
+      }
+      if (directionCount === 0 && type !== 'coupled-linear') {
+        add(
+          'link-property-direction-invalid',
+          `${label} 的 directions 为空：除 coupled-linear（用耦合矩阵）外，` +
+            'Link 属性至少需要在一个自由度上给出方向属性。',
+          'error',
+          `${definitionSubject}.directions`,
+        )
+      }
+    }
+
+    // ── 耦合矩阵 / 频变属性 ─────────────────────────────────────
+    const coupledStiffness: unknown = rawDefinition['coupledStiffness']
+    const coupledDamping: unknown = rawDefinition['coupledDamping']
+    if (typeValid && type === 'coupled-linear' && coupledStiffness === undefined) {
+      add(
+        'link-property-type-field-missing',
+        `${label} 缺少 coupledStiffness：coupled-linear 需要 6×6 对称刚度矩阵（36 个数）。`,
+        'error',
+        `${definitionSubject}.coupledStiffness`,
+      )
+    } else if (coupledStiffness !== undefined) {
+      checkLinkMatrix(
+        coupledStiffness,
+        `${label} 的 coupledStiffness`,
+        `${definitionSubject}.coupledStiffness`,
+        add,
+      )
+    }
+    if (coupledDamping !== undefined) {
+      checkLinkMatrix(
+        coupledDamping,
+        `${label} 的 coupledDamping`,
+        `${definitionSubject}.coupledDamping`,
+        add,
+      )
+    }
+    checkLinkFrequencyDependent(
+      rawDefinition['frequencyDependent'],
+      `${label} 的 frequencyDependent`,
+      `${definitionSubject}.frequencyDependent`,
+      add,
+    )
+
+    // linear 类型：六个方向的有效刚度不能全为 0（等于"什么都不连接"）。
+    // 与旧 `stiffness` 简写的 `link-stiffness-all-zero` 同一判据；迁移后仍能报。
+    if (typeValid && type === 'linear' && isRecord(rawDirections)) {
+      let anyConnected = false
+      for (const dof of LINK_DOFS) {
+        const rawDirection: unknown = rawDirections[dof]
+        if (!isRecord(rawDirection)) continue
+        const effectiveStiffness: unknown = rawDirection['effectiveStiffness']
+        if (isFiniteNumber(effectiveStiffness) && effectiveStiffness > 0) anyConnected = true
+        if (rawDirection['fixed'] === true) anyConnected = true
+        const nonlinearStiffness: unknown = rawDirection['stiffness']
+        if (isFiniteNumber(nonlinearStiffness) && nonlinearStiffness > 0) anyConnected = true
+      }
+      if (!anyConnected) {
+        add(
+          'link-property-stiffness-all-zero',
+          `${label} 是 linear 类型但六个方向的有效刚度全为 0（也没有 fixed 方向）：` +
+            '等于建了一条什么都不连接的 Link。请至少给一个方向非零刚度。',
+          'error',
+          definitionSubject,
+        )
+      }
+    }
+  }
+  return byId
+}
+
 export function validateProjectDocumentV8(
   doc: ProjectDocumentV8,
   registries: DocumentRegistries = { specializations: new StructSpecializationRegistry() },
@@ -11366,7 +12227,7 @@ function validateProjectDocumentV8Core(
   })
 
   if (!isRecord(doc)) {
-    add('document-malformed', 'v8 文档根必须是对象；已拒绝继续解释。', 'error')
+    add('document-malformed', '文档根必须是对象；已拒绝继续解释。', 'error')
     return report()
   }
   // **硬门禁**：仍带 `supports` 字段（哪怕空数组）就是旧写法的文档。静默忽略
@@ -11384,10 +12245,14 @@ function validateProjectDocumentV8Core(
     )
   }
   if (doc.formatVersion !== FORMAT_VERSION) {
+    const declaredVersion: unknown = doc.formatVersion
     add(
       'format-version-unsupported',
-      `文档格式版本 ${formatScalar(doc.formatVersion)} 不是 v${FORMAT_VERSION}；` +
-        `本程序只接受 v${FORMAT_VERSION}（ADR-0021：SAP2000 u/v/w 对齐，v8 及更早文件已废弃、不做迁移）。` +
+      `文档格式版本 ${formatScalar(declaredVersion)} 不是 v${FORMAT_VERSION}；` +
+        `本程序只接受 v${FORMAT_VERSION}。` +
+        (declaredVersion === 9
+          ? 'v9 文档需先经迁移入口 migrateDocumentToCurrent / upgradeV9ToV10 单向无损迁移到 v10 再校验。'
+          : 'v8 及更早文件已废弃、不做迁移（ADR-0021：SAP2000 u/v/w 对齐）。') +
         `请按 v${FORMAT_VERSION}（conventions=${CONVENTIONS}）重建文档后再打开。`,
       'error',
       'formatVersion',
@@ -11408,6 +12273,14 @@ function validateProjectDocumentV8Core(
   const solidSections = arrayOf<SolidSection>(doc.solidSections, 'solidSections', add)
   const cableSections = arrayOf<CableSection>(doc.cableSections, 'cableSections', add)
   const materials = arrayOf<StructMaterial>(doc.materials, 'materials', add)
+  // Link 属性库是 v10 新增的**可选**顶层字段：缺省 = 没有属性定义（旧文档零迁移）。
+  // 条目形状与其它顶层集合同口径（非数组 / 非对象 → `document-malformed`），
+  // 字段级规则交给 `checkLinkPropertyDefinitions`。
+  const linkProperties =
+    doc.linkProperties === undefined
+      ? []
+      : arrayOf<LinkPropertyDef>(doc.linkProperties, 'linkProperties', add)
+  const linkPropertyById = checkLinkPropertyDefinitions(linkProperties, add)
   // 轴线是可选字段：缺省 = 没有轴线（旧文档零迁移）。条目形状在这里与其它
   // 顶层集合同口径（非对象 / 非数组 → `document-malformed`），身份与曲线判据
   // 交给 `axis.ts`（与 store 写入口共用同一份实现）。
@@ -11861,6 +12734,103 @@ function validateProjectDocumentV8Core(
         typeof id === 'number' ? id : undefined,
       )
     }
+    // ── v10 Link 构件字段（ADR-0100）：属性引用 / 局部轴 / 落地标志 ──
+    // 这些字段只在 link 上存在；其它构件带了会被静默忽略，所以显式拒绝。
+    const rawLinkPropertyId: unknown = member['linkPropertyId']
+    const rawLinkAxes: unknown = member['linkAxes']
+    const rawLinkGround: unknown = member['linkGround']
+    if (kind !== 'link') {
+      if (rawLinkPropertyId !== undefined) {
+        add(
+          'member-link-property-not-applicable',
+          `${label} 带了 linkPropertyId=${describeValue(rawLinkPropertyId)}，但只有 link 构件引用 Link 属性。` +
+            '静默忽略会让用户以为属性已生效。请删除该字段，或把构件改成 link。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+      }
+      if (rawLinkAxes !== undefined) {
+        add(
+          'member-link-axes-not-applicable',
+          `${label} 带了 linkAxes，但只有 link 构件有显式局部轴字段。` +
+            '框架的截面朝向请用 beta，面 / 体块的朝向由结点顺序决定。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+      }
+      if (rawLinkGround !== undefined) {
+        add(
+          'member-link-ground-not-applicable',
+          `${label} 带了 linkGround=${describeValue(rawLinkGround)}，但只有 link 构件有落地（j 端接地）语义。`,
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+      }
+    } else {
+      if (rawLinkGround !== undefined && typeof rawLinkGround !== 'boolean') {
+        add(
+          'member-link-ground-invalid',
+          `${label} 的 linkGround=${describeValue(rawLinkGround)} 必须是布尔值。`,
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+      }
+      if (rawJoints.length === 1) {
+        if (rawLinkGround !== true) {
+          add(
+            'member-link-ground-required',
+            `${label} 只有 1 个 joint，但 linkGround 不是 true：1 个 joint 的 Link 表示 j 端接地，` +
+              '必须显式写 linkGround=true。若你要的是两结点连接，请补上第二个 joint。',
+            'error',
+            typeof id === 'number' ? id : undefined,
+          )
+        }
+      } else if (rawJoints.length === 2 && rawLinkGround === true) {
+        add(
+          'member-link-ground-not-applicable',
+          `${label} 有 2 个 joint 却写了 linkGround=true：linkGround 只用于 1 个 joint 的落地 Link` +
+            '（此时 j 端自动接地）。请删除 linkGround，或删掉 j 端 joint 并保留 i 端。',
+          'error',
+          typeof id === 'number' ? id : undefined,
+        )
+      }
+      if (rawLinkPropertyId !== undefined) {
+        if (typeof rawLinkPropertyId !== 'string' || rawLinkPropertyId.length === 0) {
+          add(
+            'member-link-property-invalid',
+            `${label} 的 linkPropertyId=${describeValue(rawLinkPropertyId)} 必须是非空字符串（linkProperties[].id）。`,
+            'error',
+            typeof id === 'number' ? id : undefined,
+          )
+        } else if (!linkPropertyById.has(rawLinkPropertyId)) {
+          add(
+            'member-link-property-missing',
+            `${label} 引用了不存在的 Link 属性 ${JSON.stringify(rawLinkPropertyId)}；` +
+              `可用属性：${[...linkPropertyById.keys()].join(' / ') || '（空）'}。` +
+              '请先在 linkProperties 里补上它，或改引用到已有属性。',
+            'error',
+            typeof id === 'number' ? id : undefined,
+          )
+        }
+      }
+      checkLinkLocalAxes(
+        rawLinkAxes,
+        `构件 ${formatScalar(id)} 的 linkAxes`,
+        typeof id === 'number' ? id : undefined,
+        add,
+      )
+      // 契约 §1 第 4 条：linkPropertyId 与旧 stiffness 并存时以 linkPropertyId 为准，
+      // 忽略 stiffness 并给 warning（不升 error，保持旧构造 / 测试可迁移）。
+      if (rawLinkPropertyId !== undefined && member['stiffness'] !== undefined) {
+        add(
+          'member-link-property-stiffness-ignored',
+          `${label} 同时给了 linkPropertyId 与 stiffness：以 linkPropertyId 为准，` +
+            'stiffness 将被忽略（规范写盘只保留 linkPropertyId + linkProperties）。',
+          'warning',
+          typeof id === 'number' ? id : undefined,
+        )
+      }
+    }
     const refs: number[] = []
     let referencesBroken = false
     for (const [index, entry] of rawJoints.entries()) {
@@ -11969,16 +12939,38 @@ function validateProjectDocumentV8Core(
         }
       }
       if (kind === 'link') {
+        const hasLinkPropertyId = member['linkPropertyId'] !== undefined
         const stiffness: unknown = member['stiffness']
-        if (!isSpringVector(stiffness)) {
-          add(
-            'member-stiffness-invalid',
-            `${label} 缺少合法的 6 分量刚度 stiffness（N/m、N·m/rad）；` +
-              'v7 的 link 是 members 的一种，必须有 6 个有限非负对角刚度，' +
-              '否则它既不是弹簧也不是构件。',
-            'error',
-            typeof id === 'number' ? id : undefined,
-          )
+        if (!hasLinkPropertyId) {
+          if (!isSpringVector(stiffness)) {
+            add(
+              'member-stiffness-invalid',
+              `${label} 既没有 linkPropertyId，也没有合法的 6 分量刚度 stiffness（N/m、N·m/rad）；` +
+                'v10 的 link 必须有 linkPropertyId（引用 linkProperties）' +
+                '或 6 个有限非负对角刚度的兼容简写，否则它既不是弹簧也不是构件。',
+              'error',
+              typeof id === 'number' ? id : undefined,
+            )
+          } else {
+            const values = stiffness as readonly number[]
+            if (values.some((component) => component < 0)) {
+              add(
+                'member-stiffness-negative',
+                `${label} 的 stiffness 含负分量（${values.join(', ')}）：负刚度会让结构自激失稳，` +
+                  '不能当作"很软的弹簧"放过。请改成非负刚度。',
+                'error',
+                typeof id === 'number' ? id : undefined,
+              )
+            } else if (values.every((component) => component === 0)) {
+              add(
+                'member-stiffness-all-zero',
+                `${label} 的 stiffness 六个分量全为 0：等于建了一条什么都不连接的 Link。` +
+                  '请至少给一个方向非零刚度，或改用 linkPropertyId 引用 Link 属性。',
+                'error',
+                typeof id === 'number' ? id : undefined,
+              )
+            }
+          }
         }
       }
     }
@@ -12929,9 +13921,10 @@ const MEMBER_KIND_LIST = MEMBER_KINDS_V7.join(' / ')
 
 
 /**
- * **打开路径**的文档校验：**只接受 v8**，返回全部问题，本身不抛异常。
+ * **打开路径**的文档校验：**只接受 v10**，返回全部问题，本身不抛异常。
  *
- * ADR-0059 明确：v7 → v8 不写迁移，读到 v7 及更早版本直接报
+ * v9 → v10 的迁移由 `upgradeV9ToV10` / `migrateDocumentToCurrent` 在调用
+ * 本函数之前完成；本函数不做迁移。读到 v9 / v8 及更早版本直接报
  * `format-version-unsupported`（绝不按当前结构"猜着读"）。
  *
  * 为什么打开时还要跑 v6 内容规则：
@@ -12953,13 +13946,17 @@ export function validateDocumentForOpen(
   options?: DocumentValidationOptions,
 ): readonly DocumentIssue[] {
   if (!isRecord(document) || document.formatVersion !== FORMAT_VERSION) {
+    const declaredVersion: unknown = (document as { readonly formatVersion?: unknown }).formatVersion
     return [
       {
         code: 'format-version-unsupported',
         severity: 'error',
         message:
-          `文档格式版本 ${describeValue((document as { readonly formatVersion?: unknown }).formatVersion)} ` +
-          `不受支持：打开只接受 v${FORMAT_VERSION}（ADR-0021 不做 v8 及更早版本迁移）。` +
+          `文档格式版本 ${describeValue(declaredVersion)} ` +
+          `不受支持：打开只接受 v${FORMAT_VERSION}。` +
+          (declaredVersion === 9
+            ? 'v9 文档需先经迁移入口 migrateDocumentToCurrent / upgradeV9ToV10 单向无损迁移到 v10。'
+            : 'v8 及更早文件不做迁移（ADR-0021）。') +
           `请按 v${FORMAT_VERSION}（conventions=${CONVENTIONS}）重建文档后再打开。`,
         subject: 'formatVersion',
       },

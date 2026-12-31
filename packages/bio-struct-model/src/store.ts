@@ -27,6 +27,7 @@ import {
   localAxesResiduals,
   massSourceDefinitionIssues,
   memberJointCountsOf,
+  migrateDocumentToCurrent,
   nodeKey,
   responseSpectrumDefinitionIssues,
   responseSpectrumReferenceNames,
@@ -69,6 +70,7 @@ import type {
   StructMaterial,
   SupportPreset,
   JointSupport,
+  LinkPropertyDef,
   LocalAxes,
   SurfaceSection,
   TimeFunction,
@@ -1291,7 +1293,8 @@ export function assertOpenable(
   if (version !== FORMAT_VERSION) {
     throw new Error(
       `format-version-unsupported: 文档格式版本 ${describeValue(version)} 不受支持；` +
-        `打开只接受 v${FORMAT_VERSION}（v8 及更早版本已废弃，ADR-0021 不做迁移）。` +
+        `打开只接受 v${FORMAT_VERSION}（v9 经 migrateDocumentToCurrent 单向无损迁移；` +
+        'v8 及更早版本已废弃，ADR-0021 不做迁移）。' +
         `请把旧文档按 v${FORMAT_VERSION}（conventions=${CONVENTIONS}）重建后再打开。` +
         '已拒绝打开，避免按错误结构读取数据后仍然算出结果。',
     )
@@ -1317,6 +1320,22 @@ export function assertOpenable(
       )
     }
   }
+}
+
+/**
+ * 打开入口的**统一版本门**：把 v9 文档经核心纯函数无损迁移到 v10，v10 原样
+ * 通过；其余版本原样返回，由 {@link assertOpenable} 用既有文案拒绝。
+ *
+ * 迁移只发生在内存里（ADR-0099）：用户保存时由保存路径写回 v10。这里不吞
+ * 迁移错误——版本号 / 根对象问题必须原样冒泡，不能让打开路径以为得到了 v10。
+ */
+function openDocumentAtCurrentVersion(document: unknown): unknown {
+  if (!isRecord(document)) return document
+  const version = document['formatVersion']
+  if (version === FORMAT_VERSION || version === 9) {
+    return migrateDocumentToCurrent(document)
+  }
+  return document
 }
 
 /**
@@ -1418,6 +1437,24 @@ function allocatePrefixedId(existing: readonly string[], prefix: 'sec' | 'mat'):
     if (Number.isSafeInteger(value) && value > max) max = value
   }
   return `${prefix}-${max + 1}`
+}
+
+/**
+ * Link 属性 id 的发号（`linkprop-N`）：与迁移规则 §1 的 `linkprop-<memberId>`
+ * 同一前缀。调用方未给 id（缺省 / 空串）时按现有最大 `linkprop-N` + 1 分配；
+ * 与 v8 字符串 id 同一取舍：删除最大编号后会被复用，需要稳定外部引用时由
+ * 调用方显式给出 id。
+ */
+function allocateLinkPropertyId(existing: readonly LinkPropertyDef[]): string {
+  let max = 0
+  const pattern = /^linkprop-(\d+)$/u
+  for (const property of existing) {
+    const match = pattern.exec(property.id)
+    if (match === null) continue
+    const value = Number(match[1])
+    if (Number.isSafeInteger(value) && value > max) max = value
+  }
+  return `linkprop-${max + 1}`
 }
 
 /**
@@ -4672,6 +4709,9 @@ const MEMBER_V8_KEYS: ReadonlySet<string> = new Set(
     surface: true,
     sectionId: true,
     stiffness: true,
+    linkPropertyId: true,
+    linkAxes: true,
+    linkGround: true,
     prestrain: true,
     groupIds: true,
     taper: true,
@@ -4903,21 +4943,24 @@ export class StructModelStore {
           '请传入 { name, members, … } 形式的文档或最小模型。',
       )
     }
-    // v7 输入原样接收；没有 `formatVersion` 的"最小模型"走**构造**路径落成 v7。
-    // 完整旧文档（v4 / v5 / v6）不再接受：打开 / 构造都只认 v7（ADR-0056）。
+    // v10 输入原样接收；v9 经核心纯函数 `migrateDocumentToCurrent` 无损迁移后
+    // 按 v10 接收；没有 `formatVersion` 的"最小模型"走**构造**路径落成 v10。
+    // v8 及更早完整旧文档不再接受（ADR-0021 / ADR-0099）。
     const declaredVersion: unknown = (model as { readonly formatVersion?: unknown }).formatVersion
-    if (declaredVersion === FORMAT_VERSION) {
-      if ((model as { readonly conventions?: unknown }).conventions === 'bio/v1') {
+    if (declaredVersion === FORMAT_VERSION || declaredVersion === 9) {
+      const current: unknown =
+        declaredVersion === FORMAT_VERSION ? model : migrateDocumentToCurrent(model)
+      if ((current as { readonly conventions?: unknown }).conventions === 'bio/v1') {
         throw new Error(
           `conventions-mismatch: 文档约定版本 "bio/v1" 已废弃（ADR-0021）；` +
             `当前约定为 ${CONVENTIONS}，请按 v${FORMAT_VERSION} 重建文档。`,
         )
       }
-      this.#doc = model as unknown as ProjectDocumentV8
+      this.#doc = current as ProjectDocumentV8
     } else if (isProjectDocument(model as unknown as StructModel)) {
       throw new Error(
         `format-version-unsupported: 文档格式版本 ${describeValue(declaredVersion)} 不受支持；` +
-          `仓库只接收 v${FORMAT_VERSION} 文档（v8 及更早文件已废弃，ADR-0021）。` +
+          `仓库只接收 v${FORMAT_VERSION} 文档（v9 经 migrateDocumentToCurrent 迁移；v8 及更早文件已废弃，ADR-0021）。` +
           `请用 \`StructModelStore.open\` 打开 v${FORMAT_VERSION} 文档，或传入不含 formatVersion 的最小工程模型来新建。`,
       )
     } else {
@@ -5049,17 +5092,19 @@ export class StructModelStore {
     mode: 'strict' | 'editable',
     registries?: DocumentRegistries,
   ): OpenResult {
-    // 打开只接受 v7（ADR-0056）：v4 / v5 / v6 文件在 `assertOpenable` 处显式拒绝，
-    // 不再有"打开时自动迁移"这条路径。
-    assertOpenable(document)
-    const issues = validateDocumentForOpen(document, registries)
+    // v10 版本门 + v9 → v10 单向无损迁移（ADR-0099 / ADR-0100）：所有打开
+    // 入口先走核心包的 `migrateDocumentToCurrent`，再按 v10 严格校验。
+    // v8 及更早文件仍由 `assertOpenable` 用既有文案显式拒绝（不迁移）。
+    const current = openDocumentAtCurrentVersion(document)
+    assertOpenable(current)
+    const issues = validateDocumentForOpen(current, registries)
     const errors = issues.filter((issue) => issue.severity === 'error')
 
     if (mode === 'strict') {
       if (errors.length > 0) throw consistencyError(errors)
-      // 断言说明：`assertOpenable` 已确认根对象、版本 v7、单位与顶层集合形状。
+      // 断言说明：`assertOpenable` 已确认根对象、版本 v10、单位与顶层集合形状。
       return {
-        store: new StructModelStore(document, rules),
+        store: new StructModelStore(current, rules),
         issues,
         analysisBlocked: false,
       }
@@ -5069,7 +5114,7 @@ export class StructModelStore {
     const fileLevelErrors = errors.filter((issue) => FILE_LEVEL_ERROR_CODES.has(issue.code))
     if (fileLevelErrors.length > 0) throw fileLevelError(fileLevelErrors)
 
-    const store = new StructModelStore(document, rules)
+    const store = new StructModelStore(current, rules)
     // 构造函数总会尝试派生一次（新建路径需要），这里把那次派生的残留撤掉，
     // 保证"只能编辑"的仓库不带任何看似可用的分析态。
     if (errors.length > 0) store.#enterAnalysisBlocked(errors)
@@ -7048,6 +7093,22 @@ export class StructModelStore {
     )
   }
 
+  /** Link 属性写入口的统一校验：只拦本次新引入的 v10 error（editable 坏文档也可修）。 */
+  #assertNoNewLinkPropertyErrors(next: ProjectDocumentV8, action: string): void {
+    const introduced = introducedErrorsV8(this.#doc, next)
+    if (introduced.length === 0) return
+    throw new Error(
+      `${action}被拒绝：会产生 ${introduced.length} 个新的文档 error，已整条回滚，` +
+        '文档与撤销栈都没有变化：\n' +
+        introduced
+          .slice(0, 8)
+          .map((issue) => `- ${issue.code}: ${issue.message}`)
+          .join('\n') +
+        (introduced.length > 8 ? `\n…另有 ${introduced.length - 8} 项。` : '') +
+        '\n请修正 Link 属性定义后重试。',
+    )
+  }
+
   /**
    * 写一份新的 v7 文档 = 一条命令 = 一步撤销（joint 操作共用）。
    *
@@ -8047,6 +8108,38 @@ export class StructModelStore {
           `实际 ${rawJoints.length} 个；个数决定派生单元类型，不能静默按最近的形状解释。`,
       )
     }
+    // v10 Link 字段（ADR-0100）：只有 link 构件允许；1-joint 必须显式
+    // linkGround=true（j 端接地），2-joint 不允许 linkGround=true。
+    const rawLinkGround: unknown = definition['linkGround']
+    if (kind === 'link') {
+      if (rawLinkGround !== undefined && typeof rawLinkGround !== 'boolean') {
+        throw new Error(
+          `linkGround=${describeValue(rawLinkGround)} 必须是布尔值；` +
+            '1 个 joint 的 Link 表示 j 端接地。',
+        )
+      }
+      if (rawJoints.length === 1 && rawLinkGround !== true) {
+        throw new Error(
+          `link 构件只有 1 个 joint，但 linkGround 不是 true：1 个 joint 的 Link 表示 j 端接地，` +
+            '必须显式写 linkGround=true。若你要的是两结点连接，请补上第二个 joint。',
+        )
+      }
+      if (rawJoints.length === 2 && rawLinkGround === true) {
+        throw new Error(
+          'link 构件有 2 个 joint 却写了 linkGround=true：linkGround 只用于 1 个 joint 的落地 Link' +
+            '（此时 j 端自动接地）。请删除 linkGround，或删掉 j 端 joint 并保留 i 端。',
+        )
+      }
+    } else {
+      for (const field of ['linkPropertyId', 'linkAxes', 'linkGround'] as const) {
+        if (definition[field] !== undefined) {
+          throw new Error(
+            `构件（${kind}）带了 ${field}，但只有 link 构件有 Link 属性 / 局部轴 / 落地语义；` +
+              '静默忽略会让用户以为字段已生效。请删除该字段，或把构件改成 link。',
+          )
+        }
+      }
+    }
     const jointById =
       jointIndex ?? new Map(this.#doc.joints.map((joint) => [joint.id, joint] as const))
     const seen = new Set<number>()
@@ -8194,23 +8287,42 @@ export class StructModelStore {
       }
     }
     if (kind === 'link') {
+      const linkPropertyId: unknown = definition['linkPropertyId']
       const stiffness: unknown = definition['stiffness']
-      if (!isSixVector(stiffness)) {
-        throw new Error(
-          `link 构件必须给 6 个有限非负刚度 stiffness（N/m、N·m/rad），实际 ${describeValue(stiffness)}；` +
-            'v7 的 Link 是 members 的一种，没有刚度它既不是弹簧也不是构件。',
-        )
-      }
-      if (stiffness.some((value) => value < 0)) {
-        throw new Error(
-          `link 刚度 ${describeValue(stiffness)} 含负值：负刚度会让结构自激失稳，分量必须 ≥ 0。`,
-        )
-      }
-      if (stiffness.every((value) => value === 0)) {
-        throw new Error(
-          'link 的六个刚度全为 0 等于没连：0 表示该分量不连接，六个都 0 对刚度矩阵没有任何贡献。' +
-            '请至少给一个非零刚度，或不要新建这条连接。',
-        );
+      if (linkPropertyId !== undefined) {
+        // v10 规范方式：引用 linkProperties。此时旧 stiffness 是兼容简写，
+        // 以 linkPropertyId 为准被忽略（有 warning 由校验器 / 派生给出）。
+        if (typeof linkPropertyId !== 'string' || linkPropertyId.length === 0) {
+          throw new Error(
+            `linkPropertyId=${describeValue(linkPropertyId)} 必须是非空字符串（linkProperties[].id）。`,
+          )
+        }
+        if (this.getLinkProperty(linkPropertyId) === undefined) {
+          const available = (this.#doc.linkProperties ?? []).map((property) => property.id)
+          throw new Error(
+            `link 构件引用了不存在的 Link 属性 ${JSON.stringify(linkPropertyId)}；` +
+              `可用属性：${available.join(' / ') || '（空）'}。` +
+              '请先创建该属性，或改引用到已有属性。',
+          )
+        }
+      } else {
+        if (!isSixVector(stiffness)) {
+          throw new Error(
+            `link 构件必须给 6 个有限非负刚度 stiffness（N/m、N·m/rad）或引用 linkPropertyId，` +
+              `实际 ${describeValue(stiffness)}；v10 的 Link 既可以是属性引用，也可以是 stiffness 简写。`,
+          )
+        }
+        if (stiffness.some((value) => value < 0)) {
+          throw new Error(
+            `link 刚度 ${describeValue(stiffness)} 含负值：负刚度会让结构自激失稳，分量必须 ≥ 0。`,
+          )
+        }
+        if (stiffness.every((value) => value === 0)) {
+          throw new Error(
+            'link 的六个刚度全为 0 等于没连：0 表示该分量不连接，六个都 0 对刚度矩阵没有任何贡献。' +
+              '请至少给一个非零刚度，或不要新建这条连接。',
+          );
+        }
       }
     }
   }
@@ -9320,6 +9432,150 @@ export class StructModelStore {
         this.#doc = { ...this.#doc, solidSections: removeByStringId(this.#doc.solidSections, id) }
         return () => {
           this.#doc = { ...this.#doc, solidSections: [...this.#doc.solidSections, section] }
+        }
+      }),
+    )
+  }
+
+  /* ───────────── Link 属性库 CRUD（v10，ADR-0100） ───────────── */
+
+  /** 当前文档的全部 Link 属性定义（只读；缺省 = 空）。 */
+  linkProperties(): readonly LinkPropertyDef[] {
+    return this.#doc.linkProperties ?? []
+  }
+
+  /** 按 id 取 Link 属性；不存在返回 `undefined`。 */
+  getLinkProperty(id: string): LinkPropertyDef | undefined {
+    return (this.#doc.linkProperties ?? []).find((property) => property.id === id)
+  }
+
+  /**
+   * 新建 Link 属性，返回实际使用的 id。
+   *
+   * `definition.id` 非空字符串时使用它（并校验文档内唯一）；缺省 / 空串时自动
+   * 分配 `linkprop-N`。`name` 必须非空且唯一。定义本身（类型、方向属性、
+   * 曲线、耦合 / 频变矩阵）用 v10 文档校验器检查：只拦**本次新引入**的 error，
+   * 因此 editable 打开的坏文档也能继续补属性。
+   *
+   * 一条命令 = 一步撤销；不改变单元几何，但 Link 属性是求解输入，结果必须失效。
+   */
+  addLinkProperty(definition: LinkPropertyDef): string {
+    if (!isRecord(definition)) {
+      throw new Error(
+        `Link 属性定义必须是对象（实际 ${describeValue(definition)}）；` +
+          '请传入 { id, name, type, directions, … } 形式的定义。',
+      )
+    }
+    const before = this.#doc.linkProperties ?? []
+    const providedId: unknown = definition.id
+    let id: string
+    if (providedId === undefined || providedId === '') {
+      id = allocateLinkPropertyId(before)
+    } else if (typeof providedId === 'string') {
+      id = providedId
+    } else {
+      throw new Error(
+        `Link 属性 id=${describeValue(providedId)} 必须是字符串（非空字符串，或空串 / 缺省由仓库分配 linkprop-N）。`,
+      )
+    }
+    const nextDefinition: LinkPropertyDef = { ...definition, id }
+    const next = { ...this.#doc, linkProperties: [...before, nextDefinition] }
+    this.#assertNoNewLinkPropertyErrors(next, `新建 Link 属性 ${JSON.stringify(id)}`)
+    this.#runCommand(
+      defineCommand(`新建 Link 属性 ${id}`, () => {
+        this.#doc = { ...this.#doc, linkProperties: [...before, nextDefinition] }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, linkProperties: before }
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return id
+  }
+
+  /**
+   * 整体替换一条 Link 属性（保持 id）——可撤销；引用它的 Link 构件按新属性
+   * 求解，结果失效。id 不存在报错；name 唯一与定义合法性与新增同一套校验。
+   */
+  updateLinkProperty(id: string, definition: Omit<LinkPropertyDef, 'id'>): void {
+    const before = this.#doc.linkProperties ?? []
+    const previous = before.find((property) => property.id === id)
+    if (previous === undefined) {
+      throw new Error(`未知 Link 属性: ${JSON.stringify(id)}；可能已被删除。`)
+    }
+    if (!isRecord(definition)) {
+      throw new Error(
+        `Link 属性定义必须是对象（实际 ${describeValue(definition)}）；` +
+          '请传入 { name, type, directions, … } 形式的定义（id 由参数保持）。',
+      )
+    }
+    const nextDefinition: LinkPropertyDef = { ...definition, id }
+    const next = {
+      ...this.#doc,
+      linkProperties: before.map((property) =>
+        property.id === id ? nextDefinition : property,
+      ),
+    }
+    this.#assertNoNewLinkPropertyErrors(next, `修改 Link 属性 ${JSON.stringify(id)}`)
+    this.#runCommand(
+      defineCommand(`改 Link 属性 ${id}`, () => {
+        this.#doc = {
+          ...this.#doc,
+          linkProperties: (this.#doc.linkProperties ?? []).map((property) =>
+            property.id === id ? nextDefinition : property,
+          ),
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            linkProperties: (this.#doc.linkProperties ?? []).map((property) =>
+              property.id === id ? previous : property,
+            ),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /**
+   * 删除一条 Link 属性——可撤销。
+   *
+   * **仍被 Link 构件引用时拒绝删除**并列出这些构件：级联删掉引用会让 Link
+   * 失去属性（或悄悄变成"没有刚度"），算出来结果偏小却没有提示；请先改引用。
+   */
+  removeLinkProperty(id: string): void {
+    const before = this.#doc.linkProperties ?? []
+    const property = before.find((candidate) => candidate.id === id)
+    if (property === undefined) {
+      throw new Error(`未知 Link 属性: ${JSON.stringify(id)}；可能已被删除。`)
+    }
+    const references = this.#doc.members.filter(
+      (member) => member.kind === 'link' && member.linkPropertyId === id,
+    )
+    if (references.length > 0) {
+      throw new Error(
+        `Link 属性 ${property.name}（id ${JSON.stringify(id)}）仍被 ${references.length} 根 Link 构件引用：` +
+          references
+            .map((member) => `构件 ${member.id}${member.name === undefined ? '' : `（${member.name}）`}`)
+            .join('、') +
+          '。请先把这些构件改到别的属性（或改用 stiffness 简写 / 删除构件），再删除该属性。',
+      )
+    }
+    this.#runCommand(
+      defineCommand(`删 Link 属性 ${id}`, () => {
+        this.#doc = {
+          ...this.#doc,
+          linkProperties: (this.#doc.linkProperties ?? []).filter(
+            (candidate) => candidate.id !== id,
+          ),
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, linkProperties: before }
+          this.#invalidateResult()
         }
       }),
     )

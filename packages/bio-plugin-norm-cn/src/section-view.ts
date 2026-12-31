@@ -75,8 +75,9 @@ function partThickness(part: SectionPart): { readonly mm: number; readonly basis
       return { mm: part.thickness * 1000, basis: '方管壁厚 t' }
     case 'I':
       return {
-        mm: Math.max(part.flangeThickness, part.webThickness) * 1000,
-        basis: 'H 型钢较厚板件 max(tf, tw)',
+        mm:
+          Math.max(part.flangeThickness, part.bottomFlangeThickness, part.webThickness) * 1000,
+        basis: 'H 型钢较厚板件 max(tf, tb, tw)',
       }
     case 'tee':
     case 'channel':
@@ -117,6 +118,8 @@ function partView(part: SectionPart): { readonly shape: NormSectionShape; readon
           b: part.flangeWidth,
           tw: part.webThickness,
           tf: part.flangeThickness,
+          bb: part.bottomFlangeWidth,
+          tb: part.bottomFlangeThickness,
         },
       }
     case 'tee':
@@ -321,11 +324,12 @@ export function normThicknessOf(
     }
     case 'h': {
       const tf = value('tf')
+      const tb = value('tb')
       const tw = value('tw')
-      if (tf === undefined && tw === undefined) return undefined
+      if (tf === undefined && tb === undefined && tw === undefined) return undefined
       return {
-        mm: Math.max(tf ?? 0, tw ?? 0) * 1000,
-        basis: 'H 型钢较厚板件 max(tf, tw)',
+        mm: Math.max(tf ?? 0, tb ?? 0, tw ?? 0) * 1000,
+        basis: 'H 型钢较厚板件 max(tf, tb, tw)',
       }
     }
     case 'tee':

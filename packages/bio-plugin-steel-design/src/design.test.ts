@@ -174,6 +174,31 @@ test('不适用项逐根跳过并给原因：beta≠0 / 变截面 / 非钢材料
   )
 })
 
+test('v10 不等翼缘 I：几何按真实上下翼缘计算，但稳定 / 分类按单轴对称显式跳过', () => {
+  const base = testDocument()
+  const document = {
+    ...base,
+    frameSections: base.frameSections.map((section) => ({
+      ...section,
+      parts: section.parts.map((part) =>
+        part.shape === 'I'
+          ? { ...part, bottomFlangeWidth: 0.15, bottomFlangeThickness: 0.01 }
+          : part,
+      ),
+    })),
+  } as unknown as typeof base
+  assert.throws(
+    () => runSteelDesign(fakeAnalysis({ document }), STATE),
+    (error: unknown) => {
+      assert.ok(error instanceof SteelDesignError)
+      assert.match(error.message, /全部被跳过/)
+      assert.match(error.message, /单轴对称/)
+      assert.match(error.message, /不会用上翼缘冒充全截面/)
+      return true
+    },
+  )
+})
+
 test('S5 覆盖项：该构件整根跳过（8.4.2 有效截面法未实现），不静默按全截面算', () => {
   const state = {
     ...STATE,

@@ -126,6 +126,8 @@ function srcSection(id = 'sec-src'): FrameSection {
         flangeWidth: 0.3,
         webThickness: 0.01,
         flangeThickness: 0.016,
+        bottomFlangeWidth: 0.3,
+        bottomFlangeThickness: 0.016,
       },
       {
         id: 'part-3',
@@ -566,7 +568,7 @@ test('边界：组合截面 + 非线性 / 弧长 / pushover 显式拒绝', () =>
   const section = srcSection()
   for (const type of ['nonlinear-static', 'arc-length', 'pushover'] as const) {
     const doc: ProjectDocumentV8 = {
-      formatVersion: 9,
+      formatVersion: 10,
       guid: newGuid(),
       name: '组合截面非线性',
       units: 'SI',

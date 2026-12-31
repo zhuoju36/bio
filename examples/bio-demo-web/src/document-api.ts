@@ -294,7 +294,7 @@ export function documentOpenFromSourceResponse(
  * 它不会调用 `service.open`，
  * 因此不会替换当前文档、不发事件、不留撤销点。
  *
- * 版本门与打开一致：只接受 v8；旧版本由校验器给出
+ * 版本门与打开一致：接受当前 v10 与可迁移的 v9；v8 及更早由校验器给出
  * `format-version-unsupported`，仍然 200（校验本身就是一次成功回答）。
  */
 export interface DocumentValidationResult {
@@ -308,7 +308,7 @@ export function validateDocumentRequest(
 ): DocumentValidationResult {
   let document: ProjectDocumentV8
   try {
-    // 只接受 v8（版本门）；后续校验器/注册表的异常不能在这里被当成版本问题。
+    // 接受当前 v10 与可迁移的 v9（版本门）；后续校验器/注册表的异常不能在这里被当成版本问题。
     document = normalizeOpenDocument(raw)
   } catch {
     // 版本门就拒绝了：对**原始值**跑 v8 校验以给出具体问题（非对象 → document-malformed，

@@ -10,7 +10,10 @@ import {
   HEX8_J2_ELEMENT_TYPE,
   HEX8_TL_ELEMENT_TYPE,
   LINK_ELEMENT_TYPE,
+  LINK_DOFS,
+  LINK_PROPERTY_TYPES,
   LOAD_DIRECTIONS,
+  LOCAL_AXES_TOLERANCE,
   MAX_TIME_SERIES_POINTS,
   MEMBER_SEGMENTS_MAX,
   MEMBER_SEGMENTS_MIN,
@@ -140,6 +143,9 @@ import type {
   LoadPatternV7,
   LoadV7,
   LocalAxes,
+  LinkDirectionalProps,
+  LinkLocalAxes,
+  LinkPropertyDef,
   MassSourceDef,
   ResponseSpectrumDef,
   MemberEnd,
@@ -432,6 +438,367 @@ function isLinkStiffness(value: unknown): value is SixDof {
   )
 }
 
+/** v10 Link 属性类型集合；`linear` / `coupled-linear` 之外都是非线性本构。 */
+const LINK_PROPERTY_TYPE_SET: ReadonlySet<string> = new Set(LINK_PROPERTY_TYPES)
+const NONLINEAR_LINK_PROPERTY_TYPES: ReadonlySet<string> = new Set(
+  LINK_PROPERTY_TYPES.filter((type) => type !== 'linear' && type !== 'coupled-linear'),
+)
+
+/** Link 显式局部轴校验（与文档校验器同一判据，派生不依赖它先跑）。 */
+function assertLinkLocalAxes(raw: unknown, label: string): void {
+  if (raw === undefined) return
+  if (!isRecord(raw)) {
+    throw new Error(
+      `member-link-axes-invalid: ${label} 必须是 { x: [x,y,z], y: [x,y,z] } 对象` +
+        `（实际 ${describeValue(raw)}）；无法确定局部轴。`,
+    )
+  }
+  const x: unknown = raw['x']
+  const y: unknown = raw['y']
+  if (!isPoint3(x) || !isPoint3(y)) {
+    throw new Error(
+      `member-link-axes-invalid: ${label} 的 x / y 必须是 3 个有限数（方向向量）；` +
+        `实际 x=${describeValue(x)}、y=${describeValue(y)}。`,
+    )
+  }
+  const normX = Math.hypot(x[0], x[1], x[2])
+  const normY = Math.hypot(y[0], y[1], y[2])
+  if (!(normX > 0) || !(normY > 0)) {
+    throw new Error(
+      `member-link-axes-invalid: ${label} 的 x / y 必须是非零方向向量；` +
+        `实际 |x|=${formatNumber(normX)}、|y|=${formatNumber(normY)}。`,
+    )
+  }
+  const crossNorm = Math.hypot(
+    x[1] * y[2] - x[2] * y[1],
+    x[2] * y[0] - x[0] * y[2],
+    x[0] * y[1] - x[1] * y[0],
+  )
+  if (!(crossNorm > LOCAL_AXES_TOLERANCE * normX * normY)) {
+    throw new Error(
+      `member-link-axes-invalid: ${label} 的 x 与 y 平行（无法确定局部 z = x×y 的方向）；` +
+        '请给出两个不共线的方向向量。',
+    )
+  }
+}
+
+/** Link 显式局部轴 → 右手正交归一 3×3（行 = 局部 x/y/z）。 */
+function linkAxesFrame(axes: LinkLocalAxes): readonly (readonly [number, number, number])[] {
+  const x = axes.x
+  const y = axes.y
+  const normX = Math.hypot(x[0], x[1], x[2])
+  const ax: [number, number, number] = [x[0] / normX, x[1] / normX, x[2] / normX]
+  const projection = y[0] * ax[0] + y[1] * ax[1] + y[2] * ax[2]
+  const orthY: [number, number, number] = [
+    y[0] - projection * ax[0],
+    y[1] - projection * ax[1],
+    y[2] - projection * ax[2],
+  ]
+  const normY = Math.hypot(orthY[0], orthY[1], orthY[2])
+  const ay: [number, number, number] = [orthY[0] / normY, orthY[1] / normY, orthY[2] / normY]
+  const az: [number, number, number] = [
+    ax[1] * ay[2] - ax[2] * ay[1],
+    ax[2] * ay[0] - ax[0] * ay[2],
+    ax[0] * ay[1] - ax[1] * ay[0],
+  ]
+  return [ax, ay, az]
+}
+
+/** 6×6 行主序矩阵校验（长度 / 有限 / 对称；与文档校验器同口径）。 */
+function assertLinkMatrixValue(raw: unknown, label: string): void {
+  if (!Array.isArray(raw) || raw.length !== 36) {
+    throw new Error(
+      `link-property-matrix-invalid: ${label} 必须是 6×6 行主序的 36 个数（实际 ${describeValue(raw)}）。`,
+    )
+  }
+  if (!raw.every((value) => isFiniteNumber(value))) {
+    throw new Error(
+      `link-property-matrix-nonfinite: ${label} 含非有限数；NaN / Infinity 会污染整体刚度。`,
+    )
+  }
+  const matrix = raw as readonly number[]
+  for (let row = 0; row < 6; row += 1) {
+    for (let column = row + 1; column < 6; column += 1) {
+      const a = matrix[row * 6 + column] ?? 0
+      const b = matrix[column * 6 + row] ?? 0
+      if (Math.abs(a - b) > 1e-9 * Math.max(1, Math.abs(a), Math.abs(b))) {
+        throw new Error(
+          `link-property-matrix-asymmetric: ${label} 不对称（第 (${row + 1},${column + 1}) 项 ` +
+            `${a} ≠ ${b}）；6×6 耦合矩阵必须对称。`,
+        )
+      }
+    }
+  }
+}
+
+/** 非线性曲线：至少 2 点、每点有限、位移严格升序。 */
+function assertLinkCurveValue(raw: unknown, label: string): void {
+  if (!Array.isArray(raw) || raw.length < 2) {
+    throw new Error(
+      `link-property-curve-invalid: ${label} 必须至少 2 个 { displacement, force } 点` +
+        `（实际 ${describeValue(raw)}）；位移必须严格升序。`,
+    )
+  }
+  let previous: number | undefined
+  for (const [index, point] of raw.entries()) {
+    if (!isRecord(point)) {
+      throw new Error(
+        `link-property-curve-invalid: ${label}[${index}]=${describeValue(point)} 必须是 ` +
+          '{ displacement, force } 对象。',
+      )
+    }
+    const displacement: unknown = point['displacement']
+    const force: unknown = point['force']
+    if (!isFiniteNumber(displacement) || !isFiniteNumber(force)) {
+      throw new Error(
+        `link-property-curve-invalid: ${label}[${index}] 的 displacement / force 必须都是有限数` +
+          `（实际 displacement=${describeValue(displacement)}、force=${describeValue(force)}）。`,
+      )
+    }
+    if (previous !== undefined && !(displacement > previous)) {
+      throw new Error(
+        `link-property-curve-invalid: ${label}[${index}].displacement=${displacement} 没有严格` +
+          `大于前一点 ${previous}；位移必须严格升序。`,
+      )
+    }
+    previous = displacement
+  }
+}
+
+/**
+ * Link 属性定义校验（派生是公开入口，可能不经文档校验器直接调用）。
+ *
+ * 与 `validate-document.ts` 的 `checkLinkPropertyDefinitions` 同一口径：非法
+ * 属性在派生时显式失败并点名 Link / 属性 / 字段，绝不按缺省 0 或"取第一个"
+ * 静默继续。校验通过后 {@link linkPropertyComponents} 才能安全读数。
+ */
+function assertLinkPropertyDefinition(property: LinkPropertyDef, linkId: number): void {
+  const raw = property as unknown as Record<string, unknown>
+  const propertyId = typeof raw['id'] === 'string' ? raw['id'] : '<未知 id>'
+  const label = `Link ${linkId} 引用的 Link 属性 ${JSON.stringify(propertyId)}`
+  const type: unknown = raw['type']
+  if (typeof type !== 'string' || !LINK_PROPERTY_TYPE_SET.has(type)) {
+    throw new Error(
+      `link-property-type-invalid: ${label} 的 type=${describeValue(type)} 不是 ` +
+        `${LINK_PROPERTY_TYPES.join(' / ')} 之一；无法判断用哪种本构。`,
+    )
+  }
+  const readNonnegative = (object: Record<string, unknown>, key: string, where: string): void => {
+    const value: unknown = object[key]
+    if (value === undefined) return
+    if (!isFiniteNumber(value) || value < 0) {
+      throw new Error(
+        `link-property-value-invalid: ${where}.${key}=${describeValue(value)} 必须是非负有限数。`,
+      )
+    }
+  }
+  const readPositive = (object: Record<string, unknown>, key: string, where: string): void => {
+    const value: unknown = object[key]
+    if (value === undefined) return
+    if (!isFiniteNumber(value) || !(value > 0)) {
+      throw new Error(
+        `link-property-value-invalid: ${where}.${key}=${describeValue(value)} 必须是正的有限数。`,
+      )
+    }
+  }
+  readNonnegative(raw, 'mass', label)
+  readNonnegative(raw, 'weight', label)
+  readPositive(raw, 'defLength', label)
+  readPositive(raw, 'defArea', label)
+  const rotInertia: unknown = raw['rotInertia']
+  if (
+    rotInertia !== undefined &&
+    (!Array.isArray(rotInertia) ||
+      rotInertia.length !== 3 ||
+      !rotInertia.every((component) => isFiniteNumber(component)))
+  ) {
+    throw new Error(
+      `link-property-value-invalid: ${label} 的 rotInertia=${describeValue(rotInertia)} ` +
+        '必须是 3 个有限数 [rx, ry, rz]。',
+    )
+  }
+  const pDelta: unknown = raw['pDelta']
+  if (
+    pDelta !== undefined &&
+    (!Array.isArray(pDelta) ||
+      pDelta.length !== 4 ||
+      !pDelta.every((component) => isFiniteNumber(component)))
+  ) {
+    throw new Error(
+      `link-property-value-invalid: ${label} 的 pDelta=${describeValue(pDelta)} ` +
+        '必须是 4 个有限数 [PDM2I, PDM2J, PDM3I, PDM3J]。',
+    )
+  }
+  if (raw['coupledStiffness'] !== undefined) {
+    assertLinkMatrixValue(raw['coupledStiffness'], `${label} 的 coupledStiffness`)
+  }
+  if (raw['coupledDamping'] !== undefined) {
+    assertLinkMatrixValue(raw['coupledDamping'], `${label} 的 coupledDamping`)
+  }
+  if (type === 'coupled-linear' && raw['coupledStiffness'] === undefined) {
+    throw new Error(
+      `link-property-type-field-missing: ${label} 缺少 coupledStiffness：coupled-linear ` +
+        '需要 6×6 对称刚度矩阵（36 个数）。',
+    )
+  }
+  const directions: unknown = raw['directions']
+  if (!isRecord(directions)) {
+    throw new Error(
+      `link-property-direction-invalid: ${label} 的 directions=${describeValue(directions)} ` +
+        `必须是按 ${LINK_DOFS.join(' / ')} 索引的对象。`,
+    )
+  }
+  for (const key of Object.keys(directions)) {
+    if (!(LINK_DOFS as readonly string[]).includes(key)) {
+      throw new Error(
+        `link-property-direction-invalid: ${label} 的 directions 含未知自由度 ` +
+          `${JSON.stringify(key)}；只能是 ${LINK_DOFS.join(' / ')}。`,
+      )
+    }
+  }
+  let directionCount = 0
+  let anyConnected = false
+  for (const dof of LINK_DOFS) {
+    const direction: unknown = directions[dof]
+    if (direction === undefined) continue
+    directionCount += 1
+    const directionLabel = `${label} 的 directions.${dof}`
+    if (!isRecord(direction)) {
+      throw new Error(
+        `link-property-direction-invalid: ${directionLabel}=${describeValue(direction)} 必须是对象。`,
+      )
+    }
+    const effectiveStiffness: unknown = direction['effectiveStiffness']
+    if (!isFiniteNumber(effectiveStiffness) || effectiveStiffness < 0) {
+      throw new Error(
+        `link-property-direction-invalid: ${directionLabel}.effectiveStiffness=` +
+          `${describeValue(effectiveStiffness)} 必填且必须是非负有限数。`,
+      )
+    }
+    readNonnegative(direction, 'effectiveDamping', directionLabel)
+    readNonnegative(direction, 'stiffness', directionLabel)
+    readPositive(direction, 'dampingExponent', directionLabel)
+    readPositive(direction, 'yieldStrength', directionLabel)
+    readNonnegative(direction, 'postYieldStiffnessRatio', directionLabel)
+    readPositive(direction, 'yieldExponent', directionLabel)
+    readNonnegative(direction, 'stiffnessDegradation', directionLabel)
+    readNonnegative(direction, 'strengthDegradation', directionLabel)
+    readNonnegative(direction, 'damping', directionLabel)
+    readPositive(direction, 'radius', directionLabel)
+    readNonnegative(direction, 'frictionCoefficientSlow', directionLabel)
+    readNonnegative(direction, 'frictionCoefficientFast', directionLabel)
+    readNonnegative(direction, 'rateParameter', directionLabel)
+    readNonnegative(direction, 'upliftClearance', directionLabel)
+    readNonnegative(direction, 'tensionStiffness', directionLabel)
+    readPositive(direction, 'tensionYieldStrength', directionLabel)
+    for (const field of ['fixed', 'nonlinear', 'uplift'] as const) {
+      const flag: unknown = direction[field]
+      if (flag !== undefined && typeof flag !== 'boolean') {
+        throw new Error(
+          `link-property-value-invalid: ${directionLabel}.${field}=${describeValue(flag)} 必须是布尔值。`,
+        )
+      }
+    }
+    const opening: unknown = direction['opening']
+    if (opening !== undefined && !isFiniteNumber(opening)) {
+      throw new Error(
+        `link-property-value-invalid: ${directionLabel}.opening=${describeValue(opening)} 必须是有限数。`,
+      )
+    }
+    if (direction['hysteresis'] !== undefined) {
+      const hysteresis: unknown = direction['hysteresis']
+      if (
+        typeof hysteresis !== 'string' ||
+        !['kinematic', 'takeda', 'pivot'].includes(hysteresis)
+      ) {
+        throw new Error(
+          `link-property-value-invalid: ${directionLabel}.hysteresis=${describeValue(hysteresis)} ` +
+            '必须是 kinematic / takeda / pivot 之一。',
+        )
+      }
+    }
+    const curve: unknown = direction['curve']
+    if (curve !== undefined) assertLinkCurveValue(curve, `${directionLabel}.curve`)
+    const requireField = (field: string, reason: string): unknown => {
+      const value: unknown = direction[field]
+      if (value === undefined) {
+        throw new Error(`link-property-type-field-missing: ${directionLabel} 缺少 ${field}：${reason}。`)
+      }
+      return value
+    }
+    switch (type) {
+      case 'multi-linear-elastic':
+      case 'multi-linear-plastic':
+        requireField('curve', `${type} 需要至少 2 个点的位移-力曲线`)
+        break
+      case 'gap':
+      case 'hook':
+        requireField('stiffness', `${type} 需要非线性刚度 stiffness（初始/弹性刚度 k）`)
+        requireField('opening', `${type} 需要初始开口 opening（U: m；R: rad）`)
+        break
+      case 'damper':
+        requireField('damping', 'damper 需要黏滞系数 damping')
+        break
+      case 'plastic-wen':
+        requireField('yieldStrength', 'plastic-wen 需要屈服强度 yieldStrength（>0）')
+        break
+      case 'friction-isolator':
+      case 'tc-friction-isolator':
+        requireField('radius', `${type} 需要摩擦摆半径 radius（>0）`)
+        if (
+          direction['frictionCoefficientSlow'] === undefined &&
+          direction['frictionCoefficientFast'] === undefined
+        ) {
+          throw new Error(
+            `link-property-type-field-missing: ${directionLabel} 缺少 ` +
+              'frictionCoefficientSlow / frictionCoefficientFast：至少需要一个摩擦系数。',
+          )
+        }
+        break
+      default:
+        break
+    }
+    if (effectiveStiffness > 0 || direction['fixed'] === true) anyConnected = true
+    const nonlinearStiffness: unknown = direction['stiffness']
+    if (isFiniteNumber(nonlinearStiffness) && nonlinearStiffness > 0) anyConnected = true
+  }
+  if (directionCount === 0 && type !== 'coupled-linear') {
+    throw new Error(
+      `link-property-direction-invalid: ${label} 的 directions 为空：除 coupled-linear ` +
+        '（用耦合矩阵）外，Link 属性至少需要在一个自由度上给出方向属性。',
+    )
+  }
+  if (type === 'linear' && !anyConnected) {
+    throw new Error(
+      `link-property-stiffness-all-zero: ${label} 是 linear 类型但六个方向的有效刚度全为 0` +
+        '（也没有 fixed 方向）：等于建了一条什么都不连接的 Link。请至少给一个方向非零刚度。',
+    )
+  }
+}
+
+/** 从已校验的属性里取线性有效刚度 / 阻尼 / fixed（按 LINK_DOFS 顺序）。 */
+function linkPropertyComponents(property: LinkPropertyDef): {
+  readonly k: readonly [number, number, number, number, number, number]
+  readonly c: readonly [number, number, number, number, number, number]
+  readonly fixed: readonly [boolean, boolean, boolean, boolean, boolean, boolean]
+} {
+  const directions = property.directions as Record<string, LinkDirectionalProps | undefined>
+  const k: number[] = []
+  const c: number[] = []
+  const fixed: boolean[] = []
+  for (const dof of LINK_DOFS) {
+    const direction = directions[dof]
+    k.push(direction?.effectiveStiffness ?? 0)
+    c.push(direction?.effectiveDamping ?? 0)
+    fixed.push(direction?.fixed === true)
+  }
+  return {
+    k: k as [number, number, number, number, number, number],
+    c: c as [number, number, number, number, number, number],
+    fixed: fixed as [boolean, boolean, boolean, boolean, boolean, boolean],
+  }
+}
+
 /**
  * Link 的形状校验（派生是公开入口，可能不经文档校验器直接调用）。
  *
@@ -440,10 +807,15 @@ function isLinkStiffness(value: unknown): value is SixDof {
  * "派生接受、校验拒绝"分裂。派生不能依赖校验器先跑过——`deriveAnalysisModel`
  * 是导出函数，调用方可以只给它一个最小对象。
  *
- * 六向全 0 在这里也显式拒绝：那不是"一个很软的连接"，而是**什么也没连**，
- * 派生出来只会让相关自由度矩阵奇异（内核报 MATRIX_SINGULAR），错误离原因太远。
+ * v10：有 `linkPropertyId` 时按属性库解析（`stiffness` 被忽略，但由调用方
+ * 发 warning）；没有属性引用时仍接受 6 分量 `stiffness` 兼容简写。
+ * 六向全 0 在这里也显式拒绝：那不是"一个很软的连接"，而是**什么也没连**。
  */
-function assertDocumentLink(link: DocumentLink | DocumentMemberV8, isV8 = false): void {
+function assertDocumentLink(
+  link: DocumentLink | DocumentMemberV8,
+  isV8 = false,
+  linkPropertyById?: ReadonlyMap<string, LinkPropertyDef>,
+): void {
   const raw: unknown = link
   if (!isRecord(raw)) {
     throw new Error(
@@ -472,6 +844,43 @@ function assertDocumentLink(link: DocumentLink | DocumentMemberV8, isV8 = false)
             `实际 ${describeValue(point)}；NaN / Infinity 会让结点合并键失真。`,
         )
       }
+    }
+  }
+  if (isV8) {
+    const beta: unknown = raw['beta']
+    if (beta !== undefined && !isFiniteNumber(beta)) {
+      throw new Error(
+        `link-beta-invalid: Link ${id} 的 beta=${describeValue(beta)} 必须是有限数（弧度）；` +
+          'NaN / Infinity 会让局部轴旋转失去意义。',
+      )
+    }
+    assertLinkLocalAxes(raw['linkAxes'], `Link ${id} 的 linkAxes`)
+    const linkGround: unknown = raw['linkGround']
+    if (linkGround !== undefined && typeof linkGround !== 'boolean') {
+      throw new Error(
+        `link-ground-invalid: Link ${id} 的 linkGround=${describeValue(linkGround)} 必须是布尔值。`,
+      )
+    }
+    const propertyIdRaw: unknown = raw['linkPropertyId']
+    if (propertyIdRaw !== undefined) {
+      if (typeof propertyIdRaw !== 'string' || propertyIdRaw.length === 0) {
+        throw new Error(
+          `link-property-invalid: Link ${id} 的 linkPropertyId=${describeValue(propertyIdRaw)} ` +
+            '必须是非空字符串（linkProperties[].id）。',
+        )
+      }
+      const property = linkPropertyById?.get(propertyIdRaw)
+      if (linkPropertyById !== undefined && property === undefined) {
+        throw new Error(
+          `link-property-missing: Link ${id} 引用了不存在的 Link 属性 ` +
+            `${JSON.stringify(propertyIdRaw)}；可用属性：` +
+            `${[...linkPropertyById.keys()].join(' / ') || '（空）'}。` +
+            '请先在 linkProperties 里补上它，或改引用到已有属性。',
+        )
+      }
+      if (property !== undefined) assertLinkPropertyDefinition(property, id)
+      // 契约 §1：linkPropertyId 与旧 stiffness 并存时以属性为准，忽略 stiffness。
+      return
     }
   }
   const stiffness: unknown = raw['stiffness']
@@ -1834,6 +2243,12 @@ function interpolatePart(
         flangeWidth: lerp(partA.flangeWidth, other.flangeWidth),
         webThickness: lerp(partA.webThickness, other.webThickness),
         flangeThickness: lerp(partA.flangeThickness, other.flangeThickness),
+        // v10：下翼缘宽/厚同样参与插值（不能只插值上翼缘）。
+        bottomFlangeWidth: lerp(partA.bottomFlangeWidth, other.bottomFlangeWidth),
+        bottomFlangeThickness: lerp(
+          partA.bottomFlangeThickness,
+          other.bottomFlangeThickness,
+        ),
       }
       break
     }
@@ -12587,6 +13002,8 @@ interface InternalDerivationSource
   extends Omit<DerivationSource, 'links' | 'rigidLinks' | 'patterns' | 'supports'> {
   readonly supports?: readonly Support[]
   readonly links?: readonly (DocumentLink | DocumentMemberV8)[]
+  /** v10 Link 属性库（只有 v7 文档携带；v6 坐标形状没有该字段）。 */
+  readonly linkProperties?: readonly LinkPropertyDef[]
   readonly rigidLinks?: readonly (DocumentRigidLink | DocumentRigidLinkV7)[]
   readonly patterns?: readonly (LoadPattern | LoadPatternV7)[]
 }
@@ -12755,6 +13172,25 @@ function deriveInternal(
     model.links === undefined
       ? []
       : requireCollection<DocumentLink | DocumentMemberV8>(model.links, 'links')
+  // v10 Link 属性库：id → 定义。重复 id 是文档 error（校验器先拦）；派生是公开
+  // 入口，遇到重复时不能"取第一个"静默继续——引用到哪一个定义会随数组顺序漂移。
+  const linkProperties =
+    model.linkProperties === undefined
+      ? []
+      : requireCollection<LinkPropertyDef>(model.linkProperties, 'linkProperties')
+  const linkPropertyById = new Map<string, LinkPropertyDef>()
+  for (const property of linkProperties) {
+    if (typeof property !== 'object' || property === null) continue
+    const id: unknown = (property as { readonly id?: unknown }).id
+    if (typeof id !== 'string' || id.length === 0) continue
+    if (linkPropertyById.has(id)) {
+      throw new Error(
+        `link-property-id-duplicate: linkProperties 中 id=${JSON.stringify(id)} 重复；` +
+          'Link 构件按 id 引用属性，重复 id 会让求解静默选到其中一个定义。请改成文档内唯一。',
+      )
+    }
+    linkPropertyById.set(id, property)
+  }
   // 刚性连接（P5.2）：同样是可选字段，缺省 = 没有 MPC，旧文档逐位不变。
   const rigidLinks =
     model.rigidLinks === undefined
@@ -13234,6 +13670,22 @@ function deriveInternal(
     }
     nodes.push({ id: jointId, coords: [coords[0], coords[1], coords[2]] })
     return jointId
+  }
+
+  /**
+   * 1-joint 落地 Link 的**虚拟固定结点**（j 端接地）：分配一个不占用任何
+   * joint id / 内部细分编号的新结点，坐标取 i 端坐标（Link 的 j 端本就没有
+   * 几何意义；显式局部轴由 linkAxes / beta 给出）。它**不写入** `nodeIndex`
+   * ——质量源按坐标反查时应仍然命中真实 joint，而不是这个虚拟地结点。
+   *
+   * v6 没有 joint 身份，用 `nodes.length + 1`（与 nodeOf 的发号同一序列）；
+   * v7 用 `an:<n>` 内部命名空间的下一号，绝不占用文档 joint id。
+   */
+  const virtualGroundNodeOf = (coords: readonly [number, number, number]): number => {
+    const id = joints === undefined ? nodes.length + 1 : nextInternalNodeId
+    if (joints !== undefined) nextInternalNodeId += 1
+    nodes.push({ id, coords: [coords[0], coords[1], coords[2]] })
+    return id
   }
 
   /**
@@ -14015,36 +14467,196 @@ function deriveInternal(
   const linkOfElement = new Map<number, number>()
   /** v7：link 构件 id → 两端分析结点 id（供 `memberToAnalysisNodes` 使用）。 */
   const linkNodes = new Map<number, readonly [number, number]>()
+  /** 1-joint 落地 Link 产生的虚拟固定结点（j 端接地）；派生末尾并入 restraints。 */
+  const linkGroundNodes: number[] = []
   for (const link of links) {
     // 派生是公开入口（AGENTS §3），不能假设文档校验器已经跑过；畸形输入在这里
     // 显式失败并点名原因，而不是让后续 nodeKey / 刚度访问抛原生 TypeError。
     const linkJoints = joints?.linkJointIds.get(link.id)
-    assertDocumentLink(link, linkJoints !== undefined)
+    const isV8 = linkJoints !== undefined
+    const member = link as DocumentMemberV8
+    const memberJoints = isV8 ? member.joints : undefined
+    // 1-joint 落地 Link：该 joint 是 i 端、j 端接地；linkGround 必须为 true。
+    // 2-joint linkGround=true 在文档层是 error，派生同样显式拒绝。
+    const grounded =
+      isV8 &&
+      (member.linkGround === true ||
+        (memberJoints !== undefined && memberJoints.length === 1))
+    if (isV8 && memberJoints !== undefined) {
+      if (memberJoints.length === 1 && member.linkGround !== true) {
+        throw new Error(
+          `member-link-ground-required: Link ${link.id} 只有 1 个 joint，但 linkGround 不是 true；` +
+            '1 个 joint 的 Link 表示 j 端接地，必须显式写 linkGround=true。' +
+            '若你要的是两结点连接，请补上第二个 joint。',
+        )
+      }
+      if (memberJoints.length === 2 && member.linkGround === true) {
+        throw new Error(
+          `member-link-ground-not-applicable: Link ${link.id} 有 2 个 joint 却写了 linkGround=true；` +
+            'linkGround 只用于 1 个 joint 的落地 Link。请删除 linkGround，或删掉 j 端 joint。',
+        )
+      }
+    }
+    assertDocumentLink(link, isV8, linkPropertyById)
     if (linkIds.has(link.id)) {
       throw new Error(
         `link-duplicate: Link id ${link.id} 重复；结果标注与外部引用都按 Link id 定位，` +
           '重复编号会让它们静默指向其中一个。请改成文档内唯一编号（删除不回收编号，`nextId` 只增不减）。',
       )
     }
+    // Link 的 6 个自由度（3 平动 + 3 转动）在 2D / 3-DOF 模型里无法表达；
+    // 与其到内核才报 DIMENSION_MISMATCH，不如在派生层点名 Link 与 dofs。
+    if (dofs < 6) {
+      throw new Error(
+        `link-2d-unsupported: Link ${link.id} 不能在 dofs=${dofs} 的模型里求解：` +
+          'Link 的 6 个局部自由度（U1/U2/U3/R1/R2/R3）需要 dofs=6；' +
+          '2D 模型请改用 frame3d（平面框架）或删掉 Link。' +
+          '不把 6 分量刚度截断成 2D 后求解（那会静默丢掉被截掉的方向）。',
+      )
+    }
+    const rawMember = link as unknown as Record<string, unknown>
+    const propertyId = isV8 && member.linkPropertyId !== undefined ? member.linkPropertyId : undefined
+    const property = propertyId === undefined ? undefined : linkPropertyById.get(propertyId)
+    if (propertyId !== undefined && property === undefined) {
+      throw new Error(
+        `link-property-missing: Link ${link.id} 引用了不存在的 Link 属性 ` +
+          `${JSON.stringify(propertyId)}；可用属性：` +
+          `${[...linkPropertyById.keys()].join(' / ') || '（空）'}。` +
+          '请先在 linkProperties 里补上它，或改引用到已有属性。',
+      )
+    }
+    if (propertyId !== undefined && rawMember['stiffness'] !== undefined) {
+      warnings.push({
+        code: 'member-link-property-stiffness-ignored',
+        message:
+          `Link ${link.id} 同时给了 linkPropertyId=${JSON.stringify(propertyId)} 与 stiffness：` +
+          '以 linkPropertyId 为准，stiffness 被忽略（规范写盘只保留 linkPropertyId + linkProperties）。' +
+          '若你确实想用 stiffness 简写，请删除 linkPropertyId。',
+        member: link.id,
+      })
+    }
     linkIds.add(link.id)
     const n1 =
       linkJoints === undefined
         ? nodeOf((link as DocumentLink).positions[0])
         : jointNodeOf(linkJoints[0])
-    const n2 =
-      linkJoints === undefined
-        ? nodeOf((link as DocumentLink).positions[1])
-        : jointNodeOf(linkJoints[1])
+    let n2: number
+    if (grounded) {
+      const firstJoint = linkJoints === undefined ? undefined : linkJoints[0]
+      const coords = firstJoint === undefined ? undefined : joints?.coordsById.get(firstJoint)
+      if (coords === undefined) {
+        throw new Error(
+          `派生内部不一致：Link ${link.id} 的落地端点找不到 joint ${String(firstJoint)} 的坐标；` +
+            '请报告这个缺陷。',
+        )
+      }
+      // 虚拟固定结点：j 端接地（全 6 个自由度固定）。它是分析结点（有固定约束），
+      // 不是文档 joint，编号走内部命名空间，绝不与 joint id 冲突。
+      n2 = virtualGroundNodeOf(coords)
+      linkGroundNodes.push(n2)
+    } else {
+      n2 =
+        linkJoints === undefined
+          ? nodeOf((link as DocumentLink).positions[1])
+          : jointNodeOf(linkJoints[1])
+    }
     if (joints !== undefined) linkNodes.set(link.id, [n1, n2])
     elementId += 1
-    // props 键与内核 addLink 的参数逐位同名（k1..k6），顺序/单位见
-    // `LINK_STIFFNESS_KEYS`：k1..k3 平动 N/m、k4..k6 转动 N·m/rad，全局坐标。
-    const [k1, k2, k3, k4, k5, k6] = link.stiffness!
+    // 局部轴是否按显式 linkAxes 传入：只有零长 / 落地 Link 使用它；2 节点非零长
+    // 的局部轴由杆轴确定（文档契约 §2.3：此时忽略 linkAxes）。
+    let zeroLength = grounded
+    if (isV8 && !grounded && memberJoints !== undefined && memberJoints.length === 2) {
+      const first = joints?.coordsById.get(memberJoints[0]!)
+      const second = joints?.coordsById.get(memberJoints[1]!)
+      if (first !== undefined && second !== undefined) {
+        zeroLength =
+          Math.hypot(second[0] - first[0], second[1] - first[1], second[2] - first[2]) <=
+          rules.nodeTolerance
+      }
+    }
+    const beta = isV8 ? member.beta : undefined
+    const linkAxes = isV8 ? member.linkAxes : undefined
+    let props: Record<string, unknown>
+    if (property !== undefined) {
+      const components = linkPropertyComponents(property)
+      const [k1, k2, k3, k4, k5, k6] = components.k
+      const [c1, c2, c3, c4, c5, c6] = components.c
+      props = {
+        k1,
+        k2,
+        k3,
+        k4,
+        k5,
+        k6,
+        c1,
+        c2,
+        c3,
+        c4,
+        c5,
+        c6,
+        linkPropertyId: property.id,
+        linkPropertyType: property.type,
+        // 完整方向属性原样保留（nonlinear / stiffness / damping / curve / …）；
+        // 求解器按分析类型选择 effective* 还是非线性本构，派生不改写这里的值。
+        directions: property.directions,
+        // 原始属性定义（质量 / 转动惯量 / 自重 / P-Delta / 耦合矩阵 / 频变 …）
+        // 一并保留在 IR 里，供求解器与溯源读取，避免"只有派生知道"。
+        linkProperty: property,
+        ...(components.fixed.some((flag) => flag) ? { fixed: components.fixed } : {}),
+        ...(property.mass === undefined ? {} : { mass: property.mass }),
+        ...(property.rotInertia === undefined ? {} : { rotInertia: property.rotInertia }),
+        ...(property.weight === undefined ? {} : { weight: property.weight }),
+        ...(property.pDelta === undefined ? {} : { pDelta: property.pDelta }),
+        ...(property.coupledStiffness === undefined
+          ? {}
+          : { coupledStiffness: property.coupledStiffness }),
+        ...(property.coupledDamping === undefined
+          ? {}
+          : { coupledDamping: property.coupledDamping }),
+        ...(property.frequencyDependent === undefined
+          ? {}
+          : { frequencyDependent: property.frequencyDependent }),
+      }
+    } else {
+      // v6 / 旧手写 v7：6 分量 stiffness 兼容简写。
+      const stiffness = (link as { readonly stiffness?: SixDof }).stiffness
+      if (stiffness === undefined) {
+        throw new Error(
+          `link-stiffness-invalid: Link ${link.id} 既没有 linkPropertyId 也没有 stiffness；` +
+            '请给 6 个有限非负对角刚度（N/m、N·m/rad）或引用 linkProperties。',
+        )
+      }
+      const [k1, k2, k3, k4, k5, k6] = stiffness
+      const extended =
+        isV8 &&
+        (beta !== undefined || grounded || (linkAxes !== undefined && zeroLength))
+      props = extended
+        ? {
+            k1,
+            k2,
+            k3,
+            k4,
+            k5,
+            k6,
+            // 简写没有阻尼；显式写 0 保持扩展 IR 的字段齐整（求解器仍按 c=0）。
+            c1: 0,
+            c2: 0,
+            c3: 0,
+            c4: 0,
+            c5: 0,
+            c6: 0,
+          }
+        : // 旧模型逐位一致：只有 k1..k6，不加任何扩展键，求解器继续走 addLink。
+          { k1, k2, k3, k4, k5, k6 }
+    }
+    if (isV8 && beta !== undefined) props['beta'] = beta
+    if (isV8 && linkAxes !== undefined && zeroLength) props['axes'] = linkAxesFrame(linkAxes)
+    if (grounded) props['linkGround'] = true
     elements.push({
       id: elementId,
       type: LINK_ELEMENT_TYPE.id,
       nodes: [n1, n2],
-      props: { k1, k2, k3, k4, k5, k6 },
+      props,
     })
     linkOfElement.set(elementId, link.id)
     // 内核允许 n1 == n2（add_element 不检查），但四个刚度项在同一自由度上
@@ -14058,10 +14670,9 @@ function deriveInternal(
           (joints === undefined
             ? `Link ${link.id} 的两个端点坐标落进同一个分析结点 ${n1}（结点容差 ${rules.nodeTolerance} m）：`
             : `Link ${link.id} 两端的 joint 落进同一个分析结点 ${n1}：`) +
-          '内核接受这种自连接，但它的四个刚度项在同一自由度上互相抵消，**刚度贡献为零**。' +
-          '零长度半刚性连接需要两个身份不同、坐标可重合的结点，当前文档层表达不了；' +
-          '请让两个坐标错开一个明显大于容差的距离（例如 1 mm——内核完全不使用坐标，' +
-          '结果与严格零长度一致），或改用构件端点间有实际距离的连接。',
+          '内核接受这种自连接，但它的刚度项在同一自由度上互相抵消，**刚度贡献为零**。' +
+          '零长度连接请用**两个身份不同、坐标可重合的 joint**（j 端接地则用 1 个 joint + linkGround）；' +
+          '不要用同一个 joint 同时当两端。',
       })
     }
   }
@@ -14234,6 +14845,16 @@ function deriveInternal(
           ),
           nodeAxes: [] as readonly NodeLocalAxes[],
         }
+  // 1-joint 落地 Link 的虚拟地结点：全 6 自由度固定（不是 MPC、不是大刚度）。
+  // 放在支座派生之后合并，避免影响真实 joint 的支座 / 局部轴处理。
+  const linkGroundRestraints: readonly Restraint[] = linkGroundNodes.map((node) => ({
+    node,
+    fixed: 0b111111,
+  }))
+  const allRestraints: readonly Restraint[] =
+    linkGroundRestraints.length === 0
+      ? restraints
+      : [...restraints, ...linkGroundRestraints]
   // 刚性连接（P5.2 / ADR-0040）：两端坐标落到**已派生结点**上，逐自由度生成 MPC。
   // 必须在剔除孤立结点之后派生——结点号已重排定稿，MPC 引用才不会指向旧编号。
   const mpcs = deriveRigidLinks(
@@ -14293,7 +14914,7 @@ function deriveInternal(
       if (element.type !== LINK_ELEMENT_TYPE.id) nodeHasNonLinkElement.add(node)
     }
   }
-  const supportedNodes = new Set(restraints.map((restraint) => restraint.node))
+  const supportedNodes = new Set(allRestraints.map((restraint) => restraint.node))
   for (const element of elements) {
     if (element.type !== LINK_ELEMENT_TYPE.id) continue
     const linkId = linkOfElement.get(element.id)
@@ -14367,6 +14988,63 @@ function deriveInternal(
   let cases = derivedCases.cases
   let combinations = deriveCombinations(combinationsInput, cases)
 
+  // ── 含非线性 Link 但工况是线性分析：使用 effectiveStiffness/effectiveDamping ──
+  // 契约 §4：linear-static / modal / response-spectrum / 线性 time-history（以及
+  // P-Δ 的线性装配）按 SAP 规则使用 Link 的 effective* 属性，而不是非线性本构。
+  // 这是一条**模型级汇总 warning**（每个模型一条，不在每条工况上重复刷屏）：
+  // 它点名受影响的 Link 单元与工况，让用户知道线性结果没有进入非线性本构。
+  const nonlinearLinkElementIds = elements
+    .filter((element) => element.type === LINK_ELEMENT_TYPE.id)
+    .filter((element) => {
+      const props = element.props ?? {}
+      const propertyType = props['linkPropertyType']
+      if (
+        typeof propertyType !== 'string' ||
+        !NONLINEAR_LINK_PROPERTY_TYPES.has(propertyType)
+      ) {
+        return false
+      }
+      const directions = props['directions']
+      if (!isRecord(directions)) return false
+      return Object.values(directions).some(
+        (direction) => isRecord(direction) && direction['nonlinear'] === true,
+      )
+    })
+    .map((element) => element.id)
+  if (nonlinearLinkElementIds.length > 0) {
+    const linearCaseNames: string[] = []
+    for (const loadCase of derivedCases.cases) {
+      const analysis = caseAnalysisType(loadCase)
+      if (
+        analysis === 'linear' ||
+        analysis === 'modal' ||
+        analysis === 'response-spectrum' ||
+        analysis === 'p-delta'
+      ) {
+        linearCaseNames.push(loadCase.name)
+      } else if (
+        analysis === 'time-history' &&
+        !(loadCase.type === 'time-history' && loadCase.spec.linearity === 'nonlinear')
+      ) {
+        linearCaseNames.push(loadCase.name)
+      }
+    }
+    if (linearCaseNames.length > 0) {
+      warnings.push({
+        code: 'link-effective-stiffness-used',
+        message:
+          `模型含 ${nonlinearLinkElementIds.length} 个带非线性本构的 Link 单元` +
+          `（单元 ${nonlinearLinkElementIds.slice(0, 5).join('、')}` +
+          `${nonlinearLinkElementIds.length > 5 ? ' 等' : ''}），但工况 ` +
+          `${linearCaseNames.slice(0, 5).map((name) => JSON.stringify(name)).join('、')}` +
+          `${linearCaseNames.length > 5 ? ' 等' : ''} 是线性分析：` +
+          '按契约 §4，这些工况使用 Link 属性的 effectiveStiffness / effectiveDamping（SAP 规则），' +
+          '**不会**进入非线性本构；需要非线性行为请用 nonlinear-static 或 linearity=\'nonlinear\' 的时程工况。' +
+          '结果里若需要溯源自查，请以本 warning 为准。',
+      })
+    }
+  }
+
   // 屈曲参考工况现在由**屈曲工况自己的 spec.referenceCase** 表达（ADR-0024 §1），
   // 不再需要"把其它工况从 IR 里摘掉"：参考工况是输入的一条显式引用，
   // `solveCase` 直接按名字找它，找不到就显式失败（不会静默取第一条）。
@@ -14415,7 +15093,7 @@ function deriveInternal(
     dofs,
     nodes,
     elements,
-    restraints,
+    restraints: allRestraints,
     // 空数组不写：没有局部轴的模型 IR / inputHash 逐位不变。
     ...(nodeAxes.length === 0 ? {} : { nodeAxes }),
     // 空数组不写：没有刚性连接的模型 IR / inputHash 逐位不变。
@@ -14559,17 +15237,25 @@ function buildDerivationJoints(documentV8: ProjectDocumentV8): {
 
     if (member.kind === 'link') {
       const first = memberJoints[0] === undefined ? undefined : coordsById.get(memberJoints[0])
-      const last = memberJoints[1] === undefined ? undefined : coordsById.get(memberJoints[1])
+      // v10：1-joint 落地 Link（该 joint 是 i 端、j 端接地）；2-joint Link 需要
+      // 两个不同 joint id（同坐标合法零长，绝不按坐标合并）。linkGround 的
+      // 一致性（1 joint 必须 true、2 joint 不能 true）由校验器与派生各自拒绝，
+      // 这里只把 [i, j] 交给下游（落地 Link 的 j 端引用 i 自身，下游按
+      // linkGround / joints 长度识别并分配虚拟固定结点）。
+      const expectedLast =
+        memberJoints.length === 1 ? memberJoints[0] : memberJoints[1]
+      const last = expectedLast === undefined ? undefined : coordsById.get(expectedLast)
       if (first === undefined || last === undefined) {
         issues.push({
           code: 'view-link-joints-invalid',
           severity: 'error',
-          message: `构件 ${member.id}（link）的 joints 不足 2 个 / 引用了不存在的 joint。`,
+          message: `构件 ${member.id}（link）的 joints 个数无效（应为 1 或 2）或引用了不存在的 joint。`,
           subject: member.id,
         })
         continue
       }
-      linkJointIds.set(member.id, [memberJoints[0]!, memberJoints[1]!])
+      const secondJoint = memberJoints.length === 1 ? memberJoints[0]! : memberJoints[1]!
+      linkJointIds.set(member.id, [memberJoints[0]!, secondJoint])
       links.push(member)
       continue
     }
@@ -14847,6 +15533,9 @@ export function deriveAnalysisModelV8(
     groups: documentV8.groups as unknown as readonly Group[],
     supports: [],
     ...(links.length === 0 ? {} : { links }),
+    ...(documentV8.linkProperties === undefined || documentV8.linkProperties.length === 0
+      ? {}
+      : { linkProperties: documentV8.linkProperties }),
     ...(documentV8.rigidLinks === undefined || documentV8.rigidLinks.length === 0
       ? {}
       : { rigidLinks: documentV8.rigidLinks }),

@@ -2140,3 +2140,92 @@ test('struct.add_cable_member：3 节点 / 框架截面 / prestrain 越界 / bet
   assert.equal(ok.ok, true, JSON.stringify(ok))
   assert.equal(undoSteps(harness), beforeUndo + 1)
 })
+
+test('Link v10 工具：add_link 走 linkPropertyId + beta / linkAxes；get_member 返回 Link 字段；update_link clear', async () => {
+  const harness = createHarness()
+  let propertyId = ''
+  harness.workbench.edit((store) => {
+    propertyId = store.addLinkProperty({
+      id: '',
+      name: '隔震垫',
+      type: 'linear',
+      directions: { U2: { effectiveStiffness: 1e6 } },
+    })
+  })
+  const beforeUndo = undoSteps(harness)
+
+  const first = await call(harness, 'struct.add_joint', { point: [9, 0, 0] })
+  assert.equal(first.ok, true, first.ok ? '' : first.error)
+  if (!first.ok) return
+  const second = await call(harness, 'struct.add_joint', { point: [9, 1, 0] })
+  assert.equal(second.ok, true, second.ok ? '' : second.error)
+  if (!second.ok) return
+  const joints = [first.value.id as number, second.value.id as number]
+
+  const created = await call(harness, 'struct.add_link', {
+    link: {
+      kind: 'link',
+      joints,
+      linkPropertyId: propertyId,
+      beta: 0.2,
+      linkAxes: { x: [1, 0, 0], y: [0, 1, 0] },
+      name: '属性 Link',
+    },
+  })
+  assert.equal(created.ok, true, created.ok ? '' : created.error)
+  if (!created.ok) return
+  const linkId = created.value.id as number
+  assert.equal(undoSteps(harness), beforeUndo + 3, '两个节点 + 一条 Link 各一步')
+
+  const member = await call(harness, 'struct.get_member', { id: linkId })
+  assert.equal(member.ok, true, member.ok ? '' : member.error)
+  if (!member.ok) return
+  const info = member.value.member as Record<string, unknown>
+  assert.equal(info['linkPropertyId'], propertyId)
+  assert.equal(info['linkPropertyType'], 'linear')
+  assert.equal(info['beta'], 0.2)
+  assert.deepEqual(info['linkAxes'], { x: [1, 0, 0], y: [0, 1, 0] })
+
+  const updated = await call(harness, 'struct.update_link', {
+    id: linkId,
+    patch: { beta: 0.5 },
+    clear: ['linkAxes'],
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
+  if (!updated.ok) return
+  const afterUpdate = await call(harness, 'struct.get_member', { id: linkId })
+  assert.equal(afterUpdate.ok, true)
+  if (!afterUpdate.ok) return
+  const updatedInfo = afterUpdate.value.member as Record<string, unknown>
+  assert.equal(updatedInfo['beta'], 0.5)
+  assert.equal(updatedInfo['linkAxes'], undefined, 'clear:["linkAxes"] 应删掉 linkAxes')
+
+  // 清掉唯一的 linkPropertyId（没有 stiffness）→ 请求层拒绝、不记历史。
+  const undoBeforeReject = undoSteps(harness)
+  const rejected = await call(harness, 'struct.update_link', {
+    id: linkId,
+    patch: {},
+    clear: ['linkPropertyId'],
+  })
+  assert.equal(rejected.ok, false)
+  if (!rejected.ok) assert.match(rejected.error, /link-stiffness-required/)
+  assert.equal(undoSteps(harness), undoBeforeReject)
+
+  // 1-joint 落地 Link 通过同一工具可建。
+  const grounded = await call(harness, 'struct.add_link', {
+    link: {
+      kind: 'link',
+      joints: [joints[0]],
+      stiffness: [0, 0, 1e6, 0, 0, 0],
+      linkGround: true,
+    },
+  })
+  assert.equal(grounded.ok, true, grounded.ok ? '' : grounded.error)
+  if (!grounded.ok) return
+  const groundedMember = await call(harness, 'struct.get_member', {
+    id: grounded.value.id as number,
+  })
+  assert.equal(groundedMember.ok, true)
+  if (!groundedMember.ok) return
+  assert.equal((groundedMember.value.member as Record<string, unknown>)['linkGround'], true)
+})

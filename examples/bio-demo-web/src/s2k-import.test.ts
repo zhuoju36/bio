@@ -29,6 +29,7 @@ import { test } from 'node:test'
 import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
+  FORMAT_VERSION,
   FORMAT_VERSION_COORDINATE,
   validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
@@ -1176,7 +1177,7 @@ test('空模型（没有连通表）→ S2kPlanError s2k-nothing-to-import', () 
 
 test('v8：候选文档直接是 joints 一等实体，validateProjectDocumentV8 通过', () => {
   const { document } = plan(minimal())
-  assert.equal(document.formatVersion, 9)
+  assert.equal(document.formatVersion, FORMAT_VERSION)
   assert.equal(document.joints.length, 2)
   assert.ok(document.nextJointId > Math.max(...document.joints.map((joint) => joint.id)))
   const validation = validateProjectDocumentV8(document)
@@ -1338,7 +1339,7 @@ test('请求：apply 整份替换（新 guid、旧构件消失、session 声明�
   // 旧文档的 300×600 截面不在新文档里（证明是替换，不是合并）。
   assert.equal(after.frameSections.some((section) => section.name === '300×600'), false)
   // 导入后的文档必须是 v8，且 joints / 构件引用自洽。
-  assert.equal(after.formatVersion, 9)
+  assert.equal(after.formatVersion, FORMAT_VERSION)
   assert.equal(after.joints.length, 2)
   for (const member of after.members) {
     for (const jointId of member.joints) {
@@ -1834,4 +1835,549 @@ test('S2K u2fMode 非布尔值返回 400 且不替换当前文档', async () => 
   assert.equal(res.status, 400)
   assert.equal(failureOf(res).code, 's2k-u2f-mode-invalid')
   assert.equal(harness.current(), before, '拒绝时当前文档对象引用不变')
+})
+
+/* ───────────────────────── Link（v10） / 不等翼缘 I ───────────────────────── */
+
+/** 从 `samples/shantou.s2k` 的 `CONNECTIVITY - LINK` 摘录的 60 条（Link / JointI / JointJ）。 */
+const SAMPLE_LINK_CONNECTIVITY: readonly string[] = [
+  'Link=1   JointI=7085   JointJ=4821',
+  'Link=2   JointI=4821   JointJ=7063',
+  'Link=3   JointI=4252   JointJ=4662',
+  'Link=4   JointI=4600   JointJ=4821',
+  'Link=5   JointI=3021   JointJ=5398',
+  'Link=6   JointI=4821   JointJ=7062',
+  'Link=7   JointI=7086   JointJ=4821',
+  'Link=8   JointI=4821   JointJ=7061',
+  'Link=9   JointI=7069   JointJ=4662',
+  'Link=10   JointI=4662   JointJ=7050',
+  'Link=11   JointI=7079   JointJ=4662',
+  'Link=12   JointI=4662   JointJ=7075',
+  'Link=13   JointI=4662   JointJ=7054',
+  'Link=14   JointI=1881   JointJ=5369',
+  'Link=15   JointI=4662   JointJ=7067',
+  'Link=16   JointI=7068   JointJ=4662',
+  'Link=17   JointI=4640   JointJ=7066',
+  'Link=18   JointI=7077   JointJ=4640',
+  'Link=19   JointI=7073   JointJ=4640',
+  'Link=20   JointI=4640   JointJ=7053',
+  'Link=21   JointI=7078   JointJ=4640',
+  'Link=22   JointI=4640   JointJ=7065',
+  'Link=23   JointI=7072   JointJ=4640',
+  'Link=24   JointI=4640   JointJ=7074',
+  'Link=25   JointI=7056   JointJ=4714',
+  'Link=26   JointI=4714   JointJ=7081',
+  'Link=27   JointI=7055   JointJ=4714',
+  'Link=28   JointI=4714   JointJ=7080',
+  'Link=29   JointI=7057   JointJ=4714',
+  'Link=30   JointI=4714   JointJ=7083',
+  'Link=31   JointI=7058   JointJ=4714',
+  'Link=32   JointI=4714   JointJ=7082',
+  'Link=33   JointI=6259   JointJ=5402',
+  'Link=34   JointI=5402   JointJ=6234',
+  'Link=35   JointI=6258   JointJ=5402',
+  'Link=36   JointI=5402   JointJ=6232',
+  'Link=37   JointI=6257   JointJ=5402',
+  'Link=38   JointI=5402   JointJ=6231',
+  'Link=39   JointI=6233   JointJ=5402',
+  'Link=40   JointI=5402   JointJ=6256',
+  'Link=42   JointI=5398   JointJ=6239',
+  'Link=43   JointI=6237   JointJ=5398',
+  'Link=44   JointI=5398   JointJ=6262',
+  'Link=45   JointI=6238   JointJ=5398',
+  'Link=47   JointI=6261   JointJ=5398',
+  'Link=50   JointI=5369   JointJ=6230',
+  'Link=51   JointI=6251   JointJ=5369',
+  'Link=52   JointI=5369   JointJ=6255',
+  'Link=53   JointI=6245   JointJ=5369',
+  'Link=54   JointI=5369   JointJ=6226',
+  'Link=55   JointI=6244   JointJ=5369',
+  'Link=56   JointI=5369   JointJ=6243',
+  'Link=57   JointI=6229   JointJ=5183',
+  'Link=58   JointI=5183   JointJ=6249',
+  'Link=59   JointI=6253   JointJ=5183',
+  'Link=60   JointI=5183   JointJ=6242',
+  'Link=61   JointI=6248   JointJ=5183',
+  'Link=62   JointI=5183   JointJ=6241',
+  'Link=63   JointI=6254   JointJ=5183',
+  'Link=64   JointI=5183   JointJ=6250',
+]
+
+const LINK_RIGID_GENERAL =
+  'Link=rigid   LinkType=Linear   Mass=0   Weight=0   RotInert1=0   RotInert2=0   RotInert3=0   DefLength=1   DefArea=1   PDM2I=0   PDM2J=0   PDM3I=0   PDM3J=0   StiffDFact=1'
+const LINK_RIGID_LINEAR = [
+  'Link=rigid   DOF=U1   Fixed=Yes',
+  'Link=rigid   DOF=U2   Fixed=Yes',
+  'Link=rigid   DOF=U3   Fixed=Yes',
+  'Link=rigid   DOF=R1   Fixed=Yes',
+  'Link=rigid   DOF=R2   Fixed=Yes',
+  'Link=rigid   DOF=R3   Fixed=Yes',
+]
+const SAMPLE_LINK_GENERAL = [
+  'Link=LIN1   LinkType=Linear   Mass=0   Weight=0   RotInert1=0   RotInert2=0   RotInert3=0   DefLength=1   DefArea=1   PDM2I=0   PDM2J=0   PDM3I=0   PDM3J=0   StiffDFact=1',
+  LINK_RIGID_GENERAL,
+  'Link=TMD   LinkType=Linear   Mass=0   Weight=0   RotInert1=0   RotInert2=0   RotInert3=0   DefLength=1000   DefArea=1000000   PDM2I=0   PDM2J=0   PDM3I=0   PDM3J=0   StiffDFact=1',
+  'Link=VDWX   LinkType="Damper - Exponential"   Mass=0   Weight=0   RotInert1=0   RotInert2=0   RotInert3=0   DefLength=1   DefArea=1   PDM2I=0   PDM2J=0   PDM3I=0   PDM3J=0   StiffLOpt="Effective from Zero"   StiffDOpt=Initial   StiffDFact=1',
+  'Link=VDWY   LinkType="Damper - Exponential"   Mass=0   Weight=0   RotInert1=0   RotInert2=0   RotInert3=0   DefLength=1   DefArea=1   PDM2I=0   PDM2J=0   PDM3I=0   PDM3J=0   StiffLOpt="Effective from Zero"   StiffDOpt=Initial   StiffDFact=1',
+]
+const SAMPLE_LINK_LINEAR = [
+  'Link=LIN1   DOF=U1   Fixed=Yes',
+  'Link=LIN1   DOF=U2   Fixed=Yes',
+  'Link=LIN1   DOF=U3   Fixed=Yes',
+  ...LINK_RIGID_LINEAR,
+  'Link=TMD   DOF=U1   Fixed=No   TransKE=162.51   TransCE=1.829',
+  'Link=TMD   DOF=U2   Fixed=Yes',
+  'Link=TMD   DOF=U3   Fixed=Yes',
+  'Link=TMD   DOF=R1   Fixed=Yes',
+  'Link=TMD   DOF=R2   Fixed=Yes',
+  'Link=TMD   DOF=R3   Fixed=Yes',
+]
+const SAMPLE_LINK_DAMPER = [
+  'Link=VDWX   DOF=U2   Fixed=No   NonLinear=Yes   TransKE=0   TransCE=0   DJ=3000   TransK=300000   TransC=134005.09375   CExp=0.449999988079071',
+  'Link=VDWY   DOF=U3   Fixed=No   NonLinear=Yes   TransKE=0   TransCE=0   DJ=3000   TransK=300000   TransC=134005.09375   CExp=0.449999988079071',
+]
+
+function linkLabelsOf(rows: readonly string[]): readonly string[] {
+  return [...new Set(rows.flatMap((row) => [...row.matchAll(/Joint[IJ]=([0-9]+)/gu)].map((match) => match[1] ?? '')))]
+}
+
+function linkConnectivityJointRows(rows: readonly string[]): readonly string[] {
+  return linkLabelsOf(rows).map(
+    (label, index) =>
+      `Joint=${label}   CoordSys=GLOBAL   CoordType=Cartesian   XorR=${(index + 1) * 1000}   Y=${(index + 1) * 500}   Z=1000   GlobalX=${(index + 1) * 1000}   GlobalY=${(index + 1) * 500}   GlobalZ=1000`,
+  )
+}
+
+function linkLabelOf(row: string): string {
+  return /Link=([^ ]+)/u.exec(row)?.[1] ?? ''
+}
+
+test('Link：shantou 片段的 60 条 rigid Link / v10 linkProperties / 关节引用与 Fixed 方向', () => {
+  const jointRows = linkConnectivityJointRows(SAMPLE_LINK_CONNECTIVITY)
+  const assignmentRows = SAMPLE_LINK_CONNECTIVITY.map((row) => {
+    const link = linkLabelOf(row)
+    return `Link=${link}   LinkType=Linear   LinkJoints=TwoJoint   LinkProp=rigid   LinkFDProp=None   PropMod=1`
+  })
+  const text = minimal([
+    ['JOINT COORDINATES', jointRows],
+    ['LINK PROPERTY DEFINITIONS 01 - GENERAL', SAMPLE_LINK_GENERAL],
+    ['LINK PROPERTY DEFINITIONS 02 - LINEAR', SAMPLE_LINK_LINEAR],
+    ['LINK PROPERTY DEFINITIONS 04 - DAMPER', SAMPLE_LINK_DAMPER],
+    ['CONNECTIVITY - LINK', SAMPLE_LINK_CONNECTIVITY],
+    ['LINK PROPERTY ASSIGNMENTS', assignmentRows],
+  ])
+  const { document, report } = plan(text)
+  const links = document.members.filter((member) => member.kind === 'link')
+  assert.equal(links.length, 60, '60 条 Link 全部导入')
+  assert.equal(document.linkProperties?.length, 5, 'LIN1 / rigid / TMD / VDWX / VDWY 五条属性')
+  const rigid = document.linkProperties?.find((property) => property.name === 'rigid')
+  assert.equal(rigid?.type, 'linear')
+  assert.equal(rigid?.id, 'linkprop-rigid')
+  for (const dof of ['U1', 'U2', 'U3', 'R1', 'R2', 'R3'] as const) {
+    assert.equal(rigid?.directions[dof]?.fixed, true, `${dof} 应为 Fixed=Yes`)
+    assert.equal(rigid?.directions[dof]?.effectiveStiffness, 0, `${dof} 的 fixed 方向仍写 effectiveStiffness=0`)
+  }
+  assert.ok(links.every((link) => link.linkPropertyId === 'linkprop-rigid'), '60 条 Link 都引用 rigid')
+  const link1 = links.find((link) => link.name === 'Link 1')
+  assert.ok(link1 !== undefined)
+  assert.equal(link1.kind, 'link')
+  assert.deepEqual(link1.joints, [7085, 4821], 'Link 编号 → 构件 id 映射不影响 joint 引用')
+
+  // Damper - Exponential 属性即使没有被任何 Link 引用，也要解析并映射为 v10 damper。
+  const damper = document.linkProperties?.find((property) => property.name === 'VDWX')
+  assert.equal(damper?.type, 'damper')
+  assert.equal(damper?.directions.U2?.nonlinear, true)
+  approx(damper?.directions.U2?.stiffness, 300_000_000, 'VDWX stiffness')
+  approx(damper?.directions.U2?.damping, 134_005.09375 * 1000, 'VDWX damping')
+  approx(damper?.directions.U2?.dampingExponent, 0.449999988079071, 'VDWX CExp')
+  assert.equal(damper?.directions.U2?.fixed, undefined)
+  assert.equal(document.linkProperties?.find((property) => property.name === 'VDWY')?.type, 'damper')
+
+  const validation = validateProjectDocumentV8(document)
+  assert.equal(validation.ok, true, validation.issues.map((issue) => issue.code).join(','))
+  assert.ok(report.notes.some((note) => note.includes('Link')))
+})
+
+test('Link：1-joint 同时识别 SingleJoint / OneJoint；未知 LinkJoints 不当 TwoJoint', () => {
+  const linkText = minimal([
+    [
+      'JOINT COORDINATES',
+      ['Joint=5   CoordSys=GLOBAL   CoordType=Cartesian   XorR=100000   Y=0   Z=0   GlobalX=100000   GlobalY=0   GlobalZ=0'],
+    ],
+    ['LINK PROPERTY DEFINITIONS 01 - GENERAL', [LINK_RIGID_GENERAL]],
+    ['LINK PROPERTY DEFINITIONS 02 - LINEAR', LINK_RIGID_LINEAR],
+    [
+      'CONNECTIVITY - LINK',
+      [
+        'Link=100   JointI=5   Length=0',
+        'Link=101   JointI=5   Length=0',
+        'Link=102   JointI=5   Length=0',
+        'Link=103   JointI=5   Length=0',
+      ],
+    ],
+    [
+      'LINK PROPERTY ASSIGNMENTS',
+      [
+        'Link=100   LinkType=Linear   LinkJoints=SingleJoint   LinkProp=rigid   LinkFDProp=None   PropMod=1',
+        'Link=101   LinkType=Linear   LinkJoints=OneJoint   LinkProp=rigid   LinkFDProp=None   PropMod=1',
+        'Link=102   LinkType=Linear   LinkJoints=MysteryJoints   LinkProp=rigid   LinkFDProp=None   PropMod=1',
+        'Link=103   LinkType=Linear   LinkJoints=TwoJoint   LinkProp=rigid   LinkFDProp=None   PropMod=1',
+      ],
+    ],
+  ])
+  const { document, report } = plan(linkText)
+  const links = document.members.filter((member) => member.kind === 'link')
+  assert.deepEqual(
+    links.map((link) => link.name),
+    ['Link 100', 'Link 101', 'Link 103'],
+    'SingleJoint / OneJoint 导入为 1-joint；未知值跳过；TwoJoint 少 JointJ 按 1-joint 并告警',
+  )
+  for (const link of links) {
+    assert.deepEqual(link.joints, [5], '1-joint Link 只有一个 joint')
+    assert.equal(link.linkGround, true)
+    assert.equal(link.linkPropertyId, 'linkprop-rigid')
+  }
+  assert.deepEqual(links.find((link) => link.name === 'Link 100')?.joints, [5])
+  assert.ok(links.every((link) => link.joints.length === 1))
+  assert.equal(
+    report.skipped.find((group) => group.code === 'link-joints-unknown')?.count,
+    1,
+    '未知 LinkJoints 显式跳过',
+  )
+  assert.ok(report.warnings.some((warning) => warning.code === 'link-joints-unknown'))
+  assert.equal(report.skipped.find((group) => group.code === 'link-joints-inconsistent')?.count, 1)
+  assert.ok(report.warnings.some((warning) => warning.code === 'link-joints-inconsistent'))
+})
+
+test('Link：未知 LinkType 显式跳过属性与引用它的 Link，不静默按 linear 导入', () => {
+  const linkText = minimal([
+    [
+      'JOINT COORDINATES',
+      [
+        'Joint=6   CoordSys=GLOBAL   CoordType=Cartesian   XorR=200000   Y=0   Z=0   GlobalX=200000   GlobalY=0   GlobalZ=0',
+        'Joint=7   CoordSys=GLOBAL   CoordType=Cartesian   XorR=201000   Y=0   Z=0   GlobalX=201000   GlobalY=0   GlobalZ=0',
+      ],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 01 - GENERAL',
+      [
+        LINK_RIGID_GENERAL,
+        'Link=Mystery   LinkType="Damper - Bilinear"   Mass=0   Weight=0   RotInert1=0   RotInert2=0   RotInert3=0   DefLength=1   DefArea=1   PDM2I=0   PDM2J=0   PDM3I=0   PDM3J=0',
+      ],
+    ],
+    ['LINK PROPERTY DEFINITIONS 02 - LINEAR', LINK_RIGID_LINEAR],
+    [
+      'CONNECTIVITY - LINK',
+      [
+        'Link=200   JointI=6   JointJ=7   Length=1000',
+        'Link=201   JointI=6   JointJ=7   Length=1000',
+      ],
+    ],
+    [
+      'LINK PROPERTY ASSIGNMENTS',
+      [
+        'Link=200   LinkType=Linear   LinkJoints=TwoJoint   LinkProp=Mystery   LinkFDProp=None   PropMod=1',
+        'Link=201   LinkType=Linear   LinkJoints=TwoJoint   LinkProp=rigid   LinkFDProp=None   PropMod=1',
+      ],
+    ],
+  ])
+  const { document, report } = plan(linkText)
+  assert.equal(document.linkProperties?.some((property) => property.name === 'Mystery'), false)
+  const links = document.members.filter((member) => member.kind === 'link')
+  assert.deepEqual(links.map((link) => link.name), ['Link 201'])
+  assert.equal(links[0]?.linkPropertyId, 'linkprop-rigid')
+  const typeSkip = report.skipped.find((group) => group.code === 'link-property-type-unsupported')
+  assert.equal(typeSkip?.count, 1)
+  assert.ok(typeSkip?.examples.some((example) => /Mystery/.test(example)))
+  assert.ok(
+    report.warnings.some(
+      (warning) =>
+        warning.code === 'link-property-type-unsupported' && /Mystery/.test(warning.message) && /Damper - Bilinear/.test(warning.message),
+    ),
+  )
+  assert.equal(report.skipped.find((group) => group.code === 'link-property-unknown')?.count, 1)
+})
+
+test('截面：I/Wide Flange 读真实 t2b/tfb；缺两列按等翼缘兼容；只缺一列 / 非法值显式跳过', () => {
+  const text = minimal([
+    [
+      'FRAME SECTION PROPERTIES 01 - GENERAL',
+      [
+        'SectionName=I-UNEQ   Material=Q355   Shape="I/Wide Flange"   t3=400   t2=200   tw=8   tf=12   t2b=260   tfb=16   Area=10000   TorsConst=1E+06   I33=1E+08   I22=1E+07',
+        'SectionName=I-EQ   Material=Q355   Shape="I/Wide Flange"   t3=300   t2=150   tw=6   tf=10   Area=8000   TorsConst=8E+05   I33=5E+07   I22=6E+06',
+        'SectionName=I-HALF   Material=Q355   Shape="I/Wide Flange"   t3=300   t2=150   tw=6   tf=10   t2b=200',
+        'SectionName=I-BAD   Material=Q355   Shape="I/Wide Flange"   t3=300   t2=150   tw=6   tf=10   t2b=0   tfb=10',
+      ],
+    ],
+  ])
+  const { document, report } = plan(text)
+  const uneq = document.frameSections.find((section) => section.name === 'I-UNEQ')
+  const uneqPart = uneq?.parts[0]
+  assert.equal(uneqPart?.shape, 'I')
+  if (uneqPart?.shape !== 'I') throw new Error('I-UNEQ 应是 I part')
+  approx(uneqPart.height, 0.4, 'I-UNEQ height')
+  approx(uneqPart.flangeWidth, 0.2, 'I-UNEQ top width')
+  approx(uneqPart.flangeThickness, 0.012, 'I-UNEQ top thickness')
+  approx(uneqPart.webThickness, 0.008, 'I-UNEQ web')
+  approx(uneqPart.bottomFlangeWidth, 0.26, 'I-UNEQ bottom width')
+  approx(uneqPart.bottomFlangeThickness, 0.016, 'I-UNEQ bottom thickness')
+
+  const equal = document.frameSections.find((section) => section.name === 'I-EQ')
+  const equalPart = equal?.parts[0]
+  assert.equal(equalPart?.shape, 'I')
+  if (equalPart?.shape !== 'I') throw new Error('I-EQ 应是 I part')
+  approx(equalPart.bottomFlangeWidth, equalPart.flangeWidth, '缺 t2b 时下翼缘 = 上翼缘')
+  approx(equalPart.bottomFlangeThickness, equalPart.flangeThickness, '缺 tfb 时下翼缘 = 上翼缘')
+  assert.ok(report.warnings.some((warning) => warning.code === 'frame-section-i-bottom-flange-default'))
+
+  assert.equal(document.frameSections.some((section) => section.name === 'I-HALF'), false)
+  assert.equal(document.frameSections.some((section) => section.name === 'I-BAD'), false)
+  assert.equal(report.skipped.find((group) => group.code === 'frame-section-invalid-geometry'), undefined)
+  assert.ok(
+    report.warnings.some(
+      (warning) => warning.code === 'frame-section-i-bottom-flange-incomplete' && /I-HALF/.test(warning.message),
+    ),
+  )
+  assert.ok(
+    report.warnings.some(
+      (warning) => warning.code === 'frame-section-i-bottom-flange-incomplete' && /I-BAD/.test(warning.message),
+    ),
+  )
+})
+
+test('SD Section：单 I 形状保真为不等翼缘 I；多形状仍等效 General 并显式 warning', () => {
+  const text = minimal([
+    [
+      'FRAME SECTION PROPERTIES 01 - GENERAL',
+      [
+        'SectionName=SD-I   Material=Q355   Shape="SD Section"',
+        'SectionName=SD-MULTI   Material=Q355   Shape="SD Section"',
+      ],
+    ],
+    [
+      'SECTION DESIGNER PROPERTIES 01 - GENERAL',
+      [
+        'SectionName=SD-I   DesignType="General Steel"   BaseMat=Q355   nTotalShp=1   nIWideFlng=1',
+        'SectionName=SD-MULTI   DesignType="General Steel"   BaseMat=Q355   nTotalShp=2   nIWideFlng=2',
+      ],
+    ],
+    [
+      'SECTION DESIGNER PROPERTIES 13 - SHAPE I/WIDE FLANGE',
+      [
+        'SectionName=SD-I   ShapeName=Flange1   ShapeMat=Q355   Height=600   TopWidth=200   BotWidth=300   TopThick=20   BotThick=30   WebThick=10   Rotation=0   XCenter=0   YCenter=0',
+        'SectionName=SD-MULTI   ShapeName=Flange1   ShapeMat=Q355   Height=600   TopWidth=200   BotWidth=200   TopThick=20   BotThick=20   WebThick=10   Rotation=0   XCenter=0   YCenter=0',
+        'SectionName=SD-MULTI   ShapeName=Flange2   ShapeMat=Q355   Height=200   TopWidth=100   BotWidth=100   TopThick=10   BotThick=10   WebThick=6   Rotation=0   XCenter=0   YCenter=200',
+      ],
+    ],
+  ])
+  const { document, report } = plan(text)
+  const simple = document.frameSections.find((section) => section.name === 'SD-I')
+  const simplePart = simple?.parts[0]
+  assert.equal(simplePart?.shape, 'I')
+  if (simplePart?.shape !== 'I') throw new Error('SD-I 应是真实 I part')
+  approx(simplePart.height, 0.6, 'SD-I height')
+  approx(simplePart.flangeWidth, 0.2, 'SD-I top width')
+  approx(simplePart.bottomFlangeWidth, 0.3, 'SD-I bottom width')
+  approx(simplePart.flangeThickness, 0.02, 'SD-I top thickness')
+  approx(simplePart.bottomFlangeThickness, 0.03, 'SD-I bottom thickness')
+  approx(simplePart.webThickness, 0.01, 'SD-I web')
+
+  const multi = document.frameSections.find((section) => section.name === 'SD-MULTI')
+  assert.equal(multi?.parts[0]?.shape, 'general', '多形状 SD 仍走等效 General')
+  const notPreserved = report.warnings.find((warning) => warning.code === 'frame-section-sd-i-not-preserved')
+  assert.ok(notPreserved !== undefined && /SD-MULTI/.test(notPreserved.message))
+  assert.ok(report.warnings.some((warning) => warning.code === 'frame-section-sd-i-preserved' && /SD-I/.test(warning.message)))
+  assert.ok(report.warnings.some((warning) => warning.code === 'frame-section-sd-equivalent-general'))
+})
+
+test('Link：非线性分表（MultiLinear / Gap / Hook / Wen / Friction / Kinematic）解析为 v10 方向属性', () => {
+  const generalRow = (name: string, type: string): string =>
+    `Link=${name}   LinkType="${type}"   Mass=0   Weight=0   RotInert1=0   RotInert2=0   RotInert3=0   DefLength=1   DefArea=1   PDM2I=0   PDM2J=0   PDM3I=0   PDM3J=0`
+  const text = minimal([
+    [
+      'LINK PROPERTY DEFINITIONS 01 - GENERAL',
+      [
+        generalRow('MLE', 'MultiLinear Elastic'),
+        generalRow('MLP', 'MultiLinear Plastic'),
+        generalRow('GAP', 'Gap'),
+        generalRow('HOOK', 'Hook'),
+        generalRow('WEN', 'Plastic (Wen)'),
+        generalRow('FRIC', 'Friction Isolator'),
+        generalRow('KIN', 'Plastic (Kinematic)'),
+      ],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 03 - MULTILINEAR',
+      [
+        'Link=MLE   DOF=U1   Fixed=No   NonLinear=Yes   TransKE=1000   TransCE=1   Point=1   Force=0   Displ=0',
+        'Link=MLE   DOF=U1   Point=2   Force=1000   Displ=0.1',
+        'Link=MLE   DOF=U1   Point=3   Force=2000   Displ=0.2',
+        'Link=MLP   DOF=U1   Fixed=No   NonLinear=Yes   HysType=Takeda   TransKE=1000   TransCE=1   Point=1   Force=0   Displ=0',
+        'Link=MLP   DOF=U1   HysType=Takeda   Point=2   Force=1000   Displ=0.1',
+        'Link=MLP   DOF=U1   Point=3   Force=2000   Displ=0.2',
+      ],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 05 - GAP',
+      ['Link=GAP   DOF=U1   Fixed=No   NonLinear=Yes   TransKE=0   TransCE=0   TransK=1000   TransOpen=0.01'],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 06 - HOOK',
+      ['Link=HOOK   DOF=U1   Fixed=No   NonLinear=Yes   TransKE=0   TransCE=0   TransK=1000   TransOpen=0.02'],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 09 - PLASTIC (WEN)',
+      ['Link=WEN   DOF=U1   Fixed=No   NonLinear=Yes   TransKE=0   TransCE=0   TransK=1000   TransYield=500   Ratio=0.02   YieldExp=2'],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 08 - SLIDING ISOLATOR',
+      ['Link=FRIC   DOF=U2   Fixed=No   NonLinear=Yes   TransKE=0   TransK=1000   Radius=2   Slow=0.05   Fast=0.1   Rate=10'],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 10 - PLASTIC (KINEMATIC)',
+      ['Link=KIN   DOF=U1   Fixed=No   NonLinear=Yes   TransKE=0   TransK=1000   TransYield=500   Ratio=0.02'],
+    ],
+  ])
+  const { document } = plan(text)
+  const byName = new Map((document.linkProperties ?? []).map((property) => [property.name, property] as const))
+  assert.equal(byName.get('MLE')?.type, 'multi-linear-elastic')
+  const mleCurve = byName.get('MLE')?.directions.U1?.curve
+  assert.equal(mleCurve?.length, 3)
+  approx(mleCurve?.[1]?.displacement, 0.0001, 'MLE 曲线位移 (mm→m)')
+  approx(mleCurve?.[1]?.force, 1000, 'MLE 曲线力')
+  assert.equal(byName.get('MLE')?.directions.U1?.nonlinear, true)
+  assert.equal(byName.get('MLP')?.type, 'multi-linear-plastic')
+  assert.equal(byName.get('MLP')?.directions.U1?.hysteresis, 'takeda')
+  assert.equal(byName.get('MLP')?.directions.U1?.curve?.length, 3)
+
+  assert.equal(byName.get('GAP')?.type, 'gap')
+  approx(byName.get('GAP')?.directions.U1?.stiffness, 1_000_000, 'GAP stiffness')
+  approx(byName.get('GAP')?.directions.U1?.opening, 0.00001, 'GAP opening')
+  assert.equal(byName.get('HOOK')?.type, 'hook')
+  approx(byName.get('HOOK')?.directions.U1?.opening, 0.00002, 'HOOK opening')
+
+  assert.equal(byName.get('WEN')?.type, 'plastic-wen')
+  approx(byName.get('WEN')?.directions.U1?.yieldStrength, 500, 'WEN yieldStrength')
+  approx(byName.get('WEN')?.directions.U1?.postYieldStiffnessRatio, 0.02, 'WEN Ratio')
+  approx(byName.get('WEN')?.directions.U1?.yieldExponent, 2, 'WEN YieldExp')
+
+  assert.equal(byName.get('FRIC')?.type, 'friction-isolator')
+  approx(byName.get('FRIC')?.directions.U2?.radius, 0.002, 'FRIC radius (mm→m)')
+  approx(byName.get('FRIC')?.directions.U2?.frictionCoefficientSlow, 0.05, 'FRIC Slow')
+  approx(byName.get('FRIC')?.directions.U2?.frictionCoefficientFast, 0.1, 'FRIC Fast')
+  approx(byName.get('FRIC')?.directions.U2?.rateParameter, 10, 'FRIC Rate')
+
+  assert.equal(byName.get('KIN')?.type, 'multi-linear-plastic')
+  assert.equal(byName.get('KIN')?.directions.U1?.hysteresis, 'kinematic')
+  assert.ok((byName.get('KIN')?.directions.U1?.curve?.length ?? 0) >= 2, 'Plastic (Kinematic) 合成双线性曲线')
+
+  const validation = validateProjectDocumentV8(document)
+  assert.equal(validation.ok, true, validation.issues.map((issue) => issue.code).join(','))
+})
+
+test('Link：频率相关属性（01 GENERAL / 02 DETAILS）映射到 frequencyDependent 6×6 矩阵', () => {
+  const jointRows = [
+    'Joint=5   CoordSys=GLOBAL   CoordType=Cartesian   XorR=100000   Y=0   Z=0   GlobalX=100000   GlobalY=0   GlobalZ=0',
+    'Joint=6   CoordSys=GLOBAL   CoordType=Cartesian   XorR=101000   Y=0   Z=0   GlobalX=101000   GlobalY=0   GlobalZ=0',
+  ]
+  const text = minimal([
+    ['JOINT COORDINATES', jointRows],
+    [
+      'LINK PROPERTY DEFINITIONS 01 - GENERAL',
+      [
+        'Link=FDLinear   LinkType=Linear   Mass=0   Weight=0   RotInert1=0   RotInert2=0   RotInert3=0   DefLength=1   DefArea=1   PDM2I=0   PDM2J=0   PDM3I=0   PDM3J=0',
+      ],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 02 - LINEAR',
+      ['Link=FDLinear   DOF=U1   Fixed=No   TransKE=100   TransCE=1'],
+    ],
+    ['LINK FREQUENCY DEPENDENT PROPERTIES 01 - GENERAL', ['Link=FD1']],
+    [
+      'LINK FREQUENCY DEPENDENT PROPERTIES 02 - DETAILS',
+      [
+        'Link=FD1   DOF=U1   Frequency=10   TransK=1000   TransC=10',
+        'Link=FD1   DOF=U2   Frequency=10   TransK=200   TransC=20',
+        'Link=FD1   DOF=U1U2   Frequency=10   TransK=50   TransC=5',
+        'Link=FD1   DOF=U1   Frequency=1   TransK=100   TransC=1',
+        'Link=FD1   DOF=R1   Frequency=1   RotK=200   RotC=20',
+      ],
+    ],
+    ['CONNECTIVITY - LINK', ['Link=300   JointI=5   JointJ=6   Length=1000']],
+    [
+      'LINK PROPERTY ASSIGNMENTS',
+      ['Link=300   LinkType=Linear   LinkJoints=TwoJoint   LinkProp=FDLinear   LinkFDProp=FD1   PropMod=1'],
+    ],
+  ])
+  const { document } = plan(text)
+  const property = document.linkProperties?.find((candidate) => candidate.name === 'FDLinear')
+  const fd = property?.frequencyDependent
+  assert.ok(fd !== undefined, '频变属性应挂到 LinkPropertyDef.frequencyDependent')
+  assert.deepEqual(fd?.frequencies, [1, 10])
+  assert.equal(fd?.stiffness.length, 2)
+  approx(fd?.stiffness[0]?.[0], 100_000, 'freq=1 U1 stiffness (N/mm→N/m)')
+  approx(fd?.damping[0]?.[0], 1_000, 'freq=1 U1 damping')
+  approx(fd?.stiffness[0]?.[3 * 6 + 3], 0.2, 'freq=1 R1 RotK (N·mm→N·m)')
+  approx(fd?.damping[0]?.[3 * 6 + 3], 0.02, 'freq=1 R1 RotC')
+  approx(fd?.stiffness[1]?.[0], 1_000_000, 'freq=10 U1 stiffness')
+  approx(fd?.stiffness[1]?.[7], 200_000, 'freq=10 U2 stiffness（对角项 index 7）')
+  approx(fd?.stiffness[1]?.[0 * 6 + 1], 50_000, 'freq=10 U1U2 coupled stiffness')
+  approx(fd?.stiffness[1]?.[1 * 6 + 0], 50_000, 'freq=10 对称项')
+  approx(fd?.damping[1]?.[0 * 6 + 1], 5_000, 'freq=10 U1U2 coupled damping')
+  const link = document.members.find((member) => member.kind === 'link')
+  assert.equal(link?.linkPropertyId, 'linkprop-FDLinear')
+  const validation = validateProjectDocumentV8(document)
+  assert.equal(validation.ok, true, validation.issues.map((issue) => issue.code).join(','))
+})
+
+test('Link：02 - LINEAR 耦合对（U1U2 / U1R1）映射为 coupled-linear 6×6 矩阵', () => {
+  const text = minimal([
+    [
+      'JOINT COORDINATES',
+      [
+        'Joint=8   CoordSys=GLOBAL   CoordType=Cartesian   XorR=300000   Y=0   Z=0   GlobalX=300000   GlobalY=0   GlobalZ=0',
+        'Joint=9   CoordSys=GLOBAL   CoordType=Cartesian   XorR=301000   Y=0   Z=0   GlobalX=301000   GlobalY=0   GlobalZ=0',
+      ],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 01 - GENERAL',
+      [
+        'Link=COUPLED   LinkType=Linear   Mass=0   Weight=0   RotInert1=0   RotInert2=0   RotInert3=0   DefLength=1   DefArea=1   PDM2I=0   PDM2J=0   PDM3I=0   PDM3J=0',
+      ],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 02 - LINEAR',
+      [
+        'Link=COUPLED   DOF=U1   Fixed=No   TransKE=1000   TransCE=10',
+        'Link=COUPLED   DOF=U2   Fixed=No   TransKE=2000   TransCE=20',
+        'Link=COUPLED   DOF=U1U2   Fixed=No   TransKE=50   TransCE=5',
+        'Link=COUPLED   DOF=U1R1   Fixed=No   TransRotKE=300   TransRotCE=30',
+        'Link=COUPLED   DOF=R1   Fixed=Yes',
+      ],
+    ],
+    ['CONNECTIVITY - LINK', ['Link=400   JointI=8   JointJ=9   Length=1000']],
+    [
+      'LINK PROPERTY ASSIGNMENTS',
+      ['Link=400   LinkType=Linear   LinkJoints=TwoJoint   LinkProp=COUPLED   LinkFDProp=None   PropMod=1'],
+    ],
+  ])
+  const { document } = plan(text)
+  const property = document.linkProperties?.find((candidate) => candidate.name === 'COUPLED')
+  assert.equal(property?.type, 'coupled-linear')
+  assert.equal(property?.coupledStiffness?.length, 36)
+  assert.equal(property?.coupledDamping?.length, 36)
+  approx(property?.coupledStiffness?.[0], 1_000_000, 'U1 对角刚度')
+  approx(property?.coupledStiffness?.[7], 2_000_000, 'U2 对角刚度')
+  approx(property?.coupledStiffness?.[1], 50_000, 'U1U2 耦合刚度')
+  approx(property?.coupledStiffness?.[6], 50_000, 'U1U2 对称项')
+  approx(property?.coupledStiffness?.[3], 300, 'U1R1 耦合刚度')
+  approx(property?.coupledStiffness?.[18], 300, 'U1R1 对称项')
+  approx(property?.coupledDamping?.[0], 10_000, 'U1 对角阻尼')
+  approx(property?.coupledDamping?.[1], 5_000, 'U1U2 耦合阻尼')
+  approx(property?.coupledDamping?.[3], 30, 'U1R1 耦合阻尼')
+  assert.equal(property?.directions.U1?.effectiveStiffness, 1_000_000)
+  assert.equal(property?.directions.R1?.fixed, true)
+  assert.equal(document.members.find((member) => member.kind === 'link')?.linkPropertyId, 'linkprop-COUPLED')
+  const validation = validateProjectDocumentV8(document)
+  assert.equal(validation.ok, true, validation.issues.map((issue) => issue.code).join(','))
 })

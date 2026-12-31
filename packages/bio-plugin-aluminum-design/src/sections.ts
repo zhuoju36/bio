@@ -7,7 +7,8 @@
  *  3. 把首版不支持的形状显式拒绝（不按 H 形等效）。
  *
  * 首版只支持双轴对称的 H / 箱形(方管) / 圆管；T 形、槽钢、角钢、Z 形、
- * 组合截面、实心圆等一律拒绝。
+ * 组合截面、实心圆等一律拒绝。上下翼缘不等的 H 截面几何特性按真实上下
+ * 翼缘计算，但它是单轴对称，设计流程会显式跳过，不会拿上翼缘冒充全截面。
  */
 
 import { createBuiltinSectionShapeRegistry, SECTION_PART_SHAPES } from '@building-in-one/bio-struct-analysis'
@@ -20,7 +21,7 @@ const SHAPES = createBuiltinSectionShapeRegistry()
 /** 解析后的截面几何。 */
 export interface DesignSectionGeometry {
   readonly shape: DesignSectionShape
-  readonly sectionForm: 'doubly-symmetric'
+  readonly sectionForm: 'doubly-symmetric' | 'single-symmetric' | 'asymmetric'
   readonly label: string
   readonly A: number
   readonly Wx: number
@@ -92,7 +93,17 @@ export function sectionSpecOfDocument(section: FrameSection): AluminumSectionSpe
   }
   switch (part.shape) {
     case 'I':
-      return { shape: 'h', params: { h: part.height, b: part.flangeWidth, tw: part.webThickness, tf: part.flangeThickness } }
+      return {
+        shape: 'h',
+        params: {
+          h: part.height,
+          b: part.flangeWidth,
+          tw: part.webThickness,
+          tf: part.flangeThickness,
+          bb: part.bottomFlangeWidth,
+          tb: part.bottomFlangeThickness,
+        },
+      }
     case 'box':
       return { shape: 'box', params: { b: part.width, h: part.height, t: part.wallThickness } }
     case 'rect-tube':
@@ -125,6 +136,7 @@ export function computeDesignSection(spec: AluminumSectionSpec): SectionOutcome 
   if (shape === undefined) return { ok: false, reason: `没有内置形状 ${JSON.stringify(spec.shape)} 的公式` }
   const params = spec.params
   let geometry: {
+    readonly sectionForm: 'doubly-symmetric' | 'single-symmetric'
     readonly label: string
     readonly thicknessMm: number
     readonly height: number
@@ -149,27 +161,52 @@ export function computeDesignSection(spec: AluminumSectionSpec): SectionOutcome 
     if (typeof tf === 'string') return { ok: false, reason: tf }
     const bb = params['bb']
     const tb = params['tb']
-    if (bb !== undefined && bb !== b) {
-      return { ok: false, reason: 'H 形铝合金上下翼缘不等宽（bb ≠ b）属于单轴对称截面，首版不支持。' }
+    if (bb !== undefined && !positive(bb)) {
+      return { ok: false, reason: `H 形铝合金下翼缘宽 bb 必须是正的有限数（实际 ${String(bb)}）` }
     }
-    if (tb !== undefined && tb !== tf) {
-      return { ok: false, reason: 'H 形铝合金上下翼缘不等厚（tb ≠ tf）属于单轴对称截面，首版不支持。' }
+    if (tb !== undefined && !positive(tb)) {
+      return { ok: false, reason: `H 形铝合金下翼缘厚 tb 必须是正的有限数（实际 ${String(tb)}）` }
     }
-    if (tw >= b) return { ok: false, reason: `H 形铝合金腹板厚 tw=${tw} m 不小于翼缘宽 b=${b} m，几何非法` }
-    if (tf * 2 >= h) return { ok: false, reason: `H 形铝合金上下翼缘厚之和 ${2 * tf} m 不小于截面高 h=${h} m，几何非法` }
-    const h0 = h - tf
-    const flangeIy = (b ** 3 * tf) / 6 // 两翼缘绕弱轴惯性矩：2·(tf·b³/12)
-    const warpingConstant = (flangeIy * h0 * h0) / 4
-    const torsionConstant = (2 * b * tf ** 3 + (h - 2 * tf) * tw ** 3) / 3
+    const bottomWidth = bb ?? b
+    const bottomThickness = tb ?? tf
+    const singleSymmetric = bottomWidth !== b || bottomThickness !== tf
+    if (tw >= b || tw >= bottomWidth) {
+      return {
+        ok: false,
+        reason:
+          `H 形铝合金腹板厚 tw=${tw} m 不小于翼缘宽 b=${b} m / 下翼缘宽 bb=${bottomWidth} m，几何非法`,
+      }
+    }
+    if (tf + bottomThickness >= h) {
+      return {
+        ok: false,
+        reason:
+          `H 形铝合金上下翼缘厚之和 ${tf + bottomThickness} m 不小于截面高 h=${h} m，几何非法`,
+      }
+    }
+    const hw = h - tf - bottomThickness
+    const h0 = h - (tf + bottomThickness) / 2
+    // 单轴对称 I 的翘曲常数：Iω = (I_top·I_bottom)/(I_top+I_bottom)·h0²；
+    // 等翼缘时退化为 b³·tf·h0²/24，与首版公式一致。
+    const topFlangeIy = (b ** 3 * tf) / 12
+    const bottomFlangeIy = (bottomWidth ** 3 * bottomThickness) / 12
+    const warpingConstant =
+      ((topFlangeIy * bottomFlangeIy) / (topFlangeIy + bottomFlangeIy)) * h0 * h0
+    const torsionConstant =
+      (b * tf ** 3 + bottomWidth * bottomThickness ** 3 + hw * tw ** 3) / 3
     geometry = {
-      label: `H ${(h * 1000).toFixed(0)}×${(b * 1000).toFixed(0)}×${(tw * 1000).toFixed(1)}×${(tf * 1000).toFixed(1)}`,
-      thicknessMm: Math.max(tf, tw) * 1000,
+      sectionForm: singleSymmetric ? 'single-symmetric' : 'doubly-symmetric',
+      label: singleSymmetric
+        ? `H ${(h * 1000).toFixed(0)}×上${(b * 1000).toFixed(0)}×${(tw * 1000).toFixed(1)}×${(tf * 1000).toFixed(1)}` +
+          ` / 下${(bottomWidth * 1000).toFixed(0)}×${(bottomThickness * 1000).toFixed(1)}`
+        : `H ${(h * 1000).toFixed(0)}×${(b * 1000).toFixed(0)}×${(tw * 1000).toFixed(1)}×${(tf * 1000).toFixed(1)}`,
+      thicknessMm: Math.max(tf, bottomThickness, tw) * 1000,
       height: h,
       width: b,
       flangeThickness: tf,
-      flangeRatio: (b - tw) / 2 / tf,
-      webRatio: (h - 2 * tf) / tw,
-      paramsForCompute: { h, b, tw, tf },
+      flangeRatio: Math.max((b - tw) / 2 / tf, (bottomWidth - tw) / 2 / bottomThickness),
+      webRatio: hw / tw,
+      paramsForCompute: { h, b, tw, tf, bb: bottomWidth, tb: bottomThickness },
       closed: false,
       warpingConstant,
       torsionConstant,
@@ -186,6 +223,7 @@ export function computeDesignSection(spec: AluminumSectionSpec): SectionOutcome 
     }
     const square = Math.abs(b - h) <= 1e-9
     geometry = {
+      sectionForm: 'doubly-symmetric',
       label: square ? `方管 ${(b * 1000).toFixed(0)}×${(t * 1000).toFixed(1)}` : `箱形 ${(h * 1000).toFixed(0)}×${(b * 1000).toFixed(0)}×${(t * 1000).toFixed(1)}`,
       thicknessMm: t * 1000,
       height: h,
@@ -205,6 +243,7 @@ export function computeDesignSection(spec: AluminumSectionSpec): SectionOutcome 
     if (typeof t === 'string') return { ok: false, reason: t }
     if (2 * t >= d) return { ok: false, reason: `圆管壁厚 t=${t} m 过大：2t 必须小于外径 d=${d} m` }
     geometry = {
+      sectionForm: 'doubly-symmetric',
       label: `圆管 ${(d * 1000).toFixed(0)}×${(t * 1000).toFixed(1)}`,
       thicknessMm: t * 1000,
       height: d,
@@ -235,7 +274,7 @@ export function computeDesignSection(spec: AluminumSectionSpec): SectionOutcome 
   return {
     ok: true,
     shape: spec.shape,
-    sectionForm: 'doubly-symmetric',
+    sectionForm: geometry.sectionForm,
     label: geometry.label,
     A,
     Wx,

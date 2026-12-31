@@ -247,6 +247,7 @@ import {
   sectionDefinitionRequest,
   timeFunctionDefinitionRequest,
 } from './src/definitions.ts'
+import { linkPropertyRequest } from './src/link-properties.ts'
 import {
   DEFAULT_PROFILE_ID,
   NO_CAPABILITIES,
@@ -12737,6 +12738,8 @@ async function handleRequest(
       '/api/struct/definitions/time-function',
       '/api/struct/definitions/mass-source',
       '/api/struct/definitions/response-spectrum',
+      // v10 Link 属性库（ADR-0100）：create / update / delete（remove 别名）。
+      '/api/struct/definitions/link-property',
       '/api/struct/definitions/import',
     ] as const) {
       if (url.pathname !== endpoint || request.method !== 'POST') continue
@@ -12782,13 +12785,37 @@ async function handleRequest(
                 ? massSourceDefinitionRequest(host.ctx.structAnalysis, payload)
                 : endpoint === '/api/struct/definitions/response-spectrum'
                   ? responseSpectrumDefinitionRequest(host.ctx.structAnalysis, payload)
+                  : endpoint === '/api/struct/definitions/link-property'
+                  ? linkPropertyRequest(host.ctx.structAnalysis, payload)
                   : undefined
       if (attempt !== undefined) {
         // 材料 / 截面（含删除）都是文档编辑：成功后记一步，标签由
         // `describeOperation` 给出（`修改材料 C30（#2）`）。
-        recordEditRequest(documentSession, endpoint, payload, previous, attempt.ok)
+        // Link 属性还没有登记到 describeOperation，这里显式给一步可读标签。
+        let historyPayload = payload
+        if (
+          endpoint === '/api/struct/definitions/link-property' &&
+          attempt.ok &&
+          'linkProperty' in attempt &&
+          isRecord(payload) &&
+          payload['historyLabel'] === undefined
+        ) {
+          const verb =
+            attempt.action === 'create' ? '新建' : attempt.action === 'update' ? '修改' : '删除'
+          historyPayload = {
+            ...payload,
+            historyLabel: `${verb} Link 属性「${attempt.linkProperty.name}」（#${attempt.id}）`,
+          }
+        }
+        recordEditRequest(documentSession, endpoint, historyPayload, previous, attempt.ok)
         if (attempt.ok) {
-          json(response, 200, { kind: attempt.kind, action: attempt.action, id: attempt.id })
+          // Link 属性编辑返回写后的定义 + 文档校验 issues（供 UI / AI 当场
+          // 刷新列表与提示）；其余定义端点保持原有 `{ kind, action, id }`。
+          if (endpoint === '/api/struct/definitions/link-property') {
+            json(response, 200, attempt)
+          } else {
+            json(response, 200, { kind: attempt.kind, action: attempt.action, id: attempt.id })
+          }
         } else {
           json(response, 400, { error: attempt.error })
         }

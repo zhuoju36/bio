@@ -130,6 +130,8 @@ const FEMRS_MODEL_OP_ARG_NAMES: Readonly<Record<string, readonly string[]>> = {
   addShell4Corotational: ['id', 'nodes', 'e', 'nu', 'thickness', 'density', 'pressure'],
   setShellMembraneLoad: ['id', 'q1', 'q2'],
   addLink: ['id', 'n1', 'n2', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6'],
+  addLinkEx: ['id', 'n1', 'n2', 'params'],
+  addNonlinearLink: ['id', 'n1', 'n2', 'type', 'params'],
   setNodeAxes: ['node', 'axes'],
   fixNode: ['node', 'comps'],
   setConstraint: ['node', 'comp', 'value'],
@@ -232,6 +234,16 @@ function optionsOf(
         rayleighMass: call.rayleighMass,
         rayleighStiffness: call.rayleighStiffness,
       }
+    case 'nonlinear-transient':
+      return {
+        dt: call.dt,
+        steps: call.steps,
+        rayleighMass: call.rayleighMass,
+        rayleighStiffness: call.rayleighStiffness,
+        alpha: call.alpha,
+        maxIter: call.maxIter,
+        tol: call.tolerance,
+      }
     case 'staged-nonlinear':
       return { maxIter: call.maxIter, tol: call.tolerance, substeps: call.substeps }
   }
@@ -245,6 +257,8 @@ function protocolAnalysisOf(analysis: FemrsSolveRequest['call']['analysis']): st
       return 'nonlinear'
     case 'time-history':
       return 'transient'
+    case 'nonlinear-transient':
+      return 'nonlinear-transient'
     case 'staged-nonlinear':
       return 'staged-nonlinear'
     default:
@@ -319,7 +333,31 @@ function wireOp(
   for (let index = 0; index < op.args.length; index += 1) {
     const value = op.args[index]
     if (value === undefined) continue
-    args[names[index]!] = wireValue(value, `${op.op}.${names[index]!}`)
+    const name = names[index]!
+    // WASM 的 addLinkEx / addNonlinearLink 第 4 / 5 个参数是 paramsJson **字符串**
+    // （`FemrsModel` 签名），而 sidecar v2 的 AddLinkExArgs / AddNonlinearLinkArgs
+    // 把 `params` 声明为 JSON 对象（`serde_json::Value`）。在协议边界解析一次，
+    // 让同一个模型程序在 WASM / native 上表达完全相同的 Link 参数；非法 JSON
+    // 在这里显式失败，不把字符串盲发给内核。
+    if (
+      (op.op === 'addLinkEx' || op.op === 'addNonlinearLink') &&
+      name === 'params' &&
+      typeof value === 'string'
+    ) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(value)
+      } catch (error) {
+        throw new FemrsBackendError(
+          'invalid_op_args',
+          `模型操作 ${op.op} 的 params 不是合法 JSON 字符串：` +
+            (error instanceof Error ? error.message : String(error)),
+        )
+      }
+      args[name] = parsed
+      continue
+    }
+    args[name] = wireValue(value, `${op.op}.${name}`)
   }
   return { op: op.op, args }
 }
@@ -1059,6 +1097,8 @@ async function reconstructResult(
     case 'arc-length':
       return reconstructArcLength(opened, reader)
     case 'time-history':
+      return reconstructTransient(opened, reader)
+    case 'nonlinear-transient':
       return reconstructTransient(opened, reader)
     case 'staged-nonlinear':
       return reconstructStaged(opened, reader)

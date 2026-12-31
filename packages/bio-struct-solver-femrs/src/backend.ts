@@ -23,7 +23,7 @@
  *    同样为 `undefined`，适配层现有的「缺入口就显式失败」分支照样生效。
  */
 
-import { analysisOptionsOf } from '@building-in-one/bio-struct-analysis'
+import { analysisOptionsOf, LINK_PROPERTY_TYPES } from '@building-in-one/bio-struct-analysis'
 import type { AnalysisModel, AnalysisType } from '@building-in-one/bio-struct-analysis'
 import type {
   FemrsArcLengthResult,
@@ -40,6 +40,11 @@ import type {
 
 /** 内核后端的种类（不是求解器身份；`solverId` 恒为 `femrs`）。 */
 export type FemrsBackendKind = 'wasm' | 'native'
+
+/** 非线性 Link 本构类型（`linear` / `coupled-linear` 之外的 v10 Link 属性类型）。 */
+const NONLINEAR_LINK_PROPERTY_TYPES: ReadonlySet<string> = new Set(
+  LINK_PROPERTY_TYPES.filter((type) => type !== 'linear' && type !== 'coupled-linear'),
+)
 
 /**
  * 能力声明（协议 v2 握手的 `capabilities`）。
@@ -147,6 +152,17 @@ export type FemrsSolveCall =
       readonly rayleighStiffness: number
     }
   | {
+      /** 非线性瞬态（TimeHistory `linearity: 'nonlinear'`；fem-rs 0.4.0+）。 */
+      readonly analysis: 'nonlinear-transient'
+      readonly dt: number
+      readonly steps: number
+      readonly rayleighMass: number
+      readonly rayleighStiffness: number
+      readonly alpha: number
+      readonly maxIter: number
+      readonly tolerance: number
+    }
+  | {
       readonly analysis: 'staged-nonlinear'
       readonly maxIter: number
       readonly tolerance: number
@@ -162,6 +178,7 @@ export interface FemrsSolveResultMap {
   readonly 'arc-length': FemrsArcLengthResult
   readonly 'p-delta': FemrsPDeltaResult
   readonly 'time-history': FemrsTransientResult
+  readonly 'nonlinear-transient': FemrsTransientResult
   readonly 'staged-nonlinear': FemrsStagedResult
 }
 
@@ -312,6 +329,8 @@ export const FEMRS_MODEL_OPS = [
   'addShell4Corotational',
   'setShellMembraneLoad',
   'addLink',
+  'addLinkEx',
+  'addNonlinearLink',
   'setNodeAxes',
   'fixNode',
   'setConstraint',
@@ -485,7 +504,31 @@ export function deriveFemrsRequirements(
       features.add('result.staged')
       features.add('result.element-forces')
     } else {
-      for (const tag of femrsAnalysisCapabilityOf(analysis)) analyses.add(tag)
+      if (analysis === 'time-history') {
+        // 线性时程走 `transient`；linearity='nonlinear' 时程必须走
+        // `nonlinear-transient`（fem-rs 0.4.0+）。两类工况可能同模型并存：
+        // 按实际工况分别要求能力，不能只写一个 `transient` 让旧内核蒙混过关。
+        const timeHistoryCases = (model.cases ?? []).filter(
+          (loadCase) => loadCase.type === 'time-history',
+        )
+        const hasNonlinear = timeHistoryCases.some(
+          (loadCase) =>
+            loadCase.type === 'time-history' && loadCase.spec.linearity === 'nonlinear',
+        )
+        const hasLinear =
+          timeHistoryCases.length === 0 ||
+          timeHistoryCases.some(
+            (loadCase) =>
+              loadCase.type === 'time-history' && loadCase.spec.linearity !== 'nonlinear',
+          )
+        if (hasLinear) analyses.add('transient')
+        if (hasNonlinear) {
+          analyses.add('nonlinear-transient')
+          features.add('nonlinear-transient')
+        }
+      } else {
+        for (const tag of femrsAnalysisCapabilityOf(analysis)) analyses.add(tag)
+      }
     }
     if (analysis === 'response-spectrum') {
       features.add('modal.participation')
@@ -639,7 +682,51 @@ export function deriveFemrsRequirements(
     if (type === 'hex8' || type === 'tet4' || type === 'hex8-j2') hasStressSolids = true
     if (type === 'tension-membrane4') hasTensionMembrane = true
     if (type === 'cable') hasCatenaryCable = true
-    if (type === 'frame3d') {
+    if (type === 'link') {
+      // 旧模型只有 k1..k6（addLink）；扩展 / 非线性属性需要 0.4.0 的 Link 能力。
+      const extended =
+        props['linkPropertyId'] !== undefined ||
+        props['linkPropertyType'] !== undefined ||
+        props['beta'] !== undefined ||
+        props['axes'] !== undefined ||
+        props['linkGround'] === true ||
+        props['coupledStiffness'] !== undefined ||
+        props['coupledDamping'] !== undefined ||
+        props['fixed'] !== undefined ||
+        props['c1'] !== undefined
+      if (extended) features.add('link.extended')
+      const propertyType = props['linkPropertyType']
+      const directions = props['directions']
+      if (
+        typeof propertyType === 'string' &&
+        NONLINEAR_LINK_PROPERTY_TYPES.has(propertyType) &&
+        typeof directions === 'object' &&
+        directions !== null
+      ) {
+        for (const direction of Object.values(directions as Record<string, unknown>)) {
+          if (
+            typeof direction === 'object' &&
+            direction !== null &&
+            (direction as Record<string, unknown>)['nonlinear'] === true
+          ) {
+            features.add('link.nonlinear')
+            break
+          }
+        }
+      }
+      if (props['coupledStiffness'] !== undefined || props['coupledDamping'] !== undefined) {
+        features.add('link.coupled')
+      }
+      const fixed = props['fixed']
+      if (Array.isArray(fixed) && fixed.some((value) => value === true)) {
+        features.add('link.fixed-mpc')
+      }
+      if (props['mass'] !== undefined || props['rotInertia'] !== undefined) {
+        features.add('link.mass')
+      }
+      if (typeof props['c1'] === 'number') features.add('element-damping')
+      if (props['frequencyDependent'] !== undefined) features.add('link.frequency-dependent')
+    } else if (type === 'frame3d') {
       if (hasDensity) features.add('frame3d.density')
       if (typeof props['iyz'] === 'number' && props['iyz'] !== 0) features.add('frame3d.iyz')
       if (

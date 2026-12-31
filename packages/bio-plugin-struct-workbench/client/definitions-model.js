@@ -394,9 +394,13 @@ export const PART_SHAPE_FIELDS = Object.freeze({
   ],
   I: [
     { key: 'height', label: '总高 h', defaultValue: 0.4 },
-    { key: 'flangeWidth', label: '翼缘宽 b', defaultValue: 0.2 },
+    { key: 'flangeWidth', label: '上翼缘宽 b', defaultValue: 0.2 },
     { key: 'webThickness', label: '腹板厚 tw', defaultValue: 0.008 },
-    { key: 'flangeThickness', label: '翼缘厚 tf', defaultValue: 0.012 },
+    { key: 'flangeThickness', label: '上翼缘厚 tf', defaultValue: 0.012 },
+    // v10（ADR-0099）：下翼缘显式必填；新建等翼缘截面时默认联动 = 上翼缘，
+    // 保存时六个尺寸全部写入文档。
+    { key: 'bottomFlangeWidth', label: '下翼缘宽 bb', defaultValue: 0.2 },
+    { key: 'bottomFlangeThickness', label: '下翼缘厚 tfb', defaultValue: 0.012 },
   ],
   box: [
     { key: 'width', label: '外廓宽 b', defaultValue: 0.3 },
@@ -460,6 +464,31 @@ export const PART_SHAPE_LABELS = Object.freeze({
   zed: 'Z 形',
   'rebar-layer': '钢筋层',
 })
+
+/**
+ * I 截面上 / 下翼缘的字段对（`[下翼缘字段, 上翼缘字段]`）。
+ *
+ * 对话框的「与上翼缘相同」联动与校验都用这一份映射；写盘永远写六个尺寸，
+ * 不把下翼缘字段当作可省略。
+ */
+export const I_FLANGE_FIELD_PAIRS = Object.freeze([
+  ['bottomFlangeWidth', 'flangeWidth'],
+  ['bottomFlangeThickness', 'flangeThickness'],
+])
+
+/** 草稿 part 的下翼缘是否跟随上翼缘：缺省（旧草稿 / 新建）为 true。 */
+export function isIBottomLinked(part) {
+  return part?.bottomLinked !== false
+}
+
+/** 把上翼缘值抄到下翼缘字段（草稿文本或数值字段通用；不修改入参）。 */
+export function linkedIBottomFields(part) {
+  if (part === null || typeof part !== 'object') return {}
+  const fields = part.fields ?? {}
+  return Object.fromEntries(
+    I_FLANGE_FIELD_PAIRS.map(([bottom, top]) => [bottom, fields[top]]),
+  )
+}
 
 /** 取某形状的字段定义（未知形状返回空数组，不猜）。 */
 export function partFieldsOfShape(shape) {
@@ -602,6 +631,8 @@ export function blankSectionDraft(category = 'frame', template) {
       materialId: '',
       shape: descriptor.shape,
       fields: defaultFieldTexts(descriptor.shape, descriptor.defaults),
+      // I 截面：新建时下翼缘默认联动 = 上翼缘（v10 六尺寸仍全部落盘）。
+      ...(descriptor.shape === 'I' ? { bottomLinked: true } : {}),
       ...(descriptor.offset === true ? { offset: { y: '0', z: '0' } } : {}),
     })),
     // 组合元数据只对组合模板出现；全部可留空（本阶段不做规范规则校验）。
@@ -657,6 +688,10 @@ export function draftWithTemplate(draft, templateValue) {
     return {
       ...next.parts[index],
       materialId: sameRole.materialId ?? '',
+      // 联动开关只在 I 截面之间存在；切到别的形状时丢弃。
+      ...(next.parts[index].shape === 'I' && typeof sameRole.shape === 'string' && sameRole.shape === 'I'
+        ? { bottomLinked: sameRole.bottomLinked !== false }
+        : {}),
       ...(descriptor.offset === true || sameRole.offset !== undefined
         ? {
             offset: {
@@ -760,15 +795,16 @@ export function sectionDraftOf(section, category) {
           parts.find((candidate) => candidate?.role === descriptor.role && candidate?.shape === descriptor.shape) ??
           parts[index]
         const offset = offsetObjectOfPart(part)
+        const shape = part?.shape ?? descriptor.shape
+        const fields =
+          shape === 'rebar-layer' ? rebarFieldsOfPart(part, concreteBounds) : fieldTextsOfPart(part)
         return {
           partId: typeof part?.id === 'string' ? part.id : `part-${String(index + 1)}`,
           role: part?.role ?? descriptor.role,
           materialId: typeof part?.materialId === 'string' ? part.materialId : '',
-          shape: part?.shape ?? descriptor.shape,
-          fields:
-            part?.shape === 'rebar-layer'
-              ? rebarFieldsOfPart(part, concreteBounds)
-              : fieldTextsOfPart(part),
+          shape,
+          fields,
+          ...(shape === 'I' ? { bottomLinked: bottomLinkedOfPart(part, fields) } : {}),
           ...(descriptor.offset === true || offset !== undefined
             ? { offset: offset ?? { y: '0', z: '0' } }
             : {}),
@@ -789,6 +825,7 @@ export function sectionDraftOf(section, category) {
   const part = parts[0]
   const shape = typeof part?.shape === 'string' ? part.shape : ''
   const template = templateOf(shape, 'frame') === undefined ? 'rect' : shape
+  const fields = fieldTextsOfPart(part)
   return {
     name: typeof source.name === 'string' ? source.name : '',
     category: 'frame',
@@ -799,7 +836,8 @@ export function sectionDraftOf(section, category) {
         role: part?.role ?? null,
         materialId: typeof part?.materialId === 'string' ? part.materialId : '',
         shape: typeof part?.shape === 'string' ? part.shape : '',
-        fields: fieldTextsOfPart(part),
+        fields,
+        ...(shape === 'I' ? { bottomLinked: bottomLinkedOfPart(part, fields) } : {}),
         // polygon 之类 v8 没有 part 表达的旧形状：草稿保留原 shape，校验时给
         // "不支持"的显式错误，不静默换形状。
         unsupported: templateOf(shape, 'frame') === undefined ? shape : undefined,
@@ -882,7 +920,23 @@ function fieldTextsOfPart(part) {
     const value = part[field.key]
     fields[field.key] = typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
   }
+  // 旧 v9 夹具 / 未迁移文档没有下翼缘字段：按 v9 语义视为等翼缘（= 上翼缘），
+  // 草稿里补成联动状态；v10 文档里显式给出的下翼缘原样保留。
+  if (part.shape === 'I') {
+    for (const [bottom, top] of I_FLANGE_FIELD_PAIRS) {
+      if (fields[bottom] === '' && fields[top] !== '') fields[bottom] = fields[top]
+    }
+  }
   return fields
+}
+
+/** 从 v8 part + 草稿字段判断 I 截面下翼缘联动状态。 */
+function bottomLinkedOfPart(part, fields) {
+  if (typeof part?.bottomLinked === 'boolean') return part.bottomLinked
+  for (const [bottom, top] of I_FLANGE_FIELD_PAIRS) {
+    if (fields?.[bottom] !== '' && fields?.[bottom] !== fields?.[top]) return false
+  }
+  return true
 }
 
 /* ─────────────────────────── 截面校验 ─────────────────────────── */
@@ -1150,7 +1204,22 @@ function validateFrameSectionDraft(draft, name, errors, byId) {
     }
     const geometry = {}
     let fieldsValid = true
+    const linkedIBottom = descriptor.shape === 'I' && isIBottomLinked(draftPart)
     for (const field of partFieldsOfShape(descriptor.shape)) {
+      // 联动：下翼缘直接取上翼缘值（上翼缘字段已先解析）；不再要求用户
+      // 单独填下翼缘。取消联动后走下面的必填 / 正数校验。
+      if (linkedIBottom) {
+        const pair = I_FLANGE_FIELD_PAIRS.find(([bottom]) => bottom === field.key)
+        if (pair !== undefined) {
+          const topValue = geometry[pair[1]]
+          if (topValue === undefined) {
+            fieldsValid = false
+          } else {
+            geometry[field.key] = topValue
+          }
+          continue
+        }
+      }
       const raw = typeof draftPart.fields?.[field.key] === 'string' ? draftPart.fields[field.key] : ''
       if (raw.trim() === '') {
         errors.push(
@@ -1529,12 +1598,18 @@ function checkPartGeometry(shape, geometry, index) {
       break
     }
     case 'I': {
-      const webNet = geometry.height - 2 * geometry.flangeThickness
+      const webNet = geometry.height - geometry.flangeThickness - geometry.bottomFlangeThickness
       if (!(webNet > 0)) {
-        return fail('flangeThickness', `腹板净高必须 > 0（h − 2·tf=${formatNumber(webNet)}）。`)
+        return fail(
+          'bottomFlangeThickness',
+          `腹板净高必须 > 0（h − 上翼缘厚 − 下翼缘厚=${formatNumber(webNet)}）。`,
+        )
       }
       if (!(geometry.flangeWidth >= geometry.webThickness)) {
-        return fail('flangeWidth', '翼缘宽必须不小于腹板厚。')
+        return fail('flangeWidth', '上翼缘宽必须不小于腹板厚。')
+      }
+      if (!(geometry.bottomFlangeWidth >= geometry.webThickness)) {
+        return fail('bottomFlangeWidth', '下翼缘宽必须不小于腹板厚。')
       }
       break
     }
@@ -1693,7 +1768,16 @@ export function framePreviewPartsOfDraft(draft, materials) {
   for (const [index, descriptor] of descriptors.entries()) {
     const draftPart = draftParts[index] ?? {}
     const geometry = {}
+    const linkedIBottom = descriptor.shape === 'I' && isIBottomLinked(draftPart)
     for (const field of partFieldsOfShape(descriptor.shape)) {
+      if (linkedIBottom) {
+        const pair = I_FLANGE_FIELD_PAIRS.find(([bottom]) => bottom === field.key)
+        if (pair !== undefined) {
+          if (geometry[pair[1]] === undefined) return undefined
+          geometry[field.key] = geometry[pair[1]]
+          continue
+        }
+      }
       const raw = typeof draftPart.fields?.[field.key] === 'string' ? draftPart.fields[field.key] : ''
       if (raw.trim() === '') return undefined
       const value = parseNumberText(raw)

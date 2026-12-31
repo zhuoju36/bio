@@ -58,6 +58,7 @@ import type {
   ProjectDocumentV8,
   ResponseSpectrumDef,
   FrameSection,
+  LinkPropertyDef,
   SectionCompositeMeta,
   SectionPart,
   SolidSection,
@@ -176,6 +177,8 @@ export interface DefinitionsSnapshot {
   readonly massSources: readonly MassSourceDef[]
   /** 命名反应谱库；旧文档没有它 → 空数组（内联谱由打开路径迁移）。 */
   readonly responseSpectra: readonly ResponseSpectrumDef[]
+  /** Link 属性库（v10 / ADR-0100）；旧文档没有它 → 空数组。 */
+  readonly linkProperties: readonly LinkPropertyDef[]
   readonly usage: DefinitionUsage
 }
 
@@ -392,6 +395,7 @@ export function definitionsSnapshot(service: DefinitionService): DefinitionsSnap
     timeFunctions: Array.isArray(document.timeFunctions) ? document.timeFunctions : [],
     massSources: Array.isArray(document.massSources) ? document.massSources : [],
     responseSpectra: Array.isArray(document.responseSpectra) ? document.responseSpectra : [],
+    linkProperties: Array.isArray(document.linkProperties) ? document.linkProperties : [],
     usage: definitionUsage(document),
   }
 }
@@ -845,6 +849,17 @@ function parseSectionParts(raw: unknown): SectionPart[] | undefined {
           flangeWidth: number('flangeWidth'),
           webThickness: number('webThickness'),
           flangeThickness: number('flangeThickness'),
+          // v10 不等翼缘：下翼缘缺省 = 上翼缘（向后兼容只给四尺寸的旧客户端 /
+          // 旧测试）。显式给了就原样使用；给了非数值时交 NaN 给校验器报错，
+          // 不能悄悄退回上翼缘值。
+          bottomFlangeWidth:
+            entry['bottomFlangeWidth'] === undefined
+              ? number('flangeWidth')
+              : number('bottomFlangeWidth'),
+          bottomFlangeThickness:
+            entry['bottomFlangeThickness'] === undefined
+              ? number('flangeThickness')
+              : number('bottomFlangeThickness'),
         } as SectionPart)
         break
       case 'box':

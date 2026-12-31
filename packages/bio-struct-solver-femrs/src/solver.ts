@@ -18,6 +18,7 @@ import {
   IVW_ZERO_TOLERANCE,
   LINK_ELEMENT_TYPE,
   LINK_STIFFNESS_KEYS,
+  LINK_PROPERTY_TYPES,
   MAX_TIME_SERIES_POINTS,
   MEMBRANE3_COROTATIONAL_ELEMENT_TYPE,
   MEMBRANE3_ELEMENT_TYPE,
@@ -282,6 +283,71 @@ export const FEMRS_SUPPORTED_ANALYSIS_TYPES = [
   'time-history',
   'response-spectrum',
 ] as const
+
+/** 非线性 Link 本构类型（`linear` / `coupled-linear` 之外的 v10 Link 属性类型）。 */
+const NONLINEAR_LINK_PROPERTY_TYPES: ReadonlySet<string> = new Set(
+  LINK_PROPERTY_TYPES.filter((type) => type !== 'linear' && type !== 'coupled-linear'),
+)
+
+/**
+ * 非线性时程的内核积分缺省（`NonlinearTransientOptions::default`，与 wasm
+ * `solveNonlinearTransient` 的缺省一致）：HHT-α 取 −0.05，每步 Newton 上限 30，
+ * 相对残差容差 1e-8。文档 / IR 的时程 spec 目前没有这三个字段，因此按内核
+ * 缺省传（不是"凭空造参数"，而是与内核同一默认值并显式写在这里）。
+ */
+const NONLINEAR_TRANSIENT_DEFAULTS = {
+  alpha: -0.05,
+  maxIter: 30,
+  tolerance: 1e-8,
+} as const
+
+/** Link 的 `props` 是否携带 v10 扩展字段（决定走 addLinkEx 还是旧 addLink）。 */
+function isExtendedLinkProps(props: Readonly<Record<string, unknown>>): boolean {
+  return (
+    props['linkPropertyId'] !== undefined ||
+    props['linkPropertyType'] !== undefined ||
+    props['coupledStiffness'] !== undefined ||
+    props['coupledDamping'] !== undefined ||
+    props['beta'] !== undefined ||
+    props['axes'] !== undefined ||
+    props['mass'] !== undefined ||
+    props['rotInertia'] !== undefined ||
+    props['weight'] !== undefined ||
+    props['pDelta'] !== undefined ||
+    props['frequencyDependent'] !== undefined ||
+    props['fixed'] !== undefined ||
+    props['linkGround'] === true ||
+    props['directions'] !== undefined ||
+    props['c1'] !== undefined
+  )
+}
+
+/** Link 属性是否声明了任意 `nonlinear: true` 的方向。 */
+function linkHasNonlinearDirections(props: Readonly<Record<string, unknown>>): boolean {
+  const propertyType = props['linkPropertyType']
+  if (
+    typeof propertyType !== 'string' ||
+    !NONLINEAR_LINK_PROPERTY_TYPES.has(propertyType)
+  ) {
+    return false
+  }
+  const directions = props['directions']
+  if (typeof directions !== 'object' || directions === null || Array.isArray(directions)) {
+    return false
+  }
+  return Object.values(directions as Record<string, unknown>).some(
+    (direction) =>
+      typeof direction === 'object' &&
+      direction !== null &&
+      (direction as Record<string, unknown>)['nonlinear'] === true,
+  )
+}
+
+/** Link 是否有 `fixed: true` 的方向（内核用 MPC 实现，只在线性静力可用）。 */
+function linkHasFixedDirections(props: Readonly<Record<string, unknown>>): boolean {
+  const fixed = props['fixed']
+  return Array.isArray(fixed) && fixed.some((value) => value === true)
+}
 
 /**
  * 阶段化非线性分析（T3）可以使用的单元类型。
@@ -1483,23 +1549,16 @@ export class FemrsSolver implements StructSolverService {
           '续算链必须整条交给 `solveChain` 执行（P4，内核工况步 + 材料状态跨步传递）。',
       )
     }
-    // 时程的两种能力边界必须在入口显式拒绝，不能被"看起来在算"掩盖：
-    //  - `method: 'modal'`（模态叠加 / FNA）需要按模态坐标积分，内核入口只做直接积分；
-    //  - `linearity: 'nonlinear'`（非线性时程）需要材料/几何状态跨步更新，当前没有。
-    // 静默用直接积分或线性假定代替，会得到一条"形状像时程、物理却不同"的历史。
+    // 时程的模态叠加（`method: 'modal'`）仍需显式拒绝：内核入口只做直接积分。
+    // `linearity: 'nonlinear'` 自 fem-rs 0.4.0 起走 `solveNonlinearTransient`
+    // （见 `#solveTimeHistory`）；旧产物缺该入口时在那里显式失败，绝不退回线性
+    // `solveTransient`。
     if (loadCase.type === 'time-history') {
       if (loadCase.spec.method === 'modal') {
         throw new Error(
           `时程工况 ${JSON.stringify(caseName)} 使用 method='modal'（模态叠加 / FNA）：` +
             'femrs 的 solveTransient 是**直接积分**入口，没有模态叠加；' +
             '按直接积分算会得到另一套数值却自称模态法结果。请改用 method: \'direct\'，或等模态叠加落地。',
-        )
-      }
-      if (loadCase.spec.linearity === 'nonlinear') {
-        throw new Error(
-          `时程工况 ${JSON.stringify(caseName)} 声明 linearity='nonlinear'（非线性时程）：` +
-            '当前内核的瞬态积分不含材料 / 几何状态更新，按线性假设计算会得到看起来正常、' +
-            '实际漏掉塑性/大位移的结果。请改用 linearity: \'linear\'，或等非线性时程落地。',
         )
       }
     }
@@ -1597,6 +1656,26 @@ export class FemrsSolver implements StructSolverService {
           'P-Δ / 非线性 / 弧长 / 施工阶段都没有对应的约束一致化。' +
           '请把该工况改成 linear-static，或删掉刚性连接（注意：删掉后两端按**铰接**传力，' +
           '不是刚接；实体-框架的弯矩刚接还需要多点运动学 MPC）。',
+      )
+    }
+    // Link 的 fixed 方向由内核 `addLinkEx` 内部的模型 MPC 实现（u2 = u1），
+    // 与刚性连接同一限制：只有线性静力（`linear`）支持 MPC。其余路径必须
+    // 显式拒绝，不能把 fixed 当普通刚度（那会少约束、结果偏软且不报错）。
+    const fixedLinkIds = view.elements
+      .filter(
+        (element) =>
+          element.type === LINK_ELEMENT_TYPE.id &&
+          linkHasFixedDirections(element.props ?? {}),
+      )
+      .map((element) => element.id)
+    if (fixedLinkIds.length > 0 && view.analysisType !== 'linear') {
+      throw new Error(
+        `[NOT_IMPLEMENTED] 分析类型 ${view.analysisType} 不支持 Link 的 fixed 方向` +
+          `（单元 ${fixedLinkIds.slice(0, 5).join('、')}${fixedLinkIds.length > 5 ? ' 等' : ''}）：` +
+          'femrs 的 fixed 用模型 MPC 实现（两边相对变形固结），内核只在**线性静力**装配里' +
+          '支持 MPC；模态 / 屈曲 / 时程 / 反应谱 / P-Δ / 非线性 / 弧长都没有对应约束一致化。' +
+          '请把该工况改成 linear-static，或把 fixed 方向改成一个很大的有效刚度（显式近似，' +
+          '不是强约束；不要误以为它与 fixed 等价）。',
       )
     }
     switch (view.analysisType) {
@@ -3390,10 +3469,12 @@ export class FemrsSolver implements StructSolverService {
     options: SolveOptions,
   ): Promise<TimeHistoryOutcome> {
     const loadCase = this.#timeHistoryCase(model, options)
+    const nonlinearLinearity =
+      loadCase.type === 'time-history' && loadCase.spec.linearity === 'nonlinear'
     if ((loadCase.gravity ?? 0) !== 0) {
       throw new Error(
         `时程分析工况「${loadCase.name}」带 gravity=${String(loadCase.gravity)}：` +
-          'femrs 的 solveTransient 没有重力入口（只接受 addPattern 的时间序列荷载），' +
+          'femrs 的时程入口（solveTransient / solveNonlinearTransient）没有重力入口（只接受 addPattern 的时间序列荷载），' +
           '自重会被静默丢失。请把自重折算成 const 类型的时间序列荷载，' +
           '或把该工况的 gravity 置 0 后重算。',
       )
@@ -3416,7 +3497,17 @@ export class FemrsSolver implements StructSolverService {
     const femrsModel = backend.createModel(model.dofs)
     // 不施加静力荷载（单元 udl / 静力结点力都不进入瞬态分析）。
     const massSource = model.loadCases[0]?.massSource
-    this.#buildGeometry(femrsModel, model, undefined, 'linear', undefined, massSource)
+    // 非线性时程：Link 属性含非线性本构时走 addNonlinearLink；线性时程
+    // （含 linearity 缺省 / 'linear'）一律用 effective* 线性属性，绝不进入本构。
+    this.#buildGeometry(
+      femrsModel,
+      model,
+      undefined,
+      'linear',
+      undefined,
+      massSource,
+      nonlinearLinearity ? 'nonlinear' : 'linear',
+    )
     this.#applyNodalMasses(femrsModel, model, '时程分析')
     this.#applyRestraints(
       femrsModel,
@@ -3465,6 +3556,33 @@ export class FemrsSolver implements StructSolverService {
       this.#applyGroundMotion(femrsModel, groundMotion, loadCase.name)
     }
 
+    if (nonlinearLinearity) {
+      const outcome = await backend.solve({
+        program: femrsModel.program,
+        call: {
+          analysis: 'nonlinear-transient',
+          dt: parameters.dt,
+          steps: parameters.steps,
+          rayleighMass: parameters.rayleighMass,
+          rayleighStiffness: parameters.rayleighStiffness,
+          alpha: NONLINEAR_TRANSIENT_DEFAULTS.alpha,
+          maxIter: NONLINEAR_TRANSIENT_DEFAULTS.maxIter,
+          tolerance: NONLINEAR_TRANSIENT_DEFAULTS.tolerance,
+        },
+      })
+      if (outcome.analysis !== 'nonlinear-transient') {
+        throw new Error(
+          'femrs 非线性时程求解返回了不匹配的分析结果：适配层内部不一致，请报告这个缺陷。',
+        )
+      }
+      return timeHistoryOutcomeOf(
+        outcome.result,
+        parameters,
+        model.dofs,
+        model.nodes.length,
+        groundMotion,
+      )
+    }
     const outcome = await backend.solve({
       program: femrsModel.program,
       call: {
@@ -4314,8 +4432,28 @@ export class FemrsSolver implements StructSolverService {
       }
       return
     }
+    let anyMass = false
     for (const element of model.elements) {
-      if (this.#density(element) !== undefined) continue
+      if (element.type === LINK_ELEMENT_TYPE.id) {
+        // Link 没有材料密度：它的集中质量来自 Link 属性的 `mass` / `rotInertia`
+        // （`addLinkEx` 写入质量矩阵），不是 density。缺省 mass=0 表示该 Link
+        // 不贡献质量，但不能因此要求它带 density（旧 addLink 没有质量入口）。
+        const props = element.props ?? {}
+        const mass = props['mass']
+        const rotInertia = props['rotInertia']
+        if (typeof mass === 'number' && Number.isFinite(mass) && mass > 0) anyMass = true
+        if (
+          Array.isArray(rotInertia) &&
+          rotInertia.some((value) => typeof value === 'number' && Number.isFinite(value) && value > 0)
+        ) {
+          anyMass = true
+        }
+        continue
+      }
+      if (this.#density(element) !== undefined) {
+        anyMass = true
+        continue
+      }
       const fromProps = element.props?.['material']
       const materialName =
         typeof fromProps === 'string' && fromProps.length > 0
@@ -4329,7 +4467,14 @@ export class FemrsSolver implements StructSolverService {
         `${label}需要质量，但${elementLabel}没有 density（kg/m³）：` +
           'femrs 的质量来自材料密度（lumped mass），没有密度就没有质量，' +
           '固有频率 / 位移历史无意义。' +
-          '请在材料定义里补上 density（kg/m³），或改用线性静力分析。',
+        '请在材料定义里补上 density（kg/m³），或改用线性静力分析。',
+      )
+    }
+    if (!anyMass) {
+      throw new Error(
+        `${label}需要质量，但模型没有任何质量来源：没有带 density 的单元，` +
+          '也没有带 mass / rotInertia 的 Link 或节点集中质量。' +
+          '请在材料定义里补上 density（kg/m³）、给 Link 属性补 mass，或改用线性静力分析。',
       )
     }
   }
@@ -4766,7 +4911,16 @@ export class FemrsSolver implements StructSolverService {
      * 里的静力工况仍然按材料密度施加自重/质量（静力不读质量源）。
      */
     massSource?: CaseMassSource,
+    /**
+     * Link 本构选择：`'linear'` 用 effective* 线性属性；`'nonlinear'` 在属性
+     * 声明了非线性方向时用 addNonlinearLink（仅 nonlinear-static / arc-length /
+     * linearity='nonlinear' 的时程传）。缺省跟随 `mode`：几何非线性路径默认
+     * 非线性 Link，线性路径默认线性。
+     */
+    linkNonlinearity?: 'linear' | 'nonlinear',
   ): ReadonlyMap<number, FrameDeadLoad> {
+    const effectiveLinkNonlinearity =
+      linkNonlinearity ?? (mode === 'nonlinear' ? 'nonlinear' : 'linear')
     const coords = new Map<number, Vector3>()
     for (const node of model.nodes) {
       const c: Vector3 = [node.coords[0], node.coords[1], node.coords[2]]
@@ -5687,30 +5841,13 @@ export class FemrsSolver implements StructSolverService {
         continue
       }
       if (element.type === LINK_ELEMENT_TYPE.id) {
-        // Link 是**线性**单元：两条分析路径都允许（内核 Newton 装配按单元遍历，
-        // 线性 Link 与共旋单元可以混用；Link 的 tangent 与几何无关，不会引入
-        // "线性单元混进非线性"的端力口径问题——它的端力是 SAP2000 局部 (u,v,w)，
-        // 与线性/非线性路径无关）。
-        // 它不接受任何分布荷载：IR 校验按 `loadComponents = 0` 机械拒绝，
-        // 因此这里不读 udls / shellSurfaceLoads，也不存在"接进来却没用上"的入口。
-        const stiffness = this.#linkStiffness(element)
-        const [n1, n2] = element.nodes
-        if (n1 === undefined || n2 === undefined) {
-          throw new Error(
-            `单元 ${element.id}（link）的结点不足 2 个，无法构造 Link；` +
-              'IR 校验本应拦下，请检查是否绕过了 validateAnalysisModel。',
-          )
-        }
-        femrsModel.addLink(
-          element.id,
-          n1,
-          n2,
-          stiffness[0],
-          stiffness[1],
-          stiffness[2],
-          stiffness[3],
-          stiffness[4],
-          stiffness[5],
+        // Link 不接受任何分布荷载（IR 校验按 loadComponents=0 机械拒绝），这里
+        // 不读 udls / shellSurfaceLoads。构造分派见 `#addLinkElement`：
+        // 旧 k1..k6 → addLink；扩展 → addLinkEx；非线性本构 → addNonlinearLink。
+        this.#addLinkElement(
+          femrsModel,
+          element,
+          effectiveLinkNonlinearity === 'nonlinear',
         )
         continue
       }
@@ -6236,6 +6373,340 @@ export class FemrsSolver implements StructSolverService {
       )
     }
     return [k1, k2, k3, k4, k5, k6]
+  }
+
+  /** 读取并校验 Link 的 6 个对角刚度（扩展 Link 允许全 0，由 fixed / 耦合矩阵承担连接）。 */
+  #linkDiagonalValues(
+    element: AnalysisElement,
+    allowAllZero: boolean,
+  ): readonly [number, number, number, number, number, number] {
+    const props = element.props ?? {}
+    const values: number[] = []
+    for (const key of LINK_STIFFNESS_KEYS) {
+      const value = props[key]
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        throw new Error(
+          `单元 ${element.id}（link）的刚度 ${key}=${describeValue(value)} 非法：` +
+            '6 个刚度必须是非负有限数（k1..k3 平动 N/m、k4..k6 转动 N·m/rad；' +
+            '0 = 该分量不连接）。负刚度会让结构自激失稳，内核也会报 INVALID_MODEL。' +
+            `实际 props 键：[${Object.keys(props).sort().join(', ')}]`,
+        )
+      }
+      values.push(value)
+    }
+    if (!allowAllZero && values.every((value) => value === 0)) {
+      throw new Error(
+        `单元 ${element.id}（link）的 6 个刚度全是 0：它不连接任何自由度（等于没建），` +
+          '会让相关自由度矩阵奇异。请至少给一个非零刚度，或从模型里删掉这个单元。',
+      )
+    }
+    const [k1, k2, k3, k4, k5, k6] = values
+    if (
+      k1 === undefined ||
+      k2 === undefined ||
+      k3 === undefined ||
+      k4 === undefined ||
+      k5 === undefined ||
+      k6 === undefined
+    ) {
+      throw new Error(
+        `单元 ${element.id}（link）的刚度键与 LINK_STIFFNESS_KEYS 不一致（内部缺陷）：` +
+          `期望 6 项，实际 ${values.length} 项。请报告这个缺陷。`,
+      )
+    }
+    return [k1, k2, k3, k4, k5, k6]
+  }
+
+  /** 扩展线性 Link 的 `addLinkEx` paramsJson（只含内核 `LinkExParams` 认识的键）。 */
+  #linkExParams(element: AnalysisElement): Record<string, unknown> {
+    const props = element.props ?? {}
+    const params: Record<string, unknown> = { k: [...this.#linkDiagonalValues(element, true)] }
+    const parser = this.#linkParamParser(element, props, params)
+    const cKeys = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'] as const
+    if (cKeys.some((key) => props[key] !== undefined)) {
+      params['c'] = cKeys.map((key, index) => {
+        const value = props[key]
+        if (value === undefined) return 0
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+          throw new Error(
+            `单元 ${element.id}（link）的阻尼 ${key}=${describeValue(value)} 非法：` +
+              '阻尼必须是非负有限数（N·s/m 或 N·m·s/rad）。',
+          )
+        }
+        void index
+        return value
+      })
+    }
+    parser.copy('beta')
+    parser.axes()
+    parser.copyNonnegative('mass')
+    parser.rotInertia()
+    parser.copyNonnegative('weight')
+    parser.pDelta()
+    parser.matrix('coupledStiffness')
+    parser.matrix('coupledDamping')
+    parser.fixed()
+    parser.frequencyDependent()
+    return params
+  }
+
+  /** 非线性 Link 的 `addNonlinearLink` paramsJson（`type` 单独传）。 */
+  #nonlinearLinkParams(
+    element: AnalysisElement,
+    propertyType: string,
+  ): Record<string, unknown> {
+    const props = element.props ?? {}
+    const directions = props['directions']
+    if (typeof directions !== 'object' || directions === null || Array.isArray(directions)) {
+      throw new Error(
+        `单元 ${element.id}（link）是非线性 Link 属性（${propertyType}），但 props.directions ` +
+          `不是按 U1..R3 索引的对象（实际 ${describeValue(directions)}）；无法构造非线性本构。`,
+      )
+    }
+    const params: Record<string, unknown> = { directions }
+    const parser = this.#linkParamParser(element, props, params)
+    parser.copy('beta')
+    parser.axes()
+    parser.copyNonnegative('mass')
+    parser.rotInertia()
+    parser.copyNonnegative('weight')
+    parser.pDelta()
+    return params
+  }
+
+  /**
+   * Link 参数 JSON 的公共字段收集器：只搬 `LinkExParams` / `NonlinearLinkParams`
+   * 认识的键，并在写进 JSON 前按内核同一口径检查形状。返回对象直接写入 params。
+   */
+  #linkParamParser(
+    element: AnalysisElement,
+    props: Readonly<Record<string, unknown>>,
+    target?: Record<string, unknown>,
+  ): {
+    copy(key: string): void
+    copyNonnegative(key: string): void
+    axes(): void
+    rotInertia(): void
+    pDelta(): void
+    matrix(key: string): void
+    fixed(): void
+    frequencyDependent(): void
+  } {
+    const out = target ?? ({} as Record<string, unknown>)
+    const valueOf = (key: string): unknown => props[key]
+    const descriptor = {
+      copy(key: string): void {
+        const value = valueOf(key)
+        if (value === undefined) return
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          throw new Error(
+            `单元 ${element.id}（link）的 ${key}=${describeValue(value)} 非法：必须是有限数。`,
+          )
+        }
+        out[key] = value
+      },
+      copyNonnegative(key: string): void {
+        const value = valueOf(key)
+        if (value === undefined) return
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+          throw new Error(
+            `单元 ${element.id}（link）的 ${key}=${describeValue(value)} 非法：必须是非负有限数。`,
+          )
+        }
+        out[key] = value
+      },
+      axes(): void {
+        const value = valueOf('axes')
+        if (value === undefined) return
+        const rows = Array.isArray(value)
+          ? value.length === 9
+            ? [
+                value.slice(0, 3),
+                value.slice(3, 6),
+                value.slice(6, 9),
+              ]
+            : value
+          : undefined
+        if (
+          !Array.isArray(rows) ||
+          rows.length !== 3 ||
+          !rows.every(
+            (row) =>
+              Array.isArray(row) &&
+              row.length === 3 &&
+              row.every((component) => typeof component === 'number' && Number.isFinite(component)),
+          )
+        ) {
+          throw new Error(
+            `单元 ${element.id}（link）的 axes=${describeValue(value)} 非法：` +
+              '必须是 3×3 有限数（行 = 局部 x/y/z）或 9 个数的扁平数组。',
+          )
+        }
+        out['axes'] = rows
+      },
+      rotInertia(): void {
+        const value = valueOf('rotInertia')
+        if (value === undefined) return
+        if (
+          !Array.isArray(value) ||
+          value.length !== 3 ||
+          !value.every((component) => typeof component === 'number' && Number.isFinite(component))
+        ) {
+          throw new Error(
+            `单元 ${element.id}（link）的 rotInertia=${describeValue(value)} 非法：` +
+              '必须是 3 个有限数 [rx, ry, rz]（kg·m²）。',
+          )
+        }
+        out['rotInertia'] = value
+      },
+      pDelta(): void {
+        const value = valueOf('pDelta')
+        if (value === undefined) return
+        if (
+          !Array.isArray(value) ||
+          value.length !== 4 ||
+          !value.every((component) => typeof component === 'number' && Number.isFinite(component))
+        ) {
+          throw new Error(
+            `单元 ${element.id}（link）的 pDelta=${describeValue(value)} 非法：` +
+              '必须是 4 个有限数 [PDM2I, PDM2J, PDM3I, PDM3J]。',
+          )
+        }
+        out['pDelta'] = value
+      },
+      matrix(key: string): void {
+        const value = valueOf(key)
+        if (value === undefined) return
+        if (
+          !Array.isArray(value) ||
+          value.length !== 36 ||
+          !value.every((component) => typeof component === 'number' && Number.isFinite(component))
+        ) {
+          throw new Error(
+            `单元 ${element.id}（link）的 ${key}=${describeValue(value)} 非法：` +
+              '必须是 6×6 行主序的 36 个有限数。',
+          )
+        }
+        out[key] = value
+      },
+      fixed(): void {
+        const value = valueOf('fixed')
+        if (value === undefined) return
+        if (
+          !Array.isArray(value) ||
+          value.length !== 6 ||
+          !value.every((flag) => typeof flag === 'boolean')
+        ) {
+          throw new Error(
+            `单元 ${element.id}（link）的 fixed=${describeValue(value)} 非法：` +
+              '必须是 6 个布尔值（U1/U2/U3/R1/R2/R3 相对变形是否固结）。',
+          )
+        }
+        out['fixed'] = value
+      },
+      frequencyDependent(): void {
+        const value = valueOf('frequencyDependent')
+        if (value === undefined) return
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+          throw new Error(
+            `单元 ${element.id}（link）的 frequencyDependent=${describeValue(value)} 非法：` +
+              '必须是 { frequencies, stiffness, damping } 对象。',
+          )
+        }
+        out['frequencyDependent'] = value
+      },
+    }
+    return descriptor
+  }
+
+  /**
+   * 构造一个 Link 单元：
+   *  - 旧 IR（只有 k1..k6，没有 v10 扩展字段）→ 旧 `addLink`，逐位保持旧模型；
+   *  - 非线性分析且属性含 `nonlinear: true` 方向 → `addNonlinearLink`；
+   *  - 其余扩展 Link → `addLinkEx`（线性分析 / 线性时程 / 模态用 effective*）。
+   *
+   * 旧产物缺 `addLinkEx` / `addNonlinearLink` 时显式失败并提示升级 0.4.0，
+   * 绝不退回 `addLink`（会丢掉局部轴 / 阻尼 / 耦合 / fixed / 本构）。
+   */
+  #addLinkElement(
+    femrsModel: FemrsModel,
+    element: AnalysisElement,
+    nonlinearPath: boolean,
+  ): void {
+    const props = element.props ?? {}
+    const [n1, n2] = element.nodes
+    if (n1 === undefined || n2 === undefined) {
+      throw new Error(
+        `单元 ${element.id}（link）的结点不足 2 个，无法构造 Link；` +
+          'IR 校验本应拦下，请检查是否绕过了 validateAnalysisModel。',
+      )
+    }
+    if (!isExtendedLinkProps(props)) {
+      const stiffness = this.#linkStiffness(element)
+      femrsModel.addLink(
+        element.id,
+        n1,
+        n2,
+        stiffness[0],
+        stiffness[1],
+        stiffness[2],
+        stiffness[3],
+        stiffness[4],
+        stiffness[5],
+      )
+      return
+    }
+    const propertyTypeRaw = props['linkPropertyType']
+    const propertyType =
+      typeof propertyTypeRaw === 'string' ? propertyTypeRaw : undefined
+    const useNonlinear = nonlinearPath && linkHasNonlinearDirections(props)
+    if (useNonlinear) {
+      if (linkHasFixedDirections(props)) {
+        throw new Error(
+          `单元 ${element.id}（link）的非线性 Link 含 fixed 方向：femrs 用模型 MPC 实现 fixed，` +
+            '但非线性分析路径没有 MPC 入口（内核会报 NOT_IMPLEMENTED）。' +
+            '请把 fixed 方向改成有效刚度，或把该方向从非线性 Link 中移除后再做非线性分析。',
+        )
+      }
+      if (propertyType === undefined || !NONLINEAR_LINK_PROPERTY_TYPES.has(propertyType)) {
+        throw new Error(
+          `单元 ${element.id}（link）标为非线性 Link，但 linkPropertyType=` +
+            `${describeValue(propertyTypeRaw)} 不是非线性本构类型；无法调用 addNonlinearLink。`,
+        )
+      }
+      const addNonlinear = femrsModel.addNonlinearLink
+      if (typeof addNonlinear !== 'function') {
+        throw new Error(
+          `单元 ${element.id}（link）需要 femrs 的 addNonlinearLink 入口（非线性 Link 本构 ` +
+            `${propertyType}）：当前 WASM 产物没有该导出，需要 fem-rs 0.4.0+。` +
+            '请升级并重建 WASM 产物；不会用 addLinkEx 的线性有效刚度代替（那会漏掉非线性本构）。',
+        )
+      }
+      addNonlinear.call(
+        femrsModel,
+        element.id,
+        n1,
+        n2,
+        propertyType,
+        JSON.stringify(this.#nonlinearLinkParams(element, propertyType)),
+      )
+      return
+    }
+    const addLinkEx = femrsModel.addLinkEx
+    if (typeof addLinkEx !== 'function') {
+      throw new Error(
+        `单元 ${element.id}（link）是 v10 扩展 Link（局部轴 / 阻尼 / 耦合 / 质量 / fixed / ` +
+          'Link 属性），需要 femrs 的 addLinkEx 入口（fem-rs 0.4.0+）：当前 WASM 产物没有该导出。' +
+          '请升级并重建 WASM 产物；不会退回旧 addLink（那会丢掉扩展属性）。',
+      )
+    }
+    addLinkEx.call(
+      femrsModel,
+      element.id,
+      n1,
+      n2,
+      JSON.stringify(this.#linkExParams(element)),
+    )
   }
 
   /**

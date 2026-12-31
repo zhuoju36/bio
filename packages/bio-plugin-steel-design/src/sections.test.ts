@@ -139,10 +139,109 @@ test('组合截面仍显式拒绝（不会取主材当均质截面）', () => {
     composite: { type: 'SRC' },
     parts: [
       { id: 'part-1', role: 'concrete', materialId: 'mat-1', shape: 'rect', width: 0.4, height: 0.4 },
-      { id: 'part-2', role: 'steel', materialId: 'mat-2', shape: 'I', height: 0.2, flangeWidth: 0.2, webThickness: 0.008, flangeThickness: 0.012 },
+      { id: 'part-2', role: 'steel', materialId: 'mat-2', shape: 'I', height: 0.2, flangeWidth: 0.2, webThickness: 0.008, flangeThickness: 0.012, bottomFlangeWidth: 0.2, bottomFlangeThickness: 0.012 },
     ],
   }
   const spec = sectionSpecOfDocument(composite)
   assert.equal(isSectionFailure(spec), true)
   if (isSectionFailure(spec)) assert.match(spec.reason, /组合截面/u)
+})
+
+test('v10 不等翼缘 I：映射保留真实上下翼缘，几何按真实截面计算并标为单轴对称', () => {
+  const section = uniform({
+    id: 'part-1',
+    role: 'steel',
+    materialId: 'mat-1',
+    shape: 'I',
+    height: 0.4,
+    flangeWidth: 0.3,
+    webThickness: 0.01,
+    flangeThickness: 0.016,
+    bottomFlangeWidth: 0.15,
+    bottomFlangeThickness: 0.01,
+  })
+  const spec = sectionSpecOfDocument(section)
+  assert.equal(isSectionFailure(spec), false)
+  if (isSectionFailure(spec)) return
+  assert.deepEqual(spec.params, {
+    h: 0.4,
+    b: 0.3,
+    tw: 0.01,
+    tf: 0.016,
+    bb: 0.15,
+    tb: 0.01,
+  })
+
+  const outcome = computeDesignSection(spec)
+  assert.equal(outcome.ok, true)
+  if (!outcome.ok) return
+  assert.equal(outcome.sectionForm, 'single-symmetric')
+
+  // 独立手算（上翼缘 b×tf、下翼缘 bb×tb、腹板 hw×tw）。
+  const h = 0.4
+  const b = 0.3
+  const tf = 0.016
+  const bb = 0.15
+  const tb = 0.01
+  const tw = 0.01
+  const hw = h - tf - tb
+  const topArea = b * tf
+  const bottomArea = bb * tb
+  const webArea = hw * tw
+  const A = topArea + bottomArea + webArea
+  const yTop = h - tf / 2
+  const yBottom = tb / 2
+  const yWeb = tb + hw / 2
+  const yc = (topArea * yTop + bottomArea * yBottom + webArea * yWeb) / A
+  const Ix =
+    (b * tf ** 3) / 12 +
+    topArea * (yTop - yc) ** 2 +
+    (bb * tb ** 3) / 12 +
+    bottomArea * (yBottom - yc) ** 2 +
+    (tw * hw ** 3) / 12 +
+    webArea * (yWeb - yc) ** 2
+  const Iy = (tf * b ** 3 + tb * bb ** 3 + hw * tw ** 3) / 12
+  const Wx = Ix / Math.max(yc, h - yc)
+  const Wy = Iy / (Math.max(b, bb) / 2)
+  const close = (actual: number, expected: number, label: string): void => {
+    assert.ok(
+      Math.abs(actual - expected) <= 1e-12 * Math.max(1, Math.abs(expected)),
+      `${label}：实际 ${actual}，期望 ${expected}`,
+    )
+  }
+  close(outcome.A, A, 'A')
+  close(outcome.Ix, Ix, 'Ix')
+  close(outcome.Iy, Iy, 'Iy')
+  close(outcome.Wx, Wx, 'Wx')
+  close(outcome.Wy, Wy, 'Wy')
+  close(outcome.thicknessMm, 16, 'thicknessMm')
+  assert.ok(outcome.plasticModulusW !== undefined && outcome.plasticModulusW > 0)
+  assert.ok(outcome.plasticModulusV !== undefined && outcome.plasticModulusV > 0)
+
+  // 与"只用上翼缘"的等翼缘截面不同：确认没有静默按上翼缘算。
+  const topOnly = computeDesignSection({
+    shape: 'h',
+    params: { h, b, tw, tf },
+  })
+  assert.equal(topOnly.ok, true)
+  if (topOnly.ok) {
+    assert.ok(Math.abs(outcome.A - topOnly.A) > 1e-6, '真实面积必须与只用上翼缘不同')
+    assert.equal(topOnly.sectionForm, 'doubly-symmetric')
+  }
+})
+
+test('v10 等翼缘 I（bb=b、tb=tf）与旧参数结果回归一致', () => {
+  const specs = [
+    { shape: 'h' as const, params: { h: 0.3, b: 0.2, tw: 0.008, tf: 0.012 } },
+    {
+      shape: 'h' as const,
+      params: { h: 0.3, b: 0.2, tw: 0.008, tf: 0.012, bb: 0.2, tb: 0.012 },
+    },
+  ]
+  const [legacy, explicit] = specs.map((spec) => computeDesignSection(spec))
+  assert.equal(legacy?.ok, true)
+  assert.equal(explicit?.ok, true)
+  if (!legacy?.ok || !explicit?.ok) return
+  assert.deepEqual(explicit, legacy)
+  assert.equal(explicit.sectionForm, 'doubly-symmetric')
 })

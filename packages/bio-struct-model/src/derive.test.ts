@@ -2692,6 +2692,8 @@ test('派生（复合截面）：SRC 用居中 H 型钢可算，J 标记 include
         flangeWidth: 0.4,
         webThickness: 0.013,
         flangeThickness: 0.021,
+        bottomFlangeWidth: 0.4,
+        bottomFlangeThickness: 0.021,
       },
     ],
   }
@@ -2750,6 +2752,8 @@ test('派生（复合截面）：整体开口组合（两块 H，无闭口/实�
         flangeWidth: 0.2,
         webThickness: 0.008,
         flangeThickness: 0.012,
+        bottomFlangeWidth: 0.2,
+        bottomFlangeThickness: 0.012,
         offset: [0, 0],
       },
       {
@@ -2761,6 +2765,8 @@ test('派生（复合截面）：整体开口组合（两块 H，无闭口/实�
         flangeWidth: 0.2,
         webThickness: 0.008,
         flangeThickness: 0.012,
+        bottomFlangeWidth: 0.2,
+        bottomFlangeThickness: 0.012,
         offset: [0.25, 0],
       },
     ],

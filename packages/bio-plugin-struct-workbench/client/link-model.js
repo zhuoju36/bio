@@ -23,8 +23,14 @@
 
 import { t } from './i18n.js'
 import { requireConfirm, resolveConfirm as resolveConfirmFrom } from './dialog-confirm.js'
+import {
+  linkPropertyOf,
+  linkPropertySummaryRows,
+  linkPropertyTypeLabel,
+} from './link-property-model.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { jointPointOf, memberJointIds, membersById } from './nodes.js'
+import { toDisplayAngle } from './units.js'
 
 /** 工作台 → 视口：请求打开连接刚度对话框。`detail = { link, handled }`。 */
 export const LINK_EDIT_EVENT = 'bio:struct-link-edit'
@@ -108,11 +114,18 @@ export function formatLinkPointCompact(point) {
 export function linkTreeDetail(document, link) {
   const positions = linkJointPoints(document, link)
   const first = formatLinkPointCompact(positions[0])
-  const second = formatLinkPointCompact(positions[1])
+  const second =
+    link?.linkGround === true || memberJointIds(link).length === 1
+      ? t('workbench.link.ground-label')
+      : formatLinkPointCompact(positions[1])
+  const summary =
+    typeof link?.linkPropertyId === 'string' && link.linkPropertyId !== ''
+      ? (linkPropertyBriefText(document, link) ?? linkStiffnessSummary(link))
+      : linkStiffnessSummary(link)
   return t('workbench.link.detail', {
     first,
     second,
-    summary: linkStiffnessSummary(link),
+    summary,
   })
 }
 
@@ -164,6 +177,64 @@ export function linkStiffnessRows(link) {
   })
 }
 
+/* ─────────────── v10 Link 构件字段（ADR-0100）的只读显示 ─────────────── */
+
+/** Link 的 β（弧度存储）显示文本：与构件 β 同一显示口径（度）。 */
+export function linkBetaText(link) {
+  return typeof link?.beta === 'number' && Number.isFinite(link.beta)
+    ? toDisplayAngle(link.beta)
+    : toDisplayAngle(0)
+}
+
+/** Link 的显式局部轴行：`x (...) · y (...)`；未给出返回 undefined（不显示空行）。 */
+export function linkAxesText(link) {
+  const axes = link?.linkAxes
+  if (axes === null || typeof axes !== 'object') return undefined
+  const x = formatLinkPoint(axes.x)
+  const y = formatLinkPoint(axes.y)
+  if (x === '—' || y === '—') return undefined
+  return `${t('workbench.link.link-axes-x')} ${x} · ${t('workbench.link.link-axes-y')} ${y}`
+}
+
+/** 1-joint 落地 Link 的说明；两结点返回 undefined。 */
+export function linkGroundText(link) {
+  const joints = memberJointIds(link)
+  if (link?.linkGround === true || joints.length === 1) {
+    return t('workbench.link.ground-yes')
+  }
+  return undefined
+}
+
+/**
+ * Link 属性（`linkPropertyId` → `document.linkProperties`）的显示行。
+ *
+ * 只有 `linkPropertyId` 存在时才走属性库；没有引用时返回 `undefined`，调用方
+ * 继续显示 legacy 六刚度（兼容旧文档 / 旧构造）。
+ */
+export function linkPropertyRowsOf(document, link) {
+  const id = typeof link?.linkPropertyId === 'string' ? link.linkPropertyId : ''
+  if (id === '') return undefined
+  const property = linkPropertyOf(document, id)
+  if (property === undefined) {
+    return [
+      {
+        label: t('workbench.link.property'),
+        value: t('workbench.link.property-missing', { id }),
+      },
+    ]
+  }
+  return linkPropertySummaryRows(property).map((row) => ({ label: row.label, value: row.value }))
+}
+
+/** Link 属性 / legacy 刚度的一句话摘要（模型树用）。 */
+export function linkPropertyBriefText(document, link) {
+  const id = typeof link?.linkPropertyId === 'string' ? link.linkPropertyId : ''
+  if (id === '') return undefined
+  const property = linkPropertyOf(document, id)
+  if (property === undefined) return t('workbench.link.property-missing', { id })
+  return `${t('workbench.link.property')}：${String(property.name ?? id)}（${linkPropertyTypeLabel(property.type)}）`
+}
+
 /**
  * 从**服务端派生 warning 清单**里取出属于某条 Link 的告警。
  *
@@ -199,6 +270,7 @@ export function linkWarnings(warnings, linkId) {
 function copyLink(document, link) {
   const positions = linkJointPoints(document, link)
   const stiffness = Array.isArray(link?.stiffness) ? link.stiffness : []
+  const axes = link?.linkAxes
   return {
     ...(finiteNumber(link?.id) === undefined ? {} : { id: finiteNumber(link.id) }),
     ...(typeof link?.name === 'string' ? { name: link.name } : {}),
@@ -206,6 +278,22 @@ function copyLink(document, link) {
       Array.isArray(point) ? [point[0], point[1], point[2]] : point,
     ),
     stiffness: stiffness.map((value) => value),
+    ...(typeof link?.beta === 'number' && Number.isFinite(link.beta) ? { beta: link.beta } : {}),
+    ...(axes !== null &&
+    typeof axes === 'object' &&
+    normalizePoint(axes.x) !== undefined &&
+    normalizePoint(axes.y) !== undefined
+      ? {
+          linkAxes: {
+            x: normalizePoint(axes.x),
+            y: normalizePoint(axes.y),
+          },
+        }
+      : {}),
+    ...(link?.linkGround === true ? { linkGround: true } : {}),
+    ...(typeof link?.linkPropertyId === 'string' && link.linkPropertyId !== ''
+      ? { linkPropertyId: link.linkPropertyId }
+      : {}),
   }
 }
 

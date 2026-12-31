@@ -140,6 +140,8 @@ export function iFrameSection(
     readonly flangeWidth: number
     readonly webThickness: number
     readonly flangeThickness: number
+    readonly bottomFlangeWidth?: number
+    readonly bottomFlangeThickness?: number
   },
 ): FrameSection {
   return {
@@ -157,6 +159,8 @@ export function iFrameSection(
         flangeWidth: dimensions.flangeWidth,
         webThickness: dimensions.webThickness,
         flangeThickness: dimensions.flangeThickness,
+        bottomFlangeWidth: dimensions.bottomFlangeWidth ?? dimensions.flangeWidth,
+        bottomFlangeThickness: dimensions.bottomFlangeThickness ?? dimensions.flangeThickness,
       },
     ],
   }
@@ -261,6 +265,8 @@ function legacyFrameSectionToV8(
         flangeWidth: value('b'),
         webThickness: value('tw'),
         flangeThickness: value('tf'),
+        bottomFlangeWidth: value('bb') || value('b'),
+        bottomFlangeThickness: value('tb') || value('tf'),
       }
       break
     default:

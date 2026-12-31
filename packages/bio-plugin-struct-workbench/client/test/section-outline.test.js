@@ -313,3 +313,50 @@ test('general part：预览用等面积圆占位，面积误差 < 0.5%', () => {
   const area = outlineArea(outline)
   assert.ok(Math.abs(area - 0.18) / 0.18 < 0.005, `预览面积 ${area} 应接近 A=0.18`)
 })
+
+test('I part 不等翼缘：轮廓面积 / 宽高包络按真实上下翼缘，形心落在真实形心', () => {
+  const part = {
+    id: 'part-1',
+    role: 'steel',
+    materialId: 'mat-2',
+    shape: 'I',
+    height: 0.5,
+    flangeWidth: 0.3,
+    flangeThickness: 0.02,
+    webThickness: 0.012,
+    bottomFlangeWidth: 0.2,
+    bottomFlangeThickness: 0.016,
+  }
+  const outline = sectionPartOutline(part)
+  assert.ok(outline !== null)
+  const computed = registry.get('h').compute({
+    h: 0.5,
+    b: 0.3,
+    tw: 0.012,
+    tf: 0.02,
+    bb: 0.2,
+    tb: 0.016,
+  })
+  const area = outlineArea(outline)
+  assert.ok(Math.abs(area - computed.A) / computed.A < 1e-9, `轮廓面积 ${area} 应等于 A=${computed.A}`)
+  // 包络宽取上下翼缘较大者（上翼缘 0.3 > 下翼缘 0.2）。
+  assert.ok(Math.abs(outline.width - 0.3) < 1e-9)
+  assert.ok(Math.abs(outline.height - 0.5) < 1e-9)
+  // 形心已平移到原点（outlineCentroid 带符号面积）。
+  const centroid = outlineCentroid(outline)
+  assert.ok(Math.abs(centroid.x) < 1e-9)
+  assert.ok(Math.abs(centroid.y) < 1e-9)
+
+  // 等翼缘 v8 part（缺省 bottom 字段）与旧参数完全一致。
+  const equal = sectionPartOutline({
+    ...part,
+    bottomFlangeWidth: undefined,
+    bottomFlangeThickness: undefined,
+    flangeWidth: 0.3,
+    flangeThickness: 0.02,
+  })
+  const legacy = sectionOutline('h', { h: 0.5, b: 0.3, tw: 0.012, tf: 0.02 })
+  assert.ok(equal !== null && legacy !== null)
+  assert.deepEqual(outlineBoundingBox(equal), outlineBoundingBox(legacy))
+  assert.ok(Math.abs(outlineArea(equal) - outlineArea(legacy)) < 1e-12)
+})

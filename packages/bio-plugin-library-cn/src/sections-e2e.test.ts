@@ -86,6 +86,8 @@ function portalFrame(): StructModel {
             flangeWidth: H_PARAMS.b,
             webThickness: H_PARAMS.tw,
             flangeThickness: H_PARAMS.tf,
+            bottomFlangeWidth: H_PARAMS.b,
+            bottomFlangeThickness: H_PARAMS.tf,
           },
         ],
       },

@@ -46,8 +46,12 @@ import {
 import { solidIssueCodeText, solidIssuesFrom } from './solid-diagnostics.js'
 import {
   formatLinkPoint,
+  linkAxesText,
+  linkBetaText,
+  linkGroundText,
   linkJointPoints,
   linkMemberById,
+  linkPropertyRowsOf,
   linkStiffnessRows,
   linkTreeLabel,
   linkWarnings,
@@ -3514,14 +3518,38 @@ function buildPropertiesCore(view) {
     }
     const positions = linkJointPoints(document, link)
     const name = typeof link.name === 'string' && link.name.length > 0 ? link.name : '—'
+    const ground = linkGroundText(link)
+    const axesText = linkAxesText(link)
+    const propertyRows = linkPropertyRowsOf(document, link)
     const rows = [
       row(t('workbench.link.id'), `#${String(finiteNumber(link.id) ?? '?')}`),
       row(t('workbench.link.name'), name),
       row(t('workbench.link.endpoint1'), formatLinkPoint(positions[0])),
-      row(t('workbench.link.endpoint2'), formatLinkPoint(positions[1])),
-      ...linkStiffnessRows(link).map((spec) =>
-        row(`${t(`workbench.link.${spec.kind}`)} ${spec.axis}`, spec.value),
+      row(
+        t('workbench.link.endpoint2'),
+        ground === undefined ? formatLinkPoint(positions[1]) : t('workbench.link.ground-label'),
       ),
+      row(t('workbench.link.beta'), linkBetaText(link)),
+      ...(axesText === undefined
+        ? []
+        : [row(t('workbench.link.link-axes'), axesText)]),
+      ...(ground === undefined ? [] : [row(t('workbench.link.link-ground'), ground)]),
+      ...(propertyRows === undefined
+        ? linkStiffnessRows(link).map((spec) =>
+            row(`${t(`workbench.link.${spec.kind}`)} ${spec.axis}`, spec.value),
+          )
+        : [
+            ...propertyRows.map((entry) => row(entry.label, entry.value)),
+            // 并存时以 linkPropertyId 为准；明确告诉用户旧简写被忽略，不静默。
+            ...(Array.isArray(link.stiffness)
+              ? [
+                  row(
+                    t('workbench.link.property-legacy-ignored'),
+                    t('workbench.link.property-legacy-ignored-value'),
+                  ),
+                ]
+              : []),
+          ]),
     ]
     return {
       empty: false,

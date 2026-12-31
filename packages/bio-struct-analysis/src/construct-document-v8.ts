@@ -27,6 +27,7 @@
 import {
   FORMAT_VERSION,
   FORMAT_VERSION_COORDINATE,
+  LINK_DOFS,
   NODE_SNAP_TOLERANCE,
   isLocalAxesShape,
   nodeKey,
@@ -349,6 +350,39 @@ function maxV6EntityId(document: Record<string, unknown>): number {
 }
 
 /**
+ * 构造路径对 v10 工字型 part 的兼容：输入没给下翼缘尺寸时按**等翼缘**补
+ * （`bottomFlangeWidth = flangeWidth`、`bottomFlangeThickness = flangeThickness`）。
+ *
+ * 构造输入常是"新建 / 测试夹具"，只关心上翼缘；文件打开路径不走这里，
+ * v10 文件缺下翼缘字段仍由校验器报错（不猜）。只补 `undefined` 的字段：
+ * 显式给了 0 / 负数等坏值原样保留，交给校验器报 `part-geometry-invalid`。
+ */
+function fillMissingIShapeBottomFlanges(frameSections: unknown): unknown {
+  if (!Array.isArray(frameSections)) return frameSections
+  return frameSections.map((section) => {
+    if (!isRecord(section)) return section
+    const parts: unknown = section['parts']
+    if (!Array.isArray(parts)) return section
+    let changed = false
+    const nextParts = parts.map((part) => {
+      if (!isRecord(part) || part['shape'] !== 'I') return part
+      const width: unknown = part['bottomFlangeWidth']
+      const thickness: unknown = part['bottomFlangeThickness']
+      if (width !== undefined && thickness !== undefined) return part
+      changed = true
+      return {
+        ...part,
+        ...(width === undefined ? { bottomFlangeWidth: part['flangeWidth'] } : {}),
+        ...(thickness === undefined
+          ? { bottomFlangeThickness: part['flangeThickness'] }
+          : {}),
+      }
+    })
+    return changed ? { ...section, parts: nextParts } : section
+  })
+}
+
+/**
  * 把 **v6 形状（坐标几何）的文档构造为 v7**（joints 一等实体）。
  *
  * 这是"坐标形状 → joints"的**唯一构造核心**：最小模型新建（`normalizeDocumentV7`）
@@ -401,7 +435,7 @@ function maxV6EntityId(document: Record<string, unknown>): number {
  * （计划 §6）。引用不到的坐标（悬空 `Group.nodeRefs`、坏支座锚点、坏荷载锚点）
  * 不猜、不造假实体，逐条写进 `issues`。
  *
- * @throws 文档不是对象、或 `formatVersion` 是 v8（已构造）时。
+ * @throws 文档不是对象、或 `formatVersion` 是当前已构造版本时。
  */
 export function documentV8FromCoordinates(
   document: DocumentV8CoordinateSource,
@@ -878,6 +912,7 @@ export function documentV8FromCoordinates(
     }
   })
 
+  const frameSectionsV10 = fillMissingIShapeBottomFlanges(restDocument['frameSections'])
   const documentV8 = {
     // 截面字段齐全才是一份 v8 文档（ADR-0059 / P4-A）：坐标构造输入常只关心
     // 正在使用的族，缺省补空数组；**文件打开路径不补默认值**（校验器仍报
@@ -885,6 +920,7 @@ export function documentV8FromCoordinates(
     ...(restDocument['solidSections'] === undefined ? { solidSections: [] } : {}),
     ...(restDocument['cableSections'] === undefined ? { cableSections: [] } : {}),
     ...restDocument,
+    ...(frameSectionsV10 === undefined ? {} : { frameSections: frameSectionsV10 }),
     formatVersion: FORMAT_VERSION,
     nextId,
     nextJointId,
@@ -1032,7 +1068,47 @@ export function toV6View(
     delete rest['taper']
     delete rest['taperSegments']
     if (kind === 'link') {
-      const stiffness: unknown = member['stiffness']
+      if (coords.length === 1) {
+        emit({
+          code: 'view-link-ground-unsupported',
+          severity: 'warning',
+          message:
+            `${memberLabel} 是 1 个 joint 的落地 Link（linkGround）：v6 的 Link 必须有 2 个坐标端点` +
+            '（i / j），只读视图无法表达 j 端接地，已跳过该连接。完整能力请直接消费 v7 文档。',
+          ...(typeof id === 'number' ? { subject: id } : {}),
+        })
+        continue
+      }
+      let stiffness: unknown = member['stiffness']
+      const linkPropertyId: unknown = member['linkPropertyId']
+      if (linkPropertyId !== undefined) {
+        // v6 的 Link 只有 6 个对角刚度：用 Link 属性的 effectiveStiffness 对角分量
+        // 近似，并明确 warning（非线性 / 耦合 / 隔震语义在 v6 视图不表达）。
+        const property = (
+          Array.isArray(documentV8.linkProperties) ? documentV8.linkProperties : []
+        ).find((candidate) => isRecord(candidate) && candidate['id'] === linkPropertyId)
+        const directions = isRecord(property) ? property['directions'] : undefined
+        if (isRecord(directions)) {
+          const diagonal = LINK_DOFS.map((dof) => {
+            const direction: unknown = directions[dof]
+            const effective: unknown = isRecord(direction) ? direction['effectiveStiffness'] : undefined
+            return typeof effective === 'number' && Number.isFinite(effective) ? effective : 0
+          })
+          stiffness = diagonal
+          emit({
+            code: 'view-link-property-not-expressible',
+            severity: 'warning',
+            message:
+              `${memberLabel}（link）使用 Link 属性 ${JSON.stringify(linkPropertyId)}：` +
+              'v6 视图只能表达 6 个对角刚度，已用各方向 effectiveStiffness 近似；' +
+              '非线性 / 耦合 / 隔震属性在只读 v6 视图中不表达。完整能力请直接消费 v7 文档。',
+            ...(typeof id === 'number' ? { subject: id } : {}),
+          })
+        }
+      }
+      delete rest['linkPropertyId']
+      delete rest['linkAxes']
+      delete rest['linkGround']
       if (!Array.isArray(stiffness) || stiffness.length !== 6) {
         emit({
           code: 'view-link-stiffness-missing',
