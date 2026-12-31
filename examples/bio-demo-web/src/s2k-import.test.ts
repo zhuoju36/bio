@@ -1988,7 +1988,12 @@ test('Link：shantou 片段的 60 条 rigid Link / v10 linkProperties / 关节�
   assert.equal(damper?.type, 'damper')
   assert.equal(damper?.directions.U2?.nonlinear, true)
   approx(damper?.directions.U2?.stiffness, 300_000_000, 'VDWX stiffness')
-  approx(damper?.directions.U2?.damping, 134_005.09375 * 1000, 'VDWX damping')
+  // N, mm, C 单位下：C_SI = C_mm / (1e-3)^CExp = 134005.09375 * 1000^0.45 ≈ 3,000,000 N·(s/m)^0.45
+  approx(
+    damper?.directions.U2?.damping,
+    134_005.09375 / 1e-3 ** 0.449999988079071,
+    'VDWX damping (exponent-scaled to SI)',
+  )
   approx(damper?.directions.U2?.dampingExponent, 0.449999988079071, 'VDWX CExp')
   assert.equal(damper?.directions.U2?.fixed, undefined)
   assert.equal(document.linkProperties?.find((property) => property.name === 'VDWY')?.type, 'damper')
@@ -2265,7 +2270,7 @@ test('Link：非线性分表（MultiLinear / Gap / Hook / Wen / Friction / Kinem
   approx(byName.get('FRIC')?.directions.U2?.radius, 0.002, 'FRIC radius (mm→m)')
   approx(byName.get('FRIC')?.directions.U2?.frictionCoefficientSlow, 0.05, 'FRIC Slow')
   approx(byName.get('FRIC')?.directions.U2?.frictionCoefficientFast, 0.1, 'FRIC Fast')
-  approx(byName.get('FRIC')?.directions.U2?.rateParameter, 10, 'FRIC Rate')
+  approx(byName.get('FRIC')?.directions.U2?.rateParameter, 10_000, 'FRIC Rate (s/mm → s/m)')
 
   assert.equal(byName.get('KIN')?.type, 'multi-linear-plastic')
   assert.equal(byName.get('KIN')?.directions.U1?.hysteresis, 'kinematic')
@@ -2380,4 +2385,47 @@ test('Link：02 - LINEAR 耦合对（U1U2 / U1R1）映射为 coupled-linear 6×6
   assert.equal(document.members.find((member) => member.kind === 'link')?.linkPropertyId, 'linkprop-COUPLED')
   const validation = validateProjectDocumentV8(document)
   assert.equal(validation.ok, true, validation.issues.map((issue) => issue.code).join(','))
+})
+
+test('Link：零长两点 Link 的重合节点不被 1 µm 吸附合并，且摩擦摆 Rate 按 s/L 换算到 s/m', () => {
+  const text = minimal([
+    [
+      'JOINT COORDINATES',
+      [
+        'Joint=50   CoordSys=GLOBAL   CoordType=Cartesian   XorR=0   Y=0   Z=0   GlobalX=0   GlobalY=0   GlobalZ=0',
+        'Joint=51   CoordSys=GLOBAL   CoordType=Cartesian   XorR=0   Y=0   Z=0   GlobalX=0   GlobalY=0   GlobalZ=0',
+      ],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 01 - GENERAL',
+      [
+        'Link=FPS1   LinkType="Friction Isolator"   Mass=0   Weight=0   RotInert1=0   RotInert2=0   RotInert3=0   DefLength=1   DefArea=1   PDM2I=0   PDM2J=0   PDM3I=0   PDM3J=0',
+      ],
+    ],
+    [
+      'LINK PROPERTY DEFINITIONS 08 - SLIDING ISOLATOR',
+      [
+        'Link=FPS1   DOF=U1   Fixed=No   NonLinear=No   TransKE=100000',
+        'Link=FPS1   DOF=U2   Fixed=No   NonLinear=Yes   TransKE=1000   TransK=10000   Radius=2000   Slow=0.05   Fast=0.1   Rate=0.04',
+        'Link=FPS1   DOF=U3   Fixed=No   NonLinear=Yes   TransKE=1000   TransK=10000   Radius=2000   Slow=0.05   Fast=0.1   Rate=0.04',
+      ],
+    ],
+    ['CONNECTIVITY - LINK', ['Link=500   JointI=50   JointJ=51   Length=0']],
+    [
+      'LINK PROPERTY ASSIGNMENTS',
+      ['Link=500   LinkType="Friction Isolator"   LinkJoints=TwoJoint   LinkProp=FPS1   LinkFDProp=None   PropMod=1'],
+    ],
+  ])
+  const { document } = plan(text)
+  const link = document.members.find((m) => m.kind === 'link' && m.name === 'Link 500')
+  assert.ok(link !== undefined)
+  assert.equal(link.joints.length, 2)
+  assert.notEqual(link.joints[0], link.joints[1], '零长两点 Link 端点不能合并成自环')
+  assert.deepEqual(link.joints, [50, 51])
+  const fps = document.linkProperties?.find((p) => p.name === 'FPS1')
+  assert.ok(fps !== undefined)
+  // N, mm, C 单位下 Rate = 0.04 s/mm = 40 s/m
+  approx(fps.directions.U2?.rateParameter, 40, 'FPS Rate 换算到 s/m')
+  const validation = validateProjectDocumentV8(document)
+  assert.equal(validation.ok, true, validation.issues.map((i) => i.code).join(','))
 })

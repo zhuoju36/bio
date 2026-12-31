@@ -737,6 +737,9 @@ export function deriveFemrsRequirements(
     if (type === 'cable') hasCatenaryCable = true
     if (type === 'link') {
       // 旧模型只有 k1..k6（addLink）；扩展 / 非线性属性需要 0.4.0 的 Link 能力。
+      const hasAnyDamping = [1, 2, 3, 4, 5, 6].some(
+        (d) => typeof props[`c${d}`] === 'number' && (props[`c${d}`] as number) !== 0,
+      )
       const extended =
         props['linkPropertyId'] !== undefined ||
         props['linkPropertyType'] !== undefined ||
@@ -746,11 +749,28 @@ export function deriveFemrsRequirements(
         props['coupledStiffness'] !== undefined ||
         props['coupledDamping'] !== undefined ||
         props['fixed'] !== undefined ||
-        props['c1'] !== undefined
+        props['mass'] !== undefined ||
+        props['rotInertia'] !== undefined ||
+        props['weight'] !== undefined ||
+        props['pDelta'] !== undefined ||
+        props['frequencyDependent'] !== undefined ||
+        props['directions'] !== undefined ||
+        [1, 2, 3, 4, 5, 6].some((d) => props[`c${d}`] !== undefined)
       if (extended) features.add('link.extended')
       const propertyType = props['linkPropertyType']
       const directions = props['directions']
+      const hasNonlinearAnalysis =
+        staged ||
+        features.has('nonlinear-transient') ||
+        analysisTypes.some(
+          (t) =>
+            t === 'nonlinear-static' ||
+            t === 'arc-length' ||
+            t === 'p-delta' ||
+            t === 'pushover',
+        )
       if (
+        hasNonlinearAnalysis &&
         typeof propertyType === 'string' &&
         NONLINEAR_LINK_PROPERTY_TYPES.has(propertyType) &&
         typeof directions === 'object' &&
@@ -777,7 +797,7 @@ export function deriveFemrsRequirements(
       if (props['mass'] !== undefined || props['rotInertia'] !== undefined) {
         features.add('link.mass')
       }
-      if (typeof props['c1'] === 'number') features.add('element-damping')
+      if (hasAnyDamping) features.add('element-damping')
       if (props['frequencyDependent'] !== undefined) features.add('link.frequency-dependent')
     } else if (type === 'frame3d') {
       if (hasDensity) features.add('frame3d.density')

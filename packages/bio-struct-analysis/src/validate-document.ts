@@ -11804,11 +11804,11 @@ function checkLinkPropertyDefinitions(
       if (
         !Array.isArray(rotInertia) ||
         rotInertia.length !== 3 ||
-        !rotInertia.every((component) => isFiniteNumber(component))
+        !rotInertia.every((component) => isFiniteNumber(component) && component >= 0)
       ) {
         add(
           'link-property-value-invalid',
-          `${label} 的 rotInertia=${describeValue(rotInertia)} 必须是 3 个有限数 [rx, ry, rz]（kg·m²）。`,
+          `${label} 的 rotInertia=${describeValue(rotInertia)} 必须是 3 个非负有限数 [rx, ry, rz]（kg·m²）。`,
           'error',
           `${definitionSubject}.rotInertia`,
         )
@@ -12055,7 +12055,17 @@ function checkLinkPropertyDefinitions(
             )
           }
         }
-        if (typeValid) {
+        const hasExplicitNonlinearDirection = Object.values(rawDirections).some(
+          (entry) =>
+            isRecord(entry) &&
+            entry['fixed'] !== true &&
+            entry['nonlinear'] === true,
+        )
+        const requiresTypeFields =
+          rawDirection['fixed'] !== true &&
+          rawDirection['nonlinear'] !== false &&
+          (rawDirection['nonlinear'] === true || !hasExplicitNonlinearDirection)
+        if (typeValid && requiresTypeFields) {
           switch (type) {
             case 'multi-linear-elastic':
             case 'multi-linear-plastic':
@@ -12102,24 +12112,37 @@ function checkLinkPropertyDefinitions(
                 (value) => isFiniteNumber(value) && value > 0,
               )
               break
+            case 'rubber-isolator':
+            case 'high-damping-rubber-isolator':
+              if (rawDirection['nonlinear'] === true) {
+                requireDirectionField(
+                  'yieldStrength',
+                  `${type} 非线性方向需要屈服强度 yieldStrength（>0）`,
+                  (value) => isFiniteNumber(value) && value > 0,
+                )
+              }
+              break
             case 'friction-isolator':
             case 'tc-friction-isolator':
-              requireDirectionField(
-                'radius',
-                `${type} 需要摩擦摆半径 radius（>0）`,
-                (value) => isFiniteNumber(value) && value > 0,
-              )
-              if (
-                rawDirection['frictionCoefficientSlow'] === undefined &&
-                rawDirection['frictionCoefficientFast'] === undefined
-              ) {
-                add(
-                  'link-property-type-field-missing',
-                  `${directionLabel} 缺少 frictionCoefficientSlow / frictionCoefficientFast：` +
-                    `${type} 至少需要一个摩擦系数。`,
-                  'error',
-                  `${directionSubject}.frictionCoefficientSlow`,
+              // U1 为竖向承载方向，水平剪切方向才要求摩擦摆半径与摩擦系数
+              if (dof !== 'U1' || !hasExplicitNonlinearDirection) {
+                requireDirectionField(
+                  'radius',
+                  `${type} 需要摩擦摆半径 radius（>0）`,
+                  (value) => isFiniteNumber(value) && value > 0,
                 )
+                if (
+                  rawDirection['frictionCoefficientSlow'] === undefined &&
+                  rawDirection['frictionCoefficientFast'] === undefined
+                ) {
+                  add(
+                    'link-property-type-field-missing',
+                    `${directionLabel} 缺少 frictionCoefficientSlow / frictionCoefficientFast：` +
+                      `${type} 至少需要一个摩擦系数。`,
+                    'error',
+                    `${directionSubject}.frictionCoefficientSlow`,
+                  )
+                }
               }
               break
             default:

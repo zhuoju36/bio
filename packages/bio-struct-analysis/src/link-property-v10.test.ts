@@ -107,6 +107,47 @@ test('合法的最小线弹性 Link：linkPropertyId + linear 属性（U1 非零
   assert.deepEqual(codesOf(docWithProperty(linearProperty())), [])
 })
 
+test('合法：多方向非线性 Link 混用线性 U1 与非线性 U2/U3（摩擦摆/阻尼器）通过校验', () => {
+  const isolator = {
+    id: 'lp-1',
+    name: 'FPS',
+    type: 'friction-isolator',
+    directions: {
+      U1: { effectiveStiffness: 1e9 },
+      U2: {
+        effectiveStiffness: 1e6,
+        nonlinear: true,
+        stiffness: 1e7,
+        radius: 2.0,
+        frictionCoefficientSlow: 0.05,
+        frictionCoefficientFast: 0.08,
+      },
+      U3: {
+        effectiveStiffness: 1e6,
+        nonlinear: true,
+        stiffness: 1e7,
+        radius: 2.0,
+        frictionCoefficientSlow: 0.05,
+        frictionCoefficientFast: 0.08,
+      },
+      R1: { effectiveStiffness: 1e4 },
+    },
+  }
+  assert.deepEqual(codesOf(docWithProperty(isolator)), [])
+
+  // 反向：rubber-isolator 的非线性方向缺少 yieldStrength 必须报错
+  const badRubber = {
+    id: 'lp-1',
+    name: 'LRB',
+    type: 'rubber-isolator',
+    directions: {
+      U1: { effectiveStiffness: 1e9 },
+      U2: { effectiveStiffness: 1e6, nonlinear: true, stiffness: 1e7 },
+    },
+  }
+  assert.ok(codesOf(docWithProperty(badRubber)).includes('link-property-type-field-missing'))
+})
+
 test('合法：各类 Link 属性（gap/hook/damper/plastic-wen/隔震/MLE/coupled/frequency）通过', () => {
   const cases: readonly Record<string, unknown>[] = [
     linearProperty(),

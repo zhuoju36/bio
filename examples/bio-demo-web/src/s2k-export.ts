@@ -1666,7 +1666,10 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
           pairs.push([stiffnessKey, scaledText(direction.stiffness, stiffnessFactor)])
         }
         if (direction.damping !== undefined) {
-          pairs.push([dampingKey, scaledText(direction.damping, stiffnessFactor)])
+          const dampingFactor = trans
+            ? scale.forceToN / scale.lengthToM ** (direction.dampingExponent ?? 1)
+            : stiffnessFactor
+          pairs.push([dampingKey, scaledText(direction.damping, dampingFactor)])
         }
         if (direction.dampingExponent !== undefined) {
           pairs.push(['CExp', numberText(direction.dampingExponent)])
@@ -1699,12 +1702,12 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
           pairs.push(['Fast', numberText(direction.frictionCoefficientFast)])
         }
         if (direction.rateParameter !== undefined) {
-          pairs.push(['Rate', numberText(direction.rateParameter)])
+          pairs.push(['Rate', scaledText(direction.rateParameter, 1 / scale.lengthToM)])
         }
         if (direction.uplift === true) {
           pairs.push([
             'GapTens',
-            scaledText(direction.upliftClearance ?? 0, scale.lengthToM),
+            scaledText(direction.upliftClearance ?? 0, displacementFactor),
           ])
         }
         if (direction.tensionStiffness !== undefined) {

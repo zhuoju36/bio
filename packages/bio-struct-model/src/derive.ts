@@ -726,37 +726,57 @@ function assertLinkPropertyDefinition(property: LinkPropertyDef, linkId: number)
       }
       return value
     }
-    switch (type) {
-      case 'multi-linear-elastic':
-      case 'multi-linear-plastic':
-        requireField('curve', `${type} 需要至少 2 个点的位移-力曲线`)
-        break
-      case 'gap':
-      case 'hook':
-        requireField('stiffness', `${type} 需要非线性刚度 stiffness（初始/弹性刚度 k）`)
-        requireField('opening', `${type} 需要初始开口 opening（U: m；R: rad）`)
-        break
-      case 'damper':
-        requireField('damping', 'damper 需要黏滞系数 damping')
-        break
-      case 'plastic-wen':
-        requireField('yieldStrength', 'plastic-wen 需要屈服强度 yieldStrength（>0）')
-        break
-      case 'friction-isolator':
-      case 'tc-friction-isolator':
-        requireField('radius', `${type} 需要摩擦摆半径 radius（>0）`)
-        if (
-          direction['frictionCoefficientSlow'] === undefined &&
-          direction['frictionCoefficientFast'] === undefined
-        ) {
-          throw new Error(
-            `link-property-type-field-missing: ${directionLabel} 缺少 ` +
-              'frictionCoefficientSlow / frictionCoefficientFast：至少需要一个摩擦系数。',
-          )
-        }
-        break
-      default:
-        break
+    const hasExplicitNonlinearDirection = Object.values(directions).some(
+      (entry) =>
+        isRecord(entry) &&
+        entry['fixed'] !== true &&
+        entry['nonlinear'] === true,
+    )
+    const requiresTypeFields =
+      direction['fixed'] !== true &&
+      direction['nonlinear'] !== false &&
+      (direction['nonlinear'] === true || !hasExplicitNonlinearDirection)
+    if (requiresTypeFields) {
+      switch (type) {
+        case 'multi-linear-elastic':
+        case 'multi-linear-plastic':
+          requireField('curve', `${type} 需要至少 2 个点的位移-力曲线`)
+          break
+        case 'gap':
+        case 'hook':
+          requireField('stiffness', `${type} 需要非线性刚度 stiffness（初始/弹性刚度 k）`)
+          requireField('opening', `${type} 需要初始开口 opening（U: m；R: rad）`)
+          break
+        case 'damper':
+          requireField('damping', 'damper 需要黏滞系数 damping')
+          break
+        case 'plastic-wen':
+          requireField('yieldStrength', 'plastic-wen 需要屈服强度 yieldStrength（>0）')
+          break
+        case 'rubber-isolator':
+        case 'high-damping-rubber-isolator':
+          if (direction['nonlinear'] === true) {
+            requireField('yieldStrength', `${type} 非线性方向需要屈服强度 yieldStrength（>0）`)
+          }
+          break
+        case 'friction-isolator':
+        case 'tc-friction-isolator':
+          if (dof !== 'U1' || !hasExplicitNonlinearDirection) {
+            requireField('radius', `${type} 需要摩擦摆半径 radius（>0）`)
+            if (
+              direction['frictionCoefficientSlow'] === undefined &&
+              direction['frictionCoefficientFast'] === undefined
+            ) {
+              throw new Error(
+                `link-property-type-field-missing: ${directionLabel} 缺少 ` +
+                  'frictionCoefficientSlow / frictionCoefficientFast：至少需要一个摩擦系数。',
+              )
+            }
+          }
+          break
+        default:
+          break
+      }
     }
     if (effectiveStiffness > 0 || direction['fixed'] === true) anyConnected = true
     const nonlinearStiffness: unknown = direction['stiffness']

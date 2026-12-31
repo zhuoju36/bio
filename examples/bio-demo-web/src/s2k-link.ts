@@ -620,12 +620,18 @@ export function buildS2kLinkLibrary(
       if (stiffness !== undefined && type !== 'linear') {
         build.stiffness = stiffness * context.stiffnessFactor
       }
-      const damping = firstNum(directionRow, [context.trans ? 'TransC' : 'RotC'])
-      if (damping !== undefined && type !== 'linear') {
-        build.damping = damping * context.stiffnessFactor
-      }
+      // 先读 CExp：平动指数阻尼系数 C 的量纲是 F·(s/L)^α = F·L^(-α)·s^α，
+      // 换算到 SI（N·(s/m)^α）必须按 forceToN / lengthToM^α，不能用 α=1 的 stiffnessFactor。
+      // 转动阻尼 C_rot 的量纲是 F·L·(s/rad)^α，rad 无量纲，按 forceToN * lengthToM（stiffnessFactor）。
       const exponent = numOf(directionRow, 'CExp')
       if (exponent !== undefined) build.dampingExponent = exponent
+      const damping = firstNum(directionRow, [context.trans ? 'TransC' : 'RotC'])
+      if (damping !== undefined && type !== 'linear') {
+        const dampingFactor = context.trans
+          ? scale.forceToN / scale.lengthToM ** (exponent ?? 1)
+          : context.stiffnessFactor
+        build.damping = damping * dampingFactor
+      }
       const opening = firstNum(directionRow, [context.trans ? 'TransOpen' : 'RotOpen'])
       if (opening !== undefined) build.opening = opening * context.displacementFactor
       const yieldStrength = firstNum(directionRow, [context.trans ? 'TransYield' : 'RotYield'])
@@ -640,8 +646,9 @@ export function buildS2kLinkLibrary(
       if (slow !== undefined) build.frictionCoefficientSlow = slow
       const fast = firstNum(directionRow, ['Fast', 'FastComp'])
       if (fast !== undefined) build.frictionCoefficientFast = fast
+      // 摩擦摆速度参数 Rate 的量纲是 s/L（r·|v| 无量纲），1 s/mm = 1000 s/m
       const rate = firstNum(directionRow, ['Rate', 'RateComp'])
-      if (rate !== undefined) build.rateParameter = rate
+      if (rate !== undefined) build.rateParameter = rate / scale.lengthToM
       const tensionStiffness = numOf(directionRow, 'TransKTens')
       if (tensionStiffness !== undefined) build.tensionStiffness = tensionStiffness * context.stiffnessFactor
       const tensionYield = firstNum(directionRow, ['TransYieldTens', 'YieldTens'])

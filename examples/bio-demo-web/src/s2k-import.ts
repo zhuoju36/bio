@@ -2436,6 +2436,25 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     jointIdCursor += 1
     return id
   }
+  // ADR-0100 D6 / ADR-0102 D2：零长两点 Link 的两个端点虽然坐标重合（距离 ≤ 1 µm），
+  // 但逻辑身份不同，绝不能在 coordinate-snap 阶段合并为同一个 joint（否则变成 [id, id] 自环）。
+  const sourcePointByName = new Map<string, Point3>()
+  for (const joint of sourceJoints) {
+    sourcePointByName.set(joint.name, joint.point)
+  }
+  const zeroLengthLinkJointNames = new Set<string>()
+  const peekLinkConnectivity = s2kTableOf(parsed, 'CONNECTIVITY - LINK')
+  for (const row of peekLinkConnectivity?.rows ?? []) {
+    const ji = labelOf(row, 'JointI')
+    const jj = labelOf(row, 'JointJ')
+    if (ji === undefined || jj === undefined || ji === jj) continue
+    const pi = sourcePointByName.get(ji)
+    const pj = sourcePointByName.get(jj)
+    if (pi !== undefined && pj !== undefined && nodeKey(pi) === nodeKey(pj)) {
+      zeroLengthLinkJointNames.add(ji)
+      zeroLengthLinkJointNames.add(jj)
+    }
+  }
   const jointIdByLabel = new Map<string, number>()
   const pointByLabel = new Map<string, Point3>()
   const jointByCoord = new Map<string, number>()
@@ -2443,7 +2462,8 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   let mergedPoints = 0
   for (const joint of sourceJoints) {
     const key = nodeKey(joint.point)
-    const existing = jointByCoord.get(key)
+    const keepDistinct = zeroLengthLinkJointNames.has(joint.name)
+    const existing = keepDistinct ? undefined : jointByCoord.get(key)
     if (existing !== undefined) {
       // 同一物理节点在 SAP 里可以有多个编号（重复节点）；v7 只有一份 joints
       // 表，合并后构件/支座/荷载都接到同一个 joint。显式计数，不静默改拓扑。
@@ -2457,7 +2477,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       preferred !== undefined && !usedJointIds.has(preferred) ? preferred : allocateJointId()
     usedJointIds.add(id)
     joints.push({ id, coords: joint.point })
-    jointByCoord.set(key, id)
+    if (!keepDistinct) jointByCoord.set(key, id)
     jointIdByLabel.set(joint.name, id)
     pointByLabel.set(joint.name, joint.point)
   }
@@ -2873,7 +2893,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     const label = labelOf(row, 'Link')
     if (label === undefined || linkMemberIdByLabel.has(label)) continue
     const assignment = linkLibrary.assignments.get(label)
-    const jointI = labelOf(row, 'JointI')
+    const jointI = labelOf(row, 'JointI') ?? labelOf(row, 'Joint')
     const jointJ = labelOf(row, 'JointJ')
     const declaredKind = s2kLinkJointKindOf(assignment?.linkJoints)
     if (declaredKind === 'unknown') {

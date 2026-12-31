@@ -8975,8 +8975,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 新建：先把两端坐标落成 joint（服务端返回持久 id），再按 id 建连接。
         // 不走"坐标 body"——v7 的连接只收 joint id，坐标入口会 4xx。
         if (draft.mode === 'create') {
+          const requiredJoints = ground ? 1 : 2
+          const targetPositions = ground ? draft.positions.slice(0, 1) : draft.positions
           const created = await postDraw('/api/struct/joints', {
-            coords: draft.positions,
+            coords: targetPositions,
           })
           if (!created.ok) {
             const reason = issueTextOf(created.payload)
@@ -8989,8 +8991,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
                 .map((joint) => Number(joint?.id))
                 .filter((id) => Number.isInteger(id) && id > 0)
             : []
-          if (jointIds.length !== 2) {
-            linkDialogParts.error.textContent = t('struct.link.error.positions')
+          if (jointIds.length !== requiredJoints) {
+            linkDialogParts.error.textContent = t(
+              ground ? 'struct.link.error.groundJoints' : 'struct.link.error.positions',
+            )
             linkDialogParts.error.style.display = 'block'
             return
           }

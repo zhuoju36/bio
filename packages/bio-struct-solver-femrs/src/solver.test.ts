@@ -12699,3 +12699,36 @@ test('v10 Link：内核缺 addLinkEx / solveNonlinearTransient 时显式失败�
     await assert.rejects(solver.solve(model), /solveNonlinearTransient/)
   }
 })
+
+test('v10 Link：非线性时程触发自适应子步二分（time.length > steps + 1）时不报错', async () => {
+  const base = timeHistoryModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: base.cases!.map((loadCase) =>
+      loadCase.type === 'time-history'
+        ? {
+            ...loadCase,
+            spec: { ...loadCase.spec, linearity: 'nonlinear' as const },
+          }
+        : loadCase,
+    ),
+  }
+  const nDofs = model.dofs * model.nodes.length
+  const zeros = () => new Float64Array(nDofs)
+  // 请求 steps=2（原期望 3 点），但模拟子步二分返回 5 个时间点
+  const cutbackTransient = {
+    time: new Float64Array([0, 0.005, 0.01, 0.015, 0.02]),
+    displacements: [zeros(), zeros(), zeros(), zeros(), zeros()],
+    velocities: [zeros(), zeros(), zeros(), zeros(), zeros()],
+    accelerations: [zeros(), zeros(), zeros(), zeros(), zeros()],
+    energy: new Float64Array([0, 0, 0, 0, 0]),
+    cutbacks: 2,
+  }
+  const { module } = makeFakeModule({ nonlinearTransient: cutbackTransient })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const res = await solver.solve(model)
+  const outcome = res.cases['地震']
+  assert.equal(outcome?.kind, 'time-history')
+  assert.equal(outcome.timeHistory.times.length, 5)
+  assert.equal(outcome.timeHistory.displacements.length, 5)
+})

@@ -1796,12 +1796,30 @@ async function reconstructTransient(
     rows,
     'accelerationLength',
   )
+  const springForces = await readRows(opened, reader, 'springForces', rows, 'springForceLength')
+  const linkForces = await readRows(opened, reader, 'linkForces', rows, 'linkForceLength')
+  const linkElementIds = await reader.optional('linkElementIds', 'u32')
   const energy = await reader.optional('energy', 'f64')
+  const rawCutbacks = opened.meta?.['cutbacks']
+  const cutbacks =
+    typeof rawCutbacks === 'number' && Number.isInteger(rawCutbacks) && rawCutbacks >= 0
+      ? rawCutbacks
+      : undefined
+  const rawLinkKinds = opened.meta?.['linkKinds']
+  const linkKinds =
+    Array.isArray(rawLinkKinds) && rawLinkKinds.every((k) => typeof k === 'string')
+      ? (rawLinkKinds as string[])
+      : undefined
   return {
     time,
     displacements,
     ...(velocities === undefined ? {} : { velocities }),
     ...(accelerations === undefined ? {} : { accelerations }),
+    ...(springForces === undefined ? {} : { springForces }),
+    ...(linkForces === undefined ? {} : { linkForces }),
+    ...(linkElementIds === undefined ? {} : { linkElementIds: linkElementIds as Uint32Array }),
+    ...(linkKinds === undefined ? {} : { linkKinds }),
+    ...(cutbacks === undefined ? {} : { cutbacks }),
     ...(energy === undefined ? {} : { energy: energy as Float64Array }),
   } as unknown as FemrsTransientResult
 }

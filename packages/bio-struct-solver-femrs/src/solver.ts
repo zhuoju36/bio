@@ -3637,6 +3637,7 @@ export class FemrsSolver implements StructSolverService {
         model.dofs,
         model.nodes.length,
         groundMotion,
+        true,
       )
     }
     const outcome = await backend.solve({
@@ -9845,22 +9846,30 @@ function timeHistoryOutcomeOf(
   dofs: number,
   nodeCount: number,
   groundMotion?: GroundMotionLoad,
+  allowAdaptiveSubsteps = false,
 ): TimeHistoryOutcome {
   const nDofs = dofs * nodeCount
   const expectedSteps = parameters.steps + 1
   const times = Array.from(result.time)
-  if (times.length !== expectedSteps) {
+  if (allowAdaptiveSubsteps) {
+    if (times.length < expectedSteps) {
+      throw new Error(
+        `femrs 非线性时程结果的时刻数组长度 ${times.length} 小于请求步数 ${expectedSteps}（含 t=0）。`,
+      )
+    }
+  } else if (times.length !== expectedSteps) {
     throw new Error(
       `femrs 时程结果的时刻数组长度 ${times.length} 与请求不符：` +
         `dt=${parameters.dt}、steps=${parameters.steps} 时应为 ${expectedSteps}（含 t=0）。`,
     )
   }
-  const displacements = timeHistoryHistoryOf(result.displacements, 'displacements', expectedSteps, nDofs)
-  const velocities = timeHistoryHistoryOf(result.velocities, 'velocities', expectedSteps, nDofs)
+  const actualSteps = times.length
+  const displacements = timeHistoryHistoryOf(result.displacements, 'displacements', actualSteps, nDofs)
+  const velocities = timeHistoryHistoryOf(result.velocities, 'velocities', actualSteps, nDofs)
   const accelerations = timeHistoryHistoryOf(
     result.accelerations,
     'accelerations',
-    expectedSteps,
+    actualSteps,
     nDofs,
   )
   if (displacements === undefined) {
