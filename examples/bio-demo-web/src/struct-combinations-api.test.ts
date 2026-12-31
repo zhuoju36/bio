@@ -291,6 +291,50 @@ test('result：按需合成单条组合，返回 inputHash 与序列化结果（
   assert.ok(body.result.max !== undefined)
 })
 
+test('result：fields 规范化后透传；响应只包含服务返回的字段', () => {
+  const run = sampleRun(undefined)
+  const calls: { readonly name: string; readonly fields?: readonly string[] }[] = []
+  const result = combinationResultRequest(
+    {
+      result: () => run,
+      combinationResult: (name, fields) => {
+        calls.push({ name, ...(fields === undefined ? {} : { fields }) })
+        return {
+          displacements: Float64Array.from([1]),
+          reactions: Float64Array.from([2]),
+        }
+      },
+    },
+    { name: '基本组合', fields: ['reactions', 'reactions', 'displacements'] },
+  )
+  assert.equal(result.status, 200)
+  assert.deepEqual(calls, [{ name: '基本组合', fields: ['reactions', 'displacements'] }])
+  assert.deepEqual((result.body as { readonly result?: unknown }).result, {
+    displacements: [1],
+    reactions: [2],
+  })
+})
+
+test('result：非法 fields 是 400 invalid-request，不调用工作台', () => {
+  const run = sampleRun(undefined)
+  let calls = 0
+  const service = {
+    result: () => run,
+    combinationResult: () => {
+      calls += 1
+      return CASE_RESULT
+    },
+  }
+  for (const fields of [null, [], ['displacements', 'nope'], ['displacements', 3], 'displacements']) {
+    const result = combinationResultRequest(service, { name: '基本组合', fields })
+    assert.equal(result.status, 400, JSON.stringify(fields))
+    const error = errorOf(result.body)
+    assert.equal(error.code, 'invalid-request')
+    assert.equal(error.field, 'fields')
+  }
+  assert.equal(calls, 0, '字段选择非法时不应该进入组合合成')
+})
+
 test('result：参数错误 400；能力缺失 503；过期 409；组合无法合成 422', () => {
   const service = {
     result: () => undefined,

@@ -20,6 +20,7 @@
 import {
   combineCaseResults,
   combineCaseResultsWithResponseSpectrum,
+  normalizeCombinationResultFields,
   staticResultOf,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -28,6 +29,7 @@ import type {
   CaseProblem,
   CaseResult,
   CaseStatus,
+  CombinationResultField,
   EnvelopeCaseResult,
   SpectrumOutcome,
 } from '@building-in-one/bio-struct-analysis'
@@ -101,6 +103,14 @@ function effectiveStatus(
  */
 export interface CombinationRecomputeOptions {
   readonly changedCases?: readonly string[]
+  /**
+   * 按需视图只合成这些字段；省略 = 全部字段。
+   *
+   * **只用于不写回的临时视图**（单条组合查看）：给定后组合结果会被裁剪，不能
+   * 当作完整结果持久化或广播给需要别的字段的消费者。`recomputeCombinations()`
+   * 与求解管线不传它，保持完整结果。
+   */
+  readonly fields?: readonly CombinationResultField[]
 }
 
 /**
@@ -114,6 +124,7 @@ export function recomputeRunCombinations(
   model: AnalysisModel,
   options: CombinationRecomputeOptions = {},
 ): CombinationRecomputeOutcome {
+  const fields = normalizeCombinationResultFields(options.fields)
   const statuses = run.result.statuses ?? {}
   const outcomes = run.result.cases ?? {}
   const problems = Object.create(null) as Record<string, CaseProblem>
@@ -267,11 +278,15 @@ export function recomputeRunCombinations(
     try {
       const computed =
         Object.keys(spectrumSources).length > 0
-          ? combineCaseResultsWithResponseSpectrum(combination, {
-              staticResults: staticSources,
-              spectra: spectrumSources,
-            })
-          : combineCaseResults(combination, staticSources)
+          ? combineCaseResultsWithResponseSpectrum(
+              combination,
+              {
+                staticResults: staticSources,
+                spectra: spectrumSources,
+              },
+              fields,
+            )
+          : combineCaseResults(combination, staticSources, fields)
       if (problems[name]?.code === 'combination-skipped') delete problems[name]
       if (!existed) {
         combinations[name] = computed

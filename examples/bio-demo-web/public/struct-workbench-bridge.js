@@ -97,6 +97,21 @@ export const STRUCT_EVENT_NAMES = {
  */
 export const COMBINATION_RESULT_EVENT = 'bio:struct-combination-result'
 
+/**
+ * 结果页查看组合时实际消费的字段。
+ *
+ * `mass` 是模型不变量、结果页从不用它画图；`springForces` 也不由这套结果
+ * 界面消费。两者不再随每次组合请求下发，响应体积只保留视图真正需要的量。
+ * `elementEndDisplacements` 必须保留：有端部释放的模型画变形图时，它决定
+ * 铰端的真实转角，缺了会退回节点位移、把铰接画成刚接。
+ */
+export const COMBINATION_VIEW_FIELDS = [
+  'displacements',
+  'reactions',
+  'localEndForces',
+  'elementEndDisplacements',
+]
+
 const KNOWN_EVENTS = [
   STRUCT_EVENT_NAMES.documentChanged,
   STRUCT_EVENT_NAMES.resultChanged,
@@ -2053,7 +2068,7 @@ export function createHttpStructWorkbenchSource(options = {}) {
     const result = await postJson(
       fetchImpl,
       `${baseUrl}/api/struct/combinations/result`,
-      { name },
+      { name, fields: [...COMBINATION_VIEW_FIELDS] },
       '按需计算荷载组合',
     )
     if (!result.ok) throw new Error(result.error.message)

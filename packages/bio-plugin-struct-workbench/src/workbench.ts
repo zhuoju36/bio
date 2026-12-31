@@ -29,6 +29,7 @@ import type {
   CombinationGeneration,
   CombinationGeneratorRegistry,
   CombinationGeneratorSpec,
+  CombinationResultField,
   DefinitionOrigin,
   DocumentIssue,
   DocumentMemberV8,
@@ -477,6 +478,17 @@ export class StructWorkbench implements StructAnalysisService {
    */
   #derived: DerivationResult | undefined
   #derivedDirty = true
+  /**
+   * {@link resultWithCombinations} 的派生缓存：按当前 run / 模型对象身份命中。
+   *
+   * 组合定义不进工况 inputHash，所以不能只按哈希缓存：用户只改组合时
+   * `result()` 仍是同一个 run，但派生模型已经是新对象，这里按模型身份失效。
+   * WeakMap 的键是 run：run 被替换或清空后旧视图不阻断 GC，也不需要手动清理。
+   */
+  readonly #combinationViews = new WeakMap<
+    AnalysisRun,
+    { readonly model: AnalysisModel; readonly materialized: AnalysisRun }
+  >()
   /**
    * {@link #derived} 对应的文档修订号（`store.revision`）。
    *
@@ -1032,8 +1044,14 @@ export class StructWorkbench implements StructAnalysisService {
    * 看一个组合把 55 条全部算出来。返回的仍是与原先一致的 `CaseResult` /
    * `EnvelopeCaseResult`；跳过（`srss`、引用未完成工况、非线性源等）时把
    * 原因作为错误抛给调用方，不伪造空结果。
+   *
+   * @param fields 只合成这些字段（用于按视图裁剪响应）；省略 = 全部字段。
+   *   这是临时视图参数，结果不写回，因此不会把裁剪后的组合留作完整结果。
    */
-  combinationResult(name: string): CaseResult | EnvelopeCaseResult {
+  combinationResult(
+    name: string,
+    fields?: readonly CombinationResultField[],
+  ): CaseResult | EnvelopeCaseResult {
     this.#assertNotRunning('按需计算荷载组合')
     this.#requireStore()
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
@@ -1056,7 +1074,11 @@ export class StructWorkbench implements StructAnalysisService {
         `荷载组合 ${JSON.stringify(name)} 不存在。当前模型的组合：${available || '（空）'}。`,
       )
     }
-    const one = recomputeRunCombinations(run, { ...model, combinations: [combination] })
+    const one = recomputeRunCombinations(
+      run,
+      { ...model, combinations: [combination] },
+      fields === undefined ? {} : { fields },
+    )
     const result = one.run.result.combinations?.[name]
     if (result !== undefined) return result
     const problem = one.run.result.problems?.[name]
@@ -1072,6 +1094,9 @@ export class StructWorkbench implements StructAnalysisService {
    * 不写回 `#lastRun`、不落盘、不发事件：它只是按当前工况结果 + 当前组合
    * 定义算出来给调用方使用的一次性视图。调用方仍需通过 {@link result}
    * 的有效性检查（哈希不一致会抛错）。
+   *
+   * 同一 run + 同一派生模型重复调用会复用上一次物化结果（WeakMap 按对象身份
+   * 缓存）。模型或 run 一换就自动失效；缓存视图本身仍不写回主结果。
    */
   resultWithCombinations(): AnalysisRun {
     this.#assertNotRunning('按需计算荷载组合')
@@ -1087,7 +1112,11 @@ export class StructWorkbench implements StructAnalysisService {
     }
     if (!combinationsExpectedOf(run)) return run
     const model = this.#currentDerived().model
-    return recomputeRunCombinations(run, model).run
+    const cached = this.#combinationViews.get(run)
+    if (cached !== undefined && cached.model === model) return cached.materialized
+    const materialized = recomputeRunCombinations(run, model).run
+    this.#combinationViews.set(run, { model, materialized })
+    return materialized
   }
 
   get stale(): boolean {

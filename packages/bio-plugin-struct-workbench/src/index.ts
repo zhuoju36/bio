@@ -15,6 +15,7 @@ import type {
   CheckSpec,
   CombinationGeneratorRegistry,
   CombinationGeneratorSpec,
+  CombinationResultField,
   DocumentIssue,
   DocumentValidationReport,
   EnvelopeCaseResult,
@@ -480,8 +481,11 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.recomputeCombinations()
   }
 
-  combinationResult(name: string): CaseResult | EnvelopeCaseResult {
-    return this.impl.combinationResult(name)
+  combinationResult(
+    name: string,
+    fields?: readonly CombinationResultField[],
+  ): CaseResult | EnvelopeCaseResult {
+    return this.impl.combinationResult(name, fields)
   }
 
   resultWithCombinations(): AnalysisRun {

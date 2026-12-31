@@ -1686,6 +1686,48 @@ test('resultWithCombinations 临时物化当前全部组合，不污染主结果
   assert.equal(workbench.result(), run)
 })
 
+test('combinationResult 支持字段裁剪：只合成请求字段且不写回', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver({ solve: async () => twoCaseResult() }))
+  workbench.open(loadedDocument())
+  await workbench.run()
+
+  const projected = workbench.combinationResult('基本组合', ['displacements'])
+  assert.deepEqual(Object.keys(projected).sort(), ['displacements'])
+  assert.equal((projected as CaseResult).displacements?.[0], 15.2)
+  assert.deepEqual(
+    Object.keys(workbench.result()?.result.combinations ?? {}),
+    [],
+    '字段裁剪的按需结果不得写回主结果',
+  )
+})
+
+test('resultWithCombinations 按 run/model 缓存；改组合定义后自动失效', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver({ solve: async () => twoCaseResult() }))
+  workbench.open(loadedDocument())
+  await workbench.run()
+
+  const first = workbench.resultWithCombinations()
+  const second = workbench.resultWithCombinations()
+  assert.equal(second, first, '同一 run + 同一派生模型应复用缓存视图')
+
+  workbench.edit((store) => {
+    store.updateCombination('基本组合', {
+      name: '基本组合',
+      kind: 'linear-add',
+      factors: { 恒载: 2 },
+    })
+  })
+  const third = workbench.resultWithCombinations()
+  assert.notEqual(third, first, '组合定义变化后必须重建，不能返回旧模型的结果')
+  assert.equal(
+    (third.result.combinations['基本组合'] as CaseResult).displacements?.[0],
+    2,
+    '新视图按当前组合定义合成',
+  )
+})
+
 test('caseName 不存在时显式失败，列出可用工况且不调用求解器', async () => {
   const { workbench, solvers } = createHarness()
   const solver = fakeSolver()

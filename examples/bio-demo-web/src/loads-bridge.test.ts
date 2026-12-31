@@ -17,6 +17,7 @@ import { test } from 'node:test'
 
 import {
   attachLoadCommands,
+  COMBINATION_VIEW_FIELDS,
   createHttpStructWorkbenchSource,
   createStructWorkbenchSource,
 } from '../public/struct-workbench-bridge.js'
@@ -339,11 +340,17 @@ test('按需组合：HTTP 数据源 POST /api/struct/combinations/result，成�
   const request = requestAt(requests, 1)
   assert.match(request.url, /\/api\/struct\/combinations\/result$/)
   assert.equal(request.init?.method, 'POST')
-  assert.deepEqual(bodyOf(request), { name: '基本组合' })
+  assert.deepEqual(bodyOf(request), {
+    name: '基本组合',
+    fields: [...COMBINATION_VIEW_FIELDS],
+  })
 
   await assert.rejects(source.combinationResult('标准组合'), /无法合成/)
   const failed = requestAt(requests, 2)
-  assert.deepEqual(bodyOf(failed), { name: '标准组合' })
+  assert.deepEqual(bodyOf(failed), {
+    name: '标准组合',
+    fields: [...COMBINATION_VIEW_FIELDS],
+  })
   assert.deepEqual(
     Object.keys(source.result().result.combinations),
     ['基本组合'],

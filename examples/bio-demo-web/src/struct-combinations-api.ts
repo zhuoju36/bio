@@ -7,13 +7,18 @@
  * 端点：
  *  - `POST /api/struct/combinations/generate` `{ generatorId, dryRun? }`
  *    → 200 `{ ok, generatorId, dryRun, added, skipped, notes }`；
- *  - `POST /api/struct/combinations/result` `{ name }`
+ *  - `POST /api/struct/combinations/result` `{ name, fields? }`
  *    → 200 `{ ok, name, inputHash?, result }`；按需合成单条组合，不写回缓存；
+ *    `fields` 省略 = 全部字段，给定时只计算并返回这些字段；
  *  - `POST /api/struct/combinations/recompute` `{}`
  *    → 200 `{ ok, added, skipped, changed, runSummary }`。
  */
 
-import { isEnvelopeCaseResult } from '@building-in-one/bio-struct-analysis'
+import {
+  isEnvelopeCaseResult,
+  normalizeCombinationResultFields,
+  type CombinationResultField,
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
   CombinationGenerationResult,
@@ -201,10 +206,12 @@ export function combinationRecomputeRequest(
 }
 
 /**
- * `POST /api/struct/combinations/result` `{ name }`。
+ * `POST /api/struct/combinations/result` `{ name, fields? }`。
  *
  * 查看内力 / 变形时的单条组合：只合成请求的这一条，不写回主结果、不落盘、
  * 不发事件。与 `recompute`（显式全量补算并交给调用方落盘）是两条不同语义。
+ * `fields` 省略时保持旧的完整响应；给定时只计算并序列化这些字段。非法字段
+ * 选择是请求格式问题（400），不交给工作台后误报成组合合成失败。
  * 结果过期 / 尚未求解是状态问题（409），组合不存在或无法合成是请求问题（422）。
  */
 export function combinationResultRequest(
@@ -234,8 +241,19 @@ export function combinationResultRequest(
       body: errorBody('invalid-request', '缺少组合名：需要 {"name":"基本组合"}。', 'name'),
     }
   }
+  let fields: readonly CombinationResultField[] | undefined
+  if (payload['fields'] !== undefined) {
+    try {
+      fields = normalizeCombinationResultFields(payload['fields'])
+    } catch (error) {
+      return {
+        status: 400,
+        body: errorBody('invalid-request', messageOf(error), 'fields'),
+      }
+    }
+  }
   try {
-    const result = service.combinationResult(name)
+    const result = service.combinationResult(name, fields)
     const serialized = isEnvelopeCaseResult(result)
       ? serializeEnvelopeCaseResult(result)
       : serializeCaseResult(result)

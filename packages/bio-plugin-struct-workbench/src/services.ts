@@ -7,6 +7,7 @@ import type {
   CheckSpec,
   CombinationGeneratorRegistry,
   CombinationGeneratorSpec,
+  CombinationResultField,
   DocumentIssue,
   DocumentRegistries,
   DocumentValidationReport,
@@ -1188,10 +1189,15 @@ export interface StructAnalysisService {
    * 使用它；验算等需要全量组合的入口使用
    * {@link resultWithCombinations}。
    *
+   * @param fields 只合成这些字段；省略 = 全部字段。用于按视图裁剪按需响应，
+   *   不写回主结果。给定空数组或未知字段显式失败。
    * @throws 没有有效结果 / 组合不存在 / 组合不可合成（`combination-skipped`）时
    *         抛出可操作错误。
    */
-  combinationResult?(name: string): CaseResult | EnvelopeCaseResult
+  combinationResult?(
+    name: string,
+    fields?: readonly CombinationResultField[],
+  ): CaseResult | EnvelopeCaseResult
 
   /**
    * 返回一个**临时物化**了当前全部荷载组合的结果视图。

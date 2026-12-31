@@ -5,6 +5,7 @@ import {
   combineCaseResults,
   combineCaseResultsWithResponseSpectrum,
   isEnvelopeCaseResult,
+  normalizeCombinationResultFields,
 } from './result-combination.ts'
 import type {
   CaseResult,
@@ -704,4 +705,106 @@ test('ADR-0079 A-22：srss 拒绝同方向重复 RSA 来源；validateCombinatio
   )
   assert.ok(problems.some((p) => p.includes('category')))
   assert.ok(problems.some((p) => p.includes('combination-response-spectrum-rule-direction-duplicate')))
+})
+
+test('字段选择：只合成请求字段；未请求字段不做质量/布局校验也不带出诊断', () => {
+  const reference = source({
+    mass: Float64Array.from([1]),
+    elementEndDisplacements: endDisplacements(samples(1)),
+  })
+  const other = source({
+    mass: Float64Array.from([2]),
+    elementEndDisplacements: {
+      ...endDisplacements(samples(1)),
+      offsets: Uint32Array.from([0, 13, 24]),
+    },
+  })
+  const combination = {
+    name: '基本组合',
+    kind: 'linear-add' as const,
+    factors: { 恒载: 1.2, 风载: 1.4 },
+  }
+  const sources = { 恒载: reference, 风载: other }
+
+  // 默认（字段省略）仍做全部校验，质量不一致必须失败。
+  assert.throws(() => combineCaseResults(combination, sources), /质量不一致/)
+
+  const projected = combineCaseResults(combination, sources, ['displacements', 'reactions'])
+  assert.deepEqual(Object.keys(projected).sort(), ['displacements', 'reactions'])
+  assert.deepEqual(
+    Array.from(projected.displacements ?? []),
+    [1.2 * 1 + 1.4 * 1, 1.2 * 2 + 1.4 * 2],
+  )
+  assert.equal(
+    Object.hasOwn(projected, 'localEndForcesOmission'),
+    false,
+    '未请求 localEndForces 时不应把它的缺项诊断塞进响应',
+  )
+
+  // 请求了端位移就会做它的布局校验：同样的来源不能静默按下标相加。
+  assert.throws(
+    () => combineCaseResults(combination, sources, ['displacements', 'elementEndDisplacements']),
+    /端位移布局不一致/,
+  )
+})
+
+test('字段选择：规范化为去重数组；空数组、非数组、未知字段显式失败', () => {
+  assert.equal(normalizeCombinationResultFields(undefined), undefined)
+  assert.deepEqual(
+    normalizeCombinationResultFields(['reactions', 'displacements', 'reactions']),
+    ['reactions', 'displacements'],
+  )
+  assert.throws(() => normalizeCombinationResultFields([]), /不能为空数组/)
+  assert.throws(() => normalizeCombinationResultFields('displacements'), /字符串数组/)
+  assert.throws(() => normalizeCombinationResultFields(['displacements', 'nope']), /不合法/)
+})
+
+test('包络字段选择：只计算并返回请求的量，未请求量的 omissions 不进入响应', () => {
+  const combination = {
+    name: '仅反应谱',
+    kind: 'linear-add' as const,
+    factors: { 反应谱: 1 },
+  }
+  const sources = {
+    staticResults: {},
+    spectra: { 反应谱: spectrumOutcome({ combined: [2, 0] }) },
+  }
+
+  const displacementOnly = combineCaseResultsWithResponseSpectrum(
+    combination,
+    sources,
+    ['displacements'],
+  )
+  assert.deepEqual(Array.from(displacementOnly.governing.displacements ?? []), [2, 0])
+  for (const branch of [
+    displacementOnly.min,
+    displacementOnly.max,
+    displacementOnly.governing,
+  ]) {
+    assert.equal(Object.hasOwn(branch, 'reactions'), false)
+    assert.equal(Object.hasOwn(branch, 'localEndForces'), false)
+  }
+  assert.equal(
+    displacementOnly.omissions.some((item) => item.quantity === 'reactions'),
+    false,
+    '未请求反力时不要报告反力缺项',
+  )
+  assert.equal(
+    displacementOnly.omissions.some((item) => item.quantity === 'end-forces'),
+    false,
+    '未请求端力时不要报告端力缺项',
+  )
+
+  const reactionOnly = combineCaseResultsWithResponseSpectrum(
+    combination,
+    sources,
+    ['reactions'],
+  )
+  assert.equal(reactionOnly.min.displacements, undefined)
+  assert.equal(reactionOnly.max.localEndForces, undefined)
+  assert.ok(reactionOnly.omissions.some((item) => item.quantity === 'reactions'))
+  assert.equal(
+    reactionOnly.omissions.some((item) => item.quantity === 'end-forces'),
+    false,
+  )
 })

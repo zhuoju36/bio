@@ -73,6 +73,63 @@ function ownEntry<T>(record: Readonly<Record<string, T>>, name: string): T | und
 }
 
 /**
+ * 静力组合可以按需合成的字段。
+ *
+ * 顺序与 {@link CaseResult} 的字段说明保持一致；`fields` 省略时全部合成。
+ * `localEndForcesOmission` 是 `localEndForces` 的诊断标记，不是独立可选字段：
+ * 请求了端力但来源缺端力时，它随缺省结果一起返回。
+ */
+export const COMBINATION_RESULT_FIELDS = [
+  'displacements',
+  'reactions',
+  'springForces',
+  'mass',
+  'localEndForces',
+  'elementEndDisplacements',
+] as const
+
+export type CombinationResultField = (typeof COMBINATION_RESULT_FIELDS)[number]
+
+const COMBINATION_RESULT_FIELD_SET: ReadonlySet<string> = new Set(COMBINATION_RESULT_FIELDS)
+
+/**
+ * 校验并规范化组合字段选择。
+ *
+ * - `undefined` = 不裁剪，保持既有调用/响应完全不变；
+ * - 给定时必须是非空字符串数组，未知字段显式失败，重复项只保留一次。
+ *
+ * 被 REST、工作台和纯函数共用，保证"字段名合法"只有一处判定。
+ */
+export function normalizeCombinationResultFields(
+  fields: unknown,
+): readonly CombinationResultField[] | undefined {
+  if (fields === undefined) return undefined
+  if (!Array.isArray(fields)) {
+    throw new Error(
+      `组合结果字段选择必须是字符串数组（实际 ${JSON.stringify(fields)}）；` +
+        '省略该参数表示返回全部字段。',
+    )
+  }
+  if (fields.length === 0) {
+    throw new Error('组合结果字段选择不能为空数组；省略该参数表示返回全部字段。')
+  }
+  const selected: CombinationResultField[] = []
+  const seen = new Set<string>()
+  for (const [index, raw] of fields.entries()) {
+    if (typeof raw !== 'string' || !COMBINATION_RESULT_FIELD_SET.has(raw)) {
+      throw new Error(
+        `组合结果字段选择第 ${index + 1} 项 ${JSON.stringify(raw)} 不合法；` +
+          `可用字段：${COMBINATION_RESULT_FIELDS.join('、')}。`,
+      )
+    }
+    if (seen.has(raw)) continue
+    seen.add(raw)
+    selected.push(raw as CombinationResultField)
+  }
+  return selected
+}
+
+/**
  * 按组合的 `kind` 合成一组**已完成工况**的结果。
  *
  * 调用方必须保证 `results` 里每个被引用的工况都有结果——引用未完成工况是
@@ -88,7 +145,13 @@ export function combineCaseResults(
     'name' | 'kind' | 'factors' | 'responseSpectrumRule'
   >,
   results: Readonly<Record<string, CaseResult>>,
+  fields?: readonly CombinationResultField[],
 ): CaseResult {
+  const requestedFields = normalizeCombinationResultFields(fields)
+  const requested = requestedFields === undefined ? undefined : new Set(requestedFields)
+  const wants = (field: CombinationResultField): boolean =>
+    requested === undefined || requested.has(field)
+
   // responseSpectrumRule 只定义在含 RSA 的 linear-add 组合上；静力组合若带着
   // 它走到这里（绕过文档校验），显式拒绝而不是静默忽略。
   if (combination.responseSpectrumRule !== undefined) {
@@ -111,6 +174,14 @@ export function combineCaseResults(
     throw new Error(
       `组合「${combination.name}」引用了未求解的工况：${missing.map((name) => `「${name}」`).join('、')}。` +
         '组合只允许引用已完成的工况；请先求解这些工况，或从组合里移除它们。',
+    )
+  }
+  // srss 是频域量的组合，不能作用于 CaseResult。字段裁剪时也不能因为恰好没请求
+  // 数值字段就漏掉这项判定：不合法性不随调用方要哪些字段而改变。
+  if (combination.kind === 'srss') {
+    throw new Error(
+      'srss 组合不能按 CaseResult 合成：它只对模态 / 反应谱结果有意义（√ΣR² 是频域量的组合）。' +
+        '请改用 linear-add / absolute-add / envelope，或只对模态 / 反应谱结果做 SRSS。',
     )
   }
 
@@ -140,111 +211,125 @@ export function combineCaseResults(
         `组合「${combination.name}」引用了未求解的工况 ${caseName}。`,
       )
     }
-    displacements = combineField(combination.kind, displacements, source.displacements, factor)
-    reactions = combineField(combination.kind, reactions, source.reactions, factor)
+    if (wants('displacements')) {
+      displacements = combineField(combination.kind, displacements, source.displacements, factor)
+    }
+    if (wants('reactions')) {
+      reactions = combineField(combination.kind, reactions, source.reactions, factor)
+    }
     // 质量是模型固有属性，与组合系数无关：只保留首个来源作基准，其余逐位核对。
-    if (source.mass === undefined) {
-      massMissingCases.push(caseName)
-    } else if (massReference === undefined) {
-      massReference = { caseName, values: source.mass.slice() }
-    } else {
-      assertSameMass(combination.name, caseName, massReference, source.mass)
+    // 不请求 mass 时连一致性也不扫描：字段裁剪要把"要不要这个量"的判定
+    // 一直带到校验层，不能只裁输出。
+    if (wants('mass')) {
+      if (source.mass === undefined) {
+        massMissingCases.push(caseName)
+      } else if (massReference === undefined) {
+        massReference = { caseName, values: source.mass.slice() }
+      } else {
+        assertSameMass(combination.name, caseName, massReference, source.mass)
+      }
     }
     // 弹簧反力同样是位移的线性函数（springForces = k·u），按同一 kind 合成。
-    if (source.springForces === undefined) springForcesMissing = true
-    else springForces = combineField(combination.kind, springForces, source.springForces, factor)
+    if (wants('springForces')) {
+      if (source.springForces === undefined) springForcesMissing = true
+      else springForces = combineField(combination.kind, springForces, source.springForces, factor)
+    }
 
     // 端位移：只有有释放的模型才下发。缺的来源先记下来，循环结束后：
     // 全部缺 = 无释放模型（组合也不给）；部分缺 = 结果不是同一次求解 → 显式失败。
-    const sourceEndDisplacements = source.elementEndDisplacements
-    if (sourceEndDisplacements === undefined) {
-      endDisplacementMissingCases.push(caseName)
-    } else if (
-      endDisplacementValues === undefined ||
-      endDisplacementOffsets === undefined ||
-      endDisplacementElementIds === undefined ||
-      endDisplacementBases === undefined ||
-      endDisplacementTypes === undefined
-    ) {
-      endDisplacementOffsets = sourceEndDisplacements.offsets
-      endDisplacementElementIds = sourceEndDisplacements.elementIds
-      // 与端力同一取舍：布局/口径只取决于模型与单元类型，各工况必然相同；
-      // 从首个来源原样带出，后续来源由 assertSameCsrLayout 逐项核对。
-      endDisplacementBases = sourceEndDisplacements.bases
-      endDisplacementTypes = sourceEndDisplacements.types
-      endDisplacementValues = combineField(
-        combination.kind,
-        undefined,
-        sourceEndDisplacements.values,
-        factor,
-      )
-    } else {
+    if (wants('elementEndDisplacements')) {
+      const sourceEndDisplacements = source.elementEndDisplacements
+      if (sourceEndDisplacements === undefined) {
+        endDisplacementMissingCases.push(caseName)
+      } else if (
+        endDisplacementValues === undefined ||
+        endDisplacementOffsets === undefined ||
+        endDisplacementElementIds === undefined ||
+        endDisplacementBases === undefined ||
+        endDisplacementTypes === undefined
+      ) {
+        endDisplacementOffsets = sourceEndDisplacements.offsets
+        endDisplacementElementIds = sourceEndDisplacements.elementIds
+        // 与端力同一取舍：布局/口径只取决于模型与单元类型，各工况必然相同；
+        // 从首个来源原样带出，后续来源由 assertSameCsrLayout 逐项核对。
+        endDisplacementBases = sourceEndDisplacements.bases
+        endDisplacementTypes = sourceEndDisplacements.types
+        endDisplacementValues = combineField(
+          combination.kind,
+          undefined,
+          sourceEndDisplacements.values,
+          factor,
+        )
+      } else {
+        assertSameCsrLayout(
+          combination.name,
+          caseName,
+          '端位移',
+          {
+            offsets: endDisplacementOffsets,
+            elementIds: endDisplacementElementIds,
+            values: endDisplacementValues,
+            bases: endDisplacementBases,
+            types: endDisplacementTypes,
+          },
+          sourceEndDisplacements,
+        )
+        endDisplacementValues = combineField(
+          combination.kind,
+          endDisplacementValues,
+          sourceEndDisplacements.values,
+          factor,
+        )
+      }
+    }
+
+    if (wants('localEndForces')) {
+      const sourceEndForces = source.localEndForces
+      if (sourceEndForces === undefined) {
+        endForceMissingCases.push(caseName)
+        continue
+      }
+      if (
+        endForceValues === undefined ||
+        endForceOffsets === undefined ||
+        endForceElementIds === undefined ||
+        endForceBases === undefined ||
+        endForceTypes === undefined
+      ) {
+        endForceOffsets = sourceEndForces.offsets
+        endForceElementIds = sourceEndForces.elementIds
+        // 口径/类型只取决于模型与单元类型，各工况必然相同；从首个来源原样带出，
+        // 后续来源由 assertSameCsrLayout 逐项核对。
+        endForceBases = sourceEndForces.bases
+        endForceTypes = sourceEndForces.types
+        endForceValues = combineField(
+          combination.kind,
+          undefined,
+          sourceEndForces.values,
+          factor,
+        )
+        continue
+      }
       assertSameCsrLayout(
         combination.name,
         caseName,
-        '端位移',
+        '端力',
         {
-          offsets: endDisplacementOffsets,
-          elementIds: endDisplacementElementIds,
-          values: endDisplacementValues,
-          bases: endDisplacementBases,
-          types: endDisplacementTypes,
+          offsets: endForceOffsets,
+          elementIds: endForceElementIds,
+          values: endForceValues,
+          bases: endForceBases,
+          types: endForceTypes,
         },
-        sourceEndDisplacements,
+        sourceEndForces,
       )
-      endDisplacementValues = combineField(
-        combination.kind,
-        endDisplacementValues,
-        sourceEndDisplacements.values,
-        factor,
-      )
-    }
-
-    const sourceEndForces = source.localEndForces
-    if (sourceEndForces === undefined) {
-      endForceMissingCases.push(caseName)
-      continue
-    }
-    if (
-      endForceValues === undefined ||
-      endForceOffsets === undefined ||
-      endForceElementIds === undefined ||
-      endForceBases === undefined ||
-      endForceTypes === undefined
-    ) {
-      endForceOffsets = sourceEndForces.offsets
-      endForceElementIds = sourceEndForces.elementIds
-      // 口径/类型只取决于模型与单元类型，各工况必然相同；从首个来源原样带出，
-      // 后续来源由 assertSameCsrLayout 逐项核对。
-      endForceBases = sourceEndForces.bases
-      endForceTypes = sourceEndForces.types
       endForceValues = combineField(
         combination.kind,
-        undefined,
+        endForceValues,
         sourceEndForces.values,
         factor,
       )
-      continue
     }
-    assertSameCsrLayout(
-      combination.name,
-      caseName,
-      '端力',
-      {
-        offsets: endForceOffsets,
-        elementIds: endForceElementIds,
-        values: endForceValues,
-        bases: endForceBases,
-        types: endForceTypes,
-      },
-      sourceEndForces,
-    )
-    endForceValues = combineField(
-      combination.kind,
-      endForceValues,
-      sourceEndForces.values,
-      factor,
-    )
   }
 
   if (massReference !== undefined && massMissingCases.length > 0) {
@@ -791,7 +876,13 @@ export function combineCaseResultsWithResponseSpectrum(
     'name' | 'kind' | 'factors' | 'responseSpectrumRule'
   >,
   sources: ResponseSpectrumCombinationSources,
+  fields?: readonly CombinationResultField[],
 ): EnvelopeCaseResult {
+  const requestedFields = normalizeCombinationResultFields(fields)
+  const requested = requestedFields === undefined ? undefined : new Set(requestedFields)
+  const wants = (field: CombinationResultField): boolean =>
+    requested === undefined || requested.has(field)
+
   if (combination.kind !== 'linear-add') {
     throw new Error(
       `组合「${combination.name}」的 kind=${String(combination.kind)}：` +
@@ -883,6 +974,7 @@ export function combineCaseResultsWithResponseSpectrum(
         factors: Object.fromEntries(staticEntries),
       },
       sources.staticResults,
+      requestedFields,
     )
   }
 
@@ -892,6 +984,9 @@ export function combineCaseResultsWithResponseSpectrum(
     const amplitude = spectrum.amplitude as SpectrumAmplitude | undefined
     if (amplitude === undefined) {
       for (const quantity of ['end-forces', 'reactions'] as const) {
+        // 未请求的量不产生包络，也不该把它的缺项塞进这次响应的 omissions。
+        if (quantity === 'end-forces' && !wants('localEndForces')) continue
+        if (quantity === 'reactions' && !wants('reactions')) continue
         pushEnvelopeOmission(omissions, {
           quantity,
           source: name,
@@ -903,6 +998,8 @@ export function combineCaseResultsWithResponseSpectrum(
       continue
     }
     for (const omission of amplitude.omissions) {
+      if (omission.quantity === 'end-forces' && !wants('localEndForces')) continue
+      if (omission.quantity === 'reactions' && !wants('reactions')) continue
       pushEnvelopeOmission(omissions, {
         quantity: omission.quantity,
         source: name,
@@ -913,24 +1010,26 @@ export function combineCaseResultsWithResponseSpectrum(
 
   /* ── 位移幅值 R ── */
   let displacementRadius: Float64Array | undefined
-  const displacementAccumulator = new ResponseSpectrumRadiusAccumulator(
-    responseSpectrumRule,
-    combination.name,
-    radiusEntries,
-  )
-  for (const [name] of spectrumEntries) {
-    const spectrum = sources.spectra[name]!
-    const values = spectrum.combined
-    if (values === undefined) {
-      throw new Error(
-        `反应谱工况「${name}」缺少 combined 位移幅值：无法形成位移包络。`,
-      )
+  if (wants('displacements')) {
+    const displacementAccumulator = new ResponseSpectrumRadiusAccumulator(
+      responseSpectrumRule,
+      combination.name,
+      radiusEntries,
+    )
+    for (const [name] of spectrumEntries) {
+      const spectrum = sources.spectra[name]!
+      const values = spectrum.combined
+      if (values === undefined) {
+        throw new Error(
+          `反应谱工况「${name}」缺少 combined 位移幅值：无法形成位移包络。`,
+        )
+      }
+      assertAmplitudeVector(values, `反应谱工况「${name}」的 combined 位移幅值`)
+      displacementAccumulator.add(name, values, ' combined 位移幅值')
     }
-    assertAmplitudeVector(values, `反应谱工况「${name}」的 combined 位移幅值`)
-    displacementAccumulator.add(name, values, ' combined 位移幅值')
-  }
-  if (displacementAccumulator.size !== undefined) {
-    displacementRadius = displacementAccumulator.finalize()
+    if (displacementAccumulator.size !== undefined) {
+      displacementRadius = displacementAccumulator.finalize()
+    }
   }
 
   const staticMissing = (field: 'displacements' | 'reactions' | 'localEndForces'): string[] =>
@@ -942,7 +1041,7 @@ export function combineCaseResultsWithResponseSpectrum(
   let minDisplacements: Float64Array | undefined
   let maxDisplacements: Float64Array | undefined
   let governingDisplacements: Float64Array | undefined
-  if (displacementRadius !== undefined) {
+  if (wants('displacements') && displacementRadius !== undefined) {
     const missingStaticDisplacements = staticMissing('displacements')
     for (const name of missingStaticDisplacements) {
       pushEnvelopeOmission(omissions, {
@@ -975,207 +1074,211 @@ export function combineCaseResultsWithResponseSpectrum(
   let minReactions: Float64Array | undefined
   let maxReactions: Float64Array | undefined
   let governingReactions: Float64Array | undefined
-  let reactionRadius: Float64Array | undefined
-  let rsaReactionCoverage = true
-  const reactionAccumulator = new ResponseSpectrumRadiusAccumulator(
-    responseSpectrumRule,
-    combination.name,
-    radiusEntries,
-  )
-  for (const [name] of spectrumEntries) {
-    const amplitude = sources.spectra[name]!.amplitude as SpectrumAmplitude | undefined
-    if (amplitude === undefined) {
-      rsaReactionCoverage = false
-      continue
-    }
-    const hasReactionOmission = amplitude.omissions.some(
-      (omission) => omission.quantity === 'reactions',
+  if (wants('reactions')) {
+    let reactionRadius: Float64Array | undefined
+    let rsaReactionCoverage = true
+    const reactionAccumulator = new ResponseSpectrumRadiusAccumulator(
+      responseSpectrumRule,
+      combination.name,
+      radiusEntries,
     )
-    const incomplete = (amplitude.omittedReactionDofs?.length ?? 0) > 0
-    if (amplitude.reactions === undefined || hasReactionOmission || incomplete) {
-      rsaReactionCoverage = false
-      if (amplitude.reactions === undefined && !hasReactionOmission) {
+    for (const [name] of spectrumEntries) {
+      const amplitude = sources.spectra[name]!.amplitude as SpectrumAmplitude | undefined
+      if (amplitude === undefined) {
+        rsaReactionCoverage = false
+        continue
+      }
+      const hasReactionOmission = amplitude.omissions.some(
+        (omission) => omission.quantity === 'reactions',
+      )
+      const incomplete = (amplitude.omittedReactionDofs?.length ?? 0) > 0
+      if (amplitude.reactions === undefined || hasReactionOmission || incomplete) {
+        rsaReactionCoverage = false
+        if (amplitude.reactions === undefined && !hasReactionOmission) {
+          pushEnvelopeOmission(omissions, {
+            quantity: 'reactions',
+            source: name,
+            reason:
+              `反应谱工况「${name}」没有正幅值反力结果：无法形成 S ± R 反力包络；不按 0 补。`,
+          })
+        }
+        if (incomplete && !hasReactionOmission) {
+          pushEnvelopeOmission(omissions, {
+            quantity: 'reactions',
+            source: name,
+            reason:
+              `反应谱工况「${name}」存在未纳入的支座反力自由度（如弹簧支座）：` +
+              '反力覆盖不完整，反力包络整量省略；不把省略的分量当 0。',
+          })
+        }
+        continue
+      }
+      assertAmplitudeVector(
+        amplitude.reactions,
+        `反应谱工况「${name}」的正幅值反力`,
+      )
+      reactionAccumulator.add(name, amplitude.reactions, '反力幅值')
+    }
+    if (reactionAccumulator.size !== undefined && rsaReactionCoverage) {
+      reactionRadius = reactionAccumulator.finalize()
+      const missingStaticReactions = staticMissing('reactions')
+      for (const name of missingStaticReactions) {
         pushEnvelopeOmission(omissions, {
           quantity: 'reactions',
           source: name,
           reason:
-            `反应谱工况「${name}」没有正幅值反力结果：无法形成 S ± R 反力包络；不按 0 补。`,
+            `非 RSA 来源工况「${name}」没有支座反力结果（reactions 缺省）：` +
+            '无法形成 S ± R 反力包络；不把缺失当 0。',
         })
       }
-      if (incomplete && !hasReactionOmission) {
-        pushEnvelopeOmission(omissions, {
-          quantity: 'reactions',
-          source: name,
-          reason:
-            `反应谱工况「${name}」存在未纳入的支座反力自由度（如弹簧支座）：` +
-            '反力覆盖不完整，反力包络整量省略；不把省略的分量当 0。',
-        })
+      if (staticEntries.length === 0 || missingStaticReactions.length === 0) {
+        const staticReactions =
+          staticEntries.length === 0 ? undefined : staticCombined?.reactions
+        if (staticEntries.length === 0 || staticReactions !== undefined) {
+          const triple = envelopeTriple(staticReactions, reactionRadius)
+          minReactions = triple.min
+          maxReactions = triple.max
+          governingReactions = triple.governing
+        } else {
+          pushEnvelopeOmission(omissions, {
+            quantity: 'reactions',
+            reason:
+              '非 RSA 来源的线性组合没有支座反力结果：无法形成 S ± R 反力包络；不把缺失当 0。',
+          })
+        }
       }
-      continue
-    }
-    assertAmplitudeVector(
-      amplitude.reactions,
-      `反应谱工况「${name}」的正幅值反力`,
-    )
-    reactionAccumulator.add(name, amplitude.reactions, '反力幅值')
-  }
-  if (reactionAccumulator.size !== undefined && rsaReactionCoverage) {
-    reactionRadius = reactionAccumulator.finalize()
-    const missingStaticReactions = staticMissing('reactions')
-    for (const name of missingStaticReactions) {
+    } else if (reactionAccumulator.size !== undefined && !rsaReactionCoverage) {
       pushEnvelopeOmission(omissions, {
         quantity: 'reactions',
-        source: name,
         reason:
-          `非 RSA 来源工况「${name}」没有支座反力结果（reactions 缺省）：` +
-          '无法形成 S ± R 反力包络；不把缺失当 0。',
+          '至少一个 RSA 来源的反力覆盖不完整：反力包络整量省略，不按 0 补。',
       })
     }
-    if (staticEntries.length === 0 || missingStaticReactions.length === 0) {
-      const staticReactions =
-        staticEntries.length === 0 ? undefined : staticCombined?.reactions
-      if (staticEntries.length === 0 || staticReactions !== undefined) {
-        const triple = envelopeTriple(staticReactions, reactionRadius)
-        minReactions = triple.min
-        maxReactions = triple.max
-        governingReactions = triple.governing
-      } else {
-        pushEnvelopeOmission(omissions, {
-          quantity: 'reactions',
-          reason:
-            '非 RSA 来源的线性组合没有支座反力结果：无法形成 S ± R 反力包络；不把缺失当 0。',
-        })
-      }
-    }
-  } else if (reactionAccumulator.size !== undefined && !rsaReactionCoverage) {
-    pushEnvelopeOmission(omissions, {
-      quantity: 'reactions',
-      reason:
-        '至少一个 RSA 来源的反力覆盖不完整：反力包络整量省略，不按 0 补。',
-    })
   }
 
   /* ── 端力包络 ── */
   let minEndForces: ElementLocalEndForces | undefined
   let maxEndForces: ElementLocalEndForces | undefined
   let governingEndForces: ElementLocalEndForces | undefined
-  let endForceRadius: Float64Array | undefined
-  let endForceReference: ElementLocalEndForces | undefined
-  let rsaEndForceCoverage = true
-  const endForceAccumulator = new ResponseSpectrumRadiusAccumulator(
-    responseSpectrumRule,
-    combination.name,
-    radiusEntries,
-  )
-  for (const [name] of spectrumEntries) {
-    const amplitude = sources.spectra[name]!.amplitude as SpectrumAmplitude | undefined
-    if (amplitude === undefined) {
-      rsaEndForceCoverage = false
-      continue
-    }
-    const hasEndForceOmission = amplitude.omissions.some(
-      (omission) => omission.quantity === 'end-forces',
+  if (wants('localEndForces')) {
+    let endForceRadius: Float64Array | undefined
+    let endForceReference: ElementLocalEndForces | undefined
+    let rsaEndForceCoverage = true
+    const endForceAccumulator = new ResponseSpectrumRadiusAccumulator(
+      responseSpectrumRule,
+      combination.name,
+      radiusEntries,
     )
-    if (amplitude.endForces === undefined || hasEndForceOmission) {
-      rsaEndForceCoverage = false
-      if (amplitude.endForces === undefined && !hasEndForceOmission) {
+    for (const [name] of spectrumEntries) {
+      const amplitude = sources.spectra[name]!.amplitude as SpectrumAmplitude | undefined
+      if (amplitude === undefined) {
+        rsaEndForceCoverage = false
+        continue
+      }
+      const hasEndForceOmission = amplitude.omissions.some(
+        (omission) => omission.quantity === 'end-forces',
+      )
+      if (amplitude.endForces === undefined || hasEndForceOmission) {
+        rsaEndForceCoverage = false
+        if (amplitude.endForces === undefined && !hasEndForceOmission) {
+          pushEnvelopeOmission(omissions, {
+            quantity: 'end-forces',
+            source: name,
+            reason:
+              `反应谱工况「${name}」没有正幅值端力结果：无法形成 S ± R 端力包络；` +
+              '不按 0 补或伪造力包络。',
+          })
+        }
+        continue
+      }
+      assertAmplitudeVector(
+        amplitude.endForces.values,
+        `反应谱工况「${name}」的正幅值端力`,
+      )
+      if (endForceReference === undefined) {
+        endForceReference = amplitude.endForces
+      } else {
+        assertSameCsrLayout(
+          combination.name,
+          name,
+          '端力',
+          endForceReference,
+          amplitude.endForces,
+        )
+        if (amplitude.endForces.values.length !== endForceReference.values.length) {
+          throw new Error(
+            `组合「${combination.name}」里的工况「${name}」与首个 RSA 来源的端力幅值长度不一致：` +
+              '无法逐分量叠加。',
+          )
+        }
+      }
+      endForceAccumulator.add(name, amplitude.endForces.values, '端力幅值')
+    }
+
+    if (endForceAccumulator.size !== undefined && rsaEndForceCoverage) {
+      endForceRadius = endForceAccumulator.finalize()
+      const missingStaticEndForces = staticMissing('localEndForces')
+      for (const name of missingStaticEndForces) {
         pushEnvelopeOmission(omissions, {
           quantity: 'end-forces',
           source: name,
           reason:
-            `反应谱工况「${name}」没有正幅值端力结果：无法形成 S ± R 端力包络；` +
-            '不按 0 补或伪造力包络。',
+            `非 RSA 来源工况「${name}」没有端力结果（localEndForces 缺省）：` +
+            '无法形成 S ± R 端力包络；不把缺失当 0。',
         })
       }
-      continue
-    }
-    assertAmplitudeVector(
-      amplitude.endForces.values,
-      `反应谱工况「${name}」的正幅值端力`,
-    )
-    if (endForceReference === undefined) {
-      endForceReference = amplitude.endForces
-    } else {
-      assertSameCsrLayout(
-        combination.name,
-        name,
-        '端力',
-        endForceReference,
-        amplitude.endForces,
-      )
-      if (amplitude.endForces.values.length !== endForceReference.values.length) {
-        throw new Error(
-          `组合「${combination.name}」里的工况「${name}」与首个 RSA 来源的端力幅值长度不一致：` +
-            '无法逐分量叠加。',
-        )
+      let staticEndForces: ElementLocalEndForces | undefined
+      if (staticEntries.length === 0) {
+        staticEndForces = undefined
+      } else if (missingStaticEndForces.length === 0) {
+        staticEndForces = staticCombined?.localEndForces
       }
-    }
-    endForceAccumulator.add(name, amplitude.endForces.values, '端力幅值')
-  }
-
-  if (endForceAccumulator.size !== undefined && rsaEndForceCoverage) {
-    endForceRadius = endForceAccumulator.finalize()
-    const missingStaticEndForces = staticMissing('localEndForces')
-    for (const name of missingStaticEndForces) {
-      pushEnvelopeOmission(omissions, {
-        quantity: 'end-forces',
-        source: name,
-        reason:
-          `非 RSA 来源工况「${name}」没有端力结果（localEndForces 缺省）：` +
-          '无法形成 S ± R 端力包络；不把缺失当 0。',
-      })
-    }
-    let staticEndForces: ElementLocalEndForces | undefined
-    if (staticEntries.length === 0) {
-      staticEndForces = undefined
-    } else if (missingStaticEndForces.length === 0) {
-      staticEndForces = staticCombined?.localEndForces
-    }
-    const canCombine =
-      staticEntries.length === 0
-        ? true
-        : missingStaticEndForces.length === 0 && staticEndForces !== undefined
-    if (!canCombine && missingStaticEndForces.length === 0 && staticEntries.length > 0) {
-      pushEnvelopeOmission(omissions, {
-        quantity: 'end-forces',
-        reason:
-          '非 RSA 来源的线性组合没有端力结果：无法形成 S ± R 端力包络；不把缺失当 0。',
-      })
-    }
-    if (canCombine && endForceReference !== undefined && endForceRadius !== undefined) {
-      if (staticEndForces !== undefined) {
-        assertSameCsrLayout(
-          combination.name,
-          '非 RSA 线性组合',
-          '端力',
-          staticEndForces,
-          endForceReference,
-        )
-        if (staticEndForces.values.length !== endForceReference.values.length) {
-          throw new Error(
-            `组合「${combination.name}」的静态端力与 RSA 端力幅值长度不一致：无法逐分量形成包络。`,
+      const canCombine =
+        staticEntries.length === 0
+          ? true
+          : missingStaticEndForces.length === 0 && staticEndForces !== undefined
+      if (!canCombine && missingStaticEndForces.length === 0 && staticEntries.length > 0) {
+        pushEnvelopeOmission(omissions, {
+          quantity: 'end-forces',
+          reason:
+            '非 RSA 来源的线性组合没有端力结果：无法形成 S ± R 端力包络；不把缺失当 0。',
+        })
+      }
+      if (canCombine && endForceReference !== undefined && endForceRadius !== undefined) {
+        if (staticEndForces !== undefined) {
+          assertSameCsrLayout(
+            combination.name,
+            '非 RSA 线性组合',
+            '端力',
+            staticEndForces,
+            endForceReference,
           )
+          if (staticEndForces.values.length !== endForceReference.values.length) {
+            throw new Error(
+              `组合「${combination.name}」的静态端力与 RSA 端力幅值长度不一致：无法逐分量形成包络。`,
+            )
+          }
         }
+        const triple = envelopeTriple(staticEndForces?.values, endForceRadius)
+        const reference = endForceReference
+        const make = (values: Float64Array): ElementLocalEndForces => ({
+          values,
+          offsets: reference.offsets,
+          elementIds: reference.elementIds,
+          bases: reference.bases,
+          types: reference.types,
+        })
+        minEndForces = make(triple.min)
+        maxEndForces = make(triple.max)
+        governingEndForces = make(triple.governing)
       }
-      const triple = envelopeTriple(staticEndForces?.values, endForceRadius)
-      const reference = endForceReference
-      const make = (values: Float64Array): ElementLocalEndForces => ({
-        values,
-        offsets: reference.offsets,
-        elementIds: reference.elementIds,
-        bases: reference.bases,
-        types: reference.types,
+    } else if (endForceAccumulator.size !== undefined && !rsaEndForceCoverage) {
+      pushEnvelopeOmission(omissions, {
+        quantity: 'end-forces',
+        reason:
+          '至少一个 RSA 来源的端力覆盖不完整：端力包络整量省略，不按 0 补或伪造。',
       })
-      minEndForces = make(triple.min)
-      maxEndForces = make(triple.max)
-      governingEndForces = make(triple.governing)
     }
-  } else if (endForceAccumulator.size !== undefined && !rsaEndForceCoverage) {
-    pushEnvelopeOmission(omissions, {
-      quantity: 'end-forces',
-      reason:
-        '至少一个 RSA 来源的端力覆盖不完整：端力包络整量省略，不按 0 补或伪造。',
-    })
   }
 
   const makeBranch = (
@@ -1183,9 +1286,9 @@ export function combineCaseResultsWithResponseSpectrum(
     reactions: Float64Array | undefined,
     endForces: ElementLocalEndForces | undefined,
   ): CaseResult => ({
-    ...(displacements === undefined ? {} : { displacements }),
-    ...(reactions === undefined ? {} : { reactions }),
-    ...(endForces === undefined ? {} : { localEndForces: endForces }),
+    ...(wants('displacements') && displacements !== undefined ? { displacements } : {}),
+    ...(wants('reactions') && reactions !== undefined ? { reactions } : {}),
+    ...(wants('localEndForces') && endForces !== undefined ? { localEndForces: endForces } : {}),
   })
 
   return {
