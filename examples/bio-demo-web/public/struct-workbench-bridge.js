@@ -595,7 +595,7 @@ export function createStructWorkbenchSource(options) {
       window.dispatchEvent(event)
       return true
     } catch (error) {
-      console.warn('[bio-demo] 广播按需组合结果失败', error)
+      console.warn('[bio-demo] 广播组合结果失败', error)
       return false
     }
   }
@@ -606,7 +606,7 @@ export function createStructWorkbenchSource(options) {
    */
   async function combinationResult(name) {
     if (typeof name !== 'string' || name === '') {
-      throw new Error('按需计算组合需要非空组合名。')
+      throw new Error('计算组合需要非空组合名。')
     }
     const current = requireSnapshot()
     const run = current.run
@@ -619,7 +619,7 @@ export function createStructWorkbenchSource(options) {
         : {}
     if (Object.hasOwn(combos, name)) return combos[name]
     if (fetchCombination === undefined) {
-      throw new Error('当前宿主不支持按需计算组合（缺 fetchCombination）。')
+      throw new Error('当前宿主不支持计算组合（缺 fetchCombination）。')
     }
     const loaded = await fetchCombination(name)
     if (
@@ -628,7 +628,7 @@ export function createStructWorkbenchSource(options) {
       loaded.result === null ||
       typeof loaded.result !== 'object'
     ) {
-      throw new Error(`按需计算组合 ${JSON.stringify(name)} 返回了空结果。`)
+      throw new Error(`计算组合 ${JSON.stringify(name)} 返回了空结果。`)
     }
     const latest = requireSnapshot()
     if (
@@ -2279,7 +2279,7 @@ export function createHttpStructWorkbenchSource(options = {}) {
       fetchImpl,
       `${baseUrl}/api/struct/combinations/result`,
       { name, fields: [...COMBINATION_VIEW_FIELDS] },
-      '按需计算荷载组合',
+      '计算荷载组合',
     )
     if (!result.ok) throw new Error(result.error.message)
     const payload = result.payload
@@ -2291,7 +2291,7 @@ export function createHttpStructWorkbenchSource(options = {}) {
       payload.result === null ||
       typeof payload.result !== 'object'
     ) {
-      throw new Error(`按需计算组合 ${JSON.stringify(name)} 的响应不完整。`)
+      throw new Error(`计算组合 ${JSON.stringify(name)} 的响应不完整。`)
     }
     return {
       ...(typeof payload.inputHash === 'string' && payload.inputHash !== ''

@@ -349,7 +349,7 @@ test('result：参数错误 400；能力缺失 503；过期 409；组合无法�
     {
       result: () => undefined,
       combinationResult: () => {
-        throw new Error('结果已过期（当前文档派生出的 inputHash 与它不一致），不能按需计算组合：请先重新 run()。')
+        throw new Error('结果已过期（当前文档已变更），不能计算组合：请先重新 run()。')
       },
     },
     { name: '基本组合' },

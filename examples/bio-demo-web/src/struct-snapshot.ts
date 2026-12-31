@@ -476,7 +476,7 @@ export function buildStructSnapshot(
     // 给出结果与 stale，这里也不让任何一个数字流出（ADR-0017 §一）。
     // 过期与"从未求解"必须说清楚：工作台只在**有过结果**时才置 stale，
     // 所以这里可以如实告诉用户"旧结果已失效"，而不是笼统的"没有结果"。
-    resultError ??= '结果已过期：当前文档派生出的 inputHash 与最近一次求解不一致，界面不显示旧数值。'
+    resultError ??= '结果已过期：当前文档已变更，界面不显示旧数值；请重新求解。'
     run = undefined
   }
   if (run === undefined || stale) runSummary = undefined

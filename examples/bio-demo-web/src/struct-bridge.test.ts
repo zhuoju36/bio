@@ -597,7 +597,7 @@ test('桥/combinationResult：响应 inputHash 不匹配 → 报错且不污染�
 test('桥/combinationResult：宿主不支持 / 缺输入时显式失败', async () => {
   const source = createStructWorkbenchSource({ load: async () => deferredSnapshot() })
   await source.ready()
-  await assert.rejects(source.combinationResult('基本组合'), /不支持按需计算组合/)
+  await assert.rejects(source.combinationResult('基本组合'), /不支持计算组合/)
   await assert.rejects(source.combinationResult(''), /非空组合名/)
 })
 

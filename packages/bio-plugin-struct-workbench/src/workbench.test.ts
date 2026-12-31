@@ -4095,22 +4095,25 @@ test('run onLog：开始→模型→每工况开始→结束条目，顺序与�
   assert.match(notRun?.message ?? '', /未运行/)
   assert.match(notRun?.message ?? '', /没有荷载/)
 
-  // 组合按需派生：求解阶段不再为组合产生开始/结束日志。
+  // 组合不在求解阶段计算：求解日志不为组合产生开始/结束条目，也不在流水里
+  // 解释内部派生策略。
   assert.equal(
     logs.some((entry) => entry.scope.startsWith('combination:')),
     false,
     '组合不应在求解日志里伪装成已求解工况',
   )
-  assert.match(solveEntry.message, /按需派生/)
+  assert.doesNotMatch(solveEntry.message, /按需派生/)
 
-  // 结束条目：含耗时/哈希/未运行数与 warning 计数，级别升为 warn。
+  // 结束条目：含耗时/未运行数与 warning 计数，但不向用户播报内部哈希或
+  // 组合派生策略；级别升为 warn。
   const final = logs.at(-1)
   assert.equal(final?.scope, 'run')
   assert.equal(final?.level, 'warn')
   assert.match(final?.message ?? '', /求解完成/)
   assert.match(final?.message ?? '', /总耗时 40 ms/)
   assert.match(final?.message ?? '', /未运行 1/)
-  assert.match(final?.message ?? '', /inputHash/)
+  assert.doesNotMatch(final?.message ?? '', /inputHash/)
+  assert.doesNotMatch(final?.message ?? '', /按需派生/)
 })
 
 test('run onLog：回调抛错不影响求解（观测层失败不改结论）', async () => {

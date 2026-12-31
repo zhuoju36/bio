@@ -538,7 +538,7 @@ test('caseEntries：没有状态表（旧宿主）时退回不过滤，不把整
   )
 })
 
-test('caseEntries：combinationsDeferred=true 时文档组合全部可见并标注按需计算', () => {
+test('caseEntries：combinationsDeferred=true 时文档组合全部可见并按组合标注', () => {
   const run = caseRun()
   const deferred = {
     ...run,
@@ -564,7 +564,7 @@ test('caseEntries：combinationsDeferred=true 时文档组合全部可见并标�
     `标准组合 · ${translate('zh-CN', 'workbench.case.kind.combination-on-demand')}`,
   )
 
-  // 已经按需取回的组合按普通「组合」标注，不再显示"按需计算"。
+  // 已取回和尚未取回的组合标签一致，界面不再区分内部派生时机。
   const loaded = {
     ...deferred,
     result: {

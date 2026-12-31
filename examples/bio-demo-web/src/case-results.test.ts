@@ -123,7 +123,7 @@ test('删除结果：服务拒绝（没有结果 / 已过期）翻成可操作�
     {},
     {
       deleteCaseResults: () => {
-        throw new Error('结果已过期（当前文档派生出的 inputHash 与它不一致），不能删除单条工况结果。')
+        throw new Error('结果已过期（当前文档已变更），不能删除单条工况结果。')
       },
     },
   )

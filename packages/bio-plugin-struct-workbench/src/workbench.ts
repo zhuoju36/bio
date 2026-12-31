@@ -953,22 +953,21 @@ export class StructWorkbench implements StructAnalysisService {
       run.result === null
     ) {
       throw new Error(
-        '拒绝登记外部计算结果：run 缺少 inputHash 或 result（不是一次完整的求解结果）。' +
+        '拒绝登记外部计算结果：缺少结果标识或结果数据（不是一次完整的求解结果）。' +
           '请检查 worker 回传的消息；这份数据不会被当作当前结果。',
       )
     }
     const currentHash = this.#currentInputHash()
     if (currentHash === undefined) {
       throw new Error(
-        '拒绝登记外部计算结果：当前文档派生不出 inputHash（模型无法派生或存在未修复的文档错误），' +
+        '拒绝登记外部计算结果：当前文档无法完成校验（模型无法派生或存在未修复的文档错误），' +
           '没有任何依据能证明这份结果对应当前模型。请先修正文档并重新求解。',
       )
     }
     if (currentHash !== run.inputHash) {
       throw new Error(
-        '拒绝登记外部计算结果：结果绑定的是另一份输入' +
-          `（结果 inputHash ${run.inputHash.slice(0, 12)}，当前文档 ${currentHash.slice(0, 12)}）。` +
-          '通常是求解期间文档被改过；请基于当前文档重新求解。',
+        '拒绝登记外部计算结果：结果绑定的是另一份输入（通常是求解期间文档被改过）；' +
+          '请基于当前文档重新求解。',
       )
     }
     // 与磁盘结果缓存同一套合并规则（B-03）：局部求解的结果只带本次算出的
@@ -1018,7 +1017,7 @@ export class StructWorkbench implements StructAnalysisService {
     if (run === undefined) {
       throw new Error(
         this.stale
-          ? '结果已过期（当前文档派生出的 inputHash 与它不一致），不能补算组合：请先重新 run()，或把文档改回与结果一致的状态。'
+          ? '结果已过期（当前文档已变更），不能补算组合：请先重新 run()，或把文档改回与结果一致的状态。'
           : '还没有成功求解过，没有工况结果可补算组合：请先调用 run() 完成至少一条工况。',
       )
     }
@@ -1052,14 +1051,14 @@ export class StructWorkbench implements StructAnalysisService {
     name: string,
     fields?: readonly CombinationResultField[],
   ): CaseResult | EnvelopeCaseResult {
-    this.#assertNotRunning('按需计算荷载组合')
+    this.#assertNotRunning('计算荷载组合')
     this.#requireStore()
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
     const run = this.result()
     if (run === undefined) {
       throw new Error(
         this.stale
-          ? '结果已过期（当前文档派生出的 inputHash 与它不一致），不能按需计算组合：请先重新 run()。'
+          ? '结果已过期（当前文档已变更），不能计算组合：请先重新 run()。'
           : '还没有成功求解过，没有工况结果可合成荷载组合：请先完成至少一条工况求解。',
       )
     }
@@ -1099,14 +1098,14 @@ export class StructWorkbench implements StructAnalysisService {
    * 缓存）。模型或 run 一换就自动失效；缓存视图本身仍不写回主结果。
    */
   resultWithCombinations(): AnalysisRun {
-    this.#assertNotRunning('按需计算荷载组合')
+    this.#assertNotRunning('计算荷载组合')
     this.#requireStore()
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
     const run = this.result()
     if (run === undefined) {
       throw new Error(
         this.stale
-          ? '结果已过期（当前文档派生出的 inputHash 与它不一致），不能计算组合：请先重新 run()。'
+          ? '结果已过期（当前文档已变更），不能计算组合：请先重新 run()。'
           : '还没有成功求解过，没有工况结果可合成荷载组合：请先完成至少一条工况求解。',
       )
     }
@@ -1156,7 +1155,7 @@ export class StructWorkbench implements StructAnalysisService {
     if (run === undefined) {
       throw new Error(
         this.stale
-          ? '结果已过期（当前文档派生出的 inputHash 与它不一致），不能删除单条工况结果：' +
+          ? '结果已过期（当前文档已变更），不能删除单条工况结果：' +
               '请先重新 run()，或把文档改回与结果一致的状态。'
           : '还没有成功求解过，没有结果可删除：请先调用 run() 完成一次求解。',
       )
@@ -1337,7 +1336,7 @@ export class StructWorkbench implements StructAnalysisService {
     }
     if (this.result() === undefined) {
       throw new Error(
-        '最近一次求解结果已过期（当前文档派生出的 inputHash 与它不一致），拒绝验算：' +
+        '最近一次求解结果已过期（当前文档已变更），拒绝验算：' +
           '请先重新 run()，或把文档改回与结果一致的状态。' +
           '用过期结果算出的判据会和眼前的模型对不上，而"通过"二字恰恰最容易被当真。',
       )
@@ -2212,8 +2211,8 @@ export class StructWorkbench implements StructAnalysisService {
       inputHash = hashCaseAnalysisModel(model)
     } catch (error) {
       throw new Error(
-        `分析模型无法计算 inputHash，拒绝求解：${describeError(error)}` +
-          '（结果按 inputHash 绑定输入，算不出哈希就无法判断结果是否过期）',
+        `分析模型无法校验输入，拒绝求解：${describeError(error)}` +
+          '（结果必须绑定当前输入；无法校验时不能继续）',
         { cause: error },
       )
     }
@@ -2256,10 +2255,10 @@ export class StructWorkbench implements StructAnalysisService {
       'solve',
       `交给求解器 ${solver.solverId}：` +
         `本次请求 ${requestedCaseCount} 个工况` +
-        `${selection.selected === undefined ? '' : '（前置工况由编排层自动纳入）'}；` +
-        (nonStacking
-          ? `${(model.combinations ?? []).length} 个组合不适用于该分析类型（不交给求解器）。`
-          : `${(model.combinations ?? []).length} 个组合按需派生（不在求解阶段计算）。`),
+        `${selection.selected === undefined ? '' : '（前置工况由编排层自动纳入）'}` +
+        (nonStacking && (model.combinations ?? []).length > 0
+          ? `；${(model.combinations ?? []).length} 个组合不适用于该分析类型。`
+          : '。'),
     )
     let result: SolveResult
     try {
@@ -2620,12 +2619,12 @@ export class StructWorkbench implements StructAnalysisService {
           ? 'warn'
           : 'info',
       'run',
-      `求解完成：总耗时 ${run.elapsedMs} ms；结果 inputHash ${run.inputHash.slice(0, 12)}；` +
+      `求解完成：总耗时 ${run.elapsedMs} ms；` +
         `工况完成 ${Object.keys(result.cases ?? {}).length} 项、未运行 ${notRunCases}、失败 ${failedCases}；` +
-        `文档 warning ${documentWarnings}、分析 warning ${analysisWarnings.length}；` +
-        (nonStacking
-          ? `组合不适用（跳过 ${solverInput.skippedCombinations.length} 条）。`
-          : '组合按需派生（本次未合成）。'),
+        `文档 warning ${documentWarnings}、分析 warning ${analysisWarnings.length}` +
+        (nonStacking && solverInput.skippedCombinations.length > 0
+          ? `；组合不适用（跳过 ${solverInput.skippedCombinations.length} 条）。`
+          : '。'),
     )
 
     store.clearInvalidation()

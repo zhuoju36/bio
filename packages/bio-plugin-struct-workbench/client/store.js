@@ -2362,13 +2362,13 @@ export function createWorkbenchStore(options = {}) {
    */
   async function loadCombinationResult(name) {
     if (typeof name !== 'string' || name === '') {
-      throw new Error('按需计算组合需要非空组合名。')
+      throw new Error('计算组合需要非空组合名。')
     }
     if (source === null) {
-      throw new Error('尚未连接结构数据源，无法按需计算组合。')
+      throw new Error('尚未连接结构数据源，无法计算组合。')
     }
     if (typeof source.combinationResult !== 'function') {
-      throw new Error('当前宿主不支持按需计算组合（缺 combinationResult）。')
+      throw new Error('当前宿主不支持计算组合（缺 combinationResult）。')
     }
     const result = await source.combinationResult(name)
     refresh()

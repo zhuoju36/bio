@@ -223,7 +223,7 @@ export function combinationResultRequest(
       status: 503,
       body: errorBody(
         'capability-missing',
-        '当前结构工作台没有按需计算组合的能力（combinationResult 不存在）；请升级工作台插件。',
+        '当前结构工作台没有计算组合的能力（combinationResult 不存在）；请升级工作台插件。',
         'name',
       ),
     }

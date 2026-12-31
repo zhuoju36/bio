@@ -89,11 +89,11 @@ export const workbenchMessages = {
     'workbench.case.kind.load-case': '工况',
     'workbench.case.kind.combination': '组合',
     'workbench.case.kind.combination-envelope': '组合包络',
-    'workbench.case.kind.combination-on-demand': '组合（按需计算）',
+    'workbench.case.kind.combination-on-demand': '组合',
     'workbench.case.kind.response-spectrum': '反应谱',
     'workbench.case.kind.combination-rejected': '组合（未生成：{reason}）',
     'workbench.case.kind.stage': '阶段',
-    'workbench.case.selector-title': '工况 / 组合（只列已完成且有结果的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因；组合按需计算）',
+    'workbench.case.selector-title': '工况 / 组合（只列已完成且有结果的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）',
     'workbench.group.file': '文件',
     'workbench.group.import': '导入',
     'workbench.group.export': '导出',
@@ -1476,7 +1476,6 @@ export const workbenchMessages = {
     'workbench.results.no-case-view': '没有可显示的工况结果。',
     'workbench.results.solver-meta': '求解器 {solver}',
     'workbench.results.dofs-meta': '每结点 {dofs} 自由度',
-    'workbench.results.hash-meta': '输入哈希 {hash}',
 
     // ── 选中构件 / 结点的结果面板（P158）────────────────────────────
     // 面板只显示唯一选中目标的结果；没有唯一目标时连旧汇总数字都不显示。
@@ -1928,7 +1927,7 @@ export const workbenchMessages = {
     'workbench.tables.definition-kind-material': '材料',
     'workbench.tables.empty-definition-title': '该定义下没有构件',
     'workbench.tables.empty-definition-hint': '点「清除」恢复全部构件。',
-    'workbench.tables.results-stale-hint': '当前文档已变更，旧结果与它绑定的输入哈希不再一致；界面不显示旧数值，请重新计算。',
+    'workbench.tables.results-stale-hint': '当前文档已变更，旧结果已失效；界面不显示旧数值，请重新计算。',
     'workbench.tables.results-unsolved-hint': '点「求解」（F5）后，这里按工况列出最大位移、位置、最大弯矩与支座反力。',
     'workbench.tables.results-invalid-hint': '求解器没有返回 cases；没有可显示的数字，请重新运行分析。',
     'workbench.tables.node-index': '结点 {index}',
@@ -3605,11 +3604,11 @@ export const workbenchMessages = {
     'workbench.case.kind.load-case': 'Case', // needs-review
     'workbench.case.kind.combination': 'Combination', // needs-review
     'workbench.case.kind.combination-envelope': 'Combination envelope', // needs-review
-    'workbench.case.kind.combination-on-demand': 'Combination (on demand)', // needs-review
+    'workbench.case.kind.combination-on-demand': 'Combination', // needs-review
     'workbench.case.kind.response-spectrum': 'Response spectrum', // needs-review
     'workbench.case.kind.combination-rejected': 'Combination (not produced: {reason})', // needs-review
     'workbench.case.kind.stage': 'Stage', // needs-review
-    'workbench.case.selector-title': 'Case / combination (only cases that are finished and have results are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason; combinations are computed on demand)', // needs-review
+    'workbench.case.selector-title': 'Case / combination (only cases that are finished and have results are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason)', // needs-review
     'workbench.group.file': 'File', // needs-review
     'workbench.group.import': 'Import', // needs-review
     'workbench.group.export': 'Export', // needs-review
@@ -4744,7 +4743,6 @@ export const workbenchMessages = {
     'workbench.results.no-case-view': 'No case results to display.', // needs-review
     'workbench.results.solver-meta': 'Solver {solver}', // needs-review
     'workbench.results.dofs-meta': '{dofs} DOFs per node', // needs-review
-    'workbench.results.hash-meta': 'Input hash {hash}', // needs-review
 
     'workbench.selected-results.no-selection':
       'Select one member or node in the model tree or viewport to see its results',
@@ -5193,7 +5191,7 @@ export const workbenchMessages = {
     'workbench.tables.definition-kind-material': 'Material', // needs-review
     'workbench.tables.empty-definition-title': 'No members use this definition', // needs-review
     'workbench.tables.empty-definition-hint': 'Click "Clear" to show all members.', // needs-review
-    'workbench.tables.results-stale-hint': 'The document changed and the old result no longer matches its input hash; the UI shows no old values, recalculate.', // needs-review
+    'workbench.tables.results-stale-hint': 'The document changed and the old result is stale; the UI shows no old values, recalculate.', // needs-review
     'workbench.tables.results-unsolved-hint': 'After clicking "Solve" (F5), maximum displacement, location, maximum bending moment and support reactions are listed per case here.', // needs-review
     'workbench.tables.results-invalid-hint': 'The solver returned no cases; no numbers to display, run the analysis again.', // needs-review
     'workbench.tables.node-index': 'Node {index}', // needs-review

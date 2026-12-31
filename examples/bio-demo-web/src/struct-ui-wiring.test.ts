@@ -198,7 +198,7 @@ test('客户端接线：document-changed 后数据源过期 → 结果面板不�
       run: undefined,
       stale: true,
       checks: undefined,
-      resultError: '结果已过期：当前文档派生出的 inputHash 与最近一次求解不一致，界面不显示旧数值。',
+      resultError: '结果已过期：当前文档已变更，界面不显示旧数值；请重新求解。',
     }
     store.applyEvent(STRUCT_EVENTS.documentChanged, { invalidated: ['result'] })
 
@@ -224,7 +224,7 @@ test('桥：事件到达时先重读快照再通知，面板拿到的是新结�
     run: undefined,
     stale: true,
     checks: undefined,
-    resultError: '结果已过期：当前文档派生出的 inputHash 与最近一次求解不一致，界面不显示旧数值。',
+    resultError: '结果已过期：当前文档已变更，界面不显示旧数值；请重新求解。',
   })
 
   let current: StructSnapshot = fresh

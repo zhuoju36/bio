@@ -403,7 +403,7 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
         if (generation !== selectGeneration) return
         const message = error instanceof Error ? error.message : String(error)
         if (typeof api?.notify === 'function') api.notify(message, 'error')
-        else console.warn('[bio-workbench-client] 按需计算组合失败', error)
+        else console.warn('[bio-workbench-client] 计算组合失败', error)
       },
     )
   }

@@ -1575,7 +1575,7 @@ export function resultsCsv(
       error: {
         code: 'result-stale',
         message:
-          '结果已过期（当前文档与最近一次求解的 inputHash 不一致），不导出旧数值；请重新求解后再导出。',
+          '结果已过期（当前文档已变更），不导出旧数值；请重新求解后再导出。',
         field: 'case',
       },
     }
