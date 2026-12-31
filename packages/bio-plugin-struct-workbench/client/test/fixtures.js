@@ -240,7 +240,7 @@ export function v7Fixture(v6) {
     const slave = jointOf(positions?.[1])
     return { ...rest, master, slave }
   })
-  // 孤立结点：没有构件引用，最后追加（与迁移一致，派生不建结点）。
+  // 孤立节点：没有构件引用，最后追加（与迁移一致，派生不建结点）。
   for (const point of Array.isArray(v6.isolatedNodes) ? v6.isolatedNodes : []) jointOf(point)
   const {
     links: _links,

@@ -31,7 +31,7 @@ import { memberPointList, referencedJointIdsOf } from './joints.js'
  * 支座没有删除事件（ADR-0057）：支座是结点属性，删结点即删支座；清支座走
  * 结点属性对话框，不经过视口选择。
  */
-export const ISOLATED_NODE_DELETE_EVENT = 'bio:struct-isolated-node-delete'
+export const ISOLATED_JOINT_DELETE_EVENT = 'bio:struct-isolated-joint-delete'
 
 /** 菜单/删除动作的稳定 id（不翻译；文案由词条表决定）。 */
 export const SELECTION_ACTIONS = Object.freeze({
@@ -51,7 +51,7 @@ export const SELECTION_ACTIONS = Object.freeze({
 /**
  * 规范选择载荷（视口 store 是唯一写入口，这里只读它的四个字段）。
  *
- * 孤立结点不再单独一份状态：v7 的 joint 有持久 id，选中它就是 `nodeIds`
+ * 孤立节点不再单独一份状态：v7 的 joint 有持久 id，选中它就是 `nodeIds`
  * 里的一项；"是不是孤立"由读取方按文档引用判断（见 `summarizeSelection`）。
  *
  * @param {{
@@ -135,13 +135,13 @@ function memberEndpointIds(document, memberIds) {
 /**
  * 选中集合归类。
  *
- * 结点选择里可能同时含派生结点（构件端点）与孤立结点：只有**没有被任何
+ * 结点选择里可能同时含派生结点（构件端点）与孤立节点：只有**没有被任何
  * 构件引用**的 joint 才能直接删除；派生结点不是文档实体，删除入口给原因。
  *
  * @returns {{
  *   kind: 'none'|'members'|'nodes'|'link',
  *   memberIds: number[], frameIds: number[], shellIds: number[],
- *   nodeIds: number[], isolatedNodeIds: number[],
+ *   nodeIds: number[], isolatedJointIds: number[],
  *   linkId: number|null,
  * }}
  */
@@ -160,10 +160,10 @@ export function summarizeSelection(selection, document, options = {}) {
   const axisIds = Array.isArray(selection.axisIds) ? selection.axisIds : []
   // 一次扫完构件引用集合：逐 id 调 `jointIsReferenced` 会为每个节点重扫全部
   // 构件（批量删除几千个孤立节点时是 O(节点 × 构件)）。
-  let isolatedNodeIds = []
+  let isolatedJointIds = []
   if (nodeIds.length > 0) {
     const referenced = referencedJointIdsOf(document)
-    isolatedNodeIds = nodeIds.filter((id) => !referenced.has(id))
+    isolatedJointIds = nodeIds.filter((id) => !referenced.has(id))
   }
   const showNodes = options?.showNodes !== false
   const hiddenNodeIds =
@@ -189,7 +189,7 @@ export function summarizeSelection(selection, document, options = {}) {
     shellIds,
     nodeIds,
     pendingEndpointIds,
-    isolatedNodeIds,
+    isolatedJointIds,
     axisIds,
     linkId: selection.linkId,
   }
@@ -221,15 +221,15 @@ export function contextMenuFor(summary) {
     if (summary.shellIds.length > 0) {
       items.push({ action: SELECTION_ACTIONS.deleteShells, labelKey: 'struct.viewport.menu.delete-surface', enabled: true })
     }
-    if (summary.isolatedNodeIds.length > 0) {
+    if (summary.isolatedJointIds.length > 0) {
       items.push({ action: SELECTION_ACTIONS.deleteIsolated, labelKey: 'struct.viewport.menu.delete-isolated', enabled: true })
     }
     return items
   }
   if (summary.kind === 'nodes') {
-    // 孤立结点（无构件引用）可以按 joint id 删除；派生结点不是文档实体，
+    // 孤立节点（无构件引用）可以按 joint id 删除；派生结点不是文档实体，
     // 删它只能通过删相邻构件/板。直接说清原因，不给一个点了只会报错的项。
-    if (summary.isolatedNodeIds.length > 0) {
+    if (summary.isolatedJointIds.length > 0) {
       return [{ action: SELECTION_ACTIONS.deleteIsolated, labelKey: 'struct.viewport.menu.delete-isolated', enabled: true }]
     }
     return [{ action: SELECTION_ACTIONS.none, labelKey: 'struct.viewport.menu.derived-node', enabled: false }]
@@ -358,13 +358,13 @@ export function deleteOperationsFor(summary) {
     if (summary.shellIds.length > 0) {
       operations.push({ action: SELECTION_ACTIONS.deleteShells, ids: [...summary.shellIds] })
     }
-    if (summary.isolatedNodeIds.length > 0) {
-      operations.push({ action: SELECTION_ACTIONS.deleteIsolated, ids: [...summary.isolatedNodeIds] })
+    if (summary.isolatedJointIds.length > 0) {
+      operations.push({ action: SELECTION_ACTIONS.deleteIsolated, ids: [...summary.isolatedJointIds] })
     }
     return operations
   }
-  if (summary.kind === 'nodes' && summary.isolatedNodeIds.length > 0) {
-    return [{ action: SELECTION_ACTIONS.deleteIsolated, ids: [...summary.isolatedNodeIds] }]
+  if (summary.kind === 'nodes' && summary.isolatedJointIds.length > 0) {
+    return [{ action: SELECTION_ACTIONS.deleteIsolated, ids: [...summary.isolatedJointIds] }]
   }
   if (summary.kind === 'axes' && summary.axisIds.length > 0) {
     return [{ action: SELECTION_ACTIONS.deleteAxes, ids: [...summary.axisIds] }]

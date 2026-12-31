@@ -399,7 +399,7 @@ test('混选构件 + 节点：节点荷载只取 jointIds，构件目标显式�
   assert.match(resolved.skippedReasons.join(' '), /没有位置概念/)
 })
 
-test('节点荷载的目标只能是结点：孤立结点计入跳过并给出可读原因', () => {
+test('节点荷载的目标只能是结点：孤立节点计入跳过并给出可读原因', () => {
   const document = sampleDocumentV6({
     ...sampleDocumentV6(),
     isolatedNodes: [[9, 9, 9]],

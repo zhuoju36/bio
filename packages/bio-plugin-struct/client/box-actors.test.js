@@ -2,7 +2,7 @@
  * 框选屏幕图元缓存（`box-actors.js`）的单元测试（无 three / 无 DOM）。
  *
  * 钉住三件事：
- *  - 图元构建与原 `screenActors` 同语义：结点/孤立结点顺序、同一构件多行
+ *  - 图元构建与原 `screenActors` 同语义：结点/孤立节点顺序、同一构件多行
  *    去重、三角/四角板轮廓、隐藏过滤、轴线显隐；
  *  - 缓存：同一签名命中不重复投影；相机/几何/文档/隐藏/未激活/结点显示/
  *    轴线变化的任一字段都失效重建；
@@ -65,9 +65,9 @@ const inputFor = (extra = {}) => ({
   ...extra,
 })
 
-test('buildBoxScreenActors：结点/孤立结点/构件/板/轴线与原 screenActors 同序同形', () => {
+test('buildBoxScreenActors：结点/孤立节点/构件/板/轴线与原 screenActors 同序同形', () => {
   const actors = buildBoxScreenActors(inputFor(), projectXY)
-  // 结点：geometry.nodes 顺序 + 孤立结点；非法 id/隐藏/相机背后都不进。
+  // 结点：geometry.nodes 顺序 + 孤立节点；非法 id/隐藏/相机背后都不进。
   assert.deepEqual(
     actors.nodes,
     [
@@ -75,7 +75,7 @@ test('buildBoxScreenActors：结点/孤立结点/构件/板/轴线与原 screenA
       { id: 2, point: [5, 5] },
       { id: 4, point: [9, 9] },
     ],
-    '节点顺序 = geometry.nodes 后接孤立结点，过滤隐藏与坏投影',
+    '节点顺序 = geometry.nodes 后接孤立节点，过滤隐藏与坏投影',
   )
   // 构件：按首次出现顺序；同 id 的第二个 shell 单元不再重复投影。
   const ids = actors.segments.map((segment) => segment.id)
@@ -103,7 +103,7 @@ test('buildBoxScreenActors：结点/孤立结点/构件/板/轴线与原 screenA
   assert.deepEqual(actors.axes, [{ id: 101, a: [0, 0], b: [10, 0] }])
 })
 
-test('buildBoxScreenActors：showNodes=false 只藏结点与孤立结点，构件仍可框选', () => {
+test('buildBoxScreenActors：showNodes=false 只藏结点与孤立节点，构件仍可框选', () => {
   const actors = buildBoxScreenActors(inputFor({ showNodes: false }), projectXY)
   assert.deepEqual(actors.nodes, [])
   assert.equal(actors.segments.length, 8, '构件线段不受结点显示开关影响')

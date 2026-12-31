@@ -43,7 +43,7 @@
  *
  * 结点是 **v7 文档实体**（`document.joints`）：id 是文档内唯一、删除不复用的
  * 持久身份，列表直接取 `document.joints`，不再按坐标容差合并、也不再另发顺序号。
- * 没有被任何构件引用的 joint 就是"孤立结点"（点画锚点），行上单独标出。
+ * 没有被任何构件引用的 joint 就是"孤立节点"（点画锚点），行上单独标出。
  */
 
 import { canOpenDialog } from './dialog-open.js'
@@ -76,7 +76,7 @@ import {
   rigidLinkTreeDetail,
   rigidLinkTreeLabel,
 } from './rigid-link-model.js'
-import { requestIsolatedNodeDelete } from './object-actions.js'
+import { requestIsolatedJointDelete } from './object-actions.js'
 import { createPanel } from './panel.js'
 import { patternSurfaceTransferSummary } from './surface-transfer.js'
 import { documentNodesOf, readPoint } from './nodes.js'
@@ -618,10 +618,10 @@ export function buildModelTree(view) {
     activeIds === null
       ? documentNodes
       : documentNodes.filter((node) => node.memberIds.some((id) => activeIds.has(id)))
-  // 没有构件 / 连接引用的 joint 就是孤立结点（点画锚点）：它不属于分析 IR，
+  // 没有构件 / 连接引用的 joint 就是孤立节点（点画锚点）：它不属于分析 IR，
   // 但用户能创建就必须能在同一组里看到并删除。v7 的删除直接按 **joint id**
   // （`DELETE /api/struct/joints/:id`），不再有 v6 的下标换算。
-  const isIsolatedNode = (node) => node.memberIds.length === 0 && node.linkIds.length === 0
+  const isIsolatedJoint = (node) => node.memberIds.length === 0 && node.linkIds.length === 0
 
   // 惰性数组：10 万结点/构件只在真正显示（或遍历）时构造条目对象。
   // 组行/计数只读 `length`，展开时扁平化也只取前 500 个（见 flattenModelTree）。
@@ -633,8 +633,8 @@ export function buildModelTree(view) {
       kind: 'node',
       id: node.id,
       label: `#${String(node.id)}`,
-      // 行内删除动作只对孤立结点出现；身份就是 joint id。
-      ...(isIsolatedNode(node) ? { isolated: true } : {}),
+      // 行内删除动作只对孤立节点出现；身份就是 joint id。
+      ...(isIsolatedJoint(node) ? { isolated: true } : {}),
       selected: isSelected('node', node.id),
     }
   })
@@ -1434,7 +1434,7 @@ export function flattenModelTree(model, options = {}) {
 const ROW_CHILD_COUNT = 5
 
 /**
- * 行内前 4 个是 span，第 5 个是真实 `<button>`（刚性连接 / 孤立结点的「删除」）。
+ * 行内前 4 个是 span，第 5 个是真实 `<button>`（刚性连接 / 孤立节点的「删除」）。
  *
  * P2b 之前删除动作是一个 `<span>` + 点击冒泡；键盘用户既聚焦不到也按不动。
  * 换成 button 后语义与命中区域都与视觉一致，行工厂的复用契约不变
@@ -1716,7 +1716,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
           row.item?.isolated === true
         ) {
           event.stopPropagation()
-          requestIsolatedNodeDelete(view, row.item)
+          requestIsolatedJointDelete(view, row.item)
           return
         }
         handleTreeRowClick(row, view, {
@@ -1751,7 +1751,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
             requestRigidLinkDelete(view, row.item.rigidLink ?? { id: row.item.id })
           } else if (row.item.kind === 'node' && row.item.isolated === true) {
             event.preventDefault?.()
-            requestIsolatedNodeDelete(view, row.item)
+            requestIsolatedJointDelete(view, row.item)
           }
         }
       })

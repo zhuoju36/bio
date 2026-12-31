@@ -3266,7 +3266,7 @@ function buildPropertiesCore(view) {
   }
 
   if (kind === 'node') {
-    // 结点列表直接来自 `document.joints`；没有构件引用的 joint 就是孤立结点，
+    // 结点列表直接来自 `document.joints`；没有构件引用的 joint 就是孤立节点，
     // 面板同样显示坐标（用户需要能确认自己点画在哪）。
     const node = findNodeView(document, id)
     if (node === undefined) {

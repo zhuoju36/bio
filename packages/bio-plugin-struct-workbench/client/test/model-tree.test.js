@@ -902,7 +902,7 @@ function sampleDocumentWithSupportsAndNodes() {
 
 test('模型树：无构件引用的 joint 进「节点」组（isolated 只驱动删除动作，不显示徽标）', () => {
   const document = sampleDocumentWithSupportsAndNodes()
-  // v7：孤立结点就是没有构件引用的 joint，有自己的持久 id，不再按下标选。
+  // v7：孤立节点就是没有构件引用的 joint，有自己的持久 id，不再按下标选。
   const isolatedPoint = document.joints.find(
     (joint) => joint.coords[0] === 12 && joint.coords[1] === 0 && joint.coords[2] === 0,
   )
@@ -933,7 +933,7 @@ test('模型树：无构件引用的 joint 进「节点」组（isolated 只驱�
   assert.equal(isolated[0].badge, undefined)
 })
 
-test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 bio:struct-isolated-node-delete（joint id）', async () => {
+test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 bio:struct-isolated-joint-delete（joint id）', async () => {
   const previousWindow = globalThis.window
   const events = []
   const asked = []
@@ -965,7 +965,7 @@ test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 b
     await flushTree()
     assert.equal(asked.length, 1)
     assert.match(asked[0], /确定删除孤立节点 #\d+/)
-    const deletes = events.filter((event) => event.type === 'bio:struct-isolated-node-delete')
+    const deletes = events.filter((event) => event.type === 'bio:struct-isolated-joint-delete')
     assert.equal(deletes.length, 1)
     // 编辑端点收 joint id：与行上 data-item-id 同一个持久身份。
     assert.equal(deletes[0].detail.joint, Number(actions[0].dataset.itemId))

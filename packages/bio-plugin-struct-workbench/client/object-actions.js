@@ -1,7 +1,7 @@
 /**
  * 模型树行内删除动作：**孤立节点**。
  *
- * 为什么不是面板直接 POST：孤立结点的 HTTP 写入口在 `bio-plugin-struct`
+ * 为什么不是面板直接 POST：孤立节点的 HTTP 写入口在 `bio-plugin-struct`
  * 的视口插件里（`postDraw` + 文档级撤销点都在那边），工作台只派发意图。
  * 这与 `link-model.js` 的「删除连接」完全同构：窗口事件 + `detail.handled`
  * 回答"有没有视口接住"——没装视口时如实提示，不假装删掉了。
@@ -17,8 +17,8 @@ import { t } from './i18n.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { requireConfirm, resolveConfirm as resolveConfirmFrom } from './dialog-confirm.js'
 
-/** 工作台 → 视口：删除一个孤立结点（按 joint id）。`detail = { joint, handled }`。 */
-export const ISOLATED_NODE_DELETE_EVENT = 'bio:struct-isolated-node-delete'
+/** 工作台 → 视口：删除一个孤立节点（按 joint id）。`detail = { joint, handled }`。 */
+export const ISOLATED_JOINT_DELETE_EVENT = 'bio:struct-isolated-joint-delete'
 
 function finiteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
@@ -67,15 +67,15 @@ function dispatch(targetWindow, eventName, detail) {
 }
 
 /**
- * 请求删除一个孤立结点（模型树节点组里的「删除」）。
+ * 请求删除一个孤立节点（模型树节点组里的「删除」）。
  *
- * v7 的孤立结点是有持久身份的 joint：直接按 **joint id** 删除
+ * v7 的孤立节点是有持久身份的 joint：直接按 **joint id** 删除
  * （`DELETE /api/struct/joints/:id`），不再换算下标。
  *
  * @param {{id?: unknown, joint?: unknown}} item 树行条目（`id` = joint id）
  * @returns {boolean} 是否被视口接住并执行
  */
-export async function requestIsolatedNodeDelete(view, item, targetWindow = defaultWindow()) {
+export async function requestIsolatedJointDelete(view, item, targetWindow = defaultWindow()) {
   if (refuseWhenLocked(view, 'tree-delete')) return false
   const joint = finiteNumber(item?.joint ?? item?.id)
   if (joint === undefined || joint <= 0 || !Number.isInteger(joint)) return false
@@ -89,7 +89,7 @@ export async function requestIsolatedNodeDelete(view, item, targetWindow = defau
     return false
   }
   const detail = { joint, handled: false }
-  if (dispatch(targetWindow, ISOLATED_NODE_DELETE_EVENT, detail)) return true
+  if (dispatch(targetWindow, ISOLATED_JOINT_DELETE_EVENT, detail)) return true
   view?.api?.notify?.(t('workbench.isolated.delete-unavailable'), 'error')
   return false
 }

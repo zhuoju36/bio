@@ -29,7 +29,7 @@ const DOCUMENT = {
     { id: 5, coords: [0, 6, 3] },
     { id: 6, coords: [6, 0, 0] },
     { id: 7, coords: [0, 0, 3] },
-    // 没有被任何构件引用的 joint = 孤立结点。
+    // 没有被任何构件引用的 joint = 孤立节点。
     { id: 99, coords: [9, 9, 9] },
   ],
   members: [

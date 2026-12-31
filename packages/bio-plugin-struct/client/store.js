@@ -628,7 +628,7 @@ export const store = {
    *
    * 与构件隐藏同一层：不进文档 / 撤销 / localStorage，隐藏后不可见也不可选；
    * 结点整类开关是 `showNodes`，两者取与。刷新几何时按文档 joints 清理
-   * 已被删除的 id，换工作区清空。孤立结点（点画锚点）也用同一集合隐藏。
+   * 已被删除的 id，换工作区清空。孤立节点（点画锚点）也用同一集合隐藏。
    */
   hiddenJointIds: new Set(),
   /**
@@ -2843,7 +2843,7 @@ export function broadcastSelectionChanged(targetWindow = globalThis.window) {
           members: [...store.selectedMembers],
           nodes: [...store.selectedNodes],
           // 连接一条：接收方（工作台 store）据此把主选中设成 link。
-          // 构件与结点（含孤立结点，其 id 就是 joint id）仍是主集合；
+          // 构件与结点（含孤立节点，其 id 就是 joint id）仍是主集合；
           // 支座没有独立选择（ADR-0057），不再广播 supports。
           links: store.selectedLink === null ? [] : [store.selectedLink],
           // 轴线选择（ADR-0070 M1）：与构件/结点互斥；接收方不认识的字段忽略。

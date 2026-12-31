@@ -44,14 +44,14 @@ const CACHE_FIELDS = Object.freeze([
  * 当前模型 → 框选屏幕图元（与旧 `viewport.js` 的 `screenActors` 同一逻辑）。
  *
  * 顺序约定（`pickScreenBox` 的选中排序依赖它）：
- *  - 结点：先 `geometry.nodes`（按原顺序），再孤立结点（按 id 升序，
+ *  - 结点：先 `geometry.nodes`（按原顺序），再孤立节点（按 id 升序，
  *    `isolatedJointsOf` 已排好）；
  *  - 构件线段：按构件在 `members` 中首次出现的顺序；同一 id 的后续行
  *    （板的其它 shell 单元）不再重复投影；
  *  - 板：角点依次连成闭合轮廓（3 角点 3 条边 / 4 角点 4 条边）；
  *  - 轴线：`buildAxisScreenSegments` 只投影当前可见的轴线。
  *
- * 过滤口径与旧实现一致：`showNodes === false` 时结点（含孤立结点）不参与；
+ * 过滤口径与旧实现一致：`showNodes === false` 时结点（含孤立节点）不参与；
  * 隐藏 / 整类隐藏 / 未激活通过 `isSelectableNode` / `isSelectableMember`
  * 传入（视口用同一个 `SelectionGate`），这些对象**不进入**图元数组。
  *
@@ -102,7 +102,7 @@ export function buildBoxScreenActors(input, project) {
       const point = projectPoint(node.coords)
       if (point !== null) nodes.push({ id: node.id, point })
     }
-    // 孤立结点没有派生几何（不在 `geometry.nodes` 里），但文档里有持久
+    // 孤立节点没有派生几何（不在 `geometry.nodes` 里），但文档里有持久
     // joint id；不补进框选集的话用户只能从模型树删它。
     for (const joint of isolated) {
       if (!selectableNode(joint.id)) continue

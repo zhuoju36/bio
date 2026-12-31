@@ -288,14 +288,14 @@ test('applySelectRequest：建立树 → 视口反向通道，画布删除不再
   assert.deepEqual(store.selectionRef, { kind: 'link', id: 12 }, '坏请求不改已有选中')
 })
 
-test('applySelectRequest：支座不是视口选择，孤立结点按 node（joint id）落地', () => {
+test('applySelectRequest：支座不是视口选择，孤立节点按 node（joint id）落地', () => {
   reset()
   // 支座随结点（ADR-0057）：没有独立的 support 选择，请求被忽略。
   assert.equal(applySelectRequest({ kind: 'support', id: 5 }), false)
   assert.equal(store.selectionRef, null)
   assert.equal(store.selectedSupport, null, 'store 不再维护支座选中状态')
 
-  // 孤立结点就是 `node` 选择：id 是 joint id，不是数组下标。
+  // 孤立节点就是 `node` 选择：id 是 joint id，不是数组下标。
   assert.equal(applySelectRequest({ kind: 'node', id: 7 }), true)
   assert.deepEqual(store.selectedNodes, [7])
   assert.deepEqual(store.selectionRef, { kind: 'node', id: 7 })

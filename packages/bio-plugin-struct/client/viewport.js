@@ -279,6 +279,7 @@ import {
   linkSegmentsOf,
   memberEndPointsOf,
   memberPointList,
+  visibleIsolatedJointsOf,
 } from './joints.js'
 import { supportJointsOf } from './support-symbols.js'
 import * as L from './loads.js'
@@ -355,7 +356,7 @@ import {
   updateWirePlateSelection,
 } from './scene.js'
 import {
-  ISOLATED_NODE_DELETE_EVENT,
+  ISOLATED_JOINT_DELETE_EVENT,
   SELECTION_ACTIONS,
   contextMenuFor,
   deleteOperationsFor,
@@ -1344,7 +1345,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 可复用的结果批次（变形/内力/振型共用两个对象，见 result-reuse.js）。
       'resultsReuse',
       'selection',
-      // 孤立结点（v7：无构件引用的 joint）：只作绘图锚点，不进分析 IR。
+      // 孤立节点（v7：无构件引用的 joint）：只作绘图锚点，不进分析 IR。
       'anchors',
       // 连接（文档层 `links`，P7.4）：每条 Link 一段线；按组着色 / 选中高亮
       // 都在这一组里重建（连接不是构件，不属于 `members` 批次）。
@@ -3397,7 +3398,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const nodeId of selectedNodeIdList()) {
         if (seen.has(nodeId)) continue
         seen.add(nodeId)
-        // 孤立结点没有派生几何：坐标从 `document.joints` 取。
+        // 孤立节点没有派生几何：坐标从 `document.joints` 取。
         const coords = coordsByNodeId.get(nodeId) ?? jointPointOf(store.document, nodeId)
         if (!Array.isArray(coords)) continue
         nodes.push({ id: nodeId, coords })
@@ -3483,23 +3484,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 孤立结点（v7：没有被任何构件引用的 joint）→ 一个 `Points` 批次。
+     * 孤立节点（v7：没有被任何构件引用的 joint）→ 一个 `Points` 批次。
      *
      * 它们**不在派生 IR 里**（无单元结点会让刚度矩阵奇异，派生会剔除），所以
      * 只能从文档画。批次 id 直接用 **joint id**：这样框选 / 删除拿到的是文档
      * 持久身份，`DELETE /api/struct/joints/:id` 不需要再按坐标反查。
+     *
+     * 「点显示」隐藏时与常规节点批次一起不画；逐节点隐藏集合照旧生效。
      */
-    const rebuildIsolatedNodes = () => {
+    const rebuildIsolatedJoints = () => {
       clearGroup(groups.anchors)
-      const hidden = hiddenJointSet()
-      const nodes = isolatedJointsOf(store.document)
-        .filter((joint) => !hidden.has(joint.id))
-        .map((joint) => ({
-          id: joint.id,
-          coords: joint.coords,
-        }))
-      if (nodes.length === 0) return
-      const built = buildWireNodes(nodes, {}, palette.wireNode)
+      const joints = visibleIsolatedJointsOf(store.document, {
+        showNodes: store.showNodes !== false,
+        hiddenJointIds: hiddenJointSet(),
+      })
+      if (joints.length === 0) return
+      const built = buildWireNodes(joints, {}, palette.wireNode)
       if (built !== null) groups.anchors.add(built.object)
     }
 
@@ -4246,7 +4246,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       rebuildReleases()
 
       // 孤立节点：文档层锚点，两种显示模式都画（它不属于分析模型）。
-      rebuildIsolatedNodes()
+      rebuildIsolatedJoints()
 
       // 连接：文档层实体，两种显示模式都画（它的分析语义是 link 单元，
       // 没有截面可实体化，所以永远是一段线）。
@@ -4341,7 +4341,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       pickables = [...framePickables, ...surfacePickables]
       rebuildRestraints()
-      rebuildIsolatedNodes()
+      rebuildIsolatedJoints()
       rebuildLoads()
       rebuildLocalAxes()
       if (store.resultView !== 'none') rebuildResults()
@@ -9113,7 +9113,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 由视口的提示条显示（树不重复一套错误文案）。支座没有删除事件：它是
      * 结点属性，删结点即删支座。
      */
-    const onIsolatedNodeDeleteRequest = (event) => {
+    const onIsolatedJointDeleteRequest = (event) => {
       const detail = event?.detail
       if (detail === null || typeof detail !== 'object') return
       const joint = Number(detail.joint)
@@ -9189,7 +9189,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     window.addEventListener(LOAD_DISPLAY_PATTERN_EVENT, onLoadDisplayPatternRequest)
     window.addEventListener(LINK_EDIT_EVENT, onLinkEditRequest)
     window.addEventListener(LINK_DELETE_EVENT, onLinkDeleteRequest)
-    window.addEventListener(ISOLATED_NODE_DELETE_EVENT, onIsolatedNodeDeleteRequest)
+    window.addEventListener(ISOLATED_JOINT_DELETE_EVENT, onIsolatedJointDeleteRequest)
 
     const showDrawDialog = (dialog) => {
       drawDialogOpen = true
@@ -9981,7 +9981,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 删除一个孤立结点（v7：`DELETE /api/struct/joints/:id`）。
+     * 删除一个孤立节点（v7：`DELETE /api/struct/joints/:id`）。
      *
      * 只有**没有被任何构件引用**的 joint 能删：删除前再按当前文档判一次，
      * 避免"选中时还是孤立、删除前已被别的操作接入构件"的竞态把一根构件的
@@ -10021,7 +10021,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 一次删除多个孤立结点（Delete 键与右键菜单「删除」共用）。
+     * 一次删除多个孤立节点（Delete 键与右键菜单「删除」共用）。
      *
      * 走 `POST /api/struct/joints/batch-remove`：一条请求 = 一步撤销 = 一次
      * `document-changed`。旧路径对每个节点各发一条 DELETE + 一次
@@ -10192,7 +10192,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       } else if (action === SELECTION_ACTIONS.deleteLink) {
         await deleteLinkById(summary.linkId)
       } else if (action === SELECTION_ACTIONS.deleteIsolated) {
-        await deleteJointsByIds(summary.isolatedNodeIds)
+        await deleteJointsByIds(summary.isolatedJointIds)
       } else if (action === SELECTION_ACTIONS.deleteAxes) {
         await deleteAxesByIds(summary.axisIds)
       } else if (action === SELECTION_ACTIONS.selectMemberEndpoints) {
@@ -10946,7 +10946,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /** 节点工具：单击立即创建（与构件不同，没有第二步）。 */
-    const createIsolatedNode = async (point) => {
+    const createIsolatedJoint = async (point) => {
       if (reportLocked('isolate')) return
       if (drawSaving) return
       drawSaving = true
@@ -10992,7 +10992,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       if (effect.type === 'create-node') {
-        void createIsolatedNode(effect.point)
+        void createIsolatedJoint(effect.point)
         return
       }
       if (effect.type === 'confirm-link') {
@@ -11043,7 +11043,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       window.removeEventListener(LOAD_DISPLAY_PATTERN_EVENT, onLoadDisplayPatternRequest)
       window.removeEventListener(LINK_EDIT_EVENT, onLinkEditRequest)
       window.removeEventListener(LINK_DELETE_EVENT, onLinkDeleteRequest)
-      window.removeEventListener(ISOLATED_NODE_DELETE_EVENT, onIsolatedNodeDeleteRequest)
+      window.removeEventListener(ISOLATED_JOINT_DELETE_EVENT, onIsolatedJointDeleteRequest)
       closeDrawDialogs()
       pendingMember = null
       pendingLink = null
@@ -11142,7 +11142,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           return buildBoxScreenActors(
             {
               nodes: geometry?.nodes,
-              // 孤立结点只在显示结点时参与；只在缓存未命中时枚举文档。
+              // 孤立节点只在显示节点时参与；只在缓存未命中时枚举文档。
               isolatedJoints: showNodes ? isolatedJointsOf(document) : [],
               members: geometry?.members,
               showNodes,

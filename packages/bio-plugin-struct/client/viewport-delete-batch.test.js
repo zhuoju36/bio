@@ -33,8 +33,8 @@ test('viewport.js：Delete 键与右键菜单的孤立节点删除都走批量�
   )
   assert.match(deleteKey, /await deleteJointsByIds\(operation\.ids\)/)
   assert.doesNotMatch(deleteKey, /for \(const id of operation\.ids\) await deleteJointById/)
-  assert.match(menuAction, /await deleteJointsByIds\(summary\.isolatedNodeIds\)/)
-  assert.doesNotMatch(menuAction, /for \(const id of summary\.isolatedNodeIds\) await deleteJointById/)
+  assert.match(menuAction, /await deleteJointsByIds\(summary\.isolatedJointIds\)/)
+  assert.doesNotMatch(menuAction, /for \(const id of summary\.isolatedJointIds\) await deleteJointById/)
 })
 
 test('viewport.js：批量节点删除只发一次 batch-remove、只刷新一次并只弹一条汇总 toast', () => {

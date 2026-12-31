@@ -1,5 +1,5 @@
 /**
- * v7 结点换算与编辑请求体的单测。
+ * v7 节点换算与编辑请求体的单测。
  *
  * 这里钉的是**请求体形状**：P21 之后客户端不得再发 v6 的 `points` /
  * `{action:'move'}` / `{action:'remove', index}`。请求体是跨进程契约，
@@ -20,6 +20,7 @@ import {
   memberEndPointsOf,
   memberJointIds,
   memberPointList,
+  visibleIsolatedJointsOf,
 } from './joints.js'
 
 function sampleDocument() {
@@ -61,7 +62,7 @@ test('memberEndPointsOf：面构件的 j 端取 joints[2]（v6 锚点口径）',
   assert.equal(memberEndPointsOf(document, { kind: 'frame', joints: [1] }), undefined)
 })
 
-test('孤立结点：只收没有被任何构件（含内部连接点）引用的 joint', () => {
+test('孤立节点：只收没有被任何构件（含内部连接点）引用的 joint', () => {
   const document = sampleDocument()
   document.members.push({ id: 13, kind: 'frame', joints: [1, 2], interiorJoints: [4] })
   assert.deepEqual(isolatedJointsOf(document), [])
@@ -70,6 +71,28 @@ test('孤立结点：只收没有被任何构件（含内部连接点）引用�
   const withoutInterior = sampleDocument()
   assert.deepEqual(isolatedJointsOf(withoutInterior), [{ id: 4, coords: [9, 9, 9] }])
   assert.equal(jointIsReferenced(withoutInterior, 4), false)
+})
+
+test('visibleIsolatedJointsOf：点显示隐藏时整类不画；逐节点隐藏集合仍按 id 过滤', () => {
+  const document = sampleDocument()
+  document.joints.push({ id: 6, coords: [1, 1, 1] })
+  assert.deepEqual(
+    visibleIsolatedJointsOf(document).map((joint) => joint.id),
+    [4, 6],
+  )
+  assert.deepEqual(visibleIsolatedJointsOf(document, { showNodes: false }), [])
+  assert.deepEqual(
+    visibleIsolatedJointsOf(document, { hiddenJointIds: new Set([4]) }).map(
+      (joint) => joint.id,
+    ),
+    [6],
+  )
+  assert.deepEqual(
+    visibleIsolatedJointsOf(document, { showNodes: true, hiddenJointIds: [4] }).map(
+      (joint) => joint.id,
+    ),
+    [6],
+  )
 })
 
 test('jointIdAtPoint / jointPointOf：1 µm 容差；坏坐标不猜', () => {

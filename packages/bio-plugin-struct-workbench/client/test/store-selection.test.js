@@ -213,7 +213,7 @@ test('树里选中几何对象 → 派发反向事件给视口（P0：选中后�
     store.select({ kind: 'link', id: 12 })
     // 支座选择已删除（ADR-0057）：支座随结点，选中支座行 = 选中结点。
     store.select({ kind: 'support', id: 5 })
-    // 孤立结点就是 node 选择（id = joint id），不再有 isolated-node 下标 kind。
+    // 孤立节点就是 node 选择（id = joint id），不再有 isolated-node 下标 kind。
     store.select({ kind: 'node', id: 8 })
 
     assert.deepEqual(received, [
@@ -254,7 +254,7 @@ test('setViewportSelection：结点广播落地为主选中；supports 字段已
   // 支座不是独立选择（ADR-0057）：旧视口若还播 supports 字段，直接忽略。
   store.setViewportSelection({ members: [], nodes: [], supports: [9] })
   assert.equal(store.state.selection, null, '支座选择已删除：支座随结点')
-  // v7：结点是 joint 实体，按 id 广播；孤立结点不再有单独的下标选择。
+  // v7：结点是 joint 实体，按 id 广播；孤立节点不再有单独的下标选择。
   store.setViewportSelection({ members: [], nodes: [0] })
   assert.equal(store.state.selection, null, 'joint id 必须是正整数')
   store.setViewportSelection({ members: [], nodes: [3] })

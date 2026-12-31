@@ -15,7 +15,7 @@
  * 角点与服务端实际落点会差一个角点。
  */
 
-/** 结点吸附容差（米）：与文档层 `NODE_SNAP_TOLERANCE` 同一口径。 */
+/** 节点吸附容差（米）：与文档层 `NODE_SNAP_TOLERANCE` 同一口径。 */
 export const JOINT_SNAP_TOLERANCE = 1e-6
 
 function asArray(value) {
@@ -133,9 +133,9 @@ export function referencedJointIdsOf(document) {
 }
 
 /**
- * 孤立结点（无构件引用的 joint）列表，按 joint id 升序。
+ * 孤立节点（无构件引用的 joint）列表，按 joint id 升序。
  *
- * 不是第二份结点表：id / 坐标都直接取 `document.joints`，只做"有没有被
+ * 不是第二份节点表：id / 坐标都直接取 `document.joints`，只做"有没有被
  * 构件引用"的筛选。坐标坏掉的 joint 不进列表（画一个没有坐标的点只会误导）。
  *
  * @returns {{ id: number, coords: number[] }[]}
@@ -151,6 +151,31 @@ export function isolatedJointsOf(document) {
   }
   isolated.sort((left, right) => left.id - right.id)
   return isolated
+}
+
+/**
+ * 视口当前应绘制的孤立节点。
+ *
+ * `showNodes === false`（视图页「点显示」的隐藏）时整类不画——与常规节点批次
+ * 同一口径；其余情况再按逐节点隐藏集合（joint id）过滤。孤立节点在派生时会被
+ * 剔除，不进入分析 IR；这里只服务文档层绘制。
+ *
+ * @param {object|null} document
+ * @param {{showNodes?: boolean, hiddenJointIds?: Iterable<number>|Set<number>}} [options]
+ * @returns {{ id: number, coords: number[] }[]}
+ */
+export function visibleIsolatedJointsOf(document, options = {}) {
+  const source = options !== null && typeof options === 'object' ? options : {}
+  if (source.showNodes === false) return []
+  const hidden = source.hiddenJointIds
+  if (hidden === undefined || hidden === null) return isolatedJointsOf(document)
+  const hiddenSet =
+    hidden instanceof Set
+      ? hidden
+      : new Set(
+          typeof hidden === 'object' && Symbol.iterator in hidden ? hidden : [],
+        )
+  return isolatedJointsOf(document).filter((joint) => !hiddenSet.has(joint.id))
 }
 
 /** joint id 是否被构件引用；id 非法 / 不在文档里返回 false。 */
@@ -203,7 +228,7 @@ export function linkSegmentsOf(document) {
 
 /* ─────────────────────────── 编辑请求体（纯函数） ───────────────────────
  *
- * v7 的结点编辑只有三条 HTTP 语义；把 URL / method / body 收在这里，客户端
+ * v7 的节点编辑只有三条 HTTP 语义；把 URL / method / body 收在这里，客户端
  * 单测就能直接断言"没有退回 v6 的 points / member-end"。视口只负责发送，
  * 不再各自拼请求体。
  */
@@ -217,7 +242,7 @@ export function createJointRequest(point) {
   return { url: '/api/struct/joints', method: 'POST', body: { coords: [coords] } }
 }
 
-/** 删除孤立结点：`DELETE /api/struct/joints/:id`（仍有引用时服务端 409）。 */
+/** 删除孤立节点：`DELETE /api/struct/joints/:id`（仍有引用时服务端 409）。 */
 export function deleteJointRequest(jointId) {
   const id = finiteNumber(jointId)
   if (id === undefined || !Number.isInteger(id) || id <= 0) {
@@ -227,7 +252,7 @@ export function deleteJointRequest(jointId) {
 }
 
 /**
- * 批量删除结点：`POST /api/struct/joints/batch-remove`（一次请求 = 一步撤销）。
+ * 批量删除节点：`POST /api/struct/joints/batch-remove`（一次请求 = 一步撤销）。
  *
  * 与单条 DELETE 同一套 id 校验（正整数 joint id）；重复 id 去重并保持首次
  * 出现的顺序——服务端会把重复当语法错误拒绝，客户端既然已经拿到选择集，

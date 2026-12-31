@@ -13,8 +13,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
-  ISOLATED_NODE_DELETE_EVENT,
-  requestIsolatedNodeDelete,
+  ISOLATED_JOINT_DELETE_EVENT,
+  requestIsolatedJointDelete,
 } from '../object-actions.js'
 
 /** 记录派发的事件；`handled` 由测试决定，模拟"视口接住/没接住"。 */
@@ -51,23 +51,23 @@ function makeView({ answer = true, throws = false, confirm } = {}) {
   }
 }
 
-test('requestIsolatedNodeDelete：按 joint id 派发 {joint}', async () => {
+test('requestIsolatedJointDelete：按 joint id 派发 {joint}', async () => {
   const { target, events } = makeWindow(true)
   const view = makeView()
-  assert.equal(await requestIsolatedNodeDelete(view, { id: 7 }, target), true)
+  assert.equal(await requestIsolatedJointDelete(view, { id: 7 }, target), true)
   assert.match(view.asked[0], /确定删除孤立节点 #7/)
   assert.equal(events.length, 1)
-  assert.equal(events[0].type, ISOLATED_NODE_DELETE_EVENT)
+  assert.equal(events[0].type, ISOLATED_JOINT_DELETE_EVENT)
   assert.deepEqual(events[0].detail, { joint: 7, handled: true })
 })
 
-test('requestIsolatedNodeDelete：非正整数 / 缺字段拒绝；没有视口时提示', async () => {
+test('requestIsolatedJointDelete：非正整数 / 缺字段拒绝；没有视口时提示', async () => {
   const view = makeView()
   const { target } = makeWindow(true)
   for (const bad of [null, undefined, {}, { id: 0 }, { id: -1 }, { id: 1.5 }, { id: '7' }]) {
-    assert.equal(await requestIsolatedNodeDelete(view, bad, target), false, `应拒绝 ${JSON.stringify(bad)}`)
+    assert.equal(await requestIsolatedJointDelete(view, bad, target), false, `应拒绝 ${JSON.stringify(bad)}`)
   }
   const noWindow = makeWindow(false)
-  assert.equal(await requestIsolatedNodeDelete(view, { id: 7 }, noWindow.target), false)
+  assert.equal(await requestIsolatedJointDelete(view, { id: 7 }, noWindow.target), false)
   assert.match(view.notifications.at(-1).message, /无法删除孤立节点/)
 })
