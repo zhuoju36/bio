@@ -112,7 +112,7 @@ export function isStructStateCacheable(key: StructStateCacheKey): boolean {
  * 新的 Cordis 代理（实测同一底层工作台每次请求的代理引用不同）。revision 是
  * 进程级唯一号，已足以区分文档版本；代理更换本身不改变响应。
  */
-export function sameStructStateCacheKey(
+export function sameStructStateBaseKey(
   left: StructStateCacheKey,
   right: StructStateCacheKey,
 ): boolean {
@@ -125,13 +125,24 @@ export function sameStructStateCacheKey(
     left.stagedResult === right.stagedResult &&
     left.history === right.history &&
     left.locked === right.locked &&
-    left.documentIdentity === right.documentIdentity &&
+    left.documentIdentity === right.documentIdentity
+  )
+}
+
+export function sameStructStateCacheKey(
+  left: StructStateCacheKey,
+  right: StructStateCacheKey,
+): boolean {
+  return (
+    sameStructStateBaseKey(left, right) &&
     left.checkSpecsToken === right.checkSpecsToken &&
     left.checksToken === right.checksToken
   )
 }
 
 export interface StructStateResponseCache<T> {
+  /** 当前缓存条目的便宜状态键（不含验算活表）是否匹配；不匹配时无需先跑 runChecks。 */
+  matchesBaseKey(key: StructStateCacheKey): boolean
   /** 命中返回同一个响应对象；状态不可缓存或键不匹配时返回 undefined。 */
   get(key: StructStateCacheKey): T | undefined
   /** 只有可缓存键才存；不可缓存会清空旧条目，避免把旧响应记在不可验证的状态上。 */
@@ -142,6 +153,9 @@ export interface StructStateResponseCache<T> {
 export function createStructStateResponseCache<T>(): StructStateResponseCache<T> {
   let entry: { readonly key: StructStateCacheKey; readonly value: T } | undefined
   return {
+    matchesBaseKey(key) {
+      return entry !== undefined && key.revision !== undefined && sameStructStateBaseKey(entry.key, key)
+    },
     get(key) {
       if (!isStructStateCacheable(key)) {
         entry = undefined

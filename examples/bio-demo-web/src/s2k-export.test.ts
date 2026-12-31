@@ -2130,3 +2130,44 @@ test('round-trip（coupled-linear）：02 - LINEAR 耦合对行写 6×6 矩阵�
   assert.equal(property?.directions.R1?.fixed, true)
   assert.equal(imported.members.find((member) => member.kind === 'link')?.linkPropertyId, 'linkprop-COUPLED')
 })
+
+test('S2K Link 表编号：tc-friction 与 plastic-wen 不再共用 09 表号，且可无损往返', () => {
+  const base = makeDocumentV7()
+  const j0 = base.joints[0]?.id
+  const j1 = base.joints[1]?.id
+  assert.ok(j0 !== undefined && j1 !== undefined)
+  const doc: ProjectDocumentV8 = {
+    ...base,
+    linkProperties: [
+      {
+        id: 'lp-wen',
+        name: 'WEN1',
+        type: 'plastic-wen',
+        directions: {
+          U1: { effectiveStiffness: 1e6, nonlinear: true, stiffness: 2e6, yieldStrength: 5e4, postYieldStiffnessRatio: 0.05, yieldExponent: 2 },
+        },
+      },
+      {
+        id: 'lp-tc',
+        name: 'TCFP1',
+        type: 'tc-friction-isolator',
+        directions: {
+          U1: { effectiveStiffness: 1e7, nonlinear: true, stiffness: 1e7, tensionStiffness: 5e5, uplift: true, upliftClearance: 0.002 },
+          U2: { effectiveStiffness: 2e5, nonlinear: true, stiffness: 2e5, frictionCoefficientSlow: 0.04, frictionCoefficientFast: 0.08, rateParameter: 20, radius: 1.5 },
+        },
+      },
+    ],
+    members: [
+      ...base.members.filter((member) => member.kind !== 'link'),
+      { id: 4101, kind: 'link', name: 'Link 4101', joints: [j0], linkGround: true, linkPropertyId: 'lp-wen' },
+      { id: 4102, kind: 'link', name: 'Link 4102', joints: [j1], linkGround: true, linkPropertyId: 'lp-tc' },
+    ],
+  }
+  const exported = documentToS2k(doc, { units: 'm' })
+  assert.match(exported.text, /TABLE:\s+"LINK PROPERTY DEFINITIONS 09 - PLASTIC \(WEN\)"/)
+  assert.match(exported.text, /TABLE:\s+"LINK PROPERTY DEFINITIONS 11 - TC SLIDING ISOLATOR"/)
+  assert.doesNotMatch(exported.text, /LINK PROPERTY DEFINITIONS 09 - TC SLIDING ISOLATOR/)
+  const imported = planS2kImport(parseS2k(exported.text), { name: 'roundtrip-tc-wen' }).document
+  assert.equal(imported.linkProperties?.find((p) => p.name === 'WEN1')?.type, 'plastic-wen')
+  assert.equal(imported.linkProperties?.find((p) => p.name === 'TCFP1')?.type, 'tc-friction-isolator')
+})

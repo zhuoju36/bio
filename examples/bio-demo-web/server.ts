@@ -440,6 +440,7 @@ import { buildStructSnapshot, serializeAnalysisRun, serializeCheckSpecs } from '
 import {
   collectStructStateCacheKey,
   createStructStateResponseCache,
+  sameStructStateBaseKey,
   sameStructStateCacheKey,
 } from './src/struct-state-cache.ts'
 import type { StructStateCacheKey, StructStateChecksSnapshot } from './src/struct-state-cache.ts'
@@ -9460,25 +9461,39 @@ async function handleRequest(
       // 验算规格与当前判据也先现读并进键（活表变化会让键不同），状态键前后
       // 一致时复用同一响应对象，避免重复构建 90 MB 级快照和重新 gzip。
       const service = host.ctx.structAnalysis
-      let before: StructStateCacheKey | undefined
+      let beforeBase: StructStateCacheKey | undefined
+      let beforeFull: StructStateCacheKey | undefined
       try {
-        before = collectStructStateCacheKey(
-          service,
-          documentSession,
-          structStateChecksSnapshot(service),
-        )
+        beforeBase = collectStructStateCacheKey(service, documentSession)
       } catch {
-        before = undefined
+        beforeBase = undefined
       }
-      if (before === undefined) {
+      if (beforeBase === undefined) {
         // 读状态本身失败：不拿旧响应冒险，走下面的现算。
         structStateResponseCache.clear()
-      } else {
-        const cached = structStateResponseCache.get(before)
-        if (cached !== undefined) {
-          json(response, 200, cached)
-          return
+      } else if (structStateResponseCache.matchesBaseKey(beforeBase)) {
+        // 仅在便宜键可能命中时才提前跑一次 runChecks 验证活表；
+        // 冷未命中（首开 / 编辑 / 求解后）直接走 buildStructSnapshot，避免单次请求跑两次 runChecks。
+        try {
+          beforeFull = collectStructStateCacheKey(
+            service,
+            documentSession,
+            structStateChecksSnapshot(service),
+          )
+        } catch {
+          beforeFull = undefined
         }
+        if (beforeFull !== undefined) {
+          const cached = structStateResponseCache.get(beforeFull)
+          if (cached !== undefined) {
+            json(response, 200, cached)
+            return
+          }
+        } else {
+          structStateResponseCache.clear()
+        }
+      } else {
+        structStateResponseCache.clear()
       }
 
       const payload = {
@@ -9497,11 +9512,13 @@ async function handleRequest(
       } catch {
         after = undefined
       }
-      if (
-        before !== undefined &&
+      const keyStable =
+        beforeBase !== undefined &&
         after !== undefined &&
-        sameStructStateCacheKey(before, after)
-      ) {
+        (beforeFull !== undefined
+          ? sameStructStateCacheKey(beforeFull, after)
+          : sameStructStateBaseKey(beforeBase, after))
+      if (keyStable && after !== undefined) {
         structStateResponseCache.set(after, payload)
       } else {
         structStateResponseCache.clear()

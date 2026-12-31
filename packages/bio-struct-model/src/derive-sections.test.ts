@@ -20,7 +20,7 @@ import type {
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'
-import { frameSectionGeometry, resolveStructMaterial } from './section-props.ts'
+import { frameSectionGeometry, frameSectionHeight, resolveStructMaterial } from './section-props.ts'
 import { materialOf, rectFrameSection } from './test-support.ts'
 
 const REGISTRY = createBuiltinSectionShapeRegistry()
@@ -656,4 +656,30 @@ test('不等翼缘 taper：段中点同时插值上下翼缘宽 / 厚', () => {
     close(props['Asv'], expected.Asv, `第 ${index + 1} 段 Asv`)
     close(props['Asw'], expected.Asw, `第 ${index + 1} 段 Asw`)
   }
+})
+
+test('frameSectionHeight：组合截面含不等翼缘 I（同包络中心）时总高不受自身形心偏移夸大', () => {
+  const composite: FrameSection = {
+    id: 'sec-comp-asym',
+    name: '矩形包不等翼缘 H',
+    family: 'frame',
+    kind: 'composite',
+    composite: { type: 'SRC', referenceMaterialId: C30.id },
+    parts: [
+      { id: 'part-1', role: 'concrete', materialId: C30.id, shape: 'rect', width: 0.6, height: 0.6 },
+      {
+        id: 'part-2',
+        role: 'steel',
+        materialId: STEEL.id,
+        shape: 'I',
+        height: 0.6,
+        flangeWidth: 0.3,
+        flangeThickness: 0.025,
+        webThickness: 0.012,
+        bottomFlangeWidth: 0.1,
+        bottomFlangeThickness: 0.01,
+      },
+    ],
+  }
+  close(frameSectionHeight(composite), 0.6, '同高包络总高应精确等于 0.6 m')
 })

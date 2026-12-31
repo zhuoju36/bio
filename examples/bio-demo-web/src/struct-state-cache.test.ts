@@ -166,3 +166,23 @@ test('sameStructStateCacheKey：逐字段比较，结果/阶段结果按对象�
     '服务代理对象变化不等于响应状态变化（revision / 结果身份未变）',
   )
 })
+
+test('matchesBaseKey：冷缓存或便宜状态键变化时返回 false，避免冷未命中前多跑一次 runChecks', () => {
+  const cache = createStructStateResponseCache<object>()
+  const baseOnly = collectStructStateCacheKey(service(), session())
+  const full = collectStructStateCacheKey(service(), session(), CHECKS)
+  assert.equal(cache.matchesBaseKey(baseOnly), false, '空缓存返回 false')
+
+  cache.set(full, { ok: true })
+  assert.equal(cache.matchesBaseKey(baseOnly), true, '便宜键匹配时返回 true')
+  assert.equal(
+    cache.matchesBaseKey(collectStructStateCacheKey(service({ revision: () => 2 }), session())),
+    false,
+    'revision 变化时返回 false',
+  )
+  assert.equal(
+    cache.matchesBaseKey(collectStructStateCacheKey(service({ stale: true }), session())),
+    false,
+    'stale 变化时返回 false',
+  )
+})

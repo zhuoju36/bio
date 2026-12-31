@@ -2295,6 +2295,36 @@ export class StructWorkbench implements StructAnalysisService {
       for (const [name, status] of Object.entries(statuses)) {
         if (status !== 'not-run') reportedNames.add(name)
       }
+      // 前置工况可能仍停在 `not-run` 但在 `problems` 里记录了失败/阻断原因，
+      // 或者被选中工况通过 continuesFrom / modalCase / referenceCase / fromCase 间接依赖；
+      // 补齐依赖闭包与 problems 键，避免前置未运行原因被静默隐藏。
+      for (const name of Object.keys(problems)) reportedNames.add(name)
+      const caseByName = new Map(
+        (solverInput.model.cases ?? []).map((loadCase) => [loadCase.name, loadCase] as const),
+      )
+      const queue = [...reportedNames]
+      while (queue.length > 0) {
+        const current = queue.pop()!
+        const loadCase = caseByName.get(current)
+        if (loadCase === undefined) continue
+        const deps: string[] = []
+        if (typeof loadCase.continuesFrom === 'string' && loadCase.continuesFrom.length > 0) {
+          deps.push(loadCase.continuesFrom)
+        }
+        const spec = loadCase.spec as unknown as Record<string, unknown> | undefined
+        if (spec !== undefined && typeof spec === 'object' && spec !== null) {
+          for (const key of ['modalCase', 'referenceCase', 'fromCase'] as const) {
+            const target = spec[key]
+            if (typeof target === 'string' && target.length > 0) deps.push(target)
+          }
+        }
+        for (const dep of deps) {
+          if (!reportedNames.has(dep)) {
+            reportedNames.add(dep)
+            queue.push(dep)
+          }
+        }
+      }
     }
     for (const name of Object.keys(result.cases ?? {})) reportedNames.add(name)
     const casesToReport =

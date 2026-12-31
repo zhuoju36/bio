@@ -201,6 +201,7 @@ interface DirectionBuild {
   upliftClearance?: number
   tensionStiffness?: number
   tensionYieldStrength?: number
+  hysteresis?: 'kinematic' | 'takeda' | 'pivot'
   curve: CurvePointBuild[]
 }
 
@@ -252,6 +253,7 @@ function neutralCurve(): readonly { readonly displacement: number; readonly forc
 
 function ensureRequiredFields(
   type: LinkPropertyType,
+  dof: LinkDof,
   direction: LinkDirectionalProps,
   fixed: boolean,
 ): { readonly value: LinkDirectionalProps; readonly ok: boolean; readonly missing?: string } {
@@ -325,6 +327,8 @@ function ensureRequiredFields(
       break
     case 'friction-isolator':
     case 'tc-friction-isolator':
+      // U1 是摩擦摆竖向/轴向（承压/提离），不含滑动半径与摩擦系数（它们在 U2/U3 剪切方向）。
+      if (dof === 'U1') break
       if (direction.radius === undefined || !(direction.radius > 0)) {
         return { value: direction, ok: false, missing: 'radius（>0）' }
       }
@@ -399,6 +403,7 @@ function frequencyDependentOf(
   sink: S2kLinkSink,
 ): Map<string, LinkFrequencyDependentProps> {
   const byName = new Map<string, Map<number, { stiffness: number[]; damping: number[] }>>()
+  const seenEntries = new Set<string>()
   for (const row of rows) {
     const name = labelOf(row, 'Link')
     if (name === undefined) continue
@@ -413,8 +418,18 @@ function frequencyDependentOf(
       )
       continue
     }
+    const rawFreq = fieldOf(row, 'Frequency')
     const frequency = numOf(row, 'Frequency')
-    if (frequency === undefined || frequency < 0) continue
+    if (frequency === undefined || frequency < 0) {
+      if (rawFreq !== undefined && rawFreq.trim() !== '') {
+        sink.warn(
+          'link-fd-frequency-invalid',
+          `频变 Link 属性「${name}」的 Frequency=${rawFreq} 非法（必须为非负有限数）；已忽略该行。`,
+          'links',
+        )
+      }
+      continue
+    }
     let frequencies = byName.get(name)
     if (frequencies === undefined) {
       frequencies = new Map()
@@ -428,6 +443,16 @@ function frequencyDependentOf(
     const left = indices[0]
     const right = indices[1] ?? indices[0]
     if (left === undefined || right === undefined) continue
+    const pairKey = `${name}\0${frequency}\0${Math.min(left, right)}\0${Math.max(left, right)}`
+    if (seenEntries.has(pairKey)) {
+      sink.warn(
+        'link-fd-duplicate-entry',
+        `频变 Link 属性「${name}」在 Frequency=${frequency}、DOF=${dofToken} 出现重复行；后一行将覆盖前一行。`,
+        'links',
+      )
+    } else {
+      seenEntries.add(pairKey)
+    }
     const { factor, transTrans, rotRot } = matrixFactorForPair(left, right, scale)
     const stiffnessFields = transTrans
       ? ['TransK', 'RotK', 'TransRotK']
@@ -588,8 +613,9 @@ export function buildS2kLinkLibrary(
         }
         continue
       }
-      const dof = dofRaw.toUpperCase() as LinkDof
-      if (!DOFS.includes(dof)) {
+      const dofIndex = dofToken[0]
+      const dof = dofIndex === undefined ? undefined : DOFS[dofIndex]
+      if (dof === undefined) {
         sink.warn(
           'link-direction-dof-invalid',
           `Link 属性「${name}」的 DOF=${dofRaw} 不是 U1…R3；已忽略该方向。`,
@@ -665,6 +691,19 @@ export function buildS2kLinkLibrary(
         const clearance = firstNum(directionRow, ['UpliftClearance', 'UpliftClr'])
         if (clearance !== undefined) build.upliftClearance = clearance * context.displacementFactor
       }
+      const rowHysRaw = labelOf(directionRow, 'HysType')
+      if (rowHysRaw !== undefined) {
+        const parsedHys = hysTypeOf(rowHysRaw)
+        if (parsedHys !== undefined) {
+          build.hysteresis = parsedHys
+        } else if (type === 'multi-linear-plastic') {
+          sink.warn(
+            'link-hysteresis-unsupported',
+            `Link 属性「${name}」方向 ${dof} 的滞回类型 HysType=${rowHysRaw} 暂不支持（仅支持 Kinematic / Takeda / Pivot）；将退回默认 Kinematic。`,
+            'links',
+          )
+        }
+      }
       // 多线性曲线：SAP 用 Point / Force / Displ（或 Moment / Rotation）。
       const point = numOf(directionRow, 'Point')
       const curveForce = firstNum(directionRow, context.trans ? ['Force', 'Moment'] : ['Moment', 'Force'])
@@ -735,9 +774,7 @@ export function buildS2kLinkLibrary(
         type === 'multi-linear-plastic'
           ? {
               ...base,
-              hysteresis:
-                hysType ??
-                (normalizeLinkTypeName(sapType).includes('kinematic') ? ('kinematic' as const) : 'kinematic'),
+              hysteresis: build.hysteresis ?? hysType ?? ('kinematic' as const),
             }
           : base
       const nonFixed = !fixed
@@ -769,7 +806,7 @@ export function buildS2kLinkLibrary(
           }
         }
       }
-      const checked = ensureRequiredFields(type, withTypeFields, fixed)
+      const checked = ensureRequiredFields(type, dof, withTypeFields, fixed)
       if (!checked.ok) {
         badDirection = `${dof}: 缺少 ${checked.missing ?? '必需参数'}`
         break

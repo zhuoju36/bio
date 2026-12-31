@@ -710,8 +710,10 @@ export function frameSectionHeight(section: FrameSection): number | undefined {
   let max: number | undefined
   for (const part of section.parts) {
     if (part.shape === 'rebar-layer') continue
-    const [y, z] = partCentroid(part)
-    void y
+    // `part.offset` 是 part 几何包络中心在截面局部坐标里的位置；
+    // 不能用 `partCentroid(part)`（它叠加了非对称形状相对包络中心的自身形心偏移，
+    // 再加减 extent/2 会把非对称 I / T 的上下边缘整体错移 |yc - h/2|）。
+    const z = part.offset?.[1] ?? 0
     const extent = partExtent(part, 'z')
     if (!(extent > 0)) continue
     const bottom = z - extent / 2

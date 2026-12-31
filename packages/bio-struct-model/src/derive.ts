@@ -630,9 +630,21 @@ function assertLinkPropertyDefinition(property: LinkPropertyDef, linkId: number)
     )
   }
   if (raw['coupledStiffness'] !== undefined) {
+    if (type !== 'coupled-linear') {
+      throw new Error(
+        `link-property-field-not-applicable: ${label} 的类型是 ${type}，不应提供 coupledStiffness：` +
+          '6×6 耦合刚度矩阵仅适用于 coupled-linear。',
+      )
+    }
     assertLinkMatrixValue(raw['coupledStiffness'], `${label} 的 coupledStiffness`)
   }
   if (raw['coupledDamping'] !== undefined) {
+    if (type !== 'coupled-linear') {
+      throw new Error(
+        `link-property-field-not-applicable: ${label} 的类型是 ${type}，不应提供 coupledDamping：` +
+          '6×6 耦合阻尼矩阵仅适用于 coupled-linear。',
+      )
+    }
     assertLinkMatrixValue(raw['coupledDamping'], `${label} 的 coupledDamping`)
   }
   if (type === 'coupled-linear' && raw['coupledStiffness'] === undefined) {
@@ -778,9 +790,14 @@ function assertLinkPropertyDefinition(property: LinkPropertyDef, linkId: number)
           break
       }
     }
-    if (effectiveStiffness > 0 || direction['fixed'] === true) anyConnected = true
-    const nonlinearStiffness: unknown = direction['stiffness']
-    if (isFiniteNumber(nonlinearStiffness) && nonlinearStiffness > 0) anyConnected = true
+    const effectiveDamping: unknown = direction['effectiveDamping']
+    if (
+      effectiveStiffness > 0 ||
+      (isFiniteNumber(effectiveDamping) && effectiveDamping > 0) ||
+      direction['fixed'] === true
+    ) {
+      anyConnected = true
+    }
   }
   if (directionCount === 0 && type !== 'coupled-linear') {
     throw new Error(
@@ -790,8 +807,8 @@ function assertLinkPropertyDefinition(property: LinkPropertyDef, linkId: number)
   }
   if (type === 'linear' && !anyConnected) {
     throw new Error(
-      `link-property-stiffness-all-zero: ${label} 是 linear 类型但六个方向的有效刚度全为 0` +
-        '（也没有 fixed 方向）：等于建了一条什么都不连接的 Link。请至少给一个方向非零刚度。',
+      `link-property-stiffness-all-zero: ${label} 是 linear 类型但六个方向的有效刚度与有效阻尼全为 0` +
+        '（也没有 fixed 方向）：等于建了一条什么都不连接的 Link。请至少给一个方向非零刚度或阻尼。',
     )
   }
 }

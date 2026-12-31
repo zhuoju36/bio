@@ -561,3 +561,36 @@ test('Link 专属字段用在其它构件上被显式拒绝（不静默忽略）
   assert.ok(codes.includes('member-link-axes-not-applicable'))
   assert.ok(codes.includes('member-link-ground-not-applicable'))
 })
+
+test('linkProperties：非 coupled-linear 带耦合矩阵被拒；linear 纯阻尼合法、仅非线性 stiffness 仍判全零', () => {
+  const coupledOnLinear = codesOf(
+    docWithProperty(
+      linearProperty({
+        coupledStiffness: DIAGONAL_MATRIX,
+        coupledDamping: DIAGONAL_MATRIX,
+      }),
+    ),
+  )
+  assert.ok(coupledOnLinear.includes('link-property-field-not-applicable'))
+
+  const pureDampingLinear = codesOf(
+    docWithProperty(
+      linearProperty({
+        directions: { U1: { effectiveStiffness: 0, effectiveDamping: 5000 } },
+      }),
+    ),
+  )
+  assert.deepEqual(pureDampingLinear, [], 'linear 纯阻尼方向合法')
+
+  const unusedNonlinearStiffness = codesOf(
+    docWithProperty(
+      linearProperty({
+        directions: { U1: { effectiveStiffness: 0, stiffness: 1e6 } },
+      }),
+    ),
+  )
+  assert.ok(
+    unusedNonlinearStiffness.includes('link-property-stiffness-all-zero'),
+    'linear 不应把未使用的非线性 stiffness 算作有效连接',
+  )
+})

@@ -572,6 +572,38 @@ test('截面：I 型六尺寸（上下翼缘不同）可经工具写入；省略
   if (updatedPart?.shape !== 'I') return
   assert.equal(updatedPart.bottomFlangeWidth, 0.25)
   assert.equal(updatedPart.bottomFlangeThickness, 0.025)
+
+  // 局部补丁：只改下翼缘宽（不重复 shape/materialId/height 等），其余字段保持不变。
+  const patchedBottom = await call(harness, 'struct.update_section', {
+    id: sectionId,
+    category: 'frame',
+    bottomFlangeWidth: 0.18,
+  })
+  assert.equal(patchedBottom.ok, true, patchedBottom.ok ? '' : patchedBottom.error)
+  const afterBottom = documentOf(harness)
+    .frameSections.find((item) => item.id === sectionId)
+    ?.parts[0]
+  assert.equal(afterBottom?.shape, 'I')
+  if (afterBottom?.shape !== 'I') return
+  assert.equal(afterBottom.height, 0.5)
+  assert.equal(afterBottom.flangeWidth, 0.2)
+  assert.equal(afterBottom.bottomFlangeWidth, 0.18)
+  assert.equal(afterBottom.bottomFlangeThickness, 0.025)
+
+  // 局部补丁：只改上翼缘宽，不应覆盖已有的不等下翼缘宽。
+  const patchedTop = await call(harness, 'struct.update_section', {
+    id: sectionId,
+    category: 'frame',
+    flangeWidth: 0.22,
+  })
+  assert.equal(patchedTop.ok, true, patchedTop.ok ? '' : patchedTop.error)
+  const afterTop = documentOf(harness)
+    .frameSections.find((item) => item.id === sectionId)
+    ?.parts[0]
+  assert.equal(afterTop?.shape, 'I')
+  if (afterTop?.shape !== 'I') return
+  assert.equal(afterTop.flangeWidth, 0.22)
+  assert.equal(afterTop.bottomFlangeWidth, 0.18)
 })
 
 test('Link 属性工具：list / add / update（补丁 + clear）/ delete，与 HTTP 同一后端，undo 可回退', async () => {

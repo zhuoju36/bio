@@ -12164,7 +12164,14 @@ function checkLinkPropertyDefinitions(
     // ── 耦合矩阵 / 频变属性 ─────────────────────────────────────
     const coupledStiffness: unknown = rawDefinition['coupledStiffness']
     const coupledDamping: unknown = rawDefinition['coupledDamping']
-    if (typeValid && type === 'coupled-linear' && coupledStiffness === undefined) {
+    if (typeValid && type !== 'coupled-linear' && coupledStiffness !== undefined) {
+      add(
+        'link-property-field-not-applicable',
+        `${label} 的类型是 ${type}，不应提供 coupledStiffness：6×6 耦合刚度矩阵仅适用于 coupled-linear。`,
+        'error',
+        `${definitionSubject}.coupledStiffness`,
+      )
+    } else if (typeValid && type === 'coupled-linear' && coupledStiffness === undefined) {
       add(
         'link-property-type-field-missing',
         `${label} 缺少 coupledStiffness：coupled-linear 需要 6×6 对称刚度矩阵（36 个数）。`,
@@ -12179,7 +12186,14 @@ function checkLinkPropertyDefinitions(
         add,
       )
     }
-    if (coupledDamping !== undefined) {
+    if (typeValid && type !== 'coupled-linear' && coupledDamping !== undefined) {
+      add(
+        'link-property-field-not-applicable',
+        `${label} 的类型是 ${type}，不应提供 coupledDamping：6×6 耦合阻尼矩阵仅适用于 coupled-linear。`,
+        'error',
+        `${definitionSubject}.coupledDamping`,
+      )
+    } else if (coupledDamping !== undefined) {
       checkLinkMatrix(
         coupledDamping,
         `${label} 的 coupledDamping`,
@@ -12194,8 +12208,8 @@ function checkLinkPropertyDefinitions(
       add,
     )
 
-    // linear 类型：六个方向的有效刚度不能全为 0（等于"什么都不连接"）。
-    // 与旧 `stiffness` 简写的 `link-stiffness-all-zero` 同一判据；迁移后仍能报。
+    // linear 类型：六个方向的有效刚度与有效阻尼不能全为 0（且没有 fixed 方向），
+    // 否则等于"什么都不连接"；仅允许有效刚度 / 有效阻尼 / fixed，不认未使用的非线性 stiffness。
     if (typeValid && type === 'linear' && isRecord(rawDirections)) {
       let anyConnected = false
       for (const dof of LINK_DOFS) {
@@ -12203,15 +12217,15 @@ function checkLinkPropertyDefinitions(
         if (!isRecord(rawDirection)) continue
         const effectiveStiffness: unknown = rawDirection['effectiveStiffness']
         if (isFiniteNumber(effectiveStiffness) && effectiveStiffness > 0) anyConnected = true
+        const effectiveDamping: unknown = rawDirection['effectiveDamping']
+        if (isFiniteNumber(effectiveDamping) && effectiveDamping > 0) anyConnected = true
         if (rawDirection['fixed'] === true) anyConnected = true
-        const nonlinearStiffness: unknown = rawDirection['stiffness']
-        if (isFiniteNumber(nonlinearStiffness) && nonlinearStiffness > 0) anyConnected = true
       }
       if (!anyConnected) {
         add(
           'link-property-stiffness-all-zero',
-          `${label} 是 linear 类型但六个方向的有效刚度全为 0（也没有 fixed 方向）：` +
-            '等于建了一条什么都不连接的 Link。请至少给一个方向非零刚度。',
+          `${label} 是 linear 类型但六个方向的有效刚度与有效阻尼全为 0（也没有 fixed 方向）：` +
+            '等于建了一条什么都不连接的 Link。请至少给一个方向非零刚度或阻尼。',
           'error',
           definitionSubject,
         )

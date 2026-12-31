@@ -864,8 +864,54 @@ function updateSectionTool(deps: StructDefinitionToolDeps): ToolDescriptor {
             if (args.parts === undefined && args.materialId !== undefined) {
               parts = parts.map((part) => ({ ...part, materialId: args.materialId as string }))
             }
-            if (args.parts === undefined && args.shape !== undefined) {
-              parts = [uniformPartFromArgs(args as unknown as Record<string, unknown>)]
+            const rawArgs = args as unknown as Record<string, unknown>
+            const geometryKeys = [
+              'height',
+              'width',
+              'flangeWidth',
+              'flangeThickness',
+              'webThickness',
+              'bottomFlangeWidth',
+              'bottomFlangeThickness',
+              'diameter',
+              'outer',
+              'thickness',
+              'wallThickness',
+              'role',
+            ] as const
+            const hasGeometryPatch = geometryKeys.some((key) => rawArgs[key] !== undefined)
+            if (args.parts === undefined && (args.shape !== undefined || hasGeometryPatch)) {
+              if (frame.parts.length === 1) {
+                const base = frame.parts[0]!
+                const sameShape = args.shape === undefined || args.shape === base.shape
+                const merged: Record<string, unknown> = sameShape
+                  ? {
+                      ...(base as unknown as Record<string, unknown>),
+                      ...(args.materialId === undefined ? {} : { materialId: args.materialId }),
+                    }
+                  : {
+                      materialId: args.materialId ?? base.materialId,
+                      role: rawArgs['role'] ?? base.role,
+                      shape: args.shape,
+                    }
+                for (const key of geometryKeys) {
+                  if (rawArgs[key] !== undefined) merged[key] = rawArgs[key]
+                }
+                const nextPart = uniformPartFromArgs(merged)
+                parts = [
+                  {
+                    ...nextPart,
+                    id: base.id,
+                    ...(sameShape && base.offset !== undefined ? { offset: base.offset } : {}),
+                  },
+                ]
+              } else if (args.shape !== undefined) {
+                parts = [uniformPartFromArgs(rawArgs)]
+              } else {
+                throw new ToolDomainError(
+                  `截面 ${args.id} 包含 ${frame.parts.length} 个 part（组合截面），不能用顶层几何字段做局部补丁；请直接传 parts 数组。`,
+                )
+              }
             }
             raw['parts'] = parts
             const compositeType = args.compositeType ?? frame.composite?.type

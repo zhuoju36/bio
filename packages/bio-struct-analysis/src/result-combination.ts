@@ -439,10 +439,17 @@ function combineField(
   if (target === undefined) {
     const first = new Float64Array(source.length)
     for (let i = 0; i < source.length; i++) {
-      const value = source[i]! * factor
-      first[i] = kind === 'absolute-add' ? Math.abs(value) : value
+      const raw = source[i]! * factor
+      const value = kind === 'absolute-add' ? Math.abs(raw) : raw
+      first[i] = value === 0 ? 0 : value
     }
     return first
+  }
+  if (source.length !== target.length) {
+    throw new Error(
+      `组合字段长度不一致（${source.length} ≠ ${target.length}）：` +
+        '不同工况的结果维度不同，不能按分量叠加（请确认结果来自同一份模型）。',
+    )
   }
   // 就地累加：target 是上面首次分配的本组合私有数组，后续来源只读源数组。
   // 逐元素循环的顺序不变（浮点加法顺序不变，数值逐位一致），但每条组合的
@@ -451,12 +458,14 @@ function combineField(
   for (let i = 0; i < target.length; i++) {
     const previous = target[i]!
     const contribution = source[i]! * factor
-    if (kind === 'linear-add') target[i] = previous + contribution
-    else if (kind === 'absolute-add') target[i] = previous + Math.abs(contribution)
+    let next: number
+    if (kind === 'linear-add') next = previous + contribution
+    else if (kind === 'absolute-add') next = previous + Math.abs(contribution)
     else {
       // envelope：保留符号地取绝对值更大的值（单支投影，见文件头）。
-      target[i] = Math.abs(contribution) > Math.abs(previous) ? contribution : previous
+      next = Math.abs(contribution) > Math.abs(previous) ? contribution : previous
     }
+    target[i] = next === 0 ? 0 : next
   }
   return target
 }

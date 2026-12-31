@@ -1074,6 +1074,12 @@ const H_SHAPE: SectionShapeSpec = {
     if (hw <= 0) {
       throw invalidGeometry(shape, `腹板净高 h − tf − tb = ${hw.toFixed(6)} m ≤ 0，翼缘厚超过截面高`)
     }
+    if (b < tw) {
+      throw invalidGeometry(shape, `上翼缘宽 b = ${b.toFixed(6)} m < 腹板厚 tw = ${tw.toFixed(6)} m`)
+    }
+    if (bb < tw) {
+      throw invalidGeometry(shape, `下翼缘宽 bb = ${bb.toFixed(6)} m < 腹板厚 tw = ${tw.toFixed(6)} m`)
+    }
 
     const topFlange = b * tf
     const bottomFlange = bb * tb
@@ -1101,7 +1107,7 @@ const H_SHAPE: SectionShapeSpec = {
 
     const maxY = Math.max(yc, h - yc)
     const maxX = Math.max(b, bb) / 2
-    const centroidOffset = offsetOrUndefined(0, yc - h / 2, Math.max(h, b))
+    const centroidOffset = offsetOrUndefined(0, yc - h / 2, Math.max(h, b, bb))
     // 塑性模量的矩形分解（与上面的名义尺寸同一几何，忽略圆角）：
     // 上翼缘 y∈[h−tf, h]、下翼缘 y∈[0, tb]、腹板 y∈[tb, h−tf]。
     const plastic = plasticModulusForBands([

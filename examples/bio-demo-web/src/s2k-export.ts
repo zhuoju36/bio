@@ -2497,9 +2497,9 @@ export function documentToS2k(document: ProjectDocumentV8, options: S2kExportOpt
       ['hook', 'LINK PROPERTY DEFINITIONS 06 - HOOK'],
       ['rubber', 'LINK PROPERTY DEFINITIONS 07 - RUBBER ISOLATOR'],
       ['sliding', 'LINK PROPERTY DEFINITIONS 08 - SLIDING ISOLATOR'],
-      ['tc-friction', 'LINK PROPERTY DEFINITIONS 09 - TC SLIDING ISOLATOR'],
       ['plastic-wen', 'LINK PROPERTY DEFINITIONS 09 - PLASTIC (WEN)'],
       ['plastic-kinematic', 'LINK PROPERTY DEFINITIONS 10 - PLASTIC (KINEMATIC)'],
+      ['tc-friction', 'LINK PROPERTY DEFINITIONS 11 - TC SLIDING ISOLATOR'],
     ]
     for (const [kind, name] of linkTableNames) {
       const rows = linkRowsByKind[kind]
