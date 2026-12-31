@@ -787,6 +787,13 @@ export function createStructWorkbenchSource(options) {
     if (disposed) return
     snapshot = null
     loadError = null
+    latestSolvedRun = undefined
+    solveResultGeneration += 1
+    lockGeneration += 1
+    latestLock = undefined
+    localSolveDepth = 0
+    suppressedResultChanged = undefined
+    acceptedLocalSolve = false
     dispatch(STRUCT_EVENT_NAMES.documentChanged, { invalidated: [] })
   }
 
@@ -850,11 +857,15 @@ export function createStructWorkbenchSource(options) {
     const run = serializedRunFromSolveResponse(payload)
     if (run === undefined) return false
     if (snapshot === null || loadError !== null) return false
+    const nextLocked = typeof payload?.locked === 'boolean' ? payload.locked : snapshot.locked
     snapshot = {
       ...snapshot,
       run,
       stale: false,
       resultError: null,
+      checks: Array.isArray(payload?.checks) ? payload.checks : null,
+      checksError: typeof payload?.checksError === 'string' ? payload.checksError : null,
+      locked: nextLocked,
       runSummary: run.runSummary,
     }
     solveResultGeneration += 1

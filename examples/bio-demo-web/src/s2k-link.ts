@@ -295,6 +295,9 @@ function ensureRequiredFields(
         return { value: direction, ok: true }
     }
   }
+  if (direction.nonlinear === false) {
+    return { value: direction, ok: true }
+  }
   switch (type) {
     case 'multi-linear-elastic':
     case 'multi-linear-plastic':
@@ -753,15 +756,15 @@ export function buildS2kLinkLibrary(
         if (stiffness !== undefined && stiffness > 0 && yieldStrength !== undefined && yieldStrength > 0) {
           const ratio = withTypeFields.postYieldStiffnessRatio ?? 0
           const yieldDisplacement = yieldStrength / stiffness
+          const postForce = yieldStrength + ratio * stiffness * yieldDisplacement
           withTypeFields = {
             ...withTypeFields,
             curve: [
+              { displacement: -2 * yieldDisplacement, force: -postForce },
+              { displacement: -yieldDisplacement, force: -yieldStrength },
               { displacement: 0, force: 0 },
               { displacement: yieldDisplacement, force: yieldStrength },
-              {
-                displacement: 2 * yieldDisplacement,
-                force: yieldStrength + ratio * stiffness * yieldDisplacement,
-              },
+              { displacement: 2 * yieldDisplacement, force: postForce },
             ],
           }
         }
@@ -811,7 +814,10 @@ export function buildS2kLinkLibrary(
       const hasConnection = Object.values(directions).some(
         (direction) =>
           direction !== undefined &&
-          (direction.fixed === true || (direction.effectiveStiffness ?? 0) > 0 || (direction.stiffness ?? 0) > 0),
+          (direction.fixed === true ||
+            (direction.effectiveStiffness ?? 0) > 0 ||
+            (direction.effectiveDamping ?? 0) > 0 ||
+            (direction.stiffness ?? 0) > 0),
       )
       if (!hasConnection) {
         sink.warn(

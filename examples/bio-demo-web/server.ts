@@ -3462,9 +3462,15 @@ function structStateChecksSnapshot(
   } catch {
     rawRun = undefined
   }
+  let hasStagedRun = false
+  try {
+    hasStagedRun = service.stagedResult?.() !== undefined
+  } catch {
+    hasStagedRun = false
+  }
   let checks: readonly unknown[] | undefined
   let checksError: string | null = null
-  if (rawRun !== undefined) {
+  if (rawRun !== undefined || hasStagedRun) {
     let stale = true
     try {
       stale = service.stale === true

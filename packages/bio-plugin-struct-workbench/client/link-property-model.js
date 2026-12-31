@@ -76,7 +76,7 @@ export function linkDofDampingUnit(dof) {
 const TYPE_DIRECTION_FIELDS = Object.freeze({
   linear: [],
   'coupled-linear': [],
-  'multi-linear-elastic': ['curve'],
+  'multi-linear-elastic': ['stiffness', 'curve'],
   'multi-linear-plastic': [
     'curve',
     'hysteresis',
@@ -87,7 +87,7 @@ const TYPE_DIRECTION_FIELDS = Object.freeze({
   ],
   gap: ['stiffness', 'opening'],
   hook: ['stiffness', 'opening'],
-  damper: ['damping', 'dampingExponent'],
+  damper: ['stiffness', 'damping', 'dampingExponent'],
   'plastic-wen': [
     'stiffness',
     'yieldStrength',
@@ -113,6 +113,7 @@ const TYPE_DIRECTION_FIELDS = Object.freeze({
     'strengthDegradation',
   ],
   'friction-isolator': [
+    'stiffness',
     'radius',
     'frictionCoefficientSlow',
     'frictionCoefficientFast',
@@ -123,6 +124,7 @@ const TYPE_DIRECTION_FIELDS = Object.freeze({
     'tensionYieldStrength',
   ],
   'tc-friction-isolator': [
+    'stiffness',
     'radius',
     'frictionCoefficientSlow',
     'frictionCoefficientFast',
@@ -697,21 +699,18 @@ export function linkDirectionSummary(dof, direction) {
   if (Array.isArray(direction.curve)) parts.push(`curve=${String(direction.curve.length)} 点`)
   if (typeof direction.hysteresis === 'string') parts.push(`hysteresis=${direction.hysteresis}`)
   if (direction.uplift === true) parts.push('uplift')
-  if (direction.tensionStiffness !== undefined) {
-    parts.push(`tensionStiffness=${formatLinkPropertyNumber(direction.tensionStiffness)}`)
-  }
   return parts.length === 0 ? '—' : parts.join(' · ')
 }
 
 /** 6×6 矩阵摘要：列出非零项（最多 36 项），空矩阵明确写"全 0"。 */
-export function linkMatrixSummary(matrix) {
+export function linkMatrixSummary(matrix, prefix = 'K') {
   if (!Array.isArray(matrix) || matrix.length !== 36) return '—'
   const entries = []
   for (let row = 0; row < 6; row += 1) {
     for (let column = 0; column < 6; column += 1) {
       const value = matrix[row * 6 + column]
       if (finiteNumber(value) === undefined || value === 0) continue
-      entries.push(`K${String(row + 1)}${String(column + 1)}=${formatLinkPropertyNumber(value)}`)
+      entries.push(`${prefix}${String(row + 1)}${String(column + 1)}=${formatLinkPropertyNumber(value)}`)
     }
   }
   return entries.length === 0 ? t('workbench.link.property.matrix-zero') : entries.join(' · ')
@@ -771,7 +770,7 @@ export function linkPropertySummaryRows(property) {
     add(
       'coupledDamping',
       t('workbench.link.property.coupled-damping'),
-      linkMatrixSummary(property.coupledDamping),
+      linkMatrixSummary(property.coupledDamping, 'C'),
     )
   }
   if (property.frequencyDependent !== null && typeof property.frequencyDependent === 'object') {

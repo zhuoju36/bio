@@ -143,7 +143,13 @@ export function caseEntries(run, document) {
   const combinationRecord = isRecord(combinations) ? combinations : {}
   const problems = isRecord(review?.problems) ? review.problems : {}
   const caseHasResult = (name) => {
-    if (statuses !== undefined) return statuses[name] === 'finished' && Object.hasOwn(casesRecord, name)
+    if (statuses !== undefined) {
+      return (
+        Object.hasOwn(statuses, name) &&
+        statuses[name] === 'finished' &&
+        Object.hasOwn(casesRecord, name)
+      )
+    }
     return Object.hasOwn(casesRecord, name)
   }
   /**
@@ -170,11 +176,12 @@ export function caseEntries(run, document) {
   const combinationNames = [
     // 用已校验为普通对象的 `combinationRecord`：旧结果把 combinations 误存成
     // 数组时，`Object.keys` 会把 "0"/"1" 数组下标当工况名混进选择器。
-    ...Object.keys(combinationRecord),
+    ...Object.keys(combinationRecord).filter(combinationAvailable),
+    // 被拒绝 / 未生成的组合保留在下拉中以便查看失败诊断，不因依赖未完成而静默擦除。
     ...rejectedCombinationNames,
     // 只解工况的按需模式：文档组合只有依赖工况全部完成时才给可见入口。
-    ...(deferred ? [...documentCombinations] : []),
-  ].filter(combinationAvailable)
+    ...(deferred ? [...documentCombinations].filter(combinationAvailable) : []),
+  ]
   const resultNames = [
     ...Object.keys(casesRecord),
     ...combinationNames,
@@ -325,16 +332,24 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
     return caseAvailability(state) === null ? caseEntries(state.run, state.document) : []
   }
 
-  /** 选项换代时校正选中值：旧名字仍在就保留，否则回落到第一条。 */
-  function reconcile(entries) {
+  /** 选项换代时校正选中值：旧名字仍在就保留，否则回落到第一条并通知视口切换。 */
+  function reconcile(entries, notifyViewport = false) {
     if (selectedCase !== null && entries.some((entry) => entry.value === selectedCase)) {
       // 选项没换代也要把当前值补进 store：首屏时 store 里还没有这个字段，
       // 不补的话结果面板会一直按"没有选中值"处理（与按钮显示的值不一致）。
       syncSelectedToStore(selectedCase)
       return
     }
+    const previous = selectedCase
     selectedCase = entries[0] === undefined ? null : entries[0].value
     syncSelectedToStore(selectedCase)
+    if (notifyViewport && previous !== null && previous !== selectedCase && selectedCase !== null) {
+      dispatchWindowEvent(
+        targetWindow === undefined ? globalThis.window : targetWindow,
+        CASE_SET_EVENT,
+        { caseName: selectedCase },
+      )
+    }
   }
 
   const options = () => {
@@ -479,6 +494,7 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
       if (state.run === lastRun && state.stale === lastStale) return
       lastRun = state.run
       lastStale = state.stale
+      reconcile(currentEntries(), true)
       refreshRibbon()
     })
     if (typeof off === 'function') disposeStore = off

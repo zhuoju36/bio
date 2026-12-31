@@ -1471,15 +1471,33 @@ export class FemrsSolver implements StructSolverService {
             this.#reentrantChildPermit = false
           }
         }
+        // 先跑一次类型支持与 IR 校验（结果写进 #preflightMemo，后续 solveCase 直接复用）：
+        // 避免非法模型白跑一次原生建模 + solve.batch 再被回退拒绝。
+        const preSupport = this.#preflightMemo?.support ?? checkTypeSupport(model, this.#types)
+        if (this.#preflightMemo !== undefined && this.#preflightMemo.support === undefined) {
+          this.#preflightMemo.support = preSupport
+        }
+        const preValidation = preSupport.ok
+          ? (this.#preflightMemo?.validation ?? validateAnalysisModel(model, this.#types))
+          : undefined
+        if (
+          this.#preflightMemo !== undefined &&
+          this.#preflightMemo.validation === undefined &&
+          preValidation !== undefined
+        ) {
+          this.#preflightMemo.validation = preValidation
+        }
+        const preValid =
+          preSupport.ok &&
+          preValidation !== undefined &&
+          !preValidation.issues.some((issue) => issue.severity !== 'warning')
         // 线性静力批量是本次 `solve()` 的优化路径：一旦可用，后面的
         // `runAnalysis → solveCase` 会直接取走每工况结果，仍由编排层负责依赖图、
         // 组合与状态表。失败 / 不满足条件时返回 undefined，调用方无感回退逐工况；
         // 批量本身不改变任何数值口径。
-        this.#linearBatchResults = await this.#prepareLinearBatch(
-          selection.backend,
-          model,
-          requestedCaseNames,
-        )
+        this.#linearBatchResults = preValid
+          ? await this.#prepareLinearBatch(selection.backend, model, requestedCaseNames)
+          : undefined
         const internalDriver: Parameters<typeof runAnalysis>[0] = {
           solverId: this.solverId,
           get solverVersion() {
@@ -4977,9 +4995,17 @@ export class FemrsSolver implements StructSolverService {
         results.set(item.caseId, result)
       }
       return results
-    } catch {
+    } catch (error) {
       // 批量只是加速：任何能力 / 建模 / 协议错误都回退逐工况，后者会给出真正的
-      // 错误与状态；绝不把半成品批量结果写入工况表。
+      // 错误与状态；绝不把半成品批量结果写入工况表。超时 / 崩溃额外留告警便于排查。
+      const code =
+        error !== null && typeof error === 'object' && 'code' in error
+          ? (error as { readonly code?: unknown }).code
+          : undefined
+      if (code === 'sidecar-timeout' || code === 'sidecar-crashed') {
+        const message = error instanceof Error ? error.message : String(error)
+        console.warn(`[bio-struct-solver-femrs] 线性批量求解 ${code}，回退逐工况：${message}`)
+      }
       return undefined
     }
   }

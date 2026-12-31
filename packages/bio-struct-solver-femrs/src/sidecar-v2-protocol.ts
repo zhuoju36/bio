@@ -177,12 +177,14 @@ export function normalizeFemrsV2Capabilities(raw: unknown): FemrsCapabilities {
       ndfMax?: number
       maxOpsPerChunk?: number
       maxBatchOpsPerCase?: number
+      maxResults?: number
       maxResultValuesPerRead?: number
     } = {}
     for (const key of [
       'ndfMax',
       'maxOpsPerChunk',
       'maxBatchOpsPerCase',
+      'maxResults',
       'maxResultValuesPerRead',
     ] as const) {
       const value = limitRecord[key]

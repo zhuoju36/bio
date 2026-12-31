@@ -171,6 +171,10 @@ export class FemrsSidecarV2Client {
     )
   }
 
+  get maxResults(): number {
+    return this.#ready?.capabilities.limits?.maxResults ?? 16
+  }
+
   /** 启动进程并完成 v2 握手（幂等；失败会结束子进程并允许下次重试）。 */
   async ensureStarted(): Promise<FemrsV2Ready> {
     if (this.#disposed) {

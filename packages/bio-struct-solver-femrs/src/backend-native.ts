@@ -51,7 +51,6 @@ import {
   FemrsSidecarV2RemoteError,
 } from './sidecar-v2-protocol.ts'
 import type {
-  FemrsV2BatchOpen,
   FemrsV2Column,
   FemrsV2Ready,
   FemrsV2ResultOpen,
@@ -735,13 +734,14 @@ export class FemrsNativeBackend implements FemrsBackend {
 
     await this.#releasePending()
     let modelId: string | undefined
-    let opened: FemrsV2BatchOpen | undefined
+    let openResultIds: string[] = []
     let solveSession: FemrsV2Ready | null = null
     try {
       modelId = await client.beginModel(request.program.ndf, {})
       solveSession = client.lastHandshake
       this.#syncInfoWithSession()
       const maxOpsPerChunk = client.maxOpsPerChunk
+      const maxResultsPerBatch = Math.max(1, client.maxResults)
       const liveFeatures = this.#info?.capabilities?.features ?? []
       if (!liveFeatures.includes('linear.batch-rhs')) {
         throw new FemrsBackendError(
@@ -756,60 +756,67 @@ export class FemrsNativeBackend implements FemrsBackend {
         opIndex += 1
       }
       await client.commitModel(modelId, solveSession)
-      opened = await client.solveBatch(
-        {
-          modelId,
-          analysis: 'linear',
-          options: { solver: 'direct' },
-          cases: request.cases.map((batchCase, index) => ({
-            caseId: batchCase.caseId,
-            ops: caseWireOps[index]!,
-            ...(batchCase.gravity === undefined ? {} : { gravity: batchCase.gravity }),
-            ...(batchCase.gravityElements === undefined
-              ? {}
-              : { gravityElements: batchCase.gravityElements }),
-          })),
-        },
-        solveSession,
-      )
-      if (opened.results.length !== request.cases.length) {
-        throw new FemrsBackendError(
-          'sidecar-protocol-invalid',
-          `solve.batch 返回 ${opened.results.length} 个结果，但请求了 ${request.cases.length} 个工况。`,
-        )
-      }
       const cases: FemrsLinearBatchOutcome['cases'][number][] = []
-      for (const [index, resultOpen] of opened.results.entries()) {
-        const expectedCase = request.cases[index]!
-        if (resultOpen.caseId !== expectedCase.caseId) {
-          throw new FemrsBackendError(
-            'sidecar-protocol-invalid',
-            `solve.batch 第 ${index} 个结果的 caseId=${JSON.stringify(resultOpen.caseId)}，` +
-              `与请求 ${JSON.stringify(expectedCase.caseId)} 不符（结果尚未使用）。`,
-          )
-        }
-        const result = await reconstructResult(
-          'linear',
-          resultOpen,
-          client,
+      // 按 sidecar 的 `limits.maxResults`（默认 16）分块批量，复用同一个已提交基模型，
+      // 且每条结果重构完成后立即释放结果句柄，避免 ≥17 个工况触发 `resource_limit`。
+      for (let offset = 0; offset < request.cases.length; offset += maxResultsPerBatch) {
+        const chunkCases = request.cases.slice(offset, offset + maxResultsPerBatch)
+        const opened = await client.solveBatch(
+          {
+            modelId,
+            analysis: 'linear',
+            options: { solver: 'direct' },
+            cases: chunkCases.map((batchCase, chunkIdx) => ({
+              caseId: batchCase.caseId,
+              ops: caseWireOps[offset + chunkIdx]!,
+              ...(batchCase.gravity === undefined ? {} : { gravity: batchCase.gravity }),
+              ...(batchCase.gravityElements === undefined
+                ? {}
+                : { gravityElements: batchCase.gravityElements }),
+            })),
+          },
           solveSession,
         )
-        cases.push({
-          caseId: resultOpen.caseId,
-          // `reconstructResult` 的 analysis 参数固定为 'linear'，返回类型联合无法自动收窄。
-          result: { analysis: 'linear', result: result as FemrsStaticResult },
-        })
+        openResultIds = opened.results.map((entry) => entry.resultId)
+        if (opened.results.length !== chunkCases.length) {
+          throw new FemrsBackendError(
+            'sidecar-protocol-invalid',
+            `solve.batch 返回 ${opened.results.length} 个结果，但请求了 ${chunkCases.length} 个工况。`,
+          )
+        }
+        for (const [chunkIdx, resultOpen] of opened.results.entries()) {
+          const expectedCase = chunkCases[chunkIdx]!
+          if (resultOpen.caseId !== expectedCase.caseId) {
+            throw new FemrsBackendError(
+              'sidecar-protocol-invalid',
+              `solve.batch 第 ${offset + chunkIdx} 个结果的 caseId=${JSON.stringify(resultOpen.caseId)}，` +
+                `与请求 ${JSON.stringify(expectedCase.caseId)} 不符（结果尚未使用）。`,
+            )
+          }
+          const result = await reconstructResult(
+            'linear',
+            resultOpen,
+            client,
+            solveSession,
+          )
+          // 读完即释放结果句柄，释放 Rust 端内存并为下一批腾出句柄槽位
+          await client.releaseResult(resultOpen.resultId, solveSession).catch(() => {})
+          openResultIds = openResultIds.filter((id) => id !== resultOpen.resultId)
+          cases.push({
+            caseId: resultOpen.caseId,
+            // `reconstructResult` 的 analysis 参数固定为 'linear'，返回类型联合无法自动收窄。
+            result: { analysis: 'linear', result: result as FemrsStaticResult },
+          })
+        }
       }
       return { cases }
     } catch (error) {
       throw normalizeNativeError(error)
     } finally {
       if (solveSession !== null && client.lastHandshake === solveSession) {
-        if (opened !== undefined) {
-          for (const resultOpen of opened.results) {
-            if (client.lastHandshake !== solveSession) break
-            await client.releaseResult(resultOpen.resultId, solveSession).catch(() => {})
-          }
+        for (const resultId of openResultIds) {
+          if (client.lastHandshake !== solveSession) break
+          await client.releaseResult(resultId, solveSession).catch(() => {})
         }
         if (modelId !== undefined && client.lastHandshake === solveSession) {
           await client.releaseModel(modelId, solveSession).catch(() => {})

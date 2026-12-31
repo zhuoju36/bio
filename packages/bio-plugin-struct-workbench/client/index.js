@@ -1130,7 +1130,8 @@ export const workbenchClient = {
     const source = withModelLock(resolvedSource, {
       isLocked: () => store.state.locked === true,
       // 求解期间同样禁止写：服务端 `edit()` 会拒绝，客户端先给可读原因。
-      isSolving: () => store.state.analysisStatus?.phase === 'solving',
+      isSolving: () =>
+        store.state.solving === true || store.state.analysisStatus?.phase === 'solving',
     })
 
     try {

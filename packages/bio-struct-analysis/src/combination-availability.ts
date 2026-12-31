@@ -47,7 +47,10 @@ export function completedCaseNamesOf(
   const statuses = run?.statuses
   for (const name of Object.keys(cases)) {
     const status =
-      statuses !== null && statuses !== undefined && typeof statuses === 'object'
+      statuses !== null &&
+      statuses !== undefined &&
+      typeof statuses === 'object' &&
+      Object.hasOwn(statuses, name)
         ? statuses[name]
         : undefined
     if (status === undefined || status === 'finished') names.add(name)
@@ -55,15 +58,44 @@ export function completedCaseNamesOf(
   return names
 }
 
-/** 一条组合引用的所有工况是否都已有可用结果。 */
+/** 根据 outcome.kind 判断单个工况是否支持按指定组合类型参与合成。 */
+function outcomeCompatibleWithCombinationKind(
+  outcome: unknown,
+  combinationKind: string | undefined,
+): boolean {
+  if (combinationKind === 'srss') return false
+  if (outcome === null || outcome === undefined || typeof outcome !== 'object') return true
+  const kind = (outcome as { readonly kind?: unknown }).kind
+  if (typeof kind !== 'string') return true
+  if (kind === 'modal' || kind === 'buckling' || kind === 'time-history') return false
+  if (kind === 'response-spectrum') {
+    return combinationKind === undefined || combinationKind === 'linear-add'
+  }
+  if (kind === 'nonlinear' || kind === 'p-delta' || kind === 'arc-length') {
+    return combinationKind !== 'linear-add'
+  }
+  return true
+}
+
+/** 一条组合引用的所有工况是否都已有可用结果（且组合类型与工况类型兼容）。 */
 export function combinationIsAvailable(
-  combination: Pick<DocumentLoadCombination, 'name' | 'factors'> | null | undefined,
+  combination: Pick<DocumentLoadCombination, 'name' | 'factors'> & {
+    readonly kind?: DocumentLoadCombination['kind']
+  } | null | undefined,
   run: CombinationAvailabilityRun | null | undefined,
 ): boolean {
   const names = combinationCaseNamesOf(combination)
   if (names === undefined || names.length === 0) return false
   const finished = completedCaseNamesOf(run)
-  return names.every((name) => finished.has(name))
+  const cases = run?.cases
+  return names.every((name) => {
+    if (!finished.has(name)) return false
+    const outcome =
+      cases !== null && cases !== undefined && typeof cases === 'object' && Object.hasOwn(cases, name)
+        ? cases[name]
+        : undefined
+    return outcomeCompatibleWithCombinationKind(outcome, combination?.kind)
+  })
 }
 
 /**
@@ -71,10 +103,12 @@ export function combinationIsAvailable(
  *
  * 运行结果完全没有工况明细时（`cases` / `statuses` 都为空，典型是旧宿主或
  * 只带组合结果的测试替身）无法按依赖判断，保留全部文档组合；一旦有工况明细，
- * 就严格只留“引用工况全部完成”的组合。
+ * 就严格只留“引用工况全部完成且类型可合成”的组合。
  */
 export function availableCombinationNames(
-  combinations: readonly Pick<DocumentLoadCombination, 'name' | 'factors'>[] | null | undefined,
+  combinations: readonly (Pick<DocumentLoadCombination, 'name' | 'factors'> & {
+    readonly kind?: DocumentLoadCombination['kind']
+  })[] | null | undefined,
   run: CombinationAvailabilityRun | null | undefined,
 ): readonly string[] {
   const list = Array.isArray(combinations) ? combinations : []
@@ -91,7 +125,18 @@ export function availableCombinationNames(
   return list
     .filter((combination) => {
       const names = combinationCaseNamesOf(combination)
-      return names !== undefined && names.length > 0 && names.every((name) => finished.has(name))
+      if (names === undefined || names.length === 0) return false
+      return names.every((name) => {
+        if (!finished.has(name)) return false
+        const outcome =
+          cases !== null &&
+          cases !== undefined &&
+          typeof cases === 'object' &&
+          Object.hasOwn(cases, name)
+            ? cases[name]
+            : undefined
+        return outcomeCompatibleWithCombinationKind(outcome, combination.kind)
+      })
     })
     .map((combination) => combination.name)
 }

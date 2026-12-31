@@ -102,6 +102,9 @@ const WRITE_METHOD_ACTIONS = Object.freeze({
   saveCombination: 'dialog-save',
   deleteCaseResult: 'tree-delete',
   saveLoad: 'dialog-save',
+  applyLoad: 'dialog-save',
+  applySpanPointLoad: 'dialog-save',
+  saveLinkProperty: 'dialog-save',
   savePattern: 'dialog-save',
   // 通用编组（P7.1）：与其它定义/编辑对话框同一动作名；锁定期间兜底返回失败，
   // 原 saveGroup 一次都不调用（零写请求）。

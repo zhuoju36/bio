@@ -26,6 +26,7 @@
 export interface StructStateCacheSource {
   revision?(): number | undefined
   analysisBlocked(): boolean
+  stale?: boolean
   result(): unknown
   stagedResult?(): unknown
 }
@@ -52,6 +53,7 @@ export interface StructStateCacheKey {
   readonly workspaceId: string | undefined
   readonly revision: number | undefined
   readonly analysisBlocked: boolean
+  readonly stale: boolean
   readonly result: unknown
   readonly stagedResult: unknown
   readonly history: string
@@ -79,6 +81,7 @@ export function collectStructStateCacheKey(
     workspaceId: session.active?.workspaceId,
     revision: service.revision?.(),
     analysisBlocked: service.analysisBlocked(),
+    stale: service.stale === true,
     result: service.result(),
     stagedResult: service.stagedResult?.(),
     history: JSON.stringify(session.historyState()) ?? 'undefined',
@@ -117,6 +120,7 @@ export function sameStructStateCacheKey(
     left.workspaceId === right.workspaceId &&
     left.revision === right.revision &&
     left.analysisBlocked === right.analysisBlocked &&
+    left.stale === right.stale &&
     left.result === right.result &&
     left.stagedResult === right.stagedResult &&
     left.history === right.history &&

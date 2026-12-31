@@ -67,6 +67,8 @@ export interface FemrsCapabilityLimits {
   readonly maxOpsPerChunk?: number
   /** `solve.batch` 单个工况允许的最大 op 数；缺省 = 未声明，调用方自行回退。 */
   readonly maxBatchOpsPerCase?: number
+  /** sidecar 单次会话同时允许打开的结果句柄上限（默认 16）。 */
+  readonly maxResults?: number
   readonly maxResultValuesPerRead?: number
 }
 
