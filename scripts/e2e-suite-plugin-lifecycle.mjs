@@ -640,6 +640,7 @@ export function createLocalRegistry({ packages, upstream, workspacePackageNames 
     metadata: new Map(),
     tarballs: new Map(),
     proxied: new Map(),
+    proxiedTarballs: new Map(),
     proxyErrors: new Map(),
     notFound: new Map(),
   }
@@ -664,9 +665,11 @@ export function createLocalRegistry({ packages, upstream, workspacePackageNames 
   async function proxy(req, res, packageName) {
     const upstreamUrl = new URL(req.url ?? '/', `${upstream}/`)
     const cacheKey = upstreamUrl.href
+    const isTarball = upstreamUrl.pathname.includes('/-/')
     const cached = proxyCache.get(cacheKey)
     if (cached !== undefined) {
       bump(stats.proxied, packageName)
+      if (isTarball) bump(stats.proxiedTarballs, packageName)
       res.writeHead(cached.status, {
         'content-type': cached.contentType,
         'content-length': cached.body.length,
@@ -694,6 +697,7 @@ export function createLocalRegistry({ packages, upstream, workspacePackageNames 
       return
     }
     bump(stats.proxied, packageName)
+    if (isTarball) bump(stats.proxiedTarballs, packageName)
     const contentType = upstreamResponse.headers.get('content-type') ?? 'application/octet-stream'
     if (
       upstreamResponse.ok &&
@@ -806,6 +810,7 @@ export function createLocalRegistry({ packages, upstream, workspacePackageNames 
             metadata: Object.fromEntries([...stats.metadata].sort()),
             tarballs: Object.fromEntries([...stats.tarballs].sort()),
             proxied: Object.fromEntries([...stats.proxied].sort()),
+            proxiedTarballs: Object.fromEntries([...stats.proxiedTarballs].sort()),
             proxyErrors: Object.fromEntries([...stats.proxyErrors].sort()),
             notFound: Object.fromEntries([...stats.notFound].sort()),
           }
@@ -2087,10 +2092,12 @@ async function main() {
       `本地 registry 未代理请求 ${expectedFemrsPkg}（struct 求解内核）`,
     )
     if (expectedFemrsPkg !== FEMRS_WASM_PACKAGE) {
+      // npm 11 会为 optional peerDependency 预读 packument 元数据，但不会下载 tarball 或安装；
+      // 结合前面的安装树检查，这里断言 tarball 代理次数为 0。
       assert.equal(
-        registryStats.proxied[FEMRS_WASM_PACKAGE] ?? 0,
+        registryStats.proxiedTarballs[FEMRS_WASM_PACKAGE] ?? 0,
         0,
-        `ADR-0080：支持原生 sidecar 的平台默认不应从上游拉取可选 ${FEMRS_WASM_PACKAGE}`,
+        `ADR-0080：支持原生 sidecar 的平台默认不应从上游下载可选 ${FEMRS_WASM_PACKAGE} tarball`,
       )
     }
     assert.ok(

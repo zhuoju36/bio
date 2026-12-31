@@ -40,6 +40,6 @@
     "@building-in-one/bio-sdk": "workspace:*"
   },
   "peerDependencies": {
-    "cordis": "^4.0.0-rc.13"
+    "cordis": "4.0.0-rc.13"
   }
 }

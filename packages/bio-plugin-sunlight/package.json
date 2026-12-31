@@ -42,7 +42,7 @@
     "@building-in-one/bio-i18n": "workspace:*"
   },
   "peerDependencies": {
-    "cordis": "^4.0.0-rc.13",
+    "cordis": "4.0.0-rc.13",
     "three": "^0.187.0"
   },
   "devDependencies": {

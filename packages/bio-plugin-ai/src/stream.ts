@@ -438,11 +438,18 @@ export async function requestChatCompletionStream(
 
   // 两个中止源取"或"：调用方主动停止（面板 / 关闭页面）与超时。
   // 超时信号覆盖**全部重试**：不能每重试一次就重新获得 120s。
+  // 注意：不用 `AbortSignal.timeout(timeoutMs)`——Node 中它是 unref 定时器，
+  // 在无真实 socket（如单测 mock fetch）时事件循环会提前退出导致挂起报错；
+  // 改用显式 AbortController + setTimeout 并在 finally 清理，既不泄漏又确定性触发。
   const timeoutMs =
     options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
       ? options.timeoutMs
       : STREAM_TIMEOUT_MS
-  const timeout = AbortSignal.timeout(timeoutMs)
+  const timeoutController = new AbortController()
+  const timeoutTimer = setTimeout(() => {
+    timeoutController.abort(timeoutError(timeoutMs))
+  }, timeoutMs)
+  const timeout = timeoutController.signal
   const combined =
     signal === undefined
       ? timeout
@@ -450,80 +457,84 @@ export async function requestChatCompletionStream(
         ? AbortSignal.any([signal, timeout])
         : signal
 
-  const retry = options.retry ?? {}
-  const maxAttempts = Math.max(1, Math.floor(retry.maxAttempts ?? STREAM_MAX_ATTEMPTS))
-  const baseDelay = Math.max(0, retry.baseDelayMs ?? STREAM_RETRY_BASE_MS)
-  const maxDelay = Math.max(0, retry.maxDelayMs ?? STREAM_RETRY_MAX_MS)
-  const sleep = retry.sleep ?? defaultSleep
-  const url = `${baseUrl}/chat/completions`
-  const init = {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify(body),
-    signal: combined,
-    // 不跟随 3xx：重定向目标不会经过下一跳校验，必须直接拒绝。
-    redirect: 'manual' as const,
-  }
+  try {
+    const retry = options.retry ?? {}
+    const maxAttempts = Math.max(1, Math.floor(retry.maxAttempts ?? STREAM_MAX_ATTEMPTS))
+    const baseDelay = Math.max(0, retry.baseDelayMs ?? STREAM_RETRY_BASE_MS)
+    const maxDelay = Math.max(0, retry.maxDelayMs ?? STREAM_RETRY_MAX_MS)
+    const sleep = retry.sleep ?? defaultSleep
+    const url = `${baseUrl}/chat/completions`
+    const init = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(body),
+      signal: combined,
+      // 不跟随 3xx：重定向目标不会经过下一跳校验，必须直接拒绝。
+      redirect: 'manual' as const,
+    }
 
-  let response: StreamResponse | undefined
-  for (let attempt = 1; ; attempt += 1) {
-    throwIfAborted(signal)
-    if (combined.aborted === true) throw timeoutError(timeoutMs)
-    try {
-      response = await fetchImpl(url, init)
-    } catch (error) {
-      throwStopOr(error, signal, combined)
+    let response: StreamResponse | undefined
+    for (let attempt = 1; ; attempt += 1) {
+      throwIfAborted(signal)
+      if (combined.aborted === true) throw timeoutError(timeoutMs)
+      try {
+        response = await fetchImpl(url, init)
+      } catch (error) {
+        throwStopOr(error, signal, combined)
+      }
+      // 429 / 5xx 才重试；用户停止或超时在下一轮开头/等待里立刻退出。
+      if (!isRetryableStatus(response.status) || attempt >= maxAttempts) break
+      // 丢弃错误响应体，避免重试时连接一直占着；原文只用于最后一次报错。
+      try {
+        await response.text().catch(() => '')
+      } catch (error) {
+        throwStopOr(error, signal, combined)
+      }
+      const retryAfter = parseRetryAfterMs(response.headers?.get('retry-after'))
+      const backoff = Math.min(baseDelay * 2 ** (attempt - 1), maxDelay)
+      try {
+        // 有 Retry-After 时尊重它（上限 30s），否则指数退避。
+        await sleep(retryAfter ?? backoff, combined)
+      } catch (error) {
+        throwStopOr(error, signal, combined)
+      }
     }
-    // 429 / 5xx 才重试；用户停止或超时在下一轮开头/等待里立刻退出。
-    if (!isRetryableStatus(response.status) || attempt >= maxAttempts) break
-    // 丢弃错误响应体，避免重试时连接一直占着；原文只用于最后一次报错。
-    try {
-      await response.text().catch(() => '')
-    } catch (error) {
-      throwStopOr(error, signal, combined)
-    }
-    const retryAfter = parseRetryAfterMs(response.headers?.get('retry-after'))
-    const backoff = Math.min(baseDelay * 2 ** (attempt - 1), maxDelay)
-    try {
-      // 有 Retry-After 时尊重它（上限 30s），否则指数退避。
-      await sleep(retryAfter ?? backoff, combined)
-    } catch (error) {
-      throwStopOr(error, signal, combined)
-    }
-  }
 
-  if (response === undefined) {
-    throw new Error('模型流式请求没有拿到响应：这不应发生，请报告为缺陷。')
-  }
-  // 响应头已经回来，但用户停止/超时可能在读 body 前刚发生：先按停止语义退出。
-  if (abortedNow(signal)) throw abortError()
-  if (abortedNow(combined)) throw timeoutError(timeoutMs)
-  if (response.status >= 300 && response.status < 400) {
-    throw new Error(
-      `模型接口返回重定向（HTTP ${response.status}）；为避免绕过接口地址安全校验，不会跟随重定向。` +
-        '请把「接口地址」填成最终可访问的地址。',
-    )
-  }
-  if (!response.ok) {
-    const detail = (await response.text().catch(() => '')).slice(0, 400)
-    // 读错误正文时超时/停止：返回超时/停止，而不是把空正文当服务商错误。
+    if (response === undefined) {
+      throw new Error('模型流式请求没有拿到响应：这不应发生，请报告为缺陷。')
+    }
+    // 响应头已经回来，但用户停止/超时可能在读 body 前刚发生：先按停止语义退出。
     if (abortedNow(signal)) throw abortError()
     if (abortedNow(combined)) throw timeoutError(timeoutMs)
-    throw httpStreamError(
-      response.status,
-      detail,
-      messagesHaveImageParts(options.request.messages),
-    )
-  }
-  if (response.body === undefined || response.body === null) {
-    throw new Error('模型接口没有返回流式响应体：请确认该服务商支持 stream:true（OpenAI 兼容 SSE）。')
-  }
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(
+        `模型接口返回重定向（HTTP ${response.status}）；为避免绕过接口地址安全校验，不会跟随重定向。` +
+          '请把「接口地址」填成最终可访问的地址。',
+      )
+    }
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).slice(0, 400)
+      // 读错误正文时超时/停止：返回超时/停止，而不是把空正文当服务商错误。
+      if (abortedNow(signal)) throw abortError()
+      if (abortedNow(combined)) throw timeoutError(timeoutMs)
+      throw httpStreamError(
+        response.status,
+        detail,
+        messagesHaveImageParts(options.request.messages),
+      )
+    }
+    if (response.body === undefined || response.body === null) {
+      throw new Error('模型接口没有返回流式响应体：请确认该服务商支持 stream:true（OpenAI 兼容 SSE）。')
+    }
 
-  const chunks = decodeStream(response.body, combined)
-  try {
-    return await aggregateChatStream(sseDataLines(chunks, combined), onDelta)
-  } catch (error) {
-    throwStopOr(error, signal, combined)
+    const chunks = decodeStream(response.body, combined)
+    try {
+      return await aggregateChatStream(sseDataLines(chunks, combined), onDelta)
+    } catch (error) {
+      throwStopOr(error, signal, combined)
+    }
+  } finally {
+    clearTimeout(timeoutTimer)
   }
 }
 
