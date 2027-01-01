@@ -54,12 +54,12 @@
     "@building-in-one/draft-wasm": "^0.1.0"
   },
   "optionalDependencies": {
-    "@building-in-one/fem-native-darwin-arm64": "^0.3.8",
-    "@building-in-one/fem-native-linux-x64": "^0.3.8",
-    "@building-in-one/fem-native-win32-x64": "^0.3.8"
+    "@building-in-one/fem-native-darwin-arm64": "^0.4.1",
+    "@building-in-one/fem-native-linux-x64": "^0.4.1",
+    "@building-in-one/fem-native-win32-x64": "^0.4.1"
   },
   "peerDependencies": {
-    "@building-in-one/fem-wasm": "^0.3.8"
+    "@building-in-one/fem-wasm": "^0.4.1"
   },
   "peerDependenciesMeta": {
     "@building-in-one/fem-wasm": {

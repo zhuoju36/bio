@@ -12,8 +12,8 @@ importers:
         specifier: workspace:*
         version: link:examples/bio-example-hello-plugin
       '@building-in-one/fem-wasm':
-        specifier: ^0.3.8
-        version: 0.3.8
+        specifier: ^0.4.1
+        version: 0.4.1
       '@types/node':
         specifier: ^22.10.0
         version: 22.20.5
@@ -433,6 +433,8 @@ importers:
       web-ifc:
         specifier: ^0.0.81
         version: 0.0.81
+
+  packages/bio-load-transfer-u2f: {}
 
   packages/bio-mesh: {}
 
@@ -883,8 +885,6 @@ importers:
         specifier: workspace:*
         version: link:../bio-struct-model
 
-  packages/bio-load-transfer-u2f: {}
-
   packages/bio-struct-model:
     dependencies:
       '@building-in-one/bio-core':
@@ -1068,18 +1068,18 @@ importers:
         specifier: ^0.1.0
         version: 0.1.0
       '@building-in-one/fem-wasm':
-        specifier: ^0.3.8
-        version: 0.3.8
+        specifier: ^0.4.1
+        version: 0.4.1
     optionalDependencies:
       '@building-in-one/fem-native-darwin-arm64':
-        specifier: ^0.3.8
-        version: 0.3.8
+        specifier: ^0.4.1
+        version: 0.4.1
       '@building-in-one/fem-native-linux-x64':
-        specifier: ^0.3.8
-        version: 0.3.8
+        specifier: ^0.4.1
+        version: 0.4.1
       '@building-in-one/fem-native-win32-x64':
-        specifier: ^0.3.8
-        version: 0.3.8
+        specifier: ^0.4.1
+        version: 0.4.1
 
   packages/bio-ui:
     dependencies:
@@ -1121,23 +1121,23 @@ packages:
   '@building-in-one/draft-wasm@0.1.0':
     resolution: {integrity: sha512-2AdgXMJyGlftZEGPjLgiGAOu6o0JUBqN6q95NuIxub6PeHMlvdgQJXkzAfJhrdaYsLqbKjf173iyurr9iawVQg==}
 
-  '@building-in-one/fem-native-darwin-arm64@0.3.8':
-    resolution: {integrity: sha512-d5Bec6DZO7imJWvGM1g2B3OG8obZJg2sc2B9sybyg1DKCQ2NPsebxRbGspk7ifzhlUFKpqnl/4wYUucc6bQQCw==}
+  '@building-in-one/fem-native-darwin-arm64@0.4.1':
+    resolution: {integrity: sha512-JwtgviYUn84mEXsdlAJtCss/QIfKVFtw227rMDBwpUz/npSKimQCYIcOXcz5WEqZfEN9GEjvl2jilTsfpwW2aA==}
     cpu: [arm64]
     os: [darwin]
 
-  '@building-in-one/fem-native-linux-x64@0.3.8':
-    resolution: {integrity: sha512-rhK3Ir+lbJX2Graa3yB62kJlhFnUmZVnyzhamqXYn07xOh8Rme4YGwtfTfZPlZnwT+75Qxk2dasDiblBa+SLIQ==}
+  '@building-in-one/fem-native-linux-x64@0.4.1':
+    resolution: {integrity: sha512-dWlLFQvPYpjP7KTH9RBkjimY0HX1jWJdS2iMMWCAXBhlXOlsO24B1AYSuSIGt4D56aAmfIgBejzDy6JkuTODrQ==}
     cpu: [x64]
     os: [linux]
 
-  '@building-in-one/fem-native-win32-x64@0.3.8':
-    resolution: {integrity: sha512-Ea8ztsSA2wu12XEA7pm3zOGzYLtOCZN8py6htcurNtAV06cPW0xob1wLXARK6uGbYk9bc6sUcGKhHclAZq8dLQ==}
+  '@building-in-one/fem-native-win32-x64@0.4.1':
+    resolution: {integrity: sha512-Mpmo7HpkZXhHu2VR046oEK8zgs6OrAo0PB80fxCNlRIljK+7xPHzNVqOBx5K9IjVGksvgN5jB+T6+brL1zc3tQ==}
     cpu: [x64]
     os: [win32]
 
-  '@building-in-one/fem-wasm@0.3.8':
-    resolution: {integrity: sha512-q2iTkxdS46Fx0L2W/Nwhr3+QMRCPkQOut71fImI7IAxGb45QI5uNojZDgLO9m2X77SPCZ0f8zXJOsECf3GeDvQ==}
+  '@building-in-one/fem-wasm@0.4.1':
+    resolution: {integrity: sha512-n+dv2DaLn4GEj7uv0KF64ZmGsw7xNwMbRVBEktGishVLn2AxloyUgFqVDpevvYKTbw1DAABzmhnotoOqPYHtNw==}
 
   '@cordisjs/fs-node@0.1.0':
     resolution: {integrity: sha512-+RjwvBl/qe2L+fnY7PlHbETuyxI663bzTINyQ9V6nj1aCuCiGjldwyDTmVd82m628EUT99PjHGCadLHZEVPMeQ==}
@@ -1889,16 +1889,16 @@ snapshots:
 
   '@building-in-one/draft-wasm@0.1.0': {}
 
-  '@building-in-one/fem-native-darwin-arm64@0.3.8':
+  '@building-in-one/fem-native-darwin-arm64@0.4.1':
     optional: true
 
-  '@building-in-one/fem-native-linux-x64@0.3.8':
+  '@building-in-one/fem-native-linux-x64@0.4.1':
     optional: true
 
-  '@building-in-one/fem-native-win32-x64@0.3.8':
+  '@building-in-one/fem-native-win32-x64@0.4.1':
     optional: true
 
-  '@building-in-one/fem-wasm@0.3.8': {}
+  '@building-in-one/fem-wasm@0.4.1': {}
 
   '@cordisjs/fs-node@0.1.0(@cordisjs/fs@2.0.0-rc.0)(cordis@4.0.0-rc.13)':
     dependencies:

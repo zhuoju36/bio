@@ -2,5 +2,7 @@ packages:
   - 'packages/*'
   - 'examples/*'
 minimumReleaseAgeExclude:
-  - '@building-in-one/fem-wasm@0.3.1 || 0.3.2 || 0.3.3 || 0.3.5 || 0.3.6'
-  - '@building-in-one/fem-native-darwin-arm64@0.3.8'
+  - '@building-in-one/fem-wasm@0.3.1 || 0.3.2 || 0.3.3 || 0.3.5 || 0.3.6 || 0.4.1'
+  - '@building-in-one/fem-native-darwin-arm64@0.3.8 || 0.4.1'
+  - '@building-in-one/fem-native-linux-x64@0.4.1'
+  - '@building-in-one/fem-native-win32-x64@0.4.1'
