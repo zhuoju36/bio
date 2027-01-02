@@ -325,6 +325,129 @@ test('AI 分区：选服务商后自动读取模型 / 思考强度 / 最大上�
   }
 })
 
+test('AI 私网模型地址：提交先弹风险确认，确认后带标记重试；取消则恢复已保存值', async () => {
+  const { doc, ui, dialogs } = createSettingsTestUi({
+    confirm: async (request: Record<string, unknown>) => {
+      dialogs.push(request)
+      return dialogs.length === 1
+    },
+  })
+  const globals = globalThis as unknown as {
+    document: unknown
+    window: { dispatchEvent: () => void }
+  }
+  const originalDocument = globals.document
+  const originalWindow = globals.window
+  globals.document = doc
+  globals.window = { dispatchEvent: () => {} }
+  const originalFetch = globalThis.fetch
+  const entry = {
+    ns: 'bio-plugin-ai',
+    label: 'AI 助手',
+    description: '用对话驱动图纸编辑。',
+    revision: 0,
+    value: { provider: 'custom', baseUrl: 'https://public.example.com/v1', apiKey: '' },
+    user: {},
+    secrets: { apiKey: false },
+    schema: {
+      label: 'AI 助手',
+      description: '用对话驱动图纸编辑。',
+      fields: [
+        { key: 'provider', field: { kind: 'select', label: '服务商', default: 'custom', values: ['deepseek', 'custom'] } },
+        { key: 'baseUrl', field: { kind: 'string', label: '接口地址', default: '' } },
+        { key: 'apiKey', field: { kind: 'string', label: 'API Key', default: '', secret: true } },
+      ],
+    },
+  }
+  const updates: Array<Record<string, unknown>> = []
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    if (url === '/api/settings') return json({ ok: true, entries: [entry] })
+    if (url === '/api/settings/update') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        patch?: { baseUrl?: unknown }
+        acknowledgePrivateNetwork?: unknown
+      }
+      updates.push(body as Record<string, unknown>)
+      if (
+        typeof body.patch?.baseUrl === 'string' &&
+        body.patch.baseUrl.startsWith('http://192.168.1.') &&
+        body.acknowledgePrivateNetwork !== true
+      ) {
+        return json(
+          {
+            ok: false,
+            error: '模型接口地址指向私网或本机网络；请确认风险后再保存。',
+            code: 'ai-private-network-confirmation-required',
+            risk: 'private',
+            host: '192.168.1.20',
+          },
+          409,
+        )
+      }
+      if (typeof body.patch?.baseUrl === 'string') {
+        entry.value = { ...entry.value, baseUrl: body.patch.baseUrl }
+      }
+      entry.revision += 1
+      return json({ ok: true, entries: [entry] })
+    }
+    if (url === '/api/ai/status') {
+      return json({
+        configured: true,
+        provider: 'custom',
+        providerLabel: '自定义',
+        model: 'mock',
+      })
+    }
+    if (url === '/api/ai/verify') return json({ ok: true, latencyMs: 1 })
+    throw new Error(`未预期的请求：${url}`)
+  }) as typeof fetch
+
+  try {
+    const sections = await createPluginSettingsSections().load()
+    const aiSection = sections.find((section) => section.id === 'plugin.bio-plugin-ai')
+    assert.ok(aiSection, '应有 AI 助手分区')
+    const container = doc.createElement('div')
+    const unmount = aiSection.render(container as never, { ui } as never)
+    const baseUrlInput = all(container).find(
+      (element) => data(element, 'key') === 'baseUrl' && element.tagName === 'INPUT',
+    )
+    assert.ok(baseUrlInput, '应有接口地址输入')
+
+    baseUrlInput.value = 'http://192.168.1.20:8000/v1'
+    baseUrlInput.dispatch('change')
+    await waitFor(() => dialogs.length === 1, '私网地址保存前弹出风险确认')
+    assert.match(String(dialogs[0]?.title), /确认使用私网模型地址/u)
+    assert.match(String(dialogs[0]?.message), /192\.168\.1\.20/u)
+    assert.match(String(dialogs[0]?.detail), /明文传输|API Key/u)
+    assert.equal(dialogs[0]?.tone, 'danger')
+    await waitFor(() => entry.value.baseUrl === 'http://192.168.1.20:8000/v1', '确认后保存私网地址')
+    assert.equal(updates.length, 2, '第一次被 409 拦下，确认后重试一次')
+    assert.equal(updates[0]?.acknowledgePrivateNetwork, undefined, '未确认时不得携带确认标记')
+    assert.equal(updates[1]?.acknowledgePrivateNetwork, true, '确认后重试必须带确认标记')
+
+    // 第二次改成另一个私网地址：这次取消确认，必须回到已保存的地址。
+    baseUrlInput.value = 'http://192.168.1.21:8000/v1'
+    baseUrlInput.dispatch('change')
+    await waitFor(() => dialogs.length === 2, '再次修改私网地址仍要确认')
+    await waitFor(
+      () => all(container).some((element) => element.textContent?.includes('已取消，未保存')),
+      '取消确认的状态提示',
+    )
+    assert.equal(entry.value.baseUrl, 'http://192.168.1.20:8000/v1', '取消不能改动已保存配置')
+    const restored = all(container).find(
+      (element) => data(element, 'key') === 'baseUrl' && element.tagName === 'INPUT',
+    )
+    assert.equal(restored?.value, 'http://192.168.1.20:8000/v1', '取消后输入框恢复已保存值')
+    assert.equal(updates.length, 3, '取消后不应再发起确认重试')
+    unmount()
+  } finally {
+    globalThis.fetch = originalFetch
+    globals.document = originalDocument
+    globals.window = originalWindow
+  }
+})
+
 test('Python 沙箱分区：首屏状态与下载按钮使用注入的 Button/StatusChip 句柄', async () => {
   const { doc, ui } = createSettingsTestUi()
   const globals = globalThis as unknown as { document: unknown; window: unknown }

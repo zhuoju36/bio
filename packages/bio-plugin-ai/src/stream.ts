@@ -389,6 +389,8 @@ export interface StreamCompletionOptions {
   readonly fetchImpl?: StreamFetchLike
   /** 本地开发显式放行回环 http；默认 `false`。 */
   readonly allowLocalInsecure?: boolean
+  /** 允许私网 / 回环地址（设置页确认后）。 */
+  readonly allowPrivateNetwork?: boolean
   /** 发请求前的 DNS 解析；注入式 transport（单测）可省略。 */
   readonly lookup?: LookupLike
   /** 整个流式请求（含重试）的超时，默认 120s；测试注入短超时。 */
@@ -417,6 +419,9 @@ export async function requestChatCompletionStream(
     ...(options.allowLocalInsecure === undefined
       ? {}
       : { allowLocalInsecure: options.allowLocalInsecure }),
+    ...(options.allowPrivateNetwork === undefined
+      ? {}
+      : { allowPrivateNetwork: options.allowPrivateNetwork }),
     ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
   })
 

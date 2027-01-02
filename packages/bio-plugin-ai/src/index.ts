@@ -15,6 +15,13 @@ import type { FakeProvider } from './fake-provider.ts'
 import { describeImageProviderError, messagesHaveImageParts } from './image-errors.ts'
 import { requestChatCompletionStream } from './stream.ts'
 
+export { inspectAiBaseUrl } from './base-url.ts'
+export type {
+  AiBaseUrlAddressClass,
+  AiBaseUrlInspection,
+  AiBaseUrlRisk,
+} from './base-url.ts'
+
 /**
  * AI 助手插件（服务端半边）。
  *
@@ -66,13 +73,12 @@ export const AI_CONFIG = defineConfig({
       kind: 'string',
       label: '接口地址',
       default: '',
-      // 只收 https://；本地开发要 http://127.0.0.1 时应通过环境变量显式放行，
-      // 这里仍给出可保存的形状（空串 = 按服务商预设）。
-      pattern:
-        '^(?:https://[^\\s]+|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?(?:/[^\\s]*)?)?$',
+      // 这里只校验 URL 形状；公网 http / 元数据 / 私网确认等语义校验在保存
+      // 路由（inspectAiBaseUrl）与运行时（base-url.ts）完成。
+      pattern: '^(?:https?://[^\\s]+)?$',
       description:
-        '留空 = 按所选服务商的内置 OpenAI 兼容端点（DeepSeek / Kimi / 通义千问 / 智谱 / MiniMax / 小米 / 蚂蚁百灵 / OpenAI / Anthropic / Google）。Anthropic 与 Google 使用官方 OpenAI 兼容层。选择 custom 时必须填自定义根地址（如 https://example.com/v1）。只接受 https://；默认拒绝私网 / 回环 / 元数据地址。本地开发用 http://127.0.0.1 时需 ' +
-        '由部署方启用本地地址访问。换成非预设主机时必须重新填写 API Key（不会继承旧配置）。路径会自动补 /chat/completions',
+        '留空 = 按所选服务商的内置 OpenAI 兼容端点（DeepSeek / Kimi / 通义千问 / 智谱 / MiniMax / 小米 / 蚂蚁百灵 / OpenAI / Anthropic / Google）。Anthropic 与 Google 使用官方 OpenAI 兼容层。选择 custom 时必须填自定义根地址（如 https://example.com/v1）。公网主机只接受 https://；私网 / 本机地址可使用 https:// 或 http://，保存时会弹出风险确认。链路本地 / 元数据地址一律拒绝。' +
+        '换成非预设主机时必须重新填写 API Key（不会继承旧配置）。路径会自动补 /chat/completions',
     },
     model: {
       kind: 'string',
@@ -445,8 +451,9 @@ function trimTrailingSlashes(value: string): string {
  * 4. **`baseUrl` 偏离预设主机时，不继承配置里旧 key 或环境变量 key**：显式
  *    `apiKey` 才带走，否则视为未配置，强制用户重新输入。这是防"只改地址、
  *    把服务端密钥带去攻击者主机"的关键一步；
- * 5. `baseUrl` 只接受 https（本地开发显式放行回环 http），私网 / 回环 /
- *    链路本地 / 元数据地址一律拒绝，原因写进 `baseUrlError`。
+ * 5. 公网主机只接受 https；私网 / 回环主机允许 https 与 http（由设置页保存时
+ *    确认，插件运行时允许已保存的值）；链路本地 / 元数据地址始终拒绝，
+ *    原因写进 `baseUrlError`。
  *
  * 抽成纯函数是为了能直接测"默认值/覆盖/回退"这些决策点，不必起服务。
  */
@@ -487,6 +494,7 @@ export function resolveAiConnection(
         : (() => {
             const checked = checkAiBaseUrlSync(effectiveBaseUrl, {
               allowLocalInsecure: allowsInsecureBaseUrl(env),
+              allowPrivateNetwork: true,
             })
             return checked.ok ? undefined : checked.reason
           })()
@@ -848,6 +856,8 @@ export interface CompletionOptions {
   readonly fetchImpl?: FetchLike
   /** 本地开发显式放行回环 http；默认 `false`。 */
   readonly allowLocalInsecure?: boolean
+  /** 允许私网 / 回环地址（设置页确认后）。 */
+  readonly allowPrivateNetwork?: boolean
   /** 发请求前的 DNS 解析；注入式 transport（单测）可省略。 */
   readonly lookup?: LookupLike
 }
@@ -865,12 +875,16 @@ async function guardBaseUrl(options: {
   baseUrl: string
   resolveDns: boolean
   allowLocalInsecure?: boolean
+  allowPrivateNetwork?: boolean
   lookup?: LookupLike
 }): Promise<void> {
   const checked = await checkAiBaseUrl(options.baseUrl, {
     ...(options.allowLocalInsecure === undefined
       ? {}
       : { allowLocalInsecure: options.allowLocalInsecure }),
+    ...(options.allowPrivateNetwork === undefined
+      ? {}
+      : { allowPrivateNetwork: options.allowPrivateNetwork }),
     // 生产（真实 fetch）必须解析 DNS；单测注入 fetch 时不联网。
     ...(options.lookup !== undefined
       ? { lookup: options.lookup }
@@ -902,6 +916,9 @@ export async function requestChatCompletion(options: CompletionOptions): Promise
     ...(options.allowLocalInsecure === undefined
       ? {}
       : { allowLocalInsecure: options.allowLocalInsecure }),
+    ...(options.allowPrivateNetwork === undefined
+      ? {}
+      : { allowPrivateNetwork: options.allowPrivateNetwork }),
     ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
   })
 
@@ -976,6 +993,8 @@ export interface VerifyOptions {
   readonly fetchImpl?: FetchLike
   /** 本地开发显式放行回环 http；默认 `false`。 */
   readonly allowLocalInsecure?: boolean
+  /** 允许私网 / 回环地址（设置页确认后）。 */
+  readonly allowPrivateNetwork?: boolean
   /** 发请求前的 DNS 解析；注入式 transport（单测）可省略。 */
   readonly lookup?: LookupLike
 }
@@ -1074,6 +1093,9 @@ export async function verifyAiConnection(options: VerifyOptions): Promise<AiVeri
       ...(options.allowLocalInsecure === undefined
         ? {}
         : { allowLocalInsecure: options.allowLocalInsecure }),
+      ...(options.allowPrivateNetwork === undefined
+        ? {}
+        : { allowPrivateNetwork: options.allowPrivateNetwork }),
       ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
     })
   } catch (error) {
@@ -1257,6 +1279,7 @@ export default class AiPlugin extends Service implements AiService {
       provider: this.provider,
       request,
       allowLocalInsecure: this.allowLocalInsecure,
+      allowPrivateNetwork: true,
     })
   }
 
@@ -1288,6 +1311,7 @@ export default class AiPlugin extends Service implements AiService {
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.onDelta === undefined ? {} : { onDelta: options.onDelta }),
       allowLocalInsecure: this.allowLocalInsecure,
+      allowPrivateNetwork: true,
     })
   }
 
@@ -1304,6 +1328,7 @@ export default class AiPlugin extends Service implements AiService {
       model: this.model,
       provider: this.provider,
       allowLocalInsecure: this.allowLocalInsecure,
+      allowPrivateNetwork: true,
     })
   }
 }

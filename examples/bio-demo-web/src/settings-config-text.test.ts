@@ -88,8 +88,8 @@ const SETTINGS_SNAPSHOT: FixtureSnapshot = {
               "kind": "string",
               "label": "接口地址",
               "default": "",
-              "pattern": "^(?:https://[^\\s]+|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?(?:/[^\\s]*)?)?$",
-              "description": "留空 = 按所选服务商的内置 OpenAI 兼容端点（DeepSeek / Kimi / 通义千问 / 智谱 / MiniMax / 小米 / 蚂蚁百灵 / OpenAI / Anthropic / Google）。Anthropic 与 Google 使用官方 OpenAI 兼容层。选择 custom 时必须填自定义根地址（如 https://example.com/v1）。只接受 https://；默认拒绝私网 / 回环 / 元数据地址。本地开发用 http://127.0.0.1 时需 由部署方启用本地地址访问。换成非预设主机时必须重新填写 API Key（不会继承旧配置）。路径会自动补 /chat/completions"
+              "pattern": "^(?:https?://[^\\s]+)?$",
+              "description": "留空 = 按所选服务商的内置 OpenAI 兼容端点（DeepSeek / Kimi / 通义千问 / 智谱 / MiniMax / 小米 / 蚂蚁百灵 / OpenAI / Anthropic / Google）。Anthropic 与 Google 使用官方 OpenAI 兼容层。选择 custom 时必须填自定义根地址（如 https://example.com/v1）。公网主机只接受 https://；私网 / 本机地址可使用 https:// 或 http://，保存时会弹出风险确认。链路本地 / 元数据地址一律拒绝。换成非预设主机时必须重新填写 API Key（不会继承旧配置）。路径会自动补 /chat/completions"
             }
           },
           {

@@ -222,10 +222,29 @@ title 里说明原因，AI 助手本身仍可正常使用。客户端不接触 A
 - `custom` 仍是自填 URL / 模型的 OpenAI 兼容端点；`fake` 只能由
   `AI_PROVIDER=fake` 开启，不出现在设置页的下拉列表里。
 
+### 局域网私有模型
+
+`custom` 可以填写局域网 / 本机地址（`https://` 或 `http://`）。保存时服务端
+先检查目标：公网主机只允许 https；私网 / 本机地址会在设置页弹出风险确认，
+用户确认后才带确认标记重试保存。取消确认会恢复已保存值，不会留下"看起来
+已经生效"的地址。
+
+- **始终拒绝的地址**：链路本地（`169.254/16`、`fe80::/10`）、组播、保留
+  地址、云元数据主机名与已知元数据 IP（如 `169.254.169.254`、
+  `100.100.100.200`、`fd00:ec2::254`）；不会因为用户确认而放行。
+- **私网 http 的代价**：`http://` 会让 API Key 与对话内容在局域网内明文传输，
+  确认框会明确提示；能提供 https 时优先使用 https。
+- **服务端校验**：`/api/settings/update` 对未确认的私网 `baseUrl` 返回 409
+  `ai-private-network-confirmation-required`，确认后重试才保存；运行时的
+  `baseUrl` 校验允许已保存的私网 / 本机地址。`BIO_AI_ALLOW_INSECURE_BASE_URL=1`
+  仍保留为本地开发直接放行回环 http 的环境开关，但不再是私网模型的必要条件。
+- **API Key**：换成非预设主机仍必须重新填写 key，不能把旧服务商的密钥带给
+  新地址。
+
 | 项 | 缺省 | 说明 |
 |---|---|---|
 | `provider` | `deepseek` | 内置服务商（见上表）或 `custom`；`custom` 的接口地址与模型必须由用户填写；显式填写下面字段则覆盖预设 |
-| `baseUrl` | 空（按服务商） | 留空用所选服务商的 OpenAI 兼容端点；`custom` 必须显式填写（如 `https://example.com/v1`）。路径自动补 `/chat/completions` |
+| `baseUrl` | 空（按服务商） | 留空用所选服务商的 OpenAI 兼容端点；`custom` 必须显式填写（如 `https://example.com/v1`）。公网只接受 https；私网 / 本机可用 http 或 https，保存时弹风险确认。路径自动补 `/chat/completions` |
 | `model` | 空（按服务商） | 留空用预设默认模型；`custom` 手动填写模型 id。设置页读取 `/models`，内置服务商在没有目录接口时使用内置模型清单 |
 | `reasoningEffort` | 空（模型默认） | 顶层 `reasoning_effort`；可用档位由远端 `/models` 元数据或内置清单自动填入（DeepSeek / Kimi / GLM / MiniMax / OpenAI / Gemini 等；Claude 兼容层不提供） |
 | `contextWindow` | `0`（未指定） | 模型最大上下文（tokens）；设置页读取模型目录或内置清单后自动填入并保存 |

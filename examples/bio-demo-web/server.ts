@@ -31,6 +31,7 @@ import type {
   Provenance,
 } from '@building-in-one/bio-struct-analysis'
 import type {} from '@building-in-one/bio-plugin-ai'
+import { inspectAiBaseUrl } from '@building-in-one/bio-plugin-ai'
 import type { SpeechService } from '@building-in-one/bio-plugin-speech'
 import type {} from '@building-in-one/bio-plugin-speech'
 import type {} from '@building-in-one/bio-plugin-cad'
@@ -8385,10 +8386,37 @@ async function handleRequest(
         ns?: string
         patch?: Record<string, unknown>
         expectedRevision?: number
+        acknowledgePrivateNetwork?: unknown
       }
       if (typeof payload.ns !== 'string') {
         json(response, 400, { error: '缺少 ns' })
         return
+      }
+      // AI 模型地址可以指向私网 / 本机（例如局域网私有模型），但提交时必须由
+      // 用户确认风险；链路本地 / 元数据 / 保留地址仍直接拒绝。
+      if (
+        payload.ns === 'bio-plugin-ai' &&
+        capabilities.ai &&
+        typeof payload.patch?.['baseUrl'] === 'string' &&
+        payload.patch['baseUrl'].trim() !== ''
+      ) {
+        const inspection = await inspectAiBaseUrl(payload.patch['baseUrl'])
+        if (!inspection.ok) {
+          json(response, 422, {
+            error: `接口地址不可用：${inspection.reason}`,
+            code: 'ai-base-url-invalid',
+          })
+          return
+        }
+        if (inspection.risk !== 'public' && payload.acknowledgePrivateNetwork !== true) {
+          json(response, 409, {
+            error: '模型接口地址指向私网或本机网络；请确认风险后再保存。',
+            code: 'ai-private-network-confirmation-required',
+            risk: inspection.risk,
+            host: inspection.url.hostname,
+          })
+          return
+        }
       }
       try {
         await settings.update(

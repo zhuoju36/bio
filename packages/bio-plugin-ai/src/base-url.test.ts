@@ -6,6 +6,8 @@ import {
   AiBaseUrlError,
   checkAiBaseUrl,
   checkAiBaseUrlSync,
+  classifyIpAddress,
+  inspectAiBaseUrl,
   isPrivateAddress,
 } from './base-url.ts'
 import {
@@ -22,7 +24,8 @@ import type { FetchLike } from './index.ts'
  * 钉住的决策点：
  *  - 默认只允许 https；
  *  - 私网 / 回环 / 链路本地 / 元数据地址（含 DNS 解析结果）一律拒绝；
- *  - 本地开发只能通过环境变量显式放行回环 http；
+ *  - 设置页可确认后使用私网 / 回环，但链路本地 / 元数据始终拒绝；
+ *  - 本地开发仍可通过环境变量显式放行回环 http；
  *  - 从预设 host 换到自定义 host 时不继承环境/旧 key；
  *  - 3xx 不跟随；坏地址在发请求前就失败。
  */
@@ -233,7 +236,7 @@ test('resolve：默认预设 host 继承环境 key；自定义 host 不再继承
 })
 
 test('resolve：坏 baseUrl 记入 baseUrlError 且不携带密钥', () => {
-  for (const baseUrl of ['http://127.0.0.1:8080', 'https://169.254.169.254', 'file:///x']) {
+  for (const baseUrl of ['http://8.8.8.8:8080', 'https://169.254.169.254', 'file:///x']) {
     const connection = resolveAiConnection(
       { baseUrl, apiKey: 'sk-explicit' },
       { DEEPSEEK_API_KEY: 'sk-env' },
@@ -247,6 +250,142 @@ test('resolve：坏 baseUrl 记入 baseUrlError 且不携带密钥', () => {
   )
   assert.equal(local.baseUrlError, undefined)
   assert.equal(local.apiKey, 'sk-local')
+})
+
+test('resolve：AI 插件允许已确认的私网 / 本机地址（https 与 http），不依赖本地开发开关', () => {
+  for (const baseUrl of [
+    'http://127.0.0.1:8080',
+    'https://localhost:8443/v1',
+    'http://192.168.1.20:8000/v1',
+    'https://10.0.0.5/v1',
+    'http://172.16.0.8:9000/v1',
+    'https://[fd00::1]:8443/v1',
+  ]) {
+    const connection = resolveAiConnection(
+      { baseUrl, apiKey: 'sk-private' },
+      { DEEPSEEK_API_KEY: 'sk-env' },
+    )
+    assert.equal(connection.baseUrlError, undefined, baseUrl)
+    assert.equal(connection.apiKey, 'sk-private', baseUrl)
+  }
+})
+
+test('私网地址分类：RFC1918 / ULA / 回环可用，链路本地 / 元数据 / 保留始终 blocked', () => {
+  const cases: Array<[string, ReturnType<typeof classifyIpAddress>]> = [
+    ['10.0.0.7', 'private'],
+    ['172.16.0.1', 'private'],
+    ['192.168.1.20', 'private'],
+    ['100.64.0.1', 'private'],
+    ['127.0.0.1', 'loopback'],
+    ['::1', 'loopback'],
+    ['fd00::1', 'private'],
+    ['8.8.8.8', 'public'],
+    ['2606:2800:220:1::1', 'public'],
+    ['169.254.169.254', 'blocked'],
+    ['100.100.100.200', 'blocked'],
+    ['168.63.129.16', 'blocked'],
+    ['224.0.0.1', 'blocked'],
+    ['fe80::1', 'blocked'],
+    ['fec0::1', 'blocked'],
+    ['fd00:ec2::254', 'blocked'],
+    ['not-an-ip', 'invalid'],
+  ]
+  for (const [address, expected] of cases) {
+    assert.equal(classifyIpAddress(address), expected, address)
+  }
+})
+
+test('allowPrivateNetwork：放行确认后的私网 / 回环 http 与 https，但始终拒绝元数据和保留地址', () => {
+  for (const url of [
+    'https://192.168.1.20/v1',
+    'http://192.168.1.20:8000/v1',
+    'http://10.0.0.5:8000/v1',
+    'https://[fd00::1]/v1',
+    'http://127.0.0.1:8080/v1',
+    'https://localhost:8443/v1',
+  ]) {
+    const checked = checkAiBaseUrlSync(url, { allowPrivateNetwork: true })
+    assert.equal(checked.ok, true, `${url} 在确认后应通过`)
+  }
+  for (const url of [
+    'https://169.254.169.254',
+    'https://100.100.100.200',
+    'https://[fd00:ec2::254]',
+    'https://[fe80::1]',
+    'https://224.0.0.1',
+    'https://metadata.google.internal',
+    'http://8.8.8.8',
+  ]) {
+    const checked = checkAiBaseUrlSync(url, { allowPrivateNetwork: true })
+    assert.equal(checked.ok, false, `${url} 即使允许私网也必须被拒绝`)
+  }
+})
+
+test('allowPrivateNetwork + DNS：私网域名放行；公网 http 与解析到元数据的域名仍拒绝', async () => {
+  const privateLookup = async () => ['10.0.0.7']
+  for (const url of ['https://llm.intranet/v1', 'http://llm.intranet/v1']) {
+    const checked = await checkAiBaseUrl(url, {
+      allowPrivateNetwork: true,
+      lookup: privateLookup,
+    })
+    assert.equal(checked.ok, true, url)
+  }
+
+  const publicHttp = await checkAiBaseUrl('http://api.example.com/v1', {
+    allowPrivateNetwork: true,
+    lookup: async () => ['93.184.216.34'],
+  })
+  assert.equal(publicHttp.ok, false)
+  if (!publicHttp.ok) assert.match(publicHttp.reason, /公网.*https|https.*公网/u)
+
+  const metadata = await checkAiBaseUrl('https://llm.intranet/v1', {
+    allowPrivateNetwork: true,
+    lookup: async () => ['169.254.169.254'],
+  })
+  assert.equal(metadata.ok, false)
+  if (!metadata.ok) assert.match(metadata.reason, /链路本地|元数据|保留/u)
+})
+
+test('inspectAiBaseUrl：保存前返回 public / private / loopback 风险，公网 http 与元数据直接失败', async () => {
+  const publicResult = await inspectAiBaseUrl('https://api.example.com/v1', {
+    lookup: async () => ['93.184.216.34'],
+  })
+  assert.equal(publicResult.ok, true)
+  if (publicResult.ok) assert.equal(publicResult.risk, 'public')
+
+  const privateResult = await inspectAiBaseUrl('https://llm.intranet/v1', {
+    lookup: async () => ['10.0.0.7'],
+  })
+  assert.equal(privateResult.ok, true)
+  if (privateResult.ok) assert.equal(privateResult.risk, 'private')
+
+  const loopbackResult = await inspectAiBaseUrl('http://127.0.0.1:8080/v1')
+  assert.equal(loopbackResult.ok, true)
+  if (loopbackResult.ok) assert.equal(loopbackResult.risk, 'loopback')
+
+  const publicHttp = await inspectAiBaseUrl('http://api.example.com/v1', {
+    lookup: async () => ['93.184.216.34'],
+  })
+  assert.equal(publicHttp.ok, false)
+  if (!publicHttp.ok) assert.match(publicHttp.reason, /公网.*https|https/u)
+
+  for (const url of [
+    'https://169.254.169.254',
+    'https://100.100.100.200',
+    'https://[fd00:ec2::254]',
+    'https://metadata.google.internal',
+  ]) {
+    const result = await inspectAiBaseUrl(url)
+    assert.equal(result.ok, false, url)
+  }
+
+  const failedDns = await inspectAiBaseUrl('https://llm.intranet/v1', {
+    lookup: async () => {
+      throw new Error('ENOTFOUND')
+    },
+  })
+  assert.equal(failedDns.ok, false)
+  if (!failedDns.ok) assert.match(failedDns.reason, /无法解析/u)
 })
 
 test('fake provider 不受 baseUrl 校验影响', () => {
