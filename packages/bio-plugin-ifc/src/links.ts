@@ -271,7 +271,7 @@ export class IfcLinkRegistry {
   /**
    * 关闭全部会话并清空注册表；重复调用无副作用。
    *
-   * 插件卸载 / profile 切换时调用（否则多链接会把多个 WASM 堆留在进程里）。
+   * 插件卸载 / 配置切换时调用（否则多链接会把多个 WASM 堆留在进程里）。
    * 迟到的懒打开结果会看到 `removed` 标记并自行释放，不会把模型挂到已卸载的
    * 注册表上。
    */
@@ -296,7 +296,7 @@ export class IfcLinkRegistry {
   async #create(absolute: string, options: IfcLinkAddOptions): Promise<IfcLinkRecord> {
     const generation = this.#generation
     const opened = await this.#openService(absolute)
-    // 打开期间插件卸载 / profile 切换：不能把会话挂回已经清空的注册表。
+    // 打开期间插件卸载 / 配置切换：不能把会话挂回已经清空的注册表。
     if (generation !== this.#generation) {
       opened.service.dispose()
       throw new IfcApiError(

@@ -759,7 +759,7 @@ test('无工具：不调用模型，也不假装能算（no-tools 走同一条�
   await sendCommand(form, input, '帮我算一下这条梁')
 
   assert.equal(requests.length, 0, '没有工具时根本不该请求模型')
-  assert.match(container.textContent, /当前 profile 没有可调用的工具/)
+  assert.match(container.textContent, /当前配置没有可调用的工具/)
   assert.match(container.textContent, /不会假装能算/)
 })
 
@@ -872,7 +872,7 @@ test('profile：面板把宿主 api.profile 带进系统提示，arch-scheme 选
   const { container } = mountPanel({
     chat: scripted.chat,
     getTools: () => tools,
-    // 宿主 `/api/profile` 的形状：profile.id 嵌套在 profile 下，能力是布尔表。
+    // 宿主 `/api/profile` 的形状：profile.id 嵌套在配置下，能力是布尔表。
     getProfile: () => ({
       profile: { id: 'arch-scheme', name: '建筑方案' },
       capabilities: { cad: false, cad3d: true, struct: false, structAnalysis: false, ai: true },
@@ -891,10 +891,10 @@ test('profile：面板把宿主 api.profile 带进系统提示，arch-scheme 选
     )?.content ?? ''
   assert.ok(system.includes(ARCH_DOMAIN_PROMPT), 'arch-scheme 必须注入建筑方案领域段')
   assert.doesNotMatch(system, /结构建模与分析助手/)
-  assert.match(tail, /当前 profile：arch-scheme（能力：cad3d、ai）/)
+  assert.match(tail, /当前配置：arch-scheme（能力：cad3d、ai）/)
 })
 
-test('规则包：发送前拉 /api/ai/rules，按 profile 注入 system（P291）', async () => {
+test('规则包：发送前拉 /api/ai/rules，按配置注入 system（P291）', async () => {
   const requested = []
   const fetchStub = async (url) => {
     requested.push(String(url))
@@ -941,7 +941,7 @@ test('规则包：发送前拉 /api/ai/rules，按 profile 注入 system（P291�
 
   assert.ok(
     requested.some((url) => url === '/api/ai/rules?profile=struct'),
-    `应带 profile 拉规则，实际：${requested.join(', ')}`,
+    `应带配置拉规则，实际：${requested.join(', ')}`,
   )
   const system = scripted.requests[0].messages[0].content
   assert.match(system, /专业规则包（受信任配置）/)
@@ -1095,7 +1095,7 @@ test('历史：↑/↓ 在输入框为空时召回上一条/下一条命令（�
   assert.ok(saved.length <= 50)
 })
 
-test('命令历史按 profile 隔离（P273）：同一浏览器里两个专业不互相召回', async () => {
+test('命令历史按配置隔离（P273）：同一浏览器里两个专业不互相召回', async () => {
   const storage = createMemoryStorage()
   const tools = fakeTools([{ name: 'struct.query_result', impact: 'read' }])
   const { chat } = scriptedChat([textReply('完成')])

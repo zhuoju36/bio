@@ -2,7 +2,7 @@
  * BiO CLI 参数解析（纯函数，无副作用，便于单元测试）。
  */
 
-/** 内置官方 Profile id；默认启动三维建模工作台 `modeling`。 */
+/** 内置官方配置 id；默认启动三维建模配置 `modeling`。 */
 export const DEFAULT_CLI_PROFILE = 'modeling'
 
 export const SUPPORTED_PROFILES = ['cad-only', 'modeling', 'arch-scheme', 'struct', 'bim'] as const
@@ -327,11 +327,11 @@ export function formatHelpText(version: string): string {
     '  bio validate --profile <id> <ifc> [--json]',
     '',
     '通用选项:',
-    `  -p, --profile <id>         启动工作台（默认：${DEFAULT_CLI_PROFILE}；内置：${SUPPORTED_PROFILES.join(' / ')}，亦支持已安装 Bundle 提供的 Profile）`,
+    `  -p, --profile <id>         选择配置启动（默认：${DEFAULT_CLI_PROFILE}；内置：${SUPPORTED_PROFILES.join(' / ')}，亦支持已安装的安装包提供的配置）`,
     `      --port <number>        监听端口（默认：${DEFAULT_CLI_PORT}）`,
     '      --data-dir <dir>       数据与设置存储目录（默认：用户配置目录）',
     '      --no-open              启动后不自动打开浏览器',
-    '      --no-auto-install      本地缺少对应 Bundle 时不自动安装（可用 BIO_NO_AUTO_INSTALL=1）',
+    '      --no-auto-install      本地缺少对应基础包时不自动安装（可用 BIO_NO_AUTO_INSTALL=1）',
     '  -v, --version              显示版本号',
     '  -h, --help                 显示帮助信息',
     '',
@@ -342,12 +342,12 @@ export function formatHelpText(version: string): string {
     '      --workspace-root <dir> 限制项目文件读写与导出的根目录（写入 BIO_LOCAL_FILE_ROOTS）',
     '      --allow-solve          允许外部 Agent 通过 /api/tools/call 调用 struct.run / struct.run_staged',
     '      --confirm-policy <p>   变更确认策略：require（默认）| reversible-auto | all-auto',
-    '      --no-profile-switch    禁止运行时 POST /api/profile/switch 动态切换工作台（默认允许）',
-    '      --allow-bundle-manage  允许 HTTP 触发 Bundle/插件 npm 安装更新卸载（默认禁止）',
+    '      --no-profile-switch    禁止运行时 POST /api/profile/switch 动态切换配置（默认允许）',
+    '      --allow-bundle-manage  允许 HTTP 触发安装包/插件 npm 安装更新卸载（默认禁止）',
     '',
-    'Bundle 与插件管理:',
+    '安装包与插件管理:',
     '  `bio plugin --help`  查看外部插件安装、更新、列表与卸载用法',
-    '  `bio bundle --help`  查看 Bundle 按需安装、更新、列表与卸载用法',
+    '  `bio bundle --help`  查看安装包按需安装、更新、列表与卸载用法',
     '',
     'IFC 校验:',
     '  `bio validate --help` 查看 IFC profile IDS 校验与外部校验器环境变量',

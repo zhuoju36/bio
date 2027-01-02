@@ -310,8 +310,8 @@ export function assertSolveSpecializations(
         `（${subject} 已登记：${service.specializationIds.join('、') || '（无）'}）。` +
         '这会让求解环境的文档校验与主线程不一致（多出 group-kind-unknown / ' +
         'specialization-missing 警告），不能把结果当作等价。' +
-        '请确认主线程把当前 profile 的特化描述符随求解请求传入（' +
-        'SolveWorkerInput.specializations），或从当前 profile 里移除该特化。',
+        '请确认主线程把当前配置的特化描述符随求解请求传入（' +
+        'SolveWorkerInput.specializations），或从当前配置里移除该特化。',
     ),
     { code: SOLVE_WORKER_SPECIALIZATION_MISSING },
   )

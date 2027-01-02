@@ -33,7 +33,7 @@
 - 变截面按桩号间周长分布积分：`linear` 取两端周长平均，`stepped` 取区间下侧桩号。
 - **组合截面（多 part）**：外表面积需要 part 并集轮廓，不能把各 part 周长相加；本版 `outerSurfaceArea` / `innerSurfaceArea` 为 `null`、`surfaceAreaAvailable:false`，并进入 `skipped`（`quantity-surface-unavailable`）。体积、重量、质量仍按材料 part 计入。
 - 重量（kN）= 体积（m³）× 文档 `elastic.density`（kN/m³）；质量（t）= 重量 ÷ 9.80665。重度缺失 / 非法时体积保留、重量与质量不可用并进入 `skipped`。
-- 组过滤只按当前选中的单个组，成员由 `groupIds` 去重，不解析 `attributes.storey`，不依赖多高层 Addon。未选组时各组汇总行可以重叠，`totals` 是当前范围的去重合计。
+- 组过滤只按当前选中的单个组，成员由 `groupIds` 去重，不解析 `attributes.storey`，不依赖多高层扩展包。未选组时各组汇总行可以重叠，`totals` 是当前范围的去重合计。
 
 ## 已知限制
 

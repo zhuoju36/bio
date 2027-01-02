@@ -234,7 +234,7 @@ export class AiScopedSessionManager {
     const store = await this.storeFor(scope)
     const snapshot = store.create(id, profile ?? undefined)
     if (profile !== null) {
-      // 复用已有 id 时不能把别的专业的会话挂到当前专业的指针上。
+      // 复用已有 id 时不能把别的专业的会话挂到当前配置的指针上。
       if (snapshot.profileId === undefined || snapshot.profileId === profile) {
         try {
           await this.writePointer(scope, profile, snapshot.id)

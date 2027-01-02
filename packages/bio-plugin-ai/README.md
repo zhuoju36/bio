@@ -94,7 +94,7 @@ Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'.
 - **工具结果截断**：超过 8192 字符时换成仍合法的 JSON（头 4096 / 尾 1024 + 裁剪说明），
   不把原始大 JSON 塞进历史。
 
-## 会话与图片按工作区、profile 隔离
+## 会话与图片按工作区、配置隔离
 
 - **当前会话指针在项目目录**：服务端写
   `<项目>/.bio/ai-current/<profileId>.json`，客户端不再把 sessionId 存
@@ -103,15 +103,14 @@ Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'.
   `<项目>/.bio/ai-images/<sha256>.<ext>`；夹具工作区或没有工作区时落到
   `DATA_DIR/ai-scopes/`。旧版 `DATA_DIR/ai-sessions`、
   `DATA_DIR/ai-images` 不迁移，启动时移除。
-- **服务端隔离**：会话 id 带 profile 段（`s-arch-scheme-…` /
-  `s-struct-…`），请求带 `?profileId=&projectId=`；跨项目找不到会话，
-  profile 与创建时不一致也按 404 处理。
+- **服务端隔离**：会话 id 带配置段（`s-arch-scheme-…` /
+  `s-struct-…`），请求带 `?profileId=&projectId=`；跨项目找不到会话，配置与创建时不一致也按 404 处理。
 - **不自动创建空会话**：打开面板只从当前项目的指针恢复，发送前才按需创建。
   切换工作区会停止旧 turn、清当前运行态与界面，再从新项目恢复；旧项目的会话
   留在磁盘上，切回去仍可恢复。切换期间禁止发送，旧 turn 的工具调用会被拒绝。
-- **命令历史**仍按 profile 存 `bio-ai.command-history.v1.<profileId>`。
-- 演示应用切换专业是**整页重载**，旧面板/队列/计划/未读状态随旧页面丢弃，
-  新页面只恢复当前 profile 的会话。
+- **命令历史**仍按配置存 `bio-ai.command-history.v1.<profileId>`。
+- 演示应用切换配置是**整页重载**，旧面板/队列/计划/未读状态随旧页面丢弃，
+  新页面只恢复当前配置的会话。
 
 ## 软依赖 CAD
 

@@ -1,13 +1,13 @@
 /**
- * 官方 Bundle 自带的图纸内核（`@building-in-one/draft-wasm`）发现与采纳。
+ * 官方安装包自带的图纸内核（`@building-in-one/draft-wasm`）发现与采纳。
  *
  * Bundle 安装在 `~/.bio/bundles`，不在服务端自身的 Node 解析链里；`cad` / `struct`
  * Bundle 把 `@building-in-one/draft-wasm` 声明为依赖后，服务端需要在启动和 Bundle
- * 安装刷新时从已安装 Bundle 目录补查 `./io` 与 `./geom` 入口。
+ * 安装刷新时从已安装的安装包目录补查 `./io` 与 `./geom` 入口。
  *
  * 优先级与既有 femrs 发现保持同一口径：
  *   显式环境变量（`DRAFT_MODULE` / `BIO_DRAFT_MODULE` / `DRAFT_GEOM_MODULE`）
- *   → 服务端自身解析链 / 仓库候选路径 → 已安装 Bundle 目录。
+ *   → 服务端自身解析链 / 仓库候选路径 → 已安装的安装包目录。
  * 本模块只在环境变量**未设置**时写入，绝不覆盖显式配置（包括指向错误路径的
  * 显式配置：错配置应当明确报错，而不是被静默替换）。
  */
@@ -22,9 +22,9 @@ export const DRAFT_WASM_GEOM_SPECIFIER = '@building-in-one/draft-wasm/geom'
 export type OptionalEntryResolver = (specifier: string, dir: string) => string | undefined
 
 export interface InstalledBundleDraftKernels {
-  /** 从 Bundle 目录解析到的 `draft_io.js` 绝对路径。 */
+  /** 从安装包目录解析到的 `draft_io.js` 绝对路径。 */
   readonly io?: string
-  /** 从 Bundle 目录解析到的 `draft_geom.js` 绝对路径。 */
+  /** 从安装包目录解析到的 `draft_geom.js` 绝对路径。 */
   readonly geom?: string
 }
 
@@ -33,7 +33,7 @@ function hasValue(value: string | undefined): boolean {
 }
 
 /**
- * 按 roots 顺序（具体 Bundle 根目录优先于 `bundlesDir` 聚合目录）查找两个内核入口。
+ * 按 roots 顺序（具体安装包根目录优先于 `bundlesDir` 聚合目录）查找两个内核入口。
  * 找不到返回空对象，不抛异常；命中第一个即停止。
  */
 export function discoverInstalledBundleDraftKernels(
@@ -56,7 +56,7 @@ export function discoverInstalledBundleDraftKernels(
 }
 
 /**
- * 从已安装 Bundle 补全**未显式配置**的 draft 内核环境变量。
+ * 从已安装的安装包补全**未显式配置**的 draft 内核环境变量。
  *
  * 返回本次实际采纳的路径（供调用方打印清晰日志）；显式配置的变量保持原值，
  * 不会被覆盖，也不会出现在返回结果里。

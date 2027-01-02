@@ -5,7 +5,7 @@ import type { Json, SettingsService, SettingsStore } from '@building-in-one/bio-
 import type { ProfileRuntime } from './loader-adapter.ts'
 
 /**
- * 把设置服务接到 profile 运行时上。
+ * 把设置服务接到配置运行时上。
  *
  * 这是 ADR-0012 / ADR-0013 / ADR-0014 的缝合点：
  *

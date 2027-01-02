@@ -46,7 +46,7 @@ test('sunlight addon：与 base 组合成功，插件排在 base 的层之后', 
   assert.equal(composition.ok, true)
   assert.ok(composition.profile !== null)
   const layerIds = composition.profile.layers.map((layer) => layer.layerId)
-  assert.equal(layerIds.at(-1), SUNLIGHT_ADDON_LAYER_ID, 'addon 层必须叠加在 base 之后')
+  assert.equal(layerIds.at(-1), SUNLIGHT_ADDON_LAYER_ID, '扩展包层必须叠加在 base 之后')
   assert.deepEqual(
     composition.profile.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
     [

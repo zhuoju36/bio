@@ -71,7 +71,7 @@ test('valueSpecToJsonSchema & paramShapeToJsonSchema：覆盖全部 ValueSpec �
   assert.equal(valueSpecToJsonSchema({ type: 'number', enum: [1, 2] })['type'], 'number')
 })
 
-test('buildOpenApiDocument：编译工具 schema、随 profile 与策略变化、含 Bearer 鉴权声明', () => {
+test('buildOpenApiDocument：编译工具 schema、随配置与策略变化、含 Bearer 鉴权声明', () => {
   const tools: ServerToolInfo[] = [
     {
       name: 'struct.query_result',
@@ -134,7 +134,7 @@ test('buildOpenApiDocument：编译工具 schema、随 profile 与策略变化�
   assert.ok('/api/jobs/{id}/cancel' in doc.paths)
   assert.equal('/api/bundles/install' in doc.paths, false, '未开启 allowBundleManage 时不暴露 bundle install 路径')
 
-  // 切换到非结构 profile 后，struct 专用端点消失，toolCount 实时归零。
+  // 切换到非结构配置后，struct 专用端点消失，toolCount 实时归零。
   const modelingDoc = buildOpenApiDocument({
     version: '0.1.11',
     serverUrl: 'http://127.0.0.1:5199',

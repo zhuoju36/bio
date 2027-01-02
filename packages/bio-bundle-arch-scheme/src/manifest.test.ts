@@ -86,7 +86,7 @@ const EXPECTED_PROFILE: BioProfile = {
   ],
 }
 
-test('arch base：清单是合法的 Base Bundle', () => {
+test('arch base：清单是合法的基础包', () => {
   assert.deepEqual(validateBioBundle(ARCH_SCHEME_BUNDLE), [])
   assert.equal(ARCH_SCHEME_BUNDLE.schemaVersion, 1)
   assert.equal(ARCH_SCHEME_BUNDLE.kind, 'base')
@@ -137,7 +137,7 @@ test('arch base：createArchSchemeBaseProfile 与旧 ARCH_SCHEME_PROFILE 逐字�
   assert.deepEqual(createArchSchemeBaseProfile(), EXPECTED_PROFILE)
 })
 
-test('arch base：Base Bundle 单独组合出 profile / lock', () => {
+test('arch base：基础包单独组合出 profile / lock', () => {
   const composition = composeBundles({ base: ARCH_SCHEME_BUNDLE })
 
   assert.equal(composition.ok, true)

@@ -1,5 +1,5 @@
 /**
- * 外部用户插件目录扫描、清单校验与 profile 合并（Phase 2）。
+ * 外部用户插件目录扫描、清单校验与配置合并（Phase 2）。
  *
  * 默认目录约定（与 `bio-cli` 用户数据目录 `~/.bio/data` 对齐）：
  * - 环境变量 `BIO_PLUGINS_DIR` 优先；
@@ -68,12 +68,12 @@ export interface ScanUserPluginsResult {
   readonly errors: readonly UserPluginScanError[]
 }
 
-/** 把外部用户插件并入 profile 的选项。 */
+/** 把外部用户插件并入配置的选项。 */
 export interface MergeUserPluginsOptions {
   readonly warn?: (message: string) => void
 }
 
-/** 合并后的 profile 与冲突告警。 */
+/** 合并后的配置与冲突告警。 */
 export interface MergeUserPluginsResult {
   readonly profile: BioProfile
   readonly addedIds: readonly string[]
@@ -323,7 +323,7 @@ export function scanUserPlugins(
 }
 
 /**
- * 把外部发现的插件合并到基础 profile 末尾（作为独立的 `user-plugins` 层）。
+ * 把外部发现的插件合并到基础配置末尾（作为独立的 `user-plugins` 层）。
  *
  * 不变式：
  * - 外部插件绝不允许覆盖或顶替同 id 的内置插件；
@@ -358,7 +358,7 @@ export function mergeUserPluginsIntoProfile(
   for (const entry of discovered) {
     if (builtInIds.has(entry.manifest.id)) {
       emitWarn(
-        `外部插件 ${entry.manifest.id}（${entry.rootDir}）与当前 profile 内置插件 id 冲突，已跳过。`,
+        `外部插件 ${entry.manifest.id}（${entry.rootDir}）与当前配置内置插件 id 冲突，已跳过。`,
       )
       continue
     }
@@ -380,7 +380,7 @@ export function mergeUserPluginsIntoProfile(
       if (missingDep !== undefined) {
         candidates.delete(id)
         emitWarn(
-          `外部插件 ${id}（${entry.rootDir}）依赖的 "${missingDep}" 不在当前 profile 中，已跳过。`,
+          `外部插件 ${id}（${entry.rootDir}）依赖的 "${missingDep}" 不在当前配置中，已跳过。`,
         )
         changed = true
       }

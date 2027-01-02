@@ -4,13 +4,13 @@
  * 设计原则（与 `docs/bundle.md` 对应）：
  *
  *  1. **全有或全无**。任一条诊断即整体失败，返回 `profile: null`；
- *     不做"跳过坏 addon 接着装"的半装配——半装配的 profile 会让用户以为
+ *     不做"跳过坏扩展包接着装"的半装配——半装配的配置会让用户以为
  *     自己装上了某些能力，而 lock 又无法表达"缺了一块"。
  *  2. **官方与第三方同规则**。publisher.official/verified 只写进 lock 供展示，
  *     不参与排序、不授予权限、不自动放行 overrides。
  *  3. **顺序显式**。base layers 在前；addons 按 `order` 升序（默认 0）稳定排序，
  *     未声明 order 时按输入顺序。没有"官方优先"这种隐式规则。
- *  4. **覆盖是显式的**。addon 必须同时声明 `overrides`、拥有
+ *  4. **覆盖是显式的**。扩展包必须同时声明 `overrides`、拥有
  *     `profile.override` 权限，并提供一个**同 id 的 layer**；替换保持原位置。
  *  5. **确定性**。lock 不含时间戳，层/清单按装配顺序记录，capabilities 排序。
  */
@@ -126,7 +126,7 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
     }
   }
 
-  // ── 4. addon 的 extends 必须指向 base ─────────────────────────
+  // ── 4. 扩展包的 extends 必须指向 base ─────────────────────────
   for (const addon of orderedAddons) {
     const extended = addon.extends
     if (extended === undefined) {
@@ -206,7 +206,7 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
         diagnostics.push(
           makeDiagnostic(
             'override.unknown-layer',
-            `addon ${addon.id} 的 overrides 指向不存在的 layer "${target}"：只能覆盖 base 或更早 addon 已提供的层。`,
+            `addon ${addon.id} 的 overrides 指向不存在的 layer "${target}"：只能覆盖 base 或更早扩展包已提供的层。`,
             { bundle: addon.id, layer: target },
           ),
         )
@@ -239,7 +239,7 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
       }
     }
 
-    // 该 addon 有错就整条不应用（最终也会整体失败）；避免它的层污染后续诊断。
+    // 该扩展包有错就整条不应用（最终也会整体失败）；避免它的层污染后续诊断。
     if (diagnostics.length > start) continue
 
     for (const layer of addon.layers) {
@@ -310,7 +310,7 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
     schemaVersion: 1,
     profileId: base.id,
     bundles,
-    // 排序：与 addon 输入顺序无关，lock 只描述"装了什么"，不描述"怎么拼的"。
+    // 排序：与扩展包输入顺序无关，lock 只描述"装了什么"，不描述"怎么拼的"。
     // （层顺序仍按装配顺序保留，因为覆盖语义依赖顺序。）
     layers: lockLayers,
     capabilities: capabilities.toSorted(),

@@ -24,7 +24,7 @@
  *
  * ## 解析能力按需探测
  *
- * struct profile 启动时**不要求** DRAFT 内核存在（与 `dxf-import.ts` 同口径）：
+ * struct 配置启动时**不要求** DRAFT 内核存在（与 `dxf-import.ts` 同口径）：
  * 只有这两条路由在请求时探测：
  *
  *  - DXF：`DRAFT_MODULE` → `BIO_DRAFT_MODULE` → `draft-rs/pkg/draft_io.js`
@@ -323,12 +323,12 @@ function messageOf(error: unknown): string {
 
 /** 可操作提示（错误响应与日志共用同一份文案）。 */
 const DXF_HINTS = Object.freeze([
-  '请安装图纸 Bundle 自带的 DXF 解析组件（draft_io.js）',
+  '请安装图纸安装包自带的 DXF 解析组件（draft_io.js）',
   '安装后重启服务，再重新导入',
 ])
 
 const DWG_HINTS = Object.freeze([
-  '请安装图纸 Bundle 自带的 DWG 解析组件（draft-sidecar）',
+  '请安装图纸安装包自带的 DWG 解析组件（draft-sidecar）',
   '安装后重启服务，再重新导入',
   '没有 DWG 解析组件时不会退回 DXF 解析器',
 ])
@@ -359,7 +359,7 @@ function resolveDxfModulePath(
   return {
     ok: false,
     message:
-      '未找到 DXF 解析器：请确认已安装图纸 Bundle 自带的 DXF 解析组件（draft_io.js），' +
+      '未找到 DXF 解析器：请确认已安装图纸安装包自带的 DXF 解析组件（draft_io.js），' +
       '或联系管理员完成安装。',
   }
 }
@@ -387,7 +387,7 @@ function resolveSidecarPath(
   return {
     ok: false,
     message:
-      '未找到 DWG 解析器：请确认已安装图纸 Bundle 自带的 DWG 解析组件（draft-sidecar），' +
+      '未找到 DWG 解析器：请确认已安装图纸安装包自带的 DWG 解析组件（draft-sidecar），' +
       '或联系管理员完成安装。DWG 不会退回 DXF 解析器。',
   }
 }

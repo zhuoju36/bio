@@ -35,7 +35,7 @@ async function harness() {
   return { host, runtime }
 }
 
-test('装配：profile 的条目被 loader 逐个挂载', async () => {
+test('装配：配置的条目被 loader 逐个挂载', async () => {
   const { host, runtime } = await harness()
 
   const profile: BioProfile = {
@@ -131,7 +131,7 @@ test('装配：软依赖缺失只记降级，仍然装配成功', async () => {
   await host.stop()
 })
 
-test('装配：被 profile 禁用的条目不装配，但记入报告', async () => {
+test('装配：被配置禁用的条目不装配，但记入报告', async () => {
   const { host, runtime } = await harness()
 
   const report = await runtime.apply({

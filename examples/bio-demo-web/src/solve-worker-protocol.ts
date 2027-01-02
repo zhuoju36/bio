@@ -10,7 +10,7 @@
  *
  * ## 为什么输入是"已解析好的文档"而不是 workspace 名
  *
- * 文档归属与"工作台当前文档"只有主线程知道（`DocumentSession` + 活动 profile 的
+ * 文档归属与"工作台当前文档"只有主线程知道（`DocumentSession` + 活动配置的
  * 工作台），worker 里再实现一遍解析会得出第二套"要算哪份模型"的答案。
  * 所以主线程先用与 `/api/state` 同一条解析把文档定下来，worker 只负责
  * `open(document)` + `run()`；`sections` 已经在装配时换算进文档，不再单独传。

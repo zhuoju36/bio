@@ -1,10 +1,10 @@
 /**
  * 规则包的**浏览器侧缓存客户端**。
  *
- * 服务端 `GET /api/ai/rules?profile=<id>` 返回“按 profile 选好的包 + sha256”；
+ * 服务端 `GET /api/ai/rules?profile=<id>` 返回“按配置选好的包 + sha256”；
  * 本模块只负责：
  *
- *  1. **按 profile 缓存**：localStorage 键 `bio.ai.rules.<profileId>`，切专业
+ *  1. **按配置缓存**：localStorage 键 `bio.ai.rules.<profileId>`，切专业
  *     不会读到别的专业的规则；内存里也缓存最近一次快照。
  *  2. **每 turn 刷新**：面板在每次发送前 `await refresh()`，服务端按 mtime+sha256
  *     判断文件有没有变；变了下一 turn 就用新规则，没变则复用缓存。
@@ -18,10 +18,10 @@
 
 import { t } from './i18n.js'
 
-/** localStorage 键前缀：每个 profile 一份。 */
+/** localStorage 键前缀：每个配置一份。 */
 export const RULES_STORAGE_KEY_PREFIX = 'bio.ai.rules'
 
-/** 没有 profile 时的键（旧宿主 / 单测）。 */
+/** 没有配置时的键（旧宿主 / 单测）。 */
 export const RULES_STORAGE_KEY = `${RULES_STORAGE_KEY_PREFIX}.default`
 
 /** profile id → 归一化存储键片段（空/非法字符兜底 default）。 */
@@ -107,7 +107,7 @@ function snapshotFromCache(value, profileId) {
  * 造一个规则客户端。
  *
  * @param {object} [options]
- * @param {string|null} [options.profileId] 当前 profile（缓存键与查询参数）
+ * @param {string|null} [options.profileId] 当前配置（缓存键与查询参数）
  * @param {Function|null} [options.fetch] fetch 实现（默认全局）
  * @param {object|null} [options.storage] localStorage 形状（默认全局）
  * @param {() => number} [options.now] 时钟（只用于测试 fetchedAt；缺省 Date.now）

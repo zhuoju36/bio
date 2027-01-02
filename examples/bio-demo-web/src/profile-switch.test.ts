@@ -7,7 +7,7 @@
  *    模块重建、选择持久化；
  *  - 三条保护（求解中 409、有文档未确认 409、串行切换 409）都在 dispose
  *    **之前**拒绝，不能出现"拒绝之前先销毁了服务"；
- *  - apply 失败要回滚到原 profile；回滚也失败则进入 profile-unavailable，
+ *  - apply 失败要回滚到原配置；回滚也失败则进入 profile-unavailable，
  *    绝不发布半切换状态；
  *  - 切换期间 active = null，HTTP 兜底 503 的 code/message 可判定；
  *  - 启动优先级 env > 持久化 > 默认，持久化文件损坏/未知 id 不阻塞启动。
@@ -67,7 +67,7 @@ function report(
   }
 }
 
-/** struct profile 的完整装配（与真实环境一致的能力集合；**不含 CAD**）。 */
+/** struct 配置的完整装配（与真实环境一致的能力集合；**不含 CAD**）。 */
 const STRUCT_REPORT = report([
   'bio-plugin-ai',
   'bio-plugin-command',
@@ -158,13 +158,13 @@ interface HarnessOptions {
   readonly warn?: (message: string) => void
   /** 装配前预检替身；缺省放行（大多数测试只关心切换状态机本身）。 */
   readonly preflight?: (target: BioProfile) => ProfilePreflightFailure | undefined
-  /** 插件开关替身：把基础 profile 过滤成实际装配版本（缺省不过滤）。 */
+  /** 插件开关替身：把基础配置过滤成实际装配版本（缺省不过滤）。 */
   readonly resolveProfile?: (profile: BioProfile) => BioProfile
   readonly initialProfile?: BioProfile
   readonly initialReport?: ApplyReport
 }
 
-/** 已用 struct profile 初始化的控制器（大多数测试的起点）。 */
+/** 已用 struct 配置初始化的控制器（大多数测试的起点）。 */
 function harness(options: HarnessOptions = {}) {
   const events = options.events ?? []
   const resets: number[] = []
@@ -235,7 +235,7 @@ test('切换成功：dispose → resetSession → apply(target)，active/能力/
 
   assert.equal(result.ok, true)
   assert.equal(result.status, 200)
-  // 顺序是契约：先销毁旧服务，再清会话，最后装配新 profile。
+  // 顺序是契约：先销毁旧服务，再清会话，最后装配新配置。
   assert.deepEqual(events, ['dispose', 'reset-session', 'apply:cad-only'])
   assert.equal(resets.length, 1, '会话必须清空恰好一次')
 
@@ -319,7 +319,7 @@ test('正在求解/有进行中请求：409 profile-switch-busy，不销毁', as
   assert.deepEqual(events, [])
 })
 
-test('目标 apply 抛错：回滚到原 profile，返回 500 且不持久化新选择', async () => {
+test('目标 apply 抛错：回滚到原配置，返回 500 且不持久化新选择', async () => {
   const events: string[] = []
   let calls = 0
   const runtime = createRuntime(events, async (profile) => {
@@ -335,9 +335,9 @@ test('目标 apply 抛错：回滚到原 profile，返回 500 且不持久化新
   if (result.ok) return
   assert.equal(result.status, 500)
   assert.equal(result.body.error.code, 'profile-switch-failed')
-  assert.match(result.body.error.message, /已回滚到原 profile/)
+  assert.match(result.body.error.message, /已回滚到原配置/)
   assert.match(result.body.error.message, /femrs 插件构造失败/)
-  // dispose → reset → apply(目标) → dispose(残留) → apply(原 profile)
+  // dispose → reset → apply(目标) → dispose(残留) → apply(原配置)
   assert.deepEqual(events, [
     'dispose',
     'reset-session',
@@ -372,7 +372,7 @@ test('回滚也失败：进入 profile-unavailable，active=null，HTTP 兜底 5
   const runtime = createRuntime(
     [],
     async (profile) => {
-      throw new Error(profile.id === 'cad-only' ? '目标装配失败' : '原 profile 也装不起来')
+      throw new Error(profile.id === 'cad-only' ? '目标装配失败' : '原配置也装不起来')
     },
     async () => {},
   )
@@ -385,7 +385,7 @@ test('回滚也失败：进入 profile-unavailable，active=null，HTTP 兜底 5
   assert.equal(result.body.error.code, 'profile-switch-rollback-failed')
   assert.equal(controller.active, null)
   assert.equal(controller.unavailableReason(), 'profile-unavailable')
-  const payload = profileUnavailableResponse('profile-unavailable', '原 profile 也装不起来')
+  const payload = profileUnavailableResponse('profile-unavailable', '原配置也装不起来')
   assert.ok(payload !== null)
   assert.equal(payload.status, 503)
   assert.equal(payload.body.error.code, 'profile-unavailable')
@@ -416,7 +416,7 @@ test('切换期间 active=null：HTTP 兜底 503 profile-switching，完成后�
   assert.ok(payload !== null)
   assert.equal(payload.status, 503)
   assert.equal(payload.body.error.code, 'profile-switching')
-  assert.match(payload.body.error.message, /正在切换专业/)
+  assert.match(payload.body.error.message, /正在切换配置/)
 
   releaseDispose?.()
   const result = await pending
@@ -446,19 +446,19 @@ test('串行保护：切换进行中再来一次切换 → 409 profile-switch-in
   assert.equal((await first).ok, true)
 })
 
-test('未知 profile：400 profile-unknown，不销毁', async () => {
+test('未知配置：400 profile-unknown，不销毁', async () => {
   const { controller, events } = harness()
   const result = await controller.switchTo('arch')
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.equal(result.status, 400)
   assert.equal(result.body.error.code, 'profile-unknown')
-  // 错误文案必须列出**全部**可用 profile（新增 profile 不能被漏掉）。
+  // 错误文案必须列出**全部**可用配置（新增配置不能被漏掉）。
   assert.match(result.body.error.message, /cad-only \/ modeling \/ arch-scheme \/ struct/)
   assert.deepEqual(events, [])
 })
 
-test('切到当前 profile：200 + unchanged，不 dispose/apply/持久化', async () => {
+test('切到当前配置：200 + unchanged，不 dispose/apply/持久化', async () => {
   const { controller, events, store } = harness()
   const result = await controller.switchTo('struct')
   assert.equal(result.ok, true)
@@ -468,7 +468,7 @@ test('切到当前 profile：200 + unchanged，不 dispose/apply/持久化', asy
   assert.deepEqual(store.writes, [])
 })
 
-test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三维 CAD/日照/场地/指标/体块 addon，能力表含 cad3d / ai', async () => {
+test('切到 arch-scheme：dispose 旧 struct → 装配 AI/命令运行时/三维 CAD/日照/场地/指标/体块扩展包，能力表含 cad3d / ai', async () => {
   const { controller, events, store, changes } = harness()
   const result = await controller.switchTo('arch-scheme')
 
@@ -535,7 +535,7 @@ test('clientModules 只下发装配成功的插件；failed 的不下发', () =>
   assert.deepEqual(modules.map((item) => item.id), ['bio-plugin-command', 'bio-plugin-cad'])
 })
 
-test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地/指标/体块 addon', () => {
+test('配置清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地/指标/体块 addon', () => {
   const manifests = ARCH_SCHEME_PROFILE.layers.flatMap((layer) => layer.manifests)
   assert.deepEqual(
     manifests.map((manifest) => manifest.id),
@@ -545,16 +545,16 @@ test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三
       'bio-plugin-command',
       'bio-plugin-viewport',
       'bio-plugin-cad3d',
-      // ADR-0064 M1：日照是 addon 层，排在 base 四层之后。
+      // ADR-0064 M1：日照是扩展包层，排在 base 四层之后。
       'bio-plugin-sunlight',
-      // ADR-0065 M0：场地是第二个 addon 层，排在日照之后。
+      // ADR-0065 M0：场地是第二个扩展包层，排在日照之后。
       'bio-plugin-site',
-      // ADR-0067 M1：指标是第三个 addon 层，排在场地之后。
+      // ADR-0067 M1：指标是第三个扩展包层，排在场地之后。
       'bio-plugin-metrics',
-      // ADR-0066 M1：体块是第四个 addon 层，排在指标之后。
+      // ADR-0066 M1：体块是第四个扩展包层，排在指标之后。
       'bio-plugin-arch-mass',
     ],
-    '建筑方案 = AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地/指标/体块 addon（不混结构/CAD2D）',
+    '建筑方案 = AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地/指标/体块扩展包（不混结构/CAD2D）',
   )
   const ai = manifests[0]
   assert.ok(ai !== undefined)
@@ -618,7 +618,7 @@ test('profile 清单：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三
   )
 })
 
-test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', () => {
+test('配置清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', () => {
   const manifestsOf = (profile: BioProfile) =>
     profile.layers.flatMap((layer) => layer.manifests)
   const structIds = manifestsOf(STRUCT_PROFILE).map((manifest) => manifest.id)
@@ -706,15 +706,15 @@ test('装配失败判定：failed 非空、或一个都没装上都算失败', (
 
 test('能力缺失 503 追加切换指引；其它 503 与切换期 503 不掺和', () => {
   const hinted = appendProfileSwitchHint({
-    error: '当前 profile（cad-only）没有装配结构插件，无法提取构件。',
+    error: '当前配置（cad-only）没有装配结构插件，无法提取构件。',
   }) as { error: string }
-  assert.match(hinted.error, /切换专业/)
-  assert.ok(hinted.error.includes('可在「文件 → 系统 → 切换专业」'))
+  assert.match(hinted.error, /切换配置/)
+  assert.ok(hinted.error.includes('可在「文件 → 系统 → 切换配置」'))
 
   const nested = appendProfileSwitchHint({
-    error: { code: 'capability-missing', message: '当前 profile（cad-only）没有装配结构工作台。', field: 'document' },
+    error: { code: 'capability-missing', message: '当前配置（cad-only）没有装配结构工作台。', field: 'document' },
   }) as { error: { message: string } }
-  assert.match(nested.error.message, /切换专业/)
+  assert.match(nested.error.message, /切换配置/)
 
   // 幂等：已经带指引的不重复追加。
   const again = appendProfileSwitchHint(hinted) as { error: string }
@@ -763,7 +763,7 @@ test('持久化文件未知 id：告警并退回默认；BIO_PROFILE 未知 id�
 
     assert.throws(
       () => resolveStartupProfile({ envProfile: 'arch', store: createActiveProfileStore(dir) }),
-      /未知 profile：arch/,
+      /未知配置：arch/,
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -813,7 +813,7 @@ test('目标含 CAD 但 DRAFT_MODULE 未设置：409 draft-module-missing，且�
   assert.equal(result.status, 409)
   assert.equal(result.body.error.code, 'draft-module-missing')
   // 可操作文案：谁需要 CAD、缺什么、怎么补、还能退到哪。
-  assert.match(result.body.error.message, /目标 profile（cad-only）需要 CAD 插件/)
+  assert.match(result.body.error.message, /目标配置（cad-only）需要 CAD 插件/)
   assert.match(result.body.error.message, /未配置图纸解析组件/)
   assert.match(result.body.error.message, /安装并配置图纸解析组件/)
   assert.match(result.body.error.message, /继续使用结构工作台/)
@@ -887,7 +887,7 @@ test('目标含 CAD 且模块存在：预检放行，正常切换到 cad-only', 
   assert.equal(store.read(), 'cad-only')
 })
 
-test('切到当前 profile（cad-only → cad-only）不触发预检：无需重新检查环境', async () => {
+test('切到当前配置（cad-only → cad-only）不触发预检：无需重新检查环境', async () => {
   const { controller, preflightCalls } = harness({
     initialProfile: CAD_ONLY_PROFILE,
     initialReport: CAD_REPORT,
@@ -917,7 +917,7 @@ test('预检先于忙/确认保护：配置缺失时先告诉用户补 DRAFT_MOD
   assert.deepEqual(events, [])
 })
 
-/* ── 插件开关：用同一 profile id 的过滤版本重建运行时 ─────────── */
+/* ── 插件开关：用同一配置 id 的过滤版本重建运行时 ─────────── */
 
 /** 清单里的插件 id（按层顺序），用来断言"实际装配的是哪一个版本"。 */
 function manifestIds(profile: BioProfile): string[] {
@@ -934,7 +934,7 @@ test('重建成功：同 profile id 的过滤版本真的 dispose/reset/apply，
 
   assert.equal(result.ok, true)
   if (!result.ok) return
-  // 顺序与切换专业相同；不能因为 id 相同就短路。
+  // 顺序与切换配置相同；不能因为 id 相同就短路。
   assert.deepEqual(events, ['dispose', 'reset-session', 'apply:struct'])
   assert.deepEqual(store.writes, [], '插件开关不写 active-profile.json（专业没变）')
   assert.equal(result.body.unchanged, false)
@@ -995,7 +995,7 @@ test('重建使用独立的 isReconfigureBusy：只读 GET 在飞不阻塞插件
   const switched = await controller.switchTo('cad-only')
   assert.equal(switched.ok, false)
   if (switched.ok) return
-  assert.equal(switched.body.error.code, 'profile-switch-busy', 'profile 切换仍按 isBusy 判定')
+  assert.equal(switched.body.error.code, 'profile-switch-busy', '配置切换仍按 isBusy 判定')
 })
 
 test('重建：isReconfigureBusy 为 true 时仍 409，解耦不等于放松真正的忙碌保护', async () => {
@@ -1035,7 +1035,7 @@ test('重建失败：回滚到**变更前实际 profile**（过滤版），不�
   assert.equal(result.status, 500)
   assert.equal(result.body.error.code, 'profile-switch-failed')
   assert.match(result.body.error.message, /重建 struct 的插件环境失败/)
-  assert.match(result.body.error.message, /已回滚到原 profile/)
+  assert.match(result.body.error.message, /已回滚到原配置/)
   assert.deepEqual(events, [
     'dispose',
     'reset-session',
@@ -1092,7 +1092,7 @@ test('重建复用预检：重新启用 CAD 但 DRAFT_MODULE 缺失 → 409，�
   assert.deepEqual(events, [])
 })
 
-test('切换专业按目标 profile 的插件开关过滤：切回被禁用插件的 profile 时不会复活', async () => {
+test('切换配置按目标配置的插件开关过滤：切回被禁用插件的配置时不会复活', async () => {
   const resolveProfile = (profile: BioProfile): BioProfile =>
     applyOverrides(
       profile,

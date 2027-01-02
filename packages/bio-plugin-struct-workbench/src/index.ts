@@ -307,7 +307,7 @@ function requireLibraryRegistry(candidate: unknown): LibraryRegistry {
     LIBRARY_REGISTRY_METHODS,
     candidate,
     '它承载材料/截面库，"从库导入"只认它；形状不对会把"装配错了"伪装成' +
-      '"这个 profile 没装库"（未登记），用户会照着提示去装一个其实已经装了的插件；',
+      '"这个配置没装库"（未登记），用户会照着提示去装一个其实已经装了的插件；',
   )
 }
 

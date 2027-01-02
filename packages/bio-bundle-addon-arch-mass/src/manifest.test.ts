@@ -20,7 +20,7 @@ test('arch-mass addon：清单是合法的 addon bundle', () => {
 
 test('arch-mass addon：只扩展 arch-scheme 的 0.1.x，且 layer 里是真实插件清单', () => {
   assert.deepEqual(ARCH_MASS_ADDON.extends, { bundle: 'arch-scheme', range: '^0.1.0' })
-  assert.equal(ARCH_MASS_ADDON.order, 40, '排在指标 addon（30）之后')
+  assert.equal(ARCH_MASS_ADDON.order, 40, '排在指标扩展包（30）之后')
   assert.deepEqual(ARCH_MASS_ADDON.capabilities, ['arch-mass'])
   assert.deepEqual(ARCH_MASS_ADDON.permissions, ['ui.ribbon', 'cad.read', 'cad.write'])
   assert.deepEqual(ARCH_MASS_ADDON.engines, { bio: '>=0.1.0' })
@@ -47,7 +47,7 @@ test('arch-mass addon：与 base 组合成功，插件排在 base 的层之后',
   assert.equal(composition.ok, true)
   assert.ok(composition.profile !== null)
   const layerIds = composition.profile.layers.map((layer) => layer.layerId)
-  assert.equal(layerIds.at(-1), ARCH_MASS_ADDON_LAYER_ID, 'addon 层必须叠加在 base 之后')
+  assert.equal(layerIds.at(-1), ARCH_MASS_ADDON_LAYER_ID, '扩展包层必须叠加在 base 之后')
   assert.deepEqual(
     composition.profile.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
     [

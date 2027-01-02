@@ -198,7 +198,7 @@ export function revealBalanceSection(api, ownerDocument, options = {}) {
   try {
     api?.shell?.openPanel?.(RESULTS_PANEL_ID)
   } catch (error) {
-    // 面板不存在（profile 没装工作台结果面板）不该让命令崩掉；下面还会再查 DOM。
+    // 面板不存在（配置没装工作台结果面板）不该让命令崩掉；下面还会再查 DOM。
     console.warn('[bio-workbench-client] 打开结果面板失败', error)
   }
   const element = ownerDocument?.querySelector?.(BALANCE_SECTION_SELECTOR)
@@ -266,7 +266,7 @@ export function revealSolveError(api, ownerDocument, options = {}) {
   try {
     api?.shell?.openPanel?.(RESULTS_PANEL_ID)
   } catch (error) {
-    // 面板不存在（profile 没装结果面板）不该让命令崩掉；下面再查 DOM。
+    // 面板不存在（配置没装结果面板）不该让命令崩掉；下面再查 DOM。
     console.warn('[bio-workbench-client] 打开结果面板失败', error)
   }
   const element = ownerDocument?.querySelector?.(SOLVE_ERROR_SELECTOR)

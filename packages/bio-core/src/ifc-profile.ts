@@ -6,9 +6,9 @@ import type { Discipline, DisciplineModel } from './model.ts'
 /**
  * IFC 投影 profile。
  *
- * ⚠️ **与"专业 profile"（装配概念）不是同一件事。**
- * 本文件的 profile 描述"这个专业用 IFC 的哪一部分"；
- * 专业 profile（`./profile.ts`）描述"这次装配哪些插件"。
+ * ⚠️ **与运行时的"配置（Profile）"不是同一件事。**
+ * 本文件的 IFC profile 描述"这个专业用 IFC 的哪一部分"；
+ * 运行时配置（`./profile.ts`）描述"这次装配哪些插件"。
  */
 
 /** 平台支持的 IFC schema 版本。 */
@@ -99,7 +99,7 @@ export interface IfcProfileRegistry {
   register(profile: IfcProfile, validator?: IfcProfileValidator): Disposable
   list(): readonly IfcProfile[]
   find(id: string): IfcProfile | undefined
-  /** 用该 profile 的 IDS 校验一个 IFC 文件。 */
+  /** 用该 IFC profile 的 IDS 校验一个 IFC 文件。 */
   validate(ifc: Uint8Array, profileId: string): ValidationReport
 }
 

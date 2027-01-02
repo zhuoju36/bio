@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "官方 addon bundle：建筑方案日照分析（太阳位置 / 「日照」页签 / 太阳轨迹与实时阴影），只叠加到 arch-scheme",
+  "description": "官方扩展包：建筑方案日照分析（太阳位置 / 「日照」页签 / 太阳轨迹与实时阴影），只叠加到 arch-scheme",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

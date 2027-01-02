@@ -1,5 +1,5 @@
 /**
- * 多选状态与鼠标 profile 的单元测试（node --test，无 DOM、无 three）。
+ * 多选状态与鼠标配置的单元测试（node --test，无 DOM、无 three）。
  *
  * 钉住的是**决策点**：
  *
@@ -7,7 +7,7 @@
  *  - 非法 id（NaN / 0 / 负数 / 小数）被丢弃而不是留在集合里（后面会被拿去
  *    批量删除与高亮，留脏 id 会让计数对不上）；
  *  - `selectionCount()` 与单选 `select()` 的兼容；
- *  - profile 的合法值校验、持久化字段、重复设置不 emit。
+ *  - 配置的合法值校验、持久化字段、重复设置不 emit。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'

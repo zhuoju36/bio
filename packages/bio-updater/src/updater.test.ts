@@ -565,7 +565,7 @@ process.exit(1)
   }
 })
 
-test('user-plugins-manager：官方 Bundle npm 源失败时回退官方 registry', async (t) => {
+test('user-plugins-manager：官方安装包 npm 源失败时回退官方 registry', async (t) => {
   if (process.platform === 'win32') {
     t.skip(POSIX_FAKE_NPM_SKIP)
     return

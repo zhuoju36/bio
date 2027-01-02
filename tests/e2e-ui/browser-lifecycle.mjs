@@ -3,15 +3,15 @@
  * 浏览器设置页真实安装生命周期 E2E（真实本地 npm registry + 隔离服务端 + 真实 UI）。
  *
  * 覆盖（不 mock fetch / SSE，全部经真实浏览器界面操作）：
- *   1. 打开桌面同款设置页「Bundle」，从真实本地 registry 安装
+ *   1. 打开桌面同款设置页「安装包」，从真实本地 registry 安装
  *      `@building-in-one/bio-bundle-struct`（以及 `cad` 等），等待真实 SSE 进度与
- *      成功状态，验证 Bundle 出现在列表中；
- *   2. 通过对话框切换到新安装的工作台（整页重载），断言新 profile 能力健康；
- *      struct 额外做一次真实 `/api/solve` 冒烟，确保装入 Bundle 的 fem-wasm 可用
+ *      成功状态，验证安装包出现在列表中；
+ *   2. 通过对话框切换到新安装的工作台（整页重载），断言新配置能力健康；
+ *      struct 额外做一次真实 `/api/solve` 冒烟，确保装入安装包的 fem-wasm 可用
  *      （0.1.1 的旧 runtime / fiber 失败路径）；
- *   3. 浏览器刷新 + 服务端重启后验证安装与激活 profile 持久化；
- *   4. 通过 UI 卸载当前激活 Bundle（确认框），验证回退到默认工作台、列表恢复为
- *      「按需安装」且 Bundle 目录被清理；
+ *   3. 浏览器刷新 + 服务端重启后验证安装与激活配置持久化；
+ *   4. 通过 UI 卸载当前激活安装包（确认框），验证回退到默认工作台、列表恢复为
+ *      「按需安装」且安装包目录被清理；
  *   5. 插件：通过设置页从真实 registry 安装 `@building-in-one/bio-example-hello-plugin`，
  *      验证列表、UI 启用/禁用（含确认框与整页重载）、重启持久化、卸载与清理；
  *   6. 断言本地 registry 真实下载了 tarball/metadata，并打印耗时。
@@ -60,7 +60,7 @@ const requestedUiBundles =
 if (flagValue('--upstream-registry') === undefined && process.env.BIO_E2E_UPSTREAM_REGISTRY === undefined) {
   process.env.BIO_E2E_UPSTREAM_REGISTRY = 'https://registry.npmjs.org'
 }
-// 若未显式指定 --bundles，让共享 harness 也只打包 UI 要用的 Bundle（+ bootstrap）。
+// 若未显式指定 --bundles，让共享 harness 也只打包 UI 要用的安装包（+ bootstrap）。
 if (bundleFlag === undefined) {
   process.argv.push('--bundles', UI_BUNDLE_DEFAULT.join(','))
 }
@@ -159,7 +159,7 @@ const serverEnvBase = (registryUrl) => ({
   BIO_DATA_DIR: dirs.data,
   BIO_BUNDLES_DIR: dirs.bundles,
   BIO_PLUGINS_DIR: dirs.plugins,
-  // 关键隔离：空串 + 隔离 HOME/APPDATA 让服务端不从仓库/环境找内核，只能从已安装 Bundle 解析。
+  // 关键隔离：空串 + 隔离 HOME/APPDATA 让服务端不从仓库/环境找内核，只能从已安装的安装包解析。
   FEMRS_MODULE: '',
   FEMRS_SIDECAR_BIN: '',
   DRAFT_MODULE: '',
@@ -265,10 +265,10 @@ async function waitForApp(page) {
     0,
     '页面加载后不应残留上一轮确认框',
   )
-  // 客户端插件是异步动态 import 的；切 profile / 卸载 Bundle 会让旧页面正在加载的
+  // 客户端插件是异步动态 import 的；切 profile / 卸载安装包会让旧页面正在加载的
   // clientDirs 失效（瞬态 404/403），也可能与 location.replace 的导航抖动。
-  // 等首屏模块请求稳定后再让测试执行会改 profile 的操作。
-  // /api/profile 已返回、标题已按当前 profile 设置：客户端插件模块即将/正在加载。
+  // 等首屏模块请求稳定后再让测试执行会改配置的操作。
+  // /api/profile 已返回、标题已按当前配置设置：客户端插件模块即将/正在加载。
   await page.waitForFunction(() => document.title.startsWith('BiO · '), undefined, { timeout: 180_000 })
   await waitForClientModulesIdle(page)
 }
@@ -301,7 +301,7 @@ async function clickConfirm(page, dialogText, buttonName) {
 }
 
 /**
- * 轮询 Bundle 行/状态：安装或卸载成功后整页重载或行刷新，失败时状态 chip 给错误。
+ * 轮询安装包行/状态：安装或卸载成功后整页重载或行刷新，失败时状态 chip 给错误。
  * `check` 返回 true 表示成功；同时把失败状态及时抛出，避免空等超时。
  */
 async function waitFor(page, label, check, timeoutMs = 300_000) {
@@ -347,9 +347,9 @@ async function installBundleViaUi(page, def) {
   const status = (await page.locator('[data-role="bundles-status"]').first().innerText()).trim()
   assert.match(status, /安装完成|已安装|重启/, `安装成功状态应在界面上可见，实际：${status}`)
   const rowText = await row.innerText()
-  assert.ok(rowText.includes(def.packageName), `Bundle 行应显示包名 ${def.packageName}`)
-  assert.ok(rowText.includes('npm Bundle'), `Bundle 行应显示来源 npm Bundle：${rowText}`)
-  assert.ok(rowText.includes('已安装'), `Bundle 行应显示已安装：${rowText}`)
+  assert.ok(rowText.includes(def.packageName), `安装包行应显示包名 ${def.packageName}`)
+  assert.ok(rowText.includes('npm 安装包'), `安装包行应显示来源 npm 安装包：${rowText}`)
+  assert.ok(rowText.includes('已安装'), `安装包行应显示已安装：${rowText}`)
   const bundleDir = join(dirs.bundles, 'node_modules', ...def.packageName.split('/'))
   assert.ok(existsSync(join(bundleDir, 'bundle.json')), `安装后应存在 ${bundleDir}/bundle.json`)
 }
@@ -357,11 +357,11 @@ async function installBundleViaUi(page, def) {
 async function switchToBundleViaUi(page, def) {
   const row = await bundleRow(page, def.profileId)
   await row.locator('button[data-action="switch-bundle"]').click()
-  const dialog = page.locator('.bio-dialog').filter({ hasText: '切换专业工作台' })
+  const dialog = page.locator('.bio-dialog').filter({ hasText: '切换配置' })
   await dialog.waitFor({ timeout: 30_000 })
   assert.ok(
     (await dialog.innerText()).includes(def.profileId),
-    `切换确认框应显示目标 profile：${def.profileId}`,
+    `切换确认框应显示目标配置：${def.profileId}`,
   )
   const startedAt = Date.now()
   await reloadVia(page, async () => {
@@ -381,10 +381,10 @@ async function switchToBundleViaUi(page, def) {
 
 async function assertBundleCapability(page, bundleId, profile) {
   if (bundleId === 'struct') {
-    assert.equal(profile.capabilities?.structAnalysis, true, 'struct profile 必须装配结构分析能力')
+    assert.equal(profile.capabilities?.structAnalysis, true, 'struct 配置必须装配结构分析能力')
     assert.ok(
       (profile.plugins ?? []).includes('bio-plugin-struct-workbench'),
-      'struct profile 应包含 bio-plugin-struct-workbench',
+      'struct 配置应包含 bio-plugin-struct-workbench',
     )
     // 真实求解：0.1.1 的旧 runtime/fiber 构造失败会在这里暴露。
     const startedAt = Date.now()
@@ -424,22 +424,22 @@ async function removeActiveBundleViaUi(page, def) {
   const row = await bundleRow(page, def.profileId)
   await row.waitFor({ timeout: 60_000 })
   await row.locator('button[data-action="remove-bundle"]').click()
-  const dialog = page.locator('.bio-dialog').filter({ hasText: '卸载 Bundle' })
+  const dialog = page.locator('.bio-dialog').filter({ hasText: '卸载安装包' })
   await dialog.waitFor({ timeout: 30_000 })
   assert.ok(
     (await dialog.innerText()).includes(def.profileId),
-    `卸载确认框应显示 Bundle id ${def.profileId}`,
+    `卸载确认框应显示安装包 id ${def.profileId}`,
   )
   const startedAt = Date.now()
   await reloadVia(page, async () => {
     await dialog.getByRole('button', { name: '确认卸载', exact: true }).click()
   })
-  recordTiming(`UI 卸载激活 Bundle ${def.profileId}（回退并重载）`, startedAt)
+  recordTiming(`UI 卸载激活安装包 ${def.profileId}（回退并重载）`, startedAt)
   const { body: profile } = await pageProfile(page)
-  assert.notEqual(profile.profile?.id, def.profileId, '卸载激活 Bundle 后不应仍是该 profile')
+  assert.notEqual(profile.profile?.id, def.profileId, '卸载激活安装包后不应仍是该配置')
   assert.equal((profile.failed ?? []).length, 0, '回退后不应有装配失败')
   const bundleDir = join(dirs.bundles, 'node_modules', ...def.packageName.split('/'))
-  assert.ok(!existsSync(bundleDir), `卸载后 Bundle 目录应被清理：${bundleDir}`)
+  assert.ok(!existsSync(bundleDir), `卸载后安装包目录应被清理：${bundleDir}`)
   const bundles = await pageJson(page, '/api/bundles')
   assert.equal(bundles.status, 200)
   assert.ok(
@@ -462,7 +462,7 @@ async function removeActiveBundleViaUi(page, def) {
   assert.equal(
     await rowAfter.locator('button[data-action="install-bundle"]').count(),
     1,
-    '卸载后 Bundle 应恢复为「按需安装」',
+    '卸载后安装包应恢复为「按需安装」',
   )
   const rowText = await rowAfter.innerText()
   assert.ok(rowText.includes('按需安装'), `卸载后状态应为按需安装：${rowText}`)
@@ -482,11 +482,11 @@ async function openPluginSection(page) {
 
 async function main() {
   log(`仓库：${REPO}`)
-  log(`UI Bundle：${requestedUiBundles.join(', ')}；上游 registry：${harness.upstreamRegistry}`)
+  log(`UI 安装包：${requestedUiBundles.join(', ')}；上游 registry：${harness.upstreamRegistry}`)
   if (requestedUiBundles.some((id) => !Object.hasOwn(harness.BUNDLE_DEFS, id))) {
-    throw new Error(`未知 Bundle：${requestedUiBundles.join(', ')}`)
+    throw new Error(`未知安装包：${requestedUiBundles.join(', ')}`)
   }
-  assert.ok(requestedUiBundles.includes('struct'), '浏览器 UI E2E 必须覆盖 struct Bundle')
+  assert.ok(requestedUiBundles.includes('struct'), '浏览器 UI E2E 必须覆盖 struct 安装包')
   if (!requestedUiBundles.includes('cad')) {
     warn('本次 --bundles 未包含 cad；CI 默认应覆盖 struct + cad')
   }
@@ -505,7 +505,7 @@ async function main() {
   harness.writeManagedPackageJson(dirs.plugins, 'bio-e2e-ui-plugins')
   const serverEntry = harness.prepareIsolatedServerRoot(dirs.server)
 
-  // bootstrap：服务端必须先有可运行 profile；modeling 之后作为回退工作台。
+  // bootstrap：服务端必须先有可运行配置；modeling 之后作为回退工作台。
   const modelingDef = harness.BUNDLE_DEFS.modeling
   const modelingPacked = packed.get(modelingDef.packageName)
   const bootstrapStarted = Date.now()
@@ -521,10 +521,10 @@ async function main() {
       '--json',
     ],
     { ...serverEnvBase(registry.baseUrl), BIO_SERVER_ENTRY: serverEntry },
-    'CLI 安装 bootstrap Bundle modeling',
+    'CLI 安装 bootstrap 安装包 modeling',
   )
-  assert.equal(bootstrap.ok, true, 'CLI 安装 bootstrap Bundle 失败')
-  recordTiming('CLI 安装 bootstrap Bundle modeling', bootstrapStarted)
+  assert.equal(bootstrap.ok, true, 'CLI 安装 bootstrap 安装包失败')
+  recordTiming('CLI 安装 bootstrap 安装包 modeling', bootstrapStarted)
 
   server = await startServer('bootstrap-modeling', {
     profile: 'modeling',
@@ -568,14 +568,14 @@ async function main() {
 
   await gotoApp(server.baseUrl)
   log(`应用已加载：${await page.title()}`)
-  assert.equal((await pageProfile(page)).body.profile?.id, 'modeling', '初始 profile 应为 modeling')
+  assert.equal((await pageProfile(page)).body.profile?.id, 'modeling', '初始配置应为 modeling')
 
   // ── 1. 通过真实 UI 安装、切换、重启持久化、卸载 struct ──
   const structDef = harness.BUNDLE_DEFS.struct
   await openSettings(page, 'bio.bundles.manage')
   await page.waitForSelector('[data-role="bundles-table"] tbody tr', { timeout: 60_000 })
   await installBundleViaUi(page, structDef)
-  log('✓ 通过设置页从真实 registry 安装 struct（SSE 成功，行显示 npm Bundle/已安装）')
+  log('✓ 通过设置页从真实 registry 安装 struct（SSE 成功，行显示 npm 安装包/已安装）')
 
   let structProfile = await switchToBundleViaUi(page, structDef)
   await assertBundleCapability(page, 'struct', structProfile)
@@ -607,8 +607,8 @@ async function main() {
   const afterRestart = await pageProfile(page)
   assert.equal(afterRestart.body.profile?.id, 'struct', '服务端重启后应恢复 struct')
   const restartLog = readFileSync(server.logFile, 'utf8')
-  assert.match(restartLog, /来源 persisted/, '重启后 profile 应来自持久化选择')
-  assert.match(structServerLog, /来源 env/, '首次启动 profile 来源应为 env（BIO_PROFILE）')
+  assert.match(restartLog, /来源 persisted/, '重启后配置应来自持久化选择')
+  assert.match(structServerLog, /来源 env/, '首次启动配置来源应为 env（BIO_PROFILE）')
   const structRowAfterRestart = await bundleRow(page, 'struct')
   await structRowAfterRestart.waitFor({ timeout: 60_000 })
   assert.match(
@@ -616,14 +616,14 @@ async function main() {
     /当前 Profile/,
     '重启后设置页仍应显示 struct 当前 Profile',
   )
-  log('✓ 服务端重启后 struct 安装与激活 profile 保持')
+  log('✓ 服务端重启后 struct 安装与激活配置保持')
 
   // 卸载当前激活的 struct：回退到 modeling、目录清理、列表恢复按需安装。
   const fallbackProfile = await removeActiveBundleViaUi(page, structDef)
   assert.equal(fallbackProfile.profile?.id, 'modeling', '卸载唯一激活的 struct 后应回退到 modeling')
-  log('✓ 通过 UI 卸载激活 Bundle struct：回退 modeling、目录清理、行恢复按需安装')
+  log('✓ 通过 UI 卸载激活安装包 struct：回退 modeling、目录清理、行恢复按需安装')
 
-  // ── 2. 其余 Bundle（默认 cad）：安装 → 切换 → 能力 → 卸载回退 ──
+  // ── 2. 其余安装包（默认 cad）：安装 → 切换 → 能力 → 卸载回退 ──
   for (const bundleId of requestedUiBundles.filter((id) => id !== 'struct')) {
     const def = harness.BUNDLE_DEFS[bundleId]
     await openSettings(page, 'bio.bundles.manage')
@@ -634,7 +634,7 @@ async function main() {
     log(`✓ 切换到 ${bundleId} 成功；能力装配健康`)
     const fallback = await removeActiveBundleViaUi(page, def)
     assert.equal(fallback.profile?.id, 'modeling', `卸载激活的 ${bundleId} 后应回退 modeling`)
-    log(`✓ 卸载激活 Bundle ${bundleId}：回退 modeling、目录清理`)
+    log(`✓ 卸载激活安装包 ${bundleId}：回退 modeling、目录清理`)
   }
 
   // ── 3. 插件：真实 registry 安装 → 列表 → 禁用/启用 → 重启 → 卸载 ──
@@ -805,10 +805,10 @@ async function main() {
   const pluginSseCount = sseResponses.filter((item) => item.pathname === '/api/plugins/install').length
   assert.ok(
     bundleSseCount >= requestedUiBundles.length,
-    `应观察到至少 ${requestedUiBundles.length} 次真实 Bundle 安装 SSE，实际 ${bundleSseCount}`,
+    `应观察到至少 ${requestedUiBundles.length} 次真实安装包安装 SSE，实际 ${bundleSseCount}`,
   )
   assert.ok(pluginSseCount >= 1, `应观察到真实插件安装 SSE，实际 ${pluginSseCount}`)
-  log(`✓ 真实网络证据：Bundle 安装 SSE × ${bundleSseCount}，插件安装 SSE × ${pluginSseCount}`)
+  log(`✓ 真实网络证据：安装包安装 SSE × ${bundleSseCount}，插件安装 SSE × ${pluginSseCount}`)
 
   // 服务端日志不得出现装配失败 / fiber 构造失败。
   for (const logFile of serverLogFiles) {
@@ -844,7 +844,7 @@ async function main() {
   log(
     `✅ 浏览器设置页真实安装 E2E 通过（总耗时 ${harness.formatDuration(Date.now() - startedAt)}）`,
   )
-  log(`  Bundle：${requestedUiBundles.join(', ')}（bootstrap modeling）`)
+  log(`  安装包：${requestedUiBundles.join(', ')}（bootstrap modeling）`)
   log(`  插件：${pluginTarget}`)
   log(`  服务端重启次数：${serverCount - 1}`)
   for (const timing of timings) {

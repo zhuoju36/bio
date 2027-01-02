@@ -4,7 +4,7 @@
  * 权威状态在工作台 store（`bio-plugin-struct-workbench`）；视口**不 import**
  * 工作台，只监听窗口事件 `bio:struct-lock-changed` 维护自己的 `store.locked`
  * 镜像——与既有 `bio:struct-selection-changed` / `bio:document-replaced`
- * 同一种跨包约定（换 profile 可能只装一个插件，直接 import 会让另一个装不上）。
+ * 同一种跨包约定（换配置可能只装一个插件，直接 import 会让另一个装不上）。
  *
  * ## 允许 / 禁止
  *

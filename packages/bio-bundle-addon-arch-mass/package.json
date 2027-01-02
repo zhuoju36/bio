@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "官方 addon bundle：建筑方案体块语义（「体块」Ribbon 页签 / 标高与轴网管理 / 体块标注 / 派生楼板线叠加），只叠加到 arch-scheme",
+  "description": "官方扩展包：建筑方案体块语义（「体块」Ribbon 页签 / 标高与轴网管理 / 体块标注 / 派生楼板线叠加），只叠加到 arch-scheme",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

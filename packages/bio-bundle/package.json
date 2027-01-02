@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "bundle 组合契约：清单校验、base + addon 组合、lock 解析（P230 第一步）",
+  "description": "安装包组合契约：清单校验、基础包 + 扩展包组合、锁解析（P230 第一步）",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

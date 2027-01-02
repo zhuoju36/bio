@@ -20,7 +20,7 @@ import plugin, {
   describeBimPlugin,
 } from './index.ts'
 
-test('宿主侧组件：id/provides/capabilities 与 profile 清单一致，apply 为空操作', () => {
+test('宿主侧组件：id/provides/capabilities 与配置清单一致，apply 为空操作', () => {
   assert.equal(plugin.id, 'bio-plugin-bim')
   assert.equal(typeof plugin.apply, 'function')
   assert.doesNotThrow(() => plugin.apply())

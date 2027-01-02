@@ -5,8 +5,8 @@
  *  - 默认剥离内置 AI 助手（`bio-plugin-ai`、`bio-plugin-speech`）与纯前端壳插件
  *    （`bio-plugin-viewport`、`bio-plugin-command`），避免外部 Agent 调用 BiO 时出现
  *    嵌套/递归 AI 调用；
- *  - 默认允许在已安装 Bundle 间动态切换（`allowProfileSwitch: true`），但默认禁止通过 HTTP
- *    触发 `npm install/update/remove` 装卸 Bundle（`allowBundleManage: false`）；
+ *  - 默认允许在已安装的安装包间动态切换（`allowProfileSwitch: true`），但默认禁止通过 HTTP
+ *    触发 `npm install/update/remove` 装卸安装包（`allowBundleManage: false`）；
  *  - 绑定非回环地址时强制要求配置 Bearer Token，并用常时间比对校验；
  *  - 保持既有交互模式（`enabled: false`）零行为变化。
  */
@@ -242,7 +242,7 @@ export function classifyHeadlessBlockedRoute(pathname: string): HeadlessBlockedR
 }
 
 /**
- * 从 Profile 装配层中剥离内置 AI 助手与纯 UI 壳插件（不修改原对象）。
+ * 从配置装配层中剥离内置 AI 助手与纯 UI 壳插件（不修改原对象）。
  * 同时清理剩余插件 `requires` / `recommends` 中对被剥离插件的引用，避免领域插件因缺 UI 依赖而启动失败。
  */
 export function stripHeadlessExcludedPlugins(profile: BioProfile): BioProfile {

@@ -1,8 +1,8 @@
 /**
  * 设置页「插件市场」分区的 DOM 契约（Node 单测）。
  *
- * 市场只做三件事：展示官方 Addon / 官方插件 / 外部用户插件，并把操作转给
- * 既有 HTTP 路由。这里钉住浏览器侧决策：状态分类、Base Bundle 缺失提示、
+ * 市场只做三件事：展示官方扩展包/ 官方插件 / 外部用户插件，并把操作转给
+ * 既有 HTTP 路由。这里钉住浏览器侧决策：状态分类、基础包缺失提示、
  * 内置插件不出现假卸载、操作后刷新已安装状态，以及空/离线/失败态与设置页注册。
  */
 import assert from 'node:assert/strict'
@@ -271,7 +271,7 @@ const builtinAiCatalogEntry = {
   enabled: true,
 }
 
-test('官方 Addon：列表字段齐全、缺失 Base Bundle 可安装，并走 /api/bundles/{install,update,remove} 流程', async () => {
+test('官方扩展包：列表字段齐全、缺失基础包可安装，并走 /api/bundles/{install,update,remove} 流程', async () => {
   const basePackage = '@building-in-one/bio-bundle-struct'
   const addonPackage = '@building-in-one/bio-bundle-addon-struct-multistory'
   const harness = renderMarket({
@@ -397,7 +397,7 @@ test('官方 Addon：列表字段齐全、缺失 Base Bundle 可安装，并走 
     await waitFor(
       () =>
         addonRow('struct-multistory') !== undefined && addonRow('sunlight') !== undefined,
-      '渲染 Addon 行',
+      '渲染扩展包行',
     )
 
     const multistory = addonRow('struct-multistory')
@@ -408,38 +408,38 @@ test('官方 Addon：列表字段齐全、缺失 Base Bundle 可安装，并走 
       addonPackage,
       '扩展目标：struct · 结构设计',
       '未安装',
-      '安装 Base Bundle',
-      '需要 Base Bundle「结构设计」（struct）',
+      '安装基础包',
+      '需要基础包「结构设计」（struct）',
     ]) {
       assert.ok(multistoryText.includes(expected), `Addon 行应包含 ${expected}`)
     }
     assert.ok(findAction(multistory, 'install-addon'), '未安装时应提供安装按钮')
     assert.ok(
       findAction(multistory, 'install-base-bundle', ['bundleId', 'struct']),
-      '缺失 Base Bundle 时应在市场内提供安装 Base Bundle 入口',
+      '缺失基础包时应在市场内提供安装基础包入口',
     )
     assert.equal(findAction(multistory, 'remove-addon'), undefined, '未安装时不应有卸载按钮')
 
     const sunlight = addonRow('sunlight')
     assert.ok(sunlight)
-    assert.ok(sunlight.textContent.includes('v0.1.0'), '已安装 Addon 应显示版本')
-    assert.ok(sunlight.textContent.includes('已激活'), 'Base Bundle 当前激活时应显示已激活')
+    assert.ok(sunlight.textContent.includes('v0.1.0'), '已安装扩展包应显示版本')
+    assert.ok(sunlight.textContent.includes('已激活'), '基础包当前激活时应显示已激活')
     assert.ok(findAction(sunlight, 'update-addon'), '已安装 npm Addon 应可更新')
-    assert.ok(findAction(sunlight, 'remove-addon'), '已安装 Addon 应可卸载')
+    assert.ok(findAction(sunlight, 'remove-addon'), '已安装扩展包应可卸载')
     assert.equal(
       all(sunlight).some((element) => data(element, 'role') === 'market-addon-base-hint'),
       false,
-      'Base Bundle 已安装时不应显示缺失提示',
+      '基础包已安装时不应显示缺失提示',
     )
 
-    // 1. 先装 Base Bundle：同一市场内完成，不需要跳到「Bundle」分区
+    // 1. 先装基础包：同一市场内完成，不需要跳到「Bundle」分区
     findAction(multistory, 'install-base-bundle', ['bundleId', 'struct'])!.dispatch('click')
     await waitFor(
       () =>
         marketRows(harness.container, 'addonId')
           .find((row) => data(row, 'addonId') === 'struct-multistory')
-          ?.textContent.includes('需要 Base Bundle') === false,
-      'Base Bundle 安装后缺失提示消失',
+          ?.textContent.includes('需要基础包') === false,
+      '基础包安装后缺失提示消失',
     )
     assert.deepEqual(
       harness.calls.find(
@@ -448,14 +448,14 @@ test('官方 Addon：列表字段齐全、缺失 Base Bundle 可安装，并走 
       { target: basePackage },
     )
     const afterBase = addonRow('struct-multistory')!
-    assert.ok(afterBase.textContent.includes('未安装'), 'Base Bundle 安装后 Addon 仍待安装')
+    assert.ok(afterBase.textContent.includes('未安装'), '基础包安装后扩展包仍待安装')
     assert.equal(
       findAction(afterBase, 'install-base-bundle'),
       undefined,
-      'Base Bundle 装好后不再显示 Base Bundle 安装按钮',
+      '基础包装好后不再显示基础包安装按钮',
     )
 
-    // 2. 安装 Addon；成功后刷新已安装状态
+    // 2. 安装扩展包；成功后刷新已安装状态
     findAction(afterBase, 'install-addon')!.dispatch('click')
     await waitFor(
       () =>
@@ -917,12 +917,12 @@ test('空目录、离线缓存与加载失败：状态条和表内说明都给�
         (byRole(empty.container, 'market-addons-status')?.textContent ?? '').includes(
           '已加载 4 个官方扩展',
         ),
-      '远程目录为空时官方 Addon 兜底条目仍应加载',
+      '远程目录为空时官方扩展包兜底条目仍应加载',
     )
     assert.equal(
       marketRows(empty.container, 'addonId').length,
       4,
-      '远程 bundles.json 无 addon 时应展示 4 个内置兜底 Addon',
+      '远程 bundles.json 无扩展包时应展示 4 个内置兜底 Addon',
     )
     const addonSearch = byRole(empty.container, 'market-addons-search')!
     addonSearch.value = '不存在的扩展名'
@@ -980,7 +980,7 @@ test('空目录、离线缓存与加载失败：状态条和表内说明都给�
         cached: true,
         stale: true,
         offline: true,
-        message: '拉取最新 Bundle 目录失败，当前展示缓存结果。',
+        message: '拉取最新安装包目录失败，当前展示缓存结果。',
         bundles: state.bundleCatalog,
       }),
     onPluginCatalog: () =>
@@ -993,11 +993,11 @@ test('空目录、离线缓存与加载失败：状态条和表内说明都给�
   try {
     await waitFor(
       () => marketRows(offline.container, 'addonId').length >= 5,
-      '缓存 Addon 仍应可列出',
+      '缓存扩展包仍应可列出',
     )
     const addonStatus = byRole(offline.container, 'market-addons-status')!
     assert.ok(addonStatus.classList.contains('bio-ui-chip--warn'), '缓存态使用 warn')
-    assert.match(addonStatus.textContent, /缓存扩展目录/u)
+    assert.match(addonStatus.textContent, /缓存扩展包目录/u)
 
     const pluginStatus = byRole(offline.container, 'market-plugins-status')!
     assert.ok(pluginStatus.classList.contains('bio-ui-chip--warn'), '离线失败使用 warn')
@@ -1110,14 +1110,14 @@ test('加载失败后可重试：刷新按钮重新拉取目录并恢复列表',
         (byRole(harness.container, 'market-addons-status')?.textContent ?? '').includes(
           '已加载 5 个官方扩展',
         ),
-      '重试后 Addon 目录恢复',
+      '重试后扩展包目录恢复',
     )
   } finally {
     harness.unmount()
   }
 })
 
-test('官方 Addon 兜底：arch-scheme 捆绑 Addon 只读展示，无安装/更新/卸载动作', async () => {
+test('官方扩展包兜底：arch-scheme 捆绑扩展包只读展示，无安装/更新/卸载动作', async () => {
   const bundledIds = [
     'arch-scheme-sunlight',
     'arch-scheme-site',
@@ -1140,11 +1140,11 @@ test('官方 Addon 兜底：arch-scheme 捆绑 Addon 只读展示，无安装/�
       const text = row.textContent
       assert.ok(text.includes('已内置'), `${id} 应显示已内置状态`)
       assert.ok(
-        text.includes('随建筑方案 Bundle 提供'),
-        `${id} 应说明随建筑方案 Bundle 提供`,
+        text.includes('随建筑方案基础包提供'),
+        `${id} 应说明随建筑方案基础包提供`,
       )
       assert.equal(text.includes('未安装'), false, `${id} 不得显示未安装`)
-      assert.equal(text.includes('等待 Base Bundle'), false, `${id} 不得提示等待 Base Bundle`)
+      assert.equal(text.includes('等待基础包'), false, `${id} 不得提示等待基础包`)
       assert.ok(text.includes('扩展目标：arch-scheme'), `${id} 应显示 extends 目标`)
       for (const action of [
         'install-addon',
@@ -1161,7 +1161,7 @@ test('官方 Addon 兜底：arch-scheme 捆绑 Addon 只读展示，无安装/�
       assert.equal(
         all(row).some((element) => data(element, 'role') === 'market-addon-base-hint'),
         false,
-        `${id} 不应提示安装 Base Bundle`,
+        `${id} 不应提示安装基础包`,
       )
       if (id === packageOverrideId) {
         assert.ok(text.includes('远程日照'), '远程同 id 条目应覆盖兜底名称')
@@ -1188,13 +1188,13 @@ test('官方 Addon 兜底：arch-scheme 捆绑 Addon 只读展示，无安装/�
     assert.equal(
       installedBase.calls.some((call) => call.url === '/api/bundles/install'),
       false,
-      '内置捆绑 Addon 不应触发安装请求',
+      '内置捆绑扩展包不应触发安装请求',
     )
   } finally {
     installedBase.unmount()
   }
 
-  // 没有 arch-scheme 时也不能把这 4 个 Addon 引导到别的 base 安装
+  // 没有 arch-scheme 时也不能把这 4 个扩展包引导到别的 base 安装
   const missingBase = renderMarket({
     plugins: [],
     pluginCatalog: [],
@@ -1233,7 +1233,7 @@ test('官方 Addon 兜底：arch-scheme 捆绑 Addon 只读展示，无安装/�
   }
 })
 
-test('官方 Addon 兜底元数据与各 bundle.json / package.json 对齐', () => {
+test('官方扩展包兜底元数据与各 bundle.json / package.json 对齐', () => {
   const dirs = ['sunlight', 'site', 'metrics', 'arch-mass']
   assert.equal(OFFICIAL_BUNDLED_ADDON_ENTRIES.length, dirs.length)
   for (const dir of dirs) {
@@ -1351,7 +1351,7 @@ test('user-dropin 与缺少 npm 包名的已安装插件只保留卸载，不出
   }
 })
 
-test('离线目录失败：市场文案指向真实的外部插件卡片与 Bundle 入口', async () => {
+test('离线目录失败：市场文案指向真实的外部插件卡片与安装包入口', async () => {
   const harness = renderMarket({
     plugins: [builtinAiPlugin],
     pluginCatalog: [],
@@ -1360,7 +1360,7 @@ test('离线目录失败：市场文案指向真实的外部插件卡片与 Bund
       json({
         ok: false,
         offline: true,
-        message: '无法拉取 Bundle 目录；离线时仍可在下方输入 npm 包名或本地目录安装。',
+        message: '无法拉取安装包目录；离线时仍可在下方输入 npm 包名或本地目录安装。',
       }),
     onPluginCatalog: () =>
       json({
@@ -1373,13 +1373,13 @@ test('离线目录失败：市场文案指向真实的外部插件卡片与 Bund
     await waitFor(
       () =>
         (byRole(harness.container, 'market-addons-status')?.textContent ?? '').includes(
-          '无法拉取官方扩展目录',
+          '无法拉取官方扩展包目录',
         ),
       'Addon 离线失败文案',
     )
     const addonStatus = byRole(harness.container, 'market-addons-status')!
     assert.ok(addonStatus.classList.contains('bio-ui-chip--warn'))
-    assert.ok(addonStatus.textContent.includes('「Bundle」分区'))
+    assert.ok(addonStatus.textContent.includes('「安装包」分区'))
     assert.ok(addonStatus.textContent.includes('刷新目录'))
     assert.doesNotMatch(addonStatus.textContent, /下方输入 npm 包名/u)
 
@@ -1600,7 +1600,7 @@ test('设置页注册与 i18n：导出插件市场分区并由 app.js 注册，�
   }
 })
 
-test('设置页分组：插件市场、Bundle、插件管理同属独立的「插件管理」组', () => {
+test('设置页分组：插件市场、安装包、插件管理同属独立的「插件管理」组', () => {
   for (const section of [
     createPluginMarketSection(),
     createBundleManagerSection(),

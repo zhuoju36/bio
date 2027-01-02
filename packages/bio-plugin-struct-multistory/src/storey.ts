@@ -16,7 +16,7 @@
  *    在全模型派生。行为保持 100% 兼容。
  *
  * 取消楼层指定只删除 `attributes.storey`，组名、成员、颜色与施工阶段引用全部
- * 无损保留；未安装本 Addon 时通用校验器对 explicit 组不报 `group-kind-unknown`。
+ * 无损保留；未安装本扩展包时通用校验器对 explicit 组不报 `group-kind-unknown`。
  *
  * ## 规则楼层的归属规则（决策点，必须与测试一致）
  *

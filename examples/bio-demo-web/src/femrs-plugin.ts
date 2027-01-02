@@ -7,6 +7,6 @@
  * 所以适配放在**应用侧**：一行补上默认导出。
  *
  * 解除条件：求解器包自己提供默认导出（或在清单契约里支持具名入口）后，
- * 删除本文件并把 profile 的 `entry` 改回包名。
+ * 删除本文件并把配置的 `entry` 改回包名。
  */
 export { FemrsSolverPlugin as default } from '@building-in-one/bio-struct-solver-femrs'

@@ -231,7 +231,7 @@ export interface CheckSpec {
    * 依赖的指标 id。
    *
    * 这是**数据**：核心与规范插件都不 import 特化插件，只在运行时按 id 索取
-   * （见文件头决策三）。声明它是为了让"这条验算在当前 profile 里能不能跑"
+   * （见文件头决策三）。声明它是为了让"这条验算在当前配置里能不能跑"
    * 成为可查询、可汇总的事实（ADR-0018 §四）。
    */
   readonly requiresMetrics: readonly string[]

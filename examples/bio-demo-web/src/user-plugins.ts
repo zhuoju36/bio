@@ -1,5 +1,5 @@
 /**
- * `bio-demo-web` 服务端外部用户插件发现、profile 组合与静态资源安全解析（Phase 2）。
+ * `bio-demo-web` 服务端外部用户插件发现、配置组合与静态资源安全解析（Phase 2）。
  */
 
 import { existsSync, realpathSync } from 'node:fs'
@@ -46,7 +46,7 @@ export function loadExternalUserPlugins(options?: {
   }
 }
 
-/** 把扫描到的外部用户插件合并到基础 profile（不覆盖同名内置插件）。 */
+/** 把扫描到的外部用户插件合并到基础配置（不覆盖同名内置插件）。 */
 export function composeProfileWithUserPlugins(
   baseProfile: BioProfile,
   discovered: readonly DiscoveredUserPlugin[],

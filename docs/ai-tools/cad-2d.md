@@ -2,7 +2,7 @@
 
 > 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。
 
-二维图纸（`cad-only` profile）与三维 CAD（`arch-scheme`）是**并列**工作环境，不是同一个文档：同一个 `cad.get_state` / `cad.create_line` 在两边指各自的文档。本主题只讲二维。
+二维图纸（`cad-only` 配置）与三维 CAD（`arch-scheme`）是**并列**工作环境，不是同一个文档：同一个 `cad.get_state` / `cad.create_line` 在两边指各自的文档。本主题只讲二维。
 
 ## 先看再改
 
@@ -90,7 +90,7 @@ INSERT 的 ATTRIB 随插入变换显示在视口里（只读文本）；属性�
 
 **能力矩阵（与三维对照）**
 
-| 能力 | 二维图纸（本 profile） | 三维（`arch-scheme`） |
+| 能力 | 二维图纸（本配置） | 三维（`arch-scheme`） |
 |---|---|---|
 | 图纸单位 | **支持**：`cad.set_units`（`$INSUNITS` 0..20），保存写回 DXF | **不支持改**：`units: 'm'` 是字面量，模型只支持米 |
 | 文档级 `userStrings` / `userData` | **不支持**：DXF 没有该通道 | **支持**：三维文档级元数据工具（见 [cad-geometry](cad-geometry.md) 的 4.2） |
@@ -143,11 +143,11 @@ P317 起 draft-rs 支持线性/对齐 DIMENSION，`cad.annotate` 因此分两类
 - `cad.group`：`create` / `select` / `ungroup`；编组写入 DXF 的 ACAD_GROUP 字典（成员是图元下标），随保存持久化。
 - `cad.set_snap` / `cad.set_ortho` / `cad.set_grid`：显式设值；`cad.set_snap` 至少给总开关或一个捕捉项。
 
-## 对象属性与元数据（本 profile 无工具）
+## 对象属性与元数据（本配置无工具）
 
 - 二维图纸**没有**对象级 `userStrings` / `userData`，也没有**可持久化**的对象级 `style{color,visible,locked}`：DXF 的对象只有图层归属与几何/文字属性。颜色与锁定在**图层**上，用 `cad.set_layer_color` / `cad.layers`。
 - 对象级**显隐**只有视图状态工具（`cad.hide_objects` / `cad.isolate_objects` / `cad.show_all`）：不写盘、不进 undo，见上节；它不改变 DXF 里任何对象属性。
-- 因此本 profile **不注册**三维那套通用对象属性 patch 工具（见 [cad-geometry](cad-geometry.md) 的 4.1 与能力矩阵）。需要“改一批图元的名称/颜色/元数据”时不要去找它，按图层或 `cad.update_text` 处理；`cad.query_entities` 的输出也不会出现 `hasUserData` 字段。
+- 因此本配置 **不注册**三维那套通用对象属性 patch 工具（见 [cad-geometry](cad-geometry.md) 的 4.1 与能力矩阵）。需要“改一批图元的名称/颜色/元数据”时不要去找它，按图层或 `cad.update_text` 处理；`cad.query_entities` 的输出也不会出现 `hasUserData` 字段。
 - 图元级能改且**写盘持久**的属性只有：所属图层（`cad.set_layer`）、文字内容（`cad.update_text`）、文字/标注样式（属性面板或 `cad.annotate` 的样式参数）。
 
 ## 常见坑

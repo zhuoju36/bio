@@ -345,11 +345,11 @@ export function createSessionRuntime(options = {}) {
   const toolNamesHint = () => t('ai.prompt.tool-names')
 
   /**
-   * 拼动态上下文并按 profile 选领域段：一次 turn 只读一次 `getContext()`。
+   * 拼动态上下文并按配置选领域段：一次 turn 只读一次 `getContext()`。
    *
    * 领域选择与动态上下文必须来自**同一份**快照：分两次调用会读到不同状态
    * （例如用户恰好在两次调用之间切了专业），系统提示就会出现“建筑方案身份 +
-   * 结构 profile 能力”的自相矛盾。快照里的 `profile` / `profileCapabilities`
+   * 结构配置能力”的自相矛盾。快照里的 `profile` / `profileCapabilities`
    * 原样交给 `buildDomainSystemPrompt`；读不到时由它回退结构领域段。
    *
    * @param tools 本角色实际可调用的工具表（planner / reviewer 已过滤）
@@ -396,7 +396,7 @@ export function createSessionRuntime(options = {}) {
 
 
   /**
-   * 按当前 profile 读规则包并拼成规则段（**只读**，不写 state）。
+   * 按当前配置读规则包并拼成规则段（**只读**，不写 state）。
    *
    * `/compact` 的占用估算与真正发出去的 turn 共用它：如果估算用一份规则、
    * 请求用另一份，百分比就会“看起来对、其实不对”。

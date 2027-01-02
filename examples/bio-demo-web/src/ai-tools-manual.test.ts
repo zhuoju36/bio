@@ -149,12 +149,12 @@ test('--emit-skills：自动生成 skills/bio-headless 与 skills/bio-struct 且
     assert.match(
       structSkill,
       /默认无头可用结构服务端工具共 \*\*138\*\* 个/,
-      '默认统计不得把可选多高层 Addon 的 4 个工具算进去',
+      '默认统计不得把可选多高层扩展包的 4 个工具算进去',
     )
     assert.match(
       structSkill,
-      /多高层结构 Addon（可选，另有 \*\*4\*\* 个工具）/,
-      'Skill 必须说明多高层工具需安装 Addon 后可用',
+      /多高层结构扩展包（可选，另有 \*\*4\*\* 个工具）/,
+      'Skill 必须说明多高层工具需安装扩展包后可用',
     )
     const topicsIndex = readFileSync(
       join(skillsDir, 'bio-struct', 'references', 'topics-index.md'),
@@ -163,8 +163,8 @@ test('--emit-skills：自动生成 skills/bio-headless 与 skills/bio-struct 且
     assert.match(topicsIndex, /共收录 \*\*138\*\* 个\*\*默认可用\*\*/)
     assert.match(
       topicsIndex,
-      /struct\.list_storeys.*需安装多高层结构 Addon.*multistory/,
-      '可选 Addon 工具保留文档入口，且主题映射不能是 —',
+      /struct\.list_storeys.*需安装多高层结构扩展包.*multistory/,
+      '可选扩展包工具保留文档入口，且主题映射不能是 —',
     )
     assert.match(
       structSkill,

@@ -852,7 +852,7 @@ export function createShell(options: ShellOptions): Shell {
    * 空闲时文案为空，CSS 把空按钮隐藏（`.bio-status-item:empty`）——
    * 不占位置，也不冒充"就绪"（那是 `setStatus` 的一次性回执）。
    *
-   * **懒注册**：没有任何 dock 标签的宿主（旧宿主/纯结构 profile）不该多出
+   * **懒注册**：没有任何 dock 标签的宿主（旧宿主/纯结构配置）不该多出
    * 一个永远空的状态项，也不该改变既有状态栏的注册顺序。
    */
   let dockStatusHandle: StatusItemHandle | null = null
@@ -875,7 +875,7 @@ export function createShell(options: ShellOptions): Shell {
 
   // 中列顺序即视觉顺序：画布 → 底栏分隔条 → 底栏 → AI 条（状态栏在列外）。
   // dock 的 DOM 在**第一个标签注册时**才挂进中列：没有 dock 标签的宿主
-  //（旧宿主/纯结构 profile）中列结构与 P232 之前完全一致，不多两个空节点。
+  //（旧宿主/纯结构配置）中列结构与 P232 之前完全一致，不多两个空节点。
   const attachDock = (): void => {
     if (dock.element.parentElement === centerColumn) return
     centerColumn.insertBefore(dock.splitter, aiRoot)

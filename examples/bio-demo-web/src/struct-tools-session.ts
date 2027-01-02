@@ -69,7 +69,7 @@ export type ClearedResults =
 /**
  * 工具表的依赖：**取当前服务 / 会话的函数 + 两条宿主写入能力**。
  *
- * 与编辑/项目工具同一口径：profile 切换会重建 `ctx.structAnalysis` 与
+ * 与编辑/项目工具同一口径：配置切换会重建 `ctx.structAnalysis` 与
  * `DocumentSession`，工具只在启动时登记一次，调用时现取。
  */
 export interface StructSessionToolDeps {
@@ -119,7 +119,7 @@ function requireAnalysis(deps: StructSessionToolDeps): StructAnalysisService {
   if (analysis === undefined) {
     throw new ToolDomainError(
       '当前装配没有结构工作台（ctx.structAnalysis），无法锁定 / 解锁模型；' +
-        '请先切到 struct profile 并打开一个工作区。',
+        '请先切到 struct 配置并打开一个工作区。',
     )
   }
   return analysis
@@ -153,7 +153,7 @@ function setModelLockTool(deps: StructSessionToolDeps): ToolDescriptor {
     description:
       '**锁定**当前模型（与界面「模型 → 锁定模型」、`POST /api/struct/lock {"locked":true}` 同一把锁）：' +
       '锁定后所有改文档入口被拒（构件/定义/荷载编辑、撤销/重做、生成），查看与求解不受影响；' +
-      '锁是**进程级服务端会话态**，不随文档保存，换 profile 或切换工作区时由服务端复位，' +
+      '锁是**进程级服务端会话态**，不随文档保存，换配置或切换工作区时由服务端复位，' +
       '同一工作区刷新页面不会解锁。幂等：已经锁定时返回 changed:false。' +
       'impact=irreversible 的含义是**不能用 struct.undo 恢复**（锁不是文档内容），不是"拿不回来"——' +
       '解锁用 struct.unlock_model（有结果时会先删除结果）。需要用户确认；AI 面板不会自动应用。',

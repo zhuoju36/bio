@@ -176,7 +176,7 @@ JSON 序列化，**判定全部交给编排层**：
   "mode": "strict" | "editable",
   "analysisBlocked": true,        // editable 且打开时有内容层 error
   "issues": [ /* 打开时刻的宿主特化注册表快照 */ ],
-  "documentIssues": [ /* 展示口径：当前 profile 注入的特化注册表 */ ]
+  "documentIssues": [ /* 展示口径：当前配置注入的特化注册表 */ ]
 }
 // 400：请求不可解释 / 文件层 error / strict 下的内容层 error
 { "ok": false, "error": "……", "issues": [ /* 能解释出来的问题条目 */ ] }

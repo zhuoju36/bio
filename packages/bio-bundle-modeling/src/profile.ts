@@ -7,7 +7,7 @@ export function createModelingBaseProfile(): BioProfile {
   const composition = composeBundles({ base: MODELING_BUNDLE })
   if (composition.profile === null) {
     throw new Error(
-      `modeling Base Bundle 组合失败：${composition.diagnostics.map((d) => d.message).join('；')}`,
+      `modeling 基础包组合失败：${composition.diagnostics.map((d) => d.message).join('；')}`,
     )
   }
   return composition.profile

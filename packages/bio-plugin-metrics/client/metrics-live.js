@@ -538,7 +538,7 @@ export function createMetricsLive(options = {}) {
     if (typeof services.subscribe === 'function') {
       try {
         // PluginServices.subscribe：已发布时**立即**回调一次当前值，发布/撤销
-        // 时也会通知。所以场地 addon 比指标 addon 晚装配也不会漏。
+        // 时也会通知。所以场地扩展包比指标扩展包晚装配也不会漏。
         siteOff = services.subscribe(METRICS_SITE_SERVICE_ID, (value) => {
           applySiteValue(value)
           request()

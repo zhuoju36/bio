@@ -16,7 +16,7 @@
 import { createWorkspaceFilesPanel } from './file-panel.js'
 import './messages.js'
 
-/** 插件 id（与 profile 清单一致）。 */
+/** 插件 id（与配置清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-files'
 
 export default {
@@ -29,7 +29,7 @@ export default {
     // 样式注入走宿主 facade（P0 统一注入器）；宿主没提供时面板退回自己的
     // `<style>`，单独使用面板（测试/旧宿主）行为不变。
     // 二维制图（CAD）把图层放在左栏；工作区作为左栏第二个标签页，
-    // 与图层并列。其它 Bundle 仍挂右栏 files 分组，避免改变既有布局。
+    // 与图层并列。其它安装包仍挂右栏 files 分组，避免改变既有布局。
     const cadWorkspace = api.profile?.capabilities?.cad === true
     api.registerPanel(
       createWorkspaceFilesPanel({

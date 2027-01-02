@@ -9,7 +9,7 @@
  *   - 这些只有"真 npm 安装 → 真子进程服务端 → 真 HTTP API 激活"才能挡住。
  *
  * 脚本做的事情（不碰产品代码行为）：
- *   1. 用 `pnpm pack` 把当前 workspace 的 Bundle / 插件及其依赖闭包打成 tarball；
+ *   1. 用 `pnpm pack` 把当前 workspace 的安装包/ 插件及其依赖闭包打成 tarball；
  *      起一个仅本机可访问的临时 npm registry，只提供这些 tarball，其余外部
  *      依赖（cordis / three / web-ifc / @building-in-one/fem-wasm …）按原样
  *      代理到上游 registry。**不会**从公网 npm 取同名的 Bio workspace 包；
@@ -17,20 +17,20 @@
  *   3. 起一个隔离的、只带 `bio-server` production dependencies 的临时服务端
  *      （不暴露仓库 examples/bio-demo-web 的 devDependencies，也不让仓库同级
  *      fem-rs 目录被候选路径扫到），用真实 HTTP API 完成：
- *        安装 Bundle（SSE）→ /api/bundles → /api/profile/switch →
+ *        安装安装包（SSE）→ /api/bundles → /api/profile/switch →
  *        /api/solve 冒烟 → 重启服务验证持久化 → 移除 / 回退；
- *      `@building-in-one/bio-bundle-struct` 必须从已安装 Bundle 树中解析出
+ *      `@building-in-one/bio-bundle-struct` 必须从已安装的安装包树中解析出
  *      `@building-in-one/fem-wasm`；cad / struct Bundle 必须携带并解析出
  *      `@building-in-one/draft-wasm` 的 io/geom 内核（不依赖本地 draft-rs）；
  *   4. 用真实 npm 安装 `@building-in-one/bio-example-hello-plugin`（workspace
  *      本地 pack），走 `/api/plugins/install`、`/api/plugins`、`/api/plugins/toggle`、
  *      `/api/plugins/remove`，并验证 node_modules 与 package.json 的清理。
- *   5. 验证移除「当前激活且唯一可用的 Bundle」被 409 拦截（不会清空 profile 后
- *      让旧 runtime 继续跑），以及 Bundle 携带 draft-wasm 时 cad 可真实激活；
- *      另用不含 draft-wasm 的 Bundle 视图验证缺失时显式 409 且运行时保持不变。
+ *   5. 验证移除「当前激活且唯一可用的 Bundle」被 409 拦截（不会清空配置后
+ *      让旧 runtime 继续跑），以及安装包携带 draft-wasm 时 cad 可真实激活；
+ *      另用不含 draft-wasm 的安装包视图验证缺失时显式 409 且运行时保持不变。
  *
  * 与发布预检的区别：本脚本验证"装完能不能跑起来"，不是"发布物是否齐全"。
- * 因此默认会为 5 个官方 Base Bundle 一起打包；Bundle 依赖闭包里仍有 private
+ * 因此默认会为 5 个官方基础包一起打包；安装包依赖闭包里仍有 private
  * workspace 包时，脚本会明确打印发布缺口，但不把它当成本 E2E 的失败。
  *
  * 用法：
@@ -155,7 +155,7 @@ export const tempRootOption = flagValue('--temp-root')
 if (help) {
   console.log(`用法: node scripts/e2e-bundle-plugin-lifecycle.mjs [选项]
 
-  --bundles <all|id,id>        额外覆盖的 Bundle（cad / modeling / arch-scheme / struct / bim）
+  --bundles <all|id,id>        额外覆盖的安装包（cad / modeling / arch-scheme / struct / bim）
                               struct 与 modeling 始终运行：前者是启动 bootstrap，
                               后者用于"切走→卸载→重装→回退"的完整生命周期
   --keep                      保留临时目录（失败时也保留更便于排查）
@@ -166,7 +166,7 @@ if (help) {
   --upstream-registry <url>   代理外部包时使用的上游 registry
   --server-entry <file>       覆盖 bootstrap CLI 看到的服务端入口
   --skip-plugins              跳过插件安装/启停/卸载
-  --skip-solve                跳过求解冒烟（仍验证 Bundle 内核与装配）
+  --skip-solve                跳过求解冒烟（仍验证安装包内核与装配）
   --verbose                   打印 npm / 子进程更多细节
 `)
   process.exit(0)
@@ -323,11 +323,11 @@ function isInsideDir(baseDir, targetPath) {
 }
 
 /**
- * 造一个「没有 @building-in-one/draft-wasm」的 Bundle 目录视图，用于验证缺失内核时
+ * 造一个「没有 @building-in-one/draft-wasm」的安装包目录视图，用于验证缺失内核时
  * 服务端显式失败（409）而不是静默继续。
  *
  * Bundle 包本身必须复制为真实目录：`scanBundles` 会 realpath Bundle 根目录，
- * 若根目录仍是指向原树的软链，内核发现就会沿真实路径摸回原 Bundle 树。其余依赖
+ * 若根目录仍是指向原树的软链，内核发现就会沿真实路径摸回原安装包树。其余依赖
  * （插件/运行时）软链即可，唯独排除 draft-wasm。
  */
 function createBundlesViewWithoutDraftWasm(sourceDir, destDir) {
@@ -1122,7 +1122,7 @@ async function switchProfile(baseUrl, profileId) {
     assert.equal(result.json?.profile?.id, profileId, '切换后的 profile.id 必须匹配')
     assert.ok(
       result.json.availableProfiles.some((profile) => profile.id === profileId),
-      'availableProfiles 应包含新 profile',
+      'availableProfiles 应包含新配置',
     )
     return { switched: true, result }
   }
@@ -1208,11 +1208,11 @@ function verifyBundleInstallTree({
   assert.equal(manifest.name, def.packageName)
   assert.ok(isInsideDir(bundlesDir, bundleRoot), `Bundle 包根必须在 ${bundlesDir} 内`)
   if (installedManifest !== undefined) {
-    assert.equal(manifest.version, installedManifest.version, '安装到的 Bundle 版本必须来自本地 pack')
+    assert.equal(manifest.version, installedManifest.version, '安装到的安装包版本必须来自本地 pack')
   }
   const expected = packed.get(def.packageName)
   if (expected !== undefined) {
-    assert.equal(manifest.version, expected.version, '安装后的 Bundle 版本应与本地 pack 一致')
+    assert.equal(manifest.version, expected.version, '安装后的安装包版本应与本地 pack 一致')
   }
   const bundlePath = join(bundleRoot, 'bundle.json')
   assert.ok(existsSync(bundlePath), `Bundle ${bundleId} 缺 bundle.json`)
@@ -1229,7 +1229,7 @@ function verifyBundleInstallTree({
       if (entry === '.' || entry.startsWith('./') || entry.startsWith('../')) {
         const target = resolve(bundleRoot, entry)
         assert.ok(existsSync(target), `Bundle ${bundleId} 的插件 ${item.id} 入口不存在：${target}`)
-        assert.ok(isInsideDir(bundleRoot, target), `插件 ${item.id} 入口越出了 Bundle 根目录`)
+        assert.ok(isInsideDir(bundleRoot, target), `插件 ${item.id} 入口越出了安装包根目录`)
       } else {
         const { root } = resolvePackageFrom(requireFromBundle, entry)
         assertPackageInside(bundlesDir, entry, root)
@@ -1238,7 +1238,7 @@ function verifyBundleInstallTree({
   }
   assert.ok(entryCount > 0, `Bundle ${bundleId} 的 bundle.json 没有声明任何插件入口`)
 
-  // 2) Bundle 声明的直接依赖 + 依赖闭包内 workspace 包都必须来自安装树
+  // 2)安装包声明的直接依赖 + 依赖闭包内 workspace 包都必须来自安装树
   const closureNamesForBundle = collectWorkspaceClosure(workspaceByName, [def.packageName])
   for (const depName of closureNamesForBundle) {
     const { root } = resolvePackageFrom(requireFromBundle, depName)
@@ -1388,7 +1388,7 @@ function verifyBundleInstallTree({
 
 function assertProfileHealthy(profileInfo, bundleId) {
   const def = BUNDLE_DEFS[bundleId]
-  assert.equal(profileInfo.profile?.id, def.profileId, '当前激活 profile.id 不符')
+  assert.equal(profileInfo.profile?.id, def.profileId, '当前激活配置.id 不符')
   assert.deepEqual(
     profileInfo.failed ?? [],
     [],
@@ -1421,7 +1421,7 @@ function assertBuiltinProfilesNotInstalled(bundlesResponse) {
       assert.equal(
         builtin.installed,
         false,
-        `隔离服务端不应能解析内置 profile ${profileId}（否则安装测试会被仓库 devDependencies 掩盖）`,
+        `隔离服务端不应能解析内置配置 ${profileId}（否则安装测试会被仓库 devDependencies 掩盖）`,
       )
     }
   }
@@ -1524,7 +1524,7 @@ export async function runCliJsonAsync(args, env, label) {
 
 async function main() {
   log(`仓库：${repoRoot}`)
-  log(`测试 Bundle：${testedBundleIds.join(', ')}（bootstrap=${BOOTSTRAP_BUNDLE}）`)
+  log(`测试安装包：${testedBundleIds.join(', ')}（bootstrap=${BOOTSTRAP_BUNDLE}）`)
   log(`上游 registry（仅外部依赖）：${upstreamRegistry}`)
   if (offline) log('offline 模式：npm 将使用 --offline（需要 --npm-cache 已预热）')
 
@@ -1573,7 +1573,7 @@ async function main() {
       BIO_BUNDLES_DIR: dirs.bundles,
       BIO_PLUGINS_DIR: dirs.plugins,
       // 关键隔离：空串 + 隔离 HOME/APPDATA 让 server 跳过宿主环境与用户缓存，
-      // 只从已安装 Bundle 补查原生 femrs sidecar / draft-wasm。
+      // 只从已安装的安装包补查原生 femrs sidecar / draft-wasm。
       FEMRS_MODULE: '',
       FEMRS_SIDECAR_BIN: '',
       DRAFT_MODULE: '',
@@ -1626,12 +1626,12 @@ async function main() {
     writeManagedPackageJson(dirs.bundles, 'bio-e2e-bundles')
     writeManagedPackageJson(dirs.plugins, 'bio-e2e-plugins')
 
-    // 隔离服务端 root：只含 production dependencies，避免仓库 devDependencies 掩盖 Bundle 缺包。
+    // 隔离服务端 root：只含 production dependencies，避免仓库 devDependencies 掩盖安装包缺包。
     const serverEntry = prepareIsolatedServerRoot(dirs.server)
     const bootstrapEnv = serverEnvBase()
     const cliServerEntry = serverEntryOption ?? serverEntry
 
-    // 1) CLI 真实安装 bootstrap Bundle（同样是 npm 安装，且有 bootstrap 所需的最小 profile）。
+    // 1) CLI 真实安装 bootstrap Bundle（同样是 npm 安装，且有 bootstrap 所需的最小配置）。
     const bootstrapStarted = Date.now()
     const bootstrapResult = await runCliJsonAsync(
       [
@@ -1681,27 +1681,27 @@ async function main() {
     verifyInstalledBundlesApi(bundlesInfo, [BOOTSTRAP_BUNDLE])
     let profileInfo = await expectJsonOk(server.baseUrl, '/api/profile')
     assertProfileHealthy(profileInfo, BOOTSTRAP_BUNDLE)
-    assert.equal(profileInfo.capabilities?.structAnalysis, true, 'struct profile 必须装配结构分析能力')
+    assert.equal(profileInfo.capabilities?.structAnalysis, true, 'struct 配置必须装配结构分析能力')
     const serverLog = readFileSync(serverLogFiles[0], 'utf8')
     assert.match(
       serverLog,
-      /从已安装 Bundle 发现原生 femrs sidecar/,
-      '服务端必须从已安装 Bundle 树发现原生 femrs sidecar（FEMRS_SIDECAR_BIN/FEMRS_MODULE 已清空）',
+      /从已安装的安装包发现原生 femrs sidecar/,
+      '服务端必须从已安装的安装包树发现原生 femrs sidecar（FEMRS_SIDECAR_BIN/FEMRS_MODULE 已清空）',
     )
     assert.ok(bootstrapTree.kernelBinary, 'struct Bundle 树中应解析出原生 femrs sidecar 二进制')
     assert.ok(
       serverLog.includes(realpathSync(bootstrapTree.kernelBinary)),
-      `服务端发现的原生 femrs sidecar 应来自 Bundle 安装树（${bootstrapTree.kernelBinary}）`,
+      `服务端发现的原生 femrs sidecar 应来自安装包安装树（${bootstrapTree.kernelBinary}）`,
     )
     assert.match(
       serverLog,
-      /从已安装 Bundle 发现 draft-wasm\/io 内核/,
-      '服务端必须从已安装 Bundle 树发现 draft-wasm/io 内核（DRAFT_MODULE 已清空）',
+      /从已安装的安装包发现 draft-wasm\/io 内核/,
+      '服务端必须从已安装的安装包树发现 draft-wasm/io 内核（DRAFT_MODULE 已清空）',
     )
     assert.match(
       serverLog,
-      /从已安装 Bundle 发现 draft-wasm\/geom 内核/,
-      '服务端必须从已安装 Bundle 树发现 draft-wasm/geom 内核（DRAFT_GEOM_MODULE 已清空）',
+      /从已安装的安装包发现 draft-wasm\/geom 内核/,
+      '服务端必须从已安装的安装包树发现 draft-wasm/geom 内核（DRAFT_GEOM_MODULE 已清空）',
     )
     assert.ok(
       bootstrapTree.draftKernelRoots,
@@ -1713,15 +1713,15 @@ async function main() {
     ]) {
       assert.ok(
         serverLog.includes(realpathSync(file)),
-        `服务端发现的 draft-wasm/${label} 内核应来自 Bundle 安装树（${file}）`,
+        `服务端发现的 draft-wasm/${label} 内核应来自安装包安装树（${file}）`,
       )
     }
     log(
       '✓ 启动即从已安装 struct Bundle 激活（无仓库 devDependencies / 无仓库内核候选路径；' +
-        'fem-wasm 与 draft-wasm 均来自 Bundle 树）',
+        'fem-wasm 与 draft-wasm 均来自安装包树）',
     )
 
-    // 任务 A：当前激活且唯一可用的 Bundle 不可移除（409），不能清空 availableProfiles
+    // 任务 A：当前激活且唯一可用的安装包不可移除（409），不能清空 availableProfiles
     // 后把旧 runtime 留到下次重启才失败。
     const blockedActiveRemoval = await requestJson(server.baseUrl, '/api/bundles/remove', {
       method: 'POST',
@@ -1730,13 +1730,13 @@ async function main() {
     assert.equal(
       blockedActiveRemoval.status,
       409,
-      `唯一激活 Bundle 移除应返回 409，实际 HTTP ${blockedActiveRemoval.status}\n` +
+      `唯一激活安装包移除应返回 409，实际 HTTP ${blockedActiveRemoval.status}\n` +
         tail(blockedActiveRemoval.text, 20),
     )
     assert.equal(blockedActiveRemoval.json?.error?.code, 'last-active-profile')
     assert.match(
       blockedActiveRemoval.json?.error?.message ?? '',
-      /不能移除当前激活的 Bundle/,
+      /不能移除当前激活的安装包/,
       '拦截文案应说明不能移除唯一激活 Bundle',
     )
     bundlesInfo = await expectJsonOk(server.baseUrl, '/api/bundles')
@@ -1745,9 +1745,9 @@ async function main() {
     assertProfileHealthy(profileInfo, BOOTSTRAP_BUNDLE)
     assert.ok(
       existsSync(join(dirs.bundles, 'node_modules', ...BUNDLE_DEFS[BOOTSTRAP_BUNDLE].packageName.split('/'))),
-      '被拦截的移除不应删除 Bundle 目录',
+      '被拦截的移除不应删除安装包目录',
     )
-    log('✓ 唯一激活 Bundle 移除被 409 拦截，运行时与安装树保持不变')
+    log('✓ 唯一激活安装包移除被 409 拦截，运行时与安装树保持不变')
 
     if (!skipSolve) {
       const solveStarted = Date.now()
@@ -1820,7 +1820,7 @@ async function main() {
       )
       assert.ok(
         !existsSync(join(dirs.bundles, 'node_modules', ...def.packageName.split('/'))),
-        `移除后 Bundle 目录仍存在：${def.packageName}`,
+        `移除后安装包目录仍存在：${def.packageName}`,
       )
       return { removed, bundlesInfo: after, elapsedMs: Date.now() - removeStarted }
     }
@@ -1879,7 +1879,7 @@ async function main() {
       )
       log('✓ CLI plugin list 读取到同一份真实安装')
 
-      // 5) 重启服务端：Bundle 安装、激活 profile 与外部插件都应持久化。
+      // 5) 重启服务端：安装包安装、激活配置与外部插件都应持久化。
       await server.stop()
       server = await startServer('restart', undefined)
       bundlesInfo = await expectJsonOk(server.baseUrl, '/api/bundles')
@@ -1890,7 +1890,7 @@ async function main() {
       const persistedPlugin = pluginsInfo.plugins.find((plugin) => plugin.id === PLUGIN_ID)
       assert.ok(persistedPlugin, '重启后 /api/plugins 未保留已安装的外部插件')
       assert.equal(persistedPlugin.enabled, true, '重启后外部插件应自动启用')
-      log('✓ 重启后 Bundle 安装、激活 profile 与外部插件均持久化')
+      log('✓ 重启后安装包安装、激活配置与外部插件均持久化')
       if (!skipSolve) {
         const solveResult = await requestJson(server.baseUrl, '/api/solve', {
           method: 'POST',
@@ -1950,10 +1950,10 @@ async function main() {
       verifyInstalledBundlesApi(bundlesInfo, [BOOTSTRAP_BUNDLE, SWITCH_AWAY_BUNDLE])
       profileInfo = await expectJsonOk(server.baseUrl, '/api/profile')
       assertProfileHealthy(profileInfo, BOOTSTRAP_BUNDLE)
-      log('✓ 重启后 Bundle 安装与激活 profile 持久化')
+      log('✓ 重启后安装包安装与激活配置持久化')
     }
 
-    // 6) 移除激活中的 modeling：应回退到默认 struct（默认 profile 已安装）。
+    // 6) 移除激活中的 modeling：应回退到默认 struct（默认配置已安装）。
     switched = await switchProfile(server.baseUrl, BUNDLE_DEFS[SWITCH_AWAY_BUNDLE].profileId)
     assert.equal(switched.switched, true)
     profileInfo = await expectJsonOk(server.baseUrl, '/api/profile')
@@ -1962,18 +1962,18 @@ async function main() {
       method: 'POST',
       body: { id: SWITCH_AWAY_BUNDLE, confirm: true },
     })
-    assert.equal(removeActive.reload, true, '移除激活 Bundle 应触发回退与重载')
-    assert.equal(removeActive.restartRequired, false, '存在可回退 profile 时不应要求重启')
+    assert.equal(removeActive.reload, true, '移除激活安装包应触发回退与重载')
+    assert.equal(removeActive.restartRequired, false, '存在可回退配置时不应要求重启')
     profileInfo = await expectJsonOk(server.baseUrl, '/api/profile')
     assert.equal(profileInfo.profile.id, BUNDLE_DEFS[BOOTSTRAP_BUNDLE].profileId, '应回退到默认 struct')
     bundlesInfo = await expectJsonOk(server.baseUrl, '/api/bundles')
     assert.ok(
       !bundlesInfo.installedBundles.some((bundle) => bundle.id === SWITCH_AWAY_BUNDLE),
-      '移除激活 Bundle 后 /api/bundles 仍包含它',
+      '移除激活安装包后 /api/bundles 仍包含它',
     )
-    log('✓ 移除激活 Bundle 后回退到 struct')
+    log('✓ 移除激活安装包后回退到 struct')
 
-    // 7) 其余 Bundle：安装 → 切换（cad 由 Bundle 自带 draft-wasm）→ 切回 → 卸载。
+    // 7) 其余安装包：安装 → 切换（cad 由安装包自带 draft-wasm）→ 切回 → 卸载。
     const extraBundles = testedBundleIds.filter(
       (id) => id !== BOOTSTRAP_BUNDLE && id !== SWITCH_AWAY_BUNDLE,
     )
@@ -2010,13 +2010,13 @@ async function main() {
           'cad profile 必须装配 bio-plugin-cad',
         )
         cadActivation = 'verified'
-        log('✓ cad-only 激活成功（draft-wasm 由 Bundle 依赖提供）')
+        log('✓ cad-only 激活成功（draft-wasm 由安装包依赖提供）')
       }
       // 切回 struct，再卸载非激活 Bundle
       await switchProfile(server.baseUrl, BUNDLE_DEFS[BOOTSTRAP_BUNDLE].profileId)
 
       if (bundleId === 'cad') {
-        // 负向覆盖：Bundle 视图缺少 draft-wasm 时，cad 切换应显式 409 且运行时保持
+        // 负向覆盖：安装包视图缺少 draft-wasm 时，cad 切换应显式 409 且运行时保持
         // struct（不能先 dispose 再发现失败，也不能回退到本地 draft-rs）。
         const bundlesNoDraft = join(tempRoot, 'bundles-no-draft')
         createBundlesViewWithoutDraftWasm(dirs.bundles, bundlesNoDraft)
@@ -2045,11 +2045,11 @@ async function main() {
         const noDraftLog = readFileSync(server.logFile, 'utf8')
         assert.doesNotMatch(
           noDraftLog,
-          /从已安装 Bundle 发现 draft-wasm/,
-          '不含 draft-wasm 的 Bundle 视图不应发现 draft 内核',
+          /从已安装的安装包发现 draft-wasm/,
+          '不含 draft-wasm 的安装包视图不应发现 draft 内核',
         )
         assert.match(noDraftLog, /未找到 draft-geom 的 WASM 产物/)
-        log('✓ 缺 draft-wasm 时 cad 切换显式 409，运行时保持 struct 且未发现 Bundle 内核')
+        log('✓ 缺 draft-wasm 时 cad 切换显式 409，运行时保持 struct 且未发现安装包内核')
         await server.stop()
         server = await startServer('after-no-draft-kernel', BUNDLE_DEFS[BOOTSTRAP_BUNDLE].profileId)
       }
@@ -2060,7 +2060,7 @@ async function main() {
       assert.equal(removed.ok, true)
       assert.ok(
         !existsSync(join(dirs.bundles, 'node_modules', ...BUNDLE_DEFS[bundleId].packageName.split('/'))),
-        `卸载后 Bundle 目录仍存在：${BUNDLE_DEFS[bundleId].packageName}`,
+        `卸载后安装包目录仍存在：${BUNDLE_DEFS[bundleId].packageName}`,
       )
       const afterRemove = await expectJsonOk(server.baseUrl, '/api/bundles')
       assert.ok(

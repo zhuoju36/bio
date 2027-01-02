@@ -20,7 +20,7 @@ test('site addon：清单是合法的 addon bundle', () => {
 
 test('site addon：只扩展 arch-scheme 的 0.1.x，且 layer 里是真实插件清单', () => {
   assert.deepEqual(SITE_ADDON.extends, { bundle: 'arch-scheme', range: '^0.1.0' })
-  assert.equal(SITE_ADDON.order, 20, '排在日照 addon（10）之后')
+  assert.equal(SITE_ADDON.order, 20, '排在日照扩展包（10）之后')
   assert.deepEqual(SITE_ADDON.capabilities, ['site'])
   assert.deepEqual(SITE_ADDON.permissions, ['ui.ribbon', 'cad.read', 'cad.write'])
   assert.deepEqual(SITE_ADDON.engines, { bio: '>=0.1.0' })
@@ -47,7 +47,7 @@ test('site addon：与 base 组合成功，插件排在 base 的层之后', () =
   assert.equal(composition.ok, true)
   assert.ok(composition.profile !== null)
   const layerIds = composition.profile.layers.map((layer) => layer.layerId)
-  assert.equal(layerIds.at(-1), SITE_ADDON_LAYER_ID, 'addon 层必须叠加在 base 之后')
+  assert.equal(layerIds.at(-1), SITE_ADDON_LAYER_ID, '扩展包层必须叠加在 base 之后')
   assert.deepEqual(
     composition.profile.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
     [

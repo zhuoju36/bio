@@ -41,7 +41,7 @@ function createFakeBundlesDir(t: { after: (fn: () => void) => void }): {
   return { bundlesDir, packageRoot }
 }
 
-test('discoverInstalledBundleDraftKernels：从已安装 Bundle 目录解析 draft-wasm io/geom', (t) => {
+test('discoverInstalledBundleDraftKernels：从已安装的安装包目录解析 draft-wasm io/geom', (t) => {
   const { bundlesDir, packageRoot } = createFakeBundlesDir(t)
   const found = discoverInstalledBundleDraftKernels([join(bundlesDir, 'node_modules', 'bio-bundle-cad'), bundlesDir])
 

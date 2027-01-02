@@ -1,7 +1,7 @@
 /**
  * 从宿主上下文安全取文档校验用的特化注册表。
  *
- * 没有工作台的 profile（cad-only / modeling / arch-scheme / bim）没有
+ * 没有工作台的配置（cad-only / modeling / arch-scheme / bim）没有
  * `structSpecializations`。这时必须返回 `undefined`，让校验器按空注册表降级；
  * 不能返回 `{ specializations: undefined }`——那会在 `specializations.has`
  * 处抛 TypeError，被误报成版本门失败，甚至让打开/校验接口 500。

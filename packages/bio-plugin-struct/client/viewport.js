@@ -9039,7 +9039,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 连接编辑 / 删除的跨包请求（`bio:struct-link-edit` / `bio:struct-link-delete`）。
      *
      * 为什么用窗口事件：模型树与属性面板在 `bio-plugin-struct-workbench`，
-     * 两个客户端插件互不依赖（换 profile 可能只装一个）。连接的 HTTP 写入口
+     * 两个客户端插件互不依赖（换配置可能只装一个）。连接的 HTTP 写入口
      * 在本插件（与构件 / 节点的 POST 同一条 `postDraw`），工作台只派发意图，
      * `detail.handled` 告诉它"有没有人接住"——没装视口时如实提示，不假装。
      */
@@ -9116,7 +9116,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *
      * 只影响绘制，不改变视口选择。空载荷 = 用户改选了别的对象，清掉高亮。
      * 事件名在 `bio-plugin-struct-workbench/client/store.js` 的同名常量里，
-     * 两个客户端插件互不依赖（换 profile 可能只装一个）。
+     * 两个客户端插件互不依赖（换配置可能只装一个）。
      */
     const GROUP_HIGHLIGHT_EVENT = 'bio:struct-group-highlight'
     const onGroupHighlight = (event) => {

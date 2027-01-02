@@ -3,7 +3,7 @@
  *
  * 与具体 HTTP 运行时（Node `http` / Fetch / Worker）解耦：
  * 专业插件在 `apply(ctx)` 时通过 `ctx.bio.http.register(...)` 声明框架无关的
- * 请求处理器，并在卸载或切换 profile 时随 `Disposable` 自动注销。
+ * 请求处理器，并在卸载或切换配置时随 `Disposable` 自动注销。
  */
 
 import { createDisposable } from './disposable.ts'

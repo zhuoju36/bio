@@ -10,7 +10,7 @@ import { createSettingsFromRuntime } from './settings-bridge.ts'
 
 const HERE = import.meta.dirname
 
-/** 一个含两个插件的 profile：一个可配置，一个不可配置。 */
+/** 一个含两个插件的配置：一个可配置，一个不可配置。 */
 const PROFILE: BioProfile = {
   id: 'test',
   name: '测试',
@@ -58,11 +58,11 @@ test('闭环：设置只列出装了且声明了 Config 的插件', async () => 
   await host.stop()
 })
 
-test('闭环：profile 的 config 成为设置的三层合并里的基线', async () => {
+test('闭环：配置的 config 成为设置的三层合并里的基线', async () => {
   const { host, runtime, settings } = await harness()
 
   const view = (await settings.describe()).find((entry) => entry.ns === 'configurable')!
-  assert.equal(view.value['section'], '250x500', 'profile 基线覆盖 schema 默认值')
+  assert.equal(view.value['section'], '250x500', '配置基线覆盖 schema 默认值')
   assert.equal(view.value['levels'], 3, '未覆盖的字段仍是 schema 默认值')
   assert.deepEqual(view.base, { section: '250x500' })
 
@@ -109,7 +109,7 @@ test('闭环：非法配置被拒绝，插件保持原配置', async () => {
   await host.stop()
 })
 
-test('闭环：恢复默认回到 profile 基线', async () => {
+test('闭环：恢复默认回到配置基线', async () => {
   const { host, runtime, settings } = await harness()
 
   await settings.update('configurable', { section: '999x999' })
@@ -117,7 +117,7 @@ test('闭环：恢复默认回到 profile 基线', async () => {
 
   const service = () =>
     (host.ctx as unknown as Record<string, { resolved: Record<string, unknown> }>)['configurable']!
-  assert.equal(service().resolved['section'], '250x500', '应回到 profile 基线而不是 schema 默认值')
+  assert.equal(service().resolved['section'], '250x500', '应回到配置基线而不是 schema 默认值')
 
   await runtime.dispose()
   await host.stop()

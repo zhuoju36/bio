@@ -42,7 +42,7 @@ test('multistory addon：清单是合法的 addon bundle，只扩展 struct 的 
   assert.equal(manifest.trustLevel, 'official')
 })
 
-test('multistory addon：与 struct base 组合成功，addon 层排在 base 之后', () => {
+test('multistory addon：与 struct base 组合成功，扩展包层排在 base 之后', () => {
   const composition = composeBundles({
     base: STRUCT_BUNDLE,
     addons: [STRUCT_MULTISTORY_ADDON],
@@ -51,7 +51,7 @@ test('multistory addon：与 struct base 组合成功，addon 层排在 base 之
   assert.equal(composition.ok, true)
   assert.ok(composition.profile !== null)
   const layerIds = composition.profile.layers.map((layer) => layer.layerId)
-  assert.equal(layerIds.at(-1), STRUCT_MULTISTORY_ADDON_LAYER_ID, 'addon 层必须叠加在 base 之后')
+  assert.equal(layerIds.at(-1), STRUCT_MULTISTORY_ADDON_LAYER_ID, '扩展包层必须叠加在 base 之后')
   const manifestIds = composition.profile.layers.flatMap((layer) =>
     layer.manifests.map((manifest) => manifest.id),
   )

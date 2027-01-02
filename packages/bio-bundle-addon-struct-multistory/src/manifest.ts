@@ -1,9 +1,9 @@
 /**
- * 多高层结构 **addon bundle** —— `struct` Base Bundle 的专属叠加层（ADR-0085）。
+ * 多高层结构 **扩展包** —— `struct` 基础包的专属叠加层（ADR-0085）。
  *
- * 为什么是 addon 而不是塞进 `@building-in-one/bio-bundle-struct` 的 Base Bundle：
- * 通用结构 Base Bundle 服务桥梁、空间网壳、塔架、工业构筑物等多类结构，不应默认
- * 携带多高层特化（ADR-0017 / ADR-0033 / ADR-0071）。addon 让多高层能力显式、
+ * 为什么是扩展包而不是塞进 `@building-in-one/bio-bundle-struct` 的基础包：
+ * 通用结构基础包服务桥梁、空间网壳、塔架、工业构筑物等多类结构，不应默认
+ * 携带多高层特化（ADR-0017 / ADR-0033 / ADR-0071）。扩展包让多高层能力显式、
  * 可审计、可整体卸载，并让用户从 npm（`BIO_BUNDLES_DIR`）按需安装。
  *
  * 清单是 TS 对象而不是只有 `bundle.json`：字段改名 / 漏字段要参与类型检查；
@@ -12,17 +12,17 @@
 
 import type { BioBundleManifest } from '@building-in-one/bio-bundle'
 
-/** addon 的 layer id（稳定且与包名解耦，只用于装配报告与锁文件）。 */
+/** 扩展包的 layer id（稳定且与包名解耦，只用于装配报告与锁文件）。 */
 export const STRUCT_MULTISTORY_ADDON_LAYER_ID =
   'addon-struct-multistory'
 
-/** 官方 addon bundle：把 `bio-plugin-struct-multistory` 叠加到 `struct`。 */
+/** 官方扩展包：把 `bio-plugin-struct-multistory` 叠加到 `struct`。 */
 export const STRUCT_MULTISTORY_ADDON: BioBundleManifest = {
   schemaVersion: 1,
   kind: 'addon',
   id: 'struct-multistory',
   name: '多高层结构',
-  description: '结构 addon：显式楼层编组、楼层指标与「多高层」Ribbon 页签（ADR-0085 M1）',
+  description: '结构扩展包：显式楼层编组、楼层指标与「多高层」Ribbon 页签（ADR-0085 M1）',
   version: '0.1.0',
   publisher: {
     id: 'bio',
@@ -31,7 +31,7 @@ export const STRUCT_MULTISTORY_ADDON: BioBundleManifest = {
   },
   // 只扩展 struct 的 0.1.x：base 的层/能力变了要显式复核，而不是静默叠加。
   extends: { bundle: 'struct', range: '^0.1.0' },
-  // addon 排序（默认 0）：后续结构专业 addon 用正数排在多高层之后即可。
+  // 扩展包排序（默认 0）：后续结构专业扩展包用正数排在多高层之后即可。
   order: 10,
   layers: [
     {

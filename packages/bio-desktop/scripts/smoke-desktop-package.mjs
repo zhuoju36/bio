@@ -3,7 +3,7 @@
  * 桌面端打包产物真实启动冒烟测试（Layer 2）。
  *
  * 与仅检查文件是否存在的静态校验不同，本脚本会真正模拟桌面端首次冷启动：
- *  1. 校验 `resources/` 下的内置服务端与预置 Bundle 关键文件完整；
+ *  1. 校验 `resources/` 下的内置服务端与预置安装包关键文件完整；
  *  2. 在隔离临时目录执行与 `packages/bio-desktop/src/runtime.ts` 等价的首次播种
  *     （将 `resources/bundled-bundles/node_modules/@building-in-one/bio-bundle-modeling`
  *     拷入隔离 `BIO_BUNDLES_DIR`）；
@@ -95,7 +95,7 @@ export function parseSmokeArgs(argv) {
 }
 
 /**
- * 校验打包好的 `resources` 目录包含必需的服务端与预置 Bundle 文件。
+ * 校验打包好的 `resources` 目录包含必需的服务端与预置安装包文件。
  */
 export function verifyPackagedResources(resourcesDir) {
   const missing = []
@@ -386,7 +386,7 @@ export async function runPackagedServerSmoke({
     }
     if (failed.length > 0) {
       throw new Error(
-        `[desktop-smoke] ❌ 默认工作台存在加载失败的插件：${JSON.stringify(failed)}`,
+        `[desktop-smoke] ❌ 默认配置存在加载失败的插件：${JSON.stringify(failed)}`,
       )
     }
     if (!cad3d) {

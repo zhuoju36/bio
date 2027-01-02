@@ -124,7 +124,7 @@ test('PluginCatalogClient：命中 TTL 缓存、支持 forceRefresh、离线时�
   assert.equal(badUrl.plugins.length, 0)
 })
 
-test('parseBundleCatalogPayload 与 BundleCatalogClient：校验 addon extends 并拉取 Bundle 目录', async () => {
+test('parseBundleCatalogPayload 与 BundleCatalogClient：校验 addon extends 并拉取安装包目录', async () => {
   const parsed = parseBundleCatalogPayload({
     schemaVersion: 1,
     updatedAt: '2026-12-14T00:00:00Z',
@@ -134,7 +134,7 @@ test('parseBundleCatalogPayload 与 BundleCatalogClient：校验 addon extends �
         packageName: '@building-in-one/bio-bundle-struct',
         kind: 'base',
         name: '结构设计',
-        description: '结构工作台 Profile',
+        description: '结构设计配置',
         category: 'structural',
         official: true,
         status: 'available',

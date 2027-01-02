@@ -4,7 +4,7 @@
  * 边界：
  * - 先校验输入数量与形状（空 batch 拒绝并引导改用 `python.run_analysis`，上限 200 条）；
  * - 执行前全量策略审查（All-or-Nothing）：任何一条违反求解禁令、递归 python.*、
- *   危险动词/命名空间、不存在、客户端工具、profile 能力缺失或非 `reversible` 影响面，
+ *   危险动词/命名空间、不存在、客户端工具、配置能力缺失或非 `reversible` 影响面，
  *   立即整批拒绝（**零执行、零写入**）；
  * - 运行时守卫：求解进行中、未打开文档或模型锁定时拒绝；
  * - 原子事务执行：经 `DocumentSession.runBatchTransaction` 顺序执行每条工具，
@@ -169,7 +169,7 @@ function evaluateOpPolicy(
     return {
       ok: false,
       name: toolName,
-      reason: `工具 ${toolName} 不属于当前 profile 的可用能力范围`,
+      reason: `工具 ${toolName} 不属于当前配置的可用能力范围`,
     }
   }
 

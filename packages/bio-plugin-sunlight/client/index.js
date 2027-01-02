@@ -29,7 +29,7 @@
  *
  * ## 装配顺序与降级
  *
- * arch-scheme 的装配是 AI → 命令 → 视口 → 三维 CAD → 日照（addon 层最后），
+ * arch-scheme 的装配是 AI → 命令 → 视口 → 三维 CAD → 日照（扩展包层最后），
  * 但**不能**假设 `bio-plugin-cad3d` 已经建好三维视口宿主：`api.viewport`
  * 是"注册与附着解耦"的服务（M0），provider 先排队、宿主 `attachHost()` 后
  * 才 build。因此这里注册 provider 不检查 `attached`。
@@ -117,7 +117,7 @@ const ICON_SHADOW = svg(
     '<path d="M4.5 1.3v1M1.5 4.5h1M2.4 2.4l.7.7M6.6 2.4l-.7.7"/>',
 )
 
-/** 插件 id（与 profile 清单一致）。 */
+/** 插件 id（与配置清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-sunlight'
 
 /** 「日照」页签描述；`order: 95` 是 ADR-0064 §2 的产品位次。 */
@@ -170,7 +170,7 @@ const plugin = {
 
     const state = createViewerState()
     /**
-     * M2 场地联动：只读 `site.context.v1`（场地 addon 可能更晚装配，链接会在
+     * M2 场地联动：只读 `site.context.v1`（场地扩展包可能更晚装配，链接会在
      * 服务发布时自动 attach）。没有 `api.services`（旧宿主）时 getContext()
      * 恒为 null，行为与 M1 完全一致。
      */

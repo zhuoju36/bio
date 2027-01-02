@@ -7,12 +7,12 @@
  * 所以这里的 `apply` 是空的。
  *
  * 之所以仍然保留一个合法的 cordis 组件（而不是把清单 entry 直接指向
- * 客户端目录）：profile 清单的 `entry` 是**服务端**装载入口，loader 会
+ * 客户端目录）：配置清单的 `entry` 是**服务端**装载入口，loader 会
  * `import()` 它并 `ctx.use()`；返回一个带 `apply` 的对象是最小的合法形态。
  * 没有 `inject`：不依赖任何槽位，装不装都不影响其它插件。
  */
 
-/** 插件 id，与 profile 清单、面板 id 前缀保持一致。 */
+/** 插件 id，与配置清单、面板 id 前缀保持一致。 */
 export const PLUGIN_ID = 'bio-plugin-files'
 
 /** 最小 cordis 组件：服务端没有可注册的东西。 */

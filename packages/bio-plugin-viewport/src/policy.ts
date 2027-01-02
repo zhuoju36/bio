@@ -41,7 +41,7 @@ export const MAX_PIXEL_RATIO = 4
  * 合并/校验策略。
  *
  * 非法值**抛错**而不是静默回退：策略是装配契约，部署方写错时应当启动即失败
- * （profile 装配诊断可读），而不是在某个视口上表现为"怎么比别的专业糊"。
+ * （配置装配诊断可读），而不是在某个视口上表现为"怎么比别的专业糊"。
  */
 export function normalizeViewportPolicy(
   input: Partial<Viewport3dPolicy> = {},

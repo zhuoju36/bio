@@ -60,7 +60,7 @@ test('describe：三层合并——默认值 → profile 基线 → 用户层', 
   const view = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
 
   assert.equal(view.value['beamSection'], '300x600', 'schema 默认值')
-  assert.equal(view.value['levels'], 5, 'profile 基线覆盖默认值')
+  assert.equal(view.value['levels'], 5, '配置基线覆盖默认值')
   assert.equal(view.value['material'], 'C40', '用户层覆盖前两层')
   assert.equal(view.value['includeGrid'], false, '未涉及的字段仍是默认值')
 
@@ -193,7 +193,7 @@ test('mutate：unset 把字段从用户层移除，回落到基线', async () =>
   await service.mutate('bio-struct-from-draft', [{ op: 'unset', path: ['levels'] }])
 
   const after = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
-  assert.equal(after.value['levels'], 5, '应回落到 profile 基线')
+  assert.equal(after.value['levels'], 5, '应回落到配置基线')
   assert.ok(!Object.hasOwn(after.user ?? {}, 'levels'))
 })
 
@@ -291,7 +291,7 @@ test('secret：reset 后 secrets.apiKey=false，用户层清空', async () => {
   assert.deepEqual(view.secrets, { apiKey: false })
 })
 
-test('secret：profile 基线里的明文同样被掩码（base 不回显）', async () => {
+test('secret：配置基线里的明文同样被掩码（base 不回显）', async () => {
   const service = createSettingsService({
     source: {
       entries: () => [

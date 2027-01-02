@@ -3,8 +3,8 @@
  *
  * 保持零 Electron 类型硬耦合，以便 Node 下独立单测：
  * - 端口冲突自适应（首选 5199，占用时回退系统随机本地环回端口）；
- * - 数据目录与外部 Bundle 目录跨平台解析（与 `bio-cli` 一致）；
- * - 首次离线冷启动时若用户 Bundle 目录为空，自动播种预置的 `modeling` Bundle；
+ * - 数据目录与外部安装包目录跨平台解析（与 `bio-cli` 一致）；
+ * - 首次离线冷启动时若用户安装包目录为空，自动播种预置的 `modeling` Bundle；
  * - 通过 `ELECTRON_RUN_AS_NODE=1` 以独立子进程拉起 `server.js` 并接管 `exit 75` 平滑重启。
  */
 
@@ -97,7 +97,7 @@ function directoryHasAnyBundle(bundlesDir: string): boolean {
         if (existsSync(scopedDir)) {
           const scoped = readdirSync(scopedDir, { withFileTypes: true })
           // 契约包 `bio-bundle` 与 Addon `bio-bundle-addon-*` 都不是可启动的
-          // Base Bundle，不能因为它们存在就跳过默认工作台播种。
+          // 基础包，不能因为它们存在就跳过默认配置播种。
           if (
             scoped.some(
               (d) =>
@@ -120,7 +120,7 @@ function directoryHasAnyBundle(bundlesDir: string): boolean {
 }
 
 /**
- * 桌面端首次启动防空缺：当打包服务端已裁掉专业插件、且用户 Bundle 目录尚未安装任何工作台时，
+ * 桌面端首次启动防空缺：当打包服务端已裁掉专业插件、且用户安装包目录尚未安装任何工作台时，
  * 从应用安装包内置的 `resources/bundled-bundles` 复制一份 `bio-bundle-modeling` 到用户目录，
  * 保证无网双开也立即进入三维建模工作台，且用户后续仍可自由更新/卸载/扩展。
  */

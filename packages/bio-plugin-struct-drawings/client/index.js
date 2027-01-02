@@ -13,7 +13,7 @@
  * 打开只读当前结构项目（`GET /api/struct/document.json`），在浏览器里生成
  * 所选规格/方向的图纸并下载 SVG/DXF/PNG。不注册服务端能力、不开路由、不写项目文档。
  *
- * 本插件只装配到 struct profile；其它 profile 不加载它。宿主缺少功能区 API 时
+ * 本插件只装配到 struct 配置；其它配置不加载它。宿主缺少功能区 API 时
  * 各给一次可读提示，不假装注册成功；对话框能力缺失时命令会提示无法打开。
  */
 
@@ -52,7 +52,7 @@ const ICON_THREE_VIEW = svg(
     '<path d="M11 7h3M7 10v5" stroke-dasharray="2 2"/>',
 )
 
-/** 插件 id（与 profile 清单一致）。 */
+/** 插件 id（与配置清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-struct-drawings'
 
 /** Ribbon 页签 id / 排序。 */

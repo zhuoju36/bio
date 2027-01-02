@@ -14,7 +14,7 @@
  * 只覆盖**两个后端都必须具备**的基础路径：body（create/query/tessellate/
  * dispose）、精确曲线（circle）、几何曲面（planar）、能力表、缺失对象错误。
  * 高级能力（NURBS 控制网、B-rep 编辑等）不属于基础契约，留在各自后端的
- * 扩展测试里，避免"native 还没实现 → Base Bundle 整片 skipped"。
+ * 扩展测试里，避免"native 还没实现 → 基础包整片 skipped"。
  */
 
 import assert from 'node:assert/strict'

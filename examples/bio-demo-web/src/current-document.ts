@@ -275,7 +275,7 @@ export class DocumentSession {
    *
    * 边界：**进程级**，同一进程的所有连接共享一把锁（不是多用户鉴权）；
    * 不随文档保存。打开/替换文档时由路由调用 {@link setLocked}(false) 释放
-   * （锁属于旧模型），换 profile 时服务端换新 `DocumentSession`，自然复位。
+   * （锁属于旧模型），换配置时服务端换新 `DocumentSession`，自然复位。
    */
   #locked = false
 

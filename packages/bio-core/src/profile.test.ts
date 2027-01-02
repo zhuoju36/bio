@@ -10,7 +10,7 @@ const manifest = (
   extra: Partial<PluginManifest> = {},
 ): PluginManifest => ({ id, entry: `@building-in-one/bio-${id}`, ...extra })
 
-/** CAD 基线：每个专业 profile 都含。 */
+/** CAD 基线：每个专业配置都含。 */
 const CAD_BASELINE: ProfileLayer = {
   layerId: 'cad',
   manifests: [
@@ -51,7 +51,7 @@ test('组合：基线 + 专业层扁平化为一个装配', () => {
   assert.deepEqual(disabled, [])
 })
 
-test('组合：CAD 基线进入每个专业 profile（不需要 baseline 标记）', () => {
+test('组合：CAD 基线进入每个专业配置（不需要 baseline 标记）', () => {
   for (const id of ['struct', 'arch', 'mep']) {
     const { manifests } = composeProfile({
       id,

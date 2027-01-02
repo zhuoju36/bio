@@ -1777,7 +1777,7 @@ function describeCheckSummary(
   if (summary.total === 0) {
     if (registered === 0) {
       return (
-        '未配置规范验算：当前 profile 没有登记任何验算规格（0 条），' +
+        '未配置规范验算：当前配置没有登记任何验算规格（0 条），' +
         '因此不能得出"通过"结论。请装配规范插件（如 @building-in-one/bio-plugin-norm-cn）后重试。'
       )
     }
@@ -4539,7 +4539,7 @@ function listCombinationGeneratorsTool(deps: StructToolDeps): ToolDescriptor {
     name: 'struct.list_combination_generators',
     impact: 'read',
     description:
-      '列出当前 profile 已登记的自动组合生成器（id、显示名、规范与版本）。只读，' +
+      '列出当前配置已登记的自动组合生成器（id、显示名、规范与版本）。只读，' +
       '不生成、不写文档。自动组合生成使用的 generatorId 必须取这里的 id；' +
       '空表表示没有装配提供生成器的规范插件（如 @building-in-one/bio-plugin-norm-cn），' +
       '不是"当前模型不需要组合"。',
@@ -4586,8 +4586,8 @@ function listCombinationGeneratorsTool(deps: StructToolDeps): ToolDescriptor {
         })),
         note:
           generators.length === 0
-            ? '当前 profile 没有登记任何自动组合生成器：请装配提供生成器的规范插件（如 @building-in-one/bio-plugin-norm-cn）。'
-            : `当前 profile 已登记 ${generators.length} 个自动组合生成器。`,
+            ? '当前配置没有登记任何自动组合生成器：请装配提供生成器的规范插件（如 @building-in-one/bio-plugin-norm-cn）。'
+            : `当前配置已登记 ${generators.length} 个自动组合生成器。`,
       }
     },
   })

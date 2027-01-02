@@ -96,7 +96,7 @@
 
 # 多高层结构：显式楼层编组、自动划层、楼层表与楼层指标
 
-> 多高层是**可选官方 Addon**（默认 `struct` 不含它）：安装 `@building-in-one/bio-bundle-addon-struct-multistory`（`extends: struct`）后才出现 `storey.*` 指标、`struct.*storey*` 工具、「多高层」Ribbon 与 `/api/struct/multistory/*` 路由；未安装时工具不存在、相关文档仍可按通用编组只读打开。
+> 多高层是**可选官方扩展包**（默认 `struct` 不含它）：安装 `@building-in-one/bio-bundle-addon-struct-multistory`（`extends: struct`）后才出现 `storey.*` 指标、`struct.*storey*` 工具、「多高层」Ribbon 与 `/api/struct/multistory/*` 路由；未安装时工具不存在、相关文档仍可按通用编组只读打开。
 
 ## 1. 两种楼层编组（先读懂再写）
 
@@ -141,7 +141,7 @@
 - `storey-clear-conflict`：同一条既有 `clear:true` 又带标高/层高；只保留一种意图。
 - 文档无楼层/无工况：`notes` 会说明原因；先建/指定楼层，再让用户完成求解。
 - 模型已锁定（HTTP 写接口 422 `model-locked`）：先请用户在「模型」页解锁；解锁有可用结果时会先确认删除结果，不要绕过锁直接改文档。
-- 未安装多高层 Addon：工具与 `/api/struct/multistory/*` 路由都不存在（`/api/tools` 不会列出）；需要时安装官方 Addon 后重拉 `/api/tools`。
+- 未安装多高层扩展包：工具与 `/api/struct/multistory/*` 路由都不存在（`/api/tools` 不会列出）；需要时安装官方扩展包后重拉 `/api/tools`。
 
 ## 相关工具（真实名）
 

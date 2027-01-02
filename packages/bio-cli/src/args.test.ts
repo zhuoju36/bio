@@ -58,7 +58,7 @@ test('非法端口与未知参数返回显式错误', () => {
   assert.equal(missingVal.ok, false)
 })
 
-test('帮助文本包含默认工作台 modeling 与 headless 选项', () => {
+test('帮助文本包含默认配置 modeling 与 headless 选项', () => {
   const help = formatHelpText('0.1.0')
   assert.match(help, /modeling/)
   assert.match(help, /--no-open/)

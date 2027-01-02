@@ -93,7 +93,7 @@ pnpm --filter @building-in-one/bio-plugin-timber-design run test
 
 ## 集成状态
 
-已接入 `struct` profile（`provides: ['timberDesign']`、`capabilities: ['struct.timber-design']`、
+已接入 `struct` 配置（`provides: ['timberDesign']`、`capabilities: ['struct.timber-design']`、
 `requires: ['bio-plugin-struct-workbench']`、`client: './client/index.js'`）、
 `bio-bundle-struct` 的 manifest/bundle、demo 依赖、根 `tsconfig`/`typecheck`/发布意图清单，
 以及 AI 工具手册（`docs/ai-tools/timber-design.md`；`timber.*` 工具，无运行验算工具）。

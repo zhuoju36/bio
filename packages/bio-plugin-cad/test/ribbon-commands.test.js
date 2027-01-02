@@ -285,10 +285,10 @@ test('run：把原命令 id（不是外壳 id）交给视口 executeCommand', ()
   assert.deepEqual(viewport.executed, ['tool:line', 'cmd:grid', 'cmd:undo'])
 })
 
-test('页签：cadRibbonAllowed 只在非结构 profile 注册；tab 元数据稳定', () => {
+test('页签：cadRibbonAllowed 只在非结构配置注册；tab 元数据稳定', () => {
   assert.equal(cadRibbonAllowed({ capabilities: { struct: true } }), false, 'struct 不注册 CAD 页签')
   assert.equal(cadRibbonAllowed({ capabilities: { struct: false } }), true, 'cad-only 注册')
-  assert.equal(cadRibbonAllowed(null), true, '未知 profile 按 CAD 主工作区处理')
+  assert.equal(cadRibbonAllowed(null), true, '未知配置按 CAD 主工作区处理')
   assert.equal(cadRibbonAllowed(undefined), true)
 
   assert.equal(CAD_RIBBON_TAB_ID, 'cad.start')

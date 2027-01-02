@@ -1,5 +1,5 @@
 /**
- * 建筑方案 Base Bundle —— **清单的单一事实来源**。
+ * 建筑方案基础包 —— **清单的单一事实来源**。
  *
  * 为什么是 TS 对象而不是 `bundle.json`：清单要参与类型检查（`ProfileLayer` /
  * `PluginManifest` 字段改名时这里会红），而 JSON 只会静默漂移。根目录的
@@ -33,7 +33,7 @@
 
 import type { BioBundleManifest } from '@building-in-one/bio-bundle'
 
-/** 官方 Base Bundle：建筑方案（三维 CAD + AI 助手）。 */
+/** 官方基础包：建筑方案（三维 CAD + AI 助手）。 */
 export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
   schemaVersion: 1,
   kind: 'base',

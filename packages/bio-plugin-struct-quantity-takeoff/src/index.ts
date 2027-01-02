@@ -2,7 +2,7 @@
  * `@building-in-one/bio-plugin-struct-quantity-takeoff` 的服务端入口（ADR-0105）。
  *
  * 在 `apply(ctx)` 时登记只读 HTTP 路由与三类 AI 工具；不写文档、不提供求解能力。
- * 卸载 / 切换 profile 时通过 `ctx.effect` 反序注销，路由与工具随之消失。
+ * 卸载 / 切换配置时通过 `ctx.effect` 反序注销，路由与工具随之消失。
  */
 import type { Context, Disposable, HttpRouteRegistry, ToolRegistry } from '@building-in-one/bio-sdk'
 import type { MaterialTakeoffAnalysisPort } from './material-core.ts'
@@ -19,7 +19,7 @@ export * from './csv.ts'
 export * from './http.ts'
 export * from './tools.ts'
 
-/** 插件 id（与 profile 清单 / 客户端模块 / 验收一致）。 */
+/** 插件 id（与配置清单 / 客户端模块 / 验收一致）。 */
 export const QUANTITY_TAKEOFF_PLUGIN_ID = 'bio-plugin-struct-quantity-takeoff'
 
 interface BioFacade {

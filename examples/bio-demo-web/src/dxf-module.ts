@@ -60,7 +60,7 @@ export function resolveDxfModule(
       ok: false,
       code: 'dxf-module-missing',
       message:
-        '未配置 DXF 解析组件：请安装图纸 Bundle 自带的 DXF 解析组件（draft_io.js）。' +
+        '未配置 DXF 解析组件：请安装图纸安装包自带的 DXF 解析组件（draft_io.js）。' +
         '该组件只影响「导入 DXF / 导出 DXF」这两条命令，结构工作台的其余功能不受影响。',
     }
   }
@@ -80,7 +80,7 @@ export function resolveDxfModule(
       code: 'dxf-module-missing',
       message:
         `找不到 DXF 解析组件文件：${chosen}。` +
-        '请重新安装图纸 Bundle，或联系管理员完成安装；结构工作台的其余功能不受影响。',
+        '请重新安装图纸安装包，或联系管理员完成安装；结构工作台的其余功能不受影响。',
     }
   }
   return { ok: true, path: chosen, source: name }

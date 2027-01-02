@@ -13,7 +13,7 @@
  * 基础结构包（struct-model / struct-analysis / struct-workbench / struct-tools /
  * struct）**不得 import 本包**；本包也不 import workbench（只用结构化的
  * {@link SteelAnalysisPort} 读 `ctx.structAnalysis` 的四个只读方法）。
- * 客户端 Ribbon 与面板在 `client/`，按 profile 清单的 `client` 字段加载；
+ * 客户端 Ribbon 与面板在 `client/`，按配置清单的 `client` 字段加载；
  * 禁用本插件后，基础结构建模/分析/结果完全不受影响。
  *
  * ## capability

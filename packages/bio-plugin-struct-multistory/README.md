@@ -1,8 +1,8 @@
 # @building-in-one/bio-plugin-struct-multistory
 
-多高层结构特化插件（ADR-0017 / ADR-0085）。它由可选官方 Addon
-`@building-in-one/bio-bundle-addon-struct-multistory` 安装后叠加到 `struct` Bundle，
-默认不在 `.struct` Base Bundle 中：
+多高层结构特化插件（ADR-0017 / ADR-0085）。它由可选官方扩展包
+`@building-in-one/bio-bundle-addon-struct-multistory` 安装后叠加到 `struct` 基础包，
+默认不在 `.struct` 基础包中：
 
 - `storey` 分组种类：显式楼层编组 `attributes.storey`（`elevation` / `height` /
   `tower?` / `order?`）与兼容的规则楼层组；

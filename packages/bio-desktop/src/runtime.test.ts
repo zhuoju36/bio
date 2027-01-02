@@ -79,7 +79,7 @@ test('resolveDesktopServerEntry 优先读取 resources/server/dist/server.js', (
   }
 })
 
-test('seedBundledDefaultBundle 仅在缺省且用户 Bundle 目录为空时复制内置 modeling Bundle', () => {
+test('seedBundledDefaultBundle 仅在缺省且用户安装包目录为空时复制内置 modeling Bundle', () => {
   const root = mkdtempSync(join(tmpdir(), 'bio-desktop-seed-'))
   try {
     const resourcesPath = join(root, 'resources')
@@ -98,7 +98,7 @@ test('seedBundledDefaultBundle 仅在缺省且用户 Bundle 目录为空时复�
       true,
     )
 
-    // 已有任意 Bundle 后 -> 不再重复覆盖
+    // 已有任意安装包后 -> 不再重复覆盖
     writeFileSync(
       join(bundlesDir, 'node_modules', '@building-in-one', 'bio-bundle-modeling', 'marker.txt'),
       'user-modified',
@@ -117,7 +117,7 @@ test('seedBundledDefaultBundle 仅在缺省且用户 Bundle 目录为空时复�
   }
 })
 
-test('seedBundledDefaultBundle：只有 Addon Bundle 或契约包时仍播种默认 Base Bundle', () => {
+test('seedBundledDefaultBundle：只有扩展包或契约包时仍播种默认基础包', () => {
   const root = mkdtempSync(join(tmpdir(), 'bio-desktop-seed-addon-only-'))
   try {
     const resourcesPath = join(root, 'resources')

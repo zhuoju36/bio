@@ -251,7 +251,7 @@ export function readContext(source, options = {}) {
  *  - 能力表可能来自 `/api/profile.capabilities`（对象）或调用方直接给数组，两种都接；
  *  - 读不到 / 字段畸形时返回空对象，让上游按“没有上下文”回退，不抛异常。
  *
- * @param {unknown} profileInfo 宿主 facade 上的 profile 快照
+ * @param {unknown} profileInfo 宿主 facade 上的配置快照
  * @returns {{profile?:string, profileCapabilities?:readonly string[]}}
  */
 export function profileContextOf(profileInfo) {

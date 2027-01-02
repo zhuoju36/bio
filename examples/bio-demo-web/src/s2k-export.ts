@@ -2883,7 +2883,7 @@ export async function s2kExportRequest(options: S2kExportRequestOptions): Promis
     return failureResponse(
       503,
       'capability-missing',
-      '当前 profile 没有装配结构工作台（bio-plugin-struct-workbench），无法导出 SAP2000 .s2k。',
+      '当前配置没有装配结构工作台（bio-plugin-struct-workbench），无法导出 SAP2000 .s2k。',
       'document',
     )
   }

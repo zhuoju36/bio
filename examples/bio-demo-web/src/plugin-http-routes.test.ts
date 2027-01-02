@@ -41,7 +41,7 @@ test('plugin HTTP routes: steel/concrete/ifc register on host.bio.http and dispo
       'struct.material_takeoff_detail',
       'struct.export_material_takeoff',
     ]) {
-      assert.equal(host.bio.tools.get(name), undefined, `默认 struct profile 不应登记 AI 工具 ${name}`)
+      assert.equal(host.bio.tools.get(name), undefined, `默认 struct 配置不应登记 AI 工具 ${name}`)
     }
     // ADR-0105：工程量统计同为默认内置插件，独立 Ribbon 页签对应独立只读路由与三类工具。
     const quantityRoute = host.bio.http.match('/api/struct/quantity-takeoff')
@@ -58,7 +58,7 @@ test('plugin HTTP routes: steel/concrete/ifc register on host.bio.http and dispo
       'struct.quantity_takeoff_detail',
       'struct.export_quantity_takeoff',
     ]) {
-      assert.ok(host.bio.tools.get(name), `默认 struct profile 应登记 AI 工具 ${name}`)
+      assert.ok(host.bio.tools.get(name), `默认 struct 配置应登记 AI 工具 ${name}`)
     }
 
     const steelRes = await steelRoute.handle({
@@ -109,7 +109,7 @@ test('plugin HTTP routes: steel/concrete/ifc register on host.bio.http and dispo
   }
 })
 
-test('多高层 Addon 叠加：安装后登记 /api/struct/multistory 与 AI 工具；未安装时都不存在', async () => {
+test('多高层扩展包叠加：安装后登记 /api/struct/multistory 与 AI 工具；未安装时都不存在', async () => {
   const host = createHost()
   await host.start()
   installLoader(host, { root: new URL('..', import.meta.url).pathname })
@@ -153,7 +153,7 @@ test('多高层 Addon 叠加：安装后登记 /api/struct/multistory 与 AI 工
     })
     assert.deepEqual(withAddon.failed, [], JSON.stringify(withAddon.failed))
     const route = host.bio.http.match('/api/struct/multistory/storeys')
-    assert.ok(route, '安装 Addon 后应登记多高层 HTTP 路由')
+    assert.ok(route, '安装扩展包后应登记多高层 HTTP 路由')
     assert.deepEqual(route.prefixes, ['/api/struct/multistory'])
     for (const name of [
       'struct.list_storeys',
@@ -161,10 +161,10 @@ test('多高层 Addon 叠加：安装后登记 /api/struct/multistory 与 AI 工
       'struct.propose_storeys',
       'struct.storey_metrics',
     ]) {
-      assert.ok(host.bio.tools.get(name), `安装 Addon 后应登记 AI 工具 ${name}`)
+      assert.ok(host.bio.tools.get(name), `安装扩展包后应登记 AI 工具 ${name}`)
     }
     // /api/tools 与 /api/openapi.json 的过滤口径：命名空间 struct 随结构分析
-    // 能力暴露；Addon 不存在时工具本身未登记，因此两边都不会出现。
+    // 能力暴露；扩展包不存在时工具本身未登记，因此两边都不会出现。
     const caps = capabilitiesOf(withAddon)
     const listed = listServerTools(host.bio.tools.list(), caps, { headless: true })
     for (const name of [
@@ -192,7 +192,7 @@ test('多高层 Addon 叠加：安装后登记 /api/struct/multistory 与 AI 工
     assert.equal(host.bio.http.match('/api/struct/multistory/storeys'), undefined)
     assert.equal(host.bio.tools.get('struct.list_storeys'), undefined)
 
-    // 卸载 Addon 后重新装配纯净 struct profile：路由与 AI 工具必须恢复为不存在。
+    // 卸载扩展包后重新装配纯净 struct 配置：路由与 AI 工具必须恢复为不存在。
     const uninstalledRuntime = createProfileRuntime(host, {
       root: new URL('..', import.meta.url).pathname,
     })

@@ -1,30 +1,30 @@
 import type { PluginManifest } from './plugins.ts'
 
 /**
- * 专业 profile —— 装配层的命名组合。
+ * 配置（Profile）—— 装配层的命名组合。
  *
  * 定位见 [ADR-0012](../../../docs/adr/0012-discipline-profiles.md)：
  *
- *  - profile 是**装配层**，不是模型层。它决定"这次装哪些插件"，
+ *  - 配置是**装配层**，不是模型层。它决定"这次装哪些插件"，
  *    不持有领域模型、不建立跨专业依赖，因此不违反 ADR-0001。
- *  - DSH 的 profile 是**部署概念**（这台机器装了哪些插件）；
+ *  - DSH 的配置是**部署概念**（这台机器装了哪些插件）；
  *    BiO 的是**身份概念**（我打开的是哪个专业的工作环境）。
  *
  * > ⚠️ 与 `./ifc-profile.ts` 的 `IfcProfile` 不是同一件事：
  * > 那个描述"这个专业用 IFC 的哪一部分"，这个描述"这次装配哪些插件"。
  *
- * 典型组成：CAD 基线层之上叠专业层。层（layer）只是 Profile 内的排序与
- * 覆盖单位，不是可安装的 Bundle。
+ * 典型组成：CAD 基线层之上叠领域层。层（layer）只是配置内的排序与
+ * 覆盖单位，不是可安装的安装包。
  */
 
-/** 一层清单。层标识与安装/发布的 Bundle id 是两套命名空间。 */
+/** 一层清单。层标识与安装/发布的安装包 id 是两套命名空间。 */
 export interface ProfileLayer {
-  /** 层标识，仅用于排序、覆盖与诊断，不是 npm 包名或 Bundle id。 */
+  /** 层标识，仅用于排序、覆盖与诊断，不是 npm 包名或安装包 id。 */
   readonly layerId: string
   readonly manifests: readonly PluginManifest[]
 }
 
-/** 一个专业 profile。 */
+/** 一个配置（Profile）。 */
 export interface BioProfile {
   /** 唯一 id，如 `struct` / `arch` / `mep` / `coord`。 */
   readonly id: string
@@ -131,7 +131,7 @@ function mergeManifest(
 }
 
 /**
- * 按层组合出一个 profile 的最终装配。
+ * 按层组合出一个配置的最终装配。
  *
  * 规则：
  *  1. 按 `layers` 顺序扁平化；

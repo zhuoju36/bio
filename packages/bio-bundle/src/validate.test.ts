@@ -32,7 +32,7 @@ const BASE: BioBundleManifest = {
   engines: { bio: '>=0.1.0' },
 }
 
-/** 一个合法的 addon 清单（extends + profile.override + overrides）。 */
+/** 一个合法的扩展包清单（extends + profile.override + overrides）。 */
 const ADDON: BioBundleManifest = {
   schemaVersion: 1,
   kind: 'addon',
@@ -56,7 +56,7 @@ test('校验：合法 base 无问题', () => {
   assert.deepEqual(validateBioBundle(BASE), [])
 })
 
-test('校验：合法 addon（extends 对象 + range + overrides）无问题', () => {
+test('校验：合法扩展包（extends 对象 + range + overrides）无问题', () => {
   assert.deepEqual(validateBioBundle(ADDON), [])
 })
 

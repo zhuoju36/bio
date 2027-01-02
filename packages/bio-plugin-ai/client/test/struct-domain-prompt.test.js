@@ -3,7 +3,7 @@
  *
  * 钉住的决策点：
  *
- *  - 静态段只写领域规则，**不写死工具清单**（工具随 profile 变）；
+ *  - 静态段只写领域规则，**不写死工具清单**（工具随配置变）；
  *  - 节点 joint / 结点 node 的区分在提示词里明确；
  *  - 组装顺序固定：通用规则 → 领域段 → 角色段 → 动态上下文；
  *  - planner / modeler / reviewer 都拿到领域段（不在某个角色漏掉）；
@@ -81,7 +81,7 @@ test('动态上下文：按运行时字段渲染文档/选择/校验/结果/工�
   assert.match(text, /当前选择：3 个构件/)
   assert.match(text, /已过期/)
   assert.match(text, /模型锁：\*\*已锁定\*\*/)
-  assert.match(text, /当前 profile：struct（能力：structAnalysis、solver）/)
+  assert.match(text, /当前配置：struct（能力：structAnalysis、solver）/)
   assert.match(text, /struct\.translate_members（reversible）/)
   assert.match(text, /文档校验 error/)
   assert.match(text, /member-degenerate/)

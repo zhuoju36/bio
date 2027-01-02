@@ -6,7 +6,7 @@
  *  - `apply` 只 provide `ctx.viewport3d`，不碰全局、不注册 UI；
  *  - 服务默认策略与 host 工厂透传（DPR 夹取、autoStart、显式覆盖）；
  *  - provider 注册入口按 kind 选表，注销调用 host 的 remove；
- *  - 卸载插件后服务槽位消失（profile 热改/禁用不留下悬空服务）。
+ *  - 卸载插件后服务槽位消失（配置热改/禁用不留下悬空服务）。
  */
 
 import assert from 'node:assert/strict'
@@ -183,7 +183,7 @@ test('装配：apply 只 provide ctx.viewport3d；卸载后槽位消失且不留
   assert.equal(host.ctx.get('viewport3d'), undefined, '卸载后服务槽位必须消失')
 })
 
-test('装配：配置来自 profile 清单，可覆盖 DPR / autoStart', async () => {
+test('装配：配置来自配置清单，可覆盖 DPR / autoStart', async () => {
   const host = createHost()
   await host.start()
   try {

@@ -43,7 +43,7 @@ POST /api/struct/combinations/recompute
 → 200 { ok:true, added:[…], skipped:[…], changed, runSummary? }
 ```
 
-- `generators`：只读列出当前 profile 已登记的生成器；前端「生成组合」入口据此选 id，不写死。
+- `generators`：只读列出当前配置已登记的生成器；前端「生成组合」入口据此选 id，不写死。
 - `generate`：`dryRun:true` 只预览（生成器、契约校验、重名过滤都照做），**不写文档**；
   缺省 / `false` 时走一次可撤销编辑写入（整个生成占 1 步历史）。生成器 id 未知 →
   `404 combination-generator-not-found`（消息列出当前可用 id）；生成器报 `problems` 或

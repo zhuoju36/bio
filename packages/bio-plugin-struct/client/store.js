@@ -870,7 +870,7 @@ export const store = {
   /**
    * 只读读取工作台快照的文档部分。
    *
-   * 不抛异常：读不到是**正常装配状态**（profile 没装工作台、尚未打开文档），
+   * 不抛异常：读不到是**正常装配状态**（配置没装工作台、尚未打开文档），
    * 视口据此显示"荷载/截面尺寸不可用"，而不是白屏或猜数据。
    */
   async refreshDocument() {
@@ -2797,7 +2797,7 @@ export const STAGE_INACTIVE_EVENT = 'bio:struct-stage-inactive-members'
  *
  * 为什么由工作台发、由视口 store 接收：工况选择器在**功能区**，它属于
  * `bio-plugin-struct-workbench`；而位移/内力/应力的「当前工况」在视口 store。
- * 两个客户端插件互不依赖（换 profile 可能只装一个），窗口事件是该仓库已有的
+ * 两个客户端插件互不依赖（换配置可能只装一个），窗口事件是该仓库已有的
  * 跨包通道。
  */
 export const SET_CASE_EVENT = 'bio:struct-set-case'
@@ -2821,7 +2821,7 @@ function isRecord(value) {
  *
  * 为什么需要跨包通道：属性面板 / 模型树 / 构件表在
  * `bio-plugin-struct-workbench`，而选择发生在结构视口；两个客户端插件互不
- * 依赖（换 profile 可能只装一个）。窗口事件是本仓库既有的跨包约定
+ * 依赖（换配置可能只装一个）。窗口事件是本仓库既有的跨包约定
  * （见 `SOLVED_EVENT` / `SET_CASE_EVENT`），这里沿用，不新增共享模块。
  *
  * 载荷只放**规范化的正整数 id 数组**：接收方据此重放选择，不需要知道
@@ -2904,7 +2904,7 @@ export const SELECTION_CHANGED_EVENT = 'bio:struct-selection-changed'
  * 报"没有选中构件"——用户看到的是"树里选中了却删不掉"。
  *
  * 为什么补反向事件、而不是让视口去读工作台 store：两个客户端插件互不依赖
- * （换 profile 可能只装一个），视口插件没有可靠途径拿到对方实例；窗口事件
+ * （换配置可能只装一个），视口插件没有可靠途径拿到对方实例；窗口事件
  * 是本仓库既有的跨包约定（同 `bio:struct-link-delete`）。反向事件落地后
  * 视口会再发一次 `bio:struct-selection-changed`，工作台按同一份快照重放
  * 选择——两个方向各自只有一条写入口，不会形成回环（`setViewportSelection`

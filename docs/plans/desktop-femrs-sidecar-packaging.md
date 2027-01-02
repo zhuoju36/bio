@@ -45,7 +45,7 @@
 - `packages/bio-desktop/src/main.ts`：取 `process.resourcesPath`；用 `resolveDesktopServerEntry` 找到 `resources/server/dist/server.js`；以 `ELECTRON_RUN_AS_NODE=1` 拉起服务端子进程；只注册了原生文件对话框 IPC。
 - `packages/bio-desktop/src/runtime.ts` 的 `buildDesktopServerEnv`：在 `process.env` 基础上注入 `PORT`、`BIO_DATA_DIR`、`DATA_DIR`、`BIO_BUNDLES_DIR`、`BIO_DESKTOP=1`、`BIO_DESKTOP_VERSION`，以及缺省时 `BIO_LOCAL_FILE_ROOTS=homedir()`；**没有 femrs 相关变量**。
 - 服务端 `examples/bio-demo-web/server.ts`：
-  - `FEMRS_MODULE`（WASM 路径）按 `FEMRS_MODULE` 环境变量 → 仓库/相对候选 → `@building-in-one/fem-wasm` 解析；最近一次提交 `1e16c2b5` 增加了从已安装 Bundle 目录补查，用来支持 Bundle 自带 `fem-wasm`。
+  - `FEMRS_MODULE`（WASM 路径）按 `FEMRS_MODULE` 环境变量 → 仓库/相对候选 → `@building-in-one/fem-wasm` 解析；最近一次提交 `1e16c2b5` 增加了从已安装的安装包目录补查，用来支持安装包自带 `fem-wasm`。
   - 引入 `resolveFemrsSidecarBinary` 并提供 `GET /api/solver/sidecar`，返回 `{ available, source, binaryPath, backend: 'native-sidecar' | 'wasm-fallback' }`。该端点用默认参数解析（只读环境变量与用户缓存），**不读取求解器插件配置**。
 - 求解器插件 `packages/bio-struct-solver-femrs/src/plugin.ts`：
   - 配置字段 `femrsModule`、`femrsSidecarBin`、`femrsBackendPolicy`、`gravity`（不暴露规范版本）。
@@ -254,7 +254,7 @@
   - 否则不注入；服务端/插件自然走"无 sidecar → WASM"。
   - 可选：同时注入一个只读来源标记（例如 `BIO_DESKTOP_FEMRS_BUNDLED=1`）或把 `manifest.json` 路径给服务端，供状态/日志区分"桌面随包"和"用户显式设置"。**是否需要新变量是未决项**（§8）。
 - 子进程继承：`startDesktopServerController` 默认用 `process.env` 作 base，`spawn` 自带 env；插件在服务端进程读取。求解 worker/Node sidecar 也会继承同一环境。无需在 HTTP 请求里传路径。
-- 不把路径写进用户 profile 配置：环境变量随应用安装位置走，用户重装/升级后不会留下失效的绝对路径；插件配置仍可显式覆盖。
+- 不把路径写进用户配置：环境变量随应用安装位置走，用户重装/升级后不会留下失效的绝对路径；插件配置仍可显式覆盖。
 
 ### 4.3 服务端 / 插件状态
 
@@ -278,11 +278,11 @@
    - 不要在失败后保留半个 client，也不要无限重启；把它标为不可用并缓存失败原因，直到显式重试/重启。
 3. 内核版本兼容策略（需裁决）：
    - 推荐：**与当前启用的 `@building-in-one/fem-wasm` 版本完全相等**（0.x 阶段以准确为准）。若不能完全相等，至少比较主/次版本并记录警告；但"同模型结果可对拍"的承诺要求更严格。
-   - 期望版本来自 Bundle 安装的 `fem-wasm`（解析 `FEMRS_MODULE` 附近的 `package.json` / `VERSION.json`），或用 `FemrsSolver.solverVersion`（加载 WASM 后才可得）。桌面应优先使用随包的、与 femrs 锁文件一致的 `wasmPackageVersion` 做交叉校验。
+   - 期望版本来自安装包安装的 `fem-wasm`（解析 `FEMRS_MODULE` 附近的 `package.json` / `VERSION.json`），或用 `FemrsSolver.solverVersion`（加载 WASM 后才可得）。桌面应优先使用随包的、与 femrs 锁文件一致的 `wasmPackageVersion` 做交叉校验。
    - 不一致时的行为见 §4.5；核心原则是**绝不静默改跑另一个版本**。
 4. 构建期与运行期双闸：
    - 构建期：锁文件保证 native 内核版本与 `@building-in-one/fem-wasm` 版本一致；能运行的目标用 `--version`/握手验证。
-   - 运行期：用户可能安装了不同版本的 `bio-bundle-struct`（Bundle 自带 `fem-wasm`），因此仍需运行期校验，不能只靠构建期。
+   - 运行期：用户可能安装了不同版本的 `bio-bundle-struct`（安装包自带 `fem-wasm`），因此仍需运行期校验，不能只靠构建期。
 5. 若后续原生侧只暴露协议能力差异（如多线程/batch），也应通过协议版本/握手字段判断，而不是按 `kernelVersion` 猜。
 
 ### 4.5 缺失 / 不匹配时的行为
@@ -312,13 +312,13 @@
 | 回退 | 随包缺失/不匹配自动回退 WASM，状态可见 | 同上，但没有"随包"来源，需自行安装 |
 | 典型部署 | 离线单机、大模型桌面求解 | 服务器/集群、或浏览器小模型 |
 
-`packages/bio-cli/src/paths.ts` 的 `resolveBundledWasmEnv` 仍是 Web/CLI 的 WASM 发现方式；桌面不要额外设置 `FEMRS_MODULE`（WASM 由服务端按已安装 Bundle 解析），两个变量保持独立。
+`packages/bio-cli/src/paths.ts` 的 `resolveBundledWasmEnv` 仍是 Web/CLI 的 WASM 发现方式；桌面不要额外设置 `FEMRS_MODULE`（WASM 由服务端按已安装的安装包解析），两个变量保持独立。
 
 ### 4.7 必须先说明：原生求解路径尚未接通
 
 - `plugin.ts` 的 `solve` / `solveCase` / `solveChain` / `solveStaged` 全部调用 `this.solver`；`getSidecarClient()` 只在插件内部定义，仓库内无其他调用点。
 - `server.ts` 只在 `GET /api/solver/sidecar` 调用 `resolveFemrsSidecarBinary()`；`SOLVE_RUNTIME=sidecar` 走的是 Node 子进程，不是原生。
-- 插件构造要求 `FEMRS_MODULE` 存在，因此原生二进制目前不能替代 WASM；Bundle 仍必须带 `@building-in-one/fem-wasm`。
+- 插件构造要求 `FEMRS_MODULE` 存在，因此原生二进制目前不能替代 WASM；安装包仍必须带 `@building-in-one/fem-wasm`。
 - 结论：**本计划的交付标准应是"安装包携带、可发现、可通过版本闸门与状态观测、缺失可回退"，而不是"大模型已由原生求解"**。若 M4 的验收包含后者，需要另立工作项：分析模型 → 原生 sidecar 请求的映射、后端选择/能力探测、取消/超时、结果对拍、provenance 与 UI 后端标识。`docs/roadmap-solve-backends.md` 的 p140 验收包含这些，当前仓库尚未实现。
 
 ## 5. CI、签名、版本对齐、Release 与测试
@@ -361,9 +361,9 @@
 | fem-rs 本地可见 tag | `v0.1.0`、`wasm-latest` | 未见到 `v0.1.1`；需核对远端 |
 
 建议：
-- 以 `femrs.lock.json` 明确 `kernelVersion` / `wasmPackageVersion` / `releaseTag`；桌面随包的 native 版本必须等于 Bundle 解析到的 `fem-wasm` 版本（或预先定义的兼容区间）。
+- 以 `femrs.lock.json` 明确 `kernelVersion` / `wasmPackageVersion` / `releaseTag`；桌面随包的 native 版本必须等于安装包解析到的 `fem-wasm` 版本（或预先定义的兼容区间）。
 - 每次升级 fem-rs 或 `fem-wasm` 时，把两个版本与锁文件/SHA 一起修改，并在发布说明中记录；不要只升 npm 依赖不管 native。
-- 构建期校验 + 运行期校验（§4.4）双保险；运行期校验覆盖用户安装不同版本 Bundle 的场景。
+- 构建期校验 + 运行期校验（§4.4）双保险；运行期校验覆盖用户安装不同版本安装包的场景。
 - provenance/日志：若原生路径启用，结果中记录 `backend`、`kernelVersion`、`protocolVersion`；桌面应用信息/`manifest.json` 记录随包版本。当前 provenance 尚未接入 native（§4.7）。
 
 ### 5.4 Release 资产策略
@@ -429,7 +429,7 @@
 | 4 | 无代码签名/公证 | macOS Gatekeeper 拦截、Windows SmartScreen；企业分发不可接受 | 稳定版强制签名；用户提供证书；验证嵌套 femrs |
 | 5 | Linux native 的 glibc 基线不明（非桌面目标，供 Web/自部署使用） | 旧发行版上 femrs 无法启动 | 由 fem-rs/部署文档声明最低 glibc；不在本桌面计划内 |
 | 6 | `FemrsSidecarClient` 不校验协议/内核版本 | 旧/新二进制被误用，结果不可信 | §4.4 双闸；补测试 |
-| 7 | 插件构造仍强制 WASM | 仅靠 native 无法工作；Bundle 缺 fem-wasm 时插件无法注册 | M4 保留 WASM；若要做 native-only，需单独改插件契约 |
+| 7 | 插件构造仍强制 WASM | 仅靠 native 无法工作；安装包缺 fem-wasm 时插件无法注册 | M4 保留 WASM；若要做 native-only，需单独改插件契约 |
 | 8 | `/api/solver/sidecar` 与插件配置解析不一致 | 状态显示与实际使用不符，排查困难 | 统一解析入口；状态包含来源/版本/原因 |
 | 9 | 显式配置的失效路径目前会软回退到缓存 | "配了却跑了另一个" | §4.5 决策：显式失败或至少状态明确 |
 | 10 | Electron/electron-builder 未固定版本 | 打包结果、asar/extraResources、签名行为漂移 | 发布前固定版本并锁定 |
@@ -460,7 +460,7 @@
 - `packages/bio-desktop/electron-builder.yml`、`package.json`、`README.md`
 - `.github/workflows/nightly-desktop.yml`、`.github/workflows/nightly.yml`、`.github/workflows/ci.yml`
 - `scripts/check-native-packaging.mjs`、`scripts/check-release-version.mjs`
-- `examples/bio-demo-web/server.ts`（`FEMRS_MODULE`/`femrsPath`、已安装 Bundle 补查、`/api/solver/sidecar`）
+- `examples/bio-demo-web/server.ts`（`FEMRS_MODULE`/`femrsPath`、已安装的安装包补查、`/api/solver/sidecar`）
 - `examples/bio-demo-web/src/runtime-paths.ts`
 - `packages/bio-struct-solver-femrs/src/sidecar-client.ts`、`src/sidecar-client.test.ts`、`src/plugin.ts`、`src/index.ts`、`src/solver.ts`
 - `packages/bio-cli/src/paths.ts`
@@ -471,7 +471,7 @@
 - `docs/file-io-contract.md`
 - `docs/native-occt-packaging.md`（原生 sidecar 的打包/清单/校验/签名边界先例）
 - `NOTICE`、`THIRD_PARTY_LICENSES.md`（femrs 当前"不随本仓库分发"的表述）
-- 相关提交：`1e16c2b5 fix(struct): Bundle 携带 femrs 内核并从已安装 Bundle 解析`
+- 相关提交：`1e16c2b5 fix(struct): Bundle 携带 femrs 内核并从已安装的安装包解析`
 
 **fem-rs（只读参照，不在本次改动范围）**
 

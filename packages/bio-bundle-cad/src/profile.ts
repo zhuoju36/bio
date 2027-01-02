@@ -7,7 +7,7 @@ export function createCadBaseProfile(): BioProfile {
   const composition = composeBundles({ base: CAD_BUNDLE })
   if (composition.profile === null) {
     throw new Error(
-      `cad-only Base Bundle 组合失败：${composition.diagnostics.map((d) => d.message).join('；')}`,
+      `cad-only 基础包组合失败：${composition.diagnostics.map((d) => d.message).join('；')}`,
     )
   }
   return composition.profile

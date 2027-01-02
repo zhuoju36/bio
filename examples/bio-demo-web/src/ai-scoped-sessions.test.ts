@@ -117,7 +117,7 @@ test('项目作用域：会话、图片、当前指针都落在项目 .bio；打
   assert.equal(existsSync(join(dataDir, 'ai-images')), false, '新图片不再写旧集中目录')
 })
 
-test('项目隔离：不同项目的同名专业各有各的当前会话；profile 之间也分开', async (t) => {
+test('项目隔离：不同项目的同名专业各有各的当前会话；配置之间也分开', async (t) => {
   const fixture = await setup(t)
   const { manager, projects } = fixture
   const aStruct = await manager.create('proj-a', 'struct')

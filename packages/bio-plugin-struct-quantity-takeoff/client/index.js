@@ -17,7 +17,7 @@
 import { t } from './i18n.js'
 import { QUANTITY_TAKEOFF_DIALOG_ID, openQuantityTakeoffDialog } from './quantity-dialog.js'
 
-/** 插件 id（与 profile 清单一致）。 */
+/** 插件 id（与配置清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-struct-quantity-takeoff'
 
 /** Ribbon 页签 id / 排序。 */

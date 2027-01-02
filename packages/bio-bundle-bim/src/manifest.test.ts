@@ -7,7 +7,7 @@ import { composeBundles, validateBioBundle } from '@building-in-one/bio-bundle'
 import { BIM_BUNDLE } from './manifest.ts'
 import { createBimBaseProfile } from './profile.ts'
 
-test('bim Base Bundle: manifest valid, composes cleanly, and matches bundle.json', () => {
+test('bim 基础包: manifest valid, composes cleanly, and matches bundle.json', () => {
   assert.deepEqual(validateBioBundle(BIM_BUNDLE), [])
   const composition = composeBundles({ base: BIM_BUNDLE })
   assert.equal(composition.ok, true)

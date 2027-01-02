@@ -86,7 +86,7 @@ function resolveService(
           error: {
             code: 'capability-missing',
             message:
-              '当前 profile 没有结构工作台（bio-plugin-struct-workbench），无法处理多高层请求。',
+              '当前配置没有结构工作台（bio-plugin-struct-workbench），无法处理多高层请求。',
             field: 'document',
           },
         },

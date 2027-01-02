@@ -47,10 +47,10 @@ BIO_LOCAL_FILE_ROOTS=/data/drawings:/data/projects pnpm run demo:web
 [`docs/file-io-contract.md`](../../docs/file-io-contract.md)，真机验收见
 [`docs/ui-mockups/real/file-io-m0-acceptance.mjs`](../../docs/ui-mockups/real/file-io-m0-acceptance.mjs)。
 
-## 图纸内核（`DRAFT_MODULE`）与 profile 预检
+## 图纸内核（`DRAFT_MODULE`）与配置预检
 
-`struct` profile **不装 CAD 插件**，启动不需要任何图纸内核。`cad-only`（以及任何
-装配层包含 `bio-plugin-cad` 的 profile）需要 draft-rs 的 Node 产物 `draft_io.js`：
+`struct` 配置**不装 CAD 插件**，启动不需要任何图纸内核。`cad-only`（以及任何
+装配层包含 `bio-plugin-cad` 的配置）需要 draft-rs 的 Node 产物 `draft_io.js`：
 
 ```bash
 # draft-rs 仓库
@@ -67,7 +67,7 @@ DRAFT_MODULE=/path/to/draft-rs/pkg/draft_io.js BIO_PROFILE=cad-only pnpm run dem
 代码不硬编码对另一个仓库的依赖。路径只做**存在性预检**（绝对路径 → `realpath` →
 普通文件 → `.js` → 可读），不 import/执行模块。
 
-启动与切换都会先预检目标 profile 是否需要 CAD：
+启动与切换都会先预检目标配置是否需要 CAD：
 
 | 场景 | 行为 |
 |---|---|
@@ -79,7 +79,7 @@ DRAFT_MODULE=/path/to/draft-rs/pkg/draft_io.js BIO_PROFILE=cad-only pnpm run dem
 启动失败日志示例（缺模块时**只打印一次**，不刷屏）：
 
 ```text
-[bio-demo] 启动预检失败：当前 profile（cad-only）需要 CAD 插件（bio-plugin-cad），但 DRAFT_MODULE 不可用：未设置 DRAFT_MODULE（也没有设置兼容别名 BIO_DRAFT_MODULE）。请设置 DRAFT_MODULE=/path/to/draft-rs/pkg/draft_io.js 后重启服务；不需要图纸时改用 BIO_PROFILE=struct 启动。
+[bio-demo] 启动预检失败：当前配置（cad-only）需要 CAD 插件（bio-plugin-cad），但 DRAFT_MODULE 不可用：未设置 DRAFT_MODULE（也没有设置兼容别名 BIO_DRAFT_MODULE）。请设置 DRAFT_MODULE=/path/to/draft-rs/pkg/draft_io.js 后重启服务；不需要图纸时改用 BIO_PROFILE=struct 启动。
 ```
 
 契约、错误码与真机验收见
@@ -92,13 +92,13 @@ DRAFT_MODULE=/path/to/draft-rs/pkg/draft_io.js BIO_PROFILE=cad-only pnpm run dem
 ```bash
 cd examples/bio-demo-web
 ./start-demo.sh                                  # → http://127.0.0.1:5199
-PORT=5199 BIO_PROFILE=struct ./start-demo.sh     # 显式端口 / 专业
+PORT=5199 BIO_PROFILE=struct ./start-demo.sh     # 显式端口 / 配置
 ```
 
 | 变量 | 默认值 | 作用 |
 |---|---|---|
 | `PORT` | `5199` | HTTP 端口 |
-| `BIO_PROFILE` | `struct` | 装配的 profile |
+| `BIO_PROFILE` | `struct` | 装配的配置 |
 | `DRAFT_MODULE` | `<仓库>/../draft-rs/pkg/draft_io.js` | DXF 解析（draft-rs 的 Node wasm 产物） |
 | `BIO_DWG_SIDECAR` | `<仓库>/../draft-rs/target/release/draft-sidecar` | DWG 解析（原生 sidecar 可执行文件） |
 
@@ -132,7 +132,7 @@ PATH="$HOME/.cargo/bin:$PATH" cargo build --release -p draft-sidecar
 # 或：bash scripts/build-sidecar.sh
 ```
 
-验证（`struct` profile 不装 CAD 插件，`/api/draft/*` 是 503；DXF/DWG 导入走结构侧
+验证（`struct` 配置不装 CAD 插件，`/api/draft/*` 是 503；DXF/DWG 导入走结构侧
 的轴线端点）：
 
 ```bash
@@ -162,7 +162,7 @@ curl -s -X POST --data-binary @plan.dwg \
 - 否则尝试自动打开上次工作区（`GET /api/state?workspace=<id>` 探针 → 交给工作台）；
 - 记录失效（工作区已删 / 文档缺 / 打开失败）时**清掉记录**，回退到列表第一项，
   并在持久横幅里给出可读原因——不会每次启动都失败；
-- 只有结构工作台生效；其它 profile 不恢复。
+- 只有结构工作台生效；其它配置不恢复。
 
 已知限制：记录只存在当前浏览器，换浏览器 / 清缓存 / 隐私模式会丢；服务端不持久化
 文档会话。真机验收：`node docs/ui-mockups/real/auto-open-workspace-acceptance.mjs`。
@@ -366,8 +366,7 @@ ADR-0009 的结论：**只有一个专业面板时抽共享层必然抽错**，
 ![cad-only](docs/client-plugins-cad-only.png)
 
 - 结构插件不加载 → 它的视口面板、平衡校核区域、显示设置、**工作区选择**全部消失
-- 状态栏：`profile cad-only · 客户端插件 2 · 能力 cad + ai`（CAD + AI 是每个
-  profile 都有的基线；新截图见 `docs/ui-mockups/real/p86-02-cad-profile.png`）
+- 状态栏：`配置 cad-only · 客户端插件 2 · 能力 cad + ai`（CAD + AI 是每个配置都有的基线；新截图见 `docs/ui-mockups/real/p86-02-cad-profile.png`）
 
 **工作区由插件提供**：门式刚架/悬臂梁（以及用于演示 v1 升级的「悬臂梁（v1 旧版）」）
 是结构算例，不是应用的通用概念，所以左栏工作区选择是结构插件通过
@@ -376,10 +375,10 @@ ADR-0009 的结论：**只有一个专业面板时抽共享层必然抽错**，
 客户端插件加载失败会显示**不会自动消失的横幅**——
 toast 会消失，但"少了半块界面"不该消失。
 
-## 切换专业（受控 profile 切换）
+## 切换配置（受控配置切换）
 
-「文件 → 系统 → 切换专业」把演示从 `struct` 切到 `cad-only`，或反向切回。
-这是 ADR-0012「同一二进制、不同 profile 得到不同工作环境」在界面上的入口。
+「文件 → 系统 → 切换配置」把演示从 `struct` 切到 `cad-only`，或反向切回。
+这是 ADR-0012「同一二进制、不同配置得到不同工作环境」在界面上的入口。
 
 ```
 客户端：菜单列出 availableProfiles → （有未保存标记时二次确认）
@@ -390,16 +389,16 @@ toast 会消失，但"少了半块界面"不该消失。
 客户端：200 → location.replace('/') 整页重载（不带旧 ?workspace=）
 ```
 
-- **为什么整页重载**：客户端插件没有卸载编排，原地热切换会让旧 profile 的
+- **为什么整页重载**：客户端插件没有卸载编排，原地热切换会让旧配置的
   面板/命令/事件订阅残留。整页重载让"旧界面必须消失"成为结构性保证；服务端
   仍完成真正的 dispose/apply（不是重启进程）。
 - **保护**：正在求解或有进行中的 `/api/*` 请求 → 409；当前有打开文档而未确认
   → 409 `profile-switch-needs-confirm`（消息写明会关闭项目、未保存修改会丢失）。
-- **失败回滚**：目标 profile 装配失败（抛错或装配报告有 `failed`）时，先 dispose
-  残留、再重新 apply 原 profile，返回 500 + 可读原因；回滚也失败则进入
+- **失败回滚**：目标配置装配失败（抛错或装配报告有 `failed`）时，先 dispose
+  残留、再重新 apply 原配置，返回 500 + 可读原因；回滚也失败则进入
   `profile-unavailable`，所有 `/api/*` 503 并提示重启。
 - **旧端点**：当前能力不存在时返回 503 + 可操作消息（缺哪个插件、去「文件 →
-  系统 → 切换专业」换回来），绝不访问已 dispose 的服务。清单见
+  系统 → 切换配置」换回来），绝不访问已 dispose 的服务。清单见
   [`docs/ui-mockups/real/p86-profile-switch.md`](../../docs/ui-mockups/real/p86-profile-switch.md)。
 - **持久化与启动优先级**：选择写到 `DATA_DIR/active-profile.json`（原子写）。
   启动按 **`BIO_PROFILE` > 持久化选择 > `struct`**：显式环境变量是部署方意图，

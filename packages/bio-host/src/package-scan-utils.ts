@@ -182,9 +182,9 @@ export function collectNodeModulesCandidates(rootDir: string): readonly string[]
   // 先收集 node_modules 顶层的所有包（以及它们之间的依赖关系），再决定哪些
   // 可以当作"用户安装的独立单元"。
   //
-  // 真实事故：一个 Bundle 包会依赖其它 Bundle（例如 Base Bundle 与
-  // Addon Bundle），这些依赖包自己也有 `bundle.json`。npm 把它们提升到
-  // `node_modules` 顶层后，旧扫描把外层 Bundle 和它内部的 Bundle 都当成
+  // 真实事故：一个安装包会依赖其它安装包（例如基础包与
+  // 扩展包），这些依赖包自己也有 `bundle.json`。npm 把它们提升到
+  // `node_modules` 顶层后，旧扫描把外层安装包和它内部的安装包都当成
   // 独立安装单元，于是同一个 id 被扫到两次，安装校验直接报“重复安装”。
   // 这些传递依赖不是独立安装单元；只把根 `package.json` 的直接依赖、或不被
   // 其它顶层包依赖的包当作候选。显式直接依赖永远优先（即使它也被别的包依赖）。

@@ -294,11 +294,11 @@ function resolveOptionalPackageEntryFromDisk(
 }
 
 /**
- * 按给定安装目录解析可选包（如 `~/.bio/bundles/node_modules` 里的 Bundle 内核）。
+ * 按给定安装目录解析可选包（如 `~/.bio/bundles/node_modules` 里的安装包内核）。
  * 与 `resolveOptionalPackageEntry` 同口径：找不到时返回 `undefined`，不抛异常。
  *
  * 先走 Node 解析（保持既有行为），失败后按磁盘内容再解析一次。后者是运行期
- * 安装 Bundle 所必需的：Node 会缓存"package.json 不存在"，而 Bundle 恰是在进程启动后
+ * 安装安装包所必需的：Node 会缓存"package.json 不存在"，而安装包恰是在进程启动后
  * 才被 npm 装进来的。
  */
 export function resolveOptionalPackageEntryFromDir(

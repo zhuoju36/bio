@@ -29,7 +29,7 @@ ADR-0071 引入按需安装后，仓库同时使用三套名词：
 
 `Suite` 不再作为代码、契约、命令、目录、API 或 UI 的技术概念；不新增 `kind: "suite"` 或兼容别名。中文产品文案也不再使用“套件”指代 Bundle 或 Profile。
 
-### 2.2 Base Bundle 是一个专业工作台的唯一安装包
+### 2.2 基础包是一个配置的唯一安装包
 
 - 每个 Profile id 只有一份 Base Bundle 清单；`profile.id` 取自 Base 的 `id`；
 - Base 必须能独立组合并启动。标准能力放入 Base，可选能力放入 Addon；
@@ -62,7 +62,30 @@ Bundle 带 `version` / `publisher` / `engines` / `extends` / `conflicts`，负�
 
 按 `AGENTS.md` §0.2，当前阶段不做旧 `bio suite` / `/api/suites` / `~/.bio/suites` / `bio-suite-*` 的兼容别名，避免两套入口长期并存。
 
-### 2.6 外部站点目录的临时边界
+### 2.6 中文口径
+
+界面与中文文档采用统一中译，代码标识与技术参数仍保留英文（详见 [术语表](../terminology.md)）：
+
+| 英文标识 | 中文统一叫法 |
+|---|---|
+| Bundle | 安装包 |
+| Base Bundle | 基础包 |
+| Addon Bundle | 扩展包 |
+| Profile | 配置 |
+| Setting | 设置 |
+| Layer | 层 |
+| Plugin | 插件 |
+| Manifest | 清单 |
+| Lock | 锁 / 锁文件 |
+| Host | 宿主 |
+| Suite / 套件 | 废弃 |
+
+- “安装 / 卸载”只搭配安装包，“启动 / 切换”只搭配配置；
+- 名词“配置”只指 Profile，Setting 义的名词一律写“设置”；
+- “专业”只保留学科义，“工作台”只保留界面义，二者都不再指代 Profile；
+- 中文产品文案、当前文档与代码注释不再使用“套件”指代 Bundle 或 Profile。
+
+### 2.7 外部站点目录的临时边界
 
 `bio-site` 不在本仓，其 `public/suites.json` 仍以 `suites` 字段和旧 `bio-suite-*` 包名发布官方目录，仓库无法与其原子切换。因此**仅在外站数据入口**保留旧文件名、旧字段与旧包名的读取适配（映射到 `bio-bundle-*`）；本仓内部 API、类型与 UI 全部使用 Bundle。待 bio-site 发布 `bundles.json`、改用 `bundles` 字段并更新包名后，改 URL 并删除适配代码。这是跨仓迁移边界，不是 BiO 内部兼容层。
 

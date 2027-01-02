@@ -178,7 +178,7 @@ test('UserPluginManagerController：precheckRemove 先于 busy/unsaved 生效，
               ok: false,
               status: 409,
               code: 'last-active-profile',
-              message: '不能移除唯一激活 Bundle',
+              message: '不能移除唯一激活安装包',
             }
           : undefined,
       removeFn: async () => {
@@ -197,7 +197,7 @@ test('UserPluginManagerController：precheckRemove 先于 busy/unsaved 生效，
     if (!blocked.ok) {
       assert.equal(blocked.status, 409)
       assert.equal(blocked.code, 'last-active-profile')
-      assert.match(blocked.message, /唯一激活 Bundle/)
+      assert.match(blocked.message, /唯一激活安装包/)
     }
     assert.equal(removeCalled, false, '前置检查拦截后不得执行卸载')
 

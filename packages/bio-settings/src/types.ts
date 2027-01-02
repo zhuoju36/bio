@@ -40,7 +40,7 @@ export interface SettingsEntryView {
    * 浏览器只拿得到"配没配"这个事实，拿不到真值。只有这里出现键名时才有意义。
    */
   readonly secrets?: Readonly<Record<string, boolean>>
-  /** 组合基线（profile 前面层给的）。 */
+  /** 组合基线（配置前面层给的）。 */
   readonly base?: Record<string, Json>
   /**
    * 用户层覆盖。
@@ -72,7 +72,7 @@ export interface SettingsSourceEntry {
 /**
  * 设置来源。
  *
- * 由宿主提供（从已装配的插件与 profile 读），
+ * 由宿主提供（从已装配的插件与配置读），
  * 这样设置服务本身不依赖 cordis / loader——换运行时不用改这里。
  */
 export interface SettingsSource {
@@ -123,7 +123,7 @@ export interface SettingsService {
   ): Promise<void>
   /** 按路径编辑用户层，不必复述整节。 */
   mutate(ns: string, ops: readonly SettingsPathOp[], expectedRevision?: number): Promise<void>
-  /** 清空用户层，回到 profile 基线 + 默认值。 */
+  /** 清空用户层，回到配置基线 + 默认值。 */
   reset(ns: string): Promise<void>
   /**
    * 把已持久化的用户设置应用到运行时（服务启动时调用）。

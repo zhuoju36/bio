@@ -3,7 +3,7 @@
   "kind": "addon",
   "id": "arch-scheme-sunlight",
   "name": "日照分析",
-  "description": "建筑方案 addon：太阳位置、「日照」Ribbon 页签、太阳轨迹球与实时阴影（ADR-0064 M1）",
+  "description": "建筑方案扩展包：太阳位置、「日照」Ribbon 页签、太阳轨迹球与实时阴影（ADR-0064 M1）",
   "version": "0.1.0",
   "publisher": {
     "id": "bio",

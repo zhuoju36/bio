@@ -1,5 +1,5 @@
 /**
- * `bio-demo-web` 服务端外部 Bundle 目录发现与动态 Profile 合并（ADR-0071 M1）。
+ * `bio-demo-web` 服务端外部安装包目录发现与动态配置合并（ADR-0071 M1）。
  */
 
 import type { BioBundleManifest } from '@building-in-one/bio-bundle'
@@ -26,8 +26,8 @@ export interface InstalledBundlesState {
 
 
 /**
- * 把内置 profile 的 layers 配成合成清单（ADR-0085），供外部 addon `extends`
- * 匹配。版本用宿主版本：内置 profile 随宿主发布，addon 的 `extends.range`
+ * 把内置配置的 layers 配成合成清单（ADR-0085），供外部 addon `extends`
+ * 匹配。版本用宿主版本：内置配置随宿主发布，扩展包的 `extends.range`
  * 校验 base 版本时看到的就是宿主版本。
  */
 export function builtInBaseBundlesOf(
@@ -57,7 +57,7 @@ export function loadInstalledBundles(options: {
   readonly bundlesDir?: string
   readonly extraPluginRoots?: readonly string[]
   readonly builtInProfileIds?: ReadonlySet<string>
-  /** 内置 base profile 的合成清单（ADR-0085）：addon 可叠加到内置 base。 */
+  /** 内置 base 配置的合成清单（ADR-0085）：扩展包可叠加到内置 base。 */
   readonly builtInBases?: readonly BioBundleManifest[]
   readonly bioVersion?: string
   readonly warn?: (message: string) => void
@@ -69,7 +69,7 @@ export function loadInstalledBundles(options: {
   const warnings: string[] = []
   for (const err of scan.errors) {
     const label = err.id ? `${err.id}（${err.location}）` : err.location
-    const message = `外部 Bundle ${label} 已跳过：${err.reason}`
+    const message = `外部安装包 ${label} 已跳过：${err.reason}`
     warnings.push(message)
     options.warn?.(message)
   }
@@ -122,9 +122,9 @@ export function mergeProfilesWithInstalledBundles(
 ): readonly BioProfile[] {
   if (installedProfiles.length === 0) return builtInProfiles
   const installedById = new Map(installedProfiles.map((profile) => [profile.id, profile]))
-  // ADR-0085：叠加到内置 base 的 addon 产出与内置 profile 同 id 的合成 profile。
-  // 它不是"用外部 Bundle 遮蔽内置"——没有 addon 时组合器根本不会产出该 id；所以
-  // 同 id 时用叠加后的 profile 替换内置 base，卸载 addon 后自然回到纯净内置版。
+  // ADR-0085：叠加到内置 base 的扩展包产出与内置配置同 id 的合成配置。
+  // 它不是"用外部安装包遮蔽内置"——没有扩展包时组合器根本不会产出该 id；所以
+  // 同 id 时用叠加后的配置替换内置 base，卸载扩展包后自然回到纯净内置版。
   const merged = builtInProfiles.map((profile) => installedById.get(profile.id) ?? profile)
   const seen = new Set(builtInProfiles.map((profile) => profile.id))
   for (const profile of installedProfiles) {
@@ -158,14 +158,14 @@ export type BundleRemovalEvaluation =
     }
 
 /**
- * 判断「移除已安装 Bundle」是否会清空全部可运行 profile。
+ * 判断「移除已安装的安装包」是否会清空全部可运行配置。
  *
- * 只拦截一种状态：目标 Bundle 就是当前激活 profile，且把它从已安装 Bundle 里去掉后
- * 既不剩其它已安装 profile，也没有可运行的内置 profile 可回退。其它移除路径
- * （非激活 Bundle、存在回退 profile）保持原行为。
+ * 只拦截一种状态：目标安装包就是当前激活配置，且把它从已安装的安装包里去掉后
+ * 既不剩其它已安装配置，也没有可运行的内置配置可回退。其它移除路径
+ * （非激活安装包、存在回退配置）保持原行为。
  *
  * 这是**纯函数**：服务端在调用卸载前把当前运行时/扫描结果喂进来，测试直接
- * 钉住「唯一激活 Bundle 不可移除」的决策，不必启动子进程。
+ * 钉住「唯一激活安装包不可移除」的决策，不必启动子进程。
  */
 export function evaluateBundleRemoval(input: BundleRemovalEvaluationInput): BundleRemovalEvaluation {
   const remainingInstalled = uniqueStrings(
@@ -176,8 +176,8 @@ export function evaluateBundleRemoval(input: BundleRemovalEvaluationInput): Bund
     ...remainingInstalled,
   ])
 
-  // 非激活 Bundle、非已安装标识（由 removeUserPlugin 自己报 not-found）都不改变
-  // 当前 profile 的可用性：不在这里越权拦截。
+  // 非激活安装包、非已安装标识（由 removeUserPlugin 自己报 not-found）都不改变
+  // 当前配置的可用性：不在这里越权拦截。
   if (
     input.activeProfileId === undefined ||
     input.removingProfileId !== input.activeProfileId ||
@@ -195,9 +195,9 @@ export function evaluateBundleRemoval(input: BundleRemovalEvaluationInput): Bund
     code: 'last-active-profile',
     fallbackProfileIds,
     message:
-      `不能移除当前激活的 Bundle「${input.removingProfileId}」：移除后没有任何可用的 profile ` +
-      '（其它已安装 Bundle 或内置 profile）可回退，当前运行时会在下次重启时失效。' +
-      '请先安装并切换到另一个 Bundle（例如 @building-in-one/bio-bundle-struct），再移除本 Bundle。',
+      `不能移除当前激活的安装包「${input.removingProfileId}」：移除后没有任何可用的配置 ` +
+      '（其它已安装的安装包或内置配置）可回退，当前运行时会在下次重启时失效。' +
+      '请先安装另一个基础包并切换到对应配置（例如 @building-in-one/bio-bundle-struct），再移除此安装包。',
   }
 }
 

@@ -1,7 +1,7 @@
 # @building-in-one/bio-bundle-arch-scheme
 
-**建筑方案官方 Base Bundle**：三维 CAD + 三维视口薄插件 + AI 助手，供宿主
-组合出 `arch-scheme` profile；`modeling` 是独立装配，层内容与它的 Base 层一致。
+**建筑方案官方基础包**：三维 CAD + 三维视口薄插件 + AI 助手，供宿主
+组合出 `arch-scheme` 配置；`modeling` 是独立装配，层内容与它的基础包层一致。
 
 - `ARCH_SCHEME_BUNDLE`：清单的单一事实来源（`src/manifest.ts`）；
 - `createArchSchemeBaseProfile()`：组合出 `BioProfile`；

@@ -5,7 +5,7 @@
  *
  *  - profile 是"这次装哪些插件"的命名组合；
  *  - **bundle 是这个组合的可分发单位**：带版本、发布者、权限声明的清单，
- *    可以整体安装、锁版本、被 addon 扩展。
+ *    可以整体安装、锁版本、被扩展包扩展。
  *  - 本包**只做契约与组合**：不解析文件系统、不联网、不安装、不做 UI。
  *    安装器（读 registry、校验签名、写锁文件）是后续独立一层。
  *
@@ -18,14 +18,14 @@ import type { BioProfile, PluginManifest, ProfileLayer } from '@building-in-one/
 
 export type { BioProfile, PluginManifest, ProfileLayer }
 
-/** base 是装配的起点；addon 只能叠在 base 之上。 */
+/** base 是装配的起点；扩展包只能叠在 base 之上。 */
 export type BioBundleKind = 'base' | 'addon'
 
 /**
  * 发布者元数据。
  *
  * `official` / `verified` **只是展示与信任提示**：不参与排序、不授予权限、
- * 不自动允许覆盖。官方与第三方 bundle 走完全相同的组合规则——这是本契约的
+ * 不自动允许覆盖。官方与第三方安装包走完全相同的组合规则——这是本契约的
  * 核心不变量，否则"官方"就等于一个隐式特权层，用户无法从 lock 里看出来。
  */
 export interface BioBundlePublisher {
@@ -71,8 +71,8 @@ export interface BioBundleManifest {
   /**
    * 要**显式替换**的 layer id。必须同时满足：
    *  1. `permissions` 含 `profile.override`；
-   *  2. 目标 layer 在 base 或更早的 addon 中已存在；
-   *  3. 本 addon 提供一个**同 id** 的 layer。
+   *  2. 目标 layer 在 base 或更早的扩展包中已存在；
+   *  3. 本扩展包提供一个**同 id** 的 layer。
    */
   readonly overrides?: readonly string[]
   /** 声明互斥的 bundle id；命中任一已装配 bundle 即整体失败。 */
@@ -140,7 +140,7 @@ export interface BioBundleLock {
   readonly profileId: string
   readonly bundles: readonly BioBundleLockBundle[]
   readonly layers: readonly BioBundleLockLayer[]
-  /** 合并去重后**排序**的能力集合（与 addon 输入顺序无关）。 */
+  /** 合并去重后**排序**的能力集合（与扩展包输入顺序无关）。 */
   readonly capabilities: readonly string[]
   readonly generatedAt?: string
 }
@@ -149,7 +149,7 @@ export interface BioBundleLock {
 export interface BioBundleComposition {
   /** 组合是否成功；等价于 `profile !== null`。 */
   readonly ok: boolean
-  /** 全有或全无：失败时为 null，绝不返回半装配的 profile。 */
+  /** 全有或全无：失败时为 null，绝不返回半装配的配置。 */
   readonly profile: BioProfile | null
   readonly lock: BioBundleLock | null
   readonly diagnostics: readonly BioBundleDiagnostic[]

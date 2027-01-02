@@ -10,7 +10,7 @@
  * | 分组 | `multistory-storeys`（楼层编组）、`multistory-metrics`（楼层指标） |
  * | 验收钩子 | `window.__bioStructMultistory` |
  *
- * 未安装多高层 Addon 时本模块不加载，默认 `struct` profile 不出现「多高层」页签、
+ * 未安装多高层扩展包时本模块不加载，默认 `struct` profile 不出现「多高层」页签、
  * 命令、服务端路由或 AI 工具。
  */
 
@@ -22,7 +22,7 @@ import {
   openStoreyTableDialog,
 } from './storeys-dialog.js'
 
-/** 插件 id（与 profile 清单一致）。 */
+/** 插件 id（与配置清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-struct-multistory'
 
 /** Ribbon 页签 id / 排序。96 = ADR-0085 §4 的产品位次。 */

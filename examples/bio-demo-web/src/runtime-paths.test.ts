@@ -104,8 +104,8 @@ test('resolveOptionalPackageEntryFromDir resolves a kernel shipped inside an ins
 test('resolveOptionalPackageEntryFromDir can see a kernel installed after the first lookup (Node package.json negative cache)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'bio-bundle-kernel-late-'))
   try {
-    // 服务端启动时先查一次（Bundle 尚未安装）——Node 会把 package.json 不存在缓存进进程；
-    // 运行期安装 Bundle 后必须仍能发现内核（struct 切换到 femrs fiber 的真实失败路径）。
+    // 服务端启动时先查一次（安装包尚未安装）——Node 会把 package.json 不存在缓存进进程；
+    // 运行期安装安装包后必须仍能发现内核（struct 切换到 femrs fiber 的真实失败路径）。
     assert.equal(
       resolveOptionalPackageEntryFromDir('@building-in-one/late-kernel', dir),
       undefined,

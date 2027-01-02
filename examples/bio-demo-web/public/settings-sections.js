@@ -3,7 +3,7 @@
  *
  * 两类：
  *  - **模型与单位**：平台级约定，只读；
- *  - **插件配置**：由 `/api/settings` 给出的 `ConfigDescribe` 自动渲染。
+ *  - **插件设置**：由 `/api/settings` 给出的 `ConfigDescribe` 自动渲染。
  *
  * 插件自己的界面偏好（如变形放大）由插件在客户端模块里注册。
  *
@@ -26,7 +26,7 @@ import { getLocale, registerCatalog, subscribeLocale, t } from '@building-in-one
 import { localizeConfigSchema, localizeConfigText } from './settings-config-text.js'
 
 
-// 应用级设置页自己的卡片标题（插件配置卡片用）。
+// 应用级设置页自己的卡片标题（插件设置卡片用）。
 export const SETTINGS_SECTIONS_MESSAGES = {
   'zh-CN': {
     'demo.settings.connection': '连接',
@@ -64,17 +64,17 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.ai.models-failed': '模型列表读取失败：{message}',
     'demo.settings.ai.models-idle': '选择服务商后自动读取模型、思考强度与最大上下文；也可点击「刷新模型列表」重读。',
     'demo.settings.ai.save-failed': '保存模型设置失败：{message}',
-    // ── 插件管理（宿主级分区，不是某个插件的配置） ──
+    // ── 插件管理（宿主级分区，不是某个插件的设置） ──
     'demo.settings.plugins.title': '插件管理',
     'demo.settings.plugins.description':
-      '列出当前 profile 的插件并启用/禁用；变更会重建运行时并整页刷新。',
+      '列出当前配置的插件并启用/禁用；变更会重建运行时并整页刷新。',
     'demo.settings.plugins.intro':
       '禁用会重建运行时并刷新页面；当前打开的项目会关闭（未保存修改会丢失，操作前会确认）；' +
       '依赖它的插件会按 requires 级联禁用。至少保留一个启用插件。',
     'demo.settings.plugins.loading': '读取插件清单…',
     'demo.settings.plugins.ready': '共 {count} 个插件；开关即时生效，页面会刷新。',
-    'demo.settings.plugins.unavailable': '当前没有可用环境（可能正在切换专业），请稍后重试。',
-    'demo.settings.plugins.empty': '当前 profile 没有插件。',
+    'demo.settings.plugins.unavailable': '当前没有可用环境（可能正在切换配置），请稍后重试。',
+    'demo.settings.plugins.empty': '当前配置没有插件。',
     'demo.settings.plugins.retry': '重新读取',
     'demo.settings.plugins.none': '—',
     'demo.settings.plugins.column.name': '插件',
@@ -182,114 +182,114 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.plugins.catalog.installedUser': '已安装',
     'demo.settings.plugins.catalog.comingSoon': '即将推出',
     'demo.settings.plugins.catalog.installBtn': '安装',
-    // ── Bundle 管理（ADR-0071 M4） ──
-    'demo.settings.bundles.title': 'Bundle',
+    // ── 安装包管理（ADR-0071 M4；中文口径见 docs/terminology.md） ──
+    'demo.settings.bundles.title': '安装包',
     'demo.settings.bundles.description':
-      '按需安装、更新、卸载或切换工作台 Profile（仅下载所需专业，互不干扰）。',
-    'demo.settings.bundles.dirHint': 'Bundle 目录：{dir}',
+      '按需安装、更新、卸载安装包，或切换配置（只装所需部分，互不干扰）。',
+    'demo.settings.bundles.dirHint': '安装包目录：{dir}',
     'demo.settings.bundles.installPlaceholder': '输入 npm 包名或本地目录，如 @building-in-one/bio-bundle-struct',
-    'demo.settings.bundles.installAria': 'Bundle npm 包名或本地目录',
+    'demo.settings.bundles.installAria': '安装包 npm 包名或本地目录',
     'demo.settings.bundles.installBtn': '安装',
     'demo.settings.bundles.checkUpdatesBtn': '检查更新',
     'demo.settings.bundles.updateAllBtn': '全部更新',
     'demo.settings.bundles.restartBtn': '重启应用生效',
-    'demo.settings.bundles.switchBtn': '切换工作台',
+    'demo.settings.bundles.switchBtn': '切换配置',
     'demo.settings.bundles.updateRowBtn': '更新',
     'demo.settings.bundles.removeRowBtn': '卸载',
-    'demo.settings.bundles.col.bundle': 'Bundle',
+    'demo.settings.bundles.col.bundle': '安装包',
     'demo.settings.bundles.col.source': '来源 / 版本',
     'demo.settings.bundles.col.status': '状态',
     'demo.settings.bundles.col.actions': '操作',
-    'demo.settings.bundles.emptyTarget': '请输入合法的 Bundle npm 包名或本地目录路径。',
-    'demo.settings.bundles.loading': '正在读取 Bundle 状态…',
-    'demo.settings.bundles.ready': '共 {total} 个可用工作台（外部已安装 {installed} 个）。',
-    'demo.settings.bundles.readyWithErrors': '共 {total} 个可用工作台，{errors} 个异常 Bundle 已跳过。',
-    'demo.settings.bundles.installing': '正在安装 Bundle…',
-    'demo.settings.bundles.installed': 'Bundle 安装完成。',
-    'demo.settings.bundles.installedNeedsRestart': 'Bundle 安装完成，请点击「重启应用生效」。',
-    'demo.settings.bundles.checkingUpdates': '正在检查 Bundle 更新…',
-    'demo.settings.bundles.updatesFound': '发现 {count} 个 Bundle 可更新。',
-    'demo.settings.bundles.noUpdates': '所有 npm 外部 Bundle 均已是最新版本。',
-    'demo.settings.bundles.updating': '正在更新 Bundle…',
-    'demo.settings.bundles.updated': 'Bundle 更新完成。',
-    'demo.settings.bundles.updatedNeedsRestart': 'Bundle 更新完成，请点击「重启应用生效」。',
-    'demo.settings.bundles.removing': '正在卸载 Bundle…',
-    'demo.settings.bundles.removed': 'Bundle 已卸载。',
-    'demo.settings.bundles.removedNeedsRestart': 'Bundle 已卸载，请点击「重启应用生效」。',
+    'demo.settings.bundles.emptyTarget': '请输入合法的安装包 npm 包名或本地目录路径。',
+    'demo.settings.bundles.loading': '正在读取安装包状态…',
+    'demo.settings.bundles.ready': '共 {total} 个可用配置（外部已安装 {installed} 个安装包）。',
+    'demo.settings.bundles.readyWithErrors': '共 {total} 个可用配置，{errors} 个异常安装包已跳过。',
+    'demo.settings.bundles.installing': '正在安装…',
+    'demo.settings.bundles.installed': '安装完成。',
+    'demo.settings.bundles.installedNeedsRestart': '安装完成，请点击「重启应用生效」。',
+    'demo.settings.bundles.checkingUpdates': '正在检查安装包更新…',
+    'demo.settings.bundles.updatesFound': '发现 {count} 个安装包可更新。',
+    'demo.settings.bundles.noUpdates': '所有 npm 外部安装包均已是最新版本。',
+    'demo.settings.bundles.updating': '正在更新安装包…',
+    'demo.settings.bundles.updated': '安装包更新完成。',
+    'demo.settings.bundles.updatedNeedsRestart': '安装包更新完成，请点击「重启应用生效」。',
+    'demo.settings.bundles.removing': '正在卸载安装包…',
+    'demo.settings.bundles.removed': '安装包已卸载。',
+    'demo.settings.bundles.removedNeedsRestart': '安装包已卸载，请点击「重启应用生效」。',
     'demo.settings.bundles.switching': '正在切换到「{name}」…',
-    'demo.settings.bundles.confirmSwitchTitle': '切换专业工作台',
+    'demo.settings.bundles.confirmSwitchTitle': '切换配置',
     'demo.settings.bundles.confirmSwitch':
       '切换到「{name}」（{id}）会重建运行时并整页刷新；当前打开的项目会关闭，未保存的修改会丢失。确定继续吗？',
     'demo.settings.bundles.confirmSwitchOk': '切换并刷新',
-    'demo.settings.bundles.confirmUpdateTitle': '更新 Bundle',
+    'demo.settings.bundles.confirmUpdateTitle': '更新安装包',
     'demo.settings.bundles.confirmUpdateOne':
-      '即将更新 Bundle「{name}」；完成后可能需要重启或刷新工作台。确定继续吗？',
-    'demo.settings.bundles.confirmUpdateAllTitle': '更新全部外部 Bundle',
+      '即将更新安装包「{name}」；完成后可能需要重启或刷新界面。确定继续吗？',
+    'demo.settings.bundles.confirmUpdateAllTitle': '更新全部外部安装包',
     'demo.settings.bundles.confirmUpdateAll':
-      '即将检查并更新所有通过 npm 安装的外部 Bundle；完成后可能需要重启应用。确定继续吗？',
+      '即将检查并更新所有通过 npm 安装的外部安装包；完成后可能需要重启应用。确定继续吗？',
     'demo.settings.bundles.confirmUpdateOk': '开始更新',
-    'demo.settings.bundles.confirmRemoveTitle': '卸载 Bundle',
+    'demo.settings.bundles.confirmRemoveTitle': '卸载安装包',
     'demo.settings.bundles.confirmRemove':
-      '即将卸载 Bundle「{name}」（{id}），卸载后若正在使用该工作台将自动回退到默认工作台。确定继续吗？',
+      '即将卸载安装包「{name}」（{id}），卸载后若正在使用对应配置将自动回退到默认配置。确定继续吗？',
     'demo.settings.bundles.confirmRemoveOk': '确认卸载',
     'demo.settings.bundles.sourceBuiltin': '内置',
-    'demo.settings.bundles.sourceNpm': 'npm Bundle',
+    'demo.settings.bundles.sourceNpm': 'npm 安装包',
     'demo.settings.bundles.sourceDropin': '本地目录',
-    'demo.settings.bundles.statusActive': '当前 Profile',
+    'demo.settings.bundles.statusActive': '当前配置',
     'demo.settings.bundles.statusInstalled': '已安装',
     'demo.settings.bundles.statusNotInstalled': '按需安装',
     'demo.settings.bundles.statusAddon': '扩展包 → {target}',
     'demo.settings.bundles.statusError': '异常',
-    'demo.settings.bundles.catalog.title': '官方 Bundle 目录',
+    'demo.settings.bundles.catalog.title': '官方安装包目录',
     'demo.settings.bundles.catalog.description':
-      '按需拉取 BiO 官方 Bundle 目录，一键安装所需专业工作台与扩展包。',
-    'demo.settings.bundles.catalog.searchPlaceholder': '筛选 Bundle 名称、包名或标签…',
+      '按需拉取 BiO 官方安装包目录，一键安装所需基础包与扩展包。',
+    'demo.settings.bundles.catalog.searchPlaceholder': '筛选安装包名称、包名或标签…',
     'demo.settings.bundles.catalog.loadBtn': '加载商店',
     'demo.settings.bundles.catalog.refreshBtn': '刷新商店',
-    'demo.settings.bundles.catalog.idle': '尚未加载 Bundle 目录（离线时不会自动发起网络请求）。',
-    'demo.settings.bundles.catalog.loading': '正在拉取官方 Bundle 目录…',
-    'demo.settings.bundles.catalog.loaded': '已加载 {count} 个目录 Bundle。',
-    'demo.settings.bundles.catalog.loadedStale': '网络不可达，已展示缓存 Bundle 目录（{count} 个 Bundle）。',
-    'demo.settings.bundles.catalog.emptyMatch': '没有匹配当前筛选条件的 Bundle。',
-    'demo.settings.bundles.catalog.col.bundle': 'Bundle',
+    'demo.settings.bundles.catalog.idle': '尚未加载安装包目录（离线时不会自动发起网络请求）。',
+    'demo.settings.bundles.catalog.loading': '正在拉取官方安装包目录…',
+    'demo.settings.bundles.catalog.loaded': '已加载 {count} 个目录安装包。',
+    'demo.settings.bundles.catalog.loadedStale': '网络不可达，已展示缓存安装包目录（{count} 个安装包）。',
+    'demo.settings.bundles.catalog.emptyMatch': '没有匹配当前筛选条件的安装包。',
+    'demo.settings.bundles.catalog.col.bundle': '安装包',
     'demo.settings.bundles.catalog.col.description': '说明',
     'demo.settings.bundles.catalog.col.action': '状态 / 操作',
-    // ── 插件市场（统一入口：官方 Addon、官方插件与外部用户插件） ──
+    // ── 插件市场（统一入口：官方扩展包、官方插件与外部用户插件） ──
     'demo.settings.market.title': '插件市场',
     'demo.settings.market.description':
-      '统一查看、安装、更新和卸载官方扩展（Addon）、官方插件与外部用户插件；Base Bundle 缺失时给出安装入口。',
-    'demo.settings.market.addons.title': '官方扩展（Addon）',
+      '统一查看、安装、更新和卸载官方扩展包、官方插件与外部用户插件；缺少基础包时给出安装入口。',
+    'demo.settings.market.addons.title': '官方扩展包',
     'demo.settings.market.addons.description':
-      '官方 Bundle 目录中的扩展包（kind=addon）：需要对应的 Base Bundle 才能激活；缺失时可在这里直接安装 Base Bundle。',
-    'demo.settings.market.addons.searchPlaceholder': '筛选扩展名称、包名或扩展目标…',
+      '官方安装包目录中的扩展包（kind=addon）：需要对应的基础包才能激活；缺失时可在这里直接安装基础包。',
+    'demo.settings.market.addons.searchPlaceholder': '筛选扩展包名称、包名或扩展目标…',
     'demo.settings.market.addons.refreshBtn': '刷新目录',
     'demo.settings.market.addons.checkUpdatesBtn': '检查更新',
-    'demo.settings.market.addons.loading': '正在加载官方扩展目录…',
-    'demo.settings.market.addons.loaded': '已加载 {count} 个官方扩展。',
-    'demo.settings.market.addons.loadedStale': '网络不可达，已展示缓存扩展目录（{count} 个扩展）。',
+    'demo.settings.market.addons.loading': '正在加载官方扩展包目录…',
+    'demo.settings.market.addons.loaded': '已加载 {count} 个官方扩展包。',
+    'demo.settings.market.addons.loadedStale': '网络不可达，已展示缓存扩展包目录（{count} 个扩展包）。',
     'demo.settings.market.addons.empty':
-      '官方 Bundle 目录里还没有扩展（Addon）；可到「Bundle」分区安装 Base Bundle，或稍后刷新目录。',
-    'demo.settings.market.addons.emptyMatch': '没有匹配当前筛选条件的扩展。',
+      '官方安装包目录里还没有扩展包；可到「安装包」分区安装基础包，或稍后刷新目录。',
+    'demo.settings.market.addons.emptyMatch': '没有匹配当前筛选条件的扩展包。',
     'demo.settings.market.addons.offline':
-      '无法拉取官方扩展目录（离线或网络不可用）；请检查网络后点击「刷新目录」重试，或到「Bundle」分区安装 Base Bundle。',
-    'demo.settings.market.addons.checking': '正在检查扩展更新…',
-    'demo.settings.market.addons.updatesFound': '发现 {count} 个扩展可更新。',
-    'demo.settings.market.addons.noUpdates': '所有已安装扩展均已是最新版本。',
-    'demo.settings.market.addons.col.addon': '扩展',
+      '无法拉取官方扩展包目录（离线或网络不可用）；请检查网络后点击「刷新目录」重试，或到「安装包」分区安装基础包。',
+    'demo.settings.market.addons.checking': '正在检查扩展包更新…',
+    'demo.settings.market.addons.updatesFound': '发现 {count} 个扩展包可更新。',
+    'demo.settings.market.addons.noUpdates': '所有已安装扩展包均已是最新版本。',
+    'demo.settings.market.addons.col.addon': '扩展包',
     'demo.settings.market.addons.col.description': '说明',
     'demo.settings.market.addons.col.extends': '扩展目标',
     'demo.settings.market.addons.col.status': '状态',
     'demo.settings.market.addons.col.actions': '操作',
     'demo.settings.market.addons.extends': '扩展目标：{target}',
     'demo.settings.market.addons.baseMissing':
-      '需要 Base Bundle「{name}」（{target}）才能激活；请先安装 Base Bundle。',
+      '需要基础包「{name}」（{target}）才能激活；请先安装基础包。',
     'demo.settings.market.addons.baseMissingManual':
-      '需要 Base Bundle「{target}」，但它尚未安装且市场目录里没有可直接安装的包；请到「Bundle」分区安装。',
-    'demo.settings.market.addons.installBase': '安装 Base Bundle',
+      '需要基础包「{target}」，但它尚未安装且市场目录里没有可直接安装的包；请到「安装包」分区安装。',
+    'demo.settings.market.addons.installBase': '安装基础包',
     'demo.settings.market.addons.statusNotInstalled': '未安装',
-    'demo.settings.market.addons.statusWaitingBase': '等待 Base Bundle',
+    'demo.settings.market.addons.statusWaitingBase': '等待基础包',
     'demo.settings.market.addons.statusActive': '已激活',
-    'demo.settings.market.addons.statusBundled': '已内置（随建筑方案 Bundle 提供）',
+    'demo.settings.market.addons.statusBundled': '已内置（随建筑方案基础包提供）',
     'demo.settings.market.plugins.title': '官方插件',
     'demo.settings.market.plugins.description':
       '官方插件目录：内置插件只能启用/禁用（不提供假卸载）；已安装的 npm 插件可更新或卸载。',
@@ -300,7 +300,7 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.market.plugins.loaded': '已加载 {count} 个目录插件。',
     'demo.settings.market.plugins.loadedStale': '网络不可达，已展示缓存插件目录（{count} 个插件）。',
     'demo.settings.market.plugins.empty':
-      '官方插件目录里还没有插件；可到「插件管理」分区查看当前 profile 的插件，或稍后刷新目录。',
+      '官方插件目录里还没有插件；可到「插件管理」分区查看当前配置的插件，或稍后刷新目录。',
     'demo.settings.market.plugins.emptyMatch': '没有匹配当前筛选条件的插件。',
     'demo.settings.market.plugins.offline':
       '无法拉取官方插件目录（离线或网络不可用）；请检查网络后点击「刷新目录」重试，或在下方「外部用户插件」卡片按 npm 包名安装/更新。',
@@ -319,7 +319,7 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     // ── 版本与更新（系统级分区） ──
     'demo.settings.updates.title': '版本与更新',
     'demo.settings.updates.description':
-      '查看当前 BiO 版本、检查桌面本体或 Bundle 更新，并在需要时安装或重启。',
+      '查看当前 BiO 版本、检查桌面本体或安装包更新，并在需要时安装或重启。',
     'demo.settings.updates.current': '当前版本',
     'demo.settings.updates.latest': '最新版本',
     'demo.settings.updates.checkedAt': '上次检查',
@@ -338,7 +338,7 @@ export const SETTINGS_SECTIONS_MESSAGES = {
       '发现跨主版本更新 v{latest}（当前 v{current}），建议先备份工程再升级。',
     'demo.settings.updates.disabled': '自动检查已关闭；可随时点击「检查更新」手动查询。',
     'demo.settings.updates.desktopManaged':
-      '桌面本体更新由应用内更新接管；Bundle 与外部插件仍由各自入口按需安装。',
+      '桌面本体更新由应用内更新接管；安装包与外部插件仍由各自入口按需安装。',
     'demo.settings.updates.desktopIdle':
       '尚未检查桌面本体更新；点击「检查更新」查询官方 Nightly 发布。',
     'demo.settings.updates.downloadBtn': '下载更新',
@@ -354,17 +354,17 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.updates.releaseBtn': '打开发布页',
     'demo.settings.updates.updateError': '更新失败：{message}',
     'demo.settings.updates.desktopUnsupportedPlatform':
-      '当前桌面构建不支持应用内自动更新（仅 Windows x64 / macOS arm64 安装包支持）。',
+      '当前桌面构建不支持应用内自动更新（仅 Windows x64 / macOS arm64 安装程序支持）。',
     'demo.settings.updates.desktopUnsupportedDevelopment':
-      '源码运行不支持应用内更新；请使用官方桌面安装包。',
+      '源码运行不支持应用内更新；请使用官方桌面安装程序。',
     'demo.settings.updates.desktopUnsupportedPortable':
       '当前为 Windows 便携解压版，不支持应用内覆盖安装；请点击「打开发布页」下载新版替换。',
     'demo.settings.updates.desktopUnsupportedUnsignedMac':
       '当前 macOS 预览包未附加代码签名，无法应用内自动更新；请点击「打开发布页」下载 DMG 手动替换。',
     'demo.settings.updates.desktopUnsupportedInvalidConfig':
-      '自定义更新源配置无效（仅支持 https://）；请修正环境变量或点击「打开发布页」手动下载。',
+      '自定义更新源设置无效（仅支持 https://）；请修正环境变量或点击「打开发布页」手动下载。',
     'demo.settings.updates.desktopUnsupportedComponent':
-      '桌面更新组件缺失，请重新安装最新桌面安装包。',
+      '桌面更新组件缺失，请重新安装最新桌面安装程序。',
     'demo.settings.updates.checkError': '检查失败：{message}',
     'demo.settings.updates.confirmApplyTitle': '安装版本更新',
     'demo.settings.updates.confirmApply':
@@ -410,14 +410,14 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.python.cleared': '已清理默认缓存目录（{dir}）。',
     'demo.settings.python.clearNothing': '默认缓存目录为空，无需清理。',
     'demo.settings.python.clearFailed': '清理失败：{message}',
-    'demo.settings.python.source.env': '运行环境配置',
-    'demo.settings.python.source.config': '插件配置目录',
+    'demo.settings.python.source.env': '运行环境设置',
+    'demo.settings.python.source.config': '插件设置目录',
     'demo.settings.python.source.cache': '本地缓存目录',
     'demo.settings.python.source.package': '本地 npm 包（pyodide）',
     'demo.settings.python.source.missing': '未安装',
     'demo.settings.model.title': '模型与单位',
     'demo.settings.model.description':
-      '平台级约定（L1s 共享基础服务），不属于任何单个专业插件。',
+      '平台级约定（L1s 共享基础服务），不属于任何单个插件。',
     'demo.settings.model.length-unit.label': '长度单位',
     'demo.settings.model.length-unit.value': '米（m）',
     'demo.settings.model.section-notation.label': '截面记号',
@@ -917,7 +917,7 @@ function createAiFeedback(ui) {
 
   /** 最近一次 `/api/ai/status` 的结果；null = 还没读到。 */
   let lastStatus = null
-  /** 最近一次测试结论；null = 没测过（或配置已变，旧结论作废）。 */
+  /** 最近一次测试结论；null = 没测过（或设置已变，旧结论作废）。 */
   let lastVerify = null
   /** 上一次刷新是否由"保存"触发（决定是否带「已保存 · 」前缀）。 */
   let lastSaved = false
@@ -951,7 +951,7 @@ function createAiFeedback(ui) {
       title: configured ? '' : t('ai.settings.test-disabled'),
     })
     if (!configured) {
-      // 配置没了，上一次"连接成功"的绿字必须作废——它描述的是旧配置。
+      // 设置没了，上一次"连接成功"的绿字必须作废——它描述的是旧设置。
       lastVerify = null
       setDetail('', 'muted')
     }
@@ -1424,7 +1424,7 @@ function createAiModelCard({ context, entry, savePatch }) {
 }
 
 /**
- * 插件配置分区工厂。
+ * 插件设置分区工厂。
  *
  * 每块内容完全由后端给的 `schema`（`ConfigDescribe`）决定——
  * 前端不知道"梁截面"是什么，它只知道"这是一个带校验的字符串字段"。
@@ -1504,7 +1504,7 @@ export function createPluginSettingsSections() {
           }
         }
 
-        // AI 分成「连接」「模型与推理」「操作」三张卡；其它插件配置一张卡即可。
+        // AI 分成「连接」「模型与推理」「操作」三张卡；其它插件设置一张卡即可。
         const fieldsCard = Card({
           ...(isAi ? { title: t('demo.settings.connection') } : {}),
         })
@@ -1826,7 +1826,7 @@ const OFFICIAL_BUNDLE_PACKAGE_BY_ID = Object.freeze({
   bim: '@building-in-one/bio-bundle-bim',
 })
 
-/** 统一执行外部插件/Bundle 的 POST 操作（支持 409 unsaved-changes 确认重放与 SSE/JSON 响应）。 */
+/** 统一执行外部插件/安装包的 POST 操作（支持 409 unsaved-changes 确认重放与 SSE/JSON 响应）。 */
 async function postManagedPackageAction({
   url,
   body,
@@ -1974,11 +1974,11 @@ async function postManagedPackageAction({
   return { ok: false }
 }
 
-/* ────────────────── 插件/Bundle 管理的共享数据与操作 ──────────────────
+/* ────────────────── 插件/安装包管理的共享数据与操作 ──────────────────
  *
- * 插件管理、Bundle 与插件市场是同一批后端接口的三个视图：
+ * 插件管理、安装包与插件市场是同一批后端接口的三个视图：
  * `/api/plugins` 的已安装快照、`/api/plugins/catalog` 的官方目录、
- * `/api/bundles` 的 Bundle 状态与 `/api/bundles/catalog` 的官方 Bundle 目录。
+ * `/api/bundles` 的安装包状态与 `/api/bundles/catalog` 的官方安装包目录。
  *
  * 这些视图的加载、已安装状态推导、行渲染、确认 + SSE + 重启流程如果各写一份，
  * 任何一条规则（例如 user-dropin 不能按 npm 更新、内置插件不能卸载）都会在
@@ -1986,11 +1986,11 @@ async function postManagedPackageAction({
  */
 
 /**
- * 官方 Addon 包的内置目录兜底（线上 bundles.json 只有 base 时仍能发现这些扩展）。
+ * 官方扩展包的内置目录兜底（线上 bundles.json 只有 base 时仍能发现这些扩展包）。
  *
- * 注意：这 4 个 Addon 目前已被内置的 arch-scheme Bundle 捆绑（`bio-bundle-arch-scheme`
+ * 注意：这 4 个扩展包目前已被内置的 arch-scheme 基础包捆绑（`bio-bundle-arch-scheme`
  * 依赖它们，`profiles.ts` 把它们叠加到 `ARCH_SCHEME_BUNDLE` 上），不是可独立
- * npm 安装的外部 Addon。市场把它们展示为“随建筑方案 Bundle 提供”的只读条目，
+ * npm 安装的外部扩展包。市场把它们展示为“随建筑方案基础包提供”的只读条目，
  * 不提供安装/更新/卸载；远程目录同 id 条目覆盖元数据但仍按内置捆绑处理。
  */
 export const OFFICIAL_BUNDLED_ADDON_ENTRIES = Object.freeze([
@@ -1999,7 +1999,7 @@ export const OFFICIAL_BUNDLED_ADDON_ENTRIES = Object.freeze([
     packageName: '@building-in-one/bio-bundle-addon-sunlight',
     name: '日照分析',
     nameEn: 'Sunlight analysis',
-    description: '建筑方案 addon：太阳位置、「日照」Ribbon 页签、太阳轨迹球与实时阴影。',
+    description: '建筑方案扩展包：太阳位置、「日照」Ribbon 页签、太阳轨迹球与实时阴影。',
     descriptionEn:
       'Arch scheme addon: sun position, Sunlight ribbon tab, sun path and real-time shadows.',
     category: 'addon',
@@ -2015,7 +2015,7 @@ export const OFFICIAL_BUNDLED_ADDON_ENTRIES = Object.freeze([
     packageName: '@building-in-one/bio-bundle-addon-site',
     name: '场地规划',
     nameEn: 'Site planning',
-    description: '建筑方案 addon：场地 Ribbon 页签、SiteContext 契约、红线绑定与控高包络。',
+    description: '建筑方案扩展包：场地 Ribbon 页签、SiteContext 契约、红线绑定与控高包络。',
     descriptionEn:
       'Arch scheme addon: Site ribbon tab, SiteContext contract, red-line binding and height envelope.',
     category: 'addon',
@@ -2031,7 +2031,7 @@ export const OFFICIAL_BUNDLED_ADDON_ENTRIES = Object.freeze([
     packageName: '@building-in-one/bio-bundle-addon-metrics',
     name: '经济技术指标',
     nameEn: 'Economic & technical metrics',
-    description: '建筑方案 addon：「指标」Ribbon 页签与实时 KPI 看板、快照比选及导出。',
+    description: '建筑方案扩展包：「指标」Ribbon 页签与实时 KPI 看板、快照比选及导出。',
     descriptionEn:
       'Arch scheme addon: Metrics ribbon tab, live KPI dashboard, snapshots and export.',
     category: 'addon',
@@ -2047,7 +2047,7 @@ export const OFFICIAL_BUNDLED_ADDON_ENTRIES = Object.freeze([
     packageName: '@building-in-one/bio-bundle-addon-arch-mass',
     name: '体块',
     nameEn: 'Massing',
-    description: '建筑方案 addon：「体块」Ribbon 页签、体块语义、标高与轴网管理及派生楼板线。',
+    description: '建筑方案扩展包：「体块」Ribbon 页签、体块语义、标高与轴网管理及派生楼板线。',
     descriptionEn:
       'Arch scheme addon: Massing ribbon tab, massing semantics, level/grid management and derived slab lines.',
     category: 'addon',
@@ -2064,7 +2064,7 @@ const OFFICIAL_BUNDLED_ADDON_IDS = new Set(
   OFFICIAL_BUNDLED_ADDON_ENTRIES.map((entry) => entry.id),
 )
 
-/** 内置 arch-scheme 捆绑的 Addon 不能按外部 npm Addon 安装/卸载。 */
+/** 内置 arch-scheme 捆绑的扩展包不能按外部 npm 扩展包安装/卸载。 */
 function isBundledOfficialAddon(item) {
   return typeof item?.id === 'string' && OFFICIAL_BUNDLED_ADDON_IDS.has(item.id)
 }
@@ -2554,7 +2554,7 @@ function pluginCatalogInstalledSnapshot(item, entries, stateLoaded) {
   return null
 }
 
-/** 插件状态仓库：当前 profile 清单 + 插件目录 + 更新检查结果。 */
+/** 插件状态仓库：当前配置清单 + 插件目录 + 更新检查结果。 */
 function createPluginsStore() {
   let entries = []
   let userPluginErrors = []
@@ -2645,7 +2645,7 @@ async function refreshPluginsData(store, { forceCatalog = false, stateOnly = fal
   return { stateResult, catalogResult }
 }
 
-/** Bundle 状态仓库：已安装 Bundle/工作台/官方目录与更新检查结果。 */
+/** 安装包状态仓库：已安装的安装包/配置/官方目录与更新检查结果。 */
 function createBundlesStore() {
   let bundlesDir = ''
   let builtInProfiles = []
@@ -3422,9 +3422,9 @@ function createManagedPackageActions({ isDisposed, isBusy, setBusy, confirmFn })
 }
 
 /**
- * 插件管理分区（**宿主级**，不是某个插件自己的配置）。
+ * 插件管理分区（**宿主级**，不是某个插件自己的设置）。
  *
- * 为什么放在设置页而不是插件里：它管理的是"当前 profile 装了什么"，
+ * 为什么放在设置页而不是插件里：它管理的是"当前配置装了什么"，
  * 属于应用装配，不属于任何一个插件；任何插件都不该能关掉别的插件。
  *
  * ## 交互契约
@@ -3433,7 +3433,7 @@ function createManagedPackageActions({ isDisposed, isBusy, setBusy, confirmFn })
  *  - 每次切换先弹确认（说明重建运行时会关闭项目、禁用会级联谁）——
  *    **不静默级联**；
  *  - POST `/api/plugins/toggle` 带 `confirm:true`；成功响应 `reload:true`
- *    后 `location.replace('/')`（与切换专业同一条"整页重载丢弃旧界面"的
+ *    后 `location.replace('/')`（与切换配置同一条"整页重载丢弃旧界面"的
  *    保证），失败只更新状态行、不回滚页面；
  *  - 开关是"重建运行时"而不是热卸载：旧界面/旧插件实例由整页重载丢弃。
  */
@@ -3446,7 +3446,7 @@ export function createPluginManagerSection() {
     get description() {
       return t('demo.settings.plugins.description')
     },
-    // 插件市场（80）与 Bundle（85）同属独立「插件管理」分组，管理排在其后。
+    // 插件市场（80）与安装包（85）同属独立「插件管理」分组，管理排在其后。
     order: 90,
     group: 'plugin-management',
     icon: '⬡',
@@ -4120,8 +4120,8 @@ export function createPluginManagerSection() {
 }
 
 /**
- * Bundle 管理分区（ADR-0071 M4）：
- * 展示内置/已安装 Bundle、工作台切换与官方 Bundle 目录（按需拉取，离线友好）。
+ * 安装包管理分区（ADR-0071 M4）：
+ * 展示内置/已安装的安装包、配置切换与官方安装包目录（按需拉取，离线友好）。
  */
 export function createBundleManagerSection() {
   return {
@@ -4904,7 +4904,7 @@ export function createBundleManagerSection() {
  * 插件市场分区（宿主级设置分区）。
  *
  * 为什么把三类入口放在一张设置页里：用户认知里"装个扩展"是一个动作，
- * 但后端按来源分成三条互补的链路——官方 Bundle 目录里的 Addon（`/api/bundles/*`）、
+ * 但后端按来源分成三条互补的链路——官方安装包目录里的扩展包（`/api/bundles/*`）、
  * 官方插件目录（`/api/plugins/catalog` + `/api/plugins/*`）、以及直接按 npm 包
  * 名安装的外部用户插件。市场只负责把它们汇到一个界面，**不新建后端路由**，
  * 安装/更新/卸载仍走原有的 SSE/确认/重启流程。
@@ -4912,8 +4912,8 @@ export function createBundleManagerSection() {
  * 关键决策：
  *  - 目录在打开分区时按需加载；失败/离线/缓存/空态都在状态条与表内说明，
  *    刷新按钮同时承担重试入口，离线时不会静默显示空表；
- *  - 官方 Addon 的 `extends` 解析到 Base Bundle：Base Bundle 未安装时在行内提示，
- *    并在市场内直接提供"安装 Base Bundle"按钮（目录缺项时回退到官方包名表）；
+ *  - 官方扩展包的 `extends` 解析到基础包：基础包未安装时在行内提示，
+ *    并在市场内直接提供"安装基础包"按钮（目录缺项时回退到官方包名表）；
  *  - 内置插件只提供启用/禁用，绝不渲染"卸载"按钮——它属于宿主安装包，
  *    假卸载会误导用户以为重装即可恢复；
  *  - 操作完成后只刷新 `/api/plugins` 或 `/api/bundles` 的已安装状态，不重复
@@ -4928,8 +4928,8 @@ export function createPluginMarketSection() {
     get description() {
       return t('demo.settings.market.description')
     },
-    // 「插件管理」分组内市场排在 Bundle（85）与插件管理（90）之前，
-    // 让“发现/安装”先于“启用/禁用”；插件配置仍在独立的「插件设置」分组。
+    // 「插件管理」分组内市场排在安装包（85）与插件管理（90）之前，
+    // 让“发现/安装”先于“启用/禁用”；插件设置仍在独立的「插件设置」分组。
     order: 80,
     group: 'plugin-management',
     icon: '◈',
@@ -4947,7 +4947,7 @@ export function createPluginMarketSection() {
           ? item.descriptionEn
           : (item?.description ?? '')
 
-      // ── 官方 Addon 卡片 ──────────────────────────────────────
+      // ── 官方扩展包卡片 ──────────────────────────────────────
       const addonCard = Card({
         title: t('demo.settings.market.addons.title'),
         description: t('demo.settings.market.addons.description'),

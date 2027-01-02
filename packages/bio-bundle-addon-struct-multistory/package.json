@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "官方 addon bundle：多高层结构（storey 楼层编组、楼层指标、「多高层」Ribbon 页签），只叠加到 struct",
+  "description": "官方扩展包：多高层结构（storey 楼层编组、楼层指标、「多高层」Ribbon 页签），只叠加到 struct",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

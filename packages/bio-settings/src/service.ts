@@ -266,7 +266,7 @@ export function createSettingsService(options: CreateSettingsOptions): SettingsS
   return {
     /**
      * 启动时把磁盘上的用户层并回运行时。`describe()` 之后才会按需求值，
-     * 但服务重启时插件先以 profile 基线构造；不跑这一步，设置页看到的
+     * 但服务重启时插件先以配置基线构造；不跑这一步，设置页看到的
      * provider / API Key / contextWindow 不会真正进入插件，直到用户再保存一次。
      */
     async applyAll() {

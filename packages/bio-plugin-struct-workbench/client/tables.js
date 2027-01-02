@@ -134,7 +134,7 @@ function normalizeTableTab(tabId) {
  * 「结果表」标签 id：与 `bio-plugin-struct` 的 `struct.result.table` 命令共享。
  *
  * 为什么用窗口事件而不是 import：命令在 `bio-plugin-struct`，表在
- * `bio-plugin-struct-workbench`；两个客户端插件互不依赖（换 profile 时可能
+ * `bio-plugin-struct-workbench`；两个客户端插件互不依赖（换配置时可能
  * 只装其中一个）。窗口事件是该仓库已有的跨包通道（见 `bio:document-replaced`）。
  *
  * **契约**：命令侧派发 `CustomEvent(SHOW_TABLE_TAB_EVENT, { detail: { tab } })`；
@@ -207,7 +207,7 @@ export function showTablesTab(api, tabId) {
   try {
     api?.shell?.openPanel?.(TABLES_PANEL_ID)
   } catch (error) {
-    // 面板不存在（profile 没装工作台）不该让命令崩掉；下面还有挂载状态可判。
+    // 面板不存在（配置没装工作台）不该让命令崩掉；下面还有挂载状态可判。
     console.warn('[bio-workbench-client] 打开底栏表格面板失败', error)
   }
   if (mountedTablesUis.size === 0) {

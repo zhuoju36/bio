@@ -3,7 +3,7 @@
   "kind": "base",
   "id": "modeling",
   "name": "三维建模",
-  "description": "纯三维建模：AI + 三维 CAD；与建筑方案的 base 一致，不含日照/场地/指标/体块等建筑专业 addon",
+  "description": "纯三维建模：AI + 三维 CAD；与建筑方案的基础包一致，不含日照/场地/指标/体块等扩展包",
   "version": "0.1.0",
   "publisher": {
     "id": "bio",

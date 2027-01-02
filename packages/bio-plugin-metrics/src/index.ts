@@ -10,20 +10,20 @@
  *
  * 服务端没有任何可注册的东西：不注册服务、不注册 AI 工具、不开 HTTP 路由。
  * M1 的「指标」页签 / 看板 / 节流重算都是**客户端**能力（`client/index.js`），
- * 装配由官方 addon `@building-in-one/bio-bundle-addon-metrics` 负责（只叠到
+ * 装配由官方扩展包 `@building-in-one/bio-bundle-addon-metrics` 负责（只叠到
  * `arch-scheme`）。因此这里只导出稳定的契约常量与一个最小的合法 cordis 组件
  * （`apply` 为空），避免装出一个"声称能算而其实没有"的假服务。
  *
  * 为什么仍保留一个合法的 cordis 组件（而不是把清单 entry 直接指向客户端目录）：
- * profile 清单的 `entry` 是**服务端**装载入口，loader 会 `import()` 它并
+ * 配置清单的 `entry` 是**服务端**装载入口，loader 会 `import()` 它并
  * `ctx.use()`；返回带 `apply` 的对象是最小的合法形态。没有 `inject`：不依赖
  * 任何槽位，装不装都不影响其它插件。
  */
 
-/** 插件 id，与将来的 profile 清单、客户端模块、面板 id 前缀保持一致。 */
+/** 插件 id，与将来的配置清单、客户端模块、面板 id 前缀保持一致。 */
 export const PLUGIN_ID = 'bio-plugin-metrics'
 
-/** 能力标签（将来与 addon 清单的 `capabilities` 一致）。 */
+/** 能力标签（将来与扩展包清单的 `capabilities` 一致）。 */
 export const METRICS_CAPABILITY = 'metrics'
 
 /**

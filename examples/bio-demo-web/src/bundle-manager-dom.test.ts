@@ -45,7 +45,7 @@ const waitFor = async (run: () => boolean, label: string): Promise<void> => {
   throw new Error(`等待超时：${label}`)
 }
 
-test('createBundleManagerSection: 渲染 Bundle 表、按需加载商店、SSE 安装与切换工作台', async () => {
+test('createBundleManagerSection: 渲染安装包表、按需加载商店、SSE 安装与切换配置', async () => {
   const { doc, ui, dialogs } = createSettingsTestUi()
   const globals = globalThis as unknown as {
     document: unknown
@@ -151,7 +151,7 @@ test('createBundleManagerSection: 渲染 Bundle 表、按需加载商店、SSE �
       ]
       return sse([
         { event: 'progress', data: { detail: '正在安装 @building-in-one/bio-bundle-struct…' } },
-        { event: 'result', data: { ok: true, restartRequired: false, message: '结构 Bundle 安装完成。' } },
+        { event: 'result', data: { ok: true, restartRequired: false, message: '结构安装包安装完成。' } },
       ])
     }
     if (url === '/api/profile/switch') {

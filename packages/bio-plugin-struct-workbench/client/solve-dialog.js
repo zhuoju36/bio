@@ -456,7 +456,7 @@ export function solveDialogCache() {
   return lastRecord
 }
 
-/** 清空缓存并关掉窗口（测试 / 切换 profile 用）。 */
+/** 清空缓存并关掉窗口（测试 / 切换配置用）。 */
 export function resetSolveDialogForTests() {
   if (activeMount !== null) {
     try {

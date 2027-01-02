@@ -1,12 +1,12 @@
 /**
- * 外部 Bundle 目录扫描、清单校验与动态 Profile 合成（ADR-0071 M1）。
+ * 外部安装包目录扫描、清单校验与动态配置合成（ADR-0071 M1）。
  *
  * 默认目录约定：
  * - 环境变量 `BIO_BUNDLES_DIR` 优先；
  * - Windows：`%APPDATA%\BiO\bundles`；
  * - Linux / macOS：`~/.bio/bundles`。
  *
- * 支持两种 Bundle 存放形态：
+ * 支持两种安装包存放形态：
  * 1. npm 安装包：`<bundlesDir>/node_modules/<pkg>`（或 `@scope/<pkg>`）；
  * 2. 解包 / 本地目录：`<bundlesDir>/<dir>`。
  *
@@ -38,7 +38,7 @@ import {
 import { CONTRACT_VERSION } from './services.ts'
 import type { UserPluginSource } from './user-plugins.ts'
 
-/** 覆盖默认外部 Bundle 目录的环境变量名。 */
+/** 覆盖默认外部安装包目录的环境变量名。 */
 export const BIO_BUNDLES_DIR_ENV = 'BIO_BUNDLES_DIR'
 
 /** Bundle 清单文件名。 */
@@ -84,11 +84,11 @@ export interface ScanBundlesResult {
 export interface ComposedBundleEntry {
   readonly profile: BioProfile
   readonly lock: BioBundleLock
-  /** 外部安装的 Base Bundle；叠加到内置 base 时缺省（此时看 {@link builtInBase}）。 */
+  /** 外部安装的基础包；叠加到内置 base 时缺省（此时看 {@link builtInBase}）。 */
   readonly baseBundle?: DiscoveredBundle
   /**
-   * 内置 base 的清单（ADR-0085）：当 addon 的 `extends` 命中内置 profile 时，
-   * 宿主用内置 base 的合成清单与已安装 addon 走同一条 `composeBundles` 路径。
+   * 内置 base 的清单（ADR-0085）：当扩展包的 `extends` 命中内置配置时，
+   * 宿主用内置 base 的合成清单与已安装扩展包走同一条 `composeBundles` 路径。
    */
   readonly builtInBase?: BioBundleManifest
   readonly addons: readonly DiscoveredBundle[]
@@ -97,9 +97,9 @@ export interface ComposedBundleEntry {
 export interface ComposeInstalledBundlesOptions {
   readonly builtInProfileIds?: ReadonlySet<string>
   /**
-   * 内置 base profile 的合成清单（ADR-0085）。调用方把内置 profile 的 layers
-   * 配上官方的 bundle 元数据（id/name/version）传入；只有存在匹配 addon 时
-   * 才会为它产出叠加后的 profile，否则内置 profile 保持原样。
+   * 内置 base 配置的合成清单（ADR-0085）。调用方把内置配置的 layers
+   * 配上官方的 bundle 元数据（id/name/version）传入；只有存在匹配扩展包时
+   * 才会为它产出叠加后的配置，否则内置配置保持原样。
    */
   readonly builtInBases?: readonly BioBundleManifest[]
   readonly bioVersion?: string
@@ -147,7 +147,7 @@ function resolveBundleManifestEntries(
       if (!officialVerified && manifest.trustLevel === 'official') {
         return {
           ok: false,
-          reason: `非官方 Bundle ${bundle.id} 的插件 ${manifest.id} 不允许声明 trustLevel: "official"`,
+          reason: `非官方安装包 ${bundle.id} 的插件 ${manifest.id} 不允许声明 trustLevel: "official"`,
         }
       }
       if (manifest.sdkRange && !satisfies(CONTRACT_VERSION, manifest.sdkRange)) {
@@ -165,7 +165,7 @@ function resolveBundleManifestEntries(
             realRoot,
             packageName,
             hasPackageJson,
-            'Bundle 内插件',
+            '安装包内插件',
           )
         } else {
           resolvedEntryUrl = resolvePluginEntry(manifest.entry, pluginRoots)
@@ -233,7 +233,7 @@ function inspectBundleDirectory(
     return {
       error: {
         location: candidateDir,
-        reason: `无法访问 Bundle 目录：${error instanceof Error ? error.message : String(error)}`,
+        reason: `无法访问安装包目录：${error instanceof Error ? error.message : String(error)}`,
       },
     }
   }
@@ -304,7 +304,7 @@ function inspectBundleDirectory(
       error: {
         location: realRoot,
         id: rawBundle.id,
-        reason: `非 ${OFFICIAL_BUNDLE_PACKAGE_SCOPE} npm Bundle 包不允许自声明 publisher.official: true`,
+        reason: `非 ${OFFICIAL_BUNDLE_PACKAGE_SCOPE} npm 安装包不允许自声明 publisher.official: true`,
       },
     }
   }
@@ -349,7 +349,7 @@ function inspectBundleDirectory(
   }
 }
 
-/** 扫描外部 Bundle 安装目录，损坏或越界的 Bundle 将被隔离到 `errors` 中。 */
+/** 扫描外部安装包安装目录，损坏或越界的安装包将被隔离到 `errors` 中。 */
 export function scanBundles(
   bundlesDir: string = resolveDefaultBundlesDir(),
   options: ScanBundlesOptions = {},
@@ -363,7 +363,7 @@ export function scanBundles(
     (location, id) => ({
       location,
       id,
-      reason: `外部 Bundle id "${id}" 重复，已忽略重复安装`,
+      reason: `外部安装包 id "${id}" 重复，已忽略重复安装`,
     }),
   )
   return {
@@ -379,7 +379,7 @@ function addonExtendsTargetId(bundle: BioBundleManifest): string | undefined {
   return typeof bundle.extends === 'string' ? bundle.extends : bundle.extends.bundle
 }
 
-/** 将已扫描到的 Bundle（Base + 匹配 Addon）合成为可直接供宿主切换的动态 `BioProfile` 列表。 */
+/** 将已扫描到的安装包（Base + 匹配扩展包）合成为可直接供宿主切换的动态 `BioProfile` 列表。 */
 export function composeInstalledBundleProfiles(
   bundles: readonly DiscoveredBundle[],
   options: ComposeInstalledBundlesOptions = {},
@@ -398,7 +398,7 @@ export function composeInstalledBundleProfiles(
     if (bundle.bundle.kind === 'base') {
       if (options.builtInProfileIds?.has(bundle.bundle.id)) {
         emitWarn(
-          `已安装 Bundle ${bundle.bundle.id}（${bundle.rootDir}）与内置工作台 id 冲突，已跳过。`,
+          `已安装的安装包 ${bundle.bundle.id}（${bundle.rootDir}）与内置配置 id 冲突，已跳过。`,
         )
         continue
       }
@@ -437,9 +437,9 @@ export function composeInstalledBundleProfiles(
     profiles.push(composed.profile)
   }
 
-  // ADR-0085：addon 也可能扩展**内置** base（源码开发 / Headless / 单测没有外部
-  // Base Bundle）。用调用方给的内置 base 合成清单走同一条 composeBundles；没有
-  // 匹配 addon 时不产出条目，内置 profile 保持纯净。
+  // ADR-0085：扩展包也可能扩展**内置** base（源码开发 / Headless / 单测没有外部
+  // 基础包）。用调用方给的内置 base 合成清单走同一条 composeBundles；没有
+  // 匹配扩展包时不产出条目，内置配置保持纯净。
   const builtInIdsProvided = new Set<string>()
   for (const baseBundle of options.builtInBases ?? []) {
     if (builtInIdsProvided.has(baseBundle.id)) continue
@@ -453,7 +453,7 @@ export function composeInstalledBundleProfiles(
     })
     if (composed.profile === null || composed.lock === null) {
       const detail = composed.diagnostics.map((d) => d.message).join('；')
-      emitWarn(`内置 Base Bundle ${baseBundle.id} 叠加 addon 失败，已跳过：${detail}`)
+      emitWarn(`内置基础包 ${baseBundle.id} 叠加扩展包失败，已跳过：${detail}`)
       continue
     }
     entries.push({
@@ -475,7 +475,7 @@ export function composeInstalledBundleProfiles(
     }
     for (const orphan of orphans) {
       emitWarn(
-        `Addon Bundle ${orphan.bundle.id} 依赖的 Base Bundle "${target}" 尚未安装，已暂缓激活。`,
+        `扩展包 ${orphan.bundle.id} 依赖的基础包 "${target}" 尚未安装，已暂缓激活。`,
       )
     }
   }

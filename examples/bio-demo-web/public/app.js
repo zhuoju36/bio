@@ -5,11 +5,11 @@
  * 应用只做四件事：
  *
  *  1. 创建外壳；
- *  2. 问服务端「这个 profile 装了哪些插件、它们的客户端模块在哪」；
+ *  2. 问服务端「这个配置装了哪些插件、它们的客户端模块在哪」；
  *  3. 动态 import 并调用每个模块的 `apply(api)`；
  *  4. 注册应用级设置（其余设置由插件自己注册）。
  *
- * 这是 ADR-0015 的落地：**换 profile 换掉的不只是接口，还有界面**。
+ * 这是 ADR-0015 的落地：**换配置换掉的不只是接口，还有界面**。
  */
 import {
   Button,
@@ -1183,7 +1183,7 @@ const api = {
   // 旧宿主没有这个字段：插件必须按 `typeof api.fileIO?.pick === 'function'`
   // 判断并退回自己的 `<input type=file>`，不能假设它一定存在。
   fileIO,
-  // M0：主三维视口服务（可选契约）。没有 CAD3D 的 profile 里它存在但没有
+  // M0：主三维视口服务（可选契约）。没有 CAD3D 的配置里它存在但没有
   // 宿主附着——插件应读 `api.viewport.attached`，而不是假设视口一定在。
   viewport: viewportService,
   // M0（ADR-0065 §2）：跨插件只读服务注册表（可选契约）。旧宿主没有它时，
@@ -1245,7 +1245,7 @@ const api = {
   registerSettingsSection: (section) => shell.registerSettingsSection(section),
   setWorkspaces: (workspaces) => shell.setWorkspaces(workspaces),
   onWorkspaceChange: (handler) => shell.onWorkspaceChange(handler),
-  // 槽位开关：底栏/左栏/右栏也可由插件按 profile 收放（ai 条常驻，可显式关掉）
+  // 槽位开关：底栏/左栏/右栏也可由插件按配置收放（ai 条常驻，可显式关掉）
   setSlotVisible: (slotId, visible) => shell.setSlotVisible(slotId, visible),
   notify: (message, kind) => shell.notify(message, kind),
   setStatus: (text) => shell.setStatus(text),
@@ -1283,11 +1283,11 @@ const api = {
 }
 
 /**
- * 当前 profile：在 `assemble()` 拿到 `/api/profile` 后补到 facade 上。
+ * 当前配置：在 `assemble()` 拿到 `/api/profile` 后补到 facade 上。
  *
- * 为什么要给插件看 profile：同一份客户端模块会装进所有 profile，插件需要
- * 自己判断"这套界面是不是当前专业"。CAD 用它决定是否注册 AutoCAD 页签
- * （struct profile 的主面板是结构工作台，CAD 视口不是主工作区）。
+ * 为什么要给插件看配置：同一份客户端模块会装进所有配置，插件需要
+ * 自己判断"这套界面是不是当前配置"。CAD 用它决定是否注册 AutoCAD 页签
+ * （struct 配置的主面板是结构工作台，CAD 视口不是主工作区）。
  *
  * 先声明成 `null`，装配前访问到的插件会得到明确的"还不知道"而不是 undefined。
  */
@@ -1296,7 +1296,7 @@ api.profile = null
 // 骨架占位命令（`ribbon-skeleton.js`）**不再无条件注册**：结构工作台已经
 // 把建模/定义/荷载…的真实命令注册到同一批 tab，骨架只剩"未实现功能"的
 // 占位条目；cad-only 下更不该出现任何结构命令。保留文件供后续按需启用
-// （启用时必须按 profile 判断，例如 profile.capabilities.struct）。
+// （启用时必须按配置判断，例如 profile.capabilities.struct）。
 /** 24×24 齿轮图标：与 `ribbon-skeleton.js` 同一套画法（`currentColor` 跟随按钮态）。 */
 const SETTINGS_ICON =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
@@ -1313,7 +1313,7 @@ const SETTINGS_ICON =
  * 位置一致，也比左栏一个小图标更容易被用户找到。
  *
  * `group: 'system'` 是稳定 id（切语言不变），`groupLabel` 才负责显示。
- * 系统组里只有「设置」是大按钮，放在最前面（order 80）；「切换 Bundle」和
+ * 系统组里只有「设置」是大按钮，放在最前面（order 80）；「切换配置」和
  * 「主题」都是小按钮，排在它后面，由列优先布局放进第二列。
  */
 api.registerRibbonCommand({
@@ -1394,14 +1394,14 @@ api.registerRibbonCommand({
   run: () => openNewProjectDialog({ api, shell }),
 })
 
-// 应用级设置（平台约定与插件配置两类的后者由 /api/settings 驱动）
+// 应用级设置（平台约定与插件设置两类的后者由 /api/settings 驱动）
 shell.registerSettingsSection(modelSettings)
 // 工作区根目录：多根命名空间是宿主能力（文件管理器 / 新建项目 / 左栏列表共用）。
 shell.registerSettingsSection(
   createWorkspaceRootsSection({ injectStylesOnce: api.injectStylesOnce }),
 )
 // 插件管理：宿主级能力（看清单 + 启用/禁用），与按插件 schema 派生的
-// 「插件配置」分区是两件事——配置改参数，管理改**装不装**；三个入口
+// 「插件设置」分区是两件事——设置改参数，管理改**装不装**；三个入口
 // 单独归入左侧「插件管理」组。组内市场先于「Bundle」「插件管理」展示
 // （order 80）：先发现/安装，再启用/禁用。
 shell.registerSettingsSection(createPluginMarketSection())
@@ -1533,8 +1533,8 @@ const currentWorkspace = { id: null }
 /**
  * 结构工作台当前文档是否有**未保存修改**（`● 未保存` 标记的镜像）。
  *
- * 切换专业会关闭项目，所以这是客户端二次确认的依据。只有结构 profile 有
- * 这套判定（见下面的 `setUnsaved`）；其它 profile 保持 false——CAD 的编辑
+ * 切换配置会关闭项目，所以这是客户端二次确认的依据。只有结构配置有
+ * 这套判定（见下面的 `setUnsaved`）；其它配置保持 false——CAD 的编辑
  * 状态在 CAD 插件自己的命令栈里，本任务不改它的契约。
  */
 let documentDirty = false
@@ -2005,10 +2005,10 @@ async function bindFileShortcutKeys() {
   return true
 }
 
-/* ── 切换专业（受控 profile 切换，方案 A）────────────────────────── */
+/* ── 切换配置（受控配置切换，方案 A）────────────────────────── */
 
 /**
- * 24×24 双向箭头：表达"换一套专业环境"，与设置齿轮同一套描边风格。
+ * 24×24 双向箭头：表达"换一套配置环境"，与设置齿轮同一套描边风格。
  */
 const PROFILE_SWITCH_ICON =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
@@ -2020,10 +2020,10 @@ const PROFILE_SWITCH_ICON =
 const profileSwitchState = { switching: false }
 
 /**
- * 「切换专业」对话框：列出全部 profile（名称 + 当前标记）。
+ * 「切换配置」对话框：列出全部配置（名称 + 当前标记）。
  *
  * 为什么用对话框而不是下拉：一次切换会重载整页，需要先把后果（关闭项目、
- * 丢失未保存修改、新 profile 的装配内容）说清楚；下拉的"选了就生效"在
+ * 丢失未保存修改、新配置的装配内容）说清楚；下拉的"选了就生效"在
  * 这种不可逆操作上太轻。
  *
  * @param {{ api: object, shell: object, profile: object }} options
@@ -2037,7 +2037,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
       title: t('host.profile.title'),
       // 720（wide 档）：5 个专业（含 BIM）排得下一行；620 时第 5 个会换行。
       width: 720,
-      // 不写死高度：专业数会随 Bundle 增加（BIM 是第 5 个），固定 278 会把第二行
+      // 不写死高度：配置数会随安装包增加（BIM 是第 5 个），固定 278 会把第二行
       // 裁掉一半——用户只看到图标、看不到"BIM 查看"文字。高度交给内容。
       modal: true,
     })
@@ -2089,7 +2089,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
 
   const setBusy = (busy) => {
     for (const button of buttons) {
-      // 当前专业本来就不可点；切换中所有行都锁住，避免连点/并发切换。
+      // 当前配置本来就不可点；切换中所有行都锁住，避免连点/并发切换。
       button.disabled = busy || button.dataset.profileId === currentId
     }
   }
@@ -2173,7 +2173,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
     }
 
     status.textContent = t('host.profile.success')
-    // **整页重载到根路径**：保留旧 `?workspace=` 会让新 profile 下可能 404
+    // **整页重载到根路径**：保留旧 `?workspace=` 会让新配置下可能 404
     // （cad-only 没有结构夹具）。旧界面/旧插件实例由浏览器整页卸载丢弃，
     // 这正是产品行为（不做原地热切换）。
     window.location.replace('/')
@@ -2266,9 +2266,9 @@ function openProfileSwitchDialog({ api, shell, profile }) {
 }
 
 /**
- * 注册「文件 → 系统 → 切换 Bundle」（仅当可用 profile 多于一个）。
+ * 注册「文件 → 系统 → 切换配置」（仅当可用配置多于一个）。
  *
- * 系统组里设置是唯一的大按钮；切换 Bundle 和主题用小按钮、放在第二列。
+ * 系统组里设置是唯一的大按钮；切换配置和主题用小按钮、放在第二列。
  *
  * 为什么由宿主注册而不是插件：切换是**装配层**的能力（ADR-0012），不属于
  * 任何专业插件；cad-only 下也要有入口，而那时没有任何专业插件被装进来。
@@ -2290,7 +2290,7 @@ function registerProfileSwitchCommand({ api, shell, profile }) {
   })
 }
 
-/** 读取 profile 并加载客户端插件。 */
+/** 读取配置并加载客户端插件。 */
 async function assemble() {
   const response = await fetch('/api/profile')
   if (!response.ok) {
@@ -2298,7 +2298,7 @@ async function assemble() {
   }
   const profile = await response.json()
 
-  // 插件装配前把 profile 挂到 facade：CAD 用它决定是否注册自己的功能区页签。
+  // 插件装配前把配置挂到 facade：CAD 用它决定是否注册自己的功能区页签。
   api.profile = profile
 
   // AI 槽是外壳**常驻**的 38px 输入条（见 bio-ui 的 slotVisible 注释），不会因为
@@ -2311,7 +2311,7 @@ async function assemble() {
   if (subtitle) subtitle.textContent = `Building-in-One · ${profileName}`
   document.title = `BiO · ${profileName}`
 
-  // 切换专业的入口：只要服务端给出多于一个 profile 就注册。放在能力分支之外
+  // 切换配置的入口：只要服务端给出多于一个配置就注册。放在能力分支之外
   // ——cad-only 下没有结构工作台，但同样需要切回结构的入口。
   if (Array.isArray(profile.availableProfiles) && profile.availableProfiles.length > 1) {
     registerProfileSwitchCommand({ api, shell, profile })
@@ -2337,7 +2337,7 @@ async function assemble() {
    * 画布却以为可以编辑。
    */
   let broadcastInitialLock = () => {}
-  /** 结构 profile 下与宿主 open 并行的插件装载 promise；其它 profile 为 null。 */
+  /** 结构配置下与宿主 open 并行的插件装载 promise；其它配置为 null。 */
   let pluginsLoaded = null
   /**
    * 首屏 `/api/state` 预取：`{ workspaceId, promise }`；宿主 open 与视口共用
@@ -2496,7 +2496,7 @@ async function assemble() {
 
     // ── 状态栏：工作台摘要 + 「● 未保存」 ────────────────────────────
     //
-    // 结构 profile 下**状态栏由工作台状态主导**（见 selectStatusText 的注释），
+    // 结构配置下**状态栏由工作台状态主导**（见 selectStatusText 的注释），
     // 但刚发生的命令结果（"已保存 xxx"/"导出失败：…"）比摘要更具体，给它一个
     // 短优先窗口；"只能编辑"永远优先——那是挡住求解入口的事实，不能被盖掉。
     //
@@ -2571,7 +2571,7 @@ async function assemble() {
     /** 只在值变化时重写状态栏：每条 document-changed 都重写会闪。 */
     const setUnsaved = (value) => {
       const next = value === true
-      // 切换专业的确认依据：与状态栏「● 未保存」同源，不再单独猜一遍内容差异。
+      // 切换配置的确认依据：与状态栏「● 未保存」同源，不再单独猜一遍内容差异。
       documentDirty = next
       if (next === unsaved) return
       unsaved = next
@@ -2865,8 +2865,8 @@ async function assemble() {
     }
   }
 
-  // 结构 profile：插件装载与宿主 open 并行，这里只是在收尾（不额外等待宿主，
-  // 面板自己会从快照刷新）。其它 profile：现在才装载（没有可并行的东西）。
+  // 结构配置：插件装载与宿主 open 并行，这里只是在收尾（不额外等待宿主，
+  // 面板自己会从快照刷新）。其它配置：现在才装载（没有可并行的东西）。
   const result = await (pluginsLoaded ?? loadClientPlugins(api, profile.clientModules ?? []))
 
   // 插件 apply 完成：把首屏锁态补发给视口镜像（见 broadcastInitialLock）。

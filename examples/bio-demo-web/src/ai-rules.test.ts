@@ -1,5 +1,5 @@
 /**
- * 服务端规则加载器（P291）：frontmatter 解析、profile 选择、mtime+sha256 缓存、
+ * 服务端规则加载器（P291）：frontmatter 解析、配置选择、mtime+sha256 缓存、
  * 热更新与坏文件诊断。
  *
  * 用真实临时目录（不 mock fs）：缓存是否命中、mtime 变了但内容没变是否重解析，
@@ -63,7 +63,7 @@ async function seedRules(dir: string, write: (name: string, text: string) => Pro
   return dir
 }
 
-test('选择：common + 当前专业包，按 priority 排序，带 sha256/body/mtime', async () => {
+test('选择：common + 当前配置包，按 priority 排序，带 sha256/body/mtime', async () => {
   const rules = await tempRules()
   try {
     await seedRules(rules.dir, rules.write)
@@ -107,7 +107,7 @@ test('选择：四个专业各自只拿自己的包 + common', async () => {
         `${profile} 的选择`,
       )
     }
-    // 空/未知 profile 只选 common，不套别的专业规则。
+    // 空/未知配置只选 common，不套别的专业规则。
     assert.deepEqual((await loader.get('')).rules.map((rule) => rule.id), ['common'])
     assert.deepEqual((await loader.get('not-a-profile')).rules.map((rule) => rule.id), ['common'])
   } finally {
@@ -222,7 +222,7 @@ test('删除文件后缓存不再下发旧规则', async () => {
 })
 
 
-test('HTTP：合法 profile 返回 200；非法形状返回 400 且不读目录', async () => {
+test('HTTP：合法配置返回 200；非法形状返回 400 且不读目录', async () => {
   const rules = await tempRules()
   try {
     await seedRules(rules.dir, rules.write)
@@ -235,7 +235,7 @@ test('HTTP：合法 profile 返回 200；非法形状返回 400 且不读目录'
 
     const bad = await aiRulesResponse(loader, 'bad profile!')
     assert.equal(bad.status, 400)
-    assert.match(String((bad.body as { error: string }).error), /profile 只能包含/)
+    assert.match(String((bad.body as { error: string }).error), /配置只能包含/)
   } finally {
     await rules.cleanup()
   }

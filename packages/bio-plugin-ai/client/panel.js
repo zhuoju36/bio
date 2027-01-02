@@ -210,11 +210,11 @@ function localizeAiReason(reason) {
   if (typeof reason !== 'string' || reason === '') return reason
   const key = AI_REASON_KEYS.get(reason)
   if (key !== undefined) return t(key)
-  let match = reason.match(/^当前 profile（(.+)）没有装配语音识别插件。$/)
+  let match = reason.match(/^当前配置（(.+)）没有装配语音识别插件。$/)
   if (match !== null) {
     return t('ai.reason.profile-missing-speech', { profile: match[1] })
   }
-  match = reason.match(/^当前 profile（(.+)）没有装配 AI 插件。$/)
+  match = reason.match(/^当前配置（(.+)）没有装配 AI 插件。$/)
   if (match !== null) return t('ai.reason.profile-missing-ai', { profile: match[1] })
   match = reason.match(/^接口地址不可用：(.+)$/)
   if (match !== null) {
@@ -273,10 +273,10 @@ export function createAssistantPanel(options = {}) {
       : () => resolveContextSource(undefined)
   const getWorkspace = typeof options.getWorkspace === 'function' ? options.getWorkspace : () => null
   /**
-   * 当前 profile 快照（宿主 facade 的 `api.profile`）。
+   * 当前配置快照（宿主 facade 的 `api.profile`）。
    *
    * 只读；面板把它归一化成 `profile` / `profileCapabilities` 塞进动态上下文，
-   * 运行时据此选择领域提示词。没有 profile（旧宿主 / 单测）时返回 null，
+   * 运行时据此选择领域提示词。没有配置（旧宿主 / 单测）时返回 null，
    * 运行时回退结构领域段，与改造前一致。
    */
   const getProfile = typeof options.getProfile === 'function' ? options.getProfile : () => null
@@ -415,12 +415,12 @@ export function createAssistantPanel(options = {}) {
         options.dock === true && dockContext !== null && typeof dockContext === 'object'
       const doc = container.ownerDocument ?? document
       /**
-       * 当前专业 id（P273）：会话、命令历史都按它隔离。
+       * 当前配置 id（P273）：会话、命令历史都按它隔离。
        *
-       * 演示应用的“切换专业”是**整页重载**（见 profile-switch.ts）：新页面用
-       * 新 profile 重新挂载本面板，旧内存状态随之丢弃。当前指针由服务端按
+       * 演示应用的“切换配置”是**整页重载**（见 profile-switch.ts）：新页面用
+       * 新配置重新挂载本面板，旧内存状态随之丢弃。当前指针由服务端按
        * profile 写进项目目录（`.bio/ai-current/<profile>.json`）；命令历史仍
-       * 按 profile 给 localStorage 键加后缀。
+       * 按配置给 localStorage 键加后缀。
        */
       const mountedProfileId = (() => {
         try {
@@ -1238,7 +1238,7 @@ export function createAssistantPanel(options = {}) {
         sessionOption ??
         createSessionClient({
           fetch: fetchImpl ?? null,
-          // P273：会话按 profile + 工作区隔离；服务端把当前指针写进项目目录。
+          // P273：会话按配置 + 工作区隔离；服务端把当前指针写进项目目录。
           profileId: mountedProfileId,
           projectId: projectIdNow(),
           onError: () => {
@@ -1291,7 +1291,7 @@ export function createAssistantPanel(options = {}) {
       /**
        * 规则包客户端（P291）：启动先读上次缓存 / 拉一次，发送前再刷新。
        *
-       * 规则按 profile 缓存（`bio.ai.rules.<profile>`）；刷新失败保留旧快照，
+       * 规则按配置缓存（`bio.ai.rules.<profile>`）；刷新失败保留旧快照，
        * 不让一次网络抖动把专业约束清空。
        */
       const rulesClient = createRulesClient({
@@ -1309,7 +1309,7 @@ export function createAssistantPanel(options = {}) {
         getTools: getToolsForRuntime,
         getPermissionLevel: permissionLevelNow,
         confirmProjectOperation,
-        // 规则包快照：运行时在 turn 开始时按 profile 拼 system 段并写 turn 记录。
+        // 规则包快照：运行时在 turn 开始时按配置拼 system 段并写 turn 记录。
         getRules: () => rulesClient.get(),
         // 只读文档快照：轮末 diff 与写 undo 对账（面板同步用于动态上下文摘要）。
         getDocument,
@@ -4748,7 +4748,7 @@ export function createAssistantPanel(options = {}) {
       key: 'ai',
       title: 'AI',
       icon: '✦',
-      // 所有 profile 的底部 dock 第一个标签都应是 AI 助手（命令标签 order 10）。
+      // 所有配置的底部 dock 第一个标签都应是 AI 助手（命令标签 order 10）。
       order: 5,
       focusOnTyping: false,
       mount(container, dockContext) {

@@ -205,9 +205,8 @@ test('scanBundles + composeInstalledBundleProfiles: blocks forged official drop-
 })
 
 test('scanBundles: transitive bundle packages pulled in by a bundle are not separate bundles', () => {
-  // 真实事故：Base Bundle 会依赖内部 Bundle 与 Addon Bundle。npm 把这些依赖
-  // 提升到 bundlesDir/node_modules 顶层后，旧扫描把外层 Bundle 和内部 Bundle
-  // 都当成独立安装单元，同一 id 被扫两次导致安装校验报“外部 Bundle id 已重复”。
+  // 真实事故：基础包会依赖内部安装包与扩展包。npm 把这些依赖
+  // 提升到 bundlesDir/node_modules 顶层后，旧扫描把外层安装包和内部安装包// 都当成独立安装单元，同一 id 被扫两次导致安装校验报“外部 Bundle id 已重复”。
   const root = mkdtempSync(join(tmpdir(), 'bio-bundles-transitive-'))
   try {
     const writePackage = (
@@ -295,7 +294,7 @@ test('scanBundles: transitive bundle packages pulled in by a bundle are not sepa
     assert.deepEqual(
       scanned.bundles.map((bundle) => bundle.bundle.id),
       ['transitive-bundle'],
-      '只应发现根 package.json 直接依赖的 Bundle，内部 bundle 包不应成为独立 Bundle',
+      '只应发现根 package.json 直接依赖的安装包，内部 bundle 包不应成为独立 Bundle',
     )
     const composed = composeInstalledBundleProfiles(scanned.bundles, { bioVersion: '0.1.1' })
     assert.equal(composed.warnings.length, 0)
@@ -367,7 +366,7 @@ test('composeInstalledBundleProfiles: addon extends built-in base uses builtInBa
     assert.deepEqual(
       profile?.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
       ['bio-plugin-struct-workbench', 'bio-plugin-struct-multistory'],
-      'addon 必须叠加在内置 base 层之后',
+      '扩展包必须叠加在内置 base 层之后',
     )
     assert.equal(composed.entries[0]?.baseBundle, undefined)
     assert.equal(composed.entries[0]?.builtInBase?.id, 'struct')
@@ -376,7 +375,7 @@ test('composeInstalledBundleProfiles: addon extends built-in base uses builtInBa
       ['struct-multistory'],
     )
 
-    // 未提供内置 base 清单时：addon 暂缓激活（不凭空组合），内置 profile 保持纯净。
+    // 未提供内置 base 清单时：扩展包暂缓激活（不凭空组合），内置配置保持纯净。
     const withoutBases = composeInstalledBundleProfiles(scanned.bundles, {
       builtInProfileIds: new Set(['struct']),
       bioVersion: '0.1.11',

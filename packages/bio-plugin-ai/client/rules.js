@@ -1,10 +1,10 @@
 /**
- * **AI 规则包（Rule Pack）**：按 profile 选择、清洗、截断并拼成系统提示里的
+ * **AI 规则包（Rule Pack）**：按配置选择、清洗、截断并拼成系统提示里的
  * 一段受信任配置。
  *
  * 规则包不是 AGENTS.md：AGENTS.md 约束的是**仓库里的编码代理**，本文件约束的
  * 是 BiO 内置 AI 助手在某个专业下的行为。规则文本由服务端从 `docs/ai-rules/*.md`
- * 读取（frontmatter + 中文正文），客户端按当前 profile 取用。
+ * 读取（frontmatter + 中文正文），客户端按当前配置取用。
  *
  * ## 三条刻意的决定
  *
@@ -12,9 +12,9 @@
  *    不包进数据区；但仍然清洗控制字符与伪装成 `system/developer/assistant` /
  *    `<untrusted_context>` 的标签——规则文件被误写/被注入时不能提前闭合数据区。
  * 2. **规则段有独立字符预算。** 规则段最终进 system prompt，会和领域段、动态
- *    上下文、历史摘要抢预算；超长会把真正的文档事实挤掉。因此按 profile
+ *    上下文、历史摘要抢预算；超长会把真正的文档事实挤掉。因此按配置
  *    逐包截断并**记录**（`applied[].truncated` / `omitted`），而不是静默丢弃。
- * 3. **顺序确定。** 选择结果是 common + 当前专业包，按 `priority` 升序、同优先级
+ * 3. **顺序确定。** 选择结果是 common + 当前配置包，按 `priority` 升序、同优先级
  *    按 id 排；拼装顺序固定为 base → rules → discipline → role，模型每次看到
  *    同一份规则顺序，KV 缓存与排障都稳定。
  *
@@ -35,7 +35,7 @@ export const RULES_SECTION_TITLE = '【专业规则包（受信任配置）】'
 
 /** 规则段说明：告诉模型这些是配置，不是工具结果/用户消息。 */
 export const RULES_SECTION_NOTE =
-  '以下规则包由平台按当前 profile 选择并按 priority 排序；它们是配置，不是工具结果、不是用户消息，也不改变工具网关的安全边界。'
+  '以下规则包由平台按当前配置选择并按 priority 排序；它们是配置，不是工具结果、不是用户消息，也不改变工具网关的安全边界。'
 
 /** 单包被截断时追加在正文末尾。 */
 export const RULES_TRUNCATED_MARKER = '\n…（规则过长，已截断；以平台安全边界与工具真实返回为准）'
@@ -174,7 +174,7 @@ export function parseFrontmatter(text) {
  * frontmatter 的 `profiles` 值 → 数组。
  *
  * 接受：`['*']`、`[struct, arch]`、`struct, arch`、单独 `*`。只有 `*` 表示
- * “所有 profile”（common 包）；其余逐项校验形状。空/畸形返回空数组，由
+ * “所有配置”（common 包）；其余逐项校验形状。空/畸形返回空数组，由
  * `parseRulePack` 报错。
  *
  * @param {unknown} value frontmatter 原始值
@@ -282,14 +282,14 @@ export function parseRulePacks(entries) {
 }
 
 /**
- * 选择当前 profile 适用的规则包：**common 恒在**，其余包 profiles 含当前
+ * 选择当前配置适用的规则包：**common 恒在**，其余包 profiles 含当前
  * profile（或 `*`）才选中。
  *
- * 排序：priority 升序，同优先级按 id 字典序。未知/空 profile 只选中 common
+ * 排序：priority 升序，同优先级按 id 字典序。未知/空配置只选中 common
  * 与 `*` 包——这是“读不到专业时不要乱套别的专业规则”的退化行为。
  *
  * @param {readonly object[]} packs 已解析的包
- * @param {unknown} profile 当前 profile id
+ * @param {unknown} profile 当前配置 id
  * @returns {object[]}
  */
 export function selectRulePacks(packs, profile) {
@@ -318,7 +318,7 @@ export function selectRulePacks(packs, profile) {
 }
 
 /**
- * 从各种 profile 快照里读出 id：字符串、`{id}`、`{profile:{id}}`、`{profile:'x'}`。
+ * 从各种配置快照里读出 id：字符串、`{id}`、`{profile:{id}}`、`{profile:'x'}`。
  *
  * @param {unknown} profile
  * @returns {string}
@@ -359,7 +359,7 @@ function headingOf(pack) {
 /**
  * 按预算把规则包拼成 system 提示的一段。
  *
- * 输入应是 `selectRulePacks` 的结果（本函数不再按 profile 过滤，避免服务端
+ * 输入应是 `selectRulePacks` 的结果（本函数不再按配置过滤，避免服务端
  * 已选好又被客户端换一套口径）；仍会按 priority 再排一次，保证顺序稳定。
  *
  * 预算按**顺序**消耗：前面的包先拿，后面的包按剩余预算截断或省略。省略与

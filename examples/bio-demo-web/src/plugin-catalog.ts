@@ -273,7 +273,7 @@ function normalizeBundleCatalogPayload(payload: unknown): unknown {
 function parseBundleCatalogEntries(payload: unknown) {
   return parseCatalogArrayPayload(normalizeBundleCatalogPayload(payload), {
     arrayField: 'bundles',
-    label: 'Bundle 目录',
+    label: '安装包目录',
     parseItem: parseBundleEntry,
   })
 }
@@ -443,7 +443,7 @@ export class BundleCatalogClient {
     this.#fetcher = new CatalogFetcher<BundleCatalogEntry>({
       ...options,
       fallbackUrl: DEFAULT_BUNDLE_CATALOG_URL,
-      label: 'Bundle 目录',
+      label: '安装包目录',
       offlineHint: '离线时仍可在下方输入 npm 包名或本地目录安装。',
       parsePayload: parseBundleCatalogEntries,
     })

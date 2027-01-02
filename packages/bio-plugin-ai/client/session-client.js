@@ -32,7 +32,7 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** 归一化 profile：空值返回 null；保留原值（服务端会做形状校验）。 */
+/** 归一化配置：空值返回 null；保留原值（服务端会做形状校验）。 */
 function normalizeProfileId(value) {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : null
 }
@@ -45,7 +45,7 @@ function normalizeProjectId(value) {
 /**
  * 清理旧版 localStorage 会话指针（`bio.ai.session` / `bio.ai.session.<profile>`）。
  *
- * 只在存储实现支持枚举（浏览器 localStorage）时能清掉所有 profile 的旧键；
+ * 只在存储实现支持枚举（浏览器 localStorage）时能清掉所有配置的旧键；
  * 内存替身 / 隐私模式枚举不可用时静默返回 0。返回值是删除的键数量。
  */
 export function clearLegacySessionPointers(storage) {
@@ -91,7 +91,7 @@ export function clearLegacySessionPointers(storage) {
  * 造一个会话客户端。
  *
  * @param options.fetch fetch 实现（默认全局 fetch；显式 null 表示离线）
- * @param options.profileId 当前专业 id（P273）：创建会话、读写当前指针都带它
+ * @param options.profileId 当前配置 id（P273）：创建会话、读写当前指针都带它
  * @param options.projectId 当前工作区 id；null/空表示没有工作区（unfiled）
  * @param options.sessionId 显式指定会话（测试 / 旧调用）
  * @param options.onError `(message) => void`，网络/协议错误
@@ -126,7 +126,7 @@ export function createSessionClient(options = {}) {
   /** 尚未完成的当前指针删除；ensure 必须等它落地，避免 DELETE 晚于新指针写入。 */
   let pendingReset = null
 
-  /** 给每个会话请求带上当前 profile 与 projectId。 */
+  /** 给每个会话请求带上当前配置与 projectId。 */
   const withScope = (path) => {
     const query = []
     if (profileId !== null) query.push(`profileId=${encodeURIComponent(profileId)}`)
@@ -184,8 +184,8 @@ export function createSessionClient(options = {}) {
   const currentDetailed = async (signal) => {
     const token = epoch
     if (currentKnownCleared) return { status: 'missing', session: null }
-    // 没有 profile 时服务端没有可用的指针键；直接按“缺失”处理，由 ensure 创建
-    // 一个不带 profile 的旧式会话。面板总会带 profile，这里只照顾旧宿主/脚本。
+    // 没有配置时服务端没有可用的指针键；直接按“缺失”处理，由 ensure 创建
+    // 一个不带配置的旧式会话。面板总会带配置，这里只照顾旧宿主/脚本。
     if (profileId === null) return { status: 'missing', session: null }
     const result = await request('/api/ai/session-current', { signal })
     if (isStale(token)) return { status: 'stale', session: null }
@@ -216,7 +216,7 @@ export function createSessionClient(options = {}) {
       return snapshot
     },
 
-    /** 当前会话绑定的 profile（P273；旧宿主为 null）。 */
+    /** 当前会话绑定的配置（P273；旧宿主为 null）。 */
     get profileId() {
       return profileId
     },

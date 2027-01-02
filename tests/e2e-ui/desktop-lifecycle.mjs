@@ -12,9 +12,9 @@
  *
  * 场景（真实 UI，不 mock fetch / SSE）：
  *   1. 应用启动、主窗口加载、标题/窗口可见、/api/health 正常；
- *   2. 打开「设置 → Bundle」，从本地 registry 安装 struct，等待真实 SSE 与成功状态；
+ *   2. 打开「设置 → 安装包」，从本地 registry 安装 struct，等待真实 SSE 与成功状态；
  *   3. 切换到 struct 工作台（整页重载），断言 profile/能力健康并做真实求解冒烟；
- *   4. 关闭并重启桌面应用，验证安装与激活 profile 的持久化；
+ *   4. 关闭并重启桌面应用，验证安装与激活配置的持久化；
  *   5. 通过 UI 卸载当前激活的 struct（确认框），验证回退 modeling 与目录清理。
  *
  * 用法（仓库根目录；先 `pnpm run build` 并 stage / package）：
@@ -366,8 +366,8 @@ async function waitForApp(page) {
     0,
     '页面加载后不应残留确认框',
   )
-  // 客户端插件异步加载期间不要立刻做会切换 profile / 卸载 Bundle 的操作（见浏览器 E2E 注释）。
-  // /api/profile 已返回、标题已按当前 profile 设置：客户端插件模块即将/正在加载。
+  // 客户端插件异步加载期间不要立刻做会切换配置 / 卸载安装包的操作（见浏览器 E2E 注释）。
+  // /api/profile 已返回、标题已按当前配置设置：客户端插件模块即将/正在加载。
   await page.waitForFunction(() => document.title.startsWith('BiO · '), undefined, { timeout: 180_000 })
   await waitForClientModulesIdle(page)
 }
@@ -420,7 +420,7 @@ async function waitForBundle(page, bundleApiId, action, timeoutMs = 300_000) {
         .catch(() => '')
     ).trim()
     if (status !== '') lastStatus = status
-    if (/操作失败|失败：|失败:/.test(status)) throw new Error(`Bundle 操作失败：${status}`)
+    if (/操作失败|失败：|失败:/.test(status)) throw new Error(`安装包操作失败：${status}`)
     const row = page.locator(`[data-role="bundles-table"] tr[data-bundle-id="${bundleApiId}"]`).first()
     if (action === 'installed') {
       if ((await row.locator('button[data-action="switch-bundle"]').count()) > 0) return status
@@ -429,7 +429,7 @@ async function waitForBundle(page, bundleApiId, action, timeoutMs = 300_000) {
     }
     await page.waitForTimeout(250)
   }
-  throw new Error(`等待 Bundle ${bundleApiId} ${action} 超时；最后状态：${lastStatus}`)
+  throw new Error(`等待安装包 ${bundleApiId} ${action} 超时；最后状态：${lastStatus}`)
 }
 
 async function main() {
@@ -483,10 +483,10 @@ async function main() {
         '--json',
       ],
       env,
-      'CLI 安装 bootstrap Bundle modeling',
+      'CLI 安装 bootstrap 安装包 modeling',
     )
-    assert.equal(bootstrap.ok, true, 'CLI 安装 bootstrap Bundle 失败')
-    recordTiming('CLI 安装 bootstrap Bundle modeling（stage 模式）', bootstrapStarted)
+    assert.equal(bootstrap.ok, true, 'CLI 安装 bootstrap 安装包失败')
+    recordTiming('CLI 安装 bootstrap 安装包 modeling（stage 模式）', bootstrapStarted)
   }
 
   const launchEnv = buildLaunchEnv(registry.baseUrl)
@@ -542,7 +542,7 @@ async function main() {
           'bundle.json',
         ),
       ),
-      '打包产物缺少 bundled-bundles（默认三维建模 Bundle）',
+      '打包产物缺少 bundled-bundles（默认三维建模安装包）',
     )
     // 未经 CLI 安装，modeling 只能来自「服务端自身内置插件」或
     // 「resources/bundled-bundles 播种」。两者都依赖打包产物路径正确。
@@ -596,9 +596,9 @@ async function main() {
   const modelingAvailable = (initialBundles.body?.availableProfiles ?? []).some((profile) => profile.id === 'modeling')
   assert.ok(
     modelingInstalled || modelingAvailable,
-    '内置服务端应提供 modeling 工作台（内置 profile 或已安装 Bundle）',
+    '内置服务端应提供 modeling 工作台（内置配置或已安装的安装包）',
   )
-  assert.equal((await pageProfile(page)).body.profile?.id, 'modeling', '初始 profile 应为 modeling')
+  assert.equal((await pageProfile(page)).body.profile?.id, 'modeling', '初始配置应为 modeling')
 
   // 通过桌面 UI 安装 struct。
   const structDef = harness.BUNDLE_DEFS.struct
@@ -614,20 +614,20 @@ async function main() {
   recordTiming(`桌面 UI 安装 ${structDef.packageName}`, installStarted)
   assert.match(installStatus, /安装完成|已安装|重启/, `安装成功状态应在界面上可见，实际：${installStatus}`)
   const installedRowText = await row.innerText()
-  assert.ok(installedRowText.includes(structDef.packageName), 'Bundle 行应显示包名')
-  assert.ok(installedRowText.includes('npm Bundle'), 'Bundle 行应显示来源 npm Bundle')
-  assert.ok(installedRowText.includes('已安装'), 'Bundle 行应显示已安装')
+  assert.ok(installedRowText.includes(structDef.packageName), '安装包行应显示包名')
+  assert.ok(installedRowText.includes('npm 安装包'), '安装包行应显示来源 npm 安装包')
+  assert.ok(installedRowText.includes('已安装'), '安装包行应显示已安装')
   const bundleDir = join(dirs.bundles, 'node_modules', ...structDef.packageName.split('/'))
-  assert.ok(existsSync(join(bundleDir, 'bundle.json')), '安装后应存在 Bundle bundle.json')
+  assert.ok(existsSync(join(bundleDir, 'bundle.json')), '安装后应存在安装包 bundle.json')
   assert.ok(
     context.sseResponses.some((item) => item.pathname === '/api/bundles/install' && item.status === 200),
-    '应观察到真实 Bundle 安装 SSE 响应',
+    '应观察到真实安装包安装 SSE 响应',
   )
   log('✓ 桌面 UI 从真实 registry 安装 struct（SSE 成功、列表显示）')
 
   // 切换到 struct：确认框 + 整页重载。
   await row.locator('button[data-action="switch-bundle"]').click()
-  const switchDialog = page.locator('.bio-dialog').filter({ hasText: '切换专业工作台' })
+  const switchDialog = page.locator('.bio-dialog').filter({ hasText: '切换配置' })
   await switchDialog.waitFor({ timeout: 30_000 })
   const switchStarted = Date.now()
   await reloadVia(page, async () => {
@@ -666,7 +666,7 @@ async function main() {
   recordTiming('桌面切换后 struct 求解冒烟', solveStarted)
   log('✓ 桌面切换到 struct 工作台，求解（femrs）正常')
 
-  // 重启桌面应用，验证安装 + 激活 profile 持久化。
+  // 重启桌面应用，验证安装 + 激活配置持久化。
   await app.close()
   app = undefined
   context = await launchDesktop({
@@ -684,22 +684,22 @@ async function main() {
   const rowAfterRestart = page.locator('[data-role="bundles-table"] tr[data-bundle-id="struct"]').first()
   await rowAfterRestart.waitFor({ timeout: 60_000 })
   assert.match(await rowAfterRestart.innerText(), /当前 Profile/, '重启后设置页应显示 struct 当前 Profile')
-  log('✓ 重启桌面应用后，struct 安装与激活 profile 持久化')
+  log('✓ 重启桌面应用后，struct 安装与激活配置持久化')
 
   // UI 卸载当前激活的 struct：回退 modeling + 目录清理。
   await rowAfterRestart.locator('button[data-action="remove-bundle"]').click()
-  const removeDialog = page.locator('.bio-dialog').filter({ hasText: '卸载 Bundle' })
+  const removeDialog = page.locator('.bio-dialog').filter({ hasText: '卸载安装包' })
   await removeDialog.waitFor({ timeout: 30_000 })
-  assert.ok((await removeDialog.innerText()).includes(structDef.profileId), '卸载确认框应显示 Bundle id')
+  assert.ok((await removeDialog.innerText()).includes(structDef.profileId), '卸载确认框应显示安装包 id')
   const removeStarted = Date.now()
   await reloadVia(page, async () => {
     await removeDialog.getByRole('button', { name: '确认卸载', exact: true }).click()
   })
-  recordTiming('桌面 UI 卸载激活 Bundle struct（回退 + 重载）', removeStarted)
+  recordTiming('桌面 UI 卸载激活安装包 struct（回退 + 重载）', removeStarted)
   const fallback = await pageProfile(page)
   assert.equal(fallback.body.profile?.id, 'modeling', '卸载激活的 struct 后应回退 modeling')
   assert.equal((fallback.body.failed ?? []).length, 0, '回退后不应有装配失败')
-  assert.ok(!existsSync(bundleDir), '卸载后 Bundle 目录应被清理')
+  assert.ok(!existsSync(bundleDir), '卸载后安装包目录应被清理')
   const bundlesAfterRemove = await pageJson(page, '/api/bundles')
   assert.ok(
     !(bundlesAfterRemove.body?.installedBundles ?? []).some((bundle) => bundle.id === 'struct'),
@@ -709,8 +709,8 @@ async function main() {
   const rowAfterRemove = page.locator('[data-role="bundles-table"] tr[data-bundle-id="struct"]').first()
   await rowAfterRemove.waitFor({ timeout: 60_000 })
   assert.equal(await rowAfterRemove.locator('button[data-action="install-bundle"]').count(), 1)
-  assert.match(await rowAfterRemove.innerText(), /按需安装/, '卸载后 Bundle 应恢复按需安装')
-  log('✓ 桌面 UI 卸载激活 Bundle struct：回退 modeling、目录清理、列表恢复')
+  assert.match(await rowAfterRemove.innerText(), /按需安装/, '卸载后安装包应恢复按需安装')
+  log('✓ 桌面 UI 卸载激活安装包 struct：回退 modeling、目录清理、列表恢复')
 
   // 证据：本地 registry 真实下载；页面零未捕获异常。
   const stats = registry.getStats()

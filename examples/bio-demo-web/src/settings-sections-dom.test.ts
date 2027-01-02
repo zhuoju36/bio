@@ -568,7 +568,7 @@ test('模型与单位分区：标题/说明随 locale 动态求值，切回中�
   assert.equal(modelSettings.title, '模型与单位')
   assert.equal(
     modelSettings.description,
-    '平台级约定（L1s 共享基础服务），不属于任何单个专业插件。',
+    '平台级约定（L1s 共享基础服务），不属于任何单个插件。',
   )
 })
 

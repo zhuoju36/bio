@@ -43,7 +43,7 @@ export * from './sections.ts'
  * 本插件登记的全部库（材料 + 截面，按登记顺序）。
  *
  * 导出常量而不是在构造函数里内联：让"这个插件到底提供哪些库"成为可 `import`
- * 的事实——测试、profile 清单与文档引用同一份，不会各说一套。
+ * 的事实——测试、配置清单与文档引用同一份，不会各说一套。
  */
 export const CN_LIBRARIES: readonly LibrarySpec[] = [GB_CN_MATERIALS, GB_CN_SECTIONS]
 

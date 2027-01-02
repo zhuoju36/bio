@@ -196,8 +196,8 @@
 
 ### 6.4 自动组合生成器（`struct.list_combination_generators`，只读）
 
-- `struct.list_combination_generators` 列出当前 profile 已登记的自动组合生成器（id / 显示名 / 规范 / 版本），只读、不生成、不写文档。
-- 空表说明当前 profile 没有装配提供生成器的规范插件（如 `bio-plugin-norm-cn`），不是“当前模型不需要组合”。
+- `struct.list_combination_generators` 列出当前配置已登记的自动组合生成器（id / 显示名 / 规范 / 版本），只读、不生成、不写文档。
+- 空表说明当前配置没有装配提供生成器的规范插件（如 `bio-plugin-norm-cn`），不是“当前模型不需要组合”。
 - 自动组合的**写入口是 `struct.generate_combinations`**：生成会新增文档荷载组合，必须与宿主的撤销历史共享（一次 undo 撤回整套）；先拿到生成器 id，再调用该写工具。
 - 生成器只产出文档层荷载组合；`gb50068-auto` 当前不含抗震组合与包络，缺口以生成器返回的说明为准，不要把它当作设计包络的全部。
 - `gb50068-auto` 已把 `temperature` 样式按可变作用纳入非抗震组合：ψc=0.6、ψq=0.4（GB 50009-2012 第 9.1.3 条）；温度不计入 GE，也不进入抗震基本组合。温度样式仍需各自的单样式工况；T+ / T- 等多个温度样式按独立可变作用处理。

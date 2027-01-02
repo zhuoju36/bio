@@ -5,7 +5,7 @@ export const STRUCT_BUNDLE: BioBundleManifest = {
   kind: 'base',
   id: 'struct',
   name: '结构设计',
-  description: '结构工作台（femrs 求解）+ AI 助手 + 三维视口；不含 CAD / 图纸插件与多高层特化（多高层为可选 Addon）',
+  description: '结构工作台（femrs 求解）+ AI 助手 + 三维视口；不含 CAD / 图纸插件与多高层特化（多高层为可选扩展包）',
   version: '0.1.0',
   publisher: {
     id: 'bio',

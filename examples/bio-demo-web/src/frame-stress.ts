@@ -29,7 +29,7 @@
  *
  * ## 状态码（HTTP 帧在 server.ts）
  *
- *  - 503 当前 profile 没有结构工作台；
+ *  - 503 当前配置没有结构工作台；
  *  - 409 没有可分析文档 / 没有结果（含结果已过期）；
  *  - 422 工况不存在、或该工况不是静力结果（模态/时程/屈曲/反应谱没有端力）；
  *  - 200 成功（没有框架构件时 `members: []`，并在 `skipped`/`notes` 说明）。
@@ -275,7 +275,7 @@ export async function frameStressRequest(options: {
     return failure(
       503,
       'capability-missing',
-      '当前 profile 没有装配结构工作台（bio-plugin-struct-workbench），无法读取框架应力。',
+      '当前配置没有装配结构工作台（bio-plugin-struct-workbench），无法读取框架应力。',
       'document',
     )
   }

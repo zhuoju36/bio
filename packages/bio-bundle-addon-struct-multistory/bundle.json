@@ -3,7 +3,7 @@
   "kind": "addon",
   "id": "struct-multistory",
   "name": "多高层结构",
-  "description": "结构 addon：显式楼层编组、楼层指标与「多高层」Ribbon 页签（ADR-0085 M1）",
+  "description": "结构扩展包：显式楼层编组、楼层指标与「多高层」Ribbon 页签（ADR-0085 M1）",
   "version": "0.1.0",
   "publisher": {
     "id": "bio",

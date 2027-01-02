@@ -3,7 +3,7 @@
  *
  * 这里不 mount 视口（视口的内部状态由 viewport.smoke.test.js 覆盖），只验证：
  *  - cad-only 装配 CAD 自己的页签与全部命令；
- *  - struct profile 不注册 CAD 页签（结构功能区保持原样）；
+ *  - struct 配置不注册 CAD 页签（结构功能区保持原样）；
  *  - 视口状态事件 → api.refreshRibbon()；dispose 后摘掉监听与命令。
  */
 import assert from 'node:assert/strict'
@@ -143,7 +143,7 @@ test('装配：cad-only 注册 CAD 页签 + 全部命令，状态事件驱动 re
   assert.equal(listeners.get('bio:draft-state-change')?.length ?? 0, 0, 'dispose 要摘掉状态监听')
 })
 
-test('装配：struct profile 不注册 CAD 页签（结构功能区保持原样）', () => {
+test('装配：struct 配置不注册 CAD 页签（结构功能区保持原样）', () => {
   installWindow()
   const { api, state } = makeApi({ capabilities: { struct: true } })
   const dispose = plugin.apply(api)

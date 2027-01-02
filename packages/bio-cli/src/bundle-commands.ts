@@ -1,7 +1,7 @@
 /**
  * `bio bundle <list|install|update|remove>` 子命令（ADR-0071 M1）。
  *
- * 将可安装 Bundle（`bundle.json`）安全安装、更新、移除到 `~/.bio/bundles`
+ * 将可安装的安装包（`bundle.json`）安全安装、更新、移除到 `~/.bio/bundles`
  * （或 `BIO_BUNDLES_DIR`），与 `bio plugin` 共享底层校验、快照与回滚引擎。
  */
 
@@ -47,8 +47,8 @@ function scanBundlesAsOutcome(bundlesDir: string): UserPluginScanOutcome<Discove
 export function formatBundleHelpText(version: string): string {
   return formatManagedHelpText(version, {
     commandName: 'bundle',
-    title: '外部 Bundle 管理',
-    itemLabel: 'Bundle',
+    title: '外部安装包管理',
+    itemLabel: '安装包',
     dirFlag: '--bundles-dir',
     dirEnvName: 'BIO_BUNDLES_DIR',
     defaultDirHint: '~/.bio/bundles',
@@ -56,7 +56,7 @@ export function formatBundleHelpText(version: string): string {
 }
 
 export function parseBundleArgs(argv: readonly string[]): ParsePluginResult {
-  return parseManagedCommandArgs(argv, { dirFlag: '--bundles-dir', itemLabel: 'Bundle' })
+  return parseManagedCommandArgs(argv, { dirFlag: '--bundles-dir', itemLabel: '安装包' })
 }
 
 export const OFFICIAL_BUNDLE_PACKAGE_MAP: Readonly<
@@ -165,8 +165,8 @@ export async function ensureBundleForProfile(options: EnsureBundleOptions): Prom
       profile: options.profile,
       bundlesDir,
       message:
-        `未找到工作台 Bundle "${options.profile}"。可用官方 Bundle：${Object.keys(OFFICIAL_BUNDLE_PACKAGE_MAP).join(' / ')}；` +
-        `若为第三方 Bundle，请先执行 \`bio bundle install <npm-pkg-or-dir>\`。`,
+        `未找到配置 "${options.profile}" 对应的基础包。可用官方基础包：${Object.keys(OFFICIAL_BUNDLE_PACKAGE_MAP).join(' / ')}；` +
+        `若为第三方安装包，请先执行 \`bio bundle install <npm-pkg-or-dir>\`。`,
     }
   }
 
@@ -177,12 +177,12 @@ export async function ensureBundleForProfile(options: EnsureBundleOptions): Prom
       profile: options.profile,
       bundlesDir,
       message:
-        `工作台 Bundle "${options.profile}" 尚未安装，且已禁用首次自动安装（--no-auto-install）。` +
+        `配置 "${options.profile}" 对应的基础包尚未安装，且已禁用首次自动安装（--no-auto-install）。` +
         `请先执行 \`bio bundle install ${official.packageName}\`。`,
     }
   }
 
-  out(`[bio] 本地未检测到 Bundle "${options.profile}"，正在按需安装 ${official.packageName} 到 ${bundlesDir}…`)
+  out(`[bio] 本地未检测到配置 "${options.profile}" 对应的基础包，正在按需安装 ${official.packageName} 到 ${bundlesDir}…`)
   const result = await installFn(official.packageName, {
     pluginsDir: bundlesDir,
     ...(options.registry !== undefined ? { registry: options.registry } : {}),
@@ -198,7 +198,7 @@ export async function ensureBundleForProfile(options: EnsureBundleOptions): Prom
       status: 'install-failed',
       profile: options.profile,
       bundlesDir,
-      message: `按需安装 Bundle ${official.packageName} 失败：${result.message}`,
+      message: `按需安装基础包 ${official.packageName} 失败：${result.message}`,
     }
   }
 
@@ -221,8 +221,8 @@ export async function runBundleCommand(
     version,
     {
       commandName: 'bundle',
-      title: '外部 Bundle 管理',
-      itemLabel: 'Bundle',
+      title: '外部安装包管理',
+      itemLabel: '安装包',
       dirFlag: '--bundles-dir',
       dirEnvName: 'BIO_BUNDLES_DIR',
       defaultDirHint: '~/.bio/bundles',

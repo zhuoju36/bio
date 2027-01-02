@@ -7,15 +7,15 @@ import { ARCH_SCHEME_BUNDLE } from '@building-in-one/bio-bundle-arch-scheme'
 import type { BioProfile } from '@building-in-one/bio-core'
 
 /**
- * 演示用的专业 profile。
+ * 演示用的专业配置。
  *
  * 按 [ADR-0012](../../../docs/adr/0012-discipline-profiles.md)：
- * **同一二进制，不同 profile 得到不同工作环境。**
+ * **同一二进制，不同配置得到不同工作环境。**
  *
- * CAD 基线 bundle **不再是每个 profile 的公共底座**：struct 只装结构工作台
+ * CAD 基线 bundle **不再是每个配置的公共底座**：struct 只装结构工作台
  * 与 AI 助手（没有图纸视口、`cad.*` 工具、`/api/draft/*`），需要图纸编辑时
  * 切到 `cad-only`；`arch-scheme` 装三维 CAD 与 AI 助手，同样没有 2D 图纸。
- * 三个 profile 是**并列的**工作环境，不是"基线 + 专业"再分层。
+ * 三个配置是**并列的**工作环境，不是"基线 + 专业"再分层。
  */
 
 /** CAD 基线：只被 `cad-only` 装配（ADR-0011 的"零号专业"）。 */
@@ -65,7 +65,7 @@ const COMMAND_LAYER = {
 }
 
 /**
- * 三维视口薄插件（Phase 6）：**需要三维视口的 profile 显式声明**。
+ * 三维视口薄插件（Phase 6）：**需要三维视口的配置显式声明**。
  *
  * 它只声明 `viewport3d` 能力并提供 `ctx.viewport3d`（默认 DPR/循环策略、
  * host 工厂、provider 注册入口）；不注册 Ribbon/面板，视口实现仍在
@@ -99,7 +99,7 @@ const VIEWPORT_LAYER = {
  * 只是会说"当前没有图纸能力"，而不是消失或给假按钮。
  *
  * 因此这里**不写** `recommends: ['bio-plugin-cad']`：软依赖缺失本来就不阻止
- * 装配，写进清单只会让 struct profile 的装配报告多一条"缺 bio-plugin-cad"
+ * 装配，写进清单只会让 struct 配置的装配报告多一条"缺 bio-plugin-cad"
  * 降级噪声，而 struct **故意**不装 CAD。AI 面板自己按客户端注册表 / 服务端
  * 工具表合并可用工具，CAD 缺席时自然只剩服务端结构工具。
  *
@@ -149,8 +149,8 @@ const FILES_MANIFEST = {
  * 求解器 `inject` workbench 提供的注册表，由 cordis 等注册表就绪；
  * 清单里的 `requires` 只让装配报告在缺根时如实失败，而不是装出一个算不了的组合。
  *
- * 多高层特化（`bio-plugin-struct-multistory`）**不在默认 struct profile 里**：
- * 它是可选官方 Addon（`@building-in-one/bio-bundle-addon-struct-multistory`），
+ * 多高层特化（`bio-plugin-struct-multistory`）**不在默认 struct 配置里**：
+ * 它是可选官方扩展包（`@building-in-one/bio-bundle-addon-struct-multistory`），
  * 由 `BIO_BUNDLES_DIR` 叠加到内置 struct base；卸载后恢复纯净结构工作台（ADR-0085）。
  *
  * 旧 `bio-plugin-struct` **没有消失**，但只剩提取（以及它自带的客户端面板）：
@@ -205,9 +205,9 @@ const STRUCT_LAYER = {
       capabilities: ['struct.extract'],
       client: './client/index.js',
       // 提取规则只消费 `DraftDocument`（bio-struct-from-draft 是纯函数），
-      // 不依赖 CAD 插件本身；struct profile 故意不装 CAD，所以**不声明**
+      // 不依赖 CAD 插件本身；struct 配置故意不装 CAD，所以**不声明**
       // `recommends: ['bio-plugin-cad']`，否则装配报告会长期挂一条降级噪声。
-      // 需要从图纸开始建模时切到 cad-only / 带 CAD 的 profile，`/api/draft/extract`
+      // 需要从图纸开始建模时切到 cad-only / 带 CAD 的配置，`/api/draft/extract`
       // 在 struct 下会明确回 503（缺图纸能力），手工建模不受影响。
     },
     {
@@ -324,12 +324,12 @@ const STRUCT_LAYER = {
  * 结构工作台有自己的 3D 视口与 `/api/struct/*` 服务，求解 / 验算 / 工况树
  * 都不经过 CAD。装 CAD 只会额外带来 15 个 `cad.*` 工具、图纸视口面板与
  * `/api/draft/*` 能力，对结构设计是噪声。需要图纸编辑或从图纸提取时切到
- * cad-only（或将来按需加载 CAD 的 profile）。
+ * cad-only（或将来按需加载 CAD 的配置）。
  */
 export const STRUCT_PROFILE: BioProfile = {
   id: 'struct',
   name: '结构设计',
-  description: '结构工作台（femrs 求解）+ AI 助手 + 三维视口；不含 CAD / 图纸插件；多高层可选 Addon 按需叠加',
+  description: '结构工作台（femrs 求解）+ AI 助手 + 三维视口；不含 CAD / 图纸插件；多高层可选扩展包按需叠加',
   // 层顺序与 `modeling` 一致：AI → 命令运行时 → 三维视口 → 专业层。
   // 命令薄插件先装，`bio-plugin-struct` 后装时 `registerProvider` 触发
   // 「命令」标签出现（没有 provider 就不留空 tab）；视口薄插件在结构层之前
@@ -338,7 +338,7 @@ export const STRUCT_PROFILE: BioProfile = {
 }
 
 /**
- * IFC 查看（ADR-0058）：**宿主解析 + 浏览器渲染**的只读 Bundle。
+ * IFC 查看（ADR-0058）：**宿主解析 + 浏览器渲染**的只读安装包。
  *
  * `bio-plugin-ifc` 提供 `/api/ifc/*` 会话（Node 侧 web-ifc），
  * `bio-plugin-bim` 提供客户端面板与 `SceneProvider`。两者必须一起装：
@@ -382,7 +382,7 @@ const BIM_LAYER = {
 }
 
 /**
- * BIM 查看 profile：AI（可选）+ 三维视口 + IFC 解析 + BIM 界面 + 文件面板。
+ * BIM 查看配置：AI（可选）+ 三维视口 + IFC 解析 + BIM 界面 + 文件面板。
  *
  * 层顺序：先声明视口能力，再装解析器，最后装消费它的客户端插件。
  * AI 对具体专业只有软依赖，没有 BIM 工具时也能如实说明（M3 才接只读工具）。
@@ -406,7 +406,7 @@ export const CAD_ONLY_PROFILE: BioProfile = {
   id: 'cad-only',
   name: '二维绘图',
   description: '不装专业插件时的 2D 图纸编辑器',
-  // 工作区（文件管理器）是跨 Bundle 共用工具：2D 绘图也装，左栏与图层并列。
+  // 工作区（文件管理器）是跨安装包共用工具：2D 绘图也装，左栏与图层并列。
   layers: [
     COMMAND_LAYER,
     CAD_BASELINE,
@@ -420,7 +420,7 @@ export const CAD_ONLY_PROFILE: BioProfile = {
  *
  * `@building-in-one/bio-bundle-arch-scheme` 是清单的单一事实来源：层顺序（AI →
  * 三维 CAD）、manifest 字段、描述都在包里；这里只调用通用组合器，不再手写
- * `CAD3D_LAYER` / `ARCH_SCHEME_PROFILE`。官方 profile 与第三方 addon 因此走
+ * `CAD3D_LAYER` / `ARCH_SCHEME_PROFILE`。官方配置与第三方扩展包因此走
  * **同一条组合路径**——官方身份不构成隐式特权。
  *
  * 为什么纳入 AI：方案阶段需要自然语言入口（提问、整理设计意图、后续工具面），
@@ -444,7 +444,7 @@ export const CAD_ONLY_PROFILE: BioProfile = {
  * （`@building-in-one/bio-bundle-addon-arch-mass`）叠在指标之后。为什么不是
  * 塞进 base：`modeling`（纯三维建模）是独立装配，base 里的东西会随
  * `composeBundles({ base: ARCH_SCHEME_BUNDLE })` 自动出现在每个组合里；
- * addon 让"建筑专业能力"显式、可整体卸载，也让第三方 addon 走同一条路径。
+ * addon 让"建筑专业能力"显式、可整体卸载，也让第三方扩展包走同一条路径。
  */
 const archSchemeComposition = composeBundles({
   base: ARCH_SCHEME_BUNDLE,
@@ -490,11 +490,11 @@ const CAD3D_LAYER = {
  * 三维建模：与 `arch-scheme` **当前**插件组合相同的 **独立装配**。
  *
  * 为什么不再 `...ARCH_SCHEME_PROFILE` 浅拷贝：`arch-scheme` 是"建筑方案"专业，
- * 它的 addon 层（ADR-0064 M1 起的日照分析 `bio-plugin-sunlight`、ADR-0065 M0
+ * 它的扩展包层（ADR-0064 M1 起的日照分析 `bio-plugin-sunlight`、ADR-0065 M0
  * 起的场地规划 `bio-plugin-site`、ADR-0067 M1 起的经济技术指标
  * `bio-plugin-metrics`、ADR-0066 M1 起的体块语义 `bio-plugin-arch-mass`，以及
  * 后续的建筑专用能力）会挂在 **arch-scheme
- * 的装配**上。如果 `modeling` 继续浅拷贝它，每加一个建筑专业 addon 都会
+ * 的装配**上。如果 `modeling` 继续浅拷贝它，每加一个建筑专业扩展包都会
  * **自动泄漏**到纯三维建模工作台——用户只是想要一个建模器，却多出日照页签/
  * 气象城市库/建筑规范判定/场地经纬度与真北。
  *
@@ -515,7 +515,7 @@ export const MODELING_PROFILE: BioProfile = {
   layers: [AI_LAYER, COMMAND_LAYER, VIEWPORT_LAYER, CAD3D_LAYER],
 }
 
-/** 全部内置 profile。 */
+/** 全部内置配置。 */
 export const PROFILES: readonly BioProfile[] = [
   CAD_ONLY_PROFILE,
   MODELING_PROFILE,
@@ -524,12 +524,12 @@ export const PROFILES: readonly BioProfile[] = [
   BIM_PROFILE,
 ]
 
-/** 按 id 找 profile。 */
+/** 按 id 找配置。 */
 export function findProfile(id: string): BioProfile {
   const profile = PROFILES.find((candidate) => candidate.id === id)
   if (profile === undefined) {
     throw new Error(
-      `未知 profile：${id}。可用：${PROFILES.map((p) => p.id).join(' / ')}`,
+      `未知配置：${id}。可用：${PROFILES.map((p) => p.id).join(' / ')}`,
     )
   }
   return profile

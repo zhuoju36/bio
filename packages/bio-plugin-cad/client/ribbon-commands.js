@@ -64,11 +64,11 @@ export function shellCommandId(commandId) {
 }
 
 /**
- * 当前 profile 是否该注册 CAD 页签。
+ * 当前配置是否该注册 CAD 页签。
  *
- * struct profile 的主面板是结构工作台；CAD 视口只是可选面板，不该把 AutoCAD
+ * struct 配置的主面板是结构工作台；CAD 视口只是可选面板，不该把 AutoCAD
  * 页签塞进结构功能区（会让结构专业看到一套不属于当前工作的按钮）。cad-only
- * 以及认识不到的 profile 都按"CAD 是主工作区"处理。
+ * 以及认识不到的配置都按"CAD 是主工作区"处理。
  *
  * @param {{ capabilities?: { struct?: boolean } } | null | undefined} profile
  * @returns {boolean}

@@ -3755,7 +3755,7 @@ function doubleDirectionLoadOnlySplitMembers<
  * 结点荷载冲突、数值有限性、未知枚举、自重缺材料参数、分组 attributes、特化装配。
  *
  * @param doc 待校验文档；可以是运行时读入的、类型系统之外的畸形对象
- * @param registries 当前 profile 已装配的特化；未装配不是错误，
+ * @param registries 当前配置已装配的特化；未装配不是错误，
  *        会被报告为 `warning`，项目仍可只读打开
  * @returns `{ ok, issues }`；`ok` 表示没有 error 级问题。**本函数不抛异常**
  */
@@ -4906,7 +4906,7 @@ function checkGroupsAndEntityGroupIds(
       const known = registries.specializations.groupKinds().map((kind) => kind.kind)
       add(
         'group-kind-unknown',
-        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的分组种类 \`${formatScalar(group.kind)}\` 未在当前 profile 注册；` +
+        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的分组种类 \`${formatScalar(group.kind)}\` 未在当前配置注册；` +
           '无法解析它的成员，也无法解释 attributes。' +
           '需要装配提供该种类分组的特化插件' +
           `${
@@ -5472,7 +5472,7 @@ function checkDocumentConfigAndSpecializations(
     if (registries.specializations.has(id)) continue
     add(
       'specialization-missing',
-      `项目声明需要特化 \`${formatScalar(id)}\`，当前 profile 未装配；` +
+      `项目声明需要特化 \`${formatScalar(id)}\`，当前配置未装配；` +
         '该特化提供的分组种类、荷载生成与指标将不可用。' +
         '项目可按只读方式打开（数据不会丢失）；请装配对应特化插件后重新打开以完整解析。',
       'warning',

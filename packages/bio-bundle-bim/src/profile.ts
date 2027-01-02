@@ -7,7 +7,7 @@ export function createBimBaseProfile(): BioProfile {
   const composition = composeBundles({ base: BIM_BUNDLE })
   if (composition.profile === null) {
     throw new Error(
-      `bim Base Bundle 组合失败：${composition.diagnostics.map((d) => d.message).join('；')}`,
+      `bim 基础包组合失败：${composition.diagnostics.map((d) => d.message).join('；')}`,
     )
   }
   return composition.profile

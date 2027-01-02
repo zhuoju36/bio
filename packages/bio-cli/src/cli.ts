@@ -3,7 +3,7 @@
  * BiO（Building in One）一键启动入口。
  *
  * 职责：
- *  1. 解析 CLI 参数，默认启动三维建模工作台（`modeling`）；
+ *  1. 解析 CLI 参数，默认启动三维建模配置（`modeling`）；
  *  2. 准备跨平台用户数据目录并注入随包分发的 WASM 内核路径；
  *  3. 作为薄守护进程拉起 BiO 服务端：收到退出码 75（平滑重启）自动重新拉起；
  *  4. 服务就绪后自动打开默认浏览器（可用 `--no-open` 关闭）。
@@ -167,8 +167,8 @@ async function main(): Promise<void> {
 
     console.log(
       args.headless
-        ? `[bio] 启动 BiO Headless v${version}（工作台：${args.profile}，地址：${baseUrl}，数据目录：${dataDir}）`
-        : `[bio] 启动 BiO v${version}（工作台：${args.profile}，地址：${baseUrl}，数据目录：${dataDir}）`,
+        ? `[bio] 启动 BiO Headless v${version}（配置：${args.profile}，地址：${baseUrl}，数据目录：${dataDir}）`
+        : `[bio] 启动 BiO v${version}（配置：${args.profile}，地址：${baseUrl}，数据目录：${dataDir}）`,
     )
 
     const child = spawn(process.execPath, [serverEntry], {

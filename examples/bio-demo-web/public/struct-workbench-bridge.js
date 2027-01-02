@@ -52,7 +52,7 @@
  *
  * `analysisBlocked` 是**打开时判定的分析禁令**（工作台在 `open(document, {mode})`
  * 那一刻算出的值）：`true` 表示"只能编辑、不能求解/验算"。它与快照里
- * `documentIssues` 的 error 数量**不是**同一个口径——展示清单用的是当前 profile
+ * `documentIssues` 的 error 数量**不是**同一个口径——展示清单用的是当前配置
  * 的特化注册表，与打开时刻的快照相比可能因后装/卸载特化或编辑而多报或少报，
  * 所以客户端**不能用 issues 自推可算性**，只能读这个字段。两条通道都必须
  * fail-closed：快照缺字段、事件载荷缺字段、值不是
@@ -1768,7 +1768,7 @@ export function attachLoadCommands(source, options = {}) {
   }
 
   /**
-   * 当前 profile 已登记的组合生成器（只读；B-10）。
+   * 当前配置已登记的组合生成器（只读；B-10）。
    *
    * 返回数组而不是 `{ok,payload}`：工作台客户端 `readCombinationGenerators`
    * 直接消费清单；读不到时返回 `undefined`，由界面的 prompt/错误提示决定

@@ -25,7 +25,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const APP_ROOT = resolve(HERE, '..')
 const REPO_ROOT = resolve(HERE, '../../..')
 
-test('Base Bundle packages match built-in PROFILES ids, layer orders, and manifest ids', () => {
+test('基础包 packages match built-in PROFILES ids, layer orders, and manifest ids', () => {
   const pairs = [
     [createCadBaseProfile(), CAD_ONLY_PROFILE],
     [createModelingBaseProfile(), MODELING_PROFILE],
@@ -43,8 +43,8 @@ test('Base Bundle packages match built-in PROFILES ids, layer orders, and manife
     )
   }
 
-  // arch-scheme 内置 Profile 额外预装四个官方 Addon；外部 Base Bundle 本身
-  // 只含 AI → 命令 → 视口 → 三维 CAD，Addon 由安装与 extends 机制单独叠加。
+  // arch-scheme 内置配置额外预装四个官方扩展包；外部基础包本身
+  // 只含 AI → 命令 → 视口 → 三维 CAD，扩展包由安装与 extends 机制单独叠加。
   assert.deepEqual(
     createArchSchemeBaseProfile(),
     composeBundles({ base: ARCH_SCHEME_BUNDLE }).profile,

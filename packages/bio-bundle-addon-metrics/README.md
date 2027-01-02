@@ -1,6 +1,6 @@
 # `@building-in-one/bio-bundle-addon-metrics`
 
-建筑方案经济技术指标的**官方 addon bundle**（[ADR-0067](../../docs/adr/0067-arch-scheme-metrics.md) **M1**）。
+建筑方案经济技术指标的**官方扩展包**（[ADR-0067](../../docs/adr/0067-arch-scheme-metrics.md) **M1**）。
 
 ```ts
 import { composeBundles } from '@building-in-one/bio-bundle'
@@ -10,12 +10,12 @@ import { ARCH_SCHEME_BUNDLE } from '@building-in-one/bio-bundle-arch-scheme'
 const composition = composeBundles({ base: ARCH_SCHEME_BUNDLE, addons: [METRICS_ADDON] })
 ```
 
-## 为什么是 addon
+## 为什么是扩展包
 
 `arch-scheme` 的 base 每被组合一次，base 里的插件就出现在结果里。指标核算属于
 **建筑专业语义**（容积率、建筑密度、规划限值、业态分组），不能进 base——否则
-`modeling`（纯三维建模）的独立装配会跟着多出「指标」页签与规划口径。addon 让
-这层能力显式、可整体卸载，并且与第三方 addon 走同一套 `composeBundles` 规则
+`modeling`（纯三维建模）的独立装配会跟着多出「指标」页签与规划口径。扩展包让
+这层能力显式、可整体卸载，并且与第三方扩展包走同一套 `composeBundles` 规则
 （官方身份不是特权）。
 
 ## 内容
@@ -25,7 +25,7 @@ const composition = composeBundles({ base: ARCH_SCHEME_BUNDLE, addons: [METRICS_
 - 装配到 `bio-plugin-metrics`（M1：Ribbon「指标」页签 `order: 93`、三条命令、
   实时 KPI 看板面板、`site.context.v1` + `sceneMesh` 节流订阅）。
 
-addon `order: 30`，排在日照（`10`）与场地（`20`）之后；与「指标」Ribbon 页签的
+扩展包 `order: 30`，排在日照（`10`）与场地（`20`）之后；与「指标」Ribbon 页签的
 `order: 93` 是两件事——一个是数据层顺序，一个是界面位次。
 
 ## 已知限制（M1）
