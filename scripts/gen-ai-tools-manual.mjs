@@ -52,6 +52,8 @@ export const REQUIRED_TOPICS = [
   'members-sections-materials',
   // 结构材料统计（ADR-0086）：默认内置插件，按材料汇总/构件明细只读派生体积与质量。
   'material-takeoff',
+  // 结构工程量统计（ADR-0105）：默认内置插件，按组派生内外表面积、体积、重量与质量。
+  'quantity-takeoff',
   'loads-cases-combinations',
   'supports-links-rigidlinks',
   'analysis-results',
@@ -187,6 +189,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-struct-multistory/src/tools.ts'),
       // 结构材料统计（ADR-0086）：默认内置插件服务端工具表。
       import('../packages/bio-plugin-struct-material-takeoff/src/tools.ts'),
+      // 结构工程量统计（ADR-0105）：默认内置插件服务端工具表。
+      import('../packages/bio-plugin-struct-quantity-takeoff/src/tools.ts'),
     ])
   } catch (error) {
     throw new Error(
@@ -218,6 +222,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     bimToolsModule,
     multistoryToolsModule,
     materialTakeoffToolsModule,
+    quantityTakeoffToolsModule,
   ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
@@ -321,6 +326,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     ...tagExecution(multistoryToolsModule.multistoryTools({ analysis: noAnalysis }), 'server'),
     // 材料统计（ADR-0086）：默认内置；工具只在插件装载时登记，这里只取工厂定义。
     ...tagExecution(materialTakeoffToolsModule.materialTakeoffTools({ analysis: noAnalysis }), 'server'),
+    // 工程量统计（ADR-0105）：默认内置；同上只取工厂定义。
+    ...tagExecution(quantityTakeoffToolsModule.quantityTakeoffTools({ analysis: noAnalysis }), 'server'),
   ]
   // 二维/三维 CAD 是并列 profile，同名的两条是同一能力的两种实现；
   // 手册按名字覆盖一次即可，因此这里按名字去重（同 profile 内的重名仍由
@@ -553,6 +560,7 @@ const STRUCT_SKILL_TOPIC_GROUPS = {
       'groups-stages',
       'import-export',
       'material-takeoff',
+      'quantity-takeoff',
     ],
   },
   'analysis-design': {
@@ -882,6 +890,7 @@ function renderStructTopicsIndex({ topics, structTools, optionalAddonTools = [] 
     'groups-stages',
     'import-export',
     'material-takeoff',
+    'quantity-takeoff',
     'errors-troubleshooting',
     'steel-design',
     'concrete-design',

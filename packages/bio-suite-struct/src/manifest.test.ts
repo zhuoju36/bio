@@ -63,3 +63,24 @@ test('struct suite 默认装配结构材料统计插件（ADR-0086，非 Addon�
     '默认 struct 套件应依赖材料统计插件',
   )
 })
+
+test('struct suite 默认装配结构工程量统计插件（ADR-0105，独立 Ribbon 页签）', () => {
+  const manifests = STRUCT_SUITE_BUNDLE.layers.flatMap((layer) => layer.manifests)
+  const quantity = manifests.find((manifest) => manifest.id === 'bio-plugin-struct-quantity-takeoff')
+  assert.ok(quantity, '默认 struct 套件应包含工程量统计插件清单')
+  assert.equal(quantity.entry, '@building-in-one/bio-plugin-struct-quantity-takeoff')
+  assert.equal(quantity.client, './client/index.js')
+  assert.deepEqual(quantity.requires, ['bio-plugin-struct-workbench'])
+  assert.equal(
+    manifests.some((manifest) => manifest.id.startsWith('bio-bundle-addon-')),
+    false,
+    '工程量统计是默认内置插件，不包装成 Addon',
+  )
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+    dependencies?: Record<string, string>
+  }
+  assert.ok(
+    pkg.dependencies?.['@building-in-one/bio-plugin-struct-quantity-takeoff'],
+    '默认 struct 套件应依赖工程量统计插件',
+  )
+})

@@ -315,6 +315,17 @@ const STRUCT_LAYER = {
       requires: ['bio-plugin-struct-workbench'],
       client: './client/index.js',
     },
+    {
+      id: 'bio-plugin-struct-quantity-takeoff',
+      entry: '@building-in-one/bio-plugin-struct-quantity-takeoff',
+      name: '结构工程量统计',
+      trustLevel: 'official' as const,
+      // 独立 Ribbon「工程量」页签：按编组统计构件内/外表面积、体积、重量与质量；
+      // 非模态对话框 + `/api/struct/quantity-takeoff` + 三类 AI 工具。只读派生，
+      // 不写文档、不要求求解；缺工作台时没有文档可读，因此声明硬依赖。
+      requires: ['bio-plugin-struct-workbench'],
+      client: './client/index.js',
+    },
     FILES_MANIFEST,
   ],
 }

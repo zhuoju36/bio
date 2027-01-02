@@ -1,0 +1,51 @@
+{
+  "name": "@building-in-one/bio-plugin-struct-quantity-takeoff",
+  "version": "0.1.12",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "结构工程量统计插件：独立 Ribbon「工程量」页签，按所选编组只读派生构件内/外表面积、体积、重量与质量，提供 HTTP/CSV 与 AI 工具（ADR-0105）",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-plugin-struct-quantity-takeoff"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-plugin-struct-quantity-takeoff#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": "./client/index.js",
+    "./client/*": "./client/*"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "client",
+    "!client/test",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts client/test/*.test.js",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@building-in-one/bio-i18n": "workspace:*",
+    "@building-in-one/bio-plugin-struct-material-takeoff": "workspace:*",
+    "@building-in-one/bio-sdk": "workspace:*",
+    "@building-in-one/bio-struct-analysis": "workspace:*"
+  },
+  "peerDependencies": {
+    "cordis": "4.0.0-rc.13"
+  }
+}

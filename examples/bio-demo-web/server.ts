@@ -9276,12 +9276,16 @@ async function handleRequest(
         }
       }
 
-      // 材料统计（ADR-0086）的 CSV 导出复用统一文件 I/O：`?format=csv` 正常
-      // 返回 CSV 字节；带 `sink=path&path=` 时由下面的 `respondExportWithSink`
-      // 写盘并回 JSON（路径安全 / 原子写 / 覆盖口径都在既有实现里，插件不另造）。
-      let materialTakeoffSink: FileSink | undefined
+      // 材料 / 工程量统计（ADR-0086 / ADR-0105）的 CSV 导出复用统一文件 I/O：
+      // `?format=csv` 正常返回 CSV 字节；带 `sink=path&path=` 时由下面的
+      // `respondExportWithSink` 写盘并回 JSON（路径安全 / 原子写 / 覆盖口径都在
+      // 既有实现里，插件不另造）。
+      let takeoffSink:
+        | { readonly sink: FileSink | undefined; readonly prefix: 'material-takeoff' | 'quantity-takeoff' }
+        | undefined
       if (
-        url.pathname === '/api/struct/material-takeoff' &&
+        (url.pathname === '/api/struct/material-takeoff' ||
+          url.pathname === '/api/struct/quantity-takeoff') &&
         request.method === 'GET' &&
         url.searchParams.get('format') === 'csv'
       ) {
@@ -9291,7 +9295,13 @@ async function handleRequest(
           json(response, frame.status, frame.body)
           return
         }
-        materialTakeoffSink = sinkQuery.sink
+        takeoffSink = {
+          sink: sinkQuery.sink,
+          prefix:
+            url.pathname === '/api/struct/quantity-takeoff'
+              ? 'quantity-takeoff'
+              : 'material-takeoff',
+        }
       }
       let routeResult
       try {
@@ -9331,18 +9341,18 @@ async function handleRequest(
         }
       }
       if (
-        materialTakeoffSink?.kind === 'path' &&
+        takeoffSink?.sink?.kind === 'path' &&
         routeResult.status === 200 &&
         'binary' in routeResult
       ) {
         const rawView = url.searchParams.get('view')
         const view = rawView === 'details' || rawView === 'detail' ? 'details' : 'summary'
         const frame = await respondExportWithSink({
-          sink: materialTakeoffSink,
+          sink: takeoffSink.sink,
           status: routeResult.status,
           body: { ok: true, format: 'csv', view },
           bytes: routeResult.binary,
-          filename: `material-takeoff-${view}.csv`,
+          filename: `${takeoffSink.prefix}-${view}.csv`,
           capabilities: fileIoCapabilities,
         })
         json(response, frame.status, frame.body)

@@ -1,16 +1,16 @@
 # BiO 结构无头工具索引（自动生成，请勿手改）
 
-> 共收录 **137** 个**默认可用**的可在 Headless HTTP 模式下经 `/api/tools/call` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。
+> 共收录 **140** 个**默认可用**的可在 Headless HTTP 模式下经 `/api/tools/call` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。
 > 另有 **4** 个可选 Addon 工具（下表“可用性”列标注）：默认 `struct` profile 不包含，需安装 `@building-in-one/bio-bundle-addon-struct-multistory` 后才会出现在 `GET /api/tools`。
 > 精确参数 Schema 请实时查询 `GET /api/tools` 或 `GET /api/openapi.json`。
 
 | 工具名 | 影响面 | 可用性 | 一句话说明 | 关联手册主题 |
 | --- | --- | --- | --- | --- |
-| `struct.get_document` | read | 默认 | 读当前结构文档的 **v9 摘要**：名称/版本/单位、joint 数、构件数量按种类、分页构件清单（id/kind/name/section/material/**join… | overview、modeling-workflow、members-sections-materials、loads-cases-combinations、supports-links-rigidlinks、analysis-results、groups-stages、import-export、material-takeoff、errors-troubleshooting |
+| `struct.get_document` | read | 默认 | 读当前结构文档的 **v9 摘要**：名称/版本/单位、joint 数、构件数量按种类、分页构件清单（id/kind/name/section/material/**join… | overview、modeling-workflow、members-sections-materials、loads-cases-combinations、supports-links-rigidlinks、analysis-results、groups-stages、import-export、material-takeoff、quantity-takeoff、errors-troubleshooting |
 | `struct.get_document_sample` | read | 默认 | 看文档规模与前 N 个样本（默认 10、上限 20）：各类计数、节点 joint / 构件 / 样式 / 工况 / 组合样本、字段特征、荷载与组合规模 | overview、modeling-workflow、loads-cases-combinations、analysis-results |
 | `struct.get_document_stats` | read | 默认 | 按类型统计当前文档：joint 数 / 构件 byKind（含 link） / 长度范围 / 包围盒 / 缺截面材料、荷载 byKind/方向/样式与 q 范围、工况按类型与… | overview、modeling-workflow、loads-cases-combinations、analysis-results |
 | `struct.query_document` | read | 默认 | 按集合筛选/排序/分页读取少量对象：collection = members / joints / loads / patterns / cases / combinatio… | overview、modeling-workflow、loads-cases-combinations、analysis-results |
-| `struct.run` | read | 默认 | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | overview、members-sections-materials、analysis-results、material-takeoff、steel-design、concrete-design、aluminum-design、timber-design |
+| `struct.run` | read | 默认 | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | overview、members-sections-materials、analysis-results、material-takeoff、quantity-takeoff、steel-design、concrete-design、aluminum-design、timber-design |
 | `struct.check` | read | 默认 | 对最近一次成功求解结果跑规范验算，返回三态结论（通过/不通过/跳过）与逐条判据的作用/抗力/单位/工况 | overview、modeling-workflow、members-sections-materials、loads-cases-combinations、analysis-results、groups-stages、errors-troubleshooting |
 | `struct.query_result` | read | 默认 | 查当前结果状态：有没有可用结果、是否已过期（stale）、文档是否只能编辑（analysisBlocked + error 数）、inputHash/耗时/求解器，以及结果完… | overview、modeling-workflow、geometry-move、members-sections-materials、loads-cases-combinations、supports-links-rigidlinks、analysis-results、import-export、errors-troubleshooting |
 | `struct.capacity` | read | 默认 | 只读：返回规范插件给每根梁/柱算出的塑性铰容量提案（两端 my/mz，N·m）与与文档已有容量的一致性（unset/differs/consistent），以及拿不到提案的原因 | overview、analysis-results |
@@ -143,6 +143,9 @@
 | `struct.material_takeoff` | read | 默认 | 按材料汇总当前结构项目文档中已建模材料（frame / surface / solid / cable）的体积（m³）与质量（t） | material-takeoff |
 | `struct.material_takeoff_detail` | read | 默认 | 读取当前结构项目文档的材料统计**构件 × 材料 part 明细**：构件 id/名称/种类、截面/规格、part、材料、长度/面积、体积(m³)、质量(t)、所属组；只读派… | material-takeoff |
 | `struct.export_material_takeoff` | irreversible | 默认 | 把当前材料统计视图（summary 按材料汇总 / details 按构件明细）导出为 CSV，写到**当前磁盘项目**内的相对路径 | material-takeoff |
+| `struct.quantity_takeoff` | read | 默认 | 按组汇总当前结构项目文档的工程量：每组（或指定组）的构件数、外表面积(m²)、内表面积(m²)、体积(m³)、重量(kN)与质量(t) | quantity-takeoff |
+| `struct.quantity_takeoff_detail` | read | 默认 | 读取当前结构项目文档的工程量构件明细：每个构件的 id/名称/种类、截面/材料、长度、外表面积(m²)、内表面积(m²)、表面积是否可用、体积(m³)、重量(kN)、质量(t… | quantity-takeoff |
+| `struct.export_quantity_takeoff` | irreversible | 默认 | 把当前工程量视图（summary 按组汇总 / details 按构件明细）导出为 CSV，写到当前磁盘项目内的相对路径 | quantity-takeoff |
 | `struct.list_storeys` | read | 需安装多高层结构 Addon（@building-in-one/bio-bundle-addon-struct-multistory）后可用 | 列出当前结构文档的全部楼层编组（显式 attributes.storey 与兼容规则 storey 组）：名称、成员/节点数、Z 标高范围、塔号、层序，以及显式编组按节点 Z… | multistory |
 | `struct.set_storey_groups` | reversible | 需安装多高层结构 Addon（@building-in-one/bio-bundle-addon-struct-multistory）后可用 | 把已有显式编组指定/更新/取消为楼层编组（写入或删除 attributes.storey）：每个 assignment 给 groupId 与 elevation/heigh… | multistory |
 | `struct.propose_storeys` | reversible | 需安装多高层结构 Addon（@building-in-one/bio-bundle-addon-struct-multistory）后可用 | 按当前模型节点 Z 标高聚类自动划层：批量创建显式楼层编组（写入 memberIds、jointIds 与 attributes.storey，保留原有显式编组不动） | multistory |

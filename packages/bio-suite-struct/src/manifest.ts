@@ -180,6 +180,14 @@ export const STRUCT_SUITE_BUNDLE: BioBundleManifest = {
           client: './client/index.js',
         },
         {
+          id: 'bio-plugin-struct-quantity-takeoff',
+          entry: '@building-in-one/bio-plugin-struct-quantity-takeoff',
+          name: '结构工程量统计',
+          trustLevel: 'official',
+          requires: ['bio-plugin-struct-workbench'],
+          client: './client/index.js',
+        },
+        {
           id: 'bio-plugin-files',
           entry: '@building-in-one/bio-plugin-files',
           name: '文件管理器',

@@ -52,6 +52,23 @@ test('plugin HTTP routes: steel/concrete/ifc register on host.bio.http and dispo
     ]) {
       assert.ok(host.bio.tools.get(name), `默认 struct profile 应登记 AI 工具 ${name}`)
     }
+    // ADR-0105：工程量统计同为默认内置插件，独立 Ribbon 页签对应独立只读路由与三类工具。
+    const quantityRoute = host.bio.http.match('/api/struct/quantity-takeoff')
+    assert.ok(quantityRoute, 'quantity-takeoff plugin should register /api/struct/quantity-takeoff')
+    const quantityResponse = await quantityRoute.handle({
+      method: 'GET',
+      pathname: '/api/struct/quantity-takeoff',
+      search: new URLSearchParams(),
+      body: undefined,
+    })
+    assert.equal(quantityResponse.status, 400)
+    for (const name of [
+      'struct.quantity_takeoff',
+      'struct.quantity_takeoff_detail',
+      'struct.export_quantity_takeoff',
+    ]) {
+      assert.ok(host.bio.tools.get(name), `默认 struct profile 应登记 AI 工具 ${name}`)
+    }
 
     const steelRes = await steelRoute.handle({
       method: 'GET',
@@ -83,12 +100,17 @@ test('plugin HTTP routes: steel/concrete/ifc register on host.bio.http and dispo
     assert.equal(host.bio.tools.get('struct.material_takeoff'), undefined)
     assert.equal(host.bio.tools.get('struct.material_takeoff_detail'), undefined)
     assert.equal(host.bio.tools.get('struct.export_material_takeoff'), undefined)
+    assert.equal(host.bio.http.match('/api/struct/quantity-takeoff'), undefined)
+    assert.equal(host.bio.tools.get('struct.quantity_takeoff'), undefined)
+    assert.equal(host.bio.tools.get('struct.quantity_takeoff_detail'), undefined)
+    assert.equal(host.bio.tools.get('struct.export_quantity_takeoff'), undefined)
 
     const bimReport = await runtime.apply(BIM_PROFILE)
     assert.equal(bimReport.failed.length, 0)
     assert.ok(host.bio.http.match('/api/ifc/status'))
     assert.ok(host.bio.http.match('/api/bim/project/open'))
     assert.equal(host.bio.http.match('/api/struct/material-takeoff'), undefined)
+    assert.equal(host.bio.http.match('/api/struct/quantity-takeoff'), undefined)
     assert.equal(host.bio.http.match('/api/steel/preferences'), undefined)
   } finally {
     await runtime.dispose()
