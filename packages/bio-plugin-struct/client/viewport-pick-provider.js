@@ -74,7 +74,7 @@ function isOpaqueMaterial(material) {
 }
 
 /**
- * 是否是**不透明面**对象（结构面网格，且材质会挡视线）。
+ * 是否是**不透明遮挡物**对象（结构面网格或体块网格，且材质会挡视线）。
  *
  * 线框轮廓批次是 `LineSegments`（`userData.wire='plates'`，没有
  * `userData.plate`），半透面 `userData.translucent=true` 且材质透明，二者都
@@ -89,7 +89,8 @@ export function isOpaqueSurfaceObject(object) {
   if (object.parent !== null && object.parent !== undefined && object.parent.visible !== true) {
     return false
   }
-  if (object.userData?.plate !== true) return false
+  // 体块（solid）是闭合体积网格，不是 `plate`，但它同样会挡住背后的构件。
+  if (object.userData?.plate !== true && object.userData?.solidBody !== true) return false
   const material = object.material
   if (Array.isArray(material)) return material.some(isOpaqueMaterial)
   return isOpaqueMaterial(material)

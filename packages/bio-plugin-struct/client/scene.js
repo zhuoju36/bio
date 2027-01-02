@@ -18,6 +18,7 @@ import { LineSegmentsGeometry } from '/vendor/jsm/lines/LineSegmentsGeometry.js'
 
 import { FAT_LINE } from './fat-line.js'
 import { releaseConeSpec } from './releases.js'
+import { solidDisplayGeometry } from './solid-geometry.js'
 import { perpendicularUnit, supportDofSymbols } from './support-symbols.js'
 import {
   arrowLineSegments,
@@ -681,6 +682,33 @@ export function buildPlateMesh(corners, thickness, material, memberId) {
   const mesh = new THREE.Mesh(geometry, material)
   mesh.userData.memberId = memberId
   mesh.userData.plate = true
+  return mesh
+}
+
+/**
+ * 体块（solid）：直接由 4 / 8 个单元顶点构造的封闭表面网格。
+ *
+ * 体块没有"轴线 + 截面"，不能走 {@link buildMemberMesh} 的挤出路径。
+ * 几何按三角面展开、每个面独立平面法向（{@link solidDisplayGeometry}），
+ * 法向已朝外，因此与框架共用 FrontSide 材质也不会出现外表面被剔除。
+ *
+ * @param {number[][]} vertices 4（tet4）或 8（hex8）个三维点（米）
+ * @param {THREE.Material} material
+ * @param {number} memberId 文档构件 id
+ * @returns {THREE.Mesh|null} 顶点非有限 / 数量不对 / 体积为零时返回 `null`
+ */
+export function buildSolidBodyMesh(vertices, material, memberId) {
+  const geometry = solidDisplayGeometry(vertices)
+  if (geometry === null) return null
+  const buffer = new THREE.BufferGeometry()
+  buffer.setAttribute('position', new THREE.BufferAttribute(geometry.positions, 3))
+  buffer.setAttribute('normal', new THREE.BufferAttribute(geometry.normals, 3))
+  buffer.computeBoundingBox()
+  buffer.computeBoundingSphere()
+  const mesh = new THREE.Mesh(buffer, material)
+  mesh.userData.memberId = memberId
+  mesh.userData.solidBody = true
+  mesh.userData.solidKind = geometry.kind
   return mesh
 }
 

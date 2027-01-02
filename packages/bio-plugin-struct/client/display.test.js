@@ -53,6 +53,7 @@ const NODES = [
 function createCountingBuilders() {
   const calls = {
     solidMember: 0,
+    solidBody: 0,
     solidPlate: 0,
     translucentPlate: 0,
     filledPlate: 0,
@@ -69,6 +70,10 @@ function createCountingBuilders() {
       solidMember(visual) {
         calls.solidMember += 1
         return { kind: 'solid-member', id: visual.member.id }
+      },
+      solidBody(visual) {
+        calls.solidBody += 1
+        return { kind: 'solid-body', id: visual.member.id }
       },
       solidPlate(visual) {
         calls.solidPlate += 1
@@ -155,6 +160,73 @@ test('buildModelDisplay(wire)：只调线框 builder，实体 builder 调用次�
   assert.deepEqual(second, { id: 2, from: [0, 0, 3], to: [4, 0, 3], kind: 'frame', inactive: false })
   assert.equal(harness.received.wireMembers.options.selectedId, 2)
   assert.deepEqual(harness.received.wirePlates.plates[0].corners, PLATE.corners)
+})
+
+test('体块显示不受框架显示模式影响：wire / solid / hidden 三路都只建体块网格', () => {
+  const body = {
+    kind: 'body',
+    member: { id: 7, nodeIds: [1, 2, 3, 4, 5, 6, 7, 8], type: 'hex8' },
+    points: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+      [1, 0, 1],
+      [1, 1, 1],
+      [0, 1, 1],
+    ],
+    kindName: 'solid',
+  }
+  for (const mode of ['wire', 'solid', 'hidden']) {
+    const harness = createCountingBuilders()
+    const result = buildModelDisplay(
+      { mode, visuals: [body, { kind: 'member', member: MEMBERS[0], kindName: 'frame' }, PLATE] },
+      harness.builders,
+    )
+    assert.equal(harness.calls.solidBody, 1, `${mode} 下体块要建真实体积网格`)
+    assert.equal(result.bodyObjects.length, 1, `${mode} 下体块进入 bodyObjects`)
+    assert.equal(
+      harness.calls.solidMember,
+      mode === 'solid' ? 1 : 0,
+      '只有 solid 模式下的框架构件走截面挤出；体块不能混进去',
+    )
+    // 体块没有 from/to，不能混进框架线框批次（否则会被当成几何无效跳过或
+    // 只画一条首棱）；框架自身仍按原显示模式走。
+    assert.equal(
+      harness.received.wireMembers === null
+        ? 0
+        : harness.received.wireMembers.members.length,
+      mode === 'wire' ? 1 : 0,
+    )
+  }
+})
+
+test('体块在隐藏集合里不建网格；未激活体块走幽灵钩子', () => {
+  const body = {
+    kind: 'body',
+    member: { id: 7, nodeIds: [1, 2, 3, 4, 5, 6, 7, 8] },
+    points: Array.from({ length: 8 }, (_, index) => [index % 2, Math.floor(index / 4), 0]),
+    kindName: 'solid',
+  }
+  const hiddenHarness = createCountingBuilders()
+  const hiddenResult = buildModelDisplay(
+    { mode: 'solid', visuals: [body], hiddenIds: new Set([7]) },
+    hiddenHarness.builders,
+  )
+  assert.equal(hiddenHarness.calls.solidBody, 0)
+  assert.equal(hiddenResult.bodyObjects.length, 0)
+  assert.equal(hiddenResult.hidden, 1)
+
+  const inactiveHarness = createCountingBuilders()
+  const inactiveResult = buildModelDisplay(
+    { mode: 'wire', visuals: [body], inactiveIds: new Set([7]) },
+    inactiveHarness.builders,
+  )
+  assert.equal(inactiveHarness.calls.solidBody, 1)
+  assert.equal(inactiveHarness.calls.markInactive, 1)
+  assert.equal(inactiveResult.bodyObjects.length, 0)
+  assert.equal(inactiveResult.inactiveObjects.length, 1)
 })
 
 test('buildModelDisplay(wire)：1 万构件仍只产生 3 个批次对象（draw call 与构件数无关）', () => {

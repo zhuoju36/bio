@@ -246,6 +246,9 @@ export function buildSurfaceDisplay(input, builders) {
  *
  * `wire` 路径的**框架/节点**只调 `builders.wire*`，一次也不调
  * `builders.solidMember`——10 万构件时的 draw call 与几何数量由这一点保证。
+ * **体块**是三维实体，有自己的「体块显示」开关（显示 / 隐藏），不受框架
+ * 显示模式影响：`kind: 'body'` 的视觉行无论框架是 wire / solid / hidden，
+ * 都只交给 `builders.solidBody` 建真实体积网格。
  * **面**则按独立的 `surfaceMode` 走 `buildSurfaceDisplay`：`translucent` /
  * `filled` 建零厚度面（材质不同），`solid` 才挤棱柱（P157 / P339 有意为之：
  * 框架仍然轻量，面单独填充）。
@@ -254,8 +257,9 @@ export function buildSurfaceDisplay(input, builders) {
  *   mode?: unknown,
  *   surfaceMode?: unknown,
  *   visuals?: readonly {
- *     kind?: 'member'|'plate', member: object, size?: {b:number,h:number},
- *     corners?: number[][]|null, thickness?: number, kindName?: string
+ *     kind?: 'member'|'plate'|'body', member: object, size?: {b:number,h:number},
+ *     corners?: number[][]|null, thickness?: number, kindName?: string,
+ *     points?: number[][]
  *   }[],
  *   nodes?: readonly {id:number, coords:number[]}[],
  *   selectedId?: number|null,
@@ -275,6 +279,7 @@ export function buildSurfaceDisplay(input, builders) {
  *
  * @param {{
  *   solidMember?: (visual: object) => object|null,
+ *   solidBody?: (visual: object) => object|null,
  *   translucentPlate?: (visual: object) => object|null,
  *   solidPlate?: (visual: object) => object|null,
  *   markInactive?: (object: object) => void,
@@ -285,7 +290,8 @@ export function buildSurfaceDisplay(input, builders) {
  * @returns {{
  *   path: 'wire'|'solid'|'hidden',
  *   surfacePath: 'wire'|'translucent'|'filled'|'solid'|'hidden',
- *   memberObjects: object[], plateObjects: object[], inactiveObjects: object[],
+ *   memberObjects: object[], bodyObjects: object[], plateObjects: object[],
+ *   inactiveObjects: object[],
  *   wire: {members:object|null, nodes:object|null, plates:object|null},
  *   skipped: number,
  *   hidden: number,
@@ -343,6 +349,7 @@ export function buildModelDisplay(input, builders) {
     path,
     surfacePath,
     memberObjects: [],
+    bodyObjects: [],
     plateObjects: [],
     inactiveObjects: [],
     wire: { members: null, nodes: null, plates: null },
@@ -353,6 +360,8 @@ export function buildModelDisplay(input, builders) {
 
   // 面视觉行单独收集：框架与面各走各的构建路径（P157 的核心解耦）。
   const plateVisuals = []
+  // 体块视觉行同样单独收集：它不参与框架的 wire/solid/hidden 三选一。
+  const bodyVisuals = []
   /** 面的公共入参：三条路径（整模型/仅面）用同一份口径。 */
   const surfaceInput = {
     surfaceMode: source.surfaceMode,
@@ -363,6 +372,34 @@ export function buildModelDisplay(input, builders) {
     hiddenIds: hidden,
     groupColors,
   }
+  /**
+   * 体块始终作为实体网格构建：显示与否只由 `solidDisplayMode` 在进入这里
+   * 之前决定（隐藏的体块已从视觉行过滤），框架显示模式不能把体块一起藏掉。
+   */
+  const buildBodyObjects = () => {
+    for (const visual of bodyVisuals) {
+      const member = visual !== null && typeof visual === 'object' ? visual.member : null
+      if (member === null || typeof member !== 'object') {
+        result.skipped += 1
+        continue
+      }
+      if (hidden.has(member.id)) {
+        result.hidden += 1
+        continue
+      }
+      const object = deps.solidBody?.(visual)
+      if (object === null || object === undefined) {
+        result.skipped += 1
+        continue
+      }
+      if (inactive.has(member.id) || visual.inactive === true) {
+        deps.markInactive?.(object)
+        result.inactiveObjects.push(object)
+      } else {
+        result.bodyObjects.push(object)
+      }
+    }
+  }
 
   if (path === 'wire' || path === 'hidden') {
     const memberDescriptors = []
@@ -370,6 +407,10 @@ export function buildModelDisplay(input, builders) {
       const member = visual !== null && typeof visual === 'object' ? visual.member : null
       if (visual !== null && typeof visual === 'object' && visual.kind === 'plate') {
         plateVisuals.push(visual)
+        continue
+      }
+      if (visual !== null && typeof visual === 'object' && visual.kind === 'body') {
+        bodyVisuals.push(visual)
         continue
       }
       if (member === null || typeof member !== 'object') {
@@ -415,6 +456,7 @@ export function buildModelDisplay(input, builders) {
       const built = deps.wireNodes?.(nodes, { selectedNodeIds: source.selectedNodeIds })
       result.wire.nodes = built ?? null
     }
+    buildBodyObjects()
     mergeSurfaceResult(result, buildSurfaceDisplay(surfaceInput, deps))
     return result
   }
@@ -423,6 +465,10 @@ export function buildModelDisplay(input, builders) {
     const member = visual !== null && typeof visual === 'object' ? visual.member : null
     if (visual !== null && typeof visual === 'object' && visual.kind === 'plate') {
       plateVisuals.push(visual)
+      continue
+    }
+    if (visual !== null && typeof visual === 'object' && visual.kind === 'body') {
+      bodyVisuals.push(visual)
       continue
     }
     if (member === null || typeof member !== 'object') {
@@ -454,6 +500,7 @@ export function buildModelDisplay(input, builders) {
     const built = deps.wireNodes?.(nodes, { selectedNodeIds: source.selectedNodeIds })
     result.wire.nodes = built ?? null
   }
+  buildBodyObjects()
   mergeSurfaceResult(result, buildSurfaceDisplay(surfaceInput, deps))
   return result
 }
