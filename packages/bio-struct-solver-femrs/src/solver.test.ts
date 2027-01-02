@@ -9239,8 +9239,8 @@ test(
     assert.deepEqual(table.bases, ['local', 'local'], '共旋桁架端力口径是变形后局部系')
     assert.deepEqual(table.types, ['truss-corotational', 'truss-corotational'])
     for (let element = 0; element < 2; element++) {
-      const start = table.offsets[element]!
-      const end = table.offsets[element + 1]!
+      const start: number = table.offsets[element]!
+      const end: number = table.offsets[element + 1]!
       assert.equal(end - start, 6, '3D 共旋桁架两端各 3 个平动分量 → 6 元组')
       const v = Array.from(table.values.slice(start, end))
       const scale = Math.max(Math.abs(v[0]!), Math.abs(v[3]!), 1)

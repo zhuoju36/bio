@@ -581,7 +581,7 @@ async function main() {
   await assertBundleCapability(page, 'struct', structProfile)
   log('✓ 切换到新安装的 struct 工作台；结构分析能力与真实求解正常（无旧 runtime/fiber 失败）')
 
-  // 浏览器刷新后仍保持 struct，设置页显示“当前 Profile”。
+  // 浏览器刷新后仍保持 struct，设置页显示“当前配置”。
   await page.reload({ waitUntil: 'domcontentloaded' })
   await waitForApp(page)
   const afterReload = await pageProfile(page)
@@ -591,8 +591,8 @@ async function main() {
   await structRowAfterReload.waitFor({ timeout: 60_000 })
   assert.match(
     await structRowAfterReload.innerText(),
-    /当前 Profile/,
-    '刷新后设置页应显示 struct 当前 Profile',
+    /当前配置/,
+    '刷新后设置页应显示 struct 当前配置',
   )
   log('✓ 浏览器刷新后 struct 安装与激活状态保持')
 
@@ -613,8 +613,8 @@ async function main() {
   await structRowAfterRestart.waitFor({ timeout: 60_000 })
   assert.match(
     await structRowAfterRestart.innerText(),
-    /当前 Profile/,
-    '重启后设置页仍应显示 struct 当前 Profile',
+    /当前配置/,
+    '重启后设置页仍应显示 struct 当前配置',
   )
   log('✓ 服务端重启后 struct 安装与激活配置保持')
 

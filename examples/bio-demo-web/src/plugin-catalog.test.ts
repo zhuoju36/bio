@@ -237,7 +237,7 @@ test('B3-M1：目录 URL 校验拦截私网/回环/元数据/非 https，客户�
   assert.equal(fetchCalls, 0)
 
   // 3xx 重定向绝不跟随
-  let redirectOption: RequestRedirect | undefined
+  let redirectOption: string | undefined
   const redirectClient = new BundleCatalogClient({
     defaultUrl: 'https://catalog.example.test/bundles.json',
     lookup: async () => ['93.184.216.34'],
