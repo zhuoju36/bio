@@ -338,6 +338,7 @@ import {
   buildPlateMesh,
   buildReferenceText,
   buildReleaseMarker,
+  buildSolidBodyMesh,
   buildSupportAxesTriad,
   buildSupportGroup,
   buildWireMembers,
@@ -355,6 +356,7 @@ import {
   updateWireMemberSelection,
   updateWirePlateSelection,
 } from './scene.js'
+import { solidEdgeSegments } from './solid-geometry.js'
 import {
   ISOLATED_JOINT_DELETE_EVENT,
   SELECTION_ACTIONS,
@@ -1459,7 +1461,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       id: STRUCT_PICK_PROVIDER_ID,
       // 实体模式拾取网格；线框模式拾取填充面（板内部没有线，只能靠面）。
       getObjects: () =>
-        displayPath(store.displayMode) === 'solid' ? pickables : surfacePickables,
+        displayPath(store.displayMode) === 'solid'
+          ? pickables
+          : [...surfacePickables, ...solidPickables],
       isSelectable: (id) => refreshSelectionGate().isSelectableId('member', id),
     })
     /**
@@ -1472,7 +1476,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const opaqueSurfacePickProvider = createStructPickProvider({
       id: `${STRUCT_PICK_PROVIDER_ID}-opaque-surface`,
-      getObjects: () => filterOpaqueSurfaceObjects(surfacePickables),
+      // 体块是默认不透明的体积网格，线框模式下也要按射线距离挡住后面的
+      // 框架线 / 填充面，否则"看着被体块挡住"的构件仍会被点中。
+      getObjects: () => filterOpaqueSurfaceObjects([...surfacePickables, ...solidPickables]),
       isSelectable: (id) => refreshSelectionGate().isSelectableId('member', id),
     })
     const overlayProvider = createStructOverlayProvider({
@@ -1737,6 +1743,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let surfaceVisuals = []
     let framePickables = []
     let surfacePickables = []
+    /** 体块网格：与框架显示模式无关，线框模式下也要参与点选 / 框选 / 缩放。 */
+    let solidPickables = []
     let surfaceInactiveObjects = []
     let surfaceInactiveExtras = []
     let deformedSurfaceMeshes = []
@@ -1801,6 +1809,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     let loadOnlyDocMembers = []
     let plateCornerCache = new Map()
+    let solidPointsCache = new Map()
     let loadEntries = []
     /**
      * 荷载符号的**只读统计**（P304 真机验收探针）。
@@ -2374,6 +2383,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
       plateCornerCache = new Map()
+      solidPointsCache = new Map()
     }
 
     /**
@@ -2449,6 +2459,39 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       plateCornerCache.set(cacheKey, corners)
       return corners
+    }
+
+    /**
+     * 体块的单元顶点（4 / 8 个，米）。
+     *
+     * 优先读派生单元自己的 `nodeIds`（与 hex8 / tet4 的结点顺序一一对应），
+     * 取不到再退回文档构件的 `joints`。两者都缺/不完整时返回 `null`，由调用方
+     * 计入"几何无效"——体块没有可降级的截面轮廓，绝不能退回单条线段。
+     */
+    const solidPointsOf = (member) => {
+      const cacheKey = `${String(member?.id)}:${String(member?.elementId ?? '')}`
+      if (solidPointsCache.has(cacheKey)) return solidPointsCache.get(cacheKey)
+      let points = null
+      if (
+        Array.isArray(member?.nodeIds) &&
+        (member.nodeIds.length === 4 || member.nodeIds.length === 8)
+      ) {
+        const resolved = member.nodeIds.map((nodeId) => coordsByNodeId.get(nodeId))
+        if (resolved.every((point) => G.isVec3(point))) {
+          points = resolved.map((point) => [point[0], point[1], point[2]])
+        }
+      }
+      if (points === null) {
+        const documentPoints = memberPointList(store.document, docMemberOf(member))
+        if (
+          (documentPoints.length === 4 || documentPoints.length === 8) &&
+          documentPoints.every((point) => G.isVec3(point))
+        ) {
+          points = documentPoints.map((point) => [point[0], point[1], point[2]])
+        }
+      }
+      solidPointsCache.set(cacheKey, points)
+      return points
     }
 
     // 框架截面进 frameSections、面截面进 surfaceSections（ADR-0045）。
@@ -2913,6 +2956,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           const corners = cornersOf(member)
           if (corners === null) continue
           for (const corner of corners) box.expandByPoint(vec3(corner))
+        } else if (memberKindOf(member) === 'solid') {
+          // from/to 只是首末结点（体块的首棱），选中包围盒必须包含全部顶点，
+          // 否则双击 / F 只框住一条棱。
+          const points = solidPointsOf(member)
+          if (points === null) continue
+          for (const point of points) box.expandByPoint(vec3(point))
         } else {
           if (!Array.isArray(member.from) || !Array.isArray(member.to)) continue
           box.expandByPoint(vec3(member.from))
@@ -3303,6 +3352,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             },
           })
         }
+        return mesh
+      },
+      /**
+       * 体块（solid，hex8 / tet4）：由 4 / 8 个顶点直接生成封闭表面。
+       *
+       * 顶点非法 / 体积为零时返回 `null`，display.js 会计入 skipped；它不借用
+       * 框架的截面轮廓与 `solidMember` 挤出路径，也不受框架显示模式影响。
+       */
+      solidBody: (visual) => {
+        const mesh = buildSolidBodyMesh(visual.points, palette.beam, visual.member.id)
+        if (mesh === null) return null
+        mesh.userData.kind = 'solid'
+        mesh.material = baseMaterialFor(mesh)
+        paintCloud(mesh, visual.member.id)
+        solidStats.meshCount += 1
         return mesh
       },
       /**
@@ -3997,6 +4061,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       surfaceVisuals = []
       framePickables = []
       surfacePickables = []
+      solidPickables = []
       surfaceInactiveObjects = []
       surfaceInactiveExtras = []
       // P339：文档变更后实体轮廓缓存必须失效。
@@ -4074,11 +4139,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             // 权威来源（geom 行只带几何）。
             loadOnly: documentMember?.surface?.behavior === 'none',
           })
-        } else {
+        } else if (memberKindOf(member) === 'solid') {
           // 体块显示 = 隐藏：体块几何一条不建（结果层由 `memberCategoryVisible` 同步过滤）。
-          if (memberKindOf(member) === 'solid' && solidDisplayPath(store.solidDisplayMode) === 'hidden') {
+          if (solidDisplayPath(store.solidDisplayMode) === 'hidden') continue
+          const points = solidPointsOf(member)
+          if (points === null) {
+            invalidMembers += 1
             continue
           }
+          // 体块没有框架的 from/to 与截面；整块交给按顶点建面的体块路径，
+          // 不随框架的 wire / solid / hidden 三选一改变（那由体块显示独自控制）。
+          visuals.push({
+            kind: 'body',
+            member,
+            points,
+            kindName: 'solid',
+          })
+        } else {
           const size = sectionSizeOf(member)
           if (!Array.isArray(member.from) || !Array.isArray(member.to)) {
             invalidMembers += 1
@@ -4190,6 +4267,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       wireObjects = displayed.wire
       framePickables = []
       surfacePickables = []
+      solidPickables = []
       if (displayed.path === 'wire') {
         // 节点挂在 members 组：它和构件一起构成"原构形"，变形视图里应一起隐藏。
         if (displayed.wire.members !== null) {
@@ -4225,11 +4303,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         groups.plates.add(mesh)
         surfacePickables.push(mesh)
       }
+      // 体块始终以体积网格挂在 members 组：框架「隐藏」只藏框架线/框架实体，
+      // 体块由自己的「体块显示」开关控制。
+      for (const mesh of displayed.bodyObjects) {
+        groups.members.add(mesh)
+        solidPickables.push(mesh)
+      }
       for (const mesh of displayed.inactiveObjects) {
         groups.inactive.add(mesh)
         if (mesh.userData?.plate === true) surfaceInactiveObjects.push(mesh)
       }
-      pickables = [...framePickables, ...surfacePickables]
+      pickables = [...framePickables, ...surfacePickables, ...solidPickables]
 
       // 包围盒：**由已建网格求**，板/墙自然算进去（任务点名的验收点）。
       const box = boundsOf(pickables)
@@ -4339,7 +4423,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         groups.members.add(built.object)
         if (displayPath(store.displayMode) !== 'solid') framePickables.push(built.object)
       }
-      pickables = [...framePickables, ...surfacePickables]
+      pickables = [...framePickables, ...surfacePickables, ...solidPickables]
       rebuildRestraints()
       rebuildIsolatedJoints()
       rebuildLoads()
@@ -4391,7 +4475,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       // 面轮廓批次换了对象：线框拾取索引按引用失效（见 `ensureWirePickIndex`）。
       wireObjects = { ...wireObjects, plates: surface.wirePlates }
-      pickables = [...framePickables, ...surfacePickables]
+      pickables = [...framePickables, ...surfacePickables, ...solidPickables]
 
       const box = boundsOf(pickables)
       if (box !== null) {
@@ -6280,6 +6364,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (!Number.isFinite(mesh.userData?.memberId)) continue
         mesh.material = selectedIds.has(mesh.userData.memberId)
           ? palette.selectedPlate
+          : baseMaterialFor(mesh)
+      }
+      // 体块在框架线框 / 隐藏模式下也是独立网格，选中反馈不能漏掉它们。
+      for (const mesh of solidPickables) {
+        if (!Number.isFinite(mesh.userData?.memberId)) continue
+        mesh.material = selectedIds.has(mesh.userData.memberId)
+          ? palette.selected
           : baseMaterialFor(mesh)
       }
       // 选中构件的端点 + 显式选中的结点：更大更亮的点。
@@ -11159,6 +11250,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               isSelectableMember: (id) => gate.isSelectableId('member', id),
               isPlateMember,
               cornersOf,
+              solidEdgesOf: (member) => {
+                if (memberKindOf(member) !== 'solid') return null
+                const points = solidPointsOf(member)
+                if (points === null) return []
+                return solidEdgeSegments(points) ?? []
+              },
               axesGeometry,
               showAxes,
               hiddenAxisIds: store.hiddenAxisIds,

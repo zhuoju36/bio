@@ -257,3 +257,42 @@ test('boxActorCache：签名规范化默认值，showNodes/showAxes 缺省为 tr
   assert.equal(boxActorCacheSignature({ showNodes: false }).showNodes, false)
   assert.equal(boxActorCacheSignature({ showAxes: false }).showAxes, false)
 })
+
+test('buildBoxScreenActors：体块按全部棱边投影，非法体块不退回首棱线段', () => {
+  const solid = { id: 60, from: [0, 0, 0], to: [1, 0, 0] }
+  const badSolid = { id: 61, from: [0, 0, 0], to: [1, 0, 0] }
+  const actors = buildBoxScreenActors(
+    inputFor({
+      members: [solid, badSolid],
+      isPlateMember: () => false,
+      solidEdgesOf: (member) => {
+        if (member.id === 61) return []
+        return [
+          { from: [0, 0, 0], to: [1, 0, 0] },
+          { from: [1, 0, 0], to: [1, 1, 0] },
+          { from: [1, 1, 0], to: [0, 1, 0] },
+          { from: [0, 1, 0], to: [0, 0, 0] },
+          { from: [0, 0, 0], to: [0, 0, 1] },
+        ]
+      },
+    }),
+    projectXY,
+  )
+  const solidSegments = actors.segments.filter((segment) => segment.id === 60)
+  assert.equal(solidSegments.length, 5, '回调给几条棱就投影几条，不是只有首棱一条')
+  assert.deepEqual(
+    solidSegments.map((segment) => [segment.a, segment.b]),
+    [
+      [[0, 0], [1, 0]],
+      [[1, 0], [1, 1]],
+      [[1, 1], [0, 1]],
+      [[0, 1], [0, 0]],
+      [[0, 0], [0, 0]],
+    ],
+  )
+  assert.equal(
+    actors.segments.some((segment) => segment.id === 61),
+    false,
+    '回调返回空数组（顶点非法）时不能退回 from→to 假线段',
+  )
+})

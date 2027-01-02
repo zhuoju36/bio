@@ -151,6 +151,10 @@ test('isOpaqueSurfaceObject：不透明面才遮挡；半透/线框轮廓/隐藏
     userData: { memberId: 7, plate: true },
     material: { transparent: true, opacity: 0.16, depthWrite: false },
   })
+  const body = mesh(8, {
+    userData: { memberId: 8, solidBody: true },
+    material: { transparent: false, opacity: 1 },
+  })
 
   assert.equal(isOpaqueSurfaceObject(opaque), true)
   assert.equal(isOpaqueSurfaceObject(selected), true)
@@ -160,9 +164,10 @@ test('isOpaqueSurfaceObject：不透明面才遮挡；半透/线框轮廓/隐藏
   assert.equal(isOpaqueSurfaceObject(parentHidden), false)
   assert.equal(isOpaqueSurfaceObject(noPlate), false)
   assert.equal(isOpaqueSurfaceObject(ghost), false, '未激活幽灵材质透明')
+  assert.equal(isOpaqueSurfaceObject(body), true, '体块体积网格同样会遮挡背后内容')
   assert.deepEqual(
-    filterOpaqueSurfaceObjects([opaque, translucent, outline, hidden, noPlate, selected]),
-    [opaque, selected],
+    filterOpaqueSurfaceObjects([opaque, translucent, outline, hidden, noPlate, selected, body]),
+    [opaque, selected, body],
     '只保留可见的不透明面，顺序不变',
   )
 })

@@ -49,6 +49,8 @@ const CACHE_FIELDS = Object.freeze([
  *  - 构件线段：按构件在 `members` 中首次出现的顺序；同一 id 的后续行
  *    （板的其它 shell 单元）不再重复投影；
  *  - 板：角点依次连成闭合轮廓（3 角点 3 条边 / 4 角点 4 条边）；
+ *  - 体块：`solidEdgesOf` 给出全部 12（hex8）/ 6（tet4）条棱，逐条投影；
+ *    没有回调或回调返回 `null` 时按普通构件只投影 `from → to`；
  *  - 轴线：`buildAxisScreenSegments` 只投影当前可见的轴线。
  *
  * 过滤口径与旧实现一致：`showNodes === false` 时结点（含孤立节点）不参与；
@@ -64,6 +66,7 @@ const CACHE_FIELDS = Object.freeze([
  *   isSelectableMember?: (id:number) => boolean,
  *   isPlateMember?: (member:object) => boolean,
  *   cornersOf?: (member:object) => number[][]|null,
+ *   solidEdgesOf?: (member:object) => {from:number[], to:number[]}[]|null,
  *   axesGeometry?: readonly object[]|null,
  *   showAxes?: boolean,
  *   hiddenAxisIds?: Iterable<number>|Set<number>,
@@ -89,6 +92,8 @@ export function buildBoxScreenActors(input, project) {
   const isPlate = typeof source.isPlateMember === 'function' ? source.isPlateMember : () => false
   const cornersOf =
     typeof source.cornersOf === 'function' ? source.cornersOf : () => null
+  const solidEdgesOf =
+    typeof source.solidEdgesOf === 'function' ? source.solidEdgesOf : () => null
   const showNodes = source.showNodes !== false
 
   // 点显示=隐藏时结点不可框选（P339：隐藏对象不可选中）；构件仍按线段
@@ -135,6 +140,18 @@ export function buildBoxScreenActors(input, project) {
         edges.push({ a: screens[index], b: screens[(index + 1) % screens.length] })
       }
     } else {
+      const solidEdges = solidEdgesOf(member)
+      if (solidEdges !== null) {
+        // 体块没有任何"首末结点"语义：全部棱边都参与框选；返回空数组表示
+        // 这个体块顶点非法（不可选），不能退回一条假线段。
+        for (const edge of solidEdges) {
+          const a = projectPoint(edge.from)
+          const b = projectPoint(edge.to)
+          if (a === null || b === null) continue
+          edges.push({ a, b })
+        }
+        continue
+      }
       const a = projectPoint(member.from)
       const b = projectPoint(member.to)
       if (a === null || b === null) continue
