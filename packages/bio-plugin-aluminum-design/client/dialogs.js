@@ -10,9 +10,26 @@ import { t } from './i18n.js'
 import { aluminumApi } from './api.js'
 import { ALUMINUM_HELP } from './help.js'
 import { formRow, numberInput, selectInput, suggestLabelWidth, textInput } from './form-kit.js'
-import { addButton, el, errorBox, openDialog, useDialogError } from './ui.js'
+import { addButton, el, errorBox, focusOpenDialog, openDialog, useDialogError } from './ui.js'
+import { canUseSharedTable, createDataTable } from './data-table.js'
 import { formatNumber } from '../bio-plugin-struct/units.js'
 import { openCombinationPicker } from '../bio-plugin-struct/run-combinations-dialog.js'
+
+/**
+ * 对话框稳定 id。
+ *
+ * 平台按 id 记忆位置/尺寸，也按 id 做单实例；用递增序号会让每次打开的
+ * 对话框都被当成新窗口，layout store 里累积一次性记录，重复打开还会叠出
+ * 多个窗口。这里写死语义 id，四个设计插件各用自己的前缀。
+ */
+const PREFERENCES_DIALOG_ID = 'bio-aluminum.preferences'
+const DESIGN_GROUPS_DIALOG_ID = 'bio-aluminum.design-groups'
+const MEMBER_PICKER_DIALOG_ID = 'bio-aluminum.member-picker'
+/** 覆盖项按模式+构件（组模式再加组 id）区分：不同入口不共享编辑状态。 */
+const memberOverridesDialogId = (options) =>
+  options.mode === 'group'
+    ? `bio-aluminum.member-overrides.group.${options.groupId}.member.${options.memberId}`
+    : `bio-aluminum.member-overrides.member.${options.memberId}`
 
 /** 选择本次要验算的组合；确认返回组合名数组，取消返回 undefined。 */
 export function openRunCombinationsDialog(api, options = {}) {
@@ -33,7 +50,12 @@ export function openRunCombinationsDialog(api, options = {}) {
 /* ───────────────────────────── 首选项 ───────────────────────────── */
 
 export async function openPreferencesDialog(api) {
+  const existing = focusOpenDialog(PREFERENCES_DIALOG_ID)
+  if (existing !== undefined) return existing
   const state = await aluminumApi.state()
+  // await 期间可能已有同 id 窗口打开：再预检一次，避免重复建控件与页脚。
+  const stillOpen = focusOpenDialog(PREFERENCES_DIALOG_ID)
+  if (stillOpen !== undefined) return stillOpen
   const preferences = state.preferences
   const error = errorBox()
   const NUMBER_WIDTH = 80
@@ -66,7 +88,7 @@ export async function openPreferencesDialog(api) {
     ]),
     error.node,
   ])
-  const dialog = openDialog(api, { title: t('aluminum.ui.aluminum-design-preferences'), content })
+  const dialog = openDialog(api, { id: PREFERENCES_DIALOG_ID, title: t('aluminum.ui.aluminum-design-preferences'), content })
   useDialogError(dialog, error)
   const numberOrNull = (control) => {
     if (typeof control.value === 'number') return control.value
@@ -123,6 +145,8 @@ export async function openPreferencesDialog(api) {
 /* ───────────────────────────── 设计组 ───────────────────────────── */
 
 export async function openGroupsDialog(api) {
+  const existing = focusOpenDialog(DESIGN_GROUPS_DIALOG_ID)
+  if (existing !== undefined) return existing
   const error = errorBox()
   const nameInput = el('input', { class: 'bio-aluminum-input', type: 'text', placeholder: t('aluminum.ui.e-g-first-floor-frame-column') })
   const idInput = el('input', { class: 'bio-aluminum-input', type: 'text', placeholder: 'group-1' })
@@ -277,6 +301,52 @@ export async function openGroupsDialog(api) {
       panel.append(el('div', { class: 'bio-aluminum-note', text: t('aluminum.ui.this-page-already-contains-all-selected-members') }))
       return panel
     }
+    if (canUseSharedTable(api)) {
+      // 已选成员可能远超 200 行（规范 §4.5 要求虚拟化）：宿主提供共享 Table
+      // 时走 createDataTable 并开启虚拟窗口。共享 Table 单元格只渲染文本，
+      // 放不下旧的每行「移出」按钮，因此改为勾选行 + 顶部「移出所选」。
+      const entries = hidden.map(([memberId, info]) => ({ memberId, info }))
+      let checked = new Set()
+      const removeSelected = el('button', {
+        class: 'bio-aluminum-btn danger',
+        type: 'button',
+        text: t('aluminum.ui.remove-selected-members', { count: 0 }),
+        disabled: true,
+      })
+      removeSelected.addEventListener('click', () => {
+        if (checked.size === 0) return
+        for (const key of checked) selected.delete(Number(key))
+        render()
+      })
+      const table = createDataTable(api, {
+        columns: [
+          {
+            key: 'member',
+            label: t('aluminum.ui.member'),
+            value: (entry) =>
+              entry.info === null
+                ? t('aluminum.ui.memberid-summary-not-loaded', { memberId: entry.memberId })
+                : `#${entry.info.id} ${entry.info.name}`,
+          },
+          { key: 'section', label: t('aluminum.ui.section'), value: (entry) => entry.info?.section ?? '—' },
+          { key: 'material', label: t('aluminum.ui.material'), value: (entry) => entry.info?.material ?? '—' },
+          { key: 'group', label: t('aluminum.ui.current-design-group'), value: (entry) => entry.info?.group ?? '—' },
+        ],
+        rows: entries,
+        rowKey: (entry) => String(entry.memberId),
+        ariaLabel: t('aluminum.ui.selected-members-count', { count: hidden.length }),
+        virtualize: true,
+        selectionMode: 'multiple',
+        onSelectionChange: (keys) => {
+          checked = new Set(keys)
+          removeSelected.disabled = checked.size === 0
+          removeSelected.textContent = t('aluminum.ui.remove-selected-members', { count: checked.size })
+        },
+      })
+      panel.append(el('div', { class: 'bio-aluminum-toolbar' }, [removeSelected]), table.element)
+      return panel
+    }
+    // 旧宿主没有共享 Table：保留原来的原生表（每行一个「移出」按钮）。
     const table = el('table', { class: 'bio-aluminum-table' }, [
       el('thead', {}, [
         el('tr', {}, [
@@ -497,6 +567,7 @@ export async function openGroupsDialog(api) {
   }
   window.addEventListener('bio:aluminum-changed', onAluminumChanged)
   const dialog = openDialog(api, {
+    id: DESIGN_GROUPS_DIALOG_ID,
     title: t('aluminum.ui.aluminum-design-group'),
     content,
     wide: true,
@@ -596,7 +667,13 @@ function parseInput(def, raw) {
 }
 
 export async function openMemberDesignDialog(api, options) {
+  const dialogId = memberOverridesDialogId(options)
+  const existing = focusOpenDialog(dialogId)
+  if (existing !== undefined) return existing
   const state = await aluminumApi.state()
+  // await 期间可能已有同 id 窗口打开：再预检一次，避免重复建控件与页脚。
+  const stillOpen = focusOpenDialog(dialogId)
+  if (stillOpen !== undefined) return stillOpen
   const memberSummary = state.members.find((member) => member.id === options.memberId)
   if (memberSummary === undefined) throw new Error(t('aluminum.ui.member-memberid-does-not-exist', { memberId: options.memberId }))
   const group = options.mode === 'group'
@@ -711,9 +788,29 @@ export async function openMemberDesignDialog(api, options) {
     table,
     error.node,
   ])
-  const dialog = openDialog(api, { title: options.mode === 'group' ? t('aluminum.ui.design-group-overrides') : t('aluminum.ui.member-design-overrides'), content, wide: true })
+  const dialog = openDialog(api, { id: dialogId, title: options.mode === 'group' ? t('aluminum.ui.design-group-overrides') : t('aluminum.ui.member-design-overrides'), content, wide: true })
   useDialogError(dialog, error)
   addButton(api, dialog.footer, t('aluminum.ui.close'), () => dialog.close())
+  // 页脚顺序（规范 §4.4）：取消/关闭在左，危险操作在主操作左侧，主操作在最右。
+  addButton(
+    api,
+    dialog.footer,
+    options.mode === 'group' ? t('aluminum.ui.clear-this-member-s-group-override') : t('aluminum.ui.clear-all-overrides'),
+    async () => {
+      error.clear()
+      if (options.mode === 'group') {
+        const nextOverrides = { ...(group.overrides ?? {}) }
+        delete nextOverrides[String(options.memberId)]
+        await aluminumApi.saveGroup({ id: group.id, name: group.name, memberIds: group.memberIds, overrides: nextOverrides })
+      } else {
+        await aluminumApi.clearMemberOverride(options.memberId)
+      }
+      dialog.close()
+      api.notify?.(t('aluminum.ui.overrides-cleared'), 'info')
+      window.dispatchEvent(new CustomEvent('bio:aluminum-changed'))
+    },
+    { danger: true, onError: (message) => error.show(message) },
+  )
   addButton(
     api,
     dialog.footer,
@@ -750,25 +847,6 @@ export async function openMemberDesignDialog(api, options) {
     },
     { primary: true, onError: (message) => error.show(message) },
   )
-  addButton(
-    api,
-    dialog.footer,
-    options.mode === 'group' ? t('aluminum.ui.clear-this-member-s-group-override') : t('aluminum.ui.clear-all-overrides'),
-    async () => {
-      error.clear()
-      if (options.mode === 'group') {
-        const nextOverrides = { ...(group.overrides ?? {}) }
-        delete nextOverrides[String(options.memberId)]
-        await aluminumApi.saveGroup({ id: group.id, name: group.name, memberIds: group.memberIds, overrides: nextOverrides })
-      } else {
-        await aluminumApi.clearMemberOverride(options.memberId)
-      }
-      dialog.close()
-      api.notify?.(t('aluminum.ui.overrides-cleared'), 'info')
-      window.dispatchEvent(new CustomEvent('bio:aluminum-changed'))
-    },
-    { danger: true, onError: (message) => error.show(message) },
-  )
   return dialog
 }
 
@@ -776,7 +854,12 @@ export async function openMemberDesignDialog(api, options) {
 
 /** 选一个构件，然后打开它的构件覆盖项对话框。 */
 export async function openMemberPickerDialog(api) {
+  const existing = focusOpenDialog(MEMBER_PICKER_DIALOG_ID)
+  if (existing !== undefined) return existing
   const state = await aluminumApi.state()
+  // await 期间可能已有同 id 窗口打开：再预检一次，避免重复建控件与页脚。
+  const stillOpen = focusOpenDialog(MEMBER_PICKER_DIALOG_ID)
+  if (stillOpen !== undefined) return stillOpen
   const members = Array.isArray(state.members) ? state.members : []
   const error = errorBox()
   const searchInput = el('input', {
@@ -846,7 +929,7 @@ export async function openMemberPickerDialog(api) {
     matchNote,
     error.node,
   ])
-  const dialog = openDialog(api, { title: t('aluminum.ui.member-design-overrides'), content })
+  const dialog = openDialog(api, { id: MEMBER_PICKER_DIALOG_ID, title: t('aluminum.ui.member-design-overrides'), content })
   useDialogError(dialog, error)
   addButton(api, dialog.footer, t('aluminum.ui.cancel'), () => dialog.close())
   addButton(

@@ -13,7 +13,12 @@
  */
 
 import { t } from './i18n.js'
-import { el, openDialog } from './ui.js'
+import { el, focusOpenDialog, openDialog } from './ui.js'
+
+/** 稳定 id：进度窗口同一时刻只应有一个（平台按 id 记忆位置、也是单实例键）。 */
+const RUN_PROGRESS_ID = 'bio-timber.run-progress'
+/** 当前打开的进度控制器：同 id 重复创建时返回它，避免第二个定时器与孤儿窗口。 */
+let activeProgress = null
 
 /**
  * @param {object} api 宿主 facade
@@ -28,8 +33,11 @@ import { el, openDialog } from './ui.js'
  * }}
  */
 export function createRunProgressDialog(api, options = {}) {
+  const existing = focusOpenDialog(RUN_PROGRESS_ID)
+  if (existing !== undefined && activeProgress !== null) return activeProgress
   const started = Date.now()
   let closed = false
+  let controller = null
   const title = el('div', { class: 'bio-timber-progress-title', text: options.title ?? t('timber.ui.running-design-check') })
   const stage = el('div', { class: 'bio-timber-progress-stage', text: t('timber.ui.stage-waiting-for-the-server-response-this-endpoint-provides-no-stage') })
   const memberLine = el('div', {
@@ -60,12 +68,15 @@ export function createRunProgressDialog(api, options = {}) {
     return true
   }
   const dialog = openDialog(api, {
-    id: `bio-timber.run-progress.${started}`,
+    id: RUN_PROGRESS_ID,
     title: t('timber.ui.run-design-check'),
     content,
     size: 'standard',
     modal: true,
-    onClose: clear,
+    onClose: () => {
+      clear()
+      if (activeProgress === controller) activeProgress = null
+    },
   })
   const close = () => {
     clear()
@@ -75,7 +86,7 @@ export function createRunProgressDialog(api, options = {}) {
       // 窗口可能已被 Esc/遮罩关掉；关闭要幂等。
     }
   }
-  return {
+  controller = {
     setStage(text) {
       if (!closed && typeof text === 'string' && text !== '') stage.textContent = t('timber.ui.stage-stage', { stage: text })
     },
@@ -95,4 +106,6 @@ export function createRunProgressDialog(api, options = {}) {
     },
     close,
   }
+  activeProgress = controller
+  return controller
 }

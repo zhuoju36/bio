@@ -11,6 +11,12 @@
 
 import { el } from './ui.js'
 
+/** 宿主是否提供共享 Table（有它才走虚拟化；旧宿主回退原生表）。 */
+export function canUseSharedTable(api) {
+  const ui = api !== null && typeof api === 'object' ? api.ui : undefined
+  return ui !== null && typeof ui === 'object' && typeof ui.Table === 'function'
+}
+
 /**
  * @param {object} api 宿主 facade
  * @param {{
@@ -33,13 +39,15 @@ import { el } from './ui.js'
  *   rowHeight?: number,
  *   fallbackViewportHeight?: number,
  *   onRowClick?: (row: any, index: number) => void,
+ *   selectionMode?: 'none' | 'single' | 'multiple',
+ *   onSelectionChange?: (keys: readonly string[]) => void,
  *   doc?: Document,
  * }} options
  * @returns {{element: HTMLElement, update: (rows: ReadonlyArray<any>) => void, destroy: () => void}}
  */
 export function createDataTable(api, options) {
   const ui = api !== null && typeof api === 'object' ? api.ui : undefined
-  if (ui !== null && typeof ui === 'object' && typeof ui.Table === 'function') {
+  if (canUseSharedTable(api)) {
     const handle = ui.Table(
       {
         columns: options.columns.map((column) => ({
@@ -69,6 +77,8 @@ export function createDataTable(api, options) {
         ...(options.onRowClick === undefined
           ? {}
           : { onRowClick: options.onRowClick, onRowActivate: options.onRowClick }),
+        ...(options.selectionMode === undefined ? {} : { selectionMode: options.selectionMode }),
+        ...(options.onSelectionChange === undefined ? {} : { onSelectionChange: options.onSelectionChange }),
       },
       options.doc === undefined ? undefined : { doc: options.doc },
     )

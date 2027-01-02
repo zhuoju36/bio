@@ -60,7 +60,7 @@ import {
   statCards,
 } from './stats.js'
 import { renderDesignFlow } from '../bio-plugin-struct/design-flow.js'
-import { addButton, el, ensureStyles, openDialog } from './ui.js'
+import { addButton, el, ensureStyles, focusOpenDialog, openDialog } from './ui.js'
 import {
   forceFactor,
   forceUnit,
@@ -83,6 +83,10 @@ export const ALUMINUM_RESULT_TABS = Object.freeze(['governing', 'table', 'stats'
 
 /** 每页行数（服务端上限 500；查询接口的默认值也是 200）。 */
 const PAGE_SIZE = 200
+
+/** 稳定 id：结果窗口与计算过程窗口都按功能/构件记忆位置并做单实例。 */
+const RESULTS_DIALOG_ID = 'bio-aluminum.results'
+const memberDetailDialogId = (memberId) => `bio-aluminum.member-detail.${memberId}`
 
 const STATUS_LABELS = Object.freeze({
   get pass() {
@@ -192,6 +196,8 @@ export function createAluminumResultsView(api) {
   let disposed = false
   let activeTable = null
   let exportError = ''
+  /** 平台错误条上报器；为空时（旧宿主）错误仍显示在正文，保持回退行为。 */
+  let reportError = null
   const root = el('div', { class: 'bio-aluminum-panel' })
   const head = el('div', { class: 'bio-aluminum-panel-head' })
   const tabs = el('div', { class: 'bio-tab-bar bio-aluminum-tabs' })
@@ -803,7 +809,10 @@ export function createAluminumResultsView(api) {
     renderTabs()
     destroyActiveTable()
     body.replaceChildren()
-    if (error !== '') body.append(el('div', { class: 'bio-aluminum-error', text: error }))
+    // 整体错误（元数据/查询失败）有平台错误条时只报一次到窗口顶部；
+    // 旧宿主没有 setError 时退回正文。字段/操作级错误（导出失败）仍就地显示。
+    if (reportError !== null) reportError(error === '' ? null : error)
+    else if (error !== '') body.append(el('div', { class: 'bio-aluminum-error', text: error }))
     if (tab === 'system') {
       if (systemQuery === null && !loading && !systemAttempted) {
         // 体系/限制是小的只读摘要：首次切页签时自动取一次，不改 queried。
@@ -845,6 +854,14 @@ export function createAluminumResultsView(api) {
 
   return {
     root,
+    /**
+     * 接入平台错误条（供 openAluminumResultsDialog 在窗口打开后调用）。
+     * 旧宿主不调用它，整体错误继续走正文里的旧渲染。
+     */
+    setErrorReporter(reporter) {
+      reportError = typeof reporter === 'function' ? reporter : null
+      if (reportError !== null) reportError(error === '' ? null : error)
+    },
     tab() {
       return tab
     },
@@ -887,6 +904,9 @@ export function createAluminumResultsView(api) {
  * 不编造步骤。
  */
 export async function openMemberDetailDialog(api, memberId) {
+  const dialogId = memberDetailDialogId(memberId)
+  const existing = focusOpenDialog(dialogId)
+  if (existing !== undefined) return existing
   let detail = null
   let failure = ''
   try {
@@ -895,10 +915,15 @@ export async function openMemberDetailDialog(api, memberId) {
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error)
   }
+  const stillOpen = focusOpenDialog(dialogId)
+  if (stillOpen !== undefined) return stillOpen
   const content = el('div', { class: 'bio-aluminum-detail' })
   if (detail === null) {
-    content.append(el('div', { class: 'bio-aluminum-error', text: t('aluminum.ui.could-not-load-calculation-steps-for-member-memberid-failure', { memberId: memberId, failure: failure }) }))
-    const dialog = openDialog(api, { title: t('aluminum.ui.member-memberid-calculation-steps', { memberId: memberId }), content, size: 'wide' })
+    const message = t('aluminum.ui.could-not-load-calculation-steps-for-member-memberid-failure', { memberId: memberId, failure: failure })
+    const dialog = openDialog(api, { id: dialogId, title: t('aluminum.ui.member-memberid-calculation-steps', { memberId: memberId }), content, size: 'wide' })
+    // 整体加载失败：平台错误条只在顶部播报一次；旧宿主才写进正文。
+    if (typeof dialog.setError === 'function') dialog.setError(message)
+    else content.append(el('div', { class: 'bio-aluminum-error', text: message }))
     addButton(api, dialog.footer, t('aluminum.ui.close'), () => dialog.close(), { primary: true })
     return dialog
   }
@@ -1293,6 +1318,7 @@ export async function openMemberDetailDialog(api, memberId) {
   // 计算过程是「宽表 + 长内容」：宽度用 wide(720)，表格在 body 内横向滚动；
   // 高度不写死，内容长时由 body 滚动（规范 §4.4 的 auto 高度口径）。
   const dialog = openDialog(api, {
+    id: dialogId,
     title: t('aluminum.ui.member-memberid-calculation-steps', { memberId: memberId }),
     content,
     size: 'wide',
@@ -1492,8 +1518,11 @@ function chartElement(stats, chartType) {
  * @param {{tab?: 'governing'|'table'|'stats'|'system'|'export'}} [options]
  */
 export function openAluminumResultsDialog(api, options = {}) {
+  const existing = focusOpenDialog(RESULTS_DIALOG_ID)
+  if (existing !== undefined) return existing
   const view = createAluminumResultsView(api)
   const dialog = openDialog(api, {
+    id: RESULTS_DIALOG_ID,
     title: t('aluminum.ui.aluminum-design-results'),
     content: view.root,
     size: 'xwide',
@@ -1507,6 +1536,11 @@ export function openAluminumResultsDialog(api, options = {}) {
     // 不再传 height；若将来确实必须定高，按规范 §4.4 在报告里登记例外。
     onClose: () => view.dispose(),
   })
+  // 结果视图的整体查询/元数据错误接到平台错误条（旧宿主没有 setError 时
+  // 视图仍按原方式显示在正文）。
+  if (typeof dialog.setError === 'function') {
+    view.setErrorReporter((message) => dialog.setError(message))
+  }
   if (options.tab !== undefined) view.setTab(options.tab)
   addButton(api, dialog.footer, t('aluminum.ui.close'), () => dialog.close(), { primary: true })
   return dialog

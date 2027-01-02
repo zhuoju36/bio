@@ -17,7 +17,12 @@ const STYLE_ID = 'bio-concrete-design.styles'
 
 export const CONCRETE_STYLES = `
 .bio-concrete-mask{position:fixed;inset:0;background:var(--bio-overlay);z-index:40;display:flex;align-items:center;justify-content:center;padding:var(--bio-space-5)}
+/* 旧宿主的非模态承载层：与遮罩同样居中，但**不铺背景、不拦指针**，
+   否则"非模态"在旧宿主上仍然挡住画布（规范 §4.4）。 */
+.bio-concrete-dialog-layer{position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:var(--bio-space-5);pointer-events:none}
+.bio-concrete-dialog-layer > .bio-concrete-dialog{pointer-events:auto}
 .bio-concrete-dialog{background:var(--bio-panel);color:var(--bio-text);border:1px solid var(--bio-line);border-radius:var(--bio-radius-lg);box-shadow:var(--bio-shadow-strong);width:520px;max-width:92vw;max-height:88vh;min-height:160px;height:auto;overflow:hidden;display:flex;flex-direction:column;font:var(--bio-font-sm)/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.bio-concrete-dialog:focus{outline:2px solid var(--bio-focus-ring-soft);outline-offset:2px}
 /* 宽度四档（规范 §4.4）：compact 400 / standard 520 / wide 720 / xwide 900；
    不再按窗口写 760/1080/1320 的散点宽度。高度 auto，长内容在 body 内滚动。 */
 .bio-concrete-dialog.is-compact{width:400px}
@@ -213,63 +218,161 @@ export function useDialogError(dialog, error) {
   return error
 }
 
-/** 平台对话框壳打开序号（同一次会话里给每次打开一个唯一 id）。 */
+/** 平台对话框壳打开序号（仅给没传稳定 id 的调用兜底，正常路径不依赖它）。 */
 let concreteDialogSequence = 0
+/** 回退壳标题 id 的序号（避免同毫秒打开多个窗口时 id 重复）。 */
+let concreteTitleSequence = 0
 
 /**
- * 对话框：返回 `{root, close, body, footer}`。Esc / 遮罩点击关闭。
+ * 当前已打开的对话框（稳定 id → 句柄）。
  *
- * P318：宿主提供 `api.openDialogShell` 时走平台统一壳（标题/说明/正文/页脚/
- * 错误条/尺寸档/焦点/单实例都由 bio-ui 负责）；旧宿主仍退回本文件的模态
- * 实现，行为（Esc、遮罩点击、焦点归还、`onClose` 只执行一次）保持一致。
+ * 为什么不只依赖平台的单实例：平台发现同 id 已打开时会返回已有窗口并丢弃
+ * 新 content，但插件调用方在 openDialog 之前已经建好 content、绑了 window
+ * 监听、给结果视图订阅或给页脚追加按钮。那些副作用不会随 content 被丢弃而
+ * 回收，会泄漏；页脚按钮还会被追加进已有窗口，造成重复。这里让所有插件
+ * 自己维护一份注册表：调用方先用 focusOpenDialog 预检，重复打开只聚焦。
+ */
+const openDialogHandles = new Map()
+/** 旧宿主回退壳的打开栈：Esc 只关最上层（非模态可以叠开多个窗口）。 */
+const fallbackDialogs = []
+
+/**
+ * 若稳定 id 的对话框仍开着：聚焦/提醒已有窗口并返回句柄；否则 undefined。
+ *
+ * 调用方在**构造内容之前**调用它，重复打开就不会创建订阅、监听或页脚按钮。
+ */
+export function focusOpenDialog(id) {
+  const existing = openDialogHandles.get(id)
+  if (existing === undefined) return undefined
+  existing.focus()
+  return existing
+}
+
+/** 该稳定 id 的对话框当前是否开着（只查询，不聚焦）。 */
+export function isDialogOpen(id) {
+  return openDialogHandles.has(id)
+}
+
+const FOCUSABLE_SELECTOR =
+  'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
+
+/**
+ * 对话框：返回 {root, close, body, footer}。Esc 关闭（回退壳在模态时才允许遮罩点击）。
+ *
+ * P318：宿主提供 api.openDialogShell 时走平台统一壳（标题/说明/正文/页脚/
+ * 错误条/尺寸档/焦点/单实例都由 bio-ui 负责）；旧宿主仍退回本文件的实现，
+ * 行为（Esc、焦点归还、onClose 只执行一次）保持一致，默认同样是**非模态**
+ * （仅显式 modal:true 才铺遮罩、设 aria-modal 并启用焦点陷阱）。
+ *
+ * 同一稳定 id 已打开时只聚焦已有窗口，不重建内容，也不把新页脚按钮追加进
+ * 已有窗口（见 openDialogHandles / focusOpenDialog）。
  */
 export function openDialog(api, options) {
   ensureStyles(api)
   const size = options.size ?? (options.wide === true ? 'wide' : 'standard')
+  const id =
+    typeof options.id === 'string' && options.id.trim() !== ''
+      ? options.id
+      : `bio-concrete.dialog.${concreteDialogSequence + 1}`
+  if (typeof options.id !== 'string' || options.id.trim() === '') concreteDialogSequence += 1
+  const existing = openDialogHandles.get(id)
+  if (existing !== undefined) {
+    existing.focus()
+    // 本次调用没有打开新窗口：它已经申请的资源（window 监听、视图订阅等）
+    // 立即释放，否则重复打开会留下关不掉的副作用。
+    if (typeof options.onClose === 'function') {
+      try {
+        options.onClose()
+      } catch (error) {
+        // console 日志不是用户界面文案，不需要词条；这里只避免清理失败吞掉异常。
+        console.error('bio-concrete dialog onClose failed', error)
+      }
+    }
+    // 影子句柄：调用方接下来对 body/footer 的操作都落在未挂载节点上，
+    // 不会往用户正在使用的窗口再追加一套按钮或覆盖内容。
+    return {
+      root: el('div'),
+      body: el('div'),
+      footer: el('div'),
+      close: () => {},
+      setError: (message) => existing.setError?.(message),
+      focus: () => existing.focus(),
+      isNew: false,
+      duplicate: true,
+    }
+  }
   if (
     api !== null &&
     typeof api === 'object' &&
     typeof api.openDialogShell === 'function'
   ) {
-    concreteDialogSequence += 1
+    let handle = null
     const shell = api.openDialogShell({
-      id: options.id ?? `bio-concrete.dialog.${concreteDialogSequence}`,
+      id,
       title: options.title,
       size,
       ...(typeof options.width === 'number' ? { width: options.width } : {}),
       ...(typeof options.height === 'number' ? { height: options.height } : {}),
-      modal: true,
+      // 规范 §4.4：默认非模态；只有显式声明 modal:true 的流程（求解进度）
+      // 才铺遮罩、阻断背景。
+      modal: options.modal === true,
       ...(options.content === undefined ? {} : { content: options.content }),
-      ...(options.onClose === undefined ? {} : { onClose: options.onClose }),
+      onClose: () => {
+        openDialogHandles.delete(id)
+        if (typeof options.onClose === 'function') options.onClose()
+      },
       className: 'bio-concrete-dialog-shell',
     })
-    // 给结果对话框一个稳定的语义类，便于宿主/E2E 选择（平台壳的类名是
-    // `bio-concrete-dialog-shell`，不是本文件 fallback 的 `bio-concrete-dialog`）。
+    // 兼容 P318 之前的验收/样式选择器：平台壳的类名是 `bio-concrete-dialog-shell`，
+    // 不是本文件 fallback 的 `bio-concrete-dialog`/`bio-concrete-foot`。补上语义类，
+    // 让对话框在两种宿主下都能被 `.bio-concrete-dialog` / `.bio-concrete-foot` 选中。
     shell.root.classList.add('bio-concrete-dialog')
-    return {
+    shell.footer.classList.add('bio-concrete-foot')
+    handle = {
       root: shell.root,
       body: shell.body,
       footer: shell.footer,
       close: () => shell.close(),
       setError: (message) => shell.setError(message),
+      focus: () => {
+        // 再走一次平台 openDialogShell：同 id 已存在时平台负责提到最上层、
+        // 聚焦并闪烁提示；不传 content，已有窗口（含正在编辑的内容）不变。
+        if (openDialogHandles.get(id) === handle) {
+          try {
+            api.openDialogShell({ id, title: options.title, modal: options.modal === true })
+          } catch {
+            shell.root.focus()
+          }
+        } else {
+          shell.root.focus()
+        }
+      },
       shell,
+      isNew: true,
     }
+    openDialogHandles.set(id, handle)
+    return handle
   }
 
   const doc = document
-  const titleId = `bio-concrete-dialog-title-${Date.now()}`
+  const modal = options.modal === true
+  const titleId = `bio-concrete-dialog-title-${++concreteTitleSequence}`
   const closeButton = el('button', { class: 'bio-concrete-close', type: 'button', 'aria-label': t('concrete.ui.close'), text: '×' })
   const body = el('div', { class: 'bio-concrete-body' })
   const footer = el('div', { class: 'bio-concrete-foot' })
   const sizeClass = ['compact', 'standard', 'wide', 'xwide'].includes(size) ? `is-${size}` : 'is-standard'
+  const dialogProps = {
+    class: `bio-concrete-dialog ${sizeClass}`,
+    role: 'dialog',
+    'aria-labelledby': titleId,
+    // 没有可聚焦子元素时焦点落在窗口本身（初始焦点不落关闭按钮的兜底）。
+    tabindex: '-1',
+  }
+  // aria-modal 只在真正模态时声明：非模态窗口不应让读屏忽略背景。
+  if (modal) dialogProps['aria-modal'] = 'true'
   const dialog = el(
     'div',
-    {
-      class: `bio-concrete-dialog ${sizeClass}`,
-      role: 'dialog',
-      'aria-modal': 'true',
-      'aria-labelledby': titleId,
-    },
+    dialogProps,
     [
       el('div', { class: 'bio-concrete-head' }, [
         el('div', { class: 'bio-concrete-title', id: titleId, text: options.title }),
@@ -289,33 +392,85 @@ export function openDialog(api, options) {
     .filter((part) => part !== '')
     .join(';')
   if (explicitStyle !== '') dialog.setAttribute('style', explicitStyle)
-  const mask = el('div', { class: 'bio-concrete-mask' }, [dialog])
+  const layer = el('div', { class: modal ? 'bio-concrete-mask' : 'bio-concrete-dialog-layer' }, [dialog])
   const previousActive = doc.activeElement
   // 关闭要**幂等**：Esc、遮罩、页脚按钮可能同时触发；`onClose` 只应执行一次
   // （结果对话框用它释放事件订阅，重复调用不能抛）。
   let closed = false
+  let handle = null
+  const entry = {
+    focus: () => {
+      // 重复打开同一 id：把已有窗口重新挂到 body 末尾（回到最上层）并聚焦；
+      // 不重建内容，用户正在编辑的输入保持原样。
+      if (openDialogHandles.get(id) === handle) doc.body.appendChild(layer)
+      dialog.focus()
+    },
+  }
+  const focusableItems = () => [...dialog.querySelectorAll(FOCUSABLE_SELECTOR)]
   const close = () => {
     if (closed) return
     closed = true
     doc.removeEventListener('keydown', onKeyDown, true)
-    mask.remove()
+    layer.remove()
+    const stackIndex = fallbackDialogs.indexOf(entry)
+    if (stackIndex >= 0) fallbackDialogs.splice(stackIndex, 1)
+    openDialogHandles.delete(id)
     if (previousActive instanceof HTMLElement) previousActive.focus()
     if (typeof options.onClose === 'function') options.onClose()
   }
   const onKeyDown = (event) => {
     if (event.key === 'Escape') {
+      // 只关最上层：多个非模态窗口叠开时 Esc 不应一次全部关掉。
+      if (fallbackDialogs[fallbackDialogs.length - 1] !== entry) return
       event.stopPropagation()
       close()
+      return
+    }
+    if (!modal || event.key !== 'Tab') return
+    // 模态焦点陷阱：Tab/Shift+Tab 在窗口内循环，背景不可达。
+    const items = focusableItems()
+    if (items.length === 0) {
+      event.preventDefault()
+      dialog.focus()
+      return
+    }
+    const first = items[0]
+    const last = items[items.length - 1]
+    const active = doc.activeElement
+    if (event.shiftKey && (active === first || !dialog.contains(active))) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+      event.preventDefault()
+      first.focus()
     }
   }
   closeButton.addEventListener('click', close)
-  mask.addEventListener('mousedown', (event) => {
-    if (event.target === mask) close()
-  })
+  // 只有模态才有遮罩点击关闭；非模态窗口没有遮罩可点。
+  if (modal) {
+    layer.addEventListener('mousedown', (event) => {
+      if (event.target === layer) close()
+    })
+  }
   doc.addEventListener('keydown', onKeyDown, true)
-  doc.body.appendChild(mask)
+  doc.body.appendChild(layer)
   if (options.content !== undefined) body.append(options.content)
-  return { root: dialog, body, footer, close }
+  handle = {
+    root: dialog,
+    body,
+    footer,
+    close,
+    focus: entry.focus,
+    isNew: true,
+  }
+  fallbackDialogs.push(entry)
+  openDialogHandles.set(id, handle)
+  if (options.initialFocus !== 'none') {
+    // 初始焦点优先正文第一个可聚焦控件；没有时落在窗口本身，而不是 ✕。
+    const target = focusableItems().find((node) => body.contains(node)) ?? dialog
+    target.focus()
+  }
+  return handle
 }
 
 /**
@@ -332,7 +487,8 @@ export function addButton(api, footer, label, onClick, options = {}) {
     const handle = ui.Button({
       label,
       variant,
-      size: 'sm',
+      // 规范 §4.1：对话框文字按钮用 md（主按钮也统一 md，同对话框内不混用）。
+      size: 'md',
       disabled: options.disabled === true,
       onClick: async () => {
         try {

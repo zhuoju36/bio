@@ -23,9 +23,26 @@ import {
   structuralSystemLabel,
 } from './messages.js'
 import { formRow, numberInput, selectInput, suggestLabelWidth, textInput } from './form-kit.js'
-import { addButton, el, errorBox, openDialog, useDialogError } from './ui.js'
+import { addButton, el, errorBox, focusOpenDialog, openDialog, useDialogError } from './ui.js'
+import { canUseSharedTable, createDataTable } from './data-table.js'
 import { formatNumber } from '../bio-plugin-struct/units.js'
 import { openCombinationPicker } from '../bio-plugin-struct/run-combinations-dialog.js'
+
+/**
+ * 对话框稳定 id。
+ *
+ * 平台按 id 记忆位置/尺寸，也按 id 做单实例；用递增序号会让每次打开的
+ * 对话框都被当成新窗口，layout store 里累积一次性记录，重复打开还会叠出
+ * 多个窗口。这里写死语义 id，四个设计插件各用自己的前缀。
+ */
+const PREFERENCES_DIALOG_ID = 'bio-steel.preferences'
+const DESIGN_GROUPS_DIALOG_ID = 'bio-steel.design-groups'
+const MEMBER_PICKER_DIALOG_ID = 'bio-steel.member-picker'
+/** 覆盖项按模式+构件（组模式再加组 id）区分：不同入口不共享编辑状态。 */
+const memberOverridesDialogId = (options) =>
+  options.mode === 'group'
+    ? `bio-steel.member-overrides.group.${options.groupId}.member.${options.memberId}`
+    : `bio-steel.member-overrides.member.${options.memberId}`
 
 /** 选择本次要验算的组合；确认返回组合名数组，取消返回 undefined。 */
 export function openRunCombinationsDialog(api, options = {}) {
@@ -46,7 +63,12 @@ export function openRunCombinationsDialog(api, options = {}) {
 /* ───────────────────────────── 首选项 ───────────────────────────── */
 
 export async function openPreferencesDialog(api) {
+  const existing = focusOpenDialog(PREFERENCES_DIALOG_ID)
+  if (existing !== undefined) return existing
   const state = await steelApi.state()
+  // await 期间可能已有同 id 窗口打开：再预检一次，避免重复建控件与页脚。
+  const stillOpen = focusOpenDialog(PREFERENCES_DIALOG_ID)
+  if (stillOpen !== undefined) return stillOpen
   const preferences = state.preferences
   const error = errorBox()
   // 行内表单：标签列按最长标签取整（96–120px），控件列按内容给宽。
@@ -151,7 +173,7 @@ export async function openPreferencesDialog(api) {
     ]),
     error.node,
   ])
-  const dialog = openDialog(api, { title: t('steel.ui.steel-design-preferences'), content })
+  const dialog = openDialog(api, { id: PREFERENCES_DIALOG_ID, title: t('steel.ui.steel-design-preferences'), content })
   useDialogError(dialog, error)
   // 数值控件两种形态：原语句柄（`value` 是 number|null）与旧宿主的原生
   // input（`value` 是字符串，空串表示未填）。统一成一个判空口径。
@@ -227,6 +249,8 @@ export async function openPreferencesDialog(api) {
 /* ───────────────────────────── 设计组 ───────────────────────────── */
 
 export async function openGroupsDialog(api) {
+  const existing = focusOpenDialog(DESIGN_GROUPS_DIALOG_ID)
+  if (existing !== undefined) return existing
   const error = errorBox()
   const nameInput = el('input', { class: 'bio-steel-input', type: 'text', placeholder: t('steel.ui.e-g-first-floor-frame-column') })
   const idInput = el('input', { class: 'bio-steel-input', type: 'text', placeholder: 'group-1' })
@@ -381,6 +405,52 @@ export async function openGroupsDialog(api) {
       panel.append(el('div', { class: 'bio-steel-note', text: t('steel.ui.this-page-already-contains-all-selected-members') }))
       return panel
     }
+    if (canUseSharedTable(api)) {
+      // 已选成员可能远超 200 行（规范 §4.5 要求虚拟化）：宿主提供共享 Table
+      // 时走 createDataTable 并开启虚拟窗口。共享 Table 单元格只渲染文本，
+      // 放不下旧的每行「移出」按钮，因此改为勾选行 + 顶部「移出所选」。
+      const entries = hidden.map(([memberId, info]) => ({ memberId, info }))
+      let checked = new Set()
+      const removeSelected = el('button', {
+        class: 'bio-steel-btn danger',
+        type: 'button',
+        text: t('steel.ui.remove-selected-members', { count: 0 }),
+        disabled: true,
+      })
+      removeSelected.addEventListener('click', () => {
+        if (checked.size === 0) return
+        for (const key of checked) selected.delete(Number(key))
+        render()
+      })
+      const table = createDataTable(api, {
+        columns: [
+          {
+            key: 'member',
+            label: t('steel.ui.member'),
+            value: (entry) =>
+              entry.info === null
+                ? t('steel.ui.memberid-summary-not-loaded', { memberId: entry.memberId })
+                : `#${entry.info.id} ${entry.info.name}`,
+          },
+          { key: 'section', label: t('steel.ui.section'), value: (entry) => entry.info?.section ?? '—' },
+          { key: 'material', label: t('steel.ui.material'), value: (entry) => entry.info?.material ?? '—' },
+          { key: 'group', label: t('steel.ui.current-design-group'), value: (entry) => entry.info?.group ?? '—' },
+        ],
+        rows: entries,
+        rowKey: (entry) => String(entry.memberId),
+        ariaLabel: t('steel.ui.selected-members-count', { count: hidden.length }),
+        virtualize: true,
+        selectionMode: 'multiple',
+        onSelectionChange: (keys) => {
+          checked = new Set(keys)
+          removeSelected.disabled = checked.size === 0
+          removeSelected.textContent = t('steel.ui.remove-selected-members', { count: checked.size })
+        },
+      })
+      panel.append(el('div', { class: 'bio-steel-toolbar' }, [removeSelected]), table.element)
+      return panel
+    }
+    // 旧宿主没有共享 Table：保留原来的原生表（每行一个「移出」按钮）。
     const table = el('table', { class: 'bio-steel-table' }, [
       el('thead', {}, [
         el('tr', {}, [
@@ -601,6 +671,7 @@ export async function openGroupsDialog(api) {
   }
   window.addEventListener('bio:steel-changed', onSteelChanged)
   const dialog = openDialog(api, {
+    id: DESIGN_GROUPS_DIALOG_ID,
     title: t('steel.ui.steel-design-group'),
     content,
     wide: true,
@@ -733,7 +804,12 @@ function parseInput(def, raw) {
 }
 
 export async function openMemberDesignDialog(api, options) {
+  const dialogId = memberOverridesDialogId(options)
+  const existing = focusOpenDialog(dialogId)
+  if (existing !== undefined) return existing
   const state = await steelApi.state()
+  const stillOpen = focusOpenDialog(dialogId)
+  if (stillOpen !== undefined) return stillOpen
   const memberSummary = state.members.find((member) => member.id === options.memberId)
   if (memberSummary === undefined) throw new Error(t('steel.ui.member-memberid-does-not-exist', { memberId: options.memberId }))
   const group = options.mode === 'group'
@@ -848,9 +924,29 @@ export async function openMemberDesignDialog(api, options) {
     table,
     error.node,
   ])
-  const dialog = openDialog(api, { title: options.mode === 'group' ? t('steel.ui.design-group-overrides') : t('steel.ui.member-design-overrides'), content, wide: true })
+  const dialog = openDialog(api, { id: dialogId, title: options.mode === 'group' ? t('steel.ui.design-group-overrides') : t('steel.ui.member-design-overrides'), content, wide: true })
   useDialogError(dialog, error)
+  // 页脚顺序（规范 §4.4）：取消/关闭在左，危险操作在主操作左侧，主操作在最右。
   addButton(api, dialog.footer, t('steel.ui.close'), () => dialog.close())
+  addButton(
+    api,
+    dialog.footer,
+    options.mode === 'group' ? t('steel.ui.clear-this-member-s-group-override') : t('steel.ui.clear-all-overrides'),
+    async () => {
+      error.clear()
+      if (options.mode === 'group') {
+        const nextOverrides = { ...(group.overrides ?? {}) }
+        delete nextOverrides[String(options.memberId)]
+        await steelApi.saveGroup({ id: group.id, name: group.name, memberIds: group.memberIds, overrides: nextOverrides })
+      } else {
+        await steelApi.clearMemberOverride(options.memberId)
+      }
+      dialog.close()
+      api.notify?.(t('steel.ui.overrides-cleared'), 'info')
+      window.dispatchEvent(new CustomEvent('bio:steel-changed'))
+    },
+    { danger: true, onError: (message) => error.show(message) },
+  )
   addButton(
     api,
     dialog.footer,
@@ -887,25 +983,6 @@ export async function openMemberDesignDialog(api, options) {
     },
     { primary: true, onError: (message) => error.show(message) },
   )
-  addButton(
-    api,
-    dialog.footer,
-    options.mode === 'group' ? t('steel.ui.clear-this-member-s-group-override') : t('steel.ui.clear-all-overrides'),
-    async () => {
-      error.clear()
-      if (options.mode === 'group') {
-        const nextOverrides = { ...(group.overrides ?? {}) }
-        delete nextOverrides[String(options.memberId)]
-        await steelApi.saveGroup({ id: group.id, name: group.name, memberIds: group.memberIds, overrides: nextOverrides })
-      } else {
-        await steelApi.clearMemberOverride(options.memberId)
-      }
-      dialog.close()
-      api.notify?.(t('steel.ui.overrides-cleared'), 'info')
-      window.dispatchEvent(new CustomEvent('bio:steel-changed'))
-    },
-    { danger: true, onError: (message) => error.show(message) },
-  )
   return dialog
 }
 
@@ -913,7 +990,11 @@ export async function openMemberDesignDialog(api, options) {
 
 /** 选一个构件，然后打开它的构件覆盖项对话框。 */
 export async function openMemberPickerDialog(api) {
+  const existing = focusOpenDialog(MEMBER_PICKER_DIALOG_ID)
+  if (existing !== undefined) return existing
   const state = await steelApi.state()
+  const stillOpen = focusOpenDialog(MEMBER_PICKER_DIALOG_ID)
+  if (stillOpen !== undefined) return stillOpen
   const members = Array.isArray(state.members) ? state.members : []
   const error = errorBox()
   const searchInput = el('input', {
@@ -983,7 +1064,7 @@ export async function openMemberPickerDialog(api) {
     matchNote,
     error.node,
   ])
-  const dialog = openDialog(api, { title: t('steel.ui.member-design-overrides'), content })
+  const dialog = openDialog(api, { id: MEMBER_PICKER_DIALOG_ID, title: t('steel.ui.member-design-overrides'), content })
   useDialogError(dialog, error)
   addButton(api, dialog.footer, t('steel.ui.cancel'), () => dialog.close())
   addButton(
