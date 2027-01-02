@@ -16,18 +16,18 @@
 | `sunlight.toggle` / `.now` / `.date` / `.shadow` | `client/index.js` |
 | 「日照参数」面板（右栏 `analysis`） | `client/panel.js` |
 | 方向光（`castShadow`）+ 太阳轨迹 `LineSegments` + 太阳小球 | `client/scene-provider.js` |
-| 太阳位置天文算法（PSA 低精度，±0.1°） | `client/solar-position.js` |
-| 一天轨迹采样（单位方向向量） | `client/sun-path.js` |
+| 太阳位置天文算法（PSA 低精度，±0.1°） | 共享纯库 `@building-in-one/bio-solar`（ADR-0108 M0 下沉） |
+| 一天轨迹采样（单位方向向量） | 共享纯库 `@building-in-one/bio-solar` |
 
 ## M2 提供什么（累计日照）
 
 | 贡献 | 位置 |
 |---|---|
 | 「累计日照」面板（右栏 `analysis`，时间窗/步长/采样上限/执行/取消/进度/摘要/colorbar） | `client/analysis-panel.js` |
-| 三角形 BVH（中位分裂）+ Möller–Trumbore，含暴力参考实现 | `client/analysis/bvh.js` |
-| 采样点选取（顶点去重 + 均匀跨步；水平网格模式给 M3 预留） | `client/analysis/sampling.js` |
-| 逐点逐时刻累计日照分钟数（epsilon 自遮挡偏移、地平线以下记 0） | `client/analysis/accumulate.js` |
-| 时间窗 → 单位太阳方向序列（主线程算，worker 不再算天文） | `client/analysis/sun-samples.js` |
+| 三角形 BVH（中位分裂）+ Möller–Trumbore，含暴力参考实现 | 共享纯库 `@building-in-one/bio-solar` |
+| 采样点选取（顶点去重 + 均匀跨步；水平网格模式给 M3 预留） | 共享纯库 `@building-in-one/bio-solar` |
+| 逐点逐时刻累计日照分钟数（epsilon 自遮挡偏移、地平线以下记 0） | 共享纯库 `@building-in-one/bio-solar` |
+| 时间窗 → 单位太阳方向序列（主线程算，worker 不再算天文） | 共享纯库 `@building-in-one/bio-solar` |
 | WebWorker 入口 + `handleMessage` 协议（progress/done/cancel/error） | `client/sunlight-worker.js` |
 | 执行器（worker / inline 分块退化，`mode` 如实上报） | `client/analysis/runner.js` |
 | 热力云图 `SceneProvider`（M3 默认顶点着色副本网格，回退 `THREE.Points`） | `client/analysis/heatmap-provider.js` |

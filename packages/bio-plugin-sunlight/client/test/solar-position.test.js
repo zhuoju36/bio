@@ -23,7 +23,7 @@ import {
   resolveInstant,
   solarPosition,
   sunPositionAt,
-} from '../solar-position.js'
+} from '@building-in-one/bio-solar'
 
 const BEIJING = { latitude: 39.9, longitude: 116.4, timeZoneOffsetMinutes: 480 }
 /** 北京 2024-12-21 12:00 CST = 2024-12-21T04:00Z。 */

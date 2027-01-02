@@ -48,7 +48,7 @@ import {
   envelopePolygonOf,
   formatBounds,
 } from './site-state.js'
-import { describeTerrain } from './site-context.js'
+import { describeTerrain } from '@building-in-one/bio-site-context'
 import { buildEnvelopePrism, evaluateEnvelope } from './envelope.js'
 
 /** provider id（视口诊断/验收按它确认场地内容已注册）。 */

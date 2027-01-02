@@ -70,7 +70,7 @@ import {
   defaultWindowForDay,
   formatClockText,
   parseClockText,
-} from './analysis/sun-samples.js'
+} from '@building-in-one/bio-solar'
 import { buildSunlightReport } from './report.js'
 import { SUNLIGHT_SESSION_ERRORS } from './analysis-session.js'
 

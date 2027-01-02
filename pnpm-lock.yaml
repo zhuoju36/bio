@@ -113,6 +113,12 @@ importers:
       '@building-in-one/bio-settings':
         specifier: workspace:*
         version: link:../../packages/bio-settings
+      '@building-in-one/bio-site-context':
+        specifier: workspace:*
+        version: link:../../packages/bio-site-context
+      '@building-in-one/bio-solar':
+        specifier: workspace:*
+        version: link:../../packages/bio-solar
       '@building-in-one/bio-solid':
         specifier: workspace:*
         version: link:../../packages/bio-solid
@@ -409,6 +415,36 @@ importers:
       '@building-in-one/bio-plugin-command':
         specifier: workspace:*
         version: link:../bio-plugin-command
+      '@building-in-one/bio-plugin-speech':
+        specifier: workspace:*
+        version: link:../bio-plugin-speech
+      '@building-in-one/bio-plugin-viewport':
+        specifier: workspace:*
+        version: link:../bio-plugin-viewport
+
+  packages/bio-bundle-pv:
+    dependencies:
+      '@building-in-one/bio-bundle':
+        specifier: workspace:*
+        version: link:../bio-bundle
+      '@building-in-one/bio-plugin-ai':
+        specifier: workspace:*
+        version: link:../bio-plugin-ai
+      '@building-in-one/bio-plugin-cad3d':
+        specifier: workspace:*
+        version: link:../bio-plugin-cad3d
+      '@building-in-one/bio-plugin-command':
+        specifier: workspace:*
+        version: link:../bio-plugin-command
+      '@building-in-one/bio-plugin-files':
+        specifier: workspace:*
+        version: link:../bio-plugin-files
+      '@building-in-one/bio-plugin-pv-layout':
+        specifier: workspace:*
+        version: link:../bio-plugin-pv-layout
+      '@building-in-one/bio-plugin-pv-study':
+        specifier: workspace:*
+        version: link:../bio-plugin-pv-study
       '@building-in-one/bio-plugin-speech':
         specifier: workspace:*
         version: link:../bio-plugin-speech
@@ -788,6 +824,37 @@ importers:
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
 
+  packages/bio-plugin-pv-layout:
+    dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
+      '@building-in-one/bio-pv-core':
+        specifier: workspace:*
+        version: link:../bio-pv-core
+      '@building-in-one/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
+      cordis:
+        specifier: 4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+    devDependencies:
+      '@types/three':
+        specifier: ^0.187.0
+        version: 0.187.0
+      three:
+        specifier: ^0.187.0
+        version: 0.187.0
+
+  packages/bio-plugin-pv-study:
+    dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
+      cordis:
+        specifier: 4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+
   packages/bio-plugin-python-sandbox:
     dependencies:
       '@building-in-one/bio-sdk':
@@ -802,6 +869,9 @@ importers:
       '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
+      '@building-in-one/bio-site-context':
+        specifier: workspace:*
+        version: link:../bio-site-context
     devDependencies:
       three:
         specifier: ^0.187.0
@@ -956,6 +1026,9 @@ importers:
       '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
+      '@building-in-one/bio-solar':
+        specifier: workspace:*
+        version: link:../bio-solar
       cordis:
         specifier: 4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
@@ -1010,6 +1083,8 @@ importers:
         specifier: ^0.187.0
         version: 0.187.0
 
+  packages/bio-pv-core: {}
+
   packages/bio-sdf:
     dependencies:
       '@building-in-one/bio-mesh':
@@ -1033,6 +1108,14 @@ importers:
       '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
+
+  packages/bio-site-context:
+    dependencies:
+      '@building-in-one/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
+
+  packages/bio-solar: {}
 
   packages/bio-solid: {}
 

@@ -67,7 +67,7 @@ import {
   defaultWindowForDay,
   parseClockText,
   windowTimeCount,
-} from './analysis/sun-samples.js'
+} from '@building-in-one/bio-solar'
 import { createSunlightRunner } from './analysis/runner.js'
 import {
   formatSunlightHours,

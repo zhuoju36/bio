@@ -26,7 +26,7 @@ import {
   serializeSiteContext,
   siteContextFromDocument,
   terrainElevationAt,
-} from '../site-context.js'
+} from '@building-in-one/bio-site-context'
 
 /** 最小合法场地上下文。 */
 function minimalLocation(overrides = {}) {

@@ -21,7 +21,7 @@ M0 的契约是它的基础）。
 | 二维内缩（内法向 + miter + 截断 + 自交校验） | `client/offset-polygon.js` |
 | 控高/超界纯逻辑（射线法、包络棱柱、ear clipping） | `client/envelope.js` |
 | 界面状态（面板与 provider 共享）+ 城市预设 + 摘要/Markdown | `client/site-state.js` |
-| `SiteContext` 校验/归一化（含 `terrain` 与双线性采样）、角色标记、闭合对象取多边形 | `client/site-context.js` |
+| `SiteContext` 校验/归一化（含 `terrain` 与双线性采样）、角色标记、闭合对象取多边形 | 共享纯库 `@building-in-one/bio-site-context`（ADR-0108 M0 下沉） |
 | 文档级读写、红线绑定、退界线生成、上下文补丁 | `client/site-session.js` |
 | `site.*` AI 工具（5 条，`api.tools.register`） | `client/tools.js` |
 | 只读服务 `site.context.v1`（发布到 `api.services`） | `client/index.js` |

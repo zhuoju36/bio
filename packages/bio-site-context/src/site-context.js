@@ -74,7 +74,8 @@
  * 角色标记**只增删自己的键**，其它键原样保留，返回新对象（不可变）。
  */
 
-import { t } from './i18n.js'
+import { t } from '@building-in-one/bio-i18n'
+import './messages.js'
 /** 当前 `SiteContext` 主版本；不匹配一律按非法处理。 */
 export const SITE_CONTEXT_VERSION = 1
 

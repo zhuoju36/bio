@@ -24,7 +24,7 @@ import {
   firstHit,
   firstHitDistance,
   intersectRay,
-} from '../analysis/bvh.js'
+} from '@building-in-one/bio-solar'
 
 /** 确定性 LCG（不引随机库；同一 seed 永远同一场景，失败可复现）。 */
 function createRandom(seed) {

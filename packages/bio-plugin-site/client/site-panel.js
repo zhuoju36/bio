@@ -57,7 +57,7 @@ import {
   polygonArea2d,
   readRole,
   siteContextFromDocument,
-} from './site-context.js'
+} from '@building-in-one/bio-site-context'
 import { COMPASS_SIDES, SIDE_LABELS } from './offset-polygon.js'
 
 /** 面板 id（带插件命名空间；宿主按它去重与定位）。 */

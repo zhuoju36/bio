@@ -213,6 +213,24 @@
     },
     {
       "path": "packages/bio-desktop"
+    },
+    {
+      "path": "packages/bio-solar"
+    },
+    {
+      "path": "packages/bio-site-context"
+    },
+    {
+      "path": "packages/bio-pv-core"
+    },
+    {
+      "path": "packages/bio-plugin-pv-layout"
+    },
+    {
+      "path": "packages/bio-plugin-pv-study"
+    },
+    {
+      "path": "packages/bio-bundle-pv"
     }
   ]
 }

@@ -35,22 +35,22 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { buildTriangleBvh } from '../analysis/bvh.js'
+import { buildTriangleBvh } from '@building-in-one/bio-solar'
 import {
   accumulateSunlightMinutes,
   computeSunlightStats,
   countAboveHorizon,
   DEFAULT_SUNLIGHT_EPSILON,
-} from '../analysis/accumulate.js'
+} from '@building-in-one/bio-solar'
 import {
   SUNLIGHT_ANALYSIS_DEFAULT_MAX_SAMPLES,
   SUNLIGHT_STEP_CHOICES,
   defaultWindowForDay,
   sunVectorsForWindow,
   windowTimeCount,
-} from '../analysis/sun-samples.js'
-import { normalizeDegrees, solarPosition } from '../solar-position.js'
-import { directionFromAltAz } from '../sun-path.js'
+} from '@building-in-one/bio-solar'
+import { normalizeDegrees, solarPosition } from '@building-in-one/bio-solar'
+import { directionFromAltAz } from '@building-in-one/bio-solar'
 
 /** 北京（东八区）。 */
 const BEIJING = Object.freeze({

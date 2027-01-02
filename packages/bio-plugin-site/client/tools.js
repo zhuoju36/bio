@@ -47,7 +47,7 @@ import {
   cityIdOfContext,
   findSiteCity,
 } from './site-state.js'
-import { describeTerrain, polygonArea2d } from './site-context.js'
+import { describeTerrain, polygonArea2d } from '@building-in-one/bio-site-context'
 import { evaluateEnvelope } from './envelope.js'
 
 /** 五条工具的真实注册名（手册、验收与测试都按它取）。 */

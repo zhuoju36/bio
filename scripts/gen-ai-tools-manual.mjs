@@ -76,6 +76,8 @@ export const REQUIRED_TOPICS = [
   'timber-design',
   // 建筑日照分析（ADR-0064 M3）：GB 50180 判定、报告导出与 sunlight.* 客户端工具。
   'sunlight-analysis',
+  // 屋顶分布式光伏（ADR-0108 M0）：pv.* 客户端工具；只在安装 pv 基础包后可用。
+  'pv-design',
   // 建筑方案场地规划（ADR-0065 M2）：真北/红线/退距/控高包络与 site.* 客户端工具。
   'site-planning',
   // 经济技术指标（ADR-0067 M2）：实时核算、快照比选、报表导出与 metrics.* 客户端工具。
@@ -133,8 +135,8 @@ export const OPTIONAL_ADDON_TOOLS = new Map([
   ],
 ])
 
-/** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*` / `sunlight.*` / `site.*` / `metrics.*` / `arch_mass.*` / `bim.*`）。 */
-const TOOL_REFERENCE = /\b(?:struct|help|cad|steel|concrete|aluminum|timber|sunlight|site|metrics|arch_mass|bim)\.[a-z][a-z0-9_]*(?![\w.])/g
+/** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*` / `sunlight.*` / `pv.*` / `site.*` / `metrics.*` / `arch_mass.*` / `bim.*`）。 */
+const TOOL_REFERENCE = /\b(?:struct|help|cad|steel|concrete|aluminum|timber|sunlight|pv|site|metrics|arch_mass|bim)\.[a-z][a-z0-9_]*(?![\w.])/g
 
 /* ────────────────────────────── 工具注册表 ────────────────────────────── */
 
@@ -171,6 +173,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-timber-design/src/tools.ts'),
       // 建筑日照分析（ADR-0064 M3）：客户端工具表（纯逻辑；只读 name/impact/description）。
       import('../packages/bio-plugin-sunlight/client/tools.js'),
+      // 屋顶分布式光伏（ADR-0108 M0）：客户端工具表（同上，不执行 handler）。
+      import('../packages/bio-plugin-pv-layout/client/tools.js'),
       // 建筑方案场地规划（ADR-0065 M2）：客户端工具表（同上，不执行 handler）。
       import('../packages/bio-plugin-site/client/tools.js'),
       // 经济技术指标（ADR-0067 M2）：客户端工具表（同上；快照存储给内存替身）。
@@ -210,6 +214,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     aluminumToolsModule,
     timberToolsModule,
     sunlightModule,
+    pvLayoutToolsModule,
     siteModule,
     metricsModule,
     archMassModule,
@@ -265,6 +270,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     // 日照（ADR-0064 M3）：handler 不会被执行——这里只读 name/impact/description。
     // 工厂要求 viewer-state 实例，给一个"只实现 get()"的替身即可（不会被读）。
     ...tagExecution(sunlightModule.createSunlightClientTools({ state: { get: () => ({}) } }), 'client'),
+    // 光伏（ADR-0108 M0）：handler 不会执行；只读 name/impact/description。
+    ...tagExecution(pvLayoutToolsModule.createPvClientTools({ session: {} }), 'client'),
     // 场地（ADR-0065 M2）：handler 不执行；假 session/state/viewport 只满足工厂前置。
     ...tagExecution(
       siteModule.createSiteClientTools({

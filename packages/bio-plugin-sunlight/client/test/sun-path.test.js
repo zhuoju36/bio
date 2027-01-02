@@ -11,8 +11,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { solarPosition } from '../solar-position.js'
-import { directionFromAltAz, sunPathSamples } from '../sun-path.js'
+import { solarPosition } from '@building-in-one/bio-solar'
+import { directionFromAltAz, sunPathSamples } from '@building-in-one/bio-solar'
 
 const BEIJING = { latitude: 39.9, longitude: 116.4, timeZoneOffsetMinutes: 480 }
 const DAY = { year: 2024, month: 12, day: 21 }

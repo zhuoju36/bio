@@ -47,8 +47,8 @@
  * 面板卸载只 cancel，不 dispose（AI 工具可能还在用它）。
  */
 
-import { SUNLIGHT_ANALYSIS_DEFAULT_MAX_SAMPLES, sunVectorsForWindow, windowTimeCount } from './analysis/sun-samples.js'
-import { vertexSamples } from './analysis/sampling.js'
+import { SUNLIGHT_ANALYSIS_DEFAULT_MAX_SAMPLES, sunVectorsForWindow, windowTimeCount } from '@building-in-one/bio-solar'
+import { vertexSamples } from '@building-in-one/bio-solar'
 import { createSunlightRunner } from './analysis/runner.js'
 import { stateSunlightInput } from './viewer-state.js'
 import { describeTerrainText, terrainElevationAt } from './site-linkage.js'

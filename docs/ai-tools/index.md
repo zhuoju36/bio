@@ -4,7 +4,7 @@
 > 手册只回答“何时用哪个工具、怎么组合、坑在哪、失败怎么修”；**参数与必填项以工具 schema 为准**，这里不复制参数表。
 > 工具变更必须同步手册并跑 `pnpm check:ai-tools`（`--check` 会校验工具名、主题覆盖与 index 漂移）。
 
-## 主题（25 篇）
+## 主题（26 篇）
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
@@ -29,12 +29,13 @@
 | [铝合金设计：首选项、设计组、构件覆盖项与查结果](aluminum-design.md) | 铝合金设计插件（`bio-plugin-aluminum-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「构件设计 → 铝合金 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 | [木结构设计：首选项、设计组、构件覆盖项与查结果](timber-design.md) | 木结构设计插件（`bio-plugin-timber-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「构件设计 → 木结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 | [建筑日照分析：GB 50180 规范判定、报告导出与 sunlight.* 工具](sunlight-analysis.md) | 日照分析只看**用户眼前这个三维场景**：`sunlight.run_analysis` 在浏览器里用三角网格 BVH 打阴影射线算出每个采样点的累计日照，`sunlight.export_report` 把最近一次结果导成 Markdown + CSV **文本**。工具不写几何文档、不落盘；判定口径是 GB 50180-2018 4.0.9，采样点是场景顶点而不是"底层窗台面"。 | 4 |
+| [屋顶分布式光伏：项目、屋面与阵列（pv.* 工具）](pv-design.md) | M0 只覆盖屋顶光伏的“项目—手工平面屋面—参数化顺屋面阵列”最小闭环；`pv.*` 工具与 `bio-plugin-pv-layout` 面板共用同一个项目会话，校验与几何派生由服务端 `bio-pv-core` 完成。安装 `pv` 基础包后可用，不包含气象、遮挡、发电量或结构验算。 | 5 |
 | [建筑方案场地规划：真北、红线退距、控高包络与 site.* 工具](site-planning.md) | 场地面向"建筑方案"（`arch-scheme`）：`site.*` 工具把场地基准写进文档级 `bio.site.context.v1`（真北/经纬度/红线/控高/地形/周边遮挡体标记），再复用同一份上下文给日照与指标。工具写文档是**一条 undo**（绑红线是两条：对象角色 + 文档），只读工具不写任何东西。 | 9 |
 | [经济技术指标：实时核算、快照比选与 metrics.* 工具](metrics-analysis.md) | 指标面向"建筑方案"（`arch-scheme`）：`metrics.*` 工具只读当前三维场景与场地上下文，算出总建面 / 计容 / 基底 / 建筑密度 / 容积率 FAR / 最高高度，并与规划限值比对。**面积优先用 arch-mass 的逐层切片**（`arch-mass.context.v1.getFloorAreas()`），没有服务/缓存时回退 AABB 包围盒估算（`caliber.floorAreaSource` 标明来源）、净用地来自场地、超限判定为"当前值 > 限值才超限"；快照只存数字、不写文档。 | 13 |
 | [建筑体块：楼层表、业态、窗墙比与 arch_mass.* 工具](arch-mass.md) | 体块插件（`bio-plugin-arch-mass`）面向"建筑方案"：把场景里的体块标注成建筑单体（业态/计容/窗墙比/是否逐层切片），维护项目层表与正交轴网，并用 M0 水平剖切内核给出**逐层面积**与**体形系数**。`arch_mass.*` 工具读写这些语义，指标插件的精确面积也来自这里；口径是 **mm、Z 向上**，逐层面积来自**三角网格切片**（不是 AABB 估算），体形系数 = 外表面积 / 体积（1/m，只对闭合体块有效）。 | 10 |
 | [BIM 查看：只读 IFC 查询、楼层隔离、按属性着色与测量（bim.* 工具）](bim-viewer.md) | BIM 查看器（`bim` 配置 / `bio-plugin-bim`）只做 IFC 的**渲染与查看**：真相是外部 IFC 文件，不是项目文档。`bim.*` 五条工具全部是只读查询/查看状态工具——不写 IFC、不做建模或求解、不派生分析模型；`isolate_storey` 与 `color_by_property` 只改视图配置（随项目文档持久化；当前选择仍是会话状态），不调用保存、不产生 undo。 | 5 |
 
-## 工具 → 主题（355 个）
+## 工具 → 主题（360 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -359,6 +360,11 @@
 | `sunlight.set_city` | reversible | 设置日照分析的场地条件 | [sunlight-analysis](sunlight-analysis.md) |
 | `sunlight.run_analysis` | reversible | 在**当前三维场景**上跑一次累计日照分析（BVH 阴影射线，WebWorker 或主线程分块），返回摘要：模式、采样点数、时间窗与步长、平均/最小/最大累计分钟数、遮挡体网… | [sunlight-analysis](sunlight-analysis.md)、[site-planning](site-planning.md) |
 | `sunlight.export_report` | read | 把**最近一次**累计日照结果导出成 Markdown 报告与逐采样点 CSV **文本**（返回 `{markdown, csv}`，不写服务器文件、不下载）：Markdo… | [sunlight-analysis](sunlight-analysis.md)、[site-planning](site-planning.md) |
+| `pv.get_project` | read | 读取当前有效的光伏项目（PvProject，formatVersion=1）与布置摘要：屋面 / 平面 / 阵列数量、组件数、直流容量 kWp 与组件面积 m² | [pv-design](pv-design.md) |
+| `pv.export_project` | read | 把当前有效光伏项目导出为可保存 / 分享的 JSON 文本（不写盘，不下载） | [pv-design](pv-design.md) |
+| `pv.import_project` | reversible | 用完整 PvProject JSON 文本替换当前项目（相当于打开项目，但不写盘） | [pv-design](pv-design.md) |
+| `pv.update_roof` | reversible | 把当前项目第一块屋面平面的轮廓重设为以局部原点为左下角的矩形（宽 widthM、进深 heightM，单位 m） | [pv-design](pv-design.md) |
+| `pv.update_array` | reversible | 只改当前项目第一组阵列块：columns / rows 必填，orientation、columnGapMm、rowGapMm 可省略并保持原值 | [pv-design](pv-design.md) |
 | `site.get_context` | read | 读取文档里的场地上下文（`bio.site.context.v1`）：城市/经纬度/海拔/真北偏角、用地红线（objectId 与净用地面积，mm² 与 m² 两种读数）、规… | [site-planning](site-planning.md)、[metrics-analysis](metrics-analysis.md) |
 | `site.set_location` | reversible | 设置场地位置与真北偏角（写入文档级 SiteContext，一条 undo） | [site-planning](site-planning.md)、[metrics-analysis](metrics-analysis.md) |
 | `site.bind_boundary` | reversible | 把一条**闭合**对象（闭合折线/闭合复合曲线/整圆/整椭圆）绑定为用地红线（`site-boundary`），返回净用地面积（mm² 与 m²） | [site-planning](site-planning.md)、[metrics-analysis](metrics-analysis.md) |

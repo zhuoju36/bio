@@ -1,0 +1,51 @@
+{
+  "name": "@building-in-one/bio-bundle-pv",
+  "version": "0.1.12",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "BiO 官方基础包：屋顶分布式光伏（手工平面屋面 + 参数化阵列 + 方案摘要 + AI 助手 / 三维视口）",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-bundle-pv"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-bundle-pv#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./bundle.json": "./bundle.json"
+  },
+  "files": [
+    "dist",
+    "bundle.json",
+    "README.md",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "dependencies": {
+    "@building-in-one/bio-bundle": "workspace:*",
+    "@building-in-one/bio-plugin-ai": "workspace:*",
+    "@building-in-one/bio-plugin-cad3d": "workspace:*",
+    "@building-in-one/bio-plugin-command": "workspace:*",
+    "@building-in-one/bio-plugin-files": "workspace:*",
+    "@building-in-one/bio-plugin-pv-layout": "workspace:*",
+    "@building-in-one/bio-plugin-pv-study": "workspace:*",
+    "@building-in-one/bio-plugin-speech": "workspace:*",
+    "@building-in-one/bio-plugin-viewport": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}

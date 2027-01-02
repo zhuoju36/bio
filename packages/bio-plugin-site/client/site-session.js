@@ -62,7 +62,7 @@ import {
   polygonArea2d,
   serializeSiteContext,
   siteContextFromDocument,
-} from './site-context.js'
+} from '@building-in-one/bio-site-context'
 import { offsetPolygon2d } from './offset-polygon.js'
 
 /** 这些路径与 `server.ts` 的 `/api/geo/*` 路由一一对应。 */
