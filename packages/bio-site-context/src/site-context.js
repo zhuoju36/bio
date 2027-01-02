@@ -74,7 +74,7 @@
  * 角色标记**只增删自己的键**，其它键原样保留，返回新对象（不可变）。
  */
 
-import { t } from '@building-in-one/bio-i18n'
+import { getLocale, t } from '@building-in-one/bio-i18n'
 import './messages.js'
 /** 当前 `SiteContext` 主版本；不匹配一律按非法处理。 */
 export const SITE_CONTEXT_VERSION = 1
@@ -527,10 +527,11 @@ const terrainTextCache = new WeakMap()
  */
 export function describeTerrain(terrain) {
   if (!isRecord(terrain)) return t('site.not-set')
+  const locale = getLocale()
   const cached = terrainTextCache.get(terrain)
-  if (cached !== undefined) return cached
+  if (cached !== undefined && cached.locale === locale) return cached.text
   const text = describeTerrainUncached(terrain)
-  terrainTextCache.set(terrain, text)
+  terrainTextCache.set(terrain, { locale, text })
   return text
 }
 

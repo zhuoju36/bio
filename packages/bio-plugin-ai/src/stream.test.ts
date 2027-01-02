@@ -222,6 +222,32 @@ test('requestChatCompletionStream：planner / reviewer 的 JSON 模式真的发 
     fetchImpl,
   })
   assert.equal(body?.['response_format'], undefined)
+
+  // 同时传 tools 时不带 response_format，避免部分 OpenAI 兼容/本地端点报 400。
+  await requestChatCompletionStream({
+    baseUrl: 'https://example.test/v1',
+    apiKey: 'secret',
+    model: 'fake-model',
+    request: {
+      messages: [{ role: 'user', content: '复核' }],
+      tools: [{ type: 'function', function: { name: 'struct_get', parameters: {} } }],
+    },
+    jsonMode: true,
+    fetchImpl,
+  })
+  assert.equal(body?.['response_format'], undefined)
+  assert.ok(Array.isArray(body?.['tools']))
+
+  // 空 tools 数组视为没有工具，仍发送 response_format。
+  await requestChatCompletionStream({
+    baseUrl: 'https://example.test/v1',
+    apiKey: 'secret',
+    model: 'fake-model',
+    request: { messages: [{ role: 'user', content: '复核' }], tools: [] },
+    jsonMode: true,
+    fetchImpl,
+  })
+  assert.deepEqual(body?.['response_format'], { type: 'json_object' })
 })
 
 test('requestChatCompletionStream：HTTP 失败把服务商原文带出来', async () => {

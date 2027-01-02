@@ -821,9 +821,9 @@ export function openDialog(options: DialogOptions): DialogHandle {
       // 视口兜底：CSS 的 max-height:88vh 不知道窗口被放在哪，auto 高度
       // 按 12.5% 视口锚定 top 时，88vh + top 会越过视口下沿（1280×720
       // 实测页脚被裁 3px）。这里按"视口高 − top − 8px 余量"实时夹取；
-      // 拖动改变 top 也会重新计算（拖拽走同一个 applyGeometry）。
+      // 拖动改变 top 也会重新计算（与 beginDrag 共用 autoMaxHeight）。
       const live = resolveViewport(doc)
-      const available = Math.max(DIALOG_MIN_SIZE.height, live.height - target.top - 8)
+      const available = autoMaxHeight(live.height, target.top)
       root.style.setProperty('max-height', `${available}px`)
     } else {
       root.style.setProperty('height', `${target.height}px`)
@@ -1316,6 +1316,10 @@ function flashDialog(record: DialogRecord): void {
 
 /* ── 拖动 / 焦点 ─────────────────────────────────────────────── */
 
+function autoMaxHeight(viewportHeight: number, top: number): number {
+  return Math.max(DIALOG_MIN_SIZE.height, viewportHeight - top - 8)
+}
+
 function beginDrag(record: DialogRecord, event: Event): void {
   const mouse = event as MouseEvent
   // 标题栏上的按钮（关闭）不该触发拖动；右键/中键也不拖
@@ -1338,17 +1342,25 @@ function beginDrag(record: DialogRecord, event: Event): void {
     const x = toFinite(move.clientX)
     const y = toFinite(move.clientY)
     if (x === null || y === null) return
-    record.geometry = clampDialogGeometry(
+    const viewport = resolveViewport(doc)
+    const clamped = clampDialogGeometry(
       {
         left: startLeft + (x - startX),
         top: startTop + (y - startY),
         width: record.geometry.width,
         height: record.geometry.height,
       },
-      resolveViewport(doc),
+      viewport,
     )
+    record.geometry = record.autoHeight ? { ...clamped, autoHeight: true } : clamped
     record.root.style.setProperty('left', `${record.geometry.left}px`)
     record.root.style.setProperty('top', `${record.geometry.top}px`)
+    if (record.autoHeight) {
+      record.root.style.setProperty(
+        'max-height',
+        `${autoMaxHeight(viewport.height, record.geometry.top)}px`,
+      )
+    }
   }
 
   const onUp = (): void => {

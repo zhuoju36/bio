@@ -306,3 +306,41 @@ test('对话框壳（A7）：关闭释放壳样式引用，重复 destroy 不把
   second.close()
   assert.equal(harness.doc.getElementById('bio-ui.dialog-shell'), null, '最后一个壳关闭才移除样式')
 })
+
+test('对话框壳（B3-L11）：关闭与 setActions 释放页脚 Button 原语及 bio-ui.primitives 样式引用', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const first = openDialogShell({
+    id: 'b3-l11.a',
+    title: 'A',
+    actions: [
+      { id: 'cancel', label: '取消', closeOnClick: true },
+      { id: 'ok', label: '确定', variant: 'primary' },
+    ],
+  })
+  assert.ok(harness.doc.getElementById('bio-ui.primitives') !== null)
+
+  // 替换页脚动作时先销毁旧按钮再建新按钮，不累积泄漏引用计数。
+  first.setActions([{ id: 'save', label: '保存', variant: 'primary' }])
+  assert.ok(harness.doc.getElementById('bio-ui.primitives') !== null)
+
+  const second = openDialogShell({
+    id: 'b3-l11.b',
+    title: 'B',
+    actions: [{ id: 'close', label: '关闭', closeOnClick: true }],
+  })
+
+  first.close()
+  assert.ok(
+    harness.doc.getElementById('bio-ui.primitives') !== null,
+    '另一个壳仍打开时保留 bio-ui.primitives 样式',
+  )
+
+  second.close()
+  assert.equal(
+    harness.doc.getElementById('bio-ui.primitives'),
+    null,
+    '全部壳关闭后页脚 Button 与关闭按钮均已销毁，bio-ui.primitives 样式引用归零移除',
+  )
+})

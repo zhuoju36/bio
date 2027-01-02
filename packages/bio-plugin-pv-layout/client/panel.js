@@ -5,7 +5,7 @@
  * 由 `bio-pv-core` 保持，M0 暂不开放多实体选择。每次修改提交候选项目，校验
  * 通过后使用服务端归一化结果，失败时保留上一个有效项目并显示诊断。
  */
-import { t } from './i18n.js'
+import { subscribeLocale, t } from './i18n.js'
 import { isEditableOriginRectSurface } from './project-state.js'
 import { PV_LAYOUT_STYLES } from './styles.js'
 
@@ -22,7 +22,7 @@ function labelRow(doc, label, control) {
   const text = element(doc, 'span', 'bio-pv-label')
   text.textContent = label
   row.append(text, control)
-  return row
+  return { row, label: text }
 }
 
 function inputNumber(doc, min, step) {
@@ -82,7 +82,9 @@ export function createPvLayoutPanel(options) {
 
   return {
     id: PV_LAYOUT_PANEL_ID,
-    title: t('pv.layout.title'),
+    get title() {
+      return t('pv.layout.title')
+    },
     slot: 'right',
     group: 'analysis',
     order: 41,
@@ -140,10 +142,12 @@ export function createPvLayoutPanel(options) {
       const roofHint = element(doc, 'p', 'bio-pv-note')
       roofHint.dataset.role = 'pv-roof-hint'
       roofHint.hidden = true
+      const roofWidthRow = labelRow(doc, t('pv.layout.roof-width'), roofWidth)
+      const roofHeightRow = labelRow(doc, t('pv.layout.roof-height'), roofHeight)
       roofSection.append(
         roofTitle,
-        labelRow(doc, t('pv.layout.roof-width'), roofWidth),
-        labelRow(doc, t('pv.layout.roof-height'), roofHeight),
+        roofWidthRow.row,
+        roofHeightRow.row,
         roofHint,
       )
       root.append(roofSection)
@@ -157,26 +161,29 @@ export function createPvLayoutPanel(options) {
       rows.dataset.field = 'array-rows'
       const orientation = element(doc, 'select', 'bio-pv-select')
       orientation.dataset.field = 'array-orientation'
-      for (const [value, label] of [
-        ['portrait', t('pv.layout.portrait')],
-        ['landscape', t('pv.layout.landscape')],
-      ]) {
-        const option = element(doc, 'option')
-        option.value = value
-        option.textContent = label
-        orientation.append(option)
-      }
+      const portraitOption = element(doc, 'option')
+      portraitOption.value = 'portrait'
+      portraitOption.textContent = t('pv.layout.portrait')
+      const landscapeOption = element(doc, 'option')
+      landscapeOption.value = 'landscape'
+      landscapeOption.textContent = t('pv.layout.landscape')
+      orientation.append(portraitOption, landscapeOption)
       const columnGap = inputNumber(doc, 0, 1)
       columnGap.dataset.field = 'array-column-gap'
       const rowGap = inputNumber(doc, 0, 1)
       rowGap.dataset.field = 'array-row-gap'
+      const columnsRow = labelRow(doc, t('pv.layout.columns'), columns)
+      const rowsRow = labelRow(doc, t('pv.layout.rows'), rows)
+      const orientationRow = labelRow(doc, t('pv.layout.orientation'), orientation)
+      const columnGapRow = labelRow(doc, t('pv.layout.column-gap'), columnGap)
+      const rowGapRow = labelRow(doc, t('pv.layout.row-gap'), rowGap)
       arraySection.append(
         arrayTitle,
-        labelRow(doc, t('pv.layout.columns'), columns),
-        labelRow(doc, t('pv.layout.rows'), rows),
-        labelRow(doc, t('pv.layout.orientation'), orientation),
-        labelRow(doc, t('pv.layout.column-gap'), columnGap),
-        labelRow(doc, t('pv.layout.row-gap'), rowGap),
+        columnsRow.row,
+        rowsRow.row,
+        orientationRow.row,
+        columnGapRow.row,
+        rowGapRow.row,
       )
       root.append(arraySection)
 
@@ -298,10 +305,38 @@ export function createPvLayoutPanel(options) {
         }
       }
 
+      function applyLocale() {
+        headline.textContent = t('pv.layout.headline')
+        note.textContent = t('pv.layout.note')
+        fileTitle.textContent = t('pv.layout.file-section')
+        buttonNew.textContent = t('pv.layout.btn-new')
+        buttonOpen.textContent = t('pv.layout.btn-open')
+        buttonSave.textContent = t('pv.layout.btn-save')
+        roofTitle.textContent = t('pv.layout.roof-section')
+        roofWidthRow.label.textContent = t('pv.layout.roof-width')
+        roofHeightRow.label.textContent = t('pv.layout.roof-height')
+        arrayTitle.textContent = t('pv.layout.array-section')
+        portraitOption.textContent = t('pv.layout.portrait')
+        landscapeOption.textContent = t('pv.layout.landscape')
+        columnsRow.label.textContent = t('pv.layout.columns')
+        rowsRow.label.textContent = t('pv.layout.rows')
+        orientationRow.label.textContent = t('pv.layout.orientation')
+        columnGapRow.label.textContent = t('pv.layout.column-gap')
+        rowGapRow.label.textContent = t('pv.layout.row-gap')
+        issueTitle.textContent = t('pv.layout.issues')
+      }
+
       render(session.getState())
       const unsubscribe = session.subscribe(render)
+      const unsubscribeLocale = subscribeLocale(() => {
+        applyLocale()
+        render(session.getState())
+      })
       container.replaceChildren(root)
-      return () => unsubscribe()
+      return () => {
+        unsubscribeLocale()
+        unsubscribe()
+      }
     },
   }
 }

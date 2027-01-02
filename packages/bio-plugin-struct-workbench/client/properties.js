@@ -3000,7 +3000,13 @@ function buildPropertiesCore(view) {
               : 'membrane4'
           break
         default:
-          elementType = triangle ? 'shell3' : nonlinear ? 'shell4-corotational' : 'shell4'
+          elementType = triangle
+            ? nonlinear
+              ? 'shell3-corotational'
+              : 'shell3'
+            : nonlinear
+              ? 'shell4-corotational'
+              : 'shell4'
       }
       rows.push(row(t('workbench.properties.solid.element'), elementType))
     }

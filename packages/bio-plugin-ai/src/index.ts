@@ -1168,7 +1168,12 @@ function extractModelOptions(payload: unknown, provider?: AiProvider): AiModelOp
     const record = item as Record<string, unknown>
     const id = record['id']
     if (typeof id !== 'string' || id === '') continue
-    const name = typeof record['name'] === 'string' && record['name'] !== '' ? record['name'] : undefined
+    const name =
+      typeof record['name'] === 'string' && record['name'] !== ''
+        ? record['name']
+        : typeof record['display_name'] === 'string' && record['display_name'] !== ''
+          ? record['display_name']
+          : undefined
     const contextWindow = positiveInteger(record['context_window'] ?? record['context_length'])
     const maxOutputTokens = positiveInteger(record['max_output_tokens'])
     const effort = record['effort']
@@ -1267,10 +1272,22 @@ export async function verifyAiConnection(options: VerifyOptions): Promise<AiVeri
   }
   const fetchImpl: FetchLike =
     options.fetchImpl ?? pinned?.fetch ?? (fetch as unknown as FetchLike)
+  const isAnthropic =
+    options.provider === 'anthropic' || hostnameOf(validated.url) === 'api.anthropic.com'
+  const headers: Record<string, string> = isAnthropic
+    ? {
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        accept: 'application/json',
+      }
+    : {
+        authorization: `Bearer ${apiKey}`,
+        accept: 'application/json',
+      }
   try {
     const response = await fetchImpl(url, {
       method: 'GET',
-      headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
+      headers,
       signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
       // 不跟随 3xx：重定向目标不经过下一跳校验，必须直接拒绝。
       redirect: 'manual',

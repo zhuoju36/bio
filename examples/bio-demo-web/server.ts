@@ -875,6 +875,8 @@ for (const [label, path] of [
   ['国际化构建产物', join(BIO_I18N_DIST, 'index.js')],
   ['视口内核构建产物', join(BIO_VIEWPORT_DIST, 'index.js')],
   ['BIM 视图纯逻辑构建产物', join(BIO_BIM_VIEW_DIST, 'index.js')],
+  ['场地上下文构建产物', join(BIO_SITE_CONTEXT_DIST, 'index.js')],
+  ['太阳几何构建产物', join(BIO_SOLAR_DIST, 'index.js')],
 ] as const) {
   if (!existsSync(path)) {
     console.error(`找不到${label}：${path}\n请先在仓库根目录执行 pnpm run build`)
@@ -8178,10 +8180,11 @@ async function handleRequest(
           return
         }
         if (!capabilities.ai) {
-          json(response, 503, { error: `当前 profile（${profileId}）没有装配 AI 插件。` })
+          json(response, 503, { error: `当前配置（${profileId}）没有装配 AI 插件。` })
           return
         }
-        const catalog = await aiCatalog.load(host.ctx.ai)
+        const ai = host.ctx.ai
+        const catalog = await aiCatalog.load(ai)
         if (!catalog.ok) {
           json(response, catalog.status, {
             error: `读取模型目录失败：${catalog.error}`,
@@ -8189,8 +8192,19 @@ async function handleRequest(
           })
           return
         }
+        if (
+          !capabilities.ai ||
+          host.ctx.ai?.provider !== ai.provider ||
+          catalog.catalog.provider !== ai.provider
+        ) {
+          json(response, 409, {
+            error: 'AI 服务商配置在加载模型目录期间已变更，请重试。',
+            code: 'ai-provider-changed',
+          })
+          return
+        }
         const checked = validateModelSelection(
-          host.ctx.ai.provider,
+          ai.provider,
           catalog.catalog.models,
           payload.selection,
         )

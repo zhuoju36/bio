@@ -1509,3 +1509,42 @@ test('对话框：tooltip 打开时 Esc 先关 tooltip，不误关对话框', (t
   assert.deepEqual([...listDialogs()], [], '第二次 Esc 才关对话框')
   field.destroy()
 })
+
+test('对话框（B3-L12）：autoHeight 对话框拖动改变 top 时实时重算 max-height', (t) => {
+  const harness = createHarness({ viewport: { width: 1000, height: 800 } })
+  cleanup(t, harness)
+
+  const auto = openDialog({ id: 'drag-auto-max-height', title: '自动高度' })
+  const header = byClassOne(auto.root, 'bio-dialog-header')
+  assert.ok(header !== undefined)
+
+  const style = stub(auto.root).style
+  const startTop = Number(style.getPropertyValue('top').replace('px', ''))
+  assert.equal(style.getPropertyValue('max-height'), `${Math.max(DIALOG_MIN_SIZE.height, 800 - startTop - 8)}px`)
+
+  header.dispatch('mousedown', { clientX: 200, clientY: 200, button: 0 })
+  // 向下拖 200px：可用高度变小
+  harness.doc.dispatch('mousemove', { clientX: 200, clientY: 400 })
+  const downTop = startTop + 200
+  assert.equal(style.getPropertyValue('top'), `${downTop}px`)
+  assert.equal(style.getPropertyValue('max-height'), `${800 - downTop - 8}px`)
+
+  // 拖到视口底部附近：max-height 夹在 DIALOG_MIN_SIZE.height（160px）
+  harness.doc.dispatch('mousemove', { clientX: 200, clientY: 200 + (760 - startTop) })
+  assert.equal(style.getPropertyValue('max-height'), `${DIALOG_MIN_SIZE.height}px`)
+
+  // 拖回顶部附近：max-height 随剩余空间增大
+  harness.doc.dispatch('mousemove', { clientX: 200, clientY: 200 - (startTop - 20) })
+  assert.equal(style.getPropertyValue('top'), '20px')
+  assert.equal(style.getPropertyValue('max-height'), `${800 - 20 - 8}px`)
+  harness.doc.dispatch('mouseup')
+
+  // 定高对话框拖动不写 max-height
+  const fixed = openDialog({ id: 'drag-fixed-no-max-height', title: '固定高度', height: 400 })
+  const fixedHeader = byClassOne(fixed.root, 'bio-dialog-header')
+  assert.ok(fixedHeader !== undefined)
+  fixedHeader.dispatch('mousedown', { clientX: 200, clientY: 200, button: 0 })
+  harness.doc.dispatch('mousemove', { clientX: 200, clientY: 320 })
+  harness.doc.dispatch('mouseup')
+  assert.equal(stub(fixed.root).style.getPropertyValue('max-height'), '')
+})

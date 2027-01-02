@@ -12,6 +12,8 @@ function fakeSource(
     readonly provider?: AiCatalogSource['provider']
     readonly providerLabel?: string
     readonly model?: string
+    readonly configured?: boolean
+    readonly baseUrlError?: string
   } = {},
 ) {
   let calls = 0
@@ -19,7 +21,8 @@ function fakeSource(
     provider: options.provider ?? 'deepseek',
     providerLabel: options.providerLabel ?? 'DeepSeek',
     model: options.model ?? 'deepseek-flash',
-    configured: true,
+    configured: options.configured ?? true,
+    ...(options.baseUrlError === undefined ? {} : { baseUrlError: options.baseUrlError }),
     async verify(): Promise<AiVerifyResult> {
       const next = results[Math.min(calls, results.length - 1)]
       calls += 1
@@ -190,4 +193,57 @@ test('目录缓存：refresh 期间的旧请求晚到，不能覆盖新请求的
   assert.equal(settled.ok, true)
   if (settled.ok) assert.deepEqual(settled.catalog.models, [{ id: 'new-model' }])
   assert.equal(calls, 2, '晚到的旧请求不应强制再次读取或写回缓存')
+})
+
+test('目录缓存：baseUrlError 存在时直接返回失败，不回退到内置清单也不发请求', async () => {
+  const { source, calls } = fakeSource(
+    [{ ok: true, latencyMs: 1, models: ['deepseek-flash'] }],
+    {
+      provider: 'deepseek',
+      providerLabel: 'DeepSeek',
+      model: 'deepseek-flash',
+      baseUrlError: '默认拒绝回环地址（127.0.0.1）',
+    },
+  )
+  const cache = createAiCatalogCache()
+  const result = await cache.load(source)
+  assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.equal(result.status, 400)
+    assert.match(result.error, /接口地址不可用.*回环/u)
+  }
+  assert.equal(calls(), 0, '坏地址不能触发 verify 请求')
+})
+
+test('目录缓存：内置供应商的临时失败兜底不写回缓存，恢复后能拉到远端清单', async () => {
+  const { source, calls } = fakeSource(
+    [
+      { ok: false, latencyMs: 5, error: '上游 503' },
+      { ok: true, latencyMs: 3, modelOptions: [{ id: 'deepseek-remote-new', name: 'Remote New' }] },
+    ],
+    { provider: 'deepseek', providerLabel: 'DeepSeek', model: 'deepseek-flash' },
+  )
+  const cache = createAiCatalogCache()
+  const fallbackResult = await cache.load(source)
+  assert.equal(fallbackResult.ok, true)
+  if (fallbackResult.ok) {
+    assert.ok(
+      fallbackResult.catalog.models.some((model) => model.id === 'deepseek-flash'),
+      '首次失败应回退到内置清单',
+    )
+  }
+  assert.equal(calls(), 1)
+
+  const recovered = await cache.load(source)
+  assert.equal(recovered.ok, true)
+  assert.equal(calls(), 2, '兜底清单不得写回缓存，下次读取必须重试 /models')
+  if (recovered.ok) {
+    assert.deepEqual(recovered.catalog.models, [
+      { id: 'deepseek-remote-new', name: 'Remote New' },
+    ])
+  }
+
+  const cached = await cache.load(source)
+  assert.equal(cached.ok, true)
+  assert.equal(calls(), 2, '真正成功后的远端清单才应命中缓存')
 })

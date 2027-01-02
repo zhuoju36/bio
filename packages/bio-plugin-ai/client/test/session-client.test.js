@@ -432,3 +432,43 @@ test('旧 localStorage 指针键会被清理，命令历史不受影响', () => 
   )
   assert.equal(clearLegacySessionPointers(null), 0)
 })
+
+test('ensure（B3-M5）：同一 epoch 并发调用合并为一次会话创建，避免模型选择与首条发送同时建两条会话', async () => {
+  const currentGate = deferred()
+  const createGate = deferred()
+  let created = 0
+  const { calls, fetchImpl } = fakeFetch(async ({ method, pathname }) => {
+    if (method === 'GET' && pathname === '/api/ai/session-current') {
+      return currentGate.promise
+    }
+    if (method === 'POST' && pathname === '/api/ai/session') {
+      created += 1
+      return createGate.promise
+    }
+    return jsonResponse(404, { error: 'unexpected' })
+  })
+  const client = createSessionClient({
+    fetch: fetchImpl,
+    profileId: 'struct',
+    projectId: 'project-race',
+  })
+
+  const first = client.ensure()
+  const second = client.ensure()
+  await flush()
+  assert.equal(
+    calls.filter((call) => call.method === 'GET' && call.pathname === '/api/ai/session-current').length,
+    1,
+    '同一 epoch 内的并发 ensure 应复用在途请求',
+  )
+
+  currentGate.resolve(jsonResponse(200, { session: null }))
+  await flush()
+  assert.equal(created, 1, '绝不能并发创建两个服务端会话')
+  createGate.resolve(jsonResponse(200, { session: sessionOf('s-struct-single01') }))
+
+  const [a, b] = await Promise.all([first, second])
+  assert.equal(a.id, 's-struct-single01')
+  assert.equal(b.id, 's-struct-single01')
+  assert.equal(client.id, 's-struct-single01')
+})

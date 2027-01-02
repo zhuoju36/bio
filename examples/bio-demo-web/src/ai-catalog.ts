@@ -99,6 +99,14 @@ export function createAiCatalogCache() {
     ai: AiCatalogSource,
     options: { readonly refresh?: boolean } = {},
   ): Promise<AiCatalogResult> => {
+    // 接口地址本身不合法时，绝不静默回退到内置清单，也不缓存。
+    if (ai.baseUrlError !== undefined && ai.baseUrlError !== '') {
+      return aiVerifyResponse(ai).then((response) => ({
+        ok: false,
+        status: response.status === 400 ? 400 : 502,
+        error: response.body.error ?? EMPTY_CATALOG_ERROR,
+      }))
+    }
     const entry = entryOf(ai)
     if (options.refresh === true || entry.generation !== generation) {
       entry.generation = generation
@@ -123,14 +131,18 @@ export function createAiCatalogCache() {
       }
       return { ok: true, catalog }
     }
-    const fallback = (latencyMs: number): AiCatalogResult =>
-      remember({
+    // 远端 /models 临时失败或未填密钥时的内置清单只用于本次兜底展示，
+    // 不写回 entry.value，避免污染缓存导致恢复后仍长期返回静态清单。
+    const fallback = (latencyMs: number): AiCatalogResult => ({
+      ok: true,
+      catalog: {
         provider: ai.provider,
         providerLabel: ai.providerLabel,
         defaultModel: ai.model,
         latencyMs,
         models: builtin,
-      })
+      },
+    })
     let operation: Promise<AiCatalogResult>
     operation = (async (): Promise<AiCatalogResult> => {
       let response: AiVerifyResponse

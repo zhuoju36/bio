@@ -5,7 +5,7 @@
  * 布置插件、不自己重算容量。服务缺失或尚未发布时显示可读原因。M0 不包含
  * 发电量 / 气象，`pv.result.v1` 在 M1 由真正的评估插件发布。
  */
-import { t } from './i18n.js'
+import { subscribeLocale, t } from './i18n.js'
 import { PV_STUDY_STYLES } from './styles.js'
 
 export const PV_STUDY_PLUGIN_ID = 'bio-plugin-pv-study'
@@ -44,7 +44,9 @@ const plugin = {
 
     const panel = {
       id: PV_STUDY_PANEL_ID,
-      title: t('pv.study.panel-title'),
+      get title() {
+        return t('pv.study.panel-title')
+      },
       slot: 'right',
       group: 'results',
       order: 20,
@@ -88,13 +90,17 @@ const plugin = {
           rows.area.children[1].textContent = '—'
         }
 
+        let serviceState = 'waiting'
+        let lastSnapshot = null
+
         function render(snapshot) {
-          if (snapshot === null || snapshot === undefined) {
+          lastSnapshot = snapshot ?? null
+          if (lastSnapshot === null) {
             clearRows()
             message.textContent = t('pv.study.waiting')
             return
           }
-          const summary = snapshot.derived?.summary
+          const summary = lastSnapshot.derived?.summary
           if (summary === null || summary === undefined) {
             clearRows()
             message.textContent = t('pv.study.waiting')
@@ -108,6 +114,23 @@ const plugin = {
           message.textContent = ''
         }
 
+        function applyLocale() {
+          heading.textContent = t('pv.study.heading')
+          rows.roofs.children[0].textContent = t('pv.study.roofs')
+          rows.arrays.children[0].textContent = t('pv.study.arrays')
+          rows.modules.children[0].textContent = t('pv.study.modules')
+          rows.capacity.children[0].textContent = t('pv.study.capacity')
+          rows.area.children[0].textContent = t('pv.study.module-area')
+          note.textContent = t('pv.study.note')
+          if (serviceState === 'no-service') {
+            message.textContent = t('pv.study.no-service')
+          } else if (serviceState === 'waiting') {
+            message.textContent = t('pv.study.waiting')
+          } else {
+            render(lastSnapshot)
+          }
+        }
+
         let offInner = null
         let offService = null
         function detachInner() {
@@ -117,15 +140,21 @@ const plugin = {
         function attachService(service) {
           detachInner()
           if (service === null || service === undefined) {
+            serviceState = 'no-service'
+            lastSnapshot = null
             clearRows()
             message.textContent = t('pv.study.no-service')
             return
           }
           if (typeof service.subscribe === 'function') {
+            serviceState = 'attached'
             offInner = service.subscribe((snapshot) => render(snapshot))
           } else if (typeof service.get === 'function') {
+            serviceState = 'attached'
             render(service.get())
           } else {
+            serviceState = 'no-service'
+            lastSnapshot = null
             clearRows()
             message.textContent = t('pv.study.no-service')
           }
@@ -139,13 +168,17 @@ const plugin = {
         ) {
           offService = services.subscribe(PV_PROJECT_SERVICE_ID, (service) => attachService(service))
         } else {
+          serviceState = 'no-service'
           message.textContent = t('pv.study.no-service')
         }
         if (offService === null && typeof services?.get === 'function') {
           attachService(services.get(PV_PROJECT_SERVICE_ID))
         }
 
+        const offLocale = subscribeLocale(applyLocale)
+
         return () => {
+          offLocale()
           detachInner()
           if (typeof offService === 'function') offService()
         }

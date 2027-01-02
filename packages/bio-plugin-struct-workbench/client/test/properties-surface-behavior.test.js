@@ -397,7 +397,7 @@ test('面行为：三角面只读说明给出派生 shell3 / plate3 / membrane3 
 })
 
 
-test('三角面属性：单元类型按行为与分析类型显示 plate3 / membrane3（含共旋）', () => {
+test('三角面属性：单元类型按行为与分析类型显示 shell3 / plate3 / membrane3（含共旋）', () => {
   const linear = triangleDocument('plate')
   const valueOf = (document) =>
     buildProperties({ document, selection: { kind: 'member', id: 3 } }).rows.find(
@@ -405,7 +405,8 @@ test('三角面属性：单元类型按行为与分析类型显示 plate3 / memb
     )?.value
   assert.equal(valueOf(linear), 'plate3', '线性三角板 → plate3')
   assert.equal(valueOf(triangleDocument('membrane')), 'membrane3', '线性三角膜 → membrane3')
-  assert.equal(valueOf(triangleDocument('shell')), 'shell3', '三角壳仍是 shell3')
+  assert.equal(valueOf(triangleDocument('shell')), 'shell3', '线性三角壳 → shell3')
+  assert.equal(valueOf(surfaceDocument('shell')), 'shell4', '线性四角壳 → shell4')
 
   const nonlinear = (document) => ({
     ...document,
@@ -420,7 +421,16 @@ test('三角面属性：单元类型按行为与分析类型显示 plate3 / memb
   })
   assert.equal(valueOf(nonlinear(triangleDocument('plate'))), 'plate3-corotational')
   assert.equal(valueOf(nonlinear(triangleDocument('membrane'))), 'membrane3-corotational')
-  assert.equal(valueOf(nonlinear(triangleDocument('shell'))), 'shell3')
+  assert.equal(
+    valueOf(nonlinear(triangleDocument('shell'))),
+    'shell3-corotational',
+    'B3-L6：非线性三角壳 → shell3-corotational',
+  )
+  assert.equal(
+    valueOf(nonlinear(surfaceDocument('shell'))),
+    'shell4-corotational',
+    '非线性四角壳 → shell4-corotational',
+  )
 })
 
 test('三角面属性：倾斜三角板提示"倾斜允许 / 自动局部基"（只读说明）', () => {

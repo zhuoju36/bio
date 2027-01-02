@@ -1138,3 +1138,37 @@ test('v10 不等翼缘 I 的线性变截面：上、下翼缘宽与厚都参与�
   const expected = 10 * (0.0087 + 0.0019 + 0.004 / 3)
   close(detailOf(result, 1, 'mat-c').volume, expected, '上下翼缘都插值的体积')
 })
+
+test('B3-L3：member-kind-unsupported 的 skipped 条目保留 groupIds，按组过滤时可见', () => {
+  const base = blankDoc()
+  const doc = withLayout(
+    {
+      ...base,
+      materials: [material('mat-c', 'C30', 'concrete', 25)],
+      frameSections: [rectFrame('sec-rect', '梁', 'mat-c', 0.2, 0.4)],
+      groups: [
+        { id: 1, kind: 'zone', name: '一组', membership: 'explicit', attributes: {} },
+        { id: 2, kind: 'zone', name: '二组', membership: 'explicit', attributes: {} },
+      ],
+    },
+    {
+      joints: [joint(1, 0, 0, 0), joint(2, 3, 0, 0)],
+      members: [
+        // 断言说明：刻意构造未知 kind 的构件，验证 member-kind-unsupported 保留 groupIds。
+        { id: 1, kind: 'unknown-kind', joints: [1, 2], groupIds: [2, 1] } as unknown as DocumentMemberV8,
+      ],
+    },
+  )
+
+  const all = compute(doc)
+  const skipped = all.skipped.find((item) => item.code === 'member-kind-unsupported')
+  assert.ok(skipped, '应产生 member-kind-unsupported skipped')
+  assert.deepEqual(skipped.groupIds, [1, 2], 'skipped 条目应携带排序去重后的 groupIds')
+
+  const filtered = compute(doc, { groupId: 1 })
+  assert.equal(
+    filtered.skipped.some((item) => item.code === 'member-kind-unsupported' && item.memberId === 1),
+    true,
+    '按组 1 过滤时仍应保留属于组 1 的 member-kind-unsupported 条目',
+  )
+})

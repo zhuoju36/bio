@@ -317,8 +317,12 @@ export function sectionPartPerimeters(rawPart: unknown): PerimeterResult {
       ) {
         return perimeterFailure('工字形截面的尺寸缺失或非正')
       }
-      if (!(height - topThickness - bottomThickness > 0)) {
-        return perimeterFailure('工字形截面腹板净高必须大于 0')
+      if (
+        !(height - topThickness - bottomThickness > 0) ||
+        topWidth < webThickness ||
+        bottomWidth < webThickness
+      ) {
+        return perimeterFailure('工字形截面的腹板净高 / 翼缘宽非法')
       }
       return {
         ok: true,
@@ -589,6 +593,170 @@ function singlePartSection(
   return { ok: true, part: parts[0] }
 }
 
+function positiveField(raw: Record<string, unknown>, key: string): number | undefined {
+  const value = raw[key]
+  return isPositiveFinite(value) ? value : undefined
+}
+
+function rectFrustumLateralArea(
+  b1: number,
+  h1: number,
+  b2: number,
+  h2: number,
+  span: number,
+): number {
+  return (
+    (b1 + b2) * Math.hypot(span, (h2 - h1) / 2) +
+    (h1 + h2) * Math.hypot(span, (b2 - b1) / 2)
+  )
+}
+
+/**
+ * 线性变截面单段（轴向长度 `span`）的精确侧表面积（考虑圆台 / 棱台斜长因子 √(1 + slope²)）。
+ *
+ * 覆盖所有线性变截面支持的单 part 形状（circle / circle-tube / rect / rect-tube / box / I）；
+ * 若遇到其它未知或异形组合则退回两端周长平均 × 段长。
+ */
+function linearTaperSegmentArea(
+  lowerPart: unknown,
+  upperPart: unknown,
+  lowerPerimeter: PerimeterPair,
+  upperPerimeter: PerimeterPair,
+  span: number,
+): PerimeterPair {
+  if (isRecord(lowerPart) && isRecord(upperPart) && lowerPart['shape'] === upperPart['shape']) {
+    const shape = lowerPart['shape']
+    switch (shape) {
+      case 'circle': {
+        const d1 = positiveField(lowerPart, 'diameter')
+        const d2 = positiveField(upperPart, 'diameter')
+        if (d1 !== undefined && d2 !== undefined) {
+          const slant = Math.hypot(span, (d2 - d1) / 2)
+          return { outer: Math.PI * 0.5 * (d1 + d2) * slant, inner: 0 }
+        }
+        break
+      }
+      case 'circle-tube': {
+        const d1 = positiveField(lowerPart, 'outer')
+        const t1 = positiveField(lowerPart, 'thickness')
+        const d2 = positiveField(upperPart, 'outer')
+        const t2 = positiveField(upperPart, 'thickness')
+        if (d1 !== undefined && t1 !== undefined && d2 !== undefined && t2 !== undefined) {
+          const id1 = d1 - 2 * t1
+          const id2 = d2 - 2 * t2
+          if (id1 > 0 && id2 > 0) {
+            const outerSlant = Math.hypot(span, (d2 - d1) / 2)
+            const innerSlant = Math.hypot(span, (id2 - id1) / 2)
+            return {
+              outer: Math.PI * 0.5 * (d1 + d2) * outerSlant,
+              inner: Math.PI * 0.5 * (id1 + id2) * innerSlant,
+            }
+          }
+        }
+        break
+      }
+      case 'rect': {
+        const b1 = positiveField(lowerPart, 'width')
+        const h1 = positiveField(lowerPart, 'height')
+        const b2 = positiveField(upperPart, 'width')
+        const h2 = positiveField(upperPart, 'height')
+        if (b1 !== undefined && h1 !== undefined && b2 !== undefined && h2 !== undefined) {
+          return { outer: rectFrustumLateralArea(b1, h1, b2, h2, span), inner: 0 }
+        }
+        break
+      }
+      case 'rect-tube':
+      case 'box': {
+        const isBox = shape === 'box'
+        const widthKey = isBox ? 'width' : 'outer'
+        const thicknessKey = isBox ? 'wallThickness' : 'thickness'
+        const b1 = positiveField(lowerPart, widthKey)
+        const b2 = positiveField(upperPart, widthKey)
+        const t1 = positiveField(lowerPart, thicknessKey)
+        const t2 = positiveField(upperPart, thicknessKey)
+        const h1 =
+          !isBox && lowerPart['height'] === undefined ? b1 : positiveField(lowerPart, 'height')
+        const h2 =
+          !isBox && upperPart['height'] === undefined ? b2 : positiveField(upperPart, 'height')
+        if (
+          b1 !== undefined &&
+          h1 !== undefined &&
+          t1 !== undefined &&
+          b2 !== undefined &&
+          h2 !== undefined &&
+          t2 !== undefined
+        ) {
+          const ib1 = b1 - 2 * t1
+          const ih1 = h1 - 2 * t1
+          const ib2 = b2 - 2 * t2
+          const ih2 = h2 - 2 * t2
+          if (ib1 > 0 && ih1 > 0 && ib2 > 0 && ih2 > 0) {
+            return {
+              outer: rectFrustumLateralArea(b1, h1, b2, h2, span),
+              inner: rectFrustumLateralArea(ib1, ih1, ib2, ih2, span),
+            }
+          }
+        }
+        break
+      }
+      case 'I': {
+        const h1 = positiveField(lowerPart, 'height')
+        const bt1 = positiveField(lowerPart, 'flangeWidth')
+        const tt1 = positiveField(lowerPart, 'flangeThickness')
+        const tw1 = positiveField(lowerPart, 'webThickness')
+        const bb1 = positiveField(lowerPart, 'bottomFlangeWidth')
+        const tb1 = positiveField(lowerPart, 'bottomFlangeThickness')
+        const h2 = positiveField(upperPart, 'height')
+        const bt2 = positiveField(upperPart, 'flangeWidth')
+        const tt2 = positiveField(upperPart, 'flangeThickness')
+        const tw2 = positiveField(upperPart, 'webThickness')
+        const bb2 = positiveField(upperPart, 'bottomFlangeWidth')
+        const tb2 = positiveField(upperPart, 'bottomFlangeThickness')
+        if (
+          h1 !== undefined &&
+          bt1 !== undefined &&
+          tt1 !== undefined &&
+          tw1 !== undefined &&
+          bb1 !== undefined &&
+          tb1 !== undefined &&
+          h2 !== undefined &&
+          bt2 !== undefined &&
+          tt2 !== undefined &&
+          tw2 !== undefined &&
+          bb2 !== undefined &&
+          tb2 !== undefined
+        ) {
+          const hw1 = h1 - tt1 - tb1
+          const hw2 = h2 - tt2 - tb2
+          if (hw1 > 0 && hw2 > 0 && bt1 >= tw1 && bb1 >= tw1 && bt2 >= tw2 && bb2 >= tw2) {
+            const outerFlangeSlant = Math.hypot(span, (h2 - h1) / 2)
+            const topEdgeSlant = Math.hypot(span, (bt2 - bt1) / 2)
+            const bottomEdgeSlant = Math.hypot(span, (bb2 - bb1) / 2)
+            const topInnerSlant = Math.hypot(span, h2 / 2 - tt2 - (h1 / 2 - tt1))
+            const bottomInnerSlant = Math.hypot(span, h2 / 2 - tb2 - (h1 / 2 - tb1))
+            const webSlant = Math.hypot(span, (tw2 - tw1) / 2)
+            const outer =
+              0.5 * (bt1 + bt2 + bb1 + bb2) * outerFlangeSlant +
+              (tt1 + tt2) * topEdgeSlant +
+              (tb1 + tb2) * bottomEdgeSlant +
+              0.5 * (bt1 - tw1 + (bt2 - tw2)) * topInnerSlant +
+              0.5 * (bb1 - tw1 + (bb2 - tw2)) * bottomInnerSlant +
+              (hw1 + hw2) * webSlant
+            return { outer, inner: 0 }
+          }
+        }
+        break
+      }
+      default:
+        break
+    }
+  }
+  return {
+    outer: 0.5 * (lowerPerimeter.outer + upperPerimeter.outer) * span,
+    inner: 0.5 * (lowerPerimeter.inner + upperPerimeter.inner) * span,
+  }
+}
+
 function frameSurface(
   index: GeometryIndex,
   rawMember: Record<string, unknown>,
@@ -611,6 +779,7 @@ function frameSurface(
     }
     interface Station {
       readonly at: number
+      readonly part: unknown
       readonly perimeter: PerimeterPair
     }
     const stations: Station[] = []
@@ -634,7 +803,7 @@ function frameSurface(
       if (!single.ok) return { ok: false, reason: single.reason }
       const perimeter = sectionPartPerimeters(single.part)
       if (!perimeter.ok) return { ok: false, reason: perimeter.reason }
-      stations.push({ at, perimeter: perimeter.value })
+      stations.push({ at, part: single.part, perimeter: perimeter.value })
     }
     const firstStation = stations[0]
     const lastStation = stations[stations.length - 1]
@@ -657,10 +826,15 @@ function frameSurface(
         outer += lower.perimeter.outer * span
         inner += lower.perimeter.inner * span
       } else {
-        // 支持的线性变截面形状（rect/circle/各类管/I/box）周长对插值参数都是一次函数，
-        // 两端平均 × 段长就是精确积分；不需要再在中间插入第三点。
-        outer += 0.5 * (lower.perimeter.outer + upper.perimeter.outer) * span
-        inner += 0.5 * (lower.perimeter.inner + upper.perimeter.inner) * span
+        const segment = linearTaperSegmentArea(
+          lower.part,
+          upper.part,
+          lower.perimeter,
+          upper.perimeter,
+          span,
+        )
+        outer += segment.outer
+        inner += segment.inner
       }
     }
     return finiteArea(outer, inner) ?? { ok: false, reason: '变截面表面积积分结果不是有限非负数' }
@@ -962,6 +1136,7 @@ function summaryRowsOf(
     ]
   }
   const summary: QuantityTakeoffSummaryRow[] = []
+  const knownGroupIds = new Set(groups.map((group) => group.id))
   for (const group of groups) {
     summary.push({
       groupId: group.id,
@@ -969,7 +1144,7 @@ function summaryRowsOf(
       ...summarizeRows(rowsMatchingGroup(allRows, group.id)),
     })
   }
-  const ungrouped = allRows.filter((row) => row.groupIds.length === 0)
+  const ungrouped = allRows.filter((row) => !row.groupIds.some((id) => knownGroupIds.has(id)))
   if (ungrouped.length > 0) {
     summary.push({
       groupId: null,
@@ -984,7 +1159,7 @@ const SCOPE_INCLUDED: readonly string[] = [
   '计入当前文档的 frame / surface / solid / cable 构件；link 是连接刚度抽象，不计入。',
   'frame 与 cable 的外/内表面积为侧表面积（周长 × 长度），不含端面（端盖）；相邻构件的接触面不扣除。',
   'frame 外表面积 = 截面外轮廓周长 × 实际长度；封闭空心截面（circle-tube / rect-tube / box）另有内表面积 = 内轮廓周长 × 实际长度；实心与开口截面内表面积为 0。',
-  '变截面按桩号间周长分布积分：linear 取两端周长平均（支持的形状周长对插值参数为一次函数），stepped 取区间下侧桩号；interiorJoints / segments / taperSegments 不重复计数。',
+  '变截面按桩号区间计算侧表面积：linear 按圆台 / 棱台各侧面斜长（含斜率因子 √(1+slope²)）精确计算，stepped 取区间下侧桩号周长 × 段长；interiorJoints / segments / taperSegments 不重复计数。',
   'surface 构件按有厚度板体：外表面积 = 2 × 平面面积 + thickness × 平面轮廓周长，内表面积 = 0。',
   'solid 构件外表面积 = 全部外表面三角形面积之和（tet4 四个三角面，hex8 六个四边形按 1-2-3 + 1-3-4 三角化），内表面积 = 0；cable 按圆形截面由面积反推周长 × 长度，内表面积 = 0。',
   '体积、质量与未统计项由本插件内置的材料派生统一计算（原 ADR-0086 能力已并入）；重量(kN) = 体积(m³) × elastic.density(kN/m³)，质量(t) = 重量(kN) ÷ 9.80665，重度缺失 / 非法时体积保留、重量与质量不可用。',

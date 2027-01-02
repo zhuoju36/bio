@@ -57,6 +57,7 @@ test('非法端口与未知参数返回显式错误', () => {
 
   const missingVal = parseCliArgs(['--profile'], {})
   assert.equal(missingVal.ok, false)
+  if (!missingVal.ok) assert.match(missingVal.error, /缺少配置 id/)
 })
 
 test('帮助文本包含默认配置 modeling 与 headless 选项', () => {

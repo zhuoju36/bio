@@ -33,7 +33,7 @@
  * 冬季）由 `accumulate.js` 记 0。
  */
 
-import { normalizeDegrees, sunPositionAt } from './solar-position.js'
+import { normalizeDegrees, resolveInstant, sunPositionAt } from './solar-position.js'
 import { directionFromAltAz } from './sun-path.js'
 
 const F32 = Float32Array
@@ -168,10 +168,12 @@ export function sunVectorsForWindow(input) {
   const count = windowTimeCount(input.startMinutes, input.endMinutes, input.stepMinutes)
   const windowMinutes = input.endMinutes - input.startMinutes
 
-  // 当地日界 → 窗口起点。与 `viewer-state.localDayStartUtcMs` 同一口径，
-  // 不另写一套日历（闰年/时区由 `Date.UTC` 负责）。
-  const dayStart =
-    Date.UTC(input.year, input.month - 1, input.day) - timeZoneOffsetMinutes * 60000
+  // 当地日界 → 窗口起点。走 `resolveInstant` 统一口径：拒绝 2 月 30 日等不存在的日期
+  // 与超出 ±14h 的时区偏移，与 `solarPosition` / `sunPathSamples` 保持一致。
+  const dayStart = resolveInstant(
+    { year: input.year, month: input.month, day: input.day },
+    timeZoneOffsetMinutes,
+  )
   const startUtcMs = dayStart + input.startMinutes * 60000
 
   const vectors = new F32(count * 3)

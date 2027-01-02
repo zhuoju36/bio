@@ -388,3 +388,185 @@ test('选择器：选择模型后目录里的 contextWindow 通过 onEffectiveCh
     selector.destroy()
   }
 })
+
+test('选择器（B3-M5）：refreshCatalog 在首次目录加载未完成时也能覆盖旧请求', async () => {
+  let resolveFirst
+  let resolveSecond
+  let callCount = 0
+  const urls = []
+  const { selector } = mountSelector({
+    fetch: (url) => {
+      callCount += 1
+      urls.push(String(url))
+      if (callCount === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve
+      })
+    },
+  })
+  try {
+    selector.setStatus(STATUS)
+    assert.equal(callCount, 1)
+    assert.equal(urls[0], '/api/ai/models')
+
+    // 首次目录还在加载中，设置更新触发 refreshCatalog()：必须发出 refresh=1 请求并作废旧请求。
+    selector.refreshCatalog()
+    assert.equal(callCount, 2, 'refresh=true 不能被在途的普通加载拦下')
+    assert.equal(urls[1], '/api/ai/models?refresh=1')
+
+    resolveSecond(
+      jsonResponse({
+        ...CATALOG,
+        models: [{ id: 'deepseek-fresh', name: 'DeepSeek Fresh' }],
+      }),
+    )
+    await flush()
+    resolveFirst(jsonResponse(CATALOG))
+    await flush()
+
+    click(selector.trigger)
+    click(findByClass(selector.popover, 'bio-ai-model-cell')[0])
+    const options = findByClass(selector.popover, 'bio-ai-model-option')
+    assert.deepEqual(
+      options.map((node) => node.textContent),
+      ['DeepSeek Fresh'],
+      '晚到的旧目录响应不得覆盖 refreshCatalog 的结果',
+    )
+  } finally {
+    selector.destroy()
+  }
+})
+
+test('选择器（B3-M5）：保存模型期间切换会话时取消旧保存、复位 pending 并允许新会话选择', async () => {
+  let resolveFirstSave
+  let saveCalls = 0
+  const { selector } = mountSelector({
+    saveSelection: (selection) => {
+      saveCalls += 1
+      if (saveCalls === 1) {
+        return new Promise((resolve) => {
+          resolveFirstSave = resolve
+        })
+      }
+      return Promise.resolve({
+        ok: true,
+        session: {
+          id: 's-session-2',
+          modelSelection: selection,
+        },
+      })
+    },
+  })
+  try {
+    selector.setStatus(STATUS)
+    await flush()
+    selector.setSession({ id: 's-session-1', modelSelection: null })
+    click(selector.trigger)
+    click(findByClass(selector.popover, 'bio-ai-model-cell')[0])
+    click(optionByText(findByClass(selector.popover, 'bio-ai-model-option'), 'DeepSeek V4 Pro'))
+    assert.equal(selector.trigger.getAttribute('aria-busy'), 'true')
+
+    // 保存未返回前切到新会话：pending 立即复位，旧保存晚到后被丢弃。
+    selector.setSession({ id: 's-session-2', modelSelection: null })
+    assert.equal(selector.trigger.getAttribute('aria-busy'), 'false')
+    assert.equal(selector.isOpen, false)
+
+    resolveFirstSave({
+      ok: true,
+      session: {
+        id: 's-session-1',
+        modelSelection: { provider: 'deepseek', model: 'deepseek-v4-pro' },
+      },
+    })
+    await flush()
+    assert.equal(
+      selector.trigger.textContent,
+      'DeepSeek · DeepSeek Flash · high',
+      '旧会话晚到的保存结果不得污染新会话标签',
+    )
+
+    // 新会话仍可正常打开并保存。
+    click(selector.trigger)
+    assert.equal(selector.isOpen, true)
+    click(findByClass(selector.popover, 'bio-ai-model-cell')[0])
+    click(optionByText(findByClass(selector.popover, 'bio-ai-model-option'), 'DeepSeek V4 Pro'))
+    await flush()
+    assert.equal(saveCalls, 2)
+    assert.equal(selector.trigger.textContent, 'DeepSeek · DeepSeek V4 Pro · high')
+  } finally {
+    selector.destroy()
+  }
+})
+
+test('选择器（B3-L7）：搜索输入保持节点挂载且使用 role=combobox，无匹配时移除 aria-activedescendant', async () => {
+  const many = {
+    ...CATALOG,
+    models: [
+      ...CATALOG.models,
+      { id: 'extra-one', name: 'Extra One' },
+      { id: 'extra-two', name: 'Extra Two' },
+    ],
+  }
+  const { selector } = mountSelector({ catalog: many })
+  try {
+    selector.setStatus(STATUS)
+    await flush()
+    click(selector.trigger)
+    click(findByClass(selector.popover, 'bio-ai-model-cell')[0])
+    const search = findByClass(selector.popover, 'bio-ai-model-search')[0]
+    assert.equal(search.getAttribute('role'), 'combobox')
+    assert.ok(search.getAttribute('aria-activedescendant'))
+
+    // 输入过滤与键盘上下移动时，必须复用同一个 <input> 节点（保护 IME 组合与光标）。
+    search.value = 'extra'
+    search.dispatch('input')
+    assert.equal(findByClass(selector.popover, 'bio-ai-model-search')[0], search)
+    const firstActive = search.getAttribute('aria-activedescendant')
+    selector.popover.dispatch('keydown', { key: 'ArrowDown', target: search })
+    assert.equal(findByClass(selector.popover, 'bio-ai-model-search')[0], search)
+    assert.notEqual(search.getAttribute('aria-activedescendant'), firstActive)
+
+    // 无匹配时移除 aria-activedescendant（而不是写入空串）。
+    search.value = 'definitely-no-match-xyz'
+    search.dispatch('input')
+    assert.equal(findByClass(selector.popover, 'bio-ai-model-search')[0], search)
+    assert.equal(search.getAttribute('aria-activedescendant'), undefined)
+    assert.equal('aria-activedescendant' in search.attributes, false)
+  } finally {
+    selector.destroy()
+  }
+})
+
+test('选择器（B3-L7）：从思考强度子页按 Esc / Shift+Tab 返回时焦点回到思考强度行', async () => {
+  const { doc, selector } = mountSelector()
+  try {
+    selector.setStatus(STATUS)
+    await flush()
+    click(selector.trigger)
+    click(findByClass(selector.popover, 'bio-ai-model-cell')[1])
+    assert.equal(findByClass(selector.popover, 'bio-ai-model-option').length, 2)
+
+    selector.popover.dispatch('keydown', {
+      key: 'Escape',
+      target: doc.activeElement ?? selector.popover,
+    })
+    let cells = findByClass(selector.popover, 'bio-ai-model-cell')
+    assert.equal(doc.activeElement, cells[1], 'Esc 从思考强度返回时焦点应回到思考强度行')
+
+    // Shift+Tab 同样返回到思考强度行。
+    click(cells[1])
+    selector.popover.dispatch('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      target: doc.activeElement ?? selector.popover,
+    })
+    cells = findByClass(selector.popover, 'bio-ai-model-cell')
+    assert.equal(doc.activeElement, cells[1], 'Shift+Tab 从思考强度返回时焦点应回到思考强度行')
+  } finally {
+    selector.destroy()
+  }
+})

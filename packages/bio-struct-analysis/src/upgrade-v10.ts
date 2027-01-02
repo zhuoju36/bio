@@ -95,13 +95,17 @@ export function normalizeLegacyLinkStiffness(document: Record<string, unknown>):
 
   const members = rawMembers.map((member) => {
     if (!isRecord(member) || member['kind'] !== 'link') return member
-    const hasProperty = member['linkPropertyId'] !== undefined
+    const rawPropertyId = member['linkPropertyId']
+    const hasProperty = rawPropertyId !== undefined
+    const hasValidProperty = typeof rawPropertyId === 'string' && rawPropertyId.length > 0
     const hasStiffness = member['stiffness'] !== undefined
 
-    // 已有属性引用的旧 v10 内联字段直接移除：属性引用是唯一语义，不能留下
-    // 一个会被新校验器拒绝、但又不影响结果的陈旧字段。
+    // 已有有效属性引用的旧 v10 内联字段直接移除：属性引用是唯一语义，不能留下
+    // 一个会被新校验器拒绝、但又不影响结果的陈旧字段；
+    // 若 linkPropertyId 存在但非法（空串 / null / 非字符串），不删除 stiffness，
+    // 原样保留交校验器报告。
     if (hasProperty) {
-      if (!hasStiffness) return member
+      if (!hasValidProperty || !hasStiffness) return member
       const { stiffness: _stiffness, ...withoutStiffness } = member
       void _stiffness
       membersChanged = true

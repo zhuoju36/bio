@@ -163,7 +163,17 @@ export function collectTriangles(input) {
       const ia = indices[offset]
       const ib = indices[offset + 1]
       const ic = indices[offset + 2]
-      if (ia >= vertexCount || ib >= vertexCount || ic >= vertexCount) {
+      if (
+        !Number.isInteger(ia) ||
+        !Number.isInteger(ib) ||
+        !Number.isInteger(ic) ||
+        ia < 0 ||
+        ib < 0 ||
+        ic < 0 ||
+        ia >= vertexCount ||
+        ib >= vertexCount ||
+        ic >= vertexCount
+      ) {
         throw new RangeError(
           `mesh(${bodyIds[meshIndex]}) 的三角形索引越界：` +
             `[${ia}, ${ib}, ${ic}] 而顶点数只有 ${vertexCount}。`,

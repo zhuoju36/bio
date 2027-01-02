@@ -90,12 +90,36 @@ const SIDE_ALIASES = Object.freeze({
   北: 'north',
 })
 
-/** 方向键 → 中文标签。 */
+/** 方向键 → 当前语言标签。 */
+export function sideLabel(side) {
+  switch (side) {
+    case 'east':
+      return t('site.east')
+    case 'south':
+      return t('site.south')
+    case 'west':
+      return t('site.west')
+    case 'north':
+      return t('site.north')
+    default:
+      return String(side)
+  }
+}
+
+/** 方向键 → 当前语言标签映射（通过 getter 动态求值，避免模块加载时冻结语言）。 */
 export const SIDE_LABELS = Object.freeze({
-  east: t('site.east'),
-  south: t('site.south'),
-  west: t('site.west'),
-  north: t('site.north'),
+  get east() {
+    return t('site.east')
+  },
+  get south() {
+    return t('site.south')
+  },
+  get west() {
+    return t('site.west')
+  },
+  get north() {
+    return t('site.north')
+  },
 })
 
 /** 闭包失败结果。 */

@@ -209,6 +209,23 @@ export function createModelSelector(options = {}) {
   let visibleModels = []
   let activeModelIndex = -1
   let lastProvider = null
+  let modelSearchInput = null
+  let modelSearchTools = null
+  let modelNoteContainer = null
+  let modelListContainer = null
+
+  const syncSearchActiveDescendant = (searchNode, activeIndex) => {
+    if (searchNode === null || searchNode === undefined) return
+    if (activeIndex < 0) {
+      if (typeof searchNode.removeAttribute === 'function') {
+        searchNode.removeAttribute('aria-activedescendant')
+      } else if (searchNode.attributes !== undefined) {
+        delete searchNode.attributes['aria-activedescendant']
+      }
+    } else {
+      searchNode.setAttribute('aria-activedescendant', `${selectorId}-model-${activeIndex}`)
+    }
+  }
 
   const setTriggerState = () => {
     trigger.dataset['state'] = pending ? 'saving' : 'idle'
@@ -492,7 +509,8 @@ export function createModelSelector(options = {}) {
       ? (pendingSelection.reasoningEffort ?? undefined) === value
       : false
 
-  const buildModelPane = () => {
+  const updateModelList = () => {
+    if (pane !== 'model' || modelListContainer === null) return
     const info = currentInfo()
     const models = catalog?.models ?? []
     visibleModels = filteredModelsOf(models, query)
@@ -509,41 +527,16 @@ export function createModelSelector(options = {}) {
             : 0
     activeModelIndex = activeIndex
 
-    if (catalogState === 'loading' && catalog === null) {
-      panel.append(el(doc, 'div', 'bio-ai-model-status', t('ai.model.loading')))
+    for (const key of Object.keys(refs)) {
+      if (key.startsWith('model:')) delete refs[key]
     }
-    if (catalogState === 'error' && catalogError !== null) {
-      addErrorBlock(
-        panel,
-        t('ai.model.catalog-failed', { message: catalogError }),
-        { retry: () => void loadCatalog(true) },
-      )
+
+    if (modelSearchInput !== null) {
+      syncSearchActiveDescendant(modelSearchInput, activeIndex)
     }
-    if (catalog === null || catalogState === 'loading') {
-      if (catalog === null) return
-    }
-    if (showSearch) {
-      const searchRow = el(doc, 'div', 'bio-ai-model-search-row')
-      const search = el(doc, 'input', 'bio-ai-model-search')
-      search.type = 'text'
-      search.value = query
-      search.placeholder = t('ai.model.search-placeholder')
-      search.setAttribute('role', 'searchbox')
-      search.setAttribute('aria-label', t('ai.model.search-placeholder'))
-      search.setAttribute('aria-controls', `${selectorId}-models`)
-      search.setAttribute(
-        'aria-activedescendant',
-        activeIndex < 0 ? '' : `${selectorId}-model-${activeIndex}`,
-      )
-      search.dataset['focusKey'] = 'search'
-      search.addEventListener('input', () => {
-        if (pending) return
-        query = typeof search.value === 'string' ? search.value : ''
-        highlight = 0
-        renderPanel('search')
-      })
-      refs['search'] = search
-      const searchTools = el(doc, 'div', 'bio-ai-model-search-tools')
+
+    if (modelSearchTools !== null) {
+      modelSearchTools.replaceChildren()
       if (query !== '') {
         const clear = el(doc, 'button', 'bio-ai-model-search-clear', '×')
         clear.type = 'button'
@@ -553,32 +546,34 @@ export function createModelSelector(options = {}) {
           if (pending) return
           query = ''
           highlight = 0
-          renderPanel('search')
+          if (modelSearchInput !== null) {
+            modelSearchInput.value = ''
+            modelSearchInput.focus?.()
+          }
+          updateModelList()
         })
-        searchTools.append(clear)
-      }
-      searchRow.append(search, searchTools)
-      panel.append(searchRow)
-    }
-
-    if (info.selection !== null && catalog !== null) {
-      const inCatalog = catalog.models.some((model) => model.id === info.selection.model)
-      if (!inCatalog && query.trim() === '') {
-        panel.append(
-          el(
-            doc,
-            'div',
-            'bio-ai-model-note',
-            t('ai.model.current-missing', { model: info.selection.model }),
-          ),
-        )
+        modelSearchTools.append(clear)
       }
     }
 
-    const list = el(doc, 'div', 'bio-ai-model-list')
-    list.id = `${selectorId}-models`
-    list.setAttribute('role', 'menu')
-    list.setAttribute('aria-label', t('ai.model.row-model'))
+    if (modelNoteContainer !== null) {
+      modelNoteContainer.replaceChildren()
+      if (info.selection !== null && catalog !== null && query.trim() === '') {
+        const inCatalog = catalog.models.some((model) => model.id === info.selection.model)
+        if (!inCatalog) {
+          modelNoteContainer.append(
+            el(
+              doc,
+              'div',
+              'bio-ai-model-note',
+              t('ai.model.current-missing', { model: info.selection.model }),
+            ),
+          )
+        }
+      }
+    }
+
+    modelListContainer.replaceChildren()
     if (catalog !== null && visibleModels.length > 0) {
       const heading = el(
         doc,
@@ -587,7 +582,7 @@ export function createModelSelector(options = {}) {
         catalog.providerLabel || catalog.provider || info.providerLabel,
       )
       heading.setAttribute('role', 'presentation')
-      list.append(heading)
+      modelListContainer.append(heading)
       visibleModels.forEach((model, index) => {
         const button = el(doc, 'button', 'bio-ai-model-option')
         button.type = 'button'
@@ -627,10 +622,10 @@ export function createModelSelector(options = {}) {
           })
         })
         refs[`model:${model.id}`] = button
-        list.append(button)
+        modelListContainer.append(button)
       })
     } else if (catalog !== null) {
-      list.append(
+      modelListContainer.append(
         el(
           doc,
           'div',
@@ -639,7 +634,67 @@ export function createModelSelector(options = {}) {
         ),
       )
     }
+    positionPanel()
+  }
+
+  const buildModelPane = () => {
+    const info = currentInfo()
+    const models = catalog?.models ?? []
+    const showSearch = models.length > 4
+
+    if (catalogState === 'loading' && catalog === null) {
+      panel.append(el(doc, 'div', 'bio-ai-model-status', t('ai.model.loading')))
+    }
+    if (catalogState === 'error' && catalogError !== null) {
+      addErrorBlock(
+        panel,
+        t('ai.model.catalog-failed', { message: catalogError }),
+        { retry: () => void loadCatalog(true) },
+      )
+    }
+    if (catalog === null) return
+
+    if (showSearch) {
+      const searchRow = el(doc, 'div', 'bio-ai-model-search-row')
+      const search = el(doc, 'input', 'bio-ai-model-search')
+      search.type = 'text'
+      search.value = query
+      search.placeholder = t('ai.model.search-placeholder')
+      search.setAttribute('role', 'combobox')
+      search.setAttribute('aria-expanded', 'true')
+      search.setAttribute('aria-autocomplete', 'list')
+      search.setAttribute('aria-label', t('ai.model.search-placeholder'))
+      search.setAttribute('aria-controls', `${selectorId}-models`)
+      search.dataset['focusKey'] = 'search'
+      search.addEventListener('input', () => {
+        if (pending) return
+        query = typeof search.value === 'string' ? search.value : ''
+        highlight = 0
+        updateModelList()
+      })
+      refs['search'] = search
+      const searchTools = el(doc, 'div', 'bio-ai-model-search-tools')
+      modelSearchInput = search
+      modelSearchTools = searchTools
+      searchRow.append(search, searchTools)
+      panel.append(searchRow)
+    }
+
+    if (info.selection !== null) {
+      const inCatalog = catalog.models.some((model) => model.id === info.selection.model)
+      if (!inCatalog) {
+        modelNoteContainer = el(doc, 'div')
+        panel.append(modelNoteContainer)
+      }
+    }
+
+    const list = el(doc, 'div', 'bio-ai-model-list')
+    list.id = `${selectorId}-models`
+    list.setAttribute('role', 'menu')
+    list.setAttribute('aria-label', t('ai.model.row-model'))
+    modelListContainer = list
     panel.append(list)
+    updateModelList()
   }
 
   const buildEffortPane = () => {
@@ -740,6 +795,10 @@ export function createModelSelector(options = {}) {
     if (wantedFocus !== undefined) focusKey = wantedFocus
     refs = {}
     visibleModels = []
+    modelSearchInput = null
+    modelSearchTools = null
+    modelNoteContainer = null
+    modelListContainer = null
     panel.replaceChildren()
     if (destroyed || !open || trigger.disabled) {
       setHidden(panel, true)
@@ -757,7 +816,16 @@ export function createModelSelector(options = {}) {
     if (pane === 'root') buildRoot()
     else if (pane === 'model') buildModelPane()
     else buildEffortPane()
-    const resolved = resolveAutoFocus(focusKey)
+    let resolved = resolveAutoFocus(focusKey)
+    if (
+      pane === 'root' &&
+      resolved !== null &&
+      resolved !== undefined &&
+      refs[resolved] === undefined &&
+      refs['root-model'] !== undefined
+    ) {
+      resolved = 'root-model'
+    }
     if (resolved !== null && resolved !== undefined) focusKey = resolved
     if (focusKey !== null) focusTarget(focusKey)
     positionPanel()
@@ -779,6 +847,10 @@ export function createModelSelector(options = {}) {
     query = ''
     highlight = -1
     focusKey = null
+    modelSearchInput = null
+    modelSearchTools = null
+    modelNoteContainer = null
+    modelListContainer = null
     setHidden(panel, true)
     trigger.setAttribute('aria-expanded', 'false')
     if (returnFocus && !trigger.disabled) trigger.focus()
@@ -808,7 +880,7 @@ export function createModelSelector(options = {}) {
 
   const loadCatalog = async (refresh) => {
     if (destroyed) return
-    if (catalogSeq !== 0 && catalogState === 'loading') return
+    if (refresh !== true && catalogSeq !== 0 && catalogState === 'loading') return
     if (fetchImpl === null) {
       catalogState = 'error'
       catalogError = t('ai.model.no-fetch')
@@ -933,7 +1005,7 @@ export function createModelSelector(options = {}) {
         query = ''
         highlight = -1
         errorText = null
-        renderPanel(refs[returnKey] === undefined ? 'root-model' : returnKey)
+        renderPanel(returnKey)
       }
       return
     }
@@ -971,7 +1043,7 @@ export function createModelSelector(options = {}) {
             ? (current + 1) % visibleModels.length
             : (current - 1 + visibleModels.length) % visibleModels.length
         highlight = next
-        renderPanel('search')
+        updateModelList()
         return
       }
       event.preventDefault?.()
@@ -982,7 +1054,7 @@ export function createModelSelector(options = {}) {
       if (isSearch && pane === 'model' && visibleModels.length > 0) {
         event.preventDefault?.()
         highlight = key === 'Home' ? 0 : visibleModels.length - 1
-        renderPanel('search')
+        updateModelList()
         return
       }
       const keys = Object.keys(refs).filter(
@@ -1079,9 +1151,16 @@ export function createModelSelector(options = {}) {
     if (destroyed) return
     const nextId = snapshot !== null && typeof snapshot?.id === 'string' ? snapshot.id : null
     const nextSelection = normalizeSelection(snapshot?.modelSelection)
+    const sessionChanged = nextId !== sessionId
     const changed =
-      nextId !== sessionId ||
+      sessionChanged ||
       JSON.stringify(nextSelection) !== JSON.stringify(sessionSelection)
+    if (sessionChanged) {
+      saveSeq += 1
+      pending = false
+      pendingSelection = undefined
+      errorText = null
+    }
     sessionId = nextId
     sessionSelection = nextSelection
     if (changed && open) closePanel(false)

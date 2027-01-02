@@ -117,7 +117,15 @@ const plugin = {
     const disposers = []
     let activeDialog = null
     const open = () => {
-      const dialog = openQuantityTakeoffDialog(api)
+      if (activeDialog !== null && !activeDialog.isClosed?.()) {
+        activeDialog.focus?.()
+        return activeDialog
+      }
+      const dialog = openQuantityTakeoffDialog(api, {
+        onClose: () => {
+          if (activeDialog === dialog) activeDialog = null
+        },
+      })
       if (dialog !== null && dialog !== undefined) activeDialog = dialog
       return dialog
     }

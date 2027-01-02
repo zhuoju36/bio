@@ -31,6 +31,8 @@ export const quantityTakeoffMessages = {
     'quantityTakeoff.dialog.no-dialog':
       '当前宿主没有对话框能力（openDialogShell / openDialog），无法打开工程量统计窗口。',
     'quantityTakeoff.dialog.error': '读取工程量统计失败：{reason}',
+    'quantityTakeoff.dialog.group-reset': '所选组 #{id} 已不存在，已自动切换为“全部构件”。',
+    'quantityTakeoff.dialog.no-fetch': '宿主没有 fetch；无法发送工程量统计请求。',
     'quantityTakeoff.dialog.export-failed': '导出 CSV 失败：{reason}',
     'quantityTakeoff.dialog.exporting': '正在导出 CSV…',
     'quantityTakeoff.dialog.exported': '已导出 {name}',
@@ -106,6 +108,10 @@ export const quantityTakeoffMessages = {
     'quantityTakeoff.dialog.no-dialog':
       'This host has no dialog capability (openDialogShell / openDialog); the quantity takeoff window cannot open.',
     'quantityTakeoff.dialog.error': 'Failed to read quantities: {reason}',
+    'quantityTakeoff.dialog.group-reset':
+      'Selected group #{id} no longer exists; switched to “All members”.',
+    'quantityTakeoff.dialog.no-fetch':
+      'This host has no fetch implementation; cannot send quantity takeoff request.',
     'quantityTakeoff.dialog.export-failed': 'CSV export failed: {reason}',
     'quantityTakeoff.dialog.exporting': 'Exporting CSV…',
     'quantityTakeoff.dialog.exported': 'Exported {name}',

@@ -125,6 +125,8 @@ export function createSessionClient(options = {}) {
   let currentKnownCleared = false
   /** 尚未完成的当前指针删除；ensure 必须等它落地，避免 DELETE 晚于新指针写入。 */
   let pendingReset = null
+  /** 同一 epoch 内并发 ensure() 合并为同一份在途 promise，避免并发新建两个会话。 */
+  let inflightEnsure = null
 
   /** 给每个会话请求带上当前配置与 projectId。 */
   const withScope = (path) => {
@@ -242,6 +244,7 @@ export function createSessionClient(options = {}) {
       if (next === projectId) return
       projectId = next
       epoch += 1
+      inflightEnsure = null
       currentId = null
       snapshot = null
       currentKnownCleared = false
@@ -314,34 +317,45 @@ export function createSessionClient(options = {}) {
      *   （断网）不新建，避免覆盖服务端仍然存在的当前会话。
      * - `reset()` 之后：直接新建（等待旧指针删除落地）。
      */
-    async ensure(signal) {
+    ensure(signal) {
       const before = epoch
-      if (pendingReset !== null) {
-        try {
-          await pendingReset
-        } catch {
-          // 同上：本地已清空，创建新会话会覆盖残留指针
+      if (inflightEnsure !== null && inflightEnsure.epoch === before) {
+        return inflightEnsure.promise
+      }
+      const operation = (async () => {
+        if (pendingReset !== null) {
+          try {
+            await pendingReset
+          } catch {
+            // 同上：本地已清空，创建新会话会覆盖残留指针
+          }
         }
-      }
-      if (before !== epoch) return null
+        if (before !== epoch) return null
 
-      if (currentId !== null) {
-        const restored = await client.restoreDetailed(currentId, signal)
-        if (restored.status === 'ok') return restored.session
-        if (restored.status === 'stale') return null
-        if (restored.status === 'error') return snapshot
-        // missing = 服务端没有这个会话（数据目录换过 / 被清理）：新建
+        if (currentId !== null) {
+          const restored = await client.restoreDetailed(currentId, signal)
+          if (restored.status === 'ok') return restored.session
+          if (restored.status === 'stale') return null
+          if (restored.status === 'error') return snapshot
+          // missing = 服务端没有这个会话（数据目录换过 / 被清理）：新建
+          return client.create(signal)
+        }
+
+        if (!currentKnownCleared) {
+          const current = await currentDetailed(signal)
+          if (current.status === 'stale') return null
+          if (current.status === 'ok') return current.session
+          if (current.status === 'error') return snapshot
+          // missing = 项目里还没有当前会话：新建
+        }
         return client.create(signal)
-      }
-
-      if (!currentKnownCleared) {
-        const current = await currentDetailed(signal)
-        if (current.status === 'stale') return null
-        if (current.status === 'ok') return current.session
-        if (current.status === 'error') return snapshot
-        // missing = 项目里还没有当前会话：新建
-      }
-      return client.create(signal)
+      })().finally(() => {
+        if (inflightEnsure !== null && inflightEnsure.promise === operation) {
+          inflightEnsure = null
+        }
+      })
+      inflightEnsure = { epoch: before, promise: operation }
+      return operation
     },
 
     /** 回放事件（GET /api/ai/session/:id/events?after=）。 */
@@ -471,6 +485,7 @@ export function createSessionClient(options = {}) {
      */
     reset() {
       epoch += 1
+      inflightEnsure = null
       currentId = null
       snapshot = null
       currentKnownCleared = true

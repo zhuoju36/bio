@@ -15,11 +15,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { getLocale, setLocale } from '../i18n.js'
 import {
   DEFAULT_MITER_LIMIT,
+  SIDE_LABELS,
   isSimplePolygon2d,
   offsetPolygon2d,
   pointInPolygon2d,
+  sideLabel,
   signedArea2d,
 } from '../offset-polygon.js'
 
@@ -289,4 +292,27 @@ test('CW 输入（方向相反）按自己的内法向偏移，输出保持 CW',
     [900, 100],
     [100, 100],
   ])
+})
+
+test('B3-L9：SIDE_LABELS 与缺失退距提示随语言切换动态更新', () => {
+  const previous = getLocale()
+  try {
+    setLocale('zh-CN')
+    assert.equal(SIDE_LABELS.east, '东')
+    assert.equal(SIDE_LABELS.south, '南')
+    assert.equal(sideLabel('north'), '北')
+
+    setLocale('en-US')
+    assert.equal(SIDE_LABELS.east, 'East')
+    assert.equal(SIDE_LABELS.south, 'South')
+    assert.equal(SIDE_LABELS.west, 'West')
+    assert.equal(SIDE_LABELS.north, 'North')
+    assert.equal(sideLabel('south'), 'South')
+
+    const missingEdge = offsetPolygon2d(SQUARE, { bySide: { east: 100 } })
+    assert.equal(missingEdge.ok, false)
+    assert.match(missingEdge.reason, /Edge 1 \(South side\)/u)
+  } finally {
+    setLocale(previous)
+  }
 })

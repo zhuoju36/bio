@@ -171,8 +171,18 @@ export function openDialogShell(options: DialogShellOptions): DialogShellHandle 
 
   let disposeStyles: StylesDisposer | undefined
   let stylesReleased = false
-  /** 释放壳样式引用：关闭与 destroy 走同一条幂等路径（P324 A7）。 */
-  const releaseStyles = (): void => {
+  const buttons: ButtonHandle[] = []
+
+  const destroyButtons = (): void => {
+    while (buttons.length > 0) {
+      const button = buttons.pop()
+      button?.destroy()
+    }
+  }
+
+  /** 释放壳样式与页脚按钮原语引用：关闭与 destroy 走同一条幂等路径（P324 A7 / B3-L11）。 */
+  const releaseResources = (): void => {
+    destroyButtons()
     if (stylesReleased) return
     stylesReleased = true
     disposeStyles?.()
@@ -195,9 +205,9 @@ export function openDialogShell(options: DialogShellOptions): DialogShellHandle 
     ...(options.onBeforeClose === undefined ? {} : { onBeforeClose: options.onBeforeClose }),
     onClose: () => {
       openShells.delete(options.id)
-      // 正常关闭也要释放壳样式引用：否则每次开关窗口都把引用计数加一并
-      // 永久泄漏（P324 A7）。
-      releaseStyles()
+      // 正常关闭也要释放壳样式与页脚按钮原语引用：否则每次开关窗口都把
+      // bio-ui.dialog-shell / bio-ui.primitives 引用计数加一并永久泄漏。
+      releaseResources()
       options.onClose?.()
     },
   })
@@ -248,13 +258,8 @@ export function openDialogShell(options: DialogShellOptions): DialogShellHandle 
   }
   dialog.root.dataset['shellMounted'] = '1'
 
-  const buttons: ButtonHandle[] = []
-
   const renderActions = (actions: readonly DialogShellAction[]): void => {
-    while (buttons.length > 0) {
-      const button = buttons.pop()
-      button?.destroy()
-    }
+    destroyButtons()
     for (const action of actions) {
       const button = Button(
         {
@@ -343,7 +348,7 @@ export function openDialogShell(options: DialogShellOptions): DialogShellHandle 
     },
     destroy(): void {
       dialog.close()
-      releaseStyles()
+      releaseResources()
     },
   }
 

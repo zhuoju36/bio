@@ -421,6 +421,47 @@ test('verify：没有 API Key 时不发请求，返回可操作的错误', async
   assert.equal(calls.length, 0)
 })
 
+test('verify：Anthropic 使用 x-api-key + anthropic-version 校验 /v1/models（支持按 provider 或主机名识别）', async () => {
+  const byProvider = fakeFetch({
+    json: {
+      data: [
+        { id: 'claude-opus-5-6', display_name: 'Claude Opus 5.6', type: 'model' },
+        { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6', type: 'model' },
+      ],
+    },
+  })
+  const first = await verifyAiConnection({
+    baseUrl: 'https://api.anthropic.com/v1///',
+    apiKey: 'sk-ant-test',
+    model: 'claude-opus-5-6',
+    provider: 'anthropic',
+    fetchImpl: byProvider.fetchImpl,
+  })
+  assert.equal(first.ok, true)
+  assert.equal(first.modelFound, true)
+  assert.deepEqual(first.models, ['claude-opus-5-6', 'claude-sonnet-5-6'])
+  assert.equal(first.modelOptions?.[0]?.name, 'Claude Opus 5.6')
+  assert.equal(byProvider.calls[0]?.url, 'https://api.anthropic.com/v1/models')
+  assert.equal(byProvider.calls[0]?.headers['x-api-key'], 'sk-ant-test')
+  assert.equal(byProvider.calls[0]?.headers['anthropic-version'], '2023-06-01')
+  assert.equal(byProvider.calls[0]?.headers['authorization'], undefined)
+
+  // 未传 provider（或 custom）但目标主机是 api.anthropic.com 时同样切到 Anthropic 鉴权头。
+  const byHost = fakeFetch({
+    json: { data: [{ id: 'claude-opus-5-6' }] },
+  })
+  const second = await verifyAiConnection({
+    baseUrl: 'https://API.ANTHROPIC.COM/v1',
+    apiKey: 'sk-ant-host',
+    model: 'claude-opus-5-6',
+    fetchImpl: byHost.fetchImpl,
+  })
+  assert.equal(second.ok, true)
+  assert.equal(byHost.calls[0]?.headers['x-api-key'], 'sk-ant-host')
+  assert.equal(byHost.calls[0]?.headers['anthropic-version'], '2023-06-01')
+  assert.equal(byHost.calls[0]?.headers['authorization'], undefined)
+})
+
 test('usage：归一化 DeepSeek KV-Cache 命中与未命中统计', async () => {
   const { fetchImpl } = fakeFetch({
     json: {

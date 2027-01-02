@@ -114,9 +114,11 @@ function fileNameFromDisposition(value) {
   return plain !== null && plain[1] !== undefined ? plain[1].trim() : null
 }
 
+const activeDialogs = new WeakMap()
+
 async function requestTakeoff(fetchImpl, groupId) {
   if (typeof fetchImpl !== 'function') {
-    return { ok: false, error: '宿主没有 fetch；无法读取工程量统计。' }
+    return { ok: false, status: 0, code: null, field: null, error: t('quantityTakeoff.dialog.no-fetch') }
   }
   const filters = typeof groupId === 'number' ? { groupId } : {}
   let response
@@ -125,23 +127,49 @@ async function requestTakeoff(fetchImpl, groupId) {
       headers: { accept: 'application/json' },
     })
   } catch (error) {
-    return { ok: false, error: messageOf(error) }
+    return { ok: false, status: 0, code: null, field: null, error: messageOf(error) }
   }
   const parsed = await readJson(response)
   if (!parsed.ok) {
     return {
       ok: false,
+      status: response?.status ?? 0,
+      code: null,
+      field: null,
       error: response?.ok === false ? messageFromBody(null, response.status) : parsed.error,
     }
   }
   const body = parsed.body
   if (response.ok !== true) {
-    return { ok: false, error: messageFromBody(body, response.status) }
+    return {
+      ok: false,
+      status: response.status,
+      code: typeof body?.error?.code === 'string' ? body.error.code : null,
+      field: typeof body?.error?.field === 'string' ? body.error.field : null,
+      error: messageFromBody(body, response.status),
+    }
   }
   if (body === null || typeof body !== 'object' || body.ok !== true) {
-    return { ok: false, error: '服务端返回的工程量统计响应缺少 ok:true。' }
+    return {
+      ok: false,
+      status: response.status,
+      code: null,
+      field: null,
+      error: '服务端返回的工程量统计响应缺少 ok:true。',
+    }
   }
   return { ok: true, body }
+}
+
+function isMissingGroupError(result) {
+  if (result?.status !== 400) return false
+  if (result.code === 'quantity-takeoff-filter-invalid') {
+    if (result.field === 'groupId') return true
+    if (typeof result.error === 'string' && /groupId|不存在|编组|group/i.test(result.error)) {
+      return true
+    }
+  }
+  return typeof result.error === 'string' && /groupId.*不存在|不存在.*groupId/i.test(result.error)
 }
 
 function clearNode(node) {
@@ -180,6 +208,16 @@ function syncGroupOptions(select, groups, selectedId) {
  */
 export function openQuantityTakeoffDialog(api, options = {}) {
   const settings = options !== null && typeof options === 'object' ? options : {}
+  if (api !== null && typeof api === 'object') {
+    const existing = activeDialogs.get(api)
+    if (existing !== undefined) {
+      if (!existing.isClosed()) {
+        existing.focus()
+        return existing
+      }
+      activeDialogs.delete(api)
+    }
+  }
   const fetchImpl =
     settings.fetch !== undefined
       ? settings.fetch
@@ -196,6 +234,7 @@ export function openQuantityTakeoffDialog(api, options = {}) {
 
   let closed = false
   let disposeStyles = null
+  let dialog = null
   const handle = openHostDialog(api, {
     id: QUANTITY_TAKEOFF_DIALOG_ID,
     title: t('quantityTakeoff.dialog.title'),
@@ -205,7 +244,11 @@ export function openQuantityTakeoffDialog(api, options = {}) {
     className: 'bio-quantity-takeoff-dialog-shell',
     onClose: () => {
       closed = true
+      if (api !== null && typeof api === 'object' && activeDialogs.get(api) === dialog) {
+        activeDialogs.delete(api)
+      }
       if (typeof disposeStyles === 'function') disposeStyles()
+      if (typeof settings.onClose === 'function') settings.onClose()
     },
   })
   if (handle === null || handle === undefined) {
@@ -214,6 +257,11 @@ export function openQuantityTakeoffDialog(api, options = {}) {
   }
   const doc = handle.root?.ownerDocument ?? globalThis.document
   if (doc === null || doc === undefined || typeof doc.createElement !== 'function') {
+    try {
+      handle.close?.()
+    } catch {
+      // 关闭异常宿主句柄失败时仍按不可用返回 null。
+    }
     notifyHost(api, t('quantityTakeoff.dialog.no-dialog'), 'error')
     return null
   }
@@ -224,6 +272,8 @@ export function openQuantityTakeoffDialog(api, options = {}) {
     groupId: null,
     data: null,
     loading: false,
+    error: null,
+    exporting: false,
     requestSeq: 0,
   }
 
@@ -509,10 +559,16 @@ export function openQuantityTakeoffDialog(api, options = {}) {
   function selectGroupMembers(groupId) {
     const data = state.data
     const details = Array.isArray(data?.details) ? data.details : []
+    const knownGroupIds = new Set(
+      (Array.isArray(data?.facets?.groups) ? data.facets.groups : [])
+        .map((group) => group?.id)
+        .filter((id) => typeof id === 'number'),
+    )
     const ids = details
       .filter((detail) =>
         groupId === null
-          ? !Array.isArray(detail.groupIds) || detail.groupIds.length === 0
+          ? !Array.isArray(detail.groupIds) ||
+            !detail.groupIds.some((id) => knownGroupIds.has(id))
           : Array.isArray(detail.groupIds) && detail.groupIds.includes(groupId),
       )
       .map((detail) => detail.memberId)
@@ -523,10 +579,15 @@ export function openQuantityTakeoffDialog(api, options = {}) {
     const data = state.data
     clearNode(tableWrap)
     if (data === null) {
+      const text = state.loading
+        ? t('quantityTakeoff.dialog.loading')
+        : state.error !== null
+          ? state.error
+          : t('quantityTakeoff.dialog.empty')
       tableWrap.append(
         el(doc, 'div', {
           class: 'bio-quantity-takeoff-empty',
-          text: t('quantityTakeoff.dialog.loading'),
+          text,
         }),
       )
       return
@@ -664,34 +725,49 @@ export function openQuantityTakeoffDialog(api, options = {}) {
     tableWrap.append(table)
   }
 
-  async function load() {
+  async function load(loadOptions = {}) {
     if (closed) return
+    const { allowGroupFallback = true, notice = '' } = loadOptions
     const seq = ++state.requestSeq
     state.loading = true
+    state.error = null
     clearError()
     setStatus(t('quantityTakeoff.dialog.loading'))
+    if (state.data === null) renderTable()
     const result = await requestTakeoff(fetchImpl, state.groupId)
     if (closed || seq !== state.requestSeq) return
     state.loading = false
     if (!result.ok) {
+      if (allowGroupFallback && state.groupId !== null && isMissingGroupError(result)) {
+        const missingGroupId = state.groupId
+        state.groupId = null
+        groupSelect.value = ''
+        const resetNotice = t('quantityTakeoff.dialog.group-reset', { id: String(missingGroupId) })
+        notifyHost(api, resetNotice, 'warn')
+        await load({ allowGroupFallback: false, notice: resetNotice })
+        return
+      }
+      const errorMessage = t('quantityTakeoff.dialog.error', { reason: result.error })
       state.data = null
+      state.error = errorMessage
       renderTotals(null)
       renderMeta(null)
       renderSkipped(null)
-      showError(t('quantityTakeoff.dialog.error', { reason: result.error }))
+      setStatus(errorMessage)
+      showError(errorMessage)
       renderTable()
       return
     }
+    state.error = null
     state.data = result.body
     const groups = Array.isArray(result.body?.facets?.groups) ? result.body.facets.groups : []
     syncGroupOptions(groupSelect, groups, state.groupId)
     const counts = result.body.meta?.counts ?? {}
-    setStatus(
-      t('quantityTakeoff.dialog.loaded', {
-        members: String(counts.members ?? 0),
-        skipped: String(counts.skipped ?? 0),
-      }),
-    )
+    const loadedStatus = t('quantityTakeoff.dialog.loaded', {
+      members: String(counts.members ?? 0),
+      skipped: String(counts.skipped ?? 0),
+    })
+    setStatus(notice ? `${notice} ${loadedStatus}` : loadedStatus)
     renderTotals(result.body)
     renderMeta(result.body)
     renderSkipped(result.body)
@@ -699,111 +775,135 @@ export function openQuantityTakeoffDialog(api, options = {}) {
   }
 
   async function exportCsv() {
-    if (closed) return
+    if (closed || state.exporting) return
     clearError()
     if (state.data === null) {
       notifyHost(api, t('quantityTakeoff.dialog.no-data'), 'warn')
       return
     }
-    const view = state.view === 'details' ? 'details' : 'summary'
-    const fallbackName =
-      view === 'summary' ? 'quantity-takeoff-summary.csv' : 'quantity-takeoff-details.csv'
-    const filters = typeof state.groupId === 'number' ? { groupId: state.groupId } : {}
-    const fileIO = api?.fileIO
-    let target = { kind: 'download' }
-    if (fileIO !== null && typeof fileIO === 'object' && typeof fileIO.save === 'function') {
-      let chosen
-      try {
-        chosen = await fileIO.save({ name: fallbackName, mime: 'text/csv', allowPath: true })
-      } catch (error) {
-        showError(t('quantityTakeoff.dialog.export-failed', { reason: messageOf(error) }))
-        return
-      }
-      if (chosen === null || chosen === undefined) {
-        setStatus(t('quantityTakeoff.dialog.export-cancelled'))
-        return
-      }
-      if (chosen.kind === 'path' && typeof chosen.path === 'string' && chosen.path.trim() !== '') {
-        target = { kind: 'path', path: chosen.path.trim() }
-      }
+    if (typeof fetchImpl !== 'function') {
+      showError(
+        t('quantityTakeoff.dialog.export-failed', { reason: t('quantityTakeoff.dialog.no-fetch') }),
+      )
+      return
     }
-    setStatus(t('quantityTakeoff.dialog.exporting'))
-    const url = new URLSearchParams(buildTakeoffQuery(filters, view, 'csv'))
-    if (target.kind === 'path') {
-      url.set('sink', 'path')
-      url.set('path', target.path)
+    state.exporting = true
+    exportButton.disabled = true
+    try {
+      const view = state.view === 'details' ? 'details' : 'summary'
+      const fallbackName =
+        view === 'summary' ? 'quantity-takeoff-summary.csv' : 'quantity-takeoff-details.csv'
+      const filters = typeof state.groupId === 'number' ? { groupId: state.groupId } : {}
+      const fileIO = api?.fileIO
+      let target = { kind: 'download' }
+      if (fileIO !== null && typeof fileIO === 'object' && typeof fileIO.save === 'function') {
+        let chosen
+        try {
+          chosen = await fileIO.save({ name: fallbackName, mime: 'text/csv', allowPath: true })
+        } catch (error) {
+          if (closed) return
+          showError(t('quantityTakeoff.dialog.export-failed', { reason: messageOf(error) }))
+          return
+        }
+        if (closed) return
+        if (chosen === null || chosen === undefined) {
+          setStatus(t('quantityTakeoff.dialog.export-cancelled'))
+          return
+        }
+        if (chosen.kind === 'path' && typeof chosen.path === 'string' && chosen.path.trim() !== '') {
+          target = { kind: 'path', path: chosen.path.trim() }
+        }
+      }
+      setStatus(t('quantityTakeoff.dialog.exporting'))
+      const url = new URLSearchParams(buildTakeoffQuery(filters, view, 'csv'))
+      if (target.kind === 'path') {
+        url.set('sink', 'path')
+        url.set('path', target.path)
+        let response
+        try {
+          response = await fetchImpl(`${QUANTITY_TAKEOFF_ENDPOINT}?${url.toString()}`, {
+            headers: { accept: 'application/json' },
+          })
+        } catch (error) {
+          if (closed) return
+          showError(t('quantityTakeoff.dialog.export-failed', { reason: messageOf(error) }))
+          return
+        }
+        if (closed) return
+        const parsed = await readJson(response)
+        if (closed) return
+        if (!parsed.ok) {
+          showError(t('quantityTakeoff.dialog.export-failed', { reason: parsed.error }))
+          return
+        }
+        if (response?.ok !== true || parsed.body?.ok !== true) {
+          showError(
+            t('quantityTakeoff.dialog.export-failed', {
+              reason: messageFromBody(parsed.body, response?.status ?? 0),
+            }),
+          )
+          return
+        }
+        const savedPath =
+          typeof parsed.body.savedPath === 'string' ? parsed.body.savedPath : target.path
+        setStatus(t('quantityTakeoff.dialog.exported', { name: savedPath }))
+        return
+      }
       let response
       try {
         response = await fetchImpl(`${QUANTITY_TAKEOFF_ENDPOINT}?${url.toString()}`, {
-          headers: { accept: 'application/json' },
+          headers: { accept: 'text/csv' },
         })
       } catch (error) {
+        if (closed) return
         showError(t('quantityTakeoff.dialog.export-failed', { reason: messageOf(error) }))
         return
       }
-      const parsed = await readJson(response)
-      if (!parsed.ok) {
-        showError(t('quantityTakeoff.dialog.export-failed', { reason: parsed.error }))
+      if (closed) return
+      if (response?.ok !== true) {
+        let message = `HTTP ${String(response?.status ?? '')}`
+        try {
+          const parsed = await readJson(response)
+          if (closed) return
+          if (parsed.ok) message = messageFromBody(parsed.body, response?.status ?? 0)
+        } catch {
+          if (closed) return
+          // 非 JSON 错误体保留 HTTP 状态。
+        }
+        showError(t('quantityTakeoff.dialog.export-failed', { reason: message }))
         return
       }
-      if (response?.ok !== true || parsed.body?.ok !== true) {
+      let bytes
+      try {
+        bytes = await readBytes(response)
+      } catch (error) {
+        if (closed) return
+        showError(t('quantityTakeoff.dialog.export-failed', { reason: messageOf(error) }))
+        return
+      }
+      if (closed) return
+      const fileName =
+        fileNameFromDisposition(headerOf(response, 'content-disposition')) ?? fallbackName
+      const downloaded = downloadImpl({ bytes, fileName, mime: 'text/csv' })
+      if (downloaded?.ok !== true) {
         showError(
           t('quantityTakeoff.dialog.export-failed', {
-            reason: messageFromBody(parsed.body, response?.status ?? 0),
+            reason: downloaded?.reason ?? '下载未完成',
           }),
         )
         return
       }
-      const savedPath = typeof parsed.body.savedPath === 'string' ? parsed.body.savedPath : target.path
-      setStatus(t('quantityTakeoff.dialog.exported', { name: savedPath }))
-      return
+      setStatus(t('quantityTakeoff.dialog.exported', { name: downloaded.fileName ?? fileName }))
+    } finally {
+      state.exporting = false
+      if (!closed) exportButton.disabled = false
     }
-    let response
-    try {
-      response = await fetchImpl(`${QUANTITY_TAKEOFF_ENDPOINT}?${url.toString()}`, {
-        headers: { accept: 'text/csv' },
-      })
-    } catch (error) {
-      showError(t('quantityTakeoff.dialog.export-failed', { reason: messageOf(error) }))
-      return
-    }
-    if (response?.ok !== true) {
-      let message = `HTTP ${String(response?.status ?? '')}`
-      try {
-        const parsed = await readJson(response)
-        if (parsed.ok) message = messageFromBody(parsed.body, response?.status ?? 0)
-      } catch {
-        // 非 JSON 错误体保留 HTTP 状态。
-      }
-      showError(t('quantityTakeoff.dialog.export-failed', { reason: message }))
-      return
-    }
-    let bytes
-    try {
-      bytes = await readBytes(response)
-    } catch (error) {
-      showError(t('quantityTakeoff.dialog.export-failed', { reason: messageOf(error) }))
-      return
-    }
-    const fileName =
-      fileNameFromDisposition(headerOf(response, 'content-disposition')) ?? fallbackName
-    const downloaded = downloadImpl({ bytes, fileName, mime: 'text/csv' })
-    if (downloaded?.ok !== true) {
-      showError(
-        t('quantityTakeoff.dialog.export-failed', {
-          reason: downloaded?.reason ?? '下载未完成',
-        }),
-      )
-      return
-    }
-    setStatus(t('quantityTakeoff.dialog.exported', { name: downloaded.fileName ?? fileName }))
   }
 
-  renderTable()
   renderSkipped(null)
   void load()
 
-  return {
+  dialog = {
     id: QUANTITY_TAKEOFF_DIALOG_ID,
     root,
     handle,
@@ -811,6 +911,17 @@ export function openQuantityTakeoffDialog(api, options = {}) {
     setView,
     state,
     exportCsv,
+    focus: () => {
+      if (closed) return
+      if (typeof handle.focus === 'function') handle.focus()
+      else if (typeof handle.bringToFront === 'function') handle.bringToFront()
+      else if (typeof root.focus === 'function') root.focus()
+    },
+    isClosed: () => closed || handle.closed === true,
     destroy: () => handle.close?.(),
   }
+  if (!closed && api !== null && typeof api === 'object') {
+    activeDialogs.set(api, dialog)
+  }
+  return dialog
 }

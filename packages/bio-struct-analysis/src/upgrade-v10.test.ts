@@ -17,7 +17,11 @@ import { encodeIfcGuid } from '@building-in-one/bio-core'
 
 import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
 import type { ProjectDocumentV8 } from './document.ts'
-import { migrateDocumentToCurrent, upgradeV9ToV10 } from './upgrade-v10.ts'
+import {
+  migrateDocumentToCurrent,
+  normalizeLegacyLinkStiffness,
+  upgradeV9ToV10,
+} from './upgrade-v10.ts'
 import { validateDocumentForOpen, validateProjectDocumentV8 } from './validate-document.ts'
 
 const GUID = encodeIfcGuid('00000000-0000-4000-8000-000000000100')
@@ -327,4 +331,52 @@ test('迁移后的 v9 文档通过 v10 打开校验；v8 及更早仍 format-ver
   const v9Issues = validateDocumentForOpen(v9)
   assert.ok(v9Issues.some((issue) => issue.code === 'format-version-unsupported'))
   assert.match(v9Issues[0]?.message ?? '', /migrateDocumentToCurrent|upgradeV9ToV10/u)
+})
+
+test('B3-L2：normalizeLegacyLinkStiffness 仅在 linkPropertyId 为非空字符串时才删除 stiffness', () => {
+  for (const invalidPropertyId of ['', null, 123]) {
+    const doc: Record<string, unknown> = {
+      ...v9Document(),
+      formatVersion: 10,
+      members: [
+        {
+          id: 2,
+          kind: 'link',
+          joints: [1, 2],
+          linkPropertyId: invalidPropertyId,
+          stiffness: [1e6, 2e6, 3e6, 4e6, 5e6, 6e6],
+        },
+      ],
+    }
+    const result = normalizeLegacyLinkStiffness(doc)
+    assert.equal(result.changed, false, `非法 linkPropertyId=${String(invalidPropertyId)} 不应改动文档`)
+    const link = (result.document['members'] as readonly Record<string, unknown>[])[0]!
+    assert.deepEqual(
+      link['stiffness'],
+      [1e6, 2e6, 3e6, 4e6, 5e6, 6e6],
+      `非法 linkPropertyId=${String(invalidPropertyId)} 不得静默删除 stiffness`,
+    )
+    assert.equal(link['linkPropertyId'], invalidPropertyId)
+  }
+
+  // 非空字符串 linkPropertyId 仍正常清理陈旧 stiffness。
+  const validDoc: Record<string, unknown> = {
+    ...v9Document(),
+    formatVersion: 10,
+    linkProperties: [{ id: 'existing', name: 'Existing', type: 'linear', directions: {} }],
+    members: [
+      {
+        id: 2,
+        kind: 'link',
+        joints: [1, 2],
+        linkPropertyId: 'existing',
+        stiffness: [1e6, 2e6, 3e6, 4e6, 5e6, 6e6],
+      },
+    ],
+  }
+  const cleaned = normalizeLegacyLinkStiffness(validDoc)
+  assert.equal(cleaned.changed, true)
+  const cleanedLink = (cleaned.document['members'] as readonly Record<string, unknown>[])[0]!
+  assert.equal(cleanedLink['linkPropertyId'], 'existing')
+  assert.equal(Object.hasOwn(cleanedLink, 'stiffness'), false)
 })

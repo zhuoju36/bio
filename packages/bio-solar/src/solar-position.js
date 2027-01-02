@@ -206,7 +206,7 @@ export function greenwichMeanSiderealTime(utcMs) {
   const d = julianDay(utcMs) - J2000_JULIAN_DAY
   const t = d / 36525
   return normalizeDegrees(
-    280.46061837 + 360.98564736629 * d + t * (0.000387933 - t / 38710000),
+    280.46061837 + 360.98564736629 * d + t * t * (0.000387933 - t / 38710000),
   )
 }
 

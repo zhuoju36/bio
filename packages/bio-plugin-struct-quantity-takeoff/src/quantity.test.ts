@@ -457,7 +457,11 @@ test('索、线性变截面与退化组：重量/质量与表面积口径明确'
   close(cable.mass ?? Number.NaN, 0.0785 / G, '索质量')
 
   const taper = rowOf(result, 9)
-  close(taper.outerSurfaceArea ?? Number.NaN, 5.6, '矩形线性变截面外表面积')
+  close(
+    taper.outerSurfaceArea ?? Number.NaN,
+    (0.2 + 0.4) * Math.hypot(4, (0.5 - 0.3) / 2) + (0.3 + 0.5) * Math.hypot(4, (0.4 - 0.2) / 2),
+    '矩形线性变截面外表面积（含棱台斜长）',
+  )
   assert.equal(taper.innerSurfaceArea, 0)
   close(taper.volume, (4 * (0.06 + 4 * 0.12 + 0.2)) / 6, '矩形线性变截面体积')
   assert.deepEqual(taper.sectionIds, ['sec-taper-a', 'sec-taper-b'])
@@ -754,4 +758,216 @@ test('B3-M7：readQuantityTakeoff 只调用一次 analysis.document()，防止 T
       false,
     )
   }
+})
+
+test('B3-M8：工字形截面上/下翼缘宽小于腹板厚时 sectionPartPerimeters 显式拒绝', () => {
+  const narrowTop = sectionPartPerimeters({
+    shape: 'I',
+    height: 0.3,
+    flangeWidth: 0.008,
+    flangeThickness: 0.012,
+    webThickness: 0.01,
+    bottomFlangeWidth: 0.2,
+    bottomFlangeThickness: 0.012,
+  })
+  assert.equal(narrowTop.ok, false, '上翼缘宽 < 腹板厚必须返回失败')
+
+  const narrowBottom = sectionPartPerimeters({
+    shape: 'I',
+    height: 0.3,
+    flangeWidth: 0.2,
+    flangeThickness: 0.012,
+    webThickness: 0.01,
+    bottomFlangeWidth: 0.008,
+    bottomFlangeThickness: 0.012,
+  })
+  assert.equal(narrowBottom.ok, false, '下翼缘宽 < 腹板厚必须返回失败')
+})
+
+test('B3-M9：线性变截面侧表面积按圆台 / 棱台斜长精确计算（陡锥圆台、圆管、箱形、工字形）', () => {
+  const steel = material('mat-s', 'Q355', 'steel', 78.5)
+  const coneA = frameSection('sec-cone-a', '圆 D=0.2', [
+    { id: 'p1', role: 'steel', materialId: steel.id, shape: 'circle', diameter: 0.2 },
+  ])
+  const coneB = frameSection('sec-cone-b', '圆 D=2.2', [
+    { id: 'p1', role: 'steel', materialId: steel.id, shape: 'circle', diameter: 2.2 },
+  ])
+  const tubeA = frameSection('sec-tube-a', '圆管 D=0.2 t=0.02', [
+    { id: 'p1', role: 'steel', materialId: steel.id, shape: 'circle-tube', outer: 0.2, thickness: 0.02 },
+  ])
+  const tubeB = frameSection('sec-tube-b', '圆管 D=1.0 t=0.04', [
+    { id: 'p1', role: 'steel', materialId: steel.id, shape: 'circle-tube', outer: 1.0, thickness: 0.04 },
+  ])
+  const boxA = frameSection('sec-box-a', '箱形 A', [
+    { id: 'p1', role: 'steel', materialId: steel.id, shape: 'box', width: 0.4, height: 0.6, wallThickness: 0.02 },
+  ])
+  const boxB = frameSection('sec-box-b', '箱形 B', [
+    { id: 'p1', role: 'steel', materialId: steel.id, shape: 'box', width: 1.0, height: 1.4, wallThickness: 0.04 },
+  ])
+  const iA = frameSection('sec-i-a', '工字 A', [
+    {
+      id: 'p1',
+      role: 'steel',
+      materialId: steel.id,
+      shape: 'I',
+      height: 0.4,
+      flangeWidth: 0.2,
+      flangeThickness: 0.02,
+      webThickness: 0.01,
+      bottomFlangeWidth: 0.2,
+      bottomFlangeThickness: 0.02,
+    },
+  ])
+  const iB = frameSection('sec-i-b', '工字 B', [
+    {
+      id: 'p1',
+      role: 'steel',
+      materialId: steel.id,
+      shape: 'I',
+      height: 1.0,
+      flangeWidth: 0.4,
+      flangeThickness: 0.02,
+      webThickness: 0.01,
+      bottomFlangeWidth: 0.4,
+      bottomFlangeThickness: 0.02,
+    },
+  ])
+
+  const doc = withLayout(blankDoc(), {
+    materials: [steel],
+    frameSections: [coneA, coneB, tubeA, tubeB, boxA, boxB, iA, iB],
+    surfaceSections: [],
+    solidSections: [],
+    cableSections: [],
+    groups: [],
+    joints: [
+      joint(1, 0, 0, 0),
+      joint(2, 1, 0, 0), // L = 1.0（陡锥：ΔR = 1.0, slant = √2）
+      joint(3, 0, 5, 0),
+      joint(4, 2, 5, 0), // L = 2.0
+    ],
+    members: [
+      member(1, 'frame', [1, 2], {
+        sectionId: coneA.id,
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: coneA.id },
+            { at: 1, sectionId: coneB.id },
+          ],
+        },
+      }),
+      member(2, 'frame', [3, 4], {
+        sectionId: tubeA.id,
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: tubeA.id },
+            { at: 1, sectionId: tubeB.id },
+          ],
+        },
+      }),
+      member(3, 'frame', [3, 4], {
+        sectionId: boxA.id,
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: boxA.id },
+            { at: 1, sectionId: boxB.id },
+          ],
+        },
+      }),
+      member(4, 'frame', [3, 4], {
+        sectionId: iA.id,
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: iA.id },
+            { at: 1, sectionId: iB.id },
+          ],
+        },
+      }),
+    ],
+  })
+
+  const result = compute(doc)
+  // 1. 陡锥圆台：D1=0.2, D2=2.2, L=1.0 -> slant = √(1² + 1²) = √2，面积 = π·1.2·√2
+  const cone = rowOf(result, 1)
+  const expectedCone = Math.PI * 0.5 * (0.2 + 2.2) * Math.hypot(1, (2.2 - 0.2) / 2)
+  close(cone.outerSurfaceArea ?? Number.NaN, expectedCone, '陡锥圆台精确侧面积')
+  assert.equal(cone.innerSurfaceArea, 0)
+
+  // 2. 变截面圆管：外圆台 + 内圆台（id1=0.16, id2=0.92, L=2）
+  const tube = rowOf(result, 2)
+  close(
+    tube.outerSurfaceArea ?? Number.NaN,
+    Math.PI * 0.5 * (0.2 + 1.0) * Math.hypot(2, (1.0 - 0.2) / 2),
+    '变截面圆管外侧面积',
+  )
+  close(
+    tube.innerSurfaceArea ?? Number.NaN,
+    Math.PI * 0.5 * (0.16 + 0.92) * Math.hypot(2, (0.92 - 0.16) / 2),
+    '变截面圆管内侧面积',
+  )
+
+  // 3. 变截面箱形：外棱台 + 内棱台（ib1=0.36, ih1=0.56 -> ib2=0.92, ih2=1.32, L=2）
+  const box = rowOf(result, 3)
+  close(
+    box.outerSurfaceArea ?? Number.NaN,
+    (0.4 + 1.0) * Math.hypot(2, (1.4 - 0.6) / 2) + (0.6 + 1.4) * Math.hypot(2, (1.0 - 0.4) / 2),
+    '变截面箱形外侧面积',
+  )
+  close(
+    box.innerSurfaceArea ?? Number.NaN,
+    (0.36 + 0.92) * Math.hypot(2, (1.32 - 0.56) / 2) + (0.56 + 1.32) * Math.hypot(2, (0.92 - 0.36) / 2),
+    '变截面箱形内侧面积',
+  )
+
+  // 4. 变截面工字形（h: 0.4→1.0, bf: 0.2→0.4, tf=0.02, tw=0.01, L=2）
+  const iRow = rowOf(result, 4)
+  const expectedI =
+    0.5 * (0.2 + 0.4 + 0.2 + 0.4) * Math.hypot(2, 0.3) +
+    (0.02 + 0.02) * Math.hypot(2, 0.1) +
+    (0.02 + 0.02) * Math.hypot(2, 0.1) +
+    0.5 * (0.19 + 0.39) * Math.hypot(2, 0.3) +
+    0.5 * (0.19 + 0.39) * Math.hypot(2, 0.3) +
+    (0.36 + 0.96) * Math.hypot(2, 0)
+  close(iRow.outerSurfaceArea ?? Number.NaN, expectedI, '变截面工字形精确侧面积')
+  assert.equal(iRow.innerSurfaceArea, 0)
+})
+
+test('B3-M10：只含悬空 / 已删除 groupIds 的构件归入 summary「未分组」行，不静默漏计', () => {
+  const concrete = material('mat-c', 'C30', 'concrete', 25)
+  const rect = frameSection('sec-rect', '矩形 400×600', [rectPart('p1', concrete.id, 0.4, 0.6)])
+  const doc = withLayout(blankDoc(), {
+    materials: [concrete],
+    frameSections: [rect],
+    surfaceSections: [],
+    solidSections: [],
+    cableSections: [],
+    groups: [group(1, '现存组')],
+    joints: [
+      joint(1, 0, 0, 0),
+      joint(2, 2, 0, 0),
+      joint(3, 0, 2, 0),
+      joint(4, 2, 2, 0),
+      joint(5, 0, 4, 0),
+      joint(6, 2, 4, 0),
+    ],
+    members: [
+      member(1, 'frame', [1, 2], { sectionId: rect.id, groupIds: [1, 999] }),
+      member(2, 'frame', [3, 4], { sectionId: rect.id, groupIds: [999] }),
+      member(3, 'frame', [5, 6], { sectionId: rect.id }),
+    ],
+  })
+
+  const result = compute(doc)
+  assert.equal(result.totals.memberCount, 3)
+  const existingRow = result.summary.find((row) => row.groupId === 1)
+  const ungroupedRow = result.summary.find((row) => row.groupId === null)
+  assert.ok(existingRow, '应有现存组行')
+  assert.ok(ungroupedRow, '应有未分组行')
+  assert.equal(existingRow.memberCount, 1, '构件 #1 命中现存组 1')
+  assert.equal(ungroupedRow.memberCount, 2, '构件 #2（悬空组 999）与 #3（无组）均归入未分组，构件 #1 不重复进入')
+  close(ungroupedRow.volume, 2 * 0.4 * 0.6 * 2, '未分组体积包含悬空组构件 #2 与无组构件 #3')
 })

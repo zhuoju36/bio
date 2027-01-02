@@ -110,6 +110,10 @@ class StubElement {
     return this.attributes[name]
   }
 
+  removeAttribute(name) {
+    delete this.attributes[name]
+  }
+
   focus() {
     this.ownerDocument.activeElement = this
   }

@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import { createDefaultPvProject } from '@building-in-one/bio-pv-core'
 
+import { getLocale, setLocale } from '../i18n.js'
 import { createPvLayoutPanel } from '../panel.js'
 
 function createFakeDom() {
@@ -193,4 +194,49 @@ test('B3-M23 & B3-H14：非原点矩形或含孔洞屋面禁用宽高输入并�
   assert.equal(roofHint.hidden, true)
 
   unmount()
+})
+
+test('B3-L9：切换语言实时更新光伏布置面板文案，卸载后取消订阅', () => {
+  const previous = getLocale()
+  const session = createMockSession({
+    busy: false,
+    project: null,
+    derived: null,
+    issues: [],
+    error: null,
+  })
+  const { container } = createFakeDom()
+  const panel = createPvLayoutPanel({
+    session,
+    onNew: () => {},
+    onOpen: () => {},
+    onSave: () => {},
+  })
+  try {
+    setLocale('zh-CN')
+    const unmount = panel.mount(container)
+    const headline = findOne(container, (n) => n.className === 'bio-pv-headline')
+    const buttonNew = findOne(container, (n) => n.dataset?.action === 'new')
+    const meta = findOne(container, (n) => n.dataset?.role === 'pv-project-meta')
+    const orientation = findOne(container, (n) => n.dataset?.field === 'array-orientation')
+
+    assert.equal(panel.title, '光伏项目')
+    assert.equal(headline.textContent, '屋顶分布式光伏')
+    assert.equal(buttonNew.textContent, '新建')
+    assert.equal(meta.textContent, '尚未载入有效光伏项目。')
+    assert.equal(orientation.children[0].textContent, '纵向')
+
+    setLocale('en-US')
+    assert.equal(panel.title, 'PV project')
+    assert.equal(headline.textContent, 'Rooftop distributed PV')
+    assert.equal(buttonNew.textContent, 'New')
+    assert.equal(meta.textContent, 'No valid PV project is loaded yet.')
+    assert.equal(orientation.children[0].textContent, 'Portrait')
+
+    unmount()
+    setLocale('zh-CN')
+    assert.equal(headline.textContent, 'Rooftop distributed PV', '卸载后不应再响应语言变更')
+  } finally {
+    setLocale(previous)
+  }
 })

@@ -155,7 +155,7 @@ export function parseCliArgs(
     if (tokenArg === '--profile' || tokenArg === '-p') {
       const value = readNextValue(normalizedArgv, i)
       if (value === undefined) {
-        return { ok: false, error: `参数 ${tokenArg} 缺少工作台 id（可选：${SUPPORTED_PROFILES.join(' / ')}）` }
+        return { ok: false, error: `参数 ${tokenArg} 缺少配置 id（可选：${SUPPORTED_PROFILES.join(' / ')}）` }
       }
       profile = value
       i++

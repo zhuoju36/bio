@@ -385,7 +385,8 @@ export interface StreamCompletionOptions {
    *
    * 只给 planner / reviewer 用：它们的整个输出就是计划 / verdict JSON，真实模型
    * 偶尔会漏掉围栏、在 JSON 前后写解释段，甚至输出非法 JSON。JSON 模式把
-   * "结构正确"从提示词约束升级为协议约束；工具调用仍可同时使用（已实测）。
+   * "结构正确"从提示词约束升级为协议约束；当请求同时携带 `tools` 时不发送
+   * `response_format`，避免部分 OpenAI 兼容 / 本地端点返回 HTTP 400。
    */
   readonly jsonMode?: boolean
   readonly fetchImpl?: StreamFetchLike
@@ -421,11 +422,12 @@ export async function requestChatCompletionStream(
   if (options.reasoningEffort !== undefined && options.reasoningEffort !== '') {
     body['reasoning_effort'] = options.reasoningEffort
   }
-  if (options.request.tools !== undefined && options.request.tools.length > 0) {
+  const hasTools = options.request.tools !== undefined && options.request.tools.length > 0
+  if (hasTools) {
     body['tools'] = options.request.tools
     body['tool_choice'] = 'auto'
   }
-  if (options.jsonMode === true) {
+  if (options.jsonMode === true && !hasTools) {
     body['response_format'] = { type: 'json_object' }
   }
 

@@ -20,7 +20,8 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./bundle.json": "./bundle.json"
   },
   "files": [
     "dist",

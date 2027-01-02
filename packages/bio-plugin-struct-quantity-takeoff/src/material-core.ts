@@ -892,6 +892,7 @@ function buildRawTakeoff(doc: ProjectDocumentV8): RawTakeoff {
         severity: 'error',
         partial: false,
         memberId: rawId,
+        groupIds: groupIdsOfMember(raw),
       })
       continue
     }
