@@ -728,8 +728,31 @@ test('塑性铰（frame3d-plastic，globalEndForces + bases=local）能恢复应
   checkClose(stress.normalMin, P / AREA, '纯轴拉时两端四角纤维同为拉')
 })
 
-test('共旋单元（globalEndForces + bases=global）：skipped 且原因准确，不说"求解器未返回"', () => {
-  // 共旋单元内核只给全局节点分量：不能套局部 12 元组公式，但**确实返回了端力**。
+test('共旋梁柱（frame3d-corotational，globalEndForces + bases=local）能恢复应力', () => {
+  const P = 250e3
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+    ],
+    elements: [{ id: 1, type: 'frame3d-corotational', nodes: [1, 2], props: BASE_PROPS }],
+  }
+  const result = globalCaseFrom([
+    // 纯轴拉：j 端 +local[6] 是拉力（N = +local[6]）。
+    { id: 1, values: force12({ 0: -P, 6: P }), type: 'frame3d-corotational' },
+  ])
+
+  const stress = expectComplete(elementStressExtremes(model, result)[0])
+  assert.equal(stress.elementId, 1)
+  checkClose(stress.axialMax, P / AREA, '共旋梁柱轴力应力')
+  checkClose(stress.normalMax, P / AREA, '纯轴拉时合总正应力 = N/A')
+  checkClose(stress.normalMin, P / AREA, '纯轴拉时两端四角纤维同为拉')
+})
+
+test('global 口径段（旧内核共旋，globalEndForces + bases=global）：skipped 且原因准确，不说"求解器未返回"', () => {
+  // 这里刻意构造旧内核把共旋标成 global 的形状：全局分量不能套局部 12 元组公式，
+  // 但**确实返回了端力**。修复后的适配层会把共旋标成 local（见 solver.test.ts）。
   const result = globalCaseFrom([
     {
       id: 1,
@@ -761,7 +784,7 @@ test('两个端力来源都缺省：原因说"结果里没有局部端力"，不
   assert.equal(/求解器未返回/.test(item.skipped), false)
 })
 
-test('同一非线性结果里塑性铰与共旋混用：塑性铰算出应力、共旋按全局分量 skipped', () => {
+test('同一非线性结果里塑性铰与 global 口径段（旧内核共旋）混用：塑性铰算出应力、global 段 skipped', () => {
   const P = 120e3
   const model: AnalysisModel = {
     dofs: 6,

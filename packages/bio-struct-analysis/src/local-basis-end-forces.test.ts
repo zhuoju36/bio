@@ -63,7 +63,7 @@ test('入口：只有 localEndForces 且全是局部段时原样给出，不跳�
   assert.deepEqual(result.table.types, ['frame3d', 'frame3d'])
 })
 
-test('入口：只有 globalEndForces 时塑性铰（局部）保留、共旋（全局）跳过并给原因', () => {
+test('入口：只有 globalEndForces 时塑性铰（局部）保留、global 段（旧内核共旋）跳过并给原因', () => {
   // 非线性参考工况的真实形状：一张表里逐单元不同口径。
   const global = tableOf([
     { id: 1, values: force12({ 5: -150_000 }), type: 'frame3d-plastic', basis: 'local' },
@@ -78,7 +78,7 @@ test('入口：只有 globalEndForces 时塑性铰（局部）保留、共旋（
   assert.deepEqual(result.table.types, ['frame3d-plastic'])
   // 过滤掉第 2 段后必须重写 CSR：offsets 只能覆盖保留的 12 个值。
   assert.deepEqual(Array.from(result.table.offsets), [0, 12])
-  assert.equal(result.table.values.length, 12, '共旋的全局分量不能混进来')
+  assert.equal(result.table.values.length, 12, '全局口径段不能混进来')
   assert.deepEqual(Array.from(result.table.values), force12({ 5: -150_000 }))
 
   assert.equal(result.skipped.length, 1)

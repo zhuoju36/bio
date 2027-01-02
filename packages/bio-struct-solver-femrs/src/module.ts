@@ -35,7 +35,9 @@ export interface FemrsStaticResult {
    * - `frame3d` / `frame2d`：**局部**坐标 12 元组（`local = T · f_int`，节点作用在单元上的力）；
    * - `link`：**SAP2000 局部** `(u, v, w)` 12 元组（`Link::local_end_forces`；零长
    *   且 `beta = 0` 时与全局系重合）；
-   * - `shell4` / 共旋单元：**全局**节点分量（元组长度也不同，壳是 24）。
+ * - `shell4` / 共旋板壳：**全局**节点分量（元组长度也不同，壳是 24）；
+ * - `frame3d-corotational` / `truss-corotational`：**变形后局部**端力
+ *   （梁柱 12 元组、桁架 `2·ndim` 元组；见 {@link FemrsNonlinearResult} 的说明）。
    *
    * BiO 适配层会逐单元标 `bases/types`（`ElementLocalEndForces`），下游**必须**读这两个字段，
    * 禁止假设全表同一口径。符号约定抄自内核 rustdoc（`fem-core/src/analysis.rs`）：
@@ -403,15 +405,15 @@ export interface FemrsNonlinearResult {
   /**
    * **最终构形下的逐单元端力**（CSR values，与 {@link elementIds} 一一对应）。
    *
-   * ⚠️ 分量口径与线性结果**不同**：
-   *  - 共旋梁柱 / 共旋桁架 / 壳等没有"局部转角坐标"的单元 → **全局节点分量**
-   *    （`Σ相邻单元端力 = 外荷载`）；
-   *  - 若模型里混用了线性 `addFrame3D`，该单元仍是**局部** 12 元组。
+   * ⚠️ 分量口径与线性结果**不同**，且逐单元：
+   *  - 共旋梁柱 / 共旋桁架 → **变形后局部**端力（`local_end_forces`；梁柱
+   *    12 元组、桁架 `2·ndim` 元组）；
+   *  - 壳 / 板 / 膜 / 实体 / 索 → **全局节点分量**（没有局部转角坐标）；
+   *  - 集中塑性铰 → **初始局部** 12 元组。
    *
-   * 因此 BiO 适配层把整张表放进 `CaseResult.globalEndForces`，而**不是**
-   * `localEndForces`——后者会被应力恢复按局部 12 元组解释。非线性模型里
-   * 混用线性 frame3d 会被适配层显式拒绝（见 `#buildGeometry`），所以这张表
-   * 在 `SolveResult` 里确实全是全局分量。
+   * 因此 BiO 适配层把整张表放进 `CaseResult.globalEndForces`（表名保留，允许
+   * 逐单元 `bases` 混合），而**不是** `localEndForces`——后者会被应力恢复按
+   * **初始局部** 12 元组解释，套不到变形后局部系上。下游必须逐单元读 `bases`。
    */
   readonly elementForces?: Float64Array
   /** 端力偏移量（长度 = 单元数 + 1，首元素恒为 0）。 */

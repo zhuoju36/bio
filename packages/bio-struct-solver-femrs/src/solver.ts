@@ -3755,11 +3755,10 @@ export class FemrsSolver implements StructSolverService {
    * ## 结果口径
    *
    *  - `cases` 里只放**一条**参考工况（非线性不按工况叠加），位移/反力与非线性结果同源；
-   *  - 端力放进 `globalEndForces`，**不放** `localEndForces`：共旋单元给的是
-   *    **全局节点分量**，混进"逐工况可叠加"的局部端力表会污染应力恢复与组合
-   *    （见 `CaseResult.globalEndForces`）。该表的 `bases` 全部是 `'global'`，
-   *    `types` 逐单元给出内核实际类型；长度一致性由 {@link elementEndForcesOf}
-   *    在产出点保证；
+   *  - 端力放进 `globalEndForces`，**不放** `localEndForces`：非线性参考工况
+   *    不按工况叠加；该表允许逐单元 `bases`（共旋梁柱/桁架是变形后局部端力，
+   *    壳/索/实体是全局节点分量，集中塑性铰是局部 12 元组），`types` 逐单元
+   *    给出内核实际类型；长度一致性由 {@link elementEndForcesOf} 在产出点保证；
    *  - 末态端力还要减去**按参考构形折算的固端力**（`λ = 1`）：共旋 / 塑性铰单元
    *    内部没有 `f_equiv`，不扣的话自由端会残留假端弯矩（见
    *    {@link elementEndForcesOf} 的 `deadLoadCorrections`）；
@@ -3895,7 +3894,8 @@ export class FemrsSolver implements StructSolverService {
    *  - `cases` 里只放**一条**参考工况的**末态**（位移 / 反力），便于应力与验算
    *    复用现有链路；整条路径只在 `arcLength.path`（λ 与位移范数），
    *    完整位移路径**不跨层传输**（`(steps+1)×ndof` 个数只适合程序化后处理）；
-   *  - 末态端力进 `globalEndForces`（共旋单元给的是**全局节点分量**），
+   *  - 末态端力进 `globalEndForces`（共旋梁柱/桁架给**变形后局部**端力，
+   *    壳/索/实体给全局节点分量），
    *    与 `nonlinear-static` 同口径；`bases` 由 {@link elementEndForcesOf} 逐单元标注；
    *  - 末态端力要减去**按末态 λ 缩放**的固端力：折算过的单元荷载只随 λ 进参考荷载，
    *    内核端力（K·u）里没有它（见 `elementEndForcesOf` 的 `deadLoadCorrections`）；
@@ -3948,7 +3948,8 @@ export class FemrsSolver implements StructSolverService {
     }
     const result = outcome.result
     const arcLength = arcLengthOutcomeOf(result)
-    // 末态端力与非线性同口径（共旋单元是全局节点分量），但要扣掉**末态 λ** 对应的
+    // 末态端力与非线性同口径（共旋梁柱/桁架是变形后局部端力，壳/索等是全局
+    // 节点分量），但要扣掉**末态 λ** 对应的
     // 固端力：折算过的单元荷载只随 λ 进参考荷载，K·u 里没有它。
     const finalLoadFactor = arcLength.path[arcLength.path.length - 1]?.loadFactor
     const globalEndForces = elementEndForcesOf(
@@ -8164,9 +8165,11 @@ interface ElementDistributedLoad {
  * `global` 是把它用参考构形的局部轴 `[e1, e2, e3]` 转到全局后的结果。
  *
  * 为什么同时留两份：
- *  - `global` 用于 `addLoad` 施加（核内核只认全局自由度）与共旋梁柱的端力修正
- *    （它的端力是**全局节点分量**）；
- *  - `local` 用于集中塑性铰的端力修正（它的端力是**局部** 12 元组）。
+ *  - `global` 用于 `addLoad` 施加（内核只认全局自由度）；
+ *  - `local` 用于共旋梁柱/桁架与集中塑性铰的端力修正（前两者的端力是
+ *    **变形后局部**系，后者是初始局部系）。
+ *    ⚠️ 这里扣的是按**参考构形**局部轴折算的固端力；共旋局部轴随构形转动，
+ *    严格的大转动 UDL 端力应由内核导出变形后 `local_end_axes` 后旋转修正量。
  * 两者是同一份力的两种表达，不是两次计算：`global` 由 `local` 变换而来。
  */
 interface FrameDeadLoad {
@@ -10364,8 +10367,8 @@ function assertOptionalBoolean(name: string, value: unknown): void {
  *  - 线性：`frame3d` 给局部 12 元组、`shell4` 给全局 24 元组、`link` 给
  *    SAP2000 局部 `(u,v,w)` 12 元组，三者都在同一张表里，靠 `bases/types` 逐单元区分
  *    （口径不同不是"整表同一套"，不能靠猜）；
- *  - 非线性：共旋梁柱 / 共旋桁架 / 壳给全局节点分量，**集中塑性铰除外**——
- *    它沿用 `frame3d` 的局部 12 元组（内核 `local_end_forces` 同口径）。
+ *  - 非线性：共旋梁柱 / 共旋桁架给**变形后局部**端力（`local_end_forces`），
+ *    壳/板/膜/实体/索给全局节点分量；**集中塑性铰**是局部 12 元组。
  *    非线性整表仍由调用方放进 `globalEndForces`，但 `bases` 逐单元不同，
  *    下游必须读 `bases[i]`，不能假设"非线性 = 全是全局分量"。
  *
@@ -10384,8 +10387,8 @@ function assertOptionalBoolean(name: string, value: unknown): void {
  * 应力恢复会照着它算出假弯矩。
  *
  * `deadLoadCorrections` 就是"本工况折算过的杆件固端力"（按单元 id）：
- *  - 共旋梁柱的端力是**全局**节点分量 → 扣 `global`；
- *  - 集中塑性铰的端力是**局部** 12 元组 → 扣 `local`。
+ *  - 共旋梁柱 / 共旋桁架与集中塑性铰的端力都是**局部**端力（前两者是变形后
+ *    局部系，后者是初始局部系）→ 都扣 `local`；
  * 两者分量顺序都是 `[ux,uy,uz,rx,ry,rz] × 2`。弧长法由调用方先按末态 λ 缩放。
  *
  * 只有**折算过**的单元才在表里；壳与线性 `frame3d` 的 `f_equiv` 由内核自己扣，
@@ -10506,7 +10509,7 @@ function elementEndForcesOf(
   // ── 非线性杆件：扣掉按参考构形折算的固端力 ─────────────────────
   // 内核这两个单元完全不知道"曾经有分布荷载"（它被折算成 addLoad 了），
   // 所以端力 = K·u，自由端会残留假端弯矩/剪力。修正量按单元的端力口径选：
-  // 共旋梁柱是全局分量 → global；集中塑性铰是局部 12 元组 → local。
+  // 共旋梁柱/桁架是变形后局部端力，集中塑性铰是初始局部端力 → 都扣 local。
   const corrected =
     deadLoadCorrections === undefined || deadLoadCorrections.size === 0
       ? values
@@ -10539,9 +10542,10 @@ function elementEndForcesOf(
 /**
  * 一个单元的端力口径（由**单元类型 + 分析路径**决定，不是猜出来的）。
  *
- *  - 非线性路径：共旋梁柱/共旋桁架/壳（线性与共旋）只导出全局节点分量（内核事实）；
- *    集中塑性铰是**局部** 12 元组（与 `frame3d` 同口径），所以非线性表**不是**
- *    整表 global——必须逐单元读 `bases`；
+ *  - 非线性路径：共旋梁柱/共旋桁架导出**变形后局部坐标系**下的端力
+ *    （`local_end_forces`；梁柱 12 元组、桁架 `2·ndim` 元组），必须标 local；
+ *    壳/板/膜/实体/索是全局节点分量；集中塑性铰是局部 12 元组。所以非线性表
+ *    **不是**整表 global——必须逐单元读 `bases`；
  *  - 线性路径：`frame3d` 是局部 12 元组；`link` 是 SAP2000 局部
  *    `(u, v, w)` 12 元组（`Link::local_end_forces`，零长且 `beta=0` 时与全局
  *    重合）；`shell4` / `shell4-corotational` 是全局节点分量（壳是 24 元组 =
@@ -10559,6 +10563,11 @@ function endForceBasisOf(
   // 它虽然只在 nonlinear-static 下可用，但内核给的是构件局部端面力，不是全局分量。
   // 这条必须放在 `path === 'nonlinear'` 之前，否则会被错标成 global。
   if (elementType === FRAME3D_PLASTIC_ELEMENT_TYPE.id) return 'local'
+  // 共旋梁柱 / 共旋桁架：内核 `local_end_forces` 把全局节点力旋到**变形后局部
+  // 坐标系**（不是全局节点分量，也不是初始构形局部系）。端力标 local；端位移
+  // 另由 `endDisplacementBasisOf` 标 global（内核默认实现给节点全局分量）。
+  if (elementType === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id) return 'local'
+  if (elementType === TRUSS_COROTATIONAL_ELEMENT_TYPE.id) return 'local'
   // 悬链线索（P4-A 升级）：`local_end_forces` 的默认实现返回**全局节点分量**
   // （2D 4 元组 / 3D 6 元组），与共旋桁架同口径。沿程张力与索形由专用
   // catenaryResults / sampleCatenaryPoints 恢复，不能再用 j 端范数代替。
@@ -10609,6 +10618,10 @@ function endDisplacementBasisOf(
   elementType: string,
 ): ElementEndForceBasis {
   if (elementType === LINK_ELEMENT_TYPE.id) return 'global'
+  // 共旋梁柱/桁架的**端位移**是节点全局分量（内核默认实现），与它们的端力
+  // （变形后局部系）不是同一套口径；不能套用 endForceBasisOf 的 local 结论。
+  if (elementType === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id) return 'global'
+  if (elementType === TRUSS_COROTATIONAL_ELEMENT_TYPE.id) return 'global'
   return endForceBasisOf(elementId, elementType, 'linear')
 }
 

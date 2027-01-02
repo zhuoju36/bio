@@ -57,8 +57,9 @@
  * **具体的分量含义不在这里猜**：端力表是逐单元带口径的（`bases` / `types`），
  * 摘要经统一入口 `localBasisEndForces` 取端力——线性结果取 `localEndForces`
  * 的局部段、非线性参考工况取 `globalEndForces` 里集中塑性铰的局部段——再对
- * `local + (frame3d | frame3d-plastic)` 的单元按上面十一个分量取极值；其余单元
- * （如 shell4、共旋的全局分量）跳过并在 `elementForcesNote` 里列出，
+ * `local + (frame3d | frame3d-plastic | frame3d-corotational)` 的单元按上面十一个
+ * 分量取极值；其余单元（如 shell4 的全局分量、共旋桁架的 6 元组）跳过并在
+ * `elementForcesNote` 里列出，
  * **不把别的口径/单元类型的分量硬标成内力**。
  *
  * ## 质量也要有出口：总量与有质量的自由度数
@@ -512,9 +513,16 @@ const FRAME3D_TYPE = 'frame3d'
 /** 集中塑性铰的单元类型标识：局部 12 元组，与 frame3d 同分量语义。 */
 const FRAME3D_PLASTIC_TYPE = 'frame3d-plastic'
 
+/** 共旋梁柱的单元类型标识：变形后局部 12 元组，分量顺序/符号与 frame3d 同口径。 */
+const FRAME3D_COROTATIONAL_TYPE = 'frame3d-corotational'
+
 /** 能否按 frame3d 的局部 12 元组分量下标做端力摘要。 */
 function isFrame3dLocalType(type: string): boolean {
-  return type === FRAME3D_TYPE || type === FRAME3D_PLASTIC_TYPE
+  return (
+    type === FRAME3D_TYPE ||
+    type === FRAME3D_PLASTIC_TYPE ||
+    type === FRAME3D_COROTATIONAL_TYPE
+  )
 }
 
 /**
@@ -631,8 +639,9 @@ interface EndForceSummary {
  *    `globalEndForces`。集中塑性铰的端力在后者、但 `bases=local`（局部 12 元组），
  *    摘要必须能读到它——只读 `localEndForces` 会把它误报成"没有端力"；
  *  - **逐单元看口径/类型**：统一入口已过滤全局分量段；这里只对
- *    `types[i] ∈ {frame3d, frame3d-plastic}` 的单元按 {@link INTERNAL_FORCE_GROUPS}
- *    的分量取极值；其余单元（如 shell4、共旋）跳过并在 `note` 里列出来。
+ *    `types[i] ∈ {frame3d, frame3d-plastic, frame3d-corotational}` 的单元按
+ *    {@link INTERNAL_FORCE_GROUPS} 的分量取极值；其余单元（如 shell4 的全局分量、
+ *    共旋桁架的 6 元组）跳过并在 `note` 里列出来。
  *    **不假设整表都是局部 12 元组**；
  *  - **畸形 CSR / 口径标记不猜**：统一入口已经拒绝结构不可信的来源；这里仍逐段
  *    检查段长与有限值，不按下标硬读——读错的量纲比缺一项更糟。
@@ -700,7 +709,7 @@ function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
     if (end - start !== FRAME3D_END_FORCE_COMPONENTS) {
       return {
         problem:
-          `单元 ${String(elementId)} 是 frame3d / frame3d-plastic 局部端力，但有 ${end - start} 个分量，` +
+          `单元 ${String(elementId)} 是 frame3d / frame3d-plastic / frame3d-corotational 局部端力，但有 ${end - start} 个分量，` +
           `不是 ${FRAME3D_END_FORCE_COMPONENTS} 个；分量含义无法确定，` +
           '因此不给出轴力/剪力/扭矩/端弯矩极值（不按下标硬猜）',
       }
@@ -780,7 +789,8 @@ function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
       : {
           note:
             `已跳过 ${skipped.length} 个不能按局部 12 元组解释的单元：${skipped.join('；')}。` +
-            '内力极值（轴力/剪力/扭矩/双向弯矩）只统计局部坐标下的 frame3d / frame3d-plastic 分量',
+            '内力极值（轴力/剪力/扭矩/双向弯矩）只统计局部坐标下的 ' +
+            'frame3d / frame3d-plastic / frame3d-corotational 分量',
         }),
   }
 }
@@ -1512,16 +1522,18 @@ function describeRun(
           `（${runtime}）`,
       )
       // 非线性参考工况的端力在 globalEndForces 里，但口径**逐单元不同**：
-      // 集中塑性铰是局部 12 元组（已按局部元组摘要），共旋单元是全局节点分量
-      // （不能按局部元组解释）。既不能说"当前不摘要"，也不能说成"求解器未返回"。
+      // 共旋梁柱 / 集中塑性铰是局部 12 元组（已按局部元组摘要）；共旋桁架是
+      // 局部 6 元组，壳/板/膜/实体/索是全局节点分量（都不能按同一分量表解释）。
+      // 既不能说"当前不摘要"，也不能说成"求解器未返回"。
       const hasGlobalEndForces = Object.values(run.result.cases ?? {}).some(
         (outcome) => staticResultOf(outcome)?.globalEndForces !== undefined,
       )
       if (hasGlobalEndForces) {
         parts.push(
           '端力在 globalEndForces（非线性参考工况）：口径逐单元不同——' +
-            '集中塑性铰为局部 12 元组（已按局部元组摘要），' +
-            '共旋单元为全局节点分量（不能按局部元组解释，需内核按变形后构形给局部坐标）',
+            '共旋梁柱与集中塑性铰为局部 12 元组（已按局部元组摘要）；' +
+            '共旋桁架为局部 6 元组、壳/板/膜/实体/索为全局节点分量，' +
+            '不能按同一分量表解释',
         )
       }
       // 稳定性诊断是"能算但算错"的关键标记：摘要里必须与收敛性并列出现，
@@ -2175,7 +2187,7 @@ const CASE_FIELDS = {
     description:
       '六类内力的极值（每类按**绝对值取最大、符号保留**，i/j 两端都参与比较）：' +
       '轴力、剪力 y/z、扭矩、双向端弯矩。只统计 `basis="local"` 且 ' +
-      '`type ∈ {frame3d, frame3d-plastic}` 的单元；' +
+      '`type ∈ {frame3d, frame3d-plastic, frame3d-corotational}` 的单元；' +
       '没有端力、端力是全局节点分量、组合被整条跳过、或分量长度不是 12 时**整个字段省略**' +
       '（原因见 elementForcesNote）。每项都带 `component`（12 元组下标）与 `elementId`，' +
       '可回到原始数组核对',
@@ -2194,7 +2206,7 @@ const CASE_FIELDS = {
     description:
       '**向后兼容的旧字段**：局部端弯矩（frame3d 分量 4/5/10/11）里按绝对值取最大、符号保留者。' +
       '要看"绕 y / 绕 z 各自的最大值"请用 `endForces.momentY` / `endForces.momentZ`。' +
-      "只统计 basis='local' 且 type ∈ {frame3d, frame3d-plastic} 的单元；没有端力、端力是全局节点分量、" +
+      "只统计 basis='local' 且 type ∈ {frame3d, frame3d-plastic, frame3d-corotational} 的单元；没有端力、端力是全局节点分量、" +
       '组合被整条跳过、或分量长度不是 12 时省略（原因见 elementForcesNote）',
     properties: END_FORCE_EXTREMUM_PROPERTIES,
   },
@@ -2203,7 +2215,7 @@ const CASE_FIELDS = {
     description:
       '**向后兼容的旧字段**：局部轴力（frame3d 分量 6，拉正）里绝对值最大者；' +
       '要按 |N| 在 i/j 两端取最大请用 `endForces.axial`（会标明用的是 0 还是 6）。' +
-      "只统计 basis='local' 且 type ∈ {frame3d, frame3d-plastic} 的单元；" +
+      "只统计 basis='local' 且 type ∈ {frame3d, frame3d-plastic, frame3d-corotational} 的单元；" +
       '缺端力时省略（原因见 elementForcesNote）',
     properties: END_FORCE_EXTREMUM_PROPERTIES,
   },

@@ -1484,7 +1484,7 @@ test('struct.run：同一 id 在 local 表标 global、在 global 表标 local �
   assert.equal(item.elementForcesNote, undefined, '已摘要的单元不能再挂"已跳过"的原因')
 })
 
-test('struct.run：同一非线性结果里塑性铰有值、共旋被跳过并给出原因', async () => {
+test('struct.run：塑性铰（local）有值、旧内核口径的共旋 global 段被跳过并给出原因', async () => {
   const caseResult: CaseResult = {
     globalEndForces: endForceTable([
       { id: 1, values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0], type: 'frame3d-plastic', basis: 'local' },
@@ -1518,6 +1518,40 @@ test('struct.run：同一非线性结果里塑性铰有值、共旋被跳过并�
   assert.equal(item.maxBendingMoment?.value, -6000)
   assert.match(item.elementForcesNote ?? '', /frame3d-corotational/)
   assert.match(item.elementForcesNote ?? '', /全局节点分量/)
+})
+
+test('struct.run：共旋梁柱端力（bases=local，变形后局部 12 元组）纳入六类内力摘要', async () => {
+  const caseResult: CaseResult = {
+    globalEndForces: endForceTable([
+      {
+        id: 1,
+        values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0],
+        type: 'frame3d-corotational',
+        basis: 'local',
+      },
+    ]),
+  }
+  const run: AnalysisRun = {
+    ...fakeRun(6, { 共旋: caseResult }),
+    analysisType: 'nonlinear-static',
+    result: legacyResult({ cases: { 共旋: caseResult }, nonlinear: {
+        loadSteps: 1,
+        iterations: 3,
+        converged: true,
+        loadFactor: 1,
+        residualHistory: [[1e-6]],
+        stepIterations: [3],
+        displacements: new Float64Array(6),
+      } }),
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+  assert.equal(item.maxBendingMoment?.value, -6000, '共旋梁柱的局部弯矩必须进入摘要')
+  assert.equal(item.maxBendingMoment?.elementId, 1)
+  assert.equal(item.elementForcesNote, undefined, '有可摘要单元时不能挂"已跳过"原因')
 })
 
 test('struct.run：端力表的 bases 长度与 elementIds 不一致时显式给原因（不静默按错口径读）', async () => {
@@ -1561,7 +1595,7 @@ test('struct.run：端力表没有 bases/types（旧缓存形状）时给可读�
   assert.match(item.elementForcesNote ?? '', /每个单元必须恰好有一个口径标记|types 长度/)
 })
 
-test('struct.run：只有全局分量的共旋端力被跳过并给原因，不说"当前不摘要"/"求解器未返回"', async () => {
+test('struct.run：端力表标为 global 的共旋段（旧内核口径）被跳过并给原因，不说"当前不摘要"/"求解器未返回"', async () => {
   const caseResult: CaseResult = {
     displacements: new Float64Array(6),
     globalEndForces: endForceTable([
