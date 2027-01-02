@@ -653,6 +653,121 @@ test('设置保存后：监听 bio:settings-changed 重读状态，不需要刷�
   assert.equal(calls, callsAfterUnmount, '卸载后不该再发状态请求')
 })
 
+test('模型选择器：会话覆盖显示在脚注并驱动上下文窗口；改模型成功后标签与窗口同步', async () => {
+  const requested = []
+  const fetchStub = async (url) => {
+    requested.push(String(url))
+    if (String(url).startsWith('/api/ai/models')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          provider: 'deepseek',
+          providerLabel: 'DeepSeek',
+          model: 'deepseek-flash',
+          models: [
+            {
+              id: 'deepseek-flash',
+              name: 'DeepSeek Flash',
+              contextWindow: 1000000,
+              reasoningEfforts: ['high', 'max'],
+              defaultReasoningEffort: 'high',
+            },
+            {
+              id: 'deepseek-v4-pro',
+              name: 'DeepSeek V4 Pro',
+              contextWindow: 2000000,
+              reasoningEfforts: ['high', 'max'],
+              defaultReasoningEffort: 'high',
+            },
+          ],
+        }),
+      }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }
+  let selection = {
+    provider: 'deepseek',
+    model: 'deepseek-v4-pro',
+    reasoningEffort: 'max',
+  }
+  const snapshotOf = () => ({ id: 's-model-0001', modelSelection: selection, messages: [] })
+  const savedSelections = []
+  const session = {
+    id: 's-model-0001',
+    projectId: null,
+    get snapshot() {
+      return snapshotOf()
+    },
+    async restoreCurrent() {
+      return snapshotOf()
+    },
+    async ensure() {
+      return snapshotOf()
+    },
+    async selectModel(next) {
+      savedSelections.push(next)
+      selection =
+        next === null
+          ? null
+          : {
+              provider: next.provider,
+              model: next.model,
+              ...(next.reasoningEffort === undefined
+                ? {}
+                : { reasoningEffort: next.reasoningEffort }),
+            }
+      return { ok: true, session: snapshotOf() }
+    },
+    reset() {
+      return Promise.resolve()
+    },
+    setProject() {},
+  }
+  const { container, document, unmount } = mountPanel({
+    fetch: fetchStub,
+    session,
+    getTools: () => null,
+    readStatus: async () => ({
+      configured: true,
+      provider: 'deepseek',
+      providerLabel: 'DeepSeek',
+      model: 'deepseek-flash',
+      reasoningEffort: '',
+      contextWindow: 1048576,
+    }),
+  })
+  await flush()
+  await flush()
+
+  const label = () => findByClass(container, 'bio-ai-model')[0]
+  assert.equal(label().textContent, 'DeepSeek · DeepSeek V4 Pro · max')
+  const meter = () => findByClass(container, 'bio-ai-context-meter')[0]
+  assert.match(meter().textContent, /\/ 2,000,000 tokens/u, '上下文窗口应取所选模型的目录元数据')
+
+  click(label())
+  const popover = findByClass(document.body, 'bio-ai-model-popover')[0]
+  assert.ok(popover, 'popover 挂在 body')
+  assert.doesNotMatch(popover.className, /is-hidden/u)
+  click(findByClass(popover, 'bio-ai-model-cell')[0])
+  const v4 = findByClass(popover, 'bio-ai-model-option').find((option) =>
+    option.textContent.includes('DeepSeek V4 Pro'),
+  )
+  assert.equal(v4.getAttribute('aria-checked'), 'true')
+  click(
+    findByClass(popover, 'bio-ai-model-option').find((option) =>
+      option.textContent.includes('DeepSeek Flash'),
+    ),
+  )
+  await flush()
+  assert.deepEqual(savedSelections, [{ provider: 'deepseek', model: 'deepseek-flash' }])
+  assert.equal(label().textContent, 'DeepSeek · DeepSeek Flash · high')
+  assert.match(meter().textContent, /\/ 1,000,000 tokens/u)
+  assert.match(popover.className, /is-hidden/u)
+  unmount()
+})
+
 /* ────────────────────────────── 提案卡 ────────────────────────────── */
 
 test('自动应用（P273）：写工具直接执行，没有提案卡/确认按钮，摘要进对话', async () => {

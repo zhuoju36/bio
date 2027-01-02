@@ -439,20 +439,262 @@ export const ASSISTANT_STYLES = `
 }
 
 /*
- * 当前模型（输入框下方脚注最右）：与上下文占用同排队，行高/基线一致。
- * 可收缩 + ellipsis，长模型名省略而不是把上下文占用挤掉（占用本身是
- * flex:none）；不参与输入行的任何尺寸计算。
+ * 当前模型 / 思考强度入口（输入框下方脚注最右）：与上下文占用同排队，
+ * 行高/基线一致。它是按钮：文字可收缩 + ellipsis，箭头由 ::after 画，
+ * 不把下拉/保存中的装饰字符塞进可读名称；不参与输入行的任何尺寸计算。
  */
 .bio-ai-input-foot .bio-ai-model {
   flex: 0 1 auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--bio-space-1);
   min-width: 0;
-  max-width: 36%;
-  padding: 0 var(--bio-space-2) var(--bio-space-1) 0;
-  overflow: hidden;
+  max-width: 44%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 var(--bio-space-1) var(--bio-space-1);
+  border: 0;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
   color: var(--bio-muted);
+  cursor: pointer;
+  font: var(--bio-font-ui) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+}
+.bio-ai-input-foot .bio-ai-model:hover:not(:disabled),
+.bio-ai-input-foot .bio-ai-model[aria-expanded='true'] {
+  background: var(--bio-hover);
+  color: var(--bio-text);
+}
+.bio-ai-input-foot .bio-ai-model:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
+}
+.bio-ai-input-foot .bio-ai-model:disabled {
+  color: var(--bio-disabled);
+  cursor: default;
+}
+.bio-ai-input-foot .bio-ai-model::after {
+  flex: none;
+  content: '▾';
+  color: var(--bio-muted);
+  font-size: 0.85em;
+}
+.bio-ai-input-foot .bio-ai-model[aria-expanded='true']::after {
+  transform: rotate(180deg);
+}
+.bio-ai-input-foot .bio-ai-model[data-state='saving']::after {
+  content: '…';
+}
+.bio-ai-model-label {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: var(--bio-font-ui) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/*
+ * 模型选择浮层：与 DSH 的 composer model seat 同结构（根菜单 → 模型/强度
+ * 两个下钻页）。挂 body，固定定位，避免被 AI 槽位的 overflow:hidden 裁掉。
+ * 360px 是 DSH 的面板宽度上限；其余颜色、间距、字号、圆角都来自 token。
+ */
+.bio-ai-model-popover {
+  position: fixed;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - var(--bio-space-4)));
+  max-height: min(420px, calc(100vh - var(--bio-space-4)));
+  padding: var(--bio-space-1);
+  overflow: hidden;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  box-shadow: 0 10px 32px var(--bio-shadow);
+  font-size: var(--bio-font-sm);
+  line-height: 1.5;
+}
+.bio-ai-model-popover.is-hidden {
+  display: none;
+}
+.bio-ai-model-error {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+}
+.bio-ai-model-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.bio-ai-model-retry {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--bio-accent-text);
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+}
+.bio-ai-model-status,
+.bio-ai-model-note {
+  padding: var(--bio-space-1) var(--bio-space-2);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+}
+.bio-ai-model-note {
+  color: var(--bio-warn);
+}
+.bio-ai-model-cell {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  width: 100%;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border: 0;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-text);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.bio-ai-model-cell:hover:not(:disabled),
+.bio-ai-model-cell:focus-visible {
+  background: var(--bio-hover);
+  outline: none;
+}
+.bio-ai-model-cell:focus-visible,
+.bio-ai-model-option:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--bio-accent-border);
+}
+.bio-ai-model-cell:disabled {
+  color: var(--bio-disabled);
+  cursor: default;
+}
+.bio-ai-model-cell.is-secondary {
+  margin-top: var(--bio-space-1);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-ai-model-cell-label {
+  flex: none;
+  color: var(--bio-muted);
+}
+.bio-ai-model-cell-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-ai-model-cell-chevron {
+  flex: none;
+  color: var(--bio-muted);
+}
+.bio-ai-model-search-row {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  padding: 0 var(--bio-space-1) var(--bio-space-1);
+}
+.bio-ai-model-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  outline: none;
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: inherit;
+}
+.bio-ai-model-search:focus {
+  border-color: var(--bio-accent-border);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
+}
+.bio-ai-model-search-clear {
+  flex: none;
+  padding: 0 var(--bio-space-1);
+  border: 0;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  cursor: pointer;
+  font: inherit;
+}
+.bio-ai-model-search-clear:hover:not(:disabled) {
+  background: var(--bio-hover);
+  color: var(--bio-text);
+}
+.bio-ai-model-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.bio-ai-model-group-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  background: var(--bio-panel);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-ai-model-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bio-space-2);
+  width: 100%;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border: 0;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-text);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+}
+.bio-ai-model-option:hover:not(:disabled),
+.bio-ai-model-option:focus-visible,
+.bio-ai-model-option.is-active {
+  background: var(--bio-hover);
+  outline: none;
+}
+.bio-ai-model-option[aria-checked='true'] {
+  color: var(--bio-accent-text);
+}
+.bio-ai-model-option:disabled {
+  color: var(--bio-disabled);
+  cursor: default;
+}
+.bio-ai-model-option-copy {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.bio-ai-model-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-ai-model-option-check {
+  flex: none;
+  color: var(--bio-accent-text);
+  text-align: right;
 }
 
 .bio-ai-chat {

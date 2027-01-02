@@ -116,6 +116,7 @@ HTTP 面（demo 服务端）：
 | `GET /api/ai/session/:id/events?after=` | 事件回放（`seq > after`） |
 | `POST /api/ai/session/:id/events` | 客户端追加事件（运行时同步工具/计划/邮箱） |
 | `POST /api/ai/session/:id/messages` | 同步消息快照（刷新恢复用） |
+| `POST /api/ai/session/:id/model` | 保存 / 清除会话级模型与思考强度（`selection:null` = 跟随设置） |
 | `POST /api/ai/session/:id/stop` | 停止（abort 在途 provider；计划 halted） |
 | `POST /api/ai/session/:id/plan` | `propose` / `approve` / `return` / `resume` |
 
@@ -348,3 +349,30 @@ localStorage，旧 `bio.ai.session.*` 键在挂载时清理；旧集中存储不
 移除。切换工作区会停止旧 turn、清运行态并从新项目的指针恢复；切换期间旧
 turn 的工具调用会被拒绝。命令历史仍按 profile 存在
 `bio-ai.command-history.v1.<profileId>`。
+
+## 后续变更（2027-01-02）：会话级模型与思考强度
+
+输入框脚注的模型标签改为 DSH 对齐的选择按钮（`client/model-selector.js`）：
+根菜单进入「模型 / 思考强度」两个下钻页，模型超过 4 个时支持搜索。选择写入
+会话快照的 `modelSelection`，形状为 `{provider, model, reasoningEffort?}`；
+`null`（或字段缺失的旧会话）表示跟随设置页默认值。服务端在写入时按当前
+provider 的 `/models` 目录校验模型与强度（422 拒绝非法选择），`/api/ai/chat`
+与 `/api/ai/chat/stream` 在请求开始时解析会话覆盖并传给 `AiService`；旧的
+provider 覆盖在设置页切换服务商后自动失效。`/models` 目录做进程内缓存，设置、
+凭据或 profile 变化后失效。provider 本身不在选择器里切换——当前配置仍只有
+一套凭据，多 provider 分组需要另行设计凭据存储。
+
+内置供应商同时参考 DSH 安装目录扩展为 DeepSeek、Kimi、通义千问、智谱、
+MiniMax、小米、蚂蚁百灵、OpenAI、Anthropic、Google Gemini（外加 custom）。
+全部使用 OpenAI 兼容的 `/chat/completions`；Anthropic 与 Google 走官方
+OpenAI 兼容层，其中 Anthropic 兼容层忽略 `reasoning_effort`，所以 Claude
+条目不带强度档位。每个内置供应商带一份精选模型清单（`/models` 失败时的
+兜底与元数据补齐），`/api/ai/verify` 仍只做真实连接测试，不把“有内置清单”
+当成“密钥有效”。
+
+自定义模型允许指向私网 / 本机地址：公网主机只接受 https，私网 / 本机可使用
+https 或 http。设置页保存私网地址前必须由用户确认，`/api/settings/update`
+对未确认请求返回 409 `ai-private-network-confirmation-required`；确认后运行时
+允许已保存的私网地址。链路本地、组播、保留地址与云元数据 IP / 主机名始终
+拒绝，不因确认而放行。这样局域网私有模型不再依赖管理员环境开关，同时保留
+对云元数据与公网明文的防护。

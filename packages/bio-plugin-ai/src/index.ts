@@ -15,6 +15,13 @@ import type { FakeProvider } from './fake-provider.ts'
 import { describeImageProviderError, messagesHaveImageParts } from './image-errors.ts'
 import { requestChatCompletionStream } from './stream.ts'
 
+export { inspectAiBaseUrl } from './base-url.ts'
+export type {
+  AiBaseUrlAddressClass,
+  AiBaseUrlInspection,
+  AiBaseUrlRisk,
+} from './base-url.ts'
+
 /**
  * AI 助手插件（服务端半边）。
  *
@@ -26,6 +33,24 @@ import { requestChatCompletionStream } from './stream.ts'
  * 密钥不进浏览器是刻意的：浏览器能读到的东西，用户也能读到，
  * 而一个能花额度的 key 不该出现在页面里。
  */
+
+/**
+ * 设置页可选的内置供应商顺序（不含只能在测试环境由 `AI_PROVIDER=fake` 打开的 fake）。
+ * 先把国内常用服务放在前面，再接 OpenAI / Anthropic / Google，custom 永远在最后。
+ */
+export const AI_PROVIDER_VALUES = [
+  'deepseek',
+  'kimi',
+  'qwen',
+  'zhipu',
+  'minimax',
+  'xiaomi',
+  'antling',
+  'openai',
+  'anthropic',
+  'google',
+  'custom',
+] as const
 
 /**
  * 插件配置。
@@ -40,7 +65,7 @@ export const AI_CONFIG = defineConfig({
       kind: 'select',
       label: '服务商',
       default: 'deepseek',
-      values: ['deepseek', 'kimi', 'custom'],
+      values: [...AI_PROVIDER_VALUES],
       description:
         '决定下面接口地址 / 模型 / 密钥环境变量的默认值；custom 为自定义 OpenAI 兼容服务，接口地址必须显式填写。显式填写下面字段则覆盖预设。',
     },
@@ -48,20 +73,19 @@ export const AI_CONFIG = defineConfig({
       kind: 'string',
       label: '接口地址',
       default: '',
-      // 只收 https://；本地开发要 http://127.0.0.1 时应通过环境变量显式放行，
-      // 这里仍给出可保存的形状（空串 = 按服务商预设）。
-      pattern:
-        '^(?:https://[^\\s]+|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?(?:/[^\\s]*)?)?$',
+      // 这里只校验 URL 形状；公网 http / 元数据 / 私网确认等语义校验在保存
+      // 路由（inspectAiBaseUrl）与运行时（base-url.ts）完成。
+      pattern: '^(?:https?://[^\\s]+)?$',
       description:
-        '留空 = 按服务商：DeepSeek https://api.deepseek.com；Kimi https://api.moonshot.cn/v1（OpenAI 兼容）。选择 custom 时必须填自定义根地址（如 https://example.com/v1）。只接受 https://；默认拒绝私网 / 回环 / 元数据地址。本地开发用 http://127.0.0.1 时需 ' +
-        '由部署方启用本地地址访问。换成非预设主机时必须重新填写 API Key（不会继承旧配置）。路径会自动补 /chat/completions',
+        '留空 = 按所选服务商的内置 OpenAI 兼容端点（DeepSeek / Kimi / 通义千问 / 智谱 / MiniMax / 小米 / 蚂蚁百灵 / OpenAI / Anthropic / Google）。Anthropic 与 Google 使用官方 OpenAI 兼容层。选择 custom 时必须填自定义根地址（如 https://example.com/v1）。公网主机只接受 https://；私网 / 本机地址可使用 https:// 或 http://，保存时会弹出风险确认。链路本地 / 元数据地址一律拒绝。' +
+        '换成非预设主机时必须重新填写 API Key（不会继承旧配置）。路径会自动补 /chat/completions',
     },
     model: {
       kind: 'string',
       label: '模型',
       default: '',
       description:
-        '留空 = 按服务商：DeepSeek deepseek-flash（可换 deepseek-v4-pro）；Kimi kimi-k3.1-pro（可换 kimi-k3.1-pro-highspeed / kimi-k3）；custom 时必须填写自定义端点支持的模型 id。设置页会在选择服务商后从服务商 /models 读取可用模型，custom 也可手动填写模型。',
+        '留空 = 按服务商默认模型（例如 DeepSeek deepseek-flash、OpenAI gpt-5.4、Anthropic claude-opus-5-6、Google gemini-3.5-flash、通义千问 qwen3.8-max、智谱 glm-5.4、MiniMax MiniMax-M4、小米 mimo-v2.6-pro、蚂蚁百灵 Ling-3.2-flash）；custom 时必须填写自定义端点支持的模型 id。设置页会在选择服务商后从服务商 /models 读取可用模型，内置服务商在没有目录接口时使用内置模型清单；custom 也可手动填写模型。',
     },
     reasoningEffort: {
       kind: 'string',
@@ -93,13 +117,25 @@ export const AI_CONFIG = defineConfig({
       // 敏感值：设置服务不回传明文（/api/settings 只给"已配置"），表单渲染密码框
       secret: true,
       description:
-        '留空则使用服务端已预先配置的 API Key（DeepSeek / Kimi 可由环境变量提供；custom 不继承旧服务商的 key，必须在此填写）；也可在此填写。',
+        '留空则使用服务端已预先配置的 API Key（各内置服务商可由对应的环境变量提供；custom 不继承旧服务商的 key，必须在此填写）；也可在此填写。',
     },
   },
 })
 
 /** 当前支持的服务商。`custom` 是用户自填 URL / 模型的 OpenAI 兼容端点；`fake` 只能由环境变量开启。 */
-export type AiProvider = 'deepseek' | 'kimi' | 'custom' | 'fake'
+export type AiProvider =
+  | 'deepseek'
+  | 'kimi'
+  | 'qwen'
+  | 'zhipu'
+  | 'minimax'
+  | 'xiaomi'
+  | 'antling'
+  | 'openai'
+  | 'anthropic'
+  | 'google'
+  | 'custom'
+  | 'fake'
 
 /** 一个服务商的默认连接参数（纯数据，便于设置页说明与单测）。 */
 export interface AiProviderPreset {
@@ -111,33 +147,232 @@ export interface AiProviderPreset {
   readonly model: string
   /** 按优先级尝试的密钥环境变量。 */
   readonly apiKeyEnv: readonly string[]
+  /**
+   * 内置模型清单：`/models` 不可用（例如 Anthropic 兼容层没有 OpenAI 形状的
+   * 模型列表）或读取失败时的兜底；远端可读时用于补齐思考强度等元数据。
+   */
+  readonly models: readonly AiModelOption[]
 }
 
 /**
- * 服务商预设。
+ * 服务商预设（对齐 DSH 的“内置供应商 + 安装目录”思路）。
  *
- * 出处（2026-11-25 官方文档）：
- * - DeepSeek：<https://api-docs.deepseek.com/zh-cn/index.html>
- *   base_url `https://api.deepseek.com`，模型 `deepseek-flash` / `deepseek-v4-pro`，
- *   密钥环境变量 `DEEPSEEK_API_KEY`。
- * - Kimi：<https://platform.kimi.com/docs/api/overview>
- *   OpenAI 兼容 base_url `https://api.moonshot.cn/v1`，模型 `kimi-k3.1-pro`
- *   （另有 `kimi-k3.1-pro-highspeed`、`kimi-k3`），密钥环境变量
- *   `MOONSHOT_API_KEY`。Codex 接入文档也用同一 base_url、但环境变量名为
- *   `KIMI_API_KEY`，因此两者都接受，按文档优先 `MOONSHOT_API_KEY`。
+ * 传输层统一走 OpenAI 兼容的 `/chat/completions`，所以内置供应商的 baseUrl
+ * 都是各自的 OpenAI 兼容端点（OpenAI / Anthropic / Gemini 使用官方兼容层；
+ * Anthropic 兼容层会忽略 `reasoning_effort`，因此 Claude 的内置条目不带强度
+ * 档位，不伪造不可用的选项）。模型清单是参考 DSH 安装目录的精选子集，远端
+ * `/models` 可读时仍以远端为准并合并这里的元数据。
  */
+function aiModel(
+  id: string,
+  name: string,
+  contextWindow: number,
+  options: {
+    readonly maxOutputTokens?: number
+    readonly reasoningEfforts?: readonly string[]
+    readonly defaultReasoningEffort?: string
+  } = {},
+): AiModelOption {
+  const efforts = options.reasoningEfforts
+  return {
+    id,
+    name,
+    contextWindow,
+    ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
+    ...(efforts === undefined ? {} : { reasoningEfforts: efforts }),
+    ...(options.defaultReasoningEffort === undefined
+      ? {}
+      : { defaultReasoningEffort: options.defaultReasoningEffort }),
+    supportsReasoning: efforts !== undefined && efforts.length > 0,
+  }
+}
+
 export const PROVIDER_PRESETS = {
   deepseek: {
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-flash',
     apiKeyEnv: ['DEEPSEEK_API_KEY'],
+    models: [
+      aiModel('deepseek-flash', 'DeepSeek V4.1 Flash', 1000000, {
+        maxOutputTokens: 384000,
+        reasoningEfforts: ['low', 'high', 'max'],
+      }),
+      aiModel('deepseek-v4-pro', 'DeepSeek V4 Pro', 1000000, {
+        maxOutputTokens: 384000,
+        reasoningEfforts: ['high', 'max'],
+      }),
+    ],
   },
   kimi: {
     label: 'Kimi',
     baseUrl: 'https://api.moonshot.cn/v1',
     model: 'kimi-k3.1-pro',
     apiKeyEnv: ['MOONSHOT_API_KEY', 'KIMI_API_KEY'],
+    models: [
+      aiModel('kimi-k3.1-pro', 'Kimi K3.1 Pro', 1048576, {
+        maxOutputTokens: 1048576,
+        reasoningEfforts: ['low', 'high', 'max'],
+        defaultReasoningEffort: 'max',
+      }),
+      aiModel('kimi-k3.1-pro-highspeed', 'Kimi K3.1 Pro Highspeed', 1048576, {
+        maxOutputTokens: 1048576,
+        reasoningEfforts: ['low', 'high', 'max'],
+        defaultReasoningEffort: 'max',
+      }),
+      aiModel('kimi-k3', 'Kimi K3', 1048576, {
+        maxOutputTokens: 1048576,
+        reasoningEfforts: ['low', 'high', 'max'],
+        defaultReasoningEffort: 'max',
+      }),
+    ],
+  },
+  qwen: {
+    label: '通义千问',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen3.8-max',
+    apiKeyEnv: ['DASHSCOPE_API_KEY'],
+    models: [
+      aiModel('qwen3.8-max', 'Qwen3.8 Max', 1000000, { maxOutputTokens: 131072 }),
+      aiModel('qwen4-max', 'Qwen4 Max', 1000000, { maxOutputTokens: 262144 }),
+      aiModel('qwen3.8-flash', 'Qwen3.8 Flash', 1000000, { maxOutputTokens: 131072 }),
+      aiModel('qwen3.7-plus', 'Qwen3.7 Plus', 1000000, { maxOutputTokens: 65536 }),
+    ],
+  },
+  zhipu: {
+    label: '智谱',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    model: 'glm-5.4',
+    apiKeyEnv: ['ZHIPUAI_API_KEY', 'ZAI_API_KEY'],
+    models: [
+      aiModel('glm-5.4', 'GLM-5.4', 1000000, {
+        maxOutputTokens: 131072,
+        reasoningEfforts: ['low', 'high', 'max'],
+      }),
+      aiModel('glm-5.3', 'GLM-5.3', 1000000, {
+        maxOutputTokens: 131072,
+        reasoningEfforts: ['low', 'high', 'max'],
+      }),
+      aiModel('glm-5.3-flash', 'GLM-5.3-Flash', 1000000, {
+        maxOutputTokens: 131072,
+        reasoningEfforts: ['low', 'high', 'max'],
+      }),
+    ],
+  },
+  minimax: {
+    label: 'MiniMax',
+    baseUrl: 'https://api.minimax.cn/v1',
+    model: 'MiniMax-M4',
+    apiKeyEnv: ['MINIMAX_API_KEY', 'MINIMAX_CN_API_KEY'],
+    models: [
+      aiModel('MiniMax-M4', 'MiniMax-M4', 1000000, {
+        maxOutputTokens: 262144,
+        reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      }),
+      aiModel('MiniMax-M4-Highspeed', 'MiniMax-M4-Highspeed', 1000000, {
+        maxOutputTokens: 262144,
+        reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      }),
+      aiModel('MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash', 1000000, {
+        maxOutputTokens: 524288,
+        reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      }),
+      aiModel('MiniMax-M3', 'MiniMax-M3', 1000000, { maxOutputTokens: 524288 }),
+      aiModel('MiniMax-M2.7', 'MiniMax-M2.7', 204800, { maxOutputTokens: 131072 }),
+    ],
+  },
+  xiaomi: {
+    label: '小米',
+    baseUrl: 'https://api.xiaomimimo.com/v1',
+    model: 'mimo-v2.6-pro',
+    apiKeyEnv: ['MIMO_API_KEY', 'XIAOMI_API_KEY'],
+    models: [
+      aiModel('mimo-v2.6-pro', 'MiMo-V2.6-Pro', 1048576, { maxOutputTokens: 131072 }),
+      aiModel('mimo-v2.6-flash', 'MiMo-V2.6-Flash', 1048576, { maxOutputTokens: 131072 }),
+      aiModel('mimo-v2.6-pro-ultraspeed', 'MiMo-V2.6-Pro-UltraSpeed', 1048576, {
+        maxOutputTokens: 131072,
+      }),
+    ],
+  },
+  antling: {
+    label: '蚂蚁百灵',
+    baseUrl: 'https://api.ant-ling.com/v1',
+    model: 'Ling-3.2-flash',
+    apiKeyEnv: ['ANT_LING_API_KEY'],
+    models: [
+      aiModel('Ling-3.2-flash', 'Ling 3.2 Flash', 1000000, { maxOutputTokens: 32768 }),
+      aiModel('Ling-3.1-flash', 'Ling 3.1 Flash', 1000000, { maxOutputTokens: 32768 }),
+      aiModel('Ling-3.0-flash', 'Ling 3.0 Flash', 262144, { maxOutputTokens: 32768 }),
+      aiModel('Ling-3.0-flash-VL', 'Ling 3.0 Flash VL', 262144, { maxOutputTokens: 32768 }),
+      aiModel('Ling-3.0-tiny', 'Ling 3.0 Tiny', 131072, { maxOutputTokens: 32768 }),
+    ],
+  },
+  openai: {
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-5.4',
+    apiKeyEnv: ['OPENAI_API_KEY'],
+    models: [
+      aiModel('gpt-5.4', 'GPT-5.4', 272000, {
+        maxOutputTokens: 128000,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
+        defaultReasoningEffort: 'none',
+      }),
+      aiModel('gpt-5.4-mini', 'GPT-5.4 mini', 400000, {
+        maxOutputTokens: 128000,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
+        defaultReasoningEffort: 'none',
+      }),
+      aiModel('gpt-5.4-pro', 'GPT-5.4 Pro', 1050000, {
+        maxOutputTokens: 128000,
+        reasoningEfforts: ['medium', 'high', 'xhigh'],
+      }),
+      aiModel('gpt-5.2', 'GPT-5.2', 400000, {
+        maxOutputTokens: 128000,
+        reasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
+        defaultReasoningEffort: 'none',
+      }),
+      aiModel('gpt-4.1', 'GPT-4.1', 1047576, { maxOutputTokens: 32768 }),
+    ],
+  },
+  anthropic: {
+    label: 'Anthropic',
+    // OpenAI SDK 兼容层；reasoning_effort 会被忽略，内置条目因此不提供强度档位。
+    baseUrl: 'https://api.anthropic.com/v1',
+    model: 'claude-opus-5-6',
+    apiKeyEnv: ['ANTHROPIC_API_KEY'],
+    models: [
+      aiModel('claude-opus-5-6', 'Claude Opus 5.6', 1000000, { maxOutputTokens: 128000 }),
+      aiModel('claude-opus-5-5', 'Claude Opus 5.5', 1000000, { maxOutputTokens: 128000 }),
+      aiModel('claude-opus-5', 'Claude Opus 5', 1000000, { maxOutputTokens: 128000 }),
+      aiModel('claude-sonnet-5-6', 'Claude Sonnet 5.6', 1000000, { maxOutputTokens: 128000 }),
+      aiModel('claude-sonnet-5-5', 'Claude Sonnet 5.5', 1000000, { maxOutputTokens: 128000 }),
+      aiModel('claude-sonnet-5', 'Claude Sonnet 5', 1000000, { maxOutputTokens: 128000 }),
+      aiModel('claude-haiku-5-5', 'Claude Haiku 5.5', 1000000, { maxOutputTokens: 128000 }),
+      aiModel('claude-haiku-4-5', 'Claude Haiku 4.5', 200000, { maxOutputTokens: 128000 }),
+    ],
+  },
+  google: {
+    label: 'Google Gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-3.5-flash',
+    apiKeyEnv: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+    models: [
+      aiModel('gemini-3.8-flash', 'Gemini 3.8 Flash', 1048576, {
+        maxOutputTokens: 65536,
+        reasoningEfforts: ['low', 'medium', 'high'],
+      }),
+      aiModel('gemini-3.5-flash', 'Gemini 3.5 Flash', 1048576, {
+        maxOutputTokens: 65536,
+        reasoningEfforts: ['minimal', 'low', 'medium', 'high'],
+      }),
+      aiModel('gemini-3.1-pro-preview', 'Gemini 3.1 Pro Preview', 1048576, {
+        maxOutputTokens: 65536,
+        reasoningEfforts: ['low', 'medium', 'high'],
+      }),
+      aiModel('gemini-2.5-pro', 'Gemini 2.5 Pro', 1048576, { maxOutputTokens: 65536 }),
+      aiModel('gemini-2.5-flash', 'Gemini 2.5 Flash', 1048576, { maxOutputTokens: 65536 }),
+    ],
   },
   // 用户自填 URL / 模型 / 密钥的 OpenAI 兼容端点。空 baseUrl 是刻意的：
   // 没有"默认地址"可猜，必须在设置页填写。
@@ -146,6 +381,7 @@ export const PROVIDER_PRESETS = {
     baseUrl: '',
     model: '',
     apiKeyEnv: [],
+    models: [],
   },
   // 仅测试 / 演示：`AI_PROVIDER=fake` 时启用脚本化回复。没有密钥、不发网络请求；
   // 配置里的 provider 下拉框不列出它（生产配置无法选中）。
@@ -154,8 +390,9 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'fake://scripted',
     model: 'fake-scripted',
     apiKeyEnv: [],
+    models: [],
   },
-} as const satisfies Record<AiProvider, AiProviderPreset>
+} satisfies Record<AiProvider, AiProviderPreset>
 
 /** 配置里与连接有关的部分。 */
 export interface AiConnectionConfig {
@@ -207,30 +444,39 @@ function trimTrailingSlashes(value: string): string {
  * 把插件配置 + 环境变量解析成实际连接参数。
  *
  * 规则（显式永远优先）：
- * 1. `provider` 支持 `deepseek` / `kimi` / `custom`；`custom` 的接口地址与模型都由用户填写；
+ * 1. `provider` 支持 `AI_PROVIDER_VALUES` 中的内置服务商与 `custom`；`custom` 的
+ *    接口地址与模型都由用户填写；未知值回退到 DeepSeek；
  * 2. `baseUrl` / `model` 留空才用服务商预设；
  * 3. `apiKey` 显式值 → 服务商环境变量（按预设顺序）→ `BIO_AI_API_KEY`；
  * 4. **`baseUrl` 偏离预设主机时，不继承配置里旧 key 或环境变量 key**：显式
  *    `apiKey` 才带走，否则视为未配置，强制用户重新输入。这是防"只改地址、
  *    把服务端密钥带去攻击者主机"的关键一步；
- * 5. `baseUrl` 只接受 https（本地开发显式放行回环 http），私网 / 回环 /
- *    链路本地 / 元数据地址一律拒绝，原因写进 `baseUrlError`。
+ * 5. 公网主机只接受 https；私网 / 回环主机允许 https 与 http（由设置页保存时
+ *    确认，插件运行时允许已保存的值）；链路本地 / 元数据地址始终拒绝，
+ *    原因写进 `baseUrlError`。
  *
  * 抽成纯函数是为了能直接测"默认值/覆盖/回退"这些决策点，不必起服务。
  */
+function isConfiguredProvider(value: unknown): value is Exclude<AiProvider, 'fake'> {
+  return (
+    typeof value === 'string' &&
+    value !== 'fake' &&
+    Object.prototype.hasOwnProperty.call(PROVIDER_PRESETS, value)
+  )
+}
+
 export function resolveAiConnection(
   config: AiConnectionConfig = {},
   env: AiEnvironment = process.env,
 ): ResolvedAiConnection {
   // 假 provider 只认环境变量：它绕过网络与密钥，绝不能由界面配置选中。
+  const configuredProvider = config.provider
   const provider: AiProvider =
     env['AI_PROVIDER'] === 'fake'
       ? 'fake'
-      : config.provider === 'kimi'
-        ? 'kimi'
-        : config.provider === 'custom'
-          ? 'custom'
-          : 'deepseek'
+      : isConfiguredProvider(configuredProvider)
+        ? configuredProvider
+        : 'deepseek'
   const preset = PROVIDER_PRESETS[provider]
 
   const configuredBaseUrl = config.baseUrl?.trim() ?? ''
@@ -248,6 +494,7 @@ export function resolveAiConnection(
         : (() => {
             const checked = checkAiBaseUrlSync(effectiveBaseUrl, {
               allowLocalInsecure: allowsInsecureBaseUrl(env),
+              allowPrivateNetwork: true,
             })
             return checked.ok ? undefined : checked.reason
           })()
@@ -455,15 +702,42 @@ export function jsonModeForRole(role?: AiRole): boolean {
 }
 
 /**
+ * 一次调用显式选中的模型与思考强度（已解析掉 provider）。
+ *
+ * `reasoningEffort: ''` 是明确语义：跟随该模型的默认档位，**不是**回退到
+ * 设置里的全局 `reasoningEffort`。会话级选择会以这个类型传给服务。
+ */
+export interface AiChatSelection {
+  readonly model: string
+  readonly reasoningEffort: string
+}
+
+/** 解析一次调用最终使用的模型与强度；没有选择时使用设置里的全局值。 */
+export function resolveChatSelection(
+  fallback: { readonly model: string; readonly reasoningEffort: string },
+  selection: AiChatSelection | undefined,
+): { readonly model: string; readonly reasoningEffort: string } {
+  if (selection === undefined) return fallback
+  const model = selection.model.trim()
+  return {
+    model: model === '' ? fallback.model : model,
+    // 选择里的空串表示“模型默认”，不能回落到全局设置里的强度。
+    reasoningEffort: selection.reasoningEffort,
+  }
+}
+
+/**
  * 一次模型调用的附加选项。
  *
  * `role` 只用于**假 provider** 的脚本匹配与日志，真实供应商的请求体里不会带；
- * `onDelta` 只在流式调用里回调正文增量。
+ * `onDelta` 只在流式调用里回调正文增量；`selection` 是会话级选择，覆盖设置页
+ * 的全局默认模型 / 思考强度。
  */
 export interface ChatOptions {
   readonly role?: AiRole
   readonly signal?: AbortSignal
   readonly onDelta?: (text: string) => void
+  readonly selection?: AiChatSelection
 }
 
 /** `ctx.ai` 的服务面。 */
@@ -582,6 +856,8 @@ export interface CompletionOptions {
   readonly fetchImpl?: FetchLike
   /** 本地开发显式放行回环 http；默认 `false`。 */
   readonly allowLocalInsecure?: boolean
+  /** 允许私网 / 回环地址（设置页确认后）。 */
+  readonly allowPrivateNetwork?: boolean
   /** 发请求前的 DNS 解析；注入式 transport（单测）可省略。 */
   readonly lookup?: LookupLike
 }
@@ -599,12 +875,16 @@ async function guardBaseUrl(options: {
   baseUrl: string
   resolveDns: boolean
   allowLocalInsecure?: boolean
+  allowPrivateNetwork?: boolean
   lookup?: LookupLike
 }): Promise<void> {
   const checked = await checkAiBaseUrl(options.baseUrl, {
     ...(options.allowLocalInsecure === undefined
       ? {}
       : { allowLocalInsecure: options.allowLocalInsecure }),
+    ...(options.allowPrivateNetwork === undefined
+      ? {}
+      : { allowPrivateNetwork: options.allowPrivateNetwork }),
     // 生产（真实 fetch）必须解析 DNS；单测注入 fetch 时不联网。
     ...(options.lookup !== undefined
       ? { lookup: options.lookup }
@@ -636,6 +916,9 @@ export async function requestChatCompletion(options: CompletionOptions): Promise
     ...(options.allowLocalInsecure === undefined
       ? {}
       : { allowLocalInsecure: options.allowLocalInsecure }),
+    ...(options.allowPrivateNetwork === undefined
+      ? {}
+      : { allowPrivateNetwork: options.allowPrivateNetwork }),
     ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
   })
 
@@ -710,6 +993,8 @@ export interface VerifyOptions {
   readonly fetchImpl?: FetchLike
   /** 本地开发显式放行回环 http；默认 `false`。 */
   readonly allowLocalInsecure?: boolean
+  /** 允许私网 / 回环地址（设置页确认后）。 */
+  readonly allowPrivateNetwork?: boolean
   /** 发请求前的 DNS 解析；注入式 transport（单测）可省略。 */
   readonly lookup?: LookupLike
 }
@@ -808,6 +1093,9 @@ export async function verifyAiConnection(options: VerifyOptions): Promise<AiVeri
       ...(options.allowLocalInsecure === undefined
         ? {}
         : { allowLocalInsecure: options.allowLocalInsecure }),
+      ...(options.allowPrivateNetwork === undefined
+        ? {}
+        : { allowPrivateNetwork: options.allowPrivateNetwork }),
       ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
     })
   } catch (error) {
@@ -960,8 +1248,8 @@ export default class AiPlugin extends Service implements AiService {
   }
 
   /** 自定义服务商没有默认模型：空模型要给出可操作原因，而不是发一个空 id。 */
-  private assertUsableModel(): void {
-    if (this.model.trim() === '') {
+  private assertUsableModel(model: string = this.model): void {
+    if (model.trim() === '') {
       throw new Error(
         '未配置模型：当前服务商没有默认模型，请在 设置 → AI 助手 的「模型」中填写模型 id' +
           '（可从模型的 /models 列表选择，或手动填写）。',
@@ -978,15 +1266,20 @@ export default class AiPlugin extends Service implements AiService {
       })
     }
     this.assertUsableBaseUrl()
-    this.assertUsableModel()
+    const selection = resolveChatSelection(
+      { model: this.model, reasoningEffort: this.reasoningEffort },
+      options.selection,
+    )
+    this.assertUsableModel(selection.model)
     return requestChatCompletion({
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
-      model: this.model,
-      ...(this.reasoningEffort === '' ? {} : { reasoningEffort: this.reasoningEffort }),
+      model: selection.model,
+      ...(selection.reasoningEffort === '' ? {} : { reasoningEffort: selection.reasoningEffort }),
       provider: this.provider,
       request,
       allowLocalInsecure: this.allowLocalInsecure,
+      allowPrivateNetwork: true,
     })
   }
 
@@ -1000,12 +1293,16 @@ export default class AiPlugin extends Service implements AiService {
       })
     }
     this.assertUsableBaseUrl()
-    this.assertUsableModel()
+    const selection = resolveChatSelection(
+      { model: this.model, reasoningEffort: this.reasoningEffort },
+      options.selection,
+    )
+    this.assertUsableModel(selection.model)
     return requestChatCompletionStream({
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
-      model: this.model,
-      ...(this.reasoningEffort === '' ? {} : { reasoningEffort: this.reasoningEffort }),
+      model: selection.model,
+      ...(selection.reasoningEffort === '' ? {} : { reasoningEffort: selection.reasoningEffort }),
       provider: this.provider,
       request,
       // planner / reviewer 的整段输出就是 JSON（计划 / verdict）：要求供应商
@@ -1014,6 +1311,7 @@ export default class AiPlugin extends Service implements AiService {
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.onDelta === undefined ? {} : { onDelta: options.onDelta }),
       allowLocalInsecure: this.allowLocalInsecure,
+      allowPrivateNetwork: true,
     })
   }
 
@@ -1030,6 +1328,7 @@ export default class AiPlugin extends Service implements AiService {
       model: this.model,
       provider: this.provider,
       allowLocalInsecure: this.allowLocalInsecure,
+      allowPrivateNetwork: true,
     })
   }
 }

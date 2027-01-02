@@ -247,3 +247,30 @@ test('NDJSON 写入：结束之后不再写，且不重复 end', () => {
   assert.deepEqual(lines, ['{"type":"start"}\n'])
   assert.equal(ended, 1)
 })
+
+test('转发：会话级模型 / 强度覆盖传给 provider，start 事件报告实际模型', async () => {
+  const events: Array<Record<string, unknown>> = []
+  let received: ChatOptions | undefined
+  const ai = fakeAi(async (_request, options) => {
+    received = options
+    return textReplyOf('收到')
+  })
+  const outcome = await runChatStream({
+    ai,
+    request: userRequest,
+    selection: { model: 'deepseek-v4-pro', reasoningEffort: 'max' },
+    model: 'deepseek-v4-pro',
+    emit: (event) => events.push(event),
+  })
+  assert.equal(outcome.status, 'done')
+  assert.deepEqual(received?.selection, { model: 'deepseek-v4-pro', reasoningEffort: 'max' })
+  assert.equal(events[0]?.['model'], 'deepseek-v4-pro')
+  assert.equal(events[0]?.['type'], 'start')
+})
+
+function textReplyOf(text: string): ChatReply {
+  return {
+    message: { role: 'assistant', content: text },
+    finishReason: 'stop',
+  }
+}

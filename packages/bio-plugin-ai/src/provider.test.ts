@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { AI_CONFIG, PROVIDER_PRESETS, requestChatCompletion, resolveAiConnection } from './index.ts'
+import {
+  AI_CONFIG,
+  AI_PROVIDER_VALUES,
+  PROVIDER_PRESETS,
+  requestChatCompletion,
+  resolveAiConnection,
+} from './index.ts'
 import type { FetchLike } from './index.ts'
 
 /**
@@ -18,12 +24,28 @@ function fieldOf(key: string) {
   return field.field
 }
 
-test('配置契约：服务商是 select（deepseek/kimi/custom），其余三项默认空串', () => {
+test('配置契约：服务商是 select（内置供应商 + custom），其余三项默认空串', () => {
   const provider = fieldOf('provider')
   assert.equal(provider.kind, 'select')
   assert.equal(provider.label, '服务商')
   assert.equal(provider.default, 'deepseek')
-  assert.deepEqual(provider.kind === 'select' ? provider.values : undefined, ['deepseek', 'kimi', 'custom'])
+  assert.deepEqual(
+    provider.kind === 'select' ? provider.values : undefined,
+    [
+      'deepseek',
+      'kimi',
+      'qwen',
+      'zhipu',
+      'minimax',
+      'xiaomi',
+      'antling',
+      'openai',
+      'anthropic',
+      'google',
+      'custom',
+    ],
+  )
+  assert.deepEqual([...AI_PROVIDER_VALUES], provider.kind === 'select' ? provider.values : [])
   assert.match(provider.description ?? '', /默认值/)
 
   for (const key of ['baseUrl', 'model', 'apiKey']) {
@@ -33,11 +55,15 @@ test('配置契约：服务商是 select（deepseek/kimi/custom），其余三�
     assert.ok((field.description ?? '').length > 0, `${key} 应有说明`)
   }
   const baseUrl = fieldOf('baseUrl')
-  assert.match(baseUrl.description ?? '', /DeepSeek https:\/\/api\.deepseek\.com/)
-  assert.match(baseUrl.description ?? '', /Kimi https:\/\/api\.moonshot\.cn\/v1/)
+  assert.match(baseUrl.description ?? '', /DeepSeek/)
+  assert.match(baseUrl.description ?? '', /通义千问/)
+  assert.match(baseUrl.description ?? '', /Anthropic/)
+  assert.match(baseUrl.description ?? '', /Google/)
   const model = fieldOf('model')
   assert.match(model.description ?? '', /deepseek-flash/)
-  assert.match(model.description ?? '', /kimi-k3\.1-pro/)
+  assert.match(model.description ?? '', /gpt-5\.4/)
+  assert.match(model.description ?? '', /claude-opus-5-6/)
+  assert.match(model.description ?? '', /qwen3\.8-max/)
   const apiKey = fieldOf('apiKey')
   assert.match(apiKey.description ?? '', /API Key/)
   assert.doesNotMatch(apiKey.description ?? '', /DEEPSEEK_API_KEY|MOONSHOT_API_KEY|BIO_AI_API_KEY/)
@@ -47,6 +73,95 @@ test('配置契约：服务商是 select（deepseek/kimi/custom），其余三�
     const field = fieldOf(key)
     assert.equal(field.kind === 'string' ? field.secret : undefined, undefined, `${key} 不是密钥`)
   }
+})
+
+test('内置供应商：baseUrl 为官方 OpenAI 兼容端点，默认模型在自带清单里', () => {
+  const builtin = [
+    'deepseek',
+    'kimi',
+    'qwen',
+    'zhipu',
+    'minimax',
+    'xiaomi',
+    'antling',
+    'openai',
+    'anthropic',
+    'google',
+  ] as const
+  for (const provider of builtin) {
+    const preset = PROVIDER_PRESETS[provider]
+    assert.match(preset.baseUrl, /^https:\/\//u, `${provider} baseUrl 必须是 https`)
+    assert.ok(preset.label.length > 0, `${provider} 必须有显示名`)
+    assert.ok(preset.apiKeyEnv.length > 0, `${provider} 必须声明密钥环境变量`)
+    assert.ok(
+      preset.models.some((model) => model.id === preset.model),
+      `${provider} 默认模型 ${preset.model} 必须在自带清单里`,
+    )
+    assert.ok(preset.models.every((model) => model.name && model.contextWindow), `${provider} 清单缺元数据`)
+  }
+  assert.equal(PROVIDER_PRESETS.openai.baseUrl, 'https://api.openai.com/v1')
+  assert.equal(PROVIDER_PRESETS.anthropic.baseUrl, 'https://api.anthropic.com/v1')
+  assert.equal(
+    PROVIDER_PRESETS.google.baseUrl,
+    'https://generativelanguage.googleapis.com/v1beta/openai',
+  )
+  assert.equal(PROVIDER_PRESETS.qwen.baseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+  assert.equal(PROVIDER_PRESETS.zhipu.baseUrl, 'https://open.bigmodel.cn/api/paas/v4')
+  assert.equal(PROVIDER_PRESETS.minimax.baseUrl, 'https://api.minimax.cn/v1')
+  assert.equal(PROVIDER_PRESETS.xiaomi.baseUrl, 'https://api.xiaomimimo.com/v1')
+  assert.equal(PROVIDER_PRESETS.antling.baseUrl, 'https://api.ant-ling.com/v1')
+
+  // Claude 的 OpenAI 兼容层忽略 reasoning_effort，因此内置模型不能伪造档位。
+  assert.ok(
+    PROVIDER_PRESETS.anthropic.models.every((model) => model.reasoningEfforts === undefined),
+    'Anthropic 兼容层不应提供不可用的思考强度',
+  )
+  assert.equal(PROVIDER_PRESETS.custom.models.length, 0)
+  assert.equal(PROVIDER_PRESETS.fake.models.length, 0)
+})
+
+test('新内置供应商：provider 被正确识别，默认模型与密钥按各自环境变量解析', () => {
+  const cases = [
+    ['openai', 'OPENAI_API_KEY', 'sk-openai', 'https://api.openai.com/v1', 'gpt-5.4'],
+    ['anthropic', 'ANTHROPIC_API_KEY', 'sk-ant', 'https://api.anthropic.com/v1', 'claude-opus-5-6'],
+    [
+      'google',
+      'GEMINI_API_KEY',
+      'sk-gemini',
+      'https://generativelanguage.googleapis.com/v1beta/openai',
+      'gemini-3.5-flash',
+    ],
+    ['qwen', 'DASHSCOPE_API_KEY', 'sk-qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3.8-max'],
+    ['zhipu', 'ZHIPUAI_API_KEY', 'sk-zhipu', 'https://open.bigmodel.cn/api/paas/v4', 'glm-5.4'],
+    ['minimax', 'MINIMAX_API_KEY', 'sk-minimax', 'https://api.minimax.cn/v1', 'MiniMax-M4'],
+    ['xiaomi', 'MIMO_API_KEY', 'sk-mimo', 'https://api.xiaomimimo.com/v1', 'mimo-v2.6-pro'],
+    ['antling', 'ANT_LING_API_KEY', 'sk-ling', 'https://api.ant-ling.com/v1', 'Ling-3.2-flash'],
+  ] as const
+  for (const [provider, envName, key, baseUrl, model] of cases) {
+    const connection = resolveAiConnection({ provider }, { [envName]: key })
+    assert.equal(connection.provider, provider)
+    assert.equal(connection.baseUrl, baseUrl)
+    assert.equal(connection.model, model)
+    assert.equal(connection.apiKey, key)
+    assert.equal(connection.baseUrlError, undefined)
+  }
+
+  assert.equal(
+    resolveAiConnection({ provider: 'google' }, { GOOGLE_API_KEY: 'sk-google' }).apiKey,
+    'sk-google',
+  )
+  assert.equal(
+    resolveAiConnection({ provider: 'minimax' }, { MINIMAX_CN_API_KEY: 'sk-minimax-cn' }).apiKey,
+    'sk-minimax-cn',
+  )
+  assert.equal(
+    resolveAiConnection({ provider: 'xiaomi' }, { XIAOMI_API_KEY: 'sk-xiaomi' }).apiKey,
+    'sk-xiaomi',
+  )
+  assert.equal(
+    resolveAiConnection({ provider: 'zhipu' }, { ZAI_API_KEY: 'sk-zai' }).apiKey,
+    'sk-zai',
+  )
 })
 
 test('配置契约：思考强度默认空、最大上下文默认 0（由模型元数据填充）', () => {
@@ -127,7 +242,7 @@ test('Kimi 也接受 KIMI_API_KEY；两者同时存在时按文档优先 MOONSHO
   assert.equal(both.apiKey, 'sk-moonshot')
 })
 
-test('BIO_AI_API_KEY 是两家共同的最终兜底，但服务商专用变量优先', () => {
+test('BIO_AI_API_KEY 是所有内置服务商共同的最终兜底，但服务商专用变量优先', () => {
   const deepseek = resolveAiConnection({}, { BIO_AI_API_KEY: 'sk-bio' })
   assert.equal(deepseek.apiKey, 'sk-bio')
 

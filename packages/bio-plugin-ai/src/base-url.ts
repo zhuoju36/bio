@@ -9,13 +9,15 @@ import { isIP } from 'node:net'
  * `169.254.169.254`）或任意外部主机，服务端就会带着 `Bearer <apiKey>`
  * 去访问该地址，并把响应的前几百字节回显到设置页 / 对话里。
  *
- * 规则（全部 fail-closed）：
- * 1. 只允许 `https:`。唯一例外是**显式**打开 `BIO_AI_ALLOW_INSECURE_BASE_URL=1`
- *    且主机是回环字面量（`127.0.0.1` / `localhost` / `[::1]`），供本地开发；
- *    默认连回环也拒绝。
- * 2. 拒绝私网 / 回环 / 链路本地 / 组播 / 保留地址 / 云元数据主机名。
- * 3. 非 IP 字面量在**真正发请求前**做 DNS 解析，任一解析结果落在上述范围
- *    就拒绝；这挡住 DNS rebinding 的常见形态（域名解析到 127/10/169.254）。
+ * 规则（默认 fail-closed；私网需要显式确认）：
+ * 1. 公网主机只允许 `https:`；私网 / 回环主机可以使用 `https:` 或 `http:`，
+ *    但保存时必须由用户确认风险（`inspectAiBaseUrl` → 设置页确认 → 带确认标记
+ *    重试）。`BIO_AI_ALLOW_INSECURE_BASE_URL=1` 仍可放行回环 http（旧本地开发
+ *    开关）。
+ * 2. 始终拒绝链路本地 / 组播 / 保留地址、云元数据主机名与元数据 IP。
+ * 3. 非 IP 字面量在**真正发请求前**做 DNS 解析；解析到链路本地 / 保留地址
+ *    时拒绝。解析到私网 / 回环地址时，只有显式允许私网才放行（挡住常见
+ *    DNS rebinding；设置页保存前用同一次解析判定风险）。
  * 4. `fetch` 一律 `redirect: 'manual'`：不跟随 3xx，避免"先通过校验、再被
  *    重定向到内网"的绕过；代理环境同理——校验的是最终请求 URL，不信任
  *    Location 头。
@@ -48,9 +50,27 @@ export type LookupLike = (hostname: string) => Promise<readonly string[]>
 export interface BaseUrlCheckOptions {
   /** 本地开发显式放行回环 + http；默认 `false`。 */
   readonly allowLocalInsecure?: boolean
+  /**
+   * 允许私网 / 回环地址（设置页确认后或已保存的配置）。
+   *
+   * 只放开 RFC1918 / ULA / 回环等私有网段；链路本地、云元数据、组播与保留
+   * 地址始终拒绝。`http:` 仍不能指向公网主机。
+   */
+  readonly allowPrivateNetwork?: boolean
   /** 非 IP 主机名在发请求前的 DNS 解析。省略 = 不做 DNS（先做同步字面量校验）。 */
   readonly lookup?: LookupLike
 }
+
+/** 一个地址 / 主机的网络类别。 */
+export type AiBaseUrlAddressClass = 'public' | 'private' | 'loopback' | 'blocked' | 'invalid'
+
+/** 保存前需要用户确认的风险等级。 */
+export type AiBaseUrlRisk = 'public' | 'private' | 'loopback'
+
+/** 设置页保存前的地址检查结果。 */
+export type AiBaseUrlInspection =
+  | { readonly ok: true; readonly url: URL; readonly risk: AiBaseUrlRisk }
+  | { readonly ok: false; readonly reason: string }
 
 /** 云元数据 / 特殊用途主机名：即使解析结果看似公网也直接拒绝。 */
 const BLOCKED_HOSTNAMES = new Set([
@@ -252,6 +272,124 @@ export function isPrivateAddress(address: string): boolean {
   return true
 }
 
+/** 已知云元数据 / 平台保留地址：即使允许私网也不能访问。 */
+const BLOCKED_IPV4_LITERALS = new Set([
+  '100.100.100.200', // 阿里云元数据
+  '168.63.129.16', // Azure 平台线缆 / DNS
+  '169.254.169.254', // AWS / GCP / Azure 元数据
+])
+
+/** AWS IPv6 元数据地址 `fd00:ec2::254`。 */
+const AWS_IPV6_METADATA = 0xfd000ec2000000000000000000000254n
+
+function ipv4TextOf(value: number): string {
+  return [
+    Math.floor(value / 0x1000000) & 0xff,
+    Math.floor(value / 0x10000) & 0xff,
+    Math.floor(value / 0x100) & 0xff,
+    value & 0xff,
+  ].join('.')
+}
+
+function classifyIpv4Parts(a: number, b: number, c: number): AiBaseUrlAddressClass {
+  if (a === 127) return 'loopback'
+  if (
+    a === 0 ||
+    (a === 169 && b === 254) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224
+  ) {
+    return 'blocked'
+  }
+  if (
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  ) {
+    return 'private'
+  }
+  return 'public'
+}
+
+function classifyIpv4Number(value: number): AiBaseUrlAddressClass {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) return 'invalid'
+  const text = ipv4TextOf(value)
+  if (BLOCKED_IPV4_LITERALS.has(text)) return 'blocked'
+  return classifyIpv4Parts(
+    Math.floor(value / 0x1000000) & 0xff,
+    Math.floor(value / 0x10000) & 0xff,
+    Math.floor(value / 0x100) & 0xff,
+  )
+}
+
+function classifyIpv4Text(address: string): AiBaseUrlAddressClass {
+  const parts = address.split('.').map((part) => Number(part))
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return 'invalid'
+  }
+  if (BLOCKED_IPV4_LITERALS.has(address)) return 'blocked'
+  const [a = 0, b = 0, c = 0] = parts
+  return classifyIpv4Parts(a, b, c)
+}
+
+function classifyIpv6Value(value: bigint): AiBaseUrlAddressClass {
+  if (value === 0n) return 'blocked'
+  if (value === 1n) return 'loopback'
+  if (value === AWS_IPV6_METADATA) return 'blocked'
+  const word = (index: number): number =>
+    Number((value >> BigInt((7 - index) * 16)) & 0xffffn)
+  const w0 = word(0)
+  const w1 = word(1)
+  const w2 = word(2)
+  const w3 = word(3)
+  const w4 = word(4)
+  const w5 = word(5)
+  const w6 = word(6)
+  const w7 = word(7)
+  // fc00::/7 唯一本地地址（私网）；fe80::/10、fec0::/10、ff00::/8 与文档网段拒绝。
+  if ((w0 & 0xfe00) === 0xfc00) return 'private'
+  if (
+    (w0 & 0xffc0) === 0xfe80 ||
+    (w0 & 0xffc0) === 0xfec0 ||
+    (w0 & 0xff00) === 0xff00 ||
+    (w0 === 0x2001 && w1 === 0x0db8)
+  ) {
+    return 'blocked'
+  }
+  const highLow = (high: number, low: number): number => high * 0x10000 + low
+  let embedded: number | undefined
+  if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0xffff) {
+    embedded = highLow(w6, w7)
+  } else if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0) {
+    embedded = highLow(w6, w7)
+  } else if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0xffff && w5 === 0) {
+    embedded = highLow(w6, w7)
+  } else if (w0 === 0x0064 && w1 === 0xff9b) {
+    embedded = highLow(w6, w7)
+  } else if (w0 === 0x2002) {
+    embedded = highLow(w1, w2)
+  }
+  return embedded === undefined ? 'public' : classifyIpv4Number(embedded)
+}
+
+/**
+ * 地址分类：区分“可确认的私网 / 回环”与“始终禁止的链路本地 / 元数据 /
+ * 组播 / 保留地址”。无确认的旧路径仍使用 {@link isPrivateAddress} 的布尔口径。
+ */
+export function classifyIpAddress(address: string): AiBaseUrlAddressClass {
+  const family = isIP(address)
+  if (family === 4) return classifyIpv4Text(address)
+  if (family === 6) {
+    const parsed = parseIpv6(address)
+    return parsed === undefined ? 'invalid' : classifyIpv6Value(parsed)
+  }
+  return 'invalid'
+}
+
 /** 从 URL 里取主机名（已去掉 IPv6 方括号、统一小写）。 */
 export function hostnameOf(url: URL): string {
   return normalizeHostname(url.hostname)
@@ -279,46 +417,68 @@ export function checkAiBaseUrlSync(raw: string, options: BaseUrlCheckOptions = {
     return { ok: false, reason: '不允许带 # 片段' }
   }
 
-  const insecure = options.allowLocalInsecure === true
-  const loopback = isLoopbackHostname(url.hostname)
+  const hostname = hostnameOf(url)
+  if (hostname === '') return { ok: false, reason: '地址缺少主机名' }
+  if (BLOCKED_HOSTNAMES.has(hostname)) {
+    return { ok: false, reason: '不允许访问云元数据 / 实例元数据地址' }
+  }
+  const allowPrivate = options.allowPrivateNetwork === true
+  const allowLocalInsecure = options.allowLocalInsecure === true
+  const loopback = isLoopbackHostname(hostname)
+  const family = isIP(hostname)
+  const addressClass = family === 0 ? undefined : classifyIpAddress(hostname)
+  // 允许私网时，非 IP 主机名先按协议放行，真正的公网 / 私网判定交给 DNS。
+  const privateHttpAllowed =
+    allowPrivate &&
+    (family === 0 || addressClass === 'private' || addressClass === 'loopback')
+  const loopbackHttpAllowed = allowLocalInsecure && loopback
+
   if (url.protocol === 'http:') {
-    // 只有显式打开本地开发开关、且主机是回环字面量时才允许 http。
-    if (!insecure || !loopback) {
+    if (!privateHttpAllowed && !loopbackHttpAllowed) {
       return {
         ok: false,
         reason:
-          '只允许 https:// 接口地址；如需在本地开发中使用 http://127.0.0.1，' +
-          '请由管理员启用本地地址访问。',
+          '只允许 https:// 接口地址；私网 / 本机地址需在设置页确认风险后使用；' +
+          '本地开发如需 http://127.0.0.1，请由管理员启用本地地址访问。',
       }
     }
   } else if (url.protocol !== 'https:') {
     return { ok: false, reason: `只允许 https:// 接口地址（当前是 ${url.protocol}）` }
   }
 
-  const hostname = hostnameOf(url)
-  if (hostname === '') return { ok: false, reason: '地址缺少主机名' }
-  if (BLOCKED_HOSTNAMES.has(hostname)) {
-    return { ok: false, reason: '不允许访问云元数据 / 实例元数据地址' }
-  }
   if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
-    if (!(insecure && loopback)) {
+    if (!(allowPrivate || (allowLocalInsecure && loopback))) {
       return {
         ok: false,
         reason: `默认拒绝回环地址（${hostname}）；如需在本地开发中使用，请由管理员启用本地地址访问。`,
       }
     }
-  } else if (isIP(hostname) !== 0) {
-    if (isLoopbackHostname(hostname)) {
-      if (!insecure) {
+  } else if (family !== 0) {
+    if (addressClass === 'blocked' || addressClass === 'invalid') {
+      return {
+        ok: false,
+        reason: `不允许访问链路本地 / 保留 / 元数据地址（${hostname}）`,
+      }
+    }
+    if (addressClass === 'loopback') {
+      if (!(allowPrivate || allowLocalInsecure)) {
         return {
           ok: false,
           reason: `默认拒绝回环地址（${hostname}）；如需在本地开发中使用，请由管理员启用本地地址访问。`,
         }
       }
-    } else if (isPrivateAddress(hostname)) {
+    } else if (addressClass === 'private') {
+      if (!allowPrivate) {
+        return {
+          ok: false,
+          reason: `不允许访问私网 / 链路本地 / 保留地址（${hostname}）`,
+        }
+      }
+    } else if (addressClass === 'public' && url.protocol === 'http:') {
+      // allowPrivate 只放开私网；公网 http 仍然拒绝。
       return {
         ok: false,
-        reason: `不允许访问私网 / 链路本地 / 保留地址（${hostname}）`,
+        reason: '公网地址只允许 https:// 接口地址；http 仅用于确认后的私网 / 本机地址。',
       }
     }
   }
@@ -349,6 +509,7 @@ export async function checkAiBaseUrl(
   if (isIP(hostname) !== 0 || options.lookup === undefined) return sync
   const allowLoopbackLookup =
     options.allowLocalInsecure === true && isLoopbackHostname(hostname)
+  const allowPrivate = options.allowPrivateNetwork === true
 
   let addresses: readonly string[]
   try {
@@ -360,6 +521,22 @@ export async function checkAiBaseUrl(
     return { ok: false, reason: `主机名 ${hostname} 没有解析结果` }
   }
   for (const address of addresses) {
+    if (allowPrivate) {
+      const addressClass = classifyIpAddress(address)
+      if (addressClass === 'blocked' || addressClass === 'invalid') {
+        return {
+          ok: false,
+          reason: `主机名 ${hostname} 解析到链路本地 / 保留 / 元数据地址（${address}），已拒绝`,
+        }
+      }
+      if (sync.url.protocol === 'http:' && addressClass === 'public') {
+        return {
+          ok: false,
+          reason: `主机名 ${hostname} 解析到公网地址（${address}），公网主机仍必须使用 https://`,
+        }
+      }
+      continue
+    }
     if (allowLoopbackLookup) {
       if (!isLoopbackIpAddress(address)) {
         return {
@@ -397,6 +574,7 @@ export async function assertAiRequestBaseUrl(
   raw: string,
   options: {
     readonly allowLocalInsecure?: boolean
+    readonly allowPrivateNetwork?: boolean
     readonly lookup?: LookupLike
     readonly resolveDns: boolean
   },
@@ -405,12 +583,65 @@ export async function assertAiRequestBaseUrl(
     ...(options.allowLocalInsecure === undefined
       ? {}
       : { allowLocalInsecure: options.allowLocalInsecure }),
+    ...(options.allowPrivateNetwork === undefined
+      ? {}
+      : { allowPrivateNetwork: options.allowPrivateNetwork }),
     ...(options.lookup !== undefined
       ? { lookup: options.lookup }
       : options.resolveDns
         ? { lookup: systemLookup }
         : {}),
   })
+}
+
+/**
+ * 设置页保存前的地址检查：返回公网 / 私网 / 回环风险，不替用户做确认。
+ *
+ * 与运行时的完整校验使用同一套分类：链路本地 / 元数据 / 保留地址直接失败；
+ * 公网 `http://` 直接失败；解析到私网 / 回环的域名返回对应风险，由调用方
+ * 弹确认框。只做一次 DNS 解析，避免检查与风险判定之间被 rebinding 改口。
+ */
+export async function inspectAiBaseUrl(
+  raw: string,
+  options: { readonly lookup?: LookupLike } = {},
+): Promise<AiBaseUrlInspection> {
+  const sync = checkAiBaseUrlSync(raw, {
+    allowPrivateNetwork: true,
+    allowLocalInsecure: true,
+  })
+  if (!sync.ok) return { ok: false, reason: sync.reason }
+
+  const hostname = hostnameOf(sync.url)
+  let addresses: readonly string[]
+  if (isIP(hostname) !== 0) {
+    addresses = [hostname]
+  } else {
+    try {
+      addresses = await (options.lookup ?? systemLookup)(hostname)
+    } catch {
+      return { ok: false, reason: `无法解析主机名 ${hostname}：请检查网络或接口地址` }
+    }
+    if (addresses.length === 0) {
+      return { ok: false, reason: `主机名 ${hostname} 没有解析结果` }
+    }
+  }
+
+  let risk: AiBaseUrlRisk = 'public'
+  for (const address of addresses) {
+    const addressClass = classifyIpAddress(address)
+    if (addressClass === 'blocked' || addressClass === 'invalid') {
+      return {
+        ok: false,
+        reason: `不允许访问链路本地 / 保留 / 元数据地址（${address}）`,
+      }
+    }
+    if (sync.url.protocol === 'http:' && addressClass === 'public') {
+      return { ok: false, reason: '公网地址只允许使用 https://' }
+    }
+    if (addressClass === 'private') risk = 'private'
+    else if (addressClass === 'loopback' && risk === 'public') risk = 'loopback'
+  }
+  return { ok: true, url: sync.url, risk }
 }
 
 /** 环境变量是否显式允许本地 http 接口地址。 */

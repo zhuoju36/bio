@@ -35,6 +35,13 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.save.saving': '保存中…',
     'demo.settings.save.failed': '保存失败',
     'demo.settings.save.applied': '已生效',
+    'demo.settings.save.cancelled': '已取消，未保存',
+    'demo.settings.private-network.title': '确认使用私网模型地址',
+    'demo.settings.private-network.message': '模型接口地址指向私网或本机网络：{host}',
+    'demo.settings.private-network.detail':
+      '保存后，BiO 会把 API Key 发送到该地址。若使用 http://，密钥与对话内容会在局域网内明文传输；请只在你信任的模型服务和网络中使用。',
+    'demo.settings.private-network.confirm': '继续使用',
+    'demo.settings.private-network.cancel': '取消',
     'demo.settings.reset.button': '恢复默认',
     'demo.settings.reset.inProgress': '恢复中…',
     'demo.settings.reset.failed': '恢复失败',
@@ -434,6 +441,13 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.save.saving': 'Saving…',
     'demo.settings.save.failed': 'Save failed',
     'demo.settings.save.applied': 'Applied',
+    'demo.settings.save.cancelled': 'Cancelled — not saved',
+    'demo.settings.private-network.title': 'Use a private-network model endpoint?',
+    'demo.settings.private-network.message': 'The model endpoint points to a private or local network: {host}',
+    'demo.settings.private-network.detail':
+      'After saving, BiO will send the API Key to this address. With http://, the key and conversation content travel in plaintext on the local network. Continue only if you trust this model service and network.',
+    'demo.settings.private-network.confirm': 'Use anyway',
+    'demo.settings.private-network.cancel': 'Cancel',
     'demo.settings.reset.button': 'Restore defaults',
     'demo.settings.reset.inProgress': 'Restoring…',
     'demo.settings.reset.failed': 'Restore failed',
@@ -1149,7 +1163,7 @@ function createAiModelCard({ context, entry, savePatch }) {
     label: t('demo.settings.ai.refresh-models'),
     variant: 'secondary',
     size: 'sm',
-    onClick: () => void loadModels({ apply: false }),
+    onClick: () => void loadModels({ apply: false, refresh: true }),
   })
   refresh.element.dataset.role = 'ai-models-refresh'
   const actions = globalThis.document.createElement('div')
@@ -1281,13 +1295,13 @@ function createAiModelCard({ context, entry, savePatch }) {
     render()
   }
 
-  const loadModels = async ({ apply = false } = {}) => {
+  const loadModels = async ({ apply = false, refresh = false } = {}) => {
     if (busy || disposed) return
     busy = true
     setStatus(t('demo.settings.ai.models-loading'), 'muted')
     render()
     try {
-      const response = await fetch('/api/ai/models')
+      const response = await fetch(refresh ? '/api/ai/models?refresh=1' : '/api/ai/models')
       const payload = await response.json().catch(() => null)
       if (disposed) return
       if (!response.ok || payload?.ok !== true || !Array.isArray(payload.models)) {
@@ -1400,7 +1414,7 @@ function createAiModelCard({ context, entry, savePatch }) {
   return {
     element: card.element,
     loadModels: () => loadModels({ apply: true }),
-    refreshModels: () => loadModels({ apply: false }),
+    refreshModels: () => loadModels({ apply: false, refresh: true }),
     sync: () => render(),
     dispose() {
       disposed = true
@@ -1471,33 +1485,67 @@ export function createPluginSettingsSections() {
 
         // 统一保存入口：通用字段与动态模型卡片共用，保存后同时刷新表单、
         // 模型卡片与服务端状态。失败向上抛，由当前控件显示可读原因。
+        const confirmPrivateNetwork =
+          typeof context.ui?.confirm === 'function' ? context.ui.confirm.bind(context.ui) : null
         const savePatch = async (patch) => {
           form?.setStatus(t('demo.settings.save.saving'))
           try {
-            const response = await fetch('/api/settings/update', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                ns: entry.ns,
-                patch,
-                expectedRevision: entry.revision,
-              }),
-            })
-            const payload = await response.json()
-            if (!response.ok) throw new Error(payload.error ?? t('demo.settings.save.failed'))
-            const updated = payload.entries.find((candidate) => candidate.ns === entry.ns)
-            if (updated !== undefined) {
-              entry.value = updated.value
-              entry.revision = updated.revision
-              entry.user = updated.user
-              entry.secrets = updated.secrets
-              form?.update(updated.value, updated.secrets ?? {})
-              modelCard?.sync()
+            let acknowledgePrivateNetwork = false
+            for (;;) {
+              const response = await fetch('/api/settings/update', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  ns: entry.ns,
+                  patch,
+                  expectedRevision: entry.revision,
+                  ...(acknowledgePrivateNetwork ? { acknowledgePrivateNetwork: true } : {}),
+                }),
+              })
+              const payload = await response.json()
+              if (
+                response.status === 409 &&
+                payload?.code === 'ai-private-network-confirmation-required'
+              ) {
+                if (acknowledgePrivateNetwork || confirmPrivateNetwork === null) {
+                  throw new Error(payload.error ?? t('demo.settings.save.failed'))
+                }
+                const host =
+                  typeof payload.host === 'string' && payload.host !== '' ? payload.host : '—'
+                const confirmed = await confirmPrivateNetwork({
+                  id: 'ai-private-network',
+                  title: t('demo.settings.private-network.title'),
+                  message: t('demo.settings.private-network.message', { host }),
+                  detail: t('demo.settings.private-network.detail'),
+                  confirmLabel: t('demo.settings.private-network.confirm'),
+                  cancelLabel: t('demo.settings.private-network.cancel'),
+                  tone: 'danger',
+                })
+                if (!confirmed) {
+                  // 自动保存的字段在取消确认后必须回到已保存值，不能让界面
+                  // 看起来"已经用上了"一个没有落盘的私网地址。
+                  form?.update(entry.value, entry.secrets ?? {})
+                  form?.setStatus(t('demo.settings.save.cancelled'), 'info')
+                  return null
+                }
+                acknowledgePrivateNetwork = true
+                continue
+              }
+              if (!response.ok) throw new Error(payload.error ?? t('demo.settings.save.failed'))
+              const updated = payload.entries.find((candidate) => candidate.ns === entry.ns)
+              if (updated !== undefined) {
+                entry.value = updated.value
+                entry.revision = updated.revision
+                entry.user = updated.user
+                entry.secrets = updated.secrets
+                form?.update(updated.value, updated.secrets ?? {})
+                modelCard?.sync()
+              }
+              form?.setStatus(t('demo.settings.save.applied'), 'ok')
+              window.dispatchEvent(new CustomEvent('bio:settings-changed', { detail: updated }))
+              if (feedback !== null) await feedback.refresh({ saved: true })
+              return updated
             }
-            form?.setStatus(t('demo.settings.save.applied'), 'ok')
-            window.dispatchEvent(new CustomEvent('bio:settings-changed', { detail: updated }))
-            if (feedback !== null) await feedback.refresh({ saved: true })
-            return updated
           } catch (error) {
             form?.setStatus(error.message, 'error')
             throw error
@@ -1523,7 +1571,8 @@ export function createPluginSettingsSections() {
                 ? { provider: value, model: '', reasoningEffort: '', contextWindow: 0 }
                 : { [key]: value }
             try {
-              await savePatch(patch)
+              const saved = await savePatch(patch)
+              if (saved === null) return
               if (
                 useModelCards &&
                 (key === 'provider' || key === 'apiKey' || key === 'baseUrl')

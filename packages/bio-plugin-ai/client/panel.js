@@ -36,6 +36,7 @@ import {
 } from './images.js'
 import { describeKernelStatus } from './kernel-capabilities.js'
 import { renderMarkdownInto } from './markdown.js'
+import { createModelSelector } from './model-selector.js'
 import { isControlCommand } from './queue.js'
 import { ROLE_LABELS } from './roles.js'
 import { createRulesClient } from './rules-client.js'
@@ -534,6 +535,8 @@ export function createAssistantPanel(options = {}) {
       let documentSnapshot = null
       /** 最近一次 `/api/ai/status` 结果；发送前探测也会刷新它。 */
       let statusSnapshot = null
+      /** 当前选择模型从目录带出的上下文窗口；0 = 目录未知，沿用设置页值。 */
+      let modelContextWindow = 0
       /** 折叠输入条的状态：`idle` / `busy` / `done` / `failed` / `waiting`。 */
       let barKind = 'idle'
       let barText = ''
@@ -807,9 +810,6 @@ export function createAssistantPanel(options = {}) {
       const contextMeter = el('span', 'bio-ai-context-meter', '—')
       contextMeter.dataset['role'] = 'ai-context-meter'
       contextMeter.title = t('ai.context.meter-title')
-      /** 当前模型（P311 从抽屉标题栏移到输入框下方脚注，位于上下文占用右侧）。 */
-      const modelLabel = el('span', 'bio-ai-model', '')
-      modelLabel.dataset['role'] = 'ai-model'
       /**
        * 当前项目权限入口（ADR-0084 + DSH 体验）：图标 + 短标签 + 下拉，放在输入框
        * 下方脚注行行首，与斜杠命令说明同排。旧宿主不提供共享菜单原语时整块不画，
@@ -830,7 +830,45 @@ export function createAssistantPanel(options = {}) {
         permissionButton.append(permissionIcon, permissionLabel, permissionChevron)
         foot.append(permissionButton)
       }
-      foot.append(legalNote, contextMeter, modelLabel)
+      foot.append(legalNote, contextMeter)
+      /**
+       * 模型 / 思考强度选择器（DSH 对齐）：按钮在脚注最右，浮层挂 body。
+       * 会话级选择由 `sessionClient.selectModel()` 落盘；保存前不先改标签，
+       * 保存中/失败时的状态由选择器自己画在浮层里。
+       */
+      const modelSelector = createModelSelector({
+        doc,
+        container: foot,
+        fetch: fetchImpl,
+        onOpen: () => {
+          if (slashOpen) closeSlashMenu()
+        },
+        saveSelection: async (selection) => {
+          if (
+            sessionClient === null ||
+            typeof sessionClient?.ensure !== 'function' ||
+            typeof sessionClient?.selectModel !== 'function'
+          ) {
+            return { ok: false, error: t('ai.model.session-unavailable') }
+          }
+          const ensured = await sessionClient.ensure()
+          if (ensured === null || ensured === undefined) {
+            return { ok: false, error: t('ai.model.session-unavailable') }
+          }
+          const result = await sessionClient.selectModel(selection)
+          if (result?.ok === true && result.session !== null && result.session !== undefined) {
+            return { ok: true, session: result.session }
+          }
+          return { ok: false, error: result?.error ?? t('ai.session.none') }
+        },
+        onEffectiveChange: (info) => {
+          modelContextWindow =
+            Number.isInteger(info?.contextWindow) && info.contextWindow > 0
+              ? info.contextWindow
+              : 0
+          syncContextWindow(statusSnapshot)
+        },
+      })
       if (options.dock !== true) drawer.append(queueBar, drawerBody, pendingTray, foot)
 
       /* ────────────────────── 2.5 计划面板 ────────────────────── */
@@ -3489,7 +3527,7 @@ export function createAssistantPanel(options = {}) {
           }
           if (typeof status === 'object') {
             statusSnapshot = status
-            syncContextWindow(statusSnapshot)
+            modelSelector.setStatus(statusSnapshot)
             applySpeechStatus(statusSnapshot)
             applyImageStatus(statusSnapshot)
           }
@@ -3658,7 +3696,7 @@ export function createAssistantPanel(options = {}) {
           // 会话在发送前才创建：打开面板或只看历史不会在项目里生成空的
           // 会话文件；/clear 之后下一次发送才会新建。
           if (sessionClient !== null && typeof sessionClient.ensure === 'function') {
-            await sessionClient.ensure(sendAbort.signal)
+            const ensured = await sessionClient.ensure(sendAbort.signal)
             if (
               token !== sendToken ||
               !busy ||
@@ -3667,6 +3705,7 @@ export function createAssistantPanel(options = {}) {
             ) {
               return
             }
+            if (ensured !== null && ensured !== undefined) modelSelector.setSession(ensured)
           }
 
           const savedInputText = text
@@ -3955,6 +3994,7 @@ export function createAssistantPanel(options = {}) {
         runtime.clearConversation()
         resetConversationView()
         if (typeof sessionClient?.reset === 'function') sessionClient.reset()
+        modelSelector.setSession(null)
         input.value = ''
         resetRecall()
         closeSlashMenu()
@@ -4045,6 +4085,7 @@ export function createAssistantPanel(options = {}) {
 
           sessionClient.setProject(normalized)
           resetConversationView()
+          modelSelector.setSession(null)
           setInputBusy(false)
           input.value = ''
           resetRecall()
@@ -4052,6 +4093,7 @@ export function createAssistantPanel(options = {}) {
 
           const snapshot = await restoreProjectSession(abort.signal)
           if (disposed || token !== projectSwitchToken) return
+          modelSelector.setSession(snapshot)
           if (sessionSnapshotHasContent(snapshot)) runtime.restore(snapshot)
           refreshContext()
         } catch (error) {
@@ -4506,10 +4548,13 @@ export function createAssistantPanel(options = {}) {
        * 时按 0 处理，退回 P273 默认的 24k 字符预算。
        */
       const syncContextWindow = (status) => {
-        const tokens =
+        // 会话选择了一个上下文窗口不同的模型时，以目录里的模型元数据为准；
+        // 目录未知（加载中 / 旧服务端）才退回设置页的全局 contextWindow。
+        const fallback =
           status !== null && typeof status === 'object' && Number.isInteger(status.contextWindow)
             ? status.contextWindow
             : 0
+        const tokens = modelContextWindow > 0 ? modelContextWindow : fallback
         runtime.setContextWindow(tokens)
         refreshContextMeter()
       }
@@ -4523,30 +4568,15 @@ export function createAssistantPanel(options = {}) {
       const renderStatus = (status) => {
         applySpeechStatus(status ?? null)
         applyImageStatus(status ?? null)
-        if (status === null || status === undefined) {
-          modelLabel.textContent = t('ai.status.proxy-unavailable')
-          modelLabel.title = ''
-          return
-        }
         if (typeof status === 'object') {
           statusSnapshot = status
-          syncContextWindow(status)
         }
-        if (status.configured === true) {
-          // 服务商由服务端解析后下发；旧服务端没有该字段时退回「模型：…」。
-          const provider = status.providerLabel ?? status.provider
-          const model = status.model ?? t('ai.model.unknown')
-          modelLabel.textContent =
-            typeof provider === 'string' && provider !== ''
-              ? t('ai.model.label', { provider, model })
-              : t('ai.model.fallback', { model })
-          modelLabel.title = ''
-        } else {
-          // 未配置时给出**可操作**的下一步：用户不知道要去哪填、也不知道
-          // 还能用环境变量。完整说明放 title，正文保持一个短句。
-          modelLabel.textContent = t('ai.status.unconfigured')
-          modelLabel.title = t('ai.status.unconfigured-hint')
-        }
+        modelSelector.setStatus(
+          status !== null && status !== undefined ? status : null,
+          status !== null && status !== undefined
+            ? undefined
+            : t('ai.status.proxy-unavailable'),
+        )
       }
 
       const loadStatus = async () => {
@@ -4555,7 +4585,7 @@ export function createAssistantPanel(options = {}) {
           if (disposed) return
           renderStatus(status)
         } catch {
-          if (!disposed) modelLabel.textContent = t('ai.status.read-failed')
+          if (!disposed) modelSelector.setStatus(null, t('ai.status.read-failed'))
         }
       }
 
@@ -4568,7 +4598,9 @@ export function createAssistantPanel(options = {}) {
        */
       const onSettingsChanged = () => {
         if (disposed) return
-        void loadStatus()
+        void loadStatus().then(() => {
+          if (!disposed) modelSelector.refreshCatalog()
+        })
       }
       if (eventTarget !== null && typeof eventTarget.addEventListener === 'function') {
         eventTarget.addEventListener('bio:settings-changed', onSettingsChanged)
@@ -4645,6 +4677,7 @@ export function createAssistantPanel(options = {}) {
       const initSession = async () => {
         const snapshot = await restoreProjectSession(abort.signal)
         if (disposed || initSessionToken !== projectSwitchToken) return
+        modelSelector.setSession(snapshot)
         if (sessionSnapshotHasContent(snapshot)) runtime.restore(snapshot)
       }
       void initSession()
@@ -4664,6 +4697,7 @@ export function createAssistantPanel(options = {}) {
         refreshVoiceUi()
         refreshImageUi()
         renderPendingImages()
+        modelSelector.refreshLocale()
       })
 
       return () => {
@@ -4703,6 +4737,7 @@ export function createAssistantPanel(options = {}) {
           }
           permissionMenu = null
         }
+        modelSelector.destroy()
         rulesClient.dispose()
         try {
           abort.abort()
