@@ -946,8 +946,8 @@ test('截面对话框：索/体块标题跟随 locale', async () => {
   setLocale('en-US')
   try {
     for (const [category, title, listTitle] of [
-      ['cable', 'Define cable section', 'Cable sections'],
-      ['solid', 'Define solid section', 'Solid sections'],
+      ['cable', 'Define cable section', 'Cable sections (1)'],
+      ['solid', 'Define solid section', 'Solid sections (0)'],
     ]) {
       const doc = createStubDocument()
       const { source } = createSource(createDefinitionsStore())
@@ -955,7 +955,7 @@ test('截面对话框：索/体块标题跟随 locale', async () => {
       const handle = openSectionDialog(api, { source, shapes: SHAPES, category })
       await flush()
       assert.equal(host.opened[0].options.title, title)
-      assert.equal(byClass(handle.root, 'defs-list-title').textContent, listTitle)
+      assert.equal(byClass(handle.root, 'bio-dialog-list-title').textContent, listTitle)
     }
   } finally {
     setLocale('zh-CN')

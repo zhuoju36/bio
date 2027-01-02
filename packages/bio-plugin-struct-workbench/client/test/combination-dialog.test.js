@@ -29,6 +29,17 @@ import { v4Document } from './fixtures.js'
 
 /* ─────────────────────────── 替身 ─────────────────────────── */
 
+test('对话框标题统一为定义荷载组合，不随新建 / 编辑切换', () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+
+  openCombinationDialog(api, { source })
+  assert.equal(host.last().options.title, '定义荷载组合')
+  openCombinationDialog(api, { source, combination: v4Document().loadCombinations[0] })
+  assert.equal(host.last().options.title, '定义荷载组合')
+})
+
 function createDialogHost(doc) {
   const opened = []
   function openDialog(options) {

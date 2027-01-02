@@ -204,6 +204,12 @@ export class StubElement {
     for (const handler of [...(this.listeners.get(type) ?? [])]) handler(event)
     return event
   }
+
+  /** 与浏览器 `dispatchEvent(new Event(type, { bubbles }))` 对应的最小替身。 */
+  dispatchEvent(event: { readonly type: string }): boolean {
+    const result = this.dispatch(event.type, { target: this })
+    return !result.defaultPrevented
+  }
 }
 
 export class StubText {
@@ -341,4 +347,3 @@ export function byClass(node: unknown, className: string): StubElement[] {
 export function byClassOne(node: unknown, className: string): StubElement | undefined {
   return byClass(node, className)[0]
 }
-

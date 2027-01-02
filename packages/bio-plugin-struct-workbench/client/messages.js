@@ -14,6 +14,7 @@ import { registerCatalog } from '@building-in-one/bio-i18n'
 /** 工作台词条：locale → key → 文案。 */
 export const workbenchMessages = {
   'zh-CN': {
+    'workbench.list.count-suffix': '（{count}）',
     // ── 功能区分组标题 ───────────────────────────────────────────────
     // 分组键是稳定 id（`group`），这里只提供显示文本；切语言由
     // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
@@ -74,6 +75,7 @@ export const workbenchMessages = {
     'workbench.rigid-link.detail': '{dofs} · {first} → {second}',
     'workbench.rigid-link.delete': '删除',
     'workbench.rigid-link.delete-title': '删除刚性连接 #{id}（可撤销）',
+    'workbench.rigid-link.dialog-title': '定义刚性连接',
     'workbench.rigid-link.delete-confirm': '确定删除刚性连接 #{id}？删除后两端不再绑定（按铰接传力）。',
     'workbench.rigid-link.deleted': '已删除刚性连接 #{id}',
     'workbench.rigid-link.edit': '编辑刚性连接…',
@@ -2283,6 +2285,7 @@ export const workbenchMessages = {
     'workbench.mass-source.self-weight-on': '计自重',
     'workbench.mass-source.self-weight-off': '不计自重',
     'workbench.mass-source.pattern-count': '{count} 样式',
+    'workbench.mass-source.patterns-title': '按荷载样式取质量',
     'workbench.mass-source.patterns-caption': '荷载样式 → 质量（节点 fz 或 gravity |q|；线 / 面仅世界竖向 global-Z / gravity）',
     'workbench.mass-source.add-pattern': '+ 添加荷载样式',
     'workbench.mass-source.pattern': '样式',
@@ -2312,7 +2315,7 @@ export const workbenchMessages = {
     'workbench.case.spec.spectrum-none-defined': '当前文档还没有命名反应谱：请先到「定义 → 反应谱」新建一条，再回到这里选择。',
     'workbench.case.spec.spectrum-not-found': '反应谱 id {id} 已不存在；现有谱：{available}。请重新选择。',
     'workbench.response-spectrum.no-source': '反应谱：数据源没有定义编辑能力（缺 definitions / saveResponseSpectrum），请确认宿主已升级 /api/struct/definitions/response-spectrum。',
-    'workbench.response-spectrum.dialog-title': '反应谱库',
+    'workbench.response-spectrum.dialog-title': '定义反应谱',
     'workbench.response-spectrum.list-title': '已定义的谱',
     'workbench.response-spectrum.new': '新建',
     'workbench.response-spectrum.empty': '还没有反应谱。点「新建」建一条，再在反应谱工况里按 spectrumId 引用。',
@@ -2497,8 +2500,7 @@ export const workbenchMessages = {
     'workbench.case.spec.damping': "模态阻尼比必须在 [0, 1) 内（例如 0.05 = 5%）。",
     'workbench.case.spec.spectrum-name': "谱函数名不能为空（kind = reference 时必须给具名谱函数）。",
     'workbench.case.known-empty': "（空）",
-    'workbench.case.dialog.new-title': "新建荷载工况",
-    'workbench.case.dialog.edit-title': "编辑荷载工况 · {name}",
+    'workbench.case.dialog.title': "定义荷载工况",
     'workbench.case.dialog.add': "+ 添加",
     'workbench.case.dialog.initial-title': "初始条件",
     'workbench.case.dialog.initial-zero': "从零开始",
@@ -2676,8 +2678,6 @@ export const workbenchMessages = {
     'workbench.combination.srss-nonmodal': "srss（平方和开方）只能引用模态 / 反应谱工况，{case} 是{type}工况；静力结果取平方和没有物理意义。请改用 linear-add / envelope，或改引用模态 / 反应谱工况。",
     'workbench.combination.rsa-only-linear-add':
       "反应谱工况 {case} 只能参与 linear-add 组合；当前组合类型是 {kind}，absolute-add / envelope / srss 引用 RSA 的语义尚未定义，已拒绝。请改用 linear-add，或移除该反应谱项。",
-    'workbench.combination.dialog.new-title': "新建荷载组合",
-    'workbench.combination.dialog.edit-title': "编辑荷载组合 · {name}",
     'workbench.combination.dialog.title': "定义荷载组合",
     'workbench.combination.dialog.list-title': "荷载组合（{count}）",
     'workbench.combination.dialog.list-empty': "还没有荷载组合：可点左侧「+ 新建」手动创建，或点「生成组合」自动生成。",
@@ -3438,8 +3438,6 @@ export const workbenchMessages = {
     "workbench.auto.6fe6b556db": "刚性连接窗口打不开：{p0}",
     "workbench.auto.f7daa3df82": "文档里可作刚性连接端点的锚点不足 2 个：请先建构件 / 体块（或 Link），",
     "workbench.auto.32226437c7": "刚性连接的两端必须落在已有节点上。",
-    "workbench.auto.01cc022859": "编辑刚性连接 #{p0}",
-    "workbench.auto.723f312783": "新建刚性连接",
     "workbench.auto.b91824502c": "刚性连接还没有保存，确定关闭？",
     "workbench.auto.89815dec0d": "未保存的刚性连接",
     "workbench.auto.d57c42ec45": "关闭会丢弃这次编辑；已经保存的连接不受影响。",
@@ -3988,6 +3986,7 @@ export const workbenchMessages = {
   },
 
   'en-US': {
+    'workbench.list.count-suffix': ' ({count})', // needs-review
 
     // ── DXF import (P6.1, ADR-0031) ───────────────────────────────────
     'workbench.file.importDxf': 'Import DXF', // needs-review
@@ -4223,6 +4222,7 @@ export const workbenchMessages = {
     'workbench.rigid-link.detail': '{dofs} · {first} → {second}', // needs-review
     'workbench.rigid-link.delete': 'Delete', // needs-review
     'workbench.rigid-link.delete-title': 'Delete rigid link #{id} (undoable)', // needs-review
+    'workbench.rigid-link.dialog-title': 'Define rigid link', // needs-review
     'workbench.rigid-link.delete-confirm': 'Delete rigid link #{id}? The two ends stop being tied (they will act as a hinge).', // needs-review
     'workbench.rigid-link.deleted': 'Deleted rigid link #{id}', // needs-review
     'workbench.rigid-link.edit': 'Edit rigid link…', // needs-review
@@ -6175,6 +6175,7 @@ export const workbenchMessages = {
     'workbench.mass-source.self-weight-on': 'self-weight on',
     'workbench.mass-source.self-weight-off': 'self-weight off',
     'workbench.mass-source.pattern-count': '{count} patterns',
+    'workbench.mass-source.patterns-title': 'Mass from load patterns', // needs-review
     'workbench.mass-source.patterns-caption': 'Load patterns -> mass (nodal fz or gravity |q|; line / surface only vertical global-Z / gravity)',
     'workbench.mass-source.add-pattern': '+ Add load pattern',
     'workbench.mass-source.pattern': 'Pattern',
@@ -6204,7 +6205,7 @@ export const workbenchMessages = {
     'workbench.case.spec.spectrum-none-defined': 'The document has no named response spectrum yet: create one in the response spectrum library first, then select it here.', // needs-review
     'workbench.case.spec.spectrum-not-found': 'Response spectrum id {id} no longer exists; existing spectra: {available}. Select again.', // needs-review
     'workbench.response-spectrum.no-source': 'Response spectra: the data source lacks definition editing (missing definitions / saveResponseSpectrum); make sure the host upgraded /api/struct/definitions/response-spectrum.', // needs-review
-    'workbench.response-spectrum.dialog-title': 'Response spectrum library', // needs-review
+    'workbench.response-spectrum.dialog-title': 'Define response spectrum', // needs-review
     'workbench.response-spectrum.list-title': 'Defined spectra', // needs-review
     'workbench.response-spectrum.new': 'New', // needs-review
     'workbench.response-spectrum.empty': 'No response spectra yet. Click New to add one, then reference it by spectrumId in a response-spectrum case.', // needs-review
@@ -6389,8 +6390,7 @@ export const workbenchMessages = {
     'workbench.case.spec.damping': "The modal damping ratio must be within [0, 1) (e.g. 0.05 = 5%).", // needs-review
     'workbench.case.spec.spectrum-name': "The spectrum function name cannot be empty (kind = reference requires a named spectrum function).", // needs-review
     'workbench.case.known-empty': "(empty)", // needs-review
-    'workbench.case.dialog.new-title': "New load case", // needs-review
-    'workbench.case.dialog.edit-title': "Edit load case · {name}", // needs-review
+    'workbench.case.dialog.title': "Define load case", // needs-review
     'workbench.case.dialog.add': "+ Add", // needs-review
     'workbench.case.dialog.initial-title': "Initial condition", // needs-review
     'workbench.case.dialog.initial-zero': "From zero", // needs-review
@@ -6572,8 +6572,6 @@ export const workbenchMessages = {
     'workbench.combination.srss-nonmodal': "srss (square root of sum of squares) can only reference modal / response-spectrum cases; {case} is a {type} case, and a square root of sums of static results has no physical meaning. Use linear-add / envelope, or reference modal / response-spectrum cases.", // needs-review
     'workbench.combination.rsa-only-linear-add':
       "Response-spectrum case {case} can only participate in linear-add combinations; the current kind is {kind}, and the semantics of absolute-add / envelope / srss referencing RSA are not defined, so it is rejected. Use linear-add or remove the response-spectrum item.", // needs-review
-    'workbench.combination.dialog.new-title': "New load combination", // needs-review
-    'workbench.combination.dialog.edit-title': "Edit load combination · {name}", // needs-review
     'workbench.combination.dialog.title': "Define load combination", // needs-review
     'workbench.combination.dialog.list-title': "Load combinations ({count})", // needs-review
     'workbench.combination.dialog.list-empty': "No load combinations yet: use \"+ New\" on the left, or click \"Generate combinations\" to create them automatically.", // needs-review
@@ -7333,8 +7331,6 @@ export const workbenchMessages = {
     "workbench.auto.6fe6b556db": "Cannot open the rigid link window: {p0}",
     "workbench.auto.f7daa3df82": "The document has fewer than 2 anchors usable as rigid-link endpoints: create members / solids (or a Link) first;",
     "workbench.auto.32226437c7": "both ends of a rigid link must land on existing joints.",
-    "workbench.auto.01cc022859": "Edit rigid link #{p0}",
-    "workbench.auto.723f312783": "New rigid link",
     "workbench.auto.b91824502c": "The rigid link has not been saved. Close anyway?",
     "workbench.auto.89815dec0d": "Unsaved rigid link",
     "workbench.auto.d57c42ec45": "Closing discards this edit; already saved links are unaffected.",

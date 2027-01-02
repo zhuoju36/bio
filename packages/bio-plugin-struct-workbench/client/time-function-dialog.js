@@ -641,6 +641,7 @@ export function openTimeFunctionDialog(api, options = {}) {
 
   function renderList() {
     const functions = snapshot === null ? [] : (snapshot.timeFunctions ?? [])
+    frame.setListCount(functions.length)
     frame.listNode.replaceChildren()
     if (functions.length === 0) {
       frame.listNode.append(

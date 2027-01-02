@@ -383,7 +383,7 @@ test('面板：点击工况节点打开工况对话框', async () => {
   const { container, opened } = await mountTree()
   nodeRow(container, t('workbench.dead')).dispatch('click')
   assert.equal(opened.length, 1)
-  assert.match(opened[0].options.title, /编辑荷载工况 · 恒载/)
+  assert.equal(opened[0].options.title, t('workbench.case.dialog.title'))
 })
 
 test('面板：动作按钮常显在工况名同行最右；有结果的工况给「删除结果」', async () => {

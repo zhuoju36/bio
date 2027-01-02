@@ -506,6 +506,7 @@ export function openLinkPropertyDialog(api, options = {}) {
   }
 
   function renderList() {
+    frame.setListCount(properties.length)
     frame.listNode.replaceChildren()
     if (properties.length === 0) {
       frame.listNode.append(kit.note('bio-dialog-list-empty lp-list-empty', t('workbench.link-property.empty')))

@@ -30,8 +30,15 @@
     <script type="importmap">
       {
         "imports": {
+          "three": "/vendor/three.module.js",
+          "three/examples/jsm/": "/vendor/jsm/",
           "@building-in-one/bio-core": "/vendor/bio-core/index.js",
-          "@building-in-one/bio-i18n": "/vendor/bio-i18n/index.js"
+          "@building-in-one/bio-command": "/vendor/bio-command/index.js",
+          "@building-in-one/bio-i18n": "/vendor/bio-i18n/index.js",
+          "@building-in-one/bio-bim-view": "/vendor/bio-bim-view/index.js",
+          "@building-in-one/bio-viewport": "/vendor/bio-viewport/index.js",
+          "@building-in-one/bio-geo": "/vendor/bio-geo/index.js",
+          "@building-in-one/bio-geom": "/vendor/bio-geom/index.js"
         }
       }
     </script>
@@ -231,6 +238,17 @@
         gap: 14px;
       }
 
+      .bio-ui-kit-dialog-list-demo {
+        display: flex;
+        width: 240px;
+        height: 190px;
+        padding: 8px;
+        box-sizing: border-box;
+        border: 1px solid var(--bio-line);
+        border-radius: var(--bio-radius-md);
+        background: var(--bio-bg);
+      }
+
       .bio-ui-kit-state-label {
         flex: none;
         width: 72px;
@@ -304,6 +322,7 @@
         <a class="bio-ui-kit-nav-link" href="#fields">字段与输入</a>
         <a class="bio-ui-kit-nav-link" href="#cards">卡片 / 状态 / 命令区</a>
         <a class="bio-ui-kit-nav-link" href="#composed">深色组合示例</a>
+        <a class="bio-ui-kit-nav-link" href="#dialog-patterns">对话框列表 / 表单网格</a>
         <a class="bio-ui-kit-nav-link" href="#events">事件日志</a>
       </nav>
 

@@ -30,6 +30,7 @@
  */
 import type { ColorPalette, ColorSwatch } from './color-swatch.ts'
 import type { CommandDock } from './command-dock.ts'
+import type { DialogListPane } from './dialog-list.ts'
 import type { EmptyState } from './empty-state.ts'
 import type { createMenu } from './menu.ts'
 import type { createPopover } from './popover.ts'
@@ -74,6 +75,8 @@ export interface UiPrimitives {
   readonly Section: typeof Section
   readonly StatusChip: typeof StatusChip
   readonly FormRow: typeof FormRow
+  /** 双列表单网格：`FormGrid({ columns, density, labelWidth, children })`。 */
+  readonly FormGrid: typeof FormGrid
   readonly Toolbar: typeof Toolbar
   readonly Spacer: typeof Spacer
   readonly NumberInput: typeof NumberInput
@@ -95,6 +98,8 @@ export interface UiPrimitives {
   readonly CommandDock: typeof CommandDock
   /** 属性检查器：分组/行/只读/可编辑/单位/错误。 */
   readonly PropertyInspector: typeof PropertyInspector
+  /** 对话框左列表：`DialogListPane({ title, actions, children, emptyText })`。 */
+  readonly DialogListPane: typeof DialogListPane
 }
 
 /* ── 运行时与 DOM 小工具 ───────────────────────────────────── */
@@ -2146,7 +2151,10 @@ interface SelectState {
   onChange: ((value: string) => void) | null
 }
 
-/** 原生 `<select>`（外观交给 `--bio-control-*`/`--bio-control-bg`）。 */
+/**
+ * 原生 `<select>`（值是表单权威）。外壳安装 `ListboxSelect` 后，弹出层也走
+ * 设计系统的自绘 listbox；这里不改变根节点类型，避免破坏调用方的原生 API。
+ */
 export function Select(props: SelectProps, options?: PrimitiveOptions): SelectHandle {
   const runtime = createRuntime(options)
   const { doc } = runtime
@@ -2635,6 +2643,7 @@ export interface SectionProps {
   readonly description?: string
   readonly children?: HTMLElement | readonly HTMLElement[]
   readonly className?: string
+  readonly density?: SectionDensity
 }
 
 /** {@link Section.update} 的参数。 */
@@ -2643,7 +2652,17 @@ export interface SectionUpdate {
   readonly description?: string | null | undefined
   readonly children?: HTMLElement | readonly HTMLElement[] | null | undefined
   readonly className?: string | undefined
+  readonly density?: SectionDensity | undefined
 }
+
+/**
+ * 分区的纵向密度。
+ *
+ * `compact` 只收紧标题到正文的间距（8px），不改变正文内部的行距；组与组
+ * 之间仍由父容器控制。表单分组里组间距应大于标题到正文的间距，否则标题
+ * 看起来会属于上一组。
+ */
+export type SectionDensity = 'default' | 'compact'
 
 export interface SectionHandle extends PrimitiveHandle {
   readonly body: HTMLElement
@@ -2655,6 +2674,7 @@ interface SectionState {
   description: string | null
   children: readonly HTMLElement[]
   className: string
+  density: SectionDensity
 }
 
 /** 分区：标题 + 描述 + 内容，用于设置页/面板分组。 */
@@ -2670,10 +2690,12 @@ export function Section(
     description: props.description ?? null,
     children: toNodeList(props.children),
     className: props.className ?? '',
+    density: props.density ?? 'default',
   }
 
   const element = makeElement(doc, 'section', 'bio-ui-section')
   addExtraClasses(element, state.className)
+  element.classList.toggle('bio-ui-section--compact', state.density === 'compact')
   const head = makeElement(doc, 'div', 'bio-ui-section-head')
   const titleElement = makeElement(doc, 'h2', 'bio-ui-section-title')
   titleElement.textContent = state.title
@@ -2710,6 +2732,10 @@ export function Section(
       }
       if (patch.className !== undefined) {
         state.className = setExtraClasses(element, state.className, patch.className)
+      }
+      if (patch.density !== undefined) {
+        state.density = patch.density
+        element.classList.toggle('bio-ui-section--compact', state.density === 'compact')
       }
     },
     destroy(): void {
@@ -3033,6 +3059,112 @@ export function FormRow(
       destroyed = true
       help.destroy()
       if (described !== null) described.removeAttribute('aria-describedby')
+      element.remove()
+      runtime.disposeStyles?.()
+    },
+  }
+}
+
+/* ── FormGrid ─────────────────────────────────────────────── */
+
+/** 表单网格的密度。 */
+export type FormGridDensity = 'default' | 'compact'
+
+/** {@link FormGrid} 的创建参数。 */
+export interface FormGridProps {
+  readonly children?: HTMLElement | readonly HTMLElement[]
+  /** 列数（1–4），缺省 2。 */
+  readonly columns?: number
+  /**
+   * `compact`：标签列统一按 `labelWidth` 对齐，行高与控件高取
+   * `--bio-control-sm`，用于「定义 / 设置」类对话框的密集参数区。
+   */
+  readonly density?: FormGridDensity
+  /**
+   * 标签列固定宽（px）。不传则按内容宽；同一网格传同一个值，列内控件
+   * 左边缘才对得齐。不要在新组件里替调用方写死宽度，长标签/英文会截断。
+   */
+  readonly labelWidth?: number
+  readonly className?: string
+}
+
+/** {@link FormGrid.update} 的参数。 */
+export interface FormGridUpdate {
+  readonly children?: HTMLElement | readonly HTMLElement[] | null | undefined
+  readonly columns?: number | undefined
+  readonly density?: FormGridDensity | undefined
+  readonly labelWidth?: number | null | undefined
+  readonly className?: string | undefined
+}
+
+export interface FormGridHandle extends PrimitiveHandle {
+  update(props: FormGridUpdate): void
+}
+
+interface FormGridState {
+  children: readonly HTMLElement[]
+  columns: number
+  density: FormGridDensity
+  labelWidth: number | null
+  className: string
+}
+
+function normalizeFormGridColumns(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 2
+  return Math.min(4, Math.max(1, Math.floor(value)))
+}
+
+/** 双列紧凑表单网格：子项通常是 FormRow，也可以是跨整行的卡片/说明块。 */
+export function FormGrid(
+  props: FormGridProps,
+  options?: PrimitiveOptions,
+): FormGridHandle {
+  const runtime = createRuntime(options)
+  const { doc } = runtime
+  const state: FormGridState = {
+    children: toNodeList(props.children),
+    columns: normalizeFormGridColumns(props.columns),
+    density: props.density ?? 'default',
+    labelWidth: positivePx(props.labelWidth),
+    className: props.className ?? '',
+  }
+
+  const element = makeElement(doc, 'div', 'bio-ui-form-grid')
+  addExtraClasses(element, state.className)
+
+  const syncLayout = (): void => {
+    element.classList.toggle('bio-ui-form-grid--compact', state.density === 'compact')
+    element.style.setProperty('--bio-form-grid-columns', String(state.columns))
+    if (state.labelWidth === null) {
+      element.style.removeProperty('--bio-form-grid-label-width')
+    } else {
+      element.style.setProperty('--bio-form-grid-label-width', `${state.labelWidth}px`)
+    }
+  }
+
+  setNodes(element, state.children)
+  syncLayout()
+
+  let destroyed = false
+
+  return {
+    element,
+    update(patch: FormGridUpdate): void {
+      if (patch.children !== undefined) {
+        state.children = toNodeList(patch.children)
+        setNodes(element, state.children)
+      }
+      if (patch.columns !== undefined) state.columns = normalizeFormGridColumns(patch.columns)
+      if (patch.density !== undefined) state.density = patch.density
+      if (patch.labelWidth !== undefined) state.labelWidth = positivePx(patch.labelWidth)
+      if (patch.className !== undefined) {
+        state.className = setExtraClasses(element, state.className, patch.className)
+      }
+      syncLayout()
+    },
+    destroy(): void {
+      if (destroyed) return
+      destroyed = true
       element.remove()
       runtime.disposeStyles?.()
     },

@@ -1150,6 +1150,12 @@ test('样式对话框：新建提交名称/种类/空荷载数组', async () => 
   openPatternDialog(api, { source })
   const record = host.last()
   assert.equal(record.options.id, LOAD_DIALOG_IDS.pattern)
+  assert.ok(byClass(record.root, 'bio-ui-form-grid'), '样式表单使用共享 FormGrid')
+  assert.match(
+    String(byClass(record.footer, 'load-pattern-save').className),
+    /bio-ui-btn/,
+    '主操作走 Button 原语，而不是裸 button',
+  )
 
   // 与材料/截面对话框一致：默认选中第一条，新建要点「+ 新建」。
   byClass(record.root, 'load-pattern-new').dispatch('click')

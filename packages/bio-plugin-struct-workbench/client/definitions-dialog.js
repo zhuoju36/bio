@@ -291,16 +291,6 @@ export function createDialogFrame(api, options) {
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
   const kit = createDialogKit(api, doc)
 
-  const root = kit.element('div', 'defs-root')
-
-  const listPane = kit.element('section', 'defs-list-pane')
-  const listHead = kit.element('div', 'defs-list-head')
-  const listTitle = kit.element('div', 'defs-list-title', options.listTitle)
-
-  const listNode = kit.element('div', 'defs-list')
-
-  const listActions = kit.element('div', 'defs-list-actions')
-
   /**
    * 列表头右侧的图标动作（新建 / 复制 / 删除）。
    *
@@ -347,14 +337,25 @@ export function createDialogFrame(api, options) {
     () => options.onDelete(),
     true,
   )
-  listActions.append(newButton, copyButton, deleteButton)
-  listHead.append(listTitle, listActions)
 
-  listPane.append(listHead, listNode)
+  // 左栏统一走 DialogListPane：标题行固定，列表独立滚动，标题与列表 8px。
+  // 材料 / 截面 / 时程 / 反应谱 / 质量源 / 连接属性共用这一份骨架。
+  const listPane = kit.dialogListPane({
+    title: options.listTitle,
+    actions: [newButton, copyButton, deleteButton],
+    className: 'defs-list-pane',
+    listClassName: 'defs-list',
+    emptyClassName: 'defs-list-empty',
+  })
+  const listTitle = listPane.titleElement
+  const listNode = listPane.list
+  const listActions = listPane.actions
+  const listTitleBase = options.listTitle
 
   const formPane = kit.element('section', 'defs-form-pane')
 
-  root.append(listPane, formPane)
+  const root = kit.element('div', 'bio-dialog-split defs-root')
+  root.append(listPane.element, formPane)
   handle.body.append(root)
 
   const lockNote = kit.element('span', 'defs-lock-note', '')
@@ -398,10 +399,14 @@ export function createDialogFrame(api, options) {
     doc,
     kit,
     root,
-    listPane,
+    listPane: listPane.element,
     listTitle,
     listNode,
     listActions,
+    /** 列表标题统一带数量：「材料（3）」；总数由各对话框的 renderList 传入。 */
+    setListCount(count) {
+      listTitle.textContent = `${listTitleBase}${t('workbench.list.count-suffix', { count })}`
+    },
     newButton,
     copyButton,
     deleteButton,
@@ -505,7 +510,7 @@ function renderDefinitionList(frame, definitions, usage, kind, currentId, onSele
     const detail = typeof detailOf === 'function' ? detailOf(definition) : ''
     const row = kit.button({
       label: detail === '' ? base : `${base} · ${detail}`,
-      className: `defs-list-item${active ? ' is-active' : ''}`,
+      className: `defs-list-item bio-dialog-list-item${active ? ' is-active' : ''}`,
       variant: 'ghost',
       size: 'sm',
       onClick: () => onSelect(definition?.id),
@@ -823,6 +828,7 @@ export function openMaterialDialog(api, options = {}) {
 
   function renderList() {
     const materials = snapshot === null ? [] : snapshot.materials
+    frame.setListCount(materials.length)
     renderDefinitionList(
       frame,
       materials,
@@ -2150,6 +2156,7 @@ export function openSectionDialog(api, options = {}) {
   function renderList() {
     const sections = snapshot === null ? [] : Array.isArray(snapshot[collectionKey]) ? snapshot[collectionKey] : []
     const materials = materialsOfSnapshot()
+    frame.setListCount(sections.length)
     renderDefinitionList(
       frame,
       sections,

@@ -2333,10 +2333,7 @@ export function openCaseDialog(api, options = {}) {
   // 单测替身只实现 openDialog 时退回它，两者句柄成员同形。
   const handle = openWorkbenchDialog(api, {
     id: CASE_DIALOG_ID,
-    title:
-      editingName === undefined
-        ? t('workbench.case.dialog.new-title')
-        : t('workbench.case.dialog.edit-title', { name: editingName }),
+    title: t('workbench.case.dialog.title'),
     size: 'wide',
     // 阶段结构化编辑器一张卡片就有名称 / 两个 id 列表 / 两个编组多选 /
     // 荷载行 / 预览；wide 档的 600 只够看一个阶段，用户会以为"只有一个阶段"。
@@ -2374,9 +2371,27 @@ export function openCaseDialog(api, options = {}) {
   // 两栏：左=文档里**现有工况列表**（验收要求"打开对话框就看到工况列表"），
   // 右=编辑表单。列表点击即载入该工况，新建走列表标题旁的「+ 新建」。
   const layout = kit.element('div', 'bio-dialog-split case-dialog-layout')
-  const listPane = kit.element('div', 'bio-dialog-list-pane case-list-pane')
-  const listHost = kit.element('div', 'case-list')
-  listPane.append(listHost)
+  const newCaseButton = kit.button({
+    label: t('workbench.case.dialog.new'),
+    className: 'case-list-new',
+    onClick: () => {
+      const decision = confirmDiscard()
+      if (decision === true) {
+        startNewCase()
+        return
+      }
+      void decision.then((ok) => {
+        if (ok) startNewCase()
+      })
+    },
+  })
+  const listPane = kit.dialogListPane({
+    title: '',
+    actions: [newCaseButton.element],
+    className: 'case-list-pane',
+    listClassName: 'case-list',
+    emptyClassName: 'case-list-empty',
+  })
   const root = kit.element('div', 'bio-dialog-form bio-dialog-form--scroll case-dialog-root')
 
   /* ── 名称 / 类型 ─────────────────────────────────────────────── */
@@ -2394,6 +2409,7 @@ export function openCaseDialog(api, options = {}) {
   const loadsSection = kit.section({
     title: t('workbench.tree.patterns'),
     className: 'case-loads-section',
+    density: 'compact',
   })
   const loadsHeader = kit.element('div', 'bio-form-toolbar case-loads-header')
   const selectAllLoadsButton = kit.button({
@@ -2442,6 +2458,7 @@ export function openCaseDialog(api, options = {}) {
   const initialSection = kit.section({
     title: t('workbench.case.dialog.initial-title'),
     className: 'case-initial-section',
+    density: 'compact',
   })
   const radio = (className, groupName, labelText, value) => {
     const wrapper = kit.element('label', `bio-form-radio ${className}`)
@@ -2477,8 +2494,15 @@ export function openCaseDialog(api, options = {}) {
   const paramsSection = kit.section({
     title: t('workbench.case.dialog.params-title'),
     className: 'case-params-section',
+    density: 'compact',
   })
-  const paramsHost = kit.element('div', 'bio-form-block case-params')
+  const paramsGrid = kit.formGrid({
+    columns: 2,
+    density: 'compact',
+    labelWidth: 88,
+    className: 'case-params',
+  })
+  const paramsHost = paramsGrid.element
   const paramsNote = kit.note('case-params-note', '')
   const datalistHost = kit.element('div', 'case-datalists')
   paramsSection.body.append(paramsHost, paramsNote, datalistHost)
@@ -2490,7 +2514,7 @@ export function openCaseDialog(api, options = {}) {
   const errorLine = kit.status({ text: '', tone: 'error', className: 'case-error' })
   errorLine.element.hidden = true
   root.append(errorLine.element)
-  layout.append(listPane, root)
+  layout.append(listPane.element, root)
   handle.body.append(layout)
 
   /* ── footer ─────────────────────────────────────────────────── */
@@ -2661,34 +2685,14 @@ export function openCaseDialog(api, options = {}) {
    * 参数在右侧表单里看。悬空条目（坏文档）不跳过——标题里写明名字缺失。
    */
   function renderList() {
-    listHost.replaceChildren()
-    const header = kit.element('div', 'bio-form-toolbar case-list-header')
     const cases = Array.isArray(currentDocument?.loadCases) ? currentDocument.loadCases : []
-    const title = kit.element(
-      'div',
-      'bio-dialog-list-title case-list-title',
-      t('workbench.case.dialog.list-title', { count: cases.length }),
-    )
-    const newButton = kit.button({
-      label: t('workbench.case.dialog.new'),
-      className: 'case-list-new',
-      onClick: () => {
-        const decision = confirmDiscard()
-        if (decision === true) {
-          startNewCase()
-          return
-        }
-        void decision.then((ok) => {
-          if (ok) startNewCase()
-        })
-      },
-    })
-    header.append(title, newButton.element)
-    listHost.append(header)
+    listPane.setTitle(t('workbench.case.dialog.list-title', { count: cases.length }))
+    listPane.setEmpty(t('workbench.case.dialog.list-empty'))
     if (cases.length === 0) {
-      listHost.append(kit.note('bio-dialog-list-empty case-list-empty', t('workbench.case.dialog.list-empty')))
+      listPane.setItems([])
       return
     }
+    const items = []
     for (const [index, loadCase] of cases.entries()) {
       const name =
         typeof loadCase?.name === 'string'
@@ -2715,8 +2719,9 @@ export function openCaseDialog(api, options = {}) {
       if (name === selectedName) addClass(row.element, 'is-active')
       const typeNode = kit.element('span', 'bio-dialog-list-item-type case-list-item-type', typeLabel)
       row.element.append(typeNode)
-      listHost.append(row.element)
+      items.push(row.element)
     }
+    listPane.setItems(items)
   }
 
   /** 重建样式清单：勾选即参与本工况，系数只对已勾选样式生效。 */
@@ -4472,40 +4477,8 @@ export function openCaseDialog(api, options = {}) {
  * 这里的色值全部取 `var(--bio-*)` token，不出现裸十六进制。
  */
 const CASE_DIALOG_STYLES = `
-.bio-dialog .case-params {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  column-gap: var(--bio-space-4);
-  row-gap: var(--bio-space-1);
-}
-.bio-dialog .case-params > .case-param-row {
-  min-height: var(--bio-control-sm);
-  padding: 0;
-  gap: var(--bio-space-2);
-}
-.bio-dialog .case-params > .case-param-row .bio-ui-form-row-text {
-  flex: 0 0 88px;
-  width: 88px;
-}
-.bio-dialog .case-params > .case-param-row .bio-ui-form-row-label {
-  font-size: var(--bio-font-sm);
-  line-height: 1.3;
-}
-.bio-dialog .case-params > .case-param-row .bio-ui-form-row-control { flex-wrap: nowrap; }
-.bio-dialog .case-params > .case-param-row .bio-ui-form-row-control > .bio-ui-input,
-.bio-dialog .case-params > .case-param-row .bio-ui-form-row-control > .bio-ui-select {
-  flex: 1 1 0;
-  width: auto;
-  min-width: 0;
-  max-width: 100%;
-}
-.bio-dialog .case-params > .case-param-row .bio-ui-select,
-.bio-dialog .case-params > .case-param-row .bio-ui-input-control {
-  height: var(--bio-control-sm);
-  padding: 0 var(--bio-space-2);
-  font-size: var(--bio-font-sm);
-}
+/* Section 的紧凑标题间距由原语负责；这里只补组间额外 8px（root gap 8 → 组间 16）。 */
+.bio-dialog .case-dialog-root > .bio-ui-section { margin-top: var(--bio-space-2); }
 .bio-dialog .case-params > .case-param-block,
 .bio-dialog .case-params > .case-stage-editor { grid-column: 1 / -1; }
 .bio-dialog .case-loads-section > .bio-ui-section-head {

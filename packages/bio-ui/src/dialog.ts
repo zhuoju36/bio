@@ -27,6 +27,7 @@ import { t } from './i18n.ts'
 import { injectStylesOnce } from './inject-styles.ts'
 import type { StylesDisposer } from './inject-styles.ts'
 import { hasVisibleTooltip } from './tooltip.ts'
+import { DIALOG_LIST_STYLES } from './dialog-list.ts'
 
 import { IconButton } from './primitives.ts'
 import type { PrimitiveHandle } from './primitives.ts'
@@ -1075,7 +1076,17 @@ function ensureLayer(doc: Document, container: HTMLElement): HTMLElement {
     closeAllDialogs()
   }
 
-  const disposeStyles = injectStylesOnce('bio-ui.dialog', DIALOG_STYLES, { doc })
+  const disposeDialogStyles = injectStylesOnce('bio-ui.dialog', DIALOG_STYLES, { doc })
+  // 两栏列表是对话框层的公共模式：即使旧对话框还没迁移到 DialogListPane，
+  // 只要用了共享类名就能拿到同一份样式。组件自身也会按引用计数注入一份。
+  const disposeDialogListStyles = injectStylesOnce('bio-ui.dialog-list', DIALOG_LIST_STYLES, { doc })
+  const disposeStyles: StylesDisposer | undefined =
+    disposeDialogStyles === undefined && disposeDialogListStyles === undefined
+      ? undefined
+      : () => {
+          disposeDialogStyles?.()
+          disposeDialogListStyles?.()
+        }
 
   const layer = doc.createElement('div')
   layer.className = 'bio-dialog-layer'

@@ -510,10 +510,7 @@ export function openCombinationDialog(api, options = {}) {
 
   const handle = openWorkbenchDialog(api, {
     id: COMBINATION_DIALOG_ID,
-    title:
-      editingName === undefined
-        ? t('workbench.combination.dialog.new-title')
-        : t('workbench.combination.dialog.edit-title', { name: editingName }),
+    title: t('workbench.combination.dialog.title'),
     size: 'wide',
     height: 640,
     onBeforeClose: () => {
@@ -539,14 +536,7 @@ export function openCombinationDialog(api, options = {}) {
 
   // 左列表 + 右参数：组合也是成组定义，改一条、建一条、删一条应在同一个窗口里。
   const layout = kit.element('div', 'bio-dialog-split combination-dialog-layout')
-  const listPane = kit.element('div', 'bio-dialog-list-pane combination-list-pane')
-  const listHost = kit.element('div', 'combination-list')
-  layout.append(listPane, root)
-  handle.body.append(layout)
-
   // 左侧列表头部固定：新建与「生成组合」都是组合定义的入口，生成后列表原地刷新。
-  const listHeader = kit.element('div', 'bio-form-toolbar combination-list-header')
-  const listTitle = kit.element('div', 'bio-dialog-list-title combination-list-title', '')
   const newButton = kit.button({
     label: t('workbench.case.dialog.new'),
     className: 'combination-list-new',
@@ -565,8 +555,15 @@ export function openCombinationDialog(api, options = {}) {
       void runGenerate()
     },
   })
-  listHeader.append(listTitle, newButton.element, generateButton.element)
-  listPane.append(listHeader, listHost)
+  const listPane = kit.dialogListPane({
+    title: '',
+    actions: [newButton.element, generateButton.element],
+    className: 'combination-list-pane',
+    listClassName: 'combination-list',
+    emptyClassName: 'combination-list-empty',
+  })
+  layout.append(listPane.element, root)
+  handle.body.append(layout)
 
   const nameInput = kit.text({ className: 'combination-name', value: draft.name })
   const kindSelect = kit.select({
@@ -607,7 +604,8 @@ export function openCombinationDialog(api, options = {}) {
     }).element,
     kit.field({
       label: t('workbench.combination.dialog.rule'),
-      hint: t('workbench.combination.rule.hint'),
+      // 规则说明较长：放进「?」提示，避免把参数行拉成多行高。
+      help: t('workbench.combination.rule.hint'),
       control: responseSpectrumRuleSelect,
       row: true,
     }).element,
@@ -734,20 +732,16 @@ export function openCombinationDialog(api, options = {}) {
 
   /** 左列表：重建"文档里现有组合"。 */
   function renderList() {
-    listHost.replaceChildren()
     const combinations = combinationsOfDocument()
-    listTitle.textContent = t('workbench.combination.dialog.list-title', {
+    listPane.setTitle(t('workbench.combination.dialog.list-title', {
       count: combinations.length,
-    })
+    }))
+    listPane.setEmpty(t('workbench.combination.dialog.list-empty'))
     if (combinations.length === 0) {
-      listHost.append(
-        kit.note(
-          'bio-dialog-list-empty combination-list-empty',
-          t('workbench.combination.dialog.list-empty'),
-        ),
-      )
+      listPane.setItems([])
       return
     }
+    const items = []
     for (const combination of combinations) {
       const name = String(combination.name)
       const row = kit.button({
@@ -763,8 +757,9 @@ export function openCombinationDialog(api, options = {}) {
       row.element.append(
         kit.element('span', 'bio-dialog-list-item-type combination-list-item-type', kindLabel),
       )
-      listHost.append(row.element)
+      items.push(row.element)
     }
+    listPane.setItems(items)
   }
 
   /** 新建：清空草稿，但不关窗（有未保存修改先确认）。 */

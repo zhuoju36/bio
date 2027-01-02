@@ -22,6 +22,7 @@ import {
   Checkbox,
   ColorInput,
   Field,
+  FormGrid,
   FormRow,
   IconButton,
   NumberInput,
@@ -994,6 +995,54 @@ test('Section：标题 + 描述 + 内容，空内容容器独立于头部', (t) 
   const desc = byClassOne(root, 'bio-ui-section-desc')
   assert.equal(desc?.hidden, true)
   assert.equal(desc?.textContent, '')
+})
+
+test('Section：compact 只收紧标题到正文间距，update 可切换', (t) => {
+  const harness = createHarness(t)
+  const section = Section({ title: '分组', density: 'compact' }, harness.options)
+  const root = stub(section.element)
+  assert.ok(hasClass(root, 'bio-ui-section--compact'))
+
+  section.update({ density: 'default' })
+  assert.ok(!hasClass(root, 'bio-ui-section--compact'))
+  section.update({ density: 'compact' })
+  assert.ok(hasClass(root, 'bio-ui-section--compact'))
+  assert.match(
+    PRIMITIVES_STYLES,
+    /\.bio-ui-section--compact \{[^}]*gap: var\(--bio-space-2\);/,
+  )
+})
+
+test('FormGrid：列数与标签宽写 CSS 变量，compact 是变体类，children 可替换', (t) => {
+  const harness = createHarness(t)
+  const first = asElement(harness.doc.createElement('div'))
+  const second = asElement(harness.doc.createElement('div'))
+  const grid = FormGrid(
+    { columns: 3, density: 'compact', labelWidth: 88, children: [first] },
+    harness.options,
+  )
+  const root = stub(grid.element)
+  assert.ok(hasClass(root, 'bio-ui-form-grid'))
+  assert.ok(hasClass(root, 'bio-ui-form-grid--compact'))
+  assert.equal(root.style.getPropertyValue('--bio-form-grid-columns'), '3')
+  assert.equal(root.style.getPropertyValue('--bio-form-grid-label-width'), '88px')
+  assert.equal(root.childNodes.length, 1)
+
+  grid.update({ columns: 1, density: 'default', labelWidth: null, children: [second, first] })
+  assert.ok(!hasClass(root, 'bio-ui-form-grid--compact'))
+  assert.equal(root.style.getPropertyValue('--bio-form-grid-columns'), '1')
+  assert.equal(root.style.getPropertyValue('--bio-form-grid-label-width'), '')
+  assert.equal(root.childNodes.length, 2)
+
+  assert.match(
+    PRIMITIVES_STYLES,
+    /\.bio-ui-form-grid--compact > \.bio-ui-form-row \{[^}]*min-height: var\(--bio-control-sm\);/,
+  )
+  assert.match(PRIMITIVES_STYLES, /var\(--bio-form-grid-label-width, auto\)/)
+  assert.ok(
+    !/\.bio-ui-form-grid--compact[^{]*\{[^}]*88px/.test(PRIMITIVES_STYLES),
+    '标签列宽由调用方传，组件样式不能写死 88px',
+  )
 })
 
 /* ── StatusChip ───────────────────────────────────────────── */

@@ -536,6 +536,7 @@ test('对话框：预填文档里的工况，类型参数随类型切换重建',
   const record = host.last()
 
   assert.equal(record.options.id, CASE_DIALOG_ID)
+  assert.equal(record.options.title, '定义荷载工况', '编辑既有工况也使用统一的定义标题')
   assert.equal(byClass(record.root, 'case-name').value, '恒载')
   assert.equal(byClass(record.root, 'case-type').value, 'linear-static')
   assert.equal(maybeClass(record.root, 'case-param-spec-numModes'), undefined)
@@ -569,24 +570,12 @@ test('对话框：类型参数采用双列紧凑布局，宽块横跨两列', ()
     ),
     '普通参数各占一个网格单元',
   )
+  const classes = String(params.className).split(/\s+/)
+  assert.ok(classes.includes('bio-ui-form-grid'), '参数区应使用共享 FormGrid')
+  assert.ok(classes.includes('bio-ui-form-grid--compact'), '参数区应使用紧凑网格')
+  assert.equal(params.style.getPropertyValue('--bio-form-grid-columns'), '2')
+  assert.equal(params.style.getPropertyValue('--bio-form-grid-label-width'), '88px')
   const css = injectedStyles.map((entry) => entry.css).join('\n')
-  assert.match(
-    css,
-    /\.case-params \{[^}]*display: grid;[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/u,
-  )
-  assert.match(css, /\.case-params > \.case-param-row \{[^}]*min-height: var\(--bio-control-sm\);/u)
-  assert.match(
-    css,
-    /\.case-params > \.case-param-row \.bio-ui-form-row-text \{[^}]*flex: 0 0 88px;/u,
-  )
-  assert.match(
-    css,
-    /\.case-params > \.case-param-row \.bio-ui-form-row-control \{ flex-wrap: nowrap; \}/u,
-  )
-  assert.match(
-    css,
-    /\.case-params > \.case-param-row \.bio-ui-form-row-control > \.bio-ui-input,\s*\.bio-dialog \.case-params > \.case-param-row \.bio-ui-form-row-control > \.bio-ui-select \{[^}]*flex: 1 1 0;/u,
-  )
   assert.match(
     css,
     /\.bio-dialog \.case-params > \.case-param-block,\s*\.bio-dialog \.case-params > \.case-stage-editor \{ grid-column: 1 \/ -1; \}/u,
@@ -746,6 +735,7 @@ test('对话框：新建线性静力 → create 请求体，确定后关窗', as
   const record = host.last()
 
   // 新建即有唯一名称与第一条荷载样式引用（系数 1），无需先手动补行。
+  assert.equal(record.options.title, '定义荷载工况', '新建与编辑共用同一标题')
   assert.equal(byClass(record.root, 'case-name').value, '荷载工况 1')
   const firstRow = byClass(record.root, 'case-load-row-0')
   assert.equal(firstRow.dataset.pattern, '恒载样式')
@@ -1075,6 +1065,36 @@ test('对话框：样式区块只对静力工况显示、位于表单最后，�
   )
 
   const css = injectedStyles.map((entry) => entry.css).join('\n')
+  const listPane = byClass(record.root, 'bio-dialog-list-pane')
+  assert.ok(
+    listPane !== undefined && String(listPane.className).split(/\s+/).includes('case-list-pane'),
+    '左侧列表应走共享 DialogListPane',
+  )
+  const listHeader = byClass(record.root, 'bio-dialog-list-header')
+  const listActions = byClass(record.root, 'bio-dialog-list-actions')
+  assert.equal(listActions?.parentNode, listHeader, '操作区位于标题行')
+  assert.equal(
+    byClass(record.root, 'case-list-new')?.parentNode,
+    listActions,
+    '新建按钮由标题行操作区对齐，不再由 case 专用 margin 推到右侧',
+  )
+  const listBody = byClass(record.root, 'bio-dialog-list')
+  assert.ok(
+    findByClass(record.root, 'case-list-item').every((item) => item.parentNode === listBody),
+    '工况条目挂在可滚动的共享列表体内',
+  )
+  for (const className of ['case-loads-section', 'case-initial-section', 'case-params-section']) {
+    assert.ok(
+      String(byClass(record.root, className)?.className)
+        .split(/\s+/)
+        .includes('bio-ui-section--compact'),
+      `${className} 应使用 Section 紧凑变体`,
+    )
+  }
+  assert.match(
+    css,
+    /\.bio-dialog \.case-dialog-root > \.bio-ui-section \{ margin-top: var\(--bio-space-2\); \}/u,
+  )
   assert.match(css, /\.case-loads-section > \.bio-ui-section-head \{[^}]*flex-direction: row;/u)
   assert.match(css, /\.case-loads-header \{[^}]*margin-left: auto;/u)
   assert.match(css, /\.case-loads-scroll \{[^}]*max-height: 180px;/u)

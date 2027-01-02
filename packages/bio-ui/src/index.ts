@@ -96,6 +96,7 @@ export {
   Checkbox,
   ColorInput,
   Field,
+  FormGrid,
   FormRow,
   IconButton,
   NumberInput,
@@ -127,6 +128,10 @@ export type {
   FieldHandle,
   FieldProps,
   FieldUpdate,
+  FormGridDensity,
+  FormGridHandle,
+  FormGridProps,
+  FormGridUpdate,
   FormRowHandle,
   FormRowProps,
   FormRowUpdate,
@@ -142,6 +147,7 @@ export type {
   SearchBoxProps,
   SearchBoxUpdate,
   SectionHandle,
+  SectionDensity,
   SectionProps,
   SectionUpdate,
   SelectHandle,
@@ -206,6 +212,15 @@ export { TOOLTIP_STYLES, attachTooltip } from './tooltip.ts'
 export type { TooltipHandle, TooltipOptions } from './tooltip.ts'
 export { MENU_STYLES, createMenu } from './menu.ts'
 export type { MenuHandle, MenuItem, MenuItemType, MenuOptions } from './menu.ts'
+export { LISTBOX_SELECT_STYLES, ListboxSelect, installListboxSelects } from './listbox-select.ts'
+export type { ListboxSelectHandle, ListboxSelectOptions } from './listbox-select.ts'
+export { DIALOG_LIST_STYLES, DialogListPane } from './dialog-list.ts'
+export type {
+  DialogListPaneHandle,
+  DialogListPaneOptions,
+  DialogListPaneProps,
+  DialogListPaneUpdate,
+} from './dialog-list.ts'
 export { EMPTY_STATE_STYLES, EmptyState } from './empty-state.ts'
 export type { EmptyStateHandle, EmptyStateProps, EmptyStateUpdate } from './empty-state.ts'
 export {

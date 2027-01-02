@@ -45,6 +45,7 @@ import {
   Checkbox,
   ColorInput,
   Field,
+  FormGrid,
   FormRow,
   IconButton,
   NumberInput,
@@ -58,10 +59,12 @@ import {
   Toolbar,
 } from './primitives.ts'
 import { ColorPalette, ColorSwatch } from './color-swatch.ts'
+import { DialogListPane } from './dialog-list.ts'
 import { EmptyState } from './empty-state.ts'
 import { createMenu } from './menu.ts'
 import { attachTooltip } from './tooltip.ts'
 import { createPopover } from './popover.ts'
+import { installListboxSelects } from './listbox-select.ts'
 import { Tree } from './tree.ts'
 import { Table } from './table.ts'
 import { CommandDock } from './command-dock.ts'
@@ -256,6 +259,8 @@ const SETTINGS_CONTEXT: SettingsSectionContext = {
     Section,
     StatusChip,
     FormRow,
+    FormGrid,
+    DialogListPane,
     Toolbar,
     Spacer,
     NumberInput,
@@ -333,6 +338,9 @@ export function createShell(options: ShellOptions): Shell {
   // 返回值只在本次真正插入时存在；`destroy()` 只移除自己插的那份。
   const disposeStyles = injectStylesOnce('bio-ui.shell', SHELL_STYLES, { doc })
   const disposeDockStyles = injectStylesOnce('bio-ui.dock', DOCK_STYLES, { doc })
+  // 对话框、左右边栏和插件直接创建的 select 都在同一文档里：在外壳层统一
+  // 安装 ListboxSelect，避免每个插件各写一套下拉或漏掉原生弹层。
+  const disposeListboxSelects = installListboxSelects(doc)
 
   root.classList.add('bio-root')
   root.textContent = ''
@@ -2387,6 +2395,7 @@ export function createShell(options: ShellOptions): Shell {
       doc.removeEventListener('contextmenu', onContextMenu)
       toastHost.destroy()
       root.textContent = ''
+      disposeListboxSelects()
       disposeStyles?.()
       disposeDockStyles?.()
     },

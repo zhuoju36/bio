@@ -1615,59 +1615,9 @@ export const DIALOG_FORM_STYLES = `
   width: 100%;
   padding: 10px 12px;
 }
-.bio-dialog-split {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  height: 100%;
-  min-height: 0;
-}
-.bio-dialog-list-pane {
-  flex: 0 0 190px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--bio-space-1);
-  max-height: 100%;
-  overflow: auto;
-  padding-right: 8px;
-  border-right: 1px solid var(--bio-line);
-}
-.bio-dialog-list-pane--wide { flex-basis: 220px; }
-.bio-dialog-list-title {
-  color: var(--bio-muted);
-  font: var(--bio-font-sm) system-ui, sans-serif;
-}
-.bio-dialog-list-item {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: var(--bio-space-2);
-  width: 100%;
-  min-height: 24px;
-  padding: 2px 6px;
-  border: 1px solid transparent;
-  border-radius: var(--bio-radius-sm);
-  background: transparent;
-  color: var(--bio-text);
-  font: var(--bio-font-sm) system-ui, sans-serif;
-  text-align: left;
-  cursor: pointer;
-}
-.bio-dialog-list-item:hover { background: var(--bio-row); }
-.bio-dialog-list-item.is-active {
-  border-color: var(--bio-accent);
-  background: var(--bio-accent-dim);
-  color: var(--bio-accent-text);
-}
-.bio-dialog-list-item .bio-dialog-list-item-type {
-  margin-left: auto;
-  color: var(--bio-muted);
-  font-size: var(--bio-font-xs);
-}
-.bio-dialog-list-empty {
-  padding: 6px 8px;
-  color: var(--bio-text-dim);
-  font: var(--bio-font-xs) / 1.5 system-ui, sans-serif;
+.bio-dialog-split > .bio-dialog-form {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .bio-form-field { min-width: 0; }
 .bio-form-field--row .bio-ui-form-row-control {
@@ -2105,16 +2055,34 @@ export const DIALOG_FORM_STYLES = `
 .combination-dialog-root {
   display: flex;
   flex-direction: column;
+  /* 右栏必须吃掉左栏之外的全部宽度；否则分项行只按内容宽排版，长选项会
+     把删除按钮压成细条。 */
+  flex: 1 1 auto;
+  min-width: 0;
   gap: var(--bio-space-2);
-  padding: var(--bio-space-2) var(--bio-space-3);
   overflow: auto;
   max-height: 100%;
   box-sizing: border-box;
 }
 .combination-factors-header { display: flex; align-items: center; gap: var(--bio-space-2); }
 .combination-factors-title { color: var(--bio-text-dim); font-size: var(--bio-font-sm); }
-.combination-factor-row { display: flex; align-items: center; gap: var(--bio-space-1); }
-.combination-factor-row .bio-ui-select { min-width: 200px; }
+.combination-factor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bio-space-1);
+}
+.combination-factor-row .bio-ui-select {
+  flex: 1 1 200px;
+  width: auto;
+  min-width: 200px;
+  max-width: 100%;
+}
+.combination-factor-row .bio-ui-input {
+  flex: 0 0 80px;
+  width: 80px;
+}
+.combination-factor-remove { flex: none; }
 .combination-factor-value { width: 80px; }
 .combination-error {
   color: var(--bio-error-text);
@@ -2157,14 +2125,7 @@ export const DIALOG_FORM_STYLES = `
 
 /* 定义对话框（材料 / 截面） */
 .defs-root {
-  display: flex;
-  gap: var(--bio-space-3);
   width: 100%;
-  /* P155：撑满 body 的**高度**，左右两栏各自滚动。
-     之前只给 min-height:0：内容比 body 高时整块被 body 的 overflow 裁掉，
-     最后一个字段（硬化模量 H）藏在页脚底下，用户以为表单只有这么长。 */
-  height: 100%;
-  min-height: 0;
   /* 对话框 body 现在统一有 --bio-dialog-padding（12px）内边距，这里不再
      叠加自己的留白——定义窗口是"左列表 + 右表单"的全出血布局，双份
      padding 会白吃掉 20px 且让两栏的边框离窗口边更远。留白由 body 一份
@@ -2172,38 +2133,8 @@ export const DIALOG_FORM_STYLES = `
   padding: 0;
   box-sizing: border-box;
 }
-.defs-list-pane {
-  flex: 0 0 200px;
-  width: 200px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--bio-space-1);
-  min-height: 0;
-  /* 窄屏（< 560px 内容宽度）先收窄列表，给表单留出可读宽度。 */
-  min-width: 120px;
-}
-.defs-list-head {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--bio-space-2);
-  min-height: var(--bio-control-sm);
-}
-.defs-list-title { color: var(--bio-text-dim); font-size: var(--bio-font-sm); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.defs-list-actions { flex: none; display: flex; align-items: center; gap: 2px; }
 .defs-icon-btn.is-danger { color: var(--bio-error-text); }
 .defs-icon-btn.is-danger:hover:not(:disabled) { color: var(--bio-error-text); }
-.defs-list {
-  /* basis 0：列表条目多少**不能**决定对话框高度。对话框高度由右栏「特性」
-    决定，列表在这个高度里滚动；否则截面上百条时窗口会被列表顶到 88vh。 */
-  flex: 1 1 0;
-  min-height: 0;
-  overflow: auto;
-  border: 1px solid var(--bio-line);
-  border-radius: var(--bio-radius-sm);
-  background: var(--bio-bg);
-}
 .defs-form-pane {
   flex: 1 1 auto;
   min-width: 0;
@@ -2213,6 +2144,20 @@ export const DIALOG_FORM_STYLES = `
   min-height: 0;
   overflow: auto;
   padding-right: 2px;
+}
+.defs-form-pane > .bio-ui-form-row,
+.defs-form-pane > .bio-ui-card,
+.defs-form-pane > .bio-ui-section,
+.defs-form-pane > .defs-form-columns,
+.defs-form-pane .bio-ui-form-row {
+  /* 长表单靠滚动，不靠压缩子项：否则 32px 控件会被 26px 行高裁掉，
+     连续两行控件实测会重叠 2px。 */
+  flex: none;
+}
+.defs-form-pane > .bio-ui-card,
+.defs-form-pane > .bio-ui-section {
+  /* 组间 16px = 容器 gap 4px + 本 margin 12px；字段行之间仍保持 4px。 */
+  margin-top: var(--bio-space-3);
 }
 .defs-form-pane .bio-ui-form-row { min-height: 26px; padding: 0; gap: var(--bio-space-2); }
 .defs-fields-error,
@@ -2231,28 +2176,6 @@ export const DIALOG_FORM_STYLES = `
   font-size: var(--bio-font-xs);
   line-height: 1.5;
   margin: 0;
-}
-.defs-list {
-  min-height: 0;
-}
-/* 窄屏（P155）：左列表 + 右表单在 760px 以下改成上下堆叠。
-   固定 200px 侧栏会把表单挤成一条缝，右侧字段和页脚按钮都会被裁掉。 */
-@media (max-width: 760px) {
-  .defs-root {
-    flex-direction: column;
-  }
-  .defs-list-pane {
-    flex: 0 0 auto;
-    width: auto;
-    max-height: 132px;
-    padding-right: 0;
-    padding-bottom: var(--bio-space-1);
-    border-right: none;
-    border-bottom: 1px solid var(--bio-line);
-  }
-  .defs-list {
-    max-height: 96px;
-  }
 }
 .defs-outline {
   border: 1px solid var(--bio-line);
@@ -2310,7 +2233,7 @@ export const DIALOG_FORM_STYLES = `
 .defs-list-empty,
 .defs-list-loading,
 .defs-list-error {
-  padding: var(--bio-space-1) var(--bio-space-2);
+  padding: 6px var(--bio-space-2);
   color: var(--bio-text-dim);
   font-size: var(--bio-font-xs);
   line-height: 1.5;
@@ -2322,19 +2245,6 @@ export const DIALOG_FORM_STYLES = `
   color: var(--bio-error-text);
   font-size: var(--bio-font-xs);
   line-height: 1.4;
-}
-.defs-list .defs-list-item {
-  display: flex;
-  width: 100%;
-  min-height: 24px;
-  justify-content: flex-start;
-  padding: 2px var(--bio-space-1);
-  text-align: left;
-}
-.defs-list .defs-list-item.is-active {
-  border-color: var(--bio-accent);
-  background: var(--bio-accent-dim);
-  color: var(--bio-accent-text);
 }
 .load-picker-root { display: flex; flex-direction: column; gap: var(--bio-space-2); }
 .load-picker-group { display: flex; flex-direction: column; gap: var(--bio-space-1); }
@@ -2674,6 +2584,123 @@ function createNativeUi(doc) {
       const element = el(doc, 'button', 'bio-ui-switch')
       return { element, update() {}, destroy() { element.remove() } }
     },
+  }
+}
+
+/**
+ * 原生兜底：与 bio-ui 的 DialogListPane 保持同一份 DOM 结构与类名。
+ * 旧宿主没有 `api.ui.DialogListPane` 时，组件行为与观感仍由共享样式承接。
+ */
+function createNativeDialogListPane(doc, opts = {}) {
+  const pane = el(doc, 'section', 'bio-dialog-list-pane')
+  if (opts.wide === true) addClass(pane, 'bio-dialog-list-pane--wide')
+  if (opts.className !== undefined) addClass(pane, opts.className)
+  const header = el(doc, 'div', 'bio-dialog-list-header')
+  const title = el(doc, 'div', 'bio-dialog-list-title', opts.title ?? '')
+  const actionsElement = el(doc, 'div', 'bio-dialog-list-actions')
+  header.append(title, actionsElement)
+  const list = el(doc, 'div', 'bio-dialog-list')
+  if (opts.listClassName !== undefined) addClass(list, opts.listClassName)
+  const empty = el(doc, 'p', 'bio-dialog-list-empty')
+  if (opts.emptyClassName !== undefined) addClass(empty, opts.emptyClassName)
+  empty.hidden = true
+  pane.append(header, list)
+
+  let actionNodes = opts.actions ?? []
+  let items = opts.children ?? []
+  let emptyText = opts.emptyText ?? null
+
+  const syncActions = () => {
+    actionsElement.replaceChildren(...actionNodes)
+    actionsElement.hidden = actionNodes.length === 0
+  }
+  const syncItems = () => {
+    list.replaceChildren()
+    if (items.length === 0) {
+      if (emptyText !== null && emptyText !== '') {
+        empty.textContent = emptyText
+        empty.hidden = false
+        list.append(empty)
+      } else {
+        empty.hidden = true
+      }
+      return
+    }
+    for (const item of items) {
+      addClass(item, 'bio-dialog-list-item')
+      list.append(item)
+    }
+  }
+  syncActions()
+  syncItems()
+
+  return {
+    element: pane,
+    header,
+    titleElement: title,
+    actions: actionsElement,
+    list,
+    empty,
+    setTitle(value) { title.textContent = value },
+    setActions(next) {
+      actionNodes = next ?? []
+      syncActions()
+    },
+    setItems(next) {
+      items = next ?? []
+      syncItems()
+    },
+    setEmpty(value) {
+      emptyText = value
+      if (items.length === 0) syncItems()
+    },
+    update(patch = {}) {
+      if (patch.title !== undefined) title.textContent = patch.title
+      if (patch.actions !== undefined) actionNodes = patch.actions ?? []
+      if (patch.children !== undefined) items = patch.children ?? []
+      if (patch.emptyText !== undefined) emptyText = patch.emptyText
+      if (patch.wide !== undefined) {
+        if (patch.wide) addClass(pane, 'bio-dialog-list-pane--wide')
+        else removeClass(pane, 'bio-dialog-list-pane--wide')
+      }
+      syncActions()
+      syncItems()
+    },
+    destroy() { pane.remove() },
+  }
+}
+
+/** 原生兜底：与 bio-ui 的 FormGrid 保持同一套 CSS 变量与类名。 */
+function createNativeFormGrid(doc, opts = {}) {
+  const element = el(doc, 'div', 'bio-ui-form-grid')
+  if (opts.density === 'compact') addClass(element, 'bio-ui-form-grid--compact')
+  if (opts.className !== undefined) addClass(element, opts.className)
+  if (opts.columns !== undefined) {
+    element.style.setProperty('--bio-form-grid-columns', String(opts.columns))
+  }
+  if (opts.labelWidth !== undefined) {
+    element.style.setProperty('--bio-form-grid-label-width', `${opts.labelWidth}px`)
+  }
+  for (const child of opts.children ?? []) element.append(child)
+  return {
+    element,
+    update(patch = {}) {
+      if (patch.children !== undefined) {
+        element.replaceChildren(...(patch.children ?? []))
+      }
+      if (patch.columns !== undefined) {
+        element.style.setProperty('--bio-form-grid-columns', String(patch.columns))
+      }
+      if (patch.labelWidth !== undefined) {
+        if (patch.labelWidth === null) element.style.removeProperty('--bio-form-grid-label-width')
+        else element.style.setProperty('--bio-form-grid-label-width', `${patch.labelWidth}px`)
+      }
+      if (patch.density !== undefined) {
+        if (patch.density === 'compact') addClass(element, 'bio-ui-form-grid--compact')
+        else removeClass(element, 'bio-ui-form-grid--compact')
+      }
+    },
+    destroy() { element.remove() },
   }
 }
 
@@ -3106,7 +3133,7 @@ export function createDialogKit(api, doc) {
 
   const section = (opts = {}) => {
     const handle = has('Section')
-      ? kit.Section({ title: opts.title, description: opts.description, children: opts.children ?? [], className: opts.className }, { doc })
+      ? kit.Section({ title: opts.title, description: opts.description, children: opts.children ?? [], className: opts.className, density: opts.density }, { doc })
       : createNativeUi(doc).Section(opts)
     return {
       element: handle.element,
@@ -3139,6 +3166,40 @@ export function createDialogKit(api, doc) {
     }
   }
 
+  /**
+   * 对话框左侧列表：统一「标题 + 操作按钮 / 可滚动列表」结构。
+   * 旧宿主退回原生实现，但 DOM 结构与类名保持一致。
+   */
+  const dialogListPane = (opts = {}) => {
+    if (typeof kit.DialogListPane === 'function') {
+      return kit.DialogListPane({
+        title: opts.title ?? '',
+        actions: opts.actions,
+        children: opts.children,
+        emptyText: opts.emptyText,
+        className: opts.className,
+        listClassName: opts.listClassName,
+        emptyClassName: opts.emptyClassName,
+        wide: opts.wide,
+      }, { doc })
+    }
+    return createNativeDialogListPane(doc, opts)
+  }
+
+  /** 表单网格：旧宿主退回同构 div + CSS 变量。 */
+  const formGrid = (opts = {}) => {
+    if (typeof kit.FormGrid === 'function') {
+      return kit.FormGrid({
+        children: opts.children,
+        columns: opts.columns,
+        density: opts.density,
+        labelWidth: opts.labelWidth,
+        className: opts.className,
+      }, { doc })
+    }
+    return createNativeFormGrid(doc, opts)
+  }
+
   const note = (className, textValue, tone = '') => {
     const node = el(doc, 'p', `bio-form-note${className === undefined ? '' : ` ${className}`}`, textValue ?? '')
     if (tone !== '') node.dataset.tone = tone
@@ -3159,6 +3220,8 @@ export function createDialogKit(api, doc) {
     section,
     card,
     toolbar,
+    dialogListPane,
+    formGrid,
     note,
     textarea(opts = {}) {
       const node = el(doc, 'textarea', `bio-form-textarea${opts.className === undefined ? '' : ` ${opts.className}`}`)
@@ -4970,7 +5033,6 @@ export function openPatternDialog(api, options = {}) {
     id: LOAD_DIALOG_IDS.pattern,
     title: t('workbench.auto.adb64475d8'),
     size: 'wide',
-    height: 640,
     onBeforeClose: () => {
       if (!dirty || closed) return true
       if (confirm === undefined) return true
@@ -4988,45 +5050,107 @@ export function openPatternDialog(api, options = {}) {
 
   // 与材料 / 截面 / 工况对话框同一套两栏骨架：左侧全量列表，右侧当前一条。
   const layout = kit.element('div', 'bio-dialog-split load-pattern-layout')
-  const listPane = kit.element('div', 'bio-dialog-list-pane load-pattern-list-pane')
-  const listHost = kit.element('div', 'load-pattern-list')
-  listPane.append(listHost)
+  const loadPatternNewButton = kit.button({
+    label: t('workbench.auto.1c512ee64a'),
+    className: 'load-pattern-new',
+    size: 'sm',
+    variant: 'secondary',
+    onClick: () => {
+      void startNew()
+    },
+  })
+  const listPane = kit.dialogListPane({
+    title: '',
+    actions: [loadPatternNewButton.element],
+    className: 'load-pattern-list-pane',
+    listClassName: 'load-pattern-list',
+    emptyClassName: 'load-pattern-list-empty',
+  })
   const root = kit.element('div', 'bio-dialog-form bio-dialog-form--scroll load-pattern-root')
-  layout.append(listPane, root)
+  layout.append(listPane.element, root)
   handle.body.append(layout)
 
-  const nameInput = textInput(doc, 'load-pattern-name', draft.name)
-  const kindSelect = select(doc, 'load-pattern-kind', LOAD_CASE_KIND_OPTIONS, draft.kind)
-  const multiplierInput = numberInput(
-    doc,
-    'load-pattern-multiplier',
-    draft.selfWeightMultiplier === undefined ? '' : String(draft.selfWeightMultiplier),
-  )
-  const note = noteLine(doc, 'load-pattern-note', '')
-  note.style.color = '#7d8b9a'
-  const errorLine = noteLine(doc, 'load-pattern-error', '')
-  errorLine.style.color = '#ff9d9d'
-
-  root.append(
-    fieldRow(doc, t('workbench.auto.39eabc09a8'), nameInput),
-    fieldRow(doc, t('workbench.auto.c30e3dcff0'), kindSelect),
-    fieldRow(doc, t('workbench.auto.d11722fe29'), multiplierInput, t('workbench.auto.618a03393d')),
-    note,
-    errorLine,
-  )
+  const nameInput = kit.text({ className: 'load-pattern-name', value: draft.name })
+  const kindSelect = kit.select({
+    className: 'load-pattern-kind',
+    options: LOAD_CASE_KIND_OPTIONS,
+    value: draft.kind,
+  })
+  const multiplierInput = kit.number({
+    className: 'load-pattern-multiplier',
+    value: draft.selfWeightMultiplier === undefined ? '' : String(draft.selfWeightMultiplier),
+  })
+  const note = kit.note('load-pattern-note', '', 'muted')
+  const errorLine = kit.note('load-pattern-error', '', 'error')
+  const fields = kit.formGrid({
+    columns: 1,
+    density: 'compact',
+    labelWidth: 88,
+    className: 'load-pattern-fields',
+    children: [
+      kit.field({
+        label: t('workbench.auto.39eabc09a8'),
+        row: true,
+        control: nameInput,
+        className: 'load-pattern-row',
+      }).element,
+      kit.field({
+        label: t('workbench.auto.c30e3dcff0'),
+        row: true,
+        control: kindSelect,
+        className: 'load-pattern-row',
+      }).element,
+      kit.field({
+        label: t('workbench.auto.d11722fe29'),
+        row: true,
+        control: multiplierInput,
+        unit: t('workbench.auto.618a03393d'),
+        className: 'load-pattern-row',
+      }).element,
+    ],
+  })
+  root.append(fields.element, note, errorLine)
   handle.focusInitial?.()
-  const footerError = el(doc, 'span', 'load-footer-error load-pattern-footer-error')
-  footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const deleteButton = el(doc, 'button', 'load-pattern-delete', t('workbench.loads.delete-pattern'))
-  deleteButton.type = 'button'
-  deleteButton.style.color = '#ff9d9d'
-  const cancelButton = el(doc, 'button', 'load-pattern-cancel', t('dialog.cancel'))
-  cancelButton.type = 'button'
-  const applyButton = el(doc, 'button', 'load-pattern-apply', t('dialog.apply'))
-  applyButton.type = 'button'
-  const saveButton = el(doc, 'button', 'load-pattern-save is-primary', t('workbench.file.save'))
-  saveButton.type = 'button'
-  handle.footer.append(footerError, deleteButton, cancelButton, applyButton, saveButton)
+  const footerError = kit.element(
+    'span',
+    'bio-dialog-footer-error load-footer-error load-pattern-footer-error',
+  )
+  const footerActions = kit.element('div', 'bio-dialog-footer-actions')
+  const deleteButton = kit.button({
+    label: t('workbench.loads.delete-pattern'),
+    className: 'load-pattern-delete',
+    variant: 'danger',
+    onClick: () => {
+      void remove()
+    },
+  })
+  const cancelButton = kit.button({
+    label: t('dialog.cancel'),
+    className: 'load-pattern-cancel',
+    onClick: () => handle.close(),
+  })
+  const applyButton = kit.button({
+    label: t('dialog.apply'),
+    className: 'load-pattern-apply',
+    onClick: () => {
+      void save(false)
+    },
+  })
+  const saveButton = kit.button({
+    label: t('dialog.ok'),
+    className: 'load-pattern-save',
+    variant: 'primary',
+    onClick: () => {
+      void save(true)
+    },
+  })
+  footerActions.append(
+    deleteButton.element,
+    cancelButton.element,
+    applyButton.element,
+    saveButton.element,
+  )
+  handle.footer.append(footerError, footerActions)
 
   function readDocument() {
     try {
@@ -5090,12 +5214,13 @@ export function openPatternDialog(api, options = {}) {
   }
 
   function loadDraftIntoForm() {
-    nameInput.value = draft.name
-    kindSelect.value = LOAD_CASE_KIND_OPTIONS.some((option) => option.value === draft.kind)
-      ? draft.kind
-      : 'dead'
-    multiplierInput.value =
-      draft.selfWeightMultiplier === undefined ? '' : String(draft.selfWeightMultiplier)
+    nameInput.setValue(draft.name)
+    kindSelect.setValue(
+      LOAD_CASE_KIND_OPTIONS.some((option) => option.value === draft.kind) ? draft.kind : 'dead',
+    )
+    multiplierInput.setValue(
+      draft.selfWeightMultiplier === undefined ? '' : String(draft.selfWeightMultiplier),
+    )
     const count = Array.isArray(draft.loads) ? draft.loads.length : 0
     note.textContent =
       count === 0
@@ -5104,30 +5229,13 @@ export function openPatternDialog(api, options = {}) {
   }
 
   function renderList() {
-    listHost.replaceChildren()
-    const header = kit.element('div', 'bio-form-toolbar load-pattern-list-header')
-    header.append(
-      kit.element(
-        'div',
-        'bio-dialog-list-title load-pattern-list-title',
-        t('workbench.auto.e3ddb4e105', { p0: patterns.length }),
-      ),
-    )
-    const newButton = kit.button({
-      label: t('workbench.auto.1c512ee64a'),
-      className: 'load-pattern-new',
-      size: 'sm',
-      variant: 'secondary',
-      onClick: () => {
-        void startNew()
-      },
-    })
-    header.append(newButton.element)
-    listHost.append(header)
+    listPane.setTitle(t('workbench.auto.e3ddb4e105', { p0: patterns.length }))
+    listPane.setEmpty(t('workbench.auto.f31708a765'))
     if (patterns.length === 0) {
-      listHost.append(kit.note('load-pattern-list-empty', t('workbench.auto.f31708a765'), 'muted'))
+      listPane.setItems([])
       return
     }
+    const items = []
     for (const pattern of patterns) {
       const label = `${String(pattern.name ?? t('workbench.auto.da3d29ba55'))} #${String(pattern.id)}`
       const row = kit.button({
@@ -5147,8 +5255,9 @@ export function openPatternDialog(api, options = {}) {
         t('workbench.auto.b53139e217', { p0: LOAD_CASE_KIND_OPTIONS.find((option) => option.value === pattern.kind)?.label ?? String(pattern.kind ?? '?'), p1: String(Array.isArray(pattern.loads) ? pattern.loads.length : 0) }),
       )
       row.element.append(meta)
-      listHost.append(row.element)
+      items.push(row.element)
     }
+    listPane.setItems(items)
   }
 
   async function startNew() {
@@ -5227,39 +5336,38 @@ export function openPatternDialog(api, options = {}) {
     const locked = dialogLocked(store)
     const nameInvalid = errors.some((error) => error.field === 'name')
     const multiplierInvalid = errors.some((error) => error.field === 'multiplier')
-    setInvalid(nameInput, nameInvalid)
-    setInvalid(multiplierInput, multiplierInvalid)
+    nameInput.setInvalid(nameInvalid)
+    multiplierInput.setInvalid(multiplierInvalid)
     errorLine.textContent = errors[0]?.message ?? ''
-    saveButton.disabled = locked || saving || errors.length > 0
-    applyButton.disabled = locked || saving || errors.length > 0
-    deleteButton.disabled = locked || saving || editingId === null
+    saveButton.setDisabled(locked || saving || errors.length > 0)
+    applyButton.setDisabled(locked || saving || errors.length > 0)
+    deleteButton.setDisabled(locked || saving || editingId === null)
     const lockTitle = locked ? dialogLockReason(store) : ''
-    saveButton.title = lockTitle
-    applyButton.title = lockTitle
-    deleteButton.title = lockTitle
-    saveButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
-    applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
-    deleteButton.hidden = editingId === null
+    saveButton.setTitle(lockTitle)
+    applyButton.setTitle(lockTitle)
+    deleteButton.setTitle(lockTitle)
+    saveButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
+    applyButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
+    deleteButton.element.hidden = editingId === null
   }
   if (store !== undefined && store !== null) {
     stopLockWatch = watchModelLock(store, refresh)
   }
 
   for (const control of [nameInput, multiplierInput]) {
-    control.addEventListener('input', () => {
+    control.native.addEventListener('input', () => {
       dirty = true
       refresh()
     })
-    control.addEventListener('change', () => {
+    control.native.addEventListener('change', () => {
       dirty = true
       refresh()
     })
   }
-  kindSelect.addEventListener('change', () => {
+  kindSelect.native.addEventListener('change', () => {
     dirty = true
     refresh()
   })
-  cancelButton.addEventListener('click', () => handle.close())
 
   async function save(closeAfter) {
     if (saving) return false
@@ -5364,16 +5472,6 @@ export function openPatternDialog(api, options = {}) {
       refresh()
     }
   }
-
-  applyButton.addEventListener('click', () => {
-    void save(false)
-  })
-  saveButton.addEventListener('click', () => {
-    void save(true)
-  })
-  deleteButton.addEventListener('click', () => {
-    void remove()
-  })
 
   /* ── 初始化 ───────────────────────────────────────────── */
 

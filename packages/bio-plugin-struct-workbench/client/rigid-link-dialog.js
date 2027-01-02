@@ -196,7 +196,7 @@ export function openRigidLinkDialog(api, options = {}) {
 
   const handle = openWorkbenchDialog(api, {
     id: RIGID_LINK_DIALOG_ID,
-    title: editing ? t('workbench.auto.01cc022859', { p0: String(link?.id ?? '?') }) : t('workbench.auto.723f312783'),
+    title: t('workbench.rigid-link.dialog-title'),
     ...DIALOG_SIZE,
     onBeforeClose: () => {
       if (!dirty || closed) return true
@@ -218,7 +218,7 @@ export function openRigidLinkDialog(api, options = {}) {
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
   const kit = createDialogKit(api, doc)
   ensureDialogFormStyles(api, doc)
-  const root = kit.element('div', 'bio-dialog-form bio-dialog-form--scroll bio-dialog-form--padded rigid-link-root')
+  const root = kit.element('div', 'bio-dialog-form bio-dialog-form--scroll rigid-link-root')
 
   const anchorOptions = anchors.map((anchor) => ({
     value: anchor.key,

@@ -936,6 +936,7 @@ export function openResponseSpectrumDialog(api, options = {}) {
 
   function renderList() {
     const spectra = snapshot === null ? [] : (snapshot.responseSpectra ?? [])
+    frame.setListCount(spectra.length)
     frame.listNode.replaceChildren()
     if (spectra.length === 0) {
       frame.listNode.append(

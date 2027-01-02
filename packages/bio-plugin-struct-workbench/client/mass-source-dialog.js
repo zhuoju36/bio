@@ -333,8 +333,10 @@ export function openMassSourceDialog(api, options = {}) {
   const usageText = kit.note('ms-usage', '', 'muted')
 
   const patternsSection = kit.section({
-    title: t('workbench.mass-source.patterns-caption'),
+    title: t('workbench.mass-source.patterns-title'),
+    description: t('workbench.mass-source.patterns-caption'),
     className: 'ms-patterns-section',
+    density: 'compact',
   })
   const patternsHost = kit.element('div', 'bio-form-block ms-patterns-host')
   const addPatternButton = kit.button({
@@ -480,6 +482,7 @@ export function openMassSourceDialog(api, options = {}) {
 
   function renderList() {
     const massSources = snapshot === null ? [] : (snapshot.massSources ?? [])
+    frame.setListCount(massSources.length)
     frame.listNode.replaceChildren()
     if (massSources.length === 0) {
       frame.listNode.append(

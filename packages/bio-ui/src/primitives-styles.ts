@@ -732,6 +732,10 @@ export const PRIMITIVES_STYLES = `
   min-width: 0;
 }
 
+.bio-ui-section--compact {
+  gap: var(--bio-space-2);
+}
+
 .bio-ui-section-head {
   display: flex;
   flex-direction: column;
@@ -883,6 +887,63 @@ export const PRIMITIVES_STYLES = `
   /* 控件列宽：缺省 auto（由控件自身撑开）；给 width 时整列固定，
      列内的 TextInput/Select 仍按自身 100% 填满这一列。 */
   width: var(--bio-form-width, auto);
+}
+
+/* ── FormGrid（对话框内的表单网格） ─────────────────────── */
+
+.bio-ui-form-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--bio-form-grid-columns, 2), minmax(0, 1fr));
+  align-items: start;
+  column-gap: var(--bio-space-4);
+  row-gap: var(--bio-space-2);
+  min-width: 0;
+}
+
+.bio-ui-form-grid--compact {
+  row-gap: var(--bio-space-1);
+}
+
+/*
+ * 紧凑网格里的行是「定义 / 设置」类对话框的参数行：控件高 26px、标签
+ * 与控件间距 8px，标签列宽度由调用方经 labelWidth 传入。不能在这里写死
+ * 88px——英文或较长字段名会被截断，同一组件在不同语言下就不可用了。
+ */
+.bio-ui-form-grid--compact > .bio-ui-form-row {
+  min-height: var(--bio-control-sm);
+  padding: 0;
+  gap: var(--bio-space-2);
+}
+
+.bio-ui-form-grid--compact > .bio-ui-form-row > .bio-ui-form-row-text {
+  flex: 0 0 var(--bio-form-grid-label-width, auto);
+  width: var(--bio-form-grid-label-width, auto);
+}
+
+.bio-ui-form-grid--compact > .bio-ui-form-row > .bio-ui-form-row-text > .bio-ui-form-row-label {
+  font-size: var(--bio-font-sm);
+  line-height: 1.3;
+}
+
+.bio-ui-form-grid--compact > .bio-ui-form-row > .bio-ui-form-row-control {
+  flex-wrap: nowrap;
+}
+
+.bio-ui-form-grid--compact > .bio-ui-form-row > .bio-ui-form-row-control > .bio-ui-input,
+.bio-ui-form-grid--compact > .bio-ui-form-row > .bio-ui-form-row-control > .bio-ui-select,
+.bio-ui-form-grid--compact > .bio-ui-form-row > .bio-ui-form-row-control > .bio-ui-number {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bio-ui-form-grid--compact .bio-ui-select,
+.bio-ui-form-grid--compact .bio-ui-input-control,
+.bio-ui-form-grid--compact .bio-ui-number-control {
+  height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-2);
+  font-size: var(--bio-font-sm);
 }
 
 /* ── Toolbar / Spacer ───────────────────────────────────── */

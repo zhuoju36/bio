@@ -777,9 +777,10 @@ test('对话框：关闭时解绑 window resize 与 document keydown，并移除
   const handle = openDialog({ id: 'cleanup', title: '定义截面' })
   assert.equal(harness.resize.added.length, 1)
   assert.equal(harness.doc.listenerCount('keydown'), 1, 'Esc 监听应挂上')
-  // 两份样式：对话框壳 + 关闭按钮用的原语（IconButton）。原语样式按引用
-  // 计数注入，来自同一个注入器（check:styles 要求只能有 injectStylesOnce）。
-  assert.equal(harness.doc.head.childNodes.length, 2, '应注入对话框与原语样式')
+  // 三份样式：对话框壳 + 两栏列表（DialogListPane 的共享类）+ 关闭按钮用的
+  // 原语（IconButton）。原语样式按引用计数注入，来自同一个注入器
+  // （check:styles 要求只能有 injectStylesOnce）。
+  assert.equal(harness.doc.head.childNodes.length, 3, '应注入对话框、列表与原语样式')
 
   handle.close()
 

@@ -19,7 +19,9 @@ import {
   Button,
   Card,
   Checkbox,
+  DialogListPane,
   Field,
+  FormGrid,
   FormRow,
   IconButton,
   PRIMITIVES_STYLES,
@@ -31,12 +33,16 @@ import {
   TextInput,
   Toolbar,
   injectStylesOnce,
+  installListboxSelects,
   tokensCss,
 } from '/vendor/bio-ui/index.js'
 
 /* ── 页面骨架与日志 ───────────────────────────────────────── */
 
 const root = document.getElementById('kit-root')
+// 原语预览页不创建外壳；同样安装 ListboxSelect，避免演示与真实对话框出现
+// "一个原生弹层、一个自绘弹层"的差异。
+installListboxSelects(document)
 const logBody = document.createElement('div')
 logBody.className = 'bio-ui-kit-log'
 logBody.setAttribute('role', 'log')
@@ -599,7 +605,87 @@ mount(
   }),
 )
 
-/* ── 5. 事件日志 ──────────────────────────────────────────── */
+/* ── 5. 对话框列表 / 表单网格 ─────────────────────────────── */
+
+const dialogPatternsBody = block(
+  'dialog-patterns',
+  '对话框列表 / 表单网格 DialogListPane / FormGrid',
+  '列表标题行固定、条目独立滚动；FormGrid 的标签列宽由调用方传入，compact 只收紧行高与控件高。',
+)
+
+const dialogListPanel = panel(dialogPatternsBody, 'DialogListPane（标题行固定）')
+const dialogListDemo = make('div', 'bio-ui-kit-dialog-list-demo')
+dialogListPanel.append(dialogListDemo)
+const demoListItems = [
+  ['恒载工况', '恒载', true],
+  ['风载工况', '静力', false],
+  ['地震工况', '反应谱', false],
+  ['模态工况', '模态', false],
+  ['屈曲工况', '屈曲', false],
+  ['时程工况', '时程', false],
+].map(([name, type, active]) => {
+  const item = make('button', active ? 'is-active' : '')
+  item.type = 'button'
+  item.append(make('span', '', name), make('span', 'bio-dialog-list-item-type', type))
+  return item
+})
+const demoDialogList = DialogListPane({
+  title: `工况（${demoListItems.length}）`,
+  actions: [
+    Button({
+      label: '＋ 新建',
+      size: 'sm',
+      variant: 'secondary',
+      onClick: () => record('对话框列表：新建工况'),
+    }).element,
+  ],
+  children: demoListItems,
+  emptyText: '还没有工况',
+  emptyClassName: 'case-list-empty',
+})
+dialogListDemo.append(demoDialogList.element)
+
+const formGridPanel = panel(dialogPatternsBody, 'FormGrid（2 列 · compact）')
+const gridSection = mount(
+  formGridPanel,
+  Section({ title: '模态参数', density: 'compact' }),
+)
+const demoGrid = FormGrid({
+  columns: 2,
+  density: 'compact',
+  labelWidth: 88,
+  children: [
+    FormRow({
+      label: '模态阶数',
+      control: TextInput({
+        type: 'number',
+        value: '6',
+        onChange: (value) => record(`模态阶数：${value}`),
+      }).element,
+    }).element,
+    FormRow({
+      label: '质量源',
+      control: Select({
+        options: [
+          { value: '', label: '默认（材料密度）' },
+          { value: 'dead', label: '恒载' },
+        ],
+        value: '',
+        onChange: (value) => record(`质量源：${value === '' ? '默认' : value}`),
+      }).element,
+    }).element,
+    FormRow({
+      label: '频率上限',
+      control: TextInput({
+        value: '100',
+        onChange: (value) => record(`频率上限：${value}`),
+      }).element,
+    }).element,
+  ],
+})
+mount(gridSection.body, demoGrid)
+
+/* ── 6. 事件日志 ──────────────────────────────────────────── */
 
 const eventsBody = block(
   'events',

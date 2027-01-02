@@ -2,9 +2,9 @@
  * `api.ui` 原语替身（P2c1 对话框测试用）。
  *
  * 客户端插件不 import bio-ui，只看宿主注入的 `api.ui` 契约。这个替身实现
- * 四个对话框真正用到的子集（Field/FormRow/TextInput/Select/Checkbox/Button/
- * Card/Section/StatusChip/Toolbar），并把每次创建记到 `calls`，这样测试可以
- * 断言"确实走了原语"而不依赖真实 CSS/DOM 能力。
+ * 对话框真正用到的子集（Field/FormRow/TextInput/Select/Checkbox/Button/
+ * Card/Section/DialogListPane/FormGrid/StatusChip/Toolbar），并把每次创建
+ * 记到 `calls`，这样测试可以断言"确实走了原语"而不依赖真实 CSS/DOM 能力。
  *
  * 与 `dom-stub.js` 一样，只实现插件用到的能力；插件一旦偷偷用了替身没有的
  * API，测试会以 TypeError 失败。
@@ -183,6 +183,7 @@ export function createTestDialogUi(doc) {
   const Section = (props = {}) => {
     record('Section')
     const element = box(doc, 'section', 'bio-ui-section')
+    if (props.density === 'compact') element.className += ' bio-ui-section--compact'
     if (props.className !== undefined) element.className += ` ${props.className}`
     const title = el(doc, 'h2', 'bio-ui-section-title', props.title ?? '')
     const desc = el(doc, 'p', 'bio-ui-section-desc', props.description ?? '')
@@ -198,7 +199,128 @@ export function createTestDialogUi(doc) {
         body.replaceChildren()
         for (const child of patch.children ?? []) body.append(child)
       }
+      if (patch.density !== undefined) {
+        element.className = String(element.className).replace(/\s*bio-ui-section--compact/g, '')
+        if (patch.density === 'compact') element.className += ' bio-ui-section--compact'
+        if (props.className !== undefined) element.className += ` ${props.className}`
+      }
     }, { body })
+  }
+
+  const DialogListPane = (props = {}) => {
+    record('DialogListPane')
+    const element = box(doc, 'section', 'bio-dialog-list-pane')
+    if (props.wide === true) element.className += ' bio-dialog-list-pane--wide'
+    if (props.className !== undefined) element.className += ` ${props.className}`
+    const header = el(doc, 'div', 'bio-dialog-list-header')
+    const title = el(doc, 'div', 'bio-dialog-list-title', props.title ?? '')
+    const actions = el(doc, 'div', 'bio-dialog-list-actions')
+    header.append(title, actions)
+    const list = el(doc, 'div', 'bio-dialog-list')
+    if (props.listClassName !== undefined) list.className += ` ${props.listClassName}`
+    const empty = el(doc, 'p', 'bio-dialog-list-empty')
+    if (props.emptyClassName !== undefined) empty.className += ` ${props.emptyClassName}`
+    empty.hidden = true
+    element.append(header, list)
+
+    let actionNodes = props.actions ?? []
+    let items = props.children ?? []
+    let emptyText = props.emptyText ?? null
+    const syncActions = () => {
+      actions.replaceChildren()
+      for (const action of actionNodes) actions.append(action)
+      actions.hidden = actionNodes.length === 0
+    }
+    const syncItems = () => {
+      list.replaceChildren()
+      if (items.length === 0) {
+        if (emptyText !== null && emptyText !== '') {
+          empty.textContent = emptyText
+          empty.hidden = false
+          list.append(empty)
+        } else {
+          empty.hidden = true
+        }
+        return
+      }
+      for (const item of items) {
+        if (!String(item.className).split(/\s+/).includes('bio-dialog-list-item')) {
+          item.className += ' bio-dialog-list-item'
+        }
+        list.append(item)
+      }
+    }
+    syncActions()
+    syncItems()
+    const update = (patch = {}) => {
+      if (patch.title !== undefined) title.textContent = patch.title
+      if (patch.actions !== undefined) {
+        actionNodes = patch.actions ?? []
+        syncActions()
+      }
+      if (patch.children !== undefined) {
+        items = patch.children ?? []
+        syncItems()
+      }
+      if (patch.emptyText !== undefined) {
+        emptyText = patch.emptyText
+        if (items.length === 0) syncItems()
+      }
+    }
+    return handle(element, update, {
+      header,
+      titleElement: title,
+      actions,
+      list,
+      empty,
+      setTitle(value) {
+        title.textContent = value
+      },
+      setActions(next) {
+        actionNodes = next ?? []
+        syncActions()
+      },
+      setItems(next) {
+        items = next ?? []
+        syncItems()
+      },
+      setEmpty(value) {
+        emptyText = value
+        if (items.length === 0) syncItems()
+      },
+    })
+  }
+
+  const FormGrid = (props = {}) => {
+    record('FormGrid')
+    const element = box(doc, 'div', 'bio-ui-form-grid')
+    if (props.density === 'compact') element.className += ' bio-ui-form-grid--compact'
+    if (props.className !== undefined) element.className += ` ${props.className}`
+    if (props.columns !== undefined) {
+      element.style.setProperty('--bio-form-grid-columns', String(props.columns))
+    }
+    if (props.labelWidth !== undefined) {
+      element.style.setProperty('--bio-form-grid-label-width', `${props.labelWidth}px`)
+    }
+    for (const child of props.children ?? []) element.append(child)
+    return handle(element, (patch = {}) => {
+      if (patch.children !== undefined) {
+        element.replaceChildren()
+        for (const child of patch.children ?? []) element.append(child)
+      }
+      if (patch.columns !== undefined) {
+        element.style.setProperty('--bio-form-grid-columns', String(patch.columns))
+      }
+      if (patch.labelWidth !== undefined) {
+        if (patch.labelWidth === null) element.style.removeProperty('--bio-form-grid-label-width')
+        else element.style.setProperty('--bio-form-grid-label-width', `${patch.labelWidth}px`)
+      }
+      if (patch.density !== undefined) {
+        element.className = String(element.className).replace(/\s*bio-ui-form-grid--compact/g, '')
+        if (patch.density === 'compact') element.className += ' bio-ui-form-grid--compact'
+        if (props.className !== undefined) element.className += ` ${props.className}`
+      }
+    })
   }
 
   const StatusChip = (props = {}) => {
@@ -258,6 +380,8 @@ export function createTestDialogUi(doc) {
     Checkbox,
     Card,
     Section,
+    DialogListPane,
+    FormGrid,
     StatusChip,
     Toolbar,
     Switch,
