@@ -427,7 +427,7 @@ export const workbenchMessages = {
     // ── 分析页（7 条命令） ────────────────────────────────────────────
     'workbench.analysis.solve': '求解',
     'workbench.analysis.solveCase': '运行选中工况',
-    'workbench.analysis.solveCases': '选择工况求解…',
+    'workbench.analysis.solveCases': '运行分析',
     'workbench.analysis.solveStaged': '逐阶段求解',
     'workbench.analysis.settings': '求解设置',
     'workbench.analysis.modelCheck': '模型检查',
@@ -2294,7 +2294,6 @@ export const workbenchMessages = {
     'workbench.mass-source.pattern-kind': '样式 {pattern} 里有 {kind} 荷载：质量源只支持节点荷载（分量 fz 或 gravity q），或世界竖向（global-Z / gravity）的线 / 面荷载。',
     'workbench.mass-source.pattern-direction': '样式 {pattern} 里的 {kind} 方向是 {direction}：质量源转质量只支持世界竖向（global-Z / gravity）的线 / 面荷载；local 与 global-X/Y 方向不能按 /g 折算。',
     'workbench.mass-source.factor-invalid': '系数必须是有限非负数（缺省 1）。',
-    'workbench.mass-source.legacy-note': '旧文档的 spec.massSource（dead / dead+live）语义固定为材料密度质量；新工况请选本定义。',
     'workbench.mass-source.usage': '被 {count} 个工况引用',
     'workbench.mass-source.unused': '未被引用',
     'workbench.mass-source.empty-list': '还没有质量源，点「新建」创建。',
@@ -4371,7 +4370,7 @@ export const workbenchMessages = {
 
     'workbench.analysis.solve': 'Solve', // needs-review
     'workbench.analysis.solveCase': 'Run selected case', // needs-review
-    'workbench.analysis.solveCases': 'Select Cases to Run…', // needs-review
+    'workbench.analysis.solveCases': 'Run Analysis', // needs-review
     'workbench.analysis.solveStaged': 'Staged solve', // needs-review
     'workbench.analysis.settings': 'Solve settings…', // needs-review
     'workbench.analysis.modelCheck': 'Model check', // needs-review
@@ -6183,7 +6182,6 @@ export const workbenchMessages = {
     'workbench.mass-source.pattern-kind': 'Pattern {pattern} contains {kind} loads; only nodal loads (components fz or gravity q) and global-Z / gravity (vertical) line / surface loads are supported.',
     'workbench.mass-source.pattern-direction': 'Pattern {pattern} has a {kind} in direction {direction}; mass conversion only supports vertical (global-Z / gravity) line / surface loads. local and global-X/Y directions cannot be converted by /g.',
     'workbench.mass-source.factor-invalid': 'Factor must be a finite non-negative number (default 1).',
-    'workbench.mass-source.legacy-note': 'Legacy spec.massSource (dead / dead+live) always means material-density mass; new cases should select this source.',
     'workbench.mass-source.usage': 'Referenced by {count} cases',
     'workbench.mass-source.unused': 'Not referenced',
     'workbench.mass-source.empty-list': 'No mass sources yet; click New.',

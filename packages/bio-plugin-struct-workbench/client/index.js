@@ -125,6 +125,24 @@ const SECTION_ICON =
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M4 6h16v12H4zM4 12h16M8 6v6"/></svg>'
 
+/** 质量源图标：带提环的质量块落在基准线上（质量 / 重力语义，区别于材料立方体）。 */
+const MASS_SOURCE_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M9 8V6.5a3 3 0 0 1 6 0V8"/><path d="M7 8h10l2 12H5z"/><path d="M3 21h18"/></svg>'
+
+/** 反应谱图标：坐标轴上的下降尖峰谱曲线（不是时间波形）。 */
+const RESPONSE_SPECTRUM_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 4v16h16"/><path d="M6 7l2.5 4 2-1 2 5 2.5-2 3 5"/></svg>'
+
+/** 时程函数图标：坐标轴上的连续光滑波形（时间变化语义）。 */
+const TIME_FUNCTION_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 4v16h16"/><path d="M5.5 12c1.5-4 3-4 4.5 0s3 4 4.5 0 3-4 4.5 0"/></svg>'
+
 /**
  * 定义类命令的标题。
  *
@@ -231,7 +249,8 @@ function registerDefinitionCommands(api, source, disposers) {
       group: 'functions-mass',
       groupLabel: () => t('workbench.group.functions-mass'),
       order: 17,
-      icon: SECTION_ICON,
+      size: 'small',
+      icon: TIME_FUNCTION_ICON,
       enabled: canEditTimeFunction,
       disabledReason: missingTimeFunctionReason,
       run() {
@@ -257,7 +276,8 @@ function registerDefinitionCommands(api, source, disposers) {
       group: 'functions-mass',
       groupLabel: () => t('workbench.group.functions-mass'),
       order: 15,
-      icon: SECTION_ICON,
+      size: 'small',
+      icon: MASS_SOURCE_ICON,
       enabled: canEditMassSource,
       disabledReason: missingMassSourceReason,
       run() {
@@ -288,7 +308,8 @@ function registerDefinitionCommands(api, source, disposers) {
       group: 'functions-mass',
       groupLabel: () => t('workbench.group.functions-mass'),
       order: 16,
-      icon: SECTION_ICON,
+      size: 'small',
+      icon: RESPONSE_SPECTRUM_ICON,
       hint: t('workbench.define.response-spectrum.hint'),
       enabled: canEditResponseSpectrum,
       disabledReason: missingResponseSpectrumReason,

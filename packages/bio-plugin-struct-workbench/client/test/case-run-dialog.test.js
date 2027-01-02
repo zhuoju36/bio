@@ -8,6 +8,7 @@
  *  - 没有对话框能力 / 没有工况时抛错误，不退回 window.confirm。
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import { openCaseRunDialog } from '../case-run-dialog.js'
@@ -233,4 +234,17 @@ test('选择工况窗口：反选只翻转可运行行，禁用行绝不误勾�
   assert.deepEqual(boxes2.map((b) => b.checked), [false, false, false, false, false])
   click(buttonOf(handle2, 'bio-case-run-cancel'))
   assert.equal(await pending2, undefined)
+})
+
+test('选择工况窗口：复选框单元格不参与基线排版，勾选前后行高一致', () => {
+  const source = readFileSync(new URL('../case-run-dialog.js', import.meta.url), 'utf8')
+  const marker = 'const RUN_CASES_STYLES = `'
+  const start = source.indexOf(marker)
+  assert.ok(start >= 0, '缺少对话框样式块')
+  const styles = source.slice(start + marker.length, source.indexOf('`', start + marker.length))
+  assert.match(styles, /\.bio-case-run-cell-check \{[^}]*line-height:\s*0;/)
+  assert.match(
+    styles,
+    /\.bio-case-run-cell-check \.bio-ui-checkbox \{[^}]*vertical-align:\s*middle;/,
+  )
 })

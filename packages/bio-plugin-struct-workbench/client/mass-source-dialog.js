@@ -331,7 +331,6 @@ export function openMassSourceDialog(api, options = {}) {
   const fieldsError = kit.note('ms-fields-error', '', 'error')
   fieldsError.hidden = true
   const usageText = kit.note('ms-usage', '', 'muted')
-  const legacyNote = kit.note('ms-legacy-note', t('workbench.mass-source.legacy-note'), 'muted')
 
   const patternsSection = kit.section({
     title: t('workbench.mass-source.patterns-caption'),
@@ -353,7 +352,6 @@ export function openMassSourceDialog(api, options = {}) {
   frame.formPane.append(
     nameField.element,
     selfWeightField.element,
-    legacyNote,
     patternsSection.element,
     fieldsError,
     usageText,

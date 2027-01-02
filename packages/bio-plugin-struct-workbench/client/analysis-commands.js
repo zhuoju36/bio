@@ -76,10 +76,6 @@ const svg = (body) =>
 
 const ICONS = {
   solve: svg('<path d="M8 5l11 7-11 7z"/>'),
-  cases: svg(
-    '<path d="M8 6h12M8 12h12M8 18h12"/>' +
-      '<path d="M3 6h1M3 12h1M3 18h1"/>',
-  ),
   staged: svg('<path d="M5 5l8 7-8 7z"/><path d="M14 5l8 7-8 7z"/>'),
   settings: svg(
     '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3' +
@@ -447,7 +443,7 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
 
   /** 求解/逐阶段共用的重入闸门：同一个时刻只允许一个分析请求。 */
   let running = false
-  /** 「选择工况求解…」的弹窗闸门：弹窗还开着时不再开第二个。 */
+  /** 「运行分析」的工况选择弹窗闸门：弹窗还开着时不再开第二个。 */
   let selectingCases = false
 
   /**
@@ -1079,7 +1075,7 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
       group: 'solve',
       groupLabel: () => t('workbench.group.solve'),
       order: 12,
-      icon: ICONS.cases,
+      icon: ICONS.solve,
       // 快捷键只作提示；真正的 F5 绑定在宿主 `app.js`（功能区不抢键盘），
       // F5 同样先打开工况选择对话框，不直接全量求解。
       shortcut: 'F5',

@@ -377,7 +377,11 @@ test('荷载定义入口唯一性：样式/工况/组合各一条，且都在 lo
     for (const command of massGroup) {
       assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.functions-mass'))
       assert.equal(command.groupLabel(), '函数与质量源')
+      assert.equal(command.size, 'small', `${command.id} 应为小按钮`)
+      assert.match(command.icon, /^<svg /, `${command.id} 应有语义图标`)
+      assert.match(command.icon, /stroke="currentColor"/, `${command.id} 图标应跟随按钮状态着色`)
     }
+    assert.equal(new Set(massGroup.map((command) => command.icon)).size, 3, '三个按钮的图标应各不相同')
     // 组秩按最小 order 计：定义(10) < 函数与质量源(15) < 节点施加(20)。
     const minOrderOf = (group) => Math.min(...loadCommands.filter((c) => c.group === group).map((c) => c.order))
     assert.ok(minOrderOf('load-definition') < minOrderOf('functions-mass'))

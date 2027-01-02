@@ -386,6 +386,9 @@ test('命令注册：5 条分析命令的 id / tab / group / order（Ribbon 不�
   assert.equal(byId.has('struct.analysis.solve-case'), false, '分析 Ribbon 不保留直接运行选中工况按钮')
   assert.equal(typeof byId.get('struct.analysis.solve-cases').run, 'function')
   assert.equal(byId.get('struct.analysis.solve-cases').shortcut, 'F5')
+  assert.equal(byId.get('struct.analysis.solve-cases').title(), translate('zh-CN', 'workbench.analysis.solveCases'))
+  assert.equal(byId.get('struct.analysis.solve-cases').title(), '运行分析')
+  assert.match(byId.get('struct.analysis.solve-cases').icon, /M8 5l11 7-11 7z/, '运行分析使用右三角 Play 图标')
   assert.equal(byId.has('struct.analysis.status'), false, '状态项不能继续注册到功能区')
 })
 

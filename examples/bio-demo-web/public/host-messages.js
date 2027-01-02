@@ -83,7 +83,7 @@ export const HOST_MESSAGES = {
     'host.shortcut.f5-bad-export':
       'F5 求解快捷键未绑定：shortcuts.js 没有导出预期的接口。',
     'host.shortcut.no-solve-command':
-      '功能区里没有「选择工况求解」命令：请确认结构工作台客户端插件已加载。',
+      '功能区里没有「运行分析」命令：请确认结构工作台客户端插件已加载。',
     'host.shortcut.file-bind-failed': '文件快捷键未绑定：{message}',
     'host.shortcut.file-bad-export': '文件快捷键未绑定：shortcuts.js 没有导出预期的接口。',
     'host.shortcut.no-command':
@@ -223,7 +223,7 @@ export const HOST_MESSAGES = {
     'host.shortcut.f5-bad-export':
       'F5 solve shortcut is not bound: shortcuts.js does not export the expected interface.',
     'host.shortcut.no-solve-command':
-      'The ribbon has no "Solve selected cases" command; make sure the struct workbench client plugin is loaded.',
+      'The ribbon has no "Run Analysis" command; make sure the struct workbench client plugin is loaded.', // needs-review
     'host.shortcut.file-bind-failed': 'File shortcut is not bound: {message}',
     'host.shortcut.file-bad-export':
       'File shortcut is not bound: shortcuts.js does not export the expected interface.',

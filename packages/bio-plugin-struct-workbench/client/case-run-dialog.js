@@ -1,7 +1,7 @@
 /**
  * 「选择要运行的工况」对话框（参考 SAP2000 的 *Set Analysis Cases to Run*）。
  *
- * 普通分析的**统一入口**（分析 Ribbon「选择工况求解…」与 F5 都先打开本窗口）：
+ * 普通分析的**统一入口**（分析 Ribbon「运行分析」与 F5 都先打开本窗口）：
  * 表格列出当前文档的全部工况、类型和最近一次运行状态，工具栏提供
  * **全选 / 全不选 / 反选** 批量选择按钮，用户勾选后一次批量提交。
  * 施工阶段与未实现类型**可见但禁用**——施工阶段必须用专门的「逐阶段求解」。
@@ -141,6 +141,14 @@ const RUN_CASES_STYLES = `
 
 .bio-case-run-cell-check {
   width: 2rem;
+  /* 复选框是 inline-flex，勾选后 ::after 勾形会改变其基线。表格单元格按基线
+     排版时，未勾选/勾选会得到不同行高；归零行高并按中线对齐，固定 16px 控件
+     就不会撑高行。 */
+  line-height: 0;
+}
+
+.bio-case-run-cell-check .bio-ui-checkbox {
+  vertical-align: middle;
 }
 
 .bio-case-run-checkbox {

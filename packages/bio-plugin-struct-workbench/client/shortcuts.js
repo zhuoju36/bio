@@ -21,7 +21,7 @@
 /**
  * F5 对应的分析命令 id（与 `analysis-commands.js` 一致）。
  *
- * 指向「选择工况求解…」（`struct.analysis.solve-cases`）而非直接全量求解：
+ * 指向「运行分析」（`struct.analysis.solve-cases`）而非直接全量求解：
  * 每次分析都先让用户在工况列表里勾选要运行的工况。该按钮若被移除/禁用，
  * `isCommandDisabled` / `app.js` 的 `data-command` 查找都以这个常量为准。
  */
