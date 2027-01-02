@@ -5,21 +5,22 @@
  * `GET /models` 结果，同一时刻只发一次请求；设置 / 服务商变化后显式失效。
  * 失败结果不缓存，这样用户点“重试”时能重新请求，而不是一直看到旧错误。
  */
-import type { AiModelOption, AiVerifyResult } from '@building-in-one/bio-plugin-ai'
+import { PROVIDER_PRESETS } from '@building-in-one/bio-plugin-ai'
+import type { AiModelOption, AiProvider, AiVerifyResult } from '@building-in-one/bio-plugin-ai'
 
 import { aiVerifyResponse } from './ai-verify.ts'
 import type { AiVerifyResponse, AiVerifyService } from './ai-verify.ts'
 
 /** 目录读取所需的服务面。 */
 export interface AiCatalogSource extends AiVerifyService {
-  readonly provider: string
+  readonly provider: AiProvider
   readonly providerLabel: string
   readonly model: string
 }
 
 /** 一份可渲染、可校验的目录快照。 */
 export interface AiCatalogView {
-  readonly provider: string
+  readonly provider: AiProvider
   readonly providerLabel: string
   readonly defaultModel: string
   readonly latencyMs: number
@@ -44,6 +45,37 @@ function modelsOf(result: AiVerifyResult): AiModelOption[] {
   if (Array.isArray(result.modelOptions)) return [...result.modelOptions]
   if (!Array.isArray(result.models)) return []
   return result.models.map((id) => ({ id }))
+}
+
+/**
+ * 远端目录只负责列出当前账号可用的模型 id；内置清单补齐名称、上下文窗口与
+ * 思考强度等元数据。远端已有的字段优先，避免覆盖服务实时下发的档位。
+ */
+function mergeWithBuiltin(
+  remote: readonly AiModelOption[],
+  builtin: readonly AiModelOption[],
+): AiModelOption[] {
+  const presetById = new Map(builtin.map((model) => [model.id, model]))
+  return remote.map((model) => {
+    const preset = presetById.get(model.id)
+    if (preset === undefined) return model
+    const name = model.name ?? preset.name
+    const contextWindow = model.contextWindow ?? preset.contextWindow
+    const maxOutputTokens = model.maxOutputTokens ?? preset.maxOutputTokens
+    const reasoningEfforts = model.reasoningEfforts ?? preset.reasoningEfforts
+    const defaultReasoningEffort =
+      model.defaultReasoningEffort ?? preset.defaultReasoningEffort
+    const supportsReasoning = model.supportsReasoning ?? preset.supportsReasoning
+    return {
+      id: model.id,
+      ...(name === undefined ? {} : { name }),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+      ...(reasoningEfforts === undefined ? {} : { reasoningEfforts }),
+      ...(defaultReasoningEffort === undefined ? {} : { defaultReasoningEffort }),
+      ...(supportsReasoning === undefined ? {} : { supportsReasoning }),
+    }
+  })
 }
 
 /**
@@ -79,32 +111,8 @@ export function createAiCatalogCache() {
 
     const loadedGeneration = entry.generation
     const loadedSequence = entry.sequence
-    let operation: Promise<AiCatalogResult>
-    operation = (async (): Promise<AiCatalogResult> => {
-      let response: AiVerifyResponse
-      try {
-        response = await aiVerifyResponse(ai)
-      } catch (error) {
-        return {
-          ok: false,
-          status: 502,
-          error: error instanceof Error ? error.message : String(error),
-        }
-      }
-      if (response.body.ok !== true) {
-        return {
-          ok: false,
-          status: response.status === 400 ? 400 : 502,
-          error: response.body.error ?? EMPTY_CATALOG_ERROR,
-        }
-      }
-      const catalog: AiCatalogView = {
-        provider: ai.provider,
-        providerLabel: ai.providerLabel,
-        defaultModel: ai.model,
-        latencyMs: response.body.latencyMs,
-        models: modelsOf(response.body),
-      }
+    const builtin = PROVIDER_PRESETS[ai.provider].models
+    const remember = (catalog: AiCatalogView): AiCatalogResult => {
       // 失效或刷新发生在请求途中：旧结果可以返回给这次调用，但不能写回缓存。
       if (
         entry.generation === loadedGeneration &&
@@ -114,6 +122,46 @@ export function createAiCatalogCache() {
         entry.value = catalog
       }
       return { ok: true, catalog }
+    }
+    const fallback = (latencyMs: number): AiCatalogResult =>
+      remember({
+        provider: ai.provider,
+        providerLabel: ai.providerLabel,
+        defaultModel: ai.model,
+        latencyMs,
+        models: builtin,
+      })
+    let operation: Promise<AiCatalogResult>
+    operation = (async (): Promise<AiCatalogResult> => {
+      let response: AiVerifyResponse
+      try {
+        response = await aiVerifyResponse(ai)
+      } catch (error) {
+        if (builtin.length > 0) return fallback(0)
+        return {
+          ok: false,
+          status: 502,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+      if (response.body.ok !== true) {
+        if (builtin.length > 0) return fallback(response.body.latencyMs)
+        return {
+          ok: false,
+          status: response.status === 400 ? 400 : 502,
+          error: response.body.error ?? EMPTY_CATALOG_ERROR,
+        }
+      }
+      const remote = modelsOf(response.body)
+      const merged = mergeWithBuiltin(remote, builtin)
+      const catalog: AiCatalogView = {
+        provider: ai.provider,
+        providerLabel: ai.providerLabel,
+        defaultModel: ai.model,
+        latencyMs: response.body.latencyMs,
+        models: merged.length > 0 ? merged : builtin,
+      }
+      return remember(catalog)
     })().finally(() => {
       if (entry.inflight === operation) entry.inflight = null
     })

@@ -6,12 +6,19 @@ import type { AiVerifyResult } from '@building-in-one/bio-plugin-ai'
 import { createAiCatalogCache } from './ai-catalog.ts'
 import type { AiCatalogSource } from './ai-catalog.ts'
 
-function fakeSource(results: Array<AiVerifyResult | Error>) {
+function fakeSource(
+  results: Array<AiVerifyResult | Error>,
+  options: {
+    readonly provider?: AiCatalogSource['provider']
+    readonly providerLabel?: string
+    readonly model?: string
+  } = {},
+) {
   let calls = 0
   const source: AiCatalogSource = {
-    provider: 'deepseek',
-    providerLabel: 'DeepSeek',
-    model: 'deepseek-flash',
+    provider: options.provider ?? 'deepseek',
+    providerLabel: options.providerLabel ?? 'DeepSeek',
+    model: options.model ?? 'deepseek-flash',
     configured: true,
     async verify(): Promise<AiVerifyResult> {
       const next = results[Math.min(calls, results.length - 1)]
@@ -82,14 +89,18 @@ test('目录缓存：只有模型 id 的旧响应也能渲染；并发读取共�
   const [a, b] = await Promise.all([left, right])
   assert.equal(a.ok, true)
   assert.equal(b.ok, true)
-  if (a.ok) assert.deepEqual(a.catalog.models, [{ id: 'kimi-k3.1-pro' }])
+  if (a.ok) {
+    assert.equal(a.catalog.models[0]?.id, 'kimi-k3.1-pro')
+    assert.equal(a.catalog.models[0]?.name, 'Kimi K3.1 Pro', '只有 id 的远端响应应由内置清单补齐')
+    assert.deepEqual(a.catalog.models[0]?.reasoningEfforts, ['low', 'high', 'max'])
+  }
 })
 
 test('目录缓存：失败不缓存，重试能拿到新结果；verify 抛错折成可读错误', async () => {
   const first = fakeSource([
     { ok: false, latencyMs: 4, error: '网络暂时不可用' },
     { ok: true, latencyMs: 2, models: ['deepseek-flash'] },
-  ])
+  ], { provider: 'custom', providerLabel: '自定义', model: '' })
   const cache = createAiCatalogCache()
   const failed = await cache.load(first.source)
   assert.equal(failed.ok, false)
@@ -101,10 +112,51 @@ test('目录缓存：失败不缓存，重试能拿到新结果；verify 抛错�
   assert.equal(retried.ok, true)
   assert.equal(first.calls(), 2)
 
-  const broken = fakeSource([new Error('实现崩了')])
+  const broken = fakeSource([new Error('实现崩了')], {
+    provider: 'custom',
+    providerLabel: '自定义',
+    model: '',
+  })
   const crashed = await cache.load(broken.source)
   assert.equal(crashed.ok, false)
   if (!crashed.ok) assert.match(crashed.error, /实现崩了/u)
+})
+
+test('目录缓存：内置供应商的 /models 不可用时使用自带清单，而不是空目录', async () => {
+  const { source } = fakeSource(
+    [{ ok: false, latencyMs: 0, error: '未配置 API Key' }],
+    { provider: 'anthropic', providerLabel: 'Anthropic', model: 'claude-opus-5-6' },
+  )
+  const cache = createAiCatalogCache()
+  const result = await cache.load(source)
+  assert.equal(result.ok, true)
+  if (result.ok) {
+    assert.equal(result.catalog.provider, 'anthropic')
+    assert.equal(result.catalog.defaultModel, 'claude-opus-5-6')
+    assert.ok(result.catalog.models.some((model) => model.id === 'claude-opus-5-6'))
+    assert.ok(
+      result.catalog.models.every((model) => model.reasoningEfforts === undefined),
+      '兼容层忽略 reasoning_effort，目录不能伪造强度档位',
+    )
+  }
+})
+
+test('目录缓存：远端模型 id 合并内置清单的名称、上下文窗口与强度元数据', async () => {
+  const { source } = fakeSource(
+    [{ ok: true, latencyMs: 5, modelOptions: [{ id: 'gpt-5.4' }] }],
+    { provider: 'openai', providerLabel: 'OpenAI', model: 'gpt-5.4' },
+  )
+  const cache = createAiCatalogCache()
+  const result = await cache.load(source)
+  assert.equal(result.ok, true)
+  if (result.ok) {
+    assert.equal(result.catalog.models.length, 1)
+    const model = result.catalog.models[0]
+    assert.equal(model?.name, 'GPT-5.4')
+    assert.equal(model?.contextWindow, 272000)
+    assert.deepEqual(model?.reasoningEfforts, ['none', 'low', 'medium', 'high', 'xhigh'])
+    assert.equal(model?.defaultReasoningEffort, 'none')
+  }
 })
 
 test('目录缓存：refresh 期间的旧请求晚到，不能覆盖新请求的缓存', async () => {

@@ -187,30 +187,62 @@ title 里说明原因，AI 助手本身仍可正常使用。客户端不接触 A
 
 ## 配置
 
-设置页由 `AI_CONFIG` 自动生成（`defineConfig`，ADR-0013），七个字段：
+设置页由 `AI_CONFIG` 自动生成（`defineConfig`，ADR-0013），七个字段。
+
+### 内置供应商
+
+参考 DSH 的默认供应商目录，内置以下配置（全部走 OpenAI 兼容的
+`/chat/completions`；模型清单是参考 DSH 安装目录的精选子集，远端 `/models`
+可读时以远端为准并合并名称、上下文窗口、思考强度等元数据）：
+
+| `provider` | 显示名 | 默认 baseUrl | 默认模型 | 密钥环境变量 |
+|---|---|---|---|---|
+| `deepseek` | DeepSeek | `https://api.deepseek.com` | `deepseek-flash` | `DEEPSEEK_API_KEY` |
+| `kimi` | Kimi | `https://api.moonshot.cn/v1` | `kimi-k3.1-pro` | `MOONSHOT_API_KEY` / `KIMI_API_KEY` |
+| `qwen` | 通义千问 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3.8-max` | `DASHSCOPE_API_KEY` |
+| `zhipu` | 智谱 | `https://open.bigmodel.cn/api/paas/v4` | `glm-5.4` | `ZHIPUAI_API_KEY` / `ZAI_API_KEY` |
+| `minimax` | MiniMax | `https://api.minimax.cn/v1` | `MiniMax-M4` | `MINIMAX_API_KEY` / `MINIMAX_CN_API_KEY` |
+| `xiaomi` | 小米 | `https://api.xiaomimimo.com/v1` | `mimo-v2.6-pro` | `MIMO_API_KEY` / `XIAOMI_API_KEY` |
+| `antling` | 蚂蚁百灵 | `https://api.ant-ling.com/v1` | `Ling-3.2-flash` | `ANT_LING_API_KEY` |
+| `openai` | OpenAI | `https://api.openai.com/v1` | `gpt-5.4` | `OPENAI_API_KEY` |
+| `anthropic` | Anthropic | `https://api.anthropic.com/v1` | `claude-opus-5-6` | `ANTHROPIC_API_KEY` |
+| `google` | Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.5-flash` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
+
+说明：
+
+- **Anthropic / Google 使用官方 OpenAI 兼容层。** Anthropic 兼容层会忽略
+  `reasoning_effort`，因此 Claude 的内置条目不提供思考强度档位，也不会伪造
+  不可用的选项；需要原生 Messages API 的完整能力（thinking、PDF 等）时，
+  后续应增加原生协议适配，而不是把兼容层当原生接口使用。
+- **目录失败时有内置兜底。** Anthropic 等不提供 OpenAI 形状 `/models` 的服务
+  仍能在设置页和对话里选择内置模型；`/api/ai/verify` 的「测试连接」仍会真实
+  请求并报告失败，不把"有模型清单"当成"密钥有效"。
+- **provider 仍由设置固定。** 对话里的模型选择器只在当前 provider 内切换
+  模型与强度，不能借此切换到另一个供应商；多供应商分组仍需要多套凭据存储。
+- `custom` 仍是自填 URL / 模型的 OpenAI 兼容端点；`fake` 只能由
+  `AI_PROVIDER=fake` 开启，不出现在设置页的下拉列表里。
 
 | 项 | 缺省 | 说明 |
 |---|---|---|
-| `provider` | `deepseek` | 服务商：`deepseek` / `kimi` / `custom`。`custom` 为自定义 OpenAI 兼容端点，接口地址与模型必须由用户填写；显式填写则覆盖预设 |
-| `baseUrl` | 空（按服务商） | DeepSeek：`https://api.deepseek.com`；Kimi：`https://api.moonshot.cn/v1`；`custom` 必须显式填写（如 `https://example.com/v1`）。OpenAI 兼容根地址，路径自动补 `/chat/completions` |
-| `model` | 空（按服务商） | DeepSeek：`deepseek-flash`（可换 `deepseek-v4-pro`）；Kimi：`kimi-k3.1-pro`（可换 `kimi-k3.1-pro-highspeed` / `kimi-k3`）；`custom` 手动填写模型 id |
-| `reasoningEffort` | 空（模型默认） | 顶层 `reasoning_effort`；可用档位由服务商 `/models` 元数据自动填入（DeepSeek `effort.supported_levels` / Kimi K3 的 low/high/max） |
-| `contextWindow` | `0`（未指定） | 模型最大上下文（tokens）；DeepSeek `context_window` / Kimi `context_length`，设置页读取模型目录后自动填入并保存 |
+| `provider` | `deepseek` | 内置服务商（见上表）或 `custom`；`custom` 的接口地址与模型必须由用户填写；显式填写下面字段则覆盖预设 |
+| `baseUrl` | 空（按服务商） | 留空用所选服务商的 OpenAI 兼容端点；`custom` 必须显式填写（如 `https://example.com/v1`）。路径自动补 `/chat/completions` |
+| `model` | 空（按服务商） | 留空用预设默认模型；`custom` 手动填写模型 id。设置页读取 `/models`，内置服务商在没有目录接口时使用内置模型清单 |
+| `reasoningEffort` | 空（模型默认） | 顶层 `reasoning_effort`；可用档位由远端 `/models` 元数据或内置清单自动填入（DeepSeek / Kimi / GLM / MiniMax / OpenAI / Gemini 等；Claude 兼容层不提供） |
+| `contextWindow` | `0`（未指定） | 模型最大上下文（tokens）；设置页读取模型目录或内置清单后自动填入并保存 |
 | `imageInput` | `true` | 允许普通对话上传图片；关闭后隐藏图片入口并拒绝 `/api/ai/images` 与带图片的 chat 请求 |
-| `apiKey` | 空 | 解析顺序：设置里的值 → 服务商环境变量（DeepSeek `DEEPSEEK_API_KEY`；Kimi `MOONSHOT_API_KEY`，也接受 `KIMI_API_KEY`）→ `BIO_AI_API_KEY` |
+| `apiKey` | 空 | 解析顺序：设置里的值 → 服务商环境变量（见上表）→ `BIO_AI_API_KEY` |
 
 未配置 key 时 `/api/ai/status` 报 `configured: false`，面板提示「未配置 API Key」；
-`/api/ai/chat` 会返回一条**可操作**的错误，并给出对应服务商的环境变量名
-（DeepSeek `DEEPSEEK_API_KEY`，Kimi `MOONSHOT_API_KEY` / `KIMI_API_KEY`），
+`/api/ai/chat` 会返回一条**可操作**的错误，并给出对应服务商的环境变量名，
 而不是一句 "unauthorized"。
 
 服务端解析在 `resolveAiConnection(config, env)` 里完成（纯函数，可直接单测）：
-`provider` 只认 `kimi`，其余一律按 `deepseek`；`baseUrl` / `model` 留空才用预设；
-显式值永远优先。
+`provider` 只认设置页列出的内置服务商与 `custom`，未知值回退到 `deepseek`；
+`baseUrl` / `model` 留空才用预设；显式值永远优先。
 
-### DeepSeek / Kimi 怎么配
+### 内置服务商怎么配
 
-两家都走 OpenAI 兼容的 `/chat/completions`，因此只需要换服务商与密钥：
+所有内置服务都走 OpenAI 兼容的 `/chat/completions`，因此只需要换服务商与密钥：
 
 ```bash
 # DeepSeek（默认）
@@ -222,22 +254,39 @@ export DEEPSEEK_API_KEY="sk-..."          # 或在设置页填 API Key
 export MOONSHOT_API_KEY="sk-..."          # 也接受 KIMI_API_KEY
 # 设置页：服务商 = kimi，接口地址 / 模型留空
 #   → https://api.moonshot.cn/v1 + kimi-k3.1-pro
+
+# OpenAI
+export OPENAI_API_KEY="sk-..."
+# 设置页：服务商 = openai，接口地址 / 模型留空
+#   → https://api.openai.com/v1 + gpt-5.4
+
+# Anthropic（OpenAI 兼容层）
+export ANTHROPIC_API_KEY="sk-ant-..."
+# 设置页：服务商 = anthropic；不提供 thinking 档位
+
+# Google Gemini（OpenAI 兼容层）
+export GEMINI_API_KEY="..."
+# 设置页：服务商 = google
+
+# 国内供应商示例
+export DASHSCOPE_API_KEY="sk-..."          # 通义千问
+export ZHIPUAI_API_KEY="..."               # 智谱
+export MINIMAX_API_KEY="..."               # MiniMax
+export MIMO_API_KEY="..."                  # 小米
+export ANT_LING_API_KEY="..."              # 蚂蚁百灵
 ```
 
 说明：
 
-- **Kimi 通用 API 与 coding 方案不是同一个产品入口。** 当前
-  [Kimi API 概述](https://platform.kimi.com/docs/api/overview)给出的 OpenAI 兼容
-  地址是 `https://api.moonshot.cn/v1`，密钥环境变量是 `MOONSHOT_API_KEY`。
-  Codex 接入文档
-  （[codex-kimi](https://platform.kimi.com/docs/guide/codex-kimi)）也用同一个
-  base URL，但把环境变量写成 `KIMI_API_KEY`，所以这里两者都接受、按文档优先
-  `MOONSHOT_API_KEY`。社区里流传的 `https://api.kimi.com/coding/v1` 编程端点
-  未出现在当前 platform.kimi.com 的公开文档中；本轮**不把它做成第三预设**，
-  需要时直接在「接口地址」里显式填写即可（显式值优先于服务商默认）。
+- **Kimi 通用 API 与 coding 方案不是同一个产品入口。** 内置 `kimi` 使用
+  `https://api.moonshot.cn/v1` 与 `MOONSHOT_API_KEY` / `KIMI_API_KEY`；coding
+  方案是另一个入口，本轮未内置，需要时在 `custom` 里填写其接口地址与模型。
 - `reasoning_effort` 已暴露为配置项；设置页选择服务商后会读取 `/api/ai/models`
-  （服务端 `GET /models`）填写可用模型、思考强度档位与最大上下文。没有 `/models`
-  元数据的自定义端点只能显示模型 id，档位保持"模型默认"。
+  （服务端 `GET /models`，失败时回退内置清单）填写可用模型、思考强度档位与
+  最大上下文。没有元数据的端点（包括 Claude 兼容层）只显示模型 id，档位保持
+  "模型默认"。
+- 内置清单是参考当前 DSH 安装目录的精选子集，模型 id 会随服务商发布变化；
+  远端目录可读时仍以远端模型 id 为准。不要把它当成服务商模型版本的长期承诺。
 
 ## 测试
 

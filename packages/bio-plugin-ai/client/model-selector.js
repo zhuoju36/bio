@@ -103,8 +103,8 @@ function hasReasoning(option) {
     option !== undefined &&
     option !== null &&
     ((Array.isArray(option.reasoningEfforts) && option.reasoningEfforts.length > 0) ||
-      typeof option.defaultReasoningEffort === 'string' ||
-      option.supportsReasoning === true)
+      (typeof option.defaultReasoningEffort === 'string' &&
+        option.defaultReasoningEffort !== ''))
   )
 }
 

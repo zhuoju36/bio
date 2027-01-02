@@ -69,6 +69,14 @@ const SETTINGS_SNAPSHOT: FixtureSnapshot = {
               "values": [
                 "deepseek",
                 "kimi",
+                "qwen",
+                "zhipu",
+                "minimax",
+                "xiaomi",
+                "antling",
+                "openai",
+                "anthropic",
+                "google",
                 "custom"
               ],
               "description": "决定下面接口地址 / 模型 / 密钥环境变量的默认值；custom 为自定义 OpenAI 兼容服务，接口地址必须显式填写。显式填写下面字段则覆盖预设。"
@@ -81,7 +89,7 @@ const SETTINGS_SNAPSHOT: FixtureSnapshot = {
               "label": "接口地址",
               "default": "",
               "pattern": "^(?:https://[^\\s]+|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?(?:/[^\\s]*)?)?$",
-              "description": "留空 = 按服务商：DeepSeek https://api.deepseek.com；Kimi https://api.moonshot.cn/v1（OpenAI 兼容）。选择 custom 时必须填自定义根地址（如 https://example.com/v1）。只接受 https://；默认拒绝私网 / 回环 / 元数据地址。本地开发用 http://127.0.0.1 时需 由部署方启用本地地址访问。换成非预设主机时必须重新填写 API Key（不会继承旧配置）。路径会自动补 /chat/completions"
+              "description": "留空 = 按所选服务商的内置 OpenAI 兼容端点（DeepSeek / Kimi / 通义千问 / 智谱 / MiniMax / 小米 / 蚂蚁百灵 / OpenAI / Anthropic / Google）。Anthropic 与 Google 使用官方 OpenAI 兼容层。选择 custom 时必须填自定义根地址（如 https://example.com/v1）。只接受 https://；默认拒绝私网 / 回环 / 元数据地址。本地开发用 http://127.0.0.1 时需 由部署方启用本地地址访问。换成非预设主机时必须重新填写 API Key（不会继承旧配置）。路径会自动补 /chat/completions"
             }
           },
           {
@@ -90,7 +98,7 @@ const SETTINGS_SNAPSHOT: FixtureSnapshot = {
               "kind": "string",
               "label": "模型",
               "default": "",
-              "description": "留空 = 按服务商：DeepSeek deepseek-flash（可换 deepseek-v4-pro）；Kimi kimi-k3.1-pro（可换 kimi-k3.1-pro-highspeed / kimi-k3）；custom 时必须填写自定义端点支持的模型 id。设置页会在选择服务商后从服务商 /models 读取可用模型，custom 也可手动填写模型。"
+              "description": "留空 = 按服务商默认模型（例如 DeepSeek deepseek-flash、OpenAI gpt-5.4、Anthropic claude-opus-5-6、Google gemini-3.5-flash、通义千问 qwen3.8-max、智谱 glm-5.4、MiniMax MiniMax-M4、小米 mimo-v2.6-pro、蚂蚁百灵 Ling-3.2-flash）；custom 时必须填写自定义端点支持的模型 id。设置页会在选择服务商后从服务商 /models 读取可用模型，内置服务商在没有目录接口时使用内置模型清单；custom 也可手动填写模型。"
             }
           },
           {
@@ -129,7 +137,7 @@ const SETTINGS_SNAPSHOT: FixtureSnapshot = {
               "label": "API Key",
               "default": "",
               "secret": true,
-              "description": "留空则使用服务端已预先配置的 API Key（DeepSeek / Kimi 可由环境变量提供；custom 不继承旧服务商的 key，必须在此填写）；也可在此填写。"
+              "description": "留空则使用服务端已预先配置的 API Key（各内置服务商可由对应的环境变量提供；custom 不继承旧服务商的 key，必须在此填写）；也可在此填写。"
             }
           }
         ]

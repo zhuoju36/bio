@@ -361,3 +361,11 @@ provider 的 `/models` 目录校验模型与强度（422 拒绝非法选择）�
 provider 覆盖在设置页切换服务商后自动失效。`/models` 目录做进程内缓存，设置、
 凭据或 profile 变化后失效。provider 本身不在选择器里切换——当前配置仍只有
 一套凭据，多 provider 分组需要另行设计凭据存储。
+
+内置供应商同时参考 DSH 安装目录扩展为 DeepSeek、Kimi、通义千问、智谱、
+MiniMax、小米、蚂蚁百灵、OpenAI、Anthropic、Google Gemini（外加 custom）。
+全部使用 OpenAI 兼容的 `/chat/completions`；Anthropic 与 Google 走官方
+OpenAI 兼容层，其中 Anthropic 兼容层忽略 `reasoning_effort`，所以 Claude
+条目不带强度档位。每个内置供应商带一份精选模型清单（`/models` 失败时的
+兜底与元数据补齐），`/api/ai/verify` 仍只做真实连接测试，不把“有内置清单”
+当成“密钥有效”。
