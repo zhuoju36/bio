@@ -212,7 +212,7 @@ test('cad-only 缺模块：启动预检失败，文案说明当前 profile 与�
   assert.equal(result.code, 'draft-module-missing')
   assert.match(result.message, /当前 profile（cad-only）需要 CAD 插件/)
   assert.match(result.message, /安装并配置图纸解析组件/)
-  assert.match(result.message, /继续使用结构套件/)
+  assert.match(result.message, /继续使用结构工作台/)
 })
 
 test('cad-only 缺模块：切换预检文案给出「先切回 struct」', () => {
@@ -222,7 +222,7 @@ test('cad-only 缺模块：切换预检文案给出「先切回 struct」', () =
   if (result.ok) return
   assert.match(result.message, /目标 profile（cad-only）需要 CAD 插件/)
   assert.match(result.message, /未配置图纸解析组件/)
-  assert.match(result.message, /继续使用结构套件/)
+  assert.match(result.message, /继续使用结构工作台/)
 })
 
 test('cad-only + 有效模块：预检返回 realpath，供写回 DRAFT_MODULE', (t) => {

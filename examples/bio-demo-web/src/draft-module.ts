@@ -244,8 +244,8 @@ export function preflightDraftModule(options: {
       : `目标 profile（${options.profile.id}）`
   const next =
     options.phase === 'startup'
-      ? '请安装并配置图纸解析组件，然后重启服务；不需要图纸时可以继续使用结构套件。'
-      : '请安装并配置图纸解析组件，然后重启服务；或继续使用结构套件。'
+      ? '请安装并配置图纸解析组件，然后重启服务；不需要图纸时可以继续使用结构工作台。'
+      : '请安装并配置图纸解析组件，然后重启服务；或继续使用结构工作台。'
   return {
     ok: false,
     // 请求本身合法，只是**当前部署环境**装不出目标 profile：与

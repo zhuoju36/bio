@@ -17,7 +17,7 @@
   "order": 10,
   "layers": [
     {
-      "bundle": "@building-in-one/bio-bundle-addon-sunlight",
+      "layerId": "addon-sunlight",
       "manifests": [
         {
           "id": "bio-plugin-sunlight",

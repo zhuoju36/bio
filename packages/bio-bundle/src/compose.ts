@@ -188,18 +188,18 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
 
   // ── 6. 逐层装配（含显式覆盖）──────────────────────────────────
   const layers: ProfileLayer[] = base.layers.map((layer) => ({
-    bundle: layer.bundle,
+    layerId: layer.layerId,
     manifests: [...layer.manifests],
   }))
   /** layer id → 提供它的 bundle id（覆盖后指向替换者）。 */
   const layerSources = new Map<string, string>()
-  for (const layer of base.layers) layerSources.set(layer.bundle, base.id)
+  for (const layer of base.layers) layerSources.set(layer.layerId, base.id)
 
   const appliedAddons: BioBundleManifest[] = []
   for (const addon of orderedAddons) {
     const start = diagnostics.length
     const overrides = new Set(addon.overrides ?? [])
-    const existingLayerIds = new Set(layers.map((layer) => layer.bundle))
+    const existingLayerIds = new Set(layers.map((layer) => layer.layerId))
 
     for (const target of overrides) {
       if (!existingLayerIds.has(target)) {
@@ -213,7 +213,7 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
       }
     }
 
-    const providedLayerIds = new Set(addon.layers.map((layer) => layer.bundle))
+    const providedLayerIds = new Set(addon.layers.map((layer) => layer.layerId))
     for (const target of overrides) {
       if (!providedLayerIds.has(target)) {
         diagnostics.push(
@@ -227,13 +227,13 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
     }
 
     for (const layer of addon.layers) {
-      if (overrides.has(layer.bundle)) continue
-      if (existingLayerIds.has(layer.bundle)) {
+      if (overrides.has(layer.layerId)) continue
+      if (existingLayerIds.has(layer.layerId)) {
         diagnostics.push(
           makeDiagnostic(
             'layer.duplicate',
-            `addon ${addon.id} 的 layer "${layer.bundle}" 与已有 layer 重复；如需替换，必须声明 overrides 并拥有 "${PERMISSION_PROFILE_OVERRIDE}" 权限。`,
-            { bundle: addon.id, layer: layer.bundle },
+            `addon ${addon.id} 的 layer "${layer.layerId}" 与已有 layer 重复；如需替换，必须声明 overrides 并拥有 "${PERMISSION_PROFILE_OVERRIDE}" 权限。`,
+            { bundle: addon.id, layer: layer.layerId },
           ),
         )
       }
@@ -243,16 +243,16 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
     if (diagnostics.length > start) continue
 
     for (const layer of addon.layers) {
-      if (overrides.has(layer.bundle)) {
-        const index = layers.findIndex((candidate) => candidate.bundle === layer.bundle)
+      if (overrides.has(layer.layerId)) {
+        const index = layers.findIndex((candidate) => candidate.layerId === layer.layerId)
         if (index >= 0) {
-          layers[index] = { bundle: layer.bundle, manifests: [...layer.manifests] }
-          layerSources.set(layer.bundle, addon.id)
+          layers[index] = { layerId: layer.layerId, manifests: [...layer.manifests] }
+          layerSources.set(layer.layerId, addon.id)
         }
         continue
       }
-      layers.push({ bundle: layer.bundle, manifests: [...layer.manifests] })
-      layerSources.set(layer.bundle, addon.id)
+      layers.push({ layerId: layer.layerId, manifests: [...layer.manifests] })
+      layerSources.set(layer.layerId, addon.id)
     }
     appliedAddons.push(addon)
   }
@@ -260,18 +260,18 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
   // ── 7. 跨层 manifest id 唯一 ──────────────────────────────────
   const manifestOwners = new Map<string, { bundle: string; layer: string }>()
   for (const layer of layers) {
-    const owner = layerSources.get(layer.bundle) ?? base.id
+    const owner = layerSources.get(layer.layerId) ?? base.id
     for (const manifest of layer.manifests) {
       if (manifestOwners.has(manifest.id)) {
         diagnostics.push(
           makeDiagnostic(
             'manifest.duplicate',
-            `插件 manifest id "${manifest.id}" 重复（layer "${layer.bundle}"，来自 bundle ${owner}）：同一个插件只能装配一次。`,
-            { bundle: owner, layer: layer.bundle, manifest: manifest.id },
+            `插件 manifest id "${manifest.id}" 重复（layer "${layer.layerId}"，来自 bundle ${owner}）：同一个插件只能装配一次。`,
+            { bundle: owner, layer: layer.layerId, manifest: manifest.id },
           ),
         )
       } else {
-        manifestOwners.set(manifest.id, { bundle: owner, layer: layer.bundle })
+        manifestOwners.set(manifest.id, { bundle: owner, layer: layer.layerId })
       }
     }
   }
@@ -301,8 +301,8 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
   }))
 
   const lockLayers: BioBundleLockLayer[] = layers.map((layer) => ({
-    id: layer.bundle,
-    bundle: layerSources.get(layer.bundle) ?? base.id,
+    id: layer.layerId,
+    providedBy: layerSources.get(layer.layerId) ?? base.id,
     manifests: layer.manifests.map((manifest) => manifest.id),
   }))
 

@@ -1,5 +1,8 @@
 # ADR-0080：fem-rs 原生 Sidecar 默认分发与 WASM 可选化
 
+> **术语沿革（ADR-0107）**：本文中的 `bio-suite-*` / Suite / `BIO_SUITES_DIR` / `bio suite` 等名称已统一为 `bio-bundle-*` / Bundle / `BIO_BUNDLES_DIR` / `bio bundle`；历史正文保留原貌，实施与新增文档以 ADR-0107 为准。
+
+
 - **状态**：已实施（阶段 1：`fem-rs` 原生 npm 打包发布链路 + `bio` 运行时解耦与自动发现；阶段 2：`fem-rs v0.3.8` 全平台发包并完成 `bio-suite-struct` 依赖与 E2E 切换）
 - **日期**：2026-12-25
 - **影响**：`fem-rs`（`scripts/prepare-native-npm-pkg.mjs`、`.github/workflows/release-native.yml`）、`bio`（`bio-struct-solver-femrs`、`bio-cli`、`examples/bio-demo-web`、`bio-suite-struct`）。**不改变求解数学公式、IR schema、HTTP 契约与 sidecar v2 协议。**

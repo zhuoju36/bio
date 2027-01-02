@@ -200,19 +200,16 @@
       "path": "packages/bio-plugin-bim"
     },
     {
-      "path": "packages/bio-suite-cad"
+      "path": "packages/bio-bundle-cad"
     },
     {
-      "path": "packages/bio-suite-modeling"
+      "path": "packages/bio-bundle-modeling"
     },
     {
-      "path": "packages/bio-suite-arch-scheme"
+      "path": "packages/bio-bundle-struct"
     },
     {
-      "path": "packages/bio-suite-struct"
-    },
-    {
-      "path": "packages/bio-suite-bim"
+      "path": "packages/bio-bundle-bim"
     },
     {
       "path": "packages/bio-desktop"

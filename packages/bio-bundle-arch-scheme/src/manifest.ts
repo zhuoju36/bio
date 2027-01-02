@@ -1,5 +1,5 @@
 /**
- * 建筑方案 base bundle —— **清单的单一事实来源**。
+ * 建筑方案 Base Bundle —— **清单的单一事实来源**。
  *
  * 为什么是 TS 对象而不是 `bundle.json`：清单要参与类型检查（`ProfileLayer` /
  * `PluginManifest` 字段改名时这里会红），而 JSON 只会静默漂移。根目录的
@@ -33,7 +33,7 @@
 
 import type { BioBundleManifest } from '@building-in-one/bio-bundle'
 
-/** 官方 base bundle：建筑方案（三维 CAD + AI 助手）。 */
+/** 官方 Base Bundle：建筑方案（三维 CAD + AI 助手）。 */
 export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
   schemaVersion: 1,
   kind: 'base',
@@ -48,7 +48,7 @@ export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
   },
   layers: [
     {
-      bundle: '@building-in-one/bio-bundle-ai',
+      layerId: 'ai',
       manifests: [
         {
           id: 'bio-plugin-ai',
@@ -70,7 +70,7 @@ export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
       ],
     },
     {
-      bundle: '@building-in-one/bio-bundle-command',
+      layerId: 'command',
       manifests: [
         {
           id: 'bio-plugin-command',
@@ -83,7 +83,7 @@ export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
       ],
     },
     {
-      bundle: '@building-in-one/bio-bundle-viewport',
+      layerId: 'viewport',
       manifests: [
         {
           id: 'bio-plugin-viewport',
@@ -97,7 +97,7 @@ export const ARCH_SCHEME_BUNDLE: BioBundleManifest = {
       ],
     },
     {
-      bundle: '@building-in-one/bio-bundle-arch',
+      layerId: 'cad3d',
       manifests: [
         {
           id: 'bio-plugin-cad3d',

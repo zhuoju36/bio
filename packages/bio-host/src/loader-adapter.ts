@@ -44,7 +44,7 @@ export interface ApplyReport {
   /** 降级装配的条目（`recommends` 未满足）。 */
   readonly degraded: readonly { id: string; missing: readonly string[] }[]
   /** 被 profile 禁用而未装配的条目。 */
-  readonly disabled: readonly { id: string; bundle: string }[]
+  readonly disabled: readonly { id: string; layerId: string }[]
 }
 
 /** 适配层选项。 */

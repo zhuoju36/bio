@@ -8,14 +8,14 @@
 
 import { composeBundles } from '@building-in-one/bio-bundle'
 import type { BioProfile } from '@building-in-one/bio-bundle'
-import { STRUCT_SUITE_BUNDLE } from '@building-in-one/bio-suite-struct'
+import { STRUCT_BUNDLE } from '@building-in-one/bio-bundle-struct'
 
 import { STRUCT_MULTISTORY_ADDON } from './manifest.ts'
 
 /** 由 base + 多高层 addon 组合出 `struct` profile（失败即抛错）。 */
 export function createStructMultistoryProfile(): BioProfile {
   const composition = composeBundles({
-    base: STRUCT_SUITE_BUNDLE,
+    base: STRUCT_BUNDLE,
     addons: [STRUCT_MULTISTORY_ADDON],
   })
   if (!composition.ok || composition.profile === null) {

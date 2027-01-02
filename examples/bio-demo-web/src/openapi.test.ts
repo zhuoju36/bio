@@ -132,7 +132,7 @@ test('buildOpenApiDocument：编译工具 schema、随 profile 与策略变化�
   assert.ok('/api/jobs' in doc.paths)
   assert.ok('/api/jobs/{id}' in doc.paths)
   assert.ok('/api/jobs/{id}/cancel' in doc.paths)
-  assert.equal('/api/suites/install' in doc.paths, false, '未开启 allowSuiteManage 时不暴露 suite install 路径')
+  assert.equal('/api/bundles/install' in doc.paths, false, '未开启 allowBundleManage 时不暴露 bundle install 路径')
 
   // 切换到非结构 profile 后，struct 专用端点消失，toolCount 实时归零。
   const modelingDoc = buildOpenApiDocument({
@@ -142,11 +142,11 @@ test('buildOpenApiDocument：编译工具 schema、随 profile 与策略变化�
     capabilities: MODELING_CAPS,
     tools: [],
     headlessPolicy: publicHeadlessPolicySummary(
-      resolveHeadlessPolicy({ BIO_HEADLESS: '1', BIO_HEADLESS_ALLOW_SUITE_MANAGE: '1' }),
+      resolveHeadlessPolicy({ BIO_HEADLESS: '1', BIO_HEADLESS_ALLOW_BUNDLE_MANAGE: '1' }),
     ),
   })
   assert.equal(modelingDoc['x-bio-profile'].toolCount, 0)
   assert.equal('/api/solve' in modelingDoc.paths, false)
-  assert.equal('/api/suites/install' in modelingDoc.paths, true)
+  assert.equal('/api/bundles/install' in modelingDoc.paths, true)
   assert.equal(modelingDoc.components.securitySchemes, undefined)
 })

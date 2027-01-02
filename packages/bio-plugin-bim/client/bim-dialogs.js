@@ -232,7 +232,7 @@ export async function promptPath(api, options = {}) {
 /**
  * 用统一文件 IO 选一个文件（M4）。
  *
- * 与结构套件的 `struct.file.open` 同一入口：桌面壳走系统原生对话框，Web
+ * 与结构工作台的 `struct.file.open` 同一入口：桌面壳走系统原生对话框，Web
  * 部署走浏览器文件选择框（上传）。旧宿主没有 `api.fileIO.pick` 时返回
  * `undefined`，调用方回退到原来的手动路径输入。
  *

@@ -327,7 +327,7 @@ export function resolveNpmCliScript(
 /**
  * 解析随 `bio-updater` 一起打包的 npm CLI。
  *
- * 桌面安装包不依赖用户安装 Node/npm；Windows 安装套件时若回退到 `npm.cmd`，
+ * 桌面安装包不依赖用户安装 Node/npm；Windows 安装 Bundle 时若回退到 `npm.cmd`，
  * 在没装 Node 的机器上会直接报 `npm.cmd 不是内部或外部命令`。npm 包的 exports
  * 只暴露 package.json，因此先解析 package.json，再拼出 `bin/npm-cli.js`。
  */

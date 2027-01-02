@@ -12,7 +12,7 @@
   },
   "layers": [
     {
-      "bundle": "@building-in-one/bio-bundle-ai",
+      "layerId": "ai",
       "manifests": [
         {
           "id": "bio-plugin-ai",
@@ -42,7 +42,7 @@
       ]
     },
     {
-      "bundle": "@building-in-one/bio-bundle-command",
+      "layerId": "command",
       "manifests": [
         {
           "id": "bio-plugin-command",
@@ -57,7 +57,7 @@
       ]
     },
     {
-      "bundle": "@building-in-one/bio-bundle-viewport",
+      "layerId": "viewport",
       "manifests": [
         {
           "id": "bio-plugin-viewport",
@@ -75,7 +75,7 @@
       ]
     },
     {
-      "bundle": "@building-in-one/bio-bundle-arch",
+      "layerId": "cad3d",
       "manifests": [
         {
           "id": "bio-plugin-cad3d",

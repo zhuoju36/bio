@@ -182,10 +182,10 @@ export function collectNodeModulesCandidates(rootDir: string): readonly string[]
   // 先收集 node_modules 顶层的所有包（以及它们之间的依赖关系），再决定哪些
   // 可以当作"用户安装的独立单元"。
   //
-  // 真实事故：`bio-suite-arch-scheme` 依赖 `bio-bundle-arch-scheme`（以及四个
-  // `bio-bundle-addon-*`），这些 bundle 包自己也有 `bundle.json`。npm 把它们
-  // 提升到 `node_modules` 顶层后，旧扫描把套件和它内部的 bundle 都当成已安装
-  // 套件，于是同一个 `arch-scheme` id 被扫到两次，安装校验直接报"重复安装"。
+  // 真实事故：一个 Bundle 包会依赖其它 Bundle（例如 Base Bundle 与
+  // Addon Bundle），这些依赖包自己也有 `bundle.json`。npm 把它们提升到
+  // `node_modules` 顶层后，旧扫描把外层 Bundle 和它内部的 Bundle 都当成
+  // 独立安装单元，于是同一个 id 被扫到两次，安装校验直接报“重复安装”。
   // 这些传递依赖不是独立安装单元；只把根 `package.json` 的直接依赖、或不被
   // 其它顶层包依赖的包当作候选。显式直接依赖永远优先（即使它也被别的包依赖）。
   const allExisting: { dir: string; name: string }[] = []

@@ -19,7 +19,7 @@ export * from './manifest.ts'
 export * from './services.ts'
 export * from './settings-bridge.ts'
 export * from './user-plugins.ts'
-export * from './user-suites.ts'
+export * from './user-bundles.ts'
 
 export type {
   IfcProfile,

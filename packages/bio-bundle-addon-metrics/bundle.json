@@ -17,7 +17,7 @@
   "order": 30,
   "layers": [
     {
-      "bundle": "@building-in-one/bio-bundle-addon-metrics",
+      "layerId": "addon-metrics",
       "manifests": [
         {
           "id": "bio-plugin-metrics",

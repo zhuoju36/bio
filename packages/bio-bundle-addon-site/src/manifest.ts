@@ -16,8 +16,8 @@
 
 import type { BioBundleManifest } from '@building-in-one/bio-bundle'
 
-/** 场地 addon 的 layer id（也是 addon 包名，便于装配报告/锁文件直接认出）。 */
-export const SITE_ADDON_LAYER_ID = '@building-in-one/bio-bundle-addon-site'
+/** 场地 addon 的 layer id（稳定且与包名解耦，只用于装配报告与锁文件）。 */
+export const SITE_ADDON_LAYER_ID = 'addon-site'
 
 /** 官方 addon bundle：把 `bio-plugin-site` 叠加到 `arch-scheme`。 */
 export const SITE_ADDON: BioBundleManifest = {
@@ -40,7 +40,7 @@ export const SITE_ADDON: BioBundleManifest = {
   order: 20,
   layers: [
     {
-      bundle: SITE_ADDON_LAYER_ID,
+      layerId: SITE_ADDON_LAYER_ID,
       manifests: [
         {
           id: 'bio-plugin-site',

@@ -3,17 +3,17 @@
  * 桌面端打包产物真实启动冒烟测试（Layer 2）。
  *
  * 与仅检查文件是否存在的静态校验不同，本脚本会真正模拟桌面端首次冷启动：
- *  1. 校验 `resources/` 下的内置服务端与预置套件关键文件完整；
+ *  1. 校验 `resources/` 下的内置服务端与预置 Bundle 关键文件完整；
  *  2. 在隔离临时目录执行与 `packages/bio-desktop/src/runtime.ts` 等价的首次播种
- *     （将 `resources/bundled-suites/node_modules/@building-in-one/bio-suite-modeling`
- *     拷入隔离 `BIO_SUITES_DIR`）；
+ *     （将 `resources/bundled-bundles/node_modules/@building-in-one/bio-bundle-modeling`
+ *     拷入隔离 `BIO_BUNDLES_DIR`）；
  *  3. 用指定运行时（打包出的 `BiO.exe` / `BiO.app/Contents/MacOS/BiO` 配合
  *     `ELECTRON_RUN_AS_NODE=1`，或 CI stage 场景下的当前 `node`）真正启动
  *     `resources/server/dist/server.js`；
  *  4. 轮询 `GET /api/health`、`GET /api/profile` 与 `GET /`：
  *     - 若服务端提前退出（如 `ERR_MODULE_NOT_FOUND`）立刻失败并吐出完整日志；
  *     - 断言 `health.ok === true`；
- *     - 断言 `/api/profile` 中 `modeling` 套件已成功激活、`failed` 为空且 `capabilities.cad3d === true`；
+ *     - 断言 `/api/profile` 中 `modeling` Bundle 已成功激活、`failed` 为空且 `capabilities.cad3d === true`；
  *     - 断言首页 HTML 返回 200；
  *  5. 可选 `--nsis-installer <BiO-*.exe>`（Windows）：先在含空格的临时目录执行
  *     NSIS 静默安装（`/S /D=<dir>`），确认 `BiO.exe` 与 `resources/` 完整落盘，
@@ -48,12 +48,12 @@ export const REQUIRED_PACKAGED_RESOURCES = [
   join('server', 'node_modules', '@building-in-one', 'bio-draft', 'package.json'),
   join('server', 'node_modules', '@building-in-one', 'bio-core', 'package.json'),
   join('server', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-  join('bundled-suites', 'node_modules', '@building-in-one', 'bio-suite-modeling', 'bundle.json'),
+  join('bundled-bundles', 'node_modules', '@building-in-one', 'bio-bundle-modeling', 'bundle.json'),
   join(
-    'bundled-suites',
+    'bundled-bundles',
     'node_modules',
     '@building-in-one',
-    'bio-suite-modeling',
+    'bio-bundle-modeling',
     'node_modules',
     '@building-in-one',
     'bio-plugin-cad3d',
@@ -95,7 +95,7 @@ export function parseSmokeArgs(argv) {
 }
 
 /**
- * 校验打包好的 `resources` 目录包含必需的服务端与预置套件文件。
+ * 校验打包好的 `resources` 目录包含必需的服务端与预置 Bundle 文件。
  */
 export function verifyPackagedResources(resourcesDir) {
   const missing = []
@@ -210,15 +210,15 @@ async function pickFreePort() {
   })
 }
 
-function seedModelingSuite(resourcesDir, suitesDir) {
+function seedModelingBundle(resourcesDir, bundlesDir) {
   const src = join(
     resourcesDir,
-    'bundled-suites',
+    'bundled-bundles',
     'node_modules',
     '@building-in-one',
-    'bio-suite-modeling',
+    'bio-bundle-modeling',
   )
-  const dest = join(suitesDir, 'node_modules', '@building-in-one', 'bio-suite-modeling')
+  const dest = join(bundlesDir, 'node_modules', '@building-in-one', 'bio-bundle-modeling')
   mkdirSync(dirname(dest), { recursive: true })
   cpSync(src, dest, { recursive: true, dereference: true })
 }
@@ -282,10 +282,10 @@ export async function runPackagedServerSmoke({
   const serverEntry = join(resourcesDir, 'server', 'dist', 'server.js')
   const scratchRoot = mkdtempSync(join(tmpdir(), 'bio-desktop-smoke-'))
   const dataDir = join(scratchRoot, 'data')
-  const suitesDir = join(scratchRoot, 'suites')
+  const bundlesDir = join(scratchRoot, 'bundles')
   const pluginsDir = join(scratchRoot, 'plugins')
   mkdirSync(dataDir, { recursive: true })
-  mkdirSync(suitesDir, { recursive: true })
+  mkdirSync(bundlesDir, { recursive: true })
   mkdirSync(pluginsDir, { recursive: true })
 
   let child
@@ -299,7 +299,7 @@ export async function runPackagedServerSmoke({
   }
 
   try {
-    seedModelingSuite(resourcesDir, suitesDir)
+    seedModelingBundle(resourcesDir, bundlesDir)
     const port = await pickFreePort()
     const baseUrl = `http://127.0.0.1:${port}`
 
@@ -308,7 +308,7 @@ export async function runPackagedServerSmoke({
       PORT: String(port),
       BIO_DATA_DIR: dataDir,
       DATA_DIR: dataDir,
-      BIO_SUITES_DIR: suitesDir,
+      BIO_BUNDLES_DIR: bundlesDir,
       BIO_PLUGINS_DIR: pluginsDir,
       BIO_DESKTOP: '1',
       BIO_DESKTOP_VERSION: 'smoke',
@@ -381,7 +381,7 @@ export async function runPackagedServerSmoke({
     const cad3d = profilePayload?.capabilities?.cad3d === true
     if (activeId !== 'modeling') {
       throw new Error(
-        `[desktop-smoke] ❌ 预期默认激活预置套件 modeling，实际 profile=${JSON.stringify(activeId)}，payload=${JSON.stringify(profilePayload)}`,
+        `[desktop-smoke] ❌ 预期默认激活预置 Bundle modeling，实际 profile=${JSON.stringify(activeId)}，payload=${JSON.stringify(profilePayload)}`,
       )
     }
     if (failed.length > 0) {
@@ -391,7 +391,7 @@ export async function runPackagedServerSmoke({
     }
     if (!cad3d) {
       throw new Error(
-        `[desktop-smoke] ❌ 默认 modeling 套件未就绪（capabilities.cad3d !== true）：${JSON.stringify(profilePayload.capabilities)}`,
+        `[desktop-smoke] ❌ 默认 modeling Bundle 未就绪（capabilities.cad3d !== true）：${JSON.stringify(profilePayload.capabilities)}`,
       )
     }
     console.log(

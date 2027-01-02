@@ -515,7 +515,7 @@ test('createBuiltinPythonSandboxCoordinator：启动、动态安装前置卸载�
     layers: [
       ...STRUCT_PROFILE.layers,
       {
-        bundle: 'user-plugins',
+        layerId: 'user-plugins',
         manifests: [
           {
             id: PYTHON_SANDBOX_PLUGIN_ID,

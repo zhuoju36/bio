@@ -19,9 +19,9 @@ declare module 'cordis' {
 const HERE = import.meta.dirname
 
 /** 一层测试夹具清单。 */
-function layer(bundle: string, entries: readonly [string, string][]): ProfileLayer {
+function layer(layerId: string, entries: readonly [string, string][]): ProfileLayer {
   return {
-    bundle,
+    layerId,
     manifests: entries.map(([id, entry]) => ({ id, entry })),
   }
 }
@@ -94,7 +94,7 @@ test('装配：硬依赖缺失时不静默跳过，记入 failed', async () => {
   })
   // 先把 requires 补上：manifest 里 requires 指向不存在的插件
   const layerWithRequires: ProfileLayer = {
-    bundle: 'base',
+    layerId: 'base',
     manifests: [{ id: 'needs-missing', entry: './fixtures/plugin.ts', requires: ['不存在'] }],
   }
   const report2 = await runtime.apply({ id: 't2', name: 't2', layers: [layerWithRequires] })
@@ -115,7 +115,7 @@ test('装配：软依赖缺失只记降级，仍然装配成功', async () => {
     name: '测试',
     layers: [
       {
-        bundle: 'base',
+        layerId: 'base',
         manifests: [
           { id: 'fixture', entry: './fixtures/plugin.ts', recommends: ['bio-cad'] },
         ],
@@ -139,12 +139,12 @@ test('装配：被 profile 禁用的条目不装配，但记入报告', async ()
     name: '测试',
     layers: [
       layer('base', [['fixture', './fixtures/plugin.ts']]),
-      { bundle: '定制', manifests: [{ id: 'fixture', entry: './fixtures/plugin.ts', disabled: true }] },
+      { layerId: '定制', manifests: [{ id: 'fixture', entry: './fixtures/plugin.ts', disabled: true }] },
     ],
   })
 
   assert.equal(report.applied.length, 0, '禁用项不应装配')
-  assert.deepEqual(report.disabled, [{ id: 'fixture', bundle: '定制' }])
+  assert.deepEqual(report.disabled, [{ id: 'fixture', layerId: '定制' }])
   assert.equal(host.ctx.fixture, undefined, '禁用后服务槽位不应存在')
 
   await runtime.dispose()

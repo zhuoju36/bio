@@ -84,7 +84,7 @@ function graphProfile(): BioProfile {
     name: '依赖图',
     layers: [
       {
-        bundle: 'bundle-a',
+        layerId: 'bundle-a',
         manifests: [
           manifest('root', {
             provides: ['rootService'],
@@ -96,7 +96,7 @@ function graphProfile(): BioProfile {
         ],
       },
       {
-        bundle: 'bundle-b',
+        layerId: 'bundle-b',
         manifests: [manifest('soft', { recommends: ['root'] }), manifest('solo')],
       },
     ],
@@ -234,7 +234,7 @@ test('applyOverrides：只过滤 manifests，层顺序不变，整层被过滤�
   const profile = graphProfile()
   const applied = applyOverrides(profile, ['mid', 'leaf'])
   assert.deepEqual(
-    applied.profile.layers.map((layer) => layer.bundle),
+    applied.profile.layers.map((layer) => layer.layerId),
     ['bundle-a', 'bundle-b'],
   )
   assert.deepEqual(
@@ -257,7 +257,7 @@ test('applyOverrides：只过滤 manifests，层顺序不变，整层被过滤�
 test('applyOverrides：某一个层被全部禁用后该层消失（避免空 bundle 层）', () => {
   const applied = applyOverrides(graphProfile(), ['soft', 'solo'])
   assert.deepEqual(
-    applied.profile.layers.map((layer) => layer.bundle),
+    applied.profile.layers.map((layer) => layer.layerId),
     ['bundle-a'],
   )
 })
@@ -324,7 +324,7 @@ test('cascadeDisable：级联会禁用最后一个启用插件时同样拒绝', 
     name: '链',
     layers: [
       {
-        bundle: 'b',
+        layerId: 'b',
         manifests: [manifest('root'), manifest('mid', { requires: ['root'] })],
       },
     ],
@@ -410,8 +410,8 @@ test('profilePluginIds：同 id 后层覆盖，位置保持第一次出现', () 
     id: 'dup',
     name: '重复',
     layers: [
-      { bundle: 'a', manifests: [manifest('x'), manifest('y')] },
-      { bundle: 'b', manifests: [manifest('x', { name: '新版 x' }), manifest('z')] },
+      { layerId: 'a', manifests: [manifest('x'), manifest('y')] },
+      { layerId: 'b', manifests: [manifest('x', { name: '新版 x' }), manifest('z')] },
     ],
   }
   assert.deepEqual(profilePluginIds(profile), ['x', 'y', 'z'])

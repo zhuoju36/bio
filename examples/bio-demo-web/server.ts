@@ -60,13 +60,13 @@ import {
   resolvePluginEntry,
 } from '@building-in-one/bio-host'
 import { createSettingsFromRuntime } from '@building-in-one/bio-host'
-import type { DiscoveredSuiteBundle } from '@building-in-one/bio-host'
+import type { DiscoveredBundle } from '@building-in-one/bio-host'
 import { RESTART_EXIT_CODE } from '@building-in-one/bio-updater'
 import type { PackageUpdateSpec } from '@building-in-one/bio-updater'
 import { SystemUpdateController } from './src/system-update.ts'
 import type { GuardFailure } from './src/system-update.ts'
 import { UserPluginManagerController } from './src/user-plugin-controller.ts'
-import { PluginCatalogClient, SuiteCatalogClient } from './src/plugin-catalog.ts'
+import { PluginCatalogClient, BundleCatalogClient } from './src/plugin-catalog.ts'
 import type { UserPluginAppliedEvent, UserPluginAppliedOutcome } from './src/user-plugin-controller.ts'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
@@ -287,11 +287,11 @@ import {
 } from './src/user-plugins.ts'
 import {
   builtInBaseBundlesOf,
-  evaluateSuiteRemoval,
+  evaluateBundleRemoval,
   filterRunnableBuiltInProfiles,
-  loadInstalledSuites,
-  mergeProfilesWithInstalledSuites,
-} from './src/user-suites.ts'
+  loadInstalledBundles,
+  mergeProfilesWithInstalledBundles,
+} from './src/user-bundles.ts'
 import {
   readPackageVersion,
   resolveBundledOrDocsDir,
@@ -310,8 +310,8 @@ import {
   DRAFT_GEOM_MODULE_ENV,
   DRAFT_WASM_GEOM_SPECIFIER,
   DRAFT_WASM_IO_SPECIFIER,
-  adoptInstalledSuiteDraftKernels,
-} from './src/suite-kernels.ts'
+  adoptInstalledBundleDraftKernels,
+} from './src/bundle-kernels.ts'
 import {
   encodeSolveResponse,
   openSolveDocument,
@@ -1218,7 +1218,7 @@ const builtInBaseBundles: readonly BioBundleManifest[] = builtInBaseBundlesOf(
   runnableBuiltInProfiles,
   BIO_SERVER_VERSION,
 )
-let installedSuiteState = loadInstalledSuites({
+let installedBundleState = loadInstalledBundles({
   extraPluginRoots: [HERE],
   builtInProfileIds: BUILTIN_PROFILE_IDS,
   builtInBases: builtInBaseBundles,
@@ -1226,14 +1226,14 @@ let installedSuiteState = loadInstalledSuites({
   warn: (message) => console.warn(`[bio-demo] ${message}`),
 })
 /**
- * 已安装套件可能携带自己的 WASM 内核（例如 bio-suite-struct 携带 fem-wasm）。
- * 套件装在 `~/.bio/suites`，不在服务端自身的 Node 解析链里，因此启动与
- * 套件安装刷新时都要从套件安装目录补查一次内核路径。
+ * 已安装 Bundle 可能携带自己的 WASM 内核（例如 bio-bundle-struct 携带 fem-wasm）。
+ * Bundle 装在 `~/.bio/bundles`，不在服务端自身的 Node 解析链里，因此启动与
+ * Bundle 安装刷新时都要从 Bundle 安装目录补查一次内核路径。
  */
-function adoptInstalledSuiteFemrsPath(): void {
+function adoptInstalledBundleFemrsPath(): void {
   const roots = [
-    ...installedSuiteState.suites.map((suite) => suite.rootDir),
-    installedSuiteState.suitesDir,
+    ...installedBundleState.bundles.map((bundle) => bundle.rootDir),
+    installedBundleState.bundlesDir,
   ]
   if (femrsSidecarPath !== null && !existsSync(femrsSidecarPath)) {
     femrsSidecarPath = null
@@ -1247,7 +1247,7 @@ function adoptInstalledSuiteFemrsPath(): void {
       femrsSidecarPath = resolved.binaryPath
       process.env['FEMRS_SIDECAR_BIN'] = resolved.binaryPath
       console.log(
-        `[bio-demo] 从已安装套件发现原生 femrs sidecar（${resolved.source}）：${resolved.binaryPath}`,
+        `[bio-demo] 从已安装 Bundle 发现原生 femrs sidecar（${resolved.source}）：${resolved.binaryPath}`,
       )
     }
   }
@@ -1257,28 +1257,28 @@ function adoptInstalledSuiteFemrsPath(): void {
     if (!found) continue
     femrsPath = found
     process.env['FEMRS_MODULE'] = found
-    console.log(`[bio-demo] 从已安装套件发现 femrs 内核：${found}`)
+    console.log(`[bio-demo] 从已安装 Bundle 发现 femrs 内核：${found}`)
     return
   }
 }
-adoptInstalledSuiteFemrsPath()
+adoptInstalledBundleFemrsPath()
 /**
- * 已安装套件也可能携带 `@building-in-one/draft-wasm`（cad / struct 套件）。
+ * 已安装 Bundle 也可能携带 `@building-in-one/draft-wasm`（cad / struct Bundle）。
  * 只补**未显式配置**的内核变量；优先级与 femrs 一致：
- * 显式环境变量 → 服务端自身解析链 / 仓库候选 → 已安装套件目录。
+ * 显式环境变量 → 服务端自身解析链 / 仓库候选 → 已安装 Bundle 目录。
  */
-function adoptInstalledSuiteDraftKernelPaths(): void {
+function adoptInstalledBundleDraftKernelPaths(): void {
   const roots = [
-    ...installedSuiteState.suites.map((suite) => suite.rootDir),
-    installedSuiteState.suitesDir,
+    ...installedBundleState.bundles.map((bundle) => bundle.rootDir),
+    installedBundleState.bundlesDir,
   ]
-  const adopted = adoptInstalledSuiteDraftKernels({ roots, env: process.env })
+  const adopted = adoptInstalledBundleDraftKernels({ roots, env: process.env })
   if (adopted.io !== undefined) {
-    console.log(`[bio-demo] 从已安装套件发现 draft-wasm/io 内核：${adopted.io}`)
+    console.log(`[bio-demo] 从已安装 Bundle 发现 draft-wasm/io 内核：${adopted.io}`)
   }
   if (adopted.geom !== undefined) {
     geomPath = adopted.geom
-    console.log(`[bio-demo] 从已安装套件发现 draft-wasm/geom 内核：${adopted.geom}`)
+    console.log(`[bio-demo] 从已安装 Bundle 发现 draft-wasm/geom 内核：${adopted.geom}`)
   }
 }
 if (!femrsPath && femrsSidecarPath === null) {
@@ -1290,24 +1290,24 @@ if (!femrsPath && femrsSidecarPath === null) {
       '或按需安装可选 WASM 回退包 @building-in-one/fem-wasm（FEMRS_MODULE）。',
   )
 }
-function refreshInstalledSuiteState(): void {
-  installedSuiteState = loadInstalledSuites({
-    suitesDir: installedSuiteState.suitesDir,
+function refreshInstalledBundleState(): void {
+  installedBundleState = loadInstalledBundles({
+    bundlesDir: installedBundleState.bundlesDir,
     extraPluginRoots: [HERE],
     builtInProfileIds: BUILTIN_PROFILE_IDS,
     builtInBases: builtInBaseBundles,
     bioVersion: BIO_SERVER_VERSION,
     warn: (message) => console.warn(`[bio-demo] ${message}`),
   })
-  adoptInstalledSuiteFemrsPath()
-  adoptInstalledSuiteDraftKernelPaths()
+  adoptInstalledBundleFemrsPath()
+  adoptInstalledBundleDraftKernelPaths()
 }
 const allProfiles = (): readonly BioProfile[] =>
-  mergeProfilesWithInstalledSuites(runnableBuiltInProfiles, installedSuiteState.profiles)
-if (installedSuiteState.suites.length > 0 || installedSuiteState.errors.length > 0) {
+  mergeProfilesWithInstalledBundles(runnableBuiltInProfiles, installedBundleState.profiles)
+if (installedBundleState.bundles.length > 0 || installedBundleState.errors.length > 0) {
   console.log(
-    `[bio-demo] 外部套件扫描（${installedSuiteState.suitesDir}）：发现 ${installedSuiteState.suites.length} 个` +
-      `（已合成工作台 ${installedSuiteState.profiles.length} 个，跳过异常 ${installedSuiteState.errors.length} 个）`,
+    `[bio-demo] 外部 Bundle 扫描（${installedBundleState.bundlesDir}）：发现 ${installedBundleState.bundles.length} 个` +
+      `（已合成工作台 ${installedBundleState.profiles.length} 个，跳过异常 ${installedBundleState.errors.length} 个）`,
   )
 }
 
@@ -1439,8 +1439,8 @@ if (!process.env[DRAFT_MODULE_ENV]?.trim() && !process.env['BIO_DRAFT_MODULE']?.
     }
   }
 }
-// 套件目录是最后一级回退：只在上面所有显式/本机解析都没命中时才补。
-adoptInstalledSuiteDraftKernelPaths()
+// Bundle 目录是最后一级回退：只在上面所有显式/本机解析都没命中时才补。
+adoptInstalledBundleDraftKernelPaths()
 if (!geomPath) {
   console.warn(
     '未找到 draft-geom 的 WASM 产物——「交点打断」将不可用（其余功能不受影响）',
@@ -1693,12 +1693,12 @@ function activeSpecializationDescriptors(): readonly SerializedStructSpecializat
 }
 
 /**
- * 进行中的 `/api/*` 请求（切换与套件/插件写操作的 409 保护）。
+ * 进行中的 `/api/*` 请求（切换与 Bundle/插件写操作的 409 保护）。
  *
  * 只统计会结束的请求：SSE（`/api/struct/events`）是长连接，算进去会让切换
  * 永远被拒绝；切换端点本身也不算（否则它自己就 409）。
  *
- * 切换看「所有请求」，套件/插件写操作只看「写请求」：只读 GET（例如首次
+ * 切换看「所有请求」，Bundle/插件写操作只看「写请求」：只读 GET（例如首次
  * `/api/solid/status` 初始化 OCCT wasm 要 ~2 s）不是后台任务，不应让用户
  * 打开设置页后点安装被误报 409。
  */
@@ -2027,7 +2027,7 @@ const switchController = new ProfileSwitchController({
   hasActiveDocument: () => documentSession.active !== undefined,
   isBusy: () => requestActivity.hasActiveRequests(),
   // 重建运行时只看求解与写请求：只读 GET（能力探测/轮询）不应让插件开关与
-  // 套件安装被 409 profile-reconfigure-busy 误伤。切换 profile 仍看全部请求。
+  // Bundle 安装被 409 profile-reconfigure-busy 误伤。切换 profile 仍看全部请求。
   isReconfigureBusy: () =>
     solveBackend.isRunning() ||
     currentStructAnalysis()?.solving === true ||
@@ -3579,26 +3579,26 @@ async function applyUserPluginChange(event: UserPluginAppliedEvent): Promise<Use
   return { reload: true, restartRequired: false }
 }
 
-async function applyInstalledSuiteChange(
-  event: UserPluginAppliedEvent<DiscoveredSuiteBundle>,
+async function applyInstalledBundleChange(
+  event: UserPluginAppliedEvent<DiscoveredBundle>,
 ): Promise<UserPluginAppliedOutcome> {
   // addon 的 extends 目标在卸载后从扫描结果里消失：刷新前先认出来，
   // 否则卸载扩展时无法判断它叠加的是不是当前激活的内置 base（ADR-0085）。
-  const changedSuiteBefore =
+  const changedBundleBefore =
     event.plugin ??
-    installedSuiteState.suites.find(
-      (suite) =>
-        suite.bundle.id === event.removedId ||
-        suite.packageName === event.removedId ||
-        basename(suite.rootDir) === event.removedId,
+    installedBundleState.bundles.find(
+      (bundle) =>
+        bundle.bundle.id === event.removedId ||
+        bundle.packageName === event.removedId ||
+        basename(bundle.rootDir) === event.removedId,
     )
   const addonTarget =
-    changedSuiteBefore?.bundle.extends === undefined
+    changedBundleBefore?.bundle.extends === undefined
       ? undefined
-      : typeof changedSuiteBefore.bundle.extends === 'string'
-        ? changedSuiteBefore.bundle.extends
-        : changedSuiteBefore.bundle.extends.bundle
-  refreshInstalledSuiteState()
+      : typeof changedBundleBefore.bundle.extends === 'string'
+        ? changedBundleBefore.bundle.extends
+        : changedBundleBefore.bundle.extends.bundle
+  refreshInstalledBundleState()
   const activeProfile = switchController.active?.active.profile
   if (activeProfile === undefined) {
     return { reload: false, restartRequired: false }
@@ -3640,24 +3640,24 @@ async function applyInstalledSuiteChange(
 }
 
 /**
- * 套件卸载前置检查：不允许把当前激活且唯一可用的套件移除后清空全部 profile。
+ * Bundle 卸载前置检查：不允许把当前激活且唯一可用的 Bundle 移除后清空全部 profile。
  *
  * 目标可以是 bundle id、包名或安装目录名（`removeUserPlugin` 都接受），先归一化
- * 到套件 profile id 再判断；非激活套件/存在回退 profile 的移除保持原行为。
+ * 到 Bundle profile id 再判断；非激活 Bundle/存在回退 profile 的移除保持原行为。
  */
-function suiteRemovalPrecheck(id: string): GuardFailure | undefined {
-  refreshInstalledSuiteState()
-  const target = installedSuiteState.suites.find(
-    (suite) =>
-      suite.bundle.id === id ||
-      suite.packageName === id ||
-      basename(suite.rootDir) === id,
+function bundleRemovalPrecheck(id: string): GuardFailure | undefined {
+  refreshInstalledBundleState()
+  const target = installedBundleState.bundles.find(
+    (bundle) =>
+      bundle.bundle.id === id ||
+      bundle.packageName === id ||
+      basename(bundle.rootDir) === id,
   )
-  const evaluation = evaluateSuiteRemoval({
+  const evaluation = evaluateBundleRemoval({
     activeProfileId: switchController.active?.active.profile.id,
     removingProfileId: target?.bundle.id ?? id,
     builtInProfileIds: runnableBuiltInProfiles.map((profile) => profile.id),
-    installedProfileIds: installedSuiteState.profiles.map((profile) => profile.id),
+    installedProfileIds: installedBundleState.profiles.map((profile) => profile.id),
   })
   if (evaluation.ok) return undefined
   return {
@@ -3680,21 +3680,21 @@ const userPluginController = new UserPluginManagerController({
   onApplied: (event) => applyUserPluginChange(event),
 })
 
-const userSuiteController = new UserPluginManagerController<DiscoveredSuiteBundle>({
-  pluginsDir: installedSuiteState.suitesDir,
+const userBundleController = new UserPluginManagerController<DiscoveredBundle>({
+  pluginsDir: installedBundleState.bundlesDir,
   ...(process.env['NPM_REGISTRY']?.trim() ? { registry: process.env['NPM_REGISTRY'].trim() } : {}),
-  scanFn: (suitesDir) => {
-    const state = loadInstalledSuites({
-      suitesDir,
+  scanFn: (bundlesDir) => {
+    const state = loadInstalledBundles({
+      bundlesDir,
       extraPluginRoots: [HERE],
       builtInProfileIds: BUILTIN_PROFILE_IDS,
       builtInBases: builtInBaseBundles,
       bioVersion: BIO_SERVER_VERSION,
     })
     return {
-      pluginsDir: state.suitesDir,
+      pluginsDir: state.bundlesDir,
       exists: state.exists,
-      plugins: state.suites,
+      plugins: state.bundles,
       errors: state.errors,
     }
   },
@@ -3704,8 +3704,8 @@ const userSuiteController = new UserPluginManagerController<DiscoveredSuiteBundl
     requestActivity.hasActiveMutations(),
   hasUnsavedChanges: () =>
     documentSession.active !== undefined && documentSession.historyState().canUndo,
-  precheckRemove: (id) => suiteRemovalPrecheck(id),
-  onApplied: (event) => applyInstalledSuiteChange(event),
+  precheckRemove: (id) => bundleRemovalPrecheck(id),
+  onApplied: (event) => applyInstalledBundleChange(event),
 })
 
 const pluginCatalogClient = new PluginCatalogClient({
@@ -3714,9 +3714,9 @@ const pluginCatalogClient = new PluginCatalogClient({
     : {}),
 })
 
-const suiteCatalogClient = new SuiteCatalogClient({
-  ...(process.env['BIO_SUITE_CATALOG_URL']?.trim()
-    ? { defaultUrl: process.env['BIO_SUITE_CATALOG_URL'].trim() }
+const bundleCatalogClient = new BundleCatalogClient({
+  ...(process.env['BIO_BUNDLE_CATALOG_URL']?.trim()
+    ? { defaultUrl: process.env['BIO_BUNDLE_CATALOG_URL'].trim() }
     : {}),
 })
 
@@ -3727,12 +3727,12 @@ type StructToolsFactory = (deps: {
 /**
  * 动态按需加载 `@building-in-one/bio-plugin-struct-tools` 并构造 `struct.run` 工具描述。
  *
- * 该包属于结构专业套件（在 `examples/bio-demo-web/package.json` 里是 `devDependencies`），
+ * 该包属于结构 Bundle（在 `examples/bio-demo-web/package.json` 里是 `devDependencies`），
  * 不能在 `server.ts` 顶层静态导入——否则桌面端（`pnpm deploy --prod`）与独立 npm
- * 安装的 `@building-in-one/bio-server` 在未安装结构套件时启动即抛 `ERR_MODULE_NOT_FOUND`。
+ * 安装的 `@building-in-one/bio-server` 在未安装结构 Bundle 时启动即抛 `ERR_MODULE_NOT_FOUND`。
  *
  * 解析顺序：优先使用当前激活 profile 中 `bio-plugin-struct-tools` 清单项的 `entry`
- * （用户从 `~/.bio/suites/` 安装的结构套件已将其解析为 `file://` URL），再退回按包名在
+ * （用户从 `~/.bio/bundles/` 安装的结构 Bundle 已将其解析为 `file://` URL），再退回按包名在
  * 宿主根目录下解析（monorepo 开发环境）。
  */
 async function resolveStructRunToolDescriptor(
@@ -4396,7 +4396,7 @@ async function handleRequest(
           error: {
             code: 'headless-profile-switch-disabled',
             message:
-              '当前 Headless 实例已禁用运行时套件切换（--no-profile-switch / BIO_HEADLESS_ALLOW_PROFILE_SWITCH=0）。',
+              '当前 Headless 实例已禁用运行时 Bundle 切换（--no-profile-switch / BIO_HEADLESS_ALLOW_PROFILE_SWITCH=0）。',
           },
         })
         return
@@ -4458,7 +4458,7 @@ async function handleRequest(
         json(response, result.status, {
           ...result.body,
           toolCount: nextTools.length,
-          hint: '套件已切换，请重新调用 GET /api/tools 获取当前工作台可用工具表。',
+          hint: 'Bundle 已切换，请重新调用 GET /api/tools 获取当前工作台可用工具表。',
         })
         return
       }
@@ -4901,21 +4901,21 @@ async function handleRequest(
       return
     }
 
-    if (url.pathname === '/api/suites') {
+    if (url.pathname === '/api/bundles') {
       if (request.method !== 'GET') {
         json(response, 405, {
           error: {
             code: 'method-not-allowed',
-            message: '/api/suites 只接受 GET。',
+            message: '/api/bundles 只接受 GET。',
             field: 'method',
           },
         })
         return
       }
-      refreshInstalledSuiteState()
+      refreshInstalledBundleState()
       json(response, 200, {
         ok: true,
-        suitesDir: installedSuiteState.suitesDir,
+        bundlesDir: installedBundleState.bundlesDir,
         builtInProfiles: PROFILES.map((p) => ({
           id: p.id,
           name: p.name,
@@ -4923,30 +4923,30 @@ async function handleRequest(
           source: 'built-in' as const,
           installed: BUILTIN_PROFILE_IDS.has(p.id),
         })),
-        installedSuites: installedSuiteState.suites.map((suite) => ({
-          id: suite.bundle.id,
-          kind: suite.bundle.kind,
-          name: suite.bundle.name,
-          version: suite.bundle.version,
-          description: suite.description,
-          officialVerified: suite.officialVerified,
-          source: suite.source,
-          ...(suite.packageName !== undefined ? { packageName: suite.packageName } : {}),
-          ...(suite.bundle.extends !== undefined ? { extends: suite.bundle.extends } : {}),
+        installedBundles: installedBundleState.bundles.map((bundle) => ({
+          id: bundle.bundle.id,
+          kind: bundle.bundle.kind,
+          name: bundle.bundle.name,
+          version: bundle.bundle.version,
+          description: bundle.description,
+          officialVerified: bundle.officialVerified,
+          source: bundle.source,
+          ...(bundle.packageName !== undefined ? { packageName: bundle.packageName } : {}),
+          ...(bundle.bundle.extends !== undefined ? { extends: bundle.bundle.extends } : {}),
         })),
         availableProfiles: switchController.availableProfiles(),
-        errors: installedSuiteState.errors,
-        warnings: installedSuiteState.warnings,
+        errors: installedBundleState.errors,
+        warnings: installedBundleState.warnings,
       })
       return
     }
 
-    if (url.pathname === '/api/suites/catalog') {
+    if (url.pathname === '/api/bundles/catalog') {
       if (request.method !== 'GET') {
         json(response, 405, {
           error: {
             code: 'method-not-allowed',
-            message: '/api/suites/catalog 只接受 GET。',
+            message: '/api/bundles/catalog 只接受 GET。',
             field: 'method',
           },
         })
@@ -4954,11 +4954,11 @@ async function handleRequest(
       }
       const catalogUrl = url.searchParams.get('url') ?? undefined
       const forceRefresh = url.searchParams.get('refresh') === '1'
-      const catalog = await suiteCatalogClient.fetchCatalog({
+      const catalog = await bundleCatalogClient.fetchCatalog({
         ...(catalogUrl !== undefined && catalogUrl.trim() !== '' ? { url: catalogUrl } : {}),
         forceRefresh,
       })
-      refreshInstalledSuiteState()
+      refreshInstalledBundleState()
       const activeProfileId = switchController.active?.active.profile.id
       const installedById = new Map<
         string,
@@ -4971,17 +4971,17 @@ async function handleRequest(
       for (const builtIn of runnableBuiltInProfiles) {
         installedById.set(builtIn.id, { source: 'builtin' })
       }
-      for (const suite of installedSuiteState.suites) {
-        installedById.set(suite.bundle.id, {
-          source: suite.source,
-          ...(suite.version !== undefined ? { version: suite.version } : {}),
-          ...(suite.packageName !== undefined ? { packageName: suite.packageName } : {}),
+      for (const bundle of installedBundleState.bundles) {
+        installedById.set(bundle.bundle.id, {
+          source: bundle.source,
+          ...(bundle.version !== undefined ? { version: bundle.version } : {}),
+          ...(bundle.packageName !== undefined ? { packageName: bundle.packageName } : {}),
         })
       }
 
       json(response, 200, {
         ...catalog,
-        suites: catalog.suites.map((entry) => {
+        bundles: catalog.bundles.map((entry) => {
           const match = installedById.get(entry.id)
           return {
             ...entry,
@@ -5005,16 +5005,16 @@ async function handleRequest(
       url.pathname === '/api/plugins/install' ||
       url.pathname === '/api/plugins/update' ||
       url.pathname === '/api/plugins/remove' ||
-      url.pathname === '/api/suites/check-updates' ||
-      url.pathname === '/api/suites/install' ||
-      url.pathname === '/api/suites/update' ||
-      url.pathname === '/api/suites/remove'
+      url.pathname === '/api/bundles/check-updates' ||
+      url.pathname === '/api/bundles/install' ||
+      url.pathname === '/api/bundles/update' ||
+      url.pathname === '/api/bundles/remove'
     ) {
-      const isSuiteRoute = url.pathname.startsWith('/api/suites/')
-      const action = url.pathname.slice(isSuiteRoute ? '/api/suites/'.length : '/api/plugins/'.length)
-      const controller = isSuiteRoute ? userSuiteController : userPluginController
-      const targetLabel = isSuiteRoute ? '外部套件' : '外部插件'
-      const errorTag = isSuiteRoute ? 'suite' : 'plugin'
+      const isBundleRoute = url.pathname.startsWith('/api/bundles/')
+      const action = url.pathname.slice(isBundleRoute ? '/api/bundles/'.length : '/api/plugins/'.length)
+      const controller = isBundleRoute ? userBundleController : userPluginController
+      const targetLabel = isBundleRoute ? '外部 Bundle' : '外部插件'
+      const errorTag = isBundleRoute ? 'bundle' : 'plugin'
 
       if (request.method !== 'POST') {
         json(response, 405, {
@@ -5026,13 +5026,13 @@ async function handleRequest(
         })
         return
       }
-      if (headlessPolicy.enabled && !headlessPolicy.allowSuiteManage && action !== 'check-updates') {
+      if (headlessPolicy.enabled && !headlessPolicy.allowBundleManage && action !== 'check-updates') {
         json(response, 403, {
           error: {
-            code: 'headless-suite-manage-disabled',
+            code: 'headless-bundle-manage-disabled',
             message:
               `Headless 模式默认禁止通过 HTTP 执行${targetLabel}${action}操作；` +
-              '请使用 CLI（`bio suite install`）预装，或在受控环境下显式开启 `--allow-suite-manage`（BIO_HEADLESS_ALLOW_SUITE_MANAGE=1）。',
+              '请使用 CLI（`bio bundle install`）预装，或在受控环境下显式开启 `--allow-bundle-manage`（BIO_HEADLESS_ALLOW_BUNDLE_MANAGE=1）。',
           },
         })
         return
@@ -5075,7 +5075,7 @@ async function handleRequest(
         json(response, 200, {
           ok: true,
           pluginsDir: checked.pluginsDir,
-          ...(isSuiteRoute ? { suitesDir: checked.pluginsDir } : {}),
+          ...(isBundleRoute ? { bundlesDir: checked.pluginsDir } : {}),
           updates: checked.updates,
           errors: checked.errors,
         })
@@ -13094,11 +13094,11 @@ const server = createServer(async (request, response) => {
     pathname !== '/api/plugins/install' &&
     pathname !== '/api/plugins/update' &&
     pathname !== '/api/plugins/remove' &&
-    pathname !== '/api/suites/catalog' &&
-    pathname !== '/api/suites/check-updates' &&
-    pathname !== '/api/suites/install' &&
-    pathname !== '/api/suites/update' &&
-    pathname !== '/api/suites/remove' &&
+    pathname !== '/api/bundles/catalog' &&
+    pathname !== '/api/bundles/check-updates' &&
+    pathname !== '/api/bundles/install' &&
+    pathname !== '/api/bundles/update' &&
+    pathname !== '/api/bundles/remove' &&
     pathname !== '/api/struct/events'
   const endRequest = tracked ? requestActivity.begin(request.method) : undefined
   try {
@@ -13116,7 +13116,7 @@ server.listen(PORT, listenHost, () => {
       `BiO Headless HTTP 服务已启动: http://${listenHost}:${PORT} ` +
         `(auth=${publicPolicy.authRequired ? 'bearer' : 'none'}, ` +
         `allowSolve=${publicPolicy.allowSolve}, confirmPolicy=${publicPolicy.confirmPolicy}, ` +
-        `allowProfileSwitch=${publicPolicy.allowProfileSwitch}, allowSuiteManage=${publicPolicy.allowSuiteManage})`,
+        `allowProfileSwitch=${publicPolicy.allowProfileSwitch}, allowBundleManage=${publicPolicy.allowBundleManage})`,
     )
   } else {
     console.log(`BiO 最小 UI 已启动: http://127.0.0.1:${PORT}`)

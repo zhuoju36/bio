@@ -488,10 +488,10 @@ export interface ProfileSwitchControllerOptions {
   /** 是否有进行中的求解 / 请求（切换会 dispose，必须等它结束）。 */
   readonly isBusy: () => boolean
   /**
-   * 重建运行时（启用/禁用插件、安装/卸载套件）的独立忙碌判定。
+   * 重建运行时（启用/禁用插件、安装/卸载 Bundle）的独立忙碌判定。
    *
    * 缺省沿用 `isBusy`。服务端把「只读 GET 在飞」排除在重建保护之外：这类
-   * 查询不该让插件开关/套件安装被 409 误伤，而真正的求解与写请求仍会拦住重建。
+   * 查询不该让插件开关/Bundle 安装被 409 误伤，而真正的求解与写请求仍会拦住重建。
    */
   readonly isReconfigureBusy?: () => boolean
   /** 清空文档会话、求解缓存、工作区内存缓存（切换成功后旧状态一律不能留）。 */

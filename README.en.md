@@ -21,10 +21,10 @@
 No repo cloning or complex build setup — launch the full local workbench in one command:
 
 ```bash
-# Try immediately via npx (defaults to 3D modeling suite, opens browser automatically)
+# Try immediately via npx (defaults to 3D modeling workbench, opens browser automatically)
 npx @building-in-one/bio
 
-# Choose a discipline suite: struct | cad-only | arch-scheme | modeling (default)
+# Choose a workbench Profile: struct | cad-only | arch-scheme | modeling (default)
 npx @building-in-one/bio --profile struct
 ```
 
@@ -47,36 +47,36 @@ bio plugin install <npm-package>  # Install an external plugin from npm
 | Dimension | Traditional AEC Software | BiO (Building in One) |
 |---|---|---|
 | **License & Ecosystem** | Proprietary, expensive seats, closed APIs | **MIT OR Apache-2.0** dual-licensed open source on npm |
-| **Multi-Workflow** | Different specialty tools with brittle file hand-offs | **Composable plugin architecture** (Cordis + `bio-sdk`), hot-swappable per workflow, fast suite switching |
+| **Multi-Workflow** | Different specialty tools with brittle file hand-offs | **Composable plugin architecture** (Cordis + `bio-sdk`), hot-swappable per workflow, fast workbench switching |
 | **AI Integration** | Bolted-on chat sidebar, hallucination-prone | **341 registered tools** sharing the exact same `Ctrl+Z` undo stack + one-click turn undo |
 | **Trust & Reliability** | Black-box solvers or ad-hoc scripts | **100% open source** — audit or modify the source whenever you need to |
 | **Delivery & Updates** | Multi-GB platform-locked installers | **10-second `npx` launch**, cross-platform web workbench, self-update & snapshot rollback |
 
 ---
 
-## Four Official Workbench Suites
+## Official Workbench Profiles
 
 <table>
   <tr>
     <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/draft-viewport.png" alt="2D Drafting Suite" />
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/draft-viewport.png" alt="2D Drafting Workbench" />
       <br /><strong>2D Drafting (<code>--profile cad-only</code>)</strong><br />
       Powered by <code>draft-rs</code> WASM: Osnap, inline layer editing, dockable <code>CommandDock</code>, DXF round-trip, and structural member extraction.
     </td>
     <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-modeling.png" alt="3D Modeling Suite" />
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-modeling.png" alt="3D Modeling Workbench" />
       <br /><strong>3D Modeling (<code>--profile modeling</code>)</strong><br />
       NURBS surfaces, B-Rep solids (OCCT WASM + optional native sidecar), Manifold mesh booleans, libfive SDF, with <code>STEP / .3dm / glTF</code> exchange.
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-arch-scheme.png" alt="Architectural Scheme Suite" />
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-arch-scheme.png" alt="Architectural Scheme Workbench" />
       <br /><strong>Architectural Scheme (<code>--profile arch-scheme</code>)</strong><br />
       Lightweight conceptual design workbench uniting massing geometry, spatial inspection, and conversational AI assistance.
     </td>
     <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio/main/docs/images/readme/struct-rsa-envelope.png" alt="Structural Design Suite: response spectrum and envelope" />
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio/main/docs/images/readme/struct-rsa-envelope.png" alt="Structural Design Workbench: response spectrum and envelope" />
       <br /><strong>Structural Design (<code>--profile struct</code>)</strong><br />
       Static, modal, buckling, response-spectrum/envelope, time-history, and nonlinear staged FEA (<code>fem-rs</code>), plus GB 50017 steel &amp; GB 50010 concrete 3D D/C contours.
     </td>
@@ -149,7 +149,8 @@ bio/
     │   ├── bio-core               ← @building-in-one/bio-core: pure shared contracts (zero deps)
     │   ├── bio-host               ← Cordis host adapter, manifest loader & lifecycle manager
     │   ├── bio-sdk                ← @building-in-one/bio-sdk: sole dependency surface for plugins
-    │   ├── bio-bundle / bio-bundle-arch-scheme ← Bundle validator, composition & official arch bundle
+    │   ├── bio-bundle / bio-bundle-{cad,modeling,arch-scheme,struct,bim} ← Bundle validator, composition & official Base Bundles
+    │   ├── bio-bundle-addon-*     ← Official Addon Bundles (optional capabilities extending a Base Bundle)
     │   ├── bio-cli                ← @building-in-one/bio CLI launcher, supervisor & plugin commands
     │   ├── bio-updater            ← Update checker, snapshot rollback & external plugin manager
     │   ├── bio-settings / bio-i18n / bio-ui ← 3-tier settings, localization & workbench UI kit

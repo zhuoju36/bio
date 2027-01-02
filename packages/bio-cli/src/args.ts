@@ -2,7 +2,7 @@
  * BiO CLI 参数解析（纯函数，无副作用，便于单元测试）。
  */
 
-/** 内置官方套件 ID；默认启动三维建模套件 `modeling`。 */
+/** 内置官方 Profile id；默认启动三维建模工作台 `modeling`。 */
 export const DEFAULT_CLI_PROFILE = 'modeling'
 
 export const SUPPORTED_PROFILES = ['cad-only', 'modeling', 'arch-scheme', 'struct', 'bim'] as const
@@ -31,7 +31,7 @@ export interface ParsedCliArgs {
   readonly allowSolve: boolean
   readonly confirmPolicy: HeadlessConfirmPolicyArg
   readonly allowProfileSwitch: boolean
-  readonly allowSuiteManage: boolean
+  readonly allowBundleManage: boolean
   readonly showHelp: boolean
   readonly showVersion: boolean
 }
@@ -92,7 +92,7 @@ export function parseCliArgs(
   let confirmPolicy: HeadlessConfirmPolicyArg =
     envConfirm && isConfirmPolicy(envConfirm) ? envConfirm : 'require'
   let allowProfileSwitch = parseBoolEnv(env['BIO_HEADLESS_ALLOW_PROFILE_SWITCH'], true)
-  let allowSuiteManage = parseBoolEnv(env['BIO_HEADLESS_ALLOW_SUITE_MANAGE'], false)
+  let allowBundleManage = parseBoolEnv(env['BIO_HEADLESS_ALLOW_BUNDLE_MANAGE'], false)
   let showHelp = false
   let showVersion = false
 
@@ -144,18 +144,18 @@ export function parseCliArgs(
       allowProfileSwitch = false
       continue
     }
-    if (tokenArg === '--allow-suite-manage') {
-      allowSuiteManage = true
+    if (tokenArg === '--allow-bundle-manage') {
+      allowBundleManage = true
       continue
     }
-    if (tokenArg === '--no-suite-manage') {
-      allowSuiteManage = false
+    if (tokenArg === '--no-bundle-manage') {
+      allowBundleManage = false
       continue
     }
     if (tokenArg === '--profile' || tokenArg === '-p') {
       const value = readNextValue(normalizedArgv, i)
       if (value === undefined) {
-        return { ok: false, error: `参数 ${tokenArg} 缺少套件名（可选：${SUPPORTED_PROFILES.join(' / ')}）` }
+        return { ok: false, error: `参数 ${tokenArg} 缺少工作台 id（可选：${SUPPORTED_PROFILES.join(' / ')}）` }
       }
       profile = value
       i++
@@ -309,7 +309,7 @@ export function parseCliArgs(
       allowSolve,
       confirmPolicy,
       allowProfileSwitch,
-      allowSuiteManage,
+      allowBundleManage,
       showHelp,
       showVersion,
     },
@@ -323,15 +323,15 @@ export function formatHelpText(version: string): string {
     '用法:',
     '  bio [serve] [选项]',
     '  bio plugin <list|install|update|remove> [选项]',
-    '  bio suite <list|install|update|remove> [选项]',
+    '  bio bundle <list|install|update|remove> [选项]',
     '  bio validate --profile <id> <ifc> [--json]',
     '',
     '通用选项:',
-    `  -p, --profile <id>         启动套件（默认：${DEFAULT_CLI_PROFILE}；内置：${SUPPORTED_PROFILES.join(' / ')}，亦支持已安装外部套件）`,
+    `  -p, --profile <id>         启动工作台（默认：${DEFAULT_CLI_PROFILE}；内置：${SUPPORTED_PROFILES.join(' / ')}，亦支持已安装 Bundle 提供的 Profile）`,
     `      --port <number>        监听端口（默认：${DEFAULT_CLI_PORT}）`,
     '      --data-dir <dir>       数据与设置存储目录（默认：用户配置目录）',
     '      --no-open              启动后不自动打开浏览器',
-    '      --no-auto-install      本地缺少对应专业套件时不自动安装（可用 BIO_NO_AUTO_INSTALL=1）',
+    '      --no-auto-install      本地缺少对应 Bundle 时不自动安装（可用 BIO_NO_AUTO_INSTALL=1）',
     '  -v, --version              显示版本号',
     '  -h, --help                 显示帮助信息',
     '',
@@ -342,12 +342,12 @@ export function formatHelpText(version: string): string {
     '      --workspace-root <dir> 限制项目文件读写与导出的根目录（写入 BIO_LOCAL_FILE_ROOTS）',
     '      --allow-solve          允许外部 Agent 通过 /api/tools/call 调用 struct.run / struct.run_staged',
     '      --confirm-policy <p>   变更确认策略：require（默认）| reversible-auto | all-auto',
-    '      --no-profile-switch    禁止运行时 POST /api/profile/switch 动态切换套件（默认允许）',
-    '      --allow-suite-manage   允许 HTTP 触发套件/插件 npm 安装更新卸载（默认禁止）',
+    '      --no-profile-switch    禁止运行时 POST /api/profile/switch 动态切换工作台（默认允许）',
+    '      --allow-bundle-manage  允许 HTTP 触发 Bundle/插件 npm 安装更新卸载（默认禁止）',
     '',
-    '扩展与套件管理:',
+    'Bundle 与插件管理:',
     '  `bio plugin --help`  查看外部插件安装、更新、列表与卸载用法',
-    '  `bio suite --help`   查看独立专业套件按需安装、更新、列表与卸载用法',
+    '  `bio bundle --help`  查看 Bundle 按需安装、更新、列表与卸载用法',
     '',
     'IFC 校验:',
     '  `bio validate --help` 查看 IFC profile IDS 校验与外部校验器环境变量',

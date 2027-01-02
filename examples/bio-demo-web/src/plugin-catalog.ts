@@ -7,7 +7,11 @@ import {
 export const DEFAULT_PLUGIN_CATALOG_URL =
   'https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/plugins.json'
 
-export const DEFAULT_SUITE_CATALOG_URL =
+// TODO(bio-site)：外站仍以 suites.json / suites 字段和旧 bio-suite-* 包名发布同一份目录。
+// 阻塞原因：bio-site 不在本仓，无法与其原子切换文件与字段名。
+// 解除条件：bio-site 发布 bundles.json、字段改为 bundles 且包名改为 bio-bundle-* 后，
+// 改 URL 并删除 parseBaseEntry / normalizeBundleCatalogPayload 的旧数据适配。
+export const DEFAULT_BUNDLE_CATALOG_URL =
   'https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/suites.json'
 
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000
@@ -34,7 +38,7 @@ export interface CatalogItemBase {
 
 export type PluginCatalogEntry = CatalogItemBase
 
-export interface SuiteCatalogEntry extends CatalogItemBase {
+export interface BundleCatalogEntry extends CatalogItemBase {
   readonly kind: 'base' | 'addon'
   readonly extends?: string
 }
@@ -50,14 +54,14 @@ export interface PluginCatalogResult {
   readonly message?: string
 }
 
-export interface SuiteCatalogResult {
+export interface BundleCatalogResult {
   readonly ok: boolean
   readonly source: string
   readonly updatedAt?: string
   readonly cached: boolean
   readonly stale: boolean
   readonly offline: boolean
-  readonly suites: readonly SuiteCatalogEntry[]
+  readonly bundles: readonly BundleCatalogEntry[]
   readonly message?: string
 }
 
@@ -99,7 +103,12 @@ function normalizeHttpUrl(raw: unknown): string | undefined {
 function parseBaseEntry(raw: unknown): CatalogItemBase | undefined {
   if (!isRecord(raw)) return undefined
   const id = typeof raw['id'] === 'string' ? raw['id'].trim() : ''
-  const packageName = typeof raw['packageName'] === 'string' ? raw['packageName'].trim() : ''
+  const rawPackageName = typeof raw['packageName'] === 'string' ? raw['packageName'].trim() : ''
+  // 外站旧目录仍可能写 bio-suite-*（ADR-0107 前的官方 Base 包名）。
+  // 这里只在读取外站数据时映射到新包名；本仓数据不允许再出现旧包名。
+  const packageName = rawPackageName.startsWith('@building-in-one/bio-suite-')
+    ? rawPackageName.replace('@building-in-one/bio-suite-', '@building-in-one/bio-bundle-')
+    : rawPackageName
   const name = typeof raw['name'] === 'string' ? raw['name'].trim() : ''
   const description = typeof raw['description'] === 'string' ? raw['description'].trim() : ''
   if (!isSafePluginIdentifier(id)) return undefined
@@ -154,7 +163,7 @@ function parseBaseEntry(raw: unknown): CatalogItemBase | undefined {
   }
 }
 
-function parseSuiteEntry(raw: unknown): SuiteCatalogEntry | undefined {
+function parseBundleEntry(raw: unknown): BundleCatalogEntry | undefined {
   const base = parseBaseEntry(raw)
   if (!base || !isRecord(raw)) return undefined
   const kind = raw['kind'] === 'addon' ? 'addon' : 'base'
@@ -238,25 +247,35 @@ export function parsePluginCatalogPayload(payload: unknown): {
   }
 }
 
-export function parseSuiteCatalogPayload(payload: unknown): {
+export function parseBundleCatalogPayload(payload: unknown): {
   readonly ok: true
   readonly updatedAt?: string
-  readonly suites: readonly SuiteCatalogEntry[]
+  readonly bundles: readonly BundleCatalogEntry[]
 } | {
   readonly ok: false
   readonly message: string
 } {
-  const parsed = parseCatalogArrayPayload(payload, {
-    arrayField: 'suites',
-    label: '套件目录',
-    parseItem: parseSuiteEntry,
-  })
+  const parsed = parseBundleCatalogEntries(payload)
   if (!parsed.ok) return parsed
   return {
     ok: true,
     ...(parsed.updatedAt !== undefined ? { updatedAt: parsed.updatedAt } : {}),
-    suites: parsed.entries,
+    bundles: parsed.entries,
   }
+}
+
+function normalizeBundleCatalogPayload(payload: unknown): unknown {
+  if (!isRecord(payload) || payload['bundles'] !== undefined) return payload
+  const legacy = payload['suites']
+  return Array.isArray(legacy) ? { ...payload, bundles: legacy } : payload
+}
+
+function parseBundleCatalogEntries(payload: unknown) {
+  return parseCatalogArrayPayload(normalizeBundleCatalogPayload(payload), {
+    arrayField: 'bundles',
+    label: 'Bundle 目录',
+    parseItem: parseBundleEntry,
+  })
 }
 
 class CatalogFetcher<T extends { readonly id: string }> {
@@ -417,28 +436,23 @@ export class PluginCatalogClient {
   }
 }
 
-export class SuiteCatalogClient {
-  readonly #fetcher: CatalogFetcher<SuiteCatalogEntry>
+export class BundleCatalogClient {
+  readonly #fetcher: CatalogFetcher<BundleCatalogEntry>
 
   constructor(options: PluginCatalogFetcherOptions = {}) {
-    this.#fetcher = new CatalogFetcher<SuiteCatalogEntry>({
+    this.#fetcher = new CatalogFetcher<BundleCatalogEntry>({
       ...options,
-      fallbackUrl: DEFAULT_SUITE_CATALOG_URL,
-      label: '套件目录',
+      fallbackUrl: DEFAULT_BUNDLE_CATALOG_URL,
+      label: 'Bundle 目录',
       offlineHint: '离线时仍可在下方输入 npm 包名或本地目录安装。',
-      parsePayload: (payload) =>
-        parseCatalogArrayPayload(payload, {
-          arrayField: 'suites',
-          label: '套件目录',
-          parseItem: parseSuiteEntry,
-        }),
+      parsePayload: parseBundleCatalogEntries,
     })
   }
 
   async fetchCatalog(options: {
     readonly url?: string
     readonly forceRefresh?: boolean
-  } = {}): Promise<SuiteCatalogResult> {
+  } = {}): Promise<BundleCatalogResult> {
     const result = await this.#fetcher.fetch(options)
     return {
       ok: result.ok,
@@ -447,7 +461,7 @@ export class SuiteCatalogClient {
       cached: result.cached,
       stale: result.stale,
       offline: result.offline,
-      suites: result.entries,
+      bundles: result.entries,
       ...(result.message !== undefined ? { message: result.message } : {}),
     }
   }

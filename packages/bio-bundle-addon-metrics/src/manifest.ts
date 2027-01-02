@@ -17,8 +17,8 @@
 
 import type { BioBundleManifest } from '@building-in-one/bio-bundle'
 
-/** 指标 addon 的 layer id（也是 addon 包名，便于装配报告/锁文件直接认出）。 */
-export const METRICS_ADDON_LAYER_ID = '@building-in-one/bio-bundle-addon-metrics'
+/** 指标 addon 的 layer id（稳定且与包名解耦，只用于装配报告与锁文件）。 */
+export const METRICS_ADDON_LAYER_ID = 'addon-metrics'
 
 /** 官方 addon bundle：把 `bio-plugin-metrics` 叠加到 `arch-scheme`。 */
 export const METRICS_ADDON: BioBundleManifest = {
@@ -42,7 +42,7 @@ export const METRICS_ADDON: BioBundleManifest = {
   order: 30,
   layers: [
     {
-      bundle: METRICS_ADDON_LAYER_ID,
+      layerId: METRICS_ADDON_LAYER_ID,
       manifests: [
         {
           id: 'bio-plugin-metrics',

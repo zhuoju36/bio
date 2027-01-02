@@ -269,7 +269,7 @@ function isAbortError(error) {
  * `title` 是 getter：外壳切语言后会重新读面板标题。
  */
 export function createWorkspaceFilesPanel(options = {}) {
-  // 工作区是跨套件共用工具：默认挂右栏；CAD 等需要左栏标签页的套件
+  // 工作区是跨 Bundle 共用工具：默认挂右栏；CAD 等需要左栏标签页的 Bundle
   // 由插件装配方指定 slot（见 index.js 的 profile 判断）。
   const slot = options.slot === 'left' ? 'left' : 'right'
   return {

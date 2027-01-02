@@ -449,7 +449,7 @@ export function createBimRibbonCommands({ store, api }) {
           await store.openProject(path, { reconnect })
           return
         }
-        // M4：新宿主与结构套件的「打开」同一入口（桌面原生对话框 / 浏览器上传）。
+        // M4：新宿主与结构工作台的「打开」同一入口（桌面原生对话框 / 浏览器上传）。
         const picked = await pickFileWithHost(api, {
           accept: '.json,application/json',
           title: t("bim.open-bim-project"),

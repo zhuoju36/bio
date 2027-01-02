@@ -237,7 +237,7 @@ export interface PanelDescriptor {
  *
  * 只影响导航排版（分组标题 + 顺序），不改变分区的注册/排序契约。
  * 没声明分组的分区归入 `plugins`——插件配置是绝大多数。
- * `plugin-management` 单列插件市场、专业套件与插件启停管理，
+ * `plugin-management` 单列插件市场、Bundle 与插件启停管理，
  * 和按插件 schema 派生的插件配置区分开。
  */
 export type SettingsSectionGroup =
@@ -248,7 +248,7 @@ export type SettingsSectionGroup =
   | 'project'
 
 /**
- * 设置分区可用的界面套件。
+ * 设置分区可用的界面 Bundle。
  *
  * 平台把 `bio-ui` 的原语与 schema 表单渲染器一起注入，而不是让分区自己
  * `import` 浏览器绝对路径：插件客户端模块是服务端原样下发的，Node 单测也

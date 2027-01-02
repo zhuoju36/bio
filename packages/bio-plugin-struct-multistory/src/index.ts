@@ -3,7 +3,7 @@
  * （ADR-0017 §三§四 / ADR-0085）。
  *
  * 它是可选官方 Addon `@building-in-one/bio-bundle-addon-struct-multistory`
- * 的服务端实现：**不在默认 `struct` 套件中**，安装 Addon 后才登记能力。
+ * 的服务端实现：**不在默认 `struct` Bundle 中**，安装 Addon 后才登记能力。
  *
  * 本插件登记四类能力：
  *

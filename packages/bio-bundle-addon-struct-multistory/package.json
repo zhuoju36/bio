@@ -41,6 +41,6 @@
     "@building-in-one/bio-plugin-struct-multistory": "workspace:*"
   },
   "devDependencies": {
-    "@building-in-one/bio-suite-struct": "workspace:*"
+    "@building-in-one/bio-bundle-struct": "workspace:*"
   }
 }

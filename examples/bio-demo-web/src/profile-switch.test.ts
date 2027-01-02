@@ -816,7 +816,7 @@ test('目标含 CAD 但 DRAFT_MODULE 未设置：409 draft-module-missing，且�
   assert.match(result.body.error.message, /目标 profile（cad-only）需要 CAD 插件/)
   assert.match(result.body.error.message, /未配置图纸解析组件/)
   assert.match(result.body.error.message, /安装并配置图纸解析组件/)
-  assert.match(result.body.error.message, /继续使用结构套件/)
+  assert.match(result.body.error.message, /继续使用结构工作台/)
 
   // 关键契约：失败发生在 dispose 之前，原环境完整，没有半切换。
   assert.deepEqual(events, [], '预检失败不得 dispose / resetSession / apply')

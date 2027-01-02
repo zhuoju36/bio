@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "BiO —— 一键启动 CLI 与平滑重启守护器（默认启动三维建模套件）",
+  "description": "BiO —— 一键启动 CLI 与平滑重启守护器（默认启动三维建模工作台）",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

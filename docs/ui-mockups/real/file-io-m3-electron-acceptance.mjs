@@ -41,7 +41,7 @@ const SERVER_ENTRY = resolve(REPO, 'examples/bio-demo-web/dist/server.js')
 const ROOT = '/tmp/file-io-m3-electron'
 const DATA_DIR = join(ROOT, 'data')
 const WORKSPACE_DIR = join(ROOT, 'workspace')
-const SUITES_DIR = join(ROOT, 'suites')
+const BUNDLES_DIR = join(ROOT, 'bundles')
 const FILES_DIR = join(ROOT, 'files')
 const PICK_FILE = join(FILES_DIR, 'native-pick.json')
 const XDG_DIR = join(ROOT, 'xdg')
@@ -280,7 +280,7 @@ try {
   if (!existsSync(MAIN)) throw new Error(`缺少桌面壳构建产物：${MAIN}`)
   if (!existsSync(SERVER_ENTRY)) throw new Error(`缺少服务端构建产物：${SERVER_ENTRY}`)
   rmSync(ROOT, { recursive: true, force: true })
-  for (const dir of [DATA_DIR, WORKSPACE_DIR, SUITES_DIR, FILES_DIR, XDG_DIR]) {
+  for (const dir of [DATA_DIR, WORKSPACE_DIR, BUNDLES_DIR, FILES_DIR, XDG_DIR]) {
     mkdirSync(dir, { recursive: true })
   }
   writeFileSync(PICK_FILE, '{"native":true}\n', 'utf8')
@@ -318,7 +318,7 @@ try {
         XDG_RUNTIME_DIR: XDG_DIR,
         BIO_DATA_DIR: DATA_DIR,
         BIO_WORKSPACE_DIR: WORKSPACE_DIR,
-        BIO_SUITES_DIR: SUITES_DIR,
+        BIO_BUNDLES_DIR: BUNDLES_DIR,
         BIO_PROFILE: 'cad-only',
         BIO_DESKTOP_SERVER_ENTRY: SERVER_ENTRY,
         BIO_LOCAL_FILE_ROOTS: FILES_DIR,

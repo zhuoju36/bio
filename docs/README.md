@@ -47,7 +47,7 @@
 
 ## 四、平台、AI 与工程指南
 
-- [bundle.md](bundle.md) — 套件与 bundle 约定
+- [bundle.md](bundle.md) — Bundle 与 Profile 约定
 - [plugin-management.md](plugin-management.md) — 插件管理
 - [profiles/](profiles/) — Profile 配置与评估说明
 - [coordination-spi.md](coordination-spi.md) — 协同 SPI

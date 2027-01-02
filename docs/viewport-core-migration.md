@@ -1,7 +1,7 @@
 # 三维视口内核迁移路线图
 
 - 状态：**Phase 1–6 已执行并结项；Phase 7（CAD3D Host + 适配层 provider）已完成**（见 §5 Phase 7 执行结果）
-- 目标：把结构设计与三维建模共用的三维视口能力抽成 `@building-in-one/bio-viewport`，两个专业套件作为共同基础使用
+- 目标：把结构设计与三维建模共用的三维视口能力抽成 `@building-in-one/bio-viewport`，两个 Bundle 作为共同基础使用
 - 非目标：把结构结果、CAD 子对象、SDF、命令交互合并成一个“万能视口插件”
 
 ## 1. 现状基线

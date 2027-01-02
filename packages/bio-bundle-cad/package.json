@@ -1,0 +1,49 @@
+{
+  "name": "@building-in-one/bio-bundle-cad",
+  "version": "0.1.12",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "BiO 官方 Base Bundle：二维绘图（2D CAD + 命令运行时 + 文件管理 + AI 助手）",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-bundle-cad"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-bundle-cad#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./bundle.json": "./bundle.json"
+  },
+  "files": [
+    "dist",
+    "bundle.json",
+    "README.md",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "dependencies": {
+    "@building-in-one/bio-bundle": "workspace:*",
+    "@building-in-one/bio-plugin-ai": "workspace:*",
+    "@building-in-one/bio-plugin-speech": "workspace:*",
+    "@building-in-one/bio-plugin-cad": "workspace:*",
+    "@building-in-one/bio-plugin-command": "workspace:*",
+    "@building-in-one/bio-plugin-files": "workspace:*",
+    "@building-in-one/draft-wasm": "^0.1.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}

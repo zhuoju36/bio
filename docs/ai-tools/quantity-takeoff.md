@@ -5,7 +5,7 @@
 ## 1. 什么时候用
 
 - 用户问“按组/楼层统计工程量”“这根梁的内外表面积、体积和重量”“导出工程量明细 CSV”时使用。
-- 这是**默认内置**能力（`@building-in-one/bio-plugin-struct-quantity-takeoff` 随 `struct` 套件提供），不需要安装多高层 Addon，也不要求先求解。
+- 这是**默认内置**能力（`@building-in-one/bio-plugin-struct-quantity-takeoff` 随 `struct` 工作台提供），不需要安装多高层 Addon，也不要求先求解。
 - 界面入口在独立的 Ribbon「工程量」页签 →「工程量统计…」；对话框是非模态的，可按组筛选并切换“按组汇总 / 按构件明细”。
 - 工程量不是求解结果，不要为了统计调用 `struct.run`。
 

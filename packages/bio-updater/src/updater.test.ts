@@ -258,7 +258,7 @@ test('Windows npm-cli.js 直调解析与自定义 .cmd 参数元字符拦截', a
   assert.notEqual(runBadOnPosix.code, 0)
 })
 
-test('随包 npm：桌面没有系统 npm 时仍通过 npm-cli.js 安装套件', () => {
+test('随包 npm：桌面没有系统 npm 时仍通过 npm-cli.js 安装 Bundle', () => {
   const bundledCli = resolveBundledNpmCliScript()
   if (bundledCli === null) throw new Error('bio-updater 必须随包携带 npm CLI')
   assert.match(bundledCli, /[\\/]npm[\\/]bin[\\/]npm-cli\.js$/)
@@ -269,8 +269,8 @@ test('随包 npm：桌面没有系统 npm 时仍通过 npm-cli.js 安装套件',
       args: [
         'install',
         '--prefix',
-        'C:\\Users\\Alice Smith\\AppData\\Roaming\\BiO\\suites',
-        '@building-in-one/bio-suite-struct',
+        'C:\\Users\\Alice Smith\\AppData\\Roaming\\BiO\\bundles',
+        '@building-in-one/bio-bundle-struct',
       ],
     },
     'win32',
@@ -565,7 +565,7 @@ process.exit(1)
   }
 })
 
-test('user-plugins-manager：官方套件 npm 源失败时回退官方 registry', async (t) => {
+test('user-plugins-manager：官方 Bundle npm 源失败时回退官方 registry', async (t) => {
   if (process.platform === 'win32') {
     t.skip(POSIX_FAKE_NPM_SKIP)
     return
@@ -633,7 +633,7 @@ process.exit(1)
       dir,
       'node_modules',
       '@building-in-one',
-      'bio-suite-struct',
+      'bio-bundle-struct',
       'package.json',
     )
     if (!existsSync(pkgFile)) {
@@ -658,7 +658,7 @@ process.exit(1)
 
   try {
     const progress: string[] = []
-    const installed = await installUserPlugin('@building-in-one/bio-suite-struct@0.1.4', {
+    const installed = await installUserPlugin('@building-in-one/bio-bundle-struct@0.1.4', {
       pluginsDir,
       scanUserPlugins: scan,
       allowLocalPath: false,
@@ -678,7 +678,7 @@ process.exit(1)
       npmBin: fakeNpm,
     })
     assert.equal(updated.ok, true, updated.message)
-    assert.deepEqual(updated.updatedPackages, ['@building-in-one/bio-suite-struct'])
+    assert.deepEqual(updated.updatedPackages, ['@building-in-one/bio-bundle-struct'])
 
     // 非官方目标不能绕过用户自己的 registry 去访问公网 npmjs。
     const nonOfficial = await installUserPlugin('demo-plugin@1.0.0', {

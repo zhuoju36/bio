@@ -1,7 +1,7 @@
 /**
  * `SolidKernel` 基础合约测试套件（可复用于 wasm 与未来的 native 后端）。
  *
- * ## 为什么抽成套件
+ * ## 为什么抽成 Bundle
  *
  * K1 的目标是"换后端不改上层"。如果每个后端各写一份测试，两份断言会各自
  * 漂移：wasm 版本改宽松了、native 版本漏了某条，最终没有共同的契约。这里
@@ -14,7 +14,7 @@
  * 只覆盖**两个后端都必须具备**的基础路径：body（create/query/tessellate/
  * dispose）、精确曲线（circle）、几何曲面（planar）、能力表、缺失对象错误。
  * 高级能力（NURBS 控制网、B-rep 编辑等）不属于基础契约，留在各自后端的
- * 扩展测试里，避免"native 还没实现 → 基础套件整片 skipped"。
+ * 扩展测试里，避免"native 还没实现 → Base Bundle 整片 skipped"。
  */
 
 import assert from 'node:assert/strict'
@@ -35,7 +35,7 @@ export type ContractKernel = SolidKernel & GeoCurveKernel & GeoSurfaceKernel
 export interface SolidKernelContractTarget {
   /** 用于 describe 标题与失败信息（`occt-wasm` / `occt-native`）。 */
   readonly name: string
-  /** 套件开始时创建一个内核；实现方自己决定 worker / sidecar 生命周期。 */
+  /** Bundle 开始时创建一个内核；实现方自己决定 worker / sidecar 生命周期。 */
   createKernel(): Promise<ContractKernel>
 }
 

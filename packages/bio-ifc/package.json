@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "IFC 只读查看套件的契约层：会话、空间树、构件、属性集、几何 chunk 与诊断（纯类型，不依赖 three / DOM / Node fs）",
+  "description": "IFC 只读查看工作台的契约层：会话、空间树、构件、属性集、几何 chunk 与诊断（纯类型，不依赖 three / DOM / Node fs）",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

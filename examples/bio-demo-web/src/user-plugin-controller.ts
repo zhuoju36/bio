@@ -45,7 +45,7 @@ export interface UserPluginManagerControllerOptions<
   readonly removeFn?: typeof removeUserPlugin<TPlugin>
   readonly fetchImpl?: typeof fetch
   /**
-   * 卸载前的额外前置检查（例如「唯一激活套件不可移除」）。
+   * 卸载前的额外前置检查（例如「唯一激活 Bundle 不可移除」）。
    *
    * 在标识合法性校验之后、busy / unsaved / 串行锁检查之前调用：这是**配置
    * 不变量**，不会因为再确认一次或等任务结束而变得可移除；返回 GuardFailure

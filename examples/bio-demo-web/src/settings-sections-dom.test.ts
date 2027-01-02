@@ -581,7 +581,7 @@ test('设置分区标题/说明是 getter：同一对象切 locale 后立即换�
   try {
     assert.equal(updates.title, 'Version & Updates')
     assert.equal(python.title, 'Python Sandbox')
-    assert.match(updates.description, /desktop or suite updates/u)
+    assert.match(updates.description, /desktop or bundle updates/u)
   } finally {
     setLocale('zh-CN')
   }

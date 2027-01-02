@@ -3,9 +3,9 @@
 > 状态：评估（2026-11-27）；结论：**现阶段保持单 monorepo**，桥梁/高层第二个专业落地时按
 > workspace 分组重排；只有出现外部插件作者/独立团队/独立发布节奏时才拆多仓。
 >
-> **2026-12-30 复核补记（桥梁套件立项评估，详见 [ADR-0096](../adr/0096-bridge-design-suite-architecture.md) §5）**：
+> **2026-12-30 复核补记（桥梁工作台立项评估，详见 [ADR-0096](../adr/0096-bridge-design-suite-architecture.md) §5）**：
 > 维持“暂不拆独立 git 仓”的结论，但修正两处过时假设：
-> 1. **桥梁代码留在 `packages/*` 平铺目录，不做 `packages/{base,struct,bridge}` 目录分组重排**：当前根 `package.json` `typecheck` 含 71 条硬编码 `-p packages/<name>/tsconfig.test.json` 串行调用，`tsconfig.json` 有 71 条 `./packages/<name>` 引用，`test`/`clean` 也写死 `packages/*` glob；平铺重排代价大收益小。改为包名前缀 + `scripts/check-boundaries.mjs` 边界检查 + `bio-suite-bridge` 外部 Suite Bundle 隔离分发（不进宿主静态 `PROFILES`）。
+> 1. **桥梁代码留在 `packages/*` 平铺目录，不做 `packages/{base,struct,bridge}` 目录分组重排**：当前根 `package.json` `typecheck` 含 71 条硬编码 `-p packages/<name>/tsconfig.test.json` 串行调用，`tsconfig.json` 有 71 条 `./packages/<name>` 引用，`test`/`clean` 也写死 `packages/*` glob；平铺重排代价大收益小。改为包名前缀 + `scripts/check-boundaries.mjs` 边界检查 + `bio-bundle-bridge` 外部 Base Bundle 隔离分发（不进宿主静态 `PROFILES`）。
 > 2. **体量实测**：70 个包，非测试源码约 83.2 万行、测试约 48.0 万行，最大跟踪文件 <1 MB；`.git` 848 MB 主要来自历史 PNG 验收截图（`docs/ui-mockups` 历史未压缩约 439 MB / 3,308 blobs）与万行级大文件高频版本 churn，而不是当前代码体积。`@building-in-one/bio-server` 即 `examples/bio-demo-web`，仍有 39 个依赖（含 `opencascade.js`、`bio-3dm-native` 等）未按 ADR-0071 M2/M3 原意完全移出。拆 git 仓不解决这些问题；应先做测试类型检查并发/增量、`tsc -b` 受影响分片、截图外置与宿主重依赖解耦。桥梁拆独立仓触发条件见 ADR-0096 §5.4。
 
 ## 1. 现状

@@ -16,8 +16,8 @@
 
 import type { BioBundleManifest } from '@building-in-one/bio-bundle'
 
-/** 日照 addon 的 layer id（也是 addon 包名，便于装配报告/锁文件直接认出）。 */
-export const SUNLIGHT_ADDON_LAYER_ID = '@building-in-one/bio-bundle-addon-sunlight'
+/** 日照 addon 的 layer id（稳定且与包名解耦，只用于装配报告与锁文件）。 */
+export const SUNLIGHT_ADDON_LAYER_ID = 'addon-sunlight'
 
 /** 官方 addon bundle：把 `bio-plugin-sunlight` 叠加到 `arch-scheme`。 */
 export const SUNLIGHT_ADDON: BioBundleManifest = {
@@ -38,7 +38,7 @@ export const SUNLIGHT_ADDON: BioBundleManifest = {
   order: 10,
   layers: [
     {
-      bundle: SUNLIGHT_ADDON_LAYER_ID,
+      layerId: SUNLIGHT_ADDON_LAYER_ID,
       manifests: [
         {
           id: 'bio-plugin-sunlight',

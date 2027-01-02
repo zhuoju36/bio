@@ -1,5 +1,5 @@
 /**
- * 服务端下发的设置文案（插件配置、插件名称/说明、套件名称/说明及少量
+ * 服务端下发的设置文案（插件配置、插件名称/说明、Bundle 名称/说明及少量
  * 可操作的接口错误）在中英文之间的本地化。
  *
  * 服务端的 `ConfigDescribe` 里 label / description 只有中文原文（平台侧
@@ -86,7 +86,7 @@ export const CONFIG_TEXT_EN = {
   "规范荷载组合生成器": "Code load combination generator",
   "结构制图": "Structural drawings",
   "文件管理器": "File manager",
-  // /api/suites 的内置工作台
+  // /api/bundles 的内置工作台
   "二维绘图": "2D drafting",
   "不装专业插件时的 2D 图纸编辑器": "2D drawing editor when no discipline plugins are installed",
   "三维建模": "3D modeling",

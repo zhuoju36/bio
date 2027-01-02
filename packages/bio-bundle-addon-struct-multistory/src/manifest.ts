@@ -1,10 +1,10 @@
 /**
- * 多高层结构 **addon bundle** —— `struct` 套件的专属叠加层（ADR-0085）。
+ * 多高层结构 **addon bundle** —— `struct` Base Bundle 的专属叠加层（ADR-0085）。
  *
- * 为什么是 addon 而不是塞进 `@building-in-one/bio-suite-struct` 的 base：
- * 通用结构套件服务桥梁、空间网壳、塔架、工业构筑物等多类结构，不应默认
+ * 为什么是 addon 而不是塞进 `@building-in-one/bio-bundle-struct` 的 Base Bundle：
+ * 通用结构 Base Bundle 服务桥梁、空间网壳、塔架、工业构筑物等多类结构，不应默认
  * 携带多高层特化（ADR-0017 / ADR-0033 / ADR-0071）。addon 让多高层能力显式、
- * 可审计、可整体卸载，并让用户从 npm（`BIO_SUITES_DIR`）按需安装。
+ * 可审计、可整体卸载，并让用户从 npm（`BIO_BUNDLES_DIR`）按需安装。
  *
  * 清单是 TS 对象而不是只有 `bundle.json`：字段改名 / 漏字段要参与类型检查；
  * 根目录的 `bundle.json` 是对外分发形态，由 `src/manifest.test.ts` 同源校验。
@@ -12,9 +12,9 @@
 
 import type { BioBundleManifest } from '@building-in-one/bio-bundle'
 
-/** addon 的 layer id（也是 addon 包名，便于装配报告/锁文件直接认出）。 */
+/** addon 的 layer id（稳定且与包名解耦，只用于装配报告与锁文件）。 */
 export const STRUCT_MULTISTORY_ADDON_LAYER_ID =
-  '@building-in-one/bio-bundle-addon-struct-multistory'
+  'addon-struct-multistory'
 
 /** 官方 addon bundle：把 `bio-plugin-struct-multistory` 叠加到 `struct`。 */
 export const STRUCT_MULTISTORY_ADDON: BioBundleManifest = {
@@ -35,7 +35,7 @@ export const STRUCT_MULTISTORY_ADDON: BioBundleManifest = {
   order: 10,
   layers: [
     {
-      bundle: STRUCT_MULTISTORY_ADDON_LAYER_ID,
+      layerId: STRUCT_MULTISTORY_ADDON_LAYER_ID,
       manifests: [
         {
           id: 'bio-plugin-struct-multistory',

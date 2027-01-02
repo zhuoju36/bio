@@ -182,85 +182,85 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.plugins.catalog.installedUser': '已安装',
     'demo.settings.plugins.catalog.comingSoon': '即将推出',
     'demo.settings.plugins.catalog.installBtn': '安装',
-    // ── 专业套件管理（ADR-0071 M4） ──
-    'demo.settings.suites.title': '专业套件',
-    'demo.settings.suites.description':
-      '按需安装、更新、卸载或切换专业工作台套件（仅下载所需专业，互不干扰）。',
-    'demo.settings.suites.dirHint': '套件目录：{dir}',
-    'demo.settings.suites.installPlaceholder': '输入 npm 包名或本地目录，如 @building-in-one/bio-suite-struct',
-    'demo.settings.suites.installAria': '专业套件 npm 包名或本地目录',
-    'demo.settings.suites.installBtn': '安装',
-    'demo.settings.suites.checkUpdatesBtn': '检查更新',
-    'demo.settings.suites.updateAllBtn': '全部更新',
-    'demo.settings.suites.restartBtn': '重启应用生效',
-    'demo.settings.suites.switchBtn': '切换工作台',
-    'demo.settings.suites.updateRowBtn': '更新',
-    'demo.settings.suites.removeRowBtn': '卸载',
-    'demo.settings.suites.col.suite': '套件',
-    'demo.settings.suites.col.source': '来源 / 版本',
-    'demo.settings.suites.col.status': '状态',
-    'demo.settings.suites.col.actions': '操作',
-    'demo.settings.suites.emptyTarget': '请输入合法的套件 npm 包名或本地目录路径。',
-    'demo.settings.suites.loading': '正在读取专业套件状态…',
-    'demo.settings.suites.ready': '共 {total} 个可用工作台（外部已安装 {installed} 个）。',
-    'demo.settings.suites.readyWithErrors': '共 {total} 个可用工作台，{errors} 个异常套件已跳过。',
-    'demo.settings.suites.installing': '正在安装专业套件…',
-    'demo.settings.suites.installed': '专业套件安装完成。',
-    'demo.settings.suites.installedNeedsRestart': '专业套件安装完成，请点击「重启应用生效」。',
-    'demo.settings.suites.checkingUpdates': '正在检查专业套件更新…',
-    'demo.settings.suites.updatesFound': '发现 {count} 个专业套件可更新。',
-    'demo.settings.suites.noUpdates': '所有 npm 外部专业套件均已是最新版本。',
-    'demo.settings.suites.updating': '正在更新专业套件…',
-    'demo.settings.suites.updated': '专业套件更新完成。',
-    'demo.settings.suites.updatedNeedsRestart': '专业套件更新完成，请点击「重启应用生效」。',
-    'demo.settings.suites.removing': '正在卸载专业套件…',
-    'demo.settings.suites.removed': '专业套件已卸载。',
-    'demo.settings.suites.removedNeedsRestart': '专业套件已卸载，请点击「重启应用生效」。',
-    'demo.settings.suites.switching': '正在切换到「{name}」…',
-    'demo.settings.suites.confirmSwitchTitle': '切换专业工作台',
-    'demo.settings.suites.confirmSwitch':
+    // ── Bundle 管理（ADR-0071 M4） ──
+    'demo.settings.bundles.title': 'Bundle',
+    'demo.settings.bundles.description':
+      '按需安装、更新、卸载或切换工作台 Profile（仅下载所需专业，互不干扰）。',
+    'demo.settings.bundles.dirHint': 'Bundle 目录：{dir}',
+    'demo.settings.bundles.installPlaceholder': '输入 npm 包名或本地目录，如 @building-in-one/bio-bundle-struct',
+    'demo.settings.bundles.installAria': 'Bundle npm 包名或本地目录',
+    'demo.settings.bundles.installBtn': '安装',
+    'demo.settings.bundles.checkUpdatesBtn': '检查更新',
+    'demo.settings.bundles.updateAllBtn': '全部更新',
+    'demo.settings.bundles.restartBtn': '重启应用生效',
+    'demo.settings.bundles.switchBtn': '切换工作台',
+    'demo.settings.bundles.updateRowBtn': '更新',
+    'demo.settings.bundles.removeRowBtn': '卸载',
+    'demo.settings.bundles.col.bundle': 'Bundle',
+    'demo.settings.bundles.col.source': '来源 / 版本',
+    'demo.settings.bundles.col.status': '状态',
+    'demo.settings.bundles.col.actions': '操作',
+    'demo.settings.bundles.emptyTarget': '请输入合法的 Bundle npm 包名或本地目录路径。',
+    'demo.settings.bundles.loading': '正在读取 Bundle 状态…',
+    'demo.settings.bundles.ready': '共 {total} 个可用工作台（外部已安装 {installed} 个）。',
+    'demo.settings.bundles.readyWithErrors': '共 {total} 个可用工作台，{errors} 个异常 Bundle 已跳过。',
+    'demo.settings.bundles.installing': '正在安装 Bundle…',
+    'demo.settings.bundles.installed': 'Bundle 安装完成。',
+    'demo.settings.bundles.installedNeedsRestart': 'Bundle 安装完成，请点击「重启应用生效」。',
+    'demo.settings.bundles.checkingUpdates': '正在检查 Bundle 更新…',
+    'demo.settings.bundles.updatesFound': '发现 {count} 个 Bundle 可更新。',
+    'demo.settings.bundles.noUpdates': '所有 npm 外部 Bundle 均已是最新版本。',
+    'demo.settings.bundles.updating': '正在更新 Bundle…',
+    'demo.settings.bundles.updated': 'Bundle 更新完成。',
+    'demo.settings.bundles.updatedNeedsRestart': 'Bundle 更新完成，请点击「重启应用生效」。',
+    'demo.settings.bundles.removing': '正在卸载 Bundle…',
+    'demo.settings.bundles.removed': 'Bundle 已卸载。',
+    'demo.settings.bundles.removedNeedsRestart': 'Bundle 已卸载，请点击「重启应用生效」。',
+    'demo.settings.bundles.switching': '正在切换到「{name}」…',
+    'demo.settings.bundles.confirmSwitchTitle': '切换专业工作台',
+    'demo.settings.bundles.confirmSwitch':
       '切换到「{name}」（{id}）会重建运行时并整页刷新；当前打开的项目会关闭，未保存的修改会丢失。确定继续吗？',
-    'demo.settings.suites.confirmSwitchOk': '切换并刷新',
-    'demo.settings.suites.confirmUpdateTitle': '更新专业套件',
-    'demo.settings.suites.confirmUpdateOne':
-      '即将更新专业套件「{name}」；完成后可能需要重启或刷新工作台。确定继续吗？',
-    'demo.settings.suites.confirmUpdateAllTitle': '更新全部外部套件',
-    'demo.settings.suites.confirmUpdateAll':
-      '即将检查并更新所有通过 npm 安装的外部专业套件；完成后可能需要重启应用。确定继续吗？',
-    'demo.settings.suites.confirmUpdateOk': '开始更新',
-    'demo.settings.suites.confirmRemoveTitle': '卸载专业套件',
-    'demo.settings.suites.confirmRemove':
-      '即将卸载专业套件「{name}」（{id}），卸载后若正在使用该工作台将自动回退到默认工作台。确定继续吗？',
-    'demo.settings.suites.confirmRemoveOk': '确认卸载',
-    'demo.settings.suites.sourceBuiltin': '内置',
-    'demo.settings.suites.sourceNpm': 'npm 套件',
-    'demo.settings.suites.sourceDropin': '本地目录',
-    'demo.settings.suites.statusActive': '当前使用中',
-    'demo.settings.suites.statusInstalled': '已安装',
-    'demo.settings.suites.statusNotInstalled': '按需安装',
-    'demo.settings.suites.statusAddon': '扩展包 → {target}',
-    'demo.settings.suites.statusError': '异常',
-    'demo.settings.suites.catalog.title': '官方套件商店',
-    'demo.settings.suites.catalog.description':
-      '按需拉取 BiO 官方专业套件目录，一键安装所需专业工作台与扩展套件。',
-    'demo.settings.suites.catalog.searchPlaceholder': '筛选套件名称、包名或标签…',
-    'demo.settings.suites.catalog.loadBtn': '加载商店',
-    'demo.settings.suites.catalog.refreshBtn': '刷新商店',
-    'demo.settings.suites.catalog.idle': '尚未加载套件商店目录（离线时不会自动发起网络请求）。',
-    'demo.settings.suites.catalog.loading': '正在拉取官方套件目录…',
-    'demo.settings.suites.catalog.loaded': '已加载 {count} 个目录套件。',
-    'demo.settings.suites.catalog.loadedStale': '网络不可达，已展示缓存套件目录（{count} 个套件）。',
-    'demo.settings.suites.catalog.emptyMatch': '没有匹配当前筛选条件的套件。',
-    'demo.settings.suites.catalog.col.suite': '套件',
-    'demo.settings.suites.catalog.col.description': '说明',
-    'demo.settings.suites.catalog.col.action': '状态 / 操作',
+    'demo.settings.bundles.confirmSwitchOk': '切换并刷新',
+    'demo.settings.bundles.confirmUpdateTitle': '更新 Bundle',
+    'demo.settings.bundles.confirmUpdateOne':
+      '即将更新 Bundle「{name}」；完成后可能需要重启或刷新工作台。确定继续吗？',
+    'demo.settings.bundles.confirmUpdateAllTitle': '更新全部外部 Bundle',
+    'demo.settings.bundles.confirmUpdateAll':
+      '即将检查并更新所有通过 npm 安装的外部 Bundle；完成后可能需要重启应用。确定继续吗？',
+    'demo.settings.bundles.confirmUpdateOk': '开始更新',
+    'demo.settings.bundles.confirmRemoveTitle': '卸载 Bundle',
+    'demo.settings.bundles.confirmRemove':
+      '即将卸载 Bundle「{name}」（{id}），卸载后若正在使用该工作台将自动回退到默认工作台。确定继续吗？',
+    'demo.settings.bundles.confirmRemoveOk': '确认卸载',
+    'demo.settings.bundles.sourceBuiltin': '内置',
+    'demo.settings.bundles.sourceNpm': 'npm Bundle',
+    'demo.settings.bundles.sourceDropin': '本地目录',
+    'demo.settings.bundles.statusActive': '当前 Profile',
+    'demo.settings.bundles.statusInstalled': '已安装',
+    'demo.settings.bundles.statusNotInstalled': '按需安装',
+    'demo.settings.bundles.statusAddon': '扩展包 → {target}',
+    'demo.settings.bundles.statusError': '异常',
+    'demo.settings.bundles.catalog.title': '官方 Bundle 目录',
+    'demo.settings.bundles.catalog.description':
+      '按需拉取 BiO 官方 Bundle 目录，一键安装所需专业工作台与扩展包。',
+    'demo.settings.bundles.catalog.searchPlaceholder': '筛选 Bundle 名称、包名或标签…',
+    'demo.settings.bundles.catalog.loadBtn': '加载商店',
+    'demo.settings.bundles.catalog.refreshBtn': '刷新商店',
+    'demo.settings.bundles.catalog.idle': '尚未加载 Bundle 目录（离线时不会自动发起网络请求）。',
+    'demo.settings.bundles.catalog.loading': '正在拉取官方 Bundle 目录…',
+    'demo.settings.bundles.catalog.loaded': '已加载 {count} 个目录 Bundle。',
+    'demo.settings.bundles.catalog.loadedStale': '网络不可达，已展示缓存 Bundle 目录（{count} 个 Bundle）。',
+    'demo.settings.bundles.catalog.emptyMatch': '没有匹配当前筛选条件的 Bundle。',
+    'demo.settings.bundles.catalog.col.bundle': 'Bundle',
+    'demo.settings.bundles.catalog.col.description': '说明',
+    'demo.settings.bundles.catalog.col.action': '状态 / 操作',
     // ── 插件市场（统一入口：官方 Addon、官方插件与外部用户插件） ──
     'demo.settings.market.title': '插件市场',
     'demo.settings.market.description':
-      '统一查看、安装、更新和卸载官方扩展（Addon）、官方插件与外部用户插件；基础套件缺失时给出安装入口。',
+      '统一查看、安装、更新和卸载官方扩展（Addon）、官方插件与外部用户插件；Base Bundle 缺失时给出安装入口。',
     'demo.settings.market.addons.title': '官方扩展（Addon）',
     'demo.settings.market.addons.description':
-      '官方套件目录中的扩展包（kind=addon）：需要对应的基础套件才能激活；缺失时可在这里直接安装基础套件。',
+      '官方 Bundle 目录中的扩展包（kind=addon）：需要对应的 Base Bundle 才能激活；缺失时可在这里直接安装 Base Bundle。',
     'demo.settings.market.addons.searchPlaceholder': '筛选扩展名称、包名或扩展目标…',
     'demo.settings.market.addons.refreshBtn': '刷新目录',
     'demo.settings.market.addons.checkUpdatesBtn': '检查更新',
@@ -268,10 +268,10 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.market.addons.loaded': '已加载 {count} 个官方扩展。',
     'demo.settings.market.addons.loadedStale': '网络不可达，已展示缓存扩展目录（{count} 个扩展）。',
     'demo.settings.market.addons.empty':
-      '官方套件目录里还没有扩展（Addon）；可到「专业套件」分区安装基础套件，或稍后刷新目录。',
+      '官方 Bundle 目录里还没有扩展（Addon）；可到「Bundle」分区安装 Base Bundle，或稍后刷新目录。',
     'demo.settings.market.addons.emptyMatch': '没有匹配当前筛选条件的扩展。',
     'demo.settings.market.addons.offline':
-      '无法拉取官方扩展目录（离线或网络不可用）；请检查网络后点击「刷新目录」重试，或到「专业套件」分区安装基础套件。',
+      '无法拉取官方扩展目录（离线或网络不可用）；请检查网络后点击「刷新目录」重试，或到「Bundle」分区安装 Base Bundle。',
     'demo.settings.market.addons.checking': '正在检查扩展更新…',
     'demo.settings.market.addons.updatesFound': '发现 {count} 个扩展可更新。',
     'demo.settings.market.addons.noUpdates': '所有已安装扩展均已是最新版本。',
@@ -282,14 +282,14 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.market.addons.col.actions': '操作',
     'demo.settings.market.addons.extends': '扩展目标：{target}',
     'demo.settings.market.addons.baseMissing':
-      '需要基础套件「{name}」（{target}）才能激活；请先安装基础套件。',
+      '需要 Base Bundle「{name}」（{target}）才能激活；请先安装 Base Bundle。',
     'demo.settings.market.addons.baseMissingManual':
-      '需要基础套件「{target}」，但它尚未安装且市场目录里没有可直接安装的包；请到「专业套件」分区安装。',
-    'demo.settings.market.addons.installBase': '安装基础套件',
+      '需要 Base Bundle「{target}」，但它尚未安装且市场目录里没有可直接安装的包；请到「Bundle」分区安装。',
+    'demo.settings.market.addons.installBase': '安装 Base Bundle',
     'demo.settings.market.addons.statusNotInstalled': '未安装',
-    'demo.settings.market.addons.statusWaitingBase': '等待基础套件',
+    'demo.settings.market.addons.statusWaitingBase': '等待 Base Bundle',
     'demo.settings.market.addons.statusActive': '已激活',
-    'demo.settings.market.addons.statusBundled': '已内置（随建筑方案套件提供）',
+    'demo.settings.market.addons.statusBundled': '已内置（随建筑方案 Bundle 提供）',
     'demo.settings.market.plugins.title': '官方插件',
     'demo.settings.market.plugins.description':
       '官方插件目录：内置插件只能启用/禁用（不提供假卸载）；已安装的 npm 插件可更新或卸载。',
@@ -319,7 +319,7 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     // ── 版本与更新（系统级分区） ──
     'demo.settings.updates.title': '版本与更新',
     'demo.settings.updates.description':
-      '查看当前 BiO 版本、检查桌面本体或专业套件更新，并在需要时安装或重启。',
+      '查看当前 BiO 版本、检查桌面本体或 Bundle 更新，并在需要时安装或重启。',
     'demo.settings.updates.current': '当前版本',
     'demo.settings.updates.latest': '最新版本',
     'demo.settings.updates.checkedAt': '上次检查',
@@ -338,7 +338,7 @@ export const SETTINGS_SECTIONS_MESSAGES = {
       '发现跨主版本更新 v{latest}（当前 v{current}），建议先备份工程再升级。',
     'demo.settings.updates.disabled': '自动检查已关闭；可随时点击「检查更新」手动查询。',
     'demo.settings.updates.desktopManaged':
-      '桌面本体更新由应用内更新接管；专业套件与外部插件仍由各自入口按需安装。',
+      '桌面本体更新由应用内更新接管；Bundle 与外部插件仍由各自入口按需安装。',
     'demo.settings.updates.desktopIdle':
       '尚未检查桌面本体更新；点击「检查更新」查询官方 Nightly 发布。',
     'demo.settings.updates.downloadBtn': '下载更新',
@@ -582,84 +582,84 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.plugins.catalog.installedUser': 'Installed',
     'demo.settings.plugins.catalog.comingSoon': 'Coming soon',
     'demo.settings.plugins.catalog.installBtn': 'Install',
-    'demo.settings.suites.title': 'Discipline Suites',
-    'demo.settings.suites.description':
-      'Install, update, remove, or switch discipline workbench suites on demand without bloated upfront installs.',
-    'demo.settings.suites.dirHint': 'Suites directory: {dir}',
-    'demo.settings.suites.installPlaceholder': 'npm package or local path, e.g. @building-in-one/bio-suite-struct',
-    'demo.settings.suites.installAria': 'Suite npm package or local directory',
-    'demo.settings.suites.installBtn': 'Install',
-    'demo.settings.suites.checkUpdatesBtn': 'Check updates',
-    'demo.settings.suites.updateAllBtn': 'Update all',
-    'demo.settings.suites.restartBtn': 'Restart to apply',
-    'demo.settings.suites.switchBtn': 'Switch',
-    'demo.settings.suites.updateRowBtn': 'Update',
-    'demo.settings.suites.removeRowBtn': 'Remove',
-    'demo.settings.suites.col.suite': 'Suite',
-    'demo.settings.suites.col.source': 'Source / Version',
-    'demo.settings.suites.col.status': 'Status',
-    'demo.settings.suites.col.actions': 'Actions',
-    'demo.settings.suites.emptyTarget': 'Please enter a valid npm suite package name or directory path.',
-    'demo.settings.suites.loading': 'Loading discipline suites…',
-    'demo.settings.suites.ready': '{total} available workbench(es) ({installed} installed externally).',
-    'demo.settings.suites.readyWithErrors': '{total} available workbench(es), {errors} invalid suite(s) skipped.',
-    'demo.settings.suites.installing': 'Installing discipline suite…',
-    'demo.settings.suites.installed': 'Discipline suite installed.',
-    'demo.settings.suites.installedNeedsRestart': 'Suite installed. Click "Restart to apply".',
-    'demo.settings.suites.checkingUpdates': 'Checking for suite updates…',
-    'demo.settings.suites.updatesFound': '{count} suite update(s) available.',
-    'demo.settings.suites.noUpdates': 'All npm suites are up to date.',
-    'demo.settings.suites.updating': 'Updating discipline suite(s)…',
-    'demo.settings.suites.updated': 'Discipline suite(s) updated.',
-    'demo.settings.suites.updatedNeedsRestart': 'Suite(s) updated. Click "Restart to apply".',
-    'demo.settings.suites.removing': 'Removing discipline suite…',
-    'demo.settings.suites.removed': 'Discipline suite removed.',
-    'demo.settings.suites.removedNeedsRestart': 'Suite removed. Click "Restart to apply".',
-    'demo.settings.suites.switching': 'Switching to "{name}"…',
-    'demo.settings.suites.confirmSwitchTitle': 'Switch workbench suite',
-    'demo.settings.suites.confirmSwitch':
+    'demo.settings.bundles.title': 'Bundle Manager',
+    'demo.settings.bundles.description':
+      'Install, update, remove, or switch workbench Profiles on demand without bloated upfront installs.',
+    'demo.settings.bundles.dirHint': 'Bundles directory: {dir}',
+    'demo.settings.bundles.installPlaceholder': 'npm package or local path, e.g. @building-in-one/bio-bundle-struct',
+    'demo.settings.bundles.installAria': 'Bundle npm package or local directory',
+    'demo.settings.bundles.installBtn': 'Install',
+    'demo.settings.bundles.checkUpdatesBtn': 'Check updates',
+    'demo.settings.bundles.updateAllBtn': 'Update all',
+    'demo.settings.bundles.restartBtn': 'Restart to apply',
+    'demo.settings.bundles.switchBtn': 'Switch',
+    'demo.settings.bundles.updateRowBtn': 'Update',
+    'demo.settings.bundles.removeRowBtn': 'Remove',
+    'demo.settings.bundles.col.bundle': 'Bundle',
+    'demo.settings.bundles.col.source': 'Source / Version',
+    'demo.settings.bundles.col.status': 'Status',
+    'demo.settings.bundles.col.actions': 'Actions',
+    'demo.settings.bundles.emptyTarget': 'Please enter a valid npm Bundle package name or directory path.',
+    'demo.settings.bundles.loading': 'Loading Bundles…',
+    'demo.settings.bundles.ready': '{total} available workbench(es) ({installed} installed externally).',
+    'demo.settings.bundles.readyWithErrors': '{total} available workbench(es), {errors} invalid Bundle(s) skipped.',
+    'demo.settings.bundles.installing': 'Installing bundle…',
+    'demo.settings.bundles.installed': 'Bundle installed.',
+    'demo.settings.bundles.installedNeedsRestart': 'Bundle installed. Click "Restart to apply".',
+    'demo.settings.bundles.checkingUpdates': 'Checking for bundle updates…',
+    'demo.settings.bundles.updatesFound': '{count} bundle update(s) available.',
+    'demo.settings.bundles.noUpdates': 'All npm Bundles are up to date.',
+    'demo.settings.bundles.updating': 'Updating bundle(s)…',
+    'demo.settings.bundles.updated': 'Bundle(s) updated.',
+    'demo.settings.bundles.updatedNeedsRestart': 'Bundle(s) updated. Click "Restart to apply".',
+    'demo.settings.bundles.removing': 'Removing bundle…',
+    'demo.settings.bundles.removed': 'Bundle removed.',
+    'demo.settings.bundles.removedNeedsRestart': 'Bundle removed. Click "Restart to apply".',
+    'demo.settings.bundles.switching': 'Switching to "{name}"…',
+    'demo.settings.bundles.confirmSwitchTitle': 'Switch workbench Profile',
+    'demo.settings.bundles.confirmSwitch':
       'Switching to "{name}" ({id}) rebuilds the runtime and reloads the page; unsaved changes will be lost. Continue?',
-    'demo.settings.suites.confirmSwitchOk': 'Switch and reload',
-    'demo.settings.suites.confirmUpdateTitle': 'Update discipline suite',
-    'demo.settings.suites.confirmUpdateOne':
-      'Update suite "{name}"? A restart or reload may be required afterwards. Continue?',
-    'demo.settings.suites.confirmUpdateAllTitle': 'Update all external suites',
-    'demo.settings.suites.confirmUpdateAll':
-      'Check and update all npm-installed suites? A restart may be required afterwards. Continue?',
-    'demo.settings.suites.confirmUpdateOk': 'Update',
-    'demo.settings.suites.confirmRemoveTitle': 'Remove discipline suite',
-    'demo.settings.suites.confirmRemove':
-      'Remove suite "{name}" ({id})? If currently active, BiO will fall back to the default workbench. Continue?',
-    'demo.settings.suites.confirmRemoveOk': 'Remove',
-    'demo.settings.suites.sourceBuiltin': 'Built-in',
-    'demo.settings.suites.sourceNpm': 'npm suite',
-    'demo.settings.suites.sourceDropin': 'Local directory',
-    'demo.settings.suites.statusActive': 'Active',
-    'demo.settings.suites.statusInstalled': 'Installed',
-    'demo.settings.suites.statusNotInstalled': 'Available on demand',
-    'demo.settings.suites.statusAddon': 'Addon → {target}',
-    'demo.settings.suites.statusError': 'Error',
-    'demo.settings.suites.catalog.title': 'Official Suite Store',
-    'demo.settings.suites.catalog.description':
-      'Fetch the official BiO suite catalog on demand and install discipline workbenches with one click.',
-    'demo.settings.suites.catalog.searchPlaceholder': 'Filter by name, package, or tag…',
-    'demo.settings.suites.catalog.loadBtn': 'Load store',
-    'demo.settings.suites.catalog.refreshBtn': 'Refresh store',
-    'demo.settings.suites.catalog.idle': 'Suite catalog not loaded yet (no background requests are made offline).',
-    'demo.settings.suites.catalog.loading': 'Fetching official suite catalog…',
-    'demo.settings.suites.catalog.loaded': '{count} catalog suite(s) loaded.',
-    'demo.settings.suites.catalog.loadedStale': 'Offline; showing cached suite catalog ({count} suite(s)).',
-    'demo.settings.suites.catalog.emptyMatch': 'No catalog suites match the current filter.',
-    'demo.settings.suites.catalog.col.suite': 'Suite',
-    'demo.settings.suites.catalog.col.description': 'Description',
-    'demo.settings.suites.catalog.col.action': 'Status / Action',
+    'demo.settings.bundles.confirmSwitchOk': 'Switch and reload',
+    'demo.settings.bundles.confirmUpdateTitle': 'Update bundle',
+    'demo.settings.bundles.confirmUpdateOne':
+      'Update bundle "{name}"? A restart or reload may be required afterwards. Continue?',
+    'demo.settings.bundles.confirmUpdateAllTitle': 'Update all external bundles',
+    'demo.settings.bundles.confirmUpdateAll':
+      'Check and update all npm-installed bundles? A restart may be required afterwards. Continue?',
+    'demo.settings.bundles.confirmUpdateOk': 'Update',
+    'demo.settings.bundles.confirmRemoveTitle': 'Remove bundle',
+    'demo.settings.bundles.confirmRemove':
+      'Remove bundle "{name}" ({id})? If currently active, BiO will fall back to the default workbench. Continue?',
+    'demo.settings.bundles.confirmRemoveOk': 'Remove',
+    'demo.settings.bundles.sourceBuiltin': 'Built-in',
+    'demo.settings.bundles.sourceNpm': 'npm Bundle',
+    'demo.settings.bundles.sourceDropin': 'Local directory',
+    'demo.settings.bundles.statusActive': 'Active',
+    'demo.settings.bundles.statusInstalled': 'Installed',
+    'demo.settings.bundles.statusNotInstalled': 'Available on demand',
+    'demo.settings.bundles.statusAddon': 'Addon → {target}',
+    'demo.settings.bundles.statusError': 'Error',
+    'demo.settings.bundles.catalog.title': 'Official Bundle Catalog',
+    'demo.settings.bundles.catalog.description':
+      'Fetch the official BiO bundle catalog on demand and install discipline workbenches with one click.',
+    'demo.settings.bundles.catalog.searchPlaceholder': 'Filter by name, package, or tag…',
+    'demo.settings.bundles.catalog.loadBtn': 'Load catalog',
+    'demo.settings.bundles.catalog.refreshBtn': 'Refresh catalog',
+    'demo.settings.bundles.catalog.idle': 'Bundle catalog not loaded yet (no background requests are made offline).',
+    'demo.settings.bundles.catalog.loading': 'Fetching official bundle catalog…',
+    'demo.settings.bundles.catalog.loaded': '{count} catalog bundle(s) loaded.',
+    'demo.settings.bundles.catalog.loadedStale': 'Offline; showing cached bundle catalog ({count} bundle(s)).',
+    'demo.settings.bundles.catalog.emptyMatch': 'No catalog bundles match the current filter.',
+    'demo.settings.bundles.catalog.col.bundle': 'Bundle',
+    'demo.settings.bundles.catalog.col.description': 'Description',
+    'demo.settings.bundles.catalog.col.action': 'Status / Action',
     // ── Plugin marketplace (unified entry for official addons, official plugins, external user plugins) ──
     'demo.settings.market.title': 'Plugin marketplace',
     'demo.settings.market.description':
-      'Review, install, update, and remove official addons, official plugins, and external user plugins in one place; missing base suites get an install entry right here.',
+      'Review, install, update, and remove official addons, official plugins, and external user plugins in one place; missing base bundles get an install entry right here.',
     'demo.settings.market.addons.title': 'Official addons',
     'demo.settings.market.addons.description':
-      'Addon bundles (kind=addon) from the official suite catalog: they need a matching base suite to activate; install the base suite here when it is missing.',
+      'Addon bundles (kind=addon) from the official bundle catalog: they need a matching base bundle to activate; install the base bundle here when it is missing.',
     'demo.settings.market.addons.searchPlaceholder': 'Filter by addon name, package, or target…',
     'demo.settings.market.addons.refreshBtn': 'Refresh catalog',
     'demo.settings.market.addons.checkUpdatesBtn': 'Check updates',
@@ -667,10 +667,10 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.market.addons.loaded': '{count} official addon(s) loaded.',
     'demo.settings.market.addons.loadedStale': 'Offline; showing cached addon catalog ({count} addon(s)).',
     'demo.settings.market.addons.empty':
-      'The official suite catalog has no addons yet; install a base suite from the "Discipline Suites" section or refresh later.',
+      'The official bundle catalog has no addons yet; install a base bundle from the "Bundle Manager" section or refresh later.',
     'demo.settings.market.addons.emptyMatch': 'No addons match the current filter.',
     'demo.settings.market.addons.offline':
-      'Unable to fetch the official addon catalog (offline or network unavailable). Check your connection and click "Refresh catalog" to retry, or install a base suite from the "Discipline Suites" section.',
+      'Unable to fetch the official addon catalog (offline or network unavailable). Check your connection and click "Refresh catalog" to retry, or install a base bundle from the "Bundle Manager" section.',
     'demo.settings.market.addons.checking': 'Checking for addon updates…',
     'demo.settings.market.addons.updatesFound': '{count} addon update(s) available.',
     'demo.settings.market.addons.noUpdates': 'All installed addons are up to date.',
@@ -681,12 +681,12 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.market.addons.col.actions': 'Actions',
     'demo.settings.market.addons.extends': 'Target: {target}',
     'demo.settings.market.addons.baseMissing':
-      'Requires base suite "{name}" ({target}) to activate; install the base suite first.',
+      'Requires base bundle "{name}" ({target}) to activate; install the base bundle first.',
     'demo.settings.market.addons.baseMissingManual':
-      'Requires base suite "{target}", which is not installed and has no installable package in the marketplace catalog; install it from the "Discipline Suites" section.',
-    'demo.settings.market.addons.installBase': 'Install base suite',
+      'Requires base bundle "{target}", which is not installed and has no installable package in the marketplace catalog; install it from the "Bundle Manager" section.',
+    'demo.settings.market.addons.installBase': 'Install base bundle',
     'demo.settings.market.addons.statusNotInstalled': 'Not installed',
-    'demo.settings.market.addons.statusWaitingBase': 'Waiting for base suite',
+    'demo.settings.market.addons.statusWaitingBase': 'Waiting for base bundle',
     'demo.settings.market.addons.statusActive': 'Active',
     'demo.settings.market.addons.statusBundled': 'Built-in (bundled with Architecture Scheme)',
     'demo.settings.market.plugins.title': 'Official plugins',
@@ -717,7 +717,7 @@ export const SETTINGS_SECTIONS_MESSAGES = {
       'Shares the same external-plugin endpoints as "Plugins": install by npm package name, then check for updates, update, or remove installed plugins.',
     'demo.settings.updates.title': 'Version & Updates',
     'demo.settings.updates.description':
-      'Inspect the installed BiO version, check for desktop or suite updates, and install or restart when needed.',
+      'Inspect the installed BiO version, check for desktop or bundle updates, and install or restart when needed.',
     'demo.settings.updates.current': 'Current version',
     'demo.settings.updates.latest': 'Latest version',
     'demo.settings.updates.checkedAt': 'Last checked',
@@ -738,7 +738,7 @@ export const SETTINGS_SECTIONS_MESSAGES = {
     'demo.settings.updates.disabled':
       'Automatic update check is disabled. Click "Check for updates" anytime.',
     'demo.settings.updates.desktopManaged':
-      'Desktop core updates are handled in-app; suites and plugins remain installable from their own sections.',
+      'Desktop core updates are handled in-app; bundles and plugins remain installable from their own sections.',
     'demo.settings.updates.desktopIdle':
       'No desktop update check yet. Click "Check for updates" to query official Nightly releases.',
     'demo.settings.updates.downloadBtn': 'Download update',
@@ -1818,15 +1818,15 @@ async function restartServerAndReload({
   return false
 }
 
-const OFFICIAL_SUITE_PACKAGE_BY_ID = Object.freeze({
-  'cad-only': '@building-in-one/bio-suite-cad',
-  modeling: '@building-in-one/bio-suite-modeling',
-  'arch-scheme': '@building-in-one/bio-suite-arch-scheme',
-  struct: '@building-in-one/bio-suite-struct',
-  bim: '@building-in-one/bio-suite-bim',
+const OFFICIAL_BUNDLE_PACKAGE_BY_ID = Object.freeze({
+  'cad-only': '@building-in-one/bio-bundle-cad',
+  modeling: '@building-in-one/bio-bundle-modeling',
+  'arch-scheme': '@building-in-one/bio-bundle-arch-scheme',
+  struct: '@building-in-one/bio-bundle-struct',
+  bim: '@building-in-one/bio-bundle-bim',
 })
 
-/** 统一执行外部插件/套件的 POST 操作（支持 409 unsaved-changes 确认重放与 SSE/JSON 响应）。 */
+/** 统一执行外部插件/Bundle 的 POST 操作（支持 409 unsaved-changes 确认重放与 SSE/JSON 响应）。 */
 async function postManagedPackageAction({
   url,
   body,
@@ -1974,11 +1974,11 @@ async function postManagedPackageAction({
   return { ok: false }
 }
 
-/* ────────────────── 插件/套件管理的共享数据与操作 ──────────────────
+/* ────────────────── 插件/Bundle 管理的共享数据与操作 ──────────────────
  *
- * 插件管理、专业套件与插件市场是同一批后端接口的三个视图：
+ * 插件管理、Bundle 与插件市场是同一批后端接口的三个视图：
  * `/api/plugins` 的已安装快照、`/api/plugins/catalog` 的官方目录、
- * `/api/suites` 的套件状态与 `/api/suites/catalog` 的官方套件目录。
+ * `/api/bundles` 的 Bundle 状态与 `/api/bundles/catalog` 的官方 Bundle 目录。
  *
  * 这些视图的加载、已安装状态推导、行渲染、确认 + SSE + 重启流程如果各写一份，
  * 任何一条规则（例如 user-dropin 不能按 npm 更新、内置插件不能卸载）都会在
@@ -1986,11 +1986,11 @@ async function postManagedPackageAction({
  */
 
 /**
- * 官方 Addon 包的内置目录兜底（线上 suites.json 只有 base 时仍能发现这些扩展）。
+ * 官方 Addon 包的内置目录兜底（线上 bundles.json 只有 base 时仍能发现这些扩展）。
  *
- * 注意：这 4 个 Addon 目前已被内置的 arch-scheme 套件捆绑（`bio-suite-arch-scheme`
+ * 注意：这 4 个 Addon 目前已被内置的 arch-scheme Bundle 捆绑（`bio-bundle-arch-scheme`
  * 依赖它们，`profiles.ts` 把它们叠加到 `ARCH_SCHEME_BUNDLE` 上），不是可独立
- * npm 安装的外部 Addon。市场把它们展示为“随建筑方案套件提供”的只读条目，
+ * npm 安装的外部 Addon。市场把它们展示为“随建筑方案 Bundle 提供”的只读条目，
  * 不提供安装/更新/卸载；远程目录同 id 条目覆盖元数据但仍按内置捆绑处理。
  */
 export const OFFICIAL_BUNDLED_ADDON_ENTRIES = Object.freeze([
@@ -2118,15 +2118,15 @@ function pluginStateFailureText(result) {
   })
 }
 
-async function fetchSuitesState() {
+async function fetchBundlesState() {
   try {
-    const [suitesRes, profileRes] = await Promise.all([
-      fetch('/api/suites'),
+    const [bundlesRes, profileRes] = await Promise.all([
+      fetch('/api/bundles'),
       fetch('/api/profile').catch(() => null),
     ])
-    const data = await readResponseJson(suitesRes)
-    if (!suitesRes.ok || data?.ok === false) {
-      return { ok: false, kind: 'http', status: suitesRes.status, payload: data }
+    const data = await readResponseJson(bundlesRes)
+    if (!bundlesRes.ok || data?.ok === false) {
+      return { ok: false, kind: 'http', status: bundlesRes.status, payload: data }
     }
     let profileLoaded = false
     let activeProfileId = null
@@ -2137,9 +2137,9 @@ async function fetchSuitesState() {
     }
     return {
       ok: true,
-      suitesDir: typeof data.suitesDir === 'string' ? data.suitesDir : '',
+      bundlesDir: typeof data.bundlesDir === 'string' ? data.bundlesDir : '',
       builtInProfiles: Array.isArray(data.builtInProfiles) ? data.builtInProfiles : [],
-      installedSuites: Array.isArray(data.installedSuites) ? data.installedSuites : [],
+      installedBundles: Array.isArray(data.installedBundles) ? data.installedBundles : [],
       availableProfiles: Array.isArray(data.availableProfiles) ? data.availableProfiles : [],
       errors: Array.isArray(data.errors) ? data.errors : [],
       warnings: Array.isArray(data.warnings) ? data.warnings : [],
@@ -2151,7 +2151,7 @@ async function fetchSuitesState() {
   }
 }
 
-function suitesStateFailureText(result) {
+function bundlesStateFailureText(result) {
   if (result.kind === 'network') {
     return t('demo.settings.plugins.network', { message: messageOf(result.error) })
   }
@@ -2188,19 +2188,19 @@ async function fetchPluginsCatalog(forceRefresh = false) {
   }
 }
 
-async function fetchSuitesCatalog(forceRefresh = false, { includeBuiltinAddons = false } = {}) {
+async function fetchBundlesCatalog(forceRefresh = false, { includeBuiltinAddons = false } = {}) {
   const result = await fetchCatalogJson(
-    forceRefresh ? '/api/suites/catalog?refresh=1' : '/api/suites/catalog',
+    forceRefresh ? '/api/bundles/catalog?refresh=1' : '/api/bundles/catalog',
   )
   if ('error' in result) return { ok: false, kind: 'network', error: result.error }
   const { response, payload } = result
   if (!response.ok || payload?.ok === false) {
     return { ok: false, kind: 'http', status: response.status, payload }
   }
-  const suites = Array.isArray(payload?.suites) ? payload.suites : []
+  const bundles = Array.isArray(payload?.bundles) ? payload.bundles : []
   return {
     ok: true,
-    suites: includeBuiltinAddons ? mergeBuiltinOfficialAddons(suites) : suites,
+    bundles: includeBuiltinAddons ? mergeBuiltinOfficialAddons(bundles) : bundles,
     cached: payload?.cached === true,
     stale: payload?.stale === true,
     offline: payload?.offline === true,
@@ -2645,36 +2645,36 @@ async function refreshPluginsData(store, { forceCatalog = false, stateOnly = fal
   return { stateResult, catalogResult }
 }
 
-/** 专业套件状态仓库：已安装套件/工作台/官方目录与更新检查结果。 */
-function createSuitesStore() {
-  let suitesDir = ''
+/** Bundle 状态仓库：已安装 Bundle/工作台/官方目录与更新检查结果。 */
+function createBundlesStore() {
+  let bundlesDir = ''
   let builtInProfiles = []
-  let installedSuites = []
+  let installedBundles = []
   let availableProfiles = []
-  let suiteErrors = []
+  let bundleErrors = []
   let activeProfileId = null
   let stateLoaded = false
   let catalogEntries = []
   let catalogLoaded = false
   let checkedUpdates = []
   return {
-    get suitesDir() {
-      return suitesDir
+    get bundlesDir() {
+      return bundlesDir
     },
     get builtInProfiles() {
       return builtInProfiles
     },
-    get installedSuites() {
-      return installedSuites
+    get installedBundles() {
+      return installedBundles
     },
     get availableProfiles() {
       return availableProfiles
     },
-    get suiteErrors() {
-      return suiteErrors
+    get bundleErrors() {
+      return bundleErrors
     },
-    set suiteErrors(next) {
-      suiteErrors = next
+    set bundleErrors(next) {
+      bundleErrors = next
     },
     get activeProfileId() {
       return activeProfileId
@@ -2692,34 +2692,34 @@ function createSuitesStore() {
       return checkedUpdates
     },
     async loadState() {
-      const result = await fetchSuitesState()
+      const result = await fetchBundlesState()
       if (!result.ok) return result
-      suitesDir = result.suitesDir
+      bundlesDir = result.bundlesDir
       builtInProfiles = result.builtInProfiles
-      installedSuites = result.installedSuites
+      installedBundles = result.installedBundles
       availableProfiles = result.availableProfiles
-      suiteErrors = result.errors
+      bundleErrors = result.errors
       if (result.profileLoaded) activeProfileId = result.activeProfileId
       stateLoaded = true
       return result
     },
     async loadCatalog(forceRefresh = false, options = {}) {
-      const result = await fetchSuitesCatalog(forceRefresh, options)
+      const result = await fetchBundlesCatalog(forceRefresh, options)
       if (!result.ok) return result
-      catalogEntries = result.suites
+      catalogEntries = result.bundles
       catalogLoaded = true
       return result
     },
     async checkUpdates() {
-      const result = await postManagedCheckUpdates('/api/suites/check-updates')
+      const result = await postManagedCheckUpdates('/api/bundles/check-updates')
       if (!result.ok) return result
       checkedUpdates = result.updates
-      if (Array.isArray(result.errors)) suiteErrors = result.errors
+      if (Array.isArray(result.errors)) bundleErrors = result.errors
       return result
     },
     applyUpdates(updates, errors = undefined) {
       checkedUpdates = updates
-      if (Array.isArray(errors)) suiteErrors = errors
+      if (Array.isArray(errors)) bundleErrors = errors
     },
     findUpdateFor(item) {
       return findCatalogUpdate(item, checkedUpdates)
@@ -2736,13 +2736,13 @@ function createSuitesStore() {
           (candidate) => candidate.id === target && candidate.kind === 'base',
         ) ?? null
       const installedFromState =
-        installedSuites.some((suite) => suite.id === target) ||
+        installedBundles.some((bundle) => bundle.id === target) ||
         availableProfiles.some((profile) => profile.id === target) ||
         builtInProfiles.some((profile) => profile.id === target && profile.installed === true)
       const installed = stateLoaded
         ? installedFromState
         : catalogEntry?.installed === true || installedFromState
-      const mapped = OFFICIAL_SUITE_PACKAGE_BY_ID[target]
+      const mapped = OFFICIAL_BUNDLE_PACKAGE_BY_ID[target]
       const packageName =
         catalogEntry?.packageName ?? (typeof mapped === 'string' ? mapped : null)
       return {
@@ -2754,7 +2754,7 @@ function createSuitesStore() {
       }
     },
     catalogSnapshot(item) {
-      const record = installedSuites.find((suite) => suite.id === item.id) ?? null
+      const record = installedBundles.find((bundle) => bundle.id === item.id) ?? null
       let installed
       if (stateLoaded) {
         installed =
@@ -2789,7 +2789,7 @@ function localizedCatalogName(item) {
     : (item?.name ?? '')
 }
 
-async function refreshSuitesData(
+async function refreshBundlesData(
   store,
   { forceCatalog = false, stateOnly = false, includeBuiltinAddons = false } = {},
 ) {
@@ -3368,12 +3368,12 @@ function createManagedPackageActions({ isDisposed, isBusy, setBusy, confirmFn })
     if (isDisposed() || isBusy()) return
     const confirmed = await confirmWith(
       {
-        title: t('demo.settings.suites.confirmSwitchTitle'),
-        message: t('demo.settings.suites.confirmSwitch', {
+        title: t('demo.settings.bundles.confirmSwitchTitle'),
+        message: t('demo.settings.bundles.confirmSwitch', {
           name: localizeConfigText(profile.name || profile.id),
           id: profile.id,
         }),
-        confirmLabel: t('demo.settings.suites.confirmSwitchOk'),
+        confirmLabel: t('demo.settings.bundles.confirmSwitchOk'),
         cancelLabel: t('demo.settings.plugins.confirm-cancel'),
       },
       setStatus,
@@ -3381,7 +3381,7 @@ function createManagedPackageActions({ isDisposed, isBusy, setBusy, confirmFn })
     if (!confirmed || isDisposed()) return
     setBusy(true)
     setStatus(
-      t('demo.settings.suites.switching', {
+      t('demo.settings.bundles.switching', {
         name: localizeConfigText(profile.name || profile.id),
       }),
       'muted',
@@ -3446,7 +3446,7 @@ export function createPluginManagerSection() {
     get description() {
       return t('demo.settings.plugins.description')
     },
-    // 插件市场（80）与专业套件（85）同属独立「插件管理」分组，管理排在其后。
+    // 插件市场（80）与 Bundle（85）同属独立「插件管理」分组，管理排在其后。
     order: 90,
     group: 'plugin-management',
     icon: '⬡',
@@ -4120,17 +4120,17 @@ export function createPluginManagerSection() {
 }
 
 /**
- * 专业套件管理分区（ADR-0071 M4）：
- * 展示内置/已安装专业套件、工作台切换与官方套件商店（按需拉取，离线友好）。
+ * Bundle 管理分区（ADR-0071 M4）：
+ * 展示内置/已安装 Bundle、工作台切换与官方 Bundle 目录（按需拉取，离线友好）。
  */
-export function createSuiteManagerSection() {
+export function createBundleManagerSection() {
   return {
-    id: 'bio.suites.manage',
+    id: 'bio.bundles.manage',
     get title() {
-      return t('demo.settings.suites.title')
+      return t('demo.settings.bundles.title')
     },
     get description() {
-      return t('demo.settings.suites.description')
+      return t('demo.settings.bundles.description')
     },
     order: 85,
     group: 'plugin-management',
@@ -4139,75 +4139,75 @@ export function createSuiteManagerSection() {
       const { Button, Card, Spacer, StatusChip, TextInput, Toolbar } = context.ui
       const doc = container.ownerDocument ?? globalThis.document
 
-      const suiteCard = Card({
-        title: t('demo.settings.suites.title'),
-        description: t('demo.settings.suites.description'),
+      const bundleCard = Card({
+        title: t('demo.settings.bundles.title'),
+        description: t('demo.settings.bundles.description'),
       })
-      suiteCard.element.dataset.role = 'suites-card'
+      bundleCard.element.dataset.role = 'bundles-card'
 
       const dirHint = doc.createElement('p')
       dirHint.className = 'bio-muted'
-      dirHint.dataset.role = 'suites-dir-hint'
+      dirHint.dataset.role = 'bundles-dir-hint'
       dirHint.hidden = true
 
       let installTarget = ''
       const installInput = TextInput({
         value: '',
-        placeholder: t('demo.settings.suites.installPlaceholder'),
-        ariaLabel: t('demo.settings.suites.installAria'),
+        placeholder: t('demo.settings.bundles.installPlaceholder'),
+        ariaLabel: t('demo.settings.bundles.installAria'),
         onInput: (value) => {
           installTarget = value
         },
       })
-      installInput.input.dataset.role = 'suite-install-input'
+      installInput.input.dataset.role = 'bundle-install-input'
 
       const installBtn = Button({
-        label: t('demo.settings.suites.installBtn'),
+        label: t('demo.settings.bundles.installBtn'),
         variant: 'primary',
         size: 'sm',
         onClick: () => {
           void runInstall()
         },
       })
-      installBtn.element.dataset.role = 'suite-install-btn'
+      installBtn.element.dataset.role = 'bundle-install-btn'
 
       const checkUpdatesBtn = Button({
-        label: t('demo.settings.suites.checkUpdatesBtn'),
+        label: t('demo.settings.bundles.checkUpdatesBtn'),
         variant: 'secondary',
         size: 'sm',
         onClick: () => {
           void runCheckUpdates()
         },
       })
-      checkUpdatesBtn.element.dataset.role = 'suite-check-updates-btn'
+      checkUpdatesBtn.element.dataset.role = 'bundle-check-updates-btn'
 
       const updateAllBtn = Button({
-        label: t('demo.settings.suites.updateAllBtn'),
+        label: t('demo.settings.bundles.updateAllBtn'),
         variant: 'secondary',
         size: 'sm',
         onClick: () => {
           void runUpdateAll()
         },
       })
-      updateAllBtn.element.dataset.role = 'suite-update-all-btn'
+      updateAllBtn.element.dataset.role = 'bundle-update-all-btn'
 
       const restartBtn = Button({
-        label: t('demo.settings.suites.restartBtn'),
+        label: t('demo.settings.bundles.restartBtn'),
         variant: 'secondary',
         size: 'sm',
         onClick: () => {
           void runRestart()
         },
       })
-      restartBtn.element.dataset.role = 'suite-restart-btn'
+      restartBtn.element.dataset.role = 'bundle-restart-btn'
       restartBtn.element.hidden = true
 
-      const suiteSpacer = Spacer()
-      const suiteToolbar = Toolbar({
+      const bundleSpacer = Spacer()
+      const bundleToolbar = Toolbar({
         children: [
           installInput.element,
           installBtn.element,
-          suiteSpacer.element,
+          bundleSpacer.element,
           checkUpdatesBtn.element,
           updateAllBtn.element,
           restartBtn.element,
@@ -4218,12 +4218,12 @@ export function createSuiteManagerSection() {
       tableHost.className = 'bio-scroll-x'
       const table = doc.createElement('table')
       table.className = 'bio-table'
-      table.dataset.role = 'suites-table'
+      table.dataset.role = 'bundles-table'
       const thead = doc.createElement('thead')
       const headRow = doc.createElement('tr')
-      for (const col of ['suite', 'source', 'status', 'actions']) {
+      for (const col of ['bundle', 'source', 'status', 'actions']) {
         const th = doc.createElement('th')
-        th.textContent = t(`demo.settings.suites.col.${col}`)
+        th.textContent = t(`demo.settings.bundles.col.${col}`)
         headRow.append(th)
       }
       thead.append(headRow)
@@ -4231,41 +4231,41 @@ export function createSuiteManagerSection() {
       table.append(thead, tbody)
       tableHost.append(table)
 
-      const status = StatusChip({ text: t('demo.settings.suites.loading'), tone: 'muted' })
-      status.element.dataset.role = 'suites-status'
+      const status = StatusChip({ text: t('demo.settings.bundles.loading'), tone: 'muted' })
+      status.element.dataset.role = 'bundles-status'
       const statusLine = doc.createElement('div')
       statusLine.className = 'bio-settings-statusline'
       statusLine.append(status.element)
 
-      suiteCard.body.append(dirHint, suiteToolbar.element, tableHost, statusLine)
+      bundleCard.body.append(dirHint, bundleToolbar.element, tableHost, statusLine)
 
       const catalogCard = Card({
-        title: t('demo.settings.suites.catalog.title'),
-        description: t('demo.settings.suites.catalog.description'),
+        title: t('demo.settings.bundles.catalog.title'),
+        description: t('demo.settings.bundles.catalog.description'),
       })
-      catalogCard.element.dataset.role = 'suite-catalog-card'
+      catalogCard.element.dataset.role = 'bundle-catalog-card'
 
       let catalogQuery = ''
       const catalogSearchInput = TextInput({
         value: '',
-        placeholder: t('demo.settings.suites.catalog.searchPlaceholder'),
-        ariaLabel: t('demo.settings.suites.catalog.searchPlaceholder'),
+        placeholder: t('demo.settings.bundles.catalog.searchPlaceholder'),
+        ariaLabel: t('demo.settings.bundles.catalog.searchPlaceholder'),
         onInput: (value) => {
           catalogQuery = value
-          if (suitesStore.catalogLoaded) renderCatalog()
+          if (bundlesStore.catalogLoaded) renderCatalog()
         },
       })
-      catalogSearchInput.input.dataset.role = 'suite-catalog-search'
+      catalogSearchInput.input.dataset.role = 'bundle-catalog-search'
 
       const catalogLoadBtn = Button({
-        label: t('demo.settings.suites.catalog.loadBtn'),
+        label: t('demo.settings.bundles.catalog.loadBtn'),
         variant: 'secondary',
         size: 'sm',
         onClick: () => {
-          void loadCatalog(suitesStore.catalogLoaded)
+          void loadCatalog(bundlesStore.catalogLoaded)
         },
       })
-      catalogLoadBtn.element.dataset.role = 'suite-catalog-load-btn'
+      catalogLoadBtn.element.dataset.role = 'bundle-catalog-load-btn'
 
       const catalogSpacer = Spacer()
       const catalogToolbar = Toolbar({
@@ -4277,12 +4277,12 @@ export function createSuiteManagerSection() {
       catalogTableHost.hidden = true
       const catalogTable = doc.createElement('table')
       catalogTable.className = 'bio-table'
-      catalogTable.dataset.role = 'suite-catalog-table'
+      catalogTable.dataset.role = 'bundle-catalog-table'
       const catalogThead = doc.createElement('thead')
       const catalogHeadRow = doc.createElement('tr')
-      for (const col of ['suite', 'description', 'action']) {
+      for (const col of ['bundle', 'description', 'action']) {
         const th = doc.createElement('th')
-        th.textContent = t(`demo.settings.suites.catalog.col.${col}`)
+        th.textContent = t(`demo.settings.bundles.catalog.col.${col}`)
         catalogHeadRow.append(th)
       }
       catalogThead.append(catalogHeadRow)
@@ -4291,18 +4291,18 @@ export function createSuiteManagerSection() {
       catalogTableHost.append(catalogTable)
 
       const catalogStatus = StatusChip({
-        text: t('demo.settings.suites.catalog.idle'),
+        text: t('demo.settings.bundles.catalog.idle'),
         tone: 'muted',
       })
-      catalogStatus.element.dataset.role = 'suite-catalog-status'
+      catalogStatus.element.dataset.role = 'bundle-catalog-status'
       const catalogStatusLine = doc.createElement('div')
       catalogStatusLine.className = 'bio-settings-statusline'
       catalogStatusLine.append(catalogStatus.element)
 
       catalogCard.body.append(catalogToolbar.element, catalogTableHost, catalogStatusLine)
-      container.append(suiteCard.element, catalogCard.element)
+      container.append(bundleCard.element, catalogCard.element)
 
-      const suitesStore = createSuitesStore()
+      const bundlesStore = createBundlesStore()
       let catalogLoading = false
       let rowHandles = []
       let rowActionButtons = []
@@ -4333,7 +4333,7 @@ export function createSuiteManagerSection() {
         confirmFn: context.ui?.confirm,
       })
 
-      const clearSuiteRows = () => {
+      const clearBundleRows = () => {
         for (const handle of rowHandles) handle.destroy()
         rowHandles = []
         rowActionButtons = []
@@ -4355,37 +4355,37 @@ export function createSuiteManagerSection() {
         restartBtn.element.hidden = false
       }
 
-      const renderSuites = () => {
-        clearSuiteRows()
+      const renderBundles = () => {
+        clearBundleRows()
         const installedById = new Map()
-        for (const suite of suitesStore.installedSuites) {
-          installedById.set(suite.id, suite)
+        for (const bundle of bundlesStore.installedBundles) {
+          installedById.set(bundle.id, bundle)
         }
-        const availableSet = new Set(suitesStore.availableProfiles.map((p) => p.id))
+        const availableSet = new Set(bundlesStore.availableProfiles.map((p) => p.id))
         const rows = []
         const seenIds = new Set()
 
-        for (const suite of suitesStore.installedSuites) {
-          seenIds.add(suite.id)
+        for (const bundle of bundlesStore.installedBundles) {
+          seenIds.add(bundle.id)
           rows.push({
-            id: suite.id,
-            name: localizeConfigText(suite.name || suite.id),
-            description: localizeConfigText(suite.description ?? ''),
-            kind: suite.kind || 'base',
-            extendsTarget: suite.extends ?? null,
-            source: suite.source || 'user-package',
-            packageName: suite.packageName ?? OFFICIAL_SUITE_PACKAGE_BY_ID[suite.id] ?? null,
-            version: suite.version ?? null,
+            id: bundle.id,
+            name: localizeConfigText(bundle.name || bundle.id),
+            description: localizeConfigText(bundle.description ?? ''),
+            kind: bundle.kind || 'base',
+            extendsTarget: bundle.extends ?? null,
+            source: bundle.source || 'user-package',
+            packageName: bundle.packageName ?? OFFICIAL_BUNDLE_PACKAGE_BY_ID[bundle.id] ?? null,
+            version: bundle.version ?? null,
             installed: true,
-            active: suitesStore.activeProfileId === suite.id,
-            canSwitch: (suite.kind || 'base') === 'base' && availableSet.has(suite.id),
+            active: bundlesStore.activeProfileId === bundle.id,
+            canSwitch: (bundle.kind || 'base') === 'base' && availableSet.has(bundle.id),
             isError: false,
             errorReason: null,
-            updateInfo: suitesStore.findUpdateFor(suite),
+            updateInfo: bundlesStore.findUpdateFor(bundle),
           })
         }
 
-        for (const builtIn of suitesStore.builtInProfiles) {
+        for (const builtIn of bundlesStore.builtInProfiles) {
           if (seenIds.has(builtIn.id)) continue
           seenIds.add(builtIn.id)
           const isInstalled = builtIn.installed !== false && availableSet.has(builtIn.id)
@@ -4396,18 +4396,18 @@ export function createSuiteManagerSection() {
             kind: 'base',
             extendsTarget: null,
             source: 'built-in',
-            packageName: OFFICIAL_SUITE_PACKAGE_BY_ID[builtIn.id] ?? null,
+            packageName: OFFICIAL_BUNDLE_PACKAGE_BY_ID[builtIn.id] ?? null,
             version: null,
             installed: isInstalled,
-            active: suitesStore.activeProfileId === builtIn.id,
-            canSwitch: isInstalled && suitesStore.activeProfileId !== builtIn.id,
+            active: bundlesStore.activeProfileId === builtIn.id,
+            canSwitch: isInstalled && bundlesStore.activeProfileId !== builtIn.id,
             isError: false,
             errorReason: null,
             updateInfo: null,
           })
         }
 
-        for (const err of suitesStore.suiteErrors) {
+        for (const err of bundlesStore.bundleErrors) {
           rows.push({
             id: err.id || basenameOf(err.location),
             name: err.id || basenameOf(err.location),
@@ -4428,7 +4428,7 @@ export function createSuiteManagerSection() {
 
         for (const item of rows) {
           const tr = doc.createElement('tr')
-          tr.dataset.suiteId = item.id
+          tr.dataset.bundleId = item.id
 
           const nameCell = doc.createElement('td')
           const title = doc.createElement('div')
@@ -4440,15 +4440,15 @@ export function createSuiteManagerSection() {
 
           const sourceCell = doc.createElement('td')
           if (item.source === 'built-in') {
-            sourceCell.textContent = t('demo.settings.suites.sourceBuiltin')
+            sourceCell.textContent = t('demo.settings.bundles.sourceBuiltin')
           } else if (item.source === 'user-dropin') {
             sourceCell.textContent = item.version
-              ? `${t('demo.settings.suites.sourceDropin')} · v${item.version}`
-              : t('demo.settings.suites.sourceDropin')
+              ? `${t('demo.settings.bundles.sourceDropin')} · v${item.version}`
+              : t('demo.settings.bundles.sourceDropin')
           } else if (item.isError) {
-            sourceCell.textContent = t('demo.settings.suites.statusError')
+            sourceCell.textContent = t('demo.settings.bundles.statusError')
           } else {
-            const parts = [t('demo.settings.suites.sourceNpm')]
+            const parts = [t('demo.settings.bundles.sourceNpm')]
             if (item.version) parts.push(`v${item.version}`)
             if (item.updateInfo?.hasUpdate && item.updateInfo?.latestVersion) {
               parts.push(
@@ -4461,19 +4461,19 @@ export function createSuiteManagerSection() {
           }
 
           const statusCell = doc.createElement('td')
-          let chipText = t('demo.settings.suites.statusNotInstalled')
+          let chipText = t('demo.settings.bundles.statusNotInstalled')
           let chipTone = 'muted'
           if (item.isError) {
-            chipText = t('demo.settings.suites.statusError')
+            chipText = t('demo.settings.bundles.statusError')
             chipTone = 'error'
           } else if (item.active) {
-            chipText = t('demo.settings.suites.statusActive')
+            chipText = t('demo.settings.bundles.statusActive')
             chipTone = 'ok'
           } else if (item.kind === 'addon') {
-            chipText = t('demo.settings.suites.statusAddon', { target: item.extendsTarget ?? '' })
+            chipText = t('demo.settings.bundles.statusAddon', { target: item.extendsTarget ?? '' })
             chipTone = 'ok'
           } else if (item.installed) {
-            chipText = t('demo.settings.suites.statusInstalled')
+            chipText = t('demo.settings.bundles.statusInstalled')
             chipTone = 'ok'
           }
           const chip = StatusChip({ text: chipText, tone: chipTone })
@@ -4485,7 +4485,7 @@ export function createSuiteManagerSection() {
 
           if (!item.isError && !item.installed && item.packageName) {
             const installRowBtn = Button({
-              label: t('demo.settings.suites.installBtn'),
+              label: t('demo.settings.bundles.installBtn'),
               variant: 'primary',
               size: 'sm',
               disabled: busy,
@@ -4493,14 +4493,14 @@ export function createSuiteManagerSection() {
                 void runInstall(item.packageName)
               },
             })
-            installRowBtn.element.dataset.action = 'install-suite'
-            installRowBtn.element.dataset.suiteId = item.id
+            installRowBtn.element.dataset.action = 'install-bundle'
+            installRowBtn.element.dataset.bundleId = item.id
             rowHandles.push(installRowBtn)
             rowActionButtons.push(installRowBtn)
             barChildren.push(installRowBtn.element)
           } else if (!item.isError && !item.active && item.canSwitch) {
             const switchBtn = Button({
-              label: t('demo.settings.suites.switchBtn'),
+              label: t('demo.settings.bundles.switchBtn'),
               variant: 'secondary',
               size: 'sm',
               disabled: busy,
@@ -4508,8 +4508,8 @@ export function createSuiteManagerSection() {
                 void runSwitch(item)
               },
             })
-            switchBtn.element.dataset.action = 'switch-suite'
-            switchBtn.element.dataset.suiteId = item.id
+            switchBtn.element.dataset.action = 'switch-bundle'
+            switchBtn.element.dataset.bundleId = item.id
             rowHandles.push(switchBtn)
             rowActionButtons.push(switchBtn)
             barChildren.push(switchBtn.element)
@@ -4517,7 +4517,7 @@ export function createSuiteManagerSection() {
 
           if (item.source === 'user-package') {
             const updateBtn = Button({
-              label: t('demo.settings.suites.updateRowBtn'),
+              label: t('demo.settings.bundles.updateRowBtn'),
               variant: 'secondary',
               size: 'sm',
               disabled: busy,
@@ -4525,8 +4525,8 @@ export function createSuiteManagerSection() {
                 void runUpdateOne(item)
               },
             })
-            updateBtn.element.dataset.action = 'update-suite'
-            updateBtn.element.dataset.suiteId = item.id
+            updateBtn.element.dataset.action = 'update-bundle'
+            updateBtn.element.dataset.bundleId = item.id
             rowHandles.push(updateBtn)
             rowActionButtons.push(updateBtn)
             barChildren.push(updateBtn.element)
@@ -4534,7 +4534,7 @@ export function createSuiteManagerSection() {
 
           if (item.source === 'user-package' || item.source === 'user-dropin') {
             const removeBtn = Button({
-              label: t('demo.settings.suites.removeRowBtn'),
+              label: t('demo.settings.bundles.removeRowBtn'),
               variant: 'ghost',
               size: 'sm',
               disabled: busy,
@@ -4542,8 +4542,8 @@ export function createSuiteManagerSection() {
                 void runRemoveOne(item)
               },
             })
-            removeBtn.element.dataset.action = 'remove-suite'
-            removeBtn.element.dataset.suiteId = item.id
+            removeBtn.element.dataset.action = 'remove-bundle'
+            removeBtn.element.dataset.bundleId = item.id
             rowHandles.push(removeBtn)
             rowActionButtons.push(removeBtn)
             barChildren.push(removeBtn.element)
@@ -4564,14 +4564,14 @@ export function createSuiteManagerSection() {
 
       const renderCatalog = () => {
         clearCatalogRows()
-        if (!suitesStore.catalogLoaded) {
+        if (!bundlesStore.catalogLoaded) {
           catalogTableHost.hidden = true
           return
         }
         const isEn =
           typeof getLocale === 'function' && String(getLocale()).toLowerCase().startsWith('en')
         const query = (catalogSearchInput.input?.value ?? catalogQuery ?? '').trim().toLowerCase()
-        const filtered = suitesStore.catalogEntries.filter((item) => {
+        const filtered = bundlesStore.catalogEntries.filter((item) => {
           if (query === '') return true
           const haystack = [
             item.id,
@@ -4593,7 +4593,7 @@ export function createSuiteManagerSection() {
           const row = doc.createElement('tr')
           const cell = doc.createElement('td')
           cell.colSpan = 3
-          cell.textContent = t('demo.settings.suites.catalog.emptyMatch')
+          cell.textContent = t('demo.settings.bundles.catalog.emptyMatch')
           row.append(cell)
           catalogTbody.append(row)
           return
@@ -4601,7 +4601,7 @@ export function createSuiteManagerSection() {
 
         for (const item of filtered) {
           const row = doc.createElement('tr')
-          row.dataset.catalogSuiteId = item.id
+          row.dataset.catalogBundleId = item.id
 
           const nameCell = doc.createElement('td')
           const titleLine = doc.createElement('div')
@@ -4617,15 +4617,15 @@ export function createSuiteManagerSection() {
           descCell.textContent = isEn && item.descriptionEn ? item.descriptionEn : item.description
 
           const actionCell = doc.createElement('td')
-          const snapshot = suitesStore.catalogSnapshot(item)
+          const snapshot = bundlesStore.catalogSnapshot(item)
           if (snapshot.active) {
-            const chip = StatusChip({ text: t('demo.settings.suites.statusActive'), tone: 'ok' })
+            const chip = StatusChip({ text: t('demo.settings.bundles.statusActive'), tone: 'ok' })
             catalogRowHandles.push(chip)
             actionCell.append(chip.element)
           } else if (snapshot.installed) {
             if ((item.kind || 'base') === 'base') {
               const btn = Button({
-                label: t('demo.settings.suites.switchBtn'),
+                label: t('demo.settings.bundles.switchBtn'),
                 variant: 'secondary',
                 size: 'sm',
                 disabled: busy,
@@ -4636,14 +4636,14 @@ export function createSuiteManagerSection() {
                   })
                 },
               })
-              btn.element.dataset.action = 'switch-catalog-suite'
-              btn.element.dataset.suiteId = item.id
+              btn.element.dataset.action = 'switch-catalog-bundle'
+              btn.element.dataset.bundleId = item.id
               catalogRowHandles.push(btn)
               catalogActionButtons.push(btn)
               actionCell.append(btn.element)
             } else {
               const chip = StatusChip({
-                text: t('demo.settings.suites.statusInstalled'),
+                text: t('demo.settings.bundles.statusInstalled'),
                 tone: 'ok',
               })
               catalogRowHandles.push(chip)
@@ -4658,7 +4658,7 @@ export function createSuiteManagerSection() {
             actionCell.append(chip.element)
           } else {
             const btn = Button({
-              label: t('demo.settings.suites.installBtn'),
+              label: t('demo.settings.bundles.installBtn'),
               variant: 'primary',
               size: 'sm',
               disabled: busy,
@@ -4666,7 +4666,7 @@ export function createSuiteManagerSection() {
                 void runInstall(item.packageName)
               },
             })
-            btn.element.dataset.action = 'install-catalog-suite'
+            btn.element.dataset.action = 'install-catalog-bundle'
             btn.element.dataset.packageName = item.packageName
             catalogRowHandles.push(btn)
             catalogActionButtons.push(btn)
@@ -4680,38 +4680,38 @@ export function createSuiteManagerSection() {
 
       const refresh = async ({ syncStatus = true } = {}) => {
         if (disposed) return
-        if (syncStatus) setStatus(t('demo.settings.suites.loading'), 'muted')
+        if (syncStatus) setStatus(t('demo.settings.bundles.loading'), 'muted')
         try {
-          const { stateResult } = await refreshSuitesData(suitesStore, { stateOnly: true })
+          const { stateResult } = await refreshBundlesData(bundlesStore, { stateOnly: true })
           if (disposed) return
           if (!stateResult.ok) {
-            setStatus(suitesStateFailureText(stateResult), 'error')
+            setStatus(bundlesStateFailureText(stateResult), 'error')
             return
           }
-          if (suitesStore.suitesDir !== '') {
-            dirHint.textContent = t('demo.settings.suites.dirHint', {
-              dir: suitesStore.suitesDir,
+          if (bundlesStore.bundlesDir !== '') {
+            dirHint.textContent = t('demo.settings.bundles.dirHint', {
+              dir: bundlesStore.bundlesDir,
             })
             dirHint.hidden = false
           } else {
             dirHint.hidden = true
           }
-          renderSuites()
-          if (suitesStore.catalogLoaded) renderCatalog()
+          renderBundles()
+          if (bundlesStore.catalogLoaded) renderCatalog()
           if (syncStatus) {
-            if (suitesStore.suiteErrors.length > 0) {
+            if (bundlesStore.bundleErrors.length > 0) {
               setStatus(
-                t('demo.settings.suites.readyWithErrors', {
-                  total: suitesStore.availableProfiles.length,
-                  errors: suitesStore.suiteErrors.length,
+                t('demo.settings.bundles.readyWithErrors', {
+                  total: bundlesStore.availableProfiles.length,
+                  errors: bundlesStore.bundleErrors.length,
                 }),
                 'warn',
               )
             } else {
               setStatus(
-                t('demo.settings.suites.ready', {
-                  total: suitesStore.availableProfiles.length,
-                  installed: suitesStore.installedSuites.length,
+                t('demo.settings.bundles.ready', {
+                  total: bundlesStore.availableProfiles.length,
+                  installed: bundlesStore.installedBundles.length,
                 }),
                 'ok',
               )
@@ -4726,28 +4726,28 @@ export function createSuiteManagerSection() {
         if (disposed || catalogLoading) return
         catalogLoading = true
         catalogLoadBtn.update({ disabled: true })
-        setCatalogStatus(t('demo.settings.suites.catalog.loading'), 'muted')
+        setCatalogStatus(t('demo.settings.bundles.catalog.loading'), 'muted')
         try {
-          const result = await suitesStore.loadCatalog(forceRefresh)
+          const result = await bundlesStore.loadCatalog(forceRefresh)
           if (disposed) return
           if (!result.ok) {
             const info = catalogFailureText(result)
             setCatalogStatus(info.text, info.tone)
             return
           }
-          catalogLoadBtn.update({ label: t('demo.settings.suites.catalog.refreshBtn') })
+          catalogLoadBtn.update({ label: t('demo.settings.bundles.catalog.refreshBtn') })
           renderCatalog()
           if (result.stale === true) {
             setCatalogStatus(
-              t('demo.settings.suites.catalog.loadedStale', {
-                count: suitesStore.catalogEntries.length,
+              t('demo.settings.bundles.catalog.loadedStale', {
+                count: bundlesStore.catalogEntries.length,
               }),
               'warn',
             )
           } else {
             setCatalogStatus(
-              t('demo.settings.suites.catalog.loaded', {
-                count: suitesStore.catalogEntries.length,
+              t('demo.settings.bundles.catalog.loaded', {
+                count: bundlesStore.catalogEntries.length,
               }),
               'ok',
             )
@@ -4764,13 +4764,13 @@ export function createSuiteManagerSection() {
             ? overrideTarget
             : (installInput.input?.value ?? installTarget ?? '')
         await actions.install({
-          url: '/api/suites/install',
+          url: '/api/bundles/install',
           target,
-          emptyText: t('demo.settings.suites.emptyTarget'),
+          emptyText: t('demo.settings.bundles.emptyTarget'),
           setStatus,
-          startText: t('demo.settings.suites.installing'),
-          successText: t('demo.settings.suites.installed'),
-          restartText: t('demo.settings.suites.installedNeedsRestart'),
+          startText: t('demo.settings.bundles.installing'),
+          successText: t('demo.settings.bundles.installed'),
+          restartText: t('demo.settings.bundles.installedNeedsRestart'),
           onRestartRequired: showRestart,
           onSuccess: () => {
             if (typeof overrideTarget !== 'string') {
@@ -4784,37 +4784,37 @@ export function createSuiteManagerSection() {
 
       const runCheckUpdates = async () => {
         const result = await actions.checkUpdates({
-          url: '/api/suites/check-updates',
+          url: '/api/bundles/check-updates',
           setStatus,
-          startText: t('demo.settings.suites.checkingUpdates'),
+          startText: t('demo.settings.bundles.checkingUpdates'),
           onResult: (list, payload) => {
-            suitesStore.applyUpdates(list, payload.errors)
-            renderSuites()
+            bundlesStore.applyUpdates(list, payload.errors)
+            renderBundles()
           },
         })
         if (disposed || result === null) return
         const updatableCount = result.updates.filter((item) => item?.hasUpdate === true).length
         if (updatableCount > 0) {
-          setStatus(t('demo.settings.suites.updatesFound', { count: updatableCount }), 'ok')
+          setStatus(t('demo.settings.bundles.updatesFound', { count: updatableCount }), 'ok')
         } else {
-          setStatus(t('demo.settings.suites.noUpdates'), 'ok')
+          setStatus(t('demo.settings.bundles.noUpdates'), 'ok')
         }
       }
 
       const runUpdateAll = async () => {
         await actions.updateAll({
-          url: '/api/suites/update',
-          confirmTitle: t('demo.settings.suites.confirmUpdateAllTitle'),
-          confirmMessage: t('demo.settings.suites.confirmUpdateAll'),
-          confirmOk: t('demo.settings.suites.confirmUpdateOk'),
+          url: '/api/bundles/update',
+          confirmTitle: t('demo.settings.bundles.confirmUpdateAllTitle'),
+          confirmMessage: t('demo.settings.bundles.confirmUpdateAll'),
+          confirmOk: t('demo.settings.bundles.confirmUpdateOk'),
           confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
           setStatus,
-          startText: t('demo.settings.suites.updating'),
-          successText: t('demo.settings.suites.updated'),
-          restartText: t('demo.settings.suites.updatedNeedsRestart'),
+          startText: t('demo.settings.bundles.updating'),
+          successText: t('demo.settings.bundles.updated'),
+          restartText: t('demo.settings.bundles.updatedNeedsRestart'),
           onRestartRequired: showRestart,
           onSuccess: () => {
-            suitesStore.clearUpdates()
+            bundlesStore.clearUpdates()
           },
           refreshState: () => refresh({ syncStatus: false }),
         })
@@ -4822,20 +4822,20 @@ export function createSuiteManagerSection() {
 
       const runUpdateOne = async (item) => {
         await actions.updateOne({
-          url: '/api/suites/update',
+          url: '/api/bundles/update',
           id: item.id,
           name: item.name,
-          confirmTitle: t('demo.settings.suites.confirmUpdateTitle'),
-          confirmMessage: t('demo.settings.suites.confirmUpdateOne', { name: item.name }),
-          confirmOk: t('demo.settings.suites.confirmUpdateOk'),
+          confirmTitle: t('demo.settings.bundles.confirmUpdateTitle'),
+          confirmMessage: t('demo.settings.bundles.confirmUpdateOne', { name: item.name }),
+          confirmOk: t('demo.settings.bundles.confirmUpdateOk'),
           confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
           setStatus,
-          startText: t('demo.settings.suites.updating'),
-          successText: t('demo.settings.suites.updated'),
-          restartText: t('demo.settings.suites.updatedNeedsRestart'),
+          startText: t('demo.settings.bundles.updating'),
+          successText: t('demo.settings.bundles.updated'),
+          restartText: t('demo.settings.bundles.updatedNeedsRestart'),
           onRestartRequired: showRestart,
           onSuccess: () => {
-            suitesStore.forgetUpdates(item)
+            bundlesStore.forgetUpdates(item)
           },
           refreshState: () => refresh({ syncStatus: false }),
         })
@@ -4843,23 +4843,23 @@ export function createSuiteManagerSection() {
 
       const runRemoveOne = async (item) => {
         await actions.removeOne({
-          url: '/api/suites/remove',
+          url: '/api/bundles/remove',
           id: item.id,
           name: item.name,
-          confirmTitle: t('demo.settings.suites.confirmRemoveTitle'),
-          confirmMessage: t('demo.settings.suites.confirmRemove', {
+          confirmTitle: t('demo.settings.bundles.confirmRemoveTitle'),
+          confirmMessage: t('demo.settings.bundles.confirmRemove', {
             name: item.name,
             id: item.id,
           }),
-          confirmOk: t('demo.settings.suites.confirmRemoveOk'),
+          confirmOk: t('demo.settings.bundles.confirmRemoveOk'),
           confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
           setStatus,
-          startText: t('demo.settings.suites.removing'),
-          successText: t('demo.settings.suites.removed'),
-          restartText: t('demo.settings.suites.removedNeedsRestart'),
+          startText: t('demo.settings.bundles.removing'),
+          successText: t('demo.settings.bundles.removed'),
+          restartText: t('demo.settings.bundles.removedNeedsRestart'),
           onRestartRequired: showRestart,
           onSuccess: () => {
-            suitesStore.forgetUpdates(item)
+            bundlesStore.forgetUpdates(item)
           },
           refreshState: () => refresh({ syncStatus: false }),
         })
@@ -4873,15 +4873,15 @@ export function createSuiteManagerSection() {
 
       return () => {
         disposed = true
-        clearSuiteRows()
+        clearBundleRows()
         clearCatalogRows()
         installInput.destroy()
         installBtn.destroy()
         checkUpdatesBtn.destroy()
         updateAllBtn.destroy()
         restartBtn.destroy()
-        suiteSpacer.destroy()
-        suiteToolbar.destroy()
+        bundleSpacer.destroy()
+        bundleToolbar.destroy()
         status.destroy()
         catalogSearchInput.destroy()
         catalogLoadBtn.destroy()
@@ -4893,7 +4893,7 @@ export function createSuiteManagerSection() {
         statusLine.remove()
         catalogTableHost.remove()
         catalogStatusLine.remove()
-        suiteCard.destroy()
+        bundleCard.destroy()
         catalogCard.destroy()
       }
     },
@@ -4904,7 +4904,7 @@ export function createSuiteManagerSection() {
  * 插件市场分区（宿主级设置分区）。
  *
  * 为什么把三类入口放在一张设置页里：用户认知里"装个扩展"是一个动作，
- * 但后端按来源分成三条互补的链路——官方套件目录里的 Addon（`/api/suites/*`）、
+ * 但后端按来源分成三条互补的链路——官方 Bundle 目录里的 Addon（`/api/bundles/*`）、
  * 官方插件目录（`/api/plugins/catalog` + `/api/plugins/*`）、以及直接按 npm 包
  * 名安装的外部用户插件。市场只负责把它们汇到一个界面，**不新建后端路由**，
  * 安装/更新/卸载仍走原有的 SSE/确认/重启流程。
@@ -4912,11 +4912,11 @@ export function createSuiteManagerSection() {
  * 关键决策：
  *  - 目录在打开分区时按需加载；失败/离线/缓存/空态都在状态条与表内说明，
  *    刷新按钮同时承担重试入口，离线时不会静默显示空表；
- *  - 官方 Addon 的 `extends` 解析到基础套件：基础套件未安装时在行内提示，
- *    并在市场内直接提供"安装基础套件"按钮（目录缺项时回退到官方包名表）；
+ *  - 官方 Addon 的 `extends` 解析到 Base Bundle：Base Bundle 未安装时在行内提示，
+ *    并在市场内直接提供"安装 Base Bundle"按钮（目录缺项时回退到官方包名表）；
  *  - 内置插件只提供启用/禁用，绝不渲染"卸载"按钮——它属于宿主安装包，
  *    假卸载会误导用户以为重装即可恢复；
- *  - 操作完成后只刷新 `/api/plugins` 或 `/api/suites` 的已安装状态，不重复
+ *  - 操作完成后只刷新 `/api/plugins` 或 `/api/bundles` 的已安装状态，不重复
  *    拉目录网络；需要重启时在原卡片显露重启按钮。
  */
 export function createPluginMarketSection() {
@@ -4928,7 +4928,7 @@ export function createPluginMarketSection() {
     get description() {
       return t('demo.settings.market.description')
     },
-    // 「插件管理」分组内市场排在专业套件（85）与插件管理（90）之前，
+    // 「插件管理」分组内市场排在 Bundle（85）与插件管理（90）之前，
     // 让“发现/安装”先于“启用/禁用”；插件配置仍在独立的「插件设置」分组。
     order: 80,
     group: 'plugin-management',
@@ -4961,7 +4961,7 @@ export function createPluginMarketSection() {
         ariaLabel: t('demo.settings.market.addons.searchPlaceholder'),
         onInput: (value) => {
           addonQuery = value
-          if (suitesStore.catalogLoaded) renderAddonRows()
+          if (bundlesStore.catalogLoaded) renderAddonRows()
         },
       })
       addonSearchInput.input.dataset.role = 'market-addons-search'
@@ -4981,7 +4981,7 @@ export function createPluginMarketSection() {
         variant: 'secondary',
         size: 'sm',
         onClick: () => {
-          void runSuiteCheckUpdates()
+          void runBundleCheckUpdates()
         },
       })
       addonCheckBtn.element.dataset.role = 'market-addons-check-updates'
@@ -5228,7 +5228,7 @@ export function createPluginMarketSection() {
       container.append(addonCard.element, pluginCard.element, externalCard.element)
 
       // 三个分区共用同一个仓库实现：已安装状态只从服务端响应推导，不各自维护第二份。
-      const suitesStore = createSuitesStore()
+      const bundlesStore = createBundlesStore()
       const pluginsStore = createPluginsStore()
       let addonRowHandles = []
       let addonRowButtons = []
@@ -5314,15 +5314,15 @@ export function createPluginMarketSection() {
 
       const renderAddonRows = () => {
         clearAddonRows()
-        if (!suitesStore.catalogLoaded) {
+        if (!bundlesStore.catalogLoaded) {
           addonTableHost.hidden = true
           return
         }
-        const addons = suitesStore.catalogEntries.filter((item) => item.kind === 'addon')
+        const addons = bundlesStore.catalogEntries.filter((item) => item.kind === 'addon')
         const query = (addonSearchInput.input?.value ?? addonQuery ?? '').trim().toLowerCase()
         const filtered = addons.filter((item) => {
           if (query === '') return true
-          const snapshot = suitesStore.catalogSnapshot(item)
+          const snapshot = bundlesStore.catalogSnapshot(item)
           const haystack = [
             item.id,
             item.packageName,
@@ -5356,7 +5356,7 @@ export function createPluginMarketSection() {
         for (const item of filtered) {
           const row = doc.createElement('tr')
           row.dataset.addonId = item.id
-          const snapshot = suitesStore.catalogSnapshot(item)
+          const snapshot = bundlesStore.catalogSnapshot(item)
           const bundled = isBundledOfficialAddon(item)
           const base = snapshot.base ?? {
             installed: false,
@@ -5407,11 +5407,11 @@ export function createPluginMarketSection() {
             } else if (!base.installed) {
               chipText = t('demo.settings.market.addons.statusWaitingBase')
               chipTone = 'warn'
-            } else if (suitesStore.activeProfileId === item.extends) {
+            } else if (bundlesStore.activeProfileId === item.extends) {
               chipText = t('demo.settings.market.addons.statusActive')
               chipTone = 'ok'
             } else {
-              chipText = t('demo.settings.suites.statusInstalled')
+              chipText = t('demo.settings.bundles.statusInstalled')
               chipTone = 'ok'
             }
           } else if (item.status === 'coming-soon') {
@@ -5475,10 +5475,10 @@ export function createPluginMarketSection() {
               pushButton(
                 t('demo.settings.market.addons.installBase'),
                 'primary',
-                'install-base-suite',
-                { suiteId: item.extends, packageName: base.packageName },
+                'install-base-bundle',
+                { bundleId: item.extends, packageName: base.packageName },
                 () => {
-                  void runSuiteInstall(base.packageName)
+                  void runBundleInstall(base.packageName)
                 },
               )
             }
@@ -5486,34 +5486,34 @@ export function createPluginMarketSection() {
             if (snapshot.installed) {
               if (snapshot.source !== 'user-dropin' && snapshot.source !== 'builtin') {
                 pushButton(
-                  t('demo.settings.suites.updateRowBtn'),
+                  t('demo.settings.bundles.updateRowBtn'),
                   'secondary',
                   'update-addon',
-                  { suiteId: item.id },
+                  { bundleId: item.id },
                   () => {
-                    void runSuiteUpdate(item)
+                    void runBundleUpdate(item)
                   },
                 )
               }
               if (snapshot.source !== 'builtin') {
                 pushButton(
-                  t('demo.settings.suites.removeRowBtn'),
+                  t('demo.settings.bundles.removeRowBtn'),
                   'danger',
                   'remove-addon',
-                  { suiteId: item.id },
+                  { bundleId: item.id },
                   () => {
-                    void runSuiteRemove(item)
+                    void runBundleRemove(item)
                   },
                 )
               }
             } else if (item.status !== 'coming-soon') {
               pushButton(
-                t('demo.settings.suites.installBtn'),
+                t('demo.settings.bundles.installBtn'),
                 base.installed ? 'primary' : 'secondary',
                 'install-addon',
-                { suiteId: item.id, packageName: item.packageName },
+                { bundleId: item.id, packageName: item.packageName },
                 () => {
-                  void runSuiteInstall(item.packageName)
+                  void runBundleInstall(item.packageName)
                 },
               )
             }
@@ -5648,7 +5648,7 @@ export function createPluginMarketSection() {
           setAddonStatus(t('demo.settings.market.addons.loading'), 'muted')
         }
         try {
-          const { stateResult, catalogResult } = await refreshSuitesData(suitesStore, {
+          const { stateResult, catalogResult } = await refreshBundlesData(bundlesStore, {
             forceCatalog,
             stateOnly,
             includeBuiltinAddons: true,
@@ -5656,7 +5656,7 @@ export function createPluginMarketSection() {
           if (disposed) return
           const stateOk = stateResult.ok
           if (!stateOk) {
-            setAddonStatus(suitesStateFailureText(stateResult), 'error')
+            setAddonStatus(bundlesStateFailureText(stateResult), 'error')
           }
           if (!stateOnly && catalogResult !== null) {
             if (!catalogResult.ok) {
@@ -5666,7 +5666,7 @@ export function createPluginMarketSection() {
               )
               setAddonStatus(info.text, info.tone)
             } else if (stateOk && syncStatus) {
-              const addonCount = suitesStore.catalogEntries.filter(
+              const addonCount = bundlesStore.catalogEntries.filter(
                 (item) => item.kind === 'addon',
               ).length
               if (catalogResult.stale === true) {
@@ -5682,7 +5682,7 @@ export function createPluginMarketSection() {
               }
             }
           }
-          if (suitesStore.catalogLoaded || stateOk) renderAddonRows()
+          if (bundlesStore.catalogLoaded || stateOk) renderAddonRows()
         } finally {
           addonRefreshing = false
           if (!disposed) syncControls()
@@ -5765,74 +5765,74 @@ export function createPluginMarketSection() {
         externalRestartBtn.element.hidden = false
       }
 
-      const runSuiteInstall = async (target) => {
+      const runBundleInstall = async (target) => {
         await actions.install({
-          url: '/api/suites/install',
+          url: '/api/bundles/install',
           target,
-          emptyText: t('demo.settings.suites.emptyTarget'),
+          emptyText: t('demo.settings.bundles.emptyTarget'),
           setStatus: setAddonStatus,
-          startText: t('demo.settings.suites.installing'),
-          successText: t('demo.settings.suites.installed'),
-          restartText: t('demo.settings.suites.installedNeedsRestart'),
+          startText: t('demo.settings.bundles.installing'),
+          successText: t('demo.settings.bundles.installed'),
+          restartText: t('demo.settings.bundles.installedNeedsRestart'),
           onRestartRequired: showAddonRestart,
           refreshState: () => refreshAddons({ stateOnly: true, syncStatus: false }),
         })
       }
 
-      const runSuiteUpdate = async (item) => {
+      const runBundleUpdate = async (item) => {
         await actions.updateOne({
-          url: '/api/suites/update',
+          url: '/api/bundles/update',
           id: item.id,
           name: localizedName(item),
-          confirmTitle: t('demo.settings.suites.confirmUpdateTitle'),
-          confirmMessage: t('demo.settings.suites.confirmUpdateOne', {
+          confirmTitle: t('demo.settings.bundles.confirmUpdateTitle'),
+          confirmMessage: t('demo.settings.bundles.confirmUpdateOne', {
             name: localizedName(item),
           }),
-          confirmOk: t('demo.settings.suites.confirmUpdateOk'),
+          confirmOk: t('demo.settings.bundles.confirmUpdateOk'),
           confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
           setStatus: setAddonStatus,
-          startText: t('demo.settings.suites.updating'),
-          successText: t('demo.settings.suites.updated'),
-          restartText: t('demo.settings.suites.updatedNeedsRestart'),
+          startText: t('demo.settings.bundles.updating'),
+          successText: t('demo.settings.bundles.updated'),
+          restartText: t('demo.settings.bundles.updatedNeedsRestart'),
           onRestartRequired: showAddonRestart,
           onSuccess: () => {
-            suitesStore.forgetUpdates(item)
+            bundlesStore.forgetUpdates(item)
           },
           refreshState: () => refreshAddons({ stateOnly: true, syncStatus: false }),
         })
       }
 
-      const runSuiteRemove = async (item) => {
+      const runBundleRemove = async (item) => {
         await actions.removeOne({
-          url: '/api/suites/remove',
+          url: '/api/bundles/remove',
           id: item.id,
           name: localizedName(item),
-          confirmTitle: t('demo.settings.suites.confirmRemoveTitle'),
-          confirmMessage: t('demo.settings.suites.confirmRemove', {
+          confirmTitle: t('demo.settings.bundles.confirmRemoveTitle'),
+          confirmMessage: t('demo.settings.bundles.confirmRemove', {
             name: localizedName(item),
             id: item.id,
           }),
-          confirmOk: t('demo.settings.suites.confirmRemoveOk'),
+          confirmOk: t('demo.settings.bundles.confirmRemoveOk'),
           confirmCancel: t('demo.settings.plugins.ext.confirmCancel'),
           setStatus: setAddonStatus,
-          startText: t('demo.settings.suites.removing'),
-          successText: t('demo.settings.suites.removed'),
-          restartText: t('demo.settings.suites.removedNeedsRestart'),
+          startText: t('demo.settings.bundles.removing'),
+          successText: t('demo.settings.bundles.removed'),
+          restartText: t('demo.settings.bundles.removedNeedsRestart'),
           onRestartRequired: showAddonRestart,
           onSuccess: () => {
-            suitesStore.forgetUpdates(item)
+            bundlesStore.forgetUpdates(item)
           },
           refreshState: () => refreshAddons({ stateOnly: true, syncStatus: false }),
         })
       }
 
-      const runSuiteCheckUpdates = async () => {
+      const runBundleCheckUpdates = async () => {
         const result = await actions.checkUpdates({
-          url: '/api/suites/check-updates',
+          url: '/api/bundles/check-updates',
           setStatus: setAddonStatus,
           startText: t('demo.settings.market.addons.checking'),
           onResult: (list, payload) => {
-            suitesStore.applyUpdates(list, payload.errors)
+            bundlesStore.applyUpdates(list, payload.errors)
             renderAddonRows()
           },
         })

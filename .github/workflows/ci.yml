@@ -83,12 +83,12 @@ jobs:
           path: /tmp/pnpm-test.log
           if-no-files-found: ignore
 
-      # wall-clock 性能断言不进并发套件（会被 CPU 抢占放大成假红），单独串行跑。
+      # wall-clock 性能断言不进并发 Bundle（会被 CPU 抢占放大成假红），单独串行跑。
       - name: Run performance assertions (serial)
         run: BIO_PERF=1 node --test packages/bio-struct-model/src/derive-v7.test.ts
 
-  suite-plugin-install-e2e:
-    name: Suite & Plugin Install E2E (real npm)
+  bundle-plugin-install-e2e:
+    name: Bundle & Plugin Install E2E (real npm)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -110,35 +110,35 @@ jobs:
       - name: Build workspace
         run: pnpm run build
 
-      # 真实 npm 安装当前 workspace 的套件/插件（本地临时 registry），再起隔离服务端
+      # 真实 npm 安装当前 workspace 的 Bundle/插件（本地临时 registry），再起隔离服务端
       # 走 HTTP API 完成安装/切换/求解/重启/卸载。外部依赖（fem-wasm / cordis /
       # three / web-ifc 等）从上游 npm registry 安装；Bio workspace 包不会从公网取。
       # --keep / --temp-root 只在失败时用于上传诊断，下一步始终清理。
-      - name: Run suite/plugin lifecycle E2E
+      - name: Run bundle/plugin lifecycle E2E
         shell: bash
         run: |
           set -o pipefail
-          node scripts/e2e-suite-plugin-lifecycle.mjs \
+          node scripts/e2e-bundle-plugin-lifecycle.mjs \
             --keep \
-            --temp-root .suite-plugin-e2e-tmp \
-            2>&1 | tee suite-plugin-e2e.log
+            --temp-root .bundle-plugin-e2e-tmp \
+            2>&1 | tee bundle-plugin-e2e.log
 
       - name: Upload diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: suite-plugin-e2e-diagnostics
+          name: bundle-plugin-e2e-diagnostics
           path: |
-            suite-plugin-e2e.log
-            .suite-plugin-e2e-tmp
+            bundle-plugin-e2e.log
+            .bundle-plugin-e2e-tmp
           if-no-files-found: ignore
 
       - name: Cleanup E2E temp directory
         if: always()
         shell: bash
-        run: rm -rf .suite-plugin-e2e-tmp
+        run: rm -rf .bundle-plugin-e2e-tmp
 
-  ui-suite-plugin-e2e:
+  ui-bundle-plugin-e2e:
     name: Settings UI Install E2E (real npm + Playwright)
     # Playwright 1.59.1 rejects the ubuntu26.04 image used by ubuntu-latest
     # ("Playwright does not support chromium on ubuntu26.04-x64"); keep this
@@ -175,14 +175,14 @@ jobs:
           pnpm install --frozen-lockfile --ignore-workspace
           ./node_modules/.bin/playwright install --with-deps chromium
 
-      # 真实浏览器打开设置页 → 安装 struct/cad → 切换/求解 → 重启/刷新持久化 →
+      # 真实浏览器打开设置页 → 安装 struct/cad Bundle → 切换/求解 → 重启/刷新持久化 →
       # UI 卸载 → 安装/启停/卸载外部插件。--keep / --temp-root 只在失败时上传诊断。
       - name: Run browser settings UI lifecycle E2E
         shell: bash
         run: |
           set -o pipefail
           node tests/e2e-ui/browser-lifecycle.mjs \
-            --suites struct,cad \
+            --bundles struct,cad \
             --keep \
             --temp-root .ui-e2e-tmp \
             2>&1 | tee ui-e2e.log
@@ -231,7 +231,7 @@ jobs:
       - name: Stage desktop resources (pnpm deploy --prod)
         run: node packages/bio-desktop/scripts/stage-desktop.mjs
 
-      - name: Boot staged server & verify default modeling suite
+      - name: Boot staged server & verify default modeling workbench
         run: |
           node packages/bio-desktop/scripts/smoke-desktop-package.mjs \
             --resources packages/bio-desktop/stage/resources

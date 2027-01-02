@@ -17,8 +17,8 @@
 
 import type { BioBundleManifest } from '@building-in-one/bio-bundle'
 
-/** 体块 addon 的 layer id（也是 addon 包名，便于装配报告/锁文件直接认出）。 */
-export const ARCH_MASS_ADDON_LAYER_ID = '@building-in-one/bio-bundle-addon-arch-mass'
+/** 体块 addon 的 layer id（稳定且与包名解耦，只用于装配报告与锁文件）。 */
+export const ARCH_MASS_ADDON_LAYER_ID = 'addon-arch-mass'
 
 /** 官方 addon bundle：把 `bio-plugin-arch-mass` 叠加到 `arch-scheme`。 */
 export const ARCH_MASS_ADDON: BioBundleManifest = {
@@ -42,7 +42,7 @@ export const ARCH_MASS_ADDON: BioBundleManifest = {
   order: 40,
   layers: [
     {
-      bundle: ARCH_MASS_ADDON_LAYER_ID,
+      layerId: ARCH_MASS_ADDON_LAYER_ID,
       manifests: [
         {
           id: 'bio-plugin-arch-mass',

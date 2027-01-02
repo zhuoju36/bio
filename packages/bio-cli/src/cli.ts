@@ -3,7 +3,7 @@
  * BiO（Building in One）一键启动入口。
  *
  * 职责：
- *  1. 解析 CLI 参数，默认启动三维建模套件（`modeling`）；
+ *  1. 解析 CLI 参数，默认启动三维建模工作台（`modeling`）；
  *  2. 准备跨平台用户数据目录并注入随包分发的 WASM 内核路径；
  *  3. 作为薄守护进程拉起 BiO 服务端：收到退出码 75（平滑重启）自动重新拉起；
  *  4. 服务就绪后自动打开默认浏览器（可用 `--no-open` 关闭）。
@@ -26,7 +26,7 @@ import {
   resolveServerEntry,
 } from './paths.ts'
 import { runPluginCommand } from './plugin-commands.ts'
-import { ensureSuiteForProfile, runSuiteCommand } from './suite-commands.ts'
+import { ensureBundleForProfile, runBundleCommand } from './bundle-commands.ts'
 import { runValidateCommand } from './validate-command.ts'
 
 function readCliVersion(): string {
@@ -73,8 +73,8 @@ async function main(): Promise<void> {
     if (code !== 0) process.exit(code)
     return
   }
-  if (rawArgs[0] === 'suite') {
-    const code = await runSuiteCommand(rawArgs.slice(1), version)
+  if (rawArgs[0] === 'bundle') {
+    const code = await runBundleCommand(rawArgs.slice(1), version)
     if (code !== 0) process.exit(code)
     return
   }
@@ -109,7 +109,7 @@ async function main(): Promise<void> {
     process.exit(1)
   }
 
-  const ensured = await ensureSuiteForProfile({
+  const ensured = await ensureBundleForProfile({
     profile: args.profile,
     serverRoot: dirname(serverEntry),
     autoInstall: args.autoInstall,
@@ -159,7 +159,7 @@ async function main(): Promise<void> {
             BIO_HEADLESS_HOST: args.host,
             BIO_HEADLESS_CONFIRM_POLICY: args.confirmPolicy,
             BIO_HEADLESS_ALLOW_PROFILE_SWITCH: args.allowProfileSwitch ? '1' : '0',
-            BIO_HEADLESS_ALLOW_SUITE_MANAGE: args.allowSuiteManage ? '1' : '0',
+            BIO_HEADLESS_ALLOW_BUNDLE_MANAGE: args.allowBundleManage ? '1' : '0',
             ...(args.token ? { BIO_HEADLESS_TOKEN: args.token } : {}),
           }
         : {}),
@@ -167,8 +167,8 @@ async function main(): Promise<void> {
 
     console.log(
       args.headless
-        ? `[bio] 启动 BiO Headless v${version}（套件：${args.profile}，地址：${baseUrl}，数据目录：${dataDir}）`
-        : `[bio] 启动 BiO v${version}（套件：${args.profile}，地址：${baseUrl}，数据目录：${dataDir}）`,
+        ? `[bio] 启动 BiO Headless v${version}（工作台：${args.profile}，地址：${baseUrl}，数据目录：${dataDir}）`
+        : `[bio] 启动 BiO v${version}（工作台：${args.profile}，地址：${baseUrl}，数据目录：${dataDir}）`,
     )
 
     const child = spawn(process.execPath, [serverEntry], {

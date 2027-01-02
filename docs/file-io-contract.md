@@ -13,7 +13,7 @@
   `BIO_SERVER_FILES` 演示模式自动提升、二维按本机路径打开、桌面壳原生文件
   对话框（`window.__BIO_HOST__.fileDialog`，Electron 45 真机验收）。
   见 §4.4 / §6.3 / §6.4。
-- **M4（已完成）**：BIM 查看套件的「打开项目」/「导入 IFC」接入统一文件
+- **M4（已完成）**：BIM 查看工作台的「打开项目」/「导入 IFC」接入统一文件
   IO（`api.fileIO.pick`）——桌面壳走原生对话框，Web 端走浏览器上传；项目
   上传文本直接校验打开，IFC 上传内容寻址落到数据目录后按真实路径进链接
   注册表。见 §6.5。
@@ -496,7 +496,7 @@ window.__BIO_HOST__.fileDialog.save({
 | `file-io-m3b-acceptance.mjs` | 18/18（2D 本机 DXF 打开 / 保存回写 / 拖放；3D `.3dm` / `.dxf` 拖放；serverFiles 动态根与自动提升） |
 | `file-io-m3-electron-acceptance.mjs` | 10/10（真实 Electron 45 + GTK：open 取消 / 选中返回路径、save 取消 / 返回建议名路径、openDirectory 取消；preload/IPC 与服务端 roots 校验） |
 
-### 6.5 M4（BIM 查看套件：打开 / 导入）
+### 6.5 M4（BIM 查看工作台：打开 / 导入）
 
 | 文件 | 变更 |
 | --- | --- |

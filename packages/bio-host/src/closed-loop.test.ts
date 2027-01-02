@@ -16,11 +16,11 @@ const PROFILE: BioProfile = {
   name: '测试',
   layers: [
     {
-      bundle: 'base',
+      layerId: 'base',
       manifests: [{ id: 'fixture', entry: './fixtures/plugin.ts' }],
     },
     {
-      bundle: 'custom',
+      layerId: 'custom',
       manifests: [
         {
           id: 'configurable',
@@ -136,7 +136,7 @@ test('装配：fiber 构造失败不会被报成已装配', async () => {
     name: 'bad',
     layers: [
       {
-        bundle: 'bad',
+        layerId: 'bad',
         manifests: [{ id: 'bio-plugin-cad', entry: '@building-in-one/bio-plugin-cad' }],
       },
     ],

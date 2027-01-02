@@ -1,9 +1,28 @@
-# bundle：可组合、可分发、可锁定的装配单元（P230）
+# Bundle 与 Profile：安装单元与运行装配（P230）
 
 - 状态：P230 **第一步**——契约 / 组合 / 包 / 测试。不含 UI、安装器、npm 发布。
 - 关联：ADR-0012（同二进制不同 profile）、`docs/p8.1-arch-scheme-profile.md`、
-  `docs/architecture/repo-split-strategy.md`（"bundle 从字符串变成真包"）。
-- 代码：`packages/bio-bundle`（契约）、`packages/bio-bundle-arch-scheme`（官方 base）。
+  `docs/architecture/repo-split-strategy.md`（"bundle 从字符串变成真包"）、
+  [ADR-0107](adr/0107-bundle-profile-terminology-and-base-bundle-packages.md)（术语与安装通道统一）。
+- 代码：`packages/bio-bundle`（契约）、`packages/bio-bundle-arch-scheme`（官方 Base Bundle）。
+
+## 0. 术语与边界
+
+| 名词 | 定义 | 生命周期 |
+|---|---|---|
+| **Bundle** | 可发布、可安装、可锁版本的清单；`kind` 只有 `base` / `addon` | 安装、升级、卸载 |
+| **Base Bundle** | 一个专业工作台的唯一基础包；自身可独立启动，`id` 就是 Profile id | 安装 |
+| **Addon Bundle** | 只通过 `extends` 叠加到某个 Base 的可选扩展 | 安装 |
+| **Profile** | Bundle 组合后的可执行装配（`BioProfile`） | 启动、切换 |
+| **Layer** | Profile 内部的排序与覆盖单位，不是可安装包 | 组成 |
+| **Plugin** | 真正的功能代码单元 | 加载、卸载 |
+
+Suite 不是第三种 Bundle，也不是代码契约或命令入口；新增文档与代码不再使用该词。
+
+**一个 Profile id 只对应一份 Base Bundle 清单。** Base 必须能独立启动；标准能力进
+Base，可选能力进 Addon。不再用另一个 `kind: "base"` 的元包把 Base 和多个 Addon
+再包一层。内置 Profile 可以预装推荐的官方 Addon，但外部安装 Base 后，Addon 按需
+单独安装；两条路径最终都走同一个组合器。
 
 ## 1. 为什么需要 bundle
 
@@ -19,22 +38,23 @@ profile 回答"这次装哪些插件"，是**命名组合**；但它一直只是
 bundle 就是这三件事的载体。profile 仍然是装配结果，**不是**被替换掉的概念。
 
 ```
-base bundle（arch-scheme）
+Base Bundle（arch-scheme）
    └── layers[0] AI 助手（bio-plugin-ai）
    └── layers[1] 命令运行时（bio-plugin-command）
    └── layers[2] 三维视口薄插件（bio-plugin-viewport，Phase 6）
    └── layers[3] 三维 CAD（bio-plugin-cad3d）
-addon bundle（第三方，可选）…叠加/显式覆盖…
+Addon Bundle（第三方，可选）…叠加/显式覆盖…
         ↓ composeBundles()
 BioProfile + lock + diagnostics
 ```
 
-## 2. 两个包
+## 2. 契约包与官方 Base Bundle
 
 | 包 | 职责 |
 |---|---|
 | `@building-in-one/bio-bundle` | 类型、`validateBioBundle`、`composeBundles`、semver 判定。不碰文件系统/网络/UI。 |
-| `@building-in-one/bio-bundle-arch-scheme` | 官方 base：`ARCH_SCHEME_BUNDLE` + `createArchSchemeProfile()` + 分发用 `bundle.json`。 |
+| `@building-in-one/bio-bundle-{cad,modeling,arch-scheme,struct,bim}` | 五个官方 Base Bundle：各自持有清单、`create*BaseProfile()` 与分发用 `bundle.json`。 |
+| `@building-in-one/bio-bundle-addon-*` | 官方 Addon Bundle，只通过 `extends` 叠加到对应 Base。 |
 
 `bundle.json` 不是第二份事实来源：`src/manifest.ts` 是唯一来源，根目录 json 由
 `src/manifest.test.ts` 同源校验（不一致即失败）。
@@ -46,12 +66,12 @@ BioProfile + lock + diagnostics
 | 字段 | 说明 |
 |---|---|
 | `schemaVersion: 1` | 清单格式版本；不兼容变更时升版本 |
-| `kind: 'base' \| 'addon'` | base 是组合起点，addon 只能叠在 base 上 |
+| `kind: 'base' \| 'addon'` | Base 是组合起点，Addon 只能叠在 Base 上 |
 | `id` / `name` / `description` | id 全局唯一（小写字母数字 `.-_`），profile 的 id/name/description 取自 base |
 | `version` | bundle 自身 semver |
 | `publisher` | `{ id, name?, official?, verified? }`：**仅展示/信任元数据** |
 | `extends` | addon 必填：`'base-id'` 或 `{ bundle, range? }` |
-| `layers` | **有序** `ProfileLayer[]`，复用 bio-core 的层/插件 manifest 类型 |
+| `layers` | **有序** `ProfileLayer[]`；每层用 `layerId` 标识，复用 bio-core 的层/插件 manifest 类型 |
 | `capabilities` | 合并去重的能力标签，只进 lock 供 UI/审计 |
 | `permissions` | 声明权限；第一版只用于校验 `overrides` |
 | `overrides` | 要**显式替换**的 layer id（需要 `profile.override`） |
@@ -100,7 +120,7 @@ addon 要换掉已有层，必须同时满足：
 2. `overrides` 里列出目标 layer id，且该 layer 已存在（base 或更早的 addon）；
 3. addon 提供一个**同 id 的 layer**。
 
-替换保持原位置（不追加到末尾），lock 的 `layers[].bundle` 记录替换者。
+替换保持原位置（不追加到末尾），lock 的 `layers[].providedBy` 记录替换者。
 后续 addon 再覆盖同一层时，后应用者生效。
 
 示例：
@@ -115,10 +135,10 @@ const addon: BioBundleManifest = {
   publisher: { id: 'acme' }, // 第三方：规则与官方完全相同
   extends: { bundle: 'arch-scheme', range: '^0.1.0' },
   permissions: ['ui.ribbon', 'profile.override'],
-  overrides: ['@building-in-one/bio-bundle-ai'],
+  overrides: ['ai'],
   layers: [
     {
-      bundle: '@building-in-one/bio-bundle-ai',
+      layerId: 'ai',
       manifests: [{ id: 'bio-plugin-ai-office', entry: '...', client: './client/index.js' }],
     },
   ],
@@ -161,7 +181,7 @@ interface BioBundleLock {
   schemaVersion: 1
   profileId: string
   bundles: { id, version, publisherId, kind }[]   // base 在前，addons 按装配顺序
-  layers: { id, bundle, manifests: string[] }[]   // id=layer id；bundle=提供它的 bundle
+  layers: { id, providedBy, manifests: string[] }[] // id=layer id；providedBy=提供它的 Bundle
   capabilities: string[]                          // 合并去重后排序
 }
 ```
@@ -175,14 +195,18 @@ interface BioBundleLock {
 `examples/bio-demo-web/src/profiles.ts` 里 `arch-scheme` 不再手写层：
 
 ```ts
-const composition = composeBundles({ base: ARCH_SCHEME_BUNDLE })
+const composition = composeBundles({
+  base: ARCH_SCHEME_BUNDLE,
+  addons: [SUNLIGHT_ADDON, SITE_ADDON, METRICS_ADDON, ARCH_MASS_ADDON],
+})
 if (composition.profile === null) throw new Error(...diagnostics...)
 export const ARCH_SCHEME_PROFILE: BioProfile = composition.profile
 ```
 
-- `STRUCT_PROFILE` / `CAD_ONLY_PROFILE` **仍手写**：只有 `arch-scheme` 抽成
-  官方 base；Phase 6 给 `STRUCT_PROFILE` 手写层新增了与 base 同内容的
-  `@building-in-one/bio-bundle-viewport` 层（`modeling` 复用 base 的 layers）；
+- `STRUCT_PROFILE` / `CAD_ONLY_PROFILE` / `MODELING_PROFILE` / `BIM_PROFILE` 在示例
+  宿主里仍有手写层清单，由测试钉住与对应 Base Bundle 的组合结果一致；内置
+  `arch-scheme` Profile 额外预装四个官方 Addon，安装外部 Base 时 Addon 按需单独安装；
+- 层标识用简短 `layerId`（`ai`、`command`、`viewport`、`cad3d` 等），不与包名共用命名空间；
 - `PROFILES` 顺序、`findProfile` 与既有层语义不变；Phase 6 只新增视口层，
   装配报告顺序与期望清单由 `profile-bundle.test.ts` / `profile-assembly.test.ts`
   钉住；

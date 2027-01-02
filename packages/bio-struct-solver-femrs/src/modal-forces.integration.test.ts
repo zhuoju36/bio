@@ -33,8 +33,8 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const WASM_ENV = process.env['FEMRS_MODULE']?.trim()
 const WASM_CANDIDATES = [
   ...(WASM_ENV ? [resolve(process.cwd(), WASM_ENV)] : []),
-  resolve(HERE, '../../bio-suite-struct/node_modules/@building-in-one/fem-wasm/femrs.js'),
-  resolve(process.cwd(), 'packages/bio-suite-struct/node_modules/@building-in-one/fem-wasm/femrs.js'),
+  resolve(HERE, '../../bio-bundle-struct/node_modules/@building-in-one/fem-wasm/femrs.js'),
+  resolve(process.cwd(), 'packages/bio-bundle-struct/node_modules/@building-in-one/fem-wasm/femrs.js'),
   resolve(HERE, '../node_modules/@building-in-one/fem-wasm/femrs.js'),
   resolve(HERE, '../../../node_modules/@building-in-one/fem-wasm/femrs.js'),
   resolve(process.cwd(), 'node_modules/@building-in-one/fem-wasm/femrs.js'),

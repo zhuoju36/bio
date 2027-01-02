@@ -66,7 +66,7 @@ import {
   createPluginMarketSection,
   createPluginSettingsSections,
   createPythonSandboxSection,
-  createSuiteManagerSection,
+  createBundleManagerSection,
   createUpdatesSection,
 } from './settings-sections.js'
 import { localizeConfigText } from './settings-config-text.js'
@@ -1313,7 +1313,7 @@ const SETTINGS_ICON =
  * 位置一致，也比左栏一个小图标更容易被用户找到。
  *
  * `group: 'system'` 是稳定 id（切语言不变），`groupLabel` 才负责显示。
- * 系统组里只有「设置」是大按钮，放在最前面（order 80）；「切换套件」和
+ * 系统组里只有「设置」是大按钮，放在最前面（order 80）；「切换 Bundle」和
  * 「主题」都是小按钮，排在它后面，由列优先布局放进第二列。
  */
 api.registerRibbonCommand({
@@ -1402,10 +1402,10 @@ shell.registerSettingsSection(
 )
 // 插件管理：宿主级能力（看清单 + 启用/禁用），与按插件 schema 派生的
 // 「插件配置」分区是两件事——配置改参数，管理改**装不装**；三个入口
-// 单独归入左侧「插件管理」组。组内市场先于「专业套件」「插件管理」展示
+// 单独归入左侧「插件管理」组。组内市场先于「Bundle」「插件管理」展示
 // （order 80）：先发现/安装，再启用/禁用。
 shell.registerSettingsSection(createPluginMarketSection())
-shell.registerSettingsSection(createSuiteManagerSection())
+shell.registerSettingsSection(createBundleManagerSection())
 shell.registerSettingsSection(createPluginManagerSection())
 
 // 版本与更新（Phase 1）：只在检测到新版本时在状态栏显示轻量入口，无更新时不占状态栏。
@@ -2037,7 +2037,7 @@ function openProfileSwitchDialog({ api, shell, profile }) {
       title: t('host.profile.title'),
       // 720（wide 档）：5 个专业（含 BIM）排得下一行；620 时第 5 个会换行。
       width: 720,
-      // 不写死高度：专业数会随套件增加（BIM 是第 5 个），固定 278 会把第二行
+      // 不写死高度：专业数会随 Bundle 增加（BIM 是第 5 个），固定 278 会把第二行
       // 裁掉一半——用户只看到图标、看不到"BIM 查看"文字。高度交给内容。
       modal: true,
     })
@@ -2266,9 +2266,9 @@ function openProfileSwitchDialog({ api, shell, profile }) {
 }
 
 /**
- * 注册「文件 → 系统 → 切换套件」（仅当可用 profile 多于一个）。
+ * 注册「文件 → 系统 → 切换 Bundle」（仅当可用 profile 多于一个）。
  *
- * 系统组里设置是唯一的大按钮；切换套件和主题用小按钮、放在第二列。
+ * 系统组里设置是唯一的大按钮；切换 Bundle 和主题用小按钮、放在第二列。
  *
  * 为什么由宿主注册而不是插件：切换是**装配层**的能力（ADR-0012），不属于
  * 任何专业插件；cad-only 下也要有入口，而那时没有任何专业插件被装进来。

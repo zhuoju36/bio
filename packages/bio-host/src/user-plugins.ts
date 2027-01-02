@@ -462,7 +462,7 @@ export function mergeUserPluginsIntoProfile(
       layers: [
         ...baseProfile.layers,
         {
-          bundle: 'user-plugins',
+          layerId: 'user-plugins',
           manifests: userManifests,
         },
       ],

@@ -5,8 +5,8 @@
  *  - 默认剥离内置 AI 助手（`bio-plugin-ai`、`bio-plugin-speech`）与纯前端壳插件
  *    （`bio-plugin-viewport`、`bio-plugin-command`），避免外部 Agent 调用 BiO 时出现
  *    嵌套/递归 AI 调用；
- *  - 默认允许在已安装套件间动态切换（`allowProfileSwitch: true`），但默认禁止通过 HTTP
- *    触发 `npm install/update/remove` 装卸套件（`allowSuiteManage: false`）；
+ *  - 默认允许在已安装 Bundle 间动态切换（`allowProfileSwitch: true`），但默认禁止通过 HTTP
+ *    触发 `npm install/update/remove` 装卸 Bundle（`allowBundleManage: false`）；
  *  - 绑定非回环地址时强制要求配置 Bearer Token，并用常时间比对校验；
  *  - 保持既有交互模式（`enabled: false`）零行为变化。
  */
@@ -51,7 +51,7 @@ export interface HeadlessPolicy {
   readonly allowSolve: boolean
   readonly confirmPolicy: HeadlessConfirmPolicy
   readonly allowProfileSwitch: boolean
-  readonly allowSuiteManage: boolean
+  readonly allowBundleManage: boolean
 }
 
 /** 暴露给 `/api/health` 的脱敏策略摘要（绝不返回 token 原文）。 */
@@ -62,7 +62,7 @@ export interface PublicHeadlessPolicy {
   readonly allowSolve: boolean
   readonly confirmPolicy: HeadlessConfirmPolicy
   readonly allowProfileSwitch: boolean
-  readonly allowSuiteManage: boolean
+  readonly allowBundleManage: boolean
 }
 
 export interface HeadlessBlockedRoute {
@@ -124,10 +124,10 @@ export function resolveHeadlessPolicy(
     true,
     'BIO_HEADLESS_ALLOW_PROFILE_SWITCH',
   )
-  const allowSuiteManage = parseBooleanFlag(
-    env['BIO_HEADLESS_ALLOW_SUITE_MANAGE'],
+  const allowBundleManage = parseBooleanFlag(
+    env['BIO_HEADLESS_ALLOW_BUNDLE_MANAGE'],
     false,
-    'BIO_HEADLESS_ALLOW_SUITE_MANAGE',
+    'BIO_HEADLESS_ALLOW_BUNDLE_MANAGE',
   )
 
   const policy: HeadlessPolicy = {
@@ -137,7 +137,7 @@ export function resolveHeadlessPolicy(
     allowSolve,
     confirmPolicy,
     allowProfileSwitch,
-    allowSuiteManage,
+    allowBundleManage,
   }
   validateHeadlessPolicy(policy)
   return policy
@@ -163,7 +163,7 @@ export function publicHeadlessPolicySummary(policy: HeadlessPolicy): PublicHeadl
     allowSolve: policy.allowSolve,
     confirmPolicy: policy.confirmPolicy,
     allowProfileSwitch: policy.allowProfileSwitch,
-    allowSuiteManage: policy.allowSuiteManage,
+    allowBundleManage: policy.allowBundleManage,
   }
 }
 

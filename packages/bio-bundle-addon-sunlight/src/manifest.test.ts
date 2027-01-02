@@ -24,7 +24,7 @@ test('sunlight addon：只扩展 arch-scheme 的 0.1.x，且 layer 里是真实�
   assert.deepEqual(SUNLIGHT_ADDON.permissions, ['ui.ribbon', 'cad.read'])
   assert.deepEqual(SUNLIGHT_ADDON.engines, { bio: '>=0.1.0' })
   assert.deepEqual(
-    SUNLIGHT_ADDON.layers.map((layer) => layer.bundle),
+    SUNLIGHT_ADDON.layers.map((layer) => layer.layerId),
     [SUNLIGHT_ADDON_LAYER_ID],
   )
   const manifest = SUNLIGHT_ADDON.layers[0]?.manifests[0]
@@ -45,8 +45,8 @@ test('sunlight addon：与 base 组合成功，插件排在 base 的层之后', 
   assert.deepEqual(composition.diagnostics, [])
   assert.equal(composition.ok, true)
   assert.ok(composition.profile !== null)
-  const layerBundles = composition.profile.layers.map((layer) => layer.bundle)
-  assert.equal(layerBundles.at(-1), SUNLIGHT_ADDON_LAYER_ID, 'addon 层必须叠加在 base 之后')
+  const layerIds = composition.profile.layers.map((layer) => layer.layerId)
+  assert.equal(layerIds.at(-1), SUNLIGHT_ADDON_LAYER_ID, 'addon 层必须叠加在 base 之后')
   assert.deepEqual(
     composition.profile.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),
     [

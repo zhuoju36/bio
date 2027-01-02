@@ -158,8 +158,8 @@ interface PackageManifestFromDisk {
  * 直接读盘取 package.json。
  *
  * 不能用 `createRequire(...).resolve()` / `Module._readPackage()`：Node 会把
- * package.json 的读取结果缓存在进程内，连"不存在"也会被记住。套件是在服务端
- * **运行期**才安装到 `~/.bio/suites` 的，启动时先查过一次的 `@building-in-one/fem-wasm`
+ * package.json 的读取结果缓存在进程内，连"不存在"也会被记住。Bundle 是在服务端
+ * **运行期**才安装到 `~/.bio/bundles` 的，启动时先查过一次的 `@building-in-one/fem-wasm`
  * 与 `@building-in-one/draft-wasm/*` 会一直命中"不存在"，切换到新装的 struct/cad 时
  * 求解器 fiber 构造失败。这里绕开 Node 的包缓存，始终以磁盘当前内容为准。
  */
@@ -294,11 +294,11 @@ function resolveOptionalPackageEntryFromDisk(
 }
 
 /**
- * 按给定安装目录解析可选包（如 `~/.bio/suites/node_modules` 里的套件内核）。
+ * 按给定安装目录解析可选包（如 `~/.bio/bundles/node_modules` 里的 Bundle 内核）。
  * 与 `resolveOptionalPackageEntry` 同口径：找不到时返回 `undefined`，不抛异常。
  *
  * 先走 Node 解析（保持既有行为），失败后按磁盘内容再解析一次。后者是运行期
- * 安装套件所必需的：Node 会缓存"package.json 不存在"，而套件恰是在进程启动后
+ * 安装 Bundle 所必需的：Node 会缓存"package.json 不存在"，而 Bundle 恰是在进程启动后
  * 才被 npm 装进来的。
  */
 export function resolveOptionalPackageEntryFromDir(

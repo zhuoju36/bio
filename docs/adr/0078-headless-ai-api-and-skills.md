@@ -1,5 +1,8 @@
 # ADR-0078：无头（Headless）服务端模式——原生 HTTP AI API（OpenAPI）与 Skills 体系
 
+> **术语沿革（ADR-0107）**：本文中的 `bio-suite-*` / Suite / `BIO_SUITES_DIR` / `bio suite` 等名称已统一为 `bio-bundle-*` / Bundle / `BIO_BUNDLES_DIR` / `bio bundle`；历史正文保留原貌，实施与新增文档以 ADR-0107 为准。
+
+
 - **状态**：已实施（M1 原生 HTTP 无头模式 + M2 OpenAPI 3.1 & 自动 Skills + M3 异步 `/api/jobs` & `X-Bio-Session-Id` 多会话隔离均已落地；Docker 镜像按决策暂缓）
 - **日期**：2026-12-23（2026-12-26 评审修订：聚焦原生 HTTP 无头服务，暂不做 MCP；明确支持动态套件切换、并剔除内置 AI 助手避免递归调用）
 - **影响**：`bio-cli`、`examples/bio-demo-web`（新增 `src/headless.ts`、改造 `src/tool-gateway.ts` / `src/health.ts` / `server.ts`）、`scripts/gen-ai-tools-manual.mjs`、新增 `skills/` 自动生成产物（M2）及 `packages/bio-server`（M3）。**不改变文档格式版本 `v9`，不影响既有桌面版与浏览器交互模式的安全边界。**

@@ -4,8 +4,8 @@
  *  1. 清理并生成 `packages/bio-desktop/stage/` 暂存目录；
  *  2. 装配极简 Electron 主进程壳子到 `stage/app/`（`dist/` + `build/` + 扁平化的本体更新依赖）；
  *  3. 通过 `pnpm deploy --prod --legacy` 展平并部署 `@building-in-one/bio-server` 到 `stage/resources/server/`；
- *  4. 同样方式预置默认三维建模套件 `@building-in-one/bio-suite-modeling` 到 `stage/resources/bundled-suites/`，
- *     保证无网首次双开即可直接工作，同时后续仍可在「设置 → 专业套件」按需增删更新。
+ *  4. 同样方式预置默认三维建模 Bundle `@building-in-one/bio-bundle-modeling` 到 `stage/resources/bundled-bundles/`，
+ *     保证无网首次双开即可直接工作，同时后续仍可在「设置 → Bundle」按需增删更新。
  */
 
 import { execFileSync } from 'node:child_process'
@@ -75,18 +75,18 @@ if (!existsSync(join(distDir, 'main.js')) || !existsSync(join(distDir, 'preload.
 const stageRoot = join(packageRoot, 'stage')
 const appStage = join(stageRoot, 'app')
 const serverStage = join(stageRoot, 'resources', 'server')
-const suiteStage = join(
+const bundleStage = join(
   stageRoot,
   'resources',
-  'bundled-suites',
+  'bundled-bundles',
   'node_modules',
   '@building-in-one',
-  'bio-suite-modeling',
+  'bio-bundle-modeling',
 )
 
 rmSync(stageRoot, { recursive: true, force: true })
 mkdirSync(appStage, { recursive: true })
-mkdirSync(dirname(suiteStage), { recursive: true })
+mkdirSync(dirname(bundleStage), { recursive: true })
 
 cpSync(distDir, join(appStage, 'dist'), { recursive: true })
 cpSync(join(packageRoot, 'build'), join(appStage, 'build'), { recursive: true })
@@ -223,17 +223,17 @@ sanitizeAndVerifyStageDir(serverStage, [
   join('node_modules', 'npm', 'bin', 'npm-cli.js'),
 ])
 
-console.log('[bio-desktop] 预置默认套件 @building-in-one/bio-suite-modeling → stage/resources/bundled-suites')
+console.log('[bio-desktop] 预置默认 Bundle @building-in-one/bio-bundle-modeling → stage/resources/bundled-bundles')
 runPnpm([
   '--config.node-linker=hoisted',
   '--filter',
-  '@building-in-one/bio-suite-modeling',
+  '@building-in-one/bio-bundle-modeling',
   'deploy',
   '--prod',
   '--legacy',
-  suiteStage,
+  bundleStage,
 ])
-sanitizeAndVerifyStageDir(suiteStage, [
+sanitizeAndVerifyStageDir(bundleStage, [
   'bundle.json',
   join('node_modules', '@building-in-one', 'bio-plugin-cad3d', 'package.json'),
 ])

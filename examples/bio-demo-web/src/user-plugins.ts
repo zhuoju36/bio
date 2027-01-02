@@ -59,7 +59,7 @@ export function composeProfileWithUserPlugins(
 export function userPluginIdsInProfile(profile: BioProfile): ReadonlySet<string> {
   const ids = new Set<string>()
   for (const layer of profile.layers) {
-    if (layer.bundle !== 'user-plugins') continue
+    if (layer.layerId !== 'user-plugins') continue
     for (const manifest of layer.manifests) {
       ids.add(manifest.id)
     }

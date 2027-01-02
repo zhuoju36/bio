@@ -21,7 +21,7 @@
 pnpm install --frozen-lockfile
 pnpm run build
 node scripts/verify-publish-install.mjs   # pack 全部包 → 装进干净项目 → CLI + 逐包 import
-node scripts/e2e-suite-plugin-lifecycle.mjs  # 真实 npm 安装套件/插件 + 起隔离服务端走完整生命周期
+node scripts/e2e-bundle-plugin-lifecycle.mjs  # 真实 npm 安装 Bundle/插件 + 起隔离服务端走完整生命周期
 ```
 
 - [ ] `verify-publish-install` 通过：所有 tarball 无 `workspace:` 依赖、入口文件
@@ -29,30 +29,30 @@ node scripts/e2e-suite-plugin-lifecycle.mjs  # 真实 npm 安装套件/插件 + 
 - [ ] 失败时先排查：`--keep` 保留临时目录，`--offline` 用 npm 缓存安装（网络受限）；
 - [ ] `pnpm exec tsc -b` 通过。
 
-### 2.1 套件 / 插件真实安装生命周期（E2E）
+### 2.1 Bundle / 插件真实安装生命周期（E2E）
 
-`node scripts/e2e-suite-plugin-lifecycle.mjs`（也可 `pnpm run e2e:suite-plugin`）
-不是 mock：它把当前 workspace 的套件/插件闭包 `pnpm pack` 成 tarball，起一个
+`node scripts/e2e-bundle-plugin-lifecycle.mjs`（也可 `pnpm run e2e:bundle-plugin`）
+不是 mock：它把当前 workspace 的 Bundle/插件闭包 `pnpm pack` 成 tarball，起一个
 仅本机可访问的临时 npm registry，然后用真实 `npm install` 安装到隔离的
-`BIO_SUITES_DIR` / `BIO_PLUGINS_DIR`，并起一个只带服务端 production
+`BIO_BUNDLES_DIR` / `BIO_PLUGINS_DIR`，并起一个只带服务端 production
 dependencies 的隔离服务端，走真实 HTTP API 完成：
 
-- [ ] `bio suite install`（CLI bootstrap）→ `/api/suites` → struct 启动即装配；
-- [ ] 套件树断言：`@building-in-one/bio-suite-struct` 必须从安装树解析出
+- [ ] `bio bundle install`（CLI bootstrap）→ `/api/bundles` → struct 启动即装配；
+- [ ] Bundle 树断言：`@building-in-one/bio-bundle-struct` 必须从安装树解析出
       `@building-in-one/fem-wasm`（`femrs.js` + `femrs_bg.wasm`），服务端日志
-      出现“从已安装套件发现 femrs 内核”；
-- [ ] 套件树断言：`bio-suite-cad` 与 `bio-suite-struct` 必须声明并携带
+      出现“从已安装 Bundle 发现 femrs 内核”；
+- [ ] Bundle 树断言：`bio-bundle-cad` 与 `bio-bundle-struct` 必须声明并携带
       `@building-in-one/draft-wasm` 的 `./io` / `./geom` 入口及 wasm 产物；
-      服务端日志出现“从已安装套件发现 draft-wasm/io|geom 内核”；
-- [ ] `/api/suites/install`（SSE）→ `/api/profile/switch` → 求解冒烟
-      （`solverId=femrs`）→ 重启服务验证套件/激活 profile 持久化；
-- [ ] 移除非激活/激活套件，激活项被移除时回退到默认 `struct`；
-      移除“当前激活且唯一可用”的套件必须被 409 `last-active-profile` 拦截，
+      服务端日志出现“从已安装 Bundle 发现 draft-wasm/io|geom 内核”；
+- [ ] `/api/bundles/install`（SSE）→ `/api/profile/switch` → 求解冒烟
+      （`solverId=femrs`）→ 重启服务验证 Bundle/激活 profile 持久化；
+- [ ] 移除非激活/激活 Bundle，激活项被移除时回退到默认 `struct`；
+      移除“当前激活且唯一可用”的 Bundle 必须被 409 `last-active-profile` 拦截，
       不得清空 `availableProfiles` 或留下旧 runtime；
-- [ ] cad 套件安装后无需本地 `draft-rs` 即可切换到 `cad-only` 并看到 CAD 能力；
-      另用不含 `draft-wasm` 的套件视图验证缺失内核时切换显式 409
+- [ ] cad Bundle 安装后无需本地 `draft-rs` 即可切换到 `cad-only` 并看到 CAD 能力；
+      另用不含 `draft-wasm` 的 Bundle 视图验证缺失内核时切换显式 409
       （`draft-module-missing`）且当前运行时保持不变；
-- [ ] 覆盖全部 5 个官方套件（`--suites struct` 可做快速子集）；
+- [ ] 覆盖全部 5 个官方 Bundle（`--bundles struct` 可做快速子集）；
 - [ ] 外部插件 `@building-in-one/bio-example-hello-plugin` 走
       `/api/plugins/install` → `/api/plugins` → 启/停 → `/api/plugins/remove`，
       并验证 node_modules 与 `plugins/package.json` 清理。
@@ -63,7 +63,7 @@ dependencies 的隔离服务端，走真实 HTTP API 完成：
       等外部依赖从上游安装；**Bio workspace 包不会从公网取**（未打包的
       workspace 包在本地 registry 直接 404）。
 - [ ] 默认端口/目录随机且由脚本清理；失败时用 `--keep` 保留现场。CI 的
-      `suite-plugin-install-e2e` job 在 PR/push 上运行，失败会上传日志与服务端诊断。
+      `bundle-plugin-install-e2e` job 在 PR/push 上运行，失败会上传日志与服务端诊断。
 - [x] **0.1.4 已解决 arch plugin 发布缺口**：`bio-plugin-arch-mass`、
       `bio-plugin-metrics`、`bio-plugin-site`、`bio-plugin-sunlight` 已取消
       `private`、补齐 `publishConfig.access=public`、版本对齐到 `0.1.4`，

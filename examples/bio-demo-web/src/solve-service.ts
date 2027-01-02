@@ -111,14 +111,14 @@ function messageOf(error: unknown): string {
 export async function loadFemrsModule(modulePath: string): Promise<FemrsModule> {
   if (!modulePath || modulePath.trim() === '') {
     throw new SolveKernelUnavailableError(
-      '未配置求解内核（femrs）。请安装结构套件自带的求解组件，或联系管理员。',
+      '未配置求解内核（femrs）。请安装结构工作台自带的求解组件，或联系管理员。',
     )
   }
   const path = isAbsolute(modulePath) ? modulePath : resolve(process.cwd(), modulePath)
   if (!existsSync(path)) {
     throw new SolveKernelUnavailableError(
       `找不到求解内核：${path}。` +
-        '请重新安装结构套件，或联系管理员生成求解内核。',
+        '请重新安装结构工作台，或联系管理员生成求解内核。',
     )
   }
   try {
@@ -126,7 +126,7 @@ export async function loadFemrsModule(modulePath: string): Promise<FemrsModule> 
   } catch (error) {
     throw new SolveKernelUnavailableError(
       `加载求解内核失败：${path}：${messageOf(error)}。` +
-        '求解组件可能不完整或版本不匹配；请重新安装结构套件，或联系管理员。',
+        '求解组件可能不完整或版本不匹配；请重新安装结构工作台，或联系管理员。',
     )
   }
 }

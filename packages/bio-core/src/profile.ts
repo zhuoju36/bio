@@ -13,13 +13,14 @@ import type { PluginManifest } from './plugins.ts'
  * > ⚠️ 与 `./ifc-profile.ts` 的 `IfcProfile` 不是同一件事：
  * > 那个描述"这个专业用 IFC 的哪一部分"，这个描述"这次装配哪些插件"。
  *
- * 典型组成：CAD 基线 bundle 之上叠专业 bundle。
+ * 典型组成：CAD 基线层之上叠专业层。层（layer）只是 Profile 内的排序与
+ * 覆盖单位，不是可安装的 Bundle。
  */
 
-/** 一层清单。通常是官方 bundle，也可以是院级定制。 */
+/** 一层清单。层标识与安装/发布的 Bundle id 是两套命名空间。 */
 export interface ProfileLayer {
-  /** 层标识（通常是 bundle 包名），用于覆盖报告。 */
-  readonly bundle: string
+  /** 层标识，仅用于排序、覆盖与诊断，不是 npm 包名或 Bundle id。 */
+  readonly layerId: string
   readonly manifests: readonly PluginManifest[]
 }
 
@@ -42,7 +43,7 @@ export interface ProfileOverride {
   /** 被覆盖的插件 id。 */
   readonly id: string
   /** 发起覆盖的层。 */
-  readonly bundle: string
+  readonly layerId: string
   /** 被覆盖的字段名。 */
   readonly fields: readonly string[]
 }
@@ -51,7 +52,7 @@ export interface ProfileOverride {
 export interface ProfileDisabled {
   readonly id: string
   /** 做出禁用决定的层。 */
-  readonly bundle: string
+  readonly layerId: string
 }
 
 /** 组合结果。 */
@@ -155,14 +156,14 @@ export function composeProfile(profile: BioProfile): CompositionResult {
       } else {
         const { manifest: merged, fields } = mergeManifest(previous, manifest)
         byId.set(manifest.id, merged)
-        overrides.push({ id: manifest.id, bundle: layer.bundle, fields })
+        overrides.push({ id: manifest.id, layerId: layer.layerId, fields })
       }
 
       // 后层的 disabled 决定覆盖前层
       if (manifest.disabled === true) {
         disabledIds.add(manifest.id)
         if (!disabled.some((entry) => entry.id === manifest.id)) {
-          disabled.push({ id: manifest.id, bundle: layer.bundle })
+          disabled.push({ id: manifest.id, layerId: layer.layerId })
         }
       } else if (manifest.disabled === false) {
         // 显式重新启用
@@ -190,7 +191,7 @@ export function composeProfile(profile: BioProfile): CompositionResult {
 export function originOfLayer(profile: BioProfile, id: string): string | undefined {
   let origin: string | undefined
   for (const layer of profile.layers) {
-    if (layer.manifests.some((manifest) => manifest.id === id)) origin = layer.bundle
+    if (layer.manifests.some((manifest) => manifest.id === id)) origin = layer.layerId
   }
   return origin
 }

@@ -14,7 +14,7 @@ import { composeBundles } from '@building-in-one/bio-bundle'
 import { METRICS_ADDON } from '@building-in-one/bio-bundle-addon-metrics'
 import { SITE_ADDON } from '@building-in-one/bio-bundle-addon-site'
 import { SUNLIGHT_ADDON } from '@building-in-one/bio-bundle-addon-sunlight'
-import { ARCH_SCHEME_BUNDLE, createArchSchemeProfile } from '@building-in-one/bio-bundle-arch-scheme'
+import { ARCH_SCHEME_BUNDLE, createArchSchemeBaseProfile } from '@building-in-one/bio-bundle-arch-scheme'
 import type { BioProfile } from '@building-in-one/bio-core'
 
 import { ARCH_SCHEME_PROFILE, BIM_PROFILE, MODELING_PROFILE, PROFILES, findProfile } from './profiles.ts'
@@ -26,7 +26,7 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
   description: '建筑方案三维设计：三维 CAD + AI 助手；不含结构 / CAD2D',
   layers: [
     {
-      bundle: '@building-in-one/bio-bundle-ai',
+      layerId: 'ai',
       manifests: [
         {
           id: 'bio-plugin-ai',
@@ -48,7 +48,7 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
       ],
     },
     {
-      bundle: '@building-in-one/bio-bundle-command',
+      layerId: 'command',
       manifests: [
         {
           id: 'bio-plugin-command',
@@ -61,7 +61,7 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
       ],
     },
     {
-      bundle: '@building-in-one/bio-bundle-viewport',
+      layerId: 'viewport',
       manifests: [
         {
           id: 'bio-plugin-viewport',
@@ -75,7 +75,7 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
       ],
     },
     {
-      bundle: '@building-in-one/bio-bundle-arch',
+      layerId: 'cad3d',
       manifests: [
         {
           id: 'bio-plugin-cad3d',
@@ -90,7 +90,7 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
     },
     {
       // ADR-0064 M1：日照分析是**官方 addon**，叠在 base 之后。
-      bundle: '@building-in-one/bio-bundle-addon-sunlight',
+      layerId: 'addon-sunlight',
       manifests: [
         {
           id: 'bio-plugin-sunlight',
@@ -105,7 +105,7 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
     },
     {
       // ADR-0065 M0：场地规划是第二个**官方 addon**，叠在日照之后。
-      bundle: '@building-in-one/bio-bundle-addon-site',
+      layerId: 'addon-site',
       manifests: [
         {
           id: 'bio-plugin-site',
@@ -120,7 +120,7 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
     },
     {
       // ADR-0067 M1：经济技术指标是第三个**官方 addon**，叠在场地之后。
-      bundle: '@building-in-one/bio-bundle-addon-metrics',
+      layerId: 'addon-metrics',
       manifests: [
         {
           id: 'bio-plugin-metrics',
@@ -135,7 +135,7 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
     },
     {
       // ADR-0066 M1：体块语义是第四个**官方 addon**，叠在指标之后。
-      bundle: '@building-in-one/bio-bundle-addon-arch-mass',
+      layerId: 'addon-arch-mass',
       manifests: [
         {
           id: 'bio-plugin-arch-mass',
@@ -162,7 +162,7 @@ test('demo：arch-scheme 由 base bundle + 日照/场地/指标/体块 addon 组
     'demo 必须走通用组合器（base + addon），而不是另一份手写清单',
   )
   assert.deepEqual(
-    createArchSchemeProfile(),
+    createArchSchemeBaseProfile(),
     composeBundles({ base: ARCH_SCHEME_BUNDLE }).profile,
     'arch-scheme base 包本身只组合 base（日照/场地是 addon，不属于 base）',
   )
@@ -170,16 +170,16 @@ test('demo：arch-scheme 由 base bundle + 日照/场地/指标/体块 addon 组
 
 test('demo：arch-scheme 的层顺序是 AI → 命令运行时 → 三维视口 → 三维 CAD → 日照 → 场地 → 指标 → 体块（装配报告顺序）', () => {
   assert.deepEqual(
-    ARCH_SCHEME_PROFILE.layers.map((layer) => layer.bundle),
+    ARCH_SCHEME_PROFILE.layers.map((layer) => layer.layerId),
     [
-      '@building-in-one/bio-bundle-ai',
-      '@building-in-one/bio-bundle-command',
-      '@building-in-one/bio-bundle-viewport',
-      '@building-in-one/bio-bundle-arch',
-      '@building-in-one/bio-bundle-addon-sunlight',
-      '@building-in-one/bio-bundle-addon-site',
-      '@building-in-one/bio-bundle-addon-metrics',
-      '@building-in-one/bio-bundle-addon-arch-mass',
+      'ai',
+      'command',
+      'viewport',
+      'cad3d',
+      'addon-sunlight',
+      'addon-site',
+      'addon-metrics',
+      'addon-arch-mass',
     ],
   )
   assert.deepEqual(
@@ -273,12 +273,12 @@ test('demo：modeling 是独立装配，与 arch-scheme 的 base 一致但不含
     'modeling 的层 = arch-scheme base 的四层（AI → 命令 → 视口 → 三维 CAD）',
   )
   assert.deepEqual(
-    MODELING_PROFILE.layers.map((layer) => layer.bundle),
+    MODELING_PROFILE.layers.map((layer) => layer.layerId),
     [
-      '@building-in-one/bio-bundle-ai',
-      '@building-in-one/bio-bundle-command',
-      '@building-in-one/bio-bundle-viewport',
-      '@building-in-one/bio-bundle-arch',
+      'ai',
+      'command',
+      'viewport',
+      'cad3d',
     ],
   )
   assert.deepEqual(
@@ -316,8 +316,8 @@ test('demo：arch-scheme 的真实日照/场地/指标/体块 addon 不会泄漏
   assert.ok(composed.profile !== null)
   const archLayers = composed.profile.layers
   assert.equal(
-    archLayers.at(-1)?.bundle,
-    '@building-in-one/bio-bundle-addon-arch-mass',
+    archLayers.at(-1)?.layerId,
+    'addon-arch-mass',
     'addon 层必须叠加在 base 的层之后（装配报告顺序 = 装配顺序）',
   )
   const archIds = archLayers.flatMap((layer) =>

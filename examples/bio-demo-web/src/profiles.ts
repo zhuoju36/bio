@@ -20,7 +20,7 @@ import type { BioProfile } from '@building-in-one/bio-core'
 
 /** CAD 基线：只被 `cad-only` 装配（ADR-0011 的"零号专业"）。 */
 const CAD_BASELINE = {
-  bundle: '@building-in-one/bio-bundle-cad',
+  layerId: 'cad',
   manifests: [
     {
       id: 'bio-plugin-cad',
@@ -51,7 +51,7 @@ const CAD_BASELINE = {
  * provider（AX/AXP/AXA/AXD/AXLS），因此不会再得到空命令坞。
  */
 const COMMAND_LAYER = {
-  bundle: '@building-in-one/bio-bundle-command',
+  layerId: 'command',
   manifests: [
     {
       id: 'bio-plugin-command',
@@ -78,7 +78,7 @@ const COMMAND_LAYER = {
  * 不放进 `cad-only`：二维图纸不需要三维视口；能力表应如实反映装配。
  */
 const VIEWPORT_LAYER = {
-  bundle: '@building-in-one/bio-bundle-viewport',
+  layerId: 'viewport',
   manifests: [
     {
       id: 'bio-plugin-viewport',
@@ -107,7 +107,7 @@ const VIEWPORT_LAYER = {
  * （P230）。两处内容必须一致，由 `profile-bundle.test.ts` 钉住。
  */
 const AI_LAYER = {
-  bundle: '@building-in-one/bio-bundle-ai',
+  layerId: 'ai',
   manifests: [
     {
       id: 'bio-plugin-ai',
@@ -151,7 +151,7 @@ const FILES_MANIFEST = {
  *
  * 多高层特化（`bio-plugin-struct-multistory`）**不在默认 struct profile 里**：
  * 它是可选官方 Addon（`@building-in-one/bio-bundle-addon-struct-multistory`），
- * 由 `BIO_SUITES_DIR` 叠加到内置 struct base；卸载后恢复纯净结构工作台（ADR-0085）。
+ * 由 `BIO_BUNDLES_DIR` 叠加到内置 struct base；卸载后恢复纯净结构工作台（ADR-0085）。
  *
  * 旧 `bio-plugin-struct` **没有消失**，但只剩提取（以及它自带的客户端面板）：
  * 按 ADR-0017 §四，提取规则属于特化能力，其契约（`extractor`）尚未落地，
@@ -159,7 +159,7 @@ const FILES_MANIFEST = {
  * 那两个方法已在 T7c 删除——派生归 `StructModelStore`，求解归 `ctx.structAnalysis`。
  */
 const STRUCT_LAYER = {
-  bundle: '@building-in-one/bio-bundle-struct',
+  layerId: 'struct',
   manifests: [
     {
       id: 'bio-plugin-struct-workbench',
@@ -338,7 +338,7 @@ export const STRUCT_PROFILE: BioProfile = {
 }
 
 /**
- * IFC 查看（ADR-0058）：**宿主解析 + 浏览器渲染**的只读套件。
+ * IFC 查看（ADR-0058）：**宿主解析 + 浏览器渲染**的只读 Bundle。
  *
  * `bio-plugin-ifc` 提供 `/api/ifc/*` 会话（Node 侧 web-ifc），
  * `bio-plugin-bim` 提供客户端面板与 `SceneProvider`。两者必须一起装：
@@ -349,7 +349,7 @@ export const STRUCT_PROFILE: BioProfile = {
  * 也不含命令运行时：BIM 没有 2D 命令坞，装了只会多一个空标签。
  */
 const IFC_LAYER = {
-  bundle: '@building-in-one/bio-bundle-bim',
+  layerId: 'ifc',
   manifests: [
     {
       id: 'bio-plugin-ifc',
@@ -364,7 +364,7 @@ const IFC_LAYER = {
 }
 
 const BIM_LAYER = {
-  bundle: '@building-in-one/bio-bundle-bim',
+  layerId: 'bim',
   manifests: [
     {
       id: 'bio-plugin-bim',
@@ -396,7 +396,7 @@ export const BIM_PROFILE: BioProfile = {
     VIEWPORT_LAYER,
     IFC_LAYER,
     BIM_LAYER,
-    { bundle: '@building-in-one/bio-bundle-files', manifests: [FILES_MANIFEST] },
+    { layerId: 'files', manifests: [FILES_MANIFEST] },
   ],
 }
 
@@ -406,11 +406,11 @@ export const CAD_ONLY_PROFILE: BioProfile = {
   id: 'cad-only',
   name: '二维绘图',
   description: '不装专业插件时的 2D 图纸编辑器',
-  // 工作区（文件管理器）是跨套件共用工具：2D 绘图也装，左栏与图层并列。
+  // 工作区（文件管理器）是跨 Bundle 共用工具：2D 绘图也装，左栏与图层并列。
   layers: [
     COMMAND_LAYER,
     CAD_BASELINE,
-    { bundle: '@building-in-one/bio-bundle-files', manifests: [FILES_MANIFEST] },
+    { layerId: 'files', manifests: [FILES_MANIFEST] },
     AI_LAYER,
   ],
 }
@@ -472,7 +472,7 @@ export const ARCH_SCHEME_PROFILE: BioProfile = archSchemeProfile
  * 逐项相同，由 `profile-bundle.test.ts` 钉住"base 内容一致"这一事实。
  */
 const CAD3D_LAYER = {
-  bundle: '@building-in-one/bio-bundle-arch',
+  layerId: 'cad3d',
   manifests: [
     {
       id: 'bio-plugin-cad3d',

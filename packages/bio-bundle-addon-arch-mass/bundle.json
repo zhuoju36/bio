@@ -17,7 +17,7 @@
   "order": 40,
   "layers": [
     {
-      "bundle": "@building-in-one/bio-bundle-addon-arch-mass",
+      "layerId": "addon-arch-mass",
       "manifests": [
         {
           "id": "bio-plugin-arch-mass",

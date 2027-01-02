@@ -17,7 +17,7 @@
   "order": 10,
   "layers": [
     {
-      "bundle": "@building-in-one/bio-bundle-addon-struct-multistory",
+      "layerId": "addon-struct-multistory",
       "manifests": [
         {
           "id": "bio-plugin-struct-multistory",

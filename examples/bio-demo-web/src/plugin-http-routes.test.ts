@@ -135,7 +135,7 @@ test('多高层 Addon 叠加：安装后登记 /api/struct/multistory 与 AI 工
       layers: [
         ...withoutSolver(STRUCT_PROFILE).layers,
         {
-          bundle: '@building-in-one/bio-bundle-addon-struct-multistory',
+          layerId: 'addon-struct-multistory',
           manifests: [
             {
               id: 'bio-plugin-struct-multistory',

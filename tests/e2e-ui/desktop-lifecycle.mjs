@@ -6,13 +6,13 @@
  * 两种启动方式：
  *   --mode packaged [--app <exe>]   启动 electron-builder 打包出的真实应用
  *                                    （验证 app.isPackaged、resources/server 内置服务端、
- *                                    resources/bundled-suites 首次播种 modeling）；
+ *                                    resources/bundled-bundles 首次播种 modeling）；
  *   --mode stage [--electron <exe>] 用 Electron 二进制启动 `packages/bio-desktop/stage/app`
  *                                    （通过 BIO_DESKTOP_SERVER_ENTRY 指向 stage 的 server）。
  *
  * 场景（真实 UI，不 mock fetch / SSE）：
  *   1. 应用启动、主窗口加载、标题/窗口可见、/api/health 正常；
- *   2. 打开「设置 → 专业套件」，从本地 registry 安装 struct，等待真实 SSE 与成功状态；
+ *   2. 打开「设置 → Bundle」，从本地 registry 安装 struct，等待真实 SSE 与成功状态；
  *   3. 切换到 struct 工作台（整页重载），断言 profile/能力健康并做真实求解冒烟；
  *   4. 关闭并重启桌面应用，验证安装与激活 profile 的持久化；
  *   5. 通过 UI 卸载当前激活的 struct（确认框），验证回退 modeling 与目录清理。
@@ -46,8 +46,8 @@ const flagValue = (flag) => {
 const keep = hasFlag('--keep')
 const mode = flagValue('--mode') ?? (flagValue('--app') !== undefined ? 'packaged' : 'stage')
 assert.ok(mode === 'stage' || mode === 'packaged', `--mode 只能是 stage 或 packaged，实际 ${mode}`)
-const suiteId = flagValue('--suite') ?? 'struct'
-assert.equal(suiteId, 'struct', '桌面端 E2E 当前固定验收 struct 安装/切换/卸载')
+const bundleId = flagValue('--bundle') ?? 'struct'
+assert.equal(bundleId, 'struct', '桌面端 E2E 当前固定验收 struct 安装/切换/卸载')
 
 // Headless CI (xvfb + Mesa llvmpipe) cannot create WebGL with Electron's default
 // GPU backend. Use the same ANGLE/SwiftShader switches as the other real-browser
@@ -63,9 +63,9 @@ const SOFTWARE_GL_ARGS = [
 if (flagValue('--upstream-registry') === undefined && process.env.BIO_E2E_UPSTREAM_REGISTRY === undefined) {
   process.env.BIO_E2E_UPSTREAM_REGISTRY = 'https://registry.npmjs.org'
 }
-if (flagValue('--suites') === undefined) process.argv.push('--suites', 'struct')
+if (flagValue('--bundles') === undefined) process.argv.push('--bundles', 'struct')
 
-const harness = await import('../../scripts/e2e-suite-plugin-lifecycle.mjs')
+const harness = await import('../../scripts/e2e-bundle-plugin-lifecycle.mjs')
 const { _electron: electron } = await import('playwright')
 
 const log = (message) => console.log(`[desktop-e2e] ${message}`)
@@ -183,7 +183,7 @@ const dirs = {
   tempRoot,
   home: join(tempRoot, 'home'),
   tarballs: join(tempRoot, 'tarballs'),
-  suites: join(tempRoot, 'suites'),
+  bundles: join(tempRoot, 'bundles'),
   plugins: join(tempRoot, 'plugins'),
   data: join(tempRoot, 'data'),
   logs: join(tempRoot, 'logs'),
@@ -192,7 +192,7 @@ const dirs = {
       ? resolve(harness.npmCacheOption)
       : join(tempRoot, 'npm-cache'),
 }
-for (const dir of [dirs.home, dirs.tarballs, dirs.suites, dirs.plugins, dirs.data, dirs.logs, dirs.npmCache]) {
+for (const dir of [dirs.home, dirs.tarballs, dirs.bundles, dirs.plugins, dirs.data, dirs.logs, dirs.npmCache]) {
   mkdirSync(dir, { recursive: true })
 }
 
@@ -212,7 +212,7 @@ const serverEnvBase = (registryUrl) => ({
   NPM_REGISTRY: registryUrl,
   BIO_AUTO_UPDATE_CHECK: '0',
   BIO_DATA_DIR: dirs.data,
-  BIO_SUITES_DIR: dirs.suites,
+  BIO_BUNDLES_DIR: dirs.bundles,
   BIO_PLUGINS_DIR: dirs.plugins,
   FEMRS_MODULE: '',
   FEMRS_SIDECAR_BIN: '',
@@ -290,7 +290,7 @@ async function launchDesktop({ label, env, executablePath, appArgs }) {
     try {
       const pathname = new URL(response.url()).pathname
       if (
-        pathname === '/api/suites/install' &&
+        pathname === '/api/bundles/install' &&
         (response.headers()['content-type'] ?? '').includes('text/event-stream')
       ) {
         sseResponses.push({ pathname, status: response.status() })
@@ -366,7 +366,7 @@ async function waitForApp(page) {
     0,
     '页面加载后不应残留确认框',
   )
-  // 客户端插件异步加载期间不要立刻做会切换 profile / 卸载套件的操作（见浏览器 E2E 注释）。
+  // 客户端插件异步加载期间不要立刻做会切换 profile / 卸载 Bundle 的操作（见浏览器 E2E 注释）。
   // /api/profile 已返回、标题已按当前 profile 设置：客户端插件模块即将/正在加载。
   await page.waitForFunction(() => document.title.startsWith('BiO · '), undefined, { timeout: 180_000 })
   await waitForClientModulesIdle(page)
@@ -408,28 +408,28 @@ async function reloadVia(page, action) {
   await waitForApp(page)
 }
 
-async function waitForSuite(page, suiteApiId, action, timeoutMs = 300_000) {
+async function waitForBundle(page, bundleApiId, action, timeoutMs = 300_000) {
   const deadline = Date.now() + timeoutMs
   let lastStatus = ''
   while (Date.now() < deadline) {
     const status = (
       await page
-        .locator('[data-role="suites-status"]')
+        .locator('[data-role="bundles-status"]')
         .first()
         .innerText()
         .catch(() => '')
     ).trim()
     if (status !== '') lastStatus = status
-    if (/操作失败|失败：|失败:/.test(status)) throw new Error(`套件操作失败：${status}`)
-    const row = page.locator(`[data-role="suites-table"] tr[data-suite-id="${suiteApiId}"]`).first()
+    if (/操作失败|失败：|失败:/.test(status)) throw new Error(`Bundle 操作失败：${status}`)
+    const row = page.locator(`[data-role="bundles-table"] tr[data-bundle-id="${bundleApiId}"]`).first()
     if (action === 'installed') {
-      if ((await row.locator('button[data-action="switch-suite"]').count()) > 0) return status
+      if ((await row.locator('button[data-action="switch-bundle"]').count()) > 0) return status
     } else if (action === 'removed') {
-      if ((await row.locator('button[data-action="install-suite"]').count()) > 0) return status
+      if ((await row.locator('button[data-action="install-bundle"]').count()) > 0) return status
     }
     await page.waitForTimeout(250)
   }
-  throw new Error(`等待套件 ${suiteApiId} ${action} 超时；最后状态：${lastStatus}`)
+  throw new Error(`等待 Bundle ${bundleApiId} ${action} 超时；最后状态：${lastStatus}`)
 }
 
 async function main() {
@@ -457,36 +457,36 @@ async function main() {
     workspacePackageNames: harness.workspaceNames,
   })
   log(`本地 registry：${registry.baseUrl}（workspace 包 ${packed.size} 个）`)
-  harness.writeProjectNpmrc(dirs.suites, registry.baseUrl)
+  harness.writeProjectNpmrc(dirs.bundles, registry.baseUrl)
   harness.writeProjectNpmrc(dirs.plugins, registry.baseUrl)
-  harness.writeManagedPackageJson(dirs.suites, 'bio-e2e-desktop-suites')
+  harness.writeManagedPackageJson(dirs.bundles, 'bio-e2e-desktop-bundles')
   harness.writeManagedPackageJson(dirs.plugins, 'bio-e2e-desktop-plugins')
 
   if (mode === 'stage') {
     // stage（未打包）时 process.resourcesPath 是 Electron 自己的 resources，
-    // seedBundledDefaultSuite 找不到 bundled-suites；用真实 CLI 安装 modeling 作为
+    // seedBundledDefaultBundle 找不到 bundled-bundles；用真实 CLI 安装 modeling 作为
     // bootstrap（与浏览器 E2E 同口径），UI 之后再安装 struct。
-    const modelingDef = harness.SUITE_DEFS.modeling
+    const modelingDef = harness.BUNDLE_DEFS.modeling
     const modelingPkg = packed.get(modelingDef.packageName)
     const bootstrapStarted = Date.now()
     const env = serverEnvBase(registry.baseUrl)
     env.BIO_SERVER_ENTRY = stageServerEntry
     const bootstrap = await harness.runCliJsonAsync(
       [
-        'suite',
+        'bundle',
         'install',
         `${modelingDef.packageName}@${modelingPkg.version}`,
-        '--suites-dir',
-        dirs.suites,
+        '--bundles-dir',
+        dirs.bundles,
         '--registry',
         registry.baseUrl,
         '--json',
       ],
       env,
-      'CLI 安装 bootstrap 套件 modeling',
+      'CLI 安装 bootstrap Bundle modeling',
     )
-    assert.equal(bootstrap.ok, true, 'CLI 安装 bootstrap 套件失败')
-    recordTiming('CLI 安装 bootstrap 套件 modeling（stage 模式）', bootstrapStarted)
+    assert.equal(bootstrap.ok, true, 'CLI 安装 bootstrap Bundle 失败')
+    recordTiming('CLI 安装 bootstrap Bundle modeling（stage 模式）', bootstrapStarted)
   }
 
   const launchEnv = buildLaunchEnv(registry.baseUrl)
@@ -535,30 +535,30 @@ async function main() {
       existsSync(
         join(
           resources,
-          'bundled-suites',
+          'bundled-bundles',
           'node_modules',
           '@building-in-one',
-          'bio-suite-modeling',
+          'bio-bundle-modeling',
           'bundle.json',
         ),
       ),
-      '打包产物缺少 bundled-suites（默认三维建模套件）',
+      '打包产物缺少 bundled-bundles（默认三维建模 Bundle）',
     )
     // 未经 CLI 安装，modeling 只能来自「服务端自身内置插件」或
-    // 「resources/bundled-suites 播种」。两者都依赖打包产物路径正确。
+    // 「resources/bundled-bundles 播种」。两者都依赖打包产物路径正确。
     const seededModeling = existsSync(
-      join(dirs.suites, 'node_modules', '@building-in-one', 'bio-suite-modeling', 'bundle.json'),
+      join(dirs.bundles, 'node_modules', '@building-in-one', 'bio-bundle-modeling', 'bundle.json'),
     )
     const builtInModeling = existsSync(
       join(resources, 'server', 'node_modules', '@building-in-one', 'bio-plugin-cad3d', 'package.json'),
     )
     assert.ok(
       seededModeling || builtInModeling,
-      '首次启动应有 modeling 工作台：内置 server 插件或 resources/bundled-suites 播种',
+      '首次启动应有 modeling 工作台：内置 server 插件或 resources/bundled-bundles 播种',
     )
     log(
-      `✓ 打包应用 resources/server 与 bundled-suites 存在；modeling 来源=` +
-        (seededModeling ? 'resources/bundled-suites 播种' : '内置 server 插件'),
+      `✓ 打包应用 resources/server 与 bundled-bundles 存在；modeling 来源=` +
+        (seededModeling ? 'resources/bundled-bundles 播种' : '内置 server 插件'),
     )
   } else {
     assert.equal(info.isPackaged, false, 'stage 模式 app.isPackaged 应为 false')
@@ -586,47 +586,47 @@ async function main() {
     }
   }
 
-  // 初始 profile = modeling，健康检查与 /api/suites 正常。
+  // 初始 profile = modeling，健康检查与 /api/bundles 正常。
   const health = await fetch(new URL('/api/health', page.url()), { signal: AbortSignal.timeout(15_000) })
   assert.equal(health.status, 200, '内置服务端 /api/health 应返回 200')
   const healthBody = await health.json()
   assert.equal(healthBody.profile, 'modeling', '首次启动默认工作台应为 modeling')
-  const initialSuites = await pageJson(page, '/api/suites')
-  const modelingInstalled = (initialSuites.body?.installedSuites ?? []).some((suite) => suite.id === 'modeling')
-  const modelingAvailable = (initialSuites.body?.availableProfiles ?? []).some((profile) => profile.id === 'modeling')
+  const initialBundles = await pageJson(page, '/api/bundles')
+  const modelingInstalled = (initialBundles.body?.installedBundles ?? []).some((bundle) => bundle.id === 'modeling')
+  const modelingAvailable = (initialBundles.body?.availableProfiles ?? []).some((profile) => profile.id === 'modeling')
   assert.ok(
     modelingInstalled || modelingAvailable,
-    '内置服务端应提供 modeling 工作台（内置 profile 或已安装套件）',
+    '内置服务端应提供 modeling 工作台（内置 profile 或已安装 Bundle）',
   )
   assert.equal((await pageProfile(page)).body.profile?.id, 'modeling', '初始 profile 应为 modeling')
 
   // 通过桌面 UI 安装 struct。
-  const structDef = harness.SUITE_DEFS.struct
-  await openSettings(page, 'bio.suites.manage')
-  await page.waitForSelector('[data-role="suites-table"] tbody tr', { timeout: 60_000 })
-  const row = page.locator('[data-role="suites-table"] tr[data-suite-id="struct"]').first()
+  const structDef = harness.BUNDLE_DEFS.struct
+  await openSettings(page, 'bio.bundles.manage')
+  await page.waitForSelector('[data-role="bundles-table"] tbody tr', { timeout: 60_000 })
+  const row = page.locator('[data-role="bundles-table"] tr[data-bundle-id="struct"]').first()
   await row.waitFor({ timeout: 60_000 })
-  const installButton = row.locator('button[data-action="install-suite"]')
+  const installButton = row.locator('button[data-action="install-bundle"]')
   await installButton.waitFor({ timeout: 60_000 })
   const installStarted = Date.now()
   await installButton.click()
-  const installStatus = await waitForSuite(page, 'struct', 'installed')
+  const installStatus = await waitForBundle(page, 'struct', 'installed')
   recordTiming(`桌面 UI 安装 ${structDef.packageName}`, installStarted)
   assert.match(installStatus, /安装完成|已安装|重启/, `安装成功状态应在界面上可见，实际：${installStatus}`)
   const installedRowText = await row.innerText()
-  assert.ok(installedRowText.includes(structDef.packageName), '套件行应显示包名')
-  assert.ok(installedRowText.includes('npm 套件'), '套件行应显示来源 npm 套件')
-  assert.ok(installedRowText.includes('已安装'), '套件行应显示已安装')
-  const suiteDir = join(dirs.suites, 'node_modules', ...structDef.packageName.split('/'))
-  assert.ok(existsSync(join(suiteDir, 'bundle.json')), '安装后应存在套件 bundle.json')
+  assert.ok(installedRowText.includes(structDef.packageName), 'Bundle 行应显示包名')
+  assert.ok(installedRowText.includes('npm Bundle'), 'Bundle 行应显示来源 npm Bundle')
+  assert.ok(installedRowText.includes('已安装'), 'Bundle 行应显示已安装')
+  const bundleDir = join(dirs.bundles, 'node_modules', ...structDef.packageName.split('/'))
+  assert.ok(existsSync(join(bundleDir, 'bundle.json')), '安装后应存在 Bundle bundle.json')
   assert.ok(
-    context.sseResponses.some((item) => item.pathname === '/api/suites/install' && item.status === 200),
-    '应观察到真实套件安装 SSE 响应',
+    context.sseResponses.some((item) => item.pathname === '/api/bundles/install' && item.status === 200),
+    '应观察到真实 Bundle 安装 SSE 响应',
   )
   log('✓ 桌面 UI 从真实 registry 安装 struct（SSE 成功、列表显示）')
 
   // 切换到 struct：确认框 + 整页重载。
-  await row.locator('button[data-action="switch-suite"]').click()
+  await row.locator('button[data-action="switch-bundle"]').click()
   const switchDialog = page.locator('.bio-dialog').filter({ hasText: '切换专业工作台' })
   await switchDialog.waitFor({ timeout: 30_000 })
   const switchStarted = Date.now()
@@ -680,37 +680,37 @@ async function main() {
   await waitForApp(page)
   const afterRestart = await pageProfile(page)
   assert.equal(afterRestart.body.profile?.id, 'struct', '重启桌面应用后应恢复 struct')
-  await openSettings(page, 'bio.suites.manage')
-  const rowAfterRestart = page.locator('[data-role="suites-table"] tr[data-suite-id="struct"]').first()
+  await openSettings(page, 'bio.bundles.manage')
+  const rowAfterRestart = page.locator('[data-role="bundles-table"] tr[data-bundle-id="struct"]').first()
   await rowAfterRestart.waitFor({ timeout: 60_000 })
-  assert.match(await rowAfterRestart.innerText(), /当前使用中/, '重启后设置页应显示 struct 当前使用中')
+  assert.match(await rowAfterRestart.innerText(), /当前 Profile/, '重启后设置页应显示 struct 当前 Profile')
   log('✓ 重启桌面应用后，struct 安装与激活 profile 持久化')
 
   // UI 卸载当前激活的 struct：回退 modeling + 目录清理。
-  await rowAfterRestart.locator('button[data-action="remove-suite"]').click()
-  const removeDialog = page.locator('.bio-dialog').filter({ hasText: '卸载专业套件' })
+  await rowAfterRestart.locator('button[data-action="remove-bundle"]').click()
+  const removeDialog = page.locator('.bio-dialog').filter({ hasText: '卸载 Bundle' })
   await removeDialog.waitFor({ timeout: 30_000 })
-  assert.ok((await removeDialog.innerText()).includes(structDef.profileId), '卸载确认框应显示套件 id')
+  assert.ok((await removeDialog.innerText()).includes(structDef.profileId), '卸载确认框应显示 Bundle id')
   const removeStarted = Date.now()
   await reloadVia(page, async () => {
     await removeDialog.getByRole('button', { name: '确认卸载', exact: true }).click()
   })
-  recordTiming('桌面 UI 卸载激活套件 struct（回退 + 重载）', removeStarted)
+  recordTiming('桌面 UI 卸载激活 Bundle struct（回退 + 重载）', removeStarted)
   const fallback = await pageProfile(page)
   assert.equal(fallback.body.profile?.id, 'modeling', '卸载激活的 struct 后应回退 modeling')
   assert.equal((fallback.body.failed ?? []).length, 0, '回退后不应有装配失败')
-  assert.ok(!existsSync(suiteDir), '卸载后套件目录应被清理')
-  const suitesAfterRemove = await pageJson(page, '/api/suites')
+  assert.ok(!existsSync(bundleDir), '卸载后 Bundle 目录应被清理')
+  const bundlesAfterRemove = await pageJson(page, '/api/bundles')
   assert.ok(
-    !(suitesAfterRemove.body?.installedSuites ?? []).some((suite) => suite.id === 'struct'),
-    '卸载后 /api/suites 仍列出 struct',
+    !(bundlesAfterRemove.body?.installedBundles ?? []).some((bundle) => bundle.id === 'struct'),
+    '卸载后 /api/bundles 仍列出 struct',
   )
-  await openSettings(page, 'bio.suites.manage')
-  const rowAfterRemove = page.locator('[data-role="suites-table"] tr[data-suite-id="struct"]').first()
+  await openSettings(page, 'bio.bundles.manage')
+  const rowAfterRemove = page.locator('[data-role="bundles-table"] tr[data-bundle-id="struct"]').first()
   await rowAfterRemove.waitFor({ timeout: 60_000 })
-  assert.equal(await rowAfterRemove.locator('button[data-action="install-suite"]').count(), 1)
-  assert.match(await rowAfterRemove.innerText(), /按需安装/, '卸载后套件应恢复按需安装')
-  log('✓ 桌面 UI 卸载激活套件 struct：回退 modeling、目录清理、列表恢复')
+  assert.equal(await rowAfterRemove.locator('button[data-action="install-bundle"]').count(), 1)
+  assert.match(await rowAfterRemove.innerText(), /按需安装/, '卸载后 Bundle 应恢复按需安装')
+  log('✓ 桌面 UI 卸载激活 Bundle struct：回退 modeling、目录清理、列表恢复')
 
   // 证据：本地 registry 真实下载；页面零未捕获异常。
   const stats = registry.getStats()

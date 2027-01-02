@@ -109,7 +109,7 @@ export interface BioBundleDiagnostic {
   readonly bundle?: string
   /** 出问题的 layer id。 */
   readonly layer?: string
-  /** 出问题的 manifest id 或校验路径（如 `layers[0].bundle`）。 */
+  /** 出问题的 manifest id 或校验路径（如 `layers[0].layerId`）。 */
   readonly manifest?: string
 }
 
@@ -122,12 +122,12 @@ export interface BioBundleLockBundle {
 }
 
 /**
- * lock 里记录的层：`id` 是 layer id（`ProfileLayer.bundle`），
- * `bundle` 是**提供该层的 bundle id**（覆盖后记录替换者）。
+ * lock 里记录的层：`id` 是 `ProfileLayer.layerId`，
+ * `providedBy` 是**提供该层的 Bundle id**（覆盖后记录替换者）。
  */
 export interface BioBundleLockLayer {
   readonly id: string
-  readonly bundle: string
+  readonly providedBy: string
   readonly manifests: readonly string[]
 }
 

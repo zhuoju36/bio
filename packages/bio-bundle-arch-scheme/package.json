@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "官方 base bundle：建筑方案（三维 CAD + AI 助手）的清单单一事实来源",
+  "description": "官方 Base Bundle：建筑方案（三维 CAD + AI 助手）的清单单一事实来源",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

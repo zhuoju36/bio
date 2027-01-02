@@ -147,6 +147,18 @@ importers:
       '@building-in-one/bio-bundle-addon-struct-multistory':
         specifier: workspace:*
         version: link:../../packages/bio-bundle-addon-struct-multistory
+      '@building-in-one/bio-bundle-bim':
+        specifier: workspace:*
+        version: link:../../packages/bio-bundle-bim
+      '@building-in-one/bio-bundle-cad':
+        specifier: workspace:*
+        version: link:../../packages/bio-bundle-cad
+      '@building-in-one/bio-bundle-modeling':
+        specifier: workspace:*
+        version: link:../../packages/bio-bundle-modeling
+      '@building-in-one/bio-bundle-struct':
+        specifier: workspace:*
+        version: link:../../packages/bio-bundle-struct
       '@building-in-one/bio-plugin-aluminum-design':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-aluminum-design
@@ -210,21 +222,6 @@ importers:
       '@building-in-one/bio-plugin-viewport':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-viewport
-      '@building-in-one/bio-suite-arch-scheme':
-        specifier: workspace:*
-        version: link:../../packages/bio-suite-arch-scheme
-      '@building-in-one/bio-suite-bim':
-        specifier: workspace:*
-        version: link:../../packages/bio-suite-bim
-      '@building-in-one/bio-suite-cad':
-        specifier: workspace:*
-        version: link:../../packages/bio-suite-cad
-      '@building-in-one/bio-suite-modeling':
-        specifier: workspace:*
-        version: link:../../packages/bio-suite-modeling
-      '@building-in-one/bio-suite-struct':
-        specifier: workspace:*
-        version: link:../../packages/bio-suite-struct
 
   examples/bio-example-hello-plugin:
     dependencies:
@@ -312,9 +309,9 @@ importers:
         specifier: workspace:*
         version: link:../bio-plugin-struct-multistory
     devDependencies:
-      '@building-in-one/bio-suite-struct':
+      '@building-in-one/bio-bundle-struct':
         specifier: workspace:*
-        version: link:../bio-suite-struct
+        version: link:../bio-bundle-struct
 
   packages/bio-bundle-addon-sunlight:
     dependencies:
@@ -349,6 +346,148 @@ importers:
       '@building-in-one/bio-plugin-viewport':
         specifier: workspace:*
         version: link:../bio-plugin-viewport
+
+  packages/bio-bundle-bim:
+    dependencies:
+      '@building-in-one/bio-bundle':
+        specifier: workspace:*
+        version: link:../bio-bundle
+      '@building-in-one/bio-plugin-ai':
+        specifier: workspace:*
+        version: link:../bio-plugin-ai
+      '@building-in-one/bio-plugin-bim':
+        specifier: workspace:*
+        version: link:../bio-plugin-bim
+      '@building-in-one/bio-plugin-files':
+        specifier: workspace:*
+        version: link:../bio-plugin-files
+      '@building-in-one/bio-plugin-ifc':
+        specifier: workspace:*
+        version: link:../bio-plugin-ifc
+      '@building-in-one/bio-plugin-speech':
+        specifier: workspace:*
+        version: link:../bio-plugin-speech
+      '@building-in-one/bio-plugin-viewport':
+        specifier: workspace:*
+        version: link:../bio-plugin-viewport
+
+  packages/bio-bundle-cad:
+    dependencies:
+      '@building-in-one/bio-bundle':
+        specifier: workspace:*
+        version: link:../bio-bundle
+      '@building-in-one/bio-plugin-ai':
+        specifier: workspace:*
+        version: link:../bio-plugin-ai
+      '@building-in-one/bio-plugin-cad':
+        specifier: workspace:*
+        version: link:../bio-plugin-cad
+      '@building-in-one/bio-plugin-command':
+        specifier: workspace:*
+        version: link:../bio-plugin-command
+      '@building-in-one/bio-plugin-files':
+        specifier: workspace:*
+        version: link:../bio-plugin-files
+      '@building-in-one/bio-plugin-speech':
+        specifier: workspace:*
+        version: link:../bio-plugin-speech
+      '@building-in-one/draft-wasm':
+        specifier: ^0.1.0
+        version: 0.1.0
+
+  packages/bio-bundle-modeling:
+    dependencies:
+      '@building-in-one/bio-bundle':
+        specifier: workspace:*
+        version: link:../bio-bundle
+      '@building-in-one/bio-plugin-ai':
+        specifier: workspace:*
+        version: link:../bio-plugin-ai
+      '@building-in-one/bio-plugin-cad3d':
+        specifier: workspace:*
+        version: link:../bio-plugin-cad3d
+      '@building-in-one/bio-plugin-command':
+        specifier: workspace:*
+        version: link:../bio-plugin-command
+      '@building-in-one/bio-plugin-speech':
+        specifier: workspace:*
+        version: link:../bio-plugin-speech
+      '@building-in-one/bio-plugin-viewport':
+        specifier: workspace:*
+        version: link:../bio-plugin-viewport
+
+  packages/bio-bundle-struct:
+    dependencies:
+      '@building-in-one/bio-bundle':
+        specifier: workspace:*
+        version: link:../bio-bundle
+      '@building-in-one/bio-plugin-ai':
+        specifier: workspace:*
+        version: link:../bio-plugin-ai
+      '@building-in-one/bio-plugin-aluminum-design':
+        specifier: workspace:*
+        version: link:../bio-plugin-aluminum-design
+      '@building-in-one/bio-plugin-command':
+        specifier: workspace:*
+        version: link:../bio-plugin-command
+      '@building-in-one/bio-plugin-concrete-design':
+        specifier: workspace:*
+        version: link:../bio-plugin-concrete-design
+      '@building-in-one/bio-plugin-files':
+        specifier: workspace:*
+        version: link:../bio-plugin-files
+      '@building-in-one/bio-plugin-library-cn':
+        specifier: workspace:*
+        version: link:../bio-plugin-library-cn
+      '@building-in-one/bio-plugin-norm-cn':
+        specifier: workspace:*
+        version: link:../bio-plugin-norm-cn
+      '@building-in-one/bio-plugin-speech':
+        specifier: workspace:*
+        version: link:../bio-plugin-speech
+      '@building-in-one/bio-plugin-steel-design':
+        specifier: workspace:*
+        version: link:../bio-plugin-steel-design
+      '@building-in-one/bio-plugin-struct':
+        specifier: workspace:*
+        version: link:../bio-plugin-struct
+      '@building-in-one/bio-plugin-struct-drawings':
+        specifier: workspace:*
+        version: link:../bio-plugin-struct-drawings
+      '@building-in-one/bio-plugin-struct-quantity-takeoff':
+        specifier: workspace:*
+        version: link:../bio-plugin-struct-quantity-takeoff
+      '@building-in-one/bio-plugin-struct-tools':
+        specifier: workspace:*
+        version: link:../bio-plugin-struct-tools
+      '@building-in-one/bio-plugin-struct-workbench':
+        specifier: workspace:*
+        version: link:../bio-plugin-struct-workbench
+      '@building-in-one/bio-plugin-timber-design':
+        specifier: workspace:*
+        version: link:../bio-plugin-timber-design
+      '@building-in-one/bio-plugin-viewport':
+        specifier: workspace:*
+        version: link:../bio-plugin-viewport
+      '@building-in-one/bio-struct-solver-femrs':
+        specifier: workspace:*
+        version: link:../bio-struct-solver-femrs
+      '@building-in-one/draft-wasm':
+        specifier: ^0.1.0
+        version: 0.1.0
+      '@building-in-one/fem-wasm':
+        specifier: ^0.4.1
+        version: 0.4.1
+    optionalDependencies:
+      '@building-in-one/fem-native-darwin-arm64':
+        specifier: ^0.4.1
+        version: 0.4.1
+      '@building-in-one/fem-native-linux-x64':
+        specifier: ^0.4.1
+        version: 0.4.1
+      '@building-in-one/fem-native-win32-x64':
+        specifier: ^0.4.1
+        version: 0.4.1
 
   packages/bio-cli:
     dependencies:
@@ -950,169 +1089,6 @@ importers:
       '@building-in-one/bio-struct-orchestrator':
         specifier: workspace:*
         version: link:../bio-struct-orchestrator
-
-  packages/bio-suite-arch-scheme:
-    dependencies:
-      '@building-in-one/bio-bundle':
-        specifier: workspace:*
-        version: link:../bio-bundle
-      '@building-in-one/bio-bundle-addon-arch-mass':
-        specifier: workspace:*
-        version: link:../bio-bundle-addon-arch-mass
-      '@building-in-one/bio-bundle-addon-metrics':
-        specifier: workspace:*
-        version: link:../bio-bundle-addon-metrics
-      '@building-in-one/bio-bundle-addon-site':
-        specifier: workspace:*
-        version: link:../bio-bundle-addon-site
-      '@building-in-one/bio-bundle-addon-sunlight':
-        specifier: workspace:*
-        version: link:../bio-bundle-addon-sunlight
-      '@building-in-one/bio-bundle-arch-scheme':
-        specifier: workspace:*
-        version: link:../bio-bundle-arch-scheme
-
-  packages/bio-suite-bim:
-    dependencies:
-      '@building-in-one/bio-bundle':
-        specifier: workspace:*
-        version: link:../bio-bundle
-      '@building-in-one/bio-plugin-ai':
-        specifier: workspace:*
-        version: link:../bio-plugin-ai
-      '@building-in-one/bio-plugin-bim':
-        specifier: workspace:*
-        version: link:../bio-plugin-bim
-      '@building-in-one/bio-plugin-files':
-        specifier: workspace:*
-        version: link:../bio-plugin-files
-      '@building-in-one/bio-plugin-ifc':
-        specifier: workspace:*
-        version: link:../bio-plugin-ifc
-      '@building-in-one/bio-plugin-speech':
-        specifier: workspace:*
-        version: link:../bio-plugin-speech
-      '@building-in-one/bio-plugin-viewport':
-        specifier: workspace:*
-        version: link:../bio-plugin-viewport
-
-  packages/bio-suite-cad:
-    dependencies:
-      '@building-in-one/bio-bundle':
-        specifier: workspace:*
-        version: link:../bio-bundle
-      '@building-in-one/bio-plugin-ai':
-        specifier: workspace:*
-        version: link:../bio-plugin-ai
-      '@building-in-one/bio-plugin-cad':
-        specifier: workspace:*
-        version: link:../bio-plugin-cad
-      '@building-in-one/bio-plugin-command':
-        specifier: workspace:*
-        version: link:../bio-plugin-command
-      '@building-in-one/bio-plugin-files':
-        specifier: workspace:*
-        version: link:../bio-plugin-files
-      '@building-in-one/bio-plugin-speech':
-        specifier: workspace:*
-        version: link:../bio-plugin-speech
-      '@building-in-one/draft-wasm':
-        specifier: ^0.1.0
-        version: 0.1.0
-
-  packages/bio-suite-modeling:
-    dependencies:
-      '@building-in-one/bio-bundle':
-        specifier: workspace:*
-        version: link:../bio-bundle
-      '@building-in-one/bio-plugin-ai':
-        specifier: workspace:*
-        version: link:../bio-plugin-ai
-      '@building-in-one/bio-plugin-cad3d':
-        specifier: workspace:*
-        version: link:../bio-plugin-cad3d
-      '@building-in-one/bio-plugin-command':
-        specifier: workspace:*
-        version: link:../bio-plugin-command
-      '@building-in-one/bio-plugin-speech':
-        specifier: workspace:*
-        version: link:../bio-plugin-speech
-      '@building-in-one/bio-plugin-viewport':
-        specifier: workspace:*
-        version: link:../bio-plugin-viewport
-
-  packages/bio-suite-struct:
-    dependencies:
-      '@building-in-one/bio-bundle':
-        specifier: workspace:*
-        version: link:../bio-bundle
-      '@building-in-one/bio-plugin-ai':
-        specifier: workspace:*
-        version: link:../bio-plugin-ai
-      '@building-in-one/bio-plugin-aluminum-design':
-        specifier: workspace:*
-        version: link:../bio-plugin-aluminum-design
-      '@building-in-one/bio-plugin-command':
-        specifier: workspace:*
-        version: link:../bio-plugin-command
-      '@building-in-one/bio-plugin-concrete-design':
-        specifier: workspace:*
-        version: link:../bio-plugin-concrete-design
-      '@building-in-one/bio-plugin-files':
-        specifier: workspace:*
-        version: link:../bio-plugin-files
-      '@building-in-one/bio-plugin-library-cn':
-        specifier: workspace:*
-        version: link:../bio-plugin-library-cn
-      '@building-in-one/bio-plugin-norm-cn':
-        specifier: workspace:*
-        version: link:../bio-plugin-norm-cn
-      '@building-in-one/bio-plugin-speech':
-        specifier: workspace:*
-        version: link:../bio-plugin-speech
-      '@building-in-one/bio-plugin-steel-design':
-        specifier: workspace:*
-        version: link:../bio-plugin-steel-design
-      '@building-in-one/bio-plugin-struct':
-        specifier: workspace:*
-        version: link:../bio-plugin-struct
-      '@building-in-one/bio-plugin-struct-drawings':
-        specifier: workspace:*
-        version: link:../bio-plugin-struct-drawings
-      '@building-in-one/bio-plugin-struct-quantity-takeoff':
-        specifier: workspace:*
-        version: link:../bio-plugin-struct-quantity-takeoff
-      '@building-in-one/bio-plugin-struct-tools':
-        specifier: workspace:*
-        version: link:../bio-plugin-struct-tools
-      '@building-in-one/bio-plugin-struct-workbench':
-        specifier: workspace:*
-        version: link:../bio-plugin-struct-workbench
-      '@building-in-one/bio-plugin-timber-design':
-        specifier: workspace:*
-        version: link:../bio-plugin-timber-design
-      '@building-in-one/bio-plugin-viewport':
-        specifier: workspace:*
-        version: link:../bio-plugin-viewport
-      '@building-in-one/bio-struct-solver-femrs':
-        specifier: workspace:*
-        version: link:../bio-struct-solver-femrs
-      '@building-in-one/draft-wasm':
-        specifier: ^0.1.0
-        version: 0.1.0
-      '@building-in-one/fem-wasm':
-        specifier: ^0.4.1
-        version: 0.4.1
-    optionalDependencies:
-      '@building-in-one/fem-native-darwin-arm64':
-        specifier: ^0.4.1
-        version: 0.4.1
-      '@building-in-one/fem-native-linux-x64':
-        specifier: ^0.4.1
-        version: 0.4.1
-      '@building-in-one/fem-native-win32-x64':
-        specifier: ^0.4.1
-        version: 0.4.1
 
   packages/bio-ui:
     dependencies:

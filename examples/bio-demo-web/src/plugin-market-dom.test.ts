@@ -2,7 +2,7 @@
  * 设置页「插件市场」分区的 DOM 契约（Node 单测）。
  *
  * 市场只做三件事：展示官方 Addon / 官方插件 / 外部用户插件，并把操作转给
- * 既有 HTTP 路由。这里钉住浏览器侧决策：状态分类、基础套件缺失提示、
+ * 既有 HTTP 路由。这里钉住浏览器侧决策：状态分类、Base Bundle 缺失提示、
  * 内置插件不出现假卸载、操作后刷新已安装状态，以及空/离线/失败态与设置页注册。
  */
 import assert from 'node:assert/strict'
@@ -15,7 +15,7 @@ import {
   OFFICIAL_BUNDLED_ADDON_ENTRIES,
   createPluginManagerSection,
   createPluginMarketSection,
-  createSuiteManagerSection,
+  createBundleManagerSection,
 } from '../public/settings-sections.js'
 import { createSettingsTestUi, TestElement } from './settings-test-ui.js'
 
@@ -31,28 +31,28 @@ interface MarketState {
   plugins: JsonRecord[]
   userPluginErrors: JsonRecord[]
   builtInProfiles: JsonRecord[]
-  installedSuites: JsonRecord[]
+  installedBundles: JsonRecord[]
   availableProfiles: JsonRecord[]
-  suiteErrors: JsonRecord[]
+  bundleErrors: JsonRecord[]
   profileId: string
   pluginCatalog: JsonRecord[]
-  suiteCatalog: JsonRecord[]
+  bundleCatalog: JsonRecord[]
 }
 
 interface RenderMarketOptions {
   readonly plugins?: JsonRecord[]
   readonly userPluginErrors?: JsonRecord[]
   readonly builtInProfiles?: JsonRecord[]
-  readonly installedSuites?: JsonRecord[]
+  readonly installedBundles?: JsonRecord[]
   readonly availableProfiles?: JsonRecord[]
-  readonly suiteErrors?: JsonRecord[]
+  readonly bundleErrors?: JsonRecord[]
   readonly profileId?: string
   readonly pluginCatalog?: JsonRecord[]
-  readonly suiteCatalog?: JsonRecord[]
+  readonly bundleCatalog?: JsonRecord[]
   readonly confirmAnswer?: boolean
   readonly onPluginsState?: (url: string, state: MarketState) => Response | undefined
   readonly onPluginCatalog?: (url: string, state: MarketState) => Response | undefined
-  readonly onSuiteCatalog?: (url: string, state: MarketState) => Response | undefined
+  readonly onBundleCatalog?: (url: string, state: MarketState) => Response | undefined
   readonly onPost?: (url: string, body: JsonRecord, state: MarketState) => Response
 }
 
@@ -138,12 +138,12 @@ function renderMarket(options: RenderMarketOptions = {}): MarketHarness {
     plugins: [...(options.plugins ?? [])],
     userPluginErrors: [...(options.userPluginErrors ?? [])],
     builtInProfiles: [...(options.builtInProfiles ?? [])],
-    installedSuites: [...(options.installedSuites ?? [])],
+    installedBundles: [...(options.installedBundles ?? [])],
     availableProfiles: [...(options.availableProfiles ?? [])],
-    suiteErrors: [...(options.suiteErrors ?? [])],
+    bundleErrors: [...(options.bundleErrors ?? [])],
     profileId: options.profileId ?? 'modeling',
     pluginCatalog: [...(options.pluginCatalog ?? [])],
-    suiteCatalog: [...(options.suiteCatalog ?? [])],
+    bundleCatalog: [...(options.bundleCatalog ?? [])],
   }
 
   const replacedUrls: string[] = []
@@ -186,14 +186,14 @@ function renderMarket(options: RenderMarketOptions = {}): MarketHarness {
     if (url === '/api/profile' && method === 'GET') {
       return json({ profile: { id: state.profileId, name: '结构设计' } })
     }
-    if (url === '/api/suites' && method === 'GET') {
+    if (url === '/api/bundles' && method === 'GET') {
       return json({
         ok: true,
-        suitesDir: '/tmp/bio-suites',
+        bundlesDir: '/tmp/bio-bundles',
         builtInProfiles: state.builtInProfiles,
-        installedSuites: state.installedSuites,
+        installedBundles: state.installedBundles,
         availableProfiles: state.availableProfiles,
-        errors: state.suiteErrors,
+        errors: state.bundleErrors,
         warnings: [],
       })
     }
@@ -208,15 +208,15 @@ function renderMarket(options: RenderMarketOptions = {}): MarketHarness {
         plugins: state.pluginCatalog,
       })
     }
-    if (url.startsWith('/api/suites/catalog') && method === 'GET') {
-      const custom = options.onSuiteCatalog?.(url, state)
+    if (url.startsWith('/api/bundles/catalog') && method === 'GET') {
+      const custom = options.onBundleCatalog?.(url, state)
       if (custom !== undefined) return custom
       return json({
         ok: true,
         cached: false,
         stale: false,
         offline: false,
-        suites: state.suiteCatalog,
+        bundles: state.bundleCatalog,
       })
     }
     if (url === '/api/health' && method === 'GET') {
@@ -271,14 +271,14 @@ const builtinAiCatalogEntry = {
   enabled: true,
 }
 
-test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /api/suites/{install,update,remove} 流程', async () => {
-  const basePackage = '@building-in-one/bio-suite-struct'
+test('官方 Addon：列表字段齐全、缺失 Base Bundle 可安装，并走 /api/bundles/{install,update,remove} 流程', async () => {
+  const basePackage = '@building-in-one/bio-bundle-struct'
   const addonPackage = '@building-in-one/bio-bundle-addon-struct-multistory'
   const harness = renderMarket({
     plugins: [builtinAiPlugin],
     pluginCatalog: [],
     profileId: 'arch-scheme',
-    installedSuites: [
+    installedBundles: [
       {
         id: 'sunlight',
         kind: 'addon',
@@ -289,13 +289,13 @@ test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /
       },
     ],
     availableProfiles: [{ id: 'arch-scheme', name: '建筑方案' }],
-    suiteCatalog: [
+    bundleCatalog: [
       {
         id: 'struct',
         kind: 'base',
         packageName: basePackage,
         name: '结构设计',
-        description: '结构分析套件',
+        description: '结构分析 Bundle',
         official: true,
         status: 'available',
         installed: false,
@@ -303,9 +303,9 @@ test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /
       {
         id: 'arch-scheme',
         kind: 'base',
-        packageName: '@building-in-one/bio-suite-arch-scheme',
+        packageName: '@building-in-one/bio-bundle-arch-scheme',
         name: '建筑方案',
-        description: '建筑方案套件',
+        description: '建筑方案 Bundle',
         official: true,
         status: 'available',
         installed: true,
@@ -334,9 +334,9 @@ test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /
       },
     ],
     onPost: (url, body, state) => {
-      if (url === '/api/suites/install') {
+      if (url === '/api/bundles/install') {
         if (body['target'] === basePackage) {
-          state.installedSuites.push({
+          state.installedBundles.push({
             id: 'struct',
             kind: 'base',
             name: '结构设计',
@@ -346,7 +346,7 @@ test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /
           })
           state.availableProfiles.push({ id: 'struct', name: '结构设计' })
         } else if (body['target'] === addonPackage) {
-          state.installedSuites.push({
+          state.installedBundles.push({
             id: 'struct-multistory',
             kind: 'addon',
             extends: 'struct',
@@ -358,7 +358,7 @@ test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /
         }
         return json({ ok: true, message: '安装完成。' })
       }
-      if (url === '/api/suites/check-updates') {
+      if (url === '/api/bundles/check-updates') {
         return json({
           ok: true,
           updates: [
@@ -372,17 +372,17 @@ test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /
           ],
         })
       }
-      if (url === '/api/suites/update') {
+      if (url === '/api/bundles/update') {
         assert.deepEqual(body, { id: 'struct-multistory', confirm: true })
-        state.installedSuites = state.installedSuites.map((suite) =>
-          suite['id'] === 'struct-multistory' ? { ...suite, version: '0.3.0' } : suite,
+        state.installedBundles = state.installedBundles.map((bundle) =>
+          bundle['id'] === 'struct-multistory' ? { ...bundle, version: '0.3.0' } : bundle,
         )
         return json({ ok: true, message: '更新完成。' })
       }
-      if (url === '/api/suites/remove') {
+      if (url === '/api/bundles/remove') {
         assert.deepEqual(body, { id: 'struct-multistory', confirm: true })
-        state.installedSuites = state.installedSuites.filter(
-          (suite) => suite['id'] !== 'struct-multistory',
+        state.installedBundles = state.installedBundles.filter(
+          (bundle) => bundle['id'] !== 'struct-multistory',
         )
         return json({ ok: true, message: '卸载完成。' })
       }
@@ -408,51 +408,51 @@ test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /
       addonPackage,
       '扩展目标：struct · 结构设计',
       '未安装',
-      '安装基础套件',
-      '需要基础套件「结构设计」（struct）',
+      '安装 Base Bundle',
+      '需要 Base Bundle「结构设计」（struct）',
     ]) {
       assert.ok(multistoryText.includes(expected), `Addon 行应包含 ${expected}`)
     }
     assert.ok(findAction(multistory, 'install-addon'), '未安装时应提供安装按钮')
     assert.ok(
-      findAction(multistory, 'install-base-suite', ['suiteId', 'struct']),
-      '缺失基础套件时应在市场内提供安装基础套件入口',
+      findAction(multistory, 'install-base-bundle', ['bundleId', 'struct']),
+      '缺失 Base Bundle 时应在市场内提供安装 Base Bundle 入口',
     )
     assert.equal(findAction(multistory, 'remove-addon'), undefined, '未安装时不应有卸载按钮')
 
     const sunlight = addonRow('sunlight')
     assert.ok(sunlight)
     assert.ok(sunlight.textContent.includes('v0.1.0'), '已安装 Addon 应显示版本')
-    assert.ok(sunlight.textContent.includes('已激活'), '基础套件当前激活时应显示已激活')
+    assert.ok(sunlight.textContent.includes('已激活'), 'Base Bundle 当前激活时应显示已激活')
     assert.ok(findAction(sunlight, 'update-addon'), '已安装 npm Addon 应可更新')
     assert.ok(findAction(sunlight, 'remove-addon'), '已安装 Addon 应可卸载')
     assert.equal(
       all(sunlight).some((element) => data(element, 'role') === 'market-addon-base-hint'),
       false,
-      '基础套件已安装时不应显示缺失提示',
+      'Base Bundle 已安装时不应显示缺失提示',
     )
 
-    // 1. 先装基础套件：同一市场内完成，不需要跳到「专业套件」分区
-    findAction(multistory, 'install-base-suite', ['suiteId', 'struct'])!.dispatch('click')
+    // 1. 先装 Base Bundle：同一市场内完成，不需要跳到「Bundle」分区
+    findAction(multistory, 'install-base-bundle', ['bundleId', 'struct'])!.dispatch('click')
     await waitFor(
       () =>
         marketRows(harness.container, 'addonId')
           .find((row) => data(row, 'addonId') === 'struct-multistory')
-          ?.textContent.includes('需要基础套件') === false,
-      '基础套件安装后缺失提示消失',
+          ?.textContent.includes('需要 Base Bundle') === false,
+      'Base Bundle 安装后缺失提示消失',
     )
     assert.deepEqual(
       harness.calls.find(
-        (call) => call.url === '/api/suites/install' && call.method === 'POST',
+        (call) => call.url === '/api/bundles/install' && call.method === 'POST',
       )?.body,
       { target: basePackage },
     )
     const afterBase = addonRow('struct-multistory')!
-    assert.ok(afterBase.textContent.includes('未安装'), '基础套件安装后 Addon 仍待安装')
+    assert.ok(afterBase.textContent.includes('未安装'), 'Base Bundle 安装后 Addon 仍待安装')
     assert.equal(
-      findAction(afterBase, 'install-base-suite'),
+      findAction(afterBase, 'install-base-bundle'),
       undefined,
-      '基础套件装好后不再显示基础套件安装按钮',
+      'Base Bundle 装好后不再显示 Base Bundle 安装按钮',
     )
 
     // 2. 安装 Addon；成功后刷新已安装状态
@@ -466,7 +466,7 @@ test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /
       'Addon 安装后状态刷新为已安装',
     )
     assert.deepEqual(
-      harness.calls.filter((call) => call.url === '/api/suites/install').at(-1)?.body,
+      harness.calls.filter((call) => call.url === '/api/bundles/install').at(-1)?.body,
       { target: addonPackage },
     )
 
@@ -481,7 +481,7 @@ test('官方 Addon：列表字段齐全、缺失基础套件可安装，并走 /
       '应显示可更新标记',
     )
 
-    // 4. 更新：确认后 POST /api/suites/update {id, confirm:true}
+    // 4. 更新：确认后 POST /api/bundles/update {id, confirm:true}
     findAction(addonRow('struct-multistory')!, 'update-addon')!.dispatch('click')
     await waitFor(
       () =>
@@ -910,7 +910,7 @@ test('外部用户插件：安装/检查更新/更新/卸载复用现有流程�
 })
 
 test('空目录、离线缓存与加载失败：状态条和表内说明都给出明确原因与下一步', async () => {
-  const empty = renderMarket({ plugins: [], pluginCatalog: [], suiteCatalog: [] })
+  const empty = renderMarket({ plugins: [], pluginCatalog: [], bundleCatalog: [] })
   try {
     await waitFor(
       () =>
@@ -922,7 +922,7 @@ test('空目录、离线缓存与加载失败：状态条和表内说明都给�
     assert.equal(
       marketRows(empty.container, 'addonId').length,
       4,
-      '远程 suites.json 无 addon 时应展示 4 个内置兜底 Addon',
+      '远程 bundles.json 无 addon 时应展示 4 个内置兜底 Addon',
     )
     const addonSearch = byRole(empty.container, 'market-addons-search')!
     addonSearch.value = '不存在的扩展名'
@@ -961,7 +961,7 @@ test('空目录、离线缓存与加载失败：状态条和表内说明都给�
   const offline = renderMarket({
     plugins: [builtinAiPlugin],
     pluginCatalog: [],
-    suiteCatalog: [
+    bundleCatalog: [
       {
         id: 'struct-multistory',
         kind: 'addon',
@@ -974,14 +974,14 @@ test('空目录、离线缓存与加载失败：状态条和表内说明都给�
         installed: false,
       },
     ],
-    onSuiteCatalog: (_url, state) =>
+    onBundleCatalog: (_url, state) =>
       json({
         ok: true,
         cached: true,
         stale: true,
         offline: true,
-        message: '拉取最新套件目录失败，当前展示缓存结果。',
-        suites: state.suiteCatalog,
+        message: '拉取最新 Bundle 目录失败，当前展示缓存结果。',
+        bundles: state.bundleCatalog,
       }),
     onPluginCatalog: () =>
       json({
@@ -1019,7 +1019,7 @@ test('空目录、离线缓存与加载失败：状态条和表内说明都给�
 
 test('加载失败后可重试：刷新按钮重新拉取目录并恢复列表', async () => {
   let pluginFail = true
-  let suiteFail = true
+  let bundleFail = true
   const harness = renderMarket({
     plugins: [builtinAiPlugin],
     pluginCatalog: [
@@ -1027,7 +1027,7 @@ test('加载失败后可重试：刷新按钮重新拉取目录并恢复列表',
         ...builtinAiCatalogEntry,
       },
     ],
-    suiteCatalog: [
+    bundleCatalog: [
       {
         id: 'struct-multistory',
         kind: 'addon',
@@ -1050,14 +1050,14 @@ test('加载失败后可重试：刷新按钮重新拉取目录并恢复列表',
         plugins: state.pluginCatalog,
       })
     },
-    onSuiteCatalog: (_url, state) => {
-      if (suiteFail) throw new Error('suite catalog offline')
+    onBundleCatalog: (_url, state) => {
+      if (bundleFail) throw new Error('bundle catalog offline')
       return json({
         ok: true,
         cached: false,
         stale: false,
         offline: false,
-        suites: state.suiteCatalog,
+        bundles: state.bundleCatalog,
       })
     },
   })
@@ -1073,7 +1073,7 @@ test('加载失败后可重试：刷新按钮重新拉取目录并恢复列表',
     await waitFor(
       () =>
         (byRole(harness.container, 'market-addons-status')?.textContent ?? '').includes(
-          'suite catalog offline',
+          'bundle catalog offline',
         ),
       'Addon 目录失败显示原因',
     )
@@ -1086,7 +1086,7 @@ test('加载失败后可重试：刷新按钮重新拉取目录并恢复列表',
 
     // 重试：刷新按钮带 refresh=1 重新请求，成功后恢复列表
     pluginFail = false
-    suiteFail = false
+    bundleFail = false
     const pluginRefresh = byRole(harness.container, 'market-plugins-refresh')!
     assert.equal(pluginRefresh.disabled, false, '失败后刷新按钮应可重试')
     pluginRefresh.dispatch('click')
@@ -1140,17 +1140,17 @@ test('官方 Addon 兜底：arch-scheme 捆绑 Addon 只读展示，无安装/�
       const text = row.textContent
       assert.ok(text.includes('已内置'), `${id} 应显示已内置状态`)
       assert.ok(
-        text.includes('随建筑方案套件提供'),
-        `${id} 应说明随建筑方案套件提供`,
+        text.includes('随建筑方案 Bundle 提供'),
+        `${id} 应说明随建筑方案 Bundle 提供`,
       )
       assert.equal(text.includes('未安装'), false, `${id} 不得显示未安装`)
-      assert.equal(text.includes('等待基础套件'), false, `${id} 不得提示等待基础套件`)
+      assert.equal(text.includes('等待 Base Bundle'), false, `${id} 不得提示等待 Base Bundle`)
       assert.ok(text.includes('扩展目标：arch-scheme'), `${id} 应显示 extends 目标`)
       for (const action of [
         'install-addon',
         'update-addon',
         'remove-addon',
-        'install-base-suite',
+        'install-base-bundle',
       ]) {
         assert.equal(
           findAction(row, action),
@@ -1161,7 +1161,7 @@ test('官方 Addon 兜底：arch-scheme 捆绑 Addon 只读展示，无安装/�
       assert.equal(
         all(row).some((element) => data(element, 'role') === 'market-addon-base-hint'),
         false,
-        `${id} 不应提示安装基础套件`,
+        `${id} 不应提示安装 Base Bundle`,
       )
       if (id === packageOverrideId) {
         assert.ok(text.includes('远程日照'), '远程同 id 条目应覆盖兜底名称')
@@ -1186,7 +1186,7 @@ test('官方 Addon 兜底：arch-scheme 捆绑 Addon 只读展示，无安装/�
     assert.ok(sunlight.textContent.includes('日照分析'))
     assert.ok(sunlight.textContent.includes('@building-in-one/bio-bundle-addon-sunlight'))
     assert.equal(
-      installedBase.calls.some((call) => call.url === '/api/suites/install'),
+      installedBase.calls.some((call) => call.url === '/api/bundles/install'),
       false,
       '内置捆绑 Addon 不应触发安装请求',
     )
@@ -1212,7 +1212,7 @@ test('官方 Addon 兜底：arch-scheme 捆绑 Addon 只读展示，无安装/�
   const override = renderMarket({
     plugins: [],
     pluginCatalog: [],
-    suiteCatalog: [
+    bundleCatalog: [
       {
         id: 'arch-scheme-sunlight',
         kind: 'addon',
@@ -1351,16 +1351,16 @@ test('user-dropin 与缺少 npm 包名的已安装插件只保留卸载，不出
   }
 })
 
-test('离线目录失败：市场文案指向真实的外部插件卡片与专业套件入口', async () => {
+test('离线目录失败：市场文案指向真实的外部插件卡片与 Bundle 入口', async () => {
   const harness = renderMarket({
     plugins: [builtinAiPlugin],
     pluginCatalog: [],
-    suiteCatalog: [],
-    onSuiteCatalog: () =>
+    bundleCatalog: [],
+    onBundleCatalog: () =>
       json({
         ok: false,
         offline: true,
-        message: '无法拉取套件目录；离线时仍可在下方输入 npm 包名或本地目录安装。',
+        message: '无法拉取 Bundle 目录；离线时仍可在下方输入 npm 包名或本地目录安装。',
       }),
     onPluginCatalog: () =>
       json({
@@ -1379,7 +1379,7 @@ test('离线目录失败：市场文案指向真实的外部插件卡片与专�
     )
     const addonStatus = byRole(harness.container, 'market-addons-status')!
     assert.ok(addonStatus.classList.contains('bio-ui-chip--warn'))
-    assert.ok(addonStatus.textContent.includes('「专业套件」分区'))
+    assert.ok(addonStatus.textContent.includes('「Bundle」分区'))
     assert.ok(addonStatus.textContent.includes('刷新目录'))
     assert.doesNotMatch(addonStatus.textContent, /下方输入 npm 包名/u)
 
@@ -1497,12 +1497,12 @@ test('英文界面列表分隔符按 locale 处理（确认框中的级联列表
     if (url === '/api/profile' && method === 'GET') {
       return json({ profile: { id: 'struct', name: 'Struct' } })
     }
-    if (url === '/api/suites' && method === 'GET') {
+    if (url === '/api/bundles' && method === 'GET') {
       return json({
         ok: true,
-        suitesDir: '',
+        bundlesDir: '',
         builtInProfiles: [],
-        installedSuites: [],
+        installedBundles: [],
         availableProfiles: [],
         errors: [],
         warnings: [],
@@ -1521,13 +1521,13 @@ test('英文界面列表分隔符按 locale 处理（确认框中的级联列表
         ],
       })
     }
-    if (url.startsWith('/api/suites/catalog') && method === 'GET') {
+    if (url.startsWith('/api/bundles/catalog') && method === 'GET') {
       return json({
         ok: true,
         cached: false,
         stale: false,
         offline: false,
-        suites: [],
+        bundles: [],
       })
     }
     throw new Error(`未预期的请求：${method} ${url}`)
@@ -1600,10 +1600,10 @@ test('设置页注册与 i18n：导出插件市场分区并由 app.js 注册，�
   }
 })
 
-test('设置页分组：插件市场、专业套件、插件管理同属独立的「插件管理」组', () => {
+test('设置页分组：插件市场、Bundle、插件管理同属独立的「插件管理」组', () => {
   for (const section of [
     createPluginMarketSection(),
-    createSuiteManagerSection(),
+    createBundleManagerSection(),
     createPluginManagerSection(),
   ]) {
     assert.equal(section.group, 'plugin-management', `${section.id} 应归入插件管理组`)
