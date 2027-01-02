@@ -140,7 +140,9 @@ async function openDialogWith(store) {
   openTimeFunctionDialog(api, { source: store })
   // `reload()` 是异步的：等它读完列表再断言，否则看到的是空列表。
   await flush()
-  return { doc, record: host.last() }
+  const record = host.last()
+  assert.equal(record.options.height, 640, '时程函数对话框固定 640px 高度：左右栏各自滚动')
+  return { doc, record }
 }
 
 const TRIG = { id: 60, name: '正弦 0.5s', kind: 'trig', a: 2, b: 0.5, c: 0 }

@@ -1150,6 +1150,7 @@ test('样式对话框：新建提交名称/种类/空荷载数组', async () => 
   openPatternDialog(api, { source })
   const record = host.last()
   assert.equal(record.options.id, LOAD_DIALOG_IDS.pattern)
+  assert.equal(record.options.height, 640, '定义对话框统一固定高度')
   assert.ok(byClass(record.root, 'bio-ui-form-grid'), '样式表单使用共享 FormGrid')
   assert.match(
     String(byClass(record.footer, 'load-pattern-save').className),

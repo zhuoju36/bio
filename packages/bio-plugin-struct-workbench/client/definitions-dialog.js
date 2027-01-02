@@ -39,7 +39,11 @@
  * 保存成功（应用/确定）后不再问。
  */
 
-import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
+import {
+  DEFINITION_DIALOG_HEIGHT,
+  canOpenDialog,
+  openWorkbenchDialog,
+} from './dialog-open.js'
 import { t } from './i18n.js'
 
 import {
@@ -98,10 +102,10 @@ export const DEFINITIONS_DIALOG_IDS = {
 /**
  * 对话框尺寸档位（CSS px）。
  *
- * 只给宽度档位，**不写 height**：定义表单的字段数随材料/形状变化（矩形 2 行、
- * H 型钢 6 行），写死高度要么短表单留下半屏空白、要么长表单把最后一行压到
- * footer 下方。交给对话框壳的 auto 高度（min 160 / max 88vh、body 滚动、
- * footer sticky）后，两种形态都由内容决定窗口高度。
+ * 只给宽度档位；高度由 `createDialogFrame` 统一固定为
+ * `DEFINITION_DIALOG_HEIGHT`。定义表单的字段数随材料/形状变化（矩形 2 行、
+ * H 型钢 6 行），让整窗跟着内容伸缩会在切换左列表时上下跳；固定高度后
+ * 左列表与右表单各自在栏内滚动，footer 始终留在窗口底部。
  *
  * 宽度：材料表单单列，`wide`（720）；截面是"参数 + 特性预览"两栏，`xwide`（900）。
  */
@@ -270,7 +274,8 @@ export function createDialogFrame(api, options) {
     // 各写一个 px 宽度；显式 width/height 仍可覆盖（旧宿主/测试兼容）。
     size: options.size,
     width: options.width,
-    height: options.height,
+    // 定义对话框固定高度：左右栏各自滚动，避免切换条目时整窗跳动。
+    height: options.height ?? DEFINITION_DIALOG_HEIGHT,
     // 有未应用修改时问一句；保存成功后调用方把 dirty 置 false，自然不再问。
     onBeforeClose: () => {
       if (!options.isDirty()) return true

@@ -51,7 +51,11 @@
  * 「继续自」与它不同——任务书明确要求**下拉只列已存在工况并排除自己**。
  */
 
-import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
+import {
+  DEFINITION_DIALOG_HEIGHT,
+  canOpenDialog,
+  openWorkbenchDialog,
+} from './dialog-open.js'
 import { t } from './i18n.js'
 import { uniqueDefinitionName } from './definition-defaults.js'
 import { resolveConfirm } from './dialog-confirm.js'
@@ -2335,10 +2339,8 @@ export function openCaseDialog(api, options = {}) {
     id: CASE_DIALOG_ID,
     title: t('workbench.case.dialog.title'),
     size: 'wide',
-    // 阶段结构化编辑器一张卡片就有名称 / 两个 id 列表 / 两个编组多选 /
-    // 荷载行 / 预览；wide 档的 600 只够看一个阶段，用户会以为"只有一个阶段"。
-    // 给足高度，仍然可滚动（长阶段序列不受影响）。
-    height: 720,
+    // 定义对话框统一固定高度；阶段表单和左列表各自滚动，窗口不随内容伸缩。
+    height: DEFINITION_DIALOG_HEIGHT,
     onBeforeClose: () => confirmDiscard(),
     onClose: () => {
       stopDeleteLock()

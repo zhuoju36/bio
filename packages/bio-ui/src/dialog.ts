@@ -551,6 +551,14 @@ interface DialogRecord {
   flashTimer: ReturnType<typeof setTimeout> | null
   /** 高度是否由内容决定；auto 时几何里的 height 只是占位/上次测量值。 */
   readonly autoHeight: boolean
+  /**
+   * 固定高度窗口打开时的**期望高度**（显式 height 或 layout store 记过的固定高度）。
+   *
+   * 为什么要单独存：视口变矮时 `geometry.height` 与内联 height 会被临时夹到
+   * 视口内（例如 640 → 500）；夹取值不能覆盖期望高度，否则视口恢复后窗口
+   * 回不到 640，重开也会从 store 读回被夹短的 500。auto 窗口恒为 null。
+   */
+  readonly desiredHeight: number | null
   geometry: DialogGeometry
 }
 
@@ -857,6 +865,7 @@ export function openDialog(options: DialogOptions): DialogHandle {
     guardPending: false,
     flashTimer: null,
     autoHeight,
+    desiredHeight: fixedHeight,
     geometry,
   }
 
@@ -897,7 +906,9 @@ export function openDialog(options: DialogOptions): DialogHandle {
       // "窗口实际多高"算小，夹完仍可能有一截在视口外。
       const renderHeight = record.autoHeight
         ? measureRenderedHeight(record.root) ?? record.geometry.height
-        : record.geometry.height
+        : // 固定高度窗口始终用**期望高度**参与夹取：若用上一次被夹短的
+          // geometry.height，视口恢复后高度也会停在夹取值，永远回不到 640。
+          record.desiredHeight ?? record.geometry.height
       const fitted = fitDialogGeometry({ ...record.geometry, height: renderHeight }, viewport)
       const next: DialogGeometry = record.autoHeight
         ? { ...fitted, height: record.geometry.height, autoHeight: true }
@@ -1052,7 +1063,13 @@ function resolveResizeTarget(doc: Document): DialogResizeTarget | null {
  * 下次布局，只是让持久化结构保持完整。
  */
 function geometrySnapshotFor(record: DialogRecord): DialogGeometry {
-  if (!record.autoHeight) return record.geometry
+  if (!record.autoHeight) {
+    // 固定高度窗口持久化**期望高度**而不是当前渲染/夹取高度：否则视口临时
+    // 变矮一次，layout store 里的 640 就被改写成 500，重开和恢复视口都回不去。
+    return record.desiredHeight === null
+      ? record.geometry
+      : { ...record.geometry, height: record.desiredHeight }
+  }
   return {
     ...record.geometry,
     height: measureRenderedHeight(record.root) ?? record.geometry.height,

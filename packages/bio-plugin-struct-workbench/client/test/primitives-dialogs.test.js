@@ -206,6 +206,7 @@ test('质量源对话框：Checkbox/Section 原语 + 荷载样式字段无内联
   await flush()
   const record = host.last()
 
+  assert.equal(record.options.height, 640, '质量源对话框固定 640px 高度：左右栏各自滚动')
   for (const name of ['Button', 'Field', 'TextInput', 'Checkbox', 'Section']) {
     assert.ok(ui.calls.includes(name), `应创建 ${name} 原语`)
   }

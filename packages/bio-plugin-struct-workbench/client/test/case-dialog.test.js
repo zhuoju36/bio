@@ -537,6 +537,7 @@ test('对话框：预填文档里的工况，类型参数随类型切换重建',
 
   assert.equal(record.options.id, CASE_DIALOG_ID)
   assert.equal(record.options.title, '定义荷载工况', '编辑既有工况也使用统一的定义标题')
+  assert.equal(record.options.height, 640, '定义对话框统一固定高度')
   assert.equal(byClass(record.root, 'case-name').value, '恒载')
   assert.equal(byClass(record.root, 'case-type').value, 'linear-static')
   assert.equal(maybeClass(record.root, 'case-param-spec-numModes'), undefined)

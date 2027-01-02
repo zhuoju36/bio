@@ -546,6 +546,7 @@ test('对话框：编辑既有组合预填 kind / category，保存写回两个�
   const record = host.last()
 
   assert.equal(record.options.id, COMBINATION_DIALOG_ID)
+  assert.equal(record.options.height, 640, '定义对话框统一固定高度')
   assert.equal(byClass(record.root, 'combination-name').value, '基本组合')
   assert.equal(byClass(record.root, 'combination-kind').value, 'envelope')
   assert.equal(byClass(record.root, 'combination-category').value, 'fundamental')

@@ -109,6 +109,13 @@ test('DialogListPane：update 切换宽栏，destroy 移除节点', () => {
 test('DialogListPane：共享样式固定标题行与列表 8px 间距，列表体独立滚动', () => {
   assert.match(
     DIALOG_LIST_STYLES,
+    // 限定在同一个规则块内：跨块匹配时，删掉 height: 100% 还能拿后面
+    // .bio-dialog-list-pane 的 max-height: 100% 来"凑数"，回归就查不出来。
+    /\.bio-dialog-split \{[^}]*align-items: stretch;[^}]*height: 100%;/,
+    '左右栏必须撑满对话框固定高度，滚动约束才落在各栏而不是整个 body',
+  )
+  assert.match(
+    DIALOG_LIST_STYLES,
     /\.bio-dialog-list-header \{[\s\S]*?margin-bottom: var\(--bio-space-2\);/,
   )
   assert.match(DIALOG_LIST_STYLES, /\.bio-dialog-list-header \{[\s\S]*?flex-wrap: wrap;/)

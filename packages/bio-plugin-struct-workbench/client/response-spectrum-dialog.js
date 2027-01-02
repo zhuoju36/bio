@@ -37,9 +37,8 @@ import { createDialogKit, ensureDialogFormStyles, messageOf } from './load-edito
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const RESPONSE_SPECTRUM_DIALOG_ID = 'struct-workbench.definitions.response-spectrum'
 
-// P336：表单多了「周期 - 谱值曲线」面板，xwide 的缺省 660 高会把它裁在
-// 页脚后面；显式 740 让点列 + 曲线同屏（视口更矮时平台仍会夹到可视区）。
-const DIALOG_SIZE = { size: 'xwide', height: 740 }
+// 高度由 createDialogFrame 统一固定；点列与曲线超长时在右栏内滚动。
+const DIALOG_SIZE = { size: 'xwide' }
 
 /** 谱值单位（与契约包 `RESPONSE_SPECTRUM_UNITS` 同值；界面只做显示）。 */
 export const SPECTRUM_UNIT_OPTIONS = [

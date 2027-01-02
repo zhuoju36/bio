@@ -27,7 +27,11 @@
  * 生成是文档写操作，按钮随锁定 / 求解禁用，成功后重读文档并刷新左侧列表。
  */
 
-import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
+import {
+  DEFINITION_DIALOG_HEIGHT,
+  canOpenDialog,
+  openWorkbenchDialog,
+} from './dialog-open.js'
 import { t } from './i18n.js'
 import { uniqueDefinitionName } from './definition-defaults.js'
 import { bindLockedButton, dialogLockReason, dialogLocked } from './lock-rules.js'
@@ -512,7 +516,7 @@ export function openCombinationDialog(api, options = {}) {
     id: COMBINATION_DIALOG_ID,
     title: t('workbench.combination.dialog.title'),
     size: 'wide',
-    height: 640,
+    height: DEFINITION_DIALOG_HEIGHT,
     onBeforeClose: () => {
       if (!dirty || closed) return true
       const confirm = resolveConfirm(api, options.confirm)

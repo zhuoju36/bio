@@ -13,12 +13,15 @@ import { test } from 'node:test'
 import {
   blankResponseSpectrumDraft,
   copyResponseSpectrumDraft,
+  openResponseSpectrumDialog,
   responseSpectrumDraftErrors,
   responseSpectrumDraftOf,
   responseSpectrumFromDraft,
   responseSpectrumSummary,
   spectrumChartModel,
 } from '../response-spectrum-dialog.js'
+import { createStubDocument } from './dom-stub.js'
+import { createTestDialogUi } from './dialog-ui-stub.js'
 
 function definition(overrides = {}) {
   return {
@@ -226,4 +229,55 @@ test('曲线：自定义画布尺寸与单位透传（响应式 viewBox 的输�
   assert.equal(model.plot.x + model.plot.width, 400 - 18)
   assert.equal(model.plot.y + model.plot.height, 180 - 36)
   assertInsidePlot(model)
+})
+
+/* ── 打开路径 ────────────────────────────────────────────────────── */
+
+function openWithHost() {
+  const doc = createStubDocument()
+  const opened = []
+  const api = {
+    openDialog(options) {
+      const root = doc.createElement('div')
+      const body = doc.createElement('div')
+      const footer = doc.createElement('footer')
+      root.append(body, footer)
+      let closed = false
+      const handle = {
+        root,
+        body,
+        footer,
+        setTitleSuffix() {},
+        close() {
+          if (closed) return
+          closed = true
+          options.onClose?.()
+        },
+      }
+      opened.push({ options, handle })
+      return handle
+    },
+    ui: createTestDialogUi(doc),
+    notify() {},
+    setStatus() {},
+  }
+  const source = {
+    async definitions() {
+      return { ok: true, definitions: { responseSpectra: [], usage: { responseSpectra: {} } } }
+    },
+    async saveResponseSpectrum() {
+      return { ok: false, error: { message: '本测试不保存' } }
+    },
+  }
+  const handle = openResponseSpectrumDialog(api, { source })
+  return { handle, record: opened[0] }
+}
+
+test('反应谱对话框：打开时固定 640px 高度（左列表 / 右表单各自滚动）', async () => {
+  const { handle, record } = openWithHost()
+  // `reload()` 异步读列表：等它结束，避免测试结束后还有渲染落到替身 DOM 上。
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  assert.ok(handle, '应返回平台对话框句柄')
+  assert.equal(record.options.height, 640, '反应谱对话框固定 640px 高度：左右栏各自滚动')
 })

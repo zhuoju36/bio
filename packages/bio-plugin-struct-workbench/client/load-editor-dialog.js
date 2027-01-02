@@ -72,7 +72,11 @@
  * 节点荷载"，不给假入口（见 `load-target.js`）。
  */
 
-import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
+import {
+  DEFINITION_DIALOG_HEIGHT,
+  canOpenDialog,
+  openWorkbenchDialog,
+} from './dialog-open.js'
 import { t } from './i18n.js'
 import { uniqueDefinitionName } from './definition-defaults.js'
 import {
@@ -5037,6 +5041,7 @@ export function openPatternDialog(api, options = {}) {
     id: LOAD_DIALOG_IDS.pattern,
     title: t('workbench.auto.adb64475d8'),
     size: 'wide',
+    height: DEFINITION_DIALOG_HEIGHT,
     onBeforeClose: () => {
       if (saving) return false
       if (!dirty || closed) return true

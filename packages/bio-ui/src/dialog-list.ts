@@ -69,7 +69,9 @@ export const DIALOG_LIST_STYLES = `
 .bio-dialog-split {
   display: flex;
   gap: 10px;
-  align-items: flex-start;
+  /* 子栏必须撑满固定高度，overflow:auto 才有可滚动的约束：flex-start 时
+     右栏按内容高度撑开，滚动会落到整个对话框 body，左列表也跟着滚走。 */
+  align-items: stretch;
   height: 100%;
   min-height: 0;
 }

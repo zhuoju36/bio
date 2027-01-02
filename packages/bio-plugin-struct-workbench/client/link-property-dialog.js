@@ -38,7 +38,7 @@ import {
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const LINK_PROPERTY_DIALOG_ID = 'struct-workbench.definitions.link-property'
 
-const DIALOG_SIZE = { size: 'xwide', height: 760 }
+const DIALOG_SIZE = { size: 'xwide' }
 
 /** 宿主提供 Link 属性读写能力？（命令禁用条件） */
 export function canEditLinkProperty(source) {

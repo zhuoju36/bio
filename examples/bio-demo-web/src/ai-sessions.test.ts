@@ -415,6 +415,9 @@ test('会话级模型选择：保存、清除、落盘恢复；畸形选择明�
         (error: unknown) => error instanceof AiSessionError && error.code === 'bad-input',
       )
     }
+    // `reloaded` 与 dispose 清理的 `store` 不是同一个实例：它的排队落盘必须先
+    // 等完，否则删除目录时延迟写入再建临时文件，会触发 ENOTEMPTY。
+    await reloaded.flush()
   } finally {
     await dispose()
   }

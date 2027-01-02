@@ -273,6 +273,7 @@ test('材料对话框：v8 字段（E GPa / ρ kN/m³ / grade / design），列�
   const { api, host } = makeApi(doc, source)
   const handle = openMaterialDialog(api, { source })
   assert.equal(host.opened[0].options.title, '定义材料')
+  assert.equal(host.opened[0].options.height, 640, '定义对话框统一固定高度')
   await flush()
 
   assert.equal(byClass(handle.root, 'defs-name').value, 'C30')
@@ -840,6 +841,7 @@ test('索截面对话框：标题/引用数/材料与面积回填来自 cables',
   await flush()
 
   assert.equal(host.opened[0].options.title, '定义索截面')
+  assert.equal(host.opened[0].options.height, 640, '截面对话框固定 640px 高度：左右栏各自滚动')
   assert.equal(byClass(handle.root, 'defs-cable-material').value, 'mat-2')
   assert.equal(byClass(handle.root, 'defs-cable-area').value, '1963.5')
   assert.match(byClass(handle.root, 'defs-usage').textContent, /被 2 根构件引用/)

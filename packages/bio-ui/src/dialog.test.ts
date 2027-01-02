@@ -577,6 +577,91 @@ test('对话框：浏览器窗口变小时夹进视口，并更新 layout store'
   assert.equal(geometry.left, 0)
   assert.equal(geometry.top, 20, '300 - 280：整窗（按实测高度）放回视口')
   assert.equal(stub(handle.root).style.getPropertyValue('width'), '400px')
+
+  // 视口恢复：auto 窗口仍然不写内联高度，"期望高度"只属于固定高度窗口。
+  harness.viewport.height = 900
+  harness.resize.dispatch()
+  assert.equal(
+    stub(handle.root).style.getPropertyValue('height'),
+    '',
+    '视口恢复后 auto 仍由内容决定高度',
+  )
+  const restoredAuto = harness.layout.state.dialogs['shrink']
+  assert.ok(restoredAuto !== undefined)
+  assert.equal(restoredAuto.autoHeight, true)
+  assert.equal(restoredAuto.height, 280, 'auto 记忆继续记实测高度，不被夹取值影响')
+})
+
+test('对话框：固定高度被视口临时夹小后，视口恢复会回到期望高度', (t) => {
+  const harness = createHarness({ viewport: { width: 1000, height: 900 } })
+  cleanup(t, harness)
+  const handle = openDialog({
+    id: 'fixed-height-shrink',
+    title: '定义材料',
+    width: 720,
+    height: 640,
+  })
+  assert.equal(stub(handle.root).style.getPropertyValue('height'), '640px')
+
+  harness.viewport.height = 500
+  harness.resize.dispatch()
+  assert.equal(
+    stub(handle.root).style.getPropertyValue('height'),
+    '500px',
+    '视口更矮时仍夹进视口，不溢出',
+  )
+  assert.equal(stub(handle.root).style.getPropertyValue('top'), '0px')
+  const clamped = harness.layout.state.dialogs['fixed-height-shrink']
+  assert.ok(clamped !== undefined)
+  assert.equal(clamped.height, 640, 'store 记的是期望高度，不能被视口临时夹取值覆盖')
+  assert.equal(clamped.width, 720, '宽度不因高度夹取被改写')
+
+  harness.viewport.height = 900
+  harness.resize.dispatch()
+  assert.equal(
+    stub(handle.root).style.getPropertyValue('height'),
+    '640px',
+    '视口恢复后回到固定高度',
+  )
+  const restored = harness.layout.state.dialogs['fixed-height-shrink']
+  assert.ok(restored !== undefined)
+  assert.equal(restored.height, 640)
+  assert.equal(restored.width, 720)
+  assert.equal(restored.top, 0, '位置沿用恢复前的位置，不因高度恢复重新居中')
+})
+
+test('对话框：记忆里的固定高度同样用期望高度参与夹取，重开后仍恢复', (t) => {
+  const harness = createHarness({ viewport: { width: 1000, height: 900 } })
+  cleanup(t, harness)
+  harness.layout.setDialogGeometry('remembered-fixed-shrink', {
+    left: 100,
+    top: 80,
+    width: 640,
+    height: 520,
+  })
+  const first = openDialog({ id: 'remembered-fixed-shrink', title: '定义截面' })
+  assert.equal(stub(first.root).style.getPropertyValue('height'), '520px')
+
+  harness.viewport.height = 400
+  harness.resize.dispatch()
+  assert.equal(stub(first.root).style.getPropertyValue('height'), '400px')
+  assert.equal(
+    harness.layout.state.dialogs['remembered-fixed-shrink']?.height,
+    520,
+    '固定记忆高度不被视口夹取值覆盖',
+  )
+
+  harness.viewport.height = 900
+  harness.resize.dispatch()
+  assert.equal(stub(first.root).style.getPropertyValue('height'), '520px')
+  first.close()
+
+  const second = openDialog({ id: 'remembered-fixed-shrink', title: '定义截面' })
+  assert.equal(
+    stub(second.root).style.getPropertyValue('height'),
+    '520px',
+    '重开仍从 store 恢复固定高度',
+  )
 })
 
 test('对话框：再次打开同一 id 时恢复上次的位置与尺寸', (t) => {

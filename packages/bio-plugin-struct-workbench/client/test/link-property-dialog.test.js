@@ -139,9 +139,10 @@ function makeApi(doc, source) {
 test('Link 属性对话框：列表显示已有属性，选中后载入字段；编辑后保存 update payload', async () => {
   const doc = createStubDocument()
   const source = createSource([linearProperty()])
-  const { api } = makeApi(doc, source)
+  const { api, host } = makeApi(doc, source)
   const handle = openLinkPropertyDialog(api, { source })
   assert.equal(handle !== undefined, true)
+  assert.equal(host.last().options.height, 640, '定义对话框统一固定高度')
   await flush()
 
   assert.equal(findByClass(handle.root, 'lp-list-item').length, 1)
