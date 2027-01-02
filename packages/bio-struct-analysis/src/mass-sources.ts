@@ -2,7 +2,7 @@
  * 命名质量源的**定义级检查**（唯一的实现）。
  *
  * 文档校验器（打开 / 保存时）与模型 store（编辑端点写入时）都用这一份：
- * 两处各写一套"附加质量是否合法"的判断，迟早会漂移成"界面能存、打开才报坏"。
+ * 两处各写一套"质量源内容是否合法"的判断，迟早会漂移成"界面能存、打开才报坏"。
  * 与 `validate*` 的总体约定一致：面对缺字段 / `null` / `NaN` / 未知结构时
  * **报问题并继续**，不抛异常。
  *
@@ -20,12 +20,10 @@ export interface MassSourceIssue {
   readonly field: string
 }
 
-/** 检查所需的上下文：样式按名索引、构件 id 集合。 */
+/** 检查所需的上下文：样式按名索引。 */
 export interface MassSourceCheckContext {
   /** 文档里的荷载样式（按名字，第一条同名生效）。 */
   readonly patternByName: ReadonlyMap<string, LoadPattern | LoadPatternV7>
-  /** 文档里的构件 id 集合（附加质量的锚点必须存在）。 */
-  readonly memberIds: ReadonlySet<number>
 }
 
 /**
@@ -76,7 +74,7 @@ export function massSourceLoadIssue(
         `${label} 的${kindLabel}方向 ${describeValue(direction)} 不能转质量：` +
         `质量源转质量只支持**世界竖向**（${MASS_SOURCE_LOAD_DIRECTIONS.join(' / ')}）` +
         '线 / 面荷载（正负都按绝对值取合力）。' +
-        '请把方向改成 global-Z / gravity，或改用附加节点质量 addedMasses。',
+          '请把方向改成 global-Z / gravity，或在结点属性 mass 里直接给附加质量。',
       field,
     }
   }
@@ -86,7 +84,7 @@ export function massSourceLoadIssue(
       `${label} 是 ${describeValue(kind)} 荷载：质量源只支持节点荷载` +
       '（分量形式按 |fz|/g，gravity 形式按 |q|/g）' +
       `与世界竖向（${MASS_SOURCE_LOAD_DIRECTIONS.join(' / ')}）的线 / 面荷载。` +
-      '温度 / 应变 / 强制位移不是重量，不能按 /g 折算；请改用附加节点质量 addedMasses。',
+      '温度 / 应变 / 强制位移不是重量，不能按 /g 折算；请在结点属性 mass 里直接给附加质量。',
     field,
   }
 }
@@ -133,7 +131,7 @@ export function massSourceDefinitionIssues(
     push(
       'mass-source-invalid',
       `${label} 必须是对象（实际 ${describeValue(raw)}）；` +
-        '应为 { id, name, selfWeight?, loadPatterns?, addedMasses? }。',
+        '应为 { id, name, selfWeight?, loadPatterns? }。',
       fieldPrefix,
     )
     return issues
@@ -232,89 +230,15 @@ export function massSourceDefinitionIssues(
     }
   }
 
-  // ── 附加节点质量 ────────────────────────────────────────────────
-  const rawAdded: unknown = raw['addedMasses']
-  if (rawAdded !== undefined) {
-    if (!Array.isArray(rawAdded)) {
-      push(
-        'mass-source-added-invalid',
-        `${label} 的 addedMasses 必须是数组（实际 ${describeValue(rawAdded)}）；已跳过该字段检查。`,
-        `${fieldPrefix}.addedMasses`,
-      )
-    } else {
-      for (const [index, rawMass] of rawAdded.entries()) {
-        const field = `${fieldPrefix}.addedMasses[${index}]`
-        if (!isRecord(rawMass)) {
-          push('mass-source-added-invalid', `${label} 的 addedMasses[${index}] 必须是对象（实际 ${describeValue(rawMass)}）。`, field)
-          continue
-        }
-        const target: unknown = rawMass['target']
-        if (!isRecord(target)) {
-          push(
-            'mass-source-added-target-invalid',
-            `${label} 的 addedMasses[${index}] 缺少施加点 target（构件端点）：应为 ` +
-              '{ target: { member: 构件 id, end: "i" | "j" }, components: [...] }。',
-            `${field}.target`,
-          )
-        } else {
-          const memberId: unknown = target['member']
-          if (
-            typeof memberId !== 'number' ||
-            !Number.isInteger(memberId) ||
-            memberId <= 0 ||
-            !context.memberIds.has(memberId)
-          ) {
-            push(
-              'mass-source-added-member-missing',
-              `${label} 的 addedMasses[${index}].target.member=${describeValue(memberId)} 不在当前文档中；` +
-                '附加质量锚在构件端点上（与节点荷载同一套锚定），请修正构件 id。',
-              `${field}.target.member`,
-            )
-          }
-          const end: unknown = target['end']
-          if (end !== 'i' && end !== 'j') {
-            push(
-              'mass-source-added-end-invalid',
-              `${label} 的 addedMasses[${index}].target.end=${describeValue(end)} 不被识别；可用值：i / j。`,
-              `${field}.target.end`,
-            )
-          }
-        }
-        const components: unknown = rawMass['components']
-        if (!Array.isArray(components) || components.length !== 6) {
-          push(
-            'mass-source-added-components-invalid',
-            `${label} 的 addedMasses[${index}].components 必须是 6 个分量 [mX, mY, mZ, rX, rY, rZ]` +
-              `（kg / kg·m²），实际 ${describeValue(components)}。`,
-            `${field}.components`,
-          )
-          continue
-        }
-        let anyPositive = false
-        let valid = true
-        for (const [componentIndex, value] of components.entries()) {
-          if (!isFiniteNumber(value) || value < 0) {
-            push(
-              'mass-source-added-components-invalid',
-              `${label} 的 addedMasses[${index}].components[${componentIndex}]=` +
-                `${describeValue(value)} 非法：必须是有限非负数（质量 / 转动惯量不能为负或 NaN）。`,
-              `${field}.components`,
-            )
-            valid = false
-            break
-          }
-          if (value > 0) anyPositive = true
-        }
-        if (valid && !anyPositive) {
-          push(
-            'mass-source-added-components-zero',
-            `${label} 的 addedMasses[${index}].components 全为 0：一条不产生质量的附加质量没有意义，` +
-              '会在结果里制造"设了却没用"的假象。请至少给一个非零分量，或删掉这条。',
-            `${field}.components`,
-          )
-        }
-      }
-    }
+  // 旧字段不静默丢弃：`addedMasses` 已迁到结点属性 `Joint.mass`。打开旧文档 /
+  // 旧客户端若仍把附加质量放在质量源里，必须显式报出来，否则质量矩阵会悄悄少一块。
+  if (raw['addedMasses'] !== undefined) {
+    push(
+      'mass-source-added-moved',
+      `${label} 仍带 addedMasses：结点附加质量已改为结点属性 Joint.mass（长度 6，kg / kg·m²）。` +
+        '请把这 6 个分量写到对应结点的 mass 上，并删掉质量源里的 addedMasses。',
+      `${fieldPrefix}.addedMasses`,
+    )
   }
 
   return issues

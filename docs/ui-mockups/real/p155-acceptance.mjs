@@ -131,7 +131,7 @@ const demoDocument = {
   // 质量源只按自重取质量：线荷载转质量只接受 global-Z，而线荷载本身只支持
   // local-*，所以这里不挂 loadPatterns（避免造出一个必然报错的夹具）。
   massSources: [
-    { id: 90, name: '自重', selfWeight: true, loadPatterns: [], addedMasses: [] },
+    { id: 90, name: '自重', selfWeight: true, loadPatterns: [] },
   ],
   // 闭式波形（const / linear / trig）不能带 points：那是 table 的字段。
   timeFunctions: [{ id: 91, name: '地震波', kind: 'trig', a: 1, b: 0.5, c: 0 }],
@@ -1155,4 +1155,3 @@ try {
   note(`日志：${LOG_PATH}`)
   process.exit(exitCode === 0 && checks.every((check) => check.pass) ? 0 : 1)
 }
-

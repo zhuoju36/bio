@@ -34,6 +34,14 @@ export interface AnalysisNode {
   readonly id: number
   /** 坐标（米）。二维模型用 z = 0。 */
   readonly coords: readonly [number, number, number]
+  /**
+   * 结点**附加集中质量**（6 分量，kg / kg·m²），来自文档的 `Joint.mass`。
+   *
+   * 它只对需要质量矩阵的工况有作用；缺省 = 该结点没有附加质量。求解器按
+   * 非零分量逐项调用内核 `addNodalMass`，与单元 lumped mass、质量源按荷载
+   * 样式转出的节点质量叠加。
+   */
+  readonly mass?: readonly [number, number, number, number, number, number]
 }
 
 /**
@@ -1033,7 +1041,8 @@ interface AnalysisCaseBase extends LoadCase {
   /**
    * **本工况的质量源**（派生已解析：自重开关 + 节点集中质量）。
    *
-   * 缺省 = 只取材料密度质量（femrs lumped mass），即本字段引入前的行为。
+   * 缺省 = 只取材料密度质量（femrs lumped mass）与 {@link AnalysisNode.mass}
+   * （结点附加质量是模型级输入，不依赖本字段）。
    * 它只对**模态 / 时程 / 反应谱**有意义：这几类分析要装配质量矩阵。
    * 静力 / 屈曲不读它（静力结果不由质量决定），IR 校验对其它类型报 warning。
    *
@@ -1048,8 +1057,8 @@ interface AnalysisCaseBase extends LoadCase {
  * 一条工况解析后的质量源（IR）。
  *
  * `selfWeight === false` 时求解器**按工况**把单元密度清零（不改共享 IR），
- * 因此质量只剩 {@link nodalMasses}。`nodalMasses` 是**按结点求和后**的结果，
- * 并按结点号升序排列（哈希稳定）。
+ * 质量来自本工况 {@link nodalMasses} 与模型级 {@link AnalysisNode.mass}。
+ * `nodalMasses` 是**按结点求和后**的结果，并按结点号升序排列（哈希稳定）。
  */
 export interface CaseMassSource {
   /** 是否计入材料密度（自重）质量。 */

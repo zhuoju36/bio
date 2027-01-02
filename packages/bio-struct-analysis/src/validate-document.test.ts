@@ -5571,9 +5571,6 @@ function massSourceDocument(
         name: '设备质量源',
         selfWeight: false,
         loadPatterns: [{ pattern: '设备荷载', factor: 1 }],
-        addedMasses: [
-          { target: { member: 1, end: 'j' }, components: [1000, 1000, 1000, 0, 0, 0] },
-        ],
       },
     ],
     loadCases: [
@@ -5695,67 +5692,19 @@ test('质量源：线 / 面 global-Z 可转质量；其它方向与其它种类�
   )
 })
 
-test('质量源：附加质量必须锚在存在的构件端点、6 个有限非负分量且至少一个非零', () => {
-  const memberMissing = massSourceDocument({
+test('质量源：旧 addedMasses 不静默丢弃 → 明确报迁到结点属性 mass', () => {
+  const legacyShape = massSourceDocument({
     massSources: [
       {
         id: 4,
         name: '源',
-        addedMasses: [{ target: { member: 999, end: 'j' }, components: [1, 0, 0, 0, 0, 0] }],
-      },
+        addedMasses: [{ target: { member: 1, end: 'j' }, components: [1, 0, 0, 0, 0, 0] }],
+      } as unknown as never,
     ],
   })
-  assert.equal(
-    issuesOf(memberMissing).find((issue) => issue.code === 'mass-source-added-member-missing')?.severity,
-    'error',
-  )
-
-  const negative = massSourceDocument({
-    massSources: [
-      {
-        id: 4,
-        name: '源',
-        addedMasses: [{ target: { member: 1, end: 'j' }, components: [1, -1, 0, 0, 0, 0] }],
-      },
-    ],
-  })
-  assert.equal(
-    issuesOf(negative).find((issue) => issue.code === 'mass-source-added-components-invalid')?.severity,
-    'error',
-  )
-
-  const allZero = massSourceDocument({
-    massSources: [
-      {
-        id: 4,
-        name: '源',
-        addedMasses: [{ target: { member: 1, end: 'j' }, components: [0, 0, 0, 0, 0, 0] }],
-      },
-    ],
-  })
-  assert.equal(
-    issuesOf(allZero).find((issue) => issue.code === 'mass-source-added-components-zero')?.severity,
-    'error',
-  )
-
-  const badLength = massSourceDocument({
-    massSources: [
-      {
-        id: 4,
-        name: '源',
-        addedMasses: [
-          {
-            target: { member: 1, end: 'j' },
-            components: [1, 0, 0] as unknown as readonly [number, number, number, number, number, number],
-          },
-        ],
-      },
-    ],
-  })
-  assert.equal(
-    issuesOf(badLength).find((issue) => issue.code === 'mass-source-added-components-invalid')?.severity,
-    'error',
-  )
+  const issue = issuesOf(legacyShape).find((entry) => entry.code === 'mass-source-added-moved')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /Joint\.mass/)
 })
 
 test('质量源：工况引用不存在 → error；legacy 与命名源同时给 → error', () => {
@@ -5851,7 +5800,6 @@ test('质量源：畸形输入（缺字段 / null / NaN）报问题而不抛 Typ
         name: 42 as unknown as string,
         selfWeight: 'yes' as unknown as boolean,
         loadPatterns: 'nope' as unknown as [],
-        addedMasses: [null as unknown as never],
       },
     ],
   })

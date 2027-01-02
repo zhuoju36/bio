@@ -13,7 +13,7 @@
  *
  * ```
  * GET/POST /api/struct/joints         { coords, snap?, name?, csys?, support? }
- * PATCH    /api/struct/joints/:id     { name?, coords?, csys?, support? }（null = 清除）
+ * PATCH    /api/struct/joints/:id     { name?, coords?, csys?, support?, mass? }（null = 清除）
  * POST /api/struct/loads              { action, patternId, load:{ joint, … }, targets:{ jointIds } }
  * POST /api/struct/groups             { action, group, memberIds, linkIds, jointIds }
  * POST /api/struct/rigid-links        { action, rigidLink:{ masterJoint, slaveJoint } }
@@ -100,6 +100,7 @@ import {
   parseReleaseEnd,
   releaseMechanismIssues,
   localAxesResiduals,
+  jointMassIssues,
   validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import type {
@@ -5014,7 +5015,7 @@ export function rigidLinksRequest(service: StructEditService, payload: unknown):
  *
  *   GET    /api/struct/joints            节点清单（坐标 + 引用数）
  *   POST   /api/struct/joints            批量建点 `{ coords:[[x,y,z]...], snap?:false }`
- *   PATCH  /api/struct/joints/:id        节点属性补丁 `{ name?, coords?, csys?, support? }`
+ *   PATCH  /api/struct/joints/:id        节点属性补丁 `{ name?, coords?, csys?, support?, mass? }`
  *   DELETE /api/struct/joints/:id        删除（仍有引用 → 409 + 引用清单）
  *   POST   /api/struct/joints/join       合并 `{ target, source }`
  *   POST   /api/struct/joints/:id/split  拆分（同坐标多身份）
@@ -5033,6 +5034,8 @@ export interface JointV7Info {
   readonly csys?: LocalAxes
   /** 节点支座属性；缺省 = 自由节点（ADR-0057：支座不再是独立实体）。 */
   readonly support?: JointSupport
+  /** 节点附加集中质量（6 分量，kg / kg·m²）；缺省 = 无附加质量。 */
+  readonly mass?: SixDof
   /** 本次请求是否**新建**了它（`false` = 1 µm 内吸附复用了已有节点）。 */
   readonly created?: boolean
   /** 引用它的文档实体数（构件端点 / 内部连接点 / 荷载 / 编组 / 刚性连接）。 */
@@ -5145,6 +5148,7 @@ function jointInfoOf(joint: Joint, extra: { readonly created?: boolean; readonly
     ...(joint.name === undefined ? {} : { name: joint.name }),
     ...(joint.csys === undefined ? {} : { csys: localAxesCopy(joint.csys) }),
     ...(joint.support === undefined ? {} : { support: jointSupportCopy(joint.support) }),
+    ...(joint.mass === undefined ? {} : { mass: [...joint.mass] as unknown as SixDof }),
     ...(extra.created === undefined ? {} : { created: extra.created }),
     ...(extra.references === undefined ? {} : { references: extra.references }),
   }
@@ -5475,7 +5479,7 @@ export function jointsCreateRequest(service: StructEditService, payload: unknown
 }
 
 /** 节点补丁允许的字段（`PATCH /api/struct/joints/:id`；ADR-0057 §9）。 */
-export const JOINT_PATCH_FIELDS = ['name', 'coords', 'csys', 'support'] as const
+export const JOINT_PATCH_FIELDS = ['name', 'coords', 'csys', 'support', 'mass'] as const
 
 /**
  * `PATCH /api/struct/joints/:id`：**节点属性补丁**（ADR-0057 §9）。
@@ -5500,6 +5504,8 @@ interface ParsedJointPatch {
   readonly csys: LocalAxes | undefined
   readonly hasSupport: boolean
   readonly support: JointSupport | undefined
+  readonly hasMass: boolean
+  readonly mass: SixDof | undefined
 }
 
 /**
@@ -5596,9 +5602,28 @@ function parseJointPatchFields(
     }
   }
 
+  const hasMass = Object.hasOwn(payload, 'mass')
+  let mass: SixDof | undefined
+  if (hasMass) {
+    const candidate = payload['mass']
+    if (candidate === null) {
+      mass = undefined
+    } else {
+      const massIssues = jointMassIssues(candidate, '节点 ', fieldOf('mass'))
+      if (massIssues.length > 0) {
+        return {
+          ok: false,
+          issues: massIssues.map((entry) => issue(entry.code, entry.message, entry.field)),
+        }
+      }
+      // 断言说明：jointMassIssues 已确认是 6 个有限非负数，只是类型守卫不在这里。
+      mass = [...(candidate as readonly number[])] as unknown as SixDof
+    }
+  }
+
   return {
     ok: true,
-    patch: { coords, name, hasCsys, csys, hasSupport, support },
+    patch: { coords, name, hasCsys, csys, hasSupport, support, hasMass, mass },
   }
 }
 
@@ -5618,7 +5643,8 @@ export function jointPatchRequest(
   }
   const parsedPatch = parseJointPatchFields(payload, '', 'body')
   if (!parsedPatch.ok) return { ok: false, issues: parsedPatch.issues }
-  const { coords, name, hasCsys, csys, hasSupport, support } = parsedPatch.patch
+  const { coords, name, hasCsys, csys, hasSupport, support, hasMass, mass } =
+    parsedPatch.patch
 
   const current = currentDocument(service)
   if (!current.ok) return current.result
@@ -5643,6 +5669,7 @@ export function jointPatchRequest(
         if (name.present) tx.setJointName(id, name.value)
         if (hasCsys) tx.setJointCsys(id, csys)
         if (hasSupport) tx.setJointSupport(id, support)
+        if (hasMass) tx.setJointMass(id, mass)
       })
     })
   } catch (error) {
@@ -5783,6 +5810,7 @@ export function jointsBatchPatchRequest(
           if (patch.name.present) tx.setJointName(id, patch.name.value)
           if (patch.hasCsys) tx.setJointCsys(id, patch.csys)
           if (patch.hasSupport) tx.setJointSupport(id, patch.support)
+          if (patch.hasMass) tx.setJointMass(id, patch.mass)
         }
       })
     })
@@ -6911,7 +6939,7 @@ function legacyGeometryIssue(removed: readonly string[]): StructEditIssue {
  *
  * ADR-0057 起支座与局部坐标系都是**节点属性**：没有独立支座实体，也没有
  * `/api/struct/supports` 端点。写入口只有 `PATCH /api/struct/joints/:id`
- * （`{ name?, coords?, csys?, support? }`，null = 清除）与
+ * （`{ name?, coords?, csys?, support?, mass? }`，null = 清除）与
  * `POST /api/struct/joints`（建点时一并带上属性）。
  *
  * 下面保留的只是**支座 / 局部系的字段校验**（与文档层 `joint-csys-*` /

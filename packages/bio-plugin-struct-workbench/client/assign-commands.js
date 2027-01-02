@@ -41,6 +41,7 @@ import {
   openMemberReleasesAssignDialog,
   openMemberSegmentsAssignDialog,
   openJointCsysAssignDialog,
+  openJointMassAssignDialog,
   openJointSpringAssignDialog,
   openJointSupportAssignDialog,
   openNodeCoordinatesAssignDialog,
@@ -500,11 +501,22 @@ export function createAssignCommands({ api, source, store }) {
     open: (options) => openJointSpringAssignDialog(api, options),
   })
   add({
+    // 与弹簧 / 支座并列：附加质量也是结点属性（设备、水箱），不属于质量源。
+    id: 'struct.assign.joint-mass',
+    titleKey: 'workbench.assign.command.joint-mass',
+    group: GROUPS.nodes,
+    groupKey: 'nodes',
+    order: 13,
+    icon: ASSIGN_ICONS.jointMass,
+    kind: 'node',
+    open: (options) => openJointMassAssignDialog(api, options),
+  })
+  add({
     id: 'struct.assign.node-coordinates',
     titleKey: 'workbench.assign.command.node-coordinates',
     group: GROUPS.nodes,
     groupKey: 'nodes',
-    order: 13,
+    order: 14,
     icon: ASSIGN_ICONS.nodeCoordinates,
     kind: 'node-coordinate',
     open: (options) => openNodeCoordinatesAssignDialog(api, options),

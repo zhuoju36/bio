@@ -117,3 +117,4 @@
 | [0103](0103-linear-batch-native-solver-path.md) | 线性静力批量求解走原生 sidecar 快路径：一次分解 + 多列 RHS，按工况预计算并由同一结果收尾路径恢复，保守资格 + 自动回退 | 已实施 | 2026-12-31 |
 | [0104](0104-link-shear-location-and-kinematics.md) | 非零长 Link 剪切位置（`shearDistance` / SAP `DJ`）耦合运动学与 S2K 往返，全面废除旧点弹簧近似 | 已采纳（待实施） | 2026-12-31 |
 | [0105](0105-struct-quantity-takeoff.md) | 结构工程量统计：独立 Ribbon「工程量」页签，按编组只读派生内外表面积、体积、重量与质量；复用材料统计派生、组合截面表面积显式不可用，含 HTTP/CSV/AI 工具 | 已实施 | 2027-01-02 |
+| [0106](0106-joint-added-mass.md) | 节点附加质量改为结点属性：`Joint.mass` 6 分量，节点「指定」组入口；质量源删除 `addedMasses`（旧字段显式报错），IR `AnalysisNode.mass` → femrs `addNodalMass` | 已实施 | 2027-01-02 |

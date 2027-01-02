@@ -69,6 +69,7 @@ import {
   submitSectionThickness,
   submitJointBatchUpdates,
   submitJointCsys,
+  submitJointMass,
   submitJointSupport,
   localAxesAlphaText,
   localAxesDirectionTexts,
@@ -101,6 +102,7 @@ export const ASSIGN_DIALOG_IDS = Object.freeze({
   jointCsys: 'struct.assign.joint-csys',
   jointSupport: 'struct.assign.joint-support',
   jointSpring: 'struct.assign.joint-spring',
+  jointMass: 'struct.assign.joint-mass',
   linkStiffness: 'struct.assign.link-stiffness',
 })
 
@@ -654,6 +656,48 @@ export function parseStiffnessInputs(texts) {
   }
   if (values.every((value) => value === 0)) return undefined
   return values
+}
+
+/** 节点附加质量的 6 个分量名 / 单位（顺序与 `Joint.mass` / IR 一致）。 */
+export const JOINT_MASS_COMPONENT_NAMES = ['mX', 'mY', 'mZ', 'rX', 'rY', 'rZ']
+export const JOINT_MASS_COMPONENT_UNITS = ['kg', 'kg', 'kg', 'kg·m²', 'kg·m²', 'kg·m²']
+
+/** 已有 `Joint.mass` → 6 个输入框文本；缺省 / 畸形值按 0。 */
+export function jointMassInputTextsOf(mass) {
+  const values = Array.isArray(mass) ? mass : []
+  return JOINT_MASS_COMPONENT_NAMES.map((_name, index) => {
+    const value = values[index]
+    return typeof value === 'number' && Number.isFinite(value) ? String(value) : '0'
+  })
+}
+
+/**
+ * 6 个输入框文本 → 6 个有限非负质量 / 惯量；空串按 0，任一非法返回 undefined。
+ *
+ * 允许全 0（= 清除）：与节点弹簧一样，"清空"是合法的显式操作。
+ */
+export function parseJointMassInputs(texts) {
+  const list = Array.isArray(texts) ? texts : []
+  if (list.length !== 6) return undefined
+  const values = []
+  for (const text of list) {
+    const trimmed = typeof text === 'string' ? text.trim() : ''
+    const value = trimmed === '' ? 0 : Number(trimmed)
+    if (!Number.isFinite(value) || value < 0) return undefined
+    values.push(value)
+  }
+  return values
+}
+
+/**
+ * 输入值 → 写入值：全 0 清空（null），否则 6 分量数组。
+ *
+ * 清空用 `null` 而不是省略字段：PATCH 里"省略 = 不改"、"null = 清除"是
+ * 两种不同语义，不能混用。
+ */
+export function jointMassPatchOf(values) {
+  if (!Array.isArray(values) || values.length !== 6) return null
+  return values.some((value) => value > 0) ? [...values] : null
 }
 
 /** 已选构件里按种类筛选（不依赖选择顺序；重复 id 去重）。 */
@@ -2508,6 +2552,91 @@ export async function openJointSpringAssignDialog(api, options = {}) {
             }
           }
           api.notify?.(t('workbench.assign.jointSpring.done', { count: ids.length }), 'info')
+          options.onChanged?.()
+          return { ok: true, payload: {} }
+        },
+      }
+    },
+  })
+}
+
+/**
+ * 「节点附加质量」对话框：6 分量集中质量（kg / kg·m²），与支座 / 弹簧并列。
+ *
+ * 独立命令、独立对话框：它只读写 `Joint.mass`，不影响支座 / 弹簧 / 局部系。
+ * 多选时回显第一行；值不一致就明确提示"确认后统一"。全 0 = 清除 mass。
+ */
+export async function openJointMassAssignDialog(api, options = {}) {
+  const view = options.view
+  const joints = Array.isArray(options.joints) ? options.joints : []
+  if (joints.length === 0) {
+    api?.notify?.(t('workbench.assign.joint.none'), 'info')
+    return undefined
+  }
+  const ids = joints.map((joint) => finiteId(joint.id)).filter((id) => id !== undefined)
+  const edits = joints.map((joint) => jointMassInputTextsOf(joint.mass))
+  const first = edits[0]
+  const mixed = edits.some((values) => values.join('|') !== first.join('|'))
+  const inputs = []
+
+  return openAssignDialog(api, {
+    lockContext: options.store ?? options.view,
+    id: ASSIGN_DIALOG_IDS.jointMass,
+    title: t('workbench.assign.jointMass.title'),
+    description: lead(
+      t('workbench.assign.kind.node'),
+      ids.length,
+      t('workbench.assign.jointMass.action'),
+    ),
+    confirmLabel: t('workbench.assign.apply'),
+    render: ({ kit, root }) => {
+      for (const [index, name] of JOINT_MASS_COMPONENT_NAMES.entries()) {
+        const input = kit.number({
+          value: first[index],
+          className: `assign-joint-mass-${name.toLowerCase()}`,
+          width: ASSIGN_STIFFNESS_WIDTH,
+        })
+        inputs.push(input)
+        root.append(
+          kit.field({
+            label: name,
+            control: input,
+            unit: JOINT_MASS_COMPONENT_UNITS[index],
+            row: true,
+            labelWidth: ASSIGN_LABEL_WIDTH,
+            ...(index === 0 ? { help: t('workbench.assign.jointMass.hint') } : {}),
+          }).element,
+        )
+      }
+      if (mixed) {
+        root.append(kit.note('assign-joint-mass-mixed', t('workbench.assign.jointMass.mixed')))
+      }
+      return {
+        validate() {
+          const values = parseJointMassInputs(inputs.map((input) => input.value))
+          if (values === undefined) {
+            return { ok: false, message: t('workbench.assign.jointMass.invalid') }
+          }
+          return { ok: true, value: { mass: jointMassPatchOf(values) } }
+        },
+        async submit(value) {
+          if (!canEditModel(view, 'dialog-save')) {
+            return { ok: false, message: blockedNotice('dialog-save') }
+          }
+          const hasAnyExisting = joints.some((joint) => joint.mass !== undefined)
+          if (value.mass === null && !hasAnyExisting) {
+            api.notify?.(t('workbench.assign.jointMass.noop'), 'info')
+            return { ok: true, payload: {} }
+          }
+          const updates = ids.map((id) => ({ id, patch: { mass: value.mass } }))
+          if (ids.length > 1) {
+            const result = await submitJointBatchUpdates(view, updates)
+            if (result.ok !== true) return result
+          } else if (ids.length === 1) {
+            const result = await submitJointMass(view, ids[0], value.mass)
+            if (result.ok !== true) return result
+          }
+          api.notify?.(t('workbench.assign.jointMass.done', { count: ids.length }), 'info')
           options.onChanged?.()
           return { ok: true, payload: {} }
         },

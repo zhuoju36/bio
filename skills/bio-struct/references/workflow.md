@@ -137,8 +137,9 @@
 
 ## 5. 支座与结点局部系（AI 可写）
 
-- 支座是**结点属性**（ADR-0057）：`struct.set_joint_support` 设 / 换 / 移除（`remove:true`），没有独立支座 id、也没有 `add_support` / `update_support` / `delete_support`。joint id 用 `struct.list_joints` / `struct.get_member` 的 `joints` 或 `struct.add_joint` 的返回值取；`struct.list_joints` 的每个结点直接带 `support` / `csys`。
+- 支座是**结点属性**（ADR-0057）：`struct.set_joint_support` 设 / 换 / 移除（`remove:true`），没有独立支座 id、也没有 `add_support` / `update_support` / `delete_support`。joint id 用 `struct.list_joints` / `struct.get_member` 的 `joints` 或 `struct.add_joint` 的返回值取；`struct.list_joints` 的每个结点直接带 `support` / `csys` / `mass`。
 - 局部坐标系也是结点属性：`struct.set_joint_csys` 设置右手单位正交基（`{x,y,z}` 三行方向余弦），`remove:true` 清除。它同时决定该结点上支座分量、节点荷载分量、强制位移分量的坐标系；`direction:"gravity"` 恒全局。
+- 结点附加质量也是结点属性：`struct.set_joint_mass` 写 `mass:[mX,mY,mZ,rX,rY,rZ]`（kg / kg·m²），`remove:true` 清除。它对全部模态 / 时程 / 反应谱工况生效，不再放在质量源里。
 - 一次写 = 一步撤销；读不到某个节点的支座，不等于“没约束”——先 `struct.list_joints` 看它的 `support`。
 - Link / 刚性连接同理：`struct.add_link` / `update_link` / `delete_link`、`struct.add_rigid_link` / `update_rigid_link` / `delete_rigid_link`；细节见 `supports-links-rigidlinks`。
 
@@ -179,7 +180,7 @@
 
 ## 相关工具（真实名）
 
-`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.query_selection`、`struct.select_objects`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.set_joint_support`、`struct.set_joint_csys`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.update_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`、`struct.axis_list`、`struct.axis_create`、`struct.axis_update`、`struct.axis_delete`
+`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.query_selection`、`struct.select_objects`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.set_joint_support`、`struct.set_joint_csys`、`struct.set_joint_mass`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.update_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`、`struct.axis_list`、`struct.axis_create`、`struct.axis_update`、`struct.axis_delete`
 
 ---
 

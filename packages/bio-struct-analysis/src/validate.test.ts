@@ -3088,6 +3088,49 @@ test('IR 质量源：静力 / 屈曲工况带 massSource → warning（不参与
   assert.equal(issue?.severity, 'warning')
 })
 
+test('IR 结点附加质量：合法 6 分量不报问题；坏分量 / 全零 / 3 自由度转动各自报错', () => {
+  const base = validModel()
+  const withMass = (mass: unknown, dofs = 6): AnalysisModel => ({
+    ...base,
+    dofs,
+    nodes: base.nodes.map((node) =>
+      node.id === 2 ? { ...node, mass: mass as never } : node,
+    ),
+  })
+  const valid = validateAnalysisModel(withMass([1000, 0, 0, 0, 5, 0]), types())
+  assert.equal(valid.issues.some((issue) => issue.code.startsWith('node-mass-')), false)
+
+  const negative = validateAnalysisModel(withMass([1, -1, 0, 0, 0, 0]), types())
+  assert.ok(negative.issues.some((issue) => issue.code === 'joint-mass-invalid'))
+  const zero = validateAnalysisModel(withMass([0, 0, 0, 0, 0, 0]), types())
+  assert.ok(zero.issues.some((issue) => issue.code === 'joint-mass-zero'))
+  const rotation = validateAnalysisModel(withMass([0, 0, 0, 5, 0, 0], 3), types())
+  assert.ok(rotation.issues.some((issue) => issue.code === 'node-mass-rotation-unsupported'))
+})
+
+test('IR 质量源：selfWeight=false 时结点属性 mass 可避免 masssource-empty', () => {
+  const base = validModel()
+  const model: AnalysisModel = {
+    ...base,
+    dofs: 6,
+    nodes: base.nodes.map((node) =>
+      node.id === 2 ? { ...node, mass: [1000, 0, 0, 0, 0, 0] as const } : node,
+    ),
+    cases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, massSourceName: '设备', method: 'eigen' },
+        massSource: { selfWeight: false, nodalMasses: [] },
+      },
+    ],
+  }
+  assert.equal(
+    validateAnalysisModel(model, types()).issues.some((issue) => issue.code === 'masssource-empty'),
+    false,
+  )
+})
+
 /* ─────────────────── 结点局部坐标系（IR / ADR-0057）─────────────────── */
 
 /** R45 基：绕全局 Z 转 45° 的右手单位正交基。 */

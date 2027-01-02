@@ -5,15 +5,13 @@
  *  - 保留名（dead / dead+live）与 legacy 混用必须被拒绝；
  *  - 节点荷载与 global-Z 的线/面荷载能转质量；local / 水平方向与其它种类
  *    必须显式报错而不是静默忽略；
- *  - selfWeight=false 且没有任何质量贡献必须被拦住（否则质量矩阵全零）；
- *  - 附加质量 6 个分量必须有限非负且至少一个非零。
+ *  - selfWeight=false 可以合法（结点附加质量在 Joint.mass 上，不归质量源管）。
  */
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
-  MASS_COMPONENT_KEYS,
   blankMassSourceDraft,
   massSourceDraftErrors,
   massSourceDraftOf,
@@ -67,27 +65,17 @@ function context(overrides = {}) {
   }
 }
 
-test('质量源草稿：合法定义通过校验，6 分量映射到文档形状', () => {
+test('质量源草稿：合法定义通过校验，只保留自重开关与样式引用', () => {
   const draft = {
     name: '设备质量源',
     selfWeight: false,
     loadPatterns: [{ pattern: '节点荷载', factor: '2' }],
-    addedMasses: [
-      {
-        member: '2',
-        end: 'i',
-        components: ['1000', '1000', '1000', '0', '0', '0'],
-      },
-    ],
   }
   assert.deepEqual(massSourceDraftErrors(draft, context()), [])
   assert.deepEqual(massSourceFromDraft(draft), {
     name: '设备质量源',
     selfWeight: false,
     loadPatterns: [{ pattern: '节点荷载', factor: 2 }],
-    addedMasses: [
-      { target: { member: 2, end: 'i' }, components: [1000, 1000, 1000, 0, 0, 0] },
-    ],
   })
 })
 
@@ -117,7 +105,6 @@ test('质量源草稿：global-Z 线/面荷载可转质量；local 方向 / 不�
     name: '源',
     selfWeight: true,
     loadPatterns: [{ pattern: '线荷载', factor: '1' }],
-    addedMasses: [],
   }
   // global-Z 线荷载：合力 |q|×长度/g，可转质量，不再报错。
   assert.deepEqual(massSourceDraftErrors(base, context()), [])
@@ -160,79 +147,32 @@ test('质量源草稿：global-Z 线/面荷载可转质量；local 方向 / 不�
   )
 })
 
-test('质量源草稿：附加质量的分量必须有限非负、至少一个非零、构件存在', () => {
-  const base = {
-    name: '源',
-    selfWeight: true,
-    loadPatterns: [],
-    addedMasses: [],
-  }
-  const noMember = {
-    ...base,
-    addedMasses: [{ member: '', end: 'j', components: ['1', '0', '0', '0', '0', '0'] }],
-  }
-  assert.ok(
-    massSourceDraftErrors(noMember, context()).some(
-      (error) => error.field === 'addedMasses.0.member',
-    ),
-  )
-
-  const negative = {
-    ...base,
-    addedMasses: [{ member: '1', end: 'j', components: ['1', '-1', '0', '0', '0', '0'] }],
-  }
-  assert.ok(
-    massSourceDraftErrors(negative, context()).some((error) =>
-      error.field.startsWith('addedMasses.0.components.'),
-    ),
-  )
-
-  const allZero = {
-    ...base,
-    addedMasses: [{ member: '1', end: 'j', components: ['0', '0', '0', '0', '0', '0'] }],
-  }
-  assert.ok(
-    massSourceDraftErrors(allZero, context()).some(
-      (error) => error.field === 'addedMasses.0.components.0',
-    ),
-  )
+test('质量源草稿：selfWeight=false 且没有样式也能保存（结点质量在 Joint.mass）', () => {
+  const draft = { name: '空源', selfWeight: false, loadPatterns: [] }
+  assert.deepEqual(massSourceDraftErrors(draft, context()), [])
+  assert.deepEqual(massSourceFromDraft(draft), { name: '空源', selfWeight: false })
 })
 
-test('质量源草稿：selfWeight=false 且没有任何质量贡献 → 拦住（质量矩阵会全零）', () => {
-  const draft = {
-    name: '空源',
-    selfWeight: false,
-    loadPatterns: [],
-    addedMasses: [],
-  }
-  const error = massSourceDraftErrors(draft, context()).find((item) => item.field === 'selfWeight')
-  assert.ok(error)
-  assert.match(error.message, /全为零|至少/)
-})
-
-test('质量源行标签：名称 + 自重开关 + 样式数 + 附加质量数', () => {
+test('质量源行标签：名称 + 自重开关 + 样式数', () => {
   const label = massSourceRowLabel({
     id: 7,
     name: '设备',
     selfWeight: false,
     loadPatterns: [{ pattern: '节点荷载' }],
-    addedMasses: [{ target: { member: 1, end: 'j' }, components: [1, 0, 0, 0, 0, 0] }],
   })
   assert.match(label, /设备/)
   assert.match(label, /不计自重/)
   assert.match(label, /1 样式/)
-  assert.match(label, /1 附加质量/)
+  assert.doesNotMatch(label, /附加质量/)
 })
 
-test('质量源草稿回填：缺省 selfWeight = true；分量按 6 项补空串', () => {
+test('质量源草稿回填：缺省 selfWeight = true；不再带附加质量', () => {
   const draft = massSourceDraftOf({
     id: 3,
     name: '源',
-    addedMasses: [{ target: { member: 1, end: 'j' }, components: [1, 2, 3, 4, 5, 6] }],
   })
   assert.equal(draft.selfWeight, true)
-  assert.equal(MASS_COMPONENT_KEYS.length, 6)
-  assert.deepEqual(draft.addedMasses[0].components, ['1', '2', '3', '4', '5', '6'])
+  assert.equal('addedMasses' in draft, false)
 })
 
 test('模型树：质量源组出现并显示引用数；点击行带质量源对象', () => {
@@ -254,7 +194,7 @@ test('模型树：质量源组出现并显示引用数；点击行带质量源�
     groups: [],
     supports: [],
     patterns: [],
-    massSources: [{ id: 10, name: '设备', selfWeight: false, addedMasses: [] }],
+    massSources: [{ id: 10, name: '设备', selfWeight: false }],
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {

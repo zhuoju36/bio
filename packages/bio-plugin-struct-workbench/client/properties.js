@@ -1152,6 +1152,15 @@ export async function submitJointCsys(view, jointId, csys) {
 }
 
 /**
+ * 写结点附加质量：`{ mass }` / `{ mass: null }`（清除）。
+ *
+ * 与支座 / 局部系同属结点属性，寻址用 joint id；6 个分量为 kg / kg·m²。
+ */
+export async function submitJointMass(view, jointId, mass) {
+  return patchJointAttribute(view, jointId, { mass })
+}
+
+/**
  * 批量写节点属性：`POST /api/struct/joints/batch-update`
  * （body = `{ updates:[{ id, patch }, …] }`，`patch` 字段同单条 PATCH）。
  *
@@ -3315,6 +3324,12 @@ function buildPropertiesCore(view) {
       row(t('workbench.coordinates'), `${toDisplayPoint(node.point)} ${lengthUnit()}`),
       row(t('workbench.node-members'), t('workbench.count-roots', { count: node.memberIds.length })),
       ...supportRows,
+      row(
+        t('workbench.properties.node-mass'),
+        Array.isArray(node.mass)
+          ? formatSixDof(node.mass)
+          : t('workbench.properties.node-mass-none'),
+      ),
       // 局部坐标系只读回显：跟随全局时写明，自定义时逐行给出三行局部基。
       // 编辑走「指定 → 节点 → 节点局部轴…」（写的是 `joint.csys`，不再写支座）。
       row(

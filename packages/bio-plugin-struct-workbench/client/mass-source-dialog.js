@@ -13,12 +13,13 @@
  *    分量都加同一个 m）；线 / 面荷载**只支持 global-Z**，分别按
  *    `|q|×长度/g`（两端各一半）与 `|q|×面积/g`（角点均分）折算；其它方向 /
  *    种类显式拒绝；
- *  - **附加节点质量**：6 分量（kg / kg·m²），如设备、水箱。
+ *
+ * 结点附加质量不在这里：设备 / 水箱直接挂在 `Joint.mass` 上（节点「指定」组）。
  *
  * ## 校验分两层
  *
  * 本模块的 `massSourceDraftErrors` 是**即时反馈**（空名 / 重名 / 样式存在 /
- * 附加质量数值）；服务端（`POST /api/struct/definitions/mass-source`）才是
+ * 样式能否转质量）；服务端（`POST /api/struct/definitions/mass-source`）才是
  * 权威——它复用契约包的 `massSourceDefinitionIssues`，与文档校验、派生层
  * 同一份实现。服务端错误原样显示在 footer，**不关闭窗口**。
  */
@@ -41,21 +42,6 @@ export const MASS_SOURCE_DIALOG_ID = 'struct-workbench.definitions.mass-source'
 
 const DIALOG_SIZE = { size: 'xwide' }
 
-/** 6 个分量的单位 / 键（顺序与 `NodalMassValues` 一致）。 */
-export const MASS_COMPONENT_KEYS = ['mX', 'mY', 'mZ', 'rX', 'rY', 'rZ']
-
-/** 6 个分量的单位（前三个 kg，后三个 kg·m²）。 */
-export const MASS_COMPONENT_UNITS = ['kg', 'kg', 'kg', 'kg·m²', 'kg·m²', 'kg·m²']
-
-/** 一行的空附加质量：构件 / 端部为空，6 分量空串。 */
-export function blankAddedMass() {
-  return {
-    member: '',
-    end: 'j',
-    components: ['', '', '', '', '', ''],
-  }
-}
-
 /** 一条空荷载样式引用：pattern 空、factor 缺省 1。 */
 export function blankMassPatternRef() {
   return { pattern: '', factor: '1' }
@@ -67,7 +53,6 @@ export function blankMassSourceDraft() {
     name: '',
     selfWeight: true,
     loadPatterns: [],
-    addedMasses: [],
   }
 }
 
@@ -80,7 +65,6 @@ export function massSourceDraftOf(massSource) {
   const draft = blankMassSourceDraft()
   if (massSource === null || typeof massSource !== 'object') return draft
   const loadPatterns = Array.isArray(massSource.loadPatterns) ? massSource.loadPatterns : []
-  const addedMasses = Array.isArray(massSource.addedMasses) ? massSource.addedMasses : []
   return {
     name: typeof massSource.name === 'string' ? massSource.name : '',
     selfWeight: massSource.selfWeight !== false,
@@ -88,17 +72,6 @@ export function massSourceDraftOf(massSource) {
       pattern: typeof entry?.pattern === 'string' ? entry.pattern : '',
       factor: textOf(entry?.factor, '1'),
     })),
-    addedMasses: addedMasses.map((entry) => {
-      const components = Array.isArray(entry?.components) ? entry.components : []
-      return {
-        member:
-          Number.isInteger(entry?.target?.member) && entry.target.member > 0
-            ? String(entry.target.member)
-            : '',
-        end: entry?.target?.end === 'i' ? 'i' : 'j',
-        components: MASS_COMPONENT_KEYS.map((_, index) => textOf(components[index], '')),
-      }
-    }),
   }
 }
 
@@ -111,19 +84,7 @@ function numberFromText(value) {
 }
 
 /**
- * 附加质量分量的输入解读：**空串 = 0**，其余必须是有限非负数。
- *
- * 为什么空串不是"缺字段"：文档要求 6 个分量齐全，界面上只填用到的分量
- * （比如只填平动）是常态；把空串当 0 才能让"没填的转动惯量"自然等于 0，
- * 而不是逼用户在三格无关输入里各敲一个 0。
- */
-function componentFromText(value) {
-  if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) return 0
-  return numberFromText(value)
-}
-
-/**
- * 列表行文字：`名称 · 自重开/关 · N 样式 · M 附加`。
+ * 列表行文字：`名称 · 自重开/关 · N 样式`。
  *
  * 与 `timeFunctionRowLabel` 同一取舍：列表里先把"它到底取什么质量"说清楚，
  * 用户不用点开每一条才知道这条源与默认有什么不同。
@@ -136,15 +97,14 @@ export function massSourceRowLabel(massSource) {
       : `#${String(massSource?.id ?? '?')}`
   const selfWeight = massSource.selfWeight !== false ? t('workbench.mass-source.self-weight-on') : t('workbench.mass-source.self-weight-off')
   const patternCount = Array.isArray(massSource.loadPatterns) ? massSource.loadPatterns.length : 0
-  const addedCount = Array.isArray(massSource.addedMasses) ? massSource.addedMasses.length : 0
-  return `${name} · ${selfWeight} · ${t('workbench.mass-source.pattern-count', { count: patternCount })} · ${t('workbench.mass-source.added-count', { count: addedCount })}`
+  return `${name} · ${selfWeight} · ${t('workbench.mass-source.pattern-count', { count: patternCount })}`
 }
 
 /**
  * 草稿校验（即时反馈）。
  *
  * @param {object} draft
- * @param {{patterns?: object[], members?: object[], massSources?: object[], selfId?: number|null}} context
+ * @param {{patterns?: object[], massSources?: object[], selfId?: number|null}} context
  * @returns {{field: string, message: string}[]}
  */
 export function massSourceDraftErrors(draft, context = {}) {
@@ -171,7 +131,6 @@ export function massSourceDraftErrors(draft, context = {}) {
     }
   }
   const loadPatterns = Array.isArray(draft?.loadPatterns) ? draft.loadPatterns : []
-  let contributesMass = false
   loadPatterns.forEach((ref, index) => {
     const field = `loadPatterns.${index}`
     const patternName = String(ref?.pattern ?? '').trim()
@@ -197,24 +156,11 @@ export function massSourceDraftErrors(draft, context = {}) {
     // 与契约包的 `massSourceLoadIssue` 同一规则：节点荷载，或世界竖向
     // （global-Z / gravity）的线 / 面荷载。不可转时立刻指出**是哪条荷载、
     // 哪个方向**，不把错误留到保存之后。
-    let hasVertical = false
     for (const load of loads) {
       const kind = load?.kind
-      if (kind === 'nodal') {
-        // 重力形式：质量与方向无关，|q| 参与；分量形式仍看 |fz|。
-        if (load?.direction === 'gravity') {
-          const q = load?.q
-          if (typeof q === 'number' && Number.isFinite(q) && q !== 0) hasVertical = true
-          continue
-        }
-        const fz = load?.components?.fz
-        if (typeof fz === 'number' && Number.isFinite(fz) && fz !== 0) hasVertical = true
-        continue
-      }
+      if (kind === 'nodal') continue
       if (kind === 'line' || kind === 'surface') {
         if (load?.direction === 'global-Z' || load?.direction === 'gravity') {
-          const q = load?.q
-          if (typeof q === 'number' && Number.isFinite(q) && q !== 0) hasVertical = true
           continue
         }
         push(
@@ -236,42 +182,7 @@ export function massSourceDraftErrors(draft, context = {}) {
       )
       return
     }
-    if (hasVertical && factor > 0) contributesMass = true
   })
-
-  const members = Array.isArray(context.members) ? context.members : []
-  const memberIds = new Set(members.map((member) => member?.id))
-  const addedMasses = Array.isArray(draft?.addedMasses) ? draft.addedMasses : []
-  addedMasses.forEach((entry, index) => {
-    const field = `addedMasses.${index}`
-    const memberId = Number(entry?.member)
-    if (!Number.isInteger(memberId) || memberId <= 0 || !memberIds.has(memberId)) {
-      push(`${field}.member`, t('workbench.mass-source.member-missing'))
-    }
-    if (entry?.end !== 'i' && entry?.end !== 'j') {
-      push(`${field}.end`, t('workbench.mass-source.end-invalid'))
-    }
-    const components = Array.isArray(entry?.components) ? entry.components : []
-    let anyPositive = false
-    let valid = true
-    for (let component = 0; component < 6; component += 1) {
-      const value = componentFromText(components[component])
-      if (value === undefined || value < 0) {
-        push(`${field}.components.${component}`, t('workbench.mass-source.component-invalid'))
-        valid = false
-        continue
-      }
-      if (value > 0) anyPositive = true
-    }
-    if (valid && !anyPositive) {
-      push(`${field}.components.0`, t('workbench.mass-source.component-zero'))
-    }
-    if (valid && anyPositive) contributesMass = true
-  })
-
-  if (draft?.selfWeight === false && !contributesMass) {
-    push('selfWeight', t('workbench.mass-source.empty'))
-  }
   return errors
 }
 
@@ -288,24 +199,10 @@ export function massSourceFromDraft(draft) {
       ? { pattern: String(ref?.pattern ?? '').trim() }
       : { pattern: String(ref?.pattern ?? '').trim(), factor }
   })
-  const addedMasses = (Array.isArray(draft?.addedMasses) ? draft.addedMasses : []).map((entry) => ({
-    target: {
-      member: Number(entry?.member),
-      end: entry?.end === 'i' ? 'i' : 'j',
-    },
-    components: (Array.isArray(entry?.components) ? entry.components : []).slice(0, 6).map((value) => {
-      const parsed = componentFromText(value)
-      if (parsed === undefined) {
-        throw new Error('massSourceFromDraft：附加质量分量非法，调用方必须先跑 massSourceDraftErrors。')
-      }
-      return parsed
-    }),
-  }))
   return {
     name: String(draft?.name ?? '').trim(),
     ...(draft?.selfWeight === false ? { selfWeight: false } : {}),
     ...(loadPatterns.length === 0 ? {} : { loadPatterns }),
-    ...(addedMasses.length === 0 ? {} : { addedMasses }),
   }
 }
 
@@ -438,29 +335,11 @@ export function openMassSourceDialog(api, options = {}) {
   patternsSection.body.append(patternsHost, addPatternButton.element)
   const patternRows = []
 
-  const addedSection = kit.section({
-    title: t('workbench.mass-source.added-caption'),
-    className: 'ms-added-section',
-  })
-  const addedHost = kit.element('div', 'bio-form-block ms-added-host')
-  const addAddedButton = kit.button({
-    label: t('workbench.mass-source.add-added'),
-    className: 'ms-add-added',
-    onClick: () => {
-      draft.addedMasses.push(blankAddedMass())
-      dirty = true
-      renderForm()
-    },
-  })
-  addedSection.body.append(addedHost, addAddedButton.element)
-  const addedRows = []
-
   frame.formPane.append(
     nameField.element,
     selfWeightField.element,
     legacyNote,
     patternsSection.element,
-    addedSection.element,
     fieldsError,
     usageText,
   )
@@ -482,7 +361,6 @@ export function openMassSourceDialog(api, options = {}) {
     const docNow = documentNow()
     return {
       patterns: Array.isArray(docNow.patterns) ? docNow.patterns : [],
-      members: Array.isArray(docNow.members) ? docNow.members : [],
       massSources: snapshot === null ? [] : (snapshot.massSources ?? []),
       selfId: currentId,
     }
@@ -545,82 +423,6 @@ export function openMassSourceDialog(api, options = {}) {
       patternsHost.append(row)
     })
 
-    addedHost.replaceChildren()
-    addedRows.length = 0
-    const memberOptions = context.members.map((member) => ({
-      value: String(member.id),
-      label: `#${String(member.id)} ${String(member.kind ?? '')}`,
-    }))
-    draft.addedMasses.forEach((entry, index) => {
-      const block = kit.card({ className: 'ms-added-row bio-form-card-row bio-form-card-row--inline' })
-      const memberSelect = kit.select({
-        className: 'ms-added-member',
-        options: [
-          { value: '', label: t('workbench.mass-source.member-placeholder') },
-          ...memberOptions,
-        ],
-        value: entry.member,
-      })
-      memberSelect.native.addEventListener('change', () => {
-        entry.member = memberSelect.value
-        dirty = true
-        refresh()
-      })
-      const endSelect = kit.select({
-        className: 'ms-added-end',
-        options: [
-          { value: 'i', label: 'i' },
-          { value: 'j', label: 'j' },
-        ],
-        value: entry.end,
-      })
-      endSelect.native.addEventListener('change', () => {
-        entry.end = endSelect.value
-        dirty = true
-        refresh()
-      })
-      const remove = kit.button({
-        label: '×',
-        className: 'ms-added-remove',
-        variant: 'danger',
-        onClick: () => {
-          draft.addedMasses.splice(index, 1)
-          dirty = true
-          renderForm()
-        },
-      })
-      block.body.append(
-        kit.field({
-          label: t('workbench.mass-source.member'),
-          row: true,
-          control: memberSelect,
-        }).element,
-        kit.field({ label: t('workbench.mass-source.end'), row: true, control: endSelect }).element,
-      )
-      const components = []
-      MASS_COMPONENT_KEYS.forEach((key, component) => {
-        const input = kit.number({
-          className: `ms-added-${key}`,
-          value: entry.components[component],
-        })
-        input.native.addEventListener('input', () => {
-          entry.components[component] = input.value
-          dirty = true
-          refresh()
-        })
-        const field = kit.field({
-          label: t('workbench.mass-source.component', { key, unit: MASS_COMPONENT_UNITS[component] }),
-          row: true,
-          control: input,
-        })
-        components[component] = { input, field }
-        block.body.append(field.element)
-      })
-      block.body.append(remove.element)
-      addedRows[index] = { memberSelect, endSelect, components }
-      addedHost.append(block.element)
-    })
-
     refresh()
   }
 
@@ -644,17 +446,6 @@ export function openMassSourceDialog(api, options = {}) {
       row.patternField.setError(firstByField.get(`loadPatterns.${index}.pattern`) ?? '')
       row.factorInput.setInvalid(firstByField.has(`loadPatterns.${index}.factor`))
       row.factorField.setError(firstByField.get(`loadPatterns.${index}.factor`) ?? '')
-    }
-    for (const [index, row] of addedRows.entries()) {
-      if (row === undefined) continue
-      row.memberSelect.setInvalid(firstByField.has(`addedMasses.${index}.member`))
-      row.endSelect.setInvalid(firstByField.has(`addedMasses.${index}.end`))
-      row.components.forEach((entry, component) => {
-        if (entry === undefined) return
-        const field = `addedMasses.${index}.components.${component}`
-        entry.input.setInvalid(firstByField.has(field))
-        entry.field.setError(firstByField.get(field) ?? '')
-      })
     }
     const first = errors[0]
     fieldsError.textContent = first?.message ?? ''

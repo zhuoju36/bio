@@ -1192,6 +1192,8 @@ export const workbenchMessages = {
     'workbench.properties.support.dofs-empty':
       '至少勾选一个固定自由度；只做弹性约束请用「节点弹簧」。',
     'workbench.properties.support.springs': '弹簧刚度（N/m、N·m/rad）',
+    'workbench.properties.node-mass': '附加质量（kg / kg·m²）',
+    'workbench.properties.node-mass-none': '无',
     'workbench.properties.support.settlement': '沉降（m、rad）',
     'workbench.properties.axes.title': '局部坐标轴',
     'workbench.properties.axes.global': '跟随全局',
@@ -2188,33 +2190,21 @@ export const workbenchMessages = {
     'workbench.mass-source.name-duplicate': '质量源名称已存在，请换一个名字（工况按名字引用质量源）。',
     'workbench.mass-source.self-weight': '计入材料密度',
     'workbench.mass-source.include-self-weight': '计入（材料密度质量）',
-    'workbench.mass-source.exclude-self-weight': '不计入（只用样式/附加质量）',
+    'workbench.mass-source.exclude-self-weight': '不计入（只用样式与节点质量）',
     'workbench.mass-source.self-weight-on': '计自重',
     'workbench.mass-source.self-weight-off': '不计自重',
     'workbench.mass-source.pattern-count': '{count} 样式',
-    'workbench.mass-source.added-count': '{count} 附加质量',
     'workbench.mass-source.patterns-caption': '荷载样式 → 质量（节点 fz 或 gravity |q|；线 / 面仅世界竖向 global-Z / gravity）',
-    'workbench.mass-source.added-caption': '附加节点质量（前 3 个 kg，后 3 个 kg·m²）',
     'workbench.mass-source.add-pattern': '+ 添加荷载样式',
-    'workbench.mass-source.add-added': '+ 添加附加质量',
     'workbench.mass-source.pattern': '样式',
     'workbench.mass-source.factor': '系数',
     'workbench.mass-source.pattern-placeholder': '（选择样式）',
-    'workbench.mass-source.member': '构件',
-    'workbench.mass-source.member-placeholder': '（选择构件）',
-    'workbench.mass-source.end': '端部',
-    'workbench.mass-source.component': '{key}（{unit}）',
     'workbench.mass-source.pattern-missing': '请选择荷载样式。',
     'workbench.mass-source.pattern-unknown': '荷载样式 {pattern} 不在当前文档中。',
     'workbench.mass-source.pattern-empty': '样式 {pattern} 没有任何荷载，转不出质量。',
     'workbench.mass-source.pattern-kind': '样式 {pattern} 里有 {kind} 荷载：质量源只支持节点荷载（分量 fz 或 gravity q），或世界竖向（global-Z / gravity）的线 / 面荷载。',
     'workbench.mass-source.pattern-direction': '样式 {pattern} 里的 {kind} 方向是 {direction}：质量源转质量只支持世界竖向（global-Z / gravity）的线 / 面荷载；local 与 global-X/Y 方向不能按 /g 折算。',
     'workbench.mass-source.factor-invalid': '系数必须是有限非负数（缺省 1）。',
-    'workbench.mass-source.member-missing': '请选择构件（附加质量锚在构件端点上）。',
-    'workbench.mass-source.end-invalid': '端部只能是 i / j。',
-    'workbench.mass-source.component-invalid': '质量 / 转动惯量必须是有限非负数。',
-    'workbench.mass-source.component-zero': '6 个分量至少给一个非零值。',
-    'workbench.mass-source.empty': '不计自重时必须至少有一条荷载样式或附加质量，否则质量矩阵全为零。',
     'workbench.mass-source.legacy-note': '旧文档的 spec.massSource（dead / dead+live）语义固定为材料密度质量；新工况请选本定义。',
     'workbench.mass-source.usage': '被 {count} 个工况引用',
     'workbench.mass-source.unused': '未被引用',
@@ -3112,6 +3102,7 @@ export const workbenchMessages = {
     'workbench.assign.command.node-coordinates': '坐标',
     'workbench.assign.command.node-constraints': '支座约束',
     'workbench.assign.command.joint-spring': '节点弹簧',
+    'workbench.assign.command.joint-mass': '附加质量',
     'workbench.assign.command.frame-section': '截面',
     'workbench.assign.command.releases': '释放',
     'workbench.assign.command.orientation': '局部轴',
@@ -3322,6 +3313,16 @@ export const workbenchMessages = {
     'workbench.assign.jointSpring.noop': '该节点没有弹簧，无需清除。',
     'workbench.assign.jointSpring.done': '已更新 {count} 个节点的弹簧。',
     'workbench.assign.jointSpring.history': '指定节点弹簧（{count} 个）',
+    // 节点附加质量（设备 / 水箱；与质量源分离的结点属性）
+    'workbench.assign.jointMass.title': '指定节点附加质量',
+    'workbench.assign.jointMass.action': '指定节点附加质量（kg / kg·m²）',
+    'workbench.assign.jointMass.hint':
+      '留空 / 0 = 不设该分量；6 个分量全为 0 表示清除。前三个是平动质量 kg，后三个是转动惯量 kg·m²；对所有模态 / 时程 / 反应谱工况生效。',
+    'workbench.assign.jointMass.mixed': '已选节点的附加质量不一致：确认后统一为下列值。',
+    'workbench.assign.jointMass.invalid': '质量 / 转动惯量必须是 6 个有限非负数（0 / 留空 = 0）。',
+    'workbench.assign.jointMass.noop': '该节点没有附加质量，无需清除。',
+    'workbench.assign.jointMass.done': '已更新 {count} 个节点的附加质量。',
+    'workbench.assign.jointMass.history': '指定节点附加质量（{count} 个）',
 
     // 连接刚度
     'workbench.assign.link.title': '指定连接刚度',
@@ -4466,6 +4467,8 @@ export const workbenchMessages = {
     'workbench.properties.support.dofs-empty':
       'Check at least one fixed DOF; for spring-only restraint use "Joint springs".', // needs-review
     'workbench.properties.support.springs': 'Spring stiffness (N/m, N·m/rad)', // needs-review
+    'workbench.properties.node-mass': 'Added mass (kg / kg·m²)', // needs-review
+    'workbench.properties.node-mass-none': 'None', // needs-review
     'workbench.properties.support.settlement': 'Settlement (m, rad)', // needs-review
     'workbench.properties.axes.title': 'Local axes', // needs-review
     'workbench.properties.axes.global': 'Follow global', // needs-review
@@ -5446,33 +5449,21 @@ export const workbenchMessages = {
     'workbench.mass-source.name-duplicate': 'A mass source with this name already exists; cases reference it by name.',
     'workbench.mass-source.self-weight': 'Include material density',
     'workbench.mass-source.include-self-weight': 'Include (density mass)',
-    'workbench.mass-source.exclude-self-weight': 'Exclude (patterns / added mass only)',
+    'workbench.mass-source.exclude-self-weight': 'Exclude (patterns and joint mass only)',
     'workbench.mass-source.self-weight-on': 'self-weight on',
     'workbench.mass-source.self-weight-off': 'self-weight off',
     'workbench.mass-source.pattern-count': '{count} patterns',
-    'workbench.mass-source.added-count': '{count} added masses',
     'workbench.mass-source.patterns-caption': 'Load patterns -> mass (nodal fz or gravity |q|; line / surface only vertical global-Z / gravity)',
-    'workbench.mass-source.added-caption': 'Added nodal mass (first 3 kg, last 3 kg·m²)',
     'workbench.mass-source.add-pattern': '+ Add load pattern',
-    'workbench.mass-source.add-added': '+ Add nodal mass',
     'workbench.mass-source.pattern': 'Pattern',
     'workbench.mass-source.factor': 'Factor',
     'workbench.mass-source.pattern-placeholder': '(choose a pattern)',
-    'workbench.mass-source.member': 'Member',
-    'workbench.mass-source.member-placeholder': '(choose a member)',
-    'workbench.mass-source.end': 'End',
-    'workbench.mass-source.component': '{key} ({unit})',
     'workbench.mass-source.pattern-missing': 'Choose a load pattern.',
     'workbench.mass-source.pattern-unknown': 'Load pattern {pattern} is not in the current document.',
     'workbench.mass-source.pattern-empty': 'Pattern {pattern} has no loads, so it cannot produce mass.',
     'workbench.mass-source.pattern-kind': 'Pattern {pattern} contains {kind} loads; only nodal loads (components fz or gravity q) and global-Z / gravity (vertical) line / surface loads are supported.',
     'workbench.mass-source.pattern-direction': 'Pattern {pattern} has a {kind} in direction {direction}; mass conversion only supports vertical (global-Z / gravity) line / surface loads. local and global-X/Y directions cannot be converted by /g.',
     'workbench.mass-source.factor-invalid': 'Factor must be a finite non-negative number (default 1).',
-    'workbench.mass-source.member-missing': 'Choose a member (added mass is anchored at member ends).',
-    'workbench.mass-source.end-invalid': 'End must be i / j.',
-    'workbench.mass-source.component-invalid': 'Mass / rotational inertia must be finite non-negative numbers.',
-    'workbench.mass-source.component-zero': 'At least one of the 6 components must be non-zero.',
-    'workbench.mass-source.empty': 'With self-weight excluded there must be at least one pattern or added mass, otherwise the mass matrix is zero.',
     'workbench.mass-source.legacy-note': 'Legacy spec.massSource (dead / dead+live) always means material-density mass; new cases should select this source.',
     'workbench.mass-source.usage': 'Referenced by {count} cases',
     'workbench.mass-source.unused': 'Not referenced',
@@ -6369,6 +6360,7 @@ export const workbenchMessages = {
     'workbench.assign.command.node-coordinates': 'Coordinates', // needs-review
     'workbench.assign.command.node-constraints': 'Restraints…', // needs-review
     'workbench.assign.command.joint-spring': 'Joint springs', // needs-review
+    'workbench.assign.command.joint-mass': 'Added mass', // needs-review
     'workbench.assign.command.frame-section': 'Section', // needs-review
     'workbench.assign.command.releases': 'Releases', // needs-review
     'workbench.assign.command.orientation': 'Local axes', // needs-review
@@ -6583,6 +6575,15 @@ export const workbenchMessages = {
     'workbench.assign.jointSpring.noop': 'This joint has no springs; nothing to clear.', // needs-review
     'workbench.assign.jointSpring.done': 'Updated springs on {count} joints.', // needs-review
     'workbench.assign.jointSpring.history': 'Assign joint springs ({count})', // needs-review
+    'workbench.assign.jointMass.title': 'Assign joint added mass', // needs-review
+    'workbench.assign.jointMass.action': 'assign joint added mass (kg / kg·m²)', // needs-review
+    'workbench.assign.jointMass.hint':
+      'Blank / 0 = leave that component unset; all six zero clears the property. First three are translational mass in kg, last three rotational inertia in kg·m²; applies to every modal / time-history / response-spectrum case.', // needs-review
+    'workbench.assign.jointMass.mixed': 'Selected joints have different added masses; confirming unifies them to the values below.', // needs-review
+    'workbench.assign.jointMass.invalid': 'Mass / rotational inertia must be six finite non-negative numbers (0 / blank = 0).', // needs-review
+    'workbench.assign.jointMass.noop': 'This joint has no added mass; nothing to clear.', // needs-review
+    'workbench.assign.jointMass.done': 'Updated added mass on {count} joints.', // needs-review
+    'workbench.assign.jointMass.history': 'Assign joint added mass ({count})', // needs-review
 
     // Link stiffness
     'workbench.assign.link.title': 'Assign link stiffness', // needs-review

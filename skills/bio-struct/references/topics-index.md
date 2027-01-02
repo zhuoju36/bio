@@ -1,6 +1,6 @@
 # BiO 结构无头工具索引（自动生成，请勿手改）
 
-> 共收录 **140** 个**默认可用**的可在 Headless HTTP 模式下经 `/api/tools/call` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。
+> 共收录 **141** 个**默认可用**的可在 Headless HTTP 模式下经 `/api/tools/call` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。
 > 另有 **4** 个可选 Addon 工具（下表“可用性”列标注）：默认 `struct` profile 不包含，需安装 `@building-in-one/bio-bundle-addon-struct-multistory` 后才会出现在 `GET /api/tools`。
 > 精确参数 Schema 请实时查询 `GET /api/tools` 或 `GET /api/openapi.json`。
 
@@ -39,6 +39,7 @@
 | `struct.delete_joints` | reversible | 默认 | 按 id **批量删除节点**（joint） | overview、geometry-move、supports-links-rigidlinks |
 | `struct.set_joint_support` | reversible | 默认 | 设置或移除**节点上的支座属性**（ADR-0057：支座不是独立实体，没有支座 id，也不再能用"构件 + 端部"表达） | modeling-workflow、supports-links-rigidlinks |
 | `struct.set_joint_csys` | reversible | 默认 | 设置或清除**节点的局部坐标系**（ADR-0057）：csys 的 x / y / z 三行是局部轴在全局中的**方向余弦**，必须是右手单位正交基 | modeling-workflow、supports-links-rigidlinks |
+| `struct.set_joint_mass` | reversible | 默认 | 设置或清除**节点的附加集中质量**（`Joint.mass`）：节点属性，与支座 / 弹簧并列，不再属于质量源 | modeling-workflow、supports-links-rigidlinks |
 | `struct.rename_joint` | reversible | 默认 | 设置或清除一个**节点的显示名称**（按 joint id）：名称只用于显示与溯源，不参与计算、不影响任何引用，因此**不让结果过期**（这点与 set_joint_supp… | supports-links-rigidlinks |
 | `struct.join_joints` | reversible | 默认 | 把 **source 节点合并进 target 节点**（保留 target 的 id 与坐标，source 删除）：所有对 source 的引用（构件端点 / 内部连接点、… | geometry-move、supports-links-rigidlinks |
 | `struct.split_joint` | reversible | 默认 | 把一个**共享节点拆成两个同坐标、不同身份**的节点（按 joint id）：用于"两个重合端点必须分开建模"（零长度 Link、只在一侧加支座 / 局部系、解除刚性连接带来… | supports-links-rigidlinks |

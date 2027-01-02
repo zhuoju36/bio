@@ -9,13 +9,13 @@
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
 | [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 56 |
-| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 50 |
+| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 51 |
 | [几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 / 镜像复制 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`，按平面反射副本用 `struct.mirror_copy`（都是新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 16 |
 | [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料（mat）与四族截面（frame / surface / solid / cable），也能建 frame 构件、面构件、体块（solid）与索（cable）构件；体块与索的几何也按 `joints` 表达。 | 22 |
 | [结构材料统计（材料表）：按材料汇总、按构件明细与 CSV 导出](material-takeoff.md) | 材料统计是当前结构项目文档的**只读派生**：按截面 `parts[].materialId` 统计已建模的 frame / surface / solid / cable 材料体积（m³）与质量（t），不写回文档、不要求先求解；未建模的钢筋配料、模板、连接件与造价不纳入，缺截面/材料/重度/非法几何进结构化 skipped。 | 6 |
 | [结构工程量统计：按编组查看内外表面积、体积、重量与质量](quantity-takeoff.md) | 工程量是当前结构项目文档的只读派生：按所选编组的成员统计构件内/外表面积（m²）、体积（m³）、重量（kN）与质量（t），不写回文档、不要求先求解；组合截面暂不计算表面积并显式进入 skipped。 | 5 |
 | [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，还能查看已登记的自动组合生成器；删除仍被引用的对象会被拒绝。 | 30 |
-| [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 当前 v10 文档里节点是持久实体：支座锚在 **joint id**、结点荷载锚 joint、Link / 刚性连接两端也按 joint id；Link 另有属性库 `linkProperties`（局部轴 / 落地 / 本构），先查引用再写，一次调用一步 undo。 | 25 |
+| [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 当前 v10 文档里节点是持久实体：支座锚在 **joint id**、结点荷载锚 joint、Link / 刚性连接两端也按 joint id；Link 另有属性库 `linkProperties`（局部轴 / 落地 / 本构），先查引用再写，一次调用一步 undo。 | 26 |
 | [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果；**默认求解由用户点击/命令触发（AI 不调用）**；宿主显式启用 `BIO_ALLOW_AGENT_SOLVE=1` 时，AI 可经工具网关调用 `struct.run` / `struct.run_staged` 做受控自动求解（走正式求解后端，见 §3）。结果按 inputHash 绑定，过期数值一律不得引用。 | 18 |
 | [多高层结构：显式楼层编组、自动划层、楼层表与楼层指标](multistory.md) | 多高层是**可选官方 Addon**（默认 `struct` 不含它）：安装 `@building-in-one/bio-bundle-addon-struct-multistory`（`extends: struct`）后才出现 `storey.*` 指标、`struct.*storey*` 工具、「多高层」Ribbon 与 `/api/struct/multistory/*` 路由；未安装时工具不存在、相关文档仍可按通用编组只读打开。 | 4 |
 | [编组与施工阶段：显式集合与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点 **joint id**）；施工阶段按组展开时只激活构件，含连接/节点成员的组会被拒绝。AI 能增改删编组与编辑阶段。 | 14 |
@@ -35,7 +35,7 @@
 | [建筑体块：楼层表、业态、窗墙比与 arch_mass.* 工具](arch-mass.md) | 体块插件（`bio-plugin-arch-mass`）面向"建筑方案"：把场景里的体块标注成建筑单体（业态/计容/窗墙比/是否逐层切片），维护项目层表与正交轴网，并用 M0 水平剖切内核给出**逐层面积**与**体形系数**。`arch_mass.*` 工具读写这些语义，指标插件的精确面积也来自这里；口径是 **mm、Z 向上**，逐层面积来自**三角网格切片**（不是 AABB 估算），体形系数 = 外表面积 / 体积（1/m，只对闭合体块有效）。 | 10 |
 | [BIM 查看：只读 IFC 查询、楼层隔离、按属性着色与测量（bim.* 工具）](bim-viewer.md) | BIM 查看器（`bim` profile / `bio-plugin-bim`）只做 IFC 的**渲染与查看**：真相是外部 IFC 文件，不是项目文档。`bim.*` 五条工具全部是只读查询/查看状态工具——不写 IFC、不做建模或求解、不派生分析模型；`isolate_storey` 与 `color_by_property` 只改视图配置（随项目文档持久化；当前选择仍是会话状态），不调用保存、不产生 undo。 | 5 |
 
-## 工具 → 主题（357 个）
+## 工具 → 主题（358 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -72,6 +72,7 @@
 | `struct.delete_joints` | reversible | 按 id **批量删除节点**（joint） | [overview](overview.md)、[geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.set_joint_support` | reversible | 设置或移除**节点上的支座属性**（ADR-0057：支座不是独立实体，没有支座 id，也不再能用"构件 + 端部"表达） | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.set_joint_csys` | reversible | 设置或清除**节点的局部坐标系**（ADR-0057）：csys 的 x / y / z 三行是局部轴在全局中的**方向余弦**，必须是右手单位正交基 | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
+| `struct.set_joint_mass` | reversible | 设置或清除**节点的附加集中质量**（`Joint.mass`）：节点属性，与支座 / 弹簧并列，不再属于质量源 | [modeling-workflow](modeling-workflow.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.rename_joint` | reversible | 设置或清除一个**节点的显示名称**（按 joint id）：名称只用于显示与溯源，不参与计算、不影响任何引用，因此**不让结果过期**（这点与 set_joint_supp… | [supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.join_joints` | reversible | 把 **source 节点合并进 target 节点**（保留 target 的 id 与坐标，source 删除）：所有对 source 的引用（构件端点 / 内部连接点、… | [geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.split_joint` | reversible | 把一个**共享节点拆成两个同坐标、不同身份**的节点（按 joint id）：用于"两个重合端点必须分开建模"（零长度 Link、只在一侧加支座 / 局部系、解除刚性连接带来… | [supports-links-rigidlinks](supports-links-rigidlinks.md) |

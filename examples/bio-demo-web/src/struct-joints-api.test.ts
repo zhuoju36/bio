@@ -367,19 +367,21 @@ test('POST joints/:id/split：共享结点按引用点拆成同坐标多身份',
   assert.ok(Array.isArray(split.notes) && split.notes.length > 0, '响应必须带 notes')
 })
 
-test('PATCH joints/:id：结点属性 patch 后响应回带 support / csys（GET 也读得到）', () => {
+test('PATCH joints/:id：结点属性 patch 后响应回带 support / csys / mass（GET 也读得到）', () => {
   const { service } = createHarness()
   const csys = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }
   const patched = jointPatchRequest(service, 2, {
     support: { preset: 'pinned' },
     csys,
     name: '共享节点',
+    mass: [1000, 0, 0, 0, 5, 0],
   })
   assert.equal(patched.ok, true, patched.ok ? '' : JSON.stringify(patched.issues))
   if (!patched.ok) return
   assert.equal(patched.joints[0]?.support?.preset, 'pinned')
   assert.deepEqual(patched.joints[0]?.csys, csys)
   assert.equal(patched.joints[0]?.name, '共享节点')
+  assert.deepEqual(patched.joints[0]?.mass, [1000, 0, 0, 0, 5, 0])
 
   const listed = jointsListRequest(service)
   assert.equal(listed.ok, true)
@@ -388,6 +390,24 @@ test('PATCH joints/:id：结点属性 patch 后响应回带 support / csys（GET
   assert.equal(joint?.support?.preset, 'pinned')
   assert.deepEqual(joint?.csys, csys)
   assert.equal(joint?.name, '共享节点')
+  assert.deepEqual(joint?.mass, [1000, 0, 0, 0, 5, 0])
+})
+
+test('PATCH joints/:id：非法 mass 拒绝且不写；null 清除 mass', () => {
+  const { service } = createHarness()
+  for (const bad of [[1, -1, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [1, 0, 0]]) {
+    const rejected = jointPatchRequest(service, 2, { mass: bad })
+    assert.equal(rejected.ok, false)
+    if (!rejected.ok) {
+      assert.ok(rejected.issues.some((issue) => issue.code.startsWith('joint-mass-')))
+    }
+  }
+  assert.equal(service.document().joints.find((joint) => joint.id === 2)?.mass, undefined)
+  const set = jointPatchRequest(service, 2, { mass: [1, 0, 0, 0, 0, 0] })
+  assert.equal(set.ok, true)
+  const cleared = jointPatchRequest(service, 2, { mass: null })
+  assert.equal(cleared.ok, true)
+  if (cleared.ok) assert.equal(cleared.joints[0]?.mass, undefined)
 })
 
 test('POST joints/batch-update：多条补丁 = 一步事务，一次 undo 全部恢复', () => {
@@ -397,7 +417,7 @@ test('POST joints/batch-update：多条补丁 = 一步事务，一次 undo 全�
   const result = jointsBatchPatchRequest(service, {
     updates: [
       { id: 1, patch: { support: { preset: 'pinned' }, name: '柱脚1' } },
-      { id: 2, patch: { support: { preset: 'fixed' }, csys } },
+      { id: 2, patch: { support: { preset: 'fixed' }, csys, mass: [2000, 0, 0, 0, 0, 0] } },
     ],
   })
   assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
@@ -409,8 +429,10 @@ test('POST joints/batch-update：多条补丁 = 一步事务，一次 undo 全�
   assert.equal(result.joints[0]?.name, '柱脚1')
   assert.equal(result.joints[1]?.support?.preset, 'fixed')
   assert.deepEqual(result.joints[1]?.csys, csys)
+  assert.deepEqual(result.joints[1]?.mass, [2000, 0, 0, 0, 0, 0])
   assert.equal(store.getJoint(1)?.support?.preset, 'pinned')
   assert.equal(store.getJoint(2)?.support?.preset, 'fixed')
+  assert.deepEqual(store.getJoint(2)?.mass, [2000, 0, 0, 0, 0, 0])
   assert.equal(store.commands.size, sizeBefore + 1, '整批只占一步撤销')
 
   assert.equal(store.undo(), true)

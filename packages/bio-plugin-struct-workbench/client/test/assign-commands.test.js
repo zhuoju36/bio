@@ -36,6 +36,7 @@ const EXPECTED_COMMANDS = [
   'struct.assign.node-axes',
   'struct.assign.node-constraints',
   'struct.assign.joint-spring',
+  'struct.assign.joint-mass',
   'struct.assign.node-coordinates',
   'struct.assign.frame-section',
   'struct.assign.cable-section',
@@ -162,7 +163,7 @@ function commandsOf(store, options = {}) {
   return { api, commands, byId }
 }
 
-test('对象页签：注册 19 条命令，五组各归对应页签，顺序与组标题稳定', () => {
+test('对象页签：注册 20 条命令，五组各归对应页签，顺序与组标题稳定', () => {
   const { commands } = commandsOf(createStore({}))
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -190,7 +191,7 @@ test('对象页签：注册 19 条命令，五组各归对应页签，顺序与�
   assert.equal(commands.find((command) => command.id === 'struct.assign.surface-section').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.solid-analysis-hint').groupLabel(), '指定')
   assert.equal(commands.find((command) => command.id === 'struct.assign.link-stiffness').groupLabel(), '指定')
-  assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 13)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 14)
   // 弹簧与支座相邻：同在节点页「指定」组，order 紧接支座。
   const support = commands.find((command) => command.id === 'struct.assign.node-constraints')
   const spring = commands.find((command) => command.id === 'struct.assign.joint-spring')
@@ -198,6 +199,11 @@ test('对象页签：注册 19 条命令，五组各归对应页签，顺序与�
   assert.equal(spring.group, 'assign.nodes')
   assert.equal(spring.title(), '节点弹簧')
   assert.equal(spring.order, support.order + 1)
+  const mass = commands.find((command) => command.id === 'struct.assign.joint-mass')
+  assert.equal(mass.tab, OBJECT_TABS.nodes)
+  assert.equal(mass.group, 'assign.nodes')
+  assert.equal(mass.title(), '附加质量')
+  assert.equal(mass.order, spring.order + 1)
   // 需求 3：指定组从 30 起排（绘制组占 20），组内「指定截面」仍是最小 order。
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').order, 30)
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 35)

@@ -1365,6 +1365,23 @@ test('v8 校验：残留 supports 字段 → joint-support-attribute-required（
   }
 })
 
+test('v8 校验：Joint.mass 必须是 6 个有限非负数且至少一个非零', () => {
+  const base = constructedDoc()
+  const withMass = (mass: unknown): ProjectDocumentV8 =>
+    ({
+      ...base,
+      joints: base.joints.map((joint) =>
+        joint.id === 1 ? { ...joint, mass: mass as never } : joint,
+      ),
+    })
+  const valid = codesInV8(withMass([1000, 0, 0, 0, 0, 0]))
+  assert.equal(valid.includes('joint-mass-invalid'), false)
+  assert.equal(valid.includes('joint-mass-zero'), false)
+  assert.ok(codesInV8(withMass([1, -1, 0, 0, 0, 0])).includes('joint-mass-invalid'))
+  assert.ok(codesInV8(withMass([0, 0, 0, 0, 0, 0])).includes('joint-mass-zero'))
+  assert.ok(codesInV8(withMass([1, 0, 0])).includes('joint-mass-invalid'))
+})
+
 test('v8 校验：节点荷载 / 强制位移带位置键 → nodal-load-position-removed / displacement-load-position-removed', () => {
   const base = constructedDoc()
   const pattern = base.patterns[0]

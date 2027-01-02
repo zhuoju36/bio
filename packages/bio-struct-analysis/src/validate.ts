@@ -56,6 +56,7 @@ import type {
   ReleaseDof,
 } from './model.ts'
 import { parseReleaseEnd, releaseMechanismIssues } from './releases.ts'
+import { jointMassIssues } from './joint-mass.ts'
 import {
   SURFACE_SOLVER_PLANARITY_TOLERANCE,
   describeSurfacePlanarity,
@@ -305,6 +306,8 @@ export function validateAnalysisModel(
    * 去掉一个轴对齐检查会让倾斜面静默进入求解，这正是 ADR-0029 要防的。
    */
   const nodeCoords = new Map<number, readonly [number, number, number]>()
+  /** 任意结点带正附加质量：`selfWeight=false` 时仍能撑起非零质量矩阵。 */
+  let hasPositiveNodeMass = false
   for (const node of model.nodes) {
     if (nodeIds.has(node.id)) {
       add('node-duplicate', `结点编号重复: ${node.id}`, node.id)
@@ -314,6 +317,24 @@ export function validateAnalysisModel(
       add('node-coords-invalid', `结点 ${node.id} 的坐标必须是 3 个分量`, node.id)
     } else if (node.coords.every((value) => typeof value === 'number' && Number.isFinite(value))) {
       nodeCoords.set(node.id, [node.coords[0]!, node.coords[1]!, node.coords[2]!])
+    }
+    const rawNodeMass: unknown = (node as { readonly mass?: unknown }).mass
+    if (rawNodeMass !== undefined) {
+      const massIssues = jointMassIssues(rawNodeMass, `结点 ${node.id} `, `nodes[${node.id}].mass`)
+      for (const massIssue of massIssues) add(massIssue.code, massIssue.message, node.id)
+      if (massIssues.length === 0) {
+        hasPositiveNodeMass = true
+        const values = rawNodeMass as readonly number[]
+        if (dofs > 0 && dofs < 6 && values.slice(3, 6).some((value) => value !== 0)) {
+          add(
+            'node-mass-rotation-unsupported',
+            `结点 ${node.id} 的附加质量给了转动惯量，但模型每结点只有 ${dofs} 个自由度` +
+              '（没有转动自由度）；转动分量无处施加，会被静默丢掉。' +
+              '请删掉转动分量，或把模型改为 6 自由度。',
+            node.id,
+          )
+        }
+      }
     }
   }
 
@@ -437,7 +458,7 @@ export function validateAnalysisModel(
   // 派生已把"自重开关 + 节点集中质量"解析进 IR；手写 IR 也可能带它，
   // 所以这里按运行时数据逐字段检查。质量源只对需要质量矩阵的工况有意义。
   for (const [index, loadCase] of cases.entries()) {
-    checkCaseMassSource(loadCase, index, dofs, nodeIds, add)
+    checkCaseMassSource(loadCase, index, dofs, nodeIds, hasPositiveNodeMass, add)
   }
 
   // ── 单元 ────────────────────────────────────────────────────────
@@ -1168,6 +1189,7 @@ function checkCaseMassSource(
   index: number,
   dofs: number,
   nodeIds: ReadonlySet<number>,
+  hasPositiveNodeMass: boolean,
   add: (
     code: string,
     message: string,
@@ -1270,11 +1292,12 @@ function checkCaseMassSource(
       }
     }
   }
-  if (selfWeight === false && !hasPositiveMass) {
+  if (selfWeight === false && !hasPositiveMass && !hasPositiveNodeMass) {
     add(
       'masssource-empty',
-      `工况 ${describeValue(name)} 的 massSource.selfWeight=false，但 nodalMasses 没有贡献任何质量：` +
-        '质量矩阵将全为零，频率 / 时程结果无意义。请补上附加质量，或把 selfWeight 改回 true。',
+      `工况 ${describeValue(name)} 的 massSource.selfWeight=false，但质量源转出的节点质量与` +
+        '结点附加质量都没有贡献任何质量：质量矩阵将全为零，频率 / 时程结果无意义。' +
+        '请给结点设 mass、补上可转质量的荷载样式，或把 selfWeight 改回 true。',
       typeof rawName === 'string' ? rawName : undefined,
     )
   }

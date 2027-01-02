@@ -108,7 +108,7 @@ function createDefinitionsSource() {
         ok: true,
         definitions: {
           timeFunctions: [{ id: 60, name: '正弦', kind: 'trig', a: 1, b: 0.5, c: 0 }],
-          massSources: [{ id: 7, name: '设备源', selfWeight: true, loadPatterns: [], addedMasses: [] }],
+          massSources: [{ id: 7, name: '设备源', selfWeight: true, loadPatterns: [] }],
           materials: [],
           frameSections: [],
           usage: { functions: { 60: 1 }, massSources: { 7: 1 }, materials: {}, frameSections: {} },
@@ -199,7 +199,7 @@ test('时程函数对话框：表格编辑器走原语按钮 + 预览无内联�
   assert.equal(byClass(record.root, 'tf-a-row').hidden, true)
 })
 
-test('质量源对话框：Checkbox/Section 原语 + 附加质量字段无内联样式', async () => {
+test('质量源对话框：Checkbox/Section 原语 + 荷载样式字段无内联样式；不再有附加质量入口', async () => {
   const doc = createStubDocument()
   const { api, host, ui } = createApi(doc, createDefinitionsSource())
   openMassSourceDialog(api, { source: api.structWorkbench })
@@ -212,10 +212,8 @@ test('质量源对话框：Checkbox/Section 原语 + 附加质量字段无内联
   assertNoInlineStyle(record.root, '质量源对话框')
   assert.ok(byClass(record.root, 'ms-self-weight'), '自重是 Checkbox 原语')
 
-  byClass(record.root, 'ms-add-added').dispatch('click')
-  assert.ok(ui.calls.includes('Select'), '附加质量出现后创建 Select 原语')
-  for (const key of ['mX', 'mY', 'mZ', 'rX', 'rY', 'rZ']) {
-    assert.ok(maybeClass(record.root, `ms-added-${key}`), `${key} 输入仍在`)
-  }
-  assertNoInlineStyle(record.root, '质量源对话框（附加质量）')
+  assert.equal(maybeClass(record.root, 'ms-add-added'), undefined, '附加质量已迁到节点属性')
+  byClass(record.root, 'ms-add-pattern').dispatch('click')
+  assert.ok(ui.calls.includes('Select'), '荷载样式行出现后创建 Select 原语')
+  assertNoInlineStyle(record.root, '质量源对话框（荷载样式）')
 })

@@ -142,6 +142,7 @@
 | `coords` | `[number, number, number]` | 是 | 世界坐标（m）。 |
 | `name` | `string` | 否 | 仅显示/溯源。 |
 | `csys` | `LocalAxes` | 否 | 结点局部坐标系；同时决定该结点支座/荷载/强制位移分量的方向；缺省 = 全局轴。 |
+| `mass` | `SixDof` | 否 | 结点附加集中质量 `[mX,mY,mZ,rX,rY,rZ]`（kg / kg·m²）；6 个有限非负数、至少一个非零；对全部模态 / 时程 / 反应谱工况生效。 |
 | `support` | `JointSupport` | 否 | 支座属性；缺省 = 自由结点。 |
 
 `JointSupport` 字段：`preset`（`fixed` / `pinned` / `roller` / `spring` / `one-way` / `custom`）、
@@ -299,7 +300,7 @@ type LinkPropertyType =
   不参与派生/求解/规范验算，也不进 `inputHash`。
 - 可选库：
   - `timeFunctions[]`：`id`、`name`、`kind`、`a?`、`b?`、`c?`、`points?`、`note?`；
-  - `massSources[]`：`id`、`name`、`selfWeight?`、`loadPatterns?`、`addedMasses?`；
+  - `massSources[]`：`id`、`name`、`selfWeight?`、`loadPatterns?`；
   - `responseSpectra[]`：`id`、`name`、`points`、`damping`、`unit`、`interpolation?`、`description?`。
 
 这些库的 id 仍按数字实体使用主水位线；同样删除不复用。

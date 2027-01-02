@@ -9505,7 +9505,7 @@ function massSurfacePolygon(member: StructMember, label: string): readonly Point
     throw new Error(
       `mass-source-pattern-geometry-invalid: ${label} 的面荷载作用在构件 ${member.id}` +
         `（${member.kind}）上，但该构件只有 ${Array.isArray(candidates) ? candidates.length : 0} 个角点；` +
-        '按面积均分质量至少需要 3 个角点。请给出 corners（沿周边顺序），或改用附加节点质量。',
+        '按面积均分质量至少需要 3 个角点。请给出 corners（沿周边顺序），或在结点属性 mass 上给附加质量。',
     )
   }
   for (const [index, point] of candidates.entries()) {
@@ -9572,7 +9572,6 @@ function massPolygonArea(points: readonly Point3[], label: string): number {
  * ## 换算规则（本期明确边界）
  *
  * - `selfWeight`：缺省 `true`；`false` 由适配层按工况把单元密度清零；
- * - `addedMasses`：按构件端点解析到派生结点，6 分量**求和**；
  * - `loadPatterns`：
  *   - `NodalLoad` 分量形式：取全局 Z 分量 `fz`（N），`m = |fz| × factor / g`；
  *   - `NodalLoad` 重力形式（`direction: 'gravity'`）：`m = |q| × factor / g`
@@ -9591,9 +9590,8 @@ function resolveCaseMassSource(args: {
   readonly massSourceByName: ReadonlyMap<string, MassSourceDef>
   readonly members: ReadonlyMap<number, StructMember>
   readonly context: AnchorContext
-  readonly dofs: number
 }): CaseMassSource | undefined {
-  const { analysisCase, patternByName, massSourceByName, members, context, dofs } = args
+  const { analysisCase, patternByName, massSourceByName, members, context } = args
   const spec: unknown = analysisCase.spec
   if (!isRecord(spec)) return undefined
   const rawName: unknown = spec['massSourceName']
@@ -9644,79 +9642,6 @@ function resolveCaseMassSource(args: {
   }
 
   const label = `工况 ${JSON.stringify(caseName)} 的质量源 ${JSON.stringify(rawName)}`
-
-  // ── 附加节点质量 ───────────────────────────────────────────────
-  const rawAdded: unknown = definition['addedMasses']
-  if (rawAdded !== undefined) {
-    if (!Array.isArray(rawAdded)) {
-      throw new Error(`mass-source-added-invalid: ${label} 的 addedMasses 必须是数组。`)
-    }
-    rawAdded.forEach((rawMass, index) => {
-      const entryLabel = `${label} 的 addedMasses[${index}]`
-      if (!isRecord(rawMass)) throw new Error(`mass-source-added-invalid: ${entryLabel} 必须是对象。`)
-      const target: unknown = rawMass['target']
-      if (!isRecord(target)) {
-        throw new Error(
-          `mass-source-added-target-invalid: ${entryLabel} 缺少施加点 target` +
-            '（应为 { member: 构件 id, end: "i" | "j" }）。',
-        )
-      }
-      const memberId: unknown = target['member']
-      if (
-        typeof memberId !== 'number' ||
-        !Number.isInteger(memberId) ||
-        memberId <= 0 ||
-        !members.has(memberId)
-      ) {
-        throw new Error(
-          `mass-source-added-member-missing: ${entryLabel} 的 target.member=` +
-            `${describeValue(memberId)} 不在当前文档中。` +
-            `可用构件：${describeAvailableMembers(members)}。`,
-        )
-      }
-      const end: unknown = target['end']
-      if (end !== 'i' && end !== 'j') {
-        throw new Error(
-          `mass-source-added-end-invalid: ${entryLabel} 的 target.end=${describeValue(end)} 不被识别；` +
-            '可用值：i / j。',
-        )
-      }
-      const components: unknown = rawMass['components']
-      if (!Array.isArray(components) || components.length !== 6) {
-        throw new Error(
-          `mass-source-added-components-invalid: ${entryLabel} 的 components 必须是 6 个分量` +
-            ` [mX, mY, mZ, rX, rY, rZ]，实际 ${describeValue(components)}。`,
-        )
-      }
-      const values: number[] = []
-      let anyPositive = false
-      for (const [componentIndex, value] of components.entries()) {
-        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-          throw new Error(
-            `mass-source-added-components-invalid: ${entryLabel} 的 components[${componentIndex}]=` +
-              `${describeValue(value)} 非法：必须是有限非负数。`,
-          )
-        }
-        if (value > 0) anyPositive = true
-        values.push(value)
-      }
-      if (!anyPositive) {
-        throw new Error(
-          `mass-source-added-components-zero: ${entryLabel} 的 components 全为 0；` +
-            '请至少给一个非零分量，或删掉这条附加质量。',
-        )
-      }
-      if (dofs < 6 && (values[3] !== 0 || values[4] !== 0 || values[5] !== 0)) {
-        throw new Error(
-          `mass-source-added-rotation-unsupported: ${entryLabel} 给了转动惯量` +
-            `（rX=${values[3]} / rY=${values[4]} / rZ=${values[5]}），但本模型每结点只有 ` +
-            `${dofs} 个自由度、没有转动自由度。请删掉转动分量，或把模型改为 6 自由度。`,
-        )
-      }
-      const anchor = resolveAnchor(members, context, memberId, end, `${entryLabel} 的施加点`)
-      addMass(anchor.node, values)
-    })
-  }
 
   // ── 荷载样式 → 质量 ────────────────────────────────────────────
   const rawPatterns: unknown = definition['loadPatterns']
@@ -9794,7 +9719,7 @@ function resolveCaseMassSource(args: {
                 `mass-source-pattern-geometry-invalid: ${loadSiteLabel} 的线荷载作用在构件 ` +
                   `${member.id}（${member.kind}）上；质量源按「|q| × 构件长度 / g」折算，` +
                   '只有 frame（梁 / 柱）有可用的杆长。请把线荷载挂到梁 / 柱上，' +
-                  '或改用附加节点质量 addedMasses。',
+                  '或在结点属性 mass 里直接给附加质量。',
               )
             }
             const length = memberLengthOf(member)
@@ -9826,7 +9751,7 @@ function resolveCaseMassSource(args: {
               `mass-source-pattern-geometry-invalid: ${loadSiteLabel} 的面荷载作用在构件 ` +
                 `${member.id}（${member.kind}）上；质量源按「|q| × 面积 / g」折算，` +
                 '只有 surface（板 / 墙）有可用的角点与面积。请把面荷载挂到板上，' +
-                '或改用附加节点质量 addedMasses。',
+                '或在结点属性 mass 里直接给附加质量。',
             )
           }
           const polygon = massSurfacePolygon(member, loadSiteLabel)
@@ -9944,14 +9869,6 @@ function resolveCaseMassSource(args: {
     .map(([node, values]) => ({ node, values: [...values] }))
 
   const selfWeight = definition['selfWeight'] !== false
-  if (!selfWeight && nodalMasses.length === 0) {
-    throw new Error(
-      `mass-source-empty: ${label} 的 selfWeight=false，但荷载样式与附加质量都没有贡献任何质量；` +
-        '该工况的质量矩阵将全为零、频率 / 时程无意义。请补上附加质量或节点荷载样式，' +
-        '或把 selfWeight 改回 true。',
-    )
-  }
-
   return { selfWeight, nodalMasses }
 }
 
@@ -10793,7 +10710,6 @@ function deriveLoadCases(
       massSourceByName,
       members,
       context,
-      dofs,
     })
 
     const payload: LoadCase = {
@@ -13014,6 +12930,8 @@ interface InteriorJointSplit {
 interface DerivationJoints {
   /** joint id → 坐标（唯一几何来源）。 */
   readonly coordsById: ReadonlyMap<number, Point3>
+  /** joint id → 结点附加质量（6 分量，kg / kg·m²）；缺省 = 无附加质量。 */
+  readonly massesById: ReadonlyMap<number, SixDof>
   /** 构件 id → 与 `points / corners / vertices` 同序的 joint id。 */
   readonly memberJointIds: ReadonlyMap<number, readonly number[]>
   /** frame 构件 id → 内部连接点（按 t 升序；不含端点）。 */
@@ -13700,12 +13618,17 @@ function deriveInternal(
             `（${coords.join(', ')}），而本模型的质量源需要按坐标把面荷载角点解析成结点：` +
             '坐标重合时无法确定该加到哪个 joint，静默取一个会让质量分布错误。' +
             '请把两个结点错开（splitJoint 的铰接拆分不影响派生，但质量源不支持重合坐标），' +
-            '或用 massSources 的附加节点质量代替按面荷载折算。',
+            '或在结点属性 mass 上直接给附加质量以代替按面荷载折算。',
         )
       }
       nodeIndex.set(key, jointId)
     }
-    nodes.push({ id: jointId, coords: [coords[0], coords[1], coords[2]] })
+    const mass = joints?.massesById.get(jointId)
+    nodes.push({
+      id: jointId,
+      coords: [coords[0], coords[1], coords[2]],
+      ...(mass === undefined ? {} : { mass }),
+    })
     return jointId
   }
 
@@ -15234,11 +15157,13 @@ function buildDerivationJoints(documentV8: ProjectDocumentV8): {
 } {
   const coordsById = new Map<number, Point3>()
   const axesById = new Map<number, LocalAxes>()
+  const massesById = new Map<number, SixDof>()
   let maxJointId = 0
   for (const joint of documentV8.joints) {
     coordsById.set(joint.id, joint.coords)
     if (joint.id > maxJointId) maxJointId = joint.id
     if (joint.csys !== undefined) axesById.set(joint.id, joint.csys)
+    if (joint.mass !== undefined) massesById.set(joint.id, joint.mass)
   }
 
   const issues: DocumentIssue[] = []
@@ -15414,6 +15339,7 @@ function buildDerivationJoints(documentV8: ProjectDocumentV8): {
   return {
     joints: {
       coordsById,
+      massesById,
       memberJointIds,
       interiorJoints,
       linkJointIds,

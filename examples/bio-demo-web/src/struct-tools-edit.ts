@@ -608,7 +608,7 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
     description:
       '列出文档级**节点（joint）**：每个节点的 **joint id** + 坐标 + 引用它的对象' +
       '（构件 / 连接、刚性连接 master/slave、编组成员、节点荷载），以及节点属性' +
-      '（支座 support / 局部坐标系 csys，ADR-0057）。' +
+      '（支座 support / 局部坐标系 csys / 附加质量 mass）。' +
       'joint 是 v9 文档实体、有持久 id；坐标只是创建 / 显示口径，移动 / 删除 / 锚定都按 id。' +
       '移动节点前先用本工具查 id 与坐标，再用 struct.move_joint；' +
       '构件引用了哪些 joint 也可用 struct.get_member 的 joints 查。' +
@@ -658,6 +658,11 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
                   properties: { preset: { type: 'string' } },
                 },
                 csys: { type: 'object', properties: {} },
+                mass: {
+                  type: 'array',
+                  items: { type: 'number' },
+                  description: '附加集中质量 [mX,mY,mZ,rX,rY,rZ]（kg / kg·m²）',
+                },
                 nodalLoads: { type: 'array', required: true, items: { type: 'object', properties: {} } },
               },
             },
@@ -685,6 +690,7 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
                     return `#${String(joint.id)} ${formatJointPoint(joint.coords as Point3)}（${formatMoveCounts(counts)}` +
                       `${joint.support === undefined ? '、自由节点' : `、支座 ${joint.support.preset}`}` +
                       `${joint.csys === undefined ? '' : '、局部系'}` +
+                      `${joint.mass === undefined ? '' : `、附加质量 [${joint.mass.join(', ')}]`}` +
                       `${joint.nodalLoads.length === 0 ? '' : `、${joint.nodalLoads.length} 条节点荷载`}）`
                   })
                   .join('；'),
@@ -718,6 +724,7 @@ function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
             ? {}
             : { support: { ...joint.support, ...(joint.support.springs === undefined ? {} : { springs: [...joint.support.springs] }), ...(joint.support.settlement === undefined ? {} : { settlement: [...joint.support.settlement] }) } }),
           ...(joint.csys === undefined ? {} : { csys: { x: [...joint.csys.x], y: [...joint.csys.y], z: [...joint.csys.z] } }),
+          ...(joint.mass === undefined ? {} : { mass: [...joint.mass] }),
           nodalLoads: joint.nodalLoads.map((load) => ({ ...load })),
         })),
       }
@@ -1934,6 +1941,12 @@ const JOINT_SUPPORT_PARAM = {
   },
 } as const
 
+/** 结点附加质量参数（6 分量，kg / kg·m²）。 */
+const JOINT_MASS_PARAM = SIX_DOF_PARAM(
+  '附加集中质量 [mX,mY,mZ,rX,rY,rZ]：前三个 kg、后三个 kg·m²；必须是 6 个有限非负数、至少一个非零。' +
+    '节点属性，对所有权重模态 / 时程 / 反应谱工况生效；要清除请用 remove:true。',
+)
+
 /** 移除开关（`null` 无法在工具 DSL 里表达，用显式布尔替代）。 */
 const JOINT_REMOVE_PARAM = (what: string) => ({
   type: 'boolean' as const,
@@ -2678,6 +2691,85 @@ function setJointCsysTool(deps: StructEditToolDeps): ToolDescriptor {
         note: remove
           ? `节点 #${String(args.joint)} 的局部坐标系已清除（回到全局轴）`
           : `节点 #${String(args.joint)} 的局部坐标系为${axesText}`,
+      })
+      return { ...summary, id: args.joint }
+    },
+  })
+}
+
+function setJointMassTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.set_joint_mass',
+    impact: 'reversible',
+    description:
+      '设置或清除**节点的附加集中质量**（`Joint.mass`）：节点属性，与支座 / 弹簧并列，' +
+      '不再属于质量源。6 个分量 [mX,mY,mZ,rX,rY,rZ]（kg / kg·m²），必须有限非负且至少一个非零；' +
+      '对全部模态 / 时程 / 反应谱工况生效，静力 / 屈曲不读。joint 是持久身份（先用 struct.list_joints 查）。' +
+      '要清除附加质量给 remove:true。一条命令 = 一步撤销，旧结果过期；非法值整条拒绝，不改文档。',
+    parameters: {
+      joint: {
+        type: 'number' as const,
+        required: true as const,
+        integer: true,
+        minimum: 1,
+        description: '目标 joint id（先用 struct.list_joints 查现有节点）',
+      },
+      mass: JOINT_MASS_PARAM,
+      remove: JOINT_REMOVE_PARAM('附加质量'),
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ...EDIT_SUMMARY_FIELDS,
+          id: {
+            type: 'number',
+            required: true,
+            description: '被修改的 joint id（附加质量是节点属性）',
+          },
+        },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text: `节点 #${String(value.id)} ${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      const rawMass = (args as unknown as { readonly mass?: unknown }).mass
+      const remove = args.remove === true || rawMass === null
+      if (remove && rawMass !== undefined && rawMass !== null) {
+        throw new ToolDomainError(
+          'remove:true 与 mass 不能同时给：要么设置一份附加质量，要么清除它。',
+        )
+      }
+      if (!remove && rawMass === undefined) {
+        throw new ToolDomainError(
+          '没有给出 mass，也没有 remove:true：这次调用不会改任何东西。' +
+            '要设置附加质量请给 6 分量 mass，要清除请给 remove:true。',
+        )
+      }
+      const patch: Record<string, unknown> = remove ? { mass: null } : { mass: rawMass }
+      const { value, recorded, session } = runEdit(
+        deps,
+        remove
+          ? `清除节点 #${String(args.joint)} 的附加质量`
+          : `设置节点 #${String(args.joint)} 的附加质量`,
+        (analysis) => jointPatchRequest(analysis, args.joint, patch),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('设置节点附加质量被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const joint = analysis.document().joints.find((candidate) => candidate.id === args.joint)
+      const summary = summarize(analysis, session, {
+        changed: recorded ? 1 : 0,
+        ids: [args.joint],
+        fields: ['joints'],
+        recorded,
+        note: remove
+          ? `节点 #${String(args.joint)} 的附加质量已清除`
+          : `节点 #${String(args.joint)} 的附加质量为 [${(joint?.mass ?? []).join(', ')}]`,
       })
       return { ...summary, id: args.joint }
     },
@@ -5027,6 +5119,7 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     deleteJointsTool(deps),
     setJointSupportTool(deps),
     setJointCsysTool(deps),
+    setJointMassTool(deps),
     renameJointTool(deps),
     joinJointsTool(deps),
     splitJointTool(deps),
@@ -5069,6 +5162,7 @@ export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.delete_joints',
   'struct.set_joint_support',
   'struct.set_joint_csys',
+  'struct.set_joint_mass',
   'struct.add_link',
   'struct.update_link',
   'struct.delete_link',

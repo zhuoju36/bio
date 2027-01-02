@@ -22,6 +22,7 @@ import {
   openMemberReleasesAssignDialog,
   openMemberSegmentsAssignDialog,
   openJointCsysAssignDialog,
+  openJointMassAssignDialog,
   openJointSpringAssignDialog,
   openJointSupportAssignDialog,
   openNodeCoordinatesAssignDialog,
@@ -660,6 +661,74 @@ test('节点弹簧对话框：自由节点全 0 → 无写请求，提示无需�
   assert.equal(requests.length, 0)
   assert.equal(host.last().isClosed(), true)
   assert.match(notices.at(-1), /无需清除/)
+})
+
+test('节点附加质量对话框：回显 6 分量并写 {mass} 到节点 PATCH', async () => {
+  const document = sampleDocument()
+  const joint = { ...document.joints[0], mass: [1000, 0, 0, 0, 2, 0] }
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openJointMassAssignDialog(api, { view, document, joints: [joint] })
+  const root = host.last().handle.root
+  assert.equal(byClass(root, 'assign-joint-mass-mx').value, '1000')
+  assert.equal(byClass(root, 'assign-joint-mass-ry').value, '2')
+  typeInto(byClass(root, 'assign-joint-mass-mz'), '300')
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, `/api/struct/joints/${String(joint.id)}`)
+  assert.deepEqual(requests[0].body, { mass: [1000, 0, 300, 0, 2, 0] })
+})
+
+test('节点附加质量对话框：全 0 → PATCH {mass:null} 清除', async () => {
+  const document = sampleDocument()
+  const joint = { ...document.joints[0], mass: [1000, 0, 0, 0, 0, 0] }
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openJointMassAssignDialog(api, { view, document, joints: [joint] })
+  typeInto(byClass(host.last().handle.root, 'assign-joint-mass-mx'), '0')
+  await confirmDialog(host)
+  await dialog
+  assert.deepEqual(requests[0].body, { mass: null })
+  assert.equal(host.last().isClosed(), true)
+})
+
+test('节点附加质量对话框：多选批量写 = 一条 batch-update', async () => {
+  const document = sampleDocument()
+  const first = { ...document.joints[0], id: 8, mass: [1000, 0, 0, 0, 0, 0] }
+  const second = { ...document.joints[1], id: 9, mass: [2000, 0, 0, 0, 0, 0] }
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openJointMassAssignDialog(api, { view, document, joints: [first, second] })
+  typeInto(byClass(host.last().handle.root, 'assign-joint-mass-mx'), '2500')
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, '/api/struct/joints/batch-update')
+  assert.deepEqual(requests[0].body, {
+    updates: [
+      { id: 8, patch: { mass: [2500, 0, 0, 0, 0, 0] } },
+      { id: 9, patch: { mass: [2500, 0, 0, 0, 0, 0] } },
+    ],
+  })
+})
+
+test('节点附加质量对话框：负值 → 本地拒绝、零请求', async () => {
+  const document = sampleDocument()
+  const joint = document.joints[0]
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  void openJointMassAssignDialog(api, { view, document, joints: [joint] })
+  const root = host.last().handle.root
+  typeInto(byClass(root, 'assign-joint-mass-mx'), '-1')
+  await confirmDialog(host)
+  assert.equal(requests.length, 0)
+  assert.equal(host.last().isClosed(), false)
+  assert.match(byClass(root, 'assign-dialog-error').textContent, /非负/)
 })
 
 test('支座对话框：弹簧只读回显指向「节点弹簧」，改预设不删弹簧', async () => {

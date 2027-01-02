@@ -1833,12 +1833,11 @@ export function massSourceDefinitionRequest(
   for (const pattern of doc.patterns) {
     if (!patternByName.has(pattern.name)) patternByName.set(pattern.name, pattern)
   }
-  const memberIds = new Set(doc.members.map((member) => member.id))
   const issues = massSourceDefinitionIssues(
     { ...raw, id: existing?.id ?? 0 },
     `质量源 ${JSON.stringify(name)}`,
     'massSource',
-    { patternByName, memberIds },
+    { patternByName },
   )
   const firstIssue = issues[0]
   if (firstIssue !== undefined) {
@@ -1856,29 +1855,6 @@ export function massSourceDefinitionRequest(
             return ref.factor === undefined
               ? { pattern: ref.pattern }
               : { pattern: ref.pattern, factor: ref.factor }
-          }),
-        }
-      : {}),
-    ...(Array.isArray(raw['addedMasses'])
-      ? {
-          addedMasses: raw['addedMasses'].map((entry) => {
-            const mass = entry as {
-              readonly target: { readonly member: number; readonly end: 'i' | 'j' }
-              readonly components: readonly number[]
-            }
-            // 断言说明：massSourceDefinitionIssues 已确认 components 是长度 6
-            // 的有限数数组；这里只做形状拷贝。
-            return {
-              target: { member: mass.target.member, end: mass.target.end },
-              components: [
-                mass.components[0]!,
-                mass.components[1]!,
-                mass.components[2]!,
-                mass.components[3]!,
-                mass.components[4]!,
-                mass.components[5]!,
-              ] as const,
-            }
           }),
         }
       : {}),

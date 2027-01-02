@@ -180,7 +180,7 @@ function numberField(value: Record<string, unknown>, key: string): number {
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：14 个节点/支座/连接写工具全部 reversible 且服务端执行', () => {
+test('工具表：15 个节点/支座/连接写工具全部 reversible 且服务端执行', () => {
   const harness = createHarness()
   for (const name of [
     'struct.add_joint',
@@ -188,6 +188,7 @@ test('工具表：14 个节点/支座/连接写工具全部 reversible 且服务
     'struct.delete_joints',
     'struct.set_joint_support',
     'struct.set_joint_csys',
+    'struct.set_joint_mass',
     'struct.rename_joint',
     'struct.join_joints',
     'struct.split_joint',
@@ -375,6 +376,29 @@ test('局部系：set_joint_csys 写入 / 清除；非法轴基拒绝且不写',
   const cleared = await call(harness, 'struct.set_joint_csys', { joint, remove: true })
   assert.equal(cleared.ok, true, cleared.ok ? '' : cleared.error)
   assert.equal(documentOf(harness).joints.find((candidate) => candidate.id === joint)?.csys, undefined)
+})
+
+test('节点附加质量：set_joint_mass 写入 / 清除；非法分量拒绝且不占撤销步', async () => {
+  const harness = createHarness()
+  const joint = memberJointId(harness, 1, 'j')
+  const before = undoSteps(harness)
+  const mass = [1000, 0, 0, 0, 5, 0]
+  const set = await call(harness, 'struct.set_joint_mass', { joint, mass })
+  assert.equal(set.ok, true, set.ok ? '' : set.error)
+  assert.deepEqual(documentOf(harness).joints.find((candidate) => candidate.id === joint)?.mass, mass)
+  assert.equal(undoSteps(harness), before + 1)
+
+  const bad = await call(harness, 'struct.set_joint_mass', {
+    joint,
+    mass: [1, -1, 0, 0, 0, 0],
+  })
+  assert.equal(bad.ok, false)
+  if (!bad.ok) assert.match(bad.error, /joint-mass/)
+  assert.equal(undoSteps(harness), before + 1, '失败不占撤销步')
+
+  const cleared = await call(harness, 'struct.set_joint_mass', { joint, remove: true })
+  assert.equal(cleared.ok, true, cleared.ok ? '' : cleared.error)
+  assert.equal(documentOf(harness).joints.find((candidate) => candidate.id === joint)?.mass, undefined)
 })
 
 test('节点名称：rename_joint 设置 / 清除；同名不占步、不让结果过期', async () => {

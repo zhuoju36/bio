@@ -3913,26 +3913,6 @@ export interface TimeFunction {
 }
 
 /**
- * 质量源里的**附加节点质量**：锚在构件端点上（与 `NodalLoad` 同一套锚定），
- * 派生时按端点坐标落到分析结点（同坐标按 member id 最小、`i` 优先规范化）。
- *
- * `components` 是 6 个分量 `[mX, mY, mZ, rX, rY, rZ]`：
- * 前三个是**平动质量**（kg），后三个是**转动惯量**（kg·m²）。至少一个非零。
- * 同一结点同一分量被多条附加质量命中时**求和**，不静默覆盖。
- */
-export interface AddedNodalMass {
-  /** 施加点：构件端点（i = 第一个控制点，j = 最后一个控制点）。 */
-  readonly target: {
-    /** 构件 id。 */
-    readonly member: number
-    /** 构件端部。 */
-    readonly end: MemberEnd
-  }
-  /** 6 分量质量 `[mX, mY, mZ, rX, rY, rZ]`，kg / kg·m²；必须有限非负、至少一个非零。 */
-  readonly components: SixDof
-}
-
-/**
  * 质量源对荷载样式的引用。
  *
  * `factor` 乘到该样式转出的质量上（缺省 `1`，必须有限非负）。
@@ -3956,8 +3936,10 @@ export interface MassSourcePatternRef {
  *
  *  - {@link selfWeight}：是否计入材料密度（自重）质量；缺省 `true`；
  *  - {@link loadPatterns}：按荷载样式转质量（节点荷载取全局竖向 `fz`；
- *    线 / 面荷载只接受 `global-Z`，分别按长度 / 面积合力均分到端点 / 角点）；
- *  - {@link addedMasses}：直接给节点附加质量 / 转动惯量（如设备、水箱）。
+ *    线 / 面荷载只接受 `global-Z`，分别按长度 / 面积合力均分到端点 / 角点）。
+ *
+ * **节点附加质量不在质量源里**：设备、水箱等直接挂某结点的质量是
+ * `Joint.mass`（6 分量，kg / kg·m²），对每个动力工况都生效，不随质量源选择变化。
  *
  * ## legacy 兼容
  *
@@ -3975,7 +3957,8 @@ export interface MassSourceDef {
    * 是否计入材料密度（自重）质量；缺省 `true`。
    *
    * `false` 时该工况的单元密度在适配层**按工况**清零（不改共享 IR），
-   * 因此质量只剩 `loadPatterns` 转来的质量与 `addedMasses`。
+   * 因此材料密度质量消失；`loadPatterns` 转来的质量与各结点的 `Joint.mass`
+   * 仍然计入。
    */
   readonly selfWeight?: boolean
   /**
@@ -3993,14 +3976,12 @@ export interface MassSourceDef {
    *
    * 线 / 面的长度 / 面积均分是**简化规则**，不是 SAP2000 的 tributary 精确分配：
    * 它只保证合力守恒（Σ 分配质量 = |q|×长度/面积/g），不表达楼板导荷的屈服线 /
-   * 从属面积。需要精确分配时请用附加节点质量。
+   * 从属面积。需要精确分配时请用结点属性 `Joint.mass`（附加节点质量）。
    *
    * 温度 / 应变 / 强制位移不是"重量"，local-* 与 global-X/Y 也不是重力方向，
    * 一律显式拒绝。
    */
   readonly loadPatterns?: readonly MassSourcePatternRef[]
-  /** 附加节点质量（6 分量）；缺省 `[]`。 */
-  readonly addedMasses?: readonly AddedNodalMass[]
 }
 
 /**
@@ -5703,6 +5684,16 @@ export interface Joint {
   readonly csys?: LocalAxes
   /** 支座；缺省 = 自由结点。删除结点即删除支座。 */
   readonly support?: JointSupport
+  /**
+   * 结点**附加集中质量**（设备、水箱等），6 个分量
+   * `[mX, mY, mZ, rX, rY, rZ]`：前三个 kg，后三个 kg·m²。
+   *
+   * 与支座 / 弹簧一样是结点属性：只写一次，对所有需要质量矩阵的工况
+   * （模态 / 时程 / 反应谱）生效，不随 `spec.massSourceName` 变化；静力 /
+   * 屈曲不消费它。缺省 = 无附加质量。分量按模型自由度解释（6 自由度模型
+   * 含转动，3 自由度模型的转动分量会被显式拒绝）；同一结点只有这一条。
+   */
+  readonly mass?: SixDof
 }
 
 /**

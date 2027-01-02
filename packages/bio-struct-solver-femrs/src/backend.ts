@@ -656,13 +656,14 @@ export function deriveFemrsRequirements(
 
   let hasGravity = false
   let hasPrescribed = false
-  let hasNodalMass = false
+  const hasNodalMass =
+    model.nodes.some((node) => node.mass !== undefined) ||
+    (model.cases ?? []).some((loadCase) => (loadCase.massSource?.nodalMasses ?? []).length > 0)
   let hasLoadSeries = false
   let hasGroundMotion = false
   for (const loadCase of model.cases ?? []) {
     if ((loadCase.gravity ?? 0) !== 0) hasGravity = true
     if ((loadCase.prescribedDisplacements ?? []).length > 0) hasPrescribed = true
-    if ((loadCase.massSource?.nodalMasses ?? []).length > 0) hasNodalMass = true
     if ((loadCase.timeSeries ?? []).length > 0) hasLoadSeries = true
     if (loadCase.groundMotion !== undefined) hasGroundMotion = true
     for (const load of loadCase.elementLoads ?? []) {

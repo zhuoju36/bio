@@ -5667,6 +5667,47 @@ test('求解：massSource 按工况清零密度并逐分量调用 addNodalMass�
   )
 })
 
+test('求解：结点属性 mass 不依赖质量源，模态也逐分量交给 addNodalMass', async () => {
+  const { module, models } = makeFakeModule({ modal: fakeModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = modalModel()
+  const model: AnalysisModel = {
+    ...base,
+    nodes: base.nodes.map((node) =>
+      node.id === 2 ? { ...node, mass: [100, 200, 300, 4, 5, 6] as const } : node,
+    ),
+  }
+  await solver.solve(model).then(toLegacyResult)
+  assert.equal(models[0]!.frames[0]!.density, 7850, '没有 selfWeight=false 时保留材料密度')
+  assert.deepEqual(models[0]!.nodalMasses, [
+    { node: 2, comp: 0, mass: 100 },
+    { node: 2, comp: 1, mass: 200 },
+    { node: 2, comp: 2, mass: 300 },
+    { node: 2, comp: 3, mass: 4 },
+    { node: 2, comp: 4, mass: 5 },
+    { node: 2, comp: 5, mass: 6 },
+  ])
+})
+
+test('求解：selfWeight=false 只靠结点属性 mass 也能通过质量检查', async () => {
+  const { module } = makeFakeModule({ modal: fakeModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = modalModel()
+  const model: AnalysisModel = {
+    ...base,
+    nodes: base.nodes.map((node) =>
+      node.id === 2 ? { ...node, mass: [1000, 0, 0, 0, 0, 0] as const } : node,
+    ),
+    cases: [
+      {
+        ...base.cases![0]!,
+        massSource: { selfWeight: false, nodalMasses: [] },
+      },
+    ],
+  }
+  await solver.solve(model).then(toLegacyResult)
+})
+
 test('求解：massSource.selfWeight=true 保留密度，附加质量仍叠加', async () => {
   const { module, models } = makeFakeModule({ modal: fakeModalResult() })
   const solver = new FemrsSolver({ load: () => module as never })

@@ -34,6 +34,11 @@ export const ASSIGN_ICONS = Object.freeze({
     '<circle cx="12" cy="3.5" r="1.6"/><path d="M12 5.1V7"/><path d="M7 7h10"/>' +
       '<path d="M9 7l2 2-4 2 8 2-6 2 3 2"/><path d="M6 19h12"/>',
   ),
+  // 节点附加质量：结点下挂一块附加质量（与弹簧的锯齿线区分）。
+  jointMass: svg(
+    '<circle cx="12" cy="3.5" r="1.6"/><path d="M12 5.1V8"/>' +
+      '<path d="M7 8h10l2 9H5z"/><path d="M8 20h8"/>',
+  ),
   // 框架截面：空心矩形 + 尺寸十字。
   frameSection: svg('<path d="M5 4h14v16H5z"/><path d="M5 12h14M12 4v16"/>'),
   // 材料：三层叠合（物理属性/密度/非线性）。

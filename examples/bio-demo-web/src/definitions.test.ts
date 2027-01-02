@@ -888,17 +888,14 @@ function massSourceRequest(service: DefinitionService, payload: Record<string, u
   return massSourceDefinitionRequest(service, payload)
 }
 
-test('质量源端点：新建 → 快照可见；附加质量锚在真实构件上', () => {
+test('质量源端点：新建 → 快照可见（附加质量不再属于质量源）', () => {
   const harness = createHarness()
-  const memberId = harness.service.document().members[0]!.id
   const result = massSourceRequest(harness.service, {
     action: 'create',
     massSource: {
       name: '设备质量源',
       selfWeight: false,
-      addedMasses: [
-        { target: { member: memberId, end: 'j' }, components: [1000, 1000, 1000, 0, 0, 0] },
-      ],
+      loadPatterns: [],
     },
   })
   assert.equal(result.ok, true)
@@ -910,16 +907,15 @@ test('质量源端点：新建 → 快照可见；附加质量锚在真实构件
   const created = snapshot.massSources.find((item) => item.id === result.id)
   assert.equal(created?.name, '设备质量源')
   assert.equal(created?.selfWeight, false)
-  assert.equal(created?.addedMasses?.[0]?.target.member, memberId)
+  assert.equal('addedMasses' in (created ?? {}), false)
 
   // 一次 edit() = 一步撤销。
   harness.store.undo()
   assert.equal(definitionsSnapshot(harness.service).massSources.length, 0)
 })
 
-test('质量源端点：重名 / 保留名 / 非法附加质量被拒绝并指出字段', () => {
+test('质量源端点：重名 / 保留名被拒绝；旧 addedMasses 显式提示迁到 Joint.mass', () => {
   const harness = createHarness()
-  const memberId = harness.service.document().members[0]!.id
   const created = massSourceRequest(harness.service, {
     action: 'create',
     massSource: { name: '源 1' },
@@ -943,25 +939,15 @@ test('质量源端点：重名 / 保留名 / 非法附加质量被拒绝并指�
   assert.equal(reserved.ok, false)
   if (!reserved.ok) assert.equal(reserved.error.code, 'mass-source-name-reserved')
 
-  const negative = massSourceRequest(harness.service, {
+  const moved = massSourceRequest(harness.service, {
     action: 'create',
     massSource: {
-      name: '坏附加质量',
-      addedMasses: [{ target: { member: memberId, end: 'j' }, components: [1, -2, 0, 0, 0, 0] }],
+      name: '旧字段',
+      addedMasses: [{ target: { member: 1, end: 'j' }, components: [1, 0, 0, 0, 0, 0] }],
     },
   })
-  assert.equal(negative.ok, false)
-  if (!negative.ok) assert.equal(negative.error.code, 'mass-source-added-components-invalid')
-
-  const missingMember = massSourceRequest(harness.service, {
-    action: 'create',
-    massSource: {
-      name: '悬空锚点',
-      addedMasses: [{ target: { member: 9999, end: 'j' }, components: [1, 0, 0, 0, 0, 0] }],
-    },
-  })
-  assert.equal(missingMember.ok, false)
-  if (!missingMember.ok) assert.equal(missingMember.error.code, 'mass-source-added-member-missing')
+  assert.equal(moved.ok, false)
+  if (!moved.ok) assert.equal(moved.error.code, 'mass-source-added-moved')
 })
 
 test('质量源端点：global-Z 线荷载可转质量；local 方向显式拒绝（提示 global-Z）', () => {

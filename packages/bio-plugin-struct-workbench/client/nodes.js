@@ -10,7 +10,7 @@
  * ## 这里做什么、不做什么
  *
  * 面板要的不是"文档里有哪些 joint"这一条，而是"这个 joint 上挂了什么"：
- * 归属构件 / 连接，以及**结点属性**（支座 `support` / 局部坐标系 `csys`）。
+ * 归属构件 / 连接，以及**结点属性**（支座 `support` / 局部坐标系 `csys` / 附加质量 `mass`）。
  * 这些都是从 `document.joints` 直接读出的只读视图，不是第二份结点表：
  * id / 坐标 / 属性都直接取 `joint`，面板显示与文档是同一份事实。
  *
@@ -318,6 +318,7 @@ function buildNodeIndex(document) {
       hasSupport: joint.support !== undefined,
       support: joint.support,
       csys: joint.csys,
+      mass: joint.mass,
     }
     nodes.push(node)
     byId.set(id, node)
@@ -377,7 +378,8 @@ function cachedNodeIndex(document) {
  * @returns {{ nodes: Array<{
  *   id: number, point: readonly [number, number, number],
  *   memberIds: number[], linkIds: number[],
- *   hasSupport: boolean, support: object | undefined, csys: object | undefined
+ *   hasSupport: boolean, support: object | undefined, csys: object | undefined,
+ *   mass: readonly number[] | undefined
  * }> }}
  */
 export function documentNodesOf(document) {

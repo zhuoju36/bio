@@ -160,6 +160,7 @@ import { inspectTimeFunctionWaveform } from './time-functions.ts'
 // 质量源的单条定义校验必须与 store 写入口**同一份实现**：两处各写一遍必然
 // 漂移成"界面能存、打开文档才报坏"。
 import { massSourceDefinitionIssues } from './mass-sources.ts'
+import { jointMassIssues } from './joint-mass.ts'
 // 命名反应谱的单条定义校验 / 引用解析必须与派生层、编辑端点**同一份实现**：
 // 三处各写一遍必然漂移成"界面能存、打开说坏、派生按另一套算"。
 import { responseSpectrumDefinitionIssues } from './response-spectra.ts'
@@ -5859,7 +5860,7 @@ export function validateProjectDocument(
       patternByNamePreliminary.set(name, pattern)
     }
   }
-  checkMassSourceDefinitions(massSources, patternByNamePreliminary, memberIds, add)
+  checkMassSourceDefinitions(massSources, patternByNamePreliminary, add)
   const {
     patternIdByName,
     patternByName,
@@ -9114,10 +9115,9 @@ function checkTablePoints(
 function checkMassSourceDefinitions(
   massSources: readonly MassSourceDef[],
   patternByName: ReadonlyMap<string, LoadPattern>,
-  memberIds: ReadonlySet<number>,
   add: AddIssue,
 ): void {
-  const context = { patternByName, memberIds }
+  const context = { patternByName }
   const names = new Set<string>()
   massSources.forEach((massSource, index) => {
     const rawName: unknown = massSource['name']
@@ -12545,6 +12545,16 @@ function validateProjectDocumentV8Core(
         checkSupportMechanics(rawSupport as unknown as JointSupport, `结点 ${id} 的支座`, id, add)
       }
     }
+
+    // ── 结点附加质量：与支座 / 弹簧同属结点属性 ──────────────────────
+    // 6 分量、有限非负、至少一个非零；与 store 写入口 / IR 校验共用
+    // `jointMassIssues`，不在这里另写一套。
+    const rawJointMass: unknown = joint['mass']
+    if (rawJointMass !== undefined) {
+      for (const massIssue of jointMassIssues(rawJointMass, `结点 ${id} `, `joints[${index}].mass`)) {
+        add(massIssue.code, massIssue.message, 'error', id)
+      }
+    }
   }
 
   // ── members：拓扑计数、引用、退化几何 ───────────────────────────
@@ -13637,7 +13647,7 @@ function validateProjectDocumentV8Core(
         patternByNamePreliminary.set(name, pattern as unknown as LoadPattern)
       }
     }
-    checkMassSourceDefinitions(massSources, patternByNamePreliminary, v8MemberIds, add)
+    checkMassSourceDefinitions(massSources, patternByNamePreliminary, add)
 
     const loadContextV8: ContentLoadContext = {
       memberIds: v8MemberIds,

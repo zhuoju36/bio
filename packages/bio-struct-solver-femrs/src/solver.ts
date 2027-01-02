@@ -4491,23 +4491,27 @@ export class FemrsSolver implements StructSolverService {
    */
   #assertMass(model: CaseSolveView, label: string): void {
     const massSource = model.loadCases[0]?.massSource
+    const positiveNodeMass = model.nodes.some((node) =>
+      (node.mass ?? []).some((value) => Number.isFinite(value) && value > 0),
+    )
+    const positiveSourceMass = (massSource?.nodalMasses ?? []).some((entry) =>
+      entry.values.some((value) => Number.isFinite(value) && value > 0),
+    )
+    const hasNodalMass = positiveNodeMass || positiveSourceMass
     // 质量源把自重质量关掉时，单元密度**本来就不写**（见 #buildGeometry），
     // 再要求每个单元有 density 会拒绝一份合法的"只用附加质量"的模型。
     // 反过来，此时必须确认附加质量真的非零，否则质量矩阵全零。
     if (massSource?.selfWeight === false) {
-      const positive = massSource.nodalMasses.some((entry) =>
-        entry.values.some((value) => Number.isFinite(value) && value > 0),
-      )
-      if (!positive) {
+      if (!hasNodalMass) {
         throw new Error(
           `${label}的质量源把 selfWeight 设为 false，但没有任何附加节点质量：` +
             '质量矩阵将全为零，固有频率 / 位移历史无意义。' +
-            '请在质量源里补上 addedMasses / 节点荷载样式，或把 selfWeight 改回 true。',
+            '请在结点属性 mass 上给附加质量、在质量源里补上可转质量的荷载样式，或把 selfWeight 改回 true。',
         )
       }
       return
     }
-    let anyMass = false
+    let anyMass = hasNodalMass
     for (const element of model.elements) {
       if (element.type === LINK_ELEMENT_TYPE.id) {
         // Link 没有材料密度：它的集中质量来自 Link 属性的 `mass` / `rotInertia`
@@ -4529,6 +4533,9 @@ export class FemrsSolver implements StructSolverService {
         anyMass = true
         continue
       }
+      // 结点已有集中质量时，缺 density 的单元只是"没有材料质量"，不是"整个
+      // 模型没有质量"：频率 / 时程仍由结点质量撑起，不该在这里拒绝。
+      if (hasNodalMass) continue
       const fromProps = element.props?.['material']
       const materialName =
         typeof fromProps === 'string' && fromProps.length > 0
@@ -4570,15 +4577,17 @@ export class FemrsSolver implements StructSolverService {
     model: CaseSolveView,
     label: string,
   ): void {
-    const massSource = model.loadCases[0]?.massSource
-    if (massSource === undefined) return
-    for (const entry of massSource.nodalMasses) {
-      for (const [component, value] of entry.values.entries()) {
+    const apply = (
+      node: number,
+      values: readonly number[],
+      ownerLabel: string,
+    ): void => {
+      for (const [component, value] of values.entries()) {
         if (component >= 6) break
         if (component >= model.dofs) {
           if (value !== 0) {
             throw new Error(
-              `${label}的质量源在结点 ${entry.node} 的第 ${component} 自由度上给了 ` +
+              `${ownerLabel}在结点 ${node} 的第 ${component} 自由度上给了 ` +
                 `质量 ${String(value)}，但模型每结点只有 ${model.dofs} 个自由度；` +
                 '转动惯量无处施加，会被静默丢掉。请删掉转动分量，或把模型改为 6 自由度。',
             )
@@ -4588,12 +4597,23 @@ export class FemrsSolver implements StructSolverService {
         if (value === 0) continue
         if (!Number.isFinite(value) || value < 0) {
           throw new Error(
-            `${label}的质量源在结点 ${entry.node}、分量 ${component} 上给了非法质量 ` +
+            `${ownerLabel}在结点 ${node}、分量 ${component} 上给了非法质量 ` +
               `${String(value)}：必须是有限非负数。`,
           )
         }
-        femrsModel.addNodalMass(entry.node, component, value)
+        femrsModel.addNodalMass(node, component, value)
       }
+    }
+    // 结点属性上的附加质量是模型级输入：对所有需要质量矩阵的工况生效，
+    // 不随本工况是否选用了质量源变化。
+    for (const node of model.nodes) {
+      if (node.mass === undefined) continue
+      apply(node.id, node.mass, `${label}的结点 ${node.id} 附加质量`)
+    }
+    const massSource = model.loadCases[0]?.massSource
+    if (massSource === undefined) return
+    for (const entry of massSource.nodalMasses) {
+      apply(entry.node, entry.values, `${label}的质量源`)
     }
   }
 

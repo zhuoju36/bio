@@ -393,16 +393,17 @@ test(
     const q = -10000
     const half = (Math.abs(q) * LENGTH) / STANDARD_GRAVITY / 2
     const addedMass = half
-    const added = axialFromDocument(
-      frameDocument({
-        massSource: {
-          selfWeight: false,
-          addedMasses: [
-            { target: { member: 1, end: 'j' }, components: [addedMass, 0, 0, 0, 0, 0] },
-          ],
-        },
-      }),
+    const addedBase = axialFromDocument(
+      frameDocument({ massSource: { selfWeight: false } }),
     )
+    const added: AnalysisModel = {
+      ...addedBase,
+      nodes: addedBase.nodes.map((node) =>
+        node.id === 2
+          ? { ...node, mass: [addedMass, 0, 0, 0, 0, 0] as const }
+          : node,
+      ),
+    }
     const fromLine = axialFromDocument(
       frameDocument({
         patterns: [
@@ -495,17 +496,13 @@ test(
     // 面荷载集度取整：合力 = |q|×面积 = 24000 N，4 个角点均分。
     const q = -1000
     const cornerMass = (Math.abs(q) * SLAB_AREA) / STANDARD_GRAVITY / 4
-    const added = slabModelOf(
-      slabDocumentOf({
-        massSource: {
-          selfWeight: false,
-          addedMasses: [
-            // 构件 4 的 j 端 = corners[2] = 自由角点。
-            { target: { member: 4, end: 'j' }, components: [0, 0, cornerMass, 0, 0, 0] },
-          ],
-        },
-      }),
-    )
+    const addedBase = slabModelOf(slabDocumentOf({ massSource: { selfWeight: false } }))
+    const added: AnalysisModel = {
+      ...addedBase,
+      nodes: addedBase.nodes.map((node) =>
+        node.id === 3 ? { ...node, mass: [0, 0, cornerMass, 0, 0, 0] as const } : node,
+      ),
+    }
     // 面荷载合力 = |q|×面积；4 个角点均分，每点 cornerMass。
     const fromSurface = slabModelOf(
       slabDocumentOf({

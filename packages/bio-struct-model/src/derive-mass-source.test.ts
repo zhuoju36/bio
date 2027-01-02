@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { STANDARD_GRAVITY } from '@building-in-one/bio-struct-analysis'
+import { STANDARD_GRAVITY, validateAnalysisModel } from '@building-in-one/bio-struct-analysis'
 import type { Load, ProjectDocumentV8 } from '@building-in-one/bio-struct-analysis'
 
-import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
+import { deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'
 import { StructModelStore } from './store.ts'
 import { rectFrameSection, rectSurfaceSection, materialOf } from './test-support.ts'
@@ -73,35 +73,15 @@ function slabDocument(overrides: Partial<StructModel> = {}): StructModel {
   }
 }
 
-test('派生质量源：附加质量锚到构件端点 → IR 结点号；同结点多条求和（不是覆盖）', () => {
-  const derived = deriveOf({
-    massSources: [
-      {
-        id: 10,
-        name: '设备',
-        addedMasses: [
-          { target: { member: 1, end: 'j' }, components: [1000, 0, 0, 0, 0, 0] },
-          { target: { member: 1, end: 'j' }, components: [0, 2000, 0, 5, 0, 0] },
-          { target: { member: 1, end: 'i' }, components: [100, 100, 100, 0, 0, 0] },
-        ],
-      },
-    ],
-    loadCases: [
-      {
-        name: '模态',
-        type: 'modal',
-        spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '设备' },
-      },
-    ],
-  })
-  const massSource = derived.model.cases?.[0]?.massSource
-  assert.ok(massSource, '命名质量源应被派生进 IR')
-  assert.equal(massSource.selfWeight, true, '缺省 selfWeight = true')
-  // 结点 1 = 根端，结点 2 = 端部；按结点号升序。
-  assert.deepEqual(massSource.nodalMasses, [
-    { node: 1, values: [100, 100, 100, 0, 0, 0] },
-    { node: 2, values: [1000, 2000, 0, 5, 0, 0] },
+test('派生结点质量：Joint.mass 原样进入 IR AnalysisNode.mass（与质量源无关）', () => {
+  const store = new StructModelStore(cantileverDocument())
+  store.setJointMass(2, [1000, 2000, 0, 5, 0, 0])
+  const derived = store.derive()
+  assert.equal(derived.model.nodes.find((node) => node.id === 1)?.mass, undefined)
+  assert.deepEqual(derived.model.nodes.find((node) => node.id === 2)?.mass, [
+    1000, 2000, 0, 5, 0, 0,
   ])
+  assert.equal(derived.model.cases?.[0]?.massSource, undefined, '结点质量不依赖质量源')
 })
 
 test('派生质量源：节点荷载样式按 |fz|/g 转质量，三个平动分量都加同一个 m', () => {
@@ -416,53 +396,37 @@ test('派生质量源：温度 / 强制位移样式继续显式拒绝', () => {
   }
 })
 
-test('派生质量源：selfWeight=false 且没有任何质量贡献 → 显式失败（质量矩阵会全零）', () => {
-  assert.throws(
-    () =>
-      deriveOf({
-        massSources: [{ id: 10, name: '空源', selfWeight: false }],
-        loadCases: [
-          {
-            name: '模态',
-            type: 'modal',
-            spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '空源' },
-          },
-        ],
-      }),
-    /mass-source-empty/,
-  )
+test('派生质量源：selfWeight=false 不因质量源没有转出质量而失败（结点质量可独立撑起）', () => {
+  const derived = deriveOf({
+    massSources: [{ id: 10, name: '空源', selfWeight: false }],
+    loadCases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '空源' },
+      },
+    ],
+  })
+  assert.deepEqual(derived.model.cases?.[0]?.massSource, {
+    selfWeight: false,
+    nodalMasses: [],
+  })
 })
 
-test('派生质量源：3 自由度模型给转动惯量 → 显式失败（没有转动自由度可施加）', () => {
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        cantileverDocument({
-          massSources: [
-            {
-              id: 10,
-              name: '设备',
-              addedMasses: [{ target: { member: 1, end: 'j' }, components: [0, 0, 0, 0, 0, 5] }],
-            },
-          ],
-          loadCases: [
-            {
-              name: '模态',
-              type: 'modal',
-              spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '设备' },
-            },
-          ],
-        }),
-        { ...DEFAULT_RULES, dofs: 3 },
-      ),
-    /mass-source-added-rotation-unsupported/,
+test('派生结点质量：3 自由度模型的转动惯量保留到 IR，交由 IR 校验显式拒绝', () => {
+  const store = new StructModelStore(cantileverDocument())
+  store.setJointMass(2, [0, 0, 0, 0, 0, 5])
+  const model = { ...store.derive().model, dofs: 3 }
+  assert.deepEqual(model.nodes.find((node) => node.id === 2)?.mass, [0, 0, 0, 0, 0, 5])
+  assert.ok(
+    validateAnalysisModel(model).issues.some((issue) => issue.code === 'node-mass-rotation-unsupported'),
   )
 })
 
 test('质量源改名：同一条撤销命令里把工况引用一起改掉；删除被引用源被拒绝', () => {
   const store = new StructModelStore(
     cantileverDocument({
-      massSources: [{ id: 10, name: '设备', addedMasses: [{ target: { member: 1, end: 'j' }, components: [1, 0, 0, 0, 0, 0] }] }],
+      massSources: [{ id: 10, name: '设备' }],
       loadCases: [
         {
           name: '模态',
@@ -474,7 +438,7 @@ test('质量源改名：同一条撤销命令里把工况引用一起改掉；�
   )
   assert.throws(() => store.removeMassSource(10), /仍被 1 个工况引用/)
 
-  store.updateMassSource(10, { name: '设备改名', addedMasses: [] })
+  store.updateMassSource(10, { name: '设备改名' })
   const document = store.documentV8()
   // 断言说明：用例只读 `spec.massSourceName`；工况类型由 store 保证是 modal，
   // 这里不为了读一个可选字符串字段去构造完整判别联合收窄。
@@ -489,7 +453,7 @@ test('质量源改名：同一条撤销命令里把工况引用一起改掉；�
 test('质量源 CRUD 可撤销、且占用 nextId 高水位（不会与其它实体撞号）', () => {
   const store = new StructModelStore(cantileverDocument())
   const before = store.documentV8().nextId
-  const id = store.addMassSource({ name: '新源', addedMasses: [] })
+  const id = store.addMassSource({ name: '新源' })
   assert.equal(id, before)
   assert.equal(store.documentV8().nextId, before + 1)
   store.undo()

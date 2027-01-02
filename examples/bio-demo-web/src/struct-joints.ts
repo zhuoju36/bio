@@ -4,8 +4,8 @@
  *
  * v7 里 joint 是**一等实体**（ADR-0056）：坐标只在 `joints[].coords` 出现一次，
  * 构件存 `joints`（joint id 数组），编组节点成员是 `group.jointIds`，刚性连接用
- * `master` / `slave`。支座与局部系是**节点属性**（`joints[].support` /
- * `joints[].csys`，ADR-0057）——它们不是"引用节点的对象"，就挂在该节点上。
+ * `master` / `slave`。支座 / 局部系 / 附加质量是**节点属性**（`joints[].support` /
+ * `joints[].csys` / `joints[].mass`，ADR-0057 / ADR-0106）——它们不是"引用节点的对象"，就挂在该节点上。
  * AI 要在"把节点 #3 向上移 1 m"
  * 这类请求里先查 id / 坐标，就不能靠猜——本模块给 `struct.list_joints` 与移动
  * 工具的提案预览提供同一份只读索引。
@@ -24,6 +24,7 @@ import type {
   MemberKindV7,
   Point3,
   ProjectDocumentV8,
+  SixDof,
 } from '@building-in-one/bio-struct-analysis'
 
 /** 一个构件在某个 joint 上的引用明细。 */
@@ -70,6 +71,8 @@ export interface DocumentJoint {
   readonly csys?: LocalAxes
   /** 该节点的支座属性；缺省 = 自由节点（支座不是可寻址实体）。 */
   readonly support?: JointSupport
+  /** 该节点的附加集中质量（6 分量，kg / kg·m²）；缺省 = 无附加质量。 */
+  readonly mass?: SixDof
   readonly nodalLoads: readonly JointNodalLoadReference[]
 }
 
@@ -92,6 +95,7 @@ interface MutableJoint {
   readonly groups: JointGroupReference[]
   readonly csys?: LocalAxes
   readonly support?: JointSupport
+  readonly mass?: SixDof
   readonly nodalLoads: JointNodalLoadReference[]
 }
 
@@ -118,6 +122,7 @@ export function collectDocumentJoints(document: ProjectDocumentV8): readonly Doc
       groups: [],
       ...(joint.csys === undefined ? {} : { csys: joint.csys }),
       ...(joint.support === undefined ? {} : { support: joint.support }),
+      ...(joint.mass === undefined ? {} : { mass: joint.mass }),
       nodalLoads: [],
     })
   }

@@ -26,6 +26,7 @@ import {
   isLocalAxesShape,
   localAxesResiduals,
   massSourceDefinitionIssues,
+  jointMassIssues,
   memberJointCountsOf,
   migrateDocumentToCurrent,
   nodeKey,
@@ -1219,6 +1220,7 @@ function pruneOrphanJointsAfterMemberRemoval(
     if (
       joint.support !== undefined ||
       joint.csys !== undefined ||
+      joint.mass !== undefined ||
       (typeof joint.name === 'string' && joint.name !== '')
     ) {
       retained.add(joint.id)
@@ -1645,7 +1647,7 @@ function isZeroDelta(delta: Point3): boolean {
 }
 
 /**
- * 结点属性（`csys` / `support`）的**键序无关**比较键。
+ * 结点属性（`csys` / `support` / `mass`）的**键序无关**比较键。
  *
  * 为什么不用 `JSON.stringify`：JSON 保留键序，而键序不是数据的一部分——
  * `{ preset, fixed }` 与 `{ fixed, preset }` 是同一个支座（从磁盘读回的文档
@@ -1665,7 +1667,7 @@ function jointAttributeKey(value: unknown): string {
 }
 
 /**
- * 两个结点的**属性**（`csys` / `support`）合并成 `keep` 的新版本（ADR-0057 §6）。
+ * 两个结点的**属性**（`csys` / `support` / `mass`）合并成 `keep` 的新版本（ADR-0057 §6）。
  *
  * 规则（`joinJoints` 的契约，写在这里让"继承 / 都相等 / 冲突"只有一份实现）：
  *  - `keep` 没有 → 继承 `drop` 的；
@@ -1686,26 +1688,33 @@ function mergeJointAttributes(keep: Joint, drop: Joint): Joint {
     keep.csys !== undefined &&
     drop.csys !== undefined &&
     jointAttributeKey(keep.csys) !== jointAttributeKey(drop.csys)
-  if (supportConflict || csysConflict) {
+  const massConflict =
+    keep.mass !== undefined &&
+    drop.mass !== undefined &&
+    jointAttributeKey(keep.mass) !== jointAttributeKey(drop.mass)
+  if (supportConflict || csysConflict || massConflict) {
     const parts: string[] = []
     if (supportConflict) parts.push(`支座（${String(keep.support?.preset)} vs ${String(drop.support?.preset)}）`)
     if (csysConflict) parts.push('局部坐标系 csys')
+    if (massConflict) parts.push('附加质量 mass')
     throw new Error(
       `合并结点 ${keep.id} ← ${drop.id} 被拒绝：两个结点都有${parts.join(' 与 ')}且不一致——` +
-        '合并会丢掉一个支座 / 一套局部坐标系。两个不同的约束谁留下会让结果完全不同，' +
+        '合并会丢掉一个支座 / 一套局部坐标系 / 一份附加质量。两个不同的约束或质量谁留下会让结果完全不同，' +
         '不能由合并替你决定。请先清掉其中一个（setJointSupport(id, null) / ' +
-        'setJointCsys(id, null)）或把两者改成一致，再合并；' +
+        'setJointCsys(id, null) / setJointMass(id, null)）或把两者改成一致，再合并；' +
         '本次没有改动文档，也没有占用撤销步。',
     )
   }
   const support = keep.support ?? drop.support
   const csys = keep.csys ?? drop.csys
+  const mass = keep.mass ?? drop.mass
   return {
     id: keep.id,
     coords: keep.coords,
     ...(keep.name === undefined ? {} : { name: keep.name }),
     ...(csys === undefined ? {} : { csys }),
     ...(support === undefined ? {} : { support }),
+    ...(mass === undefined ? {} : { mass }),
   }
 }
 
@@ -2580,7 +2589,10 @@ function planTransformV8(document: ProjectDocumentV8, command: unknown): Transfo
     // 合并到已有结点：**不覆盖**目标结点的属性（与复制合并同一规则）。源结点
     // 自带的支座 / 局部系随它的身份一起消失，必须报出来——"合并顺手把支座弄
     // 没了"不能是静默副作用。
-    if (source !== undefined && (source.support !== undefined || source.csys !== undefined)) {
+    if (
+      source !== undefined &&
+      (source.support !== undefined || source.csys !== undefined || source.mass !== undefined)
+    ) {
       droppedOnMerge += 1
     }
   }
@@ -2796,7 +2808,7 @@ function planTransformV8(document: ProjectDocumentV8, command: unknown): Transfo
   }
   if (droppedOnMerge > 0) {
     warnings.push(
-      `有 ${String(droppedOnMerge)} 个被合并的节点带着支座 / 局部坐标系：合并**不覆盖**已有` +
+      `有 ${String(droppedOnMerge)} 个被合并的节点带着支座 / 局部坐标系 / 附加质量：合并**不覆盖**已有` +
         '节点的属性，这些属性随被合并的节点身份一起消失。若那个支座本应保留，' +
         '请先把两个节点分开（或直接改吸附目标节点的属性）。',
     )
@@ -2919,7 +2931,7 @@ export interface CloneTransform {
  *    悄悄失效。
  */
 export interface CloneOptions {
-  /** 复制副本结点上的**支座属性**（默认 true；结点局部系 `csys` 不受它控制）。 */
+  /** 复制副本结点上的**支座属性**与**附加质量**（默认 true；结点局部系 `csys` 不受它控制）。 */
   readonly copySupports?: boolean
   /** 把引用副本构件的荷载条目复制到**同一荷载样式**（默认 true）。 */
   readonly copyLoads?: boolean
@@ -3874,11 +3886,13 @@ function planCopyV8(
     // 支座复制由 `copySupports` 控制：关掉时副本必须是一个自由结点，否则
     // "只复制几何"会悄悄带上约束、结果与原件的边界条件不一致。
     const support = sources.options.copySupports ? source?.support : undefined
+    const mass = sources.options.copySupports ? source?.mass : undefined
     const joint: Joint = {
       id,
       coords: [point[0], point[1], point[2]],
       ...(csys === undefined ? {} : { csys }),
       ...(support === undefined ? {} : { support }),
+      ...(mass === undefined ? {} : { mass }),
     }
     createdJoints.push(joint)
     createdJointByKey.set(key, id)
@@ -5578,8 +5592,8 @@ export class StructModelStore {
    *    变截面、塑性铰、origin 全部原样复制；旋转复制时刚臂偏移作为全局向量一起转；
    *  - 连接：仅当**两端**都落在该份副本的几何里才复制；只有一端 → 跳过并计入
    *    `skippedLinks`（不静默丢弃，warning 会说明）；
-   *  - 支座 / 局部坐标系：随副本结点一起复制（属性随结点走）；`copySupports`
-   *    只控制支座，关掉时副本是自由结点；
+   *  - 支座 / 局部坐标系 / 附加质量：随副本结点一起复制（属性随结点走）；
+   *    `copySupports` 控制支座与附加质量，关掉时副本是自由结点且不带质量；
    *  - 荷载：引用副本构件的条目复制到同一荷载样式（结点锚点换成副本 joint，
    *    构件锚点换成副本构件 id）；`copyLoads` 缺省 true；
    *  - 编组：`addToGroups` 缺省 false；true 时副本保留原 `groupIds`。
@@ -6291,7 +6305,7 @@ export class StructModelStore {
       support === undefined
         ? `清除结点 ${id} 的支座`
         : `设置结点 ${id} 的支座（${String(support.preset)}）`
-    this.#writeJointAttributes(id, { csys: joint.csys, support }, label)
+    this.#writeJointAttributes(id, { csys: joint.csys, support, mass: joint.mass }, label)
   }
 
   /**
@@ -6313,7 +6327,27 @@ export class StructModelStore {
       csys === undefined
         ? `清除结点 ${id} 的局部坐标系`
         : `设置结点 ${id} 的局部坐标系`
-    this.#writeJointAttributes(id, { csys, support: joint.support }, label)
+    this.#writeJointAttributes(id, { csys, support: joint.support, mass: joint.mass }, label)
+  }
+
+  /**
+   * 设置 / 清除一个结点的**附加集中质量**（一步撤销）。
+   *
+   * 6 个分量 `[mX, mY, mZ, rX, rY, rZ]`（kg / kg·m²）；`undefined` = 清除。
+   * 与支座 / 弹簧一样是结点属性：只对这一条 joint 生效，对所有需要质量矩阵
+   * 的工况（模态 / 时程 / 反应谱）生效。质量影响求解结果，写入后必须让旧
+   * 结果过期（{@link #invalidateResult}）。
+   *
+   * 判据与文档校验 / IR 校验共用 {@link jointMassIssues}：6 个有限非负数、
+   * 至少一个非零；全零会被拒绝而不是静默存成"没有质量"。
+   */
+  setJointMass(id: number, mass: SixDof | undefined): void {
+    const joint = this.#requireJoint(id, '设置结点附加质量')
+    if (mass !== undefined) this.#assertJointMass(`结点 ${id} `, mass)
+    if (jointAttributeKey(joint.mass) === jointAttributeKey(mass)) return
+    const label =
+      mass === undefined ? `清除结点 ${id} 的附加质量` : `设置结点 ${id} 的附加质量`
+    this.#writeJointAttributes(id, { csys: joint.csys, support: joint.support, mass }, label)
   }
 
   /**
@@ -6340,6 +6374,7 @@ export class StructModelStore {
               ...(normalized === undefined ? {} : { name: normalized }),
               ...(candidate.csys === undefined ? {} : { csys: candidate.csys }),
               ...(candidate.support === undefined ? {} : { support: candidate.support }),
+              ...(candidate.mass === undefined ? {} : { mass: candidate.mass }),
             }
           : candidate,
       ),
@@ -6350,19 +6385,23 @@ export class StructModelStore {
   }
 
   /**
-   * 把结点的 **`csys` + `support` 两个属性整体写成给定值**（一步撤销）。
+   * 把结点的 **`csys` + `support` + `mass` 三个属性整体写成给定值**（一步撤销）。
    *
-   * 调用方给出两个属性的**最终值**（`undefined` = 没有该属性），而不是补丁：
-   * 一个结点只有这两个属性，整体给的语义比"补丁 + 是否缺键"少一层解释，
+   * 调用方给出属性的**最终值**（`undefined` = 没有该属性），而不是补丁：
+   * 整体给的语义比"补丁 + 是否缺键"少一层解释，
    * 也不会出现"清空一个属性时把另一个顺手抹掉"。
    *
-   * 写入后显式 {@link #invalidateResult}：两者都不改变单元几何，但都改变
+   * 写入后显式 {@link #invalidateResult}：三者都不改变单元几何，但都改变
    * 输入（约束方向 / 荷载方向），结果必须失效——"编辑一次"与"结果过期一次"
    * 是同一个动作。
    */
   #writeJointAttributes(
     id: number,
-    attributes: { readonly csys: LocalAxes | undefined; readonly support: JointSupport | undefined },
+    attributes: {
+      readonly csys: LocalAxes | undefined
+      readonly support: JointSupport | undefined
+      readonly mass: SixDof | undefined
+    },
     label: string,
   ): void {
     const next: ProjectDocumentV8 = {
@@ -6375,6 +6414,7 @@ export class StructModelStore {
               ...(candidate.name === undefined ? {} : { name: candidate.name }),
               ...(attributes.csys === undefined ? {} : { csys: attributes.csys }),
               ...(attributes.support === undefined ? {} : { support: attributes.support }),
+              ...(attributes.mass === undefined ? {} : { mass: attributes.mass }),
             }
           : candidate,
       ),
@@ -6721,11 +6761,12 @@ export class StructModelStore {
     const attributeParts: string[] = []
     if (shared.support !== undefined) attributeParts.push('支座')
     if (shared.csys !== undefined) attributeParts.push('局部坐标系')
+    if (shared.mass !== undefined) attributeParts.push('附加质量')
     const attributeNote =
       attributeParts.length === 0
         ? undefined
         : `结点 ${id} 的${attributeParts.join(' 与 ')}仍留在原结点 ${id} 上：` +
-          '拆出来的新结点不继承支座 / csys（凭空多一个约束是错的）。'
+          '拆出来的新结点不继承支座 / csys / mass（凭空多一个约束或质量是错的）。'
     if (sites.length <= 1) {
       return {
         created: [],
@@ -8392,6 +8433,14 @@ export class StructModelStore {
       )
     }
     this.#assertSupportMechanics(support as unknown as JointSupport)
+  }
+
+  /** 结点**附加集中质量**的入口守卫：与文档校验 / IR 校验共用 `jointMassIssues`。 */
+  #assertJointMass(subject: string, mass: unknown): asserts mass is SixDof {
+    const first = jointMassIssues(mass, subject, 'mass')[0]
+    if (first !== undefined) {
+      throw new Error(`${first.code}: ${first.message}`)
+    }
   }
 
   /**
@@ -10268,12 +10317,11 @@ export class StructModelStore {
     for (const pattern of this.#doc.patterns) {
       if (!patternByName.has(pattern.name)) patternByName.set(pattern.name, pattern)
     }
-    const memberIds = new Set(this.#doc.members.map((member) => member.id))
     const issues = massSourceDefinitionIssues(
       { ...definition, id: selfId ?? 0 },
       `质量源 ${JSON.stringify(name)}`,
       'massSource',
-      { patternByName, memberIds },
+      { patternByName },
     )
     const first = issues[0]
     if (first !== undefined) throw new Error(`${first.code}: ${first.message}`)

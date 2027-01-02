@@ -214,7 +214,7 @@ const demoDocument = {
       factors: { 恒载工况: 1.2, 活载工况: 1.4 },
     },
   ],
-  massSources: [{ id: 90, name: '自重', selfWeight: true, loadPatterns: [], addedMasses: [] }],
+  massSources: [{ id: 90, name: '自重', selfWeight: true, loadPatterns: [] }],
   timeFunctions: [{ id: 91, name: '地震波', kind: 'trig', a: 1, b: 0.5, c: 0 }],
 }
 
