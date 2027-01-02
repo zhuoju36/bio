@@ -4528,6 +4528,111 @@ function renameMassSourceReference(
   } as DocumentLoadCase
 }
 
+/** 只改引用项上的样式名；没有命中的项保持原对象。 */
+function renamePatternRefs<T extends { readonly pattern: string }>(
+  refs: readonly T[],
+  from: string,
+  to: string,
+): { readonly refs: readonly T[]; readonly changed: boolean } {
+  let changed = false
+  const next = refs.map((ref) => {
+    if (ref.pattern !== from) return ref
+    changed = true
+    // 断言说明：只替换 pattern 字符串，引用项上的系数 / 时程函数等其它字段原样保留。
+    return { ...ref, pattern: to } as T
+  })
+  return { refs: changed ? next : refs, changed }
+}
+
+/**
+ * 样式改名时同步一条工况里的全部按名引用。
+ *
+ * 除了顶层 `loads`，施工阶段增量荷载与时程「样式 + 函数」绑定也按名字
+ * 引用样式；漏掉任一处都会让改名后的文档出现悬空引用。
+ */
+function renamePatternReferencesInCase(
+  loadCase: DocumentLoadCase,
+  from: string,
+  to: string,
+): DocumentLoadCase {
+  let next: DocumentLoadCase = loadCase
+  if (next.loads !== undefined) {
+    const renamed = renamePatternRefs(next.loads, from, to)
+    if (renamed.changed) next = { ...next, loads: renamed.refs }
+  }
+  if (next.type === 'staged-construction') {
+    const spec = next.spec
+    let stagesChanged = false
+    const stages = spec.stages.map((stage) => {
+      if (stage.loads === undefined) return stage
+      const renamed = renamePatternRefs(stage.loads, from, to)
+      if (!renamed.changed) return stage
+      stagesChanged = true
+      return { ...stage, loads: renamed.refs }
+    })
+    if (stagesChanged) next = { ...next, spec: { ...spec, stages } }
+  }
+  if (next.type === 'time-history') {
+    const spec = next.spec
+    if (spec.timeHistoryLoads !== undefined) {
+      const renamed = renamePatternRefs(spec.timeHistoryLoads, from, to)
+      if (renamed.changed) {
+        next = { ...next, spec: { ...spec, timeHistoryLoads: renamed.refs } }
+      }
+    }
+  }
+  return next
+}
+
+/** 样式改名时同步质量源对它的引用。 */
+function renamePatternReferencesInMassSources(
+  sources: readonly MassSourceDef[],
+  from: string,
+  to: string,
+): { readonly sources: readonly MassSourceDef[]; readonly changed: boolean } {
+  let changed = false
+  const next = sources.map((source) => {
+    if (source.loadPatterns === undefined) return source
+    const renamed = renamePatternRefs(source.loadPatterns, from, to)
+    if (!renamed.changed) return source
+    changed = true
+    return { ...source, loadPatterns: renamed.refs }
+  })
+  return { sources: changed ? next : sources, changed }
+}
+
+/**
+ * 列出所有按名字引用该样式的位置。
+ *
+ * 删除保护必须与改名同步用同一套覆盖范围，否则会出现
+ * “改名会同步、删除却放行”的不一致。
+ */
+function patternReferenceLabels(
+  document_: ProjectDocumentV8,
+  patternName: string,
+): readonly string[] {
+  const labels = new Set<string>()
+  const referenced = (refs: readonly { readonly pattern: string }[] | undefined): boolean =>
+    refs?.some((ref) => ref.pattern === patternName) === true
+  for (const loadCase of document_.loadCases) {
+    if (referenced(loadCase.loads)) labels.add(`工况「${loadCase.name}」`)
+    if (loadCase.type === 'staged-construction') {
+      for (const stage of loadCase.spec.stages) {
+        if (referenced(stage.loads)) {
+          labels.add(`施工阶段工况「${loadCase.name}」的阶段「${stage.name}」`)
+        }
+      }
+    }
+    if (loadCase.type === 'time-history' && referenced(loadCase.spec.timeHistoryLoads)) {
+      labels.add(`时程工况「${loadCase.name}」`)
+    }
+  }
+  for (const source of document_.massSources ?? []) {
+    if (referenced(source.loadPatterns)) labels.add(`质量源「${source.name}」`)
+  }
+  return [...labels]
+}
+
 /** 按名字删除数组里的一个实体。 */
 function removeByName<T extends { readonly name: string }>(
   entities: readonly T[],
@@ -9935,23 +10040,21 @@ export class StructModelStore {
     if (!previous) throw new Error(`未知荷载样式: ${id}`)
     this.#assertPatternDefinitionV7(definition)
     const next: LoadPatternV7 = { ...definition, id }
-    // v4 的工况按**名字**引用样式：改名必须**同一条命令内**把引用一起改掉。
-    // 只改样式会让工况引用悬空；先拒绝改名则会逼用户手工逐条改引用（P3 的
-    // 重命名对话框同样需要这个原子语义）。
+    // 工况、施工阶段、时程荷载与质量源都按**名字**引用样式：改名必须
+    // **同一条命令内**把全部引用一起改掉，否则成功后立刻留下悬空引用。
     const renamed = definition.name !== previous.name
     const renamedCases = renamed
       ? this.#doc.loadCases.map((loadCase) =>
-          loadCase.loads === undefined
-            ? loadCase
-            : {
-                ...loadCase,
-                loads: loadCase.loads.map((ref) =>
-                  ref.pattern === previous.name ? { ...ref, pattern: definition.name } : ref,
-                ),
-              },
+          renamePatternReferencesInCase(loadCase, previous.name, definition.name),
         )
       : this.#doc.loadCases
     const previousCases = this.#doc.loadCases
+    const previousMassSources = this.#doc.massSources
+    const renamedMassSources =
+      renamed && previousMassSources !== undefined
+        ? renamePatternReferencesInMassSources(previousMassSources, previous.name, definition.name)
+            .sources
+        : previousMassSources
 
     this.#runCommand(
       defineCommand(`改荷载样式 ${id}`, () => {
@@ -9959,6 +10062,9 @@ export class StructModelStore {
           ...this.#doc,
           patterns: replaceById(this.#doc.patterns, next),
           ...(renamed ? { loadCases: renamedCases } : {}),
+          ...(renamed && renamedMassSources !== undefined
+            ? { massSources: renamedMassSources }
+            : {}),
         }
         this.#invalidateResult()
         return () => {
@@ -9966,6 +10072,9 @@ export class StructModelStore {
             ...this.#doc,
             patterns: replaceById(this.#doc.patterns, previous),
             ...(renamed ? { loadCases: previousCases } : {}),
+            ...(renamed && previousMassSources !== undefined
+              ? { massSources: previousMassSources }
+              : {}),
           }
           this.#invalidateResult()
         }
@@ -9976,20 +10085,19 @@ export class StructModelStore {
   /**
    * 删除荷载样式——可撤销。
    *
-   * **仍被工况引用时拒绝删除**并列出这些工况：级联删掉引用会让工况悄悄少一组
-   * 荷载，算出来的结果偏小却没有任何提示；列出来由用户先改引用再删。
+   * **仍被工况 / 施工阶段 / 时程荷载 / 质量源引用时拒绝删除**并列出位置：
+   * 级联删掉引用会让工况悄悄少一组荷载，算出来的结果偏小却没有任何提示；
+   * 列出来由用户先改引用再删。
    */
   removePattern(id: number): void {
     const pattern = findBy(this.#doc.patterns, id)
     if (!pattern) throw new Error(`未知荷载样式: ${id}`)
-    const references = this.#doc.loadCases.filter((loadCase) =>
-      (loadCase.loads ?? []).some((ref) => ref.pattern === pattern.name),
-    )
+    const references = patternReferenceLabels(this.#doc, pattern.name)
     if (references.length > 0) {
       throw new Error(
-        `荷载样式 ${pattern.name}（id ${id}）仍被 ${references.length} 个工况引用：` +
-          `${references.map((loadCase) => `「${loadCase.name}」`).join('、')}。` +
-          '请先把这些工况里的引用改到别的样式或删除，再删除该样式。',
+        `荷载样式 ${pattern.name}（id ${id}）仍被 ${references.length} 处引用：` +
+          `${references.join('、')}。` +
+          '请先在对应工况 / 施工阶段 / 时程荷载 / 质量源里改到别的样式或删除引用，再删除该样式。',
       )
     }
     const before = this.#doc.patterns
