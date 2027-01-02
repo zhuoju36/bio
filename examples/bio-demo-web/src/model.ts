@@ -1594,8 +1594,12 @@ const CABLE_DEMO: DocumentWorkspaceDefinition = {
  * 张弦梁（梁-撑-索）示例工作区。
  *
  * 受力体系（不是普通桁架）：
- *  - 上弦梁：两段 `frame`（H 型钢），跨中与竖撑、斜索汇交；左端铰支、
- *    右端水平滑动（只约束 Y、Z 平动），索的水平分力由上弦梁轴压自平衡；
+ *  - 上弦梁：两段 `frame`（H 型钢），跨中与竖撑、斜索汇交；左端铰支并约束
+ *    绕梁轴（X）的扭转、右端水平滑动（只约束 Y、Z 平动），索的水平分力由
+ *    上弦梁轴压自平衡；
+ *  - 3D 稳定性：左端扭转约束消除梁-撑-索绕 X 轴的整体刚体转动零模态；
+ *    跨中上弦另设面外（Y）侧向约束，给受压竖撑提供侧向支点（只靠两根索作
+ *    面外弹性支承时，竖撑约在 40 kN 轴压下就会侧向失稳）；
  *  - 跨中竖撑：`frame` 圆管，承受上弦传来的竖向力并向索传递压力；
  *  - 斜拉索：两根 `cable`，从竖撑下端连到梁两端，预应变 −0.04%（约 100 kN/根）。
  *
@@ -1672,11 +1676,17 @@ function beamStringDocument(): ProjectDocumentV8 {
     nextId: 20,
     nextJointId: 5,
     joints: [
-      { id: 1, coords: [0, 0, beamZ], support: { preset: 'pinned' } },
+      // 左端铰支（约束 uX/uY/uZ）并约束绕梁轴（X）的扭转。3D 模型两端都只
+      // 约束平动时，整个梁-撑-索体系可绕 X 轴作刚体转动；这个零模态会让切线
+      // 刚度奇异，LDLᵀ 的零主元因舍入变成负数，会被误判为"越过极限点/跳支"。
+      { id: 1, coords: [0, 0, beamZ], support: { preset: 'custom', fixed: 0b1111 } },
       // 右端水平滑动（uX 自由、uY/uZ 约束）：避免把索的水平推力直接传给支座，
       // 使上弦梁承担轴压，呈现真正的"梁-撑-索"受力体系。
       { id: 2, coords: [span, 0, beamZ], support: { preset: 'custom', fixed: 0b110 } },
-      { id: 3, coords: [halfSpan, 0, beamZ] },
+      // 跨中上弦面外（Y）侧向约束。受压竖撑的面外支承只有两根索（横向刚度
+      // 2T/L_cable）；没有这道侧向支点，竖撑轴压约 40 kN 就会面外侧向失稳，
+      // 这是真实失稳，不是"载荷超过极限点"的载荷控制跳支。
+      { id: 3, coords: [halfSpan, 0, beamZ], support: { preset: 'custom', fixed: 0b010 } },
       { id: 4, coords: [halfSpan, 0, beamZ - strutDepth] },
     ],
     members: [
@@ -1777,7 +1787,8 @@ const BEAM_STRING: DocumentWorkspaceDefinition = {
     name: '张弦梁（梁-撑-索）',
     description:
       '10 m 跨张弦梁：上弦 H400×200×8×12（Q355）两段梁 + 跨中圆管 φ180×8 竖撑 + ' +
-      '两根 φ40 斜拉索（索钢 1670，预应变 −0.04%）；左端铰支、右端水平滑动，竖向恒/活载工况。' +
+      '两根 φ40 斜拉索（索钢 1670，预应变 −0.04%）；左端铰支并约束绕梁轴扭转、' +
+      '跨中上弦面外侧向约束、右端水平滑动，竖向恒/活载工况。' +
       '索要求 nonlinear-static；当前梁-撑-索混合模型的非线性自重没有内核 gravity 装配路径，' +
       '故自重按等效线荷载显式计入（索按悬链线分布荷载，不静默丢弃），索预张在所有工况生效。',
   },

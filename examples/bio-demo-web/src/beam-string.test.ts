@@ -28,6 +28,9 @@ import { buildWorkspace, listWorkspaces } from './model.ts'
  *  - 上弦两段 frame + 跨中圆管竖撑 + 两根预应力 cable（派生为
  *    frame3d-corotational / cable），工况全部是 nonlinear-static 且不设 gravity
  *    （混合模型的非线性自重没有内核装配路径，自重以等效荷载显式计入）；
+ *  - 3D 稳定性：左端约束绕梁轴（X）扭转（消除整体系绕 X 的刚体转动零模态），
+ *    跨中上弦设面外（Y）侧向约束（给受压竖撑侧向支点）；没有这两道约束，
+ *    内核会把零/负主元报成 snapThroughSuspected。
  *  - 真机求解：索受拉、竖撑与上弦梁受压、梁有弯矩（不是普通桁架）、竖向反力
  *    与工况总荷载平衡、预张 + 自重下跨中起拱。
  */
@@ -136,7 +139,13 @@ function endForcesOf(model: AnalysisModel, caseResult: CaseResult, elementId: nu
   return Array.from(table.values.slice(start, end))
 }
 
-/** 共旋框架单元的轴向力（拉为正、压为负）：j 端全局平动分量沿 i→j 投影。 */
+/**
+ * 共旋框架单元的轴向力（拉为正、压为负）。
+ *
+ * 内核 `solveNonlinear` 导出的共旋单元端力是**局部 12 元组**
+ * （`local_end_forces`，x 沿杆轴），局部 x 分量就是轴力；j 端取 `values[6]`。
+ * 不能拿全局平动分量沿初始杆轴投影——竖撑的局部 x 是全局 Z，那样会得到 0。
+ */
 function frameAxialForce(
   model: AnalysisModel,
   caseResult: CaseResult,
@@ -145,26 +154,24 @@ function frameAxialForce(
   const element = model.elements.find((candidate) => candidate.id === elementId)
   assert.ok(element !== undefined, `模型缺少单元 ${elementId}`)
   assert.equal(element.type, 'frame3d-corotational')
-  const [fromId, toId] = element.nodes
-  assert.ok(fromId !== undefined && toId !== undefined, `单元 ${elementId} 不是两结点单元`)
-  const from = model.nodes.find((node) => node.id === fromId)
-  const to = model.nodes.find((node) => node.id === toId)
-  assert.ok(from !== undefined && to !== undefined)
-  const dx = to.coords[0] - from.coords[0]
-  const dy = to.coords[1] - from.coords[1]
-  const dz = to.coords[2] - from.coords[2]
-  const length = Math.hypot(dx, dy, dz)
-  assert.ok(length > 0)
-  const direction = [dx / length, dy / length, dz / length] as const
-  const values = endForcesOf(model, caseResult, elementId)
-  return direction.reduce((sum, component, index) => sum + (values[6 + index] ?? 0) * component, 0)
-}
-
-/** 梁段 j 端（本算例是跨中结点）绕全局 Y 的弯矩。 */
-function midspanMomentY(model: AnalysisModel, caseResult: CaseResult, elementId: number): number {
   const values = endForcesOf(model, caseResult, elementId)
   assert.equal(values.length, 12)
-  return values[10] ?? 0
+  return values[6] ?? 0
+}
+
+/**
+ * 梁段 j 端（本算例是跨中结点）绕局部 z 的弯矩。
+ *
+ * 本算例梁的局部 z = 全局 −Y，竖向荷载下这就是强轴弯曲弯矩（j 端 `values[11]`）。
+ */
+function midspanBendingMoment(
+  model: AnalysisModel,
+  caseResult: CaseResult,
+  elementId: number,
+): number {
+  const values = endForcesOf(model, caseResult, elementId)
+  assert.equal(values.length, 12)
+  return values[11] ?? 0
 }
 
 /** 索 j 端全局端力的水平分量大小：Roller 边界下应全部转成上弦梁轴压。 */
@@ -198,7 +205,7 @@ test('beam-string：列表包含张弦梁，文档 validate 0 error，梁/撑/�
   )
   assert.equal(document.formatVersion, FORMAT_VERSION)
 
-  // ── 几何：4 个结点，左端铰支 / 右端水平滑动，索从竖撑下端连到梁两端 ──
+  // ── 几何：4 个结点，左端铰支 + 扭转约束 / 跨中面外侧向约束 / 右端水平滑动 ──
   assert.equal(document.joints.length, 4)
   const jointById = new Map(document.joints.map((joint) => [joint.id, joint]))
   const j1 = jointById.get(1)
@@ -210,10 +217,20 @@ test('beam-string：列表包含张弦梁，文档 validate 0 error，梁/撑/�
   assert.deepEqual(j2.coords, [10, 0, 1.2])
   assert.deepEqual(j3.coords, [5, 0, 1.2])
   assert.deepEqual(j4.coords, [5, 0, 0])
-  assert.equal(j1.support?.preset, 'pinned')
+  assert.equal(j1.support?.preset, 'custom')
+  assert.equal(
+    j1.support?.fixed,
+    0b1111,
+    '左端约束 uX/uY/uZ 并约束绕梁轴扭转 rx，消除绕 X 的刚体转动零模态',
+  )
   assert.equal(j2.support?.preset, 'custom')
   assert.equal(j2.support?.fixed, 0b110, '右端只约束 uY/uZ，释放 uX（水平滑动）')
-  assert.equal(j3.support, undefined)
+  assert.equal(j3.support?.preset, 'custom')
+  assert.equal(
+    j3.support?.fixed,
+    0b010,
+    '跨中上弦面外（Y）侧向约束，给受压竖撑提供侧向支点',
+  )
   assert.equal(j4.support, undefined)
 
   // ── 构件拓扑：两段上弦梁 + 一根竖撑 + 两根斜拉索 ──
@@ -306,8 +323,9 @@ test('beam-string：列表包含张弦梁，文档 validate 0 error，梁/撑/�
   assert.deepEqual(
     model.restraints?.map((restraint) => [restraint.node, restraint.fixed]),
     [
-      [1, 0b111],
+      [1, 0b1111],
       [2, 0b110],
+      [3, 0b010],
     ],
   )
   const cableElements = model.elements.filter((element) => element.type === 'cable')
@@ -411,6 +429,20 @@ test('beam-string 真机：索受拉、撑/梁受压、梁有弯矩、竖向平�
   const caseResults = new Map<string, CaseResult>()
   for (const name of CASE_NAMES) {
     const outcome = result.cases[name] as CaseOutcome | undefined
+    assert.equal(outcome?.kind, 'nonlinear', `工况「${name}」必须是非线性静力结果`)
+    if (outcome?.kind === 'nonlinear') {
+      assert.equal(outcome.nonlinear.converged, true, `工况「${name}」必须收敛`)
+      assert.equal(
+        outcome.nonlinear.instabilityDetected,
+        false,
+        `工况「${name}」不应出现切线刚度负主元（模型已加扭转约束与面外侧向约束）`,
+      )
+      assert.equal(
+        outcome.nonlinear.snapThroughSuspected,
+        false,
+        `工况「${name}」不应被判为疑似跳支`,
+      )
+    }
     const caseResult = staticResultOf(outcome)
     assert.ok(caseResult !== undefined, `工况「${name}」必须产出静力结果`)
     caseResults.set(name, caseResult)
@@ -438,7 +470,7 @@ test('beam-string 真机：索受拉、撑/梁受压、梁有弯矩、竖向平�
     }
 
     // 梁有跨中弯矩（frame，不是只受轴力的普通桁架杆）。
-    const moment = midspanMomentY(model, caseResult, 1)
+    const moment = midspanBendingMoment(model, caseResult, 1)
     assert.ok(
       Math.abs(moment) > 1_000,
       `工况「${name}」上弦梁跨中应有明显弯矩（实际 ${moment} N·m）`,
@@ -447,9 +479,11 @@ test('beam-string 真机：索受拉、撑/梁受压、梁有弯矩、竖向平�
     // 梁-索水平分力自平衡：右端水平滑动、无水平反力，索的水平推力全部转成梁轴压。
     const beamAxial = frameAxialForce(model, caseResult, 1)
     const cableThrust = cableHorizontalThrust(model, caseResult, 4)
+    // 梁的局部轴沿**变形后**弦线，与全局 X 有微小转角；索端力是全局分量。
+    // 两者相差约 2e-4（局部轴力 vs 全局水平分力），用 1e-3 相对容差。
     assert.ok(
-      Math.abs(Math.abs(beamAxial) - cableThrust) < 1e-4 * cableThrust,
-      `工况「${name}」梁轴压 ${Math.abs(beamAxial)} 应平衡索水平推力 ${cableThrust}`,
+      Math.abs(Math.abs(beamAxial) - cableThrust) < 1e-3 * cableThrust,
+      `工况「${name}」梁轴压 ${Math.abs(beamAxial)} 应平衡索水平推力 ${cableThrust}（1e-3 相对容差）`,
     )
 
     // 竖向平衡：反力之和 = 工况竖向总荷载（含显式自重等效荷载）。
