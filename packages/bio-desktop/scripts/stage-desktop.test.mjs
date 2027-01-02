@@ -143,9 +143,9 @@ function createMockResourcesDir(serverScript) {
   write('server/node_modules/@building-in-one/bio-draft/package.json', '{}')
   write('server/node_modules/@building-in-one/bio-core/package.json', '{}')
   write('server/node_modules/npm/bin/npm-cli.js', '')
-  write('bundled-suites/node_modules/@building-in-one/bio-suite-modeling/bundle.json', '{"id":"modeling"}')
+  write('bundled-bundles/node_modules/@building-in-one/bio-bundle-modeling/bundle.json', '{"id":"modeling"}')
   write(
-    'bundled-suites/node_modules/@building-in-one/bio-suite-modeling/node_modules/@building-in-one/bio-plugin-cad3d/package.json',
+    'bundled-bundles/node_modules/@building-in-one/bio-bundle-modeling/node_modules/@building-in-one/bio-plugin-cad3d/package.json',
     '{}',
   )
   return dir
@@ -172,7 +172,7 @@ test('runPackagedServerSmoke：正常播种 modeling 并校验 /api/health、/ap
     import { join } from 'node:path'
 
     const seeded = existsSync(
-      join(process.env.BIO_SUITES_DIR, 'node_modules', '@building-in-one', 'bio-suite-modeling', 'bundle.json'),
+      join(process.env.BIO_BUNDLES_DIR, 'node_modules', '@building-in-one', 'bio-bundle-modeling', 'bundle.json'),
     )
     const server = createServer((req, res) => {
       if (req.url === '/api/health') {

@@ -1,6 +1,6 @@
 # @building-in-one/bio-plugin-struct-drawings
 
-结构制图插件：在 struct profile 的 Ribbon「绘图」页签提供两个命令：
+结构制图插件：在 struct 配置的 Ribbon「绘图」页签提供两个命令：
 
 - 「结构体系构成图…」：按**显式编组**分层轴测生成黑白工程图，可选 A4–A0 图纸规格与竖版/横版；
 - 「结构三视图…」：选择一个或多个显式编组，生成主视图、左视图、俯视图和
@@ -115,7 +115,7 @@ pnpm --filter @building-in-one/bio-plugin-struct-drawings run typecheck
 ```
 
 测试在 Node 24 下运行（生成核心单测、假 DOM 对话框交互、DXF 结构断言等）；
-真实浏览器验证需构建 demo 并以 struct profile 启动隔离实例。
+真实浏览器验证需构建 demo 并以 struct 配置启动隔离实例。
 
 ## 已知限制
 

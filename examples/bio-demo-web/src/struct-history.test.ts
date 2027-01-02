@@ -966,13 +966,13 @@ test('recordHistoryEdit：成功记一步；无变化 / 抛错都不记步', () 
   assert.equal(session.historyState().undoSteps, 1, '失败不记步')
 })
 
-test('服务端锁：换新会话（切 profile）后锁复位，快照随之下发 false', () => {
+test('服务端锁：换新会话（切配置）后锁复位，快照随之下发 false', () => {
   const previous = new DocumentSession()
   assert.equal(previous.setLocked(true), true)
   assert.equal(previous.locked, true)
 
-  // `server.ts` 的 profile 切换用 `new DocumentSession()` 清空会话：锁不能
-  // 跟着旧 profile 进新环境（旧文档、历史、夹具表同理）。
+  // `server.ts` 的配置切换用 `new DocumentSession()` 清空会话：锁不能
+  // 跟着旧配置进新环境（旧文档、历史、夹具表同理）。
   const next = new DocumentSession()
   assert.equal(next.locked, false, '新会话默认未锁定')
   const snapshot = stateWithHistory({ document: null }, next)

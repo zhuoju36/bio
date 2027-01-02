@@ -36,7 +36,7 @@ import { t } from './i18n.js'
  * 以后插入新页签不必重排既有页签；SDF 排在网格之后是产品顺序要求。
  *
  * 「注释」页（P217）已有 4 组/7 条命令，不再声明 `empty`；`bio-ui` 的空态
- * 能力仍保留给其它 profile 的页签。
+ * 能力仍保留给其它配置的页签。
  */
 export const CAD_RIBBON_TABS = [
   { id: 'edit', title: () => t('cad3d.ribbon.tab.edit'), order: 15 },
@@ -56,7 +56,7 @@ export const CAD_RIBBON_TABS = [
  * 组顺序由 `bio-ui` 的"组内最小 order"决定，因此每组给一个 100 起步的
  * 基址、组内每命令 +10，就能同时表达"组顺序"和"组内顺序"。
  * 文件页与宿主共用组：`file` 组的「新建」是宿主命令（order 5），
- * `system` 组是宿主的两条系统命令（设置 80 / 切换套件 90），这里只列
+ * `system` 组是宿主的两条系统命令（设置 80 / 切换配置 90），这里只列
  * CAD 命令；主题也是宿主注册的系统组小按钮。
  */
 const LAYOUT = [

@@ -14,7 +14,7 @@
  * `/api/geo/*`（P169 M1a 契约），本插件不碰服务端实现。
  *
  * 内核未就绪（503 / 端点缺失）时：视口仍显示网格背景，命令禁用并给出
- * 原文原因，状态项提供重试入口；**不伪造几何**，也不阻塞整个 profile。
+ * 原文原因，状态项提供重试入口；**不伪造几何**，也不阻塞整个配置。
  * 几何文档不可用时同样只禁用几何命令，三维内核状态不受影响。
  */
 
@@ -1122,7 +1122,7 @@ export default {
   apply(api) {
     // Phase 6：三维视口薄插件是**可选**能力声明。CAD3D 本轮仍自建视口并直接
     // import 内核库（见 docs/viewport-provider-architecture.md §6），所以薄插件
-    // 缺席不影响视口；只明确提示 profile 没有声明 viewport3d，不静默降级。
+    // 缺席不影响视口；只明确提示配置没有声明 viewport3d，不静默降级。
     if (Array.isArray(api?.profile?.plugins) && !api.profile.plugins.includes('bio-plugin-viewport')) {
       const message =
         '未装配三维视口薄插件（bio-plugin-viewport）：CAD3D 视口使用库直连回退，viewport3d 能力未声明。'
@@ -14442,7 +14442,7 @@ export default {
       commandDock?.dispose?.()
       // 卸载/热重载：先摘工具，避免注册表里留着指向已释放会话的 handler。
       for (const dispose of aiToolDisposers) dispose()
-      // 退出/切换 profile：把内核里本会话创建的曲面/曲线/B-rep 结果还回去，再结束会话。
+      // 退出/切换配置：把内核里本会话创建的曲面/曲线/B-rep 结果还回去，再结束会话。
       void controlNetSession.close()
       controlNetSession.release()
       void surfaceSession.disposeAll()

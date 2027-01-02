@@ -1,13 +1,13 @@
 /**
- * 服务端下发的设置文案（插件配置、插件名称/说明、套件名称/说明及少量
+ * 服务端下发的设置文案（插件设置、插件名称/说明、安装包名称/说明及少量
  * 可操作的接口错误）在中英文之间的本地化。
  *
  * 服务端的 `ConfigDescribe` 里 label / description 只有中文原文（平台侧
- * 配置由各插件自己声明，不在本仓库的 UI 文件里）。前端不能改服务端，就按
+ * 设置项由各插件自己声明，不在本仓库的 UI 文件里）。前端不能改服务端，就按
  * “中文原文 → 英文”查表：命中时走 `t()` 取当前 locale，未命中时**回退原值**，
  * 这样新插件或新字段上线时界面至少还能显示原文，不会变成 key 或空白。
  *
- * 用当前默认 profile 的 `GET /api/settings` 输出生成/核对；新增插件配置时
+ * 用当前默认配置的 `GET /api/settings` 输出生成/核对；新增插件设置时
  * 把新的 label / description / option label 原文补到 `CONFIG_TEXT_EN` 即可。
  */
 import { registerCatalog, t } from '@building-in-one/bio-i18n'
@@ -86,15 +86,15 @@ export const CONFIG_TEXT_EN = {
   "规范荷载组合生成器": "Code load combination generator",
   "结构制图": "Structural drawings",
   "文件管理器": "File manager",
-  // /api/suites 的内置工作台
+  // /api/bundles 的内置工作台
   "二维绘图": "2D drafting",
   "不装专业插件时的 2D 图纸编辑器": "2D drawing editor when no discipline plugins are installed",
   "三维建模": "3D modeling",
-  "纯三维建模：AI + 三维 CAD；与建筑方案的 base 一致，不含日照/场地/指标/体块等建筑专业 addon": "Pure 3D modeling: AI + 3D CAD; uses the same base as the architectural scheme profile, without architecture addons such as sunlight, site, metrics or massing",
+  "纯三维建模：AI + 三维 CAD；与建筑方案的基础包一致，不含日照/场地/指标/体块等扩展包": "Pure 3D modeling: AI + 3D CAD; uses the same base as the architectural scheme profile, without architecture addons such as sunlight, site, metrics or massing",
   "建筑方案": "Architectural scheme",
   "建筑方案三维设计：三维 CAD + AI 助手；不含结构 / CAD2D": "Architectural scheme 3D design: 3D CAD + AI Assistant; no structural design or 2D CAD",
   "结构设计": "Structural design",
-  "结构工作台（femrs 求解）+ AI 助手 + 三维视口；不含 CAD / 图纸插件；多高层可选 Addon 按需叠加": "Structural workbench (femrs solver) + AI Assistant + 3D viewport; no CAD or drawing plugins; optional multistorey addon can be layered on demand",
+  "结构工作台（femrs 求解）+ AI 助手 + 三维视口；不含 CAD / 图纸插件；多高层可选扩展包按需叠加": "Structural workbench (femrs solver) + AI Assistant + 3D viewport; no CAD or drawing plugins; optional multistorey addon can be layered on demand",
   "BIM 查看": "BIM viewer",
   "只读查看 IFC：模型树 / 属性 / 三维视口；不做建模、荷载与求解": "Read-only IFC viewing: model tree, properties and 3D viewport; no modeling, loads or solving",
   // 会在设置页直接显示的可操作接口错误
@@ -121,7 +121,7 @@ registerCatalog('demo-settings-config-text', CONFIG_TEXT_MESSAGES)
 const KNOWN_TEXTS = new Set(Object.keys(CONFIG_TEXT_EN))
 
 /**
- * 一条服务端配置文案 → 当前 locale 的文案。未知/非字符串原样返回。
+ * 一条服务端设置文案 → 当前 locale 的文案。未知/非字符串原样返回。
  *
  * @param {unknown} text
  * @returns {unknown}
@@ -132,7 +132,7 @@ export function localizeConfigText(text) {
 }
 
 /**
- * 一个配置字段的本地化：label / description 与 `options[].label`。
+ * 一个设置字段的本地化：label / description 与 `options[].label`。
  * 返回浅拷贝，不改服务端下发的对象（同一份 schema 可能被多次渲染）。
  *
  * @param {unknown} field

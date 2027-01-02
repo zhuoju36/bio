@@ -10,23 +10,23 @@ import {
   pickAvailableLoopbackPort,
   resolveDesktopDataDir,
   resolveDesktopServerEntry,
-  resolveDesktopSuitesDir,
-  seedBundledDefaultSuite,
+  resolveDesktopBundlesDir,
+  seedBundledDefaultBundle,
   startDesktopServerController,
 } from './runtime.ts'
 
-test('resolveDesktopDataDir 与 resolveDesktopSuitesDir 遵循平台约定与环境变量覆盖', () => {
+test('resolveDesktopDataDir 与 resolveDesktopBundlesDir 遵循平台约定与环境变量覆盖', () => {
   assert.equal(
     resolveDesktopDataDir('win32', { APPDATA: 'C:\\Users\\Alice\\AppData\\Roaming' }, 'C:\\Users\\Alice'),
     join('C:\\Users\\Alice\\AppData\\Roaming', 'BiO', 'data'),
   )
   assert.equal(
-    resolveDesktopSuitesDir('linux', {}, '/home/alice'),
-    join('/home/alice', '.bio', 'suites'),
+    resolveDesktopBundlesDir('linux', {}, '/home/alice'),
+    join('/home/alice', '.bio', 'bundles'),
   )
   assert.equal(
-    resolveDesktopSuitesDir('linux', { BIO_SUITES_DIR: '/opt/bio/suites' }, '/home/alice'),
-    resolve('/opt/bio/suites'),
+    resolveDesktopBundlesDir('linux', { BIO_BUNDLES_DIR: '/opt/bio/bundles' }, '/home/alice'),
+    resolve('/opt/bio/bundles'),
   )
 })
 
@@ -39,7 +39,7 @@ test('buildDesktopServerEnv 在 Electron 运行时注入 ELECTRON_RUN_AS_NODE=1 
     baseEnv: { PATH: '/usr/bin' },
     port: 5199,
     dataDir: '/tmp/bio-data',
-    suitesDir: '/tmp/bio-suites',
+    bundlesDir: '/tmp/bio-bundles',
     desktopVersion: '0.1.1',
     isElectronRuntime: true,
   })
@@ -47,14 +47,14 @@ test('buildDesktopServerEnv 在 Electron 运行时注入 ELECTRON_RUN_AS_NODE=1 
   assert.equal(env['BIO_DESKTOP'], '1')
   assert.equal(env['PORT'], '5199')
   assert.equal(env['BIO_DATA_DIR'], '/tmp/bio-data')
-  assert.equal(env['BIO_SUITES_DIR'], '/tmp/bio-suites')
+  assert.equal(env['BIO_BUNDLES_DIR'], '/tmp/bio-bundles')
   // M3：原生文件对话框返回的路径要能被服务端读取；缺省放开用户主目录。
   assert.equal(env['BIO_LOCAL_FILE_ROOTS'], homedir())
   const overridden = buildDesktopServerEnv({
     baseEnv: { BIO_LOCAL_FILE_ROOTS: '/srv/files' },
     port: 5199,
     dataDir: '/tmp/bio-data',
-    suitesDir: '/tmp/bio-suites',
+    bundlesDir: '/tmp/bio-bundles',
     desktopVersion: '0.1.1',
     isElectronRuntime: true,
   })
@@ -79,38 +79,69 @@ test('resolveDesktopServerEntry 优先读取 resources/server/dist/server.js', (
   }
 })
 
-test('seedBundledDefaultSuite 仅在缺省且用户套件目录为空时复制内置 modeling 套件', () => {
+test('seedBundledDefaultBundle 仅在缺省且用户安装包目录为空时复制内置 modeling Bundle', () => {
   const root = mkdtempSync(join(tmpdir(), 'bio-desktop-seed-'))
   try {
     const resourcesPath = join(root, 'resources')
-    const bundledModeling = join(resourcesPath, 'bundled-suites', 'node_modules', '@building-in-one', 'bio-suite-modeling')
+    const bundledModeling = join(resourcesPath, 'bundled-bundles', 'node_modules', '@building-in-one', 'bio-bundle-modeling')
     mkdirSync(bundledModeling, { recursive: true })
     writeFileSync(join(bundledModeling, 'bundle.json'), '{"id":"modeling"}\n', 'utf8')
 
     const serverRoot = join(root, 'server')
-    const suitesDir = join(root, 'user-suites')
+    const bundlesDir = join(root, 'user-bundles')
     mkdirSync(serverRoot, { recursive: true })
 
     // 首次空目录 -> 复制成功
-    assert.equal(seedBundledDefaultSuite({ serverRoot, suitesDir, resourcesPath }), true)
+    assert.equal(seedBundledDefaultBundle({ serverRoot, bundlesDir, resourcesPath }), true)
     assert.equal(
-      existsSync(join(suitesDir, 'node_modules', '@building-in-one', 'bio-suite-modeling', 'bundle.json')),
+      existsSync(join(bundlesDir, 'node_modules', '@building-in-one', 'bio-bundle-modeling', 'bundle.json')),
       true,
     )
 
-    // 已有任意套件后 -> 不再重复覆盖
+    // 已有任意安装包后 -> 不再重复覆盖
     writeFileSync(
-      join(suitesDir, 'node_modules', '@building-in-one', 'bio-suite-modeling', 'marker.txt'),
+      join(bundlesDir, 'node_modules', '@building-in-one', 'bio-bundle-modeling', 'marker.txt'),
       'user-modified',
       'utf8',
     )
-    assert.equal(seedBundledDefaultSuite({ serverRoot, suitesDir, resourcesPath }), false)
+    assert.equal(seedBundledDefaultBundle({ serverRoot, bundlesDir, resourcesPath }), false)
     assert.equal(
       readFileSync(
-        join(suitesDir, 'node_modules', '@building-in-one', 'bio-suite-modeling', 'marker.txt'),
+        join(bundlesDir, 'node_modules', '@building-in-one', 'bio-bundle-modeling', 'marker.txt'),
         'utf8',
       ),
       'user-modified',
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('seedBundledDefaultBundle：只有扩展包或契约包时仍播种默认基础包', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-desktop-seed-addon-only-'))
+  try {
+    const resourcesPath = join(root, 'resources')
+    const bundledModeling = join(
+      resourcesPath,
+      'bundled-bundles',
+      'node_modules',
+      '@building-in-one',
+      'bio-bundle-modeling',
+    )
+    mkdirSync(bundledModeling, { recursive: true })
+    writeFileSync(join(bundledModeling, 'bundle.json'), '{"id":"modeling"}\n', 'utf8')
+
+    const serverRoot = join(root, 'server')
+    const bundlesDir = join(root, 'user-bundles')
+    const scopedDir = join(bundlesDir, 'node_modules', '@building-in-one')
+    mkdirSync(join(scopedDir, 'bio-bundle'), { recursive: true })
+    mkdirSync(join(scopedDir, 'bio-bundle-addon-struct-multistory'), { recursive: true })
+    mkdirSync(serverRoot, { recursive: true })
+
+    assert.equal(seedBundledDefaultBundle({ serverRoot, bundlesDir, resourcesPath }), true)
+    assert.equal(
+      existsSync(join(scopedDir, 'bio-bundle-modeling', 'bundle.json')),
+      true,
     )
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -160,7 +191,7 @@ test('startDesktopServerController 支持 /api/health 就绪探测、exit 75 平
       serverEntry,
       port,
       dataDir: root,
-      suitesDir: join(root, 'suites'),
+      bundlesDir: join(root, 'bundles'),
       desktopVersion: '0.1.1',
       isElectronRuntime: false,
       healthTimeoutMs: 5_000,
@@ -210,7 +241,7 @@ test('startDesktopServerController stop() 通过 IPC bio:shutdown 触发子进�
       serverEntry,
       port,
       dataDir: root,
-      suitesDir: join(root, 'suites'),
+      bundlesDir: join(root, 'bundles'),
       desktopVersion: '0.1.1',
       isElectronRuntime: false,
       healthTimeoutMs: 5_000,

@@ -322,7 +322,7 @@ test('快照：documentIssues 原样带上（error 与 warning 都在），JSON 
     },
     {
       code: 'specialization-missing',
-      message: '项目声明需要特化 `multistory`，当前 profile 未装配',
+      message: '项目声明需要特化 `multistory`，当前配置未装配',
       severity: 'warning' as const,
       subject: 'multistory',
     },

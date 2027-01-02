@@ -2,8 +2,8 @@
  * `@building-in-one/bio-plugin-struct-multistory` —— 多高层结构特化插件
  * （ADR-0017 §三§四 / ADR-0085）。
  *
- * 它是可选官方 Addon `@building-in-one/bio-bundle-addon-struct-multistory`
- * 的服务端实现：**不在默认 `struct` 套件中**，安装 Addon 后才登记能力。
+ * 它是可选官方扩展包 `@building-in-one/bio-bundle-addon-struct-multistory`
+ * 的服务端实现：**不在默认 `struct` 基础包中**，安装扩展包后才登记能力。
  *
  * 本插件登记四类能力：
  *
@@ -69,7 +69,7 @@ export * from './http.ts'
  * 本插件登记的特化描述符。
  *
  * 导出常量而不是在构造函数里内联，是为了让"多高层到底声明了哪些能力"
- * 成为可 `import` 的事实（文档、测试与将来的 profile 清单都引用同一份）。
+ * 成为可 `import` 的事实（文档、测试与将来的配置清单都引用同一份）。
  */
 export const MULTISTORY_SPECIALIZATION: StructSpecialization = {
   id: 'multistory',
@@ -95,7 +95,7 @@ interface BioFacade {
  *
  * ## `inject` 为什么不含 `bio`
  *
- * `bio` 门面在宿主 / 真实 profile 里总是存在，但单测可能只装配 workbench；
+ * `bio` 门面在宿主 / 真实配置里总是存在，但单测可能只装配 workbench；
  * `bio` 缺席时工具与路由不注册（插件其余能力照常）。用 `ctx.get('bio')` 取，
  * 而不是把它写进 `inject`，避免把"工具/路由"变成插件装载的硬门槛。
  */

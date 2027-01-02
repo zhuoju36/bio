@@ -503,7 +503,7 @@ test('缺库不影响可算性：没装库插件的环境也能打开从库导�
   await secondWorkbench.dispose()
 })
 
-test('CN_LIBRARIES 暴露的库与导出常量是同一批（profile 清单与数据不会漂移）', () => {
+test('CN_LIBRARIES 暴露的库与导出常量是同一批（配置清单与数据不会漂移）', () => {
   assert.equal(CN_LIBRARIES.length, 2)
   assert.equal(CN_LIBRARIES[0], GB_CN_MATERIALS)
   assert.equal(CN_LIBRARIES[1], GB_CN_SECTIONS)

@@ -182,7 +182,7 @@ export interface ResolvedAiConnection {
   /**
    * `baseUrl` 未通过安全校验时的可操作原因；`undefined` = 通过。
    *
-   * 校验失败不抛异常：插件构造不能因为一条坏配置就让整个 profile 装配失败。
+   * 校验失败不抛异常：插件构造不能因为一条坏配置就让整个配置装配失败。
    * 真正发请求的入口（`chat` / `chatStream` / `verify`）会先看这个字段并
    * 拒绝发请求，因此坏配置不会带着密钥打出去。
    */

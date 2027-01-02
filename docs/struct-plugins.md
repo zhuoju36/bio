@@ -78,7 +78,7 @@ interface AnalysisModel {
 |---|---|---|---|---|
 | `struct-model` | L2 | 结构模型：构件、轴网/标高引用、材料引用、荷载工况与组合、**派生分析模型 IR**、纵向依赖图、撤销栈 | `ctx.struct`（模型 + 查询） | `struct/analysis`、`ctx.spatial`、`ctx.material` |
 | `struct-solver-femrs` | L3 | 求解器实现：把 IR 映射到 femrs，worker 内跑 WASM | `ctx.solver` | `struct/analysis`、`femrs`（WASM） |
-| `struct-ifc` | L1x | 结构专业在 IFC 上的投影：IDS + 投影器 + 校验 | `struct` profile | `struct-model`、`bio-core` |
+| `struct-ifc` | L1x | 结构专业在 IFC 上的投影：IDS + 投影器 + 校验 | `struct` 配置 | `struct-model`、`bio-core` |
 
 `struct-model` 的内部要点：
 

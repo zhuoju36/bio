@@ -568,7 +568,7 @@ test('模型与单位分区：标题/说明随 locale 动态求值，切回中�
   assert.equal(modelSettings.title, '模型与单位')
   assert.equal(
     modelSettings.description,
-    '平台级约定（L1s 共享基础服务），不属于任何单个专业插件。',
+    '平台级约定（L1s 共享基础服务），不属于任何单个插件。',
   )
 })
 
@@ -581,7 +581,7 @@ test('设置分区标题/说明是 getter：同一对象切 locale 后立即换�
   try {
     assert.equal(updates.title, 'Version & Updates')
     assert.equal(python.title, 'Python Sandbox')
-    assert.match(updates.description, /desktop or suite updates/u)
+    assert.match(updates.description, /desktop or bundle updates/u)
   } finally {
     setLocale('zh-CN')
   }

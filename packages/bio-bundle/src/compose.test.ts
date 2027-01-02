@@ -18,16 +18,16 @@ import type {
 } from './types.ts'
 import { composeBundles } from './compose.ts'
 
-const AI_LAYER_ID = '@building-in-one/bio-bundle-ai'
-const CAD_LAYER_ID = '@building-in-one/bio-bundle-arch'
-const OFFICE_LAYER_ID = '@building-in-one/bio-bundle-office'
+const AI_LAYER_ID = 'ai'
+const CAD_LAYER_ID = 'cad3d'
+const OFFICE_LAYER_ID = 'office'
 
 function plugin(id: string, extra: Partial<PluginManifest> = {}): PluginManifest {
   return { id, entry: `@building-in-one/${id}`, ...extra }
 }
 
-function layer(bundle: string, manifests: readonly PluginManifest[]): ProfileLayer {
-  return { bundle, manifests }
+function layer(layerId: string, manifests: readonly PluginManifest[]): ProfileLayer {
+  return { layerId, manifests }
 }
 
 interface BaseOptions {
@@ -112,7 +112,7 @@ function codesOf(composition: ReturnType<typeof composeBundles>): string[] {
   return composition.diagnostics.map((diagnostic) => diagnostic.code)
 }
 
-test('compose：base 单独装配出 profile，applied / lock 记录完整', () => {
+test('compose：base 单独装配出配置，applied / lock 记录完整', () => {
   const bundle = base()
   const composition = composeBundles({ base: bundle })
 
@@ -131,21 +131,21 @@ test('compose：base 单独装配出 profile，applied / lock 记录完整', () 
     { id: 'arch-scheme', version: '0.1.0', publisherId: 'bio', kind: 'base' },
   ])
   assert.deepEqual(composition.lock?.layers, [
-    { id: AI_LAYER_ID, bundle: 'arch-scheme', manifests: ['bio-plugin-ai'] },
-    { id: CAD_LAYER_ID, bundle: 'arch-scheme', manifests: ['bio-plugin-cad3d'] },
+    { id: AI_LAYER_ID, providedBy: 'arch-scheme', manifests: ['bio-plugin-ai'] },
+    { id: CAD_LAYER_ID, providedBy: 'arch-scheme', manifests: ['bio-plugin-cad3d'] },
   ])
   assert.deepEqual(composition.lock?.capabilities, ['ai.chat', 'cad3d'])
   assert.equal(composition.lock?.generatedAt, undefined, 'lock 不写时间戳，保证确定性')
 })
 
-test('compose：第三方 addon 的 layer 与 capability 合并进结果', () => {
+test('compose：第三方扩展包的 layer 与 capability 合并进结果', () => {
   const composition = composeBundles({ base: base(), addons: [addon()] })
 
   assert.equal(composition.ok, true)
   assert.deepEqual(
-    composition.profile?.layers.map((entry) => entry.bundle),
+    composition.profile?.layers.map((entry) => entry.layerId),
     [AI_LAYER_ID, CAD_LAYER_ID, OFFICE_LAYER_ID],
-    'addon 的层追加在 base 层之后',
+    '扩展包的层追加在基础包层之后',
   )
   assert.deepEqual(composition.profile?.layers[2]?.manifests.map((entry) => entry.id), [
     'bio-plugin-office',
@@ -160,37 +160,37 @@ test('compose：第三方 addon 的 layer 与 capability 合并进结果', () =>
   })
   assert.deepEqual(composition.lock?.layers[2], {
     id: OFFICE_LAYER_ID,
-    bundle: 'office-addon',
+    providedBy: 'office-addon',
     manifests: ['bio-plugin-office'],
   })
 })
 
-test('compose：addon 按 order 升序叠加，未声明时按输入顺序', () => {
+test('compose：扩展包按 order 升序叠加，未声明时按输入顺序', () => {
   const late = addon({
     id: 'late-addon',
     order: 20,
-    layers: [layer('@building-in-one/bio-bundle-late', [plugin('bio-plugin-late')])],
+    layers: [layer('late', [plugin('bio-plugin-late')])],
   })
   const early = addon({
     id: 'early-addon',
     order: -5,
-    layers: [layer('@building-in-one/bio-bundle-early', [plugin('bio-plugin-early')])],
+    layers: [layer('early', [plugin('bio-plugin-early')])],
   })
 
   const ordered = composeBundles({ base: base(), addons: [late, early] })
   assert.deepEqual(ordered.applied, ['arch-scheme', 'early-addon', 'late-addon'])
   assert.deepEqual(
-    ordered.profile?.layers.map((entry) => entry.bundle),
-    [AI_LAYER_ID, CAD_LAYER_ID, '@building-in-one/bio-bundle-early', '@building-in-one/bio-bundle-late'],
+    ordered.profile?.layers.map((entry) => entry.layerId),
+    [AI_LAYER_ID, CAD_LAYER_ID, 'early', 'late'],
   )
 
   const implicitA = addon({
     id: 'a-addon',
-    layers: [layer('@building-in-one/bio-bundle-a', [plugin('bio-plugin-a')])],
+    layers: [layer('a', [plugin('bio-plugin-a')])],
   })
   const implicitB = addon({
     id: 'b-addon',
-    layers: [layer('@building-in-one/bio-bundle-b', [plugin('bio-plugin-b')])],
+    layers: [layer('b', [plugin('bio-plugin-b')])],
   })
   const inputOrder = composeBundles({ base: base(), addons: [implicitB, implicitA] })
   assert.deepEqual(inputOrder.applied, ['arch-scheme', 'b-addon', 'a-addon'])
@@ -211,7 +211,7 @@ test('compose：publisher.official / verified 不改变组合结果', () => {
   assert.deepEqual(withOfficial.applied, withoutOfficial.applied)
 })
 
-test('compose：官方 addon 与第三方 addon 走完全相同规则', () => {
+test('compose：官方扩展包与第三方扩展包走完全相同规则', () => {
   const officialAddon = addon({ publisher: { id: 'bio', official: true, verified: true } })
   const thirdPartyAddon = addon({ publisher: { id: 'acme', official: false } })
 
@@ -253,14 +253,14 @@ test('compose：重复 layer id 拒绝（未声明 overrides）', () => {
   assert.ok(codesOf(composition).includes('layer.duplicate'))
 })
 
-test('compose：两个 addon 之间的 layer id 重复也拒绝', () => {
+test('compose：两个扩展包之间的 layer id 重复也拒绝', () => {
   const first = addon({
     id: 'first-addon',
-    layers: [layer('@building-in-one/bio-bundle-shared', [plugin('bio-plugin-first')])],
+    layers: [layer('shared', [plugin('bio-plugin-first')])],
   })
   const second = addon({
     id: 'second-addon',
-    layers: [layer('@building-in-one/bio-bundle-shared', [plugin('bio-plugin-second')])],
+    layers: [layer('shared', [plugin('bio-plugin-second')])],
   })
   const composition = composeBundles({ base: base(), addons: [first, second] })
 
@@ -299,8 +299,8 @@ test('compose：overrides 指向不存在的 layer 拒绝', () => {
     base: base(),
     addons: [
       addon({
-        layers: [layer('@building-in-one/bio-bundle-nope', [plugin('bio-plugin-nope')])],
-        overrides: ['@building-in-one/bio-bundle-nope'],
+        layers: [layer('nope', [plugin('bio-plugin-nope')])],
+        overrides: ['nope'],
         permissions: ['profile.override'],
       }),
     ],
@@ -343,7 +343,7 @@ test('compose：有权限的 overrides 原地替换同 id layer，lock 记录替
   const composition = composeBundles({ base: base(), addons: [replacing] })
   assert.equal(composition.ok, true)
   assert.deepEqual(
-    composition.profile?.layers.map((entry) => entry.bundle),
+    composition.profile?.layers.map((entry) => entry.layerId),
     [AI_LAYER_ID, CAD_LAYER_ID],
     '覆盖保持原位置，不追加到末尾',
   )
@@ -353,14 +353,14 @@ test('compose：有权限的 overrides 原地替换同 id layer，lock 记录替
   assert.deepEqual(composition.lock?.layers, [
     {
       id: AI_LAYER_ID,
-      bundle: 'office-addon',
+      providedBy: 'office-addon',
       manifests: ['bio-plugin-ai-office'],
     },
-    { id: CAD_LAYER_ID, bundle: 'arch-scheme', manifests: ['bio-plugin-cad3d'] },
+    { id: CAD_LAYER_ID, providedBy: 'arch-scheme', manifests: ['bio-plugin-cad3d'] },
   ])
 })
 
-test('compose：addon 缺 extends 拒绝', () => {
+test('compose：扩展包缺 extends 拒绝', () => {
   const composition = composeBundles({ base: base(), addons: [addon({ extendsTo: null })] })
 
   assert.equal(composition.ok, false)
@@ -392,7 +392,7 @@ test('compose：extends 版本区间不满足拒绝，满足则通过', () => {
   assert.equal(compatible.ok, true)
 })
 
-test('compose：base 必须是 base、addon 必须是 addon', () => {
+test('compose：base 必须是 base、扩展包必须是 addon', () => {
   const addonAsBase = composeBundles({ base: addon() })
   assert.equal(addonAsBase.ok, false)
   assert.ok(codesOf(addonAsBase).includes('bundle.base-kind'))
@@ -407,7 +407,7 @@ test('compose：bundle id 重复拒绝', () => {
     base: base(),
     addons: [
       addon({ id: 'same-addon' }),
-      addon({ id: 'same-addon', layers: [layer('@building-in-one/bio-bundle-x', [plugin('x')])] }),
+      addon({ id: 'same-addon', layers: [layer('x', [plugin('x')])] }),
     ],
   })
 
@@ -433,7 +433,7 @@ test('compose：engines.bio 不满足拒绝，未提供 bioVersion 时不校验'
   assert.equal(unchecked.ok, true, '没有 bioVersion 就没有可判定的宿主版本，不阻塞组合')
 })
 
-test('compose：conflicts 命中拒绝（base 与 addon 任一方声明都算）', () => {
+test('compose：conflicts 命中拒绝（base 与扩展包任一方声明都算）', () => {
   const addonConflicts = composeBundles({
     base: base(),
     addons: [addon({ conflicts: ['arch-scheme'] })],
@@ -487,12 +487,12 @@ test('compose：lock 确定性（同一输入逐字节一致；显式 order 下�
   const early = addon({
     id: 'early-addon',
     order: 1,
-    layers: [layer('@building-in-one/bio-bundle-early', [plugin('bio-plugin-early')])],
+    layers: [layer('early', [plugin('bio-plugin-early')])],
   })
   const late = addon({
     id: 'late-addon',
     order: 2,
-    layers: [layer('@building-in-one/bio-bundle-late', [plugin('bio-plugin-late')])],
+    layers: [layer('late', [plugin('bio-plugin-late')])],
   })
 
   const first = composeBundles({ base: base(), addons: [early, late] })

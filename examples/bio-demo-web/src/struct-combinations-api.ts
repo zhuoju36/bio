@@ -101,7 +101,7 @@ export function combinationGenerateRequest(
       status: 404,
       body: errorBody(
         'combination-generator-not-found',
-        `没有 id 为 ${JSON.stringify(generatorId)} 的组合生成器；当前 profile 已登记：` +
+        `没有 id 为 ${JSON.stringify(generatorId)} 的组合生成器；当前配置已登记：` +
           `${available.length === 0 ? '（无，请装配规范插件，如 bio-plugin-norm-cn）' : available.join('、')}。`,
         'generatorId',
       ),
@@ -131,7 +131,7 @@ export function combinationGenerateRequest(
 
 
 /**
- * `GET /api/struct/combinations/generators`：当前 profile 已登记的生成器清单。
+ * `GET /api/struct/combinations/generators`：当前配置已登记的生成器清单。
  *
  * 只读，不需要锁定/求解守卫；前端「生成组合」入口据此列出可选生成器，
  * 而不是写死 `gb50068-auto`。

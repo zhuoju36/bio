@@ -1,14 +1,14 @@
 # @building-in-one/bio
 
-BiO（Building in One）命令行启动器。默认启动**三维建模（`modeling`）**工作台，支持跨平台数据目录管理、自动打开浏览器以及退出码 `75` 平滑重启守护（配合自动更新流程）。
+BiO（Building in One）命令行启动器。默认启动**三维建模（`modeling`）**配置，支持跨平台数据目录管理、自动打开浏览器以及退出码 `75` 平滑重启守护（配合自动更新流程）。
 
 ## 用法
 
 ```bash
-# 直接运行（默认启动三维建模套件 modeling，监听 127.0.0.1:5199）
+# 直接运行（默认启动三维建模配置 modeling，监听 127.0.0.1:5199）
 npx @building-in-one/bio
 
-# 切换工作台套件（cad-only / modeling / arch-scheme / struct）
+# 切换配置（cad-only / modeling / arch-scheme / struct）
 bio --profile struct
 
 # 指定端口与数据目录，不自动打开浏览器
@@ -19,12 +19,26 @@ bio --port 5200 --data-dir ~/.bio/work --no-open
 
 | 参数 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `--profile <id>` | `BIO_PROFILE` | `modeling` | 启动工作台套件（`cad-only` / `modeling` / `arch-scheme` / `struct`） |
+| `--profile <id>` | `BIO_PROFILE` | `modeling` | 选择配置启动（`cad-only` / `modeling` / `arch-scheme` / `struct`） |
 | `--port <n>` | `PORT` | `5199` | 本地监听端口 |
 | `--data-dir <path>` | `DATA_DIR` | Windows `%APPDATA%\BiO\data`，其余 `~/.bio/data` | 设置、结果缓存与会话存储目录 |
 | `--no-open` | — | `false` | 启动后不自动打开系统浏览器 |
 | `-v, --version` | — | — | 输出版本号 |
 | `-h, --help` | — | — | 输出帮助信息 |
+
+## 安装包管理
+
+```bash
+bio bundle list
+bio bundle install @building-in-one/bio-bundle-struct
+bio bundle install @building-in-one/bio-bundle-addon-struct-multistory
+bio bundle update struct-multistory
+bio bundle remove struct-multistory
+```
+
+安装包（`base` 基础包 / `addon` 扩展包）安装到 `~/.bio/bundles`（可用 `BIO_BUNDLES_DIR` 覆盖），
+基础包与扩展包使用同一套安装、更新、卸载链路。启动时只选择配置（Profile）：
+`bio --profile struct`，不混用“安装什么”和“启动什么”。
 
 ## IFC profile 校验
 

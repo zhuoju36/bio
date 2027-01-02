@@ -1,7 +1,7 @@
 /**
  * UI-kit 预览页的装配逻辑（P1a）。
  *
- * 页面**只演示原语**：没有 profile、没有 /api 请求、没有业务插件。
+ * 页面**只演示原语**：没有配置、没有 /api 请求、没有业务插件。
  * 每个区块都直接调用 `@building-in-one/bio-ui` 的组件函数，因此这里看到的
  * 变体/状态/交互就是 P1b 迁移时会拿到的行为，而不是另写一份演示 HTML。
  *
@@ -514,7 +514,7 @@ const solveSection = mount(
   composedPanel,
   Section({
     title: '求解设置',
-    description: '这些值只属于本次会话，不会写回文档；P1b 再把它们接到真实配置。',
+    description: '这些值只属于本次会话，不会写回文档；P1b 再把它们接到真实设置。',
   }),
 )
 
@@ -566,7 +566,7 @@ mount(
 
 const composedStatus = mount(
   row(solveSection.body),
-  StatusChip({ text: '配置已就绪', tone: 'ok', icon: '✓' }),
+  StatusChip({ text: '设置已就绪', tone: 'ok', icon: '✓' }),
 )
 mount(
   row(solveSection.body),
@@ -590,7 +590,7 @@ mount(
         label: '重置',
         variant: 'ghost',
         onClick: () => {
-          composedStatus.update({ text: '配置已就绪', tone: 'ok', icon: '✓' })
+          composedStatus.update({ text: '设置已就绪', tone: 'ok', icon: '✓' })
           record('组合示例：重置')
         },
       }).element,

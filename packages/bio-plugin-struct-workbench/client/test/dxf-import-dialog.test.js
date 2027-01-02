@@ -162,7 +162,7 @@ test('reportLines：摘要 / 弦高 / 跳过 / 说明都成为可读行；不再
   assert.match(lines.chord, /m/)
   assert.ok(lines.skipped[0].includes('layer-not-mapped'))
   assert.deepEqual(lines.notes, ['P6.1 不含真实 Z'])
-  assert.equal('layers' in lines, false, '结构设计套件没有按层统计的展示')
+  assert.equal('layers' in lines, false, '结构设计工作台没有按层统计的展示')
 })
 
 test('reportLines：面计数（三角 / 四角 / 三角化）进摘要', () => {

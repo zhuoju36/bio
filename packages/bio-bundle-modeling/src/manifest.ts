@@ -1,0 +1,85 @@
+import type { BioBundleManifest } from '@building-in-one/bio-bundle'
+
+export const MODELING_BUNDLE: BioBundleManifest = {
+  schemaVersion: 1,
+  kind: 'base',
+  id: 'modeling',
+  name: '三维建模',
+  description: '纯三维建模：AI + 三维 CAD；与建筑方案的基础包一致，不含日照/场地/指标/体块等扩展包',
+  version: '0.1.0',
+  publisher: {
+    id: 'bio',
+    official: true,
+    verified: true,
+  },
+  layers: [
+    {
+      layerId: 'ai',
+      manifests: [
+        {
+          id: 'bio-plugin-ai',
+          entry: '@building-in-one/bio-plugin-ai',
+          name: 'AI 助手',
+          trustLevel: 'official',
+          provides: ['ai'],
+          capabilities: ['ai.chat'],
+          client: './client/index.js',
+        },
+        {
+          id: 'bio-plugin-speech',
+          entry: '@building-in-one/bio-plugin-speech',
+          name: '语音识别',
+          trustLevel: 'official',
+          provides: ['speech'],
+          capabilities: ['ai.speech'],
+        },
+      ],
+    },
+    {
+      layerId: 'command',
+      manifests: [
+        {
+          id: 'bio-plugin-command',
+          entry: '@building-in-one/bio-plugin-command',
+          name: '命令运行时',
+          trustLevel: 'official',
+          capabilities: ['bio.command.dock'],
+          client: './client/index.js',
+        },
+      ],
+    },
+    {
+      layerId: 'viewport',
+      manifests: [
+        {
+          id: 'bio-plugin-viewport',
+          entry: '@building-in-one/bio-plugin-viewport',
+          name: '三维视口',
+          trustLevel: 'official',
+          provides: ['viewport3d'],
+          capabilities: ['viewport3d'],
+          client: './client/index.js',
+        },
+      ],
+    },
+    {
+      layerId: 'cad3d',
+      manifests: [
+        {
+          id: 'bio-plugin-cad3d',
+          entry: '@building-in-one/bio-plugin-cad3d',
+          name: '三维 CAD',
+          trustLevel: 'official',
+          provides: ['cad3d'],
+          capabilities: ['cad3d'],
+          client: './client/index.js',
+        },
+      ],
+    },
+  ],
+  capabilities: ['ai.chat', 'ai.speech', 'bio.command.dock', 'viewport3d', 'cad3d'],
+  permissions: ['ui.ribbon', 'cad.read', 'cad.write', 'ai.tools'],
+  engines: {
+    bio: '>=0.1.0',
+  },
+}

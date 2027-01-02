@@ -1,5 +1,8 @@
 # ADR-0071：底座与专业套件按需拆分安装及动态 Profile 注册
 
+> **术语沿革（ADR-0107）**：本文中的 `bio-suite-*` / Suite / `BIO_SUITES_DIR` / `bio suite` 等名称已统一为 `bio-bundle-*` / Bundle / `BIO_BUNDLES_DIR` / `bio bundle`；历史正文保留原貌，实施与新增文档以 ADR-0107 为准。
+
+
 - **状态**：已接受（M1–M4 已落地）
 - **日期**：2026-12-14
 - **影响**：`@building-in-one/bio-host`、`@building-in-one/bio-bundle`、`@building-in-one/bio-updater`、`@building-in-one/bio-cli`、`@building-in-one/bio-server`、`docs/legal/publish-intent.json`

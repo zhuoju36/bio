@@ -10,9 +10,9 @@
  *
  * - `BIO_PROFILE=struct` 启动一切正常；
  * - 界面上切到 `cad-only` 时 `runtime.dispose()` 之后 `apply(target)` 才失败，
- *   用户只看到泛化的「装配失败」，且已经被迫离开了原 profile（再回滚）。
+ *   用户只看到泛化的「装配失败」，且已经被迫离开了原配置（再回滚）。
  *
- * 这里把「需要 CAD 的 profile 是否拿得到可用内核」提前成**装配前检查**：
+ * 这里把「需要 CAD 的配置是否拿得到可用内核」提前成**装配前检查**：
  * 启动时失败 → 明确诊断 + 非 0 退出；切换时失败 → dispose 之前 4xx。
  *
  * ## 只做路径解析，不 import
@@ -44,7 +44,7 @@ export const DRAFT_MODULE_ALIAS_ENV = 'BIO_DRAFT_MODULE'
 /** 启动/切换错误里的示例（开发环境真实路径只写文档，不进代码）。 */
 export const DRAFT_MODULE_EXAMPLE = `${DRAFT_MODULE_ENV}=/path/to/draft-rs/pkg/draft_io.js`
 
-/** CAD 插件 id：profile 里出现它就要求 DRAFT 内核。 */
+/** CAD 插件 id：配置里出现它就要求 DRAFT 内核。 */
 export const CAD_PLUGIN_ID = 'bio-plugin-cad'
 
 /**
@@ -76,7 +76,7 @@ export type DraftModuleResolution = DraftModuleResolved | DraftModuleFailure
 /**
  * 按优先级读取**显式配置**并校验路径。
  *
- * 不读插件配置（manifest 的 `config.draftModule`）：那是 profile 定义的一部分，
+ * 不读插件配置（manifest 的 `config.draftModule`）：那是配置定义的一部分，
  * 由 CAD 插件自己优先使用；这里只处理部署方的环境变量。如果主变量设置了但
  * 无效，**不会**回退到别名——部署方写了主变量就是明确意图，静默用另一份配置
  * 只会让「设了却还是不对」更难查。
@@ -206,10 +206,10 @@ export function profileNeedsCad(profile: BioProfile): boolean {
   return composeProfile(profile).manifests.some((manifest) => manifest.id === CAD_PLUGIN_ID)
 }
 
-/** 预检发生的位置：只影响错误文案（「当前 profile」 vs 「目标 profile」）。 */
+/** 预检发生的位置：只影响错误文案（「当前配置」 vs 「目标配置」）。 */
 export type DraftModulePreflightPhase = 'startup' | 'switch'
 
-/** 启动预检成功：`required:false` 表示 profile 不需要 CAD，没有解析任何路径。 */
+/** 启动预检成功：`required:false` 表示配置不需要 CAD，没有解析任何路径。 */
 export type DraftModulePreflight =
   | { readonly ok: true; readonly required: false }
   | ({ readonly ok: true; readonly required: true } & DraftModuleResolved)
@@ -223,9 +223,9 @@ export type DraftModulePreflight =
     }
 
 /**
- * 「当前 profile / 目标 profile 是否拿得到可用的 DRAFT 内核」。
+ * 「当前配置 / 目标配置是否拿得到可用的 DRAFT 内核」。
  *
- * 不需要 CAD 的 profile（如 `struct`）直接返回 `required:false`，**不要求**
+ * 不需要 CAD 的配置（如 `struct`）直接返回 `required:false`，**不要求**
  * `DRAFT_MODULE` 存在；需要 CAD 时解析失败返回带完整可操作文案的失败。
  */
 export function preflightDraftModule(options: {
@@ -240,15 +240,15 @@ export function preflightDraftModule(options: {
 
   const subject =
     options.phase === 'startup'
-      ? `当前 profile（${options.profile.id}）`
-      : `目标 profile（${options.profile.id}）`
+      ? `当前配置（${options.profile.id}）`
+      : `目标配置（${options.profile.id}）`
   const next =
     options.phase === 'startup'
-      ? '请安装并配置图纸解析组件，然后重启服务；不需要图纸时可以继续使用结构套件。'
-      : '请安装并配置图纸解析组件，然后重启服务；或继续使用结构套件。'
+      ? '请安装并配置图纸解析组件，然后重启服务；不需要图纸时可以继续使用结构工作台。'
+      : '请安装并配置图纸解析组件，然后重启服务；或继续使用结构工作台。'
   return {
     ok: false,
-    // 请求本身合法，只是**当前部署环境**装不出目标 profile：与
+    // 请求本身合法，只是**当前部署环境**装不出目标配置：与
     // profile-switch-busy / needs-confirm 同属 409（不是请求格式错误）。
     status: 409,
     code: resolved.code,

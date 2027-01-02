@@ -8,7 +8,7 @@
 | **M1** | 「体块」Ribbon 页签（`order: 91`）、文档级语义存储、标高/轴网管理面板、体块标注、标高线/轴网/派生楼板线叠加（300 ms 节流） | 已完成 |
 | **M2** | 立面分段/朝向窗墙比、体形系数、`arch_mass.*` 六条 AI 工具、`arch-mass.context.v1.getFloorAreas()` 与指标插件（ADR-0067）联动（逐层面积优先、估算回退） | 已完成 |
 
-M1 起只通过官方 addon `@building-in-one/bio-bundle-addon-arch-mass` 叠加到
+M1 起只通过官方扩展包 `@building-in-one/bio-bundle-addon-arch-mass` 叠加到
 `arch-scheme`；`modeling` / `cad-only` / `struct` / `bim` 都不装。服务端入口仍是
 最小 cordis 组件（无 IO / 无服务），全部 UI 与文档读写都在 `client/`。
 

@@ -1,5 +1,5 @@
 /**
- * 服务端工具网关：profile 能力过滤、调用前校验、只读限制、结果映射。
+ * 服务端工具网关：配置能力过滤、调用前校验、只读限制、结果映射。
  *
  * 这些是**安全边界**，必须在 Node 里钉住，不能只靠真机点击：
  *  - `struct.*` 只在 structAnalysis 能力可用时暴露；
@@ -104,7 +104,7 @@ const CLIENT_TOOL = defineTool({
 })
 
 const CAPS_STRUCT: ProfileCapabilities = {
-  // struct profile 不装 CAD（P92）：能力表要与真实装配一致，否则这里会掩盖
+  // struct 配置不装 CAD（P92）：能力表要与真实装配一致，否则这里会掩盖
   // "struct 下 cad.* 仍然可见"的回归。
   cad: false,
   cad3d: false,
@@ -137,7 +137,7 @@ const TOOLS: readonly ToolDescriptor[] = [
 
 const TOOLS_WITH_FILE: readonly ToolDescriptor[] = [...TOOLS, FILE_LIST, FILE_WRITE]
 
-test('过滤：struct profile 只列 struct 服务端工具（客户端 CAD / 无头 CAD 都不混进来）', () => {
+test('过滤：struct 配置只列 struct 服务端工具（客户端 CAD / 无头 CAD 都不混进来）', () => {
   const listed = listServerTools(TOOLS, CAPS_STRUCT)
   assert.deepEqual(
     listed.map((tool) => tool.name),
@@ -227,7 +227,7 @@ test('过滤：help.* 手册工具随 structAnalysis 能力暴露，cad-only 下
   const tools = [...TOOLS, HELP_LIST]
   const listed = listServerTools(tools, CAPS_STRUCT)
   const help = listed.find((tool) => tool.name === 'help.list')
-  assert.ok(help !== undefined, 'struct profile 应能看到 help.list')
+  assert.ok(help !== undefined, 'struct 配置应能看到 help.list')
   assert.equal(help.owner, 'help')
   assert.equal(help.impact, 'read')
   assert.equal(toolAvailableInProfile(HELP_LIST, CAPS_CAD_ONLY), false, 'cad-only 不展示结构手册')
@@ -255,7 +255,7 @@ test('调用：省略 arguments 等价空对象', () => {
   if (resolved.ok) assert.deepEqual(resolved.args, {})
 })
 
-test('调用：未知工具 404（含已注销 / 别 profile 的工具）', () => {
+test('调用：未知工具 404（含已注销 / 别配置的工具）', () => {
   const resolved = resolveToolCall({ name: 'struct.nope' }, TOOLS, CAPS_STRUCT)
   assert.equal(resolved.ok, false)
   if (!resolved.ok) {

@@ -30,7 +30,7 @@
 | `<DATA_DIR>/arch-geo.json` | 三维几何文档（构件的内存态快照，原子写） | 中（项目数据） |
 | `<DATA_DIR>/workspace-roots.json` | 工作区根目录注册表（你添加过的项目目录路径） | 中（本机路径） |
 | `<DATA_DIR>/plugin-overrides.json` | 插件启用/禁用覆盖 | 低 |
-| `<DATA_DIR>/active-profile.json` | 当前专业 profile | 低 |
+| `<DATA_DIR>/active-profile.json` | 当前配置（Profile）的选择 | 低 |
 | `<DATA_DIR>/struct-results/<guid>/<inputHash>.bin.gz`<br>（可用 `BIO_RESULTS_DIR` 覆盖根目录） | 求解结果的服务端缓存（gzip + `v8.serialize`，跨 Node 大版本失效） | 中（工程结果） |
 | `<DATA_DIR>` 之外：工作区项目目录 | `project.json`（项目输入）与你自己的图纸/模型文件 | 高（项目数据） |
 

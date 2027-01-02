@@ -137,17 +137,17 @@ function validateLayers(value: unknown, issues: BioBundleIssue[]): void {
   value.forEach((layer, layerIndex) => {
     const layerPath = `layers[${layerIndex}]`
     if (!isRecord(layer)) {
-      issues.push({ path: layerPath, message: 'layer 必须是 { bundle, manifests } 对象。' })
+      issues.push({ path: layerPath, message: 'layer 必须是 { layerId, manifests } 对象。' })
       return
     }
-    const layerId = layer['bundle']
+    const layerId = layer['layerId']
     if (!isNonEmptyString(layerId)) {
-      issues.push({ path: `${layerPath}.bundle`, message: 'layer 的 bundle id 不能为空。' })
+      issues.push({ path: `${layerPath}.layerId`, message: 'layer 的 layerId 不能为空。' })
     } else {
       const previous = layerIds.get(layerId)
       if (previous !== undefined) {
         issues.push({
-          path: `${layerPath}.bundle`,
+          path: `${layerPath}.layerId`,
           message: `layer id "${layerId}" 在同一个 bundle 内重复（首次出现在 layers[${previous}]）。`,
         })
       } else {

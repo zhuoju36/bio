@@ -1,5 +1,5 @@
 /**
- * 规则包浏览器缓存客户端（P291）：按 profile 缓存、刷新失败保留旧快照、
+ * 规则包浏览器缓存客户端（P291）：按配置缓存、刷新失败保留旧快照、
  * 热更新后 `get()` 立即返回新包。
  */
 import assert from 'node:assert/strict'
@@ -50,7 +50,7 @@ function responseOf(payload) {
   return { ok: true, status: 200, json: async () => payload }
 }
 
-test('存储键按 profile 隔离（非法/空 profile 退到 default）', () => {
+test('存储键按配置隔离（非法/空配置退到 default）', () => {
   assert.equal(rulesStorageKey('struct'), 'bio.ai.rules.struct')
   assert.equal(rulesStorageKey('arch-scheme'), 'bio.ai.rules.arch-scheme')
   assert.equal(rulesStorageKey(''), RULES_STORAGE_KEY)

@@ -8,7 +8,7 @@
  * 指标或 HTTP 路由，所以 `apply` 是空的。
  *
  * 为什么仍保留一个合法的 cordis 组件（而不是把清单 entry 直接指向客户端目录）：
- * profile 清单的 `entry` 是**服务端**装载入口，loader 会 `import()` 它并
+ * 配置清单的 `entry` 是**服务端**装载入口，loader 会 `import()` 它并
  * `ctx.use()`；返回带 `apply` 的对象是最小的合法形态。没有 `inject`：不依赖
  * 任何槽位，装不装都不影响其它插件。
  *
@@ -18,7 +18,7 @@
  * 避免装出一个"声称能算而其实没有"的假服务。
  */
 
-/** 插件 id，与 profile 清单、客户端模块、服务 id 前缀保持一致。 */
+/** 插件 id，与配置清单、客户端模块、服务 id 前缀保持一致。 */
 export const PLUGIN_ID = 'bio-plugin-site'
 
 /**
@@ -29,7 +29,7 @@ export const PLUGIN_ID = 'bio-plugin-site'
  */
 export const SITE_CONTEXT_SERVICE_ID = 'site.context.v1'
 
-/** 能力标签（与 addon 清单的 `capabilities` 一致）。 */
+/** 能力标签（与扩展包清单的 `capabilities` 一致）。 */
 export const SITE_CAPABILITY = 'site'
 
 /** 最小 cordis 组件：M0 的服务端没有可注册的东西。 */

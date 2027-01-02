@@ -1,5 +1,5 @@
 /**
- * **受控 profile 切换**（方案 A）：服务端 dispose / apply + 客户端整页重载。
+ * **受控配置切换**（方案 A）：服务端 dispose / apply + 客户端整页重载。
  *
  * ## 为什么不是"原地热切换"
  *
@@ -9,13 +9,13 @@
  * 卸载编排（`loadClientPlugins` 只有加载）。因此产品行为定为：
  *
  * ```
- * 服务端：POST /api/profile/switch → 预检目标 profile（如 CAD 的 DRAFT_MODULE）
+ * 服务端：POST /api/profile/switch → 预检目标配置（如 CAD 的 DRAFT_MODULE）
  *        → runtime.dispose() → runtime.apply(target)
  * 客户端：收到 200 后 location.replace('/')（整页重载，旧界面/旧状态全部丢弃）
  * ```
  *
- * 重载不是偷懒：它把"旧 profile 的客户端状态必须消失"变成一条**结构性保证**
- * （新页面只按新 profile 的 `clientModules` 装配），而不是指望每个面板都写对
+ * 重载不是偷懒：它把"旧配置的客户端状态必须消失"变成一条**结构性保证**
+ * （新页面只按新配置的 `clientModules` 装配），而不是指望每个面板都写对
  * 卸载逻辑。
  *
  * ## 三条硬约束
@@ -24,18 +24,18 @@
  *    所有 `/api/*` 返回 503（`profile-switching`），而不是让某个 handler
  *    在 dispose 之后去读 `ctx.structAnalysis` 得到 500。
  * 2. **失败不能停在半切换**：apply 目标失败（抛错或装配报告里有 failed）
- *    时，先 dispose 残留、再重新 apply 原 profile；回滚也失败就进入
+ *    时，先 dispose 残留、再重新 apply 原配置；回滚也失败就进入
  *    `profile-unavailable`（所有 `/api/*` 503 + 重启指引），绝不发布旧能力。
  * 3. **选择要跨重启保留**：成功切换后原子写 `DATA_DIR/active-profile.json`。
  *    启动优先级是 **`BIO_PROFILE` > 持久化选择 > `struct`**——显式环境变量
  *    是部署方的意图，不能被上一次的界面选择悄悄绕过；反过来（持久化优先）
- *    会让运维"设了 env 却还是旧 profile"，更难排查。
- * 4. **装配前预检**：目标 profile 需要的外部资源（当前是 CAD 的
+ *    会让运维"设了 env 却还是旧配置"，更难排查。
+ * 4. **装配前预检**：目标配置需要的外部资源（当前是 CAD 的
  *    `DRAFT_MODULE`）在 dispose **之前**检查；缺了直接 4xx 并保持原环境，
- *    而不是先卸掉旧 profile 再发现装不上、再回滚。
+ *    而不是先卸掉旧配置再发现装不上、再回滚。
  *
  * 插件开关（设置页的"启用/禁用"）复用同一套状态机：`reconfigure(target)` 用
- * **同一 profile id 的过滤版本**做 dispose/apply，但不写 `active-profile.json`。
+ * **同一配置 id 的过滤版本**做 dispose/apply，但不写 `active-profile.json`。
  * 见 {@link ProfileSwitchController.reconfigure}。
  *
  * 本模块只做状态机与契约，不碰 HTTP（`server.ts` 只做请求体解析与状态码映射）；
@@ -50,7 +50,7 @@ import type { ApplyReport } from '@building-in-one/bio-host'
 
 import { PROFILES } from './profiles.ts'
 
-/** 没有任何持久化选择、也没有 `BIO_PROFILE` 时的默认 profile。 */
+/** 没有任何持久化选择、也没有 `BIO_PROFILE` 时的默认配置。 */
 export const DEFAULT_PROFILE_ID = 'struct'
 
 /** 持久化文件名（在 `DATA_DIR` 下；与 workspace-roots.json 同一套"实例数据"约定）。 */
@@ -64,7 +64,7 @@ export interface ProfileCapabilities {
   readonly structAnalysis: boolean
   readonly ai: boolean
   /**
-   * Phase 6：当前 profile 是否显式装配了三维视口薄插件
+   * Phase 6：当前配置是否显式装配了三维视口薄插件
    * （`bio-plugin-viewport`，capability `viewport3d`）。
    *
    * 这是**能力声明**，不是"视口真的可用"——专业插件直接依赖内核库，
@@ -115,7 +115,7 @@ export interface ClientModuleRef {
   readonly client: string
 }
 
-/** 当前激活的 profile（不可变快照；切换时整体替换，不做字段级修改）。 */
+/** 当前激活的配置（不可变快照；切换时整体替换，不做字段级修改）。 */
 export interface ActiveProfile {
   readonly profile: BioProfile
   readonly bootReport: ApplyReport
@@ -146,7 +146,7 @@ export function capabilitiesOf(report: ApplyReport): ProfileCapabilities {
 }
 
 /**
- * 由 profile 清单 + 装配报告构造客户端模块表。
+ * 由配置清单 + 装配报告构造客户端模块表。
  *
  * 只给**真正装配成功**的插件下发客户端模块：清单里有、但构造失败的插件如果
  * 也下发，浏览器会在一个坏掉的服务面之上装配面板，表现为"界面在、数据永远
@@ -202,8 +202,8 @@ export function buildProfileEnvironment(
 /**
  * 持久化的"上次选择的 profile"。
  *
- * 只存一个 id（不存整个 profile）：profile 是代码里的命名组合，把清单写进
- * 数据文件会让"改了 profile 定义、重启后还是旧组合"。读到的 id 不在当前
+ * 只存一个 id（不存整个配置）：配置是代码里的命名组合，把清单写进
+ * 数据文件会让"改了配置定义、重启后还是旧组合"。读到的 id 不在当前
  * 清单里时由 {@link resolveStartupProfile} 报告并退回默认，不静默使用。
  */
 export interface ActiveProfileStore {
@@ -228,7 +228,7 @@ export function createActiveProfileStore(
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
         warn(
           `读取 ${path} 失败（${error instanceof Error ? error.message : String(error)}）；` +
-            `改用默认 profile ${DEFAULT_PROFILE_ID}。`,
+            `改用默认配置 ${DEFAULT_PROFILE_ID}。`,
         )
         return undefined
       }
@@ -237,18 +237,18 @@ export function createActiveProfileStore(
         parsed = JSON.parse(text)
       } catch {
         warn(
-          `${path} 不是合法 JSON；改用默认 profile ${DEFAULT_PROFILE_ID}。` +
+          `${path} 不是合法 JSON；改用默认配置 ${DEFAULT_PROFILE_ID}。` +
             '（下次成功切换会覆盖它。）',
         )
         return undefined
       }
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        warn(`${path} 缺少 profileId 字段；改用默认 profile ${DEFAULT_PROFILE_ID}。`)
+        warn(`${path} 缺少 profileId 字段；改用默认配置 ${DEFAULT_PROFILE_ID}。`)
         return undefined
       }
       const profileId = (parsed as { profileId?: unknown }).profileId
       if (typeof profileId !== 'string' || profileId.trim() === '') {
-        warn(`${path} 的 profileId 不是非空字符串；改用默认 profile ${DEFAULT_PROFILE_ID}。`)
+        warn(`${path} 的 profileId 不是非空字符串；改用默认配置 ${DEFAULT_PROFILE_ID}。`)
         return undefined
       }
       return profileId.trim()
@@ -274,9 +274,9 @@ export interface StartupProfileChoice {
 /**
  * 启动优先级：**`BIO_PROFILE` > 持久化选择 > 默认 `struct`**。
  *
- * - env 给了未知 id → **抛错**（沿用既有行为：部署配置写错要在启动时暴露，
+ * - env 给了未知 id → **抛错**（沿用既有行为：部署参数写错要在启动时暴露，
  *   不能悄悄退回默认，否则"设了 env 却还是 struct"会被当成 bug 排查半天）；
- * - 持久化 id 未知（profile 被删除/改名）→ 报告并退回默认（这是可恢复的
+ * - 持久化 id 未知（配置被删除/改名）→ 报告并退回默认（这是可恢复的
  *   用户数据，不该阻塞整个服务启动）。
  */
 export function resolveStartupProfile(options: {
@@ -291,7 +291,7 @@ export function resolveStartupProfile(options: {
     const profile = profiles.find((candidate) => candidate.id === id)
     if (profile === undefined) {
       throw new Error(
-        `未知 profile：${id}。可用：${profiles.map((item) => item.id).join(' / ')}`,
+        `未知配置：${id}。可用：${profiles.map((item) => item.id).join(' / ')}`,
       )
     }
     return profile
@@ -310,9 +310,9 @@ export function resolveStartupProfile(options: {
     const profile = profiles.find((candidate) => candidate.id === persisted)
     if (profile !== undefined) return { profile, source: 'persisted' }
     warn(
-      `持久化的 profile「${persisted}」不在当前清单（` +
+      `持久化的配置「${persisted}」不在当前清单（` +
         `${profiles.map((item) => item.id).join(' / ')}）中；` +
-        `将回退到默认可用工作台。`,
+        `将回退到默认可用配置。`,
     )
   }
   const defaultProfile =
@@ -347,9 +347,9 @@ export function profileUnavailableResponse(
         error: {
           code: 'profile-switching',
           message:
-            '正在切换专业：服务端正在卸载旧 profile 并装配新 profile。' +
+            '正在切换配置：服务端正在卸载旧配置并装配新配置。' +
             '页面会在切换完成后自动重载；若长时间没有重载，请刷新页面' +
-            '（切换失败会自动回滚到原 profile）。',
+            '（切换失败会自动回滚到原配置）。',
         },
       },
     }
@@ -360,16 +360,16 @@ export function profileUnavailableResponse(
       error: {
         code: 'profile-unavailable',
         message:
-          '当前没有可用的 profile：上一次切换失败，且回滚到原 profile 也失败了' +
+          '当前没有可用的配置：上一次切换失败，且回滚到原配置也失败了' +
           (detail === undefined || detail === '' ? '' : `（${detail}）`) +
-          '。请重启演示服务；上次成功保存的 profile 选择仍会生效。',
+          '。请重启演示服务；上次成功保存的配置选择仍会生效。',
       },
     },
   }
 }
 
-/** 能力缺失时统一追加的"怎么换专业"指引。 */
-export const PROFILE_SWITCH_HINT = '可在「文件 → 系统 → 切换专业」换到包含该能力的 profile。'
+/** 能力缺失时统一追加的"怎么换配置"指引。 */
+export const PROFILE_SWITCH_HINT = '可在「文件 → 系统 → 切换配置」换到包含该能力的配置。'
 
 /**
  * 给"能力缺失"类 503 追加可操作指引。
@@ -383,14 +383,14 @@ export function appendProfileSwitchHint(payload: unknown): unknown {
   const record = payload as { error?: unknown }
   const error = record.error
   if (typeof error === 'string') {
-    if (!error.includes('没有装配') || error.includes('切换专业')) return payload
+    if (!error.includes('没有装配') || error.includes('切换配置')) return payload
     return { ...record, error: `${error}${PROFILE_SWITCH_HINT}` }
   }
   if (error === null || typeof error !== 'object') return payload
   const detail = error as { code?: unknown; message?: unknown }
   if (detail.code !== 'capability-missing') return payload
   if (typeof detail.message !== 'string') return payload
-  if (!detail.message.includes('没有装配') || detail.message.includes('切换专业')) return payload
+  if (!detail.message.includes('没有装配') || detail.message.includes('切换配置')) return payload
   return { ...record, error: { ...detail, message: `${detail.message}${PROFILE_SWITCH_HINT}` } }
 }
 
@@ -424,7 +424,7 @@ export interface ProfileSwitchSuccess {
 /**
  * 重建成功响应（200）。
  *
- * "重建"= 同一个 profile id、**过滤后的插件组合**（插件开关）重新 dispose/apply；
+ * "重建"= 同一个配置 id、**过滤后的插件组合**（插件开关）重新 dispose/apply；
  * 与 `switchTo` 的差别是：不写 `active-profile.json`（专业没变）、没有
  * `availableProfiles`（导航不需要重画）、`unchanged` 恒为 false（同 id 也必须
  * 真的重建，否则过滤后的清单不会生效）。
@@ -459,7 +459,7 @@ export interface ProfileSwitchFailure {
 export type ProfileSwitchResult = ProfileSwitchSuccess | ProfileSwitchFailure
 
 /**
- * 装配前预检的失败（如目标 profile 需要 CAD、但 `DRAFT_MODULE` 不可用）。
+ * 装配前预检的失败（如目标配置需要 CAD、但 `DRAFT_MODULE` 不可用）。
  *
  * 预检由调用方注入（本模块不读环境变量：测试要能钉住"失败时不 dispose"，
  * 真实解析与文案见 `src/draft-module.ts`）。返回失败时状态机**原地不动**：
@@ -488,10 +488,10 @@ export interface ProfileSwitchControllerOptions {
   /** 是否有进行中的求解 / 请求（切换会 dispose，必须等它结束）。 */
   readonly isBusy: () => boolean
   /**
-   * 重建运行时（启用/禁用插件、安装/卸载套件）的独立忙碌判定。
+   * 重建运行时（启用/禁用插件、安装/卸载安装包）的独立忙碌判定。
    *
    * 缺省沿用 `isBusy`。服务端把「只读 GET 在飞」排除在重建保护之外：这类
-   * 查询不该让插件开关/套件安装被 409 误伤，而真正的求解与写请求仍会拦住重建。
+   * 查询不该让插件开关/Bundle 安装被 409 误伤，而真正的求解与写请求仍会拦住重建。
    */
   readonly isReconfigureBusy?: () => boolean
   /** 清空文档会话、求解缓存、工作区内存缓存（切换成功后旧状态一律不能留）。 */
@@ -499,18 +499,18 @@ export interface ProfileSwitchControllerOptions {
   /** 每次 active 变化（含切换中的 null）都会同步回调，HTTP 层据此刷新镜像。 */
   readonly onChange?: (environment: ProfileEnvironment | null) => void
   /**
-   * 目标 profile 的**装配前预检**（必须是纯检查或只做幂等的环境注入）。
+   * 目标配置的**装配前预检**（必须是纯检查或只做幂等的环境注入）。
    * 返回失败则本次切换在 dispose 之前结束；缺省 = 不预检（测试/无外部资源的装配）。
    */
   readonly preflight?: (target: BioProfile) => ProfilePreflightFailure | undefined
   /**
    * 把**基础 profile**（`profiles.ts` 里的命名组合）过滤成实际装配版本。
    *
-   * 插件开关（看不到的插件）是 profile 之外的实例数据：`switchTo` 按目标
-   * profile id 取它的禁用集合再过滤，**不能**在已过滤的 profile 上再过滤
+   * 插件开关（看不到的插件）是配置之外的实例数据：`switchTo` 按目标
+   * profile id 取它的禁用集合再过滤，**不能**在已过滤的配置上再过滤
    * （重新启用时拿不到被删掉的 manifest）。缺省 = 不过滤（测试/无插件开关）。
    *
-   * 契约：返回的 profile 必须保留原 `id`（持久化/导航按 id 工作）。
+   * 契约：返回的配置必须保留原 `id`（持久化/导航按 id 工作）。
    */
   readonly resolveProfile?: (profile: BioProfile) => BioProfile
   readonly profiles?: readonly BioProfile[]
@@ -527,7 +527,7 @@ export interface ProfileSwitchTransition {
 }
 
 /**
- * profile 切换状态机。
+ * 配置切换状态机。
  *
  * 状态只有三种：`active`（可用）、`switching`（`active = null`，期间全部
  * `/api/*` 503）、`unavailable`（回滚也失败，需要重启）。切换是**串行**的：
@@ -560,7 +560,7 @@ export class ProfileSwitchController {
     return null
   }
 
-  /** 全部可用 profile（`/api/profile.availableProfiles` 的唯一来源）。 */
+  /** 全部可用配置（`/api/profile.availableProfiles` 的唯一来源）。 */
   availableProfiles(): readonly { readonly id: string; readonly name: string }[] {
     return this.#resolveProfiles().map((profile) => ({ id: profile.id, name: profile.name }))
   }
@@ -577,11 +577,11 @@ export class ProfileSwitchController {
   }
 
   /**
-   * 切换到目标 profile。
+   * 切换到目标配置。
    *
    * 顺序（也是测试钉住的契约）：
    * `active = null` → `dispose()` → `resetSession()` → `apply(target)` →
-   * 构造并发布新环境 → 持久化。失败则 `dispose()` 残留 → `apply(原 profile)`
+   * 构造并发布新环境 → 持久化。失败则 `dispose()` 残留 → `apply(原配置)`
    * → 发布回滚环境；回滚也失败则保持 `active = null`。
    */
   async switchTo(
@@ -592,7 +592,7 @@ export class ProfileSwitchController {
       return failure(
         409,
         'profile-switch-in-progress',
-        '已有一个 profile 切换正在进行；请等待它完成（页面会自动重载）。',
+        '已有一个配置切换正在进行；请等待它完成（页面会自动重载）。',
       )
     }
     const available = this.#resolveProfiles()
@@ -601,15 +601,15 @@ export class ProfileSwitchController {
       return failure(
         400,
         'profile-unknown',
-        `未知 profile：${profileId}；可用：${available.map((profile) => profile.id).join(' / ')}。`,
+        `未知配置：${profileId}；可用：${available.map((profile) => profile.id).join(' / ')}。`,
         'profileId',
       )
     }
     // 目标也要套用**它自己的**插件开关：从 cad-only 切回 struct 时，struct 上次
-    // 关掉的插件不能因为换了一次专业就悄悄复活（按 profile id 隔离）。
+    // 关掉的插件不能因为换了一次专业就悄悄复活（按配置 id 隔离）。
     const target = this.#options.resolveProfile?.(baseTarget) ?? baseTarget
 
-    // 切到同一个 profile 不销毁任何东西：幂等返回，不触发 dispose/apply。
+    // 切到同一个配置不销毁任何东西：幂等返回，不触发 dispose/apply。
     const previous = this.#active
     if (previous !== null && previous.active.profile.id === target.id) {
       return {
@@ -645,7 +645,7 @@ export class ProfileSwitchController {
       return failure(
         409,
         'profile-switch-needs-confirm',
-        '切换专业会关闭当前打开的项目，未保存的修改会丢失。' +
+        '切换配置会关闭当前打开的项目，未保存的修改会丢失。' +
           '确认切换请带 `confirm: true` 重试；不切换则保持当前项目。',
       )
     }
@@ -657,7 +657,7 @@ export class ProfileSwitchController {
     this.#publish(null)
     try {
       await this.#options.runtime.dispose()
-      // 会话属于旧 profile：清空要赶在 apply 之前，避免新 profile 的第一次
+      // 会话属于旧配置：清空要赶在 apply 之前，避免新配置的第一次
       // apply 期间旧文档被当成"当前文档"（apply 可能持续数秒）。
       this.#options.resetSession()
       const report = await this.#options.runtime.apply(target)
@@ -694,13 +694,13 @@ export class ProfileSwitchController {
   }
 
   /**
-   * 用**同一 profile id 的过滤版本**重建运行时（插件启用/禁用的落地动作）。
+   * 用**同一配置 id 的过滤版本**重建运行时（插件启用/禁用的落地动作）。
    *
    * 与 {@link switchTo} 的区别（也是不能复用它做插件开关的原因）：
    *
-   *  - 目标 profile 的 id 与当前**相同**是正常路径，不能走 same-id 幂等短路，
+   *  - 目标配置的 id 与当前**相同**是正常路径，不能走 same-id 幂等短路，
    *    否则过滤后的清单永远不会生效；
-   *  - **不写** `active-profile.json`（专业没变，只是插件组合变了）；
+   *  - **不写** `active-profile.json`（配置没变，只是插件组合变了）；
    *  - 不做"目标是否在 `profiles` 清单里"的校验：`target` 是调用方从基础
    *    profile 过滤出来的版本，不是命名组合；
    *  - 预检复用 `preflight`：重新启用 CAD 仍可能缺 `DRAFT_MODULE`，在 dispose
@@ -718,11 +718,11 @@ export class ProfileSwitchController {
       return failure(
         409,
         'profile-reconfigure-in-progress',
-        '已有一个环境重建（切换专业或插件开关）正在进行；请等待它完成（页面会自动重载）。',
+        '已有一个环境重建（切换配置或插件开关）正在进行；请等待它完成（页面会自动重载）。',
       )
     }
 
-    // 预检在忙/确认之前：缺外部资源是配置问题，再确认/再等也不会变好。
+    // 预检在忙/确认之前：缺外部资源是部署设置问题，再确认/再等也不会变好。
     const preflightFailure = this.#options.preflight?.(target)
     if (preflightFailure !== undefined) {
       return failure(preflightFailure.status, preflightFailure.code, preflightFailure.message)
@@ -792,10 +792,10 @@ export class ProfileSwitchController {
   /**
    * 目标 apply 失败后的回滚。
    *
-   * "先 dispose 残留再 apply 原 profile"：目标 apply 可能只装了一半就抛错，
+   * "先 dispose 残留再 apply 原配置"：目标 apply 可能只装了一半就抛错，
    * loader 里仍留着条目；不清理直接 apply 会与残留条目共存，能力表就不可信了。
    *
-   * `mode` 只影响文案：一次"切换专业"和一次"插件开关导致的重建"失败，给用户
+   * `mode` 只影响文案：一次"切换配置"和一次"插件开关导致的重建"失败，给用户
    * 的下一步不一样，但回滚动作与状态机完全相同。
    */
   async #rollback(
@@ -814,7 +814,7 @@ export class ProfileSwitchController {
       return failure(
         500,
         'profile-switch-failed',
-        `${failedText}：${targetMessage}。${beforeText}没有可用 profile，` +
+        `${failedText}：${targetMessage}。${beforeText}没有可用配置，` +
           '无法回滚；请重启演示服务。',
       )
     }
@@ -842,7 +842,7 @@ export class ProfileSwitchController {
         500,
         'profile-switch-failed',
         `${failedText}：${targetMessage}。` +
-          `已回滚到原 profile（${previous.active.profile.name}）；` +
+          `已回滚到原配置（${previous.active.profile.name}）；` +
           '当前界面仍可用，请检查装配失败原因后重试。',
       )
     } catch (rollbackError) {
@@ -850,13 +850,13 @@ export class ProfileSwitchController {
         rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
       this.#publish(null)
       this.#options.warn?.(
-        `profile 回滚失败：${rollbackMessage}（目标 ${target.id} 的失败原因：${targetMessage}）`,
+        `配置回滚失败：${rollbackMessage}（目标 ${target.id} 的失败原因：${targetMessage}）`,
       )
       return failure(
         500,
         'profile-switch-rollback-failed',
-        `${failedText}（${targetMessage}），回滚到原 profile 也失败` +
-          `（${rollbackMessage}）。服务当前没有可用 profile；请重启演示服务。`,
+        `${failedText}（${targetMessage}），回滚到原配置也失败` +
+          `（${rollbackMessage}）。服务当前没有可用配置；请重启演示服务。`,
       )
     }
   }
@@ -871,7 +871,7 @@ export class ProfileSwitchController {
       this.#options.warn?.(`写入 active-profile.json 失败：${message}`)
       return {
         persisted: false,
-        warning: `profile 已切换，但选择未能持久化（${message}）；重启后会回到上一次成功保存的选择。`,
+        warning: `配置已切换，但选择未能持久化（${message}）；重启后会回到上一次成功保存的选择。`,
       }
     }
   }

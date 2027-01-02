@@ -1497,7 +1497,7 @@ function generate(doc: ProjectDocumentV8): CombinationGeneration {
  * `gb50068-auto` 生成器（规范插件登记进 `ctx.structCombinationGenerators`）。
  *
  * 导出常量而不是在构造函数里内联：让"这个插件提供哪个生成器"成为可 `import`
- * 的事实（测试、profile 清单与文档引用同一份）。
+ * 的事实（测试、配置清单与文档引用同一份）。
  */
 export const GB50068_AUTO_GENERATOR: CombinationGeneratorSpec = {
   id: GB50068_AUTO_GENERATOR_ID,
@@ -1513,7 +1513,7 @@ export const GB50068_AUTO_GENERATOR: CombinationGeneratorSpec = {
  * 与 `NormCnPlugin`（验算）分开成两个插件、而不是塞进同一个：
  *
  *  - `NormCnPlugin` 的既有无障碍契约是"只 inject `structChecks`"（有测试锁定），
- *    组合生成是另一个槽位；改它的注入列表会让只装验算的 profile 也要有生成器表；
+ *    组合生成是另一个槽位；改它的注入列表会让只装验算的配置也要有生成器表；
  *  - 两者都可以单独装载：只要验算不要自动组合，或反过来。
  *
  * 服务槽位名 `normCnCombinations` 只是"插件实例的占位"，**没有**在 `Context` 上

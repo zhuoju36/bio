@@ -479,7 +479,7 @@ export class PlasticHingeCapacityRegistryImpl implements PlasticHingeCapacityReg
  * `plasticHingeProposals()` 的结果：提案 + 实际使用的提供者。
  *
  * `provider` 省略表示**没有装配任何提供者**（或登记了多个但没指定 id）：
- * 此时 `notes` 说明原因，而不是抛错——只读查询要能在缺插件的 profile 里
+ * 此时 `notes` 说明原因，而不是抛错——只读查询要能在缺插件的配置里
  * 给出可读事实（"没装规范插件"），工具层再决定把它呈现为错误。
  */
 export interface PlasticHingeProposalResult extends PlasticHingeCapacityReport {
@@ -1368,7 +1368,7 @@ export interface StructAnalysisService {
    *
    * ## 指标只给已登记的
    *
-   * 交给 spec 的 `ctx.metric(id)` 只在本 profile 已登记该指标时才返回结果，
+   * 交给 spec 的 `ctx.metric(id)` 只在本配置已登记该指标时才返回结果，
    * 否则返回空数组；**编排层不按 `requiresMetrics` 预先造 skipped**：
    * 缺指标如何表述（提示装哪个特化插件、还是模型里没有楼层）属于条文实现的措辞，
    * 核心替它短路会让 `skipReason` 失去可操作性。
@@ -1548,7 +1548,7 @@ export interface StructAnalysisService {
    * 整体不可信（例如已有 `plasticHinge` 是 `NaN`），调用方不应据此回填。
    *
    * 没有装配任何提供者时**不抛错**：返回空提案 + `notes` 说明缺什么
-   * （只读查询应能在缺插件的 profile 里给出可读事实）；工具层再把它呈现为
+   * （只读查询应能在缺插件的配置里给出可读事实）；工具层再把它呈现为
    * 可操作的错误。指定了未登记的 `providerId`、或登记多个却没指定，
    * 则显式失败并列出可用 id。
    */
@@ -1667,7 +1667,7 @@ export interface StructDocumentChangedPayload {
    * `edit()` 的语义**不因这里的 error 而改变**：编辑已经生效，本字段只是告知。
    * 编辑器不替用户回滚——回滚会让"编辑"变得不可预测，撤销才是可预期的动作。
    *
-   * 注意它与下面的 `analysisBlocked` 不是同一时刻的口径：本字段用当前 profile 的
+   * 注意它与下面的 `analysisBlocked` 不是同一时刻的口径：本字段用当前配置的
    * 特化注册表现算（展示用），`analysisBlocked` 是打开时刻的分析禁令快照（决策用）。
    * 不能用"本字段有没有 error"推断能不能分析。
    */

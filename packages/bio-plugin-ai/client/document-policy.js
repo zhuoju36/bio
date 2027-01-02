@@ -118,13 +118,13 @@ const SESSION_ONLY_TOOLS = new Set([
   // `cad.save_block_edit` 写回真实文档（一条 undo），不在本表。
   'cad.open_block_definition',
   'cad.cancel_block_edit',
-  // 二维同名工具（cad-only profile，与三维不会同时装配）：进入块编辑是会话
+  // 二维同名工具（cad-only 配置，与三维不会同时装配）：进入块编辑是会话
   // 模式切换；按 `read` 精确放行的规则见下面的 BLOCK_EDIT_READ_TOOLS。
   'cad.enter_block_edit',
 ])
 
 /**
- * 块就地编辑（二维 cad-only profile）：`enter` / `cancel` 只切换/放弃会话编辑态，
+ * 块就地编辑（二维 cad-only 配置）：`enter` / `cancel` 只切换/放弃会话编辑态，
  * **不写文档**（取消后图元与进入前逐位相同），`save` 才是写回定义的一条 undo。
  *
  * 为什么需要这组例外：`cad.save_block_edit` 的名字会命中 `save` 黑名单，

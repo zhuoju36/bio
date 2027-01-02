@@ -111,7 +111,7 @@ const TOGGLE_INDEX = Object.freeze({
  * 显示模式 / 面显示 / 单位 / 着色方式 / 结果视图。
  *
  * 「鼠标习惯」下拉已移除（P358：结构视口统一为 CAD3D 的单套映射，
- * 不再有 Rhino/SAP 两套 profile），因此索引整体前移一位。
+ * 不再有 Rhino/SAP 两套配置），因此索引整体前移一位。
  */
 const SELECT_INDEX = Object.freeze({
   displayMode: 0,

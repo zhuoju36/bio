@@ -2,17 +2,17 @@
  * `@building-in-one/bio-plugin-bim` 的**宿主侧元数据**。
  *
  * 客户端插件是浏览器模块（`client/index.js`），不参与 TS 工程打包，所以这个
- * 宿主入口只导出稳定标识与端点前缀，供 profile 清单、验收脚本、服务端诊断
+ * 宿主入口只导出稳定标识与端点前缀，供配置清单、验收脚本、服务端诊断
  * 共用。真正的界面/视口逻辑在 `client/`。
  *
  * 为什么不在这里再实现一份面板/路由：面板依赖 DOM/three，只能在浏览器跑；
  * 宿主入口保持零依赖，`profile-bundle` 与 CLI 才能在 Node 里安全 import。
  */
 
-/** 插件 id，与 profile 清单、`/plugins/<id>/` 静态目录一致。 */
+/** 插件 id，与配置清单、`/plugins/<id>/` 静态目录一致。 */
 export const BIM_PLUGIN_ID = 'bio-plugin-bim'
 
-/** `provides` 槽位：BIM 客户端能力（当前只向 profile 声明，没有宿主服务）。 */
+/** `provides` 槽位：BIM 客户端能力（当前只向配置声明，没有宿主服务）。 */
 export const BIM_PLUGIN_PROVIDES: readonly string[] = Object.freeze(['bim'])
 
 /** capability 清单：只读查看。 */
@@ -38,7 +38,7 @@ export const BIM_CLIENT_ENTRY = './client/index.js'
 /**
  * 宿主侧**空组件**。
  *
- * 本包的能力全在浏览器模块 `client/index.js`；但 profile 清单的 `entry`
+ * 本包的能力全在浏览器模块 `client/index.js`；但配置清单的 `entry`
  * 仍会被宿主按 cordis 组件装载（loader 要求"函数或带 apply 的对象"）。
  * 所以这里提供一个 no-op `apply`：宿主装配报告能记录插件/能力，Node 侧
  * 不创建任何服务、不碰 DOM/three。界面由清单的 `client` 字段单独下发。

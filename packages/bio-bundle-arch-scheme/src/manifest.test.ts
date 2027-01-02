@@ -6,7 +6,7 @@ import { composeBundles, validateBioBundle } from '@building-in-one/bio-bundle'
 import type { BioProfile } from '@building-in-one/bio-bundle'
 
 import { ARCH_SCHEME_BUNDLE } from './manifest.ts'
-import { createArchSchemeProfile } from './profile.ts'
+import { createArchSchemeBaseProfile } from './profile.ts'
 
 /**
  * 期望的 `ARCH_SCHEME_PROFILE`（P167 手写、P230 抽成 bundle、Phase 6 增加视口层）。
@@ -21,7 +21,7 @@ const EXPECTED_PROFILE: BioProfile = {
   description: '建筑方案三维设计：三维 CAD + AI 助手；不含结构 / CAD2D',
   layers: [
     {
-      bundle: '@building-in-one/bio-bundle-ai',
+      layerId: 'ai',
       manifests: [
         {
           id: 'bio-plugin-ai',
@@ -43,7 +43,7 @@ const EXPECTED_PROFILE: BioProfile = {
       ],
     },
     {
-      bundle: '@building-in-one/bio-bundle-command',
+      layerId: 'command',
       manifests: [
         {
           id: 'bio-plugin-command',
@@ -56,7 +56,7 @@ const EXPECTED_PROFILE: BioProfile = {
       ],
     },
     {
-      bundle: '@building-in-one/bio-bundle-viewport',
+      layerId: 'viewport',
       manifests: [
         {
           id: 'bio-plugin-viewport',
@@ -70,7 +70,7 @@ const EXPECTED_PROFILE: BioProfile = {
       ],
     },
     {
-      bundle: '@building-in-one/bio-bundle-arch',
+      layerId: 'cad3d',
       manifests: [
         {
           id: 'bio-plugin-cad3d',
@@ -86,7 +86,7 @@ const EXPECTED_PROFILE: BioProfile = {
   ],
 }
 
-test('arch base：清单是合法的 base bundle', () => {
+test('arch base：清单是合法的基础包', () => {
   assert.deepEqual(validateBioBundle(ARCH_SCHEME_BUNDLE), [])
   assert.equal(ARCH_SCHEME_BUNDLE.schemaVersion, 1)
   assert.equal(ARCH_SCHEME_BUNDLE.kind, 'base')
@@ -115,12 +115,12 @@ test('arch base：发布者与面向宿主的元数据', () => {
 
 test('arch base：层顺序是 AI → 命令运行时 → 三维视口 → 三维 CAD，且沿用既有 layer 标签', () => {
   assert.deepEqual(
-    ARCH_SCHEME_BUNDLE.layers.map((layer) => layer.bundle),
+    ARCH_SCHEME_BUNDLE.layers.map((layer) => layer.layerId),
     [
-      '@building-in-one/bio-bundle-ai',
-      '@building-in-one/bio-bundle-command',
-      '@building-in-one/bio-bundle-viewport',
-      '@building-in-one/bio-bundle-arch',
+      'ai',
+      'command',
+      'viewport',
+      'cad3d',
     ],
     'P344 命令运行时在 CAD 之前；Phase 6 视口薄插件也在 CAD 之前（能力先声明）',
   )
@@ -133,11 +133,11 @@ test('arch base：层顺序是 AI → 命令运行时 → 三维视口 → 三�
   ])
 })
 
-test('arch base：createArchSchemeProfile 与旧 ARCH_SCHEME_PROFILE 逐字段相等', () => {
-  assert.deepEqual(createArchSchemeProfile(), EXPECTED_PROFILE)
+test('arch base：createArchSchemeBaseProfile 与旧 ARCH_SCHEME_PROFILE 逐字段相等', () => {
+  assert.deepEqual(createArchSchemeBaseProfile(), EXPECTED_PROFILE)
 })
 
-test('arch base：base 单独组合出 profile / lock', () => {
+test('arch base：基础包单独组合出 profile / lock', () => {
   const composition = composeBundles({ base: ARCH_SCHEME_BUNDLE })
 
   assert.equal(composition.ok, true)
@@ -153,23 +153,23 @@ test('arch base：base 单独组合出 profile / lock', () => {
   ])
   assert.deepEqual(composition.lock?.layers, [
     {
-      id: '@building-in-one/bio-bundle-ai',
-      bundle: 'arch-scheme',
+      id: 'ai',
+      providedBy: 'arch-scheme',
       manifests: ['bio-plugin-ai', 'bio-plugin-speech'],
     },
     {
-      id: '@building-in-one/bio-bundle-command',
-      bundle: 'arch-scheme',
+      id: 'command',
+      providedBy: 'arch-scheme',
       manifests: ['bio-plugin-command'],
     },
     {
-      id: '@building-in-one/bio-bundle-viewport',
-      bundle: 'arch-scheme',
+      id: 'viewport',
+      providedBy: 'arch-scheme',
       manifests: ['bio-plugin-viewport'],
     },
     {
-      id: '@building-in-one/bio-bundle-arch',
-      bundle: 'arch-scheme',
+      id: 'cad3d',
+      providedBy: 'arch-scheme',
       manifests: ['bio-plugin-cad3d'],
     },
   ])

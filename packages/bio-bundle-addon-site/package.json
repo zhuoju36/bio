@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "官方 addon bundle：建筑方案场地规划（SiteContext 契约/角色绑定/文档 userStrings 持久化），只叠加到 arch-scheme",
+  "description": "官方扩展包：建筑方案场地规划（SiteContext 契约/角色绑定/文档 userStrings 持久化），只叠加到 arch-scheme",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

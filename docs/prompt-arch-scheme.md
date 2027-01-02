@@ -1,4 +1,4 @@
-# 建筑方案 profile（arch-scheme）AI 提示词快照
+# 建筑方案配置（arch-scheme）AI 提示词快照
 
 > **历史快照（2026-11-29，v6 口径）**：文中提示词正文里的 `points/corners/vertices`、
 > `isolatedNodes`、`positions` 是当时的文档模型；v7 起以 `joints` / `jointIds` 为准
@@ -20,7 +20,7 @@
 - 大量规则围绕节点/结点、构件、支座、荷载、求解、规范验算；
 - 而 arch-scheme 实际装配的是三维 CAD + AI，工具是 `cad.*`（52 个），没有结构工具。
 
-因此当前建筑 profile 的提示词与工具/专业是**错位**的：模型会收到结构术语和
+因此当前建筑配置的提示词与工具/专业是**错位**的：模型会收到结构术语和
 结构工作流，却只能调用几何工具。建议把本文件第 5 节的建筑方案版提示词接入
 （需要改 `prompts/struct-domain.js` 的选择逻辑或新增 `arch-domain.js`）。
 
@@ -124,7 +124,7 @@
 失败：原因 + 下一步（补参数 / 查坐标 / 解锁 / 修文档）。
 
 十四、动态上下文
-每次回答前先读【动态上下文】：它给出当前文档摘要、选择、校验问题、结果是否过期、可用工具、锁定与 profile 能力。上下文缺失时先用只读工具补齐，不要猜。
+每次回答前先读【动态上下文】：它给出当前文档摘要、选择、校验问题、结果是否过期、可用工具、锁定与配置能力。上下文缺失时先用只读工具补齐，不要猜。
 ```
 
 > 普通对话只拼 DEFAULT + STRUCT_DOMAIN + 动态上下文；
@@ -138,13 +138,13 @@
 模板字段（来自 `buildDynamicContext`）：
 
 - 工作区、当前文档摘要、当前选择数量、派生指纹、最近结果 inputHash/是否过期
-- 可分析性、模型锁、当前 profile + 能力
+- 可分析性、模型锁、当前配置 + 能力
 - 可用工具（真实名/影响面）、手册主题数、工具表问题、issues/warnings
 
 arch-scheme 下的代表性拼装结果（工具表 52 条全部列出）：
 
 ```text
-当前 profile：arch-scheme（能力：cad3d、ai.chat）
+当前配置：arch-scheme（能力：cad3d、ai.chat）
 可用工具（真实名/影响面）：cad.get_state（read）、cad.list_objects（read）、cad.create_point（reversible）、cad.create_line（reversible）、cad.create_circle（reversible）、cad.create_spline（reversible）、cad.create_extrude_surface（reversible）、cad.delete_objects（irreversible）、cad.run_script（reversible）、cad.get_selection（read）、cad.create_arc（reversible）、cad.create_ellipse（reversible）、cad.offset_curve（reversible）、cad.trim_curve（reversible）、cad.split_curve（reversible）、cad.join_curves（reversible）、cad.project_point（reversible）、cad.intersect_curves（reversible）、cad.move_objects（reversible）、cad.rotate_objects（reversible）、cad.scale_objects（reversible）、cad.copy_objects（reversible）、cad.list_layers（read）、cad.create_layer（reversible）、cad.update_layer（reversible）、cad.set_current_layer（reversible）、cad.assign_layer（reversible）、cad.delete_layer（reversible）、cad.select_objects（reversible）、cad.create_planar_surface（reversible）、cad.create_revolve_surface（reversible）、cad.create_loft_surface（reversible）、cad.create_sweep_surface（reversible）、cad.create_patch_surface（reversible）、cad.sew_surfaces（reversible）、cad.trim_surface（reversible）、cad.fillet_body（reversible）、cad.chamfer_body（reversible）、cad.shell_body（reversible）、cad.offset_body（reversible）、cad.thicken_body（reversible）、cad.section_bodies（reversible）、cad.list_bodies（read）、cad.mesh_measure（read）、cad.mesh_boolean（reversible）、cad.mesh_simplify（reversible）、cad.mesh_repair（reversible）、cad.mesh_remesh（reversible）、cad.mesh_export（reversible）、cad.mesh_import（reversible）、cad.export_3dm（reversible）、cad.import_3dm（irreversible）
 ```
 
@@ -258,7 +258,7 @@ arch-scheme 下的代表性拼装结果（工具表 52 条全部列出）：
 
 六、建筑方案关注点
 - 体量/平面/立面/剖面关系、图层组织、可编辑性、可出图性优先于结构计算。
-- 不生成规范条文结论；需要结构反算/规范验算时说明当前 profile 不支持，建议切专业或接入对应工具。
+- 不生成规范条文结论；需要结构反算/规范验算时说明当前配置不支持，建议切专业或接入对应工具。
 
 七、沟通
 先结论后证据；中文简洁；数值带单位；不复述坐标、不贴原始 JSON。
@@ -269,7 +269,7 @@ arch-scheme 下的代表性拼装结果（工具表 52 条全部列出）：
 ## 6. 接入建议
 
 1. 新增 `ARCH_DOMAIN_PROMPT`（建议文本见上）在 `prompts/arch-domain.js`；
-2. `buildStructSystemPrompt()` 改成按 profile 选择 domain prompt（或提供 `buildSystemPrompt(profile)`）；
+2. `buildStructSystemPrompt()` 改成按配置选择 domain prompt（或提供 `buildSystemPrompt(profile)`）；
 3. 计划/角色段保持通用；
-4. 增加测试：arch-scheme 的 system prompt 含「建筑方案」、不含「结构建模与分析助手」；struct profile 仍含结构段；
+4. 增加测试：arch-scheme 的 system prompt 含「建筑方案」、不含「结构建模与分析助手」；struct 配置仍含结构段；
 5. 工具表仍由动态上下文注入，不写死 52 条。

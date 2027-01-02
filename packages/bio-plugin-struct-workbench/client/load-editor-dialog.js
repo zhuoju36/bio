@@ -2816,7 +2816,7 @@ export function createDialogKit(api, doc) {
           // 不要用 `bio-form-input`：钢结构/混凝土设计插件的 form-kit 在全局
           // 样式里定义了 `.bio-form-input { border: 1px ... }`，而 bio-ui 的
           // TextInput 外壳已经包含带边框的 `.bio-ui-input-control`，两者叠加
-          // 会在输入框左右出现"双框"。这里用结构套件自己的命名空间。
+          // 会在输入框左右出现"双框"。这里用结构工作台自己的命名空间。
           className: 'struct-form-input',
           onInput: opts.onInput,
           onChange: opts.onChange,

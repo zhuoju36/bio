@@ -767,7 +767,7 @@ export function createControlNetSession(options = {}) {
     })
   }
 
-  /** 结束会话（插件卸载/切 profile）：不再接受请求，监听清空。 */
+  /** 结束会话（插件卸载/切配置）：不再接受请求，监听清空。 */
   function release() {
     released = true
     listeners.clear()

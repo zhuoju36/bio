@@ -3,9 +3,9 @@ import test from 'node:test'
 
 import {
   PluginCatalogClient,
-  SuiteCatalogClient,
+  BundleCatalogClient,
   parsePluginCatalogPayload,
-  parseSuiteCatalogPayload,
+  parseBundleCatalogPayload,
 } from './plugin-catalog.ts'
 
 test('parsePluginCatalogPayload：校验 schemaVersion 并过滤非法包名与危险链接', () => {
@@ -124,17 +124,17 @@ test('PluginCatalogClient：命中 TTL 缓存、支持 forceRefresh、离线时�
   assert.equal(badUrl.plugins.length, 0)
 })
 
-test('parseSuiteCatalogPayload 与 SuiteCatalogClient：校验 addon extends 并拉取套件目录', async () => {
-  const parsed = parseSuiteCatalogPayload({
+test('parseBundleCatalogPayload 与 BundleCatalogClient：校验 addon extends 并拉取安装包目录', async () => {
+  const parsed = parseBundleCatalogPayload({
     schemaVersion: 1,
     updatedAt: '2026-12-14T00:00:00Z',
-    suites: [
+    bundles: [
       {
         id: 'struct',
-        packageName: '@building-in-one/bio-suite-struct',
+        packageName: '@building-in-one/bio-bundle-struct',
         kind: 'base',
         name: '结构设计',
-        description: '结构工作台套件',
+        description: '结构设计配置',
         category: 'structural',
         official: true,
         status: 'available',
@@ -150,19 +150,19 @@ test('parseSuiteCatalogPayload 与 SuiteCatalogClient：校验 addon extends 并
   })
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
-  assert.equal(parsed.suites.length, 1)
-  assert.equal(parsed.suites[0]?.kind, 'base')
+  assert.equal(parsed.bundles.length, 1)
+  assert.equal(parsed.bundles[0]?.kind, 'base')
 
-  const client = new SuiteCatalogClient({
-    defaultUrl: 'https://example.test/suites.json',
+  const client = new BundleCatalogClient({
+    defaultUrl: 'https://example.test/bundles.json',
     fetchImpl: async () =>
       new Response(
         JSON.stringify({
           schemaVersion: 1,
-          suites: [
+          bundles: [
             {
               id: 'modeling',
-              packageName: '@building-in-one/bio-suite-modeling',
+              packageName: '@building-in-one/bio-bundle-modeling',
               kind: 'base',
               name: '三维建模',
               description: '三维建模工作台',
@@ -176,6 +176,27 @@ test('parseSuiteCatalogPayload 与 SuiteCatalogClient：校验 addon extends 并
   })
   const res = await client.fetchCatalog()
   assert.equal(res.ok, true)
-  assert.equal(res.suites.length, 1)
-  assert.equal(res.suites[0]?.id, 'modeling')
+  assert.equal(res.bundles.length, 1)
+  assert.equal(res.bundles[0]?.id, 'modeling')
+})
+
+test('外站旧目录：suites 字段与 bio-suite-* 包名只在数据边界映射为 Bundle', () => {
+  const parsed = parseBundleCatalogPayload({
+    schemaVersion: 1,
+    suites: [
+      {
+        id: 'struct',
+        packageName: '@building-in-one/bio-suite-struct',
+        kind: 'base',
+        name: '结构设计',
+        description: '结构设计工作台',
+        official: true,
+        status: 'available',
+      },
+    ],
+  })
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.equal(parsed.bundles.length, 1)
+  assert.equal(parsed.bundles[0]?.packageName, '@building-in-one/bio-bundle-struct')
 })

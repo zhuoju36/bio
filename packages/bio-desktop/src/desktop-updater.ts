@@ -1,7 +1,7 @@
 /**
  * Electron 桌面应用本体更新控制器。
  *
- * 与 `bio-updater` 的套件 / 外部插件 npm 更新完全分离：这里只负责
+ * 与 `bio-updater` 的安装包/ 外部插件 npm 更新完全分离：这里只负责
  * 桌面安装包本身的检查、下载与退出安装。更新清单采用 Nightly 发布中
  * `electron-builder` 生成的通用 `latest*.yml`（`channel: latest`），避免 GitHub
  * provider 对滚动 tag `nightly-desktop`（不是合法 semver）的限制。

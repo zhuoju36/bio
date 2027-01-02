@@ -3,7 +3,7 @@
   "kind": "addon",
   "id": "arch-scheme-arch-mass",
   "name": "体块",
-  "description": "建筑方案 addon：「体块」Ribbon 页签（order 91）、文档级体块语义（标高表 / 单体业态与计容 / 正交轴网）、标高线与轴网叠加、M0 水平切片派生的楼板线（ADR-0066 M1）",
+  "description": "建筑方案扩展包：「体块」Ribbon 页签（order 91）、文档级体块语义（标高表 / 单体业态与计容 / 正交轴网）、标高线与轴网叠加、M0 水平切片派生的楼板线（ADR-0066 M1）",
   "version": "0.1.0",
   "publisher": {
     "id": "bio",
@@ -17,7 +17,7 @@
   "order": 40,
   "layers": [
     {
-      "bundle": "@building-in-one/bio-bundle-addon-arch-mass",
+      "layerId": "addon-arch-mass",
       "manifests": [
         {
           "id": "bio-plugin-arch-mass",

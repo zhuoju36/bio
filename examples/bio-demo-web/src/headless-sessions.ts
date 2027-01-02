@@ -228,7 +228,7 @@ export class HeadlessSessionManager {
     return { ok: true, sessionId: targetId, switched: true }
   }
 
-  /** Profile 切换重置工作台时，同步清空全部会话的结构文档快照与历史，避免跨 profile 残留。 */
+  /** Profile 切换重置工作台时，同步清空全部会话的结构文档快照与历史，避免跨配置残留。 */
   resetAllForProfileSwitch(freshDefaultDocumentSession: DocumentSession): void {
     for (const record of this.#sessions.values()) {
       record.state = {

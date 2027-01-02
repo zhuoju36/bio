@@ -21,12 +21,12 @@
  *
  * 仍然**不是多用户鉴权**：没有会话身份，锁是**进程级**的（同一服务端进程
  * 的所有连接共享一把锁，最后一个写者生效）；锁**不随文档保存**、不进 schema，
- * 换 profile（新 `DocumentSession`）或打开/替换文档时由服务端释放。真鉴权是
+ * 换配置（新 `DocumentSession`）或打开/替换文档时由服务端释放。真鉴权是
  * 另一个任务，不在本文件里假装做到。详见 `docs/ui-mockups/real/p104-acceptance.md`。
  *
  * ## 为什么状态在工作台 store、视口只留镜像
  *
- * 工作台与视口是两个互不依赖的客户端插件（换 profile 可能只装一个）。锁的
+ * 工作台与视口是两个互不依赖的客户端插件（换配置可能只装一个）。锁的
  * 权威状态放在工作台 store（`bio-plugin-struct-workbench`），视口通过窗口事件
  * `bio:struct-lock-changed` 维护自己的 `locked` 镜像——视口**不 import 工作台**，
  * 与既有 `bio:struct-selection-changed` / `bio:document-replaced` 同一种跨包约定。

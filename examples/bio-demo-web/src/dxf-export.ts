@@ -22,7 +22,7 @@
  *
  * ## 内核缺失 → 503，而不是让进程启动失败
  *
- * draft-rs 的 `draft_io.js` 是构建产物，struct profile 不依赖它启动。路径按
+ * draft-rs 的 `draft_io.js` 是构建产物，struct 配置不依赖它启动。路径按
  * `DXF_MODULE` → `DRAFT_MODULE` 在**请求时**解析；缺失 / 不是绝对路径 /
  * 不是普通文件都返回 503，并给出"怎么构建、怎么配"的步骤。产物是旧版
  * （缺 `write_dxf`）单独报 503：这不是用户的模型问题，重建 wasm 即可。
@@ -303,7 +303,7 @@ export async function dxfExportRequest(
     return failureResponse(
       503,
       'capability-missing',
-      '当前 profile 没有装配结构工作台（bio-plugin-struct-workbench），无法导出 DXF。',
+      '当前配置没有装配结构工作台（bio-plugin-struct-workbench），无法导出 DXF。',
       'document',
     )
   }

@@ -323,7 +323,7 @@ test('未安装多高层特化时：显式 attributes.storey 组不报 group-kin
     members: [frame(1, [[0, 0, 0], [0, 0, 4]], [11])],
     groups: [explicitGroup(11, '显式楼层', { elevation: 0, height: 4, tower: 'T1' })],
   })
-  // 默认空特化注册表 = 没装多高层 Addon 的通用核视角。
+  // 默认空特化注册表 = 没装多高层扩展包的通用核视角。
   const report = validateProjectDocumentV8(doc)
   const codes = report.issues.map((issue) => issue.code)
   assert.equal(codes.includes('group-kind-unknown'), false)

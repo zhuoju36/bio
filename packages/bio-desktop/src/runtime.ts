@@ -3,8 +3,8 @@
  *
  * 保持零 Electron 类型硬耦合，以便 Node 下独立单测：
  * - 端口冲突自适应（首选 5199，占用时回退系统随机本地环回端口）；
- * - 数据目录与外部套件目录跨平台解析（与 `bio-cli` 一致）；
- * - 首次离线冷启动时若用户套件目录为空，自动播种预置的 `modeling` 套件；
+ * - 数据目录与外部安装包目录跨平台解析（与 `bio-cli` 一致）；
+ * - 首次离线冷启动时若用户安装包目录为空，自动播种预置的 `modeling` Bundle；
  * - 通过 `ELECTRON_RUN_AS_NODE=1` 以独立子进程拉起 `server.js` 并接管 `exit 75` 平滑重启。
  */
 
@@ -18,7 +18,7 @@ export const DEFAULT_DESKTOP_PORT = 5199
 export const RESTART_EXIT_CODE = 75
 export const DEFAULT_HEALTH_TIMEOUT_MS = 20_000
 
-const MODELING_SUITE_PKG = '@building-in-one/bio-suite-modeling'
+const MODELING_BUNDLE_PKG = '@building-in-one/bio-bundle-modeling'
 const MODELING_PROBE_PLUGIN = join('@building-in-one', 'bio-plugin-cad3d')
 
 export function readDesktopVersion(packageJsonPath: string): string {
@@ -47,19 +47,19 @@ export function resolveDesktopDataDir(
   return join(home, '.bio', 'data')
 }
 
-export function resolveDesktopSuitesDir(
+export function resolveDesktopBundlesDir(
   platform: NodeJS.Platform = process.platform,
   env: Readonly<Record<string, string | undefined>> = process.env,
   home: string = homedir(),
 ): string {
-  const override = env['BIO_SUITES_DIR']?.trim()
+  const override = env['BIO_BUNDLES_DIR']?.trim()
   if (override) return resolve(override)
   if (platform === 'win32') {
     const appData = env['APPDATA']?.trim()
-    if (appData) return join(appData, 'BiO', 'suites')
-    return join(home, 'AppData', 'Roaming', 'BiO', 'suites')
+    if (appData) return join(appData, 'BiO', 'bundles')
+    return join(home, 'AppData', 'Roaming', 'BiO', 'bundles')
   }
-  return join(home, '.bio', 'suites')
+  return join(home, '.bio', 'bundles')
 }
 
 export function resolveDesktopServerEntry(options: {
@@ -86,17 +86,26 @@ export function resolveDesktopServerEntry(options: {
   return undefined
 }
 
-function directoryHasAnySuite(suitesDir: string): boolean {
-  if (!existsSync(suitesDir)) return false
+function directoryHasAnyBundle(bundlesDir: string): boolean {
+  if (!existsSync(bundlesDir)) return false
   try {
-    const entries = readdirSync(suitesDir, { withFileTypes: true })
+    const entries = readdirSync(bundlesDir, { withFileTypes: true })
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       if (entry.name === 'node_modules') {
-        const scopedDir = join(suitesDir, 'node_modules', '@building-in-one')
+        const scopedDir = join(bundlesDir, 'node_modules', '@building-in-one')
         if (existsSync(scopedDir)) {
           const scoped = readdirSync(scopedDir, { withFileTypes: true })
-          if (scoped.some((d) => d.isDirectory() && d.name.startsWith('bio-suite-'))) {
+          // 契约包 `bio-bundle` 与 Addon `bio-bundle-addon-*` 都不是可启动的
+          // 基础包，不能因为它们存在就跳过默认配置播种。
+          if (
+            scoped.some(
+              (d) =>
+                d.isDirectory() &&
+                d.name.startsWith('bio-bundle-') &&
+                !d.name.startsWith('bio-bundle-addon-'),
+            )
+          ) {
             return true
           }
         }
@@ -111,36 +120,36 @@ function directoryHasAnySuite(suitesDir: string): boolean {
 }
 
 /**
- * 桌面端首次启动防空缺：当打包服务端已裁掉专业插件、且用户套件目录尚未安装任何工作台时，
- * 从应用安装包内置的 `resources/bundled-suites` 复制一份 `bio-suite-modeling` 到用户目录，
+ * 桌面端首次启动防空缺：当打包服务端已裁掉专业插件、且用户安装包目录尚未安装任何工作台时，
+ * 从应用安装包内置的 `resources/bundled-bundles` 复制一份 `bio-bundle-modeling` 到用户目录，
  * 保证无网双开也立即进入三维建模工作台，且用户后续仍可自由更新/卸载/扩展。
  */
-export function seedBundledDefaultSuite(options: {
+export function seedBundledDefaultBundle(options: {
   readonly serverRoot: string
-  readonly suitesDir: string
+  readonly bundlesDir: string
   readonly resourcesPath?: string
 }): boolean {
   const hasBuiltInModeling = existsSync(join(options.serverRoot, 'node_modules', MODELING_PROBE_PLUGIN))
-  if (hasBuiltInModeling || directoryHasAnySuite(options.suitesDir)) {
+  if (hasBuiltInModeling || directoryHasAnyBundle(options.bundlesDir)) {
     return false
   }
   if (!options.resourcesPath) return false
-  const sourceSuiteDir = join(
+  const sourceBundleDir = join(
     options.resourcesPath,
-    'bundled-suites',
+    'bundled-bundles',
     'node_modules',
-    ...MODELING_SUITE_PKG.split('/'),
+    ...MODELING_BUNDLE_PKG.split('/'),
   )
-  if (!existsSync(join(sourceSuiteDir, 'bundle.json'))) {
+  if (!existsSync(join(sourceBundleDir, 'bundle.json'))) {
     return false
   }
-  const destSuiteDir = join(
-    options.suitesDir,
+  const destBundleDir = join(
+    options.bundlesDir,
     'node_modules',
-    ...MODELING_SUITE_PKG.split('/'),
+    ...MODELING_BUNDLE_PKG.split('/'),
   )
-  mkdirSync(dirname(destSuiteDir), { recursive: true })
-  cpSync(sourceSuiteDir, destSuiteDir, { recursive: true, dereference: true })
+  mkdirSync(dirname(destBundleDir), { recursive: true })
+  cpSync(sourceBundleDir, destBundleDir, { recursive: true, dereference: true })
   return true
 }
 
@@ -178,7 +187,7 @@ export function buildDesktopServerEnv(options: {
   readonly baseEnv: Readonly<Record<string, string | undefined>>
   readonly port: number
   readonly dataDir: string
-  readonly suitesDir: string
+  readonly bundlesDir: string
   readonly desktopVersion: string
   readonly profile?: string
   readonly isElectronRuntime: boolean
@@ -192,7 +201,7 @@ export function buildDesktopServerEnv(options: {
     PORT: String(options.port),
     BIO_DATA_DIR: options.dataDir,
     DATA_DIR: options.dataDir,
-    BIO_SUITES_DIR: options.suitesDir,
+    BIO_BUNDLES_DIR: options.bundlesDir,
     BIO_DESKTOP: '1',
     BIO_DESKTOP_VERSION: options.desktopVersion,
     ...(configuredRoots === '' ? { BIO_LOCAL_FILE_ROOTS: homedir() } : {}),
@@ -238,7 +247,7 @@ export function startDesktopServerController(options: {
   readonly serverEntry: string
   readonly port: number
   readonly dataDir: string
-  readonly suitesDir: string
+  readonly bundlesDir: string
   readonly desktopVersion: string
   readonly profile?: string
   readonly execPath?: string
@@ -269,7 +278,7 @@ export function startDesktopServerController(options: {
       baseEnv: options.baseEnv ?? process.env,
       port: options.port,
       dataDir: options.dataDir,
-      suitesDir: options.suitesDir,
+      bundlesDir: options.bundlesDir,
       desktopVersion: options.desktopVersion,
       ...(options.profile !== undefined ? { profile: options.profile } : {}),
       isElectronRuntime: isElectron,

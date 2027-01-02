@@ -5,7 +5,7 @@
 不会污染 workspace 的生产/开发依赖，也不会进入默认 `pnpm test`。
 
 真实安装的共用能力（workspace 打包、临时本地 npm registry、隔离 server、
-`bio` CLI bootstrap）来自 `scripts/e2e-suite-plugin-lifecycle.mjs` 的导出函数；
+`bio` CLI bootstrap）来自 `scripts/e2e-bundle-plugin-lifecycle.mjs` 的导出函数；
 原服务端 E2E 脚本行为保持不变。
 
 ## 准备
@@ -28,28 +28,28 @@ cd ../..
 ## 浏览器设置页 E2E
 
 ```bash
-node tests/e2e-ui/browser-lifecycle.mjs --suites struct,cad --keep --temp-root .ui-e2e-tmp
+node tests/e2e-ui/browser-lifecycle.mjs --bundles struct,cad --keep --temp-root .ui-e2e-tmp
 ```
 
 真实 UI 流程（不 mock `fetch` / SSE）：
 
-1. 用 Ribbon「文件 → 设置 → 专业套件」打开设置页；从本地临时 registry（workspace
-   tarball + 上游 npm 代理）安装 `@building-in-one/bio-suite-struct` / `cad`，等待真实
+1. 用 Ribbon「文件 → 设置 → 安装包」打开设置页；从本地临时 registry（workspace
+   tarball + 上游 npm 代理）安装 `@building-in-one/bio-bundle-struct` / `cad`，等待真实
    SSE 与成功状态，验证列表显示 npm 来源与版本。
 2. 通过确认框「切换并刷新」切换到新工作台（整页重载）；断言 `/api/profile` 能力健康。
    `struct` 额外执行一次真实 `/api/solve`（`solverId=femrs`），覆盖 0.1.1 的
    runtime / fiber 构造失败路径。
-3. 浏览器刷新 + 杀掉并重启隔离 server 后，验证安装与激活 profile 持久化
+3. 浏览器刷新 + 杀掉并重启隔离 server 后，验证安装与激活配置持久化
    （`active-profile.json`，启动日志「来源 persisted」）。
-4. 通过 UI 卸载当前激活套件（确认框），验证回退到 `modeling`、套件目录清理、
+4. 通过 UI 卸载当前激活安装包（确认框），验证回退到 `modeling`、安装包目录清理、
    列表恢复为「按需安装」。
 5. 插件：通过设置页安装 `@building-in-one/bio-example-hello-plugin`，验证插件管理
    列表、外部插件表、UI 禁用/启用（确认框 + 整页重载）、重启后禁用状态持久化、
    卸载后的列表/目录/`package.json` 清理。
-6. 断言本地 registry 真实下载了套件/插件 tarball 与 metadata，并观察到套件/插件
+6. 断言本地 registry 真实下载了安装包/插件 tarball 与 metadata，并观察到安装包/插件
    安装 SSE；服务端日志无「装配失败」与 fiber 失败；页面无未捕获异常。
 
-`--suites all` 会额外覆盖 `arch-scheme` / `bim`（`modeling` 始终作为 bootstrap）。
+`--bundles all` 会额外覆盖 `arch-scheme` / `bim`（`modeling` 始终作为 bootstrap）。
 默认只跑 `struct,cad`（CI 同）。
 
 默认上游 registry 是 `https://registry.npmjs.org`（`npmmirror` 目前没有
@@ -82,10 +82,10 @@ BIO_E2E_ELECTRON=/path/to/electron \
 - 真实 Electron 窗口可见、标题以 `BiO` 开头；主进程拉起内置 server
   （Linux 下经 `/proc` 确认子进程命令指向 `resources/server/dist/server.js`）。
 - `packaged` 模式断言 `app.isPackaged === true`、`resources/server` 与
-  `resources/bundled-suites` 存在，且**未执行 CLI 安装**就由
-  `seedBundledDefaultSuite` 播种 `modeling`。
+  `resources/bundled-bundles` 存在，且**未执行 CLI 安装**就由
+  `seedBundledDefaultBundle` 播种 `modeling`。
 - 通过真实设置页安装 `struct` → 切换并做真实求解 → 关闭/重启桌面应用后确认
-  安装与激活 profile 持久化 → 通过 UI 卸载并回退 `modeling`、清理目录。
+  安装与激活配置持久化 → 通过 UI 卸载并回退 `modeling`、清理目录。
 - 断言本地 registry 真实下载 tarball、代理 `fem-wasm` / `draft-wasm`，页面无未捕获异常。
 
 `--mode packaged` 会自动在 `packages/bio-desktop/release/linux-unpacked` 查找应用
@@ -93,7 +93,7 @@ BIO_E2E_ELECTRON=/path/to/electron \
 
 ## CI
 
-- 浏览器设置页 E2E：`.github/workflows/ci.yml` 的 `ui-suite-plugin-e2e`（push / PR /
+- 浏览器设置页 E2E：`.github/workflows/ci.yml` 的 `ui-bundle-plugin-e2e`（push / PR /
   workflow_dispatch）；
 - 桌面端 E2E：Linux 已不再作为桌面发布目标，`nightly-desktop.yml` 不再包含
   Linux 打包 E2E；相关脚本仅保留为本地调试工具。

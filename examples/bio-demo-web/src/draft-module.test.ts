@@ -7,9 +7,9 @@
  *   回退别名；
  * - 只接受绝对路径、普通文件、`.js`、可读；符号链接按 realpath 解析；
  * - 失败分成 `draft-module-missing` / `draft-module-unreadable`，文案可操作；
- * - 不需要 CAD 的 profile（`struct`）完全不要求 DRAFT_MODULE；
+ * - 不需要 CAD 的配置（`struct`）完全不要求 DRAFT_MODULE；
  * - 预检结果只在主变量未设置时写回（显式配置优先）；
- * - 启动/切换两种文案分别给出「当前/目标 profile」与下一步。
+ * - 启动/切换两种文案分别给出「当前/目标配置」与下一步。
  *
  * 真实加载（wasm 产物是否有效）不在预检范围：预检**不 import** 模块。
  */
@@ -195,7 +195,7 @@ test('扩展名不是 .js：unreadable（createRequire 不能加载 .mjs）', (t
 
 /* ── 预检（profile + 文案）────────────────────────────────── */
 
-test('struct profile 不需要 DRAFT_MODULE：预检通过且不解析路径', () => {
+test('struct 配置不需要 DRAFT_MODULE：预检通过且不解析路径', () => {
   const result = preflightDraftModule({ profile: STRUCT_PROFILE, env: {}, phase: 'startup' })
 
   assert.equal(result.ok, true)
@@ -203,16 +203,16 @@ test('struct profile 不需要 DRAFT_MODULE：预检通过且不解析路径', (
   assert.equal(result.required, false)
 })
 
-test('cad-only 缺模块：启动预检失败，文案说明当前 profile 与怎么修', () => {
+test('cad-only 缺模块：启动预检失败，文案说明当前配置与怎么修', () => {
   const result = preflightDraftModule({ profile: CAD_ONLY_PROFILE, env: {}, phase: 'startup' })
 
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.equal(result.status, 409)
   assert.equal(result.code, 'draft-module-missing')
-  assert.match(result.message, /当前 profile（cad-only）需要 CAD 插件/)
+  assert.match(result.message, /当前配置（cad-only）需要 CAD 插件/)
   assert.match(result.message, /安装并配置图纸解析组件/)
-  assert.match(result.message, /继续使用结构套件/)
+  assert.match(result.message, /继续使用结构工作台/)
 })
 
 test('cad-only 缺模块：切换预检文案给出「先切回 struct」', () => {
@@ -220,9 +220,9 @@ test('cad-only 缺模块：切换预检文案给出「先切回 struct」', () =
 
   assert.equal(result.ok, false)
   if (result.ok) return
-  assert.match(result.message, /目标 profile（cad-only）需要 CAD 插件/)
+  assert.match(result.message, /目标配置（cad-only）需要 CAD 插件/)
   assert.match(result.message, /未配置图纸解析组件/)
-  assert.match(result.message, /继续使用结构套件/)
+  assert.match(result.message, /继续使用结构工作台/)
 })
 
 test('cad-only + 有效模块：预检返回 realpath，供写回 DRAFT_MODULE', (t) => {

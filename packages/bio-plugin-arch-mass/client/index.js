@@ -96,7 +96,7 @@ const ICON_SYNC = svg(
     '<path d="M14.7 12.3v2h-2"/>',
 )
 
-/** 插件 id（与 profile 清单一致）。 */
+/** 插件 id（与配置清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-arch-mass'
 
 export {

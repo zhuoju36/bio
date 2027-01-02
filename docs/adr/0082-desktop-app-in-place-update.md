@@ -1,5 +1,8 @@
 # ADR-0082：Electron 桌面安装版的本体更新
 
+> **术语沿革（ADR-0107）**：本文中的 `bio-suite-*` / Suite / `BIO_SUITES_DIR` / `bio suite` 等名称已统一为 `bio-bundle-*` / Bundle / `BIO_BUNDLES_DIR` / `bio bundle`；历史正文保留原貌，实施与新增文档以 ADR-0107 为准。
+
+
 - **状态**：已实现（Windows x64 已接入完整下载/退出安装路径；macOS arm64 需稳定代码签名；两端均待实机安装验收）
 - **日期**：2026-12-27
 - **影响**：`bio-desktop`（新增 `electron-updater` 依赖、主进程更新控制器与 preload / IPC 桥）、`examples/bio-demo-web`（设置 → 版本与更新的桌面分支）、`.github/workflows/nightly-desktop.yml`（上传 `.blockmap`）、`electron-builder.yml`（更新源改为 generic）

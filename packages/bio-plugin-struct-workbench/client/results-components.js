@@ -20,7 +20,7 @@
  * j 端：N = +l[6]、Vv = −l[7]、Vw = −l[8]、T = +l[9]、Mv = +l[10]、Mw = +l[11]
  * ```
  *
- * **为什么不 import 那个函数**：两个客户端插件互不依赖（换 profile 可能只装
+ * **为什么不 import 那个函数**：两个客户端插件互不依赖（换配置可能只装
  * 其中一个），跨包 import 会把"可以单独装配"这条约定破坏掉。规则只此一处，
  * `test/results-components.test.js` 里有一条**对照测试**直接 import 结构插件
  * 的 `sectionForcesFromTuple` 逐分量比对，防止两边漂移。

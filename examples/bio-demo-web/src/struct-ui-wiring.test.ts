@@ -282,7 +282,7 @@ test('桥：事件到达时先重读快照再通知，面板拿到的是新结�
 test('桥：首屏快照读取失败时给出可操作原因，store 显示错误而不是空模型', async () => {
   const source = createStructWorkbenchSource({
     load: async () => {
-      throw new Error('HTTP 503：当前 profile 没有装配结构工作台')
+      throw new Error('HTTP 503：当前配置没有装配结构工作台')
     },
     subscribe: () => () => {},
   })

@@ -82,7 +82,7 @@
 | [0068](0068-cad2d-autocad-command-prompt.md) | 二维制图 AutoCAD 式逐步命令行引导对齐（`bio-plugin-cad`）：直接距离/极坐标、`[选项]` chips、先命令后选对象及修改类命令子步骤 | 已实施（M1–M3） | 2026-12-12 |
 | [0069](0069-polygon-mesh-kernel.md) | 多边形网格内核（`geom-poly`）：三角/四边/n-gon 一等公民、网格子对象编辑、3dm/OBJ 保真往返与 schema v2 | 实施中（M0a + M1 + M2 + M3 已落地；M0b、M4 待做） | 2026-12-13 |
 | [0070](0070-struct-axis-objects.md) | 结构文档一等轴线对象：复用三维建模曲线（直线/圆弧/椭圆/NURBS/复合）、3D 视口可开关参照、端点/中点/圆心/象限/交点捕捉 | 已实施（M0–M3） | 2026-12-13 |
-| [0071](0071-modular-suite-installation-and-dynamic-profiles.md) | 底座与专业套件按需拆分安装及动态 Profile 注册（`BIO_SUITES_DIR`、官方 scope 信任边界、M1–M4 分期） | 已接受（M1–M4 已落地） | 2026-12-14 |
+| [0071](0071-modular-suite-installation-and-dynamic-profiles.md) | 底座与专业工作台按需拆分安装及动态 Profile 注册（安装目录与命令已由 ADR-0107 统一为 Bundle，官方 scope 信任边界、M1–M4 分期） | 已接受（M1–M4 已落地） | 2026-12-14 |
 | [0072](0072-struct-reference-underlay.md) | 结构套件 DXF/DWG 只读参照：项目级 sidecar、默认链接/可选复制、XY 平面叠加、捕捉 | 已实施（M0–M2；已知限制见实施现状） | 2026-12-15 |
 | [0073](0073-cable-catenary-upgrade.md) | 索构件升级为 fem-rs 0.3.0 悬链线索单元：现有 cable 直接接线、全局均布线荷载、dead 自重、catenary 结果与真实索形 | 已实施（2026-12-19） | 2026-12-19 |
 | [0074](0074-struct-result-unified-deformation-view.md) | 结构结果按工况统一、阶次/步按工况生成；模态/屈曲并入单一变形视图 | 已接受（实施完成） | 2026-12-21 |
@@ -107,7 +107,7 @@
 | [0093](0093-auto-combinations-include-temperature.md) | 自动组合生成器纳入温度样式：基本 / 标准 / 准永久组合按 γQ=1.5、ψc=0.6、ψq=0.4 参与；温度不计入 GE 与抗震基本组合 | 已实施 | 2026-12-29 |
 | [0094](0094-struct-pick-occlusion-and-surface-competition.md) | 结构视口拾取按可见性竞争：节点 / 端点吸附加不透明面遮挡过滤；框架线 / 轮廓与不透明面按射线距离竞争；实体框架下补面轮廓拾取；线框 / 隐藏面仍只拾取轮廓 | 已实施 | 2026-12-29 |
 | [0095](0095-lazy-load-combinations.md) | 荷载组合按需计算：求解只产工况、工况哈希与组合定义解耦、查看单条 / 验算临时物化，状态快照不再携带整批组合 | 已实施 | 2026-12-29 |
-| [0096](0096-bridge-design-suite-architecture.md) | 桥梁设计套件架构、插件边界与仓库归属（路线 A 不 fork 工作台、特化不参与派生、移动荷载/预应力/徐变归通用力学契约层、v9 可选字段兼容、外部 Suite Bundle 分发、代码暂留单仓按可拆仓纪律守边界） | 已接受（实施未排期） | 2026-12-30 |
+| [0096](0096-bridge-design-suite-architecture.md) | 桥梁设计工作台架构、插件边界与仓库归属（路线 A 不 fork 工作台、特化不参与派生、移动荷载/预应力/徐变归通用力学契约层、v9 可选字段兼容、外部 Bundle 分发、代码暂留单仓按可拆仓纪律守边界） | 已接受（实施未排期） | 2026-12-30 |
 | [0097](0097-deferred-derivation-and-view-decoupling.md) | 文档校验与分析门禁分层、派生/导荷延迟到分析前（编辑快速校验跳过导荷切分几何预检、分析完整校验独立缓存、导荷错误不清空三维骨架视图） | 已接受（核心分层已实施） | 2026-12-30 |
 | [0098](0098-sap-u2f-load-transfer-module.md) | SAP 式导荷网格导梁（U2F）节点等效导荷模块（`bio-load-transfer-u2f`、三角剖分精确守恒权重 + 孤儿移轴力偶归并、`transfer.method: 'u2f'`） | 已接受（分批实施中） | 2026-12-30 |
 | [0099](0099-document-v10-and-migration.md) | 结构文档 v10：版本门、唯一白名单 v9→v10 无损迁移、首次保存前只读备份、工字型不等翼缘 | 已接受（实施中；2027-01-02 修订：移除成员级 `stiffness` 兼容输入） | 2026-12-31 |
@@ -118,3 +118,4 @@
 | [0104](0104-link-shear-location-and-kinematics.md) | 非零长 Link 剪切位置（`shearDistance` / SAP `DJ`）耦合运动学与 S2K 往返，全面废除旧点弹簧近似 | 已采纳（待实施） | 2026-12-31 |
 | [0105](0105-struct-quantity-takeoff.md) | 结构工程量统计：独立 Ribbon「工程量」页签，按编组只读派生内外表面积、体积、重量与质量；内置材料体积/质量派生核心、组合截面表面积显式不可用，含 HTTP/CSV/AI 工具 | 已实施 | 2027-01-02 |
 | [0106](0106-joint-added-mass.md) | 节点附加质量改为结点属性：`Joint.mass` 6 分量，节点「指定」组入口；质量源删除 `addedMasses`（旧字段显式报错），IR `AnalysisNode.mass` → femrs `addNodalMass` | 已实施 | 2027-01-02 |
+| [0107](0107-bundle-profile-terminology-and-base-bundle-packages.md) | 统一 Bundle / Profile 术语、移除 Suite 中间层与重复 Base 清单、layerId / lock.providedBy 与安装通道迁移 | 已实施 | 2027-01-02 |

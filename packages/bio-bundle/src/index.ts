@@ -1,5 +1,5 @@
 /**
- * `@building-in-one/bio-bundle` —— bundle 组合契约（P230 第一步）。
+ * `@building-in-one/bio-bundle` —— 安装包组合契约（P230 第一步）。
  *
  * 对外只有三件事：
  *

@@ -1559,7 +1559,7 @@ export function createGeoMeshSession(options = {}) {
       return fail(record.error, record.errorCode)
     }
     if (released) {
-      // 会话已释放（profile 切换/页面卸载）：把刚建的内核网格还回去，不泄漏 wasm 资源。
+      // 会话已释放（配置切换/页面卸载）：把刚建的内核网格还回去，不泄漏 wasm 资源。
       await disposeKernelMesh(info.meshId)
       return fail('网格内核会话已释放。', 'mesh-released')
     }

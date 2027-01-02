@@ -15,7 +15,7 @@
  * 按文档 guid 保存，基础文档 schema 与版本一律不动。
  */
 
-/** 插件 id（与 profile 清单、客户端模块 id 一致）。 */
+/** 插件 id（与配置清单、客户端模块 id 一致）。 */
 export const STEEL_PLUGIN_ID = 'bio-plugin-steel-design'
 
 /** 能力标签：声明「本插件提供钢结构验算能力」，给人看、可索引。 */

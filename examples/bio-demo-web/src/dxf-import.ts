@@ -796,7 +796,7 @@ export async function dxfImportRequest(
     return failureResponse(
       503,
       'capability-missing',
-      '当前 profile 没有装配结构工作台（bio-plugin-struct-workbench），无法导入 DXF。',
+      '当前配置没有装配结构工作台（bio-plugin-struct-workbench），无法导入 DXF。',
       'document',
     )
   }

@@ -12,7 +12,7 @@
  *
  * 没有 `api.tools` 时退回 `window.__draftTools`（旧宿主），服务端那半边照常合并——
  * 因此这个插件对 CAD / struct 仍然只有**软依赖**：没有工具时它照常出现，
- * 只是如实说"当前 profile 没有可调用的工具"，不给假按钮、不假装能算。
+ * 只是如实说"当前配置没有可调用的工具"，不给假按钮、不假装能算。
  *
  * 上下文 chip 的数据源在 `apply(api)` 时按宿主 facade 解析（`structWorkbench` /
  * `structAnalysis`），拿不到再退到全局桥；解析函数传进面板，面板每次刷新时重读，
@@ -130,7 +130,7 @@ export default {
       // 只读文档快照（三维几何调试钩子 / 二维图纸 / 宿主门面）。
       // 轮末“已创建/已修改/已删除”的计数与动态上下文里的文档摘要都从它来。
       getDocument: () => resolveDocumentSource(api),
-      // 当前专业 profile（宿主在 `/api/profile` 之后挂到 facade）。提示词按它
+      // 当前配置（宿主在 `/api/profile` 之后挂到 facade）。提示词按它
       // 选择建筑方案 / 结构领域段；旧宿主没有该字段时面板回退默认行为。
       getProfile: () => api?.profile ?? null,
       // 样式注入走宿主 facade（P0 统一注入器）。宿主不提供时面板退回

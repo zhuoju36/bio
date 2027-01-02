@@ -75,7 +75,7 @@ export interface StructSpecialization {
 /**
  * 特化注册表。
  *
- * 装配由 profile 决定（ADR-0012），同一份文档在不同 profile 下看到的能力不同，
+ * 装配由配置决定（ADR-0012），同一份文档在不同配置下看到的能力不同，
  * 所以"装了什么"必须是**可查询的事实**，而不是散落在各处的布尔判断。
  */
 export class StructSpecializationRegistry {

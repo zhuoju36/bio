@@ -22,7 +22,7 @@
  *    蠕变、胶合木/CLT、非矩形截面、二阶分析显式不适用（见 `systemChecks`）。
  */
 
-/** 插件 id（与 profile 清单、客户端模块 id 一致）。 */
+/** 插件 id（与配置清单、客户端模块 id 一致）。 */
 export const TIMBER_PLUGIN_ID = 'bio-plugin-timber-design'
 
 /** 能力标签：声明「本插件提供木结构验算能力」，给人看、可索引。 */

@@ -47,9 +47,10 @@
 
 ## 四、平台、AI 与工程指南
 
-- [bundle.md](bundle.md) — 套件与 bundle 约定
+- [terminology.md](terminology.md) — 术语约定（节点/结点、安装包 / 基础包 / 扩展包 / 配置 / 设置）
+- [bundle.md](bundle.md) — 安装包与配置约定
 - [plugin-management.md](plugin-management.md) — 插件管理
-- [profiles/](profiles/) — Profile 配置与评估说明
+- [profiles/](profiles/) — Profile（配置）与评估说明
 - [coordination-spi.md](coordination-spi.md) — 协同 SPI
 - [identity-and-spatial.md](identity-and-spatial.md) — 身份与空间引用
 - [file-io-contract.md](file-io-contract.md) — 文件 IO 契约

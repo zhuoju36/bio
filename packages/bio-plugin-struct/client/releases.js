@@ -70,7 +70,7 @@ export function releaseConeSpec(record, unit = 0.2) {
  * 跨插件事件名（**逐字契约**，不得改名）。
  *
  * 工作台的「释放」按钮派发它：`detail = { visible: boolean }`。工作台与视口
- * 是两个客户端插件（换 profile 可能只装一个），所以用窗口事件而不是直接
+ * 是两个客户端插件（换配置可能只装一个），所以用窗口事件而不是直接
  * import；事件名与 `bio-plugin-struct-workbench/client` 里同名常量的字面量
  * 必须完全一致。
  */

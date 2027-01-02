@@ -102,7 +102,7 @@
 | `style.visible` | 支持（对象级覆盖，**持久化**；`cad.hide_objects` / `cad.isolate_objects` / `cad.show_all` 是便捷包装，一批一条 undo） | **同名不同语义**：二维同名工具是**视图状态**（不写盘、不进 undo，`impact: read`）；DXF 没有持久化的对象显隐通道 |
 | `name` | 支持 | **不支持**：二维图元没有对象名 |
 
-二维 CAD 是并列 profile，**不注册**本工具；需要改二维图元请用 [cad-2d](cad-2d.md) 里的图层/文字工具。
+二维 CAD 是并列配置，**不注册**本工具；需要改二维图元请用 [cad-2d](cad-2d.md) 里的图层/文字工具。
 
 ## 4.2 文档级元数据（`cad.update_document`）
 

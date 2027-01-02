@@ -21,10 +21,10 @@
 无需克隆源码或配置复杂环境，一行命令即可在本地启动完整工作台：
 
 ```bash
-# 免安装直接体验（默认三维建模套件，自动打开浏览器）
+# 免安装直接体验（默认三维建模配置，自动打开浏览器）
 npx @building-in-one/bio
 
-# 按专业切换工作台套件：struct（结构设计）| cad-only（二维制图）| arch-scheme（建筑方案）| modeling（三维建模，默认）
+# 切换配置（Profile）：struct（结构设计）| cad-only（二维制图）| arch-scheme（建筑方案）| modeling（三维建模，默认）
 npx @building-in-one/bio --profile struct
 ```
 
@@ -33,7 +33,7 @@ npx @building-in-one/bio --profile struct
 ```bash
 npm install -g @building-in-one/bio
 
-bio --profile struct              # 启动本地工作台 → http://127.0.0.1:5199
+bio --profile struct              # 以结构配置启动本地服务 → http://127.0.0.1:5199
 bio plugin list                   # 查看已安装的外部用户插件
 bio plugin install <npm-package>  # 从 npm 安装外部插件
 ```
@@ -46,37 +46,37 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
 
 | 维度 | 传统工程软件 | BiO（Building in One） |
 |---|---|---|
-| **授权与生态** | 封闭商用、高昂年费、难二次开发 | 开源免费，按需定制你自己的插件和套件 |
-| **多工作协同** | 多种不同专业软件，割裂的文件导来导去 | **组合式插件架构**（Cordis + `bio-sdk`），按工作流程需求热插拔装配，套件快速切换 |
+| **授权与生态** | 封闭商用、高昂年费、难二次开发 | 开源免费，按需定制你自己的插件和安装包 |
+| **多工作协同** | 多种不同专业软件，割裂的文件导来导去 | **组合式插件架构**（Cordis + `bio-sdk`），按工作流程需求热插拔装配，配置快速切换 |
 | **AI 融合方式** | 外挂聊天框、易产生幻觉、无法撤销 | AI工具原生接入，与界面共享所有操作，自由选择模型|
 | **可靠与信任** | 黑盒求解或脆弱脚本 | 100%开源，随时审查或修改源代码 |
-| **安装与更新** | 数 GB 安装包、平台绑定 | **`npx` 10 秒启动**、跨平台 Web 工作台、内置自更新与快照回滚 |
+| **安装与更新** | 数 GB 安装程序、平台绑定 | **`npx` 10 秒启动**、跨平台 Web 工作台、内置自更新与快照回滚 |
 
 ---
 
-## 基本工作台套件
+## 基本配置（Profile）
 
 <table>
   <tr>
     <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/draft-viewport.png" alt="二维制图套件" />
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/draft-viewport.png" alt="二维制图工作台" />
       <br /><strong>二维制图（<code>--profile cad-only</code>）</strong><br />
       基于 <code>draft-rs</code> WASM 的二维绘图引擎：对象捕捉、图层编辑、可停靠命令坞（<code>CommandDock</code>）、DXF 双向读写与构件提取。
     </td>
     <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-modeling.png" alt="三维建模套件" />
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-modeling.png" alt="三维建模工作台" />
       <br /><strong>三维建模（<code>--profile modeling</code>）</strong><br />
       NURBS 曲面、B-Rep 实体（OCCT WASM / 可选原生 Sidecar）、Manifold 网格布尔、libfive SDF，支持 <code>STEP / .3dm / glTF</code>。
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-arch-scheme.png" alt="建筑方案套件" />
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio-site/main/public/images/profile-arch-scheme.png" alt="建筑方案工作台" />
       <br /><strong>建筑方案（<code>--profile arch-scheme</code>）</strong><br />
       面向建筑概念推敲的轻量方案工作台，融合体块建模、空间属性检查与对话式 AI 辅助生成。
     </td>
         <td width="50%">
-      <img src="https://raw.githubusercontent.com/zhuoju36/bio/main/docs/images/readme/struct-rsa-envelope.png" alt="结构设计套件：反应谱与组合包络" />
+      <img src="https://raw.githubusercontent.com/zhuoju36/bio/main/docs/images/readme/struct-rsa-envelope.png" alt="结构设计工作台：反应谱与组合包络" />
       <br /><strong>结构设计（<code>--profile struct</code>）</strong><br />
       静力/模态/屈曲/反应谱与包络/时程/非线性施工阶段有限元（<code>fem-rs</code>），内置 GB 50017 钢结构与 GB 50010 混凝土 3D D/C 云图验算。
     </td>
@@ -89,7 +89,7 @@ bio plugin install <npm-package>  # 从 npm 安装外部插件
 
 | 领域 | 已交付能力 |
 |---|---|
-| **原生 AI 助手** | **341 条工具 / 23 篇手册**；按 Profile 注入专业规则包；DeepSeek / Kimi 流式适配；KV-Cache 前缀冻结、`<untrusted_context>` 防注入、`/compact` 语义压缩、`/plan` 审阅与一键「撤销本轮」 |
+| **原生 AI 助手** | **341 条工具 / 23 篇手册**；按配置注入规则包；DeepSeek / Kimi 流式适配；KV-Cache 前缀冻结、`<untrusted_context>` 防注入、`/compact` 语义压缩、`/plan` 审阅与一键「撤销本轮」 |
 | **插件与自更新体系** | 内置版本检查/一键升级/快照回滚、外部用户插件安装/更新/卸载、`bio plugin` CLI 与设置页按需「发现插件」目录 |
 | **二维 CAD 制图** | `bio-draft` + `draft-rs`（WASM）：曲线/圆/弧/多段线/填充、对象捕捉、交点打断、窗口/交叉框选、图层行内编辑、DXF 导入导出 |
 | **三维 CAD / 网格 / SDF** | OCCT WASM（与可选原生 OCCT 7.9.1 Sidecar）、NURBS / B-Rep 布尔与抽壳/混接/偏移、Gumball、Manifold 网格布尔与 QuadRemesh、libfive SDF、`STEP / IGES / .3dm / glTF` 交换 |
@@ -149,10 +149,11 @@ bio/
     │   ├── bio-core               ← @building-in-one/bio-core：共享契约与工具接口，零运行时依赖
     │   ├── bio-host               ← Cordis 宿主适配、清单加载与生命周期控制
     │   ├── bio-sdk                ← @building-in-one/bio-sdk：第三方插件唯一依赖入口
-    │   ├── bio-bundle / bio-bundle-arch-scheme ← Bundle 清单校验、装配与基本建筑方案清单
+    │   ├── bio-bundle / bio-bundle-{cad,modeling,arch-scheme,struct,bim} ← 安装包清单校验、装配与官方基础包
+    │   ├── bio-bundle-addon-*     ← 官方扩展包（可选能力，叠加到对应基础包）
     │   ├── bio-cli                ← @building-in-one/bio 一键启动 CLI、守护器与插件命令
     │   ├── bio-updater            ← 受控检查更新、快照回滚与外部插件管理引擎
-    │   ├── bio-settings / bio-i18n / bio-ui ← 三层配置、双语词条与桌面级 UI 组件库
+    │   ├── bio-settings / bio-i18n / bio-ui ← 三层设置、双语词条与桌面级 UI 组件库
     ├── 二维、三维几何与物理内核
     │   ├── bio-draft              ← 二维图纸契约与 backend SPI
     │   ├── bio-geo / bio-geo-model← 三维 ArchDocument 契约与事务化几何存储

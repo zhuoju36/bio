@@ -40,7 +40,7 @@ test('resolveHeadlessPolicy：默认关闭，开启时提供安全默认值与�
   assert.equal(localOn.allowSolve, false)
   assert.equal(localOn.confirmPolicy, 'require')
   assert.equal(localOn.allowProfileSwitch, true)
-  assert.equal(localOn.allowSuiteManage, false)
+  assert.equal(localOn.allowBundleManage, false)
 
   assert.throws(
     () => resolveHeadlessPolicy({ BIO_HEADLESS: '1', BIO_HEADLESS_HOST: '0.0.0.0' }),
@@ -58,13 +58,13 @@ test('resolveHeadlessPolicy：默认关闭，开启时提供安全默认值与�
     BIO_ALLOW_AGENT_SOLVE: '1',
     BIO_HEADLESS_CONFIRM_POLICY: 'reversible-auto',
     BIO_HEADLESS_ALLOW_PROFILE_SWITCH: '0',
-    BIO_HEADLESS_ALLOW_SUITE_MANAGE: '1',
+    BIO_HEADLESS_ALLOW_BUNDLE_MANAGE: '1',
   })
   assert.equal(remoteOn.host, '0.0.0.0')
   assert.equal(remoteOn.allowSolve, true)
   assert.equal(remoteOn.confirmPolicy, 'reversible-auto')
   assert.equal(remoteOn.allowProfileSwitch, false)
-  assert.equal(remoteOn.allowSuiteManage, true)
+  assert.equal(remoteOn.allowBundleManage, true)
 
   const summary = publicHeadlessPolicySummary(remoteOn)
   assert.equal(summary.authRequired, true)
@@ -128,7 +128,7 @@ test('stripHeadlessExcludedPlugins：剔除内置 AI、语音、视口、命令�
     name: '结构设计',
     layers: [
       {
-        bundle: 'core',
+        layerId: 'core',
         manifests: [
           { id: 'bio-plugin-ai', entry: '@building-in-one/bio-plugin-ai' },
           { id: 'bio-plugin-speech', entry: '@building-in-one/bio-plugin-speech' },

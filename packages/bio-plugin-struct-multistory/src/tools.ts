@@ -2,7 +2,7 @@
  * 多高层的 **AI 工具**（ADR-0085 §4；ADR-0016 / ADR-0078）。
  *
  * 工具表由本插件在装载时登记进 `ctx.bio.tools`（走宿主门面，不静态依赖
- * 宿主或 AI 插件）；未安装多高层 Addon 时本插件不存在，工具自然不暴露。
+ * 宿主或 AI 插件）；未安装多高层扩展包时本插件不存在，工具自然不暴露。
  * 写工具调用与 HTTP 路由共用 {@link storeyEditRequest}——同一条
  * `service.edit()` 事务、同样的一步撤销与错误形状。
  */
@@ -76,7 +76,7 @@ function requireAnalysis(deps: MultistoryToolDeps):
           code: 'multistory-no-workbench',
           message:
             '当前装配没有结构工作台（ctx.structAnalysis），无法处理楼层请求；' +
-            '请先切到 struct profile 并打开一个结构项目。',
+            '请先切到 struct 配置并打开一个结构项目。',
           field: 'document',
         },
       ],

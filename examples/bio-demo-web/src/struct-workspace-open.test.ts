@@ -874,7 +874,7 @@ function memoryStorage(initial: Record<string, string> = {}) {
 const STRUCT_PROFILE = { profile: { id: 'struct' }, capabilities: { structAnalysis: true } }
 const CAD_PROFILE = { profile: { id: 'cad-only' }, capabilities: { structAnalysis: false } }
 
-test('上次工作区：URL 的 ?workspace= 优先于本地记录（其它 profile 也一样）', () => {
+test('上次工作区：URL 的 ?workspace= 优先于本地记录（其它配置也一样）', () => {
   assert.deepEqual(
     shouldAutoOpen({ urlWorkspace: 'plate', storedId: 'space-truss', profile: STRUCT_PROFILE }),
     { source: 'url', workspaceId: 'plate' },
@@ -895,7 +895,7 @@ test('上次工作区：只有装配结构工作台才恢复本地记录（id / 
     source: 'stored',
     workspaceId: 'space-truss',
   })
-  // 非结构 profile / 空记录：不恢复，交回调用方的默认（列表第一项）。
+  // 非结构配置 / 空记录：不恢复，交回调用方的默认（列表第一项）。
   assert.deepEqual(shouldAutoOpen({ storedId: 'space-truss', profile: CAD_PROFILE }), {
     source: 'none',
     workspaceId: null,
@@ -1029,7 +1029,7 @@ test('上次工作区：URL 来源不探测、不清记录（旧链接失效仍�
   assert.equal(stale.workspaceId, 'portal-frame')
 })
 
-test('上次工作区：非结构 profile 不探测、不清记录', async () => {
+test('上次工作区：非结构配置不探测、不清记录', async () => {
   const storage = memoryStorage({ [LAST_WORKSPACE_STORAGE_KEY]: 'space-truss' })
   let calls = 0
   const decision = await resolveStartupWorkspace({
@@ -1038,7 +1038,7 @@ test('上次工作区：非结构 profile 不探测、不清记录', async () =>
     workspaces: [{ id: 'some-cad-project' }],
     fetch: (async () => {
       calls += 1
-      throw new Error('非结构 profile 不该发探针请求')
+      throw new Error('非结构配置不该发探针请求')
     }) as unknown as typeof fetch,
     storage,
   })

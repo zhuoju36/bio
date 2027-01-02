@@ -11,7 +11,7 @@
  *
  * 专业插件**不要求**消费这个服务：`bio-plugin-struct` / `bio-plugin-cad3d`
  * 继续直接 import 内核库。薄插件缺席时它们照常工作（"库可用即可"的回退），
- * 只是 profile 不再声明 `viewport3d` 能力。这也是为什么服务端入口可以
+ * 只是配置不再声明 `viewport3d` 能力。这也是为什么服务端入口可以
  * 在没有 DOM/WebGL 的环境里安全装配：构造服务不会创建 renderer，只有真正
  * 调用 `createHost()` 才会。
  */

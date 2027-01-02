@@ -97,7 +97,7 @@ const ICON_EXPORT = svg(
     '<path d="M15 12h6M18 9l3 3-3 3"/>',
 )
 
-/** 插件 id（与 profile 清单一致）。 */
+/** 插件 id（与配置清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-metrics'
 
 export { METRICS_PANEL_ID, METRICS_STYLE_ID }

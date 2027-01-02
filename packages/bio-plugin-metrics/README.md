@@ -8,7 +8,7 @@
 | **M1** | 「指标」Ribbon 页签（`order: 93`）、三条命令、实时 KPI 看板面板、`sceneMesh` + `site.context.v1` 300 ms 节流重算、`window.__bioMetrics` 验收钩子 | 本文档 |
 | **M2** | 会话内指标快照（localStorage，上限 10）、对比表、Markdown / CSV / HTML 导出（Blob 下载 + AI 工具只回文本）、五条 `metrics.*` AI 工具 | 已完成 |
 
-M0 的引擎**不装配**；M1/M2 只通过官方 addon 叠加到 `arch-scheme`
+M0 的引擎**不装配**；M1/M2 只通过官方扩展包叠加到 `arch-scheme`
 （`@building-in-one/bio-bundle-addon-metrics`），`modeling` / `cad-only` /
 `struct` / `bim` 都不装。M2 新增五条 `metrics.*` AI 工具，`check:ai-tools`
 因此从 290 工具 / 18 主题变为 **295 工具 / 19 主题**（新增 `metrics-analysis` 主题）。

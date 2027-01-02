@@ -1440,7 +1440,7 @@ export class StructWorkbench implements StructAnalysisService {
     if (unknown.length > 0) {
       const available =
         registered.length === 0
-          ? '当前 profile 没有登记任何验算规格；请装配规范插件（如 @building-in-one/bio-plugin-norm-cn）。'
+          ? '当前配置没有登记任何验算规格；请装配规范插件（如 @building-in-one/bio-plugin-norm-cn）。'
           : `已登记的验算：${registered.join('、')}；请检查拼写，或装配提供该条文的规范插件。`
       throw new Error(
         `checkIds 里有未登记的验算 id：${unknown.map((id) => JSON.stringify(id)).join('、')}。` +
@@ -1696,7 +1696,7 @@ export class StructWorkbench implements StructAnalysisService {
    * **只读**：取当前文档的塑性铰容量提案（不写文档、不占撤销步）。
    *
    * 没有装配任何提供者时返回空提案 + 可读 `notes`，**不抛错**：只读查询应当
-   * 能在"没装规范插件"的 profile 里如实回答"缺什么"，是否算错误交给调用方
+   * 能在"没装规范插件"的配置里如实回答"缺什么"，是否算错误交给调用方
    * （工具层会把它呈现为可操作的失败）。指定了未登记的 id、或登记多个却没
    * 指定，则显式失败——那种情况下"用哪套规范"无法确定，不能随便挑一个。
    */
@@ -1842,7 +1842,7 @@ export class StructWorkbench implements StructAnalysisService {
       if (found !== undefined) return found
       const available =
         providers.length === 0
-          ? '当前 profile 没有登记任何塑性铰容量提供者。'
+          ? '当前配置没有登记任何塑性铰容量提供者。'
           : `已登记的提供者：${providers.map(describeCapacityProvider).join('、')}。`
       throw new Error(
         `塑性铰容量提供者 ${JSON.stringify(providerId)} 未登记。${available}` +
@@ -1919,7 +1919,7 @@ export class StructWorkbench implements StructAnalysisService {
     const available = registry.list()
     const availableText =
       available.length === 0
-        ? '当前 profile 没有登记任何组合生成器。'
+        ? '当前配置没有登记任何组合生成器。'
         : `已登记的生成器：${available.map(describeGenerator).join('、')}。`
     throw new Error(
       `组合生成器 ${JSON.stringify(generatorId)} 未登记。${availableText}` +
@@ -1948,7 +1948,7 @@ export class StructWorkbench implements StructAnalysisService {
     const available = this.#deps.libraries.list(kind)
     const availableText =
       available.length === 0
-        ? `当前 profile 没有登记任何${kindLabel}库；请装配提供该库的插件` +
+        ? `当前配置没有登记任何${kindLabel}库；请装配提供该库的插件` +
           '（如 @building-in-one/bio-plugin-library-cn）'
         : `已登记的${kindLabel}库：${available.map(describeLibrary).join('、')}`
     const otherKind: LibraryKind = kind === 'material' ? 'section' : 'material'

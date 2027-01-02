@@ -153,7 +153,7 @@ const PACKS = [
   pack({ id: 'low', profiles: ['struct'], priority: 5 }),
 ]
 
-test('选择：common 总在，专业包只选当前 profile', () => {
+test('选择：common 总在，专业包只选当前配置', () => {
   for (const [profile, expected] of [
     ['struct', ['low', 'common', 'struct']],
     ['arch-scheme', ['common', 'arch']],
@@ -165,7 +165,7 @@ test('选择：common 总在，专业包只选当前 profile', () => {
   }
 })
 
-test('选择：未知/空 profile 只选 common 与 * 包（不套别的专业规则）', () => {
+test('选择：未知/空配置只选 common 与 * 包（不套别的专业规则）', () => {
   assert.deepEqual(
     selectRulePacks(PACKS, '').map((entry) => entry.id),
     ['common'],
@@ -196,7 +196,7 @@ test('优先级：升序；同优先级按 id 字典序（顺序确定，可复�
   assert.deepEqual(selected, ['first', 'common', 'alpha', 'zeta'])
 })
 
-test('选择：包声明的 profiles 含当前 profile 或 * 才选中', () => {
+test('选择：包声明的 profiles 含当前配置或 * 才选中', () => {
   const star = pack({ id: 'star', profiles: ['*'], priority: 30 })
   const selected = selectRulePacks([...PACKS, star], 'cad-only').map((entry) => entry.id)
   assert.deepEqual(selected, ['common', 'cad', 'star'])

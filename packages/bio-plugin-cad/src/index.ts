@@ -41,7 +41,7 @@ import type { CadFiles, CadGeometry } from './tools.ts'
  *
  * 按 [ADR-0011](../../../docs/adr/0011-cad-editing-as-base-profession.md)，
  * CAD 是**基础专业**：不依赖任何工程专业，但可被所有工程专业依赖。
- * 在 profile 里它属于**基线 bundle**（ADR-0012），因此每个专业 profile 都含它。
+ * 在配置里它属于**基线安装包**（ADR-0012），因此每个专业配置都含它。
  *
  * 它提供的 `ctx.cad` 只做一件事：**把图纸文件读成扁平图元**。
  * 编辑引擎与 UI 面板不在这里——那是应用层与专业的内容。
@@ -295,7 +295,7 @@ export interface CadService {
    * 不要阻塞首屏。
    */
   streamDwgFile(path: string, options?: DraftNativeSidecarRunOptions): Promise<CadDwgIndexResult>
-  /** 当前 profile 是否探测到 DWG 原生 sidecar。 */
+  /** 当前配置是否探测到 DWG 原生 sidecar。 */
   readonly dwgSidecarAvailable: boolean
   /** 探测到的 sidecar 路径（写日志/排查用）；不可用时 `null`。 */
   readonly dwgSidecarPath: string | null

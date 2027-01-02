@@ -12,7 +12,7 @@
  *
  * 指标是**运行时按 id 取**的（`CheckContext.metric`），所以本插件不需要、
  * 也不应该注入 `ctx.structMetrics`：注入了就等于"规范插件知道指标注册表长什么样"，
- * 多一个可反向依赖特化的入口。只 inject 一个槽位也让 profile 清单更直白：
+ * 多一个可反向依赖特化的入口。只 inject 一个槽位也让配置清单更直白：
  * 装本插件 = 多了一批条文，与装哪个特化无关。
  *
  * 若部署方没装提供 `storey.drift-ratio` 的特化，本插件仍会正常装载——
@@ -80,7 +80,7 @@ export const PLASTIC_HINGE_CAPACITY_PROVIDER: PlasticHingeCapacityProvider = {
  * 本插件提供的全部验算规格（按计算书顺序）。
  *
  * 导出常量而不是在构造函数里内联：让"这个插件到底覆盖了哪些条文"成为可 `import`
- * 的事实——profile 清单、文档与测试引用同一份，不会各说一套。
+ * 的事实——配置清单、文档与测试引用同一份，不会各说一套。
  *
  * 将来加条文时只往这里追加；`runChecks()` 的输出顺序就是这里的顺序。
  */

@@ -989,7 +989,7 @@ const SCOPE_INCLUDED: readonly string[] = [
   'surface 构件按有厚度板体：外表面积 = 2 × 平面面积 + thickness × 平面轮廓周长，内表面积 = 0。',
   'solid 构件外表面积 = 全部外表面三角形面积之和（tet4 四个三角面，hex8 六个四边形按 1-2-3 + 1-3-4 三角化），内表面积 = 0；cable 按圆形截面由面积反推周长 × 长度，内表面积 = 0。',
   '体积、质量与未统计项由本插件内置的材料派生统一计算（原 ADR-0086 能力已并入）；重量(kN) = 体积(m³) × elastic.density(kN/m³)，质量(t) = 重量(kN) ÷ 9.80665，重度缺失 / 非法时体积保留、重量与质量不可用。',
-  '组过滤只按当前选中的单个组（成员由构件 groupIds 去重）；不解析 attributes.storey，不依赖多高层 Addon。',
+  '组过滤只按当前选中的单个组（成员由构件 groupIds 去重）；不解析 attributes.storey，不依赖多高层扩展包。',
 ]
 
 const SCOPE_EXCLUDED: readonly string[] = [
@@ -1206,7 +1206,7 @@ export function readQuantityTakeoff(
         issues: [
           issue(
             'capability-missing',
-            '当前 profile 没有结构工作台（bio-plugin-struct-workbench），无法读取当前项目文档来做工程量统计。',
+            '当前配置没有结构工作台（bio-plugin-struct-workbench），无法读取当前项目文档来做工程量统计。',
             'document',
           ),
         ],

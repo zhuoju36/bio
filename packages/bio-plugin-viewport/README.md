@@ -12,7 +12,7 @@ profile（modeling / arch-scheme / struct）
 
 ## 它做什么
 
-- 在 profile 清单里声明 `capabilities: ['viewport3d']`、`provides: ['viewport3d']`；
+- 在配置清单里声明 `capabilities: ['viewport3d']`、`provides: ['viewport3d']`；
 - 服务端 `ctx.viewport3d` 提供 `Viewport3dService`：
   - `policy`：默认 DPR 上限 / 自动首帧 / 按需渲染（`'on-demand'`）；
   - `createHost(options)`：委托内核 `createViewportHost`，只补齐策略字段；
@@ -57,7 +57,7 @@ await host.use(viewportPlugin, { maxPixelRatio: 2 })
 host.ctx.viewport3d.createHost({ container, units: { length: 'm' } })
 ```
 
-浏览器（薄插件客户端已由 profile 下发时）：
+浏览器（薄插件客户端已由配置下发时）：
 
 ```js
 const viewport3d = globalThis.__bioViewport3d

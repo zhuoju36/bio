@@ -11,16 +11,16 @@
  *
  * 服务端仍然不需要注册任何服务：命令注册表/历史/会话都在浏览器侧，由宿主
  * 的 `createCommandService()` 建立并经 `api.commands` 下发。保留一个合法的
- * cordis 组件是 profile 清单 `entry` 的要求（loader 会 `import()` 并 `ctx.use()`）。
+ * cordis 组件是配置清单 `entry` 的要求（loader 会 `import()` 并 `ctx.use()`）。
  *
  * 能力声明有两层，缺一不可：
  *
- *  1. profile 清单的 `capabilities: ['bio.command.dock']`——装配期可审计；
+ *  1. 配置清单的 `capabilities: ['bio.command.dock']`——装配期可审计；
  *  2. 客户端 `apply` 调 `api.commands.declareCapability(...)`——运行期可查询，
  *     且卸载时随插件一起撤销。
  */
 
-/** 插件 id，与 profile 清单、面板/命令 id 前缀保持一致。 */
+/** 插件 id，与配置清单、面板/命令 id 前缀保持一致。 */
 export const PLUGIN_ID = 'bio-plugin-command'
 
 /** 命令坞 capability：表示本插件能提供统一的命令 dock 适配层。 */
@@ -48,7 +48,7 @@ export interface CommandPluginComponent {
  *
  * 客户端注册（capability + dock tab）在 `client/index.js`，因为命令坞是
  * 浏览器界面；把服务端 `apply` 留空也让插件可以在没有 DOM 的 Node 装配里
- * 正常装载（profile 装配测试与 `bio-host` 的 closed-loop 都走这条路）。
+ * 正常装载（配置装配测试与 `bio-host` 的 closed-loop 都走这条路）。
  */
 const plugin: CommandPluginComponent = {
   id: PLUGIN_ID,

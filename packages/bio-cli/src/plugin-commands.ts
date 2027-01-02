@@ -81,7 +81,7 @@ export interface ManagedPackageCommandSpec<TEntry extends UserPluginRecord> {
   readonly commandName: string
   readonly title: string
   readonly itemLabel: string
-  readonly dirFlag: '--plugins-dir' | '--suites-dir'
+  readonly dirFlag: '--plugins-dir' | '--bundles-dir'
   readonly dirEnvName: string
   readonly defaultDir: (env: Readonly<Record<string, string | undefined>>) => string
   readonly scan: ScanUserPluginsFn<TEntry>
@@ -121,7 +121,7 @@ export function formatPluginHelpText(version: string): string {
 
 export function parseManagedCommandArgs(
   argv: readonly string[],
-  options: { readonly dirFlag?: '--plugins-dir' | '--suites-dir'; readonly itemLabel?: string } = {},
+  options: { readonly dirFlag?: '--plugins-dir' | '--bundles-dir'; readonly itemLabel?: string } = {},
 ): ParsePluginResult {
   const dirFlag = options.dirFlag ?? '--plugins-dir'
   const itemLabel = options.itemLabel ?? '插件'

@@ -839,7 +839,7 @@ test('系统提示分层：planner / modeler / reviewer 都带结构领域段与
   assert.match(tailOf(modeler), /struct\.update_member（reversible）/)
 })
 
-test('系统提示按 profile 选择：arch-scheme 队长用建筑方案段，每步重读动态上下文', async () => {
+test('系统提示按配置选择：arch-scheme 队长用建筑方案段，每步重读动态上下文', async () => {
   let reads = 0
   const { runtime, requests } = harness({
     handler: () => textReply('我是建筑方案三维设计助手。'),
@@ -865,12 +865,12 @@ test('系统提示按 profile 选择：arch-scheme 队长用建筑方案段，�
     )?.content ?? ''
   assert.match(system, /建筑方案三维设计助手/)
   assert.doesNotMatch(system, /结构建模与分析助手/)
-  assert.match(tail, /当前 profile：arch-scheme（能力：cad3d、ai）/)
+  assert.match(tail, /当前配置：arch-scheme（能力：cad3d、ai）/)
   assert.match(tail, /struct\.get_document（read）/, '动态上下文列出运行时真实工具')
   assert.match(tail, /【动态上下文】/)
 })
 
-test('系统提示按 profile 选择：arch-scheme 计划里 planner / modeler / reviewer 都带建筑方案段', async () => {
+test('系统提示按配置选择：arch-scheme 计划里 planner / modeler / reviewer 都带建筑方案段', async () => {
   const { handler } = planHandler()
   const { runtime, requests } = harness({
     handler,
@@ -899,7 +899,7 @@ test('系统提示按 profile 选择：arch-scheme 计划里 planner / modeler /
       )?.content ?? ''
     assert.match(system, /建筑方案三维设计助手/, '每个角色都要有建筑方案领域段')
     assert.doesNotMatch(system, /结构建模与分析助手/)
-    assert.match(tail, /当前 profile：arch-scheme/)
+    assert.match(tail, /当前配置：arch-scheme/)
     assert.match(tail, /【动态上下文】/)
   }
   const plannerSystem = calls.find((request) => request.role === 'planner')?.messages[0].content ?? ''

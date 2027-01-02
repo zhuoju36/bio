@@ -7,7 +7,7 @@
  *
  * ## 分工：工作台只派发意图，渲染与状态在视口
  *
- * 工作台与视口是两个客户端插件（换 profile 可能只装一个），不能互相 import。
+ * 工作台与视口是两个客户端插件（换配置可能只装一个），不能互相 import。
  * 这里只做三件事：
  *  1. 画一个带勾选槽的开关按钮（`checked` 表达按下态）；
  *  2. 切换时向窗口派发 `bio:struct-show-releases`，`detail = { visible }`
@@ -45,7 +45,7 @@ export const RELEASES_STORAGE_KEY = 'bio.struct.show-releases'
 /**
  * 视口侧显示偏好键（只读镜像，见文件头）。
  *
- * 不 import `bio-plugin-struct`：那是另一个客户端插件，换 profile 可能不装；
+ * 不 import `bio-plugin-struct`：那是另一个客户端插件，换配置可能不装；
  * 这里只把**已公开的存储键**当数据契约读取，写仍然由视口自己做。
  */
 export const STRUCT_DISPLAY_STORAGE_KEY = 'bio-plugin-struct.display.v1'

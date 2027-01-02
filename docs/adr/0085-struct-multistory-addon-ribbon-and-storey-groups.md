@@ -1,5 +1,8 @@
 # ADR-0085：多高层可选 Addon 拆分、显式楼层编组指定与独立「多高层」Ribbon
 
+> **术语沿革（ADR-0107）**：本文中的 `bio-suite-*` / Suite / `BIO_SUITES_DIR` / `bio suite` 等名称已统一为 `bio-bundle-*` / Bundle / `BIO_BUNDLES_DIR` / `bio bundle`；历史正文保留原貌，实施与新增文档以 ADR-0107 为准。
+
+
 - **状态**：已实施（M1；M2 待实施）
 - **日期**：2026-12-28
 - **影响**：

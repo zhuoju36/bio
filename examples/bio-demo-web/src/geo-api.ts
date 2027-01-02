@@ -5817,7 +5817,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    * `store.replaceDocument` 再校验一次并把历史重置为空。任一步失败都不碰
    * 当前文档与历史——用户不会遇到“导入失败但文档已经被清了一半”。
    *
-   * 非 cad3d profile 的 503 在 `server.ts` 的能力门禁里先于本函数返回，
+   * 非 cad3d 配置的 503 在 `server.ts` 的能力门禁里先于本函数返回，
    * 这里不考虑插件装配。
    */
   function import3dm(body: unknown, options?: GeoWriteOptions): GeoApiResponse {

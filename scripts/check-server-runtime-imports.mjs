@@ -4,8 +4,8 @@
  *
  * 背景：`@building-in-one/bio-server`（`examples/bio-demo-web`）在桌面端打包
  * （`pnpm deploy --prod`）与独立 npm 安装时，只会安装 `package.json` 的
- * `dependencies`，不会安装 `devDependencies`（专业套件与可选插件都在
- * `devDependencies` 中，运行时通过套件/插件机制按需加载）。
+ * `dependencies`，不会安装 `devDependencies`（安装包与可选插件都在
+ * `devDependencies` 中，运行时通过安装包/插件机制按需加载）。
  *
  * 一旦 `server.ts` 或其静态依赖的任意子模块出现对非 `dependencies` 包的顶层
  * 静态 `import` / `export ... from`，桌面端 `.exe` / `.dmg` 与独立 npm 安装
@@ -268,12 +268,12 @@ function main() {
       `[server-imports] ❌ 发现 ${allViolations.length} 处不在 @building-in-one/bio-server dependencies 中的静态运行时导入：`,
     )
     for (const v of allViolations) {
-      const origin = v.inDevDependencies ? '位于 devDependencies（可选插件/套件）' : '未在 package.json 声明'
+      const origin = v.inDevDependencies ? '位于 devDependencies（可选插件/Bundle）' : '未在 package.json 声明'
       console.error(`  - [${v.phase}] ${v.chain.join(' -> ')} -> ${v.specifier}（${v.packageName}：${origin}）`)
     }
     console.error(
       '\n修复方向：若该包为服务端必需依赖，加入 examples/bio-demo-web/package.json 的 dependencies；' +
-        '若为可选专业套件插件，改为运行期按需动态 import()（并优先通过激活 profile 清单解析）。',
+        '若为可选安装包插件，改为运行期按需动态 import()（并优先通过激活配置清单解析）。',
     )
     process.exit(1)
   }

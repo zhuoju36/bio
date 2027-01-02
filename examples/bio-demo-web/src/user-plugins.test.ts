@@ -16,7 +16,7 @@ import {
   userPluginIdsInProfile,
 } from './user-plugins.ts'
 
-test('loadExternalUserPlugins + composeProfileWithUserPlugins：合入 profile、支持插件开关与客户端目录解析', () => {
+test('loadExternalUserPlugins + composeProfileWithUserPlugins：合入配置、支持插件开关与客户端目录解析', () => {
   const root = mkdtempSync(join(tmpdir(), 'bio-demo-user-plugins-'))
   try {
     const extDir = join(root, 'custom-panel')

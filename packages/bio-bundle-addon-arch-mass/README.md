@@ -1,6 +1,6 @@
 # `@building-in-one/bio-bundle-addon-arch-mass`
 
-建筑方案体块语义的官方 addon（[ADR-0066](../../docs/adr/0066-arch-scheme-massing-and-levels.md)）。
+建筑方案体块语义的官方扩展包（[ADR-0066](../../docs/adr/0066-arch-scheme-massing-and-levels.md)）。
 
 只做数据与组合：暴露清单（`ARCH_MASS_ADDON`）与 `createArchSchemeArchMassProfile()`。
 不包含 UI、安装或插件业务代码——客户端 UI 在
@@ -14,11 +14,11 @@
 | 插件 | `bio-plugin-arch-mass`（`provides/capabilities: ['arch-mass']`，客户端入口 `./client/index.js`） |
 | 权限 | `ui.ribbon`、`cad.read`、`cad.write` |
 
-## 为什么是 addon
+## 为什么是扩展包
 
 `modeling`（纯三维建模）是**独立装配**；体块语义进 base 会让任何组合
 `arch-scheme` 的地方自动多出「体块」页签、标高/轴网/单体标注与派生楼板线。
-addon 让建筑专业能力显式、可审计、可整体卸载，也让第三方 addon 走同一条
+扩展包让建筑专业能力显式、可审计、可整体卸载，也让第三方扩展包走同一条
 `composeBundles` 路径。
 
 ## 装配

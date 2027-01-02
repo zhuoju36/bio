@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import { composeBundles, validateBioBundle } from '@building-in-one/bio-bundle'
-import { STRUCT_SUITE_BUNDLE } from '@building-in-one/bio-suite-struct'
+import { STRUCT_BUNDLE } from '@building-in-one/bio-bundle-struct'
 
 import { STRUCT_MULTISTORY_ADDON, STRUCT_MULTISTORY_ADDON_LAYER_ID } from './manifest.ts'
 import { createStructMultistoryProfile } from './profile.ts'
@@ -28,7 +28,7 @@ test('multistory addon：清单是合法的 addon bundle，只扩展 struct 的 
   ])
   assert.deepEqual(STRUCT_MULTISTORY_ADDON.engines, { bio: '>=0.1.0' })
   assert.deepEqual(
-    STRUCT_MULTISTORY_ADDON.layers.map((layer) => layer.bundle),
+    STRUCT_MULTISTORY_ADDON.layers.map((layer) => layer.layerId),
     [STRUCT_MULTISTORY_ADDON_LAYER_ID],
   )
   const manifest = STRUCT_MULTISTORY_ADDON.layers[0]?.manifests[0]
@@ -42,16 +42,16 @@ test('multistory addon：清单是合法的 addon bundle，只扩展 struct 的 
   assert.equal(manifest.trustLevel, 'official')
 })
 
-test('multistory addon：与 struct base 组合成功，addon 层排在 base 之后', () => {
+test('multistory addon：与 struct base 组合成功，扩展包层排在 base 之后', () => {
   const composition = composeBundles({
-    base: STRUCT_SUITE_BUNDLE,
+    base: STRUCT_BUNDLE,
     addons: [STRUCT_MULTISTORY_ADDON],
   })
   assert.deepEqual(composition.diagnostics, [])
   assert.equal(composition.ok, true)
   assert.ok(composition.profile !== null)
-  const layerBundles = composition.profile.layers.map((layer) => layer.bundle)
-  assert.equal(layerBundles.at(-1), STRUCT_MULTISTORY_ADDON_LAYER_ID, 'addon 层必须叠加在 base 之后')
+  const layerIds = composition.profile.layers.map((layer) => layer.layerId)
+  assert.equal(layerIds.at(-1), STRUCT_MULTISTORY_ADDON_LAYER_ID, '扩展包层必须叠加在 base 之后')
   const manifestIds = composition.profile.layers.flatMap((layer) =>
     layer.manifests.map((manifest) => manifest.id),
   )
@@ -68,7 +68,7 @@ test('multistory addon：与 struct base 组合成功，addon 层排在 base 之
 test('multistory addon：createStructMultistoryProfile 与组合器结果一致', () => {
   assert.deepEqual(
     createStructMultistoryProfile(),
-    composeBundles({ base: STRUCT_SUITE_BUNDLE, addons: [STRUCT_MULTISTORY_ADDON] }).profile,
+    composeBundles({ base: STRUCT_BUNDLE, addons: [STRUCT_MULTISTORY_ADDON] }).profile,
   )
 })
 

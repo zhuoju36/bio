@@ -87,12 +87,12 @@ export interface RibbonTabSpec {
   /**
    * 即使一条命令都没有也显示这个选项卡。
    *
-   * 普通选项卡没有命令就**隐藏**：平台按 profile 装配，cad-only 下没有结构
+   * 普通选项卡没有命令就**隐藏**：平台按配置装配，cad-only 下没有结构
    * 插件，建模/定义/荷载……如果仍渲染就会变成 7 个空页签（实测截图里正是
    * 同时出现外壳空页签 + CAD 自己的第二条 ribbon）。
    *
    * 只给平台级"常驻入口"用：目前是「工具」——宿主工具的外层入口，具体命令
-   * 由插件陆续补；保留它是为了 cad-only 与 struct 两个 profile 的选项卡条
+   * 由插件陆续补；保留它是为了 cad-only 与 struct 两个配置的选项卡条
    * 都有稳定的工具入口，而不是一个随命令数量忽隐忽现的页签。
    *
    * 专业插件要让"暂无命令"的页签可见时应声明 {@link RibbonTabSpec.empty}
@@ -136,9 +136,9 @@ export type RibbonGroupLabel = string | (() => string)
  * 先"画"，再"定义"，再按对象指定，然后"加荷载"，最后"算"和"看"。
  *
  * P349：原「指定」（assign）页的按钮按对象拆到节点 / 框架 / 面 / 体块 / 连接
- * 五个页签。五个页签保留在平台默认表里，其它 profile 没有对应命令时由
+ * 五个页签。五个页签保留在平台默认表里，其它配置没有对应命令时由
  * `syncTabVisibility()` 判定为空并**不挂进 DOM**（空页签在界面上不存在），
- * 所以 cad / arch 等 profile 的页签条不会多出五格。
+ * 所以 cad / arch 等配置的页签条不会多出五格。
  * 旧 `assign` 页签仍留在表里（别的宿主仍可能注册 assign 命令）；struct
  * profile 不再注册任何 assign 命令，它同样按空页签规则自动消失。
  *
@@ -170,8 +170,8 @@ export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
    *
    * 顺序与 SAP2000 / MIDAS 的"按对象找命令"一致：节点 → 框架 → 面 → 体块 →
    * 连接。`order` 用 31–35 的连续槽位，保证它们严格落在「定义」30 与
-   * 「荷载」50 之间；不占用 `assign` 的 40，是因为旧宿主/其它 profile 仍可能
-   * 注册 assign 命令（空 assign 页签在 struct profile 下自动隐藏）。
+   * 「荷载」50 之间；不占用 `assign` 的 40，是因为旧宿主/其它配置仍可能
+   * 注册 assign 命令（空 assign 页签在 struct 配置下自动隐藏）。
    *
    * `id` 用复数（`frames` / `surfaces` / `solids` / `links`）避免与 CAD 插件的
    * `surface` / `solid` 页签 id 冲突：同一个 shell 可能同时装配结构工作台与
@@ -185,7 +185,7 @@ export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
   /**
    * 「指定」（Assign）：保留空页签给仍使用它的宿主/profile。
    *
-   * P349 起 struct profile 的两组命令（定义页截面、指定页五组属性）都迁到
+   * P349 起 struct 配置的两组命令（定义页截面、指定页五组属性）都迁到
    * 上面的对象页签，这里不再注册任何命令；`bio-ui` 的可见性规则是"没有命令
    * 的页签不挂进 DOM"，所以用户看不到空「指定」页。
    * 不删这个槽位是刻意的：删掉平台页签会让**别的 profile** 注册的 assign
@@ -433,11 +433,11 @@ export interface Ribbon {
   /** 切换选项卡；未知 id 告警并忽略。 */
   setActiveTab(id: string): void
   /**
-   * 调整选项卡顺序（专业 profile 可按需把「视图」提前）。
+   * 调整选项卡顺序（专业配置可按需把「视图」提前）。
    * 只改这一个 tab 的 order，随后按 order/注册序重排；未知 id 返回 false。
    */
   setTabOrder(id: string, order: number): boolean
-  /** 改写选项卡显示标题（专业 profile 可把「定义」改名为「编辑」）。 */
+  /** 改写选项卡显示标题（专业配置可把「定义」改名为「编辑」）。 */
   setTabTitle(id: string, title: RibbonTabTitle): boolean
   /**
    * 启用 / 禁用选项卡头。返回是否命中该选项卡（未知 id 返回 `false`）。
@@ -548,7 +548,7 @@ interface TabEntry {
   title: string
   /** 标题来源：函数在 `refresh()` 时重新求值；字符串保持不变。 */
   titleSource: RibbonTabTitle
-  /** 可由 `setTabOrder()` 调整（仅当前 profile 的显示顺序）。 */
+  /** 可由 `setTabOrder()` 调整（仅当前配置的显示顺序）。 */
   order: number
   readonly seq: number
   /** 见 {@link RibbonTabSpec.keepEmpty}：命令清空后仍然显示。 */
@@ -933,7 +933,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
    *
    * 装配期间命令是陆续注册的（宿主文件命令 → 插件命令），如果每次有新的
    * 非空选项卡就抢焦点，用户点过的页签会被抢走。没有用户选择时（且没有
-   * 持久化偏好）按"第一个非空选项卡"自动落位，CAD profile 因此会落在
+   * 持久化偏好）按"第一个非空选项卡"自动落位，CAD 配置因此会落在
    * CAD「开始」页，而不是空的结构页。
    */
   let userPinned = false
@@ -955,8 +955,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
 
   // ── 选项卡 ──────────────────────────────────────────────────
   const insertTab = (entry: TabEntry): void => {
-    // **「文件」永远是第一页签**（所有 profile 一致）：
-    // 它是宿主级入口（打开/保存/切换专业），用户找文件时视线固定扫最左；
+    // **「文件」永远是第一页签**（所有配置一致）：
+    // 它是宿主级入口（打开/保存/切换配置），用户找文件时视线固定扫最左；
     // 不能被插件用更小的 order 挤到后面（CAD 的「开始」曾 order=10 插到它前面）。
     if (entry.id === 'file') {
       tabs.splice(0, 0, entry)
@@ -1177,7 +1177,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
 
   syncTabVisibility()
   // 即使一个可见选项卡都没有，选项卡条也要有品牌与折叠按钮——它们是平台
-  // 机制，不该因为当前 profile 还没注册命令就消失。
+  // 机制，不该因为当前配置还没注册命令就消失。
   syncTabBar()
   // 初始激活不发 onStateChange：那会把"刚启动、命令还没注册完"的临时落位
   // 写回布局，下次启动反而记住一个中间态。
@@ -2207,7 +2207,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     commands.set(id, entry)
     renderAll()
     // 新命令可能让一个原本隐藏的选项卡出现；没有用户选择时自动落位到
-    // "第一个有内容的选项卡"（CAD profile 的「开始」页就是这样出现的）。
+    // "第一个有内容的选项卡"（CAD 配置的「开始」页就是这样出现的）。
     syncTabVisibility()
     syncActiveTab()
 

@@ -22,7 +22,7 @@
  *
  * ## 为什么还要 `api.services.subscribe`
  *
- * arch-scheme 的装配顺序是"日照 addon 先、场地 addon 后"（见
+ * arch-scheme 的装配顺序是"日照扩展包先、场地扩展包后"（见
  * `examples/bio-demo-web/src/profiles.ts`），日照 `apply()` 时场地服务可能还没
  * 发布。`services.subscribe(id, …)` 在服务发布/撤销时通知，本模块据此延迟
  * attach，而不是假设服务已存在。

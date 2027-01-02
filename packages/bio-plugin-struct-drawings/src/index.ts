@@ -8,12 +8,12 @@
  * `GET /api/struct/document.json`，在浏览器里按所选规格/方向生成图纸并下载。
  *
  * 这里只导出稳定契约常量与一个最小的合法 cordis 组件（`apply` 为空）。
- * profile 清单的 `entry` 是**服务端**装载入口，loader 会 `import()` 它并
+ * 配置清单的 `entry` 是**服务端**装载入口，loader 会 `import()` 它并
  * `ctx.use()`；返回带 `apply` 的对象是最小的合法形态。没有 `inject`：不依赖
  * 任何槽位，装不装都不影响其它插件。
  */
 
-/** 插件 id，与 profile 清单、客户端模块、Ribbon 页签前缀保持一致。 */
+/** 插件 id，与配置清单、客户端模块、Ribbon 页签前缀保持一致。 */
 export const STRUCT_DRAWINGS_PLUGIN_ID = 'bio-plugin-struct-drawings'
 
 /** 只读输入契约：绘图数据来自当前结构文档，不新增服务端能力。 */

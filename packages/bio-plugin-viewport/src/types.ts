@@ -6,13 +6,13 @@
  * 浏览器文件，不能 import 本包的 `dist`。
  */
 
-/** 插件 id，与 profile 清单、客户端静态目录 `/plugins/<id>/` 一致。 */
+/** 插件 id，与配置清单、客户端静态目录 `/plugins/<id>/` 一致。 */
 export const PLUGIN_ID = 'bio-plugin-viewport'
 
 /**
  * 三维视口能力标签。
  *
- * 专业插件/宿主据此判断"当前 profile 声明了三维视口能力"，**不**用它
+ * 专业插件/宿主据此判断"当前配置声明了三维视口能力"，**不**用它
  * 判断视口是否真的可用：能力标签是装配期声明，视口实现始终来自
  * `@building-in-one/bio-viewport` 库。
  */

@@ -8,7 +8,7 @@ import {
   parseCliArgs,
 } from './args.ts'
 
-test('默认参数启动三维建模套件 modeling 与端口 5199', () => {
+test('默认参数启动三维建模工作台 modeling 与端口 5199', () => {
   const res = parseCliArgs([], {})
   assert.equal(res.ok, true)
   if (!res.ok) return
@@ -58,7 +58,7 @@ test('非法端口与未知参数返回显式错误', () => {
   assert.equal(missingVal.ok, false)
 })
 
-test('帮助文本包含默认套件 modeling 与 headless 选项', () => {
+test('帮助文本包含默认配置 modeling 与 headless 选项', () => {
   const help = formatHelpText('0.1.0')
   assert.match(help, /modeling/)
   assert.match(help, /--no-open/)
@@ -78,7 +78,7 @@ test('bio serve --headless：自动关闭打开浏览器，解析策略参数并
   assert.equal(local.args.allowSolve, true)
   assert.equal(local.args.confirmPolicy, 'require')
   assert.equal(local.args.allowProfileSwitch, true)
-  assert.equal(local.args.allowSuiteManage, false)
+  assert.equal(local.args.allowBundleManage, false)
 
   // 非回环 host 无 token 直接拒绝。
   const missingToken = parseCliArgs(['serve', '--headless', '--host', '0.0.0.0'], {})
@@ -96,7 +96,7 @@ test('bio serve --headless：自动关闭打开浏览器，解析策略参数并
       '/tmp/bio-ws',
       '--confirm-policy=reversible-auto',
       '--no-profile-switch',
-      '--allow-suite-manage',
+      '--allow-bundle-manage',
     ],
     {},
   )
@@ -107,7 +107,7 @@ test('bio serve --headless：自动关闭打开浏览器，解析策略参数并
   assert.equal(full.args.workspaceRoot, '/tmp/bio-ws')
   assert.equal(full.args.confirmPolicy, 'reversible-auto')
   assert.equal(full.args.allowProfileSwitch, false)
-  assert.equal(full.args.allowSuiteManage, true)
+  assert.equal(full.args.allowBundleManage, true)
 
   // 非法 confirm-policy 报错。
   const badPolicy = parseCliArgs(['--headless', '--confirm-policy', 'invalid'], {})

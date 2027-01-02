@@ -366,7 +366,7 @@ test('启动失败：loadFemrsModule 对坏路径抛可操作错误（不依赖 
     (error: unknown) => {
       assert.ok(error instanceof SolveKernelUnavailableError)
       assert.match(error.message, /找不到求解内核/)
-      assert.match(error.message, /重新安装结构套件/)
+      assert.match(error.message, /重新安装结构工作台/)
       return true
     },
   )

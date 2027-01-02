@@ -6,9 +6,9 @@ M0 的契约是它的基础）。
 
 ## 装到哪
 
-**只**通过官方 addon `@building-in-one/bio-bundle-addon-site` 叠加到
+**只**通过官方扩展包 `@building-in-one/bio-bundle-addon-site` 叠加到
 `arch-scheme`；`modeling`（纯三维建模）、`cad-only`、`struct`、`bim` 都不装。
-`examples/bio-demo-web/src/profile-bundle.test.ts` 用真实 addon 钉住"不泄漏"。
+`examples/bio-demo-web/src/profile-bundle.test.ts` 用真实扩展包钉住"不泄漏"。
 
 ## 提供什么
 

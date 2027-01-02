@@ -37,7 +37,7 @@
 - 求解结果**不写进 `project.json`**（ADR-0017）；结果文件也不是用户长期资产，长期保存请使用导出功能。
 - `.dsp` zip 容器、`disciplines/struct/model.json`、`history/`、`blobs/` 是
   [ARCHITECTURE.md §7](ARCHITECTURE.md) 中的规划形态，截至本文件基线尚未落地，不是当前的磁盘格式。
-- 工作区配置、profile、UI 布局、`femrs.lock.json`、原生几何格式、CSV/S2K/导出文件不在本文范围。
+- 工作区设置、配置（Profile）、UI 布局、`femrs.lock.json`、原生几何格式、CSV/S2K/导出文件不在本文范围。
 - 本文给的是“人类可读规范”；不是 JSON Schema 生成器输入。深层可选字段以源码类型为准。
 
 ## 2. 结构工程文档：`project.json`

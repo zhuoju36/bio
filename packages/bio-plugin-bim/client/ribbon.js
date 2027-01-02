@@ -28,11 +28,11 @@
  *
  * ## 宿主默认文件命令
  *
- * BIM profile 还装了宿主层面的文件能力（「新建」等，由 `app.js` 注册）。
+ * BIM 配置还装了宿主层面的文件能力（「新建」等，由 `app.js` 注册）。
  * 本插件是只读查看器，这些命令在这里没有意义，必须从「开始 → 文件」组里
  * 消失，给 BIM 自己的项目文件组让位。bio-ui 的 `Ribbon` 只有
  * `registerCommand`（返回**自己**的注销函数），
- * **没有**按 profile 隐藏别人的命令/提供命令可见性过滤的 API（见
+ * **没有**按配置隐藏别人的命令/提供命令可见性过滤的 API（见
  * `packages/bio-ui/src/ribbon.ts` 的 `Ribbon` 接口）；而本任务的边界是
  * 只改 `packages/bio-plugin-bim/**`，不能动 bio-ui / examples。
  * 因此这里用宿主本来就给插件的样式注入器 `api.injectStylesOnce`，按
@@ -92,7 +92,7 @@ export const BIM_LINK_GROUP = Object.freeze({ id: 'link', label: t("bim.links") 
 export const BIM_CLASH_GROUP = Object.freeze({ id: 'clash', label: t("bim.clash") })
 
 /**
- * 宿主注册的文件命令 id（BIM profile 下要从「开始 → 文件」组隐藏）。
+ * 宿主注册的文件命令 id（BIM 配置下要从「开始 → 文件」组隐藏）。
  *
  * 列出已知的多个命名变体而不是用 `^bio.file.` 前缀：前缀会连
  * `bio.file.settings`（设置）一起隐藏，而设置是宿主级系统命令，应该保留。
@@ -449,7 +449,7 @@ export function createBimRibbonCommands({ store, api }) {
           await store.openProject(path, { reconnect })
           return
         }
-        // M4：新宿主与结构套件的「打开」同一入口（桌面原生对话框 / 浏览器上传）。
+        // M4：新宿主与结构工作台的「打开」同一入口（桌面原生对话框 / 浏览器上传）。
         const picked = await pickFileWithHost(api, {
           accept: '.json,application/json',
           title: t("bim.open-bim-project"),

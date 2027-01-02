@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "官方 addon bundle：建筑方案经济技术指标实时核算（「指标」Ribbon 页签 / 实时 KPI 看板 / 300ms 节流重算），只叠加到 arch-scheme",
+  "description": "官方扩展包：建筑方案经济技术指标实时核算（「指标」Ribbon 页签 / 实时 KPI 看板 / 300ms 节流重算），只叠加到 arch-scheme",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

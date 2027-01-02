@@ -14,7 +14,7 @@
  *
  * ## 工具表来源：import 纯函数注册表，不读 `/api/tools`
  *
- * 起服务读 `/api/tools` 需要端口、profile 与装配环境，CI 里又慢又不稳；工具工厂
+ * 起服务读 `/api/tools` 需要端口、配置与装配环境，CI 里又慢又不稳；工具工厂
  * 是**纯函数**（`execute` 不被调用），直接 import 就能拿到同一份 name/impact/
  * description。为此注册表模块经 `@building-in-one/bio-sdk` 的 dist 解析，所以本脚本
  * **要求先 `pnpm run build`**（`pnpm test` 本来就先 build）。缺构建时给出明确提示，
@@ -55,7 +55,7 @@ export const REQUIRED_TOPICS = [
   'loads-cases-combinations',
   'supports-links-rigidlinks',
   'analysis-results',
-  // 多高层结构（ADR-0085）：可选官方 Addon，默认 struct 不含；手册必须覆盖。
+  // 多高层结构（ADR-0085）：可选官方扩展包，默认 struct 不含；手册必须覆盖。
   'multistory',
   'groups-stages',
   'import-export',
@@ -108,28 +108,28 @@ export const INTERNAL_TOOLS = new Map([
 ])
 
 /**
- * 需要额外安装官方 Addon 后才可用的工具（ADR-0085）。
+ * 需要额外安装官方扩展包后才可用的工具（ADR-0085）。
  *
- * 默认 `struct` profile **不包含**这些工具；生成默认 Headless 工具统计与
+ * 默认 `struct` 配置**不包含**这些工具；生成默认 Headless 工具统计与
  * `bio-struct` Skill 时必须把它们排除，否则会谎报“当前可用工具数”。但它们
  * 仍保留在手册与工具索引里，并明确标注可用条件。
  */
 export const OPTIONAL_ADDON_TOOLS = new Map([
   [
     'struct.list_storeys',
-    '需安装多高层结构 Addon（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
+    '需安装多高层结构扩展包（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
   ],
   [
     'struct.set_storey_groups',
-    '需安装多高层结构 Addon（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
+    '需安装多高层结构扩展包（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
   ],
   [
     'struct.propose_storeys',
-    '需安装多高层结构 Addon（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
+    '需安装多高层结构扩展包（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
   ],
   [
     'struct.storey_metrics',
-    '需安装多高层结构 Addon（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
+    '需安装多高层结构扩展包（@building-in-one/bio-bundle-addon-struct-multistory）后可用',
   ],
 ])
 
@@ -157,7 +157,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../examples/bio-demo-web/src/struct-tools-help.ts'),
       // 三维 CAD 的客户端工具表（纯函数；只读 name/impact/description，不执行）。
       import('../packages/bio-plugin-cad3d/client/geo-ai-client-tools.js'),
-      // 二维图纸的客户端工具表（P314）。与三维是**并列 profile**（cad-only vs
+      // 二维图纸的客户端工具表（P314）。与三维是**并列配置**（cad-only vs
       // arch-scheme），所以两边同名的 `cad.get_state` / `cad.create_line` 是
       // 同一份能力的两种实现；下面的并集按名字去重，不视为注册表撞名。
       import('../packages/bio-plugin-cad/client/tool-table.js'),
@@ -183,7 +183,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-struct/client/selection-ai-tools.js'),
       // BIM 查看（ADR-0058 M3）：客户端只读工具表（handler 不执行；假 store 只满足工厂前置）。
       import('../packages/bio-plugin-bim/client/tools.js'),
-      // 多高层结构（ADR-0085）：可选 Addon 的服务端工具表（只读 name/impact/description）。
+      // 多高层结构（ADR-0085）：可选扩展包的服务端工具表（只读 name/impact/description）。
       import('../packages/bio-plugin-struct-multistory/src/tools.ts'),
       // 结构工程量统计（ADR-0105）：默认内置插件服务端工具表。
       import('../packages/bio-plugin-struct-quantity-takeoff/src/tools.ts'),
@@ -316,14 +316,14 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       }),
       'client',
     ),
-    // 多高层结构（ADR-0085）：可选官方 Addon。工具只在插件装载时登记；手册生成
-    // 不启动 profile，因此直接取工具工厂（不执行 handler）。
+    // 多高层结构（ADR-0085）：可选官方扩展包。工具只在插件装载时登记；手册生成
+    // 不启动配置，因此直接取工具工厂（不执行 handler）。
     ...tagExecution(multistoryToolsModule.multistoryTools({ analysis: noAnalysis }), 'server'),
     // 工程量统计（ADR-0105）：默认内置；同上只取工厂定义。
     ...tagExecution(quantityTakeoffToolsModule.quantityTakeoffTools({ analysis: noAnalysis }), 'server'),
   ]
-  // 二维/三维 CAD 是并列 profile，同名的两条是同一能力的两种实现；
-  // 手册按名字覆盖一次即可，因此这里按名字去重（同 profile 内的重名仍由
+  // 二维/三维 CAD 是并列配置，同名的两条是同一能力的两种实现；
+  // 手册按名字覆盖一次即可，因此这里按名字去重（同配置内的重名仍由
   // 注册表自己拦，不归本脚本管）。
   const seen = new Map()
   const unique = []
@@ -581,7 +581,7 @@ function filterHeadlessStructTools(tools) {
   })
 }
 
-/** 可选 Addon 服务端工具（默认 profile 不含；单列进 Skill 但不算默认可用数）。 */
+/** 可选扩展包服务端工具（默认配置不含；单列进 Skill 但不算默认可用数）。 */
 function filterOptionalAddonStructTools(tools) {
   return tools.filter((tool) => {
     if (tool.execution === 'client') return false
@@ -610,7 +610,7 @@ function renderHeadlessSkillMd(structToolCount, optionalAddonToolCount = 0) {
   return [
     '---',
     'name: bio-headless',
-    'description: Use BiO (Building in One) in native HTTP headless mode without UI or built-in AI assistant — start the server, authenticate, dynamically switch discipline suites/profiles, inspect OpenAPI/tools, and invoke server tools safely.',
+    'description: Use BiO (Building in One) in native HTTP headless mode without UI or built-in AI assistant — start the server, authenticate, dynamically switch Bundles/Profiles, inspect OpenAPI/tools, and invoke server tools safely.',
     '---',
     '',
     '# BiO Headless HTTP API（自动生成，请勿手改）',
@@ -621,7 +621,7 @@ function renderHeadlessSkillMd(structToolCount, optionalAddonToolCount = 0) {
     '## 1. 启动无头服务端',
     '',
     '```bash',
-    '# 本机回环启动（默认 127.0.0.1:5199，允许动态切换已装套件、允许求解、内存修改自动放行）',
+    '# 本机回环启动（默认 127.0.0.1:5199，允许在已安装的安装包提供的配置间动态切换、允许求解、内存修改自动放行）',
     'bio serve --headless --profile struct --allow-solve --confirm-policy reversible-auto',
     '',
     '# 绑定非回环地址（如容器/局域网）时必须配置 Bearer Token',
@@ -631,19 +631,19 @@ function renderHeadlessSkillMd(structToolCount, optionalAddonToolCount = 0) {
     '常用启动策略开关：',
     '- `--allow-solve`（`BIO_ALLOW_AGENT_SOLVE=1`）：放行 `struct.run` / `struct.run_staged` 经正式求解后端执行（默认关闭，返回 403）。',
     '- `--confirm-policy require|reversible-auto|all-auto`：变更确认策略（默认 `require`；`reversible-auto` 自动放行内存建模，写盘仍需顶层 `confirmed: true`）。',
-    '- `--no-profile-switch`：禁止运行时 `POST /api/profile/switch`（默认允许在已安装套件间动态切换）。',
-    '- `--allow-suite-manage`：允许 HTTP 触发 `POST /api/suites/{install,update,remove}`（默认关闭，建议先用 `bio suite install` 预装）。',
+    '- `--no-profile-switch`：禁止运行时 `POST /api/profile/switch`（默认允许在已安装的安装包提供的配置间动态切换）。',
+    '- `--allow-bundle-manage`：允许 HTTP 触发 `POST /api/bundles/{install,update,remove}`（默认关闭，建议先用 `bio bundle install` 预装）。',
     '',
     '## 2. 核心 HTTP 接口',
     '',
     '| 接口 | 说明 |',
     '| --- | --- |',
     '| `GET /api/health` | 探活与脱敏策略自省（无需 Token，返回 `headless: true` 与 `headlessPolicy`） |',
-    '| `GET /api/profile` | 查询当前激活的 profile、已装配插件与 `capabilities` |',
-    '| `GET /api/suites` | 列出内置与已安装套件（可切换目标） |',
-    '| `POST /api/profile/switch` | 动态切换套件 `{"profileId":"struct","confirm":true}`；响应带新 `toolCount`，切换后必须重拉 `/api/tools` |',
-    '| `GET /api/tools` | 获取当前激活 profile 暴露的服务端工具清单 |',
-    '| `GET /api/openapi.json` | 获取当前激活 profile 的 OpenAPI 3.1.0 Schema（切换套件后实时更新） |',
+    '| `GET /api/profile` | 查询当前激活的配置、已装配插件与 `capabilities` |',
+    '| `GET /api/bundles` | 列出内置与已安装的安装包（可切换目标） |',
+    '| `POST /api/profile/switch` | 动态切换配置 `{"profileId":"struct","confirm":true}`；响应带新 `toolCount`，切换后必须重拉 `/api/tools` |',
+    '| `GET /api/tools` | 获取当前激活配置暴露的服务端工具清单 |',
+    '| `GET /api/openapi.json` | 获取当前激活配置的 OpenAPI 3.1.0 Schema（切换配置后实时更新） |',
     '| `POST /api/tools/call` | 执行服务端工具：`{"name":"...","arguments":{},"confirmed":true}` |',
     '| `GET / POST /api/sessions`、`DELETE /api/sessions/:id` | 多会话隔离管理；在请求头带 `X-Bio-Session-Id: <id>` 切换独立文档与历史 |',
     '| `POST / GET /api/jobs`、`GET /api/jobs/:id`、`POST /api/jobs/:id/cancel` | 异步长任务（`kind: "solve" \\| "tool"`，立即返回 202，避免长求解超时断开） |',
@@ -671,7 +671,7 @@ function renderHeadlessSkillMd(structToolCount, optionalAddonToolCount = 0) {
     '## 5. 专业领域 Skill 索引',
     '',
     `- **结构工程（默认 ${structToolCount} 个无头服务端工具）**：见 [\`../bio-struct/SKILL.md\`](../bio-struct/SKILL.md)（按需读取 \`references/\`，不要一次性注入全部工具）。`,
-    `- **多高层结构 Addon（可选，另有 ${optionalAddonToolCount} 个工具）**：默认 \`struct\` profile 不包含；安装 \`@building-in-one/bio-bundle-addon-struct-multistory\` 后才会出现在 \`GET /api/tools\`。`,
+    `- **多高层结构扩展包（可选，另有 ${optionalAddonToolCount} 个工具）**：默认 \`struct\` 配置不包含；安装 \`@building-in-one/bio-bundle-addon-struct-multistory\` 后才会出现在 \`GET /api/tools\`。`,
     '',
   ].join('\n')
 }
@@ -720,7 +720,7 @@ function renderBioCallPy() {
     '        "Usage:\\n"',
     '        "  bio_call.py [--session <id>] health\\n"',
     '        "  bio_call.py [--session <id>] profile\\n"',
-    '        "  bio_call.py [--session <id>] suites\\n"',
+    '        "  bio_call.py [--session <id>] bundles\\n"',
     '        "  bio_call.py [--session <id>] switch <profileId> [--confirm]\\n"',
     '        "  bio_call.py [--session <id>] tools [--owner <namespace>]\\n"',
     '        "  bio_call.py [--session <id>] openapi\\n"',
@@ -746,8 +746,8 @@ function renderBioCallPy() {
     '        status, body = request("GET", "/api/health")',
     '    elif cmd == "profile":',
     '        status, body = request("GET", "/api/profile", session_id=session_id)',
-    '    elif cmd == "suites":',
-    '        status, body = request("GET", "/api/suites", session_id=session_id)',
+    '    elif cmd == "bundles":',
+    '        status, body = request("GET", "/api/bundles", session_id=session_id)',
     '    elif cmd == "openapi":',
     '        status, body = request("GET", "/api/openapi.json", session_id=session_id)',
     '    elif cmd == "tools":',
@@ -834,9 +834,9 @@ function renderStructSkillMd(structTools, optionalAddonTools = []) {
     '',
     '## 1. 适用前提与命名空间',
     '',
-    '- 确保目标 BiO Headless 实例已激活 `struct` profile（必要时先 `POST /api/profile/switch {"profileId":"struct","confirm":true}`）。',
+    '- 确保目标 BiO Headless 实例已激活 `struct` 配置（必要时先 `POST /api/profile/switch {"profileId":"struct","confirm":true}`）。',
     `- 当前默认无头可用结构服务端工具共 **${structTools.length}** 个：${nsSummary}（另有 \`python.*\` 沙箱按运行态暴露；依赖浏览器视口的工具已自动剔除）。`,
-    `- 多高层结构 Addon（可选，另有 **${optionalAddonTools.length}** 个工具）：默认 \`struct\` profile 不包含；安装 \`@building-in-one/bio-bundle-addon-struct-multistory\` 后，\`struct.list_storeys\` / \`struct.set_storey_groups\` / \`struct.propose_storeys\` / \`struct.storey_metrics\` 才会出现在 \`GET /api/tools\`。手册见 [docs/ai-tools/multistory.md](../../docs/ai-tools/multistory.md)。`,
+    `- 多高层结构扩展包（可选，另有 **${optionalAddonTools.length}** 个工具）：默认 \`struct\` 配置不包含；安装 \`@building-in-one/bio-bundle-addon-struct-multistory\` 后，\`struct.list_storeys\` / \`struct.set_storey_groups\` / \`struct.propose_storeys\` / \`struct.storey_metrics\` 才会出现在 \`GET /api/tools\`。手册见 [docs/ai-tools/multistory.md](../../docs/ai-tools/multistory.md)。`,
     '- **精确参数与必填项永远以运行期 `GET /api/tools` 或 `GET /api/openapi.json` 为准**，本 Skill 只负责工作流、物理口径与避坑指南。',
     '',
     '## 2. 不可违背的工程红线',
@@ -903,7 +903,7 @@ function renderStructTopicsIndex({ topics, structTools, optionalAddonTools = [] 
     '# BiO 结构无头工具索引（自动生成，请勿手改）',
     '',
     `> 共收录 **${structTools.length}** 个**默认可用**的可在 Headless HTTP 模式下经 \`/api/tools/call\` 调用的结构与设计服务端工具（已排除所有浏览器视口/客户端工具）。`,
-    `> 另有 **${optionalAddonTools.length}** 个可选 Addon 工具（下表“可用性”列标注）：默认 \`struct\` profile 不包含，需安装 \`@building-in-one/bio-bundle-addon-struct-multistory\` 后才会出现在 \`GET /api/tools\`。`,
+    `> 另有 **${optionalAddonTools.length}** 个可选扩展包工具（下表“可用性”列标注）：默认 \`struct\` 配置不包含，需安装 \`@building-in-one/bio-bundle-addon-struct-multistory\` 后才会出现在 \`GET /api/tools\`。`,
     '> 精确参数 Schema 请实时查询 `GET /api/tools` 或 `GET /api/openapi.json`。',
     '',
     '| 工具名 | 影响面 | 可用性 | 一句话说明 | 关联手册主题 |',

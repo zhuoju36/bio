@@ -14,7 +14,7 @@
  * `bio-plugin-cad3d/client/command-provider.js`）。命令语义由宿主命令服务走
  * `@building-in-one/bio-command`，本插件只碰 DOM 适配。
  *
- * 为什么 tab 由这里而不是各专业注册：同一个 profile 里只能有一条「命令」标签，
+ * 为什么 tab 由这里而不是各专业注册：同一个配置里只能有一条「命令」标签，
  * 否则 dock 的 key 冲突直接抛错（`bio-ui/src/dock.ts`）。把注册权收归一个
  * 插件，专业只声明 provider，重复/遗漏都不会出现。
  *
@@ -26,7 +26,7 @@
 
 import { t } from './i18n.js'
 
-/** 插件 id，与 profile 清单、命令 id 前缀保持一致。 */
+/** 插件 id，与配置清单、命令 id 前缀保持一致。 */
 export const PLUGIN_ID = 'bio-plugin-command'
 
 /** 命令坞能力：表示本插件能提供统一的命令 dock 适配层。 */

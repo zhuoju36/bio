@@ -106,9 +106,9 @@ import type { HistoryAttempt } from './struct-undo.ts'
 /**
  * 工具表的依赖：**取当前服务与会话的函数**，而不是实例。
  *
- * profile 切换会 dispose/重建 `ctx.structAnalysis`；工具在启动时登记一次，
+ * 配置切换会 dispose/重建 `ctx.structAnalysis`；工具在启动时登记一次，
  * 调用时现取才能用到当前装配（与 `server.ts` 的 `host.ctx.structAnalysis`
- * 同一口径）。会话同理：切换 profile 会换成新的 `DocumentSession`。
+ * 同一口径）。会话同理：切换配置会换成新的 `DocumentSession`。
  */
 export interface StructEditToolDeps {
   /** 当前结构编排服务；没有装配时返回 `undefined`（工具会给出可操作错误）。 */
@@ -139,7 +139,7 @@ function requireAnalysis(deps: StructEditToolDeps): StructAnalysisService {
   if (analysis === undefined) {
     throw new ToolDomainError(
       '当前装配没有结构工作台（ctx.structAnalysis），无法编辑模型；' +
-        '请先切到 struct profile 并打开一个工作区。',
+        '请先切到 struct 配置并打开一个工作区。',
     )
   }
   return analysis

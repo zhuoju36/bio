@@ -220,7 +220,7 @@ test('清单校验：recommends 非字符串数组时被拒绝', () => {
   if (!result.ok) assert.match(result.reason, /recommends 必须是字符串数组/)
 })
 
-test('两锚点解析：profile 目录优先于应用根', () => {
+test('两锚点解析：配置目录优先于应用根', () => {
   // 两个锚点都能解析 ./fixtures/plugin.ts 时，取第一个
   const first = resolvePluginEntry('./fixtures/plugin.ts', [PLUGIN_ROOT, process.cwd()])
   assert.match(first, /^file:/)

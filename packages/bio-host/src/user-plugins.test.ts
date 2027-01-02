@@ -237,7 +237,7 @@ export function apply(ctx) {
       name: 'Test',
       layers: [
         {
-          bundle: 'base',
+          layerId: 'base',
           manifests: [{ id: 'fixture', entry: './fixtures/plugin.ts' }],
         },
       ],
@@ -439,7 +439,7 @@ test('mergeUserPluginsIntoProfile: filters unsatisfied requires and dependency c
     name: 'Test Profile',
     layers: [
       {
-        bundle: 'core',
+        layerId: 'core',
         manifests: [
           { id: 'builtin-a', entry: './a.js' },
           { id: 'builtin-b', entry: './b.js', requires: ['builtin-a'], recommends: ['ext-rec-cycle'] },

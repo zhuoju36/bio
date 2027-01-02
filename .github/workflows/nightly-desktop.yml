@@ -185,7 +185,7 @@ jobs:
           > 注意：Nightly 预览包当前未附加商业代码签名证书：
           > - macOS 首次打开若遇拦截可执行 \`xattr -cr /Applications/BiO.app\`；
           > - Windows 若遇 SmartScreen 提示请点击「仍要运行」；
-          > - 桌面端默认内置三维建模套件，可在「设置 → 专业套件」按需下载其余专业。
+          > - 桌面端默认内置三维建模工作台，可在「设置 → Bundle」按需下载其余专业。
           EOF
           )
 

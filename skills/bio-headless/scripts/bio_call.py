@@ -40,7 +40,7 @@ def usage() -> int:
         "Usage:\n"
         "  bio_call.py [--session <id>] health\n"
         "  bio_call.py [--session <id>] profile\n"
-        "  bio_call.py [--session <id>] suites\n"
+        "  bio_call.py [--session <id>] bundles\n"
         "  bio_call.py [--session <id>] switch <profileId> [--confirm]\n"
         "  bio_call.py [--session <id>] tools [--owner <namespace>]\n"
         "  bio_call.py [--session <id>] openapi\n"
@@ -66,8 +66,8 @@ def main(argv: list[str]) -> int:
         status, body = request("GET", "/api/health")
     elif cmd == "profile":
         status, body = request("GET", "/api/profile", session_id=session_id)
-    elif cmd == "suites":
-        status, body = request("GET", "/api/suites", session_id=session_id)
+    elif cmd == "bundles":
+        status, body = request("GET", "/api/bundles", session_id=session_id)
     elif cmd == "openapi":
         status, body = request("GET", "/api/openapi.json", session_id=session_id)
     elif cmd == "tools":

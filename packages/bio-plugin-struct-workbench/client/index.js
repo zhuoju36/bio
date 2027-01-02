@@ -107,7 +107,7 @@ export function resolveSource(api) {
  * 视口选择广播事件（与 `bio-plugin-struct/client/store.js` 的
  * `SELECTION_CHANGED_EVENT` 同名）。
  *
- * 为什么不 import 对方：两个客户端插件互不依赖（换 profile 可能只装一个）。
+ * 为什么不 import 对方：两个客户端插件互不依赖（换配置可能只装一个）。
  * 窗口事件是本仓库既有的跨包约定（`bio:struct-solved` / `bio:struct-set-case`），
  * 这里沿用；载荷 `{ members, nodes, primary }` 只含正整数 id。
  */

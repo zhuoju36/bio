@@ -348,7 +348,7 @@ test('会话 id：只用允许字符；createSessionId 可被 pattern 接受；�
   }
 })
 
-test('会话按 profile 隔离（P273）：id 带 profile 段，快照与落盘都记住 profileId', async () => {
+test('会话按配置隔离（P273）：id 带配置段，快照与落盘都记住 profileId', async () => {
   assert.equal(isValidProfileId('arch-scheme'), true)
   assert.equal(isValidProfileId('struct'), true)
   assert.equal(isValidProfileId('../evil'), false)

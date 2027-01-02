@@ -38,7 +38,7 @@ const LOCAL_AXES_TOLERANCE = 1e-9
  * 跨包窗口事件：工作台（模型树 / 属性面板）请求打开连接编辑对话框。
  *
  * `detail = { link, handled:boolean }`；视口接住后把 `handled` 置 true。
- * 用窗口事件而不是跨包 import：两个客户端插件可以单独装配（换 profile），
+ * 用窗口事件而不是跨包 import：两个客户端插件可以单独装配（换配置），
  * 与 `bio:struct-set-case` / `bio:struct-selection-changed` 同一约定。
  */
 export const LINK_EDIT_EVENT = 'bio:struct-link-edit'

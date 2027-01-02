@@ -113,7 +113,7 @@ function requireAnalysis(deps: StructDefinitionToolDeps): StructAnalysisService 
   if (analysis === undefined) {
     throw new ToolDomainError(
       '当前装配没有结构工作台（ctx.structAnalysis），无法读写定义；' +
-        '请先切到 struct profile 并打开一个工作区。',
+        '请先切到 struct 配置并打开一个工作区。',
     )
   }
   return analysis
@@ -1742,7 +1742,7 @@ function generateCombinationsTool(deps: StructDefinitionToolDeps): ToolDescripto
         type: 'string',
         required: true,
         description:
-          '组合生成器 id（例如 gb50068-auto）；当前 profile 可用 id 见生成失败响应的可用列表（或规范插件的生成器清单）',
+          '组合生成器 id（例如 gb50068-auto）；当前配置可用 id 见生成失败响应的可用列表（或规范插件的生成器清单）',
       },
     },
     output: {

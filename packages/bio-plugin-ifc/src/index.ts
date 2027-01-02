@@ -17,7 +17,7 @@
  * 它没有依赖注入需求（解析器在构造时确定），包装成 `Service` 只会让类在
  * cordis 代理下多一层 `this` 语义。用 `ctx.provide('ifc', service)` 把生命周期
  * 挂在插件 fiber 上（与 `bio-plugin-viewport` 的 `ctx.provide('viewport3d', …)`
- * 同一写法），`ctx.effect` 保证切换 profile 时释放 WASM 模型。
+ * 同一写法），`ctx.effect` 保证切换配置时释放 WASM 模型。
  *
  * ## HTTP 路由在哪
  *
@@ -43,7 +43,7 @@ export * from './geometry-workers.ts'
 export * from './merged-geometry.ts'
 export * from './clash.ts'
 
-/** 插件 id，与 profile 清单、客户端静态目录 `/plugins/<id>/` 一致。 */
+/** 插件 id，与配置清单、客户端静态目录 `/plugins/<id>/` 一致。 */
 export const IFC_PLUGIN_ID = 'bio-plugin-ifc'
 
 /** 本插件对宿主声明的 capability 清单（只读）。 */
@@ -111,7 +111,7 @@ export interface IfcPluginComponent {
  *
  * `apply` 不 await 任何东西（解析器的 WASM 在第一次 open 时才初始化），
  * 因此插件装配本身不会拖慢首屏；WASM 环境坏了会在第一次打开时以可读错误
- * 返回，而不是让整个 profile 起不来。
+ * 返回，而不是让整个配置起不来。
  */
 const plugin: IfcPluginComponent = {
   id: IFC_PLUGIN_ID,
@@ -158,7 +158,7 @@ const plugin: IfcPluginComponent = {
         }),
       )
     }
-    // 切换 profile / 热重载时释放全部 WASM 模型（默认会话 + 每个活跃链接）与 HTTP 路由。
+    // 切换配置 / 热重载时释放全部 WASM 模型（默认会话 + 每个活跃链接）与 HTTP 路由。
     ctx.effect(() => () => {
       for (const handle of disposables) handle.dispose()
       links.closeAll()

@@ -99,7 +99,7 @@ import type { WorkspaceProjectResolver, WorkspaceRootsRegistry } from './workspa
 /**
  * 工具表的依赖：**取当前服务 / 会话 / 项目解析器的函数**，而不是实例。
  *
- * profile 切换会重建 `ctx.structAnalysis` 与 `DocumentSession`（见 `server.ts`），
+ * 配置切换会重建 `ctx.structAnalysis` 与 `DocumentSession`（见 `server.ts`），
  * 工具只在启动时登记一次；调用时现取才能用到当前装配，与编辑类工具同一口径。
  */
 export interface StructProjectToolDeps {
@@ -142,7 +142,7 @@ function requireAnalysis(deps: StructProjectToolDeps): StructAnalysisService {
   if (analysis === undefined) {
     throw new ToolDomainError(
       '当前装配没有结构工作台（ctx.structAnalysis），无法保存 / 打开 / 导出；' +
-        '请先切到 struct profile 并打开一个工作区。',
+        '请先切到 struct 配置并打开一个工作区。',
     )
   }
   return analysis

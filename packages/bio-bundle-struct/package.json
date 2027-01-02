@@ -1,0 +1,74 @@
+{
+  "name": "@building-in-one/bio-bundle-struct",
+  "version": "0.1.12",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "BiO 官方基础包：结构设计（工作台 + fem-rs 求解 + 钢/混规范验算 + 文件管理 + AI 助手；多高层为可选扩展包）",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-bundle-struct"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-bundle-struct#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./bundle.json": "./bundle.json"
+  },
+  "files": [
+    "dist",
+    "bundle.json",
+    "README.md",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "dependencies": {
+    "@building-in-one/bio-bundle": "workspace:*",
+    "@building-in-one/bio-plugin-ai": "workspace:*",
+    "@building-in-one/bio-plugin-speech": "workspace:*",
+    "@building-in-one/bio-plugin-aluminum-design": "workspace:*",
+    "@building-in-one/bio-plugin-command": "workspace:*",
+    "@building-in-one/bio-plugin-concrete-design": "workspace:*",
+    "@building-in-one/bio-plugin-files": "workspace:*",
+    "@building-in-one/bio-plugin-library-cn": "workspace:*",
+    "@building-in-one/bio-plugin-norm-cn": "workspace:*",
+    "@building-in-one/bio-plugin-steel-design": "workspace:*",
+    "@building-in-one/bio-plugin-struct": "workspace:*",
+    "@building-in-one/bio-plugin-struct-drawings": "workspace:*",
+    "@building-in-one/bio-plugin-struct-quantity-takeoff": "workspace:*",
+    "@building-in-one/bio-plugin-struct-tools": "workspace:*",
+    "@building-in-one/bio-plugin-struct-workbench": "workspace:*",
+    "@building-in-one/bio-plugin-timber-design": "workspace:*",
+    "@building-in-one/bio-plugin-viewport": "workspace:*",
+    "@building-in-one/bio-struct-solver-femrs": "workspace:*",
+    "@building-in-one/draft-wasm": "^0.1.0"
+  },
+  "optionalDependencies": {
+    "@building-in-one/fem-native-darwin-arm64": "^0.4.1",
+    "@building-in-one/fem-native-linux-x64": "^0.4.1",
+    "@building-in-one/fem-native-win32-x64": "^0.4.1"
+  },
+  "peerDependencies": {
+    "@building-in-one/fem-wasm": "^0.4.1"
+  },
+  "peerDependenciesMeta": {
+    "@building-in-one/fem-wasm": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}

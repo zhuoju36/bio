@@ -5,7 +5,7 @@
 ## 1. 什么时候用
 
 - 用户问“按组/楼层统计工程量”“这根梁的内外表面积、体积和重量”“导出工程量明细 CSV”时使用。
-- 这是**默认内置**能力（`@building-in-one/bio-plugin-struct-quantity-takeoff` 随 `struct` 套件提供），不需要安装多高层 Addon，也不要求先求解。
+- 这是**默认内置**能力（`@building-in-one/bio-plugin-struct-quantity-takeoff` 随 `struct` 配置提供），不需要安装多高层扩展包，也不要求先求解。
 - 界面入口在独立的 Ribbon「工程量」页签 →「工程量统计…」；对话框是非模态的，可按组筛选并切换“按组汇总 / 按构件明细”。
 - 工程量不是求解结果，不要为了统计调用 `struct.run`。
 
@@ -25,7 +25,7 @@
 - **索（cable）**：`cableSections` 只给面积，按圆形截面反推周长 `2·√(π·A)` 再乘长度作为外表面积，内表面积 = 0。
 - **组合截面（多 part）**：外表面积需要 part 并集的边界轮廓，不能把各 part 周长相加（会把内部接合面算成外表面），因此本版 `outerSurfaceArea` / `innerSurfaceArea` 为 `null`、`surfaceAreaAvailable:false` 并进入 `skipped`（`quantity-surface-unavailable`，`severity:"warning"`、`partial:true`）；体积、重量、质量仍按材料 part 计入。
 - **体积 / 重量 / 质量**：由工程量插件内置的材料派生核心统一计算（原 ADR-0086 的能力已并入）。`重量(kN) = 体积(m³) × elastic.density(kN/m³)`；`质量(t) = 重量(kN) ÷ 9.80665`。重度缺失/非法时体积仍保留、重量与质量不可用；`density=0` 合法且重量/质量为 0。重量是物理重度对应的 kN，不是荷载组合设计值。
-- **组（group）**：只接受当前文档 `groups` 中的单个正整数 `groupId`，成员取构件 `groupIds` 的并集并去重；不解析 `attributes.storey`，不依赖多高层 Addon。未选组时 `summary` 的每个组行可以重叠，**不能跨组直接相加**；`totals` 是当前范围（全部或选中组）内构件的去重合计。
+- **组（group）**：只接受当前文档 `groups` 中的单个正整数 `groupId`，成员取构件 `groupIds` 的并集并去重；不解析 `attributes.storey`，不依赖多高层扩展包。未选组时 `summary` 的每个组行可以重叠，**不能跨组直接相加**；`totals` 是当前范围（全部或选中组）内构件的去重合计。
 - **不可用不是 0**：缺 `sectionId` / 未知截面 / 截面族不匹配 / 缺材料 / 非法几何会沿用内置材料派生的 `skipped`（如 `section-not-found`、`material-not-found`、`member-geometry-invalid`）；组合截面表面积缺失则是 `quantity-surface-unavailable`。先按原因修模型或补定义再重查。
 - **不纳入**：连接件/节点板/螺栓/焊缝、钢筋配料表、模板、脚手架、防火防腐、施工损耗、造价、建筑方案体块/IFC/BIM 装饰材料；也不从求解/验算/配筋结果反推。
 - **刷新**：结果不缓存为文档真值；修改模型后重新调用或刷新界面。

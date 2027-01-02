@@ -37,7 +37,7 @@ export const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{6,64}$/
 /**
  * profile id 的合法形状（写进会话 id 与文件内容）。
  *
- * 会话按专业隔离：id 里带 profile 段（`s-struct-<hex>`），并且落盘的
+ * 会话按专业隔离：id 里带配置段（`s-struct-<hex>`），并且落盘的
  * `profileId` 会在路由层与请求的 `?profileId=` 对账——两个专业不会因为
  * 本地存储被复制/手改而互相读到对方的会话。
  */
@@ -122,7 +122,7 @@ export interface AiRulesAppliedState {
 /** 快照（GET /api/ai/session/:id）。 */
 export interface AiSessionSnapshot {
   readonly id: string
-  /** 创建该会话的 profile；旧会话（P273 之前）可能没有这个字段。 */
+  /** 创建该会话的配置；旧会话（P273 之前）可能没有这个字段。 */
   readonly profileId?: string
   readonly createdAt: string
   readonly updatedAt: string
@@ -225,9 +225,9 @@ export function isValidSessionId(value: unknown): value is string {
 }
 
 /**
- * 生成一个会话 id：`s-<profile>-<16 位十六进制>`（无 profile 时为 `s-anon-…`）。
+ * 生成一个会话 id：`s-<profile>-<16 位十六进制>`（无配置时为 `s-anon-…`）。
  *
- * 把 profile 写进 id 本身就是一层隔离：即使某处错误地复用了另一个专业的
+ * 把配置写进 id 本身就是一层隔离：即使某处错误地复用了另一个专业的
  * localStorage id，服务端也能从 id / 记录里的 `profileId` 识别出不匹配。
  */
 export function createSessionId(profileId?: string): string {

@@ -1,10 +1,10 @@
 /**
  * AI 规则包（Rule Pack）的**服务端加载器**：读 `docs/ai-rules/*.md`，
- * 解析 frontmatter、按 profile 选择、带 mtime + sha256 缓存与热更新。
+ * 解析 frontmatter、按配置选择、带 mtime + sha256 缓存与热更新。
  *
  * 为什么放在服务端而不是打包进客户端：
  *  - 规则是**配置**，不是代码。改一条规则不该要求重新构建客户端；
- *  - 服务端是唯一读文件的地方，浏览器只拿到“当前 profile 该用的包”，
+ *  - 服务端是唯一读文件的地方，浏览器只拿到“当前配置该用的包”，
  *    不必也不应该读仓库路径；
  *  - mtime + sha256 缓存让每个 turn 的刷新只做 `readdir + stat`，文件没变
  *    就不重读、不重解析。
@@ -62,7 +62,7 @@ export interface AiRulesLoaderStats {
 }
 
 export interface AiRulesLoader {
-  /** 读当前 profile 适用的规则包；不抛异常（坏目录也返回可读快照）。 */
+  /** 读当前配置适用的规则包；不抛异常（坏目录也返回可读快照）。 */
   get(profile: string): Promise<AiRulesSnapshot>
   /** 缓存统计快照。 */
   stats(): AiRulesLoaderStats
@@ -107,7 +107,7 @@ export interface AiRulesHttpResult {
 const PROFILE_QUERY_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
 
 /**
- * 处理一次 `GET /api/ai/rules`：校验 profile、读快照、兜底成可解析响应。
+ * 处理一次 `GET /api/ai/rules`：校验配置、读快照、兜底成可解析响应。
  *
  * 规则读取失败**不返回 5xx**：AI 面板依赖这个接口，但规则缺失时面板仍能
  * 用 base + 领域段工作；错误放进 `errors`，界面/排障可见，而不是让整轮对话
@@ -124,7 +124,7 @@ export async function aiRulesResponse(
   if (profile !== '' && !PROFILE_QUERY_PATTERN.test(profile)) {
     return {
       status: 400,
-      body: { error: 'profile 只能包含字母、数字、下划线与短横线（1–32 位）' },
+      body: { error: '配置只能包含字母、数字、下划线与短横线（1–32 位）' },
     }
   }
   try {

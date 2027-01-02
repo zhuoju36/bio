@@ -1,5 +1,5 @@
 /**
- * 上传的 IFC 落地（BIM 查看套件的 Web 打开 / 导入，M4 统一文件 IO；ADR-0083 P1-5 加固）。
+ * 上传的 IFC 落地（BIM 查看工作台的 Web 打开 / 导入，M4 统一文件 IO；ADR-0083 P1-5 加固）。
  *
  * 为什么需要落盘：IFC 链接的会话、磁盘缓存、探测与后续懒重开都以**真实
  * 文件路径**为准（`IfcLinkRegistry` 按真实路径去重，`IfcViewerService.openPath`

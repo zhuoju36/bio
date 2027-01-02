@@ -60,13 +60,13 @@ import {
   resolvePluginEntry,
 } from '@building-in-one/bio-host'
 import { createSettingsFromRuntime } from '@building-in-one/bio-host'
-import type { DiscoveredSuiteBundle } from '@building-in-one/bio-host'
+import type { DiscoveredBundle } from '@building-in-one/bio-host'
 import { RESTART_EXIT_CODE } from '@building-in-one/bio-updater'
 import type { PackageUpdateSpec } from '@building-in-one/bio-updater'
 import { SystemUpdateController } from './src/system-update.ts'
 import type { GuardFailure } from './src/system-update.ts'
 import { UserPluginManagerController } from './src/user-plugin-controller.ts'
-import { PluginCatalogClient, SuiteCatalogClient } from './src/plugin-catalog.ts'
+import { PluginCatalogClient, BundleCatalogClient } from './src/plugin-catalog.ts'
 import type { UserPluginAppliedEvent, UserPluginAppliedOutcome } from './src/user-plugin-controller.ts'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
@@ -287,11 +287,11 @@ import {
 } from './src/user-plugins.ts'
 import {
   builtInBaseBundlesOf,
-  evaluateSuiteRemoval,
+  evaluateBundleRemoval,
   filterRunnableBuiltInProfiles,
-  loadInstalledSuites,
-  mergeProfilesWithInstalledSuites,
-} from './src/user-suites.ts'
+  loadInstalledBundles,
+  mergeProfilesWithInstalledBundles,
+} from './src/user-bundles.ts'
 import {
   readPackageVersion,
   resolveBundledOrDocsDir,
@@ -310,8 +310,8 @@ import {
   DRAFT_GEOM_MODULE_ENV,
   DRAFT_WASM_GEOM_SPECIFIER,
   DRAFT_WASM_IO_SPECIFIER,
-  adoptInstalledSuiteDraftKernels,
-} from './src/suite-kernels.ts'
+  adoptInstalledBundleDraftKernels,
+} from './src/bundle-kernels.ts'
 import {
   encodeSolveResponse,
   openSolveDocument,
@@ -647,7 +647,7 @@ const resultPersistence = createResultPersistence({
 /**
  * 三维几何对象服务（P169 M1a）：内存单例 + `DATA_DIR/arch-geo.json` 持久化。
  *
- * **不随 profile 切换重建**：M1 的几何文档是进程级会话状态，切换专业只改变
+ * **不随配置切换重建**：M1 的几何文档是进程级会话状态，切换配置只改变
  * 能力门禁（`capabilities.cad3d`），不清空用户正在编辑的几何。要做到"每个
  * profile 一份几何文档"，得先有文档归属模型（M2 的图层/项目），现在提前清空
  * 只会让一次误切专业丢掉未保存的几何。
@@ -1048,7 +1048,7 @@ const geometrySelection = await selectGeometryKernel().catch((error: unknown) =>
  *
  * 懒启动：构造时不 spawn worker / sidecar，第一次 `/api/solid/*` 请求才启动。
  * 能力缺失（缺包 / wasm 加载失败 / sidecar 不可用 / `BIO_SOLID_DISABLE=1`）→
- * 503，不拖垮 profile 与其余 demo 功能。
+ * 503，不拖垮配置与其余 demo 功能。
  */
 const solidKernel: SolidKernel = await geometrySelection.factory.create()
 console.log(
@@ -1210,15 +1210,15 @@ const builtInProfileCandidates = headlessPolicy.enabled
 const runnableBuiltInProfiles = filterRunnableBuiltInProfiles(builtInProfileCandidates, [HERE])
 const BUILTIN_PROFILE_IDS = new Set(runnableBuiltInProfiles.map((candidate) => candidate.id))
 /**
- * 内置 base profile 的合成清单（ADR-0085）：用真实 profile 的 layers 配官方
- * bundle 元数据，供外部 addon 按 `extends` 叠加。必须用 runnable 的 profile，
+ * 内置 base 配置的合成清单（ADR-0085）：用真实配置的 layers 配官方
+ * bundle 元数据，供外部扩展包按 `extends` 叠加。必须用 runnable 的配置，
  * 这样本地 adapter 入口（femrs / norm-cn-combinations）与纯净启动一模一样。
  */
 const builtInBaseBundles: readonly BioBundleManifest[] = builtInBaseBundlesOf(
   runnableBuiltInProfiles,
   BIO_SERVER_VERSION,
 )
-let installedSuiteState = loadInstalledSuites({
+let installedBundleState = loadInstalledBundles({
   extraPluginRoots: [HERE],
   builtInProfileIds: BUILTIN_PROFILE_IDS,
   builtInBases: builtInBaseBundles,
@@ -1226,14 +1226,14 @@ let installedSuiteState = loadInstalledSuites({
   warn: (message) => console.warn(`[bio-demo] ${message}`),
 })
 /**
- * 已安装套件可能携带自己的 WASM 内核（例如 bio-suite-struct 携带 fem-wasm）。
- * 套件装在 `~/.bio/suites`，不在服务端自身的 Node 解析链里，因此启动与
- * 套件安装刷新时都要从套件安装目录补查一次内核路径。
+ * 已安装的安装包可能携带自己的 WASM 内核（例如 bio-bundle-struct 携带 fem-wasm）。
+ * 安装包位于 `~/.bio/bundles`，不在服务端自身的 Node 解析链里，因此启动与
+ * 安装包刷新时都要从安装包目录补查一次内核路径。
  */
-function adoptInstalledSuiteFemrsPath(): void {
+function adoptInstalledBundleFemrsPath(): void {
   const roots = [
-    ...installedSuiteState.suites.map((suite) => suite.rootDir),
-    installedSuiteState.suitesDir,
+    ...installedBundleState.bundles.map((bundle) => bundle.rootDir),
+    installedBundleState.bundlesDir,
   ]
   if (femrsSidecarPath !== null && !existsSync(femrsSidecarPath)) {
     femrsSidecarPath = null
@@ -1247,7 +1247,7 @@ function adoptInstalledSuiteFemrsPath(): void {
       femrsSidecarPath = resolved.binaryPath
       process.env['FEMRS_SIDECAR_BIN'] = resolved.binaryPath
       console.log(
-        `[bio-demo] 从已安装套件发现原生 femrs sidecar（${resolved.source}）：${resolved.binaryPath}`,
+        `[bio-demo] 从已安装的安装包发现原生 femrs sidecar（${resolved.source}）：${resolved.binaryPath}`,
       )
     }
   }
@@ -1257,28 +1257,28 @@ function adoptInstalledSuiteFemrsPath(): void {
     if (!found) continue
     femrsPath = found
     process.env['FEMRS_MODULE'] = found
-    console.log(`[bio-demo] 从已安装套件发现 femrs 内核：${found}`)
+    console.log(`[bio-demo] 从已安装的安装包发现 femrs 内核：${found}`)
     return
   }
 }
-adoptInstalledSuiteFemrsPath()
+adoptInstalledBundleFemrsPath()
 /**
- * 已安装套件也可能携带 `@building-in-one/draft-wasm`（cad / struct 套件）。
+ * 已安装的安装包也可能携带 `@building-in-one/draft-wasm`（cad / struct Bundle）。
  * 只补**未显式配置**的内核变量；优先级与 femrs 一致：
- * 显式环境变量 → 服务端自身解析链 / 仓库候选 → 已安装套件目录。
+ * 显式环境变量 → 服务端自身解析链 / 仓库候选 → 已安装的安装包目录。
  */
-function adoptInstalledSuiteDraftKernelPaths(): void {
+function adoptInstalledBundleDraftKernelPaths(): void {
   const roots = [
-    ...installedSuiteState.suites.map((suite) => suite.rootDir),
-    installedSuiteState.suitesDir,
+    ...installedBundleState.bundles.map((bundle) => bundle.rootDir),
+    installedBundleState.bundlesDir,
   ]
-  const adopted = adoptInstalledSuiteDraftKernels({ roots, env: process.env })
+  const adopted = adoptInstalledBundleDraftKernels({ roots, env: process.env })
   if (adopted.io !== undefined) {
-    console.log(`[bio-demo] 从已安装套件发现 draft-wasm/io 内核：${adopted.io}`)
+    console.log(`[bio-demo] 从已安装的安装包发现 draft-wasm/io 内核：${adopted.io}`)
   }
   if (adopted.geom !== undefined) {
     geomPath = adopted.geom
-    console.log(`[bio-demo] 从已安装套件发现 draft-wasm/geom 内核：${adopted.geom}`)
+    console.log(`[bio-demo] 从已安装的安装包发现 draft-wasm/geom 内核：${adopted.geom}`)
   }
 }
 if (!femrsPath && femrsSidecarPath === null) {
@@ -1290,37 +1290,37 @@ if (!femrsPath && femrsSidecarPath === null) {
       '或按需安装可选 WASM 回退包 @building-in-one/fem-wasm（FEMRS_MODULE）。',
   )
 }
-function refreshInstalledSuiteState(): void {
-  installedSuiteState = loadInstalledSuites({
-    suitesDir: installedSuiteState.suitesDir,
+function refreshInstalledBundleState(): void {
+  installedBundleState = loadInstalledBundles({
+    bundlesDir: installedBundleState.bundlesDir,
     extraPluginRoots: [HERE],
     builtInProfileIds: BUILTIN_PROFILE_IDS,
     builtInBases: builtInBaseBundles,
     bioVersion: BIO_SERVER_VERSION,
     warn: (message) => console.warn(`[bio-demo] ${message}`),
   })
-  adoptInstalledSuiteFemrsPath()
-  adoptInstalledSuiteDraftKernelPaths()
+  adoptInstalledBundleFemrsPath()
+  adoptInstalledBundleDraftKernelPaths()
 }
 const allProfiles = (): readonly BioProfile[] =>
-  mergeProfilesWithInstalledSuites(runnableBuiltInProfiles, installedSuiteState.profiles)
-if (installedSuiteState.suites.length > 0 || installedSuiteState.errors.length > 0) {
+  mergeProfilesWithInstalledBundles(runnableBuiltInProfiles, installedBundleState.profiles)
+if (installedBundleState.bundles.length > 0 || installedBundleState.errors.length > 0) {
   console.log(
-    `[bio-demo] 外部套件扫描（${installedSuiteState.suitesDir}）：发现 ${installedSuiteState.suites.length} 个` +
-      `（已合成工作台 ${installedSuiteState.profiles.length} 个，跳过异常 ${installedSuiteState.errors.length} 个）`,
+    `[bio-demo] 外部安装包扫描（${installedBundleState.bundlesDir}）：发现 ${installedBundleState.bundles.length} 个` +
+      `（已合成配置 ${installedBundleState.profiles.length} 个，跳过异常 ${installedBundleState.errors.length} 个）`,
   )
 }
 
-// ── 从 profile 装配 ───────────────────────────────────────────
+// ── 从配置装配 ───────────────────────────────────────────
 //
-// 这是 ADR-0012 / ADR-0071 落地的地方：**应用从 profile 装配，而不是硬编码插件**。
-// 换 profile 就是换一套能力；运行期还可以经 `POST /api/profile/switch`
+// 这是 ADR-0012 / ADR-0071 落地的地方：**应用从配置装配，而不是硬编码插件**。
+// 换配置就是换一套能力；运行期还可以经 `POST /api/profile/switch`
 // 受控切换（方案 A：服务端 dispose/apply + 客户端整页重载，见
 // `src/profile-switch.ts` 文件头）。
 //
 // 启动优先级：**BIO_PROFILE > 持久化选择 > struct**。
 // 显式环境变量是部署方意图，不被上一次的界面选择悄悄绕过；反过来会让
-// "设了 env 却还是旧 profile" 更难排查。
+// "设了 env 却还是旧配置" 更难排查。
 const activeProfileStore = createActiveProfileStore(DATA_DIR, {
   warn: (message) => console.warn(`[bio-demo] ${message}`),
 })
@@ -1334,13 +1334,13 @@ try {
   })
 } catch (error) {
   // 原来这里会抛到顶层（堆栈 + 非 0）；语义不变（启动失败），但补上 DRAFT
-  // 预检说明：profile 都确定不了，就无法判断目标是否需要 CAD。
+  // 预检说明：配置都确定不了，就无法判断目标是否需要 CAD。
   console.error(
-    `[bio-demo] 无法确定启动 profile：${error instanceof Error ? error.message : String(error)}`,
+    `[bio-demo] 无法确定启动配置：${error instanceof Error ? error.message : String(error)}`,
   )
   console.error(
-    '[bio-demo] 提示：profile 未确定时不做 DRAFT 预检；' +
-      `若目标 profile 含 CAD（如 cad-only），启动后仍需 ${DRAFT_MODULE_ENV} 指向 draft_io.js。`,
+    '[bio-demo] 提示：配置未确定时不做 DRAFT 预检；' +
+      `若目标配置含 CAD（如 cad-only），启动后仍需 ${DRAFT_MODULE_ENV} 指向 draft_io.js。`,
   )
   process.exit(1)
 }
@@ -1348,11 +1348,11 @@ const profile = startup.profile
 
 // ── 插件开关（设置页「插件管理」）─────────────────────────────
 //
-// 开关是**实例数据**：`DATA_DIR/plugin-overrides.json` 按 profile id 记禁用
+// 开关是**实例数据**：`DATA_DIR/plugin-overrides.json` 按配置 id 记禁用
 // 集合。启动时读一次、规范化一次；之后每次成功切换/重建后写回。
 //
 // 为什么启动就要过滤：`preflightDraftModule` 按"实际要装的插件"判断是否需要
-// CAD。用户可以在 cad-only 里关掉 CAD——此时再拿基础 profile 做预检会要求
+// CAD。用户可以在 cad-only 里关掉 CAD——此时再拿基础配置做预检会要求
 // 一个根本不会被装配的内核，服务就白起不来。
 const pluginOverrideWarnings: string[] = []
 const warnPluginOverride = (message: string): void => {
@@ -1395,10 +1395,10 @@ let pluginOverrides: PluginOverrides = EMPTY_PLUGIN_OVERRIDES
   }
 }
 /**
- * 启动实际装配的 profile：基础 profile 合入外部用户插件并过滤掉用户关掉的插件。
+ * 启动实际装配的配置：基础配置合入外部用户插件并过滤掉用户关掉的插件。
  *
  * 后续所有"从命名组合取 profile"的地方（切专业 / 开关）都必须从 `PROFILES`
- * 里的**基础**对象重新组合并过滤，不能在已过滤的 profile 上再删/加——被删掉的
+ * 里的**基础**对象重新组合并过滤，不能在已过滤的配置上再删/加——被删掉的
  * manifest 拿不回来。
  */
 function prepareRuntimeProfile(base: BioProfile): BioProfile {
@@ -1411,11 +1411,11 @@ function prepareRuntimeProfile(base: BioProfile): BioProfile {
 
 const startupProfile = prepareRuntimeProfile(profile)
 
-// ── 启动预检：当前 profile 需要 CAD 吗？ ─────────────────────
+// ── 启动预检：当前配置需要 CAD 吗？ ─────────────────────
 //
 // 必须在 createHost/apply 之前：否则 struct 启动看似正常，切 cad-only 才在
 // dispose 之后暴露「插件构造失败（fiber 未进入 ACTIVE）」。失败只打印**一次**
-// 完整诊断（缺什么、为什么这个 profile 需要、怎么补）并以非 0 退出。
+// 完整诊断（缺什么、为什么这个配置需要、怎么补）并以非 0 退出。
 // 若未显式配置 DRAFT_MODULE / BIO_DRAFT_MODULE，回退探测随包分发的 @building-in-one/draft-wasm/io。
 if (!process.env[DRAFT_MODULE_ENV]?.trim() && !process.env['BIO_DRAFT_MODULE']?.trim()) {
   const npmDraftIo = resolveOptionalPackageEntry(DRAFT_WASM_IO_SPECIFIER, import.meta.url)
@@ -1439,8 +1439,8 @@ if (!process.env[DRAFT_MODULE_ENV]?.trim() && !process.env['BIO_DRAFT_MODULE']?.
     }
   }
 }
-// 套件目录是最后一级回退：只在上面所有显式/本机解析都没命中时才补。
-adoptInstalledSuiteDraftKernelPaths()
+// 安装包目录是最后一级回退：只在上面所有显式/本机解析都没命中时才补。
+adoptInstalledBundleDraftKernelPaths()
 if (!geomPath) {
   console.warn(
     '未找到 draft-geom 的 WASM 产物——「交点打断」将不可用（其余功能不受影响）',
@@ -1468,7 +1468,7 @@ const ifcProfileSetup = createPlatformIfcProfileSetup(process.env)
 if (ifcProfileSetup.configError !== undefined) {
   console.warn(
     `[bio-demo] 外部 IDS 校验器配置无效：${ifcProfileSetup.configError}` +
-      '；struct/arch profile 已注册，但 IDS 校验将保持 fail-closed。',
+      '；struct/arch 配置已注册，但 IDS 校验将保持 fail-closed。',
   )
 } else if (ifcProfileSetup.validatorEnabled) {
   console.log('[bio-demo] 外部 IDS 校验器已启用（BIO_IDS_VALIDATOR_COMMAND）')
@@ -1500,7 +1500,7 @@ const bootReport = await runtime.apply(startupProfile)
 
 const settings = createSettingsFromRuntime(runtime, createFileStore(DATA_DIR))
 // 设置页保存过的配置不只在当前进程内生效：重启后先应用磁盘上的用户层，
-// 否则 API Key / provider / contextWindow 等会回到 profile 基线，直到用户
+// 否则 API Key / provider / contextWindow 等会回到配置基线，直到用户
 // 再保存一次。单个命名空间校验失败不阻断其余设置应用（错误汇总为一条日志）。
 try {
   await settings.applyAll()
@@ -1540,7 +1540,7 @@ const aiPermissions = new AiPermissionStore({
 
 // ── 可变激活态 ────────────────────────────────────────────────
 //
-// 路由不再闭包引用启动时的 profile：`switchController.onChange` 会把最新
+// 路由不再闭包引用启动时的配置：`switchController.onChange` 会把最新
 // 装配环境**同步**镜像到下面三个变量。切换期间（active=null）它们是清空态，
 // 且 HTTP 层在进入具体路由之前就会用 503 兜底，因此不会有人拿旧能力去访问
 // 已 dispose 的服务。
@@ -1556,7 +1556,7 @@ let clientDirs: ReadonlyMap<string, string> = new Map()
  * 这里接一个扇出 Hub，HTTP 层再把它写成 SSE。事件载荷只带元数据
  * （见 `src/struct-events.ts`），完整数据仍由 `/api/struct/state` 提供。
  *
- * 切换时先 `detach()` 再按新 profile 决定是否重挂：旧插件的订阅不能留到新
+ * 切换时先 `detach()` 再按新配置决定是否重挂：旧插件的订阅不能留到新
  * 装配里（否则同一事件会被推两遍，旧连接也会收到新服务的事件）。
  */
 const structEvents = new StructEventHub()
@@ -1565,8 +1565,8 @@ let detachStructEvents: (() => void) | undefined
 /**
  * "工作台里现在是哪份文档、属于哪个工作区、从哪来"的会话登记。
  *
- * 每个进程一个，但切换 profile 时**换成全新实例**：旧文档、撤销栈、夹具 guid
- * 表都属于旧 profile，不能带进新环境。引用它的路由都读这个 `let` 绑定，
+ * 每个进程一个，但切换配置时**换成全新实例**：旧文档、撤销栈、夹具 guid
+ * 表都属于旧配置，不能带进新环境。引用它的路由都读这个 `let` 绑定，
  * 因此换实例即等效于整体清空。
  */
 let documentSession = new DocumentSession()
@@ -1660,7 +1660,7 @@ const solveBackend: SolveBackend =
 console.log(`[bio-demo] 求解运行时：${solveRuntimeLabel(solveRuntime)}`)
 
 /**
- * 当前 profile 装配的特化 id（求解后端启动时逐项核对）。
+ * 当前配置装配的特化 id（求解后端启动时逐项核对）。
  *
  * 求解在后端里也走 `check()`，而特化注册表决定分组种类与"项目声明的特化
  * 是否已装配"。主线程装了、后端没装 → 诊断不同、日志不同，就不是等价。
@@ -1678,7 +1678,7 @@ function activeSpecializationIds(): readonly string[] {
 }
 
 /**
- * 当前 profile 特化的**纯数据描述符**（ADR-0085）。与 id 列表一起交给
+ * 当前配置特化的**纯数据描述符**（ADR-0085）。与 id 列表一起交给
  * worker / sidecar，让后端不必 import 特化插件也能重建校验元数据。
  */
 function activeSpecializationDescriptors(): readonly SerializedStructSpecialization[] {
@@ -1693,12 +1693,12 @@ function activeSpecializationDescriptors(): readonly SerializedStructSpecializat
 }
 
 /**
- * 进行中的 `/api/*` 请求（切换与套件/插件写操作的 409 保护）。
+ * 进行中的 `/api/*` 请求（切换与安装包/插件写操作的 409 保护）。
  *
  * 只统计会结束的请求：SSE（`/api/struct/events`）是长连接，算进去会让切换
  * 永远被拒绝；切换端点本身也不算（否则它自己就 409）。
  *
- * 切换看「所有请求」，套件/插件写操作只看「写请求」：只读 GET（例如首次
+ * 切换看「所有请求」，安装包/插件写操作只看「写请求」：只读 GET（例如首次
  * `/api/solid/status` 初始化 OCCT wasm 要 ~2 s）不是后台任务，不应让用户
  * 打开设置页后点安装被误报 409。
  */
@@ -1710,7 +1710,7 @@ let toolCallSequence = 0
 /**
  * 当前结构编排服务；未装配 / 切换中返回 `undefined`。
  *
- * 编辑类与项目级工具都**调用时现取**（tool 在启动时登记一次，profile 切换会
+ * 编辑类与项目级工具都**调用时现取**（tool 在启动时登记一次，配置切换会
  * 重建 `ctx.structAnalysis`），所以这里只放在一处，避免两份取法漂移。
  */
 function currentStructAnalysis(): StructAnalysisService | undefined {
@@ -1755,7 +1755,7 @@ function speechStatusOf(): {
       provider: null,
       providerLabel: null,
       model: null,
-      reason: `当前 profile（${profileId}）没有装配语音识别插件。`,
+      reason: `当前配置（${profileId}）没有装配语音识别插件。`,
     }
   }
   return {
@@ -1785,7 +1785,7 @@ function aiImagesStatusOf(): {
     accept: AI_IMAGE_ACCEPT,
   }
   if (!capabilities.ai) {
-    return { enabled: false, ...limits, reason: `当前 profile（${profileId}）没有装配 AI 插件。` }
+    return { enabled: false, ...limits, reason: `当前配置（${profileId}）没有装配 AI 插件。` }
   }
   if (!host.ctx.ai.imageInput) {
     return { enabled: false, ...limits, reason: '「图片输入」已在设置中关闭。' }
@@ -1881,7 +1881,7 @@ const pythonSandboxCoordinator = createBuiltinPythonSandboxCoordinator({
 
 const coordinatedRuntime: ProfileSwitchRuntime = {
   async apply(targetProfile) {
-    // 若目标 profile 已启用同 id 外部插件，先卸载内置句柄避免工具名冲突。
+    // 若目标配置已启用同 id 外部插件，先卸载内置句柄避免工具名冲突。
     await pythonSandboxCoordinator.prepareForTarget(targetProfile)
     return await runtime.apply(targetProfile)
   },
@@ -1893,7 +1893,7 @@ const coordinatedRuntime: ProfileSwitchRuntime = {
  *
  * 为什么不放进 `bio-plugin-struct-tools`：这组工具要与**应用内**撤销/重做共享
  * 同一份 `DocumentSession` 历史，而历史属于宿主（见 `src/struct-tools-edit.ts`
- * 文件头）。工具只登记一次；profile 切换不会重置 `host.bio.tools`，而
+ * 文件头）。工具只登记一次；配置切换不会重置 `host.bio.tools`，而
  * `/api/tools` 与 `/api/tools/call` 每次都用当前 `capabilities` 过滤，所以
  * cad-only 下它们不可见也不可调。
  *
@@ -1920,7 +1920,7 @@ const structDefinitionToolHandles = structDefinitionTools({
  * 编组 / 施工阶段 AI 工具与编辑类、定义类工具同源：都要与宿主
  * `DocumentSession` 共用撤销栈，因此同样在宿主登记（见
  * `src/struct-tools-groups.ts` 文件头）。依赖完全一致：
- * `analysis` / `session` 都由宿主现取，profile 切换后仍指向当前装配。
+ * `analysis` / `session` 都由宿主现取，配置切换后仍指向当前装配。
  */
 const structGroupStageToolHandles = structGroupStageTools({
   analysis: currentStructAnalysis,
@@ -2005,7 +2005,7 @@ function applyEnvironment(environment: ProfileEnvironment | null): void {
 }
 
 /**
- * profile 切换状态机（HTTP 层只做请求体解析与状态码映射）。
+ * 配置切换状态机（HTTP 层只做请求体解析与状态码映射）。
  *
  * `resetSession` 里清的是**应用层内存缓存**：文档会话、基准模型/几何缓存。
  * 求解缓存属于工作台插件，`runtime.dispose()` 会连同插件一起销毁。
@@ -2027,7 +2027,7 @@ const switchController = new ProfileSwitchController({
   hasActiveDocument: () => documentSession.active !== undefined,
   isBusy: () => requestActivity.hasActiveRequests(),
   // 重建运行时只看求解与写请求：只读 GET（能力探测/轮询）不应让插件开关与
-  // 套件安装被 409 profile-reconfigure-busy 误伤。切换 profile 仍看全部请求。
+  // 安装包操作被 409 profile-reconfigure-busy 误伤。切换配置仍看全部请求。
   isReconfigureBusy: () =>
     solveBackend.isRunning() ||
     currentStructAnalysis()?.solving === true ||
@@ -2039,11 +2039,11 @@ const switchController = new ProfileSwitchController({
     benchGeometryCache.clear()
   },
   onChange: (environment) => applyEnvironment(environment),
-  // 目标 profile 也要套用**它自己的**插件开关：从 cad-only 切回 struct 时，
+  // 目标配置也要套用**它自己的**插件开关：从 cad-only 切回 struct 时，
   // struct 上次关掉的插件不能因为换了一次专业就复活。永远从 `PROFILES` 里的
   // 基础对象过滤，不能在已经过滤过的 active.profile 上再删/加。
   resolveProfile: (base) => prepareRuntimeProfile(base),
-  // 切换前预检：目标 profile 需要 CAD 时先校验 DRAFT_MODULE，失败直接 4xx。
+  // 切换前预检：目标配置需要 CAD 时先校验 DRAFT_MODULE，失败直接 4xx。
   // 这里**在 dispose 之前**返回，控制器的状态机不会 publish null；成功时把
   // 解析到的路径写回 DRAFT_MODULE（别名场景），再交给 apply。
   preflight: (target) => {
@@ -2057,7 +2057,7 @@ const switchController = new ProfileSwitchController({
   warn: (message) => console.log(`[bio-demo] ${message}`),
 })
 
-// 首次装配：把启动 profile 的完整环境发布给路由（与切换成功走同一条路径，
+// 首次装配：把启动配置的完整环境发布给路由（与切换成功走同一条路径，
 // 避免"启动时一套变量、切换后另一套"的双轨状态）。
 switchController.initialize(startupProfile, bootReport)
 await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
@@ -2090,7 +2090,7 @@ function pluginName(base: BioProfile, id: string): string {
 /**
  * `GET /api/plugins` 与 toggle 成功响应共用的快照。
  *
- * `plugins` 是**基础 profile 的完整清单**（含禁用项），`disabled` 是当前
+ * `plugins` 是**基础配置的完整清单**（含禁用项），`disabled` 是当前
  * 实际生效的禁用集合，`warnings` 是读文件/规范化阶段的告警（例如旧文件里
  * 有未知 id）。三者都来自服务端，客户端不自行推导开关状态。
  */
@@ -3579,26 +3579,26 @@ async function applyUserPluginChange(event: UserPluginAppliedEvent): Promise<Use
   return { reload: true, restartRequired: false }
 }
 
-async function applyInstalledSuiteChange(
-  event: UserPluginAppliedEvent<DiscoveredSuiteBundle>,
+async function applyInstalledBundleChange(
+  event: UserPluginAppliedEvent<DiscoveredBundle>,
 ): Promise<UserPluginAppliedOutcome> {
   // addon 的 extends 目标在卸载后从扫描结果里消失：刷新前先认出来，
   // 否则卸载扩展时无法判断它叠加的是不是当前激活的内置 base（ADR-0085）。
-  const changedSuiteBefore =
+  const changedBundleBefore =
     event.plugin ??
-    installedSuiteState.suites.find(
-      (suite) =>
-        suite.bundle.id === event.removedId ||
-        suite.packageName === event.removedId ||
-        basename(suite.rootDir) === event.removedId,
+    installedBundleState.bundles.find(
+      (bundle) =>
+        bundle.bundle.id === event.removedId ||
+        bundle.packageName === event.removedId ||
+        basename(bundle.rootDir) === event.removedId,
     )
   const addonTarget =
-    changedSuiteBefore?.bundle.extends === undefined
+    changedBundleBefore?.bundle.extends === undefined
       ? undefined
-      : typeof changedSuiteBefore.bundle.extends === 'string'
-        ? changedSuiteBefore.bundle.extends
-        : changedSuiteBefore.bundle.extends.bundle
-  refreshInstalledSuiteState()
+      : typeof changedBundleBefore.bundle.extends === 'string'
+        ? changedBundleBefore.bundle.extends
+        : changedBundleBefore.bundle.extends.bundle
+  refreshInstalledBundleState()
   const activeProfile = switchController.active?.active.profile
   if (activeProfile === undefined) {
     return { reload: false, restartRequired: false }
@@ -3619,7 +3619,7 @@ async function applyInstalledSuiteChange(
     await pythonSandboxCoordinator.reconcile(switchController.active?.active.profile)
     return { reload: true, restartRequired: false }
   }
-  // 内置 base 的 addon 安装 / 卸载不改变 base profile 的 id，但会改变它的
+  // 内置 base 的扩展包安装 / 卸载不改变 base 配置的 id，但会改变它的
   // 叠加结果：同样需要 reconfigure，让卸载后立即恢复纯净 struct（ADR-0085）。
   if (
     (changedId !== undefined && changedId === activeProfile.id) ||
@@ -3640,24 +3640,24 @@ async function applyInstalledSuiteChange(
 }
 
 /**
- * 套件卸载前置检查：不允许把当前激活且唯一可用的套件移除后清空全部 profile。
+ * 安装包卸载前置检查：不允许把当前激活且唯一可用的安装包移除后清空全部配置。
  *
  * 目标可以是 bundle id、包名或安装目录名（`removeUserPlugin` 都接受），先归一化
- * 到套件 profile id 再判断；非激活套件/存在回退 profile 的移除保持原行为。
+ * 到安装包提供的配置 id 再判断；非激活安装包/存在回退配置的移除保持原行为。
  */
-function suiteRemovalPrecheck(id: string): GuardFailure | undefined {
-  refreshInstalledSuiteState()
-  const target = installedSuiteState.suites.find(
-    (suite) =>
-      suite.bundle.id === id ||
-      suite.packageName === id ||
-      basename(suite.rootDir) === id,
+function bundleRemovalPrecheck(id: string): GuardFailure | undefined {
+  refreshInstalledBundleState()
+  const target = installedBundleState.bundles.find(
+    (bundle) =>
+      bundle.bundle.id === id ||
+      bundle.packageName === id ||
+      basename(bundle.rootDir) === id,
   )
-  const evaluation = evaluateSuiteRemoval({
+  const evaluation = evaluateBundleRemoval({
     activeProfileId: switchController.active?.active.profile.id,
     removingProfileId: target?.bundle.id ?? id,
     builtInProfileIds: runnableBuiltInProfiles.map((profile) => profile.id),
-    installedProfileIds: installedSuiteState.profiles.map((profile) => profile.id),
+    installedProfileIds: installedBundleState.profiles.map((profile) => profile.id),
   })
   if (evaluation.ok) return undefined
   return {
@@ -3680,21 +3680,21 @@ const userPluginController = new UserPluginManagerController({
   onApplied: (event) => applyUserPluginChange(event),
 })
 
-const userSuiteController = new UserPluginManagerController<DiscoveredSuiteBundle>({
-  pluginsDir: installedSuiteState.suitesDir,
+const userBundleController = new UserPluginManagerController<DiscoveredBundle>({
+  pluginsDir: installedBundleState.bundlesDir,
   ...(process.env['NPM_REGISTRY']?.trim() ? { registry: process.env['NPM_REGISTRY'].trim() } : {}),
-  scanFn: (suitesDir) => {
-    const state = loadInstalledSuites({
-      suitesDir,
+  scanFn: (bundlesDir) => {
+    const state = loadInstalledBundles({
+      bundlesDir,
       extraPluginRoots: [HERE],
       builtInProfileIds: BUILTIN_PROFILE_IDS,
       builtInBases: builtInBaseBundles,
       bioVersion: BIO_SERVER_VERSION,
     })
     return {
-      pluginsDir: state.suitesDir,
+      pluginsDir: state.bundlesDir,
       exists: state.exists,
-      plugins: state.suites,
+      plugins: state.bundles,
       errors: state.errors,
     }
   },
@@ -3704,8 +3704,8 @@ const userSuiteController = new UserPluginManagerController<DiscoveredSuiteBundl
     requestActivity.hasActiveMutations(),
   hasUnsavedChanges: () =>
     documentSession.active !== undefined && documentSession.historyState().canUndo,
-  precheckRemove: (id) => suiteRemovalPrecheck(id),
-  onApplied: (event) => applyInstalledSuiteChange(event),
+  precheckRemove: (id) => bundleRemovalPrecheck(id),
+  onApplied: (event) => applyInstalledBundleChange(event),
 })
 
 const pluginCatalogClient = new PluginCatalogClient({
@@ -3714,9 +3714,9 @@ const pluginCatalogClient = new PluginCatalogClient({
     : {}),
 })
 
-const suiteCatalogClient = new SuiteCatalogClient({
-  ...(process.env['BIO_SUITE_CATALOG_URL']?.trim()
-    ? { defaultUrl: process.env['BIO_SUITE_CATALOG_URL'].trim() }
+const bundleCatalogClient = new BundleCatalogClient({
+  ...(process.env['BIO_BUNDLE_CATALOG_URL']?.trim()
+    ? { defaultUrl: process.env['BIO_BUNDLE_CATALOG_URL'].trim() }
     : {}),
 })
 
@@ -3727,12 +3727,12 @@ type StructToolsFactory = (deps: {
 /**
  * 动态按需加载 `@building-in-one/bio-plugin-struct-tools` 并构造 `struct.run` 工具描述。
  *
- * 该包属于结构专业套件（在 `examples/bio-demo-web/package.json` 里是 `devDependencies`），
+ * 该包属于结构基础包（在 `examples/bio-demo-web/package.json` 里是 `devDependencies`），
  * 不能在 `server.ts` 顶层静态导入——否则桌面端（`pnpm deploy --prod`）与独立 npm
- * 安装的 `@building-in-one/bio-server` 在未安装结构套件时启动即抛 `ERR_MODULE_NOT_FOUND`。
+ * 安装的 `@building-in-one/bio-server` 在未安装结构基础包时启动即抛 `ERR_MODULE_NOT_FOUND`。
  *
- * 解析顺序：优先使用当前激活 profile 中 `bio-plugin-struct-tools` 清单项的 `entry`
- * （用户从 `~/.bio/suites/` 安装的结构套件已将其解析为 `file://` URL），再退回按包名在
+ * 解析顺序：优先使用当前激活配置中 `bio-plugin-struct-tools` 清单项的 `entry`
+ * （用户从 `~/.bio/bundles/` 安装的结构基础包已将其解析为 `file://` URL），再退回按包名在
  * 宿主根目录下解析（monorepo 开发环境）。
  */
 async function resolveStructRunToolDescriptor(
@@ -4065,7 +4065,7 @@ async function handleRequest(
           json(response, 503, {
             error: {
               code: 'struct-analysis-unavailable',
-              message: `当前 profile（${profileId}）没有装配结构工作台，无法提交求解任务。`,
+              message: `当前配置（${profileId}）没有装配结构工作台，无法提交求解任务。`,
             },
           })
           return
@@ -4376,7 +4376,7 @@ async function handleRequest(
       return
     }
 
-    // ── profile 切换（必须放在通用 503 兜底之前）────────────────
+    // ── 配置切换（必须放在通用 503 兜底之前）────────────────
     //
     // 切换端点自己会制造 `profile-switching` 状态；若它也被兜底拦住，第二次
     // 切换就只能得到笼统 503，而不是可判定的 409。
@@ -4396,7 +4396,7 @@ async function handleRequest(
           error: {
             code: 'headless-profile-switch-disabled',
             message:
-              '当前 Headless 实例已禁用运行时套件切换（--no-profile-switch / BIO_HEADLESS_ALLOW_PROFILE_SWITCH=0）。',
+              '当前 Headless 实例已禁用运行时配置切换（--no-profile-switch / BIO_HEADLESS_ALLOW_PROFILE_SWITCH=0）。',
           },
         })
         return
@@ -4458,7 +4458,7 @@ async function handleRequest(
         json(response, result.status, {
           ...result.body,
           toolCount: nextTools.length,
-          hint: '套件已切换，请重新调用 GET /api/tools 获取当前工作台可用工具表。',
+          hint: '配置已切换，请重新调用 GET /api/tools 获取当前配置可用工具表。',
         })
         return
       }
@@ -4468,7 +4468,7 @@ async function handleRequest(
 
     // ── 切换中 / 彻底失败：所有 /api/* 一律 503 ────────────────
     //
-    // 覆盖范围包括 `/api/profile`（此时返回的是"正在切换"而不是旧 profile，
+    // 覆盖范围包括 `/api/profile`（此时返回的是"正在切换"而不是旧配置，
     // 客户端不会拿半旧状态继续装配）与所有专业端点。只有静态文件不受影响，
     // 因为旧页面可能正在加载新页面所需的 JS。
     if (url.pathname.startsWith('/api/')) {
@@ -4570,11 +4570,11 @@ async function handleRequest(
     /* ────────────────── 插件管理（P154） ────────────────── */
 
     /*
-     * 插件开关 = **当前 profile 的实例数据**，不是"安装/卸载插件"：
+     * 插件开关 = **当前配置的实例数据**，不是"安装/卸载插件"：
      *  - 只能启用/禁用 `profiles.ts` 里已有的条目；
-     *  - 变更立即 dispose/apply 当前 profile 的过滤版本，成功响应 `reload:true`，
-     *    由客户端整页重载（与切换专业同一条"整页重载丢弃旧界面"的保证）；
-     *  - 禁用集合按 profile id 持久化到 `DATA_DIR/plugin-overrides.json`。
+     *  - 变更立即 dispose/apply 当前配置的过滤版本，成功响应 `reload:true`，
+     *    由客户端整页重载（与切换配置同一条"整页重载丢弃旧界面"的保证）；
+     *  - 禁用集合按配置 id 持久化到 `DATA_DIR/plugin-overrides.json`。
      *
      * 两个端点都在通用 503 兜底**之后**：切换/重建期间 active=null，连
      * 插件表都不该被读到（旧能力可能正在销毁）。
@@ -4596,7 +4596,7 @@ async function handleRequest(
         json(response, 503, {
           error: {
             code: 'profile-unavailable',
-            message: '当前没有可用的 profile；插件清单不可用，请重启演示服务。',
+            message: '当前没有可用的配置；插件清单不可用，请重启演示服务。',
           },
         })
         return
@@ -4606,7 +4606,7 @@ async function handleRequest(
         json(response, 500, {
           error: {
             code: 'plugin-profile-unknown',
-            message: `当前激活 profile（${environment.active.profile.id}）不在内置清单里，无法列出插件。`,
+            message: `当前激活配置（${environment.active.profile.id}）不在内置清单里，无法列出插件。`,
           },
         })
         return
@@ -4691,7 +4691,7 @@ async function handleRequest(
         json(response, 503, {
           error: {
             code: 'profile-unavailable',
-            message: '当前没有可用的 profile；插件开关不可用，请重启演示服务。',
+            message: '当前没有可用的配置；插件开关不可用，请重启演示服务。',
           },
         })
         return
@@ -4701,7 +4701,7 @@ async function handleRequest(
         json(response, 500, {
           error: {
             code: 'plugin-profile-unknown',
-            message: `当前激活 profile（${environment.active.profile.id}）不在内置清单里，无法管理插件。`,
+            message: `当前激活配置（${environment.active.profile.id}）不在内置清单里，无法管理插件。`,
           },
         })
         return
@@ -4764,7 +4764,7 @@ async function handleRequest(
           error: {
             code: 'plugin-unknown',
             message:
-              `当前 profile「${base.name}」没有插件「${id}」；` +
+              `当前配置「${base.name}」没有插件「${id}」；` +
               `可用：${profilePluginIds(base).join(' / ')}。`,
             field: 'id',
           },
@@ -4901,21 +4901,21 @@ async function handleRequest(
       return
     }
 
-    if (url.pathname === '/api/suites') {
+    if (url.pathname === '/api/bundles') {
       if (request.method !== 'GET') {
         json(response, 405, {
           error: {
             code: 'method-not-allowed',
-            message: '/api/suites 只接受 GET。',
+            message: '/api/bundles 只接受 GET。',
             field: 'method',
           },
         })
         return
       }
-      refreshInstalledSuiteState()
+      refreshInstalledBundleState()
       json(response, 200, {
         ok: true,
-        suitesDir: installedSuiteState.suitesDir,
+        bundlesDir: installedBundleState.bundlesDir,
         builtInProfiles: PROFILES.map((p) => ({
           id: p.id,
           name: p.name,
@@ -4923,30 +4923,30 @@ async function handleRequest(
           source: 'built-in' as const,
           installed: BUILTIN_PROFILE_IDS.has(p.id),
         })),
-        installedSuites: installedSuiteState.suites.map((suite) => ({
-          id: suite.bundle.id,
-          kind: suite.bundle.kind,
-          name: suite.bundle.name,
-          version: suite.bundle.version,
-          description: suite.description,
-          officialVerified: suite.officialVerified,
-          source: suite.source,
-          ...(suite.packageName !== undefined ? { packageName: suite.packageName } : {}),
-          ...(suite.bundle.extends !== undefined ? { extends: suite.bundle.extends } : {}),
+        installedBundles: installedBundleState.bundles.map((bundle) => ({
+          id: bundle.bundle.id,
+          kind: bundle.bundle.kind,
+          name: bundle.bundle.name,
+          version: bundle.bundle.version,
+          description: bundle.description,
+          officialVerified: bundle.officialVerified,
+          source: bundle.source,
+          ...(bundle.packageName !== undefined ? { packageName: bundle.packageName } : {}),
+          ...(bundle.bundle.extends !== undefined ? { extends: bundle.bundle.extends } : {}),
         })),
         availableProfiles: switchController.availableProfiles(),
-        errors: installedSuiteState.errors,
-        warnings: installedSuiteState.warnings,
+        errors: installedBundleState.errors,
+        warnings: installedBundleState.warnings,
       })
       return
     }
 
-    if (url.pathname === '/api/suites/catalog') {
+    if (url.pathname === '/api/bundles/catalog') {
       if (request.method !== 'GET') {
         json(response, 405, {
           error: {
             code: 'method-not-allowed',
-            message: '/api/suites/catalog 只接受 GET。',
+            message: '/api/bundles/catalog 只接受 GET。',
             field: 'method',
           },
         })
@@ -4954,11 +4954,11 @@ async function handleRequest(
       }
       const catalogUrl = url.searchParams.get('url') ?? undefined
       const forceRefresh = url.searchParams.get('refresh') === '1'
-      const catalog = await suiteCatalogClient.fetchCatalog({
+      const catalog = await bundleCatalogClient.fetchCatalog({
         ...(catalogUrl !== undefined && catalogUrl.trim() !== '' ? { url: catalogUrl } : {}),
         forceRefresh,
       })
-      refreshInstalledSuiteState()
+      refreshInstalledBundleState()
       const activeProfileId = switchController.active?.active.profile.id
       const installedById = new Map<
         string,
@@ -4971,17 +4971,17 @@ async function handleRequest(
       for (const builtIn of runnableBuiltInProfiles) {
         installedById.set(builtIn.id, { source: 'builtin' })
       }
-      for (const suite of installedSuiteState.suites) {
-        installedById.set(suite.bundle.id, {
-          source: suite.source,
-          ...(suite.version !== undefined ? { version: suite.version } : {}),
-          ...(suite.packageName !== undefined ? { packageName: suite.packageName } : {}),
+      for (const bundle of installedBundleState.bundles) {
+        installedById.set(bundle.bundle.id, {
+          source: bundle.source,
+          ...(bundle.version !== undefined ? { version: bundle.version } : {}),
+          ...(bundle.packageName !== undefined ? { packageName: bundle.packageName } : {}),
         })
       }
 
       json(response, 200, {
         ...catalog,
-        suites: catalog.suites.map((entry) => {
+        bundles: catalog.bundles.map((entry) => {
           const match = installedById.get(entry.id)
           return {
             ...entry,
@@ -5005,16 +5005,16 @@ async function handleRequest(
       url.pathname === '/api/plugins/install' ||
       url.pathname === '/api/plugins/update' ||
       url.pathname === '/api/plugins/remove' ||
-      url.pathname === '/api/suites/check-updates' ||
-      url.pathname === '/api/suites/install' ||
-      url.pathname === '/api/suites/update' ||
-      url.pathname === '/api/suites/remove'
+      url.pathname === '/api/bundles/check-updates' ||
+      url.pathname === '/api/bundles/install' ||
+      url.pathname === '/api/bundles/update' ||
+      url.pathname === '/api/bundles/remove'
     ) {
-      const isSuiteRoute = url.pathname.startsWith('/api/suites/')
-      const action = url.pathname.slice(isSuiteRoute ? '/api/suites/'.length : '/api/plugins/'.length)
-      const controller = isSuiteRoute ? userSuiteController : userPluginController
-      const targetLabel = isSuiteRoute ? '外部套件' : '外部插件'
-      const errorTag = isSuiteRoute ? 'suite' : 'plugin'
+      const isBundleRoute = url.pathname.startsWith('/api/bundles/')
+      const action = url.pathname.slice(isBundleRoute ? '/api/bundles/'.length : '/api/plugins/'.length)
+      const controller = isBundleRoute ? userBundleController : userPluginController
+      const targetLabel = isBundleRoute ? '外部安装包' : '外部插件'
+      const errorTag = isBundleRoute ? 'bundle' : 'plugin'
 
       if (request.method !== 'POST') {
         json(response, 405, {
@@ -5026,13 +5026,13 @@ async function handleRequest(
         })
         return
       }
-      if (headlessPolicy.enabled && !headlessPolicy.allowSuiteManage && action !== 'check-updates') {
+      if (headlessPolicy.enabled && !headlessPolicy.allowBundleManage && action !== 'check-updates') {
         json(response, 403, {
           error: {
-            code: 'headless-suite-manage-disabled',
+            code: 'headless-bundle-manage-disabled',
             message:
               `Headless 模式默认禁止通过 HTTP 执行${targetLabel}${action}操作；` +
-              '请使用 CLI（`bio suite install`）预装，或在受控环境下显式开启 `--allow-suite-manage`（BIO_HEADLESS_ALLOW_SUITE_MANAGE=1）。',
+              '请使用 CLI（`bio bundle install`）预装，或在受控环境下显式开启 `--allow-bundle-manage`（BIO_HEADLESS_ALLOW_BUNDLE_MANAGE=1）。',
           },
         })
         return
@@ -5075,7 +5075,7 @@ async function handleRequest(
         json(response, 200, {
           ok: true,
           pluginsDir: checked.pluginsDir,
-          ...(isSuiteRoute ? { suitesDir: checked.pluginsDir } : {}),
+          ...(isBundleRoute ? { bundlesDir: checked.pluginsDir } : {}),
           updates: checked.updates,
           errors: checked.errors,
         })
@@ -5213,11 +5213,11 @@ async function handleRequest(
 
     /*
      * 工具是**服务端权威**：客户端只声明自己那半边（浏览器注册表），
-     * 服务端这半边按当前 profile 能力过滤并执行。客户端不得自己声称"这个工具能用"——
+     * 服务端这半边按当前配置能力过滤并执行。客户端不得自己声称"这个工具能用"——
      * 能力判定只用 `capabilities`（由装配报告推导，切换期间已被 503 兜底清空）。
      *
-     * 工具表从 `host.bio.tools` **实时**读取：profile 切换会 dispose/重建插件，
-     * 旧 profile 的工具随注销消失，因此网关不会把上一个 profile 的工具漏给新 profile。
+     * 工具表从 `host.bio.tools` **实时**读取：配置切换会 dispose/重建插件，
+     * 旧配置的工具随注销消失，因此网关不会把上一个配置的工具漏给新配置。
      */
     if (url.pathname === '/api/tools') {
       if (request.method !== 'GET') {
@@ -5905,7 +5905,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），没有可保存的文档。',
             field: 'document',
           },
@@ -6090,7 +6090,7 @@ async function handleRequest(
         json(response, 503, {
           benchmark: true,
           error:
-            `当前 profile（${profileId}）没有装配结构工作台，无法跑基准求解；` +
+            `当前配置（${profileId}）没有装配结构工作台，无法跑基准求解；` +
             '渲染基准仍可用 /api/bench/geometry。',
         })
         return
@@ -6164,7 +6164,7 @@ async function handleRequest(
 
 
     if (url.pathname === '/api/profile') {
-      // 读**当前激活**环境（切换后就是新 profile）；`availableProfiles` 恒为全部。
+      // 读**当前激活**环境（切换后就是新配置）；`availableProfiles` 恒为全部。
       // `active = null` 的分支理论上被上面的 503 兜底拦住，这里再防御一次：
       // 宁可返回可读原因，也不能把 `profile.id` 拼成 "undefined" 下发。
       const environment = switchController.active
@@ -6172,7 +6172,7 @@ async function handleRequest(
         json(response, 503, {
           error: {
             code: 'profile-unavailable',
-            message: '当前没有可用的 profile；请重启演示服务。',
+            message: '当前没有可用的配置；请重启演示服务。',
           },
         })
         return
@@ -6239,7 +6239,7 @@ async function handleRequest(
      *
      * 必须排在下面 `/api/solid/*` 的通用 POST 分发**之前**：否则 `brep` 会被当成
      * 未知的 solid operation（400 solid-invalid-parameter），路由不存在的语义就丢了。
-     * 能力门禁与 `/api/geo/*` 一致：没装 cad3d 的 profile 回 503 `geo-disabled`。
+     * 能力门禁与 `/api/geo/*` 一致：没装 cad3d 的配置回 503 `geo-disabled`。
      */
     if (url.pathname === GEO_BREP_PATH || url.pathname.startsWith(`${GEO_BREP_PATH}/`)) {
       if (capabilities.cad3d !== true) {
@@ -6247,7 +6247,7 @@ async function handleRequest(
           ok: false,
           error: {
             code: 'geo-disabled',
-            message: '当前 profile 没有装配三维 CAD 插件。',
+            message: '当前配置没有装配三维 CAD 插件。',
           },
         })
         return
@@ -6269,7 +6269,7 @@ async function handleRequest(
           ok: false,
           error: {
             code: 'geo-disabled',
-            message: '当前 profile 没有装配三维 CAD 插件。',
+            message: '当前配置没有装配三维 CAD 插件。',
           },
         })
         return
@@ -6291,7 +6291,7 @@ async function handleRequest(
           ok: false,
           error: {
             code: 'geo-disabled',
-            message: '当前 profile 没有装配三维 CAD 插件。',
+            message: '当前配置没有装配三维 CAD 插件。',
           },
         })
         return
@@ -6328,7 +6328,7 @@ async function handleRequest(
      */
     if (url.pathname === '/api/draft/files' && request.method === 'GET') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件。` })
         return
       }
       try {
@@ -6376,7 +6376,7 @@ async function handleRequest(
      */
     if (url.pathname === '/api/draft/index' && request.method === 'GET') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const name = resolveDraftFileName(url.searchParams.get('name'))
@@ -6400,7 +6400,7 @@ async function handleRequest(
 
     if (url.pathname === '/api/draft/open' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件，无法打开图纸。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件，无法打开图纸。` })
         return
       }
       const body = await readBody(request)
@@ -6681,7 +6681,7 @@ async function handleRequest(
     if (url.pathname === '/api/draft/blocks' && request.method === 'POST') {
       if (!capabilities.cad) {
         json(response, 503, {
-          error: `当前 profile（${profileId}）没有装配 CAD 插件，无法按需加载块定义。`,
+          error: `当前配置（${profileId}）没有装配 CAD 插件，无法按需加载块定义。`,
         })
         return
       }
@@ -6800,7 +6800,7 @@ async function handleRequest(
       request.method === 'POST'
     ) {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件，无法保存图纸。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件，无法保存图纸。` })
         return
       }
       const body = await readBody(request)
@@ -6968,7 +6968,7 @@ async function handleRequest(
     // 缺失时给"文件在哪、怎么办"的可操作错误（不伪造参照）。
     if (url.pathname === '/api/draft/xref' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件，无法附着外部参照。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件，无法附着外部参照。` })
         return
       }
       const body = await readBody(request)
@@ -7134,7 +7134,7 @@ async function handleRequest(
     if (url.pathname === '/api/draft') {
       if (!capabilities.cad) {
         json(response, 503, {
-          error: `当前 profile（${profileId}）没有装配 CAD 插件，无法读取图纸。`,
+          error: `当前配置（${profileId}）没有装配 CAD 插件，无法读取图纸。`,
         })
         return
       }
@@ -7174,7 +7174,7 @@ async function handleRequest(
 
     if (url.pathname === '/api/draft/save' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件，无法写出图纸。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件，无法写出图纸。` })
         return
       }
       const payload = (await readJsonBody(request)) as {
@@ -7281,7 +7281,7 @@ async function handleRequest(
     // 求交 + 切分（列式二进制）：服务端只转发字节，不做任何解析
     if (url.pathname === '/api/draft/break-at-intersections-bytes' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const body = await readBodyBytes(request)
@@ -7305,7 +7305,7 @@ async function handleRequest(
     // ── 场景会话：图元留在 wasm 内存里，后续调用只传句柄 ──
     if (url.pathname === '/api/draft/scene' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const body = await readBodyBytes(request)
@@ -7324,7 +7324,7 @@ async function handleRequest(
 
     if (url.pathname === '/api/draft/scene/drop' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const payload = (await readJsonBody(request)) as { handle?: number }
@@ -7338,7 +7338,7 @@ async function handleRequest(
 
     if (url.pathname === '/api/draft/scene/break' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const payload = (await readJsonBody(request)) as { handle?: number }
@@ -7367,7 +7367,7 @@ async function handleRequest(
     ] as const) {
       if (url.pathname !== endpoint || request.method !== 'POST') continue
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const payload = (await readJsonBody(request)) as {
@@ -7408,7 +7408,7 @@ async function handleRequest(
     // 求交 + 切分（一次调用）：省掉一整趟实体序列化，客户端少一个往返
     if (url.pathname === '/api/draft/break-at-intersections' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const payload = (await readJsonBody(request)) as { entities?: unknown[] }
@@ -7501,7 +7501,7 @@ async function handleRequest(
           provider: null,
           providerLabel: null,
           model: null,
-          reason: `当前 profile（${profileId}）没有装配 AI 插件。`,
+          reason: `当前配置（${profileId}）没有装配 AI 插件。`,
           speech: speechStatusOf(),
           images: aiImagesStatusOf(),
         })
@@ -7534,12 +7534,12 @@ async function handleRequest(
     // 音频不落盘，ASR 的密钥/提供方配置只存在于服务端。
     if (url.pathname === '/api/ai/transcribe' && request.method === 'POST') {
       if (!capabilities.ai) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 AI 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 AI 插件。` })
         return
       }
       const speech = currentSpeech()
       if (speech === undefined) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配语音识别插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配语音识别插件。` })
         return
       }
       if (!speech.configured) {
@@ -7614,7 +7614,7 @@ async function handleRequest(
           ok: false,
           status: 503,
           code: 'ai-unavailable',
-          message: `当前 profile（${profileId}）没有装配 AI 插件。`,
+          message: `当前配置（${profileId}）没有装配 AI 插件。`,
         })
         return
       }
@@ -7697,7 +7697,7 @@ async function handleRequest(
           ok: false,
           status: 503,
           code: 'ai-unavailable',
-          message: `当前 profile（${profileId}）没有装配 AI 插件。`,
+          message: `当前配置（${profileId}）没有装配 AI 插件。`,
         })
         return
       }
@@ -7744,12 +7744,12 @@ async function handleRequest(
       return
     }
 
-    // AI 规则包（P291）：按 profile 选 common + 专业包，带 mtime/sha256 缓存。
+    // AI 规则包（P291）：按配置选 common + 专业包，带 mtime/sha256 缓存。
     // 规则读取失败不能让 AI 整体不可用：返回空规则 + 可读错误，面板退回“只有
     // 通用规则/领域段”也能工作；但错误必须可见，不能静默假装没有规则。
     if (url.pathname === '/api/ai/rules' && request.method === 'GET') {
       // 校验/兜底在 `aiRulesResponse`：规则读不到也返回 200 + errors，不让 AI
-      // 因为一个配置目录不可读就整体不可用；profile 形状非法才 400。
+      // 因为一个配置目录不可读就整体不可用；配置形状非法才 400。
       const result = await aiRulesResponse(aiRulesLoader, url.searchParams.get('profile') ?? '')
       json(response, result.status, result.body)
       return
@@ -7757,7 +7757,7 @@ async function handleRequest(
 
     if (url.pathname === '/api/ai/chat' && request.method === 'POST') {
       if (!capabilities.ai) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 AI 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 AI 插件。` })
         return
       }
       let parsed: ReturnType<typeof parseChatStreamBody>
@@ -7846,7 +7846,7 @@ async function handleRequest(
       if (!capabilities.ai) {
         json(response, 503, {
           ok: false,
-          error: `当前 profile（${profileId}）没有装配 AI 插件。`,
+          error: `当前配置（${profileId}）没有装配 AI 插件。`,
         })
         return
       }
@@ -7876,7 +7876,7 @@ async function handleRequest(
         json(response, 503, {
           ok: false,
           latencyMs: 0,
-          error: `当前 profile（${profileId}）没有装配 AI 插件。`,
+          error: `当前配置（${profileId}）没有装配 AI 插件。`,
         })
         return
       }
@@ -8145,7 +8145,7 @@ async function handleRequest(
 
     if (url.pathname === '/api/ai/chat/stream' && request.method === 'POST') {
       if (!capabilities.ai) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 AI 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 AI 插件。` })
         return
       }
       if (!host.ctx.ai.configured) {
@@ -8334,7 +8334,7 @@ async function handleRequest(
     ] as const) {
       if (url.pathname !== endpoint || request.method !== 'POST') continue
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前配置（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const payload = (await readJsonBody(request)) as {
@@ -8367,14 +8367,14 @@ async function handleRequest(
     if (url.pathname === '/api/draft/extract' && request.method === 'POST') {
       if (!capabilities.cad || !capabilities.struct) {
         // 图纸提取需要**两件事**：打开图纸（CAD/图纸能力）+ 提取规则（结构插件）。
-        // struct profile 故意不装 CAD，所以这里要如实说"缺图纸能力"，并给出
-        // 下一步（切 profile）；不能说成"求解/建模不可用"——手工建模与求解照常。
+        // struct 配置故意不装 CAD，所以这里要如实说"缺图纸能力"，并给出
+        // 下一步（切配置）；不能说成"求解/建模不可用"——手工建模与求解照常。
         const missing = !capabilities.cad
           ? 'CAD/图纸插件（bio-plugin-cad）'
           : '结构插件（bio-plugin-struct）'
         json(response, 503, {
           error:
-            `当前 profile（${profileId}）没有装配${missing}，无法从图纸提取构件。` +
+            `当前配置（${profileId}）没有装配${missing}，无法从图纸提取构件。` +
             // 切换路径由 appendProfileSwitchHint 统一追加，这里只说清缺什么、
             // 以及"不装 CAD 不等于结构功能不可用"。
             (capabilities.cad ? '' : '手工建模与求解不受影响。'),
@@ -8393,7 +8393,7 @@ async function handleRequest(
 
       if (!capabilities.struct) {
         json(response, 503, {
-          error: `当前 profile（${profileId}）没有装配结构插件，无法提取构件。`,
+          error: `当前配置（${profileId}）没有装配结构插件，无法提取构件。`,
         })
         return
       }
@@ -8450,7 +8450,7 @@ async function handleRequest(
       if (capabilities.cad3d !== true) {
         json(response, 503, {
           ok: false,
-          error: { code: 'geo-disabled', message: '当前 profile 没有装配三维 CAD 插件。' },
+          error: { code: 'geo-disabled', message: '当前配置没有装配三维 CAD 插件。' },
         })
         return
       }
@@ -8531,7 +8531,7 @@ async function handleRequest(
       if (capabilities.cad3d !== true) {
         json(response, 503, {
           ok: false,
-          error: { code: 'geo-disabled', message: '当前 profile 没有装配三维 CAD 插件。' },
+          error: { code: 'geo-disabled', message: '当前配置没有装配三维 CAD 插件。' },
         })
         return
       }
@@ -8602,7 +8602,7 @@ async function handleRequest(
       return
     }
 
-    // 能力门禁**先于路由**：没有 cad3d 的 profile 上，连未知的 `/api/geo/*`
+    // 能力门禁**先于路由**：没有 cad3d 的配置上，连未知的 `/api/geo/*`
     // 也应回 `geo-disabled`，而不是让客户端把"路由不存在"误读成"服务端是旧
     // 版本"（`/api/geo` 是 P169 才出现的接口）。
     if (url.pathname === '/api/geo' || url.pathname.startsWith('/api/geo/')) {
@@ -8611,7 +8611,7 @@ async function handleRequest(
           ok: false,
           error: {
             code: 'geo-disabled',
-            message: '当前 profile 没有装配三维 CAD 插件。',
+            message: '当前配置没有装配三维 CAD 插件。',
           },
         })
         return
@@ -9045,7 +9045,7 @@ async function handleRequest(
             error: {
               code: 'capability-missing',
               message:
-                `当前 profile（${profileId}）没有装配结构工作台` +
+                `当前配置（${profileId}）没有装配结构工作台` +
                 '（bio-plugin-struct-workbench），无法处理多高层请求。',
               field: 'document',
             },
@@ -9367,8 +9367,8 @@ async function handleRequest(
         error: {
           code: 'steel-design-unavailable',
           message:
-            `当前 profile（${profileId}）没有装配钢结构设计插件` +
-            '（bio-plugin-steel-design）；请在 profile 清单里启用它，或切换到含钢结构的 profile。',
+            `当前配置（${profileId}）没有装配钢结构设计插件` +
+            '（bio-plugin-steel-design）；请在配置清单里启用它，或切换到含钢结构的配置。',
         },
       })
       return
@@ -9380,8 +9380,8 @@ async function handleRequest(
         error: {
           code: 'concrete-design-unavailable',
           message:
-            `当前 profile（${profileId}）没有装配混凝土设计插件` +
-            '（bio-plugin-concrete-design）；请在 profile 清单里启用它，或切换到含混凝土设计的 profile。',
+            `当前配置（${profileId}）没有装配混凝土设计插件` +
+            '（bio-plugin-concrete-design）；请在配置清单里启用它，或切换到含混凝土设计的配置。',
         },
       })
       return
@@ -9393,8 +9393,8 @@ async function handleRequest(
         error: {
           code: 'aluminum-design-unavailable',
           message:
-            `当前 profile（${profileId}）没有装配铝合金设计插件` +
-            '（bio-plugin-aluminum-design）；请在 profile 清单里启用它，或切换到含铝合金设计的 profile。',
+            `当前配置（${profileId}）没有装配铝合金设计插件` +
+            '（bio-plugin-aluminum-design）；请在配置清单里启用它，或切换到含铝合金设计的配置。',
         },
       })
       return
@@ -9406,8 +9406,8 @@ async function handleRequest(
         error: {
           code: 'timber-design-unavailable',
           message:
-            `当前 profile（${profileId}）没有装配木结构设计插件` +
-            '（bio-plugin-timber-design）；请在 profile 清单里启用它，或切换到含木结构设计的 profile。',
+            `当前配置（${profileId}）没有装配木结构设计插件` +
+            '（bio-plugin-timber-design）；请在配置清单里启用它，或切换到含木结构设计的配置。',
         },
       })
       return
@@ -9423,8 +9423,8 @@ async function handleRequest(
         error: {
           code: 'capability-missing',
           message:
-            `当前 profile（${profileId}）没有装配 BIM 项目文档能力` +
-            '（bio-plugin-ifc 的 ifcLinks）；请切换到 bim profile。',
+            `当前配置（${profileId}）没有装配 BIM 项目文档能力` +
+            '（bio-plugin-ifc 的 ifcLinks）；请切换到 bim 配置。',
         },
       })
       return
@@ -9436,8 +9436,8 @@ async function handleRequest(
         error: {
           code: 'capability-missing',
           message:
-            `当前 profile（${profileId}）没有装配 IFC 查看插件` +
-            '（bio-plugin-ifc）；请切换到 bim profile 再打开 IFC。',
+            `当前配置（${profileId}）没有装配 IFC 查看插件` +
+            '（bio-plugin-ifc）；请切换到 bim 配置再打开 IFC。',
         },
       })
       return
@@ -9451,7 +9451,7 @@ async function handleRequest(
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error:
-            `当前 profile（${profileId}）没有装配结构工作台` +
+            `当前配置（${profileId}）没有装配结构工作台` +
             '（bio-plugin-struct-workbench），没有可显示的结构文档与结果。',
         })
         return
@@ -9556,7 +9556,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法读取框架应力。',
             field: 'document',
           },
@@ -9577,7 +9577,7 @@ async function handleRequest(
     if (url.pathname === '/api/struct/events') {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
-          error: `当前 profile（${profileId}）没有装配结构工作台，没有事件可推。`,
+          error: `当前配置（${profileId}）没有装配结构工作台，没有事件可推。`,
         })
         return
       }
@@ -9627,7 +9627,7 @@ async function handleRequest(
     // 坏文档要能进编辑器修，就必须有第二个入口。这里**不**放宽 solve。
     //
     // 响应同时给两个问题口径：`issues` 是打开时刻的决策（打开时宿主特化注册表
-    // 的快照），`documentIssues` 是展示（当前 profile 注入的特化注册表）。打开后
+    // 的快照），`documentIssues` 是展示（当前配置注入的特化注册表）。打开后
     // 特化插件后装/卸载时二者会不同；客户端不能用后者里的 error 反推可算性，
     // 详见 src/struct-open.ts。
     //
@@ -9639,7 +9639,7 @@ async function handleRequest(
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error:
-            `当前 profile（${profileId}）没有装配结构工作台` +
+            `当前配置（${profileId}）没有装配结构工作台` +
             '（bio-plugin-struct-workbench），无法打开文档。',
         })
         return
@@ -9732,7 +9732,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              `当前配置（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
               '没有可下载的文档。',
             field: 'document',
           },
@@ -9749,7 +9749,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              `当前配置（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
               '无法打开文档。',
             field: 'document',
           },
@@ -9865,7 +9865,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              `当前配置（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
               '没有可保存的文档。',
             field: 'document',
           },
@@ -9931,7 +9931,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              `当前配置（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
               '没有可导出的结果。',
             field: 'case',
           },
@@ -9969,7 +9969,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              `当前配置（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
               '没有可导出的模型。',
             field: 'document',
           },
@@ -10003,14 +10003,14 @@ async function handleRequest(
     // `struct/lock-changed` 给所有 SSE 连接。
     //
     // 边界：这是**进程级**会话态，不是多用户鉴权；同一进程的所有连接共享。
-    // 锁不随文档保存，打开/替换文档与换 profile 时由服务端释放/重置。
+    // 锁不随文档保存，打开/替换文档与换配置时由服务端释放/重置。
     if (url.pathname === '/api/struct/lock') {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），没有可锁定的模型。',
             field: 'document',
           },
@@ -10082,7 +10082,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），没有可撤销 / 重做的文档。',
             field: 'document',
           },
@@ -10140,7 +10140,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），读不到构件引用。',
             field: 'document',
           },
@@ -10188,7 +10188,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），读不到构件引用。',
             field: 'document',
           },
@@ -10232,7 +10232,7 @@ async function handleRequest(
     //      （构件 + 连接共用一个撤销步）。
     //
     // 内核（draft-rs 的 `draft_io.js`）按 `DXF_MODULE` → `DRAFT_MODULE` 在
-    // **请求时**解析：没配置时 struct profile 照常启动，只有这条命令 503 并
+    // **请求时**解析：没配置时 struct 配置照常启动，只有这条命令 503 并
     // 说明怎么构建 / 怎么配。逻辑与状态码在 `src/dxf-import.ts`（纯函数，可测）。
     if (url.pathname === DXF_IMPORT_ENDPOINT) {
       if (request.method !== 'POST') {
@@ -10338,7 +10338,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法导入 SAP2000 .s2k。',
             field: 'document',
           },
@@ -10429,7 +10429,7 @@ async function handleRequest(
     //
     // **只读命令**：不写文档、不占撤销栈、不因模型锁/求解中被拒绝（锁定态照常
     // 允许导出）。内核（draft-rs 的 `draft_io.js`）在请求时解析：缺失时 503 并
-    // 说明怎么构建 / 怎么配；struct profile 启动不依赖它。逻辑与状态码在
+    // 说明怎么构建 / 怎么配；struct 配置启动不依赖它。逻辑与状态码在
     // `src/dxf-export.ts`（纯函数，可测）。
     if (url.pathname === DXF_EXPORT_ENDPOINT) {
       if (request.method !== 'POST') {
@@ -10447,7 +10447,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法导出 DXF。',
             field: 'document',
           },
@@ -10527,7 +10527,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法导出 SAP2000 .s2k。',
             field: 'document',
           },
@@ -10591,7 +10591,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法批量新建构件。',
             field: 'document',
           },
@@ -10640,7 +10640,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法批量指定属性。',
             field: 'document',
           },
@@ -10693,7 +10693,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法批量删除构件。',
             field: 'document',
           },
@@ -10739,7 +10739,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法反转构件节点顺序。',
             field: 'document',
           },
@@ -10801,7 +10801,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法编辑模型。',
             field: 'document',
           },
@@ -10877,7 +10877,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法批量指定节点属性。',
             field: 'document',
           },
@@ -10936,7 +10936,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法批量删除结点。',
             field: 'document',
           },
@@ -11004,7 +11004,7 @@ async function handleRequest(
             error: {
               code: 'capability-missing',
               message:
-                `当前 profile（${profileId}）没有装配结构工作台` +
+                `当前配置（${profileId}）没有装配结构工作台` +
                 '（bio-plugin-struct-workbench），无法编辑结点。',
               field: 'document',
             },
@@ -11147,7 +11147,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法管理结构参照。',
             field: 'document',
           },
@@ -11343,7 +11343,7 @@ async function handleRequest(
     //   POST /api/struct/axes/import/scan?name=x.dxf   解析 + 按图层/类型统计
     //   POST /api/struct/axes/import?name=x.dxf        过滤 + 一次批量写轴线
     //
-    // struct profile **不装** bio-plugin-cad，`/api/draft/*` 在这里 503，
+    // struct 配置 **不装** bio-plugin-cad，`/api/draft/*` 在这里 503，
     // 所以这两条路由直接调 `@building-in-one/bio-draft` 的后端解析器（wasm /
     // DXF，原生 sidecar / DWG）。文件用**原始字节**上传（body），文件名放
     // query；导入选项是 JSON，放请求头 `x-struct-axes-import-options` 或
@@ -11372,7 +11372,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法导入轴线。',
             field: 'document',
           },
@@ -11555,7 +11555,7 @@ async function handleRequest(
             error: {
               code: 'capability-missing',
               message:
-                `当前 profile（${profileId}）没有装配结构工作台` +
+                `当前配置（${profileId}）没有装配结构工作台` +
                 '（bio-plugin-struct-workbench），无法读写轴线。',
               field: 'document',
             },
@@ -11697,7 +11697,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               `（bio-plugin-struct-workbench），无法${actionName}模型。`,
             field: 'document',
           },
@@ -11747,7 +11747,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法变换模型。',
             field: 'document',
           },
@@ -11809,7 +11809,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法编辑编组。',
             field: 'document',
           },
@@ -11864,7 +11864,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法编辑施工阶段。',
             field: 'document',
           },
@@ -11924,7 +11924,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法生成轴网。',
             field: 'options',
           },
@@ -12007,7 +12007,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法按需计算荷载组合。',
             field: 'name',
           },
@@ -12061,7 +12061,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法生成、补算或列出组合生成器。',
             field: 'document',
           },
@@ -12131,7 +12131,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法执行 U2F 导荷转换。',
             field: 'document',
           },
@@ -12210,7 +12210,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），读不到 / 改不了荷载。',
             field: 'document',
           },
@@ -12312,7 +12312,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法清空求解结果。',
             field: 'document',
           },
@@ -12343,13 +12343,13 @@ async function handleRequest(
       // 这份数据是**结构几何 + 结构文档**（`src/state.ts` 的夹具/工作台文档
       // 都是结构专业数据）：cad-only 下没有工作台，也没有任何结构客户端会来
       // 读它。返回 503 而不是"用夹具假装还能用"，否则旧页面/脚本会看到一份
-      // 不属于当前 profile 的模型。
+      // 不属于当前配置的模型。
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），没有可显示的结构几何。',
             field: 'workspace',
           },
@@ -12384,7 +12384,7 @@ async function handleRequest(
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error:
-            `当前 profile（${profileId}）没有装配结构工作台` +
+            `当前配置（${profileId}）没有装配结构工作台` +
             '（bio-plugin-struct-workbench），无法求解。',
         })
         return
@@ -12473,7 +12473,7 @@ async function handleRequest(
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error:
-            `当前 profile（${profileId}）没有装配结构工作台` +
+            `当前配置（${profileId}）没有装配结构工作台` +
             '（bio-plugin-struct-workbench），无法逐阶段求解。',
         })
         return
@@ -12555,7 +12555,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），没有可取消的求解。',
             field: 'workspace',
           },
@@ -12630,7 +12630,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法求解。',
             field: 'workspace',
           },
@@ -12809,7 +12809,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），读不到定义。',
             field: 'document',
           },
@@ -12866,7 +12866,7 @@ async function handleRequest(
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profileId}）没有装配结构工作台` +
+              `当前配置（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法编辑定义。',
             field: 'document',
           },
@@ -13094,11 +13094,11 @@ const server = createServer(async (request, response) => {
     pathname !== '/api/plugins/install' &&
     pathname !== '/api/plugins/update' &&
     pathname !== '/api/plugins/remove' &&
-    pathname !== '/api/suites/catalog' &&
-    pathname !== '/api/suites/check-updates' &&
-    pathname !== '/api/suites/install' &&
-    pathname !== '/api/suites/update' &&
-    pathname !== '/api/suites/remove' &&
+    pathname !== '/api/bundles/catalog' &&
+    pathname !== '/api/bundles/check-updates' &&
+    pathname !== '/api/bundles/install' &&
+    pathname !== '/api/bundles/update' &&
+    pathname !== '/api/bundles/remove' &&
     pathname !== '/api/struct/events'
   const endRequest = tracked ? requestActivity.begin(request.method) : undefined
   try {
@@ -13116,7 +13116,7 @@ server.listen(PORT, listenHost, () => {
       `BiO Headless HTTP 服务已启动: http://${listenHost}:${PORT} ` +
         `(auth=${publicPolicy.authRequired ? 'bearer' : 'none'}, ` +
         `allowSolve=${publicPolicy.allowSolve}, confirmPolicy=${publicPolicy.confirmPolicy}, ` +
-        `allowProfileSwitch=${publicPolicy.allowProfileSwitch}, allowSuiteManage=${publicPolicy.allowSuiteManage})`,
+        `allowProfileSwitch=${publicPolicy.allowProfileSwitch}, allowBundleManage=${publicPolicy.allowBundleManage})`,
     )
   } else {
     console.log(`BiO 最小 UI 已启动: http://127.0.0.1:${PORT}`)

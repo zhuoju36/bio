@@ -5,25 +5,25 @@
 
 ## 1. 它是什么 / 不是什么
 
-**是**：在当前 profile（`examples/bio-demo-web/src/profiles.ts` 的命名组合）里，
+**是**：在当前配置（`examples/bio-demo-web/src/profiles.ts` 的命名组合）里，
 把某几个插件**关掉**或**重新打开**，并让服务端立即按新组合重建运行时。
 
 **不是**：
 
-- 安装 / 卸载 / 升级插件——插件清单来自代码里的 profile 与已安装的依赖包；
-- 热插拔单个插件——客户端插件没有卸载编排，所以统一走"整页重载"（与切换专业
+- 安装 / 卸载 / 升级插件——插件清单来自代码里的配置与已安装的依赖包；
+- 热插拔单个插件——客户端插件没有卸载编排，所以统一走"整页重载"（与切换配置
   同一条结构性保证）；
-- 关闭某个插件里的某个功能——那是插件自己的配置（设置页的「插件配置」分区，
+- 关闭某个插件里的某个功能——那是插件自己的设置（设置页的「插件设置」分区，
   由 `/api/settings` 的 schema 驱动），与"装不装它"是两件事。
 
-## 2. 架构：profile + overrides + reconfigure
+## 2. 架构：配置（Profile） + overrides + reconfigure
 
 ```
 profiles.ts (代码)            DATA_DIR/plugin-overrides.json (实例数据)
   struct { AI, workbench,        { "version": 1,
            solver, multistory,      "profiles": { "struct": ["bio-plugin-ai"] } }
            struct, tools, files }              │
-              │                                │ 按 profile id 取禁用集合
+              │                                │ 按配置 id 取禁用集合
               └───────────────┬────────────────┘
                               ▼
                     applyOverrides(profile, disabled)
@@ -35,11 +35,10 @@ profiles.ts (代码)            DATA_DIR/plugin-overrides.json (实例数据)
                   成功：返回 { reload: true } → 客户端 location.replace('/')
 ```
 
-- **禁用集合按 profile id 隔离**：`struct` 关掉 AI 不影响 `cad-only` 的 AI；
-  切到别的 profile 再切回来，`struct` 的开关仍生效（`switchTo` 也会按目标
-  profile 的开关过滤，见 `resolveProfile`）。
-- **不写 `active-profile.json`**：专业没变，只是插件组合变了。
-- 存在 `plugin-overrides.json` 里的是 **id 列表**，不是整个清单：profile 改了
+- **禁用集合按配置 id 隔离**：`struct` 关掉 AI 不影响 `cad-only` 的 AI；
+  切到别的配置再切回来，`struct` 的开关仍生效（`switchTo` 也会按目标配置的开关过滤，见 `resolveProfile`）。
+- **不写 `active-profile.json`**：配置没变，只是插件组合变了。
+- 存在 `plugin-overrides.json` 里的是 **id 列表**，不是整个清单：配置改了
   （新增/删除/重排插件）之后数据仍然可解释；新增插件默认启用，不会被历史数据
   误关。
 
@@ -68,11 +67,11 @@ profiles.ts (代码)            DATA_DIR/plugin-overrides.json (实例数据)
 
 1. `readPluginOverrides` 读文件；缺失 → 全部启用；坏 JSON / 未知 version /
    畸形字段 → **空覆盖 + warning**，绝不阻塞启动；
-2. `normalizeOverrides` 把每个 profile 的集合规范化：
+2. `normalizeOverrides` 把每个配置的集合规范化：
    - 未知插件 id 丢弃（避免拼写错误永久残留）；
    - 缺少 `requires` 级联项的自动补全（手工编辑/旧版本文件）；
    - 覆盖了全部插件的条目**整条忽略**（至少保留一个启用插件）；
-3. `applyOverrides` 过滤启动实际装配的 profile；
+3. `applyOverrides` 过滤启动实际装配的配置；
 4. **先过滤再预检**：`preflightDraftModule` 按实际装配的插件判断是否需要 CAD
    （在 `cad-only` 里关掉 CAD 后，重启不再要求 `DRAFT_MODULE`）。
 
@@ -108,7 +107,7 @@ profiles.ts (代码)            DATA_DIR/plugin-overrides.json (实例数据)
 }
 ```
 
-- `plugins` 是**基础 profile 的完整清单**（含被禁用项），按清单层顺序；
+- `plugins` 是**基础配置的完整清单**（含被禁用项），按清单层顺序；
 - `enabled` 只看禁用集合与装配失败，不由客户端推导；
 - 类型列口径（清单没有显式 server 标志，按**贡献面**推导）：
   - `client` = 有客户端模块；
@@ -141,7 +140,7 @@ profiles.ts (代码)            DATA_DIR/plugin-overrides.json (实例数据)
 
 | 状态 | code | 场景 |
 |---|---|---|
-| 400 | `plugin-unknown` | id 不在当前 profile 的清单里（id 永远来自清单，不猜） |
+| 400 | `plugin-unknown` | id 不在当前配置的清单里（id 永远来自清单，不猜） |
 | 400 | `plugin-toggle-invalid` / `invalid-json` | 请求体缺字段 / 不是 JSON |
 | 409 | `plugin-toggle-needs-confirm` | **禁用**时当前有打开的项目且未带 `confirm:true` |
 | 409 | `plugin-toggle-needs-dependency` | 启用时直接 `requires` 仍被禁用；message 列出先启用谁 |
@@ -165,12 +164,12 @@ profiles.ts (代码)            DATA_DIR/plugin-overrides.json (实例数据)
 
 | 事件 | 结果 |
 |---|---|
-| 禁用/启用成功 | 服务端 dispose → 清会话 → apply 过滤后 profile；客户端整页重载 |
+| 禁用/启用成功 | 服务端 dispose → 清会话 → apply 过滤后配置；客户端整页重载 |
 | 打开的项目 | **会被关闭**（`resetSession`）；服务端在禁用时要求 `confirm:true`，客户端对所有开关都先弹确认 |
 | 装配失败 | 控制器回滚到**变更前实际环境**（可能本身就是过滤版），返回 500；页面不重载 |
 | 写盘失败 | 运行时回滚到变更前组合，返回 500；页面不重载 |
-| 进程重启 | 从 `plugin-overrides.json` 恢复；仍然按 profile id 隔离 |
-| 切换专业 | `switchTo` 按目标 profile 自己的禁用集合过滤；**不会**让别的 profile 的开关串进来 |
+| 进程重启 | 从 `plugin-overrides.json` 恢复；仍然按配置 id 隔离 |
+| 切换配置 | `switchTo` 按目标配置自己的禁用集合过滤；**不会**让别的配置的开关串进来 |
 
 ### 客户端确认
 
@@ -193,7 +192,7 @@ profiles.ts (代码)            DATA_DIR/plugin-overrides.json (实例数据)
 ## 7. 测试
 
 - 纯函数：`examples/bio-demo-web/src/plugin-overrides.test.ts`
-  （坏文件、原子写、profile 隔离、级联、最后插件、依赖冲突、空层、启动规范化）；
+  （坏文件、原子写、配置隔离、级联、最后插件、依赖冲突、空层、启动规范化）；
 - 状态机：`examples/bio-demo-web/src/profile-switch.test.ts`
   （`reconfigure` 顺序、同 id 不短路、不写 active-profile、失败回滚到过滤版、
   忙/确认/串行/预检）；

@@ -1,10 +1,10 @@
 /**
- * 建筑方案 profile 的系统提示词（P215）。
+ * 建筑方案配置的系统提示词（P215）。
  *
  * 钉住的决策点：
  *
  *  - ARCH_DOMAIN_PROMPT 的身份是建筑方案三维设计助手，不含结构专业术语文案；
- *  - 领域段按 profile / capability 选择，未知 profile 回退结构（兼容旧行为）；
+ *  - 领域段按配置 / capability 选择，未知配置回退结构（兼容旧行为）；
  *  - `buildStructSystemPrompt` 仍输出原 STRUCT_DOMAIN_PROMPT（像素级不变）；
  *  - 动态上下文仍由运行时注入 profile / 能力 / 工具，不在静态段写死工具清单。
  */
@@ -63,12 +63,12 @@ test('领域段选择：arch-scheme / cad3d 无结构能力 → 建筑方案', (
   const byCapability = buildDomainSystemPrompt({ profileCapabilities: ['cad3d', 'ai'] })
   assert.ok(byCapability.includes(ARCH_DOMAIN_PROMPT), 'cad3d 且无结构能力应选建筑方案段')
 
-  // `/api/profile` 的 profile 片段也可以直接传入（不必先拍平成字符串）。
+  // `/api/profile` 的配置片段也可以直接传入（不必先拍平成字符串）。
   const byProfileObject = buildDomainSystemPrompt({ profile: { profile: { id: 'arch-scheme' } } })
   assert.ok(byProfileObject.includes(ARCH_DOMAIN_PROMPT))
 })
 
-test('领域段选择：结构 profile / 结构能力 → 原 STRUCT_DOMAIN_PROMPT（关键句不变）', () => {
+test('领域段选择：结构配置 / 结构能力 → 原 STRUCT_DOMAIN_PROMPT（关键句不变）', () => {
   for (const profile of [undefined, null, 'struct', 'some-unknown-profile']) {
     const assembled = buildDomainSystemPrompt({ profile })
     assert.ok(assembled.includes(STRUCT_DOMAIN_PROMPT), `${String(profile)} 应回退结构领域段`)
@@ -117,7 +117,7 @@ test('组装顺序不变：通用规则 → 领域段 → 角色段 → 动态�
   assert.ok(dynamicIndex > roleIndex, '动态上下文在最后')
 })
 
-test('buildStructSystemPrompt 保留原导出且始终拼结构段（不受 profile 参数影响）', () => {
+test('buildStructSystemPrompt 保留原导出且始终拼结构段（不受配置参数影响）', () => {
   const expected = [
     '通用规则-AAA',
     STRUCT_DOMAIN_PROMPT,
@@ -132,7 +132,7 @@ test('buildStructSystemPrompt 保留原导出且始终拼结构段（不受 prof
   })
   assert.equal(actual, expected)
 
-  // 显式调用入口不会被 profile 悄悄改掉：它要的就是结构领域段。
+  // 显式调用入口不会被配置悄悄改掉：它要的就是结构领域段。
   const withProfile = buildStructSystemPrompt({ profile: 'arch-scheme' })
   assert.ok(withProfile.includes(STRUCT_DOMAIN_PROMPT))
   assert.ok(!withProfile.includes(ARCH_DOMAIN_PROMPT))
@@ -153,7 +153,7 @@ test('动态上下文：profile / 能力 / 工具仍由运行时注入', () => {
     ...profileContext,
     tools: [{ name: 'cad.get_state', impact: 'read' }],
   })
-  assert.match(dynamic, /当前 profile：arch-scheme（能力：cad3d、ai）/)
+  assert.match(dynamic, /当前配置：arch-scheme（能力：cad3d、ai）/)
   assert.match(dynamic, /cad\.get_state（read）/)
 
   // `/api/profile.capabilities` 的布尔表也能直接渲染（只列 true）。
@@ -161,11 +161,11 @@ test('动态上下文：profile / 能力 / 工具仍由运行时注入', () => {
     profile: 'struct',
     profileCapabilities: { cad3d: false, structAnalysis: true },
   })
-  assert.match(fromBooleanTable, /当前 profile：struct（能力：structAnalysis）/)
+  assert.match(fromBooleanTable, /当前配置：struct（能力：structAnalysis）/)
   assert.doesNotMatch(fromBooleanTable, /cad3d/)
 
-  // 缺 profile 时动态上下文不编造这一行。
-  assert.doesNotMatch(buildDynamicContext({ tools: [] }), /当前 profile/)
+  // 缺配置时动态上下文不编造这一行。
+  assert.doesNotMatch(buildDynamicContext({ tools: [] }), /当前配置/)
 })
 
 test('profileContextOf：畸形输入不抛异常，读不到就返回空对象', () => {
@@ -180,7 +180,7 @@ test('profileContextOf：畸形输入不抛异常，读不到就返回空对象'
   assert.deepEqual(profileContextOf({ capabilities: { cad3d: false } }), {})
 })
 
-test('modeling profile：使用三维建模提示词，不冒充建筑方案/结构', () => {
+test('modeling 配置：使用三维建模提示词，不冒充建筑方案/结构', () => {
   assert.match(MODELING_DOMAIN_PROMPT, /三维建模助手/)
   assert.doesNotMatch(MODELING_DOMAIN_PROMPT, /建筑方案三维设计助手/)
   assert.doesNotMatch(MODELING_DOMAIN_PROMPT, /结构建模与分析助手/)

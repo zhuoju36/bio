@@ -7,7 +7,7 @@
 
 ## 当前状态（Phase 5 / P346）
 
-- 服务端 `src/index.ts`：稳定 id / capability / 空 `apply`（profile 清单的
+- 服务端 `src/index.ts`：稳定 id / capability / 空 `apply`（配置清单的
   `entry` 要求一个合法 cordis 组件；命令运行时全在浏览器侧）；
 - 客户端 `client/index.js`：
   - 在 `api.commands` 上声明 `bio.command.dock` capability；
@@ -27,7 +27,7 @@
     逐字符预览，经 `sink.setPrompt` 下发动态提示/chips，经 `sink.setBadge`
     上报运行中/错误徽标；
 - 被 `cad-only`（2D）与 `arch-scheme`/`modeling`（3D）装配；`struct` 不装。
-  三个 profile 都不会同时存在 2D/3D 两个命令 provider。
+  三个配置都不会同时存在 2D/3D 两个命令 provider。
 
 ## 为什么 tab 由本插件注册
 
@@ -37,7 +37,7 @@
 
 P344 起 3D 也改为注册 `CommandProvider`（`bio-plugin-cad3d/client/
 command-provider.js`），**不再自己持有 dock 标签**；本插件始终只注册一条
-`key=command` 标签，同一时刻由当前 profile 里唯一带 dock 声明的 provider
+`key=command` 标签，同一时刻由当前配置里唯一带 dock 声明的 provider
 决定它长什么样。
 
 ## 用法

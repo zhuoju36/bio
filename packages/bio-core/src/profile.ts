@@ -1,29 +1,30 @@
 import type { PluginManifest } from './plugins.ts'
 
 /**
- * 专业 profile —— 装配层的命名组合。
+ * 配置（Profile）—— 装配层的命名组合。
  *
  * 定位见 [ADR-0012](../../../docs/adr/0012-discipline-profiles.md)：
  *
- *  - profile 是**装配层**，不是模型层。它决定"这次装哪些插件"，
+ *  - 配置是**装配层**，不是模型层。它决定"这次装哪些插件"，
  *    不持有领域模型、不建立跨专业依赖，因此不违反 ADR-0001。
- *  - DSH 的 profile 是**部署概念**（这台机器装了哪些插件）；
+ *  - DSH 的配置是**部署概念**（这台机器装了哪些插件）；
  *    BiO 的是**身份概念**（我打开的是哪个专业的工作环境）。
  *
  * > ⚠️ 与 `./ifc-profile.ts` 的 `IfcProfile` 不是同一件事：
  * > 那个描述"这个专业用 IFC 的哪一部分"，这个描述"这次装配哪些插件"。
  *
- * 典型组成：CAD 基线 bundle 之上叠专业 bundle。
+ * 典型组成：CAD 基线层之上叠领域层。层（layer）只是配置内的排序与
+ * 覆盖单位，不是可安装的安装包。
  */
 
-/** 一层清单。通常是官方 bundle，也可以是院级定制。 */
+/** 一层清单。层标识与安装/发布的安装包 id 是两套命名空间。 */
 export interface ProfileLayer {
-  /** 层标识（通常是 bundle 包名），用于覆盖报告。 */
-  readonly bundle: string
+  /** 层标识，仅用于排序、覆盖与诊断，不是 npm 包名或安装包 id。 */
+  readonly layerId: string
   readonly manifests: readonly PluginManifest[]
 }
 
-/** 一个专业 profile。 */
+/** 一个配置（Profile）。 */
 export interface BioProfile {
   /** 唯一 id，如 `struct` / `arch` / `mep` / `coord`。 */
   readonly id: string
@@ -42,7 +43,7 @@ export interface ProfileOverride {
   /** 被覆盖的插件 id。 */
   readonly id: string
   /** 发起覆盖的层。 */
-  readonly bundle: string
+  readonly layerId: string
   /** 被覆盖的字段名。 */
   readonly fields: readonly string[]
 }
@@ -51,7 +52,7 @@ export interface ProfileOverride {
 export interface ProfileDisabled {
   readonly id: string
   /** 做出禁用决定的层。 */
-  readonly bundle: string
+  readonly layerId: string
 }
 
 /** 组合结果。 */
@@ -130,7 +131,7 @@ function mergeManifest(
 }
 
 /**
- * 按层组合出一个 profile 的最终装配。
+ * 按层组合出一个配置的最终装配。
  *
  * 规则：
  *  1. 按 `layers` 顺序扁平化；
@@ -155,14 +156,14 @@ export function composeProfile(profile: BioProfile): CompositionResult {
       } else {
         const { manifest: merged, fields } = mergeManifest(previous, manifest)
         byId.set(manifest.id, merged)
-        overrides.push({ id: manifest.id, bundle: layer.bundle, fields })
+        overrides.push({ id: manifest.id, layerId: layer.layerId, fields })
       }
 
       // 后层的 disabled 决定覆盖前层
       if (manifest.disabled === true) {
         disabledIds.add(manifest.id)
         if (!disabled.some((entry) => entry.id === manifest.id)) {
-          disabled.push({ id: manifest.id, bundle: layer.bundle })
+          disabled.push({ id: manifest.id, layerId: layer.layerId })
         }
       } else if (manifest.disabled === false) {
         // 显式重新启用
@@ -190,7 +191,7 @@ export function composeProfile(profile: BioProfile): CompositionResult {
 export function originOfLayer(profile: BioProfile, id: string): string | undefined {
   let origin: string | undefined
   for (const layer of profile.layers) {
-    if (layer.manifests.some((manifest) => manifest.id === id)) origin = layer.bundle
+    if (layer.manifests.some((manifest) => manifest.id === id)) origin = layer.layerId
   }
   return origin
 }

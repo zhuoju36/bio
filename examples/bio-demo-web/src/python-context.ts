@@ -394,7 +394,7 @@ export function createWorkbenchPythonContextProvider(
   }
 }
 
-/** 检查 profile（含外部插件合入并应用启用/禁用过滤后的版本）是否包含指定插件 id。 */
+/** 检查配置（含外部插件合入并应用启用/禁用过滤后的版本）是否包含指定插件 id。 */
 export function hasPluginInProfile(
   profile: BioProfile | undefined,
   pluginId: string = PYTHON_SANDBOX_PLUGIN_ID,
@@ -435,7 +435,7 @@ export interface BuiltinPythonSandboxCoordinator {
 
 /**
  * 协调内置 `PythonSandboxPlugin` 与外部用户插件的生命周期：
- * - 目标 profile 包含 `bio-plugin-python-sandbox` 时，在 `runtime.apply` 前先销毁内置句柄，
+ * - 目标配置包含 `bio-plugin-python-sandbox` 时，在 `runtime.apply` 前先销毁内置句柄，
  *   避免 `工具重名：python.run_analysis`；
  * - 任何切换 / 安装 / 卸载 / 开关 / 回滚完成后调用 `reconcile(activeProfile)`，按最终真实生效的
  *   profile 补装或清理内置句柄，并重新绑定 `contextProvider`。
@@ -520,7 +520,7 @@ export function pythonSandboxStatusResponse(
       body: {
         error: {
           code: 'capability-missing',
-          message: `当前 profile（${profileLabel}）没有装配 AI 助手（bio-plugin-ai），Python 沙箱不可用。`,
+          message: `当前配置（${profileLabel}）没有装配 AI 助手（bio-plugin-ai），Python 沙箱不可用。`,
         },
       },
     }

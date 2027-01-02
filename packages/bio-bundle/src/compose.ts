@@ -4,13 +4,13 @@
  * 设计原则（与 `docs/bundle.md` 对应）：
  *
  *  1. **全有或全无**。任一条诊断即整体失败，返回 `profile: null`；
- *     不做"跳过坏 addon 接着装"的半装配——半装配的 profile 会让用户以为
+ *     不做"跳过坏扩展包接着装"的半装配——半装配的配置会让用户以为
  *     自己装上了某些能力，而 lock 又无法表达"缺了一块"。
  *  2. **官方与第三方同规则**。publisher.official/verified 只写进 lock 供展示，
  *     不参与排序、不授予权限、不自动放行 overrides。
  *  3. **顺序显式**。base layers 在前；addons 按 `order` 升序（默认 0）稳定排序，
  *     未声明 order 时按输入顺序。没有"官方优先"这种隐式规则。
- *  4. **覆盖是显式的**。addon 必须同时声明 `overrides`、拥有
+ *  4. **覆盖是显式的**。扩展包必须同时声明 `overrides`、拥有
  *     `profile.override` 权限，并提供一个**同 id 的 layer**；替换保持原位置。
  *  5. **确定性**。lock 不含时间戳，层/清单按装配顺序记录，capabilities 排序。
  */
@@ -126,7 +126,7 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
     }
   }
 
-  // ── 4. addon 的 extends 必须指向 base ─────────────────────────
+  // ── 4. 扩展包的 extends 必须指向 base ─────────────────────────
   for (const addon of orderedAddons) {
     const extended = addon.extends
     if (extended === undefined) {
@@ -188,32 +188,32 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
 
   // ── 6. 逐层装配（含显式覆盖）──────────────────────────────────
   const layers: ProfileLayer[] = base.layers.map((layer) => ({
-    bundle: layer.bundle,
+    layerId: layer.layerId,
     manifests: [...layer.manifests],
   }))
   /** layer id → 提供它的 bundle id（覆盖后指向替换者）。 */
   const layerSources = new Map<string, string>()
-  for (const layer of base.layers) layerSources.set(layer.bundle, base.id)
+  for (const layer of base.layers) layerSources.set(layer.layerId, base.id)
 
   const appliedAddons: BioBundleManifest[] = []
   for (const addon of orderedAddons) {
     const start = diagnostics.length
     const overrides = new Set(addon.overrides ?? [])
-    const existingLayerIds = new Set(layers.map((layer) => layer.bundle))
+    const existingLayerIds = new Set(layers.map((layer) => layer.layerId))
 
     for (const target of overrides) {
       if (!existingLayerIds.has(target)) {
         diagnostics.push(
           makeDiagnostic(
             'override.unknown-layer',
-            `addon ${addon.id} 的 overrides 指向不存在的 layer "${target}"：只能覆盖 base 或更早 addon 已提供的层。`,
+            `addon ${addon.id} 的 overrides 指向不存在的 layer "${target}"：只能覆盖 base 或更早扩展包已提供的层。`,
             { bundle: addon.id, layer: target },
           ),
         )
       }
     }
 
-    const providedLayerIds = new Set(addon.layers.map((layer) => layer.bundle))
+    const providedLayerIds = new Set(addon.layers.map((layer) => layer.layerId))
     for (const target of overrides) {
       if (!providedLayerIds.has(target)) {
         diagnostics.push(
@@ -227,32 +227,32 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
     }
 
     for (const layer of addon.layers) {
-      if (overrides.has(layer.bundle)) continue
-      if (existingLayerIds.has(layer.bundle)) {
+      if (overrides.has(layer.layerId)) continue
+      if (existingLayerIds.has(layer.layerId)) {
         diagnostics.push(
           makeDiagnostic(
             'layer.duplicate',
-            `addon ${addon.id} 的 layer "${layer.bundle}" 与已有 layer 重复；如需替换，必须声明 overrides 并拥有 "${PERMISSION_PROFILE_OVERRIDE}" 权限。`,
-            { bundle: addon.id, layer: layer.bundle },
+            `addon ${addon.id} 的 layer "${layer.layerId}" 与已有 layer 重复；如需替换，必须声明 overrides 并拥有 "${PERMISSION_PROFILE_OVERRIDE}" 权限。`,
+            { bundle: addon.id, layer: layer.layerId },
           ),
         )
       }
     }
 
-    // 该 addon 有错就整条不应用（最终也会整体失败）；避免它的层污染后续诊断。
+    // 该扩展包有错就整条不应用（最终也会整体失败）；避免它的层污染后续诊断。
     if (diagnostics.length > start) continue
 
     for (const layer of addon.layers) {
-      if (overrides.has(layer.bundle)) {
-        const index = layers.findIndex((candidate) => candidate.bundle === layer.bundle)
+      if (overrides.has(layer.layerId)) {
+        const index = layers.findIndex((candidate) => candidate.layerId === layer.layerId)
         if (index >= 0) {
-          layers[index] = { bundle: layer.bundle, manifests: [...layer.manifests] }
-          layerSources.set(layer.bundle, addon.id)
+          layers[index] = { layerId: layer.layerId, manifests: [...layer.manifests] }
+          layerSources.set(layer.layerId, addon.id)
         }
         continue
       }
-      layers.push({ bundle: layer.bundle, manifests: [...layer.manifests] })
-      layerSources.set(layer.bundle, addon.id)
+      layers.push({ layerId: layer.layerId, manifests: [...layer.manifests] })
+      layerSources.set(layer.layerId, addon.id)
     }
     appliedAddons.push(addon)
   }
@@ -260,18 +260,18 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
   // ── 7. 跨层 manifest id 唯一 ──────────────────────────────────
   const manifestOwners = new Map<string, { bundle: string; layer: string }>()
   for (const layer of layers) {
-    const owner = layerSources.get(layer.bundle) ?? base.id
+    const owner = layerSources.get(layer.layerId) ?? base.id
     for (const manifest of layer.manifests) {
       if (manifestOwners.has(manifest.id)) {
         diagnostics.push(
           makeDiagnostic(
             'manifest.duplicate',
-            `插件 manifest id "${manifest.id}" 重复（layer "${layer.bundle}"，来自 bundle ${owner}）：同一个插件只能装配一次。`,
-            { bundle: owner, layer: layer.bundle, manifest: manifest.id },
+            `插件 manifest id "${manifest.id}" 重复（layer "${layer.layerId}"，来自 bundle ${owner}）：同一个插件只能装配一次。`,
+            { bundle: owner, layer: layer.layerId, manifest: manifest.id },
           ),
         )
       } else {
-        manifestOwners.set(manifest.id, { bundle: owner, layer: layer.bundle })
+        manifestOwners.set(manifest.id, { bundle: owner, layer: layer.layerId })
       }
     }
   }
@@ -301,8 +301,8 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
   }))
 
   const lockLayers: BioBundleLockLayer[] = layers.map((layer) => ({
-    id: layer.bundle,
-    bundle: layerSources.get(layer.bundle) ?? base.id,
+    id: layer.layerId,
+    providedBy: layerSources.get(layer.layerId) ?? base.id,
     manifests: layer.manifests.map((manifest) => manifest.id),
   }))
 
@@ -310,7 +310,7 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
     schemaVersion: 1,
     profileId: base.id,
     bundles,
-    // 排序：与 addon 输入顺序无关，lock 只描述"装了什么"，不描述"怎么拼的"。
+    // 排序：与扩展包输入顺序无关，lock 只描述"装了什么"，不描述"怎么拼的"。
     // （层顺序仍按装配顺序保留，因为覆盖语义依赖顺序。）
     layers: lockLayers,
     capabilities: capabilities.toSorted(),

@@ -175,7 +175,7 @@ export const storeyDriftRatioLimitCheck: CheckSpec = {
   label: '多高层层间位移角限值',
   code: GB50011_CODE,
   codeVersion: GB50011_CODE_VERSION,
-  // 声明需求是**数据**：编排/界面能据此判断"当前 profile 缺哪个指标提供者"。
+  // 声明需求是**数据**：编排/界面能据此判断"当前配置缺哪个指标提供者"。
   requiresMetrics: [STOREY_DRIFT_RATIO_METRIC_ID],
   evaluate(ctx: CheckContext): readonly CheckResult[] {
     const metrics = ctx.metric(STOREY_DRIFT_RATIO_METRIC_ID)

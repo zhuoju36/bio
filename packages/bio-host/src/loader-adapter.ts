@@ -8,7 +8,7 @@ import type { Host } from './host.ts'
 import { orderManifests, validateManifest } from './manifest.ts'
 
 /**
- * 运行时引擎适配层：把 profile 装配到 cordis loader 上。
+ * 运行时引擎适配层：把配置装配到 cordis loader 上。
  *
  * 选型见 [ADR-0014](../../../docs/adr/0014-loader-as-runtime-engine.md)：
  * **不是"改为" loader 的条目模型，而是"接上"它。**
@@ -43,8 +43,8 @@ export interface ApplyReport {
   readonly failed: readonly { id: string; reason: string }[]
   /** 降级装配的条目（`recommends` 未满足）。 */
   readonly degraded: readonly { id: string; missing: readonly string[] }[]
-  /** 被 profile 禁用而未装配的条目。 */
-  readonly disabled: readonly { id: string; bundle: string }[]
+  /** 被配置禁用而未装配的条目。 */
+  readonly disabled: readonly { id: string; layerId: string }[]
 }
 
 /** 适配层选项。 */
@@ -71,9 +71,9 @@ export function installLoader(host: Host, options: ProfileRuntimeOptions): void 
   host.ctx.plugin(Loader, {})
 }
 
-/** 一个 profile 的运行时。 */
+/** 一个配置的运行时。 */
 export interface ProfileRuntime {
-  /** 装配整个 profile。 */
+  /** 装配整个配置。 */
   apply(profile: BioProfile): Promise<ApplyReport>
   /**
    * 热改某个插件的配置。
@@ -89,7 +89,7 @@ export interface ProfileRuntime {
    * 已装配条目的配置 schema。
    *
    * 设置页的来源就是这个——**只有装了的插件才有设置**，
-   * 因此换 profile 就是换设置页的内容（ADR-0012 + ADR-0013）。
+   * 因此换配置就是换设置页的内容（ADR-0012 + ADR-0013）。
    */
   entries(): readonly AppliedEntryInfo[]
 }
@@ -111,7 +111,7 @@ interface Tracked {
 }
 
 /**
- * 创建一个 profile 运行时。
+ * 创建一个配置运行时。
  *
  * @param host 已启动的宿主
  * @param options 解析基准

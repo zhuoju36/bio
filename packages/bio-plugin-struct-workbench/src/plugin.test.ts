@@ -493,7 +493,7 @@ test('已提供但不符合库注册表形状的 ctx.structLibraries：装配期
   const ctx = new Context()
   await ctx.plugin(function provideWrongLibraries(pluginCtx: Context) {
     // 只给 has：不拦的话会装配成功，直到 importMaterial() 时把"装配错了"
-    // 说成"这个 profile 没装库"（未登记），用户会去装一个其实已经装了的插件。
+    // 说成"这个配置没装库"（未登记），用户会去装一个其实已经装了的插件。
     pluginCtx.provide('structLibraries', { has: () => false })
   })
 

@@ -563,7 +563,7 @@ export const aiMessages = {
     'ai.stream.no-done': 'AI 流结束了但没有 done 事件：无法判断这一步是否完成。',
     'ai.stream.no-fetch': '当前环境没有 fetch，无法调用 AI 代理',
     'ai.no-tools.agent':
-      '当前 profile 没有可调用的工具：AI 不能替你改模型，也不会假装能算。请先给当前专业接入工具插件。',
+      '当前配置没有可调用的工具：AI 不能替你改模型，也不会假装能算。请先给当前配置接入工具插件。',
     'ai.panel.no-fetch-transcribe': '当前环境没有 fetch，无法调用语音识别代理',
     'ai.panel.transcribe-http': '语音识别失败（HTTP {status}）',
     'ai.panel.transcribe-empty': '语音识别没有返回文本。',
@@ -576,8 +576,8 @@ export const aiMessages = {
     'ai.reason.speech-key-speech':
       '未配置语音识别 API Key：请在 设置 → 语音识别 填写，或设置 SPEECH_API_KEY 环境变量。',
     'ai.reason.invalid-base-url': '接口地址不可用：{reason}',
-    'ai.reason.profile-missing-speech': '当前 profile（{profile}）没有装配语音识别插件。',
-    'ai.reason.profile-missing-ai': '当前 profile（{profile}）没有装配 AI 插件。',
+    'ai.reason.profile-missing-speech': '当前配置（{profile}）没有装配语音识别插件。',
+    'ai.reason.profile-missing-ai': '当前配置（{profile}）没有装配 AI 插件。',
     'ai.reason.permission-no-disk':
       '没有打开磁盘项目；AI 保持默认 L1 安全编辑。项目权限只适用于磁盘项目。',
     'ai.reason.permission-fixture':

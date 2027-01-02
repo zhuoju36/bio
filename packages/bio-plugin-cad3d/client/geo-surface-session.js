@@ -738,7 +738,7 @@ export function createGeoSurfaceSession(options = {}) {
     record.kernelKind = kernelKind
     record.kernelId = kernelId
     if (released) {
-      // 会话已释放（profile 切换/页面卸载）：把刚建的结果还回去，不泄漏内核资源。
+      // 会话已释放（配置切换/页面卸载）：把刚建的结果还回去，不泄漏内核资源。
       resetGeometry(record)
       await disposeKernelResult(kernelKind, kernelId)
       return record

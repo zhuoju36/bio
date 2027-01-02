@@ -5,7 +5,7 @@
  *
  *  - 持久化文件缺失/坏 JSON/未知版本/畸形字段 → 空覆盖 + warning，不阻塞启动；
  *  - 原子写：内容可读、目录里不残留临时文件；写失败抛可操作错误；
- *  - 禁用集合按 profile id 隔离，未知 id 被过滤（避免拼写错误永久残留）；
+ *  - 禁用集合按配置 id 隔离，未知 id 被过滤（避免拼写错误永久残留）；
  *  - `requires` 闭包：直接/传递依赖都级联；`recommends` 不级联；
  *  - 不允许把最后一个插件禁用（含"级联到最后一个"）；
  *  - 启用时依赖仍禁用 → 冲突列表（不自动启用）；
@@ -84,7 +84,7 @@ function graphProfile(): BioProfile {
     name: '依赖图',
     layers: [
       {
-        bundle: 'bundle-a',
+        layerId: 'bundle-a',
         manifests: [
           manifest('root', {
             provides: ['rootService'],
@@ -96,7 +96,7 @@ function graphProfile(): BioProfile {
         ],
       },
       {
-        bundle: 'bundle-b',
+        layerId: 'bundle-b',
         manifests: [manifest('soft', { recommends: ['root'] }), manifest('solo')],
       },
     ],
@@ -149,7 +149,7 @@ test('坏 JSON / 未知版本 / 畸形字段：空覆盖 + 可操作 warning，�
   }
 })
 
-test('读取：非字符串/空 id 丢弃，重复 id 去重，profile 之间互不影响', () => {
+test('读取：非字符串/空 id 丢弃，重复 id 去重，配置之间互不影响', () => {
   const { dir, cleanup } = tempDataDir()
   try {
     writeFileSync(
@@ -176,7 +176,7 @@ test('读取：非字符串/空 id 丢弃，重复 id 去重，profile 之间互
   }
 })
 
-test('写入是原子写：内容可回读、目录里不残留临时文件、profile 键排序稳定', () => {
+test('写入是原子写：内容可回读、目录里不残留临时文件、配置键排序稳定', () => {
   const { dir, cleanup } = tempDataDir()
   try {
     writePluginOverrides(dir, {
@@ -216,7 +216,7 @@ test('写入失败：抛可操作错误（数据目录不可创建）', () => {
   }
 })
 
-test('setDisabled：规范化/去重/过滤未知 id，其它 profile 条目原样保留', () => {
+test('setDisabled：规范化/去重/过滤未知 id，其它配置条目原样保留', () => {
   const profile = graphProfile()
   const before: PluginOverrides = {
     version: 1,
@@ -225,7 +225,7 @@ test('setDisabled：规范化/去重/过滤未知 id，其它 profile 条目原�
   const result = setDisabled(before, profile, ['leaf', 'unknown', 'root', 'leaf', '  '])
   assert.deepEqual(result.disabled, ['root', 'leaf'], '按清单顺序去重')
   assert.deepEqual(result.overrides.profiles['graph'], ['root', 'leaf'])
-  assert.deepEqual(result.overrides.profiles['other'], ['x'], '其它 profile 不被串改')
+  assert.deepEqual(result.overrides.profiles['other'], ['x'], '其它配置不被串改')
   assert.ok(result.warnings.some((message) => message.includes('unknown')))
   assert.equal(before.profiles['graph'], undefined, '不修改入参')
 })
@@ -234,7 +234,7 @@ test('applyOverrides：只过滤 manifests，层顺序不变，整层被过滤�
   const profile = graphProfile()
   const applied = applyOverrides(profile, ['mid', 'leaf'])
   assert.deepEqual(
-    applied.profile.layers.map((layer) => layer.bundle),
+    applied.profile.layers.map((layer) => layer.layerId),
     ['bundle-a', 'bundle-b'],
   )
   assert.deepEqual(
@@ -257,7 +257,7 @@ test('applyOverrides：只过滤 manifests，层顺序不变，整层被过滤�
 test('applyOverrides：某一个层被全部禁用后该层消失（避免空 bundle 层）', () => {
   const applied = applyOverrides(graphProfile(), ['soft', 'solo'])
   assert.deepEqual(
-    applied.profile.layers.map((layer) => layer.bundle),
+    applied.profile.layers.map((layer) => layer.layerId),
     ['bundle-a'],
   )
 })
@@ -324,7 +324,7 @@ test('cascadeDisable：级联会禁用最后一个启用插件时同样拒绝', 
     name: '链',
     layers: [
       {
-        bundle: 'b',
+        layerId: 'b',
         manifests: [manifest('root'), manifest('mid', { requires: ['root'] })],
       },
     ],
@@ -379,7 +379,7 @@ test('pluginList：按清单层顺序，类型/依赖/开关状态来自清单',
   assert.equal(solo?.server, false, '没有声明服务端贡献面也没有客户端模块')
 })
 
-test('pluginList：真实 profile 的类型列口径（服务端 / 客户端 / 两者）', () => {
+test('pluginList：真实配置的类型列口径（服务端 / 客户端 / 两者）', () => {
   const entries = pluginList(STRUCT_PROFILE, [])
   const byId = new Map(entries.map((entry) => [entry.id, entry]))
   assert.equal(byId.get('bio-plugin-files')?.client, true)
@@ -410,8 +410,8 @@ test('profilePluginIds：同 id 后层覆盖，位置保持第一次出现', () 
     id: 'dup',
     name: '重复',
     layers: [
-      { bundle: 'a', manifests: [manifest('x'), manifest('y')] },
-      { bundle: 'b', manifests: [manifest('x', { name: '新版 x' }), manifest('z')] },
+      { layerId: 'a', manifests: [manifest('x'), manifest('y')] },
+      { layerId: 'b', manifests: [manifest('x', { name: '新版 x' }), manifest('z')] },
     ],
   }
   assert.deepEqual(profilePluginIds(profile), ['x', 'y', 'z'])
@@ -427,7 +427,7 @@ test('normalizeOverrides：补全缺失的级联依赖并 warning（不写盘）
   assert.ok(result.warnings.some((message) => message.includes('自动补全')))
 })
 
-test('normalizeOverrides：全部被禁用 → 忽略该 profile 的列表（保持可启动）', () => {
+test('normalizeOverrides：全部被禁用 → 忽略该配置的列表（保持可启动）', () => {
   const result = normalizeOverrides(
     {
       version: 1,
@@ -439,7 +439,7 @@ test('normalizeOverrides：全部被禁用 → 忽略该 profile 的列表（保
   assert.ok(result.warnings.some((message) => message.includes('已忽略该列表')))
 })
 
-test('normalizeOverrides：未知 profile 只 warning，不删除（profile 回来后仍生效）', () => {
+test('normalizeOverrides：未知配置只 warning，不删除（配置回来后仍生效）', () => {
   const result = normalizeOverrides(
     { version: 1, profiles: { removed: ['x'], graph: ['solo'] } },
     [graphProfile()],

@@ -15,7 +15,7 @@
  * schema 与版本一律不动。
  */
 
-/** 插件 id（与 profile 清单、客户端模块 id 一致）。 */
+/** 插件 id（与配置清单、客户端模块 id 一致）。 */
 export const CONCRETE_PLUGIN_ID = 'bio-plugin-concrete-design'
 
 /** 能力标签：声明「本插件提供混凝土设计能力」，给人看、可索引。 */

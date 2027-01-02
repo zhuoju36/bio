@@ -9,7 +9,7 @@
  * 居中的短回声里出现一次（`.bio-vtoast`，见 `bio-viewport` 的 `overlay.ts`）。
  *
  * 视口归 `bio-plugin-struct` 所有，工作台**不能** import 它（两个客户端插件
- * 互不依赖，换 profile 可能只装一个）。所以沿用仓库既有的跨包约定：窗口事件
+ * 互不依赖，换配置可能只装一个）。所以沿用仓库既有的跨包约定：窗口事件
  * `bio:struct-info`，`detail = { message, handled }`。
  *
  * ## `handled` 是回执，不是客套
@@ -17,7 +17,7 @@
  * 与 `bio:struct-show-table-tab` / `bio:struct-result-view` 同一套契约：接收方
  * **真的**把消息显示出来（顶部 toast，或视口没挂载时它自己退回平台通知）才把
  * `detail.handled` 置 true。工作台据此决定要不要退回 `api.notify`——没有结构
- * 插件（cad-only profile）、接收方异常、事件被拦下时，回执不能静默消失。
+ * 插件（cad-only 配置）、接收方异常、事件被拦下时，回执不能静默消失。
  *
  * ## Node 测试为什么走 notify
  *

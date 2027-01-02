@@ -1,5 +1,5 @@
 /**
- * 服务端工具网关的**纯判定**部分：哪些工具属于当前 profile、一次调用是否允许、
+ * 服务端工具网关的**纯判定**部分：哪些工具属于当前配置、一次调用是否允许、
  * 结果怎么回给浏览器。
  *
  * 为什么单独成模块：HTTP 层只该做"读请求体 → 调判定 → 写响应"，而"能力过滤"
@@ -64,7 +64,7 @@ import {
 } from './headless.ts'
 
 /**
- * 命名空间 → 提供它的 profile 能力。
+ * 命名空间 → 提供它的配置能力。
  *
  * **只有登记过的命名空间才经网关暴露**：`cad.*` 既有一组浏览器工具（用户眼前的图），
  * 又有一组无头图纸服务端工具（`cad.create_drawing` 等）。AI 侧只合并前者；
@@ -174,7 +174,7 @@ export function toolOwner(name: string): string {
 }
 
 /**
- * 一条工具是否属于当前 profile 能力。
+ * 一条工具是否属于当前配置能力。
  *
  * 只接受**服务端执行**的工具：客户端工具（`cad.*`）不经过本网关，
  * 它们由浏览器注册表执行，网关收到调用应当报未知工具。
@@ -197,7 +197,7 @@ export function toolAvailableInProfile(
   return capabilities[capability] === true
 }
 
-/** 当前 profile 可见的服务端工具（按注册表顺序，供 `/api/tools`）。 */
+/** 当前配置可见的服务端工具（按注册表顺序，供 `/api/tools`）。 */
 export function listServerTools(
   tools: readonly ToolDescriptor[],
   capabilities: ProfileCapabilities,
@@ -307,7 +307,7 @@ export function resolveToolCall(
       ok: false,
       status: 404,
       code: 'tool-unknown',
-      message: `工具不存在：${toolName}。当前 profile 没有登记它（或它已随插件卸载）。`,
+      message: `工具不存在：${toolName}。当前配置没有登记它（或它已随插件卸载）。`,
       field: 'name',
     }
   }
@@ -352,7 +352,7 @@ export function resolveToolCall(
       ok: false,
       status: 403,
       code: 'tool-not-in-profile',
-      message: `工具 ${toolName} 不属于当前 profile 的能力（${namespace}）。`,
+      message: `工具 ${toolName} 不属于当前配置的能力（${namespace}）。`,
       field: 'name',
     }
   }

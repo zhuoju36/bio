@@ -1,9 +1,9 @@
 /**
- * 装配层测试：**demo 的 struct profile 真的装出"提取 + 编排"两件事**。
+ * 装配层测试：**demo 的 struct 配置真的装出"提取 + 编排"两件事**。
  *
  * 旧插件收窄为"图纸提取"后最容易漏掉的回归是：装配清单还装着它，
  * 但它的服务面或依赖在改写中坏了——单包测试（自己 `host.use`）发现不了，
- * 因为它们不经过 profile 的清单、能力声明与装载顺序。
+ * 因为它们不经过配置的清单、能力声明与装载顺序。
  *
  * 这里走的是 server.ts 的同一条路：
  *
@@ -69,7 +69,7 @@ function createDraftStub(): { readonly modulePath: string; readonly cleanup: () 
 }
 
 /**
- * 把 profile 里两个 wasm 内核的路径换成本测试可用的值。
+ * 把配置里两个 wasm 内核的路径换成本测试可用的值。
  *
  * 只替换路径、不改清单结构：
  *  - CAD 的构造器会读一次 `version()`，因此给一个最小替身（见上）；
@@ -95,7 +95,7 @@ function withTestKernels(profile: BioProfile, draftModule: string): BioProfile {
   }
 }
 
-test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structAnalysis', async () => {
+test('装配：struct 配置装出可用的 ctx.struct.extract 与 ctx.structAnalysis', async () => {
   const host = createHost()
   await host.start()
   installLoader(host, { root: APP_ROOT })
@@ -105,7 +105,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
   const draftStub = createDraftStub()
   try {
     const report = await runtime.apply(withTestKernels(STRUCT_PROFILE, draftStub.modulePath))
-    assert.deepEqual(report.failed, [], 'profile 的清单应全部装配成功（失败要写明原因）')
+    assert.deepEqual(report.failed, [], '配置的清单应全部装配成功（失败要写明原因）')
     const applied = report.applied.map((entry) => entry.pluginId)
     // 按 layers 顺序钉住完整清单（不是"包含即可"）：ADR-0070 M2 起 struct
     // 装配命令运行时，位置与 `modeling` 一致（AI → 命令 → 视口 → 专业层）。
@@ -150,7 +150,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
     assert.equal(
       host.ctx.structLibraries.has('gb-cn', 'material'),
       true,
-      '默认 struct profile 应登记 GB 常用材料库',
+      '默认 struct 配置应登记 GB 常用材料库',
     )
     assert.ok(host.ctx.steelDesign !== undefined, '钢结构设计服务应已装配（ctx.steelDesign）')
     assert.ok(host.ctx.concreteDesign !== undefined, '混凝土设计服务应已装配（ctx.concreteDesign）')
@@ -159,22 +159,22 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
     assert.equal(
       report.applied.some((entry) => entry.pluginId === 'bio-plugin-steel-design'),
       true,
-      '钢结构设计插件应在 struct profile 里',
+      '钢结构设计插件应在 struct 配置里',
     )
     assert.equal(
       report.applied.some((entry) => entry.pluginId === 'bio-plugin-concrete-design'),
       true,
-      '混凝土设计插件应在 struct profile 里',
+      '混凝土设计插件应在 struct 配置里',
     )
     assert.equal(
       report.applied.some((entry) => entry.pluginId === 'bio-plugin-aluminum-design'),
       true,
-      '铝合金设计插件应在 struct profile 里',
+      '铝合金设计插件应在 struct 配置里',
     )
     assert.equal(
       report.applied.some((entry) => entry.pluginId === 'bio-plugin-timber-design'),
       true,
-      '木结构设计插件应在 struct profile 里',
+      '木结构设计插件应在 struct 配置里',
     )
     // struct 不装 CAD：没有插件、没有能力、也没有"缺 bio-plugin-cad"的降级噪声。
     assert.equal(applied.includes('bio-plugin-cad'), false, 'struct 不应装配 CAD 插件')
@@ -204,7 +204,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
       '装配后仍从定义之后的 id 开始发号',
     )
 
-    // 编排：工作台的入口也要在同一个 profile 里可用（提取之后要走它派生/求解）。
+    // 编排：工作台的入口也要在同一个配置里可用（提取之后要走它派生/求解）。
     assert.equal(typeof host.ctx.structAnalysis.open, 'function', 'ctx.structAnalysis.open 应可用')
     assert.equal(typeof host.ctx.structAnalysis.run, 'function', 'ctx.structAnalysis.run 应可用')
   } finally {
@@ -253,7 +253,7 @@ test('装配：cad-only 仍然装出 CAD（不因 struct 去 CAD 而回退）', 
   }
 })
 
-test('装配：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地/指标/体块 addon（不需要 DRAFT 模块）', async () => {
+test('装配：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD + 日照/场地/指标/体块扩展包（不需要 DRAFT 模块）', async () => {
   const host = createHost()
   await host.start()
   installLoader(host, { root: APP_ROOT })
@@ -272,16 +272,16 @@ test('装配：arch-scheme 装 AI + 命令运行时 + 三维视口 + 三维 CAD 
         'bio-plugin-command',
         'bio-plugin-viewport',
         'bio-plugin-cad3d',
-        // ADR-0064 M1：日照 addon 作为第五层装配（服务端入口是最小插件）。
+        // ADR-0064 M1：日照扩展包作为第五层装配（服务端入口是最小插件）。
         'bio-plugin-sunlight',
-        // ADR-0065 M0：场地 addon 作为第六层装配（服务端入口同样是最小插件）。
+        // ADR-0065 M0：场地扩展包作为第六层装配（服务端入口同样是最小插件）。
         'bio-plugin-site',
-        // ADR-0067 M1：指标 addon 作为第七层装配（服务端入口同样是最小插件）。
+        // ADR-0067 M1：指标扩展包作为第七层装配（服务端入口同样是最小插件）。
         'bio-plugin-metrics',
-        // ADR-0066 M1：体块 addon 作为第八层装配（服务端入口同样是最小插件）。
+        // ADR-0066 M1：体块扩展包作为第八层装配（服务端入口同样是最小插件）。
         'bio-plugin-arch-mass',
       ],
-      '建筑方案 = AI + 命令 + 三维视口 + 三维 CAD + 日照/场地/指标/体块 addon，按 layers 顺序装配；不能混入 struct / CAD',
+      '建筑方案 = AI + 命令 + 三维视口 + 三维 CAD + 日照/场地/指标/体块扩展包，按 layers 顺序装配；不能混入 struct / CAD',
     )
     assert.deepEqual(report.degraded, [])
     assert.deepEqual(capabilitiesOf(report), {
@@ -315,7 +315,7 @@ test('装配：禁用视口薄插件不破坏 struct（库直连回退），view
     assert.deepEqual(disabled.warnings, [], '禁用视口薄插件是允许的，不应产生"缺依赖"警告')
 
     const report = await runtime.apply(withTestKernels(disabled.profile, draftStub.modulePath))
-    assert.deepEqual(report.failed, [], '禁用可选薄插件不能让整个 profile 装配失败')
+    assert.deepEqual(report.failed, [], '禁用可选薄插件不能让整个配置装配失败')
     const applied = report.applied.map((entry) => entry.pluginId)
     assert.equal(applied.includes('bio-plugin-viewport'), false, '被禁用的插件不应装配')
     assert.ok(applied.includes('bio-plugin-struct'), '结构插件仍应装配')

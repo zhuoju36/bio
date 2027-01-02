@@ -1,7 +1,7 @@
 /**
- * 从 BiO 工具契约（`ParamShape` / `ValueSpec`）与当前激活 profile 实时编译 OpenAPI 3.1.0 文档（ADR-0078 M2）。
+ * 从 BiO 工具契约（`ParamShape` / `ValueSpec`）与当前激活配置实时编译 OpenAPI 3.1.0 文档（ADR-0078 M2）。
  *
- * 单一真相源：不手工维护第二份工具参数 schema；动态切换套件后下一次请求
+ * 单一真相源：不手工维护第二份工具参数 schema；动态切换安装包后下一次请求
  * `GET /api/openapi.json` 立即反映新工作台的工具清单与参数定义。
  */
 
@@ -169,7 +169,7 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
       properties: {
         profileId: {
           type: 'string',
-          description: '目标专业套件 / profile ID（见 GET /api/suites 与 GET /api/profile）',
+          description: '目标配置 ID（见 GET /api/bundles 与 GET /api/profile）',
         },
         confirm: {
           type: 'boolean',
@@ -294,7 +294,7 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
     toolCallVariants.length > 0
       ? {
           oneOf: toolCallVariants,
-          description: `当前激活 profile（${input.profile.id}）下的全部可用服务端工具调用请求。`,
+          description: `当前激活配置（${input.profile.id}）下的全部可用服务端工具调用请求。`,
         }
       : {
           type: 'object',
@@ -308,7 +308,7 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
 
   const protectedMeta = security !== undefined ? { security } : {}
   const allowProfileSwitch = input.headlessPolicy?.allowProfileSwitch ?? true
-  const allowSuiteManage = input.headlessPolicy?.allowSuiteManage ?? !headless
+  const allowBundleManage = input.headlessPolicy?.allowBundleManage ?? !headless
 
   const paths: Record<string, unknown> = {
     '/api/health': {
@@ -330,7 +330,7 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
     '/api/openapi.json': {
       get: {
         operationId: 'getOpenApi',
-        summary: '获取当前激活 profile 的 OpenAPI 3.1 规范（切换套件后实时更新）',
+        summary: '获取当前激活配置的 OpenAPI 3.1 规范（切换安装包后实时更新）',
         ...protectedMeta,
         responses: {
           '200': {
@@ -343,11 +343,11 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
     '/api/profile': {
       get: {
         operationId: 'getProfile',
-        summary: '查询当前激活的工作台 profile、已装配插件与能力表',
+        summary: '查询当前激活的工作台配置、已装配插件与能力表',
         ...protectedMeta,
         responses: {
           '200': {
-            description: '当前激活 profile',
+            description: '当前激活配置',
             content: { 'application/json': { schema: { type: 'object' } } },
           },
         },
@@ -356,7 +356,7 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
     '/api/profile/switch': {
       post: {
         operationId: 'switchProfile',
-        summary: '动态切换到另一个已安装的专业套件 / profile（切换后会重置文档会话）',
+        summary: '动态切换到另一个已安装的配置（切换后会重置文档会话）',
         'x-bio-enabled': allowProfileSwitch,
         ...protectedMeta,
         requestBody: {
@@ -369,7 +369,7 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
         },
         responses: {
           '200': {
-            description: '切换成功；返回新 profile 能力表与工具数量',
+            description: '切换成功；返回新配置能力表与工具数量',
             content: { 'application/json': { schema: { type: 'object' } } },
           },
           '403': {
@@ -383,14 +383,14 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
         },
       },
     },
-    '/api/suites': {
+    '/api/bundles': {
       get: {
-        operationId: 'listSuites',
-        summary: '列出内置与已安装的外部专业套件',
+        operationId: 'listBundles',
+        summary: '列出内置与已安装的外部安装包',
         ...protectedMeta,
         responses: {
           '200': {
-            description: '套件清单',
+            description: '安装包清单',
             content: { 'application/json': { schema: { type: 'object' } } },
           },
         },
@@ -399,7 +399,7 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
     '/api/tools': {
       get: {
         operationId: 'listTools',
-        summary: '列出当前激活 profile 下所有可经网关调用的服务端工具',
+        summary: '列出当前激活配置下所有可经网关调用的服务端工具',
         ...protectedMeta,
         responses: {
           '200': {
@@ -645,12 +645,12 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
     },
   }
 
-  if (allowSuiteManage) {
+  if (allowBundleManage) {
     for (const action of ['install', 'update', 'remove'] as const) {
-      paths[`/api/suites/${action}`] = {
+      paths[`/api/bundles/${action}`] = {
         post: {
-          operationId: `${action}Suite`,
-          summary: `通过 npm ${action} 专业套件（需 --allow-suite-manage）`,
+          operationId: `${action}Bundle`,
+          summary: `通过 npm ${action} 安装包（需 --allow-bundle-manage）`,
           ...protectedMeta,
           requestBody: {
             required: true,
@@ -708,10 +708,10 @@ export function buildOpenApiDocument(input: BuildOpenApiInput): OpenApiDocument 
       title: headless ? 'BiO Headless HTTP API' : 'BiO HTTP API',
       version: input.version,
       description:
-        `当前激活工作台：${input.profile.name}（${input.profile.id}），共暴露 ${input.tools.length} 个服务端工具。` +
+        `当前激活配置：${input.profile.name}（${input.profile.id}），共暴露 ${input.tools.length} 个服务端工具。` +
         (headless
-          ? '运行于无头模式（不含前端静态页面与内置 AI 助手）；动态切换套件后本规范实时更新。'
-          : '动态切换套件后本规范实时更新。'),
+          ? '运行于无头模式（不含前端静态页面与内置 AI 助手）；动态切换安装包后本规范实时更新。'
+          : '动态切换安装包后本规范实时更新。'),
     },
     servers: [{ url: input.serverUrl }],
     components: {

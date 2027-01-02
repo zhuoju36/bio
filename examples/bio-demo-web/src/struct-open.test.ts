@@ -63,7 +63,7 @@ function createWorkbench(
   })
 }
 
-/** 与演示 profile 同构：注入了 multistory 特化的工作台。 */
+/** 与演示配置同构：注入了 multistory 特化的工作台。 */
 function createWorkbenchWithMultistory(): StructWorkbench {
   const specializations = new StructSpecializationRegistry()
   specializations.register(MULTISTORY_SPECIALIZATION)

@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "IFC 只读查看套件的解析适配器：web-ifc（WASM）→ bio-ifc 契约，Node 侧解析、单位归一为米",
+  "description": "IFC 只读查看工作台的解析适配器：web-ifc（WASM）→ bio-ifc 契约，Node 侧解析、单位归一为米",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

@@ -1,7 +1,7 @@
 /**
  * `/api/settings` 下发的插件配置文案本地化测试。
  *
- * fixture 是当前默认 profile 的 `GET /api/settings` 真实输出（8 个 entry、27 个字段），
+ * fixture 是当前默认配置的 `GET /api/settings` 真实输出（8 个 entry、27 个字段），
  * 只保留文案与字段结构：任何服务端新增中文 label/description 没进映射表，都会在这里失败。
  * 另有 DOM 测试验证 `createPluginSettingsSections()` 的 section 标题随 locale 返回新语言、
  * 表单字段 label 在英文下真的渲染成英文。
@@ -469,7 +469,7 @@ function chineseTexts(snapshot: FixtureSnapshot): string[] {
   return [...new Set(out)]
 }
 
-test("当前默认 profile 的全部插件配置文案都有英文；未知文本回退原值", () => {
+test("当前默认配置的全部插件配置文案都有英文；未知文本回退原值", () => {
   const texts = chineseTexts(SETTINGS_SNAPSHOT)
   assert.ok(texts.length >= 55, "fixture 应包含当前 API 的全部中文文案，实际 " + texts.length)
   setLocale("en-US")
@@ -669,7 +669,7 @@ test("插件配置 section：服务端新增的未知标题/说明/字段在英�
   }
 })
 
-test("服务端插件/套件显示名与可操作错误在英文下本地化，未知名称保持原值", () => {
+test("服务端插件/Bundle 显示名与可操作错误在英文下本地化，未知名称保持原值", () => {
   try {
     setLocale("en-US")
     for (const [zh, en] of [

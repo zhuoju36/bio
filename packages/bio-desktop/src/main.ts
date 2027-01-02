@@ -14,8 +14,8 @@ import {
   readDesktopVersion,
   resolveDesktopDataDir,
   resolveDesktopServerEntry,
-  resolveDesktopSuitesDir,
-  seedBundledDefaultSuite,
+  resolveDesktopBundlesDir,
+  seedBundledDefaultBundle,
   startDesktopServerController,
   type DesktopServerController,
 } from './runtime.ts'
@@ -371,13 +371,13 @@ if (!gotLock) {
 
     const desktopVersion = readDesktopVersion(join(packageRoot, 'package.json'))
     const dataDir = resolveDesktopDataDir()
-    const suitesDir = resolveDesktopSuitesDir()
+    const bundlesDir = resolveDesktopBundlesDir()
     mkdirSync(dataDir, { recursive: true })
-    mkdirSync(suitesDir, { recursive: true })
+    mkdirSync(bundlesDir, { recursive: true })
 
-    seedBundledDefaultSuite({
+    seedBundledDefaultBundle({
       serverRoot: dirname(dirname(serverEntry)),
-      suitesDir,
+      bundlesDir,
       ...(resourcesPath !== undefined ? { resourcesPath } : {}),
     })
 
@@ -387,7 +387,7 @@ if (!gotLock) {
         serverEntry,
         port,
         dataDir,
-        suitesDir,
+        bundlesDir,
         desktopVersion,
         onFatalExit: (code, tailLogs) => {
           if (shuttingDown) return

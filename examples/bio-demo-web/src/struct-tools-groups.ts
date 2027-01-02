@@ -59,7 +59,7 @@ function requireAnalysis(deps: StructEditToolDeps): StructAnalysisService {
   if (analysis === undefined) {
     throw new ToolDomainError(
       '当前装配没有结构工作台（ctx.structAnalysis），无法编辑编组 / 施工阶段；' +
-        '请先切到 struct profile 并打开一个工作区。',
+        '请先切到 struct 配置并打开一个工作区。',
     )
   }
   return analysis

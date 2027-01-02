@@ -1,21 +1,21 @@
 /**
- * **插件开关**（按 profile 持久化的禁用集合）与纯函数。
+ * **插件开关**（按配置持久化的禁用集合）与纯函数。
  *
- * ## 为什么是 profile 之外的一层，而不是改 `profiles.ts`
+ * ## 为什么是配置之外的一层，而不是改 `profiles.ts`
  *
  * profile 是**代码里的命名组合**（ADR-0012），它回答"这套工作环境该装什么"；
  * 插件开关是**实例数据**（这台机器 / 这个用户把其中哪些关掉了）。把开关写回
- * `profiles.ts` 会让"改代码"和"用户偏好"混在一起：升级 profile 定义时要么
+ * `profiles.ts` 会让"改代码"和"用户偏好"混在一起：升级配置定义时要么
  * 覆盖用户选择，要么必须猜哪些是被用户改过的。
  *
- * 所以这里只保存**禁用 id 列表**，按 profile id 分组：
+ * 所以这里只保存**禁用 id 列表**，按配置 id 分组：
  *
  * ```json
  * { "version": 1, "profiles": { "struct": ["bio-plugin-ai"] } }
  * ```
  *
  * 存储的是 id 而不是整个清单：与 `active-profile.json` 同一条约定——数据文件
- * 不复制代码里的定义，profile 改了（新增/删除插件）之后数据仍然可解释。
+ * 不复制代码里的定义，配置改了（新增/删除插件）之后数据仍然可解释。
  *
  * ## 启用语义
  *
@@ -26,7 +26,7 @@
  *
  * ## 不变量（由 `cascadeDisable` / `setDisabled` / `normalizeOverrides` 维护）
  *
- * 1. **至少保留一个启用插件**：不允许把最后一个关掉（runtime 装不出空 profile）；
+ * 1. **至少保留一个启用插件**：不允许把最后一个关掉（runtime 装不出空配置）；
  * 2. **硬依赖闭包**：禁用 P 时，所有（传递）`requires` 含 P 的插件一起禁用；
  * 3. **文件里的禁用集合必须是闭包**：手工编辑/旧版本文件可能不闭合，读入时
  *    由 {@link normalizeOverrides} 补全并报告，而不是让启动装配失败。
@@ -53,7 +53,7 @@ export const PLUGIN_OVERRIDES_VERSION = 1
 /**
  * 持久化的插件开关。
  *
- * `profiles` 的值是**该 profile 被禁用的插件 id**（顺序与 profile 清单一致）。
+ * `profiles` 的值是**该配置被禁用的插件 id**（顺序与配置清单一致）。
  * 不存启用列表：默认全部启用，只记"关掉了什么"，新增插件不会被历史数据误关。
  */
 export interface PluginOverrides {
@@ -61,7 +61,7 @@ export interface PluginOverrides {
   readonly profiles: Readonly<Record<string, readonly string[]>>
 }
 
-/** 空覆盖：所有 profile 全部启用。 */
+/** 空覆盖：所有配置全部启用。 */
 export const EMPTY_PLUGIN_OVERRIDES: PluginOverrides = {
   version: PLUGIN_OVERRIDES_VERSION,
   profiles: {},
@@ -136,7 +136,7 @@ export function readPluginOverrides(
       continue
     }
     if (!Array.isArray(rawIds)) {
-      warn(`${path} 里 profile「${profileId}」的值不是数组，已忽略该条。`)
+      warn(`${path} 里配置「${profileId}」的值不是数组，已忽略该条。`)
       continue
     }
     const ids: string[] = []
@@ -153,7 +153,7 @@ export function readPluginOverrides(
       ids.push(id)
     }
     if (dropped > 0) {
-      warn(`${path} 里 profile「${profileId}」有 ${dropped} 个空/非字符串 id，已忽略。`)
+      warn(`${path} 里配置「${profileId}」有 ${dropped} 个空/非字符串 id，已忽略。`)
     }
     profiles[profileId] = ids
   }
@@ -200,7 +200,7 @@ export function writePluginOverrides(dataDir: string, overrides: PluginOverrides
   }
 }
 
-/** 某个 profile 被禁用的 id（读不到就是空数组）。 */
+/** 某个配置被禁用的 id（读不到就是空数组）。 */
 export function disabledIdsForProfile(
   overrides: PluginOverrides,
   profileId: string,
@@ -231,7 +231,7 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * 把输入规范化到该 profile 的已知 id：去空、去重、按清单顺序。
+ * 把输入规范化到该配置的已知 id：去空、去重、按清单顺序。
  *
  * 未知 id 单独返回，由调用方决定"warning 还是丢弃"——本模块的契约是
  * **不让拼写错误永久留在文件里**（否则用户下次看到一个永远关不掉的幽灵项）。
@@ -271,15 +271,15 @@ function unknownIdsWarning(profile: BioProfile, unknown: readonly string[]): str
 
 /** 一次过滤后的结果。 */
 export interface AppliedOverrides {
-  /** 过滤后的 profile（只读副本；层顺序不变，空层已去掉）。 */
+  /** 过滤后的配置（只读副本；层顺序不变，空层已去掉）。 */
   readonly profile: BioProfile
-  /** 实际生效的禁用 id（按 profile 清单顺序）。 */
+  /** 实际生效的禁用 id（按配置清单顺序）。 */
   readonly disabled: readonly string[]
   readonly warnings: readonly string[]
 }
 
 /**
- * 按禁用集合过滤 profile 的清单。
+ * 按禁用集合过滤配置的清单。
  *
  * - 只删 manifests，不改 `requires` / `config` / 层顺序；
  * - 整层被过滤空时去掉该层（runtime 不区分"空层"和"没有层"，留着只会让
@@ -319,11 +319,11 @@ export function applyOverrides(
 
 /** 闭包补全的结果。 */
 export interface DisabledClosure {
-  /** 补全后的禁用 id（按 profile 清单顺序）。 */
+  /** 补全后的禁用 id（按配置清单顺序）。 */
   readonly disabled: readonly string[]
   /** 除输入之外、因硬依赖被补进来的 id。 */
   readonly added: readonly string[]
-  /** 输入里不属于该 profile 的 id（调用方可据此 warning）。 */
+  /** 输入里不属于该配置的 id（调用方可据此 warning）。 */
   readonly unknown: readonly string[]
 }
 
@@ -385,7 +385,7 @@ export type CascadeDisableResult =
  * 禁用 `id` 并级联禁用所有（传递）硬依赖它的插件。
  *
  * 三条规则：
- *  1. `id` 不在该 profile → `plugin-unknown`（服务端会先校验，这里是纯函数兜底）；
+ *  1. `id` 不在该配置 → `plugin-unknown`（服务端会先校验，这里是纯函数兜底）；
  *  2. 已禁用 → 幂等返回，不报错（界面重复点/重放请求不应变成错误）；
  *  3. 禁用后没有任何启用插件 → `last-plugin`（**不允许**把最后一个关掉）。
  */
@@ -401,7 +401,7 @@ export function cascadeDisable(
       ok: false,
       code: 'plugin-unknown',
       message:
-        `当前 profile「${profile.name}」没有插件「${id}」；` +
+        `当前配置「${profile.name}」没有插件「${id}」；` +
         `可用：${[...byId.keys()].join(' / ')}。`,
     }
   }
@@ -506,7 +506,7 @@ export interface PluginListEntry {
 }
 
 /**
- * 当前 profile 的插件清单（**含被禁用项**，按清单层顺序）。
+ * 当前配置的插件清单（**含被禁用项**，按清单层顺序）。
  *
  * `report` 可选：给了就把它里面的装配失败/降级原样写进 `note`，而不是只按
  * 禁用集合猜"应该能用"。被禁用的插件不会出现在报告的 `applied` 里，所以
@@ -553,10 +553,10 @@ export interface SetDisabledResult {
 }
 
 /**
- * 写入一个 profile 的禁用集合（纯函数，不碰磁盘）。
+ * 写入一个配置的禁用集合（纯函数，不碰磁盘）。
  *
- * 规范化到该 profile 的已知 id（未知 id 丢弃并 warning）：避免拼写错误在
- * 文件里永久残留。其它 profile 的条目原样保留——**按 profile 隔离**是
+ * 规范化到该配置的已知 id（未知 id 丢弃并 warning）：避免拼写错误在
+ * 文件里永久残留。其它配置的条目原样保留——**按配置隔离**是
  * "切专业不串用"的存储层保证。
  */
 export function setDisabled(
@@ -578,20 +578,20 @@ export function setDisabled(
   }
 }
 
-/** 读入时规范化全部 profile 的结果。 */
+/** 读入时规范化全部配置的结果。 */
 export interface NormalizeOverridesResult {
   readonly overrides: PluginOverrides
   readonly warnings: readonly string[]
 }
 
 /**
- * 启动时把持久化覆盖规范化成**每个 profile 都满足不变量**的形状。
+ * 启动时把持久化覆盖规范化成**每个配置都满足不变量**的形状。
  *
  * 为什么需要它：文件可能被手工编辑，或由旧版本写出（例如只写目标 id、
  * 没写级联项）。直接用会导致两件坏事：
  *
  *  - `requires` 闭包被破坏 → 装配报告出现 "缺少硬依赖" → 启动失败；
- *  - 全部插件都被禁用 → 空 profile 装配失败 → 启动失败。
+ *  - 全部插件都被禁用 → 空配置装配失败 → 启动失败。
  *
  * 这里不写盘（用户数据不静默改写），只把内存视图补成可安全装配的形状：
  * 闭包缺失的补上、把所有插件都禁用的条目**整条忽略**（回到全部启用），
@@ -607,7 +607,7 @@ export function normalizeOverrides(
   for (const profileId of Object.keys(overrides.profiles)) {
     if (knownProfiles.has(profileId)) continue
     warnings.push(
-      `插件开关：忽略未知 profile「${profileId}」的禁用列表（当前 profile 清单里没有它）。`,
+      `插件开关：忽略未知配置「${profileId}」的禁用列表（当前配置清单里没有它）。`,
     )
   }
 
@@ -623,14 +623,14 @@ export function normalizeOverrides(
     }
     if (closure.added.length > 0) {
       warnings.push(
-        `插件开关：profile「${profile.name}」的禁用列表缺少级联依赖，` +
+        `插件开关：配置「${profile.name}」的禁用列表缺少级联依赖，` +
           `已自动补全：${closure.added.join(' / ')}。`,
       )
     }
     const ids = profilePluginIds(profile)
     if (ids.length > 0 && closure.disabled.length >= ids.length) {
       warnings.push(
-        `插件开关：profile「${profile.name}」的禁用列表覆盖了全部 ${ids.length} 个插件；` +
+        `插件开关：配置「${profile.name}」的禁用列表覆盖了全部 ${ids.length} 个插件；` +
           '已忽略该列表（至少保留一个启用插件）。',
       )
       current = setDisabled(current, profile, []).overrides

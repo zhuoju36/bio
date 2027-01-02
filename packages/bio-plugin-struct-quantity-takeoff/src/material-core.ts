@@ -1899,8 +1899,8 @@ export function readMaterialTakeoff(
         {
           code: 'capability-missing',
           message:
-            '当前 profile 没有结构工作台（bio-plugin-struct-workbench），无法读取当前项目文档来做工程量统计；' +
-            '请先切到 struct profile 并打开一个结构项目。',
+            '当前配置没有结构工作台（bio-plugin-struct-workbench），无法读取当前项目文档来做工程量统计；' +
+            '请先切到 struct 配置并打开一个结构项目。',
           field: 'document',
         },
       ],

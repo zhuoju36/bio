@@ -1,6 +1,6 @@
 # @building-in-one/bio-plugin-cad
 
-CAD 基础专业插件（**基线 bundle**，每个专业 profile 都含它）。
+CAD 基础专业插件（**基线安装包**，每个专业配置都含它）。
 
 服务端提供 `ctx.cad`（图纸读写），客户端提供图纸视口与图层面板。
 

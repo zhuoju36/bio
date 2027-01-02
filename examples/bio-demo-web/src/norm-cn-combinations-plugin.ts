@@ -6,7 +6,7 @@
  * 所以与 `femrs-plugin.ts` 同一模式，在应用侧补一行默认导出。
  *
  * norm-cn 之后可能提供 `./combinations` 子路径默认导出；本适配器从包根取同一个
- * 类，语义等价且不依赖尚未合入的子路径导出。将来切到子路径时改 profile 的
+ * 类，语义等价且不依赖尚未合入的子路径导出。将来切到子路径时改配置的
  * `entry` 即可，本文件可删。
  */
 export { NormCnCombinationPlugin as default } from '@building-in-one/bio-plugin-norm-cn'

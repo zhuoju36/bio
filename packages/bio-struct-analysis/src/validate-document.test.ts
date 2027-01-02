@@ -125,7 +125,7 @@ function baseDocument(): ProjectDocument {
   }
 }
 
-/** 装好多高层特化（认识 `storey`）的 profile。 */
+/** 装好多高层特化（认识 `storey`）的配置。 */
 function baseRegistries(): DocumentRegistries {
   const specializations = new StructSpecializationRegistry()
   specializations.register({

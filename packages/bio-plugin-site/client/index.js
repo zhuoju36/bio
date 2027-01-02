@@ -102,7 +102,7 @@ const ICON_REPORT = svg(
     '<path d="M8 18h8M8 20.5h5"/>',
 )
 
-/** 插件 id（与 profile 清单一致）。 */
+/** 插件 id（与配置清单一致）。 */
 export const PLUGIN_ID = 'bio-plugin-site'
 
 export { SITE_CONTEXT_SERVICE_ID, SITE_STRING_KEYS, SITE_ROLES }

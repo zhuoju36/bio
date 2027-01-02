@@ -1,5 +1,5 @@
 /**
- * `@building-in-one/bio-bundle-addon-arch-mass` —— 建筑方案体块语义的官方 addon。
+ * `@building-in-one/bio-bundle-addon-arch-mass` —— 建筑方案体块语义的官方扩展包。
  *
  * 只做数据与组合：暴露清单（`ARCH_MASS_ADDON`）与"base + addon → profile"的
  * 便捷函数。不涉及 UI、安装或插件业务代码。

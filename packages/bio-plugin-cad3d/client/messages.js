@@ -2364,7 +2364,7 @@ export const cad3dMessages = {
     'cad3d.session.offset-body-offset-surface': '偏移体/偏移曲面',
     'cad3d.session.offset-distance-must-be-a-non-zero-finite-number': '偏移距离必须是非零有限数。',
     'cad3d.session.opening-a-block-definition-requires-an-id': '打开块定义需要 id。',
-    'cad3d.session.or-the-current-profile-does-not-mount-that': '或当前 profile 没有装配该路由）。请重启演示服务后重试；重启后仍失败请检查服务端日志。',
+    'cad3d.session.or-the-current-profile-does-not-mount-that': '或当前配置没有装配该路由）。请重启演示服务后重试；重启后仍失败请检查服务端日志。',
     'cad3d.session.p0-must-be-a-finite-number-greater-than-0': '{p0}必须是大于 0 的有限数。',
     'cad3d.session.p0-must-be-three-finite-numbers': '{p0} 必须是三个有限数。',
     'cad3d.session.p0-must-be-three-finite-numbers-x-y-z': '{p0} 必须是 [x,y,z] 三个有限数。',

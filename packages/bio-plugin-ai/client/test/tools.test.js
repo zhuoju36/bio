@@ -61,7 +61,7 @@ function fakeFetch({ tools = [SERVER_TOOL], listStatus = 200, calls = [] } = {})
         return {
           ok: false,
           status: listStatus,
-          json: async () => ({ error: { code: 'profile-switching', message: '正在切换专业' } }),
+          json: async () => ({ error: { code: 'profile-switching', message: '正在切换配置' } }),
         }
       }
       return { ok: true, status: 200, json: async () => ({ ok: true, tools }) }
@@ -234,7 +234,7 @@ test('调用：服务端 4xx（未知工具/越权）变成可读错误，不抛
         ok: false,
         status: 403,
         json: async () => ({
-          error: { code: 'tool-not-in-profile', message: '工具不属于当前 profile' },
+          error: { code: 'tool-not-in-profile', message: '工具不属于当前配置' },
         }),
       }
     },
@@ -245,7 +245,7 @@ test('调用：服务端 4xx（未知工具/越权）变成可读错误，不抛
   assert.equal(outcome.ok, false)
   if (!outcome.ok) {
     assert.match(outcome.error, /tool-not-in-profile/)
-    assert.match(outcome.error, /工具不属于当前 profile/)
+    assert.match(outcome.error, /工具不属于当前配置/)
   }
 })
 

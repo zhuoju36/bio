@@ -1,11 +1,11 @@
 # `@building-in-one/bio-desktop`
 
-BiO（Building in One）桌面应用壳子，基于 Electron 封装本地 `@building-in-one/bio-server` 运行时与独立专业套件目录（`~/.bio/suites` / `%APPDATA%\BiO\suites`）。
+BiO（Building in One）桌面应用壳子，基于 Electron 封装本地 `@building-in-one/bio-server` 运行时与独立安装包目录（`~/.bio/bundles` / `%APPDATA%\BiO\bundles`）。
 
 - 当前桌面发布目标：**Windows x64、macOS arm64**。Linux 不再包含在桌面安装包中（Linux 仍支持 Web / CLI / 自部署）。
 - 桌面本体通过 GitHub Actions 每晚北京时间凌晨 02:00（UTC 18:00）自动构建并发布到 GitHub Pre-release（`nightly-desktop`）。
-- 安装包在 `resources/server/node_modules/npm` 内随带 npm CLI；按需安装官方套件或外部插件不要求用户预先安装 Node/npm。
-- 桌面服务端作为独立子进程（`ELECTRON_RUN_AS_NODE=1`）运行在 `resources/server/` 中，不写入只读 `app.asar`，保证 `worker_threads`、OCCT WASM、`~/.bio/suites` 动态加载与平滑重启（`exit 75`）完全与 CLI 一致。
+- 安装包在 `resources/server/node_modules/npm` 内随带 npm CLI；按需安装安装包或外部插件不要求用户预先安装 Node/npm。
+- 桌面服务端作为独立子进程（`ELECTRON_RUN_AS_NODE=1`）运行在 `resources/server/` 中，不写入只读 `app.asar`，保证 `worker_threads`、OCCT WASM、`~/.bio/bundles` 动态加载与平滑重启（`exit 75`）完全与 CLI 一致。
 
 ## 应用内本体更新
 
@@ -25,7 +25,7 @@ BiO（Building in One）桌面应用壳子，基于 Electron 封装本地 `@buil
   使用同一更新流程。
 - **Linux / 源码运行**：不支持应用内更新（源码运行会明确提示“仅安装版”）。
 
-专业套件与外部插件仍走服务端的 npm 更新；桌面版本体禁止通过 npm 覆盖，
+安装包与外部插件仍走服务端的 npm 更新；桌面版本体禁止通过 npm 覆盖，
 避免破坏 `app.asar` / `resources` 的安装结构。更新源可用
 `BIO_DESKTOP_UPDATE_FEED_URL` 覆盖为兼容的 generic feed（需提供
 `latest.yml` / `latest-mac.yml`）；`BIO_AUTO_UPDATE_CHECK=0` 可在没有保存过

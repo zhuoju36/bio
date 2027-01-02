@@ -260,7 +260,7 @@ test('没有结构工作台能力时，两个工具都给出可操作错误', as
     assert.equal(outcome.ok, false)
     if (!outcome.ok) {
       assert.match(outcome.error, /ctx\.structAnalysis/u)
-      assert.match(outcome.error, /struct profile/u)
+      assert.match(outcome.error, /struct 配置/u)
     }
   }
   assert.deepEqual(harness.lockCalls, [])

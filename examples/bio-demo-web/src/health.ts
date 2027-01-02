@@ -14,7 +14,7 @@
  *
  * `ok` / `version` / `profile` 是既有消费者（重启轮询、CLI、设置页）读的字段，
  * 必须原样保留；缓存统计放在新增的 `caches` 下，老客户端忽略它即可。
- * 未装配结构工作台（例如 cad-only profile）时 `validation` 按**零统计**返回：
+ * 未装配结构工作台（例如 cad-only 配置）时 `validation` 按**零统计**返回：
  * 形状稳定，客户端不必处理 `null`，也不会把"未装配"误读成"命中率为 0 的告警"。
  *
  * ## 为什么不直接返回工作台实例
@@ -82,7 +82,7 @@ export interface HealthInputs {
  * 构造 `/api/health` 响应。
  *
  * 纯函数：不读全局、不触发缓存、不派生。`validation` 缺省用零统计替换，
- * 保证响应形状在所有 profile 下一致。
+ * 保证响应形状在所有配置下一致。
  */
 export function buildHealthResponse(input: HealthInputs): HealthResponse {
   return {

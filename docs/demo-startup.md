@@ -19,7 +19,7 @@ PORT=5199 BIO_PROFILE=struct ./start-demo.sh     # 显式端口 / 专业
 | 变量 | 默认值 | 作用 |
 |---|---|---|
 | `PORT` | `5199` | HTTP 端口 |
-| `BIO_PROFILE` | `struct` | 装配的 profile |
+| `BIO_PROFILE` | `struct` | 装配的配置 |
 | `DRAFT_MODULE` | `<仓库>/../draft-rs/pkg/draft_io.js` | DXF 解析（draft-rs 的 Node wasm） |
 | `BIO_DWG_SIDECAR` | `<仓库>/../draft-rs/target/release/draft-sidecar` | DWG 解析（原生 sidecar） |
 
@@ -51,7 +51,7 @@ PATH="$HOME/.cargo/bin:$PATH" cargo build --release -p draft-sidecar
 
 ## 验证解析器确实生效
 
-`struct` profile 不装 CAD 插件，`/api/draft/*` 返回 503 是**预期**；DXF/DWG 导入走
+`struct` 配置不装 CAD 插件，`/api/draft/*` 返回 503 是**预期**；DXF/DWG 导入走
 结构侧的轴线端点：
 
 ```bash
