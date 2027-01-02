@@ -1,4 +1,5 @@
 import type {
+  AiChatSelection,
   AiRole,
   AiService,
   ChatMessage,
@@ -189,6 +190,10 @@ export interface ChatStreamOptions {
   readonly ai: Pick<AiService, 'chatStream' | 'model'>
   readonly request: ChatRequest
   readonly role?: AiRole
+  /** 本次调用实际使用的模型；缺省用服务默认模型（只用于 start 事件/日志）。 */
+  readonly model?: string
+  /** 会话级模型/强度覆盖；缺省跟随设置页。 */
+  readonly selection?: AiChatSelection
   readonly sessionId?: string
   readonly signal?: AbortSignal
   readonly emit: (event: NdjsonEvent) => void
@@ -216,7 +221,7 @@ function messageOf(error: unknown): string {
  * 不再发起任何新请求；已发出的 delta 保留（前端据此显示"停在哪个字"）。
  */
 export async function runChatStream(options: ChatStreamOptions): Promise<ChatStreamOutcome> {
-  const { ai, request, role, emit, lifecycle, signal } = options
+  const { ai, request, role, emit, lifecycle, signal, selection } = options
   const now = options.now ?? (() => new Date())
   let text = ''
   lifecycle?.begin()
@@ -224,13 +229,14 @@ export async function runChatStream(options: ChatStreamOptions): Promise<ChatStr
     type: 'start',
     ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
     ...(role === undefined ? {} : { role }),
-    model: ai.model,
+    model: options.model ?? selection?.model ?? ai.model,
     at: now().toISOString(),
   })
 
   try {
     const reply = await ai.chatStream(request, {
       ...(role === undefined ? {} : { role }),
+      ...(selection === undefined ? {} : { selection }),
       ...(signal === undefined ? {} : { signal }),
       onDelta: (delta) => {
         text += delta

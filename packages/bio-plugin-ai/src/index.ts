@@ -455,15 +455,42 @@ export function jsonModeForRole(role?: AiRole): boolean {
 }
 
 /**
+ * 一次调用显式选中的模型与思考强度（已解析掉 provider）。
+ *
+ * `reasoningEffort: ''` 是明确语义：跟随该模型的默认档位，**不是**回退到
+ * 设置里的全局 `reasoningEffort`。会话级选择会以这个类型传给服务。
+ */
+export interface AiChatSelection {
+  readonly model: string
+  readonly reasoningEffort: string
+}
+
+/** 解析一次调用最终使用的模型与强度；没有选择时使用设置里的全局值。 */
+export function resolveChatSelection(
+  fallback: { readonly model: string; readonly reasoningEffort: string },
+  selection: AiChatSelection | undefined,
+): { readonly model: string; readonly reasoningEffort: string } {
+  if (selection === undefined) return fallback
+  const model = selection.model.trim()
+  return {
+    model: model === '' ? fallback.model : model,
+    // 选择里的空串表示“模型默认”，不能回落到全局设置里的强度。
+    reasoningEffort: selection.reasoningEffort,
+  }
+}
+
+/**
  * 一次模型调用的附加选项。
  *
  * `role` 只用于**假 provider** 的脚本匹配与日志，真实供应商的请求体里不会带；
- * `onDelta` 只在流式调用里回调正文增量。
+ * `onDelta` 只在流式调用里回调正文增量；`selection` 是会话级选择，覆盖设置页
+ * 的全局默认模型 / 思考强度。
  */
 export interface ChatOptions {
   readonly role?: AiRole
   readonly signal?: AbortSignal
   readonly onDelta?: (text: string) => void
+  readonly selection?: AiChatSelection
 }
 
 /** `ctx.ai` 的服务面。 */
@@ -960,8 +987,8 @@ export default class AiPlugin extends Service implements AiService {
   }
 
   /** 自定义服务商没有默认模型：空模型要给出可操作原因，而不是发一个空 id。 */
-  private assertUsableModel(): void {
-    if (this.model.trim() === '') {
+  private assertUsableModel(model: string = this.model): void {
+    if (model.trim() === '') {
       throw new Error(
         '未配置模型：当前服务商没有默认模型，请在 设置 → AI 助手 的「模型」中填写模型 id' +
           '（可从模型的 /models 列表选择，或手动填写）。',
@@ -978,12 +1005,16 @@ export default class AiPlugin extends Service implements AiService {
       })
     }
     this.assertUsableBaseUrl()
-    this.assertUsableModel()
+    const selection = resolveChatSelection(
+      { model: this.model, reasoningEffort: this.reasoningEffort },
+      options.selection,
+    )
+    this.assertUsableModel(selection.model)
     return requestChatCompletion({
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
-      model: this.model,
-      ...(this.reasoningEffort === '' ? {} : { reasoningEffort: this.reasoningEffort }),
+      model: selection.model,
+      ...(selection.reasoningEffort === '' ? {} : { reasoningEffort: selection.reasoningEffort }),
       provider: this.provider,
       request,
       allowLocalInsecure: this.allowLocalInsecure,
@@ -1000,12 +1031,16 @@ export default class AiPlugin extends Service implements AiService {
       })
     }
     this.assertUsableBaseUrl()
-    this.assertUsableModel()
+    const selection = resolveChatSelection(
+      { model: this.model, reasoningEffort: this.reasoningEffort },
+      options.selection,
+    )
+    this.assertUsableModel(selection.model)
     return requestChatCompletionStream({
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
-      model: this.model,
-      ...(this.reasoningEffort === '' ? {} : { reasoningEffort: this.reasoningEffort }),
+      model: selection.model,
+      ...(selection.reasoningEffort === '' ? {} : { reasoningEffort: selection.reasoningEffort }),
       provider: this.provider,
       request,
       // planner / reviewer 的整段输出就是 JSON（计划 / verdict）：要求供应商

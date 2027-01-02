@@ -1149,7 +1149,7 @@ function createAiModelCard({ context, entry, savePatch }) {
     label: t('demo.settings.ai.refresh-models'),
     variant: 'secondary',
     size: 'sm',
-    onClick: () => void loadModels({ apply: false }),
+    onClick: () => void loadModels({ apply: false, refresh: true }),
   })
   refresh.element.dataset.role = 'ai-models-refresh'
   const actions = globalThis.document.createElement('div')
@@ -1281,13 +1281,13 @@ function createAiModelCard({ context, entry, savePatch }) {
     render()
   }
 
-  const loadModels = async ({ apply = false } = {}) => {
+  const loadModels = async ({ apply = false, refresh = false } = {}) => {
     if (busy || disposed) return
     busy = true
     setStatus(t('demo.settings.ai.models-loading'), 'muted')
     render()
     try {
-      const response = await fetch('/api/ai/models')
+      const response = await fetch(refresh ? '/api/ai/models?refresh=1' : '/api/ai/models')
       const payload = await response.json().catch(() => null)
       if (disposed) return
       if (!response.ok || payload?.ok !== true || !Array.isArray(payload.models)) {
@@ -1400,7 +1400,7 @@ function createAiModelCard({ context, entry, savePatch }) {
   return {
     element: card.element,
     loadModels: () => loadModels({ apply: true }),
-    refreshModels: () => loadModels({ apply: false }),
+    refreshModels: () => loadModels({ apply: false, refresh: true }),
     sync: () => render(),
     dispose() {
       disposed = true

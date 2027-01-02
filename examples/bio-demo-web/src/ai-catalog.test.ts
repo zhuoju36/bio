@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import type { AiVerifyResult } from '@building-in-one/bio-plugin-ai'
+
+import { createAiCatalogCache } from './ai-catalog.ts'
+import type { AiCatalogSource } from './ai-catalog.ts'
+
+function fakeSource(results: Array<AiVerifyResult | Error>) {
+  let calls = 0
+  const source: AiCatalogSource = {
+    provider: 'deepseek',
+    providerLabel: 'DeepSeek',
+    model: 'deepseek-flash',
+    configured: true,
+    async verify(): Promise<AiVerifyResult> {
+      const next = results[Math.min(calls, results.length - 1)]
+      calls += 1
+      if (next === undefined) throw new Error('测试夹具没有提供结果')
+      if (next instanceof Error) throw next
+      return next
+    },
+  }
+  return { source, calls: () => calls }
+}
+
+test('目录缓存：正常读取只打一次 /models；刷新与失效后重新读取', async () => {
+  const { source, calls } = fakeSource([
+    {
+      ok: true,
+      latencyMs: 7,
+      modelOptions: [
+        {
+          id: 'deepseek-flash',
+          name: 'DeepSeek Flash',
+          contextWindow: 1000000,
+          reasoningEfforts: ['high', 'max'],
+          defaultReasoningEffort: 'high',
+        },
+      ],
+      models: ['deepseek-flash'],
+      modelFound: true,
+    },
+  ])
+  const cache = createAiCatalogCache()
+  const first = await cache.load(source)
+  assert.equal(first.ok, true)
+  if (first.ok) {
+    assert.equal(first.catalog.provider, 'deepseek')
+    assert.equal(first.catalog.defaultModel, 'deepseek-flash')
+    assert.equal(first.catalog.models[0]?.name, 'DeepSeek Flash')
+    assert.equal(first.catalog.models[0]?.reasoningEfforts?.[1], 'max')
+  }
+  const again = await cache.load(source)
+  assert.equal(again.ok, true)
+  assert.equal(calls(), 1, '目录命中缓存时不应再次请求')
+
+  await cache.load(source, { refresh: true })
+  assert.equal(calls(), 2, 'refresh 必须绕过缓存')
+  cache.invalidate()
+  await cache.load(source)
+  assert.equal(calls(), 3, 'invalidate 之后下一次读取重新请求')
+})
+
+test('目录缓存：只有模型 id 的旧响应也能渲染；并发读取共用同一个请求', async () => {
+  let calls = 0
+  const source: AiCatalogSource = {
+    provider: 'kimi',
+    providerLabel: 'Kimi',
+    model: 'kimi-k3.1-pro',
+    configured: true,
+    async verify() {
+      calls += 1
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      return { ok: true, latencyMs: 3, models: ['kimi-k3.1-pro'] }
+    },
+  }
+  const cache = createAiCatalogCache()
+  const left = cache.load(source)
+  const right = cache.load(source)
+  assert.equal(calls, 1, '同一个 ai 实例的并发 load 应合并')
+  const [a, b] = await Promise.all([left, right])
+  assert.equal(a.ok, true)
+  assert.equal(b.ok, true)
+  if (a.ok) assert.deepEqual(a.catalog.models, [{ id: 'kimi-k3.1-pro' }])
+})
+
+test('目录缓存：失败不缓存，重试能拿到新结果；verify 抛错折成可读错误', async () => {
+  const first = fakeSource([
+    { ok: false, latencyMs: 4, error: '网络暂时不可用' },
+    { ok: true, latencyMs: 2, models: ['deepseek-flash'] },
+  ])
+  const cache = createAiCatalogCache()
+  const failed = await cache.load(first.source)
+  assert.equal(failed.ok, false)
+  if (!failed.ok) {
+    assert.equal(failed.status, 502)
+    assert.match(failed.error, /网络暂时不可用/u)
+  }
+  const retried = await cache.load(first.source)
+  assert.equal(retried.ok, true)
+  assert.equal(first.calls(), 2)
+
+  const broken = fakeSource([new Error('实现崩了')])
+  const crashed = await cache.load(broken.source)
+  assert.equal(crashed.ok, false)
+  if (!crashed.ok) assert.match(crashed.error, /实现崩了/u)
+})
+
+test('目录缓存：refresh 期间的旧请求晚到，不能覆盖新请求的缓存', async () => {
+  let calls = 0
+  const gate: { release?: () => void } = {}
+  const source: AiCatalogSource = {
+    provider: 'deepseek',
+    providerLabel: 'DeepSeek',
+    model: 'mock-fast',
+    configured: true,
+    async verify() {
+      calls += 1
+      if (calls === 1) {
+        await new Promise<void>((resolve) => {
+          gate.release = resolve
+        })
+        return { ok: true, latencyMs: 1, models: ['old-model'] }
+      }
+      return { ok: true, latencyMs: 1, models: ['new-model'] }
+    },
+  }
+  const cache = createAiCatalogCache()
+  const first = cache.load(source)
+  const refreshed = await cache.load(source, { refresh: true })
+  assert.equal(refreshed.ok, true)
+  if (gate.release === undefined) throw new Error('旧请求没有进入等待点')
+  gate.release()
+  await first
+
+  const settled = await cache.load(source)
+  assert.equal(settled.ok, true)
+  if (settled.ok) assert.deepEqual(settled.catalog.models, [{ id: 'new-model' }])
+  assert.equal(calls, 2, '晚到的旧请求不应强制再次读取或写回缓存')
+})

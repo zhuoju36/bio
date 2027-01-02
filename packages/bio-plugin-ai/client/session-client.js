@@ -395,6 +395,34 @@ export function createSessionClient(options = {}) {
       return adopt(result.payload, token)
     },
 
+    /**
+     * 设置当前会话的模型 / 思考强度。
+     *
+     * `selection:null` 清除会话覆盖，回到设置页默认值。服务端校验失败时返回
+     * `{ok:false,error}`，不修改本地快照；成功时用响应快照更新当前会话。
+     */
+    async selectModel(selection, signal) {
+      if (currentId === null) {
+        return { ok: false, status: 0, error: t('ai.session.none') }
+      }
+      const token = epoch
+      const id = currentId
+      const result = await request(`/api/ai/session/${encodeURIComponent(id)}/model`, {
+        method: 'POST',
+        body: { selection },
+        ...(signal === undefined ? {} : { signal }),
+      })
+      if (isStale(token)) {
+        return { ok: false, status: 0, error: t('ai.session.switched') }
+      }
+      if (!result.ok) return { ok: false, status: result.status, error: result.error }
+      const session = adopt(result.payload, token)
+      if (session === null) {
+        return { ok: false, status: 0, error: t('ai.session.invalid-response') }
+      }
+      return { ok: true, session }
+    },
+
     /** 停止：abort 服务端在途 provider（本地的 AbortController 由编排层管）。 */
     async stop() {
       if (currentId === null) return null

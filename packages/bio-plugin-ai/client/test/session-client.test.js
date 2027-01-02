@@ -330,6 +330,65 @@ test('会话端点：events / messages / stop / plan 都带 profile + project', 
   assert.deepEqual(calls[4].body, { action: 'approve', availableTools: [] })
 })
 
+test('selectModel：完整选择写会话端点；null 清除覆盖；响应快照更新本地 current', async () => {
+  const id = 's-struct-model1234'
+  const selection = { provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'max' }
+  const { calls, fetchImpl } = fakeFetch(({ method, pathname, body }) => {
+    if (method === 'POST' && pathname === `/api/ai/session/${id}/model`) {
+      return jsonResponse(200, {
+        session: sessionOf(id, {
+          modelSelection: body?.selection === null ? null : selection,
+        }),
+      })
+    }
+    return jsonResponse(404, { error: 'unexpected' })
+  })
+  const client = createSessionClient({
+    fetch: fetchImpl,
+    profileId: 'struct',
+    projectId: 'project-A',
+    sessionId: id,
+  })
+
+  const saved = await client.selectModel(selection)
+  assert.equal(saved.ok, true)
+  assert.deepEqual(saved.session.modelSelection, selection)
+  assert.deepEqual(client.snapshot.modelSelection, selection)
+  assert.deepEqual(calls[0].body, { selection })
+  assert.equal(calls[0].params.get('profileId'), 'struct')
+  assert.equal(calls[0].params.get('projectId'), 'project-A')
+
+  const cleared = await client.selectModel(null)
+  assert.equal(cleared.ok, true)
+  assert.equal(cleared.session.modelSelection, null)
+  assert.deepEqual(calls[1].body, { selection: null })
+})
+
+test('selectModel：没有会话时不发请求；服务端拒绝时不覆盖本地快照', async () => {
+  const { calls, fetchImpl } = fakeFetch(({ method, pathname }) => {
+    if (method === 'POST' && pathname === '/api/ai/session/s-struct-model1234/model') {
+      return jsonResponse(422, { error: '模型不可用' })
+    }
+    return jsonResponse(404, { error: 'unexpected' })
+  })
+  const none = createSessionClient({ fetch: fetchImpl, profileId: 'struct', projectId: 'P' })
+  const noSession = await none.selectModel({ provider: 'deepseek', model: 'x' })
+  assert.equal(noSession.ok, false)
+  assert.equal(calls.length, 0)
+
+  const client = createSessionClient({
+    fetch: fetchImpl,
+    profileId: 'struct',
+    projectId: 'P',
+    sessionId: 's-struct-model1234',
+  })
+  const before = client.snapshot
+  const rejected = await client.selectModel({ provider: 'deepseek', model: 'x' })
+  assert.equal(rejected.ok, false)
+  assert.match(rejected.error, /模型不可用/u)
+  assert.equal(client.snapshot, before)
+})
+
 test('没有会话时 append/events/plan 不发请求；没有 fetch 时 ensure 返回 null', async () => {
   let calls = 0
   const client = createSessionClient({

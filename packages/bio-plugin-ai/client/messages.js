@@ -70,6 +70,29 @@ export const aiMessages = {
     'ai.model.label': '{provider} · {model}',
     'ai.model.fallback': '模型：{model}',
     'ai.model.unknown': '未知',
+    'ai.model.selector-aria': '选择模型与思考强度（当前：{label}）',
+    'ai.model.menu-aria': '模型与思考强度',
+    'ai.model.row-model': '模型',
+    'ai.model.row-effort': '思考强度',
+    'ai.model.default': '模型默认',
+    'ai.model.follow-settings': '跟随设置默认',
+    'ai.model.search-placeholder': '搜索模型',
+    'ai.model.search-clear': '清除搜索',
+    'ai.model.empty': '没有可选的模型',
+    'ai.model.search-empty': '没有匹配的模型',
+    'ai.model.loading': '正在加载模型目录…',
+    'ai.model.retry': '重试',
+    'ai.model.catalog-failed': '模型目录加载失败：{message}',
+    'ai.model.catalog-failed-unknown': '模型目录读取失败',
+    'ai.model.catalog-invalid': '模型目录格式不正确',
+    'ai.model.catalog-mismatch': '模型目录与当前服务商不一致，请重试',
+    'ai.model.no-fetch': '当前环境无法读取模型目录',
+    'ai.model.current-missing': '当前模型 {model} 不在目录中，可选择其它模型',
+    'ai.model.no-reasoning': '当前模型没有可选的思考强度',
+    'ai.model.save-failed': '保存失败：{message}',
+    'ai.model.save-failed-unknown': '未知错误',
+    'ai.model.save-unavailable': '当前宿主不支持切换模型',
+    'ai.model.session-unavailable': '无法建立会话，模型选择未保存',
     // 折叠输入条的状态区（不展开抽屉也要看到"在跑 / 完成 / 失败 / 未读"）
     'ai.state.thinking': '思考中…',
     'ai.state.tool': '执行工具…',
@@ -647,6 +670,29 @@ export const aiMessages = {
     'ai.model.label': '{provider} · {model}', // needs-review
     'ai.model.fallback': 'Model: {model}', // needs-review
     'ai.model.unknown': 'unknown', // needs-review
+    'ai.model.selector-aria': 'Choose model and thinking effort (current: {label})', // needs-review
+    'ai.model.menu-aria': 'Model and thinking effort', // needs-review
+    'ai.model.row-model': 'Model', // needs-review
+    'ai.model.row-effort': 'Thinking effort', // needs-review
+    'ai.model.default': 'Model default', // needs-review
+    'ai.model.follow-settings': 'Follow settings default', // needs-review
+    'ai.model.search-placeholder': 'Search models', // needs-review
+    'ai.model.search-clear': 'Clear search', // needs-review
+    'ai.model.empty': 'No models available', // needs-review
+    'ai.model.search-empty': 'No matching models', // needs-review
+    'ai.model.loading': 'Loading model catalog…', // needs-review
+    'ai.model.retry': 'Retry', // needs-review
+    'ai.model.catalog-failed': 'Could not load model catalog: {message}', // needs-review
+    'ai.model.catalog-failed-unknown': 'Could not read model catalog', // needs-review
+    'ai.model.catalog-invalid': 'The model catalog response is malformed', // needs-review
+    'ai.model.catalog-mismatch': 'The model catalog does not match the current provider; retry', // needs-review
+    'ai.model.no-fetch': 'Model catalog is unavailable in this environment', // needs-review
+    'ai.model.current-missing': 'Current model {model} is not in the catalog; choose another', // needs-review
+    'ai.model.no-reasoning': 'This model offers no thinking-effort levels', // needs-review
+    'ai.model.save-failed': 'Could not save: {message}', // needs-review
+    'ai.model.save-failed-unknown': 'Unknown error', // needs-review
+    'ai.model.save-unavailable': 'This host does not support switching models', // needs-review
+    'ai.model.session-unavailable': 'Could not create a session; the model was not saved', // needs-review
     'ai.state.thinking': 'Thinking…', // needs-review
     'ai.state.tool': 'Running tool…', // needs-review
     'ai.state.processing': 'Processing…', // needs-review

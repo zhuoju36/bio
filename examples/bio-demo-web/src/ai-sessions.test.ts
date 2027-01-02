@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -368,6 +368,53 @@ test('会话按 profile 隔离（P273）：id 带 profile 段，快照与落盘�
     const reloaded = new AiSessionStore({ dir })
     await reloaded.load()
     assert.equal(reloaded.get(snapshot.id)?.profileId, 'struct')
+  } finally {
+    await dispose()
+  }
+})
+
+test('会话级模型选择：保存、清除、落盘恢复；畸形选择明确报错', async () => {
+  const { store, dispose, dir } = await withStore()
+  try {
+    const created = store.create('s-modelselect0001')
+    assert.equal(created.modelSelection, null, '新会话默认跟随设置')
+    const saved = store.setModelSelection('s-modelselect0001', {
+      provider: 'deepseek',
+      model: 'deepseek-v4-pro',
+      reasoningEffort: 'max',
+    })
+    assert.deepEqual(saved.modelSelection, {
+      provider: 'deepseek',
+      model: 'deepseek-v4-pro',
+      reasoningEffort: 'max',
+    })
+
+    await store.flush()
+    const reloaded = new AiSessionStore({ dir, warn: () => {} })
+    await reloaded.load()
+    assert.deepEqual(reloaded.get('s-modelselect0001')?.modelSelection, {
+      provider: 'deepseek',
+      model: 'deepseek-v4-pro',
+      reasoningEffort: 'max',
+    })
+
+    // 旧文件没有 modelSelection 字段时按 null 读取，不影响旧会话。
+    const file = store.filePath('s-modelselect0001')
+    const raw = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+    delete raw['modelSelection']
+    await writeFile(file, JSON.stringify(raw), 'utf8')
+    const legacy = new AiSessionStore({ dir, warn: () => {} })
+    await legacy.load()
+    assert.equal(legacy.get('s-modelselect0001')?.modelSelection, null)
+
+    const cleared = reloaded.setModelSelection('s-modelselect0001', null)
+    assert.equal(cleared.modelSelection, null)
+    for (const bad of [undefined, {}, { provider: 'deepseek' }, { model: 'x' }, 'x']) {
+      assert.throws(
+        () => reloaded.setModelSelection('s-modelselect0001', bad),
+        (error: unknown) => error instanceof AiSessionError && error.code === 'bad-input',
+      )
+    }
   } finally {
     await dispose()
   }

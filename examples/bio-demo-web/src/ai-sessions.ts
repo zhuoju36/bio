@@ -119,6 +119,19 @@ export interface AiRulesAppliedState {
   readonly at: string
 }
 
+/**
+ * 会话级模型选择。`null`（快照里始终存在）表示“跟随设置页默认值”。
+ *
+ * `provider` 一并保存是为了在设置页切换服务商后识别旧覆盖已失效：模型 id
+ * 可能在不同服务商间重名，不能只凭 model 判断。`reasoningEffort` 省略表示
+ * 使用该模型的默认档位。
+ */
+export interface AiSessionModelSelection {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
+}
+
 /** 快照（GET /api/ai/session/:id）。 */
 export interface AiSessionSnapshot {
   readonly id: string
@@ -138,6 +151,8 @@ export interface AiSessionSnapshot {
   readonly lastTurn: LastTurnState | null
   /** 最近一次 turn 生效的规则包；旧会话（P291 之前）没有这个字段时为 null。 */
   readonly lastRules: AiRulesAppliedState | null
+  /** 会话级模型选择；`null` = 跟随设置页的全局默认。旧会话文件缺字段时为 null。 */
+  readonly modelSelection: AiSessionModelSelection | null
   readonly events: {
     readonly cursor: number
     readonly trimmedThrough: number
@@ -209,6 +224,7 @@ interface SessionRecord {
   taskStatus: Record<string, TaskStatus>
   lastTurn: LastTurnState | null
   lastRules: AiRulesAppliedState | null
+  modelSelection: AiSessionModelSelection | null
   events: AiSessionEvent[]
   nextSeq: number
   trimmedThrough: number
@@ -361,6 +377,29 @@ function cloneRulesApplied(value: AiRulesAppliedState | null): AiRulesAppliedSta
   }
 }
 
+/**
+ * 归一化磁盘 / 请求里的模型选择；形状不完整时返回 `null`（旧会话默认值）。
+ *
+ * 这里只做形状归一化，不校验模型是否在目录里：目录读取依赖网络，而旧会话
+ * 的合法选择不应因为服务商 `/models` 临时不可用而丢掉。语义校验在写入会话
+ * 的 HTTP 路由完成。
+ */
+function normalizeModelSelection(value: unknown): AiSessionModelSelection | null {
+  if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) {
+    return null
+  }
+  const raw = value as Record<string, unknown>
+  const provider = typeof raw['provider'] === 'string' ? raw['provider'].trim() : ''
+  const model = typeof raw['model'] === 'string' ? raw['model'].trim() : ''
+  if (provider === '' || model === '') return null
+  const effort = typeof raw['reasoningEffort'] === 'string' ? raw['reasoningEffort'].trim() : ''
+  return {
+    provider,
+    model,
+    ...(effort === '' ? {} : { reasoningEffort: effort }),
+  }
+}
+
 /** 从磁盘 JSON 还原记录；缺字段用默认值（旧文件 / 手工改坏也能起来）。 */
 function recordFromDisk(raw: unknown, fallbackId: string): SessionRecord | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -402,6 +441,7 @@ function recordFromDisk(raw: unknown, fallbackId: string): SessionRecord | null 
       parsed['lastRules'] === null || parsed['lastRules'] === undefined
         ? null
         : rulesAppliedOf(parsed['lastRules'], new Date(0).toISOString()),
+    modelSelection: normalizeModelSelection(parsed['modelSelection']),
     events,
     nextSeq: typeof parsed['nextSeq'] === 'number' ? parsed['nextSeq'] : (events.at(-1)?.seq ?? 0) + 1,
     trimmedThrough:
@@ -493,6 +533,7 @@ export class AiSessionStore {
       taskStatus: {},
       lastTurn: null,
       lastRules: null,
+      modelSelection: null,
       events: [],
       nextSeq: 1,
       trimmedThrough: 0,
@@ -520,6 +561,32 @@ export class AiSessionStore {
   setMessages(id: string, messages: unknown): AiSessionSnapshot {
     const record = this.require(id)
     record.messages = normalizeMessages(messages)
+    this.touch(record)
+    return this.snapshot(id)
+  }
+
+  /**
+   * 设置或清除会话级模型选择。
+   *
+   * - `null` 表示“跟随设置页默认值”；
+   * - 非空值要求 `{provider, model}` 都是非空字符串，`reasoningEffort` 可选；
+   *   形状不对抛 `bad-input`，HTTP 层据此回 400，不能悄悄写成默认。
+   */
+  setModelSelection(id: string, selection: unknown): AiSessionSnapshot {
+    const record = this.require(id)
+    if (selection === null) {
+      record.modelSelection = null
+      this.touch(record)
+      return this.snapshot(id)
+    }
+    const normalized = normalizeModelSelection(selection)
+    if (normalized === null) {
+      throw new AiSessionError(
+        'bad-input',
+        '模型选择必须包含非空的 provider 与 model（reasoningEffort 可选）。',
+      )
+    }
+    record.modelSelection = normalized
     this.touch(record)
     return this.snapshot(id)
   }
@@ -876,6 +943,7 @@ export class AiSessionStore {
       taskStatus: record.taskStatus,
       lastTurn: record.lastTurn,
       lastRules: record.lastRules,
+      modelSelection: record.modelSelection,
       events: record.events,
       nextSeq: record.nextSeq,
       trimmedThrough: record.trimmedThrough,
@@ -921,6 +989,16 @@ export class AiSessionStore {
       taskStatus: { ...record.taskStatus },
       lastTurn: lastTurn === null ? null : { ...lastTurn },
       lastRules: cloneRulesApplied(record.lastRules),
+      modelSelection:
+        record.modelSelection === null
+          ? null
+          : {
+              provider: record.modelSelection.provider,
+              model: record.modelSelection.model,
+              ...(record.modelSelection.reasoningEffort === undefined
+                ? {}
+                : { reasoningEffort: record.modelSelection.reasoningEffort }),
+            },
       events: {
         cursor: record.nextSeq - 1,
         trimmedThrough: record.trimmedThrough,

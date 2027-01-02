@@ -220,6 +220,8 @@ import {
   resolveSdfRoute,
 } from './src/sdf-api.ts'
 import { aiVerifyResponse } from './src/ai-verify.ts'
+import { createAiCatalogCache } from './src/ai-catalog.ts'
+import { chatSelectionFor, validateModelSelection } from './src/ai-model-selection.ts'
 import { createNdjsonWriter, parseChatStreamBody, runChatStream } from './src/ai-chat-stream.ts'
 import {
   AI_IMAGE_ACCEPT,
@@ -1529,6 +1531,12 @@ const aiSessionScopes = new AiScopedSessionManager({
 await aiSessionScopes.removeLegacyStorage()
 
 /**
+ * 当前服务商的共享模型目录缓存：设置页、“选择模型”菜单和写入校验读同一份
+ * `/models` 结果；设置更新 / profile 切换时失效。
+ */
+const aiCatalog = createAiCatalogCache()
+
+/**
  * AI 项目权限（ADR-0084）：项目 id + canonical 项目目录绑定，只存宿主 DATA_DIR。
  * 夹具与未归档会话由作用域解析器返回 kind，不写入权限记录。
  */
@@ -1985,6 +1993,7 @@ for (const tool of helpTools({ docsDir: AI_MANUAL_DIR })) host.bio.tools.registe
  * 让并发请求打到已销毁的服务上。
  */
 function applyEnvironment(environment: ProfileEnvironment | null): void {
+  aiCatalog.invalidate()
   profileId = environment?.active.profile.id ?? '（无）'
   capabilities = environment?.active.capabilities ?? NO_CAPABILITIES
   clientDirs = environment?.clientDirs ?? new Map()
@@ -7820,10 +7829,25 @@ async function handleRequest(
         return
       }
       try {
-        const reply = await host.ctx.ai.chat({
-          messages: materialized.messages,
-          ...(parsed.request.tools === undefined ? {} : { tools: parsed.request.tools }),
-        })
+        let selection: ReturnType<typeof chatSelectionFor>
+        if (parsed.sessionId !== undefined) {
+          try {
+            const sessionStore = await aiSessionScopes.store(parsed.projectId)
+            selection = chatSelectionFor(
+              host.ctx.ai.provider,
+              sessionStore.get(parsed.sessionId)?.modelSelection,
+            )
+          } catch {
+            // 会话查找失败不阻断请求：没有可用覆盖时跟随设置页默认值。
+          }
+        }
+        const reply = await host.ctx.ai.chat(
+          {
+            messages: materialized.messages,
+            ...(parsed.request.tools === undefined ? {} : { tools: parsed.request.tools }),
+          },
+          selection === undefined ? {} : { selection },
+        )
         json(response, 200, reply)
       } catch (error) {
         const errObj = error as { status?: unknown; code?: unknown }
@@ -7850,22 +7874,20 @@ async function handleRequest(
         })
         return
       }
-      const result = await aiVerifyResponse(host.ctx.ai)
-      if (result.body.ok !== true) {
-        json(response, result.status, { ok: false, error: result.body.error ?? '模型目录读取失败' })
+      const result = await aiCatalog.load(host.ctx.ai, {
+        refresh: url.searchParams.get('refresh') === '1',
+      })
+      if (!result.ok) {
+        json(response, result.status, { ok: false, error: result.error })
         return
       }
-      const models =
-        Array.isArray(result.body.modelOptions)
-          ? result.body.modelOptions
-          : (Array.isArray(result.body.models) ? result.body.models : []).map((id) => ({ id }))
       json(response, 200, {
         ok: true,
-        provider: host.ctx.ai.provider,
-        providerLabel: host.ctx.ai.providerLabel,
-        model: host.ctx.ai.model,
-        latencyMs: result.body.latencyMs,
-        models,
+        provider: result.catalog.provider,
+        providerLabel: result.catalog.providerLabel,
+        model: result.catalog.defaultModel,
+        latencyMs: result.catalog.latencyMs,
+        models: result.catalog.models,
       })
       return
     }
@@ -8083,6 +8105,62 @@ async function handleRequest(
         return
       }
 
+      if (action === 'model' && request.method === 'POST') {
+        let raw: unknown
+        try {
+          raw = JSON.parse(await readBody(request)) as unknown
+        } catch {
+          json(response, 400, { error: '请求体不是合法 JSON' })
+          return
+        }
+        if (
+          raw === null ||
+          typeof raw !== 'object' ||
+          Array.isArray(raw) ||
+          !('selection' in raw)
+        ) {
+          json(response, 400, { error: '请求体必须包含 selection（对象或 null）。' })
+          return
+        }
+        const payload = raw as { selection?: unknown }
+        // selection:null = 清除本会话覆盖，回到设置页全局默认值；不需要读目录。
+        if (payload.selection === null) {
+          json(response, 200, { session: store.setModelSelection(sessionId, null) })
+          return
+        }
+        if (!capabilities.ai) {
+          json(response, 503, { error: `当前 profile（${profileId}）没有装配 AI 插件。` })
+          return
+        }
+        const catalog = await aiCatalog.load(host.ctx.ai)
+        if (!catalog.ok) {
+          json(response, catalog.status, {
+            error: `读取模型目录失败：${catalog.error}`,
+            code: 'ai-catalog-unavailable',
+          })
+          return
+        }
+        const checked = validateModelSelection(
+          host.ctx.ai.provider,
+          catalog.catalog.models,
+          payload.selection,
+        )
+        if (!checked.ok) {
+          json(response, 422, { error: checked.error, code: 'ai-selection-invalid' })
+          return
+        }
+        try {
+          json(response, 200, { session: store.setModelSelection(sessionId, checked.selection) })
+        } catch (error) {
+          if (error instanceof AiSessionError) {
+            json(response, 400, { error: error.message, code: error.code })
+            return
+          }
+          throw error
+        }
+        return
+      }
+
       if (action === 'stop' && request.method === 'POST') {
         json(response, 200, { session: store.stop(sessionId) })
         return
@@ -8249,6 +8327,13 @@ async function handleRequest(
       request.on('aborted', onClose)
       if (activeSession !== null) activeSession.store.registerStream(activeSession.id, abort)
       try {
+        const chatSelection =
+          activeSession === null
+            ? undefined
+            : chatSelectionFor(
+                host.ctx.ai.provider,
+                activeSession.store.get(activeSession.id)?.modelSelection,
+              )
         const outcome = await runChatStream({
           ai: host.ctx.ai,
           request: {
@@ -8256,6 +8341,9 @@ async function handleRequest(
             ...(parsed.request.tools === undefined ? {} : { tools: parsed.request.tools }),
           },
           ...(parsed.role === undefined ? {} : { role: parsed.role }),
+          ...(chatSelection === undefined
+            ? {}
+            : { model: chatSelection.model, selection: chatSelection }),
           ...(activeSession === null ? {} : { sessionId: activeSession.id }),
           signal: abort.signal,
           emit: (event) => writer.emit(event),
@@ -8308,6 +8396,8 @@ async function handleRequest(
           withForcedKeyReentry(payload.ns, payload.patch) as never,
           payload.expectedRevision,
         )
+        // 目录可能随 provider / baseUrl / key 改变；下一次读取重新打 /models。
+        aiCatalog.invalidate()
         json(response, 200, { entries: await settings.describe() })
       } catch (error) {
         // 校验失败与版本冲突都要如实透出，不能假装保存成功
@@ -8323,6 +8413,7 @@ async function handleRequest(
         return
       }
       await settings.reset(payload.ns)
+      aiCatalog.invalidate()
       json(response, 200, { entries: await settings.describe() })
       return
     }

@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { jsonModeForRole, requestChatCompletion, verifyAiConnection } from './index.ts'
+import {
+  jsonModeForRole,
+  requestChatCompletion,
+  resolveChatSelection,
+  verifyAiConnection,
+} from './index.ts'
 import type { FetchLike } from './index.ts'
 
 /**
@@ -50,6 +55,23 @@ test('JSON 模式只给结构化输出的角色：planner / reviewer 开，model
   assert.equal(jsonModeForRole('reviewer'), true)
   assert.equal(jsonModeForRole('modeler'), false)
   assert.equal(jsonModeForRole(undefined), false)
+})
+
+test('会话选择覆盖全局模型与强度：空强度明确表示模型默认，不回落到全局', () => {
+  const fallback = { model: 'deepseek-flash', reasoningEffort: 'high' }
+  assert.deepEqual(resolveChatSelection(fallback, undefined), fallback)
+  assert.deepEqual(
+    resolveChatSelection(fallback, { model: 'deepseek-v4-pro', reasoningEffort: '' }),
+    { model: 'deepseek-v4-pro', reasoningEffort: '' },
+  )
+  assert.deepEqual(
+    resolveChatSelection(fallback, { model: '  deepseek-v4-pro  ', reasoningEffort: 'max' }),
+    { model: 'deepseek-v4-pro', reasoningEffort: 'max' },
+  )
+  assert.deepEqual(
+    resolveChatSelection(fallback, { model: '   ', reasoningEffort: 'max' }),
+    { model: 'deepseek-flash', reasoningEffort: 'max' },
+  )
 })
 
 test('纯文本回复：归一化成 assistant 消息', async () => {
