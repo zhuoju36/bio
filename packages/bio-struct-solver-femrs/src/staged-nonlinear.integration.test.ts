@@ -369,9 +369,14 @@ test('阶段非线性 2：几何非线性 + 阶段——下柱顶弯矩 线性 <
   const oneShot = toLegacyResult(await femrs.solve(full))
   const oneCase = oneShot.cases['全套']
   assert.ok(oneCase?.displacements !== undefined)
-  assert.ok(oneCase.globalEndForces !== undefined, '共旋单元的非线性端力应给出（全局分量）')
+  assert.ok(
+    oneCase.globalEndForces !== undefined,
+    '共旋单元的非线性端力应给出（变形后局部端力；表名仍是 globalEndForces）',
+  )
+  // 竖向柱的局部 x 沿 +Z、局部 v = 全局 X、局部 w = 全局 Y；水平力沿局部 v，
+  // 弯矩在局部 rz（j 端 index 11）。index 10 是局部 ry（绕竖向轴），本工况为 0。
   const oneShotKernelMoment = Math.abs(
-    endForceComponent(oneCase.globalEndForces, 1, 10),
+    endForceComponent(oneCase.globalEndForces, 1, 11),
   )
   const oneShotMoment = sectionMomentAtB(full, oneCase.displacements)
   const oneShotTip = nodeComponent(oneCase.displacements, full, 3, 0)

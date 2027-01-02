@@ -183,7 +183,7 @@
 | 单元 | 线性 `frame3d` / `shell4` / `link` | 共旋梁柱（`frame3d-corotational`）；声明了 `plasticHinge` 的构件用 `frame3d-plastic`（小位移材料非线性）；板/墙用**共旋壳** `shell4-corotational`（几何非线性 MITC4） |
 | 平衡位置 | 未变形构形（小转角线性化） | 变形后构形（Newton 迭代） |
 | 二阶效应来源 | 轴力折减横向刚度的 `K_g` | 大位移/大转角（P-δ + P-Δ + 变形后平衡） |
-| 端力口径 | 与线性相同（`frame3d` 局部 12 元组） | **共旋单元**：全局节点分量（变形后构形；壳是 24 分量 = 4 节点 × 6）；**集中塑性铰单元**：沿用 `frame3d` 的**局部** 12 元组（`CaseResult.localEndForces` 的 `bases/types` 逐单元标注） |
+| 端力口径 | 与线性相同（`frame3d` 局部 12 元组，`bases=local`） | **共旋梁柱/桁架**：变形后局部端力（`bases=local`；梁柱 12 元组、桁架 `2·ndim`）；**共旋壳/板/膜**：全局节点分量（`bases=global`，壳 24 分量）；**集中塑性铰**：局部 12 元组（`bases=local`）。非线性表放在 `CaseResult.globalEndForces`，逐单元读 `bases/types` |
 | 可施加荷载 | 结点力、单元均布、壳面荷载、端部释放 | 结点集中力 + **壳的面荷载**（pressure + 膜荷载，随 λ 加载）；无自重、无梁柱 udl、无温度、无释放 |
 | 节点弹簧 | ✅ 线性装配包含，结果含 `springForces` | ✅ Newton 切线/残差包含（内核 `ffa6890`），结果含 `springForces` |
 | 代价 | 线性解 + 2–6 轮回代 | 增量 Newton，可能不收敛/跳支 |

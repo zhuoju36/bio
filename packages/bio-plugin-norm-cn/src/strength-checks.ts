@@ -2688,7 +2688,8 @@ type EndForceResult =
  * 两张端力表都要看：线性结果在 `localEndForces`，非线性参考工况在
  * `globalEndForces`（集中塑性铰的段 `bases[i] = 'local'`，与线性同口径）。
  * **不假设整表都是局部**：逐段读 `bases`/`types`，遇到全局分量显式拒绝
- * （用未变形的局部轴解释共旋单元的全局节点力矩会得到错误内力）。
+ * （旧内核把共旋端力标成全局分量时，用未变形的局部轴解释会得到错误内力；
+ * 修复后的适配层把共旋梁柱标成**变形后局部**端力，直接走 local 分支）。
  */
 function endForcesOf(elementId: number, caseResult: CaseResult): EndForceResult {
   const reasons: string[] = []
@@ -2704,7 +2705,8 @@ function endForcesOf(elementId: number, caseResult: CaseResult): EndForceResult 
     if (basis !== 'local') {
       reasons.push(
         `${source} 里单元 ${elementId} 的端力口径是 ${JSON.stringify(basis)}（不是局部 12 元组）：` +
-          '局部弯矩不能在全局节点分量上直接读取；共旋单元需要按变形后构形恢复局部内力，本判据不做这种近似。',
+          '局部弯矩不能在全局节点分量上直接读取；只有内核给出变形后局部端力（bases=local）' +
+          '时才能按局部 12 元组读，本判据不做全局→局部的近似。',
       )
       continue
     }

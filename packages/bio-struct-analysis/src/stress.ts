@@ -172,7 +172,8 @@ import type {
  *     缺省，或来源结构不可信；组合因缺端力整条跳过也在这里）；
  *  2. **该段的端力口径是全局分量**（`bases[i] === 'global'`）：全局节点力/力矩
  *     没有局部转角坐标，不能套 frame3d 的 12 元组公式；
- *  3. 单元类型不是 `frame3d` / `frame3d-plastic`（壳/实体等的应力恢复是另一套算法）；
+ *  3. 单元类型不是 `frame3d` / `frame3d-plastic` / `frame3d-corotational`
+ *     （壳/实体等的应力恢复是另一套算法）；
  *  4. 端力 CSR / `bases` / `types` 自相矛盾（偏移长度、越界、非有限值、口径或
  *     类型标记长度与 `elementIds` 不一致等）；
  *  5. 端力表里没有该单元，或 frame3d 的段长不是 12；
@@ -203,16 +204,25 @@ const FRAME3D_TYPE = 'frame3d'
 /** femrs 集中塑性铰的单元类型标识。 */
 const FRAME3D_PLASTIC_TYPE = 'frame3d-plastic'
 
+/** femrs 共旋梁柱的单元类型标识（端力是变形后局部 12 元组）。 */
+const FRAME3D_COROTATIONAL_TYPE = 'frame3d-corotational'
+
 /**
  * 能否按局部 12 元组公式做应力恢复。
  *
  * 集中塑性铰是**小位移材料非线性**，端力与线性 `frame3d` 完全同口径
  * （局部端面力、12 元组 `[u,v,w,rx,ry,rz]×2`），只是来源字段不同
  * （在 `CaseResult.globalEndForces` 里，`bases` 标 `local`）。
- * 因此它和 `frame3d` 共用同一套应力恢复，不需要第二套算法。
+ * 共旋梁柱的端力同样是局部 12 元组，但局部轴在**变形后**构形上；截面基
+ * `bDir/hDir` 随单元作刚体转动、相对局部轴的投影不变，所以仍可用同一套
+ * 截面公式。三者共用同一套应力恢复，不需要第二套算法。
  */
 function isFrame3dLocalType(type: string): boolean {
-  return type === FRAME3D_TYPE || type === FRAME3D_PLASTIC_TYPE
+  return (
+    type === FRAME3D_TYPE ||
+    type === FRAME3D_PLASTIC_TYPE ||
+    type === FRAME3D_COROTATIONAL_TYPE
+  )
 }
 
 /** frame3d 的局部端力元组长度（`[u,v,w,rx,ry,rz]` × 2）。 */
@@ -657,7 +667,7 @@ function resolveFrameStressInputs(
       reason:
         `未支持该单元类型的应力恢复：单元 ${element.id} 的类型是「${element.type}」，` +
         `端力表标注为「${tableType}」${modelHint}；` +
-        '当前只支持 frame3d / frame3d-plastic（12 元组局部端力）。' +
+        '当前只支持 frame3d / frame3d-plastic / frame3d-corotational（12 元组局部端力）。' +
         '壳/实体等单元的应力恢复需要各自的形函数与材料矩阵，是另一套算法；' +
         '不要用杆件的 12 元组公式硬套。',
     }
@@ -670,7 +680,7 @@ function resolveFrameStressInputs(
     return {
       ok: false,
       reason:
-        `单元 ${element.id} 是 frame3d / frame3d-plastic，但端力段长是 ${length} 而不是 12：` +
+        `单元 ${element.id} 是 frame3d / frame3d-plastic / frame3d-corotational，但端力段长是 ${length} 而不是 12：` +
         '12 元组对应 [u,v,w,rx,ry,rz]×2。段长不对说明端力不是 frame3d 的局部元组，' +
         '按 0–11 取分量会读出别的物理量。',
     }

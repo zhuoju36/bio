@@ -7585,7 +7585,7 @@ function fakeNonlinearResult(
     displacements,
     // 反力只用来验证"原样映射"：数值本身没有物理意义。
     reactions: Float64Array.from([0, 0, 0, 0, 0, 0, 0, 0, 1000, 0, 0, 0]),
-    // 共旋单元给的是**全局节点分量**（12 个）；这里放一对可辨认的数。
+    // 共旋单元给的是**变形后局部** 12 元组；这里放一对可辨认的数。
     elementForces: Float64Array.from(Array.from({ length: 12 }, (_, i) => i + 1)),
     elementForceOffsets: Uint32Array.from([0, 12]),
     elementIds: Uint32Array.from([1]),
@@ -7661,7 +7661,7 @@ function fakeArcLengthResult(
   }
 }
 
-/** 端力三件套与非线性同口径（共旋单元 → 全局节点分量），单独补以免上面太挤。 */
+/** 端力三件套与非线性同口径（共旋单元 → 变形后局部 12 元组），单独补以免上面太挤。 */
 function fakeArcLengthWithEndForces(
   overrides: Partial<FemrsArcLengthResult> = {},
 ): FemrsArcLengthResult {
@@ -7737,14 +7737,19 @@ test('非线性静力：结果映射到 NonlinearOutcome，cases 只放一条且
 
   assert.deepEqual(Object.keys(result.cases), ['恒载'], '非线性不按工况叠加，只保留参考工况')
   const caseResult = result.cases['恒载']!
-  assert.equal(caseResult.localEndForces, undefined, '共旋端力是全局分量，不能塞进 localEndForces')
+  assert.equal(
+    caseResult.localEndForces,
+    undefined,
+    '非线性参考工况的端力统一放进 globalEndForces 表（表内可含 local 段）',
+  )
   assert.deepEqual(
     Array.from(caseResult.globalEndForces!.values),
     Array.from({ length: 12 }, (_, i) => i + 1),
   )
   assert.equal(caseResult.globalEndForces?.elementIds[0], 1)
-  // 非线性参考工况的整表都是全局节点分量；类型逐单元来自模型。
-  assert.deepEqual(caseResult.globalEndForces?.bases, ['global'])
+  // 共旋梁柱导出的是变形后局部 12 元组；表名仍叫 globalEndForces，
+  // 口径由 bases 逐单元给出（不能因为表名里有 global 就按全局分量解释）。
+  assert.deepEqual(caseResult.globalEndForces?.bases, ['local'])
   assert.deepEqual(caseResult.globalEndForces?.types, ['frame3d-corotational'])
   assert.equal(
     caseResult.globalEndForces?.bases.length,
@@ -8085,8 +8090,8 @@ test('弧长法：用共旋单元建模型、只施加单条参考工况，缺�
   assert.equal(caseResult.reactions, result.arcLength?.finalReactions)
   assert.deepEqual(
     caseResult.globalEndForces?.bases,
-    ['global'],
-    '共旋单元端力是全局节点分量（与 nonlinear-static 同口径）',
+    ['local'],
+    '共旋梁柱端力是变形后局部 12 元组（与 nonlinear-static 同口径）',
   )
 })
 
@@ -8610,6 +8615,47 @@ test(
 )
 
 test(
+  '真机：共旋梁柱非线性端力是变形后局部 12 元组（bases=local）',
+  { skip: NONLINEAR_SKIP },
+  async () => {
+    const P = 1000
+    const model = cantileverIr({
+      segments: 1,
+      type: 'frame3d-corotational',
+      b: NL_B,
+      h: NL_H,
+      loadDof: 2,
+      load: -P,
+    })
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }),
+    })
+    const result = await solver.solve(model).then(toLegacyResult)
+    const table = result.cases['端部集中力']!.globalEndForces
+    assert.ok(table !== undefined, '非线性结果必须导出端力表')
+    assert.deepEqual(table.bases, ['local'], '共旋梁柱端力口径是变形后局部系')
+    assert.deepEqual(table.types, ['frame3d-corotational'])
+    const f = Array.from(table.values)
+    assert.equal(f.length, 12)
+    // 梁沿 +X、局部 v = 全局 Z、局部 w = 全局 −Y；端部荷载沿全局 −Z。
+    // 固端（i 端）剪力应落在局部 v（index 1）、弯矩落在局部 rz（index 5）。
+    // 如果适配层把局部数当全局分量，强轴弯矩会跑到 index 4（My）上。
+    assert.ok(
+      Math.abs(f[1]! - P) < 1e-3 * P,
+      `固端局部 v 剪力应 ≈ +P，实际 ${f[1]}`,
+    )
+    assert.ok(
+      Math.abs(f[5]! - P * NL_SPAN) < 1e-3 * P * NL_SPAN,
+      `固端局部 rz 弯矩应 ≈ P·L，实际 ${f[5]}`,
+    )
+    assert.ok(
+      Math.abs(f[4]!) < 1e-6 * P * NL_SPAN,
+      `局部 ry 不应有强轴弯矩（否则数值是全局分量），实际 ${f[4]}`,
+    )
+  },
+)
+
+test(
   '真机：大位移悬臂双向与 Bisshopp–Drucker 对拍（δ/L 20–30%，误差 < 2%）',
   { skip: NONLINEAR_SKIP },
   async (t) => {
@@ -9126,6 +9172,37 @@ function shallowArchIr(
     cases,
   }
 }
+
+test(
+  '真机：共旋桁架非线性端力是变形后局部端力（bases=local，局部横向分量为 0）',
+  { skip: NONLINEAR_SKIP },
+  async () => {
+    const { pCr } = archCritical()
+    const model = shallowArchIr(0.1 * pCr, { analysisType: 'nonlinear-static' })
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }),
+    })
+    const result = await solver.solve(model).then(toLegacyResult)
+    const table = result.cases['顶点荷载']!.globalEndForces
+    assert.ok(table !== undefined, '非线性结果必须导出端力表')
+    assert.deepEqual(table.bases, ['local', 'local'], '共旋桁架端力口径是变形后局部系')
+    assert.deepEqual(table.types, ['truss-corotational', 'truss-corotational'])
+    for (let element = 0; element < 2; element++) {
+      const start = table.offsets[element]!
+      const end = table.offsets[element + 1]!
+      assert.equal(end - start, 6, '3D 共旋桁架两端各 3 个平动分量 → 6 元组')
+      const v = Array.from(table.values.slice(start, end))
+      const scale = Math.max(Math.abs(v[0]!), Math.abs(v[3]!), 1)
+      // 桁架只有轴向内力：旋到变形后局部系后，横向分量应只剩舍入噪声。
+      for (const index of [1, 2, 4, 5]) {
+        assert.ok(
+          Math.abs(v[index]!) < 1e-6 * scale,
+          `单元 ${element + 1} 的局部横向端力 ${v[index]} 应为 0（局部 x 才是轴力）`,
+        )
+      }
+    }
+  },
+)
 
 test(
   '真机：两杆浅拱的弧长路径跨过极限点，limitPoint 与闭合解 P_cr 对拍（< 1e-3）',
@@ -9888,8 +9965,8 @@ test('塑性铰：材料给了 nu 就原样传，不再用 0.3 兜底', async ()
   assert.equal(models[0]!.plasticFrames[0]!.nu, 0.25)
 })
 
-test('塑性铰：端力是局部 12 元组 → 非线性表里 bases 逐单元标 local / global', async () => {
-  // 两个单元的模型：1 = 塑性铰（局部端力）、2 = 共旋（全局端力）。
+test('塑性铰：端力是局部 12 元组 → 非线性表 bases 逐单元标 local', async () => {
+  // 两个单元的模型：1 = 塑性铰（初始局部端力）、2 = 共旋梁柱（变形后局部端力）。
   const model: AnalysisModel = {
     dofs: 6,
     nodes: [
@@ -9939,8 +10016,9 @@ test('塑性铰：端力是局部 12 元组 → 非线性表里 bases 逐单元�
   const result = await new FemrsSolver({ load: () => module as never }).solve(model).then(toLegacyResult)
   const table = result.cases['恒载']!.globalEndForces
   assert.ok(table !== undefined)
-  // 非线性表**不是**整表 global：塑性铰沿用 frame3d 的局部 12 元组。
-  assert.deepEqual(table.bases, ['local', 'global'])
+  // 非线性表**不是**整表 global：塑性铰沿用 frame3d 的局部 12 元组，
+  // 共旋梁柱也导出变形后局部端力（两者轴系不同，但 bases 都是 local）。
+  assert.deepEqual(table.bases, ['local', 'local'])
   assert.deepEqual(table.types, ['frame3d-plastic', 'frame3d-corotational'])
   assert.deepEqual(Array.from(table.values).slice(0, 12), Array.from({ length: 12 }, (_, i) => i + 1))
 })
@@ -10815,10 +10893,11 @@ test('非线性 + 共旋梁 udl：端力扣掉固端力（自由端不再残留�
   const result = await solver.solve(nonlinearCantileverWithUdl()).then(toLegacyResult)
   const endForces = result.cases['恒载']!.globalEndForces
   assert.ok(endForces, '非线性端力应存在')
-  // 替身给的是 [1..12]；扣掉固端力 [0,0,-3000,0,3000,0,0,0,-3000,0,-3000,0]。
+  // 替身给的是局部 [1..12]；扣掉按参考构形局部轴折算的固端力
+  // [0,-3000,0,0,0,-3000,0,-3000,0,0,0,3000]（q_y=-1000、L=6）。
   assert.deepEqual(
     Array.from(endForces.values),
-    [1, 2, 3003, 4, -2995, 6, 7, 8, 3009, 10, 3011, 12],
+    [1, 3002, 3, 4, 5, 3006, 7, 3008, 9, 10, 11, -2988],
   )
 })
 
@@ -10853,7 +10932,7 @@ test('弧长法 + 共旋梁 udl：末态端力按末态 λ 扣固端力（替身
   assert.ok(endForces)
   assert.deepEqual(
     Array.from(endForces.values),
-    [1, 2, 1803, 4, -1795, 6, 7, 8, 1809, 10, 1811, 12],
+    [1, 1802, 3, 4, 5, 1806, 7, 1808, 9, 10, 11, -1788],
   )
 })
 
