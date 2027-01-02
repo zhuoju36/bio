@@ -38,7 +38,7 @@ function normalizeVertices(vertices) {
 }
 
 /** hex8 的 12 条棱（顶点下标对）。 */
-const HEX8_EDGES = Object.freeze([
+export const HEX8_EDGES = Object.freeze([
   [0, 1],
   [1, 2],
   [2, 3],
@@ -54,7 +54,7 @@ const HEX8_EDGES = Object.freeze([
 ])
 
 /** tet4 的 6 条棱。 */
-const TET4_EDGES = Object.freeze([
+export const TET4_EDGES = Object.freeze([
   [0, 1],
   [1, 2],
   [2, 0],
@@ -97,13 +97,14 @@ function cross(a, b) {
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-/** 三棱锥有向体积（顶点顺序反转时为负）。 */
+/** 三棱锥有向体积（顶点顺序反转时为负；以 points[0] 为局部原点避免大坐标抵消）。 */
 function signedVolume(points, triangles) {
+  const origin = points[0]
   let total = 0
   for (const [a, b, c] of triangles) {
-    const pa = points[a]
-    const pb = points[b]
-    const pc = points[c]
+    const pa = sub(points[a], origin)
+    const pb = sub(points[b], origin)
+    const pc = sub(points[c], origin)
     const bc = cross(pb, pc)
     total += pa[0] * bc[0] + pa[1] * bc[1] + pa[2] * bc[2]
   }

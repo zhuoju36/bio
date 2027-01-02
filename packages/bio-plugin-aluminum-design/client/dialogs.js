@@ -288,6 +288,12 @@ export async function openGroupsDialog(api) {
     groupTable.append(table)
   }
 
+  let selectedTable = null
+  const destroySelectedTable = () => {
+    selectedTable?.destroy()
+    selectedTable = null
+  }
+
   const renderSelected = () => {
     const panel = el('div', { class: 'bio-aluminum-selected' })
     panel.append(el('h4', { text: t('aluminum.ui.selected-members-count-filtering-or-paging-does-not-deselect-them', { count: selectionCount() }) }))
@@ -343,6 +349,7 @@ export async function openGroupsDialog(api) {
           removeSelected.textContent = t('aluminum.ui.remove-selected-members', { count: checked.size })
         },
       })
+      selectedTable = table
       panel.append(el('div', { class: 'bio-aluminum-toolbar' }, [removeSelected]), table.element)
       return panel
     }
@@ -472,6 +479,7 @@ export async function openGroupsDialog(api) {
   }
 
   const renderMembers = () => {
+    destroySelectedTable()
     memberList.replaceChildren()
     memberList.append(el('h4', { text: t('aluminum.ui.member-set-queried-on-demand-not-loaded-in-full') }))
     if (meta === null) {
@@ -571,7 +579,10 @@ export async function openGroupsDialog(api) {
     title: t('aluminum.ui.aluminum-design-group'),
     content,
     wide: true,
-    onClose: () => window.removeEventListener('bio:aluminum-changed', onAluminumChanged),
+    onClose: () => {
+      destroySelectedTable()
+      window.removeEventListener('bio:aluminum-changed', onAluminumChanged)
+    },
   })
   useDialogError(dialog, error)
   addButton(api, dialog.footer, t('aluminum.ui.close'), () => dialog.close())

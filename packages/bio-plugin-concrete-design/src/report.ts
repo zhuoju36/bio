@@ -339,6 +339,16 @@ function htmlOf(result: ConcreteDesignResult, units: ReportUnits): string {
 <td>${statusLabel(row.status)}</td><td>${number(row.gammaRE, 2)}</td></tr>`,
     )
     .join('\n')
+  const skippedSection =
+    result.skippedMembers.length === 0
+      ? ''
+      : `\n<h2>4 整根跳过的构件</h2>\n<ul>${result.skippedMembers
+          .map(
+            (skipped) =>
+              `<li>构件 #${skipped.memberId} ${escapeHtml(skipped.name)}：${escapeHtml(skipped.reason)}</li>`,
+          )
+          .join('')}</ul>`
+  const notesHeading = result.skippedMembers.length === 0 ? '4 依据与限制' : '5 依据与限制'
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>混凝土结构设计验算报告</title>
 <style>
@@ -363,8 +373,8 @@ function htmlOf(result: ConcreteDesignResult, units: ReportUnits): string {
 ${memberRows}</table>
 <h2>3 逐站/组合结果</h2>
 <table><tr><th>构件</th><th>站(${labels.length})</th><th>组合</th><th>N(${labels.force})</th><th>Mx(${labels.moment})</th><th>Vz(${labels.force})</th><th>As(mm²)</th><th>As总(mm²)</th><th>Asv/s(mm²/m)</th><th>ρ(%)</th><th>D/C</th><th>控制判据</th><th>条文</th><th>状态</th><th>γRE</th></tr>
-${detailRows}</table>
-<h2>4 依据与限制</h2>
+${detailRows}</table>${skippedSection}
+<h2>${notesHeading}</h2>
 <ul>${result.notes.map((note) => `<li>${escapeHtml(note)}</li>`).join('')}</ul>
 <ul>${result.systemChecks
     .map((check) => `<li>[${statusLabel(check.status)}] ${escapeHtml(check.label)}（${escapeHtml(check.provision)}）：${escapeHtml(check.reason ?? '')}</li>`)

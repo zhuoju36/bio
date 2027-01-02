@@ -88,6 +88,10 @@ export const OFFICIAL_BUNDLE_PACKAGE_MAP: Readonly<
     packageName: '@building-in-one/bio-bundle-bim',
     probePluginEntry: '@building-in-one/bio-plugin-ifc',
   },
+  pv: {
+    packageName: '@building-in-one/bio-bundle-pv',
+    probePluginEntry: '@building-in-one/bio-plugin-pv-layout',
+  },
 }
 
 export interface EnsureBundleOptions {

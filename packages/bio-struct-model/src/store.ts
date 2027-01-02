@@ -6448,10 +6448,26 @@ export class StructModelStore {
   setJointMass(id: number, mass: SixDof | undefined): void {
     const joint = this.#requireJoint(id, '设置结点附加质量')
     if (mass !== undefined) this.#assertJointMass(`结点 ${id} `, mass)
-    if (jointAttributeKey(joint.mass) === jointAttributeKey(mass)) return
+    // 拷贝成全新的 6 元组并把 -0 规范为 0：调用方事后修改原数组不能污染文档快照或撤销栈。
+    const cloned: SixDof | undefined =
+      mass === undefined
+        ? undefined
+        : [
+            mass[0] === 0 ? 0 : mass[0],
+            mass[1] === 0 ? 0 : mass[1],
+            mass[2] === 0 ? 0 : mass[2],
+            mass[3] === 0 ? 0 : mass[3],
+            mass[4] === 0 ? 0 : mass[4],
+            mass[5] === 0 ? 0 : mass[5],
+          ]
+    if (jointAttributeKey(joint.mass) === jointAttributeKey(cloned)) return
     const label =
-      mass === undefined ? `清除结点 ${id} 的附加质量` : `设置结点 ${id} 的附加质量`
-    this.#writeJointAttributes(id, { csys: joint.csys, support: joint.support, mass }, label)
+      cloned === undefined ? `清除结点 ${id} 的附加质量` : `设置结点 ${id} 的附加质量`
+    this.#writeJointAttributes(
+      id,
+      { csys: joint.csys, support: joint.support, mass: cloned },
+      label,
+    )
   }
 
   /**
@@ -10038,7 +10054,7 @@ export class StructModelStore {
   updatePattern(id: number, definition: Omit<LoadPatternV7, 'id'>): void {
     const previous = findBy(this.#doc.patterns, id)
     if (!previous) throw new Error(`未知荷载样式: ${id}`)
-    this.#assertPatternDefinitionV7(definition)
+    this.#assertPatternDefinitionV7(definition, id)
     const next: LoadPatternV7 = { ...definition, id }
     // 工况、施工阶段、时程荷载与质量源都按**名字**引用样式：改名必须
     // **同一条命令内**把全部引用一起改掉，否则成功后立刻留下悬空引用。
@@ -11177,7 +11193,7 @@ export class StructModelStore {
    * 条目级规则复用 {@link StructModelStore.#assertLoadEntryV7}：样式与单条荷载
    * 编辑只有一份判据，避免"单条能加、批量样式能加、另一个入口才拒绝"的分裂。
    */
-  #assertPatternDefinitionV7(definition: Omit<LoadPatternV7, 'id'>): void {
+  #assertPatternDefinitionV7(definition: Omit<LoadPatternV7, 'id'>, excludeId?: number): void {
     if (!isRecord(definition)) {
       throw new Error(
         `荷载样式定义必须是对象（实际 ${describeValue(definition)}）；` +
@@ -11185,10 +11201,20 @@ export class StructModelStore {
       )
     }
     const name = definition.name
-    if (typeof name !== 'string' || name.length === 0) {
+    if (typeof name !== 'string' || name.trim().length === 0) {
       throw new Error(
         `荷载样式缺少名字（name 必须是非空字符串，实际 ${String(name)}）：` +
           '名字用于在工况引用与报告里指认样式，请补一个可区分的名字。',
+      )
+    }
+    const trimmedName = name.trim()
+    const duplicate = this.#doc.patterns.find(
+      (pattern) => pattern.id !== excludeId && pattern.name.trim() === trimmedName,
+    )
+    if (duplicate !== undefined) {
+      throw new Error(
+        `荷载样式名称 ${JSON.stringify(trimmedName)} 已存在（id ${duplicate.id}）：` +
+          '工况与质量源按样式名引用，重名会导致引用歧义。请换一个名字。',
       )
     }
     const multiplier = definition.selfWeightMultiplier

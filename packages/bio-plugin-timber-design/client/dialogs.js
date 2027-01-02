@@ -388,6 +388,12 @@ export async function openGroupsDialog(api) {
     groupTable.append(table)
   }
 
+  let selectedTable = null
+  const destroySelectedTable = () => {
+    selectedTable?.destroy()
+    selectedTable = null
+  }
+
   const renderSelected = () => {
     const panel = el('div', { class: 'bio-timber-selected' })
     panel.append(el('h4', { text: t('timber.ui.selected-members-count-filtering-or-paging-does-not-deselect-them', { count: selectionCount() }) }))
@@ -443,6 +449,7 @@ export async function openGroupsDialog(api) {
           removeSelected.textContent = t('timber.ui.remove-selected-members', { count: checked.size })
         },
       })
+      selectedTable = table
       panel.append(el('div', { class: 'bio-timber-toolbar' }, [removeSelected]), table.element)
       return panel
     }
@@ -572,6 +579,7 @@ export async function openGroupsDialog(api) {
   }
 
   const renderMembers = () => {
+    destroySelectedTable()
     memberList.replaceChildren()
     memberList.append(el('h4', { text: t('timber.ui.member-set-queried-on-demand-not-loaded-in-full') }))
     if (meta === null) {
@@ -671,7 +679,10 @@ export async function openGroupsDialog(api) {
     title: t('timber.ui.timber-design-group'),
     content,
     wide: true,
-    onClose: () => window.removeEventListener('bio:timber-changed', onTimberChanged),
+    onClose: () => {
+      destroySelectedTable()
+      window.removeEventListener('bio:timber-changed', onTimberChanged)
+    },
   })
   useDialogError(dialog, error)
   addButton(api, dialog.footer, t('timber.ui.close'), () => dialog.close())

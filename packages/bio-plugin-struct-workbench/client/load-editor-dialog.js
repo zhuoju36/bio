@@ -5585,34 +5585,46 @@ export function openPatternDialog(api, options = {}) {
   const initialEpoch = formEpoch
   void (async () => {
     const applied = await reloadDocument()
-    if (closed) return
+    if (closed || saving) return
     if (!applied) return
-    if (saving || dirty || formEpoch !== initialEpoch) {
-      // 用户在首次 reload 完成前已经输入 / 新建 / 切换：只更新列表。
+    if (dirty || formEpoch !== initialEpoch) {
+      // 用户在首次 reload 完成前已经输入 / 新建 / 切换：只更新列表；若正在编辑的
+      // 样式已在服务端被删除，立即切回新建并提示，避免继续提交 update 触发 pattern-missing。
+      if (editingId !== null && !patterns.some((pattern) => pattern.id === editingId)) {
+        editingId = null
+        footerError.textContent = t('workbench.auto.9d07c8b640')
+      }
       renderList()
       refresh()
       return
     }
     formEpoch += 1
     const preferred =
-      existing?.id !== undefined
+      typeof existing?.id === 'number'
         ? patterns.find((pattern) => pattern.id === existing.id)
         : undefined
     const selected = preferred ?? patterns[0]
-    if (existing !== undefined && existing !== null) {
-      editingId = typeof existing.id === 'number' ? existing.id : null
-      draft = draftOf(existing)
+    if (copy !== undefined && copy !== null) {
+      editingId = null
+      draft = blankPatternDraft(copy)
+      draft.name = t('workbench.auto.e8b4e25332', { p0: String(draft.name) })
+    } else if (existing !== undefined && existing !== null) {
+      if (preferred !== undefined) {
+        editingId = preferred.id
+        draft = draftOf(preferred)
+      } else {
+        editingId = null
+        draft = draftOf(existing)
+        if (typeof existing.id === 'number') {
+          footerError.textContent = t('workbench.auto.9d07c8b640')
+        }
+      }
     } else if (selected !== undefined) {
       editingId = selected.id
       draft = draftOf(selected)
     } else {
       editingId = null
       draft = blankPatternDraft()
-    }
-    if (copy !== undefined && copy !== null) {
-      editingId = null
-      draft = blankPatternDraft(copy)
-      draft.name = t('workbench.auto.e8b4e25332', { p0: String(draft.name) })
     }
     loadDraftIntoForm()
     renderList()

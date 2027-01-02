@@ -1722,3 +1722,179 @@ test('跨内集中力：replace 显式拒绝；变截面 / 细分 / 非框架整
   assert.equal(noComponents.ok, false)
   if (!noComponents.ok) assert.equal(noComponents.error.code, 'load-invalid')
 })
+
+test('样式端点：create / update 拒绝重名并返回 pattern-invalid + pattern.name（B3-H8）', () => {
+  const service = createService()
+  const createdLive = patternRequest(service, {
+    action: 'create',
+    pattern: { name: '活载', kind: 'live', loads: [] },
+  })
+  assert.equal(createdLive.ok, true)
+  if (!createdLive.ok) return
+
+  const before = JSON.stringify(service.store.documentV8())
+  const dupCreate = patternRequest(service, {
+    action: 'create',
+    pattern: { name: ' 恒载 ', kind: 'dead', loads: [] },
+  })
+  assert.equal(dupCreate.ok, false)
+  if (!dupCreate.ok) {
+    assert.equal(dupCreate.error.code, 'pattern-invalid')
+    assert.equal(dupCreate.error.field, 'pattern.name')
+    assert.match(dupCreate.error.message, /已存在/)
+  }
+
+  const dupUpdate = patternRequest(service, {
+    action: 'update',
+    patternId: createdLive.patternId,
+    pattern: { name: '恒载', kind: 'live' },
+  })
+  assert.equal(dupUpdate.ok, false)
+  if (!dupUpdate.ok) {
+    assert.equal(dupUpdate.error.code, 'pattern-invalid')
+    assert.equal(dupUpdate.error.field, 'pattern.name')
+    assert.match(dupUpdate.error.message, /已存在/)
+  }
+  assert.equal(JSON.stringify(service.store.documentV8()), before, '重名失败不能改文档')
+
+  // 保留原名更新自身允许通过。
+  const selfUpdate = patternRequest(service, {
+    action: 'update',
+    patternId: createdLive.patternId,
+    pattern: { name: '活载', kind: 'live', selfWeightMultiplier: 0 },
+  })
+  assert.equal(selfUpdate.ok, true)
+})
+
+test('工况更新：显式 null 清除 continuesFrom / loads，且切换类型自动丢弃不兼容旧字段（B3-H7）', () => {
+  const service = createService()
+  const nlSpec = {
+    type: 'nonlinear-static',
+    numSteps: 10,
+    tolerance: 1e-6,
+    maxIterations: 20,
+    loadApplication: 'full',
+  }
+  assert.equal(
+    caseRequest(service, {
+      action: 'create',
+      loadCase: {
+        name: 'NL1',
+        type: 'nonlinear-static',
+        loads: [{ pattern: '恒载', factor: 1 }],
+        spec: nlSpec,
+      },
+    }).ok,
+    true,
+  )
+  assert.equal(
+    caseRequest(service, {
+      action: 'create',
+      loadCase: {
+        name: 'NL2',
+        type: 'nonlinear-static',
+        loads: [{ pattern: '恒载', factor: 0.5 }],
+        continuesFrom: 'NL1',
+        spec: nlSpec,
+      },
+    }).ok,
+    true,
+  )
+  assert.equal(service.store.getCase('NL2')?.continuesFrom, 'NL1')
+
+  // 1. 显式 continuesFrom: null 清除续算回从零。
+  const cleared = caseRequest(service, {
+    action: 'update',
+    caseName: 'NL2',
+    loadCase: {
+      name: 'NL2',
+      type: 'nonlinear-static',
+      loads: [{ pattern: '恒载', factor: 0.5 }],
+      continuesFrom: null,
+      spec: nlSpec,
+    },
+  })
+  assert.equal(cleared.ok, true)
+  const afterClear = service.store.getCase('NL2')
+  assert.ok(afterClear !== undefined)
+  assert.equal('continuesFrom' in afterClear, false, '显式 null 后不应保留 continuesFrom 键')
+
+  // 2. 带 continuesFrom 的非线性静力 → 线性静力（未传 continuesFrom 也必须丢弃不兼容的非线性续算）。
+  assert.equal(
+    caseRequest(service, {
+      action: 'update',
+      caseName: 'NL2',
+      loadCase: {
+        name: 'NL2',
+        type: 'nonlinear-static',
+        loads: [{ pattern: '恒载', factor: 0.5 }],
+        continuesFrom: 'NL1',
+        spec: nlSpec,
+      },
+    }).ok,
+    true,
+  )
+  const toLinear = caseRequest(service, {
+    action: 'update',
+    caseName: 'NL2',
+    loadCase: {
+      name: 'NL2',
+      type: 'linear-static',
+      loads: [{ pattern: '恒载', factor: 0.5 }],
+      spec: { type: 'linear-static' },
+    },
+  })
+  assert.equal(toLinear.ok, true)
+  const afterLinear = service.store.getCase('NL2')
+  assert.equal(afterLinear?.type, 'linear-static')
+  assert.equal('continuesFrom' in (afterLinear ?? {}), false)
+  assert.deepEqual(afterLinear?.loads, [{ pattern: '恒载', factor: 0.5 }])
+
+  // 3. 带 continuesFrom 和 loads 的非线性静力 → 模态（两者都应被清除）。
+  assert.equal(
+    caseRequest(service, {
+      action: 'update',
+      caseName: 'NL2',
+      loadCase: {
+        name: 'NL2',
+        type: 'nonlinear-static',
+        loads: [{ pattern: '恒载', factor: 0.5 }],
+        continuesFrom: 'NL1',
+        spec: nlSpec,
+      },
+    }).ok,
+    true,
+  )
+  const nlToModal = caseRequest(service, {
+    action: 'update',
+    caseName: 'NL2',
+    loadCase: {
+      name: 'NL2',
+      type: 'modal',
+      spec: { type: 'modal', numModes: 2, method: 'eigen' },
+    },
+  })
+  assert.equal(nlToModal.ok, true)
+  const afterNlModal = service.store.getCase('NL2')
+  assert.equal(afterNlModal?.type, 'modal')
+  assert.equal('continuesFrom' in (afterNlModal ?? {}), false)
+  assert.equal('loads' in (afterNlModal ?? {}), false)
+
+  // 4. 静态工况带 loads → 模态（显式 loads: null 与省略 loads 都能清除 loads）。
+  const staticToModal = caseRequest(service, {
+    action: 'update',
+    caseName: '恒载',
+    loadCase: {
+      name: '恒载',
+      type: 'modal',
+      loads: null,
+      continuesFrom: null,
+      spec: { type: 'modal', numModes: 2, method: 'eigen' },
+    },
+  })
+  assert.equal(staticToModal.ok, true)
+  const afterStaticModal = service.store.getCase('恒载')
+  assert.equal(afterStaticModal?.type, 'modal')
+  assert.equal('loads' in (afterStaticModal ?? {}), false)
+  assert.equal('continuesFrom' in (afterStaticModal ?? {}), false)
+})

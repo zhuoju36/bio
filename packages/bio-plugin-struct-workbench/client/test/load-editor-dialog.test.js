@@ -1290,6 +1290,103 @@ test('样式对话框：首次异步重载不覆盖用户已输入的草稿', as
   assert.equal(name.value, 'reload 完成前输入', '异步重载回来只能刷新列表，不能覆盖草稿')
 })
 
+test('样式对话框：首次异步重载用最新文档刷新 options.pattern，外部删除时切新建并提示（B3-H9）', async () => {
+  // 1. options.pattern 是旧快照，reload 回来拿到最新字段 → 表单更新为最新字段。
+  {
+    const doc = createStubDocument()
+    const fixture = sampleDocument()
+    const stalePattern = { ...fixture.patterns[0], name: '旧恒载名', kind: 'dead' }
+    const freshPattern = {
+      ...fixture.patterns[0],
+      name: '服务端最新名',
+      kind: 'live',
+      selfWeightMultiplier: 0.5,
+    }
+    let releaseReload
+    const source = createSource(fixture)
+    source.reload = () =>
+      new Promise((resolve) => {
+        releaseReload = () => {
+          fixture.patterns = [freshPattern, fixture.patterns[1]]
+          resolve()
+        }
+      })
+    const { api, host } = makeApi(doc, source)
+    openPatternDialog(api, { source, pattern: stalePattern })
+    const record = host.last()
+
+    assert.equal(byClass(record.root, 'load-pattern-name').value, '旧恒载名')
+    releaseReload()
+    await flush()
+
+    assert.equal(byClass(record.root, 'load-pattern-name').value, '服务端最新名')
+    assert.equal(byClass(record.root, 'load-pattern-kind').value, 'live')
+    assert.equal(byClass(record.root, 'load-pattern-multiplier').value, '0.5')
+  }
+
+  // 2. options.pattern 在首次 reload 时已被外部删除（用户未输入）→ 切新建模式并提示。
+  {
+    const doc = createStubDocument()
+    const fixture = sampleDocument()
+    const stalePattern = { ...fixture.patterns[0] }
+    let releaseReload
+    const source = createSource(fixture)
+    source.reload = () =>
+      new Promise((resolve) => {
+        releaseReload = () => {
+          fixture.patterns = fixture.patterns.filter((item) => item.id !== stalePattern.id)
+          resolve()
+        }
+      })
+    const { api, host } = makeApi(doc, source)
+    openPatternDialog(api, { source, pattern: stalePattern })
+    const record = host.last()
+
+    releaseReload()
+    await flush()
+
+    assert.match(byClass(record.footer, 'load-footer-error').textContent, /已被删除/)
+    assert.equal(byClass(record.footer, 'load-pattern-delete').hidden, true)
+    byClass(record.footer, 'load-pattern-save').dispatch('click')
+    await flush()
+    assert.equal(source.calls.savePattern[0].action, 'create')
+  }
+
+  // 3. options.pattern 在首次 reload 前用户已输入草稿，且该样式已被外部删除 → 保留草稿并切新建模式。
+  {
+    const doc = createStubDocument()
+    const fixture = sampleDocument()
+    const stalePattern = { ...fixture.patterns[0] }
+    let releaseReload
+    const source = createSource(fixture)
+    source.reload = () =>
+      new Promise((resolve) => {
+        releaseReload = () => {
+          fixture.patterns = fixture.patterns.filter((item) => item.id !== stalePattern.id)
+          resolve()
+        }
+      })
+    const { api, host } = makeApi(doc, source)
+    openPatternDialog(api, { source, pattern: stalePattern })
+    const record = host.last()
+
+    const name = byClass(record.root, 'load-pattern-name')
+    name.value = '用户在重载前改的名字'
+    name.dispatch('input')
+
+    releaseReload()
+    await flush()
+
+    assert.equal(name.value, '用户在重载前改的名字', '不能覆盖用户输入')
+    assert.match(byClass(record.footer, 'load-footer-error').textContent, /已被删除/)
+    assert.equal(byClass(record.footer, 'load-pattern-delete').hidden, true)
+    byClass(record.footer, 'load-pattern-save').dispatch('click')
+    await flush()
+    assert.equal(source.calls.savePattern[0].action, 'create')
+    assert.equal(source.calls.savePattern[0].pattern.name, '用户在重载前改的名字')
+  }
+})
+
 test('样式对话框：当前样式被外部删除时转为新建状态，草稿可按新建保存', async () => {
   const doc = createStubDocument()
   const fixture = sampleDocument()

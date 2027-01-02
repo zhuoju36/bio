@@ -5,7 +5,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { solidDisplayGeometry, solidEdgeSegments } from './solid-geometry.js'
+import {
+  HEX8_EDGES,
+  TET4_EDGES,
+  solidDisplayGeometry,
+  solidEdgeSegments,
+} from './solid-geometry.js'
 
 /** 1 m × 1 m × 1 m hex8，顶点顺序与体块显示算例 / ADR-0030 一致。 */
 const HEX = [
@@ -165,4 +170,61 @@ test('畸形输入不抛错：点数不对 / 缺分量 / NaN / 共面退化 / nu
     assert.equal(solidDisplayGeometry(vertices), null)
     assert.equal(solidEdgeSegments(vertices), null)
   }
+})
+
+test('大坐标偏移（~1e6）：平移到局部原点后有向体积不失真，法向仍朝外', () => {
+  const offset = [1e6, 2e6, -1e6]
+  const shift = (points) => points.map(([x, y, z]) => [x + offset[0], y + offset[1], z + offset[2]])
+
+  const hex = solidDisplayGeometry(shift(HEX))
+  assert.ok(hex, '大坐标 hex8 必须构造出显示几何（不能因有向体积抵消返回 null）')
+  assert.equal(hex.triangleCount, 12)
+  assert.equal(hex.edgeCount, 12)
+  for (let triangle = 0; triangle < hex.triangleCount; triangle += 1) {
+    const pos = triangle * 9
+    const faceCenter = [0, 1, 2].map(
+      (axis) =>
+        (hex.positions[pos + axis] +
+          hex.positions[pos + 3 + axis] +
+          hex.positions[pos + 6 + axis]) /
+        3,
+    )
+    const normal = [hex.normals[pos], hex.normals[pos + 1], hex.normals[pos + 2]]
+    const outward =
+      (faceCenter[0] - hex.center[0]) * normal[0] +
+      (faceCenter[1] - hex.center[1]) * normal[1] +
+      (faceCenter[2] - hex.center[2]) * normal[2]
+    assert.ok(outward > 0, `大坐标 hex8 三角面 ${triangle} 的法向必须朝外`)
+  }
+
+  const tet = solidDisplayGeometry(shift(TET))
+  assert.ok(tet, '大坐标 tet4 必须构造出显示几何')
+  assert.equal(tet.triangleCount, 4)
+  assert.equal(tet.edgeCount, 6)
+
+  const reversedHex = [HEX[0], HEX[3], HEX[2], HEX[1], HEX[4], HEX[7], HEX[6], HEX[5]]
+  const flipped = solidDisplayGeometry(shift(reversedHex))
+  assert.ok(flipped, '大坐标反向绕序 hex8 仍应正确识别负体积并翻面')
+  for (let triangle = 0; triangle < flipped.triangleCount; triangle += 1) {
+    const pos = triangle * 9
+    const faceCenter = [0, 1, 2].map(
+      (axis) =>
+        (flipped.positions[pos + axis] +
+          flipped.positions[pos + 3 + axis] +
+          flipped.positions[pos + 6 + axis]) /
+        3,
+    )
+    const normal = [flipped.normals[pos], flipped.normals[pos + 1], flipped.normals[pos + 2]]
+    const outward =
+      (faceCenter[0] - flipped.center[0]) * normal[0] +
+      (faceCenter[1] - flipped.center[1]) * normal[1] +
+      (faceCenter[2] - flipped.center[2]) * normal[2]
+    assert.ok(outward > 0, `大坐标反向 hex8 三角面 ${triangle} 翻面后法向必须朝外`)
+  }
+
+  // 小尺寸体块（0.01 m）叠加 1e6 坐标偏移：体积 1e-6，局部原点前绝对会被 (1e6)^3 淹没。
+  const smallHex = HEX.map(([x, y, z]) => [x * 0.01 + offset[0], y * 0.01 + offset[1], z * 0.01 + offset[2]])
+  assert.ok(solidDisplayGeometry(smallHex), '大坐标偏移下的小尺寸 hex8 体积不应被浮点抵消')
+  assert.equal(HEX8_EDGES.length, 12)
+  assert.equal(TET4_EDGES.length, 6)
 })

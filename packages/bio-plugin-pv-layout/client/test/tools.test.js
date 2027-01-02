@@ -105,3 +105,36 @@ test('校验失败时写工具返回问题清单，导入工具走同一会话',
   assert.equal(imported.ok, true)
   assert.deepEqual(session.calls.at(-1), ['openText', '{"formatVersion":1}'])
 })
+
+test('B3-M22：传输或 HTTP 失败时写工具透出 state.error 而非误导性校验文案', async () => {
+  const networkError = '无法连接光伏项目接口：fetch failed'
+  const session = {
+    getState: () => ({ issues: [], error: networkError }),
+    getProject: () => ({ id: 'pv-1' }),
+    getSummary: () => ({ moduleCount: 6 }),
+    serializeProject: () => '{"id":"pv-1"}',
+    openText: async () => ({ ok: false }),
+    setRoofSizeMm: async () => ({ ok: false }),
+    setArrayBlock: async () => ({ ok: false }),
+  }
+  const tools = createPvClientTools({ session })
+
+  const importTool = tools.find((tool) => tool.name === PV_TOOL_NAMES.importProject)
+  const roofTool = tools.find((tool) => tool.name === PV_TOOL_NAMES.updateRoof)
+  const arrayTool = tools.find((tool) => tool.name === PV_TOOL_NAMES.updateArrayBlock)
+
+  const r1 = await importTool.handler({ projectJson: '{"formatVersion":1}' })
+  assert.equal(r1.ok, false)
+  assert.equal(r1.error, networkError)
+  assert.equal(r1.issues, undefined)
+
+  const r2 = await roofTool.handler({ widthM: 14, heightM: 9 })
+  assert.equal(r2.ok, false)
+  assert.equal(r2.error, networkError)
+  assert.equal(r2.issues, undefined)
+
+  const r3 = await arrayTool.handler({ columns: 3, rows: 2 })
+  assert.equal(r3.ok, false)
+  assert.equal(r3.error, networkError)
+  assert.equal(r3.issues, undefined)
+})

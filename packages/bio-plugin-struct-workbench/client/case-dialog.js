@@ -58,7 +58,7 @@ import {
 } from './dialog-open.js'
 import { t } from './i18n.js'
 import { uniqueDefinitionName } from './definition-defaults.js'
-import { resolveConfirm } from './dialog-confirm.js'
+import { requireConfirm, resolveConfirm } from './dialog-confirm.js'
 import { bindLockedButton, dialogLockReason, dialogLocked } from './lock-rules.js'
 
 import {
@@ -1374,10 +1374,12 @@ export function missingDensityMaterials(document) {
  * 只做"输入 → 文档形状"的转换，不再校验：调用方必须先跑校验，否则这里会抛
  * （宁可抛，也不能把 `NaN` 写进文档）。
  */
-export function buildCaseDefinition(draft, document) {
+export function buildCaseDefinition(draft, document, options = {}) {
+  const clearOmitted = options?.clearOmitted === true
   const name = String(draft.name ?? '').trim()
+  const usesPatternLoads = caseUsesPatternLoads(draft.type)
   const loadRows =
-    caseUsesPatternLoads(draft.type) && Array.isArray(draft.loads)
+    usesPatternLoads && Array.isArray(draft.loads)
     ? draft.loads
     : []
   const loads = loadRows.map((row) => {
@@ -1391,14 +1393,21 @@ export function buildCaseDefinition(draft, document) {
     name,
     type: draft.type,
     spec: specFromDraft(draft, document),
-    ...(loads.length === 0 ? {} : { loads }),
+    ...(loads.length === 0
+      ? clearOmitted && !usesPatternLoads
+        ? { loads: null }
+        : {}
+      : { loads }),
   }
-  if (draft.initial === 'continue') {
+  const policy = continuationPolicy(draft.type, draft.params)
+  if (policy.allowed && draft.initial === 'continue') {
     const continuesFrom = String(draft.continuesFrom ?? '').trim()
     if (continuesFrom === '') {
       throw new Error('buildCaseDefinition：初始条件选了"继承"但没有指定前置工况。')
     }
     definition.continuesFrom = continuesFrom
+  } else if (clearOmitted) {
+    definition.continuesFrom = null
   }
   return definition
 }
@@ -2565,6 +2574,11 @@ export function openCaseDialog(api, options = {}) {
 
   /** 出错控件登记：field → 控件包装，供 `setInvalid` 标红。 */
   const invalidTargets = new Map()
+  const clearInvalidByPrefix = (prefix) => {
+    for (const key of [...invalidTargets.keys()]) {
+      if (key.startsWith(prefix)) invalidTargets.delete(key)
+    }
+  }
   const bindInvalid = (field, control) => {
     if (field === undefined || typeof field !== 'string') return control
     const list = invalidTargets.get(field) ?? []
@@ -2728,6 +2742,7 @@ export function openCaseDialog(api, options = {}) {
 
   /** 重建样式清单：勾选即参与本工况，系数只对已勾选样式生效。 */
   function renderLoads() {
+    clearInvalidByPrefix('loads[')
     loadsHost.replaceChildren()
     const patterns = []
     const seenPatterns = new Set()
@@ -2917,6 +2932,7 @@ export function openCaseDialog(api, options = {}) {
 
   /** 重建类型参数。 */
   function renderParams() {
+    clearInvalidByPrefix('spec.')
     paramsHost.replaceChildren()
     paramControls = {}
     stageGroupsNote = null
@@ -4280,10 +4296,14 @@ export function openCaseDialog(api, options = {}) {
   }
 
   zero.input.addEventListener('change', () => {
+    zero.input.checked = true
+    continuation.input.checked = false
     draft.initial = 'zero'
     refresh()
   })
   continuation.input.addEventListener('change', () => {
+    continuation.input.checked = true
+    zero.input.checked = false
     draft.initial = 'continue'
     refresh()
   })
@@ -4314,19 +4334,23 @@ export function openCaseDialog(api, options = {}) {
       footerError.hidden = false
       return
     }
-    const confirm = resolveConfirm(api, options.confirm)
-    if (
-      confirm !== undefined &&
-      (await confirm(
-        t('workbench.case.dialog.delete-confirm', { name: editingName }),
-        {
-          title: t('workbench.case.dialog.delete-title'),
-          tone: 'danger',
-          confirmLabel: t('workbench.case.dialog.delete'),
-          detail: t('workbench.case.dialog.delete-detail'),
-        },
-      )) !== true
-    ) {
+    const targetName = editingName
+    const confirmed = await requireConfirm(
+      api,
+      options.confirm,
+      t('workbench.case.dialog.delete-confirm', { name: targetName }),
+      {
+        title: t('workbench.case.dialog.delete-title'),
+        tone: 'danger',
+        confirmLabel: t('workbench.case.dialog.delete'),
+        detail: t('workbench.case.dialog.delete-detail'),
+      },
+    )
+    if (!confirmed) return
+    if (saving || closed) return
+    if (dialogLocked(options.store)) {
+      footerError.textContent = dialogLockReason(options.store)
+      footerError.hidden = false
       return
     }
     saving = true
@@ -4334,12 +4358,12 @@ export function openCaseDialog(api, options = {}) {
     refresh()
     let result
     try {
-      result = await source.saveCase({ action: 'remove', caseName: editingName })
+      result = await source.saveCase({ action: 'remove', caseName: targetName })
     } catch (error) {
       result = { ok: false, error: { message: messageOf(error) } }
     }
-    saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
+      saving = false
       footerError.textContent = result?.error?.message ?? t('workbench.case.dialog.save-failed')
       footerError.hidden = false
       refresh()
@@ -4352,8 +4376,16 @@ export function openCaseDialog(api, options = {}) {
         // 删除已成功；重读失败由下一次事件补偿。
       }
     }
-    api.setStatus?.(t('workbench.case.dialog.deleted', { name: editingName }))
+    saving = false
+    try {
+      const next = source.document()
+      if (next !== null && typeof next === 'object') currentDocument = next
+    } catch {
+      // 读不到不影响删除结果；下一次事件会重读。
+    }
+    api.setStatus?.(t('workbench.case.dialog.deleted', { name: targetName }))
     options.onSaved?.(undefined)
+    if (closed) return
     startNewCase()
     renderList()
     refresh()
@@ -4372,9 +4404,10 @@ export function openCaseDialog(api, options = {}) {
     footerError.textContent = ''
     footerError.hidden = true
     refresh()
+    const isUpdate = editingName !== undefined
     let definition
     try {
-      definition = buildCaseDefinition(draft, currentDocument)
+      definition = buildCaseDefinition(draft, currentDocument, { clearOmitted: isUpdate })
     } catch (error) {
       footerError.textContent = messageOf(error)
       footerError.hidden = false
@@ -4382,18 +4415,17 @@ export function openCaseDialog(api, options = {}) {
       refresh()
       return
     }
-    const body =
-      editingName === undefined
-        ? { action: 'create', loadCase: definition }
-        : { action: 'update', caseName: editingName, loadCase: definition }
+    const body = isUpdate
+      ? { action: 'update', caseName: editingName, loadCase: definition }
+      : { action: 'create', loadCase: definition }
     let result
     try {
       result = await source.saveCase(body)
     } catch (error) {
       result = { ok: false, error: { message: messageOf(error) } }
     }
-    saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
+      saving = false
       footerError.textContent =
         result?.error?.message ?? t('workbench.case.dialog.save-failed')
       footerError.hidden = false
@@ -4407,17 +4439,20 @@ export function openCaseDialog(api, options = {}) {
         // 保存已成功；刷新失败由下一次事件补偿。
       }
     }
+    saving = false
     const savedName = result.caseName ?? definition.name
     editingName = savedName
     draft.originalType = definition.type
     draft.originalSpec = definition.spec
     try {
-      currentDocument = source.document()
+      const next = source.document()
+      if (next !== null && typeof next === 'object') currentDocument = next
     } catch {
       // 读不到不影响保存结果；下一次事件会重读。
     }
     options.onSaved?.(savedName)
     api.setStatus?.(t('workbench.case.dialog.saved', { name: savedName }))
+    if (closed) return
     selectedName = savedName
     renderList()
     try {

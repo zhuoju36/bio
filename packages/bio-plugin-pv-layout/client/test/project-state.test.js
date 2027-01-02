@@ -5,6 +5,7 @@ import { createDefaultPvProject, derivePvProject, parsePvProject } from '@buildi
 
 import {
   createPvProjectSession,
+  isEditableOriginRectSurface,
   projectFileName,
   PV_PROJECT_SERVICE_ID,
 } from '../project-state.js'
@@ -126,4 +127,97 @@ test('没有 fetch 时给出可读错误且不崩', async () => {
   const result = await session.newProject()
   assert.equal(result.ok, false)
   assert.match(session.getState().error, /fetch/u)
+})
+
+test('B3-M22：本地失败路径递增 sequence，过期在途请求不会覆盖当前状态', async () => {
+  const base = createDefaultPvProject({ id: 'pv-base', name: '基线' })
+  const stale = createDefaultPvProject({ id: 'pv-stale', name: '过期' })
+  const noRoofProject = { ...createDefaultPvProject({ id: 'pv-no-roof', name: '无屋面' }), roofs: [], arrays: [] }
+  const noArrayProject = { ...createDefaultPvProject({ id: 'pv-no-arr', name: '无阵列' }), arrays: [] }
+
+  async function runRace(initial, triggerLocalFail, expectedCode) {
+    let resolveInFlight
+    let call = 0
+    const fetchImpl = async () => {
+      call += 1
+      if (call === 1 && initial !== null) {
+        return response({ ok: true, project: initial, derived: derivePvProject(initial) })
+      }
+      return await new Promise((resolve) => {
+        resolveInFlight = () =>
+          resolve(response({ ok: true, project: stale, derived: derivePvProject(stale) }))
+      })
+    }
+    const session = createPvProjectSession({ fetchImpl, newId: () => 'pv-test' })
+    if (initial !== null) await session.inspectCandidate(initial)
+    const pending = session.inspectCandidate(stale)
+    const localResult = await triggerLocalFail(session)
+    assert.equal(localResult.ok, false)
+    assert.equal(session.getState().busy, false)
+    assert.equal(session.getState().issues[0].code, expectedCode)
+    resolveInFlight()
+    await pending
+    assert.equal(session.getProject(), initial)
+    assert.equal(session.getState().issues[0].code, expectedCode)
+  }
+
+  await runRace(base, (s) => s.openText('{bad-json'), 'pv-json-invalid')
+  await runRace(base, (s) => s.setRoofSizeMm(-100, 5000), 'pv-roof-size-invalid')
+  await runRace(noRoofProject, (s) => s.setRoofSizeMm(10000, 8000), 'pv-roof-missing')
+  await runRace(noArrayProject, (s) => s.setArrayBlock({ columns: 2 }), 'pv-array-missing')
+})
+
+test('B3-M23：setRoofSizeMm 拒绝覆盖非原点矩形或含孔洞屋面', async () => {
+  const { fetchImpl } = makeFetch()
+  const session = createPvProjectSession({ fetchImpl, newId: () => 'pv-test' })
+
+  const lShape = createDefaultPvProject({ id: 'pv-l' })
+  lShape.arrays = []
+  lShape.roofs[0].surfaces[0].outline = [
+    [0, 0],
+    [10000, 0],
+    [10000, 4000],
+    [5000, 4000],
+    [5000, 8000],
+    [0, 8000],
+  ]
+  assert.equal(isEditableOriginRectSurface(lShape.roofs[0].surfaces[0]), false)
+  assert.equal((await session.inspectCandidate(lShape)).ok, true)
+  const lRes = await session.setRoofSizeMm(12000, 8000)
+  assert.equal(lRes.ok, false)
+  assert.equal(session.getState().issues[0].code, 'pv-roof-outline-unsupported')
+  assert.equal(session.getProject().roofs[0].surfaces[0].outline.length, 6)
+
+  const shifted = createDefaultPvProject({ id: 'pv-shifted' })
+  shifted.arrays = []
+  shifted.roofs[0].surfaces[0].outline = [
+    [1000, 0],
+    [15000, 0],
+    [15000, 9000],
+    [1000, 9000],
+  ]
+  assert.equal(isEditableOriginRectSurface(shifted.roofs[0].surfaces[0]), false)
+  assert.equal((await session.inspectCandidate(shifted)).ok, true)
+  const shiftRes = await session.setRoofSizeMm(14000, 9000)
+  assert.equal(shiftRes.ok, false)
+  assert.equal(session.getState().issues[0].code, 'pv-roof-outline-unsupported')
+
+  const withHole = createDefaultPvProject({ id: 'pv-hole' })
+  withHole.arrays = []
+  withHole.roofs[0].surfaces[0].holes = [
+    [
+      [2000, 2000],
+      [4000, 2000],
+      [4000, 4000],
+      [2000, 4000],
+    ],
+  ]
+  assert.equal(isEditableOriginRectSurface(withHole.roofs[0].surfaces[0]), false)
+  assert.equal((await session.inspectCandidate(withHole)).ok, true)
+  const holeRes = await session.setRoofSizeMm(14000, 9000)
+  assert.equal(holeRes.ok, false)
+  assert.equal(session.getState().issues[0].code, 'pv-roof-outline-unsupported')
+
+  const plain = createDefaultPvProject({ id: 'pv-plain' })
+  assert.equal(isEditableOriginRectSurface(plain.roofs[0].surfaces[0]), true)
 })

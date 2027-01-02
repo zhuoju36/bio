@@ -129,9 +129,9 @@ export function buildBoxScreenActors(input, project) {
       byMember.set(member.id, edges)
       order.push(member.id)
     }
-    // 同一构件的后续条目（板的其它 shell 单元）不再重复投影。
-    if (edges.length > 0) continue
     if (isPlate(member)) {
+      // 同一块板的后续 shell 单元（文档已有整板角点）不再重复投影。
+      if (edges.length > 0) continue
       const corners = cornersOf(member)
       if (corners === null) continue
       const screens = corners.map(projectPoint)
@@ -142,8 +142,9 @@ export function buildBoxScreenActors(input, project) {
     } else {
       const solidEdges = solidEdgesOf(member)
       if (solidEdges !== null) {
-        // 体块没有任何"首末结点"语义：全部棱边都参与框选；返回空数组表示
-        // 这个体块顶点非法（不可选），不能退回一条假线段。
+        // 体块没有任何"首末结点"语义：全部棱边都参与框选；细分体块由多个
+        // 单元行共享同一个 member.id，必须累积所有单元的棱边而不能按 id 去重。
+        // 返回空数组表示这个单元顶点非法（不可选），不能退回一条假线段。
         for (const edge of solidEdges) {
           const a = projectPoint(edge.from)
           const b = projectPoint(edge.to)

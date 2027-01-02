@@ -15,6 +15,95 @@ import { FORM_STYLES } from './form-kit.js'
 
 const STYLE_ID = 'bio-concrete-design.styles'
 
+/**
+ * 内联 SVG 白名单净化（P324 A6）。
+ *
+ * el(..., { html }) 原来直接写 innerHTML：插件给的字符串里若混入
+ * <script> / on* / <foreignObject> 就能在宿主页面执行脚本。混凝土
+ * 客户端不依赖 bio-ui（浏览器模块），所以这里保留一份**同样的**白名单
+ * 解析（与 bio-ui/src/svg-icon.ts 同一套规则）：只放行有限的 SVG 元素与
+ * 属性，未知标签/事件属性/协议一律拒绝，重新拼字符串而不是信任原文。
+ *
+ * @param {unknown} value
+ * @returns {string} 可安全赋给 innerHTML 的 SVG 字符串；非法输入返回 ''
+ */
+const ALLOWED_SVG_TAGS = new Set([
+  'svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+  'defs', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask', 'title', 'desc',
+])
+const ALLOWED_SVG_ATTRS = new Set([
+  'xmlns', 'viewbox', 'width', 'height', 'x', 'y', 'x1', 'x2', 'y1', 'y2',
+  'cx', 'cy', 'r', 'rx', 'ry', 'd', 'points', 'fill', 'fill-opacity', 'fill-rule',
+  'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-opacity',
+  'stroke-dasharray', 'stroke-dashoffset', 'opacity', 'transform', 'offset',
+  'stop-color', 'stop-opacity', 'clip-path', 'mask', 'id', 'class', 'role',
+  'aria-hidden', 'focusable', 'preserveaspectratio',
+])
+
+export function sanitizeSvgMarkup(value) {
+  if (typeof value !== 'string') return ''
+  const source = value.trim()
+  if (source === '' || source.length > 20000) return ''
+  const tagPattern = /<\/?([a-zA-Z][a-zA-Z0-9]*)((?:\s+[^<>]*?)?)\s*(\/?)>/g
+  const stack = []
+  let result = ''
+  let lastIndex = 0
+  let sawRoot = false
+  let match = tagPattern.exec(source)
+  while (match !== null) {
+    const raw = match[0]
+    const name = (match[1] ?? '').toLowerCase()
+    const body = match[2] ?? ''
+    const selfClosing = match[3] === '/'
+    const closing = raw.startsWith('</')
+    if (!ALLOWED_SVG_TAGS.has(name)) return ''
+    if (source.slice(lastIndex, match.index).trim() !== '') return ''
+    lastIndex = tagPattern.lastIndex
+    if (closing) {
+      if (stack.pop() !== name) return ''
+      result += `</${name}>`
+      match = tagPattern.exec(source)
+      continue
+    }
+    if (stack.length === 0) {
+      if (name !== 'svg' || sawRoot) return ''
+      sawRoot = true
+    }
+    let rebuilt = `<${name}`
+    const attrPattern = /([a-zA-Z_:][a-zA-Z0-9_:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+    let attr = attrPattern.exec(body)
+    while (attr !== null) {
+      const attrName = (attr[1] ?? '').toLowerCase()
+      const attrValue = attr[2] ?? attr[3] ?? ''
+      if (!ALLOWED_SVG_ATTRS.has(attrName)) return ''
+      if (!safeSvgAttributeValue(attrName, attrValue)) return ''
+      rebuilt += ` ${attrName}="${attrValue}"`
+      attr = attrPattern.exec(body)
+    }
+    const leftover = body.replace(/([a-zA-Z_:][a-zA-Z0-9_:.-]*)\s*=\s*(?:"[^"]*"|'[^']*')/g, '')
+    if (leftover.trim() !== '') return ''
+    rebuilt += selfClosing ? ' />' : '>'
+    if (!selfClosing) stack.push(name)
+    result += rebuilt
+    match = tagPattern.exec(source)
+  }
+  if (!sawRoot || stack.length !== 0) return ''
+  if (source.slice(lastIndex).trim() !== '') return ''
+  return result
+}
+
+function safeSvgAttributeValue(name, value) {
+  if (value.length > 4096) return false
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001F\u007F]/.test(value)) return false
+  if (/[<>"'\u0060]/.test(value)) return false
+  if (/(?:javascript|data|vbscript)\s*:/i.test(value)) return false
+  if (/url\s*\(/i.test(value.replace(/url\(\s*#[A-Za-z0-9_:-]+\s*\)/gi, ''))) return false
+  if (name === 'id' && !/^[A-Za-z0-9_:-]{1,128}$/.test(value)) return false
+  if (name === 'class' && !/^[A-Za-z0-9 _:-]{0,256}$/.test(value)) return false
+  return true
+}
+
 export const CONCRETE_STYLES = `
 .bio-concrete-mask{position:fixed;inset:0;background:var(--bio-overlay);z-index:40;display:flex;align-items:center;justify-content:center;padding:var(--bio-space-5)}
 /* 旧宿主的非模态承载层：与遮罩同样居中，但**不铺背景、不拦指针**，
@@ -180,7 +269,11 @@ export function el(tag, props = {}, children = []) {
     if (value === undefined || value === null) continue
     if (key === 'class') node.className = value
     else if (key === 'text') node.textContent = value
-    else if (key === 'html') node.innerHTML = value
+    else if (key === 'html') {
+      // 只接受白名单 SVG；非法串不写 innerHTML（P324 A6）。
+      const clean = sanitizeSvgMarkup(value)
+      if (clean !== '') node.innerHTML = clean
+    }
     else if (key.startsWith('on') && typeof value === 'function') {
       node.addEventListener(key.slice(2).toLowerCase(), value)
     } else if (key === 'value') node.value = value
@@ -400,9 +493,16 @@ export function openDialog(api, options) {
   let handle = null
   const entry = {
     focus: () => {
-      // 重复打开同一 id：把已有窗口重新挂到 body 末尾（回到最上层）并聚焦；
+      // 重复打开同一 id：把已有窗口重新挂到 body 末尾并移到栈顶（Esc 关最上层）再聚焦；
       // 不重建内容，用户正在编辑的输入保持原样。
-      if (openDialogHandles.get(id) === handle) doc.body.appendChild(layer)
+      if (openDialogHandles.get(id) === handle) {
+        doc.body.appendChild(layer)
+        const stackIndex = fallbackDialogs.indexOf(entry)
+        if (stackIndex >= 0 && stackIndex !== fallbackDialogs.length - 1) {
+          fallbackDialogs.splice(stackIndex, 1)
+          fallbackDialogs.push(entry)
+        }
+      }
       dialog.focus()
     },
   }
@@ -422,6 +522,7 @@ export function openDialog(api, options) {
     if (event.key === 'Escape') {
       // 只关最上层：多个非模态窗口叠开时 Esc 不应一次全部关掉。
       if (fallbackDialogs[fallbackDialogs.length - 1] !== entry) return
+      event.stopImmediatePropagation?.()
       event.stopPropagation()
       close()
       return

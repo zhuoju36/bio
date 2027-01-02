@@ -724,7 +724,8 @@ test('对话框：切到不支持续算的类型会清除隐藏的继承状态',
 
   byClass(record.footer, 'case-ok').dispatch('click')
   await flush()
-  assert.equal('continuesFrom' in source.calls.saveCase[0].loadCase, false)
+  assert.equal(source.calls.saveCase[0].loadCase.continuesFrom, null)
+  assert.equal(source.calls.saveCase[0].loadCase.loads, null)
   assert.equal(source.calls.saveCase[0].loadCase.type, 'modal')
 })
 
@@ -782,6 +783,7 @@ test('对话框：编辑走 update + caseName；「应用」保存后不关窗',
       type: 'linear-static',
       spec: { type: 'linear-static' },
       loads: [{ pattern: '恒载样式', factor: 1.5 }],
+      continuesFrom: null,
     },
   })
   assert.equal(record.isClosed(), false, '「应用」不关窗')
@@ -1561,4 +1563,262 @@ test('buildCaseDefinition：反应谱工况可正常构建 spec 且不抛 Refere
   draft.params.massSourceName = '不存在的质量源'
   const badErrors = caseDraftErrors(draft, document)
   assert.ok(badErrors.some((error) => error.field === 'spec.massSourceName'))
+})
+
+test('对话框：update 显式发送 continuesFrom: null / loads: null 以清除旧字段，create 保持省略（B3-H7）', async () => {
+  const nlSpec = {
+    type: 'nonlinear-static',
+    numSteps: 10,
+    tolerance: 1e-6,
+    maxIterations: 20,
+    loadApplication: 'full',
+  }
+  const nlPredecessor = {
+    name: 'NL1',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '恒载样式', factor: 1 }],
+    spec: nlSpec,
+  }
+  const nlContinued = {
+    name: 'NL2',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '恒载样式', factor: 1 }],
+    continuesFrom: 'NL1',
+    spec: nlSpec,
+  }
+  const document = v4Document({
+    loadCases: [...v4Document().loadCases, nlPredecessor, nlContinued],
+  })
+
+  // 1. 非线性续算工况改回「从零开始」→ update 带 continuesFrom: null。
+  {
+    const doc = createStubDocument()
+    const source = createSource(document)
+    const { api, host } = makeApi(doc, source)
+    openCaseDialog(api, { source, case: nlContinued })
+    const record = host.last()
+
+    const zero = byClass(record.root, 'case-initial-zero-input')
+    zero.checked = true
+    zero.dispatch('change')
+    byClass(record.footer, 'case-ok').dispatch('click')
+    await flush()
+
+    assert.equal(source.calls.saveCase[0].action, 'update')
+    assert.equal(source.calls.saveCase[0].loadCase.continuesFrom, null)
+    assert.deepEqual(source.calls.saveCase[0].loadCase.loads, [{ pattern: '恒载样式', factor: 1 }])
+  }
+
+  // 2. 非线性续算工况切换为线性静力 → update 带 continuesFrom: null（保留 loads）。
+  {
+    const doc = createStubDocument()
+    const source = createSource(document)
+    const { api, host } = makeApi(doc, source)
+    openCaseDialog(api, { source, case: nlContinued })
+    const record = host.last()
+
+    const typeSelect = byClass(record.root, 'case-type')
+    typeSelect.value = 'linear-static'
+    typeSelect.dispatch('change')
+    byClass(record.footer, 'case-ok').dispatch('click')
+    await flush()
+
+    assert.equal(source.calls.saveCase[0].action, 'update')
+    assert.equal(source.calls.saveCase[0].loadCase.type, 'linear-static')
+    assert.equal(source.calls.saveCase[0].loadCase.continuesFrom, null)
+    assert.deepEqual(source.calls.saveCase[0].loadCase.loads, [{ pattern: '恒载样式', factor: 1 }])
+  }
+
+  // 3. 静力工况（含 loads）切换为模态 → update 带 loads: null 与 continuesFrom: null。
+  {
+    const doc = createStubDocument()
+    const source = createSource(document)
+    const { api, host } = makeApi(doc, source)
+    openCaseDialog(api, { source, case: document.loadCases[0] })
+    const record = host.last()
+
+    const typeSelect = byClass(record.root, 'case-type')
+    typeSelect.value = 'modal'
+    typeSelect.dispatch('change')
+    byClass(record.footer, 'case-ok').dispatch('click')
+    await flush()
+
+    assert.equal(source.calls.saveCase[0].action, 'update')
+    assert.equal(source.calls.saveCase[0].loadCase.type, 'modal')
+    assert.equal(source.calls.saveCase[0].loadCase.loads, null)
+    assert.equal(source.calls.saveCase[0].loadCase.continuesFrom, null)
+  }
+
+  // 4. 新建模态工况（create）保持省略 loads / continuesFrom。
+  {
+    const doc = createStubDocument()
+    const source = createSource(document)
+    const { api, host } = makeApi(doc, source)
+    openCaseDialog(api, { source, defaultType: 'modal' })
+    const record = host.last()
+
+    byClass(record.footer, 'case-ok').dispatch('click')
+    await flush()
+
+    assert.equal(source.calls.saveCase[0].action, 'create')
+    assert.equal('loads' in source.calls.saveCase[0].loadCase, false)
+    assert.equal('continuesFrom' in source.calls.saveCase[0].loadCase, false)
+  }
+})
+
+test('对话框：删除工况必须走 requireConfirm；确认异步期间防竞态并同步最新文档（B3-M16）', async () => {
+  // 1. 缺少确认能力时拒绝删除并报错，不发请求。
+  {
+    const doc = createStubDocument()
+    const source = createSource(v4Document())
+    const { api, host, notifications } = makeApi(doc, source)
+    openCaseDialog(api, { source, case: v4Document().loadCases[0] })
+    const record = host.last()
+
+    byClass(record.footer, 'case-delete').dispatch('click')
+    await flush()
+    assert.equal(source.calls.saveCase.length, 0, '没有确认能力不能静默删除')
+    assert.ok(notifications.some((entry) => entry.kind === 'error'))
+  }
+
+  // 2. 等待确认期间关闭窗口 → 确认回来后不发删除请求。
+  {
+    const doc = createStubDocument()
+    const source = createSource(v4Document())
+    const { api, host } = makeApi(doc, source)
+    let resolveConfirm
+    openCaseDialog(api, {
+      source,
+      case: v4Document().loadCases[0],
+      confirm: () =>
+        new Promise((resolve) => {
+          resolveConfirm = resolve
+        }),
+    })
+    const record = host.last()
+
+    byClass(record.footer, 'case-delete').dispatch('click')
+    record.handle.close()
+    resolveConfirm(true)
+    await flush()
+    assert.equal(source.calls.saveCase.length, 0, '窗口已关闭不得继续删除')
+  }
+
+  // 3. 确认前锁定目标名、reload 完成前保持 saving 禁用、删除后同步 currentDocument 刷新列表。
+  {
+    const doc = createStubDocument()
+    let current = v4Document()
+    let resolveConfirm
+    let resolveReload
+    const source = createSource(current, {
+      document: () => current,
+      saveCase(payload) {
+        if (payload.action === 'remove') {
+          current = {
+            ...current,
+            loadCases: current.loadCases.filter((item) => item.name !== payload.caseName),
+          }
+        }
+        return { ok: true, action: payload.action, caseName: payload.caseName }
+      },
+    })
+    source.reload = () =>
+      new Promise((resolve) => {
+        source.calls.reload += 1
+        resolveReload = resolve
+      })
+    const { api, host, statuses } = makeApi(doc, source)
+    openCaseDialog(api, {
+      source,
+      case: current.loadCases[0],
+      confirm: () =>
+        new Promise((resolve) => {
+          resolveConfirm = resolve
+        }),
+    })
+    const record = host.last()
+
+    byClass(record.footer, 'case-delete').dispatch('click')
+    // 确认挂起期间切换到另一条工况：删除目标必须是点击删除时的「恒载」。
+    findByClass(record.root, 'case-list-item')[1].dispatch('click')
+    assert.equal(byClass(record.root, 'case-name').value, '风载')
+
+    resolveConfirm(true)
+    await flush()
+    assert.deepEqual(source.calls.saveCase, [{ action: 'remove', caseName: '恒载' }])
+    assert.equal(byClass(record.footer, 'case-ok').disabled, true, 'reload 完成前按钮应保持禁用')
+    assert.equal(byClass(record.footer, 'case-delete').disabled, true)
+
+    resolveReload()
+    await flush()
+    assert.match(statuses.at(-1), /恒载/)
+    const remainingNames = findByClass(record.root, 'case-list-item').map(
+      (node) => node.dataset.caseName,
+    )
+    assert.deepEqual(remainingNames, ['风载', '模态'], '删除后应同步文档并刷新左侧列表')
+  }
+})
+
+test('对话框：重建参数或荷载行时清理 invalidTargets 中的已卸载控件（B3-L4）', () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, case: v4Document().loadCases[2] })
+  const record = host.last()
+
+  // 1. 切换类型重建 paramsHost：旧 numModes 控件不应再被 refresh() 改写 aria-invalid。
+  const oldNumModes = byClass(record.root, 'case-param-spec-numModes')
+  const typeSelect = byClass(record.root, 'case-type')
+  typeSelect.value = 'linear-static'
+  typeSelect.dispatch('change')
+  typeSelect.value = 'modal'
+  typeSelect.dispatch('change')
+
+  const freshNumModes = byClass(record.root, 'case-param-spec-numModes')
+  assert.notEqual(freshNumModes, oldNumModes)
+  oldNumModes.setAttribute('aria-invalid', 'detached')
+
+  freshNumModes.value = '0'
+  freshNumModes.dispatch('input')
+  assert.equal(freshNumModes.getAttribute('aria-invalid'), 'true')
+  assert.equal(
+    oldNumModes.getAttribute('aria-invalid'),
+    'detached',
+    '已卸载的参数控件不得留在 invalidTargets 中',
+  )
+
+  // 2. 切回线性静力并重建 loadsHost：旧 factor 控件不应再被 refresh() 改写 aria-invalid。
+  typeSelect.value = 'linear-static'
+  typeSelect.dispatch('change')
+  const firstCheckbox = inputByClass(
+    findByClass(record.root, 'case-load-row')[0],
+    'case-load-checkbox',
+  )
+  if (!firstCheckbox.checked) {
+    firstCheckbox.checked = true
+    firstCheckbox.dispatch('change')
+  }
+  const oldFactor = byClass(record.root, 'case-load-factor-0')
+  const checkboxToClear = inputByClass(record.root, 'case-load-checkbox-0')
+  checkboxToClear.checked = false
+  checkboxToClear.dispatch('change')
+  const checkboxToReadd = inputByClass(
+    findByClass(record.root, 'case-load-row')[0],
+    'case-load-checkbox',
+  )
+  checkboxToReadd.checked = true
+  checkboxToReadd.dispatch('change')
+
+  const freshFactor = byClass(record.root, 'case-load-factor-0')
+  assert.notEqual(freshFactor, oldFactor)
+  oldFactor.setAttribute('aria-invalid', 'detached')
+
+  freshFactor.value = 'bad'
+  freshFactor.dispatch('input')
+  assert.equal(freshFactor.getAttribute('aria-invalid'), 'true')
+  assert.equal(
+    oldFactor.getAttribute('aria-invalid'),
+    'detached',
+    '已卸载的荷载系数控件不得留在 invalidTargets 中',
+  )
 })

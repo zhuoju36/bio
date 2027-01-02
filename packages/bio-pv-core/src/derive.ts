@@ -13,6 +13,12 @@ import type {
   PvRoofSurface,
 } from './types.ts'
 
+function assertFiniteVec3(vec: readonly [number, number, number], label: string): void {
+  if (!Number.isFinite(vec[0]) || !Number.isFinite(vec[1]) || !Number.isFinite(vec[2])) {
+    throw new RangeError(`derivePvProject: ${label} 包含非有限数值。`)
+  }
+}
+
 /**
  * 从已校验项目派生屋面多边形与组件实例。
  *
@@ -27,12 +33,24 @@ export function derivePvProject(project: PvProject): PvDerivedLayout {
     for (const surface of roof.surfaces) {
       surfacesById.set(surface.id, surface)
       const normal = planeNormal(surface.plane)
+      const outline = surface.outline.map((point) => {
+        const pt = planePoint(surface.plane, point)
+        assertFiniteVec3(pt, `surface ${surface.id} outline`)
+        return pt
+      })
+      const holes = surface.holes.map((hole) =>
+        hole.map((point) => {
+          const pt = planePoint(surface.plane, point)
+          assertFiniteVec3(pt, `surface ${surface.id} hole`)
+          return pt
+        }),
+      )
       surfaces.push({
         roofId: roof.id,
         surfaceId: surface.id,
         name: surface.name,
-        outline: surface.outline.map((point) => planePoint(surface.plane, point)),
-        holes: surface.holes.map((hole) => hole.map((point) => planePoint(surface.plane, point))),
+        outline,
+        holes,
         normal,
       })
     }
@@ -58,6 +76,11 @@ export function derivePvProject(project: PvProject): PvDerivedLayout {
         const upperRight = planePoint(surface.plane, [rect.x1, rect.y1])
         const upperLeft = planePoint(surface.plane, [rect.x0, rect.y1])
         const center = planePoint(surface.plane, [(rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2])
+        assertFiniteVec3(lowerLeft, `module ${array.id}:${row}:${column} corner`)
+        assertFiniteVec3(lowerRight, `module ${array.id}:${row}:${column} corner`)
+        assertFiniteVec3(upperRight, `module ${array.id}:${row}:${column} corner`)
+        assertFiniteVec3(upperLeft, `module ${array.id}:${row}:${column} corner`)
+        assertFiniteVec3(center, `module ${array.id}:${row}:${column} center`)
         modules.push({
           id: `${array.id}:${row}:${column}`,
           arrayId: array.id,
@@ -79,6 +102,12 @@ export function derivePvProject(project: PvProject): PvDerivedLayout {
     }
   }
 
+  const dcCapacityKWp = totalPowerW / 1000
+  const moduleAreaM2 = totalAreaMm2 / 1e6
+  if (!Number.isFinite(dcCapacityKWp) || !Number.isFinite(moduleAreaM2)) {
+    throw new RangeError('derivePvProject: 派生摘要包含非有限数值。')
+  }
+
   return {
     surfaces,
     modules,
@@ -88,8 +117,8 @@ export function derivePvProject(project: PvProject): PvDerivedLayout {
       arrayCount: project.arrays.length,
       moduleSpecCount: project.moduleSpecs.length,
       moduleCount: modules.length,
-      dcCapacityKWp: totalPowerW / 1000,
-      moduleAreaM2: totalAreaMm2 / 1e6,
+      dcCapacityKWp,
+      moduleAreaM2,
     },
   }
 }

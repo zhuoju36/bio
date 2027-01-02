@@ -481,9 +481,16 @@ export function openDialog(api, options) {
   let handle = null
   const entry = {
     focus: () => {
-      // 重复打开同一 id：把已有窗口重新挂到 body 末尾（回到最上层）并聚焦；
+      // 重复打开同一 id：把已有窗口重新挂到 body 末尾并移到栈顶（Esc 关最上层）再聚焦；
       // 不重建内容，用户正在编辑的输入保持原样。
-      if (openDialogHandles.get(id) === handle) doc.body.appendChild(layer)
+      if (openDialogHandles.get(id) === handle) {
+        doc.body.appendChild(layer)
+        const stackIndex = fallbackDialogs.indexOf(entry)
+        if (stackIndex >= 0 && stackIndex !== fallbackDialogs.length - 1) {
+          fallbackDialogs.splice(stackIndex, 1)
+          fallbackDialogs.push(entry)
+        }
+      }
       dialog.focus()
     },
   }
@@ -503,6 +510,7 @@ export function openDialog(api, options) {
     if (event.key === 'Escape') {
       // 只关最上层：多个非模态窗口叠开时 Esc 不应一次全部关掉。
       if (fallbackDialogs[fallbackDialogs.length - 1] !== entry) return
+      event.stopImmediatePropagation?.()
       event.stopPropagation()
       close()
       return

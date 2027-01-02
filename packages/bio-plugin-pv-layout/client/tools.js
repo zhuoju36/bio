@@ -54,8 +54,17 @@ function sessionIssues(session) {
   return Array.isArray(issues) ? issues : []
 }
 
+function sessionError(session) {
+  const error = session.getState?.()?.error
+  return typeof error === 'string' && error.trim() !== '' ? error : null
+}
+
 function failed(session, fallback) {
+  const error = sessionError(session)
   const issues = sessionIssues(session)
+  if (error !== null) {
+    return fail(error, issues.length > 0 ? issues : undefined)
+  }
   const message = issues[0]?.message ?? fallback
   return fail(message, issues.length > 0 ? issues : undefined)
 }

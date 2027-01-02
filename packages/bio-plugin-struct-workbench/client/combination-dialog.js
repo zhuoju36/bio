@@ -38,7 +38,7 @@ import { bindLockedButton, dialogLockReason, dialogLocked } from './lock-rules.j
 
 import { CASE_TYPE_LABELS } from './case-dialog.js'
 import { createCombinationGenerator } from './combination-generation.js'
-import { resolveConfirm } from './dialog-confirm.js'
+import { requireConfirm, resolveConfirm } from './dialog-confirm.js'
 import {
   createDialogKit,
   messageOf,
@@ -984,19 +984,22 @@ export function openCombinationDialog(api, options = {}) {
       footerError.textContent = dialogLockReason(options.store)
       return
     }
-    const confirm = resolveConfirm(api, options.confirm)
-    if (
-      confirm !== undefined &&
-      (await confirm(
-        t('workbench.combination.dialog.delete-confirm', { name: editingName }),
-        {
-          title: t('workbench.combination.dialog.delete-title'),
-          tone: 'danger',
-          confirmLabel: t('workbench.combination.dialog.delete'),
-          detail: t('workbench.combination.dialog.delete-detail'),
-        },
-      )) !== true
-    ) {
+    const targetName = editingName
+    const confirmed = await requireConfirm(
+      api,
+      options.confirm,
+      t('workbench.combination.dialog.delete-confirm', { name: targetName }),
+      {
+        title: t('workbench.combination.dialog.delete-title'),
+        tone: 'danger',
+        confirmLabel: t('workbench.combination.dialog.delete'),
+        detail: t('workbench.combination.dialog.delete-detail'),
+      },
+    )
+    if (!confirmed) return
+    if (saving || closed) return
+    if (dialogLocked(options.store)) {
+      footerError.textContent = dialogLockReason(options.store)
       return
     }
     saving = true
@@ -1006,21 +1009,23 @@ export function openCombinationDialog(api, options = {}) {
     try {
       result = await source.saveCombination({
         action: 'remove',
-        combinationName: editingName,
+        combinationName: targetName,
       })
     } catch (error) {
       result = { ok: false, error: { message: messageOf(error) } }
     }
-    saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
+      saving = false
       footerError.textContent =
         result?.error?.message ?? t('workbench.case.dialog.save-failed')
       refresh()
       return
     }
     await reloadDocument()
+    saving = false
     options.onSaved?.(undefined)
-    api.setStatus?.(t('workbench.combination.dialog.deleted', { name: editingName }))
+    api.setStatus?.(t('workbench.combination.dialog.deleted', { name: targetName }))
+    if (closed) return
     editingName = undefined
     draft = newCombinationDraft(currentDocument)
     dirty = false
@@ -1063,28 +1068,23 @@ export function openCombinationDialog(api, options = {}) {
     } catch (error) {
       result = { ok: false, error: { message: messageOf(error) } }
     }
-    saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
+      saving = false
       footerError.textContent =
         result?.error?.message ?? t('workbench.case.dialog.save-failed')
       refresh()
       return
     }
-    if (typeof source.reload === 'function') {
-      try {
-        await source.reload()
-      } catch {
-        // 保存已成功；刷新失败由下一次事件补偿。
-      }
-    }
     const savedName = result.combinationName ?? definition.name
     editingName = savedName
     await reloadDocument()
+    saving = false
     dirty = false
-    renderList()
-    renderFactors()
     options.onSaved?.(savedName)
     api.setStatus?.(t('workbench.combination.dialog.saved', { name: savedName }))
+    if (closed) return
+    renderList()
+    renderFactors()
     try {
       handle.setTitleSuffix(
         kit.element(

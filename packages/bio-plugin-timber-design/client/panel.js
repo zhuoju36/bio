@@ -1540,6 +1540,8 @@ function chartElement(stats, chartType) {
   return svg
 }
 
+let activeResultsView = null
+
 /**
  * 打开「木结构设计结果」对话框。
  *
@@ -1550,8 +1552,12 @@ function chartElement(stats, chartType) {
  */
 export function openTimberResultsDialog(api, options = {}) {
   const existing = focusOpenDialog(RESULTS_DIALOG_ID)
-  if (existing !== undefined) return existing
+  if (existing !== undefined) {
+    if (options?.tab !== undefined) activeResultsView?.setTab(options.tab)
+    return existing
+  }
   const view = createTimberResultsView(api)
+  activeResultsView = view
   const dialog = openDialog(api, {
     id: RESULTS_DIALOG_ID,
     title: t('timber.ui.timber-design-results'),
@@ -1565,14 +1571,17 @@ export function openTimberResultsDialog(api, options = {}) {
     // 这是有意的取舍：切页签时窗口高度会变（已知限制），换来"短内容不
     // 半屏空白 + 不为结果对话框保留一个写死高度例外"。
     // 不再传 height；若将来确实必须定高，按规范 §4.4 在报告里登记例外。
-    onClose: () => view.dispose(),
+    onClose: () => {
+      if (activeResultsView === view) activeResultsView = null
+      view.dispose()
+    },
   })
   // 结果视图的整体查询/元数据错误接到平台错误条（旧宿主没有 setError 时
   // 视图仍按原方式显示在正文）。
   if (typeof dialog.setError === 'function') {
     view.setErrorReporter((message) => dialog.setError(message))
   }
-  if (options.tab !== undefined) view.setTab(options.tab)
+  if (options?.tab !== undefined) view.setTab(options.tab)
   addButton(api, dialog.footer, t('timber.ui.close'), () => dialog.close(), { primary: true })
   return dialog
 }

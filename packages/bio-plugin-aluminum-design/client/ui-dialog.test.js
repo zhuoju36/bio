@@ -11,7 +11,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { addButton, focusOpenDialog, openDialog } from './ui.js'
+import { addButton, focusOpenDialog, isDialogOpen, openDialog } from './ui.js'
+import { openAluminumResultsDialog } from './panel.js'
 
 class FakeElement {
   constructor(tagName, ownerDocument) {
@@ -38,6 +39,33 @@ class FakeElement {
       node.parentNode = this
       this.children.push(node)
     }
+  }
+
+  appendChild(node) {
+    if (node === null || node === undefined) return node
+    if (typeof node.remove === 'function') node.remove()
+    node.parentNode = this
+    this.children.push(node)
+    return node
+  }
+
+  replaceChildren(...nodes) {
+    for (const child of this.children) child.parentNode = null
+    this.children = []
+    this.append(...nodes)
+  }
+
+  querySelectorAll() {
+    return []
+  }
+
+  contains(target) {
+    let cursor = target
+    while (cursor !== null && cursor !== undefined) {
+      if (cursor === this) return true
+      cursor = cursor.parentNode
+    }
+    return false
   }
 
   remove() {
@@ -75,6 +103,7 @@ class FakeDocument {
     this.head = new FakeElement('head', this)
     this.body = new FakeElement('body', this)
     this.activeElement = null
+    this.listeners = new Map()
   }
 
   createElement(tagName) {
@@ -85,8 +114,36 @@ class FakeDocument {
     return { textContent: String(text), parentNode: null }
   }
 
-  addEventListener() {}
-  removeEventListener() {}
+  addEventListener(type, listener) {
+    const list = this.listeners.get(type) ?? []
+    list.push(listener)
+    this.listeners.set(type, list)
+  }
+
+  removeEventListener(type, listener) {
+    const list = this.listeners.get(type) ?? []
+    this.listeners.set(
+      type,
+      list.filter((candidate) => candidate !== listener),
+    )
+  }
+
+  dispatchKeydown(key) {
+    let stoppedImmediate = false
+    const event = {
+      key,
+      shiftKey: false,
+      preventDefault() {},
+      stopPropagation() {},
+      stopImmediatePropagation() {
+        stoppedImmediate = true
+      },
+    }
+    for (const listener of [...(this.listeners.get('keydown') ?? [])]) {
+      if (stoppedImmediate) break
+      listener(event)
+    }
+  }
 }
 
 /** 平台壳替身：同 id 已存在时像 bio-ui 一样返回已有句柄。 */
@@ -179,4 +236,75 @@ test('稳定 id 重复打开：只聚焦已有窗口，不重建、不重复追�
   const third = openDialog(api, { id: 'test.results', title: '结果', content: doc.createElement('div') })
   assert.equal(third.isNew, true)
   third.close()
+})
+
+test('回退壳：focusOpenDialog 把已有对话框移到栈顶，Esc 只关被聚焦的顶层窗口', () => {
+  const doc = new FakeDocument()
+  const originalDocument = globalThis.document
+  const originalHTMLElement = globalThis.HTMLElement
+  globalThis.document = doc
+  globalThis.HTMLElement = FakeElement
+  const fallbackApi = { injectStylesOnce() {}, ui: {} }
+  try {
+    const dialogA = openDialog(fallbackApi, { id: 'fallback.a', title: '窗口 A', content: doc.createElement('div') })
+    const dialogB = openDialog(fallbackApi, { id: 'fallback.b', title: '窗口 B', content: doc.createElement('div') })
+    assert.equal(isDialogOpen('fallback.a'), true)
+    assert.equal(isDialogOpen('fallback.b'), true)
+
+    assert.equal(focusOpenDialog('fallback.a'), dialogA)
+    doc.dispatchKeydown('Escape')
+    assert.equal(isDialogOpen('fallback.a'), false, '被聚焦提到顶层的 A 应先被 Esc 关闭')
+    assert.equal(isDialogOpen('fallback.b'), true, '底层的 B 在第一次 Esc 后必须保持打开')
+
+    doc.dispatchKeydown('Escape')
+    assert.equal(isDialogOpen('fallback.b'), false)
+    dialogA.close()
+    dialogB.close()
+  } finally {
+    globalThis.document = originalDocument
+    globalThis.HTMLElement = originalHTMLElement
+  }
+})
+
+test('openAluminumResultsDialog：窗口已打开时传入 tab 必须切换活动页签', () => {
+  const { api, doc } = fakePlatform()
+  const originalDocument = globalThis.document
+  const originalWindow = globalThis.window
+  const originalFetch = globalThis.fetch
+  globalThis.document = doc
+  globalThis.window = {
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {
+      return true
+    },
+  }
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ ok: true, query: null }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  const activeTabIndex = (dialog) => {
+    const panelRoot = dialog.body.children[0]
+    const tabsBar = panelRoot.children.find((child) => String(child.className).includes('bio-tab-bar'))
+    return tabsBar.children.findIndex((button) => String(button.className).includes('is-active'))
+  }
+  try {
+    const first = openAluminumResultsDialog(api, { tab: 'governing' })
+    assert.equal(activeTabIndex(first), 0, '初始应处于 governing 页签')
+
+    const second = openAluminumResultsDialog(api, { tab: 'export' })
+    assert.equal(second, first, '重复打开应聚焦并返回已有窗口句柄')
+    assert.equal(activeTabIndex(first), 4, '已有结果窗口收到 tab=export 后必须切到导出页签')
+
+    const third = openAluminumResultsDialog(api)
+    assert.equal(third, first)
+    assert.equal(activeTabIndex(first), 4, '不传 tab 时保持当前页签不变')
+
+    first.close()
+  } finally {
+    globalThis.document = originalDocument
+    globalThis.window = originalWindow
+    globalThis.fetch = originalFetch
+  }
 })

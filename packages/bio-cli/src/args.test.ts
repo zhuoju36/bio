@@ -4,6 +4,7 @@ import test from 'node:test'
 import {
   DEFAULT_CLI_PORT,
   DEFAULT_CLI_PROFILE,
+  SUPPORTED_PROFILES,
   formatHelpText,
   parseCliArgs,
 } from './args.ts'
@@ -61,10 +62,16 @@ test('非法端口与未知参数返回显式错误', () => {
 test('帮助文本包含默认配置 modeling 与 headless 选项', () => {
   const help = formatHelpText('0.1.0')
   assert.match(help, /modeling/)
+  assert.match(help, /\bpv\b/)
+  assert.ok(SUPPORTED_PROFILES.includes('pv'))
   assert.match(help, /--no-open/)
   assert.match(help, /--no-auto-install/)
   assert.match(help, /--headless/)
   assert.match(help, /--confirm-policy/)
+
+  const pvProfile = parseCliArgs(['--profile', 'pv'], {})
+  assert.equal(pvProfile.ok, true)
+  if (pvProfile.ok) assert.equal(pvProfile.args.profile, 'pv')
 })
 
 test('bio serve --headless：自动关闭打开浏览器，解析策略参数并校验非回环 Token', () => {

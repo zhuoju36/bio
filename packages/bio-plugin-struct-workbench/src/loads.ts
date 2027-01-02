@@ -1508,7 +1508,7 @@ function patternErrorCode(message: string): string {
 }
 
 function patternErrorField(message: string): string {
-  if (message.includes('缺少名字')) return 'pattern.name'
+  if (message.includes('缺少名字') || message.includes('已存在')) return 'pattern.name'
   if (message.includes('selfWeightMultiplier')) return 'pattern.selfWeightMultiplier'
   // 被工况引用时错的是"选了哪个样式"，不是请求体里的 pattern 内容。
   if (message.includes('仍被') && message.includes('引用')) return 'patternId'
@@ -1579,6 +1579,23 @@ function readCaseLoadRef(
   return { ok: true, ref: { pattern: pattern.trim(), ...(factor === undefined ? {} : { factor }) } }
 }
 
+/** 顶层 `loads`（样式叠加）仅适用于线性 / 非线性静力工况。 */
+function caseTypeSupportsPatternLoads(type: string): boolean {
+  return type === 'linear-static' || type === 'nonlinear-static'
+}
+
+/** 该工况类型与 spec 是否支持非线性续算（`continuesFrom`）。 */
+function caseSupportsContinuation(type: string, spec: unknown): boolean {
+  if (type === 'nonlinear-static') {
+    const solution = isRecord(spec) ? spec['solution'] : undefined
+    return solution === undefined || solution === 'standard'
+  }
+  if (type === 'time-history') {
+    return isRecord(spec) && spec['linearity'] === 'nonlinear'
+  }
+  return false
+}
+
 /** 解析工况定义（名称 + 类型 + 专属参数 + 样式引用 + 初始条件）。 */
 function readCaseDefinition(
   raw: unknown,
@@ -1589,8 +1606,8 @@ function readCaseDefinition(
         name: string
         type?: string
         spec?: unknown
-        loads?: readonly { pattern: string; factor?: number }[]
-        continuesFrom?: string
+        loads?: readonly { pattern: string; factor?: number }[] | null
+        continuesFrom?: string | null
       }
     }
   | { readonly ok: false; readonly error: LoadError } {
@@ -1618,10 +1635,12 @@ function readCaseDefinition(
   // 否则"只改荷载"会把一条时程工况静默改回线性静力。
   const rawSpec = raw['spec']
   const rawLoads = raw['loads']
-  let loads: { pattern: string; factor?: number }[] | undefined
-  if (rawLoads !== undefined) {
+  let loads: { pattern: string; factor?: number }[] | null | undefined
+  if (rawLoads === null) {
+    loads = null
+  } else if (rawLoads !== undefined) {
     if (!Array.isArray(rawLoads)) {
-      return fail('case-invalid', '荷载工况的 loads 必须是数组。', 'case.loads')
+      return fail('case-invalid', '荷载工况的 loads 必须是数组，或 null（清除样式引用）。', 'case.loads')
     }
     loads = []
     for (let index = 0; index < rawLoads.length; index += 1) {
@@ -1630,13 +1649,19 @@ function readCaseDefinition(
       loads.push(parsed.ref)
     }
   }
-  const continuesFrom = raw['continuesFrom']
-  if (continuesFrom !== undefined && !isNonEmptyString(continuesFrom)) {
-    return fail(
-      'case-invalid',
-      `荷载工况的 continuesFrom 必须是非空工况名（实际 ${describeValue(continuesFrom)}），或整个省略（= 从零）。`,
-      'case.continuesFrom',
-    )
+  const rawContinuesFrom = raw['continuesFrom']
+  let continuesFrom: string | null | undefined
+  if (rawContinuesFrom === null) {
+    continuesFrom = null
+  } else if (rawContinuesFrom !== undefined) {
+    if (!isNonEmptyString(rawContinuesFrom)) {
+      return fail(
+        'case-invalid',
+        `荷载工况的 continuesFrom 必须是非空工况名（实际 ${describeValue(rawContinuesFrom)}），或 null / 省略（= 从零）。`,
+        'case.continuesFrom',
+      )
+    }
+    continuesFrom = rawContinuesFrom.trim()
   }
   return {
     ok: true,
@@ -1645,7 +1670,7 @@ function readCaseDefinition(
       ...(rawType === undefined ? {} : { type: rawType }),
       ...(rawSpec === undefined ? {} : { spec: rawSpec }),
       ...(loads === undefined ? {} : { loads }),
-      ...(continuesFrom === undefined ? {} : { continuesFrom: continuesFrom.trim() }),
+      ...(continuesFrom === undefined ? {} : { continuesFrom }),
     },
   }
 }
@@ -1671,10 +1696,13 @@ export function caseRequest(service: LoadService, payload: unknown): CaseMutatio
     // 断言说明：`readCaseDefinition` 只保证 name/loads 的形状与取值范围，
     // type/spec 仍是"未知字符串 + 未知对象"（具体类型的参数由校验器逐项检查）。
     // 断言只表示"把已读到的载荷装回 DocumentLoadCase"，不假装 spec 已经验过。
+    const { loads, continuesFrom, ...rest } = parsed.definition
     const definition = {
       type: 'linear-static',
       spec: { type: 'linear-static' },
-      ...parsed.definition,
+      ...rest,
+      ...(loads === undefined || loads === null ? {} : { loads }),
+      ...(continuesFrom === undefined || continuesFrom === null ? {} : { continuesFrom }),
     } as unknown as DocumentLoadCase
     // 校验前置：候选文档不允许引入新的 error（样式悬空、参考工况不存在、
     // 阶数不是正整数、续算类型不合法……全部由 validateProjectDocument 判定）。
@@ -1721,24 +1749,45 @@ export function caseRequest(service: LoadService, payload: unknown): CaseMutatio
         'case.name',
       )
     }
-    // 整体替换必须**保留**请求体没覆盖的字段：工况的类型 / spec / 荷载引用 /
-    // 初始条件。只写 name + loads 会把类型静默改回 linear-static——用户只是改了
-    // 荷载，却把一条时程工况变成了静力工况。
+    // 整体替换必须**保留**请求体没覆盖的兼容字段：工况的类型 / spec / 荷载引用 /
+    // 初始条件。同时支持显式传 `null` 清除 `loads` / `continuesFrom`，并在切换类型
+    // 到不支持顶层样式荷载或不支持续算的新类型时丢弃不兼容的旧字段。
+    const {
+      loads: existingLoads,
+      continuesFrom: existingContinuesFrom,
+      ...existingBase
+    } = existing
+    const nextType = (parsed.definition.type ?? existing.type) as DocumentLoadCase['type']
+    const nextSpec = (parsed.definition.spec ?? existing.spec) as DocumentLoadCase['spec']
+    const typeChanged = nextType !== existing.type
+    const nextLoads =
+      parsed.definition.loads === null
+        ? undefined
+        : parsed.definition.loads !== undefined
+          ? parsed.definition.loads
+          : typeChanged && !caseTypeSupportsPatternLoads(nextType)
+            ? undefined
+            : existingLoads
+    const keepExistingContinuation =
+      existingContinuesFrom !== undefined &&
+      (!typeChanged
+        ? existing.type === 'linear-static' || caseSupportsContinuation(nextType, nextSpec)
+        : existing.type !== 'linear-static' && caseSupportsContinuation(nextType, nextSpec))
+    const nextContinuesFrom =
+      parsed.definition.continuesFrom === null
+        ? undefined
+        : parsed.definition.continuesFrom !== undefined
+          ? parsed.definition.continuesFrom
+          : keepExistingContinuation
+            ? existingContinuesFrom
+            : undefined
     const next: DocumentLoadCase = {
-      ...existing,
+      ...existingBase,
       name: parsed.definition.name,
-      type: (parsed.definition.type ?? existing.type) as DocumentLoadCase['type'],
-      spec: (parsed.definition.spec ?? existing.spec) as DocumentLoadCase['spec'],
-      ...(parsed.definition.loads === undefined
-        ? existing.loads === undefined
-          ? {}
-          : { loads: existing.loads }
-        : { loads: parsed.definition.loads }),
-      ...(parsed.definition.continuesFrom === undefined
-        ? existing.continuesFrom === undefined
-          ? {}
-          : { continuesFrom: existing.continuesFrom }
-        : { continuesFrom: parsed.definition.continuesFrom }),
+      type: nextType,
+      spec: nextSpec,
+      ...(nextLoads === undefined ? {} : { loads: nextLoads }),
+      ...(nextContinuesFrom === undefined ? {} : { continuesFrom: nextContinuesFrom }),
     } as DocumentLoadCase
     // 同 create：只在候选文档**新增** error 时拒绝（坏文档仍允许修）。
     const added = newContentErrorsV7(current.document, {

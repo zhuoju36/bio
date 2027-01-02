@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { ensureBundleForProfile, parseBundleArgs, runBundleCommand } from './bundle-commands.ts'
+import {
+  OFFICIAL_BUNDLE_PACKAGE_MAP,
+  ensureBundleForProfile,
+  parseBundleArgs,
+  runBundleCommand,
+} from './bundle-commands.ts'
 
 test('parseBundleArgs: parses --bundles-dir and bundle subcommands', () => {
   const help = parseBundleArgs([])
@@ -152,5 +157,56 @@ test('ensureBundleForProfile: skips download when built-in available or bundle a
     scanBundles: () => ({ pluginsDir: '/tmp/bundles', exists: false, plugins: [], errors: [] }),
   })
   assert.equal(unknown.ok, false)
-  if (!unknown.ok) assert.equal(unknown.status, 'unknown-profile')
+  if (!unknown.ok) {
+    assert.equal(unknown.status, 'unknown-profile')
+    assert.match(unknown.message, /\bpv\b/)
+  }
+})
+
+test('B3-M25: OFFICIAL_BUNDLE_PACKAGE_MAP and ensureBundleForProfile support pv bundle', async () => {
+  assert.deepEqual(OFFICIAL_BUNDLE_PACKAGE_MAP['pv'], {
+    packageName: '@building-in-one/bio-bundle-pv',
+    probePluginEntry: '@building-in-one/bio-plugin-pv-layout',
+  })
+
+  const probed: string[] = []
+  const builtin = await ensureBundleForProfile({
+    profile: 'pv',
+    serverRoot: '/tmp/server',
+    bundlesDir: '/tmp/bundles',
+    canResolveFromServer: (specifier) => {
+      probed.push(specifier)
+      return true
+    },
+    scanBundles: () => ({ pluginsDir: '/tmp/bundles', exists: false, plugins: [], errors: [] }),
+  })
+  assert.equal(builtin.ok, true)
+  if (builtin.ok) assert.equal(builtin.status, 'builtin-available')
+  assert.deepEqual(probed, ['@building-in-one/bio-plugin-pv-layout'])
+
+  let installedTarget = ''
+  const autoInstalled = await ensureBundleForProfile({
+    profile: 'pv',
+    serverRoot: '/tmp/server',
+    bundlesDir: '/tmp/bundles',
+    canResolveFromServer: () => false,
+    scanBundles: () => ({ pluginsDir: '/tmp/bundles', exists: false, plugins: [], errors: [] }),
+    installPackage: async (target, opts) => {
+      installedTarget = target
+      return {
+        ok: true,
+        action: 'install',
+        pluginsDir: opts.pluginsDir,
+        message: '安装成功',
+        warnings: [],
+      }
+    },
+    out: () => {},
+  })
+  assert.equal(autoInstalled.ok, true)
+  if (autoInstalled.ok) {
+    assert.equal(autoInstalled.status, 'auto-installed')
+    assert.equal(autoInstalled.packageName, '@building-in-one/bio-bundle-pv')
+  }
+  assert.equal(installedTarget, '@building-in-one/bio-bundle-pv')
 })

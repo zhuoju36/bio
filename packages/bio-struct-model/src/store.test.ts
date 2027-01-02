@@ -789,6 +789,27 @@ test('改样式：非法定义拒绝写入，且原定义保持不变', () => {
   assert.deepEqual(store.patternsV8().find((pattern) => pattern.id === id), before, '失败的编辑不得改动样式')
 })
 
+test('荷载样式：addPattern / updatePattern 拒绝与其他样式重名（去首尾空白），允许保留自身名称（B3-H8）', () => {
+  const store = createStore()
+  const deadId = store.addPattern(newPattern('恒载样式'))
+  const liveId = store.addPattern(newPattern('活载样式'))
+  const snapshotBefore = JSON.stringify(store.documentV8())
+
+  assert.throws(() => store.addPattern(newPattern('恒载样式')), /已存在/)
+  assert.throws(() => store.addPattern(newPattern('  恒载样式  ')), /已存在/)
+  assert.throws(() => store.addPattern(newPattern('   ')), /缺少名字/)
+  assert.throws(() => store.updatePattern(liveId, newPattern('恒载样式')), /已存在/)
+  assert.throws(() => store.updatePattern(liveId, newPattern('  恒载样式 ')), /已存在/)
+  assert.equal(JSON.stringify(store.documentV8()), snapshotBefore, '重名拒绝不得改动文档')
+
+  // 更新自身保留原名应放行。
+  store.updatePattern(deadId, { ...newPattern('恒载样式'), selfWeightMultiplier: 1 })
+  assert.equal(
+    store.patternsV8().find((pattern) => pattern.id === deadId)?.selfWeightMultiplier,
+    1,
+  )
+})
+
 test('未被工况引用的自重样式不阻止打开（自重口径与派生一致）', () => {
   const store = createStore()
   // C30 没有 density；这个自重样式没有被任何工况引用，派生不会施加它。

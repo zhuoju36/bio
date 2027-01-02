@@ -80,13 +80,23 @@ const plugin = {
         root.append(message, note)
         container.replaceChildren(root)
 
+        function clearRows() {
+          rows.roofs.children[1].textContent = '—'
+          rows.arrays.children[1].textContent = '—'
+          rows.modules.children[1].textContent = '—'
+          rows.capacity.children[1].textContent = '—'
+          rows.area.children[1].textContent = '—'
+        }
+
         function render(snapshot) {
           if (snapshot === null || snapshot === undefined) {
+            clearRows()
             message.textContent = t('pv.study.waiting')
             return
           }
           const summary = snapshot.derived?.summary
-          if (summary === undefined) {
+          if (summary === null || summary === undefined) {
+            clearRows()
             message.textContent = t('pv.study.waiting')
             return
           }
@@ -107,6 +117,7 @@ const plugin = {
         function attachService(service) {
           detachInner()
           if (service === null || service === undefined) {
+            clearRows()
             message.textContent = t('pv.study.no-service')
             return
           }
@@ -115,6 +126,7 @@ const plugin = {
           } else if (typeof service.get === 'function') {
             render(service.get())
           } else {
+            clearRows()
             message.textContent = t('pv.study.no-service')
           }
         }

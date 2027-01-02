@@ -92,3 +92,26 @@ test('Joint.mass：复制结点时随 copySupports 一起复制；关掉时副�
     'copySupports=false 时副本是自由结点且不带质量',
   )
 })
+
+test('Joint.mass：setJointMass 深拷贝调用方数组并规范化 -0（B3-L1）', () => {
+  const store = new StructModelStore(frameDocument())
+  const input: [number, number, number, number, number, number] = [1000, -0, 0, -0, 5, 0]
+  store.setJointMass(2, input)
+
+  // 调用方事后修改原数组不得污染文档快照或撤销历史。
+  input[0] = 9999
+  input[4] = 888
+  const stored = store.documentV8().joints.find((joint) => joint.id === 2)?.mass
+  assert.ok(stored !== undefined)
+  assert.notEqual(stored, input, '不能直接保存调用方数组引用')
+  assert.deepEqual(stored, [1000, 0, 0, 0, 5, 0])
+  assert.equal(Object.is(stored[1], 0), true, '-0 必须规范化为 +0')
+  assert.equal(Object.is(stored[3], 0), true, '-0 必须规范化为 +0')
+
+  // 清除再撤销后，恢复的仍是独立拷贝的原始数值。
+  store.setJointMass(2, undefined)
+  assert.equal(store.undo(), true)
+  const restored = store.documentV8().joints.find((joint) => joint.id === 2)?.mass
+  assert.deepEqual(restored, [1000, 0, 0, 0, 5, 0])
+  assert.equal(Object.is(restored?.[1], 0), true)
+})

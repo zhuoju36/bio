@@ -328,6 +328,7 @@ import {
   buildArrowLineRow,
   buildContourPoints,
   buildDeformedLine,
+  buildDeformedLineSegments,
   buildFatLineSelection,
   buildFlatPlateMesh,
   buildForceFlag,
@@ -355,7 +356,7 @@ import {
   updateWireMemberSelection,
   updateWirePlateSelection,
 } from './scene.js'
-import { solidEdgeSegments } from './solid-geometry.js'
+import { HEX8_EDGES, TET4_EDGES, solidEdgeSegments } from './solid-geometry.js'
 import {
   ISOLATED_JOINT_DELETE_EVENT,
   SELECTION_ACTIONS,
@@ -1337,6 +1338,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     for (const name of [
       'members',
       'plates',
+      'solids',
       'inactive',
       'restraints',
       'loads',
@@ -1379,6 +1381,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const STRUCT_SCENE_GROUPS = [
       'members',
       'plates',
+      'solids',
       'inactive',
       'restraints',
       'loads',
@@ -1401,6 +1404,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const MODEL_SCENE_GROUPS = [
       'members',
       'plates',
+      'solids',
       'inactive',
       'restraints',
       'labels',
@@ -2640,6 +2644,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const memberKindOf = (member) => {
       if (isPlateMember(member)) return 'surface'
+      if (member?.type === 'hex8' || member?.type === 'tet4') return 'solid'
       const kind = docMemberOf(member)?.kind
       if (typeof kind === 'string') return kind
       // 没有文档时只能按几何判断"是不是一维构件"：这不是角色推断，
@@ -4051,6 +4056,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       modelRebuildCount += 1
       clearGroup(groups.members)
       clearGroup(groups.plates)
+      clearGroup(groups.solids)
       clearGroup(groups.inactive)
       clearGroup(groups.restraints)
       clearGroup(groups.selection)
@@ -4302,10 +4308,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         groups.plates.add(mesh)
         surfacePickables.push(mesh)
       }
-      // 体块始终以体积网格挂在 members 组：框架「隐藏」只藏框架线/框架实体，
-      // 体块由自己的「体块显示」开关控制。
+      // 体块挂在独立的 solids 组：框架「隐藏」或框架应力视图只藏框架，
+      // 体块由自己的「体块显示」开关与变形/振型原构形开关控制。
       for (const mesh of displayed.bodyObjects) {
-        groups.members.add(mesh)
+        groups.solids.add(mesh)
         solidPickables.push(mesh)
       }
       for (const mesh of displayed.inactiveObjects) {
@@ -5322,6 +5328,103 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           addDeformedPolyline(loop, colors)
           continue
         }
+        if (memberKindOf(member) === 'solid') {
+          if (solidDisplayPath(store.solidDisplayMode) === 'hidden') continue
+          const nodeIds = member.nodeIds ?? []
+          const vertexCount = nodeIds.length
+          if (vertexCount !== 4 && vertexCount !== 8) continue
+          const points = []
+          for (let index = 0; index < vertexCount; index += 1) {
+            const point = displacedPoint(
+              nodesByNodeId.get(nodeIds[index]),
+              displacements,
+              dofs,
+              scale,
+              warnOnce,
+            )
+            if (point === undefined) {
+              points.length = 0
+              break
+            }
+            points.push(point)
+          }
+          if (points.length !== vertexCount) continue
+          const vertexValues =
+            range === null
+              ? null
+              : Array.from({ length: vertexCount }, (_, index) => {
+                  const node = nodesByNodeId.get(nodeIds[index])
+                  return values[nodeOrderIndex(node)]
+                })
+          const vertexColors =
+            vertexValues === null ? null : vertexColorsForValues(vertexValues, range, { mode })
+          const edgePairs = vertexCount === 8 ? HEX8_EDGES : TET4_EDGES
+          if (wire) {
+            renderedResultObjects += 1
+            for (const [a, b] of edgePairs) {
+              const pa = points[a]
+              const pb = points[b]
+              wirePositions.push(pa[0], pa[1], pa[2], pb[0], pb[1], pb[2])
+              if (vertexColors === null) {
+                wireColors.push(
+                  deformedLineColor[0], deformedLineColor[1], deformedLineColor[2],
+                  deformedLineColor[0], deformedLineColor[1], deformedLineColor[2],
+                )
+              } else {
+                const ca = a * 3
+                const cb = b * 3
+                wireColors.push(
+                  vertexColors[ca],
+                  vertexColors[ca + 1],
+                  vertexColors[ca + 2],
+                  vertexColors[cb],
+                  vertexColors[cb + 1],
+                  vertexColors[cb + 2],
+                )
+              }
+            }
+          } else {
+            const positions = new Float32Array(edgePairs.length * 6)
+            const colors = vertexColors === null ? null : new Float32Array(edgePairs.length * 6)
+            for (let index = 0; index < edgePairs.length; index += 1) {
+              const [a, b] = edgePairs[index]
+              const offset = index * 6
+              const pa = points[a]
+              const pb = points[b]
+              positions[offset] = pa[0]
+              positions[offset + 1] = pa[1]
+              positions[offset + 2] = pa[2]
+              positions[offset + 3] = pb[0]
+              positions[offset + 4] = pb[1]
+              positions[offset + 5] = pb[2]
+              if (colors !== null) {
+                const ca = a * 3
+                const cb = b * 3
+                colors[offset] = vertexColors[ca]
+                colors[offset + 1] = vertexColors[ca + 1]
+                colors[offset + 2] = vertexColors[ca + 2]
+                colors[offset + 3] = vertexColors[cb]
+                colors[offset + 4] = vertexColors[cb + 1]
+                colors[offset + 5] = vertexColors[cb + 2]
+              }
+            }
+            if (colors === null) {
+              const segGeometry = new THREE.BufferGeometry()
+              segGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+              const segments = new THREE.LineSegments(segGeometry, palette.deformed)
+              segments.renderOrder = 999
+              groups.deformed.add(segments)
+              renderedResultObjects += 1
+            } else {
+              const segments = buildDeformedLineSegments(positions, colors, palette.deformedContour)
+              if (segments !== null) {
+                groups.deformed.add(segments)
+                renderedResultObjects += 1
+              }
+            }
+          }
+          continue
+        }
         const node0 = nodesByNodeId.get(member.nodeIds?.[0])
         const node1 = nodesByNodeId.get(member.nodeIds?.[1])
         if (node0 === undefined || node1 === undefined) continue
@@ -6090,16 +6193,36 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 云图会"切走 / 点一下就没"。
      */
     const repaintWireCloud = () => {
-      if (wireObjects.members === null) {
-        cloudValues = readCloudData()
-        return
-      }
       const cloud = readCloudData()
       cloudValues = cloud
-      const batch = wireObjects.members
-      batch.options = { ...batch.options, cloud }
-      updateWireMemberSelection(batch, selectedMemberSet())
-      requestRender()
+      const selectedIds = selectedMemberSet()
+      let repainted = false
+      if (wireObjects.members !== null) {
+        const batch = wireObjects.members
+        batch.options = { ...batch.options, cloud }
+        updateWireMemberSelection(batch, selectedIds)
+        repainted = true
+      }
+      if (solidPickables.length > 0) {
+        const cloudActive =
+          cloudValues !== null &&
+          (store.resultView === 'stress' || store.resultView === 'resultColor')
+        for (const mesh of solidPickables) {
+          const memberId = mesh.userData?.memberId
+          if (!Number.isFinite(memberId)) continue
+          if (cloudActive && cloudValues.map.has(memberId)) {
+            paintCloud(mesh, memberId)
+          } else {
+            mesh.geometry?.deleteAttribute?.('color')
+            mesh.material =
+              !cloudActive && selectedIds.has(memberId)
+                ? palette.selected
+                : baseMaterialFor(mesh)
+          }
+        }
+        repainted = true
+      }
+      if (repainted) requestRender()
     }
 
     const rebuildResults = () => {
@@ -6302,8 +6425,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const hideOriginal =
         (deformationHidden || modeHidden || frameStressHidden) && !store.showUndeformed
       const hidePlates = (deformationHidden || modeHidden) && !store.showUndeformed
+      const hideSolids = (deformationHidden || modeHidden) && !store.showUndeformed
       groups.members.visible = !hideOriginal
       groups.plates.visible = !hidePlates
+      groups.solids.visible = !hideSolids
       // 线框模式下原始模型不在 groups.members 里，而在 wireObjects 批次里：
       // 只改 groups 会留下“直线 + 变形曲线”两套线（P156 用户实测）。
       if (wireObjects.members !== null) wireObjects.members.object.visible = !hideOriginal
@@ -6370,8 +6495,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           ? palette.selectedPlate
           : baseMaterialFor(mesh)
       }
-      // 体块在框架线框 / 隐藏模式下也是独立网格，选中反馈不能漏掉它们。
+      // 体块在框架线框 / 隐藏模式下也是独立网格，选中反馈不能漏掉它们；
+      // 云图已经把颜色用掉时保留云图材质，与实体模式 updateSelection 同一口径。
+      const cloudActive =
+        cloudValues !== null &&
+        (store.resultView === 'stress' || store.resultView === 'resultColor')
       for (const mesh of solidPickables) {
+        if (cloudActive) continue
         if (!Number.isFinite(mesh.userData?.memberId)) continue
         mesh.material = selectedIds.has(mesh.userData.memberId)
           ? palette.selected
@@ -12513,7 +12643,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         wireCloud:
           !fullModelRebuild &&
           (cloudChanged || needsCloudRepaint) &&
-          displayPath(store.displayMode) === 'wire',
+          displayPath(store.displayMode) !== 'solid',
         loads: fullModelRebuild || loadRebuild,
         restraints: !fullModelRebuild && supportsToggle,
         releases: !fullModelRebuild && releasesToggle,

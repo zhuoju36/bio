@@ -296,3 +296,41 @@ test('buildBoxScreenActors：体块按全部棱边投影，非法体块不退回
     '回调返回空数组（顶点非法）时不能退回 from→to 假线段',
   )
 })
+
+test('buildBoxScreenActors：细分体块的多个单元行共享 member.id 时累积全部棱边，框选第 2 单元可命中', () => {
+  const elem1 = { id: 70, elementId: 701, from: [0, 0, 0], to: [1, 0, 0] }
+  const elem2 = { id: 70, elementId: 702, from: [10, 0, 0], to: [11, 0, 0] }
+  const actors = buildBoxScreenActors(
+    inputFor({
+      nodes: [],
+      isolatedJoints: [],
+      members: [elem1, elem2],
+      isPlateMember: () => false,
+      solidEdgesOf: (member) =>
+        member.elementId === 701
+          ? [
+              { from: [0, 0, 0], to: [1, 0, 0] },
+              { from: [1, 0, 0], to: [1, 1, 0] },
+            ]
+          : [
+              { from: [10, 0, 0], to: [11, 0, 0] },
+              { from: [11, 0, 0], to: [11, 1, 0] },
+            ],
+    }),
+    projectXY,
+  )
+  const solidSegments = actors.segments.filter((segment) => segment.id === 70)
+  assert.equal(solidSegments.length, 4, '两个细分体块单元的棱边必须全部累积，不能只投影第 1 个单元')
+  assert.deepEqual(
+    solidSegments.map((segment) => [segment.a, segment.b]),
+    [
+      [[0, 0], [1, 0]],
+      [[1, 0], [1, 1]],
+      [[10, 0], [11, 0]],
+      [[11, 0], [11, 1]],
+    ],
+  )
+  // 只框住第 2 个单元所在区域（远离第 1 个单元）：crossing 必须选中构件 70。
+  const pickElem2 = pickScreenBox(actors, { left: 9, top: -1, right: 12, bottom: 2 }, 'crossing')
+  assert.deepEqual(pickElem2.segments, [70])
+})

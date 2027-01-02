@@ -392,6 +392,12 @@ export async function openGroupsDialog(api) {
     groupTable.append(table)
   }
 
+  let selectedTable = null
+  const destroySelectedTable = () => {
+    selectedTable?.destroy()
+    selectedTable = null
+  }
+
   const renderSelected = () => {
     const panel = el('div', { class: 'bio-steel-selected' })
     panel.append(el('h4', { text: t('steel.ui.selected-members-count-filtering-or-paging-does-not-deselect-them', { count: selectionCount() }) }))
@@ -447,6 +453,7 @@ export async function openGroupsDialog(api) {
           removeSelected.textContent = t('steel.ui.remove-selected-members', { count: checked.size })
         },
       })
+      selectedTable = table
       panel.append(el('div', { class: 'bio-steel-toolbar' }, [removeSelected]), table.element)
       return panel
     }
@@ -576,6 +583,7 @@ export async function openGroupsDialog(api) {
   }
 
   const renderMembers = () => {
+    destroySelectedTable()
     memberList.replaceChildren()
     memberList.append(el('h4', { text: t('steel.ui.member-set-queried-on-demand-not-loaded-in-full') }))
     if (meta === null) {
@@ -675,7 +683,10 @@ export async function openGroupsDialog(api) {
     title: t('steel.ui.steel-design-group'),
     content,
     wide: true,
-    onClose: () => window.removeEventListener('bio:steel-changed', onSteelChanged),
+    onClose: () => {
+      destroySelectedTable()
+      window.removeEventListener('bio:steel-changed', onSteelChanged)
+    },
   })
   useDialogError(dialog, error)
   addButton(api, dialog.footer, t('steel.ui.close'), () => dialog.close())

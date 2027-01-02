@@ -6,6 +6,7 @@
  * 通过后使用服务端归一化结果，失败时保留上一个有效项目并显示诊断。
  */
 import { t } from './i18n.js'
+import { isEditableOriginRectSurface } from './project-state.js'
 import { PV_LAYOUT_STYLES } from './styles.js'
 
 export const PV_LAYOUT_PANEL_ID = 'bio-plugin-pv-layout.project'
@@ -32,12 +33,32 @@ function inputNumber(doc, min, step) {
   return input
 }
 
+function parseNumberInput(value) {
+  if (typeof value !== 'string') return Number.NaN
+  return value.trim() === '' ? Number.NaN : Number(value)
+}
+
 function boundingSize(surface) {
-  const xs = surface.outline.map((point) => point[0])
-  const ys = surface.outline.map((point) => point[1])
+  const outline = surface?.outline
+  if (!Array.isArray(outline) || outline.length === 0) {
+    return { width: 0, height: 0 }
+  }
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (let index = 0; index < outline.length; index += 1) {
+    const point = outline[index]
+    const x = point[0]
+    const y = point[1]
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+  }
   return {
-    width: Math.max(...xs) - Math.min(...xs),
-    height: Math.max(...ys) - Math.min(...ys),
+    width: maxX - minX,
+    height: maxY - minY,
   }
 }
 
@@ -116,10 +137,14 @@ export function createPvLayoutPanel(options) {
       roofWidth.dataset.field = 'roof-width-m'
       const roofHeight = inputNumber(doc, 0.1, 0.1)
       roofHeight.dataset.field = 'roof-height-m'
+      const roofHint = element(doc, 'p', 'bio-pv-note')
+      roofHint.dataset.role = 'pv-roof-hint'
+      roofHint.hidden = true
       roofSection.append(
         roofTitle,
         labelRow(doc, t('pv.layout.roof-width'), roofWidth),
         labelRow(doc, t('pv.layout.roof-height'), roofHeight),
+        roofHint,
       )
       root.append(roofSection)
 
@@ -177,19 +202,21 @@ export function createPvLayoutPanel(options) {
       buttonSave.addEventListener('click', () => {
         void onSave()
       })
-      roofWidth.addEventListener('change', () => {
-        void session.setRoofSizeMm(Number(roofWidth.value) * 1000, Number(roofHeight.value) * 1000)
-      })
-      roofHeight.addEventListener('change', () => {
-        void session.setRoofSizeMm(Number(roofWidth.value) * 1000, Number(roofHeight.value) * 1000)
-      })
+      const applyRoof = () => {
+        void session.setRoofSizeMm(
+          parseNumberInput(roofWidth.value) * 1000,
+          parseNumberInput(roofHeight.value) * 1000,
+        )
+      }
+      roofWidth.addEventListener('change', applyRoof)
+      roofHeight.addEventListener('change', applyRoof)
       const applyArray = () => {
         void session.setArrayBlock({
-          columns: Number(columns.value),
-          rows: Number(rows.value),
+          columns: parseNumberInput(columns.value),
+          rows: parseNumberInput(rows.value),
           orientation: orientation.value,
-          columnGapMm: Number(columnGap.value),
-          rowGapMm: Number(rowGap.value),
+          columnGapMm: parseNumberInput(columnGap.value),
+          rowGapMm: parseNumberInput(rowGap.value),
         })
       }
       columns.addEventListener('change', applyArray)
@@ -219,7 +246,8 @@ export function createPvLayoutPanel(options) {
         const project = state.project
         const surface = project?.roofs?.[0]?.surfaces?.[0]
         const array = project?.arrays?.[0]
-        setDisabled(state.busy === true)
+        const busy = state.busy === true
+        setDisabled(busy)
         projectMeta.textContent = project === null
           ? t('pv.layout.no-project')
           : `${project.name} · ${project.id}`
@@ -228,9 +256,18 @@ export function createPvLayoutPanel(options) {
           const size = boundingSize(surface)
           roofWidth.value = String(size.width / 1000)
           roofHeight.value = String(size.height / 1000)
+          const editableRoof = isEditableOriginRectSurface(surface)
+          roofWidth.disabled = busy || !editableRoof
+          roofHeight.disabled = busy || !editableRoof
+          roofHint.hidden = editableRoof
+          roofHint.textContent = editableRoof ? '' : t('pv.layout.roof-non-rect-hint')
         } else {
           roofWidth.value = ''
           roofHeight.value = ''
+          roofWidth.disabled = true
+          roofHeight.disabled = true
+          roofHint.hidden = true
+          roofHint.textContent = ''
         }
         if (array !== undefined) {
           columns.value = String(array.columns)

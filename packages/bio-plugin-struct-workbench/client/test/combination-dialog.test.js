@@ -650,3 +650,105 @@ test('对话框：取消不写；服务端错误原样显示且不关窗', async
   byClass(record.footer, 'combination-cancel').dispatch('click')
   assert.equal(record.isClosed(), true)
 })
+
+test('组合对话框：删除必须走 requireConfirm，异步确认防竞态并保持 reload 期间禁用（B3-M16）', async () => {
+  // 1. 缺少确认能力时拒绝删除并报错，不发请求。
+  {
+    const doc = createStubDocument()
+    const source = createSource(v4Document())
+    const { api, host, notifications } = makeApi(doc, source)
+    openCombinationDialog(api, { source, combination: v4Document().loadCombinations[0] })
+    const record = host.last()
+
+    byClass(record.footer, 'combination-delete').dispatch('click')
+    await flush()
+    assert.equal(source.calls.saveCombination.length, 0, '缺少确认能力不得静默删除')
+    assert.ok(notifications.some((entry) => entry.kind === 'error'))
+  }
+
+  // 2. 等待确认期间窗口关闭 → 确认返回 true 也不发删除请求。
+  {
+    const doc = createStubDocument()
+    const source = createSource(v4Document())
+    const { api, host } = makeApi(doc, source)
+    let resolveConfirm
+    openCombinationDialog(api, {
+      source,
+      combination: v4Document().loadCombinations[0],
+      confirm: () =>
+        new Promise((resolve) => {
+          resolveConfirm = resolve
+        }),
+    })
+    const record = host.last()
+
+    byClass(record.footer, 'combination-delete').dispatch('click')
+    record.handle.close()
+    resolveConfirm(true)
+    await flush()
+    assert.equal(source.calls.saveCombination.length, 0, '窗口已关闭不得继续删除')
+  }
+
+  // 3. 确认前锁定目标名、reload 完成前按钮保持禁用、完成后列表刷新。
+  {
+    const doc = createStubDocument()
+    let current = v4Document()
+    let resolveConfirm
+    let resolveReload
+    const source = createSource(current, {
+      document: () => current,
+      saveCombination(payload) {
+        if (payload.action === 'remove') {
+          current = {
+            ...current,
+            loadCombinations: current.loadCombinations.filter(
+              (item) => item.name !== payload.combinationName,
+            ),
+          }
+        }
+        return {
+          ok: true,
+          action: payload.action,
+          combinationName: payload.combinationName,
+        }
+      },
+    })
+    source.reload = () =>
+      new Promise((resolve) => {
+        source.calls.reload += 1
+        resolveReload = resolve
+      })
+    const { api, host, statuses } = makeApi(doc, source)
+    openCombinationDialog(api, {
+      source,
+      combination: current.loadCombinations[0],
+      confirm: () =>
+        new Promise((resolve) => {
+          resolveConfirm = resolve
+        }),
+    })
+    const record = host.last()
+
+    byClass(record.footer, 'combination-delete').dispatch('click')
+    // 确认挂起期间切换到第二条组合：删除目标仍是点击删除时的「基本组合」。
+    findByClass(record.root, 'combination-list-item')[1].dispatch('click')
+    await flush()
+    assert.equal(byClass(record.root, 'combination-name').value, current.loadCombinations[1].name)
+
+    resolveConfirm(true)
+    await flush()
+    assert.deepEqual(source.calls.saveCombination, [
+      { action: 'remove', combinationName: '基本组合' },
+    ])
+    assert.equal(byClass(record.footer, 'combination-ok').disabled, true, 'reload 完成前保持禁用')
+    assert.equal(byClass(record.footer, 'combination-delete').disabled, true)
+
+    resolveReload()
+    await flush()
+    assert.match(statuses.at(-1), /基本组合/)
+    const remaining = findByClass(record.root, 'combination-list-item').map(
+      (node) => node.dataset.combinationName,
+    )
+    assert.deepEqual(remaining, [v4Document().loadCombinations[1].name])
+  }
+})
