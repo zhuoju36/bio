@@ -114,6 +114,13 @@ function byClass(root, className) {
   return found[0]
 }
 
+/** Checkbox 的包装与 input 共用基类，这里按标签取真正可勾选/禁用的 input。 */
+function inputByClass(root, className) {
+  const found = findByClass(root, className).filter((element) => element.tagName === 'INPUT')
+  assert.equal(found.length, 1, `期望恰好一个 input.${className}，实际 ${found.length}`)
+  return found[0]
+}
+
 function maybeClass(root, className) {
   return findByClass(root, className)[0]
 }
@@ -547,6 +554,45 @@ test('对话框：预填文档里的工况，类型参数随类型切换重建',
   assert.equal(byClass(record.root, 'case-param-spec-subspaceExtra').value, '')
 })
 
+test('对话框：类型参数采用双列紧凑布局，宽块横跨两列', () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host, injectedStyles } = makeApi(doc, source)
+  openCaseDialog(api, { source, case: v4Document().loadCases[2] })
+  const record = host.last()
+
+  const params = byClass(record.root, 'case-params')
+  assert.equal(params.children.length, 6, '模态的六个参数都挂在参数网格里')
+  assert.ok(
+    params.children.every((child) =>
+      String(child.className).split(/\s+/).includes('case-param-row'),
+    ),
+    '普通参数各占一个网格单元',
+  )
+  const css = injectedStyles.map((entry) => entry.css).join('\n')
+  assert.match(
+    css,
+    /\.case-params \{[^}]*display: grid;[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/u,
+  )
+  assert.match(css, /\.case-params > \.case-param-row \{[^}]*min-height: var\(--bio-control-sm\);/u)
+  assert.match(
+    css,
+    /\.case-params > \.case-param-row \.bio-ui-form-row-text \{[^}]*flex: 0 0 88px;/u,
+  )
+  assert.match(
+    css,
+    /\.case-params > \.case-param-row \.bio-ui-form-row-control \{ flex-wrap: nowrap; \}/u,
+  )
+  assert.match(
+    css,
+    /\.case-params > \.case-param-row \.bio-ui-form-row-control > \.bio-ui-input,\s*\.bio-dialog \.case-params > \.case-param-row \.bio-ui-form-row-control > \.bio-ui-select \{[^}]*flex: 1 1 0;/u,
+  )
+  assert.match(
+    css,
+    /\.bio-dialog \.case-params > \.case-param-block,\s*\.bio-dialog \.case-params > \.case-stage-editor \{ grid-column: 1 \/ -1; \}/u,
+  )
+})
+
 test('对话框：锁定态仍可打开查看，应用 / 确定 / 删除禁用；解锁后恢复', () => {
   const doc = createStubDocument()
   const source = createSource(v4Document())
@@ -577,19 +623,20 @@ test('对话框：锁定态仍可打开查看，应用 / 确定 / 删除禁用�
   assert.equal(byClass(record.footer, 'case-delete').disabled, false)
 })
 
-test('对话框：「继续自」下拉只列已存在工况并排除自己，线性静力下单选被禁用', () => {
+test('对话框：初始条件分组按工况类型显示，「继续自」下拉排除自己', () => {
   const doc = createStubDocument()
   const source = createSource(v4Document())
   const { api, host } = makeApi(doc, source)
   openCaseDialog(api, { source, case: v4Document().loadCases[0] })
   const record = host.last()
 
+  const initialSection = byClass(record.root, 'case-initial-section')
   const zeroInput = byClass(record.root, 'case-initial-zero-input')
   const continueInput = byClass(record.root, 'case-initial-continue-input')
   const continueSelect = byClass(record.root, 'case-continues-from')
+  assert.equal(initialSection.hidden, true, '线性静力无需向用户显示初始条件')
   assert.equal(continueInput.disabled, true, '线性静力禁止续算')
   assert.equal(continueSelect.disabled, true)
-  assert.match(byClass(record.root, 'case-initial-hint').textContent, /线性静力从零状态开始/)
 
   const values = continueSelect.childNodes
     .filter((node) => node.nodeType === 1)
@@ -600,6 +647,7 @@ test('对话框：「继续自」下拉只列已存在工况并排除自己，�
   const typeSelect = byClass(record.root, 'case-type')
   typeSelect.value = 'nonlinear-static'
   typeSelect.dispatch('change')
+  assert.equal(byClass(record.root, 'case-initial-section').hidden, false)
   assert.equal(byClass(record.root, 'case-initial-continue-input').disabled, false)
   assert.equal(byClass(record.root, 'case-initial-zero-input').disabled, false)
   const nextSelect = byClass(record.root, 'case-continues-from')
@@ -607,6 +655,87 @@ test('对话框：「继续自」下拉只列已存在工况并排除自己，�
     nextSelect.childNodes.filter((node) => node.nodeType === 1).map((node) => node.value),
     ['', '风载', '模态'],
   )
+})
+
+test('对话框：不支持续算的工况类型都隐藏初始条件分组', () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, case: v4Document().loadCases[0] })
+  const record = host.last()
+
+  const typeSelect = byClass(record.root, 'case-type')
+  for (const type of [
+    'linear-static',
+    'modal',
+    'response-spectrum',
+    'buckling',
+    'staged-construction',
+  ]) {
+    typeSelect.value = type
+    typeSelect.dispatch('change')
+    assert.equal(
+      byClass(record.root, 'case-initial-section').hidden,
+      true,
+      `${type} 不应显示初始条件`,
+    )
+  }
+
+  // 时程工况必须先选非线性，才显示初始条件并允许继承。
+  typeSelect.value = 'time-history'
+  typeSelect.dispatch('change')
+  assert.equal(byClass(record.root, 'case-initial-section').hidden, true)
+  const linearity = byClass(record.root, 'case-param-spec-linearity')
+  linearity.value = 'nonlinear'
+  linearity.dispatch('change')
+  assert.equal(byClass(record.root, 'case-initial-section').hidden, false)
+  assert.equal(byClass(record.root, 'case-initial-continue-input').disabled, false)
+})
+
+test('对话框：切到不支持续算的类型会清除隐藏的继承状态', async () => {
+  const doc = createStubDocument()
+  const document = v4Document({
+    loadCases: [
+      ...v4Document().loadCases,
+      {
+        name: '非线性',
+        type: 'nonlinear-static',
+        loads: [{ pattern: '恒载样式', factor: 1 }],
+        spec: { type: 'nonlinear-static' },
+      },
+    ],
+  })
+  const source = createSource(document)
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, case: v4Document().loadCases[0] })
+  const record = host.last()
+
+  const typeSelect = byClass(record.root, 'case-type')
+  typeSelect.value = 'nonlinear-static'
+  typeSelect.dispatch('change')
+  const continueInput = byClass(record.root, 'case-initial-continue-input')
+  continueInput.checked = true
+  continueInput.dispatch('change')
+  const continueSelect = byClass(record.root, 'case-continues-from')
+  continueSelect.value = '非线性'
+  continueSelect.dispatch('change')
+  assert.equal(byClass(record.footer, 'case-ok').disabled, false)
+
+  typeSelect.value = 'modal'
+  typeSelect.dispatch('change')
+  assert.equal(byClass(record.root, 'case-initial-section').hidden, true)
+  assert.equal(byClass(record.root, 'case-initial-zero-input').checked, true)
+  assert.equal(byClass(record.root, 'case-initial-continue-input').checked, false)
+  assert.equal(
+    byClass(record.footer, 'case-ok').disabled,
+    false,
+    '隐藏的继承状态不能继续阻止保存',
+  )
+
+  byClass(record.footer, 'case-ok').dispatch('click')
+  await flush()
+  assert.equal('continuesFrom' in source.calls.saveCase[0].loadCase, false)
+  assert.equal(source.calls.saveCase[0].loadCase.type, 'modal')
 })
 
 test('对话框：新建线性静力 → create 请求体，确定后关窗', async () => {
@@ -618,9 +747,10 @@ test('对话框：新建线性静力 → create 请求体，确定后关窗', as
 
   // 新建即有唯一名称与第一条荷载样式引用（系数 1），无需先手动补行。
   assert.equal(byClass(record.root, 'case-name').value, '荷载工况 1')
-  const patternSelect = byClass(record.root, 'case-load-pattern-0')
-  assert.equal(patternSelect.value, '恒载样式')
-  assert.equal(byClass(record.root, 'case-load-factor-0').value, '1')
+  const firstRow = byClass(record.root, 'case-load-row-0')
+  assert.equal(firstRow.dataset.pattern, '恒载样式')
+  assert.equal(byClass(record.root, 'case-load-checkbox-0').checked, true)
+  assert.equal(byClass(firstRow, 'case-load-factor-0').value, '1')
   byClass(record.root, 'case-name').value = '恒载 2'
   byClass(record.root, 'case-name').dispatch('input')
   byClass(record.footer, 'case-ok').dispatch('click')
@@ -880,10 +1010,13 @@ test('对话框：左侧列出文档里的既有工况，点击载入表单，�
   byClass(record.root, 'case-list-new').dispatch('click')
   assert.equal(byClass(record.root, 'case-name').value, '荷载工况 1')
   assert.equal(byClass(record.root, 'case-type').value, 'linear-static')
-  assert.equal(byClass(record.root, 'case-load-pattern-0').value, '恒载样式')
+  assert.equal(
+    byClass(record.root, 'case-load-row-0').dataset.pattern,
+    '恒载样式',
+  )
 })
 
-test('对话框：样式区块只对静力工况显示、位于表单最后，样式/系数/删除同一行', async () => {
+test('对话框：样式区块只对静力工况显示、位于表单最后，并采用紧凑清单', async () => {
   const doc = createStubDocument()
   const source = createSource(v4Document())
   const { api, host, injectedStyles } = makeApi(doc, source)
@@ -896,16 +1029,58 @@ test('对话框：样式区块只对静力工况显示、位于表单最后，�
   const sections = Array.from(form.children).filter((element) => element.tagName === 'SECTION')
   assert.equal(sections.at(-1), section, '样式区块位于所有类型参数之后')
 
-  const row = byClass(record.root, 'case-load-row')
+  const rows = findByClass(record.root, 'case-load-row')
+  assert.deepEqual(
+    rows.map((row) => row.dataset.pattern),
+    ['恒载样式', '风载样式'],
+    '清单列出全部可用荷载样式',
+  )
+  const row = rows[0]
   assert.deepEqual(
     Array.from(row.children).map((element) => element.tagName),
-    ['SELECT', 'DIV', 'BUTTON'],
-    '样式 / 系数 / 删除按钮三者在同一行',
+    ['TD', 'TD', 'TD', 'TD'],
+    '勾选 / 样式 / 类型 / 系数四列在同一行',
   )
-  assert.match(row.children[2].className, /case-load-remove/)
+  assert.match(row.children[0].className, /case-load-cell-check/)
+  assert.match(row.children[1].className, /case-load-cell-name/)
+  assert.match(row.children[2].className, /case-load-cell-kind/)
+  assert.match(row.children[3].className, /case-load-cell-factor/)
+  assert.equal(row.children[1].textContent, '恒载样式')
+  assert.equal(row.children[2].textContent, '恒载')
+  const headers = byClass(record.root, 'case-load-table').children[0].children[0].children
+  assert.deepEqual(
+    headers.map((header) => header.className),
+    [
+      'case-load-cell-check',
+      'case-load-cell-name',
+      'case-load-cell-kind',
+      'case-load-cell-factor',
+    ],
+    '表头与数据行共用列宽类，固定表格布局才不会四列均分',
+  )
+  assert.equal(byClass(record.root, 'case-load-count').textContent, '已选 1 / 2 个样式')
+  assert.equal(inputByClass(rows[0], 'case-load-checkbox').checked, true)
+  assert.equal(inputByClass(rows[1], 'case-load-checkbox').checked, false)
+  assert.equal(byClass(rows[1], 'case-load-factor').disabled, true)
+  const sectionHead = Array.from(section.children).find((child) =>
+    String(child.className).split(/\s+/).includes('bio-ui-section-head'),
+  )
+  assert.ok(sectionHead !== undefined, '缺少 Section 标题行')
+  const loadsHeader = byClass(section, 'case-loads-header')
+  assert.equal(loadsHeader.parentNode, sectionHead, '批量操作应挂在「样式」标题同一行')
+  assert.deepEqual(
+    loadsHeader.children.map((element) => element.tagName),
+    ['SPAN', 'BUTTON', 'BUTTON'],
+    '标题行右侧是已选计数 / 全选 / 全不选',
+  )
 
   const css = injectedStyles.map((entry) => entry.css).join('\n')
-  assert.match(css, /\.case-load-row \{[^}]*flex-wrap: nowrap/u)
+  assert.match(css, /\.case-loads-section > \.bio-ui-section-head \{[^}]*flex-direction: row;/u)
+  assert.match(css, /\.case-loads-header \{[^}]*margin-left: auto;/u)
+  assert.match(css, /\.case-loads-scroll \{[^}]*max-height: 180px;/u)
+  assert.match(css, /\.case-load-table \{[^}]*border-collapse: collapse;/u)
+  assert.match(css, /\.case-load-cell-factor \.bio-ui-input-control \{[^}]*height: var\(--bio-control-sm\);/u)
+  assert.match(css, /\.case-initial-section\[hidden\] \{ display: none; \}/u)
   assert.match(css, /\.case-loads-section\[hidden\] \{ display: none; \}/u)
 
   const typeSelect = byClass(record.root, 'case-type')
@@ -920,6 +1095,104 @@ test('对话框：样式区块只对静力工况显示、位于表单最后，�
   typeSelect.value = 'nonlinear-static'
   typeSelect.dispatch('change')
   assert.equal(byClass(record.root, 'case-loads-section').hidden, false)
+})
+
+test('对话框：勾选管理参与样式，系数随后启用，保存只带已勾选样式', async () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source })
+  const record = host.last()
+
+  let rows = findByClass(record.root, 'case-load-row')
+  const secondCheckbox = inputByClass(rows[1], 'case-load-checkbox')
+  secondCheckbox.checked = true
+  secondCheckbox.dispatch('change')
+  rows = findByClass(record.root, 'case-load-row')
+  assert.equal(inputByClass(rows[1], 'case-load-checkbox').checked, true)
+  assert.equal(byClass(rows[1], 'case-load-factor-1').disabled, false)
+  assert.equal(byClass(record.root, 'case-load-count').textContent, '已选 2 / 2 个样式')
+
+  const secondFactor = byClass(rows[1], 'case-load-factor-1')
+  secondFactor.value = '0.6'
+  secondFactor.dispatch('input')
+  const firstCheckbox = byClass(rows[0], 'case-load-checkbox-0')
+  firstCheckbox.checked = false
+  firstCheckbox.dispatch('change')
+  rows = findByClass(record.root, 'case-load-row')
+  assert.equal(inputByClass(rows[0], 'case-load-checkbox').checked, false)
+  assert.equal(byClass(rows[0], 'case-load-factor').disabled, true)
+  assert.equal(byClass(record.root, 'case-load-count').textContent, '已选 1 / 2 个样式')
+
+  byClass(record.footer, 'case-ok').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.saveCase[0].loadCase.loads, [
+    { pattern: '风载样式', factor: 0.6 },
+  ])
+})
+
+test('对话框：样式清单支持全选 / 全不选，并同步计数和保存闸门', async () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source })
+  const record = host.last()
+
+  byClass(record.root, 'case-load-select-all').dispatch('click')
+  let rows = findByClass(record.root, 'case-load-row')
+  assert.deepEqual(
+    rows.map((row) => inputByClass(row, 'case-load-checkbox').checked),
+    [true, true],
+  )
+  assert.equal(byClass(record.root, 'case-load-count').textContent, '已选 2 / 2 个样式')
+  assert.equal(byClass(record.root, 'case-load-clear').disabled, false)
+
+  byClass(record.root, 'case-load-clear').dispatch('click')
+  rows = findByClass(record.root, 'case-load-row')
+  assert.deepEqual(
+    rows.map((row) => inputByClass(row, 'case-load-checkbox').checked),
+    [false, false],
+  )
+  assert.equal(byClass(record.root, 'case-load-count').textContent, '已选 0 / 2 个样式')
+  assert.equal(byClass(record.root, 'case-load-clear').disabled, true)
+  assert.equal(byClass(record.root, 'case-load-select-all').disabled, false)
+  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
+})
+
+test('对话框：悬空的旧样式引用仍显示在清单中，可取消勾选移除', async () => {
+  const doc = createStubDocument()
+  const document = v4Document()
+  const brokenCase = {
+    name: '旧工况',
+    type: 'linear-static',
+    loads: [
+      { pattern: '已删除样式', factor: 1 },
+      { pattern: '恒载样式', factor: 1 },
+    ],
+    spec: { type: 'linear-static' },
+  }
+  const source = createSource(document)
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, case: brokenCase })
+  const record = host.last()
+
+  let rows = findByClass(record.root, 'case-load-row')
+  assert.deepEqual(rows.map((row) => row.dataset.pattern), [
+    '恒载样式',
+    '风载样式',
+    '已删除样式',
+  ])
+  const danglingRow = rows[2]
+  assert.match(danglingRow.className, /case-load-row--missing/)
+  assert.equal(inputByClass(danglingRow, 'case-load-checkbox').checked, true)
+  assert.equal(byClass(danglingRow, 'case-load-cell-kind').textContent, '（不在文档中）')
+
+  const danglingCheckbox = inputByClass(danglingRow, 'case-load-checkbox')
+  danglingCheckbox.checked = false
+  danglingCheckbox.dispatch('change')
+  rows = findByClass(record.root, 'case-load-row')
+  assert.deepEqual(rows.map((row) => row.dataset.pattern), ['恒载样式', '风载样式'])
+  assert.equal(byClass(record.root, 'case-load-count').textContent, '已选 1 / 2 个样式')
 })
 
 /* ───────── 时程工况：旧字段只读 + 新「样式 + 函数」输入 ───────── */

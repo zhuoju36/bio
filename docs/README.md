@@ -26,6 +26,7 @@
 - [result-persistence.md](result-persistence.md) — 求解结果持久化
 - [result-view-switching.md](result-view-switching.md) — 结果视图切换
 - [time-history-result-retention.md](time-history-result-retention.md) — 时程结果保留策略
+- [modal-end-state-stiffness.md](modal-end-state-stiffness.md) — 非线性末态切线模态（下一版本需求）
 - [solid-elements.md](solid-elements.md) — 实体单元
 - [solve-sidecar.md](solve-sidecar.md) — 求解器 sidecar 协议与运行
 - [roadmap-solve-backends.md](roadmap-solve-backends.md) — 求解后端路线图

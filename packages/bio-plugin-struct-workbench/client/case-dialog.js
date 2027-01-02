@@ -12,7 +12,7 @@
  *
  * ```
  * 名称 [恒载]        类型 [线性静力 ▾]
- * 荷载样式  [恒载样式 ×1.0] [+ 添加]
+ * 样式清单  [☑ 恒载样式  恒载  1.0]  [全选] [全不选]  已选 1 / 2
  * 初始条件  (•) 从零开始  ( ) 继承认工况 [— ▾]
  * ── 类型参数（随类型切换）──
  * 模态：阶数 / 质量源 / 方法 / 收敛参数    屈曲：阶数 / 参考工况
@@ -58,6 +58,7 @@ import { resolveConfirm } from './dialog-confirm.js'
 import { bindLockedButton, dialogLockReason, dialogLocked } from './lock-rules.js'
 
 import {
+  LOAD_CASE_KIND_OPTIONS,
   createDialogKit,
   ensureDialogFormStyles,
   messageOf,
@@ -2395,18 +2396,47 @@ export function openCaseDialog(api, options = {}) {
     className: 'case-loads-section',
   })
   const loadsHeader = kit.element('div', 'bio-form-toolbar case-loads-header')
-  const addLoadButton = kit.button({
-    label: t('workbench.case.dialog.add'),
-    className: 'case-load-add',
+  const selectAllLoadsButton = kit.button({
+    label: t('workbench.run-cases.select-all'),
+    className: 'case-load-select-all',
+    size: 'sm',
+    variant: 'secondary',
     onClick: () => {
-      draft.loads = [...draft.loads, { pattern: '', factor: '1' }]
+      const selectedNames = new Set(
+        draft.loads.map((row) => String(row?.pattern ?? '').trim()),
+      )
+      const additions = [...patternNamesOf(currentDocument)]
+        .filter((name) => !selectedNames.has(name))
+        .map((pattern) => ({ pattern, factor: '1' }))
+      if (additions.length === 0) return
+      draft.loads = [...draft.loads, ...additions]
       renderLoads()
       refresh()
     },
   })
-  loadsHeader.append(addLoadButton.element)
+  const clearLoadsButton = kit.button({
+    label: t('workbench.run-cases.clear'),
+    className: 'case-load-clear',
+    size: 'sm',
+    variant: 'secondary',
+    onClick: () => {
+      if (draft.loads.length === 0) return
+      draft.loads = []
+      renderLoads()
+      refresh()
+    },
+  })
+  const loadsCount = kit.element('span', 'case-load-count')
+  loadsHeader.append(loadsCount, selectAllLoadsButton.element, clearLoadsButton.element)
   const loadsHost = kit.element('div', 'bio-form-block case-loads')
-  loadsSection.body.append(loadsHeader, loadsHost)
+  // Section 原语先渲染标题行再渲染 body；把批量操作挂在标题行里，才能与
+  // 「样式」同一行靠右，而不是单独占一整行。
+  const loadsSectionHead = Array.from(loadsSection.element.children).find((child) =>
+    String(child.className ?? '').split(/\s+/).includes('bio-ui-section-head'),
+  )
+  if (loadsSectionHead === undefined) loadsSection.body.append(loadsHeader)
+  else loadsSectionHead.append(loadsHeader)
+  loadsSection.body.append(loadsHost)
 
   /* ── 初始条件 ────────────────────────────────────────────────── */
   const initialSection = kit.section({
@@ -2689,65 +2719,167 @@ export function openCaseDialog(api, options = {}) {
     }
   }
 
-  /** 重建荷载样式行。 */
+  /** 重建样式清单：勾选即参与本工况，系数只对已勾选样式生效。 */
   function renderLoads() {
     loadsHost.replaceChildren()
-    const patternNames = [...patternNamesOf(currentDocument)]
+    const patterns = []
+    const seenPatterns = new Set()
+    for (const pattern of Array.isArray(currentDocument?.patterns) ? currentDocument.patterns : []) {
+      if (
+        pattern === null ||
+        typeof pattern !== 'object' ||
+        typeof pattern.name !== 'string' ||
+        pattern.name.trim() === '' ||
+        seenPatterns.has(pattern.name)
+      ) {
+        continue
+      }
+      seenPatterns.add(pattern.name)
+      patterns.push(pattern)
+    }
+    const patternByName = new Map(patterns.map((pattern) => [pattern.name, pattern]))
+    const draftIndicesByName = new Map()
     for (let index = 0; index < draft.loads.length; index += 1) {
-      const row = draft.loads[index] ?? { pattern: '', factor: '1' }
-      const rowNode = kit.element('div', `bio-form-row case-load-row case-load-row-${index}`)
-      const choices = [
-        { value: '', label: t('workbench.auto.389bb91670') },
-        ...patternNames.map((patternName) => ({
-          value: patternName,
-          label: patternName,
-        })),
-      ]
-      // 悬空引用（文档里已没有该样式）必须仍然显示，否则用户会以为它是空白行。
-      if (row.pattern !== '' && !patternNames.includes(row.pattern)) {
-        choices.unshift({
-          value: row.pattern,
-          label: `${row.pattern}${t('workbench.not-in-document')}`,
+      const name = String(draft.loads[index]?.pattern ?? '').trim()
+      const indices = draftIndicesByName.get(name) ?? []
+      indices.push(index)
+      draftIndicesByName.set(name, indices)
+    }
+    const rows = []
+    const kindLabelOf = (kind) =>
+      LOAD_CASE_KIND_OPTIONS.find((option) => option.value === kind)?.label ??
+      String(kind ?? '?')
+    for (const pattern of patterns) {
+      const indices = draftIndicesByName.get(pattern.name) ?? []
+      if (indices.length === 0) {
+        rows.push({
+          pattern: pattern.name,
+          name: pattern.name,
+          kind: kindLabelOf(pattern.kind),
+          selected: false,
+          index: null,
+          factor: '',
+        })
+      } else {
+        for (const index of indices) {
+          rows.push({
+            pattern: pattern.name,
+            name: pattern.name,
+            kind: kindLabelOf(pattern.kind),
+            selected: true,
+            index,
+            factor: String(draft.loads[index]?.factor ?? '1'),
+          })
+        }
+      }
+      draftIndicesByName.delete(pattern.name)
+    }
+    // 悬空 / 空引用不静默丢弃：保留为已勾选但标红的行，用户可以取消勾选以移除。
+    for (const [pattern, indices] of draftIndicesByName) {
+      for (const index of indices) {
+        rows.push({
+          pattern,
+          name: pattern === '' ? t('workbench.case.load.unselected-pattern') : pattern,
+          kind: t('workbench.not-in-document'),
+          selected: true,
+          index,
+          factor: String(draft.loads[index]?.factor ?? '1'),
         })
       }
-      const patternSelect = kit.select({
-        className: `case-load-pattern case-load-pattern-${index}`,
-        options: choices,
-        value: row.pattern,
-      })
-      bindInvalid(`loads[${index}].pattern`, patternSelect)
-      const updatePattern = () => {
-        draft.loads[index] = { ...draft.loads[index], pattern: patternSelect.value }
-        refresh()
-      }
-      patternSelect.native.addEventListener('input', updatePattern)
-      patternSelect.native.addEventListener('change', updatePattern)
-      const factorInput = kit.number({
-        className: `case-load-factor case-load-factor-${index}`,
-        value: row.factor,
-      })
-      bindInvalid(`loads[${index}].factor`, factorInput)
-      factorInput.native.addEventListener('input', () => {
-        draft.loads[index] = { ...draft.loads[index], factor: factorInput.value }
-        refresh()
-      })
-      const removeButton = kit.button({
-        label: '×',
-        className: `case-load-remove case-load-remove-${index}`,
-        variant: 'danger',
-        title: t('workbench.case.dialog.delete-load', { index: index + 1 }),
-        onClick: () => {
-          draft.loads = draft.loads.filter((_item, at) => at !== index)
+    }
+
+    loadsCount.textContent = t('workbench.case.load.selected-count', {
+      selected: rows.filter((row) => row.selected).length,
+      total: rows.length,
+    })
+    selectAllLoadsButton.setDisabled(patterns.length === 0)
+    clearLoadsButton.setDisabled(draft.loads.length === 0)
+    if (rows.length === 0) {
+      loadsHost.append(kit.note('case-load-empty', t('workbench.case.load.no-patterns')))
+      return
+    }
+
+    const scroll = kit.element('div', 'case-loads-scroll')
+    const table = kit.element('table', 'case-load-table')
+    const head = kit.element('thead')
+    const headRow = kit.element('tr')
+    for (const [label, className] of [
+      ['', 'case-load-cell-check'],
+      [t('workbench.pattern'), 'case-load-cell-name'],
+      [t('workbench.type'), 'case-load-cell-kind'],
+      [t('workbench.case.load.column.factor'), 'case-load-cell-factor'],
+    ]) {
+      headRow.append(kit.element('th', className, label))
+    }
+    head.append(headRow)
+    table.append(head)
+    const body = kit.element('tbody')
+    for (const entry of rows) {
+      const missing = entry.index !== null && !patternByName.has(entry.pattern)
+      const rowNode = kit.element(
+        'tr',
+        `case-load-row${entry.index === null ? '' : ` case-load-row-${entry.index}`}${
+          missing ? ' case-load-row--missing' : ''
+        }`,
+      )
+      rowNode.dataset.pattern = entry.pattern
+      const checkCell = kit.element('td', 'case-load-cell-check')
+      const box = kit.checkbox({
+        checked: entry.selected,
+        className: `case-load-checkbox${
+          entry.index === null ? '' : ` case-load-checkbox-${entry.index}`
+        }`,
+        onChange: (checked) => {
+          if (checked === true) {
+            if (entry.index === null) {
+              draft.loads = [...draft.loads, { pattern: entry.pattern, factor: '1' }]
+            }
+          } else if (entry.index !== null) {
+            draft.loads = draft.loads.filter((_item, at) => at !== entry.index)
+          }
           renderLoads()
           refresh()
         },
       })
-      rowNode.append(patternSelect.element, factorInput.element, removeButton.element)
-      loadsHost.append(rowNode)
+      box.native.dataset.patternName = entry.pattern
+      box.native.dataset.loadIndex = entry.index === null ? '' : String(entry.index)
+      box.native.setAttribute(
+        'aria-label',
+        t('workbench.case.load.include', { pattern: entry.name }),
+      )
+      checkCell.append(box.element)
+
+      const nameCell = kit.element('td', 'case-load-cell-name', entry.name)
+      nameCell.title = entry.name
+      const kindCell = kit.element('td', 'case-load-cell-kind', entry.kind)
+      const factorCell = kit.element('td', 'case-load-cell-factor')
+      const factorInput = kit.number({
+        className: `case-load-factor${
+          entry.index === null ? '' : ` case-load-factor-${entry.index}`
+        }`,
+        value: entry.factor,
+        placeholder: '1',
+      })
+      factorInput.native.setAttribute(
+        'aria-label',
+        t('workbench.case.load.factor-for', { pattern: entry.name }),
+      )
+      factorInput.setDisabled(entry.index === null)
+      if (entry.index !== null) {
+        const index = entry.index
+        bindInvalid(`loads[${index}].factor`, factorInput)
+        factorInput.native.addEventListener('input', () => {
+          draft.loads[index] = { ...draft.loads[index], factor: factorInput.value }
+          refresh()
+        })
+      }
+      factorCell.append(factorInput.element)
+      rowNode.append(checkCell, nameCell, kindCell, factorCell)
+      body.append(rowNode)
     }
-    if (draft.loads.length === 0) {
-      loadsHost.append(kit.note('case-load-empty', t('workbench.case.dialog.loads-empty')))
-    }
+    table.append(body)
+    scroll.append(table)
+    loadsHost.append(scroll)
   }
 
   /** 重建「继续自」下拉：只列**文档里已存在的工况**，并排除自己。 */
@@ -2880,7 +3012,12 @@ export function openCaseDialog(api, options = {}) {
       })
       // 不登记到 paramControls：readDraft 会用 control.value 覆盖草稿，而这里的
       // 值是 'legacy:dead' 这类**界面编码**，不是文档字段。选择时已直接写草稿。
-      const row = kit.field({ label: t('workbench.case.mass.source'), row: true, control })
+      const row = kit.field({
+        label: t('workbench.case.mass.source'),
+        row: true,
+        control,
+        className: 'case-param-row',
+      })
       add(row.element)
       return control
     }
@@ -4062,9 +4199,18 @@ export function openCaseDialog(api, options = {}) {
     draft = before
     loadsSection.element.hidden = !caseUsesPatternLoads(draft.type)
     if (typeChanged) renderParams()
-    renderContinueOptions(draft.continuesFrom)
 
     const policy = continuationPolicy(draft.type, draft.params)
+    // 初始条件只对有"继承前置工况"语义的类型有意义；不支持的工况整组不显示。
+    // 隐藏时同时清掉继承状态，避免用户看不到却仍被校验拦住、或把旧状态带进保存。
+    if (!policy.allowed) {
+      draft.initial = 'zero'
+      draft.continuesFrom = ''
+    }
+    initialSection.element.hidden = !policy.allowed
+    zero.input.checked = draft.initial !== 'continue'
+    continuation.input.checked = draft.initial === 'continue'
+    renderContinueOptions(draft.continuesFrom)
     zero.input.disabled = false
     continuation.input.disabled = !policy.allowed
     continueSelect.setDisabled(!policy.allowed || draft.initial !== 'continue')
@@ -4318,7 +4464,7 @@ export function openCaseDialog(api, options = {}) {
 }
 
 /**
- * 工况对话框的专用样式（P7.3 阶段编辑器 + 样式引用行）。
+ * 工况对话框的专用样式（P7.3 阶段编辑器 + 样式清单）。
  *
  * 为什么走 `api.injectStylesOnce` 而不是内联样式 / 裸 `<style>`：
  * `pnpm run check:styles` 只允许 token 文件写色值、只允许几何/画布写内联样式；
@@ -4326,10 +4472,92 @@ export function openCaseDialog(api, options = {}) {
  * 这里的色值全部取 `var(--bio-*)` token，不出现裸十六进制。
  */
 const CASE_DIALOG_STYLES = `
-.bio-dialog .case-load-row { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--bio-space-2); }
-.bio-dialog .case-load-row > .bio-ui-select { flex: 1 1 0; width: auto; min-width: 0; }
-.bio-dialog .case-load-row > .bio-ui-input { flex: 0 0 88px; width: 88px; min-width: 0; }
-.bio-dialog .case-load-row > .bio-ui-btn { flex: 0 0 auto; }
+.bio-dialog .case-params {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  column-gap: var(--bio-space-4);
+  row-gap: var(--bio-space-1);
+}
+.bio-dialog .case-params > .case-param-row {
+  min-height: var(--bio-control-sm);
+  padding: 0;
+  gap: var(--bio-space-2);
+}
+.bio-dialog .case-params > .case-param-row .bio-ui-form-row-text {
+  flex: 0 0 88px;
+  width: 88px;
+}
+.bio-dialog .case-params > .case-param-row .bio-ui-form-row-label {
+  font-size: var(--bio-font-sm);
+  line-height: 1.3;
+}
+.bio-dialog .case-params > .case-param-row .bio-ui-form-row-control { flex-wrap: nowrap; }
+.bio-dialog .case-params > .case-param-row .bio-ui-form-row-control > .bio-ui-input,
+.bio-dialog .case-params > .case-param-row .bio-ui-form-row-control > .bio-ui-select {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.bio-dialog .case-params > .case-param-row .bio-ui-select,
+.bio-dialog .case-params > .case-param-row .bio-ui-input-control {
+  height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-2);
+  font-size: var(--bio-font-sm);
+}
+.bio-dialog .case-params > .case-param-block,
+.bio-dialog .case-params > .case-stage-editor { grid-column: 1 / -1; }
+.bio-dialog .case-loads-section > .bio-ui-section-head {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--bio-space-2);
+}
+.bio-dialog .case-loads-section > .bio-ui-section-head .bio-ui-section-title { flex: none; }
+.bio-dialog .case-loads-header {
+  margin-left: auto;
+  flex-wrap: nowrap;
+  gap: var(--bio-space-2);
+}
+.bio-dialog .case-loads-scroll {
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+}
+.bio-dialog .case-load-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--bio-font-sm);
+}
+.bio-dialog .case-load-table th,
+.bio-dialog .case-load-table td {
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border-bottom: 1px solid var(--bio-line);
+  text-align: left;
+  vertical-align: middle;
+}
+.bio-dialog .case-load-table th {
+  color: var(--bio-text-dim);
+  font-weight: var(--bio-weight-medium, 500);
+}
+.bio-dialog .case-load-table tr:last-child td { border-bottom: none; }
+.bio-dialog .case-load-cell-check { width: 2rem; line-height: 0; }
+.bio-dialog .case-load-cell-check .bio-ui-checkbox { vertical-align: middle; }
+.bio-dialog .case-load-cell-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bio-dialog .case-load-cell-kind { width: 5rem; color: var(--bio-text-dim); white-space: nowrap; }
+.bio-dialog .case-load-cell-factor { width: 6rem; }
+.bio-dialog .case-load-cell-factor .bio-ui-input { width: 88px; min-width: 0; }
+.bio-dialog .case-load-cell-factor .bio-ui-input-control {
+  height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-2);
+  font-size: var(--bio-font-sm);
+}
+.bio-dialog .case-load-row--missing .case-load-cell-name,
+.bio-dialog .case-load-row--missing .case-load-cell-kind { color: var(--bio-warn); }
+.bio-dialog .case-initial-section[hidden] { display: none; }
 .bio-dialog .case-loads-section[hidden] { display: none; }
 .bio-dialog .case-stage-editor { display: flex; flex-direction: column; gap: 8px; }
 .bio-dialog .case-stage-mode { gap: 6px; }

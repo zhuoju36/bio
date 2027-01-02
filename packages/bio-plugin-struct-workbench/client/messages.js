@@ -2461,6 +2461,12 @@ export const workbenchMessages = {
     'workbench.case.load.factor': "第 {index} 条引用的参与系数必须是有限数（不能留空）。",
     'workbench.case.load.factor-zero': "第 {index} 条引用的参与系数是 0：系数 0 等于不引用该样式，它会在结果里静默消失。要排除该样式请删除这条引用。",
     'workbench.case.load.empty': "{label}必须至少引用一个荷载样式：空工况算出来是零，却会以\"已求解\"的身份出现在结果里。",
+    'workbench.case.load.selected-count': "已选 {selected} / {total} 个样式",
+    'workbench.case.load.column.factor': "系数",
+    'workbench.case.load.include': "参与本工况：{pattern}",
+    'workbench.case.load.factor-for': "{pattern} 的参与系数",
+    'workbench.case.load.unselected-pattern': "（未选择样式）",
+    'workbench.case.load.no-patterns': "文档里还没有荷载样式，请先在「定义 → 荷载样式…」新建。",
     'workbench.case.initial.missing': "初始条件选了「继承前置工况」，请选择要继承的工况（或改回\"从零开始\"）。",
     'workbench.case.continue.self': "不能从自己续算：自指让这条工况永远无法确定初始状态。",
     'workbench.case.continue.missing': "继续自的工况 {target} 不在当前文档中；现有工况：{known}",
@@ -2502,8 +2508,6 @@ export const workbenchMessages = {
     'workbench.case.dialog.new': "+ 新建",
     'workbench.case.dialog.list-empty': "文档里还没有工况。",
     'workbench.case.dialog.unnamed-row': "（第 {index} 条无名称）",
-    'workbench.case.dialog.delete-load': "删除第 {index} 条样式引用",
-    'workbench.case.dialog.loads-empty': "还没有引用任何荷载样式。",
     'workbench.case.dialog.choose-predecessor': "— 选择前置工况 —",
     'workbench.case.dialog.no-cases': "（文档里还没有可用工况）",
     'workbench.case.dialog.case-name-placeholder': "选择或输入工况名",
@@ -6349,6 +6353,12 @@ export const workbenchMessages = {
     'workbench.case.load.factor': "The factor of reference {index} must be a finite number (it cannot be blank).", // needs-review
     'workbench.case.load.factor-zero': "The factor of reference {index} is 0: a zero factor equals not referencing the pattern, which would silently vanish from the results. To exclude the pattern, delete this reference.", // needs-review
     'workbench.case.load.empty': "{label} must reference at least one load pattern: an empty case computes zero yet appears in the results as \"solved\".", // needs-review
+    'workbench.case.load.selected-count': "{selected} of {total} patterns selected", // needs-review
+    'workbench.case.load.column.factor': "Factor", // needs-review
+    'workbench.case.load.include': "Include in this case: {pattern}", // needs-review
+    'workbench.case.load.factor-for': "Factor for {pattern}", // needs-review
+    'workbench.case.load.unselected-pattern': "(no pattern selected)", // needs-review
+    'workbench.case.load.no-patterns': "No load patterns yet; create one under \"Define → Load Patterns…\" first.", // needs-review
     'workbench.case.initial.missing': "The initial condition is \"inherit predecessor\", so choose the case to inherit (or switch back to \"from zero\").", // needs-review
     'workbench.case.continue.self': "A case cannot continue from itself: self-reference makes the initial state indeterminate forever.", // needs-review
     'workbench.case.continue.missing': "The predecessor case {target} is not in the current document; existing cases: {known}", // needs-review
@@ -6390,8 +6400,6 @@ export const workbenchMessages = {
     'workbench.case.dialog.new': "+ New", // needs-review
     'workbench.case.dialog.list-empty': "No cases in the document yet.", // needs-review
     'workbench.case.dialog.unnamed-row': "(row {index} has no name)", // needs-review
-    'workbench.case.dialog.delete-load': "Delete pattern reference {index}", // needs-review
-    'workbench.case.dialog.loads-empty': "No load patterns referenced yet.", // needs-review
     'workbench.case.dialog.choose-predecessor': "— Choose predecessor case —", // needs-review
     'workbench.case.dialog.no-cases': "(no available cases in the document yet)", // needs-review
     'workbench.case.dialog.case-name-placeholder': "Choose or type a case name", // needs-review
