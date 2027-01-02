@@ -40,7 +40,7 @@
  *  1. **id 漂移**：构件 / 支座 / 编组 / 样式的 id 由 store 的 `nextId` 分配。
  *     手写一份后，任何人往模型里加一根梁都要重排一堆引用；脚本按几何查 id，
  *     改参数不会让引用悄悄指错对象。
- *  2. **校验失真**：示例必须能被 `validateProjectDocumentV7` 与 `derive` 接受。
+ *  2. **校验失真**：示例必须能被 `validateProjectDocumentV8` 与 `derive` 接受。
  *     脚本在写盘前**真的**跑这两道门，失败就不产出文件——而不是生成一份
  *     "看起来完整、打开才发现坏"的 JSON。
  *  3. **口径分叉**：工作区实例与仓库样本必须同源。脚本一次生成两份样本与
@@ -95,7 +95,7 @@ import { fileURLToPath } from 'node:url'
 import { encodeIfcGuid } from '@building-in-one/bio-core'
 import {
   StructSpecializationRegistry,
-  validateProjectDocumentV7,
+  validateProjectDocumentV8,
 } from '@building-in-one/bio-struct-analysis'
 import { StructModelStore, generateFrame } from '@building-in-one/bio-struct-model'
 
@@ -132,19 +132,21 @@ const SPANS = [6, 6]
 /** 层高 3.6m × 3 层，总高 10.8m。 */
 const STORY_HEIGHTS = [3.6, 3.6, 3.6]
 /** 柱 500×500。 */
-const COLUMN_SECTION = { name: '竖向框架 500×500', shape: 'rect', params: { b: 0.5, h: 0.5 } }
+const COLUMN_SECTION = { name: '竖向框架 500×500', width: 0.5, height: 0.5 }
 /** 梁 300×600。 */
-const BEAM_SECTION = { name: '水平框架 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }
+const BEAM_SECTION = { name: '水平框架 300×600', width: 0.3, height: 0.6 }
 /** 楼板厚 120mm（仅主样本的壳板用；只导荷虚面不需要厚度）。 */
 const SLAB_THICKNESS = 0.12
 /** C30：E = 30 GPa、ν = 0.2、ρ = 2500 kg/m³、α = 1.0e-5 /K。 */
 const MATERIAL = {
   name: 'C30',
   kind: 'concrete',
-  E: 3.0e10,
-  nu: 0.2,
-  density: 2500,
-  alphaT: 1.0e-5,
+  elastic: {
+    E: 3.0e7,
+    nu: 0.2,
+    density: 24.516625,
+    alpha: 1.0e-5,
+  },
 }
 /** 恒载楼面（N/m²，向下为正）。 */
 const FLOOR_DEAD = 5000
@@ -255,11 +257,11 @@ function installWorkspace(root, name, text) {
 function checkDocument(label, store, document) {
   // 入参是 v7 文档：v7 校验器只覆盖引用层与拓扑（v6 校验器的几何检查读不到
   // joints），所以这里必须用 v7 入口而不是 `validateProjectDocument`。
-  const validation = validateProjectDocumentV7(document)
+  const validation = validateProjectDocumentV8(document)
   const errors = validation.issues.filter((issue) => issue.severity === 'error')
   const warnings = validation.issues.filter((issue) => issue.severity === 'warning')
   if (errors.length > 0) {
-    console.error(`✗ ${label}：validateProjectDocumentV7 失败（${errors.length} 条 error）：`)
+    console.error(`✗ ${label}：validateProjectDocumentV8 失败（${errors.length} 条 error）：`)
     for (const issue of errors) console.error(`  - [${issue.code}] ${issue.message}`)
     process.exit(1)
   }
@@ -326,16 +328,25 @@ function buildFrame(config) {
 
   // 自定义截面必须**先存在**再交给 generateFrame：生成器不从名字解析尺寸
   //（"竖向框架 500×500"改个名字就改刚度、且没有任何提示，那是隐式约定）。
-  store.addFrameSection({
-    name: COLUMN_SECTION.name,
-    shape: COLUMN_SECTION.shape,
-    params: { ...COLUMN_SECTION.params },
-  })
-  store.addFrameSection({
-    name: BEAM_SECTION.name,
-    shape: BEAM_SECTION.shape,
-    params: { ...BEAM_SECTION.params },
-  })
+  const materialId = store.addMaterial({ ...MATERIAL })
+  const addSection = (definition) =>
+    store.addFrameSection({
+      name: definition.name,
+      family: 'frame',
+      kind: 'uniform',
+      parts: [
+        {
+          id: 'part-1',
+          role: 'concrete',
+          materialId,
+          shape: 'rect',
+          width: definition.width,
+          height: definition.height,
+        },
+      ],
+    })
+  addSection(COLUMN_SECTION)
+  addSection(BEAM_SECTION)
 
   const report = generateFrame(store, {
     name: config.name,
@@ -367,7 +378,7 @@ function buildFrame(config) {
   const ys = [...xs]
   const zs = storyLevels(STORY_HEIGHTS)
   // v7 的唯一文档出口（`snapshot()` 的 v6 编辑视图已删除）。
-  const document = store.documentV7()
+  const document = store.documentV8()
   const { columns, beams, slabs } = classifyMembers(document)
   const columnByKey = new Map()
   // 风荷载锚在**柱顶** joint 上（v7 的结点荷载直接引用 joint，不再写 member-end）。
@@ -397,7 +408,7 @@ function buildFrame(config) {
 function addStoryGroups(editable, frame, out) {
   const storyGroups = []
   for (let story = 0; story < STORY_HEIGHTS.length; story++) {
-    const groupId = editable.addGroupV7({
+    const groupId = editable.addGroupV8({
       kind: 'storey',
       name: `${story + 1}F`,
       membership: 'explicit',
@@ -415,7 +426,7 @@ function addStoryGroups(editable, frame, out) {
         .map((beam) => beam.id),
     ]
     for (const memberId of memberIds) {
-      editable.updateMemberV7(memberId, { groupIds: [groupId] }, 'patch')
+      editable.updateMemberV8(memberId, { groupIds: [groupId] }, 'patch')
     }
     out.push({ name: `${story + 1}F`, id: groupId, members: memberIds.length })
   }
@@ -553,33 +564,35 @@ function buildMainDocument() {
       spec: { type: 'modal', numModes: 6, method: 'eigen' },
     })
 
-    // 反应谱：以模态为前置，内联**演示谱**（不是规范谱），CQC、ζ=0.05。
+    // 反应谱：以模态为前置，引用命名**演示谱**（不是规范谱），CQC、ζ=0.05。
+    const spectrumId = editable.addResponseSpectrum({
+      name: '反应谱',
+      points: [
+        { period: 0, value: 1.5 },
+        { period: 0.1, value: 3.0 },
+        { period: 0.2, value: 3.2 },
+        { period: 0.3, value: 3.0 },
+        { period: 0.5, value: 2.2 },
+        { period: 0.75, value: 1.5 },
+        { period: 1.0, value: 1.1 },
+        { period: 1.5, value: 0.7 },
+        { period: 2.0, value: 0.5 },
+        { period: 3.0, value: 0.3 },
+        { period: 4.0, value: 0.2 },
+      ],
+      damping: 0.05,
+      unit: 'm/s²',
+      interpolation: 'linear',
+    })
     addCase({
       name: '反应谱',
       type: 'response-spectrum',
       spec: {
         type: 'response-spectrum',
         modalCase: '模态',
-        spectrum: {
-          kind: 'inline',
-          valueKind: 'acceleration',
-          interpolation: 'linear',
-          // 周期 (s) → 伪加速度 (m/s²)。平台段 + 下降段的手写量级，
-          // 只用于演示"能算、能看形状"，不代表任何规范。
-          points: [
-            { period: 0, value: 1.5 },
-            { period: 0.1, value: 3.0 },
-            { period: 0.2, value: 3.2 },
-            { period: 0.3, value: 3.0 },
-            { period: 0.5, value: 2.2 },
-            { period: 0.75, value: 1.5 },
-            { period: 1.0, value: 1.1 },
-            { period: 1.5, value: 0.7 },
-            { period: 2.0, value: 0.5 },
-            { period: 3.0, value: 0.3 },
-            { period: 4.0, value: 0.2 },
-          ],
-        },
+        // 周期 (s) → 伪加速度 (m/s²)。平台段 + 下降段的手写量级，
+        // 只用于演示"能算、能看形状"，不代表任何规范。
+        spectrumId,
         combination: 'cqc',
         damping: 0.05,
       },
@@ -643,11 +656,11 @@ function buildMainDocument() {
     summary.combinations = combinations.map((combination) => combination.name)
   })
 
-  const document = store.documentV7()
+  const document = store.documentV8()
   // 汇总从**最终文档**读，而不是手工 push：generateFrame 建的「恒载」样式 /
   // 工况不在本函数里，手工记会漏（报告里的数字必须与文档一致）。
   summary.members = document.members.length
-  summary.supports = document.supports.length
+  summary.supports = document.joints.filter((joint) => joint.support !== undefined).length
   summary.slabs = slabIds.length
   summary.patterns = document.patterns.map((pattern) => ({ name: pattern.name, kind: pattern.kind }))
   summary.cases = document.loadCases.map((loadCase) => ({ name: loadCase.name, type: loadCase.type }))
@@ -711,9 +724,9 @@ function buildNonlinearDocument() {
     summary.cases.push({ name: '几何非线性', type: 'nonlinear-static' })
   })
 
-  const document = store.documentV7()
+  const document = store.documentV8()
   summary.members = document.members.length
-  summary.supports = document.supports.length
+  summary.supports = document.joints.filter((joint) => joint.support !== undefined).length
   summary.slabs = slabIds.length
   summary.patterns = document.patterns.map((pattern) => ({ name: pattern.name, kind: pattern.kind }))
   summary.cases = document.loadCases.map((loadCase) => ({ name: loadCase.name, type: loadCase.type }))
@@ -779,7 +792,7 @@ function buildStagedDocument() {
       const { corners, ...rest } = definition
       return { ...rest, joints: editable.addJoints(corners).map((joint) => joint.id) }
     })
-    const surfaceIds = editable.addMembersV7(surfaceMembers, { refresh: false })
+    const surfaceIds = editable.addMembersV8(surfaceMembers, { refresh: false })
     summary.slabs = surfaceIds.length
     const slabByLevel = new Map()
     for (const [index, id] of surfaceIds.entries()) {
@@ -855,9 +868,9 @@ function buildStagedDocument() {
     })
   })
 
-  const document = store.documentV7()
+  const document = store.documentV8()
   summary.members = document.members.length
-  summary.supports = document.supports.length
+  summary.supports = document.joints.filter((joint) => joint.support !== undefined).length
   summary.patterns = document.patterns.map((pattern) => ({ name: pattern.name, kind: pattern.kind }))
   summary.cases = document.loadCases.map((loadCase) => ({ name: loadCase.name, type: loadCase.type }))
   return { store, document, summary, frame }

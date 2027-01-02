@@ -10,9 +10,11 @@
  * 需要的 femrs WASM 产物路径由 `FEMRS_MODULE` 给出，缺省按仓库相对位置找
  * `../fem-rs/crates/fem-wasm/pkg/femrs.js`。
  *
- * 链路：StructModel（坐标几何）→ normalizeDocumentV8（v8 文档）→
+ * 链路：StructModel（坐标几何）→ normalizeDocumentV8（当前 v10 文档）→
  * validateProjectDocumentV8（validate=0）→ deriveAnalysisModelV8（IR）→
  * FemrsSolver.solve（非线性静力，真内核）→ 打印位移 / 膜力 / 松弛。
+ *
+ * 只生成示例文档、不跑求解：`node examples/tension-membrane/solve.ts --docs-only`
  */
 import { existsSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -40,13 +42,18 @@ const CANDIDATES = [
   resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
 ]
-const FEMRS_PATH = CANDIDATES.find((candidate) => existsSync(candidate))
-if (FEMRS_PATH === undefined) {
-  throw new Error(
-    '找不到 femrs 的 WASM 产物：请先在 fem-rs 仓库执行\n' +
-      '  cd crates/fem-wasm && wasm-pack build --target nodejs --release --no-opt --out-dir pkg --out-name femrs\n' +
-      '或用 FEMRS_MODULE 指向 femrs.js。',
-  )
+const DOCUMENTS_ONLY = process.argv.includes('--docs-only')
+
+function requireFemrsPath(): string {
+  const found = CANDIDATES.find((candidate) => existsSync(candidate))
+  if (found === undefined) {
+    throw new Error(
+      '找不到 femrs 的 WASM 产物：请先在 fem-rs 仓库执行\n' +
+        '  cd crates/fem-wasm && wasm-pack build --target nodejs --release --no-opt --out-dir pkg --out-name femrs\n' +
+        '或用 FEMRS_MODULE 指向 femrs.js。',
+    )
+  }
+  return found
 }
 
 /* ─────────────────────────── 参数 ─────────────────────────── */
@@ -57,7 +64,7 @@ const E_PA = 1.0e9 // 膜材弹性模量（PVC 涂层织物量级）
 const NU = 0.3
 const THICKNESS = 1.0e-3 // 1 mm
 const DENSITY_KG_M3 = 1.2e3
-const DENSITY_KN_M3 = (DENSITY_KG_M3 * 9.80665) / 1000 // v8 材料密度单位 kN/m³
+const DENSITY_KN_M3 = (DENSITY_KG_M3 * 9.80665) / 1000 // 文档材料密度单位 kN/m³
 const PRESTRAIN = -0.01 // 无应力应变：负 = 预张（等双轴 1%）
 const WIND = 50 // Pa（风压，沿 +Z）
 const G = 9.80665
@@ -72,7 +79,7 @@ const MATERIAL: StructMaterial = {
   name: 'PVC 膜材',
   kind: 'other',
   elastic: {
-    E: E_PA / 1000, // v8 材料 E 单位 kPa
+    E: E_PA / 1000, // 文档 E 单位 kPa
     nu: NU,
     density: DENSITY_KN_M3,
   },
@@ -166,7 +173,7 @@ function buildModel(options: {
 /**
  * 把四条边上的 joint 设成完全固定。
  *
- * v8 的支座是**结点属性**（`joints[].support`），不是独立数组（ADR-0057）。
+ * 当前文档的支座是**结点属性**（`joints[].support`），不是独立数组（ADR-0057）。
  * 方膜的边界 joint 坐标就在 x/y 的 0 或 SPAN 上。
  */
 function fixBoundary(document: ProjectDocumentV8): ProjectDocumentV8 {
@@ -197,7 +204,13 @@ function centerDeflection(q: number, n0: number, a: number): number {
   return (16 * q * a * a * sum) / (Math.PI ** 4 * n0)
 }
 
-const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH }) })
+let solverInstance: FemrsSolver | null = null
+function requireSolver(): FemrsSolver {
+  if (solverInstance === null) {
+    solverInstance = new FemrsSolver({ load: createNodeLoader({ modulePath: requireFemrsPath() }) })
+  }
+  return solverInstance
+}
 
 /** 一个工况的完整链路：文档 → 校验 → 派生 → 求解。 */
 async function run(
@@ -214,8 +227,15 @@ async function run(
     }
     throw new Error(`${label} 的文档未通过校验（${validation.issues.length} 条）`)
   }
-  // 把 v8 文档写出来（可直接在应用里打开；也是本算例的可核对输入）。
-  writeFileSync(resolve(HERE, `tension-membrane-${label === '风压 50 Pa' ? 'wind' : 'self-weight'}.v8.json`), `${JSON.stringify(document, null, 2)}\n`)
+  // 把当前 v10 文档写出来（可直接在应用里打开；也是本算例的可核对输入）。
+  writeFileSync(resolve(HERE, `tension-membrane-${label === '风压 50 Pa' ? 'wind' : 'self-weight'}.v10.json`), `${JSON.stringify(document, null, 2)}\n`)
+  if (DOCUMENTS_ONLY) {
+    console.log(`\n── ${label} ──`)
+    console.log(`  文档校验：${validation.issues.length} 条问题（validate.ok = ${validation.ok}）`)
+    console.log(`  已写出 v10 文档，跳过求解。`)
+    return
+  }
+  const solver = requireSolver()
   const derived = deriveAnalysisModelV8(document)
   const elementTypes = [...new Set(derived.model.elements.map((element) => element.type))]
   const result = await solver.solve(derived.model)
@@ -276,12 +296,17 @@ async function main(): Promise<void> {
     DENSITY_KG_M3 * THICKNESS * G,
   )
 
+  if (DOCUMENTS_ONLY) {
+    console.log('\n--docs-only：两份 v10 示例文档已写出，未运行求解。')
+    return
+  }
+
   // 3) 纯压松弛：预应变取正值（自由膨胀被四边固定约束 ⇒ 机械应变为压）→ 全部松弛
   const compressed = buildModel({ prestrainX: 0.002, prestrainY: 0.002, wind: 0, selfWeight: false })
   const document = fixBoundary(normalizeDocumentV8(compressed))
   const validation = validateProjectDocumentV8(document)
   const derived = deriveAnalysisModelV8(document)
-  const result = await solver.solve(derived.model)
+  const result = await requireSolver().solve(derived.model)
   const solved = staticResultOf(result.cases['风压'])
   const forces = solved?.tensionMembraneForces ?? []
   const slack = forces.filter((force) => force.slack).length

@@ -23,11 +23,16 @@ node examples/tension-membrane/solve.ts
 ```
 
 脚本打印的是**真内核**结果（`FemrsSolver` → `solveNonlinear` → 内核 `tension_membrane4`），
-不是替身模块。运行后还会写出两份 **v8 文档**（已通过 `validateProjectDocumentV8`，
-可直接在应用里打开）：
+不是替身模块。运行后还会写出两份 **v10 文档**（已通过当前版本校验，可直接在应用里打开）：
 
-- `tension-membrane-wind.v8.json`（风压 50 Pa）
-- `tension-membrane-self-weight.v8.json`（自重）
+- `tension-membrane-wind.v10.json`（风压 50 Pa）
+- `tension-membrane-self-weight.v10.json`（自重）
+
+只重新生成示例文档、不跑求解：
+
+```bash
+node examples/tension-membrane/solve.ts --docs-only
+```
 
 ## 参数
 
