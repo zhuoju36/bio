@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 
 import plugin, { PLUGIN_ID, SITE_CONTEXT_SERVICE_ID } from '../index.js'
-import { SITE_STRING_KEYS, serializeSiteContext } from '../site-context.js'
+import { SITE_STRING_KEYS, serializeSiteContext } from '@building-in-one/bio-site-context'
 
 const CONTEXT = {
   version: 1,

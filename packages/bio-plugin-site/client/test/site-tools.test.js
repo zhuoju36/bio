@@ -20,7 +20,7 @@ import { test } from 'node:test'
 
 import { createSiteClientTools, SITE_TOOL_NAMES } from '../tools.js'
 import { createSiteSession } from '../site-session.js'
-import { SITE_STRING_KEYS, serializeSiteContext } from '../site-context.js'
+import { SITE_STRING_KEYS, serializeSiteContext } from '@building-in-one/bio-site-context'
 
 /** 1 m² = 1e6 mm² 的正方形红线（10 m × 10 m）。 */
 const SQUARE = [

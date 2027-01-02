@@ -841,6 +841,24 @@ const BIO_GEOM_DIST = resolvePackageDistDir(
   import.meta.url,
   resolve(HERE, '../../packages/bio-geom'),
 )
+/**
+ * 场地上下文纯契约：建筑场地插件与光伏基础包按裸模块名
+ * `@building-in-one/bio-site-context` import，浏览器使用同一份校验/序列化实现。
+ */
+const BIO_SITE_CONTEXT_DIST = resolvePackageDistDir(
+  '@building-in-one/bio-site-context',
+  import.meta.url,
+  resolve(HERE, '../../packages/bio-site-context'),
+)
+/**
+ * 太阳几何与遮挡纯计算：日照插件与后续光伏插件共用，避免两条独立的太阳
+ * 位置/阴影实现漂移。
+ */
+const BIO_SOLAR_DIST = resolvePackageDistDir(
+  '@building-in-one/bio-solar',
+  import.meta.url,
+  resolve(HERE, '../../packages/bio-solar'),
+)
 
 /** femrs WASM 产物：构建物，不入库，按多个候选路径探测。 */
 const FEMRS_CANDIDATES = [
@@ -13108,6 +13126,14 @@ async function handleRequest(
       if (pathname.startsWith('/vendor/bio-geom/')) {
         const name = safe(pathname.slice('/vendor/bio-geom/'.length))
         return name === null ? null : join(BIO_GEOM_DIST, name)
+      }
+      if (pathname.startsWith('/vendor/bio-site-context/')) {
+        const name = safe(pathname.slice('/vendor/bio-site-context/'.length))
+        return name === null ? null : join(BIO_SITE_CONTEXT_DIST, name)
+      }
+      if (pathname.startsWith('/vendor/bio-solar/')) {
+        const name = safe(pathname.slice('/vendor/bio-solar/'.length))
+        return name === null ? null : join(BIO_SOLAR_DIST, name)
       }
       if (pathname.startsWith('/plugins/')) {
         // /plugins/<id>/<任意相对路径> → 该插件客户端目录下的文件（含软链越界检查）

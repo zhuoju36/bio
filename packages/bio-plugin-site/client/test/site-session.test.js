@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { SITE_STRING_KEYS, markRole, parseSiteContext, serializeSiteContext } from '../site-context.js'
+import { SITE_STRING_KEYS, markRole, parseSiteContext, serializeSiteContext } from '@building-in-one/bio-site-context'
 import { createSiteSession } from '../site-session.js'
 
 /** 最小响应替身：只实现 session 用到的 ok/status/json。 */

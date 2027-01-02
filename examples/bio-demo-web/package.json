@@ -59,6 +59,8 @@
     "@building-in-one/bio-sdf": "workspace:*",
     "@building-in-one/bio-sdk": "workspace:*",
     "@building-in-one/bio-settings": "workspace:*",
+    "@building-in-one/bio-site-context": "workspace:*",
+    "@building-in-one/bio-solar": "workspace:*",
     "@building-in-one/bio-solid": "workspace:*",
     "@building-in-one/bio-struct-analysis": "workspace:*",
     "@building-in-one/bio-struct-from-draft": "workspace:*",

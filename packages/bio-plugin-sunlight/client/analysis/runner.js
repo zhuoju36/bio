@@ -58,13 +58,13 @@
  * `onError(error)`。这样调用方只用回调也不会产生 unhandled rejection。
  */
 
-import { buildTriangleBvh } from './bvh.js'
+import { buildTriangleBvh } from '@building-in-one/bio-solar'
 import {
   DEFAULT_SUNLIGHT_EPSILON,
   accumulateSunlightMinutes,
   computeSunlightStats,
   countAboveHorizon,
-} from './accumulate.js'
+} from '@building-in-one/bio-solar'
 
 const F32 = Float32Array
 

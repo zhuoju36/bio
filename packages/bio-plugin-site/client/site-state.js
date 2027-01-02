@@ -26,7 +26,7 @@ import {
   normalizeSiteContext,
   normalizeTerrain,
   polygonArea2d,
-} from './site-context.js'
+} from '@building-in-one/bio-site-context'
 
 /** 城市预设（经纬度写死常量；海拔不预设，留给用户按项目填）。 */
 export const SITE_CITY_PRESETS = Object.freeze([

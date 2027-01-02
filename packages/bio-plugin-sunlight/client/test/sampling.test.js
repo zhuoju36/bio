@@ -17,7 +17,7 @@ import {
   MAX_GRID_SAMPLES,
   horizontalGridSamples,
   vertexSamples,
-} from '../analysis/sampling.js'
+} from '@building-in-one/bio-solar'
 
 /** 一个正方形 body：4 个唯一顶点，但 positions 里重复了一次（8 个条目）。 */
 function duplicatedQuad(bodyId = 'quad') {

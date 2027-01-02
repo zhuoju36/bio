@@ -21,9 +21,9 @@ import {
   installWorkerMessageHandler,
   normalizeRunMessage,
 } from '../sunlight-worker.js'
-import { accumulateSunlightMinutes } from '../analysis/accumulate.js'
-import { buildTriangleBvh } from '../analysis/bvh.js'
-import { sunVectorsForWindow } from '../analysis/sun-samples.js'
+import { accumulateSunlightMinutes } from '@building-in-one/bio-solar'
+import { buildTriangleBvh } from '@building-in-one/bio-solar'
+import { sunVectorsForWindow } from '@building-in-one/bio-solar'
 
 const BEIJING = Object.freeze({
   latitude: 39.9,

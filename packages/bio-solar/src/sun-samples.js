@@ -33,8 +33,8 @@
  * 冬季）由 `accumulate.js` 记 0。
  */
 
-import { normalizeDegrees, sunPositionAt } from '../solar-position.js'
-import { directionFromAltAz } from '../sun-path.js'
+import { normalizeDegrees, sunPositionAt } from './solar-position.js'
+import { directionFromAltAz } from './sun-path.js'
 
 const F32 = Float32Array
 const F64 = Float64Array

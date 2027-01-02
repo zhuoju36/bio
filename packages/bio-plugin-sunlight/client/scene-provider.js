@@ -53,8 +53,8 @@
 
 import * as THREE from 'three'
 
-import { solarPosition } from './solar-position.js'
-import { directionFromAltAz, sunPathSamples } from './sun-path.js'
+import { solarPosition } from '@building-in-one/bio-solar'
+import { directionFromAltAz, sunPathSamples } from '@building-in-one/bio-solar'
 import {
   stateDateInput,
   stateInstantUtcMs,

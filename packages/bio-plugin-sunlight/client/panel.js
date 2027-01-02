@@ -31,7 +31,7 @@ import {
   stateInstantUtcMs,
   stateSunlightInput,
 } from './viewer-state.js'
-import { solarPosition } from './solar-position.js'
+import { solarPosition } from '@building-in-one/bio-solar'
 import { t } from './i18n.js'
 
 /** 面板 id（带插件命名空间；宿主按它去重与定位）。 */

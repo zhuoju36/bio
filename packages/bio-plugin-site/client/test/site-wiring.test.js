@@ -23,7 +23,7 @@ import plugin, {
   SITE_SCENE_PROVIDER_ID,
   SITE_TAB,
 } from '../index.js'
-import { SITE_STRING_KEYS, serializeSiteContext } from '../site-context.js'
+import { SITE_STRING_KEYS, serializeSiteContext } from '@building-in-one/bio-site-context'
 
 const CONTEXT = {
   version: 1,

@@ -43,7 +43,7 @@ import {
   SITE_CONTEXT_SERVICE_ID,
   SITE_ROLES,
   SITE_STRING_KEYS,
-} from './site-context.js'
+} from '@building-in-one/bio-site-context'
 import { createSiteSession } from './site-session.js'
 import { createSitePanel, SITE_PANEL_ID, SITE_SECTIONS } from './site-panel.js'
 import { createSiteSceneProvider, SITE_SCENE_PROVIDER_ID } from './scene-provider.js'

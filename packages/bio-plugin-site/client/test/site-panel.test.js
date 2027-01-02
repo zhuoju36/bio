@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { SITE_STRING_KEYS, serializeSiteContext } from '../site-context.js'
+import { SITE_STRING_KEYS, serializeSiteContext } from '@building-in-one/bio-site-context'
 import { createSiteSession } from '../site-session.js'
 import { createSiteState } from '../site-state.js'
 import { SITE_PANEL_ID, createSitePanel } from '../site-panel.js'

@@ -1,0 +1,38 @@
+{
+  "name": "@building-in-one/bio-pv-core",
+  "version": "0.1.12",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "BiO 屋顶光伏纯核心：类型化项目模型、校验、屋面局部阵列派生与方案摘要；无 DOM / three 依赖",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-pv-core"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-pv-core#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}

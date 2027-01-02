@@ -1,0 +1,40 @@
+{
+  "name": "@building-in-one/bio-site-context",
+  "version": "0.1.12",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "BiO 场地上下文纯契约库：SiteContext 校验、序列化、真北 / 地形 / 遮挡数据与文档读写；无 DOM / three 依赖",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-site-context"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-site-context#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@building-in-one/bio-i18n": "workspace:*"
+  }
+}

@@ -13,10 +13,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { buildTriangleBvh } from '../analysis/bvh.js'
-import { accumulateSunlightMinutes } from '../analysis/accumulate.js'
+import { buildTriangleBvh } from '@building-in-one/bio-solar'
+import { accumulateSunlightMinutes } from '@building-in-one/bio-solar'
 import { createSunlightRunner } from '../analysis/runner.js'
-import { sunVectorsForWindow } from '../analysis/sun-samples.js'
+import { sunVectorsForWindow } from '@building-in-one/bio-solar'
 
 const BEIJING = Object.freeze({
   latitude: 39.9,

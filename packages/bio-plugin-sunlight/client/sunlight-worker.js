@@ -43,13 +43,13 @@
  * Transferable。这是 M2 的一条硬约束（见 ADR-0064 §3 的只读桥接）。
  */
 
-import { buildTriangleBvh } from './analysis/bvh.js'
+import { buildTriangleBvh } from '@building-in-one/bio-solar'
 import {
   DEFAULT_SUNLIGHT_EPSILON,
   accumulateSunlightMinutes,
   computeSunlightStats,
   countAboveHorizon,
-} from './analysis/accumulate.js'
+} from '@building-in-one/bio-solar'
 
 const F32 = Float32Array
 

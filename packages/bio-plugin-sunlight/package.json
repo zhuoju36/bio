@@ -39,7 +39,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@building-in-one/bio-i18n": "workspace:*"
+    "@building-in-one/bio-i18n": "workspace:*",
+    "@building-in-one/bio-solar": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.13",
