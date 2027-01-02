@@ -144,6 +144,35 @@ function newCase(
   }
 }
 
+/** 让一个样式同时被施工阶段、时程荷载与质量源按名引用。 */
+function addIndirectPatternReferences(store: StructModelStore, patternName: string): void {
+  store.addMassSource({
+    name: '样式质量源',
+    loadPatterns: [{ pattern: patternName, factor: 1 }],
+  })
+  store.addTimeFunction({ name: '样式改名用波', kind: 'trig', a: 1, b: 1 })
+  store.addCase({
+    name: '施工阶段工况',
+    type: 'staged-construction',
+    spec: {
+      type: 'staged-construction',
+      stages: [{ name: 'S1', activates: [3], loads: [{ pattern: patternName, factor: 1 }] }],
+    },
+  })
+  store.addCase({
+    name: '时程工况',
+    type: 'time-history',
+    spec: {
+      type: 'time-history',
+      linearity: 'linear',
+      method: 'direct',
+      dt: 0.01,
+      steps: 10,
+      timeHistoryLoads: [{ pattern: patternName, function: '样式改名用波', scale: 1 }],
+    },
+  })
+}
+
 /** 一份与文档无关的新截面定义（id 由仓库分配）。 */
 function newSection(name = '新截面'): Omit<FrameSection, 'id'> {
   return {
@@ -779,7 +808,7 @@ test('删除守卫：仍被工况引用的样式拒绝删除并列出工况', ()
 
   assert.throws(
     () => store.removePattern(patternId),
-    /仍被 1 个工况引用：.*恒载/,
+    /仍被 1 处引用：工况「恒载」/,
   )
   assert.ok(store.patternsV8().find((pattern) => pattern.id === patternId), '拒绝删除后样式必须原样保留')
 
@@ -792,6 +821,83 @@ test('删除守卫：仍被工况引用的样式拒绝删除并列出工况', ()
   assert.ok(store.patternsV8().find((pattern) => pattern.id === patternId), '撤销删除样式必须恢复定义')
   store.undo()
   assert.ok(store.getCase('恒载'), '再撤销一次应恢复工况')
+})
+
+test('样式改名：施工阶段 / 时程荷载 / 质量源引用在同一命令内同步，撤销一起恢复', () => {
+  const store = createStore()
+  const patternId = store.addPattern({
+    name: '联动样式',
+    kind: 'dead',
+    loads: [{ kind: 'line', member: 3, direction: 'global-Z', q: -1_000 }],
+  })
+  addIndirectPatternReferences(store, '联动样式')
+
+  store.updatePattern(patternId, {
+    name: '联动样式（改）',
+    kind: 'dead',
+    loads: [{ kind: 'line', member: 3, direction: 'global-Z', q: -1_000 }],
+  })
+  const document = store.documentV8()
+  const staged = document.loadCases.find((loadCase) => loadCase.name === '施工阶段工况')
+  assert.equal(
+    staged?.type === 'staged-construction' ? staged.spec.stages[0]?.loads?.[0]?.pattern : undefined,
+    '联动样式（改）',
+    '施工阶段增量荷载必须跟随样式改名',
+  )
+  const timeHistory = document.loadCases.find((loadCase) => loadCase.name === '时程工况')
+  assert.equal(
+    timeHistory?.type === 'time-history'
+      ? timeHistory.spec.timeHistoryLoads?.[0]?.pattern
+      : undefined,
+    '联动样式（改）',
+    '时程「样式 + 函数」绑定必须跟随样式改名',
+  )
+  assert.equal(
+    store.massSources()[0]?.loadPatterns?.[0]?.pattern,
+    '联动样式（改）',
+    '质量源的样式引用必须跟随样式改名',
+  )
+
+  assert.equal(store.undo(), true)
+  const restored = store.documentV8()
+  const restoredStaged = restored.loadCases.find((loadCase) => loadCase.name === '施工阶段工况')
+  assert.equal(
+    restoredStaged?.type === 'staged-construction'
+      ? restoredStaged.spec.stages[0]?.loads?.[0]?.pattern
+      : undefined,
+    '联动样式',
+  )
+  const restoredTimeHistory = restored.loadCases.find((loadCase) => loadCase.name === '时程工况')
+  assert.equal(
+    restoredTimeHistory?.type === 'time-history'
+      ? restoredTimeHistory.spec.timeHistoryLoads?.[0]?.pattern
+      : undefined,
+    '联动样式',
+  )
+  assert.equal(store.massSources()[0]?.loadPatterns?.[0]?.pattern, '联动样式')
+})
+
+test('删除守卫：施工阶段 / 时程荷载 / 质量源引用的样式也拒绝删除并列出位置', () => {
+  const store = createStore()
+  const patternId = store.addPattern({
+    name: '联动样式',
+    kind: 'dead',
+    loads: [{ kind: 'line', member: 3, direction: 'global-Z', q: -1_000 }],
+  })
+  addIndirectPatternReferences(store, '联动样式')
+
+  assert.throws(
+    () => store.removePattern(patternId),
+    (error: unknown) => {
+      const message = String((error as Error).message)
+      assert.match(message, /仍被 3 处引用/)
+      assert.match(message, /施工阶段工况「施工阶段工况」的阶段「S1」/)
+      assert.match(message, /时程工况「时程工况」/)
+      assert.match(message, /质量源「样式质量源」/)
+      return true
+    },
+  )
+  assert.ok(store.patternsV8().find((pattern) => pattern.id === patternId), '拒绝删除后样式必须原样保留')
 })
 
 test('工况：新建引用样式名，不占 id 计数器，可撤销', () => {

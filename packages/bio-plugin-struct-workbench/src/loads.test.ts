@@ -727,6 +727,35 @@ test('改样式：整条替换（名称 / 种类 / 自重系数 / 荷载），�
   assert.deepEqual(patternOf(service.store, 10), before)
 })
 
+test('改样式：省略 loads 时保留当前荷载，只更新名称 / 种类 / 自重系数', () => {
+  const service = createService()
+  const before = patternOf(service.store, 10)
+  assert.ok(before)
+  assert.ok(before.loads.length > 0, '夹具必须带至少一条荷载，才能证明不会被清空')
+
+  const result = patternRequest(service, {
+    action: 'update',
+    patternId: 10,
+    pattern: { name: '恒载（只改元数据）', kind: 'live', selfWeightMultiplier: 2 },
+  })
+  assert.deepEqual(result, { ok: true, action: 'update', patternId: 10 })
+  const after = patternOf(service.store, 10)
+  assert.equal(after?.name, '恒载（只改元数据）')
+  assert.equal(after?.kind, 'live')
+  assert.equal(after?.selfWeightMultiplier, 2)
+  assert.deepEqual(after?.loads, before.loads, '未提交 loads 时绝不能清空或覆盖文档里的荷载')
+
+  const nullLoads = patternRequest(service, {
+    action: 'update',
+    patternId: 10,
+    pattern: { name: '恒载（坏荷载）', kind: 'live', loads: null },
+  })
+  assert.equal(nullLoads.ok, false, '显式传入非数组 loads 仍必须报错，不能当成省略')
+  if (!nullLoads.ok) {
+    assert.equal(nullLoads.error.field, 'pattern.loads')
+  }
+})
+
 test('删样式：仍被工况引用时拒绝并给引用数与工况名；删未被引用的可以', () => {
   const service = createService()
   const blocked = patternRequest(service, { action: 'remove', patternId: 10 })
@@ -734,7 +763,7 @@ test('删样式：仍被工况引用时拒绝并给引用数与工况名；删�
   if (!blocked.ok) {
     assert.equal(blocked.error.code, 'pattern-in-use')
     assert.equal(blocked.error.field, 'patternId')
-    assert.match(blocked.error.message, /仍被 1 个工况引用/)
+    assert.match(blocked.error.message, /仍被 1 处引用：工况「恒载」/)
   }
   assert.ok(patternOf(service.store, 10), '拒绝删除后样式必须原样保留')
 

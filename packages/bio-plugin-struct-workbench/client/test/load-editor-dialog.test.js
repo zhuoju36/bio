@@ -1237,6 +1237,194 @@ test('样式对话框：删除被工况引用时显示服务端中文原因、�
   assert.equal(record.isClosed(), false)
 })
 
+test('样式对话框：编辑只提交元数据，不带旧 loads；未知 kind 保留为禁用选项', async () => {
+  const doc = createStubDocument()
+  const fixture = sampleDocument()
+  fixture.patterns[0].kind = 'future-kind'
+  const source = createSource(fixture)
+  const { api, host } = makeApi(doc, source)
+  openPatternDialog(api, { source })
+  const record = host.last()
+  await flush()
+
+  const kind = byClass(record.root, 'load-pattern-kind')
+  assert.equal(kind.value, 'future-kind', '未知种类不能被静默回填成 dead')
+  const unknown = kind.children.find((option) => option.value === 'future-kind')
+  assert.equal(unknown?.disabled, true, '未知种类只读保留，用户可显式改选支持的选项')
+
+  const name = byClass(record.root, 'load-pattern-name')
+  name.value = '只改名称'
+  name.dispatch('input')
+  byClass(record.footer, 'load-pattern-save').dispatch('click')
+  await flush()
+
+  const payload = source.calls.savePattern[0]
+  assert.equal(payload.action, 'update')
+  assert.equal(payload.patternId, 40)
+  assert.equal(payload.pattern.name, '只改名称')
+  assert.equal(payload.pattern.kind, 'future-kind')
+  assert.equal('loads' in payload.pattern, false, '更新样式元数据不能回传打开时的旧荷载数组')
+})
+
+test('样式对话框：首次异步重载不覆盖用户已输入的草稿', async () => {
+  const doc = createStubDocument()
+  const fixture = sampleDocument()
+  const source = createSource(fixture)
+  let releaseReload
+  source.reload = () =>
+    new Promise((resolve) => {
+      releaseReload = resolve
+    })
+  const { api, host } = makeApi(doc, source)
+  openPatternDialog(api, { source })
+  const record = host.last()
+
+  const name = byClass(record.root, 'load-pattern-name')
+  name.value = 'reload 完成前输入'
+  name.dispatch('input')
+  assert.equal(typeof releaseReload, 'function', '首次 reload 应处于等待状态')
+  releaseReload()
+  await flush()
+
+  assert.equal(name.value, 'reload 完成前输入', '异步重载回来只能刷新列表，不能覆盖草稿')
+})
+
+test('样式对话框：当前样式被外部删除时转为新建状态，草稿可按新建保存', async () => {
+  const doc = createStubDocument()
+  const fixture = sampleDocument()
+  const source = createSource(fixture)
+  const { api, host } = makeApi(doc, source)
+  openPatternDialog(api, { source })
+  const record = host.last()
+  await flush()
+
+  const name = byClass(record.root, 'load-pattern-name')
+  name.value = '外部删除后的草稿'
+  name.dispatch('input')
+  const originalLoads = fixture.patterns[0].loads
+  fixture.patterns = fixture.patterns.filter((pattern) => pattern.id !== 40)
+  source.emitDocumentChanged()
+  await flush()
+
+  assert.match(record.root.textContent, /已被删除/)
+  assert.equal(byClass(record.footer, 'load-pattern-delete').hidden, true)
+  byClass(record.footer, 'load-pattern-save').dispatch('click')
+  await flush()
+
+  const payload = source.calls.savePattern[0]
+  assert.equal(payload.action, 'create', '编辑目标已消失，保存必须真的走新建')
+  assert.equal(payload.pattern.name, '外部删除后的草稿')
+  assert.deepEqual(payload.pattern.loads, originalLoads, '新建保留草稿里的荷载')
+})
+
+test('样式对话框：没有确认能力时删除被拒绝并报错，不发删除请求', async () => {
+  const doc = createStubDocument()
+  const fixture = sampleDocument()
+  const source = createSource(fixture)
+  const { api, host, notifications } = makeApi(doc, source, { ui: {} })
+  openPatternDialog(api, { source })
+  const record = host.last()
+  await flush()
+
+  byClass(record.footer, 'load-pattern-delete').dispatch('click')
+  await flush()
+
+  assert.equal(source.calls.savePattern.length, 0, '问不了就不能删')
+  assert.ok(notifications.some((item) => item.kind === 'error'), '缺少确认能力必须明确报错')
+  assert.equal(record.isClosed(), false)
+})
+
+test('样式对话框：删除确认使用文档里的实际名称，而不是未保存草稿名', async () => {
+  const doc = createStubDocument()
+  const source = createSource(sampleDocument())
+  let prompt = ''
+  const confirm = (message) => {
+    prompt = message
+    return false
+  }
+  const { api, host } = makeApi(doc, source)
+  openPatternDialog(api, { source, confirm })
+  const record = host.last()
+  await flush()
+
+  const name = byClass(record.root, 'load-pattern-name')
+  name.value = '还没保存的新名字'
+  name.dispatch('input')
+  byClass(record.footer, 'load-pattern-delete').dispatch('click')
+  await flush()
+
+  assert.match(prompt, /恒载样式/, '确认框应说实际将被删除的样式')
+  assert.doesNotMatch(prompt, /还没保存的新名字/)
+  assert.equal(source.calls.savePattern.length, 0)
+})
+
+test('样式对话框：删除唯一且已修改的样式后直接进入新建，不再二次弹放弃确认', async () => {
+  const doc = createStubDocument()
+  const fixture = sampleDocument()
+  fixture.patterns = [fixture.patterns[0]]
+  const source = createSource(fixture, {
+    savePattern(payload) {
+      if (payload.action === 'remove') {
+        fixture.patterns = []
+        return { ok: true, action: 'remove', patternId: payload.patternId }
+      }
+      return { ok: true, action: 'update', patternId: payload.patternId }
+    },
+  })
+  let confirmCalls = 0
+  const confirm = () => {
+    confirmCalls += 1
+    return true
+  }
+  const { api, host } = makeApi(doc, source)
+  openPatternDialog(api, { source, confirm })
+  const record = host.last()
+  await flush()
+
+  const name = byClass(record.root, 'load-pattern-name')
+  name.value = '删除前改一下'
+  name.dispatch('input')
+  byClass(record.footer, 'load-pattern-delete').dispatch('click')
+  await flush()
+
+  assert.equal(confirmCalls, 1, '删除后已经没有任何草稿需要保存，不应再弹放弃修改')
+  assert.notEqual(name.value, '删除前改一下', '删除成功后必须真的进入新建表单')
+  assert.equal(byClass(record.footer, 'load-pattern-delete').hidden, true)
+})
+
+test('样式对话框：保存期间禁用新建/切换并阻止关闭', async () => {
+  const doc = createStubDocument()
+  const source = createSource(sampleDocument())
+  let releaseSave
+  source.savePattern = () =>
+    new Promise((resolve) => {
+      releaseSave = resolve
+    })
+  const { api, host } = makeApi(doc, source)
+  openPatternDialog(api, { source })
+  const record = host.last()
+  await flush()
+
+  const name = byClass(record.root, 'load-pattern-name')
+  name.value = '保存进行中'
+  name.dispatch('input')
+  byClass(record.footer, 'load-pattern-save').dispatch('click')
+
+  assert.equal(typeof releaseSave, 'function', '保存请求应处于等待状态')
+  assert.equal(byClass(record.root, 'load-pattern-new').disabled, true)
+  assert.equal(byClass(record.root, 'load-pattern-name').disabled, true, '保存期间不能改表单')
+  assert.ok(
+    findByClass(record.root, 'load-pattern-list-item').every((item) => item.disabled === true),
+    '保存期间不能切换样式',
+  )
+  record.handle.close()
+  assert.equal(record.isClosed(), false, '保存请求未返回时不能关窗吞掉错误')
+
+  releaseSave({ ok: true, action: 'update', patternId: 40 })
+  await flush()
+  assert.equal(record.isClosed(), true, '保存成功后“确定”仍然关窗')
+})
+
 test('工况对话框：勾选两个样式并按系数提交；空名称/空引用禁用保存', async () => {
   const doc = createStubDocument()
   const source = createSource(sampleDocument())

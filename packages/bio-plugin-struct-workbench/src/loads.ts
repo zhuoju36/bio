@@ -1166,11 +1166,22 @@ function formatPoint(point: Point3): string {
 /** 荷载样式 / 工况 / 组合的编辑端点（下一节）。 */
 
 
-/** 解析 `pattern` 对象；只做形状与样式字段校验，`loads` 逐条交给 store。 */
-function readPatternDefinition(
+/** 样式自身的字段；`loads` 由单独一步解析，更新时允许省略以保留当前荷载。 */
+interface PatternFields {
+  readonly name: string
+  readonly kind: LoadCaseKind
+  readonly selfWeightMultiplier?: number
+}
+
+/** 解析 `pattern` 的名称 / 种类 / 自重系数，不碰 `loads`。 */
+function readPatternFields(
   raw: unknown,
 ):
-  | { readonly ok: true; readonly definition: Omit<LoadPatternV7, 'id'>; readonly loads: readonly LoadV7[] }
+  | {
+      readonly ok: true
+      readonly fields: PatternFields
+      readonly raw: Record<string, unknown>
+    }
   | { readonly ok: false; readonly error: LoadError } {
   if (!isRecord(raw)) {
     return {
@@ -1226,6 +1237,23 @@ function readPatternDefinition(
       },
     }
   }
+  return {
+    ok: true,
+    fields: {
+      name: name.trim(),
+      kind: kind as LoadCaseKind,
+      ...(multiplier === undefined ? {} : { selfWeightMultiplier: multiplier }),
+    },
+    raw,
+  }
+}
+
+/** 解析样式里的荷载数组；逐条校验仍由 store 入口守卫负责。 */
+function readPatternLoads(
+  raw: Record<string, unknown>,
+):
+  | { readonly ok: true; readonly loads: readonly LoadV7[] }
+  | { readonly ok: false; readonly error: LoadError } {
   const loads = raw['loads']
   if (!Array.isArray(loads)) {
     return {
@@ -1239,15 +1267,26 @@ function readPatternDefinition(
       },
     }
   }
+  return { ok: true, loads: loads as readonly LoadV7[] }
+}
+
+/** 解析完整的 `pattern` 定义（create 路径要求显式给出 `loads`）。 */
+function readPatternDefinition(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly definition: Omit<LoadPatternV7, 'id'>; readonly loads: readonly LoadV7[] }
+  | { readonly ok: false; readonly error: LoadError } {
+  const fields = readPatternFields(raw)
+  if (!fields.ok) return fields
+  const loads = readPatternLoads(fields.raw)
+  if (!loads.ok) return loads
   return {
     ok: true,
     definition: {
-      name: name.trim(),
-      kind: kind as LoadCaseKind,
-      ...(multiplier === undefined ? {} : { selfWeightMultiplier: multiplier }),
-      loads: loads as readonly LoadV7[],
+      ...fields.fields,
+      loads: loads.loads,
     },
-    loads: loads as readonly LoadV7[],
+    loads: loads.loads,
   }
 }
 
@@ -1421,12 +1460,23 @@ export function patternRequest(service: LoadService, payload: unknown): PatternM
   }
 
   if (action === 'update') {
-    const parsed = readPatternDefinition(payload['pattern'])
-    if (!parsed.ok) return parsed
+    const fields = readPatternFields(payload['pattern'])
+    if (!fields.ok) return fields
+    // 更新允许不带 loads：样式对话框只改名称 / 种类 / 自重系数，荷载可能已被
+    // AI 或另一窗口写成新值，客户端手里的旧数组绝不能整包覆盖回去。
+    const explicitLoads = Object.prototype.hasOwnProperty.call(fields.raw, 'loads')
+      ? readPatternLoads(fields.raw)
+      : undefined
+    if (explicitLoads !== undefined && !explicitLoads.ok) return explicitLoads
     try {
       service.edit((store) => {
-        assertPatternLoads(store, parsed.loads)
-        store.updatePattern(patternId, parsed.definition)
+        const existing = store.patternsV8().find((pattern) => pattern.id === patternId)
+        if (existing === undefined) {
+          throw new Error(`荷载样式 #${String(patternId)} 不存在：请先刷新荷载面板。`)
+        }
+        const loads = explicitLoads === undefined ? existing.loads : explicitLoads.loads
+        assertPatternLoads(store, loads)
+        store.updatePattern(patternId, { ...fields.fields, loads })
       })
     } catch (error) {
       const message = messageOf(error)

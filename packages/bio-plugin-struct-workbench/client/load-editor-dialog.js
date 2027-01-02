@@ -82,7 +82,7 @@ import {
   watchModelLock,
 } from './lock-rules.js'
 import { memberMaterials } from './section-summary.js'
-import { resolveConfirm } from './dialog-confirm.js'
+import { requireConfirm, resolveConfirm } from './dialog-confirm.js'
 
 import { memberKindLabel, sectionLabel } from './labels.js'
 import {
@@ -5015,6 +5015,10 @@ export function openPatternDialog(api, options = {}) {
   let closed = false
   let stopLockWatch = () => {}
   let loadToken = 0
+  // 每次用户编辑或程序切换当前样式都前进一步；异步 reload 回来时据此判断
+  // 自己是否已经过期，过期就只更新列表，不能覆盖右侧正在编辑的草稿。
+  let formEpoch = 0
+  let listRows = []
   let disposeDocumentChanged = () => {}
 
   // 先同步读一次文档：对话框一打开就要看到列表与当前样式，不能等异步 reload。
@@ -5034,6 +5038,7 @@ export function openPatternDialog(api, options = {}) {
     title: t('workbench.auto.adb64475d8'),
     size: 'wide',
     onBeforeClose: () => {
+      if (saving) return false
       if (!dirty || closed) return true
       if (confirm === undefined) return true
       return confirm(t('workbench.auto.bedd13b079'))
@@ -5180,18 +5185,26 @@ export function openPatternDialog(api, options = {}) {
         // 读失败不挡对话框：下面按旧快照/空列表继续，用户可再点保存重试。
       }
     }
-    if (closed || token !== loadToken) return
+    if (closed || token !== loadToken) return false
     syncPatterns()
+    return true
   }
 
   function draftOf(pattern) {
+    const hasPattern = pattern !== undefined && pattern !== null
     return {
       name: typeof pattern?.name === 'string' ? pattern.name : '',
-      kind: typeof pattern?.kind === 'string' ? pattern.kind : 'dead',
+      // 新建默认 dead；已有文档的未知 / 缺失种类原样保留，不能静默改成 dead。
+      kind: hasPattern ? (typeof pattern?.kind === 'string' ? pattern.kind : '') : 'dead',
       ...(typeof pattern?.selfWeightMultiplier === 'number'
         ? { selfWeightMultiplier: pattern.selfWeightMultiplier }
         : {}),
-      loads: Array.isArray(pattern?.loads) ? [...pattern.loads] : [],
+      // 已存在样式的畸形 loads 也原样留着；更新只提交元数据，删除 / 新建由服务端报错。
+      loads: !hasPattern
+        ? []
+        : Array.isArray(pattern?.loads)
+          ? [...pattern.loads]
+          : pattern?.loads,
     }
   }
 
@@ -5215,9 +5228,20 @@ export function openPatternDialog(api, options = {}) {
 
   function loadDraftIntoForm() {
     nameInput.setValue(draft.name)
-    kindSelect.setValue(
-      LOAD_CASE_KIND_OPTIONS.some((option) => option.value === draft.kind) ? draft.kind : 'dead',
-    )
+    // 当前文档里的未知 kind（新版本 / AI 写入）必须保留为可见的禁用选项；
+    // 旧实现回落到 dead，用户只改名称保存就会把种类静默改错。
+    const knownKind = LOAD_CASE_KIND_OPTIONS.some((option) => option.value === draft.kind)
+    const kindOptions = knownKind
+      ? LOAD_CASE_KIND_OPTIONS
+      : [
+          ...LOAD_CASE_KIND_OPTIONS,
+          {
+            value: draft.kind,
+            label: draft.kind === '' ? '—' : String(draft.kind),
+            disabled: true,
+          },
+        ]
+    kindSelect.setOptions(kindOptions, draft.kind)
     multiplierInput.setValue(
       draft.selfWeightMultiplier === undefined ? '' : String(draft.selfWeightMultiplier),
     )
@@ -5231,6 +5255,7 @@ export function openPatternDialog(api, options = {}) {
   function renderList() {
     listPane.setTitle(t('workbench.auto.e3ddb4e105', { p0: patterns.length }))
     listPane.setEmpty(t('workbench.auto.f31708a765'))
+    listRows = []
     if (patterns.length === 0) {
       listPane.setItems([])
       return
@@ -5255,12 +5280,15 @@ export function openPatternDialog(api, options = {}) {
         t('workbench.auto.b53139e217', { p0: LOAD_CASE_KIND_OPTIONS.find((option) => option.value === pattern.kind)?.label ?? String(pattern.kind ?? '?'), p1: String(Array.isArray(pattern.loads) ? pattern.loads.length : 0) }),
       )
       row.element.append(meta)
+      listRows.push(row)
       items.push(row.element)
     }
     listPane.setItems(items)
+    for (const row of listRows) row.setDisabled(saving)
   }
 
   async function startNew() {
+    if (saving) return
     if (
       dirty &&
       confirm !== undefined &&
@@ -5268,6 +5296,8 @@ export function openPatternDialog(api, options = {}) {
     ) {
       return
     }
+    if (saving || closed) return
+    formEpoch += 1
     editingId = null
     draft = blankPatternDraft()
     dirty = false
@@ -5278,6 +5308,7 @@ export function openPatternDialog(api, options = {}) {
   }
 
   async function selectPattern(id) {
+    if (saving) return
     if (
       dirty &&
       confirm !== undefined &&
@@ -5285,8 +5316,10 @@ export function openPatternDialog(api, options = {}) {
     ) {
       return
     }
+    if (saving || closed) return
     const pattern = patterns.find((item) => item.id === id)
     if (pattern === undefined) return
+    formEpoch += 1
     editingId = pattern.id
     draft = draftOf(pattern)
     dirty = false
@@ -5296,20 +5329,20 @@ export function openPatternDialog(api, options = {}) {
     refresh()
   }
 
-  function definition() {
+  function definition(withLoads = true) {
     const name = String(nameInput.value ?? '').trim()
     const multiplierText = String(multiplierInput.value ?? '').trim()
     return {
       name,
       kind: kindSelect.value,
       ...(multiplierText === '' ? {} : { selfWeightMultiplier: Number(multiplierText) }),
-      loads: Array.isArray(draft.loads) ? draft.loads : [],
+      ...(withLoads ? { loads: draft.loads } : {}),
     }
   }
 
   function validationErrors() {
     const errors = []
-    const def = definition()
+    const def = definition(false)
     if (def.name === '') {
       errors.push({ field: 'name', message: t('workbench.auto.826f17d59e') })
     } else if (
@@ -5349,6 +5382,12 @@ export function openPatternDialog(api, options = {}) {
     saveButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     applyButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
     deleteButton.element.hidden = editingId === null
+    nameInput.setDisabled(saving)
+    kindSelect.setDisabled(saving)
+    multiplierInput.setDisabled(saving)
+    cancelButton.setDisabled(saving)
+    loadPatternNewButton.setDisabled(saving)
+    for (const row of listRows) row.setDisabled(saving)
   }
   if (store !== undefined && store !== null) {
     stopLockWatch = watchModelLock(store, refresh)
@@ -5357,15 +5396,18 @@ export function openPatternDialog(api, options = {}) {
   for (const control of [nameInput, multiplierInput]) {
     control.native.addEventListener('input', () => {
       dirty = true
+      formEpoch += 1
       refresh()
     })
     control.native.addEventListener('change', () => {
       dirty = true
+      formEpoch += 1
       refresh()
     })
   }
   kindSelect.native.addEventListener('change', () => {
     dirty = true
+    formEpoch += 1
     refresh()
   })
 
@@ -5384,26 +5426,31 @@ export function openPatternDialog(api, options = {}) {
     saving = true
     footerError.textContent = ''
     refresh()
-    const def = definition()
+    const targetId = editingId
+    // 更新只提交样式元数据；loads 由服务端在编辑锁内取当前值，避免把打开
+    // 对话框时拿到的旧数组覆盖外部新增 / 修改的荷载。
+    const def = definition(targetId === null)
     const body =
-      editingId === null
+      targetId === null
         ? { action: 'create', pattern: def }
-        : { action: 'update', patternId: editingId, pattern: def }
+        : { action: 'update', patternId: targetId, pattern: def }
     let result
     try {
       result = await source.savePattern(body)
     } catch (error) {
       result = { ok: false, error: { message: messageOf(error) } }
     }
-    saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
+      saving = false
       footerError.textContent = result?.error?.message ?? t('workbench.auto.2884b41fca')
       refresh()
       return false
     }
     await reloadDocument()
+    saving = false
     dirty = false
-    const savedId = typeof result.patternId === 'number' ? result.patternId : editingId
+    formEpoch += 1
+    const savedId = typeof result.patternId === 'number' ? result.patternId : targetId
     options.onSaved?.(savedId)
     api.setStatus?.(t('workbench.auto.0f0946d9b5', { p0: def.name }))
     if (closeAfter) {
@@ -5416,7 +5463,7 @@ export function openPatternDialog(api, options = {}) {
       draft = draftOf(saved)
       loadDraftIntoForm()
     } else {
-      startNew()
+      void startNew()
       return true
     }
     renderList()
@@ -5431,42 +5478,51 @@ export function openPatternDialog(api, options = {}) {
       refresh()
       return
     }
-    const def = definition()
-    if (
-      confirm !== undefined &&
-      (await confirm(t('workbench.auto.a566105141', { p0: def.name }), {
+    const targetId = editingId
+    const current = patterns.find((pattern) => pattern.id === targetId)
+    // 删除确认必须说文档里当前存在的样式名；用户改了名称但没保存时，
+    // 不能拿草稿名去描述即将被删掉的对象。
+    const removalName =
+      typeof current?.name === 'string' ? current.name : definition(false).name
+    const confirmed = await requireConfirm(
+      api,
+      options.confirm,
+      t('workbench.auto.a566105141', { p0: removalName }),
+      {
         title: t('workbench.auto.55cafc8aa2'),
         tone: 'danger',
         confirmLabel: t('workbench.auto.8b640daf84'),
         detail: t('workbench.auto.7a758a8667'),
-      })) !== true
-    ) {
-      return
-    }
+      },
+    )
+    if (!confirmed) return
+    if (saving || closed) return
     saving = true
     footerError.textContent = ''
     refresh()
     let result
     try {
-      result = await source.savePattern({ action: 'remove', patternId: editingId })
+      result = await source.savePattern({ action: 'remove', patternId: targetId })
     } catch (error) {
       result = { ok: false, error: { message: messageOf(error) } }
     }
-    saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
+      saving = false
       footerError.textContent = result?.error?.message ?? t('workbench.auto.14a763979b')
       refresh()
       return
     }
     await reloadDocument()
+    saving = false
+    dirty = false
+    formEpoch += 1
     options.onSaved?.(undefined)
-    api.setStatus?.(t('workbench.auto.8fc55d4c15', { p0: def.name }))
+    api.setStatus?.(t('workbench.auto.8fc55d4c15', { p0: removalName }))
     const first = patterns[0]
-    if (first === undefined) startNew()
+    if (first === undefined) void startNew()
     else {
       editingId = first.id
       draft = draftOf(first)
-      dirty = false
       loadDraftIntoForm()
       renderList()
       refresh()
@@ -5479,17 +5535,24 @@ export function openPatternDialog(api, options = {}) {
   // 里没有"的根因。有未保存草稿时只换列表，不覆盖右侧输入。
   disposeDocumentChanged = onDocumentChanged(source, () => {
     if (closed || saving) return
+    const epoch = formEpoch
     void (async () => {
-      await reloadDocument()
-      if (closed) return
+      const applied = await reloadDocument()
+      if (closed || saving || !applied) return
       renderList()
-      if (dirty) {
+      if (dirty || epoch !== formEpoch) {
         // 草稿保留；但当前编辑项被外部删掉时，标题/来源要如实提示。
         if (editingId !== null && !patterns.some((pattern) => pattern.id === editingId)) {
+          // 提示说“可继续保存为新建”，状态也必须真的切到新建；否则保存仍发
+          // update，只会得到 pattern-missing。
+          editingId = null
           footerError.textContent = t('workbench.auto.9d07c8b640')
+          renderList()
+          refresh()
         }
         return
       }
+      formEpoch += 1
       const current = patterns.find((pattern) => pattern.id === editingId)
       if (current !== undefined) {
         editingId = current.id
@@ -5514,9 +5577,18 @@ export function openPatternDialog(api, options = {}) {
   renderList()
   refresh()
 
+  const initialEpoch = formEpoch
   void (async () => {
-    await reloadDocument()
+    const applied = await reloadDocument()
     if (closed) return
+    if (!applied) return
+    if (saving || dirty || formEpoch !== initialEpoch) {
+      // 用户在首次 reload 完成前已经输入 / 新建 / 切换：只更新列表。
+      renderList()
+      refresh()
+      return
+    }
+    formEpoch += 1
     const preferred =
       existing?.id !== undefined
         ? patterns.find((pattern) => pattern.id === existing.id)
