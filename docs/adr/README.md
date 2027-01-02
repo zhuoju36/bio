@@ -119,3 +119,4 @@
 | [0105](0105-struct-quantity-takeoff.md) | 结构工程量统计：独立 Ribbon「工程量」页签，按编组只读派生内外表面积、体积、重量与质量；内置材料体积/质量派生核心、组合截面表面积显式不可用，含 HTTP/CSV/AI 工具 | 已实施 | 2027-01-02 |
 | [0106](0106-joint-added-mass.md) | 节点附加质量改为结点属性：`Joint.mass` 6 分量，节点「指定」组入口；质量源删除 `addedMasses`（旧字段显式报错），IR `AnalysisNode.mass` → femrs `addNodalMass` | 已实施 | 2027-01-02 |
 | [0107](0107-bundle-profile-terminology-and-base-bundle-packages.md) | 统一 Bundle / Profile 术语、移除 Suite 中间层与重复 Base 清单、layerId / lock.providedBy 与安装通道迁移 | 已实施 | 2027-01-02 |
+| [0108](0108-rooftop-distributed-pv-bundle-architecture.md) | 屋顶分布式光伏设计配置（pv）的 Bundle 边界与实施路线：公共能力复用、类型化项目模型、发电量与报告闭环，结构 / 屋面导入 / 电气 / 出图按扩展包叠加 | 已接受（实施未排期） | 2027-01-02 |
