@@ -1806,7 +1806,7 @@ const SCOPE_NOTES: readonly string[] = [
   '过滤条件同样作用于汇总与明细（以及未统计列表）；汇总由过滤后的同一份明细聚合，不另行重算。',
   '组筛选只按单个组或“全部”筛选；成员可属于多个组，按组过滤不会重复计数。',
   '线性变截面仅支持 rect / circle / circle-tube / rect-tube / I / box（与现有派生一致）；tee / channel / angle / zed / rebar-layer 等线性变截面显式 skipped，stepped 支持非组合单 part 截面（general 仍按等效截面跳过）。',
-  'CSV 导出与既有文件导出同口径（UTF-8 BOM + CRLF + RFC 4180，未做公式注入中和）；AI 导出经现有项目文件写入工具 file.write，继承单文件 256KB 上限；明细工具默认 200 行、上限 5000 行。',
+  'CSV 导出采用 UTF-8 BOM + CRLF + RFC 4180 转义并对字符串单元格的公式前缀（= / + / - / @）做单引号中和；AI 导出经现有项目文件写入工具 file.write，继承单文件 256KB 上限；明细工具默认 200 行、上限 5000 行。',
 ]
 
 function filtersDescription(filters: MaterialTakeoffFilters): string {

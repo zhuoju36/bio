@@ -54,11 +54,11 @@ export function isMutatingApiRequest(method: string | undefined, pathname: strin
   return MUTATING_METHODS.has((method ?? 'GET').toUpperCase()) && pathname.startsWith('/api/')
 }
 
-/** 去掉 IPv6 方括号与尾部根点，统一小写。 */
+/** 去掉 IPv6 方括号与尾部的全部根点，统一小写。 */
 export function normalizeHostname(hostname: string): string {
   const lower = hostname.trim().toLowerCase()
   const withoutBrackets = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower
-  return withoutBrackets.endsWith('.') ? withoutBrackets.slice(0, -1) : withoutBrackets
+  return withoutBrackets.replace(/\.+$/, '')
 }
 
 /** 是否回环主机名。 */
@@ -189,6 +189,66 @@ export function checkLocalMutationRequest(input: LocalRequestInput): LocalReques
       'invalid-content-type',
       '变更请求带 body 时 Content-Type 必须是 application/json、application/octet-stream 或 audio/wav。',
     )
+  }
+
+  return { ok: true }
+}
+
+/**
+ * 保护带自定义 `?url=` 参数的 GET 目录拉取接口（`/api/plugins/catalog`、`/api/bundles/catalog`）。
+ *
+ * 普通浏览器页面可通过 `<img>` / `fetch(..., { mode: 'no-cors' })` 发起跨站 GET，
+ * 若不检查 `Sec-Fetch-Site` / `Origin` / `Host`，攻击者页面就能借本机服务触发 SSRF。
+ */
+export function checkCatalogUrlRequest(input: {
+  readonly headers: LocalRequestInput['headers']
+  /** 本地回环服务校验 Host / Origin 必须是回环；非回环 headless 部署传 false。 */
+  readonly enforceLoopbackHost?: boolean
+}): LocalRequestGuard {
+  const enforceLoopback = input.enforceLoopbackHost !== false
+
+  const fetchSite = headerValue(input.headers, 'sec-fetch-site')
+  if (fetchSite !== undefined && !SAFE_FETCH_SITES.has(fetchSite.toLowerCase())) {
+    return deny(
+      403,
+      'cross-site-blocked',
+      `拒绝跨站目录地址请求（Sec-Fetch-Site: ${fetchSite}）；只允许同源或本机直达。`,
+    )
+  }
+
+  const origin = headerValue(input.headers, 'origin')
+  if (origin !== undefined) {
+    if (origin.trim().toLowerCase() === 'null') {
+      return deny(403, 'invalid-origin', '不接受 Origin: null 的自定义目录地址请求。')
+    }
+    let originUrl: URL
+    try {
+      originUrl = new URL(origin)
+    } catch {
+      return deny(403, 'invalid-origin', 'Origin 不是合法 URL。')
+    }
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') {
+      return deny(403, 'invalid-origin', 'Origin 协议只接受 http / https。')
+    }
+    if (enforceLoopback && !isLoopbackHostname(originUrl.hostname)) {
+      return deny(
+        403,
+        'cross-origin-blocked',
+        `拒绝跨站目录地址请求（Origin: ${originUrl.origin}）；只允许本机同源。`,
+      )
+    }
+  }
+
+  if (enforceLoopback) {
+    const hostHeader = headerValue(input.headers, 'host')
+    const hostname = hostHeader === undefined ? undefined : hostnameOfAuthority(hostHeader)
+    if (hostname === undefined || !isLoopbackHostname(hostname)) {
+      return deny(
+        403,
+        'invalid-host',
+        '只接受来自本机回环地址的自定义目录地址请求（Host 必须是 127.0.0.1 / localhost / [::1]）。',
+      )
+    }
   }
 
   return { ok: true }

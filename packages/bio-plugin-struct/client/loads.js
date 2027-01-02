@@ -731,12 +731,24 @@ export function localElementEndForces(localEndForces, elementId, tableIndex) {
  * 口径/长度校验与线性扫走**同一条路径**：索引只负责定位段下标，判定仍在这里，
  * 两条入口不会各有一套"什么算可用的端力"。
  */
+/** 可按局部 12 元组解释的框架单元类型（线性 / 塑性铰 / 共旋梁柱）。 */
+export const FRAME3D_LOCAL_ELEMENT_TYPES = new Set([
+  'frame3d',
+  'frame3d-plastic',
+  'frame3d-corotational',
+])
+
+/** 单元类型是否采用 frame3d 局部 12 元组端力 / 端位移口径。 */
+export function isFrame3dLocalElementType(type) {
+  return typeof type === 'string' && FRAME3D_LOCAL_ELEMENT_TYPES.has(type)
+}
+
 function tupleAt(localEndForces, index, elementId) {
   const values = localEndForces.values
   const offsets = localEndForces.offsets
   const bases = localEndForces.bases
   const types = localEndForces.types
-  if (bases[index] !== 'local' || types[index] !== 'frame3d') {
+  if (bases[index] !== 'local' || !isFrame3dLocalElementType(types[index])) {
     return {
       tuple: null,
       error: t('struct.auto.548c26c922', { p0: String(elementId), p1: String(bases[index]), p2: String(types[index]) }),

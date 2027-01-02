@@ -14,6 +14,7 @@ import {
   issueTarget,
   maxBendingMoment,
   showTablesTab,
+  summarizeMemberForces,
 } from '../tables.js'
 import { createWorkbenchStore, STRUCT_EVENTS } from '../store.js'
 import { collectElements, createStubDocument } from './dom-stub.js'
@@ -330,6 +331,50 @@ test('最大弯矩：取 My/Mz 的绝对值最大，并给出单元号', () => {
   assert.equal(moment.value, 48190)
   assert.equal(moment.elementId, 101)
   assert.equal(maxBendingMoment(undefined), undefined)
+})
+
+test('B3-H5：frame3d-corotational / frame3d-plastic 的局部 12 元组进入最大弯矩与构件内力汇总', () => {
+  const table = {
+    values: [
+      -10000, 2000, 0, 0, -35000, 12000, 10000, -2000, 0, 0, 28000, -8000,
+      -5000, 1000, 0, 0, -18000, 42000, 5000, -1000, 0, 0, 14000, -6000,
+    ],
+    offsets: [0, 12, 24],
+    elementIds: [201, 202],
+    bases: ['local', 'local'],
+    types: ['frame3d-corotational', 'frame3d-plastic'],
+  }
+  const moment = maxBendingMoment(table)
+  assert.equal(moment?.value, 42000)
+  assert.equal(moment?.elementId, 202)
+
+  const summary = summarizeMemberForces(table, new Map([[1, [201]]]), 1)
+  assert.equal(summary?.N, 10000)
+  assert.equal(summary?.Mv, 35000)
+
+  const base = sampleRunWithEndForces()
+  const nonlinearRun = {
+    ...base,
+    result: {
+      cases: {
+        非线性: {
+          kind: 'nonlinear',
+          displacements: base.result.cases[t('workbench.dead')].displacements,
+          reactions: base.result.cases[t('workbench.dead')].reactions,
+          globalEndForces: {
+            values: table.values.slice(0, 12),
+            offsets: [0, 12],
+            elementIds: [201],
+            bases: ['local'],
+            types: ['frame3d-corotational'],
+          },
+        },
+      },
+    },
+  }
+  const resultTable = buildResultTable({ document: sampleDocument(), run: nonlinearRun, stale: false })
+  assert.equal(rowOf(resultTable, '非线性')[3], '-35 kN·m')
+  assert.equal(rowOf(resultTable, '非线性')[4], '单元 #201')
 })
 
 /* ───────────────────────────── 底栏：三个标签 ───────────────────────────── */

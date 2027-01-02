@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { test } from 'node:test'
 
 import {
   ALLOW_INSECURE_BASE_URL_ENV,
   AiBaseUrlError,
+  FORBID_PRIVATE_NETWORK_ENV,
   checkAiBaseUrl,
   checkAiBaseUrlSync,
   classifyIpAddress,
@@ -12,11 +14,13 @@ import {
 } from './base-url.ts'
 import {
   PROVIDER_PRESETS,
+  prepareAiSettingsUpdate,
   requestChatCompletion,
   resolveAiConnection,
   verifyAiConnection,
 } from './index.ts'
 import type { FetchLike } from './index.ts'
+import { createPinnedFetch } from './pinned-fetch.ts'
 
 /**
  * `baseUrl` 安全边界：SSRF 与 API Key 外带。
@@ -252,7 +256,7 @@ test('resolve：坏 baseUrl 记入 baseUrlError 且不携带密钥', () => {
   assert.equal(local.apiKey, 'sk-local')
 })
 
-test('resolve：AI 插件允许已确认的私网 / 本机地址（https 与 http），不依赖本地开发开关', () => {
+test('resolve：AI 插件仅允许与已持久化来源匹配的私网 / 本机地址，未确认或跨来源一律拒绝（B3-H1）', () => {
   for (const baseUrl of [
     'http://127.0.0.1:8080',
     'https://localhost:8443/v1',
@@ -261,12 +265,39 @@ test('resolve：AI 插件允许已确认的私网 / 本机地址（https 与 htt
     'http://172.16.0.8:9000/v1',
     'https://[fd00::1]:8443/v1',
   ]) {
-    const connection = resolveAiConnection(
+    const approvedOrigin = new URL(baseUrl).origin
+    // 未确认私网来源 → 拒绝，且不携带密钥
+    const unapproved = resolveAiConnection(
       { baseUrl, apiKey: 'sk-private' },
       { DEEPSEEK_API_KEY: 'sk-env' },
     )
-    assert.equal(connection.baseUrlError, undefined, baseUrl)
-    assert.equal(connection.apiKey, 'sk-private', baseUrl)
+    assert.notEqual(unapproved.baseUrlError, undefined, `${baseUrl} 未确认前必须拒绝`)
+    assert.equal(unapproved.apiKey, undefined, `${baseUrl} 未确认前不得携带密钥`)
+    assert.equal(unapproved.allowPrivateNetwork, false)
+
+    // 来源不匹配（如换端口或换主机）→ 仍拒绝
+    const mismatched = resolveAiConnection(
+      { baseUrl, apiKey: 'sk-private', privateNetworkApprovedOrigin: 'https://10.9.9.9' },
+      { DEEPSEEK_API_KEY: 'sk-env' },
+    )
+    assert.notEqual(mismatched.baseUrlError, undefined, `${baseUrl} 跨来源不得放行`)
+
+    // 来源与已持久化确认一致 → 放行
+    const approved = resolveAiConnection(
+      { baseUrl, apiKey: 'sk-private', privateNetworkApprovedOrigin: approvedOrigin },
+      { DEEPSEEK_API_KEY: 'sk-env' },
+    )
+    assert.equal(approved.baseUrlError, undefined, baseUrl)
+    assert.equal(approved.apiKey, 'sk-private', baseUrl)
+    assert.equal(approved.allowPrivateNetwork, true, baseUrl)
+
+    // 部署策略禁用私网（BIO_AI_FORBID_PRIVATE_NETWORK=1）→ 即使有持久化记录也拒绝
+    const forbidden = resolveAiConnection(
+      { baseUrl, apiKey: 'sk-private', privateNetworkApprovedOrigin: approvedOrigin },
+      { [FORBID_PRIVATE_NETWORK_ENV]: '1' },
+    )
+    assert.notEqual(forbidden.baseUrlError, undefined, `${baseUrl} 在禁用私网策略下必须拒绝`)
+    assert.equal(forbidden.apiKey, undefined)
   }
 })
 
@@ -476,4 +507,147 @@ test('verify：合法预设经注入 transport 正常返回（不联网）', asy
   assert.equal(result.ok, true)
   assert.equal(result.modelFound, true)
   assert.deepEqual(calls, [{ url: 'https://api.deepseek.com/models', auth: 'Bearer sk-secret' }])
+})
+
+test('B3-H2：baseUrl 禁止携带查询参数（?），阻止路径拼接绕过', async () => {
+  for (const bad of [
+    'https://api.example.com/v1?x=1',
+    'https://api.example.com/v1?',
+    'http://127.0.0.1:8080/internal?x=',
+  ]) {
+    const sync = checkAiBaseUrlSync(bad, { allowPrivateNetwork: true })
+    assert.equal(sync.ok, false, `${bad} 必须拒绝`)
+    if (!sync.ok) assert.match(sync.reason, /查询参数/u)
+    const inspected = await inspectAiBaseUrl(bad)
+    assert.equal(inspected.ok, false, `${bad} inspect 必须拒绝`)
+  }
+})
+
+test('B3-H3：Azure Wireserver 168.63.129.16、metadata.goog、多重尾点与特殊 IPv6 段在严格模式下全部拦截', async () => {
+  assert.equal(isPrivateAddress('168.63.129.16'), true)
+  assert.equal(isPrivateAddress('::ffff:168.63.129.16'), true)
+  assert.equal(classifyIpAddress('64:ff9b:1::1'), 'blocked')
+  assert.equal(classifyIpAddress('2001:0000::1'), 'blocked')
+  assert.equal(classifyIpAddress('100::1'), 'blocked')
+
+  const strictAzure = await checkAiBaseUrl('https://evil.example/v1', {
+    lookup: async () => ['168.63.129.16'],
+  })
+  assert.equal(strictAzure.ok, false, '严格模式 DNS 解析到 168.63.129.16 必须拒绝')
+
+  const strictAzureMapped = await checkAiBaseUrl('https://evil.example/v1', {
+    lookup: async () => ['::ffff:168.63.129.16'],
+  })
+  assert.equal(strictAzureMapped.ok, false, '严格模式 DNS 解析到 ::ffff:168.63.129.16 必须拒绝')
+
+  for (const url of [
+    'https://metadata.goog/v1',
+    'https://metadata.google.internal../v1',
+    'https://[64:ff9b:1::1]/v1',
+    'https://[2001:0000::1]/v1',
+    'https://[100::1]/v1',
+  ]) {
+    const res = checkAiBaseUrlSync(url, { allowPrivateNetwork: true })
+    assert.equal(res.ok, false, `${url} 必须拦截`)
+  }
+})
+
+test('B3-M4：sameHost 必须比较完整 origin，同域名切 http:// 不继承环境变量密钥', () => {
+  const downgraded = resolveAiConnection(
+    {
+      provider: 'deepseek',
+      baseUrl: 'http://api.deepseek.com',
+      privateNetworkApprovedOrigin: 'http://api.deepseek.com',
+    },
+    { DEEPSEEK_API_KEY: 'sk-env-secret', BIO_AI_API_KEY: 'sk-global-secret' },
+  )
+  assert.equal(downgraded.apiKey, undefined, '明文 http:// 预设域名绝不可继承环境密钥')
+})
+
+test('B3-H1：prepareAiSettingsUpdate 剥离伪造审批、按 origin 绑定确认、支持公网清空与 403 策略拦截', async () => {
+  // 1. 伪造 privateNetworkApprovedOrigin 在不改 baseUrl 时被静默剥离
+  const forged = await prepareAiSettingsUpdate({
+    patch: { model: 'deepseek-chat', privateNetworkApprovedOrigin: 'http://127.0.0.1:8080' },
+  })
+  assert.equal(forged.ok, true)
+  if (forged.ok) {
+    assert.equal('privateNetworkApprovedOrigin' in forged.patch, false)
+  }
+
+  // 2. 私网未确认返回 409；确认后写入规范化 origin
+  const needConfirm = await prepareAiSettingsUpdate({
+    patch: { baseUrl: 'http://192.168.1.50:8000/v1' },
+  })
+  assert.equal(needConfirm.ok, false)
+  if (!needConfirm.ok) {
+    assert.equal(needConfirm.status, 409)
+    assert.equal(needConfirm.code, 'ai-private-network-confirmation-required')
+  }
+
+  const confirmed = await prepareAiSettingsUpdate({
+    patch: { baseUrl: 'http://192.168.1.50:8000/v1' },
+    acknowledgePrivateNetwork: true,
+  })
+  assert.equal(confirmed.ok, true)
+  if (confirmed.ok) {
+    assert.equal(confirmed.patch['privateNetworkApprovedOrigin'], 'http://192.168.1.50:8000')
+  }
+
+  // 3. 切回公网地址自动清空已保存的私网审批（阻止后续 DNS pivot）
+  const backToPublic = await prepareAiSettingsUpdate({
+    patch: { baseUrl: 'https://api.example.com/v1' },
+    lookup: async () => ['93.184.216.34'],
+  })
+  assert.equal(backToPublic.ok, true)
+  if (backToPublic.ok) {
+    assert.equal(backToPublic.patch['privateNetworkApprovedOrigin'], '')
+  }
+
+  // 4. 部署策略禁用私网返回 403
+  const forbidden = await prepareAiSettingsUpdate({
+    patch: { baseUrl: 'http://192.168.1.50:8000/v1' },
+    acknowledgePrivateNetwork: true,
+    env: { [FORBID_PRIVATE_NETWORK_ENV]: '1' },
+  })
+  assert.equal(forbidden.ok, false)
+  if (!forbidden.ok) {
+    assert.equal(forbidden.status, 403)
+    assert.equal(forbidden.code, 'ai-private-network-forbidden')
+  }
+})
+
+test('B3-C1：createPinnedFetch 强制连向已校验 IP 且保留 Host 头，拒绝主机名不匹配', async () => {
+  let receivedHost: string | undefined
+  const server = http.createServer((req, res) => {
+    receivedHost = req.headers.host
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true }))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address !== null && typeof address === 'object')
+  const port = address.port
+
+  const pinned = createPinnedFetch('pinned-rebind-test.invalid', ['127.0.0.1'])
+  try {
+    // 域名 pinned-rebind-test.invalid 无法在真实 DNS 解析；成功请求证明直连了 pinned IP
+    const res = await pinned.fetch(`http://pinned-rebind-test.invalid:${port}/models`, {
+      method: 'GET',
+      headers: {},
+    })
+    assert.equal(res.status, 200)
+    assert.equal(receivedHost, `pinned-rebind-test.invalid:${port}`)
+    assert.deepEqual(await res.json(), { ok: true })
+
+    // 换主机名必须被拒绝
+    await assert.rejects(
+      pinned.fetch(`http://other.invalid:${port}/models`, { method: 'GET', headers: {} }),
+      (error: unknown) => error instanceof AiBaseUrlError,
+    )
+  } finally {
+    pinned.close()
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve())),
+    )
+  }
 })

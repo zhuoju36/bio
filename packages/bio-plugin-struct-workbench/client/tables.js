@@ -77,7 +77,7 @@ import { isSolidIssueCode, solidIssueCodeText } from './solid-diagnostics.js'
 import { issueCodeLabel, issueCodeText } from './issue-code-labels.js'
 import { store as defaultStore } from './store.js'
 import { splitMaxAbsComponent } from './results.js'
-import { readEndForceTable } from './results-components.js'
+import { isFrame3dLocalElementType, readEndForceTable } from './results-components.js'
 import {
   envelopeOf,
   isEnvelopeEntry,
@@ -387,7 +387,7 @@ export function summarizeMemberForces(localEndForces, memberToElements, memberId
     if (segment === undefined) continue
     if (segment.values.length !== 12) continue
     if (segment.basis !== undefined && segment.basis !== 'local') continue
-    if (segment.type !== undefined && segment.type !== 'frame3d') continue
+    if (segment.type !== undefined && !isFrame3dLocalElementType(segment.type)) continue
     found += 1
     for (const component of FORCE_COMPONENTS) {
       for (const position of component.positions) {
@@ -416,7 +416,11 @@ export function summarizeMemberForcesAcrossCases(caseResults, memberToElements, 
   let merged
   let problem = null
   for (const caseResult of asArray(caseResults)) {
-    const summary = summarizeMemberForces(caseResult?.localEndForces, memberToElements, memberId)
+    const summary = summarizeMemberForces(
+      caseResult?.localEndForces ?? caseResult?.globalEndForces,
+      memberToElements,
+      memberId,
+    )
     if (summary === undefined) continue
     if ('problem' in summary) {
       problem ??= summary.problem
@@ -439,7 +443,7 @@ export function maxBendingMoment(localEndForces) {
   for (const segment of table.segments) {
     if (segment.values.length !== 12) continue
     if (segment.basis !== undefined && segment.basis !== 'local') continue
-    if (segment.type !== undefined && segment.type !== 'frame3d') continue
+    if (segment.type !== undefined && !isFrame3dLocalElementType(segment.type)) continue
     for (const position of [4, 5, 10, 11]) {
       const value = segment.values[position]
       const magnitude = Math.abs(value)
@@ -559,7 +563,7 @@ export function buildResultTable(view, range) {
   const buildStaticRow = (name, caseResult) => {
     const displacement = splitMaxAbsComponent(caseResult?.displacements, dofs, t('workbench.displacement'))
     const reaction = splitMaxAbsComponent(caseResult?.reactions, dofs, t('workbench.reaction'))
-    const moment = maxBendingMoment(caseResult?.localEndForces)
+    const moment = maxBendingMoment(caseResult?.localEndForces ?? caseResult?.globalEndForces)
 
     const displacementValue =
       displacement.translation === undefined ? '—' : toDisplayLength(displacement.translation.value)
@@ -657,8 +661,8 @@ export function buildResultTable(view, range) {
       dofs,
       t('workbench.displacement'),
     )
-    const minMoment = maxBendingMoment(minBranch?.localEndForces)
-    const maxMoment = maxBendingMoment(maxBranch?.localEndForces)
+    const minMoment = maxBendingMoment(minBranch?.localEndForces ?? minBranch?.globalEndForces)
+    const maxMoment = maxBendingMoment(maxBranch?.localEndForces ?? maxBranch?.globalEndForces)
     const minReaction = splitMaxAbsComponent(minBranch?.reactions, dofs, t('workbench.reaction'))
     const maxReaction = splitMaxAbsComponent(maxBranch?.reactions, dofs, t('workbench.reaction'))
     const minDispValue = minDisplacement.translation?.value

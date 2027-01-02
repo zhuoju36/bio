@@ -228,11 +228,23 @@ function parseEndForceTable(table) {
   return { segments }
 }
 
+/** 可按局部 12 元组解释的框架单元类型（线性 / 塑性铰 / 共旋梁柱）。 */
+export const FRAME3D_LOCAL_ELEMENT_TYPES = new Set([
+  'frame3d',
+  'frame3d-plastic',
+  'frame3d-corotational',
+])
+
+/** 单元类型是否采用 frame3d 局部 12 元组端力口径。 */
+export function isFrame3dLocalElementType(type) {
+  return typeof type === 'string' && FRAME3D_LOCAL_ELEMENT_TYPES.has(type)
+}
+
 /** 一段端力是否可用于局部 12 元组解释（口径/类型不认识就跳过）。 */
 function segmentIsLocalTuple(segment) {
   if (segment.values.length !== 12) return false
   if (segment.basis !== undefined && segment.basis !== 'local') return false
-  if (segment.type !== undefined && segment.type !== 'frame3d') return false
+  if (segment.type !== undefined && !isFrame3dLocalElementType(segment.type)) return false
   return true
 }
 
@@ -277,8 +289,9 @@ export function componentExtremesReport(caseResult, memberToElements, component,
   // 它没有局部 12 元组，所以不能走下面的 frame 路径；先单独收集。
   const cableRows =
     component === 'N' ? cableAxialRows(caseResult, memberToElements) : []
+  const cableMemberIds = new Set(cableRows.map((row) => row.memberId))
 
-  const table = readEndForceTable(caseResult.localEndForces)
+  const table = readEndForceTable(caseResult.localEndForces ?? caseResult.globalEndForces)
   if (table === undefined) {
     if (cableRows.length > 0) {
       return { rows: cableRows.sort(byAbsValue), skipped: 0, problem: null }
@@ -313,6 +326,7 @@ export function componentExtremesReport(caseResult, memberToElements, component,
       skipped += 1
       continue
     }
+    if (cableMemberIds.has(memberId)) continue
     let best = null
     for (const elementId of elements) {
       const segment = segmentsById.get(elementId)

@@ -107,6 +107,24 @@ function defaultWorkerFactory(workerUrl) {
   return new Worker(workerUrl, { type: 'module' })
 }
 
+/**
+ * 解析主线程视角的 `@building-in-one/bio-solar` 模块 URL，传给模块 Worker 使用。
+ * 浏览器专用模块 Worker 不继承页面 `<script type="importmap">`，在主线程先经
+ * `import.meta.resolve` 解析出真实 URL（或退到 `/vendor/bio-solar/index.js`）
+ * 可确保部署在任意路径下都能准确加载。
+ */
+function resolveDefaultSolarModuleUrl() {
+  try {
+    if (typeof import.meta.resolve === 'function') {
+      const resolved = import.meta.resolve('@building-in-one/bio-solar')
+      if (typeof resolved === 'string' && resolved.length > 0) return resolved
+    }
+  } catch {
+    // 某些运行环境可能不支持对 bare specifier 调 import.meta.resolve。
+  }
+  return '/vendor/bio-solar/index.js'
+}
+
 function assertFiniteNumber(value, name) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     throw new TypeError(`${name} 必须是有限数（收到 ${String(value)}）。`)
@@ -198,6 +216,10 @@ function normalizeRequest(request) {
  */
 export function createSunlightRunner(options = {}) {
   const workerUrl = options.workerUrl ?? new URL('../sunlight-worker.js', import.meta.url)
+  const solarModuleUrl =
+    typeof options.solarModuleUrl === 'string' && options.solarModuleUrl.trim() !== ''
+      ? options.solarModuleUrl.trim()
+      : resolveDefaultSolarModuleUrl()
   const workerFactory =
     options.workerFactory === undefined ? defaultWorkerFactory : options.workerFactory
   const samplesPerMessageRaw =
@@ -275,7 +297,9 @@ export function createSunlightRunner(options = {}) {
     if (worker === null && fallbackReason === null) {
       fallbackReason = '当前宿主没有 WebWorker（Worker 构造函数不可用）'
     }
-    const mode = worker !== null ? 'worker' : 'inline'
+    let currentMode = worker !== null ? 'worker' : 'inline'
+    let currentFallbackReason = fallbackReason
+    let workerResponded = false
 
     let cancelled = false
     let settled = false
@@ -285,18 +309,22 @@ export function createSunlightRunner(options = {}) {
     })
 
     const handle = {
-      mode,
-      /** inline 模式下 Worker 缺席/构造失败的原因（worker 模式为 null）。 */
-      fallbackReason,
+      get mode() {
+        return currentMode
+      },
+      /** inline 模式下 Worker 缺席/构造失败/启动失败的原因（worker 模式为 null）。 */
+      get fallbackReason() {
+        return currentFallbackReason
+      },
       request: normalized,
       result,
       cancel() {
         if (cancelled || settled) return
         cancelled = true
-        if (mode === 'worker') terminateWorker()
+        if (currentMode === 'worker') terminateWorker()
         active = null
         settled = true
-        resolveResult({ mode, cancelled: true })
+        resolveResult({ mode: currentMode, cancelled: true })
       },
     }
 
@@ -322,21 +350,93 @@ export function createSunlightRunner(options = {}) {
 
     function fail(error) {
       const normalizedError = normalizeError(error)
-      if (mode === 'worker') terminateWorker()
+      if (currentMode === 'worker') terminateWorker()
       if (settled) return
       onError(normalizedError)
-      settle({ mode, cancelled: false, error: normalizedError })
+      settle({ mode: currentMode, cancelled: false, error: normalizedError })
+    }
+
+    function startInline() {
+      // ── inline：分块主线程计算 ──────────────────────────────────
+      void (async () => {
+        try {
+          // 先让出一拍：调用方（面板）刚 setState/改按钮，先让界面画出来再
+          // 开始建树（建树本身是同步的，无法切块）。
+          await yieldToEventLoop()
+          if (cancelled || settled) return
+          const occluder =
+            normalized.meshes.length === 0 ? null : buildTriangleBvh(normalized.meshes)
+          const sampleCount = normalized.sampleCount
+          const minutes = new F32(sampleCount)
+          const hits = normalized.recordHits
+            ? new Uint8Array(sampleCount * normalized.sunCount)
+            : null
+          const aboveHorizonCount = countAboveHorizon(normalized.sunVectors)
+          const maxChunk = Math.max(1, Math.min(MAX_INLINE_CHUNK_SAMPLES, sampleCount))
+          let chunk = Math.max(1, Math.min(inlineChunkSamples, maxChunk))
+          let done = 0
+          while (done < sampleCount) {
+            if (cancelled || settled) return
+            const take = Math.min(chunk, sampleCount - done)
+            const startedAt = now()
+            const part = accumulateSunlightMinutes({
+              samples: normalized.samples.subarray(done * 3, (done + take) * 3),
+              occluder,
+              sunVectors: normalized.sunVectors,
+              stepMinutes: normalized.stepMinutes,
+              epsilon: normalized.epsilon,
+              maxDistance: normalized.maxDistance,
+              recordHits: hits !== null,
+            })
+            minutes.set(part.minutesPerSample, done)
+            if (hits !== null && part.hits !== null) {
+              hits.set(part.hits, done * normalized.sunCount)
+            }
+            done += take
+            onProgress({ done, total: sampleCount, mode: 'inline' })
+            const elapsed = now() - startedAt
+            if (elapsed > INLINE_CHUNK_TARGET_MS && chunk > MIN_INLINE_CHUNK_SAMPLES) {
+              chunk = Math.max(MIN_INLINE_CHUNK_SAMPLES, Math.floor(chunk / 2))
+            } else if (elapsed < INLINE_CHUNK_TARGET_MS / 4 && chunk < maxChunk) {
+              chunk = Math.min(maxChunk, chunk * 2)
+            }
+            await yieldToEventLoop()
+          }
+          if (cancelled || settled) return
+          const stats = computeSunlightStats(minutes, {
+            stepMinutes: normalized.stepMinutes,
+            sunCount: normalized.sunCount,
+            aboveHorizonCount,
+            epsilon: normalized.epsilon,
+            castRayCount: sampleCount * aboveHorizonCount,
+          })
+          const value = { mode: 'inline', cancelled: false, minutes, hits, stats }
+          settle(value)
+          onDone(value)
+        } catch (error) {
+          fail(error)
+        }
+      })()
+    }
+
+    function fallbackToInline(reason) {
+      if (cancelled || settled || currentMode === 'inline') return
+      terminateWorker()
+      currentMode = 'inline'
+      currentFallbackReason = reason
+      startInline()
     }
 
     active = handle
 
-    if (mode === 'worker') {
+    if (currentMode === 'worker') {
       worker.onmessage = (event) => {
         if (settled || cancelled) return
         const message = event?.data
         if (message === null || typeof message !== 'object') return
         switch (message.type) {
           case 'progress':
+            workerResponded = true
             onProgress({
               done: Number(message.done) || 0,
               total: Number(message.total) || 0,
@@ -344,6 +444,7 @@ export function createSunlightRunner(options = {}) {
             })
             return
           case 'done': {
+            workerResponded = true
             if (cancelled || settled) return
             const minutes = message.minutes instanceof F32
               ? message.minutes
@@ -363,11 +464,21 @@ export function createSunlightRunner(options = {}) {
             return
           }
           case 'cancelled':
+            workerResponded = true
             // 主动 cancel 已经 resolve 过了；这里只处理"worker 自己停下"。
             terminateWorker()
-            if (!settled) settle({ mode, cancelled: true })
+            if (!settled) settle({ mode: currentMode, cancelled: true })
             return
           case 'error':
+            if (!workerResponded && message.code === 'module-load-failed') {
+              fallbackToInline(
+                message.message === undefined || message.message === ''
+                  ? '日照分析 worker 模块加载失败。'
+                  : `日照分析 worker 模块加载失败：${message.message}`,
+              )
+              return
+            }
+            workerResponded = true
             fail(new Error(message.message ?? '日照分析 worker 报错。'))
             return
           default:
@@ -375,13 +486,19 @@ export function createSunlightRunner(options = {}) {
         }
       }
       worker.onerror = (event) => {
-        fail(
-          new Error(
-            event?.message === undefined || event.message === ''
-              ? '日照分析 worker 启动失败。'
-              : `日照分析 worker 启动失败：${event.message}`,
-          ),
-        )
+        if (settled || cancelled) return
+        const reason =
+          event?.message === undefined || event.message === ''
+            ? '日照分析 worker 启动失败。'
+            : `日照分析 worker 启动失败：${event.message}`
+        // 尚未收到 worker 任何有效消息（progress/done/error）：说明在模块解析或
+        // 启动阶段失败，终止 worker 并平滑退回 inline，而不是直接中断分析。
+        if (!workerResponded) {
+          event?.preventDefault?.()
+          fallbackToInline(reason)
+          return
+        }
+        fail(new Error(reason))
       }
       try {
         worker.postMessage({
@@ -394,6 +511,7 @@ export function createSunlightRunner(options = {}) {
           maxDistance: normalized.maxDistance,
           recordHits: normalized.recordHits,
           samplesPerMessage,
+          solarModuleUrl,
         })
       } catch (error) {
         fail(error)
@@ -401,66 +519,7 @@ export function createSunlightRunner(options = {}) {
       return handle
     }
 
-    // ── inline：分块主线程计算 ──────────────────────────────────
-    void (async () => {
-      try {
-        // 先让出一拍：调用方（面板）刚 setState/改按钮，先让界面画出来再
-        // 开始建树（建树本身是同步的，无法切块）。
-        await yieldToEventLoop()
-        if (cancelled || settled) return
-        const occluder =
-          normalized.meshes.length === 0 ? null : buildTriangleBvh(normalized.meshes)
-        const sampleCount = normalized.sampleCount
-        const minutes = new F32(sampleCount)
-        const hits = normalized.recordHits
-          ? new Uint8Array(sampleCount * normalized.sunCount)
-          : null
-        const aboveHorizonCount = countAboveHorizon(normalized.sunVectors)
-        const maxChunk = Math.max(1, Math.min(MAX_INLINE_CHUNK_SAMPLES, sampleCount))
-        let chunk = Math.max(1, Math.min(inlineChunkSamples, maxChunk))
-        let done = 0
-        while (done < sampleCount) {
-          if (cancelled || settled) return
-          const take = Math.min(chunk, sampleCount - done)
-          const startedAt = now()
-          const part = accumulateSunlightMinutes({
-            samples: normalized.samples.subarray(done * 3, (done + take) * 3),
-            occluder,
-            sunVectors: normalized.sunVectors,
-            stepMinutes: normalized.stepMinutes,
-            epsilon: normalized.epsilon,
-            maxDistance: normalized.maxDistance,
-            recordHits: hits !== null,
-          })
-          minutes.set(part.minutesPerSample, done)
-          if (hits !== null && part.hits !== null) {
-            hits.set(part.hits, done * normalized.sunCount)
-          }
-          done += take
-          onProgress({ done, total: sampleCount, mode: 'inline' })
-          const elapsed = now() - startedAt
-          if (elapsed > INLINE_CHUNK_TARGET_MS && chunk > MIN_INLINE_CHUNK_SAMPLES) {
-            chunk = Math.max(MIN_INLINE_CHUNK_SAMPLES, Math.floor(chunk / 2))
-          } else if (elapsed < INLINE_CHUNK_TARGET_MS / 4 && chunk < maxChunk) {
-            chunk = Math.min(maxChunk, chunk * 2)
-          }
-          await yieldToEventLoop()
-        }
-        if (cancelled || settled) return
-        const stats = computeSunlightStats(minutes, {
-          stepMinutes: normalized.stepMinutes,
-          sunCount: normalized.sunCount,
-          aboveHorizonCount,
-          epsilon: normalized.epsilon,
-          castRayCount: sampleCount * aboveHorizonCount,
-        })
-        const value = { mode: 'inline', cancelled: false, minutes, hits, stats }
-        settle(value)
-        onDone(value)
-      } catch (error) {
-        fail(error)
-      }
-    })()
+    startInline()
 
     return handle
   }

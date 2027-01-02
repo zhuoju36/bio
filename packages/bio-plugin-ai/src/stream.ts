@@ -1,8 +1,10 @@
-import { assertAiRequestBaseUrl } from './base-url.ts'
+import { hostnameOf, resolveAiRequestBaseUrl } from './base-url.ts'
 import type { LookupLike } from './base-url.ts'
 import { describeImageProviderError, messagesHaveImageParts } from './image-errors.ts'
 import { normalizeProviderUsage } from './index.ts'
 import type { ChatReply, ProviderChatMessage, ProviderUsage, ToolCall } from './index.ts'
+import { createPinnedFetch } from './pinned-fetch.ts'
+import type { PinnedFetchHandle } from './pinned-fetch.ts'
 
 /**
  * OpenAI 兼容接口的**流式**归一化（`stream: true` + SSE）。
@@ -409,21 +411,7 @@ export async function requestChatCompletionStream(
     )
   }
   throwIfAborted(signal)
-  const fetchImpl = options.fetchImpl ?? (fetch as unknown as StreamFetchLike)
   const baseUrl = options.baseUrl.replace(/\/+$/, '')
-
-  // baseUrl 安全校验：与一次性请求同一口径（https / 拒私网 / 发请求前 DNS）。
-  // 校验失败抛 AiBaseUrlError，调用方在发请求前就能看到可操作原因。
-  await assertAiRequestBaseUrl(baseUrl, {
-    resolveDns: options.fetchImpl === undefined,
-    ...(options.allowLocalInsecure === undefined
-      ? {}
-      : { allowLocalInsecure: options.allowLocalInsecure }),
-    ...(options.allowPrivateNetwork === undefined
-      ? {}
-      : { allowPrivateNetwork: options.allowPrivateNetwork }),
-    ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
-  })
 
   const body: Record<string, unknown> = {
     model,
@@ -462,6 +450,7 @@ export async function requestChatCompletionStream(
         ? AbortSignal.any([signal, timeout])
         : signal
 
+  let activePinned: PinnedFetchHandle | undefined
   try {
     const retry = options.retry ?? {}
     const maxAttempts = Math.max(1, Math.floor(retry.maxAttempts ?? STREAM_MAX_ATTEMPTS))
@@ -481,20 +470,50 @@ export async function requestChatCompletionStream(
     let response: StreamResponse | undefined
     for (let attempt = 1; ; attempt += 1) {
       throwIfAborted(signal)
-      if (combined.aborted === true) throw timeoutError(timeoutMs)
+      if (abortedNow(combined)) throw timeoutError(timeoutMs)
+
+      // 每次尝试（含 429/5xx 重试）前重新做安全校验与 DNS 锁定，
+      // 避免重试退避窗口（500ms–30s）内发生 DNS rebinding 到内网或云元数据。
+      const validated = await resolveAiRequestBaseUrl(baseUrl, {
+        resolveDns: options.fetchImpl === undefined,
+        ...(options.allowLocalInsecure === undefined
+          ? {}
+          : { allowLocalInsecure: options.allowLocalInsecure }),
+        ...(options.allowPrivateNetwork === undefined
+          ? {}
+          : { allowPrivateNetwork: options.allowPrivateNetwork }),
+        ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
+      })
+
+      throwIfAborted(signal)
+      if (abortedNow(combined)) throw timeoutError(timeoutMs)
+
+      let attemptPinned: PinnedFetchHandle | undefined
+      if (options.fetchImpl === undefined && validated.resolvedAddresses !== undefined) {
+        attemptPinned = createPinnedFetch(hostnameOf(validated.url), validated.resolvedAddresses)
+      }
+      const attemptFetch: StreamFetchLike =
+        options.fetchImpl ?? attemptPinned?.fetch ?? (fetch as unknown as StreamFetchLike)
+
       try {
-        response = await fetchImpl(url, init)
+        response = await attemptFetch(url, init)
       } catch (error) {
+        attemptPinned?.close()
         throwStopOr(error, signal, combined)
       }
       // 429 / 5xx 才重试；用户停止或超时在下一轮开头/等待里立刻退出。
-      if (!isRetryableStatus(response.status) || attempt >= maxAttempts) break
+      if (!isRetryableStatus(response.status) || attempt >= maxAttempts) {
+        activePinned = attemptPinned
+        break
+      }
       // 丢弃错误响应体，避免重试时连接一直占着；原文只用于最后一次报错。
       try {
         await response.text().catch(() => '')
       } catch (error) {
+        attemptPinned?.close()
         throwStopOr(error, signal, combined)
       }
+      attemptPinned?.close()
       const retryAfter = parseRetryAfterMs(response.headers?.get('retry-after'))
       const backoff = Math.min(baseDelay * 2 ** (attempt - 1), maxDelay)
       try {
@@ -536,9 +555,10 @@ export async function requestChatCompletionStream(
     try {
       return await aggregateChatStream(sseDataLines(chunks, combined), onDelta)
     } catch (error) {
-      throwStopOr(error, signal, combined)
+      return throwStopOr(error, signal, combined)
     }
   } finally {
+    activePinned?.close()
     clearTimeout(timeoutTimer)
   }
 }

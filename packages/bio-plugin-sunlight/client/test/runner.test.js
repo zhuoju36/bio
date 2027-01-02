@@ -323,3 +323,144 @@ test('dispose 后不能再次 run；run 会先取消旧任务', async () => {
   assert.equal(runner.running, false)
   assert.throws(() => runner.run(request), /dispose/)
 })
+
+test('B3-C2：Worker 启动阶段 onerror（尚未收到消息）平滑退回 inline 并产出正确结果', async () => {
+  const { request, positions, sun } = makeRequest(4)
+  const worker = {
+    posted: [],
+    terminated: 0,
+    onmessage: null,
+    onerror: null,
+    postMessage(message) {
+      this.posted.push(message)
+    },
+    terminate() {
+      this.terminated += 1
+    },
+  }
+  const runner = createSunlightRunner({
+    workerFactory: () => worker,
+    yieldToEventLoop: () => Promise.resolve(),
+  })
+  const errors = []
+  const progress = []
+  const done = []
+  const handle = runner.run(request, {
+    onProgress(value) {
+      progress.push(value)
+    },
+    onDone(value) {
+      done.push(value)
+    },
+    onError(error) {
+      errors.push(error)
+    },
+  })
+  assert.equal(handle.mode, 'worker')
+  assert.equal(typeof worker.posted[0].solarModuleUrl, 'string')
+  assert.ok(worker.posted[0].solarModuleUrl.length > 0)
+
+  let prevented = false
+  worker.onerror({
+    message: 'TypeError: Failed to resolve module specifier "@building-in-one/bio-solar"',
+    preventDefault() {
+      prevented = true
+    },
+  })
+
+  assert.equal(prevented, true, '平滑降级时应阻止默认错误噪声')
+  assert.equal(worker.terminated, 1, '失败的 Worker 必须立即 terminate')
+  assert.equal(handle.mode, 'inline')
+  assert.match(handle.fallbackReason, /Failed to resolve module specifier/)
+
+  const result = await handle.result
+  assert.equal(errors.length, 0, '启动降级到 inline 成功时不应触发 onError')
+  assert.equal(result.mode, 'inline')
+  assert.equal(result.cancelled, false)
+  assert.equal(result.error, undefined)
+  assert.equal(done.length, 1)
+  assert.ok(progress.length > 0 && progress.every((entry) => entry.mode === 'inline'))
+
+  const direct = accumulateSunlightMinutes({
+    samples: positions,
+    occluder: buildTriangleBvh(request.meshes),
+    sunVectors: sun.vectors,
+    stepMinutes: 10,
+  })
+  assert.deepEqual(Array.from(result.minutes), Array.from(direct.minutesPerSample))
+})
+
+test('B3-C2：Worker 启动阶段回报 module-load-failed 也平滑退回 inline', async () => {
+  const { request, positions, sun } = makeRequest(3)
+  const worker = {
+    posted: [],
+    terminated: 0,
+    onmessage: null,
+    onerror: null,
+    postMessage(message) {
+      this.posted.push(message)
+    },
+    terminate() {
+      this.terminated += 1
+    },
+  }
+  const runner = createSunlightRunner({
+    workerFactory: () => worker,
+    yieldToEventLoop: () => Promise.resolve(),
+  })
+  const errors = []
+  const handle = runner.run(request, {
+    onError(error) {
+      errors.push(error)
+    },
+  })
+  worker.onmessage({
+    data: { type: 'error', code: 'module-load-failed', message: '404 Not Found' },
+  })
+
+  const result = await handle.result
+  assert.equal(worker.terminated, 1)
+  assert.equal(errors.length, 0)
+  assert.equal(result.mode, 'inline')
+  assert.equal(result.cancelled, false)
+  assert.match(handle.fallbackReason, /404 Not Found/)
+  const direct = accumulateSunlightMinutes({
+    samples: positions,
+    occluder: buildTriangleBvh(request.meshes),
+    sunVectors: sun.vectors,
+    stepMinutes: 10,
+  })
+  assert.deepEqual(Array.from(result.minutes), Array.from(direct.minutesPerSample))
+})
+
+test('B3-C2：Worker 已开始执行后（收到 progress 后）触发 onerror 仍按失败报错', async () => {
+  const { request } = makeRequest(4)
+  const worker = {
+    posted: [],
+    terminated: 0,
+    onmessage: null,
+    onerror: null,
+    postMessage(message) {
+      this.posted.push(message)
+    },
+    terminate() {
+      this.terminated += 1
+    },
+  }
+  const runner = createSunlightRunner({ workerFactory: () => worker })
+  const errors = []
+  const handle = runner.run(request, {
+    onError(error) {
+      errors.push(error.message)
+    },
+  })
+  worker.onmessage({ data: { type: 'progress', done: 1, total: 4 } })
+  worker.onerror({ message: 'runtime crash' })
+
+  const result = await handle.result
+  assert.equal(worker.terminated, 1)
+  assert.equal(errors.length, 1)
+  assert.match(errors[0], /runtime crash/)
+  assert.ok(result.error instanceof Error)
+  assert.equal(result.mode, 'worker')
+})

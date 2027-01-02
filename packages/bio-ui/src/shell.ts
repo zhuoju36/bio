@@ -62,8 +62,8 @@ import { ColorPalette, ColorSwatch } from './color-swatch.ts'
 import { DialogListPane } from './dialog-list.ts'
 import { EmptyState } from './empty-state.ts'
 import { createMenu } from './menu.ts'
-import { attachTooltip } from './tooltip.ts'
-import { createPopover } from './popover.ts'
+import { attachTooltip, hasVisibleTooltip } from './tooltip.ts'
+import { createPopover, hasOpenPopover } from './popover.ts'
 import { installListboxSelects } from './listbox-select.ts'
 import { Tree } from './tree.ts'
 import { Table } from './table.ts'
@@ -2146,6 +2146,7 @@ export function createShell(options: ShellOptions): Shell {
     }
 
     if (keyboard.key === 'Escape') {
+      if (hasVisibleTooltip() || hasOpenPopover(doc)) return
       if (settingsOpen) closeSettings()
       return
     }

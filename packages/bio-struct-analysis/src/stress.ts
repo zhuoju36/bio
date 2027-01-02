@@ -9,6 +9,7 @@ import {
   sectionAxesProblem,
 } from './geometry.ts'
 import type { Vector3 } from './geometry.ts'
+import { isFrame3dLocalElementType } from './element-forces.ts'
 import { localBasisEndForces } from './solver.ts'
 import type {
   CaseResult,
@@ -198,15 +199,6 @@ import type {
 
 /* ─────────────────────────── 常量 ─────────────────────────── */
 
-/** femrs `frame3d` 的单元类型标识。 */
-const FRAME3D_TYPE = 'frame3d'
-
-/** femrs 集中塑性铰的单元类型标识。 */
-const FRAME3D_PLASTIC_TYPE = 'frame3d-plastic'
-
-/** femrs 共旋梁柱的单元类型标识（端力是变形后局部 12 元组）。 */
-const FRAME3D_COROTATIONAL_TYPE = 'frame3d-corotational'
-
 /**
  * 能否按局部 12 元组公式做应力恢复。
  *
@@ -217,13 +209,7 @@ const FRAME3D_COROTATIONAL_TYPE = 'frame3d-corotational'
  * `bDir/hDir` 随单元作刚体转动、相对局部轴的投影不变，所以仍可用同一套
  * 截面公式。三者共用同一套应力恢复，不需要第二套算法。
  */
-function isFrame3dLocalType(type: string): boolean {
-  return (
-    type === FRAME3D_TYPE ||
-    type === FRAME3D_PLASTIC_TYPE ||
-    type === FRAME3D_COROTATIONAL_TYPE
-  )
-}
+const isFrame3dLocalType = isFrame3dLocalElementType
 
 /** frame3d 的局部端力元组长度（`[u,v,w,rx,ry,rz]` × 2）。 */
 const FRAME3D_END_FORCE_COUNT = 12

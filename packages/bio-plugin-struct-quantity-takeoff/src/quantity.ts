@@ -21,7 +21,6 @@ import type {
 } from '@building-in-one/bio-struct-analysis'
 import {
   computeMaterialTakeoff,
-  readMaterialTakeoff,
 } from './material-core.ts'
 import type {
   MaterialTakeoffAnalysisPort,
@@ -993,7 +992,7 @@ const SCOPE_INCLUDED: readonly string[] = [
 ]
 
 const SCOPE_EXCLUDED: readonly string[] = [
-  '组合截面（多 part）的外/内表面积（并集轮廓无法由各 part 周长相加得到），以 quantity-surface-unavailable 显式标记；体积、重量、质量仍按各材料 part 计入。',
+  '组合截面（多 part）的外/内表面积（并集轮廓无法由各 part 周长相加得到），以 quantity-surface-unavailable 显式标记；若全部 part 有效，体积、重量、质量按各材料 part 计入；若任意 part 失败或不受支持（如 general 等效截面、缺材料或非法几何），整根构件不计入工程量明细与汇总并进入 skipped，避免静默低估。',
   'link 构件、连接件 / 节点板、螺栓 / 焊缝、完整钢筋配料、模板、脚手架、防火 / 防腐、施工损耗与造价。',
   '建筑方案体块、IFC / BIM 或建筑装饰材料，以及未建模的钢筋 / 连接件 / 模板。',
   '求解结果、规范验算结果或配筋结果反推的数量；本统计不写回项目文档、不新增 schema 或 undo 记录。',
@@ -1023,9 +1022,45 @@ function buildQuantityResult(
     list.push(detail)
     detailsByMember.set(detail.memberId, list)
   }
+  const failedSkipsByMember = new Map<number, MaterialTakeoffSkipped[]>()
+  for (const item of material.skipped) {
+    if (!item.partial && item.memberId !== undefined) {
+      const list = failedSkipsByMember.get(item.memberId) ?? []
+      list.push(item)
+      failedSkipsByMember.set(item.memberId, list)
+    }
+  }
   const allRows: QuantityTakeoffMemberRow[] = []
-  const allSkipped: MaterialTakeoffSkipped[] = [...material.skipped]
+  // 若组合构件存在任意非 partial 失败 part，整根构件不会计入 allRows；
+  // 去掉该构件的 partial:true 警告（如缺重度提示"体积已计入"），避免与整根排除矛盾。
+  const allSkipped: MaterialTakeoffSkipped[] = material.skipped.filter(
+    (item) => !(item.partial && item.memberId !== undefined && failedSkipsByMember.has(item.memberId)),
+  )
   for (const [memberId, details] of [...detailsByMember.entries()].sort(([left], [right]) => left - right)) {
+    const failedParts = failedSkipsByMember.get(memberId)
+    if (failedParts !== undefined && failedParts.length > 0) {
+      const first = details[0]
+      if (first !== undefined) {
+        const failedSummary = failedParts
+          .map((item) => (item.partId === undefined ? item.code : `${item.partId}:${item.code}`))
+          .join('、')
+        allSkipped.push({
+          code: 'member-composite-incomplete',
+          message:
+            `构件 ${first.memberId}（${first.memberKind}）的组合截面存在未统计的 part（${failedSummary}），` +
+            '为避免按残缺 part 静默低估构件体积与重量，整根构件未计入工程量明细与汇总。' +
+            '请修正失败的截面 part 或拆分为可完整统计的截面。',
+          severity: 'error',
+          partial: false,
+          memberId: first.memberId,
+          memberName: first.memberName,
+          memberKind: first.memberKind,
+          sectionId: first.sectionId,
+          groupIds: first.groupIds,
+        })
+      }
+      continue
+    }
     const rawMember = index.rawMemberById.get(memberId)
     if (rawMember === undefined) {
       // 明细有而成员索引没有：文档在两次读取间被并发改动，显式报告而不是猜几何。
@@ -1127,91 +1162,31 @@ export function computeQuantityTakeoff(
 
 /**
  * 从编排服务读取当前文档并计算（HTTP / AI 共用）。不要求求解、不检查锁、不写文档。
+ *
+ * 只调用一次 `analysis.document()` 并把同一份文档快照贯通材料派生、过滤校验与
+ * 表面积计算，避免两次读取之间文档变更导致的 TOCTOU 分裂快照。
  */
 export function readQuantityTakeoff(
   analysis: MaterialTakeoffAnalysisPort | undefined,
   filters: QuantityTakeoffFilters | undefined,
   options: { readonly generatedAt?: string } = {},
 ): QuantityTakeoffRequestOutcome {
-  const generatedAt = options.generatedAt ?? new Date().toISOString()
-  const materialOutcome = readMaterialTakeoff(analysis, undefined, { generatedAt })
-  if (!materialOutcome.ok) {
+  if (analysis === undefined || typeof analysis.document !== 'function') {
     return {
-      ...materialOutcome,
-      issues: materialOutcome.issues,
+      ok: false,
+      status: 503,
+      issues: [
+        issue(
+          'capability-missing',
+          '当前配置没有结构工作台（bio-plugin-struct-workbench），无法读取当前项目文档来做工程量统计；' +
+            '请先切到 struct 配置并打开一个结构项目。',
+          'document',
+        ),
+      ],
     }
   }
-  const materialResult = materialOutcome.result
-  let rawFilters: unknown = undefined
-  if (filters !== undefined) {
-    if (!isRecord(filters)) {
-      return {
-        ok: false,
-        status: 400,
-        issues: [
-          issue(
-            'quantity-takeoff-filter-invalid',
-            `过滤条件必须是对象（实际 ${describe(filters)}）；可用字段：groupId。`,
-            'filters',
-          ),
-        ],
-      }
-    }
-    rawFilters = filters
-  }
-  let validated: ReturnType<typeof validateQuantityTakeoffFilters>
-  if (rawFilters === undefined) {
-    validated = { ok: true, filters: {} }
-  } else {
-    const rawGroupId = (rawFilters as Record<string, unknown>)['groupId']
-    if (rawGroupId === undefined || rawGroupId === null || rawGroupId === '') {
-      validated = { ok: true, filters: {} }
-    } else if (!isPositiveInteger(rawGroupId)) {
-      validated = {
-        ok: false,
-        issues: [
-          issue(
-            'quantity-takeoff-filter-invalid',
-            `groupId 必须是正整数（实际 ${describe(rawGroupId)}）；请传当前文档 groups 中的组 id。`,
-            'groupId',
-          ),
-        ],
-      }
-    } else if (!materialResult.facets.groups.some((group) => group.id === rawGroupId)) {
-      const available = materialResult.facets.groups.map((group) => group.id)
-      validated = {
-        ok: false,
-        issues: [
-          issue(
-            'quantity-takeoff-filter-invalid',
-            `groupId=${String(rawGroupId)} 不存在于当前文档的 groups 中` +
-              (available.length === 0
-                ? '（当前没有任何编组）。'
-                : `；可用组 id：${available.slice(0, 20).join(', ')}${available.length > 20 ? ' …' : ''}。`),
-            'groupId',
-          ),
-        ],
-      }
-    } else {
-      validated = { ok: true, filters: { groupId: rawGroupId } }
-    }
-  }
-  if (!validated.ok) return { ok: false, status: 400, issues: validated.issues }
   let doc: ProjectDocumentV8
   try {
-    if (analysis === undefined || typeof analysis.document !== 'function') {
-      return {
-        ok: false,
-        status: 503,
-        issues: [
-          issue(
-            'capability-missing',
-            '当前配置没有结构工作台（bio-plugin-struct-workbench），无法读取当前项目文档来做工程量统计。',
-            'document',
-          ),
-        ],
-      }
-    }
     doc = analysis.document()
   } catch (error) {
     return {
@@ -1239,10 +1214,21 @@ export function readQuantityTakeoff(
       ],
     }
   }
-  return {
-    ok: true,
-    result: buildQuantityResult(doc, materialResult, validated.filters, generatedAt),
+  let revision: number | null = null
+  try {
+    const resolved = typeof analysis.revision === 'function' ? analysis.revision() : undefined
+    if (typeof resolved === 'number' && Number.isFinite(resolved)) revision = resolved
+  } catch {
+    revision = null
   }
+  const generatedAt = options.generatedAt ?? new Date().toISOString()
+  const outcome = computeQuantityTakeoff(doc, {
+    ...(filters === undefined ? {} : { filters }),
+    revision,
+    generatedAt,
+  })
+  if (!outcome.ok) return { ok: false, status: 400, issues: outcome.issues }
+  return { ok: true, result: outcome.result }
 }
 
 /** 类型窄化便利：工具 / HTTP 可直接判断文档是否可用（不抛异常）。 */

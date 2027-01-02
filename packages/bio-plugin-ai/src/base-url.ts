@@ -28,6 +28,9 @@ import { isIP } from 'node:net'
 /** 环境变量：显式允许本地开发使用的 `http://127.0.0.1` / `localhost`。 */
 export const ALLOW_INSECURE_BASE_URL_ENV = 'BIO_AI_ALLOW_INSECURE_BASE_URL'
 
+/** 环境变量：共享 / headless 部署中彻底禁止私网与回环 AI 接口地址。 */
+export const FORBID_PRIVATE_NETWORK_ENV = 'BIO_AI_FORBID_PRIVATE_NETWORK'
+
 /** 拒绝原因（可操作、不含密钥 / 不把用户输入整段拼回去）。 */
 export class AiBaseUrlError extends Error {
   readonly code = 'ai-base-url-rejected'
@@ -40,8 +43,19 @@ export class AiBaseUrlError extends Error {
 
 /** 一次校验的结果。 */
 export type BaseUrlCheck =
-  | { readonly ok: true; readonly url: URL }
+  | {
+      readonly ok: true
+      readonly url: URL
+      /** 非 IP 主机名通过 DNS 校验后锁定的 IP 列表；未做 DNS 或本身是 IP 字面量时为 `undefined`。 */
+      readonly resolvedAddresses?: readonly string[]
+    }
   | { readonly ok: false; readonly reason: string }
+
+/** `resolveAiRequestBaseUrl` 的返回：已校验 URL 与可选的 DNS 锁定 IP 列表。 */
+export interface ValidatedAiBaseUrl {
+  readonly url: URL
+  readonly resolvedAddresses?: readonly string[]
+}
 
 /** 可注入的 DNS 解析（默认 `node:dns`；单测注入，避免真的联网）。 */
 export type LookupLike = (hostname: string) => Promise<readonly string[]>
@@ -76,16 +90,17 @@ export type AiBaseUrlInspection =
 const BLOCKED_HOSTNAMES = new Set([
   'metadata.google.internal',
   'metadata.google',
+  'metadata.goog',
   'metadata',
   'instance-data',
   'instance-data.ec2.internal',
 ])
 
-/** 去掉 IPv6 方括号与尾部的根点，统一小写。 */
+/** 去掉 IPv6 方括号与尾部的全部根点，统一小写。 */
 export function normalizeHostname(hostname: string): string {
   const lower = hostname.trim().toLowerCase()
   const withoutBrackets = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower
-  return withoutBrackets.endsWith('.') ? withoutBrackets.slice(0, -1) : withoutBrackets
+  return withoutBrackets.replace(/\.+$/, '')
 }
 
 /**
@@ -100,46 +115,6 @@ export function isLoopbackHostname(hostname: string): boolean {
   if (family === 4) return normalized.split('.')[0] === '127'
   if (family === 6) return parseIpv6(normalized) === 1n
   return false
-}
-
-/**
- * IPv4（按 a.b.c 前缀）是否私网 / 回环 / 链路本地 / 组播 / 保留。
- *
- * 覆盖 RFC1918、RFC6598（100.64/10，云厂商常用）、回环、169.254/16、
- * 0/8、文档与基准测试网段、组播与保留段。
- */
-function isPrivateIpv4Prefix(a: number, b: number, c: number): boolean {
-  if (a === 0 || a === 10 || a === 127) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true
-  if (a === 198 && (b === 18 || b === 19)) return true
-  if (a === 198 && b === 51 && c === 100) return true
-  if (a === 203 && b === 0 && c === 113) return true
-  // 组播 (224/4)、保留 (240/4) 与广播。
-  if (a >= 224) return true
-  return false
-}
-
-/** IPv4 点分地址是否私网；非法地址 fail-closed。 */
-function isPrivateIpv4(address: string): boolean {
-  const parts = address.split('.').map((part) => Number(part))
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
-    return true
-  }
-  const [a = 0, b = 0, c = 0] = parts
-  return isPrivateIpv4Prefix(a, b, c)
-}
-
-function isPrivateIpv4Number(value: number): boolean {
-  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) return true
-  return isPrivateIpv4Prefix(
-    Math.floor(value / 0x1000000) & 0xff,
-    Math.floor(value / 0x10000) & 0xff,
-    Math.floor(value / 0x100) & 0xff,
-  )
 }
 
 /**
@@ -204,58 +179,6 @@ function parseIpv6(address: string): bigint | undefined {
   return value
 }
 
-/**
- * IPv6 是否回环 / 未指定 / 唯一本地 / 链路本地 / 组播 / 文档网段 / 内嵌私网。
- *
- * 内嵌 IPv4 覆盖 IPv4-mapped（`::ffff:a.b.c.d`）、IPv4-compatible
- * （`::a.b.c.d`）、IPv4-translated（`::ffff:0:a.b.c.d`）、NAT64
- * （`64:ff9b::/96` 与 `64:ff9b:1::/48`）与 6to4（`2002::/16`）。
- */
-function isPrivateIpv6Value(value: bigint): boolean {
-  if (value === 0n || value === 1n) return true
-  const word = (index: number): number =>
-    Number((value >> BigInt((7 - index) * 16)) & 0xffffn)
-  const w0 = word(0)
-  const w1 = word(1)
-  const w2 = word(2)
-  const w3 = word(3)
-  const w4 = word(4)
-  const w5 = word(5)
-  const w6 = word(6)
-  const w7 = word(7)
-  // fc00::/7 唯一本地地址。
-  if ((w0 & 0xfe00) === 0xfc00) return true
-  // fe80::/10 链路本地与已废弃的 fec0::/10 站点本地。
-  if ((w0 & 0xffc0) === 0xfe80 || (w0 & 0xffc0) === 0xfec0) return true
-  // ff00::/8 组播。
-  if ((w0 & 0xff00) === 0xff00) return true
-  // 2001:db8::/32 文档网段。
-  if (w0 === 0x2001 && w1 === 0x0db8) return true
-
-  const highLow = (high: number, low: number): number => high * 0x10000 + low
-  let embedded: number | undefined
-  if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0xffff) {
-    embedded = highLow(w6, w7)
-  } else if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0) {
-    embedded = highLow(w6, w7)
-  } else if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0xffff && w5 === 0) {
-    embedded = highLow(w6, w7)
-  } else if (w0 === 0x0064 && w1 === 0xff9b) {
-    embedded = highLow(w6, w7)
-  } else if (w0 === 0x2002) {
-    embedded = highLow(w1, w2)
-  }
-  if (embedded !== undefined) return isPrivateIpv4Number(embedded)
-  return false
-}
-
-/** IPv6 是否应拒绝；非法 IPv6 文本 fail-closed。 */
-function isPrivateIpv6(address: string): boolean {
-  const parsed = parseIpv6(address)
-  if (parsed === undefined) return true
-  return isPrivateIpv6Value(parsed)
-}
-
 /** 是否严格回环 IP 字面量（127/8 或 `::1`）。 */
 function isLoopbackIpAddress(address: string): boolean {
   const family = isIP(address)
@@ -264,12 +187,9 @@ function isLoopbackIpAddress(address: string): boolean {
   return false
 }
 
-/** 是否是应当拒绝的 IP 字面量（非法 IP 也按拒绝处理）。 */
+/** 是否是应当拒绝的 IP 字面量（与 {@link classifyIpAddress} 同源，非法 IP 也按拒绝处理）。 */
 export function isPrivateAddress(address: string): boolean {
-  const family = isIP(address)
-  if (family === 4) return isPrivateIpv4(address)
-  if (family === 6) return isPrivateIpv6(address)
-  return true
+  return classifyIpAddress(address) !== 'public'
 }
 
 /** 已知云元数据 / 平台保留地址：即使允许私网也不能访问。 */
@@ -331,7 +251,7 @@ function classifyIpv4Text(address: string): AiBaseUrlAddressClass {
   if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
     return 'invalid'
   }
-  if (BLOCKED_IPV4_LITERALS.has(address)) return 'blocked'
+  if (BLOCKED_IPV4_LITERALS.has(parts.join('.'))) return 'blocked'
   const [a = 0, b = 0, c = 0] = parts
   return classifyIpv4Parts(a, b, c)
 }
@@ -350,13 +270,17 @@ function classifyIpv6Value(value: bigint): AiBaseUrlAddressClass {
   const w5 = word(5)
   const w6 = word(6)
   const w7 = word(7)
-  // fc00::/7 唯一本地地址（私网）；fe80::/10、fec0::/10、ff00::/8 与文档网段拒绝。
+  // fc00::/7 唯一本地地址（私网）；fe80::/10、fec0::/10、ff00::/8、文档网段、
+  // 本地 NAT64（64:ff9b:1::/48）、Teredo（2001:0000::/32）与丢弃前缀（100::/64）始终拒绝。
   if ((w0 & 0xfe00) === 0xfc00) return 'private'
   if (
     (w0 & 0xffc0) === 0xfe80 ||
     (w0 & 0xffc0) === 0xfec0 ||
     (w0 & 0xff00) === 0xff00 ||
-    (w0 === 0x2001 && w1 === 0x0db8)
+    (w0 === 0x2001 && w1 === 0x0db8) ||
+    (w0 === 0x2001 && w1 === 0x0000) ||
+    (w0 === 0x0064 && w1 === 0xff9b && w2 === 0x0001) ||
+    (w0 === 0x0100 && w1 === 0x0000 && w2 === 0x0000 && w3 === 0x0000)
   ) {
     return 'blocked'
   }
@@ -413,8 +337,11 @@ export function checkAiBaseUrlSync(raw: string, options: BaseUrlCheckOptions = {
   if (url.username !== '' || url.password !== '') {
     return { ok: false, reason: '不允许在地址里写用户名或密码' }
   }
-  if (url.hash !== '') {
+  if (url.hash !== '' || text.includes('#')) {
     return { ok: false, reason: '不允许带 # 片段' }
+  }
+  if (url.search !== '' || text.includes('?')) {
+    return { ok: false, reason: '不允许带查询参数（?…）' }
   }
 
   const hostname = hostnameOf(url)
@@ -553,7 +480,7 @@ export async function checkAiBaseUrl(
       }
     }
   }
-  return sync
+  return { ok: true, url: sync.url, resolvedAddresses: [...addresses] }
 }
 
 /** 生产路径用：校验失败抛 {@link AiBaseUrlError}。 */
@@ -564,6 +491,38 @@ export async function assertAiBaseUrl(
   const result = await checkAiBaseUrl(raw, options)
   if (!result.ok) throw new AiBaseUrlError(result.reason)
   return result.url
+}
+
+/**
+ * 发请求前的统一校验入口：返回已校验的 URL 及（做过 DNS 解析时的）锁定 IP 列表。
+ * `resolveDns` 为真时使用真实 DNS（生产请求），否则只做协议与字面量校验（注入式 transport / 单测）。
+ */
+export async function resolveAiRequestBaseUrl(
+  raw: string,
+  options: {
+    readonly allowLocalInsecure?: boolean
+    readonly allowPrivateNetwork?: boolean
+    readonly lookup?: LookupLike
+    readonly resolveDns: boolean
+  },
+): Promise<ValidatedAiBaseUrl> {
+  const result = await checkAiBaseUrl(raw, {
+    ...(options.allowLocalInsecure === undefined
+      ? {}
+      : { allowLocalInsecure: options.allowLocalInsecure }),
+    ...(options.allowPrivateNetwork === undefined
+      ? {}
+      : { allowPrivateNetwork: options.allowPrivateNetwork }),
+    ...(options.lookup !== undefined
+      ? { lookup: options.lookup }
+      : options.resolveDns
+        ? { lookup: systemLookup }
+        : {}),
+  })
+  if (!result.ok) throw new AiBaseUrlError(result.reason)
+  return result.resolvedAddresses === undefined
+    ? { url: result.url }
+    : { url: result.url, resolvedAddresses: result.resolvedAddresses }
 }
 
 /**
@@ -579,19 +538,8 @@ export async function assertAiRequestBaseUrl(
     readonly resolveDns: boolean
   },
 ): Promise<URL> {
-  return assertAiBaseUrl(raw, {
-    ...(options.allowLocalInsecure === undefined
-      ? {}
-      : { allowLocalInsecure: options.allowLocalInsecure }),
-    ...(options.allowPrivateNetwork === undefined
-      ? {}
-      : { allowPrivateNetwork: options.allowPrivateNetwork }),
-    ...(options.lookup !== undefined
-      ? { lookup: options.lookup }
-      : options.resolveDns
-        ? { lookup: systemLookup }
-        : {}),
-  })
+  const validated = await resolveAiRequestBaseUrl(raw, options)
+  return validated.url
 }
 
 /**
@@ -648,6 +596,28 @@ export async function inspectAiBaseUrl(
 export function allowsInsecureBaseUrl(env: Readonly<Record<string, string | undefined>>): boolean {
   const value = env[ALLOW_INSECURE_BASE_URL_ENV]
   return value === '1' || value === 'true'
+}
+
+/** 环境变量是否彻底禁止私网 / 回环 AI 接口地址（共享 / headless 部署策略）。 */
+export function forbidsPrivateNetworkBaseUrl(
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const value = env[FORBID_PRIVATE_NETWORK_ENV]
+  return value === '1' || value === 'true'
+}
+
+/** 返回合法 http(s) URL 的归一化来源（`scheme://host[:port]`）；非法或非 http(s) 返回 `undefined`。 */
+export function originOfBaseUrl(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  try {
+    const url = new URL(trimmed)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+    if (url.origin === 'null') return undefined
+    return url.origin
+  } catch {
+    return undefined
+  }
 }
 
 /** 从 DNS 解析器默认导出（供插件构造时选择）。 */

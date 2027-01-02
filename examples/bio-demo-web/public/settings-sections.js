@@ -1077,6 +1077,8 @@ function createAiFeedback(ui) {
 
 /** 由 AI 模型卡片接管的字段；通用 schema 表单不再重复渲染它们。 */
 const AI_MODEL_FIELD_KEYS = new Set(['model', 'reasoningEffort', 'contextWindow'])
+/** 仅由服务端维护的 AI 内部安全字段；表单不渲染、不允许手工编辑。 */
+const AI_INTERNAL_FIELD_KEYS = new Set(['privateNetworkApprovedOrigin'])
 
 function formatModelTokens(value) {
   return Number.isFinite(value) && value > 0
@@ -1470,14 +1472,19 @@ export function createPluginSettingsSections() {
         const schemaFields = Array.isArray(localizedSchema?.fields)
           ? localizedSchema.fields
           : []
+        const visibleSchemaFields = isAi
+          ? schemaFields.filter(({ key }) => !AI_INTERNAL_FIELD_KEYS.has(key))
+          : schemaFields
         const useModelCards =
-          isAi && schemaFields.some(({ key }) => AI_MODEL_FIELD_KEYS.has(key))
+          isAi && visibleSchemaFields.some(({ key }) => AI_MODEL_FIELD_KEYS.has(key))
         const formSchema = useModelCards
           ? {
               ...localizedSchema,
-              fields: schemaFields.filter(({ key }) => !AI_MODEL_FIELD_KEYS.has(key)),
+              fields: visibleSchemaFields.filter(({ key }) => !AI_MODEL_FIELD_KEYS.has(key)),
             }
-          : localizedSchema
+          : isAi
+            ? { ...localizedSchema, fields: visibleSchemaFields }
+            : localizedSchema
         // AI 分区底部要挂"服务端真实状态"，保存/恢复后由它重新求值。
         let feedback = null
         let form = null

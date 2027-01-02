@@ -419,6 +419,7 @@ export function ListboxSelect(
     }
     if (key === 'Escape' && popover?.isOpen === true) {
       event.preventDefault()
+      event.stopPropagation?.()
       close()
     }
   }

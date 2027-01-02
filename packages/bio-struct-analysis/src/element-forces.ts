@@ -1,12 +1,18 @@
 import { localBasisEndForces } from './solver.ts'
 import type { CaseResult, ElementLocalEndForces } from './solver.ts'
 
-/** 能做局部 12 元组包络的单元类型（集中塑性铰与 frame3d 同分量语义）。 */
-const FRAME3D_TYPE = 'frame3d'
-const FRAME3D_PLASTIC_TYPE = 'frame3d-plastic'
+/** 能做局部 12 元组解释的框架单元类型（线性 / 集中塑性铰 / 共旋梁柱同为局部 12 元组）。 */
+export const FRAME3D_LOCAL_ELEMENT_TYPES = [
+  'frame3d',
+  'frame3d-plastic',
+  'frame3d-corotational',
+] as const
 
-function isFrame3dLocalType(type: string): boolean {
-  return type === FRAME3D_TYPE || type === FRAME3D_PLASTIC_TYPE
+const FRAME3D_LOCAL_ELEMENT_TYPE_SET: ReadonlySet<string> = new Set(FRAME3D_LOCAL_ELEMENT_TYPES)
+
+/** 单元类型是否采用 frame3d 局部 12 元组端力语义（含变形后局部系的共旋梁柱）。 */
+export function isFrame3dLocalElementType(type: string): boolean {
+  return FRAME3D_LOCAL_ELEMENT_TYPE_SET.has(type)
 }
 
 /**
@@ -40,17 +46,17 @@ function isFrame3dLocalType(type: string): boolean {
  *  - `bases` / `types` 长度必须等于 `elementIds` 长度、取值合法；错位说明口径
  *    标记本身不可信，整表失败（不是"跳过"能兜住的）。
  *
- * ## 只包络"局部、frame3d / frame3d-plastic"的单元（其余**跳过并列出原因**）
+ * ## 只包络"局部、frame3d / frame3d-plastic / frame3d-corotational"的单元（其余**跳过并列出原因**）
  *
  * 端力表是**逐单元带口径**的（见 {@link ElementLocalEndForces}）：线性梁 + 板
  * 混合时，`frame3d` 段是局部 12 元组，`shell4` 段是**全局** 24 元组。包络按
  * 分量下标取 max/min，只有在"同一套局部元组下标含义"下才有意义。
  *
- * 因此这里**逐单元只对 `bases[i] === 'local' && types[i] ∈ {frame3d, frame3d-plastic}`
+ * 因此这里**逐单元只对 `bases[i] === 'local' && types[i] ∈ {frame3d, frame3d-plastic, frame3d-corotational}`
  * 出包络**，其余单元跳过，并在返回值的 `skipped` 里给出 `{ elementId, reason }`。
- * 集中塑性铰的端力与 `frame3d` 同口径（局部 12 元组），只是来源是
- * `CaseResult.globalEndForces`——统一入口已经把它取出来，不能因为"在非线性字段里"
- * 就当成全局分量丢掉。
+ * 集中塑性铰与共旋梁柱的端力均为局部 12 元组（共旋为变形后局部系），来源是
+ * `CaseResult.globalEndForces`——统一入口已经按 `bases[i] === 'local'` 取出，
+ * 不能因为"在非线性字段里"就当成全局分量丢掉。
  *
  * **为什么选"跳过"而不是"整表拒绝"**：梁板混合是常态（楼板 + 梁 + 柱），
  * 整表拒绝会让包络在这种模型上直接不可用；而"跳过 + 明示原因"既保住了能算的部分，
@@ -181,7 +187,7 @@ export function envelopeElementForces(
     const elementId = referenceEndForces.elementIds[elementIndex]!
     // 口径已由统一入口过滤（这里只有 local 段）；类型仍决定分量含义。
     const elementType = referenceEndForces.types[elementIndex]!
-    if (!isFrame3dLocalType(elementType)) {
+    if (!isFrame3dLocalElementType(elementType)) {
       notEnvelopeable.set(elementId, describeSkipReason(elementId, elementType))
       continue
     }
@@ -236,7 +242,7 @@ export function envelopeElementForces(
 /** 不能进局部包络的单元类型（异口径段已被统一入口过滤并单独给原因）。 */
 function describeSkipReason(elementId: number, elementType: string): string {
   return (
-    `单元 ${elementId}（类型「${elementType}」）：包络只定义在 frame3d / frame3d-plastic ` +
+    `单元 ${elementId}（类型「${elementType}」）：包络只定义在 frame3d / frame3d-plastic / frame3d-corotational ` +
     '的局部 12 元组上（分量 0–11 的含义由 frame3d 决定）。' +
     `该单元类型为「${elementType}」，分量含义与 frame3d 不同，不能按同一组下标取极值。`
   )

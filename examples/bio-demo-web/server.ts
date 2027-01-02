@@ -31,7 +31,7 @@ import type {
   Provenance,
 } from '@building-in-one/bio-struct-analysis'
 import type {} from '@building-in-one/bio-plugin-ai'
-import { inspectAiBaseUrl } from '@building-in-one/bio-plugin-ai'
+import { prepareAiSettingsUpdate } from '@building-in-one/bio-plugin-ai'
 import type { SpeechService } from '@building-in-one/bio-plugin-speech'
 import type {} from '@building-in-one/bio-plugin-speech'
 import type {} from '@building-in-one/bio-plugin-cad'
@@ -102,7 +102,7 @@ import {
   draftBlocksRequest,
   selectDraftBlocks,
 } from './src/draft-blocks.ts'
-import { checkLocalMutationRequest } from './src/local-request-guard.ts'
+import { checkCatalogUrlRequest, checkLocalMutationRequest } from './src/local-request-guard.ts'
 import {
   checkHeadlessBearerAuth,
   classifyHeadlessBlockedRoute,
@@ -3736,16 +3736,22 @@ const userBundleController = new UserPluginManagerController<DiscoveredBundle>({
   onApplied: (event) => applyInstalledBundleChange(event),
 })
 
+const allowLocalCatalogHttp =
+  process.env['BIO_CATALOG_ALLOW_LOCAL_HTTP'] === '1' ||
+  process.env['BIO_CATALOG_ALLOW_LOCAL_HTTP'] === 'true'
+
 const pluginCatalogClient = new PluginCatalogClient({
   ...(process.env['BIO_PLUGIN_CATALOG_URL']?.trim()
     ? { defaultUrl: process.env['BIO_PLUGIN_CATALOG_URL'].trim() }
     : {}),
+  allowLocalHttp: allowLocalCatalogHttp,
 })
 
 const bundleCatalogClient = new BundleCatalogClient({
   ...(process.env['BIO_BUNDLE_CATALOG_URL']?.trim()
     ? { defaultUrl: process.env['BIO_BUNDLE_CATALOG_URL'].trim() }
     : {}),
+  allowLocalHttp: allowLocalCatalogHttp,
 })
 
 type StructToolsFactory = (deps: {
@@ -4655,6 +4661,18 @@ async function handleRequest(
         return
       }
       const catalogUrl = url.searchParams.get('url') ?? undefined
+      if (catalogUrl !== undefined && catalogUrl.trim() !== '') {
+        const catalogGuard = checkCatalogUrlRequest({
+          headers: request.headers,
+          enforceLoopbackHost: !headlessPolicy.enabled || isLoopbackBindHost(headlessPolicy.host),
+        })
+        if (!catalogGuard.ok) {
+          json(response, catalogGuard.status, {
+            error: { code: catalogGuard.code, message: catalogGuard.message },
+          })
+          return
+        }
+      }
       const forceRefresh = url.searchParams.get('refresh') === '1'
       const catalog = await pluginCatalogClient.fetchCatalog({
         ...(catalogUrl !== undefined && catalogUrl.trim() !== '' ? { url: catalogUrl } : {}),
@@ -4981,6 +4999,18 @@ async function handleRequest(
         return
       }
       const catalogUrl = url.searchParams.get('url') ?? undefined
+      if (catalogUrl !== undefined && catalogUrl.trim() !== '') {
+        const catalogGuard = checkCatalogUrlRequest({
+          headers: request.headers,
+          enforceLoopbackHost: !headlessPolicy.enabled || isLoopbackBindHost(headlessPolicy.host),
+        })
+        if (!catalogGuard.ok) {
+          json(response, catalogGuard.status, {
+            error: { code: catalogGuard.code, message: catalogGuard.message },
+          })
+          return
+        }
+      }
       const forceRefresh = url.searchParams.get('refresh') === '1'
       const catalog = await bundleCatalogClient.fetchCatalog({
         ...(catalogUrl !== undefined && catalogUrl.trim() !== '' ? { url: catalogUrl } : {}),
@@ -8411,35 +8441,31 @@ async function handleRequest(
         return
       }
       // AI 模型地址可以指向私网 / 本机（例如局域网私有模型），但提交时必须由
-      // 用户确认风险；链路本地 / 元数据 / 保留地址仍直接拒绝。
-      if (
-        payload.ns === 'bio-plugin-ai' &&
-        capabilities.ai &&
-        typeof payload.patch?.['baseUrl'] === 'string' &&
-        payload.patch['baseUrl'].trim() !== ''
-      ) {
-        const inspection = await inspectAiBaseUrl(payload.patch['baseUrl'])
-        if (!inspection.ok) {
-          json(response, 422, {
-            error: `接口地址不可用：${inspection.reason}`,
-            code: 'ai-base-url-invalid',
+      // 用户确认风险并按来源持久化（`privateNetworkApprovedOrigin`）；链路本地 /
+      // 元数据 / 保留地址始终拒绝；`BIO_AI_FORBID_PRIVATE_NETWORK=1` 时禁止私网。
+      let sanitizedPatch: unknown = payload.patch
+      if (payload.ns === 'bio-plugin-ai') {
+        const prepared = await prepareAiSettingsUpdate({
+          patch: payload.patch,
+          acknowledgePrivateNetwork: payload.acknowledgePrivateNetwork,
+          env: process.env,
+        })
+        if (!prepared.ok) {
+          json(response, prepared.status, {
+            error: prepared.error,
+            code: prepared.code,
+            ...(prepared.risk !== undefined ? { risk: prepared.risk } : {}),
+            ...(prepared.host !== undefined ? { host: prepared.host } : {}),
+            ...(prepared.origin !== undefined ? { origin: prepared.origin } : {}),
           })
           return
         }
-        if (inspection.risk !== 'public' && payload.acknowledgePrivateNetwork !== true) {
-          json(response, 409, {
-            error: '模型接口地址指向私网或本机网络；请确认风险后再保存。',
-            code: 'ai-private-network-confirmation-required',
-            risk: inspection.risk,
-            host: inspection.url.hostname,
-          })
-          return
-        }
+        sanitizedPatch = prepared.patch
       }
       try {
         await settings.update(
           payload.ns,
-          withForcedKeyReentry(payload.ns, payload.patch) as never,
+          withForcedKeyReentry(payload.ns, sanitizedPatch) as never,
           payload.expectedRevision,
         )
         // 目录可能随 provider / baseUrl / key 改变；下一次读取重新打 /models。

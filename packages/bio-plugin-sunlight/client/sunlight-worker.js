@@ -43,21 +43,98 @@
  * Transferable。这是 M2 的一条硬约束（见 ADR-0064 §3 的只读桥接）。
  */
 
-import { buildTriangleBvh } from '@building-in-one/bio-solar'
-import {
-  DEFAULT_SUNLIGHT_EPSILON,
-  accumulateSunlightMinutes,
-  computeSunlightStats,
-  countAboveHorizon,
-} from '@building-in-one/bio-solar'
-
 const F32 = Float32Array
+const FALLBACK_DEFAULT_SUNLIGHT_EPSILON = 1e-6
+const NODE_SOLAR_SPECIFIER = '@building-in-one/bio-solar'
+const BROWSER_SOLAR_VENDOR_PATH = '/vendor/bio-solar/index.js'
 
 /** 协议版本（消息里可带 `protocol`；不匹配时仍按当前版本尽力处理）。 */
 export const SUNLIGHT_WORKER_PROTOCOL = 1
 
 /** 每条进度消息默认处理的采样点数。 */
 export const WORKER_DEFAULT_SAMPLES_PER_MESSAGE = 512
+
+/** @type {Map<string, object>} */
+const loadedSolarModules = new Map()
+/** @type {Map<string, Promise<object>>} */
+const pendingSolarModules = new Map()
+
+function isNodeRuntime() {
+  return (
+    typeof process === 'object' &&
+    process !== null &&
+    typeof process.versions === 'object' &&
+    process.versions !== null &&
+    typeof process.versions.node === 'string'
+  )
+}
+
+/**
+ * 解析 `@building-in-one/bio-solar` 模块地址：
+ * - 显式传入 `solarModuleUrl` 时优先使用（相对路径按当前 worker/模块 URL 补全）；
+ * - Node 测试环境使用包名；
+ * - 浏览器专用模块 Worker 不继承页面 `<script type="importmap">`，默认回退到
+ *   `/vendor/bio-solar/index.js`。
+ *
+ * @param {unknown} [explicitUrl]
+ * @returns {string}
+ */
+export function resolveDefaultSolarModuleUrl(explicitUrl) {
+  const base =
+    typeof location === 'object' && location !== null && typeof location.href === 'string'
+      ? location.href
+      : import.meta.url
+  if (typeof explicitUrl === 'string' && explicitUrl.trim() !== '') {
+    const trimmed = explicitUrl.trim()
+    if (trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('../')) {
+      try {
+        return new URL(trimmed, base).href
+      } catch {
+        return trimmed
+      }
+    }
+    return trimmed
+  }
+  if (isNodeRuntime()) return NODE_SOLAR_SPECIFIER
+  try {
+    return new URL(BROWSER_SOLAR_VENDOR_PATH, base).href
+  } catch {
+    return BROWSER_SOLAR_VENDOR_PATH
+  }
+}
+
+function defaultSolarEpsilon() {
+  for (const mod of loadedSolarModules.values()) {
+    if (typeof mod?.DEFAULT_SUNLIGHT_EPSILON === 'number') {
+      return mod.DEFAULT_SUNLIGHT_EPSILON
+    }
+  }
+  return FALLBACK_DEFAULT_SUNLIGHT_EPSILON
+}
+
+function getLoadedSolar(specifier) {
+  return loadedSolarModules.get(specifier) ?? null
+}
+
+function loadSolarModule(specifier) {
+  const cached = loadedSolarModules.get(specifier)
+  if (cached !== undefined) return Promise.resolve(cached)
+  const inflight = pendingSolarModules.get(specifier)
+  if (inflight !== undefined) return inflight
+  const promise = import(specifier).then(
+    (mod) => {
+      loadedSolarModules.set(specifier, mod)
+      pendingSolarModules.delete(specifier)
+      return mod
+    },
+    (error) => {
+      pendingSolarModules.delete(specifier)
+      throw error
+    },
+  )
+  pendingSolarModules.set(specifier, promise)
+  return promise
+}
 
 function defaultYieldToEventLoop() {
   return new Promise((resolve) => {
@@ -111,8 +188,51 @@ export async function handleMessage(message, context = {}) {
     return { error: text, cancelled: false }
   }
 
+  let solar = null
   try {
-    const request = normalizeRunMessage(message)
+    if (context.solar !== undefined && context.solar !== null) {
+      solar = context.solar
+    } else if (typeof context.loadSolar === 'function') {
+      solar = await context.loadSolar(resolveDefaultSolarModuleUrl(message.solarModuleUrl))
+    } else {
+      const specifier = resolveDefaultSolarModuleUrl(message.solarModuleUrl)
+      solar = getLoadedSolar(specifier) ?? (await loadSolarModule(specifier))
+    }
+  } catch (error) {
+    const text = errorMessageOf(error)
+    post({ type: 'error', code: 'module-load-failed', message: text })
+    return { error: text, cancelled: false }
+  }
+
+  if (shouldCancel()) {
+    const rawSamples = message.samples
+    const sampleValues =
+      rawSamples !== null &&
+      typeof rawSamples === 'object' &&
+      !(rawSamples instanceof F32) &&
+      typeof rawSamples.length !== 'number' &&
+      rawSamples.positions !== undefined
+        ? rawSamples.positions
+        : rawSamples
+    const total =
+      sampleValues !== null &&
+      sampleValues !== undefined &&
+      typeof sampleValues.length === 'number'
+        ? Math.floor(sampleValues.length / 3)
+        : 0
+    post({ type: 'cancelled', done: 0, total })
+    return { cancelled: true, done: 0, total }
+  }
+
+  try {
+    const {
+      buildTriangleBvh,
+      accumulateSunlightMinutes,
+      computeSunlightStats,
+      countAboveHorizon,
+      DEFAULT_SUNLIGHT_EPSILON,
+    } = solar
+    const request = normalizeRunMessage(message, DEFAULT_SUNLIGHT_EPSILON)
     const occluder =
       request.meshes.length === 0 ? null : buildTriangleBvh(request.meshes)
     const sampleCount = request.sampleCount
@@ -179,7 +299,7 @@ export async function handleMessage(message, context = {}) {
 }
 
 /** 校验 `run` 消息；非法输入抛出可读错误（由 handleMessage 转成 error 消息）。 */
-export function normalizeRunMessage(message) {
+export function normalizeRunMessage(message, defaultEpsilon = defaultSolarEpsilon()) {
   const rawSamples = message.samples
   const sampleValues =
     rawSamples !== null &&
@@ -218,7 +338,7 @@ export function normalizeRunMessage(message) {
   }
   const epsilon =
     message.epsilon === undefined
-      ? DEFAULT_SUNLIGHT_EPSILON
+      ? defaultEpsilon
       : message.epsilon
   if (typeof epsilon !== 'number' || !Number.isFinite(epsilon) || epsilon < 0) {
     throw new TypeError(`epsilon 必须是 ≥ 0 的有限数（收到 ${String(epsilon)}）。`)
@@ -253,7 +373,7 @@ export function normalizeRunMessage(message) {
  *
  * @param {{ postMessage: (message: object, transfer?: Transferable[]) => void }} scope
  */
-export function installWorkerMessageHandler(scope) {
+export function installWorkerMessageHandler(scope, options = {}) {
   if (scope === null || typeof scope !== 'object' || typeof scope.postMessage !== 'function') {
     throw new TypeError('installWorkerMessageHandler 需要一个带 postMessage 的 worker scope。')
   }
@@ -293,6 +413,11 @@ export function installWorkerMessageHandler(scope) {
           lastDone = done
           lastTotal = total
         },
+        ...(options.solar !== undefined ? { solar: options.solar } : {}),
+        ...(typeof options.loadSolar === 'function' ? { loadSolar: options.loadSolar } : {}),
+        ...(typeof options.yieldToEventLoop === 'function'
+          ? { yieldToEventLoop: options.yieldToEventLoop }
+          : {}),
       })
     } finally {
       running = false
@@ -326,6 +451,8 @@ function detectWorkerScope() {
 
 const workerScope = detectWorkerScope()
 if (workerScope !== null) {
+  // 先同步挂好消息监听，避免主线程紧随 `new Worker()` 发出的首条 `run` 消息在
+  // 异步模块加载完成前丢失；真正的 `@building-in-one/bio-solar` 在消息处理内按需加载。
   const { onMessage } = installWorkerMessageHandler(workerScope)
   if (typeof workerScope.addEventListener === 'function') {
     workerScope.addEventListener('message', (event) => {
@@ -334,6 +461,16 @@ if (workerScope !== null) {
   } else {
     workerScope.onmessage = (event) => {
       void onMessage(event)
+    }
+  }
+} else if (isNodeRuntime()) {
+  // Node 单测环境：模块顶层预热缓存，使 `handleMessage` 首块同步行为与既有测试一致。
+  const mod = await loadSolarModule(NODE_SOLAR_SPECIFIER)
+  if (typeof import.meta.resolve === 'function') {
+    try {
+      loadedSolarModules.set(import.meta.resolve(NODE_SOLAR_SPECIFIER), mod)
+    } catch {
+      // 忽略不支持 import.meta.resolve 的宿主。
     }
   }
 }

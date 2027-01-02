@@ -1,3 +1,13 @@
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
+
+import {
+  classifyIpAddress,
+  createPinnedFetch,
+  isLoopbackHostname,
+  normalizeHostname,
+} from '@building-in-one/bio-plugin-ai'
+import type { PinnedFetchHandle } from '@building-in-one/bio-plugin-ai'
 import {
   isSafePluginIdentifier,
   isValidNpmPackageSpec,
@@ -71,6 +81,156 @@ export interface PluginCatalogFetcherOptions {
   readonly timeoutMs?: number
   readonly fetchImpl?: typeof fetch
   readonly now?: () => number
+  /** 自定义 DNS 解析器（单测注入；未传且使用真实 fetch 时默认调用系统 DNS）。 */
+  readonly lookup?: (hostname: string) => Promise<readonly string[]>
+  /** 本地测试夹具显式放行回环 `http://127.0.0.1` / `localhost`；生产默认 false。 */
+  readonly allowLocalHttp?: boolean
+}
+
+const BLOCKED_CATALOG_HOSTNAMES = new Set([
+  'metadata.google.internal',
+  'metadata.google',
+  'metadata.goog',
+  'metadata',
+  'instance-data',
+  'instance-data.ec2.internal',
+])
+
+type CatalogLookupLike = (hostname: string) => Promise<readonly string[]>
+
+const defaultCatalogLookup: CatalogLookupLike = async (hostname) => {
+  const records = await dnsLookup(hostname, { all: true, verbatim: true })
+  return records.map((record) => record.address)
+}
+
+export type CatalogUrlValidationResult =
+  | { readonly ok: true; readonly source: string; readonly url: URL }
+  | { readonly ok: false; readonly message: string }
+
+/**
+ * 同步校验目录 URL：
+ * - 仅允许 `https://`（仅在 `allowLocalHttp: true` 时允许回环 `http://127.0.0.1` / `localhost`）；
+ * - 拒绝 userinfo、`#` 片段、云元数据主机名与私网 / 回环 / 链路本地 / 保留 IP 字面量。
+ */
+export function validateCatalogUrlSync(
+  rawUrl: string,
+  options: { readonly allowLocalHttp?: boolean; readonly label?: string } = {},
+): CatalogUrlValidationResult {
+  const label = options.label ?? '目录'
+  const source = validateRegistryUrl(rawUrl)
+  if (source === null) {
+    return { ok: false, message: `${label}地址非法：仅允许合法的 https:// 地址。` }
+  }
+  let url: URL
+  try {
+    url = new URL(source)
+  } catch {
+    return { ok: false, message: `${label}地址非法：不是合法 URL。` }
+  }
+  if (url.username !== '' || url.password !== '') {
+    return { ok: false, message: `${label}地址不允许包含用户名或密码。` }
+  }
+  if (url.hash !== '' || source.includes('#')) {
+    return { ok: false, message: `${label}地址不允许包含 # 片段。` }
+  }
+  const hostname = normalizeHostname(url.hostname)
+  if (hostname === '') {
+    return { ok: false, message: `${label}地址缺少主机名。` }
+  }
+  if (BLOCKED_CATALOG_HOSTNAMES.has(hostname)) {
+    return { ok: false, message: `${label}地址不允许指向云元数据主机（${hostname}）。` }
+  }
+  const allowLocalHttp = options.allowLocalHttp === true
+  const loopback = isLoopbackHostname(hostname)
+  if (url.protocol === 'http:') {
+    if (!(allowLocalHttp && loopback)) {
+      return { ok: false, message: `${label}地址仅允许使用 https:// 协议。` }
+    }
+  } else if (url.protocol !== 'https:') {
+    return { ok: false, message: `${label}地址仅允许使用 https:// 协议。` }
+  }
+  if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
+    if (!allowLocalHttp) {
+      return { ok: false, message: `${label}地址不允许指向回环地址（${hostname}）。` }
+    }
+    return { ok: true, source, url }
+  }
+  const family = isIP(hostname)
+  if (family !== 0) {
+    const addressClass = classifyIpAddress(hostname)
+    if (addressClass === 'loopback') {
+      if (!allowLocalHttp) {
+        return { ok: false, message: `${label}地址不允许指向回环地址（${hostname}）。` }
+      }
+      return { ok: true, source, url }
+    }
+    if (addressClass !== 'public') {
+      return {
+        ok: false,
+        message: `${label}地址不允许指向私网、链路本地或元数据地址（${hostname}）。`,
+      }
+    }
+  }
+  return { ok: true, source, url }
+}
+
+type CatalogDnsResult =
+  | { readonly ok: true; readonly resolvedAddresses?: readonly string[] }
+  | { readonly ok: false; readonly policyRejected: boolean; readonly message: string }
+
+async function resolveCatalogUrlDns(
+  url: URL,
+  options: {
+    readonly allowLocalHttp: boolean
+    readonly resolveDns: boolean
+    readonly lookup?: CatalogLookupLike
+    readonly label: string
+  },
+): Promise<CatalogDnsResult> {
+  const hostname = normalizeHostname(url.hostname)
+  if (isIP(hostname) !== 0 || (!options.resolveDns && options.lookup === undefined)) {
+    return { ok: true }
+  }
+  let addresses: readonly string[]
+  try {
+    addresses = await (options.lookup ?? defaultCatalogLookup)(hostname)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    return {
+      ok: false,
+      policyRejected: false,
+      message: `无法解析${options.label}主机名 ${hostname}（${reason}）`,
+    }
+  }
+  if (addresses.length === 0) {
+    return {
+      ok: false,
+      policyRejected: false,
+      message: `${options.label}主机名 ${hostname} 没有 DNS 解析结果`,
+    }
+  }
+  const allowLoopback = options.allowLocalHttp && isLoopbackHostname(hostname)
+  for (const address of addresses) {
+    const addressClass = classifyIpAddress(address)
+    if (allowLoopback) {
+      if (addressClass !== 'loopback') {
+        return {
+          ok: false,
+          policyRejected: true,
+          message: `${options.label}主机名 ${hostname} 解析到非回环地址（${address}），已拒绝。`,
+        }
+      }
+      continue
+    }
+    if (addressClass !== 'public') {
+      return {
+        ok: false,
+        policyRejected: true,
+        message: `${options.label}主机名 ${hostname} 解析到私网 / 回环 / 元数据地址（${address}），已拒绝。`,
+      }
+    }
+  }
+  return { ok: true, resolvedAddresses: [...addresses] }
 }
 
 interface CacheRecord<T> {
@@ -283,6 +443,9 @@ class CatalogFetcher<T extends { readonly id: string }> {
   readonly #cacheTtlMs: number
   readonly #timeoutMs: number
   readonly #fetchImpl: typeof fetch
+  readonly #hasCustomFetch: boolean
+  readonly #lookup?: CatalogLookupLike
+  readonly #allowLocalHttp: boolean
   readonly #now: () => number
   readonly #label: string
   readonly #parsePayload: (payload: unknown) =>
@@ -304,7 +467,10 @@ class CatalogFetcher<T extends { readonly id: string }> {
     this.#defaultUrl = options.defaultUrl ?? options.fallbackUrl
     this.#cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    this.#hasCustomFetch = options.fetchImpl !== undefined
     this.#fetchImpl = options.fetchImpl ?? fetch
+    if (options.lookup !== undefined) this.#lookup = options.lookup
+    this.#allowLocalHttp = options.allowLocalHttp === true
     this.#now = options.now ?? (() => Date.now())
     this.#label = options.label
     this.#parsePayload = options.parsePayload
@@ -316,8 +482,11 @@ class CatalogFetcher<T extends { readonly id: string }> {
     readonly forceRefresh?: boolean
   } = {}): Promise<CatalogFetchResult<T>> {
     const rawUrl = options.url !== undefined && options.url.trim() !== '' ? options.url : this.#defaultUrl
-    const source = validateRegistryUrl(rawUrl)
-    if (source === null) {
+    const sync = validateCatalogUrlSync(rawUrl, {
+      allowLocalHttp: this.#allowLocalHttp,
+      label: this.#label,
+    })
+    if (!sync.ok) {
       return {
         ok: false,
         source: rawUrl,
@@ -325,9 +494,10 @@ class CatalogFetcher<T extends { readonly id: string }> {
         stale: false,
         offline: false,
         entries: [],
-        message: `${this.#label}地址非法：仅允许 http:// 或 https:// 协议。`,
+        message: sync.message,
       }
     }
+    const { source, url } = sync
     const now = this.#now()
     const cached = this.#cache.get(source)
     if (!options.forceRefresh && cached && now - cached.fetchedAt < this.#cacheTtlMs) {
@@ -342,11 +512,70 @@ class CatalogFetcher<T extends { readonly id: string }> {
       }
     }
 
+    const dnsResult = await resolveCatalogUrlDns(url, {
+      allowLocalHttp: this.#allowLocalHttp,
+      resolveDns: !this.#hasCustomFetch,
+      ...(this.#lookup === undefined ? {} : { lookup: this.#lookup }),
+      label: this.#label,
+    })
+    if (!dnsResult.ok) {
+      if (dnsResult.policyRejected) {
+        return {
+          ok: false,
+          source,
+          cached: false,
+          stale: false,
+          offline: false,
+          entries: [],
+          message: dnsResult.message,
+        }
+      }
+      if (cached) {
+        return {
+          ok: true,
+          source,
+          ...(cached.updatedAt !== undefined ? { updatedAt: cached.updatedAt } : {}),
+          cached: true,
+          stale: true,
+          offline: true,
+          entries: cached.entries,
+          message: `拉取最新${this.#label}失败（${dnsResult.message}），当前展示缓存结果。`,
+        }
+      }
+      return {
+        ok: false,
+        source,
+        cached: false,
+        stale: false,
+        offline: true,
+        entries: [],
+        message: `无法拉取${this.#label}（${dnsResult.message}）；${this.#offlineHint}`,
+      }
+    }
+
+    let pinned: PinnedFetchHandle | undefined
+    if (!this.#hasCustomFetch && dnsResult.resolvedAddresses !== undefined) {
+      pinned = createPinnedFetch(normalizeHostname(url.hostname), dnsResult.resolvedAddresses)
+    }
+
     try {
-      const response = await this.#fetchImpl(source, {
-        headers: { accept: 'application/json' },
-        signal: AbortSignal.timeout(this.#timeoutMs),
-      })
+      const response = pinned
+        ? await pinned.fetch(source, {
+            method: 'GET',
+            headers: { accept: 'application/json' },
+            signal: AbortSignal.timeout(this.#timeoutMs),
+            redirect: 'manual',
+          })
+        : await this.#fetchImpl(source, {
+            headers: { accept: 'application/json' },
+            signal: AbortSignal.timeout(this.#timeoutMs),
+            redirect: 'manual',
+          })
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error(
+          `${this.#label}返回重定向（HTTP ${response.status}）；为防止绕过地址安全校验，不会跟随重定向。`,
+        )
+      }
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
       }
@@ -396,6 +625,8 @@ class CatalogFetcher<T extends { readonly id: string }> {
         entries: [],
         message: `无法拉取${this.#label}（${reason}）；${this.#offlineHint}`,
       }
+    } finally {
+      pinned?.close()
     }
   }
 }

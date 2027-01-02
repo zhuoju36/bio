@@ -5357,7 +5357,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           if (
             segment !== undefined &&
             segment.basis === 'local' &&
-            segment.type === 'frame3d' &&
+            L.isFrame3dLocalElementType(segment.type) &&
             segment.length === 12
           ) {
             endCurve = elementEndCurve(
@@ -5867,7 +5867,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       const spec = L.RESULT_FORCE_VIEWS[view]
-      const localEndForces = caseResult?.localEndForces ?? store.solution?.localEndForces ?? null
+      const localEndForces =
+        caseResult?.localEndForces ??
+        caseResult?.globalEndForces ??
+        store.solution?.localEndForces ??
+        store.solution?.globalEndForces ??
+        null
       const explicit = Array.isArray(caseResult?.memberForces) ? caseResult.memberForces : null
       // 两个索引都在进入 9800 根构件的循环**之前**建好：
       //  - `explicit` 原来是逐构件 `.find`（9800×9800）；

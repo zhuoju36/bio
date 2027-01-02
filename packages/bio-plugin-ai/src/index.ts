@@ -5,17 +5,33 @@ import { defineConfig } from '@building-in-one/bio-core'
 import {
   AiBaseUrlError,
   allowsInsecureBaseUrl,
-  checkAiBaseUrl,
   checkAiBaseUrlSync,
-  systemLookup,
+  forbidsPrivateNetworkBaseUrl,
+  hostnameOf,
+  inspectAiBaseUrl,
+  originOfBaseUrl,
+  resolveAiRequestBaseUrl,
 } from './base-url.ts'
-import type { LookupLike } from './base-url.ts'
+import type { AiBaseUrlRisk, LookupLike } from './base-url.ts'
 import { createFakeProvider, loadFakeScriptFromFile } from './fake-provider.ts'
 import type { FakeProvider } from './fake-provider.ts'
 import { describeImageProviderError, messagesHaveImageParts } from './image-errors.ts'
+import { createPinnedFetch } from './pinned-fetch.ts'
+import type { PinnedFetchHandle } from './pinned-fetch.ts'
 import { requestChatCompletionStream } from './stream.ts'
 
-export { inspectAiBaseUrl } from './base-url.ts'
+export {
+  FORBID_PRIVATE_NETWORK_ENV,
+  classifyIpAddress,
+  forbidsPrivateNetworkBaseUrl,
+  inspectAiBaseUrl,
+  isLoopbackHostname,
+  isPrivateAddress,
+  normalizeHostname,
+  originOfBaseUrl,
+} from './base-url.ts'
+export { createPinnedFetch } from './pinned-fetch.ts'
+export type { PinnedFetchHandle, PinnedFetchInit, PinnedFetchResponse } from './pinned-fetch.ts'
 export type {
   AiBaseUrlAddressClass,
   AiBaseUrlInspection,
@@ -118,6 +134,13 @@ export const AI_CONFIG = defineConfig({
       secret: true,
       description:
         '留空则使用服务端已预先配置的 API Key（各内置服务商可由对应的环境变量提供；custom 不继承旧服务商的 key，必须在此填写）；也可在此填写。',
+    },
+    privateNetworkApprovedOrigin: {
+      kind: 'string',
+      label: '已确认的私网来源',
+      default: '',
+      description:
+        '服务端内部记录：用户在设置页显式确认风险后保存的私网 / 本机模型来源（scheme://host[:port]）。切回公网或更换地址时自动清空。',
     },
   },
 })
@@ -402,6 +425,8 @@ export interface AiConnectionConfig {
   readonly reasoningEffort?: string
   readonly contextWindow?: number
   readonly apiKey?: string
+  /** 服务端持久化的已确认私网来源（scheme://host[:port]）；仅当与当前 baseUrl 同源时放行私网。 */
+  readonly privateNetworkApprovedOrigin?: string
 }
 
 /** 环境变量的只读视图（单测传显式对象，生产传 `process.env`）。 */
@@ -417,6 +442,14 @@ export interface ResolvedAiConnection {
   readonly contextWindow: number
   readonly apiKey: string | undefined
   /**
+   * 运行时是否允许解析到私网 / 回环地址。
+   *
+   * 仅当当前 `baseUrl` 的归一化来源与持久化的 `privateNetworkApprovedOrigin` 一致
+   * （或显式启用 `BIO_AI_ALLOW_INSECURE_BASE_URL=1`），且未被 `BIO_AI_FORBID_PRIVATE_NETWORK=1`
+   * 禁止时为 `true`。按公网保存的地址在运行时始终保持严格公网校验，防止 DNS 静默漂移到内网。
+   */
+  readonly allowPrivateNetwork: boolean
+  /**
    * `baseUrl` 未通过安全校验时的可操作原因；`undefined` = 通过。
    *
    * 校验失败不抛异常：插件构造不能因为一条坏配置就让整个配置装配失败。
@@ -426,13 +459,109 @@ export interface ResolvedAiConnection {
   readonly baseUrlError: string | undefined
 }
 
-/** 两个 URL 的主机（host + 端口）是否相同；解析失败视为不同。 */
-function sameHost(left: string, right: string): boolean {
+/** 两个 URL 的来源（协议 + 主机 + 端口）是否相同；解析失败或无有效 origin 视为不同。 */
+function sameOrigin(left: string, right: string): boolean {
   try {
-    return new URL(left).host === new URL(right).host
+    const a = new URL(left)
+    const b = new URL(right)
+    if (a.origin === 'null' || b.origin === 'null') return false
+    return a.origin === b.origin
   } catch {
     return false
   }
+}
+
+/** 设置页保存 `bio-plugin-ai` 配置时的私网确认与来源绑定校验结果。 */
+export type AiSettingsUpdateCheck =
+  | { readonly ok: true; readonly patch: Record<string, unknown> }
+  | {
+      readonly ok: false
+      readonly status: 403 | 409 | 422
+      readonly code:
+        | 'ai-base-url-invalid'
+        | 'ai-private-network-forbidden'
+        | 'ai-private-network-confirmation-required'
+      readonly error: string
+      readonly risk?: AiBaseUrlRisk
+      readonly host?: string
+      readonly origin?: string
+    }
+
+/**
+ * 校验并清洗 `bio-plugin-ai` 的设置更新 patch：
+ * 1. 始终剥离客户端伪造的 `privateNetworkApprovedOrigin`；
+ * 2. 若 patch 改了 `baseUrl`：
+ *    - 为空或公网地址：自动清空 `privateNetworkApprovedOrigin: ''`；
+ *    - 私网 / 回环地址：受 `BIO_AI_FORBID_PRIVATE_NETWORK=1` 硬拦截（403）；
+ *      未携带 `acknowledgePrivateNetwork: true` 时返回 409 要求确认；
+ *      确认后仅把当前归一化 origin 写入 `privateNetworkApprovedOrigin`。
+ */
+export async function prepareAiSettingsUpdate(options: {
+  readonly patch: unknown
+  readonly acknowledgePrivateNetwork?: unknown
+  readonly env?: AiEnvironment
+  readonly lookup?: LookupLike
+}): Promise<AiSettingsUpdateCheck> {
+  const input =
+    options.patch !== null && typeof options.patch === 'object' && !Array.isArray(options.patch)
+      ? { ...(options.patch as Record<string, unknown>) }
+      : {}
+  delete input['privateNetworkApprovedOrigin']
+
+  if (!Object.hasOwn(input, 'baseUrl')) {
+    return { ok: true, patch: input }
+  }
+
+  const rawBaseUrl = typeof input['baseUrl'] === 'string' ? input['baseUrl'].trim() : ''
+  if (rawBaseUrl === '') {
+    input['privateNetworkApprovedOrigin'] = ''
+    return { ok: true, patch: input }
+  }
+
+  const inspection = await inspectAiBaseUrl(
+    rawBaseUrl,
+    options.lookup === undefined ? {} : { lookup: options.lookup },
+  )
+  if (!inspection.ok) {
+    return {
+      ok: false,
+      status: 422,
+      code: 'ai-base-url-invalid',
+      error: `接口地址不可用：${inspection.reason}`,
+    }
+  }
+
+  if (inspection.risk === 'public') {
+    input['privateNetworkApprovedOrigin'] = ''
+    return { ok: true, patch: input }
+  }
+
+  if (forbidsPrivateNetworkBaseUrl(options.env ?? process.env)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'ai-private-network-forbidden',
+      error: '当前部署策略已禁止配置私网或本机模型接口地址。',
+      risk: inspection.risk,
+      host: inspection.url.hostname,
+      origin: inspection.url.origin,
+    }
+  }
+
+  if (options.acknowledgePrivateNetwork !== true) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'ai-private-network-confirmation-required',
+      error: '模型接口地址指向私网或本机网络；请确认风险后再保存。',
+      risk: inspection.risk,
+      host: inspection.url.hostname,
+      origin: inspection.url.origin,
+    }
+  }
+
+  input['privateNetworkApprovedOrigin'] = inspection.url.origin
+  return { ok: true, patch: input }
 }
 
 /** 去掉尾部的 `/`，避免拼出 `//chat/completions`。 */
@@ -486,6 +615,17 @@ export function resolveAiConnection(
     configuredBaseUrl !== '' ? configuredBaseUrl : preset.baseUrl,
   )
 
+  const forbidPrivateNetwork = forbidsPrivateNetworkBaseUrl(env)
+  const allowLocalInsecure = !forbidPrivateNetwork && allowsInsecureBaseUrl(env)
+  const approvedOrigin = originOfBaseUrl(config.privateNetworkApprovedOrigin ?? '')
+  const effectiveOrigin = originOfBaseUrl(effectiveBaseUrl)
+  const allowPrivateNetwork =
+    !forbidPrivateNetwork &&
+    (allowLocalInsecure ||
+      (approvedOrigin !== undefined &&
+        effectiveOrigin !== undefined &&
+        approvedOrigin === effectiveOrigin))
+
   const baseUrlError =
     provider === 'fake'
       ? undefined
@@ -493,16 +633,16 @@ export function resolveAiConnection(
         ? '自定义服务商需要填写「接口地址」（OpenAI 兼容根地址，例如 https://example.com/v1）。'
         : (() => {
             const checked = checkAiBaseUrlSync(effectiveBaseUrl, {
-              allowLocalInsecure: allowsInsecureBaseUrl(env),
-              allowPrivateNetwork: true,
+              allowLocalInsecure,
+              allowPrivateNetwork,
             })
             return checked.ok ? undefined : checked.reason
           })()
 
-  // 从预设 host 改到别的 host：旧/环境密钥不能跟着走。自定义地址是否可信
-  // 由显式输入决定——用户重新填了 key，才认为他确实要用这个端点。
+  // 从预设来源（scheme + host + port）改到别的来源：旧/环境密钥不能跟着走。
+  // 即使主机名相同但协议降级成 http://，也不允许继承预设环境密钥。
   const customHost =
-    configuredBaseUrl !== '' && !sameHost(effectiveBaseUrl, preset.baseUrl)
+    configuredBaseUrl !== '' && !sameOrigin(effectiveBaseUrl, preset.baseUrl)
 
   let apiKey = explicitApiKey !== '' ? explicitApiKey : undefined
   if (apiKey === undefined && !customHost) {
@@ -535,6 +675,7 @@ export function resolveAiConnection(
     reasoningEffort,
     contextWindow,
     apiKey,
+    allowPrivateNetwork,
     baseUrlError,
   }
 }
@@ -870,29 +1011,24 @@ function redirectRejected(status: number): Error {
   )
 }
 
-/** 发请求前校验 baseUrl；注入式 transport 跳过 DNS（仍校验协议与字面量）。 */
+/** 发请求前校验 baseUrl 并返回已锁定的 DNS 解析结果；注入式 transport 跳过真实 DNS（仍校验协议与字面量）。 */
 async function guardBaseUrl(options: {
   baseUrl: string
   resolveDns: boolean
   allowLocalInsecure?: boolean
   allowPrivateNetwork?: boolean
   lookup?: LookupLike
-}): Promise<void> {
-  const checked = await checkAiBaseUrl(options.baseUrl, {
+}) {
+  return resolveAiRequestBaseUrl(options.baseUrl, {
+    resolveDns: options.resolveDns,
     ...(options.allowLocalInsecure === undefined
       ? {}
       : { allowLocalInsecure: options.allowLocalInsecure }),
     ...(options.allowPrivateNetwork === undefined
       ? {}
       : { allowPrivateNetwork: options.allowPrivateNetwork }),
-    // 生产（真实 fetch）必须解析 DNS；单测注入 fetch 时不联网。
-    ...(options.lookup !== undefined
-      ? { lookup: options.lookup }
-      : options.resolveDns
-        ? { lookup: systemLookup }
-        : {}),
+    ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
   })
-  if (!checked.ok) throw new AiBaseUrlError(checked.reason)
 }
 
 /**
@@ -908,9 +1044,8 @@ export async function requestChatCompletion(options: CompletionOptions): Promise
       '缺少模型 API Key：请在 设置 → AI 助手 中填写「API Key」。',
     )
   }
-  const fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike)
   const baseUrl = options.baseUrl.replace(/\/+$/, '')
-  await guardBaseUrl({
+  const validated = await guardBaseUrl({
     baseUrl,
     resolveDns: options.fetchImpl === undefined,
     ...(options.allowLocalInsecure === undefined
@@ -931,54 +1066,65 @@ export async function requestChatCompletion(options: CompletionOptions): Promise
     body['tool_choice'] = 'auto'
   }
 
-  const response = await fetchImpl(`${baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-    // 不跟随 3xx：否则可能先通过校验、再被重定向到内网。
-    redirect: 'manual',
-  })
-
-  if (response.status >= 300 && response.status < 400) {
-    throw redirectRejected(response.status)
+  let pinned: PinnedFetchHandle | undefined
+  if (options.fetchImpl === undefined && validated.resolvedAddresses !== undefined) {
+    pinned = createPinnedFetch(hostnameOf(validated.url), validated.resolvedAddresses)
   }
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 400)
-    const imageHint = messagesHaveImageParts(request.messages)
-      ? describeImageProviderError(response.status, detail)
-      : undefined
-    if (imageHint !== undefined) {
-      const error = new Error(imageHint) as Error & {
-        status?: number
-        code?: string
-        retryable?: boolean
-      }
-      error.status = response.status
-      error.code = 'image-input-unsupported'
-      error.retryable = false
-      throw error
+  const fetchImpl: FetchLike =
+    options.fetchImpl ?? pinned?.fetch ?? (fetch as unknown as FetchLike)
+
+  try {
+    const response = await fetchImpl(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      // 不跟随 3xx：否则可能先通过校验、再被重定向到内网。
+      redirect: 'manual',
+    })
+
+    if (response.status >= 300 && response.status < 400) {
+      throw redirectRejected(response.status)
     }
-    throw new Error(`模型接口返回 ${response.status}：${detail}`)
-  }
+    if (!response.ok) {
+      const detail = (await response.text()).slice(0, 400)
+      const imageHint = messagesHaveImageParts(request.messages)
+        ? describeImageProviderError(response.status, detail)
+        : undefined
+      if (imageHint !== undefined) {
+        const error = new Error(imageHint) as Error & {
+          status?: number
+          code?: string
+          retryable?: boolean
+        }
+        error.status = response.status
+        error.code = 'image-input-unsupported'
+        error.retryable = false
+        throw error
+      }
+      throw new Error(`模型接口返回 ${response.status}：${detail}`)
+    }
 
-  const payload = (await response.json()) as ProviderResponse
-  const choice = payload.choices?.[0]
-  if (choice === undefined) {
-    throw new Error('模型接口没有返回任何候选（choices 为空）')
-  }
+    const payload = (await response.json()) as ProviderResponse
+    const choice = payload.choices?.[0]
+    if (choice === undefined) {
+      throw new Error('模型接口没有返回任何候选（choices 为空）')
+    }
 
-  const normalizedUsage = normalizeProviderUsage(payload.usage)
-  return {
-    message: {
-      role: 'assistant',
-      content: choice.message?.content ?? null,
-      ...(choice.message?.tool_calls === undefined
-        ? {}
-        : { tool_calls: choice.message.tool_calls }),
-    },
-    finishReason: choice.finish_reason ?? 'stop',
-    ...(normalizedUsage === undefined ? {} : { usage: normalizedUsage }),
+    const normalizedUsage = normalizeProviderUsage(payload.usage)
+    return {
+      message: {
+        role: 'assistant',
+        content: choice.message?.content ?? null,
+        ...(choice.message?.tool_calls === undefined
+          ? {}
+          : { tool_calls: choice.message.tool_calls }),
+      },
+      finishReason: choice.finish_reason ?? 'stop',
+      ...(normalizedUsage === undefined ? {} : { usage: normalizedUsage }),
+    }
+  } finally {
+    pinned?.close()
   }
 }
 
@@ -1086,8 +1232,9 @@ export async function verifyAiConnection(options: VerifyOptions): Promise<AiVeri
   const started = Date.now()
 
   // 安全校验先于缺 key 判定：坏地址的原因比"缺 key"更接近用户实际要改的东西。
+  let validated: Awaited<ReturnType<typeof guardBaseUrl>>
   try {
-    await guardBaseUrl({
+    validated = await guardBaseUrl({
       baseUrl,
       resolveDns: options.fetchImpl === undefined,
       ...(options.allowLocalInsecure === undefined
@@ -1114,7 +1261,12 @@ export async function verifyAiConnection(options: VerifyOptions): Promise<AiVeri
     }
   }
 
-  const fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike)
+  let pinned: PinnedFetchHandle | undefined
+  if (options.fetchImpl === undefined && validated.resolvedAddresses !== undefined) {
+    pinned = createPinnedFetch(hostnameOf(validated.url), validated.resolvedAddresses)
+  }
+  const fetchImpl: FetchLike =
+    options.fetchImpl ?? pinned?.fetch ?? (fetch as unknown as FetchLike)
   try {
     const response = await fetchImpl(url, {
       method: 'GET',
@@ -1180,6 +1332,8 @@ export async function verifyAiConnection(options: VerifyOptions): Promise<AiVeri
       latencyMs,
       error: `无法连接 ${url}：${message}。检查网络、代理或「接口地址」是否正确。`,
     }
+  } finally {
+    pinned?.close()
   }
 }
 
@@ -1199,6 +1353,8 @@ export default class AiPlugin extends Service implements AiService {
   readonly baseUrlError: string | undefined
   /** 本地开发是否显式允许回环 http。 */
   private readonly allowLocalInsecure: boolean
+  /** 当前配置是否已显式批准私网 / 回环访问（与来源绑定）。 */
+  private readonly allowPrivateNetwork: boolean
   /** 假 provider 的脚本路径；`undefined` = 不是 fake 模式。 */
   private readonly fakeScriptPath: string | undefined
   /** 懒加载的假 provider（读脚本是异步的，构造器不能 await）。 */
@@ -1219,7 +1375,9 @@ export default class AiPlugin extends Service implements AiService {
     this.imageInput = config.imageInput !== false
     this.apiKey = connection.apiKey
     this.baseUrlError = connection.baseUrlError
-    this.allowLocalInsecure = allowsInsecureBaseUrl(process.env)
+    this.allowLocalInsecure =
+      !forbidsPrivateNetworkBaseUrl(process.env) && allowsInsecureBaseUrl(process.env)
+    this.allowPrivateNetwork = connection.allowPrivateNetwork
     this.fakeScriptPath =
       connection.provider === 'fake' ? process.env['AI_FAKE_SCRIPT'] : undefined
   }
@@ -1279,7 +1437,7 @@ export default class AiPlugin extends Service implements AiService {
       provider: this.provider,
       request,
       allowLocalInsecure: this.allowLocalInsecure,
-      allowPrivateNetwork: true,
+      allowPrivateNetwork: this.allowPrivateNetwork,
     })
   }
 
@@ -1311,7 +1469,7 @@ export default class AiPlugin extends Service implements AiService {
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.onDelta === undefined ? {} : { onDelta: options.onDelta }),
       allowLocalInsecure: this.allowLocalInsecure,
-      allowPrivateNetwork: true,
+      allowPrivateNetwork: this.allowPrivateNetwork,
     })
   }
 
@@ -1328,7 +1486,7 @@ export default class AiPlugin extends Service implements AiService {
       model: this.model,
       provider: this.provider,
       allowLocalInsecure: this.allowLocalInsecure,
-      allowPrivateNetwork: true,
+      allowPrivateNetwork: this.allowPrivateNetwork,
     })
   }
 }

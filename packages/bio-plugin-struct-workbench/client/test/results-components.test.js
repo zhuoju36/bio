@@ -271,3 +271,63 @@ test('readEndForceTable 仍从 tables.js 可导入（re-export 不打断老调�
   assert.equal(table.segments.length, 1)
   assert.equal(readEndForceTable({}), undefined)
 })
+
+test('B3-H5：globalEndForces 里的 frame3d-corotational / frame3d-plastic 局部 12 元组进入分量极值', () => {
+  const memberToElements = new Map([
+    [1, [101]],
+    [2, [102]],
+    [3, [103]],
+  ])
+  const caseResult = {
+    globalEndForces: endForceTable([
+      {
+        elementId: 101,
+        values: [-40000, 0, 0, 0, -12000, 0, 40000, 0, 0, 0, 8000, 0],
+        basis: 'local',
+        type: 'frame3d-corotational',
+      },
+      {
+        elementId: 102,
+        values: [-25000, 0, 0, 0, -9000, 0, 25000, 0, 0, 0, 5000, 0],
+        basis: 'local',
+        type: 'frame3d-plastic',
+      },
+      {
+        elementId: 103,
+        values: [0, 0, 0, 15000, 0, 0],
+        basis: 'global',
+        type: 'cable',
+      },
+    ]),
+  }
+  const axial = componentExtremesReport(caseResult, memberToElements, 'N')
+  assert.equal(axial.problem, null)
+  assert.equal(axial.skipped, 0, 'cable 已走索轴力路径，不应重复计入 skipped')
+  assert.deepEqual(
+    axial.rows.map((row) => [row.memberId, row.value]),
+    [
+      [1, 40000],
+      [2, 25000],
+      [3, 15000],
+    ],
+  )
+  const moment = componentExtremesReport(caseResult, new Map([[1, [101]]]), 'M_v')
+  assert.equal(moment.problem, null)
+  assert.equal(moment.rows.length, 1)
+  assert.equal(moment.rows[0].value, 12000)
+
+  // basis='global' 的共旋段仍必须被跳过，不能按局部 12 元组解释。
+  const globalOnly = {
+    globalEndForces: endForceTable([
+      {
+        elementId: 101,
+        values: new Array(12).fill(99999),
+        basis: 'global',
+        type: 'frame3d-corotational',
+      },
+    ]),
+  }
+  const rejected = componentExtremesReport(globalOnly, new Map([[1, [101]]]), 'N')
+  assert.deepEqual(rejected.rows, [])
+  assert.equal(rejected.skipped, 1)
+})

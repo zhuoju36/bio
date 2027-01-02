@@ -64,3 +64,38 @@ test('按构件明细 CSV：含截面/材料/表面积/重量/组列与组合截
   assert.ok(all.includes('sec-missing') === false, '缺截面的构件不进入明细')
   assert.match(all, /quantity-surface-unavailable|未统计/)
 })
+
+test('B3-M6：quantityCsvCell 对字符串公式前缀做单引号中和，不改数值单元格', () => {
+  assert.equal(quantityCsvCell('=SUM(A1:A2)'), "'=SUM(A1:A2)")
+  assert.equal(quantityCsvCell('+cmd|"/C calc"!A0'), '"\'+cmd|""/C calc""!A0"')
+  assert.equal(quantityCsvCell('-1+1'), "'-1+1")
+  assert.equal(quantityCsvCell('@SUM(1,2)'), '"\'@SUM(1,2)"')
+  assert.equal(quantityCsvCell('\t=1+1'), "'\t=1+1")
+  assert.equal(quantityCsvCell('\r\n=1+1'), '"\'\r\n=1+1"')
+  assert.equal(quantityCsvCell('=1,"2"'), '"\'=1,""2"""')
+
+  // 数值类型（含负数）保持原样，不加单引号前缀。
+  assert.equal(quantityCsvCell(-12.5), '-12.5')
+  assert.equal(quantityCsvCell(42), '42')
+  assert.equal(quantityCsvCell(-0), '0')
+
+  // 端到端：文档名 / 构件名里的公式前缀在 CSV 导出中被中和。
+  const doc = fixtureDoc()
+  const injectedDoc = {
+    ...doc,
+    name: '=HYPERLINK("http://evil")',
+    members: doc.members.map((item) =>
+      item.id === 1 ? { ...item, name: '+1+1' } : item,
+    ),
+  }
+  const outcome = computeQuantityTakeoff(injectedDoc, {
+    filters: { groupId: 1 },
+    revision: 3,
+    generatedAt: NOW,
+  })
+  assert.equal(outcome.ok, true)
+  if (!outcome.ok) return
+  const csv = quantityTakeoffCsv(outcome.result, 'details')
+  assert.ok(csv.includes('文档名称,"\'=HYPERLINK(""http://evil"")"'))
+  assert.ok(csv.includes("\r\n1,'+1+1,frame,"))
+})

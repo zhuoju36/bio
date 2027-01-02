@@ -1015,6 +1015,44 @@ test('resultsCsv：frame3d-plastic 端力从 globalEndForces 回退并保持局�
   )
 })
 
+test('resultsCsv（B3-H5）：frame3d-corotational 局部 12 元组从 globalEndForces 导出并标注变形后局部系', () => {
+  const snapshot: StructSnapshotLike = {
+    document: portalFrame(),
+    stale: false,
+    run: {
+      result: {
+        cases: {
+          共旋非线性: {
+            kind: 'nonlinear',
+            displacements: zeros(PORTAL_DOF_COUNT),
+            globalEndForces: {
+              values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+              offsets: [0, 12],
+              elementIds: [1],
+              bases: ['local'],
+              types: ['frame3d-corotational'],
+            },
+          },
+        },
+      },
+    },
+  }
+  const result = resultsCsv(snapshot, '共旋非线性')
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  const sections = sectionsOf(result.csv)
+  const endForceRows = sections.get('单元端力（局部坐标）')?.slice(1) ?? []
+  assert.deepEqual(endForceRows, [
+    '1,frame3d-corotational,i,1,2,3,4,5,6,local',
+    '1,frame3d-corotational,j,7,8,9,10,11,12,local',
+  ])
+  const notes = sections.get('说明')?.slice(1) ?? []
+  assert.ok(
+    notes.some((line) => line.includes('frame3d-corotational') && line.includes('变形后局部坐标系')),
+    '共旋单元 CSV 导出应在说明中标注变形后局部坐标系',
+  )
+})
+
 test('modelCsv：温度 / 应变 ignored 荷载导出 ignored 标记，不静默消失', () => {
   const base = portalFrame()
   const memberId = base.members[0]?.id ?? 1

@@ -198,7 +198,7 @@ export type {
   DialogShellHandle,
   DialogShellOptions,
 } from './dialog-shell.ts'
-export { POPOVER_STYLES, createPopover, placeFloating } from './popover.ts'
+export { POPOVER_STYLES, createPopover, hasOpenPopover, placeFloating } from './popover.ts'
 export type {
   FloatingPlacement,
   PopoverHandle,

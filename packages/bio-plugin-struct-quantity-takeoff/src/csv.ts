@@ -24,8 +24,9 @@ export function quantityCsvCell(value: unknown): string {
   if (value === null || value === undefined) return ''
   if (typeof value === 'number') return formatQuantityTakeoffNumber(value)
   if (typeof value === 'boolean') return value ? 'true' : 'false'
-  const text = typeof value === 'string' ? value : String(value)
-  if (text === '') return ''
+  const raw = typeof value === 'string' ? value : String(value)
+  if (raw === '') return ''
+  const text = /^[\t\r\n]*[=+\-@]/.test(raw) ? `'${raw}` : raw
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 

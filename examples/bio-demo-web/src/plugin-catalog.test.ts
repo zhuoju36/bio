@@ -6,7 +6,9 @@ import {
   BundleCatalogClient,
   parsePluginCatalogPayload,
   parseBundleCatalogPayload,
+  validateCatalogUrlSync,
 } from './plugin-catalog.ts'
+import { checkCatalogUrlRequest } from './local-request-guard.ts'
 
 test('parsePluginCatalogPayload：校验 schemaVersion 并过滤非法包名与危险链接', () => {
   const bad = parsePluginCatalogPayload({ schemaVersion: 2, plugins: [] })
@@ -199,4 +201,89 @@ test('外站旧目录：suites 字段与 bio-suite-* 包名只在数据边界映
   if (!parsed.ok) return
   assert.equal(parsed.bundles.length, 1)
   assert.equal(parsed.bundles[0]?.packageName, '@building-in-one/bio-bundle-struct')
+})
+
+test('B3-M1：目录 URL 校验拦截私网/回环/元数据/非 https，客户端拒绝 3xx 重定向与私网 DNS', async () => {
+  for (const bad of [
+    'http://169.254.169.254/latest/meta-data/',
+    'http://127.0.0.1:5199/api/status',
+    'https://10.0.0.5/plugins.json',
+    'https://168.63.129.16/plugins.json',
+    'https://metadata.goog/plugins.json',
+    'http://example.test/plugins.json',
+    'https://user:pass@example.test/plugins.json',
+    'https://example.test/plugins.json#frag',
+  ]) {
+    const res = validateCatalogUrlSync(bad)
+    assert.equal(res.ok, false, `${bad} 必须被拒绝`)
+  }
+  assert.equal(
+    validateCatalogUrlSync('http://127.0.0.1:8765/plugins.json', { allowLocalHttp: true }).ok,
+    true,
+  )
+
+  // DNS 解析到云元数据/私网 → 拒绝，不发 fetch
+  let fetchCalls = 0
+  const dnsClient = new PluginCatalogClient({
+    defaultUrl: 'https://catalog.example.test/plugins.json',
+    lookup: async () => ['169.254.169.254'],
+    fetchImpl: async () => {
+      fetchCalls += 1
+      return new Response('{}', { status: 200 })
+    },
+  })
+  const dnsBlocked = await dnsClient.fetchCatalog({ forceRefresh: true })
+  assert.equal(dnsBlocked.ok, false)
+  assert.equal(fetchCalls, 0)
+
+  // 3xx 重定向绝不跟随
+  let redirectOption: RequestRedirect | undefined
+  const redirectClient = new BundleCatalogClient({
+    defaultUrl: 'https://catalog.example.test/bundles.json',
+    lookup: async () => ['93.184.216.34'],
+    fetchImpl: async (_url, init) => {
+      redirectOption = init?.redirect
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+      })
+    },
+  })
+  const redirected = await redirectClient.fetchCatalog({ forceRefresh: true })
+  assert.equal(redirected.ok, false)
+  assert.equal(redirectOption, 'manual')
+  assert.match(redirected.message ?? '', /重定向|302/u)
+})
+
+test('B3-M1：checkCatalogUrlRequest 拒绝跨站 Sec-Fetch-Site / Origin / 非回环 Host', () => {
+  assert.equal(
+    checkCatalogUrlRequest({
+      headers: { host: '127.0.0.1:5199', 'sec-fetch-site': 'cross-site' },
+    }).ok,
+    false,
+  )
+  assert.equal(
+    checkCatalogUrlRequest({
+      headers: { host: '127.0.0.1:5199', origin: 'https://evil.example' },
+    }).ok,
+    false,
+  )
+  assert.equal(
+    checkCatalogUrlRequest({
+      headers: { host: 'evil.example:5199' },
+    }).ok,
+    false,
+  )
+  assert.equal(
+    checkCatalogUrlRequest({
+      headers: { host: '127.0.0.1:5199', 'sec-fetch-site': 'same-origin' },
+    }).ok,
+    true,
+  )
+  assert.equal(
+    checkCatalogUrlRequest({
+      headers: { host: '127.0.0.1:5199' },
+    }).ok,
+    true,
+  )
 })

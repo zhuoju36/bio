@@ -181,6 +181,38 @@ export const POPOVER_STYLES = `
 }
 `
 
+interface OpenPopoverEntry {
+  readonly doc: Document
+  readonly closeOnEscape: boolean
+}
+
+/**
+ * 当前打开的浮层集合（按打开顺序迭代）。
+ *
+ * 对话框的 Esc 监听挂在 document 捕获阶段、设置抽屉的 Esc 监听在 createShell
+ * 时先于任何浮层注册；没有这份登记，在对话框或设置抽屉里打开下拉（ListboxSelect）/
+ * 浮层（Popover/Menu/ColorPopover）后按 Esc 会误关外层窗口，或者在
+ * `closeOnEscape: false` 的对话框里被提前吞掉导致下拉无法用 Esc 关闭。
+ */
+const openPopovers = new Set<OpenPopoverEntry>()
+
+function isTopmostEscapePopover(doc: Document, target: OpenPopoverEntry): boolean {
+  let last: OpenPopoverEntry | null = null
+  for (const entry of openPopovers) {
+    if (entry.doc === doc && entry.closeOnEscape) last = entry
+  }
+  return last === target
+}
+
+/** 是否有可响应 Esc 的浮层正在打开（供对话框、设置抽屉等外层 Esc 处理避让）。 */
+export function hasOpenPopover(doc?: Document): boolean {
+  for (const entry of openPopovers) {
+    if (!entry.closeOnEscape) continue
+    if (doc === undefined || entry.doc === doc) return true
+  }
+  return false
+}
+
 function positive(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
 }
@@ -281,6 +313,10 @@ export function createPopover(options: PopoverOptions): PopoverHandle {
 
   let placement: PopoverPlacement = options.placement ?? 'bottom-start'
   let open = false
+  const openEntry: OpenPopoverEntry = {
+    doc,
+    closeOnEscape: options.closeOnEscape !== false,
+  }
 
   const panel = doc.createElement('div')
   panel.className = 'bio-ui-popover'
@@ -334,6 +370,7 @@ export function createPopover(options: PopoverOptions): PopoverHandle {
   const onDocKeyDown = (event: unknown): void => {
     const keyboard = event as KeyboardEvent
     if (keyboard.key !== 'Escape') return
+    if (!isTopmostEscapePopover(doc, openEntry)) return
     keyboard.preventDefault?.()
     keyboard.stopPropagation?.()
     close()
@@ -342,6 +379,7 @@ export function createPopover(options: PopoverOptions): PopoverHandle {
   const close = (): void => {
     if (!open) return
     open = false
+    openPopovers.delete(openEntry)
     panel.hidden = true
     doc.removeEventListener('mousedown', onDocMouseDown as EventListener)
     doc.removeEventListener('keydown', onDocKeyDown as EventListener)
@@ -353,6 +391,7 @@ export function createPopover(options: PopoverOptions): PopoverHandle {
   const openPanel = (): void => {
     if (open) return
     open = true
+    openPopovers.add(openEntry)
     panel.hidden = false
     reposition()
     if (options.closeOnOutsideClick !== false) {
@@ -397,6 +436,7 @@ export function createPopover(options: PopoverOptions): PopoverHandle {
       if (destroyed) return
       destroyed = true
       close()
+      openPopovers.delete(openEntry)
       panel.remove()
       disposeStyles?.()
     },

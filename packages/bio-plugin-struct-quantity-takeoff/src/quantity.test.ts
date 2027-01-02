@@ -601,3 +601,157 @@ test('畸形 groups 条目：校验器跳过坏条目并继续，未知组返回
   assert.equal(nonObject.ok, false)
   if (!nonObject.ok) assert.equal(nonObject.issues[0]?.field, 'filters')
 })
+
+test('B3-H6：组合截面任一 part 失败/不支持（general / 缺材料）→ 整根构件不进入 details/summary/totals', () => {
+  const concrete = material('mat-c', 'C30 混凝土', 'concrete', 25)
+  const steel = material('mat-s', 'Q355 钢材', 'steel', 78.5)
+  const noDensity = {
+    id: 'mat-nodensity',
+    name: '无重度混凝土',
+    kind: 'concrete' as const,
+    elastic: { E: 30_000_000, nu: 0.2 },
+  } as unknown as StructMaterial
+  const generalPart = {
+    id: 'part-g',
+    role: 'steel' as const,
+    materialId: steel.id,
+    shape: 'general' as const,
+    A: 0.2,
+    Iv: 1e-4,
+    Iw: 1e-4,
+    J: 1e-4,
+  } as unknown as SectionPart
+
+  const validRect = frameSection('sec-rect', '矩形 400×600', [rectPart('p1', concrete.id, 0.4, 0.6)])
+  const compositeWithGeneral = frameSection(
+    'sec-comp-general',
+    'SRC 含等效 part',
+    [rectPart('p-c', concrete.id, 0.4, 0.4), generalPart],
+    'composite',
+  )
+  const compositeWithMissingMat = frameSection(
+    'sec-comp-missing-mat',
+    'SRC 缺材料 part',
+    [rectPart('p-c', concrete.id, 0.4, 0.4), rectPart('p-missing', 'mat-does-not-exist', 0.1, 0.1)],
+    'composite',
+  )
+  const compositeNoDensityAndGeneral = frameSection(
+    'sec-comp-nodensity-general',
+    'SRC 无重度 + 等效 part',
+    [rectPart('p-c', noDensity.id, 0.4, 0.4), generalPart],
+    'composite',
+  )
+
+  const doc = withLayout(blankDoc(), {
+    materials: [concrete, steel, noDensity],
+    frameSections: [
+      validRect,
+      compositeWithGeneral,
+      compositeWithMissingMat,
+      compositeNoDensityAndGeneral,
+    ],
+    surfaceSections: [],
+    solidSections: [],
+    cableSections: [],
+    groups: [group(1, '首层')],
+    joints: [
+      joint(1, 0, 0, 0),
+      joint(2, 5, 0, 0),
+      joint(3, 0, 2, 0),
+      joint(4, 2, 2, 0),
+      joint(5, 0, 4, 0),
+      joint(6, 2, 4, 0),
+      joint(7, 0, 6, 0),
+      joint(8, 2, 6, 0),
+    ],
+    members: [
+      member(1, 'frame', [1, 2], { sectionId: validRect.id, groupIds: [1] }),
+      member(2, 'frame', [3, 4], { sectionId: compositeWithGeneral.id, groupIds: [1] }),
+      member(3, 'frame', [5, 6], { sectionId: compositeWithMissingMat.id, groupIds: [1] }),
+      member(4, 'frame', [7, 8], { sectionId: compositeNoDensityAndGeneral.id, groupIds: [1] }),
+    ],
+  })
+
+  const result = compute(doc, 1)
+  // 只有完整有效的构件 #1 进入 details/summary/totals；3 根残缺组合构件不得按部分体积混入合计。
+  assert.deepEqual(
+    result.details.map((row) => row.memberId),
+    [1],
+  )
+  assert.equal(result.totals.memberCount, 1)
+  close(result.totals.volume, 0.4 * 0.6 * 5, '合计体积只含完整构件 #1，不混入残缺组合构件')
+  close(result.totals.weight ?? Number.NaN, 0.4 * 0.6 * 5 * 25, '合计重量只含完整构件 #1')
+  assert.equal(result.totals.massAvailable, true)
+  assert.equal(result.summary[0]?.memberCount, 1)
+  close(result.summary[0]?.volume ?? Number.NaN, 1.2, '组汇总体积只含完整构件 #1')
+
+  // 每根残缺组合构件都在 skipped 中保留原始失败原因 + member-composite-incomplete。
+  for (const memberId of [2, 3, 4]) {
+    assert.equal(
+      result.skipped.some(
+        (item) =>
+          item.memberId === memberId &&
+          item.code === 'member-composite-incomplete' &&
+          item.partial === false &&
+          item.severity === 'error',
+      ),
+      true,
+      `构件 #${memberId} 应有 member-composite-incomplete 错误项`,
+    )
+    assert.equal(
+      result.skipped.some(
+        (item) => item.memberId === memberId && item.code === 'quantity-surface-unavailable',
+      ),
+      false,
+      `已整根排除的构件 #${memberId} 不应再发表面积警告`,
+    )
+  }
+  assert.equal(
+    result.skipped.some(
+      (item) => item.memberId === 2 && item.code === 'section-part-equivalent-unsupported',
+    ),
+    true,
+  )
+  assert.equal(
+    result.skipped.some((item) => item.memberId === 3 && item.code === 'material-not-found'),
+    true,
+  )
+  assert.equal(
+    result.skipped.some((item) => item.memberId === 4 && item.code === 'material-density-missing'),
+    false,
+    '整根排除的构件 #4 不应保留矛盾的 partial:true 缺重度提示',
+  )
+})
+
+test('B3-M7：readQuantityTakeoff 只调用一次 analysis.document()，防止 TOCTOU 分裂快照', () => {
+  const firstDoc = richDoc()
+  const mutatedDoc: ProjectDocumentV8 = { ...firstDoc, members: [] }
+  let docCalls = 0
+  let revCalls = 0
+  const outcome = readQuantityTakeoff(
+    {
+      document() {
+        docCalls += 1
+        // 若被调用第二次就返回被修改后的空构件文档，检验不会发生分裂快照。
+        return docCalls === 1 ? firstDoc : mutatedDoc
+      },
+      revision() {
+        revCalls += 1
+        return 42
+      },
+    },
+    { groupId: 1 },
+    { generatedAt: NOW },
+  )
+  assert.equal(docCalls, 1, 'readQuantityTakeoff 必须只读一次 analysis.document()')
+  assert.equal(revCalls, 1, 'readQuantityTakeoff 必须只读一次 analysis.revision()')
+  assert.equal(outcome.ok, true)
+  if (outcome.ok) {
+    assert.equal(outcome.result.details.length, 5)
+    assert.equal(outcome.result.meta.revision, 42)
+    assert.equal(
+      outcome.result.skipped.some((item) => item.code === 'quantity-member-changed'),
+      false,
+    )
+  }
+})

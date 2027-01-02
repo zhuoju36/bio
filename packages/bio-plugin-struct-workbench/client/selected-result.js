@@ -19,8 +19,8 @@
  * ## 数据口径
  *
  * - 文档层一律 SI（N、N·m、m、rad），本模块只在格式化时调用 `units.js`；
- * - 构件端力表 `localEndForces` 是**逐单元**的：局部 12 元组只在
- *   `basis === 'local'` 且 `type ∈ {frame3d, frame3d-plastic}` 时按构件端力解释；
+ * - 构件端力表 `localEndForces` / `globalEndForces` 是**逐单元**的：局部 12 元组只在
+ *   `basis === 'local'` 且 `type ∈ {frame3d, frame3d-plastic, frame3d-corotational}` 时按构件端力解释；
  *   面单元（shell3/shell4 等）是全局分量，**不**硬凑成梁端六分量；
  * - 局部 12 元组布局：i 端 0–5、j 端 6–11；截面内力（受拉为正）的换算是
  *   `i: N=-l[0], Vy=+l[1], …`、`j: N=+l[6], Vy=-l[7], …`（与视口/结果表同一
@@ -45,7 +45,7 @@ import {
   omissionReasons,
   responseSpectrumOf,
 } from './result-outcomes.js'
-import { readEndForceTable } from './results-components.js'
+import { isFrame3dLocalElementType, readEndForceTable } from './results-components.js'
 import {
   displayNumber,
   toDisplayForce,
@@ -91,7 +91,7 @@ import {
  */
 
 /** 可当作局部 12 元组解释的框架单元类型。 */
-const FRAME_ELEMENT_TYPES = new Set(['frame3d', 'frame3d-plastic'])
+const FRAME_ELEMENT_TYPES = new Set(['frame3d', 'frame3d-plastic', 'frame3d-corotational'])
 
 /** 面单元类型前缀：这些段的端力不是局部 12 元组。 */
 const SURFACE_ELEMENT_TYPE_PREFIXES = ['shell', 'plate', 'membrane']
@@ -508,7 +508,7 @@ function buildMemberBody(view, caseResult, target) {
   if (target.member?.kind === 'cable') {
     return buildCableBody(view, caseResult, target)
   }
-  const table = readEndForceTable(caseResult?.localEndForces)
+  const table = readEndForceTable(caseResult?.localEndForces ?? caseResult?.globalEndForces)
   if (table === undefined) {
     return {
       rows: [],
@@ -572,7 +572,7 @@ function buildMemberBody(view, caseResult, target) {
     }
     // 口径必须显式是 local、类型必须是框架单元；缺失也算"不能解释"，
     // 因为沉默地假定 local 正是把全局分量读成梁端力的入口。
-    if (segment.basis !== 'local' || !FRAME_ELEMENT_TYPES.has(segment.type)) {
+    if (segment.basis !== 'local' || !isFrame3dLocalElementType(segment.type)) {
       problems.push(
         t('workbench.selected-results.element-not-local', { id: String(segment.elementId) }),
       )
@@ -587,6 +587,9 @@ function buildMemberBody(view, caseResult, target) {
   }
 
   const notes = rows.length === 0 ? [] : [t('workbench.selected-results.axial-sign')]
+  if (rows.some((row) => row.type === 'frame3d-corotational')) {
+    notes.push('共旋单元（frame3d-corotational）端力基于变形后局部坐标系。')
+  }
   if (derived.fallback === true) notes.unshift(
     t('workbench.selected-results.fallback-map', { id: String(target.id) }),
   )
@@ -1093,10 +1096,17 @@ function buildEnvelopeMemberBody(view, entry, target) {
   const minBranch = isRecord(envelope.min) ? envelope.min : null
   const maxBranch = isRecord(envelope.max) ? envelope.max : null
   const governing = isRecord(envelope.governing) ? envelope.governing : null
-  // 索端力是全局节点分量（`globalEndForces`）；框架/其它单元仍读局部表。
-  const forceField = target.member?.kind === 'cable' ? 'globalEndForces' : 'localEndForces'
-  const minTable = readEndForceTable(minBranch?.[forceField])
-  const maxTable = readEndForceTable(maxBranch?.[forceField])
+  // 索端力是全局节点分量（`globalEndForces`）；框架/其它单元优先读局部表，非线性回退全局表。
+  const minTable = readEndForceTable(
+    target.member?.kind === 'cable'
+      ? minBranch?.globalEndForces
+      : (minBranch?.localEndForces ?? minBranch?.globalEndForces),
+  )
+  const maxTable = readEndForceTable(
+    target.member?.kind === 'cable'
+      ? maxBranch?.globalEndForces
+      : (maxBranch?.localEndForces ?? maxBranch?.globalEndForces),
+  )
   if (minTable === undefined || maxTable === undefined) {
     const reason = envelopeNotesOf(envelope).find((note) => /end-forces/.test(note))
     return {

@@ -13,6 +13,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import {
@@ -20,7 +21,9 @@ import {
   handleMessage,
   installWorkerMessageHandler,
   normalizeRunMessage,
+  resolveDefaultSolarModuleUrl,
 } from '../sunlight-worker.js'
+import * as bioSolar from '@building-in-one/bio-solar'
 import { accumulateSunlightMinutes } from '@building-in-one/bio-solar'
 import { buildTriangleBvh } from '@building-in-one/bio-solar'
 import { sunVectorsForWindow } from '@building-in-one/bio-solar'
@@ -238,4 +241,87 @@ test('installWorkerMessageHandler：取消后再 run 能重新跑完整（状态
   await onMessage({ data: message })
   const types = scope.messages.map((entry) => entry.message.type)
   assert.equal(types[types.length - 1], 'done')
+})
+
+test('B3-C2：sunlight-worker.js 不含静态 bare specifier import（避免浏览器模块 Worker 无 importmap 报错）', () => {
+  const source = readFileSync(new URL('../sunlight-worker.js', import.meta.url), 'utf8')
+  assert.equal(
+    /^\s*import\b[\s\S]*?\bfrom\s*['"]@building-in-one\/bio-solar['"]/m.test(source),
+    false,
+    'Worker 入口不能静态 import bare specifier @building-in-one/bio-solar',
+  )
+  assert.equal(
+    resolveDefaultSolarModuleUrl('https://example.com/vendor/bio-solar/index.js'),
+    'https://example.com/vendor/bio-solar/index.js',
+  )
+  assert.match(
+    resolveDefaultSolarModuleUrl('/vendor/bio-solar/index.js'),
+    /\/vendor\/bio-solar\/index\.js$/,
+  )
+})
+
+test('B3-C2：异步模块尚未加载完时同步到达的 run/busy/cancel 消息不丢失且状态一致', async () => {
+  const { message, positions, sun } = makeRunMessage(4, 2)
+  const scope = createFakeScope()
+  let resolveSolar
+  const solarPromise = new Promise((resolve) => {
+    resolveSolar = resolve
+  })
+  const { onMessage } = installWorkerMessageHandler(scope, {
+    loadSolar: () => solarPromise,
+  })
+
+  // 在异步模块加载完成前，主线程紧随 new Worker() 同步发出 run。
+  const runPromise = onMessage({ data: message })
+  // 模块仍在加载中时，并发 run 必须被立即 busy 拒绝。
+  await onMessage({ data: message })
+  assert.equal(scope.messages.length, 1)
+  assert.equal(scope.messages[0].message.type, 'error')
+  assert.equal(scope.messages[0].message.code, 'busy')
+
+  // 模块加载完成 → 原先的 run 完整产出 progress + done（与直接 accumulate 一致）。
+  resolveSolar(bioSolar)
+  await runPromise
+  const done = scope.messages[scope.messages.length - 1]
+  assert.equal(done.message.type, 'done')
+  const direct = accumulateSunlightMinutes({
+    samples: positions,
+    occluder: buildTriangleBvh(message.meshes),
+    sunVectors: sun.vectors,
+    stepMinutes: 10,
+  })
+  assert.deepEqual(Array.from(done.message.minutes), Array.from(direct.minutesPerSample))
+  assert.equal(done.transfer[0], done.message.minutes.buffer)
+})
+
+test('B3-C2：异步模块加载期间收到 cancel → 模块就绪后直接回 cancelled，不发 done', async () => {
+  const { message } = makeRunMessage(4, 2)
+  const scope = createFakeScope()
+  let resolveSolar
+  const solarPromise = new Promise((resolve) => {
+    resolveSolar = resolve
+  })
+  const { onMessage } = installWorkerMessageHandler(scope, {
+    loadSolar: () => solarPromise,
+  })
+
+  const runPromise = onMessage({ data: message })
+  await onMessage({ data: { type: 'cancel' } })
+  resolveSolar(bioSolar)
+  await runPromise
+  const types = scope.messages.map((entry) => entry.message.type)
+  assert.deepEqual(types, ['cancelled'])
+})
+
+test('B3-C2：异步模块加载失败 → 回 module-load-failed 错误消息，不抛未捕获异常', async () => {
+  const { message } = makeRunMessage(2, 1)
+  const scope = createFakeScope()
+  const result = await handleMessage(message, {
+    post: scope.postMessage,
+    loadSolar: () => Promise.reject(new TypeError('Failed to fetch module')),
+  })
+  assert.match(result.error, /Failed to fetch module/)
+  assert.equal(scope.messages.length, 1)
+  assert.equal(scope.messages[0].message.type, 'error')
+  assert.equal(scope.messages[0].message.code, 'module-load-failed')
 })

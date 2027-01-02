@@ -37,7 +37,7 @@ import type {
   FrameSection,
   SurfaceSection,
 } from '@building-in-one/bio-struct-analysis'
-import { nodeKey } from '@building-in-one/bio-struct-analysis'
+import { isFrame3dLocalElementType, nodeKey } from '@building-in-one/bio-struct-analysis'
 import type { DerivationResult } from '@building-in-one/bio-struct-model'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 
@@ -416,8 +416,8 @@ function supportDofsByNode(model: {
   return byNode
 }
 
-/** 矩阵局部端力可解释的框架单元类型（塑性铰与弹性框架同为局部 12 元组）。 */
-const FRAME_LOCAL_END_FORCE_TYPES = new Set(['frame3d', 'frame3d-plastic'])
+/** 矩阵局部端力可解释的框架单元类型（线性 / 塑性铰 / 共旋梁柱同为局部 12 元组）。 */
+const isFrameLocalEndForceType = isFrame3dLocalElementType
 
 /**
  * frame3d 局部 12 元组的六类分量：两端各 6 个。
@@ -972,7 +972,7 @@ function staticCsvSections(
       const values = table.values.slice(start, end)
       // 只有局部坐标的 12 元组能拆成 六分量 × 两端。壳单元是 24 元组（全局节点力），
       // 硬按 12 元组切会读成另一端的力——所以不认识的段只报告、不硬写数字。
-      if (FRAME_LOCAL_END_FORCE_TYPES.has(type) && basis === 'local' && values.length === 12) {
+      if (isFrameLocalEndForceType(type) && basis === 'local' && values.length === 12) {
         endForceRows.push([
           elementId,
           type,
@@ -1000,6 +1000,12 @@ function staticCsvSections(
       } else {
         skipped.push(`${elementId}（${type === '' ? '类型未知' : type}/${basis === '' ? '基准未知' : basis}，${values.length} 元组）`)
       }
+    }
+    if (endForceRows.some((row) => row[1] === 'frame3d-corotational')) {
+      notes.push([
+        '单元端力',
+        '共旋单元（frame3d-corotational）局部端力基于变形后局部坐标系。',
+      ])
     }
     if (skipped.length > 0) {
       notes.push([
@@ -1150,7 +1156,7 @@ function envelopeCsvSections(
       const type = reference.types?.[index] ?? ''
       const basis = reference.bases?.[index] ?? ''
       const segmentLength = end - start
-      if (FRAME_LOCAL_END_FORCE_TYPES.has(type) && basis === 'local' && segmentLength === 12) {
+      if (isFrameLocalEndForceType(type) && basis === 'local' && segmentLength === 12) {
         for (const def of END_FORCE_COMPONENT_DEFS) {
           for (const endName of ['i', 'j'] as const) {
             const componentOffset = endName === 'i' ? def.i : def.j
@@ -1353,7 +1359,7 @@ function spectrumCsvSections(
       const type = endForces.types[index] ?? ''
       const basis = endForces.bases[index] ?? ''
       const segmentLength = end - start
-      if (FRAME_LOCAL_END_FORCE_TYPES.has(type) && basis === 'local' && segmentLength === 12) {
+      if (isFrameLocalEndForceType(type) && basis === 'local' && segmentLength === 12) {
         for (const def of END_FORCE_COMPONENT_DEFS) {
           for (const endName of ['i', 'j'] as const) {
             const componentOffset = endName === 'i' ? def.i : def.j

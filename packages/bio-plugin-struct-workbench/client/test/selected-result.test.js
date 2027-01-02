@@ -727,3 +727,34 @@ test('P158 状态名集合稳定（文档/测试共用）', () => {
     'ready',
   ])
 })
+
+test('B3-H5 构件：frame3d-corotational（globalEndForces + basis=local）显示局部六分量并说明变形后局部系', () => {
+  const table = endForceTable([
+    { elementId: 101, values: tupleA(), basis: 'local', type: 'frame3d-corotational' },
+  ])
+  const run = sampleRun({
+    result: {
+      cases: {
+        非线性: {
+          kind: 'nonlinear',
+          displacements: flatWithNode2([0.001, 0.002, 0.003, 0.02, 0.03, 0.04]),
+          reactions: flatWithNode2([1000, 2000, 3000, 4000, 5000, 6000]),
+          globalEndForces: table,
+        },
+      },
+      provenance: {},
+    },
+  })
+  const result = buildSelectedResult(sampleView({ run, resultCase: '非线性' }))
+  assert.equal(result.state, 'ready')
+  assert.equal(result.problems.length, 0)
+  assert.equal(result.rows.length, 1)
+  assert.equal(result.rows[0].type, 'frame3d-corotational')
+  assert.equal(result.rows[0].basis, 'local')
+  assert.equal(result.rows[0].components[0].i, '100 kN')
+  assert.equal(result.rows[0].components[0].j, '110 kN')
+  assert.ok(
+    result.notes.some((note) => note.includes('变形后局部坐标系')),
+    '共旋单元结果必须说明端力基于变形后局部坐标系',
+  )
+})

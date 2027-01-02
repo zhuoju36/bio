@@ -26,6 +26,7 @@
 import { t } from './i18n.ts'
 import { injectStylesOnce } from './inject-styles.ts'
 import type { StylesDisposer } from './inject-styles.ts'
+import { hasOpenPopover } from './popover.ts'
 import { hasVisibleTooltip } from './tooltip.ts'
 import { DIALOG_LIST_STYLES } from './dialog-list.ts'
 
@@ -1112,10 +1113,10 @@ function ensureLayer(doc: Document, container: HTMLElement): HTMLElement {
     // Esc 一律关最上层（不看焦点在不在输入框——用户按 Esc 就是"关窗"）
     const keyboard = event as KeyboardEvent
     if (keyboard.key !== 'Escape') return
-    // tooltip 打开时把 Esc 让给它：字段「?」说明就在对话框里，用户按 Esc 的
-    // 意图是收起说明，不是关掉整个窗口。tooltip 自己的 document 监听会在
-    // 本函数返回后关闭它。
-    if (hasVisibleTooltip()) return
+    // tooltip 或浮层（Popover / ListboxSelect / Menu）打开时把 Esc 让给它：
+    // 用户在对话框里打开「?」说明或下拉菜单后按 Esc，意图是先收起浮层而不是
+    // 关掉整个窗口（也不能在 closeOnEscape:false 时把 Esc 吞掉导致下拉关不掉）。
+    if (hasVisibleTooltip() || hasOpenPopover(doc)) return
     const topId = stack[stack.length - 1]
     if (topId === undefined) return
     const top = dialogs.get(topId)

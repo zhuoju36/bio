@@ -5750,6 +5750,57 @@ test('求解：modal 缺 density 显式失败（说明哪个材料没有密度�
   )
 })
 
+test('求解（B3-H4）：selfWeight 未关闭 + 节点集中质量 + 单元缺 density → 显式失败（不静默按 0 自重）；density=0 允许', async () => {
+  const { module } = makeFakeModule({ modal: fakeModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = modalModel()
+  const withNodalMass: AnalysisModel = {
+    ...base,
+    nodes: base.nodes.map((node) =>
+      node.id === 2 ? { ...node, mass: [1000, 0, 0, 0, 0, 0] as const } : node,
+    ),
+  }
+
+  // 缺 density（undefined）且 selfWeight !== false：即使有节点集中质量也不能静默跳过自重。
+  const missingDensity: AnalysisModel = {
+    ...withNodalMass,
+    elements: withNodalMass.elements.map((element) => ({
+      ...element,
+      props: { E: element.props!['E'], b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1], material: '钢' },
+    })),
+  }
+  await assert.rejects(
+    () => solver.solve(missingDensity).then(toLegacyResult),
+    (error: unknown) =>
+      /模态分析需要质量/.test(String(error)) &&
+      /钢/.test(String(error)) &&
+      /density/.test(String(error)),
+  )
+
+  // 显式设 density: 0 + 有节点集中质量：合法的无自重单元，应通过检查并求解。
+  const explicitZeroDensityWithNodalMass: AnalysisModel = {
+    ...withNodalMass,
+    elements: withNodalMass.elements.map((element) => ({
+      ...element,
+      props: { ...element.props, density: 0 },
+    })),
+  }
+  await solver.solve(explicitZeroDensityWithNodalMass).then(toLegacyResult)
+
+  // 显式设 density: 0 且没有任何节点质量 / Link 质量：总质量仍为零，必须显式失败。
+  const zeroDensityNoMass: AnalysisModel = {
+    ...base,
+    elements: base.elements.map((element) => ({
+      ...element,
+      props: { ...element.props, density: 0 },
+    })),
+  }
+  await assert.rejects(
+    () => solver.solve(zeroDensityNoMass).then(toLegacyResult),
+    /模型没有任何质量来源/,
+  )
+})
+
 
 test('求解：modal 缺省模态数为 10', async () => {
   const { module, models } = makeFakeModule({ modal: fakeModalResult() })

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { envelopeElementForces } from './element-forces.ts'
+import { envelopeElementForces, isFrame3dLocalElementType } from './element-forces.ts'
 import type { CaseResult, ElementEndForceBasis } from './solver.ts'
 
 /**
@@ -216,6 +216,51 @@ test('包络：塑性铰（frame3d-plastic，globalEndForces + bases=local）能
     maxFrom: '第一级',
     min: -9000,
     minFrom: '第二级',
+  })
+})
+
+test('包络：共旋（globalEndForces + bases=local）能出包络（变形后局部 12 元组）', () => {
+  assert.equal(isFrame3dLocalElementType('frame3d'), true)
+  assert.equal(isFrame3dLocalElementType('frame3d-plastic'), true)
+  assert.equal(isFrame3dLocalElementType('frame3d-corotational'), true)
+  assert.equal(isFrame3dLocalElementType('shell4'), false)
+  assert.equal(isFrame3dLocalElementType('cable'), false)
+
+  const first = globalCaseWith([
+    {
+      id: 1,
+      values: [-1000, 200, 0, 0, -5000, 0, 1000, -200, 0, 0, 3000, 0],
+      type: 'frame3d-corotational',
+      basis: 'local',
+    },
+  ])
+  const second = globalCaseWith([
+    {
+      id: 1,
+      values: [-2500, 500, 0, 0, -8000, 0, 2500, -500, 0, 0, 4500, 0],
+      type: 'frame3d-corotational',
+      basis: 'local',
+    },
+  ])
+
+  const result = envelopeElementForces({ 工况A: first, 工况B: second })
+  assert.deepEqual(result.skipped, [], '共旋局部 12 元组不该被跳过')
+  assert.equal(result.envelopes.length, 1)
+  assert.equal(result.envelopes[0]?.elementId, 1)
+  assert.equal(result.envelopes[0]?.components.length, 12)
+  assert.deepEqual(result.envelopes[0]?.components[0], {
+    index: 0,
+    max: -1000,
+    maxFrom: '工况A',
+    min: -2500,
+    minFrom: '工况B',
+  })
+  assert.deepEqual(result.envelopes[0]?.components[4], {
+    index: 4,
+    max: -5000,
+    maxFrom: '工况A',
+    min: -8000,
+    minFrom: '工况B',
   })
 })
 

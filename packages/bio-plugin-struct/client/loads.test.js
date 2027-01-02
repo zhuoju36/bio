@@ -369,6 +369,21 @@ test('internalForceSamples：缺表/缺单元/口径不对都给原因', () => {
   const ok = localElementEndForces(END_FORCES, 7)
   assert.equal(ok.error, null)
   assert.equal(ok.tuple.length, 12)
+
+  // B3-H5：frame3d-plastic / frame3d-corotational 的局部 12 元组同样按局部端力接受；
+  // 但 bases='global' 时必须仍被拒绝。
+  for (const type of ['frame3d-plastic', 'frame3d-corotational']) {
+    const localTyped = { ...END_FORCES, bases: ['local'], types: [type] }
+    const resolved = localElementEndForces(localTyped, 7)
+    assert.equal(resolved.error, null, `${type} + local 应接受`)
+    assert.equal(resolved.tuple.length, 12)
+    const sampled = internalForceSamples(localTyped, 7, 'Mw')
+    assert.equal(sampled.error, null)
+    assert.equal(sampled.stations.length, 11)
+
+    const globalTyped = { ...END_FORCES, bases: ['global'], types: [type] }
+    assert.match(localElementEndForces(globalTyped, 7).error, /口径/)
+  }
 })
 
 /* ───────────── 内力视图：分量 / 平面 / 符号（唯一口径） ───────────── */

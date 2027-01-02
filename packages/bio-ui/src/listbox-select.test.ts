@@ -12,7 +12,12 @@ import {
   ListboxSelect,
   installListboxSelects,
 } from './listbox-select.ts'
+import { closeAllDialogs, configureDialogs, listDialogs, openDialog } from './dialog.ts'
+import { createMemoryLayoutStore } from './layout.ts'
+import { createPopover, hasOpenPopover } from './popover.ts'
+import { createShell } from './shell.ts'
 import { StubDocument, StubElement, allElements, byClass, byClassOne } from './test-dom.ts'
+import type { Listener, StubEvent } from './test-dom.ts'
 
 function asDoc(doc: StubDocument): Document {
   return doc as unknown as Document
@@ -273,4 +278,343 @@ test('ListboxSelect：样式复用 Ribbon 菜单的 token 观感', () => {
     LISTBOX_SELECT_STYLES,
     /\.bio-ui-listbox-item\[aria-selected='true'\] \{[^}]*color: var\(--bio-accent\);/,
   )
+})
+
+/**
+ * 模拟真实浏览器捕获 → 目标 → 冒泡三阶段事件传播的文档替身，
+ * 用于验证 Dialog（document 捕获）、ListboxSelect（目标元素）与
+ * Shell 设置抽屉 / Popover（document 冒泡）之间的 Esc 层级优先级。
+ */
+class PhaseAwareDocument extends StubDocument {
+  private readonly captureListeners = new Map<string, Listener[]>()
+  private readonly bubbleListeners = new Map<string, Listener[]>()
+
+  override addEventListener(
+    type: string,
+    handler: Listener,
+    options?: boolean | { capture?: boolean },
+  ): void {
+    const capture = typeof options === 'boolean' ? options : options?.capture === true
+    const map = capture ? this.captureListeners : this.bubbleListeners
+    const list = map.get(type) ?? []
+    list.push(handler)
+    map.set(type, list)
+  }
+
+  override removeEventListener(
+    type: string,
+    handler: Listener,
+    options?: boolean | { capture?: boolean },
+  ): void {
+    const capture = typeof options === 'boolean' ? options : options?.capture === true
+    const map = capture ? this.captureListeners : this.bubbleListeners
+    map.set(
+      type,
+      (map.get(type) ?? []).filter((item) => item !== handler),
+    )
+  }
+
+  /** 按真实浏览器顺序派发按键事件：doc(capture) → target → doc(bubble)。 */
+  dispatchKey(key: string, target: StubElement | null = null): StubEvent {
+    let propagationStopped = false
+    let immediateStopped = false
+    const event: StubEvent = {
+      type: 'keydown',
+      key,
+      target: target ?? this.body,
+      defaultPrevented: false,
+      preventDefault: () => {
+        event.defaultPrevented = true
+      },
+      stopPropagation: () => {
+        propagationStopped = true
+      },
+      stopImmediatePropagation: () => {
+        propagationStopped = true
+        immediateStopped = true
+      },
+    }
+
+    for (const handler of [...(this.captureListeners.get('keydown') ?? [])]) {
+      if (immediateStopped) break
+      handler(event)
+    }
+    if (propagationStopped) return event
+
+    if (target !== null) {
+      const targetListeners = (
+        target as unknown as { listeners: Map<string, Listener[]> }
+      ).listeners
+      for (const handler of [...(targetListeners.get('keydown') ?? [])]) {
+        if (immediateStopped) break
+        handler(event)
+      }
+      if (propagationStopped) return event
+    }
+
+    for (const handler of [...(this.bubbleListeners.get('keydown') ?? [])]) {
+      if (immediateStopped) break
+      handler(event)
+    }
+    return event
+  }
+}
+
+test('B3-H15：hasOpenPopover 按文档追踪打开/关闭/销毁，忽略 closeOnEscape:false 的浮层', () => {
+  const docA = new PhaseAwareDocument()
+  const docB = new PhaseAwareDocument()
+  const anchorA = docA.createElement('button')
+  docA.body.append(anchorA)
+  const popoverA = createPopover({
+    doc: asDoc(docA),
+    anchor: anchorA as unknown as HTMLElement,
+  })
+  const passivePopover = createPopover({
+    doc: asDoc(docA),
+    anchor: anchorA as unknown as HTMLElement,
+    closeOnEscape: false,
+  })
+  docA.body.append(popoverA.panel as unknown as StubElement)
+  docA.body.append(passivePopover.panel as unknown as StubElement)
+
+  try {
+    assert.equal(hasOpenPopover(asDoc(docA)), false)
+    assert.equal(hasOpenPopover(asDoc(docB)), false)
+
+    passivePopover.open()
+    assert.equal(hasOpenPopover(asDoc(docA)), false, 'closeOnEscape:false 的浮层不应拦住外层 Esc')
+
+    popoverA.open()
+    assert.equal(hasOpenPopover(asDoc(docA)), true)
+    assert.equal(hasOpenPopover(), true)
+    assert.equal(hasOpenPopover(asDoc(docB)), false)
+
+    popoverA.close()
+    assert.equal(hasOpenPopover(asDoc(docA)), false)
+
+    popoverA.open()
+    assert.equal(hasOpenPopover(asDoc(docA)), true)
+    popoverA.destroy()
+    assert.equal(hasOpenPopover(asDoc(docA)), false, 'destroy 必须清理打开登记')
+  } finally {
+    popoverA.destroy()
+    passivePopover.destroy()
+  }
+})
+
+test('B3-H15：对话框内打开 ListboxSelect 时，第 1 次 Esc 只关下拉不关对话框，第 2 次 Esc 关对话框', () => {
+  const doc = new PhaseAwareDocument()
+  const container = doc.createElement('div')
+  doc.body.append(container)
+  configureDialogs({
+    doc: asDoc(doc),
+    container: container as unknown as HTMLElement,
+  })
+  let selectHandle: ReturnType<typeof ListboxSelect> | undefined
+  try {
+    const dialog = openDialog({ id: 'b3-h15-select-dialog', title: '材料参数' })
+    const select = makeSelect(
+      doc,
+      [
+        { value: 'c30', label: 'C30' },
+        { value: 'c40', label: 'C40' },
+      ],
+      'c30',
+    )
+    ;(dialog.body as unknown as StubElement).append(select)
+    selectHandle = ListboxSelect(select as unknown as HTMLSelectElement, { doc: asDoc(doc) })
+
+    // 通过键盘打开下拉（焦点在第一个 option 上）
+    select.dispatch('keydown', { key: 'Enter' })
+    assert.equal(selectHandle.isOpen, true)
+    const activeItem = doc.activeElement
+    assert.ok(activeItem !== null && activeItem.classList.contains('bio-ui-listbox-item'))
+
+    // 第 1 次 Esc：只关下拉、焦点归还 select，对话框保持打开
+    doc.dispatchKey('Escape', activeItem)
+    assert.equal(selectHandle.isOpen, false, '第 1 次 Esc 必须关闭下拉')
+    assert.deepEqual([...listDialogs()], ['b3-h15-select-dialog'], '对话框必须保持打开')
+    assert.equal(doc.activeElement, select, '焦点应回到 select')
+
+    // 再次打开并在 select 自身上按 Esc（例如空列表或焦点留在 select）：也必须 stopPropagation 且只关下拉
+    selectHandle.open()
+    assert.equal(selectHandle.isOpen, true)
+    let selectEscStopped = false
+    const selectEvent = select.dispatch('keydown', {
+      key: 'Escape',
+      stopPropagation: () => {
+        selectEscStopped = true
+      },
+    })
+    assert.equal(selectEvent.defaultPrevented, true)
+    assert.equal(selectEscStopped, true, 'select 自身 Esc 处理必须 stopPropagation')
+    assert.equal(selectHandle.isOpen, false)
+    assert.deepEqual([...listDialogs()], ['b3-h15-select-dialog'])
+
+    // 第 2 次 Esc（下拉已关）：关闭对话框
+    doc.dispatchKey('Escape', select)
+    assert.deepEqual([...listDialogs()], [], '第 2 次 Esc 应关闭对话框')
+  } finally {
+    selectHandle?.destroy()
+    closeAllDialogs()
+  }
+})
+
+test('B3-H15：closeOnEscape:false 对话框内打开 ListboxSelect 时，Esc 仍可关闭下拉（不被吞掉锁死）', () => {
+  const doc = new PhaseAwareDocument()
+  const container = doc.createElement('div')
+  doc.body.append(container)
+  configureDialogs({
+    doc: asDoc(doc),
+    container: container as unknown as HTMLElement,
+  })
+  let selectHandle: ReturnType<typeof ListboxSelect> | undefined
+  try {
+    const dialog = openDialog({
+      id: 'b3-h15-no-esc-dialog',
+      title: '求解进度',
+      closeOnEscape: false,
+    })
+    const select = makeSelect(
+      doc,
+      [
+        { value: 'info', label: '常规' },
+        { value: 'debug', label: '详细' },
+      ],
+      'info',
+    )
+    ;(dialog.body as unknown as StubElement).append(select)
+    selectHandle = ListboxSelect(select as unknown as HTMLSelectElement, { doc: asDoc(doc) })
+
+    select.dispatch('mousedown', { button: 0 })
+    assert.equal(selectHandle.isOpen, true)
+
+    // 即使在 document 层触发 Esc，对话框也必须避让，不能用 swallowEsc 锁死下拉
+    doc.dispatchKey('Escape', doc.activeElement)
+    assert.equal(selectHandle.isOpen, false, 'closeOnEscape:false 对话框里的下拉必须能被 Esc 关闭')
+    assert.deepEqual([...listDialogs()], ['b3-h15-no-esc-dialog'], '对话框自身保持打开')
+
+    // 下拉关闭后再按 Esc：对话框仍不关闭
+    doc.dispatchKey('Escape', select)
+    assert.deepEqual([...listDialogs()], ['b3-h15-no-esc-dialog'])
+  } finally {
+    selectHandle?.destroy()
+    closeAllDialogs()
+  }
+})
+
+test('B3-H15：对话框内打开 Popover（含嵌套）时，按层依次关闭浮层，最后才关对话框', () => {
+  const doc = new PhaseAwareDocument()
+  const container = doc.createElement('div')
+  doc.body.append(container)
+  configureDialogs({
+    doc: asDoc(doc),
+    container: container as unknown as HTMLElement,
+  })
+  let outerPopover: ReturnType<typeof createPopover> | undefined
+  let innerPopover: ReturnType<typeof createPopover> | undefined
+  try {
+    const dialog = openDialog({ id: 'b3-h15-popover-dialog', title: '配色设置' })
+    const anchor1 = doc.createElement('button')
+    const anchor2 = doc.createElement('button')
+    ;(dialog.body as unknown as StubElement).append(anchor1, anchor2)
+
+    outerPopover = createPopover({
+      doc: asDoc(doc),
+      anchor: anchor1 as unknown as HTMLElement,
+    })
+    innerPopover = createPopover({
+      doc: asDoc(doc),
+      anchor: anchor2 as unknown as HTMLElement,
+    })
+    doc.body.append(outerPopover.panel as unknown as StubElement)
+    doc.body.append(innerPopover.panel as unknown as StubElement)
+
+    outerPopover.open()
+    innerPopover.open()
+
+    // 第 1 次 Esc：只关最内层 Popover
+    doc.dispatchKey('Escape')
+    assert.equal(innerPopover.isOpen, false)
+    assert.equal(outerPopover.isOpen, true)
+    assert.deepEqual([...listDialogs()], ['b3-h15-popover-dialog'])
+
+    // 第 2 次 Esc：只关外层 Popover
+    doc.dispatchKey('Escape')
+    assert.equal(outerPopover.isOpen, false)
+    assert.deepEqual([...listDialogs()], ['b3-h15-popover-dialog'])
+
+    // 第 3 次 Esc：关闭对话框
+    doc.dispatchKey('Escape')
+    assert.deepEqual([...listDialogs()], [])
+  } finally {
+    innerPopover?.destroy()
+    outerPopover?.destroy()
+    closeAllDialogs()
+  }
+})
+
+test('B3-H15：设置抽屉内打开 Popover 或 ListboxSelect 时，第 1 次 Esc 只关浮层不关抽屉，第 2 次才关抽屉', () => {
+  const doc = new PhaseAwareDocument()
+  const globals = globalThis as unknown as { document?: Document }
+  const previousDoc = globals.document
+  globals.document = asDoc(doc)
+  const root = doc.createElement('div')
+  doc.body.append(root)
+  const shell = createShell({
+    root: root as unknown as HTMLElement,
+    layoutStore: createMemoryLayoutStore(),
+  })
+  let popover: ReturnType<typeof createPopover> | undefined
+  let selectHandle: ReturnType<typeof ListboxSelect> | undefined
+  try {
+    shell.openSettings()
+    const settingsDrawer = byClassOne(root, 'bio-settings')
+    assert.ok(settingsDrawer !== undefined)
+    assert.equal(settingsDrawer.classList.contains('is-open'), true)
+
+    // 场景 1：Popover 在设置抽屉里打开（shell 的 keydown 监听先于 popover 注册）
+    const anchor = doc.createElement('button')
+    settingsDrawer.append(anchor)
+    popover = createPopover({
+      doc: asDoc(doc),
+      anchor: anchor as unknown as HTMLElement,
+    })
+    doc.body.append(popover.panel as unknown as StubElement)
+    popover.open()
+
+    doc.dispatchKey('Escape')
+    assert.equal(popover.isOpen, false, '第 1 次 Esc 应关闭 Popover')
+    assert.equal(settingsDrawer.classList.contains('is-open'), true, '设置抽屉必须保持打开')
+
+    // 场景 2：ListboxSelect 在设置抽屉里打开
+    const select = makeSelect(
+      doc,
+      [
+        { value: 'zh-CN', label: '简体中文' },
+        { value: 'en-US', label: 'English' },
+      ],
+      'zh-CN',
+    )
+    settingsDrawer.append(select)
+    selectHandle = ListboxSelect(select as unknown as HTMLSelectElement, { doc: asDoc(doc) })
+    selectHandle.open()
+    assert.equal(selectHandle.isOpen, true)
+
+    // 即使焦点不在 option 上（直接落到 document），也只关下拉、不关设置抽屉
+    doc.dispatchKey('Escape')
+    assert.equal(selectHandle.isOpen, false, '第 1 次 Esc 应关闭 ListboxSelect')
+    assert.equal(settingsDrawer.classList.contains('is-open'), true, '设置抽屉必须保持打开')
+
+    // 浮层全部关闭后再按 Esc：关闭设置抽屉
+    doc.dispatchKey('Escape')
+    assert.equal(settingsDrawer.classList.contains('is-open'), false, '第 2 次 Esc 应关闭设置抽屉')
+  } finally {
+    selectHandle?.destroy()
+    popover?.destroy()
+    shell.destroy()
+    closeAllDialogs()
+    if (previousDoc === undefined) delete globals.document
+    else globals.document = previousDoc
+  }
 })

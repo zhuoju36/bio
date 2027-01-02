@@ -4530,13 +4530,11 @@ export class FemrsSolver implements StructSolverService {
         }
         continue
       }
-      if (this.#density(element) !== undefined) {
-        anyMass = true
+      const density = this.#density(element)
+      if (density !== undefined) {
+        if (density > 0) anyMass = true
         continue
       }
-      // 结点已有集中质量时，缺 density 的单元只是"没有材料质量"，不是"整个
-      // 模型没有质量"：频率 / 时程仍由结点质量撑起，不该在这里拒绝。
-      if (hasNodalMass) continue
       const fromProps = element.props?.['material']
       const materialName =
         typeof fromProps === 'string' && fromProps.length > 0
